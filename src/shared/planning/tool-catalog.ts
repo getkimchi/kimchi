@@ -46,12 +46,7 @@ export const SHARED_CORE_TOOLS: ToolEntry[] = [
 	{ name: "debug_watch_change", modes: ["shared"] },
 	{ name: "debug_set_variable", modes: ["shared"] },
 	{ name: "debug_restart", modes: ["shared"] },
-	{ name: "create_todos", modes: ["shared"] },
-	{ name: "update_todos", modes: ["shared"] },
-	{ name: "add_todo", modes: ["shared"] },
-	{ name: "mark_todo", modes: ["shared"] },
-	{ name: "clear_todos", modes: ["shared"] },
-	{ name: "confirm_todos", modes: ["shared"] },
+	{ name: "todos", modes: ["shared"] },
 	...FERMENT_V2_TOOL_NAMES.map<ToolEntry>((name) => ({ name, modes: ["shared"] })),
 ]
 

@@ -9204,8 +9204,7 @@ describe("inline worker permissions", () => {
 				"bash",
 				"Skill",
 				"questionnaire",
-				"confirm_todos",
-				"create_todos",
+				"todos",
 				"web_search",
 				"debug_locals",
 			],
@@ -10925,14 +10924,7 @@ describe("inline worker permissions", () => {
 
 	it.each(["plan", "default"] as const)("keeps control-plane and inspection tools free in %s mode", async (mode) => {
 		const { worker, workerCtx } = await setup(mode === "plan" ? { plan: true } : {})
-		for (const toolName of [
-			"workflow_submit_result",
-			"confirm_todos",
-			"create_todos",
-			"Skill",
-			"web_search",
-			"debug_locals",
-		]) {
+		for (const toolName of ["workflow_submit_result", "todos", "Skill", "web_search", "debug_locals"]) {
 			expect(await call(worker, workerCtx, toolName, {})).toBeUndefined()
 		}
 		expect(classifyToolCall).not.toHaveBeenCalled()

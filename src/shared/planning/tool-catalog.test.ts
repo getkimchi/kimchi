@@ -10,7 +10,7 @@ import {
 } from "./tool-catalog.js"
 
 const namesOf = (entries: ToolEntry[]): string[] => entries.map((tool) => tool.name)
-const TODO_TOOL_NAMES = ["create_todos", "update_todos", "add_todo", "mark_todo", "clear_todos", "confirm_todos"]
+const TODO_TOOL_NAMES = ["todos"]
 const WORKFLOW_OUTPUT_TOOL_NAMES = ["workflow_submit_result", "workflow_submit_questions"]
 const FERMENT_V2_TOOL_NAMES = ["get_ferment_v2", "update_ferment_v2", "respond_to_ferment_v2_finding"]
 const DAP_TOOL_NAMES = [
