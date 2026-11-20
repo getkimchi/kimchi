@@ -1127,7 +1127,12 @@ export class AgentManager {
 			this.queue = this.queue.filter((q) => q.id !== id)
 			record.status = "stopped"
 			record.completedAt = Date.now()
-			this.onQueuedAbort?.(record)
+			// No run will settle for this record, so report it here. Otherwise its
+			// completion notice is lost and a join group waits on it forever.
+			// onComplete already publishes the terminal lifecycle event, so
+			// onQueuedAbort is only the fallback.
+			if (!this.disposed && this.onComplete) this.onComplete(record)
+			else this.onQueuedAbort?.(record)
 			return true
 		}
 
