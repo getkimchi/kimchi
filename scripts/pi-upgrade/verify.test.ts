@@ -30,6 +30,16 @@ describe("compareVerify", () => {
 })
 
 describe("parseFailingTests", () => {
+	it("matches a tui-test failure across runs and drops tests that passed on retry", () => {
+		const log = [
+			"  ✘  4 mcp-stdio.test.ts:151:97 › reads Jira after resume (14.1s)",
+			"  ✘  5 mcp-stdio.test.ts:151:97 › reads Jira after resume (retry #1) (13.9s)",
+			"  ✘  1 resume-explorer.test.ts:294:102 › page and cancel deletion (18.2s)",
+			"  ✔  2 resume-explorer.test.ts:294:102 › page and cancel deletion (retry #1) (9.0s)",
+		].join("\n")
+		expect(parseFailingTests(log)).toEqual(["mcp-stdio.test.ts:151:97 › reads Jira after resume"])
+	})
+
 	it("reads vitest FAIL lines and tui-test crosses, stripping colour", () => {
 		const log = [
 			" FAIL  src/a.test.ts > suite > case",
@@ -39,6 +49,7 @@ describe("parseFailingTests", () => {
 		expect(parseFailingTests(log)).toEqual([
 			"src/a.test.ts > suite > case",
 			"tests/e2e/tui/x.test.ts:3:1 › opens panel",
+			"src/b.test.ts > other",
 		])
 	})
 })

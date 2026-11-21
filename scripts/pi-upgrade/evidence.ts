@@ -9,7 +9,7 @@ import type { BumpResult } from "./bump.ts"
 import type { LiveReport } from "./live/cli.ts"
 import { renderLive } from "./live/render.ts"
 import type { ClassifiedChange } from "./surface.ts"
-import { compareVerify, readVerify, type VerifyResult } from "./verify.ts"
+import { compareVerify, parseFailingTests, readVerify, type VerifyResult } from "./verify.ts"
 
 function readOpt<T>(path: string): T | null {
 	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as T) : null
@@ -27,7 +27,14 @@ export function readVerifyGroup(outDir: string, label: string): VerifyResult | n
 		.sort((a, b) => (a === `verify-${label}.json` ? -1 : b === `verify-${label}.json` ? 1 : a.localeCompare(b)))
 	if (files.length === 0) return null
 	const bySuite = new Map<string, VerifyResult["results"][number]>()
-	for (const f of files) for (const r of readVerify(join(outDir, f))?.results ?? []) bySuite.set(r.suite, r)
+	for (const f of files) {
+		for (const r of readVerify(join(outDir, f))?.results ?? []) {
+			// Re-parse the log when it is still there, so every pass uses the current parser.
+			const failingTests =
+				!r.pass && existsSync(r.log) ? parseFailingTests(readFileSync(r.log, "utf8")) : r.failingTests
+			bySuite.set(r.suite, { ...r, failingTests })
+		}
+	}
 	return { label, results: [...bySuite.values()] }
 }
 
@@ -155,6 +162,13 @@ export function renderEvidence(outDir: string, _repoRoot: string): string {
 
 	if (live) {
 		out.push(renderLive(live).replace(/^### /m, "### "))
+		out.push("")
+	}
+
+	// Free-form findings from the person or agent running the upgrade (e.g. why a failure is flaky).
+	const notes = join(outDir, "notes.md")
+	if (existsSync(notes)) {
+		out.push(readFileSync(notes, "utf8").trim())
 		out.push("")
 	}
 

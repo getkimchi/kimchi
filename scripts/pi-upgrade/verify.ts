@@ -66,13 +66,35 @@ const stripAnsi = (s: string) =>
 		.join("")
 
 /** Extracts failing test identifiers from vitest (`FAIL file > name`) and tui-test (`✘ … name`) logs. */
+/**
+ * Normalises a reported test name so the same test matches across runs: drops tui-test's run
+ * index ("✘  4 file.test.ts…"), its duration ("(14.2s)") and retry marker ("(retry #1)"), and
+ * vitest's duration ("123ms").
+ */
+function normaliseTestName(raw: string): string {
+	return stripAnsi(raw)
+		.trim()
+		.replace(/^\d+\s+(?=\S+\.test\.)/, "")
+		.replace(/\s+\(retry #\d+\)/, "")
+		.replace(/\s+\(\d+(?:\.\d+)?m?s\)$/, "")
+		.replace(/\s+\d+ms$/, "")
+		.trim()
+}
+
+/**
+ * Failing tests in a vitest / tui-test log. A test that failed and then passed on a retry
+ * (tui-test's ✔ after ✘) is flaky, not failing, and is left out.
+ */
 export function parseFailingTests(log: string): string[] {
-	const out = new Set<string>()
-	for (const m of log.matchAll(/^\s*(?:FAIL|×|✗|✘)\s+(.+?)(?:\s+\d+ms)?$/gm)) {
-		const name = stripAnsi(m[1]).trim()
-		if (name && !/^\d+ (failed|tests?)/.test(name)) out.add(name)
+	const failed = new Set<string>()
+	const passed = new Set<string>()
+	for (const m of stripAnsi(log).matchAll(/^\s*(FAIL|×|✗|✘|✔|✓)\s+(.+?)$/gm)) {
+		const name = normaliseTestName(m[2])
+		if (!name || /^\d+ (failed|tests?)/.test(name)) continue
+		if (m[1] === "✔" || m[1] === "✓") passed.add(name)
+		else failed.add(name)
 	}
-	return [...out].slice(0, 200)
+	return [...failed].filter((name) => !passed.has(name)).slice(0, 200)
 }
 
 function runSuite(suite: SuiteName, repoRoot: string, logDir: string): Promise<SuiteResult> {
