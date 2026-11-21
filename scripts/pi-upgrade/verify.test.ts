@@ -42,3 +42,25 @@ describe("parseFailingTests", () => {
 		])
 	})
 })
+
+describe("readVerifyGroup", () => {
+	it("merges suites from every pass of a label", async () => {
+		const { mkdtempSync, writeFileSync } = await import("node:fs")
+		const { tmpdir } = await import("node:os")
+		const { join } = await import("node:path")
+		const { readVerifyGroup } = await import("./evidence.ts")
+		const dir = mkdtempSync(join(tmpdir(), "verify-group-"))
+		writeFileSync(
+			join(dir, "verify-candidate.json"),
+			JSON.stringify({ label: "candidate", results: [r("unit", true)] }),
+		)
+		writeFileSync(
+			join(dir, "verify-candidate-e2e.json"),
+			JSON.stringify({ label: "candidate-e2e", results: [r("e2e-acp", false)] }),
+		)
+		writeFileSync(join(dir, "verify-baseline.json"), JSON.stringify({ label: "baseline", results: [r("lint", true)] }))
+		expect(readVerifyGroup(dir, "candidate")?.results.map((x) => x.suite)).toEqual(["unit", "e2e-acp"])
+		expect(readVerifyGroup(dir, "baseline")?.results.map((x) => x.suite)).toEqual(["lint"])
+		expect(readVerifyGroup(dir, "nope")).toBeNull()
+	})
+})

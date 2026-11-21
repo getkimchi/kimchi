@@ -3,16 +3,32 @@
  * upgrade PR. Missing steps are listed as "not run" rather than silently omitted, so a reviewer can
  * tell an unproven area from a passing one.
  */
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { BumpResult } from "./bump.ts"
 import type { LiveReport } from "./live/cli.ts"
 import { renderLive } from "./live/render.ts"
 import type { ClassifiedChange } from "./surface.ts"
-import { compareVerify, readVerify } from "./verify.ts"
+import { compareVerify, readVerify, type VerifyResult } from "./verify.ts"
 
 function readOpt<T>(path: string): T | null {
 	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as T) : null
+}
+
+/**
+ * Merges every `verify-<label>*.json` in the run dir (e.g. `candidate`, `candidate-e2e`), so
+ * suites run in separate passes land in one table. A later file's result for a suite wins.
+ */
+export function readVerifyGroup(outDir: string, label: string): VerifyResult | null {
+	if (!existsSync(outDir)) return null
+	const files = readdirSync(outDir)
+		.filter((f) => f === `verify-${label}.json` || (f.startsWith(`verify-${label}-`) && f.endsWith(".json")))
+		// The base pass first, then the extra passes in name order.
+		.sort((a, b) => (a === `verify-${label}.json` ? -1 : b === `verify-${label}.json` ? 1 : a.localeCompare(b)))
+	if (files.length === 0) return null
+	const bySuite = new Map<string, VerifyResult["results"][number]>()
+	for (const f of files) for (const r of readVerify(join(outDir, f))?.results ?? []) bySuite.set(r.suite, r)
+	return { label, results: [...bySuite.values()] }
 }
 
 const mark = (ok: boolean | null) => (ok === null ? "—" : ok ? "✅" : "❌")
@@ -40,8 +56,8 @@ export function renderEvidence(outDir: string, _repoRoot: string): string {
 	const surface = readOpt<{ from: string; to: string; changes: ClassifiedChange[]; pass: boolean }>(
 		join(outDir, "surface.json"),
 	)
-	const candidate = readVerify(join(outDir, "verify-candidate.json"))
-	const baseline = readVerify(join(outDir, "verify-baseline.json"))
+	const candidate = readVerifyGroup(outDir, "candidate")
+	const baseline = readVerifyGroup(outDir, "baseline")
 	const live = readOpt<LiveReport>(join(outDir, "live", "live.json"))
 
 	const verifyCmp = candidate ? compareVerify(candidate, baseline) : []
