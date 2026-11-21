@@ -25,8 +25,14 @@ Cross-cutting upstream changes the rebaser must know:
 
 - **`Component.render()` returns `readonly string[]`, and `Container` returns the same cached
   array while its children are unchanged.** Mutating render output in place now corrupts
-  later frames. kimchi's `src/components/input-panel.ts` spliced `tui.render()`'s array and
-  now copies it first; every other site was type-only (signatures declare `readonly`).
+  later frames. Typecheck found `src/components/input-panel.ts` (spliced `tui.render()`'s
+  array). The TUI e2e suite found the ones typecheck could not see — prototype hooks typed
+  through `any`: `patchUserMessageRender` prefixed the cached array in place, so a resumed
+  session rendered `❯  ❯ …` past the terminal width and **crashed the TUI**
+  (`mcp-stdio` "resumed plan-mode session"), and the assistant hook appended "Worked for"
+  twice. Both (and the side-chat focus chrome) now copy before decorating; regression tests
+  in `tool-rendering.test.ts`. Rule for the next rebase: grep `originalRender.call` /
+  `render.call` and never write into the returned array.
 - **pi-ai's main entry no longer re-exports TypeBox's `Type`, and its `StringEnum` returns a
   pi-schema `Schema`** (TypeBox `Static` infers `unknown`). kimchi imports `Type` from
   `typebox` and uses `src/shared/string-enum.ts` (mirror of Pi's extension-view helper).

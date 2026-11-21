@@ -52,7 +52,8 @@ export function applyFocusChrome(target: DecoratableEditor, theme: Theme, option
 	}
 
 	target.render = function renderWithFocusChrome(this: DecoratableEditor, width: number) {
-		const lines = originalRender.call(this, width)
+		// Copy: pi-tui ≥1.6 components may return a cached array that must not be mutated.
+		const lines = [...originalRender.call(this, width)]
 		if (lines.length > 0) lines[0] = labelledBorder(lines[0], width, this.focused)
 		if (this.focused) return lines
 		// Unfocused: no fake cursor, and no hardware-cursor marker to steal the terminal cursor.
