@@ -86,8 +86,12 @@ export function flattenSchema(
 	return out
 }
 
-/** Inventory of an installed / unpacked `@earendil-works/pi-coding-agent` package directory. */
-export function inventory(pkgDir: string): Surface {
+/**
+ * Inventory of an installed / unpacked `@earendil-works/pi-coding-agent` package directory.
+ * `siblingDirs` (pi-ai, pi-tui, … of the same version) only contribute env vars: settings, commands
+ * and the extension API all live in the coding agent, but env reads move between packages.
+ */
+export function inventory(pkgDir: string, siblingDirs: string[] = []): Surface {
 	const dist = join(pkgDir, "dist")
 	const version = JSON.parse(read(join(pkgDir, "package.json")) || "{}").version ?? "unknown"
 	const extIndex = read(join(dist, "extensions", "index.js"))
@@ -109,8 +113,15 @@ export function inventory(pkgDir: string): Surface {
 	}
 
 	const env = new Set<string>()
-	for (const file of walkJs(dist, (r) => r.startsWith("bundle") || r.endsWith(".map"))) {
-		for (const v of matches(read(file), /\b(PI_[A-Z0-9_]{2,})\b/g)) env.add(v)
+	const envFiles = [dist, ...siblingDirs.map((d) => join(d, "dist"))].flatMap((d) =>
+		walkJs(d, (r) => r.startsWith("bundle") || r.endsWith(".map")),
+	)
+	for (const file of envFiles) {
+		// Env reads (`process.env.PI_X`, `env.PI_X`, `env["PI_X"]`) and string literals naming one
+		// (`flag("PI_X")`); bare identifiers such as the PI_ATTRIBUTION constant are not env vars.
+		const text = read(file)
+		for (const v of matches(text, /(?:process\.env\.|\benv\.|env\[["'])(PI_[A-Z0-9_]{2,})\b/g)) env.add(v)
+		for (const v of matches(text, /["'](PI_[A-Z0-9_]{2,})["']/g)) env.add(v)
 	}
 
 	const apiBlock = /export interface ExtensionAPI \{([\s\S]*?)\n\}/.exec(types)?.[1] ?? ""

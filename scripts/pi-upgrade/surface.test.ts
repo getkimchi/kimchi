@@ -22,7 +22,10 @@ function fakePi(version: string, opts: { commands: string[]; cacheWarming: strin
 			.map((s) => `if (args[0] === "${s.split(" ")[0]}" && args[1] === "${s.split(" ")[1]}") {}`)
 			.join("\n"),
 	)
-	w("dist/cli/args.js", `if (a === "--print") {} const env = process.env.PI_FOO`)
+	w(
+		"dist/cli/args.js",
+		`if (a === "--print") {} const env = process.env.PI_FOO; flag("PI_BAR"); export const PI_ATTRIBUTION = {}`,
+	)
 	w(
 		"schemas/settings.schema.json",
 		JSON.stringify({
@@ -45,7 +48,7 @@ describe("surface inventory", () => {
 		expect(Object.keys(after.slashCommand)).toEqual(["model", "share"])
 		expect(Object.keys(after.cliSubcommand)).toEqual(["auth login"])
 		expect(Object.keys(after.cliFlag)).toEqual(["print"])
-		expect(Object.keys(after.envVar)).toEqual(["PI_FOO"])
+		expect(Object.keys(after.envVar)).toEqual(["PI_BAR", "PI_FOO"])
 		expect(Object.keys(after.setting)).toEqual(["cacheWarming", "retry.enabled"])
 		expect(Object.keys(after.builtinExtension)).toEqual(["mcp"])
 	})

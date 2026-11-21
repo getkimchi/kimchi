@@ -24,6 +24,8 @@ import { DEFAULT_SUITES, FULL_SUITES, runVerify, SUITES, type SuiteName } from "
 const HERE = import.meta.dirname
 export const LOCK_PATH = join(HERE, "surface.lock.json")
 export const POLICY_PATH = join(HERE, "surface-policy.json")
+/** Pi packages whose env reads count toward the surface (kimchi pins them, see bump.ts). */
+const SURFACE_SIBLINGS = ["@earendil-works/pi-ai", "@earendil-works/pi-tui"]
 
 function readJson<T>(path: string): T {
 	return JSON.parse(readFileSync(path, "utf8")) as T
@@ -62,7 +64,10 @@ async function main(): Promise<void> {
 		case "surface": {
 			const lock = readJson<Surface>(LOCK_PATH)
 			const policy = readJson<SurfacePolicy>(POLICY_PATH)
-			const targetSurface = inventory(unpackPackage("@earendil-works/pi-coding-agent", target, cacheDir))
+			const targetSurface = inventory(
+				unpackPackage("@earendil-works/pi-coding-agent", target, cacheDir),
+				SURFACE_SIBLINGS.map((name) => unpackPackage(name, target, cacheDir)),
+			)
 			const changes = classify(diffSurface(lock, targetSurface), policy, repoRoot)
 			const problems = changes.filter((c) => c.problem)
 			const result = { from: lock.version, to: targetSurface.version, changes, pass: problems.length === 0 }
@@ -81,7 +86,11 @@ async function main(): Promise<void> {
 			return
 		}
 		case "lock": {
-			const surface = inventory(join(repoRoot, "node_modules", "@earendil-works", "pi-coding-agent"))
+			const nm = join(repoRoot, "node_modules")
+			const surface = inventory(
+				join(nm, "@earendil-works", "pi-coding-agent"),
+				SURFACE_SIBLINGS.map((name) => join(nm, name)),
+			)
 			writeFileSync(LOCK_PATH, `${JSON.stringify(surface, null, "\t")}\n`)
 			console.log(`surface.lock.json → ${surface.version}`)
 			return
