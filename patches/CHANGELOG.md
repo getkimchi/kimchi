@@ -79,6 +79,23 @@ Cross-cutting upstream changes the rebaser must know:
   wrappers) / CollapsibleText. Type-only; required because kimchi type-checks the adapter's
   TS sources against pi-tui 1.6. Removal: adapter upgrade.
 
+### Behaviour changes caught by kimchi's tripwire tests
+
+- **DROPPED — export template tree-walker rewrite** (`scripts/export-template-fixes.js`).
+  Pi 1.6's export template walks the session tree iteratively itself (sortChildren,
+  mapNodes, markActive); the conformance tripwire saw 0/3 anchors. Replaced by a witness
+  (`src/utils/export-template-iterative.test.ts`) that fails if a recursive walker returns.
+- **ACCEPTED — `/resume` search no longer typo-matches message text.** Typo-tolerant
+  (scattered) matching now applies to session name and folder only; messages and ids
+  match exactly. kimchi delegates search to upstream; the adapter test now exercises a
+  name typo.
+- **WITNESS FLIPPED — sanitized overflow text.** pi-ai 1.6 added a LiteLLM overflow
+  pattern (`/context window exceeded/i`) that kimchi's sanitized display text matches, so
+  upstream now starts overflow recovery from it alone. kimchi's raw-error restore stays
+  (covers sanitized errors without that phrase, e.g. the HTML 413 case).
+- **REVIEWED — reworded `edit` tool guidelines** (same intent; still curated out of
+  kimchi's prompt). Snapshot updated.
+
 ### Upstream surface decisions (scripts/pi-upgrade/surface-policy.json)
 
 `cacheWarming` default `streaming` → `idle` kept at `streaming` (seeded, user value wins);
