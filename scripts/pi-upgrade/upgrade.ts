@@ -5,6 +5,7 @@
  *
  *   node scripts/pi-upgrade/upgrade.ts surface   --target 1.6.0     # new upstream surface vs policy
  *   node scripts/pi-upgrade/upgrade.ts bump      --target 1.6.0     # pins + mechanical patch rebase
+ *   node scripts/pi-upgrade/upgrade.ts regen     --target 1.6.0     # rebuild patches after hand-resolving .rej
  *   node scripts/pi-upgrade/upgrade.ts verify    [--suites a,b|full] [--label candidate|baseline]
  *   node scripts/pi-upgrade/upgrade.ts lock                          # re-snapshot surface.lock.json
  *   node scripts/pi-upgrade/upgrade.ts evidence  --target 1.6.0     # aggregate → evidence.md
@@ -12,10 +13,10 @@
  * Live checks (real model, MCP matrix, continuity) live in scripts/pi-upgrade/live/cli.ts.
  * Steps exchange JSON in --out (default .kimchi/pi-upgrade/run-<target>/).
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
-import { readPinnedPi, runBump, unpackPackage } from "./bump.ts"
+import { PI_PACKAGES, patchFileName, readPinnedPi, regeneratePatch, runBump, unpackPackage } from "./bump.ts"
 import { renderEvidence } from "./evidence.ts"
 import { classify, diffSurface, inventory, type Surface, type SurfacePolicy } from "./surface.ts"
 import { DEFAULT_SUITES, FULL_SUITES, runVerify, SUITES, type SuiteName } from "./verify.ts"
@@ -97,6 +98,17 @@ async function main(): Promise<void> {
 			process.exitCode = r.clean ? 0 : 3
 			return
 		}
+		case "regen": {
+			// After resolving conflicts by hand in <out>/rebase/<pkg>/: rebuild patches/<pkg>@<target>.patch.
+			for (const { name, patched } of PI_PACKAGES) {
+				if (!patched) continue
+				const workDir = join(outDir, "rebase", name.replace("/", "__"))
+				if (!existsSync(workDir)) continue
+				const { files } = regeneratePatch(workDir, join(repoRoot, "patches", patchFileName(name, target)))
+				console.log(`${name}: patch regenerated (${files} files)`)
+			}
+			return
+		}
 		case "verify": {
 			const r = await runVerify({
 				repoRoot,
@@ -116,7 +128,7 @@ async function main(): Promise<void> {
 		}
 		default:
 			console.error(
-				"usage: node scripts/pi-upgrade/upgrade.ts <surface|lock|bump|verify|evidence> [--target X.Y.Z] [--out dir]",
+				"usage: node scripts/pi-upgrade/upgrade.ts <surface|lock|bump|regen|verify|evidence> [--target X.Y.Z] [--out dir]",
 			)
 			process.exit(2)
 	}

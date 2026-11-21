@@ -207,6 +207,24 @@ export function bumpManifests(repoRoot: string, baseline: string, target: string
 	return changes
 }
 
+/**
+ * After conflicts were resolved by hand in a rebase work dir, rebuilds the target patch from it,
+ * keeping the maintenance header. Refuses while `.rej` / `.missing.patch` leftovers remain.
+ */
+export function regeneratePatch(workDir: string, patchPath: string): { files: number } {
+	const leftovers = listFiles(workDir).filter((f) => f.endsWith(".rej") || f.endsWith(".missing.patch"))
+	if (leftovers.length > 0) throw new Error(`unresolved in ${workDir}: ${leftovers.join(", ")}`)
+	const header = existsSync(patchPath) ? splitPatch(readFileSync(patchPath, "utf8")).header : ""
+	sh("git", ["add", "-A", "--", ".", ":!**/*.orig"], workDir)
+	const diff = sh(
+		"git",
+		["diff", "--cached", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"],
+		workDir,
+	).out
+	writeFileSync(patchPath, `${header}${diff}`)
+	return { files: splitPatch(diff).sections.length }
+}
+
 export function readPinnedPi(repoRoot: string): string {
 	const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"))
 	const v = pkg.dependencies?.["@earendil-works/pi-coding-agent"]
