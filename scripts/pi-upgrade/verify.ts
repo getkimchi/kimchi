@@ -14,6 +14,8 @@ export const SUITES = {
 	typecheck: ["pnpm", ["run", "typecheck"]],
 	unit: ["pnpm", ["run", "test"]],
 	"pi-upgrade": ["pnpm", ["run", "test:pi-upgrade"]],
+	// Go helper the binary bundles; build:binary fails without it.
+	"proxy-helper": ["pnpm", ["run", "build:proxy-helper"]],
 	binary: ["pnpm", ["run", "build:binary"]],
 	smoke: ["pnpm", ["run", "test:smoke"]],
 	"acp-wire": ["pnpm", ["run", "check:acp-wire"]],
@@ -123,7 +125,7 @@ export async function runVerify(opts: {
 			`[verify:${opts.label}] ${suite}: ${r.pass ? "pass" : `FAIL (exit ${r.exitCode})`} in ${Math.round(r.durationMs / 1000)}s`,
 		)
 		results.push(r)
-		if (!r.pass && (suite === "install" || suite === "binary" || !opts.keepGoing)) break
+		if (!r.pass && (suite === "install" || suite === "proxy-helper" || suite === "binary" || !opts.keepGoing)) break
 	}
 	const result = { label: opts.label, results }
 	writeFileSync(join(opts.outDir, `verify-${opts.label}.json`), JSON.stringify(result, null, 2))
