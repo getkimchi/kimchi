@@ -1,5 +1,5 @@
 # Patch: Kimchi stroke rendering, narrow-terminal hardening, and selection
-# soft-wrap glue tracking for pi-tui 1.3.0
+# soft-wrap glue tracking for pi-tui 1.6.0
 #
 # Tracking: https://github.com/getkimchi/kimchi/issues/863
 # Upstream: none yet. No matching upstream issue exists for the selection

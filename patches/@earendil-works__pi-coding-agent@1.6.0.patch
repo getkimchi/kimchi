@@ -1,4 +1,4 @@
-# Patch: Kimchi runtime and UI integrations for pi-coding-agent 1.3.0
+# Patch: Kimchi runtime and UI integrations for pi-coding-agent 1.6.0
 #
 # Tracking: optimistic-echo hunks: earendil-works/pi#9115 (upstream feature
 #   request for exactly this — submitted-message echo before pre-flight —

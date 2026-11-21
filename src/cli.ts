@@ -56,6 +56,7 @@ import {
 	DEFAULT_SKILL_PATHS,
 	ensureBuiltinCodemodeDisabled,
 	ensureBuiltinMcpDisabled,
+	ensureCacheWarmingDefault,
 	ensureHideThinkingBlockDefault,
 	ensureQuietStartupDefault,
 	firstRunSettingsDefaults,
@@ -777,6 +778,7 @@ async function cliMain(): Promise<void> {
 				if (ensureQuietStartupDefault(existing)) changed = true
 				if (ensureBuiltinMcpDisabled(existing)) changed = true
 				if (ensureBuiltinCodemodeDisabled(existing)) changed = true
+				if (ensureCacheWarmingDefault(existing)) changed = true
 				const upgraded = upgradeLegacyRetrySettings(existing.retry)
 				if (upgraded) {
 					existing.retry = upgraded

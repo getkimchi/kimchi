@@ -29,6 +29,24 @@ describe("dispatchSubcommand", () => {
 		expect(logSpy).toHaveBeenCalled()
 	})
 
+	// Pi 1.6 added `pi auth login|logout`; kimchi intercepts it (surface-policy.json:
+	// cliSubcommand:auth login) so it never reaches Pi's provider-credential flow.
+	it.each([["auth", "login"], ["auth", "logout"], ["auth", "login", "anthropic"], ["auth"]])(
+		"intercepts Pi's auth subcommand: %s",
+		async (...args) => {
+			const result = await dispatchSubcommand(args)
+			expect(result).toEqual({ kind: "handled", exitCode: 2 })
+			expect(String(errSpy.mock.calls.at(-1)?.[0])).toMatch(/not available/)
+		},
+	)
+
+	it("does not list the auth interceptor in help", async () => {
+		await dispatchSubcommand(["--help"])
+		const out = logSpy.mock.calls.map((c) => String(c[0])).join("\n")
+		expect(out).not.toMatch(/kimchi auth\b/)
+		expect(out).toMatch(/kimchi login/)
+	})
+
 	it("falls through when no args are given", async () => {
 		const result = await dispatchSubcommand([])
 		expect(result).toEqual({ kind: "fallthrough" })
