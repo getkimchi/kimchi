@@ -96,10 +96,17 @@ file, and the suites are the real check.
 ### 5. Deterministic suites
 
 `verify` runs `install, lint, typecheck, unit, pi-upgrade, proxy-helper, binary, smoke, acp-wire`
-by default (`--suites full` adds the ACP, MCP and TUI e2e suites). Run it once on master with
-`--label baseline`: failures that already happen on master in that environment (sandbox
-networking, missing sudo, IPv6) are reported as *pre-existing* and only failures new on the
-candidate count.
+by default; `--suites full` adds the ACP, MCP and TUI e2e suites. **An upgrade PR needs `full`**
+(the e2e passes can run separately, e.g. `--label candidate-e2e --suites e2e-acp,e2e-mcp-acp,e2e-mcp,e2e-tui`;
+`evidence` merges every `verify-candidate*` pass). Run the same suites once on master with
+`--label baseline` / `baseline-e2e`: failures that already happen on master in that environment
+(sandbox networking, missing sudo, IPv6 loopback for OAuth callbacks) are reported as
+*pre-existing* and only failures new on the candidate count.
+
+Why `full` is not optional: in the 1.6 upgrade, typecheck, unit, smoke and the whole live check
+passed while the TUI crashed on `/resume` (a kimchi render hook mutated pi-tui 1.6's cached
+render array — reached through an `any`-typed prototype, so invisible to the type checker, and
+print-mode live runs never render the TUI). Only the `mcp-stdio` TUI e2e caught it.
 
 ### 6. Live checks
 
