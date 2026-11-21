@@ -591,9 +591,10 @@ export function patchAssistantMessageRender(): void {
 			) {
 				return cached.lines
 			}
-			const lines: string[] = originalRender.call(this, width)
-			if (!Array.isArray(lines) || lines.length === 0) return lines
-			appendWorkedDurationWidget(lines, durationMs)
+			const rendered: readonly string[] = originalRender.call(this, width)
+			if (!Array.isArray(rendered) || rendered.length === 0) return rendered
+			// Copy: pi-tui ≥1.6 returns the Container's cached array (see patchUserMessageRender).
+			const lines = appendWorkedDurationWidget([...rendered], durationMs)
 			component[MESSAGE_RENDER_CACHE] = {
 				width,
 				style: renderStyleGeneration,
@@ -610,10 +611,9 @@ export function patchAssistantMessageRender(): void {
 			return lines
 		}
 		// Streaming (or pre-message): uncached, but still widget-decorated.
-		const lines: string[] = originalRender.call(this, width)
-		if (!Array.isArray(lines) || lines.length === 0) return lines
-		appendWorkedDurationWidget(lines, message?.[WORKED_DURATION_KEY])
-		return lines
+		const rendered: readonly string[] = originalRender.call(this, width)
+		if (!Array.isArray(rendered) || rendered.length === 0) return rendered
+		return appendWorkedDurationWidget([...rendered], message?.[WORKED_DURATION_KEY])
 	}
 	proto[ASSISTANT_MESSAGE_PATCH_FLAG] = true
 }
@@ -674,8 +674,11 @@ export function patchUserMessageRender(): void {
 		const prefixW = visibleWidth(prefix)
 		// Render content narrower so all lines fit when we prepend the indent.
 		const innerWidth = Math.max(1, width - prefixW)
-		const lines: string[] = originalRender.call(this, innerWidth)
-		if (!Array.isArray(lines) || lines.length === 0) return lines
+		const rendered: readonly string[] = originalRender.call(this, innerWidth)
+		if (!Array.isArray(rendered) || rendered.length === 0) return rendered
+		// pi-tui ≥1.6: Container.render() returns its cached array — prefixing it in
+		// place made the next uncached render prefix it again ("❯  ❯ …", over width).
+		const lines = [...rendered]
 		const indent = " ".repeat(prefixW)
 		const hasBg = typeof theme?.bg === "function"
 		for (let i = 0; i < lines.length; i++) {
