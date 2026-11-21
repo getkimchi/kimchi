@@ -197,6 +197,21 @@ export function ensureHideThinkingBlockDefault(settings: Record<string, unknown>
 }
 
 /**
+ * Keep Pi's pre-1.6 prompt-cache warming behaviour. Pi 1.6 changed the
+ * `cacheWarming` default from "streaming" to "idle", which keeps eligible
+ * caches warm for up to 30 minutes between runs with extra (billed) refresh
+ * requests. Adopting that is a product decision, not part of a version bump,
+ * so kimchi seeds "streaming" when the key is absent; an explicit user value
+ * (including "idle" or "off") is left alone. See scripts/pi-upgrade/surface-policy.json.
+ */
+export const CACHE_WARMING_DEFAULT = "streaming"
+export function ensureCacheWarmingDefault(settings: Record<string, unknown>): boolean {
+	if ("cacheWarming" in settings) return false
+	settings.cacheWarming = CACHE_WARMING_DEFAULT
+	return true
+}
+
+/**
  * Seed quietStartup when absent so settings.json files predating this default
 
  * (or otherwise missing the key) don't fall back to pi's verbose startup

@@ -8,6 +8,7 @@ import {
 	clearApiKey,
 	ensureBuiltinCodemodeDisabled,
 	ensureBuiltinMcpDisabled,
+	ensureCacheWarmingDefault,
 	ensureHideThinkingBlockDefault,
 	ensureQuietStartupDefault,
 	firstRunSettingsDefaults,
@@ -1932,6 +1933,20 @@ describe("ensureQuietStartupDefault", () => {
 		const verbose = { quietStartup: false }
 		expect(ensureQuietStartupDefault(verbose)).toBe(false)
 		expect(verbose.quietStartup).toBe(false)
+	})
+})
+
+describe("ensureCacheWarmingDefault", () => {
+	it("keeps Pi's pre-1.6 streaming-only warming when the key is absent", () => {
+		const settings: Record<string, unknown> = { quietStartup: true }
+		expect(ensureCacheWarmingDefault(settings)).toBe(true)
+		expect(settings.cacheWarming).toBe("streaming")
+	})
+
+	it.each(["idle", "off", "streaming"])("leaves an explicit %s alone", (value) => {
+		const settings: Record<string, unknown> = { cacheWarming: value }
+		expect(ensureCacheWarmingDefault(settings)).toBe(false)
+		expect(settings.cacheWarming).toBe(value)
 	})
 })
 

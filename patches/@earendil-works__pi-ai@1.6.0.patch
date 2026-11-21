@@ -1,18 +1,15 @@
-# Patch: Kimchi compatibility fixes for pi-ai 1.3.0
+# Patch: Kimchi compatibility fixes for pi-ai 1.6.0
 #
 # Tracking: none yet. No matching upstream issue exists; report these
 # changes to https://github.com/earendil-works/pi before the next upgrade.
 # Changes:
-#   - Accept JSON-encoded array/object tool arguments (including {} as an empty
-#     array) in coercePrimitiveByType.
-#   - Run coerceWithJsonSchema before Value.Convert, and wrap conversion errors
-#     with the received arguments so models can self-correct.
-#   - Drop upstream's TYPEBOX_KIND guard so coercion also applies to
-#     TypeBox-defined schemas (Kimchi's own tools are TypeBox-defined). Both the
-#     guard and its then-unused declaration are removed on purpose.
+#   - decodeJsonEncoded() before pi-schema's parse(): decode JSON-encoded
+#     array/object tool arguments (and {} for an empty array) wherever the
+#     schema expects an array/object. pi-schema's coercion otherwise wraps
+#     '["a"]' into ['["a"]'] or rejects it (gate-validation.test.ts pins this).
 #   - Count LiteLLM cache_creation_tokens as cache writes.
-# Careful: validateToolArguments interleaves with upstream's
-#   normalizeOptionalNulls() - keep that call first when rebasing.
+# Careful: validateToolArguments is a single parse() since pi 1.5; keep the
+#   decode step on a structuredClone so the transcript's arguments stay intact.
 # Removal: delete each hunk when the pinned Pi release provides that behavior.
 # History: see patches/CHANGELOG.md.
 #

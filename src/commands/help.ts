@@ -51,8 +51,9 @@ export async function printMergedHelp(): Promise<void> {
 	console.log()
 
 	console.log(bold("Subcommands:"))
-	const cmdPad = Math.max(...COMMANDS.map((c) => c.name.length)) + 4
-	for (const cmd of COMMANDS) {
+	const listed = COMMANDS.filter((c) => !c.hidden)
+	const cmdPad = Math.max(...listed.map((c) => c.name.length)) + 4
+	for (const cmd of listed) {
 		console.log(`  kimchi ${cmd.name.padEnd(cmdPad)}${cmd.summary}`)
 	}
 	console.log(`  kimchi ${"".padEnd(cmdPad)}${dim("(no subcommand)")} Launch the coding harness`)
