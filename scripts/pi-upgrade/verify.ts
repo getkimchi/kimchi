@@ -34,6 +34,7 @@ export const DEFAULT_SUITES: SuiteName[] = [
 	"typecheck",
 	"unit",
 	"pi-upgrade",
+	"proxy-helper",
 	"binary",
 	"smoke",
 	"acp-wire",

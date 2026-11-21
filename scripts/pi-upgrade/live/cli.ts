@@ -54,13 +54,21 @@ export function resolveRelease(spec: string, cacheDir: string): string {
 }
 
 function binaryVersion(bin: string): string {
+	let version: string
 	try {
-		return execFileSync(bin, ["--version"], {
+		version = execFileSync(bin, ["--version"], {
 			encoding: "utf8",
 			env: { ...process.env, KIMCHI_NO_UPDATE_CHECK: "1" },
 		}).trim()
 	} catch {
 		return "unknown"
+	}
+	// Local builds report 0.0.0; name the commit they were built from instead.
+	if (version !== "0.0.0") return version
+	try {
+		return `dev@${execFileSync("git", ["rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim()}`
+	} catch {
+		return "dev"
 	}
 }
 
