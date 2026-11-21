@@ -9,6 +9,7 @@ import type {
 	BashToolDetails,
 	ExtensionAPI,
 	GrepToolDetails,
+	KeybindingHints,
 	ReadToolDetails,
 	Theme,
 	ToolDefinition,
@@ -111,8 +112,11 @@ interface ThemeWithPrivate {
 	fgAnsi?: Map<string, string> | Record<string, string>
 }
 
-/** Context passed to tool renderers. This type is not exported from Pi. */
-export interface ToolRenderContext<TState = any, TArgs = any> {
+/**
+ * Context passed to tool renderers. Pi does not export this type (only its
+ * `KeybindingHints` base, added in 1.6), so the fields below mirror upstream.
+ */
+export interface ToolRenderContext<TState = any, TArgs = any> extends KeybindingHints {
 	/** Current tool call arguments. Shared across call/result renders for the same tool call. */
 	args: TArgs
 	/** Unique id for this tool execution. Stable across call/result renders for the same tool call. */

@@ -3,6 +3,7 @@ import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent"
 import type { Component } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import { createContext } from "./__mocks__/context.js"
+import { messageRenderOptions } from "./__mocks__/keybinding-hints.js"
 import { clearAutoRoutingState, setAutoRoutingState } from "./auto-model/state.js"
 import promptSummaryExtension, { holdPromptSummary, promptSummaryRenderer } from "./prompt-summary.js"
 
@@ -443,7 +444,7 @@ describe("prompt summary renderer", () => {
 				customType: "prompt-summary",
 				details,
 			} as unknown as Parameters<typeof promptSummaryRenderer>[0],
-			{ expanded: false, outputPad: 0 },
+			messageRenderOptions(false, 0),
 			theme,
 		)
 		return (component as Component | undefined)?.render(80).join("\n") ?? ""

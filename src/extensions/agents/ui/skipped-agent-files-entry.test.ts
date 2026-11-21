@@ -1,6 +1,7 @@
 import type { CustomEntry } from "@earendil-works/pi-coding-agent"
 import { Container, Spacer, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui"
 import { describe, expect, it, vi } from "vitest"
+import { entryRenderOptions } from "../../__mocks__/keybinding-hints.js"
 import {
 	createSkippedAgentFilesRenderer,
 	SKIPPED_AGENT_FILES_ENTRY,
@@ -28,9 +29,9 @@ function render(
 	data: unknown,
 	{ expanded = false, token = "start-1" }: { expanded?: boolean; token?: string | undefined } = {},
 	width = 80,
-): string[] | undefined {
+): readonly string[] | undefined {
 	const renderer = createSkippedAgentFilesRenderer(() => token)
-	return renderer(entry(data), { expanded }, theme)?.render(width)
+	return renderer(entry(data), entryRenderOptions(expanded), theme)?.render(width)
 }
 
 const one = [{ path: ".kimchi/agents/a.md", reason: "unexpected end of the stream" }]
@@ -69,7 +70,7 @@ describe("skipped agent files entry", () => {
 		// span would fall back to the default colour.
 		const paint = { fg: (colour: string, text: string) => `<${colour}>${text}</${colour}>` } as never
 		const renderer = createSkippedAgentFilesRenderer(() => "start-1")
-		const line = renderer(entry({ token: "start-1", files: one }), { expanded: false }, paint)?.render(80)[0]
+		const line = renderer(entry({ token: "start-1", files: one }), entryRenderOptions(false), paint)?.render(80)[0]
 
 		expect(line).toContain("<warning> ▸</warning>")
 	})
@@ -84,7 +85,7 @@ describe("skipped agent files entry", () => {
 	})
 
 	it("expands to the header, one line per file and the fix line", () => {
-		const lines = render({ token: "start-1", files: one }, { expanded: true }) ?? []
+		const lines = render({ token: "start-1", files: one }, entryRenderOptions(true)) ?? []
 
 		// The sentence is the same collapsed or expanded — only the marker and
 		// the hint change, so the count stays visible while reading the details.
@@ -100,7 +101,7 @@ describe("skipped agent files entry", () => {
 	it("paints only the header, leaving the details plain", () => {
 		const fg = vi.fn((_colour: string, text: string) => text)
 		const renderer = createSkippedAgentFilesRenderer(() => "start-1")
-		renderer(entry({ token: "start-1", files: one }), { expanded: true }, { fg } as never)?.render(80)
+		renderer(entry({ token: "start-1", files: one }), entryRenderOptions(true), { fg } as never)?.render(80)
 
 		const colours = fg.mock.calls.map(([colour]) => colour)
 		// The sentence and its marker, painted separately so a truncated
@@ -126,7 +127,7 @@ describe("skipped agent files entry", () => {
 						reason: "unexpected end of the stream, expected a closing bracket in the tools list",
 					},
 				]
-				const lines = render({ token: "start-1", files }, { expanded: true }, width) ?? []
+				const lines = render({ token: "start-1", files }, entryRenderOptions(true), width) ?? []
 
 				for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
 				expect(lines.length).toBeGreaterThan(1)
@@ -140,7 +141,7 @@ describe("skipped agent files entry", () => {
 					reason: "unexpected end of the stream, expected a closing bracket in the tools list",
 				},
 			]
-			const rows = (render({ token: "start-1", files }, { expanded: true }, 40) ?? []).slice(1, -1)
+			const rows = (render({ token: "start-1", files }, entryRenderOptions(true), 40) ?? []).slice(1, -1)
 
 			// One entry, several lines: the first indented like a row, the rest
 			// deeper so a wrapped row cannot be read as a second file. No blank
@@ -159,7 +160,7 @@ describe("skipped agent files entry", () => {
 					reason: "unexpected end of the stream, expected a closing bracket in the tools list",
 				},
 			]
-			const lines = render({ token: "start-1", files }, { expanded: true }, 8) ?? []
+			const lines = render({ token: "start-1", files }, entryRenderOptions(true), 8) ?? []
 
 			// Header, one row, one fix line — no dozens of wrapped fragments.
 			expect(lines).toHaveLength(3)
@@ -170,11 +171,11 @@ describe("skipped agent files entry", () => {
 		const data = { token: "start-1", files: one }
 		const mouse = (overrides: Partial<TuiMouseEvent> = {}) =>
 			({ type: "click", button: "left", x: 3, y: 0, ...overrides }) as TuiMouseEvent
-		const isExpanded = (lines: string[] | undefined) => (lines ?? []).some((line) => line.includes("a.md"))
+		const isExpanded = (lines: readonly string[] | undefined) => (lines ?? []).some((line) => line.includes("a.md"))
 
 		it("expands on a left click and collapses on the next one", () => {
 			const renderer = createSkippedAgentFilesRenderer(() => "start-1")
-			const line = renderer(entry(data), { expanded: false }, theme)
+			const line = renderer(entry(data), entryRenderOptions(false), theme)
 
 			expect(line?.handleMouse?.(mouse())).toEqual({ handled: true })
 			expect(isExpanded(line?.render(120))).toBe(true)
@@ -189,7 +190,7 @@ describe("skipped agent files entry", () => {
 
 		it("leaves presses, releases and other buttons to text selection and paste", () => {
 			const renderer = createSkippedAgentFilesRenderer(() => "start-1")
-			const line = renderer(entry(data), { expanded: false }, theme)
+			const line = renderer(entry(data), entryRenderOptions(false), theme)
 
 			expect(line?.handleMouse?.(mouse({ type: "press" }))).toBeUndefined()
 			expect(line?.handleMouse?.(mouse({ type: "release" }))).toBeUndefined()
@@ -201,15 +202,15 @@ describe("skipped agent files entry", () => {
 			// pi re-runs the renderer on invalidate (theme change, resize): the
 			// state must come back from the renderer, not the discarded component.
 			const renderer = createSkippedAgentFilesRenderer(() => "start-1")
-			renderer(entry(data), { expanded: false }, theme)?.handleMouse?.(mouse())
+			renderer(entry(data), entryRenderOptions(false), theme)?.handleMouse?.(mouse())
 
-			expect(isExpanded(renderer(entry(data), { expanded: false }, theme)?.render(120))).toBe(true)
+			expect(isExpanded(renderer(entry(data), entryRenderOptions(false), theme)?.render(120))).toBe(true)
 		})
 
 		it("targets the live child when clicking after an invalidated render", () => {
 			const renderer = createSkippedAgentFilesRenderer(() => "start-1")
 			const container = new Container()
-			const first = renderer(entry(data), { expanded: false }, theme)
+			const first = renderer(entry(data), entryRenderOptions(false), theme)
 			if (!first) throw new Error("Expected the initial notice renderer to produce a child")
 			container.addChild(new Spacer(1))
 			container.addChild(first)
@@ -220,7 +221,7 @@ describe("skipped agent files entry", () => {
 			expect(isExpanded(first.render(120))).toBe(true)
 			container.clear()
 			container.addChild(new Spacer(1))
-			const rebuilt = renderer(entry(data), { expanded: false }, theme)
+			const rebuilt = renderer(entry(data), entryRenderOptions(false), theme)
 			if (!rebuilt) throw new Error("Expected the invalidated notice renderer to produce a child")
 			container.addChild(rebuilt)
 
@@ -230,10 +231,10 @@ describe("skipped agent files entry", () => {
 
 		it("toggles only the clicked notice", () => {
 			const renderer = createSkippedAgentFilesRenderer(() => "start-1")
-			renderer(entry(data, "entry-1"), { expanded: false }, theme)?.handleMouse?.(mouse())
+			renderer(entry(data, "entry-1"), entryRenderOptions(false), theme)?.handleMouse?.(mouse())
 
-			expect(isExpanded(renderer(entry(data, "entry-1"), { expanded: false }, theme)?.render(120))).toBe(true)
-			expect(isExpanded(renderer(entry(data, "entry-2"), { expanded: false }, theme)?.render(120))).toBe(false)
+			expect(isExpanded(renderer(entry(data, "entry-1"), entryRenderOptions(false), theme)?.render(120))).toBe(true)
+			expect(isExpanded(renderer(entry(data, "entry-2"), entryRenderOptions(false), theme)?.render(120))).toBe(false)
 		})
 
 		// Click and ctrl+o share one state: whichever comes next flips the
@@ -241,34 +242,34 @@ describe("skipped agent files entry", () => {
 		// pi's shared toggle, which each ctrl+o press inverts.
 		it("closes with ctrl+o after being clicked open", () => {
 			const renderer = createSkippedAgentFilesRenderer(() => "start-1")
-			renderer(entry(data), { expanded: false }, theme)?.handleMouse?.(mouse())
+			renderer(entry(data), entryRenderOptions(false), theme)?.handleMouse?.(mouse())
 
-			const afterCtrlO = renderer(entry(data), { expanded: true }, theme)?.render(120)
+			const afterCtrlO = renderer(entry(data), entryRenderOptions(true), theme)?.render(120)
 			expect(isExpanded(afterCtrlO)).toBe(false)
 			expect(afterCtrlO?.[0]).toContain(EXPAND)
 			// …and the next press opens it again.
-			expect(isExpanded(renderer(entry(data), { expanded: false }, theme)?.render(120))).toBe(true)
+			expect(isExpanded(renderer(entry(data), entryRenderOptions(false), theme)?.render(120))).toBe(true)
 		})
 
 		it("closes with a click after being opened with ctrl+o", () => {
 			const renderer = createSkippedAgentFilesRenderer(() => "start-1")
-			const opened = renderer(entry(data), { expanded: true }, theme)
+			const opened = renderer(entry(data), entryRenderOptions(true), theme)
 			expect(isExpanded(opened?.render(120))).toBe(true)
 
 			opened?.handleMouse?.(mouse())
 			expect(isExpanded(opened?.render(120))).toBe(false)
 			// The click survives a rebuild, and ctrl+o then reopens the notice.
-			expect(isExpanded(renderer(entry(data), { expanded: true }, theme)?.render(120))).toBe(false)
-			expect(isExpanded(renderer(entry(data), { expanded: false }, theme)?.render(120))).toBe(true)
+			expect(isExpanded(renderer(entry(data), entryRenderOptions(true), theme)?.render(120))).toBe(false)
+			expect(isExpanded(renderer(entry(data), entryRenderOptions(false), theme)?.render(120))).toBe(true)
 		})
 
 		it("falls back in step with ctrl+o after a second click", () => {
 			const renderer = createSkippedAgentFilesRenderer(() => "start-1")
-			renderer(entry(data), { expanded: false }, theme)?.handleMouse?.(mouse())
-			renderer(entry(data), { expanded: false }, theme)?.handleMouse?.(mouse())
+			renderer(entry(data), entryRenderOptions(false), theme)?.handleMouse?.(mouse())
+			renderer(entry(data), entryRenderOptions(false), theme)?.handleMouse?.(mouse())
 
-			expect(isExpanded(renderer(entry(data), { expanded: false }, theme)?.render(120))).toBe(false)
-			expect(isExpanded(renderer(entry(data), { expanded: true }, theme)?.render(120))).toBe(true)
+			expect(isExpanded(renderer(entry(data), entryRenderOptions(false), theme)?.render(120))).toBe(false)
+			expect(isExpanded(renderer(entry(data), entryRenderOptions(true), theme)?.render(120))).toBe(true)
 		})
 	})
 
@@ -292,6 +293,6 @@ describe("skipped agent files entry", () => {
 	it("hides the notice when no session start has claimed a token yet", () => {
 		const renderer = createSkippedAgentFilesRenderer(() => undefined)
 
-		expect(renderer(entry({ token: "start-1", files: one }), { expanded: false }, theme)).toBeUndefined()
+		expect(renderer(entry({ token: "start-1", files: one }), entryRenderOptions(false), theme)).toBeUndefined()
 	})
 })

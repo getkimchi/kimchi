@@ -113,7 +113,7 @@ function messageTimestamp(component: object): number | undefined {
 }
 
 interface TimestampRenderable {
-	render(width: number): string[]
+	render(width: number): readonly string[]
 }
 
 /** Prepend role-labelled, right-aligned metadata outside content and ANSI zones. */
@@ -126,7 +126,7 @@ function patchTimestampRenderer(prototype: TimestampRenderable, label: string): 
 	}
 	patchedRenderers.add(prototype)
 
-	prototype.render = function timestampedRender(width: number): string[] {
+	prototype.render = function timestampedRender(width: number): readonly string[] {
 		const lines = originalRender.call(this, width)
 		if (!displayConfig.enabled || lines.length === 0) return lines
 		const timestamp = messageTimestamp(this)

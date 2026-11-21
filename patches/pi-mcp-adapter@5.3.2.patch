@@ -212,6 +212,13 @@
 #         when the panel opens. Refreshing a panel with ctrl+r must use the
 #         same overlay rather than the persistent cache alone. Remove when
 #         upstream shares the overlay across the panel refresh path too.
+#   - pi-tui 1.6 compat (2026-11, Pi 1.6.0 upgrade): Component.render()
+#     returns `readonly string[]` and Container returns a cached array. The
+#     McpPanelView / McpSetupPanelView (and their overlay wrappers) /
+#     CollapsibleText render signatures
+#     declare the readonly return type (type-only; none of them mutates the
+#     array it returns). Remove when the adapter is upgraded past a release
+#     built against pi-tui >= 1.6.
 
 diff --git a/agent-dir.ts b/agent-dir.ts
 index 089da2c3eb4768f1e8a213cb347d0e873e6303a4..70b62c58a61af76129b7c6875d0091faf8ad4007 100644
@@ -2181,6 +2188,50 @@ index 219c949f5de785a1e8ddc6927fcf366444862527..43ed93c9a86014a14129ca73490bccc0
  export const DEFAULT_MCP_OUTPUT_MAX_LINES = DEFAULT_MAX_LINES;
  export const DEFAULT_MCP_DETAILS_MAX_BYTES = 16 * 1024;
  const SCRIPT_PIPE_HINT_MIN_BYTES = 8 * 1024;
+diff --git a/mcp-panel.ts b/mcp-panel.ts
+index b2a4afe62d5c131224e86b1e1fa18b0886f96e8a..6839d88a567f0dd9f787a65d746b59c96aca4267 100644
+--- a/mcp-panel.ts
++++ b/mcp-panel.ts
+@@ -138,7 +138,7 @@ class McpPanelView implements Component {
+     private readonly theme: McpPanelTheme,
+   ) {}
+ 
+-  render(width: number): string[] {
++  render(width: number): readonly string[] {
+     const panelWidth = Math.max(0, width);
+     const innerWidth = Math.max(0, panelWidth - 2);
+     const state = this.getState();
+@@ -1125,7 +1125,7 @@ class McpPanel {
+     };
+   }
+ 
+-  render(width: number): string[] {
++  render(width: number): readonly string[] {
+     return this.view.render(width);
+   }
+ 
+diff --git a/mcp-setup-panel.ts b/mcp-setup-panel.ts
+index 4ff5b62cdd947d49a1ce9f539f74b81fc7e02793..e866df3106503e6ab98877e5f48b30e32fb54e0a 100644
+--- a/mcp-setup-panel.ts
++++ b/mcp-setup-panel.ts
+@@ -227,7 +227,7 @@ class McpSetupPanelView implements Component {
+     private readonly theme: McpPanelTheme,
+   ) {}
+ 
+-  render(width: number): string[] {
++  render(width: number): readonly string[] {
+     const panelWidth = Math.max(MIN_PANEL_WIDTH, width);
+     const innerWidth = panelWidth - 2;
+     const contentWidth = innerWidth - INSET * 2;
+@@ -1020,7 +1020,7 @@ export class McpSetupPanel {
+     };
+   }
+ 
+-  render(width: number): string[] {
++  render(width: number): readonly string[] {
+     return this.view.render(width);
+   }
+ 
 diff --git a/mcp-tasks.ts b/mcp-tasks.ts
 index 88ffa8dd3719442b8f51cdb8ea50ff718b86cba9..0e4e09d71a0656464658fce03b7a68e259bcd184 100644
 --- a/mcp-tasks.ts
@@ -2863,6 +2914,28 @@ index 3c4c4b44b3fd4c7012bce98f2abad91e5feba663..15cced2d61dcf40b632699875d24b3d0
        ...(annotations !== undefined ? { annotations } : {}),
      });
    }
+diff --git a/tool-result-renderer.ts b/tool-result-renderer.ts
+index bb543fb4d2b52aac1076204030572dd350a30ac7..6058af1e08869604e2e8c4397bc5d653c5613714 100644
+--- a/tool-result-renderer.ts
++++ b/tool-result-renderer.ts
+@@ -139,7 +139,7 @@ class CollapsibleText implements Component {
+   private readonly fullText: Text;
+   private readonly footerText: Text;
+   private collapsedText: { charBudget: number; fullyIncluded: boolean; text: Text } | null = null;
+-  private collapsedRender: { width: number; charBudget: number; lines: string[] } | null = null;
++  private collapsedRender: { width: number; charBudget: number; lines: readonly string[] } | null = null;
+ 
+   constructor(
+     private readonly text: string,
+@@ -153,7 +153,7 @@ class CollapsibleText implements Component {
+     this.footerText = new Text(`${ellipsis}\n${expandHint}`, 0, 0);
+   }
+ 
+-  render(width: number): string[] {
++  render(width: number): readonly string[] {
+     if (this.expanded) {
+       return this.fullText.render(width);
+     }
 diff --git a/types.ts b/types.ts
 index 6fdf19b5c9cf9f0d54b2b0c1418db74703a95fcd..1949c73c052bbae605d398f4e2e88fddf288b3ab 100644
 --- a/types.ts

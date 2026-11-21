@@ -69,7 +69,7 @@ describe("help overlay — narrow terminals", () => {
 	for (const width of [1, 2, 3, 4, 5, 8, 10, 16, 24]) {
 		it(`renders without crashing or overflowing at width ${width}`, async () => {
 			const component = await mountHelpOverlay()
-			let lines: string[] = []
+			let lines: readonly string[] = []
 			expect(() => {
 				lines = component.render(width)
 			}).not.toThrow()

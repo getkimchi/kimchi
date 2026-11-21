@@ -24,7 +24,7 @@ const UTC_LABEL = "2026-11-23 13:04:05 GMT+0"
 const SGR_RE = new RegExp(`${"\x1b"}\\[[0-9;]*m`, "g")
 const stripSgr = (line: string): string => line.replace(SGR_RE, "")
 
-function expectTimestampRow(lines: string[], role: string, timestamp: string | undefined = UTC_LABEL): void {
+function expectTimestampRow(lines: readonly string[], role: string, timestamp: string | undefined = UTC_LABEL): void {
 	expect(timestamp).toBeDefined()
 	const row = stripSgr(lines[0] ?? "")
 	expect(row.startsWith(`${role} ·`)).toBe(true)

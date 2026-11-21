@@ -49,7 +49,7 @@ export default function (pi: ExtensionAPI) {
 			tuiRef = tui
 			const text = new Text("", 1, 1)
 			return {
-				render(width: number): string[] {
+				render(width: number): readonly string[] {
 					const tools = pi.getActiveTools().filter((n) => n.includes("_"))
 					if (tools.length === 0) {
 						text.setText("")

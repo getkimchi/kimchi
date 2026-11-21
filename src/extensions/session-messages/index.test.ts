@@ -9,6 +9,7 @@ import type { AutocompleteSuggestions } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createContext, createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { messageRenderOptions } from "../__mocks__/keybinding-hints.js"
 import { testTheme } from "../__mocks__/theme.js"
 import { listSubagents, messageSubagent } from "../agents/index.js"
 import type { AgentRecord } from "../agents/personas/types.js"
@@ -178,7 +179,7 @@ describe("session-messages", () => {
 		const screen = stripVTControlCharacters(
 			render(
 				{ details: { from: "a1 [000001]", text: "Run the tests, please." } } as never,
-				{ expanded: false, outputPad: 1 },
+				messageRenderOptions(false, 1),
 				testTheme,
 			)
 				?.render(80)
@@ -196,7 +197,7 @@ describe("session-messages", () => {
 			stripVTControlCharacters(
 				render(
 					{ details: { from: "a1 [000001]", text: "Run the tests, please.\nThen send me the failures." } } as never,
-					{ expanded, outputPad: 1 },
+					messageRenderOptions(expanded, 1),
 					testTheme,
 				)
 					?.render(80)
@@ -357,7 +358,7 @@ describe("session-messages", () => {
 		const [card] = vi.mocked(a1.harness.sendMessage).mock.calls[0]
 		const render = a1.harness.registerMessageRenderer.mock.calls.find(([type]) => type === CROSS_SESSION_SENT_TYPE)?.[1]
 		const screen = stripVTControlCharacters(
-			render?.(card as never, { expanded: false, outputPad: 1 }, testTheme)
+			render?.(card as never, messageRenderOptions(false, 1), testTheme)
 				?.render(80)
 				.join("\n") ?? "",
 		)

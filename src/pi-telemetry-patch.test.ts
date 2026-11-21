@@ -1,8 +1,11 @@
 import { InteractiveMode } from "@earendil-works/pi-coding-agent"
 import { afterEach, describe, expect, it, vi } from "vitest"
-// Direct dist import: mergeProviderAttributionHeaders is not re-exported from
-// the package root (exports map). Same pattern as model-selector-table.test.ts.
-import { mergeProviderAttributionHeaders } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/provider-attribution.js"
+// Direct dist imports: neither helper is re-exported from its package root
+// (exports map). Same pattern as model-selector-table.test.ts. Pi 1.6 replaced
+// core/provider-attribution.js with a client identity (User-Agent + attribution)
+// that pi-ai turns into per-provider headers.
+import { getAttributionHeaders } from "../node_modules/@earendil-works/pi-ai/dist/utils/identity.js"
+import { getClientIdentity } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/client-identity.js"
 import { applyPiTelemetryPatch } from "./pi-telemetry-patch.js"
 
 // biome-ignore lint/suspicious/noExplicitAny: private upstream prototype mutation
@@ -71,12 +74,13 @@ describe("applyPiTelemetryPatch", () => {
 		// Before: with no kill switch, requests routed through OpenRouter are
 		// stamped with pi's attribution headers.
 		delete process.env.PI_TELEMETRY
-		const open = mergeProviderAttributionHeaders(openRouterModel, settingsManager, undefined)
-		expect(open?.["HTTP-Referer"]).toBe("https://pi.dev")
-		expect(open?.["X-OpenRouter-Title"]).toBe("pi")
+		const open = getAttributionHeaders(openRouterModel, getClientIdentity(settingsManager))
+		expect(open["HTTP-Referer"]).toBe("https://pi.dev")
+		expect(open["X-OpenRouter-Title"]).toBe("pi")
 
 		// After: the kill switch removes them entirely.
 		process.env.PI_TELEMETRY = "0"
-		expect(mergeProviderAttributionHeaders(openRouterModel, settingsManager, undefined)).toBeUndefined()
+		expect(getClientIdentity(settingsManager).attribution).toBeNull()
+		expect(getAttributionHeaders(openRouterModel, getClientIdentity(settingsManager))).toEqual({})
 	})
 })
