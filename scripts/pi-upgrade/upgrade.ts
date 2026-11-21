@@ -1,0 +1,130 @@
+#!/usr/bin/env node
+/**
+ * Pi upgrade executor: the steps a cloud session runs to move kimchi to a new Pi version and
+ * prove it. See docs/pi-upgrade/README.md.
+ *
+ *   node scripts/pi-upgrade/upgrade.ts surface   --target 1.6.0     # new upstream surface vs policy
+ *   node scripts/pi-upgrade/upgrade.ts bump      --target 1.6.0     # pins + mechanical patch rebase
+ *   node scripts/pi-upgrade/upgrade.ts verify    [--suites a,b|full] [--label candidate|baseline]
+ *   node scripts/pi-upgrade/upgrade.ts lock                          # re-snapshot surface.lock.json
+ *   node scripts/pi-upgrade/upgrade.ts evidence  --target 1.6.0     # aggregate → evidence.md
+ *
+ * Live checks (real model, MCP matrix, continuity) live in scripts/pi-upgrade/live/cli.ts.
+ * Steps exchange JSON in --out (default .kimchi/pi-upgrade/run-<target>/).
+ */
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { join, resolve } from "node:path"
+import { parseArgs } from "node:util"
+import { readPinnedPi, runBump, unpackPackage } from "./bump.ts"
+import { renderEvidence } from "./evidence.ts"
+import { classify, diffSurface, inventory, type Surface, type SurfacePolicy } from "./surface.ts"
+import { DEFAULT_SUITES, FULL_SUITES, runVerify, SUITES, type SuiteName } from "./verify.ts"
+
+const HERE = import.meta.dirname
+export const LOCK_PATH = join(HERE, "surface.lock.json")
+export const POLICY_PATH = join(HERE, "surface-policy.json")
+
+function readJson<T>(path: string): T {
+	return JSON.parse(readFileSync(path, "utf8")) as T
+}
+
+function parseSuites(v: string | undefined): SuiteName[] {
+	if (!v) return DEFAULT_SUITES
+	if (v === "full") return FULL_SUITES
+	const list = v.split(",").map((s) => s.trim()) as SuiteName[]
+	for (const s of list)
+		if (!(s in SUITES)) throw new Error(`unknown suite ${s} (known: ${Object.keys(SUITES).join(", ")})`)
+	return list
+}
+
+async function main(): Promise<void> {
+	const { values, positionals } = parseArgs({
+		allowPositionals: true,
+		options: {
+			repo: { type: "string" },
+			target: { type: "string" },
+			out: { type: "string" },
+			cache: { type: "string" },
+			suites: { type: "string" },
+			label: { type: "string", default: "candidate" },
+			"keep-going": { type: "boolean", default: true },
+		},
+	})
+	const step = positionals[0]
+	const repoRoot = resolve(values.repo ?? process.cwd())
+	const target = values.target ?? readPinnedPi(repoRoot)
+	const outDir = resolve(values.out ?? join(repoRoot, ".kimchi/pi-upgrade", `run-${target}`))
+	const cacheDir = resolve(values.cache ?? join(repoRoot, ".kimchi/pi-upgrade/cache/pkgs"))
+	mkdirSync(outDir, { recursive: true })
+
+	switch (step) {
+		case "surface": {
+			const lock = readJson<Surface>(LOCK_PATH)
+			const policy = readJson<SurfacePolicy>(POLICY_PATH)
+			const targetSurface = inventory(unpackPackage("@earendil-works/pi-coding-agent", target, cacheDir))
+			const changes = classify(diffSurface(lock, targetSurface), policy, repoRoot)
+			const problems = changes.filter((c) => c.problem)
+			const result = { from: lock.version, to: targetSurface.version, changes, pass: problems.length === 0 }
+			writeFileSync(join(outDir, "surface.json"), JSON.stringify(result, null, 2))
+			for (const c of changes) {
+				console.log(
+					`${c.problem ? "✗" : "✓"} ${c.kind.padEnd(7)} ${c.category}:${c.id} ${c.policy ? `→ ${c.policy.decision}` : ""} ${c.problem ?? ""}`,
+				)
+			}
+			console.log(
+				result.pass
+					? "surface: every change has a decision"
+					: `surface: ${problems.length} undecided change(s) — add them to surface-policy.json`,
+			)
+			process.exitCode = result.pass ? 0 : 1
+			return
+		}
+		case "lock": {
+			const surface = inventory(join(repoRoot, "node_modules", "@earendil-works", "pi-coding-agent"))
+			writeFileSync(LOCK_PATH, `${JSON.stringify(surface, null, "\t")}\n`)
+			console.log(`surface.lock.json → ${surface.version}`)
+			return
+		}
+		case "bump": {
+			if (!values.target) throw new Error("--target is required")
+			const r = runBump({ repoRoot, target: values.target, outDir, cacheDir })
+			for (const p of r.patches) {
+				console.log(
+					`${p.pkg}: ${p.files.length} files, ${p.conflicts} conflicting hunk(s)${p.conflicts ? ` — see ${p.workDir}` : ""}`,
+				)
+				for (const f of p.files) if (f.result !== "exact") console.log(`   ${f.result.padEnd(12)} ${f.file}`)
+			}
+			process.exitCode = r.clean ? 0 : 3
+			return
+		}
+		case "verify": {
+			const r = await runVerify({
+				repoRoot,
+				outDir,
+				label: values.label,
+				suites: parseSuites(values.suites),
+				keepGoing: values["keep-going"],
+			})
+			process.exitCode = r.results.every((x) => x.pass) ? 0 : 1
+			return
+		}
+		case "evidence": {
+			const md = renderEvidence(outDir, repoRoot)
+			writeFileSync(join(outDir, "evidence.md"), md)
+			console.log(md)
+			return
+		}
+		default:
+			console.error(
+				"usage: node scripts/pi-upgrade/upgrade.ts <surface|lock|bump|verify|evidence> [--target X.Y.Z] [--out dir]",
+			)
+			process.exit(2)
+	}
+}
+
+if (process.argv[1] === import.meta.filename) {
+	main().catch((err) => {
+		console.error(err instanceof Error ? (err.stack ?? err.message) : err)
+		process.exit(1)
+	})
+}

@@ -1,0 +1,14 @@
+{
+	"builtinExtension:mcp": {
+		"decision": "disable",
+		"reason": "kimchi runs MCP through pi-mcp-adapter; moving to Pi's built-in MCP is a separate migration, never part of a version bump. Seeded as -builtin:mcp at launch.",
+		"enforcedBy": "src/config.test.ts",
+		"since": "1.3.0"
+	},
+	"builtinExtension:codemode": {
+		"decision": "disable",
+		"reason": "kimchi loads its own guided codemode extension; the replaceable built-in would conflict. Seeded as -builtin:codemode.",
+		"enforcedBy": "src/config.test.ts",
+		"since": "1.3.0"
+	}
+}

@@ -1,0 +1,150 @@
+/**
+ * Aggregates every step's JSON in a run dir into one markdown evidence report — the body of the
+ * upgrade PR. Missing steps are listed as "not run" rather than silently omitted, so a reviewer can
+ * tell an unproven area from a passing one.
+ */
+import { existsSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+import type { BumpResult } from "./bump.ts"
+import type { LiveReport } from "./live/cli.ts"
+import { renderLive } from "./live/render.ts"
+import type { ClassifiedChange } from "./surface.ts"
+import { compareVerify, readVerify } from "./verify.ts"
+
+function readOpt<T>(path: string): T | null {
+	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as T) : null
+}
+
+const mark = (ok: boolean | null) => (ok === null ? "—" : ok ? "✅" : "❌")
+
+export interface ManualCheck {
+	area: string
+	why: string
+}
+
+/**
+ * Areas the automated flow does not cover; the upgrade PR lists them as an explicit checklist.
+ * Taken from what past upgrades (#1206, #1440) had to verify by hand.
+ */
+export const MANUAL_CHECKS: ManualCheck[] = [
+	{ area: "Interactive TUI smoke (fullscreen + regular)", why: "rendering patches; e2e-tui covers flows, not looks" },
+	{ area: "IDE / ACP client (IntelliJ or Zed) one turn + resume", why: "ACP e2e uses a permissive reference client" },
+	{ area: "`kimchi login` / SSO and model picker", why: "real auth flows are not scripted" },
+	{ area: "MCP OAuth server (label `mcp-e2e-live`)", why: "credentialed renewal runs only on the labelled CI job" },
+	{ area: "ferment / ferment-v2 one short run", why: "long-running orchestration, not in the live matrix" },
+]
+
+export function renderEvidence(outDir: string, _repoRoot: string): string {
+	const out: string[] = []
+	const bump = readOpt<BumpResult>(join(outDir, "bump.json"))
+	const surface = readOpt<{ from: string; to: string; changes: ClassifiedChange[]; pass: boolean }>(
+		join(outDir, "surface.json"),
+	)
+	const candidate = readVerify(join(outDir, "verify-candidate.json"))
+	const baseline = readVerify(join(outDir, "verify-baseline.json"))
+	const live = readOpt<LiveReport>(join(outDir, "live", "live.json"))
+
+	const verifyCmp = candidate ? compareVerify(candidate, baseline) : []
+	const gates: [string, boolean | null, string][] = [
+		[
+			"Upstream surface classified",
+			surface ? surface.pass : null,
+			surface ? `${surface.changes.length} change(s) ${surface.from} → ${surface.to}` : "not run",
+		],
+		[
+			"Patches rebased",
+			bump ? true : null,
+			bump
+				? `${bump.patches.reduce((n, p) => n + p.files.length, 0)} files; ${bump.patches.reduce((n, p) => n + p.conflicts, 0)} conflicting hunk(s) resolved by hand`
+				: "not run",
+		],
+		[
+			"Deterministic suites",
+			candidate ? verifyCmp.every((c) => c.verdict !== "new-failure") : null,
+			candidate ? verifyCmp.map((c) => `${c.suite}:${c.verdict}`).join(", ") : "not run",
+		],
+		[
+			"MCP matrix (probe)",
+			live?.probe ? live.probe.comparison.every((c) => !c.gating || c.verdict === "pass") : null,
+			live?.probe ? `${live.probe.comparison.length} servers` : "not run",
+		],
+		[
+			"Real-model scenarios (A/B)",
+			live?.ab ? live.ab.verdicts.every((v) => v.verdict !== "regression") : null,
+			live?.ab ? `${live.ab.verdicts.length} scenarios` : "not run",
+		],
+		[
+			"Upgrade continuity",
+			live?.continuity ? live.continuity.pass : null,
+			live?.continuity ? `${live.continuity.checks.length} checks` : "not run",
+		],
+	]
+	out.push(`## Pi upgrade evidence${bump ? `: ${bump.baseline} → ${bump.target}` : ""}`)
+	out.push("")
+	out.push("| Gate | Result | Detail |")
+	out.push("| --- | --- | --- |")
+	for (const [name, ok, detail] of gates) out.push(`| ${name} | ${mark(ok)} | ${detail} |`)
+	out.push("")
+
+	if (surface) {
+		out.push("### New upstream surface and decisions")
+		out.push("")
+		out.push("| Change | Item | Decision | Why | Enforced by |")
+		out.push("| --- | --- | --- | --- | --- |")
+		for (const c of surface.changes) {
+			const detail = c.kind === "changed" ? ` (${c.before} → ${c.after})` : ""
+			out.push(
+				`| ${c.kind} | \`${c.category}:${c.id}\`${detail} | ${c.policy?.decision ?? (c.kind === "removed" ? "—" : "**UNDECIDED**")} | ${c.problem ?? c.policy?.reason ?? ""} | ${c.policy?.enforcedBy ? `\`${c.policy.enforcedBy}\`` : ""} |`,
+			)
+		}
+		out.push("")
+	}
+
+	if (bump) {
+		out.push("### Patch rebase")
+		out.push("")
+		out.push("| Patch | Files | Exact | Fuzz (auto) | Conflict (hand) | Missing file |")
+		out.push("| --- | --- | --- | --- | --- | --- |")
+		for (const p of bump.patches) {
+			const n = (r: string) => p.files.filter((f) => f.result === r).length
+			out.push(
+				`| ${p.pkg} ${p.from} → ${p.to} | ${p.files.length} | ${n("exact")} | ${n("fuzz")} | ${n("conflict")} | ${n("missing-file")} |`,
+			)
+		}
+		const hand = bump.patches.flatMap((p) =>
+			p.files
+				.filter((f) => f.result === "conflict" || f.result === "missing-file")
+				.map((f) => `${p.pkg}: \`${f.file}\``),
+		)
+		if (hand.length > 0) {
+			out.push("")
+			out.push(`Hand-resolved: ${hand.join(", ")} — decisions in \`patches/CHANGELOG.md\`.`)
+		}
+		out.push("")
+	}
+
+	if (candidate) {
+		out.push("### Deterministic suites (candidate vs master baseline)")
+		out.push("")
+		out.push("| Suite | Candidate | Baseline | Verdict | New failures |")
+		out.push("| --- | --- | --- | --- | --- |")
+		for (const c of verifyCmp) {
+			const dur = candidate.results.find((r) => r.suite === c.suite)?.durationMs
+			out.push(
+				`| ${c.suite}${dur ? ` (${Math.round(dur / 1000)}s)` : ""} | ${mark(c.candidate)} | ${mark(c.baseline)} | ${c.verdict} | ${c.newFailures.slice(0, 5).join("<br>")} |`,
+			)
+		}
+		out.push("")
+	}
+
+	if (live) {
+		out.push(renderLive(live).replace(/^### /m, "### "))
+		out.push("")
+	}
+
+	out.push("### Manual checks before merge")
+	out.push("")
+	for (const m of MANUAL_CHECKS) out.push(`- [ ] ${m.area} — ${m.why}`)
+	out.push("")
+	return out.join("\n")
+}

@@ -1,0 +1,161 @@
+/**
+ * Deterministic verification suites for an upgrade candidate. Each suite is a repo script; the
+ * result records pass/fail, duration and a log path. When a baseline result (the same suites run
+ * on master) is given, only failures new on the candidate count against the gate — a suite that
+ * already fails on master is reported as pre-existing, not blamed on the upgrade.
+ */
+import { spawn } from "node:child_process"
+import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+
+export const SUITES = {
+	install: ["pnpm", ["install", "--frozen-lockfile=false"]],
+	lint: ["pnpm", ["run", "lint"]],
+	typecheck: ["pnpm", ["run", "typecheck"]],
+	unit: ["pnpm", ["run", "test"]],
+	"pi-upgrade": ["pnpm", ["run", "test:pi-upgrade"]],
+	binary: ["pnpm", ["run", "build:binary"]],
+	smoke: ["pnpm", ["run", "test:smoke"]],
+	"acp-wire": ["pnpm", ["run", "check:acp-wire"]],
+	"e2e-acp": ["pnpm", ["exec", "vitest", "run", "--config", "tests/e2e/acp/vitest.config.ts"]],
+	"e2e-tui": ["node", ["scripts/run-tui-e2e.js"]],
+	"e2e-mcp": ["pnpm", ["run", "test:e2e:mcp:tui"]],
+	"e2e-mcp-acp": ["pnpm", ["run", "test:e2e:mcp:acp"]],
+} as const satisfies Record<string, readonly [string, readonly string[]]>
+
+export type SuiteName = keyof typeof SUITES
+
+/** Order matters: later suites need the binary built by `binary`. */
+export const DEFAULT_SUITES: SuiteName[] = [
+	"install",
+	"lint",
+	"typecheck",
+	"unit",
+	"pi-upgrade",
+	"binary",
+	"smoke",
+	"acp-wire",
+]
+export const FULL_SUITES: SuiteName[] = [...DEFAULT_SUITES, "e2e-acp", "e2e-mcp-acp", "e2e-tui", "e2e-mcp"]
+
+export interface SuiteResult {
+	suite: SuiteName
+	pass: boolean
+	exitCode: number | null
+	durationMs: number
+	log: string
+	/** Last lines of the log, for the report. */
+	tail: string
+	/** Failing test names parsed from vitest / tui-test output, when available. */
+	failingTests: string[]
+}
+
+export interface VerifyResult {
+	label: string
+	results: SuiteResult[]
+}
+
+const ESC = String.fromCharCode(27)
+const stripAnsi = (s: string) =>
+	s
+		.split(ESC)
+		.map((part, i) => (i === 0 ? part : part.replace(/^\[[0-9;]*m/, "")))
+		.join("")
+
+/** Extracts failing test identifiers from vitest (`FAIL file > name`) and tui-test (`✘ … name`) logs. */
+export function parseFailingTests(log: string): string[] {
+	const out = new Set<string>()
+	for (const m of log.matchAll(/^\s*(?:FAIL|×|✗|✘)\s+(.+?)(?:\s+\d+ms)?$/gm)) {
+		const name = stripAnsi(m[1]).trim()
+		if (name && !/^\d+ (failed|tests?)/.test(name)) out.add(name)
+	}
+	return [...out].slice(0, 200)
+}
+
+function runSuite(suite: SuiteName, repoRoot: string, logDir: string): Promise<SuiteResult> {
+	const [cmd, args] = SUITES[suite]
+	const log = join(logDir, `${suite}.log`)
+	const stream = createWriteStream(log)
+	const started = Date.now()
+	const tail: string[] = []
+	let all = ""
+	return new Promise((resolve) => {
+		const child = spawn(cmd, [...args], { cwd: repoRoot, env: { ...process.env, CI: "1", FORCE_COLOR: "0" } })
+		const onData = (d: Buffer) => {
+			const s = String(d)
+			stream.write(s)
+			all += s
+			if (all.length > 4_000_000) all = all.slice(-2_000_000)
+		}
+		child.stdout.on("data", onData)
+		child.stderr.on("data", onData)
+		child.on("close", (code) => {
+			stream.end()
+			tail.push(...all.trimEnd().split("\n").slice(-25))
+			resolve({
+				suite,
+				pass: code === 0,
+				exitCode: code,
+				durationMs: Date.now() - started,
+				log,
+				tail: tail.join("\n"),
+				failingTests: code === 0 ? [] : parseFailingTests(all),
+			})
+		})
+	})
+}
+
+export async function runVerify(opts: {
+	repoRoot: string
+	outDir: string
+	label: string
+	suites: SuiteName[]
+	/** Keep running after a failed suite (except install/binary, which later suites need). */
+	keepGoing?: boolean
+}): Promise<VerifyResult> {
+	const logDir = join(opts.outDir, `verify-${opts.label}`)
+	mkdirSync(logDir, { recursive: true })
+	const results: SuiteResult[] = []
+	for (const suite of opts.suites) {
+		console.error(`[verify:${opts.label}] ${suite} …`)
+		const r = await runSuite(suite, opts.repoRoot, logDir)
+		console.error(
+			`[verify:${opts.label}] ${suite}: ${r.pass ? "pass" : `FAIL (exit ${r.exitCode})`} in ${Math.round(r.durationMs / 1000)}s`,
+		)
+		results.push(r)
+		if (!r.pass && (suite === "install" || suite === "binary" || !opts.keepGoing)) break
+	}
+	const result = { label: opts.label, results }
+	writeFileSync(join(opts.outDir, `verify-${opts.label}.json`), JSON.stringify(result, null, 2))
+	return result
+}
+
+export interface SuiteComparison {
+	suite: SuiteName
+	candidate: boolean | null
+	baseline: boolean | null
+	/** Failing tests on the candidate that do not fail on the baseline. */
+	newFailures: string[]
+	verdict: "pass" | "new-failure" | "pre-existing" | "fixed" | "not-run"
+}
+
+export function compareVerify(candidate: VerifyResult, baseline: VerifyResult | null): SuiteComparison[] {
+	const suites = [
+		...new Set([...candidate.results.map((r) => r.suite), ...(baseline?.results.map((r) => r.suite) ?? [])]),
+	]
+	return suites.map((suite) => {
+		const c = candidate.results.find((r) => r.suite === suite)
+		const b = baseline?.results.find((r) => r.suite === suite)
+		const newFailures = c && !c.pass ? c.failingTests.filter((t) => !(b?.failingTests ?? []).includes(t)) : []
+		let verdict: SuiteComparison["verdict"]
+		if (!c) verdict = "not-run"
+		else if (c.pass) verdict = b && !b.pass ? "fixed" : "pass"
+		else if (b && !b.pass && newFailures.length === 0) verdict = "pre-existing"
+		else verdict = "new-failure"
+		return { suite, candidate: c?.pass ?? null, baseline: b?.pass ?? null, newFailures, verdict }
+	})
+}
+
+export function readVerify(path: string): VerifyResult | null {
+	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as VerifyResult) : null
+}
