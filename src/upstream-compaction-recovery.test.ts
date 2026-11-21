@@ -1,5 +1,7 @@
 import { AgentSession } from "@earendil-works/pi-coding-agent"
 import { describe, expect, it, vi } from "vitest"
+// Deep import: isContextOverflow is not re-exported from pi-ai's package root.
+import { isContextOverflow } from "../node_modules/@earendil-works/pi-ai/dist/utils/overflow.js"
 import { getRawErrorMessage, preserveRawErrorMessage } from "./extensions/error-preservation.js"
 import { installCompactionRecoveryPatch } from "./upstream-retry-patch.js"
 
@@ -170,29 +172,24 @@ describe("end-to-end overflow recovery through the real upstream method", () => 
 		return session
 	}
 
-	function realCheckCompaction(session: unknown, message: Record<string, unknown>): Promise<boolean> {
-		const proto = AgentSession.prototype as unknown as Record<string, CheckCompaction>
-		return proto._checkCompaction.call(session, message)
-	}
-
-	it("skips overflow recovery when only the sanitized text is visible (regression witness)", async () => {
-		const compactionCalls: Array<{ reason: string; willRetry: boolean }> = []
-		const agentMessages = [
-			{ role: "user", content: [{ type: "text", text: "hi" }] },
-			{
-				role: "assistant",
-				stopReason: "error",
-				errorMessage: SANITIZED_OVERFLOW,
-				content: [],
-				timestamp: Date.now(),
-			},
-		]
-		const session = buildRealishSession({ compactionCalls, agentMessages })
-
-		const ran = await realCheckCompaction(session, agentMessages[1])
-
-		expect(ran).toBe(false)
-		expect(compactionCalls).toHaveLength(0)
+	// Witness flipped in the Pi 1.6 upgrade: up to pi 1.3 the sanitized display text
+	// hid the overflow from upstream (recovery never fired without kimchi's raw-error
+	// restore). pi-ai 1.6 added a LiteLLM pattern (/context window exceeded/i) that the
+	// sanitized text happens to match, so upstream now recognises it on its own. The
+	// restore below stays: it is what makes every other sanitized error (e.g. the
+	// HTML 413 case) recoverable, and it keeps the decision on the raw provider text.
+	it("pi ≥1.6 recognises the sanitized overflow text itself (regression witness)", () => {
+		const message = {
+			role: "assistant",
+			stopReason: "error",
+			errorMessage: SANITIZED_OVERFLOW,
+			content: [],
+			timestamp: Date.now(),
+		} as unknown as Parameters<typeof isContextOverflow>[0]
+		expect(isContextOverflow(message)).toBe(true)
+		expect(
+			isContextOverflow({ ...message, errorMessage: "The request could not be completed. Please retry your request." }),
+		).toBe(false)
 	})
 
 	it("fires overflow compact-and-retry when the raw error is preserved (the fix)", async () => {

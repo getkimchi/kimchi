@@ -344,7 +344,9 @@ describe("resume explorer using the upstream selector", () => {
 		"pooling",
 		'"connection pooling"',
 		"re:connection\\s+pooling",
-		"latncy",
+		// Typo-tolerant (scattered) matching: pi ≥1.6 applies it to the session name and
+		// folder only; message text and ids match exactly (a typo of "latency" no longer hits).
+		"sesneedl",
 		"/projects/kimchi",
 		"needle-id",
 	])("retains upstream search for %s and resumes the selected file", async (query) => {

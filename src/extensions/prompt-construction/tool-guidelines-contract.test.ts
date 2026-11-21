@@ -72,10 +72,8 @@ describe("tool guidelines contract (pi guidelines stay curated out)", () => {
 			[
 			  "Use read to examine files instead of cat or sed.",
 			  "You can inspect PI_* environment variables for current model and session details.",
-			  "Use edit for precise changes (edits[].oldText must match exactly)",
-			  "When changing multiple separate locations in one file, use one edit call with multiple entries in edits[] instead of multiple edit calls",
-			  "Each edits[].oldText is matched against the original file, not after earlier edits are applied. Do not emit overlapping or nested edits. Merge nearby changes into one edit.",
-			  "Keep edits[].oldText as small as possible while still being unique in the file. Do not pad with large unchanged regions.",
+			  "Use edit for targeted changes. Batch changes to one file in a single call.",
+			  "Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.",
 			  "Use write only for new files or complete rewrites.",
 			  "Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.",
 			]
