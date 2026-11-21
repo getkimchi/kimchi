@@ -28,12 +28,13 @@ describe("digestSession", () => {
 		expect(calledMcp(d, "memory")).toBe(false)
 		// proxy call that names only the prefixed tool
 		expect(calledMcp(d, "everything_v1", "echo")).toBe(true)
-		expect(calledMcp(d, "everything_v2")).toBe(false)
-		expect(d.mcpServersCalled).toEqual(["tickets_py2"])
+		// mcp__<server> call naming the prefixed tool
+		expect(calledMcp(d, "everything_v2", "echo")).toBe(true)
+		expect(d.mcpServersCalled).toEqual(["tickets_py2", "everything_v2"])
 	})
 
 	it("digests only lines appended after fromLine, keeping the header", () => {
-		const tail = digestSession(FIXTURE, 10)
+		const tail = digestSession(FIXTURE, 11)
 		expect(tail.sessionId).toBe("sess-1")
 		expect(tail.builds).toEqual(["1.38.0-dev"])
 		expect(tail.toolCalls).toEqual([])

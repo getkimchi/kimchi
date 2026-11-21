@@ -40,7 +40,11 @@ type Entry = Record<string, unknown>
 
 function mcpRouting(name: string, args: Record<string, unknown>): { server?: string; tool?: string } {
 	if (name.startsWith("mcp__")) {
-		return { server: name.slice("mcp__".length), tool: typeof args.tool === "string" ? args.tool : undefined }
+		const server = name.slice("mcp__".length)
+		let tool = typeof args.tool === "string" ? args.tool : undefined
+		// The tool may be given by its prefixed name here too (`<server>_<tool>`).
+		if (tool?.startsWith(`${server}_`)) tool = tool.slice(server.length + 1)
+		return { server, tool }
 	}
 	if (name === "mcp" && (typeof args.server === "string" || typeof args.tool === "string")) {
 		const server = typeof args.server === "string" ? args.server : undefined
