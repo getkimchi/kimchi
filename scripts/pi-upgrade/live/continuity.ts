@@ -228,6 +228,8 @@ export async function runContinuity(opts: {
 	add("rollback", "release still recalls the codeword", d3.lastAssistantText.includes(codeword), undefined, false)
 
 	const final = digestSession(sessionFile)
+	const offModel = final.models.filter((m) => m !== env.model)
+	add("candidate-resume", `every response from ${env.model}`, offModel.length === 0, offModel.join(", "))
 	writeFileSync(
 		join(root, "digest.json"),
 		JSON.stringify({ step1: d1, step2: d2, step3: d3 } satisfies Record<string, SessionDigest>, null, 2),

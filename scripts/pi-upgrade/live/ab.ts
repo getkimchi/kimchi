@@ -63,6 +63,8 @@ async function runAttempt(
 	else {
 		digest = digestSession(sessionFile)
 		writeFileSync(join(root, "digest.json"), JSON.stringify(digest, null, 2))
+		const offModel = digest.models.filter((m) => m !== env.model)
+		if (offModel.length > 0) failures.push(`answered by ${offModel.join(", ")} instead of ${env.model}`)
 		const result = scenario.check(env, digest)
 		failures.push(...result.failures)
 	}

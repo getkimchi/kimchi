@@ -30,6 +30,8 @@ export interface SessionDigest {
 	skillsLoaded: string[]
 	mcpServersCalled: string[]
 	usage: { input: number; output: number }
+	/** `provider/model` of every assistant response; the harness pins one model (no auto routing). */
+	models: string[]
 	entryTypes: Record<string, number>
 	lastAssistantText: string
 }
@@ -70,6 +72,7 @@ export function digestSession(file: string, fromLine = 0): SessionDigest {
 		skillsLoaded: [],
 		mcpServersCalled: [],
 		usage: { input: 0, output: 0 },
+		models: [],
 		entryTypes: {},
 		lastAssistantText: "",
 	}
@@ -96,6 +99,7 @@ export function digestSession(file: string, fromLine = 0): SessionDigest {
 		if (m.role === "user") digest.userPrompts++
 		if (m.role === "assistant") {
 			digest.assistantMessages++
+			if (typeof m.provider === "string" && typeof m.model === "string") digest.models.push(`${m.provider}/${m.model}`)
 			if (m.stopReason === "error" || m.stopReason === "aborted") {
 				digest.assistantErrors.push(String(m.errorMessage ?? m.stopReason))
 			}
@@ -132,6 +136,7 @@ export function digestSession(file: string, fromLine = 0): SessionDigest {
 		}
 	}
 	digest.skillsLoaded = [...new Set(digest.skillsLoaded)]
+	digest.models = [...new Set(digest.models)]
 	digest.mcpServersCalled = [
 		...new Set(
 			digest.toolCalls.filter((c) => c.mcpServer && c.mcpTool && c.isError === false).map((c) => c.mcpServer as string),

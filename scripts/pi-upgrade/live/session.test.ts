@@ -15,6 +15,7 @@ describe("digestSession", () => {
 		expect(d.assistantErrors).toEqual(["rate limited"])
 		expect(d.toolErrors).toBe(1)
 		expect(d.lastAssistantText).toBe("done")
+		expect(d.models).toEqual(["kimchi-dev/kimi-k3.1-pro"])
 	})
 
 	it("collects skills from auto-load entries and skill_view calls", () => {
