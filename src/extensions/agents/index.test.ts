@@ -262,6 +262,7 @@ import type { Component } from "@earendil-works/pi-tui"
 import { listBackgroundWork, stopBackgroundWork } from "../../shared/background-work.js"
 import { createContext, createLiveContext, createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { entryRenderOptions } from "../__mocks__/keybinding-hints.js"
 import { sessionHasImages } from "../model-guard.js"
 import { handleRemoteCompletion } from "../remote-run/post-completion.js"
 import agentsExtension from "./index.js"
@@ -2715,7 +2716,7 @@ describe("unparseable agent files", () => {
 		pi: ReturnType<typeof makeMockPi>,
 		data: SkippedAgentFilesEntryData,
 		expanded = false,
-	): string[] | undefined => {
+	): readonly string[] | undefined => {
 		const registered = vi
 			.mocked(pi.registerEntryRenderer)
 			.mock.calls.find(([customType]) => customType === SKIPPED_AGENT_FILES_ENTRY)?.[1]
@@ -2731,7 +2732,7 @@ describe("unparseable agent files", () => {
 				customType: SKIPPED_AGENT_FILES_ENTRY,
 				data,
 			},
-			{ expanded },
+			entryRenderOptions(expanded),
 			theme,
 		)?.render(120)
 	}

@@ -238,7 +238,7 @@ class SuppressibleStatusLine implements Component {
 		this.inner.invalidate()
 	}
 
-	render(width: number): string[] {
+	render(width: number): readonly string[] {
 		return isSessionModeOnboardingStatusLineSuppressed() ? [] : this.inner.render(width)
 	}
 }

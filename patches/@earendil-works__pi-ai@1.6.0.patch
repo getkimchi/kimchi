@@ -17,11 +17,11 @@
 # History: see patches/CHANGELOG.md.
 #
 diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
-index 0eeaffa968628593cf6e9f8648650149a97ed55b..bb01a06e4151936de9e8205651dbce6f77c4f104 100644
+index d68e67d..7d7b528 100644
 --- a/dist/api/openai-completions.js
 +++ b/dist/api/openai-completions.js
-@@ -1165,7 +1165,7 @@ function convertTools(tools, compat) {
- function parseChunkUsage(rawUsage, model) {
+@@ -1159,7 +1159,7 @@ function parseChunkUsage(
+ rawUsage, model) {
      const promptTokens = rawUsage.prompt_tokens || 0;
      const cacheReadTokens = rawUsage.prompt_tokens_details?.cached_tokens ?? rawUsage.prompt_cache_hit_tokens ?? rawUsage.cached_tokens ?? 0;
 -    const cacheWriteTokens = rawUsage.prompt_tokens_details?.cache_write_tokens || 0;
@@ -33,7 +33,7 @@ diff --git a/dist/cli.js b/dist/cli.js
 old mode 100644
 new mode 100755
 diff --git a/dist/utils/oauth-page.js b/dist/utils/oauth-page.js
-index e88fef3637b295d03261445908e10e08f5749c2a..5fa2c54db0f26b8900c64ce949c833817c64726d 100644
+index dd3794d..5fa2c54 100644
 --- a/dist/utils/oauth-page.js
 +++ b/dist/utils/oauth-page.js
 @@ -1,4 +1,4 @@
@@ -166,87 +166,65 @@ index e88fef3637b295d03261445908e10e08f5749c2a..5fa2c54db0f26b8900c64ce949c83381
  }
  //# sourceMappingURL=oauth-page.js.map
 diff --git a/dist/utils/validation.js b/dist/utils/validation.js
-index 272cf2b843c5690f3c755b0b6893b720a71e5243..82141129560b04a6fd093cd125194338db547252 100644
+index 621a0c1..486bc24 100644
 --- a/dist/utils/validation.js
 +++ b/dist/utils/validation.js
-@@ -1,7 +1,6 @@
- import { Compile } from "typebox/compile";
- import { Value } from "typebox/value";
- const validatorCache = new WeakMap();
--const TYPEBOX_KIND = Symbol.for("TypeBox.Kind");
- function getSchemaTypes(schema) {
-     if (typeof schema.type === "string") {
-         return [schema.type];
-@@ -108,6 +107,31 @@ function coercePrimitiveByType(value, type) {
-             }
-             return value;
-         }
-+        case "array": {
-+            if (typeof value === "string") {
-+                try {
-+                    const parsed = JSON.parse(value);
-+                    if (Array.isArray(parsed))
-+                        return parsed;
-+                }
-+                catch { }
-+            }
-+            if (typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length === 0) {
-+                return [];
-+            }
-+            return value;
+@@ -23,6 +23,49 @@ function formatValidationPath(pointer) {
+         .map((segment) => segment.replace(/~1/g, "/").replace(/~0/g, "~"))
+         .join(".");
+ }
++/**
++ * Kimchi: models (and ferment's nested tool args) often send arrays/objects JSON-encoded as strings,
++ * or `{}` for an empty array. pi-schema's coercion wraps such a string into a one-element array
++ * (`'["a"]'` -> `['["a"]']`) or rejects it, so decode them first wherever the schema expects an
++ * array or object. Walks object properties and array items; leaves everything else to parse().
++ */
++function schemaTypes(schema) {
++    if (!schema || typeof schema !== "object")
++        return [];
++    if (typeof schema.type === "string")
++        return [schema.type];
++    if (Array.isArray(schema.type))
++        return schema.type;
++    const variants = schema.anyOf ?? schema.oneOf;
++    return Array.isArray(variants) ? variants.flatMap(schemaTypes) : [];
++}
++function decodeJsonEncoded(value, schema) {
++    if (!schema || typeof schema !== "object")
++        return value;
++    const types = schemaTypes(schema);
++    if (typeof value === "string" && !types.includes("string") && (types.includes("array") || types.includes("object"))) {
++        try {
++            const parsed = JSON.parse(value);
++            if ((Array.isArray(parsed) && types.includes("array")) ||
++                (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) && types.includes("object")))
++                value = parsed;
 +        }
-+        case "object": {
-+            if (typeof value === "string") {
-+                try {
-+                    const parsed = JSON.parse(value);
-+                    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed))
-+                        return parsed;
-+                }
-+                catch { }
-+            }
-+            return value;
++        catch { }
++    }
++    if (types.includes("array") && !types.includes("object") && typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length === 0) {
++        return [];
++    }
++    if (Array.isArray(value) && schema.items && typeof schema.items === "object") {
++        return value.map((item) => decodeJsonEncoded(item, schema.items));
++    }
++    if (typeof value === "object" && value !== null && !Array.isArray(value) && schema.properties) {
++        for (const [key, prop] of Object.entries(schema.properties)) {
++            if (key in value)
++                value[key] = decodeJsonEncoded(value[key], prop);
 +        }
-         default:
-             return value;
-     }
-@@ -281,22 +305,27 @@ export function validateToolArguments(tool, toolCall) {
-     if (toolCall.argumentsError) {
++    }
++    return value;
++}
+ /**
+  * Finds a tool by name and validates the tool call arguments against its JSON Schema
+  * @param tools Array of tool definitions
+@@ -51,7 +94,7 @@ export function validateToolArguments(tool, toolCall) {
          throw new Error(`Invalid arguments for tool "${toolCall.name}": ${toolCall.argumentsError}`);
      }
--    const args = structuredClone(toolCall.arguments);
-+    let args = structuredClone(toolCall.arguments);
-     normalizeOptionalNulls(args, tool.parameters);
--    Value.Convert(tool.parameters, args);
-+    args = coerceWithJsonSchema(args, tool.parameters);
-+    try {
-+        Value.Convert(tool.parameters, args);
-+    }
-+    catch (conversionError) {
-+        const cause = conversionError instanceof Error ? conversionError.message : String(conversionError);
-+        throw new Error(`Validation failed for tool "${toolCall.name}": argument conversion failed: ${cause}\n\nReceived arguments:\n${JSON.stringify(toolCall.arguments, null, 2)}`);
-+    }
-     const validator = getValidator(tool.parameters);
--    if (!Object.getOwnPropertySymbols(tool.parameters).includes(TYPEBOX_KIND)) {
--        const coerced = coerceWithJsonSchema(args, tool.parameters);
--        if (coerced !== args) {
--            if (typeof args === "object" && args !== null && typeof coerced === "object" && coerced !== null) {
--                for (const key of Object.keys(args)) {
--                    delete args[key];
--                }
--                Object.assign(args, coerced);
--            }
--            else {
--                return validator.Check(coerced) ? coerced : args;
-+    const coerced = coerceWithJsonSchema(args, tool.parameters);
-+    if (coerced !== args) {
-+        if (typeof args === "object" && args !== null && typeof coerced === "object" && coerced !== null) {
-+            for (const key of Object.keys(args)) {
-+                delete args[key];
-             }
-+            Object.assign(args, coerced);
-+        }
-+        else {
-+            return validator.Check(coerced) ? coerced : args;
-         }
+     // A copy, so tools that modify their arguments never modify the tool call in the transcript.
+-    const result = getValidator(tool.parameters).parse(structuredClone(toolCall.arguments));
++    const result = getValidator(tool.parameters).parse(decodeJsonEncoded(structuredClone(toolCall.arguments), tool.parameters));
+     if (result.ok) {
+         return result.value;
      }
-     if (validator.Check(args)) {
