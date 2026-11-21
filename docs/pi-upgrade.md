@@ -155,6 +155,10 @@ Three checks:
      (the server reconnects after the upgrade), auto-load a skill, call an HTTP MCP server, append
      to the same file (same session id, both builds recorded in `kimchi_build` entries), with no
      assistant errors and `-builtin:mcp` still in settings;
+   - the candidate's **interactive TUI** opens the same session and `/resume`s it in place (pty,
+     no model call): it must render the transcript without crashing and without decoration
+     glitches. Print-mode runs never render the TUI; this step catches the 1.6 resume bug
+     (`❯  ❯`, then a width crash) that every print-mode check missed;
    - *rollback probe* (reported, not gating): the release resumes the session the candidate wrote
      — what a user does when they reinstall the previous version after a bad upgrade.
 

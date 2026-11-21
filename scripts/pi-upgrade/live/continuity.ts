@@ -21,6 +21,7 @@ import { createLiveEnv, type LiveEnv, readJsonl, runPrint, sessionFiles } from "
 import type { InstalledServers } from "./mcp-matrix.ts"
 import { ticketCode } from "./scenarios.ts"
 import { calledMcp, digestSession, type SessionDigest } from "./session.ts"
+import { openSessionInTui } from "./tui.ts"
 
 export interface ContinuityCheck {
 	step: "release-start" | "candidate-resume" | "rollback"
@@ -192,6 +193,19 @@ export async function runContinuity(opts: {
 	)
 	const settings = s2[".config/kimchi/harness/settings.json"]?.content ?? ""
 	add("candidate-resume", "built-in MCP stays disabled (-builtin:mcp)", settings.includes("-builtin:mcp"))
+
+	// The same session in the candidate's interactive TUI: renders the release-written
+	// transcript (no prompt, no model call) and must not crash.
+	const tui = await openSessionInTui(opts.candidate, env, sessionFile, { expectText: "Worked for" })
+	writeFileSync(join(root, "tui-screen.txt"), tui.screen)
+	add("candidate-resume", "TUI renders the resumed session", tui.rendered)
+	add("candidate-resume", "TUI does not crash on the resumed session", !tui.crashed, tui.crashExcerpt.split("\n")[2])
+	add(
+		"candidate-resume",
+		"TUI renders the resumed transcript without glitches",
+		tui.anomalies.length === 0,
+		tui.anomalies.join("; "),
+	)
 
 	// ── Step 3: rollback probe (not gating) ───────────────────────────────────
 	const lines2 = readJsonl(sessionFile).length
