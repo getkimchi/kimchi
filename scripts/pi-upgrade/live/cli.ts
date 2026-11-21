@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Live upgrade checks: released kimchi vs a locally built candidate, against a real model and a
- * matrix of real MCP servers. See docs/pi-upgrade/README.md (“Live checks”).
+ * matrix of real MCP servers. See docs/pi-upgrade.md (“Live checks”).
  *
  *   node scripts/pi-upgrade/live/cli.ts all --release latest --candidate dist/bin/kimchi
  *

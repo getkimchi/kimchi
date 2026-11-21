@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Pi upgrade executor: the steps a cloud session runs to move kimchi to a new Pi version and
- * prove it. See docs/pi-upgrade/README.md.
+ * prove it. See docs/pi-upgrade.md.
  *
  *   node scripts/pi-upgrade/upgrade.ts surface   --target 1.6.0     # new upstream surface vs policy
  *   node scripts/pi-upgrade/upgrade.ts bump      --target 1.6.0     # pins + mechanical patch rebase

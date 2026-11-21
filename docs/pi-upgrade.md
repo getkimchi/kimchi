@@ -1,0 +1,208 @@
+# Pi upgrades: flow, gates, evidence
+
+How kimchi moves to a new Pi (`@earendil-works/pi-*`) release and proves nothing broke, so an
+upgrade PR can be merged with confidence and upgrades can become a continuous, mostly automated
+habit instead of a quarterly fire drill.
+
+The tooling lives in `scripts/pi-upgrade/` (`pnpm pi-upgrade …`, `pnpm pi-upgrade:live …`).
+Detection — noticing that a new Pi version is ready and starting a cloud session — is a separate
+stage (the daily trigger in getkimchi/kimchi#1550) and out of scope here: this document starts
+when a session already runs in a cloud environment with the target version in hand.
+
+## Why upgrades break
+
+Three independent failure classes, each caught by a different gate:
+
+| Class | Example | Caught by |
+| --- | --- | --- |
+| **Patches rot.** kimchi patches Pi's `dist/` (`patches/*.patch`); upstream moves code. | 1.6 moved Markdown's per-line loop into a cached `renderBlock()`. | `bump` + typecheck + suites |
+| **Silent behaviour changes.** Upstream changes a default or contract; nothing fails to compile. | 1.6 changed `cacheWarming` to `idle` (extra billed requests between runs); 0.85.1's `setModel()` started persisting. | `surface` gate + live A/B |
+| **New upstream features that must stay off.** A feature that duplicates or conflicts with a kimchi one. | 1.3's built-in MCP vs `pi-mcp-adapter`; 1.6's `pi auth login` bypassing `kimchi login`. | `surface` gate (forces a decision + enforcement test) |
+
+On top of that, a real user upgrades *mid-session*: their session files, config, MCP servers and
+skills were written by the previous release. That is what the continuity check exercises.
+
+## The flow
+
+```mermaid
+flowchart TD
+  T[target version] --> S[surface: diff Pi's user-visible surface vs surface.lock.json]
+  T --> B[bump: move pins, rebase patches exact → fuzz]
+  B -->|conflicts .rej| A[coding agent resolves hunks, ports kimchi code]
+  A --> R[regen: rebuild patches from work dirs]
+  B -->|clean| I
+  R --> I[pnpm install + typecheck]
+  S -->|undecided change| D[decide: adopt / disable / defer / ignore<br/>disable ⇒ enforcement test]
+  D --> S
+  I --> V[verify: deterministic suites, candidate vs master baseline]
+  V --> L[live: MCP matrix probe · real-model A/B · upgrade continuity]
+  L --> E[evidence.md → upgrade PR body]
+  S -->|every change decided| E
+```
+
+| # | Step | Command | Kind | Gate |
+| --- | --- | --- | --- | --- |
+| 1 | Surface | `pnpm pi-upgrade surface --target X` | deterministic | every added/changed item has a decision in `surface-policy.json`; `disable` needs an existing `enforcedBy` test |
+| 2 | Bump | `pnpm pi-upgrade bump --target X` | deterministic | — (exit 3 = conflicts to resolve) |
+| 3 | Rework | coding agent (kimchi / Claude) in the cloud session | AI | typecheck clean |
+| 4 | Regen | `pnpm pi-upgrade regen` | deterministic | refuses while `.rej` remain |
+| 5 | Verify | `pnpm pi-upgrade verify --label candidate` (+ `--label baseline` on master) | deterministic | no *new* failures vs baseline |
+| 6 | Live | `pnpm pi-upgrade:live all --release latest --candidate dist/bin/kimchi` | real model + real MCP | no regression, continuity pass |
+| 7 | Lock | `pnpm pi-upgrade lock` | deterministic | — (reviewed surface moves to X) |
+| 8 | Evidence | `pnpm pi-upgrade evidence --target X` | deterministic | — (PR body) |
+
+Steps exchange JSON in `.kimchi/pi-upgrade/run-<target>/`, so any step can be re-run alone and a
+failed run keeps everything it produced.
+
+### 1. Surface gate
+
+`scripts/pi-upgrade/surface.ts` inventories what a Pi release exposes to kimchi users without a
+line of kimchi code changing: built-in extensions, slash commands, CLI subcommands and flags,
+settings (type + default + enum, from Pi's settings JSON schema), env vars Pi reads (coding agent,
+pi-ai, pi-tui), built-in tools, extension events and `ExtensionAPI` methods, keybinding actions.
+
+`surface.lock.json` is the inventory of the currently pinned version — the surface that has been
+reviewed. The gate diffs the target against it; each added or changed item needs an entry in
+`surface-policy.json`:
+
+| Decision | Meaning | Requirement |
+| --- | --- | --- |
+| `adopt` | ship it to users as-is | a reason |
+| `disable` | keep it off; adopting it is separate work | a reason **and** `enforcedBy`: an existing test that proves it stays off |
+| `defer` | off for now, revisit with a tracking issue | a reason |
+| `ignore` | not reachable in kimchi (e.g. only used by a disabled built-in) | a reason |
+
+This is the mechanism for "an upgrade must not switch on built-in MCP": a new built-in
+extension, a changed default or a new subcommand cannot ship without someone writing down why,
+and a `disable` cannot ship without a test. The lock moves to the new version in the upgrade PR
+(`pnpm pi-upgrade lock`), so the next upgrade only reviews what is new since.
+
+### 2–4. Bump, rework, regen
+
+`bump` rewrites the Pi pins in `package.json` and `pnpm-workspace.yaml`, then rebases each
+`patches/@earendil-works__*` file onto the target's pristine package: `git apply` first, then
+`patch --fuzz=3` (context drift absorbed automatically), and leaves true conflicts as `.rej`
+files in `.kimchi/pi-upgrade/run-<target>/rebase/<pkg>/`, a git repo of the target package.
+Maintenance headers (Changes / Tracking / Removal) are preserved.
+
+The coding agent then works through the `.rej` list in those work dirs (each is a normal git
+repo, so `git diff` shows the rebased state), fixes kimchi code until typecheck passes, records
+every PORTED / REWORKED / DROPPED decision in `patches/CHANGELOG.md`, and runs `regen`. Patches
+for non-Pi packages (e.g. `pi-mcp-adapter`) change only through `pnpm patch` / `patch-commit`.
+
+Fuzz can land a hunk in the wrong place without failing: the agent syntax-checks every patched
+file, and the suites are the real check.
+
+### 5. Deterministic suites
+
+`verify` runs `install, lint, typecheck, unit, pi-upgrade, proxy-helper, binary, smoke, acp-wire`
+by default (`--suites full` adds the ACP, MCP and TUI e2e suites). Run it once on master with
+`--label baseline`: failures that already happen on master in that environment (sandbox
+networking, missing sudo, IPv6) are reported as *pre-existing* and only failures new on the
+candidate count.
+
+### 6. Live checks
+
+`scripts/pi-upgrade/live/` runs the **released** kimchi (downloaded from GitHub releases) and the
+**candidate** (`dist/bin/kimchi`) side by side, each in a throwaway HOME, against a real model
+(`kimchi-dev/kimi-k3.1-pro` by default, `KIMCHI_API_KEY` required) and a real MCP matrix.
+
+**MCP matrix** (`live/mcp-matrix.ts`, every server pinned):
+
+| Server | Implementation | Transport | Why |
+| --- | --- | --- | --- |
+| `everything_v1` | server-everything 2025.11.25, TS SDK **1.x** | stdio | the SDK generation most deployed servers still run |
+| `everything_v2` | server-everything 2.3.1, TS SDK **2.x** | streamable HTTP | current SDK + HTTP sessions |
+| `memory` | server-memory 2.2.1 | stdio | stateful: state must survive the binary swap |
+| `filesystem` | server-filesystem 2.4.0 | stdio | most-installed reference server |
+| `tickets_py1` | `fixtures/mcp/ticket_server.py` on Python SDK **1.30** (`FastMCP`) | stdio | second SDK implementation, v1 |
+| `tickets_py2` | same file on Python SDK **2.3** (`MCPServer`) | streamable HTTP | Python v2 + HTTP |
+| `deepwiki` | mcp.deepwiki.com | remote HTTP | real third party (reported, never gating) |
+
+Three checks:
+
+1. **Probe** (`kimchi mcp probe --json --call …`, no model): every server must connect, list
+   tools and answer one call on both builds, with an identical tool inventory and schema hash.
+   Catches transport, handshake, schema-translation and adapter regressions deterministically.
+2. **Scenario A/B** (`live/scenarios.ts`): terminal-bench-style tasks in a small fixture project,
+   graded by deterministic checkers that read produced files and the session JSONL — never the
+   model's prose. Unforgeable values prove tools/skills ran: ticket codes are an HMAC only the
+   ticket server knows; the changelog tag exists only in a skill.
+
+   | Scenario | Proves |
+   | --- | --- |
+   | `code-fix` | core loop: run tests, read/edit/bash, fix two bugs without touching tests |
+   | `skill-model-invoked` | user skill discovery + `skill_view` + instructions followed |
+   | `skill-autoload-mcp-py1-stdio` | `triggers.prompt` auto-load + Python SDK 1.x stdio call |
+   | `mcp-py2-http` | Python SDK 2.x streamable HTTP; result reaches the model |
+   | `mcp-ts-sdk1-and-sdk2` | TS SDK 1.x stdio and 2.x HTTP in one turn |
+   | `mcp-memory-stateful` | a stateful server's store is mutated through kimchi |
+
+   Models are nondeterministic: each scenario gets up to 2 attempts per build. A **regression**
+   is "passes on release, fails every candidate attempt"; both-fail is reported, not blamed.
+3. **Upgrade continuity** (`live/continuity.ts`), one HOME for the whole story:
+   - *release* starts a session: fixes code, stores a nonce in the memory MCP server, uses a skill,
+     and is told a codeword that is never written anywhere but the conversation;
+   - the binary is swapped and the *candidate* resumes that exact session file (`--session`):
+     it must recall the codeword (history carried across builds), read the nonce back through MCP
+     (the server reconnects after the upgrade), auto-load a skill, call an HTTP MCP server, append
+     to the same file (same session id, both builds recorded in `kimchi_build` entries), with no
+     assistant errors and `-builtin:mcp` still in settings;
+   - *rollback probe* (reported, not gating): the release resumes the session the candidate wrote
+     — what a user does when they reinstall the previous version after a bad upgrade.
+
+   Config files are snapshotted around each step; any rewrite the new Pi makes to `settings.json`,
+   `config.json`, `mcp.json`, `models.json` (auth.json: hash only) shows up as a diff in the evidence.
+
+Harness validation: an A/A run (release vs itself) must pass every check — it measures checker
+correctness and model flakiness before a real candidate is judged. The first A/A run caught a
+checker bug (the adapter's `mcp` proxy names tools `<server>_<tool>`), not a product bug.
+
+### 7–8. Lock and evidence
+
+`evidence` aggregates every step into `evidence.md`, which is the PR body: gate table, surface
+decisions, patch rebase table, suites vs baseline, MCP matrix, A/B verdicts with token usage,
+continuity checks and config diffs, plus the manual checklist below. A step that did not run is
+shown as "not run" rather than omitted.
+
+## Running it in a cloud session
+
+```bash
+pnpm install
+pnpm pi-upgrade surface --target 1.6.0      # what is new upstream; decide in surface-policy.json
+pnpm pi-upgrade bump --target 1.6.0         # pins + mechanical patch rebase
+# resolve .kimchi/pi-upgrade/run-1.6.0/rebase/*/**/*.rej, fix kimchi code, then:
+pnpm pi-upgrade regen --target 1.6.0
+pnpm install --no-frozen-lockfile && pnpm run typecheck
+pnpm pi-upgrade verify --label candidate
+(git worktree add ../base origin/master && cd ../base && pnpm install && \
+  node scripts/pi-upgrade/upgrade.ts verify --label baseline --out "$OLDPWD/.kimchi/pi-upgrade/run-1.6.0")
+KIMCHI_API_KEY=… pnpm pi-upgrade:live all --release latest --candidate dist/bin/kimchi \
+  --out .kimchi/pi-upgrade/run-1.6.0/live
+pnpm pi-upgrade lock
+pnpm pi-upgrade evidence --target 1.6.0     # → .kimchi/pi-upgrade/run-1.6.0/evidence.md
+```
+
+Environment needs: Node 22+, pnpm, Go (proxy-helper), Bun (binary), `uv` (Python MCP SDKs),
+npm registry and PyPI, github.com release downloads, the model gateway, and `mcp.deepwiki.com`
+(optional). A live run costs roughly 150–250k input tokens.
+
+## Manual checks still required
+
+Not automated yet; the evidence lists them as a checklist:
+
+- interactive TUI look (fullscreen and regular), beyond what TUI e2e asserts;
+- one turn + resume in a real ACP client (IntelliJ or Zed) — the ACP e2e client accepts anything;
+- `kimchi login` / SSO and the model picker;
+- MCP OAuth renewal (`mcp-e2e-live` label: credentialed CI job);
+- one short ferment / ferment-v2 run.
+
+## Maintaining it
+
+- **New Pi package pinned in lockstep**: add it to `PI_PACKAGES` in `scripts/pi-upgrade/bump.ts`.
+- **New scenario**: add it to `live/scenarios.ts` with a deterministic checker and an
+  unforgeable expected value; run an A/A pass to calibrate before relying on it.
+- **MCP matrix change**: bump the pin in `live/mcp-matrix.ts` deliberately; tool inventories are
+  compared release vs candidate on the same pins, so a pin bump never shows up as a regression.
+- **A surface decision changes** (e.g. kimchi adopts built-in MCP): edit the policy entry and
+  remove its enforcement in the same PR as the feature work — never in an upgrade PR.
