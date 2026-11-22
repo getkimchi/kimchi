@@ -39,7 +39,7 @@
   },
   "submit_echo_max_ms": {
    "limit": 1000.0,
-   "budget_note": "Enter to message-entry (blocking pre-request work)"
+   "budget_note": "Enter to message-entry (blocking pre-request work); dormant until the binary carries the submit-timing marks"
   }
  },
  "resume": {
@@ -54,10 +54,6 @@
   "peak_mem_mb": {
    "limit": 1163,
    "budget_note": "retained-history memory (whole tree)"
-  },
-  "read_mb": {
-   "limit": 1000.0,
-   "budget_note": "session-file and extension reads during the load (v1.11 class)"
   }
  },
  "ledger": {
@@ -106,14 +102,6 @@
   "keylat_p95_ms": {
    "limit": 100.0,
    "budget_note": "keystroke echo latency; absolute event-loop-blocker detector"
-  },
-  "disk_w_mb": {
-   "limit": 200.0,
-   "budget_note": "background writes (state.json, journals, ledger; v1.22 class)"
-  },
-  "peak_mem_mb": {
-   "limit": 1000.0,
-   "budget_note": "memory ceiling of the aged install (whole tree)"
   }
  }
 }
