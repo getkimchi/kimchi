@@ -363,7 +363,7 @@ describe("shared file reconciliation", () => {
 		await vi.waitFor(() => expect(passInputs.length).toBe(1))
 		// The pass calls the channel's onError; the supervisor forwards it to the
 		// PR subscribers (the old reportError owner routing).
-		await passInputs[0].pullRequests!.onError!(lookupError)
+		await passInputs[0].pullRequests?.onError?.(lookupError)
 		expect(onError).toHaveBeenCalledExactlyOnceWith(lookupError)
 		expect(warn).not.toHaveBeenCalled()
 	})
