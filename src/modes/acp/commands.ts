@@ -2,6 +2,7 @@ import type { AvailableCommand } from "@agentclientprotocol/sdk/unstable"
 import type { AgentSession, ResourceLoader } from "@earendil-works/pi-coding-agent"
 
 import { isExperimentalFeaturesEnabled } from "../../extensions/experimental.js"
+import { FERMENT_LEGACY_COMMAND_NAME } from "../../extensions/ferment/resource-id.js"
 import { SLASH_COMMANDS } from "../../extensions/slash-commands.js"
 import {
 	type AcpSkillInfo,
@@ -54,6 +55,18 @@ export const AVAILABLE_COMMANDS: AcpAvailableCommand[] = [
 		input: { hint: "enable, disable or limit <number>; nothing shows the current choice." },
 	},
 ]
+
+/**
+ * `/ferment-legacy` is kept out of /help (SLASH_COMMANDS), so it is not in
+ * AVAILABLE_COMMANDS. It is always registered, by V1 or by its stub, and IDE
+ * users who used `/ferment <word>` before need to find it. The stub tells
+ * them how to turn legacy on.
+ */
+export const FERMENT_LEGACY_AVAILABLE_COMMAND: AvailableCommand = {
+	name: FERMENT_LEGACY_COMMAND_NAME,
+	description: "Legacy Ferment (V1). Off by default. Run it to see its status.",
+	input: { hint: 'A legacy command, such as list, new "Name", or switch <id>.' },
+}
 
 /**
  * Custom session-log entry recording a /compact command invocation.
@@ -115,6 +128,7 @@ export function composeAvailableCommands(
 				(name !== "session-messages" || sessionMessages) &&
 				(name !== "review" || review),
 		),
+		FERMENT_LEGACY_AVAILABLE_COMMAND,
 		...buildSkillAvailableCommands(Array.from(skillCommands.values())),
 	]
 }
