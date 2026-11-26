@@ -1282,14 +1282,18 @@ export class KimchiAcpAgent {
 			)
 		}
 		session.setThinkingLevel(thinkingLevel)
-		if (getClientOptedIntoModelThinking(this.clientCapabilities) && !modelVirtualIdentity(session.model)) {
-			const modelId = refFromModel(session.model)
-			record.thinkingLevelByModel.set(modelId, thinkingLevel)
-			session.sessionManager.appendCustomEntry(MODEL_THINKING_SELECTION_ENTRY_TYPE, {
-				modelId,
-				value: thinkingLevel,
-			})
-		}
+		this.rememberModelThinking(record, thinkingLevel)
+	}
+
+	/** Keep per-model Thinking memory aligned with both user and harness selections. */
+	private rememberModelThinking(record: SessionRecord, value: AgentSession["thinkingLevel"]): void {
+		const { session } = record
+		if (!session.model || !getClientOptedIntoModelThinking(this.clientCapabilities)) return
+		if (modelVirtualIdentity(session.model)) return
+		const modelId = refFromModel(session.model)
+		if (record.thinkingLevelByModel.get(modelId) === value) return
+		record.thinkingLevelByModel.set(modelId, value)
+		session.sessionManager.appendCustomEntry(MODEL_THINKING_SELECTION_ENTRY_TYPE, { modelId, value })
 	}
 
 	/** Resolve the current concrete model through session memory, then its
@@ -1309,11 +1313,7 @@ export class KimchiAcpAgent {
 		const thinkingLevel = parseModelThinkingLevel(clamped)
 		if (!thinkingLevel) return
 		if (session.thinkingLevel !== thinkingLevel) session.setThinkingLevel(thinkingLevel)
-		record.thinkingLevelByModel.set(modelId, thinkingLevel)
-		if (remembered !== thinkingLevel) {
-			// Pin the baseline too: later defaults must not rewrite this existing session.
-			session.sessionManager.appendCustomEntry(MODEL_THINKING_SELECTION_ENTRY_TYPE, { modelId, value: thinkingLevel })
-		}
+		this.rememberModelThinking(record, thinkingLevel)
 	}
 
 	private async doSetModel(record: SessionRecord, value: string, persist = true): Promise<string> {
@@ -3004,6 +3004,11 @@ export class KimchiAcpAgent {
 						emitRunEnd(this.conn, sessionId, stopReason)
 					}
 				}
+				return
+			}
+			case "thinking_level_changed": {
+				if (this.subagentRegistry.has(sessionId)) return
+				this.rememberModelThinking(entry, event.level)
 				return
 			}
 			case "message_start": {
