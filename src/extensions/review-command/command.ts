@@ -27,6 +27,7 @@ import {
 import { ReviewTargetError } from "../review-targets/types.js"
 import { acquireReviewOperation, type ReviewOperation, registerPendingReview } from "./active-runs.js"
 import { headlessEnvironmentGaps } from "./environment-gaps.js"
+import { createReviewEnvironmentPlanner } from "./environment-planner.js"
 import {
 	loadPreparedReviewManifest,
 	type PreparedReviewManifest,
@@ -379,7 +380,8 @@ async function runHeadless(
 			if (!tools.has(required))
 				throw new ReviewTargetError("missing_submit_tool", `Review startup is missing ${required}.`)
 		}
-		const settings = deps.readSettings(pi, SettingsManager.create(ctx.cwd, getAgentDir()))
+		const settingsManager = SettingsManager.create(ctx.cwd, getAgentDir())
+		const settings = deps.readSettings(pi, settingsManager)
 		report.scope(prepared.target)
 		if (wrapUp) {
 			const result = await deps.wrapUp({
@@ -423,6 +425,8 @@ async function runHeadless(
 			requiredLenses: settings.requiredLenses,
 			checkDefinitions: settings.checkDefinitions,
 			environment: settings.environment,
+			environmentPlanning: settings.environmentPlanning,
+			environmentPlanner: createReviewEnvironmentPlanner(settingsManager, getAgentDir()),
 			environmentValidationGaps: settings.environmentGaps,
 			environmentGaps: headlessEnvironmentGaps(),
 			deadline: prepared.deadlineMs,
@@ -471,7 +475,8 @@ async function runLocal(
 		// Bare pickers own Esc themselves; begin review cancellation once the
 		// picker is gone and before target snapshots or lock acquisition.
 		pending.captureInput()
-		const settings = deps.readSettings(pi, SettingsManager.create(ctx.cwd, getAgentDir()))
+		const settingsManager = SettingsManager.create(ctx.cwd, getAgentDir())
+		const settings = deps.readSettings(pi, settingsManager)
 		const directories = cliDirectories(ctx)
 		const target = await deps.resolveTarget(request, {
 			root: ctx.cwd,
@@ -501,6 +506,8 @@ async function runLocal(
 				requiredLenses: settings.requiredLenses,
 				checkDefinitions: settings.checkDefinitions,
 				environment: settings.environment,
+				environmentPlanning: settings.environmentPlanning,
+				environmentPlanner: createReviewEnvironmentPlanner(settingsManager, getAgentDir()),
 				environmentValidationGaps: settings.environmentGaps,
 				signal: operation.signal,
 				submitGraceMs: 1_000,

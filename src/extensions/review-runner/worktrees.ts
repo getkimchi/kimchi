@@ -394,6 +394,7 @@ class WorktreePool implements ReviewWorktreePool {
 			revision,
 			path,
 			pinnedSha: revisionSha(revision, this.manifest.baseSha, this.manifest.headSha),
+			transportDir: join(this.runDir, "coordinator-env"),
 			scratchDir: join(directory, "scratch"),
 			buildDir: join(directory, "build"),
 			cacheDir: join(directory, "cache"),
@@ -537,6 +538,7 @@ class WorktreePool implements ReviewWorktreePool {
 			const record = await withPreparationDescendantCleanup({
 				pidFile: join(worktree.scratchDir, `.preparation-${randomUUID()}.pid`),
 				signal,
+				privatePidNamespace: this.environmentBoundary.capabilities.preparationPidNamespace === true,
 				execute: ({ pidFile, signal: executionSignal, preparationId }) =>
 					executeReviewCommand(controller, {
 						command: shellCommand,
@@ -777,6 +779,7 @@ function executionEnvironmentBoundary(
 		kind: boundary.kind,
 		capabilities: {
 			...capabilities,
+			hostProcessesVisible: boundary.kind === "unshare-net" || !boundary.preparationPidNamespace,
 			...(boundary.preparationPidNamespace === undefined
 				? {}
 				: { preparationPidNamespace: boundary.preparationPidNamespace }),
@@ -807,6 +810,8 @@ export async function createReviewWorktreePool(options: ReviewWorktreeOptions): 
 		runDir = join(rootParent, `${safeName(basename(repository))}-${randomUUID()}`)
 		await mkdir(runDir, { mode: 0o700 })
 		const scope = options.target.scope
+		const transportDir = join(runDir, "coordinator-env")
+		await mkdir(transportDir, { mode: 0o700 })
 		const owner = await currentReviewOwnerIdentity()
 		const manifest: WorktreeManifest = {
 			schema_version: MANIFEST_VERSION,

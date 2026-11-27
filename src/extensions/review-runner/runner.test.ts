@@ -6,16 +6,16 @@ import { CURRENT_SESSION_VERSION } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createContext, createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { createReviewTestBoundary } from "../__mocks__/review-boundary.js"
 import type { RunOptions, RunResult } from "../agents/manager/agent-runner.js"
 import { parseReviewTargetArgs } from "../review-targets/parser.js"
 import { resolveReviewTarget } from "../review-targets/resolve.js"
 import type { ExplicitReviewRequest } from "../review-targets/types.js"
-import type { ReviewNetworkBoundary } from "./network-boundary.js"
 import { ReviewRunner } from "./runner.js"
 
 // This fixture isolates writer worktrees, not network enforcement. Inject its
 // boundary explicitly so it behaves identically on macOS and restricted CI.
-const testBoundary: ReviewNetworkBoundary = { kind: "sandbox-exec", wrap: (command) => command }
+const testBoundary = createReviewTestBoundary()
 
 function git(cwd: string, ...args: string[]): string {
 	return execFileSync("git", ["-C", cwd, ...args], {

@@ -8,6 +8,7 @@ import type {
 } from "@earendil-works/pi-coding-agent"
 import { createBashToolDefinition, createLocalBashOperations } from "@earendil-works/pi-coding-agent"
 import { isInSandboxCluster } from "../../utils/sandbox.js"
+import { cleanupReviewCommandEnvironment } from "./boundary-environment.js"
 import { acquireHeadlessCommandSlot } from "./headless-command-limit.js"
 import { reviewInheritedProcessOperations } from "./inherited-process-operations.js"
 import { isDirectInstallCommand } from "./install-command.js"
@@ -142,7 +143,7 @@ export interface ReviewExecutionController extends ReviewPermissionPolicy {
 	readonly worktree: ReviewWorktree
 	readonly records: readonly ReviewCommandRecord[]
 	environment(base: NodeJS.ProcessEnv, toolCallId?: string): NodeJS.ProcessEnv
-	commandForExecution(command: string, toolCallId?: string): string
+	commandForExecution(command: string, toolCallId?: string, environment?: NodeJS.ProcessEnv): string
 	networkFor(toolCallId?: string): ReviewNetworkMode
 	networkBoundaryFor(toolCallId?: string): ReviewNetworkBoundary | undefined
 	resolveNetworkBoundary(): Promise<ReviewNetworkBoundary | undefined>
@@ -331,9 +332,9 @@ class ExecutionController implements ReviewExecutionController {
 		if (this.offlineToolCalls.size > 200) this.offlineToolCalls.delete(this.offlineToolCalls.keys().next().value ?? "")
 	}
 
-	commandForExecution(command: string, toolCallId?: string): string {
+	commandForExecution(command: string, toolCallId?: string, environment?: NodeJS.ProcessEnv): string {
 		const boundary = toolCallId === undefined ? undefined : this.offlineToolCalls.get(toolCallId)
-		return boundary ? boundary.wrap(command, this.worktree) : command
+		return boundary ? boundary.wrap(command, this.worktree, { environment, executionId: toolCallId }) : command
 	}
 
 	environment(base: NodeJS.ProcessEnv, toolCallId?: string): NodeJS.ProcessEnv {
@@ -473,6 +474,22 @@ function preparationShellCommand(command: string, pidFile: string | undefined): 
 	return `/bin/sh -c ${quote(`printf '%s\\n' "$$" > ${quote(pidFile)}; exec ${command}`)}`
 }
 
+/** Minimal environment for the host shell that launches the OS boundary.
+ * Spec/toolchain values are injected separately inside the sandbox. */
+export function reviewLauncherEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+	const result: NodeJS.ProcessEnv = {}
+	for (const [name, value] of Object.entries(environment)) {
+		if (value === undefined) continue
+		if (
+			new Set(["PATH", "LANG", "TERM", "SystemRoot", "WINDIR", "COMSPEC", "PATHEXT"]).has(name) ||
+			name.startsWith("LC_")
+		) {
+			result[name] = value
+		}
+	}
+	return result
+}
+
 function preparationExecutionEnvironment(request: ReviewCommandRequest): NodeJS.ProcessEnv {
 	const environment = request.offlineOnly
 		? applyOfflineGuarantees({ ...request.worktree.env })
@@ -603,12 +620,17 @@ export async function prepareReviewCommand(
 		return blockedRecord(controller, request, startedAt, deferredHardBlockReason)
 	}
 	controller.markOfflineBoundary(request.toolCallId, boundary)
+	const environment = preparationExecutionEnvironment(request)
 	return {
 		command: preparationShellCommand(
-			boundary.wrap(request.command, request.worktree, { preparation: request.offlineOnly === true }),
+			boundary.wrap(request.command, request.worktree, {
+				preparation: request.offlineOnly === true,
+				environment,
+				executionId: request.toolCallId,
+			}),
 			request.offlineOnly ? request.preparationPidFile : undefined,
 		),
-		environment: preparationExecutionEnvironment(request),
+		environment: reviewLauncherEnvironment(environment),
 		network: "offline",
 		networkBoundary: boundary.kind,
 		approval: "not-requested",
@@ -695,6 +717,7 @@ export async function executeReviewCommand(
 		controller.record(record)
 		return record
 	} finally {
+		if (preparation) cleanupReviewCommandEnvironment(preparation.command)
 		controller.clearApprovalGrant(request.toolCallId)
 	}
 }
@@ -706,14 +729,18 @@ export function createReviewBashToolDefinition(
 	cwd = controller.worktree.path,
 ): ReturnType<typeof createBashToolDefinition> {
 	const activeCall = new AsyncLocalStorage<string>()
+	const transportCommands = new Map<string | undefined, string>()
 	const base = createBashToolDefinition(cwd, {
 		operations: reviewInheritedProcessOperations(controller.mode),
 		spawnHook: (context) => {
 			const toolCallId = activeCall.getStore()
+			const environment = controller.environment(context.env, toolCallId)
+			const command = controller.commandForExecution(context.command, toolCallId, environment)
+			transportCommands.set(toolCallId, command)
 			return {
 				...context,
-				command: controller.commandForExecution(context.command, toolCallId),
-				env: controller.environment(context.env, toolCallId),
+				command,
+				env: command === context.command ? environment : reviewLauncherEnvironment(environment),
 			}
 		},
 	})
@@ -792,6 +819,9 @@ export function createReviewBashToolDefinition(
 					throw error
 				}
 			} finally {
+				const transportCommand = transportCommands.get(toolCallId)
+				if (transportCommand) cleanupReviewCommandEnvironment(transportCommand)
+				transportCommands.delete(toolCallId)
 				controller.clearApprovalGrant(toolCallId)
 			}
 		},

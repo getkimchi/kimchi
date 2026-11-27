@@ -6,6 +6,7 @@ import type {
 	ReviewCheckDefinition,
 	ReviewCommandRecord,
 	ReviewEnvironmentGap,
+	ReviewEnvironmentPlanningSettings,
 	ReviewEnvironmentSettings,
 	ReviewExecutionPolicyOptions,
 } from "../review-runner/index.js"
@@ -149,8 +150,21 @@ export interface RunReviewPanelOptions extends ReviewPanelSelectionInput {
 	outputDir: string
 	checkDefinitions?: ReviewCheckDefinition[]
 	environment?: ReviewEnvironmentSettings
+	environmentPlanning?: ReviewEnvironmentPlanningSettings
 	environmentValidationGaps?: readonly ReviewEnvironmentGap[]
 	environmentGaps?: EnvironmentGap[]
+	environmentPlanner?: (request: {
+		ctx: ExtensionContext
+		pi: ExtensionAPI
+		target: ResolvedReviewTarget
+		outputDir: string
+		environment?: ReviewEnvironmentSettings
+		environmentPlanning?: ReviewEnvironmentPlanningSettings
+		environmentValidationGaps?: readonly ReviewEnvironmentGap[]
+		executionPolicy?: ReviewExecutionPolicyOptions
+		rootDir?: string
+		signal?: AbortSignal
+	}) => Promise<{ environment: ReviewEnvironmentSettings; gaps: ReviewEnvironmentGap[] }>
 	executionPolicy?: ReviewExecutionPolicyOptions
 	/** Absolute epoch-millisecond deadline, parsed by stage 5 from the manifest's RFC 3339 timestamp. */
 	deadline?: number

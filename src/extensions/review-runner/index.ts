@@ -30,6 +30,43 @@ export {
 	reviewEnvironmentPromptNote,
 } from "./environment.js"
 export type {
+	ReviewEnvironmentExecutableIdentity,
+	ReviewEnvironmentLocateOptions,
+	ReviewEnvironmentLocateResult,
+} from "./environment-locate.js"
+export {
+	locateReviewEnvironmentPath,
+	REVIEW_ENVIRONMENT_LOCATE_TIMEOUT_MS,
+	resolveReviewEnvironmentExecutable,
+} from "./environment-locate.js"
+export type {
+	ReviewEnvironmentCandidate,
+	ReviewEnvironmentCandidateStatus,
+	ReviewEnvironmentDecline,
+	ReviewEnvironmentDetectionRequest,
+	ReviewEnvironmentDetectionSource,
+	ReviewEnvironmentPlannedCandidate,
+	ReviewEnvironmentPlanningDependencies,
+	ReviewEnvironmentPlanningInput,
+	ReviewEnvironmentPlanningSettings,
+	ReviewEnvironmentPlanReceipt,
+} from "./environment-planning.js"
+export {
+	DEFAULT_REVIEW_ENVIRONMENT_PLANNING,
+	DEFAULT_REVIEW_ENVIRONMENT_QUESTION_TIMEOUT_MS,
+	parseReviewEnvironmentDetection,
+	parseReviewEnvironmentEvidenceSelection,
+	parseReviewEnvironmentPlanningSettings,
+	planReviewEnvironment,
+	REVIEW_ENVIRONMENT_DETECTION_VERSION,
+	REVIEW_ENVIRONMENT_EVIDENCE_VERSION,
+	REVIEW_ENVIRONMENT_PLAN_VERSION,
+	reviewEnvironmentCandidateSpec,
+	reviewEnvironmentPlanningGaps,
+	reviewEnvironmentWithCandidates,
+	validateReviewEnvironmentCandidate,
+} from "./environment-planning.js"
+export type {
 	ReviewApprovalKind,
 	ReviewApprovalPresentation,
 	ReviewApprovalRequest,
@@ -57,7 +94,7 @@ export {
 	reviewApprovalPresentation,
 	reviewExecutionMode,
 } from "./execution.js"
-export type { ReviewNetworkBoundary } from "./network-boundary.js"
+export type { ReviewBoundaryArgv, ReviewNetworkBoundary } from "./network-boundary.js"
 export { detectReviewNetworkBoundary } from "./network-boundary.js"
 export type {
 	ReviewAgentOptions,

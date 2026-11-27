@@ -25,6 +25,7 @@ function fixtureWorktree(root: string): ReviewWorktree {
 		kind: "reviewer",
 		revision: "head",
 		path: root,
+		transportDir: `${root}-coordinator-env`,
 		pinnedSha: "a".repeat(40),
 		scratchDir,
 		buildDir,

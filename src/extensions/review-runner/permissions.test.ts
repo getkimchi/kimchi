@@ -23,6 +23,7 @@ function fixtureWorktree(root: string, id: string): ReviewWorktree {
 		kind: "reviewer",
 		revision: "head",
 		path: join(root, id),
+		transportDir: `${join(root, id)}-coordinator-env`,
 		pinnedSha: "a".repeat(40),
 		scratchDir: join(root, id, "scratch"),
 		buildDir: join(root, id, "build"),

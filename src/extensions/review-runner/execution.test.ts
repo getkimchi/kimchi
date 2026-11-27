@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { BashOperations } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { createReviewTestBoundary } from "../__mocks__/review-boundary.js"
 import {
 	createReviewExecutionController,
 	executeReviewCommand,
@@ -13,10 +14,10 @@ import {
 	type ReviewExecutionEvent,
 	reviewExecutionMode,
 } from "./execution.js"
-import type { ReviewNetworkBoundary } from "./network-boundary.js"
+import { detectReviewNetworkBoundary } from "./network-boundary.js"
 import type { ReviewWorktree } from "./types.js"
 
-const testBoundary: ReviewNetworkBoundary = { kind: "sandbox-exec", wrap: (command) => command }
+const testBoundary = createReviewTestBoundary()
 
 function fixtureWorktree(root: string): ReviewWorktree {
 	const worktree = {
@@ -29,6 +30,7 @@ function fixtureWorktree(root: string): ReviewWorktree {
 		buildDir: join(root, ".build"),
 		cacheDir: join(root, ".cache"),
 		homeDir: join(root, ".home"),
+		transportDir: `${root}-coordinator-env`,
 	} as const
 	for (const path of [worktree.scratchDir, worktree.buildDir, worktree.cacheDir, worktree.homeDir])
 		mkdirSync(path, { recursive: true })
@@ -91,6 +93,7 @@ describe("review execution policy", () => {
 
 	afterEach(() => {
 		vi.unstubAllEnvs()
+		rmSync(`${root}-coordinator-env`, { recursive: true, force: true })
 		rmSync(root, { recursive: true, force: true })
 	})
 
@@ -243,6 +246,53 @@ require('node:fs').writeFileSync('installed', 'yes')`,
 		expect(environment?.npm_config_offline).toBeUndefined()
 		expect(environment?.GOPROXY).toBe(process.env.GOPROXY)
 		expect(approve).not.toHaveBeenCalled()
+	})
+
+	it("injects spec environment inside the OS boundary instead of the host launcher", async (context) => {
+		const boundary = await detectReviewNetworkBoundary()
+		if (!boundary || boundary.kind === "unshare-net") {
+			context.skip("A full sandbox launcher is unavailable")
+			return
+		}
+		const libraryPath = join(worktree.path, "fixture-library.so")
+		const preparedWorktree = Object.assign(worktree, {
+			env: { ...worktree.env, LD_PRELOAD: libraryPath, DYLD_INSERT_LIBRARIES: libraryPath },
+			environment: {
+				environment: {
+					LD_PRELOAD: libraryPath,
+					DYLD_INSERT_LIBRARIES: libraryPath,
+				},
+			},
+		})
+		const controller = createReviewExecutionController({
+			mode: "local",
+			worktree: preparedWorktree,
+			networkBoundary: boundary,
+		})
+		let launchedCommand: string | undefined
+		let launchedEnvironment: NodeJS.ProcessEnv | undefined
+		const operations: BashOperations = {
+			exec: async (command, _cwd, options) => {
+				launchedCommand = command
+				launchedEnvironment = options.env
+				return { exitCode: 0 }
+			},
+		}
+		const result = await executeReviewCommand(controller, {
+			command: "node --version",
+			cwd: worktree.path,
+			intendedCheck: "launcher environment hardening",
+			worktree: preparedWorktree,
+			offlineOnly: true,
+			operations,
+		})
+		expect(result.status).toBe("passed")
+		expect(launchedEnvironment?.LD_PRELOAD).toBeUndefined()
+		expect(launchedEnvironment?.DYLD_INSERT_LIBRARIES).toBeUndefined()
+		expect(launchedCommand).toContain(".review-env-")
+		expect(launchedCommand).not.toContain("fixture-library.so")
+		expect(launchedCommand).not.toContain("LD_PRELOAD")
+		expect(launchedCommand).not.toContain("DYLD_INSERT_LIBRARIES")
 	})
 
 	it("serializes actual executions across every controller in one headless panel", async () => {

@@ -38,6 +38,9 @@ export interface ReviewWorktree {
 	buildDir: string
 	cacheDir: string
 	homeDir: string
+	/** Coordinator-owned run directory for environment transport files. It is
+	 * never part of a reviewer's writable mounts and is reclaimed with the run. */
+	readonly transportDir?: string
 	/** Canonical per-worktree Git admin path captured at trusted creation. Boundaries
 	 * omit this exception when it is absent or fails canonical ownership checks. */
 	readonly gitAdminDir?: string

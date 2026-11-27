@@ -420,6 +420,24 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 	let phase: ReviewPanelPhase = "reviewing"
 	const store = await ReviewPanelStateStore.load(outputDir, (state) => options.onProgress?.(progressFor(state, phase)))
 	const usage = new ReviewPanelUsageBuffer(options.onChildUsage, options.parentToolCallId, options.onUsageDropped)
+	let environment = options.environment
+	let environmentValidationGaps = options.environmentValidationGaps
+	if (options.environmentPlanner) {
+		const planned = await options.environmentPlanner({
+			ctx: options.ctx,
+			pi: options.pi,
+			target: options.target,
+			outputDir,
+			...(options.environment ? { environment: options.environment } : {}),
+			...(options.environmentPlanning ? { environmentPlanning: options.environmentPlanning } : {}),
+			...(options.environmentValidationGaps ? { environmentValidationGaps: options.environmentValidationGaps } : {}),
+			...(options.executionPolicy ? { executionPolicy: options.executionPolicy } : {}),
+			...(options.rootDir ? { rootDir: options.rootDir } : {}),
+			...(options.signal ? { signal: options.signal } : {}),
+		})
+		environment = planned.environment
+		environmentValidationGaps = planned.gaps
+	}
 	const runner = await makeRunner({
 		ctx: options.ctx,
 		pi: options.pi,
@@ -427,8 +445,8 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 		outputDir,
 		concurrency: selection.slotCount,
 		checkDefinitions: options.checkDefinitions,
-		environment: options.environment,
-		environmentValidationGaps: options.environmentValidationGaps,
+		environment,
+		environmentValidationGaps,
 		executionPolicy: options.executionPolicy,
 		rootDir: options.rootDir,
 		spawnAgent: options.spawnAgent,

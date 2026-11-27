@@ -422,10 +422,171 @@ Another store version, an automatic global pnpm switch, or a path without its
 version-directory basename is unproven until its probe passes. Offline install
 cannot fetch missing packages.
 
-Cache proposals/approval UI are **out of scope for this PR**. So are an
-orchestrator, ignored-file copying, manifest/package-manager cache inference,
-and Ferment v2 migration. Headless outer-capability attestation and proposal
-UI are follow-up work.
+### Automatic cache planning and approval
+
+Automatic planning is enabled by default but changes no trust boundary. The
+detector receives **only merge-base evidence**, never head filenames or
+contents. In bounded `review-environment-evidence/v2` and
+`review-environment-detection/v2` steps it first selects at most 12 actual base
+files and then proposes candidates from those bounded base contents. There is
+no per-language, package-manager, or filename-keyword registry in Kimchi. A
+candidate whose evidence was not read from the merge-base tree is discarded
+without running its locator. Consequently, **a new ecosystem introduced only
+on the reviewed branch is not auto-detected until it is merged; configure its
+caches by hand meanwhile.** Detection has overall wall-clock, split-turn, and
+split-token budgets; ordinary Git/tree/schema/agent/locator failures produce
+typed gaps and leave the review on its approved environment.
+
+The agent proposes a locator argv, **never a cache path**. Kimchi executes that
+argv without a shell through the same `sandbox-exec`/`bwrap` implementation used
+for preparation, in a pristine merge-base worktree. Network, including loopback,
+is denied. The checkout, Git metadata, and every other host path are read-only;
+only a fresh private temporary directory tree is writable. The invoking user's
+real HOME and configuration remain readable, while temporary/incidental cache
+paths are redirected privately. Execution is capped at five seconds and 4 KiB
+of output. Each locator resolves only from configured trusted toolchains or the
+existing sanitized PATH. A path-like executable and every PATH resolution are
+canonicalized and rejected outside that trusted set or inside the repository or
+base worktree. The resolved executable realpath is recorded.
+
+Locator output must be exactly one absolute path with no other output. There is
+no fallback to a documented/default/guessed directory. Every execution,
+successful or timed out, has the same marker/descendant cleanup as preparation;
+an unverifiable cleanup drops the candidate. Trusted PATH entries must be
+absolute and must not canonically overlap the repository, output, worktrees,
+or Git directories; missing or relative entries are ignored. Bare-name lookup
+has the same supplied-parent and final-realpath checks as path-like argv, so a
+trusted-directory symlink resolving into a repository is rejected.
+
+Locate builds its environment directly from generic inputs: real HOME,
+trusted PATH, private TMPDIR/TMP/TEMP, `LANG`/`LC_*`, `TERM`, and the
+preparation marker. It never calls the package-manager-specific offline
+environment builder, injects a manufactured global-config path, or relies on
+those overrides for network denial; the OS boundary denies network. Every successful locate gets the
+normal overlap, canonicalization, existing-directory, credential-store,
+HOME/root, and bounded-size validation. **Rejected locator output is never
+copied into gaps, plan/receipt state, logs, or the summary:** only a reason
+class and UTF-8 output length remain.
+
+Automatic candidates under HOME must not use a hidden immediate HOME directory
+or a configuration root (`XDG_CONFIG_HOME`, `~/.config`,
+`~/Library/Preferences`, or `~/Library/Keychains`). `XDG_CACHE_HOME` is ignored as an exception if it equals HOME or overlaps any
+of those configuration roots; configuration/hidden-directory rejection runs
+before general cache exceptions. `XDG_CACHE_HOME` (`~/.cache` by default) and
+`~/Library/Caches` are otherwise explicit generic cache roots and remain
+allowed, as are ordinary non-hidden HOME descendants.
+Hand-written global entries are exempt from this automatic-candidate policy.
+The approval question warns whenever a HOME-relative cache recursively exposes
+its descendants to reviewers.
+
+Detection results live below Kimchi's user-agent state directory in mode-0600
+files keyed by canonical repository root. The v2 key includes the base file
+list, exactly the files selected/read, their full bytes plus explicit
+missing/skipped markers and sizes, and each locator executable's realpath,
+mtime, and size. Oversized files omitted from the prompt are still hashed in
+full. Unchanged inputs reuse the model result, although the locator still runs
+to observe the current configured path. Changed base evidence or a tool upgrade
+trigger redetection; old v1 cache entries are ignored.
+
+Pending candidates undergo individual offline preparation/probe trials in real
+reviewer worktrees before any reviewer/check worktree starts. Candidates with a
+failed trial are not offered. A candidate without a probe is explicitly offered
+as validation-only. Automatic probes persist only status and exit code, never
+raw stdout/stderr.
+
+One up-front `ctx.ui.select` question lists every pending entry's locate argv,
+reported path, resolved executable, measured/unknown size, evidence, full env
+entries that will persist, and probe argv/result; TUI and ACP use that same
+shared primitive. The choices are **allow all and save**, **use all for this
+review only**, or **decline all and remember for this repository**. The default
+60-second timeout or dismissal grants nothing, and there are no mid-review
+approval prompts.
+
+Detector-authored environment is limited to uppercase names and a single
+`${cache:auto-<id>}`, `${worktree}`, or `${scratch}` substitution with an
+optional plain path suffix. `${private:<id>}` remains available only to
+trusted hand-written profiles, never detector-authored candidates.
+Loader/shell-startup variables and literal absolute paths are rejected;
+detector toolchain directories are not accepted.
+
+For wrapped commands the host launcher gets only a minimal OS/PATH/locale
+allowlist, while every full environment value—including hand-written profiles
+and the preparation marker—is serialized safely to a fresh mode-0600 file in
+a coordinator-owned per-run directory. The directory is verified outside every
+reviewer-writable worktree, private, cache, and Git-admin path. In `sandbox-exec`
+and `bwrap` it is read-only, so later commands cannot append, replace, or
+symlink-replace another command's transport. Dispatch reuses transport only for
+the same tool call's preflight/spawn wrap; identical commands at different calls
+have independent files.
+
+When bwrap's PID-namespace probe succeeds, every wrapper—not only setup/probe
+preparation—uses `--unshare-pid --proc /proc --die-with-parent`. Process cleanup
+uses namespace exit, not host-PID scans, so a root-run reviewer cannot reach the
+coordinator host filesystem through `/proc/<pid>/root`. When the namespace is
+unavailable, the receipt records `hostProcessesVisible: true` and leaves the
+existing weaker behavior explicit: host processes can be seen and a root-run
+reviewer can write through `/proc/<pid>/root`, including arbitrary host paths.
+
+Inside `sandbox-exec`, `bwrap`, or `unshare-net`, the shell sources that file
+before evaluating the command, so argv contains only a private file path and no
+direct environment values. Files and their dedicated transport directory are removed after handled command exit and by
+coordinator cleanup after failures/abort; on real coordinator crash the existing
+stale-run/worktree recovery removes the enclosing per-run directory as defense
+in depth. Detection and planning worktrees likewise have explicit coordinator-owned
+transport directories under the run's cleanup ownership, with no unowned fallback.
+`unshare-net` has no write containment, so **transport integrity and
+cleanup guarantees do not extend to it**—this matches its documented inability
+to protect host files from reviewer commands rather than introducing an FD
+transport. Unwrapped raw Bash, outer-sandbox, offline-unavailable approval, and
+approved online execution retain the complete private review environment
+(including HOME, TMPDIR, spec values, and markers).
+
+Persistent allow writes only user-global `review.environment`; project settings
+and the reviewed tree are never modified. One dedicated lock on the global
+settings file covers the re-read, validation, merge, and atomic write; the
+manager reloads after the transaction without recursively reacquiring that
+lock. Concurrent reviews therefore cannot overwrite one another's approvals.
+Generated caches use `auto-<id>` and generated repository profiles are tracked
+by an internal `managedRepositories` list. A conflicting hand-written entry is
+never overwritten: it stays intact and records `environment_settings_conflict`.
+One-review choices remain in memory. Declines are stored globally as
+`(canonical repository, canonical path)` and suppress future questions for that
+pair. Any write failure grants the affected candidate nothing and leaves the
+review usable.
+
+Unsupported `unshare-net`, unavailable, and headless/outer-sandbox locating is
+decided **before detection**: no detector call or locator runs. The review uses
+only approved caches and records one `environment_planning_unavailable` gap:
+"Run `/review` interactively once with a local sandbox-exec or bwrap boundary
+to approve missing caches, or configure `review.environment` in user-global
+settings." Supported non-interactive local operation never asks or mutates
+settings either; unapproved candidates instead get `environment_cache_missing`
+with the interactive-first-run/settings remedy. Receipts for all outcomes are
+atomically written to `state/environment-plan.json` and merged into the final
+summary's environment gaps.
+
+To disable model detection, locators, trials, and questions entirely while
+retaining manually configured profiles, use user-global settings:
+
+```jsonc
+{
+  "review": {
+    "environment": {
+      "autoPlan": false
+    }
+  }
+}
+```
+
+`autoPlan` defaults to `true`. Optional `review.environment.planning` limits
+are `questionTimeoutMs` (default 60000), `detectionTimeoutMs` (default 90000),
+`detectionMaxTurns` (default 8), and `detectionTokenBudget` (default 8000).
+These are trusted user-global resource limits, not a per-review setup command.
+With zero configuration and no prior answer, no new cache is exposed and no
+profile is written, so behavior matches isolated preparation.
+
+An orchestrator, ignored-file copying, and Ferment v2 migration remain follow-up
+work.
 
 ## Local execution: contained offline by default
 

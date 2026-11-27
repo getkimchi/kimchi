@@ -89,6 +89,7 @@ function fixtureWorktree(root: string): ReviewWorktree {
 		buildDir,
 		cacheDir,
 		homeDir,
+		transportDir: `${root}-coordinator-env`,
 		env: {
 			HOME: homeDir,
 			TMPDIR: scratchDir,
@@ -122,6 +123,7 @@ describe("real OS offline network boundary", () => {
 		if (server)
 			await new Promise<void>((resolve, reject) => server?.close((error) => (error ? reject(error) : resolve())))
 		server = undefined
+		rmSync(`${root}-coordinator-env`, { recursive: true, force: true })
 		rmSync(root, { recursive: true, force: true })
 	})
 
@@ -402,7 +404,7 @@ console.log("ignored-stdio grandchild passed")`,
 		const detected = await REVIEW_NETWORK_BOUNDARY_TESTING.detectLinuxBoundary(probe)
 
 		expect(detected?.kind).toBe("bwrap")
-		expect(detected?.wrap("node --version", worktree)).not.toContain("--unshare-pid")
+		expect(detected?.wrap("node --version", worktree)).toContain("--unshare-pid")
 		expect(detected?.wrap("node --version", worktree, { preparation: true })).toContain("--unshare-pid")
 		expect(probe.mock.calls.map(([command]) => command)).toEqual(["bwrap", "bwrap"])
 	})
@@ -443,7 +445,9 @@ console.log("ignored-stdio grandchild passed")`,
 				},
 			},
 		})
-		expect(commands).toEqual([wrapped])
+		expect(commands).toHaveLength(1)
+		expect(commands[0]).toContain("unshare --net --map-root-user -- /usr/bin/env -i /bin/sh -c")
+		expect(commands[0]).toContain("node --version")
 		expect(result).toMatchObject({ status: "passed", network: "offline", networkBoundary: "unshare-net" })
 	})
 

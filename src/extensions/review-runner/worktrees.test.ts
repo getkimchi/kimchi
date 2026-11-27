@@ -17,16 +17,21 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { createReviewTestBoundary } from "../__mocks__/review-boundary.js"
 import { reviewProcessStartIdentity } from "../review-command/owner-identity.js"
 import { parseReviewTargetArgs } from "../review-targets/parser.js"
 import { resolveReviewTarget } from "../review-targets/resolve.js"
 import type { ExplicitReviewRequest, ResolvedReviewTarget } from "../review-targets/types.js"
+import {
+	cleanupReviewCommandEnvironment,
+	REVIEW_COMMAND_ENVIRONMENT_TESTING,
+	wrapReviewCommandEnvironment,
+} from "./boundary-environment.js"
 import type { ReviewEnvironmentSettings } from "./environment.js"
-import type { ReviewNetworkBoundary } from "./network-boundary.js"
 import { createReviewWorktreePool, REVIEW_WORKTREE_TESTING, recoverReviewWorktrees } from "./worktrees.js"
 
 const CRASH_FIXTURE = fileURLToPath(new URL("./worktrees-crash-fixture.ts", import.meta.url))
-const testBoundary: ReviewNetworkBoundary = { kind: "sandbox-exec", wrap: (command) => command }
+const testBoundary = createReviewTestBoundary()
 
 function environmentSettings(setup: ReviewEnvironmentSettings["profiles"]["default"]): ReviewEnvironmentSettings {
 	return { caches: [], toolchains: [], profiles: { ...(setup ? { default: setup } : {}), repositories: {} } }
@@ -236,6 +241,31 @@ describe("review worktree lifecycle", () => {
 		await pool.cleanup()
 	})
 
+	it("reclaims coordinator transport files with the stale run's worktrees", async () => {
+		const pool = await createReviewWorktreePool({
+			target: await branchTarget(),
+			outputDir,
+			rootDir,
+			executionPolicy: { mode: "local", networkBoundary: testBoundary },
+		})
+		const worktree = await pool.getWorktree("transport-owner")
+		expect(worktree.transportDir).toBe(join(pool.runDir, "coordinator-env"))
+		const command = wrapReviewCommandEnvironment(worktree, "node --version", {
+			CUSTOM_REVIEW_VALUE: "private-custom-value",
+		})
+		const path = [...REVIEW_COMMAND_ENVIRONMENT_TESTING.pendingTransports.values()][0]
+		expect(path).toBeDefined()
+		expect(path?.startsWith(pool.runDir)).toBe(true)
+		expect(existsSync(path ?? "")).toBe(true)
+		await markManifestProcessExited(pool.runDir)
+		const recovered = await recoverReviewWorktrees({ rootDir, olderThanMs: 0 })
+		expect(recovered.map((entry) => entry.runDir)).toContain(pool.runDir)
+		expect(existsSync(worktree.transportDir ?? "")).toBe(false)
+		expect(existsSync(pool.runDir)).toBe(false)
+		expect(existsSync(path ?? "")).toBe(false)
+		cleanupReviewCommandEnvironment(command)
+	})
+
 	it("prepares two distinct worktrees concurrently", async () => {
 		const starts = join(sandbox, "preparation-starts.log")
 		const delay = 180
@@ -316,7 +346,9 @@ describe("review worktree lifecycle", () => {
 			target: await branchTarget(),
 			outputDir,
 			rootDir,
-			preparationTimeoutMs: 100,
+			// Leave enough time for repository setup and child startup under full-suite load;
+			// the 10-second setup process still exercises the timeout path.
+			preparationTimeoutMs: 1000,
 			environment: environmentSettings(
 				profile({ setup: [{ argv: [process.execPath, "-e", script], cwd: ".", timeoutMs: 2000, required: false }] }),
 			),

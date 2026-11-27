@@ -4,12 +4,17 @@ import { assertReviewLensId } from "../review-panel/lenses.js"
 import type { ReviewEnvironmentGap, ReviewEnvironmentSettings } from "../review-runner/environment.js"
 import { emptyReviewEnvironmentSettings, parseTrustedReviewEnvironment } from "../review-runner/environment.js"
 import type { ReviewCheckDefinition } from "../review-runner/index.js"
+import {
+	parseReviewEnvironmentPlanningSettings,
+	type ReviewEnvironmentPlanningSettings,
+} from "../review-runner/index.js"
 import { ReviewTargetError } from "../review-targets/types.js"
 
 export interface TrustedReviewSettings {
 	requiredLenses: RequiredReviewLens[]
 	checkDefinitions: ReviewCheckDefinition[]
 	environment: ReviewEnvironmentSettings
+	environmentPlanning: ReviewEnvironmentPlanningSettings
 	environmentGaps: ReviewEnvironmentGap[]
 }
 
@@ -121,15 +126,19 @@ export function readTrustedReviewSettings(
 ): TrustedReviewSettings {
 	const settings = pi.getSettings() as unknown as Record<string, unknown>
 	const review = settings.review
+	const globalReview = (settingsManager.getGlobalSettings() as unknown as Record<string, unknown>).review
 	const environment = environmentFromGlobal(
-		(settingsManager.getGlobalSettings() as unknown as Record<string, unknown>).review,
+		globalReview,
 		(settingsManager.getProjectSettings() as unknown as Record<string, unknown>).review,
 	)
+	const planning = parseReviewEnvironmentPlanningSettings(object(globalReview) ? globalReview.environment : undefined)
+	environment.gaps.push(...planning.gaps)
 	if (review === undefined) {
 		return {
 			requiredLenses: [],
 			checkDefinitions: [],
 			environment: environment.settings,
+			environmentPlanning: planning.settings,
 			environmentGaps: environment.gaps,
 		}
 	}
@@ -138,6 +147,7 @@ export function readTrustedReviewSettings(
 		requiredLenses: parseRequiredLenses(review.requiredLenses),
 		checkDefinitions: parseChecks(review.checks),
 		environment: environment.settings,
+		environmentPlanning: planning.settings,
 		environmentGaps: environment.gaps,
 	}
 }

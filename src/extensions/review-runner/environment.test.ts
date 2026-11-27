@@ -55,6 +55,7 @@ describe("trusted review environments", () => {
 			revision: "head",
 			path: join(base, "checkout"),
 			pinnedSha: "a".repeat(40),
+			transportDir: join(base, "coordinator-env"),
 			scratchDir: join(base, "scratch"),
 			buildDir: join(base, "build"),
 			cacheDir: join(base, "cache"),
@@ -184,6 +185,33 @@ describe("trusted review environments", () => {
 		)
 		expect(traversed.receipt).toMatchObject({ readiness: "unready", effectiveSpec: emptyReviewEnvironmentSpec() })
 		expect(traversed.receipt.gaps.at(-1)?.note).toContain("symbolic link")
+	})
+
+	it("withholds automatic-probe stdout and stderr while retaining status and exit code", async () => {
+		const sentinel = "secret-probe-stream-that-must-not-be-persisted"
+		const requested = spec({ readOnlyCaches: ["shared"], probes: [probe("automatic-probe")] })
+		const result = await prepareReviewEnvironment(
+			preparation(requested, {
+				plan: { ...planFor(requested), redactProbeOutput: true },
+				execute: vi.fn(async () => ({ status: "passed" as const, exitCode: 0, elapsedMs: 1, output: sentinel })),
+			}),
+		)
+		expect(result.receipt.readiness).toBe("ready")
+		expect(result.receipt.probes[0]).toMatchObject({
+			status: "passed",
+			exitCode: 0,
+			output: "Output withheld; see status and exit code.",
+		})
+		expect(JSON.stringify(result.receipt)).not.toContain(sentinel)
+		const automatic = await resolveReviewEnvironmentPlan(
+			{
+				caches: [{ id: "auto-cache", path: cacheDir }],
+				toolchains: [],
+				profiles: { default: spec({ ...requested, readOnlyCaches: ["auto-cache"] }), repositories: {} },
+			},
+			root,
+		)
+		expect(automatic.redactProbeOutput).toBe(true)
 	})
 
 	it("assembles safe defaults, spec values, then mandatory offline values and trusted PATH", () => {

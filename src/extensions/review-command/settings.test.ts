@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { type ExtensionAPI, SettingsManager } from "@earendil-works/pi-coding-agent"
 import { describe, expect, it } from "vitest"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { DEFAULT_REVIEW_ENVIRONMENT_PLANNING } from "../review-runner/index.js"
 import { type ReviewSettingsManager, readTrustedReviewSettings } from "./settings.js"
 
 function noEnvironment() {
@@ -28,6 +29,7 @@ describe("trusted review settings", () => {
 			requiredLenses: [],
 			checkDefinitions: [],
 			environment: noEnvironment(),
+			environmentPlanning: DEFAULT_REVIEW_ENVIRONMENT_PLANNING,
 			environmentGaps: [],
 		})
 	})
@@ -55,6 +57,7 @@ describe("trusted review settings", () => {
 				},
 			],
 			environment: noEnvironment(),
+			environmentPlanning: DEFAULT_REVIEW_ENVIRONMENT_PLANNING,
 			environmentGaps: [],
 		})
 	})
@@ -91,6 +94,7 @@ describe("trusted review settings", () => {
 				},
 			],
 			environment: noEnvironment(),
+			environmentPlanning: DEFAULT_REVIEW_ENVIRONMENT_PLANNING,
 			environmentGaps: [],
 		})
 	})

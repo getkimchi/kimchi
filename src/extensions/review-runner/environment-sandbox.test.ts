@@ -39,6 +39,7 @@ describe("read-only review cache sandbox", () => {
 			revision: "head",
 			path: checkout,
 			pinnedSha: "a".repeat(40),
+			transportDir: `${checkout}-coordinator-env`,
 			scratchDir,
 			buildDir,
 			cacheDir: privateCacheDir,

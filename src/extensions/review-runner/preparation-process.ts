@@ -117,7 +117,9 @@ async function terminateDescendants(
 	rootPid: number | undefined,
 	preparationId: string,
 	trackedIds: ReadonlySet<number>,
+	privatePidNamespace = false,
 ): Promise<void> {
+	if (privatePidNamespace) return
 	const before = await preparationSnapshot(rootPid, preparationId)
 	const candidates = new Set([...trackedIds, ...before.candidateIds])
 	for (const pid of candidates) signal(pid, "SIGTERM")
@@ -160,6 +162,8 @@ async function rootPidFromFile(pidFile: string): Promise<number | undefined> {
 export async function withPreparationDescendantCleanup<T>(options: {
 	pidFile: string
 	signal: AbortSignal
+	/** Rely on bwrap's private procfs instead of host PID discovery. */
+	privatePidNamespace?: boolean
 	execute: (execution: { pidFile: string; signal: AbortSignal; preparationId: string }) => Promise<T>
 }): Promise<T> {
 	const supported = process.platform === "darwin" || process.platform === "linux"
@@ -170,7 +174,7 @@ export async function withPreparationDescendantCleanup<T>(options: {
 	let observing = true
 	let observationFailed = false
 	const observation = (async () => {
-		if (!supported) return
+		if (!supported || options.privatePidNamespace) return
 		rootPid = await rootPidFromFile(options.pidFile)
 		while (observing) {
 			try {
@@ -195,7 +199,7 @@ export async function withPreparationDescendantCleanup<T>(options: {
 						`Preparation descendant containment is unavailable on ${process.platform}; the prepared worktree must not be reused.`,
 					)
 				}
-				await terminateDescendants(rootPid, preparationId, trackedIds)
+				await terminateDescendants(rootPid, preparationId, trackedIds, options.privatePidNamespace === true)
 				if (observationFailed) {
 					throw new PreparationContainmentError(
 						"Preparation descendant tracking was incomplete; the prepared worktree must not be reused.",

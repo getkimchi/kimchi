@@ -227,11 +227,24 @@ async function fixture(
 		responses: options.scripts ?? reviewResponseScripts({ partial: options.partial }),
 	})
 	writeKimchiConfig(homeDir, fake.baseUrl, [{ slug: "basic", displayName: "Fake", contextWindow: 200_000 }])
-	if (options.reviewSettings) {
-		const settingsPath = join(homeDir, ".config", "kimchi", "harness", "settings.json")
-		const settings = JSON.parse(readFileSync(settingsPath, "utf8"))
-		writeFileSync(settingsPath, JSON.stringify({ ...settings, review: options.reviewSettings }))
-	}
+	const settingsPath = join(homeDir, ".config", "kimchi", "harness", "settings.json")
+	const settings = JSON.parse(readFileSync(settingsPath, "utf8"))
+	const requestedEnvironment = options.reviewSettings?.environment
+	writeFileSync(
+		settingsPath,
+		JSON.stringify({
+			...settings,
+			review: {
+				...options.reviewSettings,
+				environment: {
+					autoPlan: false,
+					...(requestedEnvironment && typeof requestedEnvironment === "object" && !Array.isArray(requestedEnvironment)
+						? requestedEnvironment
+						: {}),
+				},
+			},
+		}),
+	)
 	const { baseSha, headSha, root } = seedReviewRepository(checkout)
 	const directories = { contextDir, outputDir }
 	const manifestPath = writeReviewManifest({ ...directories, baseSha, headSha, checkoutPath: root })
@@ -295,6 +308,64 @@ it("dispatches a zero-finding manifest panel with ordered events and ingestible 
 		const resumed = await runPrint(f.homeDir, "/review wrap-up", f.directories, { sessionId }).done
 		expectPanelStartup(resumed)
 		expect(readFileSync(join(f.directories.outputDir, "findings", "final.jsonl"), "utf8")).toBe(finalFindings)
+	} finally {
+		await cleanup(f.tempRoot, f.fake)
+	}
+})
+
+it("keeps headless planning data-only when the locate boundary is unavailable", {
+	timeout: 45_000,
+}, async () => {
+	const detector: FakeResponseScript = {
+		match: (request) => JSON.stringify(request.body).includes("Propose reusable dependency caches"),
+		stream: [
+			JSON.stringify({
+				schema_version: "review-environment-detection/v1",
+				candidates: [
+					{
+						id: "smoke-cache",
+						purpose: "Fixture cache for compiled headless planning.",
+						evidence: { file: "value.ts", reason: "Generic dependency evidence." },
+						locateCommand: ["fixture-locate", "--print-cache"],
+						env: { FIXTURE_CACHE: `\${cache:smoke-cache}` },
+					},
+				],
+			}),
+		],
+		usage: { prompt_tokens: 11, completion_tokens: 5 },
+	}
+	const f = await fixture({
+		scripts: [detector, ...reviewResponseScripts()],
+		reviewSettings: { environment: { autoPlan: true } },
+	})
+	try {
+		const result = await runPrint(f.homeDir, `/review --manifest ${f.manifestPath} --lens spec`, f.directories).done
+		expectPanelStartup(result)
+		const plan = JSON.parse(readFileSync(join(f.directories.outputDir, "state", "environment-plan.json"), "utf8"))
+		expect(plan).toMatchObject({
+			detectionCache: "unavailable",
+			candidates: [],
+			gaps: [
+				{
+					kind: "environment_planning_unavailable",
+					note: expect.stringContaining("Run /review interactively once"),
+				},
+			],
+		})
+		const summary = JSON.parse(readFileSync(join(f.directories.outputDir, "summary", "final.json"), "utf8"))
+		expect(summary.environment_gaps).toContainEqual(
+			expect.objectContaining({
+				kind: "environment_planning_unavailable",
+				note: expect.stringContaining("Run /review interactively once"),
+			}),
+		)
+		expect(
+			f.fake.requests.some(
+				(request) => request.body && JSON.stringify(request.body).includes("Do not use a fixed ecosystem registry"),
+			),
+		).toBe(false)
+		const settingsPath = join(f.homeDir, ".config", "kimchi", "harness", "settings.json")
+		expect(readFileSync(settingsPath, "utf8")).not.toContain("auto-smoke-cache")
 	} finally {
 		await cleanup(f.tempRoot, f.fake)
 	}

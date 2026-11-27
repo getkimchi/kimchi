@@ -88,6 +88,8 @@ export interface ReviewEnvironmentPlan {
 	requestedSpec: ReviewEnvironmentSpec
 	caches: ReviewCacheCatalogEntry[]
 	toolchains: ReviewToolchainCatalogEntry[]
+	/** Automatic candidates never persist untrusted probe stdout/stderr. */
+	redactProbeOutput?: boolean
 	gaps: ReviewEnvironmentGap[]
 }
 
@@ -97,8 +99,10 @@ export interface ReviewEnvironmentBoundary {
 		networkOff: boolean
 		filesystemConfinement: boolean
 		readOnlyMounts: boolean
-		/** False records use of portable marker/tree cleanup instead of a PID namespace. */
+		/** False records use of portable marker/tree cleanup instead of a private procfs namespace. */
 		preparationPidNamespace?: boolean
+		/** Host processes are visible; on Linux, root-run reviewers can write through /proc/<pid>/root. */
+		hostProcessesVisible?: boolean
 	}
 }
 
@@ -389,7 +393,11 @@ export function parseTrustedReviewEnvironment(value: unknown): ResolvedReviewEnv
 	if (value === undefined) return { settings: emptyReviewEnvironmentSettings(), gaps: [] }
 	try {
 		const environment = object(value)
-		keys(environment, ["caches", "toolchains", "profiles"], "review.environment")
+		keys(
+			environment,
+			["caches", "toolchains", "profiles", "autoPlan", "planning", "declines", "managedRepositories"],
+			"review.environment",
+		)
 		const profilesValue = environment.profiles === undefined ? {} : object(environment.profiles)
 		keys(profilesValue, ["default", "repositories"], "review.environment.profiles")
 		const repositoriesValue = profilesValue.repositories === undefined ? {} : object(profilesValue.repositories)
@@ -499,6 +507,7 @@ export async function resolveReviewEnvironmentPlan(
 	return {
 		profileApplied,
 		requestedSpec: structuredClone(requestedSpec ?? emptyReviewEnvironmentSpec()),
+		redactProbeOutput: (requestedSpec?.readOnlyCaches ?? []).some((id) => id.startsWith("auto-")),
 		caches,
 		toolchains,
 		gaps,
@@ -696,6 +705,7 @@ async function createPrivateDirectory(root: string, directory: ReviewEnvironment
 function commandRecord(
 	command: ReviewEnvironmentSetupCommand | ReviewEnvironmentProbe,
 	result: ReviewEnvironmentExecutionResult,
+	redactOutput = false,
 ): ReviewEnvironmentCommandRecord {
 	return {
 		argv: [...command.argv],
@@ -705,7 +715,9 @@ function commandRecord(
 		status: result.timedOut ? "timeout" : result.status,
 		...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}),
 		elapsedMs: result.elapsedMs,
-		output: result.output.slice(-REVIEW_ENVIRONMENT_OUTPUT_LIMIT),
+		output: redactOutput
+			? "Output withheld; see status and exit code."
+			: result.output.slice(-REVIEW_ENVIRONMENT_OUTPUT_LIMIT),
 	}
 }
 
@@ -963,7 +975,7 @@ export async function prepareReviewEnvironment(
 			return finish()
 		}
 		const execution = await options.execute(prepared, probe)
-		const result = { id: probe.id, ...commandRecord(probe, execution) }
+		const result = { id: probe.id, ...commandRecord(probe, execution, options.plan.redactProbeOutput === true) }
 		probes.push(result)
 		if (result.status !== "passed") {
 			for (const remaining of requestedSpec.probes.slice(probes.length)) {

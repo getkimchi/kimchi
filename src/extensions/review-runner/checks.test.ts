@@ -15,6 +15,7 @@ import type { ToolCallEvent } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createContext, createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { createReviewTestBoundary } from "../__mocks__/review-boundary.js"
 import { DEFAULT_CONFIG } from "../permissions/constants.js"
 import { createWorkerPermissionsExtension } from "../permissions/index.js"
 import { registerParentSurface, unregisterParentSurface } from "../permissions/parent-surface-registry.js"
@@ -29,7 +30,6 @@ import type { ReviewCheckDefinition } from "./check-config.js"
 import { ReviewCheckQueue, type ReviewCheckQueueOptions, ReviewCheckStateError } from "./checks.js"
 import type { ReviewEnvironmentSettings } from "./environment.js"
 import { createReviewExecutionController, executeReviewCommand, type ReviewCommandRecord } from "./execution.js"
-import type { ReviewNetworkBoundary } from "./network-boundary.js"
 import { registerReviewChildTools } from "./tools.js"
 import type { ReviewWorktree, ReviewWorktreePool } from "./types.js"
 import { createReviewWorktreePool } from "./worktrees.js"
@@ -42,7 +42,7 @@ function git(cwd: string, ...args: string[]): string {
 	}).trim()
 }
 
-const testBoundary: ReviewNetworkBoundary = { kind: "sandbox-exec", wrap: (command) => command }
+const testBoundary = createReviewTestBoundary()
 
 function environmentWithMarker(marker: string): ReviewEnvironmentSettings {
 	return {
@@ -67,6 +67,7 @@ function requesterWorktree(root: string, id: string): ReviewWorktree {
 		kind: "reviewer",
 		revision: "head",
 		path: join(root, id),
+		transportDir: `${join(root, id)}-coordinator-env`,
 		pinnedSha: "a".repeat(40),
 		scratchDir: "",
 		buildDir: "",
@@ -127,6 +128,9 @@ console.error('routine failure'); process.exit(4)`,
 		for (const cleanup of policyCleanups) cleanup()
 		await queue?.dispose()
 		await pool?.cleanup()
+		for (const entry of readdirSync(sandbox)) {
+			if (entry.endsWith("-coordinator-env")) rmSync(join(sandbox, entry), { recursive: true, force: true })
+		}
 		rmSync(sandbox, { recursive: true, force: true })
 	})
 
