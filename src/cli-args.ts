@@ -231,6 +231,11 @@ export const CLI_OPTIONS: Record<string, CliOptionDef> = {
 		description: "Replace the merged permissions config with this file",
 		placeholder: "<path>",
 	},
+	"max-session-duration": {
+		type: "string",
+		description: "Enable checkpointing and a finalization phase before this many seconds (main session only).",
+		placeholder: "<seconds>",
+	},
 	"bash-process-limit": {
 		type: "string",
 		description: "Absolute per-process safety limit for background bash commands, in seconds (default 3600)",
@@ -299,6 +304,7 @@ export interface SessionCliArgs {
 		"review-context-dir"?: string
 		"review-output-dir"?: string
 		"permissions-config"?: string
+		"max-session-duration"?: string
 		"bash-process-limit"?: string
 		"mcp-config"?: string
 		"additional-skill-paths"?: string[]
@@ -403,6 +409,7 @@ export const CACHEABLE_OPTION_NAMES = [
 	"review-context-dir",
 	"review-output-dir",
 	"permissions-config",
+	"max-session-duration",
 	"bash-process-limit",
 	"mcp-config",
 	"additional-skill-paths",
