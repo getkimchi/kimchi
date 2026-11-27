@@ -3,6 +3,11 @@ import { lstat, open, readFile, rename, rm } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import { checkReviewDirectory } from "../review-submit/directory-safety.js"
 import {
+	WriterLockReleaseError,
+	WriterLockUnavailableError,
+	withSQLiteWriterLock,
+} from "../review-submit/sqlite-lock.js"
+import {
 	capReviewFindingPriority,
 	DEFAULT_WRITER_LIMIT,
 	FINDING_SCHEMA_VERSION,
@@ -37,8 +42,7 @@ async function checkedParent(path: string): Promise<void> {
 	if (checked.kind !== "ready") throw new Error(`Review output directory ${dirname(path)} is unavailable or unsafe.`)
 }
 
-export async function atomicWriteReviewFile(path: string, contents: string): Promise<void> {
-	await checkedParent(path)
+async function atomicWriteReviewFileUnlocked(path: string, contents: string): Promise<void> {
 	const temporaryPath = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`)
 	let handle: Awaited<ReturnType<typeof open>> | undefined
 	try {
@@ -54,8 +58,103 @@ export async function atomicWriteReviewFile(path: string, contents: string): Pro
 	}
 }
 
+export class ReviewFileLockError extends Error {
+	readonly code: string
+
+	constructor(
+		cause: Error,
+		message = "Review output lock was compromised; the atomic write outcome is uncertain and must be re-read.",
+		code = (cause as NodeJS.ErrnoException).code ?? "ECOMPROMISED",
+	) {
+		super(message, { cause })
+		this.name = "ReviewFileLockError"
+		this.code = code
+	}
+}
+
+export class ReviewStateParseError extends Error {
+	readonly code = "EINVALIDREVIEWJSON"
+
+	constructor(
+		readonly path: string,
+		cause: SyntaxError,
+	) {
+		super(`Cannot parse review output JSON at ${path}.`, { cause })
+		this.name = "ReviewStateParseError"
+	}
+}
+
+function writerLockPath(path: string): string {
+	const parent = dirname(path)
+	const outputRoot = ["state", "findings", "summary", "replies"].includes(basename(parent)) ? dirname(parent) : parent
+	// SCHEMA.md reserves root-level <writer>.lock.sqlite databases. The
+	// coordinator's shared-state slot is intentionally outside consumer subdirectories.
+	return join(outputRoot, "state.lock.sqlite")
+}
+
+/** Serialize a complete read/merge/write transaction with a native kernel-held
+ * connection. The local output-root lock does not cover manifest/headless or
+ * global-settings writers, so this cannot be only a process-local mutex. */
+export async function withReviewFileLock<T>(
+	path: string,
+	operation: (writeAtomic: (contents: string) => Promise<void>) => Promise<T>,
+	beforeRelease?: () => void | Promise<void>,
+): Promise<T> {
+	await checkedParent(path)
+	try {
+		return await withSQLiteWriterLock(
+			writerLockPath(path),
+			() => operation((contents) => atomicWriteReviewFileUnlocked(path, contents)),
+			beforeRelease,
+		)
+	} catch (error) {
+		if (error instanceof WriterLockUnavailableError) {
+			throw new ReviewFileLockError(
+				error,
+				"Could not acquire the review output writer lock; no file was written.",
+				"ELOCKED",
+			)
+		}
+		if (error instanceof WriterLockReleaseError) throw new ReviewFileLockError(error)
+		throw error
+	}
+}
+
+export async function atomicWriteReviewFile(path: string, contents: string): Promise<void> {
+	await withReviewFileLock(path, (writeAtomic) => writeAtomic(contents))
+}
+
 export async function writeReviewJson(path: string, value: unknown): Promise<void> {
 	await atomicWriteReviewFile(path, `${JSON.stringify(value, null, 2)}\n`)
+}
+
+/** Replace JSON only after merging the version currently on disk. Reads and
+ * updates share the same output-directory lock as panel state publication. */
+export async function updateReviewJson(path: string, update: (current: unknown) => unknown): Promise<void> {
+	await withReviewFileLock(path, async (writeAtomic) => {
+		let current: unknown
+		try {
+			current = JSON.parse(await readFile(path, "utf8"))
+		} catch (error) {
+			if (error instanceof SyntaxError) throw new ReviewStateParseError(path, error)
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+		}
+		await writeAtomic(`${JSON.stringify(update(current), null, 2)}\n`)
+	})
+}
+
+export function reviewStateArray(current: unknown, schemaVersion: string, field: string): unknown[] {
+	if (current === undefined) return []
+	if (
+		current === null ||
+		typeof current !== "object" ||
+		Array.isArray(current) ||
+		(current as { schema_version?: unknown }).schema_version !== schemaVersion ||
+		!Array.isArray((current as Record<string, unknown>)[field])
+	) {
+		throw new Error(`Review state has an unsupported schema or missing ${field} array.`)
+	}
+	return (current as Record<string, unknown>)[field] as unknown[]
 }
 
 export function serializeFinalFindings(records: readonly ReviewFindingRecord[]): string {

@@ -1,5 +1,7 @@
 import type { Database as BunDatabase } from "bun:sqlite"
+import { AsyncLocalStorage } from "node:async_hooks"
 import { createRequire } from "node:module"
+import { resolve } from "node:path"
 import type { DatabaseSync as NodeDatabaseSync } from "node:sqlite"
 
 const LOCK_BUSY_TIMEOUT_MS = 6_000
@@ -11,9 +13,20 @@ interface SQLiteConnection {
 
 const require = createRequire(import.meta.url)
 const processTurns = new Map<string, Promise<void>>()
+const heldRoots = new AsyncLocalStorage<ReadonlySet<string>>()
 
 export class WriterLockUnavailableError extends Error {}
 export class WriterLockReleaseError extends Error {}
+
+export class WriterLockReentryError extends Error {
+	constructor(held: ReadonlySet<string>, requested: string) {
+		super(
+			`Nested review writer lock acquisition is not supported (${requested} while holding ${[...held].join(",")}). ` +
+				"Finish the outer writer operation before acquiring another lock.",
+		)
+		this.name = "WriterLockReentryError"
+	}
+}
 
 function openConnection(path: string): SQLiteConnection {
 	if (process.versions.bun) {
@@ -37,10 +50,7 @@ async function waitForProcessTurn(path: string): Promise<() => void> {
 	}
 }
 
-/** Serialize one writer per output writer across both JS tasks and OS processes.
- * The SQLite connection and its native lock remain open across awaits for the
- * complete caller critical section; process death makes the kernel release it. */
-export async function withSQLiteWriterLock<T>(
+async function withSQLiteWriterLockHeld<T>(
 	filePath: string,
 	fn: () => Promise<T>,
 	beforeRelease?: () => void | Promise<void>,
@@ -90,4 +100,18 @@ export async function withSQLiteWriterLock<T>(
 	}
 	if ("error" in outcome) throw outcome.error
 	return outcome.result
+}
+
+/** Serialize one writer per output writer across both JS tasks and OS processes.
+ * The SQLite connection and its native lock remain open across awaits for the
+ * complete caller critical section; process death makes the kernel release it. */
+export async function withSQLiteWriterLock<T>(
+	filePath: string,
+	fn: () => Promise<T>,
+	beforeRelease?: () => void | Promise<void>,
+): Promise<T> {
+	const key = resolve(filePath)
+	const active = heldRoots.getStore()
+	if (active && active.size > 0) throw new WriterLockReentryError(active, key)
+	return heldRoots.run(new Set([...(active ?? []), key]), () => withSQLiteWriterLockHeld(key, fn, beforeRelease))
 }

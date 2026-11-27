@@ -10,6 +10,7 @@ import {
 	type SubmissionProcessResult,
 	stripExpectedNodeSqliteWarning,
 } from "./process-test-utils.js"
+import { withSQLiteWriterLock } from "./sqlite-lock.js"
 import { submitFinding } from "./store.js"
 
 const PROCESS_ENTRY = fileURLToPath(new URL("./submit-process.ts", import.meta.url))
@@ -129,6 +130,25 @@ describe("live review writer locks", () => {
 		await new Promise((resolve) => setTimeout(resolve, 25))
 		children.clear()
 		rmSync(homeDir, { recursive: true, force: true })
+	})
+
+	it("rejects a nested acquisition instead of waiting for its own holder", async () => {
+		homeDir = mkdtempSync(join(tmpdir(), "kimchi-review-reentrant-lock-"))
+		const root = join(homeDir, "state.lock.sqlite")
+		const other = join(homeDir, "other.lock.sqlite")
+		await expect(
+			withSQLiteWriterLock(root, async () => {
+				await Promise.race([
+					withSQLiteWriterLock(root, async () => {}),
+					new Promise<void>((resolve) => setTimeout(resolve, 30)),
+				])
+			}),
+		).rejects.toMatchObject({ name: "WriterLockReentryError" })
+		await expect(
+			withSQLiteWriterLock(root, async () => {
+				await withSQLiteWriterLock(other, async () => {})
+			}),
+		).rejects.toMatchObject({ name: "WriterLockReentryError" })
 	})
 
 	it.skipIf(process.platform === "win32")(

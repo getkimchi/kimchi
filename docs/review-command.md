@@ -44,6 +44,27 @@ working-tree discovery when they are inside the checkout, so generated manifests
 findings, summaries, run state, and lock files cannot appear as changes in a later
 review. Kimchi never treats lookalike sibling directories as owned state.
 
+Shared review-state JSON and atomic output writes use a native SQLite writer
+transaction scoped to `<review-output>/state.lock.sqlite`, alongside the existing
+writer lock databases. Lock databases and crash journals never appear in
+`state/`, `findings/`, `summary/`, or `replies/`.
+
+This remains cross-process because manifest/headless runs do not acquire the
+local persistent root lock. Global environment approval retains its separate
+settings-manager-compatible lock scope. The SQLite connection stays open throughout
+the complete read/merge/write callback, including temporary-file sync and atomic
+rename. A competing writer's acquisition wait is bounded at **6000 ms**.
+There is no stale threshold, heartbeat, inode check, or pathname-only release:
+a stalled live holder cannot have its lock stolen, even beyond the old 10000 ms
+threshold. Errors roll back and close the connection; process death releases the
+kernel-held lock. Acquisition and release failures are reported as typed errors
+rather than path-based ownership races, while corrupt JSON remains fail-closed.
+Cross-process locking requires the output root to be on a **local filesystem
+with working POSIX lock semantics**. Shared roots on NFS or SMB are unsupported;
+there is no secondary or network-filesystem locking protocol. Nested acquisition
+of a writer lock by the same async operation is rejected rather than allowed to
+deadlock.
+
 Escape and Ctrl+C cancel a TUI review. ACP `session/cancel` and session shutdown
 use the same active controller. Its signal reaches every reviewer, verifier,
 shared check, and focused command. Cancellation stops queued launches, grants a

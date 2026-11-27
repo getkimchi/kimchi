@@ -1,7 +1,17 @@
-import { execFileSync, spawn } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { execFileSync, fork, spawn } from "node:child_process"
+import {
+	existsSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import {
 	type Api,
 	type AssistantMessage,
@@ -509,6 +519,90 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 		}
 	}
 
+	it("keeps every coordination file at the output root after completion and SIGKILL", { timeout: 60_000 }, async () => {
+		const fixture = fileURLToPath(
+			new URL("../../../tests/fixtures/review-panel/natural-exit-process.ts", import.meta.url),
+		)
+		const launch = async (crash: boolean) => {
+			const resultRoot = join(sandbox, crash ? "output-kill" : "output-normal")
+			const child = fork(fixture, [], {
+				execPath: process.execPath,
+				execArgv: ["--import", "tsx"],
+				env: {
+					...process.env,
+					REVIEW_ARTIFACT_ROOT: resultRoot,
+					...(crash ? { REVIEW_ARTIFACT_CRASH: "1" } : {}),
+				},
+				silent: true,
+			})
+			let stdout = ""
+			let stderr = ""
+			child.stdout?.on("data", (chunk) => (stdout += String(chunk)))
+			child.stderr?.on("data", (chunk) => (stderr += String(chunk)))
+			const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+				child.once("close", (code, signal) => resolve({ code, signal }))
+			})
+			const waitFor = (type: "completed" | "holding") =>
+				new Promise<void>((resolve, reject) => {
+					const timer = setTimeout(() => reject(new Error(`Timed out waiting for ${type}: ${stderr}`)), 30_000)
+					child.on("message", (message: { type?: string }) => {
+						if (message.type === type) {
+							clearTimeout(timer)
+							resolve()
+						}
+					})
+					child.once("error", (error) => {
+						clearTimeout(timer)
+						reject(error)
+					})
+					child.once("close", () => reject(new Error(`Child exited before ${type}: ${stderr}`)))
+				})
+			try {
+				if (crash) {
+					await waitFor("holding")
+					expect(existsSync(join(resultRoot, "review-output", "state.lock.sqlite-journal"))).toBe(true)
+					child.kill("SIGKILL")
+				} else await waitFor("completed")
+				const status = await closed
+				const outputDir = join(resultRoot, "review-output")
+				if (!crash) expect(status.code, `${stdout}\n${stderr}`).toBe(0)
+				else expect(status.signal, stderr).toBe("SIGKILL")
+				const files = [
+					...readdirSync(outputDir),
+					...(["findings", "replies", "state", "summary"] as const).flatMap((directory) =>
+						readdirSync(join(outputDir, directory)).map((file) => `${directory}/${file}`),
+					),
+				]
+				return files.sort()
+			} finally {
+				if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
+			}
+		}
+
+		const normal = await launch(false)
+		expect(normal).toEqual([
+			"final.lock.sqlite",
+			"findings",
+			"findings/final.jsonl",
+			"findings/spec.jsonl",
+			"replies",
+			"replies/final.jsonl",
+			"spec.lock.sqlite",
+			"state",
+			"state.lock.sqlite",
+			"state/agents.json",
+			"state/environment-plan.json",
+			"state/environments.json",
+			"state/panel.json",
+			"state/reconciliation-request.json",
+			"summary",
+			"summary/final.json",
+			"summary/spec.json",
+		])
+		const stopped = await launch(true)
+		expect(stopped).toEqual([...normal, "state.lock.sqlite-journal", "state/maintenance-marker.json"].sort())
+	})
+
 	it("limits active reviewers to the explicit slot count and publishes candidate checkpoints", async () => {
 		const { ctx, requests } = await scriptedContext(defaultScript)
 		const progress: ReviewPanelProgress[] = []
@@ -539,6 +633,26 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 			new Set(requests.filter((request) => request.agent !== "reconciliation").map((request) => request.agent)),
 		).toEqual(new Set(["spec", "standards", "operational", "adversarial"]))
 		expect(usageWriters).toEqual(new Set(["spec", "standards", "operational", "adversarial", "reconciliation"]))
+	})
+
+	it("projects actual receipt notes and merges typed environment gaps into the final summary", async () => {
+		const { ctx, requests } = await scriptedContext(defaultScript)
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				environmentValidationGaps: [
+					{ kind: "environment_unsupported", name: "fixture", note: "Read-only cache attestation is unavailable." },
+				],
+			}),
+		)
+		expect(JSON.stringify(requests)).toContain("REVIEW ENVIRONMENT (actual prepared receipt)")
+		expect(JSON.stringify(requests)).toContain("Read-only cache attestation is unavailable.")
+		expect(result.summary.environment_gaps).toContainEqual({
+			kind: "environment_unsupported",
+			name: "fixture",
+			note: "Read-only cache attestation is unavailable.",
+		})
+		expect(result.findings.every((finding) => finding.schema_version === "review-finding/v1")).toBe(true)
 	})
 
 	it("wraps up with expected identity through symlink aliases", async () => {

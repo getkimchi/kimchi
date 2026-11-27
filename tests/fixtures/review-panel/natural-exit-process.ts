@@ -1,14 +1,17 @@
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { AssistantMessage } from "@earendil-works/pi-ai"
-import type { AgentSessionEventListener } from "@earendil-works/pi-coding-agent"
+import { type AgentSessionEventListener, SettingsManager } from "@earendil-works/pi-coding-agent"
 import { createContext } from "../../../src/extensions/__mocks__/context.js"
 import { createExtensionApi } from "../../../src/extensions/__mocks__/extension-api.js"
 import type { RunResult } from "../../../src/extensions/agents/manager/agent-runner.js"
+import { createReviewEnvironmentPlanner } from "../../../src/extensions/review-command/environment-planner.js"
+import { withReviewFileLock } from "../../../src/extensions/review-panel/output.js"
 import { runReviewPanel } from "../../../src/extensions/review-panel/panel.js"
-import { submitFinding, submitSummary } from "../../../src/extensions/review-submit/store.js"
+import { DEFAULT_REVIEW_ENVIRONMENT_PLANNING } from "../../../src/extensions/review-runner/index.js"
+import { submitFinding, submitReply, submitSummary } from "../../../src/extensions/review-submit/store.js"
 import { parseReviewTargetArgs } from "../../../src/extensions/review-targets/parser.js"
 import { resolveReviewTarget } from "../../../src/extensions/review-targets/resolve.js"
 import type { ExplicitReviewRequest } from "../../../src/extensions/review-targets/types.js"
@@ -69,10 +72,12 @@ function createUsageSession() {
 }
 
 async function main(): Promise<void> {
-	const sandbox = mkdtempSync(join(tmpdir(), "review-panel-natural-exit-"))
+	const sandbox = process.env.REVIEW_ARTIFACT_ROOT ?? mkdtempSync(join(tmpdir(), "review-panel-natural-exit-"))
 	const repo = join(sandbox, "repo")
 	const outputDir = join(sandbox, "review-output")
 	const contextDir = join(sandbox, "review-context")
+	const preserveArtifacts = process.env.REVIEW_ARTIFACT_ROOT !== undefined
+	const crashAfterCompletion = process.env.REVIEW_ARTIFACT_CRASH === "1"
 	const abortBlockedUsage = process.env.REVIEW_USAGE_ABORT === "1"
 	const usageAborted = { value: false }
 	const childUsage = createUsageSession()
@@ -92,12 +97,31 @@ async function main(): Promise<void> {
 			parseReviewTargetArgs(["branch", "main", "--base", baseSha]) as ExplicitReviewRequest,
 			{ root: repo, contextDir },
 		)
+		if (preserveArtifacts) {
+			mkdirSync(contextDir, { recursive: true })
+			writeFileSync(
+				join(contextDir, "comments.json"),
+				JSON.stringify({
+					schema_version: "review-comments/v1",
+					threads: [{ thread_id: "artifact-thread", is_ours: true, mentions_bot: true }],
+				}),
+			)
+		}
 		const result = await runReviewPanel({
 			ctx: createContext({ cwd: repo, hasUI: false }),
 			pi: createExtensionApi().api,
 			target,
 			outputDir,
 			lenses: ["spec"],
+			...(preserveArtifacts
+				? {
+						environmentPlanner: createReviewEnvironmentPlanner(
+							SettingsManager.create(repo, join(sandbox, "agent-home"), { projectTrusted: false }),
+							join(sandbox, "agent-home"),
+						),
+					}
+				: {}),
+			environmentPlanning: { ...DEFAULT_REVIEW_ENVIRONMENT_PLANNING, autoPlan: false },
 			rootDir: join(sandbox, "worktrees"),
 			checkDefinitions: [],
 			executionPolicy: { mode: "headless" },
@@ -148,6 +172,20 @@ async function main(): Promise<void> {
 						{ body: "Fast natural-exit review.", environment_gaps: [] },
 						{ writer: "spec", contextDir, outputDir },
 					)
+					if (preserveArtifacts) {
+						const reply = await submitReply(
+							{
+								thread_id: "artifact-thread",
+								body: "Complete output-layout validation.",
+								action: "none",
+								verdict: "fixed",
+								evidence_kind: "new_test",
+								evidence: "Consumer-scanned directories contain only review contract files.",
+							},
+							{ writer: "final", contextDir, outputDir },
+						)
+						if (!reply.accepted) throw new Error(`Could not write the layout fixture reply: ${reply.message}`)
+					}
 					return completed("review complete")
 				}
 				return completed(
@@ -183,8 +221,19 @@ async function main(): Promise<void> {
 		console.log(
 			JSON.stringify({ outcome: "completion", findingCount: result.findings.length, usageAborted: usageAborted.value }),
 		)
+		if (preserveArtifacts) process.send?.({ type: "completed", outputDir })
+		if (crashAfterCompletion) {
+			await withReviewFileLock(
+				join(outputDir, "state", "maintenance-marker.json"),
+				(writeAtomic) => writeAtomic('{"stage":"before-release"}\n'),
+				async () => {
+					process.send?.({ type: "holding", outputDir })
+					await new Promise<void>(() => {})
+				},
+			)
+		}
 	} finally {
-		rmSync(sandbox, { recursive: true, force: true })
+		if (!preserveArtifacts) rmSync(sandbox, { recursive: true, force: true })
 	}
 }
 
