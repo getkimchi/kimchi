@@ -191,6 +191,18 @@ export function getClientOptedIntoPRMonitoring(capabilities: ClientCapabilities 
 }
 
 /**
+ * Client opt-in for `/ferment` (Ferment V2). Without it, Ferment does not load:
+ * no command, no tools, and an approved plan runs as a plain turn. Legacy
+ * Ferment (V1) never loads over ACP. Kimchi-specific, no ACP RFD.
+ */
+export const FERMENT_CAPABILITY = "ferment"
+
+export function getClientOptedIntoFerment(capabilities: ClientCapabilities | undefined): boolean {
+	const flags = capabilities?._meta?.[CAPABILITIES_KEY] as Record<string, boolean> | undefined
+	return flags?.[FERMENT_CAPABILITY] === true
+}
+
+/**
  * Versioned opt-in for concrete-model Thinking level persistence and ACP v1
  * per-model-row metadata under `_meta["kimchi.dev"].modelThinking`.
  * ACP's completed Model Config Option Category RFD covers `model_config`
