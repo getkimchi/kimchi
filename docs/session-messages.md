@@ -66,9 +66,9 @@ src/
 ```
 
 - **Tags at the start** send the rest of the prompt straight to those sessions, as your own
-  words: `@api use the v2 endpoint instead`. A busy session reads it when its current step
-  ends, so you can steer a run in progress; an idle one starts. This session starts no
-  turn, and the answers come back to it.
+  words. For example, `@api use the v2 endpoint instead` asks the receiving user to approve
+  that text as an instruction. A busy session reads it when its current step ends. An idle
+  session starts a turn. Answers come back to the sending session.
 - **Tags anywhere else** leave it to the agent: `ask @api and @web to agree on the endpoint
   shape`. It sends each session its part and tells them about each other, so they can work
   it out as a team.
@@ -76,8 +76,8 @@ src/
 A tag names whom you mean, not everyone: ask for checks on "what the other sessions
 built" with one tag, and the agent still finds the untagged ones, in any repository. It
 reads their folders but leaves their files alone, and sends each one what it found.
-A name with spaces is quoted; two sessions with one name get their ref, as in
-`@"shop [e50820]"`. Every session stays yours: typing in it works as before.
+Names with spaces, quotes or backslashes use JSON quoting, as in `@"Checkout \"VAT\" fix"`.
+Two sessions with one name get their ref, as in `@"shop [e50820]"`. You can still type in either session.
 
 ### Subagents
 
@@ -100,31 +100,33 @@ session. Its user sees
 it when its current step ends; an idle one starts a turn. A reply finds the sender by its
 ref, so it arrives even after the sender's name has changed.
 
-Each message counts its hops from the last thing a user wrote. After 8 hops, sending waits
-until a user writes again, in that session or straight to it with a tag, so two agents
-cannot keep each other busy while a team can still talk things through.
+Each session retains the highest hop count it has received since its user last wrote or
+approved a tagged instruction. After 8 hops, sending waits until one of those actions
+starts a new chain.
 `/session-messages limit 20` changes the number for every session of the profile. One
 count per session (not per conversation) keeps a loop among three sessions from slipping
-past it. A session also refuses an agent's message that repeats the previous one from
-the same sender word for word within 10 seconds; your own words are never refused.
+past it. A repeated agent message asks for approval only once while the original is
+pending. After delivery, the receiver refuses an exact repeat from the same sender for
+10 seconds. After a refusal the sender can retry. Tagged user instructions are exempt
+from the duplicate check.
 
 ## Permission modes
 
-When the two sessions run in different permission modes, the receiving session asks its
-user before letting the message in:
+The receiving TUI asks before a new peer message enters its conversation. The dialog shows
+the sender's claimed name and permission mode, the local mode, and the text to approve.
+A leading tag always requires approval in the receiving TUI, even when the sessions use
+the same mode. Accepting a tagged instruction restarts that session's hop count.
 
-```text
-Message from api-service [e50820]
-That session runs in plan mode and this one in auto. Let the message in?
-```
+Sending to a peer authorizes one agent reply from it. The sender gives that peer a
+one-use return token and checks it against the peer ref and its own permission mode.
+The reply can arrive directly when the mode the peer reports also matches. The model
+sees the reply as peer input. Only the receiving user can approve a user instruction.
 
-The question counts down for 5 minutes. When its user says no or does not answer, nothing
-gets in, and the sender's conversation gets a notice that the message was declined or
-expired. This keeps a Plan-mode session from getting an Auto-mode one to do what it may
-not. Both tools are therefore available in Plan mode, and sending needs no approval on the
-sending side. Your own words, sent with a leading tag, are not asked about: you could have
-typed them there. Subagents follow their own session's mode, so messages to them need no
-approval.
+Approvals and interactive questionnaires share the terminal in arrival order. Finish
+the current question to see the next one. Each message expires five minutes after receipt,
+including time spent behind other dialogs. A refusal or timeout sends one notice back with an
+excerpt of the original message so the sender can identify it. Subagents continue
+to follow their parent session's permission policy.
 
 ## Studio and other ACP clients
 
@@ -146,15 +148,15 @@ advertises the same flag under `agentCapabilities._meta["kimchi.dev"]`:
 
 Without both flags nothing changes: no inbox, tools, tags or question. With them:
 
-- A received message starts a run no prompt owns, between the
+- A solicited agent reply can start a run between the
   `_kimchi.dev/background_run_start` and `background_run_end` notifications.
 - `_kimchi.dev/live_sessions` with `{ "sessionId": "…" }` returns
   `{ "sessions": [{ "tag", "name", "ref", "branch", "state", "cwd", "sameRepository" }] }`
   for the client's `@` list; put `tag` into the prompt. It returns no sessions after a no.
 - Tags work as in the TUI, except that the agent also passes on leading tags, so its reply
   shows in the client.
-- A message from another permission mode is refused at once, since Kimchi does not ask the
-  client's user between turns.
+- The client can initiate conversations and watch sessions. Incoming messages that need
+  approval are refused because the client has no approval dialog between turns.
 
 ## How it works
 
@@ -163,8 +165,12 @@ folder is readable only by you. `list_agents` asks every socket in that folder w
 is, so a session is listed only while it answers. A socket left behind by a session that
 crashed is removed the next time anyone lists. Quitting removes the session's socket.
 
-Each connection carries one JSON request (`info`, `message` or `notice`) and one JSON
-reply, each at most 65,536 characters. A message carries its hop count; 0 marks your own
-words. A longer message is refused; send a file path
-instead. A notice names only the outcome (declined or expired); the sender's side writes
-its text.
+Discovery also reports the messaging protocol version. Restart an older session with the
+current build before sending messages or registering a watch.
+
+Each connection carries one newline-delimited JSON request (`info`, `message`, or
+`watch`) and an acknowledgment. A watch or a held message keeps that connection open
+for one final outcome. Losing a live watch connection reports the peer's exit, including
+an abrupt process stop. Fresh connections cannot post notices. Each frame can contain
+up to 65,536 UTF-16 code units of JSON, excluding its newline. For longer messages,
+send a file path.

@@ -83,18 +83,39 @@ it.each([
 	}
 })
 
-it("an opted-in client lists sessions for its @ list and shows a received message as a background run", async () => {
+it("an opted-in client lists sessions for its @ list and shows a solicited reply as a background run", async () => {
 	const homeDir = shortHome()
 	const fixture = await startAcpFixture({
 		artifactName: "session-messages-opted-in",
 		clientMeta: { "kimchi.dev": { backgroundRuns: true, sessionMessages: true } },
 		homeDirOverride: homeDir,
-		responses: [{ stream: ["Ready."] }, { stream: ["On it: running the tests."] }],
+		responses: [
+			{
+				toolCalls: [
+					{
+						function: {
+							name: "message_agent",
+							arguments: JSON.stringify({ to: "web", message: "How did the tests go?" }),
+						},
+					},
+				],
+			},
+			{ stream: ["Waiting for web."] },
+			{ stream: ["Thanks, the tests passed."] },
+		],
 	})
-	// Another session on the machine, as far as the socket folder can tell.
+	// The peer learns a one-use return credential from the message addressed to it.
+	let replyToken: string | undefined
 	const web = net.createServer((socket) => {
-		socket.once("data", () => {
+		socket.once("data", (data) => {
+			const request = JSON.parse(String(data))
+			if (request.type === "message") {
+				replyToken = request.replyToken
+				socket.end('{"ok":true}\n')
+				return
+			}
 			const info = {
+				protocol: 2,
 				name: "web",
 				ref: "fffff1",
 				cwd: "/work/web",
@@ -111,7 +132,7 @@ it("an opted-in client lists sessions for its @ list and shows a received messag
 		mkdirSync(liveDir(fixture.homeDir), { recursive: true, mode: 0o700 })
 		await new Promise<void>((resolve) => web.listen(join(liveDir(fixture.homeDir), "fffff1.sock"), resolve))
 		const sessionId = await newSession(fixture, fixture.workDir)
-		expect((await prompt(fixture, sessionId, "Reply briefly.")).stopReason).toBe("end_turn")
+		expect((await prompt(fixture, sessionId, "Ask web how the tests went.")).stopReason).toBe("end_turn")
 		expect(chatRequests(fixture).some((request) => requestAdvertisesTool(request, "message_agent"))).toBe(true)
 		expect(advertisedCommands(fixture)).toContain("session-messages")
 
@@ -131,8 +152,15 @@ it("an opted-in client lists sessions for its @ list and shows a received messag
 
 		const own = sockets(fixture.homeDir).filter((file) => file !== "fffff1.sock")
 		expect(own).toHaveLength(1)
-		const message = { type: "message", from: "web [fffff1]", ref: "fffff1", mode: "default", hops: 1 }
-		expect(await ask(join(liveDir(fixture.homeDir), own[0]), { ...message, text: "Please run the tests." })).toEqual({
+		const message = { protocol: 2, type: "message", from: "web [fffff1]", ref: "fffff1", mode: "default", hops: 1 }
+		expect(replyToken).toEqual(expect.any(String))
+		expect(
+			await ask(join(liveDir(fixture.homeDir), own[0]), {
+				...message,
+				inReplyTo: replyToken,
+				text: "The tests passed.",
+			}),
+		).toEqual({
 			ok: true,
 		})
 		await waitForSessionUpdate(
@@ -141,7 +169,7 @@ it("an opted-in client lists sessions for its @ list and shows a received messag
 			(update) =>
 				update.sessionUpdate === "agent_message_chunk" &&
 				update.content.type === "text" &&
-				update.content.text.includes("On it: running the tests."),
+				update.content.text.includes("Thanks, the tests passed."),
 			45_000,
 		)
 		expect(fixture.client.extNotifications.filter((n) => n.method === "_kimchi.dev/background_run_start")).toEqual([

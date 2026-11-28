@@ -1,14 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks"
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 
 /**
- * Serializes permission prompts: at most one prompt is on screen at a time.
- *
- * Required because pi keeps a single dialog slot — a second `ui.select`
- * silently replaces the first prompt, and the first promise then never
- * resolves (an orphaned prompt would block its tool call forever). With
- * background subagents, escalated permission prompts and the session's own
- * prompts can arrive together, so both go through one queue owned by the
- * session's permissions-extension instance.
+ * Serializes prompts that share Pi's editor slot. Opening a second selector
+ * or questionnaire would hide the first and leave its tool call waiting.
+ * Peer approvals, tool permissions and questionnaires use one queue per session.
  *
  * Entries carry the caller's abort signal so that:
  * - an entry dropped before it is ever shown (aborted while waiting — e.g.
@@ -140,15 +136,14 @@ function defaultAbortReason(): Error {
 	return new Error("Permission prompt aborted")
 }
 
-/** Each session's queue, by its event bus (as permissionPromptDepth is keyed), so other extensions' dialogs wait too. */
-const sessionQueues = new WeakMap<object, PromptQueue>()
+// Pi gives each extension its own events facade, but all extensions in a session share its manager.
+const sessionQueues = new WeakMap<ExtensionContext["sessionManager"], PromptQueue>()
 
-/** The permissions extension registers its session's queue here. */
-export function setSessionPromptQueue(events: object, queue: PromptQueue): void {
-	sessionQueues.set(events, queue)
-}
-
-/** Shows a dialog only after the session's permission prompts and other queued dialogs are done. */
-export function inDialogTurn<T>(events: object, dialog: () => Promise<T>): Promise<T> {
-	return sessionQueues.get(events)?.enqueue(dialog) ?? dialog()
+export function sessionPromptQueue(manager: ExtensionContext["sessionManager"]): PromptQueue {
+	let queue = sessionQueues.get(manager)
+	if (!queue) {
+		queue = new PromptQueue()
+		sessionQueues.set(manager, queue)
+	}
+	return queue
 }
