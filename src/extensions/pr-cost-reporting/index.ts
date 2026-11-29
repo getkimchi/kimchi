@@ -7,7 +7,7 @@ import {
 	takeLimitNotices,
 	takeReportingNotice,
 } from "@getkimchi/kimchi-bridge/reconcile"
-import { readPrReportingConsent, readPrReportingPreferences } from "../../config.js"
+import { hasPrReportingConflict, readPrReportingConsent } from "../../config.js"
 import { IS_ACP_MODE } from "../../modes/acp/state.js"
 import { isTelemetryEnabled } from "../../telemetry-policy.js"
 import {
@@ -102,7 +102,8 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 	pi.on("session_start", async (event, ctx) => {
 		consentMigration ??= migrateReportingConsent()
 		const migration = await consentMigration
-		if (migration === "conflict" && event.reason !== "resume" && ctx.hasUI) ctx.ui.notify(CONFLICT_WARNING, "warning")
+		if ((migration === "conflict" || migration === "blocked") && event.reason !== "resume" && ctx.hasUI)
+			ctx.ui.notify(CONFLICT_WARNING, "warning")
 		started = true
 		skipReason = uploadSkipReason(ctx.mode)
 		synchronize(ctx)
@@ -137,7 +138,13 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 			try {
 				if (command === "on" || command === "off") {
 					const result = await choosePrReportingConsent(getAgentDir(), command)
-					if (result !== "synchronized") throw new Error("PR reporting choice could not be applied")
+					if (result !== "synchronized") {
+						if (hasPrReportingConflict()) {
+							ctx.ui.notify(CONFLICT_WARNING, "warning")
+							return
+						}
+						throw new Error("PR reporting choice could not be applied")
+					}
 					if (command === "on" && started && stop) requestWorkReconciliation()
 					if (command === "on") {
 						ctx.ui.notify(
@@ -152,7 +159,7 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 					}
 				} else {
 					const consent = readPrReportingConsent()
-					if (readPrReportingPreferences().sync?.state === "conflict") ctx.ui.notify(CONFLICT_WARNING, "warning")
+					if (hasPrReportingConflict()) ctx.ui.notify(CONFLICT_WARNING, "warning")
 					const status = statusText(
 						await readReportingState(getAgentDir()),
 						uploadSkipReason(ctx.mode),

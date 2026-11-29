@@ -10,6 +10,7 @@ import {
 	type PrReportingConsent,
 	readPrReportingConsent,
 	readPrReportingPreferences,
+	writePrReportingConflict,
 	writePrReportingConsent,
 } from "../../config.js"
 import { installKimchiHostPorts } from "../work-attribution/host-ports.js"
@@ -201,7 +202,7 @@ describe("real queue and config reconciliation", () => {
 		expect(file.prReportingSync).toMatchObject({ state: "conflict", config: "on", legacy: "off" })
 		expect(file.prReportingSync.legacyVersion).toBe(legacy.legacyVersion)
 		expect(readPrReportingConsent(configPath)).toBe("off")
-		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("unchanged")
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("blocked")
 	})
 
 	it("isolates two concurrent config roots without clearing another root's conflict", async () => {
@@ -246,6 +247,67 @@ describe("real queue and config reconciliation", () => {
 		}
 		await expect(choosePrReportingConsent(agentDir, "off", configPath)).resolves.toBe("synchronized")
 		expect(readPrReportingConsent(configPath)).toBe("off")
+	})
+
+	it("accepts a synchronized choice recorded by another actor after a failed conflict write", async () => {
+		await setReportingEnabled(agentDir, false)
+		writeFileSync(configPath, '{"prReporting":"on"}')
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		chmodSync(directory, 0o500)
+		try {
+			writePrReportingConflict("on", await readReportingConsentSnapshot(agentDir), configPath)
+		} finally {
+			chmodSync(directory, 0o700)
+			error.mockRestore()
+		}
+		expect(readPrReportingConsent(configPath)).toBe("off")
+		writeFileSync(
+			configPath,
+			JSON.stringify({
+				prReporting: "on",
+				prReportingSync: {
+					protocol: 1,
+					state: "synchronized",
+					config: "on",
+					legacy: "off",
+					legacyVersion: 1,
+				},
+			}),
+		)
+		expect(readPrReportingConsent(configPath)).toBe("off")
+		await setReportingEnabled(agentDir, true)
+		const current = await readReportingConsentSnapshot(agentDir)
+		writeFileSync(
+			configPath,
+			JSON.stringify({
+				prReporting: "on",
+				prReportingSync: {
+					protocol: 1,
+					state: "synchronized",
+					config: current.choice,
+					legacy: current.choice,
+					legacyVersion: current.legacyVersion,
+				},
+			}),
+		)
+		expect(readPrReportingConsent(configPath)).toBe("on")
+	})
+
+	it("does not write the legacy mirror when the pre-command snapshot is unavailable", async () => {
+		await setReportingEnabled(agentDir, false)
+		const legacyPath = join(agentDir, "pr-cost-reporting", "state.json")
+		const before = readFileSync(legacyPath, "utf8")
+		const writer = vi.spyOn(bridge, "setReportingConsent")
+		vi.spyOn(bridge, "readReportingConsentSnapshot").mockRejectedValueOnce(new Error("queue unavailable"))
+		await expect(choosePrReportingConsent(agentDir, "on", configPath)).resolves.toBe("error")
+		expect(writer).not.toHaveBeenCalled()
+		expect(readFileSync(legacyPath, "utf8")).toBe(before)
+		expect(readPrReportingPreferences(configPath).sync).toMatchObject({
+			state: "pending",
+			config: "on",
+			legacy: null,
+			legacyVersion: null,
+		})
 	})
 
 	it("keeps reporting blocked when saving a conflict fails over older metadata", async () => {

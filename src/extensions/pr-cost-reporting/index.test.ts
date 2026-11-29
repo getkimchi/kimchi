@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
 	__resetPrReportingConflictFallbacksForTest,
 	readPrReportingConsent,
+	readPrReportingPreferences,
 	writePrReportingConsent,
 } from "../../config.js"
 import { INFRA_BREAKER_THRESHOLD_ENV } from "../../upstream-retry-patch.js"
@@ -50,7 +51,7 @@ vi.mock("../../config.js", async (original) => {
 		...actual,
 		readPrReportingPreferences: (configPath?: string) => {
 			const value = actual.readPrReportingPreferences(configPath)
-			if (consentMigrationProbe.reads === 1) consentMigrationProbe.duringSecondRead?.()
+			if (consentMigrationProbe.reads === 0) consentMigrationProbe.duringSecondRead?.()
 			consentMigrationProbe.reads += 1
 			return value
 		},
@@ -184,6 +185,67 @@ describe("optional PR reporting", () => {
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
 		expect(api.getAppendedEntries("pr-cost-reporting-notice")).toEqual([])
 		if (choice !== "explicit-on") expect(supervisor.requestWorkReconciliation).not.toHaveBeenCalled()
+		await api.getHandler("session_shutdown")({}, ctx)
+	})
+	it("warns about a stored conflict at each new startup", async () => {
+		await setReportingEnabled(directory, false)
+		writePrReportingConsent("on")
+		for (let startup = 0; startup < 2; startup++) {
+			const ctx = createContext()
+			const api = trackedApi(() => ctx)
+			reportingExtension(api.api)
+			await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
+			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("consent choices conflict"), "warning")
+			await api.getHandler("session_shutdown")({}, ctx)
+		}
+	})
+	it("shows the recovery instruction when a command encounters a conflict", async () => {
+		await setReportingEnabled(directory, false)
+		const snapshot = await barrelReadReportingConsentSnapshot(directory)
+		const reader = vi.mocked(barrelReadReportingConsentSnapshot)
+		reader.mockResolvedValueOnce(snapshot).mockResolvedValueOnce({ ...snapshot, choice: "off" })
+		try {
+			const api = createExtensionApi()
+			reportingExtension(api.api)
+			const ctx = createCommandContext()
+			await api.getRegisteredCommand("pr-reporting").handler("on", ctx)
+			expect(readPrReportingPreferences().sync?.state).toBe("conflict")
+			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("consent choices conflict"), "warning")
+		} finally {
+			reader.mockRestore()
+		}
+	})
+	it("explains an in-memory conflict in the status command", async () => {
+		await setReportingEnabled(directory, false)
+		const configDirectory = join(homedir(), ".config", "kimchi")
+		writeFileSync(join(configDirectory, "config.json"), '{"prReporting":"on"}')
+		const ctx = createContext()
+		const api = trackedApi(() => ctx)
+		reportingExtension(api.api)
+		chmodSync(configDirectory, 0o500)
+		try {
+			await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
+			const commandCtx = createCommandContext()
+			vi.mocked(commandCtx.ui.notify).mockClear()
+			await api.getRegisteredCommand("pr-reporting").handler("status", commandCtx)
+			expect(readPrReportingConsent()).toBe("off")
+			expect(commandCtx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("consent choices conflict"), "warning")
+		} finally {
+			chmodSync(configDirectory, 0o700)
+		}
+		await api.getHandler("session_shutdown")({}, ctx)
+	})
+	it("does not schedule delivery while a config-off conflict retains a legacy opt-in", async () => {
+		await setReportingEnabled(directory, true)
+		const configPath = join(homedir(), ".config", "kimchi", "config.json")
+		writeFileSync(configPath, '{"prReporting":"off"}')
+		const ctx = createContext()
+		const api = trackedApi(() => ctx)
+		reportingExtension(api.api)
+		await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
+		await api.getHandler("agent_end")({}, ctx)
+		expect(readPrReportingConsent()).toBe("off")
+		expect(supervisor.requestWorkReconciliation).not.toHaveBeenCalled()
 		await api.getHandler("session_shutdown")({}, ctx)
 	})
 	it("cancels the old account context before switching to another project session", async () => {
@@ -429,8 +491,8 @@ describe("config-owned PR reporting consent", () => {
 		reportingExtension(api.api)
 		const starting = api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
 		await vi.waitFor(() => expect(read).toHaveBeenCalledOnce())
-		// Simulate the other process's config write completing immediately after the
-		// migration's final check returns and before its inferred value is persisted.
+		// Let the raw snapshot resolve, then let another actor's config write land
+		// before the following preference read establishes the inferred value.
 		consentMigrationProbe.duringSecondRead = () => writePrReportingConsent("off")
 		release(snapshot)
 		await starting

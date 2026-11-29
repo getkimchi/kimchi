@@ -1407,7 +1407,12 @@ function parseSync(value: unknown): PrReportingSync | undefined {
 	}
 }
 
-const conflictFallbacks = new Map<string, symbol>()
+interface ConflictFallbackEntry {
+	token: symbol
+	sync: PrReportingSync | undefined
+}
+
+const conflictFallbacks = new Map<string, ConflictFallbackEntry>()
 
 function conflictKey(path: string, config: PrReportingConsent): string {
 	return `${resolve(path)}\0${config}`
@@ -1444,19 +1449,50 @@ export function readPrReportingPreferences(configPath?: string): PrReportingPref
 	}
 }
 
-/**
- * Read effective consent. A valid conflict always blocks uploads. An in-memory
- * fallback covers a failed conflict write and is re-evaluated on every read.
- */
+function sameSync(left: PrReportingSync | undefined, right: PrReportingSync | undefined): boolean {
+	if (left === right) return true
+	if (!left || !right) return false
+	return (
+		left.protocol === right.protocol &&
+		left.state === right.state &&
+		left.config === right.config &&
+		left.legacy === right.legacy &&
+		left.legacyVersion === right.legacyVersion
+	)
+}
+
+function hasActiveConflictFallback(path: string, preferences: PrReportingPreferences): boolean {
+	if (!preferences.consent) return false
+	const key = conflictKey(path, preferences.consent)
+	const fallback = conflictFallbacks.get(key)
+	if (!fallback) return false
+	const sync = preferences.sync
+	if (
+		sync &&
+		sync.config === preferences.consent &&
+		!sameSync(sync, fallback.sync) &&
+		(sync.state === "pending" || (sync.state === "synchronized" && sync.legacy === sync.config))
+	) {
+		conflictFallbacks.delete(key)
+		return false
+	}
+	return true
+}
+
+/** Stored persisted conflicts and failed conflict writes both fail closed. */
 export function readPrReportingConsent(configPath?: string): PrReportingConsent | undefined {
 	const path = configPath ?? KIMCHI_CONFIG_PATH
 	const preferences = readPrReportingPreferences(path)
 	if (preferences.invalidSync || preferences.sync?.state === "conflict") return "off"
-	if (preferences.consent && conflictFallbacks.has(conflictKey(path, preferences.consent))) {
-		return "off"
-	}
-	if (preferences.consent) clearConflictFallback(path, preferences.consent)
+	if (hasActiveConflictFallback(path, preferences)) return "off"
 	return preferences.consent
+}
+
+/** Whether stored inputs or an unpersisted conflict require an explicit choice. */
+export function hasPrReportingConflict(configPath?: string): boolean {
+	const path = configPath ?? KIMCHI_CONFIG_PATH
+	const preferences = readPrReportingPreferences(path)
+	return preferences.sync?.state === "conflict" || hasActiveConflictFallback(path, preferences)
 }
 
 /** Seed a legacy default without replacing an existing user choice. */
@@ -1563,9 +1599,12 @@ export function writePrReportingConflict(
 				legacyVersion: snapshot?.legacyVersion ?? null,
 			} satisfies PrReportingSync
 		})
-		if (conflictFallbacks.get(key) === previous) conflictFallbacks.delete(key)
+		if (conflictFallbacks.get(key)?.token === previous?.token) conflictFallbacks.delete(key)
 	} catch (error) {
-		conflictFallbacks.set(key, previous ?? Symbol("pr-reporting-conflict"))
+		conflictFallbacks.set(key, {
+			token: previous?.token ?? Symbol("pr-reporting-conflict"),
+			sync: readPrReportingPreferences(path).sync,
+		})
 		console.error(
 			`kimchi: could not persist a PR-reporting conflict; blocking uploads for this config path: ${error instanceof Error ? error.message : String(error)}`,
 		)

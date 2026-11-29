@@ -28,7 +28,7 @@ export interface ConsentDecision {
 	expectedConfig?: PrReportingConsent
 }
 
-export type ConsentMigrationOutcome = "synchronized" | "unchanged" | "conflict" | "error"
+export type ConsentMigrationOutcome = "synchronized" | "unchanged" | "blocked" | "conflict" | "error"
 
 /** Classify which side changed without inferring a winner from ambiguous provenance. */
 export function decidePrReportingSync(input: {
@@ -111,7 +111,6 @@ export async function reconcilePrReportingConsent(
 	configPath?: string,
 ): Promise<ConsentMigrationOutcome> {
 	try {
-		readPrReportingPreferences(configPath)
 		for (let attempt = 0; attempt < 2; attempt++) {
 			const legacy = await readReportingConsentSnapshot(agentDir)
 			const preferences = readPrReportingPreferences(configPath)
@@ -141,8 +140,9 @@ export async function reconcilePrReportingConsent(
 					writePrReportingSynchronized(decision.choice, legacy, configPath)
 					return "synchronized"
 				case "unchanged":
-				case "blocked":
 					return "unchanged"
+				case "blocked":
+					return "blocked"
 				case "conflict":
 					writePrReportingConflict(decision.choice, legacy, configPath)
 					return "conflict"
@@ -174,7 +174,11 @@ export async function choosePrReportingConsent(
 	}
 	try {
 		writePrReportingConsent(choice, configPath, before)
-		await applyPrReportingChoice(agentDir, choice, configPath, before?.legacyVersion)
+		if (!before) {
+			console.error("kimchi: legacy reporting consent was not observed; the mirror write was not attempted")
+			return "error"
+		}
+		await applyPrReportingChoice(agentDir, choice, configPath, before.legacyVersion)
 		return "synchronized"
 	} catch (error) {
 		console.error(
