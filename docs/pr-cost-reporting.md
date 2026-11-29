@@ -67,6 +67,18 @@ The saved choice and the default-on notice are unaffected; nothing overrides the
 
 Teleport transfers conversation history but does not transfer the local accounting journals or account scope. On a fresh sandbox, normal continuation starts a new work on the first input. An explicitly selected work keeps its ID, but its missing scope remains unknown. Neither case establishes a complete cost across local and remote work. Remote-agent accounting is outside this reporting change.
 
+## Consent ownership and mixed-version upgrades
+
+`prReporting` remains the public choice: `on`, `off`, or `follow-telemetry`. The optional local `prReportingSync` object stores only a small synchronization record—a protocol version, its state (`synchronized`, `pending`, or `conflict`), the config and legacy choices, and the legacy version from `state.version`. It contains no credentials, account bodies, prompts, file contents, or report contents.
+
+On first migration, Kimchi derives the public choice from legacy state, preserving inherited follow-telemetry. It records a synchronization root. On later version switches, it distinguishes which side changed: a newer explicit choice from another build is adopted, while an unchanged synchronized root is not rewritten just because queue progress advanced the revision sequence. Direct `/pr-reporting on|off` writes the intent first and a completed pair after the queue write, without changing their established notifications or retry scheduling.
+
+A legacy write that fails records the intended choice and the observed legacy version in the pending record. A later start retries the mirror idempotently rather than turning a merely delayed write into permanent ambiguity. Incomplete inherited records, invalid metadata, or conflicting changed preferences never become a new synthetic opt-on. They make effective consent off, retain both recorded inputs, and require an explicit new `/pr-reporting on` or `off`. Startup warnings report that conflict through the existing Pi notification transport, including Studio's fire-and-forget ACP notifications. Those notifications are not gated by `pi_notify`; resumed histories are not edited and no replay-only notifications are created.
+
+When conflict metadata itself cannot be persisted, Kimchi still blocks for the current process using a small in-memory fallback keyed by config path and expected choice. It is re-evaluated on reads, cleared only by matching new explicit/synchronized intent, and is not cleared by tearing down another live session. If the same inputs conflict on the next startup, Kimchi re-establishes the fallback rather than silently resuming uploads.
+
+Preference changes in Kimchi's config and legacy queue files are revision-checked, but are not claimed to be one atomic cross-file transaction. There are bounded crash and stale-read windows. A legacy choice changed during completion, or a legacy revision that persistently predates the synchronization root, is preserved as a conflict instead of becoming a completed pair. Arbitrarily interleaved competing writers and pre-versioned data with an unrecoverable original order require a new explicit choice rather than an inferred winner. This does not create or activate an out-of-process reporting worker.
+
 ## Retained legacy snapshot format
 
 The remainder of this section describes old snapshot bodies that this version preserves and drains. It does not describe new event capture.

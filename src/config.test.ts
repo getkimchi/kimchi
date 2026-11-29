@@ -1,7 +1,13 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { setReportingEnabled } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { reconcilePrReportingConsent } from "./extensions/pr-cost-reporting/consent-migration.js"
+import { installKimchiHostPorts } from "./extensions/work-attribution/host-ports.js"
+
+installKimchiHostPorts()
+
 import {
 	buildSkillPathOptions,
 	checkConfigFilePermissions,
@@ -2087,6 +2093,33 @@ describe("PR reporting consent", () => {
 	let tempDir: string
 	let configPath: string
 
+	it("rejects malformed synchronization metadata while keeping the explicit preference", () => {
+		writeFileSync(configPath, JSON.stringify({ prReporting: "on", prReportingSync: { protocol: 1, state: "bad" } }))
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		expect(readPrReportingConsent(configPath)).toBe("off")
+		expect(JSON.parse(readFileSync(configPath, "utf8")).prReporting).toBe("on")
+		expect(error).toHaveBeenCalled()
+	})
+
+	it("fails closed for an inherited preference that conflicts with legacy state", async () => {
+		await setReportingEnabled(tempDir, true)
+		writeFileSync(
+			configPath,
+			JSON.stringify({
+				prReporting: "follow-telemetry",
+				prReportingSync: {
+					protocol: 1,
+					state: "pending",
+					config: "follow-telemetry",
+					legacy: null,
+					legacyVersion: null,
+				},
+			}),
+		)
+		await expect(reconcilePrReportingConsent(tempDir, configPath)).resolves.toBe("conflict")
+		expect(readPrReportingConsent(configPath)).toBe("off")
+	})
+
 	beforeEach(() => {
 		tempDir = mkdtempSync(join(tmpdir(), "kimchi-pr-reporting-consent-"))
 		configPath = join(tempDir, "config.json")
@@ -2115,7 +2148,7 @@ describe("PR reporting consent", () => {
 		writeFileSync(configPath, JSON.stringify({ telemetry: { enabled: true }, deviceId: "device" }))
 		writePrReportingConsent("off", configPath)
 		const raw = JSON.parse(readFileSync(configPath, "utf-8"))
-		expect(raw).toEqual({ telemetry: { enabled: true }, deviceId: "device", prReporting: "off" })
+		expect(raw).toMatchObject({ telemetry: { enabled: true }, deviceId: "device", prReporting: "off" })
 	})
 
 	it("fails toward off and logs when the config is unreadable", () => {

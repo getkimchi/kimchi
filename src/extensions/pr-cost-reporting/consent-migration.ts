@@ -1,0 +1,185 @@
+import {
+	type ReportingConsentSnapshot,
+	readReportingConsentSnapshot,
+	setReportingConsent,
+} from "@getkimchi/kimchi-bridge/reconcile"
+import {
+	adoptPrReportingConsent,
+	initializePrReportingConsent,
+	type PrReportingConsent,
+	type PrReportingSync,
+	readPrReportingPreferences,
+	writePrReportingConflict,
+	writePrReportingConsent,
+	writePrReportingSynchronized,
+} from "../../config.js"
+
+export interface ConsentDecision {
+	action:
+		| "initialize"
+		| "adopt-legacy"
+		| "apply-config"
+		| "synchronize"
+		| "unchanged"
+		| "conflict"
+		| "blocked"
+		| "stale"
+	choice: PrReportingConsent
+	expectedConfig?: PrReportingConsent
+}
+
+export type ConsentMigrationOutcome = "synchronized" | "unchanged" | "conflict" | "error"
+
+/** Classify which side changed without inferring a winner from ambiguous provenance. */
+export function decidePrReportingSync(input: {
+	config: PrReportingConsent | undefined
+	sync: PrReportingSync | undefined
+	legacy: ReportingConsentSnapshot
+	invalidSync: boolean
+}): ConsentDecision {
+	const legacy = input.legacy
+	if (input.invalidSync) return { action: "conflict", choice: input.config ?? "off" }
+	if (input.sync?.state === "conflict") return { action: "blocked", choice: input.config ?? "off" }
+	if (!input.config) return { action: "initialize", choice: legacy.choice }
+	if (!input.sync) {
+		return input.config === legacy.choice
+			? { action: "synchronize", choice: input.config }
+			: { action: "conflict", choice: input.config }
+	}
+	const sync = input.sync
+	const config = input.config
+	if (typeof sync.legacyVersion === "number" && legacy.legacyVersion < sync.legacyVersion) {
+		return { action: "stale", choice: config }
+	}
+	if (sync.state === "synchronized" && config === sync.config && legacy.choice === sync.legacy) {
+		return { action: "unchanged", choice: config }
+	}
+	if (sync.state === "pending") {
+		if (config !== sync.config) {
+			if (legacy.choice === config) return { action: "synchronize", choice: config }
+			return legacy.choice === sync.legacy
+				? { action: "apply-config", choice: config }
+				: { action: "conflict", choice: config }
+		}
+		if (legacy.choice === config) return { action: "synchronize", choice: config }
+		if (sync.legacy === null || sync.legacyVersion === null) {
+			return legacy.choice === "follow-telemetry"
+				? { action: "apply-config", choice: config }
+				: { action: "conflict", choice: config }
+		}
+		if (legacy.choice === sync.legacy) return { action: "apply-config", choice: config }
+		if (legacy.legacyVersion > sync.legacyVersion) {
+			return { action: "adopt-legacy", choice: legacy.choice, expectedConfig: sync.config }
+		}
+		return { action: "conflict", choice: config }
+	}
+	if (config === legacy.choice) return { action: "synchronize", choice: config }
+	if (config !== sync.config && legacy.choice === sync.legacy) return { action: "apply-config", choice: config }
+	if (config === sync.config && legacy.choice !== sync.legacy && legacy.legacyVersion > (sync.legacyVersion ?? -1)) {
+		return { action: "adopt-legacy", choice: legacy.choice, expectedConfig: sync.config }
+	}
+	return { action: "conflict", choice: config }
+}
+
+/** Apply a choice, treating an identical choice that landed meanwhile as fulfilled. */
+async function applyPrReportingChoice(
+	agentDir: string,
+	choice: PrReportingConsent,
+	configPath: string | undefined,
+	expectedLegacyVersion?: number,
+): Promise<void> {
+	try {
+		await setReportingConsent(agentDir, choice, { expectedLegacyVersion })
+	} catch (error) {
+		const current = await readReportingConsentSnapshot(agentDir)
+		if (current.choice !== choice) throw error
+		writePrReportingSynchronized(choice, current, configPath)
+		return
+	}
+	const current = await readReportingConsentSnapshot(agentDir)
+	if (current.choice !== choice) {
+		// A concurrent change is not a synchronized root for this command.
+		writePrReportingConflict(choice, current, configPath)
+		throw new Error("legacy reporting choice changed while applying consent")
+	}
+	writePrReportingSynchronized(choice, current, configPath)
+}
+
+/** Reconcile only through validated public readers and guarded preference writes. */
+export async function reconcilePrReportingConsent(
+	agentDir: string,
+	configPath?: string,
+): Promise<ConsentMigrationOutcome> {
+	try {
+		readPrReportingPreferences(configPath)
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const legacy = await readReportingConsentSnapshot(agentDir)
+			const preferences = readPrReportingPreferences(configPath)
+			const decision = decidePrReportingSync({
+				config: preferences.consent,
+				sync: preferences.sync,
+				legacy,
+				invalidSync: preferences.invalidSync,
+			})
+			if (decision.action === "stale") {
+				if (attempt === 0) continue
+				writePrReportingConflict(decision.choice, legacy, configPath)
+				return "conflict"
+			}
+			switch (decision.action) {
+				case "initialize":
+					initializePrReportingConsent(decision.choice, configPath, legacy)
+					return "synchronized"
+				case "adopt-legacy":
+					if (!decision.expectedConfig) throw new Error("missing config revision for legacy adoption")
+					adoptPrReportingConsent(decision.choice, decision.expectedConfig, legacy, configPath)
+					return "synchronized"
+				case "apply-config":
+					await applyPrReportingChoice(agentDir, decision.choice, configPath, legacy.legacyVersion)
+					return "synchronized"
+				case "synchronize":
+					writePrReportingSynchronized(decision.choice, legacy, configPath)
+					return "synchronized"
+				case "unchanged":
+				case "blocked":
+					return "unchanged"
+				case "conflict":
+					writePrReportingConflict(decision.choice, legacy, configPath)
+					return "conflict"
+			}
+		}
+		console.error("kimchi: legacy reporting version moved backward during reconciliation")
+		return "error"
+	} catch (error) {
+		console.error(
+			`kimchi: could not reconcile PR reporting consent: ${error instanceof Error ? error.message : String(error)}`,
+		)
+		return "error"
+	}
+}
+
+/** An explicit on/off command records its pending intent before applying the mirror. */
+export async function choosePrReportingConsent(
+	agentDir: string,
+	choice: Exclude<PrReportingConsent, "follow-telemetry">,
+	configPath?: string,
+): Promise<ConsentMigrationOutcome> {
+	let before: ReportingConsentSnapshot | undefined
+	try {
+		before = await readReportingConsentSnapshot(agentDir)
+	} catch (error) {
+		console.error(
+			`kimchi: could not read legacy reporting consent before a command: ${error instanceof Error ? error.message : String(error)}`,
+		)
+	}
+	try {
+		writePrReportingConsent(choice, configPath, before)
+		await applyPrReportingChoice(agentDir, choice, configPath, before?.legacyVersion)
+		return "synchronized"
+	} catch (error) {
+		console.error(
+			`kimchi: could not apply PR reporting choice: ${error instanceof Error ? error.message : String(error)}`,
+		)
+		return "error"
+	}
+}

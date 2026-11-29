@@ -3,12 +3,18 @@ import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionContext, SessionStartEvent } from "@earendil-works/pi-coding-agent"
 import {
+	readReportingConsentSnapshot as barrelReadReportingConsentSnapshot,
 	readReportingState as barrelReadReportingState,
-	setReportingEnabled as barrelSetReportingEnabled,
+	setReportingConsent as barrelSetReportingConsent,
 	queueSnapshots,
+	type ReportingConsentSnapshot,
 } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { readPrReportingConsent, writePrReportingConsent } from "../../config.js"
+import {
+	__resetPrReportingConflictFallbacksForTest,
+	readPrReportingConsent,
+	writePrReportingConsent,
+} from "../../config.js"
 import { INFRA_BREAKER_THRESHOLD_ENV } from "../../upstream-retry-patch.js"
 import { createCommandContext, createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
@@ -28,8 +34,9 @@ vi.mock("@getkimchi/kimchi-bridge/reconcile", async (original) => {
 	const actual = await original<typeof import("@getkimchi/kimchi-bridge/reconcile")>()
 	return {
 		...actual,
+		readReportingConsentSnapshot: vi.fn(actual.readReportingConsentSnapshot),
 		readReportingState: vi.fn(actual.readReportingState),
-		setReportingEnabled: vi.fn(actual.setReportingEnabled),
+		setReportingConsent: vi.fn(actual.setReportingConsent),
 	}
 })
 
@@ -41,8 +48,8 @@ vi.mock("../../config.js", async (original) => {
 	const actual = await original<typeof import("../../config.js")>()
 	return {
 		...actual,
-		readPrReportingConsent: (configPath?: string) => {
-			const value = actual.readPrReportingConsent(configPath)
+		readPrReportingPreferences: (configPath?: string) => {
+			const value = actual.readPrReportingPreferences(configPath)
 			if (consentMigrationProbe.reads === 1) consentMigrationProbe.duringSecondRead?.()
 			consentMigrationProbe.reads += 1
 			return value
@@ -68,6 +75,7 @@ beforeEach(() => {
 	const configPath = join(homedir(), ".config", "kimchi", "config.json")
 	mkdirSync(join(homedir(), ".config", "kimchi"), { recursive: true })
 	writeFileSync(configPath, "{}")
+	__resetPrReportingConflictFallbacksForTest()
 	vi.stubEnv("KIMCHI_TELEMETRY_ENABLED", "true")
 	// CI runners set these; each test opts into automation explicitly.
 	for (const name of [...CI_VARIABLES, "KIMCHI_PR_COST_REPORTING", INFRA_BREAKER_THRESHOLD_ENV]) vi.stubEnv(name, "")
@@ -78,6 +86,7 @@ afterEach(() => {
 	consentMigrationProbe.duringSecondRead = undefined
 	vi.clearAllMocks()
 	vi.unstubAllEnvs()
+	__resetPrReportingConflictFallbacksForTest()
 	rmSync(directory, { recursive: true, force: true })
 })
 /** An extension API whose work tracking reports `current()` as the tracked main session. */
@@ -336,7 +345,7 @@ describe("optional PR reporting", () => {
 
 describe("config-owned PR reporting consent", () => {
 	it("writes the config choice before the legacy state write", async () => {
-		vi.mocked(barrelSetReportingEnabled).mockRejectedValueOnce(new Error("queue locked"))
+		vi.mocked(barrelSetReportingConsent).mockRejectedValueOnce(new Error("queue locked"))
 		const api = createExtensionApi()
 		reportingExtension(api.api)
 		const commandCtx = createCommandContext()
@@ -407,12 +416,13 @@ describe("config-owned PR reporting consent", () => {
 
 	it("preserves an explicit choice made during migration's last consent check", async () => {
 		await setReportingEnabled(directory, true)
-		const state = await readReportingState(directory)
-		let release!: (value: queue.ReportingState) => void
-		const blocked = new Promise<queue.ReportingState>((resolve) => {
+		const snapshot = await barrelReadReportingConsentSnapshot(directory)
+		vi.mocked(barrelReadReportingConsentSnapshot).mockClear()
+		let release!: (value: ReportingConsentSnapshot) => void
+		const blocked = new Promise<ReportingConsentSnapshot>((resolve) => {
 			release = resolve
 		})
-		const read = vi.mocked(barrelReadReportingState).mockReturnValueOnce(blocked)
+		const read = vi.mocked(barrelReadReportingConsentSnapshot).mockReturnValueOnce(blocked)
 		consentMigrationProbe.reads = 0
 		const ctx = createContext()
 		const api = trackedApi(() => ctx)
@@ -422,7 +432,7 @@ describe("config-owned PR reporting consent", () => {
 		// Simulate the other process's config write completing immediately after the
 		// migration's final check returns and before its inferred value is persisted.
 		consentMigrationProbe.duringSecondRead = () => writePrReportingConsent("off")
-		release(state)
+		release(snapshot)
 		await starting
 		expect(readPrReportingConsent()).toBe("off")
 		await api.getHandler("session_shutdown")({}, ctx)
