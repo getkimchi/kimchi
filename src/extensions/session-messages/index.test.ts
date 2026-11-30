@@ -190,6 +190,59 @@ describe("session-messages", () => {
 		expect(await askQuestions(a1)).toEqual([undefined])
 	})
 
+	describe("held questions", () => {
+		const TWO_MINUTES = 2 * 60_000
+		const notices = (session: Awaited<ReturnType<typeof startSession>>) =>
+			vi
+				.mocked(session.harness.sendMessage)
+				.mock.calls.filter(([message]) => message.customType === CROSS_SESSION_NOTICE_TYPE)
+		/** a1 asks a2 for work and a2's agent asks questions; only the wait for an answer runs on a fake clock. */
+		async function holdQuestions() {
+			const dir = tempDir()
+			const a1 = await startSession(dir, { id: A1, name: "a1" })
+			const a2 = await startSession(dir, { id: A2, name: "a2" })
+			await a1.run("message_agent", { to: "a2", message: "Add express shipping." })
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+			expect(await askQuestions(a2)).toEqual([{ block: true, reason: expect.stringContaining("within 2 minutes") }])
+			return { a1, a2 }
+		}
+		afterEach(() => {
+			vi.useRealTimers()
+		})
+
+		it("tells the agent once to ask here when no message comes within 2 minutes", async () => {
+			const { a2 } = await holdQuestions()
+			vi.advanceTimersByTime(TWO_MINUTES - 1)
+			expect(notices(a2)).toEqual([])
+			vi.advanceTimersByTime(TWO_MINUTES)
+			expect(notices(a2)).toEqual([
+				[
+					expect.objectContaining({
+						content:
+							"Your questions about the request from a1 [000001] got no answer within 2 minutes. Ask your user here: call questionnaire again.",
+					}),
+					STEER_AND_WAKE,
+				],
+			])
+			expect(await askQuestions(a2)).toEqual([undefined])
+		})
+
+		it("tells the agent nothing when the requesting session answers in time", async () => {
+			const { a1, a2 } = await holdQuestions()
+			await a2.run("message_agent", { to: "a1 [000001]", message: "Which price for express?" })
+			await a1.run("message_agent", { to: "a2", message: "12 euros." })
+			vi.advanceTimersByTime(TWO_MINUTES)
+			expect(notices(a2)).toEqual([])
+		})
+
+		it("tells the agent nothing once its user writes", async () => {
+			const { a2 } = await holdQuestions()
+			await a2.type("Use 12 euros.")
+			vi.advanceTimersByTime(TWO_MINUTES)
+			expect(notices(a2)).toEqual([])
+		})
+	})
+
 	it("lists live peers and steers a message into the target, which can reply", async () => {
 		const dir = tempDir()
 		const a1 = await startSession(dir, { id: A1, name: "a1" })

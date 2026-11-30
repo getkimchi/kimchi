@@ -91,6 +91,8 @@ const DEFAULT_HOP_LIMIT = 8
  * word for word that fast, so a repeat inside this window is refused.
  */
 const REPEAT_WINDOW_MS = 10_000
+/** Long enough for the requesting agent to answer or ask its user; short enough that work never stalls unseen. */
+const ANSWER_WAIT_MINUTES = 2
 export function liveSessionsDir(): string {
 	return join(homedir(), ".config", "kimchi", "live-sessions")
 }
@@ -364,9 +366,10 @@ export function createSessionMessagesExtension(
 		let hops = 0
 		/**
 		 * The session whose new request this one works on, until this session's user writes: its agent, or its user
-		 * through it, can answer this session's questions. `held` marks the one questionnaire already sent its way.
+		 * through it, can answer this session's questions. `held` marks the one questionnaire already sent its way;
+		 * `timer` brings those questions back here when no message arrives in time.
 		 */
-		let requester: { address: string; held: boolean } | undefined
+		let requester: { address: string; held: boolean; timer?: NodeJS.Timeout } | undefined
 		/** Inboxes waiting to hear once when this session's work ends or it exits. */
 		const watchers = new Set<net.Socket>()
 		const watching = new Map<string, Promise<Reply>>()
@@ -440,11 +443,13 @@ export function createSessionMessagesExtension(
 		 */
 		function askRequester(ctx: ExtensionContext): ToolCallEventResult | undefined {
 			if (!requester || requester.held || !takesPart(ctx.mode) || readPreference() !== true) return undefined
+			const from = requester.address
 			requester.held = true
-			const to = JSON.stringify(requester.address)
+			requester.timer = setTimeout(() => askHere(from), ANSWER_WAIT_MINUTES * 60_000).unref()
+			const to = JSON.stringify(from)
 			return {
 				block: true,
-				reason: `Held, not failed: you are working on a request from ${to}, and its session can answer these questions; your user may not be at this one. Send all of them to ${to} in one message_agent message and continue with its answer. If they are about your own user's work here rather than that request, call questionnaire again.`,
+				reason: `Held, not failed: you are working on a request from ${to}, and its session can answer these questions; your user may not be at this one. Send all of them in one message_agent message to ${to}, or to the session the request says to ask, and continue with the answer. If none comes within ${ANSWER_WAIT_MINUTES} minutes, you will be told to ask your user here. If the questions are about your own user's work here rather than that request, call questionnaire again.`,
 			}
 		}
 		const permissionMode = (ctx: ExtensionContext) =>
@@ -462,6 +467,25 @@ export function createSessionMessagesExtension(
 					details: { title: notice.title, text: notice.text + excerpt },
 				},
 				// ACP opt-in gate: only participating sessions can open a watch or send a message.
+				{ deliverAs: "steer", triggerTurn: true },
+			)
+		}
+
+		/** Questions held for another session got no answer: the agent asks its own user, so the work goes on. */
+		function askHere(from: string) {
+			pi.sendMessage(
+				{
+					customType: CROSS_SESSION_NOTICE_TYPE,
+					content: escapeMarkup(
+						`Your questions about the request from ${from} got no answer within ${ANSWER_WAIT_MINUTES} minutes. Ask your user here: call questionnaire again.`,
+					),
+					display: true,
+					details: {
+						title: `No answer within ${ANSWER_WAIT_MINUTES} minutes`,
+						text: `The questions about the request from ${from} come back to you here.`,
+					},
+				},
+				// ACP opt-in gate: only participating sessions hold a questionnaire for another session.
 				{ deliverAs: "steer", triggerTurn: true },
 			)
 		}
@@ -510,6 +534,8 @@ export function createSessionMessagesExtension(
 				hops = byUser ? 0 : Math.max(hops, request.hops, (authorizedReply?.hops ?? 0) + 1)
 				if (!byUser) lastFrom.set(sender, { text: request.text, at: Date.now() })
 				if (request.ref && request.replyToken) replyTokens.set(request.ref, request.replyToken)
+				// Any message wakes the agent, which then decides where its held questions go.
+				clearTimeout(requester?.timer)
 				// An answer to this session's own message is no request; only a sender that takes replies can answer.
 				if (request.ref && grant?.ref !== request.ref) requester = { address: from, held: false }
 				const hint = request.ref
@@ -751,6 +777,7 @@ export function createSessionMessagesExtension(
 			// What the user wrote (not an extension's injection) starts the hop count again, and asks here again.
 			if (event.source === "extension") return undefined
 			hops = 0
+			clearTimeout(requester?.timer)
 			requester = undefined
 			if (!takesPart(ctx.mode) || tagWords(event.text).length === 0 || readPreference() === false) return undefined
 			const peers = await listPeers(dir, self?.ref)
@@ -792,6 +819,7 @@ export function createSessionMessagesExtension(
 			replyTokens.clear()
 			lastFrom.clear()
 			hops = 0
+			clearTimeout(requester?.timer)
 			requester = undefined
 			handOverTo = undefined
 		})
