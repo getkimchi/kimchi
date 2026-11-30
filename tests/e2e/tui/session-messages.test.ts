@@ -1,6 +1,6 @@
 import { once } from "node:events"
 import { mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
-import { createConnection, type Socket } from "node:net"
+import { createConnection } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, Key, test } from "@microsoft/tui-test"
@@ -10,7 +10,7 @@ import { chatRequests } from "./support/wire-requests.js"
 
 test.use(TUI_TEST_CONFIG)
 
-test("finishes the open questionnaire before showing peer approvals in arrival order", async ({ terminal }) => {
+test("takes peer messages without a dialog while a questionnaire is open, in arrival order", async ({ terminal }) => {
 	// A short HOME alias keeps the inbox below the macOS Unix socket path limit.
 	const root = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "ksm-"))
 	const home = join(root, "home")
@@ -18,7 +18,7 @@ test("finishes the open questionnaire before showing peer approvals in arrival o
 		await runKimchiSession(
 			terminal,
 			{
-				artifactName: "session-message-approval",
+				artifactName: "session-message-no-dialog",
 				responses: [
 					{
 						toolCalls: [
@@ -33,7 +33,7 @@ test("finishes the open questionnaire before showing peer approvals in arrival o
 						],
 					},
 					{ stream: ["The label choice was saved."] },
-					{ stream: ["The approved message arrived."] },
+					{ stream: ["Both checks are noted."] },
 				],
 				seedHome: (homeDir) => {
 					symlinkSync(homeDir, home, "dir")
@@ -48,41 +48,31 @@ test("finishes the open questionnaire before showing peer approvals in arrival o
 				await waitForText(terminal, "1. Yes", { full: false })
 				const dir = join(home, ".config/kimchi/live-sessions")
 				const [inbox] = readdirSync(dir).filter((file) => file.endsWith(".sock"))
-				const first = createConnection(join(dir, inbox))
-				const second = createConnection(join(dir, inbox))
-				const send = async (socket: Socket, text: string) => {
-					const receipt = once(socket, "data")
-					socket.write(
-						`${JSON.stringify({ protocol: 2, type: "message", from: "Checkout", mode: "default", hops: 1, text })}\n`,
-					)
-					await receipt
+				const send = async (text: string) => {
+					const socket = createConnection(join(dir, inbox))
+					try {
+						const receipt = once(socket, "data")
+						socket.write(
+							`${JSON.stringify({ protocol: 2, type: "message", from: "Checkout", mode: "default", hops: 1, text })}\n`,
+						)
+						return JSON.parse(String((await receipt)[0]).split("\n")[0])
+					} finally {
+						socket.destroy()
+					}
 				}
-				try {
-					await send(first, "Check the invoice.")
-					await send(second, "Check the receipt.")
-					await waitForText(terminal, "1. Yes", { full: false })
-					terminal.keyPress(Key.Enter)
-					await waitForText(terminal, "The label choice was saved.")
-					await waitForText(terminal, "Check the invoice.", { full: false })
-					const beforeApproval = chatRequests(fixture)
-					expect(beforeApproval).toHaveLength(2)
-					expect(JSON.stringify(beforeApproval[1].body)).toContain("user selected: 1. Yes")
-					await waitForText(terminal, /Let this peer message into your\s+conversation\?/, { full: false })
-					terminal.keyDown()
-					terminal.keyPress(Key.Enter)
-					await waitForText(terminal, "Check the receipt.", { full: false })
-					expect(chatRequests(fixture)).toHaveLength(beforeApproval.length)
-					trace.step("Declining the first request opens the second approval")
-					terminal.keyPress(Key.Enter)
-					await waitForText(terminal, "The approved message arrived.")
-					expect(chatRequests(fixture)).toHaveLength(beforeApproval.length + 1)
-					const request = JSON.stringify(chatRequests(fixture).at(-1)?.body)
-					expect(request).toContain("Check the receipt.")
-					expect(request).not.toContain("Check the invoice.")
-				} finally {
-					first.destroy()
-					second.destroy()
-				}
+				// Messages are on, so each one goes straight in: nothing is held for a yes.
+				expect(await send("Check the invoice.")).toEqual({ ok: true })
+				expect(await send("Check the receipt.")).toEqual({ ok: true })
+				trace.step("Both messages are in; the questionnaire still has the screen")
+				await waitForText(terminal, "1. Yes", { full: false })
+				terminal.keyPress(Key.Enter)
+				await waitForText(terminal, "The label choice was saved.")
+				await waitForText(terminal, "Check the receipt.", { full: false })
+				const requests = chatRequests(fixture).map((request) => JSON.stringify(request.body))
+				expect(requests[1]).toContain("user selected: 1. Yes")
+				const withMessages = requests.find((body) => body.includes("Check the receipt.")) ?? ""
+				expect(withMessages.indexOf("Check the invoice.")).toBeGreaterThan(-1)
+				expect(withMessages.indexOf("Check the invoice.")).toBeLessThan(withMessages.indexOf("Check the receipt."))
 			},
 		)
 	} finally {
