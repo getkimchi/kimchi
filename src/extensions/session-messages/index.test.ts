@@ -584,7 +584,26 @@ describe("session-messages", () => {
 			])
 			// The dialog keeps 14 rows of 78 columns in view at 80x24.
 			expect(lines.reduce((rows, line) => rows + Math.max(1, Math.ceil(line.length / 78)), 0)).toBeLessThanOrEqual(14)
-			expect(lines.at(-1)).toBe("The whole call, with 192 more lines, is in the conversation of a2 [000002].")
+			expect(lines.at(-1)).toBe("The whole call, with 191 more lines, is in the conversation of a2 [000002].")
+		})
+
+		it("shows a long command whole in the dialog, across rows", async () => {
+			const { a1, a2 } = await working({ approvals: "agent" })
+			const command =
+				"git push origin feat/express-shipping && git ls-remote --heads origin feat/express-shipping && git log --oneline -30 origin/feat/express-shipping && git status --short"
+			// The 167-character push that a cut at two rows hid the end of.
+			expect(command).toHaveLength(167)
+			const { decision } = decide(a2, push({ input: { command }, needsPerson: true }))
+			expect(await decision).toEqual({ kind: "allow" })
+			expect(vi.mocked(a1.ctx.ui.confirm).mock.calls[0]?.[1]).toBe(`Command: ${command}\nFolder: /work/a2`)
+		})
+
+		it("asks here about a command too long to show whole in the dialog, and asks nobody else", async () => {
+			const { a1, a2 } = await working({ approvals: "agent" })
+			const command = `echo ${"shipping ".repeat(150)}`
+			expect(await decide(a2, push({ input: { command }, needsPerson: true })).decision).toBeUndefined()
+			expect(a1.ctx.ui.confirm).not.toHaveBeenCalled()
+			expect(a1.harness.sendMessage).not.toHaveBeenCalled()
 		})
 
 		it("keeps a long call to one row in the notices; the full call goes in the request", async () => {

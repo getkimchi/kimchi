@@ -50,7 +50,14 @@ import {
 	type MessageRenderer,
 	type ToolCallEventResult,
 } from "@earendil-works/pi-coding-agent"
-import { type AutocompleteItem, type AutocompleteProvider, Box, Spacer, Text } from "@earendil-works/pi-tui"
+import {
+	type AutocompleteItem,
+	type AutocompleteProvider,
+	Box,
+	Spacer,
+	Text,
+	wrapTextWithAnsi,
+} from "@earendil-works/pi-tui"
 import { Type } from "typebox"
 import { readJsonCached } from "../../config/json.js"
 import { refreshGitBranch } from "../../utils.js"
@@ -253,48 +260,54 @@ function disclosure(by: string, cwd: string, call: ForwardedCall): string {
  * hint and Kimchi's footer (measured in the TUI); a taller text pushes the title and the first facts off the screen.
  */
 const DIALOG_ROWS = 14
-/** Columns a row of that text gets. */
+/** Columns a row of that text gets: the dialog indents its text by one column. */
 const DIALOG_COLUMNS = 78
-/** Rows a line takes in the dialog. */
-const rowsOf = (line: string) => Math.max(1, Math.ceil(line.length / DIALOG_COLUMNS))
+/** Rows a line takes, wrapped as the dialog wraps it: by words. */
+const rowsOf = (line: string) => Math.max(1, wrapTextWithAnsi(line, DIALOG_COLUMNS).length)
+const rowsIn = (lines: string[]) => lines.reduce((rows, line) => rows + rowsOf(line), 0)
 
-/** The facts of a call (what it runs or writes) and the payload a person may want to read after them. */
-function callParts(call: ForwardedCall): { facts: string[]; payload: string[] } {
+/** What a call runs or writes, its other fields, and the payload a person may want to read after them. */
+function callParts(call: ForwardedCall): { target: string[]; fields: string[]; payload: string[] } {
 	const { toolName, input } = call
 	const lower = toolName.toLowerCase()
 	const path = typeof input.path === "string" ? input.path : undefined
 	if (lower === "bash" && typeof input.command === "string") {
 		const [first = "", ...more] = input.command.split("\n")
 		const { command: _command, ...rest } = input
-		return { facts: [`Command: ${first}`, ...fieldLines(rest)], payload: more }
+		return { target: [`Command: ${first}`, ...more], fields: fieldLines(rest), payload: [] }
 	}
 	if ((lower === "write" || lower === "edit") && path) {
 		const { path: _path, content, ...rest } = input
 		const change = typeof content === "string" ? content : JSON.stringify(rest, null, 2)
-		return { facts: [`${lower === "write" ? "Write" : "Edit"}: ${path}`], payload: change.split("\n") }
+		return { target: [`${lower === "write" ? "Write" : "Edit"}: ${path}`], fields: [], payload: change.split("\n") }
 	}
-	return { facts: [`Tool: ${toolName}`], payload: JSON.stringify(input, null, 2).split("\n") }
+	return { target: [`Tool: ${toolName}`], fields: [], payload: JSON.stringify(input, null, 2).split("\n") }
 }
 
 /**
- * What a person decides on in the approval dialog. The facts come first and always stay in view: the command or
- * path, the folder, the classifier's risk and reason. Then as much of the payload as fits, and where the whole call
- * is when it does not.
+ * What a person decides on in the approval dialog, or undefined when the dialog cannot show the decision whole. The
+ * command or path, the folder and the risk are never cut: when they do not fit, together with a line saying where
+ * the rest is, nobody else is asked and the approval stays in this session. The other fields, the classifier's reason
+ * and the payload follow as far as they fit, and the last line says where the whole call is when any was cut.
  */
-function dialogBody(cwd: string, call: ForwardedCall, wholeCallAt: string): string {
-	const { facts, payload } = callParts(call)
-	// Each fact keeps at most two rows, so the facts never crowd each other out.
-	const shownFacts = [...facts, `Folder: ${cwd}`, call.riskScore && `Risk: ${call.riskScore}`, call.subtitle]
-		.filter((fact): fact is string => typeof fact === "string" && fact !== "")
-		.map((fact) => truncate(fact, DIALOG_COLUMNS * 2))
-	const room = DIALOG_ROWS - shownFacts.reduce((rows, fact) => rows + rowsOf(fact), 0)
-	if (payload.length <= room && payload.every((line) => line.length <= DIALOG_COLUMNS))
-		return [...shownFacts, ...payload].join("\n")
-	// The closing line keeps two rows at most; the payload gets the rest, a row a line.
-	const shown = payload.slice(0, Math.max(0, room - 2)).map((line) => truncate(line, DIALOG_COLUMNS))
-	const hidden = payload.length - shown.length
-	const rest = `The whole call${hidden > 0 ? `, with ${hidden} more lines,` : ""} is in ${wholeCallAt}.`
-	return [...shownFacts, ...shown, truncate(rest, DIALOG_COLUMNS * 2)].join("\n")
+function dialogBody(cwd: string, call: ForwardedCall, wholeCallAt: string): string | undefined {
+	const { target, fields, payload } = callParts(call)
+	const facts = [...target, `Folder: ${cwd}`, ...(call.riskScore ? [`Risk: ${call.riskScore}`] : [])]
+	const rest = [...fields, ...(call.subtitle ? [call.subtitle] : []), ...payload]
+	if (rowsIn(facts) + rowsIn(rest) <= DIALOG_ROWS) return [...facts, ...rest].join("\n")
+	const pointer = (hidden: number) =>
+		`The whole call${hidden > 0 ? `, with ${hidden} more lines,` : ""} is in ${wholeCallAt}.`
+	let room = DIALOG_ROWS - rowsIn(facts) - rowsOf(pointer(rest.length))
+	if (room < 0) return undefined
+	const shown: string[] = []
+	for (const line of rest) {
+		if (room === 0) break
+		// A line that no longer fits whole keeps one row.
+		const fitted = rowsOf(line) <= room ? line : truncate(line, DIALOG_COLUMNS)
+		shown.push(fitted)
+		room -= rowsOf(fitted)
+	}
+	return [...facts, ...shown, pointer(rest.length - shown.length)].join("\n")
 }
 
 /** A call in a notice stays on one row; the full call is in the dialog and the session file. */
@@ -712,6 +725,10 @@ export function createSessionMessagesExtension(
 				// A session on an older build cannot answer with a code, so it is never asked.
 				if (!target?.approvals || signal.aborted || !ours()) return undefined
 				const human = settings.approvals === "agent" && call.needsPerson
+				const wholeCallAt = ctx.sessionManager.getSessionFile() ?? `the conversation of ${address(me)}`
+				// A person is asked only about a call the dialog can show whole; otherwise it asks here.
+				const dialog = human ? dialogBody(ctx.cwd, call, wholeCallAt) : undefined
+				if (human && dialog === undefined) return undefined
 				// Twelve hex digits make two waiting codes alike all but impossible; a clash draws again.
 				let code = randomUUID().replaceAll("-", "").slice(0, 12)
 				while (approvals.has(code)) code = randomUUID().replaceAll("-", "").slice(0, 12)
@@ -726,9 +743,8 @@ export function createSessionMessagesExtension(
 				const cancel = () => settle({ kind: "aborted" })
 				signal.addEventListener("abort", cancel, { once: true })
 				try {
-					const words = human
-						? dialogBody(ctx.cwd, call, ctx.sessionManager.getSessionFile() ?? `the conversation of ${address(me)}`)
-						: `${disclosure(address(me), ctx.cwd, call)}\n${approvalInstructions(code, settings.approvals)}`
+					const words =
+						dialog ?? `${disclosure(address(me), ctx.cwd, call)}\n${approvalInstructions(code, settings.approvals)}`
 					// Too long for a message, or not taken: the prompt shows here.
 					const sent = await send(target, words, ctx, hops, { code, human })
 					if (!sent.details.delivered) return undefined
