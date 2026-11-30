@@ -4,7 +4,7 @@
 // Keep this adapter focused on orchestration; extract cohesive logic into tested modules.
 
 import { randomUUID } from "node:crypto"
-import { closeSync, openSync, readdirSync, readFileSync, readSync } from "node:fs"
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Readable, Writable } from "node:stream"
 import {
@@ -19,6 +19,8 @@ import {
 	type CloseSessionRequest,
 	type CloseSessionResponse,
 	type ContentBlock,
+	type ForkSessionRequest,
+	type ForkSessionResponse,
 	type InitializeRequest,
 	type InitializeResponse,
 	type ListSessionsRequest,
@@ -47,21 +49,24 @@ import {
 	type SetSessionConfigOptionResponse,
 	type ToolCallContent,
 } from "@agentclientprotocol/sdk/unstable"
-import type { Api, AssistantMessage, ImageContent, Model } from "@earendil-works/pi-ai"
+import type { Api, AssistantMessage, ImageContent, Model, ModelThinkingLevel } from "@earendil-works/pi-ai"
 import type { OAuthCredentials } from "@earendil-works/pi-ai/oauth"
 import type { AgentSessionEvent, ExtensionUIContext } from "@earendil-works/pi-coding-agent"
 import {
 	type AgentSession,
+	CURRENT_SESSION_VERSION,
 	createAgentSession,
 	DefaultResourceLoader,
 	type ExtensionFactory,
 	estimateTokens,
+	type FileEntry,
 	type InlineExtension,
 	initTheme,
 	ModelRegistry,
 	ModelRuntime,
 	type SessionInfo as PiSessionInfo,
 	ProjectTrustStore,
+	parseSessionEntries,
 	readStoredCredential,
 	type SessionHeader,
 	SessionManager,
@@ -84,11 +89,12 @@ import {
 	clearApiKey,
 	endpointsForRegion,
 	loadConfig as loadKimchiConfig,
+	readModelThinkingLevelDefaults,
 	resolveEndpoints,
 	resolveSelfHostedEndpoints,
 	type WriteApiKeyOptions,
 	writeApiKey,
-	writeModelEffortDefault,
+	writeModelThinkingLevelDefault,
 	writeRegion,
 } from "../../config.js"
 import {
@@ -161,6 +167,7 @@ import { getPRWatcher } from "../../extensions/pr-watch/index.js"
 import { formatPRWatchStatus } from "../../extensions/pr-watch/presentation.js"
 import { setPRMonitoringPermitted } from "../../extensions/pr-watch/session-policy.js"
 import { isRefusal, refusalText } from "../../extensions/refused-turns.js"
+import { cancelActiveReview } from "../../extensions/review-command/active-runs.js"
 import { setSessionMessagesPermitted } from "../../extensions/session-messages/session-policy.js"
 import { modelSupportsImages } from "../../extensions/vision-support.js"
 import { configureHttpIdleTimeout } from "../../http/proxy.js"
@@ -168,14 +175,12 @@ import { isKimchiProvider, KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
 import { classifyLLMGatewayError, parseRateLimitRetryAt } from "../../llm-gateway-error.js"
 import { collectDeprecationMarkers } from "../../model-deprecation.js"
 import {
-	getModelEffortDefault,
-	MODEL_EFFORT_SELECTION_ENTRY_TYPE,
+	getModelThinkingLevelDefault,
+	MODEL_THINKING_SELECTION_ENTRY_TYPE,
 	parseModelThinkingLevel,
-	parseSessionAppMode,
-	readSessionEffortSelections,
-	sessionAppModeFromMeta,
-} from "../../model-effort.js"
-import { applyOrganizationHeader, updateModelsConfig } from "../../models.js"
+	readSessionThinkingSelections,
+} from "../../model-thinking.js"
+import { applyOrganizationHeader, getModelDescription, updateModelsConfig } from "../../models.js"
 import { oauthConfigForRegion, ssoAvailableRegions } from "../../oauth-config.js"
 import { clearPiAuth, syncOAuthCredentialToKimchiProviders, syncPiAuth } from "../../pi-auth.js"
 import { clearProjectScopeTrust, setProjectScopeTrusted } from "../../project-scope-trust.js"
@@ -193,12 +198,13 @@ import {
 import { availableModelRefs, findModelByRef, refFromModel, splitModelRef } from "../../shared/model-ref.js"
 import { subscribePlanReviewClosed } from "../../shared/planning/plan-review-bus.js"
 import { takePendingRunReason } from "../../shared/run-reason-registry.js"
-import { CANONICAL_THINKING_LEVELS, thinkingLevelDescription, thinkingLevelName } from "../../thinking-levels.js"
+import { thinkingLevelDescription, thinkingLevelName } from "../../thinking-levels.js"
 import { clampToSelection, thinkingSelection } from "../../thinking-selection.js"
 import { getVersion } from "../../utils.js"
 import { createAcpPermissionPrompter } from "./acp-prompter.js"
 import { createAcpUIContext } from "./acp-ui-context.js"
 import { emitAgentActivityUpdate } from "./activity-updates.js"
+
 import { TurnArtifactBuffer } from "./artifact-links.js"
 import {
 	ADVERTISED_CAPABILITIES,
@@ -207,14 +213,14 @@ import {
 	getClientOptedIntoArtifacts,
 	getClientOptedIntoBackgroundRuns,
 	getClientOptedIntoMcpOAuthTurn,
-	getClientOptedIntoModelEffort,
+	getClientOptedIntoModelThinking,
 	getClientOptedIntoPRMonitoring,
 	getClientOptedIntoSessionMessages,
 	getClientSupportsMethod,
 	kimchiDevMetaOf,
 	MCP_OAUTH_TURN_CAPABILITY,
-	MODEL_EFFORT_CAPABILITY,
-	MODEL_EFFORT_VERSION,
+	MODEL_THINKING_CAPABILITY,
+	MODEL_THINKING_VERSION,
 	PR_MONITORING_CAPABILITY,
 	SESSION_MESSAGES_CAPABILITY,
 } from "./capabilities.js"
@@ -251,6 +257,12 @@ import { SsoFlowManager, type SsoFlowManagerDeps, ssoError } from "./ext-methods
 import { handleSsoCredential } from "./ext-methods/sso-credential.js"
 import { handleSteering } from "./ext-methods/steering.js"
 import { type ModelAttribution, modelAttributionFrom, modelMetaFor, spreadModelMeta } from "./model-attribution.js"
+import {
+	buildModelThinkingMeta,
+	configuredModelDescription,
+	type ModelThinkingMetadataContext,
+	modelVirtualIdentity,
+} from "./model-thinking-metadata.js"
 import { registerAcpPrompter, unregisterAcpPrompter } from "./permission-prompter-registry.js"
 import { AcpPlanTracker } from "./plans.js"
 import { emitRoutedModelUpdate } from "./routed-model-updates.js"
@@ -273,9 +285,11 @@ import { hasConfirmedModelSelection, type RecoveredSubagent } from "./subagent-r
 import { SubagentRegistry, type SubagentRoute } from "./subagent-registry.js"
 import {
 	absoluteSubagentCwd,
+	backgroundAgentIdFromResult,
 	clientSupportsSubagents,
 	presentAgentToolCall,
 	type SubagentSessionCreatedEvent,
+	type SubagentSessionFailedEvent,
 	subagentPromptMessages,
 	subagentSessionCreatedExtension,
 	withSubagentSessionLink,
@@ -396,6 +410,7 @@ export type AcpSessionLister = (params: ListSessionsRequest) => Promise<PiSessio
 export type AcpSessionLoader = (params: SessionLoaderParams) => Promise<AgentSession>
 /** Read-only construction from a locally recovered association, not direct child load/resume. */
 export type AcpSubagentReplayResult = AgentSession | { session: AgentSession; modelFallbackMessage?: string }
+
 export type AcpSubagentReplayLoader = (association: RecoveredSubagent) => Promise<AcpSubagentReplayResult>
 
 export interface RunAcpOptions {
@@ -424,6 +439,8 @@ export interface RunAcpOptions {
 	 * tests can stub it; production uses the upstream-adapter-backed probe.
 	 */
 	mcpProbe?: McpProbe
+	/** Process-scoped extra roots supplied by --additional-skill-paths. */
+	additionalSkillPaths?: string[]
 }
 
 /**
@@ -571,11 +588,21 @@ export class KimchiAcpAgent {
 	) {
 		this.subagentSessionResolver = options.subagentSessionResolver ?? (() => undefined)
 		this.sessionFactory =
-			options.sessionFactory ?? defaultSessionFactory(options, (event) => this.onSubagentSessionCreated(event))
+			options.sessionFactory ??
+			defaultSessionFactory(
+				options,
+				(event) => this.onSubagentSessionCreated(event),
+				(event) => this.onSubagentSessionFailed(event),
+			)
 		this.agentDir = options.agentDir
 		this.sessionLister = options.sessionLister ?? defaultSessionLister(options)
 		this.sessionLoader =
-			options.sessionLoader ?? defaultSessionLoader(options, (event) => this.onSubagentSessionCreated(event))
+			options.sessionLoader ??
+			defaultSessionLoader(
+				options,
+				(event) => this.onSubagentSessionCreated(event),
+				(event) => this.onSubagentSessionFailed(event),
+			)
 		this.subagentReplayLoader = options.subagentReplayLoader ?? defaultSubagentReplayLoader(options)
 		this.subagentRegistry = new SubagentRegistry<SessionRecord>({
 			enabled: () => clientSupportsSubagents(this.clientCapabilities),
@@ -604,7 +631,11 @@ export class KimchiAcpAgent {
 		this.sso = ssoManager ?? new SsoFlowManager(SSO_FLOW_MANAGER_DEPS)
 		this.skillWatcher = createSkillWatcher({
 			agentDir: options.agentDir,
-			getExtraSkillPaths: () => [...new Set(loadKimchiConfig().skillPaths ?? [])],
+			getSkillPathSources: () => ({
+				// Kimchi-config skillPaths, re-read per change event so mid-process config edits are picked up.
+				configSkillPaths: loadKimchiConfig().skillPaths ?? [],
+				cliAdditionalSkillPaths: options.additionalSkillPaths ?? [],
+			}),
 			requestRefresh: () => this.commandsRefresher.request(),
 		})
 	}
@@ -682,7 +713,7 @@ export class KimchiAcpAgent {
 				// (SessionListCapabilities is `{ _meta? }` — empty object means
 				// "supported"). loadSession remains the top-level flag because
 				// the spec hasn't unified it under sessionCapabilities yet.
-				sessionCapabilities: { list: {}, close: {}, resume: {} },
+				sessionCapabilities: { list: {}, close: {}, resume: {}, fork: {} },
 				promptCapabilities: { image: supportsImages, audio: false, embeddedContext: false },
 				mcpCapabilities: { http: true, sse: false },
 				// Extended capabilities
@@ -703,7 +734,7 @@ export class KimchiAcpAgent {
 					[MCP_OAUTH_TURN_CAPABILITY]: true,
 					[PR_MONITORING_CAPABILITY]: true,
 					[SESSION_MESSAGES_CAPABILITY]: true,
-					[MODEL_EFFORT_CAPABILITY]: MODEL_EFFORT_VERSION,
+					[MODEL_THINKING_CAPABILITY]: MODEL_THINKING_VERSION,
 					// Cast AI SSO login via the stepwise `_kimchi.dev/sso_*` ext
 					// methods. Clients gate their SSO UI on this flag.
 					sso: true,
@@ -714,9 +745,7 @@ export class KimchiAcpAgent {
 	}
 
 	async listSessions(params: ListSessionsRequest): Promise<ListSessionsResponse> {
-		// Cursor pagination is out of scope for v1: pi reads only JSONL headers,
-		// so even four-digit session counts comfortably meet the 500ms NFR
-		// (revisit only if real installs hit slowness). `additionalDirectories`
+		// Cursor pagination is out of scope for v1. `additionalDirectories`
 		// (@experimental) is honored when non-empty by the default lister.
 		const piSessions = await this.sessionLister(params)
 		// Dedupe by session id: the default lister merges results from multiple
@@ -728,8 +757,9 @@ export class KimchiAcpAgent {
 		for (const s of piSessions) {
 			if (seen.has(s.id)) continue
 			seen.add(s.id)
-			// Skip subagent sessions: pi marks forked sessions with parentSessionPath
-			// so delegated Agent runs don't clutter the user's session list.
+			// Preserve the established ACP visibility rule for all clients. A
+			// parent marks both delegated runs and ordinary user forks; exposing
+			// the latter requires a separately negotiated capability.
 			if (s.parentSessionPath) continue
 			sessions.push(toAcpSessionInfo(s))
 		}
@@ -966,15 +996,19 @@ export class KimchiAcpAgent {
 			const sessionId = session.sessionId
 			setSnapshotArtifactsOptIn(session.sessionManager, getClientOptedIntoArtifacts(this.clientCapabilities))
 			const uiContext = this.createUiContext(session)
-			ownFlagController = registerPermissionFlagController(session, initialMode, (params) => this.send(params))
+			ownFlagController = registerPermissionFlagController(
+				session,
+				initialMode,
+				(params) => this.send(params),
+				() => buildConfigOptions(record, initialMode.mode, getClientOptedIntoModelThinking(this.clientCapabilities)),
+			)
 			// Build the record early so the ACP prompter can allocate ACP
 			// toolCallIds that match the ids later emitted by tool_execution_start.
 			// The unsubscribe placeholder is replaced after bindAcpExtensions so no
 			// extension events are dropped before this.sessions is populated.
 			const record: SessionRecord = {
 				session,
-				appMode: sessionAppModeFromMeta(params._meta),
-				effortByModel: readSessionEffortSelections(session.sessionManager.getEntries()),
+				thinkingLevelByModel: readSessionThinkingSelections(session.sessionManager.getEntries()),
 				unsubscribe: () => {},
 				cwd: session.sessionManager.getCwd(),
 				nextBlockId: 0,
@@ -984,6 +1018,7 @@ export class KimchiAcpAgent {
 				emittedModelMeta: new Map(),
 				nextToolCallId: 0,
 				toolCallIdMap: new Map(),
+				pendingAgentSessionLinks: new Map(),
 				heldBackgroundToolCalls: new Map(),
 				skillCommands: new Map(),
 				steerEchoRewrites: [],
@@ -994,6 +1029,7 @@ export class KimchiAcpAgent {
 				sessionId,
 				uiContext,
 				(piToolCallId, toolName, agentId) => this.getOrAllocateAcpToolCallId(record, piToolCallId, toolName, agentId),
+
 				record.cwd,
 				(piToolCallId, agentId) => this.releaseEscalatedAcpToolCallId(record, piToolCallId, agentId),
 			)
@@ -1017,8 +1053,12 @@ export class KimchiAcpAgent {
 			this.scheduleAvailableCommandsUpdate(sessionId)
 			this.scheduleProjectTrustUpdate(sessionId)
 
-			this.restoreModelEffort(record)
-			const configOptions = buildConfigOptions(session, initialMode.mode)
+			this.restoreModelThinking(record)
+			const configOptions = buildConfigOptions(
+				record,
+				initialMode.mode,
+				getClientOptedIntoModelThinking(this.clientCapabilities),
+			)
 			// Seed the tracker with what the client is about to receive, so the
 			// first message_start only re-publishes when the router's pick has
 			// actually changed the label.
@@ -1134,7 +1174,11 @@ export class KimchiAcpAgent {
 				throw RequestError.invalidParams(undefined, `unknown config option ${params.configId}`)
 		}
 		return {
-			configOptions: buildConfigOptions(record.session, this.getInitialPermissionMode(record.session).mode),
+			configOptions: buildConfigOptions(
+				record,
+				this.getInitialPermissionMode(record.session).mode,
+				getClientOptedIntoModelThinking(this.clientCapabilities),
+			),
 		}
 	}
 
@@ -1157,30 +1201,26 @@ export class KimchiAcpAgent {
 		return permissionMode
 	}
 
-	private async setModelEffort(params: Record<string, unknown>): Promise<Record<string, unknown>> {
+	private async setModelThinking(params: Record<string, unknown>): Promise<Record<string, unknown>> {
 		const record = this.sessions.get(typeof params.sessionId === "string" ? params.sessionId : "")
 		if (!record) throw RequestError.invalidParams(undefined, "sessionId must identify a current session")
-		const appMode = parseSessionAppMode(params.appMode)
-		if (!appMode || record.appMode !== appMode) {
-			throw RequestError.invalidParams(undefined, "appMode must match the session setup metadata")
-		}
 		if (typeof params.modelId !== "string" || !splitModelRef(params.modelId)) {
 			throw RequestError.invalidParams(undefined, "modelId must be a concrete provider/modelId reference")
 		}
 		const currentRef = record.session.model ? refFromModel(record.session.model) : undefined
 		const target = findModelByRef(getSessionModelRegistry(record.session), params.modelId)
-		if (!target || isAutoRoutedModel(target)) {
-			throw RequestError.invalidParams(undefined, `model not available for Effort selection: ${params.modelId}`)
+		if (!target || modelVirtualIdentity(target)) {
+			throw RequestError.invalidParams(undefined, `model not available for Thinking level selection: ${params.modelId}`)
 		}
 		const selection = thinkingSelection(
 			currentRef === params.modelId && record.session.model ? record.session.model : target,
 		)
-		const effort = parseModelThinkingLevel(params.value)
+		const thinkingLevel = parseModelThinkingLevel(params.value)
 		if (
 			selection.mode !== "levels" ||
 			selection.selectable.length < 2 ||
-			!effort ||
-			!selection.selectable.includes(effort)
+			!thinkingLevel ||
+			!selection.selectable.includes(thinkingLevel)
 		) {
 			throw RequestError.invalidParams(
 				undefined,
@@ -1192,22 +1232,27 @@ export class KimchiAcpAgent {
 		if (!record.session.model || refFromModel(record.session.model) !== params.modelId) {
 			throw RequestError.invalidParams(
 				undefined,
-				"the session model changed during Effort selection; retry the request",
+				"the session model changed during Thinking level selection; retry the request",
 			)
 		}
-		this.doSetThinkingLevel(record, effort)
-		const configOptions = buildConfigOptions(record.session, this.getInitialPermissionMode(record.session).mode)
+		this.doSetThinkingLevel(record, thinkingLevel)
+		const configOptions = () =>
+			buildConfigOptions(
+				record,
+				this.getInitialPermissionMode(record.session).mode,
+				getClientOptedIntoModelThinking(this.clientCapabilities),
+			)
 		try {
-			writeModelEffortDefault(appMode, params.modelId, effort)
+			writeModelThinkingLevelDefault(params.modelId, thinkingLevel)
 		} catch (error) {
 			console.error(
-				`[model-effort] failed to persist ${appMode}/${params.modelId} default after applying session Effort:`,
+				`[model-thinking] failed to persist ${params.modelId} default after applying session Thinking level:`,
 				error,
 			)
 			// Retain the applied state, but let the client distinguish partial persistence failure.
-			return { configOptions, persistenceFailed: true }
+			return { configOptions: configOptions(), persistenceFailed: true }
 		}
-		return { configOptions }
+		return { configOptions: configOptions() }
 	}
 
 	/** Apply a reasoning_effort set request; the value must be one of the
@@ -1218,46 +1263,52 @@ export class KimchiAcpAgent {
 		if (!session.model) {
 			throw RequestError.invalidParams(undefined, "no model is selected for this session")
 		}
+		if (getClientOptedIntoModelThinking(this.clientCapabilities) && modelVirtualIdentity(session.model)) {
+			throw RequestError.invalidParams(undefined, "routed virtual models have no session Thinking level value")
+		}
 		const selection = thinkingSelection(session.model)
 		if (selection.mode !== "levels" || selection.selectable.length === 0) {
 			throw RequestError.invalidParams(undefined, "the current model offers no selectable thinking levels")
 		}
-		if (!isCanonicalThinkingLevel(value) || !selection.selectable.includes(value)) {
+		const thinkingLevel = parseModelThinkingLevel(value)
+		if (!thinkingLevel || !selection.selectable.includes(thinkingLevel)) {
 			throw RequestError.invalidParams(
 				undefined,
 				`invalid thinking level "${value}". available levels: ${selection.selectable.join(", ")}`,
 			)
 		}
-		session.setThinkingLevel(value)
-		if (record.appMode && getClientOptedIntoModelEffort(this.clientCapabilities) && !isAutoRoutedModel(session.model)) {
+		session.setThinkingLevel(thinkingLevel)
+		if (getClientOptedIntoModelThinking(this.clientCapabilities) && !modelVirtualIdentity(session.model)) {
 			const modelId = refFromModel(session.model)
-			record.effortByModel.set(modelId, value)
-			session.sessionManager.appendCustomEntry(MODEL_EFFORT_SELECTION_ENTRY_TYPE, { modelId, value })
+			record.thinkingLevelByModel.set(modelId, thinkingLevel)
+			session.sessionManager.appendCustomEntry(MODEL_THINKING_SELECTION_ENTRY_TYPE, {
+				modelId,
+				value: thinkingLevel,
+			})
 		}
 	}
 
-	/** Resolve the current concrete model through session memory, then the
-	 * App-mode default, then the session's existing harness level. */
-	private restoreModelEffort(record: SessionRecord): void {
-		if (!record.appMode || !getClientOptedIntoModelEffort(this.clientCapabilities)) return
+	/** Resolve the current concrete model through session memory, then its
+	 * concrete-model default, then the session's existing harness level. */
+	private restoreModelThinking(record: SessionRecord): void {
+		if (!getClientOptedIntoModelThinking(this.clientCapabilities)) return
 		const { session } = record
 		const model = session.model
-		if (!model || isAutoRoutedModel(model)) return
+		if (!model || modelVirtualIdentity(model)) return
 		const selection = thinkingSelection(model)
 		if (selection.mode !== "levels" || selection.selectable.length === 0) return
 
 		const modelId = refFromModel(model)
-		const remembered = record.effortByModel.get(modelId)
-		const stored = remembered ?? getModelEffortDefault(record.appMode, modelId)
+		const remembered = record.thinkingLevelByModel.get(modelId)
+		const stored = remembered ?? getModelThinkingLevelDefault(modelId)
 		const clamped = clampToSelection(stored ?? session.thinkingLevel, selection)
-		const effort = parseModelThinkingLevel(clamped)
-		if (!effort) return
-		if (session.thinkingLevel !== effort) session.setThinkingLevel(effort)
-		record.effortByModel.set(modelId, effort)
-		if (remembered !== effort) {
+		const thinkingLevel = parseModelThinkingLevel(clamped)
+		if (!thinkingLevel) return
+		if (session.thinkingLevel !== thinkingLevel) session.setThinkingLevel(thinkingLevel)
+		record.thinkingLevelByModel.set(modelId, thinkingLevel)
+		if (remembered !== thinkingLevel) {
 			// Pin the baseline too: later defaults must not rewrite this existing session.
-			// Selections are session-scoped and intentionally survive App-mode metadata changes.
-			session.sessionManager.appendCustomEntry(MODEL_EFFORT_SELECTION_ENTRY_TYPE, { modelId, value: effort })
+			session.sessionManager.appendCustomEntry(MODEL_THINKING_SELECTION_ENTRY_TYPE, { modelId, value: thinkingLevel })
 		}
 	}
 
@@ -1284,13 +1335,13 @@ export class KimchiAcpAgent {
 		}
 
 		try {
-			// Ordinary model selections save a default; Effort-only switches stay session-scoped.
+			// Ordinary model selections save a default; Thinking level-only switches stay session-scoped.
 			await session.setModel(target, { persist })
 		} catch {
 			// Pi's setModel only throws "if no auth is configured for the model"
 			throw RequestError.authRequired(undefined, `model ${refFromModel(target)} is not available: auth required`)
 		}
-		this.restoreModelEffort(record)
+		this.restoreModelThinking(record)
 		// Both entry points advertise refreshed options here: the model-dependent
 		// reasoning_effort set changes with the model, and unstable_setSessionModel's
 		// legacy wire shape returns {}, so those clients can only learn it via push.
@@ -1298,7 +1349,11 @@ export class KimchiAcpAgent {
 			sessionId,
 			update: {
 				sessionUpdate: "config_option_update",
-				configOptions: buildConfigOptions(session, this.getInitialPermissionMode(session).mode),
+				configOptions: buildConfigOptions(
+					record,
+					this.getInitialPermissionMode(session).mode,
+					getClientOptedIntoModelThinking(this.clientCapabilities),
+				),
 			},
 		})
 		return value
@@ -1316,6 +1371,168 @@ export class KimchiAcpAgent {
 		// mcpServers is optional on resume (unlike load) — normalize before
 		// sharing the load pipeline.
 		return this.loadSessionInternal({ ...params, mcpServers: params.mcpServers ?? [] }, false)
+	}
+
+	async forkSession(params: ForkSessionRequest): Promise<ForkSessionResponse> {
+		if (params.cursorId != null) {
+			throw RequestError.invalidParams(
+				undefined,
+				"forking at a cursor is not supported; omit cursorId to fork the current tip",
+			)
+		}
+		// Initial values are governed by sessionCapabilities.options, which this
+		// agent does not advertise. Never silently discard client-directed config.
+		if (params.configOptions?.length) {
+			throw RequestError.invalidParams(undefined, "initial configOptions are not supported for session forks")
+		}
+		this.rejectSubagentMutation(params.sessionId)
+
+		const source = this.sessions.get(params.sessionId)
+		if (source?.turn || source?.unsolicitedTurn || source?.pendingPrompts?.size || source?.session.isCompacting) {
+			throw RequestError.invalidRequest(
+				undefined,
+				`session ${params.sessionId} has work in progress; wait for it to finish before forking`,
+			)
+		}
+
+		const setup = {
+			cwd: params.cwd,
+			additionalDirectories: params.additionalDirectories,
+			mcpServers: params.mcpServers ?? [],
+			systemPrompt: params.systemPrompt,
+			_meta: params._meta,
+		}
+		const sessionDir = join(this.agentDir, "sessions", encodeCwdDir(params.cwd))
+		let sourcePath = source?.session.sessionFile
+		if (!sourcePath) {
+			try {
+				sourcePath = resolveSessionPathById(sessionDir, params.sessionId) ?? undefined
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err)
+				throw RequestError.invalidParams(undefined, `failed to locate source session: ${msg}`)
+			}
+		}
+		if (!sourcePath) {
+			throw RequestError.invalidParams(undefined, `unknown or unsaved source session ${params.sessionId}`)
+		}
+
+		let header: Pick<SessionHeader, "id" | "cwd" | "parentSession"> | null
+		try {
+			header = readSessionHeader(sourcePath)
+		} catch (err) {
+			// A live source may have only Pi's assigned future path plus
+			// in-memory entries. That is not a persisted transcript, but its
+			// settings and lineage are still forkable.
+			if (!source || (err as NodeJS.ErrnoException).code !== "ENOENT") {
+				const msg = err instanceof Error ? err.message : String(err)
+				throw RequestError.invalidParams(undefined, `failed to read source session: ${msg}`)
+			}
+			header = { id: params.sessionId, cwd: source.cwd }
+		}
+		if (!header || header.id !== params.sessionId) {
+			throw RequestError.invalidParams(undefined, `source session header id does not match ${params.sessionId}`)
+		}
+		if (header.parentSession && !hasAcpForkProvenance(sourcePath)) {
+			throw RequestError.invalidParams(undefined, `subagent session ${params.sessionId} is read-only`)
+		}
+		const expectedSourceCwd = source?.cwd ?? params.cwd
+		if (header.cwd !== expectedSourceCwd) {
+			throw RequestError.invalidParams(
+				undefined,
+				`source session cwd ${header.cwd} does not match ${expectedSourceCwd}`,
+			)
+		}
+
+		let forkedPath = ""
+		let sessionId = ""
+		try {
+			let sourceEntries: FileEntry[]
+			if (source) {
+				let liveEntries = source.session.sessionManager.getBranch()
+				let liveHeader: SessionHeader = {
+					type: "session",
+					version: CURRENT_SESSION_VERSION,
+					id: params.sessionId,
+					timestamp: new Date().toISOString(),
+					cwd: source.cwd,
+				}
+				try {
+					const persisted = parseSessionEntries(readFileSync(sourcePath, "utf8"))
+					liveHeader = persisted.find((entry) => entry.type === "session") ?? liveHeader
+					const durableById = new Map(
+						persisted.filter((entry) => entry.type !== "session").map((entry) => [entry.id, entry]),
+					)
+					// Live branches can contain evicted log markers. Use the durable
+					// same-ID records from the source JSONL whenever they exist so the
+					// fork remains self-contained after the source is unavailable.
+					liveEntries = liveEntries.map((entry) => durableById.get(entry.id) ?? entry)
+				} catch (err) {
+					if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err
+				}
+				sourceEntries = [liveHeader, ...liveEntries]
+			} else {
+				sourceEntries = parseSessionEntries(readFileSync(sourcePath, "utf8"))
+			}
+			// In-memory managers migrate entries and regenerate the selected
+			// branch without registering staging paths in Pi's process-wide live
+			// session set or rewriting the source file.
+			// In-memory managers migrate entries and regenerate the selected
+			// branch without registering staging paths in Pi's process-wide live
+			// session set or rewriting the source file.
+			const stagedSource = SessionManager.inMemory(params.cwd, undefined, sourceEntries)
+			const liveLeafId = source?.session.sessionManager.getLeafId()
+			if (liveLeafId) stagedSource.branch(liveLeafId)
+			const leafId = stagedSource.getLeafId()
+			if (leafId) stagedSource.createBranchedSession(leafId)
+			else stagedSource.newSession({ parentSession: sourcePath })
+
+			sessionId = stagedSource.getSessionId()
+			const timestamp = new Date().toISOString()
+			const forkHeader: SessionHeader = {
+				type: "session",
+				version: CURRENT_SESSION_VERSION,
+				id: sessionId,
+				timestamp,
+				cwd: params.cwd,
+				parentSession: sourcePath,
+			}
+			mkdirSync(sessionDir, { recursive: true })
+			forkedPath = join(sessionDir, `${timestamp.replace(/[:.]/g, "-")}_${sessionId}.jsonl`)
+			const provenance = {
+				type: "custom",
+				customType: ACP_FORK_ENTRY_TYPE,
+				data: { sourceSessionId: params.sessionId },
+				id: randomUUID(),
+				parentId: null,
+				timestamp,
+			}
+			// Retain structural entry IDs and parentId links, but prevent recovery
+			// from identifying or adopting children through copied associations.
+			const independentEntries = stagedSource
+				.getEntries()
+				.map((entry) =>
+					entry.type === "custom" && entry.customType === "subagents:record"
+						? { ...entry, customType: ACP_FORK_EXTERNAL_SUBAGENT_ENTRY, data: {} }
+						: entry,
+				)
+			const contents = `${[forkHeader, provenance, ...independentEntries].map((entry) => JSON.stringify(entry)).join("\n")}\n`
+			writeFileSync(forkedPath, contents, { flag: "wx" })
+		} catch (err) {
+			if (forkedPath) rmSync(forkedPath, { force: true })
+			const msg = err instanceof Error ? err.message : String(err)
+			throw RequestError.invalidParams(undefined, `failed to fork session ${params.sessionId}: ${msg}`)
+		}
+		try {
+			sessionId = SessionManager.open(forkedPath, sessionDir, params.cwd).getSessionId()
+			const response = await this.loadSessionInternal({ ...setup, sessionId }, false)
+			return { sessionId, configOptions: response.configOptions }
+		} catch (err) {
+			// The new ID is private until a successful response. If activation did
+			// not leave a live record (or a concurrent attach owns it), remove only
+			// the copy this request created; never touch the source or another live session.
+			if (!sessionId || !this.sessions.has(sessionId)) rmSync(forkedPath, { force: true })
+			throw err
+		}
 	}
 
 	private async loadSessionInternal(params: LoadSessionRequest, replayHistory: boolean): Promise<LoadSessionResponse> {
@@ -1368,7 +1585,11 @@ export class KimchiAcpAgent {
 				this.scheduleAvailableCommandsUpdate(sessionId)
 				this.scheduleProjectTrustUpdate(sessionId)
 
-				const configOptions = buildConfigOptions(existing.session, this.getInitialPermissionMode(existing.session).mode)
+				const configOptions = buildConfigOptions(
+					existing,
+					this.getInitialPermissionMode(existing.session).mode,
+					getClientOptedIntoModelThinking(this.clientCapabilities),
+				)
 				return { response: { configOptions }, publication: this.subagentRegistry.complete(sessionId, recovery) }
 			}
 			const response = await this.loadSessionFresh(params, replayHistory)
@@ -1413,15 +1634,19 @@ export class KimchiAcpAgent {
 			setSnapshotArtifactsOptIn(session.sessionManager, getClientOptedIntoArtifacts(this.clientCapabilities))
 
 			const uiContext = this.createUiContext(session)
-			ownFlagController = registerPermissionFlagController(session, initialMode, (params) => this.send(params))
+			ownFlagController = registerPermissionFlagController(
+				session,
+				initialMode,
+				(params) => this.send(params),
+				() => buildConfigOptions(record, initialMode.mode, getClientOptedIntoModelThinking(this.clientCapabilities)),
+			)
 			// Build the record early so the ACP prompter can allocate ACP
 			// toolCallIds that match the ids later emitted by tool_execution_start.
 			// The unsubscribe placeholder is replaced after bindAcpExtensions so no
 			// extension events are dropped before this.sessions is populated.
 			const record: SessionRecord = {
 				session,
-				appMode: sessionAppModeFromMeta(params._meta),
-				effortByModel: readSessionEffortSelections(session.sessionManager.getEntries()),
+				thinkingLevelByModel: readSessionThinkingSelections(session.sessionManager.getEntries()),
 				unsubscribe: () => {},
 				// The session header cwd was validated against params.cwd above, so
 				// the session manager's cwd is the session's true cwd.
@@ -1433,6 +1658,7 @@ export class KimchiAcpAgent {
 				emittedModelMeta: new Map(),
 				nextToolCallId: 0,
 				toolCallIdMap: new Map(),
+				pendingAgentSessionLinks: new Map(),
 				heldBackgroundToolCalls: new Map(),
 				skillCommands: new Map(),
 				steerEchoRewrites: [],
@@ -1474,8 +1700,12 @@ export class KimchiAcpAgent {
 			this.scheduleAvailableCommandsUpdate(sessionId)
 			this.scheduleProjectTrustUpdate(sessionId)
 
-			this.restoreModelEffort(record)
-			const configOptions = buildConfigOptions(session, initialMode.mode)
+			this.restoreModelThinking(record)
+			const configOptions = buildConfigOptions(
+				record,
+				initialMode.mode,
+				getClientOptedIntoModelThinking(this.clientCapabilities),
+			)
 			await this.subagentRegistry.replay(session, replayHistory)
 			// Same seeding as newSession (see there) — a resumed Auto session
 			// hydrates its pick before this point, so the label is already final.
@@ -1770,6 +2000,7 @@ export class KimchiAcpAgent {
 				// (planReviewExecuting already true) and finalization proceeds below.
 				if (entry.turn.planReviewHeld && !entry.turn.planReviewExecuting) return
 				// Resolved with terminal "error" (retries exhausted): do not report
+
 				// end_turn — the client would show a silent empty reply.
 				if (entry.turn.lastAssistantError && !entry.turn.cancelled) {
 					const terminal = entry.turn.lastAssistantError
@@ -1887,6 +2118,10 @@ export class KimchiAcpAgent {
 		// drain them. Mirrors the TUI's Escape → clearAllQueues() behaviour.
 		const droppedQueue = this.drainQueue(entry)
 		notifyDroppedQueue(this.conn, params.sessionId, droppedQueue, "cancelled")
+		// Extension commands do not create a Pi model turn. Cancel any active
+		// review first so its finalization and cleanup complete before the
+		// cancelled prompt response is released to the client.
+		await cancelActiveReview(params.sessionId)
 		await entry.session.abort()
 		await this.subagentRegistry.stopParent(params.sessionId, false)
 		// Held plan-review turn still in the review pause: abort() above was a
@@ -1970,11 +2205,20 @@ export class KimchiAcpAgent {
 				// read-modify-write helper so sibling onboarding keys set by other
 				// Kimchi surfaces survive.
 				return handleSetOnboardingFlag({}, params)
-			case AVAILABLE_EXT_METHODS.set_model_effort:
-				if (!getClientOptedIntoModelEffort(this.clientCapabilities)) {
-					throw RequestError.methodNotFound(AVAILABLE_EXT_METHODS.set_model_effort)
+			case AVAILABLE_EXT_METHODS.get_model_thinking:
+			case AVAILABLE_EXT_METHODS.set_model_thinking: {
+				if (!getClientOptedIntoModelThinking(this.clientCapabilities)) {
+					throw RequestError.methodNotFound(method)
 				}
-				return this.setModelEffort(params)
+				if (method === AVAILABLE_EXT_METHODS.get_model_thinking) {
+					const record = this.sessions.get(typeof params.sessionId === "string" ? params.sessionId : "")
+					if (!record) throw RequestError.invalidParams(undefined, "sessionId must identify a current session")
+					return {
+						configOptions: buildConfigOptions(record, this.getInitialPermissionMode(record.session).mode, true),
+					}
+				}
+				return this.setModelThinking(params)
+			}
 			case AVAILABLE_EXT_METHODS.set_session_title:
 				return handleSetSessionTitle((sessionId) => this.sessions.get(sessionId)?.session, params)
 			case AVAILABLE_EXT_METHODS.steering:
@@ -2166,12 +2410,14 @@ export class KimchiAcpAgent {
 		// against the disposed session.
 		if (entry.turn || entry.unsolicitedTurn) {
 			try {
+				await cancelActiveReview(sessionId, "Review session closing")
 				await entry.session.abort()
 			} catch {
 				// Closing is best-effort cleanup; still resolve the pending prompt
 				// as cancelled and release the session resources below.
 			}
 		}
+
 		if (entry.turn) this.finalizeTurn(entry, "cancelled")
 		await this.disposeSessionRecord(entry, { alreadyUnsubscribed: true })
 	}
@@ -2572,6 +2818,7 @@ export class KimchiAcpAgent {
 		// This projection is deliberately one-level: only root sessions observe its
 		// creation events. Nested Agent calls need no linked SessionReference.
 		const parent = this.sessions.get(event.parentSessionId)
+
 		const existingRoute = this.subagentRegistry.getLive(event.sessionId)
 		if (event.phase === "resumed") {
 			if (existingRoute?.parentSessionId !== event.parentSessionId) return
@@ -2628,6 +2875,22 @@ export class KimchiAcpAgent {
 		})
 		record.unsubscribe = session.subscribe((childEvent) => this.onSessionEvent(event.sessionId, childEvent))
 		this.startPlanTracker(record, event.sessionId)
+		const invocation = parent.pendingAgentSessionLinks.get(event.agentId)
+		if (invocation) {
+			parent.pendingAgentSessionLinks.delete(event.agentId)
+			this.send({
+				sessionId: event.parentSessionId,
+				update: this.presentToolCall("Agent", {
+					sessionUpdate: "tool_call_update",
+					toolCallId: invocation.toolCallId,
+					content: withSubagentSessionLink(invocation.content, event.sessionId),
+				}),
+			})
+		}
+	}
+
+	private onSubagentSessionFailed(event: SubagentSessionFailedEvent): void {
+		this.sessions.get(event.parentSessionId)?.pendingAgentSessionLinks.delete(event.agentId)
 	}
 
 	private flushPendingSubagentEvents(parentSessionId: string): void {
@@ -2772,6 +3035,7 @@ export class KimchiAcpAgent {
 					const unsolicited = entry.unsolicitedTurn
 					releaseTurnArtifactSnapshots(unsolicited)
 					entry.unsolicitedTurn = undefined
+
 					for (const update of unsolicited.artifactBuffer.flush(entry.emittedModelMeta)) {
 						this.send({ sessionId: entry.session.sessionId, update })
 					}
@@ -2972,6 +3236,7 @@ export class KimchiAcpAgent {
 				if (authenticatedResponse && providerId && isKimchiProvider(providerId)) {
 					clearCredentialStale(KIMCHI_PROVIDER_ID)
 				}
+
 				if (turn.refused) {
 					// A refusal is a turn outcome, not a failure: report it as
 					// stopReason "refusal" with the reason the user can act on. The
@@ -3286,18 +3551,19 @@ export class KimchiAcpAgent {
 					)
 					return
 				}
+				const content = this.agentContent(
+					sessionId,
+					event.toolName,
+					event.toolCallId,
+					this.displayContent(sessionId, [...toolResultContent(event.result), ...diffs]),
+				)
 				const update: SessionUpdate = this.presentToolCall(
 					event.toolName,
 					buildToolCallUpdate({
 						toolCallId: acpToolCallId,
 						piToolCallId: event.toolCallId,
 						status: event.isError ? "failed" : "completed",
-						content: this.agentContent(
-							sessionId,
-							event.toolName,
-							event.toolCallId,
-							this.displayContent(sessionId, [...toolResultContent(event.result), ...diffs]),
-						),
+						content,
 						rawOutput: this.displayOptionalRecord(
 							sessionId,
 							wireSafeToolResult(event.toolName, event.result, getClientOptedIntoMcpOAuthTurn(this.clientCapabilities)),
@@ -3305,6 +3571,14 @@ export class KimchiAcpAgent {
 					}),
 				)
 				this.send({ sessionId, update })
+				const agentId = backgroundAgentIdFromResult(event.result)
+				if (
+					!event.isError &&
+					agentId !== undefined &&
+					this.subagentSessionForTool(sessionId, event.toolCallId) === undefined
+				) {
+					entry.pendingAgentSessionLinks.set(agentId, { toolCallId: acpToolCallId, content })
+				}
 				// Upstream ids can repeat after compaction or even within a turn. Retire
 				// all state keyed on this upstream id so a future call reusing it starts
 				// with a fresh ACP id and clean streaming/announcement state.
@@ -3368,7 +3642,11 @@ export class KimchiAcpAgent {
 		// Child snapshots have one authoritative publisher which also includes
 		// routed physical reasoning and the child's own permission state.
 		if (this.subagentRegistry.has(sessionId)) return
-		const configOptions = buildConfigOptions(entry.session, this.getInitialPermissionMode(entry.session).mode)
+		const configOptions = buildConfigOptions(
+			entry,
+			this.getInitialPermissionMode(entry.session).mode,
+			getClientOptedIntoModelThinking(this.clientCapabilities),
+		)
 		const autoName = autoOptionName(configOptions)
 		if (!autoName || autoName === entry.lastModelOptionName) return
 		entry.lastModelOptionName = autoName
@@ -3769,6 +4047,7 @@ export class KimchiAcpAgent {
 						cacheWrite: lifetime.cacheWrite,
 					}
 				: undefined
+
 		this.send({
 			sessionId: session.sessionId,
 			...(usageMeta ? { _meta: { [ACP_LIFETIME_USAGE_META_KEY]: usageMeta } } : {}),
@@ -3969,6 +4248,7 @@ export function buildPermissionsConfigOption(currentMode: PermissionMode): Sessi
 		name: "Permissions Mode",
 		type: "select",
 		category: "mode",
+
 		description: hasOrgPolicyRestrictions()
 			? `Control tool execution permissions. Allowed modes: ${allowed.map(({ mode }) => mode).join(", ")}`
 			: "Control tool execution permissions: default (prompt for writes), plan (read-only), auto (classifier-gated), yolo (auto-approve; deny rules enforced unless --dangerously-skip-permissions)",
@@ -4022,18 +4302,28 @@ function autoModelOption(model: Model<Api>, sessionId: string): SessionConfigSel
 	return { value: refFromModel(model), name: baseName, description }
 }
 
-export function buildModelConfigOption(session: AgentSessionModelConfig): SessionConfigOption {
+export function buildModelConfigOption(
+	session: AgentSessionModelConfig,
+	modelThinking?: ModelThinkingMetadataContext,
+): SessionConfigOption {
 	const modelRegistry = getSessionModelRegistry(session)
-	// Regular models carry no description today; deprecated ones get the
-	// picker marker (same gating as the session-start toast) so ACP clients
-	// see the deprecation before selecting, mirroring the TUI's /model column.
+	// Registry descriptions join ACP rows only for the negotiated Thinking level view.
+	// Legacy rows keep their previous marker-only presentation byte-for-byte.
 	const deprecationMarkers = collectDeprecationMarkers(join(loadKimchiConfig().agentConfigDir, "models.json"))
 	const options: SessionConfigSelectOption[] = modelRegistry.getAvailable().map((m) => {
-		if (isAutoRoutedModel(m)) return autoModelOption(m, session.sessionId)
-		const marker = deprecationMarkers.get(m.id)
-		return marker
-			? { value: refFromModel(m), name: m.name, description: marker }
-			: { value: refFromModel(m), name: m.name }
+		let option: SessionConfigSelectOption
+		if (isAutoRoutedModel(m)) {
+			option = autoModelOption(m, session.sessionId)
+		} else {
+			const modelId = refFromModel(m)
+			const marker = deprecationMarkers.get(m.id)
+			const configured = modelThinking ? configuredModelDescription(m) : undefined
+			const description = modelThinking
+				? (getModelDescription(modelId) ?? ([marker, configured].filter(Boolean).join(" ") || undefined))
+				: marker
+			option = { value: modelId, name: m.name, ...(description ? { description } : {}) }
+		}
+		return modelThinking ? { ...option, _meta: buildModelThinkingMeta(m, modelThinking) } : option
 	})
 	options.sort((a, b) => a.value.localeCompare(b.value))
 	// biome-ignore lint/style/noNonNullAssertion: we assert model availability before session is created/loaded via assertSessionHasModel.
@@ -4049,20 +4339,10 @@ export function buildModelConfigOption(session: AgentSessionModelConfig): Sessio
 	}
 }
 
-const CANONICAL_THINKING_LEVEL_SET = new Set<string>(CANONICAL_THINKING_LEVELS)
-
-/** Runtime proof that a requested thinking level is one of pi's canonical
- *  levels. Selectable sets are built from curated levels and pi's map keys —
- *  both canonical — but typed as plain strings, so narrowing to the
- *  setThinkingLevel parameter needs this guard instead of a call-site cast. */
-function isCanonicalThinkingLevel(value: string): value is AgentSession["thinkingLevel"] {
-	return CANONICAL_THINKING_LEVEL_SET.has(value)
-}
-
 /**
  * Builds the SessionConfigOption for the session's thinking level — the
- * control ACP clients render as their reasoning-effort picker (JetBrains Air
- * binds its native effort control to the `reasoning_effort` configId).
+ * control ACP clients render as their Reasoning Effort picker (JetBrains Air
+ * binds its native thinkingLevel control to the `reasoning_effort` configId).
  * Selectable values match the TUI's /thinking selector (thinking-selection.ts);
  * a model with nothing selectable gets NO option rather than a dead one-value
  * selector — clients hide what they are not given. currentValue is rank-clamped
@@ -4070,15 +4350,24 @@ function isCanonicalThinkingLevel(value: string): value is AgentSession["thinkin
  */
 export type AgentSessionThinkingConfig = Pick<AgentSession, "model" | "thinkingLevel">
 
-export function buildThinkingConfigOption(session: AgentSessionThinkingConfig): SessionConfigOption | null {
+export function buildThinkingConfigOption(
+	session: AgentSessionThinkingConfig,
+	category: "model_config" | "thought_level" = "thought_level",
+): SessionConfigOption | null {
 	if (!session.model) return null
+	// thinkingSelection describes a concrete model's reasoning levels, not
+	// routing identity. A routed alias can have selectable levels while its
+	// concrete model varies per request, so model_config must not offer an
+	// alias-owned Thinking level editor. This is a negotiated ACP gate, not a change
+	// to shared selection or legacy clients' existing Auto behavior.
+	if (category === "model_config" && modelVirtualIdentity(session.model)) return null
 	const selection = thinkingSelection(session.model)
 	if (selection.mode !== "levels" || selection.selectable.length === 0) return null
 	return {
 		id: "reasoning_effort",
 		name: "Reasoning Effort",
 		type: "select",
-		category: "thought_level",
+		category,
 		description: "How much the model reasons before answering. Available levels depend on the selected model.",
 		currentValue: clampToSelection(session.thinkingLevel, selection),
 		options: selection.selectable.map((level) => ({
@@ -4106,10 +4395,24 @@ function autoOptionName(configOptions: SessionConfigOption[]): string | undefine
 	return autoNames.length > 0 ? autoNames.join(" · ") : undefined
 }
 
-function buildConfigOptions(session: AgentSession, defaultMode: PermissionMode): SessionConfigOption[] {
+function buildConfigOptions(
+	record: SessionRecord,
+	defaultMode: PermissionMode,
+	includeModelThinking: boolean,
+): SessionConfigOption[] {
+	const { session } = record
 	const mode = getPermissionMode(session.sessionId)?.mode ?? defaultMode
-	const options = [buildPermissionsConfigOption(mode), buildModelConfigOption(session)]
-	const thinking = buildThinkingConfigOption(session)
+	const modelThinking = includeModelThinking
+		? {
+				thinkingLevelDefaults: readModelThinkingLevelDefaults(),
+				thinkingLevelByModel: record.thinkingLevelByModel,
+				currentModel: session.model,
+				currentThinkingLevel: session.thinkingLevel,
+				settingsManager: session.settingsManager,
+			}
+		: undefined
+	const options = [buildPermissionsConfigOption(mode), buildModelConfigOption(session, modelThinking)]
+	const thinking = buildThinkingConfigOption(session, includeModelThinking ? "model_config" : "thought_level")
 	if (thinking) options.push(thinking)
 	return options
 }
@@ -4222,6 +4525,7 @@ function registerPermissionFlagController(
 	session: AgentSession,
 	initialMode: PermissionModeState,
 	send: (params: SessionNotification) => void,
+	buildOptions: () => SessionConfigOption[],
 ): SessionPermissionFlagController {
 	const permissionFlagController = createSessionPermissionFlagController({
 		mode: initialMode,
@@ -4234,7 +4538,7 @@ function registerPermissionFlagController(
 			sessionId: session.sessionId,
 			update: {
 				sessionUpdate: "config_option_update",
-				configOptions: buildConfigOptions(session, initialMode.mode),
+				configOptions: buildOptions(),
 			},
 		})
 	})
@@ -4335,10 +4639,21 @@ function readSessionHeaderPeek(sessionPath: string): { raw: string; complete: bo
 
 function readSessionHeader(sessionPath: string): Pick<SessionHeader, "id" | "cwd" | "parentSession"> | null {
 	const peek = readSessionHeaderPeek(sessionPath)
+
 	const parseablePeek = peek.complete ? peek.raw : peek.raw.slice(0, Math.max(0, peek.raw.lastIndexOf("\n") + 1))
 	const header = parseSessionHeader(parseablePeek)
 	if (header || peek.complete) return header
 	return parseSessionHeader(readFileSync(sessionPath, "utf-8"))
+}
+
+const ACP_FORK_ENTRY_TYPE = "kimchi:acp-fork"
+const ACP_FORK_EXTERNAL_SUBAGENT_ENTRY = "kimchi:acp-fork-subagent-metadata"
+
+/** The positive lineage proof accepted from an ACP-created fork. Unknown or
+ * unreadable parented files retain the default read-only boundary. */
+function hasAcpForkProvenance(sessionPath: string): boolean {
+	const provenance = parseSessionEntries(readSessionHeaderPeek(sessionPath).raw)[1]
+	return provenance?.type === "custom" && provenance.customType === ACP_FORK_ENTRY_TYPE
 }
 
 function defaultSessionLister(options: RunAcpOptions): AcpSessionLister {
@@ -4380,6 +4695,7 @@ async function createSessionSettings(
 	options: RunAcpOptions,
 	params: SessionMcpOAuthOptions & { _meta?: unknown; mcpServers?: ReadonlyArray<McpServer> },
 	onSubagentSessionCreated?: (event: SubagentSessionCreatedEvent) => void,
+	onSubagentSessionFailed?: (event: SubagentSessionFailedEvent) => void,
 ) {
 	// Construct untrusted first: pi's SettingsManager.create defaults
 	// projectTrusted to TRUE, which would let an untrusted repo's
@@ -4416,6 +4732,7 @@ async function createSessionSettings(
 	// snapshots that skill refreshes recompute without extension reloads, and
 	// computes the append prompt per call so a committed skills snapshot is
 	// reflected on the next prompt rebuild (see session-resource-loader.ts).
+	const additionalSkillPaths: string[] = [...(options.additionalSkillPaths ?? [])]
 	const mainLoader = new DefaultResourceLoader({
 		cwd,
 		agentDir: options.agentDir,
@@ -4423,24 +4740,50 @@ async function createSessionSettings(
 		extensionFactories: [
 			...options.extensionFactories,
 			...(mcpExtension ? [mcpExtension] : []),
-			...(onSubagentSessionCreated ? [subagentSessionCreatedExtension(onSubagentSessionCreated)] : []),
+			...(onSubagentSessionCreated
+				? [subagentSessionCreatedExtension(onSubagentSessionCreated, onSubagentSessionFailed)]
+				: []),
 		],
+		additionalSkillPaths,
 	})
 	const resourceLoader = new AcpSessionResourceLoader({
 		mainLoader,
 		cwd,
 		agentDir: options.agentDir,
 		settingsManager,
+		additionalSkillPaths,
 		baseAppend: () => resolveAcpAppendSystemPrompt(params, options) ?? [],
 	})
 	await resourceLoader.reload()
 	return { settingsManager, resourceLoader }
 }
 
+function emptySessionInitialOptions(
+	sessionManager: SessionManager,
+	modelRegistry: ModelRegistry,
+): { model?: Model<Api>; thinkingLevel?: ModelThinkingLevel } {
+	const branch = sessionManager.getBranch()
+	if (branch.some((entry) => entry.type === "message")) return {}
+
+	const modelChange = branch.findLast((entry) => entry.type === "model_change")
+	const model = modelChange
+		? findModelByRef(modelRegistry, `${modelChange.provider}/${modelChange.modelId}`)
+		: undefined
+	const thinkingChange = branch.findLast((entry) => entry.type === "thinking_level_change")
+	if (!thinkingChange) return { model }
+
+	const selection = thinkingSelection(model)
+	const requestedLevel = parseModelThinkingLevel(thinkingChange.thinkingLevel)
+	if (selection.mode !== "levels" || !requestedLevel) return { model }
+	const level = clampToSelection(requestedLevel, selection)
+	return { model, thinkingLevel: parseModelThinkingLevel(level) }
+}
+
 /** Exported for tests: the production session loader used by {@link KimchiAcpAgent}. */
 export function defaultSessionLoader(
 	options: RunAcpOptions,
 	onSubagentSessionCreated?: (event: SubagentSessionCreatedEvent) => void,
+	onSubagentSessionFailed?: (event: SubagentSessionFailedEvent) => void,
 ): AcpSessionLoader {
 	return async (params: SessionLoaderParams): Promise<AgentSession> => {
 		const cwd = params.cwd
@@ -4489,7 +4832,9 @@ export function defaultSessionLoader(
 				options,
 				params,
 				onSubagentSessionCreated,
+				onSubagentSessionFailed,
 			)
+			const initialOptions = emptySessionInitialOptions(sessionManager, new ModelRegistry(modelRuntime))
 			const { session } = await createAgentSession({
 				cwd,
 				agentDir: options.agentDir,
@@ -4497,6 +4842,7 @@ export function defaultSessionLoader(
 				resourceLoader,
 				sessionManager,
 				modelRuntime,
+				...initialOptions,
 			})
 			bindSessionScopedOAuth(session, options.agentDir)
 			return session
@@ -4527,7 +4873,7 @@ export function defaultSessionLoader(
 		if (header.cwd !== cwd) {
 			throw RequestError.invalidParams(undefined, `session cwd ${header.cwd} does not match requested cwd ${cwd}`)
 		}
-		if (header.parentSession) {
+		if (header.parentSession && !hasAcpForkProvenance(sessionPath)) {
 			throw RequestError.invalidParams(undefined, `subagent session ${params.sessionId} is read-only`)
 		}
 		let sessionManager: SessionManager
@@ -4535,6 +4881,7 @@ export function defaultSessionLoader(
 			// Open WITHOUT cwdOverride so the on-disk header cwd is preserved —
 			// pi's open is `cwd = cwdOverride ?? header.cwd ?? process.cwd()`
 			// (no comparison), so passing params.cwd upfront would silently
+
 			// re-root a session created elsewhere. We compare below instead.
 			sessionManager = SessionManager.open(sessionPath, sessionDir)
 		} catch (err) {
@@ -4551,7 +4898,9 @@ export function defaultSessionLoader(
 			options,
 			params,
 			onSubagentSessionCreated,
+			onSubagentSessionFailed,
 		)
+		const initialOptions = emptySessionInitialOptions(sessionManager, new ModelRegistry(modelRuntime))
 		const { session } = await createAgentSession({
 			cwd,
 			agentDir: options.agentDir,
@@ -4559,6 +4908,7 @@ export function defaultSessionLoader(
 			resourceLoader,
 			sessionManager,
 			modelRuntime,
+			...initialOptions,
 		})
 		bindSessionScopedOAuth(session, options.agentDir)
 		return session
@@ -4625,6 +4975,7 @@ export function defaultSubagentReplayLoader(options: RunAcpOptions): AcpSubagent
 export function defaultSessionFactory(
 	options: RunAcpOptions,
 	onSubagentSessionCreated?: (event: SubagentSessionCreatedEvent) => void,
+	onSubagentSessionFailed?: (event: SubagentSessionFailedEvent) => void,
 ): AcpSessionFactory {
 	return async (params: SessionFactoryParams): Promise<AgentSession> => {
 		const cwd = params.cwd ?? process.cwd()
@@ -4633,6 +4984,7 @@ export function defaultSessionFactory(
 			options,
 			params,
 			onSubagentSessionCreated,
+			onSubagentSessionFailed,
 		)
 		const modelRuntime = await createSsoAwareModelRuntime(options.agentDir)
 		const { session } = await createAgentSession({
@@ -4735,6 +5087,7 @@ function collectFileChanges(
 		turn.preWriteContents.set(toolCallId, readPreWriteContent(path, cwd))
 		return [{ operation: "write", path, newText: a.content }]
 	}
+
 	return []
 }
 
@@ -4868,6 +5221,7 @@ export function registerAcpAgentHandlers(app: ReturnType<typeof agent>, getAgent
 		.onRequest(methods.agent.session.load, ({ params }) => getAgent().loadSession(params))
 		.onRequest(methods.agent.session.list, ({ params }) => getAgent().listSessions(params))
 		.onRequest(methods.agent.session.resume, ({ params }) => getAgent().resumeSession(params))
+		.onRequest(methods.agent.session.fork, ({ params }) => getAgent().forkSession(params))
 		.onRequest(methods.agent.session.close, ({ params }) => getAgent().closeSession(params))
 		.onRequest(methods.agent.session.setConfigOption, ({ params }) => getAgent().setSessionConfigOption(params))
 		.onRequest(methods.agent.session.prompt, ({ params }) => getAgent().prompt(params))
@@ -4935,6 +5289,7 @@ export async function runAcpMode(options: RunAcpOptions): Promise<void> {
 		// The transport is closed and every session is disposed, but stray
 		// event-loop holders (extension timers, MCP clients, watchers) would
 		// otherwise keep us alive. A stdio agent must exit after stdin closes
+
 		// (stdio-protocol compatibility, and Zed's own lifecycle expectations).
 		process.exit(exitCode)
 	}

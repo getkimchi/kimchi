@@ -43,6 +43,10 @@ async function driveDocCliCreate(
 ): Promise<{ fixture: Awaited<ReturnType<typeof startAcpFixture>>; sessionId: string }> {
 	const fixture = await startAcpFixture({
 		artifactName,
+		// Prefer the product's 15s handoff limit (not a fixed wait) so the
+		// create usually finishes inside the original tool call. A user-facing
+		// session can still hand off early, so completion is awaited below.
+		bashHandoffSeconds: 15,
 		responses: [
 			{
 				toolCalls: [
@@ -69,6 +73,17 @@ async function driveDocCliCreate(
 			update.sessionUpdate === "agent_message_chunk" &&
 			update.content.type === "text" &&
 			update.content.text.includes("PDF created."),
+	)
+	// A background handoff lets the model turn finish while the command keeps
+	// running. Wait for THIS call's terminal update before checking its file;
+	// accepting either terminal status lets the assertions below report errors.
+	await waitForSessionUpdate(
+		fixture,
+		sessionId,
+		(update) =>
+			update.sessionUpdate === "tool_call_update" &&
+			(update.status === "completed" || update.status === "failed") &&
+			update._meta?.piToolCallId === "call_doccli",
 	)
 	return { fixture, sessionId }
 }
@@ -126,6 +141,8 @@ it(
 			const marker = "PLANMODE_MARKER_X7F391"
 			const fixture = await startAcpFixture({
 				artifactName: "doc-cli-plan-read",
+				// The read runs the binary and parses a PDF: keep it inside the tool call.
+				bashHandoffSeconds: 15,
 				responses: [
 					{
 						toolCalls: [
