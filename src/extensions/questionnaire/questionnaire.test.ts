@@ -683,7 +683,7 @@ describe("questionnaire environment behavior", () => {
 		expect(ui.custom).not.toHaveBeenCalled()
 	})
 
-	it("drops a cancelled questionnaire waiting behind a peer approval", async () => {
+	it("drops a cancelled questionnaire waiting behind a permission prompt", async () => {
 		const tool = registeredQuestionnaireTool()
 		const { ctx, ui } = makeCtx("tui")
 		let dismiss!: () => void

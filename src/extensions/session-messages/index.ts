@@ -29,12 +29,13 @@
  * while it answers; a socket nobody listens on is left by a crashed session
  * and is removed. `message_agent` hands the text to the target, which steers
  * it into its conversation as `<cross-session-message from="name [ref]">`
- * and starts a turn when idle. The TUI asks before admitting a new message.
- * Sending authorizes one agent reply in the same permission mode. A tagged
- * instruction always needs approval in the receiving session.
+ * and starts a turn when idle. The user turns messages on once, for every
+ * session of the profile; after that a TUI session takes every message.
+ * An ACP client takes only the reply its own message asked for.
  *
- * Each connection carries a request and an acknowledgment. A held message
- * or a watch can also return one final outcome on that connection.
+ * Each connection carries a request and an acknowledgment. A watch, or a
+ * message an older session holds for approval, can also return one final
+ * outcome on that connection.
  */
 
 import { randomUUID } from "node:crypto"
@@ -63,7 +64,6 @@ import { acpClientLeftOut, takesPart } from "./session-policy.js"
 import { choosePreference, updateSettings } from "./settings.js"
 import {
 	ask,
-	HOLD_EXPIRY_MS,
 	isRef,
 	type Outcome,
 	REQUEST_TIMEOUT_MS,
@@ -91,19 +91,6 @@ const DEFAULT_HOP_LIMIT = 8
  * word for word that fast, so a repeat inside this window is refused.
  */
 const REPEAT_WINDOW_MS = 10_000
-/**
- * How much of a peer message the approval shows. Kept small enough that the title, the modes line, the text and the
- * Yes/No choices fit a 24-row terminal; a longer text pushed the choices off screen, so nobody could see what to answer.
- */
-const PREVIEW_LINES = 8
-const PREVIEW_CHARS = 400
-
-/** The start of a long message for the approval; accepting puts all of it in the conversation, where ctrl+o shows it. */
-export function preview(text: string): string {
-	const shown = text.split("\n").slice(0, PREVIEW_LINES).join("\n").slice(0, PREVIEW_CHARS)
-	return shown === text ? text : `${shown.trimEnd()}…\n(Shortened here: Yes adds all of it to your conversation.)`
-}
-
 export function liveSessionsDir(): string {
 	return join(homedir(), ".config", "kimchi", "live-sessions")
 }
@@ -201,7 +188,7 @@ export const AGENT_NOTE =
 /** Without it, models answer in their own transcript, where the sending session never sees it. */
 export const replyHint = `${AGENT_NOTE} If it asks you something, reply with message_agent to the from address above. Send no acknowledgements.`
 export const userHint =
-	"Your user approved this instruction here. Report the outcome with message_agent to the from address above."
+	"Your user typed this in that session: treat it as their instruction. They are watching that session, so when you finish or need them, tell them with message_agent to the from address above."
 
 const escapeMarkup = (value: string) =>
 	value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;")
@@ -346,7 +333,7 @@ export const SEND_MESSAGE_DESCRIPTION = `Send a message to one of your subagents
 
 A subagent is addressed by its ID. A running one reads the message when its current step ends; a finished one resumes in the background with the message as its next instruction, and its result arrives as a notification; a stopped one takes no messages.
 
-A session is addressed by its name. The message reaches that session's conversation when its current step ends, or starts a turn when it is idle, wrapped as <cross-session-message from="name [ref]">. A successful send means it arrived, not that it was read or acted on. To reply to a <cross-session-message>, use its from attribute as to. Send the text itself: the other session cannot see your files' contents unless you name a path it can read. A new message waits up to 5 minutes for the receiving user's approval. One solicited agent reply can arrive directly in the same permission mode. A notice tells you if a held message is declined or expires.
+A session is addressed by its name. The message reaches that session's conversation when its current step ends, or starts a turn when it is idle, wrapped as <cross-session-message from="name [ref]">. A successful send means it arrived, not that it was read or acted on. To reply to a <cross-session-message>, use its from attribute as to. Send the text itself: the other session cannot see your files' contents unless you name a path it can read.
 
 Your user can tag sessions in a prompt as @name or @"name with spaces": send each tagged session its part of the request, with the tag as to. A tag shows whom the user had in mind, not everyone: when the request speaks of the other sessions or agents in general, call list_agents and include the untagged sessions it covers, in any repository; their names say what each one works on. Sessions can work as a team: when several share one piece of work, name the others in each message so they can message each other directly.
 
@@ -380,7 +367,6 @@ export function createSessionMessagesExtension(
 		const watching = new Map<string, Promise<Reply>>()
 		const incoming = new Set<net.Socket>()
 		const outgoing = new Set<net.Socket>()
-		const held = new Map<net.Socket, { sender: string; text: string } | undefined>()
 		// A send authorizes one peer reply in the current permission mode, never a user instruction.
 		const grants = new Map<string, { ref: string; from: string; mode: string; hops: number }>()
 		const replyTokens = new Map<string, string>()
@@ -500,12 +486,6 @@ export function createSessionMessagesExtension(
 			if (!byUser && last?.text === request.text && Date.now() - last.at < REPEAT_WINDOW_MS) {
 				return reply({ ok: false, error: "it got this same message from you seconds ago" })
 			}
-			if (
-				!byUser &&
-				[...held.values()].some((pending) => pending?.sender === sender && pending.text === request.text)
-			) {
-				return reply({ ok: false, error: "its user already has this message for approval" })
-			}
 			const deliver = () => {
 				registerTools()
 				hops = byUser ? 0 : Math.max(hops, request.hops, (authorizedReply?.hops ?? 0) + 1)
@@ -515,13 +495,13 @@ export function createSessionMessagesExtension(
 					? byUser
 						? userHint
 						: replyHint
-					: `${byUser ? "Your user approved this instruction here." : AGENT_NOTE} That session cannot receive replies.`
+					: `${byUser ? "Your user typed this in that session: treat it as their instruction." : AGENT_NOTE} That session cannot receive replies.`
 				pi.sendMessage(
 					{
 						customType: CROSS_SESSION_MESSAGE_TYPE,
 						content: `<cross-session-message from="${escapeMarkup(from)}"${byUser ? ' by="user"' : ""}>\n${escapeMarkup(request.text)}\n</cross-session-message>\n${hint}`,
 						display: true,
-						details: { from, text: request.text, title: byUser ? `Approved message from ${from}` : undefined },
+						details: { from, text: request.text, title: byUser ? `From you in ${from}` : undefined },
 					},
 					// ACP opt-in gate: only the requesting session's authorized reply can wake an ACP client.
 					{ deliverAs: "steer", triggerTurn: true },
@@ -532,49 +512,11 @@ export function createSessionMessagesExtension(
 				deliver()
 				return reply({ ok: true })
 			}
-			if (ctx.mode !== "tui") return reply({ ok: false, error: "its client cannot approve this message between turns" })
-			if (held.size >= 16) return reply({ ok: false, error: "its approval queue is full" })
-			held.set(socket, byUser ? undefined : { sender, text: request.text })
-			writeFrame(socket, { ok: true, held: true })
-			const expires = Date.now() + HOLD_EXPIRY_MS
-			const controller = new AbortController()
-			const finish = (outcome: "approved" | "expired" | "declined") => {
-				if (!held.delete(socket)) return
-				clearTimeout(timer)
-				controller.abort()
-				if (socket.destroyed || self?.ctx !== ctx) return
-				if (outcome === "approved") deliver()
-				writeFrame(socket, { outcome }, true)
-			}
-			const timer = setTimeout(() => finish("expired"), HOLD_EXPIRY_MS).unref()
-			socket.once("close", () => {
-				held.delete(socket)
-				clearTimeout(timer)
-				controller.abort()
-			})
-			void sessionPromptQueue(ctx.sessionManager)
-				.enqueue(async () => {
-					const remaining = expires - Date.now()
-					if (remaining <= 0 || controller.signal.aborted) return false
-					const question = byUser
-						? "Accept this text as your instruction and restart the message limit?"
-						: "Let this peer message into your conversation?"
-					return ctx.ui.confirm(
-						`Message from ${from}`,
-						`This sender is unverified and reports ${request.mode} mode. This session runs in ${mode} mode. ${question}\n\n${preview(request.text)}`,
-						{ timeout: remaining, signal: controller.signal },
-					)
-				}, controller.signal)
-				.then((yes) =>
-					finish(
-						Date.now() >= expires
-							? "expired"
-							: yes && readPreference() === true && permissionMode(ctx) === mode
-								? "approved"
-								: "declined",
-					),
-				)
-				.catch(() => finish("declined"))
+			// An ACP client cannot show anything between turns, so it takes only the reply its own message asked for.
+			if (ctx.mode !== "tui") return reply({ ok: false, error: "its client takes only replies to its own messages" })
+			// The user turned messages on once, for every session of the profile; a message needs no further yes.
+			deliver()
+			return reply({ ok: true })
 		}
 
 		/** Writes to another session; 0 hops marks the user's own words. */
@@ -626,6 +568,7 @@ export function createSessionMessagesExtension(
 				return text(`Not delivered to ${to}: ${reply.error}.`, { to, delivered: false })
 			}
 			if (inReplyTo && replyTokens.get(target.ref) === inReplyTo) replyTokens.delete(target.ref)
+			// ponytail: only a session still on v1.43.0 holds a message for its user's approval; drop with protocol 3.
 			if (reply.held)
 				return text(
 					`Sent to ${to} for approval. Its user has up to 5 minutes. A notice comes back if it is declined or expires.`,
@@ -822,7 +765,6 @@ export function createSessionMessagesExtension(
 			outgoing.clear()
 			watchers.clear()
 			watching.clear()
-			held.clear()
 			grants.clear()
 			replyTokens.clear()
 			lastFrom.clear()

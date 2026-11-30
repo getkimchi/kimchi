@@ -14,7 +14,6 @@ import { listSubagents, messageSubagent } from "../agents/index.js"
 import type { AgentRecord } from "../agents/personas/types.js"
 import { clearPermissionModeEnv, setPermissionMode } from "../permissions/mode-controller.js"
 import { unregisterSessionPermissionFlagController } from "../permissions/mode-controller-registry.js"
-import { sessionPromptQueue } from "../permissions/prompt-queue.js"
 import {
 	AGENT_NOTE,
 	CROSS_SESSION_MESSAGE_TYPE,
@@ -26,7 +25,6 @@ import {
 	limitNotice,
 	liveSessions,
 	OFFER_TITLE,
-	preview,
 	REMEMBERED,
 	replyHint,
 	userHint,
@@ -98,7 +96,7 @@ async function startSession(
 		cwd: options.cwd ?? `/work/${options.name}`,
 		isIdle: vi.fn(() => options.idle ?? true),
 		sessionManager: { getSessionId: () => options.id },
-		ui: { confirm: vi.fn(async () => options.answer ?? true) },
+		ui: { confirm: vi.fn(async () => options.answer ?? true), select: vi.fn() },
 	})
 	await harness.emit("session_start", { type: "session_start", reason: "startup" }, ctx)
 	const stop = () => harness.emit("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx)
@@ -161,7 +159,7 @@ describe("session-messages", () => {
 		expect(listing).not.toContain("a1 [000001]  ·")
 
 		expect(await a1.run("message_agent", { to: "a2", message: "Run the tests, please." })).toContain(
-			"Sent to a2 [000002] for approval",
+			"Delivered to a2 [000002]",
 		)
 		expect(a2.harness.sendMessage).toHaveBeenCalledWith(
 			{
@@ -249,162 +247,78 @@ describe("session-messages", () => {
 		expect(ambiguous).toContain('"a2" names 2 sessions')
 		expect(ambiguous).toContain("a2 [000002]")
 		expect(ambiguous).toContain("a2 [000003]")
-		expect(await a1.run("message_agent", { to: "a2 [000003]", message: "hi" })).toContain(
-			"Sent to a2 [000003] for approval",
-		)
+		expect(await a1.run("message_agent", { to: "a2 [000003]", message: "hi" })).toContain("Delivered to a2 [000003]")
 		expect(twin.harness.sendMessage).toHaveBeenCalledTimes(1)
 		expect(await a1.run("message_agent", { to: "a3", message: "hi" })).toContain(
 			'No subagent or live session is called "a3"',
 		)
 	})
 
-	it("holds a message from another permission mode for the receiver's approval", async () => {
+	it("takes a message from any permission mode without asking, once messages are on", async () => {
 		const dir = tempDir()
-		// a1 stays in default mode; a2 runs in yolo, so their modes differ.
+		// a1 stays in default mode; a2 runs in yolo: no mode gets a second question.
 		const a1 = await startSession(dir, { id: A1, name: "a1" })
 		const a2 = await startSession(dir, { id: A2, name: "a2" })
 		setPermissionMode(A2, { mode: "yolo", initiatedBy: "user", source: "runtime" })
 		try {
-			vi.mocked(a2.ctx.ui.confirm).mockResolvedValue(true)
 			expect(await a1.run("message_agent", { to: "a2", message: "Delete the cache." })).toContain(
-				"Sent to a2 [000002] for approval",
+				"Delivered to a2 [000002]",
 			)
-			expect(a2.ctx.ui.confirm).toHaveBeenCalledWith(
-				"Message from a1 [000001]",
-				expect.stringContaining("reports default mode. This session runs in yolo"),
-				{ timeout: expect.any(Number), signal: expect.any(AbortSignal) },
-			)
-			await vi.waitFor(() => expect(a2.harness.sendMessage).toHaveBeenCalledTimes(1))
-		} finally {
-			unregisterSessionPermissionFlagController(A2)
-			clearPermissionModeEnv(A2)
-		}
-	})
-
-	it("shortens a long message in the approval so its choices stay on screen", () => {
-		expect(preview("Run the tests, please.")).toBe("Run the tests, please.")
-		const lines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n")
-		expect(preview(lines)).toBe(
-			`${lines.split("\n").slice(0, 8).join("\n")}…\n(Shortened here: Yes adds all of it to your conversation.)`,
-		)
-		const [start, note] = preview("x".repeat(2_000)).split("\n")
-		expect(start).toBe(`${"x".repeat(400)}…`)
-		expect(note).toContain("Yes adds all of it")
-	})
-
-	it("asks about a held message only after the permission prompt on screen is answered", async () => {
-		const dir = tempDir()
-		// a1 stays in default mode; a2 runs in yolo, so their modes differ.
-		const a1 = await startSession(dir, { id: A1, name: "a1" })
-		const a2 = await startSession(dir, { id: A2, name: "a2" })
-		setPermissionMode(A2, { mode: "yolo", initiatedBy: "user", source: "runtime" })
-		// Pi has one dialog slot: a question shown now would replace the prompt and orphan its tool call.
-		const prompts = sessionPromptQueue(a2.ctx.sessionManager)
-		let answer = (_approved: boolean) => {}
-		void prompts.enqueue(() => new Promise<boolean>((resolve) => (answer = resolve)))
-		try {
-			await a1.run("message_agent", { to: "a2", message: "Delete the cache." })
-			await new Promise((resolve) => setTimeout(resolve, 20))
+			expect(a2.harness.sendMessage).toHaveBeenCalledTimes(1)
 			expect(a2.ctx.ui.confirm).not.toHaveBeenCalled()
-			answer(true)
-			await vi.waitFor(() => expect(a2.ctx.ui.confirm).toHaveBeenCalledTimes(1))
+			expect(a2.ctx.ui.select).not.toHaveBeenCalled()
 		} finally {
 			unregisterSessionPermissionFlagController(A2)
 			clearPermissionModeEnv(A2)
 		}
 	})
 
-	it("expires a held message while another dialog still owns the screen", async () => {
+	it("tells the sender when a session on an older build declines or expires its held message", async () => {
 		const dir = tempDir()
-		const a = await startSession(dir, { id: A1, name: "a" })
-		const b = await startSession(dir, { id: A2, name: "b" })
-		const queue = sessionPromptQueue(b.ctx.sessionManager)
-		let closeDialog = () => {}
-		const firstDialog = queue.enqueue(
-			() =>
-				new Promise<void>((resolve) => {
-					closeDialog = resolve
-				}),
-		)
-		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
-		try {
-			expect(await a.run("message_agent", { to: "b", message: "Can you check?" })).toContain("for approval")
-			expect(queue.depth).toBe(1)
-			await vi.advanceTimersByTimeAsync(300_000)
-			expect(queue.depth).toBe(0)
-			vi.useRealTimers()
-			await vi.waitFor(() =>
-				expect(a.harness.sendMessage).toHaveBeenCalledWith(
-					expect.objectContaining({ content: expect.stringContaining("did not answer within 5 minutes") }),
-					STEER_AND_WAKE,
-				),
-			)
-		} finally {
-			vi.useRealTimers()
-			closeDialog()
-			await firstDialog
-		}
-		expect(b.ctx.ui.confirm).not.toHaveBeenCalled()
-		expect(b.harness.sendMessage).not.toHaveBeenCalled()
-	})
-
-	it("tells the sender when its held message is declined or expires", async () => {
-		const dir = tempDir()
-		// a1 stays in default mode; a2 runs in yolo, so their modes differ.
 		const a1 = await startSession(dir, { id: A1, name: "a1" })
-		const a2 = await startSession(dir, { id: A2, name: "a2", answer: false })
-		setPermissionMode(A2, { mode: "yolo", initiatedBy: "user", source: "runtime" })
-		try {
-			await a1.run("message_agent", { to: "a2", message: "Delete the cache." })
-			await vi.waitFor(() =>
-				expect(a1.harness.sendMessage).toHaveBeenCalledWith(
-					{
-						customType: CROSS_SESSION_NOTICE_TYPE,
-						content:
-							"Your message to a2 [000002] was not delivered: its user declined it. Sent text: “Delete the cache.”",
-						display: true,
-						details: {
-							title: "Not delivered to a2 [000002]",
-							text: "Its user declined it. Sent text: “Delete the cache.”",
-						},
-					},
-					STEER_AND_WAKE,
-				),
+		// Sessions still running v1.43.0 hold a new message for their user's approval and report how it went.
+		const olderSession = (outcome: "declined" | "expired") =>
+			net.createServer((socket) =>
+				socket.once("data", (data) => {
+					const request = JSON.parse(String(data).split("\n")[0])
+					if (request.type === "info") {
+						const info = { protocol: 2, name: "a2", ref: "000002", cwd: "/work/a2", repository: "/work/a2" }
+						return socket.end(`${JSON.stringify({ ok: true, info: { ...info, state: "idle", startedAt: 0 } })}\n`)
+					}
+					socket.write(`${JSON.stringify({ ok: true, held: true })}\n`)
+					setTimeout(() => socket.end(`${JSON.stringify({ outcome })}\n`), 10)
+				}),
 			)
-			expect(a2.harness.sendMessage).not.toHaveBeenCalled()
-
-			// The dialog's own timeout answers no as well: five minutes later the notice says it expired.
-			vi.mocked(a2.ctx.ui.confirm).mockImplementationOnce(async () => {
-				const shown = Date.now()
-				vi.spyOn(Date, "now").mockReturnValue(shown + 5 * 60_000)
-				return false
-			})
-			await a1.run("message_agent", { to: "a2", message: "Delete the cache, please." })
-			await vi.waitFor(() =>
-				expect(a1.harness.sendMessage).toHaveBeenLastCalledWith(
-					expect.objectContaining({
-						content:
-							"Your message to a2 [000002] was not delivered: its user did not answer within 5 minutes. Sent text: “Delete the cache, please.”",
-					}),
-					STEER_AND_WAKE,
-				),
-			)
-		} finally {
-			vi.restoreAllMocks()
-			unregisterSessionPermissionFlagController(A2)
-			clearPermissionModeEnv(A2)
+		for (const [outcome, text, why] of [
+			["declined", "Delete the cache.", "its user declined it"],
+			["expired", "Delete the cache, please.", "its user did not answer within 5 minutes"],
+		] as const) {
+			const server = olderSession(outcome).listen(join(dir, "000002.sock"))
+			await once(server, "listening")
+			try {
+				expect(await a1.run("message_agent", { to: "a2", message: text })).toContain("Sent to a2 [000002] for approval")
+				await vi.waitFor(() =>
+					expect(a1.harness.sendMessage).toHaveBeenLastCalledWith(
+						expect.objectContaining({
+							customType: CROSS_SESSION_NOTICE_TYPE,
+							content: `Your message to a2 [000002] was not delivered: ${why}. Sent text: “${text}”`,
+						}),
+						STEER_AND_WAKE,
+					),
+				)
+			} finally {
+				server.close()
+				await once(server, "close")
+			}
 		}
 	})
-
 	it("stops a chain after 8 messages without a user; the user's own words start it again", async () => {
 		const dir = tempDir()
 		const a1 = await startSession(dir, { id: A1, name: "a1" })
 		const a2 = await startSession(dir, { id: A2, name: "a2" })
 		for (let hop = 1; hop <= 8; hop++) {
 			const [from, to] = hop % 2 === 1 ? [a2, "a1"] : [a1, "a2"]
-			expect(await from.run("message_agent", { to, message: `Hop ${hop}.` })).toContain(
-				hop === 1 ? "for approval" : "Delivered to",
-			)
+			expect(await from.run("message_agent", { to, message: `Hop ${hop}.` })).toContain("Delivered to")
 		}
 		const refused =
 			"Not sent: 8 messages have passed between sessions since a user last wrote. Ask your user before sending more."
@@ -445,7 +359,7 @@ describe("session-messages", () => {
 		expect(a1.ctx.ui.notify).toHaveBeenLastCalledWith(limitNotice(2), "info")
 		expect(JSON.parse(readFileSync(preferenceFile(dir), "utf8"))).toEqual({ enabled: true, limit: 2 })
 
-		expect(await a2.run("message_agent", { to: "a1", message: "Hop 1." })).toContain("for approval")
+		expect(await a2.run("message_agent", { to: "a1", message: "Hop 1." })).toContain("Delivered to")
 		expect(await a1.run("message_agent", { to: "a2", message: "Hop 2." })).toContain("Delivered to")
 		expect(await a2.run("message_agent", { to: "a1", message: "Hop 3." })).toBe(
 			"Not sent: 2 messages have passed between sessions since a user last wrote. Ask your user before sending more.",
@@ -547,36 +461,19 @@ describe("session-messages", () => {
 		expect(a.harness.sendMessage).toHaveBeenCalledTimes(1)
 	})
 
-	it("keeps one approval for an agent's repeated message and allows a retry after refusal", async () => {
-		const dir = tempDir()
-		const a = await startSession(dir, { id: A1, name: "a" })
-		const b = await startSession(dir, { id: A2, name: "b" })
-		let answer = (_yes: boolean) => {}
-		vi.mocked(b.ctx.ui.confirm).mockImplementationOnce(() => new Promise<boolean>((resolve) => (answer = resolve)))
-		const message = { to: "b", message: "Check the receipt." }
-		expect(await a.run("message_agent", message)).toContain("for approval")
-		expect(await a.run("message_agent", message)).toContain("already has this message for approval")
-		expect(b.ctx.ui.confirm).toHaveBeenCalledTimes(1)
-		answer(false)
-		await vi.waitFor(() => expect(a.harness.sendMessage).toHaveBeenCalledTimes(1))
-		expect(b.harness.sendMessage).not.toHaveBeenCalled()
-		expect(await a.run("message_agent", message)).toContain("for approval")
-		await vi.waitFor(() => expect(b.harness.sendMessage).toHaveBeenCalledTimes(1))
-	})
-
 	it("refuses an agent's word-for-word repeat within seconds, but never the user's own words", async () => {
 		const dir = tempDir()
 		const a1 = await startSession(dir, { id: A1, name: "a1" })
 		const a2 = await startSession(dir, { id: A2, name: "a2" })
-		expect(await a1.run("message_agent", { to: "a2", message: "Run the tests." })).toContain("for approval")
+		expect(await a1.run("message_agent", { to: "a2", message: "Run the tests." })).toContain("Delivered to")
 		expect(await a1.run("message_agent", { to: "a2", message: "Run the tests." })).toBe(
 			"Not delivered to a2 [000002]: it got this same message from you seconds ago.",
 		)
-		expect(await a1.run("message_agent", { to: "a2", message: "Run the lint too." })).toContain("for approval")
+		expect(await a1.run("message_agent", { to: "a2", message: "Run the lint too." })).toContain("Delivered to")
 		const now = Date.now()
 		vi.spyOn(Date, "now").mockReturnValue(now + 10_000)
 		try {
-			expect(await a1.run("message_agent", { to: "a2", message: "Run the lint too." })).toContain("for approval")
+			expect(await a1.run("message_agent", { to: "a2", message: "Run the lint too." })).toContain("Delivered to")
 		} finally {
 			vi.restoreAllMocks()
 		}
@@ -618,21 +515,16 @@ describe("session-messages", () => {
 		const a1 = await startSession(dir, { id: A1, name: "a1" })
 		const a2 = await startSession(dir, { id: A2, name: "a2", idle: false })
 		const checkout = await startSession(dir, { id: A3, name: "Checkout rounding" })
-		// The receiving user approves this text before it can act as their instruction.
+		// a2 runs in yolo, a1 in default: the user's own words arrive in any mode without a question.
 		setPermissionMode(A2, { mode: "yolo", initiatedBy: "user", source: "runtime" })
 		try {
 			expect(await a1.type('@a2 @"Checkout rounding": use v2 instead')).toEqual([{ action: "handled" }])
-			expect(a2.ctx.ui.confirm).toHaveBeenCalledWith(
-				expect.any(String),
-				expect.stringContaining("as your instruction"),
-				expect.any(Object),
-			)
 			expect(a2.harness.sendMessage).toHaveBeenCalledWith(
 				{
 					customType: CROSS_SESSION_MESSAGE_TYPE,
 					content: `<cross-session-message from="a1 [000001]" by="user">\nuse v2 instead\n</cross-session-message>\n${userHint}`,
 					display: true,
-					details: { from: "a1 [000001]", text: "use v2 instead", title: "Approved message from a1 [000001]" },
+					details: { from: "a1 [000001]", text: "use v2 instead", title: "From you in a1 [000001]" },
 				},
 				STEER_AND_WAKE,
 			)
@@ -659,7 +551,7 @@ describe("session-messages", () => {
 			// A word that tags no live session is plain text.
 			expect(await a1.type("@a3 use v2")).toEqual([undefined])
 			expect(await a1.run("message_agent", { to: '@"Checkout rounding"', message: "Agree with a2." })).toContain(
-				"Sent to Checkout rounding [000003] for approval",
+				"Delivered to Checkout rounding [000003]",
 			)
 		} finally {
 			unregisterSessionPermissionFlagController(A2)
@@ -667,7 +559,7 @@ describe("session-messages", () => {
 		}
 	})
 
-	it("round-trips a quoted tag and preserves the approved text as data inside the wrapper", async () => {
+	it("round-trips a quoted tag and preserves the text as data inside the wrapper", async () => {
 		const dir = tempDir()
 		const a = await startSession(dir, { id: A1, name: 'R&D "UI" <team>', cwd: "/one/shop" })
 		const name = 'Checkout "VAT" \\ fix'
@@ -678,18 +570,8 @@ describe("session-messages", () => {
 		)?.tag
 		expect(tag).toBe(`@${JSON.stringify(name)}`)
 		const body = "Compare a < b && c > d."
-		let approve = () => {}
-		vi.mocked(b.ctx.ui.confirm).mockImplementationOnce(
-			() =>
-				new Promise<boolean>((resolve) => {
-					approve = () => resolve(true)
-				}),
-		)
 		expect(await a.type(`${tag} ${body}`)).toEqual([{ action: "handled" }])
-		expect(b.ctx.ui.confirm).toHaveBeenCalledWith(expect.any(String), expect.stringContaining(body), expect.any(Object))
-		expect(b.harness.sendMessage).not.toHaveBeenCalled()
 		expect(a.ctx.ui.setEditorText).not.toHaveBeenCalled()
-		approve()
 		await vi.waitFor(() =>
 			expect(b.harness.sendMessage).toHaveBeenCalledWith(
 				expect.objectContaining({
@@ -699,7 +581,7 @@ describe("session-messages", () => {
 				STEER_AND_WAKE,
 			),
 		)
-		expect(await a.run("message_agent", { to: tag ?? "", message: "Check the result." })).toContain("for approval")
+		expect(await a.run("message_agent", { to: tag ?? "", message: "Check the result." })).toContain("Delivered to")
 	})
 
 	it("still finds a tagged session by its folder after the session renames itself", async () => {
@@ -716,7 +598,7 @@ describe("session-messages", () => {
 			STEER_AND_WAKE,
 		)
 		expect(await a1.run("message_agent", { to: "@shop-shipping", message: "And a test." })).toContain(
-			"Sent to Add express shipping [000002] for approval",
+			"Delivered to Add express shipping [000002]",
 		)
 	})
 
@@ -789,7 +671,7 @@ describe("session-messages", () => {
 		// The same session resumed in a second terminal.
 		const second = await startSession(dir, { id: A2, name: "a2" })
 
-		expect(await a1.run("message_agent", { to: "a2", message: "hi" })).toContain("Sent to a2 [000002] for approval")
+		expect(await a1.run("message_agent", { to: "a2", message: "hi" })).toContain("Delivered to a2 [000002]")
 		expect(first.harness.sendMessage).toHaveBeenCalledTimes(1)
 		expect(second.harness.sendMessage).not.toHaveBeenCalled()
 		expect(await second.run("list_agents", {})).toContain("This session has no inbox")
@@ -800,7 +682,7 @@ describe("session-messages", () => {
 		const a2 = await startSession(dir, { id: A2, name: "a2" })
 		await startSession(dir, { id: A1, name: "original" })
 		const withoutInbox = await startSession(dir, { id: A1, name: "second" })
-		expect(await withoutInbox.run("message_agent", { to: "a2", message: "Hi." })).toContain("for approval")
+		expect(await withoutInbox.run("message_agent", { to: "a2", message: "Hi." })).toContain("Delivered to")
 		expect(a2.harness.sendMessage).toHaveBeenCalledWith(
 			expect.objectContaining({
 				content: expect.stringContaining(`\n${AGENT_NOTE} That session cannot receive replies.`),
@@ -854,19 +736,24 @@ describe("session-messages", () => {
 			expect(studio.harness.registerTool).toHaveBeenCalled()
 			// The client draws its own @ list, from _kimchi.dev/live_sessions.
 			expect(studio.ctx.ui.addAutocompleteProvider).not.toHaveBeenCalled()
-			expect(await tui.run("message_agent", { to: "studio", message: "Run the tests." })).toContain("cannot approve")
+			expect(await tui.run("message_agent", { to: "studio", message: "Run the tests." })).toContain(
+				"takes only replies to its own messages",
+			)
 			expect(studio.harness.sendMessage).not.toHaveBeenCalled()
 			// The client can start a conversation and receive one answer without a between-turn question.
 			expect(await studio.type("@tui use v2")).toEqual([undefined])
 			expect(tui.harness.sendMessage).not.toHaveBeenCalled()
-			expect(await studio.run("message_agent", { to: "tui", message: "Which version?" })).toContain("for approval")
+			expect(await studio.run("message_agent", { to: "tui", message: "Which version?" })).toContain("Delivered to")
 			expect(await tui.run("message_agent", { to: "studio", message: "Use v2." })).toContain("Delivered to studio")
 			expect(studio.harness.sendMessage).toHaveBeenCalledTimes(1)
-			expect(await tui.run("message_agent", { to: "studio", message: "Another answer." })).toContain("cannot approve")
+			expect(await tui.run("message_agent", { to: "studio", message: "Another answer." })).toContain(
+				"takes only replies to its own messages",
+			)
 			await studio.run("message_agent", { to: "tui", message: "Check the next version." })
 			setPermissionMode(A3, { mode: "yolo", initiatedBy: "user", source: "runtime" })
-			expect(await tui.run("message_agent", { to: "studio", message: "Use v3." })).toContain("cannot approve")
-			expect(studio.ctx.ui.confirm).not.toHaveBeenCalled()
+			expect(await tui.run("message_agent", { to: "studio", message: "Use v3." })).toContain(
+				"takes only replies to its own messages",
+			)
 		} finally {
 			acp.server = false
 			setSessionMessagesPermitted(false)
@@ -971,7 +858,7 @@ describe("session-messages", () => {
 
 		expect(await a1.run("list_agents", {})).toContain("a2 [000002]  ·  idle  ·  /work/shop  ·  same repository")
 		expect(await a1.run("message_agent", { to: "a2", message: "Take the checkout bug." })).toContain(
-			"Sent to a2 [000002] for approval",
+			"Delivered to a2 [000002]",
 		)
 		// The message itself gives the session that started before the answer its tools, so it can reply
 		// in the turn the message starts.
@@ -1008,7 +895,7 @@ describe("session-messages", () => {
 		await a1.harness.getRegisteredCommand("session-messages").handler("enable", a1.ctx as never)
 		expect(savedPreference(dir)).toBe(true)
 		expect(a1.ctx.ui.notify).toHaveBeenLastCalledWith(ENABLED_NOTICE, "info")
-		expect(await a1.run("message_agent", { to: "a2", message: "hi" })).toContain("Sent to a2 [000002] for approval")
+		expect(await a1.run("message_agent", { to: "a2", message: "hi" })).toContain("Delivered to a2 [000002]")
 
 		await a1.harness.getRegisteredCommand("session-messages").handler("disable", a1.ctx as never)
 		expect(await a1.run("message_agent", { to: "a2", message: "hi" })).toBe(DISABLED_NOTICE)

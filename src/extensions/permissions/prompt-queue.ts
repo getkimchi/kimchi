@@ -4,7 +4,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 /**
  * Serializes prompts that share Pi's editor slot. Opening a second selector
  * or questionnaire would hide the first and leave its tool call waiting.
- * Peer approvals, tool permissions and questionnaires use one queue per session.
+ * The session-messages question, tool permissions and questionnaires use one queue per session.
  *
  * Entries carry the caller's abort signal so that:
  * - an entry dropped before it is ever shown (aborted while waiting — e.g.

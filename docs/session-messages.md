@@ -66,9 +66,9 @@ src/
 ```
 
 - **Tags at the start** send the rest of the prompt straight to those sessions, as your own
-  words. For example, `@api use the v2 endpoint instead` asks the receiving user to approve
-  that text as an instruction. A busy session reads it when its current step ends. An idle
-  session starts a turn. Answers come back to the sending session.
+  words: `@api use the v2 endpoint instead` reaches the api session as your instruction. A
+  busy session reads it when its current step ends. An idle session starts a turn. Answers
+  come back to the sending session.
 - **Tags anywhere else** leave it to the agent: `ask @api and @web to agree on the endpoint
   shape`. It sends each session its part and tells them about each other, so they can work
   it out as a team.
@@ -100,34 +100,19 @@ session. Its user sees
 it when its current step ends; an idle one starts a turn. A reply finds the sender by its
 ref, so it arrives even after the sender's name has changed.
 
-Each session retains the highest hop count it has received since its user last wrote or
-approved a tagged instruction. After 8 hops, sending waits until one of those actions
-starts a new chain.
+Each session retains the highest hop count it has received since its user last wrote,
+there or through a tag. After 8 hops, sending waits until the user writes again.
 `/session-messages limit 20` changes the number for every session of the profile. One
 count per session (not per conversation) keeps a loop among three sessions from slipping
-past it. A repeated agent message asks for approval only once while the original is
-pending. After delivery, the receiver refuses an exact repeat from the same sender for
-10 seconds. After a refusal the sender can retry. Tagged user instructions are exempt
-from the duplicate check.
+past it. The receiver refuses an exact repeat from the same sender for 10 seconds; tagged
+user instructions are exempt.
 
 ## Permission modes
 
-The receiving TUI asks before a new peer message enters its conversation. The dialog shows
-the sender's claimed name and permission mode, the local mode, and the text to approve,
-shortened to its start when long.
-A leading tag always requires approval in the receiving TUI, even when the sessions use
-the same mode. Accepting a tagged instruction restarts that session's hop count.
-
-Sending to a peer authorizes one agent reply from it. The sender gives that peer a
-one-use return token and checks it against the peer ref and its own permission mode.
-The reply can arrive directly when the mode the peer reports also matches. The model
-sees the reply as peer input. Only the receiving user can approve a user instruction.
-
-Approvals and interactive questionnaires share the terminal in arrival order. Finish
-the current question to see the next one. Each message expires five minutes after receipt,
-including time spent behind other dialogs. A refusal or timeout sends one notice back with an
-excerpt of the original message so the sender can identify it. Subagents continue
-to follow their parent session's permission policy.
+The one question is whether sessions may message each other. Once that is yes, a session
+takes every message without asking, in any permission mode. What its agent then does
+follows that session's own mode: in default or auto mode it still asks before the tools
+it always asks about. Subagents follow their parent session's mode.
 
 ## Studio and other ACP clients
 
@@ -156,8 +141,9 @@ Without both flags nothing changes: no inbox, tools, tags or question. With them
   for the client's `@` list; put `tag` into the prompt. It returns no sessions after a no.
 - Tags work as in the TUI, except that the agent also passes on leading tags, so its reply
   shows in the client.
-- The client can initiate conversations and watch sessions. Incoming messages that need
-  approval are refused because the client has no approval dialog between turns.
+- The client can initiate conversations and watch sessions. It takes only the reply to
+  its own message, which arrives when both sessions run in the same permission mode;
+  other messages are refused.
 
 ## How it works
 
@@ -170,8 +156,8 @@ Discovery also reports the messaging protocol version. Restart an older session 
 current build before sending messages or registering a watch.
 
 Each connection carries one newline-delimited JSON request (`info`, `message`, or
-`watch`) and an acknowledgment. A watch or a held message keeps that connection open
-for one final outcome. Losing a live watch connection reports the peer's exit, including
+`watch`) and an acknowledgment. A watch keeps that connection open for one final
+outcome. Losing a live watch connection reports the peer's exit, including
 an abrupt process stop. Fresh connections cannot post notices. Each frame can contain
 up to 65,536 UTF-16 code units of JSON, excluding its newline. For longer messages,
 send a file path.
