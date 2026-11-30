@@ -123,6 +123,22 @@ describe("runChildWithTTYHandoff", () => {
 		expect(log).toEqual(FULL_LIFECYCLE)
 	})
 
+	it("rejects, restarts the TUI and restores writers when spawn throws synchronously", async () => {
+		const spawnChild: SpawnLike = vi.fn(() => {
+			log.push("spawn")
+			throw new Error("spawn threw")
+		})
+
+		await expect(runChildWithTTYHandoff({ cmd: "ssh", args: [], tui: makeTui(), _spawn: spawnChild })).rejects.toThrow(
+			"spawn threw",
+		)
+		expect(log).toEqual(FULL_LIFECYCLE)
+		process.stdout.write("stdout-after")
+		process.stderr.write("stderr-after")
+		expect(log.at(-1)).toBe("write:stdout-after")
+		expect(stderrWrites).toEqual(["stderr-after"])
+	})
+
 	it("kills the child on abort and restarts the TUI", async () => {
 		const controller = new AbortController()
 		const { child, result } = startHandoff(makeTui(), controller.signal)
