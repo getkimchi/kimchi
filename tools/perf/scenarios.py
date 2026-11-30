@@ -592,9 +592,11 @@ def counter_tier(tot):
 
 
 def keylat_summary(lat):
-    """p50/p95/max of sorted echo latencies; empty dict when there are none."""
+    """p50/p95/max of echo latencies; empty dict when there are none."""
     if not lat:
         return {}
+    # Sort here so a caller that passes samples in arrival order still gets the real max.
+    lat = sorted(lat)
     return {"keylat_p50_ms": lat[len(lat) // 2],
             "keylat_p95_ms": lat[max(0, int(len(lat) * 0.95) - 1)],
             "keylat_max_ms": lat[-1]}
@@ -910,6 +912,9 @@ def selfcheck(binary, session_mb=2, idle_s=20):
             ("disengaged", [4.0], 0, None, False, "cold first pass did not reach snapshot upload"),
             ("timeout", [4.0, 5000.0], 1, 6.0, True, "keystroke echo timed out"),
         ]
+        if keylat_summary([12.0, 4.0, 8.0]) != {"keylat_p50_ms": 8.0, "keylat_p95_ms": 8.0,
+                                                 "keylat_max_ms": 12.0}:
+            failures.append("keylat summary depends on the caller sorting the samples")
         for name, samples, attempts, first_upload, timed_out, expected in cold_cases:
             record = {"keylat_ms": list(samples), "keylat_slow": [], "upload_attempts": attempts,
                       "first_upload_s": first_upload, "echo_timeout": timed_out, "ok": False}
