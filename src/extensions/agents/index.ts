@@ -50,6 +50,7 @@ import {
 	trackSubagentSpawned,
 	trySessionId,
 } from "../telemetry/index.js"
+import { canWakeForegroundCompletionAfterTurn } from "./foreground-continuation.js"
 import { AgentManager, buildAgentOutcome } from "./manager/agent-manager.js"
 import {
 	getAgentConversation,
@@ -100,6 +101,7 @@ import {
 	type AgentRecord,
 	type AgentTaskRef,
 	type AgentVisibility,
+	isActiveStatus,
 	type JoinMode,
 	type NotificationDetails,
 	type SubagentType,
@@ -1148,10 +1150,14 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	function sendIndividualNudge(record: AgentRecord) {
+	function sendIndividualNudge(record: AgentRecord, immediate = false) {
 		agentActivity.delete(record.id)
 		widget.markFinished(record.id)
-		scheduleNudge(record.id, () => emitIndividualNudge(record))
+		// A held non-opted ACP prompt needs the result queued before there are
+		// no other continuations keeping that prompt alive. Post-turn paths keep
+		// their usual 200 ms coalescing and cancellation hold.
+		if (immediate) emitIndividualNudge(record)
+		else scheduleNudge(record.id, () => emitIndividualNudge(record))
 		widget.update()
 	}
 
@@ -1343,10 +1349,118 @@ export default function (pi: ExtensionAPI) {
 	// completion: a run the user aborted out of still finishes on its own, but
 	// its completion must not surface the dropdown.
 	let lastUserAbortAt: number | undefined
+
+	// A non-opted ACP client cannot represent a post-prompt continuation.
+	// Keep yielded foreground children in the SAME prompt by queuing an
+	// in-prompt join reminder, then delivering their completion through that
+	// held prompt. Revalidation and the delivery ledger prevent stale guards
+	// and duplicate result notifications from keeping this open indefinitely.
+	const FOREGROUND_JOIN_GUARD_TYPE = "subagent-foreground-join-guard"
+	let foregroundJoinPromptHeld = false
+	let foregroundJoinGuardOutstanding = false
+	const foregroundResultDelivered = new Set<string>()
+
+	function unresolvedYieldedForeground(): AgentRecord[] {
+		return manager
+			.listAgents()
+			.filter(
+				(record) =>
+					record.isBackground === false &&
+					record.foregroundCompletionCanWake === false &&
+					record.visibility !== "system" &&
+					!record.resultConsumed,
+			)
+	}
+
+	function deliverForegroundResultInHeldPrompt(record: AgentRecord): boolean {
+		if (foregroundResultDelivered.has(record.id) || record.resultConsumed || record.visibility === "system") {
+			return false
+		}
+		foregroundResultDelivered.add(record.id)
+		sendIndividualNudge(record, true)
+		return true
+	}
+
+	function foregroundJoinGuardContent(running: AgentRecord[]): string {
+		const ids = running.map((record) => record.id).join(", ")
+		if (!pi.getActiveTools().includes("get_subagent_result")) {
+			return `Foreground subagent(s) ${ids} are still running in this prompt. Do not repeat or replace their work. Their results will be delivered through this same prompt when they finish; report those results before ending the prompt.`
+		}
+		return `Foreground subagent(s) ${ids} are still unresolved. Before ending this prompt, call get_subagent_result for each listed agent with { agent_id: "<id>", wait: true }. If queued user input releases that wait, answer the message and rejoin. Report every result; do not start replacement agents or leave this prompt while they run.`
+	}
+
 	pi.on("turn_end", (event) => {
 		const message = event.message
-		if (message.role !== "assistant" || message.stopReason !== "aborted") return
-		lastUserAbortAt = Date.now()
+		if (message.role !== "assistant") return
+		if (message.stopReason === "aborted") lastUserAbortAt = Date.now()
+
+		if (message.stopReason === "aborted" || message.stopReason === "error") {
+			// Cancellation is authoritative. Never start a guard or a late
+			// completion delivery for this cancelled prompt.
+			foregroundJoinPromptHeld = false
+			foregroundJoinGuardOutstanding = false
+			foregroundResultDelivered.clear()
+			return
+		}
+		if (message.stopReason !== "stop") return
+
+		const pending = unresolvedYieldedForeground()
+		const running = pending.filter((record) => isActiveStatus(record.status))
+		let queuedTerminalResults = false
+		for (const record of pending) {
+			if (!isActiveStatus(record.status)) {
+				queuedTerminalResults = deliverForegroundResultInHeldPrompt(record) || queuedTerminalResults
+			}
+		}
+
+		if (running.length === 0) {
+			// A newly queued result belongs to this same prompt and keeps the
+			// continuation open until the parent has acknowledged it. Once that
+			// acknowledgement stops, the delivered result does not re-open a turn.
+			foregroundJoinPromptHeld = queuedTerminalResults
+			foregroundJoinGuardOutstanding = false
+			return
+		}
+
+		foregroundJoinPromptHeld = true
+		if (foregroundJoinGuardOutstanding) return
+		foregroundJoinGuardOutstanding = true
+		try {
+			pi.sendMessage(
+				{
+					customType: FOREGROUND_JOIN_GUARD_TYPE,
+					content: [{ type: "text", text: foregroundJoinGuardContent(running) }],
+					display: false,
+					details: { ids: running.map((record) => record.id) },
+				},
+				{ deliverAs: "followUp" },
+			)
+		} catch {
+			foregroundJoinGuardOutstanding = false
+		}
+	})
+
+	pi.on("message_end", (event) => {
+		const message = event.message
+		if (message?.role !== "custom" || message.customType !== FOREGROUND_JOIN_GUARD_TYPE) return
+		foregroundJoinGuardOutstanding = false
+		const running = unresolvedYieldedForeground().filter((record) => isActiveStatus(record.status))
+		return {
+			message: {
+				...message,
+				content: [
+					{
+						type: "text",
+						text:
+							running.length > 0
+								? foregroundJoinGuardContent(running)
+								: "[Foreground join reminder resolved: every running child has finished or its result was consumed. Deliver or report its already-queued result, then continue. Do not start replacement agents.]",
+					},
+				],
+				details: { ids: running.map((record) => record.id) },
+				timestamp: message.timestamp,
+			},
+		}
 	})
 
 	async function retirePlainRemote(record: AgentRecord): Promise<void> {
@@ -1406,14 +1520,18 @@ export default function (pi: ExtensionAPI) {
 				if (!isError && !completionState.completionPending) void retirePlainRemote(record)
 			}
 
-			// A foreground Agent that yielded for queued input still needs its
-			// result delivered, but stays foreground rather than becoming a
-			// background lifecycle. Reuse the cancellable nudge only on the TUI;
-			// ACP callers re-join before turn end as their contract requires.
+			// A yielded foreground child stays foreground. Opted-in ACP and TUI
+			// parents may receive its usual post-turn nudge; a non-opted ACP parent
+			// receives it only while its original prompt is held by the join guard.
 			if (record.isBackground === false) {
-				if (record.foregroundCompletionCanWake && record.visibility !== "system" && !record.resultConsumed) {
-					sendIndividualNudge(record)
-					return
+				if (
+					record.visibility !== "system" &&
+					!record.resultConsumed &&
+					(record.foregroundCompletionCanWake === true ||
+						(record.foregroundCompletionCanWake === false && foregroundJoinPromptHeld))
+				) {
+					if (record.foregroundCompletionCanWake) sendIndividualNudge(record)
+					else if (deliverForegroundResultInHeldPrompt(record)) return
 				}
 				agentActivity.delete(record.id)
 				widget.markFinished(record.id)
@@ -1820,6 +1938,9 @@ export default function (pi: ExtensionAPI) {
 	const listUserVisibleAgents = () => manager.listAgents().filter((a) => a.visibility !== "system")
 
 	pi.on("session_shutdown", async (event, ctx) => {
+		foregroundJoinPromptHeld = false
+		foregroundJoinGuardOutstanding = false
+		foregroundResultDelivered.clear()
 		// fork (/branch, /clone) replaces the session but CONTINUES the
 		// conversation — its history contains the Agent tool calls, so the
 		// branch hands running local agents to the replacement instead of
@@ -2594,9 +2715,11 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 					})
 				}
 
-				// Capture reachability before waiting: the session may be replaced
-				// while the queued-input waiter owns the tool call.
+				// Capture both policies before waiting: the session may be replaced
+				// while the queued-input waiter owns the tool call. The first keeps
+				// the established TUI-facing text; the second also covers opted-in ACP.
 				const notificationsReachUser = backgroundNotificationsReachUser(ctx.mode)
+				const canWakeAfterTurn = canWakeForegroundCompletionAfterTurn(ctx)
 				// Cancels only this observer if Ctrl+B wins, never the child run.
 				const waitAbort = new AbortController()
 				// A queued user message releases only the tool wait. The foreground
@@ -2617,11 +2740,15 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 					record.foregroundCompletionPending = true
 					// Keep the decision with the record so branch/clone adoption does
 					// not need a stale ctx to determine the completion surface.
-					record.foregroundCompletionCanWake = notificationsReachUser
+					record.foregroundCompletionCanWake = canWakeAfterTurn
 					clearInterval(spinnerInterval)
 					const texts = backgroundText(notificationsReachUser)
+					const yieldBody =
+						canWakeAfterTurn && !notificationsReachUser
+							? "Wait released for queued user input. The agent is still running and its result was NOT consumed. Answer the queued message first. Continue with independent work or end your turn: the completion notification will wake you to retrieve the result. You may also call get_subagent_result with wait: true while still working."
+							: texts.userInputBody
 					return textResult(
-						`Agent ${spawnedId} is still running.\n\n${texts.userInputBody}`,
+						`Agent ${spawnedId} is still running.\n\n${yieldBody}`,
 						buildDetails(detailBase, record, fgState),
 					)
 				}

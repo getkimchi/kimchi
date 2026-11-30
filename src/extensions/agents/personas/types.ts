@@ -195,8 +195,9 @@ export interface AgentRecord {
 	/** Foreground Agent returned for queued input; completion still needs
 	 * finalization without becoming a background lifecycle. */
 	foregroundCompletionPending?: boolean
-	/** Whether this yielded foreground completion may wake the TUI parent.
-	 * Captured before the tool wait, safe to carry through session handoff. */
+	/** Whether this yielded foreground completion may wake a TUI or opted-in
+	 * ACP parent. Captured before the tool wait, safe through session handoff.
+	 * False means its result must be delivered within the held parent prompt. */
 	foregroundCompletionCanWake?: boolean
 	/** The tool_use_id from the original Agent tool call. */
 	toolCallId?: string

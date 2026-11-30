@@ -2070,8 +2070,129 @@ describe("Agent foreground path under mid-run session invalidation", () => {
 		expect(result.content[0]?.text).toContain("Wait released for queued user input")
 		expect(record.status).toBe("running")
 		expect(record.isBackground).toBe(false)
-		return { piMock, manager, record }
+		return { piMock, manager, record, live }
 	}
+
+	it("schedules an opted-in ACP follow-up for a yielded foreground Agent", async () => {
+		vi.useFakeTimers()
+		const { setBackgroundRunsPermitted, resetBackgroundRunsPermittedForTest } = await import(
+			"../bash-background/session-policy.js"
+		)
+		setBackgroundRunsPermitted(true)
+		try {
+			const { piMock, manager, record } = await yieldForeground("rpc")
+			record.status = "completed"
+			record.result = "ACP will report this on its next run"
+			record.completedAt = Date.now()
+
+			manager.onComplete(record)
+			await vi.advanceTimersByTimeAsync(200)
+
+			expect(piMock.api.sendMessage).toHaveBeenCalledWith(
+				expect.objectContaining({
+					customType: "subagent-notification",
+					content: expect.stringContaining("ACP will report this on its next run"),
+				}),
+				{ deliverAs: "followUp", triggerTurn: true },
+			)
+			expect(record.isBackground).toBe(false)
+		} finally {
+			resetBackgroundRunsPermittedForTest()
+		}
+	})
+
+	it("holds a non-opted foreground Agent in the parent prompt and delivers its later completion there", async () => {
+		vi.useFakeTimers()
+		const { piMock, manager, record, live } = await yieldForeground("rpc")
+
+		await piMock.emit("turn_end", { type: "turn_end", message: { role: "assistant", stopReason: "stop" } }, live.ctx)
+		expect(piMock.api.sendMessage).toHaveBeenCalledWith(
+			expect.objectContaining({
+				customType: "subagent-foreground-join-guard",
+				content: expect.arrayContaining([
+					expect.objectContaining({ text: expect.stringContaining("get_subagent_result") }),
+				]),
+				display: false,
+			}),
+			{ deliverAs: "followUp" },
+		)
+
+		record.status = "completed"
+		record.result = "delivered in the original ACP prompt"
+		record.completedAt = Date.now()
+		manager.onComplete(record)
+
+		// No idle gap: this result must already be queued while the original
+		// prompt is held, not deferred past its possible turn boundary.
+		expect(piMock.api.sendMessage).toHaveBeenCalledWith(
+			expect.objectContaining({
+				customType: "subagent-notification",
+				content: expect.stringContaining("delivered in the original ACP prompt"),
+			}),
+			{ deliverAs: "followUp", triggerTurn: true },
+		)
+		expect(record.isBackground).toBe(false)
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it("delivers an already-completed non-opted foreground Agent once inside the parent prompt", async () => {
+		vi.useFakeTimers()
+		const { piMock, manager, record, live } = await yieldForeground("rpc")
+		record.status = "completed"
+		record.result = "already completed before the stop"
+		record.completedAt = Date.now()
+		manager.onComplete(record)
+
+		await piMock.emit("turn_end", { type: "turn_end", message: { role: "assistant", stopReason: "stop" } }, live.ctx)
+		await vi.advanceTimersByTimeAsync(250)
+		expect(piMock.api.sendMessage).toHaveBeenCalledTimes(1)
+		expect(piMock.api.sendMessage).toHaveBeenCalledWith(
+			expect.objectContaining({ customType: "subagent-notification" }),
+			{ deliverAs: "followUp", triggerTurn: true },
+		)
+
+		await piMock.emit("turn_end", { type: "turn_end", message: { role: "assistant", stopReason: "stop" } }, live.ctx)
+		await vi.advanceTimersByTimeAsync(250)
+		expect(piMock.api.sendMessage).toHaveBeenCalledTimes(1)
+	})
+
+	it("does not queue a foreground join guard after an abort", async () => {
+		vi.useFakeTimers()
+		const { piMock, manager, record, live } = await yieldForeground("rpc")
+
+		await piMock.emit("turn_end", { type: "turn_end", message: { role: "assistant", stopReason: "aborted" } }, live.ctx)
+		await vi.advanceTimersByTimeAsync(250)
+
+		expect(piMock.api.sendMessage).not.toHaveBeenCalled()
+		record.status = "completed"
+		record.result = "completion after cancel"
+		manager.onComplete(record)
+		await vi.advanceTimersByTimeAsync(250)
+		expect(piMock.api.sendMessage).not.toHaveBeenCalled()
+	})
+
+	it("revalidates a queued join guard after its result was consumed", async () => {
+		vi.useFakeTimers()
+		const { piMock, record, live } = await yieldForeground("rpc")
+
+		await piMock.emit("turn_end", { type: "turn_end", message: { role: "assistant", stopReason: "stop" } }, live.ctx)
+		const queued = vi
+			.mocked(piMock.api.sendMessage)
+			.mock.calls.find(
+				([message]) => (message as { customType?: string }).customType === "subagent-foreground-join-guard",
+			)
+		if (!queued) throw new Error("foreground guard was not queued")
+		const guard = { role: "custom" as const, ...queued[0], timestamp: Date.now() }
+		record.resultConsumed = true
+
+		const replacement: unknown = await piMock.getHandler("message_end")({ message: guard }, live.ctx)
+		expect(replacement).toMatchObject({
+			message: { content: [{ type: "text", text: expect.stringContaining("join reminder resolved") }] },
+		})
+
+		await piMock.emit("turn_end", { type: "turn_end", message: { role: "assistant", stopReason: "stop" } }, live.ctx)
+		expect(piMock.api.sendMessage).toHaveBeenCalledTimes(1)
+	})
 
 	it("schedules a TUI follow-up for a yielded foreground Agent that completes later", async () => {
 		vi.useFakeTimers()
@@ -2084,6 +2205,7 @@ describe("Agent foreground path under mid-run session invalidation", () => {
 		expect(piMock.api.sendMessage).not.toHaveBeenCalled()
 
 		await vi.advanceTimersByTimeAsync(200)
+		// Interactive TUI: its established opt-in idle continuation, not ACP.
 		expect(piMock.api.sendMessage).toHaveBeenCalledWith(
 			expect.objectContaining({
 				customType: "subagent-notification",

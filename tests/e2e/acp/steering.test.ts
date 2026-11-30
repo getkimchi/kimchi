@@ -180,6 +180,156 @@ describe("ACP integration — steering releases a foreground subagent wait", () 
 	})
 })
 
+describe("ACP integration — yielded foreground completion policies", () => {
+	let fixture: AcpFixture | undefined
+	let releaseChild: (() => void) | undefined
+	const childTask = "CHILD-TASK-ACP-COMPLETION-CAPABILITY"
+	const childResult = "CHILD-RESULT-AFTER-STEER"
+	const steeredResponse = "The steer was handled before child completion."
+	const guardResponse = "The join guard is keeping the original prompt open."
+	const finalResponse = "The parent received the foreground child result."
+
+	afterEach(async () => {
+		releaseChild?.()
+		await fixture?.stop()
+	})
+
+	it.each([true, false])(
+		"delivers after yielding when backgroundRuns=%s",
+		async (backgroundRuns) => {
+			const childHold = new Promise<void>((resolve) => {
+				releaseChild = resolve
+			})
+			fixture = await startAcpFixture({
+				artifactName: `steering-foreground-completion-${backgroundRuns}`,
+				clientMeta: { "kimchi.dev": { backgroundRuns } },
+				responses: [
+					{
+						toolCalls: [
+							{
+								function: {
+									name: "Agent",
+									arguments: JSON.stringify({
+										prompt: childTask,
+										description: "Held foreground child",
+										subagent_type: "general-purpose",
+										run_in_background: false,
+									}),
+								},
+							},
+						],
+					},
+					{ forSubagent: true, holdUntil: childHold, stream: [childResult] },
+					{ stream: [steeredResponse] },
+					// A non-opted client gets one guard-driven continuation before the
+					// child completes. Reserve the final response for a provider request
+					// that actually includes the child result, not merely another guard.
+					{
+						match: backgroundRuns
+							? undefined
+							: (request) => JSON.stringify(request.body ?? {}).includes("Foreground subagent(s)"),
+						stream: [backgroundRuns ? finalResponse : guardResponse],
+					},
+					{ match: (request) => JSON.stringify(request.body ?? {}).includes(childResult), stream: [finalResponse] },
+				],
+			})
+			const sessionId = await newSession(fixture, fixture.workDir)
+			const promptPromise = fixture.conn.request("session/prompt", {
+				sessionId,
+				prompt: [{ type: "text", text: "Run the foreground child and report its result." }],
+			})
+			const requestLog = fixture.fake.requests
+			await waitFor(
+				() => requestLog,
+				(requests) => requests.some((request) => JSON.stringify(request.body ?? {}).includes(childTask)),
+			)
+
+			const steer = "Handle this message while the foreground child runs."
+			const steerResult = (await fixture.conn.request(STEER_METHOD, { sessionId, prompt: steer })) as { status: string }
+			expect(steerResult.status).toBe("injected")
+			await waitForSessionUpdate(fixture, sessionId, (u) => u.sessionUpdate === "user_message_chunk")
+			await waitForSessionUpdate(
+				fixture,
+				sessionId,
+				(u) =>
+					u.sessionUpdate === "agent_message_chunk" &&
+					u.content.type === "text" &&
+					u.content.text.includes(steeredResponse),
+			)
+
+			if (backgroundRuns) {
+				// The original client prompt completes without waiting for the held
+				// child; a later agent-initiated run owns result delivery.
+				const originalPrompt = await promptPromise
+				expect(originalPrompt.stopReason).toBe("end_turn")
+			} else {
+				// The in-prompt join guard must keep this exact request alive.
+				await waitFor(
+					() => requestLog,
+					(requests) =>
+						requests.some((request) => {
+							const body = JSON.stringify(request.body ?? {})
+							return body.includes("Wait released for queued user input") && body.includes("Foreground subagent(s)")
+						}),
+				)
+				await waitForSessionUpdate(
+					fixture,
+					sessionId,
+					(u) =>
+						u.sessionUpdate === "agent_message_chunk" &&
+						u.content.type === "text" &&
+						u.content.text.includes(guardResponse),
+				)
+				let settled = false
+				void promptPromise.finally(() => {
+					settled = true
+				})
+				await delay(250)
+				expect(settled, "prompt may not resolve while its foreground child is held").toBe(false)
+			}
+
+			const requestsBeforeRelease = fixture.fake.requests.length
+			releaseChild?.()
+			await waitFor(
+				() => requestLog,
+				(requests) => requests.some((request) => JSON.stringify(request.body ?? {}).includes(childResult)),
+				PROMPT_TIMEOUT_MS,
+			)
+			await waitForSessionUpdate(
+				fixture,
+				sessionId,
+				(u) =>
+					u.sessionUpdate === "agent_message_chunk" &&
+					u.content.type === "text" &&
+					u.content.text.includes(finalResponse),
+				PROMPT_TIMEOUT_MS,
+			)
+			const result = await promptPromise
+			expect(result.stopReason).toBe("end_turn")
+			expect(fixture.fake.requests.length).toBeGreaterThan(requestsBeforeRelease)
+			expect(
+				fixture.fake.requests.some((request) => JSON.stringify(request.body ?? {}).includes(childResult)),
+				"the actual child result reaches the parent after release",
+			).toBe(true)
+
+			const boundaries = fixture.client.extNotifications.filter(
+				(notification) =>
+					notification.method === "_kimchi.dev/background_run_start" ||
+					notification.method === "_kimchi.dev/background_run_end",
+			)
+			if (backgroundRuns) {
+				expect(boundaries.map((notification) => notification.method)).toEqual([
+					"_kimchi.dev/background_run_start",
+					"_kimchi.dev/background_run_end",
+				])
+			} else {
+				expect(boundaries).toEqual([])
+			}
+		},
+		STARTUP_TIMEOUT_MS + PROMPT_TIMEOUT_MS,
+	)
+})
+
 describe("ACP integration — /skill: steer echo", () => {
 	let fixture: AcpFixture
 

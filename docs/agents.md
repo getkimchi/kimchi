@@ -41,9 +41,16 @@ marked complete; its result can still be retrieved with `get_subagent_result`.
 
 On the TUI, completion of a yielded foreground child schedules a cancellable
 follow-up that wakes the parent to retrieve its result. Retrieving the result
-first cancels that follow-up. ACP keeps its existing contract: the parent must
-join the child before ending its turn, because completion does not start a new
-turn automatically.
+first cancels that follow-up.
+
+ACP uses the existing `backgroundRuns` client capability to select the result
+continuation. An opted-in client permits the original prompt to end with the
+foreground child running, and receives its completion in an agent-initiated
+follow-up bracketed by `background_run_start` / `background_run_end`. Without
+that opt-in, the original prompt cannot finish while a yielded child is
+unresolved: an in-prompt join reminder and result delivery keep it active
+instead. Cancellation never starts a guard continuation. The child remains
+foreground and non-background in both modes.
 
 ## Permissions
 
