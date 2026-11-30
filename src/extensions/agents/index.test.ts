@@ -2176,6 +2176,7 @@ describe("Agent foreground path under mid-run session invalidation", () => {
 			manager.onComplete(record)
 			await vi.advanceTimersByTimeAsync(200)
 
+			// The yield captured this ACP client's backgroundRuns opt-in, permitting a post-turn wake.
 			expect(piMock.api.sendMessage).toHaveBeenCalledWith(
 				expect.objectContaining({
 					customType: "subagent-notification",
@@ -2210,8 +2211,8 @@ describe("Agent foreground path under mid-run session invalidation", () => {
 		record.completedAt = Date.now()
 		manager.onComplete(record)
 
-		// No idle gap: this result must already be queued while the original
-		// prompt is held, not deferred past its possible turn boundary.
+		// Without an ACP opt-in, the held original prompt receives this result
+		// directly; no post-turn wake or idle gap is permitted.
 		expect(piMock.api.sendMessage).toHaveBeenCalledWith(
 			expect.objectContaining({
 				customType: "subagent-notification",
@@ -2234,6 +2235,7 @@ describe("Agent foreground path under mid-run session invalidation", () => {
 		await piMock.emit("turn_end", { type: "turn_end", message: { role: "assistant", stopReason: "stop" } }, live.ctx)
 		await vi.advanceTimersByTimeAsync(250)
 		expect(piMock.api.sendMessage).toHaveBeenCalledTimes(1)
+		// The foreground join guard keeps the original prompt open; no ACP opt-in creates another turn.
 		expect(piMock.api.sendMessage).toHaveBeenCalledWith(
 			expect.objectContaining({ customType: "subagent-notification" }),
 			{ deliverAs: "followUp", triggerTurn: true },
