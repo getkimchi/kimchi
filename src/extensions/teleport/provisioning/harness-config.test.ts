@@ -24,10 +24,10 @@ import { runRsync } from "./rsync-runner.js"
 
 const mockedRunRsync = vi.mocked(runRsync)
 
-function baseArgs(overrides: Partial<{ remoteHost: string; authToken: string; signal: AbortSignal }> = {}) {
+function baseArgs(overrides: Partial<{ remoteHost: string; signal: AbortSignal }> = {}) {
 	return {
 		remoteHost: "session-host.example.com",
-		authToken: "tok-123",
+		credentials: { token: "sso-token", organizationId: "org-picked" },
 		...overrides,
 	}
 }
@@ -46,7 +46,7 @@ describe("provisionHarnessConfig", () => {
 			isSourceDirectory: true,
 			remoteHost: "session-host.example.com",
 			remoteUser: SANDBOX_USER,
-			authToken: "tok-123",
+			credentials: { token: "sso-token", organizationId: "org-picked" },
 			filesFrom: [...HARNESS_CONFIG_ALLOWLIST],
 			deleteExtraneous: false,
 			signal,

@@ -1,8 +1,12 @@
+import { type BearerCredentials, gatewayAuthHeaders } from "../../auth/gateway-credentials.js"
 import { checkResponse, fetchWithTimeout, resolveEndpoint } from "./http.js"
 import type { AuthenticateOptions, VerifiedKey } from "./types.js"
-import { RemoteNetworkError } from "./types.js"
+import { RemoteAuthError, RemoteNetworkError } from "./types.js"
 
-export async function verifyApiKey(apiKey: string, options?: AuthenticateOptions): Promise<VerifiedKey> {
+export async function verifyApiKey(
+	credentials: BearerCredentials,
+	options?: AuthenticateOptions,
+): Promise<VerifiedKey> {
 	const endpoint = resolveEndpoint(options)
 	const fetchImpl = options?.fetch ?? globalThis.fetch
 
@@ -12,7 +16,7 @@ export async function verifyApiKey(apiKey: string, options?: AuthenticateOptions
 		{
 			method: "POST",
 			headers: {
-				Authorization: `Bearer ${apiKey}`,
+				...gatewayAuthHeaders(credentials),
 				"Content-Type": "application/json",
 			},
 		},
@@ -28,6 +32,15 @@ export async function verifyApiKey(apiKey: string, options?: AuthenticateOptions
 	const organizationId = data.organizationId
 	if (typeof organizationId !== "string" || organizationId.length === 0) {
 		throw new RemoteNetworkError(`Missing organizationId in verify response from ${endpoint}`)
+	}
+	// Every later workspace call is scoped to this org. If it is not the SSO
+	// org the user picked, they would silently work in the wrong one.
+	const expected = credentials.organizationId
+	if (expected && organizationId !== expected) {
+		throw new RemoteAuthError(
+			`The server resolved organization ${organizationId}, but you signed in to ${expected}. Run \`kimchi\`, sign in again, and pick the organization.`,
+			403,
+		)
 	}
 
 	// The key owner's user id (the workspaces API `creatorId` filter value).
