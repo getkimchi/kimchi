@@ -51,7 +51,9 @@ export const AVAILABLE_COMMANDS: AcpAvailableCommand[] = [
 	{
 		name: "session-messages",
 		description: SLASH_COMMANDS["session-messages"].hint,
-		input: { hint: "enable, disable or limit <number>; nothing shows the current choice." },
+		input: {
+			hint: "enable, disable, limit <number>, questions agent|requester|me, approvals me|agent|requester or wait 1|2|5|never; nothing shows the current settings.",
+		},
 	},
 ]
 

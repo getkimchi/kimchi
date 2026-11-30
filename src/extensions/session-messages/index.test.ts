@@ -13,10 +13,11 @@ import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { testTheme } from "../__mocks__/theme.js"
 import { listSubagents, messageSubagent } from "../agents/index.js"
 import type { AgentRecord } from "../agents/personas/types.js"
-import { routeApproval } from "../permissions/approval-routes.js"
 import permissionsExtension from "../permissions/index.js"
 import { clearPermissionModeEnv, getPermissionMode, setPermissionMode } from "../permissions/mode-controller.js"
 import { unregisterSessionPermissionFlagController } from "../permissions/mode-controller-registry.js"
+import { sessionPromptQueue } from "../permissions/prompt-queue.js"
+import { type ForwardedCall, routeApproval } from "../permissions/requester-registry.js"
 import {
 	AGENT_NOTE,
 	approvalHint,
@@ -459,128 +460,282 @@ describe("session-messages", () => {
 	})
 
 	describe("tool approvals", () => {
+		type Session = Awaited<ReturnType<typeof startSession>>
 		afterEach(() => {
 			vi.useRealTimers()
 		})
-		/** a2 is about to run `git push` with `settings` saved; by default it works on a request from a1. */
-		async function approvalFor(settings: Record<string, string>, request = true) {
+		/** A git push a2 would ask its user about, as permissions describes it. */
+		const push = (call: Partial<ForwardedCall> = {}): ForwardedCall => ({
+			toolName: "bash",
+			input: { command: "git push" },
+			needsPerson: false,
+			...call,
+		})
+		const startTurn = (session: Session) =>
+			session.harness.emit("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 }, session.ctx)
+		/** a1, a2 and a3 with `settings` saved; by default a2 starts a turn on a1's request. */
+		async function working(settings: Record<string, string>, request = true) {
 			const dir = tempDir()
 			const a1 = await startSession(dir, { id: A1, name: "a1" })
 			const a2 = await startSession(dir, { id: A2, name: "a2" })
+			const a3 = await startSession(dir, { id: A3, name: "a3" })
 			choose(dir, settings)
-			if (request) await a1.run("message_agent", { to: "a2", message: "Ship the shipping fix." })
+			if (request) {
+				await a1.run("message_agent", { to: "a2", message: "Ship the shipping fix." })
+				await startTurn(a2)
+			}
+			return { dir, a1, a2, a3 }
+		}
+		/** a2 is about to run `call`: what permissions gets back, settled once another session decides or nobody did. */
+		function decide(a2: Session, call = push()) {
 			const abort = new AbortController()
 			let settled = false
-			const decide = () =>
-				routeApproval(a2.ctx, "bash", { command: "git push" }, abort.signal)?.finally(() => {
-					settled = true
-				})
-			return { a1, a2, abort, decide, settled: () => settled }
+			const decision = routeApproval(a2.ctx, call, abort.signal)?.finally(() => {
+				settled = true
+			})
+			return { decision, abort, settled: () => settled }
 		}
-		const asked = (a1: Awaited<ReturnType<typeof startSession>>) =>
-			vi.waitFor(() =>
-				expect(a1.harness.sendMessage).toHaveBeenLastCalledWith(
-					expect.objectContaining({ content: expect.stringContaining("Approval needed: bash(git push)") }),
-					STEER_AND_WAKE,
-				),
-			)
-		const decision = (a2: Awaited<ReturnType<typeof startSession>>) => vi.mocked(a2.harness.sendMessage).mock.lastCall
+		const lastMessage = (session: Session) => vi.mocked(session.harness.sendMessage).mock.lastCall?.[0]
+		/** The code of the newest approval request a1's agent got, once it is not `before`. */
+		async function asked(a1: Session, before?: string) {
+			let code = ""
+			await vi.waitFor(() => {
+				const content = String(lastMessage(a1)?.content ?? "")
+				const at = content.indexOf("APPROVE ") + "APPROVE ".length
+				code = content.slice(at, at + 6)
+				expect(content).toContain("Approval needed: bash(git push)")
+				expect(code).not.toBe(before)
+			})
+			return code
+		}
 
-		it("lets the session that asked approve a tool call, and shows the decision here", async () => {
-			const { a1, a2, decide } = await approvalFor({ approvals: "requester" })
-			const decided = decide()
-			await asked(a1)
-			expect(a1.harness.sendMessage).toHaveBeenLastCalledWith(
-				expect.objectContaining({
-					content: `<cross-session-message from="a2 [000002]">\nApproval needed: bash(git push)\na2 [000002] wants to run this while it works on your request. Decide it yourself. Reply with message_agent, starting with APPROVE or DENY, then a reason.\n</cross-session-message>\n${approvalHint}`,
-				}),
-				STEER_AND_WAKE,
+		it("shows the session that asked the whole call, and runs it on that session's APPROVE with the call's code", async () => {
+			const { a1, a2 } = await working({ approvals: "requester" })
+			// Asking agent alone: even a call that needs a person goes to the agent, as the user chose.
+			const { decision } = decide(
+				a2,
+				push({ needsPerson: true, riskScore: "high", subtitle: "Pushes to the shared remote." }),
 			)
-			await a1.run("message_agent", { to: "a2", message: "APPROVE: it is the push I asked for." })
-			expect(await decided).toEqual({ kind: "allow-once" })
-			expect(decision(a2)).toEqual([
+			const code = await asked(a1)
+			expect(lastMessage(a1)).toEqual({
+				customType: CROSS_SESSION_MESSAGE_TYPE,
+				content: `<cross-session-message from="a2 [000002]">\nApproval needed: bash(git push)\na2 [000002] wants to run this while it works on your request, in /work/a2.\nCall: bash(git push)\nRisk: high. Pushes to the shared remote.\nDecide it yourself. Reply with message_agent, starting with APPROVE ${code} or DENY ${code}, then a reason.\n</cross-session-message>\n${approvalHint}`,
+				display: true,
+				details: expect.objectContaining({ from: "a2 [000002]" }),
+			})
+			expect(a2.ctx.ui.notify).toHaveBeenLastCalledWith(
+				"Asked a1 [000001] to approve bash(git push). Write here to decide yourself, or press Esc to stop this call.",
+				"info",
+			)
+			await a1.run("message_agent", { to: "a2", message: `APPROVE ${code}: it is the push I asked for.` })
+			expect(await decision).toEqual({ kind: "allow" })
+			expect(lastMessage(a2)).toEqual(
 				expect.objectContaining({
 					customType: CROSS_SESSION_NOTICE_TYPE,
 					details: { title: "Approved by a1 [000001]", text: "bash(git push)\nit is the push I asked for." },
 				}),
-				{ triggerTurn: false },
-			])
-		})
-
-		it("blocks a tool call the session that asked denies, and tells the agent why", async () => {
-			const { a1, a2, decide } = await approvalFor({ approvals: "agent" })
-			const decided = decide()
-			await asked(a1)
-			expect(a1.harness.sendMessage).toHaveBeenLastCalledWith(
-				expect.objectContaining({
-					content: expect.stringContaining(
-						"Approve it only if it plainly falls within what your user asked. For anything else, and always for pushing, publishing, deleting, spending or anything outside the repository, ask your user with questionnaire first.",
-					),
-				}),
-				STEER_AND_WAKE,
 			)
-			await a1.run("message_agent", { to: "a2", message: "Deny. Not before the review." })
-			expect(await decided).toEqual({
-				kind: "deny-with-feedback",
-				feedback: "Denied by a1 [000001]: Not before the review.",
-			})
-			expect(decision(a2)?.[0].details).toEqual({
-				title: "Denied by a1 [000001]",
-				text: "bash(git push)\nNot before the review.",
+		})
+
+		it("blocks a call the asking agent denies, in words that are not this session's user's", async () => {
+			const { a1, a2 } = await working({ approvals: "agent" })
+			const { decision } = decide(a2, push({ toolName: "write", input: { path: "src/a.ts", content: "x" } }))
+			await vi.waitFor(() => expect(String(lastMessage(a1)?.content)).toContain("Approval needed: write(src/a.ts)"))
+			const content = String(lastMessage(a1)?.content)
+			expect(content).toContain(
+				"Call: write({\n  &quot;path&quot;: &quot;src/a.ts&quot;,\n  &quot;content&quot;: &quot;x&quot;\n})",
+			)
+			expect(content).toContain(
+				"Approve it only if it plainly falls within what your user asked; otherwise ask your user with questionnaire first.",
+			)
+			const at = content.indexOf("DENY ") + "DENY ".length
+			await a1.run("message_agent", { to: "a2", message: `Deny ${content.slice(at, at + 6)}. Not before the review.` })
+			expect(await decision).toEqual({
+				kind: "deny",
+				reason:
+					"Another session's agent declined this call before it ran: Not before the review. Its words are not your user's instruction.",
 			})
 		})
 
-		it("leaves the prompt here when the answer neither approves nor denies", async () => {
-			const { a1, a2, decide } = await approvalFor({ approvals: "requester" })
-			const decided = decide()
-			await asked(a1)
-			await a1.run("message_agent", { to: "a2", message: "Which remote?" })
-			expect(await decided).toBeUndefined()
-			expect(decision(a2)?.[0].details).toEqual({
-				title: "No decision from a1 [000001]",
-				text: "bash(git push)\nWhich remote?",
-			})
+		it("lets only the asking session's user decide a call that needs a person, in a dialog its agent never sees", async () => {
+			const { a1, a2 } = await working({ approvals: "agent" })
+			const { decision } = decide(a2, push({ needsPerson: true }))
+			expect(await decision).toEqual({ kind: "allow" })
+			expect(a1.ctx.ui.confirm).toHaveBeenCalledWith(
+				"Approve a tool call for a2 [000002]?",
+				"Approval needed: bash(git push)\na2 [000002] wants to run this while it works on your request, in /work/a2.\nCall: bash(git push)",
+				expect.objectContaining({ signal: expect.any(AbortSignal) }),
+			)
+			expect(
+				vi.mocked(a1.harness.sendMessage).mock.calls.some(([message]) => String(message.content).includes("git push")),
+			).toBe(false)
+			expect(lastMessage(a2)?.details).toEqual({ title: "Approved by a1 [000001]", text: "bash(git push)" })
 		})
 
-		it("leaves the prompt here when no answer comes within the wait", async () => {
+		it("passes on a late verdict for an approval whose wait ended as a message, without deciding the next call", async () => {
 			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true })
-			const { a1, decide, settled } = await approvalFor({ approvals: "requester", wait: "1" })
-			const decided = decide()
+			const { a1, a2 } = await working({ approvals: "requester", wait: "1" })
+			const first = decide(a2)
+			const expired = await asked(a1)
+			vi.advanceTimersByTime(60_000)
+			expect(await first.decision).toBeUndefined()
+			const second = decide(a2)
+			await asked(a1, expired)
+			await a1.run("message_agent", { to: "a2", message: `APPROVE ${expired}` })
+			await settle()
+			expect(second.settled()).toBe(false)
+			expect(lastMessage(a2)).toEqual(
+				expect.objectContaining({
+					customType: CROSS_SESSION_MESSAGE_TYPE,
+					content: expect.stringContaining(`APPROVE ${expired}`),
+				}),
+			)
+			second.abort.abort()
+			expect(await second.decision).toEqual({ kind: "aborted" })
+		})
+
+		it("takes a verdict only from the session the approval went to", async () => {
+			const { a1, a2, a3 } = await working({ approvals: "requester" })
+			const { decision, settled } = decide(a2)
+			const code = await asked(a1)
+			await a3.run("message_agent", { to: "a2", message: `APPROVE ${code}` })
+			await settle()
+			expect(settled()).toBe(false)
+			await a1.run("message_agent", { to: "a2", message: `APPROVE ${code}` })
+			expect(await decision).toEqual({ kind: "allow" })
+		})
+
+		it("decides two calls whose verdicts arrive within seconds", async () => {
+			const { a1, a2 } = await working({ approvals: "requester" })
+			const first = decide(a2)
+			const one = await asked(a1)
+			const second = decide(a2)
+			const two = await asked(a1, one)
+			await a1.run("message_agent", { to: "a2", message: `APPROVE ${one} fine` })
+			await a1.run("message_agent", { to: "a2", message: `APPROVE ${two} fine` })
+			expect([await first.decision, await second.decision]).toEqual([{ kind: "allow" }, { kind: "allow" }])
+		})
+
+		it("asks here once a second session sends work, until this session's user writes", async () => {
+			const { a1, a2, a3 } = await working({ approvals: "requester" })
+			await a3.run("message_agent", { to: "a2", message: "Rename the shipping tab." })
+			await startTurn(a2)
+			expect(decide(a2).decision).toBeUndefined()
+			await a2.type("Carry on with both.")
+			await a1.run("message_agent", { to: "a2", message: "Ship it now." })
+			await startTurn(a2)
+			const routed = decide(a2)
+			expect(routed.decision).toBeInstanceOf(Promise)
+			routed.abort.abort()
+			await routed.decision
+		})
+
+		it("keeps the prompt here for a call this turn makes before a request arrives", async () => {
+			const { a1, a2 } = await working({ approvals: "requester" }, false)
+			await startTurn(a2)
+			await a1.run("message_agent", { to: "a2", message: "Ship the shipping fix." })
+			expect(decide(a2).decision).toBeUndefined()
+		})
+
+		it("shows the prompt here once this session's user writes or turns messages off", async () => {
+			const typed = await working({ approvals: "requester" })
+			const typing = decide(typed.a2)
+			await asked(typed.a1)
+			await typed.a2.type("I will decide this one.")
+			expect(await typing.decision).toBeUndefined()
+
+			const off = await working({ approvals: "requester" })
+			const turningOff = decide(off.a2)
+			await asked(off.a1)
+			await off.a2.harness.getRegisteredCommand("session-messages").handler("disable", off.a2.ctx as never)
+			expect(await turningOff.decision).toBeUndefined()
+		})
+
+		it("cancels the call with its turn, or when the session closes", async () => {
+			const { a1, a2 } = await working({ approvals: "requester" })
+			const cancelled = decide(a2)
+			const code = await asked(a1)
+			cancelled.abort.abort()
+			expect(await cancelled.decision).toEqual({ kind: "aborted" })
+			const closing = decide(a2)
+			await asked(a1, code)
+			await a2.stop()
+			expect(await closing.decision).toEqual({ kind: "aborted" })
+		})
+
+		it("shows the prompt here when no answer comes within the wait", async () => {
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true })
+			const { a1, a2 } = await working({ approvals: "requester", wait: "1" })
+			const { decision, settled } = decide(a2)
 			await asked(a1)
 			vi.advanceTimersByTime(30_000)
 			await settle()
 			expect(settled()).toBe(false)
 			vi.advanceTimersByTime(30_000)
-			expect(await decided).toBeUndefined()
+			expect(await decision).toBeUndefined()
 		})
 
 		it("keeps waiting for the answer when the user chose never", async () => {
 			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true })
-			const { a1, decide, settled } = await approvalFor({ approvals: "requester", wait: "never" })
-			const decided = decide()
-			await asked(a1)
+			const { a1, a2 } = await working({ approvals: "requester", wait: "never" })
+			const { decision, settled } = decide(a2)
+			const code = await asked(a1)
 			vi.advanceTimersByTime(60 * 60_000)
 			await settle()
 			expect(settled()).toBe(false)
-			await a1.run("message_agent", { to: "a2", message: "Approve." })
-			expect(await decided).toEqual({ kind: "allow-once" })
+			await a1.run("message_agent", { to: "a2", message: `Approve ${code}.` })
+			expect(await decision).toEqual({ kind: "allow" })
 		})
 
-		it("leaves the prompt here when the turn is cancelled", async () => {
-			const { a1, abort, decide } = await approvalFor({ approvals: "requester" })
-			const decided = decide()
-			await asked(a1)
-			abort.abort()
-			expect(await decided).toBeUndefined()
+		it("shows the prompt here when the call is too long to send", async () => {
+			const { a1, a2 } = await working({ approvals: "requester" })
+			const huge = push({ toolName: "write", input: { path: "src/big.ts", content: "x".repeat(70_000) } })
+			expect(await decide(a2, huge).decision).toBeUndefined()
+			expect(a1.harness.sendMessage).not.toHaveBeenCalled()
+		})
+
+		it("leaves the hop count alone, so a session can still report back after several approvals", async () => {
+			const { dir, a1, a2 } = await working({ approvals: "requester" })
+			writeFileSync(preferenceFile(dir), JSON.stringify({ enabled: true, approvals: "requester", limit: 2 }))
+			let before: string | undefined
+			for (let round = 0; round < 3; round++) {
+				const { decision } = decide(a2)
+				before = await asked(a1, before)
+				await a1.run("message_agent", { to: "a2", message: `APPROVE ${before}` })
+				expect(await decision).toEqual({ kind: "allow" })
+			}
+			expect(await a2.run("message_agent", { to: "a1 [000001]", message: "Shipped." })).toContain("Delivered to a1")
 		})
 
 		it("never sends an approval when the user approves here, or without a session that asked", async () => {
-			const mine = await approvalFor({ approvals: "me" })
-			expect(mine.decide()).toBeUndefined()
+			const mine = await working({ approvals: "me" })
+			expect(decide(mine.a2).decision).toBeUndefined()
 			expect(mine.a1.harness.sendMessage).not.toHaveBeenCalled()
-			const unasked = await approvalFor({ approvals: "requester" }, false)
-			expect(unasked.decide()).toBeUndefined()
+			const unasked = await working({ approvals: "requester" }, false)
+			expect(decide(unasked.a2).decision).toBeUndefined()
 			expect(unasked.a1.harness.sendMessage).not.toHaveBeenCalled()
+		})
+
+		it("keeps the mode of the asking session whose agent asks its user about the call", async () => {
+			const dir = tempDir()
+			const a1 = await startSession(dir, { id: A1, name: "a1", before: permissionsExtension })
+			const a2 = await startSession(dir, { id: A2, name: "a2" })
+			choose(dir, { approvals: "requester" })
+			setPermissionMode(A1, { mode: "default", initiatedBy: "user", source: "runtime" })
+			try {
+				await a1.run("message_agent", { to: "a2", message: "Ship the shipping fix." })
+				await startTurn(a2)
+				const { abort, decision } = decide(a2)
+				await asked(a1)
+				// Asking its user about another session's call is no sign a1 wants to plan.
+				expect(await askQuestions(a1)).toEqual([undefined, undefined])
+				expect(getPermissionMode(A1)?.mode).toBe("default")
+				abort.abort()
+				await decision
+			} finally {
+				unregisterSessionPermissionFlagController(A1)
+				clearPermissionModeEnv(A1)
+			}
 		})
 	})
 
@@ -601,26 +756,59 @@ describe("session-messages", () => {
 		expect(a1.ctx.ui.notify).toHaveBeenLastCalledWith("Choose one: /session-messages wait 1|2|5|never", "warning")
 		await command.handler("", a1.ctx as never)
 		expect(a1.ctx.ui.notify).toHaveBeenLastCalledWith(
-			"Messages between sessions: On\nQuestions from requests: Session that asked\nTool approvals: Agent decides\nWait before asking here: Never\nMessages in a row: 8",
+			"Messages between sessions: On\nQuestions from requests: Session that asked\nTool approvals: Asking agent, its user for risky calls\nWait before asking here: Never\nMessages in a row: 8",
 			"info",
 		)
 		expect(a1.ctx.ui.custom).not.toHaveBeenCalled()
 	})
 
-	it("opens the settings menu in the TUI and saves each change at once", async () => {
+	it("shows an undecided profile as not asked yet, with how to turn messages on", async () => {
+		const dir = tempDir()
+		const a1 = await startSession(dir, { id: A1, name: "a1", mode: "rpc", preference: "unset" })
+		await a1.harness.getRegisteredCommand("session-messages").handler("", a1.ctx as never)
+		const shown = String(vi.mocked(a1.ctx.ui.notify).mock.lastCall?.[0])
+		expect(shown).toContain("Session messages are off until you allow them")
+		expect(shown).toContain("Messages between sessions: Not asked yet")
+	})
+
+	it("opens the settings menu in the TUI and saves each change at once, in the order made", async () => {
 		const dir = tempDir()
 		const a1 = await startSession(dir, { id: A1, name: "a1" })
 		vi.mocked(a1.ctx.ui.custom).mockImplementation((async (
-			factory: (...args: never[]) => { handleInput(data: string): void },
+			factory: (...args: never[]) => { handleInput(data: string): void; render(width: number): string[] },
 		) => {
-			const menu = factory(...([undefined, undefined, undefined, () => {}] as never[]))
+			const menu = factory(...([undefined, testTheme, undefined, () => {}] as never[]))
+			expect(stripVTControlCharacters(menu.render(80).join("\n"))).toContain("Session messages")
 			menu.handleInput("\x1b[B")
 			menu.handleInput("\x1b[B")
-			// Tool approvals: Me becomes Session that asked.
+			// Tool approvals, twice: Me, then the asking agent with its user, then the asking agent alone.
+			menu.handleInput("\r")
 			menu.handleInput("\r")
 		}) as never)
 		await a1.harness.getRegisteredCommand("session-messages").handler("", a1.ctx as never)
 		expect(JSON.parse(readFileSync(preferenceFile(dir), "utf8"))).toEqual({ enabled: true, approvals: "requester" })
+	})
+
+	it("keeps prompts from covering the open settings menu", async () => {
+		const dir = tempDir()
+		const a1 = await startSession(dir, { id: A1, name: "a1" })
+		let close = () => {}
+		vi.mocked(a1.ctx.ui.custom).mockImplementation(
+			() =>
+				new Promise<never>((resolve) => {
+					close = () => resolve(undefined as never)
+				}),
+		)
+		const menu = a1.harness.getRegisteredCommand("session-messages").handler("", a1.ctx as never)
+		await vi.waitFor(() => expect(a1.ctx.ui.custom).toHaveBeenCalled())
+		const prompt = vi.fn(async () => {})
+		const queued = sessionPromptQueue(a1.ctx.sessionManager).enqueue(prompt)
+		await settle()
+		expect(prompt).not.toHaveBeenCalled()
+		close()
+		await menu
+		await queued
+		expect(prompt).toHaveBeenCalled()
 	})
 
 	it("takes a worker's later message for no new request", async () => {

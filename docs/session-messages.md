@@ -114,16 +114,20 @@ works on another session's request.
 
 | Setting | Choices | Default | What it changes |
 | --- | --- | --- | --- |
-| Messages between sessions | On, Off | Asked once | Whether sessions can message each other. |
-| Questions from requests | Agent decides, Session that asked, Me here | Agent decides | Agent decides: the first questionnaire is held, the agent sends its questions with `message_agent` to that session or to the one the request names, and its next questionnaire opens here. Session that asked: every questionnaire is held until the wait runs out. Me here: nothing is held. |
-| Tool approvals | Me, Session that asked, Agent decides | Me | Session that asked: that session's agent answers permission prompts. Agent decides: it answers only what plainly falls within its user's request and asks its user for the rest, always for pushing, publishing, deleting, spending or anything outside the repository. |
-| Wait before asking here | 1 min, 2 min, 5 min, Never | 2 min | How long a question or approval sent away waits before you are asked here. Never waits until an answer, a message from you or a cancelled turn. |
-| Messages in a row | 4, 8, 16, 32 or any number | 8 | Hops before sending waits for a user. |
+| Messages between sessions | On, Off | Not asked yet | Whether sessions can message each other. |
+| Questions from requests | Agent decides, Session that asked, Me | Agent decides | Agent decides: the first questionnaire is held, the agent sends its questions with `message_agent` to that session or to the one the request names, and its next questionnaire opens here. Session that asked: every questionnaire is held until the wait runs out. Me: nothing is held. |
+| Tool approvals | Me, Asking agent, its user for risky calls, Asking agent alone | Me | Who answers permission prompts. With the middle choice, the asking session's user decides risky calls in a dialog: shell commands and other tools unless the classifier rated them low risk, anything it rated medium or high, and writes outside this session's folder. Its agent decides the rest. |
+| Wait before asking here | 1 min, 2 min, 5 min, Never | 2 min | How long a question or approval sent away waits before you are asked here. Never waits until an answer or a message from you. |
+| Messages in a row | 4, 8, 16, 32 or any number | 8 | Hops before sending waits for a user. Approvals do not count. |
 
 In the TUI, `/session-messages` opens these as a menu, and each change saves at once. Elsewhere it shows them,
-and `questions agent|requester|me`, `approvals me|requester|agent` or `wait 1|2|5|never` after it changes one.
-A forwarded answer approves nothing. An approval decided elsewhere shows here as "Approved by …" or "Denied by
-…"; any other reply, no reply in time or a cancelled turn shows the prompt here.
+and `questions agent|requester|me`, `approvals me|agent|requester` or `wait 1|2|5|never` after it changes one.
+
+An approval sent away carries the whole call, the session's folder and the classifier's risk and reason. Only a
+reply from that session that starts with APPROVE or DENY and the approval's code decides it; every other reply is
+a normal message. Each decision shows here. Writing here, turning messages off or no answer in time shows the
+prompt here; Esc stops the call. Approvals go only to the session whose request the current turn works on, and
+ask here once a second session sends work, until you write. A forwarded answer approves nothing.
 
 ## Permission modes
 

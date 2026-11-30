@@ -41,6 +41,8 @@ const DECISION_SOURCE: Record<PermissionDecisionSourceDetail, DecisionSource> = 
 	rule: "config",
 	session_rule: "config",
 	questionnaire_promotion: "config",
+	// Like the classifier, a decision made outside this session's own user.
+	another_session: "hook",
 	no_ui: "config",
 	mode_flap: "config",
 	classifier: "hook",

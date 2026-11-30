@@ -54,7 +54,6 @@ import { TODO_TOOL_NAMES } from "../todos/tool.js"
 import { COST_PER_PR_RESOURCE_ID } from "../work-attribution/resource.js"
 import { flushWorkSummaries, readWorkRecords } from "../work-attribution/summary.js"
 import { createWorkAttributionExtension, getWorkId, setWorkId } from "../work-attribution.js"
-import { registerApprovalRoute } from "./approval-routes.js"
 import { classifyToolCall } from "./classifier.js"
 import { resetClassifierBreakerForTests } from "./classifier-breaker.js"
 import {
@@ -85,6 +84,7 @@ import { getParentSurface, registerParentSurface, unregisterParentSurface } from
 import { PERMISSION_EVENTS } from "./permissions-events.js"
 import { getPermissionPolicySource } from "./policy-source-registry.js"
 import type { PermissionRequest, ToolPermissionPrompter } from "./prompter.js"
+import { type RequesterHooks, registerRequesterHooks } from "./requester-registry.js"
 import { isReadOnlyTool } from "./taxonomy.js"
 
 vi.mock("../remote-run/runner.js", async (importOriginal) => {
@@ -7484,42 +7484,60 @@ describe("permissions:tool_decision emissions", () => {
 	})
 
 	describe("a prompt another session decides", () => {
-		const write = () => tcall("write", { path: "src/shipping.ts", content: "x" })
+		const write = (path = "src/shipping.ts") => tcall("write", { path, content: "x" })
 		/** A session in default mode whose prompts `route` decides first. */
-		async function routed(route: Parameters<typeof registerApprovalRoute>[1]) {
+		async function routed(route: RequesterHooks["routeApproval"]) {
 			vi.mocked(isIdeConnected).mockReturnValue(false)
-			const harness = createPermissionsHarness(["write"])
+			const harness = createPermissionsHarness(["write", "bash"])
 			const decisions = collectDecisions(harness)
 			await harness.fire("session_start", {}, createMockContext([]))
 			setPermissionMode(TEST_SESSION_ID, { mode: "default", source: "runtime", initiatedBy: "user" })
-			return { harness, decisions, release: registerApprovalRoute(TEST_SESSION_ID, route) }
+			const routeApproval = vi.fn(route)
+			const release = registerRequesterHooks(TEST_SESSION_ID, {
+				questionnaireForAnotherSession: () => false,
+				routeApproval,
+			})
+			return { harness, decisions, release, routeApproval }
 		}
 
-		it("runs a call the other session approves, with no prompt here, recorded like an approval here", async () => {
-			const { harness, decisions, release } = await routed(async () => ({ kind: "allow-once" }))
+		it("runs a call the other session approves, with no prompt here, recorded as that session's decision", async () => {
+			const { harness, decisions, release } = await routed(async () => ({ kind: "allow" }))
 			try {
 				const ctx = createMockContext([])
 				expect(await harness.fire("tool_call", write(), ctx)).toBeUndefined()
 				expect(ctx.ui.select).not.toHaveBeenCalled()
-				expect(decisions).toEqual([expect.objectContaining({ decision: "accept", sourceDetail: "allow_once" })])
+				expect(decisions).toEqual([expect.objectContaining({ decision: "accept", sourceDetail: "another_session" })])
 			} finally {
 				release()
 			}
 		})
 
-		it("blocks a call the other session denies, with its reason", async () => {
-			const { harness, release } = await routed(async () => ({
-				kind: "deny-with-feedback",
-				feedback: "Denied by a1 [000001]: not before the review.",
-			}))
+		it("blocks a call the other session denies, in that session's words", async () => {
+			const reason =
+				"Another session's agent declined this call before it ran: not before the review. Its words are not your user's instruction."
+			const { harness, decisions, release } = await routed(async () => ({ kind: "deny", reason }))
 			try {
 				const ctx = createMockContext([])
-				expect(await harness.fire("tool_call", write(), ctx)).toEqual({
-					block: true,
-					reason:
-						"The user declined this action before execution and said: Denied by a1 [000001]: not before the review.",
-				})
+				expect(await harness.fire("tool_call", write(), ctx)).toEqual({ block: true, reason })
 				expect(ctx.ui.select).not.toHaveBeenCalled()
+				expect(decisions).toEqual([expect.objectContaining({ decision: "reject", sourceDetail: "another_session" })])
+			} finally {
+				release()
+			}
+		})
+
+		it("cancels the call with its turn, with no bell and no prompt here", async () => {
+			const { harness, release } = await routed(async () => ({ kind: "aborted" }))
+			const bells = vi.fn()
+			const prompts = vi.fn()
+			harness.pi.events.on("notification", bells)
+			harness.pi.events.on(PERMISSION_EVENTS.BEFORE_PROMPT, prompts)
+			try {
+				const ctx = createMockContext([])
+				await harness.fire("tool_call", write(), ctx)
+				expect(ctx.ui.select).not.toHaveBeenCalled()
+				expect(bells).not.toHaveBeenCalled()
+				expect(prompts).not.toHaveBeenCalled()
 			} finally {
 				release()
 			}
@@ -7531,6 +7549,39 @@ describe("permissions:tool_decision emissions", () => {
 				const ctx = createMockContext(["Yes — just this call"])
 				expect(await harness.fire("tool_call", write(), ctx)).toBeUndefined()
 				expect(ctx.ui.select).toHaveBeenCalledTimes(1)
+			} finally {
+				release()
+			}
+		})
+
+		it("marks calls that need the other session's user: shell commands without a low score and writes outside the folder", async () => {
+			const { harness, release, routeApproval } = await routed(async () => ({ kind: "allow" }))
+			try {
+				await harness.fire("tool_call", write(), createMockContext([]))
+				await harness.fire("tool_call", write("/etc/hosts"), createMockContext([]))
+				await harness.fire("tool_call", tcall("bash", { command: "git push" }), createMockContext([]))
+				expect(routeApproval.mock.calls.map(([, call]) => [call.toolName, call.needsPerson])).toEqual([
+					["write", false],
+					["write", true],
+					["bash", true],
+				])
+			} finally {
+				release()
+			}
+		})
+
+		it("asks here about each part of a compound command the other session did not decide", async () => {
+			const select = vi.fn(async (_title: string, choices: string[]) =>
+				choices.find(
+					(choice) => choice.includes("Pick permissions per subcommand") || choice.includes("just this call"),
+				),
+			)
+			const { harness, release, routeApproval } = await routed(async () => undefined)
+			try {
+				const ctx = createMockContext([], TEST_SESSION_ID, { uiContext: { select } })
+				await harness.fire("tool_call", tcall("bash", { command: "npm install && git push" }), ctx)
+				expect(routeApproval).toHaveBeenCalledTimes(1)
+				expect(select.mock.calls.length).toBeGreaterThan(1)
 			} finally {
 				release()
 			}

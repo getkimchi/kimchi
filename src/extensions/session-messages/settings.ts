@@ -5,11 +5,14 @@ import { lock } from "proper-lockfile"
 import { readJson, readJsonCached, writeJson } from "../../config/json.js"
 
 /** Who answers a session's questions while it works on another session's request; the words its menu shows. */
-export const QUESTION_CHOICES = { agent: "Agent decides", requester: "Session that asked", me: "Me here" }
-/** Who answers a session's tool permission prompts while it works on another session's request. */
-export const APPROVAL_CHOICES = { me: "Me", requester: "Session that asked", agent: "Agent decides" }
+const QUESTION_CHOICES = { agent: "Agent decides", requester: "Session that asked", me: "Me" }
+/**
+ * Who answers a session's tool approvals while it works on another session's request, from the most careful choice
+ * to the least: the asking session's agent decides alone only with the last one.
+ */
+const APPROVAL_CHOICES = { me: "Me", agent: "Asking agent, its user for risky calls", requester: "Asking agent alone" }
 /** How long a question or approval sent to another session waits before this session's user is asked. */
-export const WAIT_CHOICES = { "1": "1 min", "2": "2 min", "5": "5 min", never: "Never" }
+const WAIT_CHOICES = { "1": "1 min", "2": "2 min", "5": "5 min", never: "Never" }
 
 /** Each setting's choices, keyed by its field in the settings file, which is also its /session-messages word. */
 export const REQUEST_CHOICES = { questions: QUESTION_CHOICES, approvals: APPROVAL_CHOICES, wait: WAIT_CHOICES }
@@ -27,7 +30,7 @@ export interface RequestSettings {
 const DEFAULT_REQUEST_SETTINGS: RequestSettings = { questions: "agent", approvals: "me", wait: "2" }
 
 /** A key of `choices`, or `fallback` for anything else, so a hand-edited file never breaks a session. */
-export function choiceOf<T extends string>(choices: Record<T, string>, value: unknown, fallback: T): T {
+function choiceOf<T extends string>(choices: Record<T, string>, value: unknown, fallback: T): T {
 	return typeof value === "string" && Object.hasOwn(choices, value) ? (value as T) : fallback
 }
 

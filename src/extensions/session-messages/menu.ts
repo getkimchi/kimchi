@@ -1,9 +1,11 @@
-import { getSettingsListTheme } from "@earendil-works/pi-coding-agent"
-import { type SettingItem, SettingsList } from "@earendil-works/pi-tui"
+import { getSettingsListTheme, type Theme } from "@earendil-works/pi-coding-agent"
+import { type Component, type SettingItem, SettingsList, truncateToWidth } from "@earendil-works/pi-tui"
 import { REQUEST_CHOICES, type RequestSettings, type updateSettings } from "./settings.js"
 
 const ON = "On"
 const OFF = "Off"
+/** Before the one question about messages between sessions was answered. */
+const NOT_ASKED = "Not asked yet"
 /** A few steps around the default of 8: fewer for sessions that should check in often, more for long hand-offs. */
 const LIMIT_PRESETS = [4, 8, 16, 32]
 
@@ -25,7 +27,8 @@ const CHOICE_ROWS = {
 
 /** The settings the menu shows, as saved for every session of the profile. */
 export interface MenuValues {
-	enabled: boolean
+	/** Undefined until the user is asked or chooses. */
+	enabled: boolean | undefined
 	limit: number
 	settings: RequestSettings
 }
@@ -37,7 +40,7 @@ export function menuItems({ enabled, limit, settings }: MenuValues): SettingItem
 			id: "enabled",
 			label: "Messages between sessions",
 			description: "Whether Kimchi sessions on this machine can message each other.",
-			currentValue: enabled ? ON : OFF,
+			currentValue: enabled === undefined ? NOT_ASKED : enabled ? ON : OFF,
 			values: [ON, OFF],
 		},
 		...(["questions", "approvals", "wait"] as const).map((id) => ({
@@ -65,14 +68,18 @@ export function savedChange(id: string, value: string): Parameters<typeof update
 	return { [id]: Object.keys(choices).find((key) => choices[key] === value) }
 }
 
-/** The menu: each change is passed on as soon as it is made, so it saves at once. */
+/**
+ * The menu, headed like Kimchi's other settings panels. Each change is passed on as soon as it is made, so it saves
+ * at once; Esc closes it.
+ */
 export function settingsMenu(
 	values: MenuValues,
 	save: (change: Parameters<typeof updateSettings>[1]) => void,
 	done: () => void,
-): SettingsList {
+	theme: Theme,
+): Component {
 	const items = menuItems(values)
-	return new SettingsList(
+	const list = new SettingsList(
 		items,
 		items.length,
 		getSettingsListTheme(),
@@ -80,4 +87,14 @@ export function settingsMenu(
 		done,
 		{ enableSearch: false },
 	)
+	return {
+		render: (width) => {
+			const rule = theme.fg("accent", "─".repeat(Math.max(1, width)))
+			return [rule, ` ${theme.bold(theme.fg("text", "Session messages"))}`, "", ...list.render(width), rule].map(
+				(line) => truncateToWidth(line, width),
+			)
+		},
+		handleInput: (data) => list.handleInput(data),
+		invalidate: () => list.invalidate(),
+	}
 }

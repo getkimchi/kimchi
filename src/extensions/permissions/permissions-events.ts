@@ -119,6 +119,8 @@ export type PermissionDecisionSourceDetail =
 	| "rule"
 	| "session_rule"
 	| "questionnaire_promotion"
+	/** Decided by another session's agent or user (session messages), not by this session's user. */
+	| "another_session"
 	| "classifier"
 	| "classifier_no_ui"
 	| "no_ui"
