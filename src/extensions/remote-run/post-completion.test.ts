@@ -608,7 +608,6 @@ describe("handleRemoteCompletion — PR intent", () => {
 	const CONNECTION = {
 		host: "worker.example.com",
 		remoteUser: "sandbox",
-		authToken: "tok",
 		cwd: "/home/sandbox/acp-x",
 		credentials: { token: "fake-key" },
 	}

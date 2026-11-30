@@ -102,13 +102,11 @@ export function buildSshCommandString(policy: SandboxSshPolicy): string {
  * workspace and mints its own tunnel token from the gateway bearer, so an SSO
  * bearer needs its organization too: without it the helper looks in the
  * user's default organization. Callers pass the session's credentials
- * because config holds no SSO token. The current helper does not read
- * AUTH_TOKEN.
+ * because config holds no SSO token.
  */
-export function buildSshProxyEnv(input: { credentials: BearerCredentials; authToken: string }): NodeJS.ProcessEnv {
+export function buildSshProxyEnv(input: { credentials: BearerCredentials }): NodeJS.ProcessEnv {
 	return {
 		KIMCHI_API_KEY: input.credentials.token,
-		AUTH_TOKEN: input.authToken,
 		// Always set: callers spread process.env first, and spawn drops undefined
 		// values, so an inherited org cannot leak onto an API-key session.
 		KIMCHI_ORGANIZATION_ID: input.credentials.organizationId || undefined,

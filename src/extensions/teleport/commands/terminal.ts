@@ -83,7 +83,7 @@ export async function runTerminal(
 	]
 	const env: NodeJS.ProcessEnv = {
 		...process.env,
-		...buildSshProxyEnv({ credentials: ctx.credentials, authToken: creds.connectToken }),
+		...buildSshProxyEnv({ credentials: ctx.credentials }),
 	}
 
 	info(ctx, `Connecting to ${workspaceId.slice(0, 8)}…`)

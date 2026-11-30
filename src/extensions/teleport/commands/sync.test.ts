@@ -207,7 +207,6 @@ describe("harness config sync", () => {
 		expect(runRsyncMock.mock.calls[0][0]).toMatchObject({ credentials: ctx.credentials })
 		expect(provisionHarnessConfigMock.mock.calls[0][0]).toMatchObject({
 			remoteHost: "host.example",
-			authToken: "tok-1",
 			credentials: ctx.credentials,
 			signal: ac.signal,
 		})

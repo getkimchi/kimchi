@@ -987,7 +987,6 @@ export async function runRemoteAgent(
 				localPath: options.localPath,
 				remotePath: cwd,
 				remoteHost: creds.host,
-				authToken: creds.connectToken,
 				credentials,
 				freshClone: session.freshClone ?? false,
 				signal,

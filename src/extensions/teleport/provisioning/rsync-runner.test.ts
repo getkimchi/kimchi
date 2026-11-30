@@ -306,7 +306,6 @@ describe("runRsync filesFrom guard", () => {
 			isSourceDirectory: true,
 			remoteHost: "h",
 			remoteUser: "u",
-			authToken: "tok",
 			credentials: { token: "key" },
 			proxyCommand: "node /p %h %p",
 			// Skip the gitignore subprocess — we don't care about its output here.
@@ -355,7 +354,6 @@ it("passes the session credentials, not config, to both SSH mkdir and rsync with
 			isSourceDirectory: true,
 			remoteHost: "h",
 			remoteUser: "u",
-			authToken: "tok",
 			credentials: { token: "sso-token", organizationId: "org-picked" },
 			proxyCommand: "kimchi --ssh-proxy %h",
 			gitignoredPaths: [],
@@ -366,7 +364,6 @@ it("passes the session credentials, not config, to both SSH mkdir and rsync with
 			expect(env).toMatchObject({
 				KIMCHI_API_KEY: "sso-token",
 				KIMCHI_ORGANIZATION_ID: "org-picked",
-				AUTH_TOKEN: "tok",
 			})
 		}
 		expect(process.env.KIMCHI_API_KEY).toBeUndefined()

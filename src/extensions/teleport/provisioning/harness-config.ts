@@ -47,7 +47,6 @@ export interface ProvisionHarnessConfigResult {
  */
 export async function provisionHarnessConfig(args: {
 	remoteHost: string
-	authToken: string
 	credentials: BearerCredentials
 	signal?: AbortSignal
 }): Promise<ProvisionHarnessConfigResult> {
@@ -64,7 +63,6 @@ export async function provisionHarnessConfig(args: {
 			isSourceDirectory: true,
 			remoteHost: args.remoteHost,
 			remoteUser: SANDBOX_USER,
-			authToken: args.authToken,
 			credentials: args.credentials,
 			filesFrom: [...HARNESS_CONFIG_ALLOWLIST],
 			deleteExtraneous: false,

@@ -42,8 +42,6 @@ export interface RsyncOptions {
 	remoteHost: string
 	/** SSH user to log in as on the sandbox. */
 	remoteUser: string
-	/** Workspace connect token. Set as AUTH_TOKEN, which the current proxy helper ignores. */
-	authToken: string
 	/** Gateway bearer and SSO org the ProxyCommand helper authenticates with. */
 	credentials: BearerCredentials
 	/**
@@ -368,7 +366,7 @@ export async function runRsync(opts: RsyncOptions): Promise<RsyncResult> {
 
 		const env: NodeJS.ProcessEnv = {
 			...process.env,
-			...buildSshProxyEnv({ credentials: opts.credentials, authToken: opts.authToken }),
+			...buildSshProxyEnv({ credentials: opts.credentials }),
 		}
 
 		const proxyCommand = opts.proxyCommand ?? buildProxyCommand()

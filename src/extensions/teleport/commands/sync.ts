@@ -78,7 +78,6 @@ export async function runSyncArgs(args: SyncArgs, ctx: TeleportContext): Promise
 				isSourceDirectory: resolved.isSourceDirectory,
 				remoteHost: creds.host,
 				remoteUser: SANDBOX_USER,
-				authToken: creds.connectToken,
 				credentials: ctx.credentials,
 				excludeGlobs: args.exclude,
 				includeIgnored: args.includeIgnored,
@@ -105,7 +104,6 @@ export async function runSyncArgs(args: SyncArgs, ctx: TeleportContext): Promise
 			progress.setPhase("Syncing harness config…")
 			const configResult = await provisionHarnessConfig({
 				remoteHost: creds.host,
-				authToken: creds.connectToken,
 				credentials: ctx.credentials,
 				signal: ctx.signal,
 			})

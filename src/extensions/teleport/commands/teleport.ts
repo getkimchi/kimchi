@@ -273,7 +273,6 @@ export async function runTeleport(rawArgs: string, ctx: TeleportContext): Promis
 							isSourceDirectory: true,
 							remoteHost: creds.host,
 							remoteUser: SANDBOX_USER,
-							authToken: creds.connectToken,
 							credentials: ctx.credentials,
 							signal,
 							deleteExtraneous: false,
@@ -316,7 +315,6 @@ export async function runTeleport(rawArgs: string, ctx: TeleportContext): Promis
 		let commandFailed = false
 		const configSyncP = provisionHarnessConfig({
 			remoteHost: creds.host,
-			authToken: creds.connectToken,
 			credentials: ctx.credentials,
 			signal,
 		}).then((result) => {
@@ -443,7 +441,6 @@ export async function runTeleport(rawArgs: string, ctx: TeleportContext): Promis
 					isSourceDirectory: true,
 					remoteHost: creds.host,
 					remoteUser: SANDBOX_USER,
-					authToken: creds.connectToken,
 					credentials: ctx.credentials,
 					signal,
 					deleteExtraneous: false,
@@ -472,7 +469,6 @@ export async function runTeleport(rawArgs: string, ctx: TeleportContext): Promis
 				localPath: ctx.cwd,
 				remotePath: remoteDest,
 				remoteHost: creds.host,
-				authToken: creds.connectToken,
 				credentials: ctx.credentials,
 				freshClone: initialSession.freshClone ?? false,
 				signal,

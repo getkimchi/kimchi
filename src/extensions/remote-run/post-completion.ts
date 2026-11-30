@@ -361,7 +361,6 @@ async function syncRemoteChanges(ctx: ExtensionContext, remoteSession?: RemoteSe
 			isSourceDirectory: true,
 			remoteHost: creds.host,
 			remoteUser: SANDBOX_USER,
-			authToken: creds.connectToken,
 			credentials,
 			excludeFilters: [...DIFF_RSYNC_EXCLUDES],
 			deleteExtraneous: false,

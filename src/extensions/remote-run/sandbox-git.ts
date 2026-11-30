@@ -50,8 +50,6 @@ export interface SandboxGitConnection {
 	host: string
 	/** SSH user on the sandbox. */
 	remoteUser: string
-	/** Workspace connect token. Set as AUTH_TOKEN, which the current proxy helper ignores. */
-	authToken: string
 	/** Absolute path of the repository working directory on the sandbox. */
 	cwd: string
 	/** Gateway bearer and SSO org the ProxyCommand helper authenticates with. */
@@ -109,7 +107,7 @@ export async function resolveSandboxGitConnection(
 ): Promise<SandboxGitConnection> {
 	if (readE2eSeam("KIMCHI_E2E_FAKE_SANDBOX_GIT") === "1") {
 		// TUI-E2E seam: skip the credential exchange entirely.
-		return { host: "e2e.fake", remoteUser: SANDBOX_USER, authToken: "e2e", cwd: remoteSession.cwd, credentials }
+		return { host: "e2e.fake", remoteUser: SANDBOX_USER, cwd: remoteSession.cwd, credentials }
 	}
 	const creds = await authenticateWorkspace(remoteSession.workspaceId, credentials, opts?.description ?? "kimchi", {
 		endpoint: opts?.endpoint ?? process.env.KIMCHI_REMOTE_ENDPOINT,
@@ -125,7 +123,6 @@ export async function resolveSandboxGitConnection(
 	return {
 		host: creds.host,
 		remoteUser: SANDBOX_USER,
-		authToken: creds.connectToken,
 		cwd: remoteSession.cwd,
 		credentials,
 	}
@@ -207,7 +204,7 @@ export async function runSandboxGit(opts: RunSandboxGitOptions): Promise<Sandbox
 	return withSshSession(async ({ knownHostsFile }) => {
 		const env: NodeJS.ProcessEnv = {
 			...process.env,
-			...buildSshProxyEnv({ credentials: opts.connection.credentials, authToken: opts.connection.authToken }),
+			...buildSshProxyEnv({ credentials: opts.connection.credentials }),
 		}
 		const argv = buildSshArgv({
 			proxyCommand: opts.proxyCommand ?? buildProxyCommand(),
@@ -462,7 +459,7 @@ export async function pushViaLocalFallback(opts: {
 				proxyCommand: opts.proxyCommand ?? buildProxyCommand(),
 				knownHostsFile,
 			}),
-			...buildSshProxyEnv({ credentials: opts.connection.credentials, authToken: opts.connection.authToken }),
+			...buildSshProxyEnv({ credentials: opts.connection.credentials }),
 		}
 		const sshUrl = `ssh://${opts.connection.remoteUser}@${opts.connection.host}${opts.connection.cwd}`
 		try {

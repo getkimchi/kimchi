@@ -756,7 +756,6 @@ describe("runTeleport", () => {
 			expect(provisionHarnessConfigMock).toHaveBeenCalledOnce()
 			expect(provisionHarnessConfigMock.mock.calls[0][0]).toMatchObject({
 				remoteHost: CREDS.host,
-				authToken: CREDS.connectToken,
 				credentials: ctx.credentials,
 			})
 			// Teleport still completes — overlay opens, no warning emitted.

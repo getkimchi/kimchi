@@ -117,7 +117,7 @@ describe("runTerminal", () => {
 		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, { _runChildWithTTYHandoff: runChild })
 		expect(runChild).toHaveBeenCalledWith(
 			expect.objectContaining({
-				env: expect.objectContaining({ KIMCHI_API_KEY: "captured-environment-key", AUTH_TOKEN: "tok-1" }),
+				env: expect.objectContaining({ KIMCHI_API_KEY: "captured-environment-key" }),
 			}),
 		)
 		expect(process.env.KIMCHI_API_KEY).toBeUndefined()
@@ -162,7 +162,7 @@ describe("runTerminal", () => {
 			"LogLevel=ERROR",
 			"sandbox@h.example",
 		])
-		expect(call.env.AUTH_TOKEN).toBe("tok-1")
+		expect(call.env.AUTH_TOKEN).toBeUndefined()
 	})
 
 	it("refuses with the empty-workspaces message when no arg and the account has no workspaces", async () => {

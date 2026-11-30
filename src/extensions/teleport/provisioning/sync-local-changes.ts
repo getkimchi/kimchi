@@ -18,8 +18,6 @@ export interface SyncLocalChangesOptions {
 	remotePath: string
 	/** Sandbox SSH host (expanded by ssh's %h in ProxyCommand). */
 	remoteHost: string
-	/** Workspace connect token. Set as AUTH_TOKEN, which the current proxy helper ignores. */
-	authToken: string
 	/** Gateway bearer and SSO org the ProxyCommand helper authenticates with. */
 	credentials: BearerCredentials
 	/** Whether the remote clone was freshly created (enables `--delete`). */
@@ -70,7 +68,6 @@ export async function syncLocalChangesAfterClone(opts: SyncLocalChangesOptions):
 			isSourceDirectory: true,
 			remoteHost: opts.remoteHost,
 			remoteUser: SANDBOX_USER,
-			authToken: opts.authToken,
 			credentials: opts.credentials,
 			signal: opts.signal,
 			deleteExtraneous: opts.freshClone,

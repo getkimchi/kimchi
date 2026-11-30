@@ -29,7 +29,6 @@ vi.mock("../../sandbox/worker/sessions.js", () => ({ getSession: vi.fn(async () 
 const CONNECTION: SandboxGitConnection = {
 	host: "session-host.example",
 	remoteUser: "sandbox",
-	authToken: "tok-123",
 	cwd: "/home/sandbox/acp-deadbeef",
 	credentials: { token: "test-key" },
 }
@@ -111,7 +110,6 @@ describe("resolveSandboxGitConnection", () => {
 		expect(connection).toEqual({
 			host: "live-host.example",
 			remoteUser: "sandbox",
-			authToken: "fresh-tok",
 			cwd: "/home/sandbox/repo",
 			credentials,
 		})
@@ -134,11 +132,11 @@ describe("runSandboxGit", () => {
 		expect(args[args.length - 1]).toBe("git -C '/home/sandbox/acp-deadbeef' 'rev-parse' 'HEAD'")
 	})
 
-	it("injects AUTH_TOKEN and the connection's API key, with no organization", async () => {
+	it("injects the connection's API key, with no organization and no AUTH_TOKEN", async () => {
 		const spawner = fakeSpawn({ stdout: "" })
 		await runSandboxGit({ connection: CONNECTION, args: ["status"], _spawn: spawner })
 		const env = (spawner as unknown as ReturnType<typeof vi.fn>).mock.calls[0][2].env as NodeJS.ProcessEnv
-		expect(env.AUTH_TOKEN).toBe("tok-123")
+		expect(env.AUTH_TOKEN).toBeUndefined()
 		expect(env.KIMCHI_API_KEY).toBe("test-key")
 		expect(env.KIMCHI_ORGANIZATION_ID).toBeUndefined()
 	})
@@ -436,7 +434,7 @@ describe("pushViaLocalFallback", () => {
 		const fetchSsh = calls[0]?.env?.GIT_SSH_COMMAND ?? ""
 		expect(fetchSsh).toContain("ProxyCommand=")
 		expect(fetchSsh).toContain("BatchMode=yes")
-		expect(calls[0]?.env?.AUTH_TOKEN).toBe("tok-123")
+		expect(calls[0]?.env?.AUTH_TOKEN).toBeUndefined()
 		expect(calls[0]?.env?.KIMCHI_API_KEY).toBe("test-key")
 
 		// Push: staging ref onto the real branch, ambient env (no GIT_SSH_COMMAND override).

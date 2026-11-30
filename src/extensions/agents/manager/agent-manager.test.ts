@@ -1776,7 +1776,6 @@ describe("AgentManager git-intent baseline capture", () => {
 		mockResolveSandboxGitConnection.mockResolvedValue({
 			host: META.host,
 			remoteUser: "sandbox",
-			authToken: "tok",
 			cwd: META.cwd,
 			credentials: { token: "tok" },
 		})
