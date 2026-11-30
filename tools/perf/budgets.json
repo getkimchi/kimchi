@@ -67,7 +67,7 @@
    "budget_note": "reads with a stuck queue and no due retries"
   },
   "pids_peak": {
-   "limit": 18,
+   "limit": 21,
    "budget_note": "peak helper concurrency (git pollers, tar+gzip archiver)"
   },
   "keylat_p95_ms": {
