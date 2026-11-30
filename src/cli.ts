@@ -46,7 +46,6 @@ import "./paste-to-editor-patch.js"
 import { applyPiTelemetryPatch } from "./pi-telemetry-patch.js"
 import "./session-selector-adapter.js"
 import { resolveGatewayCredentials } from "./auth/gateway-credentials.js"
-import { captureOAuthRefreshFailures } from "./cli-auth/oauth.js"
 import {
 	captureApiKeyFromEnvironment,
 	DEFAULT_SKILL_PATHS,
@@ -239,7 +238,7 @@ import { runSetupWizard, shouldRunSetupWizard } from "./setup-wizard.js"
 import { setAvailableModels } from "./startup-context.js"
 import { applyTelemetryPolicy } from "./telemetry-policy.js"
 import { probeTerminalBackground } from "./terminal-bg-probe.js"
-import { installTuiConsoleLogging, logDiagnosticToHarnessLog } from "./tui-console.js"
+import { installTuiConsoleLogging } from "./tui-console.js"
 import { installInlineCompactPatch } from "./upstream-inline-compact-patch.js"
 import { installCompactionRecoveryPatch, installInfrastructureRetryPatch } from "./upstream-retry-patch.js"
 import { runSecureExport } from "./utils/export-post-process.js"
@@ -657,33 +656,18 @@ async function cliMain(): Promise<void> {
 					models = discovered.models
 					installEnvironmentModels(envKey, discovered.providers, discovered.refreshed ? undefined : discover)
 				} else {
-					// Discovery can renew an expired SSO credential, but it runs before the
-					// TUI owns the terminal: installTuiConsoleLogging only captures console
-					// output once ProcessTerminal is active. Send that window's refresh
-					// failure event to the harness log so a default run never paints raw
-					// JSON above the UI, then restore the console sink that the ACP
-					// auth_status contract classifies from.
-					// `rawArgs` (the @file-expanded list) is not built yet at this point;
-					// `originalArgs` is what the neighbouring startup checks use.
-					const restoreRefreshFailures = isTerminalUiMode(originalArgs, terminalIo)
-						? captureOAuthRefreshFailures(logDiagnosticToHarnessLog)
-						: () => {}
-					try {
-						;({ models } = await updateModelsConfig(modelsJsonPath, currentApiKey || "", {
-							endpoint: config.customLlmEndpoint,
-							organizationId: currentApiKey ? undefined : oauthOrganizationId,
-							...(oauthAccessToken
-								? {
-										refreshOAuth: {
-											authPath: authJsonPath,
-											installOAuth: (runtime) => installKimchiOAuth(runtime, authJsonPath),
-										},
-									}
-								: {}),
-						}))
-					} finally {
-						restoreRefreshFailures()
-					}
+					;({ models } = await updateModelsConfig(modelsJsonPath, currentApiKey || "", {
+						endpoint: config.customLlmEndpoint,
+						organizationId: currentApiKey ? undefined : oauthOrganizationId,
+						...(oauthAccessToken
+							? {
+									refreshOAuth: {
+										authPath: authJsonPath,
+										installOAuth: (runtime) => installKimchiOAuth(runtime, authJsonPath),
+									},
+								}
+							: {}),
+					}))
 					if (experimentalFeatures) {
 						injectExperimentalProvider(modelsJsonPath, currentApiKey ?? "")
 						models = [...models, ...readExperimentalModels(modelsJsonPath)]
