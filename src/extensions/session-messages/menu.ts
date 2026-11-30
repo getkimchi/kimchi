@@ -8,6 +8,8 @@ const OFF = "Off"
 const NOT_ASKED = "Not asked yet"
 /** A few steps around the default of 8: fewer for sessions that should check in often, more for long hand-offs. */
 const LIMIT_PRESETS = [4, 8, 16, 32]
+/** The limit saved as "off". */
+const NO_LIMIT = "No limit"
 
 /** The rows that choose between named choices, keyed by their field in the settings file. */
 const CHOICE_ROWS = {
@@ -29,7 +31,7 @@ const CHOICE_ROWS = {
 export interface MenuValues {
 	/** Undefined until the user is asked or chooses. */
 	enabled: boolean | undefined
-	limit: number
+	limit: number | "off"
 	settings: RequestSettings
 }
 
@@ -53,9 +55,13 @@ export function menuItems({ enabled, limit, settings }: MenuValues): SettingItem
 		{
 			id: "limit",
 			label: "Messages in a row",
-			description: "How many messages sessions send each other before someone writes.",
-			currentValue: String(limit),
-			values: [...new Set([...LIMIT_PRESETS, limit])].sort((a, b) => a - b).map(String),
+			description:
+				"How many messages sessions send each other before someone writes. With No limit, agents can keep messaging each other until you write in a session or press Esc.",
+			currentValue: limit === "off" ? NO_LIMIT : String(limit),
+			values: [
+				...[...new Set([...LIMIT_PRESETS, ...(limit === "off" ? [] : [limit])])].sort((a, b) => a - b).map(String),
+				NO_LIMIT,
+			],
 		},
 	]
 }
@@ -63,7 +69,7 @@ export function menuItems({ enabled, limit, settings }: MenuValues): SettingItem
 /** What a changed row saves in the settings file. */
 export function savedChange(id: string, value: string): Parameters<typeof updateSettings>[1] {
 	if (id === "enabled") return { enabled: value === ON }
-	if (id === "limit") return { limit: Number(value) }
+	if (id === "limit") return { limit: value === NO_LIMIT ? "off" : Number(value) }
 	const choices: Record<string, string> = REQUEST_CHOICES[id as keyof typeof REQUEST_CHOICES]
 	return { [id]: Object.keys(choices).find((key) => choices[key] === value) }
 }

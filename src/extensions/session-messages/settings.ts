@@ -54,7 +54,7 @@ export const waitMs = (wait: RequestSettings["wait"]) => (wait === "never" ? und
 
 export async function updateSettings(
 	path: string,
-	values: { enabled?: boolean; limit?: number } & Partial<RequestSettings>,
+	values: { enabled?: boolean; limit?: number | "off" } & Partial<RequestSettings>,
 	onlyIfUndecided = false,
 ) {
 	mkdirSync(dirname(path), { recursive: true })

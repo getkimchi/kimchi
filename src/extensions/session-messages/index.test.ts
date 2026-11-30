@@ -37,6 +37,7 @@ import {
 	liveSessions,
 	OFFER_TITLE,
 	REMEMBERED,
+	readHopLimit,
 	replyHint,
 	userHint,
 } from "./index.js"
@@ -1382,6 +1383,49 @@ describe("session-messages", () => {
 		// Words the user writes to a2 from another session count like typing in a2, so a team keeps working.
 		expect(await a1.type("@a2 keep going")).toEqual([{ action: "handled" }])
 		expect(await a2.run("message_agent", { to: "a1", message: "Done." })).toContain("Delivered to a1")
+	})
+
+	it("lets sessions keep messaging each other past 8 when the user removed the limit", async () => {
+		const dir = tempDir()
+		const a1 = await startSession(dir, { id: A1, name: "a1" })
+		const a2 = await startSession(dir, { id: A2, name: "a2" })
+		writeFileSync(preferenceFile(dir), JSON.stringify({ enabled: true, limit: "off" }))
+		for (let hop = 1; hop <= 12; hop++) {
+			const [from, to] = hop % 2 === 1 ? [a2, "a1"] : [a1, "a2"]
+			expect(await from.run("message_agent", { to, message: `Hop ${hop}.` })).toContain("Delivered to")
+		}
+	})
+
+	it("reads the limit as a number or off, and anything else as the default of 8", async () => {
+		const dir = tempDir()
+		mkdirSync(dirname(dir), { recursive: true })
+		for (const [saved, read] of [
+			[20, 20],
+			["off", "off"],
+			["none", 8],
+			[0, 8],
+			[2.5, 8],
+		] as const) {
+			writeFileSync(preferenceFile(dir), JSON.stringify({ enabled: true, limit: saved }))
+			expect(readHopLimit(preferenceFile(dir))).toBe(read)
+		}
+	})
+
+	it("turns the limit off and back on by name", async () => {
+		const dir = tempDir()
+		const a1 = await startSession(dir, { id: A1, name: "a1", mode: "rpc" })
+		const command = a1.harness.getRegisteredCommand("session-messages")
+		await command.handler("limit off", a1.ctx as never)
+		expect(JSON.parse(readFileSync(preferenceFile(dir), "utf8"))).toEqual({ enabled: true, limit: "off" })
+		expect(a1.ctx.ui.notify).toHaveBeenLastCalledWith(
+			"Sessions keep messaging each other until you write in a session or press Esc. /session-messages limit <number> sets a limit.",
+			"info",
+		)
+		await command.handler("", a1.ctx as never)
+		expect(String(vi.mocked(a1.ctx.ui.notify).mock.lastCall?.[0])).toContain("Messages in a row: No limit")
+		await command.handler("limit 8", a1.ctx as never)
+		expect(JSON.parse(readFileSync(preferenceFile(dir), "utf8"))).toEqual({ enabled: true, limit: 8 })
+		expect(a1.ctx.ui.notify).toHaveBeenLastCalledWith(limitNotice(8), "info")
 	})
 
 	it("keeps the exhausted hop count when a third session starts a new chain", async () => {

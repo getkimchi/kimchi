@@ -100,12 +100,13 @@ session. Its user sees
 it when its current step ends; an idle one starts a turn. A reply finds the sender by its
 ref, so it arrives even after the sender's name has changed.
 
-Each session retains the highest hop count it has received since its user last wrote,
-there or through a tag. After 8 hops, sending waits until the user writes again.
-`/session-messages limit 20` changes the number for every session of the profile. One
-count per session (not per conversation) keeps a loop among three sessions from slipping
-past it. The receiver refuses an exact repeat from the same sender for 10 seconds; tagged
-user instructions are exempt.
+Each session keeps the highest hop count it has received since its user last wrote, there
+or through a tag. After 8 hops, sending waits until the user writes again. One count per
+session (not per conversation) stops a loop among three sessions too.
+`/session-messages limit 20` changes the number for every session of the profile;
+`limit off` removes it, so agents keep messaging each other until you write in a session
+or press Esc. The receiver refuses an exact repeat from the same sender for 10 seconds;
+tagged user instructions are exempt.
 
 ### Settings
 
@@ -118,10 +119,11 @@ works on another session's request.
 | Questions from requests | Agent decides, Session that asked, Me | Agent decides | Agent decides: the first questionnaire is held, the agent sends its questions with `message_agent` to that session or to the one the request names, and its next questionnaire opens here. Session that asked: every questionnaire is held until the wait runs out. Me: nothing is held. |
 | Tool approvals | Me, Asking agent, its user for risky calls, Asking agent alone | Me | Who answers permission prompts. With the middle choice, the asking session's user decides risky calls in a dialog: shell commands and other tools unless the classifier rated them low risk, anything it rated medium or high, and writes outside this session's folder. Its agent decides the rest. |
 | Wait before asking here | 1 min, 2 min, 5 min, Never | 2 min | How long a question or approval sent away waits before you are asked here. Never waits until an answer or a message from you. |
-| Messages in a row | 4, 8, 16, 32 or any number | 8 | Hops before sending waits for a user. Approvals do not count. |
+| Messages in a row | 4, 8, 16, 32, any number, No limit | 8 | Hops before sending waits for a user; with No limit, agents go on until you write or press Esc. Approvals do not count. |
 
 In the TUI, `/session-messages` opens these as a menu, and each change saves at once. Elsewhere it shows them,
-and `questions agent|requester|me`, `approvals me|agent|requester` or `wait 1|2|5|never` after it changes one.
+and `limit <number>|off`, `questions agent|requester|me`, `approvals me|agent|requester` or `wait 1|2|5|never` after it
+changes one.
 
 An approval sent away carries the whole call, the session's folder and the classifier's risk and reason. Only a
 reply from that session that starts with APPROVE or DENY and the approval's code decides it; every other reply is

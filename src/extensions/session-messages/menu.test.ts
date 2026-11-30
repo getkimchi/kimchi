@@ -24,10 +24,15 @@ it("shows every setting in plain words with its saved value, approvals from the 
 			values: ["Me", "Asking agent, its user for risky calls", "Asking agent alone"],
 		},
 		{ label: "Wait before asking here", currentValue: "2 min", values: ["1 min", "2 min", "5 min", "Never"] },
-		{ label: "Messages in a row", currentValue: "8", values: ["4", "8", "16", "32"] },
+		{ label: "Messages in a row", currentValue: "8", values: ["4", "8", "16", "32", "No limit"] },
 	])
 	// A limit set with /session-messages limit stays on offer among the presets.
-	expect(menuItems({ ...saved, limit: 20 })[4].values).toEqual(["4", "8", "16", "20", "32"])
+	expect(menuItems({ ...saved, limit: 20 })[4].values).toEqual(["4", "8", "16", "20", "32", "No limit"])
+	const uncapped = menuItems({ ...saved, limit: "off" })[4]
+	expect([uncapped.currentValue, uncapped.values]).toEqual(["No limit", ["4", "8", "16", "32", "No limit"]])
+	expect(uncapped.description).toContain(
+		"With No limit, agents can keep messaging each other until you write in a session or press Esc.",
+	)
 	expect(menuItems({ ...saved, enabled: undefined })[0].currentValue).toBe("Not asked yet")
 })
 
@@ -38,6 +43,7 @@ it("saves each row's new value under its own setting", () => {
 	expect(savedChange("approvals", "Asking agent alone")).toEqual({ approvals: "requester" })
 	expect(savedChange("wait", "Never")).toEqual({ wait: "never" })
 	expect(savedChange("limit", "16")).toEqual({ limit: 16 })
+	expect(savedChange("limit", "No limit")).toEqual({ limit: "off" })
 })
 
 it("shows a heading, saves a change as soon as it is made, and closes on Esc", () => {

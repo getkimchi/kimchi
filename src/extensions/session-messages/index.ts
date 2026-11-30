@@ -131,18 +131,24 @@ export function readSessionMessagesPreference(path?: string): boolean | undefine
 	}
 }
 
-/** How many messages sessions send in a row without a user; `/session-messages limit` sets it. */
-export function readHopLimit(path?: string): number {
+/**
+ * How many messages sessions send in a row without a user, or "off" for no limit; `/session-messages limit` sets it.
+ * Anything else saved means the default.
+ */
+export function readHopLimit(path?: string): number | "off" {
 	try {
 		const value = readJsonCached(preferenceFile(path)).limit
+		if (value === "off") return "off"
 		return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : DEFAULT_HOP_LIMIT
 	} catch {
 		return DEFAULT_HOP_LIMIT
 	}
 }
 
-export const limitNotice = (limit: number) =>
-	`Sessions send up to ${limit} messages in a row without you. /session-messages limit <number> changes it.`
+export const limitNotice = (limit: number | "off") =>
+	limit === "off"
+		? "Sessions keep messaging each other until you write in a session or press Esc. /session-messages limit <number> sets a limit."
+		: `Sessions send up to ${limit} messages in a row without you. /session-messages limit <number|off> changes it.`
 
 export const OFFER_TITLE = "Ask your other session instead?"
 /** The last line of the one-time question, whichever asks it. */
@@ -1000,7 +1006,7 @@ export function createSessionMessagesExtension(
 					delivered: false,
 				})
 			const limit = readHopLimit(options.preferenceFile)
-			if (hopCount > limit) {
+			if (limit !== "off" && hopCount > limit) {
 				return text(
 					`Not sent: ${limit} messages have passed between sessions since a user last wrote. Ask your user before sending more.`,
 					{ to, delivered: false },
@@ -1315,7 +1321,7 @@ export function createSessionMessagesExtension(
 
 		pi.registerCommand("session-messages", {
 			description:
-				"Let Kimchi sessions on this machine message each other, and choose who answers their questions and approvals: /session-messages [enable|disable|limit <number>|questions agent|requester|me|approvals me|agent|requester|wait 1|2|5|never]",
+				"Let Kimchi sessions on this machine message each other, and choose who answers their questions and approvals: /session-messages [enable|disable|limit <number>|off|questions agent|requester|me|approvals me|agent|requester|wait 1|2|5|never]",
 			getArgumentCompletions: (prefix) =>
 				["enable", "disable", "limit", "questions", "approvals", "wait"]
 					.filter((choice) => choice.startsWith(prefix.trim()))
@@ -1358,9 +1364,12 @@ export function createSessionMessagesExtension(
 				}
 				if (choice === "limit") {
 					if (value !== undefined) {
-						const limit = Number(value)
-						if (!Number.isSafeInteger(limit) || limit < 1) {
-							ctx.ui.notify("The limit is a whole number of messages, 1 or more: /session-messages limit 20", "warning")
+						const limit = value === "off" ? "off" : Number(value)
+						if (limit !== "off" && (!Number.isSafeInteger(limit) || limit < 1)) {
+							ctx.ui.notify(
+								"The limit is a whole number of messages, 1 or more, or off: /session-messages limit 20",
+								"warning",
+							)
 							return
 						}
 						await updateSettings(file, { limit })
