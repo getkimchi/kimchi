@@ -1,7 +1,6 @@
 import type { ChildProcess, execFileSync, spawn } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { describe, expect, it, vi } from "vitest"
-import type { RemoteSessionMeta } from "../agents/manager/remote-agent-runner.js"
 import {
 	buildSandboxGitRemoteCommand,
 	captureBaseline,
@@ -98,7 +97,13 @@ describe("resolveSandboxGitConnection", () => {
 		const credentials = { token: "sso-token", organizationId: "org-picked" }
 
 		const connection = await resolveSandboxGitConnection(
-			{ workspaceId: "ws-1", sessionName: "sess-1", cwd: "/home/sandbox/repo" } as RemoteSessionMeta,
+			{
+				workspaceId: "ws-1",
+				sessionName: "sess-1",
+				wsUrl: "wss://stale-host.example",
+				host: "stale-host.example",
+				cwd: "/home/sandbox/repo",
+			},
 			credentials,
 		)
 
