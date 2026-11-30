@@ -1,0 +1,223 @@
+import type { ChildProcess } from "node:child_process"
+import { EventEmitter } from "node:events"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { type HandoffTui, runChildWithTTYHandoff, type SpawnLike } from "./tty-handoff.js"
+
+const CHILD_ENTRY = "\x1b[?1049h\x1b[?25h\x1b[0m\x1b[H"
+const CHILD_EXIT = "\x1b[?1049l"
+const TUI_OWNED_CODES = [
+	"\x1b[?1000",
+	"\x1b[?1002",
+	"\x1b[?1003",
+	"\x1b[?1004",
+	"\x1b[?1006",
+	"\x1b[?2004",
+	"\x1b[<u",
+	"\x1b[>7u",
+	"\x1b[>4;0m",
+]
+
+// One ordered log for terminal writes, TUI lifecycle calls and the spawn.
+const log: string[] = []
+const stderrWrites: string[] = []
+let failNextStdoutWrite = false
+
+beforeEach(() => {
+	log.length = 0
+	stderrWrites.length = 0
+	failNextStdoutWrite = false
+	vi.spyOn(process.stdout, "write").mockImplementation(((chunk: string | Uint8Array) => {
+		if (failNextStdoutWrite) {
+			failNextStdoutWrite = false
+			throw new Error("stdout failed")
+		}
+		log.push(`write:${String(chunk)}`)
+		return true
+	}) as typeof process.stdout.write)
+	vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string | Uint8Array) => {
+		stderrWrites.push(String(chunk))
+		return true
+	}) as typeof process.stderr.write)
+})
+
+afterEach(() => {
+	vi.restoreAllMocks()
+})
+
+function makeTui(overrides: Partial<Record<keyof HandoffTui, () => never>> = {}) {
+	return {
+		stop: vi.fn((options?: { preserveScreen?: boolean }) => {
+			log.push(`stop:${JSON.stringify(options)}`)
+			overrides.stop?.()
+		}),
+		start: vi.fn(() => {
+			log.push("start")
+			overrides.start?.()
+		}),
+		requestRender: vi.fn((force?: boolean) => {
+			log.push(`render:${force}`)
+			overrides.requestRender?.()
+		}),
+	}
+}
+
+function startHandoff(tui: HandoffTui = makeTui(), signal?: AbortSignal) {
+	const child = Object.assign(new EventEmitter(), { kill: vi.fn(() => true) })
+	const spawnChild: SpawnLike = vi.fn(() => {
+		log.push("spawn")
+		return child as unknown as ChildProcess
+	})
+	const result = runChildWithTTYHandoff({ cmd: "ssh", args: [], tui, signal, _spawn: spawnChild })
+	expect(spawnChild).toHaveBeenCalledWith("ssh", [], { stdio: "inherit", env: process.env })
+	return { child, result }
+}
+
+const FULL_LIFECYCLE = [
+	'stop:{"preserveScreen":true}',
+	`write:${CHILD_ENTRY}`,
+	"spawn",
+	`write:${CHILD_EXIT}`,
+	"start",
+	"render:true",
+]
+
+describe("runChildWithTTYHandoff", () => {
+	it("stops the TUI and gives the child a clean screen, then restarts and repaints the TUI", async () => {
+		const { child, result } = startHandoff()
+		child.emit("exit", 0, null)
+
+		await expect(result).resolves.toBe(0)
+		expect(log).toEqual(FULL_LIFECYCLE)
+	})
+
+	it("leaves mouse, paste and keyboard modes to the TUI", async () => {
+		const { child, result } = startHandoff()
+		child.emit("exit", 0, null)
+		await result
+
+		const written = log.filter((entry) => entry.startsWith("write:")).join("")
+		for (const code of TUI_OWNED_CODES) expect(written).not.toContain(code)
+	})
+
+	it("returns a nonzero exit code and restarts the TUI", async () => {
+		const { child, result } = startHandoff()
+		child.emit("exit", 42, null)
+
+		await expect(result).resolves.toBe(42)
+		expect(log).toEqual(FULL_LIFECYCLE)
+	})
+
+	it("returns 128 on a signal exit and restarts the TUI", async () => {
+		const { child, result } = startHandoff()
+		child.emit("exit", null, "SIGTERM")
+
+		await expect(result).resolves.toBe(128)
+		expect(log).toEqual(FULL_LIFECYCLE)
+	})
+
+	it("rejects with the spawn error and restarts the TUI", async () => {
+		const { child, result } = startHandoff()
+		child.emit("error", new Error("spawn failed"))
+
+		await expect(result).rejects.toThrow("spawn failed")
+		expect(log).toEqual(FULL_LIFECYCLE)
+	})
+
+	it("kills the child on abort and restarts the TUI", async () => {
+		const controller = new AbortController()
+		const { child, result } = startHandoff(makeTui(), controller.signal)
+		controller.abort()
+		expect(child.kill).toHaveBeenCalledWith("SIGTERM")
+		child.emit("exit", null, "SIGTERM")
+
+		await expect(result).resolves.toBe(128)
+		expect(log).toEqual(FULL_LIFECYCLE)
+	})
+
+	it("still runs the child and restarts the TUI when stop throws", async () => {
+		const tui = makeTui({
+			stop: () => {
+				throw new Error("stop failed")
+			},
+		})
+		const { child, result } = startHandoff(tui)
+		child.emit("exit", 0, null)
+
+		await expect(result).resolves.toBe(0)
+		expect(log).toEqual(FULL_LIFECYCLE)
+	})
+
+	it("keeps the child result and restores writers when start throws", async () => {
+		const tui = makeTui({
+			start: () => {
+				throw new Error("start failed")
+			},
+		})
+		const { child, result } = startHandoff(tui)
+		child.emit("exit", 7, null)
+
+		await expect(result).resolves.toBe(7)
+		expect(log).toEqual(FULL_LIFECYCLE)
+		process.stdout.write("stdout-after")
+		expect(log.at(-1)).toBe("write:stdout-after")
+	})
+
+	it("keeps the spawn error when start throws", async () => {
+		const tui = makeTui({
+			start: () => {
+				throw new Error("start failed")
+			},
+		})
+		const { child, result } = startHandoff(tui)
+		child.emit("error", new Error("spawn failed"))
+
+		await expect(result).rejects.toThrow("spawn failed")
+	})
+
+	it("keeps the child result when requestRender throws", async () => {
+		const tui = makeTui({
+			requestRender: () => {
+				throw new Error("render failed")
+			},
+		})
+		const { child, result } = startHandoff(tui)
+		child.emit("exit", 0, null)
+
+		await expect(result).resolves.toBe(0)
+	})
+
+	it("keeps the child result and restarts the TUI after a terminal write error", async () => {
+		failNextStdoutWrite = true
+		const { child, result } = startHandoff()
+		child.emit("exit", 0, null)
+
+		await expect(result).resolves.toBe(0)
+		expect(log).toEqual(['stop:{"preserveScreen":true}', "spawn", `write:${CHILD_EXIT}`, "start", "render:true"])
+	})
+
+	it("swallows other writes while the child owns the terminal", async () => {
+		const { child, result } = startHandoff()
+		process.stdout.write("stdout-during")
+		process.stderr.write("stderr-during")
+		child.emit("exit", 0, null)
+		await result
+
+		expect(log).toEqual(FULL_LIFECYCLE)
+		expect(stderrWrites).toEqual([])
+	})
+
+	it.each([
+		["success", "exit"],
+		["spawn error", "error"],
+	])("restores stdout and stderr writers after %s", async (_name, event) => {
+		const { child, result } = startHandoff()
+		if (event === "exit") child.emit("exit", 0, null)
+		else child.emit("error", new Error("spawn failed"))
+		await result.catch(() => undefined)
+
+		process.stdout.write("stdout-after")
+		process.stderr.write("stderr-after")
+		expect(log.at(-1)).toBe("write:stdout-after")
+		expect(stderrWrites).toEqual(["stderr-after"])
+	})
+})

@@ -4,12 +4,13 @@ import { authenticateWorkspace } from "../../../sandbox/cloud/auth.js"
 import { RemoteAuthError, type WorkspaceCredentials } from "../../../sandbox/cloud/types.js"
 import { getGitRemoteHost } from "../../../sandbox/git-credentials.js"
 import { WorkerClient } from "../../../sandbox/worker/client.js"
+import { getSideChatHost } from "../../side-chat/harness.js"
 import { SANDBOX_USER } from "../provisioning/constants.js"
 import { provisionGitCredential } from "../provisioning/git-provision.js"
 import { buildProxyCommand } from "../provisioning/proxy-command.js"
 import { buildSshProxyEnv } from "../provisioning/sandbox-ssh.js"
 import type { TeleportContext } from "../types.js"
-import { runChildWithTTYHandoff as runChildWithTTYHandoffImpl } from "../ui/tty-handoff.js"
+import { type HandoffTui, runChildWithTTYHandoff as runChildWithTTYHandoffImpl } from "../ui/tty-handoff.js"
 import { authFailureMessage, info, refuse, status, warn } from "./errors.js"
 import { resolveWorkspaceRef } from "./workspace-ref.js"
 
@@ -17,6 +18,7 @@ type RunChildFn = typeof runChildWithTTYHandoffImpl
 
 export interface RunTerminalInternals {
 	_runChildWithTTYHandoff?: RunChildFn
+	_getTui?: () => HandoffTui | undefined
 }
 
 const USAGE_HINT = "Usage: /terminal <workspace>"
@@ -33,6 +35,12 @@ export async function runTerminal(
 		refuse(ctx, USAGE_HINT)
 	}
 	const rawRef = tokens[0]
+
+	// ssh needs the real TTY, which only the interactive TUI can hand over.
+	const tui = internals._getTui ? internals._getTui() : getSideChatHost()?.ui
+	if (!tui) {
+		refuse(ctx, "/terminal needs the interactive terminal.")
+	}
 
 	if (!ctx.credentials.token) {
 		refuse(ctx, "No credentials configured. Run `kimchi` and sign in (API key or SSO).")
@@ -89,7 +97,13 @@ export async function runTerminal(
 	info(ctx, `Connecting to ${workspaceId.slice(0, 8)}…`)
 	let code = 0
 	try {
-		code = await runChild({ cmd: "ssh", args: sshArgs, env, signal: ctx.signal })
+		code = await runChild({
+			cmd: "ssh",
+			args: sshArgs,
+			env,
+			signal: ctx.signal,
+			tui,
+		})
 	} catch (err) {
 		refuse(ctx, `Failed to launch ssh: ${err instanceof Error ? err.message : String(err)}`)
 	}

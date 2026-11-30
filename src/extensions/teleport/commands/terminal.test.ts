@@ -9,6 +9,7 @@ const {
 	buildProxyCommandMock,
 	listWorkspacesMock,
 	verifyApiKeyMock,
+	getTuiMock,
 } = vi.hoisted(() => ({
 	authMock: vi.fn(),
 	getGitRemoteHostMock: vi.fn(),
@@ -17,6 +18,7 @@ const {
 	buildProxyCommandMock: vi.fn(),
 	listWorkspacesMock: vi.fn(),
 	verifyApiKeyMock: vi.fn(),
+	getTuiMock: vi.fn(),
 }))
 
 vi.mock("../../../sandbox/cloud/auth.js", () => ({ authenticateWorkspace: authMock }))
@@ -33,7 +35,12 @@ vi.mock("../provisioning/proxy-command.js", () => ({ buildProxyCommand: buildPro
 import { RemoteAuthError } from "../../../sandbox/cloud/types.js"
 import type { TeleportContext } from "../types.js"
 import { TeleportRefusal } from "./errors.js"
-import { runTerminal } from "./terminal.js"
+import { runTerminal as runTerminalImpl } from "./terminal.js"
+
+const runTerminal: typeof runTerminalImpl = (rawArgs, ctx, internals = {}) =>
+	runTerminalImpl(rawArgs, ctx, { _getTui: getTuiMock, ...internals })
+
+const LIVE_TUI = { stop: vi.fn(), start: vi.fn(), requestRender: vi.fn() }
 
 const CREDS = {
 	connectToken: "tok-1",
@@ -105,6 +112,7 @@ beforeEach(() => {
 	buildProxyCommandMock.mockReset().mockReturnValue("kimchi --ssh-proxy %h")
 	listWorkspacesMock.mockReset().mockResolvedValue([])
 	verifyApiKeyMock.mockReset().mockResolvedValue("org-1")
+	getTuiMock.mockReset().mockReturnValue(LIVE_TUI)
 })
 
 describe("runTerminal", () => {
@@ -163,6 +171,29 @@ describe("runTerminal", () => {
 			"sandbox@h.example",
 		])
 		expect(call.env.AUTH_TOKEN).toBeUndefined()
+	})
+
+	it("hands the live TUI to the terminal handoff", async () => {
+		const { ctx } = makeCtx()
+		const runChild = vi.fn().mockResolvedValue(0)
+
+		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, { _runChildWithTTYHandoff: runChild })
+
+		expect(runChild.mock.calls[0][0].tui).toBe(LIVE_TUI)
+	})
+
+	it("refuses without a live TUI and does not authenticate or start ssh", async () => {
+		getTuiMock.mockReturnValue(undefined)
+		const { ctx, ui } = makeCtx()
+		const runChild = vi.fn().mockResolvedValue(0)
+
+		await expect(
+			runTerminal("33333333-3333-4333-8333-333333333333", ctx, { _runChildWithTTYHandoff: runChild }),
+		).rejects.toBeInstanceOf(TeleportRefusal)
+		expect(ui.notify).toHaveBeenCalledWith("/terminal needs the interactive terminal.", "error")
+		expect(authMock).not.toHaveBeenCalled()
+		expect(listWorkspacesMock).not.toHaveBeenCalled()
+		expect(runChild).not.toHaveBeenCalled()
 	})
 
 	it("refuses with the empty-workspaces message when no arg and the account has no workspaces", async () => {
