@@ -21,8 +21,8 @@ and does not require the experimental flag. All `--review*` switches and
 ## Change trust and ordinary execution
 
 Change trust selects whether repository code may run. It is not a permission
-bypass: every executing reviewer, verifier, and focused command uses the
-standard worker gate and inherits the session's mode, allow/deny rules, hard
+bypass: every executing lens, orchestrator, follow-up, and focused command uses
+the standard worker gate and inherits the session's mode, allow/deny rules, hard
 blocks, classifier, danger setting, and parent prompt queue.
 
 - A working tree or local branch in a trusted project executes without an
@@ -54,10 +54,13 @@ uses the applicable question:
   while reviewing this exact change?”
 
 It warns that repository code may be installed and run with normal network,
-user caches, toolchains, and environment access. Static reviewers get only
-`read`, `grep`, `find`, and coordinator submission tools—no Bash, write/edit, or
-other command tools. Executing lenses use focused tests/reproductions rather
-than a full build or full test suite, and record exact commands and results.
+user caches, toolchains, and environment access. Static orchestrator, lenses,
+and follow-ups get only `read`, `grep`, `find`, and coordinator panel/submission
+tools—no Bash, write/edit, or other command tools. Executing lenses use focused
+tests/reproductions rather than a full build or full test suite and record exact
+commands and results. One orchestrator sets up worktrees, reviews findings, and
+may run relevant tests as ordinary background Bash; see
+[review-orchestrator.md](review-orchestrator.md).
 
 Fresh local runs write `state/trust.json` with the execution decision, basis,
 project/provenance classification, invocation kind, and pinned identity. It
@@ -149,9 +152,9 @@ kimchi -p --mode json --review --review-writer final \
   '/review --manifest <absolute-manifest-path>'
 ```
 
-Reviewer and reconciler sessions are saved like other subagent sessions in the
-parent session's directory and link back to that parent. They are not saved when
-the parent uses `--no-session`.
+Lens, orchestrator, and follow-up sessions are saved like other subagent
+sessions in the parent session's directory and link back to that parent. They
+are not saved when the parent uses `--no-session`.
 
 `--lens`, repeated `--lens`, `--all`, and `--concurrency` compose with
 `--manifest`; local target options do not. Manifest directories must exactly
@@ -177,8 +180,9 @@ kimchi -p --mode json --session <id> --review --review-writer final \
 
 Wrap-up is accepted only after a `resume` session start. The new manifest must
 match the saved panel's base/head, canonical checkout, context, and output
-identity. Its new deadline supersedes the saved deadline. No reviewer is
-restarted. Saved candidates are reused, a missing summary is recovered, and
+identity. Its new deadline supersedes the saved deadline. The persisted
+orchestrator resumes with durable candidates; unfinished lenses and background
+commands are not implicitly restarted. A missing summary is recovered, and
 repeated finalization preserves final IDs and counts. Fresh startup validates
 the manifest before atomically creating an empty `findings/final.jsonl`;
 existing interrupted checkpoints are not truncated during wrap-up.
@@ -200,7 +204,7 @@ as:
 ```
 
 Events are delta usage aggregated per child writer and actual provider/model.
-Reconciliation uses writer `reconciliation`. Normal flushes occur at reserve,
+The final orchestrator uses writer `orchestrator`. Normal flushes occur at reserve,
 finalization, and cleanup; TERM also triggers reserve/final flushes. Subscriptions
 and flushed ledgers prevent double counting. A callback at the deadline that
 cannot be synchronously enqueued is dropped and reported rather than awaited.
@@ -217,8 +221,10 @@ fires at deadline + 60 s − 3 s after flushing extension output. Other print
 sessions retain upstream TERM behavior. Aborted cleanup is capped by the earlier
 of the manifest deadline and one post-abort settlement second.
 
-Reviewer commands are ordinary subagent Bash processes with generic descendant
-lifecycle cleanup. There is no review-owned offline/proxy/package-manager
+Lens, follow-up, and orchestrator commands are ordinary subagent Bash
+processes with generic descendant lifecycle cleanup. Background commands left
+by the orchestrator are stopped at final submission or session shutdown. There
+is no review-owned offline/proxy/package-manager
 rewriting, network wrapper, or serialized command queue. Commands inherit the
 invoking environment, user caches, toolchains, and network. When the supplied
 headless environment contains values such as `GOTOOLCHAIN=local`,

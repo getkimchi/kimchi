@@ -139,16 +139,63 @@ export function reviewResponseScripts(options: { partial?: boolean; finding?: bo
 			{ match: (request) => requestText(request).includes("REVIEW_LENS spec"), stream: ["Spec submitted."], usage },
 		)
 	}
-	scripts.push({
-		match: (request) => requestText(request).includes("semantic review reconciler"),
-		stream: [JSON.stringify(reconciliation(options.finding === true))],
-		usage: { prompt_tokens: 17, completion_tokens: 3 },
-	})
-	return scripts
+	return [...scripts, ...reviewOrchestratorResponseScripts(options.finding === true)]
+}
+
+export function reviewOrchestratorResponseScripts(withFinding: boolean): FakeResponseScript[] {
+	const matchesOrchestrator = (request: { body: unknown }) =>
+		requestText(request).includes("You are the review orchestrator")
+	const usage = { prompt_tokens: 17, completion_tokens: 3 }
+	const hasDone = (request: { body: unknown }) =>
+		requestText(request).includes('"done":true') || requestText(request).includes('done\\":true')
+	return [
+		{
+			match: (request) => matchesOrchestrator(request) && !requestText(request).includes('"role":"tool"'),
+			toolCalls: [
+				{
+					id: "call_orchestrator_start_lenses",
+					function: { name: "start_lenses", arguments: JSON.stringify({ notes: [] }) },
+				},
+			],
+			usage,
+		},
+		{
+			match: (request) => matchesOrchestrator(request) && !hasDone(request),
+			toolCalls: [
+				{
+					id: "call_orchestrator_wait_for_lenses",
+					function: { name: "wait_for_lenses", arguments: JSON.stringify({ timeout_seconds: 1 }) },
+				},
+			],
+			usage,
+		},
+		{
+			match: (request) => matchesOrchestrator(request) && hasDone(request),
+			toolCalls: [
+				{
+					id: "call_orchestrator_submit_reconciliation",
+					function: { name: "submit_reconciliation", arguments: JSON.stringify(reconciliation(withFinding)) },
+				},
+			],
+			usage,
+		},
+	]
 }
 
 function reconciliation(withFinding: boolean): Record<string, unknown> {
-	if (!withFinding) return { schema_version: "review-reconciliation/v1", findings: [], decisions: [], threads: [] }
+	if (!withFinding) {
+		return {
+			schema_version: "review-reconciliation/v1",
+			findings: [],
+			decisions: [],
+			threads: [],
+			orchestration: {
+				summary: "Fixture orchestration complete.",
+				suite_outcome: { status: "not_run", note: "No relevant fixture tests were requested." },
+				unresolved_questions: [],
+			},
+		}
+	}
 	return {
 		schema_version: "review-reconciliation/v1",
 		findings: [
@@ -167,6 +214,11 @@ function reconciliation(withFinding: boolean): Record<string, unknown> {
 			},
 		],
 		threads: [],
+		orchestration: {
+			summary: "Fixture orchestration complete.",
+			suite_outcome: { status: "not_run", note: "No relevant fixture tests were requested." },
+			unresolved_questions: [],
+		},
 	}
 }
 

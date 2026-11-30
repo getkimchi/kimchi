@@ -11,6 +11,7 @@ import {
 	REVIEW_VALUE_FILE,
 	type ReviewInterruptionFixture,
 	reviewInterruptionResponseScript,
+	reviewOrchestratorResponseScripts,
 	reviewResponseScripts,
 	reviewStaticExecutionProbe,
 	reviewStaticExecutionResponse,
@@ -145,7 +146,10 @@ for (const cancellationKey of ["Escape", "Ctrl+C"] as const) {
 					interruption = createReviewInterruptionFixture(homeDir)
 					seedReviewRepository(workDir)
 				},
-				responses: [reviewInterruptionResponseScript(() => requiredInterruption().toolArguments)],
+				responses: [
+					reviewInterruptionResponseScript(() => requiredInterruption().toolArguments),
+					...reviewOrchestratorResponseScripts(false),
+				],
 			},
 			async (fixture) => {
 				try {

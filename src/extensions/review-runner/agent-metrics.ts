@@ -3,12 +3,13 @@ import type { ModelUsage } from "../agents/manager/usage.js"
 import type { ReviewWorktree } from "./types.js"
 
 export type ReviewModelUsage = ModelUsage
+export type ReviewAgentRole = "lens" | "orchestrator" | "follow-up"
 
 export interface ReviewAgentRunMetric {
 	runId: string
 	sequence: number
 	writer: string
-	role: "lens" | "verifier"
+	role: ReviewAgentRole
 	worktreePath: string
 	sessionId?: string
 	sessionFile?: string
@@ -78,7 +79,7 @@ export function createReviewAgentMetric(options: {
 	runId: string
 	sequence: number
 	writer: string
-	kind?: "verifier"
+	role: ReviewAgentRole
 	worktree: ReviewWorktree
 	sessionId?: string
 	sessionFile?: string
@@ -94,7 +95,7 @@ export function createReviewAgentMetric(options: {
 		runId: options.runId,
 		sequence: options.sequence,
 		writer: options.writer,
-		role: options.kind === "verifier" ? "verifier" : "lens",
+		role: options.role,
 		worktreePath: options.worktree.path,
 		...(options.sessionId ? { sessionId: options.sessionId } : {}),
 		...(options.sessionFile ? { sessionFile: options.sessionFile } : {}),

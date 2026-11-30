@@ -1,7 +1,7 @@
 import type { ResolvedReviewScope, ResolvedReviewTarget } from "../review-targets/types.js"
 
 export type ReviewRevision = "base" | "head"
-export type ReviewCheckoutKind = "reviewer" | "verifier"
+export type ReviewCheckoutKind = "reviewer" | "orchestrator" | "follow-up"
 
 export interface ReviewWorktreeOptions {
 	/** Stage 2's resolved target. Its snapshot ref is released only after pool cleanup. */

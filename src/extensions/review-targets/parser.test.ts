@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { REVIEW_LENSES, resolveReviewPanel } from "../review-panel/lenses.js"
 import { parseReviewTargetArgs } from "./parser.js"
 
-const defaultPanel = { lenses: [], all: false, concurrency: 2 }
+const defaultPanel = { lenses: [], all: false }
 
 describe("review target parser", () => {
 	it("parses every stage 2 invocation with the default panel", () => {

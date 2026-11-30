@@ -1,4 +1,4 @@
-import { assertReviewLensId, DEFAULT_REVIEW_CONCURRENCY, type ReviewLensId } from "../review-panel/lenses.js"
+import { assertReviewLensId, type ReviewLensId } from "../review-panel/lenses.js"
 import type { ParsedReviewRequest, ReviewPanelParseResult } from "./types.js"
 import { ReviewTargetError } from "./types.js"
 
@@ -30,7 +30,7 @@ function extractPanelOptions(args: readonly string[]): {
 	const targetArgs: string[] = []
 	const lenses: ReviewLensId[] = []
 	let all = false
-	let concurrency = DEFAULT_REVIEW_CONCURRENCY
+	let concurrency: number | undefined
 	let sawConcurrency = false
 	for (let index = 0; index < args.length; index += 1) {
 		const argument = args[index]
@@ -68,7 +68,7 @@ function extractPanelOptions(args: readonly string[]): {
 }
 
 function bareRequest(fetch: boolean): ParsedReviewRequest {
-	return { kind: "bare", fetch, panel: { lenses: [], all: false, concurrency: DEFAULT_REVIEW_CONCURRENCY } }
+	return { kind: "bare", fetch, panel: { lenses: [], all: false } }
 }
 
 function parseTargetOnlyArgs(args: readonly string[]): ParsedReviewRequest {

@@ -29,6 +29,11 @@ export const FINDING_TEXT_LIMITS = {
 	explanation: 2000,
 	suggestion: 500,
 } as const
+export const FINDING_DRAFT_TARGETS: Partial<Record<keyof typeof FINDING_TEXT_LIMITS, number>> = {
+	description: 200,
+	explanation: 1600,
+	suggestion: 400,
+}
 
 const COMMENTABLE_LINES_SCHEMA_VERSION = "commentable-lines/v1"
 const COMMENTS_SCHEMA_VERSION = "review-comments/v1"
@@ -160,6 +165,13 @@ export interface ReviewSubmitContext extends ReviewDirectories {
 	beforeRelease?: () => void | Promise<void>
 }
 
+export interface SubmitFieldError {
+	field: string
+	message: string
+	limit?: number
+	actual_length?: number
+}
+
 export interface SubmitResult {
 	accepted: boolean
 	message: string
@@ -175,6 +187,7 @@ export interface SubmitResult {
 	summary_required?: boolean
 	file_reason?: string
 	actual_length?: number
+	errors?: SubmitFieldError[]
 }
 
 interface CommentableRange {
@@ -260,9 +273,14 @@ function validateFindingText(value: unknown, field: keyof typeof FINDING_TEXT_LI
 	const length = Array.from(value.trim()).length
 	const limit = FINDING_TEXT_LIMITS[field]
 	if (length < 1 || length > limit) {
+		const draftingTarget = FINDING_DRAFT_TARGETS[field]
+		const rewrite =
+			draftingTarget === undefined
+				? `Rewrite ${field} to fit the limit without dropping essential information.`
+				: `Start a fresh rewrite of ${field} toward the ${draftingTarget}-code-point drafting target instead of trimming the rejected text; keep essential information.`
 		return rejected(
 			"invalid_field",
-			`${field} must contain 1 to ${limit} Unicode code points after trimming; actual length is ${length}. Rewrite ${field} to fit the limit without dropping essential information.`,
+			`${field} must contain 1 to ${limit} Unicode code points after trimming; actual length is ${length}. ${rewrite}`,
 			{ field, limit, actual_length: length },
 		)
 	}
@@ -666,9 +684,26 @@ function anchorError(filePath: string, line: number, file: CommentableFile): Sub
 function validateFindingValues(input: FindingInput): SubmitResult | undefined {
 	const pathError = validateString(input.path, "path", 4096)
 	if (pathError) return pathError
+	const textErrors: SubmitFieldError[] = []
 	for (const field of ["title", "description", "explanation", "suggestion"] as const) {
 		const error = validateFindingText(input[field], field)
-		if (error) return error
+		if (error) {
+			textErrors.push({
+				field,
+				message: error.message,
+				...(error.limit === undefined ? {} : { limit: error.limit }),
+				...(error.actual_length === undefined ? {} : { actual_length: error.actual_length }),
+			})
+		}
+	}
+	const firstTextError = textErrors[0]
+	if (firstTextError) {
+		return rejected("invalid_field", textErrors.map((error) => error.message).join("\n"), {
+			field: firstTextError.field,
+			...(firstTextError.limit === undefined ? {} : { limit: firstTextError.limit }),
+			...(firstTextError.actual_length === undefined ? {} : { actual_length: firstTextError.actual_length }),
+			errors: textErrors,
+		})
 	}
 	const lineError = validateInteger(input.line, "line", 1, MAX_CONSUMER_INT32)
 	if (lineError) return lineError

@@ -8,6 +8,7 @@ import {
 	REVIEW_VALUE_FILE,
 	type ReviewInterruptionFixture,
 	reviewInterruptionResponseScript,
+	reviewOrchestratorResponseScripts,
 	reviewResponseScripts,
 	reviewStaticExecutionProbe,
 	reviewStaticExecutionResponse,
@@ -217,7 +218,10 @@ describe("ACP review command", () => {
 			}
 			fixture = await startAcpFixture({
 				artifactName: "acp-review-command-cancel",
-				responses: [reviewInterruptionResponseScript(() => requiredInterruption().toolArguments)],
+				responses: [
+					reviewInterruptionResponseScript(() => requiredInterruption().toolArguments),
+					...reviewOrchestratorResponseScripts(false),
+				],
 				seedHome: (homeDir, workDir) => {
 					interruption = createReviewInterruptionFixture(homeDir)
 					seedReviewRepository(workDir)

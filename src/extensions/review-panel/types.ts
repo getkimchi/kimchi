@@ -16,11 +16,12 @@ export const REVIEW_RECONCILIATION_REQUEST_VERSION = "review-reconciliation-requ
 export const REVIEW_RECONCILIATION_VERSION = "review-reconciliation/v1"
 
 export type ReviewLensStatus = "queued" | "running" | "submitted" | "failed" | "cancelled"
-export type ReviewPanelPhase = "reviewing" | "reserve" | "reconciling" | "complete"
+export type ReviewPanelPhase = "setup" | "reviewing" | "reserve" | "reconciling" | "complete"
 
 export interface ReviewPanelCandidate {
 	id: string
-	lens: ReviewLensId
+	/** Fixed lens ID or bounded follow-up writer ID. */
+	lens: string
 	finding: ReviewFindingRecord
 }
 
@@ -42,9 +43,18 @@ export interface ReconciliationDecision {
 	reason: string
 }
 
-export interface ReconciliationFinding extends Omit<FindingInput, "derived_from"> {
+export interface ReconciliationFinding
+	extends Omit<FindingInput, "derived_from" | "path" | "line" | "description" | "explanation" | "suggestion" | "type"> {
 	id: string
 	candidate_ids: string[]
+	path?: FindingInput["path"]
+	line?: FindingInput["line"]
+	description?: FindingInput["description"]
+	explanation?: FindingInput["explanation"]
+	suggestion?: FindingInput["suggestion"]
+	type?: FindingInput["type"]
+	/** Evidence-based rationale required for retained single-candidate body corrections. */
+	correction_reason?: string
 }
 
 export interface ReconciliationThread {
@@ -63,6 +73,13 @@ export interface SemanticReconciliation {
 	findings: ReconciliationFinding[]
 	decisions: ReconciliationDecision[]
 	threads: ReconciliationThread[]
+	orchestration?: {
+		summary: string
+		suite_outcome: { status: "full" | "partial" | "not_run"; note: string }
+		unresolved_questions: string[]
+		/** Stable writer-local environment gap IDs resolved by orchestrator verification. */
+		resolved_environment_gaps?: string[]
+	}
 }
 
 export interface ReviewReconciliationState {
@@ -92,6 +109,8 @@ export interface ReviewPanelRunState {
 		}>
 		requestedConcurrency: number
 		slotCount: number
+		/** Why this run selected its effective worker count. */
+		concurrencyReason?: string
 	}
 	lenses: ReviewLensRunState[]
 	candidates: ReviewPanelCandidate[]
@@ -150,7 +169,6 @@ export interface RunReviewPanelOptions extends ReviewPanelSelectionInput {
 	onUsageDropped?: (dropped: ReviewPanelDroppedUsage) => void
 	parentToolCallId?: string
 	agent?: ReviewPanelModelOptions
-	reconciliationAgent?: ReviewPanelModelOptions
 	/** Override only for a test-owned worktree parent. */
 	rootDir?: string
 	/** @internal Real ReviewRunner with a deterministic child-script seam used by offline tests. */
@@ -187,7 +205,7 @@ export interface WrapUpReviewPanelOptions {
 	onChildUsage?: (usage: ReviewPanelChildUsage, signal: AbortSignal) => void | Promise<void>
 	onUsageDropped?: (dropped: ReviewPanelDroppedUsage) => void
 	parentToolCallId?: string
-	reconciliationAgent?: ReviewPanelModelOptions
+	agent?: ReviewPanelModelOptions
 	rootDir?: string
 	/** @internal */ spawnAgent?: ReviewAgentSpawner
 	/** @internal Test-only bound used while cancelling same-process abandoned children; production allows one second. */

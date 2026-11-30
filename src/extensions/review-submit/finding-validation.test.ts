@@ -77,6 +77,38 @@ describe("review-finding/v1 field validation", () => {
 		expect(Array.from(record[field] as string)).toHaveLength(limit)
 	})
 
+	it("asks for a fresh description rewrite toward the drafting target instead of trimming", async () => {
+		const result = await submitRaw({
+			...validFinding(),
+			description: "d".repeat(FINDING_TEXT_LIMITS.description + 1),
+		})
+
+		expect(result).toMatchObject({ accepted: false, field: "description", actual_length: 251 })
+		expect(result.message).toContain("Start a fresh rewrite of description toward the 200-code-point drafting target")
+		expect(result.message).toContain("instead of trimming the rejected text")
+	})
+
+	it("returns every finding text field error with exact lengths and limits together", async () => {
+		const result = await submitRaw({
+			...validFinding(),
+			title: "t".repeat(FINDING_TEXT_LIMITS.title + 1),
+			description: "d".repeat(FINDING_TEXT_LIMITS.description + 1),
+			explanation: "e".repeat(FINDING_TEXT_LIMITS.explanation + 1),
+			suggestion: "s".repeat(FINDING_TEXT_LIMITS.suggestion + 1),
+		})
+
+		expect(result).toMatchObject({ accepted: false, reason: "invalid_field", field: "title" })
+		expect(result.errors).toEqual([
+			{ field: "title", message: expect.any(String), limit: 80, actual_length: 81 },
+			{ field: "description", message: expect.any(String), limit: 250, actual_length: 251 },
+			{ field: "explanation", message: expect.any(String), limit: 2000, actual_length: 2001 },
+			{ field: "suggestion", message: expect.any(String), limit: 500, actual_length: 501 },
+		])
+		for (const field of ["title", "description", "explanation", "suggestion"]) {
+			expect(result.message).toContain(field)
+		}
+	})
+
 	it.each([
 		"line\nbreak",
 		"carriage\rreturn",

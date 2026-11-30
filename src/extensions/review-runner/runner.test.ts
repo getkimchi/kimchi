@@ -220,6 +220,29 @@ describe("review runner writer and worktree isolation", () => {
 		})
 	})
 
+	it("gives each review role an explicit turn cap", async () => {
+		const target = await branchTarget(repo, join(sandbox, "review-context"))
+		const received: RunOptions[] = []
+		runner = await ReviewRunner.create({
+			ctx: createContext({ cwd: repo }),
+			pi: createExtensionApi().api,
+			target,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: true,
+			spawnAgent: async ({ options }): Promise<RunResult> => {
+				received.push(options)
+				return completedRun("done")
+			},
+		})
+
+		await runner.spawnReviewer({ id: "spec", prompt: "spec" })
+		await runner.spawnFollowUp({ id: "follow-up-1", revision: "head", prompt: "follow up" })
+		await runner.spawnOrchestrator({ id: "orchestrator", prompt: "orchestration" })
+
+		expect(received.map((options) => options.maxTurns)).toEqual([80, 80, 120])
+	})
+
 	it("writes durable session headers while every lens and verifier runs in its worktree", async () => {
 		const target = await branchTarget(repo, join(sandbox, "review-context"))
 		const parentSessionDir = join(sandbox, "parent-sessions")
@@ -256,7 +279,7 @@ describe("review runner writer and worktree isolation", () => {
 				const writer = options.description?.replace("Review writer ", "") ?? ""
 				spawns.push({ writer, cwd: options.cwd, sessionFile: options.sessionFile, sessionDir: options.sessionDir })
 				options.onToolActivity?.({
-					toolName: writer === "reconciliation" ? "submit_reconciliation" : "submit_summary",
+					toolName: writer === "orchestrator" ? "submit_reconciliation" : "submit_summary",
 					status: "completed",
 					rawOutput: { details: { accepted: true } },
 				})
@@ -302,12 +325,12 @@ describe("review runner writer and worktree isolation", () => {
 		const runs = [
 			await runner.spawnReviewer({ id: "spec", prompt: "spec" }),
 			await runner.spawnReviewer({ id: "standards", prompt: "standards" }),
-			await runner.spawnVerifier({ id: "reconciliation", prompt: "reconciliation" }),
+			await runner.spawnOrchestrator({ id: "orchestrator", prompt: "orchestration" }),
 		]
 		const worktreePaths = runs.map((run) => run.worktree.path)
 		const metrics = (await readReviewAgentMetrics(outputDir)).sort((left, right) => left.sequence - right.sequence)
 
-		expect(spawns.map((spawn) => spawn.writer)).toEqual(["spec", "standards", "reconciliation"])
+		expect(spawns.map((spawn) => spawn.writer)).toEqual(["spec", "standards", "orchestrator"])
 		for (const [index, spawn] of spawns.entries()) {
 			expect(spawn.cwd).toBe(worktreePaths[index])
 			expect(spawn.sessionDir).toBe(parentSessionDir)
@@ -361,7 +384,7 @@ describe("review runner writer and worktree isolation", () => {
 			)
 			expect(metrics[index]?.durationSeconds).toBe((metrics[index]?.durationMs ?? 0) / 1000)
 		}
-		expect(metrics.map((metric) => metric.role)).toEqual(["lens", "lens", "verifier"])
+		expect(metrics.map((metric) => metric.role)).toEqual(["lens", "lens", "orchestrator"])
 		expect(metrics.map((metric) => metric.sequence)).toEqual([1, 2, 3])
 		expect(new Set(metrics.map((metric) => metric.runId)).size).toBe(1)
 		expect(new Set(metrics.map((metric) => reviewAgentMetricPath(outputDir, metric))).size).toBe(3)
@@ -404,7 +427,7 @@ describe("review runner writer and worktree isolation", () => {
 		expect(lens.metric.firstSubmittedAt).toBe("1970-01-01T00:00:20.000Z")
 	})
 
-	it("passes no session paths when the parent has no session file", async () => {
+	it("persists child sessions under the run directory when the parent has no session file", async () => {
 		const target = await branchTarget(repo, join(sandbox, "review-context"))
 		const parentSessionDir = join(sandbox, "in-memory-parent")
 		mkdirSync(parentSessionDir)
@@ -427,22 +450,28 @@ describe("review runner writer and worktree isolation", () => {
 
 		const results = [
 			await runner.spawnReviewer({ id: "spec", prompt: "spec" }),
-			await runner.spawnVerifier({ id: "reconciliation", prompt: "reconciliation" }),
+			await runner.spawnOrchestrator({ id: "orchestrator", prompt: "orchestration" }),
 		]
 
+		const sessionDir = join(outputDir, "state", "sessions")
 		expect(received).toHaveLength(2)
 		for (const result of results) {
-			expect(result.metric).not.toHaveProperty("sessionId")
-			expect(result.metric).not.toHaveProperty("sessionFile")
+			expect(result.metric.sessionId).toEqual(expect.any(String))
+			expect(result.metric.sessionFile).toEqual(expect.any(String))
+			expect(result.sessionFile).toBe(result.metric.sessionFile)
+			expect(existsSync(result.sessionFile ?? "")).toBe(true)
 		}
 		for (const options of received) {
-			expect(options).not.toHaveProperty("sessionFile")
-			expect(options).not.toHaveProperty("sessionDir")
+			expect(options.sessionDir).toBe(sessionDir)
+			expect(dirname(options.sessionFile ?? "")).toBe(sessionDir)
+			const header = JSON.parse(readFileSync(options.sessionFile ?? "", "utf8").split("\n")[0])
+			expect(header).toMatchObject({ type: "session", cwd: repo })
+			expect(header).not.toHaveProperty("parentSession")
 		}
 		expect(readdirSync(parentSessionDir)).toEqual([])
 	})
 
-	it("passes no session paths when a fresh parent's allocated file is not flushed yet", async () => {
+	it("uses the run session directory when a fresh parent's allocated file is not flushed yet", async () => {
 		const target = await branchTarget(repo, join(sandbox, "review-context"))
 		const parentSessionDir = join(sandbox, "fresh-parent")
 		const parentSessionFile = join(parentSessionDir, "allocated.jsonl")
@@ -468,8 +497,10 @@ describe("review runner writer and worktree isolation", () => {
 			responseText: "done",
 		})
 		expect(received).toHaveLength(1)
-		expect(received[0]).not.toHaveProperty("sessionFile")
-		expect(received[0]).not.toHaveProperty("sessionDir")
+		const sessionDir = join(outputDir, "state", "sessions")
+		expect(received[0].sessionDir).toBe(sessionDir)
+		expect(dirname(received[0].sessionFile ?? "")).toBe(sessionDir)
+		expect(existsSync(received[0].sessionFile ?? "")).toBe(true)
 		expect(existsSync(parentSessionFile)).toBe(false)
 		expect(readdirSync(parentSessionDir)).toEqual([])
 	})

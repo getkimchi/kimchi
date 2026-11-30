@@ -1,4 +1,5 @@
 import { ReviewTargetError } from "../review-targets/types.js"
+import { type ReviewResources, reviewConcurrencyForResources } from "./resources.js"
 
 export type ReviewLensId = "spec" | "standards" | "operational" | "adversarial" | "security"
 
@@ -11,7 +12,7 @@ export interface ReviewPanelArguments {
 	/** Explicit --lens values, deduplicated in command-line order. Empty means the default panel unless all is set. */
 	lenses: ReviewLensId[]
 	all: boolean
-	concurrency: number
+	concurrency?: number
 }
 
 export interface ReviewPanelSelectionInput {
@@ -29,6 +30,7 @@ export interface ResolvedReviewPanel {
 	lenses: SelectedReviewLens[]
 	requestedConcurrency: number
 	slotCount: number
+	concurrencyReason: string
 }
 
 export const DEFAULT_REVIEW_PANEL = ["spec", "standards", "operational", "adversarial"] as const
@@ -79,13 +81,15 @@ export function assertReviewLensId(value: string): ReviewLensId {
 }
 
 /** Resolve CLI-style selection without consulting reviewed-tree input. */
-export function resolveReviewPanel(input: ReviewPanelSelectionInput = {}): ResolvedReviewPanel {
+export function resolveReviewPanel(
+	input: ReviewPanelSelectionInput = {},
+	resources?: ReviewResources,
+): ResolvedReviewPanel {
 	const explicit = [...new Set(input.lenses ?? [])]
 	for (const lens of explicit) assertReviewLensId(lens)
 	if (input.all && explicit.length > 0)
 		throw new ReviewTargetError("invalid_arguments", "--lens cannot be combined with --all.")
-	const concurrency = input.concurrency ?? DEFAULT_REVIEW_CONCURRENCY
-	if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
+	if (input.concurrency !== undefined && (!Number.isSafeInteger(input.concurrency) || input.concurrency < 1)) {
 		throw new ReviewTargetError("invalid_arguments", "--concurrency must be a positive integer.")
 	}
 	const reasons = new Map<ReviewLensId, string[]>()
@@ -107,5 +111,17 @@ export function resolveReviewPanel(input: ReviewPanelSelectionInput = {}): Resol
 		writer: lens.id,
 		reasons: reasons.get(lens.id) ?? [],
 	}))
-	return { lenses, requestedConcurrency: concurrency, slotCount: Math.min(concurrency, lenses.length) }
+	const automatic =
+		input.concurrency === undefined && resources ? reviewConcurrencyForResources(resources, lenses.length) : undefined
+	const concurrency = input.concurrency ?? automatic?.slotCount ?? DEFAULT_REVIEW_CONCURRENCY
+	const concurrencyReason =
+		input.concurrency !== undefined
+			? `Explicit --concurrency ${input.concurrency}.`
+			: (automatic?.reason ?? `Default concurrency ${DEFAULT_REVIEW_CONCURRENCY}.`)
+	return {
+		lenses,
+		requestedConcurrency: concurrency,
+		slotCount: Math.min(concurrency, lenses.length),
+		concurrencyReason,
+	}
 }

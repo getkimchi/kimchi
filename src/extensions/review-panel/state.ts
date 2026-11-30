@@ -64,13 +64,14 @@ function assertState(value: unknown): asserts value is ReviewPanelRunState {
 		configured.add(lensId)
 	}
 	const ids = new Set<string>()
-	const nextSeqByLens = new Map<ReviewLensId, number>()
+	const nextSeqByLens = new Map<string, number>()
 	for (const candidate of value.candidates) {
 		if (!object(candidate) || typeof candidate.id !== "string" || ids.has(candidate.id)) {
 			throw new Error("Review panel state has an invalid or duplicate candidate ID.")
 		}
 		const lensId = String(candidate.lens)
-		if (!isReviewLensId(lensId) || !configured.has(lensId) || !object(candidate.finding)) {
+		const validSource = configured.has(lensId as ReviewLensId) || /^follow-up-[1-3]$/.test(lensId)
+		if (!validSource || !object(candidate.finding)) {
 			throw new Error(`Review panel candidate ${candidate.id} has no valid source lens or finding.`)
 		}
 		if (candidate.finding.id !== candidate.id || candidate.finding.writer !== candidate.lens) {
@@ -192,10 +193,11 @@ export function createInitialPanelState(
 		panel: {
 			lenses: [...args.lenses],
 			all: args.all,
-			concurrency: args.concurrency,
+			concurrency: args.concurrency ?? selection.requestedConcurrency,
 			resolved: selection.lenses.map((lens) => structuredClone(lens)),
 			requestedConcurrency: selection.requestedConcurrency,
 			slotCount: selection.slotCount,
+			concurrencyReason: selection.concurrencyReason,
 		},
 		lenses: selection.lenses.map((lens) => ({
 			id: lens.id,

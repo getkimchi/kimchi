@@ -25,7 +25,11 @@ import type { ReviewPanelCandidate } from "./types.js"
 export function reviewPanelPaths(outputDir: string) {
 	return {
 		statePath: join(outputDir, "state", "panel.json"),
+		setupPath: join(outputDir, "state", "setup.json"),
+		orchestrationPath: join(outputDir, "state", "orchestration.json"),
+		coveragePath: join(outputDir, "state", "coverage.json"),
 		agentMetricsDir: join(outputDir, "state", "agent-metrics"),
+		agentReportsDir: join(outputDir, "state", "agent-reports"),
 		reconciliationRequestPath: join(outputDir, "state", "reconciliation-request.json"),
 		findingsPath: join(outputDir, "findings", "final.jsonl"),
 		summaryPath: join(outputDir, "summary", "final.json"),
@@ -84,7 +88,7 @@ function parseAgentMetric(value: unknown, path: string): ReviewAgentRunMetric {
 		}
 	}
 	if (
-		!["lens", "verifier"].includes(String(metric.role)) ||
+		!["lens", "orchestrator", "follow-up"].includes(String(metric.role)) ||
 		typeof metric.sequence !== "number" ||
 		!Number.isSafeInteger(metric.sequence) ||
 		metric.sequence < 1 ||
@@ -230,7 +234,7 @@ export async function readFindingWriter(
 }
 
 function candidateOrder(left: ReviewPanelCandidate, right: ReviewPanelCandidate): number {
-	const lensOrder = new Map(REVIEW_LENSES.map((lens, index) => [lens.id, index]))
+	const lensOrder = new Map<string, number>(REVIEW_LENSES.map((lens, index) => [lens.id, index]))
 	return (
 		(lensOrder.get(left.lens) ?? REVIEW_LENSES.length) - (lensOrder.get(right.lens) ?? REVIEW_LENSES.length) ||
 		left.finding.seq - right.finding.seq ||

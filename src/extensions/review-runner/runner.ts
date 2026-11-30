@@ -1,18 +1,29 @@
 import { randomUUID } from "node:crypto"
-import { existsSync } from "node:fs"
-import { resolve } from "node:path"
+import { existsSync, mkdirSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
 import type { Api, Model } from "@earendil-works/pi-ai"
 import {
 	createBashToolDefinition,
 	createLocalBashOperations,
+	defineTool,
 	type ExtensionAPI,
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent"
 import { createCommandProcessLifecycleOperations } from "../../shared/command-process-lifecycle.js"
-import { type RunOptions, type RunResult, runAgent, type ToolActivity } from "../agents/manager/agent-runner.js"
+import {
+	type RunOptions,
+	type RunResult,
+	resumeAgent,
+	runAgent,
+	type ToolActivity,
+} from "../agents/manager/agent-runner.js"
 import { prepareAgentSessionFile } from "../agents/manager/session-file.js"
-import type { LifetimeUsage } from "../agents/manager/usage.js"
+import { addUsage, type LifetimeUsage, type ModelUsage } from "../agents/manager/usage.js"
 import type { SubagentType, ThinkingLevel } from "../agents/personas/types.js"
+import { createBackgroundBashToolDefinition } from "../bash-background/bash-background-tool.js"
+import bashControlExtension from "../bash-background/bash-control-extension.js"
+import { createBashControlToolDefinition } from "../bash-background/bash-control-tool.js"
+import { bashBackgroundExtension, createBashBackgroundSessionState } from "../bash-background/index.js"
 import { writeReviewAgentMetric } from "../review-panel/output.js"
 import {
 	createReconciliationSubmissionExtension,
@@ -22,8 +33,13 @@ import type { SemanticReconciliation } from "../review-panel/types.js"
 import { createReviewSubmitExtension } from "../review-submit/index.js"
 import { DEFAULT_WRITER_LIMIT } from "../review-submit/store.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
-import { createReviewAgentMetric, isReviewAgentSubmission, type ReviewAgentRunMetric } from "./agent-metrics.js"
-import type { ReviewWorktree, ReviewWorktreePool } from "./types.js"
+import {
+	createReviewAgentMetric,
+	isReviewAgentSubmission,
+	type ReviewAgentRole,
+	type ReviewAgentRunMetric,
+} from "./agent-metrics.js"
+import type { ReviewRevision, ReviewWorktree, ReviewWorktreePool } from "./types.js"
 import { createReviewWorktreePool } from "./worktrees.js"
 
 export interface ReviewAgentOptions {
@@ -50,12 +66,20 @@ export interface SpawnReviewerOptions {
 	description?: string
 	signal?: AbortSignal
 	agent?: ReviewAgentOptions
+	additionalToolNames?: string[]
+	extensionFactories?: RunOptions["extensionFactories"]
+	validateReconciliation?: (value: SemanticReconciliation) => Promise<void>
+	onSessionPrepared?: (identity: {
+		sessionId?: string
+		sessionFile?: string
+		sessionDir?: string
+	}) => void | Promise<void>
 }
 
 export interface ReviewAgentResult extends RunResult {
 	writer: string
 	worktree: ReviewWorktree
-	/** Structured output when a verifier uses submit_reconciliation. */
+	/** Structured output when the orchestrator uses submit_reconciliation. */
 	reconciliation?: SemanticReconciliation
 	sessionId?: string
 	sessionFile?: string
@@ -90,17 +114,59 @@ function combinedSignal(...signals: Array<AbortSignal | undefined>): AbortSignal
 	return present.length ? AbortSignal.any(present) : undefined
 }
 
+const REVIEW_LENS_MAX_TURNS = 80
+const REVIEW_FOLLOW_UP_MAX_TURNS = 80
+const REVIEW_ORCHESTRATOR_MAX_TURNS = 120
+const REVIEW_WRAP_UP_MAX_TURNS = 5
 const REVIEW_SUBMISSION_TOOL_NAMES = ["submit_finding", "submit_summary", "submit_reply"] as const
+const REVIEW_WRAP_UP_TOOL_NAMES = ["submit_finding", "submit_summary"] as const
 const STATIC_REVIEW_TOOL_NAMES = ["read", "grep", "find"] as const
+const REVIEW_WRAP_UP_PROMPT = `You reached your review turn limit before final submission. Submit verified findings now: call submit_finding once for each verified finding not already submitted in this session, without further investigation. Then call submit_summary as your final action, including any environment gaps. If there are no unsubmitted verified findings, submit only the summary. Do not read files, run commands, edit files, or perform more review work.`
 
 const defaultSpawner: ReviewAgentSpawner = ({ ctx, type, prompt, options }) => runAgent(ctx, type, prompt, options)
+
+function hasAcceptedReviewSummary(result: RunResult): boolean {
+	return result.session.messages.some((message) => {
+		if (message.role !== "toolResult" || message.toolName !== "submit_summary") return false
+		const details = message.details as { accepted?: unknown } | undefined
+		return details?.accepted === true
+	})
+}
+
+function mergeReviewRunResults(initial: RunResult, wrapUp: RunResult): RunResult {
+	const models = new Map<string, ModelUsage>()
+	for (const entry of [...(initial.modelUsage ?? []), ...(wrapUp.modelUsage ?? [])]) {
+		const key = `${entry.provider}\0${entry.model}`
+		const existing = models.get(key)
+		if (existing) addUsage(existing.usage, entry.usage)
+		else models.set(key, { ...entry, usage: { ...entry.usage } })
+	}
+	const turnsUsed =
+		initial.turnsUsed === undefined
+			? wrapUp.turnsUsed
+			: wrapUp.turnsUsed === undefined
+				? initial.turnsUsed
+				: initial.turnsUsed + wrapUp.turnsUsed
+	return {
+		...initial,
+		...wrapUp,
+		responseText: wrapUp.responseText || initial.responseText,
+		...(turnsUsed === undefined ? {} : { turnsUsed }),
+		maxTurns: initial.maxTurns ?? wrapUp.maxTurns,
+		steered: initial.steered || wrapUp.steered,
+		...(initial.modelUsage || wrapUp.modelUsage ? { modelUsage: [...models.values()] } : {}),
+	}
+}
+
+function lifecycleOperations() {
+	return createCommandProcessLifecycleOperations(createLocalBashOperations())
+}
 
 /** Standard Bash with generic descendant lifecycle ownership, scoped to this
  * reviewer worktree. No review-specific environment or permission wrapper. */
 function createReviewBashExtension(cwd: string): (pi: ExtensionAPI) => void {
 	return (pi) => {
-		const operations = createCommandProcessLifecycleOperations(createLocalBashOperations())
-		pi.registerTool(createBashToolDefinition(cwd, { operations }))
+		pi.registerTool(createBashToolDefinition(cwd, { operations: lifecycleOperations() }))
 	}
 }
 
@@ -156,12 +222,33 @@ export class ReviewRunner {
 		for (const controller of this.active.values()) controller.abort(reason)
 	}
 
-	spawnReviewer = (options: SpawnReviewerOptions): Promise<ReviewAgentResult> => {
-		return this.spawnLeased(options)
+	/** Code owns checkout timing; setup itself stays with the orchestrator. */
+	async prepareOrchestration(lensWriters: readonly string[]) {
+		const [orchestrator, ...lenses] = await Promise.all([
+			this.worktrees.getWorktree("orchestrator", { kind: "orchestrator", revision: "head" }),
+			...lensWriters.map((writer) => this.worktrees.getWorktree(writer, { kind: "reviewer", revision: "head" })),
+		])
+		return { orchestrator, lenses }
 	}
 
-	spawnVerifier = (options: SpawnReviewerOptions): Promise<ReviewAgentResult> => {
-		return this.spawnUnleased({ ...options, id: options.id || "verifier" }, "verifier")
+	spawnReviewer = (options: SpawnReviewerOptions): Promise<ReviewAgentResult> => {
+		return this.spawnLeased({ ...options, agent: { ...options.agent, maxTurns: REVIEW_LENS_MAX_TURNS } })
+	}
+
+	spawnOrchestrator = (options: SpawnReviewerOptions): Promise<ReviewAgentResult> => {
+		return this.spawnUnleased(
+			{ ...options, id: "orchestrator", agent: { ...options.agent, maxTurns: REVIEW_ORCHESTRATOR_MAX_TURNS } },
+			"orchestrator",
+			"head",
+		)
+	}
+
+	spawnFollowUp = (options: SpawnReviewerOptions & { revision: ReviewRevision }): Promise<ReviewAgentResult> => {
+		return this.spawnUnleased(
+			{ ...options, agent: { ...options.agent, maxTurns: REVIEW_FOLLOW_UP_MAX_TURNS } },
+			"follow-up",
+			options.revision,
+		)
 	}
 
 	private async spawnLeased(options: SpawnReviewerOptions): Promise<ReviewAgentResult> {
@@ -178,7 +265,7 @@ export class ReviewRunner {
 			throw error
 		}
 		try {
-			const run = this.spawnInWorktree(options, lease.worktree, signal)
+			const run = this.spawnInWorktree(options, lease.worktree, signal, "lens")
 			this.activeRuns.set(options.id, run)
 			return await run
 		} finally {
@@ -188,15 +275,19 @@ export class ReviewRunner {
 		}
 	}
 
-	private async spawnUnleased(options: SpawnReviewerOptions, kind: "verifier"): Promise<ReviewAgentResult> {
+	private async spawnUnleased(
+		options: SpawnReviewerOptions,
+		role: "orchestrator" | "follow-up",
+		revision: ReviewRevision,
+	): Promise<ReviewAgentResult> {
 		if (this.cleaned) throw new Error("The review runner has been cleaned up.")
 		this.assertAvailable(options.id)
 		const controller = new AbortController()
 		this.active.set(options.id, controller)
 		const signal = combinedSignal(this.options.signal, options.signal, controller.signal)
 		try {
-			const worktree = await this.worktrees.getWorktree(options.id, { kind, revision: "head" })
-			const run = this.spawnInWorktree(options, worktree, signal, "verifier")
+			const worktree = await this.worktrees.getWorktree(options.id, { kind: role, revision })
+			const run = this.spawnInWorktree(options, worktree, signal, role)
 			this.activeRuns.set(options.id, run)
 			return await run
 		} finally {
@@ -215,29 +306,54 @@ export class ReviewRunner {
 		options: SpawnReviewerOptions,
 		worktree: ReviewWorktree,
 		signal: AbortSignal | undefined,
-		kind?: "verifier",
+		role: ReviewAgentRole,
 	): Promise<ReviewAgentResult> {
 		const reconciliationBridge: { value?: SemanticReconciliation } = {}
 		const startedAt = Date.now()
 		let firstSubmittedAt: number | undefined
 		let sessionId: string | undefined
-		let sessionFile: string | undefined
-		let sessionDir: string | undefined
+		let sessionFile = options.agent?.sessionFile
+		let sessionDir = options.agent?.sessionDir
 		try {
 			const parentSessionDir = this.options.ctx.sessionManager.getSessionDir()
 			const parentSessionFile = this.options.ctx.sessionManager.getSessionFile()
-			if (parentSessionDir && parentSessionFile && existsSync(parentSessionFile)) {
-				const role = kind === "verifier" ? "review:reconciliation" : `review:${options.id}`
-				const prepared = prepareAgentSessionFile(parentSessionDir, parentSessionFile, this.options.ctx.cwd, role)
+			const parentSession =
+				parentSessionDir && parentSessionFile && existsSync(parentSessionFile)
+					? { dir: parentSessionDir, file: parentSessionFile }
+					: undefined
+			if (!sessionFile && parentSession) {
+				sessionDir ??= parentSession.dir
+				const prepared = prepareAgentSessionFile(
+					parentSession.dir,
+					parentSession.file,
+					this.options.ctx.cwd,
+					`review:${options.id}`,
+				)
 				sessionId = prepared?.sessionId
 				sessionFile = prepared?.sessionFile
-				sessionDir = parentSessionDir
+			} else if (!sessionFile) {
+				const detachedDir = join(resolve(this.options.outputDir), "state", "sessions")
+				mkdirSync(detachedDir, { recursive: true })
+				const prepared = prepareAgentSessionFile(
+					detachedDir,
+					undefined,
+					this.options.ctx.cwd,
+					`review:${options.id}`,
+					undefined,
+					undefined,
+					{ allowDetached: true },
+				)
+				sessionId = prepared?.sessionId
+				sessionFile = prepared?.sessionFile
+				sessionDir = detachedDir
 			}
+			if (sessionFile) sessionDir ??= parentSession?.dir ?? dirname(sessionFile)
 		} catch (error) {
 			console.warn(
 				`[review-runner] Could not prepare a child session file: ${error instanceof Error ? error.message : String(error)}. Continuing without a persisted transcript.`,
 			)
 		}
+		await options.onSessionPrepared?.({ sessionId, sessionFile, sessionDir })
 		const execute = this.options.execute === true
 		const writerContext = {
 			writer: options.id,
@@ -245,6 +361,11 @@ export class ReviewRunner {
 			contextDir: this.options.target.scope.contextDir,
 			outputDir: resolve(this.options.outputDir),
 		}
+		const orchestrator = role === "orchestrator"
+		const background =
+			orchestrator && execute
+				? { state: createBashBackgroundSessionState(worktree.path), operations: lifecycleOperations() }
+				: undefined
 		const spawnOptions: RunOptions = {
 			...options.agent,
 			onToolActivity: (activity) => {
@@ -258,16 +379,50 @@ export class ReviewRunner {
 			isolated: true,
 			inheritContext: false,
 			isolateProjectConfiguration: true,
-			additionalToolNames:
-				kind === "verifier"
-					? [...REVIEW_SUBMISSION_TOOL_NAMES, REVIEW_RECONCILIATION_TOOL]
-					: REVIEW_SUBMISSION_TOOL_NAMES,
+			additionalToolNames: orchestrator
+				? [REVIEW_RECONCILIATION_TOOL, ...(execute ? ["bash_control"] : []), ...(options.additionalToolNames ?? [])]
+				: [...REVIEW_SUBMISSION_TOOL_NAMES, ...(options.additionalToolNames ?? [])],
 			...(execute ? {} : { toolNames: STATIC_REVIEW_TOOL_NAMES }),
+			...(background
+				? {
+						customTools: [
+							defineTool(
+								createBackgroundBashToolDefinition(worktree.path, {
+									state: background.state,
+									operations: background.operations,
+								}),
+							),
+							defineTool(createBashControlToolDefinition(() => background.state)),
+						],
+					}
+				: {}),
+			...(orchestrator
+				? {
+						shouldTerminateAfterTool: (toolName: string) =>
+							toolName === REVIEW_RECONCILIATION_TOOL && !!reconciliationBridge.value,
+					}
+				: {}),
 			description: options.description ?? `Review writer ${options.id}`,
 			extensionFactories: [
-				createReviewSubmitExtension(writerContext),
-				...(execute ? [createReviewBashExtension(worktree.path)] : []),
-				...(kind === "verifier" ? [createReconciliationSubmissionExtension(reconciliationBridge)] : []),
+				...(orchestrator
+					? [
+							createReconciliationSubmissionExtension(reconciliationBridge, {
+								...(options.validateReconciliation ? { validate: options.validateReconciliation } : {}),
+							}),
+						]
+					: [createReviewSubmitExtension(writerContext)]),
+				...(execute
+					? orchestrator
+						? [
+								(pi: ExtensionAPI) => {
+									if (!background) throw new Error("Orchestrator background Bash state is unavailable.")
+									bashBackgroundExtension(pi, { state: background.state, operations: background.operations })
+								},
+								bashControlExtension,
+							]
+						: [createReviewBashExtension(worktree.path)]
+					: []),
+				...(options.extensionFactories ?? []),
 			],
 		}
 		let result: RunResult
@@ -278,13 +433,35 @@ export class ReviewRunner {
 				prompt: options.prompt,
 				options: spawnOptions,
 			})
+			if (
+				role !== "orchestrator" &&
+				result.aborted &&
+				result.abortReason === "max_turns" &&
+				!signal?.aborted &&
+				!hasAcceptedReviewSummary(result)
+			) {
+				const wrapUp = await resumeAgent(result.session, REVIEW_WRAP_UP_PROMPT, {
+					signal,
+					activeToolNames: REVIEW_WRAP_UP_TOOL_NAMES,
+					maxTurns: REVIEW_WRAP_UP_MAX_TURNS,
+					maxDuration: options.agent?.maxDuration,
+					tokenBudget: options.agent?.tokenBudget,
+					inactivityTimeout: options.agent?.inactivityTimeout,
+					onToolActivity: spawnOptions.onToolActivity,
+					onTurnEnd: options.agent?.onTurnEnd,
+					onAssistantUsage: options.agent?.onAssistantUsage,
+					onCompaction: options.agent?.onCompaction,
+					hardTurnLimit: true,
+				})
+				result = mergeReviewRunResults(result, wrapUp)
+			}
 		} catch (error) {
 			await this.persistMetricBestEffort(
 				createReviewAgentMetric({
 					runId: this.runId,
 					sequence: ++this.metricSequence,
 					writer: options.id,
-					...(kind ? { kind } : {}),
+					role,
 					worktree,
 					...(sessionId ? { sessionId } : {}),
 					...(sessionFile ? { sessionFile } : {}),
@@ -296,11 +473,12 @@ export class ReviewRunner {
 			)
 			throw error
 		}
+		sessionId ??= result.session.sessionId
 		const metric = createReviewAgentMetric({
 			runId: this.runId,
 			sequence: ++this.metricSequence,
 			writer: options.id,
-			...(kind ? { kind } : {}),
+			role,
 			worktree,
 			...(sessionId ? { sessionId } : {}),
 			...(sessionFile ? { sessionFile } : {}),

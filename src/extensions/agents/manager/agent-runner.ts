@@ -342,6 +342,8 @@ export interface RunOptions {
 	onSystemPrompt?: (prompt: string) => void
 	/** Inline extensions appended to the child session's loader. They load even when extensions are disabled. */
 	extensionFactories?: readonly InlineExtension[]
+	/** Cwd-bound tool instances registered directly by Pi at session creation. */
+	customTools?: CreateAgentSessionOptions["customTools"]
 	/** Override the persona's built-in tools before inline tools are added. */
 	toolNames?: readonly string[]
 	/** Extra inline tool names the host activates for an isolated child. */
@@ -780,6 +782,7 @@ ${skillLines}`
 		model,
 		resourceLoader: loader,
 		modelRuntime,
+		...(options.customTools ? { customTools: [...options.customTools] } : {}),
 	}
 	if (effectiveExtensions === false) {
 		if (agentConfig?.source != null) {
@@ -872,7 +875,11 @@ ${skillLines}`
 			(name) => session.getToolDefinition(name) !== undefined,
 			disallowedSet,
 		)
-		const dropped = computeDroppedToolNames(toolNames, activeTools, disallowedSet)
+		const dropped = computeDroppedToolNames(
+			toolNames.filter((name) => !options.additionalToolNames?.includes(name)),
+			activeTools,
+			disallowedSet,
+		)
 		if (dropped.length > 0) droppedToolNames = dropped
 		// upstream pi: only ACTIVE tools are callable (registered-but-inactive now
 		// fails tool lookup at execution time). The report tool registers for a
@@ -1343,6 +1350,8 @@ export async function resumeAgent(
 		inactivityMode?: InactivityMode
 		maxDuration?: number
 		hardTurnLimit?: boolean
+		/** Replace the active tools after the resume lifecycle restarts extensions. */
+		activeToolNames?: readonly string[]
 		shouldTerminateAfterTool?: (toolName: string) => boolean
 		/** Registers a hard-fallback cleanup for runner-owned resources. */
 		onRuntimeCleanupRegistered?: (cleanup: () => void) => void
@@ -1364,6 +1373,7 @@ export async function resumeAgent(
 	}
 	try {
 		await session.extensionRunner?.emit({ type: "session_start", reason: "resume" })
+		if (options.activeToolNames) session.setActiveToolsByName([...options.activeToolNames])
 	} catch (error) {
 		host?.cleanup()
 		throw error

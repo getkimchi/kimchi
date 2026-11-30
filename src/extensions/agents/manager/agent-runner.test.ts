@@ -1685,6 +1685,28 @@ describe("runAgent — token_budget tool skip (R2)", () => {
 		expect(emitSpy).toHaveBeenCalledWith({ type: "session_start", reason: "resume" })
 	})
 
+	it("resumeAgent: applies an active-tool allowlist after extensions restart", async () => {
+		const lifecycle: string[] = []
+		const session = {
+			subscribe: vi.fn(() => () => {}),
+			abort: vi.fn(),
+			steer: vi.fn(),
+			messages: [],
+			extensionRunner: { emit: vi.fn(async () => lifecycle.push("session_start")) },
+			setActiveToolsByName: vi.fn((names: string[]) => lifecycle.push(`tools:${names.join(",")}`)),
+			getSessionStats: vi.fn().mockReturnValue({
+				tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			}),
+			prompt: vi.fn(async () => lifecycle.push("prompt")),
+		}
+
+		await resumeAgent(session as unknown as AgentSession, "submit findings", {
+			activeToolNames: ["submit_finding", "submit_summary"],
+		})
+
+		expect(lifecycle).toEqual(["session_start", "tools:submit_finding,submit_summary", "prompt"])
+	})
+
 	it("resumeAgent: restores the owning worker's host before its resume lifecycle", async () => {
 		const lifecycle: string[] = []
 		const uiContext = { tag: "worker" } as unknown as ExtensionUIContext

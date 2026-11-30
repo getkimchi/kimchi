@@ -18,6 +18,7 @@ import {
 	startFakeOpenAiServer,
 } from "../e2e/tui/support/fake-openai-server.js"
 import {
+	reviewOrchestratorResponseScripts,
 	reviewResponseScripts,
 	reviewStaticExecutionProbe,
 	seedReviewRepository,
@@ -232,9 +233,11 @@ async function fixture(
 	const runDir = join(homeDir, "run")
 	mkdirSyncSafe(runDir)
 	mkdirSyncSafe(checkout)
+	const customResponses = options.prepareResponses?.(homeDir) ?? options.scripts
 	const fake = await startFakeOpenAiServer({
-		responses:
-			options.prepareResponses?.(homeDir) ?? options.scripts ?? reviewResponseScripts({ partial: options.partial }),
+		responses: customResponses
+			? [...customResponses, ...reviewOrchestratorResponseScripts(false)]
+			: reviewResponseScripts({ partial: options.partial }),
 	})
 	writeKimchiConfig(homeDir, fake.baseUrl, [{ slug: "basic", displayName: "Fake", contextWindow: 200_000 }])
 	const { baseSha, headSha, root } = seedReviewRepository(checkout)
@@ -266,7 +269,7 @@ it("dispatches a zero-finding manifest panel with ordered events and ingestible 
 		expect(summary.coverage).toMatchObject({ status: "complete", unfinished_lenses: [], final_finding_count: 0 })
 		expect(summary.body).not.toMatch(/time.limit|timed out|deadline/i)
 		const usage = result.events.filter((event) => event.type === "child_usage")
-		expect(usage.map((event) => event.writer)).toEqual(["spec"])
+		expect(new Set(usage.map((event) => event.writer))).toEqual(new Set(["spec", "orchestrator"]))
 		expect(usage.every((event) => event.provider === "fake" && event.model === "basic")).toBe(true)
 		expect(usage.every((event) => event.usage && event.usage.input > 0)).toBe(true)
 		const resumed = await runPrint(f.homeDir, "/review wrap-up", f.directories, { sessionId }).done
@@ -277,7 +280,7 @@ it("dispatches a zero-finding manifest panel with ordered events and ingestible 
 	}
 })
 
-it("saves reviewer and reconciler sessions next to the parent session", { timeout: 45_000 }, async () => {
+it("saves reviewer and orchestrator sessions next to the parent session", { timeout: 45_000 }, async () => {
 	const f = await fixture({ scripts: reviewResponseScripts({ finding: true }) })
 	try {
 		const sessionDir = join(realpathSync(f.homeDir), "sessions")
@@ -309,7 +312,7 @@ it("saves reviewer and reconciler sessions next to the parent session", { timeou
 							?.data?.type,
 				)
 				.sort(),
-		).toEqual(["review:reconciliation", "review:spec"])
+		).toEqual(["review:orchestrator", "review:spec"])
 		for (const child of children) {
 			expect(child.entries[0]).toMatchObject({ type: "session", parentSession: parent.path })
 			expect(child.entries.some((entry) => entry.type === "message")).toBe(true)
@@ -692,7 +695,7 @@ it.skipIf(process.platform === "win32")(
 				worktrees: Array<{ path: string }>
 			}
 			expect(manifest.ownerPid).toBe(running.child.pid)
-			expect(manifest.worktrees).toHaveLength(1)
+			expect(manifest.worktrees).toHaveLength(2) // orchestrator + spec
 			const paths = manifest.worktrees.map((entry) => entry.path)
 			const registrationsBefore = execFileSync("git", ["-C", f.checkout, "worktree", "list", "--porcelain"], {
 				encoding: "utf8",

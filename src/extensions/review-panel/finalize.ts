@@ -12,7 +12,12 @@ import {
 	SUMMARY_SCHEMA_VERSION,
 	submitSummary,
 } from "../review-submit/store.js"
-import { REVIEW_FINDING_CONTRACT_PROMPT } from "./finding-contract.js"
+import {
+	type ReviewEncounteredEnvironmentGap,
+	readReviewOrchestrationState,
+	readReviewSetupState,
+	writeReviewCoverageArtifact,
+} from "./orchestration-state.js"
 import {
 	atomicWriteReviewFile,
 	buildFallbackCheckpoint,
@@ -32,14 +37,8 @@ import {
 	type ValidatedReconciliation,
 	validateSemanticReconciliation,
 } from "./reconciliation.js"
-import { REVIEW_RECONCILIATION_TOOL } from "./reconciliation-tool.js"
 import { coverageFor, type ReviewPanelStateStore } from "./state.js"
-import {
-	REVIEW_RECONCILIATION_REQUEST_VERSION,
-	REVIEW_RECONCILIATION_VERSION,
-	type ReconciliationThread,
-	type ReviewPanelResult,
-} from "./types.js"
+import { REVIEW_RECONCILIATION_REQUEST_VERSION, type ReconciliationThread, type ReviewPanelResult } from "./types.js"
 
 const AWAITING_RECONCILIATION = "Deterministic fallback checkpoint; semantic reconciliation is pending."
 
@@ -66,19 +65,6 @@ export function reconciliationRequest(state: ReviewPanelStateStore["state"], con
 		comments_path: join(contextDir, "comments.json"),
 		...(comments === undefined ? {} : { comments }),
 	}
-}
-
-export function buildVerifierPrompt(requestPath: string, hasThreadHistory: boolean, repairErrors?: string): string {
-	const repair =
-		repairErrors === undefined
-			? ""
-			: `Your previous result failed strict validation: ${repairErrors}\nReturn a corrected schema through ${REVIEW_RECONCILIATION_TOOL}; do not invent aliases such as action or decision.\n`
-	return `You are the semantic review reconciler. Inspect ${requestPath}, the pinned code and saved candidate evidence. Reviewer-authored lines and tests are not part of the pinned comparison and can never anchor a finding.
-${repair}${hasThreadHistory ? "Review the supplied thread history against current code and the previous revision when the context supplies one. Link equivalent current candidates to the earlier thread and reject those candidates so they are not posted again. Resolve only demonstrably fixed concerns. Use verdict unverified when the available code and evidence do not support another verdict.\n" : ""}
-Call ${REVIEW_RECONCILIATION_TOOL} exactly once with schema_version "${REVIEW_RECONCILIATION_VERSION}", findings, decisions, and threads. Do not return prose or a JSON assistant message instead. Its JSON schema is authoritative: unknown fields are rejected and disposition must be retained, merged, or rejected. Every candidate must occur exactly once in decisions with a reason. Group only the same underlying defect and consequence; distinct defects on one line stay separate. A merged finding preserves all candidate_ids. Each finding needs a unique id and candidate_ids.
-${REVIEW_FINDING_CONTRACT_PROMPT}
-When consolidating duplicates, choose the best title and re-rate priority against the table. You may rewrite only title and priority. Copy path, line, description, explanation, suggestion, and type exactly from one best-supported source finding; coordinator validation rejects mixed or newly written versions of those fields. Do not perform priority capping yourself; finalization applies the convention/docs/test-gap caps in code. Single-candidate decisions are retained; all decisions in a multi-candidate group are merged and name that finding's id. Rejected candidates have no finding id.
-threads contains only thread replies allowed by comments.json scope. Each has thread_id, body, action, optional verdict, evidence_kind and evidence, and equivalent_candidate_ids. A current candidate equivalent to an earlier finding must be rejected and listed there. Own-thread verdicts require evidence_kind and evidence, even for unverified. Return threads: [] when there is nothing to say. Do not call submit_finding, submit_summary, or submit_reply; the coordinator strictly validates and publishes your structured submission.`
 }
 
 export async function checkpointReviewPanelFallback(
@@ -182,14 +168,60 @@ async function prepareReplyBatch(
 	return { records, contents, changed: contents !== previousContents }
 }
 
-async function collectEnvironmentGaps(
+export function environmentGapId(writer: string, index: number): string {
+	return `${writer}:${index + 1}`
+}
+
+interface CollectedEnvironmentGaps {
+	coordinator: EnvironmentGap[]
+	encountered: ReviewEncounteredEnvironmentGap[]
+	unresolved: EnvironmentGap[]
+}
+
+function gapKey(gap: EnvironmentGap): string {
+	return JSON.stringify([gap.kind, gap.name, gap.note])
+}
+
+function rawEnvironmentGap(gap: EnvironmentGap): EnvironmentGap {
+	return { kind: gap.kind, name: gap.name, note: gap.note }
+}
+
+export async function collectEnvironmentGaps(
 	store: ReviewPanelStateStore,
 	outputDir: string,
 	coordinatorGaps: readonly EnvironmentGap[] = [],
-): Promise<EnvironmentGap[]> {
-	const gaps = new Map<string, EnvironmentGap>()
-	for (const gap of coordinatorGaps) gaps.set(JSON.stringify([gap.kind, gap.name, gap.note]), gap)
-	for (const lens of store.state.lenses) {
+	resolvedGapIds?: readonly string[],
+): Promise<CollectedEnvironmentGaps> {
+	const coordinator = new Map<string, EnvironmentGap>()
+	for (const gap of coordinatorGaps) coordinator.set(gapKey(gap), rawEnvironmentGap(gap))
+	const orchestration = await readReviewOrchestrationState(outputDir)
+	const resolved = new Set(resolvedGapIds ?? orchestration?.resolvedEnvironmentGaps ?? [])
+	const knownIds = new Set<string>()
+	const gaps = new Map<string, ReviewEncounteredEnvironmentGap>()
+	const addGap = (writer: string, id: string, input: EnvironmentGap) => {
+		knownIds.add(id)
+		const key = gapKey(input)
+		const existing = gaps.get(key)
+		if (existing) {
+			existing.sources.push({ id, writer })
+			existing.resolved ||= resolved.has(id)
+		} else {
+			gaps.set(key, {
+				...rawEnvironmentGap(input),
+				sources: [{ id, writer }],
+				resolved: resolved.has(id),
+			})
+		}
+	}
+	const writers = [
+		...store.state.lenses,
+		...(orchestration?.followUps ?? []).map((followUp) => ({
+			id: followUp.id,
+			writer: followUp.id,
+			status: followUp.status,
+		})),
+	]
+	for (const lens of writers) {
 		if (lens.status !== "submitted") continue
 		try {
 			const path = join(outputDir, "summary", `${lens.writer}.json`)
@@ -200,26 +232,48 @@ async function collectEnvironmentGaps(
 			const summary = JSON.parse(await readFile(path, "utf8")) as {
 				environment_gaps?: EnvironmentGap[]
 			}
-			for (const gap of summary.environment_gaps ?? []) {
+			for (const [index, gap] of (summary.environment_gaps ?? []).entries()) {
 				if (gap && typeof gap.kind === "string" && typeof gap.name === "string" && typeof gap.note === "string") {
-					gaps.set(JSON.stringify([gap.kind, gap.name, gap.note]), gap)
+					addGap(lens.writer, environmentGapId(lens.writer, index), gap)
 				}
 			}
 		} catch {
-			const gap = {
+			addGap(lens.writer, `${lens.writer}:summary`, {
 				kind: "review_output",
 				name: lens.id,
 				note: "The reviewer summary or its environment gaps could not be read.",
-			}
-			gaps.set(JSON.stringify([gap.kind, gap.name, gap.note]), gap)
+			})
 		}
 	}
-	return [...gaps.values()]
-		.sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)))
+	const unknownResolvedIds = [...resolved].filter((id) => !knownIds.has(id))
+	if (unknownResolvedIds.length) {
+		throw new Error(`Unknown resolved environment gap IDs: ${unknownResolvedIds.join(", ")}.`)
+	}
+	const sortGaps = <T extends EnvironmentGap>(left: T, right: T) => gapKey(left).localeCompare(gapKey(right))
+	const encountered = [...gaps.values()]
+		.map((gap) => ({
+			...gap,
+			sources: gap.sources.sort((left, right) => left.id.localeCompare(right.id)),
+		}))
+		.sort(sortGaps)
 		.slice(0, 50)
+	const sortedCoordinator = [...coordinator.values()].sort(sortGaps)
+	const unresolved = [...sortedCoordinator, ...encountered.filter((gap) => !gap.resolved).map(rawEnvironmentGap)]
+		.sort(sortGaps)
+		.slice(0, 50)
+	return { coordinator: sortedCoordinator, encountered, unresolved }
 }
 
-function summaryBody(store: ReviewPanelStateStore, finalFindings: readonly ReviewFindingRecord[]): string {
+function formatEncounteredGap(gap: ReviewEncounteredEnvironmentGap): string {
+	const sources = gap.sources.map((source) => source.id).join(", ")
+	return `${sources} ${gap.kind}/${gap.name}: ${gap.note}${gap.resolved ? " [resolved]" : ""}`
+}
+
+async function summaryBody(
+	store: ReviewPanelStateStore,
+	finalFindings: readonly ReviewFindingRecord[],
+	environmentGaps: CollectedEnvironmentGaps,
+): Promise<string> {
 	const coverage = coverageFor(store.state, finalFindings)
 	const findingCount = finalFindings.length
 	const findings = `${findingCount} final finding${findingCount === 1 ? "" : "s"} from ${coverage.candidate_count} accepted candidate${coverage.candidate_count === 1 ? "" : "s"}.`
@@ -228,10 +282,49 @@ function summaryBody(store: ReviewPanelStateStore, finalFindings: readonly Revie
 		.map(([priority, count]) => `${priority}=${count}`)
 		.join(", ")
 	const prioritySummary = `Priority counts: ${priorities || "none"}.`
-	if (coverage.status === "complete") {
-		return `Coverage: complete. All ${coverage.selected_lenses} selected lenses submitted; ${findings} ${prioritySummary}`
+	const base =
+		coverage.status === "complete"
+			? `Coverage: complete. All ${coverage.selected_lenses} selected lenses submitted; ${findings} ${prioritySummary}`
+			: `Coverage: partial. Unfinished lenses: ${coverage.unfinished_lenses.join(", ")}. ${coverage.submitted_lenses}/${coverage.selected_lenses} selected lenses submitted; ${findings} ${prioritySummary}`
+	const [setup, orchestration] = await Promise.all([
+		readReviewSetupState(store.state.outputDir),
+		readReviewOrchestrationState(store.state.outputDir),
+	])
+	if (!setup || !orchestration) return base
+	const parts = [base]
+	const semanticSummary = store.state.reconciliation.semantic?.orchestration?.summary
+	if (store.state.reconciliation.status === "reconciled" && semanticSummary) {
+		parts.push(`Orchestrator: ${semanticSummary}`)
 	}
-	return `Coverage: partial. Unfinished lenses: ${coverage.unfinished_lenses.join(", ")}. ${coverage.submitted_lenses}/${coverage.selected_lenses} selected lenses submitted; ${findings} ${prioritySummary}`
+	if (!orchestration.execute) parts.push("Static read-only review: no setup or tests were run.")
+	const lensSetup = setup.worktrees.filter((entry) => entry.worktree !== "orchestrator")
+	const setupFailures = lensSetup.filter((entry) => ["failed", "not_finished"].includes(entry.status))
+	if (setupFailures.length) {
+		parts.push(`Setup failures: ${setupFailures.map((entry) => `${entry.worktree}: ${entry.note}`).join("; ")}`)
+	}
+	const setupStatusUnknown = lensSetup.filter((entry) => entry.status === "not_reported")
+	if (setupStatusUnknown.length) {
+		parts.push(
+			`Setup status unknown: ${setupStatusUnknown.map((entry) => `${entry.worktree}: ${entry.note}`).join("; ")}`,
+		)
+	}
+	if (environmentGaps.encountered.length) {
+		parts.push(
+			`Environment gaps encountered by lenses: ${environmentGaps.encountered.map(formatEncounteredGap).join("; ")}`,
+		)
+	}
+	const unresolvedLensGaps = environmentGaps.encountered.filter((gap) => !gap.resolved)
+	if (unresolvedLensGaps.length || environmentGaps.coordinator.length) {
+		const details = [
+			...unresolvedLensGaps.map(formatEncounteredGap),
+			...environmentGaps.coordinator.map((gap) => `coordinator ${gap.kind}/${gap.name}: ${gap.note}`),
+		]
+		parts.push(`Unresolved environment gaps: ${details.join("; ")}`)
+	}
+	parts.push(`Relevant tests: ${orchestration.suiteOutcome.status}. ${orchestration.suiteOutcome.note}`)
+	if (orchestration.unresolvedQuestions.length)
+		parts.push(`Unresolved questions: ${orchestration.unresolvedQuestions.join(" | ")}`)
+	return parts.join("\n")
 }
 
 export interface FinalizeReviewPanelOptions {
@@ -446,9 +539,11 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 	await store.update((state) => {
 		state.coverage = coverage
 	})
+	const environmentGaps = await collectEnvironmentGaps(store, outputDir, options.environmentGaps)
+	await writeReviewCoverageArtifact(outputDir, coverage, environmentGaps.unresolved, environmentGaps.encountered)
 	const input = {
-		body: summaryBody(store, findings),
-		environment_gaps: await collectEnvironmentGaps(store, outputDir, options.environmentGaps),
+		body: await summaryBody(store, findings, environmentGaps),
+		environment_gaps: environmentGaps.unresolved,
 		coverage,
 	}
 	let summary: ReviewSummaryRecord | undefined

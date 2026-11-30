@@ -198,7 +198,7 @@ describe("review worktree lifecycle", () => {
 			rootDir,
 		})
 		const first = await pool.getWorktree("writer")
-		const verifier = await pool.getWorktree("comparison-head", { kind: "verifier" })
+		const verifier = await pool.getWorktree("comparison-head", { kind: "orchestrator" })
 		expect(target.scope.pinned.snapshotRef).toBeDefined()
 		await Promise.all([pool.cleanup(), pool.cleanup()])
 		expect(releaseCalls).toBe(1)
