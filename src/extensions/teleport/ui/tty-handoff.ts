@@ -14,7 +14,10 @@ export interface RunChildOptions {
 	_spawn?: SpawnLike
 }
 
-// Separate screen for the child, so the Kimchi output is untouched when it exits.
+// Separate screen for the child. In pi-tui 1.3.0, stop({ preserveScreen: true })
+// leaves the fullscreen TUI's alt screen, and the regular TUI never uses one.
+// Without this screen, ssh output would land in the shell scrollback or on the
+// transcript.
 const ENTER_CHILD_SCREEN = "\x1b[?1049h\x1b[?25h\x1b[0m\x1b[H"
 const LEAVE_CHILD_SCREEN = "\x1b[?1049l"
 
