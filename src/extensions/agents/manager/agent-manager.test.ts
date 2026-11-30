@@ -2388,6 +2388,49 @@ describe("AgentManager session hand-off", () => {
 		b.dispose()
 	})
 
+	it.each([
+		false,
+		true,
+	])("finalizes a yielded foreground run in the adopting manager (settleGap=%s)", async (settleInGap) => {
+		const runResult = deferred<Awaited<ReturnType<typeof runAgent>>>()
+		mockRunAgent.mockImplementationOnce(() => runResult.promise)
+		const a = new AgentManager()
+		const id = a.spawn(fakePi(), fakeCtx(), "Explore", "inspect", { description: "inspect" })
+		const record = a.getRecord(id)
+		if (!record) throw new Error("record missing")
+		record.foregroundCompletionPending = true
+
+		const { records, queued } = a.extractRunningLocal()
+		a.dispose()
+		if (settleInGap) {
+			runResult.resolve({
+				responseText: "done",
+				session: { dispose: vi.fn() } as unknown as AgentSession,
+				aborted: false,
+				steered: false,
+			})
+			await vi.waitFor(() => expect(record.promise).toBeUndefined())
+		}
+
+		const onComplete = vi.fn()
+		const b = new AgentManager(onComplete)
+		b.adoptRecords(records, queued, new Set(), fakePi(), fakeCtx())
+		if (!settleInGap) {
+			runResult.resolve({
+				responseText: "done",
+				session: { dispose: vi.fn() } as unknown as AgentSession,
+				aborted: false,
+				steered: false,
+			})
+		}
+
+		await vi.waitFor(() => expect(onComplete).toHaveBeenCalledWith(record))
+		expect(onComplete).toHaveBeenCalledTimes(1)
+		expect(record.isBackground).toBe(false)
+		expect(record.foregroundCompletionPending).toBe(false)
+		b.dispose()
+	})
+
 	it("does not notify for a mid-resume record that settles in the gap (resume never fires onComplete)", async () => {
 		const runResult = deferred<Awaited<ReturnType<typeof runAgent>>>()
 		mockRunAgent.mockImplementationOnce(() => runResult.promise)

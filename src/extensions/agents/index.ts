@@ -711,6 +711,10 @@ let activeWidget: { ensureTimer: () => void; update: () => void; markFinished: (
 let budgetRetryBlock: BudgetRetryBlock | undefined
 const budgetRetryCandidates = new Map<string, BudgetRetryCandidate>()
 
+export function hasBudgetRetryCandidateForTest(id: string): boolean {
+	return budgetRetryCandidates.has(id)
+}
+
 function blockBudgetRetryIfNeeded(record: AgentRecord, candidate: BudgetRetryCandidate | undefined): void {
 	const block = createBudgetRetryBlockFromCompletion(candidate, record)
 	if (block) budgetRetryBlock = block
@@ -2584,12 +2588,18 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 					})
 				}
 
+				// Capture reachability before waiting: the session may be replaced
+				// while the queued-input waiter owns the tool call.
+				const notificationsReachUser = backgroundNotificationsReachUser(ctx.mode)
+				// Cancels only this observer if Ctrl+B wins, never the child run.
+				const waitAbort = new AbortController()
 				// A queued user message releases only the tool wait. The foreground
 				// child keeps running and stays joinable while pi injects the steer.
 				const raceResult = await Promise.race([
 					// biome-ignore lint/style/noNonNullAssertion: promise is always set after spawn() calls startAgent()
 					waitForAgentCompletion(record.promise!, {
 						timeoutMs: 0,
+						signal: waitAbort.signal,
 						hasPendingUserInput: () => ctx.hasPendingMessages(),
 					}),
 					detachPromise,
@@ -2600,7 +2610,7 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 					record.detachResolver = undefined
 					record.foregroundCompletionPending = true
 					clearInterval(spinnerInterval)
-					const texts = backgroundText(backgroundNotificationsReachUser(ctx.mode))
+					const texts = backgroundText(notificationsReachUser)
 					return textResult(
 						`Agent ${spawnedId} is still running.\n\n${texts.userInputBody}`,
 						buildDetails(detailBase, record, fgState),
@@ -2609,6 +2619,7 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 
 				if (raceResult === "detached") {
 					fgResultReturned = true
+					waitAbort.abort()
 					clearInterval(spinnerInterval)
 
 					const outputFile = createOutputFilePath(agentCwd, spawnedId, parentSessionId, parentSessionDir)
@@ -2661,6 +2672,9 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 					)
 				}
 
+				// The ordinary foreground path owns its own cleanup; yielded and
+				// detached records retain the candidate until the manager callback.
+				budgetRetryCandidates.delete(spawnedId)
 				// Normal completion path
 				record.detachResolver = undefined
 				clearInterval(spinnerInterval)

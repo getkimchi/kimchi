@@ -482,8 +482,11 @@ export class AgentManager {
 
 							if (record.isBackground || record.foregroundCompletionPending) {
 								if (record.isBackground) this.decrementRunningBackground()
-								record.foregroundCompletionPending = false
-								if (!this.disposed) this.onComplete?.(record)
+								// A disposed outgoing manager may hand off this obligation.
+								if (!this.disposed) {
+									record.foregroundCompletionPending = false
+									this.onComplete?.(record)
+								}
 								if (record.isBackground) this.drainQueue()
 							}
 							return finalText
@@ -499,8 +502,11 @@ export class AgentManager {
 
 						if (record.isBackground || record.foregroundCompletionPending) {
 							if (record.isBackground) this.decrementRunningBackground()
-							record.foregroundCompletionPending = false
-							if (!this.disposed) this.onComplete?.(record)
+							// A disposed outgoing manager may hand off this obligation.
+							if (!this.disposed) {
+								record.foregroundCompletionPending = false
+								this.onComplete?.(record)
+							}
 							if (record.isBackground) this.drainQueue()
 						}
 						return ""
@@ -1508,13 +1514,16 @@ export class AgentManager {
 						return ""
 					},
 				)
-			} else if (record.isBackground && !isActiveStatus(record.status) && !midResumeIds.has(record.id)) {
-				// Settled in the staging gap — fire the adoption-side settle now so
-				// the replacement session still gets the completion notification.
-				// No runningBackground bookkeeping: this record never occupied a
-				// slot under this manager.
+			} else if (
+				(record.isBackground || record.foregroundCompletionPending) &&
+				!isActiveStatus(record.status) &&
+				!midResumeIds.has(record.id)
+			) {
+				// Settled in the staging gap: consume the completion marker retained
+				// by the disposed outgoing manager. Never consume a foreground slot.
+				record.foregroundCompletionPending = false
 				if (!this.disposed) this.onComplete?.(record)
-				this.drainQueue()
+				if (record.isBackground) this.drainQueue()
 			}
 		}
 		for (const entry of queued) {
@@ -1542,10 +1551,11 @@ export class AgentManager {
 	 *  promise was still set), and resumptions must never notify — but the
 	 *  slot accounting is still owed. */
 	private settleAdopted(record: AgentRecord, options?: { skipNotify?: boolean }): void {
-		if (!record.isBackground) return
-		this.decrementRunningBackground()
+		if (!record.isBackground && !record.foregroundCompletionPending) return
+		if (record.isBackground) this.decrementRunningBackground()
+		record.foregroundCompletionPending = false
 		if (!options?.skipNotify && !this.disposed) this.onComplete?.(record)
-		this.drainQueue()
+		if (record.isBackground) this.drainQueue()
 	}
 
 	/** Stops all agents. Remote runs are spared when `skipRemote` is set —

@@ -9,6 +9,7 @@ import {
 	buildAgentToolGuidelines,
 	buildAutoResumeNote,
 	buildRunInBackgroundParameterDescription,
+	hasBudgetRetryCandidateForTest,
 	resumeFermentV2VerifierAgent,
 	setActiveManagerForTest,
 	shouldAutoResumeFermentWorker,
@@ -2058,6 +2059,28 @@ describe("Agent foreground path under mid-run session invalidation", () => {
 		run.resolve("finished after the steer")
 	})
 
+	it("yields to queued input after session invalidation without reading a stale ctx", async () => {
+		vi.useFakeTimers()
+		const { manager, live, tool } = setupDeferredForeground()
+		let staleMode = false
+		const ctx = new Proxy(live.ctx, {
+			get: (target, key, receiver) => {
+				if (key === "mode" && staleMode) {
+					throw new Error("This extension ctx is stale after session replacement or reload.")
+				}
+				return Reflect.get(target, key, receiver)
+			},
+		})
+		const execPromise = startForegroundExecute(tool, ctx, "call-fg-stale-user-input")
+		const record = [...manager._records.values()][0]
+		vi.mocked(live.ctx.hasPendingMessages).mockReturnValue(true)
+		staleMode = true
+		await vi.advanceTimersByTimeAsync(50)
+		await execPromise
+
+		expect(record.isBackground).toBe(false)
+	})
+
 	it("keeps the explicit-budget retry safeguard after a foreground user-input yield", async () => {
 		vi.useFakeTimers()
 		const { piMock, manager, run, live, tool } = setupDeferredForeground()
@@ -2079,6 +2102,34 @@ describe("Agent foreground path under mid-run session invalidation", () => {
 			run.resolve("aborted")
 			await piMock.getHandler<{ message: { role: string } }>("message_start")({ message: { role: "user" } }, live.ctx)
 		}
+	})
+
+	it("clears the explicit-budget retry candidate after ordinary foreground completion", async () => {
+		const { manager, run, live, tool } = setupDeferredForeground()
+		const execPromise = startForegroundExecute(tool, live.ctx, "call-fg-ordinary-budget", { token_budget: 100 })
+		const record = [...manager._records.values()][0]
+		record.status = "completed"
+		record.result = "done"
+		record.completedAt = Date.now()
+		run.resolve("done")
+		await expect(execPromise).resolves.toBeDefined()
+
+		expect(hasBudgetRetryCandidateForTest(record.id as string)).toBe(false)
+	})
+
+	it("cancels queued-input polling when Ctrl+B wins the foreground wait race", async () => {
+		vi.useFakeTimers()
+		const { manager, live, tool } = setupDeferredForeground()
+		const probe = live.ctx.hasPendingMessages as unknown as ReturnType<typeof vi.fn>
+		const execPromise = startForegroundExecute(tool, live.ctx, "call-fg-detach-input-watch")
+		const record = [...manager._records.values()][0]
+		expect(probe).toHaveBeenCalledTimes(1)
+		;(record.detachResolver as () => void)()
+		await execPromise
+		const calls = probe.mock.calls.length
+
+		await vi.advanceTimersByTimeAsync(1000)
+		expect(probe).toHaveBeenCalledTimes(calls)
 	})
 
 	it("returns the Ctrl+B backgrounding text from captured values when the session is replaced mid-run", async () => {
