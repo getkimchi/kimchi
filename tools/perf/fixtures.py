@@ -413,7 +413,8 @@ def aged_home(home, base_url, repos, transitions_per_repo=140, commits_per_repo=
                 if pending_translation:
                     # A cold process has captured history awaiting first translation,
                     # not just a large set of already-settled ledger rows.
-                    con.execute("INSERT INTO pending_translation VALUES (?,?,?,?)",
+                    con.execute("INSERT INTO pending_translation (record_hash, work_id, type, created_at) "
+                                "VALUES (?,?,?,?)",
                                 (_sha(text), body["workId"], body["type"], BASE_MS))
                 offset += len(text) + 1
         con.commit()

@@ -947,9 +947,13 @@ def selfcheck(binary, session_mb=2, idle_s=20):
                     try:
                         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
                         try:
-                            count, pending = con.execute(
+                            # The matched count catches a work_id/type swap that plain counts miss.
+                            count, pending, matched = con.execute(
                                 "SELECT (SELECT COUNT(*) FROM work_records), "
-                                "(SELECT COUNT(*) FROM pending_translation)").fetchone()
+                                "(SELECT COUNT(*) FROM pending_translation), "
+                                "(SELECT COUNT(*) FROM pending_translation p "
+                                "JOIN work_records w USING (record_hash) "
+                                "WHERE p.work_id = w.work_id AND p.type = w.type)").fetchone()
                         finally:
                             con.close()
                         if count != COLD_EXPECTED_RECORDS:
@@ -958,6 +962,9 @@ def selfcheck(binary, session_mb=2, idle_s=20):
                         if pending != COLD_EXPECTED_RECORDS:
                             failures.append(f"cold: fixture has {pending} records awaiting translation, "
                                             f"expected {COLD_EXPECTED_RECORDS}")
+                        if matched != COLD_EXPECTED_RECORDS:
+                            failures.append(f"cold: {matched} pending markers match their work record's "
+                                            f"work_id and type, expected {COLD_EXPECTED_RECORDS}")
                     except sqlite3.Error as error:
                         failures.append(f"cold: populated ledger unavailable ({error})")
                 if not check_version(binary, env, cwd):
