@@ -14,9 +14,9 @@ it.runIf(process.platform === "win32").each([
 	{ extractor: "system tar", tarAvailable: true },
 	{ extractor: "PowerShell fallback", tarAvailable: false },
 ])(
-	"extracts a release ZIP with $extractor despite an incompatible PowerShell archive module",
+	"extracts a release ZIP from a Unicode temp path with $extractor despite an incompatible PowerShell archive module",
 	async ({ tarAvailable }) => {
-		const dir = mkdtempSync(join(tmpdir(), "kimchi-zip-"))
+		const dir = mkdtempSync(join(tmpdir(), "kimchi-zip-张三-"))
 		let extracted: string | undefined
 		try {
 			// Model a parent shell whose Expand-Archive module cannot run on Windows PowerShell 5.1.
@@ -27,6 +27,7 @@ it.runIf(process.platform === "win32").each([
 				"function Expand-Archive { throw 'incompatible module' }",
 			)
 			vi.stubEnv("PSModulePath", dir)
+			vi.stubEnv("TEMP", dir)
 			const archive = new JSZip()
 			archive.file("bin/kimchi.exe", "release binary")
 			const zipPath = join(dir, "Kimchi's release.zip")

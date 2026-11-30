@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { createReadStream, existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, relative } from "node:path"
 import { pipeline } from "node:stream/promises"
 import { extract as tarExtract } from "tar"
 
@@ -60,7 +60,9 @@ function extractZip(archivePath: string): string {
 	const tar = join(systemDir, "tar.exe")
 	try {
 		if (existsSync(tar)) {
-			execFileSync(tar, ["-xf", archivePath, "-C", root])
+			// Both update directories share the system temp path. Keep it out of tar's
+			// arguments because Windows bsdtar can misdecode non-ASCII paths there.
+			execFileSync(tar, ["-xf", relative(root, archivePath)], { cwd: root })
 		} else {
 			const powerShellDir = join(systemDir, "WindowsPowerShell", "v1.0")
 			// Windows environment variable names are case-insensitive, even when copied into a JS object.
