@@ -10,7 +10,7 @@ It is automatically disabled when kimchi runs inside a sandbox worker (detected 
 
 ## Prerequisites
 
-- **An API key** — run `kimchi login` if you haven't already.
+- **A Kimchi sign-in.** Use an API key or SSO. Run `kimchi login` if you have not signed in yet.
 - **rsync** — must be on your `PATH` for `/sync` and for `/teleport` when syncing a local workspace. Install with `brew install rsync` (macOS) or `apt install rsync` (Linux).
 
 ### Environment variables
@@ -18,7 +18,8 @@ It is automatically disabled when kimchi runs inside a sandbox worker (detected 
 | Variable | Description |
 |---|---|
 | `KIMCHI_REMOTE_ENDPOINT` | Override the remote API endpoint (advanced/internal use). Defaults to the region's API origin (`https://api.cast.ai` for the US region). |
-| `KIMCHI_API_KEY` | Provide an API key without running `kimchi login`. |
+| `KIMCHI_API_KEY` | Provide an API key without running `kimchi login`. The SSH proxy helper also receives an SSO token in this variable. |
+| `KIMCHI_ORGANIZATION_ID` | SSO organization for the SSH proxy helper. In-app SSH and saved SSH aliases set it from your SSO sign-in. You rarely need to set it yourself. |
 
 ---
 
