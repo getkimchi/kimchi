@@ -167,6 +167,7 @@ import { evaluateRules, parseRules, stringifyRule } from "./rules.js"
 import { SessionMemory } from "./session-memory.js"
 import { canPromptThroughSession, resolveSessionPermissionPrompter } from "./session-prompter-registry.js"
 import {
+	hasHiddenShellEffects,
 	isCompoundCommand,
 	isHardBlockedBash,
 	isReadOnlyBashCommand,
@@ -2726,6 +2727,7 @@ export async function handleCompoundConfirm(
 	opts: ConfirmOptions & { subcommands: string[] },
 ): Promise<{ block: true; reason: string } | "aborted" | undefined> {
 	const { controller: abort, cleanup } = createConfirmAbort(opts, event.toolCallId)
+	const originalCommand = "command" in event.input ? String(event.input.command) : ""
 	try {
 		const prompter = resolvePrompter(opts.ctx, opts.worker)
 		if (!prompter) {
@@ -2785,7 +2787,7 @@ export async function handleCompoundConfirm(
 				() =>
 					promptForCompoundApproval({
 						toolName: event.toolName,
-						command: "command" in event.input ? String(event.input.command) : "",
+						command: originalCommand,
 						ctx: opts.ctx,
 						signal: abort.signal,
 					}),
@@ -2815,6 +2817,9 @@ export async function handleCompoundConfirm(
 
 			if (outcome.kind === "pick-per-subcommand") {
 				// For each subcommand, evaluate rules and prompt if needed.
+				// Rebuilt parts lost env assignments and expansions, so a part can look
+				// read-only alone while the original command hides effects.
+				const hidden = hasHiddenShellEffects(originalCommand)
 				for (const subcommand of opts.subcommands) {
 					// Re-evaluate rules first (user may have added rules during the prompt).
 					// Rules win over the read-only skip, same precedence as the main gate:
@@ -2842,7 +2847,7 @@ export async function handleCompoundConfirm(
 					}
 					// Read-only segments, including cd/pushd/popd, need no approval
 					// or remembered rule, just as in standalone calls.
-					if (isReadOnlyBashCommand(subcommand)) {
+					if (!hidden && isReadOnlyBashCommand(subcommand)) {
 						emitToolDecision(opts.pi, subEvent, opts.permissionMode, "accept", "readonly")
 						continue
 					}
@@ -3094,6 +3099,9 @@ export function checkCompoundCommand(command: string, rules: Rule[]): CompoundCh
 	}
 
 	// Check each subcommand — track if all are allowed or any denied
+	// Split parts lose env and expansions from other parts, so trust the
+	// per-part read-only shortcut only when the whole command hides nothing.
+	const hidden = hasHiddenShellEffects(command)
 	let allAllowed = true
 	for (const subcommand of subcommands) {
 		// Check for hard-blocked programs in subcommand
@@ -3117,7 +3125,7 @@ export function checkCompoundCommand(command: string, rules: Rule[]): CompoundCh
 		// Rules were evaluated first, so an explicit deny on a read-only program
 		// still wins. This includes cd/pushd/popd; command rules do not scope
 		// approval to the directory where a command runs.
-		if (isReadOnlyBashCommand(subcommand)) continue
+		if (!hidden && isReadOnlyBashCommand(subcommand)) continue
 		allAllowed = false
 	}
 

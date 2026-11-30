@@ -36,12 +36,10 @@ import { isHardBlockedBash, parseCommandSegments, splitLeadingEnv, stripTrailing
  *  6. The program token is bare `kimchi`, followed by `doc-cli`, a skill
  *     from the closed set, and a subcommand token.
  *
- * Tokenizer-divergence note (shell-quote vs the executing shell): the check
- * rests on shell-quote's word-splitting agreeing with bash. Where they
- * diverge, every observed direction fails closed or is benign: unicode
- * whitespace (e.g. U+00A0) splits into tokens here but the real shell
- * treats it as part of the program name → command not found; `$VAR`-glued
- * tokens erase to the plain token here and expand in the real shell only
+ * Tokenizer-divergence note: unicode whitespace (e.g. U+00A0) is split
+ * for compatibility, but the real shell treats it as part of the program
+ * name → command not found; `$VAR`-glued tokens erase to the plain token
+ * here and expand in the real shell only
  * when the variable is set — the harness spawns a fresh shell per bash
  * call, so the model cannot persist an env assignment across calls, and
  * an env prefix on the same command fails rule 3. The acceptance of the
@@ -53,8 +51,7 @@ export function isDocCliCommand(command: string): boolean {
 	if (!command.trim()) return false
 	if (isHardBlockedBash(command)) return false
 	if (command.includes("$(") || command.includes("`")) return false
-	// shell-quote folds \n/\r into token whitespace; the executing shell splits
-	// on them, so a newline-separated second command must never match.
+	// The executing shell splits on newlines, so a second command must never match.
 	if (/[\r\n]/.test(command)) return false
 
 	const rawTokens = parseCommandSegments(command)[0]?.tokens ?? []

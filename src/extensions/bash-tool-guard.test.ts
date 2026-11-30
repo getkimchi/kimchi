@@ -169,6 +169,10 @@ describe("classifyBashCommand — write patterns", () => {
 		expect(classifyBashCommand("echo 'log' > /dev/stderr")).toBeNull()
 	})
 
+	it.each(["/dev/null", "/dev/stderr"])("does not flag a quoted complex redirect to %s", (target) => {
+		expect(classifyBashCommand(`(echo hi) > "${target}"`)).toBeNull()
+	})
+
 	it("write wins over read when both present (`echo x > cat-target`)", () => {
 		// Order matters: write (redirects) is checked before read.
 		expect(classifyBashCommand("echo 'hi' > src/foo.ts")?.category).toBe("write")
@@ -297,6 +301,15 @@ describe("classifyBashCommand — backgrounding patterns", () => {
 
 	it("does not flag nohup inside quoted strings", () => {
 		expect(classifyBashCommand('echo "do not use nohup for this"')).toBeNull()
+		expect(classifyBashCommand('(echo " nohup ")')).toBeNull()
+	})
+
+	it("does not flag quoted redirect text inside a complex command", () => {
+		expect(classifyBashCommand('(echo " > not-a-write")')).toBeNull()
+	})
+
+	it("flags a quoted write target outside a complex command", () => {
+		expect(classifyBashCommand('(echo hi) > "out file"')?.category).toBe("write")
 	})
 
 	it("does not flag disown inside quoted strings", () => {

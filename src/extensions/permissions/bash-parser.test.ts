@@ -1,0 +1,503 @@
+import { existsSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import type { ParsedBash, Redirect, Stage } from "./bash-model.js"
+import { MAX_COMMAND_LENGTH, parseBash } from "./bash-parser.js"
+
+async function importFreshParser() {
+	vi.resetModules()
+	return import("./bash-parser.js")
+}
+
+afterEach(() => {
+	vi.restoreAllMocks()
+	vi.unstubAllEnvs()
+	vi.doUnmock("node:fs")
+	vi.doUnmock("node:module")
+})
+
+describe("bash parser", () => {
+	it("withBashTree before init throws", async () => {
+		const { isBashParserReady, withBashTree } = await importFreshParser()
+
+		expect(isBashParserReady()).toBe(false)
+		expect(() => withBashTree("ls", () => undefined)).toThrow("bash parser used before initBashParser()")
+	})
+
+	it("initBashParser twice loads the grammar once", async () => {
+		vi.resetModules()
+		const { Language } = await import("web-tree-sitter")
+		const { initBashParser, isBashParserReady } = await import("./bash-parser.js")
+		const load = vi.spyOn(Language, "load")
+
+		await Promise.all([initBashParser(), initBashParser()])
+		await initBashParser()
+
+		expect(load).toHaveBeenCalledTimes(1)
+		expect(isBashParserReady()).toBe(true)
+	})
+
+	it("init failure names the file", async () => {
+		const missing = join(tmpdir(), "kimchi-definitely-missing-tree-sitter-bash.wasm")
+		vi.stubEnv("KIMCHI_TREE_SITTER_BASH_WASM_PATH", missing)
+		const { BashParserInitError, initBashParser } = await importFreshParser()
+
+		const result = await initBashParser().then(
+			() => ({ error: null }),
+			(error: unknown) => ({ error }),
+		)
+
+		expect(result.error).toBeInstanceOf(BashParserInitError)
+		expect(result.error).toMatchObject({
+			file: missing,
+			message: expect.stringMatching(/^Kimchi could not load the bash parser \(/),
+		})
+	})
+
+	it("withBashTree returns null for broken input", async () => {
+		const { initBashParser, withBashTree } = await importFreshParser()
+		await initBashParser()
+
+		for (const command of ["ls ((", 'echo "x', "echo $(ls", "echo `ls"]) {
+			expect(withBashTree(command, () => true)).toBeNull()
+		}
+	})
+
+	it("withBashTree returns null above 64 KiB", async () => {
+		const { initBashParser, MAX_COMMAND_LENGTH, withBashTree } = await importFreshParser()
+		await initBashParser()
+
+		expect(withBashTree("a".repeat(MAX_COMMAND_LENGTH + 1), () => true)).toBeNull()
+		expect(withBashTree("a".repeat(MAX_COMMAND_LENGTH), () => true)).not.toBeNull()
+	})
+
+	it("tree is freed", async () => {
+		vi.resetModules()
+		const { Tree } = await import("web-tree-sitter")
+		const { initBashParser, withBashTree } = await import("./bash-parser.js")
+		await initBashParser()
+		const deleteTree = vi.spyOn(Tree.prototype, "delete")
+		const failure = new Error("use failed")
+
+		expect(withBashTree("ls", (root) => root.type)).toBe("program")
+		expect(deleteTree).toHaveBeenCalledTimes(1)
+		expect(() =>
+			withBashTree("ls", () => {
+				throw failure
+			}),
+		).toThrow(failure)
+		expect(deleteTree).toHaveBeenCalledTimes(2)
+	})
+
+	it("resolveBashParserWasm prefers env paths", async () => {
+		vi.stubEnv("KIMCHI_TREE_SITTER_WASM_PATH", "/embedded/web-tree-sitter.wasm")
+		vi.stubEnv("KIMCHI_TREE_SITTER_BASH_WASM_PATH", "/embedded/tree-sitter-bash.wasm")
+		const { resolveBashParserWasm } = await importFreshParser()
+
+		expect(resolveBashParserWasm()).toEqual({
+			runtime: "/embedded/web-tree-sitter.wasm",
+			grammar: "/embedded/tree-sitter-bash.wasm",
+		})
+	})
+
+	it("resolveBashParserWasm resolves real source-package files in ESM", async () => {
+		vi.stubEnv("KIMCHI_TREE_SITTER_WASM_PATH", undefined)
+		vi.stubEnv("KIMCHI_TREE_SITTER_BASH_WASM_PATH", undefined)
+		const { resolveBashParserWasm } = await importFreshParser()
+
+		const paths = resolveBashParserWasm()
+		expect(existsSync(paths.runtime)).toBe(true)
+		expect(existsSync(paths.grammar)).toBe(true)
+	})
+
+	it("init wraps fallback runtime resolution failures", async () => {
+		vi.resetModules()
+		const { Language, Parser } = await import("web-tree-sitter")
+		const parserInit = vi.spyOn(Parser, "init")
+		const languageLoad = vi.spyOn(Language, "load")
+		vi.doMock("node:fs", async (importOriginal) => {
+			const actual = await importOriginal<typeof import("node:fs")>()
+			return { ...actual, existsSync: () => false }
+		})
+		vi.doMock("node:module", async (importOriginal) => {
+			const actual = await importOriginal<typeof import("node:module")>()
+			return {
+				...actual,
+				createRequire: () => ({
+					resolve: (request: string) => {
+						throw new Error(`Cannot resolve ${request}`)
+					},
+				}),
+			}
+		})
+		const { BashParserInitError, initBashParser } = await import("./bash-parser.js")
+
+		const result = await initBashParser().then(
+			() => ({ error: null }),
+			(error: unknown) => ({ error }),
+		)
+
+		expect(result.error).toBeInstanceOf(BashParserInitError)
+		expect(result.error).toMatchObject({ file: "web-tree-sitter/web-tree-sitter.wasm" })
+		expect(parserInit).not.toHaveBeenCalled()
+		expect(languageLoad).not.toHaveBeenCalled()
+	})
+})
+
+function requireParsed(command: string): ParsedBash {
+	const parsed = parseBash(command)
+	if (!parsed) throw new Error(`expected a model for ${JSON.stringify(command)}`)
+	return parsed
+}
+
+function requireCommand(command: string): Extract<Stage, { kind: "command" }> {
+	const stage = requireParsed(command).statements[0]?.stages[0]
+	if (stage?.kind !== "command") throw new Error(`expected a command stage for ${command}`)
+	return stage
+}
+
+function expectRedirect(command: string, expected: Partial<Redirect> & { op: string }): void {
+	const redirects = requireCommand(command).redirects
+	expect(redirects).toHaveLength(1)
+	expect(redirects[0]).toMatchObject(expected)
+}
+
+describe("parseBash model", () => {
+	it("throws before init", async () => {
+		const fresh = await importFreshParser()
+		expect(() => fresh.parseBash("ls")).toThrow("bash parser used before initBashParser()")
+	})
+
+	it.each(["", "   ", "# c"])("returns an empty model for %j", (command) => {
+		expect(parseBash(command)).toEqual({ statements: [], assignments: [] })
+	})
+
+	it.each(["ls ((", 'echo "x', "echo $(ls", "echo `ls"])("returns null for broken input %j", (command) => {
+		expect(parseBash(command)).toBeNull()
+	})
+
+	it("enforces the command length limit", () => {
+		expect(parseBash("a".repeat(MAX_COMMAND_LENGTH + 1))).toBeNull()
+		expect(parseBash("a".repeat(MAX_COMMAND_LENGTH))).not.toBeNull()
+	})
+
+	it.each([
+		["echo a; echo b", ["echo a", "echo b"], [";", ""]],
+		["echo a && echo b", ["echo a", "echo b"], ["&&", ""]],
+		["echo a || echo b", ["echo a", "echo b"], ["||", ""]],
+		["echo a & echo b", ["echo a", "echo b"], ["&", ""]],
+		["echo a\necho b", ["echo a", "echo b"], ["\n", ""]],
+	])("splits %j with exact sources and next operators", (command, sources, next) => {
+		const statements = requireParsed(command).statements
+		expect(statements.map((statement) => statement.source)).toEqual(sources)
+		expect(statements.map((statement) => statement.next)).toEqual(next)
+	})
+
+	it("flattens nested && and || lists in source order", () => {
+		const statements = requireParsed("echo a; echo b && echo c || echo d & echo e\necho f").statements
+		expect(statements.map((statement) => statement.source)).toEqual([
+			"echo a",
+			"echo b",
+			"echo c",
+			"echo d",
+			"echo e",
+			"echo f",
+		])
+		expect(statements.map((statement) => statement.next)).toEqual([";", "&&", "||", "&", "\n", ""])
+	})
+
+	it("keeps comments out of statement sources", () => {
+		expect(requireParsed("ls # note\nrm x").statements.map((statement) => statement.source)).toEqual(["ls", "rm x"])
+		expect(requireParsed("ls # note").statements.map((statement) => statement.source)).toEqual(["ls"])
+		expect(requireParsed("#c\nls").statements.map((statement) => statement.source)).toEqual(["ls"])
+	})
+
+	it("preserves non-ASCII statement source exactly", () => {
+		expect(requireParsed('echo "héllo 🎉" && ls').statements.map((statement) => statement.source)).toEqual([
+			'echo "héllo 🎉"',
+			"ls",
+		])
+	})
+
+	it("models every pipeline stage", () => {
+		const statement = requireParsed("a | b |& c").statements[0]
+		expect(statement?.stages.map((stage) => stage.kind === "command" && stage.words[0]?.text)).toEqual(["a", "b", "c"])
+	})
+
+	it.each([
+		["echo hi >f | cat", 0, ">"],
+		["echo hi | cat <f", 1, "<"],
+	])("models a redirect on pipeline stage %s", (command, stageIndex, op) => {
+		const stages = requireParsed(command).statements[0]?.stages
+		expect(stages).toHaveLength(2)
+		const stage = stages?.[stageIndex]
+		expect(stage).toMatchObject({
+			kind: "command",
+			redirects: [{ op, target: expect.objectContaining({ text: "f" }) }],
+		})
+	})
+
+	it("models an assignment-only statement", () => {
+		const parsed = requireParsed("x=$(pwd)")
+		expect(parsed.statements).toEqual([])
+		expect(parsed.assignments).toHaveLength(1)
+		expect(parsed.assignments[0]).toMatchObject({ name: "x", value: { unknown: true } })
+		expect(parsed.assignments[0]?.value.nested[0]?.statements[0]?.source).toBe("pwd")
+	})
+
+	it("models leading command assignments as env", () => {
+		const stage = requireCommand("FOO=1 ls")
+		expect(stage.env).toHaveLength(1)
+		expect(stage.env[0]).toMatchObject({ name: "FOO", value: { text: "1", unknown: false } })
+		expect(stage.words.map((word) => word.text)).toEqual(["ls"])
+	})
+
+	it("keeps a standalone assignment out of the statement list", () => {
+		const parsed = requireParsed("FOO=bar;")
+		expect(parsed.statements).toEqual([])
+		expect(parsed.assignments.map((assignment) => assignment.name)).toEqual(["FOO"])
+	})
+
+	it.each([
+		["if true; then sudo id; fi", "if_statement", ["true", "sudo id"]],
+		['for f in *; do echo "$f"; done', "for_statement", ['echo "$f"']],
+		["while true; do echo x; done", "while_statement", ["true", "echo x"]],
+		["until false; do echo x; done", "while_statement", ["false", "echo x"]],
+		["case x in a) echo a;; *) echo b;; esac", "case_statement", ["echo a", "echo b"]],
+		["foo() { echo hi; }", "function_definition", ["echo hi"]],
+		["(echo x)", "subshell", ["echo x"]],
+		["{ echo x; }", "compound_statement", ["echo x"]],
+		["[[ -f x ]]", "test_command", []],
+		["(( x + 1 ))", "compound_statement", []],
+	])("models complex stage %s with ordered inner commands", (command, node, inner) => {
+		const stage = requireParsed(command).statements[0]?.stages[0]
+		expect(stage).toMatchObject({ kind: "complex", node })
+		if (stage?.kind !== "complex") throw new Error("expected complex stage")
+		expect(stage.inner.statements.map((statement) => statement.source)).toEqual(inner)
+		expect(stage.inner.statements.every((statement) => statement.stages.length === 1)).toBe(true)
+	})
+
+	it.each([
+		"if true; then echo x >$((1+2)); fi",
+		"if true; then echo x > >(cat); fi",
+		'for x in $((1+2)); do echo "$x"; done',
+		'for x in >(cat); do echo "$x"; done',
+	])("fails closed for unsupported expansion inside compound %s", (command) => {
+		expect(parseBash(command)).toBeNull()
+	})
+
+	it("preserves standalone assignments in a complex inner model", () => {
+		const stage = requireParsed("(x=$(date))").statements[0]?.stages[0]
+		if (stage?.kind !== "complex") throw new Error("expected complex stage")
+		expect(stage.inner.assignments.map((assignment) => assignment.name)).toEqual(["x"])
+		expect(stage.inner.assignments[0]?.value.nested[0]?.statements[0]?.source).toBe("date")
+	})
+
+	it("preserves an inner redirected statement and its metadata", () => {
+		const stage = requireParsed("if true; then sudo id >f; fi").statements[0]?.stages[0]
+		if (stage?.kind !== "complex") throw new Error("expected complex stage")
+		const redirected = stage.inner.statements[1]
+		expect(redirected?.source).toBe("sudo id >f")
+		expect(redirected?.stages).toHaveLength(1)
+		expect(redirected?.stages[0]).toMatchObject({
+			kind: "command",
+			redirects: [{ op: ">", target: expect.objectContaining({ text: "f" }) }],
+		})
+	})
+
+	it("preserves a pipeline wrapper redirect on the last inner command", () => {
+		const stage = requireParsed("if true; then echo hi | cat <f; fi").statements[0]?.stages[0]
+		if (stage?.kind !== "complex") throw new Error("expected complex stage")
+		expect(stage.inner.statements.map((statement) => statement.source)).toEqual(["true", "echo hi", "cat <f"])
+		const last = stage.inner.statements.at(-1)
+		expect(last?.stages).toHaveLength(1)
+		expect(last?.stages[0]).toMatchObject({
+			kind: "command",
+			redirects: [{ op: "<", target: expect.objectContaining({ text: "f" }) }],
+		})
+	})
+
+	it("does not duplicate redirected stages of a wrapped compound pipeline", () => {
+		const stage = requireParsed("if true; then echo hi >a | cat <f; fi").statements[0]?.stages[0]
+		if (stage?.kind !== "complex") throw new Error("expected complex stage")
+		expect(stage.inner.statements.map((statement) => statement.source)).toEqual(["true", "echo hi >a", "cat <f"])
+		const firstPipelineStage = stage.inner.statements[1]?.stages[0]
+		const lastPipelineStage = stage.inner.statements[2]?.stages[0]
+		expect(firstPipelineStage).toMatchObject({
+			kind: "command",
+			redirects: [{ op: ">", target: expect.objectContaining({ text: "a" }) }],
+		})
+		expect(lastPipelineStage).toMatchObject({
+			kind: "command",
+			redirects: [{ op: "<", target: expect.objectContaining({ text: "f" }) }],
+		})
+	})
+
+	it.each([
+		["cat f >out", ">", "out"],
+		["cat f >>out", ">>", "out"],
+		["cat f <in", "<", "in"],
+		["cat f &>out", "&>", "out"],
+		["cat f &>>out", "&>>", "out"],
+		["cat f >|out", ">|", "out"],
+		["cat f <>io", "<>", "io"],
+	])("models %s redirect", (command, op, target) => {
+		expectRedirect(command, { op, target: expect.objectContaining({ text: target }) })
+	})
+
+	it.each([
+		["cat f <&3", "<&", "3"],
+		["cat f 2>&1", ">&", "1"],
+	])("models %s fd duplication", (command, op, fdTarget) => {
+		expectRedirect(command, { op, fdTarget, target: expect.objectContaining({ text: fdTarget }) })
+	})
+
+	it.each([
+		["cat <<EOF\nx\nEOF", "<<"],
+		["cat <<-EOF\nx\nEOF", "<<-"],
+	])("models heredoc %s", (command, op) => {
+		expectRedirect(command, { op, target: expect.objectContaining({ text: "x\n" }) })
+	})
+
+	it.each([
+		["cat <<EOF\n<>\nEOF", "<>\n"],
+		["cat <<EOF\n\"double\" 'single' <>\nEOF", "\"double\" 'single' <>\n"],
+	])("preserves exact heredoc content in %s", (command, text) => {
+		expectRedirect(command, { op: "<<", target: expect.objectContaining({ text }) })
+	})
+
+	it("models a here-string and the following newline", () => {
+		const parsed = requireParsed("cat <<<x\nls")
+		expect(parsed.statements.map((statement) => statement.source)).toEqual(["cat <<<x", "ls"])
+		expect(parsed.statements.map((statement) => statement.next)).toEqual(["\n", ""])
+		expectRedirect("cat <<<x", { op: "<<<", target: expect.objectContaining({ text: "x" }) })
+	})
+
+	it.each([
+		["a quote in a comment", "ls # don't\nls 2>&-"],
+		["a quote in a heredoc body", "cat <<EOF\nit's\nEOF\nls 2>&-"],
+		["a quote in a tab-stripped heredoc body", "cat <<-EOF\n\tit's\n\tEOF\nls 2>&-"],
+		["a quote in a quoted heredoc body", "cat <<'E'\n\"\nE\nls 2>&-"],
+		["quotes in two heredocs", "cat <<A\n'\nA\ncat <<B\n\"\nB\nls 2>&-"],
+		["an escaped quote in ANSI-C quoting", "echo $'\\'' x; ls 2>&-"],
+		["a quote after a here-string", "cat <<<x\nls # it's\nls 2>&-"],
+	])("rewrites a later fd-close after %s", (_name, command) => {
+		const parsed = requireParsed(command)
+		const last = parsed.statements.at(-1)?.stages[0]
+		expect(last).toMatchObject({ kind: "command", redirects: [{ op: ">&", target: { text: "-" } }] })
+	})
+
+	it("rewrites a later read-write redirect after a quote in a comment", () => {
+		const last = requireParsed("ls # don't\ncat f <>io").statements.at(-1)?.stages[0]
+		expect(last).toMatchObject({ kind: "command", redirects: [{ op: "<>", target: { text: "io" } }] })
+	})
+
+	it("does not treat # inside a word as a comment", () => {
+		expectRedirect("echo a#'b' 2>&-", { op: ">&", target: expect.objectContaining({ text: "-" }) })
+	})
+
+	it("refuses a named node outside the allowlist", () => {
+		expect(parseBash("select x in a; do :; done")).toBeNull()
+	})
+
+	it("refuses arithmetic, output process substitution and the backtick grammar gap", () => {
+		expect(parseBash("echo $((1+2))")).toBeNull()
+		expect(parseBash("echo >(cat)")).toBeNull()
+		expect(parseBash("echo `echo \\`date\\``")).toBeNull()
+	})
+
+	it("does not throw for CRLF", () => {
+		expect(() => parseBash("cat f\r\nrm x")).not.toThrow()
+		expect(requireParsed("cat f\r\nrm x").statements.map((statement) => statement.source)).toEqual(["cat f", "rm x"])
+	})
+
+	it("does not throw for NUL", () => {
+		expect(() => parseBash("ls\u0000")).not.toThrow()
+		expect(parseBash("ls\u0000")).toBeNull()
+	})
+
+	it("uses one tree for nested model conversion", async () => {
+		const { Parser } = await import("web-tree-sitter")
+		const parse = vi.spyOn(Parser.prototype, "parse")
+		expect(parseBash('if true; then echo "$(a)$(b)"; fi')).not.toBeNull()
+		expect(parse).toHaveBeenCalledTimes(1)
+	})
+
+	it("frees the tree when model conversion fails closed", async () => {
+		const { Tree } = await import("web-tree-sitter")
+		const deleteTree = vi.spyOn(Tree.prototype, "delete")
+		// Commands unique to this test, so the parse cache cannot skip a tree.
+		expect(parseBash("ls tree-free-check")).not.toBeNull()
+		expect(parseBash("select tree_free in a; do :; done")).toBeNull()
+		expect(deleteTree).toHaveBeenCalledTimes(2)
+	})
+
+	it("refuses excessive conversion depth without overflowing and frees its tree", async () => {
+		const { Tree } = await import("web-tree-sitter")
+		const deleteTree = vi.spyOn(Tree.prototype, "delete")
+		deleteTree.mockClear()
+		const command = `echo ${"$(".repeat(500)}pwd${")".repeat(500)}`
+		let parsed: ReturnType<typeof parseBash> | undefined
+
+		expect(() => {
+			parsed = parseBash(command)
+		}).not.toThrow()
+		expect(parsed).toBeNull()
+		expect(deleteTree).toHaveBeenCalledTimes(1)
+	})
+
+	it.each([
+		["unmatched brackets", "[".repeat(MAX_COMMAND_LENGTH - "echo ".length)],
+		["unmatched braces", "{".repeat(MAX_COMMAND_LENGTH - "echo ".length)],
+		["repeated commas", "{a,".repeat(Math.floor((MAX_COMMAND_LENGTH - "echo ".length) / 3))],
+	])("parses near-limit %s in under 200 ms", (_name, word) => {
+		const command = `echo ${word}`
+		const start = performance.now()
+		const parsed = parseBash(command)
+		const elapsed = performance.now() - start
+		console.log(`parseBash ${_name}: ${command.length} UTF-16 code units, ${elapsed.toFixed(1)} ms`)
+		expect(parsed).not.toBeNull()
+		expect(elapsed).toBeLessThan(200)
+	})
+
+	it("parses a near-64-KiB command in under 200 ms", () => {
+		const unit = "echo a && "
+		const command = `${unit.repeat(Math.floor((MAX_COMMAND_LENGTH - "echo a".length) / unit.length))}echo a`
+		const start = performance.now()
+		const parsed = parseBash(command)
+		const elapsed = performance.now() - start
+		console.log(
+			`parseBash large input: ${command.length} UTF-16 code units, ${parsed?.statements.length} statements, ${elapsed.toFixed(1)} ms`,
+		)
+		expect(parsed?.statements.length).toBeGreaterThan(6000)
+		expect(elapsed).toBeLessThan(200)
+	})
+})
+
+describe("parseBash cache", () => {
+	it("returns the cached model for a repeated command", () => {
+		const first = parseBash("ls -la cache-hit")
+		expect(first).not.toBeNull()
+		expect(parseBash("ls -la cache-hit")).toBe(first)
+	})
+
+	it("caches a refused command as null", () => {
+		expect(parseBash("echo $((1 +")).toBeNull()
+		expect(parseBash("echo $((1 +")).toBeNull()
+	})
+
+	it("evicts the least recently used command past the limit", () => {
+		const kept = parseBash("echo kept")
+		const evicted = parseBash("echo evicted")
+		for (let i = 0; i < 31; i++) {
+			parseBash(`echo filler-${i}`)
+			// Touching `kept` keeps it recent, so `evicted` is the oldest entry.
+			expect(parseBash("echo kept")).toBe(kept)
+		}
+		expect(parseBash("echo kept")).toBe(kept)
+		const reparsed = parseBash("echo evicted")
+		expect(reparsed).not.toBe(evicted)
+		expect(reparsed).toEqual(evicted)
+	})
+})

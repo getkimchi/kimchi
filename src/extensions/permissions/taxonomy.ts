@@ -1,9 +1,13 @@
-import { type ControlOperator, type ParseEntry, parse as parseShell } from "shell-quote"
+import type { ParsedBash, Redirect, Stage, Word } from "./bash-model.js"
+import { MAX_NESTING_DEPTH, parseBash } from "./bash-parser.js"
+import { emptyWord } from "./bash-words.js"
+import { evaluateWords, hasLongOption, specHasRules } from "./read-only-programs/args.js"
+import {
+	getProgramSpec,
+	REGISTRY_UNSAFE_ENV_NAMES,
+	REGISTRY_UNSAFE_ENV_PREFIXES,
+} from "./read-only-programs/registry.js"
 import type { ToolCategory } from "./types.js"
-
-// shell-quote >= 1.11 types ControlOperator as an interface; the operator
-// string itself is the `op` field.
-type ShellOp = ControlOperator["op"]
 
 export const FILE_TOOLS = new Set(["read", "write", "edit", "ls", "grep", "find"])
 
@@ -98,86 +102,6 @@ export function isReadOnlyTool(toolName: string): boolean {
 	return classifyTool(toolName) === "readOnly"
 }
 
-// Programs safe to invoke with any arguments: they read files or system state
-// but cannot execute other programs, write files (beyond stdout), or mutate
-// system state. If you need to add a program here, confirm it has no flag that
-// runs a subcommand (-exec, -c, -e, --output, etc.) or writes outside stdout.
-// NOTE: cd/pushd/popd are included — they only change process cwd, no files.
-const READ_ONLY_PROGRAMS = new Set([
-	"cat",
-	"head",
-	"tail",
-	"ls",
-	"pwd",
-	"cd",
-	"pushd",
-	"popd",
-	"echo",
-	"printf",
-	"wc",
-	"uniq",
-	"file",
-	"stat",
-	"du",
-	"df",
-	"tree",
-	"which",
-	"whereis",
-	"type",
-	"printenv",
-	"uname",
-	"whoami",
-	"who",
-	"id",
-	"date",
-	"cal",
-	"uptime",
-	"ps",
-	"top",
-	"htop",
-	"free",
-	"grep",
-	"egrep",
-	"fgrep",
-	"rg",
-	"fd",
-	"jq",
-	"bat",
-	"eza",
-	"column",
-	"basename",
-	"dirname",
-	"realpath",
-	"readlink",
-	"tty",
-	"tr",
-	"cut",
-	"true",
-	"false",
-	"sleep",
-	"test",
-	"[",
-	"md5",
-	"md5sum",
-	"sha1sum",
-	"sha224sum",
-	"sha256sum",
-	"sha384sum",
-	"sha512sum",
-	"shasum",
-	"cksum",
-	"b3sum",
-	"comm",
-	"cmp",
-	"tac",
-	"nl",
-	"od",
-	"hexdump",
-	"strings",
-	// Windows counterpart of grep (no grep.exe on stock Windows).
-	"findstr",
-])
-
 // Programs that look read-only but accept a flag that executes code or writes
 // files (`-exec`, `--output`, `system()` in awk, etc.). These are allowed only
 // if every argument passes a program-specific safety check.
@@ -194,30 +118,19 @@ const VERSION_HELP_FLAGS = new Set(["--version", "-V", "-version", "--help", "-h
 // `-v` is verbose/REPL mode (bash, sh, python3, lua, …) deliberately stay out.
 const VERSION_QUERY_PROGRAMS = new Set(["node", "bun", "deno", "rustc", "python3", "python", "java", "tsc", "gh"])
 // Programs whose `-v` shorthand is a version query that prints and exits.
-const VERSION_V_SHORTHAND_PROGRAMS = new Set(["node", "bun", "deno"])
+const VERSION_V_SHORTHAND_PROGRAMS = new Set(["node", "bun", "deno", "npm", "pnpm"])
 
 function isVersionQuery(program: string, args: string[]): boolean {
 	// Exact names only: path-qualified or relative programs (`./x`,
 	// `/usr/bin/sudo`) never borrow the rule.
 	if (program.includes("/")) return false
 	const known =
-		READ_ONLY_PROGRAMS.has(program) ||
+		getProgramSpec(program) !== undefined ||
 		Object.hasOwn(READ_ONLY_SUBCOMMANDS, program) ||
 		VERSION_QUERY_PROGRAMS.has(program)
 	if (!known) return false
 	const allowV = VERSION_V_SHORTHAND_PROGRAMS.has(program)
 	return args.every((a) => VERSION_HELP_FLAGS.has(a) || (allowV && a === "-v"))
-}
-
-// `-o` / `--output` in any spelling writes a file: exact (`-o`), attached
-// (`-oFILE`), bundled (`-ro`), or long (`--output`, `--output=FILE`).
-function hasOutputFileFlag(args: string[]): boolean {
-	for (const a of args) {
-		if (a === "--") break
-		if (a === "--output" || a.startsWith("--output=")) return true
-		if (/^-[^-]*o/.test(a)) return true
-	}
-	return false
 }
 
 // Flags that take a separate value token when they appear BEFORE a git
@@ -240,44 +153,30 @@ const GIT_CONFIG_POST_KEY_READ_FLAGS = new Set([
 	"-z",
 ])
 
-// git subcommands of the diff/log family that accept `--output=<file>` /
-// `--output <file>` and would write a file while looking like a read.
-const GIT_OUTPUT_CAPABLE_SUBCOMMANDS = new Set([
-	"diff",
-	"log",
-	"show",
-	"reflog",
-	"diff-tree",
-	"diff-files",
-	"diff-index",
-	"range-diff",
-])
+// Git never tracks a path named `.git`, so repo content cannot plant one.
+// Any other git dir could hold a config with a command-running value.
+const GIT_DIR_SAFE_VALUE = /(^|\/)\.git\/?$/
+
+const GIT_EXEC_LONG_OPTIONS = ["open-files-in-pager", "ext-diff", "textconv", "filters", "upload-pack", "receive-pack"]
+const GIT_EXACT_LONG_OPTIONS = new Set(["text"])
+
+function gitLongTyped(token: string): string | undefined {
+	if (!token.startsWith("--") || token.length === 2) return undefined
+	const equals = token.indexOf("=")
+	return token.slice(2, equals === -1 ? undefined : equals)
+}
+
+function gitHasLongOption(token: string, name: string): boolean {
+	const typed = gitLongTyped(token)
+	// getopt and git choose an exact option before considering abbreviations,
+	// so the real, safe --text option never means --textconv.
+	if (typed === undefined || GIT_EXACT_LONG_OPTIONS.has(typed)) return false
+	return hasLongOption(typed, name)
+}
+
+const KUBECTL_CONFIG_READ_ACTIONS = new Set(["view", "get-contexts", "get-clusters", "get-users", "current-context"])
 
 const RESTRICTED_PROGRAMS: Record<string, (args: string[]) => boolean> = {
-	find: (args) => !args.some((a) => FIND_EXECUTION_FLAGS.has(a)),
-	// `diff --output=FILE` / `-o FILE` writes to FILE, in every flag spelling.
-	diff: (args) => !hasOutputFileFlag(args),
-	// BSD/macOS `base64 -o FILE` writes a file (`-D -o ~/.zshrc` overwrites
-	// arbitrary content); GNU flags are stdout-only but the check is shared.
-	base64: (args) => !hasOutputFileFlag(args),
-	// `hostname <name>` SETS the hostname and `-F`/`--file` loads the new name
-	// from a file (attached form included). Only bare flags are reads.
-	hostname: (args) =>
-		args.every((a) => a.startsWith("-")) &&
-		!args.some((a) => /^-[^-]*F/.test(a) || a === "--file" || a.startsWith("--file=")),
-	// `sort -o FILE` / `--output FILE` writes (attached and bundled spellings
-	// included) and `--compress-program=CMD` executes CMD.
-	sort: (args) => {
-		if (hasOutputFileFlag(args)) return false
-		return !args.some(
-			(a, i) =>
-				a === "--compress-program" || a.startsWith("--compress-program=") || args[i - 1] === "--compress-program",
-		)
-	},
-	// yq v4 spells it `--inplace`; `-i` (plus pflag's `-i=value`), the older
-	// `--in-place`, and `--inplace` are all rejected.
-	yq: (args) =>
-		!args.some((a) => a === "-i" || a.startsWith("-i=") || a.startsWith("--inplace") || a.startsWith("--in-place")),
 	// git: global options may precede the subcommand (`git -C <dir> status`,
 	// `git --no-pager log`), so they are skipped before the subcommand is
 	// matched against READ_ONLY_SUBCOMMANDS.git. A few subcommands carry write
@@ -297,12 +196,19 @@ const RESTRICTED_PROGRAMS: Record<string, (args: string[]) => boolean> = {
 			// diff.external, gpg.program, …) — always refused. `-p` /
 			// `--paginate` runs the configured pager, `--exec-path` relocates
 			// where git finds external subcommands.
-			if (a === "-c" || a.startsWith("--config-env")) return false
+			if (a === "-c" || gitHasLongOption(a, "config-env")) return false
 			if (a === "-p" || a === "--paginate") return false
 			// Attached `-cVALUE` is invalid usage in git but there is no valid
 			// global flag that starts with lowercase -c, so refuse it anyway.
 			if (a.startsWith("-c") && a !== "-C") return false
-			if (a === "--exec-path" || a.startsWith("--exec-path=")) return false
+			if (gitHasLongOption(a, "exec-path")) return false
+			if (gitHasLongOption(a, "git-dir")) {
+				const equals = a.indexOf("=")
+				const value = equals === -1 ? args[i + 1] : a.slice(equals + 1)
+				if (value === undefined || !GIT_DIR_SAFE_VALUE.test(value)) return false
+				i += equals === -1 ? 2 : 1
+				continue
+			}
 			if (a === "-C" || GIT_GLOBAL_VALUE_FLAGS.has(a)) i += 2
 			else i++
 		}
@@ -312,29 +218,12 @@ const RESTRICTED_PROGRAMS: Record<string, (args: string[]) => boolean> = {
 
 		// Flags that run an external program or pager in any allowed
 		// subcommand: `git grep -O cmd`, `--open-files-in-pager`,
-		// `--ext-diff`, `--textconv`, `--filters`.
-		if (
-			subArgs.some(
-				(a) =>
-					a.startsWith("-O") ||
-					a === "--open-files-in-pager" ||
-					a.startsWith("--open-files-in-pager=") ||
-					a === "--ext-diff" ||
-					a === "--textconv" ||
-					a === "--filters" ||
-					a === "--upload-pack" ||
-					a.startsWith("--upload-pack=") ||
-					a === "--receive-pack" ||
-					a.startsWith("--receive-pack="),
-			)
-		)
+		// `--ext-diff`, `--textconv`, `--filters`. Git accepts unambiguous
+		// long-option prefixes, and a short-option bundle may contain -O.
+		if (subArgs.some((a) => /^-[^-]*O/.test(a) || GIT_EXEC_LONG_OPTIONS.some((name) => gitHasLongOption(a, name))))
 			return false
 
-		if (GIT_OUTPUT_CAPABLE_SUBCOMMANDS.has(sub)) {
-			for (const a of subArgs) {
-				if (a === "--output" || a.startsWith("--output=")) return false
-			}
-		}
+		if (subArgs.some((a) => gitHasLongOption(a, "output"))) return false
 		// `git config key value` writes; read forms carry at most one bare
 		// operand (`git config user.name`, `git config --get x`, `git config
 		// --list`). -e opens an editor; --add/--unset(–-all)/--replace-all and
@@ -407,27 +296,46 @@ const RESTRICTED_PROGRAMS: Record<string, (args: string[]) => boolean> = {
 		const action = subArgs[0]
 		return action !== undefined && actions.includes(action)
 	},
+	kubectl: (args) => {
+		// kubectl uses pflag, which does not support prefix matching. Only exact flag
+		// names matter. Reject any form of --kubeconfig:
+		// - `--kubeconfig=<file>`: starts with `--kubeconfig=`
+		// - `--kubeconfig <file>`: exact match followed by a value
+		for (const arg of args) {
+			if (arg === "--kubeconfig" || arg.startsWith("--kubeconfig=")) {
+				return false
+			}
+		}
+		// `config` also writes (set, use-context, delete-*), so check the action.
+		// A missing action or a flag in its place is refused.
+		if (args[0] === "config") return args[1] !== undefined && KUBECTL_CONFIG_READ_ACTIONS.has(args[1])
+		return subcommandSetAllows("kubectl", args[0])
+	},
+	// Handlers replace the READ_ONLY_SUBCOMMANDS lookup, so fall back to the Set.
+	npm: (args) => !isAuditFix(args) && subcommandSetAllows("npm", args[0]),
+	pnpm: (args) => !isAuditFix(args) && subcommandSetAllows("pnpm", args[0]),
 }
 
-const FIND_EXECUTION_FLAGS = new Set([
-	"-exec",
-	"-execdir",
-	"-ok",
-	"-okdir",
-	"-delete",
-	"-fprint",
-	"-fprintf",
-	"-fprint0",
-	"-fls",
-])
+/** True only when the program uses the Set form and the Set has the subcommand. */
+function subcommandSetAllows(program: string, sub: string | undefined): boolean {
+	const allowedSubs = Object.hasOwn(READ_ONLY_SUBCOMMANDS, program) ? READ_ONLY_SUBCOMMANDS[program] : undefined
+	return allowedSubs instanceof Set && sub !== undefined && allowedSubs.has(sub)
+}
+
+/** `audit fix` writes package files. The fix may come after other flags. */
+function isAuditFix(args: string[]): boolean {
+	return args[0] === "audit" && args.slice(1).some((a) => a === "fix" || a === "--fix" || a.startsWith("--fix="))
+}
 
 // Programs where only specific subcommands are read-only.
 /** Allowed subcommands for a program in plan mode.
  *  Two shapes are supported:
  *  - `Set<string>` (legacy): the first subcommand must be in the set; sub-sub-
- *    commands are NOT checked. Used by `npm`, `kubectl`, etc., whose
- *    listed subcommands have no mutation-capable sub-sub-commands worth
- *    distinguishing, OR where the team has accepted the trade-off.
+ *    commands are NOT checked. Used directly by programs such as `yarn`. `npm`,
+ *    `pnpm` and `kubectl` have RESTRICTED_PROGRAMS handlers that add their own
+ *    checks and fall back to the Set. Fits subcommands that have no
+ *    mutation-capable sub-sub-commands worth distinguishing, OR where the team
+ *    has accepted the trade-off.
  *  - `Record<subcommand, string[] | "*">` (fine-grained): the first subcommand
  *    must be a key, then `tokens[2]` is matched against the array, or the value
  *    `"*"` allows any sub-sub-command. Absent sub-sub-command (e.g. bare
@@ -489,9 +397,9 @@ const READ_ONLY_SUBCOMMANDS: Record<string, Set<string> | Record<string, string[
 		version: "*",
 	},
 	go: new Set(["version"]),
-	npm: new Set(["list", "ls", "view", "info", "search", "outdated", "audit", "--version", "-v"]),
+	npm: new Set(["list", "ls", "view", "info", "search", "outdated", "audit"]),
 	yarn: new Set(["list", "info", "why", "audit", "--version", "-v"]),
-	pnpm: new Set(["list", "ls", "view", "info", "outdated", "audit", "--version", "-v"]),
+	pnpm: new Set(["list", "ls", "view", "info", "outdated", "audit"]),
 	pip: new Set(["list", "show", "search", "freeze", "--version"]),
 	cargo: new Set(["tree", "search", "--version"]),
 	docker: new Set(["ps", "images", "logs", "inspect", "version", "info"]),
@@ -581,49 +489,16 @@ const READ_ONLY_SUBCOMMANDS: Record<string, Set<string> | Record<string, string[
 	},
 }
 
+export function restrictedProgramNames(): string[] {
+	return [...Object.keys(RESTRICTED_PROGRAMS), ...Object.keys(READ_ONLY_SUBCOMMANDS)]
+}
+
 // Programs that must never run — even when gated behind rules — because the
 // damage is instant and irreversible (root privilege escalation, disk wipes,
 // fork bombs). Anything caught here bypasses the classifier and all allow
 // rules; to run one of these, switch out of plan/auto mode.
 const HARD_BLOCK_PROGRAMS = new Set(["sudo", "su", "shutdown", "reboot", "halt", "poweroff", "mkfs"])
-
-// Operators we never want to see in a read-only command.
-//   - `>` / `>>`: writes (except `/dev/null|stdout|stderr` targets, handled
-//      separately in isReadOnlyBashCommand)
-//   - `>&`: fd/file redirect — safe when target is a pure digit (fd-to-fd
-//      duplication like `2>&1`), handled separately in isReadOnlyBashCommand.
-//      File-target redirects (`>& /tmp/evil`) remain blocked.
-//   - `<`: input redirect — also appears twice in a row for heredocs (<<EOF)
-//   - `<(` / `(`: process substitution / subshell — can hide arbitrary code
-//   - `&`: backgrounding
-//   - `&>` / `&>>`: combined stdout+stderr redirect-to-file. shell-quote 1.11+
-//      emits these as single operators (older versions decomposed them into `&`
-//      + `>`); they are blocked unconditionally — unlike `>` there is no
-//      `/dev/null` allowance, matching the pre-1.11 behavior where the `&`
-//      always blocked them.
-//   - `<<` / `<<-` / `<<<`: heredocs / here-strings — stdin constructs whose
-//      bodies are opaque to segment parsing.
-//   - `>(` / `>|` / `<>` / `<&`: process-substitution output, clobber-forced
-//      redirect, and read/write fd redirects — all can write files.
-const DANGEROUS_OPS = new Set<ShellOp>([
-	">",
-	">>",
-	">&",
-	"<",
-	"<(",
-	">(",
-	"(",
-	")",
-	"&",
-	"&>",
-	"&>>",
-	">|",
-	"<>",
-	"<&",
-	"<<",
-	"<<-",
-	"<<<",
-])
+const HARD_BLOCK_PROGRAM_PATTERN = new RegExp(`\\b(?:${[...HARD_BLOCK_PROGRAMS].join("|")})\\b`)
 
 // `>` / `>>` targets that are allowed because they discard or duplicate
 // existing streams rather than creating persistent state.
@@ -632,19 +507,57 @@ const READ_ONLY_REDIRECT_TARGETS = new Set(["/dev/null", "/dev/stdout", "/dev/st
 // Root-adjacent paths that are never safe to `rm -rf` recursively.
 const DANGEROUS_RM_PATHS = /^(\/$|\/\*$|~$|~\/|\/(bin|sbin|etc|usr|var|lib|boot|root|home|opt|proc|sys|dev)(\/|$))/
 
+function isHardBlockedSegment(segment: Segment): boolean {
+	const tokens = segment.tokens
+	const program = tokens[0]
+	if (!program) return false
+	if (HARD_BLOCK_PROGRAMS.has(program)) return true
+	if (program === "rm" && isDangerousRmSegment(tokens)) return true
+	return program === "dd" && tokens.some((t) => t.startsWith("of=/dev/"))
+}
+
+function isHardBlockedParsed(parsed: ParsedBash): boolean {
+	for (const stage of allCommands(parsed)) {
+		if (isHardBlockedSegment(commandStageSegment(stage))) return true
+	}
+	return false
+}
+
 export function isHardBlockedBash(command: string): boolean {
 	// Fork bomb is a shell-syntax pattern, not a program invocation.
 	if (/:\(\)\s*\{/.test(command)) return true
 
-	for (const segment of parseCommandSegments(command)) {
-		const tokens = segment.tokens
-		const program = tokens[0]
-		if (!program) continue
-		if (HARD_BLOCK_PROGRAMS.has(program)) return true
-		if (program === "rm" && isDangerousRmSegment(tokens)) return true
-		if (program === "dd" && tokens.some((t) => t.startsWith("of=/dev/"))) return true
+	const parsed = parseBash(command)
+	if (!parsed) {
+		if (HARD_BLOCK_PROGRAM_PATTERN.test(command)) return true
+		return looseCommandTokens(command).some((tokens) => isHardBlockedSegment({ ...emptySegment(), tokens }))
 	}
-	return false
+	return isHardBlockedParsed(parsed)
+}
+
+const LOOSE_SEPARATOR = /\|\|?|&&?|;|\n|\$\(|`|[<>]\(|[(){}]/
+const LOOSE_KEYWORDS = new Set(["!", "if", "then", "else", "elif", "while", "until", "do", "time", "exec"])
+
+// Kimchi refuses some syntax that bash runs, so a failed parse must not hide
+// commands from deny rules and hard blocks. This split over-matches on purpose:
+// each fragment is checked as if it were a command.
+function looseCommandTokens(command: string): string[][] {
+	return command.split(LOOSE_SEPARATOR).flatMap((fragment) => {
+		const tokens = fragment
+			.replace(/\\\n/g, "")
+			.replace(/["'\\]/g, "")
+			.split(/\s+/)
+			.filter((token) => token.length > 0)
+		let start = 0
+		while (
+			start < tokens.length &&
+			(LOOSE_KEYWORDS.has(tokens[start]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[start]))
+		) {
+			start++
+		}
+		const rest = tokens.slice(start)
+		return rest.length > 0 ? [rest] : []
+	})
 }
 
 /**
@@ -653,83 +566,78 @@ export function isHardBlockedBash(command: string): boolean {
  * single data-flow pipeline and are already handled by isReadOnlyBashCommand.
  */
 export function isCompoundCommand(command: string): boolean {
-	const entries = parseShell(command) as ParseEntry[]
-	for (const entry of entries) {
-		if (typeof entry === "object" && "op" in entry) {
-			const op = entry.op
-			if (op === "&&" || op === "||" || op === ";") {
-				return true
-			}
-		}
-	}
-	return false
+	return isCompoundParsed(command, parseBash(command))
+}
+
+function isCompoundParsed(command: string, parsed: ParsedBash | null): boolean {
+	if (!parsed) return /&&|\|\||[;\n]/.test(command)
+	if (command.endsWith("\n")) return true
+	if (parsed.statements.some((statement) => ["&&", "||", ";", "\n"].includes(statement.next))) return true
+	// Assignment-only statements have no source range in the model. Their
+	// presence still proves a separator when another statement follows them.
+	if (parsed.assignments.length > 0 && parsed.statements.length > 0) return true
+	return parsed.assignments.length > 1 || (parsed.assignments.length > 0 && command.includes(";"))
 }
 
 /**
  * Split a compound command into individual subcommands.
- * Only splits on `&&`, `||`, `;` — NOT on `|` (pipes).
- * Strips leading/trailing whitespace from each subcommand.
- * Returns null if the command is not compound.
+ * Only splits on `&&`, `||`, `;` and newlines, not on pipes.
+ * Each returned statement is its trimmed exact source text.
  */
 export function splitCompoundCommand(command: string): string[] | null {
-	if (!isCompoundCommand(command)) return null
-
-	const entries = parseShell(command) as ParseEntry[]
-	const segments: string[] = []
-	let currentTokens: string[] = []
-
-	for (let i = 0; i < entries.length; i++) {
-		const entry = entries[i]
-		if (typeof entry === "string") {
-			// Strip leading env-var assignments
-			if (currentTokens.length === 0 && /^[A-Za-z_][\w]*=/.test(entry)) {
-				continue
-			}
-			currentTokens.push(entry)
-			continue
-		}
-		if ("comment" in entry) continue
-		if ("op" in entry && entry.op === "glob") {
-			currentTokens.push(entry.pattern)
-			continue
-		}
-		if ("op" in entry) {
-			const op = entry.op
-			// Only split on compound operators, not pipes
-			if (op === "&&" || op === "||" || op === ";") {
-				const reconstructed = currentTokens.join(" ").trim()
-				if (reconstructed) segments.push(reconstructed)
-				currentTokens = []
-				continue
-			}
-			if (op === "|" || op === "|&") {
-				currentTokens.push(entry.op)
-				continue
-			}
-			if (
-				(op === ">" || op === ">>" || op === ">&" || op === "&>" || op === "&>>") &&
-				typeof entries[i + 1] === "string"
-			) {
-				// Consume the redirect target (also covers `>&1` fd-to-fd redirects
-				// and combined `&>` / `&>>` redirects, single ops since shell-quote 1.11).
-				currentTokens.push(entry.op)
-				currentTokens.push(entries[i + 1] as string)
-				i++
-				continue
-			}
-			// Every other operator is preserved verbatim so the reconstructed
-			// segment still carries it — dropping it would hide redirects like
-			// `>|`, `<>`, `<&`, or heredocs from downstream read-only
-			// classification (fail closed).
-			currentTokens.push(op)
-		}
+	const parsed = parseBash(command)
+	if (!isCompoundParsed(command, parsed)) return null
+	if (!parsed) {
+		// Keep the old lenient split for malformed compound input. Permission
+		// decisions still use the poison segment from parseCommandSegments.
+		return command
+			.split(/&&|\|\||[;\n]/)
+			.map((part) => part.trim())
+			.filter((part) => part.length > 0)
 	}
+	const statements = parsed.statements.map((statement) => statement.source.trim()).filter((source) => source.length > 0)
+	if (parsed.assignments.length === 0) return statements
 
-	// Append the last segment
-	const reconstructed = currentTokens.join(" ").trim()
-	if (reconstructed) segments.push(reconstructed)
+	// Assignment-only statements have no model source. Keep each gap between
+	// known statements whole so separators inside substitutions are not split.
+	const parts: string[] = []
+	let cursor = 0
+	const cleanGap = (gap: string): string =>
+		gap
+			.trim()
+			.replace(/^(?:(?:&&|\|\||[;\n])\s*)+/, "")
+			.replace(/(?:\s*(?:&&|\|\||[;\n]))+$/, "")
+			.trim()
+	for (const statement of parsed.statements) {
+		let index = cursor
+		let gap = ""
+		let nestedAssignment: boolean | null = false
+		while (true) {
+			index = command.indexOf(statement.source, index)
+			if (index === -1) return null
+			gap = cleanGap(command.slice(cursor, index))
+			nestedAssignment = gap === "" ? false : nestedAssignmentOnly(gap)
+			if (nestedAssignment !== null) break
+			// This match is inside an unrecognized prefix, not a statement boundary.
+			index++
+		}
+		if (gap && nestedAssignment) parts.push(gap)
+		const source = statement.source.trim()
+		if (source) parts.push(source)
+		cursor = index + statement.source.length
+	}
+	const tail = cleanGap(command.slice(cursor))
+	const nestedAssignment = tail === "" ? false : nestedAssignmentOnly(tail)
+	if (nestedAssignment === null) return null
+	if (tail && nestedAssignment) parts.push(tail)
+	return parts
+}
 
-	return segments.filter((s) => s.length > 0)
+// Null means the gap is not assignment-only and cannot prove a statement boundary.
+function nestedAssignmentOnly(source: string): boolean | null {
+	const parsed = parseBash(source)
+	if (!parsed || parsed.statements.length > 0 || parsed.assignments.length === 0) return null
+	return parsed.assignments.some((assignment) => assignment.value.nested.length > 0)
 }
 
 // Canonical first-segment tokens. parseCommandSegments already strips leading
@@ -775,7 +683,20 @@ export function splitLeadingEnv(command: string): { env: string[]; rest: string 
 // env-transparency is correct.
 export function rememberedScopeTokens(command: string): string[] {
 	const { env, rest } = splitLeadingEnv(command)
-	const tokens = parseCommandSegments(rest)[0]?.tokens ?? []
+	// Run-time word values and nested commands never widen an allow rule.
+	const parsed = parseCommand(command)
+	if (parsed.model ? hasUnknownOrNested(parsed.model) : hasUnparsedSubstitution(command)) return []
+	// The old parser ignored a leading separator left after an env-only part.
+	// Keep that scope-only leniency without changing parseCommandSegments.
+	const scopeRest = rest.replace(/^(?:&&|\|\||;)\s*/, "")
+	let tokens = parseCommandSegments(scopeRest)[0]?.tokens ?? []
+	if (tokens.length === 0) {
+		// Splitting a quoted env value can leave an unmatched quote. Remove
+		// those leftover delimiters only for this legacy scope fallback; normal
+		// segment parsing stays strict.
+		const withoutQuotes = scopeRest.replace(/['"]/g, "")
+		if (withoutQuotes !== scopeRest) tokens = parseCommandSegments(withoutQuotes)[0]?.tokens ?? []
+	}
 	if (tokens.length === 0) return []
 	return [...env, ...tokens]
 }
@@ -785,14 +706,17 @@ export function rememberedScopeTokens(command: string): string[] {
 // whitespace normalized. Used by DENY matching, which checks every segment so a
 // denied program behind a pipe still blocks. (allow matching stays single-segment
 // via rememberedScopeTokens — it must not widen an approval to a piped tail.)
-// NOTE: this inherits `parseCommandSegments` limits — command substitution
-// (`$(...)`, backticks) and path-qualified program names are not normalized, so
-// deny is not a complete sandbox. See isHardBlockedBash / the classifier for the
-// other layers.
+// Deny traverses nested commands independently of the public top-level
+// segment compatibility shape. Path-qualified names remain unnormalized.
 export function bashSegmentForms(command: string): string[] {
-	return parseCommandSegments(command)
-		.map((seg) => seg.tokens.join(" "))
-		.filter((form) => form.length > 0)
+	const parsed = parseBash(command)
+	if (!parsed) return looseCommandTokens(command).map((tokens) => tokens.join(" "))
+	const forms: string[] = []
+	for (const stage of allCommands(parsed)) {
+		const form = commandStageSegment(stage).tokens.join(" ")
+		if (form) forms.push(form)
+	}
+	return forms
 }
 
 // Programs that are pure output filters: they consume stdin, emit stdout, and
@@ -814,10 +738,10 @@ export const OUTPUT_FILTER_PROGRAMS = new Set(["tail", "head", "wc", "grep", "cu
  */
 export function stripTrailingOutputFilters(command: string): string | null {
 	if (!command.includes("|") || isCompoundCommand(command)) return null
-	// Command substitution is opaque to segment parsing — never normalize it.
-	if (command.includes("$(") || command.includes("`")) return null
+	const parsed = parseCommand(command)
+	if (!parsed.model || hasUnknownOrNested(parsed.model)) return null
 
-	const segments = parseCommandSegments(command)
+	const segments = parsed.segments
 	if (segments.length < 2) return null
 
 	const [head, ...filters] = segments
@@ -857,10 +781,9 @@ const UNSAFE_ENV_NAMES = new Set([
 	"ENV",
 	"SHELL",
 	// Program option-injection / config-relocation env vars for tools on the
-	// allowlist (kubeconfig can invoke an exec credential plugin; ripgrep
-	// config can carry --pre; docker host redirects the client).
+	// allowlist (kubeconfig can invoke an exec credential plugin; docker host
+	// redirects the client).
 	"KUBECONFIG",
-	"RIPGREP_CONFIG_PATH",
 	"DIFF_OPTIONS",
 	"DOCKER_HOST",
 	"CLOUDSDK_CONFIG",
@@ -870,39 +793,141 @@ const UNSAFE_ENV_PREFIXES = ["GIT_", "LD_", "DYLD_", "XDG_", "SSH_", "PYTHON", "
 function isUnsafeEnvAssignment(assignment: string): boolean {
 	const eq = assignment.indexOf("=")
 	const key = (eq === -1 ? assignment : assignment.slice(0, eq)).toUpperCase()
-	return UNSAFE_ENV_NAMES.has(key) || UNSAFE_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))
+	return (
+		UNSAFE_ENV_NAMES.has(key) ||
+		REGISTRY_UNSAFE_ENV_NAMES.has(key) ||
+		UNSAFE_ENV_PREFIXES.some((prefix) => key.startsWith(prefix)) ||
+		REGISTRY_UNSAFE_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))
+	)
+}
+
+// Effects that per-part checks cannot see once a compound command is split:
+// unsafe env and expansions that can become flags for programs with rules.
+export function hasHiddenShellEffects(command: string): boolean {
+	const parsed = parseBash(command)
+	if (!parsed) return command.includes("$(") || command.includes("`")
+	if (hasUnsafeEnvNames(parsed)) return true
+	for (const stage of allCommands(parsed)) {
+		const segment = commandStageSegment(stage)
+		const program = segment.tokens[0]
+		const spec = getProgramSpec(program)
+		if (program !== undefined && Object.hasOwn(READ_ONLY_SUBCOMMANDS, program) && segment.expansion.param) return true
+		if (!spec?.acceptUnknown && hasArgumentRules(program) && hasUnsafeExpansion(segment)) return true
+	}
+	return false
+}
+
+function hasUnsafeEnvNames(parsed: ParsedBash): boolean {
+	if (parsed.assignments.some((assignment) => isUnsafeEnvAssignment(assignment.name))) return true
+	for (const statement of parsed.statements) {
+		for (const stage of statement.stages) {
+			if (stage.kind === "complex" && hasUnsafeEnvNames(stage.inner)) return true
+			if (stage.kind === "command" && stage.env.some((assignment) => isUnsafeEnvAssignment(assignment.name)))
+				return true
+			if (stageWords(stage).some((word) => word.nested.some(hasUnsafeEnvNames))) return true
+		}
+	}
+	return false
+}
+
+// One predicate for both expansion gates, so a program with argument rules
+// cannot be gated in one place and missed in the other.
+function hasArgumentRules(program: string | undefined): boolean {
+	if (!program) return false
+	if (Object.hasOwn(RESTRICTED_PROGRAMS, program)) return true
+	const spec = getProgramSpec(program)
+	return spec !== undefined && specHasRules(spec)
 }
 
 export function isReadOnlyBashCommand(command: string): boolean {
 	if (isHardBlockedBash(command)) return false
+	if (hasHiddenShellEffects(command)) return false
+	const parsed = parseBash(command)
+	return parsed !== null && isParsedReadOnly(parsed, 0)
+}
 
-	const segments = parseCommandSegments(command)
-	if (segments.length === 0) return false
-
-	for (const segment of segments) {
-		// Leading env assignments apply at execution even though they are
-		// stripped from the tokens — fail closed on code-executing keys.
-		if (segment.env.some((assignment) => isUnsafeEnvAssignment(assignment))) return false
-		for (const op of segment.ops) {
-			if (!DANGEROUS_OPS.has(op.op)) continue
-			if ((op.op === ">" || op.op === ">>") && op.target && READ_ONLY_REDIRECT_TARGETS.has(op.target)) continue
-			// `>&` with a pure-digit target is fd-to-fd duplication (e.g. `2>&1`), which cannot read or write files.
-			// File-target `>& /tmp/evil` stays blocked because the target is not a digit.
-			if (op.op === ">&" && op.target && /^[0-9]+$/.test(op.target)) continue
-			return false
+function isParsedReadOnly(parsed: ParsedBash, depth: number): boolean {
+	if (depth > MAX_NESTING_DEPTH) return false
+	if (
+		parsed.statements.length === 0 &&
+		parsed.assignments.every((assignment) => assignment.value.nested.length === 0)
+	) {
+		return false
+	}
+	for (const assignment of parsed.assignments) {
+		if (isUnsafeEnvAssignment(assignment.name) || !wordNestedReadOnly(assignment.value, depth)) return false
+	}
+	for (const statement of parsed.statements) {
+		if (statement.next === "&") return false
+		for (const stage of statement.stages) {
+			if (stage.kind === "command") {
+				if (!isCommandStageReadOnly(stage, depth)) return false
+				continue
+			}
+			if (statement.stages.length !== 1 || stage.node !== "test_command") return false
+			const testStage = singleBracketTestStage(stage)
+			if (!testStage || !isCommandStageReadOnly(testStage, depth)) return false
 		}
-		if (!isSegmentReadOnly(segment.tokens)) return false
 	}
 	return true
 }
 
-function isSegmentReadOnly(tokens: string[]): boolean {
-	const program = tokens[0]
-	if (!program) return false
+function wordNestedReadOnly(word: Word, depth: number): boolean {
+	return word.nested.every((nested) => isParsedReadOnly(nested, depth + 1))
+}
+
+function isRedirectReadOnly(redirect: Redirect, depth: number): boolean {
+	if (redirect.target && !wordNestedReadOnly(redirect.target, depth)) return false
+	if ((redirect.op === ">" || redirect.op === ">>") && redirect.target) {
+		return READ_ONLY_REDIRECT_TARGETS.has(redirect.target.text)
+	}
+	if (redirect.op === ">&") return redirect.fdTarget !== undefined
+	if (redirect.op === "<") return redirect.target !== null
+	return false
+}
+
+function hasUnsafeExpansion(segment: Segment): boolean {
+	const spec = getProgramSpec(segment.tokens[0])
+	const { param, brace, globs } = segment.expansion
+	// Every option of `git check-mailmap` is read-only, so a glob that starts
+	// with `[` cannot turn into a dangerous flag there. Other git subcommands keep the rule.
+	const bracketOk = segment.tokens[0] === "git" && segment.tokens[1] === "check-mailmap"
+	const hasLeadingGlob = globs.some(
+		(glob) =>
+			glob.startsWith("*") || glob.startsWith("?") || (glob.startsWith("[") && !bracketOk) || glob.startsWith("-"),
+	)
+	const hasGlobWithOperandLimit = spec !== undefined && spec.maxOperands !== undefined && globs.length > 0
+	return param || brace || hasLeadingGlob || hasGlobWithOperandLimit
+}
+
+function isCommandStageReadOnly(stage: CommandStage, depth: number): boolean {
+	for (const assignment of stage.env) {
+		if (isUnsafeEnvAssignment(assignment.name) || !wordNestedReadOnly(assignment.value, depth)) return false
+	}
+	if (!stage.words.every((word) => wordNestedReadOnly(word, depth))) return false
+	if (!stage.redirects.every((redirect) => isRedirectReadOnly(redirect, depth))) return false
+
+	const programWord = stage.words[0]
+	if (!programWord || programWord.unknown) return false
+	const program = programWord.text
+	const words = stage.words.slice(1)
+	const segment = commandStageSegment(stage)
+	const tokens = segment.tokens
+	const spec = getProgramSpec(program)
+	const expansionSegment = spec?.acceptUnknown
+		? { ...segment, expansion: { ...segment.expansion, param: false } }
+		: segment
+	if (hasArgumentRules(program) && hasUnsafeExpansion(expansionSegment)) return false
+	if (
+		(Object.hasOwn(RESTRICTED_PROGRAMS, program) || Object.hasOwn(READ_ONLY_SUBCOMMANDS, program)) &&
+		words.some((word) => word.unknown)
+	) {
+		return false
+	}
 
 	// Version/help queries are read-only for known programs (see
 	// isVersionQuery): exact names only, `-v` only where it means version.
-	if (tokens.length > 1 && isVersionQuery(program, tokens.slice(1))) return true
+	if (words.length > 0 && isVersionQuery(program, tokens.slice(1))) return true
 
 	// Restricted programs are checked before the subcommand map: their
 	// handlers encode per-subcommand rules the map cannot express (git falls
@@ -912,13 +937,17 @@ function isSegmentReadOnly(tokens: string[]): boolean {
 	const restrictedCheck = Object.hasOwn(RESTRICTED_PROGRAMS, program) ? RESTRICTED_PROGRAMS[program] : undefined
 	if (restrictedCheck) return restrictedCheck(tokens.slice(1))
 
+	if (spec) return evaluateWords(spec, words)
+
 	const allowedSubs = Object.hasOwn(READ_ONLY_SUBCOMMANDS, program) ? READ_ONLY_SUBCOMMANDS[program] : undefined
 	if (allowedSubs) {
 		const sub = tokens[1]
 		if (sub === undefined) return false
 
 		// Legacy Set<string>: any sub-sub-command allowed once the parent
-		// subcommand is in the set. Used by git, npm, kubectl, etc.
+		// subcommand is in the set. Restricted handlers returned above may consult
+		// these Sets internally through subcommandSetAllows(); they do not fall back
+		// to this branch.
 		if (allowedSubs instanceof Set) {
 			return allowedSubs.has(sub)
 		}
@@ -934,7 +963,7 @@ function isSegmentReadOnly(tokens: string[]): boolean {
 		return action !== undefined && allowedActions.includes(action)
 	}
 
-	return READ_ONLY_PROGRAMS.has(program)
+	return false
 }
 
 // Is this `rm ...` segment doing recursive+forceful deletion of a system path?
@@ -958,63 +987,223 @@ function isDangerousRmSegment(tokens: string[]): boolean {
 	return paths.some((p) => DANGEROUS_RM_PATHS.test(p))
 }
 
-interface Segment {
-	tokens: string[]
-	ops: Array<{ op: ShellOp; target?: string }>
-	/** Leading `KEY=value` assignments — stripped from tokens, applied at execution. */
-	env: string[]
+interface SegmentExpansion {
+	param: boolean
+	brace: boolean
+	globs: string[]
 }
 
-// Parse a bash command into top-level segments separated by `|`, `;`, `&&`,
-// `||`. Each segment carries its word tokens plus the operators (`>`, `>>`,
-// etc.) that appear within it. Backticks are pre-rejected because
-// shell-quote leaves them as opaque strings.
-export function parseCommandSegments(command: string): Segment[] {
-	// shell-quote does not recognize legacy backtick substitution; treat any
-	// backtick as a poison pill to avoid silently accepting embedded commands.
-	if (command.includes("`")) return [{ tokens: [], ops: [{ op: "(" }], env: [] }]
+export interface Segment {
+	tokens: string[]
+	ops: Array<{ op: string; target?: string }>
+	/** Leading `KEY=value` assignments — stripped from tokens, applied at execution. */
+	env: string[]
+	expansion: SegmentExpansion
+}
 
-	const entries = parseShell(command) as ParseEntry[]
-	const segments: Segment[] = []
-	let current: Segment = { tokens: [], ops: [], env: [] }
+function emptySegment(): Segment {
+	return { tokens: [], ops: [], env: [], expansion: { param: false, brace: false, globs: [] } }
+}
 
-	for (let i = 0; i < entries.length; i++) {
-		const entry = entries[i]
-		if (typeof entry === "string") {
-			if (current.tokens.length === 0 && /^[A-Za-z_][\w]*=/.test(entry)) {
-				// Keep leading `FOO=bar` assignments for the unsafe-env check;
-				// they are not part of the command tokens.
-				current.env.push(entry)
-				continue
-			}
-			current.tokens.push(entry)
+function poisonSegment(): Segment {
+	return { ...emptySegment(), ops: [{ op: "(" }] }
+}
+
+// The previous tokenizer removed unquoted parameter expansions from argv.
+// Keep that normalization for remembered and denied command forms.
+function legacyWordText(word: Word): string {
+	if (!word.unknown) return word.text
+	let text = ""
+	for (let i = 0; i < word.text.length; i++) {
+		const char = word.text[i]
+		if (char !== "$" || word.text[i + 1] === "(") {
+			text += char
 			continue
 		}
-		if ("comment" in entry) continue
-		if ("op" in entry && entry.op === "glob") {
-			current.tokens.push(entry.pattern)
+		const next = word.text[i + 1]
+		if (next === "{") {
+			let depth = 1
+			i += 2
+			while (i < word.text.length && depth > 0) {
+				if (word.text[i] === "{") depth++
+				else if (word.text[i] === "}") depth--
+				i++
+			}
+			i--
 			continue
 		}
-		if ("op" in entry) {
-			const op = entry.op
-			if (op === "|" || op === "|&" || op === "||" || op === "&&" || op === ";") {
-				segments.push(current)
-				current = { tokens: [], ops: [], env: [] }
+		if (next !== undefined && /[A-Za-z_0-9@*#?$!-]/.test(next)) {
+			i++
+			if (/[A-Za-z_]/.test(next)) while (i + 1 < word.text.length && /\w/.test(word.text[i + 1])) i++
+			continue
+		}
+		text += char
+	}
+	return text
+}
+
+function assignmentText(assignment: { name: string; value: Word }): string {
+	return `${assignment.name}=${assignment.value.text}`
+}
+
+function addWord(segment: Segment, word: Word): void {
+	const text = legacyWordText(word)
+	const tokens = word.quoted ? [text] : text.split(/[\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/)
+	if (text.length === 0) segment.tokens.push("")
+	else for (const token of tokens) if (token.length > 0) segment.tokens.push(token)
+	segment.expansion.param ||= word.unknown
+	segment.expansion.brace ||= word.brace
+	if (word.globs) segment.expansion.globs.push(text)
+	if (word.procSubst) segment.ops.push({ op: "<(" })
+}
+
+type CommandStage = Extract<Stage, { kind: "command" }>
+type ComplexStage = Extract<Stage, { kind: "complex" }>
+
+function addRedirect(segment: Segment, redirect: Redirect): void {
+	const target = redirect.target?.text
+	segment.ops.push(target === undefined ? { op: redirect.op } : { op: redirect.op, target })
+	if (redirect.fd) segment.tokens.push(redirect.fd)
+	if (redirect.heredocStart) {
+		segment.tokens.push(redirect.heredocStart)
+		if (redirect.target) segment.tokens.push(...redirect.target.text.split(/\s+/).filter(Boolean))
+		if (redirect.heredocEnd) segment.tokens.push(redirect.heredocEnd)
+		return
+	}
+	// Output redirect targets were consumed by the old tokenizer. Other
+	// targets stayed in argv order and are restored by source offset sorting.
+	if (redirect.target && ![">", ">>", ">&", "&>", "&>>"].includes(redirect.op)) {
+		const text = legacyWordText(redirect.target)
+		if (text.length > 0 || redirect.target.quoted) segment.tokens.push(text)
+	}
+}
+
+function commandStageSegment(stage: CommandStage): Segment {
+	const segment = emptySegment()
+	segment.env = stage.env.map(assignmentText)
+	const events = [
+		...stage.words.map((word) => ({ start: word.start ?? -1, word })),
+		...stage.redirects.map((redirect) => ({ start: redirect.start ?? -1, redirect })),
+	].sort((a, b) => a.start - b.start)
+	for (const event of events) {
+		if ("word" in event) addWord(segment, event.word)
+		else addRedirect(segment, event.redirect)
+	}
+	return segment
+}
+
+function* wordsNestedCommands(words: Word[]): Generator<CommandStage> {
+	for (const word of words) {
+		for (const nested of word.nested) yield* allCommands(nested)
+	}
+}
+
+/** Env values, argv words and redirect targets of one stage. */
+function stageWords(stage: Stage): Word[] {
+	const targets = stage.redirects.flatMap((redirect) => (redirect.target ? [redirect.target] : []))
+	return stage.kind === "command"
+		? [...stage.env.map((assignment) => assignment.value), ...stage.words, ...targets]
+		: targets
+}
+
+function* allCommands(parsed: ParsedBash): Generator<CommandStage> {
+	for (const assignment of parsed.assignments) yield* wordsNestedCommands([assignment.value])
+	for (const statement of parsed.statements) {
+		for (const stage of statement.stages) {
+			if (stage.kind === "complex") {
+				const testStage = stage.node === "test_command" ? singleBracketTestStage(stage) : null
+				if (testStage) yield testStage
+				yield* allCommands(stage.inner)
+				yield* wordsNestedCommands(stageWords(stage))
 				continue
 			}
-			if (
-				(op === ">" || op === ">>" || op === ">&" || op === "&>" || op === "&>>") &&
-				typeof entries[i + 1] === "string"
-			) {
-				current.ops.push({ op, target: entries[i + 1] as string })
-				i++ // consume the redirect target
-				continue
-			}
-			current.ops.push({ op })
+			yield stage
+			yield* wordsNestedCommands(stageWords(stage))
 		}
 	}
-	if (current.tokens.length || current.ops.length) segments.push(current)
-	return segments.filter((s) => s.tokens.length > 0 || s.ops.length > 0)
+}
+
+function hasUnknownOrNested(parsed: ParsedBash): boolean {
+	const unknownWord = (word: Word): boolean => word.unknown || word.nested.length > 0
+	for (const assignment of parsed.assignments) if (unknownWord(assignment.value)) return true
+	for (const statement of parsed.statements) {
+		for (const stage of statement.stages) {
+			if (stage.kind === "complex") {
+				const testStage = stage.node === "test_command" ? singleBracketTestStage(stage) : null
+				if (
+					testStage &&
+					(testStage.env.some((assignment) => unknownWord(assignment.value)) || testStage.words.some(unknownWord))
+				) {
+					return true
+				}
+				if (hasUnknownOrNested(stage.inner)) return true
+			}
+			if (stageWords(stage).some(unknownWord)) return true
+		}
+	}
+	return false
+}
+
+function singleBracketTestStage(stage: ComplexStage): CommandStage | null {
+	const source = stage.source.trim()
+	if (!source.startsWith("[") || source.startsWith("[[") || !source.endsWith("]")) return null
+	const parsed = parseBash(`test${source.slice(1, -1)}`)
+	if (parsed?.statements.length !== 1 || parsed.assignments.length > 0) return null
+	const testStage = parsed.statements[0].stages[0]
+	if (parsed.statements[0].stages.length !== 1 || testStage?.kind !== "command") return null
+	const program = testStage.words[0]
+	if (program?.text !== "test") return null
+	const closing: Word = { ...emptyWord(), text: "]", start: Number.MAX_SAFE_INTEGER }
+	return {
+		...testStage,
+		words: [{ ...program, text: "[" }, ...testStage.words.slice(1), closing],
+		redirects: [...testStage.redirects, ...stage.redirects],
+	}
+}
+
+function singleBracketTestSegments(stage: ComplexStage): Segment[] {
+	const testStage = singleBracketTestStage(stage)
+	return testStage ? [commandStageSegment(testStage)] : [poisonSegment()]
+}
+
+function toSegments(parsed: ParsedBash): Segment[] {
+	const segments: Segment[] = []
+	for (const statement of parsed.statements) {
+		for (const stage of statement.stages) {
+			if (stage.kind === "command") segments.push(commandStageSegment(stage))
+			else if (stage.node === "test_command" && statement.stages.length === 1)
+				segments.push(...singleBracketTestSegments(stage))
+			else {
+				const poison = poisonSegment()
+				for (const redirect of stage.redirects) addRedirect(poison, redirect)
+				segments.push(poison)
+			}
+		}
+		if (statement.next === "&") segments.at(-1)?.ops.push({ op: "&" })
+	}
+	return segments
+}
+
+// Parse top-level pipeline stages into the compatibility shape used by rules,
+// remembered scopes, the bash tool guard and artifact detection.
+export function parseCommandSegments(command: string): Segment[] {
+	return parseCommand(command).segments
+}
+
+interface ParsedCommand {
+	segments: Segment[]
+	model: ParsedBash | null
+}
+
+/** Kimchi refuses backticks, so they count as a failed parse here. */
+function parseCommand(command: string): ParsedCommand {
+	const model = command.includes("`") ? null : parseBash(command)
+	return { segments: model ? toSegments(model) : [poisonSegment()], model }
+}
+
+/** For text without a parse: true when it may run a nested command. */
+function hasUnparsedSubstitution(command: string): boolean {
+	return command.includes("`") || command.includes("$(")
 }
 
 function firstSegmentTokens(command: string): string[] {

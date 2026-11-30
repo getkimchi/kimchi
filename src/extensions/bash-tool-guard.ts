@@ -87,7 +87,7 @@ import {
 } from "./bash-tool-guard-events.js"
 import { isExperimentalFeaturesEnabled } from "./experimental.js"
 import { getPermissionMode } from "./permissions/mode-controller.js"
-import { parseCommandSegments } from "./permissions/taxonomy.js"
+import { parseCommandSegments, type Segment } from "./permissions/taxonomy.js"
 import { emitSteerFired, emitSteerOutcome, isSteerDisabled } from "./steer-events.js"
 import { markHarnessSteer } from "./steer-marker.js"
 
@@ -268,14 +268,65 @@ export function applyDescriptionOverride<T extends { name: string; description: 
  * nested subshells) may slip through; we treat the steer-first design as
  * the safety net.
  */
+function maskQuotedShellText(command: string): string {
+	let quote: "'" | '"' | undefined
+	let masked = ""
+	for (let index = 0; index < command.length; index++) {
+		const char = command[index]
+		if (quote) {
+			if (quote === '"' && char === "\\" && index + 1 < command.length) {
+				masked += "  "
+				index++
+				continue
+			}
+			masked += char === "\n" ? "\n" : " "
+			if (char === quote) quote = undefined
+			continue
+		}
+		if (char === "\\" && index + 1 < command.length) {
+			masked += "  "
+			index++
+			continue
+		}
+		if (char === "'" || char === '"') {
+			quote = char
+			masked += " "
+			continue
+		}
+		masked += char
+	}
+	return masked
+}
+
 export function classifyBashCommand(command: string): BashClassification | null {
 	const segments = parseCommandSegments(command)
 
 	// Category 0: background — detect shell backgrounding operators that
 	// orphan processes. Checked before segment-level categories because
 	// these are shell-level constructs, not command-level tools.
-	const bg = detectBackgrounding(command)
+	const bg = detectBackgrounding(command, segments)
 	if (bg) return bg
+
+	// tree-sitter-bash wraps some compound redirects around a list, and does
+	// not expose a file redirect that follows a heredoc marker. Keep the old
+	// guard's best-effort write warning for those shapes without changing the
+	// permission taxonomy's poison segment.
+	if (segments.some((segment) => segment.ops.some(({ op }) => op === "(" || op === "<<"))) {
+		const firstLine = command.split("\n", 1)[0]
+		const redirect = /(?:^|\s)\d*(?:&>>|&>|>>|>)/.exec(maskQuotedShellText(firstLine))
+		if (redirect) {
+			const originalTarget = firstLine.slice(redirect.index + redirect[0].length)
+			const target = /^\s*(?:"[^"]*"|'[^']*'|[^\s;|&]+)/.exec(originalTarget)?.[0].trim()
+			if (target && !isStreamRedirectTarget(target)) {
+				return {
+					category: "write",
+					suggestion: WRITE_SUGGESTION,
+					matchedSegment: firstLine,
+					tool: segments[0]?.tokens[0] ?? ">",
+				}
+			}
+		}
+	}
 
 	for (const segment of segments) {
 		// Drop the leading tool name to inspect args.
@@ -288,8 +339,7 @@ export function classifyBashCommand(command: string): BashClassification | null 
 		// Category 1: write — `> file` / `>> file` redirect to a non-stream
 		// target, OR `tee <file>`. We treat any non-stream `>` / `>>` / `&>` /
 		// `&>>` op in any segment as a write signal because the redirect target is
-		// the file the model wants to produce. (`&>` combined redirects arrive as
-		// single operators since shell-quote 1.11.)
+		// the file the model wants to produce.
 		for (const op of segment.ops) {
 			if (
 				(op.op === ">" || op.op === ">>" || op.op === "&>" || op.op === "&>>") &&
@@ -335,10 +385,9 @@ export function classifyBashCommand(command: string): BashClassification | null 
  *
  * Returns a BashClassification with category "background" or null.
  */
-function detectBackgrounding(command: string): BashClassification | null {
+function detectBackgrounding(command: string, segments: Segment[]): BashClassification | null {
 	// Check nohup/disown via parsed token segments to avoid false positives
 	// on quoted text (e.g. `echo "do not use nohup"`).
-	const segments = parseCommandSegments(command)
 	for (const segment of segments) {
 		const tokens = segment.tokens
 		const tool = tokens[0]
@@ -366,8 +415,19 @@ function detectBackgrounding(command: string): BashClassification | null {
 		}
 	}
 
+	const unquoted = maskQuotedShellText(command)
+	if (segments.some((segment) => segment.tokens.length === 0) && /(?:^|[\s;&|])nohup(?:\s|$)/.test(unquoted)) {
+		return {
+			category: "background",
+			suggestion: backgroundSuggestion(),
+			matchedSegment: "nohup",
+			tool: "nohup",
+		}
+	}
+
 	const hasBackgroundOperator =
-		segments.some((segment) => segment.ops.some(({ op }) => op === "&")) && hasStandaloneBackgroundOperator(command)
+		hasStandaloneBackgroundOperator(command) &&
+		segments.some((segment) => segment.ops.some(({ op }) => op === "&" || op === "("))
 	if (hasBackgroundOperator) {
 		return {
 			category: "background",
@@ -413,7 +473,10 @@ function hasStandaloneBackgroundOperator(command: string): boolean {
 const STREAM_REDIRECT_TARGETS = new Set(["/dev/null", "/dev/stdout", "/dev/stderr"])
 
 function isStreamRedirectTarget(target: string): boolean {
-	return STREAM_REDIRECT_TARGETS.has(target)
+	const quote = target[0]
+	const cooked =
+		target.length >= 2 && (quote === '"' || quote === "'") && target.endsWith(quote) ? target.slice(1, -1) : target
+	return STREAM_REDIRECT_TARGETS.has(cooked)
 }
 
 /**

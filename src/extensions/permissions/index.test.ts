@@ -4703,6 +4703,35 @@ describe("permissions ACP prompter", () => {
 })
 
 describe("checkCompoundCommand", () => {
+	it.each([
+		'X=--pre=sh; rg "$X" foo',
+		"X=-x; fd $X sh .; ls",
+		"BAT_PAGER='sh -c x' bat --paging=always f; true",
+		"PATH=./bin ls; true",
+		"RIPGREP_CONFIG_PATH=./rc rg foo && true",
+		"PATH=./bin; ls",
+	])("does not auto-allow read-only parts of %j", (command) => {
+		expect(checkCompoundCommand(command, []).decision).toBe("prompt")
+	})
+
+	it.each(["ls && pwd", "FOO=bar ls && pwd", "X=1; echo $X && ls"])("still auto-allows %j", (command) => {
+		expect(checkCompoundCommand(command, []).decision).toBe("allow")
+	})
+
+	it("still prompts only for the mutable part of a normal compound", () => {
+		const result = checkCompoundCommand("FOO=bar ls && npm test", [])
+		expect(result.decision).toBe("prompt")
+		expect(result.subcommands).toEqual(["FOO=bar ls", "npm test"])
+	})
+
+	it("does not match allow rules to unknown words when hidden effects exist", () => {
+		const rules: Rule[] = [
+			{ toolName: "bash", content: "fd *", behavior: "allow", source: "session" },
+			{ toolName: "bash", content: "ls", behavior: "allow", source: "session" },
+		]
+		expect(checkCompoundCommand("X=-x; fd $X sh .; ls", rules).decision).toBe("prompt")
+	})
+
 	it.each([false, true])("honors a whole-command deny with explicit segment allows: %s", (allowSegments) => {
 		const rules: Rule[] = [{ toolName: "bash", content: "ls && pwd", behavior: "deny", source: "user" }]
 		if (allowSegments) {
@@ -4753,7 +4782,7 @@ describe("checkCompoundCommand", () => {
 		const rules: Rule[] = [{ toolName: "bash", content: "echo *", behavior: "allow", source: "session" }]
 		const result = checkCompoundCommand('echo "test" && npm test', rules)
 		expect(result.decision).toBe("prompt")
-		expect(result.subcommands).toEqual(["echo test", "npm test"])
+		expect(result.subcommands).toEqual(['echo "test"', "npm test"])
 	})
 
 	it("splits on &&, ||, and ;", () => {
@@ -4771,6 +4800,30 @@ describe("checkCompoundCommand", () => {
 		const result = checkCompoundCommand('echo "start" && sudo whoami', [])
 		expect(result.decision).toBe("deny")
 		expect(result.deniedReason).toContain("Hard-blocked")
+	})
+
+	it("allows a read-only assignment compound", () => {
+		expect(checkCompoundCommand('x=$(pwd); ls "$x"', []).decision).toBe("allow")
+	})
+
+	it("prompts for a non-read-only assignment part", () => {
+		const result = checkCompoundCommand('x=$(rm f); ls "$x"', [])
+		expect(result.decision).toBe("prompt")
+		expect(result.subcommands).toEqual(["x=$(rm f)", 'ls "$x"'])
+	})
+
+	it("prompts when the statement text first appears inside an echo assignment substitution", () => {
+		const command = "x=$(echo $(rm f)); echo"
+		const result = checkCompoundCommand(command, [])
+		expect(result.decision).toBe("prompt")
+		expect(result.subcommands).toEqual(["x=$(echo $(rm f))", "echo"])
+	})
+
+	it("prompts when the statement text first appears inside an ls assignment substitution", () => {
+		const command = "x=$(ls $(rm f)); ls"
+		const result = checkCompoundCommand(command, [])
+		expect(result.decision).toBe("prompt")
+		expect(result.subcommands).toEqual(["x=$(ls $(rm f))", "ls"])
 	})
 
 	it("handles non-compound commands", () => {
@@ -4803,7 +4856,7 @@ describe("compound command with session rules", () => {
 		const result = checkCompoundCommand('echo "test" && npm test', rules)
 
 		expect(result.decision).toBe("prompt")
-		expect(result.subcommands).toContain("echo test")
+		expect(result.subcommands).toContain('echo "test"')
 		expect(result.subcommands).toContain("npm test")
 	})
 
@@ -5307,6 +5360,29 @@ describe("handleCompoundConfirm", () => {
 			permissionMode: "default",
 		})
 
+		expect(result).toBeUndefined()
+		expect(session.all()).toEqual([])
+	})
+
+	it("picker still prompts for read-only-looking parts when the original command hides shell effects", async () => {
+		const ctx = createMockContext(["Pick permissions per subcommand", "Yes — just this call", "Yes — just this call"])
+		const event: ToolCallEvent = {
+			type: "tool_call",
+			toolName: "bash",
+			toolCallId: "hidden-effects",
+			input: { command: "X=-x; fd $X echo .; ls" },
+		}
+		const result = await handleCompoundConfirm(event, {
+			ctx,
+			session,
+			pi,
+			activeAborts,
+			promptToolCalls,
+			subcommands: ["fd  echo .", "ls"],
+			permissionMode: "default",
+		})
+
+		expect(ctx.ui.select).toHaveBeenCalledTimes(3)
 		expect(result).toBeUndefined()
 		expect(session.all()).toEqual([])
 	})
@@ -6928,6 +7004,29 @@ describe("permissions:tool_decision emissions", () => {
 		})
 	})
 
+	it("regression: yolo blocks a denied program in a command the parser refuses", async () => {
+		const harness = createPermissionsHarness(["bash"], { yolo: true, "deny-tool": "bash(gh *)" })
+		await harness.fire("session_start", {}, createMockContext([]))
+
+		expect(
+			await harness.fire("tool_call", tcall("bash", { command: "echo $((1)) | gh --version" }), createMockContext([])),
+		).toEqual({
+			block: true,
+			reason: "Denied by rule bash(gh *) [cli]",
+		})
+	})
+
+	it("regression: yolo hard-blocks a dangerous command in a command the parser refuses", async () => {
+		const harness = createPermissionsHarness(["bash"], { yolo: true })
+		await harness.fire("session_start", {}, createMockContext([]))
+		const command = "true $((1)) && dd if=/dev/zero of=/dev/disk9"
+
+		expect(await harness.fire("tool_call", tcall("bash", { command }), createMockContext([]))).toEqual({
+			block: true,
+			reason: `Blocked in yolo mode (hard-blocked command): ${command}`,
+		})
+	})
+
 	it("regression: yolo blocks builtin-deny rm -rf on absolute paths", async () => {
 		const harness = createPermissionsHarness(["bash"], { yolo: true })
 		const decisions = collectDecisions(harness)
@@ -6973,6 +7072,33 @@ describe("permissions:tool_decision emissions", () => {
 				toolName: "bash",
 				decision: "reject",
 				sourceDetail: "yolo_hard_block",
+				permissionMode: "yolo",
+			},
+		])
+	})
+
+	it.each([
+		"(sudo ls)",
+		"(rm -rf /)",
+		"(dd if=/dev/zero of=/dev/sda)",
+	])("regression: yolo blocks dangerous subshell command %s", async (command) => {
+		const harness = createPermissionsHarness(["bash"], { yolo: true })
+		const decisions = collectDecisions(harness)
+		await harness.fire("session_start", {}, createMockContext([]))
+
+		const builtinDeny = command === "(sudo ls)" ? "sudo *" : command === "(rm -rf /)" ? "rm -rf /*" : undefined
+		expect(await harness.fire("tool_call", tcall("bash", { command }), createMockContext([]))).toEqual({
+			block: true,
+			reason: builtinDeny
+				? `Denied by rule bash(${builtinDeny}) [builtin]`
+				: `Blocked in yolo mode (hard-blocked command): ${command}`,
+		})
+		expect(decisions).toEqual([
+			{
+				toolCallId: "tc-1",
+				toolName: "bash",
+				decision: "reject",
+				sourceDetail: builtinDeny ? "rule" : "yolo_hard_block",
 				permissionMode: "yolo",
 			},
 		])
@@ -7162,6 +7288,192 @@ describe("permissions:tool_decision emissions", () => {
 		])
 	})
 
+	it("plan mode accepts read-only substitution with plan_readonly", async () => {
+		const harness = createPermissionsHarness(["bash"])
+		const ctx = createMockContext([])
+		const decisions = collectDecisions(harness)
+		await harness.fire("session_start", {}, ctx)
+		setPermissionMode(TEST_SESSION_ID, { mode: "plan", source: "runtime", initiatedBy: "user" })
+
+		expect(
+			await harness.fire("tool_call", tcall("bash", { command: 'test "$(cat f)" = done' }, "tc-subst-ro"), ctx),
+		).toBeUndefined()
+		expect(decisions).toEqual([
+			{
+				toolCallId: "tc-subst-ro",
+				toolName: "bash",
+				decision: "accept",
+				sourceDetail: "plan_readonly",
+				permissionMode: "plan",
+			},
+		])
+	})
+
+	it("plan mode rejects non-read-only substitution with plan_gate", async () => {
+		const harness = createPermissionsHarness(["bash"])
+		const ctx = createMockContext([])
+		const decisions = collectDecisions(harness)
+		await harness.fire("session_start", {}, ctx)
+		setPermissionMode(TEST_SESSION_ID, { mode: "plan", source: "runtime", initiatedBy: "user" })
+
+		expect(
+			await harness.fire("tool_call", tcall("bash", { command: 'test "$(rm f)" = x' }, "tc-subst-write"), ctx),
+		).toMatchObject({ block: true })
+		expect(decisions).toEqual([
+			{
+				toolCallId: "tc-subst-write",
+				toolName: "bash",
+				decision: "reject",
+				sourceDetail: "plan_gate",
+				permissionMode: "plan",
+			},
+		])
+	})
+
+	it("plan mode rejects every unsafe parameter expansion attack with plan_gate", async () => {
+		const attacks = [
+			"x='$(printf PWNED)'; echo \"${x@P}\"",
+			"ref='a[$(printf PWNED >&2)]'; echo \"${!ref}\"",
+			"s=abc; x='a[$(printf PWNED >&2)]'; echo \"${s:x}\"",
+			'echo "${GIT_DIR:=/tmp/example}"; git status',
+			'echo "${GIT_SSH_COMMAND:=evil}"; git ls-remote origin',
+		]
+		const harness = createPermissionsHarness(["bash"])
+		const ctx = createMockContext([])
+		const decisions = collectDecisions(harness)
+		await harness.fire("session_start", {}, ctx)
+		setPermissionMode(TEST_SESSION_ID, { mode: "plan", source: "runtime", initiatedBy: "user" })
+
+		for (const [index, command] of attacks.entries()) {
+			const result = await harness.fire("tool_call", tcall("bash", { command }, `tc-expansion-${index}`), ctx)
+			expect(result, command).toMatchObject({ block: true })
+		}
+		expect(decisions).toEqual(
+			attacks.map((_command, index) => ({
+				toolCallId: `tc-expansion-${index}`,
+				toolName: "bash",
+				decision: "reject",
+				sourceDetail: "plan_gate",
+				permissionMode: "plan",
+			})),
+		)
+	})
+
+	it("default mode sends every unsafe parameter expansion attack to the approval prompt", async () => {
+		const attacks = [
+			"x='$(printf PWNED)'; echo \"${x@P}\"",
+			"ref='a[$(printf PWNED >&2)]'; echo \"${!ref}\"",
+			"s=abc; x='a[$(printf PWNED >&2)]'; echo \"${s:x}\"",
+			'echo "${GIT_DIR:=/tmp/example}"; git status',
+			'echo "${GIT_SSH_COMMAND:=evil}"; git ls-remote origin',
+		]
+		vi.mocked(classifyToolCall).mockClear()
+		const harness = createPermissionsHarness(["bash"])
+		const ctx = createMockContext(attacks.map(() => "Run all (once)"))
+		const decisions = collectDecisions(harness)
+		await harness.fire("session_start", {}, ctx)
+		setPermissionMode(TEST_SESSION_ID, { mode: "default", source: "runtime", initiatedBy: "user" })
+
+		for (const [index, command] of attacks.entries()) {
+			const result = await harness.fire("tool_call", tcall("bash", { command }, `tc-expansion-default-${index}`), ctx)
+			expect(result, command).toBeUndefined()
+		}
+		expect(ctx.ui.select).toHaveBeenCalledTimes(attacks.length)
+		expect(classifyToolCall).not.toHaveBeenCalled()
+		expect(decisions).not.toContainEqual(expect.objectContaining({ decision: "accept", sourceDetail: "readonly" }))
+	})
+
+	it("plan mode: locale-quoted write rejects (plan_gate), ordinary read accepts (plan_readonly)", async () => {
+		const harness = createPermissionsHarness(["bash"])
+		const ctx = createMockContext([])
+		const decisions = collectDecisions(harness)
+		await harness.fire("session_start", {}, ctx)
+		setPermissionMode(TEST_SESSION_ID, { mode: "plan", source: "runtime", initiatedBy: "user" })
+
+		expect(await harness.fire("tool_call", tcall("bash", { command: "sort -n x" }, "tc-sort-ro"), ctx)).toBeUndefined()
+		const blocked = await harness.fire("tool_call", tcall("bash", { command: 'sort $"-o" x f' }, "tc-sort-write"), ctx)
+		expect(blocked).toMatchObject({ block: true })
+
+		expect(decisions).toEqual([
+			{
+				toolCallId: "tc-sort-ro",
+				toolName: "bash",
+				decision: "accept",
+				sourceDetail: "plan_readonly",
+				permissionMode: "plan",
+			},
+			{
+				toolCallId: "tc-sort-write",
+				toolName: "bash",
+				decision: "reject",
+				sourceDetail: "plan_gate",
+				permissionMode: "plan",
+			},
+		])
+	})
+
+	it("plan mode: test -v with a subscript rejects (plan_gate), test -f a accepts (plan_readonly)", async () => {
+		const harness = createPermissionsHarness(["bash"])
+		const ctx = createMockContext([])
+		const decisions = collectDecisions(harness)
+		await harness.fire("session_start", {}, ctx)
+		setPermissionMode(TEST_SESSION_ID, { mode: "plan", source: "runtime", initiatedBy: "user" })
+
+		expect(await harness.fire("tool_call", tcall("bash", { command: "test -f a" }, "tc-test-ro"), ctx)).toBeUndefined()
+		const blocked = await harness.fire(
+			"tool_call",
+			tcall("bash", { command: "test -v 'a[$(touch P)]'" }, "tc-test-v"),
+			ctx,
+		)
+		expect(blocked).toMatchObject({ block: true })
+
+		expect(decisions).toEqual([
+			{
+				toolCallId: "tc-test-ro",
+				toolName: "bash",
+				decision: "accept",
+				sourceDetail: "plan_readonly",
+				permissionMode: "plan",
+			},
+			{
+				toolCallId: "tc-test-v",
+				toolName: "bash",
+				decision: "reject",
+				sourceDetail: "plan_gate",
+				permissionMode: "plan",
+			},
+		])
+	})
+
+	it("plan mode: uniq a b rejects (plan_gate), uniq a accepts (plan_readonly)", async () => {
+		const harness = createPermissionsHarness(["bash"])
+		const ctx = createMockContext([])
+		const decisions = collectDecisions(harness)
+		await harness.fire("session_start", {}, ctx)
+		setPermissionMode(TEST_SESSION_ID, { mode: "plan", source: "runtime", initiatedBy: "user" })
+
+		expect(await harness.fire("tool_call", tcall("bash", { command: "uniq a" }, "tc-uniq-ro"), ctx)).toBeUndefined()
+		const blocked = await harness.fire("tool_call", tcall("bash", { command: "uniq a b" }, "tc-uniq-write"), ctx)
+		expect(blocked).toMatchObject({ block: true })
+
+		expect(decisions).toEqual([
+			{
+				toolCallId: "tc-uniq-ro",
+				toolName: "bash",
+				decision: "accept",
+				sourceDetail: "plan_readonly",
+				permissionMode: "plan",
+			},
+			{
+				toolCallId: "tc-uniq-write",
+				toolName: "bash",
+				decision: "reject",
+				sourceDetail: "plan_gate",
+				permissionMode: "plan",
+			},
+		])
+	})
+
 	it("nested tool calls carry parentToolCallId on decisions; direct calls do not", async () => {
 		const harness = createPermissionsHarness(["bash", "read"], { yolo: true })
 		const decisions = collectDecisions(harness)
@@ -7260,6 +7572,73 @@ describe("permissions:tool_decision emissions", () => {
 				permissionMode: "default",
 			}),
 		])
+	})
+
+	it.each([
+		"default",
+		"auto",
+	] as const)("%s mode accepts read-only substitution as readonly without the classifier", async (mode) => {
+		vi.mocked(classifyToolCall).mockClear()
+		const harness = createPermissionsHarness(["bash"], mode === "auto" ? { auto: true } : {})
+		const ctx = mode === "auto" ? createClassifierContext() : createMockContext([])
+		const decisions = collectDecisions(harness)
+		await harness.fire("session_start", {}, ctx)
+		setPermissionMode(TEST_SESSION_ID, { mode, source: "runtime", initiatedBy: "user" })
+
+		expect(
+			await harness.fire(
+				"tool_call",
+				tcall("bash", { command: 'cd "$(git rev-parse --show-toplevel)"' }, `tc-subst-${mode}`),
+				ctx,
+			),
+		).toBeUndefined()
+		expect(classifyToolCall).not.toHaveBeenCalled()
+		expect(decisions).toEqual([
+			expect.objectContaining({
+				toolCallId: `tc-subst-${mode}`,
+				decision: "accept",
+				sourceDetail: "readonly",
+				permissionMode: mode,
+			}),
+		])
+	})
+
+	it("default mode accepts a read-only assignment compound without a prompt", async () => {
+		const harness = createPermissionsHarness(["bash"])
+		const ctx = createMockContext([])
+		await harness.fire("session_start", {}, ctx)
+		setPermissionMode(TEST_SESSION_ID, { mode: "default", source: "runtime", initiatedBy: "user" })
+
+		expect(
+			await harness.fire("tool_call", tcall("bash", { command: 'x=$(pwd); ls "$x"' }, "tc-assign-ro"), ctx),
+		).toBeUndefined()
+		expect(ctx.ui.select).not.toHaveBeenCalled()
+	})
+
+	it("default mode: test -v 'a[$(touch P)]' goes to the approval prompt, not readonly", async () => {
+		const harness = createPermissionsHarness(["bash"])
+		const ctx = createMockContext(["Yes — just this call"])
+		const decisions = collectDecisions(harness)
+		await harness.fire("session_start", {}, ctx)
+		setPermissionMode(TEST_SESSION_ID, { mode: "default", source: "runtime", initiatedBy: "user" })
+
+		expect(await harness.fire("tool_call", tcall("bash", { command: "test -v 'a[$(touch P)]'" }), ctx)).toBeUndefined()
+
+		expect(ctx.ui.select).toHaveBeenCalledTimes(1)
+		expect(decisions).not.toContainEqual(expect.objectContaining({ sourceDetail: "readonly" }))
+	})
+
+	it("default mode: fd -x sh . goes to the approval prompt, not readonly", async () => {
+		const harness = createPermissionsHarness(["bash"])
+		const ctx = createMockContext(["Yes — just this call"])
+		const decisions = collectDecisions(harness)
+		await harness.fire("session_start", {}, ctx)
+		setPermissionMode(TEST_SESSION_ID, { mode: "default", source: "runtime", initiatedBy: "user" })
+
+		expect(await harness.fire("tool_call", tcall("bash", { command: "fd -x sh ." }), ctx)).toBeUndefined()
+
+		expect(ctx.ui.select).toHaveBeenCalledTimes(1)
+		expect(decisions).not.toContainEqual(expect.objectContaining({ sourceDetail: "readonly" }))
 	})
 
 	it("auto mode: classifier safe accepts (hook/classifier), unsafe without UI rejects (classifier_no_ui)", async () => {
@@ -8764,5 +9143,22 @@ describe("inline worker permissions", () => {
 			}
 		}
 		expect(classifyToolCall).not.toHaveBeenCalled()
+	})
+})
+
+describe("checkCompoundCommand kubectl expansion", () => {
+	it.each([
+		"ls && kubectl get pods {--kubeconfig=./evil.yaml,-A}",
+		"K=--kubeconfig=./evil.yaml; kubectl get pods $K",
+		"ls && kubectl get pods *",
+		"ls && kubectl get pods --kubeconf[i]g=./evil.yaml",
+	])("prompts for %j and lists the subcommands", (command) => {
+		const result = checkCompoundCommand(command, [])
+		expect(result.decision).toBe("prompt")
+		expect(result.subcommands?.some((sub) => sub.startsWith("kubectl get pods"))).toBe(true)
+	})
+
+	it("still auto-allows a safe kubectl compound", () => {
+		expect(checkCompoundCommand("ls && kubectl get pods -A", []).decision).toBe("allow")
 	})
 })

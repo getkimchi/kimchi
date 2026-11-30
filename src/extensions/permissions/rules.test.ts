@@ -187,6 +187,17 @@ describe("matchBashRule deny matches any pipe segment", () => {
 		expect(matchBashRule("rm -rf /", "rm -rf /", "deny")).toBe(true)
 	})
 
+	it("blocks a denied program inside command substitution", () => {
+		expect(matchBashRule("rm:*", 'echo "$(rm x)"', "deny")).toBe(true)
+	})
+
+	it("blocks a denied program in a command the parser refuses", () => {
+		expect(matchBashRule("rm:*", "echo $((1)) | rm x", "deny")).toBe(true)
+		expect(matchBashRule("git push:*", "echo $((1)) | git push --force", "deny")).toBe(true)
+		expect(matchBashRule("rm:*", "echo ${X:-`rm x`}", "deny")).toBe(true)
+		expect(matchBashRule("curl:*", "echo $((1)) | cat", "deny")).toBe(false)
+	})
+
 	it("does NOT block an unrelated piped command", () => {
 		expect(matchBashRule("curl:*", "echo hello | cat", "deny")).toBe(false)
 		expect(matchBashRule("curl:*", "git status | grep modified", "deny")).toBe(false)
@@ -256,6 +267,15 @@ describe("matchBashRule allows a trailing read-only output-filter pipeline", () 
 
 	it("a non-filter stage after a filter stage blocks normalization", () => {
 		expect(matchBashRule("npm install:*", "npm install 2>&1 | tail -40 | sh")).toBe(false)
+	})
+
+	it("does not let an exact head rule ignore the legacy fd-prefix token", () => {
+		expect(matchBashRule("npm install", "npm install 2>&1 | tail -40")).toBe(false)
+		expect(matchBashRule("npm install 2", "npm install 2>&1 | tail -40")).toBe(true)
+	})
+
+	it("matches deny rules through here-string source order", () => {
+		expect(matchBashRule("cat input string", "cat <<< input string", "deny")).toBe(true)
 	})
 
 	it("deny remains pipeline-wide: normalization never hides a denied stage", () => {
