@@ -630,7 +630,13 @@ function configFromCredential(credential: OAuthCredentials): TokenFlowConfig {
 	}
 }
 
-type KimchiOAuthRefreshFailureCategory = "invalid_grant" | "http_5xx" | "http_error" | "timeout" | "network" | "local"
+export type KimchiOAuthRefreshFailureCategory =
+	| "invalid_grant"
+	| "http_5xx"
+	| "http_error"
+	| "timeout"
+	| "network"
+	| "local"
 
 function refreshFailureCategory(error: unknown, signal: AbortSignal): KimchiOAuthRefreshFailureCategory {
 	if (signal.aborted && signal.reason instanceof Error && signal.reason.name === "TimeoutError") return "timeout"
@@ -642,19 +648,78 @@ function refreshFailureCategory(error: unknown, signal: AbortSignal): KimchiOAut
 	return "network"
 }
 
+/** The unconditional failure event that `_kimchi.dev/auth_status` classifies sign-outs from. */
+export type OAuthRefreshFailureDiagnostic = {
+	event: "kimchi.oauth.refresh"
+	outcome: "failed"
+	category: KimchiOAuthRefreshFailureCategory
+}
+
+/** Where refresh failures are reported; console unless a caller owns the output surface. */
+type OAuthRefreshFailureSink = (diagnostic: OAuthRefreshFailureDiagnostic) => void
+
+const consoleRefreshFailureSink: OAuthRefreshFailureSink = (diagnostic) => console.error(diagnostic)
+
+let refreshFailureSink: OAuthRefreshFailureSink = consoleRefreshFailureSink
+
+/**
+ * Redirect refresh-failure reporting for the current window; pass nothing to
+ * restore the console sink.
+ *
+ * Failures are unconditional because `_kimchi.dev/auth_status` classifies
+ * refresh outcomes from them. But this refresh also runs during CLI startup
+ * model discovery, before the TUI owns the terminal (the console capture in
+ * `tui-console.ts` only applies once `ProcessTerminal` is active), so that
+ * caller redirects the event to the harness log instead of painting structured
+ * JSON above the UI. Only the party that owns the terminal at the time should
+ * redirect, and it must restore the default when it is done.
+ */
+export function setOAuthRefreshFailureSink(sink?: OAuthRefreshFailureSink): void {
+	refreshFailureSink = sink ?? consoleRefreshFailureSink
+}
+
+/**
+ * Route refresh failures to `sink` for a window and return the restore callback.
+ * The window owner must call it (in a `finally`) so the console sink that
+ * `_kimchi.dev/auth_status` classifies from comes back.
+ */
+export function captureOAuthRefreshFailures(sink: OAuthRefreshFailureSink): () => void {
+	setOAuthRefreshFailureSink(sink)
+	return () => setOAuthRefreshFailureSink()
+}
+
+/** Last ignored `KIMCHI_DEBUG_AUTH` value already reported, so a refresh loop warns once. */
+let warnedForIgnoredDebugAuth: string | undefined
+
 /**
  * Whether the success-path OAuth refresh diagnostics may be written to console.
  * Off by default: this refresh runs on the CLI startup path (model discovery
  * renews an expired credential), where stdout is the user's terminal or a
  * caller's pipe — not a log sink — so the structured lines would surface as
- * raw output above the TUI. `KIMCHI_DEBUG_AUTH=1` opts into the signals.
+ * raw output above the TUI.
+ *
+ * Accepted values: only the literal `"1"` enables the signals, matching the
+ * other boolean `KIMCHI_DEBUG_*` switches (`KIMCHI_DEBUG_PROMPTS`,
+ * `KIMCHI_DEBUG_TOOL_SURFACE`). `KIMCHI_DEBUG_AUTH=true` is therefore NOT a
+ * way to opt in; a set-but-ignored value warns once per distinct value on
+ * stderr (the `KIMCHI_REGION` precedent) instead of failing silently. An
+ * unset or empty variable stays completely quiet, including that warning.
  *
  * Failures stay unconditional (stderr, secret-free categories): they are the
  * diagnostics contract for `_kimchi.dev/auth_status` refresh classification
  * and must survive a default-configured run.
  */
 function authDiagnosticsEnabled(): boolean {
-	return process.env.KIMCHI_DEBUG_AUTH === "1"
+	const raw = process.env.KIMCHI_DEBUG_AUTH
+	if (raw === undefined) return false
+	if (raw === "1") return true
+	if (raw !== "" && warnedForIgnoredDebugAuth !== raw) {
+		warnedForIgnoredDebugAuth = raw
+		// Value deliberately not echoed: a misconfigured debugging switch must not
+		// be able to paint arbitrary text (or a pasted secret) onto the terminal.
+		console.warn('Ignoring KIMCHI_DEBUG_AUTH: only the literal "1" enables OAuth refresh diagnostics')
+	}
+	return false
 }
 
 /**
@@ -690,7 +755,11 @@ export async function refreshKimchiOauth(credential: OAuthCredentials, signal: A
 		return refreshed
 	} catch (error) {
 		// Fixed categories only: errors may contain endpoint URLs or issuer-provided text.
-		console.error({ event: "kimchi.oauth.refresh", outcome: "failed", category: refreshFailureCategory(error, signal) })
+		refreshFailureSink({
+			event: "kimchi.oauth.refresh",
+			outcome: "failed",
+			category: refreshFailureCategory(error, signal),
+		})
 		throw error
 	}
 }

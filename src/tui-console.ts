@@ -40,6 +40,20 @@ function writeDiagnostic(chunk: Buffer): void {
 	}
 }
 
+/**
+ * Send one structured diagnostic to the harness log (`logs/tui.log`) instead of
+ * the terminal. For signals emitted before the TUI owns the terminal, where the
+ * `ProcessTerminal`-scoped capture below cannot reach them yet.
+ */
+export function logDiagnosticToHarnessLog(line: unknown): void {
+	writingDiagnostic = true
+	try {
+		writeDiagnostic(Buffer.from(`${JSON.stringify(line)}\n`))
+	} finally {
+		writingDiagnostic = false
+	}
+}
+
 /** Keep third-party console output off the screen only while Pi owns the terminal. */
 export function installTuiConsoleLogging(): () => void {
 	if (uninstall) return uninstall

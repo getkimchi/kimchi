@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { getAgentDir } from "@earendil-works/pi-coding-agent"
 import { ProcessTerminal } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest"
-import { installTuiConsoleLogging } from "./tui-console.js"
+import { installTuiConsoleLogging, logDiagnosticToHarnessLog } from "./tui-console.js"
 
 const getAgentDirProbe = vi.hoisted(() => ({
 	calls: 0,
@@ -54,6 +54,20 @@ describe("TUI console logging", () => {
 		vi.restoreAllMocks()
 		vi.unstubAllEnvs()
 		rmSync(directory, { recursive: true, force: true })
+	})
+
+	it("writes a structured diagnostic to the harness log before any terminal starts", () => {
+		// Startup model discovery reports refresh failures before the TUI owns the
+		// terminal; that window must log the event, not paint it on screen.
+		const stdout = vi.spyOn(console, "log").mockImplementation(() => {})
+		const stderr = vi.spyOn(console, "error").mockImplementation(() => {})
+
+		logDiagnosticToHarnessLog({ event: "kimchi.oauth.refresh", outcome: "failed", category: "http_5xx" })
+
+		const log = readFileSync(join(directory, "logs", "tui.log"), "utf8")
+		expect(log).toContain('{"event":"kimchi.oauth.refresh","outcome":"failed","category":"http_5xx"}')
+		expect(stdout).not.toHaveBeenCalled()
+		expect(stderr).not.toHaveBeenCalled()
 	})
 
 	it("keeps ordinary output unchanged until a terminal starts, then saves all console formats privately", () => {
