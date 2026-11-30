@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { createReadStream, mkdtempSync, rmSync } from "node:fs"
+import { createReadStream, existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pipeline } from "node:stream/promises"
@@ -56,10 +56,35 @@ export async function extractTarGz(archivePath: string): Promise<string> {
 
 function extractZip(archivePath: string): string {
 	const root = mkdtempSync(join(tmpdir(), "kimchi-update-"))
-	// Windows ships bsdtar with ZIP support. It is independent of the calling shell's PSModulePath.
-	const tar = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")
+	const systemDir = join(process.env.SystemRoot ?? "C:\\Windows", "System32")
+	const tar = join(systemDir, "tar.exe")
 	try {
-		execFileSync(tar, ["-xf", archivePath, "-C", root])
+		if (existsSync(tar)) {
+			execFileSync(tar, ["-xf", archivePath, "-C", root])
+		} else {
+			const powerShellDir = join(systemDir, "WindowsPowerShell", "v1.0")
+			// Windows environment variable names are case-insensitive, even when copied into a JS object.
+			const env = Object.fromEntries(
+				Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "psmodulepath"),
+			)
+			execFileSync(
+				join(powerShellDir, "powershell.exe"),
+				[
+					"-NoProfile",
+					"-NonInteractive",
+					"-Command",
+					"Expand-Archive -LiteralPath $env:KIMCHI_UPDATE_ZIP -DestinationPath $env:KIMCHI_UPDATE_DESTINATION -Force -ErrorAction Stop",
+				],
+				{
+					env: {
+						...env,
+						PSModulePath: join(powerShellDir, "Modules"),
+						KIMCHI_UPDATE_ZIP: archivePath,
+						KIMCHI_UPDATE_DESTINATION: root,
+					},
+				},
+			)
+		}
 	} catch (error) {
 		rmSync(root, { recursive: true, force: true })
 		throw error
