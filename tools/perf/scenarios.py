@@ -602,6 +602,11 @@ def keylat_summary(lat):
             "keylat_max_ms": lat[-1]}
 
 
+def sha256_file(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
 def snapshot_uploads(routes):
     """POSTs to the PR-cost snapshot route in a fakellm route count map."""
     return sum(n for k, n in (routes or {}).items()
@@ -940,15 +945,20 @@ def selfcheck(binary, session_mb=2, idle_s=20):
                 env, cwd = prepare(rep_root, sc, base, session_mb, binary=binary)
                 if sc == "cold":
                     db = os.path.join(rep_root, "home", ".config", "kimchi", "harness", "pr-cost-reporting", "ledger.db")
-                    first_sha = hashlib.sha256(open(db, "rb").read()).hexdigest()
-                    # Cold adds pending markers to the aged fixture. Recreate the whole fixture
-                    # at the same path, including its repositories, and compare exact bytes.
-                    shutil.rmtree(rep_root)
-                    os.makedirs(rep_root)
-                    env, cwd = prepare(rep_root, sc, base, session_mb, binary=binary)
-                    second_sha = hashlib.sha256(open(db, "rb").read()).hexdigest()
-                    if first_sha != second_sha:
-                        failures.append(f"cold: ledger not deterministic ({first_sha} != {second_sha})")
+                    shas = []
+                    for regenerate in (False, True):
+                        if regenerate:
+                            # Cold adds pending markers to the aged fixture. Recreate the whole fixture
+                            # at the same path, including its repositories, and compare exact bytes.
+                            shutil.rmtree(rep_root)
+                            os.makedirs(rep_root)
+                            env, cwd = prepare(rep_root, sc, base, session_mb, binary=binary)
+                        try:
+                            shas.append(sha256_file(db))
+                        except OSError as error:
+                            failures.append(f"cold: populated ledger unavailable ({error})")
+                    if len(shas) == 2 and shas[0] != shas[1]:
+                        failures.append(f"cold: ledger not deterministic ({shas[0]} != {shas[1]})")
                     try:
                         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
                         try:
