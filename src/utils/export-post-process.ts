@@ -261,7 +261,7 @@ export async function postProcessHtmlExportOnce(filePath: string, options?: Expo
 	for (const entry of entries) {
 		if (entry.type !== "custom" || entry.customType !== "subagents:record") continue
 		const recordData = entry.data as { transcript?: unknown } | undefined
-		if (recordData) recordData.transcript = undefined
+		if (recordData && typeof recordData === "object") recordData.transcript = undefined
 	}
 
 	// Redact the complete assembled object graph — fail closed. The walk

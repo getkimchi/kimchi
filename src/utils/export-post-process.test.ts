@@ -958,6 +958,31 @@ describe("postProcessHtmlExportOnce", () => {
 		expect(data.entries[0].message.content).not.toContain("sk-abcdef1234567890")
 		expect(data.entries[0].message.content).toContain("[REDACTED-OPENAI_API_KEY]")
 	})
+
+	it("continues HTML export when a sub-agent record has primitive data", async () => {
+		const sessionData = {
+			version: 3,
+			id: "s1",
+			entries: [
+				{
+					type: "custom",
+					id: "legacy-subagent",
+					parentId: null,
+					customType: "subagents:record",
+					data: "legacy",
+				},
+			],
+		}
+		const outputPath = join(tmpDir, "primitive-subagent-data.html")
+		writeFileSync(outputPath, buildRawHtml(sessionData), "utf-8")
+		vi.spyOn(console, "warn").mockImplementation(() => {})
+
+		await expect(postProcessHtmlExportOnce(outputPath)).resolves.toBeUndefined()
+
+		const result = readFileSync(outputPath, "utf-8")
+		const data = readHtmlPayload(result) as { entries: Array<{ data: unknown }> }
+		expect(data.entries[0].data).toBe("legacy")
+	})
 })
 
 describe("computeDefaultExportPath — upstream filename parity (pinned)", () => {
