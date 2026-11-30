@@ -115,11 +115,15 @@ async function seedClaimHistory(
 		for (const unit of built.units) if (unit.requestId !== undefined) producedRequests.add(unit.requestId)
 		for (const group of built.accounts) {
 			recordExpectations(group.account, group.facts, history)
-			observeEvents(agentDir, accountKey(group.account), group.facts, group.recordHashes, () =>
-				controller.signal.throwIfAborted(),
-			)
 			translated += group.facts.length
 		}
+		// Keep each work's account writes atomic while avoiding one immediate SQLite commit per account.
+		backendFor(agentDir).tx(() => {
+			for (const group of built.accounts)
+				observeEvents(agentDir, accountKey(group.account), group.facts, group.recordHashes, () =>
+					controller.signal.throwIfAborted(),
+				)
+		})
 		if (index % 100 === 0) await setImmediate()
 	}
 	if (producedRequests.size !== expected)
