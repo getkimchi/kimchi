@@ -460,10 +460,12 @@ export function createSessionMessagesExtension(
 		/** A second session sent work: no other session speaks for all of it, so approvals ask here until the user writes. */
 		let approvalsHere = false
 		/**
-		 * This session's user wrote something that is waiting or being worked on: its calls are that user's, so
-		 * approvals ask here. "taken" once it entered the conversation; cleared when that turn ends.
+		 * What this session's user wrote that is still waiting or being worked on: Pi takes in one per turn, and while
+		 * any is left the calls are that user's, so approvals ask here.
 		 */
-		let localInput: "waiting" | "taken" | undefined
+		let localInputs = 0
+		/** Of those, the ones the current turn took in; they are done when it ends. */
+		let takenThisTurn = 0
 		/** Open approval dialogs for other sessions' calls, by the asking session's ref and the call's code. */
 		const approvalDialogs = new Map<string, AbortController>()
 		/** Removes what permissions sees of this session's requests; set while the session takes part. */
@@ -612,7 +614,7 @@ export function createSessionMessagesExtension(
 			const settings = requestSettings()
 			const asking = requester
 			const me = describe()
-			const ours = () => requester === asking && asking === turnRequester && !approvalsHere && !localInput
+			const ours = () => requester === asking && asking === turnRequester && !approvalsHere && localInputs === 0
 			if (settings.approvals === "me" || !asking || !ours()) return undefined
 			if (!me || ctx.mode !== "tui" || readPreference() !== true) return undefined
 			return (async () => {
@@ -773,6 +775,13 @@ export function createSessionMessagesExtension(
 		async function receive(request: Request, ctx: ExtensionContext, socket: net.Socket) {
 			const reply = (value: Reply) => writeFrame(socket, value, true)
 			if (request.type === "info") return reply({ ok: true, info: describe(await branchOf(ctx.cwd)) })
+			if (request.type === "message" && request.withdrawn === true) {
+				// The asking session decided without this one: close its dialog here, if one is open. Before the on/off
+				// check, because turning messages off there turns them off here too, and this only closes a dialog.
+				const key = `${request.ref} ${request.approval}`
+				approvalDialogs.get(key)?.abort()
+				return reply({ ok: true })
+			}
 			if (readPreference() !== true) return reply({ ok: false, error: "it has session messages turned off" })
 			if (request.type === "watch") {
 				if (ctx.isIdle()) return reply({ ok: true, idle: true })
@@ -803,11 +812,6 @@ export function createSessionMessagesExtension(
 			const authorizedReply =
 				!byUser && grant?.ref === request.ref && grant?.mode === mode && request.mode === mode ? grant : undefined
 			const from = authorizedReply?.from ?? request.from
-			if (request.withdrawn) {
-				// The asking session decided without this one: close its dialog here, if one is open.
-				if (request.approval && request.ref) approvalDialogs.get(`${request.ref} ${request.approval}`)?.abort()
-				return reply({ ok: true })
-			}
 			// A verdict decides a call and is shown, not steered in; two calls may get the same words within seconds.
 			if (takeVerdict(request, from)) return reply({ ok: true })
 			const sender = request.ref ?? from
@@ -1108,7 +1112,7 @@ export function createSessionMessagesExtension(
 			// What the user wrote (not an extension's injection) starts the hop count again, and asks here again.
 			if (event.source === "extension") return undefined
 			hops = 0
-			localInput = "waiting"
+			localInputs++
 			endAnswerWait()
 			requester = undefined
 			askHereNext = false
@@ -1130,6 +1134,8 @@ export function createSessionMessagesExtension(
 				return undefined
 			}
 			await writeDirect(targets, rest, peers, ctx)
+			// These words went to other sessions and never enter this conversation; a settled run may have reset the count.
+			localInputs = Math.max(0, localInputs - 1)
 			return { action: "handled" as const }
 		})
 
@@ -1139,17 +1145,22 @@ export function createSessionMessagesExtension(
 
 		// The user's words enter the conversation in the turn that works on them.
 		pi.on("message_start", (event) => {
-			if (localInput === "waiting" && event.message.role === "user") localInput = "taken"
+			if (event.message.role === "user" && takenThisTurn < localInputs) takenThisTurn++
 		})
 
 		pi.on("turn_end", () => {
-			if (localInput === "taken") localInput = undefined
+			localInputs -= takenThisTurn
+			takenThisTurn = 0
 			handOverTo = undefined
 		})
 
 		// Watchers hear once, when this session's work has settled: agent_end can still be followed by a retry,
 		// a compaction or queued messages, and agent_settled comes after all of them.
-		pi.on("agent_settled", () => finishWatches())
+		pi.on("agent_settled", () => {
+			finishWatches()
+			// Nothing the user wrote can still be waiting, even input another extension handled before it got here.
+			localInputs = 0
+		})
 
 		pi.on("session_shutdown", () => {
 			releaseHooks?.()
@@ -1174,7 +1185,8 @@ export function createSessionMessagesExtension(
 			requester = undefined
 			askHereNext = false
 			approvalsHere = false
-			localInput = undefined
+			localInputs = 0
+			takenThisTurn = 0
 			sentTo.clear()
 			handOverTo = undefined
 			for (const dialog of approvalDialogs.values()) dialog.abort()

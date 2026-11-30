@@ -737,6 +737,56 @@ describe("session-messages", () => {
 			await routed.decision
 		})
 
+		it("asks here for every turn on what this session's user wrote, then routes the request's turn", async () => {
+			const { a1, a2 } = await working({ approvals: "requester" }, false)
+			await a2.type("Fix the footer first.")
+			await a2.type("Then the header.")
+			await a1.run("message_agent", { to: "a2", message: "Ship the shipping fix." })
+			// Pi takes in one of the user's messages per turn.
+			for (const _ of ["footer", "header"]) {
+				await startTurn(a2)
+				await a2.harness.emit("message_start", { type: "message_start", message: { role: "user" } }, a2.ctx)
+				expect(decide(a2).decision).toBeUndefined()
+				await a2.harness.emit("turn_end", { type: "turn_end" }, a2.ctx)
+			}
+			await startTurn(a2)
+			const routed = decide(a2)
+			expect(routed.decision).toBeInstanceOf(Promise)
+			await asked(a1)
+			routed.abort.abort()
+			await routed.decision
+		})
+
+		it("routes a request's call after this session's user wrote only to another session", async () => {
+			const { a1, a2 } = await working({ approvals: "requester" }, false)
+			expect(await a2.type("@a3 Check the tax rounding.")).toEqual([{ action: "handled" }])
+			await a1.run("message_agent", { to: "a2", message: "Ship the shipping fix." })
+			await startTurn(a2)
+			const routed = decide(a2)
+			expect(routed.decision).toBeInstanceOf(Promise)
+			await asked(a1)
+			routed.abort.abort()
+			await routed.decision
+		})
+
+		it("closes the dialog in the session that asked when messages are turned off here", async () => {
+			const { a1, a2 } = await working({ approvals: "agent", wait: "never" })
+			let closed: AbortSignal | undefined
+			vi.mocked(a1.ctx.ui.confirm).mockImplementation(
+				(_title, _text, options) =>
+					new Promise<boolean>((resolve) => {
+						closed = options?.signal
+						options?.signal?.addEventListener("abort", () => resolve(false))
+					}),
+			)
+			const { decision } = decide(a2, push({ needsPerson: true }))
+			await vi.waitFor(() => expect(a1.ctx.ui.confirm).toHaveBeenCalled())
+			// One profile, so this turns messages off in a1 too.
+			await a2.harness.getRegisteredCommand("session-messages").handler("disable", a2.ctx as never)
+			expect(await decision).toBeUndefined()
+			await vi.waitFor(() => expect(closed?.aborted).toBe(true))
+		})
+
 		it("gives each waiting approval its own code, drawing again on a clash", async () => {
 			const { a1, a2 } = await working({ approvals: "requester" })
 			const same = "0123abcd-4567-4890-a123-456789abcdef"
