@@ -31,6 +31,8 @@ it("recovers a running remote run in the SSO organization picked at sign-in", as
 		const verify = fixture.fake.requests.find(
 			(request) => request.url === "/ai-optimizer/v1beta/workspace-tokens:verifyKey",
 		)
+		// The startup refresh replaced the token. The org must survive that.
+		expect(verify?.headers.authorization).toBe("Bearer fresh-access")
 		expect(verify?.headers["x-castai-organization-id"]).toBe("org-picked")
 		expect(fixture.fake.requests.filter((request) => request.url.includes("org-default"))).toEqual([])
 	} finally {
