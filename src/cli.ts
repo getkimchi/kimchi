@@ -165,6 +165,7 @@ import rateLimitNoticeExtension from "./extensions/rate-limit-notice.js"
 import refusedTurnsExtension, { applyRefusalNoticeRenderingPatch } from "./extensions/refused-turns.js"
 import remoteRunExtension from "./extensions/remote-run/index.js"
 import requestTimingExtension from "./extensions/request-timing.js"
+import { responseRecoveryExtension } from "./extensions/response-recovery.js"
 import reviewCommandExtension from "./extensions/review-command/index.js"
 import reviewSubmitExtension from "./extensions/review-submit/index.js"
 import { createRunOutcomeTracker } from "./extensions/run-outcome.js"
@@ -1039,6 +1040,7 @@ async function cliMain(): Promise<void> {
 				// the concrete pick, re-sync capabilities, and (main session) install the
 				// catalog-driven Auto default.
 				autoModelRoutingExtension,
+				responseRecoveryExtension,
 				...enabledExtensionFactories([
 					{ id: "extensions.claude-code-skills", factory: (pi) => claudeCodeSkillsExtension(pi, configuredSkillPaths) },
 				] satisfies ManagedExtensionFactory[]),
