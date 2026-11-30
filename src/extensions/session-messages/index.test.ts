@@ -26,6 +26,7 @@ import {
 	limitNotice,
 	liveSessions,
 	OFFER_TITLE,
+	preview,
 	REMEMBERED,
 	replyHint,
 	userHint,
@@ -280,6 +281,17 @@ describe("session-messages", () => {
 		}
 	})
 
+	it("shortens a long message in the approval so its choices stay on screen", () => {
+		expect(preview("Run the tests, please.")).toBe("Run the tests, please.")
+		const lines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n")
+		expect(preview(lines)).toBe(
+			`${lines.split("\n").slice(0, 8).join("\n")}…\n(Shortened here: Yes adds all of it to your conversation.)`,
+		)
+		const [start, note] = preview("x".repeat(2_000)).split("\n")
+		expect(start).toBe(`${"x".repeat(400)}…`)
+		expect(note).toContain("Yes adds all of it")
+	})
+
 	it("asks about a held message only after the permission prompt on screen is answered", async () => {
 		const dir = tempDir()
 		// a1 stays in default mode; a2 runs in yolo, so their modes differ.
@@ -458,10 +470,12 @@ describe("session-messages", () => {
 		expect(await a1.run("watch_session", { to: "a2" })).toBe(
 			"Watching a2 [000002]: one notice arrives here when it finishes its current work or exits.",
 		)
-		// A run Pi is about to retry has not ended.
+		// A step's end is not the work's end: a retry, a compaction or a queued message can still start the next step.
 		await a2.harness.emit("agent_end", { type: "agent_end", messages: [], willRetry: true }, a2.ctx)
-		expect(notices()).toEqual([])
 		await a2.harness.emit("agent_end", { type: "agent_end", messages: [] }, a2.ctx)
+		await new Promise((resolve) => setTimeout(resolve, 50))
+		expect(notices()).toEqual([])
+		await a2.harness.emit("agent_settled", { type: "agent_settled", aborted: false }, a2.ctx)
 		await vi.waitFor(() =>
 			expect(notices()).toEqual([
 				[
@@ -476,7 +490,7 @@ describe("session-messages", () => {
 			]),
 		)
 		// Once: the next run's end tells nobody.
-		await a2.harness.emit("agent_end", { type: "agent_end", messages: [] }, a2.ctx)
+		await a2.harness.emit("agent_settled", { type: "agent_settled", aborted: false }, a2.ctx)
 		expect(notices()).toHaveLength(1)
 
 		await a1.run("watch_session", { to: "a2" })

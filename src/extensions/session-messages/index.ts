@@ -91,6 +91,18 @@ const DEFAULT_HOP_LIMIT = 8
  * word for word that fast, so a repeat inside this window is refused.
  */
 const REPEAT_WINDOW_MS = 10_000
+/**
+ * How much of a peer message the approval shows. Kept small enough that the title, the modes line, the text and the
+ * Yes/No choices fit a 24-row terminal; a longer text pushed the choices off screen, so nobody could see what to answer.
+ */
+const PREVIEW_LINES = 8
+const PREVIEW_CHARS = 400
+
+/** The start of a long message for the approval; accepting puts all of it in the conversation, where ctrl+o shows it. */
+export function preview(text: string): string {
+	const shown = text.split("\n").slice(0, PREVIEW_LINES).join("\n").slice(0, PREVIEW_CHARS)
+	return shown === text ? text : `${shown.trimEnd()}…\n(Shortened here: Yes adds all of it to your conversation.)`
+}
 
 export function liveSessionsDir(): string {
 	return join(homedir(), ".config", "kimchi", "live-sessions")
@@ -549,7 +561,7 @@ export function createSessionMessagesExtension(
 						: "Let this peer message into your conversation?"
 					return ctx.ui.confirm(
 						`Message from ${from}`,
-						`This sender is unverified and reports ${request.mode} mode. This session runs in ${mode} mode. ${question}\n\n${request.text}`,
+						`This sender is unverified and reports ${request.mode} mode. This session runs in ${mode} mode. ${question}\n\n${preview(request.text)}`,
 						{ timeout: remaining, signal: controller.signal },
 					)
 				}, controller.signal)
@@ -795,10 +807,9 @@ export function createSessionMessagesExtension(
 			handOverTo = undefined
 		})
 
-		// Watchers hear once, when this session's work ends; a run Pi is about to retry has not ended.
-		pi.on("agent_end", (event) => {
-			if (!(event as { willRetry?: boolean }).willRetry) finishWatches()
-		})
+		// Watchers hear once, when this session's work has settled: agent_end can still be followed by a retry,
+		// a compaction or queued messages, and agent_settled comes after all of them.
+		pi.on("agent_settled", () => finishWatches())
 
 		pi.on("session_shutdown", () => {
 			server?.close()

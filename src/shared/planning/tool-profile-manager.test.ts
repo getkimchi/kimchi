@@ -304,6 +304,36 @@ describe("apply", () => {
 		expect(restored).toContain("read")
 	})
 
+	it("a shared tool registered mid-plan survives the plan's exit although the plan profile lists it", () => {
+		// Session messages register list_agents/message_agent/watch_session when
+		// the first message arrives, which can be while plan mode runs. The
+		// planning profile lists them, so they sit in lastApplied, yet they are
+		// the session's own tools: approving the plan must not strip them.
+		const pi = makeMockPi({
+			allTools: [{ name: "read" }, { name: "bash" }, { name: "write" }, { name: "submit_plan" }],
+			activeTools: ["read", "bash", "write"],
+		})
+
+		apply("planning-adhoc", "adhoc", pi)
+		expect(pi.getActiveTools()).toContain("submit_plan")
+		;(pi.getAllTools as ReturnType<typeof vi.fn>).mockReturnValue([
+			{ name: "read" },
+			{ name: "bash" },
+			{ name: "write" },
+			{ name: "submit_plan" },
+			{ name: "message_agent" },
+		])
+		apply("planning-adhoc", "adhoc", pi)
+		expect(pi.getActiveTools()).toContain("message_agent")
+
+		apply("idle", "adhoc", pi)
+
+		expect(pi.getActiveTools()).toContain("message_agent")
+		expect(pi.getActiveTools()).toContain("write")
+		// A planning-only utility registered from the start still leaves with the plan.
+		expect(pi.getActiveTools()).not.toContain("submit_plan")
+	})
+
 	it("idle profile restores the previously active surface minus ferment-only tools", () => {
 		// Simulate a real-world toolset: shared core tools + bash + write + a
 		// ferment-only tool. The idle profile keeps the active surface except

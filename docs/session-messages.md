@@ -113,7 +113,8 @@ from the duplicate check.
 ## Permission modes
 
 The receiving TUI asks before a new peer message enters its conversation. The dialog shows
-the sender's claimed name and permission mode, the local mode, and the text to approve.
+the sender's claimed name and permission mode, the local mode, and the text to approve,
+shortened to its start when long.
 A leading tag always requires approval in the receiving TUI, even when the sessions use
 the same mode. Accepting a tagged instruction restarts that session's hop count.
 
