@@ -22,6 +22,9 @@ const repoRoot = process.env.KIMCHI_REPO_ROOT
 	: resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
 const binaryDir = join(repoRoot, "dist", "bin")
 
+/** Time for a background doc-cli command to render the expected artifact. */
+const ARTIFACT_TIMEOUT_MS = 30_000
+
 /** Make the built binary resolvable as bare `kimchi` inside the session's
  *  bash tool, and pin the permission mode. Restores both on teardown. */
 async function withDocCliEnv(mode: undefined | "auto" | "plan", run: () => Promise<void>): Promise<void> {
@@ -92,7 +95,7 @@ async function expectCreatedPdf(workDir: string): Promise<void> {
 	// Slow commands are handed off to background bash before the scripted
 	// final response arrives; the contract is that the artifact is created.
 	await expect
-		.poll(() => existsSync(join(workDir, "hello.pdf")), { timeout: STARTUP_TIMEOUT_MS })
+		.poll(() => existsSync(join(workDir, "hello.pdf")), { timeout: ARTIFACT_TIMEOUT_MS })
 		.toBe(true, "artifact created")
 }
 
