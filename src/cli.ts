@@ -169,6 +169,7 @@ import reviewCommandExtension from "./extensions/review-command/index.js"
 import reviewSubmitExtension from "./extensions/review-submit/index.js"
 import { createRunOutcomeTracker } from "./extensions/run-outcome.js"
 import sessionMemoryStatsExtension from "./extensions/session-memory-stats.js"
+import sessionMessagesExtension from "./extensions/session-messages/index.js"
 import sessionMetadataExtension from "./extensions/session-metadata/index.js"
 import sessionNameExtension from "./extensions/session-name.js"
 import orphanToolResultRepairExtension from "./extensions/session-repair/orphan-tool-result-repair.js"
@@ -1142,6 +1143,7 @@ async function cliMain(): Promise<void> {
 				submitTimingExtension,
 				llmResponseLogExtension,
 				activityExtension,
+				sessionMessagesExtension,
 				infrastructureErrorTracker.extension,
 				runOutcomeTracker.extension,
 				infrastructureBreakerExtension,

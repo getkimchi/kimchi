@@ -1,14 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks"
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 
 /**
- * Serializes permission prompts: at most one prompt is on screen at a time.
- *
- * Required because pi keeps a single dialog slot — a second `ui.select`
- * silently replaces the first prompt, and the first promise then never
- * resolves (an orphaned prompt would block its tool call forever). With
- * background subagents, escalated permission prompts and the session's own
- * prompts can arrive together, so both go through one queue owned by the
- * session's permissions-extension instance.
+ * Serializes prompts that share Pi's editor slot. Opening a second selector
+ * or questionnaire would hide the first and leave its tool call waiting.
+ * Peer approvals, tool permissions and questionnaires use one queue per session.
  *
  * Entries carry the caller's abort signal so that:
  * - an entry dropped before it is ever shown (aborted while waiting — e.g.
@@ -138,4 +134,16 @@ export class PromptQueue {
 
 function defaultAbortReason(): Error {
 	return new Error("Permission prompt aborted")
+}
+
+// Pi gives each extension its own events facade, but all extensions in a session share its manager.
+const sessionQueues = new WeakMap<ExtensionContext["sessionManager"], PromptQueue>()
+
+export function sessionPromptQueue(manager: ExtensionContext["sessionManager"]): PromptQueue {
+	let queue = sessionQueues.get(manager)
+	if (!queue) {
+		queue = new PromptQueue()
+		sessionQueues.set(manager, queue)
+	}
+	return queue
 }
