@@ -935,6 +935,15 @@ def selfcheck(binary, session_mb=2, idle_s=20):
                 env, cwd = prepare(rep_root, sc, base, session_mb, binary=binary)
                 if sc == "cold":
                     db = os.path.join(rep_root, "home", ".config", "kimchi", "harness", "pr-cost-reporting", "ledger.db")
+                    first_sha = hashlib.sha256(open(db, "rb").read()).hexdigest()
+                    # Cold adds pending markers to the aged fixture. Recreate the whole fixture
+                    # at the same path, including its repositories, and compare exact bytes.
+                    shutil.rmtree(rep_root)
+                    os.makedirs(rep_root)
+                    env, cwd = prepare(rep_root, sc, base, session_mb, binary=binary)
+                    second_sha = hashlib.sha256(open(db, "rb").read()).hexdigest()
+                    if first_sha != second_sha:
+                        failures.append(f"cold: ledger not deterministic ({first_sha} != {second_sha})")
                     try:
                         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
                         try:

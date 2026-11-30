@@ -277,23 +277,22 @@ def run_selfcheck():
     if not any(f[1] == "submit_echo_max_ms" for f in fails):
         problems.append("session: over-budget submit_echo_max_ms did not fail")
     # 8. Cold first-pass latency: one isolated stall must survive reduction.
-    cold_limit = EXTRACTORS["cold"]["keylat_max_ms"][3][1]
     cold_budget = budgets_for()
-    cold_budget["cold"] = {"keylat_max_ms": {"limit": cold_limit}}
-    for value in (10.0, cold_limit - 1, cold_limit):
+    cold_budget["cold"] = {"keylat_max_ms": {"limit": 1000.0}}
+    for value in (10.0, 999.0, 1000.0):
         cold = dict(rec_tpl["cold"], keylat_max_ms=value)
         rows, fails = classify("cold", cold, cold_budget)
         if fails or not any(r[1] == "keylat_max_ms" and r[5] == "PASS" for r in rows):
             problems.append(f"cold: in-budget max {value}ms did not pass cleanly")
-    for value in (cold_limit + 1, 4176.0):
+    for value in (1001.0, 4176.0):
         cold = dict(rec_tpl["cold"], keylat_max_ms=value)
         _, fails = classify("cold", cold, cold_budget)
         if not any(f[1] == "keylat_max_ms" for f in fails):
             problems.append(f"cold: over-budget max {value}ms did not fail")
-    cold_slow = dict(rec_tpl["cold"], keylat_max_ms=cold_limit + 1)
+    cold_slow = dict(rec_tpl["cold"], keylat_max_ms=1001.0)
     cold_metrics, cold_adv = collect([rec_tpl["cold"], cold_slow])
     _, fails = compare("cold", cold_metrics, cold_budget)
-    if not any(f[1] == "keylat_max_ms" and f[2] == cold_limit + 1 for f in fails):
+    if not any(f[1] == "keylat_max_ms" and f[2] == 1001.0 for f in fails):
         problems.append("cold: multiple reps did not gate the maximum latency")
     if set(cold_metrics) != {"keylat_max_ms"} or cold_adv != {
         "ready_s": [1.25, 1.25], "first_upload_s": [6.0, 6.0],
@@ -314,7 +313,7 @@ def run_selfcheck():
     rows, _ = classify("cold", rec_tpl["cold"], cold_no_budget)
     if not any(r[1] == "keylat_max_ms" and "no budget" in r[5] for r in rows):
         problems.append("cold: missing max-latency budget did not fail closed")
-    if budget_limit("cold", "keylat_max_ms", [1.0]) != cold_limit:
+    if budget_limit("cold", "keylat_max_ms", [1.0]) != 1000.0:
         problems.append("cold: calibration changed the absolute max-latency limit")
     # 9. No cold records is a CLI-level failure, not an empty green report.
     with tempfile.TemporaryDirectory(prefix="kimchi-gate-cold-selfcheck-") as tmp:
