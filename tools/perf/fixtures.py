@@ -370,7 +370,7 @@ def _costs_note(repo_i, requests=200):
 
 
 def aged_home(home, base_url, repos, transitions_per_repo=140, commits_per_repo=40,
-              filler_per_repo=900, producer_id=None):
+              filler_per_repo=900, producer_id=None, pending_translation=False):
     """Seed a kimchi HOME with an aged, reporting-active install.
 
     Layout under <home>/.config/kimchi: config.json + harness/settings.json +
@@ -410,6 +410,11 @@ def aged_home(home, base_url, repos, transitions_per_repo=140, commits_per_repo=
                 con.execute("INSERT INTO work_records VALUES (?,?,?,?,?,?,?,?,?)",
                             (_sha(text), body["type"], body["workId"], body["sessionId"], text,
                              f"{journals_dir}/j{ri}.jsonl", 1, offset, BASE_MS))
+                if pending_translation:
+                    # A cold process has captured history awaiting first translation,
+                    # not just a large set of already-settled ledger rows.
+                    con.execute("INSERT INTO pending_translation VALUES (?,?,?,?)",
+                                (_sha(text), body["workId"], body["type"], BASE_MS))
                 offset += len(text) + 1
         con.commit()
 

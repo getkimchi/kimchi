@@ -825,7 +825,7 @@ def prepare(root, scenario, base_url, session_target_mb=8, binary=None):
         repos = [os.path.join(root, "repos", f"repo{i}") for i in range(REPOS)]
         for i, r in enumerate(repos):
             fixtures.make_repo(r, f"repo{i}", commits=4 + i % 3)
-        extra = {"filler_per_repo": COLD_FILLER_PER_REPO} if scenario == "cold" else {}
+        extra = {"filler_per_repo": COLD_FILLER_PER_REPO, "pending_translation": True} if scenario == "cold" else {}
         fixtures.aged_home(home, base_url, repos, **extra)
         wd = make_workdir(os.path.join(root, "wdroot"))
     else:
@@ -938,11 +938,16 @@ def selfcheck(binary, session_mb=2, idle_s=20):
                     try:
                         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
                         try:
-                            count = con.execute("SELECT COUNT(*) FROM work_records").fetchone()[0]
+                            count, pending = con.execute(
+                                "SELECT (SELECT COUNT(*) FROM work_records), "
+                                "(SELECT COUNT(*) FROM pending_translation)").fetchone()
                         finally:
                             con.close()
                         if count != COLD_EXPECTED_RECORDS:
                             failures.append(f"cold: fixture contains {count} work records, "
+                                            f"expected {COLD_EXPECTED_RECORDS}")
+                        if pending != COLD_EXPECTED_RECORDS:
+                            failures.append(f"cold: fixture has {pending} records awaiting translation, "
                                             f"expected {COLD_EXPECTED_RECORDS}")
                     except sqlite3.Error as error:
                         failures.append(f"cold: populated ledger unavailable ({error})")
