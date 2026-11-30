@@ -483,15 +483,7 @@ export class AgentManager {
 							record.completedAt ??= Date.now()
 							record.latestOutcome = buildAgentOutcome(record)
 
-							if (record.isBackground || record.foregroundCompletionPending) {
-								if (record.isBackground) this.decrementRunningBackground()
-								// A disposed outgoing manager may hand off this obligation.
-								if (!this.disposed) {
-									record.foregroundCompletionPending = false
-									this.onComplete?.(record)
-								}
-								if (record.isBackground) this.drainQueue()
-							}
+							this.finalizeTerminalRun(record)
 							return finalText
 						},
 					)
@@ -503,15 +495,7 @@ export class AgentManager {
 						record.completedAt ??= Date.now()
 						record.latestOutcome = buildAgentOutcome(record)
 
-						if (record.isBackground || record.foregroundCompletionPending) {
-							if (record.isBackground) this.decrementRunningBackground()
-							// A disposed outgoing manager may hand off this obligation.
-							if (!this.disposed) {
-								record.foregroundCompletionPending = false
-								this.onComplete?.(record)
-							}
-							if (record.isBackground) this.drainQueue()
-						}
+						this.finalizeTerminalRun(record)
 						return ""
 					})
 					.finally(() => {
@@ -521,6 +505,18 @@ export class AgentManager {
 					})
 
 		record.promise = promise
+	}
+
+	/** Finalize a terminal local run uniformly on success and error. */
+	private finalizeTerminalRun(record: AgentRecord): void {
+		if (!record.isBackground && !record.foregroundCompletionPending) return
+		if (record.isBackground) this.decrementRunningBackground()
+		// A disposed outgoing manager may hand off this obligation.
+		if (!this.disposed) {
+			record.foregroundCompletionPending = false
+			this.onComplete?.(record)
+		}
+		if (record.isBackground) this.drainQueue()
 	}
 
 	/**

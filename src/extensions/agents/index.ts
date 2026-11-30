@@ -1384,6 +1384,9 @@ export default function (pi: ExtensionAPI) {
 	let foregroundJoinPromptHeld = false
 	let foregroundJoinGuardOutstanding = false
 	const foregroundResultDelivered = new Set<string>()
+	// Cancellation retires automatic continuation for the current prompt only.
+	// A fresh queued-input yield removes the record from this weak retiree set.
+	const retiredYieldedForeground = new WeakSet<AgentRecord>()
 
 	function unresolvedYieldedForeground(): AgentRecord[] {
 		return manager
@@ -1393,7 +1396,8 @@ export default function (pi: ExtensionAPI) {
 					record.isBackground === false &&
 					record.foregroundCompletionCanWake === false &&
 					record.visibility !== "system" &&
-					!record.resultConsumed,
+					!record.resultConsumed &&
+					!retiredYieldedForeground.has(record),
 			)
 	}
 
@@ -1420,8 +1424,9 @@ export default function (pi: ExtensionAPI) {
 		if (message.stopReason === "aborted") lastUserAbortAt = Date.now()
 
 		if (message.stopReason === "aborted" || message.stopReason === "error") {
-			// Cancellation is authoritative. Never start a guard or a late
-			// completion delivery for this cancelled prompt.
+			// Cancellation is authoritative. Retire every unresolved record
+			// belonging to this prompt before releasing its guard and ledger.
+			for (const record of unresolvedYieldedForeground()) retiredYieldedForeground.add(record)
 			foregroundJoinPromptHeld = false
 			foregroundJoinGuardOutstanding = false
 			foregroundResultDelivered.clear()
@@ -2794,6 +2799,7 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 					// Keep the decision with the record so branch/clone adoption does
 					// not need a stale ctx to determine the completion surface.
 					record.foregroundCompletionCanWake = canWakeAfterTurn
+					retiredYieldedForeground.delete(record)
 					clearInterval(spinnerInterval)
 					const texts = backgroundText(notificationsReachUser)
 					const yieldBody =
@@ -3047,6 +3053,9 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 						signal,
 						hasPendingUserInput: () => ctx.hasPendingMessages(),
 					})
+					// Rejoining and yielding after cancellation makes this record
+					// eligible for the newer prompt, not the cancelled one.
+					if (waitOutcome === "user_input") retiredYieldedForeground.delete(record)
 					if (waitOutcome === "completed") {
 						record.resultConsumed = true
 						cancelNudge(params.agent_id as string)

@@ -328,6 +328,125 @@ describe("ACP integration — yielded foreground completion policies", () => {
 		},
 		STARTUP_TIMEOUT_MS + PROMPT_TIMEOUT_MS,
 	)
+
+	it(
+		"retires a cancelled foreground continuation before an unrelated prompt",
+		async () => {
+			const cancelledChildTask = "CHILD-TASK-CANCELLED-PARENT-PROMPT"
+			const unrelatedPrompt = "Answer with UNRELATED-PARENT-RESPONSE only."
+			const childHold = new Promise<void>((resolve) => {
+				releaseChild = resolve
+			})
+			fixture = await startAcpFixture({
+				artifactName: "steering-cancelled-foreground-completion",
+				clientMeta: { "kimchi.dev": { backgroundRuns: false } },
+				responses: [
+					{
+						toolCalls: [
+							{
+								function: {
+									name: "Agent",
+									arguments: JSON.stringify({
+										prompt: cancelledChildTask,
+										description: "Child retained after parent cancellation",
+										subagent_type: "general-purpose",
+										run_in_background: false,
+									}),
+								},
+							},
+						],
+					},
+					{ forSubagent: true, holdUntil: childHold, stream: [childResult] },
+					{ stream: [steeredResponse] },
+					{
+						match: (request) => JSON.stringify(request.body ?? {}).includes("Foreground subagent(s)"),
+						stream: [guardResponse],
+					},
+					{
+						match: (request) => JSON.stringify(request.body ?? {}).includes(unrelatedPrompt),
+						stream: ["Unrelated response complete."],
+					},
+				],
+			})
+			const sessionId = await newSession(fixture, fixture.workDir)
+			const originalPrompt = fixture.conn.request("session/prompt", {
+				sessionId,
+				prompt: [{ type: "text", text: "Run a foreground child, then cancel this parent prompt." }],
+			})
+			const requestLog = fixture.fake.requests
+			const providerRequests = () => requestLog.filter((request) => request.url.endsWith("/chat/completions"))
+			await waitFor(
+				() => requestLog,
+				(requests) => requests.some((request) => JSON.stringify(request.body ?? {}).includes(cancelledChildTask)),
+			)
+			const steerResult = (await fixture.conn.request(STEER_METHOD, {
+				sessionId,
+				prompt: "Handle this steer before I cancel the prompt.",
+			})) as { status: string }
+			expect(steerResult.status).toBe("injected")
+
+			await waitFor(
+				() => requestLog,
+				(requests) =>
+					requests.some((request) => {
+						const body = JSON.stringify(request.body ?? {})
+						return body.includes("Wait released for queued user input") && body.includes("Foreground subagent(s)")
+					}),
+			)
+			await waitForSessionUpdate(
+				fixture,
+				sessionId,
+				(update) =>
+					update.sessionUpdate === "agent_message_chunk" &&
+					update.content.type === "text" &&
+					update.content.text.includes(guardResponse),
+			)
+			let originalSettled = false
+			void originalPrompt.finally(() => {
+				originalSettled = true
+			})
+			await delay(250)
+			expect(originalSettled, "the join guard is holding the first prompt before cancellation").toBe(false)
+
+			await fixture.conn.notify("session/cancel", { sessionId })
+			expect((await originalPrompt).stopReason).toBe("cancelled")
+
+			const requestCountBeforeRelease = providerRequests().length
+			releaseChild?.()
+			await delay(250)
+			const postCancellationRequests = providerRequests()
+				.slice(requestCountBeforeRelease)
+				.map((request) => {
+					const body = JSON.stringify(request.body ?? {})
+					return {
+						childTask: body.includes(cancelledChildTask),
+						joinGuard: body.includes("Foreground subagent(s)"),
+						childResult: body.includes(childResult),
+						finalPart: body.slice(-500),
+					}
+				})
+			expect(postCancellationRequests, "cancellation itself must not start a result continuation").toEqual([])
+
+			const requestCountBeforeNextPrompt = providerRequests().length
+			const nextPrompt = await fixture.conn.request("session/prompt", {
+				sessionId,
+				prompt: [{ type: "text", text: unrelatedPrompt }],
+			})
+			expect(nextPrompt.stopReason).toBe("end_turn")
+			const nextPromptRequests = providerRequests().slice(requestCountBeforeNextPrompt)
+			expect(nextPromptRequests, "no extra guard or cancelled-result continuation").toHaveLength(1)
+			expect(JSON.stringify(nextPromptRequests[0]?.body ?? {})).toContain(unrelatedPrompt)
+			expect(JSON.stringify(nextPromptRequests[0]?.body ?? {})).not.toContain(childResult)
+			expect(
+				fixture.client.extNotifications.filter(
+					(notification) =>
+						notification.method === "_kimchi.dev/background_run_start" ||
+						notification.method === "_kimchi.dev/background_run_end",
+				),
+			).toEqual([])
+		},
+		STARTUP_TIMEOUT_MS + PROMPT_TIMEOUT_MS,
+	)
 })
 
 describe("ACP integration — /skill: steer echo", () => {

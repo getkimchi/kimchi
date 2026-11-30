@@ -2248,6 +2248,42 @@ describe("Agent foreground path under mid-run session invalidation", () => {
 		expect(piMock.api.sendMessage).toHaveBeenCalledTimes(1)
 	})
 
+	it("does not recreate a cancelled foreground guard for an unrelated later prompt", async () => {
+		vi.useFakeTimers()
+		const { piMock, record, live } = await yieldForeground("rpc")
+
+		await piMock.emit("turn_end", { type: "turn_end", message: { role: "assistant", stopReason: "stop" } }, live.ctx)
+		expect(piMock.api.sendMessage).toHaveBeenCalledTimes(1)
+		await piMock.emit("turn_end", { type: "turn_end", message: { role: "assistant", stopReason: "aborted" } }, live.ctx)
+		await vi.advanceTimersByTimeAsync(250)
+
+		await piMock.emit("turn_end", { type: "turn_end", message: { role: "assistant", stopReason: "stop" } }, live.ctx)
+		await vi.advanceTimersByTimeAsync(250)
+		expect(piMock.api.sendMessage).toHaveBeenCalledTimes(1)
+		expect(record.isBackground).toBe(false)
+		expect(record.resultConsumed).not.toBe(true)
+	})
+
+	it("does not redeliver a cancelled foreground result in an unrelated later prompt", async () => {
+		vi.useFakeTimers()
+		const { piMock, manager, record, live } = await yieldForeground("rpc")
+
+		await piMock.emit("turn_end", { type: "turn_end", message: { role: "assistant", stopReason: "stop" } }, live.ctx)
+		record.status = "completed"
+		record.result = "result from the cancelled prompt"
+		record.completedAt = Date.now()
+		manager.onComplete(record)
+		await vi.advanceTimersByTimeAsync(250)
+		expect(piMock.api.sendMessage).toHaveBeenCalledTimes(2)
+
+		await piMock.emit("turn_end", { type: "turn_end", message: { role: "assistant", stopReason: "aborted" } }, live.ctx)
+		await piMock.emit("turn_end", { type: "turn_end", message: { role: "assistant", stopReason: "stop" } }, live.ctx)
+		await vi.advanceTimersByTimeAsync(250)
+		expect(piMock.api.sendMessage).toHaveBeenCalledTimes(2)
+		expect(record.isBackground).toBe(false)
+		expect(record.resultConsumed).not.toBe(true)
+	})
+
 	it("does not queue a foreground join guard after an abort", async () => {
 		vi.useFakeTimers()
 		const { piMock, manager, record, live } = await yieldForeground("rpc")

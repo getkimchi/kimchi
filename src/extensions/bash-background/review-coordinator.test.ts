@@ -10,14 +10,10 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { USER_INPUT_POLL_MS } from "../../utils/queued-input-watch.js"
 import { createFakeOps, type FakeOps } from "./__mocks__/fake-bash-ops.js"
 import { createProcessRegistry } from "./process-registry.js"
-import {
-	createReviewCoordinator,
-	INITIAL_HANDOFF_SECONDS,
-	MIN_HANDOFF_SECONDS,
-	USER_INPUT_POLL_MS,
-} from "./review-coordinator.js"
+import { createReviewCoordinator, INITIAL_HANDOFF_SECONDS, MIN_HANDOFF_SECONDS } from "./review-coordinator.js"
 import { createTerminalDelivery } from "./terminal-delivery.js"
 
 const HANDOFF = 2

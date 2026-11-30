@@ -39,9 +39,6 @@
  * it stays unit-testable with fake timers.
  */
 import { USER_INPUT_POLL_MS, watchQueuedUserInput } from "../../utils/queued-input-watch.js"
-
-export { USER_INPUT_POLL_MS } from "../../utils/queued-input-watch.js"
-
 import type { ProcessRegistry } from "./process-registry.js"
 import type { TerminalDelivery } from "./terminal-delivery.js"
 

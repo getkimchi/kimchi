@@ -224,7 +224,7 @@ describe("AgentManager", () => {
 		})
 		const record = manager.getRecord(id)
 		if (!record) throw new Error("record missing")
-		;(record as AgentRecord & { foregroundCompletionPending?: boolean }).foregroundCompletionPending = true
+		record.foregroundCompletionPending = true
 
 		run.resolve({
 			responseText: "partial",
