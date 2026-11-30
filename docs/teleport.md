@@ -454,3 +454,5 @@ If you reference a session that no longer exists, kimchi will suggest using `/re
 ### Workspace not found
 
 If you reference a workspace that doesn't exist (or that you don't have access to), authentication will fail. Use `/remote-sessions` to list your available workspaces.
+
+With SSO, kimchi looks for workspaces and remote runs in the organization you picked at sign-in. Remote runs and workspaces created by older versions were created in your default organization. If one of them is not found, sign in again, pick your default organization, and resume it there.
