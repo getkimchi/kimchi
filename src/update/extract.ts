@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { createReadStream, mkdtempSync } from "node:fs"
+import { createReadStream, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pipeline } from "node:stream/promises"
@@ -56,17 +56,14 @@ export async function extractTarGz(archivePath: string): Promise<string> {
 
 function extractZip(archivePath: string): string {
 	const root = mkdtempSync(join(tmpdir(), "kimchi-update-"))
-	execFileSync("powershell.exe", [
-		"-NoProfile",
-		"-NonInteractive",
-		"-Command",
-		"Expand-Archive",
-		"-LiteralPath",
-		archivePath,
-		"-DestinationPath",
-		root,
-		"-Force",
-	])
+	// Windows ships bsdtar with ZIP support. It is independent of the calling shell's PSModulePath.
+	const tar = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")
+	try {
+		execFileSync(tar, ["-xf", archivePath, "-C", root])
+	} catch (error) {
+		rmSync(root, { recursive: true, force: true })
+		throw error
+	}
 	return root
 }
 
