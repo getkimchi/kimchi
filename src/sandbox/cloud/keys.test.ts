@@ -64,6 +64,31 @@ describe("verifyApiKey", () => {
 		)
 	})
 
+	it("throws RemoteAuthError 403 when verifyKey resolves a different org than the SSO credential", async () => {
+		const mockFetch = vi.fn().mockResolvedValueOnce(jsonResponse({ organizationId: "org-default" }))
+		const err = await verifyApiKey(
+			{ token: "tok", organizationId: "org-picked" },
+			{ endpoint: BASE, fetch: mockFetch },
+		).catch((e: unknown) => e)
+		expect(err).toBeInstanceOf(RemoteAuthError)
+		expect((err as RemoteAuthError).statusCode).toBe(403)
+		expect((err as RemoteAuthError).message).toBe(
+			"The server resolved organization org-default, but you signed in to org-picked. Run `kimchi`, sign in again, and pick the organization.",
+		)
+	})
+
+	it("accepts a matching SSO org", async () => {
+		const mockFetch = vi.fn().mockResolvedValueOnce(jsonResponse({ organizationId: "org-a" }))
+		const verified = await verifyApiKey(SSO, { endpoint: BASE, fetch: mockFetch })
+		expect(verified.organizationId).toBe("org-a")
+	})
+
+	it("accepts any org for an API key", async () => {
+		const mockFetch = vi.fn().mockResolvedValueOnce(jsonResponse({ organizationId: "org-42" }))
+		const verified = await verifyApiKey(KEY, { endpoint: BASE, fetch: mockFetch })
+		expect(verified.organizationId).toBe("org-42")
+	})
+
 	it("throws RemoteNetworkError when organizationId is missing", async () => {
 		const mockFetch = vi.fn().mockResolvedValueOnce(jsonResponse({ userId: "user-7" }))
 		await expect(verifyApiKey(KEY, { endpoint: BASE, fetch: mockFetch })).rejects.toBeInstanceOf(RemoteNetworkError)

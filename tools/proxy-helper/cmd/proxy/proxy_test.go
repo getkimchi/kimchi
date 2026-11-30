@@ -253,6 +253,7 @@ func TestProxyConnect_SendsSSOOrganizationOnEveryAPICall(t *testing.T) {
 	fb := newFakeBackend(t)
 	srv := httptest.NewServer(fb.handler())
 	defer srv.Close()
+	fb.orgID = "org-picked"
 
 	runEchoSession(t, fb, srv, cast.Credentials{Token: fb.apiKey, OrganizationID: "org-picked"})
 
@@ -262,6 +263,32 @@ func TestProxyConnect_SendsSSOOrganizationOnEveryAPICall(t *testing.T) {
 	want := []string{"org-picked", "org-picked", "org-picked", "org-picked"}
 	if strings.Join(fb.gotOrgHeaders, ",") != strings.Join(want, ",") {
 		t.Errorf("org headers: got %q want %q", fb.gotOrgHeaders, want)
+	}
+}
+
+func TestProxyConnect_RejectsOrganizationMismatch(t *testing.T) {
+	fb := newFakeBackend(t)
+	fb.orgID = "org-default"
+	srv := httptest.NewServer(fb.handler())
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	creds := cast.Credentials{Token: fb.apiKey, OrganizationID: "org-picked"}
+	err := proxyConnectIO(ctx, fb.workspaceURI, creds, srv.URL, 443, strings.NewReader(""), io.Discard)
+	var authErr *cast.RemoteAuthError
+	if !errors.As(err, &authErr) || authErr.Status != 403 {
+		t.Fatalf("got %T %v; want *cast.RemoteAuthError status=403", err, err)
+	}
+	want := "The server resolved organization org-default, but you signed in to org-picked. Run `kimchi`, sign in again, and pick the organization."
+	if err.Error() != want {
+		t.Errorf("message: got %q want %q", err.Error(), want)
+	}
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	if fb.listRequests != 0 {
+		t.Errorf("expected no workspace requests after the mismatch, got %d", fb.listRequests)
 	}
 }
 

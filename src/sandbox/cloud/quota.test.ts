@@ -4,9 +4,10 @@ import { RemoteAuthError, RemoteNetworkError } from "./types.js"
 
 const BASE = "https://api.example.com"
 const KEY = { token: "key1" }
-const SSO = { token: "tok", organizationId: "org-a" }
 const ORG_HEADER = "X-CastAi-Organization-Id"
 const ORG_ID = "org-516442fe-054a-49e2-ac2d-9dc9b104c3d2"
+// verifyKey must resolve the same org the SSO credential names.
+const SSO = { token: "tok", organizationId: ORG_ID }
 const QUOTA_URL = `${BASE}/ai-optimizer/v1beta/organizations/${ORG_ID}/quotas:usage`
 
 function verifyResponse() {
@@ -156,7 +157,7 @@ describe("getQuotaUsage", () => {
 
 		expect(mockFetch).toHaveBeenCalledTimes(2)
 		for (const call of mockFetch.mock.calls) {
-			expect(call[1].headers).toMatchObject({ Authorization: "Bearer tok", [ORG_HEADER]: "org-a" })
+			expect(call[1].headers).toMatchObject({ Authorization: "Bearer tok", [ORG_HEADER]: ORG_ID })
 		}
 	})
 
@@ -165,7 +166,7 @@ describe("getQuotaUsage", () => {
 
 		await getQuotaUsage(SSO, { endpoint: BASE, fetch: mockFetch, orgId: ORG_ID })
 
-		expect(mockFetch.mock.calls[0][1].headers).toMatchObject({ [ORG_HEADER]: "org-a" })
+		expect(mockFetch.mock.calls[0][1].headers).toMatchObject({ [ORG_HEADER]: ORG_ID })
 	})
 
 	it("throws RemoteAuthError on 401", async () => {

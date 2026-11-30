@@ -5,9 +5,10 @@ import { deleteWorkspace, listWorkspaces } from "./workspaces.js"
 
 const BASE = "https://api.example.com"
 const KEY = { token: "key1" }
-const SSO = { token: "tok", organizationId: "org-a" }
 const ORG_HEADER = "X-CastAi-Organization-Id"
 const ORG_ID = "org-516442fe-054a-49e2-ac2d-9dc9b104c3d2"
+// verifyKey must resolve the same org the SSO credential names.
+const SSO = { token: "tok", organizationId: ORG_ID }
 const USER_ID = "user-1"
 
 function verifyResponse() {
@@ -119,7 +120,7 @@ describe("listWorkspaces", () => {
 		expect(result).toHaveLength(2)
 		expect(mockFetch).toHaveBeenCalledTimes(3)
 		for (const call of mockFetch.mock.calls) {
-			expect(call[1].headers).toMatchObject({ Authorization: "Bearer tok", [ORG_HEADER]: "org-a" })
+			expect(call[1].headers).toMatchObject({ Authorization: "Bearer tok", [ORG_HEADER]: ORG_ID })
 		}
 	})
 
@@ -134,7 +135,7 @@ describe("listWorkspaces", () => {
 		await listWorkspaces(SSO, { endpoint: BASE, fetch: mockFetch, orgId: ORG_ID, userId: USER_ID })
 
 		expect(mockFetch).toHaveBeenCalledTimes(1)
-		expect(mockFetch.mock.calls[0][1].headers).toMatchObject({ [ORG_HEADER]: "org-a" })
+		expect(mockFetch.mock.calls[0][1].headers).toMatchObject({ [ORG_HEADER]: ORG_ID })
 	})
 
 	it("sends no org header for an API key", async () => {
@@ -457,7 +458,7 @@ describe("deleteWorkspace", () => {
 
 		await deleteWorkspace("org-a", "ws-1", SSO, { endpoint: BASE, fetch: mockFetch })
 
-		expect(mockFetch.mock.calls[0][1].headers).toMatchObject({ Authorization: "Bearer tok", [ORG_HEADER]: "org-a" })
+		expect(mockFetch.mock.calls[0][1].headers).toMatchObject({ Authorization: "Bearer tok", [ORG_HEADER]: ORG_ID })
 	})
 
 	it("surfaces 404 as RemoteAuthError", async () => {

@@ -111,11 +111,13 @@ describe("authenticateWorkspace", () => {
 	it("authenticateWorkspace sends the org header on verify, create, resume and exchange", async () => {
 		const mockFetch = mockAuthFlow("wss://h.example.com")
 
-		await authenticateWorkspace("ws-1", SSO, "desc", { endpoint: BASE, fetch: mockFetch })
+		// mockAuthFlow's verifyKey resolves this org, and the SSO credential must match it.
+		const sso = { token: "tok", organizationId: "org-1" }
+		await authenticateWorkspace("ws-1", sso, "desc", { endpoint: BASE, fetch: mockFetch })
 
 		expect(mockFetch).toHaveBeenCalledTimes(4)
 		for (const call of mockFetch.mock.calls) {
-			expect(call[1].headers).toMatchObject({ Authorization: "Bearer tok", [ORG_HEADER]: "org-a" })
+			expect(call[1].headers).toMatchObject({ Authorization: "Bearer tok", [ORG_HEADER]: sso.organizationId })
 		}
 	})
 

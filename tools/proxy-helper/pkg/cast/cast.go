@@ -266,6 +266,14 @@ func VerifyCredentials(ctx context.Context, creds Credentials, endpoint string) 
 	if data.OrganizationID == "" {
 		return "", &RemoteNetworkError{Msg: fmt.Sprintf("Missing organizationId in verify response from %s", endpoint)}
 	}
+	// Every later call is scoped to this org. If it is not the SSO org the
+	// user picked, the helper would look for the workspace in the wrong one.
+	if creds.OrganizationID != "" && data.OrganizationID != creds.OrganizationID {
+		return "", &RemoteAuthError{
+			Msg:    fmt.Sprintf("The server resolved organization %s, but you signed in to %s. Run `kimchi`, sign in again, and pick the organization.", data.OrganizationID, creds.OrganizationID),
+			Status: 403,
+		}
+	}
 	return data.OrganizationID, nil
 }
 
