@@ -228,6 +228,15 @@ export function subagentPromptMessages(
 	return directedSubagentPromptMessages(parentSessionId, event, `ksp.${randomUUID()}`, `ksc.${randomUUID()}`, prompt)
 }
 
+/** Queue deliveries are visible only in the child transcript. Keep the parent
+ * message id as the child's participant link without creating a parent row. */
+export function subagentQueuePromptMessages(
+	parentSessionId: string,
+	event: Pick<SubagentSessionCreatedPayload, "sessionId" | "prompt">,
+): SessionNotification[] {
+	return directedSubagentPromptMessages(parentSessionId, event, `ksp.${randomUUID()}`, `ksc.${randomUUID()}`).slice(1)
+}
+
 function directedSubagentPromptMessages(
 	parentSessionId: string,
 	event: Pick<SubagentSessionCreatedPayload, "sessionId" | "prompt">,
