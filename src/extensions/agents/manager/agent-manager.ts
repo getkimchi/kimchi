@@ -8,16 +8,14 @@ import { loadConfig } from "../../../config.js"
 import { resolveWorkspaceSpec } from "../../../sandbox/cloud/spec.js"
 import { loadWorkspaceFile } from "../../../sandbox/cloud/workspace-file.js"
 import { listWorkspaces } from "../../../sandbox/cloud/workspaces.js"
+import { type ClonePlan, resolveClonePlan } from "../../../sandbox/provisioning/clone-plan.js"
+import { repoBasename } from "../../../sandbox/provisioning/paths.js"
 import { type AcpSessionCallbacks, AcpSessionDetachedError } from "../../../sandbox/worker/acp-client.js"
 import { SESSION_TAG_PARENT_SESSION_ID } from "../../../sandbox/worker/types.js"
 import { runAsAgentWorker } from "../../agent-worker-context.js"
 import type { RemoteGitWorkflow } from "../../remote-run/git-workflow.js"
 import { captureBaseline, resolveSandboxGitConnection, SandboxGitError } from "../../remote-run/sandbox-git.js"
 import type { ReviewPermissionPolicy } from "../../review-runner/execution.js"
-import { type ClonePlan, resolveClonePlan } from "../../teleport/provisioning/clone-plan.js"
-import { resolveGitToken } from "../../teleport/provisioning/git-token.js"
-import { repoBasename } from "../../teleport/provisioning/paths.js"
-import { GitTokenPromptComponent, type GitTokenPromptResult } from "../../teleport/ui/git-token-prompt.js"
 import { getWorkId, getWorkSegment, tryWorkAttribution } from "../../work-attribution.js"
 import type {
 	AgentAbortReason,
@@ -43,6 +41,8 @@ import {
 	runAgent,
 	type ToolActivity,
 } from "./agent-runner.js"
+import { resolveGitToken } from "./git-token.js"
+import { GitTokenPromptComponent, type GitTokenPromptResult } from "./git-token-prompt.js"
 import {
 	attachRemoteAgent,
 	continueRemoteAgent,
@@ -711,9 +711,8 @@ export class AgentManager {
 			endpoint: process.env.KIMCHI_REMOTE_ENDPOINT,
 			signal: this.remoteSignal(record),
 		})
-		// Match a workspace whose name matches the current repo dir (same convention
-		// as /teleport, which names workspaces by basename(cwd)). If no match is
-		// found, mint a new one rather than reusing an unrelated workspace.
+		// Match a workspace whose name matches the current repo dir. If no match
+		// is found, mint a new one rather than reusing an unrelated workspace.
 		const dirName = basename(remoteCwd) || "kimchi"
 		const byName = workspaces.find((w) => w.name.toLowerCase() === dirName.toLowerCase())
 		const workspaceId = byName?.id ?? randomUUID()
@@ -722,8 +721,8 @@ export class AgentManager {
 		// (spec fields are create-time-only server-side).
 		const workspaceSpec = byName ? undefined : resolveWorkspaceSpec(loadWorkspaceFile(remoteCwd))
 
-		// Resolve git clone plan from the local repo so the sandbox gets a
-		// shallow clone of the repo (like /teleport --fast) instead of an empty dir.
+		// Resolve a clone plan so the sandbox gets a shallow clone of the local
+		// repository instead of starting with an empty directory.
 		// If cwd isn't a git repo or has no origin, this is a no-op.
 		let gitDetails: { repo: string; branch?: string; targetDirectory: string; noHistory?: boolean } | undefined
 		let gitCredential: { host: string; token: string } | undefined
@@ -1637,8 +1636,8 @@ export function classifyAgentOutcome(record: Pick<AgentRecord, "status" | "abort
 
 /**
  * Resolve a git credential for the sandbox clone. Checks for a cached token
- * first (config.json), then prompts the user via the same PAT dialog
- * teleport uses. Returns undefined when no token is available (e.g. user
+ * first (config.json), then prompts the user through the PAT dialog.
+ * Returns undefined when no token is available (e.g. user
  * skipped or non-interactive mode) — the clone proceeds without creds and
  * will succeed for public repos only.
  */

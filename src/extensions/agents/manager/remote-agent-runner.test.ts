@@ -35,11 +35,11 @@ vi.mock("../../../sandbox/worker/sessions.js", () => ({
 	getSession: vi.fn().mockResolvedValue(undefined),
 }))
 
-vi.mock("../../teleport/provisioning/git-provision.js", () => ({
+vi.mock("../../../sandbox/provisioning/git-provision.js", () => ({
 	provisionGitCredential: vi.fn().mockResolvedValue(undefined),
 }))
 
-vi.mock("../../teleport/provisioning/sync-local-changes.js", () => ({
+vi.mock("../../../sandbox/provisioning/sync-local-changes.js", () => ({
 	syncLocalChangesAfterClone: vi.fn().mockResolvedValue(undefined),
 }))
 
@@ -101,6 +101,8 @@ vi.mock("../../../sandbox/worker/acp-client.js", async (importOriginal) => {
 // Import after mocks are set up
 import { authenticateWorkspace, authenticateWorkspaceProbe } from "../../../sandbox/cloud/auth.js"
 import { waitForWorkspaceReady } from "../../../sandbox/cloud/readiness.js"
+import { provisionGitCredential } from "../../../sandbox/provisioning/git-provision.js"
+import { syncLocalChangesAfterClone } from "../../../sandbox/provisioning/sync-local-changes.js"
 import {
 	AcpSessionClient,
 	type AcpSessionClientOptions,
@@ -111,8 +113,6 @@ import { WorkerClient } from "../../../sandbox/worker/client.js"
 import { createSession, deleteSession, getSession } from "../../../sandbox/worker/sessions.js"
 import { WorkerError } from "../../../sandbox/worker/types.js"
 import { appendTranscriptGapMarker } from "../../remote-run/session-recovery.js"
-import { provisionGitCredential } from "../../teleport/provisioning/git-provision.js"
-import { syncLocalChangesAfterClone } from "../../teleport/provisioning/sync-local-changes.js"
 import {
 	type AttachRemoteAgentOptions,
 	attachRemoteAgent,

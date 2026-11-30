@@ -65,7 +65,7 @@ CI jobs, one-shot runs and benchmarks would only add noise, so they keep recordi
 
 The saved choice and the default-on notice are unaffected; nothing overrides the detection to force uploads.
 
-Teleport transfers conversation history but does not transfer the local accounting journals or account scope. On a fresh sandbox, normal continuation starts a new work on the first input. An explicitly selected work keeps its ID, but its missing scope remains unknown. Neither case establishes a complete cost across local and remote work. Remote-agent accounting is outside this reporting change.
+Copying conversation history between machines does not transfer the local accounting journals or account scope. In a fresh environment, normal continuation starts a new work on the first input. An explicitly selected work keeps its ID, but its missing scope remains unknown. Neither case establishes a complete cost across local and remote work. Remote-agent accounting is outside this reporting change.
 
 ## Retained legacy snapshot format
 

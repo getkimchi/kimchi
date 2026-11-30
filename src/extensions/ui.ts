@@ -298,8 +298,8 @@ export function setIdeSelectionIndicator(text: string | null): void {
 
 /**
  * Show or clear a short session label right-aligned on the prompt's first row.
- * Used by the teleport extension to surface a persistent "(host)" indicator
- * while attached to a remote worker. Pass `null` to clear.
+ * Extensions can use this to surface persistent connection context.
+ * Pass `null` to clear.
  */
 export function setSessionIndicator(text: string | null): void {
 	currentSessionIndicatorText = text
@@ -574,7 +574,7 @@ export default function uiExtension(pi: ExtensionAPI) {
 				}
 				if (matchesKey(data, "ctrl+p")) {
 					// Defer to a foreground UI that is forwarding raw terminal input
-					// (e.g. the teleport overlay), so its consumer sees Ctrl+P.
+					// so its consumer sees Ctrl+P.
 					if (isRawInputCaptureActive()) return undefined
 					if (!isKeyRelease(data)) {
 						const allAvailable = ctx.modelRegistry.getAvailable()

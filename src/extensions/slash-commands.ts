@@ -30,10 +30,6 @@ export const SLASH_COMMANDS = {
 	resources: { hint: "View or change Kimchi hooks, tools, extensions, and plugins" },
 	mcp: { hint: "Show MCP server status" },
 	update: { hint: "Manage kimchi auto-update" },
-	teleport: { hint: "Teleport to a remote workspace" },
-	sync: { hint: "Sync files between local and sandbox workspace" },
-	terminal: { hint: "Open a raw SSH shell into a sandbox workspace" },
-	"remote-sessions": { hint: "Browse workspaces and their kimchi sessions" },
 	"pr-reporting": { hint: "PR cost reporting: on, off, or status" },
 	"pr-watch": { hint: "Watch this PR locally, inspect its monitor, and fix CI or review feedback" },
 	"session-messages": {

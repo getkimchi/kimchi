@@ -23,8 +23,8 @@ export async function getQuotaUsage(
 	const signal = options?.signal
 
 	try {
-		// Callers that already verified the key (e.g. /remote-sessions, which
-		// caches orgId for its refresh loop) pass it through to skip the
+		// Callers that already verified the key (and cache orgId for a refresh
+		// loop) pass it through to skip the
 		// duplicate verifyKey round-trip.
 		const orgId = options?.orgId ?? (await verifyApiKey(credentials, { ...options, fetch: fetchImpl })).organizationId
 

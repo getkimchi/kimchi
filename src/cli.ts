@@ -190,7 +190,6 @@ import tagsExtension from "./extensions/tags.js"
 import { buildConfigSnapshot } from "./extensions/telemetry/config-snapshot.js"
 import telemetryExtension from "./extensions/telemetry/index.js"
 import { drain as drainPreSessionTelemetry, sendPreSessionEvent } from "./extensions/telemetry/pre-session.js"
-import teleportExtension from "./extensions/teleport/index.js"
 import terminalColorsExtension from "./extensions/terminal-colors.js"
 import { probeKittyKeyboardSupport } from "./extensions/terminal-compat/keyboard-capability.js"
 import { emitTerminalCompatWarning } from "./extensions/terminal-compat/startup-warning.js"
@@ -395,8 +394,8 @@ async function cliMain(): Promise<void> {
 		})
 	}
 
-	// Monkey-patch AgentSession.prototype.exportToJsonl so ALL JSONL exports
-	// (interactive, ACP, and teleport mode) go through the secure workspace:
+	// Monkey-patch AgentSession.prototype.exportToJsonl so every JSONL export
+	// goes through the secure workspace:
 	// the destination resolves against the session cwd (never process.cwd()),
 	// upstream generates into a pre-created private 0600 temp, and the
 	// single-pass pipeline (enrich + fail-closed strict redaction, offloaded to
@@ -1086,7 +1085,6 @@ async function cliMain(): Promise<void> {
 				inputHistoryExtension,
 				bugReportDestinationExtension,
 				tagsExtension,
-				teleportExtension,
 				remoteRunExtension,
 				prWatchExtension,
 				telemetryExtension(telemetryConfig),

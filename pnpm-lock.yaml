@@ -110,9 +110,6 @@ importers:
       '@xmldom/xmldom':
         specifier: ^0.9.12
         version: 0.9.12
-      '@xterm/headless':
-        specifier: ^6.0.0
-        version: 6.0.0
       better-sqlite3:
         specifier: link:shims/better-sqlite3
         version: link:shims/better-sqlite3

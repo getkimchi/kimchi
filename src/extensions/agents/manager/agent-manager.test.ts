@@ -26,11 +26,11 @@ vi.mock("../../../sandbox/cloud/workspace-file.js", async (importOriginal) => ({
 	loadWorkspaceFile: loadWorkspaceFileMock,
 }))
 
-vi.mock("../../teleport/provisioning/clone-plan.js", () => ({
+vi.mock("../../../sandbox/provisioning/clone-plan.js", () => ({
 	resolveClonePlan: vi.fn(),
 }))
 
-vi.mock("../../teleport/provisioning/paths.js", () => ({
+vi.mock("../../../sandbox/provisioning/paths.js", () => ({
 	repoBasename: vi.fn().mockReturnValue("repo"),
 }))
 
@@ -43,11 +43,11 @@ vi.mock("./remote-agent-runner.js", () => ({
 	deleteRemoteSession: vi.fn().mockResolvedValue(undefined),
 }))
 
-vi.mock("../../teleport/ui/git-token-prompt.js", () => ({
+vi.mock("./git-token-prompt.js", () => ({
 	GitTokenPromptComponent: vi.fn(),
 }))
 
-vi.mock("../../teleport/provisioning/git-token.js", () => ({
+vi.mock("./git-token.js", () => ({
 	resolveGitToken: vi.fn(),
 }))
 
@@ -60,18 +60,18 @@ vi.mock("../../remote-run/sandbox-git.js", async (importActual) => ({
 import type { AgentSession, ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent"
 import { loadWorkspaceFile, WorkspaceFileError } from "../../../sandbox/cloud/workspace-file.js"
 import { listWorkspaces } from "../../../sandbox/cloud/workspaces.js"
+import { resolveClonePlan } from "../../../sandbox/provisioning/clone-plan.js"
 import { SESSION_TAG_PARENT_SESSION_ID } from "../../../sandbox/worker/types.js"
 import { createContext, createLiveContext } from "../../__mocks__/context.js"
 import { createExtensionApi } from "../../__mocks__/extension-api.js"
 import { isAgentWorker } from "../../agent-worker-context.js"
 import { captureBaseline, resolveSandboxGitConnection, SandboxGitError } from "../../remote-run/sandbox-git.js"
-import { resolveClonePlan } from "../../teleport/provisioning/clone-plan.js"
-import { resolveGitToken } from "../../teleport/provisioning/git-token.js"
 import { flushWorkSummaries } from "../../work-attribution/summary.js"
 import type { AgentRecord } from "../personas/types.js"
 import type { PersistedGitWorkflow, RemoteRunState } from "../remote-run-persistence.js"
 import { AgentManager, buildAgentOutcome } from "./agent-manager.js"
 import { resumeAgent, runAgent } from "./agent-runner.js"
+import { resolveGitToken } from "./git-token.js"
 import {
 	attachRemoteAgent,
 	continueRemoteAgent,

@@ -1105,7 +1105,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				lastTerminalInputAt = Date.now()
 				if (matchesKey(data, "shift+tab")) {
 					// Defer to a foreground UI that is forwarding raw terminal input
-					// (e.g. the teleport overlay), so its consumer sees Shift+Tab.
+					// so its consumer sees Shift+Tab.
 					if (isRawInputCaptureActive()) return undefined
 					// Kitty keyboard protocol sends both press and release events;
 					// ignore the release to avoid cycling the mode twice per keystroke.
