@@ -40,6 +40,7 @@ import {
 	runOutsideWorkerContext,
 } from "../agent-worker-context.js"
 import { WORKER_REPORT_TOOL_NAME } from "../agents/worker-report.js"
+import { resolveToolPath } from "../artifacts/paths.js"
 import { BASH_CONTROL_TOOL_NAME } from "../bash-background/bash-control-tool.js"
 import { readE2eSeam } from "../e2e-seam.js"
 import { createFerment } from "../ferment/create.js"
@@ -2663,15 +2664,16 @@ const writeEditTargetPaths = (input: Record<string, unknown>): string[] =>
 
 /**
  * Whether another session's agent may decide this call, or only that session's user. The signals are the ones the
- * gate already has: the classifier's risk score, and whether a write or edit stays in this session's folder
- * (isPathWithin, as the lsp tools check their workspace). A shell command or any other tool can push, publish,
- * delete or spend, so only a low classifier score lets its agent decide it.
+ * gate already has: the classifier's risk score, and whether a write or edit stays in this session's folder. Each
+ * path is resolved as the write and edit tools resolve it (resolveToolPath mirrors pi's resolveToCwd: `~`, `@`,
+ * file URLs, relative paths) and compared as the lsp tools compare their workspace (isPathWithin). A shell command
+ * or any other tool can push, publish, delete or spend, so only a low classifier score lets its agent decide it.
  */
 function needsPerson(toolName: string, input: Record<string, unknown>, cwd: string, riskScore?: RiskScore): boolean {
 	if (riskScore === "medium" || riskScore === "high") return true
 	const lower = toolName.toLowerCase()
 	if (lower === "write" || lower === "edit")
-		return writeEditTargetPaths(input).some((target) => !isPathWithin(resolve(cwd, target), cwd))
+		return writeEditTargetPaths(input).some((target) => !isPathWithin(resolveToolPath(target, cwd), cwd))
 	return riskScore !== "low"
 }
 

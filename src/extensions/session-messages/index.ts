@@ -222,8 +222,8 @@ function holdReason(to: string, questions: RequestSettings["questions"], ms: num
  * the prompt here, secret references stay references, so their values never leave this session.
  */
 function disclosure(by: string, cwd: string, call: ForwardedCall): string {
-	const risk = call.riskScore ? `\nRisk: ${call.riskScore}${call.subtitle ? `. ${call.subtitle}` : ""}` : ""
-	return `Approval needed: ${describeCall(call.toolName, call.input)}\n${by} wants to run this while it works on your request, in ${cwd}.\nCall: ${describeCallInFull(call.toolName, call.input)}${risk}`
+	const notes = [call.riskScore && `Risk: ${call.riskScore}`, call.subtitle].filter(Boolean).map((note) => `\n${note}`)
+	return `Approval needed: ${describeCall(call.toolName, call.input)}\n${by} wants to run this while it works on your request, in ${cwd}.\nCall: ${describeCallInFull(call.toolName, call.input)}${notes.join("")}`
 }
 
 /** What the asking session's agent is told to do with an approval request. */
@@ -459,6 +459,13 @@ export function createSessionMessagesExtension(
 		let turnRequester: typeof requester
 		/** A second session sent work: no other session speaks for all of it, so approvals ask here until the user writes. */
 		let approvalsHere = false
+		/**
+		 * This session's user wrote something that is waiting or being worked on: its calls are that user's, so
+		 * approvals ask here. "taken" once it entered the conversation; cleared when that turn ends.
+		 */
+		let localInput: "waiting" | "taken" | undefined
+		/** Open approval dialogs for other sessions' calls, by the asking session's ref and the call's code. */
+		const approvalDialogs = new Map<string, AbortController>()
 		/** Removes what permissions sees of this session's requests; set while the session takes part. */
 		let releaseHooks: (() => void) | undefined
 		/** Inboxes waiting to hear once when this session's work ends or it exits. */
@@ -494,6 +501,7 @@ export function createSessionMessagesExtension(
 				branch,
 				state: self.ctx.isIdle() ? "idle" : "busy",
 				startedAt: self.startedAt,
+				approvals: true,
 			}
 
 		/** The one question, asked once per profile; whoever asks meanwhile waits for the same answer. */
@@ -604,13 +612,18 @@ export function createSessionMessagesExtension(
 			const settings = requestSettings()
 			const asking = requester
 			const me = describe()
-			if (settings.approvals === "me" || !asking || asking !== turnRequester || approvalsHere) return undefined
+			const ours = () => requester === asking && asking === turnRequester && !approvalsHere && !localInput
+			if (settings.approvals === "me" || !asking || !ours()) return undefined
 			if (!me || ctx.mode !== "tui" || readPreference() !== true) return undefined
 			return (async () => {
 				const target = await peerAt(asking.ref)
-				if (!target || signal.aborted) return undefined
+				// Checked again after the lookup: the user may have written, or another request arrived, meanwhile.
+				// A session on an older build cannot answer with a code, so it is never asked.
+				if (!target?.approvals || signal.aborted || !ours()) return undefined
 				const human = settings.approvals === "agent" && call.needsPerson
-				const code = randomUUID().slice(0, 6)
+				// Twelve hex digits make two waiting codes alike all but impossible; a clash draws again.
+				let code = randomUUID().replaceAll("-", "").slice(0, 12)
+				while (approvals.has(code)) code = randomUUID().replaceAll("-", "").slice(0, 12)
 				const what = describeCall(call.toolName, call.input)
 				let settle: (decision?: RoutedApproval) => void = () => {}
 				const decided = new Promise<RoutedApproval | undefined>((resolve) => {
@@ -631,13 +644,32 @@ export function createSessionMessagesExtension(
 						`Asked ${address(target)} to approve ${what}. Write here to decide yourself, or press Esc to stop this call.`,
 						"info",
 					)
-					return await decided
+					const decision = await decided
+					// Only a verdict allows or denies; anything else ended here, so the other session stops asking.
+					if (decision?.kind !== "allow" && decision?.kind !== "deny") withdraw(target, code, me, ctx)
+					return decision
 				} finally {
 					approvals.delete(code)
 					clearTimeout(timer)
 					signal.removeEventListener("abort", cancel)
 				}
 			})()
+		}
+
+		/** Tells the session an approval went to that it no longer needs answering, so an open dialog there closes. */
+		function withdraw(target: SessionInfo, code: string, me: SessionInfo, ctx: ExtensionContext) {
+			// `me` as it was when the approval went out: on shutdown this session's own record is already gone.
+			const request: Request = {
+				type: "message",
+				from: address(me),
+				ref: me.ref,
+				mode: permissionMode(ctx),
+				text: "",
+				hops,
+				approval: code,
+				withdrawn: true,
+			}
+			void ask(join(dir, `${target.ref}.sock`), request).catch(() => {})
 		}
 
 		/**
@@ -647,6 +679,8 @@ export function createSessionMessagesExtension(
 		function takeVerdict(request: { ref?: string; text: string }, from: string): boolean {
 			const { verdict, code, reason } = readVerdict(request.text)
 			const approval = verdict ? approvals.get(code) : undefined
+			// The session and the code are the whole authority, whatever either session's permission mode: this
+			// session's user chose the session that asked to answer for them.
 			if (!approval || approval.ref !== request.ref) return false
 			const who = approval.human ? "user" : "agent"
 			// This session's user sees every decision made elsewhere.
@@ -675,6 +709,8 @@ export function createSessionMessagesExtension(
 			const ms = waitMs(requestSettings().wait)
 			const giveUp = new AbortController()
 			const timer = ms === undefined ? undefined : setTimeout(() => giveUp.abort(), ms).unref()
+			const key = `${ref} ${code}`
+			approvalDialogs.set(key, giveUp)
 			try {
 				const approved = await sessionPromptQueue(ctx.sessionManager).enqueue(
 					() => ctx.ui.confirm(`Approve a tool call for ${from}?`, text, { signal: giveUp.signal }),
@@ -687,6 +723,7 @@ export function createSessionMessagesExtension(
 				// The dialog never showed; the other session shows its own prompt when its wait ends.
 			} finally {
 				clearTimeout(timer)
+				approvalDialogs.delete(key)
 			}
 		}
 
@@ -748,8 +785,10 @@ export function createSessionMessagesExtension(
 				typeof request.from !== "string" ||
 				!PERMISSION_MODES.some((mode) => mode === request.mode) ||
 				(request.ref !== undefined && !isRef(request.ref)) ||
-				[request.questions, request.human].some((flag) => flag !== undefined && typeof flag !== "boolean") ||
-				(request.approval !== undefined && (typeof request.approval !== "string" || request.approval.length !== 6)) ||
+				[request.questions, request.human, request.withdrawn].some(
+					(flag) => flag !== undefined && typeof flag !== "boolean",
+				) ||
+				(request.approval !== undefined && (typeof request.approval !== "string" || request.approval.length !== 12)) ||
 				!Number.isSafeInteger(request.hops) ||
 				request.hops < 0 ||
 				[request.replyToken, request.inReplyTo].some(
@@ -764,6 +803,11 @@ export function createSessionMessagesExtension(
 			const authorizedReply =
 				!byUser && grant?.ref === request.ref && grant?.mode === mode && request.mode === mode ? grant : undefined
 			const from = authorizedReply?.from ?? request.from
+			if (request.withdrawn) {
+				// The asking session decided without this one: close its dialog here, if one is open.
+				if (request.approval && request.ref) approvalDialogs.get(`${request.ref} ${request.approval}`)?.abort()
+				return reply({ ok: true })
+			}
 			// A verdict decides a call and is shown, not steered in; two calls may get the same words within seconds.
 			if (takeVerdict(request, from)) return reply({ ok: true })
 			const sender = request.ref ?? from
@@ -1064,6 +1108,7 @@ export function createSessionMessagesExtension(
 			// What the user wrote (not an extension's injection) starts the hop count again, and asks here again.
 			if (event.source === "extension") return undefined
 			hops = 0
+			localInput = "waiting"
 			endAnswerWait()
 			requester = undefined
 			askHereNext = false
@@ -1092,7 +1137,13 @@ export function createSessionMessagesExtension(
 			turnRequester = requester
 		})
 
+		// The user's words enter the conversation in the turn that works on them.
+		pi.on("message_start", (event) => {
+			if (localInput === "waiting" && event.message.role === "user") localInput = "taken"
+		})
+
 		pi.on("turn_end", () => {
+			if (localInput === "taken") localInput = undefined
 			handOverTo = undefined
 		})
 
@@ -1123,8 +1174,10 @@ export function createSessionMessagesExtension(
 			requester = undefined
 			askHereNext = false
 			approvalsHere = false
+			localInput = undefined
 			sentTo.clear()
 			handOverTo = undefined
+			for (const dialog of approvalDialogs.values()) dialog.abort()
 		})
 
 		pi.registerCommand("session-messages", {

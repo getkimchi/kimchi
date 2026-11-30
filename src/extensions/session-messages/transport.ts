@@ -14,6 +14,8 @@ export interface SessionInfo {
 	branch?: string
 	state: "idle" | "busy"
 	startedAt: number
+	/** It takes approval requests and answers them with a code; older sessions do not say so. */
+	approvals?: boolean
 }
 
 export const isRef = (value: unknown): value is string =>
@@ -29,6 +31,7 @@ function isInfo(value: unknown): value is SessionInfo {
 		typeof p.repository === "string" &&
 		(p.branch === undefined || typeof p.branch === "string") &&
 		(p.state === "idle" || p.state === "busy") &&
+		(p.approvals === undefined || typeof p.approvals === "boolean") &&
 		Number.isFinite(p.startedAt)
 	)
 }
@@ -50,6 +53,8 @@ export type Request =
 			approval?: string
 			/** The call needs the receiver's user, in a dialog, not its agent. */
 			human?: boolean
+			/** With `approval`: the sender no longer waits for that code, so its open dialog closes. */
+			withdrawn?: boolean
 	  }
 export type Reply =
 	| { ok: true; info?: SessionInfo; held?: boolean; idle?: boolean; watching?: boolean }

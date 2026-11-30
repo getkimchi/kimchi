@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import net from "node:net"
@@ -37,6 +38,11 @@ import {
 import { setSessionMessagesPermitted } from "./session-policy.js"
 
 vi.mock("../agents/index.js", () => ({ listSubagents: vi.fn(), messageSubagent: vi.fn() }))
+/** Real ids, unless a test makes two approval codes clash. */
+vi.mock("node:crypto", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:crypto")>()
+	return { ...actual, randomUUID: vi.fn(actual.randomUUID) }
+})
 /** Whether this process runs as Kimchi's ACP server; most cases run in the TUI. */
 const acp = vi.hoisted(() => ({ server: false }))
 vi.mock("../../modes/acp/state.js", async (importOriginal) => ({
@@ -473,6 +479,11 @@ describe("session-messages", () => {
 		})
 		const startTurn = (session: Session) =>
 			session.harness.emit("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 }, session.ctx)
+		/** The turn that took in what this session's user wrote ends. */
+		async function finishLocalTurn(session: Session) {
+			await session.harness.emit("message_start", { type: "message_start", message: { role: "user" } }, session.ctx)
+			await session.harness.emit("turn_end", { type: "turn_end" }, session.ctx)
+		}
 		/** a1, a2 and a3 with `settings` saved; by default a2 starts a turn on a1's request. */
 		async function working(settings: Record<string, string>, request = true) {
 			const dir = tempDir()
@@ -502,7 +513,7 @@ describe("session-messages", () => {
 			await vi.waitFor(() => {
 				const content = String(lastMessage(a1)?.content ?? "")
 				const at = content.indexOf("APPROVE ") + "APPROVE ".length
-				code = content.slice(at, at + 6)
+				code = content.slice(at, at + 12)
 				expect(content).toContain("Approval needed: bash(git push)")
 				expect(code).not.toBe(before)
 			})
@@ -519,7 +530,7 @@ describe("session-messages", () => {
 			const code = await asked(a1)
 			expect(lastMessage(a1)).toEqual({
 				customType: CROSS_SESSION_MESSAGE_TYPE,
-				content: `<cross-session-message from="a2 [000002]">\nApproval needed: bash(git push)\na2 [000002] wants to run this while it works on your request, in /work/a2.\nCall: bash(git push)\nRisk: high. Pushes to the shared remote.\nDecide it yourself. Reply with message_agent, starting with APPROVE ${code} or DENY ${code}, then a reason.\n</cross-session-message>\n${approvalHint}`,
+				content: `<cross-session-message from="a2 [000002]">\nApproval needed: bash(git push)\na2 [000002] wants to run this while it works on your request, in /work/a2.\nCall: bash(git push)\nRisk: high\nPushes to the shared remote.\nDecide it yourself. Reply with message_agent, starting with APPROVE ${code} or DENY ${code}, then a reason.\n</cross-session-message>\n${approvalHint}`,
 				display: true,
 				details: expect.objectContaining({ from: "a2 [000002]" }),
 			})
@@ -549,7 +560,7 @@ describe("session-messages", () => {
 				"Approve it only if it plainly falls within what your user asked; otherwise ask your user with questionnaire first.",
 			)
 			const at = content.indexOf("DENY ") + "DENY ".length
-			await a1.run("message_agent", { to: "a2", message: `Deny ${content.slice(at, at + 6)}. Not before the review.` })
+			await a1.run("message_agent", { to: "a2", message: `Deny ${content.slice(at, at + 12)}. Not before the review.` })
 			expect(await decision).toEqual({
 				kind: "deny",
 				reason:
@@ -622,6 +633,7 @@ describe("session-messages", () => {
 			await startTurn(a2)
 			expect(decide(a2).decision).toBeUndefined()
 			await a2.type("Carry on with both.")
+			await finishLocalTurn(a2)
 			await a1.run("message_agent", { to: "a2", message: "Ship it now." })
 			await startTurn(a2)
 			const routed = decide(a2)
@@ -705,6 +717,102 @@ describe("session-messages", () => {
 				expect(await decision).toEqual({ kind: "allow" })
 			}
 			expect(await a2.run("message_agent", { to: "a1 [000001]", message: "Shipped." })).toContain("Delivered to a1")
+		})
+
+		it("asks here about a call for what this session's user wrote, even when a request arrived after it", async () => {
+			const { a1, a2 } = await working({ approvals: "requester" }, false)
+			// The user writes while the session is busy; a request comes in before that turn starts.
+			await a2.type("Fix the footer first.")
+			await a1.run("message_agent", { to: "a2", message: "Ship the shipping fix." })
+			await startTurn(a2)
+			await a2.harness.emit("message_start", { type: "message_start", message: { role: "user" } }, a2.ctx)
+			expect(decide(a2).decision).toBeUndefined()
+			await a2.harness.emit("turn_end", { type: "turn_end" }, a2.ctx)
+			// The next turn, started by the request, works for a1.
+			await startTurn(a2)
+			const routed = decide(a2)
+			expect(routed.decision).toBeInstanceOf(Promise)
+			await asked(a1)
+			routed.abort.abort()
+			await routed.decision
+		})
+
+		it("gives each waiting approval its own code, drawing again on a clash", async () => {
+			const { a1, a2 } = await working({ approvals: "requester" })
+			const same = "0123abcd-4567-4890-a123-456789abcdef"
+			vi.mocked(randomUUID).mockReturnValueOnce(same)
+			const first = decide(a2)
+			const one = await asked(a1)
+			vi.mocked(randomUUID).mockReturnValueOnce(same)
+			const second = decide(a2)
+			const two = await asked(a1, one)
+			expect(one).toBe("0123abcd4567")
+			expect(two).toHaveLength(12)
+			await a1.run("message_agent", { to: "a2", message: `DENY ${two} not this one` })
+			await a1.run("message_agent", { to: "a2", message: `APPROVE ${one}` })
+			expect([await first.decision, (await second.decision)?.kind]).toEqual([{ kind: "allow" }, "deny"])
+		})
+
+		it("asks here when the session that asked runs an older build that cannot answer with a code", async () => {
+			const { dir, a2 } = await working({ approvals: "requester" }, false)
+			const received: unknown[] = []
+			const older = net
+				.createServer((socket) =>
+					socket.once("data", (data) => {
+						const frame = JSON.parse(String(data).split("\n")[0])
+						if (frame.type !== "info") received.push(frame)
+						const info = { protocol: 2, name: "old", ref: "0000aa", cwd: "/work/old", repository: "/work/old" }
+						socket.end(`${JSON.stringify({ ok: true, info: { ...info, state: "idle", startedAt: 0 } })}\n`)
+					}),
+				)
+				.listen(join(dir, "0000aa.sock"))
+			await once(older, "listening")
+			try {
+				const inbox = net.createConnection(join(dir, "000002.sock"))
+				inbox.write(
+					`${JSON.stringify({ protocol: 2, type: "message", from: "old [0000aa]", ref: "0000aa", mode: "default", hops: 1, text: "Ship the shipping fix." })}\n`,
+				)
+				await once(inbox, "data")
+				inbox.destroy()
+				await startTurn(a2)
+				expect(await decide(a2).decision).toBeUndefined()
+				expect(received).toEqual([])
+			} finally {
+				older.close()
+				await once(older, "close")
+			}
+		})
+
+		it("closes the dialog in the session that asked once this session's user decides here", async () => {
+			const { a1, a2 } = await working({ approvals: "agent", wait: "never" })
+			let closed: AbortSignal | undefined
+			vi.mocked(a1.ctx.ui.confirm).mockImplementation(
+				(_title, _text, options) =>
+					new Promise<boolean>((resolve) => {
+						closed = options?.signal
+						options?.signal?.addEventListener("abort", () => resolve(false))
+					}),
+			)
+			const { decision } = decide(a2, push({ needsPerson: true }))
+			await vi.waitFor(() => expect(a1.ctx.ui.confirm).toHaveBeenCalled())
+			await a2.type("I will decide this one.")
+			expect(await decision).toBeUndefined()
+			await vi.waitFor(() => expect(closed?.aborted).toBe(true))
+		})
+
+		it("sends a shell call's description and timeout, and the classifier's reason without a score", async () => {
+			const { a1, a2 } = await working({ approvals: "requester" })
+			const call = push({
+				input: { command: "git push", description: "Publish the branch", timeout: 60 },
+				subtitle: "Classifier unavailable.",
+			})
+			const routed = decide(a2, call)
+			await asked(a1)
+			expect(String(lastMessage(a1)?.content)).toContain(
+				`Call: bash(git push)\n{\n  &quot;description&quot;: &quot;Publish the branch&quot;,\n  &quot;timeout&quot;: 60\n}\nClassifier unavailable.\n`,
+			)
+			routed.abort.abort()
+			await routed.decision
 		})
 
 		it("never sends an approval when the user approves here, or without a session that asked", async () => {

@@ -437,7 +437,12 @@ export function describeCall(toolName: string, input: Record<string, unknown>): 
 /** Like describeCall, but complete, for someone who reviews the call without this session's screen. */
 export function describeCallInFull(toolName: string, input: Record<string, unknown>): string {
 	const lower = toolName.toLowerCase()
-	if (lower === "bash" && typeof input.command === "string") return describeCall(toolName, input)
+	if (lower === "bash" && typeof input.command === "string") {
+		// The command reads best as itself; its description, timeout and anything else follow it.
+		const { command: _command, ...rest } = input
+		const more = Object.keys(rest).length > 0 ? `\n${JSON.stringify(rest, null, 2)}` : ""
+		return `${describeCall(toolName, input)}${more}`
+	}
 	return `${lower}(${JSON.stringify(input, null, 2)})`
 }
 

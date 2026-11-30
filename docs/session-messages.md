@@ -126,8 +126,9 @@ and `questions agent|requester|me`, `approvals me|agent|requester` or `wait 1|2|
 An approval sent away carries the whole call, the session's folder and the classifier's risk and reason. Only a
 reply from that session that starts with APPROVE or DENY and the approval's code decides it; every other reply is
 a normal message. Each decision shows here. Writing here, turning messages off or no answer in time shows the
-prompt here; Esc stops the call. Approvals go only to the session whose request the current turn works on, and
-ask here once a second session sends work, until you write. A forwarded answer approves nothing.
+prompt here and closes the other session's dialog; Esc stops the call. Approvals go only to the session whose
+request the current turn works on, never for what you wrote, and ask here once a second session sends work, until
+you write. A session on an older Kimchi build is never asked. A forwarded answer approves nothing.
 
 ## Permission modes
 

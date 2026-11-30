@@ -7488,7 +7488,7 @@ describe("permissions:tool_decision emissions", () => {
 		/** A session in default mode whose prompts `route` decides first. */
 		async function routed(route: RequesterHooks["routeApproval"]) {
 			vi.mocked(isIdeConnected).mockReturnValue(false)
-			const harness = createPermissionsHarness(["write", "bash"])
+			const harness = createPermissionsHarness(["write", "edit", "bash"])
 			const decisions = collectDecisions(harness)
 			await harness.fire("session_start", {}, createMockContext([]))
 			setPermissionMode(TEST_SESSION_ID, { mode: "default", source: "runtime", initiatedBy: "user" })
@@ -7557,12 +7557,18 @@ describe("permissions:tool_decision emissions", () => {
 		it("marks calls that need the other session's user: shell commands without a low score and writes outside the folder", async () => {
 			const { harness, release, routeApproval } = await routed(async () => ({ kind: "allow" }))
 			try {
-				await harness.fire("tool_call", write(), createMockContext([]))
-				await harness.fire("tool_call", write("/etc/hosts"), createMockContext([]))
+				// Paths resolve as the write and edit tools resolve them: from the folder, with ~ as home.
+				for (const path of ["src/a.ts", "./src/../b.ts", "~/notes.txt", "../outside.ts", "/etc/hosts"])
+					await harness.fire("tool_call", write(path), createMockContext([]))
+				await harness.fire("tool_call", tcall("edit", { path: "~/notes.txt", edits: [] }), createMockContext([]))
 				await harness.fire("tool_call", tcall("bash", { command: "git push" }), createMockContext([]))
 				expect(routeApproval.mock.calls.map(([, call]) => [call.toolName, call.needsPerson])).toEqual([
 					["write", false],
+					["write", false],
 					["write", true],
+					["write", true],
+					["write", true],
+					["edit", true],
 					["bash", true],
 				])
 			} finally {
