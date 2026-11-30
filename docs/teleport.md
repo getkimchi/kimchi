@@ -456,3 +456,7 @@ If you reference a session that no longer exists, kimchi will suggest using `/re
 If you reference a workspace that doesn't exist (or that you don't have access to), authentication will fail. Use `/remote-sessions` to list your available workspaces.
 
 With SSO, kimchi looks for workspaces and remote runs in the organization you picked at sign-in. Remote runs and workspaces created by older versions were created in your default organization. If one of them is not found, sign in again, pick your default organization, and resume it there.
+
+### Saved SSH alias says invalid credentials
+
+A saved SSH alias runs `kimchi --ssh-proxy`. It uses your API key, or else the SSO sign-in that kimchi saved. It does not refresh an SSO token. If the saved token has expired, the proxy reports invalid credentials. Run `kimchi` once to refresh the token, then connect again. If no sign-in is saved at all, the proxy says so and exits.
