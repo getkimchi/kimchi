@@ -84,7 +84,9 @@ export interface AcpFixtureOptions {
 	account?: Parameters<typeof startFakeOpenAiServer>[0]["account"]
 	billingRows?: Parameters<typeof startFakeOpenAiServer>[0]["billingRows"]
 	/** Seed expiring canonical OAuth credentials and serve their fake replacement. */
-	oauth?: { refreshedAccessToken: string }
+	oauth?: { refreshedAccessToken: string; orgId?: string }
+	/** Serve the workspace verifyKey endpoint (see the fake server option). */
+	workspaceApi?: Parameters<typeof startFakeOpenAiServer>[0]["workspaceApi"]
 	responses: FakeResponseScript[]
 	/** Enable deterministic local embeddings for memory-edit tests. */
 	enableMemoryEmbeddings?: boolean
@@ -365,6 +367,7 @@ export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<
 		account: options.account,
 		billingRows: options.billingRows,
 		policy: options.policy,
+		workspaceApi: options.workspaceApi,
 	})
 
 	let proc: ChildProcess | null = null
@@ -456,7 +459,7 @@ export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<
 						tokenUrl: `${fake.baseUrl}/oauth/token`,
 						clientId: "fake-client",
 						useIdToken: false,
-						orgId: "fake-org",
+						orgId: options.oauth.orgId ?? "fake-org",
 					},
 				}),
 			)

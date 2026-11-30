@@ -32,7 +32,7 @@ import { dispatchSubcommand } from "./commands/dispatch.js"
 import { isKnownCommand } from "./commands/registry.js"
 import { createGuidedCodemodeExtension } from "./extensions/codemode/guidance.js"
 import { installModelTableRenderer } from "./model-selector-table.js"
-import { installOneShotHiddenMessageGuard } from "./one-shot-hidden-message-guard.js"
+import { installOneShotCustomMessageGuard } from "./one-shot-custom-message-guard.js"
 import { setProjectScopeTrusted } from "./project-scope-trust.js"
 import { resolvePreMainProjectTrustWithOverrides } from "./project-trust.js"
 import { installThinkingLevelAdvisor } from "./thinking-selection.js"
@@ -169,6 +169,7 @@ import reviewCommandExtension from "./extensions/review-command/index.js"
 import reviewSubmitExtension from "./extensions/review-submit/index.js"
 import { createRunOutcomeTracker } from "./extensions/run-outcome.js"
 import sessionMemoryStatsExtension from "./extensions/session-memory-stats.js"
+import sessionMessagesExtension from "./extensions/session-messages/index.js"
 import sessionMetadataExtension from "./extensions/session-metadata/index.js"
 import sessionNameExtension from "./extensions/session-name.js"
 import orphanToolResultRepairExtension from "./extensions/session-repair/orphan-tool-result-repair.js"
@@ -355,7 +356,7 @@ async function cliMain(): Promise<void> {
 	const infrastructureErrorTracker = createInfrastructureErrorTracker()
 	// Detects print/json runs that end without a prompt or final answer.
 	const runOutcomeTracker = createRunOutcomeTracker()
-	installOneShotHiddenMessageGuard()
+	installOneShotCustomMessageGuard()
 	if (!IS_ACP_MODE) observeAgentSessionPrompts(AgentSession.prototype, runOutcomeTracker.notePrompt)
 
 	// --- Org policy ---
@@ -1142,6 +1143,7 @@ async function cliMain(): Promise<void> {
 				submitTimingExtension,
 				llmResponseLogExtension,
 				activityExtension,
+				sessionMessagesExtension,
 				infrastructureErrorTracker.extension,
 				runOutcomeTracker.extension,
 				infrastructureBreakerExtension,

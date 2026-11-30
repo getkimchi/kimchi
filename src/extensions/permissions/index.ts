@@ -145,7 +145,7 @@ import {
 	releaseTargetForPlanApproval,
 } from "./policy.js"
 import { getPermissionPolicySource, registerPermissionPolicySource } from "./policy-source-registry.js"
-import { PromptQueue } from "./prompt-queue.js"
+import { PromptQueue, sessionPromptQueue } from "./prompt-queue.js"
 import {
 	type EscalatedCallStatus,
 	MODE_CHANGED_ABORT_ERROR,
@@ -234,6 +234,11 @@ const BUILTIN_ALLOW_TOOL_NAMES = [
 	"codemode",
 	"get_subagent_result",
 	"steer_subagent",
+	// Like steer_subagent, a message changes nothing here; the receiving
+	// session gates whatever it does with its own permission mode.
+	"message_agent",
+	// A watch only asks another session for one notice when its work ends.
+	"watch_session",
 	// Plan-review control plane: writes the plan artifact and opens the review
 	// flow — there is nothing for permissions to gate here.
 	SUBMIT_PLAN_TOOL_NAME,
@@ -507,7 +512,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				allRules,
 				permissionMode,
 				worker: true,
-				promptQueue,
+				promptQueue: sessionPromptQueue(ctx.sessionManager),
 				prompter: { request: (request) => requestPermission({ ...request, origin }) },
 				// Keep the main session's option order. The parent TUI waits for
 				// an idle editor instead of relying on deny-first ordering.
@@ -598,11 +603,6 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	/** Associates each open permission prompt's abort controller with its tool
 	 *  call, so mode changes that dismiss prompts can be attributed per call. */
 	const activePromptToolCalls = new Map<AbortController, string>()
-	/** At most one permission prompt at a time in this session: pi keeps a
-	 *  single dialog slot, so a concurrent second prompt would silently
-	 *  replace the first and orphan its promise. Escalated subagent prompts
-	 *  (requestPermission on the session's registered sink) share the queue. */
-	const promptQueue = new PromptQueue()
 	const dialogActivity = isWorker
 		? undefined
 		: createBlockedDialogActivity(pi.events, () => permissionPromptDepth.get(pi.events) ?? 0)
@@ -1292,7 +1292,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 									// prompts must not wait behind it.
 									if (terminal && !(await terminal.waitUntilPromptable())) return settle({ kind: "aborted" })
 									const outcome = await runQueuedPrompt(
-										promptQueue,
+										sessionPromptQueue(ctx.sessionManager),
 										async (): Promise<EscalatedPromptResult> => {
 											if (controller.signal.aborted) return { kind: "aborted" }
 											// At the front of the queue. The input may have become
@@ -2436,7 +2436,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 							promptToolCalls: activePromptToolCalls,
 							allRules,
 							permissionMode: mode,
-							promptQueue,
+							promptQueue: sessionPromptQueue(ctx.sessionManager),
 							registerParentAbort,
 						})
 						const settledOutcome = settleWorkerAbort(result)
@@ -2483,7 +2483,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						allRules,
 						permissionMode: mode,
 						worker: isWorker,
-						promptQueue,
+						promptQueue: sessionPromptQueue(ctx.sessionManager),
 						registerParentAbort,
 					})
 					const settledOutcome = settleWorkerAbort(result)
@@ -2507,7 +2507,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 								allRules,
 								permissionMode: mode,
 								worker: isWorker,
-								promptQueue,
+								promptQueue: sessionPromptQueue(ctx.sessionManager),
 								registerParentAbort,
 							})
 							const settledOutcome = settleWorkerAbort(result)
@@ -2525,7 +2525,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					allRules,
 					permissionMode: mode,
 					worker: isWorker,
-					promptQueue,
+					promptQueue: sessionPromptQueue(ctx.sessionManager),
 					registerParentAbort,
 				})
 				const settledOutcome = settleWorkerAbort(result)

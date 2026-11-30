@@ -20,6 +20,7 @@ import { Text, truncateToWidth } from "@earendil-works/pi-tui"
 import { type Static, Type } from "typebox"
 
 import { withBlocked } from "../herdr-events.js"
+import { sessionPromptQueue } from "../permissions/prompt-queue.js"
 import { shouldSuppressInteractiveTools } from "../print-mode.js"
 import { createToolVisibility } from "../prompt-construction/tool-visibility.js"
 import { withRawInputCapture } from "../shared-input.js"
@@ -216,7 +217,7 @@ export default function questionnaireExtension(pi: ExtensionAPI): void {
 			"Ask the user one or more structured questions. Use for clarifying requirements, getting preferences, or confirming decisions before acting. Supports single-select, multi-select, free-text input, and yes/no confirmation. For a single question, shows a simple option list. For multiple questions, shows a tab-based interface. Never call this tool twice in the same turn — batch all questions you need now into one call, and only ask follow-ups after reading the user's response. Prefer this over outputting questions as plain text.",
 		parameters: QuestionnaireParams,
 
-		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			if (params.questions.length === 0) {
 				return errorResult("Error: No questions provided.")
 			}
@@ -244,20 +245,25 @@ export default function questionnaireExtension(pi: ExtensionAPI): void {
 
 			pi.events.emit("notification", { notification_type: "agent_needs_input" })
 
-			// Static label (see herdr-events.ts Privacy): params.header is
-			// agent-generated and may embed question text.
-			const result = await withBlocked(pi.events, "Questionnaire", () =>
-				ctx.mode !== "tui"
-					? promptQuestionnaireFallback(ctx.ui, questions)
-					: withTodoCrowding("questionnaire", () =>
-							withWorkingHidden(ctx, () =>
-								withRawInputCapture(() =>
-									ctx.ui.custom<QuestionnaireResult>((tui, theme, _kb, done) =>
-										createQuestionForm(tui, theme, questions, { title: params.header }, done),
-									),
-								),
-							),
+			const showForm = () =>
+				withTodoCrowding("questionnaire", () =>
+					withWorkingHidden(ctx, () =>
+						withRawInputCapture(() =>
+							ctx.ui.custom<QuestionnaireResult>((tui, theme, _kb, done) => {
+								const form = createQuestionForm(tui, theme, questions, { title: params.header }, done)
+								const cancel = () => done({ questions, answers: [], cancelled: true })
+								if (signal?.aborted) cancel()
+								else signal?.addEventListener("abort", cancel, { once: true })
+								return { ...form, dispose: () => signal?.removeEventListener("abort", cancel) }
+							}),
 						),
+					),
+				)
+			// The form and the permission selectors occupy the same editor slot.
+			const result = await withBlocked(pi.events, "Questionnaire", () =>
+				ctx.mode === "tui"
+					? sessionPromptQueue(ctx.sessionManager).enqueue(showForm, signal)
+					: promptQuestionnaireFallback(ctx.ui, questions),
 			)
 
 			if (result.cancelled) {

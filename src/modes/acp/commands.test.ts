@@ -99,7 +99,7 @@ describe("composeAvailableCommands", () => {
 			["beta", { name: "beta", description: "Beta skill", filePath: "/skills/beta/SKILL.md" }],
 		])
 
-		const commands = composeAvailableCommands(skills, true, true)
+		const commands = composeAvailableCommands(skills, true, false, true)
 
 		expect(commands.slice(0, 5).map((c) => c.name)).toEqual(["bug", "compact", "language", "review", "pr-watch"])
 		const skillCmds = commands.filter((c) => c.name.startsWith("skill:"))
@@ -115,7 +115,13 @@ describe("composeAvailableCommands", () => {
 			"language",
 			"pr-watch",
 		])
-		expect(composeAvailableCommands(new Map(), true, true).map((c) => c.name)).toEqual([
+		expect(composeAvailableCommands(new Map(), false, true).map((c) => c.name)).toEqual([
+			"bug",
+			"compact",
+			"language",
+			"session-messages",
+		])
+		expect(composeAvailableCommands(new Map(), true, false, true).map((c) => c.name)).toEqual([
 			"bug",
 			"compact",
 			"language",

@@ -10,7 +10,7 @@ It is automatically disabled when kimchi runs inside a sandbox worker (detected 
 
 ## Prerequisites
 
-- **An API key** — run `kimchi login` if you haven't already.
+- **A Kimchi sign-in.** Use an API key or SSO. Run `kimchi login` if you have not signed in yet.
 - **rsync** — must be on your `PATH` for `/sync` and for `/teleport` when syncing a local workspace. Install with `brew install rsync` (macOS) or `apt install rsync` (Linux).
 
 ### Environment variables
@@ -18,7 +18,8 @@ It is automatically disabled when kimchi runs inside a sandbox worker (detected 
 | Variable | Description |
 |---|---|
 | `KIMCHI_REMOTE_ENDPOINT` | Override the remote API endpoint (advanced/internal use). Defaults to the region's API origin (`https://api.cast.ai` for the US region). |
-| `KIMCHI_API_KEY` | Provide an API key without running `kimchi login`. |
+| `KIMCHI_API_KEY` | Provide an API key without running `kimchi login`. The SSH proxy helper also receives an SSO token in this variable. |
+| `KIMCHI_ORGANIZATION_ID` | SSO organization for the SSH proxy helper. In-app SSH and saved SSH aliases set it from your SSO sign-in. You rarely need to set it yourself. |
 
 ---
 
@@ -453,3 +454,9 @@ If you reference a session that no longer exists, kimchi will suggest using `/re
 ### Workspace not found
 
 If you reference a workspace that doesn't exist (or that you don't have access to), authentication will fail. Use `/remote-sessions` to list your available workspaces.
+
+With SSO, kimchi looks for workspaces and remote runs in the organization you picked at sign-in. Remote runs and workspaces created by older versions were created in your default organization. If one of them is not found, sign in again, pick your default organization, and resume it there.
+
+### Saved SSH alias says invalid credentials
+
+A saved SSH alias runs `kimchi --ssh-proxy`. It uses your API key, or else the SSO sign-in that kimchi saved. It does not refresh an SSO token. If the saved token has expired, the proxy reports invalid credentials. Run `kimchi` once to refresh the token, then connect again. If no sign-in is saved at all, the proxy says so and exits.

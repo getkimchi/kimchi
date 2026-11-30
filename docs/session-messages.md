@@ -1,0 +1,163 @@
+# Message subagents and other Kimchi sessions
+
+An interactive Kimchi session (the TUI) can list and message its own subagents and the
+other sessions running on the same machine. ACP sessions take part when their client opts
+in (see [Studio and other ACP clients](#studio-and-other-acp-clients)). Print and RPC runs
+take no part, so a program driving Kimchi never sees a turn it did not start.
+
+## Turn it on
+
+Messages between sessions are off until you allow them. Kimchi asks once: the first time
+you tag a session with `@`, or the agent is about to start a subagent while another live
+session works in the same repository (worktrees of one repository count):
+
+```text
+Ask your other session instead?
+“Checkout rounding” is open in this repository and may already know this work.
+Yes lets your sessions message each other from now on. /session-messages changes it.
+```
+
+A tag asks `Message @shop-shipping?` with the same last line.
+
+For a subagent, yes stops it: the agent sends the work to the other session when it is
+that session's work, and otherwise starts the subagent again. No lets the subagent start.
+Your answer is saved in your profile's `session-messages.json` and applies to every
+session; a no is remembered too, so Kimchi does not ask again. Change it any time:
+
+```text
+/session-messages enable
+/session-messages disable
+/session-messages        # show the current choice
+```
+
+Sessions that are already running pick up the change after their current turn. After a
+no, `steer_subagent` and `resume_subagent` still reach your subagents.
+
+## Use it
+
+Ask in plain words, for example:
+
+```text
+List the other Kimchi sessions, then ask the web-app session to run its tests and reply to me.
+```
+
+The agent uses three tools:
+
+- `list_agents` shows this session's subagents first (ID, type, status, task, start time),
+  then each other session as `name [ref]`, idle or busy, with its branch, folder, start time and
+  whether it works in the same repository. Work that such a session already owns goes to it
+  as a message; other work can still go to a new subagent.
+  A session's name is its session name (set with `/name` or picked after the first turn)
+  or, before that, the folder name. The ref is the last six characters of the session id.
+- `message_agent` takes `to` and the text. `to` is a subagent ID, a session name or tag, or
+  `name [ref]` when two sessions share a name. A subagent ID wins over a session name.
+- `watch_session` takes a session and sends one notice back when that session finishes its
+  current work or exits, so "tell me when the shipping session is done" needs no polling.
+
+### Tag sessions with @
+
+Type `@` in the prompt. Live sessions come first, each with its branch, state and folder,
+then files; typing narrows the list by name or branch.
+
+```text
+@api                    feat/v2-endpoint · busy · ~/code/shop-api
+@"Checkout rounding"    fix/rounding · idle · ~/code/shop
+src/
+```
+
+- **Tags at the start** send the rest of the prompt straight to those sessions, as your own
+  words: `@api use the v2 endpoint instead` reaches the api session as your instruction. A
+  busy session reads it when its current step ends. An idle session starts a turn. Answers
+  come back to the sending session.
+- **Tags anywhere else** leave it to the agent: `ask @api and @web to agree on the endpoint
+  shape`. It sends each session its part and tells them about each other, so they can work
+  it out as a team.
+
+A tag names whom you mean, not everyone: ask for checks on "what the other sessions
+built" with one tag, and the agent still finds the untagged ones, in any repository. It
+reads their folders but leaves their files alone, and sends each one what it found.
+Names with spaces, quotes or backslashes use JSON quoting, as in `@"Checkout \"VAT\" fix"`.
+Two sessions with one name get their ref, as in `@"shop [e50820]"`. You can still type in either session.
+
+### Subagents
+
+- A running subagent reads the message when its current step ends, like `steer_subagent`.
+- A finished subagent resumes in the background with the message as its next instruction,
+  within the default turn limit of a new subagent. Its result arrives as the usual
+  completion notification.
+- A stopped subagent takes no messages.
+
+### Sessions
+
+The other session sees the text as
+`<cross-session-message from="name [ref]">…</cross-session-message>`, followed by a line
+saying it comes from another session's agent, not from its user, so it cannot approve
+anything: the agent stays within what its own user asked and asks them before pushing,
+publishing or deleting. The line also tells it to answer with `message_agent` when asked
+something and to send no thanks or acknowledgements, since every message wakes the other
+session. Its user sees
+"Message from name [ref]" and the first line; ctrl+o shows the rest. A busy session reads
+it when its current step ends; an idle one starts a turn. A reply finds the sender by its
+ref, so it arrives even after the sender's name has changed.
+
+Each session retains the highest hop count it has received since its user last wrote,
+there or through a tag. After 8 hops, sending waits until the user writes again.
+`/session-messages limit 20` changes the number for every session of the profile. One
+count per session (not per conversation) keeps a loop among three sessions from slipping
+past it. The receiver refuses an exact repeat from the same sender for 10 seconds; tagged
+user instructions are exempt.
+
+## Permission modes
+
+The one question is whether sessions may message each other. Once that is yes, a session
+takes every message without asking, in any permission mode. What its agent then does
+follows that session's own mode: in default or auto mode it still asks before the tools
+it always asks about. Subagents follow their parent session's mode.
+
+## Studio and other ACP clients
+
+An ACP session takes part only when its client opts in at `initialize`. The harness
+advertises the same flag under `agentCapabilities._meta["kimchi.dev"]`:
+
+```json
+{
+  "clientCapabilities": {
+    "_meta": {
+      "kimchi.dev": {
+        "sessionMessages": true,
+        "backgroundRuns": true
+      }
+    }
+  }
+}
+```
+
+Without both flags nothing changes: no inbox, tools, tags or question. With them:
+
+- A solicited agent reply can start a run between the
+  `_kimchi.dev/background_run_start` and `background_run_end` notifications.
+- `_kimchi.dev/live_sessions` with `{ "sessionId": "…" }` returns
+  `{ "sessions": [{ "tag", "name", "ref", "branch", "state", "cwd", "sameRepository" }] }`
+  for the client's `@` list; put `tag` into the prompt. It returns no sessions after a no.
+- Tags work as in the TUI, except that the agent also passes on leading tags, so its reply
+  shows in the client.
+- The client can initiate conversations and watch sessions. It takes only the reply to
+  its own message, which arrives when both sessions run in the same permission mode;
+  other messages are refused.
+
+## How it works
+
+Each session listens on a Unix socket, `~/.config/kimchi/live-sessions/<ref>.sock`; the
+folder is readable only by you. `list_agents` asks every socket in that folder who it
+is, so a session is listed only while it answers. A socket left behind by a session that
+crashed is removed the next time anyone lists. Quitting removes the session's socket.
+
+Discovery also reports the messaging protocol version. Restart an older session with the
+current build before sending messages or registering a watch.
+
+Each connection carries one newline-delimited JSON request (`info`, `message`, or
+`watch`) and an acknowledgment. A watch keeps that connection open for one final
+outcome. Losing a live watch connection reports the peer's exit, including
+an abrupt process stop. Fresh connections cannot post notices. Each frame can contain
+up to 65,536 UTF-16 code units of JSON, excluding its newline. For longer messages,
+send a file path.
