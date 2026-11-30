@@ -5,6 +5,7 @@ import net from "node:net"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { stripVTControlCharacters } from "node:util"
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import type { AutocompleteSuggestions } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createContext, createToolContext } from "../__mocks__/context.js"
@@ -12,7 +13,8 @@ import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { testTheme } from "../__mocks__/theme.js"
 import { listSubagents, messageSubagent } from "../agents/index.js"
 import type { AgentRecord } from "../agents/personas/types.js"
-import { clearPermissionModeEnv, setPermissionMode } from "../permissions/mode-controller.js"
+import permissionsExtension from "../permissions/index.js"
+import { clearPermissionModeEnv, getPermissionMode, setPermissionMode } from "../permissions/mode-controller.js"
 import { unregisterSessionPermissionFlagController } from "../permissions/mode-controller-registry.js"
 import {
 	AGENT_NOTE,
@@ -82,6 +84,8 @@ async function startSession(
 		preference?: "on" | "unset"
 		/** The user's answer if this session asks. */
 		answer?: boolean
+		/** An extension Kimchi registers before session messages, in its order. */
+		before?: (pi: ExtensionAPI) => void
 	},
 ) {
 	if ((options.preference ?? "on") === "on") {
@@ -90,6 +94,7 @@ async function startSession(
 	}
 	const harness = createExtensionApi()
 	harness.api.getSessionName = () => options.name
+	options.before?.(harness.api)
 	createSessionMessagesExtension({ dir, preferenceFile: preferenceFile(dir) })(harness.api)
 	const ctx = createContext({
 		mode: options.mode ?? "tui",
@@ -191,56 +196,139 @@ describe("session-messages", () => {
 	})
 
 	describe("held questions", () => {
-		const TWO_MINUTES = 2 * 60_000
 		const notices = (session: Awaited<ReturnType<typeof startSession>>) =>
 			vi
 				.mocked(session.harness.sendMessage)
 				.mock.calls.filter(([message]) => message.customType === CROSS_SESSION_NOTICE_TYPE)
-		/** a1 asks a2 for work and a2's agent asks questions; only the wait for an answer runs on a fake clock. */
-		async function holdQuestions() {
+		/**
+		 * a1 asks a2 for work and a2 holds its first questionnaire for a1. The wait runs on a fake clock installed after
+		 * the request is delivered; a test that sends during the wait keeps that clock on real time, so the transport's
+		 * deadlines fire as they do live.
+		 */
+		async function holdQuestions(sendsDuringWait = false) {
 			const dir = tempDir()
 			const a1 = await startSession(dir, { id: A1, name: "a1" })
 			const a2 = await startSession(dir, { id: A2, name: "a2" })
+			const a3 = await startSession(dir, { id: A3, name: "a3" })
 			await a1.run("message_agent", { to: "a2", message: "Add express shipping." })
-			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: sendsDuringWait })
 			expect(await askQuestions(a2)).toEqual([{ block: true, reason: expect.stringContaining("within 2 minutes") }])
-			return { a1, a2 }
+			return { a1, a2, a3 }
 		}
 		afterEach(() => {
 			vi.useRealTimers()
 		})
 
-		it("tells the agent once to ask here when no message comes within 2 minutes", async () => {
+		it("tells the agent once, after exactly 2 minutes without an answer, to ask its own user", async () => {
 			const { a2 } = await holdQuestions()
-			vi.advanceTimersByTime(TWO_MINUTES - 1)
+			vi.advanceTimersByTime(119_999)
 			expect(notices(a2)).toEqual([])
-			vi.advanceTimersByTime(TWO_MINUTES)
-			expect(notices(a2)).toEqual([
-				[
-					expect.objectContaining({
-						content:
-							"Your questions about the request from a1 [000001] got no answer within 2 minutes. Ask your user here: call questionnaire again.",
-					}),
-					STEER_AND_WAKE,
-				],
-			])
+			vi.advanceTimersByTime(1)
+			const notice = [
+				{
+					customType: CROSS_SESSION_NOTICE_TYPE,
+					content:
+						"Your questions about the request from a1 [000001] got no answer within 2 minutes. Ask your user here: call questionnaire again.",
+					display: true,
+					details: {
+						title: "No answer within 2 minutes",
+						text: "The questions about the request from a1 [000001] come back to you here.",
+					},
+				},
+				STEER_AND_WAKE,
+			]
+			expect(notices(a2)).toEqual([notice])
+			vi.advanceTimersByTime(120_000)
+			expect(notices(a2)).toEqual([notice])
 			expect(await askQuestions(a2)).toEqual([undefined])
 		})
 
-		it("tells the agent nothing when the requesting session answers in time", async () => {
-			const { a1, a2 } = await holdQuestions()
-			await a2.run("message_agent", { to: "a1 [000001]", message: "Which price for express?" })
-			await a1.run("message_agent", { to: "a2", message: "12 euros." })
-			vi.advanceTimersByTime(TWO_MINUTES)
+		it("waits no more once the agent asks its own user", async () => {
+			const { a2 } = await holdQuestions()
+			expect(await askQuestions(a2)).toEqual([undefined])
+			vi.advanceTimersByTime(120_000)
 			expect(notices(a2)).toEqual([])
 		})
 
-		it("tells the agent nothing once its user writes", async () => {
+		it("waits no more once its user writes", async () => {
 			const { a2 } = await holdQuestions()
 			await a2.type("Use 12 euros.")
-			vi.advanceTimersByTime(TWO_MINUTES)
+			vi.advanceTimersByTime(120_000)
 			expect(notices(a2)).toEqual([])
 		})
+
+		it("waits no more once messages are turned off", async () => {
+			const { a2 } = await holdQuestions()
+			await a2.harness.getRegisteredCommand("session-messages").handler("disable", a2.ctx as never)
+			vi.advanceTimersByTime(120_000)
+			expect(notices(a2)).toEqual([])
+		})
+
+		it("ends the wait on the answer", async () => {
+			const { a1, a2 } = await holdQuestions(true)
+			await a2.run("message_agent", { to: "a1 [000001]", message: "Which price for express?" })
+			await a1.run("message_agent", { to: "a2", message: "12 euros." })
+			vi.advanceTimersByTime(120_000)
+			expect(notices(a2)).toEqual([])
+		})
+
+		it("keeps waiting for the session that asked when another session sends new work", async () => {
+			const { a2, a3 } = await holdQuestions(true)
+			await a3.run("message_agent", { to: "a2", message: "Rename the shipping tab." })
+			vi.advanceTimersByTime(120_000)
+			expect(notices(a2)).toHaveLength(1)
+			// a1 stays the session that asked, so its questionnaire, already held once, now asks here.
+			expect(await askQuestions(a2)).toEqual([undefined])
+		})
+
+		it("opens the questionnaire here for questions another session forwarded", async () => {
+			const { a2, a3 } = await holdQuestions()
+			vi.useRealTimers()
+			// The request named a3 as the one to ask.
+			expect(await a2.run("message_agent", { to: "a3", message: "Which price for express?" })).toContain(
+				"Delivered to a3 [000003]",
+			)
+			expect(await askQuestions(a3)).toEqual([undefined])
+		})
+	})
+
+	it("takes a worker's later message for no new request", async () => {
+		const dir = tempDir()
+		const a1 = await startSession(dir, { id: A1, name: "a1" })
+		const a2 = await startSession(dir, { id: A2, name: "a2" })
+		await a1.run("message_agent", { to: "a2", message: "Add express shipping." })
+		await a2.run("message_agent", { to: "a1 [000001]", message: "Added." })
+		// No reply to anything now, but a1 sent a2 this work: a1's questions stay with a1's user.
+		await a2.run("message_agent", { to: "a1 [000001]", message: "Also updated the docs." })
+		expect(await askQuestions(a1)).toEqual([undefined])
+	})
+
+	it("asks here once a session that takes no replies sends new work", async () => {
+		const dir = tempDir()
+		const a1 = await startSession(dir, { id: A1, name: "a1" })
+		const a2 = await startSession(dir, { id: A2, name: "a2" })
+		const withoutInbox = await startSession(dir, { id: A1, name: "second" })
+		await a1.run("message_agent", { to: "a2", message: "Add express shipping." })
+		await withoutInbox.run("message_agent", { to: "a2", message: "Rename the shipping tab." })
+		expect(await askQuestions(a2)).toEqual([undefined])
+	})
+
+	it("keeps default mode for a held questionnaire, with permissions running first as in production", async () => {
+		const dir = tempDir()
+		const a1 = await startSession(dir, { id: A1, name: "a1" })
+		const a2 = await startSession(dir, { id: A2, name: "a2", before: permissionsExtension })
+		setPermissionMode(A2, { mode: "default", initiatedBy: "user", source: "runtime" })
+		try {
+			await a1.run("message_agent", { to: "a2", message: "Add express shipping." })
+			expect(await askQuestions(a2)).toEqual([undefined, expect.objectContaining({ block: true })])
+			expect(getPermissionMode(A2)?.mode).toBe("default")
+			// The questionnaire that asks here still plans, as before.
+			expect(await askQuestions(a2)).toEqual([undefined, undefined])
+			expect(getPermissionMode(A2)?.mode).toBe("plan")
+		} finally {
+			unregisterSessionPermissionFlagController(A2)
+			clearPermissionModeEnv(A2)
+		}
 	})
 
 	it("lists live peers and steers a message into the target, which can reply", async () => {

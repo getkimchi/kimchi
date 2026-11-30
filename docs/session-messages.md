@@ -109,11 +109,10 @@ user instructions are exempt.
 
 ### Questions
 
-A session that works on another session's request (a tag or an agent's message) does not open its first
-questionnaire for that request. Its agent sends the questions with `message_agent` to the requesting session, or to
-the session the request names: you may be watching there, and that agent can answer or ask you. With no message in
-2 minutes, the agent is told to ask here. Its second ask, or any ask after you type in that session, opens as usual.
-Tool permission prompts stay with the session's own user.
+The first questionnaire for another session's request is held. The agent sends the questions with
+`message_agent` to that session, or to the one the request names. With no answer in 2 minutes, it asks its own
+user. Its next questionnaire, and any after its user submits a prompt, opens as usual. A forwarded answer approves
+nothing, and permission prompts never move.
 
 ## Permission modes
 

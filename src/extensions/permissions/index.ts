@@ -163,6 +163,7 @@ import {
 	terminalPrompter,
 	withWorkingHidden,
 } from "./prompts.js"
+import { questionnaireHeld } from "./questionnaire-holds.js"
 import { evaluateRules, parseRules, stringifyRule } from "./rules.js"
 import { SessionMemory } from "./session-memory.js"
 import { canPromptThroughSession, resolveSessionPermissionPrompter } from "./session-prompter-registry.js"
@@ -2286,12 +2287,14 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				// auto-promote the session to plan mode so the rest of the conversation
 				// runs under the right tool set instead of silently approving here.
 				if (!isWorker && toolName === "questionnaire" && mode === "default") {
-					changeMode(
-						ctx,
-						"default",
-						{ mode: "plan", initiatedBy: "user", source: "runtime" },
-						"questionnaire_promotion",
-					)
+					// A questionnaire held for another session asks nobody here, so the session keeps its mode.
+					if (!questionnaireHeld(ctx))
+						changeMode(
+							ctx,
+							"default",
+							{ mode: "plan", initiatedBy: "user", source: "runtime" },
+							"questionnaire_promotion",
+						)
 					emitToolDecision(pi, event, mode, "accept", "questionnaire_promotion")
 					return undefined
 				}

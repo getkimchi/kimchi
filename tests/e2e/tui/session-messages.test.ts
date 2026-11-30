@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
-import { createConnection } from "node:net"
+import { createConnection, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, Key, test } from "@microsoft/tui-test"
@@ -81,7 +81,7 @@ test("takes peer messages without a dialog while a questionnaire is open, in arr
 	}
 })
 
-test("sends the questionnaire of another session's request to that session instead of opening it here", async ({
+test("holds the questionnaire of another session's request, and the agent sends the questions there", async ({
 	terminal,
 }) => {
 	const root = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "ksm-"))
@@ -104,7 +104,17 @@ test("sends the questionnaire of another session's request to that session inste
 							},
 						],
 					},
-					{ stream: ["The questions went to Checkout."] },
+					{
+						toolCalls: [
+							{
+								function: {
+									name: "message_agent",
+									arguments: JSON.stringify({ to: "Checkout [abc123]", message: "Keep express at 12 euros?" }),
+								},
+							},
+						],
+					},
+					{ stream: ["Checkout has the questions."] },
 				],
 				seedHome: (homeDir) => {
 					symlinkSync(homeDir, home, "dir")
@@ -117,31 +127,58 @@ test("sends the questionnaire of another session's request to that session inste
 				await waitForText(terminal, "Sessions on this machine can message each other.")
 				const dir = join(home, ".config/kimchi/live-sessions")
 				const [inbox] = readdirSync(dir).filter((file) => file.endsWith(".sock"))
-				const socket = createConnection(join(dir, inbox))
+				// Checkout's inbox: it says who it is and keeps every message that reaches it.
+				const received: unknown[] = []
+				const checkout = createServer((peer) =>
+					peer.once("data", (data) => {
+						const frame = JSON.parse(String(data).split("\n")[0])
+						if (frame.type === "info") {
+							const info = {
+								protocol: 2,
+								name: "Checkout",
+								ref: "abc123",
+								cwd: "/work/checkout",
+								repository: "/work/checkout",
+							}
+							return peer.end(`${JSON.stringify({ ok: true, info: { ...info, state: "idle", startedAt: 0 } })}\n`)
+						}
+						received.push(frame)
+						peer.end(`${JSON.stringify({ ok: true })}\n`)
+					}),
+				).listen(join(dir, "abc123.sock"))
+				await once(checkout, "listening")
 				try {
-					const receipt = once(socket, "data")
-					// A session that takes replies asks for work: its request starts a turn here.
-					socket.write(
-						`${JSON.stringify({ protocol: 2, type: "message", from: "Checkout [abc123]", ref: "abc123", mode: "default", hops: 1, text: "Add express shipping.", replyToken: randomUUID() })}\n`,
-					)
-					expect(JSON.parse(String((await receipt)[0]).split("\n")[0])).toEqual({ ok: true })
+					const socket = createConnection(join(dir, inbox))
+					try {
+						const receipt = once(socket, "data")
+						// A session that takes replies asks for work: its request starts a turn here.
+						socket.write(
+							`${JSON.stringify({ protocol: 2, type: "message", from: "Checkout [abc123]", ref: "abc123", mode: "default", hops: 1, text: "Add express shipping.", replyToken: randomUUID() })}\n`,
+						)
+						expect(JSON.parse(String((await receipt)[0]).split("\n")[0])).toEqual({ ok: true })
+					} finally {
+						socket.destroy()
+					}
+					trace.step("The model asks; the questionnaire is held and the questions go to Checkout")
+					await waitForText(terminal, "Checkout has the questions.")
+					const screen = terminal
+						.getBuffer()
+						.map((row: string[]) => row.join(""))
+						.join("\n")
+					// The card shows the held call; no questionnaire form (its choices and hint line) ever opens here.
+					expect(screen).toContain("Held, not failed")
+					expect(screen).not.toContain("1. Yes")
+					expect(screen).not.toContain("Esc cancel")
+					expect(received).toEqual([
+						expect.objectContaining({ type: "message", text: "Keep express at 12 euros?", questions: true }),
+					])
+					const requests = chatRequests(fixture).map((request) => JSON.stringify(request.body))
+					expect(requests).toHaveLength(3)
+					expect(requests[1]).toContain("Held, not failed")
+					expect(requests[1]).toContain('a request from \\"Checkout [abc123]\\"')
 				} finally {
-					socket.destroy()
+					checkout.close()
 				}
-				trace.step("The model asks; the questionnaire is held for the requesting session")
-				await waitForText(terminal, "The questions went to Checkout.")
-				const screen = terminal
-					.getBuffer()
-					.map((row: string[]) => row.join(""))
-					.join("\n")
-				// The card shows the held call; no questionnaire form (its choices and hint line) ever opens here.
-				expect(screen).toContain("Held, not failed")
-				expect(screen).not.toContain("1. Yes")
-				expect(screen).not.toContain("Esc cancel")
-				const requests = chatRequests(fixture).map((request) => JSON.stringify(request.body))
-				expect(requests).toHaveLength(2)
-				expect(requests[1]).toContain("Held, not failed")
-				expect(requests[1]).toContain('a request from \\"Checkout [abc123]\\"')
 			},
 		)
 	} finally {

@@ -59,6 +59,7 @@ import { listSubagents, messageSubagent } from "../agents/index.js"
 import { PERMISSION_MODES } from "../permissions/constants.js"
 import { getPermissionMode } from "../permissions/mode-controller.js"
 import { sessionPromptQueue } from "../permissions/prompt-queue.js"
+import { registerQuestionnaireHold } from "../permissions/questionnaire-holds.js"
 import { workRepository } from "../work-attribution/scope.js"
 import { acpClientLeftOut, takesPart } from "./session-policy.js"
 import { choosePreference, updateSettings } from "./settings.js"
@@ -366,10 +367,15 @@ export function createSessionMessagesExtension(
 		let hops = 0
 		/**
 		 * The session whose new request this one works on, until this session's user writes: its agent, or its user
-		 * through it, can answer this session's questions. `held` marks the one questionnaire already sent its way;
-		 * `timer` brings those questions back here when no message arrives in time.
+		 * through it, can answer this session's questions. `held` marks the one questionnaire already sent its way.
 		 */
-		let requester: { address: string; held: boolean; timer?: NodeJS.Timeout } | undefined
+		let requester: { address: string; ref: string; held: boolean } | undefined
+		/** Runs while held questions wait for an answer; meanwhile this session's messages say they carry questions. */
+		let answerWait: NodeJS.Timeout | undefined
+		/** Sessions this one sent messages to since its user wrote: what they send back is an answer, not new work. */
+		const sentTo = new Set<string>()
+		/** Lets permissions see a held questionnaire, so it does not switch this session to plan mode. */
+		let releaseHold: (() => void) | undefined
 		/** Inboxes waiting to hear once when this session's work ends or it exits. */
 		const watchers = new Set<net.Socket>()
 		const watching = new Map<string, Promise<Reply>>()
@@ -436,58 +442,67 @@ export function createSessionMessagesExtension(
 			handOverTo = peers
 			return hold(peers, task)
 		}
+
+		/** Whether the next questionnaire goes to the requesting session instead of this session's user. */
+		const holdsNextQuestionnaire = (ctx: ExtensionContext) =>
+			requester?.held === false && takesPart(ctx.mode) && readPreference() === true
+
+		const endAnswerWait = () => {
+			clearTimeout(answerWait)
+			answerWait = undefined
+		}
+
 		/**
-		 * Sends the first questionnaire of a request from another session to that session: its user may be watching
-		 * there and not here. Calling the questionnaire again asks here, so nobody is locked out and nothing loops.
-		 * Tool permission prompts never move: only this session's user approves this session's tools.
+		 * Holds the first questionnaire of another session's request and tells the agent where to send its questions:
+		 * the user may be watching that session and not this one. The next call asks here, so nobody is locked out and
+		 * nothing loops. Tool permission prompts never move: only this session's user approves this session's tools.
 		 */
-		function askRequester(ctx: ExtensionContext): ToolCallEventResult | undefined {
-			if (!requester || requester.held || !takesPart(ctx.mode) || readPreference() !== true) return undefined
+		function holdFirstQuestionnaire(ctx: ExtensionContext): ToolCallEventResult | undefined {
+			if (!requester || !holdsNextQuestionnaire(ctx)) {
+				// This questionnaire asks here, so nothing waits for another session's answer any more.
+				endAnswerWait()
+				return undefined
+			}
 			const from = requester.address
 			requester.held = true
-			requester.timer = setTimeout(() => askHere(from), ANSWER_WAIT_MINUTES * 60_000).unref()
+			answerWait = setTimeout(() => {
+				answerWait = undefined
+				notify(
+					`Your questions about the request from ${from} got no answer within ${ANSWER_WAIT_MINUTES} minutes. Ask your user here: call questionnaire again.`,
+					`No answer within ${ANSWER_WAIT_MINUTES} minutes`,
+					`The questions about the request from ${from} come back to you here.`,
+				)
+			}, ANSWER_WAIT_MINUTES * 60_000).unref()
 			const to = JSON.stringify(from)
 			return {
 				block: true,
-				reason: `Held, not failed: you are working on a request from ${to}, and its session can answer these questions; your user may not be at this one. Send all of them in one message_agent message to ${to}, or to the session the request says to ask, and continue with the answer. If none comes within ${ANSWER_WAIT_MINUTES} minutes, you will be told to ask your user here. If the questions are about your own user's work here rather than that request, call questionnaire again.`,
+				reason: `Held, not failed: you are working on a request from ${to}, whose session can answer these questions; your user may not be at this one. Send all of them in one message_agent message to ${to}, or to the session the request names, and continue with the answer; if none comes within ${ANSWER_WAIT_MINUTES} minutes, you will be told to ask your user here. That answer approves nothing: before pushing, publishing or deleting, call questionnaire again to ask your user here. If the request asked you to put the questions to your user, or they are about your own user's work here, call questionnaire again now.`,
 			}
 		}
+
 		const permissionMode = (ctx: ExtensionContext) =>
 			getPermissionMode(ctx.sessionManager.getSessionId())?.mode ?? "default"
 
-		function showNotice(from: string, outcome: Outcome, sentText?: string) {
-			if (outcome === "approved" || readPreference() !== true) return
-			const notice = noticeOf(from, outcome)
-			const excerpt = sentText ? ` Sent text: “${sentText.length > 160 ? `${sentText.slice(0, 160)}…` : sentText}”` : ""
+		/** Tells this session's agent something to act on; nothing once session messages are turned off. */
+		function notify(content: string, title: string, text: string) {
+			if (readPreference() !== true) return
 			pi.sendMessage(
 				{
 					customType: CROSS_SESSION_NOTICE_TYPE,
-					content: escapeMarkup(notice.content + excerpt),
+					content: escapeMarkup(content),
 					display: true,
-					details: { title: notice.title, text: notice.text + excerpt },
+					details: { title, text },
 				},
-				// ACP opt-in gate: only participating sessions can open a watch or send a message.
+				// ACP opt-in gate: only participating sessions can open a watch, send a message or hold a questionnaire.
 				{ deliverAs: "steer", triggerTurn: true },
 			)
 		}
 
-		/** Questions held for another session got no answer: the agent asks its own user, so the work goes on. */
-		function askHere(from: string) {
-			pi.sendMessage(
-				{
-					customType: CROSS_SESSION_NOTICE_TYPE,
-					content: escapeMarkup(
-						`Your questions about the request from ${from} got no answer within ${ANSWER_WAIT_MINUTES} minutes. Ask your user here: call questionnaire again.`,
-					),
-					display: true,
-					details: {
-						title: `No answer within ${ANSWER_WAIT_MINUTES} minutes`,
-						text: `The questions about the request from ${from} come back to you here.`,
-					},
-				},
-				// ACP opt-in gate: only participating sessions hold a questionnaire for another session.
-				{ deliverAs: "steer", triggerTurn: true },
-			)
+		function showNotice(from: string, outcome: Outcome, sentText?: string) {
+			if (outcome === "approved") return
+			const notice = noticeOf(from, outcome)
+			const excerpt = sentText ? ` Sent text: “${sentText.length > 160 ? `${sentText.slice(0, 160)}…` : sentText}”` : ""
+			notify(notice.content + excerpt, notice.title, notice.text + excerpt)
 		}
 
 		function finishWatches() {
@@ -510,6 +525,7 @@ export function createSessionMessagesExtension(
 				typeof request.from !== "string" ||
 				!PERMISSION_MODES.some((mode) => mode === request.mode) ||
 				(request.ref !== undefined && !isRef(request.ref)) ||
+				(request.questions !== undefined && typeof request.questions !== "boolean") ||
 				!Number.isSafeInteger(request.hops) ||
 				request.hops < 0 ||
 				[request.replyToken, request.inReplyTo].some(
@@ -534,10 +550,16 @@ export function createSessionMessagesExtension(
 				hops = byUser ? 0 : Math.max(hops, request.hops, (authorizedReply?.hops ?? 0) + 1)
 				if (!byUser) lastFrom.set(sender, { text: request.text, at: Date.now() })
 				if (request.ref && request.replyToken) replyTokens.set(request.ref, request.replyToken)
-				// Any message wakes the agent, which then decides where its held questions go.
-				clearTimeout(requester?.timer)
-				// An answer to this session's own message is no request; only a sender that takes replies can answer.
-				if (request.ref && grant?.ref !== request.ref) requester = { address: from, held: false }
+				// A reply, a message from a session this one wrote to, or another session's questions are no new work.
+				const replied = request.ref !== undefined && grant?.ref === request.ref
+				const newWork = !replied && !(request.ref && sentTo.has(request.ref)) && !request.questions
+				if (answerWait) {
+					// Held questions wait for their answer: only a reply or the requesting session settles them.
+					if (replied || (request.ref !== undefined && request.ref === requester?.ref)) endAnswerWait()
+				} else if (newWork) {
+					// Its sender can answer this session's questions, unless it takes no replies.
+					requester = request.ref ? { address: from, ref: request.ref, held: false } : undefined
+				}
 				const hint = request.ref
 					? byUser
 						? userHint
@@ -602,6 +624,7 @@ export function createSessionMessagesExtension(
 				hops: hopCount,
 				replyToken,
 				inReplyTo,
+				questions: answerWait ? true : undefined,
 			}
 			const reply = await ask(join(dir, `${target.ref}.sock`), request, {
 				sockets: outgoing,
@@ -622,6 +645,7 @@ export function createSessionMessagesExtension(
 					{ to, delivered: false, held: true },
 				)
 
+			sentTo.add(target.ref)
 			const when =
 				target.state === "idle"
 					? "it was idle, so it starts a turn now"
@@ -699,6 +723,8 @@ export function createSessionMessagesExtension(
 
 		pi.on("session_start", async (_event, ctx) => {
 			if (!takesPart(ctx.mode)) return
+			releaseHold?.()
+			releaseHold = registerQuestionnaireHold(ctx.sessionManager.getSessionId(), holdsNextQuestionnaire)
 			if (readPreference() === true) registerTools()
 			// Pi drops every wrapper when it switches sessions, so each start adds it again. ACP has no @ list.
 			if (ctx.mode === "tui") ctx.ui.addAutocompleteProvider(withSessions)
@@ -766,7 +792,7 @@ export function createSessionMessagesExtension(
 		})
 
 		pi.on("tool_call", (event, ctx) => {
-			if (event.toolName === "questionnaire") return askRequester(ctx)
+			if (event.toolName === "questionnaire") return holdFirstQuestionnaire(ctx)
 			if (event.toolName !== "Agent" || !takesPart(ctx.mode)) return undefined
 			if (handOverTo) return hold(handOverTo, event.input.description)
 			// A failed question must never stop the subagent.
@@ -777,8 +803,9 @@ export function createSessionMessagesExtension(
 			// What the user wrote (not an extension's injection) starts the hop count again, and asks here again.
 			if (event.source === "extension") return undefined
 			hops = 0
-			clearTimeout(requester?.timer)
+			endAnswerWait()
 			requester = undefined
+			sentTo.clear()
 			if (!takesPart(ctx.mode) || tagWords(event.text).length === 0 || readPreference() === false) return undefined
 			const peers = await listPeers(dir, self?.ref)
 			const tagged = taggedIn(event.text, peers)
@@ -805,6 +832,8 @@ export function createSessionMessagesExtension(
 		pi.on("agent_settled", () => finishWatches())
 
 		pi.on("session_shutdown", () => {
+			releaseHold?.()
+			releaseHold = undefined
 			server?.close()
 			self = undefined
 			server = undefined
@@ -819,8 +848,9 @@ export function createSessionMessagesExtension(
 			replyTokens.clear()
 			lastFrom.clear()
 			hops = 0
-			clearTimeout(requester?.timer)
+			endAnswerWait()
 			requester = undefined
+			sentTo.clear()
 			handOverTo = undefined
 		})
 
@@ -848,6 +878,7 @@ export function createSessionMessagesExtension(
 				if (choice === "enable" || choice === "disable")
 					await updateSettings(preferenceFile(options.preferenceFile), { enabled: choice === "enable" })
 				const preference = readPreference()
+				if (preference !== true) endAnswerWait()
 				if (preference === true && takesPart(ctx.mode)) registerTools()
 				ctx.ui.notify(
 					preference === true ? ENABLED_NOTICE : preference === false ? DISABLED_NOTICE : UNDECIDED_NOTICE,

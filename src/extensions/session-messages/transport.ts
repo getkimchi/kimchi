@@ -44,6 +44,8 @@ export type Request =
 			hops: number
 			replyToken?: string
 			inReplyTo?: string
+			/** Marks a session's held questions: no new work, so the receiver holds none of its own for that session. */
+			questions?: boolean
 	  }
 export type Reply =
 	| { ok: true; info?: SessionInfo; held?: boolean; idle?: boolean; watching?: boolean }
