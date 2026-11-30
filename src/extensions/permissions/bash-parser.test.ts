@@ -5,6 +5,10 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import type { ParsedBash, Redirect, Stage } from "./bash-model.js"
 import { MAX_COMMAND_LENGTH, parseBash } from "./bash-parser.js"
 
+// About 130 ms locally, but up to 350 ms on shared CI runners with parallel
+// workers. The budget catches super-linear blowup, which takes seconds.
+const LARGE_INPUT_BUDGET_MS = 1000
+
 async function importFreshParser() {
 	vi.resetModules()
 	return import("./bash-parser.js")
@@ -451,17 +455,17 @@ describe("parseBash model", () => {
 		["unmatched brackets", "[".repeat(MAX_COMMAND_LENGTH - "echo ".length)],
 		["unmatched braces", "{".repeat(MAX_COMMAND_LENGTH - "echo ".length)],
 		["repeated commas", "{a,".repeat(Math.floor((MAX_COMMAND_LENGTH - "echo ".length) / 3))],
-	])("parses near-limit %s in under 200 ms", (_name, word) => {
+	])("parses near-limit %s within the large-input budget", (_name, word) => {
 		const command = `echo ${word}`
 		const start = performance.now()
 		const parsed = parseBash(command)
 		const elapsed = performance.now() - start
 		console.log(`parseBash ${_name}: ${command.length} UTF-16 code units, ${elapsed.toFixed(1)} ms`)
 		expect(parsed).not.toBeNull()
-		expect(elapsed).toBeLessThan(200)
+		expect(elapsed).toBeLessThan(LARGE_INPUT_BUDGET_MS)
 	})
 
-	it("parses a near-64-KiB command in under 200 ms", () => {
+	it("parses a near-64-KiB command within the large-input budget", () => {
 		const unit = "echo a && "
 		const command = `${unit.repeat(Math.floor((MAX_COMMAND_LENGTH - "echo a".length) / unit.length))}echo a`
 		const start = performance.now()
@@ -471,7 +475,7 @@ describe("parseBash model", () => {
 			`parseBash large input: ${command.length} UTF-16 code units, ${parsed?.statements.length} statements, ${elapsed.toFixed(1)} ms`,
 		)
 		expect(parsed?.statements.length).toBeGreaterThan(6000)
-		expect(elapsed).toBeLessThan(200)
+		expect(elapsed).toBeLessThan(LARGE_INPUT_BUDGET_MS)
 	})
 })
 
