@@ -1,3 +1,4 @@
+export type { ReviewAgentRunMetric, ReviewModelUsage } from "./agent-metrics.js"
 export type { ReviewCheckDefinition } from "./check-config.js"
 export { discoverPackageReviewChecks } from "./check-config.js"
 export type {

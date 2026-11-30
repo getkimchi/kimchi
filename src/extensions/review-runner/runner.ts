@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { resolve } from "node:path"
 import type { Api, Model } from "@earendil-works/pi-ai"
@@ -6,6 +7,7 @@ import { type RunOptions, type RunResult, runAgent, type ToolActivity } from "..
 import { prepareAgentSessionFile } from "../agents/manager/session-file.js"
 import type { LifetimeUsage } from "../agents/manager/usage.js"
 import type { SubagentType, ThinkingLevel } from "../agents/personas/types.js"
+import { writeReviewAgentMetric } from "../review-panel/output.js"
 import {
 	createReconciliationSubmissionExtension,
 	REVIEW_RECONCILIATION_TOOL,
@@ -14,6 +16,7 @@ import type { SemanticReconciliation } from "../review-panel/types.js"
 import { createReviewSubmitExtension } from "../review-submit/index.js"
 import { DEFAULT_WRITER_LIMIT } from "../review-submit/store.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
+import { createReviewAgentMetric, isReviewAgentSubmission, type ReviewAgentRunMetric } from "./agent-metrics.js"
 import type { ReviewCheckDefinition } from "./check-config.js"
 import { ReviewCheckQueue } from "./checks.js"
 import {
@@ -58,6 +61,9 @@ export interface ReviewAgentResult extends RunResult {
 	execution: ReviewExecutionController
 	/** Structured output when a verifier uses submit_reconciliation. */
 	reconciliation?: SemanticReconciliation
+	sessionId?: string
+	sessionFile?: string
+	metric: ReviewAgentRunMetric
 }
 
 export type ReviewAgentSpawner = (request: {
@@ -93,6 +99,8 @@ const defaultSpawner: ReviewAgentSpawner = ({ ctx, type, prompt, options }) => r
 
 export class ReviewRunner {
 	readonly checkQueue: ReviewCheckQueue
+	private readonly runId = randomUUID()
+	private metricSequence = 0
 	private readonly active = new Map<string, AbortController>()
 	private readonly activeRuns = new Map<string, Promise<ReviewAgentResult>>()
 	private cleanupPromise?: Promise<void>
@@ -215,6 +223,9 @@ export class ReviewRunner {
 		kind?: "verifier",
 	): Promise<ReviewAgentResult> {
 		const reconciliationBridge: { value?: SemanticReconciliation } = {}
+		const startedAt = Date.now()
+		let firstSubmittedAt: number | undefined
+		let sessionId: string | undefined
 		let sessionFile: string | undefined
 		let sessionDir: string | undefined
 		try {
@@ -223,6 +234,7 @@ export class ReviewRunner {
 			if (parentSessionDir && parentSessionFile && existsSync(parentSessionFile)) {
 				const role = kind === "verifier" ? "review:reconciliation" : `review:${options.id}`
 				const prepared = prepareAgentSessionFile(parentSessionDir, parentSessionFile, this.options.ctx.cwd, role)
+				sessionId = prepared?.sessionId
 				sessionFile = prepared?.sessionFile
 				sessionDir = parentSessionDir
 			}
@@ -250,6 +262,10 @@ export class ReviewRunner {
 		}
 		const spawnOptions: RunOptions = {
 			...options.agent,
+			onToolActivity: (activity) => {
+				if (firstSubmittedAt === undefined && isReviewAgentSubmission(activity)) firstSubmittedAt = Date.now()
+				options.agent?.onToolActivity?.(activity)
+			},
 			...(sessionFile ? { sessionFile, sessionDir } : {}),
 			pi: this.options.pi,
 			cwd: worktree.path,
@@ -273,18 +289,69 @@ export class ReviewRunner {
 				...(kind === "verifier" ? [createReconciliationSubmissionExtension(reconciliationBridge)] : []),
 			],
 		}
-		const result = await (this.options.spawnAgent ?? defaultSpawner)({
-			ctx: this.options.ctx,
-			type: options.type ?? "General-Purpose",
-			prompt: options.prompt,
-			options: spawnOptions,
+		let result: RunResult
+		try {
+			result = await (this.options.spawnAgent ?? defaultSpawner)({
+				ctx: this.options.ctx,
+				type: options.type ?? "General-Purpose",
+				prompt: options.prompt,
+				options: spawnOptions,
+			})
+		} catch (error) {
+			await this.persistMetricBestEffort(
+				createReviewAgentMetric({
+					runId: this.runId,
+					sequence: ++this.metricSequence,
+					writer: options.id,
+					...(kind ? { kind } : {}),
+					worktree,
+					...(sessionId ? { sessionId } : {}),
+					...(sessionFile ? { sessionFile } : {}),
+					startedAt,
+					endedAt: Date.now(),
+					...(firstSubmittedAt === undefined ? {} : { firstSubmittedAt }),
+					error,
+				}),
+			)
+			throw error
+		}
+		const metric = createReviewAgentMetric({
+			runId: this.runId,
+			sequence: ++this.metricSequence,
+			writer: options.id,
+			...(kind ? { kind } : {}),
+			worktree,
+			...(sessionId ? { sessionId } : {}),
+			...(sessionFile ? { sessionFile } : {}),
+			startedAt,
+			endedAt: Date.now(),
+			...(firstSubmittedAt === undefined ? {} : { firstSubmittedAt }),
+			result,
 		})
+		await this.persistMetricBestEffort(metric)
 		return {
 			...result,
 			writer: options.id,
 			worktree,
 			execution,
+			...(sessionId ? { sessionId } : {}),
+			...(sessionFile ? { sessionFile } : {}),
+			metric,
 			...(reconciliationBridge.value === undefined ? {} : { reconciliation: reconciliationBridge.value }),
+		}
+	}
+
+	private async persistMetricBestEffort(metric: ReviewAgentRunMetric): Promise<void> {
+		try {
+			await writeReviewAgentMetric(this.options.outputDir, metric)
+		} catch (error) {
+			const code =
+				typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
+					? ` (${error.code.slice(0, 32)})`
+					: ""
+			console.warn(
+				`[review-runner] Could not save metrics for ${metric.writer.slice(0, 80)} attempt ${metric.sequence}${code}; continuing without this metric.`,
+			)
 		}
 	}
 

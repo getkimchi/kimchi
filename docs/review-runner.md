@@ -54,7 +54,9 @@ detectReviewNetworkBoundary(): Promise<ReviewNetworkBoundary | undefined>
 ```
 
 `ReviewAgentResult` includes the ordinary `RunResult`, writer ID, worktree, and
-execution controller. Worktrees include private scratch/HOME/build/cache paths.
+execution controller. `firstSubmittedAt` records the first accepted submission, not a rejected attempt.
+An accepted terminal submission is successful: its deliberate trailing abort does not become a stop reason or error.
+Worktrees include private scratch/HOME/build/cache paths.
 Reviewer leases are bounded by `concurrency`; setup/removal is serialized per
 repository. The dedicated check worktree does not consume a reviewer slot.
 Base and head checks use separate worktrees and evidence keys.

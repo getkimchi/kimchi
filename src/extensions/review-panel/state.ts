@@ -236,6 +236,8 @@ export function createInitialPanelState(
 
 export async function loadReviewPanelState(outputDir: string): Promise<ReviewPanelRunState> {
 	const value: unknown = JSON.parse(await readFile(reviewPanelPaths(outputDir).statePath, "utf8"))
+	// Metrics live in independent attempt artifacts, including for late-settling children.
+	if (object(value)) value.agents = undefined
 	assertState(value)
 	assertCoverage(value.coverage)
 	return value

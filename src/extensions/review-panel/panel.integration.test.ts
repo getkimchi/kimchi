@@ -23,7 +23,7 @@ import { submitFinding, submitReply } from "../review-submit/store.js"
 import { parseReviewTargetArgs } from "../review-targets/parser.js"
 import { resolveReviewTarget } from "../review-targets/resolve.js"
 import type { ExplicitReviewRequest, ResolvedReviewTarget } from "../review-targets/types.js"
-import { reviewPanelPaths } from "./output.js"
+import { readReviewAgentMetrics, reviewAgentMetricPath, reviewPanelPaths } from "./output.js"
 import { runReviewPanel, wrapUpReviewPanel } from "./panel.js"
 import { ReviewPanelStateStore } from "./state.js"
 import type { ReviewPanelDroppedUsage, ReviewPanelProgress, RunReviewPanelOptions } from "./types.js"
@@ -321,7 +321,7 @@ function deferred<T>() {
 function completedRunResult(stopReason: AssistantMessage["stopReason"] = "stop"): RunResult {
 	return {
 		responseText: "completed",
-		session: { messages: [{ role: "assistant", stopReason }] } as unknown as RunResult["session"],
+		session: { messages: [{ ...baseMessage(), stopReason }] } as unknown as RunResult["session"],
 		aborted: false,
 		steered: false,
 	}
@@ -352,7 +352,7 @@ function validVerifierResponse(candidateId = "spec-1"): string {
 function createUsageSession() {
 	const listeners = new Set<AgentSessionEventListener>()
 	const session = {
-		messages: [{ role: "assistant", stopReason: "stop" }],
+		messages: [{ ...baseMessage(), stopReason: "stop" }],
 		subscribe(listener: AgentSessionEventListener) {
 			listeners.add(listener)
 			return () => listeners.delete(listener)
@@ -552,6 +552,28 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 			new Set(requests.filter((request) => request.agent !== "reconciliation").map((request) => request.agent)),
 		).toEqual(new Set(["spec", "standards", "operational", "adversarial"]))
 		expect(usageWriters).toEqual(new Set(["spec", "standards", "operational", "adversarial", "reconciliation"]))
+		const agents = await readReviewAgentMetrics(outputDir)
+		expect(agents).toHaveLength(5)
+		expect(new Set(agents.map((metric) => metric.writer))).toEqual(
+			new Set(["spec", "standards", "operational", "adversarial", "reconciliation"]),
+		)
+		expect(agents.filter((metric) => metric.role === "lens")).toHaveLength(4)
+		expect(agents.filter((metric) => metric.role === "verifier")).toHaveLength(1)
+		for (const metric of agents) {
+			expect(metric).not.toHaveProperty("sessionId")
+			expect(metric).not.toHaveProperty("sessionFile")
+			if (metric.role === "lens") expect(metric.firstSubmittedAt).toBeDefined()
+			else expect(metric).not.toHaveProperty("firstSubmittedAt")
+			expect(metric.stopReason).toBe("stop")
+			expect(metric.turnsUsed).toBeGreaterThan(0)
+			expect(metric.maxTurns).toBe(5)
+			expect(metric.models.length).toBeGreaterThan(0)
+			expect(metric.durationMs).toBeGreaterThanOrEqual(0)
+			expect(metric.durationSeconds).toBe(metric.durationMs / 1000)
+			expect(statSync(reviewAgentMetricPath(outputDir, metric)).mode & 0o777).toBe(0o600)
+		}
+		const persisted = JSON.parse(readFileSync(reviewPanelPaths(outputDir).statePath, "utf8")) as Record<string, unknown>
+		expect(persisted).not.toHaveProperty("agents")
 	})
 
 	it("wraps up with expected identity through symlink aliases", async () => {
@@ -767,6 +789,11 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 			new Set(requests.filter((request) => request.agent !== "reconciliation").map((request) => request.agent)),
 		).toEqual(new Set(["spec", "standards"]))
 
+		const agents = await readReviewAgentMetrics(outputDir)
+		expect(agents).toHaveLength(2)
+		expect(agents.every((metric) => metric.role === "lens")).toBe(true)
+		expect(agents.every((metric) => metric.stopReason === "aborted")).toBe(true)
+		const agentsBeforeWrap = structuredClone(agents)
 		const requestCountBeforeWrap = requests.length
 		const firstWrap = await wrapUpReviewPanel({
 			ctx,
@@ -783,6 +810,7 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 			checkDefinitions: [],
 			executionPolicy: { mode: "headless" },
 		})
+		expect(await readReviewAgentMetrics(outputDir)).toEqual(agentsBeforeWrap)
 		const firstBytes = readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")
 		const firstSummaryBytes = readFileSync(reviewPanelPaths(outputDir).summaryPath, "utf8")
 		const secondWrap = await wrapUpReviewPanel({
@@ -795,6 +823,7 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 		})
 		expect(secondWrap.findings.map((finding) => finding.id)).toEqual(firstWrap.findings.map((finding) => finding.id))
 		expect(secondWrap.summary.coverage).toEqual(firstWrap.summary.coverage)
+		expect(await readReviewAgentMetrics(outputDir)).toEqual(agentsBeforeWrap)
 		expect(readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")).toBe(firstBytes)
 		expect(readFileSync(reviewPanelPaths(outputDir).summaryPath, "utf8")).toBe(firstSummaryBytes)
 		expect(requests).toHaveLength(requestCountBeforeWrap)
@@ -872,6 +901,14 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 		expect(result.state.lenses[0]).toMatchObject({ status: "failed", error: expect.stringContaining("provider") })
 		expect(result.state.coverage).toMatchObject({ status: "partial", failed_lenses: 1, unfinished_lenses: ["spec"] })
 		expect(result.summary.body).toContain("Coverage: partial")
+		const agents = await readReviewAgentMetrics(outputDir)
+		expect(agents).toHaveLength(1)
+		expect(agents[0]).toMatchObject({
+			role: "lens",
+			writer: "spec",
+			stopReason: "error",
+			error: "terminal scripted provider failure",
+		})
 	})
 
 	it("marks a non-error reviewer with no accepted submission as failed", async () => {
@@ -879,6 +916,11 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
 		expect(result.state.lenses[0]).toMatchObject({ status: "failed", error: expect.stringContaining("no_submission") })
 		expect(result.state.coverage).toMatchObject({ status: "partial", failed_lenses: 1, unfinished_lenses: ["spec"] })
+		const agents = await readReviewAgentMetrics(outputDir)
+		expect(agents).toHaveLength(1)
+		expect(agents[0]).toMatchObject({ role: "lens", writer: "spec", stopReason: "stop" })
+		expect(agents[0]).not.toHaveProperty("firstSubmittedAt")
+		expect(agents[0]).not.toHaveProperty("error")
 	})
 
 	it.each([
@@ -960,13 +1002,14 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 		const pending = deferred<RunResult>()
 		// Keep the cancellation and closure ratios at 4x without allowing CI
 		// startup and artifact I/O to consume the whole 100ms reserve window.
-		const deadline = Date.now() + 2_400
+		const deadline = Date.now() + 4_000
 		let progressEvents = 0
 		const result = await runReviewPanel(
 			runOptions(ctx, resolvedTarget, {
 				lenses: ["spec"],
 				deadline,
 				finalWriteHeadroomMs: 400,
+				reconciliationReserveMs: 1_000,
 				submitGraceMs: 200,
 				cancellationGraceMs: 200,
 				onProgress: () => {
@@ -997,7 +1040,11 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 		)
 		expect(late.accepted).toBe(true)
 		pending.resolve(completedRunResult())
-		await waitForDelay(100, undefined)
+		await pending.promise
+		await vi.waitFor(async () => {
+			expect((await readReviewAgentMetrics(outputDir)).filter((metric) => metric.writer === "spec")).toHaveLength(1)
+		})
+		const lateMetrics = (await readReviewAgentMetrics(outputDir)).filter((metric) => metric.writer === "spec")
 
 		for (const artifact of artifacts) {
 			expect(readFileSync(artifact.path, "utf8"), artifact.path).toBe(artifact.contents)
@@ -1025,6 +1072,11 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 			description: "Late reviewer submission after coordinator closure.",
 		})
 		expect(recovered.summary.coverage?.candidate_count).toBe(1)
+		const recoveredMetrics = await readReviewAgentMetrics(outputDir)
+		expect(recoveredMetrics.filter((metric) => metric.writer === "spec")).toEqual(lateMetrics)
+		expect(new Set(recoveredMetrics.map((metric) => reviewAgentMetricPath(outputDir, metric))).size).toBe(
+			recoveredMetrics.length,
+		)
 	})
 
 	it("publishes fallback before D when a verifier observes abort but ignores it", async () => {
@@ -1085,12 +1137,28 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 
 		await waitForDelay(Math.max(0, deadline - Date.now() + 25), undefined)
 		pendingVerifier.resolve({ ...completedRunResult(), responseText: validVerifierResponse() })
+		await pendingVerifier.promise
 		verifierUsage.emit(100, 200)
-		await waitForDelay(100, undefined)
+		await vi.waitFor(async () => {
+			expect((await readReviewAgentMetrics(outputDir)).filter((metric) => metric.role === "verifier")).toHaveLength(1)
+		})
 		expect([paths.findingsPath, paths.summaryPath, paths.statePath].map((path) => readFileSync(path, "utf8"))).toEqual(
 			artifacts,
 		)
 		expect(usageEvents).toHaveLength(usageCount)
+		await wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "late-verifier-wrap-worktrees"),
+			checkDefinitions: [],
+			executionPolicy: { mode: "headless" },
+			deadline: Date.now() + 5000,
+		})
+		const settledMetrics = await readReviewAgentMetrics(outputDir)
+		expect(settledMetrics.filter((metric) => metric.role === "lens")).toHaveLength(1)
+		expect(settledMetrics.filter((metric) => metric.role === "verifier")).toHaveLength(1)
+		expect(settledMetrics).toHaveLength(2)
 	})
 
 	it("rescans late writers at the publication boundary during wrap-up", async () => {

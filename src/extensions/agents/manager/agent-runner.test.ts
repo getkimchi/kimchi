@@ -977,16 +977,25 @@ describe("runAgent — telemetry extension", () => {
 
 	it("stops a session after a caller-accepted terminal tool, but not after a rejected call", async () => {
 		const abortSpy = vi.fn()
+		const toolResults: unknown[] = []
 		let accepted = false
 		const session = makeFakeSession({
 			abortSpy,
 			emitUsage: false,
 			promptAction: async (emit) => {
-				emit({ type: "tool_execution_end", toolName: "submit_verdict" })
+				emit({
+					type: "tool_execution_end",
+					toolName: "submit_verdict",
+					result: { details: { accepted: false } },
+				})
 				await new Promise<void>((resolve) => queueMicrotask(() => resolve()))
 				expect(abortSpy).not.toHaveBeenCalled()
 				accepted = true
-				emit({ type: "tool_execution_end", toolName: "submit_verdict" })
+				emit({
+					type: "tool_execution_end",
+					toolName: "submit_verdict",
+					result: { details: { accepted: true } },
+				})
 				await new Promise<void>((resolve) => queueMicrotask(() => resolve()))
 			},
 		})
@@ -1000,10 +1009,15 @@ describe("runAgent — telemetry extension", () => {
 		const result = await runAgent(ctx as unknown as Parameters<typeof runAgent>[0], "General-Purpose", "verify", {
 			pi: pi as unknown as RunOptions["pi"],
 			shouldTerminateAfterTool: (toolName) => toolName === "submit_verdict" && accepted,
+			onToolActivity: (activity) => {
+				if (activity.status === "completed") toolResults.push(activity.rawOutput)
+			},
 		})
 
 		expect(abortSpy).toHaveBeenCalledOnce()
 		expect(result.aborted).toBe(false)
+		expect(result.acceptedTermination).toBe(true)
+		expect(toolResults).toEqual([{ details: { accepted: false } }, { details: { accepted: true } }])
 	})
 
 	it("emits session_shutdown after prompt completes so telemetry flushes and timers are cleared", async () => {
@@ -1305,6 +1319,126 @@ describe("runAgent — tokenBudget forwarding", () => {
 		])
 		expect(result.aborted).toBe(true)
 		expect(result.abortReason).toBe("token_budget")
+	})
+
+	it("keeps per-model lifetime usage across compaction and a model switch", async () => {
+		const usageEvents: Array<{ input: number; output: number; cacheRead: number; cacheWrite: number }> = []
+		const session = makeFakeSession({
+			statsTokens: { input: 2_500, output: 550, cacheRead: 250, cacheWrite: 25 },
+			events: [
+				{
+					type: "message_end",
+					message: {
+						role: "assistant",
+						provider: "provider-a",
+						model: "model-a",
+						usage: { input: 9_000, output: 1_000, cacheRead: 300, cacheWrite: 40 },
+					},
+				},
+				{
+					type: "compaction_end",
+					aborted: false,
+					reason: "threshold",
+					result: { tokensBefore: 10_000 },
+				},
+				{
+					type: "message_end",
+					message: {
+						role: "assistant",
+						provider: "provider-b",
+						model: "model-b",
+						usage: { input: 2_000, output: 100, cacheRead: 200, cacheWrite: 20 },
+					},
+				},
+				{ type: "turn_end" },
+			],
+		})
+		// Pi projects away the pre-compaction model-A entries; usage must not depend on them.
+		;(session.messages as unknown[]).push({
+			role: "assistant",
+			provider: "provider-b",
+			model: "model-b",
+			content: [],
+			usage: { input: 2_000, output: 100, cacheRead: 200, cacheWrite: 20 },
+			stopReason: "stop",
+		})
+		mockCreateAgentSession.mockResolvedValue({
+			session: session as unknown as Awaited<ReturnType<typeof createAgentSession>>["session"],
+			extensionsResult: { extensions: [], tools: [] } as unknown as Awaited<
+				ReturnType<typeof createAgentSession>
+			>["extensionsResult"],
+		})
+
+		const result = await runAgent(ctx as unknown as Parameters<typeof runAgent>[0], "General-Purpose", "do something", {
+			pi: pi as unknown as RunOptions["pi"],
+			onAssistantUsage: (usage) => usageEvents.push(usage),
+		})
+
+		expect(usageEvents).toEqual([
+			{ input: 9_000, output: 1_000, cacheRead: 300, cacheWrite: 40 },
+			{ input: 2_000, output: 100, cacheRead: 200, cacheWrite: 20 },
+			{ input: 500, output: 450, cacheRead: 50, cacheWrite: 5 },
+		])
+		expect(result.modelUsage).toEqual([
+			{
+				provider: "provider-a",
+				model: "model-a",
+				usage: { input: 9_000, output: 1_000, cacheRead: 300, cacheWrite: 40 },
+			},
+			{
+				provider: "provider-b",
+				model: "model-b",
+				usage: { input: 2_500, output: 550, cacheRead: 250, cacheWrite: 25 },
+			},
+		])
+	})
+
+	it("reports only new usage when a persisted session has prior-attempt totals", async () => {
+		const priorUsage = { input: 700, output: 80, cacheRead: 60, cacheWrite: 6 }
+		const currentUsage = { input: 200, output: 30, cacheRead: 20, cacheWrite: 2 }
+		const statsTokens = { ...priorUsage }
+		const session = makeFakeSession({
+			statsTokens,
+			promptAction: async (emit) => {
+				statsTokens.input = priorUsage.input + currentUsage.input
+				statsTokens.output = priorUsage.output + currentUsage.output
+				statsTokens.cacheRead = priorUsage.cacheRead + currentUsage.cacheRead
+				statsTokens.cacheWrite = priorUsage.cacheWrite + currentUsage.cacheWrite
+				emit({
+					type: "message_end",
+					message: {
+						role: "assistant",
+						provider: "provider-current",
+						model: "model-current",
+						usage: currentUsage,
+					},
+				})
+				emit({ type: "turn_end" })
+			},
+		})
+		mockCreateAgentSession.mockResolvedValue({
+			session: session as unknown as Awaited<ReturnType<typeof createAgentSession>>["session"],
+			extensionsResult: { extensions: [], tools: [] } as unknown as Awaited<
+				ReturnType<typeof createAgentSession>
+			>["extensionsResult"],
+		})
+		const onAssistantUsage = vi.fn()
+
+		const result = await runAgent(ctx as unknown as Parameters<typeof runAgent>[0], "General-Purpose", "do something", {
+			pi: pi as unknown as RunOptions["pi"],
+			sessionFile: join(attributionDir, "existing-session.jsonl"),
+			onAssistantUsage,
+		})
+
+		expect(onAssistantUsage).toHaveBeenCalledOnce()
+		expect(onAssistantUsage).toHaveBeenCalledWith(currentUsage)
+		expect(result.modelUsage).toEqual([
+			{
+				provider: "provider-current",
+				model: "model-current",
+				usage: currentUsage,
+			},
+		])
 	})
 
 	it("does NOT abort when token usage stays below tokenBudget", async () => {
@@ -3350,6 +3484,29 @@ describe("resumeAgent — inactivity steering", () => {
 
 		expect(abortSpy).toHaveBeenCalledOnce()
 		expect(result.aborted).toBe(false)
+	})
+
+	it("subtracts prior session usage when reconciling a resumed turn", async () => {
+		const priorUsage = { input: 700, output: 80, cacheRead: 60, cacheWrite: 6 }
+		const resumedUsage = { input: 200, output: 30, cacheRead: 20, cacheWrite: 2 }
+		const statsTokens = { ...priorUsage }
+		const session = makeFakeSession({
+			emitUsage: false,
+			statsTokens,
+			promptAction: async () => {
+				statsTokens.input = priorUsage.input + resumedUsage.input
+				statsTokens.output = priorUsage.output + resumedUsage.output
+				statsTokens.cacheRead = priorUsage.cacheRead + resumedUsage.cacheRead
+				statsTokens.cacheWrite = priorUsage.cacheWrite + resumedUsage.cacheWrite
+			},
+		})
+		const onAssistantUsage = vi.fn()
+
+		const result = await resumeAgent(session as unknown as AgentSession, "resume prompt", { onAssistantUsage })
+
+		expect(onAssistantUsage).toHaveBeenCalledOnce()
+		expect(onAssistantUsage).toHaveBeenCalledWith(resumedUsage)
+		expect(result.modelUsage).toEqual([])
 	})
 
 	it("charges resume usage from final session stats when message usage is missing", async () => {
