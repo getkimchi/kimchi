@@ -44,7 +44,7 @@ export type Request =
 			hops: number
 			replyToken?: string
 			inReplyTo?: string
-			/** Marks a session's held questions: no new work, so the receiver holds none of its own for that session. */
+			/** Marks the message that carries a session's held questions: the receiver asks its own user about them. */
 			questions?: boolean
 	  }
 export type Reply =

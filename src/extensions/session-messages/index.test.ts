@@ -200,20 +200,27 @@ describe("session-messages", () => {
 			vi
 				.mocked(session.harness.sendMessage)
 				.mock.calls.filter(([message]) => message.customType === CROSS_SESSION_NOTICE_TYPE)
-		/**
-		 * a1 asks a2 for work and a2 holds its first questionnaire for a1. The wait runs on a fake clock installed after
-		 * the request is delivered; a test that sends during the wait keeps that clock on real time, so the transport's
-		 * deadlines fire as they do live.
-		 */
-		async function holdQuestions(sendsDuringWait = false) {
+		/** a1, a2 and a3, with a1's request delivered to a2. */
+		async function threeSessions() {
 			const dir = tempDir()
 			const a1 = await startSession(dir, { id: A1, name: "a1" })
 			const a2 = await startSession(dir, { id: A2, name: "a2" })
 			const a3 = await startSession(dir, { id: A3, name: "a3" })
 			await a1.run("message_agent", { to: "a2", message: "Add express shipping." })
+			return { a1, a2, a3 }
+		}
+		/**
+		 * a2 holds its first questionnaire for a1. The wait runs on a fake clock installed after every earlier send; a
+		 * test that sends during the wait keeps that clock on real time, so the transport's deadlines fire as they do live.
+		 */
+		async function hold(a2: Awaited<ReturnType<typeof startSession>>, sendsDuringWait = false) {
 			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: sendsDuringWait })
 			expect(await askQuestions(a2)).toEqual([{ block: true, reason: expect.stringContaining("within 2 minutes") }])
-			return { a1, a2, a3 }
+		}
+		async function holdQuestions(sendsDuringWait = false) {
+			const sessions = await threeSessions()
+			await hold(sessions.a2, sendsDuringWait)
+			return sessions
 		}
 		afterEach(() => {
 			vi.useRealTimers()
@@ -281,13 +288,39 @@ describe("session-messages", () => {
 			expect(await askQuestions(a2)).toEqual([undefined])
 		})
 
-		it("opens the questionnaire here for questions another session forwarded", async () => {
-			const { a2, a3 } = await holdQuestions()
-			vi.useRealTimers()
+		it("keeps waiting when another session replies to an older message", async () => {
+			const { a2, a3 } = await threeSessions()
+			await a2.run("message_agent", { to: "a3", message: "Run the tests." })
+			await hold(a2, true)
+			await a3.run("message_agent", { to: "a2", message: "Tests pass." })
+			vi.advanceTimersByTime(120_000)
+			expect(notices(a2)).toHaveLength(1)
+		})
+
+		it("ends the wait when the user of the session asked answers there with a tag", async () => {
+			const { a2, a3 } = await holdQuestions(true)
 			// The request named a3 as the one to ask.
-			expect(await a2.run("message_agent", { to: "a3", message: "Which price for express?" })).toContain(
-				"Delivered to a3 [000003]",
-			)
+			await a2.run("message_agent", { to: "a3", message: "Which price for express?" })
+			expect(await a3.type("@a2 12 euros.")).toEqual([{ action: "handled" }])
+			vi.advanceTimersByTime(120_000)
+			expect(notices(a2)).toEqual([])
+		})
+
+		it("marks only the message that carries the held questions as questions", async () => {
+			const { a2, a3 } = await holdQuestions(true)
+			await a2.run("message_agent", { to: "a1 [000001]", message: "Which price for express?" })
+			// Independent work for a3 is a new request there, so a3's questions go to a2.
+			await a2.run("message_agent", { to: "a3", message: "Rename the shipping tab." })
+			expect(await askQuestions(a3)).toEqual([
+				{ block: true, reason: expect.stringContaining('a request from "a2 [000002]"') },
+			])
+		})
+
+		it("asks here about questions another session forwarded, even while working on an earlier request", async () => {
+			const { a1, a2, a3 } = await holdQuestions(true)
+			await a1.run("message_agent", { to: "a3", message: "Update the price list." })
+			// The request named a3 as the one to ask.
+			await a2.run("message_agent", { to: "a3", message: "Which price for express?" })
 			expect(await askQuestions(a3)).toEqual([undefined])
 		})
 	})
@@ -301,6 +334,51 @@ describe("session-messages", () => {
 		// No reply to anything now, but a1 sent a2 this work: a1's questions stay with a1's user.
 		await a2.run("message_agent", { to: "a1 [000001]", message: "Also updated the docs." })
 		expect(await askQuestions(a1)).toEqual([undefined])
+	})
+
+	it("takes a user's tag for a new request, even from a session this one wrote to", async () => {
+		const dir = tempDir()
+		const a1 = await startSession(dir, { id: A1, name: "a1" })
+		const a2 = await startSession(dir, { id: A2, name: "a2" })
+		await a2.run("message_agent", { to: "a1", message: "The build is green." })
+		expect(await a1.type("@a2 Add express shipping.")).toEqual([{ action: "handled" }])
+		expect(await askQuestions(a2)).toEqual([
+			{ block: true, reason: expect.stringContaining('a request from "a1 [000001]"') },
+		])
+	})
+
+	it("takes a later message from a session on an older build that held this one's message for no new request", async () => {
+		const dir = tempDir()
+		const a1 = await startSession(dir, { id: A1, name: "a1" })
+		// Sessions still running v1.43.0 hold a new message for their user's approval.
+		const olderSession = net
+			.createServer((socket) =>
+				socket.once("data", (data) => {
+					const request = JSON.parse(String(data).split("\n")[0])
+					if (request.type === "info") {
+						const info = { protocol: 2, name: "a2", ref: "000002", cwd: "/work/a2", repository: "/work/a2" }
+						return socket.end(`${JSON.stringify({ ok: true, info: { ...info, state: "idle", startedAt: 0 } })}\n`)
+					}
+					socket.write(`${JSON.stringify({ ok: true, held: true })}\n`)
+					setTimeout(() => socket.end(`${JSON.stringify({ outcome: "approved" })}\n`), 10)
+				}),
+			)
+			.listen(join(dir, "000002.sock"))
+		await once(olderSession, "listening")
+		try {
+			expect(await a1.run("message_agent", { to: "a2", message: "Add express shipping." })).toContain("for approval")
+			// Its user approved; its agent's update arrives later, as a message of its own.
+			const update = net.createConnection(join(dir, "000001.sock"))
+			update.write(
+				`${JSON.stringify({ protocol: 2, type: "message", from: "a2 [000002]", ref: "000002", mode: "default", hops: 1, text: "Added." })}\n`,
+			)
+			expect(JSON.parse(String((await once(update, "data"))[0]))).toEqual({ ok: true })
+			update.destroy()
+			expect(await askQuestions(a1)).toEqual([undefined])
+		} finally {
+			olderSession.close()
+			await once(olderSession, "close")
+		}
 	})
 
 	it("asks here once a session that takes no replies sends new work", async () => {
