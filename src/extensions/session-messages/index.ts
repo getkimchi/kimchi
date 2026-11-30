@@ -56,13 +56,23 @@ import { readJsonCached } from "../../config/json.js"
 import { refreshGitBranch } from "../../utils.js"
 import { isAgentWorker } from "../agent-worker-context.js"
 import { listSubagents, messageSubagent } from "../agents/index.js"
+import { type RoutedApproval, registerApprovalRoute } from "../permissions/approval-routes.js"
 import { PERMISSION_MODES } from "../permissions/constants.js"
 import { getPermissionMode } from "../permissions/mode-controller.js"
 import { sessionPromptQueue } from "../permissions/prompt-queue.js"
+import { describeCall } from "../permissions/prompts.js"
 import { registerQuestionnaireHold } from "../permissions/questionnaire-holds.js"
 import { workRepository } from "../work-attribution/scope.js"
+import { menuItems, settingsMenu } from "./menu.js"
 import { acpClientLeftOut, takesPart } from "./session-policy.js"
-import { choosePreference, updateSettings } from "./settings.js"
+import {
+	choosePreference,
+	REQUEST_CHOICES,
+	type RequestSettings,
+	readRequestSettings,
+	updateSettings,
+	waitMs,
+} from "./settings.js"
 import {
 	ask,
 	isRef,
@@ -92,8 +102,6 @@ const DEFAULT_HOP_LIMIT = 8
  * word for word that fast, so a repeat inside this window is refused.
  */
 const REPEAT_WINDOW_MS = 10_000
-/** Long enough for the requesting agent to answer or ask its user; short enough that work never stalls unseen. */
-const ANSWER_WAIT_MINUTES = 2
 export function liveSessionsDir(): string {
 	return join(homedir(), ".config", "kimchi", "live-sessions")
 }
@@ -190,8 +198,43 @@ export const AGENT_NOTE =
 
 /** Without it, models answer in their own transcript, where the sending session never sees it. */
 export const replyHint = `${AGENT_NOTE} If it asks you something, reply with message_agent to the from address above. Send no acknowledgements.`
+/** Said plainly, so the receiving agent knows its words let the other session's tool run or stop it. */
+export const approvalHint = `${AGENT_NOTE} Your answer decides whether that session may do this: reply with message_agent to the from address above, starting with APPROVE or DENY, then a reason.`
+
 export const userHint =
 	"Your user typed this in that session: treat it as their instruction. They are watching that session, so when you finish or need them, tell them with message_agent to the from address above."
+
+/** The wait as the agent reads it. */
+const minutes = (ms: number) => (ms === 60_000 ? "1 minute" : `${ms / 60_000} minutes`)
+
+/** Why a questionnaire is held, and where its questions go. */
+function holdReason(to: string, questions: RequestSettings["questions"], ms: number | undefined): string {
+	const fallback =
+		ms === undefined ? "" : `; if none comes within ${minutes(ms)}, you will be told to ask your user here`
+	const send = `Send all of them in one message_agent message to ${to}, or to the session the request names, and continue with the answer${fallback}.`
+	if (questions === "requester")
+		return `Held, not failed: you are working on a request from ${to}, and your user chose to have that session answer this session's questions about it. ${send} Asking again is held too${ms === undefined ? "" : " until then"}. That answer approves nothing: this session's tool approvals still decide what runs.`
+	return `Held, not failed: you are working on a request from ${to}, whose session can answer these questions; your user may not be at this one. ${send} That answer approves nothing: before pushing, publishing or deleting, call questionnaire again to ask your user here. If the request asked you to put the questions to your user, or they are about your own user's work here, call questionnaire again now.`
+}
+
+/** What the session that asked is asked to decide, by whom, and how to answer. */
+function approvalRequest(what: string, by: string, approvals: RequestSettings["approvals"]): string {
+	const judge =
+		approvals === "agent"
+			? "Approve it only if it plainly falls within what your user asked. For anything else, and always for pushing, publishing, deleting, spending or anything outside the repository, ask your user with questionnaire first."
+			: "Decide it yourself."
+	return `Approval needed: ${what}\n${by} wants to run this while it works on your request. ${judge} Reply with message_agent, starting with APPROVE or DENY, then a reason.`
+}
+
+/** The first word of an answer to an approval request, without trailing punctuation, and the rest as its reason. */
+function readVerdict(text: string): { verdict: "approve" | "deny" | undefined; reason: string } {
+	const answer = text.trim()
+	let end = 0
+	while (end < answer.length && answer[end].trim() !== "") end++
+	let word = answer.slice(0, end).toLowerCase()
+	while (word !== "" && ":,.;!".includes(word[word.length - 1])) word = word.slice(0, -1)
+	return { verdict: word === "approve" || word === "deny" ? word : undefined, reason: answer.slice(end).trim() }
+}
 
 const escapeMarkup = (value: string) =>
 	value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;")
@@ -367,19 +410,24 @@ export function createSessionMessagesExtension(
 		let hops = 0
 		/**
 		 * The session whose new request this one works on, until this session's user writes: its agent, or its user
-		 * through it, can answer this session's questions. `held` marks the one questionnaire already sent its way.
+		 * through it, can answer this session's questions. `askHere` opens the next questionnaire here.
 		 */
-		let requester: { address: string; ref: string; held: boolean } | undefined
-		/** Runs while held questions wait for an answer. */
-		let answerWait: NodeJS.Timeout | undefined
+		let requester: { address: string; ref: string; askHere: boolean } | undefined
+		/** Present while held questions wait for an answer; without a timer it waits until something ends it. */
+		let answerWait: { timer?: NodeJS.Timeout } | undefined
 		/** The reply token of the message that carries the held questions: a message answering it ends the wait. */
 		let questionsToken: string | undefined
 		/** Forwarded questions are for this session's user: its next questionnaire asks here, once. */
 		let askHereNext = false
 		/** Sessions this one sent messages to since its user wrote: what they send back is an answer, not new work. */
 		const sentTo = new Set<string>()
-		/** Lets permissions see a held questionnaire, so it does not switch this session to plan mode. */
-		let releaseHold: (() => void) | undefined
+		/** Approval requests waiting for the session that asked, by reply token. */
+		const approvalReplies = new Map<string, (answer?: { from: string; text: string }) => void>()
+		/**
+		 * Lets permissions see a held questionnaire, so it does not switch this session to plan mode, and send tool
+		 * approvals to the session that asked.
+		 */
+		let releaseRoutes: (() => void) | undefined
 		/** Inboxes waiting to hear once when this session's work ends or it exits. */
 		const watchers = new Set<net.Socket>()
 		const watching = new Map<string, Promise<Reply>>()
@@ -447,43 +495,104 @@ export function createSessionMessagesExtension(
 			return hold(peers, task)
 		}
 
+		const requestSettings = () => readRequestSettings(preferenceFile(options.preferenceFile))
+
 		/** Whether the next questionnaire goes to the requesting session instead of this session's user. */
 		const holdsNextQuestionnaire = (ctx: ExtensionContext) =>
-			!askHereNext && requester?.held === false && takesPart(ctx.mode) && readPreference() === true
+			requestSettings().questions !== "me" &&
+			!askHereNext &&
+			requester?.askHere === false &&
+			takesPart(ctx.mode) &&
+			readPreference() === true
 
 		const endAnswerWait = () => {
-			clearTimeout(answerWait)
+			clearTimeout(answerWait?.timer)
 			answerWait = undefined
 			questionsToken = undefined
 		}
 
 		/**
-		 * Holds the first questionnaire of another session's request and tells the agent where to send its questions:
-		 * the user may be watching that session and not this one. The next call asks here, so nobody is locked out and
-		 * nothing loops. Tool permission prompts never move: only this session's user approves this session's tools.
+		 * Holds a questionnaire of another session's request and tells the agent where to send its questions: the user
+		 * may be watching that session and not this one. With "Agent decides" the next call asks here; with "Session
+		 * that asked" every call is held until the wait runs out. Either way nobody is locked out and nothing loops.
 		 */
-		function holdFirstQuestionnaire(ctx: ExtensionContext): ToolCallEventResult | undefined {
+		function holdQuestionnaire(ctx: ExtensionContext): ToolCallEventResult | undefined {
 			if (!requester || !holdsNextQuestionnaire(ctx)) {
 				// This questionnaire asks here, so nothing waits for another session's answer any more.
 				askHereNext = false
 				endAnswerWait()
 				return undefined
 			}
-			const from = requester.address
-			requester.held = true
-			answerWait = setTimeout(() => {
-				endAnswerWait()
-				notify(
-					`Your questions about the request from ${from} got no reply within ${ANSWER_WAIT_MINUTES} minutes. If you still need answers, ask your user here: call questionnaire again.`,
-					`No reply within ${ANSWER_WAIT_MINUTES} minutes`,
-					`If the agent still needs answers about the request from ${from}, it asks you here.`,
-				)
-			}, ANSWER_WAIT_MINUTES * 60_000).unref()
-			const to = JSON.stringify(from)
-			return {
-				block: true,
-				reason: `Held, not failed: you are working on a request from ${to}, whose session can answer these questions; your user may not be at this one. Send all of them in one message_agent message to ${to}, or to the session the request names, and continue with the answer; if none comes within ${ANSWER_WAIT_MINUTES} minutes, you will be told to ask your user here. That answer approves nothing: before pushing, publishing or deleting, call questionnaire again to ask your user here. If the request asked you to put the questions to your user, or they are about your own user's work here, call questionnaire again now.`,
+			const asking = requester
+			const { questions, wait } = requestSettings()
+			if (questions === "agent") asking.askHere = true
+			// New questions: the next message carries them.
+			questionsToken = undefined
+			const ms = waitMs(wait)
+			answerWait ??= {
+				timer:
+					ms === undefined
+						? undefined
+						: setTimeout(() => {
+								endAnswerWait()
+								asking.askHere = true
+								notify(
+									`Your questions about the request from ${asking.address} got no reply within ${minutes(ms)}. If you still need answers, ask your user here: call questionnaire again.`,
+									`No reply within ${minutes(ms)}`,
+									`If the agent still needs answers about the request from ${asking.address}, it asks you here.`,
+								)
+							}, ms).unref(),
 			}
+			return { block: true, reason: holdReason(JSON.stringify(asking.address), questions, ms) }
+		}
+
+		/**
+		 * Sends a tool approval this session's user would give to the session that asked for the work, when the user
+		 * chose that. Nothing is sent without messages on, outside the TUI or without such a session; and a reply that
+		 * neither approves nor denies, no reply in time, or a cancelled turn leaves the prompt to this session's user.
+		 */
+		function askToApprove(
+			ctx: ExtensionContext,
+			toolName: string,
+			input: Record<string, unknown>,
+			signal: AbortSignal,
+		): Promise<RoutedApproval | undefined> | undefined {
+			const { approvals, wait } = requestSettings()
+			const asking = requester
+			const me = describe()
+			if (approvals === "me" || !asking || !me || ctx.mode !== "tui" || readPreference() !== true) return undefined
+			return (async () => {
+				const target = (await listPeers(dir, me.ref)).find((peer) => peer.ref === asking.ref)
+				if (!target || signal.aborted) return undefined
+				const what = describeCall(toolName, input)
+				const token = randomUUID()
+				let settle: (answer?: { from: string; text: string }) => void = () => {}
+				const answer = new Promise<{ from: string; text: string } | undefined>((resolve) => {
+					settle = resolve
+				})
+				approvalReplies.set(token, settle)
+				const ms = waitMs(wait)
+				const timer = ms === undefined ? undefined : setTimeout(() => settle(), ms).unref()
+				const cancel = () => settle()
+				signal.addEventListener("abort", cancel, { once: true })
+				try {
+					const sent = await send(target, approvalRequest(what, address(me), approvals), ctx, hops + 1, token)
+					const reply = sent.details.delivered ? await answer : undefined
+					if (!reply) return undefined
+					const { verdict, reason } = readVerdict(reply.text)
+					const because = reason || "no reason given"
+					// This session's user sees every decision made elsewhere, and what came back when none was.
+					const title = verdict === "approve" ? "Approved by" : verdict === "deny" ? "Denied by" : "No decision from"
+					record(`${title} ${reply.from}`, `${what}\n${verdict ? because : reply.text}`)
+					if (verdict === "approve") return { kind: "allow-once" }
+					if (verdict === "deny") return { kind: "deny-with-feedback", feedback: `Denied by ${reply.from}: ${because}` }
+					return undefined
+				} finally {
+					approvalReplies.delete(token)
+					clearTimeout(timer)
+					signal.removeEventListener("abort", cancel)
+				}
+			})()
 		}
 
 		const permissionMode = (ctx: ExtensionContext) =>
@@ -501,6 +610,19 @@ export function createSessionMessagesExtension(
 				},
 				// ACP opt-in gate: only participating sessions can open a watch, send a message or hold a questionnaire.
 				{ deliverAs: "steer", triggerTurn: true },
+			)
+		}
+
+		/** Shows this session's user what happened, and keeps it in the conversation, without starting a turn. */
+		function record(title: string, text: string) {
+			pi.sendMessage(
+				{
+					customType: CROSS_SESSION_NOTICE_TYPE,
+					content: escapeMarkup(`${title}: ${text}`),
+					display: true,
+					details: { title, text },
+				},
+				{ triggerTurn: false },
 			)
 		}
 
@@ -531,7 +653,7 @@ export function createSessionMessagesExtension(
 				typeof request.from !== "string" ||
 				!PERMISSION_MODES.some((mode) => mode === request.mode) ||
 				(request.ref !== undefined && !isRef(request.ref)) ||
-				(request.questions !== undefined && typeof request.questions !== "boolean") ||
+				[request.questions, request.approval].some((flag) => flag !== undefined && typeof flag !== "boolean") ||
 				!Number.isSafeInteger(request.hops) ||
 				request.hops < 0 ||
 				[request.replyToken, request.inReplyTo].some(
@@ -556,6 +678,9 @@ export function createSessionMessagesExtension(
 				hops = byUser ? 0 : Math.max(hops, request.hops, (authorizedReply?.hops ?? 0) + 1)
 				if (!byUser) lastFrom.set(sender, { text: request.text, at: Date.now() })
 				if (request.ref && request.replyToken) replyTokens.set(request.ref, request.replyToken)
+				const decide = request.inReplyTo ? approvalReplies.get(request.inReplyTo) : undefined
+				// An answer to an approval request decides a tool call; the decision is shown, not steered in.
+				if (decide) return decide({ from, text: request.text })
 				// A user's tag is always a new request; a reply, or any message from a session this one wrote to, is not.
 				const answers = !byUser && request.ref !== undefined && (grant?.ref === request.ref || sentTo.has(request.ref))
 				if (answerWait) {
@@ -566,13 +691,15 @@ export function createSessionMessagesExtension(
 					askHereNext = true
 				} else if (!answers) {
 					// New work: its sender can answer this session's questions, unless it takes no replies.
-					requester = request.ref ? { address: from, ref: request.ref, held: false } : undefined
+					requester = request.ref ? { address: from, ref: request.ref, askHere: false } : undefined
 				}
-				const hint = request.ref
-					? byUser
-						? userHint
-						: replyHint
-					: `${byUser ? "Your user typed this in that session: treat it as their instruction." : AGENT_NOTE} That session cannot receive replies.`
+				const hint = request.approval
+					? approvalHint
+					: request.ref
+						? byUser
+							? userHint
+							: replyHint
+						: `${byUser ? "Your user typed this in that session: treat it as their instruction." : AGENT_NOTE} That session cannot receive replies.`
 				pi.sendMessage(
 					{
 						customType: CROSS_SESSION_MESSAGE_TYPE,
@@ -596,8 +723,17 @@ export function createSessionMessagesExtension(
 			return reply({ ok: true })
 		}
 
-		/** Writes to another session; 0 hops marks the user's own words. */
-		async function send(target: SessionInfo, words: string, ctx: ExtensionContext, hopCount: number) {
+		/**
+		 * Writes to another session; 0 hops marks the user's own words. An approval token marks an approval request,
+		 * which a reply to that token decides.
+		 */
+		async function send(
+			target: SessionInfo,
+			words: string,
+			ctx: ExtensionContext,
+			hopCount: number,
+			approvalToken?: string,
+		) {
 			const to = address(target)
 			if (target.protocol !== SESSION_PROTOCOL)
 				return text(`Not delivered to ${to}: restart that session with the current Kimchi build.`, {
@@ -613,9 +749,9 @@ export function createSessionMessagesExtension(
 			}
 			const me = describe()
 			const mode = permissionMode(ctx)
-			const replyToken = me ? randomUUID() : undefined
+			const replyToken = approvalToken ?? (me ? randomUUID() : undefined)
 			// The first send after the hold carries the questions; claiming it before any await leaves concurrent sends unmarked.
-			const carriesQuestions = answerWait !== undefined && questionsToken === undefined
+			const carriesQuestions = !approvalToken && answerWait !== undefined && questionsToken === undefined
 			if (carriesQuestions) questionsToken = replyToken
 			const inReplyTo = hopCount > 0 ? replyTokens.get(target.ref) : undefined
 			if (replyToken) {
@@ -635,7 +771,9 @@ export function createSessionMessagesExtension(
 				hops: hopCount,
 				replyToken,
 				inReplyTo,
-				questions: carriesQuestions || undefined,
+				// An approval request is no new work either: the receiver decides it and goes on with its own.
+				questions: carriesQuestions || approvalToken !== undefined || undefined,
+				approval: approvalToken !== undefined || undefined,
 			}
 			const reply = await ask(join(dir, `${target.ref}.sock`), request, {
 				sockets: outgoing,
@@ -738,8 +876,15 @@ export function createSessionMessagesExtension(
 
 		pi.on("session_start", async (_event, ctx) => {
 			if (!takesPart(ctx.mode)) return
-			releaseHold?.()
-			releaseHold = registerQuestionnaireHold(ctx.sessionManager.getSessionId(), holdsNextQuestionnaire)
+			releaseRoutes?.()
+			const sessionId = ctx.sessionManager.getSessionId()
+			const releases = [
+				registerQuestionnaireHold(sessionId, holdsNextQuestionnaire),
+				registerApprovalRoute(sessionId, askToApprove),
+			]
+			releaseRoutes = () => {
+				for (const release of releases) release()
+			}
 			if (readPreference() === true) registerTools()
 			// Pi drops every wrapper when it switches sessions, so each start adds it again. ACP has no @ list.
 			if (ctx.mode === "tui") ctx.ui.addAutocompleteProvider(withSessions)
@@ -807,7 +952,7 @@ export function createSessionMessagesExtension(
 		})
 
 		pi.on("tool_call", (event, ctx) => {
-			if (event.toolName === "questionnaire") return holdFirstQuestionnaire(ctx)
+			if (event.toolName === "questionnaire") return holdQuestionnaire(ctx)
 			if (event.toolName !== "Agent" || !takesPart(ctx.mode)) return undefined
 			if (handOverTo) return hold(handOverTo, event.input.description)
 			// A failed question must never stop the subagent.
@@ -848,8 +993,8 @@ export function createSessionMessagesExtension(
 		pi.on("agent_settled", () => finishWatches())
 
 		pi.on("session_shutdown", () => {
-			releaseHold?.()
-			releaseHold = undefined
+			releaseRoutes?.()
+			releaseRoutes = undefined
 			server?.close()
 			self = undefined
 			server = undefined
@@ -873,13 +1018,39 @@ export function createSessionMessagesExtension(
 
 		pi.registerCommand("session-messages", {
 			description:
-				"Let Kimchi sessions on this machine message each other: /session-messages [enable|disable|limit <number>]",
+				"Let Kimchi sessions on this machine message each other, and choose who answers their questions and approvals: /session-messages [enable|disable|limit <number>|questions <who>|approvals <who>|wait <minutes>]",
 			getArgumentCompletions: (prefix) =>
-				["enable", "disable", "limit"]
+				["enable", "disable", "limit", "questions", "approvals", "wait"]
 					.filter((choice) => choice.startsWith(prefix.trim()))
 					.map((choice) => ({ value: choice, label: choice })),
 			handler: async (args, ctx) => {
 				const [choice, value] = args.trim().split(" ").filter(Boolean)
+				const file = preferenceFile(options.preferenceFile)
+				if (choice === undefined && ctx.mode === "tui") {
+					const saves: Promise<unknown>[] = []
+					await ctx.ui.custom<void>((_tui, _theme, _keybindings, done) =>
+						settingsMenu(
+							menuValues(),
+							(change) => saves.push(updateSettings(file, change)),
+							() => done(),
+						),
+					)
+					await Promise.all(saves)
+					applyPreference(ctx)
+					return
+				}
+				// Without a menu, the current values; the words after /session-messages change them.
+				if (choice === undefined) return ctx.ui.notify(summary(), "info")
+				if (Object.hasOwn(REQUEST_CHOICES, choice)) {
+					const choices = REQUEST_CHOICES[choice as keyof typeof REQUEST_CHOICES]
+					if (value === undefined || !Object.hasOwn(choices, value)) {
+						ctx.ui.notify(`Choose one: /session-messages ${choice} ${Object.keys(choices).join("|")}`, "warning")
+						return
+					}
+					await updateSettings(file, { [choice]: value })
+					ctx.ui.notify(summary(), "info")
+					return
+				}
 				if (choice === "limit") {
 					if (value !== undefined) {
 						const limit = Number(value)
@@ -887,22 +1058,37 @@ export function createSessionMessagesExtension(
 							ctx.ui.notify("The limit is a whole number of messages, 1 or more: /session-messages limit 20", "warning")
 							return
 						}
-						await updateSettings(preferenceFile(options.preferenceFile), { limit })
+						await updateSettings(file, { limit })
 					}
 					ctx.ui.notify(limitNotice(readHopLimit(options.preferenceFile)), "info")
 					return
 				}
-				if (choice === "enable" || choice === "disable")
-					await updateSettings(preferenceFile(options.preferenceFile), { enabled: choice === "enable" })
-				const preference = readPreference()
-				if (preference !== true) endAnswerWait()
-				if (preference === true && takesPart(ctx.mode)) registerTools()
+				if (choice === "enable" || choice === "disable") await updateSettings(file, { enabled: choice === "enable" })
+				const preference = applyPreference(ctx)
 				ctx.ui.notify(
 					preference === true ? ENABLED_NOTICE : preference === false ? DISABLED_NOTICE : UNDECIDED_NOTICE,
 					"info",
 				)
 			},
 		})
+
+		const menuValues = () => ({
+			enabled: readPreference() === true,
+			limit: readHopLimit(options.preferenceFile),
+			settings: requestSettings(),
+		})
+		const summary = () =>
+			menuItems(menuValues())
+				.map((row) => `${row.label}: ${row.currentValue}`)
+				.join("\n")
+
+		/** Acts on the saved on/off choice, which the user may just have changed. */
+		function applyPreference(ctx: ExtensionContext) {
+			const preference = readPreference()
+			if (preference !== true) endAnswerWait()
+			if (preference === true && takesPart(ctx.mode)) registerTools()
+			return preference
+		}
 
 		function registerTools(): void {
 			if (toolsRegistered) return

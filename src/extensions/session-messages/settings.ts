@@ -2,11 +2,56 @@ import { mkdirSync } from "node:fs"
 import { dirname } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { lock } from "proper-lockfile"
-import { readJson, writeJson } from "../../config/json.js"
+import { readJson, readJsonCached, writeJson } from "../../config/json.js"
+
+/** Who answers a session's questions while it works on another session's request; the words its menu shows. */
+export const QUESTION_CHOICES = { agent: "Agent decides", requester: "Session that asked", me: "Me here" }
+/** Who answers a session's tool permission prompts while it works on another session's request. */
+export const APPROVAL_CHOICES = { me: "Me", requester: "Session that asked", agent: "Agent decides" }
+/** How long a question or approval sent to another session waits before this session's user is asked. */
+export const WAIT_CHOICES = { "1": "1 min", "2": "2 min", "5": "5 min", never: "Never" }
+
+/** Each setting's choices, keyed by its field in the settings file, which is also its /session-messages word. */
+export const REQUEST_CHOICES = { questions: QUESTION_CHOICES, approvals: APPROVAL_CHOICES, wait: WAIT_CHOICES }
+
+export interface RequestSettings {
+	questions: keyof typeof QUESTION_CHOICES
+	approvals: keyof typeof APPROVAL_CHOICES
+	wait: keyof typeof WAIT_CHOICES
+}
+
+/**
+ * The 2-minute default is long enough for the requesting agent to answer or ask its user, and short enough that work
+ * never stalls unseen.
+ */
+const DEFAULT_REQUEST_SETTINGS: RequestSettings = { questions: "agent", approvals: "me", wait: "2" }
+
+/** A key of `choices`, or `fallback` for anything else, so a hand-edited file never breaks a session. */
+export function choiceOf<T extends string>(choices: Record<T, string>, value: unknown, fallback: T): T {
+	return typeof value === "string" && Object.hasOwn(choices, value) ? (value as T) : fallback
+}
+
+export function readRequestSettings(path: string): RequestSettings {
+	let saved: Record<string, unknown> = {}
+	try {
+		saved = readJsonCached(path)
+	} catch {
+		// Unreadable settings mean the defaults, like a missing file.
+	}
+	const defaults = DEFAULT_REQUEST_SETTINGS
+	return {
+		questions: choiceOf(QUESTION_CHOICES, saved.questions, defaults.questions),
+		approvals: choiceOf(APPROVAL_CHOICES, saved.approvals, defaults.approvals),
+		wait: choiceOf(WAIT_CHOICES, saved.wait, defaults.wait),
+	}
+}
+
+/** The wait in milliseconds; undefined keeps waiting. */
+export const waitMs = (wait: RequestSettings["wait"]) => (wait === "never" ? undefined : Number(wait) * 60_000)
 
 export async function updateSettings(
 	path: string,
-	values: { enabled?: boolean; limit?: number },
+	values: { enabled?: boolean; limit?: number } & Partial<RequestSettings>,
 	onlyIfUndecided = false,
 ) {
 	mkdirSync(dirname(path), { recursive: true })

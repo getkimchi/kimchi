@@ -46,6 +46,8 @@ export type Request =
 			inReplyTo?: string
 			/** Marks the message that carries a session's held questions: the receiver asks its own user about them. */
 			questions?: boolean
+			/** Asks the receiver to decide one of the sender's tool calls; its reply decides. */
+			approval?: boolean
 	  }
 export type Reply =
 	| { ok: true; info?: SessionInfo; held?: boolean; idle?: boolean; watching?: boolean }

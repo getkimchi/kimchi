@@ -54,6 +54,7 @@ import { TODO_TOOL_NAMES } from "../todos/tool.js"
 import { COST_PER_PR_RESOURCE_ID } from "../work-attribution/resource.js"
 import { flushWorkSummaries, readWorkRecords } from "../work-attribution/summary.js"
 import { createWorkAttributionExtension, getWorkId, setWorkId } from "../work-attribution.js"
+import { registerApprovalRoute } from "./approval-routes.js"
 import { classifyToolCall } from "./classifier.js"
 import { resetClassifierBreakerForTests } from "./classifier-breaker.js"
 import {
@@ -7480,6 +7481,60 @@ describe("permissions:tool_decision emissions", () => {
 		expect(decisions).toEqual([
 			expect.objectContaining({ decision: "accept", sourceDetail: "questionnaire_promotion" }),
 		])
+	})
+
+	describe("a prompt another session decides", () => {
+		const write = () => tcall("write", { path: "src/shipping.ts", content: "x" })
+		/** A session in default mode whose prompts `route` decides first. */
+		async function routed(route: Parameters<typeof registerApprovalRoute>[1]) {
+			vi.mocked(isIdeConnected).mockReturnValue(false)
+			const harness = createPermissionsHarness(["write"])
+			const decisions = collectDecisions(harness)
+			await harness.fire("session_start", {}, createMockContext([]))
+			setPermissionMode(TEST_SESSION_ID, { mode: "default", source: "runtime", initiatedBy: "user" })
+			return { harness, decisions, release: registerApprovalRoute(TEST_SESSION_ID, route) }
+		}
+
+		it("runs a call the other session approves, with no prompt here, recorded like an approval here", async () => {
+			const { harness, decisions, release } = await routed(async () => ({ kind: "allow-once" }))
+			try {
+				const ctx = createMockContext([])
+				expect(await harness.fire("tool_call", write(), ctx)).toBeUndefined()
+				expect(ctx.ui.select).not.toHaveBeenCalled()
+				expect(decisions).toEqual([expect.objectContaining({ decision: "accept", sourceDetail: "allow_once" })])
+			} finally {
+				release()
+			}
+		})
+
+		it("blocks a call the other session denies, with its reason", async () => {
+			const { harness, release } = await routed(async () => ({
+				kind: "deny-with-feedback",
+				feedback: "Denied by a1 [000001]: not before the review.",
+			}))
+			try {
+				const ctx = createMockContext([])
+				expect(await harness.fire("tool_call", write(), ctx)).toEqual({
+					block: true,
+					reason:
+						"The user declined this action before execution and said: Denied by a1 [000001]: not before the review.",
+				})
+				expect(ctx.ui.select).not.toHaveBeenCalled()
+			} finally {
+				release()
+			}
+		})
+
+		it("shows the prompt here when no decision comes", async () => {
+			const { harness, release } = await routed(async () => undefined)
+			try {
+				const ctx = createMockContext(["Yes — just this call"])
+				expect(await harness.fire("tool_call", write(), ctx)).toBeUndefined()
+				expect(ctx.ui.select).toHaveBeenCalledTimes(1)
+			} finally {
+				release()
+			}
+		})
 	})
 
 	it("IDE diff-viewer deferral emits nothing", async () => {

@@ -43,7 +43,7 @@ test("takes peer messages without a dialog while a questionnaire is open, in arr
 				},
 			},
 			async (fixture, trace) => {
-				terminal.submit("/session-messages")
+				terminal.submit("/session-messages enable")
 				await waitForText(terminal, "Sessions on this machine can message each other.")
 				terminal.submit("Ask me about the label.")
 				await waitForText(terminal, "1. Yes", { full: false })
@@ -123,7 +123,7 @@ test("holds the questionnaire of another session's request, and the agent sends 
 				},
 			},
 			async (fixture, trace) => {
-				terminal.submit("/session-messages")
+				terminal.submit("/session-messages enable")
 				await waitForText(terminal, "Sessions on this machine can message each other.")
 				const dir = join(home, ".config/kimchi/live-sessions")
 				const [inbox] = readdirSync(dir).filter((file) => file.endsWith(".sock"))

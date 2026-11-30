@@ -27,7 +27,7 @@ session; a no is remembered too, so Kimchi does not ask again. Change it any tim
 ```text
 /session-messages enable
 /session-messages disable
-/session-messages        # show the current choice
+/session-messages        # the settings menu in the TUI; elsewhere, the current settings
 ```
 
 Sessions that are already running pick up the change after their current turn. After a
@@ -107,12 +107,23 @@ count per session (not per conversation) keeps a loop among three sessions from 
 past it. The receiver refuses an exact repeat from the same sender for 10 seconds; tagged
 user instructions are exempt.
 
-### Questions
+### Settings
 
-The first questionnaire for another session's request is held. The agent sends the questions with
-`message_agent` to that session, or to the one the request names. With no reply in 2 minutes, it asks its own
-user. Its next questionnaire, and any after its user submits a prompt, opens as usual. A forwarded answer approves
-nothing, and permission prompts never move.
+These settings apply to every session of the profile. The middle three decide who answers a session while it
+works on another session's request.
+
+| Setting | Choices | Default | What it changes |
+| --- | --- | --- | --- |
+| Messages between sessions | On, Off | Asked once | Whether sessions can message each other. |
+| Questions from requests | Agent decides, Session that asked, Me here | Agent decides | Agent decides: the first questionnaire is held, the agent sends its questions with `message_agent` to that session or to the one the request names, and its next questionnaire opens here. Session that asked: every questionnaire is held until the wait runs out. Me here: nothing is held. |
+| Tool approvals | Me, Session that asked, Agent decides | Me | Session that asked: that session's agent answers permission prompts. Agent decides: it answers only what plainly falls within its user's request and asks its user for the rest, always for pushing, publishing, deleting, spending or anything outside the repository. |
+| Wait before asking here | 1 min, 2 min, 5 min, Never | 2 min | How long a question or approval sent away waits before you are asked here. Never waits until an answer, a message from you or a cancelled turn. |
+| Messages in a row | 4, 8, 16, 32 or any number | 8 | Hops before sending waits for a user. |
+
+In the TUI, `/session-messages` opens these as a menu, and each change saves at once. Elsewhere it shows them,
+and `questions agent|requester|me`, `approvals me|requester|agent` or `wait 1|2|5|never` after it changes one.
+A forwarded answer approves nothing. An approval decided elsewhere shows here as "Approved by …" or "Denied by
+…"; any other reply, no reply in time or a cancelled turn shows the prompt here.
 
 ## Permission modes
 

@@ -93,6 +93,7 @@ import { isStaleCtxError } from "../stale-ctx.js"
 import { markHarnessSteer } from "../steer-marker.js"
 import { CONFIRM_TODOS_TOOL_NAME, TODO_TOOL_NAMES } from "../todos/tool.js"
 import { getWorkId, saveToolPlan, tryWorkAttribution } from "../work-attribution.js"
+import { routeApproval } from "./approval-routes.js"
 import { isDocCliCommand, isReadOnlyDocCliCommand, isUnderBundledSkillsDir } from "./bundled-skill-cli.js"
 import { classifyToolCallViaBreaker } from "./classifier-breaker.js"
 import {
@@ -2657,6 +2658,30 @@ function createConfirmAbort(
 	}
 }
 
+/**
+ * Lets another session decide a prompt this session would show (session messages asks the session whose request
+ * this one works on). Its decision is recorded like the user's; without one the prompt shows here, so a missing
+ * answer never allows anything.
+ */
+async function decideElsewhere(
+	event: ToolCallEvent,
+	opts: ConfirmOptions,
+	input: Record<string, unknown>,
+	signal: AbortSignal,
+): Promise<{ block: true; reason: string } | "aborted" | undefined | "ask-here"> {
+	const routing = routeApproval(opts.ctx, event.toolName, input, signal)
+	const outcome =
+		routing && (await withPermissionBlocked(opts.pi.events, `Permission: ${event.toolName}`, () => routing))
+	if (!outcome) return "ask-here"
+	opts.pi.events.emit(PERMISSION_EVENTS.AFTER_DECISION, {
+		toolCallId: event.toolCallId,
+		toolName: event.toolName,
+		decision: approvalOutcomeToDecision(outcome),
+	})
+	emitOutcomeDecision(opts.pi, event, opts.permissionMode, outcome.kind)
+	return applyApprovalOutcome(outcome, opts.session)
+}
+
 async function handleConfirm(
 	event: ToolCallEvent,
 	opts: ConfirmOptions,
@@ -2674,6 +2699,8 @@ async function handleConfirm(
 		// on the worker's bus would reach nobody and double the bell when the
 		// worker does have a prompt surface of its own.
 		if (!opts.prompter) {
+			const routed = await decideElsewhere(event, opts, opts.input ?? event.input, abort.signal)
+			if (routed !== "ask-here") return routed
 			opts.pi.events.emit("notification", {
 				notification_type: "permission_prompt",
 				tool_name: event.toolName,
@@ -2735,6 +2762,8 @@ export async function handleCompoundConfirm(
 			emitToolDecision(opts.pi, event, opts.permissionMode, "reject", "no_ui")
 			return { block: true, reason: "No UI to confirm permission" }
 		}
+		const routed = await decideElsewhere(event, opts, event.input, abort.signal)
+		if (routed !== "ask-here") return routed
 
 		opts.pi.events.emit("notification", {
 			notification_type: "permission_prompt",
