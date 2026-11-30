@@ -21,6 +21,12 @@ const KILL_SETTLE_MS = 150
 
 type OwnedProcessDiscovery = (owner: string, rootPid?: number) => Promise<number[]>
 
+export interface ReviewInheritedProcessOperationsOptions {
+	/** Disable legacy discovery/reaping when an outer lifecycle supervisor owns it. */
+	descendantCleanup?: boolean
+	discovery?: OwnedProcessDiscovery
+}
+
 async function ownedProcessIds(owner: string, rootPid?: number): Promise<number[]> {
 	const marker = `${PROCESS_TREE_ENV}=${owner}`
 	if (process.platform === "darwin") {
@@ -235,12 +241,17 @@ async function reapProcessTree(
  * command-group behavior and cleanup. */
 export function reviewInheritedProcessOperations(
 	mode: ReviewExecutionMode,
-	discovery: OwnedProcessDiscovery = ownedProcessIds,
+	options: ReviewInheritedProcessOperationsOptions = {},
 ): BashOperations | undefined {
 	if (mode !== "headless") return undefined
+	const discovery = options.discovery ?? ownedProcessIds
+	const descendantCleanup = options.descendantCleanup !== false
 	return {
-		async exec(command, cwd, { onData, signal, env }) {
+		async exec(command, cwd, { onData, signal, env, timeout }) {
 			if (signal?.aborted) throw new Error("aborted")
+			if (timeout !== undefined && (!Number.isFinite(timeout) || timeout <= 0)) {
+				throw new Error("Invalid timeout: must be a finite number of seconds")
+			}
 			const shell = getShellConfig()
 			try {
 				await access(cwd, constants.F_OK)
@@ -252,7 +263,10 @@ export function reviewInheritedProcessOperations(
 			const child = spawn(shell.shell, commandFromStdin ? shell.args : [...shell.args, command], {
 				cwd,
 				detached: false,
-				env: { ...(env ?? getShellEnv()), [PROCESS_TREE_ENV]: owner },
+				env: {
+					...(env ?? getShellEnv()),
+					...(descendantCleanup ? { [PROCESS_TREE_ENV]: owner } : {}),
+				},
 				stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],
 				windowsHide: true,
 			})
@@ -262,7 +276,23 @@ export function reviewInheritedProcessOperations(
 			}
 			const completion = waitForChildProcess(child)
 			let cleanup: Promise<void> | undefined
+			let timeoutHandle: NodeJS.Timeout | undefined
+			let pipeCleanupHandle: NodeJS.Timeout | undefined
+			let timedOut = false
 			const terminate = (): Promise<void> => {
+				if (!descendantCleanup) {
+					// Only wake the direct root. The outer lifecycle owns all descendants.
+					if (process.platform === "win32") {
+						if (child.pid) killProcessTree(child.pid)
+					} else {
+						child.kill("SIGTERM")
+					}
+					pipeCleanupHandle ??= setTimeout(() => {
+						child.stdout?.destroy()
+						child.stderr?.destroy()
+					}, 500)
+					return Promise.resolve()
+				}
 				if (process.platform === "win32") {
 					if (child.pid) killProcessTree(child.pid)
 					return Promise.resolve()
@@ -273,6 +303,12 @@ export function reviewInheritedProcessOperations(
 			try {
 				child.stdout?.on("data", onData)
 				child.stderr?.on("data", onData)
+				if (timeout !== undefined) {
+					timeoutHandle = setTimeout(() => {
+						timedOut = true
+						void terminate()
+					}, timeout * 1_000)
+				}
 				if (signal) {
 					if (signal.aborted) void terminate()
 					else signal.addEventListener("abort", terminate, { once: true })
@@ -280,12 +316,15 @@ export function reviewInheritedProcessOperations(
 				const exitCode = await completion
 				await terminate()
 				if (signal?.aborted) throw new Error("aborted")
+				if (timedOut) throw new Error(`timeout:${timeout}`)
 				const signalCode = child.signalCode
 				return { exitCode: exitCode ?? (signalCode ? 128 + (osConstants.signals[signalCode] ?? 0) : 1) }
 			} catch (error) {
 				await terminate()
 				throw error
 			} finally {
+				if (timeoutHandle) clearTimeout(timeoutHandle)
+				if (pipeCleanupHandle) clearTimeout(pipeCleanupHandle)
 				signal?.removeEventListener("abort", terminate)
 				child.stdout?.destroy()
 				child.stderr?.destroy()

@@ -7,6 +7,10 @@ import type {
 	ToolCallEvent,
 } from "@earendil-works/pi-coding-agent"
 import { createBashToolDefinition, createLocalBashOperations } from "@earendil-works/pi-coding-agent"
+import {
+	type CommandCleanupObservation,
+	createCommandProcessLifecycleOperations,
+} from "../../shared/command-process-lifecycle.js"
 import { isInSandboxCluster } from "../../utils/sandbox.js"
 import { acquireHeadlessCommandSlot } from "./headless-command-limit.js"
 import { reviewInheritedProcessOperations } from "./inherited-process-operations.js"
@@ -122,6 +126,8 @@ export interface ReviewCommandRecord {
 	network: ReviewNetworkMode
 	networkBoundary?: ReviewNetworkBoundary["kind"]
 	approval: "not-requested" | ReviewApprovalStatus
+	/** Present when a command process was actually attempted. */
+	cleanup?: CommandCleanupObservation
 }
 
 export interface ReviewExecutionController extends ReviewPermissionPolicy {
@@ -585,6 +591,20 @@ async function withCommandSlot<T>(
 	}
 }
 
+function lifecycleOperations(
+	controller: ReviewExecutionController,
+	onCleanup: (observation: CommandCleanupObservation) => void,
+	override?: BashOperations,
+): BashOperations {
+	const inherited = override
+		? undefined
+		: reviewInheritedProcessOperations(controller.mode, { descendantCleanup: false })
+	return createCommandProcessLifecycleOperations(override ?? inherited ?? createLocalBashOperations(), {
+		onCleanup,
+		processGroup: inherited ? "inherited" : override ? "unknown" : "owned",
+	})
+}
+
 export async function executeReviewCommand(
 	controller: ReviewExecutionController,
 	request: ReviewCommandRequest & { operations?: BashOperations; outputLimit?: number },
@@ -592,6 +612,7 @@ export async function executeReviewCommand(
 	const startedAt = Date.now()
 	let output = ""
 	const outputLimit = request.outputLimit ?? REVIEW_COMMAND_OUTPUT_LIMIT
+	let cleanup: CommandCleanupObservation | undefined
 	let preparation: Awaited<ReturnType<typeof prepareReviewCommand>> | undefined
 	try {
 		request.signal?.throwIfAborted()
@@ -599,8 +620,7 @@ export async function executeReviewCommand(
 		if ("status" in preparation) return preparation
 		request.signal?.throwIfAborted()
 		const ready = preparation
-		const operations =
-			request.operations ?? reviewInheritedProcessOperations(controller.mode) ?? createLocalBashOperations()
+		const operations = lifecycleOperations(controller, (observation) => (cleanup = observation), request.operations)
 		const result = await withCommandSlot(controller, request.signal, () =>
 			operations.exec(ready.command, request.cwd, {
 				onData: (data) => {
@@ -627,6 +647,7 @@ export async function executeReviewCommand(
 			network: preparation.network,
 			...(preparation.networkBoundary ? { networkBoundary: preparation.networkBoundary } : {}),
 			approval: preparation.approval,
+			...(cleanup ? { cleanup } : {}),
 		}
 		controller.record(record)
 		return record
@@ -647,6 +668,7 @@ export async function executeReviewCommand(
 			network: preparation.network,
 			...(preparation.networkBoundary ? { networkBoundary: preparation.networkBoundary } : {}),
 			approval: preparation.approval,
+			...(cleanup ? { cleanup } : {}),
 		}
 		controller.record(record)
 		return record
@@ -661,11 +683,19 @@ export function createReviewBashToolDefinition(
 	controller: ReviewExecutionController,
 	cwd = controller.worktree.path,
 ): ReturnType<typeof createBashToolDefinition> {
-	const activeCall = new AsyncLocalStorage<string>()
+	interface ActiveCall {
+		toolCallId: string
+		cleanup?: CommandCleanupObservation
+	}
+	const activeCall = new AsyncLocalStorage<ActiveCall>()
+	const operations = lifecycleOperations(controller, (observation) => {
+		const call = activeCall.getStore()
+		if (call) call.cleanup = observation
+	})
 	const base = createBashToolDefinition(cwd, {
-		operations: reviewInheritedProcessOperations(controller.mode),
+		operations,
 		spawnHook: (context) => {
-			const toolCallId = activeCall.getStore()
+			const toolCallId = activeCall.getStore()?.toolCallId
 			return {
 				...context,
 				command: controller.commandForExecution(context.command, toolCallId),
@@ -678,6 +708,7 @@ export function createReviewBashToolDefinition(
 		execute: async (toolCallId, input: BashToolInput, signal, onUpdate, ctx) => {
 			const startedAt = Date.now()
 			const commandCwd = ctx?.cwd ?? cwd
+			const call: ActiveCall = { toolCallId }
 			try {
 				signal?.throwIfAborted()
 				const request: ReviewCommandRequest = {
@@ -713,6 +744,7 @@ export function createReviewBashToolDefinition(
 							: preparation.network === "approved-online"
 								? "approved"
 								: "not-requested",
+					...(call.cleanup ? { cleanup: call.cleanup } : {}),
 				})
 				if ("status" in preparation) {
 					return {
@@ -723,7 +755,7 @@ export function createReviewBashToolDefinition(
 				}
 				try {
 					const result = await withCommandSlot(controller, signal, () =>
-						activeCall.run(toolCallId, () => base.execute(toolCallId, input, signal, onUpdate, ctx)),
+						activeCall.run(call, () => base.execute(toolCallId, input, signal, onUpdate, ctx)),
 					)
 					const exitCode =
 						result.structuredContent &&

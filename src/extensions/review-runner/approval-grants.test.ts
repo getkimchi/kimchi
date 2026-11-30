@@ -55,7 +55,9 @@ describe("single-use approval grants", () => {
 		const executed: string[] = []
 		const operations: BashOperations = {
 			exec: async (command) => {
-				executed.push(command)
+				// The lifecycle backend prefixes a private root-PID write; approval
+				// matching continues to apply to the exact original payload.
+				executed.push(command.slice(command.lastIndexOf("\n") + 1))
 				return { exitCode: 0 }
 			},
 		}

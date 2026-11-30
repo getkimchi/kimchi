@@ -429,7 +429,8 @@ console.log("ignored-stdio grandchild passed")`,
 				},
 			},
 		})
-		expect(commands).toEqual([wrapped])
+		// The process-lifecycle adapter prepends its private root-PID write.
+		expect(commands.map((actual) => actual.slice(actual.lastIndexOf("\n") + 1))).toEqual([wrapped])
 		expect(result).toMatchObject({ status: "passed", network: "offline", networkBoundary: "unshare-net" })
 	})
 

@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { createCommandProcessLifecycleOperations } from "../../shared/command-process-lifecycle.js"
 import { reviewInheritedProcessOperations } from "./inherited-process-operations.js"
 
 const temporaryDirectories: string[] = []
@@ -13,9 +14,9 @@ function alive(pid: number): boolean {
 			process.platform === "linux"
 				? readFileSync(`/proc/${pid}/stat`, "utf8")
 				: execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim()
-		const state = stat.slice(stat.lastIndexOf(")") + 2).trim()[0]
+		const state = process.platform === "linux" ? stat.slice(stat.lastIndexOf(")") + 2).trim()[0] : stat.trim()[0]
 		// kill(pid, 0) also succeeds for a zombie. It is not a live descendant.
-		return state !== "Z"
+		return state !== undefined && state !== "Z"
 	} catch {
 		return false
 	}
@@ -176,8 +177,10 @@ await new Promise((resolve) => setTimeout(resolve, 75))
 				script,
 				`import { writeFileSync } from "node:fs"\nwriteFileSync(process.argv[2], String(process.pid))\nsetInterval(() => {}, 1000)\n`,
 			)
-			const operations = reviewInheritedProcessOperations("headless", async () => {
-				throw new Error("probe_unavailable")
+			const operations = reviewInheritedProcessOperations("headless", {
+				discovery: async () => {
+					throw new Error("probe_unavailable")
+				},
 			})
 			if (!operations) throw new Error("Missing headless process adapter")
 			const controller = new AbortController()
@@ -202,4 +205,49 @@ await new Promise((resolve) => setTimeout(resolve, 75))
 			}
 		},
 	)
+})
+
+describe.skipIf(process.platform === "win32")("lifecycle composition without legacy supervision", () => {
+	function composed(legacyDiscovery: () => Promise<number[]>) {
+		const inherited = reviewInheritedProcessOperations("headless", {
+			descendantCleanup: false,
+			discovery: legacyDiscovery,
+		})
+		if (!inherited) throw new Error("Missing headless process adapter")
+		return createCommandProcessLifecycleOperations(inherited, { processGroup: "inherited", settleMs: 10 })
+	}
+
+	it("completes normally without invoking legacy discovery", async () => {
+		const discovery = vi.fn(() => new Promise<number[]>(() => {}))
+		const started = Date.now()
+		await expect(composed(discovery).exec("true", "/tmp", { onData: () => {} })).resolves.toEqual({ exitCode: 0 })
+		expect(Date.now() - started).toBeLessThan(3_000)
+		expect(discovery).not.toHaveBeenCalled()
+	})
+
+	it("preserves timeout bounds without invoking legacy discovery", async () => {
+		const discovery = vi.fn(() => new Promise<number[]>(() => {}))
+		const started = Date.now()
+		await expect(composed(discovery).exec("/bin/sleep 4", "/tmp", { onData: () => {}, timeout: 0.05 })).rejects.toThrow(
+			"timeout:0.05",
+		)
+		expect(Date.now() - started).toBeLessThan(3_000)
+		expect(discovery).not.toHaveBeenCalled()
+	})
+
+	it("preserves cancellation bounds without invoking legacy discovery", async () => {
+		const discovery = vi.fn(() => new Promise<number[]>(() => {}))
+		const controller = new AbortController()
+		const started = Date.now()
+		const abort = setTimeout(() => controller.abort(), 50)
+		try {
+			await expect(
+				composed(discovery).exec("/bin/sleep 4", "/tmp", { onData: () => {}, signal: controller.signal }),
+			).rejects.toThrow("aborted")
+			expect(Date.now() - started).toBeLessThan(3_000)
+			expect(discovery).not.toHaveBeenCalled()
+		} finally {
+			clearTimeout(abort)
+		}
+	})
 })

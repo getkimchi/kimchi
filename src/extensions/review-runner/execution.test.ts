@@ -3,7 +3,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { BashOperations } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { createToolContext } from "../__mocks__/context.js"
 import {
+	createReviewBashToolDefinition,
 	createReviewExecutionController,
 	executeReviewCommand,
 	isDirectInstallCommand,
@@ -123,9 +125,28 @@ describe("review execution policy", () => {
 			cwd: worktree.path,
 			intendedCheck: "offline script",
 		})
-		expect(result).toMatchObject({ status: "passed", exitCode: 0, network: "offline", approval: "not-requested" })
+		expect(result).toMatchObject({
+			status: "passed",
+			exitCode: 0,
+			network: "offline",
+			approval: "not-requested",
+			cleanup: { status: "clean" },
+		})
 		expect(readFileSync(join(worktree.path, "ran"), "utf8")).toBe("yes")
 		expect(approve).not.toHaveBeenCalled()
+	})
+
+	it("records process cleanup for reviewer bash commands", async () => {
+		const controller = createReviewExecutionController({ mode: "local", worktree, networkBoundary: testBoundary })
+		const bash = createReviewBashToolDefinition(controller)
+		const context = createToolContext({ cwd: worktree.path })
+		await bash.execute("cleanup-record", { command: "true" }, undefined, undefined, context)
+		expect(controller.records).toHaveLength(1)
+		expect(controller.records[0]).toMatchObject({
+			command: "true",
+			status: "passed",
+			cleanup: { status: "clean" },
+		})
 	})
 
 	it("fails a pretend install offline and installs only after one approved online rerun", async () => {
