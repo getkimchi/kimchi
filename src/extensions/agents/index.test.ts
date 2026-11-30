@@ -2211,14 +2211,16 @@ describe("Agent foreground path under mid-run session invalidation", () => {
 		record.completedAt = Date.now()
 		manager.onComplete(record)
 
-		// Without an ACP opt-in, the held original prompt receives this result
-		// directly; no post-turn wake or idle gap is permitted.
 		expect(piMock.api.sendMessage).toHaveBeenCalledWith(
 			expect.objectContaining({
 				customType: "subagent-notification",
 				content: expect.stringContaining("delivered in the original ACP prompt"),
 			}),
-			{ deliverAs: "followUp", triggerTurn: true },
+			{
+				deliverAs: "followUp",
+				// In-prompt delivery without an ACP opt-in, with no post-turn wake or idle gap.
+				triggerTurn: true,
+			},
 		)
 		expect(record.isBackground).toBe(false)
 		expect(vi.getTimerCount()).toBe(0)
