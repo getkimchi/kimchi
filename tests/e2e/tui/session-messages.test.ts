@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { createConnection } from "node:net"
@@ -73,6 +74,74 @@ test("takes peer messages without a dialog while a questionnaire is open, in arr
 				const withMessages = requests.find((body) => body.includes("Check the receipt.")) ?? ""
 				expect(withMessages.indexOf("Check the invoice.")).toBeGreaterThan(-1)
 				expect(withMessages.indexOf("Check the invoice.")).toBeLessThan(withMessages.indexOf("Check the receipt."))
+			},
+		)
+	} finally {
+		rmSync(root, { recursive: true, force: true })
+	}
+})
+
+test("sends the questionnaire of another session's request to that session instead of opening it here", async ({
+	terminal,
+}) => {
+	const root = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "ksm-"))
+	const home = join(root, "home")
+	try {
+		await runKimchiSession(
+			terminal,
+			{
+				artifactName: "session-message-questions",
+				responses: [
+					{
+						toolCalls: [
+							{
+								function: {
+									name: "questionnaire",
+									arguments: JSON.stringify({
+										questions: [{ id: "price", type: "confirm", prompt: "Keep express at 12 euros?" }],
+									}),
+								},
+							},
+						],
+					},
+					{ stream: ["The questions went to Checkout."] },
+				],
+				seedHome: (homeDir) => {
+					symlinkSync(homeDir, home, "dir")
+					writeFileSync(join(homeDir, ".config/kimchi/harness/session-messages.json"), '{"enabled":true}')
+					return { env: { HOME: home } }
+				},
+			},
+			async (fixture, trace) => {
+				terminal.submit("/session-messages")
+				await waitForText(terminal, "Sessions on this machine can message each other.")
+				const dir = join(home, ".config/kimchi/live-sessions")
+				const [inbox] = readdirSync(dir).filter((file) => file.endsWith(".sock"))
+				const socket = createConnection(join(dir, inbox))
+				try {
+					const receipt = once(socket, "data")
+					// A session that takes replies asks for work: its request starts a turn here.
+					socket.write(
+						`${JSON.stringify({ protocol: 2, type: "message", from: "Checkout [abc123]", ref: "abc123", mode: "default", hops: 1, text: "Add express shipping.", replyToken: randomUUID() })}\n`,
+					)
+					expect(JSON.parse(String((await receipt)[0]).split("\n")[0])).toEqual({ ok: true })
+				} finally {
+					socket.destroy()
+				}
+				trace.step("The model asks; the questionnaire is held for the requesting session")
+				await waitForText(terminal, "The questions went to Checkout.")
+				const screen = terminal
+					.getBuffer()
+					.map((row: string[]) => row.join(""))
+					.join("\n")
+				// The card shows the held call; no questionnaire form (its choices and hint line) ever opens here.
+				expect(screen).toContain("Held, not failed")
+				expect(screen).not.toContain("1. Yes")
+				expect(screen).not.toContain("Esc cancel")
+				const requests = chatRequests(fixture).map((request) => JSON.stringify(request.body))
+				expect(requests).toHaveLength(2)
+				expect(requests[1]).toContain("Held, not failed")
+				expect(requests[1]).toContain('a request from \\"Checkout [abc123]\\"')
 			},
 		)
 	} finally {

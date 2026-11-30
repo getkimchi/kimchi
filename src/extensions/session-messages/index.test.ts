@@ -146,7 +146,50 @@ const startSubagent = (session: Awaited<ReturnType<typeof startSession>>, descri
 		session.ctx,
 	)
 
+/** The agent is about to ask its user questions: the tool_call results, one per handler. */
+const askQuestions = (session: Awaited<ReturnType<typeof startSession>>) =>
+	session.harness.emit(
+		"tool_call",
+		{
+			type: "tool_call",
+			toolName: "questionnaire",
+			toolCallId: "ask",
+			input: { questions: [{ id: "price", type: "text", prompt: "Which price?" }] },
+		},
+		session.ctx,
+	)
+
 describe("session-messages", () => {
+	it("sends the first questionnaire of another session's request to that session; asking again asks here", async () => {
+		const dir = tempDir()
+		const a1 = await startSession(dir, { id: A1, name: "a1" })
+		const a2 = await startSession(dir, { id: A2, name: "a2" })
+		// Before any request, questions go to this session's user.
+		expect(await askQuestions(a2)).toEqual([undefined])
+		expect(await a1.run("message_agent", { to: "a2", message: "Add express shipping." })).toContain(
+			"Delivered to a2 [000002]",
+		)
+		expect(await askQuestions(a2)).toEqual([
+			{ block: true, reason: expect.stringContaining('you are working on a request from "a1 [000001]"') },
+		])
+		// Calling it again asks here, so nothing loops and nobody is locked out.
+		expect(await askQuestions(a2)).toEqual([undefined])
+	})
+
+	it("asks here once this session's user writes, and never moves questions to a session that only answered", async () => {
+		const dir = tempDir()
+		const a1 = await startSession(dir, { id: A1, name: "a1" })
+		const a2 = await startSession(dir, { id: A2, name: "a2" })
+		await a1.run("message_agent", { to: "a2", message: "Add express shipping." })
+		await a2.type("Use 12 euros.")
+		expect(await askQuestions(a2)).toEqual([undefined])
+		// a2 answers a1's message: that reply is no request, so a1's questions stay with a1's user.
+		expect(await a2.run("message_agent", { to: "a1 [000001]", message: "Added, at 12 euros." })).toContain(
+			"Delivered to a1 [000001]",
+		)
+		expect(await askQuestions(a1)).toEqual([undefined])
+	})
+
 	it("lists live peers and steers a message into the target, which can reply", async () => {
 		const dir = tempDir()
 		const a1 = await startSession(dir, { id: A1, name: "a1" })

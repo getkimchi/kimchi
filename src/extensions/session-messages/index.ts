@@ -362,6 +362,11 @@ export function createSessionMessagesExtension(
 		let handOverTo: SessionInfo[] | undefined
 		/** Messages between sessions since a user last wrote, up to the one this session works on; 0 once its user writes. */
 		let hops = 0
+		/**
+		 * The session whose new request this one works on, until this session's user writes: its agent, or its user
+		 * through it, can answer this session's questions. `held` marks the one questionnaire already sent its way.
+		 */
+		let requester: { address: string; held: boolean } | undefined
 		/** Inboxes waiting to hear once when this session's work ends or it exits. */
 		const watchers = new Set<net.Socket>()
 		const watching = new Map<string, Promise<Reply>>()
@@ -428,6 +433,20 @@ export function createSessionMessagesExtension(
 			handOverTo = peers
 			return hold(peers, task)
 		}
+		/**
+		 * Sends the first questionnaire of a request from another session to that session: its user may be watching
+		 * there and not here. Calling the questionnaire again asks here, so nobody is locked out and nothing loops.
+		 * Tool permission prompts never move: only this session's user approves this session's tools.
+		 */
+		function askRequester(ctx: ExtensionContext): ToolCallEventResult | undefined {
+			if (!requester || requester.held || !takesPart(ctx.mode) || readPreference() !== true) return undefined
+			requester.held = true
+			const to = JSON.stringify(requester.address)
+			return {
+				block: true,
+				reason: `Held, not failed: you are working on a request from ${to}, and its session can answer these questions; your user may not be at this one. Send all of them to ${to} in one message_agent message and continue with its answer. If they are about your own user's work here rather than that request, call questionnaire again.`,
+			}
+		}
 		const permissionMode = (ctx: ExtensionContext) =>
 			getPermissionMode(ctx.sessionManager.getSessionId())?.mode ?? "default"
 
@@ -491,6 +510,8 @@ export function createSessionMessagesExtension(
 				hops = byUser ? 0 : Math.max(hops, request.hops, (authorizedReply?.hops ?? 0) + 1)
 				if (!byUser) lastFrom.set(sender, { text: request.text, at: Date.now() })
 				if (request.ref && request.replyToken) replyTokens.set(request.ref, request.replyToken)
+				// An answer to this session's own message is no request; only a sender that takes replies can answer.
+				if (request.ref && grant?.ref !== request.ref) requester = { address: from, held: false }
 				const hint = request.ref
 					? byUser
 						? userHint
@@ -719,6 +740,7 @@ export function createSessionMessagesExtension(
 		})
 
 		pi.on("tool_call", (event, ctx) => {
+			if (event.toolName === "questionnaire") return askRequester(ctx)
 			if (event.toolName !== "Agent" || !takesPart(ctx.mode)) return undefined
 			if (handOverTo) return hold(handOverTo, event.input.description)
 			// A failed question must never stop the subagent.
@@ -726,9 +748,10 @@ export function createSessionMessagesExtension(
 		})
 
 		pi.on("input", async (event, ctx) => {
-			// What the user wrote (not an extension's injection) starts the hop count again.
+			// What the user wrote (not an extension's injection) starts the hop count again, and asks here again.
 			if (event.source === "extension") return undefined
 			hops = 0
+			requester = undefined
 			if (!takesPart(ctx.mode) || tagWords(event.text).length === 0 || readPreference() === false) return undefined
 			const peers = await listPeers(dir, self?.ref)
 			const tagged = taggedIn(event.text, peers)
@@ -769,6 +792,7 @@ export function createSessionMessagesExtension(
 			replyTokens.clear()
 			lastFrom.clear()
 			hops = 0
+			requester = undefined
 			handOverTo = undefined
 		})
 
