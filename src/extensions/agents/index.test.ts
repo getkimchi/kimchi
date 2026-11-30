@@ -2059,6 +2059,80 @@ describe("Agent foreground path under mid-run session invalidation", () => {
 		run.resolve("finished after the steer")
 	})
 
+	async function yieldForeground(mode: "tui" | "rpc" = "tui") {
+		const { piMock, manager, live, tool } = setupDeferredForeground()
+		const execPromise = startForegroundExecute(tool, { ...live.ctx, mode }, `call-foreground-follow-up-${mode}`)
+		const record = [...manager._records.values()][0]
+		vi.mocked(live.ctx.hasPendingMessages).mockReturnValue(true)
+		await vi.advanceTimersByTimeAsync(50)
+		const result = await execPromise
+
+		expect(result.content[0]?.text).toContain("Wait released for queued user input")
+		expect(record.status).toBe("running")
+		expect(record.isBackground).toBe(false)
+		return { piMock, manager, record }
+	}
+
+	it("schedules a TUI follow-up for a yielded foreground Agent that completes later", async () => {
+		vi.useFakeTimers()
+		const { piMock, manager, record } = await yieldForeground()
+
+		record.status = "completed"
+		record.result = "finished after the parent turn ended"
+		record.completedAt = Date.now()
+		manager.onComplete(record)
+		expect(piMock.api.sendMessage).not.toHaveBeenCalled()
+
+		await vi.advanceTimersByTimeAsync(200)
+		expect(piMock.api.sendMessage).toHaveBeenCalledWith(
+			expect.objectContaining({
+				customType: "subagent-notification",
+				content: expect.stringContaining("finished after the parent turn ended"),
+			}),
+			{ deliverAs: "followUp", triggerTurn: true },
+		)
+		expect(record.isBackground).toBe(false)
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it("cancels the TUI follow-up for a yielded foreground Agent after its result is consumed", async () => {
+		vi.useFakeTimers()
+		const { piMock, manager, record } = await yieldForeground()
+		record.status = "completed"
+		record.result = "already retrieved"
+		record.completedAt = Date.now()
+		const resultTool = getRegisteredTool(piMock.api as unknown as ReturnType<typeof makeMockPi>, "get_subagent_result")
+
+		manager.onComplete(record)
+		expect(vi.getTimerCount()).toBeGreaterThan(0)
+		const result = await resultTool.execute(
+			"call-consume-yielded-foreground",
+			{ agent_id: record.id, wait: false },
+			undefined,
+			undefined,
+			createToolContext({ mode: "tui" }),
+		)
+		expect(result.content[0]?.text).toContain("already retrieved")
+		expect(record.resultConsumed).toBe(true)
+
+		await vi.advanceTimersByTimeAsync(500)
+		expect(piMock.api.sendMessage).not.toHaveBeenCalled()
+	})
+
+	it("does not start an automatic follow-up for a yielded foreground Agent off the TUI", async () => {
+		vi.useFakeTimers()
+		const { piMock, manager, record } = await yieldForeground("rpc")
+
+		record.status = "completed"
+		record.result = "join remains the caller's responsibility"
+		record.completedAt = Date.now()
+		manager.onComplete(record)
+		await vi.advanceTimersByTimeAsync(500)
+
+		expect(piMock.api.sendMessage).not.toHaveBeenCalled()
+		expect(record.isBackground).toBe(false)
+	})
+
 	it("yields to queued input after session invalidation without reading a stale ctx", async () => {
 		vi.useFakeTimers()
 		const { manager, live, tool } = setupDeferredForeground()

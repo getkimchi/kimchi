@@ -193,8 +193,11 @@ export interface AgentRecord {
 	/** Steering messages queued before the session was ready. */
 	pendingSteers?: string[]
 	/** Foreground Agent returned for queued input; completion still needs
-	 * finalization without becoming a background lifecycle or notification. */
+	 * finalization without becoming a background lifecycle. */
 	foregroundCompletionPending?: boolean
+	/** Whether this yielded foreground completion may wake the TUI parent.
+	 * Captured before the tool wait, safe to carry through session handoff. */
+	foregroundCompletionCanWake?: boolean
 	/** The tool_use_id from the original Agent tool call. */
 	toolCallId?: string
 	/** Original delegated prompt, before manager-added worker protocol text. */

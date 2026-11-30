@@ -39,6 +39,12 @@ when user input is queued, allowing the parent agent to handle the message
 promptly. The child agent continues running and is not detached, aborted, or
 marked complete; its result can still be retrieved with `get_subagent_result`.
 
+On the TUI, completion of a yielded foreground child schedules a cancellable
+follow-up that wakes the parent to retrieve its result. Retrieving the result
+first cancels that follow-up. ACP keeps its existing contract: the parent must
+join the child before ending its turn, because completion does not start a new
+turn automatically.
+
 ## Permissions
 
 Subagent tool calls go through the same permission gate as the main session and

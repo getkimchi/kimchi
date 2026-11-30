@@ -1406,9 +1406,15 @@ export default function (pi: ExtensionAPI) {
 				if (!isError && !completionState.completionPending) void retirePlainRemote(record)
 			}
 
-			// Yielded foreground records need their terminal accounting and
-			// persistence, but stay foreground: never raise a background nudge.
+			// A foreground Agent that yielded for queued input still needs its
+			// result delivered, but stays foreground rather than becoming a
+			// background lifecycle. Reuse the cancellable nudge only on the TUI;
+			// ACP callers re-join before turn end as their contract requires.
 			if (record.isBackground === false) {
+				if (record.foregroundCompletionCanWake && record.visibility !== "system" && !record.resultConsumed) {
+					sendIndividualNudge(record)
+					return
+				}
 				agentActivity.delete(record.id)
 				widget.markFinished(record.id)
 				widget.update()
@@ -2609,6 +2615,9 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 					fgResultReturned = true
 					record.detachResolver = undefined
 					record.foregroundCompletionPending = true
+					// Keep the decision with the record so branch/clone adoption does
+					// not need a stale ctx to determine the completion surface.
+					record.foregroundCompletionCanWake = notificationsReachUser
 					clearInterval(spinnerInterval)
 					const texts = backgroundText(notificationsReachUser)
 					return textResult(
