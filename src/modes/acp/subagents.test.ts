@@ -303,7 +303,7 @@ describe("subagent registry and child projection", () => {
 			content: [],
 		})
 		expect(childMessage.messageId).toEqual(expect.any(String))
-		expect(childMessage.senderMessageId).toEqual(expect.any(String))
+		expect(childMessage).not.toHaveProperty("senderMessageId")
 		expect(updates[1]).toMatchObject({
 			sessionId: "native-child",
 			update: {
