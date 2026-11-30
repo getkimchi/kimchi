@@ -101,8 +101,11 @@ describe("questionnaire held for another session", () => {
 	it("returns the instruction for the model and the session for a one-line card, opening no form", async () => {
 		const tool = registeredQuestionnaireTool()
 		const release = registerRequesterHooks("held-session", {
-			questionnaireForAnotherSession: () => true,
-			holdQuestionnaire: () => ({ reason: "Held, not failed: send these to shop.", to: "shop [9968f9]" }),
+			routeQuestionnaire: () => ({ forAnotherSession: true }),
+			takeQuestionnaireRoute: () => ({
+				forAnotherSession: true,
+				held: { reason: "Held, not failed: send these to shop.", to: "shop [9968f9]" },
+			}),
 			routeApproval: () => undefined,
 		})
 		const custom = vi.fn()

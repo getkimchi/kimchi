@@ -18,7 +18,12 @@ import permissionsExtension from "../permissions/index.js"
 import { clearPermissionModeEnv, getPermissionMode, setPermissionMode } from "../permissions/mode-controller.js"
 import { unregisterSessionPermissionFlagController } from "../permissions/mode-controller-registry.js"
 import { sessionPromptQueue } from "../permissions/prompt-queue.js"
-import { type ForwardedCall, holdQuestionnaire, routeApproval } from "../permissions/requester-registry.js"
+import {
+	type ForwardedCall,
+	routeApproval,
+	routeQuestionnaire,
+	takeQuestionnaireRoute,
+} from "../permissions/requester-registry.js"
 import {
 	AGENT_NOTE,
 	approvalHint,
@@ -170,22 +175,32 @@ const startSubagent = (session: Awaited<ReturnType<typeof startSession>>, descri
 		session.ctx,
 	)
 
-/**
- * The agent asks its user questions: permissions see the call (for plan mode), then the questionnaire tool asks
- * whether another session answers them. Undefined means they ask here.
- */
-async function askQuestions(session: Awaited<ReturnType<typeof startSession>>) {
-	await session.harness.emit(
+let questionnaireCalls = 0
+/** The agent calls questionnaire: what the tool_call handlers return, one per handler. */
+const callQuestionnaire = (
+	session: Awaited<ReturnType<typeof startSession>>,
+	toolCallId: string,
+	parentToolCallId?: string,
+) =>
+	session.harness.emit(
 		"tool_call",
 		{
 			type: "tool_call",
 			toolName: "questionnaire",
-			toolCallId: "ask",
+			toolCallId,
+			parentToolCallId,
 			input: { questions: [{ id: "price", type: "text", prompt: "Which price?" }] },
 		},
 		session.ctx,
 	)
-	return holdQuestionnaire(session.ctx)
+/**
+ * The agent asks its user questions: the call is made (permissions see it, for plan mode), then the questionnaire
+ * tool runs with the route decided then. Undefined means they ask here.
+ */
+async function askQuestions(session: Awaited<ReturnType<typeof startSession>>) {
+	const toolCallId = `ask-${++questionnaireCalls}`
+	await callQuestionnaire(session, toolCallId)
+	return takeQuestionnaireRoute(session.ctx, toolCallId)?.held
 }
 
 describe("session-messages", () => {
@@ -547,6 +562,31 @@ describe("session-messages", () => {
 			)
 		})
 
+		it("keeps a long write's facts in view in an 80x24 dialog, and says where the whole call is", async () => {
+			const { a1, a2 } = await working({ approvals: "agent" })
+			const content = Array.from({ length: 200 }, (_, line) => `shipping rate ${line + 1}`).join("\n")
+			const call = push({
+				toolName: "write",
+				input: { path: "/etc/shipping.conf", content },
+				needsPerson: true,
+				riskScore: "high",
+				subtitle: "Writes outside the project.",
+			})
+			const { decision } = decide(a2, call)
+			expect(await decision).toEqual({ kind: "allow" })
+			const lines = String(vi.mocked(a1.ctx.ui.confirm).mock.calls[0]?.[1]).split("\n")
+			expect(lines.slice(0, 5)).toEqual([
+				"Write: /etc/shipping.conf",
+				"Folder: /work/a2",
+				"Risk: high",
+				"Writes outside the project.",
+				"shipping rate 1",
+			])
+			// The dialog keeps 14 rows of 78 columns in view at 80x24.
+			expect(lines.reduce((rows, line) => rows + Math.max(1, Math.ceil(line.length / 78)), 0)).toBeLessThanOrEqual(14)
+			expect(lines.at(-1)).toBe("The whole call, with 192 more lines, is in the conversation of a2 [000002].")
+		})
+
 		it("keeps a long call to one row in the notices; the full call goes in the request", async () => {
 			const { a1, a2 } = await working({ approvals: "requester" })
 			const command = `git push origin ${"feature/".repeat(20)}shipping`
@@ -592,8 +632,8 @@ describe("session-messages", () => {
 			expect(await decision).toEqual({ kind: "allow" })
 			expect(a1.ctx.ui.confirm).toHaveBeenCalledWith(
 				"Approve a tool call for a2 [000002]?",
-				// The call once, then where it runs.
-				"bash(git push)\nFolder: /work/a2",
+				// The facts a person decides on.
+				"Command: git push\nFolder: /work/a2",
 				expect.objectContaining({ signal: expect.any(AbortSignal) }),
 			)
 			expect(
@@ -878,7 +918,7 @@ describe("session-messages", () => {
 			const routed = decide(a2, call)
 			await asked(a1)
 			expect(String(lastMessage(a1)?.content)).toContain(
-				`Call: bash(git push)\n{\n  &quot;description&quot;: &quot;Publish the branch&quot;,\n  &quot;timeout&quot;: 60\n}\nClassifier unavailable.\n`,
+				"Call: bash(git push)\nDescription: Publish the branch\nTimeout: 60 s\nClassifier unavailable.\n",
 			)
 			routed.abort.abort()
 			await routed.decision
@@ -986,6 +1026,64 @@ describe("session-messages", () => {
 		await menu
 		await queued
 		expect(prompt).toHaveBeenCalled()
+	})
+
+	it("tells a held session to make risky calls its approvals check, and to ask its user first only in yolo", async () => {
+		for (const [mode, asksFirst] of [
+			["auto", false],
+			["yolo", true],
+		] as const) {
+			const dir = tempDir()
+			const a1 = await startSession(dir, { id: A1, name: "a1" })
+			const a2 = await startSession(dir, { id: A2, name: "a2" })
+			choose(dir, { approvals: "agent" })
+			setPermissionMode(A2, { mode, initiatedBy: "user", source: "runtime" })
+			try {
+				await a1.run("message_agent", { to: "a2", message: "Ship the shipping fix." })
+				const reason = (await askQuestions(a2))?.reason ?? ""
+				expect(reason).toContain("Held, not failed")
+				expect(
+					reason.includes("before pushing, publishing or deleting, call questionnaire again to ask your user here"),
+				).toBe(asksFirst)
+				expect(reason.includes("Risky calls such as pushing still go through this session's approvals")).toBe(
+					!asksFirst,
+				)
+			} finally {
+				unregisterSessionPermissionFlagController(A2)
+				clearPermissionModeEnv(A2)
+				await a1.stop()
+				await a2.stop()
+			}
+		}
+	})
+
+	it("decides a questionnaire once, when it is made, so plan mode and the questions agree", async () => {
+		const dir = tempDir()
+		const a1 = await startSession(dir, { id: A1, name: "a1" })
+		const a2 = await startSession(dir, { id: A2, name: "a2", before: permissionsExtension })
+		setPermissionMode(A2, { mode: "default", initiatedBy: "user", source: "runtime" })
+		try {
+			// The first hook to look decides; a request then arrives before the call's other hooks and its tool run.
+			expect(routeQuestionnaire(a2.ctx, "asked-before-the-request")).toEqual({ forAnotherSession: false })
+			await a1.run("message_agent", { to: "a2", message: "Ship the shipping fix." })
+			await callQuestionnaire(a2, "asked-before-the-request")
+			expect(getPermissionMode(A2)?.mode).toBe("plan")
+			expect(takeQuestionnaireRoute(a2.ctx, "asked-before-the-request")).toEqual({ forAnotherSession: false })
+		} finally {
+			unregisterSessionPermissionFlagController(A2)
+			clearPermissionModeEnv(A2)
+		}
+	})
+
+	it("blocks a held questionnaire a script made, so the script surfaces the instruction instead of reading answers", async () => {
+		const dir = tempDir()
+		const a1 = await startSession(dir, { id: A1, name: "a1" })
+		const a2 = await startSession(dir, { id: A2, name: "a2" })
+		await a1.run("message_agent", { to: "a2", message: "Ship the shipping fix." })
+		expect(await callQuestionnaire(a2, "from-a-script", "codemode-call")).toEqual([
+			{ block: true, reason: expect.stringContaining('a request from "a1 [000001]"') },
+		])
+		expect(takeQuestionnaireRoute(a2.ctx, "from-a-script")).toBeUndefined()
 	})
 
 	it("takes a worker's later message for no new request", async () => {

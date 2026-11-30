@@ -7494,8 +7494,8 @@ describe("permissions:tool_decision emissions", () => {
 			setPermissionMode(TEST_SESSION_ID, { mode: "default", source: "runtime", initiatedBy: "user" })
 			const routeApproval = vi.fn(route)
 			const release = registerRequesterHooks(TEST_SESSION_ID, {
-				questionnaireForAnotherSession: () => false,
-				holdQuestionnaire: () => undefined,
+				routeQuestionnaire: () => ({ forAnotherSession: false }),
+				takeQuestionnaireRoute: () => undefined,
 				routeApproval,
 			})
 			return { harness, decisions, release, routeApproval }

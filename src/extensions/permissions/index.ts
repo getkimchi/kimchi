@@ -165,7 +165,7 @@ import {
 	terminalPrompter,
 	withWorkingHidden,
 } from "./prompts.js"
-import { questionnaireForAnotherSession, routeApproval } from "./requester-registry.js"
+import { routeApproval, routeQuestionnaire } from "./requester-registry.js"
 import { evaluateRules, parseRules, stringifyRule } from "./rules.js"
 import { SessionMemory } from "./session-memory.js"
 import { canPromptThroughSession, resolveSessionPermissionPrompter } from "./session-prompter-registry.js"
@@ -2282,7 +2282,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				if (!isWorker && toolName === "questionnaire" && mode === "default") {
 					// A questionnaire held for another session, or asked on its behalf, is no sign this session wants to
 					// plan, so the session keeps its mode.
-					if (!questionnaireForAnotherSession(ctx))
+					if (!routeQuestionnaire(ctx, event.toolCallId)?.forAnotherSession)
 						changeMode(
 							ctx,
 							"default",

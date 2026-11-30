@@ -21,7 +21,7 @@ import { type Static, Type } from "typebox"
 
 import { withBlocked } from "../herdr-events.js"
 import { sessionPromptQueue } from "../permissions/prompt-queue.js"
-import { holdQuestionnaire } from "../permissions/requester-registry.js"
+import { takeQuestionnaireRoute } from "../permissions/requester-registry.js"
 import { shouldSuppressInteractiveTools } from "../print-mode.js"
 import { createToolVisibility } from "../prompt-construction/tool-visibility.js"
 import { withRawInputCapture } from "../shared-input.js"
@@ -219,7 +219,7 @@ export default function questionnaireExtension(pi: ExtensionAPI): void {
 			"Ask the user one or more structured questions. Use for clarifying requirements, getting preferences, or confirming decisions before acting. Supports single-select, multi-select, free-text input, and yes/no confirmation. For a single question, shows a simple option list. For multiple questions, shows a tab-based interface. Never call this tool twice in the same turn — batch all questions you need now into one call, and only ask follow-ups after reading the user's response. Prefer this over outputting questions as plain text.",
 		parameters: QuestionnaireParams,
 
-		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+		async execute(toolCallId, params, signal, _onUpdate, ctx) {
 			if (params.questions.length === 0) {
 				return errorResult("Error: No questions provided.")
 			}
@@ -245,8 +245,9 @@ export default function questionnaireExtension(pi: ExtensionAPI): void {
 				)
 			}
 
-			// Another session may answer these (session messages): a normal result tells the agent where to send them.
-			const held = holdQuestionnaire(ctx)
+			// Another session may answer these (session messages), as decided when the call was made: a normal result
+			// tells the agent where to send them.
+			const held = takeQuestionnaireRoute(ctx, toolCallId)?.held
 			if (held) return { content: [{ type: "text", text: held.reason }], details: { heldFor: held.to } }
 
 			pi.events.emit("notification", { notification_type: "agent_needs_input" })

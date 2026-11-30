@@ -187,3 +187,66 @@ test("holds the questionnaire of another session's request, and the agent sends 
 		rmSync(root, { recursive: true, force: true })
 	}
 })
+
+test.describe("approval dialog at 80x24", () => {
+	test.use({ ...TUI_TEST_CONFIG, rows: 24, columns: 80 })
+
+	test("keeps the title, the facts and the choices of a long write in view", async ({ terminal }) => {
+		const root = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "ksm-"))
+		const home = join(root, "home")
+		try {
+			await runKimchiSession(
+				terminal,
+				{
+					artifactName: "session-message-approval-dialog",
+					responses: [{ stream: ["ok"] }],
+					seedHome: (homeDir) => {
+						symlinkSync(homeDir, home, "dir")
+						writeFileSync(join(homeDir, ".config/kimchi/harness/session-messages.json"), '{"enabled":true}')
+						return { env: { HOME: home } }
+					},
+				},
+				async () => {
+					terminal.submit("/session-messages enable")
+					await waitForText(terminal, "Sessions on this machine can message each other.")
+					const dir = join(home, ".config/kimchi/live-sessions")
+					const [inbox] = readdirSync(dir).filter((file) => file.endsWith(".sock"))
+					// A dialog body as the working session builds it for a 200-line write: 14 rows.
+					const body = [
+						"Write: /etc/shipping.conf",
+						"Folder: /work/shop",
+						"Risk: high",
+						"Writes outside the project.",
+						...Array.from({ length: 8 }, (_, line) => `shipping rate ${line + 1}`),
+						"The whole call, with 192 more lines, is in /home/someone/.kimchi/sessions/shop/session.jsonl.",
+					].join("\n")
+					const socket = createConnection(join(dir, inbox))
+					try {
+						const receipt = once(socket, "data")
+						socket.write(
+							`${JSON.stringify({ protocol: 2, type: "message", from: "shop [0000bb]", ref: "0000bb", mode: "default", hops: 1, text: body, approval: "0123456789ab", human: true })}\n`,
+						)
+						expect(JSON.parse(String((await receipt)[0]).split("\n")[0])).toEqual({ ok: true })
+					} finally {
+						socket.destroy()
+					}
+					await waitForText(terminal, "Approve a tool call for shop [0000bb]?", { full: false })
+					const view = terminal
+						.getViewableBuffer()
+						.map((row: string[]) => row.join(""))
+						.join("\n")
+					for (const shown of [
+						"Approve a tool call for shop [0000bb]?",
+						"Write: /etc/shipping.conf",
+						"Folder: /work/shop",
+						"Yes",
+						"No",
+					])
+						expect(view).toContain(shown)
+				},
+			)
+		} finally {
+			rmSync(root, { recursive: true, force: true })
+		}
+	})
+})

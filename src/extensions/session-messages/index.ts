@@ -59,10 +59,11 @@ import { listSubagents, messageSubagent } from "../agents/index.js"
 import { PERMISSION_MODES } from "../permissions/constants.js"
 import { getPermissionMode } from "../permissions/mode-controller.js"
 import { sessionPromptQueue } from "../permissions/prompt-queue.js"
-import { describeCall, describeCallInFull, truncate } from "../permissions/prompts.js"
+import { describeCall, describeCallInFull, fieldLines, truncate } from "../permissions/prompts.js"
 import {
 	type ForwardedCall,
 	type HeldQuestionnaire,
+	type QuestionnaireRoute,
 	type RoutedApproval,
 	registerRequesterHooks,
 } from "../permissions/requester-registry.js"
@@ -211,14 +212,30 @@ export const userHint =
 /** The wait as the agent reads it. */
 const minutes = (ms: number) => (ms === 60_000 ? "1 minute" : `${ms / 60_000} minutes`)
 
-/** Why a questionnaire is held, and where its questions go. */
-function holdReason(to: string, questions: RequestSettings["questions"], ms: number | undefined): string {
+/**
+ * Why a questionnaire is held, and where its questions go. `approvalsHere` says whether this session's approval rules
+ * still check risky calls: then the agent just makes them, since asking first would ask the same thing twice. Only
+ * without them (yolo) does it ask its user here before pushing, publishing or deleting.
+ */
+function holdReason(
+	to: string,
+	questions: RequestSettings["questions"],
+	ms: number | undefined,
+	approvalsHere: boolean,
+): string {
 	const fallback =
 		ms === undefined ? "" : `; if none comes within ${minutes(ms)}, you will be told to ask your user here`
 	const send = `Send all of them in one message_agent message to ${to}, or to the session the request names, and continue with the answer${fallback}.`
-	if (questions === "requester")
-		return `Held, not failed: you are working on a request from ${to}, and your user chose to have that session answer this session's questions about it. ${send} Asking again is held too${ms === undefined ? "" : " until then"}. That answer approves nothing: this session's tool approvals still decide what runs.`
-	return `Held, not failed: you are working on a request from ${to}, whose session can answer these questions; your user may not be at this one. ${send} That answer approves nothing: before pushing, publishing or deleting, call questionnaire again to ask your user here. If the request asked you to put the questions to your user, or they are about your own user's work here, call questionnaire again now.`
+	const checked =
+		"Risky calls such as pushing still go through this session's approvals, so make them when the work needs them, without asking about them first."
+	if (questions === "requester") {
+		const unchecked =
+			"That answer approves nothing, and nothing here asks before tools run: do not push, publish or delete on it alone."
+		return `Held, not failed: you are working on a request from ${to}, and your user chose to have that session answer this session's questions about it. ${send} Asking again is held too${ms === undefined ? "" : " until then"}. ${approvalsHere ? checked : unchecked}`
+	}
+	const unchecked =
+		"That answer approves nothing: before pushing, publishing or deleting, call questionnaire again to ask your user here."
+	return `Held, not failed: you are working on a request from ${to}, whose session can answer these questions; your user may not be at this one. ${send} ${approvalsHere ? checked : unchecked} If the request asked you to put the questions to your user, or they are about your own user's work here, call questionnaire again now.`
 }
 
 /**
@@ -231,10 +248,53 @@ function disclosure(by: string, cwd: string, call: ForwardedCall): string {
 	return `Approval needed: ${describeCall(call.toolName, call.input)}\n${by} wants to run this while it works on your request, in ${cwd}.\nCall: ${describeCallInFull(call.toolName, call.input)}${notes.join("")}`
 }
 
-/** What a person decides on in the approval dialog: the complete call once, its folder, then risk and reason. */
-function dialogBody(cwd: string, call: ForwardedCall): string {
-	const notes = [call.riskScore && `Risk: ${call.riskScore}`, call.subtitle].filter(Boolean)
-	return [describeCallInFull(call.toolName, call.input), `Folder: ${cwd}`, ...notes].join("\n")
+/**
+ * Rows of text the approval dialog keeps in view in an 80x24 terminal, below its title and above its Yes, No and
+ * hint and Kimchi's footer (measured in the TUI); a taller text pushes the title and the first facts off the screen.
+ */
+const DIALOG_ROWS = 14
+/** Columns a row of that text gets. */
+const DIALOG_COLUMNS = 78
+/** Rows a line takes in the dialog. */
+const rowsOf = (line: string) => Math.max(1, Math.ceil(line.length / DIALOG_COLUMNS))
+
+/** The facts of a call (what it runs or writes) and the payload a person may want to read after them. */
+function callParts(call: ForwardedCall): { facts: string[]; payload: string[] } {
+	const { toolName, input } = call
+	const lower = toolName.toLowerCase()
+	const path = typeof input.path === "string" ? input.path : undefined
+	if (lower === "bash" && typeof input.command === "string") {
+		const [first = "", ...more] = input.command.split("\n")
+		const { command: _command, ...rest } = input
+		return { facts: [`Command: ${first}`, ...fieldLines(rest)], payload: more }
+	}
+	if ((lower === "write" || lower === "edit") && path) {
+		const { path: _path, content, ...rest } = input
+		const change = typeof content === "string" ? content : JSON.stringify(rest, null, 2)
+		return { facts: [`${lower === "write" ? "Write" : "Edit"}: ${path}`], payload: change.split("\n") }
+	}
+	return { facts: [`Tool: ${toolName}`], payload: JSON.stringify(input, null, 2).split("\n") }
+}
+
+/**
+ * What a person decides on in the approval dialog. The facts come first and always stay in view: the command or
+ * path, the folder, the classifier's risk and reason. Then as much of the payload as fits, and where the whole call
+ * is when it does not.
+ */
+function dialogBody(cwd: string, call: ForwardedCall, wholeCallAt: string): string {
+	const { facts, payload } = callParts(call)
+	// Each fact keeps at most two rows, so the facts never crowd each other out.
+	const shownFacts = [...facts, `Folder: ${cwd}`, call.riskScore && `Risk: ${call.riskScore}`, call.subtitle]
+		.filter((fact): fact is string => typeof fact === "string" && fact !== "")
+		.map((fact) => truncate(fact, DIALOG_COLUMNS * 2))
+	const room = DIALOG_ROWS - shownFacts.reduce((rows, fact) => rows + rowsOf(fact), 0)
+	if (payload.length <= room && payload.every((line) => line.length <= DIALOG_COLUMNS))
+		return [...shownFacts, ...payload].join("\n")
+	// The closing line keeps two rows at most; the payload gets the rest, a row a line.
+	const shown = payload.slice(0, Math.max(0, room - 2)).map((line) => truncate(line, DIALOG_COLUMNS))
+	const hidden = payload.length - shown.length
+	const rest = `The whole call${hidden > 0 ? `, with ${hidden} more lines,` : ""} is in ${wholeCallAt}.`
+	return [...shownFacts, ...shown, truncate(rest, DIALOG_COLUMNS * 2)].join("\n")
 }
 
 /** A call in a notice stays on one row; the full call is in the dialog and the session file. */
@@ -601,7 +661,21 @@ export function createSessionMessagesExtension(
 								)
 							}, ms).unref(),
 			}
-			return { reason: holdReason(JSON.stringify(asking.address), questions, ms), to: asking.address }
+			const approvalsHere = permissionMode(ctx) !== "yolo"
+			return { reason: holdReason(JSON.stringify(asking.address), questions, ms, approvalsHere), to: asking.address }
+		}
+
+		/** Each questionnaire call's route, decided when the call is made and taken when its tool runs. */
+		const questionnaireRoutes = new Map<string, QuestionnaireRoute>()
+
+		/** See RequesterHooks.routeQuestionnaire: the first ask decides, with its side effects, and later asks reuse it. */
+		function routeQuestionnaire(ctx: ExtensionContext, toolCallId: string): QuestionnaireRoute {
+			const known = questionnaireRoutes.get(toolCallId)
+			if (known) return known
+			const forAnotherSession = askHereNext || holdsNextQuestionnaire(ctx)
+			const route = { forAnotherSession, held: holdQuestionnaire(ctx) }
+			questionnaireRoutes.set(toolCallId, route)
+			return route
 		}
 
 		/** The one session a ref names, asked through its own inbox; undefined when it is gone. */
@@ -653,7 +727,7 @@ export function createSessionMessagesExtension(
 				signal.addEventListener("abort", cancel, { once: true })
 				try {
 					const words = human
-						? dialogBody(ctx.cwd, call)
+						? dialogBody(ctx.cwd, call, ctx.sessionManager.getSessionFile() ?? `the conversation of ${address(me)}`)
 						: `${disclosure(address(me), ctx.cwd, call)}\n${approvalInstructions(code, settings.approvals)}`
 					// Too long for a message, or not taken: the prompt shows here.
 					const sent = await send(target, words, ctx, hops, { code, human })
@@ -1047,8 +1121,12 @@ export function createSessionMessagesExtension(
 			if (!takesPart(ctx.mode)) return
 			releaseHooks?.()
 			releaseHooks = registerRequesterHooks(ctx.sessionManager.getSessionId(), {
-				questionnaireForAnotherSession: (current) => askHereNext || holdsNextQuestionnaire(current),
-				holdQuestionnaire,
+				routeQuestionnaire,
+				takeQuestionnaireRoute: (toolCallId) => {
+					const route = questionnaireRoutes.get(toolCallId)
+					questionnaireRoutes.delete(toolCallId)
+					return route
+				},
 				routeApproval: askToApprove,
 			})
 			if (readPreference() === true) registerTools()
@@ -1118,6 +1196,14 @@ export function createSessionMessagesExtension(
 		})
 
 		pi.on("tool_call", (event, ctx) => {
+			if (event.toolName === "questionnaire") {
+				const { held } = routeQuestionnaire(ctx, event.toolCallId)
+				if (!held || !event.parentToolCallId) return undefined
+				// A script that made the call (codemode) reads any result as answers, so a held call stays a block the
+				// script surfaces; a direct call shows the quiet card instead.
+				questionnaireRoutes.delete(event.toolCallId)
+				return { block: true, reason: held.reason }
+			}
 			if (event.toolName !== "Agent" || !takesPart(ctx.mode)) return undefined
 			if (handOverTo) return hold(handOverTo, event.input.description)
 			// A failed question must never stop the subagent.
@@ -1168,6 +1254,8 @@ export function createSessionMessagesExtension(
 			localInputs -= takenThisTurn
 			takenThisTurn = 0
 			handOverTo = undefined
+			// Every call of the turn has run, or never will.
+			questionnaireRoutes.clear()
 		})
 
 		// Watchers hear once, when this session's work has settled: agent_end can still be followed by a retry,
@@ -1203,6 +1291,7 @@ export function createSessionMessagesExtension(
 			approvalsHere = false
 			localInputs = 0
 			takenThisTurn = 0
+			questionnaireRoutes.clear()
 			sentTo.clear()
 			handOverTo = undefined
 			for (const dialog of approvalDialogs.values()) dialog.abort()
