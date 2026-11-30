@@ -40,7 +40,11 @@ import { runTerminal as runTerminalImpl } from "./terminal.js"
 const runTerminal: typeof runTerminalImpl = (rawArgs, ctx, internals = {}) =>
 	runTerminalImpl(rawArgs, ctx, { _getTui: getTuiMock, ...internals })
 
-const LIVE_TUI = { stop: vi.fn(), start: vi.fn(), requestRender: vi.fn() }
+function makeLiveTui() {
+	return { stop: vi.fn(), start: vi.fn(), requestRender: vi.fn() }
+}
+
+let liveTui: ReturnType<typeof makeLiveTui>
 
 const CREDS = {
 	connectToken: "tok-1",
@@ -112,7 +116,8 @@ beforeEach(() => {
 	buildProxyCommandMock.mockReset().mockReturnValue("kimchi --ssh-proxy %h")
 	listWorkspacesMock.mockReset().mockResolvedValue([])
 	verifyApiKeyMock.mockReset().mockResolvedValue("org-1")
-	getTuiMock.mockReset().mockReturnValue(LIVE_TUI)
+	liveTui = makeLiveTui()
+	getTuiMock.mockReset().mockReturnValue(liveTui)
 })
 
 describe("runTerminal", () => {
@@ -179,7 +184,7 @@ describe("runTerminal", () => {
 
 		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, { _runChildWithTTYHandoff: runChild })
 
-		expect(runChild.mock.calls[0][0].tui).toBe(LIVE_TUI)
+		expect(runChild.mock.calls[0][0].tui).toBe(liveTui)
 	})
 
 	it("refuses without a live TUI and does not authenticate or start ssh", async () => {
