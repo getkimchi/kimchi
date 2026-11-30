@@ -643,6 +643,21 @@ function refreshFailureCategory(error: unknown, signal: AbortSignal): KimchiOAut
 }
 
 /**
+ * Whether the success-path OAuth refresh diagnostics may be written to console.
+ * Off by default: this refresh runs on the CLI startup path (model discovery
+ * renews an expired credential), where stdout is the user's terminal or a
+ * caller's pipe — not a log sink — so the structured lines would surface as
+ * raw output above the TUI. `KIMCHI_DEBUG_AUTH=1` opts into the signals.
+ *
+ * Failures stay unconditional (stderr, secret-free categories): they are the
+ * diagnostics contract for `_kimchi.dev/auth_status` refresh classification
+ * and must survive a default-configured run.
+ */
+function authDiagnosticsEnabled(): boolean {
+	return process.env.KIMCHI_DEBUG_AUTH === "1"
+}
+
+/**
  * Renew a stored credential with its refresh token (grant_type=refresh_token).
  * Rotation: a new refresh_token in the response replaces the stored one; when
  * absent the current one stays. `invalid_grant` means the credential is dead —
@@ -651,9 +666,11 @@ function refreshFailureCategory(error: unknown, signal: AbortSignal): KimchiOAut
  *
  * Side-effect-free besides the HTTP call: upstream runs this under the
  * credential-store lock and persists the returned credential itself.
+ * Success-path console diagnostics are opt-in via `KIMCHI_DEBUG_AUTH=1`.
  */
 export async function refreshKimchiOauth(credential: OAuthCredentials, signal: AbortSignal): Promise<OAuthCredentials> {
-	console.info({ event: "kimchi.oauth.refresh", outcome: "started" })
+	const diagnostics = authDiagnosticsEnabled()
+	if (diagnostics) console.info({ event: "kimchi.oauth.refresh", outcome: "started" })
 	try {
 		const config = configFromCredential(credential)
 		const previous = credential as OAuthCredentials & Partial<KimchiCredentialExtras>
@@ -669,7 +686,7 @@ export async function refreshKimchiOauth(credential: OAuthCredentials, signal: A
 			signal,
 		)
 		const refreshed = credentialFromTokenResponse(token, config, previous)
-		console.info({ event: "kimchi.oauth.refresh", outcome: "succeeded" })
+		if (diagnostics) console.info({ event: "kimchi.oauth.refresh", outcome: "succeeded" })
 		return refreshed
 	} catch (error) {
 		// Fixed categories only: errors may contain endpoint URLs or issuer-provided text.
