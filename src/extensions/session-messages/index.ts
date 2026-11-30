@@ -372,8 +372,10 @@ export function createSessionMessagesExtension(
 		let requester: { address: string; ref: string; held: boolean } | undefined
 		/** Runs while held questions wait for an answer. */
 		let answerWait: NodeJS.Timeout | undefined
-		/** The session the held questions went to, once the agent sends them: any message from there answers. */
-		let asked: string | undefined
+		/** The reply token of the message that carries the held questions: a message answering it ends the wait. */
+		let questionsToken: string | undefined
+		/** Forwarded questions are for this session's user: its next questionnaire asks here, once. */
+		let askHereNext = false
 		/** Sessions this one sent messages to since its user wrote: what they send back is an answer, not new work. */
 		const sentTo = new Set<string>()
 		/** Lets permissions see a held questionnaire, so it does not switch this session to plan mode. */
@@ -447,12 +449,12 @@ export function createSessionMessagesExtension(
 
 		/** Whether the next questionnaire goes to the requesting session instead of this session's user. */
 		const holdsNextQuestionnaire = (ctx: ExtensionContext) =>
-			requester?.held === false && takesPart(ctx.mode) && readPreference() === true
+			!askHereNext && requester?.held === false && takesPart(ctx.mode) && readPreference() === true
 
 		const endAnswerWait = () => {
 			clearTimeout(answerWait)
 			answerWait = undefined
-			asked = undefined
+			questionsToken = undefined
 		}
 
 		/**
@@ -463,6 +465,7 @@ export function createSessionMessagesExtension(
 		function holdFirstQuestionnaire(ctx: ExtensionContext): ToolCallEventResult | undefined {
 			if (!requester || !holdsNextQuestionnaire(ctx)) {
 				// This questionnaire asks here, so nothing waits for another session's answer any more.
+				askHereNext = false
 				endAnswerWait()
 				return undefined
 			}
@@ -471,9 +474,9 @@ export function createSessionMessagesExtension(
 			answerWait = setTimeout(() => {
 				endAnswerWait()
 				notify(
-					`Your questions about the request from ${from} got no answer within ${ANSWER_WAIT_MINUTES} minutes. Ask your user here: call questionnaire again.`,
-					`No answer within ${ANSWER_WAIT_MINUTES} minutes`,
-					`The questions about the request from ${from} come back to you here.`,
+					`Your questions about the request from ${from} got no reply within ${ANSWER_WAIT_MINUTES} minutes. If you still need answers, ask your user here: call questionnaire again.`,
+					`No reply within ${ANSWER_WAIT_MINUTES} minutes`,
+					`If the agent still needs answers about the request from ${from}, it asks you here.`,
 				)
 			}, ANSWER_WAIT_MINUTES * 60_000).unref()
 			const to = JSON.stringify(from)
@@ -556,11 +559,11 @@ export function createSessionMessagesExtension(
 				// A user's tag is always a new request; a reply, or any message from a session this one wrote to, is not.
 				const answers = !byUser && request.ref !== undefined && (grant?.ref === request.ref || sentTo.has(request.ref))
 				if (answerWait) {
-					// Held questions wait for the session they went to or the one that asked, in whatever form it answers.
-					if (request.ref && (request.ref === asked || request.ref === requester?.ref)) endAnswerWait()
+					// Held questions wait for the answer to them, or for anything from the session that asked.
+					const answered = questionsToken !== undefined && request.inReplyTo === questionsToken
+					if (answered || (request.ref && request.ref === requester?.ref)) endAnswerWait()
 				} else if (request.questions) {
-					// Another session's questions are for this session's user, so its next questionnaire asks here.
-					requester = undefined
+					askHereNext = true
 				} else if (!answers) {
 					// New work: its sender can answer this session's questions, unless it takes no replies.
 					requester = request.ref ? { address: from, ref: request.ref, held: false } : undefined
@@ -611,6 +614,9 @@ export function createSessionMessagesExtension(
 			const me = describe()
 			const mode = permissionMode(ctx)
 			const replyToken = me ? randomUUID() : undefined
+			// The first send after the hold carries the questions; claiming it before any await leaves concurrent sends unmarked.
+			const carriesQuestions = answerWait !== undefined && questionsToken === undefined
+			if (carriesQuestions) questionsToken = replyToken
 			const inReplyTo = hopCount > 0 ? replyTokens.get(target.ref) : undefined
 			if (replyToken) {
 				// Only outstanding sends can authorize a reply. Bound memory even for peers that never answer.
@@ -629,24 +635,24 @@ export function createSessionMessagesExtension(
 				hops: hopCount,
 				replyToken,
 				inReplyTo,
-				// Only the first message after the hold carries the questions; later ones are this session's own work.
-				questions: answerWait && !asked ? true : undefined,
+				questions: carriesQuestions || undefined,
 			}
 			const reply = await ask(join(dir, `${target.ref}.sock`), request, {
 				sockets: outgoing,
 				complete: (outcome) => {
 					if (outcome !== "approved" && replyToken) grants.delete(replyToken)
+					// Approved by an older session's user, the message arrived: what that session sends back is no new work.
+					if (outcome === "approved") sentTo.add(target.ref)
 					showNotice(to, outcome, words)
 				},
 			}).catch((err: Error): Reply => ({ ok: false, error: err.message }))
 			if (!reply.ok) {
 				if (replyToken) grants.delete(replyToken)
+				// The questions never arrived, so the agent's next message carries them.
+				if (carriesQuestions && questionsToken === replyToken) questionsToken = undefined
 				return text(`Not delivered to ${to}: ${reply.error}.`, { to, delivered: false })
 			}
 			if (inReplyTo && replyTokens.get(target.ref) === inReplyTo) replyTokens.delete(target.ref)
-			// Held for approval or delivered, the message reached that session: what it sends back answers this.
-			sentTo.add(target.ref)
-			if (request.questions && answerWait) asked = target.ref
 			// ponytail: only a session still on v1.43.0 holds a message for its user's approval; drop with protocol 3.
 			if (reply.held)
 				return text(
@@ -654,6 +660,7 @@ export function createSessionMessagesExtension(
 					{ to, delivered: false, held: true },
 				)
 
+			sentTo.add(target.ref)
 			const when =
 				target.state === "idle"
 					? "it was idle, so it starts a turn now"
@@ -813,6 +820,7 @@ export function createSessionMessagesExtension(
 			hops = 0
 			endAnswerWait()
 			requester = undefined
+			askHereNext = false
 			sentTo.clear()
 			if (!takesPart(ctx.mode) || tagWords(event.text).length === 0 || readPreference() === false) return undefined
 			const peers = await listPeers(dir, self?.ref)
@@ -858,6 +866,7 @@ export function createSessionMessagesExtension(
 			hops = 0
 			endAnswerWait()
 			requester = undefined
+			askHereNext = false
 			sentTo.clear()
 			handOverTo = undefined
 		})

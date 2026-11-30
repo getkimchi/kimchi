@@ -196,6 +196,37 @@ describe("session-messages", () => {
 	})
 
 	describe("held questions", () => {
+		const noReply =
+			"Your questions about the request from a1 [000001] got no reply within 2 minutes. If you still need answers, ask your user here: call questionnaire again."
+		/**
+		 * A session at `ref` that keeps every message it gets. `onMessage` runs before its receipt goes back, so a test
+		 * can answer, or wait for another message, while the sender still waits for that receipt.
+		 */
+		async function fakePeer(
+			dir: string,
+			name: string,
+			ref: string,
+			onMessage: (frame: { hops: number; replyToken?: string }) => Promise<unknown> = async () => {},
+		) {
+			const frames: Array<{ hops: number; replyToken?: string; questions?: boolean }> = []
+			const server = net
+				.createServer((socket) =>
+					socket.once("data", async (data) => {
+						const frame = JSON.parse(String(data).split("\n")[0])
+						if (frame.type === "info") {
+							const info = { protocol: 2, name, ref, cwd: `/work/${name}`, repository: `/work/${name}` }
+							return socket.end(`${JSON.stringify({ ok: true, info: { ...info, state: "idle", startedAt: 0 } })}\n`)
+						}
+						frames.push(frame)
+						await onMessage(frame)
+						socket.end(`${JSON.stringify({ ok: true })}\n`)
+					}),
+				)
+				.listen(join(dir, `${ref}.sock`))
+			await once(server, "listening")
+			running.push(() => new Promise((resolve) => server.close(resolve)))
+			return frames
+		}
 		const notices = (session: Awaited<ReturnType<typeof startSession>>) =>
 			vi
 				.mocked(session.harness.sendMessage)
@@ -207,7 +238,7 @@ describe("session-messages", () => {
 			const a2 = await startSession(dir, { id: A2, name: "a2" })
 			const a3 = await startSession(dir, { id: A3, name: "a3" })
 			await a1.run("message_agent", { to: "a2", message: "Add express shipping." })
-			return { a1, a2, a3 }
+			return { dir, a1, a2, a3 }
 		}
 		/**
 		 * a2 holds its first questionnaire for a1. The wait runs on a fake clock installed after every earlier send; a
@@ -234,12 +265,11 @@ describe("session-messages", () => {
 			const notice = [
 				{
 					customType: CROSS_SESSION_NOTICE_TYPE,
-					content:
-						"Your questions about the request from a1 [000001] got no answer within 2 minutes. Ask your user here: call questionnaire again.",
+					content: noReply,
 					display: true,
 					details: {
-						title: "No answer within 2 minutes",
-						text: "The questions about the request from a1 [000001] come back to you here.",
+						title: "No reply within 2 minutes",
+						text: "If the agent still needs answers about the request from a1 [000001], it asks you here.",
 					},
 				},
 				STEER_AND_WAKE,
@@ -297,13 +327,52 @@ describe("session-messages", () => {
 			expect(notices(a2)).toHaveLength(1)
 		})
 
-		it("ends the wait when the user of the session asked answers there with a tag", async () => {
-			const { a2, a3 } = await holdQuestions(true)
-			// The request named a3 as the one to ask.
-			await a2.run("message_agent", { to: "a3", message: "Which price for express?" })
-			expect(await a3.type("@a2 12 euros.")).toEqual([{ action: "handled" }])
+		it("ends the wait on the answer to the questions, even before their receipt comes back", async () => {
+			const { dir, a2 } = await threeSessions()
+			await fakePeer(dir, "c", "00000c", async (frame) => {
+				const answer = net.createConnection(join(dir, "000002.sock"))
+				answer.write(
+					`${JSON.stringify({ protocol: 2, type: "message", from: "c [00000c]", ref: "00000c", mode: "default", hops: frame.hops + 1, text: "12 euros.", inReplyTo: frame.replyToken })}\n`,
+				)
+				await once(answer, "data")
+				answer.destroy()
+			})
+			await hold(a2, true)
+			await a2.run("message_agent", { to: "c", message: "Which price for express?" })
 			vi.advanceTimersByTime(120_000)
 			expect(notices(a2)).toEqual([])
+		})
+
+		it("keeps waiting when the user of the session asked writes there with a tag", async () => {
+			const { a2, a3 } = await holdQuestions(true)
+			await a2.run("message_agent", { to: "a3", message: "Which price for express?" })
+			// A tag answers none of the questions by itself: it may be about anything.
+			expect(await a3.type("@a2 Also rename the shipping tab.")).toEqual([{ action: "handled" }])
+			vi.advanceTimersByTime(120_000)
+			expect(notices(a2)).toEqual([[expect.objectContaining({ content: noReply }), STEER_AND_WAKE]])
+		})
+
+		it("marks only one of two messages sent at once after the hold", async () => {
+			const { dir, a2 } = await threeSessions()
+			// Neither receipt goes back before both messages arrive, so the two sends overlap.
+			let arrived = 0
+			let release = () => {}
+			const both = new Promise<void>((resolve) => {
+				release = resolve
+			})
+			const overlap = async () => {
+				arrived++
+				if (arrived === 2) release()
+				await both
+			}
+			const b = await fakePeer(dir, "b", "00000b", overlap)
+			const c = await fakePeer(dir, "c", "00000c", overlap)
+			await hold(a2, true)
+			await Promise.all([
+				a2.run("message_agent", { to: "b", message: "Which price for express?" }),
+				a2.run("message_agent", { to: "c", message: "Run the tests." }),
+			])
+			expect([...b, ...c].filter((frame) => frame.questions)).toHaveLength(1)
 		})
 
 		it("marks only the message that carries the held questions as questions", async () => {
@@ -316,12 +385,15 @@ describe("session-messages", () => {
 			])
 		})
 
-		it("asks here about questions another session forwarded, even while working on an earlier request", async () => {
+		it("asks here once about questions another session forwarded, then holds the earlier request's again", async () => {
 			const { a1, a2, a3 } = await holdQuestions(true)
 			await a1.run("message_agent", { to: "a3", message: "Update the price list." })
 			// The request named a3 as the one to ask.
 			await a2.run("message_agent", { to: "a3", message: "Which price for express?" })
 			expect(await askQuestions(a3)).toEqual([undefined])
+			expect(await askQuestions(a3)).toEqual([
+				{ block: true, reason: expect.stringContaining('a request from "a1 [000001]"') },
+			])
 		})
 	})
 
@@ -347,10 +419,11 @@ describe("session-messages", () => {
 		])
 	})
 
-	it("takes a later message from a session on an older build that held this one's message for no new request", async () => {
+	/** a1 writes to a session on v1.43.0, which holds the message until its user answers; then that session writes. */
+	async function afterOlderSession(outcome: "approved" | "declined") {
 		const dir = tempDir()
 		const a1 = await startSession(dir, { id: A1, name: "a1" })
-		// Sessions still running v1.43.0 hold a new message for their user's approval.
+		let answered: Promise<unknown> = Promise.resolve()
 		const olderSession = net
 			.createServer((socket) =>
 				socket.once("data", (data) => {
@@ -359,26 +432,38 @@ describe("session-messages", () => {
 						const info = { protocol: 2, name: "a2", ref: "000002", cwd: "/work/a2", repository: "/work/a2" }
 						return socket.end(`${JSON.stringify({ ok: true, info: { ...info, state: "idle", startedAt: 0 } })}\n`)
 					}
+					// a1 closes this connection once it has read its user's answer.
+					answered = once(socket, "close")
 					socket.write(`${JSON.stringify({ ok: true, held: true })}\n`)
-					setTimeout(() => socket.end(`${JSON.stringify({ outcome: "approved" })}\n`), 10)
+					setTimeout(() => socket.end(`${JSON.stringify({ outcome })}\n`), 10)
 				}),
 			)
 			.listen(join(dir, "000002.sock"))
 		await once(olderSession, "listening")
 		try {
 			expect(await a1.run("message_agent", { to: "a2", message: "Add express shipping." })).toContain("for approval")
-			// Its user approved; its agent's update arrives later, as a message of its own.
+			await answered
 			const update = net.createConnection(join(dir, "000001.sock"))
 			update.write(
 				`${JSON.stringify({ protocol: 2, type: "message", from: "a2 [000002]", ref: "000002", mode: "default", hops: 1, text: "Added." })}\n`,
 			)
 			expect(JSON.parse(String((await once(update, "data"))[0]))).toEqual({ ok: true })
 			update.destroy()
-			expect(await askQuestions(a1)).toEqual([undefined])
+			return await askQuestions(a1)
 		} finally {
 			olderSession.close()
 			await once(olderSession, "close")
 		}
+	}
+
+	it("takes a later message from an older session whose user let this one's message in for no new request", async () => {
+		expect(await afterOlderSession("approved")).toEqual([undefined])
+	})
+
+	it("takes a later message from an older session whose user declined this one's message for new work", async () => {
+		expect(await afterOlderSession("declined")).toEqual([
+			{ block: true, reason: expect.stringContaining('a request from "a2 [000002]"') },
+		])
 	})
 
 	it("asks here once a session that takes no replies sends new work", async () => {

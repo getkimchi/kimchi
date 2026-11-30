@@ -110,7 +110,7 @@ user instructions are exempt.
 ### Questions
 
 The first questionnaire for another session's request is held. The agent sends the questions with
-`message_agent` to that session, or to the one the request names. With no answer in 2 minutes, it asks its own
+`message_agent` to that session, or to the one the request names. With no reply in 2 minutes, it asks its own
 user. Its next questionnaire, and any after its user submits a prompt, opens as usual. A forwarded answer approves
 nothing, and permission prompts never move.
 
