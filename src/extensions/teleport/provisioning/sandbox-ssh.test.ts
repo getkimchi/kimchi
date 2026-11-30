@@ -73,11 +73,34 @@ describe("buildSshCommandString", () => {
 })
 
 describe("buildSshProxyEnv", () => {
-	it("returns exactly the two keys the proxy helper needs", () => {
-		expect(buildSshProxyEnv({ apiKey: "key", authToken: "tok" })).toEqual({
-			KIMCHI_API_KEY: "key",
-			AUTH_TOKEN: "tok",
-		})
+	it("passes an API key without an organization", () => {
+		const env = buildSshProxyEnv({ credentials: { token: "key" } })
+		expect(env).toStrictEqual({ KIMCHI_API_KEY: "key", KIMCHI_ORGANIZATION_ID: undefined })
+	})
+
+	it("passes the SSO organization with an SSO token", () => {
+		const env = buildSshProxyEnv({ credentials: { token: "sso", organizationId: "org-picked" } })
+		expect(env).toStrictEqual({ KIMCHI_API_KEY: "sso", KIMCHI_ORGANIZATION_ID: "org-picked" })
+	})
+
+	it("treats an empty organization as none", () => {
+		const env = buildSshProxyEnv({ credentials: { token: "sso", organizationId: "" } })
+		expect(env.KIMCHI_ORGANIZATION_ID).toBeUndefined()
+	})
+
+	it("does not set AUTH_TOKEN", () => {
+		const env = buildSshProxyEnv({ credentials: { token: "key" } })
+		expect("AUTH_TOKEN" in env).toBe(false)
+	})
+
+	it("clears an organization inherited from the parent env when spread over it", () => {
+		// The key must exist (set to undefined) so the spread overrides the parent value.
+		const env = {
+			KIMCHI_ORGANIZATION_ID: "stale",
+			...buildSshProxyEnv({ credentials: { token: "key" } }),
+		}
+		expect(Object.hasOwn(env, "KIMCHI_ORGANIZATION_ID")).toBe(true)
+		expect(env.KIMCHI_ORGANIZATION_ID).toBeUndefined()
 	})
 })
 

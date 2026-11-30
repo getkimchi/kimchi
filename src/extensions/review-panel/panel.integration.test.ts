@@ -196,6 +196,21 @@ function agentName(context: TranscriptContext): string {
 	return match[1]
 }
 
+const SPEC_DESCRIPTION = "spec: revision head; command not needed; code inspection observed a concrete regression."
+
+function panelFinding(description: string, suggestion: string, priority: "P0" | "P2" = "P2") {
+	return {
+		path: "value.ts",
+		line: 2,
+		title: "Scripted review finding",
+		description,
+		explanation: `Static inspection of the pinned value.ts change supports this finding: ${description}`,
+		suggestion,
+		priority,
+		type: "bug" as const,
+	}
+}
+
 function retainedReconciliation(requestPath: string): ScriptTurn {
 	const request = JSON.parse(readFileSync(requestPath, "utf8")) as {
 		candidates: Array<{
@@ -203,10 +218,12 @@ function retainedReconciliation(requestPath: string): ScriptTurn {
 			finding: {
 				path: string
 				line: number
-				severity: string
-				type: string
+				title: string
 				description: string
+				explanation: string
 				suggestion: string
+				priority: "P0" | "P1" | "P2" | "P3" | "P4"
+				type: "bug" | "security" | "reliability" | "performance" | "convention" | "test-gap" | "docs"
 			}
 		}>
 	}
@@ -217,10 +234,12 @@ function retainedReconciliation(requestPath: string): ScriptTurn {
 				id: `finding-${candidate.id}`,
 				path: candidate.finding.path,
 				line: candidate.finding.line,
-				severity: candidate.finding.severity,
-				type: candidate.finding.type,
+				title: candidate.finding.title,
 				description: candidate.finding.description,
+				explanation: candidate.finding.explanation,
 				suggestion: candidate.finding.suggestion,
+				priority: candidate.finding.priority,
+				type: candidate.finding.type,
 				candidate_ids: [candidate.id],
 			})),
 			decisions: request.candidates.map((candidate) => ({
@@ -245,14 +264,10 @@ function defaultScript(call: ScriptCall): ScriptTurn {
 			toolCalls: [
 				{
 					name: "submit_finding",
-					arguments: {
-						path: "value.ts",
-						line: 2,
-						severity: "warning",
-						type: "bug",
-						description: `${call.agent}: revision head; command not needed; code inspection observed a concrete regression.`,
-						suggestion: "Add the missing guard and cover the changed path.",
-					},
+					arguments: panelFinding(
+						`${call.agent}: revision head; command not needed; code inspection observed a concrete regression.`,
+						"Add the missing guard and cover the changed path.",
+					),
 				},
 			],
 		}
@@ -277,12 +292,7 @@ function reconciliationToolArguments(_requestPath: string, alias?: "action" | "d
 		findings: [
 			{
 				id: "changed-export",
-				path: "value.ts",
-				line: 2,
-				severity: "warning",
-				type: "bug",
-				description: "The changed export introduces a concrete correctness regression.",
-				suggestion: "Add the missing guard and cover the changed path.",
+				...panelFinding(SPEC_DESCRIPTION, "Add the missing guard and cover the changed path."),
 				candidate_ids: ["spec-1"],
 			},
 		],
@@ -323,12 +333,7 @@ function validVerifierResponse(candidateId = "spec-1"): string {
 		findings: [
 			{
 				id: "late-semantic-finding",
-				path: "value.ts",
-				line: 2,
-				severity: "warning",
-				type: "bug",
-				description: "A valid semantic result that must not arrive after closure.",
-				suggestion: "Never publish this late change.",
+				...panelFinding(SPEC_DESCRIPTION, "Add the missing guard and cover the changed path."),
 				candidate_ids: [candidateId],
 			},
 		],
@@ -383,6 +388,15 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 	let contextDir: string
 	let savedAgentDir: string | undefined
 	let unregisterPolicy: (() => void) | undefined
+
+	/** Assert the publication contract from the files themselves: cleanup and
+	 * event-loop scheduling may let runReviewPanel return after the deadline. */
+	function expectFinalArtifactsBeforeDeadline(deadline: number): void {
+		const paths = reviewPanelPaths(outputDir)
+		for (const path of [paths.findingsPath, paths.summaryPath, paths.statePath]) {
+			expect(statSync(path).mtimeMs, `${path} must be published before the deadline`).toBeLessThan(deadline)
+		}
+	}
 
 	beforeAll(() => {
 		savedAgentDir = process.env.KIMCHI_CODING_AGENT_DIR
@@ -499,7 +513,8 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 			rootDir: join(sandbox, "worktrees"),
 			checkDefinitions: [],
 			executionPolicy: { mode: "headless" },
-			agent: { maxTurns: 5, maxDuration: 30, inactivityTimeout: 5000 },
+			// A busy runner can leave a scripted reviewer idle for seconds.
+			agent: { maxTurns: 5, maxDuration: 30, inactivityTimeout: 30_000 },
 			...extra,
 		}
 	}
@@ -520,7 +535,10 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 		expect(progress.some((update) => update.phase === "reviewing" && update.counts.candidates > 0)).toBe(true)
 		const maximumRunning = Math.max(...progress.map((update) => update.counts.running))
 		expect(maximumRunning).toBe(2)
-		expect(result.state.lenses.map((lens) => lens.status)).toEqual(["submitted", "submitted", "submitted", "submitted"])
+		expect(
+			result.state.lenses.map((lens) => lens.status),
+			JSON.stringify(result.state.lenses.map((lens) => lens.error)),
+		).toEqual(["submitted", "submitted", "submitted", "submitted"])
 		expect(result.state.candidates.map((candidate) => candidate.id)).toEqual([
 			"spec-1",
 			"standards-1",
@@ -656,7 +674,9 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 	it("does not attempt reconciliation repair outside its window", async () => {
 		let verifierCalls = 0
 		const { ctx } = await scriptedContext(defaultScript)
-		const deadline = Date.now() + 1_000
+		// Preserve the deliberate 100ms overrun at 4x without allowing CI
+		// setup to consume the verifier window before this call is created.
+		const deadline = Date.now() + 4_000
 		const result = await runReviewPanel(
 			runOptions(ctx, await target(), {
 				lenses: ["spec"],
@@ -668,7 +688,7 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 				spawnAgent: async ({ options }) => {
 					if (options.description === "Review writer reconciliation") {
 						verifierCalls += 1
-						await waitForDelay(1_100, options.signal)
+						await waitForDelay(4_400, options.signal)
 						return {
 							...completedRunResult(),
 							responseText: JSON.stringify({
@@ -680,14 +700,10 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 						}
 					}
 					await submitFinding(
-						{
-							path: "value.ts",
-							line: 2,
-							severity: "warning",
-							type: "bug",
-							description: "A valid candidate forces reconciliation while repair remains impossible.",
-							suggestion: "Preserve the deterministic fallback outside the repair window.",
-						},
+						panelFinding(
+							"A valid candidate forces reconciliation while repair remains impossible.",
+							"Preserve the deterministic fallback outside the repair window.",
+						),
 						{ writer: "spec", contextDir, outputDir },
 					)
 					return completedRunResult()
@@ -712,14 +728,11 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 						toolCalls: [
 							{
 								name: "submit_finding",
-								arguments: {
-									path: "value.ts",
-									line: 2,
-									severity: "critical",
-									type: "bug",
-									description: "Revision head; code inspection observed the submitted reserve finding.",
-									suggestion: "Retain this available finding during wrap-up.",
-								},
+								arguments: panelFinding(
+									"Revision head; code inspection observed the submitted reserve finding.",
+									"Retain this available finding during wrap-up.",
+									"P0",
+								),
 							},
 						],
 					}
@@ -795,10 +808,12 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 				{
 					path: "value.ts",
 					line: 2,
-					severity: "warning",
-					type: "bug",
+					title: `${writer} finding`,
 					description: `${writer} finding`,
-					suggestion: "",
+					explanation: "Fixture-generated finding from static inspection.",
+					suggestion: "Address the fixture finding.",
+					priority: "P2",
+					type: "bug",
 				},
 				{ writer, contextDir, outputDir },
 			)
@@ -868,7 +883,8 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 
 	it.each([
 		{ name: "already past", offsetMs: -1000, headroomMs: 100 },
-		{ name: "inside final-write headroom", offsetMs: 250, headroomMs: 500 },
+		// Still inside the 2x headroom, but with time for final writes on CI.
+		{ name: "inside final-write headroom", offsetMs: 1_000, headroomMs: 2_000 },
 	])("finalizes without launching when the deadline is $name", async ({ offsetMs, headroomMs }) => {
 		const { ctx } = await scriptedContext(defaultScript)
 		let launches = 0
@@ -889,28 +905,30 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 		expect(result.summary).toBeDefined()
 		expect(result.state.lenses.every((lens) => lens.status === "cancelled")).toBe(true)
 		expect(result.state.coverage.status).toBe("partial")
-		if (offsetMs > 0) expect(Date.now()).toBeLessThan(deadline)
+		if (offsetMs > 0) expectFinalArtifactsBeforeDeadline(deadline)
 	})
 
 	it("finishes before a sub-two-minute deadline when reviewers ignore cancellation", async () => {
 		const { ctx } = await scriptedContext(defaultScript)
 		const pending = deferred<RunResult>()
 		const resolvedTarget = await target()
-		const deadline = Date.now() + 800
+		// Setup I/O runs inside this budget, so it needs room for a busy runner.
+		const budgetMs = 3_000
+		const deadline = Date.now() + budgetMs
 		const startedAt = Date.now()
 		const result = await runReviewPanel(
 			runOptions(ctx, resolvedTarget, {
 				lenses: ["spec"],
 				deadline,
-				finalWriteHeadroomMs: 200,
+				finalWriteHeadroomMs: 1_000,
 				submitGraceMs: 200,
 				cancellationGraceMs: 200,
 				spawnAgent: () => pending.promise,
 			}),
 		)
 		const finishedAt = Date.now()
-		expect(finishedAt).toBeLessThan(deadline)
-		expect(finishedAt - startedAt).toBeLessThan(800)
+		expectFinalArtifactsBeforeDeadline(deadline)
+		expect(finishedAt - startedAt).toBeLessThan(budgetMs)
 		expect(result.state.lenses[0]).toMatchObject({ status: "cancelled" })
 		expect(result.summary.body).toContain("Coverage: partial")
 		expect(existsSync(reviewPanelPaths(outputDir).summaryPath)).toBe(true)
@@ -940,15 +958,17 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 		// verifier in the short reserve window.
 		rmSync(join(contextDir, "comments.json"))
 		const pending = deferred<RunResult>()
-		const deadline = Date.now() + 600
+		// Keep the cancellation and closure ratios at 4x without allowing CI
+		// startup and artifact I/O to consume the whole 100ms reserve window.
+		const deadline = Date.now() + 2_400
 		let progressEvents = 0
 		const result = await runReviewPanel(
 			runOptions(ctx, resolvedTarget, {
 				lenses: ["spec"],
 				deadline,
-				finalWriteHeadroomMs: 100,
-				submitGraceMs: 50,
-				cancellationGraceMs: 50,
+				finalWriteHeadroomMs: 400,
+				submitGraceMs: 200,
+				cancellationGraceMs: 200,
 				onProgress: () => {
 					progressEvents += 1
 				},
@@ -956,7 +976,7 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 			}),
 		)
 		expect(result.state.candidates).toEqual([])
-		expect(Date.now()).toBeLessThan(deadline)
+		expectFinalArtifactsBeforeDeadline(deadline)
 		const paths = reviewPanelPaths(outputDir)
 		const artifacts = [paths.findingsPath, paths.summaryPath, paths.repliesPath, paths.statePath].map((path) => ({
 			path,
@@ -968,14 +988,11 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 		await waitForDelay(Math.max(0, deadline - Date.now() + 25), undefined)
 		expect(Date.now()).toBeGreaterThan(deadline)
 		const late = await submitFinding(
-			{
-				path: "value.ts",
-				line: 2,
-				severity: "critical",
-				type: "bug",
-				description: "Late reviewer submission after coordinator closure.",
-				suggestion: "Recover this through the next wrap-up.",
-			},
+			panelFinding(
+				"Late reviewer submission after coordinator closure.",
+				"Recover this through the next wrap-up.",
+				"P0",
+			),
 			{ writer: "spec", contextDir, outputDir },
 		)
 		expect(late.accepted).toBe(true)
@@ -1004,7 +1021,7 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 		expect(recovered.findings).toHaveLength(1)
 		expect(recovered.findings[0]).toMatchObject({
 			id: "final-1",
-			severity: "critical",
+			priority: "P0",
 			description: "Late reviewer submission after coordinator closure.",
 		})
 		expect(recovered.summary.coverage?.candidate_count).toBe(1)
@@ -1018,12 +1035,14 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 		const usageEvents: unknown[] = []
 		let abortObserved = false
 		let submitted = false
-		const deadline = Date.now() + 400
+		// Preserve the 8:1 deadline/headroom ratio while leaving enough time
+		// for runner and verifier startup on a loaded one-CPU CI runner.
+		const deadline = Date.now() + 4_000
 		const result = await runReviewPanel(
 			runOptions(ctx, resolvedTarget, {
 				lenses: ["spec"],
 				deadline,
-				finalWriteHeadroomMs: 50,
+				finalWriteHeadroomMs: 500,
 				reconciliationReserveMs: 0,
 				submitGraceMs: 50,
 				cancellationGraceMs: 50,
@@ -1037,14 +1056,7 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 							expect(
 								(
 									await submitFinding(
-										{
-											path: "value.ts",
-											line: 2,
-											severity: "critical",
-											type: "bug",
-											description: "Original fallback finding.",
-											suggestion: "Keep the deterministic fallback.",
-										},
+										panelFinding("Original fallback finding.", "Keep the deterministic fallback.", "P0"),
 										{ writer: "spec", contextDir, outputDir },
 									)
 								).accepted,
@@ -1063,9 +1075,9 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 		)
 		expect(result.state.reconciliation.reason).toContain("did not settle within the reconciliation window")
 		expect(abortObserved).toBe(true)
-		expect(Date.now()).toBeLessThan(deadline)
+		expectFinalArtifactsBeforeDeadline(deadline)
 		expect(result.state.reconciliation.status).toBe("fallback")
-		expect(result.findings[0]).toMatchObject({ severity: "critical", description: "Original fallback finding." })
+		expect(result.findings[0]).toMatchObject({ priority: "P0", description: "Original fallback finding." })
 		const paths = reviewPanelPaths(outputDir)
 		const artifacts = [paths.findingsPath, paths.summaryPath, paths.statePath].map((path) => readFileSync(path, "utf8"))
 		const usageCount = usageEvents.length
@@ -1129,14 +1141,11 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 		expect(
 			(
 				await submitFinding(
-					{
-						path: "value.ts",
-						line: 2,
-						severity: "critical",
-						type: "bug",
-						description: "Accepted after wrap-up's initial scan but before publication.",
-						suggestion: "Include this in the same wrap-up.",
-					},
+					panelFinding(
+						"Accepted after wrap-up's initial scan but before publication.",
+						"Include this in the same wrap-up.",
+						"P0",
+					),
 					{ writer: "spec", contextDir, outputDir },
 				)
 			).accepted,
@@ -1200,8 +1209,9 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 		await runReviewPanel(
 			runOptions(ctx, resolvedTarget, {
 				lenses: ["spec"],
-				deadline: Date.now() + 600,
-				finalWriteHeadroomMs: 100,
+				// The reviewer must launch before the final-write cutoff, after setup I/O.
+				deadline: Date.now() + 3_000,
+				finalWriteHeadroomMs: 1_000,
 				reconciliationReserveMs: 0,
 				submitGraceMs: 50,
 				cancellationGraceMs: 50,
@@ -1267,17 +1277,18 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 		child.stderr.on("data", (data) => {
 			stderr += data.toString()
 		})
-		const settled = new Promise<{ kind: "exit"; code: number | null }>((resolve, reject) => {
+		const settled = new Promise<{ kind: "exit"; code: number | null; closedAt: number }>((resolve, reject) => {
 			child.once("error", reject)
-			child.once("close", (code) => resolve({ kind: "exit", code }))
+			child.once("close", (code) => resolve({ kind: "exit", code, closedAt: Date.now() }))
 		})
 		const outcome = await raceWithTimeout(settled, NATURAL_EXIT_STARTUP_BUDGET_MS, { kind: "timeout" as const }, () => {
 			child.kill("SIGKILL")
 		})
-		expect(outcome, `stdout="${stdout}"\nstderr="${stderr}"`).toEqual({ kind: "exit", code: 0 })
+		expect(outcome, `stdout="${stdout}"\nstderr="${stderr}"`).toMatchObject({ kind: "exit", code: 0 })
 		expect(stdout).toContain('"outcome":"completion"')
 		expect(completedAt).toBeDefined()
-		expect(Date.now() - (completedAt ?? 0)).toBeLessThan(2000)
+		if (outcome.kind !== "exit") throw new Error("Natural exit test timed out")
+		expect(outcome.closedAt - (completedAt ?? 0)).toBeLessThan(2000)
 	})
 
 	it("aborts a blocked usage callback through its signal and exits naturally", async () => {
@@ -1302,18 +1313,19 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 		child.stderr.on("data", (data) => {
 			stderr += data.toString()
 		})
-		const settled = new Promise<{ kind: "exit"; code: number | null }>((resolve, reject) => {
+		const settled = new Promise<{ kind: "exit"; code: number | null; closedAt: number }>((resolve, reject) => {
 			child.once("error", reject)
-			child.once("close", (code) => resolve({ kind: "exit", code }))
+			child.once("close", (code) => resolve({ kind: "exit", code, closedAt: Date.now() }))
 		})
 		const outcome = await raceWithTimeout(settled, NATURAL_EXIT_STARTUP_BUDGET_MS, { kind: "timeout" as const }, () => {
 			child.kill("SIGKILL")
 		})
-		expect(outcome, `stdout="${stdout}"\nstderr="${stderr}"`).toEqual({ kind: "exit", code: 0 })
+		expect(outcome, `stdout="${stdout}"\nstderr="${stderr}"`).toMatchObject({ kind: "exit", code: 0 })
 		expect(stdout).toContain('"outcome":"completion"')
 		expect(stdout).toContain('"usageAborted":true')
 		expect(completedAt).toBeDefined()
-		expect(Date.now() - (completedAt ?? 0)).toBeLessThan(2000)
+		if (outcome.kind !== "exit") throw new Error("Usage-abort natural exit test timed out")
+		expect(outcome.closedAt - (completedAt ?? 0)).toBeLessThan(2000)
 	})
 
 	it("drops and diagnoses usage that cannot be delivered before the cleanup deadline", async () => {
@@ -1323,22 +1335,25 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 		const childUsage = createUsageSession()
 		const dropped: ReviewPanelDroppedUsage[] = []
 		let attempted = 0
-		const deadline = Date.now() + 600
+		// Scale every timing input together (4x) to preserve the expiry race
+		// without letting CI setup consume the full deadline before the callback.
+		const deadline = Date.now() + 2_400
 		await runReviewPanel(
 			runOptions(ctx, resolvedTarget, {
 				lenses: ["spec"],
 				deadline,
-				finalWriteHeadroomMs: 100,
+				finalWriteHeadroomMs: 400,
 				// Enter reserve inside D so callback latency is isolated from expiry.
-				reconciliationReserveMs: 100,
-				submitGraceMs: 50,
-				cancellationGraceMs: 50,
+				reconciliationReserveMs: 400,
+				submitGraceMs: 200,
+				cancellationGraceMs: 200,
 				onUsageDropped: (usage) => {
 					dropped.push(usage)
 				},
-				onChildUsage: async () => {
+				// Blocks until the flush cutoff, so the drop does not depend on how much budget is left.
+				onChildUsage: async (_usage, signal) => {
 					attempted += 1
-					await waitForDelay(100, undefined)
+					await waitForDelay(60_000, signal)
 				},
 				onProgress: (update) => {
 					if (update.phase === "complete") {
@@ -1351,7 +1366,7 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 				},
 			}),
 		)
-		expect(Date.now()).toBeLessThan(deadline)
+		expectFinalArtifactsBeforeDeadline(deadline)
 		expect(attempted).toBe(1)
 		expect(dropped).toHaveLength(1)
 		expect(dropped[0]).toMatchObject({

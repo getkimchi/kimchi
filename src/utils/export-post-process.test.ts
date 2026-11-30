@@ -770,6 +770,18 @@ describe("postProcessHtmlExportOnce", () => {
 		expect(data.entries).toHaveLength(1)
 		expect(data.entries[0].type).toBe("custom")
 		expect(data.entries[0].customType).toBe("subagents:record")
+		expect(data.entries[0].data).toHaveProperty("status", "completed")
+		expect(data.entries[0].data).not.toHaveProperty("transcript")
+
+		const tabMatch = result.match(/id="subagent-data-agent-001">([\s\S]*?)<\/script>/)
+		expect(tabMatch).not.toBeNull()
+		if (!tabMatch) throw new Error("subagent data not found")
+		const tabData = JSON.parse(Buffer.from(tabMatch[1], "base64").toString("utf-8")) as {
+			entries: Array<{ message: unknown }>
+		}
+		expect(tabData.entries.map((entry) => entry.message)).toEqual(
+			sessionData.entries[0].data.transcript.map((entry) => entry.message),
+		)
 	})
 
 	it("sub-agent iframe CSS preserves system prompt while hiding header chrome", async () => {
@@ -945,6 +957,31 @@ describe("postProcessHtmlExportOnce", () => {
 		const data = readHtmlPayload(result) as { entries: Array<{ message: { content: string } }> }
 		expect(data.entries[0].message.content).not.toContain("sk-abcdef1234567890")
 		expect(data.entries[0].message.content).toContain("[REDACTED-OPENAI_API_KEY]")
+	})
+
+	it("continues HTML export when a sub-agent record has primitive data", async () => {
+		const sessionData = {
+			version: 3,
+			id: "s1",
+			entries: [
+				{
+					type: "custom",
+					id: "legacy-subagent",
+					parentId: null,
+					customType: "subagents:record",
+					data: "legacy",
+				},
+			],
+		}
+		const outputPath = join(tmpDir, "primitive-subagent-data.html")
+		writeFileSync(outputPath, buildRawHtml(sessionData), "utf-8")
+		vi.spyOn(console, "warn").mockImplementation(() => {})
+
+		await expect(postProcessHtmlExportOnce(outputPath)).resolves.toBeUndefined()
+
+		const result = readFileSync(outputPath, "utf-8")
+		const data = readHtmlPayload(result) as { entries: Array<{ data: unknown }> }
+		expect(data.entries[0].data).toBe("legacy")
 	})
 })
 
