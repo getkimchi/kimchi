@@ -315,6 +315,18 @@ def run_selfcheck():
         problems.append("cold: missing max-latency budget did not fail closed")
     if budget_limit("cold", "keylat_max_ms", [1.0]) != 1000.0:
         problems.append("cold: calibration changed the absolute max-latency limit")
+    # The gate reads ABS limits from budgets.json, so a hand edit there would
+    # move the detector without touching the constant above.
+    with open(DEFAULT_BUDGETS) as f:
+        checked_in = json.load(f)
+    for sc, metrics in EXTRACTORS.items():
+        for m, meta in metrics.items():
+            mode, constant = meta[3]
+            if mode != ABS:
+                continue
+            limit = (checked_in.get(sc, {}).get(m) or {}).get("limit")
+            if limit != constant:
+                problems.append(f"{sc}: budgets.json {m} limit {limit} differs from ABS constant {constant}")
     # 9. No cold records is a CLI-level failure, not an empty green report.
     with tempfile.TemporaryDirectory(prefix="kimchi-gate-cold-selfcheck-") as tmp:
         runs = os.path.join(tmp, "cold.jsonl")
