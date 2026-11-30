@@ -180,7 +180,6 @@ describe("review panel reconciliation and fallback", () => {
 			target(contextDir),
 			selection,
 			{ lenses: selected, all: false, concurrency: 2 },
-			[],
 			stateOutputDir,
 		)
 		state.candidates = candidates

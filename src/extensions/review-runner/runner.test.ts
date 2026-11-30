@@ -11,12 +11,7 @@ import { readReviewAgentMetrics, reviewAgentMetricPath } from "../review-panel/o
 import { parseReviewTargetArgs } from "../review-targets/parser.js"
 import { resolveReviewTarget } from "../review-targets/resolve.js"
 import type { ExplicitReviewRequest } from "../review-targets/types.js"
-import type { ReviewNetworkBoundary } from "./network-boundary.js"
 import { ReviewRunner } from "./runner.js"
-
-// This fixture isolates writer worktrees, not network enforcement. Inject its
-// boundary explicitly so it behaves identically on macOS and restricted CI.
-const testBoundary: ReviewNetworkBoundary = { kind: "sandbox-exec", wrap: (command) => command }
 
 function git(cwd: string, ...args: string[]): string {
 	return execFileSync("git", ["-C", cwd, ...args], {
@@ -103,9 +98,11 @@ describe("review runner writer and worktree isolation", () => {
 			outputDir,
 			rootDir: join(sandbox, "worktrees"),
 			concurrency: 2,
-			executionPolicy: { mode: "local", networkBoundary: testBoundary },
+			execute: true,
 			spawnAgent: async ({ prompt, options }): Promise<RunResult> => {
 				const writer = prompt
+				expect(options).not.toHaveProperty("reviewExecution")
+				expect(options.toolNames).toBeUndefined()
 				spawns.push({
 					cwd: options.cwd,
 					isolated: options.isolated,
@@ -118,8 +115,15 @@ describe("review runner writer and worktree isolation", () => {
 					if (typeof extension === "function") extension(child.api)
 					else extension.factory(child.api)
 				}
+				expect(child.api.getAllTools().map((tool) => tool.name)).not.toContain("run_review_command")
+				expect(child.api.getAllTools().map((tool) => tool.name)).not.toContain("run_review_check")
 				const testPath = join(options.cwd ?? "", "focused.test.cjs")
-				writeFileSync(testPath, `console.log(${JSON.stringify(writer)})`)
+				writeFileSync(
+					testPath,
+					`if (process.env.HOME !== ${JSON.stringify(process.env.HOME)}) throw new Error("HOME was isolated")\n` +
+						`if (process.env.PNPM_STORE_PATH !== ${JSON.stringify(process.env.PNPM_STORE_PATH)}) throw new Error("package cache was isolated")\n` +
+						`console.log(${JSON.stringify(writer)})`,
+				)
 				// Make the two runs overlap after both have written the same relative path.
 				await new Promise((resolve) => setTimeout(resolve, 30))
 				const contexts = createToolContext({ cwd: options.cwd, hasUI: false })
@@ -151,8 +155,8 @@ describe("review runner writer and worktree isolation", () => {
 		expect(one.worktree.path).not.toBe(two.worktree.path)
 		expect(readFileSync(join(one.worktree.path, "focused.test.cjs"), "utf8")).toContain("spec")
 		expect(readFileSync(join(two.worktree.path, "focused.test.cjs"), "utf8")).toContain("security")
-		expect(one.execution.records.at(-1)).toMatchObject({ status: "passed", network: "offline" })
-		expect(two.execution.records.at(-1)).toMatchObject({ status: "passed", network: "offline" })
+		expect(one).not.toHaveProperty("execution")
+		expect(two).not.toHaveProperty("execution")
 		expect(JSON.parse(readFileSync(join(outputDir, "summary", "spec.json"), "utf8"))).toMatchObject({
 			writer: "spec",
 			body: "spec temporary test passed",
@@ -168,6 +172,52 @@ describe("review runner writer and worktree isolation", () => {
 			expect(spawn.signal).toBeDefined()
 			expect(spawn.cwd).toBe(one.worktree.path === spawn.cwd ? one.worktree.path : two.worktree.path)
 		}
+	})
+
+	it("gives static reviewers only read/search and submission tools", async () => {
+		const target = await branchTarget(repo, join(sandbox, "review-context"))
+		runner = await ReviewRunner.create({
+			ctx: createContext({ cwd: repo }),
+			pi: createExtensionApi().api,
+			target,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: false,
+			spawnAgent: async ({ options }): Promise<RunResult> => {
+				expect(options).not.toHaveProperty("reviewExecution")
+				expect(options.toolNames).toEqual(["read", "grep", "find"])
+				expect(options.additionalToolNames).toEqual(["submit_finding", "submit_summary", "submit_reply"])
+				const child = createExtensionApi()
+				for (const extension of options.extensionFactories ?? []) {
+					if (typeof extension === "function") extension(child.api)
+					else extension.factory(child.api)
+				}
+				expect(
+					child.api
+						.getAllTools()
+						.map((tool) => tool.name)
+						.sort(),
+				).toEqual(["submit_finding", "submit_reply", "submit_summary"])
+				const submitted = await child
+					.getRegisteredTool("submit_summary")
+					.execute(
+						"static-summary",
+						{ body: "Static review completed", environment_gaps: [] },
+						options.signal,
+						undefined,
+						createToolContext({ cwd: options.cwd, hasUI: false }),
+					)
+				expect(submitted.details).toMatchObject({ accepted: true })
+				return completedRun("static")
+			},
+		})
+
+		await expect(runner.spawnReviewer({ id: "spec", prompt: "static" })).resolves.toMatchObject({
+			responseText: "static",
+		})
+		expect(JSON.parse(readFileSync(join(outputDir, "summary", "spec.json"), "utf8"))).toMatchObject({
+			body: "Static review completed",
+		})
 	})
 
 	it("writes durable session headers while every lens and verifier runs in its worktree", async () => {
@@ -200,7 +250,7 @@ describe("review runner writer and worktree isolation", () => {
 			outputDir,
 			rootDir: join(sandbox, "worktrees"),
 			concurrency: 2,
-			executionPolicy: { mode: "local", networkBoundary: testBoundary },
+			execute: true,
 			spawnAgent: async ({ ctx: parentContext, options }): Promise<RunResult> => {
 				expect(parentContext).toBe(ctx)
 				const writer = options.description?.replace("Review writer ", "") ?? ""
@@ -368,7 +418,7 @@ describe("review runner writer and worktree isolation", () => {
 			target,
 			outputDir,
 			rootDir: join(sandbox, "worktrees"),
-			executionPolicy: { mode: "local", networkBoundary: testBoundary },
+			execute: true,
 			spawnAgent: async ({ options }): Promise<RunResult> => {
 				received.push(options)
 				return completedRun("done")
@@ -407,7 +457,7 @@ describe("review runner writer and worktree isolation", () => {
 			target,
 			outputDir,
 			rootDir: join(sandbox, "worktrees"),
-			executionPolicy: { mode: "local", networkBoundary: testBoundary },
+			execute: true,
 			spawnAgent: async ({ options }): Promise<RunResult> => {
 				received.push(options)
 				return completedRun("done")
@@ -443,7 +493,7 @@ describe("review runner writer and worktree isolation", () => {
 			target,
 			outputDir,
 			rootDir: join(sandbox, "worktrees"),
-			executionPolicy: { mode: "local", networkBoundary: testBoundary },
+			execute: true,
 			spawnAgent: async ({ options }): Promise<RunResult> => {
 				received = options
 				return completedRun("continued")
@@ -468,7 +518,7 @@ describe("review runner writer and worktree isolation", () => {
 			target,
 			outputDir,
 			rootDir: join(sandbox, "worktrees"),
-			executionPolicy: { mode: "local", networkBoundary: testBoundary },
+			execute: true,
 			spawnAgent: async () => completedRun("successful despite metrics"),
 		})
 		blockMetricArtifacts(outputDir)
@@ -491,7 +541,7 @@ describe("review runner writer and worktree isolation", () => {
 			target,
 			outputDir,
 			rootDir: join(sandbox, "worktrees"),
-			executionPolicy: { mode: "local", networkBoundary: testBoundary },
+			execute: true,
 			spawnAgent: async () => {
 				throw original
 			},
@@ -524,7 +574,7 @@ describe("review runner writer and worktree isolation", () => {
 			target,
 			outputDir,
 			rootDir: join(sandbox, "worktrees"),
-			executionPolicy: { mode: "local", networkBoundary: testBoundary },
+			execute: true,
 			spawnAgent: async ({ options }): Promise<RunResult> => {
 				worktreePath = options.cwd ?? ""
 				started()

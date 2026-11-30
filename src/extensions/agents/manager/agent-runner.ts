@@ -44,7 +44,6 @@ import { loadProjectContextFiles } from "../../prompt-construction/context-files
 import { pinnedLanguageSection } from "../../prompt-construction/system-prompt.js"
 import requestTimingExtension from "../../request-timing.js"
 import { createResponseRecoveryExtension } from "../../response-recovery.js"
-import type { ReviewPermissionPolicy } from "../../review-runner/execution.js"
 import type { SkillTriggerHit } from "../../skills-manager/skill-triggers.js"
 import telemetryExtension from "../../telemetry/index.js"
 import { COST_PER_PR_RESOURCE_ID } from "../../work-attribution/resource.js"
@@ -343,8 +342,8 @@ export interface RunOptions {
 	onSystemPrompt?: (prompt: string) => void
 	/** Inline extensions appended to the child session's loader. They load even when extensions are disabled. */
 	extensionFactories?: readonly InlineExtension[]
-	/** Review execution controls bound to this child's private checkout and parent approvals. */
-	reviewExecution?: ReviewPermissionPolicy
+	/** Override the persona's built-in tools before inline tools are added. */
+	toolNames?: readonly string[]
 	/** Extra inline tool names the host activates for an isolated child. */
 	additionalToolNames?: readonly string[]
 	/** Keep all project configuration sources in the invoking session, not the overridden cwd. */
@@ -579,7 +578,7 @@ async function runAgentInner(
 		languageBlock: pinnedLanguage === undefined ? undefined : pinnedLanguageSection(pinnedLanguage),
 	}
 
-	let toolNames = [...getToolNamesForType(type), ...(options.additionalToolNames ?? [])].filter(
+	let toolNames = [...(options.toolNames ?? getToolNamesForType(type)), ...(options.additionalToolNames ?? [])].filter(
 		(name, index, all) => all.indexOf(name) === index,
 	)
 
@@ -704,7 +703,6 @@ ${skillLines}`
 		persona: agentConfig?.name ?? type,
 		agentId: options.agentId,
 		description: options.description ?? prompt.slice(0, 200),
-		...(options.reviewExecution ? { reviewExecution: options.reviewExecution } : {}),
 	})
 	const extensionFactories = buildInlineExtensionFactories({
 		effectiveMaxDuration,

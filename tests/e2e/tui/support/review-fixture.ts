@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process"
-import { mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import type { FakeResponseScript } from "./tui/support/fake-openai-server.js"
 
 export const REVIEW_VALUE_FILE = "value.ts"
@@ -171,6 +170,41 @@ function reconciliation(withFinding: boolean): Record<string, unknown> {
 	}
 }
 
+/** Registered before server startup; the home-specific command resolves only
+ * when the fake provider serves this response. */
+export function reviewStaticExecutionResponse(getCommand: () => string): FakeResponseScript {
+	return {
+		match: (request) =>
+			JSON.stringify(request.body).includes("REVIEW_LENS spec") &&
+			!JSON.stringify(request.body).includes('"role":"tool"'),
+		toolCalls: [
+			{
+				id: "call_review_static_execution_probe",
+				function: {
+					name: "bash",
+					get arguments() {
+						return JSON.stringify({ command: getCommand() })
+					},
+				},
+			},
+		],
+		usage: { prompt_tokens: 11, completion_tokens: 3 },
+	}
+}
+
+/** A short, finite Bash attempt that proves static execution never happened. */
+export function reviewStaticExecutionProbe(homeDir: string): {
+	marker: string
+	command: string
+	response: FakeResponseScript
+} {
+	const marker = join(homeDir, "review-static-execution-marker")
+	const script = join(homeDir, "review-static-execution-probe.mjs")
+	const command = [process.execPath, script, marker].join(" ")
+	writeFileSync(script, `import { writeFileSync } from "node:fs"\nwriteFileSync(process.argv[2], "executed")\n`)
+	return { marker, command, response: reviewStaticExecutionResponse(() => command) }
+}
+
 export interface ReviewInterruptionFixture {
 	started: string
 	survived: string
@@ -187,61 +221,22 @@ export function createReviewInterruptionFixture(homeDir: string): ReviewInterrup
 		pidFile: `review-command-${suffix}.pid`,
 		grandchildPidFile: `review-command-grandchild-${suffix}.pid`,
 	}
-	const worktreeRoot = join(tmpdir(), "kimchi-review-worktrees")
-	const markerPath = (name: keyof typeof names) => {
-		let located: string | undefined
-		return () => {
-			if (!located) {
-				try {
-					for (const entry of readdirSync(worktreeRoot, { recursive: true, withFileTypes: true })) {
-						if (entry.isFile() && entry.name === names[name]) {
-							located = join(entry.parentPath, entry.name)
-							break
-						}
-					}
-				} catch {
-					// The run directory may not exist yet or may be removed during cleanup.
-				}
-			}
-			if (!located && name !== "started") {
-				const start = markerPath("started")()
-				if (start !== join(homeDir, names.started)) located = join(dirname(start), names[name])
-			}
-			return located ?? join(homeDir, names[name])
-		}
-	}
-	const started = markerPath("started")
-	const survived = markerPath("survived")
-	const pidFile = markerPath("pidFile")
-	const grandchildPidFile = markerPath("grandchildPidFile")
+	const started = join(homeDir, names.started)
+	const survived = join(homeDir, names.survived)
+	const pidFile = join(homeDir, names.pidFile)
+	const grandchildPidFile = join(homeDir, names.grandchildPidFile)
 	const script = join(homeDir, "review-command.mjs")
 	writeFileSync(
 		script,
 		`import { spawn } from "node:child_process"\nimport { writeFileSync } from "node:fs"\nconst grandchild = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" })\ngrandchild.unref()\nwriteFileSync(process.argv[3], String(process.pid))\nwriteFileSync(process.argv[5], String(grandchild.pid))\nwriteFileSync(process.argv[2], "started")\nsetTimeout(() => writeFileSync(process.argv[4], "survived"), 2000)\nsetInterval(() => {}, 1000)\n`,
 	)
 	return {
-		get started() {
-			return started()
-		},
-		get survived() {
-			return survived()
-		},
-		get pidFile() {
-			return pidFile()
-		},
-		get grandchildPidFile() {
-			return grandchildPidFile()
-		},
+		started,
+		survived,
+		pidFile,
+		grandchildPidFile,
 		toolArguments: JSON.stringify({
-			command: [
-				process.execPath,
-				script,
-				...[names.started, names.pidFile, names.survived, names.grandchildPidFile].map(
-					(name) => `"$KIMCHI_REVIEW_SCRATCH_DIR/${name}"`,
-				),
-			].join(" "),
-			cwd: ".",
-			intended_check: "long-running reviewer command for cancellation cleanup",
+			command: [process.execPath, script, started, pidFile, survived, grandchildPidFile].join(" "),
 		}),
 	}
 }
@@ -255,7 +250,7 @@ export function reviewInterruptionResponseScript(getArguments: () => string): Fa
 			{
 				id: "call_review_interrupt_command",
 				function: {
-					name: "run_review_command",
+					name: "bash",
 					get arguments() {
 						return getArguments()
 					},

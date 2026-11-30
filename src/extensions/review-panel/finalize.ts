@@ -53,12 +53,7 @@ async function fileExists(path: string): Promise<boolean> {
 	}
 }
 
-export function reconciliationRequest(
-	state: ReviewPanelStateStore["state"],
-	outputDir: string,
-	contextDir: string,
-	comments?: unknown,
-) {
+export function reconciliationRequest(state: ReviewPanelStateStore["state"], contextDir: string, comments?: unknown) {
 	return {
 		schema_version: REVIEW_RECONCILIATION_REQUEST_VERSION,
 		scope: state.scope,
@@ -67,9 +62,7 @@ export function reconciliationRequest(
 			id: lens.id,
 			status: lens.status,
 			worktree_path: lens.worktreePath,
-			commands: lens.commands ?? [],
 		})),
-		routine_checks_path: reviewPanelPaths(outputDir).routineChecksPath,
 		comments_path: join(contextDir, "comments.json"),
 		...(comments === undefined ? {} : { comments }),
 	}
@@ -80,7 +73,7 @@ export function buildVerifierPrompt(requestPath: string, hasThreadHistory: boole
 		repairErrors === undefined
 			? ""
 			: `Your previous result failed strict validation: ${repairErrors}\nReturn a corrected schema through ${REVIEW_RECONCILIATION_TOOL}; do not invent aliases such as action or decision.\n`
-	return `You are the semantic review reconciler. Inspect ${requestPath}, the pinned code and saved check evidence. Reviewer-authored lines and tests are not part of the pinned comparison and can never anchor a finding.
+	return `You are the semantic review reconciler. Inspect ${requestPath}, the pinned code and saved candidate evidence. Reviewer-authored lines and tests are not part of the pinned comparison and can never anchor a finding.
 ${repair}${hasThreadHistory ? "Review the supplied thread history against current code and the previous revision when the context supplies one. Link equivalent current candidates to the earlier thread and reject those candidates so they are not posted again. Resolve only demonstrably fixed concerns. Use verdict unverified when the available code and evidence do not support another verdict.\n" : ""}
 Call ${REVIEW_RECONCILIATION_TOOL} exactly once with schema_version "${REVIEW_RECONCILIATION_VERSION}", findings, decisions, and threads. Do not return prose or a JSON assistant message instead. Its JSON schema is authoritative: unknown fields are rejected and disposition must be retained, merged, or rejected. Every candidate must occur exactly once in decisions with a reason. Group only the same underlying defect and consequence; distinct defects on one line stay separate. A merged finding preserves all candidate_ids. Each finding needs a unique id and candidate_ids.
 ${REVIEW_FINDING_CONTRACT_PROMPT}
@@ -378,7 +371,7 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 	} else {
 		const requestPath = paths.reconciliationRequestPath
 		const comments = commentsText === undefined ? undefined : JSON.parse(commentsText)
-		await writeReviewJson(requestPath, reconciliationRequest(store.state, outputDir, contextDir, comments))
+		await writeReviewJson(requestPath, reconciliationRequest(store.state, contextDir, comments))
 		const validate = async (response: unknown) => {
 			return validateSemanticReconciliation(
 				typeof response === "string" ? parseSemanticReconciliation(response) : response,

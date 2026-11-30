@@ -1,6 +1,7 @@
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
+import type { FakeResponseScript } from "../tui/support/fake-openai-server.js"
 import {
 	createReviewInterruptionFixture,
 	git,
@@ -8,6 +9,8 @@ import {
 	type ReviewInterruptionFixture,
 	reviewInterruptionResponseScript,
 	reviewResponseScripts,
+	reviewStaticExecutionProbe,
+	reviewStaticExecutionResponse,
 	seedReviewRepository,
 } from "../tui/support/review-fixture.js"
 import { type AcpFixture, STARTUP_TIMEOUT_MS, startAcpFixture } from "./support/acp-fixture.js"
@@ -159,6 +162,45 @@ describe("ACP review command", () => {
 				)
 				expect(paths.split("\n").filter(Boolean)).toEqual([REVIEW_VALUE_FILE])
 			}
+		},
+		STARTUP_TIMEOUT_MS + 60_000,
+	)
+
+	it(
+		"keeps review static when ACP trust selection is cancelled without elicitation",
+		async () => {
+			let marker = ""
+			let command = ""
+			const responses: FakeResponseScript[] = [reviewStaticExecutionResponse(() => command), ...reviewResponseScripts()]
+			fixture = await startAcpFixture({
+				artifactName: "acp-review-command-trust-prompt-cancelled",
+				responses,
+				seedHome: (homeDir, workDir) => {
+					const probe = reviewStaticExecutionProbe(homeDir)
+					marker = probe.marker
+					command = probe.command
+					seedReviewRepository(workDir)
+					mkdirSync(join(workDir, ".kimchi"), { recursive: true })
+					writeFileSync(join(workDir, ".kimchi", "config.json"), "{}")
+				},
+				extraArgs: ENABLED_REVIEW_ARGS,
+			})
+			const sessionId = await newSession(fixture, fixture.workDir)
+			fixture.client.answerNextPermissionWith({ outcome: { outcome: "cancelled" } })
+			const response = await prompt(fixture, sessionId, "/review working-tree --lens spec")
+			expect(response.stopReason).not.toBe("TIMEOUT")
+			await waitFor(
+				() => JSON.stringify(fixture?.client.extNotifications ?? []),
+				(messages) =>
+					messages.includes("Review partial: 0 final findings.") && messages.includes("unfinished lenses: spec"),
+			)
+			expect(existsSync(marker)).toBe(false)
+			expect(fixture.client.elicitationRequests).toHaveLength(0)
+			expect(fixture.client.permissionRequests.length).toBeGreaterThan(0)
+			const runsRoot = join(fixture.workDir, ".kimchi", "review-output", "runs")
+			const [run] = readdirSync(runsRoot)
+			const trust = JSON.parse(readFileSync(join(runsRoot, run ?? "", "state", "trust.json"), "utf8"))
+			expect(trust).toMatchObject({ execution: "static", basis: "prompt-cancelled" })
 		},
 		STARTUP_TIMEOUT_MS + 60_000,
 	)

@@ -1,12 +1,6 @@
 import type { Api, Model } from "@earendil-works/pi-ai"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
-import type {
-	ReviewAgentOptions,
-	ReviewAgentSpawner,
-	ReviewCheckDefinition,
-	ReviewCommandRecord,
-	ReviewExecutionPolicyOptions,
-} from "../review-runner/index.js"
+import type { ReviewAgentOptions, ReviewAgentSpawner } from "../review-runner/index.js"
 import type {
 	EnvironmentGap,
 	FindingInput,
@@ -15,7 +9,7 @@ import type {
 	ReviewSummaryRecord,
 } from "../review-submit/store.js"
 import type { ResolvedReviewScope, ResolvedReviewTarget } from "../review-targets/types.js"
-import type { RequiredReviewLens, ReviewLensId, ReviewPanelArguments, ReviewPanelSelectionInput } from "./lenses.js"
+import type { ReviewLensId, ReviewPanelArguments, ReviewPanelSelectionInput } from "./lenses.js"
 
 export const REVIEW_PANEL_STATE_VERSION = "review-panel/v1"
 export const REVIEW_RECONCILIATION_REQUEST_VERSION = "review-reconciliation-request/v1"
@@ -38,7 +32,6 @@ export interface ReviewLensRunState {
 	candidateIds: string[]
 	error?: string
 	worktreePath?: string
-	commands?: ReviewCommandRecord[]
 }
 
 export interface ReconciliationDecision {
@@ -99,7 +92,6 @@ export interface ReviewPanelRunState {
 		}>
 		requestedConcurrency: number
 		slotCount: number
-		requiredLenses: RequiredReviewLens[]
 	}
 	lenses: ReviewLensRunState[]
 	candidates: ReviewPanelCandidate[]
@@ -145,9 +137,9 @@ export interface RunReviewPanelOptions extends ReviewPanelSelectionInput {
 	pi: ExtensionAPI
 	target: ResolvedReviewTarget
 	outputDir: string
-	checkDefinitions?: ReviewCheckDefinition[]
+	/** False selects a read-only tool profile and never registers Bash. */
+	execute?: boolean
 	environmentGaps?: EnvironmentGap[]
-	executionPolicy?: ReviewExecutionPolicyOptions
 	/** Absolute epoch-millisecond deadline, parsed by stage 5 from the manifest's RFC 3339 timestamp. */
 	deadline?: number
 	signal?: AbortSignal
@@ -187,9 +179,8 @@ export interface WrapUpReviewPanelOptions {
 	outputDir: string
 	/** Stage 5 passes the new manifest identity. Deadline intentionally is not part of identity. */
 	expected?: ReviewPanelIdentity
-	checkDefinitions?: ReviewCheckDefinition[]
+	execute?: boolean
 	environmentGaps?: EnvironmentGap[]
-	executionPolicy?: ReviewExecutionPolicyOptions
 	deadline?: number
 	signal?: AbortSignal
 	onProgress?: (progress: ReviewPanelProgress) => void

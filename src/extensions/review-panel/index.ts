@@ -1,5 +1,4 @@
 export type {
-	RequiredReviewLens,
 	ResolvedReviewPanel,
 	ReviewLensDefinition,
 	ReviewLensId,

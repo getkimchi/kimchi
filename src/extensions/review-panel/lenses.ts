@@ -7,11 +7,6 @@ export interface ReviewLensDefinition {
 	focus: string
 }
 
-export interface RequiredReviewLens {
-	id: ReviewLensId
-	reason: string
-}
-
 export interface ReviewPanelArguments {
 	/** Explicit --lens values, deduplicated in command-line order. Empty means the default panel unless all is set. */
 	lenses: ReviewLensId[]
@@ -23,7 +18,6 @@ export interface ReviewPanelSelectionInput {
 	lenses?: readonly ReviewLensId[]
 	all?: boolean
 	concurrency?: number
-	requiredLenses?: readonly RequiredReviewLens[]
 }
 
 export interface SelectedReviewLens extends ReviewLensDefinition {
@@ -84,9 +78,7 @@ export function assertReviewLensId(value: string): ReviewLensId {
 	return value
 }
 
-/** Resolve CLI-style selection with trusted policy additions. Required lenses are
- * deliberately not read from the reviewed checkout; stage 5 supplies them from
- * the invoking session's trusted settings. */
+/** Resolve CLI-style selection without consulting reviewed-tree input. */
 export function resolveReviewPanel(input: ReviewPanelSelectionInput = {}): ResolvedReviewPanel {
 	const explicit = [...new Set(input.lenses ?? [])]
 	for (const lens of explicit) assertReviewLensId(lens)
@@ -109,17 +101,7 @@ export function resolveReviewPanel(input: ReviewPanelSelectionInput = {}): Resol
 	} else {
 		for (const id of DEFAULT_REVIEW_PANEL) select(id, "Selected by the default panel.")
 	}
-	for (const required of input.requiredLenses ?? []) {
-		assertReviewLensId(required.id)
-		if (typeof required.reason !== "string" || !required.reason.trim() || required.reason.includes("\0")) {
-			throw new ReviewTargetError(
-				"invalid_arguments",
-				`Policy-required lens ${required.id} needs a non-empty reason without NUL.`,
-			)
-		}
-		select(required.id, `Required by policy: ${required.reason.trim()}`)
-	}
-	// Registry order gives stable queueing and output regardless of policy additions.
+	// Registry order gives stable queueing and output.
 	const lenses = REVIEW_LENSES.filter((lens) => reasons.has(lens.id)).map((lens) => ({
 		...lens,
 		writer: lens.id,

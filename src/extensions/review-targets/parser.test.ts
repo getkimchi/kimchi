@@ -45,7 +45,7 @@ describe("review target parser", () => {
 		expect(resolveReviewPanel({ lenses: ["spec"], concurrency: 8 }).slotCount).toBe(1)
 	})
 
-	it("activates repeatable --lens with deduplication and shows policy reasons", () => {
+	it("activates repeatable --lens with deduplication", () => {
 		const parsed = parseReviewTargetArgs([
 			"working-tree",
 			"--lens",
@@ -56,14 +56,8 @@ describe("review target parser", () => {
 			"--concurrency=1",
 		])
 		expect(parsed.panel).toEqual({ lenses: ["security", "spec"], all: false, concurrency: 1 })
-		const resolved = resolveReviewPanel({
-			...parsed.panel,
-			requiredLenses: [{ id: "operational", reason: "Organization production policy" }],
-		})
-		expect(resolved.lenses.map((lens) => lens.id)).toEqual(["spec", "operational", "security"])
-		expect(resolved.lenses.find((lens) => lens.id === "operational")?.reasons).toContain(
-			"Required by policy: Organization production policy",
-		)
+		const resolved = resolveReviewPanel(parsed.panel)
+		expect(resolved.lenses.map((lens) => lens.id)).toEqual(["spec", "security"])
 		expect(resolved.slotCount).toBe(1)
 	})
 

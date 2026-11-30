@@ -1,0 +1,116 @@
+import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
+import { getPermissionMode } from "../permissions/mode-controller.js"
+
+/** Provider PR/MR URL targets are not supported yet. This provenance type and
+ * the pure decision table are the only provider seam in this phase; the
+ * resolver wiring and fetched-head metadata will be connected when URL targets
+ * land. No provider lookup or identity check runs today. */
+export type ReviewRepositoryRelation = "same" | "fork" | "unknown"
+export type ReviewTargetTrust = { kind: "local" } | { kind: "provider"; repositoryRelation: ReviewRepositoryRelation }
+export type ReviewTrustInvocation = "interactive" | "plain-headless" | "manifest"
+export type ReviewTrustAction = "execute" | "ask" | "static"
+export type ReviewTrustBasis =
+	| "plan"
+	| "manifest"
+	| "trust-change"
+	| "plain-headless-default"
+	| "trusted-local"
+	| "same-repository"
+	| "project-untrusted"
+	| "fork"
+	| "unknown-provenance"
+	| "prompt-approved"
+	| "prompt-declined"
+	| "prompt-cancelled"
+	| "prompt-unavailable"
+
+export interface ReviewTrustInput {
+	invocation: ReviewTrustInvocation
+	target: ReviewTargetTrust
+	projectTrusted: boolean
+	planMode?: boolean
+	trustChange?: boolean
+}
+
+export interface ReviewTrustDecision {
+	action: ReviewTrustAction
+	basis: ReviewTrustBasis
+}
+
+export interface ResolvedReviewTrust extends ReviewTrustInput {
+	execution: "execute" | "static"
+	basis: ReviewTrustBasis
+}
+
+export const REVIEW_TRUST_CHOICES = ["Run code for this change", "Review without running code", "Cancel"] as const
+
+/** Select the change-level capability before any reviewer or setup command.
+ * This is deliberately independent of individual worker tool permissions. */
+export function decideReviewTrust(input: ReviewTrustInput): ReviewTrustDecision {
+	if (input.planMode) return { action: "static", basis: "plan" }
+	if (input.invocation === "manifest") return { action: "execute", basis: "manifest" }
+	if (input.invocation === "plain-headless") {
+		return input.trustChange
+			? { action: "execute", basis: "trust-change" }
+			: { action: "static", basis: "plain-headless-default" }
+	}
+	if (!input.projectTrusted) return { action: "ask", basis: "project-untrusted" }
+	if (input.target.kind === "local") return { action: "execute", basis: "trusted-local" }
+	if (input.target.repositoryRelation === "same") return { action: "execute", basis: "same-repository" }
+	return {
+		action: "ask",
+		basis: input.target.repositoryRelation === "fork" ? "fork" : "unknown-provenance",
+	}
+}
+
+function trustQuestion(input: ReviewTrustInput): string {
+	if (!input.projectTrusted) return "This project is not trusted. Run repository code in this exact change?"
+	if (input.target.kind === "provider" && input.target.repositoryRelation === "fork") {
+		return "This contribution comes from a fork. Run repository code while reviewing this exact change?"
+	}
+	return "The source repository cannot be determined. Run repository code while reviewing this exact change?"
+}
+
+/** Public prompt text shared by interactive frontends. `change` is coordinator
+ * metadata (for example a local target description or a future provider title
+ * and URL), never instructions loaded from the reviewed checkout. */
+export function reviewTrustPrompt(input: ReviewTrustInput, change: string): string {
+	return [
+		"Fork or indeterminate provenance: run code?",
+		`Change: ${change}`,
+		`Project: ${input.projectTrusted ? "trusted" : "untrusted"}`,
+		"",
+		trustQuestion(input),
+		"",
+		"Repository code may be installed and run with normal network, user caches, toolchains, and environment access. Standard session permission modes, allow/deny rules, hard blocks, and parent prompts still apply.",
+	].join("\n")
+}
+
+export function isPlanReview(ctx: ExtensionCommandContext): boolean {
+	return getPermissionMode(ctx.sessionManager.getSessionId())?.mode === "plan"
+}
+
+/** Resolve one prompt for one review. A declined, cancelled, failed, or
+ * unavailable prompt always produces a static review. */
+export async function resolveReviewTrust(
+	ctx: ExtensionCommandContext,
+	input: ReviewTrustInput,
+	change: string,
+): Promise<ResolvedReviewTrust> {
+	const decision = decideReviewTrust(input)
+	if (decision.action === "execute" || decision.action === "static") {
+		return { ...input, execution: decision.action, basis: decision.basis }
+	}
+	if (!ctx.hasUI) return { ...input, execution: "static", basis: "prompt-unavailable" }
+	try {
+		const choice = await ctx.ui.select(reviewTrustPrompt(input, change), [...REVIEW_TRUST_CHOICES])
+		if (choice === REVIEW_TRUST_CHOICES[0]) return { ...input, execution: "execute", basis: "prompt-approved" }
+		return {
+			...input,
+			execution: "static",
+			basis: choice === REVIEW_TRUST_CHOICES[1] ? "prompt-declined" : "prompt-cancelled",
+		}
+	} catch {
+		return { ...input, execution: "static", basis: "prompt-unavailable" }
+	}
+}

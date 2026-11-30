@@ -5,7 +5,6 @@ import { runAgent } from "../agents/manager/agent-runner.js"
 import {
 	type ReviewAgentResult,
 	type ReviewAgentSpawner,
-	type ReviewExecutionPolicyOptions,
 	ReviewRunner,
 	recoverReviewWorktrees,
 } from "../review-runner/index.js"
@@ -141,12 +140,21 @@ function finalWriteHeadroomValue(value: number | undefined): number {
 	return headroom
 }
 
-function reviewerPrompt(target: ResolvedReviewTarget, lens: { id: ReviewLensId; focus: string }): string {
+function reviewerPrompt(
+	target: ResolvedReviewTarget,
+	lens: { id: ReviewLensId; focus: string },
+	execute: boolean,
+): string {
 	const scope = target.scope
 	return `REVIEW_LENS ${lens.id}
 Review only the pinned comparison ${scope.pinned.baseSha}..${scope.pinned.headSha}; your checkout is the pinned head. Focus: ${lens.focus}
-Read review context and its original commentable-lines map from ${scope.contextDir}. Your private worktree may contain temporary tests when the inherited effective session permissions allow them; never elevate permissions. Read-only session restrictions apply to every write and command. Use run_review_check for routine repository checks and run_review_command for focused tests or base/head comparisons.
-For every material claim, record the revision, exact command when applicable, and observed outcome in explanation. Compare the same test against base and head when that distinguishes a regression. Reviewer-created lines and temporary tests are never valid anchors.
+Read review context and its original commentable-lines map from ${scope.contextDir}. Work only in your assigned worktree and within this lens's scope.
+${
+	execute
+		? "Do not run the full build or full test suite. Write and run focused tests, reproduction scripts, and small comparison controls within your scope. Record exact commands, cwd, and results with candidate evidence. Report setup or tool gaps rather than installing competing dependencies or troubleshooting a full suite."
+		: "This is a static/read-only review. Use only the available read, grep, and find tools plus submission tools. Do not attempt commands, writes, tests, builds, or dependency installation."
+}
+For every material claim, record the revision, exact command when applicable, and observed outcome in explanation. In a static review, state that the finding comes from reading code. Compare the same focused test against base and head when that distinguishes a regression and execution is available. Reviewer-created lines and temporary tests are never valid anchors.
 Write the whole finding yourself, including its title, impact, reasoning, fix, priority, and type. In explanation, state the commands, probes, or tests you ran and their results, or state that the finding comes from reading code.
 ${REVIEW_FINDING_CONTRACT_PROMPT}
 Submit each valid material finding promptly with submit_finding. Finish with submit_summary, including missing tools or blocked dependencies in environment_gaps. Do not submit thread replies; the reconciler handles prior threads. Do not edit review output outside the submit tools.`
@@ -256,8 +264,7 @@ async function makeRunner(options: {
 	outputDir: string
 	signal?: AbortSignal
 	concurrency: number
-	checkDefinitions?: RunReviewPanelOptions["checkDefinitions"]
-	executionPolicy?: ReviewExecutionPolicyOptions
+	execute?: boolean
 	rootDir?: string
 	spawnAgent?: ReviewAgentSpawner
 }): Promise<ReviewRunner> {
@@ -282,8 +289,7 @@ async function makeRunner(options: {
 		outputDir: options.outputDir,
 		signal: options.signal,
 		concurrency: options.concurrency,
-		checkDefinitions: options.checkDefinitions,
-		executionPolicy: options.executionPolicy,
+		execute: options.execute,
 		rootDir: options.rootDir,
 		spawnAgent,
 	})
@@ -386,8 +392,7 @@ async function finalizeWithWriterRescan(
 	})
 }
 
-/** Run a fresh panel. Stage 5 passes parser panel fields directly plus trusted
- * requiredLenses; a manifest deadline is converted to epoch milliseconds. */
+/** Run a fresh panel using the command coordinator's resolved execution trust. */
 export async function runReviewPanel(options: RunReviewPanelOptions): Promise<ReviewPanelResult> {
 	options.signal?.throwIfAborted()
 	const deadline = deadlineValue(options.deadline)
@@ -405,12 +410,7 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 		all: options.all === true,
 		concurrency: options.concurrency ?? DEFAULT_REVIEW_CONCURRENCY,
 	}
-	const selection = resolveReviewPanel({
-		lenses: panelArgs.lenses,
-		all: panelArgs.all,
-		concurrency: panelArgs.concurrency,
-		requiredLenses: options.requiredLenses,
-	})
+	const selection = resolveReviewPanel(panelArgs)
 	await createEmptyCheckpointAndState(options, outputDir, panelArgs, selection)
 
 	let phase: ReviewPanelPhase = "reviewing"
@@ -422,8 +422,7 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 		target: options.target,
 		outputDir,
 		concurrency: selection.slotCount,
-		checkDefinitions: options.checkDefinitions,
-		executionPolicy: options.executionPolicy,
+		execute: options.execute,
 		rootDir: options.rootDir,
 		spawnAgent: options.spawnAgent,
 	})
@@ -466,7 +465,7 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 			result = await runner.spawnReviewer({
 				id: lens.writer,
 				type: "General-Purpose",
-				prompt: reviewerPrompt(options.target, lens),
+				prompt: reviewerPrompt(options.target, lens, options.execute === true),
 				agent: childAgentOptions(options.agent, lens.writer, usage, (activity) => {
 					if (!store.isClosed && activity.toolName === "submit_finding" && activity.status === "completed") {
 						void queueIngest(lens.id).catch(() => {})
@@ -511,10 +510,7 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 				: cancelled
 					? "Reviewer was cancelled before completing its lens."
 					: undefined
-			if (result) {
-				current.worktreePath = result.worktree.path
-				current.commands = [...result.execution.records]
-			}
+			if (result) current.worktreePath = result.worktree.path
 		})
 	}
 
@@ -527,7 +523,6 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 		reserveStarted = true
 		notifyReserve()
 		phase = "reserve"
-		runner.beginWrapUp()
 		reservePromise = (async () => {
 			await store.update((state) => {
 				for (const lens of state.lenses) {
@@ -595,7 +590,6 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 			if (timer) clearTimeout(timer)
 			options.signal?.removeEventListener("abort", abort)
 		}
-		if (!reserveStarted) runner.beginWrapUp()
 		phase = "reconciling"
 		options.onProgress?.(progressFor(store.state, phase))
 		const verifier = verifierCall(context, {
@@ -663,12 +657,10 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 		target: resumeTarget(store.state.scope),
 		outputDir,
 		concurrency: 1,
-		checkDefinitions: options.checkDefinitions,
-		executionPolicy: options.executionPolicy,
+		execute: options.execute,
 		rootDir: options.rootDir,
 		spawnAgent: options.spawnAgent,
 	})
-	runner.beginWrapUp()
 	try {
 		phase = "reconciling"
 		options.onProgress?.(progressFor(store.state, phase))
@@ -709,7 +701,7 @@ async function createEmptyCheckpointAndState(
 ): Promise<void> {
 	await createEmptyFinalCheckpoint(reviewPanelPaths(outputDir).findingsPath)
 	await ReviewPanelStateStore.create(
-		createInitialPanelState(options.target, selection, panelArgs, options.requiredLenses ?? [], outputDir),
+		createInitialPanelState(options.target, selection, panelArgs, outputDir),
 		outputDir,
 	)
 }

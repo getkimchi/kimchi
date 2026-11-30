@@ -451,7 +451,6 @@ describe("active local review runs", () => {
 			dependencies: {
 				cleanSnapshots: async () => [],
 				recoverWorktrees: async () => [],
-				readSettings: () => ({ requiredLenses: [], checkDefinitions: [] }) as never,
 				resolveTarget: async (_request, options) => {
 					targetSignal = options.signal
 					await resolving

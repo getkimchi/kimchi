@@ -29,8 +29,7 @@ const result = await runReviewPanel({
   target,
   outputDir,
   ...parsed.panel,
-  requiredLenses, // trusted invoking-session policy, never reviewed-tree input
-  checkDefinitions,
+  execute,         // resolved by the command coordinator's change-trust decision
   deadline: Date.parse(manifest.deadline),
   signal,
   onProgress(update) {
@@ -77,7 +76,7 @@ const result = await wrapUpReviewPanel({
     contextDir: manifest.context_dir,
     outputDir: manifest.output_dir,
   },
-  checkDefinitions,
+  execute: !isPlanReview(ctx),
   deadline: Date.parse(manifest.deadline),
   onProgress,
   onChildUsage,
@@ -92,7 +91,7 @@ process, a registry tracks live review children per output directory. Wrap-up
 cancels them and waits with the same bounded path as reserve. Final publication
 rescans every writer, so an accepted submission that arrived after the initial
 scan is included. Across processes, wrap-up assumes the previous process has
-exited or been killed (APA kills its process group before resuming). A
+exited or been killed. The caller reaps the previous process group before resuming. A
 submission after the final publication-boundary rescan is recovered by the next
 wrap-up.
 
@@ -101,8 +100,8 @@ wrap-up.
 The default panel is `spec`, `standards`, `operational`, `adversarial`.
 `--lens` repeats and deduplicates, `--all` includes `security`, and their
 combination is invalid. Explicit concurrency must be a positive integer;
-effective slots are `min(requested, selected lens count)`. Required lenses carry
-their trusted policy reason in durable state and progress updates.
+effective slots are `min(requested, selected lens count)`. Lens reasons record
+default, `--lens`, or `--all` selection in durable state and progress updates.
 
 A lens is `submitted` only after a non-error terminal assistant stop reason and
 completion evidence: a valid summary or at least one accepted candidate. A
@@ -117,10 +116,10 @@ Atomic `review-output/state/panel.json` uses `review-panel/v1`:
 - `scope`: the complete pinned stage 2 scope, including base/head/tip SHAs,
   snapshot ref, checkout/context paths, and anchor-map path;
 - `contextDir`, `outputDir`: external artifact roots;
-- `panel`: CLI selection, resolved lens focus/writer/reasons, required lenses,
-  requested concurrency, and effective `slotCount`;
+- `panel`: CLI selection, resolved lens focus/writer/reasons, requested
+  concurrency, and effective `slotCount`;
 - `lenses`: `queued | running | submitted | failed | cancelled`, candidate IDs,
-  error, worktree path, and completed command evidence;
+  error, and worktree path;
 - `candidates`: stable source IDs and full original `review-finding/v1` records;
 - `reconciliation`: `pending | fallback | reconciled`, reason, candidate-input
   SHA-256 digest, complete ordered provenance per final finding, truncated-source
@@ -131,8 +130,9 @@ Atomic `review-output/state/panel.json` uses `review-panel/v1`:
   `provenance_truncated_count` for IDs emitted only in durable provenance.
 
 Every update is serialized and written to a mode-0600 temp file followed by
-rename. Stage 3's `routine-checks.json` remains the shared command evidence.
-`reconciliation-request.json` is the immutable verifier input for one digest.
+rename. `state/trust.json` records the command coordinator's change-trust
+decision. `reconciliation-request.json` is the immutable verifier input for one
+digest.
 
 ## Saved reviewer sessions
 
@@ -175,8 +175,8 @@ work around provenance size.
 
 ## Semantic reconciliation
 
-The verifier gets a fresh stage 3 verifier worktree plus the saved candidate,
-worktree, command, routine-check, and optional comments paths. Thread history,
+The verifier gets a fresh stage 3 verifier worktree plus saved candidate and
+worktree data and the optional comments path. Thread history,
 including the previous revision when supplied, is also embedded in the
 reconciliation request. It must submit a structured argument set through the
 dedicated `submit_reconciliation` tool, whose JSON schema matches
@@ -236,8 +236,8 @@ remain idempotent.
 ## Reserve timing
 
 Given deadline `D`, reconciliation reserve begins at `D - min(120s, time left)`.
-Entry synchronously prevents queued launches and closes stage 3's check queue to
-new checks; launch has a second reserve check immediately before
+Entry synchronously prevents queued launches; launch has a second reserve
+check immediately before
 `spawnReviewer`. Active reviewers get up to 30 seconds to submit, followed by a
 bounded one-second post-cancellation settlement wait. Every wait is capped by
 `D - H`, where `H` is the supported, non-negative `finalWriteHeadroomMs`
@@ -249,7 +249,7 @@ Verifier execution receives a timeout ending at that same cutoff and is
 raced independently against settlement. A verifier that observes cancellation
 but remains pending produces fallback within the headroom; its eventual result
 and usage are ignored after closure. Every timer-based race in the panel, live
-child lease, cleanup, and stage 3 queue path uses a shared helper that clears
+child lease, cleanup, and generic command lifecycle path uses a shared helper that clears
 its timer when either side wins, so completed local processes are not retained
 by abandoned timeouts.
 
@@ -265,11 +265,9 @@ Before either entry point returns, it closes coordinator-owned publication and
 drains queued state updates. Closed stores ignore subsequent writes. Late
 reviewers cannot ingest candidates, create checkpoints, change panel state,
 emit progress, or replace final artifacts; only their per-lens source writer
-files may change. Stage 3's check queue is closed before awaiting active
-agents: results settling before closure may persist within the bound, while no
-check result persists afterward. Cancellation and the check queue's wait share
-the runner's bounded cleanup. A subsequent `wrapUpReviewPanel` opens a new
-store and recovers saved lens submissions.
+files may change. Cancellation and descendant cleanup use the runner's bounded
+cleanup. A subsequent `wrapUpReviewPanel` opens a new store and recovers saved
+lens submissions.
 
 A complete zero-finding result requires every selected lens to submit and
 finalization to succeed. Otherwise coverage is partial and lists every

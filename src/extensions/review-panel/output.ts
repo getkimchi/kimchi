@@ -26,7 +26,6 @@ export function reviewPanelPaths(outputDir: string) {
 	return {
 		statePath: join(outputDir, "state", "panel.json"),
 		agentMetricsDir: join(outputDir, "state", "agent-metrics"),
-		routineChecksPath: join(outputDir, "state", "routine-checks.json"),
 		reconciliationRequestPath: join(outputDir, "state", "reconciliation-request.json"),
 		findingsPath: join(outputDir, "findings", "final.jsonl"),
 		summaryPath: join(outputDir, "summary", "final.json"),

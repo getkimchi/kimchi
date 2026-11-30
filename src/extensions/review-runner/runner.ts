@@ -2,7 +2,13 @@ import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { resolve } from "node:path"
 import type { Api, Model } from "@earendil-works/pi-ai"
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
+import {
+	createBashToolDefinition,
+	createLocalBashOperations,
+	type ExtensionAPI,
+	type ExtensionContext,
+} from "@earendil-works/pi-coding-agent"
+import { createCommandProcessLifecycleOperations } from "../../shared/command-process-lifecycle.js"
 import { type RunOptions, type RunResult, runAgent, type ToolActivity } from "../agents/manager/agent-runner.js"
 import { prepareAgentSessionFile } from "../agents/manager/session-file.js"
 import type { LifetimeUsage } from "../agents/manager/usage.js"
@@ -17,15 +23,6 @@ import { createReviewSubmitExtension } from "../review-submit/index.js"
 import { DEFAULT_WRITER_LIMIT } from "../review-submit/store.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import { createReviewAgentMetric, isReviewAgentSubmission, type ReviewAgentRunMetric } from "./agent-metrics.js"
-import type { ReviewCheckDefinition } from "./check-config.js"
-import { ReviewCheckQueue } from "./checks.js"
-import {
-	createReviewExecutionController,
-	type ReviewExecutionController,
-	type ReviewExecutionPolicyOptions,
-	reviewExecutionMode,
-} from "./execution.js"
-import { REVIEW_CHILD_TOOL_NAMES, registerReviewChildTools } from "./tools.js"
 import type { ReviewWorktree, ReviewWorktreePool } from "./types.js"
 import { createReviewWorktreePool } from "./worktrees.js"
 
@@ -58,7 +55,6 @@ export interface SpawnReviewerOptions {
 export interface ReviewAgentResult extends RunResult {
 	writer: string
 	worktree: ReviewWorktree
-	execution: ReviewExecutionController
 	/** Structured output when a verifier uses submit_reconciliation. */
 	reconciliation?: SemanticReconciliation
 	sessionId?: string
@@ -81,10 +77,9 @@ export interface ReviewRunnerOptions {
 	concurrency?: number
 	writerLimit?: number
 	rootDir?: string
-	checkStatePath?: string
-	checkDefinitions?: ReviewCheckDefinition[]
-	/** Trusted coordinator policy. Unset mode uses only isInSandboxCluster(), never print mode. */
-	executionPolicy?: ReviewExecutionPolicyOptions
+	/** Change-level trust has already been resolved by the command coordinator.
+	 * Static is the safe default for direct library callers. */
+	execute?: boolean
 	signal?: AbortSignal
 	/** Test/integration seam; production uses the real agent runner. */
 	spawnAgent?: ReviewAgentSpawner
@@ -95,10 +90,21 @@ function combinedSignal(...signals: Array<AbortSignal | undefined>): AbortSignal
 	return present.length ? AbortSignal.any(present) : undefined
 }
 
+const REVIEW_SUBMISSION_TOOL_NAMES = ["submit_finding", "submit_summary", "submit_reply"] as const
+const STATIC_REVIEW_TOOL_NAMES = ["read", "grep", "find"] as const
+
 const defaultSpawner: ReviewAgentSpawner = ({ ctx, type, prompt, options }) => runAgent(ctx, type, prompt, options)
 
+/** Standard Bash with generic descendant lifecycle ownership, scoped to this
+ * reviewer worktree. No review-specific environment or permission wrapper. */
+function createReviewBashExtension(cwd: string): (pi: ExtensionAPI) => void {
+	return (pi) => {
+		const operations = createCommandProcessLifecycleOperations(createLocalBashOperations())
+		pi.registerTool(createBashToolDefinition(cwd, { operations }))
+	}
+}
+
 export class ReviewRunner {
-	readonly checkQueue: ReviewCheckQueue
 	private readonly runId = randomUUID()
 	private metricSequence = 0
 	private readonly active = new Map<string, AbortController>()
@@ -109,10 +115,7 @@ export class ReviewRunner {
 	private constructor(
 		private readonly options: ReviewRunnerOptions,
 		readonly worktrees: ReviewWorktreePool,
-		checkQueue: ReviewCheckQueue,
-	) {
-		this.checkQueue = checkQueue
-	}
+	) {}
 
 	static async create(options: ReviewRunnerOptions): Promise<ReviewRunner> {
 		let worktrees: ReviewWorktreePool | undefined
@@ -130,15 +133,7 @@ export class ReviewRunner {
 				concurrency: options.concurrency,
 				signal: options.signal,
 			})
-			const checkQueue = await ReviewCheckQueue.create({
-				scope: options.target.scope,
-				worktrees,
-				outputDir: options.outputDir,
-				statePath: options.checkStatePath,
-				definitions: options.checkDefinitions,
-				signal: options.signal,
-			})
-			return new ReviewRunner(options, worktrees, checkQueue)
+			return new ReviewRunner(options, worktrees)
 		} catch (error) {
 			if (worktrees) await worktrees.cleanup().catch(() => {})
 			else if (!poolCreationStarted) await options.target.cleanup().catch(() => {})
@@ -243,17 +238,7 @@ export class ReviewRunner {
 				`[review-runner] Could not prepare a child session file: ${error instanceof Error ? error.message : String(error)}. Continuing without a persisted transcript.`,
 			)
 		}
-		const execution = createReviewExecutionController({
-			mode: reviewExecutionMode(this.options.executionPolicy?.mode),
-			worktree,
-			executionGroup: resolve(this.options.outputDir),
-			...(this.options.executionPolicy?.networkBoundary !== undefined
-				? { networkBoundary: this.options.executionPolicy.networkBoundary }
-				: {}),
-			...(this.options.executionPolicy?.commandAuthorizer
-				? { commandAuthorizer: this.options.executionPolicy.commandAuthorizer }
-				: {}),
-		})
+		const execute = this.options.execute === true
 		const writerContext = {
 			writer: options.id,
 			writerLimit: options.id === "final" ? DEFAULT_WRITER_LIMIT : (this.options.writerLimit ?? DEFAULT_WRITER_LIMIT),
@@ -273,19 +258,15 @@ export class ReviewRunner {
 			isolated: true,
 			inheritContext: false,
 			isolateProjectConfiguration: true,
-			reviewExecution: execution,
 			additionalToolNames:
-				kind === "verifier" ? [...REVIEW_CHILD_TOOL_NAMES, REVIEW_RECONCILIATION_TOOL] : REVIEW_CHILD_TOOL_NAMES,
+				kind === "verifier"
+					? [...REVIEW_SUBMISSION_TOOL_NAMES, REVIEW_RECONCILIATION_TOOL]
+					: REVIEW_SUBMISSION_TOOL_NAMES,
+			...(execute ? {} : { toolNames: STATIC_REVIEW_TOOL_NAMES }),
 			description: options.description ?? `Review writer ${options.id}`,
 			extensionFactories: [
 				createReviewSubmitExtension(writerContext),
-				(pi) =>
-					registerReviewChildTools(pi, {
-						controller: execution,
-						worktrees: this.worktrees,
-						checks: this.checkQueue,
-						writer: options.id,
-					}),
+				...(execute ? [createReviewBashExtension(worktree.path)] : []),
 				...(kind === "verifier" ? [createReconciliationSubmissionExtension(reconciliationBridge)] : []),
 			],
 		}
@@ -333,7 +314,6 @@ export class ReviewRunner {
 			...result,
 			writer: options.id,
 			worktree,
-			execution,
 			...(sessionId ? { sessionId } : {}),
 			...(sessionFile ? { sessionFile } : {}),
 			metric,
@@ -355,19 +335,12 @@ export class ReviewRunner {
 		}
 	}
 
-	beginWrapUp = (): void => {
-		this.checkQueue.beginWrapUp()
-	}
-
 	cleanup = (): Promise<void> => {
 		if (this.cleanupPromise) return this.cleanupPromise
 		this.cleaned = true
 		const operation = (async () => {
 			this.cancelActiveReviewers(new Error("Review runner cleanup requested"))
-			const checkClosure = this.checkQueue.close(new Error("Review runner cleanup requested"))
 			await Promise.allSettled([...this.activeRuns.values()])
-			await checkClosure
-			await this.checkQueue.dispose()
 			await this.worktrees.cleanup()
 		})()
 		this.cleanupPromise = operation.catch((error) => {

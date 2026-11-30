@@ -12,7 +12,7 @@ import {
 	writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { reviewProcessStartIdentity } from "../review-command/owner-identity.js"
@@ -126,9 +126,10 @@ describe("review worktree lifecycle", () => {
 		const [first, second] = await Promise.all([pool.getWorktree("one"), pool.getWorktree("two")])
 		expect(first.path).not.toBe(second.path)
 		expect(first.path.startsWith(repo)).toBe(false)
-		expect(first.scratchDir.startsWith(first.path)).toBe(false)
-		expect(first.env.TMPDIR).toBe(first.scratchDir)
-		expect(first.env.CARGO_TARGET_DIR.startsWith(first.buildDir)).toBe(true)
+		expect(first).not.toHaveProperty("env")
+		expect(first).not.toHaveProperty("homeDir")
+		expect(first.scratchDir).toBe(join(dirname(first.path), "scratch"))
+		expect(existsSync(first.scratchDir)).toBe(true)
 		expect(first.gitAdminDir).toBe(realpathSync(resolve(first.path, git(first.path, "rev-parse", "--git-dir"))))
 		const readyManifest = JSON.parse(readFileSync(join(pool.runDir, REVIEW_WORKTREE_TESTING.MANIFEST), "utf8")) as {
 			worktrees: Array<{ path: string; gitAdminDir?: string }>
@@ -156,7 +157,9 @@ describe("review worktree lifecycle", () => {
 		secondLease.release()
 		expect(acquired).toBe(true)
 		expect(checkoutState(repo)).toEqual(before)
+		writeFileSync(join(first.scratchDir, "focused-output.txt"), "scratch output")
 		await pool.cleanup()
+		expect(existsSync(first.scratchDir)).toBe(false)
 		expect(checkoutState(repo)).toEqual(before)
 	})
 
@@ -184,7 +187,7 @@ describe("review worktree lifecycle", () => {
 				...target,
 				cleanup: async () => {
 					releaseCalls++
-					for (const entry of [first, check]) {
+					for (const entry of [first, verifier]) {
 						expect(existsSync(entry.path)).toBe(false)
 						expect(git(repo, "worktree", "list", "--porcelain")).not.toContain(entry.path)
 					}
@@ -195,7 +198,7 @@ describe("review worktree lifecycle", () => {
 			rootDir,
 		})
 		const first = await pool.getWorktree("writer")
-		const check = await pool.getWorktree("routine-head", { kind: "checks" })
+		const verifier = await pool.getWorktree("comparison-head", { kind: "verifier" })
 		expect(target.scope.pinned.snapshotRef).toBeDefined()
 		await Promise.all([pool.cleanup(), pool.cleanup()])
 		expect(releaseCalls).toBe(1)

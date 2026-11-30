@@ -1,9 +1,11 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
+import { registerReadOnlyToolProvider } from "../../shared/planning/tool-profile-manager.js"
+import { REVIEW_RECONCILIATION_SUBMISSION_TOOL_NAME } from "../../shared/review-submissions.js"
 import { REVIEW_FINDING_PRIORITIES, REVIEW_FINDING_TYPES } from "../review-submit/store.js"
 import { REVIEW_RECONCILIATION_VERSION, type SemanticReconciliation } from "./types.js"
 
-export const REVIEW_RECONCILIATION_TOOL = "submit_reconciliation"
+export const REVIEW_RECONCILIATION_TOOL = REVIEW_RECONCILIATION_SUBMISSION_TOOL_NAME
 
 const priority = Type.Union(REVIEW_FINDING_PRIORITIES.map((value) => Type.Literal(value)))
 const findingType = Type.Union(REVIEW_FINDING_TYPES.map((value) => Type.Literal(value)))
@@ -32,6 +34,7 @@ export function createReconciliationSubmissionExtension(
 	bridge: ReconciliationSubmissionBridge,
 ): (pi: ExtensionAPI) => void {
 	return function registerReconciliationSubmission(pi: ExtensionAPI): void {
+		registerReadOnlyToolProvider(pi, () => [REVIEW_RECONCILIATION_TOOL])
 		pi.registerTool({
 			name: REVIEW_RECONCILIATION_TOOL,
 			label: "Submit Reconciliation Result",

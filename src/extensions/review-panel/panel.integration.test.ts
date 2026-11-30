@@ -15,7 +15,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { raceWithTimeout } from "../../shared/race-with-timeout.js"
 import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
-import type { RunResult } from "../agents/manager/agent-runner.js"
+import { type RunResult, runAgent } from "../agents/manager/agent-runner.js"
 import { registerAgents } from "../agents/personas/agent-types.js"
 import { DEFAULT_CONFIG } from "../permissions/constants.js"
 import { registerPermissionPolicySource } from "../permissions/policy-source-registry.js"
@@ -511,8 +511,7 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 			target: resolvedTarget,
 			outputDir,
 			rootDir: join(sandbox, "worktrees"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
+			execute: true,
 			// A busy runner can leave a scripted reviewer idle for seconds.
 			agent: { maxTurns: 5, maxDuration: 30, inactivityTimeout: 30_000 },
 			...extra,
@@ -599,8 +598,7 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 				outputDir: outputAlias,
 			},
 			rootDir: join(sandbox, "alias-wrap-worktrees"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
+			execute: true,
 		})
 
 		expect(wrapped.findings).toEqual(initial.findings)
@@ -633,15 +631,99 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 				}
 			}
 			return defaultScript(call)
-		})
-		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		}, "plan")
+		let reviewerWorktree = ""
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				execute: false,
+				lenses: ["spec"],
+				spawnAgent: async (request) => {
+					const result = await runAgent(request.ctx, request.type, request.prompt, request.options)
+					if (request.options.description === "Review writer spec") {
+						reviewerWorktree = request.options.cwd ?? ""
+						expect(reviewerWorktree).not.toBe("")
+						for (const path of ["temporary.test.ts", "temporary-bash.test.ts"]) {
+							expect(existsSync(join(reviewerWorktree, path))).toBe(false)
+							expect(existsSync(join(repo, path))).toBe(false)
+						}
+					}
+					return result
+				},
+			}),
+		)
 		expect(result.state.lenses[0]?.status).toBe("submitted")
 		expect(result.summary?.coverage?.status).toBe("complete")
 		expect(result.findings).toHaveLength(1)
 		expect(JSON.stringify(requests)).toContain("temporary.test.ts")
 		expect(JSON.stringify(requests)).toContain("temporary-bash.test.ts")
-		expect(existsSync(join(repo, "temporary.test.ts"))).toBe(false)
-		expect(existsSync(join(repo, "temporary-bash.test.ts"))).toBe(false)
+		expect(reviewerWorktree).not.toBe(repo)
+	})
+
+	it("offers and executes no mutating, web, MCP, codemode, or nested-agent tools in a static review", async () => {
+		const attemptedTools = ["bash", "write", "edit", "codemode", "web_search", "mcp", "Agent"]
+		const { ctx, requests } = await scriptedContext((call): ScriptTurn => {
+			if (call.agent === "reconciliation") return defaultScript(call)
+			if (call.turn === 1) {
+				return {
+					toolCalls: [
+						{
+							name: "bash",
+							arguments: {
+								command: 'node -e \'require("node:fs").writeFileSync("bash-escape.test.ts", "blocked")\'',
+							},
+						},
+						{ name: "write", arguments: { path: "write-escape.test.ts", content: "blocked" } },
+						{ name: "edit", arguments: { path: "value.ts", oldText: "risky = true", newText: "risky = false" } },
+						{ name: "codemode", arguments: { code: "return 'blocked'" } },
+						{ name: "web_search", arguments: { query: "static-review-escape" } },
+						{ name: "mcp", arguments: { tool: "github_create_issue", args: { title: "blocked" } } },
+						{
+							name: "Agent",
+							arguments: { description: "Nested", prompt: "Attempt execution", subagent_type: "Explore" },
+						},
+					],
+				}
+			}
+			if (call.turn === 2) {
+				return {
+					toolCalls: [{ name: "submit_summary", arguments: { body: "Static inspection only", environment_gaps: [] } }],
+				}
+			}
+			return { text: "Static review complete" }
+		}, "plan")
+
+		let activeToolNames: readonly string[] = []
+		let reviewerWorktree = ""
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				execute: false,
+				lenses: ["spec"],
+				agent: {
+					onSessionCreated(session) {
+						if (activeToolNames.length === 0) activeToolNames = session.getActiveToolNames()
+					},
+				},
+				spawnAgent: async (request) => {
+					const result = await runAgent(request.ctx, request.type, request.prompt, request.options)
+					if (request.options.description === "Review writer spec") {
+						reviewerWorktree = request.options.cwd ?? ""
+						expect(reviewerWorktree).not.toBe("")
+						expect(readFileSync(join(reviewerWorktree, "value.ts"), "utf8")).not.toContain("risky = false")
+						for (const path of ["bash-escape.test.ts", "write-escape.test.ts"]) {
+							expect(existsSync(join(reviewerWorktree, path))).toBe(false)
+						}
+					}
+					return result
+				},
+			}),
+		)
+
+		expect(result.state.lenses[0]?.status).toBe("submitted")
+		expect(result.summary.coverage).toMatchObject({ status: "complete", final_finding_count: 0 })
+		expect(requests.some((request) => request.agent !== "reconciliation")).toBe(true)
+		for (const name of attemptedTools) expect(activeToolNames).not.toContain(name)
+		for (const name of ["read", "grep", "find", "submit_summary"]) expect(activeToolNames).toContain(name)
+		expect(reviewerWorktree).not.toBe(repo)
 	})
 
 	it("repairs disposition naming through submit_reconciliation and ends reconciled", async () => {
@@ -807,8 +889,7 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 				outputDir: result.state.outputDir,
 			},
 			rootDir: join(sandbox, "wrap-worktrees-1"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
+			execute: true,
 		})
 		expect(await readReviewAgentMetrics(outputDir)).toEqual(agentsBeforeWrap)
 		const firstBytes = readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")
@@ -818,8 +899,7 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 			pi: createExtensionApi().api,
 			outputDir,
 			rootDir: join(sandbox, "wrap-worktrees-2"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
+			execute: true,
 		})
 		expect(secondWrap.findings.map((finding) => finding.id)).toEqual(firstWrap.findings.map((finding) => finding.id))
 		expect(secondWrap.summary.coverage).toEqual(firstWrap.summary.coverage)
@@ -866,8 +946,7 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 			pi: createExtensionApi().api,
 			outputDir,
 			rootDir: join(sandbox, "bad-writer-wrap-worktrees"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
+			execute: true,
 		})
 		expect(wrapped.summary.coverage?.status).toBe("partial")
 	})
@@ -1060,8 +1139,7 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 			pi: createExtensionApi().api,
 			outputDir,
 			rootDir: join(sandbox, "late-review-wrap-worktrees"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
+			execute: true,
 			deadline: Date.now() + 5000,
 		})
 		expect(recovered.state.candidates.map((candidate) => candidate.id)).toEqual(["spec-1"])
@@ -1151,8 +1229,7 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 			pi: createExtensionApi().api,
 			outputDir,
 			rootDir: join(sandbox, "late-verifier-wrap-worktrees"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
+			execute: true,
 			deadline: Date.now() + 5000,
 		})
 		const settledMetrics = await readReviewAgentMetrics(outputDir)
@@ -1192,8 +1269,7 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 			pi: createExtensionApi().api,
 			outputDir,
 			rootDir: join(sandbox, "overlap-wrap-worktrees"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
+			execute: true,
 			deadline: Date.now() + 10_000,
 			cancellationGraceMs: 25,
 			spawnAgent: async () => {
@@ -1258,8 +1334,7 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 			pi: createExtensionApi().api,
 			outputDir: alias ? outputAlias : outputDir,
 			rootDir: join(sandbox, "overlap-worktrees"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
+			execute: true,
 			cancellationGraceMs: 50,
 		}).catch(() => {})
 		const cancelledByWrapUp = reviewerSignal?.aborted === true
@@ -1315,8 +1390,7 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 			pi: createExtensionApi().api,
 			outputDir,
 			rootDir: join(sandbox, "usage-wrap-worktrees"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
+			execute: true,
 			onChildUsage: (usage) => {
 				usageEvents.push(usage)
 			},
@@ -1572,8 +1646,7 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 			pi: createExtensionApi().api,
 			outputDir,
 			rootDir: join(sandbox, "history-wrap-worktrees"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
+			execute: true,
 			deadline: Date.now() + 5000,
 		})
 		expect(

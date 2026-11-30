@@ -9,13 +9,7 @@ import {
 	validateStoredReviewFinding,
 } from "../review-submit/store.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
-import {
-	isReviewLensId,
-	type RequiredReviewLens,
-	type ResolvedReviewPanel,
-	type ReviewLensId,
-	type ReviewPanelArguments,
-} from "./lenses.js"
+import { isReviewLensId, type ResolvedReviewPanel, type ReviewLensId, type ReviewPanelArguments } from "./lenses.js"
 import { reviewPanelPaths, writeReviewJson } from "./output.js"
 import { sameFilesystemPath } from "./paths.js"
 import {
@@ -51,7 +45,7 @@ function assertState(value: unknown): asserts value is ReviewPanelRunState {
 	if (!object(value.panel) || !Array.isArray(value.lenses) || !Array.isArray(value.candidates)) {
 		throw new Error("Review panel state has no panel configuration, lenses, or candidates.")
 	}
-	if (!Array.isArray(value.panel.requiredLenses) || !Array.isArray(value.panel.resolved)) {
+	if (!Array.isArray(value.panel.resolved)) {
 		throw new Error("Review panel state has no resolved lens metadata.")
 	}
 	const configured = new Set<ReviewLensId>()
@@ -188,7 +182,6 @@ export function createInitialPanelState(
 	target: ResolvedReviewTarget,
 	selection: ResolvedReviewPanel,
 	args: ReviewPanelArguments,
-	requiredLenses: readonly RequiredReviewLens[],
 	outputDir: string,
 ): ReviewPanelRunState {
 	return {
@@ -203,7 +196,6 @@ export function createInitialPanelState(
 			resolved: selection.lenses.map((lens) => structuredClone(lens)),
 			requestedConcurrency: selection.requestedConcurrency,
 			slotCount: selection.slotCount,
-			requiredLenses: requiredLenses.map((lens) => ({ ...lens })),
 		},
 		lenses: selection.lenses.map((lens) => ({
 			id: lens.id,
