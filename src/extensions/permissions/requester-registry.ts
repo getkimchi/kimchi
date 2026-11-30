@@ -12,6 +12,12 @@ export interface ForwardedCall {
 	needsPerson: boolean
 }
 
+/** A questionnaire another session answers: what the agent is told to do, and the session it names. */
+export interface HeldQuestionnaire {
+	reason: string
+	to: string
+}
+
 /** Allow, deny with what this session's agent is told, or cancel the call with its turn. */
 export type RoutedApproval = { kind: "allow" } | { kind: "deny"; reason: string } | { kind: "aborted" }
 
@@ -22,6 +28,8 @@ export interface RequesterHooks {
 	 * session's behalf: no sign that this session wants to plan.
 	 */
 	questionnaireForAnotherSession(ctx: ExtensionContext): boolean
+	/** Called as the questionnaire runs: held for another session, or undefined to ask this session's user. */
+	holdQuestionnaire(ctx: ExtensionContext): HeldQuestionnaire | undefined
 	/**
 	 * Undefined keeps the prompt here at once. Otherwise the promise settles with the other session's decision, or
 	 * with undefined when none came, and the prompt shows here after all.
@@ -46,6 +54,9 @@ export function registerRequesterHooks(sessionId: string, hooks: RequesterHooks)
 
 export const questionnaireForAnotherSession = (ctx: ExtensionContext): boolean =>
 	registered.get(ctx.sessionManager.getSessionId())?.questionnaireForAnotherSession(ctx) === true
+
+export const holdQuestionnaire = (ctx: ExtensionContext): HeldQuestionnaire | undefined =>
+	registered.get(ctx.sessionManager.getSessionId())?.holdQuestionnaire(ctx)
 
 export const routeApproval = (ctx: ExtensionContext, call: ForwardedCall, signal: AbortSignal) =>
 	registered.get(ctx.sessionManager.getSessionId())?.routeApproval(ctx, call, signal)

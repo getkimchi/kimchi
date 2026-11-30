@@ -18,7 +18,7 @@ import permissionsExtension from "../permissions/index.js"
 import { clearPermissionModeEnv, getPermissionMode, setPermissionMode } from "../permissions/mode-controller.js"
 import { unregisterSessionPermissionFlagController } from "../permissions/mode-controller-registry.js"
 import { sessionPromptQueue } from "../permissions/prompt-queue.js"
-import { type ForwardedCall, routeApproval } from "../permissions/requester-registry.js"
+import { type ForwardedCall, holdQuestionnaire, routeApproval } from "../permissions/requester-registry.js"
 import {
 	AGENT_NOTE,
 	approvalHint,
@@ -170,9 +170,12 @@ const startSubagent = (session: Awaited<ReturnType<typeof startSession>>, descri
 		session.ctx,
 	)
 
-/** The agent is about to ask its user questions: the tool_call results, one per handler. */
-const askQuestions = (session: Awaited<ReturnType<typeof startSession>>) =>
-	session.harness.emit(
+/**
+ * The agent asks its user questions: permissions see the call (for plan mode), then the questionnaire tool asks
+ * whether another session answers them. Undefined means they ask here.
+ */
+async function askQuestions(session: Awaited<ReturnType<typeof startSession>>) {
+	await session.harness.emit(
 		"tool_call",
 		{
 			type: "tool_call",
@@ -182,6 +185,8 @@ const askQuestions = (session: Awaited<ReturnType<typeof startSession>>) =>
 		},
 		session.ctx,
 	)
+	return holdQuestionnaire(session.ctx)
+}
 
 describe("session-messages", () => {
 	it("sends the first questionnaire of another session's request to that session; asking again asks here", async () => {
@@ -189,15 +194,15 @@ describe("session-messages", () => {
 		const a1 = await startSession(dir, { id: A1, name: "a1" })
 		const a2 = await startSession(dir, { id: A2, name: "a2" })
 		// Before any request, questions go to this session's user.
-		expect(await askQuestions(a2)).toEqual([undefined])
+		expect(await askQuestions(a2)).toBeUndefined()
 		expect(await a1.run("message_agent", { to: "a2", message: "Add express shipping." })).toContain(
 			"Delivered to a2 [000002]",
 		)
-		expect(await askQuestions(a2)).toEqual([
-			{ block: true, reason: expect.stringContaining('you are working on a request from "a1 [000001]"') },
-		])
+		expect((await askQuestions(a2))?.reason).toEqual(
+			expect.stringContaining('you are working on a request from "a1 [000001]"'),
+		)
 		// Calling it again asks here, so nothing loops and nobody is locked out.
-		expect(await askQuestions(a2)).toEqual([undefined])
+		expect(await askQuestions(a2)).toBeUndefined()
 	})
 
 	it("asks here once this session's user writes, and never moves questions to a session that only answered", async () => {
@@ -206,12 +211,12 @@ describe("session-messages", () => {
 		const a2 = await startSession(dir, { id: A2, name: "a2" })
 		await a1.run("message_agent", { to: "a2", message: "Add express shipping." })
 		await a2.type("Use 12 euros.")
-		expect(await askQuestions(a2)).toEqual([undefined])
+		expect(await askQuestions(a2)).toBeUndefined()
 		// a2 answers a1's message: that reply is no request, so a1's questions stay with a1's user.
 		expect(await a2.run("message_agent", { to: "a1 [000001]", message: "Added, at 12 euros." })).toContain(
 			"Delivered to a1 [000001]",
 		)
-		expect(await askQuestions(a1)).toEqual([undefined])
+		expect(await askQuestions(a1)).toBeUndefined()
 	})
 
 	describe("held questions", () => {
@@ -265,7 +270,7 @@ describe("session-messages", () => {
 		 */
 		async function hold(a2: Awaited<ReturnType<typeof startSession>>, sendsDuringWait = false) {
 			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: sendsDuringWait })
-			expect(await askQuestions(a2)).toEqual([{ block: true, reason: expect.stringContaining("Held, not failed") }])
+			expect((await askQuestions(a2))?.reason).toEqual(expect.stringContaining("Held, not failed"))
 		}
 		async function holdQuestions(sendsDuringWait = false) {
 			const sessions = await threeSessions()
@@ -296,16 +301,14 @@ describe("session-messages", () => {
 			expect(notices(a2)).toEqual([notice])
 			vi.advanceTimersByTime(120_000)
 			expect(notices(a2)).toEqual([notice])
-			expect(await askQuestions(a2)).toEqual([undefined])
+			expect(await askQuestions(a2)).toBeUndefined()
 		})
 
 		it("holds every questionnaire for the session that asked until the wait runs out, when the user chose that", async () => {
 			const { dir, a2 } = await threeSessions()
 			choose(dir, { questions: "requester", wait: "1" })
 			await hold(a2)
-			expect(await askQuestions(a2)).toEqual([
-				{ block: true, reason: expect.stringContaining("Asking again is held too until then.") },
-			])
+			expect((await askQuestions(a2))?.reason).toEqual(expect.stringContaining("Asking again is held too until then."))
 			vi.advanceTimersByTime(59_999)
 			expect(notices(a2)).toEqual([])
 			vi.advanceTimersByTime(1)
@@ -315,13 +318,13 @@ describe("session-messages", () => {
 					STEER_AND_WAKE,
 				],
 			])
-			expect(await askQuestions(a2)).toEqual([undefined])
+			expect(await askQuestions(a2)).toBeUndefined()
 		})
 
 		it("asks here at once when the user chose to answer questions here", async () => {
 			const { dir, a2 } = await threeSessions()
 			choose(dir, { questions: "me" })
-			expect(await askQuestions(a2)).toEqual([undefined])
+			expect(await askQuestions(a2)).toBeUndefined()
 		})
 
 		it("waits 5 minutes when the user chose that", async () => {
@@ -345,12 +348,12 @@ describe("session-messages", () => {
 			await hold(a2)
 			vi.advanceTimersByTime(60 * 60_000)
 			expect(notices(a2)).toEqual([])
-			expect(await askQuestions(a2)).toEqual([undefined])
+			expect(await askQuestions(a2)).toBeUndefined()
 		})
 
 		it("waits no more once the agent asks its own user", async () => {
 			const { a2 } = await holdQuestions()
-			expect(await askQuestions(a2)).toEqual([undefined])
+			expect(await askQuestions(a2)).toBeUndefined()
 			vi.advanceTimersByTime(120_000)
 			expect(notices(a2)).toEqual([])
 		})
@@ -383,7 +386,7 @@ describe("session-messages", () => {
 			vi.advanceTimersByTime(120_000)
 			expect(notices(a2)).toHaveLength(1)
 			// a1 stays the session that asked, so its questionnaire, already held once, now asks here.
-			expect(await askQuestions(a2)).toEqual([undefined])
+			expect(await askQuestions(a2)).toBeUndefined()
 		})
 
 		it("keeps waiting when another session replies to an older message", async () => {
@@ -448,9 +451,7 @@ describe("session-messages", () => {
 			await a2.run("message_agent", { to: "a1 [000001]", message: "Which price for express?" })
 			// Independent work for a3 is a new request there, so a3's questions go to a2.
 			await a2.run("message_agent", { to: "a3", message: "Rename the shipping tab." })
-			expect(await askQuestions(a3)).toEqual([
-				{ block: true, reason: expect.stringContaining('a request from "a2 [000002]"') },
-			])
+			expect((await askQuestions(a3))?.reason).toEqual(expect.stringContaining('a request from "a2 [000002]"'))
 		})
 
 		it("asks here once about questions another session forwarded, then holds the earlier request's again", async () => {
@@ -458,10 +459,8 @@ describe("session-messages", () => {
 			await a1.run("message_agent", { to: "a3", message: "Update the price list." })
 			// The request named a3 as the one to ask.
 			await a2.run("message_agent", { to: "a3", message: "Which price for express?" })
-			expect(await askQuestions(a3)).toEqual([undefined])
-			expect(await askQuestions(a3)).toEqual([
-				{ block: true, reason: expect.stringContaining('a request from "a1 [000001]"') },
-			])
+			expect(await askQuestions(a3)).toBeUndefined()
+			expect((await askQuestions(a3))?.reason).toEqual(expect.stringContaining('a request from "a1 [000001]"'))
 		})
 	})
 
@@ -548,6 +547,25 @@ describe("session-messages", () => {
 			)
 		})
 
+		it("keeps a long call to one row in the notices; the full call goes in the request", async () => {
+			const { a1, a2 } = await working({ approvals: "requester" })
+			const command = `git push origin ${"feature/".repeat(20)}shipping`
+			const { decision } = decide(a2, push({ input: { command } }))
+			await vi.waitFor(() => expect(String(lastMessage(a1)?.content)).toContain(`Call: bash(${command})`))
+			const content = String(lastMessage(a1)?.content)
+			const at = content.indexOf("APPROVE ") + "APPROVE ".length
+			const code = content.slice(at, at + 12)
+			const toast = String(vi.mocked(a2.ctx.ui.notify).mock.lastCall?.[0])
+			expect(toast.startsWith("Asked a1 [000001] to approve bash(git push origin feature/")).toBe(true)
+			expect(toast).toContain("…. Write here to decide yourself, or press Esc to stop this call.")
+			await a1.run("message_agent", { to: "a2", message: `APPROVE ${code}` })
+			expect(await decision).toEqual({ kind: "allow" })
+			const shown = lastMessage(a2)?.details as { title: string; text: string }
+			expect(shown.title).toBe("Approved by a1 [000001]")
+			expect(shown.text.endsWith("…")).toBe(true)
+			expect(shown.text.length).toBeLessThanOrEqual(60)
+		})
+
 		it("blocks a call the asking agent denies, in words that are not this session's user's", async () => {
 			const { a1, a2 } = await working({ approvals: "agent" })
 			const { decision } = decide(a2, push({ toolName: "write", input: { path: "src/a.ts", content: "x" } }))
@@ -574,7 +592,8 @@ describe("session-messages", () => {
 			expect(await decision).toEqual({ kind: "allow" })
 			expect(a1.ctx.ui.confirm).toHaveBeenCalledWith(
 				"Approve a tool call for a2 [000002]?",
-				"Approval needed: bash(git push)\na2 [000002] wants to run this while it works on your request, in /work/a2.\nCall: bash(git push)",
+				// The call once, then where it runs.
+				"bash(git push)\nFolder: /work/a2",
 				expect.objectContaining({ signal: expect.any(AbortSignal) }),
 			)
 			expect(
@@ -886,7 +905,7 @@ describe("session-messages", () => {
 				const { abort, decision } = decide(a2)
 				await asked(a1)
 				// Asking its user about another session's call is no sign a1 wants to plan.
-				expect(await askQuestions(a1)).toEqual([undefined, undefined])
+				expect(await askQuestions(a1)).toBeUndefined()
 				expect(getPermissionMode(A1)?.mode).toBe("default")
 				abort.abort()
 				await decision
@@ -977,7 +996,7 @@ describe("session-messages", () => {
 		await a2.run("message_agent", { to: "a1 [000001]", message: "Added." })
 		// No reply to anything now, but a1 sent a2 this work: a1's questions stay with a1's user.
 		await a2.run("message_agent", { to: "a1 [000001]", message: "Also updated the docs." })
-		expect(await askQuestions(a1)).toEqual([undefined])
+		expect(await askQuestions(a1)).toBeUndefined()
 	})
 
 	it("takes a user's tag for a new request, even from a session this one wrote to", async () => {
@@ -986,9 +1005,7 @@ describe("session-messages", () => {
 		const a2 = await startSession(dir, { id: A2, name: "a2" })
 		await a2.run("message_agent", { to: "a1", message: "The build is green." })
 		expect(await a1.type("@a2 Add express shipping.")).toEqual([{ action: "handled" }])
-		expect(await askQuestions(a2)).toEqual([
-			{ block: true, reason: expect.stringContaining('a request from "a1 [000001]"') },
-		])
+		expect((await askQuestions(a2))?.reason).toEqual(expect.stringContaining('a request from "a1 [000001]"'))
 	})
 
 	/** a1 writes to a session on v1.43.0, which holds the message until its user answers; then that session writes. */
@@ -1029,13 +1046,13 @@ describe("session-messages", () => {
 	}
 
 	it("takes a later message from an older session whose user let this one's message in for no new request", async () => {
-		expect(await afterOlderSession("approved")).toEqual([undefined])
+		expect(await afterOlderSession("approved")).toBeUndefined()
 	})
 
 	it("takes a later message from an older session whose user declined this one's message for new work", async () => {
-		expect(await afterOlderSession("declined")).toEqual([
-			{ block: true, reason: expect.stringContaining('a request from "a2 [000002]"') },
-		])
+		expect((await afterOlderSession("declined"))?.reason).toEqual(
+			expect.stringContaining('a request from "a2 [000002]"'),
+		)
 	})
 
 	it("asks here once a session that takes no replies sends new work", async () => {
@@ -1045,7 +1062,7 @@ describe("session-messages", () => {
 		const withoutInbox = await startSession(dir, { id: A1, name: "second" })
 		await a1.run("message_agent", { to: "a2", message: "Add express shipping." })
 		await withoutInbox.run("message_agent", { to: "a2", message: "Rename the shipping tab." })
-		expect(await askQuestions(a2)).toEqual([undefined])
+		expect(await askQuestions(a2)).toBeUndefined()
 	})
 
 	it("keeps default mode for a held questionnaire, with permissions running first as in production", async () => {
@@ -1055,10 +1072,10 @@ describe("session-messages", () => {
 		setPermissionMode(A2, { mode: "default", initiatedBy: "user", source: "runtime" })
 		try {
 			await a1.run("message_agent", { to: "a2", message: "Add express shipping." })
-			expect(await askQuestions(a2)).toEqual([undefined, expect.objectContaining({ block: true })])
+			expect((await askQuestions(a2))?.to).toBe("a1 [000001]")
 			expect(getPermissionMode(A2)?.mode).toBe("default")
 			// The questionnaire that asks here still plans, as before.
-			expect(await askQuestions(a2)).toEqual([undefined, undefined])
+			expect(await askQuestions(a2)).toBeUndefined()
 			expect(getPermissionMode(A2)?.mode).toBe("plan")
 		} finally {
 			unregisterSessionPermissionFlagController(A2)

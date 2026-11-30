@@ -1354,6 +1354,27 @@ describe("tool-rendering check-in gate collapse", () => {
 		expect(upstream).toHaveBeenCalledTimes(1)
 		expect(text).not.toContain("upstream")
 	})
+
+	it("renders a questionnaire held for another session as one quiet line, and the full text on ctrl+o", () => {
+		// biome-ignore lint/suspicious/noExplicitAny: invoking patched prototype method with a minimal `this`
+		const renderer = (ToolExecutionComponent.prototype as any).getResultRenderer.call({
+			toolName: "questionnaire",
+			builtInToolDefinition: undefined,
+			toolDefinition: { name: "questionnaire" },
+		})
+		const held = {
+			content: [{ type: "text", text: 'Held, not failed: you are working on a request from "shop [9968f9]".' }],
+			details: { heldFor: "shop [9968f9]" },
+		}
+		const shown = (expanded: boolean) =>
+			renderer(held as never, { expanded, isPartial: false } as never, plainTheme, createToolRenderContext())
+				.render(120)
+				.map((line: string) => stripSgr(line))
+				.join("\n")
+		expect(shown(false)).toContain("Questions go to shop [9968f9]")
+		expect(shown(false)).not.toContain("Held, not failed")
+		expect(shown(true)).toContain("Held, not failed")
+	})
 })
 
 describe("removeImageChildren (read-image collapse)", () => {

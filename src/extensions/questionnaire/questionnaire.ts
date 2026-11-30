@@ -21,11 +21,13 @@ import { type Static, Type } from "typebox"
 
 import { withBlocked } from "../herdr-events.js"
 import { sessionPromptQueue } from "../permissions/prompt-queue.js"
+import { holdQuestionnaire } from "../permissions/requester-registry.js"
 import { shouldSuppressInteractiveTools } from "../print-mode.js"
 import { createToolVisibility } from "../prompt-construction/tool-visibility.js"
 import { withRawInputCapture } from "../shared-input.js"
 import { withTodoCrowding } from "../todos/widget.js"
 import { withWorkingHidden } from "../ui.js"
+import { heldLine } from "./constants.js"
 import { promptQuestionnaireFallback, type QuestionnaireResult } from "./questionnaire-fallback.js"
 import { createQuestionForm } from "./questionnaire-form.js"
 import { type Answer, type Question, type QuestionType, YES_NO_OPTIONS } from "./questionnaire-reducer.js"
@@ -243,6 +245,10 @@ export default function questionnaireExtension(pi: ExtensionAPI): void {
 				)
 			}
 
+			// Another session may answer these (session messages): a normal result tells the agent where to send them.
+			const held = holdQuestionnaire(ctx)
+			if (held) return { content: [{ type: "text", text: held.reason }], details: { heldFor: held.to } }
+
 			pi.events.emit("notification", { notification_type: "agent_needs_input" })
 
 			const showForm = () =>
@@ -293,7 +299,8 @@ export default function questionnaireExtension(pi: ExtensionAPI): void {
 		},
 
 		renderResult(result, _options, theme, _context) {
-			const details = result.details as QuestionnaireResult | undefined
+			const details = result.details as QuestionnaireResult | { heldFor: string } | undefined
+			if (details && "heldFor" in details) return new Text(theme.fg("muted", heldLine(details.heldFor)), 0, 0)
 			if (!details) {
 				const first = result.content[0]
 				return new Text(first?.type === "text" ? first.text : "", 0, 0)

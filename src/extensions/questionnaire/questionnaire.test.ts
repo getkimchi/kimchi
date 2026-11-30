@@ -5,6 +5,7 @@ import { makeMockTerminal } from "../../../tests/unit/pi-tui-fake-terminal.js"
 import { createContext } from "../__mocks__/context.js"
 import { setExperimentalFeaturesEnabled } from "../experimental.js"
 import { sessionPromptQueue } from "../permissions/prompt-queue.js"
+import { registerRequesterHooks } from "../permissions/requester-registry.js"
 import questionnaireExtension, { formatAnswerText, normalizeQuestionType } from "./questionnaire.js"
 
 afterEach(() => {
@@ -93,6 +94,39 @@ describe("questionnaire confirm validation", () => {
 		expect(result.details.cancelled).toBe(true)
 		expect(result.content[0]?.text).toContain('type "confirm"')
 		expect(result.content[0]?.text).toContain("must not set allowOther")
+	})
+})
+
+describe("questionnaire held for another session", () => {
+	it("returns the instruction for the model and the session for a one-line card, opening no form", async () => {
+		const tool = registeredQuestionnaireTool()
+		const release = registerRequesterHooks("held-session", {
+			questionnaireForAnotherSession: () => true,
+			holdQuestionnaire: () => ({ reason: "Held, not failed: send these to shop.", to: "shop [9968f9]" }),
+			routeApproval: () => undefined,
+		})
+		const custom = vi.fn()
+		try {
+			const result = await tool.execute(
+				"call-1",
+				{ questions: [{ id: "ship", prompt: "Ship it?" }] },
+				undefined,
+				undefined,
+				{
+					hasUI: true,
+					ui: { custom },
+					sessionManager: { getSessionId: () => "held-session" },
+					mode: "tui",
+				},
+			)
+			expect(result).toEqual({
+				content: [{ type: "text", text: "Held, not failed: send these to shop." }],
+				details: { heldFor: "shop [9968f9]" },
+			})
+			expect(custom).not.toHaveBeenCalled()
+		} finally {
+			release()
+		}
 	})
 })
 
@@ -420,7 +454,7 @@ describe("questionnaire environment behavior", () => {
 		await tool.execute("call-1", { questions: [{ id: "ship", prompt: "Ship it?" }] }, undefined, undefined, {
 			hasUI: true,
 			ui: { custom: vi.fn(async () => ({ questions: [], answers: [], cancelled: false })) },
-			sessionManager: {},
+			sessionManager: { getSessionId: () => "test-session" },
 			mode: "tui",
 		})
 
@@ -558,7 +592,7 @@ describe("questionnaire environment behavior", () => {
 			tool.execute("call-1", { questions: [{ id: "ship", prompt: "Ship it?" }] }, undefined, undefined, {
 				hasUI: true,
 				ui: { custom },
-				sessionManager: {},
+				sessionManager: { getSessionId: () => "test-session" },
 				mode: "tui",
 			}),
 		).rejects.toThrow("form crashed")

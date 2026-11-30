@@ -59,8 +59,13 @@ import { listSubagents, messageSubagent } from "../agents/index.js"
 import { PERMISSION_MODES } from "../permissions/constants.js"
 import { getPermissionMode } from "../permissions/mode-controller.js"
 import { sessionPromptQueue } from "../permissions/prompt-queue.js"
-import { describeCall, describeCallInFull } from "../permissions/prompts.js"
-import { type ForwardedCall, type RoutedApproval, registerRequesterHooks } from "../permissions/requester-registry.js"
+import { describeCall, describeCallInFull, truncate } from "../permissions/prompts.js"
+import {
+	type ForwardedCall,
+	type HeldQuestionnaire,
+	type RoutedApproval,
+	registerRequesterHooks,
+} from "../permissions/requester-registry.js"
 import { workRepository } from "../work-attribution/scope.js"
 import { menuItems, settingsMenu } from "./menu.js"
 import { acpClientLeftOut, takesPart } from "./session-policy.js"
@@ -225,6 +230,16 @@ function disclosure(by: string, cwd: string, call: ForwardedCall): string {
 	const notes = [call.riskScore && `Risk: ${call.riskScore}`, call.subtitle].filter(Boolean).map((note) => `\n${note}`)
 	return `Approval needed: ${describeCall(call.toolName, call.input)}\n${by} wants to run this while it works on your request, in ${cwd}.\nCall: ${describeCallInFull(call.toolName, call.input)}${notes.join("")}`
 }
+
+/** What a person decides on in the approval dialog: the complete call once, its folder, then risk and reason. */
+function dialogBody(cwd: string, call: ForwardedCall): string {
+	const notes = [call.riskScore && `Risk: ${call.riskScore}`, call.subtitle].filter(Boolean)
+	return [describeCallInFull(call.toolName, call.input), `Folder: ${cwd}`, ...notes].join("\n")
+}
+
+/** A call in a notice stays on one row; the full call is in the dialog and the session file. */
+const CALL_IN_NOTICE = 60
+const callPreview = (call: ForwardedCall) => truncate(describeCall(call.toolName, call.input), CALL_IN_NOTICE)
 
 /** What the asking session's agent is told to do with an approval request. */
 function approvalInstructions(code: string, approvals: RequestSettings["approvals"]): string {
@@ -559,7 +574,7 @@ export function createSessionMessagesExtension(
 		 * may be watching that session and not this one. With "Agent decides" the next call asks here; with "Session
 		 * that asked" every call is held until the wait runs out. Either way nobody is locked out and nothing loops.
 		 */
-		function holdQuestionnaire(ctx: ExtensionContext): ToolCallEventResult | undefined {
+		function holdQuestionnaire(ctx: ExtensionContext): HeldQuestionnaire | undefined {
 			if (!requester || !holdsNextQuestionnaire(ctx)) {
 				// This questionnaire asks here, so nothing waits for another session's answer any more.
 				askHereNext = false
@@ -586,7 +601,7 @@ export function createSessionMessagesExtension(
 								)
 							}, ms).unref(),
 			}
-			return { block: true, reason: holdReason(JSON.stringify(asking.address), questions, ms) }
+			return { reason: holdReason(JSON.stringify(asking.address), questions, ms), to: asking.address }
 		}
 
 		/** The one session a ref names, asked through its own inbox; undefined when it is gone. */
@@ -626,7 +641,7 @@ export function createSessionMessagesExtension(
 				// Twelve hex digits make two waiting codes alike all but impossible; a clash draws again.
 				let code = randomUUID().replaceAll("-", "").slice(0, 12)
 				while (approvals.has(code)) code = randomUUID().replaceAll("-", "").slice(0, 12)
-				const what = describeCall(call.toolName, call.input)
+				const what = callPreview(call)
 				let settle: (decision?: RoutedApproval) => void = () => {}
 				const decided = new Promise<RoutedApproval | undefined>((resolve) => {
 					settle = resolve
@@ -637,8 +652,9 @@ export function createSessionMessagesExtension(
 				const cancel = () => settle({ kind: "aborted" })
 				signal.addEventListener("abort", cancel, { once: true })
 				try {
-					const request = disclosure(address(me), ctx.cwd, call)
-					const words = human ? request : `${request}\n${approvalInstructions(code, settings.approvals)}`
+					const words = human
+						? dialogBody(ctx.cwd, call)
+						: `${disclosure(address(me), ctx.cwd, call)}\n${approvalInstructions(code, settings.approvals)}`
 					// Too long for a message, or not taken: the prompt shows here.
 					const sent = await send(target, words, ctx, hops, { code, human })
 					if (!sent.details.delivered) return undefined
@@ -1032,6 +1048,7 @@ export function createSessionMessagesExtension(
 			releaseHooks?.()
 			releaseHooks = registerRequesterHooks(ctx.sessionManager.getSessionId(), {
 				questionnaireForAnotherSession: (current) => askHereNext || holdsNextQuestionnaire(current),
+				holdQuestionnaire,
 				routeApproval: askToApprove,
 			})
 			if (readPreference() === true) registerTools()
@@ -1101,7 +1118,6 @@ export function createSessionMessagesExtension(
 		})
 
 		pi.on("tool_call", (event, ctx) => {
-			if (event.toolName === "questionnaire") return holdQuestionnaire(ctx)
 			if (event.toolName !== "Agent" || !takesPart(ctx.mode)) return undefined
 			if (handOverTo) return hold(handOverTo, event.input.description)
 			// A failed question must never stop the subagent.

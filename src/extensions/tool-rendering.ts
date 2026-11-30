@@ -73,6 +73,7 @@ import {
  */
 const REDACTED_SPAN_RE = /\[REDACTED-[A-Z0-9_]+\]|\[[A-Z][A-Z0-9_]{0,40}_\d+\]/
 
+import { heldLine } from "./questionnaire/constants.js"
 import { isGateBlockedToolCall } from "./todos/checkin-gate.js"
 import { TODO_WRITE_TOOL_NAMES } from "./todos/session.js"
 import { createTrackedEditTool, createTrackedWriteTool } from "./work-attribution/file-transitions.js"
@@ -4208,6 +4209,12 @@ function renderOpenAiToolResult(
 		return makeText(ctx.lastComponent, withBranch(theme.fg("dim", `${humanizeToolName(name)}...`), theme))
 	}
 	clearBlinkTimer(ctx)
+
+	// A questionnaire another session answers needs nobody here: one quiet line, the full text stays for the model
+	// and for ctrl+o.
+	const heldFor = name === "questionnaire" ? (result.details as { heldFor?: unknown } | undefined)?.heldFor : undefined
+	if (typeof heldFor === "string" && !expanded)
+		return makeText(ctx.lastComponent, withBranch(theme.fg("muted", heldLine(heldFor)), theme))
 
 	const raw = getTextContent(result).trim()
 	const lines = raw ? raw.split("\n") : []

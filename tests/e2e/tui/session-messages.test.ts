@@ -165,8 +165,10 @@ test("holds the questionnaire of another session's request, and the agent sends 
 						.getBuffer()
 						.map((row: string[]) => row.join(""))
 						.join("\n")
-					// The card shows the held call; no questionnaire form (its choices and hint line) ever opens here.
-					expect(screen).toContain("Held, not failed")
+					// One quiet card line says where the questions went; the full instruction is only the model's.
+					// No questionnaire form (its choices and hint line) ever opens here.
+					expect(screen).toContain("Questions go to Checkout [abc123]")
+					expect(screen).not.toContain("Held, not failed")
 					expect(screen).not.toContain("1. Yes")
 					expect(screen).not.toContain("Esc cancel")
 					expect(received).toEqual([
