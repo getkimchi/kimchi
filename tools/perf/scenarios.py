@@ -25,6 +25,7 @@ import random
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -51,6 +52,11 @@ def launch(env, cwd, argv, scenario, rep_tag="r", sampler_interval=0.2):
 READY_MARKERS = ["ask anything or type / for commands", "ask anything", "type / for commands"]
 REPOS = 8
 KEYLAT_SLOW_MS = 100  # probes slower than this are recorded with their time and phase
+COLD_FILLER_PER_REPO = 4200
+# 140 transitions + 40 commits per repo are fixtures.aged_home defaults.
+COLD_EXPECTED_RECORDS = REPOS * (140 + 40 + COLD_FILLER_PER_REPO)
+COLD_WINDOW_S = 20.0
+COLD_ECHO_TIMEOUT_MS = 5000.0
 
 
 def host_info():
@@ -585,6 +591,83 @@ def counter_tier(tot):
     return "cpu_ms"
 
 
+def keylat_summary(lat):
+    """p50/p95/max of sorted echo latencies; empty dict when there are none."""
+    if not lat:
+        return {}
+    return {"keylat_p50_ms": lat[len(lat) // 2],
+            "keylat_p95_ms": lat[max(0, int(len(lat) * 0.95) - 1)],
+            "keylat_max_ms": lat[-1]}
+
+
+def snapshot_uploads(routes):
+    """POSTs to the PR-cost snapshot route in a fakellm route count map."""
+    return sum(n for k, n in (routes or {}).items()
+               if k.startswith("POST ") and "/pr-cost-snapshots" in k)
+
+
+def finalize_cold_result(res):
+    """Reduce cold echo samples and reject an unmeasured or disengaged pass."""
+    lat = sorted(res.get("keylat_ms") or [])
+    res.update(keylat_summary(lat))
+    if res.get("echo_timeout"):
+        res["error"] = "keystroke echo timed out"
+    elif not lat:
+        res["error"] = "no keystroke echo samples"
+    elif not res.get("upload_attempts"):
+        res["error"] = "cold first pass did not reach snapshot upload"
+    else:
+        res["ok"] = True
+    return res
+
+
+def run_cold(binary, env, cwd, srv_state, window_s=COLD_WINDOW_S):
+    """Fresh process, populated ledger, delayed first reconciliation pass."""
+    routes_before, _ = srv_state.snapshot()
+    argv = [binary, "--provider", "fake", "--model", "basic"]
+    t0 = time.time()
+    tp, sampler, cg = launch(env, cwd, argv, "cold")
+    pid = tp.proc.pid
+    res = {"ok": False, "keylat_ms": [], "keylat_slow": [], "upload_attempts": 0,
+           "first_upload_s": None, "echo_timeout": False}
+
+    def record_engagement():
+        routes, _ = srv_state.snapshot()
+        res["upload_attempts"] = snapshot_uploads(routes) - snapshot_uploads(routes_before)
+        if res["upload_attempts"] > 0 and res["first_upload_s"] is None:
+            # Observation timestamp: a long echo probe can delay route polling.
+            res["first_upload_s"] = time.time() - t0
+
+    try:
+        if not tp.wait_for(READY_MARKERS, 120):
+            res["error"] = "ready marker not seen"
+            res["exit_code"] = tp.proc.poll()
+            res["screen_tail"] = tp.plain()[-1200:]
+            return res
+        res["ready_s"] = time.time() - t0
+        deadline = time.time() + window_s
+        while time.time() < deadline:
+            t_probe = time.time() - t0
+            lat = probe_keylat(tp, timeout_s=COLD_ECHO_TIMEOUT_MS / 1000)
+            if lat is None:
+                lat = COLD_ECHO_TIMEOUT_MS
+                res["echo_timeout"] = True
+            res["keylat_ms"].append(lat)
+            if lat > KEYLAT_SLOW_MS:
+                res["keylat_slow"].append({"t": round(t_probe, 2), "p": "cold", "ms": round(lat, 1)})
+            record_engagement()
+            if res["echo_timeout"]:
+                break
+        # Count routes even when a tiny test window never entered the loop.
+        record_engagement()
+        sampler.sample()
+        res["counter"] = counter_tier(sampler.totals())
+    finally:
+        cleanup(tp, pid, sampler, cg)
+    res["home_bytes"] = home_footprint(env["HOME"])
+    return finalize_cold_result(res)
+
+
 def run_idle(binary, env, cwd, srv_state, total_s=70, bucket_s=10.0, stuck_s=60):
     """Aged HOME, idle. Gate: per-pass instr, reads, children, keystroke p95.
 
@@ -667,10 +750,8 @@ def run_idle(binary, env, cwd, srv_state, total_s=70, bucket_s=10.0, stuck_s=60)
         res["child_names"] = prev["child_names"]  # advisory: sampled; names for debugging only
         res["counter"] = counter_tier(prev)
         lat = sorted(res.pop("keylat_ms"))
+        res.update(keylat_summary(lat))
         if lat:
-            res["keylat_p50_ms"] = lat[len(lat) // 2]
-            res["keylat_p95_ms"] = lat[max(0, int(len(lat) * 0.95) - 1)]
-            res["keylat_max_ms"] = lat[-1]
             res["keylat_over_100ms"] = sum(1 for x in lat if x > 100)
         res["ok"] = True
     finally:
@@ -740,11 +821,12 @@ def prepare(root, scenario, base_url, session_target_mb=8, binary=None):
     wd = os.path.join(root, "work")
     tmpdir = os.path.join(root, "tmp")
     os.makedirs(tmpdir, exist_ok=True)
-    if scenario in ("idle", "idle_healthy"):
+    if scenario in ("cold", "idle", "idle_healthy"):
         repos = [os.path.join(root, "repos", f"repo{i}") for i in range(REPOS)]
         for i, r in enumerate(repos):
             fixtures.make_repo(r, f"repo{i}", commits=4 + i % 3)
-        fixtures.aged_home(home, base_url, repos)
+        extra = {"filler_per_repo": COLD_FILLER_PER_REPO} if scenario == "cold" else {}
+        fixtures.aged_home(home, base_url, repos, **extra)
         wd = make_workdir(os.path.join(root, "wdroot"))
     else:
         fixtures.seed_clean_home(home, base_url)
@@ -763,7 +845,7 @@ def prepare(root, scenario, base_url, session_target_mb=8, binary=None):
 
 def selfcheck(binary, session_mb=2, idle_s=20):
     """Assert the harness itself works: fixtures are deterministic, product
-    validators pass, and all three scenarios run green against the binary.
+    validators pass, and all four gated scenarios run green against the binary.
 
     This is the test suite for a tool with no other tests (no Python test
     infra in the repo); it also catches fixture drift against the product's
@@ -821,20 +903,55 @@ def selfcheck(binary, session_mb=2, idle_s=20):
             p = subprocess.run(["bun", "run", validator, pc], capture_output=True, text=True)
             if p.returncode != 0:
                 failures.append(f"product validators rejected the fixture: {p.stdout} {p.stderr}")
-        # 4. one short rep per scenario (gated three + the healthy idle lane:
+        # 4. Cold result reduction rejects empty and disengaged measurements.
+        cold_cases = [
+            ("valid", [4.0, 12.0], 1, 6.0, False, None),
+            ("empty", [], 1, 6.0, False, "no keystroke echo samples"),
+            ("disengaged", [4.0], 0, None, False, "cold first pass did not reach snapshot upload"),
+            ("timeout", [4.0, 5000.0], 1, 6.0, True, "keystroke echo timed out"),
+        ]
+        for name, samples, attempts, first_upload, timed_out, expected in cold_cases:
+            record = {"keylat_ms": list(samples), "keylat_slow": [], "upload_attempts": attempts,
+                      "first_upload_s": first_upload, "echo_timeout": timed_out, "ok": False}
+            result = finalize_cold_result(record)
+            if expected is None:
+                if not result.get("ok") or result.get("keylat_max_ms") != 12.0:
+                    failures.append("cold: valid finalization did not preserve samples and pass")
+            elif result.get("ok") or result.get("error") != expected:
+                failures.append(f"cold: {name} finalization did not fail with {expected!r}")
+            if result.get("keylat_ms") != samples:
+                failures.append(f"cold: {name} finalization changed the raw echo samples")
+            if timed_out and result.get("keylat_max_ms") != 5000.0:
+                failures.append("cold: echo timeout did not retain its 5000ms lower bound")
+        # 5. one short rep per scenario (gated four + the healthy idle lane:
         #    its queue must drain within the window, proving the accept regime)
         srv, state, base = fakellm.start()
         try:
-            for sc in ("session", "resume", "idle", "idle_healthy"):
+            for sc in ("cold", "session", "resume", "idle", "idle_healthy"):
                 rep_root = os.path.join(root, f"smoke-{sc}")
                 os.makedirs(rep_root)
                 state_before = None
                 routes_before = None
                 env, cwd = prepare(rep_root, sc, base, session_mb, binary=binary)
+                if sc == "cold":
+                    db = os.path.join(rep_root, "home", ".config", "kimchi", "harness", "pr-cost-reporting", "ledger.db")
+                    try:
+                        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+                        try:
+                            count = con.execute("SELECT COUNT(*) FROM work_records").fetchone()[0]
+                        finally:
+                            con.close()
+                        if count != COLD_EXPECTED_RECORDS:
+                            failures.append(f"cold: fixture contains {count} work records, "
+                                            f"expected {COLD_EXPECTED_RECORDS}")
+                    except sqlite3.Error as error:
+                        failures.append(f"cold: populated ledger unavailable ({error})")
                 if not check_version(binary, env, cwd):
                     failures.append(f"{sc}: binary reports no version")
                     continue
-                if sc == "session":
+                if sc == "cold":
+                    r = run_cold(binary, env, cwd, state)
+                elif sc == "session":
                     r = run_session(binary, env, cwd, state)
                 elif sc == "resume":
                     r = run_resume(binary, env, cwd, state)
@@ -858,6 +975,15 @@ def selfcheck(binary, session_mb=2, idle_s=20):
                         failures.append("session: record lacks startup")
                     if sc in ("idle", "idle_healthy") and "window_s" not in r:
                         failures.append(f"{sc}: record lacks window_s")
+                if sc == "cold":
+                    if not r.get("keylat_ms"):
+                        failures.append("cold: no echo samples recorded")
+                    if r.get("upload_attempts", 0) < 1:
+                        failures.append("cold: no snapshot upload reached the server")
+                    if r.get("ok", False):
+                        for field in ("keylat_max_ms", "first_upload_s", "counter"):
+                            if field not in r:
+                                failures.append(f"cold: record lacks {field}")
                 # engagement: the aged reporting queue must actually run — its
                 # state file is rewritten (upload-refusal backoff) when the pass
                 # engages. Compare against the state captured BEFORE the retire
@@ -873,11 +999,7 @@ def selfcheck(binary, session_mb=2, idle_s=20):
                     # forbidden regime: the worker passes the account check, so a
                     # snapshot upload must have reached the server (and been refused)
                     routes_after, _ = state.snapshot()
-                    posted = sum(n for k, n in routes_after.items()
-                                 if k.startswith("POST ") and "/pr-cost-snapshots" in k)
-                    posted_before = sum(n for k, n in (routes_before or {}).items()
-                                         if k.startswith("POST ") and "/pr-cost-snapshots" in k)
-                    if posted - posted_before < 1:
+                    if snapshot_uploads(routes_after) - snapshot_uploads(routes_before) < 1:
                         failures.append("idle: no snapshot upload reached the server "
                                         "(worker never passed the account check?)")
                 if sc == "idle_healthy":
@@ -897,7 +1019,7 @@ def selfcheck(binary, session_mb=2, idle_s=20):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--binary", required=True, help="kimchi binary (dist/bin/kimchi or a release tree's bin/kimchi)")
-    ap.add_argument("--scenario", choices=["session", "resume", "idle", *IDLE_VARIANTS, *BIGTOOLS_VARIANTS])
+    ap.add_argument("--scenario", choices=["cold", "session", "resume", "idle", *IDLE_VARIANTS, *BIGTOOLS_VARIANTS])
     ap.add_argument("--selfcheck", action="store_true",
                     help="verify the harness: fixture determinism, product validators, one smoke rep per scenario")
     ap.add_argument("--out", default=None)
@@ -954,7 +1076,9 @@ def main():
                     raise SystemExit(f"binary reports version {version!r}, expected {args.expect_version!r}; "
                                      "refusing to benchmark (stale re-exec?)")
                 versions.add(version)
-                if args.scenario == "session":
+                if args.scenario == "cold":
+                    r = run_cold(args.binary, env, cwd, state)
+                elif args.scenario == "session":
                     r = run_session(args.binary, env, cwd, state)
                 elif args.scenario == "resume":
                     r = run_resume(args.binary, env, cwd, state)
