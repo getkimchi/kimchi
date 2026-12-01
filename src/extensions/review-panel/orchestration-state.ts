@@ -59,9 +59,97 @@ export interface ReviewOrchestrationState {
 	resolvedEnvironmentGaps?: string[]
 }
 
+function object(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+function stringArray(value: unknown): value is string[] {
+	return Array.isArray(value) && value.every((entry) => typeof entry === "string")
+}
+
+function validAgentSession(value: unknown): value is ReviewAgentSessionState {
+	if (!object(value)) return false
+	return (
+		typeof value.id === "string" &&
+		["running", "submitted", "failed", "cancelled"].includes(String(value.status)) &&
+		typeof value.worktreePath === "string" &&
+		(value.sessionId === undefined || typeof value.sessionId === "string") &&
+		(value.sessionFile === undefined || typeof value.sessionFile === "string") &&
+		(value.error === undefined || typeof value.error === "string")
+	)
+}
+
+function validFollowUp(value: unknown): value is ReviewFollowUpState {
+	return (
+		validAgentSession(value) &&
+		"prompt" in value &&
+		typeof value.prompt === "string" &&
+		"revision" in value &&
+		(value.revision === "head" || value.revision === "base")
+	)
+}
+
+function assertSetupState(value: unknown, path: string): asserts value is ReviewSetupState {
+	if (!object(value) || value.schema_version !== REVIEW_SETUP_STATE_VERSION) {
+		throw new Error(`Review setup state ${path} must use ${REVIEW_SETUP_STATE_VERSION}.`)
+	}
+	if (
+		typeof value.startedAt !== "number" ||
+		!Number.isFinite(value.startedAt) ||
+		(value.cutoffAt !== undefined && (typeof value.cutoffAt !== "number" || !Number.isFinite(value.cutoffAt))) ||
+		typeof value.cutoffFired !== "boolean" ||
+		!Array.isArray(value.worktrees)
+	) {
+		throw new Error(`Review setup state ${path} has invalid timing or worktree metadata.`)
+	}
+	for (const note of value.worktrees) {
+		if (
+			!object(note) ||
+			typeof note.worktree !== "string" ||
+			typeof note.path !== "string" ||
+			typeof note.note !== "string" ||
+			!["ready", "failed", "skipped", "not_finished", "not_reported", "static"].includes(String(note.status))
+		) {
+			throw new Error(`Review setup state ${path} has an invalid worktree entry.`)
+		}
+	}
+}
+
+function assertOrchestrationState(value: unknown, path: string): asserts value is ReviewOrchestrationState {
+	if (!object(value) || value.schema_version !== REVIEW_ORCHESTRATION_STATE_VERSION) {
+		throw new Error(`Review orchestration state ${path} must use ${REVIEW_ORCHESTRATION_STATE_VERSION}.`)
+	}
+	if (
+		!["setup", "lenses", "follow-ups", "submitting", "complete", "failed"].includes(String(value.phase)) ||
+		typeof value.execute !== "boolean" ||
+		typeof value.lensesStarted !== "boolean" ||
+		!validAgentSession(value.orchestrator) ||
+		!Array.isArray(value.followUps) ||
+		!value.followUps.every(validFollowUp)
+	) {
+		throw new Error(`Review orchestration state ${path} has invalid phase, execution, or agent metadata.`)
+	}
+	if (
+		!object(value.suiteOutcome) ||
+		!["full", "partial", "not_run"].includes(String(value.suiteOutcome.status)) ||
+		typeof value.suiteOutcome.note !== "string"
+	) {
+		throw new Error(`Review orchestration state ${path} has an invalid suite outcome.`)
+	}
+	if (
+		!stringArray(value.unresolvedQuestions) ||
+		(value.resolvedEnvironmentGaps !== undefined && !stringArray(value.resolvedEnvironmentGaps))
+	) {
+		throw new Error(`Review orchestration state ${path} has invalid question or environment-gap metadata.`)
+	}
+}
+
 export async function readReviewOrchestrationState(outputDir: string): Promise<ReviewOrchestrationState | undefined> {
+	const path = reviewPanelPaths(outputDir).orchestrationPath
 	try {
-		return JSON.parse(await readFile(reviewPanelPaths(outputDir).orchestrationPath, "utf8")) as ReviewOrchestrationState
+		const value: unknown = JSON.parse(await readFile(path, "utf8"))
+		assertOrchestrationState(value, path)
+		return value
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
 		throw error
@@ -69,8 +157,11 @@ export async function readReviewOrchestrationState(outputDir: string): Promise<R
 }
 
 export async function readReviewSetupState(outputDir: string): Promise<ReviewSetupState | undefined> {
+	const path = reviewPanelPaths(outputDir).setupPath
 	try {
-		return JSON.parse(await readFile(reviewPanelPaths(outputDir).setupPath, "utf8")) as ReviewSetupState
+		const value: unknown = JSON.parse(await readFile(path, "utf8"))
+		assertSetupState(value, path)
+		return value
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
 		throw error
