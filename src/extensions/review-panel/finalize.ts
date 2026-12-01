@@ -437,7 +437,7 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 	} else if (store.state.reconciliation.status === "fallback" && sameInput && !awaiting && sameThreadHistory) {
 		// A failed or unavailable reconciliation for this exact input is final;
 		// repeated wrap-up calls reuse the fallback instead of changing IDs.
-	} else if (candidates.length === 0 && !hasThreads) {
+	} else if (candidates.length === 0 && !hasThreads && (!options.hasVerifier || !options.reconcile)) {
 		await store.update((state) => {
 			state.reconciliation = {
 				status: "fallback",

@@ -13,6 +13,11 @@ import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import { checkpointReviewPanelFallback, finalizeReviewPanel } from "./finalize.js"
 import { type ReviewLensId, resolveReviewPanel } from "./lenses.js"
 import {
+	REVIEW_ORCHESTRATION_STATE_VERSION,
+	REVIEW_SETUP_STATE_VERSION,
+	ReviewOrchestrationStore,
+} from "./orchestration-state.js"
+import {
 	buildFallbackCheckpoint,
 	buildFinalFallback,
 	capFinalReviewFindings,
@@ -1155,6 +1160,54 @@ describe("review panel reconciliation and fallback", () => {
 		expect(existsSync(reviewPanelPaths(outputDir).repliesPath)).toBe(false)
 		expect(readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")).toBe("")
 		expect(existsSync(reviewPanelPaths(outputDir).summaryPath)).toBe(true)
+	})
+
+	it("publishes an orchestration summary for a clean review without candidates or threads", async () => {
+		const store = await makeStore([])
+		const suiteOutcome = { status: "not_run" as const, note: "No relevant tests were needed." }
+		await ReviewOrchestrationStore.create(outputDir, {
+			setup: {
+				schema_version: REVIEW_SETUP_STATE_VERSION,
+				startedAt: 0,
+				cutoffFired: false,
+				worktrees: [{ worktree: "spec", path: "/fixture/spec", status: "ready", note: "Ready." }],
+			},
+			orchestration: {
+				schema_version: REVIEW_ORCHESTRATION_STATE_VERSION,
+				phase: "submitting",
+				execute: true,
+				lensesStarted: true,
+				orchestrator: { id: "orchestrator", status: "submitted", worktreePath: "/fixture/orchestrator" },
+				followUps: [],
+				suiteOutcome,
+				unresolvedQuestions: [],
+				resolvedEnvironmentGaps: [],
+			},
+		})
+		let reconcileCalls = 0
+
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => {
+				reconcileCalls += 1
+				return {
+					...semantic([], []),
+					orchestration: {
+						summary: "The orchestrator found no actionable findings.",
+						suite_outcome: suiteOutcome,
+						unresolved_questions: [],
+					},
+				}
+			},
+		})
+
+		expect(reconcileCalls).toBe(1)
+		expect(result.state.reconciliation.status).toBe("reconciled")
+		expect(result.findings).toEqual([])
+		expect(result.summary.body).toContain("Orchestrator: The orchestrator found no actionable findings.")
 	})
 
 	it("validates fixed and equivalent replies and preserves every final artifact byte on wrap-up", async () => {
