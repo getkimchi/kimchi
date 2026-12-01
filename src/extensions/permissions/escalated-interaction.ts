@@ -241,6 +241,7 @@ export function createEscalatedTerminalInteraction(
 					riskScore: req.riskScore,
 					choices: req.choices,
 					origin: req.origin,
+					cwd: req.cwd,
 					signal: selectionController.signal,
 					onForeignDialog: (onWithdraw, phase) =>
 						watchEscalatedDialog(

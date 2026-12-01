@@ -27,6 +27,13 @@ export interface PermissionRequest {
 	/** Set when a worker escalated this request to the parent session — the
 	 *  prompt names the subagent so the user knows whose call it is. */
 	origin?: PermissionOrigin
+	/** The asking session's folder, which paths in the input are relative to; a subagent's can differ from its parent's. */
+	cwd?: string
+	/**
+	 * Sent by a remote worker: its input arrives with vault values filled in and its paths are the sandbox's, so the
+	 * parent asks its own user and never sends it to another session.
+	 */
+	remote?: boolean
 
 	// NOTE: remember choices carry multiple rules because compound bash
 	// commands produce one rule per segment (the compound gate evaluates

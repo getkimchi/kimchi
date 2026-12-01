@@ -71,6 +71,12 @@ export function emitOutcomeDecision(
 		case "aborted":
 			emitToolDecision(pi, event, permissionMode, "reject", "abort")
 			return
+		case "allowed-elsewhere":
+			emitToolDecision(pi, event, permissionMode, "accept", "another_session")
+			return
+		case "denied-elsewhere":
+			emitToolDecision(pi, event, permissionMode, "reject", "another_session")
+			return
 		case "pick-per-subcommand":
 			return
 	}

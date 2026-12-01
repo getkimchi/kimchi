@@ -3,6 +3,8 @@ import net from "node:net"
 export const SESSION_PROTOCOL = 2
 export const MAX_FRAME_CHARS = 64 * 1024
 export const REQUEST_TIMEOUT_MS = 600
+/** A tunnel to another machine (SSH, socat) adds round trips a local socket never has; 5 s still ends a dead one. */
+export const REMOTE_TIMEOUT_MS = 5_000
 export const HOLD_EXPIRY_MS = 5 * 60_000
 
 export interface SessionInfo {
@@ -114,16 +116,18 @@ function parseReply(value: unknown): Reply {
 	throw new Error("malformed peer reply")
 }
 
-/** A watch or approval can produce one later outcome, only on the connection that requested it. */
-export function ask(
-	path: string,
-	request: Request,
-	pending?: { sockets: Set<net.Socket>; complete: (outcome: Outcome) => void },
-): Promise<Reply> {
+/** Waiting for one outcome a watch or a held message reports later on its connection. */
+export type Pending = { sockets: Set<net.Socket>; complete: (outcome: Outcome) => void }
+
+/**
+ * A watch or approval can produce one later outcome, only on the connection that requested it. `timeoutMs` is the
+ * wait for the first reply: a session reached through a tunnel answers slower than one on this machine.
+ */
+export function ask(path: string, request: Request, pending?: Pending, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Reply> {
 	return new Promise((resolve, reject) => {
 		const socket = net.createConnection(path)
 		pending?.sockets.add(socket)
-		const timer = setTimeout(() => socket.destroy(new Error("no answer")), REQUEST_TIMEOUT_MS)
+		const timer = setTimeout(() => socket.destroy(new Error("no answer")), timeoutMs)
 		let waiting: "watch" | "approval" | undefined
 		let expiry: NodeJS.Timeout | undefined
 		const finish = (outcome: Outcome) => {
@@ -154,7 +158,7 @@ export function ask(
 				if (request.type === "watch" && reply.watching === true) waiting = "watch"
 				if (request.type === "message" && reply.held === true) {
 					waiting = "approval"
-					expiry = setTimeout(() => socket.destroy(), HOLD_EXPIRY_MS + REQUEST_TIMEOUT_MS).unref()
+					expiry = setTimeout(() => socket.destroy(), HOLD_EXPIRY_MS + timeoutMs).unref()
 				}
 			}
 			if (waiting) socket.unref()

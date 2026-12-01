@@ -49,6 +49,40 @@ export function readRequestSettings(path: string): RequestSettings {
 	}
 }
 
+/** An A2A agent sessions can message; its token is read from the environment variable `tokenEnv` names. */
+export interface A2aPeerSetting {
+	name: string
+	url: string
+	tokenEnv?: string
+}
+
+/**
+ * The `a2aPeers` the user listed, leaving out entries that are not a name with an http or https address, so a
+ * hand-edited file never breaks a session. Only these addresses are ever contacted.
+ */
+export function readA2aPeers(path: string): A2aPeerSetting[] {
+	let saved: unknown
+	try {
+		saved = readJsonCached(path).a2aPeers
+	} catch {
+		return []
+	}
+	if (!Array.isArray(saved)) return []
+	const peers: A2aPeerSetting[] = []
+	for (const entry of saved) {
+		if (typeof entry !== "object" || entry === null) continue
+		const { name, url, tokenEnv } = entry as Record<string, unknown>
+		if (typeof name !== "string" || name.trim() === "" || typeof url !== "string") continue
+		if (tokenEnv !== undefined && (typeof tokenEnv !== "string" || tokenEnv === "")) continue
+		if (!URL.canParse(url) || !["http:", "https:"].includes(new URL(url).protocol)) continue
+		// The name is the peer's address and keeps its one open task, so a second entry of that name would mix two
+		// peers' tasks and tokens; the first one stands.
+		if (peers.some((peer) => peer.name === name.trim())) continue
+		peers.push({ name: name.trim(), url, ...(tokenEnv ? { tokenEnv } : {}) })
+	}
+	return peers
+}
+
 /** The wait in milliseconds; undefined keeps waiting. */
 export const waitMs = (wait: RequestSettings["wait"]) => (wait === "never" ? undefined : Number(wait) * 60_000)
 
