@@ -46,7 +46,7 @@ export function menuItems({ enabled, limit, settings, a2a }: MenuValues): Settin
 		{
 			id: "enabled",
 			label: "Messages between sessions",
-			description: "Whether Kimchi sessions on this machine can message each other.",
+			description: "Whether Kimchi sessions can message each other.",
 			currentValue: enabled === undefined ? NOT_ASKED : enabled ? ON : OFF,
 			values: [ON, OFF],
 		},

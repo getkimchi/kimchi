@@ -172,7 +172,7 @@ export const limitNotice = (limit: number | "off") =>
 export const OFFER_TITLE = "Ask your other session instead?"
 /** The last line of the one-time question, whichever asks it. */
 export const REMEMBERED = "Yes lets your sessions message each other from now on. /session-messages changes it."
-export const ENABLED_NOTICE = "Sessions on this machine can message each other. /session-messages disable turns it off."
+export const ENABLED_NOTICE = "Sessions can message each other. /session-messages disable turns it off."
 export const DISABLED_NOTICE = "Session messages are off. /session-messages enable turns them on."
 export const A2A_OFF_NOTICE = "A2A endpoint off. /session-messages a2a on opens one for this session."
 const TERMINAL_ONLY_NOTICE = "Only a terminal session takes A2A requests."
