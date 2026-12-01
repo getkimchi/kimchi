@@ -21,31 +21,37 @@ class ReviewActivityLoader extends Loader {
 	}
 }
 
-const activities = new WeakMap<ExtensionContext, ReviewActivityLoader>()
-const visibilityListeners = new WeakMap<ExtensionContext, Set<() => void>>()
+const activities = new Map<string, ReviewActivityLoader>()
+const visibilityListeners = new Map<string, Set<() => void>>()
+
+function reviewContextKey(ctx: ExtensionContext): string {
+	return ctx.sessionManager.getSessionId()
+}
 
 export function isReviewWidgetMounted(ctx: ExtensionContext): boolean {
-	return activities.has(ctx)
+	return activities.has(reviewContextKey(ctx))
 }
 
 export function subscribeReviewWidgetVisibility(ctx: ExtensionContext, listener: () => void): () => void {
-	const listeners = visibilityListeners.get(ctx) ?? new Set<() => void>()
+	const key = reviewContextKey(ctx)
+	const listeners = visibilityListeners.get(key) ?? new Set<() => void>()
 	listeners.add(listener)
-	visibilityListeners.set(ctx, listeners)
+	visibilityListeners.set(key, listeners)
 	return () => {
 		listeners.delete(listener)
-		if (listeners.size === 0) visibilityListeners.delete(ctx)
+		if (listeners.size === 0) visibilityListeners.delete(key)
 	}
 }
 
 function notifyReviewWidgetVisibility(ctx: ExtensionContext): void {
-	for (const listener of visibilityListeners.get(ctx) ?? []) listener()
+	for (const listener of visibilityListeners.get(reviewContextKey(ctx)) ?? []) listener()
 }
 
 export function stopReviewProgressAnimation(ctx: ExtensionContext): void {
-	const loader = activities.get(ctx)
+	const key = reviewContextKey(ctx)
+	const loader = activities.get(key)
 	if (!loader) return
-	activities.delete(ctx)
+	activities.delete(key)
 	loader.stop()
 	notifyReviewWidgetVisibility(ctx)
 }
@@ -56,7 +62,8 @@ export function mountReviewProgressComponent(
 	theme: Theme,
 	model: () => ReviewProgressModel,
 ) {
-	let loader = activities.get(ctx)
+	const key = reviewContextKey(ctx)
+	let loader = activities.get(key)
 	if (!loader) {
 		loader = new ReviewActivityLoader(
 			ui,
@@ -64,7 +71,7 @@ export function mountReviewProgressComponent(
 			(text) => text,
 			"",
 		)
-		activities.set(ctx, loader)
+		activities.set(key, loader)
 		notifyReviewWidgetVisibility(ctx)
 	}
 	return createReviewProgressComponent(theme, model, () => loader?.frame() ?? "◐")

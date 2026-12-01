@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-c
 import type { TUI } from "@earendil-works/pi-tui"
 import { visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { createCommandContext } from "../__mocks__/context.js"
 import { testTheme } from "../__mocks__/theme.js"
 import { mountReviewProgressComponent, stopReviewProgressAnimation } from "../review-command/progress-widget.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
@@ -74,7 +75,7 @@ function createHarness(options: { hasUI: boolean }) {
 		}),
 		custom: vi.fn(),
 	}
-	const ctx = { hasUI: options.hasUI, ui, cwd: "/test" }
+	const ctx = { hasUI: options.hasUI, ui, cwd: "/test", sessionManager: { getSessionId: () => "test-session" } }
 	const commands = new Map<string, { description: string; handler: (args: string, ctx: unknown) => Promise<unknown> }>()
 	const api = {
 		on: vi.fn((event: string, handler: Handler) => {
@@ -136,7 +137,8 @@ describe("tips extension", () => {
 		const harness = createHarness({ hasUI: true })
 		harness.start()
 		harness.ui.setWidget.mockClear()
-		const reviewCtx = harness.ctx as unknown as ExtensionContext
+		// The real extension runner creates a different context object for each handler.
+		const reviewCtx = createCommandContext()
 		reviewContexts.add(reviewCtx)
 		const model = () => ({ target: {} as ResolvedReviewTarget })
 
@@ -231,7 +233,7 @@ describe("tips extension", () => {
 			notify: vi.fn(),
 			custom: vi.fn(),
 		}
-		const ctx = { hasUI: true, ui, cwd: "/test" }
+		const ctx = { hasUI: true, ui, cwd: "/test", sessionManager: { getSessionId: () => "test-session" } }
 		const api = {
 			on: vi.fn((event: string, handler: Handler) => {
 				handlers.set(event, handler)

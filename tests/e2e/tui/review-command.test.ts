@@ -160,7 +160,7 @@ for (const cancellationKey of ["Escape", "Ctrl+C"] as const) {
 					...reviewOrchestratorResponseScripts(false),
 				],
 			},
-			async (fixture) => {
+			async (fixture, trace) => {
 				try {
 					terminal.submit("/review working-tree --lens spec")
 					await waitForText(terminal, "This project is not trusted. Run repository code in this exact change?", {
@@ -173,11 +173,16 @@ for (const cancellationKey of ["Escape", "Ctrl+C"] as const) {
 					pid = Number(readFileSync(requiredInterruption().pidFile, "utf8"))
 					grandchildPid = Number(readFileSync(requiredInterruption().grandchildPidFile, "utf8"))
 					const widgetText = viewText(terminal)
+					const reviewingIndex = widgetText.indexOf("Reviewing  ")
+					const tipIndex = widgetText.indexOf("Tip:")
+					expect(reviewingIndex).toBeGreaterThanOrEqual(0)
+					expect(tipIndex === -1 || tipIndex > reviewingIndex).toBe(true)
 					const phaseRow = widgetText.split("\n").find((line) => line.includes("2 Review"))
 					const lensRow = widgetText.split("\n").find((line) => line.trimStart().startsWith("spec "))
 					expect(phaseRow).toBeDefined()
 					expect(lensRow).toBeDefined()
 					expect(lensRow?.indexOf("running")).toBe(phaseRow?.indexOf("running"))
+					trace.step("review progress visible without a preceding tip")
 					if (cancellationKey === "Escape") terminal.keyPress(Key.Escape)
 					else terminal.keyCtrlC()
 					await waitForText(terminal, "✖ Review failed · no findings", { timeoutMs: 20_000 })
