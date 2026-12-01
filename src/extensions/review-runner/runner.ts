@@ -107,6 +107,8 @@ export interface ReviewRunnerOptions {
 	signal?: AbortSignal
 	/** Test/integration seam; production uses the real agent runner. */
 	spawnAgent?: ReviewAgentSpawner
+	/** @internal Deterministic wrap-up seam alongside spawnAgent. */
+	resumeAgent?: typeof resumeAgent
 }
 
 function combinedSignal(...signals: Array<AbortSignal | undefined>): AbortSignal | undefined {
@@ -125,14 +127,6 @@ const REVIEW_WRAP_UP_PROMPT = `You reached your review turn limit before final s
 
 const defaultSpawner: ReviewAgentSpawner = ({ ctx, type, prompt, options }) => runAgent(ctx, type, prompt, options)
 
-function hasAcceptedReviewSummary(result: RunResult): boolean {
-	return result.session.messages.some((message) => {
-		if (message.role !== "toolResult" || message.toolName !== "submit_summary") return false
-		const details = message.details as { accepted?: unknown } | undefined
-		return details?.accepted === true
-	})
-}
-
 function mergeReviewRunResults(initial: RunResult, wrapUp: RunResult): RunResult {
 	const models = new Map<string, ModelUsage>()
 	for (const entry of [...(initial.modelUsage ?? []), ...(wrapUp.modelUsage ?? [])]) {
@@ -147,12 +141,15 @@ function mergeReviewRunResults(initial: RunResult, wrapUp: RunResult): RunResult
 			: wrapUp.turnsUsed === undefined
 				? initial.turnsUsed
 				: initial.turnsUsed + wrapUp.turnsUsed
+	const abortReason = wrapUp.abortReason ?? initial.abortReason
 	return {
 		...initial,
 		...wrapUp,
 		responseText: wrapUp.responseText || initial.responseText,
 		...(turnsUsed === undefined ? {} : { turnsUsed }),
 		maxTurns: initial.maxTurns ?? wrapUp.maxTurns,
+		...(abortReason === undefined ? {} : { abortReason }),
+		wrappedUp: true,
 		steered: initial.steered || wrapUp.steered,
 		...(initial.modelUsage || wrapUp.modelUsage ? { modelUsage: [...models.values()] } : {}),
 	}
@@ -310,7 +307,10 @@ export class ReviewRunner {
 	): Promise<ReviewAgentResult> {
 		const reconciliationBridge: { value?: SemanticReconciliation } = {}
 		const startedAt = Date.now()
+		const runtimeCleanups = new Set<() => void>()
+		const onRuntimeCleanupRegistered = (cleanup: () => void) => runtimeCleanups.add(cleanup)
 		let firstSubmittedAt: number | undefined
+		let acceptedSummary = false
 		let sessionId: string | undefined
 		let sessionFile = options.agent?.sessionFile
 		let sessionDir = options.agent?.sessionDir
@@ -368,8 +368,10 @@ export class ReviewRunner {
 				: undefined
 		const spawnOptions: RunOptions = {
 			...options.agent,
+			onRuntimeCleanupRegistered,
 			onToolActivity: (activity) => {
 				if (firstSubmittedAt === undefined && isReviewAgentSubmission(activity)) firstSubmittedAt = Date.now()
+				if (activity.toolName === "submit_summary" && isReviewAgentSubmission(activity)) acceptedSummary = true
 				options.agent?.onToolActivity?.(activity)
 			},
 			...(sessionFile ? { sessionFile, sessionDir } : {}),
@@ -438,9 +440,9 @@ export class ReviewRunner {
 				result.aborted &&
 				result.abortReason === "max_turns" &&
 				!signal?.aborted &&
-				!hasAcceptedReviewSummary(result)
+				!acceptedSummary
 			) {
-				const wrapUp = await resumeAgent(result.session, REVIEW_WRAP_UP_PROMPT, {
+				const wrapUp = await (this.options.resumeAgent ?? resumeAgent)(result.session, REVIEW_WRAP_UP_PROMPT, {
 					signal,
 					activeToolNames: REVIEW_WRAP_UP_TOOL_NAMES,
 					maxTurns: REVIEW_WRAP_UP_MAX_TURNS,
@@ -452,6 +454,7 @@ export class ReviewRunner {
 					onAssistantUsage: options.agent?.onAssistantUsage,
 					onCompaction: options.agent?.onCompaction,
 					hardTurnLimit: true,
+					onRuntimeCleanupRegistered,
 				})
 				result = mergeReviewRunResults(result, wrapUp)
 			}
@@ -472,6 +475,16 @@ export class ReviewRunner {
 				}),
 			)
 			throw error
+		} finally {
+			for (const cleanup of runtimeCleanups) {
+				try {
+					cleanup()
+				} catch (error) {
+					console.warn(
+						`[review-runner] Runtime cleanup for ${options.id} failed: ${error instanceof Error ? error.message : String(error)}`,
+					)
+				}
+			}
 		}
 		sessionId ??= result.session.sessionId
 		const metric = createReviewAgentMetric({

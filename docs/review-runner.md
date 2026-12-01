@@ -47,6 +47,8 @@ Each panel child receives an immutable writer closure through `createReviewSubmi
 
 Submission tools write only coordinator-owned artifacts. The orchestrator's `submit_reconciliation` returns structured values for strict panel validation; lens and follow-up submissions are revalidated during intake.
 
+Accepted summaries are tracked through tool activity rather than only the projected session transcript, so compaction cannot cause a redundant turn-limit wrap-up. A real wrap-up preserves the initial `abortReason`, sets `wrappedUp: true`, and combines turn/model usage; its own `aborted` value survives separately as the final execution outcome. Runtime cleanup callbacks registered by either the initial run or its resume are invoked exactly once when the reviewer finishes, including failure paths. Per-model accounting reconciles lifetime session stats against all usage observed during the run plus usage already present when it opened; compaction never resets that baseline, so pre-compaction usage is not counted or attributed to a later model twice.
+
 ## Worktree lifecycle and recovery
 
 Worktrees isolate files and agent edits; they are not OS containment. Commands inherit the invoking environment, normal network, installed toolchains, user caches, and mutable cache behavior permitted by ordinary permissions.

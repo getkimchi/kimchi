@@ -1275,12 +1275,12 @@ describe("runAgent — tokenBudget forwarding", () => {
 		expect(result.abortReason).toBe("token_budget")
 	})
 
-	it("reconciles final session stats against the current post-compaction window", async () => {
+	it("reconciles only unobserved compaction usage against lifetime session stats", async () => {
 		const abortSpy = vi.fn()
 		const usageEvents: Array<{ input: number; output: number; cacheRead: number; cacheWrite: number }> = []
 		const session = makeFakeSession({
 			abortSpy,
-			statsTokens: { input: 1_000, output: 500, cacheRead: 0, cacheWrite: 0 },
+			statsTokens: { input: 10_000, output: 1_500, cacheRead: 0, cacheWrite: 0 },
 			events: [
 				{
 					type: "message_end",
@@ -1324,7 +1324,7 @@ describe("runAgent — tokenBudget forwarding", () => {
 	it("keeps per-model lifetime usage across compaction and a model switch", async () => {
 		const usageEvents: Array<{ input: number; output: number; cacheRead: number; cacheWrite: number }> = []
 		const session = makeFakeSession({
-			statsTokens: { input: 2_500, output: 550, cacheRead: 250, cacheWrite: 25 },
+			statsTokens: { input: 11_500, output: 1_550, cacheRead: 550, cacheWrite: 65 },
 			events: [
 				{
 					type: "message_end",
@@ -1353,7 +1353,7 @@ describe("runAgent — tokenBudget forwarding", () => {
 				{ type: "turn_end" },
 			],
 		})
-		// Pi projects away the pre-compaction model-A entries; usage must not depend on them.
+		// getSessionStats sums every entry, including pre-compaction model-A usage.
 		;(session.messages as unknown[]).push({
 			role: "assistant",
 			provider: "provider-b",
@@ -1391,6 +1391,36 @@ describe("runAgent — tokenBudget forwarding", () => {
 				usage: { input: 2_500, output: 550, cacheRead: 250, cacheWrite: 25 },
 			},
 		])
+	})
+
+	it("does not count pre-compaction usage twice", async () => {
+		const A = { input: 9_000, output: 1_000, cacheRead: 300, cacheWrite: 40 }
+		const B = { input: 2_000, output: 100, cacheRead: 200, cacheWrite: 20 }
+		const session = makeFakeSession({
+			statsTokens: { input: 11_000, output: 1_100, cacheRead: 500, cacheWrite: 60 },
+			events: [
+				{ type: "message_end", message: { role: "assistant", provider: "pa", model: "ma", usage: A } },
+				{ type: "compaction_end", aborted: false, reason: "threshold", result: { tokensBefore: 10_000 } },
+				{ type: "message_end", message: { role: "assistant", provider: "pb", model: "mb", usage: B } },
+				{ type: "turn_end" },
+			],
+		})
+		mockCreateAgentSession.mockResolvedValue({
+			session: session as unknown as Awaited<ReturnType<typeof createAgentSession>>["session"],
+			extensionsResult: { extensions: [], tools: [] } as unknown as Awaited<
+				ReturnType<typeof createAgentSession>
+			>["extensionsResult"],
+		})
+		const usageEvents: unknown[] = []
+		const result = await runAgent(ctx as unknown as Parameters<typeof runAgent>[0], "General-Purpose", "x", {
+			pi: pi as unknown as RunOptions["pi"],
+			onAssistantUsage: (usage) => usageEvents.push(usage),
+		})
+		expect(result.modelUsage).toEqual([
+			{ provider: "pa", model: "ma", usage: A },
+			{ provider: "pb", model: "mb", usage: B },
+		])
+		expect(usageEvents).toEqual([A, B])
 	})
 
 	it("reports only new usage when a persisted session has prior-attempt totals", async () => {

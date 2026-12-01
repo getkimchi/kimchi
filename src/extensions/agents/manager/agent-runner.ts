@@ -360,6 +360,8 @@ export interface RunResult {
 	/** True if the agent was hard-aborted by max turns or token budget. */
 	aborted: boolean
 	abortReason?: AgentAbortReason
+	/** True when a turn-limited attempt continued once for submission wrap-up. */
+	wrappedUp?: true
 	/** True when an accepted terminal report deliberately ended the run. */
 	acceptedTermination?: boolean
 	/** True if the agent was steered to wrap up (hit soft turn limit) but finished in time. */
@@ -437,13 +439,6 @@ function usageDelta(total: LifetimeUsage | undefined, observed: LifetimeUsage): 
 		cacheWrite: Math.max(0, total.cacheWrite - observed.cacheWrite),
 	}
 	return Object.values(delta).some((value) => value > 0) ? delta : undefined
-}
-
-function resetUsage(usage: LifetimeUsage): void {
-	usage.input = 0
-	usage.output = 0
-	usage.cacheRead = 0
-	usage.cacheWrite = 0
 }
 
 /**
@@ -1067,7 +1062,6 @@ ${skillLines}`
 			}
 		}
 		if (event.type === "compaction_end" && !event.aborted && event.result) {
-			resetUsage(windowObservedUsage)
 			options.onCompaction?.({ reason: event.reason, tokensBefore: event.result.tokensBefore })
 		}
 	})

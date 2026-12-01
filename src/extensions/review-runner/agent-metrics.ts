@@ -21,6 +21,7 @@ export interface ReviewAgentRunMetric {
 	maxTurns?: number
 	aborted: boolean
 	abortReason?: RunResult["abortReason"]
+	wrappedUp?: true
 	steered: boolean
 	stopReason?: string
 	firstSubmittedAt?: string
@@ -107,6 +108,7 @@ export function createReviewAgentMetric(options: {
 		...(result?.maxTurns === undefined ? {} : { maxTurns: result.maxTurns }),
 		aborted: result?.aborted ?? false,
 		...(result?.abortReason === undefined ? {} : { abortReason: result.abortReason }),
+		...(result?.wrappedUp === undefined ? {} : { wrappedUp: result.wrappedUp }),
 		steered: result?.steered ?? false,
 		...(result ? { stopReason: terminalReviewStopReason(result) } : {}),
 		...(options.firstSubmittedAt === undefined

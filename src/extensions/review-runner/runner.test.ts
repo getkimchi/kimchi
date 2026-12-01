@@ -639,6 +639,94 @@ describe("review runner writer and worktree isolation", () => {
 		})
 	})
 
+	it("does not wrap up again when an accepted summary was projected away by compaction", async () => {
+		const target = await branchTarget(repo, join(sandbox, "review-context"))
+		const resumeAgent = vi.fn(async () => completedRun("unexpected wrap-up"))
+		runner = await ReviewRunner.create({
+			ctx: createContext({ cwd: repo }),
+			pi: createExtensionApi().api,
+			target,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: true,
+			resumeAgent,
+			spawnAgent: async ({ options }): Promise<RunResult> => {
+				options.onToolActivity?.({
+					toolName: "submit_summary",
+					status: "completed",
+					rawOutput: { details: { accepted: true } },
+				})
+				return { ...completedRun("done"), aborted: true, abortReason: "max_turns" }
+			},
+		})
+
+		const result = await runner.spawnReviewer({ id: "spec", prompt: "spec" })
+
+		expect(resumeAgent).not.toHaveBeenCalled()
+		expect(result).toMatchObject({ aborted: true, abortReason: "max_turns" })
+		expect(result.metric).toMatchObject({ aborted: true, abortReason: "max_turns" })
+	})
+
+	it("cleans both runtimes and preserves max-turn and usage data through wrap-up", async () => {
+		const target = await branchTarget(repo, join(sandbox, "review-context"))
+		const initialCleanup = vi.fn()
+		const resumeCleanup = vi.fn()
+		runner = await ReviewRunner.create({
+			ctx: createContext({ cwd: repo }),
+			pi: createExtensionApi().api,
+			target,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: true,
+			resumeAgent: async (session, _prompt, options) => {
+				options?.onRuntimeCleanupRegistered?.(resumeCleanup)
+				return {
+					...completedRun("wrapped"),
+					session,
+					turnsUsed: 2,
+					aborted: false,
+					modelUsage: [
+						{ provider: "fixture", model: "model-b", usage: { input: 2, output: 1, cacheRead: 0, cacheWrite: 0 } },
+					],
+				}
+			},
+			spawnAgent: async ({ options }): Promise<RunResult> => {
+				options.onRuntimeCleanupRegistered?.(initialCleanup)
+				return {
+					...completedRun("turn limited"),
+					aborted: true,
+					abortReason: "max_turns",
+					turnsUsed: 1,
+					modelUsage: [
+						{ provider: "fixture", model: "model-a", usage: { input: 5, output: 3, cacheRead: 0, cacheWrite: 0 } },
+					],
+				}
+			},
+		})
+
+		const result = await runner.spawnReviewer({ id: "spec", prompt: "spec" })
+
+		expect(result).toMatchObject({
+			responseText: "wrapped",
+			aborted: false,
+			abortReason: "max_turns",
+			wrappedUp: true,
+			turnsUsed: 3,
+		})
+		expect(result.metric).toMatchObject({
+			aborted: false,
+			abortReason: "max_turns",
+			wrappedUp: true,
+			turnsUsed: 3,
+		})
+		expect(result.metric.models).toEqual([
+			{ provider: "fixture", model: "model-a", usage: { input: 5, output: 3, cacheRead: 0, cacheWrite: 0 } },
+			{ provider: "fixture", model: "model-b", usage: { input: 2, output: 1, cacheRead: 0, cacheWrite: 0 } },
+		])
+		expect(initialCleanup).toHaveBeenCalledOnce()
+		expect(resumeCleanup).toHaveBeenCalledOnce()
+	})
+
 	it("releases the target when runner validation fails before pool creation", async () => {
 		writeFileSync(join(repo, "file.txt"), "working tree\n")
 		const target = await resolveReviewTarget(parseReviewTargetArgs(["working-tree"]) as ExplicitReviewRequest, {
