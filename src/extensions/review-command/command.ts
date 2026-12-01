@@ -28,6 +28,7 @@ import {
 	type ReviewTargetInteractions,
 	resolveReviewTarget,
 } from "../review-targets/index.js"
+import { friendlyRef } from "../review-targets/provider-url.js"
 import { ReviewTargetError } from "../review-targets/types.js"
 import {
 	acquireReviewOperation,
@@ -300,12 +301,7 @@ function tuiReporter(
 		},
 		error(error) {
 			if (!visible) return
-			const message = `Review failed: ${error instanceof Error ? error.message : String(error)}`
-			if (model) {
-				model = { ...model, error: message }
-				paint()
-			}
-			notify(ctx, message, "error")
+			notify(ctx, `Review failed: ${error instanceof Error ? error.message : String(error)}`, "error")
 		},
 	}
 }
@@ -317,10 +313,6 @@ export function reporter(
 	execution: ResolvedReviewTrust["execution"] = "execute",
 ): Reporter {
 	return ctx.mode === "tui" ? tuiReporter(ctx, visible, pi, execution) : nonTuiReporter(ctx, visible, execution)
-}
-
-function friendlyRef(ref: string): string {
-	return ref.replace(/^refs\/(?:heads|remotes)\//, "")
 }
 
 async function chooseDivergedBranch(
@@ -658,7 +650,13 @@ async function runLocal(
 			interactions: reviewTargetInteractions(ctx, pending.signal),
 			signal: pending.signal,
 			onCacheCompromised: (error) => {
-				void cancelActiveReview(ctx.sessionManager.getSessionId(), error.message)
+				void cancelActiveReview(ctx.sessionManager.getSessionId(), error.message).catch((cancelError: unknown) => {
+					notify(
+						ctx,
+						`Review cancellation failed: ${cancelError instanceof Error ? cancelError.message : String(cancelError)}`,
+						"error",
+					)
+				})
 			},
 			onBaseSelected: (suggestion) => surfaceNotice(ctx, `Using base ${friendlyRef(suggestion.ref)}.`),
 			onWarning: (message) => surfaceNotice(ctx, message, true),
@@ -686,7 +684,7 @@ async function runLocal(
 				allowInstall,
 			},
 			target.scope.pullRequest
-				? `${target.scope.pullRequest.title} ${target.scope.pullRequest.url} ${target.scope.pinned.headSha}`
+				? `${target.scope.pullRequest.url} ${target.scope.pinned.headSha}`
 				: `${target.scope.kind} ${target.scope.pinned.baseSha}..${target.scope.pinned.headSha}`,
 			pending.signal,
 		)
@@ -736,7 +734,17 @@ async function runLocal(
 			// the key and the panel's distinct active controller never aborts.
 			pending.releaseInput()
 			operation.signal.throwIfAborted()
-			if (deferredSweep) await staleSweep(target.scope.checkoutPath, deps, operation.signal)
+			if (deferredSweep) {
+				try {
+					await staleSweep(target.scope.checkoutPath, deps, operation.signal)
+				} catch (error) {
+					surfaceNotice(
+						ctx,
+						`Repository maintenance failed; continuing review: ${error instanceof Error ? error.message : String(error)}`,
+						true,
+					)
+				}
+			}
 			report.scope(target, run.runDir)
 			const selection = deps.resolvePanel(request.panel)
 			report.selection(selection)

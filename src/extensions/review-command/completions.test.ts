@@ -1,15 +1,16 @@
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type AutocompleteItem, CombinedAutocompleteProvider } from "@earendil-works/pi-tui"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { parseReviewTargetArgs } from "../review-targets/parser.js"
 import { reviewArgumentCompletions } from "./completions.js"
 
 const temporaryDirectories: string[] = []
 afterEach(() => {
 	for (const path of temporaryDirectories.splice(0)) rmSync(path, { recursive: true, force: true })
+	vi.unstubAllEnvs()
 })
 
 function repository(): string {
@@ -89,6 +90,25 @@ describe("review completion application through Pi", () => {
 				),
 			).toBe(`/review feature --prefer ${value}`)
 		}
+	})
+
+	it("avoids Git subprocesses for preference and lens values, but fetches refs for a base", async () => {
+		const root = repository()
+		const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim()
+		const bin = join(root, "instrumented-bin")
+		mkdirSync(bin)
+		const log = join(root, "git-invocations.log")
+		writeFileSync(join(bin, "git"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "$REVIEW_GIT_LOG"\nexec "${realGit}" "$@"\n`)
+		chmodSync(join(bin, "git"), 0o755)
+		vi.stubEnv("PATH", `${bin}:${process.env.PATH ?? ""}`)
+		vi.stubEnv("REVIEW_GIT_LOG", log)
+
+		expect(await suggestions(root, "/review feature --prefer ")).not.toBeNull()
+		expect((await suggestions(root, "/review feature --lens spec"))?.items).not.toHaveLength(0)
+		expect(existsSync(log)).toBe(false)
+
+		expect(await suggestions(root, "/review feature --base=ma")).not.toBeNull()
+		expect(readFileSync(log, "utf8")).toContain("for-each-ref")
 	})
 
 	it("does not offer preferences on working-tree or PR targets", async () => {

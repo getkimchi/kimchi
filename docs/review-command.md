@@ -42,12 +42,15 @@ grammar and keep the complete command text when an option or branch is selected.
 
 PR/MR metadata comes from `gh` or `glab`. A missing CLI or unusable
 authentication falls back to the unauthenticated public provider API with a
-30-second deadline; other CLI failures remain explicit. Query strings,
-fragments, and userinfo are removed before a URL is used or persisted, and
-provider titles and branch names are stripped of control sequences. Each head
-is fetched into a unique private ref pinned to its fetched SHA; a move from the
-metadata-reported SHA produces a warning. The provider target branch is
-refreshed whenever it supplies the implicit base.
+30-second deadline across all requests. Self-hosted providers, including
+private-network hosts, are supported directly. Metadata redirects are followed
+manually, with at most three hops only when scheme, host, and port match; other
+redirects are rejected. Other CLI failures
+remain explicit. Query strings, fragments, and userinfo are removed before a
+URL is used or persisted, and provider titles and branch names are stripped
+of control sequences. Each head is fetched into a unique private ref pinned to
+its fetched SHA; a move from the metadata-reported SHA produces a warning. The
+provider target branch is refreshed whenever it supplies the implicit base.
 
 When the current checkout has no matching remote, resolution uses a cached bare
 clone under `~/.kimchi/review-repos/<host>/<path>.git`. `proper-lockfile`
@@ -120,12 +123,13 @@ Repository identity determines provider-target trust:
   running code**, or **Cancel**. Plain headless remains static unless
   `--trust-change`; Plan remains static.
 
-The prompt identifies the exact sanitized change and pinned head. An untrusted
+The prompt identifies the exact sanitized URL and pinned head SHA. An untrusted
 project asks, “This project is not trusted. Run repository code in this exact
 change?” A fork asks, “This contribution comes from a fork. Run repository code
 while reviewing this exact change?” An external or indeterminate target asks,
 “This target is outside the current project. Run repository code while
-reviewing this exact change?”
+reviewing this exact change?” The provider-supplied PR/MR title is not part of
+the consent decision text, so its prose cannot steer the execution choice.
 
 It warns that repository code may run with normal network, user caches,
 toolchains, and environment access, and that dependency installation requires
@@ -265,9 +269,12 @@ components are rejected and subsequent paths use canonical locations. Effective
 context/output directories are excluded exactly from working-tree discovery so
 generated artifacts cannot appear as changes in a later review.
 
-Escape and Ctrl+C cancel a TUI review, including target resolution and prompts.
-ACP `session/cancel` and session shutdown use the same pending/active
-controller. Cancellation stops queued launches, grants a
+Deferred private snapshot/worktree maintenance is best-effort: its failure
+emits one warning and continues the fully resolved review, while an actual cache
+ownership compromise still cancels. Escape and Ctrl+C cancel a TUI review,
+including target resolution and prompts. ACP `session/cancel` and session
+shutdown use the same pending/active controller. Cancellation stops queued
+launches, grants a
 one-second submission window and bounded cleanup, finalizes saved candidates as
 partial coverage, removes owned worktrees and the snapshot ref, and then
 returns. Generic command lifecycle ownership cleans up descendants. ACP releases

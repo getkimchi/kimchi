@@ -135,11 +135,16 @@ describe("review command widget lifecycle", () => {
 		expect(ctx.ui.notify).toHaveBeenCalledWith("Review failed: panel exploded", "error")
 	})
 
-	it("cleans resolved provider resources when the deferred stale sweep fails", async () => {
+	it("warns and continues after deferred resource maintenance fails", async () => {
 		const ctx = context()
 		const { api } = createExtensionApi()
 		const resolved = target(ctx.cwd)
-		const deps = dependencies(vi.fn())
+		const runPanel = vi.fn(async () => ({
+			progress: { coverage: { status: "complete", unfinished_lenses: [] } },
+			findings: [],
+			summaryPath: "/private/review/summary/final.json",
+		})) as unknown as ReviewCommandDependencies["runPanel"]
+		const deps = dependencies(runPanel)
 		deps.resolveTarget = vi.fn(async () => resolved)
 		deps.cleanSnapshots = vi
 			.fn()
@@ -148,8 +153,13 @@ describe("review command widget lifecycle", () => {
 		ctx.ui.select = vi.fn(async () => REVIEW_TRUST_CHOICES[1])
 		await runReviewCommand("https://github.com/owner/repository/pull/42", ctx, api, { dependencies: deps })
 		expect(deps.cleanSnapshots).toHaveBeenCalledTimes(2)
+		expect(runPanel).toHaveBeenCalledOnce()
 		expect(resolved.cleanup).toHaveBeenCalledTimes(1)
-		expect(ctx.ui.notify).toHaveBeenCalledWith("Review failed: deferred sweep failed", "error")
+		expect(ctx.ui.notify).toHaveBeenCalledWith(
+			"Repository maintenance failed; continuing review: deferred sweep failed",
+			"warning",
+		)
+		expect(ctx.ui.notify).not.toHaveBeenCalledWith("Review failed: deferred sweep failed", "error")
 	})
 
 	it("cancels pending target resolution with the operation signal", async () => {

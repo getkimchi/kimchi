@@ -5,7 +5,12 @@ import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { acquireReviewRepositoryLock } from "./provider.js"
-import { parseProviderReviewUrl, reviewRepositoryCachePath, sanitizeReviewDisplayText } from "./provider-url.js"
+import {
+	friendlyRef,
+	parseProviderReviewUrl,
+	reviewRepositoryCachePath,
+	sanitizeReviewDisplayText,
+} from "./provider-url.js"
 
 const temporaryDirectories: string[] = []
 
@@ -61,6 +66,10 @@ describe("provider presentation sanitization", () => {
 		expect(sanitizeReviewDisplayText("unsafe\u001b[31m title \u001b]0;script\u0007\r\ncontinuation\u001b[0m")).toBe(
 			"unsafe title continuation",
 		)
+	})
+
+	it("shares one normalized, sanitized ref presentation", () => {
+		expect(friendlyRef("refs/remotes/origin/unsafe\u001b[31mbranch")).toBe("origin/unsafebranch")
 	})
 })
 

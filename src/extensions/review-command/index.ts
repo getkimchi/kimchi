@@ -34,10 +34,6 @@ export function isReviewCommandEnabled(options: { experimental: boolean; review:
 export default function reviewCommandExtension(pi: ExtensionAPI): void {
 	let resumed = false
 	let invocationCwd: string | undefined
-	const requiredInvocationCwd = (): string => {
-		if (!invocationCwd) throw new Error("Review completions require the active session cwd.")
-		return invocationCwd
-	}
 	pi.registerMessageRenderer(REVIEW_RESULT_CUSTOM_TYPE, reviewResultRenderer)
 	pi.on("session_start", (event, ctx) => {
 		invocationCwd = ctx.cwd
@@ -59,7 +55,7 @@ export default function reviewCommandExtension(pi: ExtensionAPI): void {
 	pi.registerCommand("review", {
 		description:
 			"Review working-tree, a branch (bare name or branch <ref>), or a GitHub PR/GitLab MR URL; infer base when possible, use --prefer local|remote for divergent branches",
-		getArgumentCompletions: (prefix) => reviewArgumentCompletions(prefix, requiredInvocationCwd()),
+		getArgumentCompletions: async (prefix) => (invocationCwd ? reviewArgumentCompletions(prefix, invocationCwd) : null),
 		handler: async (args, ctx) => {
 			invocationCwd = ctx.cwd
 			await runReviewCommand(args, ctx, pi, {

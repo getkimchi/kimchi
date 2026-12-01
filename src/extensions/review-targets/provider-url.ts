@@ -13,6 +13,10 @@ export function sanitizeReviewDisplayText(value: string): string {
 	return value.replace(ANSI_CSI, "").replace(ANSI_OSC, "").replace(TERMINAL_CONTROLS, "").replace(/\s+/g, " ").trim()
 }
 
+export function friendlyRef(value: string): string {
+	return sanitizeReviewDisplayText(value.replace(/^refs\/(?:heads|remotes)\//, ""))
+}
+
 export interface ParsedProviderReviewUrl {
 	url: string
 	provider: ProviderReviewRequest["provider"]
@@ -38,18 +42,27 @@ function decodedSegments(pathname: string): string[] | undefined {
 	}
 }
 
+/** Remove URL-borne credentials and navigation state before provider use. */
+export function sanitizeProviderUrl(url: URL): URL | undefined {
+	if (url.protocol !== "https:") return undefined
+	url.username = ""
+	url.password = ""
+	url.search = ""
+	url.hash = ""
+	return url
+}
+
 /** Parse only the public PR/MR URL forms accepted by /review. */
 export function parseProviderReviewUrl(input: string): ParsedProviderReviewUrl | undefined {
-	let parsed: URL
+	let parsed: URL | undefined
 	try {
-		parsed = new URL(input)
+		const requested = new URL(input)
+		if (requested.username || requested.password) return undefined
+		parsed = sanitizeProviderUrl(requested)
 	} catch {
 		return undefined
 	}
-	if (parsed.protocol !== "https:" || parsed.username || parsed.password) return undefined
-	// Never carry query credentials or fragments into provider argv or durable scope.
-	parsed.search = ""
-	parsed.hash = ""
+	if (!parsed) return undefined
 	const canonicalUrl = `${parsed.origin}${parsed.pathname}`
 	const segments = decodedSegments(parsed.pathname)
 	if (!segments) return undefined

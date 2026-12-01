@@ -2,7 +2,7 @@ import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent"
 import { Loader, type TUI, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui"
 import type { ResolvedReviewPanel, ReviewOrchestrationProgress, ReviewPanelProgress } from "../review-panel/index.js"
 import type { ResolvedReviewTarget } from "../review-targets/index.js"
-import { sanitizeReviewDisplayText } from "../review-targets/provider-url.js"
+import { friendlyRef, sanitizeReviewDisplayText } from "../review-targets/provider-url.js"
 
 export interface ReviewProgressModel {
 	target: ResolvedReviewTarget
@@ -75,10 +75,6 @@ export function mountReviewProgressComponent(
 		notifyReviewWidgetVisibility(ctx)
 	}
 	return createReviewProgressComponent(theme, model, () => loader?.frame() ?? "◐")
-}
-
-function friendlyRef(value: string): string {
-	return sanitizeReviewDisplayText(value.replace(/^refs\/(?:heads|remotes)\//, ""))
 }
 
 function issueCount(count: number, status: WorkStatus): string {

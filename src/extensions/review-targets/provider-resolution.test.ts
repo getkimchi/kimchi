@@ -27,7 +27,11 @@ function git(cwd: string, ...args: string[]): string {
 	}).trim()
 }
 
-describe("PR/MR provider resolution", () => {
+function responseRedirect(location: string): Response {
+	return new Response(null, { status: 301, headers: { location } })
+}
+
+describe("PR/MR provider resolution", { timeout: 30_000 }, () => {
 	let sandbox: string
 	let source: string
 	let base: string
@@ -428,6 +432,107 @@ describe("PR/MR provider resolution", () => {
 				title: "Fallback title",
 			})
 		}
+	})
+
+	it("uses manual redirect handling for a direct self-hosted provider request", async () => {
+		vi.stubEnv("PATH", join(sandbox, "missing-bin"))
+		const metadataRequest = gitlabRequest()
+		const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
+			expect(init?.redirect).toBe("manual")
+			return Response.json({
+				source_branch: "feature",
+				sha: head,
+				target_branch: "main",
+				source_project_id: 10,
+				target_project_id: 10,
+				web_url: metadataRequest.url,
+				title: "Direct self-hosted metadata",
+			})
+		})
+		vi.stubGlobal("fetch", fetchMock)
+
+		await expect(providerReviewMetadata(metadataRequest)).resolves.toMatchObject({
+			repositoryRelation: "same",
+			title: "Direct self-hosted metadata",
+		})
+		expect(fetchMock).toHaveBeenCalledOnce()
+	})
+
+	it("follows a same-origin redirect and sanitizes its target while sharing the request signal", async () => {
+		vi.stubEnv("PATH", join(sandbox, "missing-bin"))
+		const abort = new AbortController()
+		let calls = 0
+		const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+			calls++
+			expect(init?.redirect).toBe("manual")
+			expect(init?.signal).toBe(fetchMock.mock.calls[0]?.[1]?.signal)
+			if (calls === 1) {
+				return new Response(null, {
+					status: 301,
+					headers: {
+						location: "https://user:password@api.github.com/repositories/57/pulls?access_token=secret#fragment",
+					},
+				})
+			}
+			expect(String(input)).toBe("https://api.github.com/repositories/57/pulls")
+			expect(abort.signal.aborted).toBe(false)
+			return Response.json({
+				head: { ref: "feature", sha: head, repo: { full_name: "owner/repository" } },
+				base: { ref: "main" },
+				html_url: url,
+				title: "Transferred pull request",
+			})
+		})
+		vi.stubGlobal("fetch", fetchMock)
+
+		await expect(providerReviewMetadata(request(), abort.signal)).resolves.toMatchObject({
+			repositoryRelation: "same",
+			title: "Transferred pull request",
+		})
+		expect(fetchMock).toHaveBeenCalledTimes(2)
+	})
+
+	it.each([
+		["cross-origin", "https://gitlab.example.test/repositories/57/pulls"],
+		["HTTPS-to-HTTP", "http://api.github.com/repositories/57/pulls"],
+	])("rejects a %s redirect", async (_description, location) => {
+		vi.stubEnv("PATH", join(sandbox, "missing-bin"))
+		const fetchMock = vi.fn<typeof fetch>(async () => responseRedirect(location))
+		vi.stubGlobal("fetch", fetchMock)
+
+		await expect(providerReviewMetadata(request())).rejects.toMatchObject({
+			name: "ReviewTargetError",
+			code: "provider_metadata",
+		})
+		expect(fetchMock).toHaveBeenCalledOnce()
+	})
+
+	it("rejects more than three redirect hops", async () => {
+		vi.stubEnv("PATH", join(sandbox, "missing-bin"))
+		let calls = 0
+		const fetchMock = vi.fn<typeof fetch>(async () => {
+			calls++
+			return responseRedirect(`/repositories/${calls}/pulls`)
+		})
+		vi.stubGlobal("fetch", fetchMock)
+
+		await expect(providerReviewMetadata(request())).rejects.toMatchObject({
+			name: "ReviewTargetError",
+			code: "provider_metadata",
+		})
+		expect(fetchMock).toHaveBeenCalledTimes(4)
+	})
+
+	it("rejects a redirect without a Location header", async () => {
+		vi.stubEnv("PATH", join(sandbox, "missing-bin"))
+		const fetchMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 302 }))
+		vi.stubGlobal("fetch", fetchMock)
+
+		await expect(providerReviewMetadata(request())).rejects.toMatchObject({
+			name: "ReviewTargetError",
+			code: "provider_metadata",
+		})
+		expect(fetchMock).toHaveBeenCalledOnce()
 	})
 
 	it("rejects non-auth CLI failures instead of hiding them behind the public fallback", async () => {

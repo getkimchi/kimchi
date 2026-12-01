@@ -3,7 +3,7 @@ import { isAbsolute, relative } from "node:path"
 import { getMarkdownTheme, type MessageRenderer, type Theme } from "@earendil-works/pi-coding-agent"
 import { Markdown } from "@earendil-works/pi-tui"
 import type { ReviewFindingRecord, ReviewPanelResult } from "../review-panel/types.js"
-import { sanitizeReviewDisplayText } from "../review-targets/provider-url.js"
+import { friendlyRef, sanitizeReviewDisplayText } from "../review-targets/provider-url.js"
 import type { ResolvedReviewScope } from "../review-targets/types.js"
 import type { ResolvedReviewTrust } from "./trust.js"
 
@@ -22,10 +22,6 @@ export interface ReviewResultDetails {
 
 export type ReviewResultInput = Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath"> &
 	Partial<Pick<ReviewPanelResult, "summary">>
-
-function friendlyRef(value: string): string {
-	return sanitizeReviewDisplayText(value.replace(/^refs\/(?:heads|remotes)\//, ""))
-}
 
 export function reviewResultDetails(
 	scope: ResolvedReviewScope,

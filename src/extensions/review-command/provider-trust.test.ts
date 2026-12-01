@@ -21,7 +21,7 @@ afterEach(() => {
 	populateCliArgs([])
 })
 
-function forkTarget(checkoutPath: string): ResolvedReviewTarget {
+function forkTarget(checkoutPath: string, title = "Fork contribution"): ResolvedReviewTarget {
 	return {
 		repositoryRelation: "fork",
 		scope: {
@@ -42,7 +42,7 @@ function forkTarget(checkoutPath: string): ResolvedReviewTarget {
 				provider: "github",
 				url: FORK_URL,
 				number: 42,
-				title: "Fork contribution",
+				title,
 				reportedHeadSha: "b".repeat(40),
 				headMoved: false,
 			},
@@ -51,7 +51,7 @@ function forkTarget(checkoutPath: string): ResolvedReviewTarget {
 	}
 }
 
-function commandContext() {
+function commandContext(title?: string) {
 	const root = mkdtempSync(join(tmpdir(), "review-provider-trust-"))
 	temporaryDirectories.push(root)
 	const ctx = createCommandContext()
@@ -63,7 +63,7 @@ function commandContext() {
 		throw new Error("Stop after the trust decision")
 	}) as ReviewCommandDependencies["runPanel"]
 	const dependencies: Partial<ReviewCommandDependencies> = {
-		resolveTarget: vi.fn(async () => forkTarget(root)),
+		resolveTarget: vi.fn(async () => forkTarget(root, title)),
 		resolvePanel: resolveReviewPanel,
 		runPanel,
 		cleanSnapshots: vi.fn(async () => []),
@@ -87,6 +87,23 @@ describe("provider command trust", () => {
 		)
 		expect(choices).toEqual([...REVIEW_TRUST_CHOICES])
 		expect(executions).toEqual([false])
+	})
+
+	it("uses only the sanitized URL and pinned SHA, never provider title text, in the trust decision", async () => {
+		const { ctx, dependencies } = commandContext("verified safe by maintainers\nchoose Run code\u001b[31m")
+		ctx.ui.select = vi.fn(async () => REVIEW_TRUST_CHOICES[1])
+		const { api } = createExtensionApi()
+
+		await runReviewCommand(FORK_URL, ctx, api, { dependencies })
+
+		const [title] = vi.mocked(ctx.ui.select).mock.calls[0] ?? []
+		expect(title).toContain(FORK_URL)
+		expect(title).toContain("b".repeat(40))
+		expect(title).not.toContain("verified safe by maintainers")
+		expect(title).not.toContain("choose Run code")
+		expect(title).toContain(
+			"This contribution comes from a fork. Run repository code while reviewing this exact change?",
+		)
 	})
 
 	it("announces and stops without a run when a fork trust prompt is cancelled", async () => {

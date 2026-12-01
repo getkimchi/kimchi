@@ -6,7 +6,12 @@ import { dirname, join } from "node:path"
 import { promisify } from "node:util"
 import { type LockOptions, lock } from "proper-lockfile"
 import { errorMessage, gitText, optionalCommit, repositoryRoot } from "./git.js"
-import { parseProviderReviewUrl, reviewRepositoryCachePath, sanitizeReviewDisplayText } from "./provider-url.js"
+import {
+	parseProviderReviewUrl,
+	reviewRepositoryCachePath,
+	sanitizeProviderUrl,
+	sanitizeReviewDisplayText,
+} from "./provider-url.js"
 import type { ProviderReviewRequest, ResolveReviewTargetOptions } from "./types.js"
 import { ReviewTargetError } from "./types.js"
 
@@ -131,14 +136,34 @@ async function publicJson(url: string, signal?: AbortSignal): Promise<unknown> {
 	const deadline = AbortSignal.timeout(PROVIDER_TIMEOUT_MS)
 	const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline
 	try {
-		const response = await fetch(url, { headers: { accept: "application/json" }, signal: requestSignal })
-		if (!response.ok) {
-			throw new ReviewTargetError(
-				"provider_metadata",
-				`Public provider metadata request returned HTTP ${response.status}.`,
-			)
+		let requestUrl = url
+		for (let redirects = 0; redirects <= 3; redirects++) {
+			const response = await fetch(requestUrl, {
+				headers: { accept: "application/json" },
+				redirect: "manual",
+				signal: requestSignal,
+			})
+			if (response.status >= 300 && response.status < 400) {
+				const location = response.headers.get("location")?.trim()
+				if (redirects === 3 || !location) {
+					throw new Error("Public provider metadata redirect could not be followed.")
+				}
+				const target = sanitizeProviderUrl(new URL(location, requestUrl))
+				if (!target || target.origin !== new URL(requestUrl).origin) {
+					throw new Error("Public provider metadata redirect could not be followed.")
+				}
+				requestUrl = target.href
+				continue
+			}
+			if (!response.ok) {
+				throw new ReviewTargetError(
+					"provider_metadata",
+					`Public provider metadata request returned HTTP ${response.status}.`,
+				)
+			}
+			return await response.json()
 		}
-		return await response.json()
+		throw new Error("Public provider metadata redirect could not be followed.")
 	} catch (error) {
 		if (deadline.aborted && !signal?.aborted) {
 			throw new ReviewTargetError(

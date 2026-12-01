@@ -48,12 +48,12 @@ export async function reviewArgumentCompletions(prefix: string, root: string): P
 	const current = tokens.at(-1) ?? ""
 	const previous = tokens.at(-2) ?? ""
 	const grammar = reviewTargetGrammar(tokens)
-	const branchItems = await branches(prefix, current, root)
+	const branchItems = () => branches(prefix, current, root)
 	if (current.startsWith("--base=")) {
-		return allowsReviewTargetOption(grammar.kind, "--base") ? matchingBase(branchItems, prefix, current) : null
+		return allowsReviewTargetOption(grammar.kind, "--base") ? matchingBase(await branchItems(), prefix, current) : null
 	}
 	if (previous === "--base") {
-		return allowsReviewTargetOption(grammar.kind, "--base") ? matching(branchItems, current) : null
+		return allowsReviewTargetOption(grammar.kind, "--base") ? matching(await branchItems(), current) : null
 	}
 	if (previous === "--prefer") {
 		return allowsReviewTargetOption(grammar.kind, "--prefer")
@@ -71,14 +71,14 @@ export async function reviewArgumentCompletions(prefix: string, root: string): P
 			[
 				replacement(prefix, current, "working-tree", "Review uncommitted working-tree changes"),
 				replacement(prefix, current, "branch", "Use the explicit branch <ref> form"),
-				...branchItems,
+				...(await branchItems()),
 				replacement(prefix, current, "--fetch", "Fetch the selected remote before reviewing"),
 			],
 			current,
 		)
 	}
 	if (grammar.explicitBranchForm && tokens.length === 2 && !current.startsWith("-")) {
-		return matching(branchItems, current)
+		return matching(await branchItems(), current)
 	}
 	if (!current.startsWith("-")) return null
 	return matching(
