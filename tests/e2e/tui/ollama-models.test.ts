@@ -109,7 +109,9 @@ test("chat round-trips through ollama when launched with --provider ollama", asy
 		await waitForText(terminal, "OLLAMA_ROUNDTRIP_OK", { timeoutMs: STREAM_TIMEOUT_MS })
 
 		// Load-bearing assertion #1: the openai fake must NOT have seen a
-		// chat-completion request. The reply rendered above proves routing.
+		// chat-completion request at any point, startup included. With
+		// --provider ollama, any such request is a routing bug, so the count
+		// is absolute on purpose and not a before/after delta.
 		const fakeChatRequestCount = fixture.fake.requests.filter((request) =>
 			request.url.startsWith("/openai/v1/chat/completions"),
 		).length
