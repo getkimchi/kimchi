@@ -73,6 +73,7 @@ import { createWorkerReportExtension, WORKER_REPORT_TOOL_NAME, type WorkerReport
 import { forwardAbortSignal, hardAbort } from "./abort-signal.js"
 import { prepareAgentWorkerSession } from "./agent-worker-session.js"
 import { PARENT_SESSION_ID_ENV_KEY } from "./constants.js"
+import { loadPermissionsModule } from "./permissions-loader.js"
 import { sanitizeToolName } from "./result-text.js"
 import { SubagentResourceLoader } from "./subagent-resource-loader.js"
 import { subagentWebToolFactories } from "./subagent-web-tools.js"
@@ -676,12 +677,10 @@ ${skillLines}`
 
 	// Construct the gate before the resource loader: a failed import or
 	// initialization must prevent the child from running unchecked.
-	// The import is dynamic on purpose: a static one closes a cycle
+	// Loaded through permissions-loader: a static import would close a cycle
 	// (permissions/index -> remote-run/runner -> agents/index -> this file).
 	const parentSessionId = ctx.sessionManager.getSessionId()
-	const { createWorkerPermissionsExtension, getPermissionsExtensionOptions } = await import(
-		"../../permissions/index.js"
-	)
+	const { createWorkerPermissionsExtension, getPermissionsExtensionOptions } = await loadPermissionsModule()
 	// A host that tunes the gate (the Ferment V2 verifier's pre-approvals)
 	// passes a createPermissionsExtension() factory with its inline
 	// extensions. The child keeps one gate: those options are folded into the

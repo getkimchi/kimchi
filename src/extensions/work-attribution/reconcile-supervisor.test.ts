@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as locks from "proper-lockfile"
@@ -31,12 +31,8 @@ vi.mock("./cost-sync.js", () => ({ reconcileWorkCosts: vi.fn() }))
 vi.mock("./links.js", () => ({ reconcileWorkContinuations: vi.fn() }))
 
 let directory: string
-/**
- * `vi.waitFor` defaults to a 1 s budget on real timers. A reconciliation tick takes a real
- * `proper-lockfile` lock and runs async work, which a loaded CI runner can outlast — the
- * "stops only PR network work" case failed that way (spy called 2 times, expected 4).
- */
-const RECONCILIATION_WAIT_TIMEOUT_MS = 10_000
+// Below the 5 s test timeout so a missing pass fails as a call-count assertion, not a bare timeout.
+const RECONCILIATION_WAIT_TIMEOUT_MS = 4_000
 const stops: (() => Promise<void>)[] = []
 function subscribe() {
 	const stop = subscribeFileReconciliation()
@@ -49,15 +45,21 @@ function subscribePr() {
 	return stop
 }
 /**
- * A pass keeps the supervisor busy until its lock release has finished, and a
- * tick in that time is skipped. The lock directory goes away first; the code
- * that ends the pass runs later in the same loop turn, before setImmediate.
+ * Counts the supervisor's finished lock releases. The lock directory can disappear
+ * before the release callback runs (a busy libuv thread posts its completion late),
+ * so a free lock does not prove that the pass has ended.
  */
-async function passFinished() {
-	await vi.waitFor(() => expect(existsSync(join(directory, "work-attribution.lock"))).toBe(false), {
-		timeout: 4_000,
+function trackPassReleases(): () => number {
+	const lock = locks.lock
+	let released = 0
+	vi.spyOn(locks, "lock").mockImplementation(async (...args) => {
+		const release = await lock(...args)
+		return async () => {
+			await release()
+			released++
+		}
 	})
-	await new Promise((resolve) => setImmediate(resolve))
+	return () => released
 }
 beforeEach(() => {
 	directory = mkdtempSync(join(tmpdir(), "kimchi-reconcile-"))
@@ -153,13 +155,14 @@ describe("KIMCHI_E2E_FIRST_TICK_DELAY_MS seam", () => {
 
 	it("a subscriber joining after the window's first pass ticks a fresh pass, not the interval", async () => {
 		vi.stubEnv("KIMCHI_E2E_FIRST_TICK_DELAY_MS", "100")
+		const releases = trackPassReleases()
 		const report = vi.fn(async () => {})
 		stops.push(subscribeReportingReconciliation(report))
 		// An explicit request runs the window's first pass while the delayed tick is pending.
 		requestWorkReconciliation()
 		await vi.waitFor(() => expect(report).toHaveBeenCalledOnce())
 		// Let that pass finish before a second view mounts.
-		await passFinished()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 		// The joiner ticks at once — the startup window is over in substance once a pass has run —
 		// and the fresh pass serves the reporting channel again instead of waiting for the interval.
 		stops.push(subscribeCostReconciliation())
@@ -209,12 +212,13 @@ describe("KIMCHI_E2E_FIRST_TICK_DELAY_MS seam", () => {
 
 	it("a subscriber joining after the window still gets an immediate tick", async () => {
 		vi.stubEnv("KIMCHI_E2E_FIRST_TICK_DELAY_MS", "60")
+		const releases = trackPassReleases()
 		const report = vi.fn(async () => {})
 		stops.push(subscribeReportingReconciliation(report))
 		// Wait for the pass, not a fixed time: after a stall the test timer can
 		// run before the pass's first disk call has finished.
 		await vi.waitFor(() => expect(report).toHaveBeenCalled(), { timeout: 4_000 })
-		await passFinished()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 		vi.clearAllMocks()
 		stops.push(subscribeReportingReconciliation(report))
 		await vi.waitFor(() => expect(report).toHaveBeenCalled(), { timeout: 4_000 })
@@ -298,14 +302,12 @@ describe("shared file reconciliation", () => {
 			order.push("history")
 			throw new Error("Unreadable historical ledger")
 		})
+		const releases = trackPassReleases()
 		subscribe()
 		stops.push(subscribePullRequestReconciliation({ onPullRequest: () => {}, onError }))
 		stops.push(subscribeCostReconciliation())
 		await vi.waitFor(() => expect(order).toEqual(["pr", "cost", "history"]))
-		await vi.waitFor(async () => {
-			const release = await locks.lock(join(directory, "work-attribution"), { retries: 0 })
-			await release()
-		})
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
 		await vi.waitFor(() => expect(order).toEqual(["pr", "cost", "history", "pr", "cost", "history"]))
 		expect(onError).not.toHaveBeenCalled()
@@ -364,13 +366,11 @@ describe("shared file reconciliation", () => {
 		const onError = vi.fn()
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
 		vi.mocked(costs.reconcileWorkCosts).mockRejectedValueOnce(new Error("Could not save cost report"))
+		const releases = trackPassReleases()
 		stops.push(subscribePullRequestReconciliation({ onPullRequest: () => {}, onError }))
 		stops.push(subscribeCostReconciliation())
 		await vi.waitFor(() => expect(costs.reconcileWorkCosts).toHaveBeenCalledOnce())
-		await vi.waitFor(async () => {
-			const release = await locks.lock(join(directory, "work-attribution"), { retries: 0 })
-			await release()
-		})
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 		expect(onError).not.toHaveBeenCalled()
 		expect(warn).not.toHaveBeenCalled()
 		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
@@ -393,14 +393,12 @@ describe("shared file reconciliation", () => {
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
 		const error = Object.assign(new Error("Git timed out"), { code: null, killed: true, signal: "SIGTERM" })
 		vi.mocked(transitions.reconcileRepositoryTransitions).mockRejectedValueOnce(error)
+		const releases = trackPassReleases()
 		subscribe()
 		await vi.waitFor(() => expect(transitions.reconcileRepositoryTransitions).toHaveBeenCalledTimes(2), {
 			timeout: RECONCILIATION_WAIT_TIMEOUT_MS,
 		})
-		await vi.waitFor(async () => {
-			const release = await locks.lock(join(directory, "work-attribution"), { retries: 0 })
-			await release()
-		})
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
 		await vi.waitFor(() => expect(transitions.reconcileRepositoryTransitions).toHaveBeenCalledTimes(4), {
 			timeout: RECONCILIATION_WAIT_TIMEOUT_MS,
@@ -417,12 +415,10 @@ describe("shared file reconciliation", () => {
 	it("keeps a discovery failure off the console and retries on the next pass", async () => {
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
 		vi.mocked(transitions.knownTransitionRepositories).mockRejectedValueOnce(new Error("Cannot read journals"))
+		const releases = trackPassReleases()
 		subscribe()
 		await vi.waitFor(() => expect(transitions.knownTransitionRepositories).toHaveBeenCalledTimes(1))
-		await vi.waitFor(async () => {
-			const release = await locks.lock(join(directory, "work-attribution"), { retries: 0 })
-			await release()
-		})
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
 		await vi.waitFor(() => expect(transitions.reconcileRepositoryTransitions).toHaveBeenCalledTimes(2), {
 			timeout: RECONCILIATION_WAIT_TIMEOUT_MS,
@@ -436,16 +432,14 @@ describe("shared file reconciliation", () => {
 			active = signal
 			await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }))
 		})
+		const releases = trackPassReleases()
 		subscribe()
 		const stop = subscribeCostReconciliation()
 		stops.push(stop)
 		await vi.waitFor(() => expect(active).toBeDefined())
 		await stop()
 		expect(active?.aborted).toBe(true)
-		await vi.waitFor(async () => {
-			const release = await locks.lock(join(directory, "work-attribution"), { retries: 0 })
-			await release()
-		})
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
 		await vi.waitFor(() => expect(transitions.reconcileRepositoryTransitions).toHaveBeenCalledTimes(4), {
 			timeout: RECONCILIATION_WAIT_TIMEOUT_MS,
@@ -466,15 +460,13 @@ describe("shared file reconciliation", () => {
 			active = signal
 			await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }))
 		})
+		const releases = trackPassReleases()
 		subscribe()
 		const stopPr = subscribePr()
 		await vi.waitFor(() => expect(active).toBeDefined())
 		await stopPr()
 		expect(active?.aborted).toBe(true)
-		await vi.waitFor(async () => {
-			const release = await locks.lock(join(directory, "work-attribution"), { retries: 0 })
-			await release()
-		})
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
 		await vi.waitFor(() => expect(transitions.reconcileRepositoryTransitions).toHaveBeenCalledTimes(4), {
 			timeout: RECONCILIATION_WAIT_TIMEOUT_MS,
@@ -537,14 +529,12 @@ describe("shared file reconciliation", () => {
 		expect(active?.aborted).toBe(true)
 	})
 	it("starts a new scan when another top-level session subscribes after the owner became idle", async () => {
+		const releases = trackPassReleases()
 		subscribe()
 		await vi.waitFor(() => expect(transitions.reconcileRepositoryTransitions).toHaveBeenCalledTimes(2), {
 			timeout: RECONCILIATION_WAIT_TIMEOUT_MS,
 		})
-		await vi.waitFor(async () => {
-			const release = await locks.lock(join(directory, "work-attribution"), { retries: 0 })
-			await release()
-		})
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 		subscribe()
 		await vi.waitFor(() => expect(transitions.reconcileRepositoryTransitions).toHaveBeenCalledTimes(4), {
 			timeout: RECONCILIATION_WAIT_TIMEOUT_MS,

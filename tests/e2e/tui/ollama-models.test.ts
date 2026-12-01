@@ -4,18 +4,19 @@
  * Verifies the end-to-end chat round-trip through the Ollama provider: launch
  * kimchi with `--provider ollama --model <discovered-id>` so the orchestrator
  * never touches the fake OpenAI server. Send a one-shot prompt, wait for the
- * chat-history area to render the echoed user message, and assert the fake
- * server saw zero chat-completion requests during the round-trip.
+ * real POST /v1/chat/completions request to arrive at the fake Ollama server,
+ * then wait for the unique reply token OLLAMA_ROUNDTRIP_OK to render in the
+ * terminal before making routing assertions.
  *
- * Uses tests/e2e/tui/support/fake-ollama-server.ts — a mock that mirrors the
+ * Uses tests/e2e/tui/support/fake-ollama-server.ts, a mock that mirrors the
  * real Ollama endpoints (/api/tags, /api/show, /v1/chat/completions). The
  * fixture (kimchi-fixture.ts) starts the mock and injects OLLAMA_HOST into the
- * launch env so the test is fully self-contained — no `ollama serve` required.
+ * launch env so the test is fully self-contained, no `ollama serve` required.
  *
  * What this test does NOT cover (and why):
  *
  *   - /model picker UI interaction. The picker's `ModelSelectorComponent`
- *     loads models asynchronously (model-selector.js:82-92 — `loadModels()`
+ *     loads models asynchronously (model-selector.js:82-92, `loadModels()`
  *     then `updateList()`), and `@microsoft/tui-test`'s `terminal.submit`
  *     races with that lifecycle. Attempting "open picker + type filter +
  *     press Enter to select" in one test produced flaky terminal-state
@@ -24,21 +25,19 @@
  *       1. Unit tests in src/ollama.test.ts (probeOllamaModels, injectOllamaProvider)
  *       2. `dist/bin/kimchi --list-models` at runtime (proves pi-mono's
  *          ModelRegistry reads the injected provider from models.json)
- *       3. Manual smoke check — the picker did render `gemma4:latest [ollama]`
+ *       3. Manual smoke check, the picker did render `gemma4:latest [ollama]`
  *          in earlier attempts; see `.kimchi/ferments/.../docs/step-4-design.md`.
- *   - Multi-turn / streaming assertion. We deliberately wait only for the
- *     echoed user prompt ("PONG" appears in the buffer once the message is
- *     accepted) rather than Ollama's response content, because Ollama output
- *     is non-deterministic. The load-bearing assertion is the fake-server
- *     chat-completion request count — if it stayed at zero, the request
- *     was routed to Ollama, not the fake server.
+ *   - Multi-turn conversation or large streaming payloads. One scripted reply
+ *     is enough to prove the round-trip. The unique token OLLAMA_ROUNDTRIP_OK
+ *     does not appear in the prompt, so its presence in the terminal proves
+ *     the stream was delivered and rendered.
  */
 
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { expect, test } from "@microsoft/tui-test"
-import { STARTUP_TIMEOUT_MS, STREAM_TIMEOUT_MS, waitForText } from "./support/assertions.js"
+import { STARTUP_TIMEOUT_MS, STREAM_TIMEOUT_MS, waitForRequest, waitForText } from "./support/assertions.js"
 import {
 	createKimchiFixture,
 	launchKimchi,
@@ -79,8 +78,9 @@ test("chat round-trips through ollama when launched with --provider ollama", asy
 				},
 			],
 			// Scripted chat-completion responses: each request shifts one entry.
-			// "Reply with the single word PONG" should trigger one chat request.
-			chatResponses: [{ stream: ["PONG"] }],
+			// OLLAMA_ROUNDTRIP_OK does not appear in the prompt, so its presence
+			// in the terminal proves the stream was delivered end-to-end.
+			chatResponses: [{ stream: ["OLLAMA_ROUNDTRIP_OK"] }],
 		},
 		// The openai fake server is still started (as a fallback). We assert
 		// that ZERO chat-completion requests hit it during this test.
@@ -92,30 +92,36 @@ test("chat round-trips through ollama when launched with --provider ollama", asy
 		launchKimchi(terminal, fixture, ["--provider", "ollama", "--model", "ollama/llava:13b"])
 		await waitForText(terminal, PROMPT_READY, { timeoutMs: STARTUP_TIMEOUT_MS })
 
-		// Snapshot fake server's chat-completion request count BEFORE any prompt.
-		const fakeChatRequestsBefore = fixture.fake.requests.filter((request) =>
-			request.url.startsWith("/openai/v1/chat/completions"),
-		).length
-
-		// Also snapshot the number of ollama discovery + chat requests BEFORE the prompt.
-		const ollamaRequestsBefore = fixture.ollama ? fixture.ollama.requests.length : 0
+		const ollama = fixture.ollama
+		if (!ollama) throw new Error("fake ollama server not started")
 
 		terminal.submit("Reply with the single word PONG")
-		// Wait for the echoed user prompt (proves the message was accepted).
-		await waitForText(terminal, /PONG/i, { timeoutMs: STREAM_TIMEOUT_MS })
 
-		// Load-bearing assertion #1: the openai fake must NOT have seen a new
-		// chat-completion request — routing is correct.
-		const fakeChatRequestsAfter = fixture.fake.requests.filter((request) =>
+		// Wait for the real chat request to reach the fake Ollama server.
+		await waitForRequest(
+			ollama.requests,
+			(r) => r.method === "POST" && r.url.startsWith("/v1/chat/completions"),
+			"the ollama chat-completion request",
+		)
+
+		// Wait for the unique reply token to render (proves the stream was
+		// delivered and displayed, not just that the prompt was echoed).
+		await waitForText(terminal, "OLLAMA_ROUNDTRIP_OK", { timeoutMs: STREAM_TIMEOUT_MS })
+
+		// Load-bearing assertion #1: the openai fake must NOT have seen a
+		// chat-completion request. The reply rendered above proves routing.
+		const fakeChatRequestCount = fixture.fake.requests.filter((request) =>
 			request.url.startsWith("/openai/v1/chat/completions"),
 		).length
-		expect(fakeChatRequestsAfter).toBe(fakeChatRequestsBefore)
+		expect(fakeChatRequestCount).toBe(0)
 
-		// Load-bearing assertion #2: the ollama fake was probed for models.
-		// At minimum there should be a GET /api/tags and 3× POST /api/show.
-		// (The TUI startup probe calls probeOllamaModels which enriches all models.)
-		const ollamaRequestsAfter = fixture.ollama ? fixture.ollama.requests.length : 0
-		expect(ollamaRequestsAfter).toBeGreaterThan(ollamaRequestsBefore)
+		// Load-bearing assertion #2: the ollama fake was probed for models on
+		// startup. Assert the exact requests directly instead of a before/after
+		// count so there is no race with startup traffic.
+		const ollamaTags = ollama.requests.filter((r) => r.method === "GET" && r.url === "/api/tags")
+		expect(ollamaTags.length).toBe(1)
+		const ollamaShow = ollama.requests.filter((r) => r.method === "POST" && r.url === "/api/show")
+		expect(ollamaShow.length).toBe(3)
 
 		// Load-bearing assertion #3: models.json contains the ollama provider.
 		const modelsJsonPath = join(fixture.agentDir, "models.json")

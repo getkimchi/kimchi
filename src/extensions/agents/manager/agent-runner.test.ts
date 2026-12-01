@@ -168,6 +168,11 @@ vi.mock("../subagent-bash-clamp.js", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../subagent-bash-clamp.js")>()
 	return { ...actual, createSubagentBashClampExtension: vi.fn(actual.createSubagentBashClampExtension) }
 })
+// Real loader with a spy on top, so one test can make the import fail.
+vi.mock("./permissions-loader.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./permissions-loader.js")>()
+	return { ...actual, loadPermissionsModule: vi.fn(actual.loadPermissionsModule) }
+})
 vi.mock("../worker-report.js", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../worker-report.js")>()
 	return { ...actual, createWorkerReportExtension: vi.fn(actual.createWorkerReportExtension) }
@@ -226,6 +231,7 @@ import {
 } from "./agent-runner.js"
 import { registerAgentWorkerSessionAdapter } from "./agent-worker-session.js"
 import { PARENT_SESSION_ID_ENV_KEY } from "./constants.js"
+import { loadPermissionsModule } from "./permissions-loader.js"
 import { formatRunResultText } from "./result-text.js"
 
 const mockCreateAgentSession = vi.mocked(createAgentSession)
@@ -247,6 +253,7 @@ const mockCreateWorkAttributionExtension = vi.mocked(createWorkAttributionExtens
 const mockCreateWorkerReportExtension = vi.mocked(createWorkerReportExtension)
 const mockCreateWorkerPermissionsExtension = vi.mocked(createWorkerPermissionsExtension)
 const mockGetPermissionsExtensionOptions = vi.mocked(getPermissionsExtensionOptions)
+const mockLoadPermissionsModule = vi.mocked(loadPermissionsModule)
 const mockCreateSubagentBashClampExtension = vi.mocked(createSubagentBashClampExtension)
 const mockCreateKimchiMcpAdapterExtension = vi.mocked(createKimchiMcpAdapterExtension)
 
@@ -533,6 +540,20 @@ describe("runAgent — telemetry extension", () => {
 				pi: pi as unknown as RunOptions["pi"],
 			}),
 		).rejects.toThrow("gate initialization failed")
+		expect(mockDefaultResourceLoader).not.toHaveBeenCalled()
+		expect(mockCreateAgentSession).not.toHaveBeenCalled()
+	})
+
+	it("fails before loader initialization when the permissions module cannot be loaded", async () => {
+		mockLoadPermissionsModule.mockRejectedValueOnce(new Error("permissions import failed"))
+
+		await expect(
+			runAgent(ctx as unknown as Parameters<typeof runAgent>[0], "General-Purpose", "do something", {
+				pi: pi as unknown as RunOptions["pi"],
+			}),
+		).rejects.toThrow("permissions import failed")
+		expect(mockLoadPermissionsModule).toHaveBeenCalledTimes(1)
+		expect(mockCreateWorkerPermissionsExtension).not.toHaveBeenCalled()
 		expect(mockDefaultResourceLoader).not.toHaveBeenCalled()
 		expect(mockCreateAgentSession).not.toHaveBeenCalled()
 	})
