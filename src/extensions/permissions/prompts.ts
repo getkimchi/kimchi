@@ -1,3 +1,5 @@
+import { homedir } from "node:os"
+import { sep } from "node:path"
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import { ERROR_FG, ORANGE_FG, RST, RST_FG, SUCCESS_FG } from "../../ansi.js"
@@ -20,6 +22,9 @@ export type ApprovalOutcome =
 	| { kind: "deny" }
 	| { kind: "denied-by-client" }
 	| { kind: "aborted" }
+	// Another session decided (session messages): recorded as its decision, and a denial reaches the agent in its words.
+	| { kind: "allowed-elsewhere" }
+	| { kind: "denied-elsewhere"; reason: string }
 
 export type CompoundApprovalOutcome =
 	| { kind: "allow-all-once" }
@@ -44,6 +49,8 @@ interface PromptOptions {
 	signal?: AbortSignal
 	/** When a subagent's call was escalated to this session, the prompt names it. */
 	origin?: PermissionOrigin
+	/** The asking session's folder: named when it is not this session's, since a relative path lands in it. */
+	cwd?: string
 	/**
 	 * Watch for another dialog taking this prompt's place, without aborting
 	 * the part of the prompt that is on screen. Called once for the selector
@@ -70,6 +77,7 @@ export function terminalPrompter(ctx: ExtensionContext): ToolPermissionPrompter 
 				choices: req.choices,
 				signal: req.signal,
 				origin: req.origin,
+				cwd: req.cwd,
 			}),
 	}
 }
@@ -222,6 +230,13 @@ export function mirrorApprovalInput(
 	return vault ? (substituteTokensDeep(vault, input) as Record<string, unknown>) : input
 }
 
+/** The home folder as `~`, as the start screen shows the session's folder (getFolder in utils.ts). */
+function withHomeShortened(path: string): string {
+	const home = homedir()
+	if (path === home) return "~"
+	return path.startsWith(home + sep) ? `~${path.slice(home.length)}` : path
+}
+
 export async function promptForApproval(opts: PromptOptions): Promise<ApprovalOutcome> {
 	const { ctx, toolName, input, subtitle, riskScore, origin } = opts
 	if (!ctx.hasUI) return { kind: "deny" }
@@ -242,6 +257,7 @@ export async function promptForApproval(opts: PromptOptions): Promise<ApprovalOu
 	const wrapWidth = badge ? Math.max(1, termWidth - visibleWidth(badge) - 2) : Math.max(1, termWidth)
 	const wrappedCommand = wrapTextWithAnsi(callDescription, wrapWidth).join("\n")
 	lines.push(badge ? `${badge} ${wrappedCommand}` : wrappedCommand)
+	if (opts.cwd && opts.cwd !== ctx.cwd) lines.push(`Folder: ${withHomeShortened(opts.cwd)}`)
 	if (subtitle) lines.push(subtitle)
 	lines.push("")
 	lines.push(ctx.ui.theme.fg("accent", ctx.ui.theme.bold("Allow the assistant to run this?")))

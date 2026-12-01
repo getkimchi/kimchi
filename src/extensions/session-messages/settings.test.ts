@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
 import { expect, it, vi } from "vitest"
-import { choosePreference, readRequestSettings, updateSettings, waitMs } from "./settings.js"
+import { choosePreference, readA2aPeers, readRequestSettings, updateSettings, waitMs } from "./settings.js"
 
 it("coordinates a first-use question across processes and respects an explicit choice during the dialog", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "kimchi-preference-"))
@@ -70,6 +70,36 @@ it("reads who answers a request's questions and approvals and how long they wait
 		writeFileSync(path, JSON.stringify({ questions: "everyone", approvals: 3, wait: "10", limit: 4 }))
 		expect(readRequestSettings(path)).toEqual({ questions: "agent", approvals: "me", wait: "2" })
 		expect([waitMs("1"), waitMs("2"), waitMs("5"), waitMs("never")]).toEqual([60_000, 120_000, 300_000, undefined])
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
+})
+
+it("reads the A2A peers the user listed, leaving out any without a name or an http address, and repeated names", () => {
+	const dir = mkdtempSync(join(tmpdir(), "kimchi-preference-"))
+	const path = join(dir, "session-messages.json")
+	try {
+		expect(readA2aPeers(path)).toEqual([])
+		writeFileSync(
+			path,
+			JSON.stringify({
+				a2aPeers: [
+					{ name: " ci ", url: "http://127.0.0.1:4100/", tokenEnv: "CI_A2A_TOKEN" },
+					{ name: "docs", url: "https://agents.example.com/docs" },
+					{ name: "", url: "http://127.0.0.1:1/" },
+					{ name: "files", url: "file:///etc/passwd" },
+					{ name: "bad", url: "not a url" },
+					{ name: "token", url: "http://127.0.0.1:2/", tokenEnv: 7 },
+					// Same name, another token: it would share the first one's task.
+					{ name: "ci", url: "http://127.0.0.1:4100/", tokenEnv: "OTHER_TOKEN" },
+					"ci",
+				],
+			}),
+		)
+		expect(readA2aPeers(path)).toEqual([
+			{ name: "ci", url: "http://127.0.0.1:4100/", tokenEnv: "CI_A2A_TOKEN" },
+			{ name: "docs", url: "https://agents.example.com/docs" },
+		])
 	} finally {
 		rmSync(dir, { recursive: true, force: true })
 	}

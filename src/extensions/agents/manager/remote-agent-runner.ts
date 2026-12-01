@@ -37,17 +37,24 @@ import type { WorkspaceCredentials, WorkspaceSpecConfig } from "../../../sandbox
 import {
 	type AcpSessionCallbacks,
 	AcpSessionClient,
+	type AcpSessionClientOptions,
 	AcpSessionDetachedError,
 	extractFinalAssistantText,
 	RemoteConnectionError,
 } from "../../../sandbox/worker/acp-client.js"
 import { WorkerClient } from "../../../sandbox/worker/client.js"
 import { createSession, deleteSession, getSession } from "../../../sandbox/worker/sessions.js"
-import { type CreateSessionRequest, type SessionStatus, WorkerError } from "../../../sandbox/worker/types.js"
+import {
+	type CreateSessionRequest,
+	SESSION_TAG_PARENT_SESSION_ID,
+	type SessionStatus,
+	WorkerError,
+} from "../../../sandbox/worker/types.js"
 import { readE2eSeam } from "../../e2e-seam.js"
 import { appendTranscriptGapMarker } from "../../remote-run/session-recovery.js"
 import { provisionGitCredential } from "../../teleport/provisioning/git-provision.js"
 import { syncLocalChangesAfterClone } from "../../teleport/provisioning/sync-local-changes.js"
+import { remoteApprovals } from "./remote-approvals.js"
 
 /** Remote session metadata for reconnection/steer/resume/sync. */
 export interface RemoteSessionMeta {
@@ -342,6 +349,7 @@ interface RecoveryConfig {
 	reviveDelayMs: number
 	pollDelayMs: () => number
 	wrappedCallbacks: AcpSessionCallbacks
+	onPermissionRequest: AcpSessionClientOptions["onPermissionRequest"]
 }
 
 /** Applies freshly authenticated credentials — the creds handle AND the
@@ -421,6 +429,7 @@ async function recoverTextViaReplay(
 		cwd: config.cwd,
 		sessionId: st.acpSessionId,
 		captureLoadReplay: true,
+		onPermissionRequest: config.onPermissionRequest,
 	})
 	try {
 		await replayClient.initialize()
@@ -670,6 +679,7 @@ async function recoverFromDisconnectInner(st: RemoteRecoveryState, config: Recov
 			signal: config.signal,
 			cwd: config.cwd,
 			sessionId: st.acpSessionId,
+			onPermissionRequest: config.onPermissionRequest,
 			// The original connection's prompt response arrives with an id this
 			// client never sent once the turn ends — the turn-end signal.
 			onForeignResponse: () => {
@@ -866,11 +876,22 @@ export async function runRemoteAgent(
 
 	// 4. Connect via AcpSessionClient — always wrap onTextDelta so accumulated
 	// text is captured even when the caller passes no callbacks.
+	// The parent tag names the session that started this run, which is the one to ask.
+	const approvals = remoteApprovals({
+		parentSessionId: options.tags?.[SESSION_TAG_PARENT_SESSION_ID],
+		id: keptAcpClientKey({ workspaceId, sessionName }),
+		cwd,
+	})
+	const { onPermissionRequest } = approvals
 	const wrappedCallbacks: AcpSessionCallbacks = {
 		...callbacks,
 		onTextDelta: (delta, fullText) => {
 			st.responseText = fullText
 			callbacks?.onTextDelta?.(delta, fullText)
+		},
+		onToolActivity: (activity) => {
+			approvals.onToolActivity(activity)
+			callbacks?.onToolActivity?.(activity)
 		},
 	}
 
@@ -881,6 +902,7 @@ export async function runRemoteAgent(
 		callbacks: wrappedCallbacks,
 		signal,
 		cwd,
+		onPermissionRequest,
 	})
 
 	// Mutable handles shared with the recovery engine — reauth/reattach swap
@@ -925,6 +947,7 @@ export async function runRemoteAgent(
 		reviveDelayMs,
 		pollDelayMs,
 		wrappedCallbacks,
+		onPermissionRequest,
 	}
 
 	// Provision git credentials on the worker BEFORE createSession — the clone
@@ -1030,6 +1053,7 @@ export async function runRemoteAgent(
 			recoveryNote: st.recoveryNote,
 		}
 	} finally {
+		approvals.close()
 		// Failures/aborts ALWAYS tear down both clients; a successful
 		// keepAlive run hands the ACP client to the steer loop registry.
 		await retireStClients(st, Boolean(options.keepAlive) && completed)
@@ -1066,6 +1090,8 @@ export interface AttachRemoteAgentOptions {
 	onReconnecting?: (reconnecting: boolean) => void
 	/** Event callbacks — same shape as RemoteRunOptions callbacks. */
 	callbacks?: AcpSessionCallbacks
+	/** The local session asked about the remote agent's tool calls; without it they are refused. */
+	parentSessionId?: string
 	/** Test seams — same meaning as in RemoteRunOptions. */
 	reconnectBackoffsMs?: number[]
 	turnSettleGraceMs?: number
@@ -1137,11 +1163,20 @@ export async function attachRemoteAgent(options: AttachRemoteAgentOptions): Prom
 		meta: metaFromCreds(remoteSession, creds),
 		pollAuthRejected: false,
 	}
+	const approvals = remoteApprovals({
+		parentSessionId: options.parentSessionId,
+		id: keptAcpClientKey(remoteSession),
+		cwd: remoteSession.cwd,
+	})
 	const wrappedCallbacks: AcpSessionCallbacks = {
 		...options.callbacks,
 		onTextDelta: (delta, fullText) => {
 			st.responseText = fullText
 			options.callbacks?.onTextDelta?.(delta, fullText)
+		},
+		onToolActivity: (activity) => {
+			approvals.onToolActivity(activity)
+			options.callbacks?.onToolActivity?.(activity)
 		},
 	}
 	const config: RecoveryConfig = {
@@ -1160,6 +1195,7 @@ export async function attachRemoteAgent(options: AttachRemoteAgentOptions): Prom
 		reviveDelayMs,
 		pollDelayMs,
 		wrappedCallbacks,
+		onPermissionRequest: approvals.onPermissionRequest,
 	}
 
 	try {
@@ -1183,6 +1219,7 @@ export async function attachRemoteAgent(options: AttachRemoteAgentOptions): Prom
 			recoveryNote: st.recoveryNote,
 		}
 	} finally {
+		approvals.close()
 		st.acpClient?.close()
 		await st.client.close().catch((err) => {
 			console.error(`[remote-agent-runner] failed to close worker client:`, err)
@@ -1211,6 +1248,8 @@ export interface ContinueRemoteAgentOptions {
 	onReady?: (acpClient: AcpSessionClient, meta: RemoteSessionMeta) => void | Promise<void>
 	onReconnecting?: (reconnecting: boolean) => void
 	callbacks?: AcpSessionCallbacks
+	/** The local session asked about the remote agent's tool calls; without it they are refused. */
+	parentSessionId?: string
 	reconnectBackoffsMs?: number[]
 	turnSettleGraceMs?: number
 	pollIntervalMs?: number
@@ -1261,11 +1300,20 @@ export async function continueRemoteAgent(options: ContinueRemoteAgentOptions): 
 		meta: metaFromCreds(remoteSession, creds),
 		pollAuthRejected: false,
 	}
+	const approvals = remoteApprovals({
+		parentSessionId: options.parentSessionId,
+		id: keptAcpClientKey(remoteSession),
+		cwd: remoteSession.cwd,
+	})
 	const wrappedCallbacks: AcpSessionCallbacks = {
 		...options.callbacks,
 		onTextDelta: (delta, fullText) => {
 			st.responseText = fullText
 			options.callbacks?.onTextDelta?.(delta, fullText)
+		},
+		onToolActivity: (activity) => {
+			approvals.onToolActivity(activity)
+			options.callbacks?.onToolActivity?.(activity)
 		},
 	}
 	const config: RecoveryConfig = {
@@ -1284,6 +1332,7 @@ export async function continueRemoteAgent(options: ContinueRemoteAgentOptions): 
 		reviveDelayMs,
 		pollDelayMs,
 		wrappedCallbacks,
+		onPermissionRequest: approvals.onPermissionRequest,
 	}
 
 	try {
@@ -1295,6 +1344,7 @@ export async function continueRemoteAgent(options: ContinueRemoteAgentOptions): 
 			// new record).
 			reusedAcpClient.setCallbacks(wrappedCallbacks)
 			reusedAcpClient.setSignal(signal)
+			reusedAcpClient.setPermissionRequestHandler(config.onPermissionRequest)
 			client = reusedAcpClient
 		} else {
 			// session/load via the persisted id — the only way to keep the
@@ -1318,6 +1368,7 @@ export async function continueRemoteAgent(options: ContinueRemoteAgentOptions): 
 						signal,
 						cwd: remoteSession.cwd,
 						sessionId: acpSessionId,
+						onPermissionRequest: config.onPermissionRequest,
 					})
 					st.acpClient = candidate
 					await candidate.initialize()
@@ -1364,6 +1415,7 @@ export async function continueRemoteAgent(options: ContinueRemoteAgentOptions): 
 			recoveryNote: st.recoveryNote,
 		}
 	} finally {
+		approvals.close()
 		// Success keeps the ACP connection alive for the NEXT steer (same
 		// contract as the initial keepAlive run); failures always tear down.
 		await retireStClients(st, completed)

@@ -101,7 +101,8 @@ export function createAcpPermissionPrompter(
 					toolName: req.toolName,
 					rawInput,
 					status: "pending",
-					cwd,
+					// A subagent's paths belong to its own folder: a worktree, or a remote worker's sandbox.
+					cwd: req.cwd ?? cwd,
 					// The approval card must mirror the tool_call stream events: the
 					// wait's target cohort rides _meta via this same builder, fed the
 					// same live registry — approving an un-adorned call while the
