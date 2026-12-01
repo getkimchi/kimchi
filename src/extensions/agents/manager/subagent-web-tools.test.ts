@@ -22,6 +22,7 @@ import { cacheClear, cacheGet, cacheSet } from "../../web-fetch/cache.js"
 import { subagentWebToolFactories, WEB_TOOL_MANAGED_FACTORIES } from "./subagent-web-tools.js"
 
 const AGENT_DIR_SETTINGS = { resources: { "tools.web_search": true, "tools.web_fetch": true } }
+const PUBLIC_ONLY = { allowPrivateNetworks: false } as const
 
 function makeCapturingPi() {
 	const tools: string[] = []
@@ -71,12 +72,12 @@ describe("subagent web tool factories — global cleanup ownership", () => {
 		const { pi, handlers } = makeCapturingPi()
 		for (const factory of factories) void factory(pi)
 
-		cacheSet("https://example.com", "markdown", "shared content")
-		cacheSet("https://example.org", "markdown", "other shared content")
+		cacheSet("https://example.com", "markdown", PUBLIC_ONLY, "shared content")
+		cacheSet("https://example.org", "markdown", PUBLIC_ONLY, "other shared content")
 		for (const handler of handlers.get("session_shutdown") ?? []) void handler()
 
-		expect(cacheGet("https://example.com", "markdown")).toBe("shared content")
-		expect(cacheGet("https://example.org", "markdown")).toBe("other shared content")
+		expect(cacheGet("https://example.com", "markdown", PUBLIC_ONLY)).toBe("shared content")
+		expect(cacheGet("https://example.org", "markdown", PUBLIC_ONLY)).toBe("other shared content")
 	})
 
 	it("the parent manifest factories still bind shutdown cleanup", () => {
@@ -86,11 +87,11 @@ describe("subagent web tool factories — global cleanup ownership", () => {
 		const { pi, handlers } = makeCapturingPi()
 		void fetchEntry?.factory(pi)
 
-		cacheSet("https://example.com", "markdown", "shared content")
+		cacheSet("https://example.com", "markdown", PUBLIC_ONLY, "shared content")
 		const shutdownHandlers = handlers.get("session_shutdown") ?? []
 		expect(shutdownHandlers).toHaveLength(1)
 		for (const handler of shutdownHandlers) void handler()
-		expect(cacheGet("https://example.com", "markdown")).toBeUndefined()
+		expect(cacheGet("https://example.com", "markdown", PUBLIC_ONLY)).toBeUndefined()
 	})
 
 	it("gating still applies per resource toggle on the child path", () => {

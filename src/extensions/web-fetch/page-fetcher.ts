@@ -1,13 +1,18 @@
 /**
- * Page fetcher — retrieves a URL using Playwright (primary) or native fetch() (fallback).
+ * Page fetcher. Retrieves a URL with Playwright (primary) or the egress HTTP
+ * client `httpGet` (fallback).
  *
  * Playwright renders JavaScript, so SPA content is captured. When Playwright is
- * not installed, falls back to native fetch() with a warning.
+ * not installed, it falls back to `httpGet` with a warning. Both paths go
+ * through the egress guard.
  */
 
+import type { Request } from "playwright"
 import { THIRD_PARTY_MAX_RETRIES } from "../../config.js"
-import { fetchWithRetry } from "../../utils/http.js"
-import { getBrowser } from "./browser-pool.js"
+import { EgressProxyStartError, getBrowser, type PooledBrowser, type PooledPage } from "./browser-pool.js"
+import { EgressBlockedError, formatBlockedMessage } from "./egress/errors.js"
+import { HttpClientError, type HttpGetResult, httpGet } from "./egress/http-client.js"
+import type { EgressPolicy } from "./egress/policy.js"
 
 /** Maximum raw response size in bytes (5 MB). */
 const MAX_RESPONSE_BYTES = 5 * 1024 * 1024
@@ -47,14 +52,22 @@ export interface FetchResult {
 	contentType: string
 	statusCode: number
 	isHTML: boolean
-	/** Set when Playwright was unavailable and native fetch was used instead. */
+	/** Set when Playwright was unavailable and the egress HTTP client was used instead. */
 	fallbackWarning?: string
 }
 
 export class FetchError extends Error {
 	constructor(
 		message: string,
-		public readonly category: "timeout" | "cancelled" | "http" | "network" | "binary" | "too_large" | "unknown",
+		public readonly category:
+			| "timeout"
+			| "cancelled"
+			| "http"
+			| "network"
+			| "binary"
+			| "too_large"
+			| "blocked"
+			| "unknown",
 	) {
 		super(message)
 		this.name = "FetchError"
@@ -62,10 +75,12 @@ export class FetchError extends Error {
 }
 
 export interface FetchOptions {
+	policy: EgressPolicy
 	timeoutSeconds?: number
 	/** Requested output format — when "text" and Playwright is active, uses page.textContent(). */
 	format?: "markdown" | "text" | "html"
 	signal?: AbortSignal
+	getBrowser?: () => Promise<PooledBrowser | null>
 }
 
 function isBinaryContentType(ct: string): boolean {
@@ -84,11 +99,19 @@ function isHTMLContentType(ct: string): boolean {
 }
 
 /**
- * Fetch a URL. Tries Playwright first; falls back to native fetch() when
- * Playwright is not installed.
+ * Fetch a URL. Tries Playwright first. Falls back to the egress HTTP client
+ * when Playwright is not installed.
  */
-export async function fetchPage(url: string, options?: FetchOptions): Promise<FetchResult> {
-	const browser = await getBrowser()
+export async function fetchPage(url: string, options: FetchOptions): Promise<FetchResult> {
+	let browser: PooledBrowser | null
+	try {
+		browser = await (options.getBrowser ?? getBrowser)()
+	} catch (err) {
+		if (err instanceof EgressProxyStartError) {
+			throw new FetchError(`Could not start the web_fetch network guard: ${err.message}`, "network")
+		}
+		throw err
+	}
 	if (browser) {
 		return fetchWithPlaywright(browser, url, options)
 	}
@@ -99,33 +122,48 @@ export async function fetchPage(url: string, options?: FetchOptions): Promise<Fe
 // Playwright path
 // ---------------------------------------------------------------------------
 
-async function fetchWithPlaywright(
-	browser: import("playwright").Browser,
-	url: string,
-	options?: FetchOptions,
-): Promise<FetchResult> {
-	const timeoutMs = (options?.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS) * 1000
-	const page = await browser.newPage()
+async function fetchWithPlaywright(browser: PooledBrowser, url: string, options: FetchOptions): Promise<FetchResult> {
+	const timeoutMs = (options.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS) * 1000
+	const pooledPage = await browser.newPage(options.policy)
+	const page = pooledPage.page
 
-	if (options?.signal) {
+	if (options.signal) {
 		if (options.signal.aborted) {
-			void page.close().catch(() => {})
+			await pooledPage.close().catch(() => {})
 			throw new FetchError(`Fetch of "${url}" was cancelled`, "cancelled")
 		}
 		options.signal.addEventListener(
 			"abort",
 			() => {
-				void page.close().catch(() => {})
+				void pooledPage.close().catch(() => {})
 			},
 			{ once: true },
 		)
 	}
 
+	const navigations: Request[] = []
+	const navigationStatus = new Map<Request, number>()
+	page.on("request", (request) => {
+		if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+			navigations.push(request)
+		}
+	})
+	page.on("response", (response) => {
+		const request = response.request()
+		if (navigations.includes(request)) navigationStatus.set(request, response.status())
+	})
+
 	try {
-		const response = await page.goto(url, {
-			waitUntil: "load",
-			timeout: timeoutMs,
-		})
+		const response = await page
+			.goto(url, {
+				waitUntil: "load",
+				timeout: timeoutMs,
+			})
+			.catch((err: unknown) => {
+				const blockedError = findNavigationBlock(pooledPage, navigations, url)
+				if (blockedError) throw blockedError
+				throw err
+			})
 
 		if (!response) {
 			throw new FetchError(`No response from "${url}"`, "network")
@@ -133,6 +171,8 @@ async function fetchWithPlaywright(
 
 		const statusCode = response.status()
 		if (statusCode >= 400) {
+			const blockedError = findNavigationBlock(pooledPage, navigations, url)
+			if (blockedError) throw blockedError
 			throw new FetchError(`HTTP ${statusCode} ${response.statusText()} fetching "${url}"`, "http")
 		}
 
@@ -144,10 +184,9 @@ async function fetchWithPlaywright(
 			)
 		}
 
-		const finalURL = page.url()
-
 		// For non-HTML text content, read the body bytes directly.
 		if (!isHTMLContentType(contentType)) {
+			const finalURL = page.url()
 			const buf = await response.body()
 			if (buf.byteLength > MAX_RESPONSE_BYTES) {
 				throw new FetchError(
@@ -183,9 +222,23 @@ async function fetchWithPlaywright(
 			// networkidle may not fire on very busy pages — proceed with what we have.
 		})
 
+		// Page script can move the main frame after load. Chromium then shows its own
+		// error page or the proxy's 403 body, and neither is the content the caller asked for.
+		const laterNavigations = navigations.slice(navigations.indexOf(response.request()) + 1)
+		const laterBlock = findLaterNavigationBlock(pooledPage, laterNavigations, navigationStatus, url)
+		if (laterBlock) throw laterBlock
+		const finalURL = page.url()
+		if (!isHTTPURL(finalURL)) {
+			const target = laterNavigations.at(-1)?.url() ?? finalURL
+			throw new FetchError(
+				`Network error fetching "${url}": the page navigated to "${target}", which did not load`,
+				"network",
+			)
+		}
+
 		// For format: text, use Playwright's built-in textContent extraction
 		// which captures the rendered (post-JS) text.
-		if (options?.format === "text") {
+		if (options.format === "text") {
 			const textContent = (await page.textContent("body")) ?? ""
 			const byteLength = new TextEncoder().encode(textContent).byteLength
 			if (byteLength > MAX_RESPONSE_BYTES) {
@@ -224,14 +277,14 @@ async function fetchWithPlaywright(
 		}
 	} catch (err: unknown) {
 		if (err instanceof FetchError) throw err
-		if (options?.signal?.aborted) {
+		if (options.signal?.aborted) {
 			throw new FetchError(`Fetch of "${url}" was cancelled`, "cancelled")
 		}
 		const name = err instanceof Error ? err.name : ""
 		const message = err instanceof Error ? err.message : String(err)
 		if (name === "TimeoutError" || message.includes("Timeout") || message.includes("timeout")) {
 			throw new FetchError(
-				`Timeout: request to "${url}" timed out after ${options?.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS} seconds`,
+				`Timeout: request to "${url}" timed out after ${options.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS} seconds`,
 				"timeout",
 			)
 		}
@@ -246,8 +299,54 @@ async function fetchWithPlaywright(
 		}
 		throw new FetchError(`Network error fetching "${url}": ${message}`, "network")
 	} finally {
-		await page.close().catch(() => {})
+		await pooledPage.close().catch(() => {})
 	}
+}
+
+function findNavigationBlock(
+	pooledPage: PooledPage,
+	navigations: Request[],
+	initialURL: string,
+): FetchError | undefined {
+	for (const navigation of navigations.toReversed()) {
+		const blockedError = navigationBlockError(pooledPage, navigation.url(), initialURL)
+		if (blockedError) return blockedError
+	}
+	return undefined
+}
+
+/**
+ * Only the last navigation decides where the page ended. Its host can also hold a block from
+ * a subresource, so a navigation that got a successful response is not reported as blocked.
+ */
+function findLaterNavigationBlock(
+	pooledPage: PooledPage,
+	laterNavigations: Request[],
+	navigationStatus: Map<Request, number>,
+	initialURL: string,
+): FetchError | undefined {
+	const last = laterNavigations.at(-1)
+	if (!last) return undefined
+	const status = navigationStatus.get(last)
+	if (status !== undefined && status < 400) return undefined
+	return navigationBlockError(pooledPage, last.url(), initialURL)
+}
+
+function navigationBlockError(
+	pooledPage: PooledPage,
+	navigationURL: string,
+	initialURL: string,
+): FetchError | undefined {
+	const block = pooledPage.blockFor(new URL(navigationURL).hostname)
+	if (!block) return undefined
+	return new FetchError(
+		formatBlockedMessage(block, navigationURL === initialURL ? undefined : { redirectURL: navigationURL }),
+		"blocked",
+	)
+}
+
+function isHTTPURL(url: string): boolean {
+	return url.startsWith("http://") || url.startsWith("https://")
 }
 
 // ---------------------------------------------------------------------------
@@ -259,100 +358,73 @@ const FALLBACK_WARNING =
 	"JavaScript-rendered content (SPAs) will not be captured. " +
 	"Run `npx playwright install chromium` to enable full SPA support."
 
-async function fetchWithNative(url: string, options?: FetchOptions): Promise<FetchResult> {
-	const timeoutMs = (options?.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS) * 1000
-
-	let response: Response
+async function fetchWithNative(url: string, options: FetchOptions): Promise<FetchResult> {
+	const timeoutSeconds = options.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS
+	let result: HttpGetResult
 	try {
-		response = await fetchWithRetry(
-			url,
-			{
-				redirect: "follow",
-				headers: {
-					Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-				},
+		result = await httpGet(url, {
+			policy: options.policy,
+			timeoutMs: timeoutSeconds * 1000,
+			maxBytes: MAX_RESPONSE_BYTES,
+			maxRetries: THIRD_PARTY_MAX_RETRIES,
+			signal: options.signal,
+			headers: {
+				Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 			},
-			{ timeoutMs, signal: options?.signal, retry: { maxRetries: THIRD_PARTY_MAX_RETRIES } },
-		)
-	} catch (err: unknown) {
-		if (err instanceof DOMException && err.name === "AbortError") {
-			if (options?.signal?.aborted) {
-				throw new FetchError(`Fetch of "${url}" was cancelled`, "cancelled")
-			}
-			throw new FetchError(
-				`Timeout: request to "${url}" timed out after ${options?.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS} seconds`,
-				"timeout",
-			)
-		}
-		const message = err instanceof Error ? err.message : String(err)
-		if (message.includes("ENOTFOUND") || message.includes("getaddrinfo")) {
-			throw new FetchError(`DNS error: could not resolve hostname for "${url}"`, "network")
-		}
-		if (message.includes("ECONNREFUSED")) {
-			throw new FetchError(`Connection refused: "${url}"`, "network")
-		}
-		if (message.includes("ECONNRESET") || message.includes("EPIPE")) {
-			throw new FetchError(`Connection reset while fetching "${url}"`, "network")
-		}
-		throw new FetchError(`Network error fetching "${url}": ${message}`, "network")
+			rejectContentType: (contentType) => {
+				const effectiveContentType = contentType || "application/octet-stream"
+				if (!isBinaryContentType(effectiveContentType)) return undefined
+				return `Unsupported binary content-type "${effectiveContentType}" for "${url}". Only text-based content is supported`
+			},
+		})
+	} catch (err) {
+		throw mapNativeError(err, url, timeoutSeconds)
 	}
 
-	// HTTP errors
-	if (!response.ok) {
-		throw new FetchError(`HTTP ${response.status} ${response.statusText} fetching "${url}"`, "http")
+	if (result.statusCode >= 400) {
+		throw new FetchError(`HTTP ${result.statusCode} ${result.statusText} fetching "${url}"`, "http")
 	}
 
-	// Content-type checks
-	const contentType = response.headers.get("content-type") ?? "application/octet-stream"
-	if (isBinaryContentType(contentType)) {
-		throw new FetchError(
-			`Unsupported binary content-type "${contentType}" for "${url}". Only text-based content is supported`,
-			"binary",
-		)
-	}
-
-	// Size check via Content-Length header (fast path)
-	const contentLength = response.headers.get("content-length")
-	if (contentLength && Number.parseInt(contentLength, 10) > MAX_RESPONSE_BYTES) {
-		throw new FetchError(
-			`Response too large: ${contentLength} bytes exceeds the ${MAX_RESPONSE_BYTES / 1024 / 1024}MB limit for "${url}"`,
-			"too_large",
-		)
-	}
-
-	// Read body as text, enforcing size limit
-	let body: string
-	if (!isTextContentType(contentType) && !isHTMLContentType(contentType)) {
-		try {
-			body = await readBodyWithLimit(response)
-		} catch (err) {
-			if (err instanceof FetchError) throw err
-			throw new FetchError(`Unsupported content-type "${contentType}" for "${url}"`, "binary")
-		}
-	} else {
-		body = await readBodyWithLimit(response)
-	}
-
+	const contentType = result.contentType || "application/octet-stream"
 	return {
-		body,
-		finalURL: response.url,
+		body: result.body,
+		finalURL: result.finalURL,
 		contentType,
-		statusCode: response.status,
+		statusCode: result.statusCode,
 		isHTML: isHTMLContentType(contentType),
 		fallbackWarning: FALLBACK_WARNING,
 	}
 }
 
-/**
- * Read the response body as text, enforcing the 5 MB size limit.
- */
-async function readBodyWithLimit(response: Response): Promise<string> {
-	const buffer = await response.arrayBuffer()
-	if (buffer.byteLength > MAX_RESPONSE_BYTES) {
-		throw new FetchError(
-			`Response too large: ${buffer.byteLength} bytes exceeds the ${MAX_RESPONSE_BYTES / 1024 / 1024}MB limit`,
-			"too_large",
-		)
+function mapNativeError(err: unknown, url: string, timeoutSeconds: number): FetchError {
+	if (err instanceof EgressBlockedError) return new FetchError(err.message, "blocked")
+	if (!(err instanceof HttpClientError)) return networkError(url, err instanceof Error ? err.message : String(err))
+
+	switch (err.kind) {
+		case "timeout":
+			return new FetchError(`Timeout: request to "${url}" timed out after ${timeoutSeconds} seconds`, "timeout")
+		case "cancelled":
+			return new FetchError(`Fetch of "${url}" was cancelled`, "cancelled")
+		case "too_large":
+			return new FetchError(
+				`Response too large: response exceeds the ${MAX_RESPONSE_BYTES / 1024 / 1024}MB limit for "${url}"`,
+				"too_large",
+			)
+		case "binary":
+			return new FetchError(err.message, "binary")
+		case "redirect":
+			return new FetchError(err.message, "http")
+		case "dns":
+			return new FetchError(`DNS error: could not resolve hostname for "${url}"`, "network")
+		case "network":
+			return networkError(url, err.message)
 	}
-	return new TextDecoder().decode(buffer)
+}
+
+function networkError(url: string, message: string): FetchError {
+	if (message.includes("ECONNREFUSED")) return new FetchError(`Connection refused: "${url}"`, "network")
+	if (message.includes("ECONNRESET") || message.includes("EPIPE")) {
+		return new FetchError(`Connection reset while fetching "${url}"`, "network")
+	}
+	return new FetchError(`Network error fetching "${url}": ${message}`, "network")
 }

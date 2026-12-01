@@ -51,7 +51,8 @@ export default function webFetchExtension(pi: ExtensionAPI, options?: WebFetchEx
 		description:
 			"Fetch a web page by URL and return its content. Companion to web_search: use it to read the primary source after a search hit, especially official docs, changelogs, migration guides, GitHub READMEs, or RFCs. " +
 			"Use this to read documentation, API references, or any web page. " +
-			"Returns markdown by default, but can also return plain text or raw HTML.",
+			"Returns markdown by default, but can also return plain text or raw HTML." +
+			" Only public internet addresses can be fetched.",
 		parameters: Type.Object({
 			url: Type.String({ description: "The URL to fetch (must start with http:// or https://)" }),
 			format: Type.Optional(

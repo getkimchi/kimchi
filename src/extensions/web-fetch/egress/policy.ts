@@ -1,0 +1,136 @@
+import net from "node:net"
+import ipaddr from "ipaddr.js"
+import { normalizeHost } from "../../../utils/url.js"
+import type { EgressBlock } from "./errors.js"
+
+export interface EgressPolicy {
+	readonly allowPrivateNetworks: boolean
+}
+
+export type AddressVerdict = { allowed: true } | { allowed: false; reason: string; optInHelps: boolean }
+
+/** The canonical IP for a literal host, including short forms such as `127.1`, or undefined for a name. */
+export function literalAddress(input: string): string | undefined {
+	try {
+		const urlHost = normalizeHost(new URL(`http://${input}/`).hostname)
+		if (net.isIP(urlHost) !== 0) return urlHost
+	} catch {
+		// A bare IPv6 literal needs brackets in a URL but is already a valid socket host.
+	}
+	const normalized = normalizeHost(input)
+	return net.isIP(normalized) === 0 ? undefined : normalized
+}
+
+/** The pre-DNS check for a host: address rules for a literal, hostname rules for a name. */
+export function checkHost(input: string, policy: EgressPolicy): EgressBlock | undefined {
+	const host = normalizeHost(input)
+	const address = literalAddress(input)
+	const verdict = address === undefined ? checkHostname(host, policy) : checkAddress(address, policy)
+	if (verdict === undefined || verdict.allowed) return undefined
+	return { host, address, reason: verdict.reason, optInHelps: verdict.optInHelps }
+}
+
+export function checkHostname(hostname: string, policy: EgressPolicy): AddressVerdict | undefined {
+	const host = normalizeHost(hostname)
+	if (host === "metadata.google.internal") {
+		return { allowed: false, reason: "cloud metadata", optInHelps: false }
+	}
+
+	if (
+		host === "localhost" ||
+		host.endsWith(".localhost") ||
+		host === "localhost.localdomain" ||
+		host.endsWith(".local")
+	) {
+		return hostnameVerdict("local hostname", policy)
+	}
+
+	if (host.endsWith(".internal")) {
+		return hostnameVerdict("internal hostname", policy)
+	}
+
+	return undefined
+}
+
+export function checkAddress(ip: string, policy: EgressPolicy): AddressVerdict {
+	let addr: ipaddr.IPv4 | ipaddr.IPv6
+	try {
+		const normalized = ip.replace(/^::(?=\d+(?:\.\d+){3}$)/, "0:0:0:0:0:0:")
+		addr = ipaddr.process(normalized)
+	} catch (error) {
+		throw new TypeError(`Invalid IP address: ${ip}`, { cause: error })
+	}
+
+	let range = addr.range()
+	if (addr.kind() === "ipv6" && range === "unicast" && !addr.match(ipaddr.parse("2000::"), 3)) {
+		range = "reserved"
+	}
+	if (range === "unicast") {
+		return { allowed: true }
+	}
+
+	if (addr instanceof ipaddr.IPv6 && (range === "rfc6052" || range === "6to4")) {
+		// The translator or relay forwards to the carried IPv4, so that address is the real
+		// destination. DNS64 networks map every IPv4-only site into 64:ff9b::/96.
+		const carried = range === "rfc6052" ? ipv4FromRfc6052(addr) : ipv4FromParts(addr.parts[1], addr.parts[2])
+		return checkAddress(carried.toString(), policy)
+	}
+
+	if (
+		policy.allowPrivateNetworks &&
+		(range === "private" || range === "loopback" || range === "carrierGradeNat" || range === "uniqueLocal")
+	) {
+		return { allowed: true }
+	}
+
+	return blockedAddress(ip, reasonForRange(range), policy)
+}
+
+function hostnameVerdict(reason: string, policy: EgressPolicy): AddressVerdict {
+	if (policy.allowPrivateNetworks) {
+		return { allowed: true }
+	}
+	return { allowed: false, reason, optInHelps: true }
+}
+
+function blockedAddress(ip: string, reason: string, policy: EgressPolicy): AddressVerdict {
+	return {
+		allowed: false,
+		reason,
+		optInHelps: policy.allowPrivateNetworks ? false : checkAddress(ip, { allowPrivateNetworks: true }).allowed,
+	}
+}
+
+function ipv4FromRfc6052(addr: ipaddr.IPv6): ipaddr.IPv4 {
+	if (addr.match(ipaddr.parse("64:ff9b:1::"), 48)) {
+		// RFC 6052 /48 splits the carried octets around the reserved u-octet.
+		return new ipaddr.IPv4([addr.parts[3] >> 8, addr.parts[3] & 0xff, addr.parts[4] & 0xff, addr.parts[5] >> 8])
+	}
+	return ipv4FromParts(addr.parts[6], addr.parts[7])
+}
+
+function ipv4FromParts(high: number, low: number): ipaddr.IPv4 {
+	return new ipaddr.IPv4([high >> 8, high & 0xff, low >> 8, low & 0xff])
+}
+
+function reasonForRange(range: string): string {
+	switch (range) {
+		case "private":
+		case "uniqueLocal":
+			return "private network"
+		case "loopback":
+			return "loopback"
+		case "carrierGradeNat":
+			return "carrier-grade NAT"
+		case "linkLocal":
+			return "link-local / cloud metadata"
+		case "unspecified":
+			return "unspecified address"
+		case "multicast":
+			return "multicast"
+		case "broadcast":
+			return "broadcast"
+		default:
+			return "reserved address"
+	}
+}

@@ -66,6 +66,7 @@ Behavior and contracts documented per topic — read the linked doc when working
 - [docs/subagents/](docs/subagents/) — built-in subagent personae (code-reviewer, research-assistant, test-writer)
 - [docs/teleport.md](docs/teleport.md) — teleporting sessions to remote sandboxes
 - [docs/tui-wheel-scroll.md](docs/tui-wheel-scroll.md) — TUI wheel-scroll speed tuning
+- [docs/web-fetch-egress.md](docs/web-fetch-egress.md) — web_fetch network policy: blocked address classes, `webFetch.allowPrivateNetworks` opt-in, DNS pinning, browser proxy, upstream proxy and `NO_PROXY`
 - [docs/windows/](docs/windows/) — Windows platform notes
 - [docs/work-attribution.md](docs/work-attribution.md) — proxying agent work to authored PRs (`--work`)
 

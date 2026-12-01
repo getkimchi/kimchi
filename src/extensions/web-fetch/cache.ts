@@ -1,9 +1,11 @@
 /**
  * Session-scoped in-memory cache for web_fetch results.
  *
- * Keyed by URL + format composite key. Entries expire after a configurable TTL
- * (default 15 minutes). The cache is cleared on session shutdown.
+ * Keyed by URL, format, and egress policy. Entries expire after a configurable
+ * TTL (default 15 minutes). The cache is cleared on session shutdown.
  */
+
+import type { EgressPolicy } from "./egress/policy.js"
 
 /** Default TTL in milliseconds (15 minutes). */
 const DEFAULT_TTL_MS = 15 * 60 * 1000
@@ -33,17 +35,16 @@ export class Cache {
 		this.maxEntries = options?.maxEntries ?? MAX_ENTRIES
 	}
 
-	/** Build a composite cache key from URL and format. */
-	static key(url: string, format: string): string {
-		return `${url}::${format}`
+	static key(url: string, format: string, policy: EgressPolicy): string {
+		return `${url}::${format}::${policy.allowPrivateNetworks ? "private-networks" : "public-only"}`
 	}
 
 	/**
 	 * Look up a cached result. Returns the output string on hit, or `undefined`
 	 * on miss or expiry. Expired entries are evicted on access.
 	 */
-	get(url: string, format: string): string | undefined {
-		const key = Cache.key(url, format)
+	get(url: string, format: string, policy: EgressPolicy): string | undefined {
+		const key = Cache.key(url, format, policy)
 		const entry = this.store.get(key)
 		if (!entry) return undefined
 
@@ -56,8 +57,8 @@ export class Cache {
 	}
 
 	/** Store a result in the cache. Evicts the oldest entry when at capacity. */
-	set(url: string, format: string, output: string): void {
-		const key = Cache.key(url, format)
+	set(url: string, format: string, policy: EgressPolicy, output: string): void {
+		const key = Cache.key(url, format, policy)
 
 		// Evict oldest entry if at capacity (skip if we're overwriting an existing key)
 		if (this.store.size >= this.maxEntries && !this.store.has(key)) {
@@ -92,17 +93,12 @@ export class Cache {
 
 const defaultCache = new Cache()
 
-/** Build a composite cache key from URL and format. */
-export function cacheKey(url: string, format: string): string {
-	return Cache.key(url, format)
+export function cacheGet(url: string, format: string, policy: EgressPolicy): string | undefined {
+	return defaultCache.get(url, format, policy)
 }
 
-export function cacheGet(url: string, format: string): string | undefined {
-	return defaultCache.get(url, format)
-}
-
-export function cacheSet(url: string, format: string, output: string): void {
-	defaultCache.set(url, format, output)
+export function cacheSet(url: string, format: string, policy: EgressPolicy, output: string): void {
+	defaultCache.set(url, format, policy, output)
 }
 
 export function cacheClear(): void {

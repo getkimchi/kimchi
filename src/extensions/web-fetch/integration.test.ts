@@ -1,33 +1,29 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
+import { existsSync, readFileSync, rmSync } from "node:fs"
+import { createServer, type IncomingMessage, type RequestListener, type Server, type ServerResponse } from "node:http"
+import { homedir, tmpdir } from "node:os"
+import { join } from "node:path"
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { WebSocketServer } from "ws"
+import { writeWebFetchAllowPrivateNetworks } from "../../config.js"
 import * as browserPool from "./browser-pool.js"
 import { cacheClear, cacheSize } from "./cache.js"
 import { convertContent } from "./content-converter.js"
-import { fetchPage } from "./page-fetcher.js"
+import { type CountingServer, listenOnLoopback, startCountingServer } from "./egress/__fixtures__/servers.js"
+import { createTestNetwork } from "./egress/__fixtures__/test-network.js"
+import { OPT_IN_HINT } from "./egress/errors.js"
+import { startEgressProxy } from "./egress/proxy.js"
+import { FetchError, fetchPage } from "./page-fetcher.js"
 
-// Allow 127.0.0.1 through URL validation for the tool handler integration tests
-vi.mock("./url-validator.js", () => ({
-	validateURL: (raw: string) => {
-		try {
-			return { valid: true, url: new URL(raw) }
-		} catch {
-			return { valid: false, error: `Invalid URL: "${raw}"` }
-		}
-	},
-}))
+// tests/setup/isolated-home.ts points HOME at a per-file temp dir before this file loads.
+const GLOBAL_CONFIG_PATH = join(homedir(), ".config", "kimchi", "config.json")
+const PRIVATE_NETWORKS = { allowPrivateNetworks: true } as const
+const PUBLIC_ONLY = { allowPrivateNetworks: false } as const
+const PUBLIC_ADDRESS = "93.184.215.14"
 
-// Remove retry behaviour so 500s throw immediately and timeout tests aren't
-// affected by retry delays. Timeout behaviour is preserved via AbortController.
-vi.mock("../../utils/http.js", () => ({
-	fetchWithRetry: (url: string, init?: RequestInit, options?: Record<string, unknown>) => {
-		const fetchFn = (options?.fetchImpl as typeof fetch) ?? globalThis.fetch
-		const signal = options?.signal as AbortSignal | undefined
-		const timeoutMs = (options?.timeoutMs as number) ?? 30_000
-		const ctrl = new AbortController()
-		const timer = setTimeout(() => ctrl.abort(), timeoutMs)
-		const composedSignal = signal ? AbortSignal.any([ctrl.signal, signal]) : ctrl.signal
-		return fetchFn(url, { ...init, signal: composedSignal }).finally(() => clearTimeout(timer))
-	},
+// Keep the real HTTP implementation and remove only retry delays.
+vi.mock("../../utils/http.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../../utils/http.js")>()),
+	computeRetryDelayMs: () => 0,
 }))
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
@@ -186,15 +182,16 @@ function handler(req: IncomingMessage, res: ServerResponse) {
 }
 
 beforeAll(async () => {
+	expect(GLOBAL_CONFIG_PATH.startsWith(join(tmpdir(), "kimchi-test-home-"))).toBe(true)
+	writeWebFetchAllowPrivateNetworks(true)
+	expect(existsSync(GLOBAL_CONFIG_PATH)).toBe(true)
+	expect(JSON.parse(readFileSync(GLOBAL_CONFIG_PATH, "utf-8"))).toMatchObject({
+		webFetch: { allowPrivateNetworks: true },
+	})
 	server = createServer(handler)
 	// HTML conversion can block the event loop past an idle socket's expiry in CI.
 	server.keepAliveTimeout = 0
-	await new Promise<void>((resolve) => {
-		server.listen(0, "127.0.0.1", () => resolve())
-	})
-	const addr = server.address()
-	if (!addr || typeof addr === "string") throw new Error("Failed to start test server")
-	baseURL = `http://127.0.0.1:${addr.port}`
+	baseURL = `http://127.0.0.1:${await listenOnLoopback(server)}`
 })
 
 afterAll(async () => {
@@ -203,11 +200,12 @@ afterAll(async () => {
 	await new Promise<void>((resolve, reject) => {
 		server.close((err) => (err ? reject(err) : resolve()))
 	})
+	rmSync(GLOBAL_CONFIG_PATH, { force: true })
 })
 
 describe("integration: fetchPage with local HTTP server", () => {
 	it("fetches a static HTML page", async () => {
-		const result = await fetchPage(`${baseURL}/html`)
+		const result = await fetchPage(`${baseURL}/html`, { policy: PRIVATE_NETWORKS })
 		expect(result.statusCode).toBe(200)
 		expect(result.isHTML).toBe(true)
 		expect(result.body).toContain("Hello World")
@@ -215,7 +213,7 @@ describe("integration: fetchPage with local HTTP server", () => {
 	})
 
 	it("fetches JSON content", async () => {
-		const result = await fetchPage(`${baseURL}/json`)
+		const result = await fetchPage(`${baseURL}/json`, { policy: PRIVATE_NETWORKS })
 		expect(result.isHTML).toBe(false)
 		expect(result.contentType).toContain("application/json")
 		const parsed = JSON.parse(result.body)
@@ -224,38 +222,40 @@ describe("integration: fetchPage with local HTTP server", () => {
 	})
 
 	it("fetches plain text content", async () => {
-		const result = await fetchPage(`${baseURL}/plain`)
+		const result = await fetchPage(`${baseURL}/plain`, { policy: PRIVATE_NETWORKS })
 		expect(result.isHTML).toBe(false)
 		expect(result.body).toBe("Just plain text.")
 	})
 
 	it("follows redirects and reports final URL", async () => {
-		const result = await fetchPage(`${baseURL}/redirect`)
+		const result = await fetchPage(`${baseURL}/redirect`, { policy: PRIVATE_NETWORKS })
 		expect(result.statusCode).toBe(200)
 		expect(result.finalURL).toContain("/html")
 		expect(result.body).toContain("Hello World")
 	})
 
 	it("throws on 404", async () => {
-		await expect(fetchPage(`${baseURL}/not-found`)).rejects.toThrow("HTTP 404")
+		await expect(fetchPage(`${baseURL}/not-found`, { policy: PRIVATE_NETWORKS })).rejects.toThrow("HTTP 404")
 	})
 
 	it("throws on 500", async () => {
-		await expect(fetchPage(`${baseURL}/server-error`)).rejects.toThrow("HTTP 500")
+		await expect(fetchPage(`${baseURL}/server-error`, { policy: PRIVATE_NETWORKS })).rejects.toThrow("HTTP 500")
 	})
 
 	it("throws on binary content", async () => {
-		await expect(fetchPage(`${baseURL}/binary`)).rejects.toThrow("binary")
+		await expect(fetchPage(`${baseURL}/binary`, { policy: PRIVATE_NETWORKS })).rejects.toThrow("binary")
 	})
 
 	it("throws on timeout", async () => {
-		await expect(fetchPage(`${baseURL}/slow?delay=5000`, { timeoutSeconds: 0.5 })).rejects.toThrow(/timed out|Timeout/)
+		await expect(
+			fetchPage(`${baseURL}/slow?delay=5000`, { policy: PRIVATE_NETWORKS, timeoutSeconds: 0.5 }),
+		).rejects.toThrow(/timed out|Timeout/)
 	}, 10_000)
 })
 
 describe.skipIf(!hasPlaywrightBrowsers)("integration: Playwright SPA rendering", () => {
 	it("renders JavaScript-populated content in SPA page", async () => {
-		const result = await fetchPage(`${baseURL}/spa`)
+		const result = await fetchPage(`${baseURL}/spa`, { policy: PRIVATE_NETWORKS })
 		expect(result.isHTML).toBe(true)
 		// Playwright should have executed the JS, so the rendered content should be present
 		expect(result.body).toContain("SPA Content Rendered")
@@ -265,7 +265,7 @@ describe.skipIf(!hasPlaywrightBrowsers)("integration: Playwright SPA rendering",
 	})
 
 	it("converts SPA content to markdown", async () => {
-		const result = await fetchPage(`${baseURL}/spa`)
+		const result = await fetchPage(`${baseURL}/spa`, { policy: PRIVATE_NETWORKS })
 		const md = convertContent(result.body, result.finalURL, "markdown")
 
 		expect(md).toContain("SPA Content Rendered")
@@ -273,7 +273,7 @@ describe.skipIf(!hasPlaywrightBrowsers)("integration: Playwright SPA rendering",
 	})
 
 	it("extracts SPA text content via format: text", async () => {
-		const result = await fetchPage(`${baseURL}/spa`, { format: "text" })
+		const result = await fetchPage(`${baseURL}/spa`, { policy: PRIVATE_NETWORKS, format: "text" })
 
 		// Playwright's textContent should capture the JS-rendered text
 		expect(result.body).toContain("SPA Content Rendered")
@@ -281,9 +281,312 @@ describe.skipIf(!hasPlaywrightBrowsers)("integration: Playwright SPA rendering",
 	})
 })
 
+describe.skipIf(!hasPlaywrightBrowsers)("integration: Playwright egress guard", () => {
+	const network = createTestNetwork()
+	let pool: browserPool.BrowserPool
+	let publicServer: CountingServer
+	let internalServer: CountingServer
+	let webSockets: WebSocketServer
+	let publicHandler: RequestListener
+	let publicBaseURL: string
+	let webSocketConnections: number
+
+	beforeAll(async () => {
+		publicHandler = (_request, response) => response.end("ok")
+		publicServer = await startCountingServer((request, response) => publicHandler(request, response))
+		internalServer = await startCountingServer()
+		publicBaseURL = `http://public.test:${publicServer.port}`
+		network.setRecords("public.test", [PUBLIC_ADDRESS])
+		network.route(PUBLIC_ADDRESS, publicServer.port, publicServer.port)
+
+		webSocketConnections = 0
+		webSockets = new WebSocketServer({ host: "127.0.0.1", port: 0 })
+		await new Promise<void>((resolve, reject) => {
+			webSockets.once("listening", resolve)
+			webSockets.once("error", reject)
+		})
+		webSockets.on("connection", (socket) => {
+			webSocketConnections += 1
+			socket.on("message", (message) => socket.send(`echo:${message.toString()}`))
+		})
+		const webSocketAddress = webSockets.address()
+		if (webSocketAddress === null || typeof webSocketAddress === "string") {
+			throw new Error("WebSocket test server has no TCP port")
+		}
+		network.route(PUBLIC_ADDRESS, 80, webSocketAddress.port)
+
+		pool = new browserPool.BrowserPool({
+			startProxy: () =>
+				startEgressProxy({
+					dial: { lookup: network.lookup, connect: network.connect, proxyEnv: {} },
+				}),
+		})
+	}, 30_000)
+
+	beforeEach(() => {
+		publicHandler = (_request, response) => response.end("ok")
+	})
+
+	afterAll(async () => {
+		await pool.shutdown()
+		await new Promise<void>((resolve, reject) => {
+			webSockets.close((error) => (error ? reject(error) : resolve()))
+		})
+		await internalServer.close()
+		await publicServer.close()
+	})
+
+	it("a public page with img, fetch, iframe and WebSocket to an internal server renders, and the internal server gets zero requests", async () => {
+		publicHandler = (_request, response) => {
+			response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+			response.end(`<!DOCTYPE html><html><body>
+				<h1>Public page rendered</h1>
+				<img src="http://127.0.0.1:${internalServer.port}/image.png">
+				<iframe src="http://127.0.0.1:${internalServer.port}/frame"></iframe>
+				<script>
+					fetch("http://127.0.0.1:${internalServer.port}/fetch").catch(() => {});
+					const socket = new WebSocket("ws://127.0.0.1:${internalServer.port}/socket");
+					socket.onerror = () => {};
+				</script>
+			</body></html>`)
+		}
+
+		const result = await fetchPage(`${publicBaseURL}/subresources`, {
+			policy: PUBLIC_ONLY,
+			getBrowser: () => pool.getBrowser(),
+		})
+
+		expect(result.statusCode).toBe(200)
+		expect(result.body).toContain("Public page rendered")
+		expect(internalServer.connections).toBe(0)
+		expect(internalServer.requests).toEqual([])
+	}, 15_000)
+
+	it("goto → 302 → internal returns the blocked error, and the internal server gets zero requests", async () => {
+		const internalURL = `http://127.0.0.1:${internalServer.port}/private`
+		publicHandler = (_request, response) => {
+			response.writeHead(302, { Location: internalURL })
+			response.end()
+		}
+
+		const error = await fetchPage(`${publicBaseURL}/redirect-internal`, {
+			policy: PUBLIC_ONLY,
+			getBrowser: () => pool.getBrowser(),
+		}).catch((caught: unknown) => caught)
+
+		expect(error).toBeInstanceOf(FetchError)
+		if (!(error instanceof FetchError)) throw error
+		expect(error.category).toBe("blocked")
+		expect(error.message).toBe(`redirect to "${internalURL}" blocked: 127.0.0.1 (loopback).\n${OPT_IN_HINT}`)
+		expect(internalServer.connections).toBe(0)
+	}, 15_000)
+
+	function navigateAfterLoad(target: string): string {
+		return `<!DOCTYPE html><html><body><h1>Public start page</h1><script>
+			window.addEventListener("load", () => setTimeout(() => { location.href = ${JSON.stringify(target)} }, 50));
+		</script></body></html>`
+	}
+
+	it("a script navigation to a plain-http internal URL after load fails with the block, not the proxy page", async () => {
+		const internalURL = `http://127.0.0.1:${internalServer.port}/private`
+		publicHandler = (_request, response) => {
+			response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+			response.end(navigateAfterLoad(internalURL))
+		}
+
+		const error = await fetchPage(`${publicBaseURL}/navigate-internal`, {
+			policy: PUBLIC_ONLY,
+			getBrowser: () => pool.getBrowser(),
+		}).catch((caught: unknown) => caught)
+
+		expect(error).toBeInstanceOf(FetchError)
+		if (!(error instanceof FetchError)) throw error
+		expect(error.category).toBe("blocked")
+		expect(error.message).toBe(`redirect to "${internalURL}" blocked: 127.0.0.1 (loopback).\n${OPT_IN_HINT}`)
+		expect(internalServer.connections).toBe(0)
+	}, 15_000)
+
+	it("a script navigation to an https private URL after load fails with the block, not the browser error page", async () => {
+		const privateURL = "https://10.0.0.5/admin"
+		publicHandler = (_request, response) => {
+			response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+			response.end(navigateAfterLoad(privateURL))
+		}
+
+		const error = await fetchPage(`${publicBaseURL}/navigate-private`, {
+			policy: PUBLIC_ONLY,
+			getBrowser: () => pool.getBrowser(),
+			format: "text",
+		}).catch((caught: unknown) => caught)
+
+		expect(error).toBeInstanceOf(FetchError)
+		if (!(error instanceof FetchError)) throw error
+		expect(error.category).toBe("blocked")
+		expect(error.message).toBe(`redirect to "${privateURL}" blocked: 10.0.0.5 (private network).\n${OPT_IN_HINT}`)
+		expect(network.connectCalls).not.toContainEqual(expect.objectContaining({ host: "10.0.0.5" }))
+	}, 15_000)
+
+	it("a script navigation to an allowed URL after load returns the new page and its URL", async () => {
+		publicHandler = (request, response) => {
+			response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+			if (request.url === "/next") {
+				response.end("<!DOCTYPE html><html><body><h1>Second page</h1></body></html>")
+				return
+			}
+			response.end(navigateAfterLoad(`${publicBaseURL}/next`))
+		}
+
+		const result = await fetchPage(`${publicBaseURL}/navigate-public`, {
+			policy: PUBLIC_ONLY,
+			getBrowser: () => pool.getBrowser(),
+		})
+
+		expect(result.statusCode).toBe(200)
+		expect(result.finalURL).toBe(`${publicBaseURL}/next`)
+		expect(result.body).toContain("Second page")
+		expect(result.body).not.toContain("Public start page")
+	}, 15_000)
+
+	it("an allowed ws:// connection from the page works through the proxy", async () => {
+		publicHandler = (_request, response) => {
+			response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+			response.end(`<!DOCTYPE html><html><body><div id="ws-status">pending</div><script>
+				const socket = new WebSocket("ws://public.test/socket");
+				socket.onopen = () => socket.send("hello through proxy");
+				socket.onmessage = (event) => {
+					document.getElementById("ws-status").textContent = event.data;
+				};
+			</script></body></html>`)
+		}
+
+		const result = await fetchPage(`${publicBaseURL}/websocket`, {
+			policy: PUBLIC_ONLY,
+			getBrowser: () => pool.getBrowser(),
+		})
+
+		expect(result.body).toContain("echo:hello through proxy")
+		expect(webSocketConnections).toBe(1)
+		expect(network.connectCalls).toContainEqual({ host: PUBLIC_ADDRESS, port: 80 })
+	}, 15_000)
+
+	it("a blocked fetch does not turn a concurrent fetch's real 403 on the same host into a block message", async () => {
+		const forbiddenServer = await startCountingServer((_request, response) => {
+			response.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" })
+			response.end("forbidden by the site")
+		})
+		try {
+			const privateURL = `http://127.0.0.1:${forbiddenServer.port}/private`
+			const [strictFetch, optInFetch] = await Promise.all([
+				fetchPage(privateURL, { policy: PUBLIC_ONLY, getBrowser: () => pool.getBrowser() }).catch(
+					(caught: unknown) => caught,
+				),
+				fetchPage(privateURL, { policy: PRIVATE_NETWORKS, getBrowser: () => pool.getBrowser() }).catch(
+					(caught: unknown) => caught,
+				),
+			])
+
+			expect(strictFetch).toBeInstanceOf(FetchError)
+			if (!(strictFetch instanceof FetchError)) throw strictFetch
+			expect(strictFetch.category).toBe("blocked")
+			expect(strictFetch.message).toBe(`Blocked: 127.0.0.1 (loopback).\n${OPT_IN_HINT}`)
+			expect(optInFetch).toBeInstanceOf(FetchError)
+			if (!(optInFetch instanceof FetchError)) throw optInFetch
+			expect(optInFetch.category).toBe("http")
+			expect(optInFetch.message).toBe(`HTTP 403 Forbidden fetching "${privateURL}"`)
+			expect(forbiddenServer.requests).toEqual(["GET /private"])
+		} finally {
+			await forbiddenServer.close()
+		}
+	}, 30_000)
+
+	it("a page keeps its navigation block after more than 64 other blocked hosts, and drops it on close", async () => {
+		const blockedHosts = Array.from(
+			{ length: 70 },
+			(_, index) => `10.0.${Math.floor(index / 250)}.${(index % 250) + 1}`,
+		)
+		publicHandler = (_request, response) => {
+			response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+			response.end(
+				`<!DOCTYPE html><html><body><h1>Many blocked images</h1>${blockedHosts
+					.map((host) => `<img src="http://${host}/pixel.png">`)
+					.join("")}</body></html>`,
+			)
+		}
+		const internalURL = `http://127.0.0.1:${internalServer.port}/private`
+		const browser = await pool.getBrowser()
+		if (!browser) throw new Error("expected a pooled browser")
+		const pooledPage = await browser.newPage(PUBLIC_ONLY)
+		try {
+			await pooledPage.page.goto(internalURL)
+			await pooledPage.page.goto(`${publicBaseURL}/many-blocked-images`, { waitUntil: "load" })
+
+			for (const host of blockedHosts) expect(pooledPage.blockFor(host)?.reason).toBe("private network")
+			expect(pooledPage.blockFor("127.0.0.1")).toEqual({
+				host: "127.0.0.1",
+				address: "127.0.0.1",
+				reason: "loopback",
+				optInHelps: true,
+			})
+		} finally {
+			await pooledPage.close()
+		}
+
+		expect(pooledPage.blockFor("127.0.0.1")).toBeUndefined()
+		expect(pooledPage.blockFor(blockedHosts[0])).toBeUndefined()
+		expect(internalServer.connections).toBe(0)
+	}, 30_000)
+
+	it("two pages open at the same time each get their own policy for the same private URL", async () => {
+		const privateServer = await startCountingServer((_request, response) => {
+			response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+			response.end("<!DOCTYPE html><html><body><h1>Private page</h1></body></html>")
+		})
+		try {
+			const privateURL = `http://127.0.0.1:${privateServer.port}/private`
+			const browser = await pool.getBrowser()
+			if (!browser) throw new Error("expected a pooled browser")
+			const strictPage = await browser.newPage(PUBLIC_ONLY)
+			const optInPage = await browser.newPage(PRIVATE_NETWORKS)
+			try {
+				const [strictResult, optInResult] = await Promise.all([
+					strictPage.page.goto(privateURL).then((response) => ({ status: response?.status() })),
+					optInPage.page.goto(privateURL).then((response) => ({ status: response?.status() })),
+				])
+
+				// Plain http goes through the proxy in absolute form, so the block shows as the proxy's 403.
+				expect(strictResult).toEqual({ status: 403 })
+				expect(await strictPage.page.textContent("body")).toBe("Blocked by web_fetch network policy.")
+				expect(optInResult).toEqual({ status: 200 })
+				expect(await optInPage.page.textContent("h1")).toBe("Private page")
+				expect(privateServer.requests).toEqual(["GET /private"])
+			} finally {
+				await strictPage.close()
+				await optInPage.close()
+			}
+
+			// The same through fetchPage, with both fetches in flight together.
+			const [strictFetch, optInFetch] = await Promise.all([
+				fetchPage(privateURL, { policy: PUBLIC_ONLY, getBrowser: () => pool.getBrowser() }).catch(
+					(caught: unknown) => caught,
+				),
+				fetchPage(privateURL, { policy: PRIVATE_NETWORKS, getBrowser: () => pool.getBrowser() }),
+			])
+
+			expect(strictFetch).toBeInstanceOf(FetchError)
+			if (!(strictFetch instanceof FetchError)) throw strictFetch
+			expect(strictFetch.category).toBe("blocked")
+			expect(optInFetch.statusCode).toBe(200)
+			expect(optInFetch.body).toContain("Private page")
+			expect(privateServer.requests).toEqual(["GET /private", "GET /private"])
+		} finally {
+			await privateServer.close()
+		}
+	}, 30_000)
+})
+
 describe("integration: fetchPage + convertContent with format parameter", () => {
 	it("returns markdown with boilerplate stripped and URLs resolved", async () => {
-		const result = await fetchPage(`${baseURL}/rich`)
+		const result = await fetchPage(`${baseURL}/rich`, { policy: PRIVATE_NETWORKS })
 		const md = convertContent(result.body, result.finalURL, "markdown")
 
 		// Content is present
@@ -318,7 +621,7 @@ describe("integration: fetchPage + convertContent with format parameter", () => 
 	})
 
 	it("returns plain text with boilerplate stripped", async () => {
-		const result = await fetchPage(`${baseURL}/rich`)
+		const result = await fetchPage(`${baseURL}/rich`, { policy: PRIVATE_NETWORKS })
 		const text = convertContent(result.body, result.finalURL, "text")
 
 		// Content present as plain text
@@ -341,7 +644,7 @@ describe("integration: fetchPage + convertContent with format parameter", () => 
 	})
 
 	it("returns raw HTML unchanged for html format", async () => {
-		const result = await fetchPage(`${baseURL}/rich`)
+		const result = await fetchPage(`${baseURL}/rich`, { policy: PRIVATE_NETWORKS })
 		const html = convertContent(result.body, result.finalURL, "html")
 
 		// Exact passthrough — content converter returns the HTML it received
@@ -349,7 +652,7 @@ describe("integration: fetchPage + convertContent with format parameter", () => 
 	})
 
 	it("does not convert non-HTML content regardless of format", async () => {
-		const result = await fetchPage(`${baseURL}/json`)
+		const result = await fetchPage(`${baseURL}/json`, { policy: PRIVATE_NETWORKS })
 		expect(result.isHTML).toBe(false)
 
 		// Non-HTML content should be returned as-is regardless of format
@@ -565,7 +868,7 @@ describe("integration: native fetch fallback when Playwright is unavailable", ()
 	})
 
 	it("fetches static HTML via native fetch and includes fallback warning", async () => {
-		const result = await fetchPage(`${baseURL}/html`)
+		const result = await fetchPage(`${baseURL}/html`, { policy: PRIVATE_NETWORKS })
 
 		expect(result.statusCode).toBe(200)
 		expect(result.isHTML).toBe(true)
@@ -601,7 +904,7 @@ describe("integration: native fetch fallback when Playwright is unavailable", ()
 	})
 
 	it("does not render SPA JavaScript content via native fetch", async () => {
-		const result = await fetchPage(`${baseURL}/spa`)
+		const result = await fetchPage(`${baseURL}/spa`, { policy: PRIVATE_NETWORKS })
 		expect(result.isHTML).toBe(true)
 		// Native fetch returns raw HTML — JS is not executed, so the placeholder
 		// is still inside the app div (Playwright would have replaced it).
@@ -612,7 +915,7 @@ describe("integration: native fetch fallback when Playwright is unavailable", ()
 	})
 
 	it("follows redirects via native fetch", async () => {
-		const result = await fetchPage(`${baseURL}/redirect`)
+		const result = await fetchPage(`${baseURL}/redirect`, { policy: PRIVATE_NETWORKS })
 		expect(result.finalURL).toContain("/html")
 		expect(result.body).toContain("Hello World")
 		expect(result.fallbackWarning).toBeDefined()

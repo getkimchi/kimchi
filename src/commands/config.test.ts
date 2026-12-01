@@ -10,7 +10,9 @@ vi.mock("../config.js", async (importOriginal) => ({
 	// language key's validation is exercised for real; stub only the writers/readers.
 	...(await importOriginal<typeof import("../config.js")>()),
 	readTelemetryConfig: vi.fn(),
+	readWebFetchAllowPrivateNetworksSetting: vi.fn(),
 	writeTelemetryEnabled: vi.fn(),
+	writeWebFetchAllowPrivateNetworks: vi.fn(),
 	writeTuiWheelScrollLines: vi.fn(),
 	writeTuiTimestamps: vi.fn(),
 	writeTuiTimezone: vi.fn(),
@@ -34,11 +36,13 @@ vi.mock("../telemetry-policy.js", () => telemetryPolicyMock)
 import {
 	loadConfig,
 	readTelemetryConfig,
+	readWebFetchAllowPrivateNetworksSetting,
 	writeLanguage,
 	writeTelemetryEnabled,
 	writeTuiTimestamps,
 	writeTuiTimezone,
 	writeTuiWheelScrollLines,
+	writeWebFetchAllowPrivateNetworks,
 } from "../config.js"
 import {
 	enforceTelemetryPolicyForTests,
@@ -550,6 +554,72 @@ describe("kimchi config set/get tui timestamp preferences", () => {
 		expect(console.log).toHaveBeenCalledWith("tui.timestamps: off (default) (from config)")
 		expect(await runConfig(["get", "tui.timezone"])).toBe(0)
 		expect(console.log).toHaveBeenCalledWith("tui.timezone: local (system timezone) (from config)")
+	})
+})
+
+describe("kimchi config set/get webFetch.allowPrivateNetworks", () => {
+	beforeEach(() => {
+		vi.clearAllMocks()
+		vi.mocked(readWebFetchAllowPrivateNetworksSetting).mockReturnValue(undefined)
+		vi.spyOn(console, "log").mockImplementation(() => {})
+		vi.spyOn(console, "error").mockImplementation(() => {})
+	})
+
+	afterEach(() => {
+		vi.restoreAllMocks()
+	})
+
+	it.each(["on", "true", "yes", "1"])("enables webFetch.allowPrivateNetworks with %s", async (raw) => {
+		expect(await runConfig(["set", "webFetch.allowPrivateNetworks", raw])).toBe(0)
+		expect(writeWebFetchAllowPrivateNetworks).toHaveBeenCalledWith(true)
+		expect(console.log).toHaveBeenCalledWith(
+			"webFetch.allowPrivateNetworks = on (written to global config). web_fetch can now reach loopback and private network addresses. Link-local and cloud metadata addresses stay blocked.",
+		)
+	})
+
+	it.each(["off", "false", "no", "0"])("disables webFetch.allowPrivateNetworks with %s", async (raw) => {
+		expect(await runConfig(["set", "webFetch.allowPrivateNetworks", raw])).toBe(0)
+		expect(writeWebFetchAllowPrivateNetworks).toHaveBeenCalledWith(false)
+		expect(console.log).toHaveBeenCalledWith("webFetch.allowPrivateNetworks = off (written to global config)")
+	})
+
+	it("rejects an invalid webFetch.allowPrivateNetworks value", async () => {
+		expect(await runConfig(["set", "webFetch.allowPrivateNetworks", "sometimes"])).toBe(2)
+		expect(console.error).toHaveBeenCalledWith(
+			'kimchi config set webFetch.allowPrivateNetworks: invalid value "sometimes" (expected a switch such as "on" or "off")',
+		)
+		expect(writeWebFetchAllowPrivateNetworks).not.toHaveBeenCalled()
+	})
+
+	it("get webFetch.allowPrivateNetworks shows the global value, not a project value", async () => {
+		vi.mocked(loadConfig).mockReturnValue({
+			webFetch: { allowPrivateNetworks: true },
+		} as unknown as ReturnType<typeof loadConfig>)
+		vi.mocked(readWebFetchAllowPrivateNetworksSetting).mockReturnValue(undefined)
+
+		expect(await runConfig(["get", "webFetch.allowPrivateNetworks"])).toBe(0)
+		expect(console.log).toHaveBeenCalledWith("webFetch.allowPrivateNetworks: off (default)")
+	})
+
+	it("get webFetch.allowPrivateNetworks shows off (default) when the global key is missing", async () => {
+		vi.mocked(readWebFetchAllowPrivateNetworksSetting).mockReturnValue(undefined)
+
+		expect(await runConfig(["get", "webFetch.allowPrivateNetworks"])).toBe(0)
+		expect(console.log).toHaveBeenCalledWith("webFetch.allowPrivateNetworks: off (default)")
+	})
+
+	it("get webFetch.allowPrivateNetworks shows on from global config", async () => {
+		vi.mocked(readWebFetchAllowPrivateNetworksSetting).mockReturnValue(true)
+
+		expect(await runConfig(["get", "webFetch.allowPrivateNetworks"])).toBe(0)
+		expect(console.log).toHaveBeenCalledWith("webFetch.allowPrivateNetworks: on (from global config)")
+	})
+
+	it("get webFetch.allowPrivateNetworks shows off from global config for an explicit false", async () => {
+		vi.mocked(readWebFetchAllowPrivateNetworksSetting).mockReturnValue(false)
+
+		expect(await runConfig(["get", "webFetch.allowPrivateNetworks"])).toBe(0)
+		expect(console.log).toHaveBeenCalledWith("webFetch.allowPrivateNetworks: off (from global config)")
 	})
 })
 

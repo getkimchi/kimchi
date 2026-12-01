@@ -26,6 +26,8 @@ import {
 	readStudioOnboardingSeenAt,
 	readTelemetryConfig,
 	readTeleportCompactHintEnabled,
+	readWebFetchAllowPrivateNetworks,
+	readWebFetchAllowPrivateNetworksSetting,
 	resetInvalidLlmBaseUrlWarningForTests,
 	resolveEndpoints,
 	syncWheelScrollToPiSettings,
@@ -43,6 +45,7 @@ import {
 	writeTuiTimestamps,
 	writeTuiTimezone,
 	writeTuiWheelScrollLines,
+	writeWebFetchAllowPrivateNetworks,
 } from "./config.js"
 import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "./project-scope-trust.js"
 
@@ -761,6 +764,78 @@ describe("normalizeLanguageSetting", () => {
 		expect(normalizeLanguageSetting("ko\u2066fr\u2069")).toBeUndefined()
 		expect(normalizeLanguageSetting(undefined)).toBeUndefined()
 		expect(normalizeLanguageSetting(["ko"])).toBeUndefined()
+	})
+})
+
+describe("webFetch.allowPrivateNetworks config", () => {
+	let tempDir: string
+	let configPath: string
+
+	beforeEach(() => {
+		tempDir = mkdtempSync(join(tmpdir(), "kimchi-test-"))
+		configPath = join(tempDir, "config.json")
+	})
+
+	afterEach(() => {
+		rmSync(tempDir, { recursive: true, force: true })
+	})
+
+	it("readWebFetchAllowPrivateNetworks is false when unset", () => {
+		expect(readWebFetchAllowPrivateNetworks(configPath)).toBe(false)
+	})
+
+	it("readWebFetchAllowPrivateNetworks is true only for a literal true", () => {
+		writeFileSync(configPath, JSON.stringify({ webFetch: { allowPrivateNetworks: true } }))
+		expect(readWebFetchAllowPrivateNetworks(configPath)).toBe(true)
+
+		writeFileSync(configPath, JSON.stringify({ webFetch: { allowPrivateNetworks: "true" } }))
+		expect(readWebFetchAllowPrivateNetworks(configPath)).toBe(false)
+	})
+
+	it("readWebFetchAllowPrivateNetworks is false for a malformed config file", () => {
+		writeFileSync(configPath, "{not json")
+		expect(readWebFetchAllowPrivateNetworks(configPath)).toBe(false)
+	})
+
+	it("readWebFetchAllowPrivateNetworksSetting is undefined when the file or key is missing", () => {
+		expect(readWebFetchAllowPrivateNetworksSetting(configPath)).toBeUndefined()
+
+		writeFileSync(configPath, JSON.stringify({ apiKey: "k" }))
+		expect(readWebFetchAllowPrivateNetworksSetting(configPath)).toBeUndefined()
+
+		writeFileSync(configPath, JSON.stringify({ webFetch: {} }))
+		expect(readWebFetchAllowPrivateNetworksSetting(configPath)).toBeUndefined()
+	})
+
+	it("readWebFetchAllowPrivateNetworksSetting returns an explicit true or false", () => {
+		writeFileSync(configPath, JSON.stringify({ webFetch: { allowPrivateNetworks: true } }))
+		expect(readWebFetchAllowPrivateNetworksSetting(configPath)).toBe(true)
+
+		writeFileSync(configPath, JSON.stringify({ webFetch: { allowPrivateNetworks: false } }))
+		expect(readWebFetchAllowPrivateNetworksSetting(configPath)).toBe(false)
+		expect(readWebFetchAllowPrivateNetworks(configPath)).toBe(false)
+	})
+
+	it("readWebFetchAllowPrivateNetworksSetting is undefined for malformed values", () => {
+		for (const webFetch of [{ allowPrivateNetworks: "true" }, { allowPrivateNetworks: 1 }, true, ["x"], null]) {
+			writeFileSync(configPath, JSON.stringify({ webFetch }))
+			expect(readWebFetchAllowPrivateNetworksSetting(configPath)).toBeUndefined()
+		}
+
+		writeFileSync(configPath, "{not json")
+		expect(readWebFetchAllowPrivateNetworksSetting(configPath)).toBeUndefined()
+	})
+
+	it("writeWebFetchAllowPrivateNetworks writes the key and keeps other keys", () => {
+		writeFileSync(configPath, JSON.stringify({ apiKey: "k", webFetch: { futureKnob: "kept" } }))
+
+		writeWebFetchAllowPrivateNetworks(true, configPath)
+
+		const raw = JSON.parse(readFileSync(configPath, "utf-8"))
+		expect(raw).toEqual({
+			apiKey: "k",
+			webFetch: { futureKnob: "kept", allowPrivateNetworks: true },
+		})
 	})
 })
 

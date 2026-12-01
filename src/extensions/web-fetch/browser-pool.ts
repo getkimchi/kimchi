@@ -7,13 +7,63 @@
  * - Crash recovery: if the browser dies, the next call lazily creates a new one.
  */
 
-import type { Browser } from "playwright"
+import type { Browser, BrowserContext, LaunchOptions, Page } from "playwright"
+import type { EgressBlock } from "./egress/errors.js"
+import type { EgressPolicy } from "./egress/policy.js"
+import { type EgressProxy, startEgressProxy } from "./egress/proxy.js"
 
 /** Default idle timeout (ms). */
 const DEFAULT_IDLE_TIMEOUT_MS = 60_000
 
 export interface BrowserPoolOptions {
 	idleTimeoutMs?: number
+	startProxy?: () => Promise<EgressProxy>
+}
+
+export interface PooledPage {
+	page: Page
+	/** A block this page's own requests hit for the host. Other pages never show up here. */
+	blockFor(host: string): EgressBlock | undefined
+	close(): Promise<void>
+}
+
+export interface PooledBrowser {
+	/** The policy applies to every request of this page and to no other page. */
+	newPage(policy: EgressPolicy): Promise<PooledPage>
+}
+
+export class EgressProxyStartError extends Error {
+	constructor(cause: unknown) {
+		super("Failed to start the web_fetch egress proxy", { cause })
+		this.name = "EgressProxyStartError"
+	}
+}
+
+interface ActiveBrowser {
+	browser: Browser
+	pooled: PooledBrowser
+	stopProxy: () => Promise<void>
+}
+
+function proxyServer(proxy: Pick<EgressProxy, "port">): string {
+	return `http://127.0.0.1:${proxy.port}`
+}
+
+/**
+ * The launch-level proxy has no credentials on purpose. Every page gets its own
+ * credentials in newPage(), so any traffic outside a page context gets 407.
+ */
+export function buildChromiumLaunchOptions(proxy: Pick<EgressProxy, "port">): LaunchOptions {
+	return {
+		headless: true,
+		proxy: { server: proxyServer(proxy) },
+		args: [
+			"--proxy-bypass-list=<-loopback>",
+			"--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+			"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+			"--disable-quic",
+		],
+	}
 }
 
 /**
@@ -27,13 +77,15 @@ function isPermanentLaunchError(err: unknown): boolean {
 
 export class BrowserPool {
 	private readonly idleTimeoutMs: number
-	private browser: Browser | null = null
-	private launchPromise: Promise<Browser | null> | null = null
+	private readonly startProxy: () => Promise<EgressProxy>
+	private active: ActiveBrowser | null = null
+	private launchPromise: Promise<ActiveBrowser | null> | null = null
 	private idleTimer: ReturnType<typeof setTimeout> | null = null
 	private playwrightAvailable: boolean | null = null
 
 	constructor(options?: BrowserPoolOptions) {
 		this.idleTimeoutMs = options?.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS
+		this.startProxy = options?.startProxy ?? (() => startEgressProxy())
 	}
 
 	/**
@@ -43,22 +95,21 @@ export class BrowserPool {
 	 * The browser is created lazily on first call, reused across calls, and
 	 * automatically closed after the configured idle timeout.
 	 */
-	async getBrowser(): Promise<Browser | null> {
+	async getBrowser(): Promise<PooledBrowser | null> {
 		const pw = await this.loadPlaywright()
 		if (!pw) return null
 
 		// If we have a live browser, reuse it.
-		if (this.browser?.isConnected()) {
+		if (this.active?.browser.isConnected()) {
 			this.resetIdleTimer()
-			return this.browser
+			return this.active.pooled
 		}
 
-		// Previous browser crashed or was closed — clean up.
-		this.browser = null
+		// Previous browser crashed or was closed — clean up its proxy too.
+		if (this.active) await this.closeBrowser()
 
-		// Concurrent callers share one launch: awaiting launch() twice would
-		// start two Chromium processes, and the second assignment would orphan
-		// the first for the process lifetime.
+		// Concurrent callers share one proxy and launch: awaiting launch() twice
+		// would start two Chromium processes and orphan the first one.
 		let launching = this.launchPromise
 		if (!launching) {
 			launching = this.launch(pw).finally(() => {
@@ -66,30 +117,51 @@ export class BrowserPool {
 			})
 			this.launchPromise = launching
 		}
-		this.browser = await launching
-		return this.browser
+		const active = await launching
+		return active?.pooled ?? null
 	}
 
-	private async launch(pw: typeof import("playwright")): Promise<Browser | null> {
+	private async launch(pw: typeof import("playwright")): Promise<ActiveBrowser | null> {
+		let proxy: EgressProxy
 		try {
-			const b = await pw.chromium.launch({ headless: true })
+			proxy = await this.startProxy()
+		} catch (error) {
+			throw new EgressProxyStartError(error)
+		}
 
-			// Auto-cleanup if the browser crashes or disconnects unexpectedly —
-			// but only when this very instance is still the pooled one: an
-			// orphaned browser disconnecting must not null its replacement.
-			b.on("disconnected", () => {
-				if (this.browser === b) {
-					this.browser = null
-					if (this.idleTimer) {
-						clearTimeout(this.idleTimer)
-						this.idleTimer = null
-					}
+		let stopPromise: Promise<void> | null = null
+		const stopProxy = () => {
+			if (!stopPromise) stopPromise = proxy.stop()
+			return stopPromise
+		}
+
+		try {
+			const browser = await pw.chromium.launch(buildChromiumLaunchOptions(proxy))
+			const active: ActiveBrowser = {
+				browser,
+				pooled: createPooledBrowser(browser, proxy),
+				stopProxy,
+			}
+
+			// Auto-cleanup if the browser crashes or disconnects unexpectedly.
+			// A stale browser disconnecting must not null its replacement.
+			browser.on("disconnected", () => {
+				if (this.active === active) {
+					this.active = null
+					this.clearIdleTimer()
 				}
+				void stopProxy().catch(() => {})
 			})
 
+			if (!browser.isConnected()) {
+				await stopProxy().catch(() => {})
+				return null
+			}
+			this.active = active
 			this.resetIdleTimer()
-			return b
+			return active
 		} catch (err) {
+			await stopProxy().catch(() => {})
 			// Only permanently disable Playwright when Chromium is genuinely
 			// not installed. Transient errors (resource exhaustion, file locks)
 			// should allow retry on the next call.
@@ -105,11 +177,10 @@ export class BrowserPool {
 	async shutdown(): Promise<void> {
 		const launching = this.launchPromise
 		if (launching) {
-			const b = await launching
 			try {
-				await b?.close()
-			} catch {
-				// Already closed or crashed — ignore.
+				await launching
+			} catch (error) {
+				if (!(error instanceof EgressProxyStartError)) throw error
 			}
 		}
 		await this.closeBrowser()
@@ -139,20 +210,64 @@ export class BrowserPool {
 		}, this.idleTimeoutMs)
 	}
 
+	private clearIdleTimer(): void {
+		if (this.idleTimer) clearTimeout(this.idleTimer)
+		this.idleTimer = null
+	}
+
 	private async closeBrowser(): Promise<void> {
-		if (this.idleTimer) {
-			clearTimeout(this.idleTimer)
-			this.idleTimer = null
+		this.clearIdleTimer()
+		const active = this.active
+		if (!active) return
+		this.active = null
+		try {
+			await active.browser.close()
+		} catch {
+			// Already closed or crashed — ignore.
 		}
-		if (this.browser) {
-			const b = this.browser
-			this.browser = null
+		await active.stopProxy().catch(() => {})
+	}
+}
+
+function createPooledBrowser(browser: Browser, proxy: EgressProxy): PooledBrowser {
+	return {
+		async newPage(policy) {
+			const registration = proxy.register(policy)
+			let context: BrowserContext
 			try {
-				await b.close()
-			} catch {
-				// Already closed or crashed — ignore.
+				context = await browser.newContext({
+					serviceWorkers: "block",
+					proxy: {
+						server: proxyServer(proxy),
+						username: registration.username,
+						password: registration.password,
+					},
+				})
+			} catch (error) {
+				registration.release()
+				throw error
 			}
-		}
+			// Covers a context closed by a browser crash too, not only by close().
+			context.once("close", () => registration.release())
+			try {
+				const page = await context.newPage()
+				let closePromise: Promise<void> | null = null
+				return {
+					page,
+					blockFor: (host) => registration.blockFor(host),
+					close() {
+						if (!closePromise) {
+							closePromise = context.close().finally(() => registration.release())
+						}
+						return closePromise
+					},
+				}
+			} catch (error) {
+				await context.close().catch(() => {})
+				registration.release()
+				throw error
+			}
+		},
 	}
 }
 
@@ -162,7 +277,7 @@ export class BrowserPool {
 
 const defaultPool = new BrowserPool()
 
-export async function getBrowser(): Promise<Browser | null> {
+export async function getBrowser(): Promise<PooledBrowser | null> {
 	return defaultPool.getBrowser()
 }
 

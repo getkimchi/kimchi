@@ -4,11 +4,13 @@ import {
 	normalizeLanguageSetting,
 	normalizeTuiTimezone,
 	readTelemetryConfig,
+	readWebFetchAllowPrivateNetworksSetting,
 	writeLanguage,
 	writeTelemetryEnabled,
 	writeTuiTimestamps,
 	writeTuiTimezone,
 	writeTuiWheelScrollLines,
+	writeWebFetchAllowPrivateNetworks,
 } from "../config.js"
 import { sendPreSessionEvent } from "../extensions/telemetry/pre-session.js"
 import { isRegionId, REGION_ENV, REGIONS, selectableRegions } from "../regions.js"
@@ -34,6 +36,8 @@ interface WritableKeyDef<T = number | string | boolean> {
 	warnIfShadowed?: (value: T) => string | undefined
 	/** Optional success line; default `<key> = <value> (written to global config)`. */
 	formatWritten?: (key: string, value: T) => string
+	/** Optional display sourced outside the merged config. */
+	readDisplay?: () => string
 	describeValue: string
 	defaultDisplay: string
 }
@@ -69,6 +73,21 @@ const WRITABLE_KEYS: Record<string, WritableKeyDef> = {
 		write: (timezone) => writeTuiTimezone(timezone),
 		describeValue: '"local", "UTC", or a valid IANA timezone such as "Europe/Kyiv"',
 		defaultDisplay: "local (system timezone)",
+	}),
+	"webFetch.allowPrivateNetworks": defineKey<boolean>({
+		parse: parseSwitch,
+		write: (enabled) => writeWebFetchAllowPrivateNetworks(enabled),
+		formatWritten: (key, enabled) =>
+			enabled
+				? `${key} = on (written to global config). web_fetch can now reach loopback and private network addresses. Link-local and cloud metadata addresses stay blocked.`
+				: `${key} = off (written to global config)`,
+		readDisplay: () => {
+			const setting = readWebFetchAllowPrivateNetworksSetting()
+			if (setting === undefined) return "off (default)"
+			return `${setting ? "on" : "off"} (from global config)`
+		},
+		describeValue: 'a switch such as "on" or "off"',
+		defaultDisplay: "off (default)",
 	}),
 	language: defineKey<string>({
 		// normalizeLanguageSetting maps "auto" (any case) to LANGUAGE_AUTO.
@@ -256,6 +275,10 @@ function handleGet(args: string[]): number {
 		console.error(`kimchi config get: unknown or read-only key "${key}"`)
 		printWritableKeys()
 		return 2
+	}
+	if (def.readDisplay) {
+		console.log(`${key}: ${def.readDisplay()}`)
+		return 0
 	}
 	// Dot-walk the merged config — project config (trusted) wins over global.
 	let current: unknown = loadConfig()

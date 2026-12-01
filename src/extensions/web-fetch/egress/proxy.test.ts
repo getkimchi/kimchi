@@ -1,0 +1,950 @@
+import http from "node:http"
+import net from "node:net"
+import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import WebSocket, { WebSocketServer } from "ws"
+import {
+	type CountingServer,
+	type FakeUpstreamProxy,
+	listenOnLoopback,
+	startCountingServer,
+	startFakeUpstreamProxy,
+} from "./__fixtures__/servers.js"
+import { createTestNetwork, type TestNetwork } from "./__fixtures__/test-network.js"
+import type { EgressPolicy } from "./policy.js"
+import { type EgressProxy, type EgressProxyRegistration, startEgressProxy } from "./proxy.js"
+
+const PUBLIC_ADDRESS = "93.184.215.14"
+const PUBLIC_ONLY: EgressPolicy = { allowPrivateNetworks: false }
+const PRIVATE_NETWORKS: EgressPolicy = { allowPrivateNetworks: true }
+
+let network: TestNetwork
+let publicServer: CountingServer
+let internalServer: CountingServer
+let publicHandler: http.RequestListener
+let proxy: EgressProxy
+let credentials: EgressProxyRegistration
+let closers: Array<() => Promise<void>>
+
+beforeEach(async () => {
+	network = createTestNetwork()
+	publicHandler = (_request, response) => response.end("ok")
+	publicServer = await startCountingServer((request, response) => publicHandler(request, response))
+	internalServer = await startCountingServer()
+	network.setRecords("public.test", [PUBLIC_ADDRESS])
+	network.route(PUBLIC_ADDRESS, 80, publicServer.port)
+	network.route("127.0.0.1", internalServer.port, internalServer.port)
+	proxy = await startEgressProxy({
+		dial: { lookup: network.lookup, connect: network.connect, proxyEnv: {} },
+	})
+	credentials = proxy.register(PUBLIC_ONLY)
+	closers = [internalServer.close, publicServer.close, () => proxy.stop()]
+})
+
+afterEach(async () => {
+	for (const close of closers.reverse()) await close()
+})
+
+describe("egress proxy", () => {
+	it("CONNECT to an allowed target tunnels bytes", async () => {
+		const tunnel = await openConnect("public.test:80")
+		expect(tunnel.status).toBe(200)
+
+		tunnel.socket.write("GET /through-tunnel HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+		const response = await readSocket(tunnel.socket)
+
+		expect(response).toContain("HTTP/1.1 200 OK")
+		expect(response.endsWith("ok")).toBe(true)
+		expect(publicServer.requests).toEqual(["GET /through-tunnel"])
+	})
+
+	it("CONNECT to a blocked target fails and the target receives nothing", async () => {
+		const tunnel = await openConnect(`127.0.0.1:${internalServer.port}`)
+		tunnel.socket.destroy()
+
+		expect(tunnel.status).toBe(403)
+		expect(internalServer.connections).toBe(0)
+	})
+
+	it("absolute-form GET to an allowed target is forwarded", async () => {
+		let forwardedHeaders: http.IncomingHttpHeaders = {}
+		publicHandler = (request, response) => {
+			forwardedHeaders = request.headers
+			response.end("forwarded")
+		}
+
+		const response = await proxyRequest("http://public.test/hello?query=yes", {
+			Connection: "keep-alive, x-hop",
+			"X-Hop": "remove me",
+			"Proxy-Connection": "keep-alive",
+		})
+
+		expect(response.status).toBe(200)
+		expect(response.body).toBe("forwarded")
+		expect(publicServer.requests).toEqual(["GET /hello?query=yes"])
+		expect(forwardedHeaders["proxy-authorization"]).toBeUndefined()
+		expect(forwardedHeaders["proxy-connection"]).toBeUndefined()
+		expect(forwardedHeaders["x-hop"]).toBeUndefined()
+	})
+
+	it("absolute-form GET to a blocked target gets 403 and the target receives nothing", async () => {
+		const response = await proxyRequest(`http://127.0.0.1:${internalServer.port}/private`)
+
+		expect(response.status).toBe(403)
+		expect(response.body).toBe("Blocked by web_fetch network policy.")
+		expect(internalServer.connections).toBe(0)
+	})
+
+	it("ws:// through CONNECT reaches an allowed WebSocket server", async () => {
+		const webSockets = await startEchoWebSocketServer()
+		closers.push(webSockets.close)
+		network.route(PUBLIC_ADDRESS, 80, webSockets.port)
+		const tunnel = await openConnect("public.test:80")
+		expect(tunnel.status).toBe(200)
+
+		const socket = new WebSocket("ws://public.test/socket", { createConnection: () => tunnel.socket })
+		const echoed = new Promise<string>((resolve, reject) => {
+			socket.once("open", () => socket.send("hello through proxy"))
+			socket.once("message", (message) => resolve(message.toString()))
+			socket.once("error", reject)
+		})
+		tunnel.socket.resume()
+
+		await expect(echoed).resolves.toBe("hello through proxy")
+		await closeWebSocket(socket)
+	})
+
+	it("ws:// through CONNECT to a blocked target fails and the target receives nothing", async () => {
+		const webSockets = await startEchoWebSocketServer()
+		closers.push(webSockets.close)
+		network.route("127.0.0.1", webSockets.port, webSockets.port)
+
+		const tunnel = await openConnect(`127.0.0.1:${webSockets.port}`)
+		tunnel.socket.destroy()
+
+		expect(tunnel.status).toBe(403)
+		expect(webSockets.connections).toBe(0)
+	})
+
+	it("an absolute-form Upgrade request is refused and the target receives nothing", async () => {
+		const response = await rawRequest(
+			`GET http://public.test/socket HTTP/1.1\r\n` +
+				`Host: public.test\r\n${authorizationHeader()}` +
+				`Connection: Upgrade\r\nUpgrade: websocket\r\n\r\n`,
+		)
+
+		expect(response).toContain("HTTP/1.1 403 Forbidden")
+		expect(publicServer.connections).toBe(0)
+	})
+
+	it("a request without credentials gets 407 with a Basic challenge", async () => {
+		const tunnel = await openConnect("public.test:80", { credentials: false })
+		tunnel.socket.destroy()
+
+		expect(tunnel.status).toBe(407)
+		expect(tunnel.headers["proxy-authenticate"]).toBe('Basic realm="kimchi-web-fetch"')
+		expect(network.connectCalls).toEqual([])
+		expect(publicServer.connections).toBe(0)
+	})
+
+	it("a request with a wrong password gets 407 and the target receives nothing", async () => {
+		const wrongCredentials = `Basic ${Buffer.from(`${credentials.username}:wrong-password`).toString("base64")}`
+		const tunnel = await openConnect(`127.0.0.1:${internalServer.port}`, { credentials: wrongCredentials })
+		tunnel.socket.destroy()
+
+		expect(tunnel.status).toBe(407)
+		expect(tunnel.headers["proxy-authenticate"]).toBe('Basic realm="kimchi-web-fetch"')
+		expect(network.connectCalls).toEqual([])
+		expect(internalServer.connections).toBe(0)
+	})
+
+	it("stop releases the port", async () => {
+		const port = proxy.port
+		await proxy.stop()
+
+		const replacement = net.createServer()
+		await new Promise<void>((resolve, reject) => {
+			replacement.once("error", reject)
+			replacement.listen(port, "127.0.0.1", resolve)
+		})
+		await new Promise<void>((resolve, reject) => {
+			replacement.close((error) => (error ? reject(error) : resolve()))
+		})
+	})
+
+	it("listens on 127.0.0.1 only", async () => {
+		const socket = net.connect({ host: "127.0.0.2", port: proxy.port })
+		const result = await new Promise<"connected" | "unreachable">((resolve) => {
+			socket.setTimeout(250, () => resolve("unreachable"))
+			socket.once("connect", () => resolve("connected"))
+			socket.once("error", () => resolve("unreachable"))
+		})
+		socket.destroy()
+
+		expect(result).toBe("unreachable")
+	})
+})
+
+describe("egress proxy registrations", () => {
+	const internalTarget = () => `127.0.0.1:${internalServer.port}`
+	const internalUrl = () => `http://127.0.0.1:${internalServer.port}/allowed`
+
+	it("CONNECT: a strict registration blocks a private target", async () => {
+		const strict = proxy.register(PUBLIC_ONLY)
+
+		const tunnel = await openConnect(internalTarget(), { credentials: authorizationFor(strict) })
+		tunnel.socket.destroy()
+
+		expect(tunnel.status).toBe(403)
+		expect(internalServer.connections).toBe(0)
+	})
+
+	it("CONNECT: an allow-private registration reaches a private target", async () => {
+		const optIn = proxy.register(PRIVATE_NETWORKS)
+
+		const tunnel = await openConnect(internalTarget(), { credentials: authorizationFor(optIn) })
+		expect(tunnel.status).toBe(200)
+		tunnel.socket.write("GET /allowed HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+		const response = await readSocket(tunnel.socket)
+
+		expect(response.endsWith("ok")).toBe(true)
+		expect(internalServer.requests).toEqual(["GET /allowed"])
+	})
+
+	it("plain HTTP: a strict registration blocks a private target", async () => {
+		const strict = proxy.register(PUBLIC_ONLY)
+
+		const response = await proxyRequest(internalUrl(), {}, strict)
+
+		expect(response.status).toBe(403)
+		expect(internalServer.connections).toBe(0)
+	})
+
+	it("plain HTTP: an allow-private registration reaches a private target", async () => {
+		const optIn = proxy.register(PRIVATE_NETWORKS)
+
+		const response = await proxyRequest(internalUrl(), {}, optIn)
+
+		expect(response.status).toBe(200)
+		expect(response.body).toBe("ok")
+		expect(internalServer.requests).toEqual(["GET /allowed"])
+	})
+
+	it("two live registrations each get their own policy, in either order", async () => {
+		const optIn = proxy.register(PRIVATE_NETWORKS)
+		const strict = proxy.register(PUBLIC_ONLY)
+
+		const [strictTunnel, optInTunnel] = await Promise.all([
+			openConnect(internalTarget(), { credentials: authorizationFor(strict) }),
+			openConnect(internalTarget(), { credentials: authorizationFor(optIn) }),
+		])
+		strictTunnel.socket.destroy()
+		optInTunnel.socket.destroy()
+		const [strictHttp, optInHttp] = await Promise.all([
+			proxyRequest(internalUrl(), {}, strict),
+			proxyRequest(internalUrl(), {}, optIn),
+		])
+
+		expect(strictTunnel.status).toBe(403)
+		expect(optInTunnel.status).toBe(200)
+		expect(strictHttp.status).toBe(403)
+		expect(optInHttp.status).toBe(200)
+		expect(internalServer.requests).toEqual(["GET /allowed"])
+	})
+
+	it("keeps the policy the caller registered even if the caller's object changes later", async () => {
+		const policy = { allowPrivateNetworks: false }
+		const strict = proxy.register(policy)
+		policy.allowPrivateNetworks = true
+
+		const response = await proxyRequest(internalUrl(), {}, strict)
+
+		expect(response.status).toBe(403)
+	})
+
+	it("released credentials get 407 on CONNECT and plain HTTP", async () => {
+		const optIn = proxy.register(PRIVATE_NETWORKS)
+		optIn.release()
+
+		const tunnel = await openConnect(internalTarget(), { credentials: authorizationFor(optIn) })
+		tunnel.socket.destroy()
+		const response = await proxyRequest(internalUrl(), {}, optIn)
+
+		expect(tunnel.status).toBe(407)
+		expect(tunnel.headers["proxy-authenticate"]).toBe('Basic realm="kimchi-web-fetch"')
+		expect(response.status).toBe(407)
+		expect(network.connectCalls).toEqual([])
+		expect(internalServer.connections).toBe(0)
+	})
+
+	it("releasing one registration leaves the others working", async () => {
+		const released = proxy.register(PRIVATE_NETWORKS)
+		const kept = proxy.register(PRIVATE_NETWORKS)
+		released.release()
+
+		const response = await proxyRequest(internalUrl(), {}, kept)
+
+		expect(response.status).toBe(200)
+	})
+
+	it("release closes a tunnel that was opened before it", async () => {
+		const optIn = proxy.register(PRIVATE_NETWORKS)
+		const tunnel = await openConnect(internalTarget(), { credentials: authorizationFor(optIn) })
+		expect(tunnel.status).toBe(200)
+		const closed = new Promise<void>((resolve) => tunnel.socket.once("close", () => resolve()))
+		tunnel.socket.resume()
+
+		optIn.release()
+
+		await closed
+	})
+
+	it("release is safe to call twice", () => {
+		const optIn = proxy.register(PRIVATE_NETWORKS)
+		optIn.release()
+		expect(() => optIn.release()).not.toThrow()
+	})
+
+	it("unknown credentials get 407 on CONNECT and plain HTTP", async () => {
+		const unknown = { username: "nobody", password: "guess", release() {} }
+
+		const tunnel = await openConnect(internalTarget(), { credentials: authorizationFor(unknown) })
+		tunnel.socket.destroy()
+		const response = await proxyRequest(internalUrl(), {}, unknown)
+
+		expect(tunnel.status).toBe(407)
+		expect(response.status).toBe(407)
+		expect(network.connectCalls).toEqual([])
+	})
+
+	it("the username of one registration with the password of another gets 407", async () => {
+		const strict = proxy.register(PUBLIC_ONLY)
+		const optIn = proxy.register(PRIVATE_NETWORKS)
+		const mixed = { username: strict.username, password: optIn.password, release() {} }
+
+		const response = await proxyRequest(internalUrl(), {}, mixed)
+
+		expect(response.status).toBe(407)
+		expect(internalServer.connections).toBe(0)
+	})
+
+	it("each registration gets fresh random credentials", () => {
+		const first = proxy.register(PUBLIC_ONLY)
+		const second = proxy.register(PUBLIC_ONLY)
+
+		expect(first.username).not.toBe(second.username)
+		expect(first.password).not.toBe(second.password)
+		expect(first.password.length).toBeGreaterThanOrEqual(32)
+	})
+})
+
+describe("egress proxy blocks per registration", () => {
+	const loopbackBlock = { host: "127.0.0.1", address: "127.0.0.1", reason: "loopback", optInHelps: true }
+
+	it("plain HTTP: records the block reason on the registration that made the request", async () => {
+		const response = await proxyRequest(`http://127.0.0.1:${internalServer.port}/private`)
+
+		expect(response.status).toBe(403)
+		expect(credentials.blockFor("127.0.0.1")).toEqual(loopbackBlock)
+	})
+
+	it("CONNECT: records the block reason on the registration that made the request", async () => {
+		const tunnel = await openConnect(`127.0.0.1:${internalServer.port}`)
+		tunnel.socket.destroy()
+
+		expect(tunnel.status).toBe(403)
+		expect(credentials.blockFor("127.0.0.1")).toEqual(loopbackBlock)
+	})
+
+	it("does not record a block on another registration", async () => {
+		const other = proxy.register(PUBLIC_ONLY)
+
+		const tunnel = await openConnect(`127.0.0.1:${internalServer.port}`)
+		tunnel.socket.destroy()
+		await proxyRequest(`http://127.0.0.1:${internalServer.port}/private`)
+
+		expect(credentials.blockFor("127.0.0.1")).toEqual(loopbackBlock)
+		expect(other.blockFor("127.0.0.1")).toBeUndefined()
+	})
+
+	it("an allowed request records no block", async () => {
+		const response = await proxyRequest("http://public.test/")
+
+		expect(response.status).toBe(200)
+		expect(credentials.blockFor("public.test")).toBeUndefined()
+	})
+
+	it("returns no block for a host the registration never tried", async () => {
+		await proxyRequest(`http://127.0.0.1:${internalServer.port}/private`)
+
+		expect(credentials.blockFor("public.test")).toBeUndefined()
+	})
+
+	it("matches the host without case, trailing dot or IPv6 brackets", async () => {
+		network.setRecords("internal.test", ["127.0.0.1"])
+		network.setRecords("unique-local.test", ["fd00::abcd"])
+
+		await proxyRequest(`http://internal.test:${internalServer.port}/private`)
+		const tunnel = await openConnect("[fd00::abcd]:443")
+		tunnel.socket.destroy()
+
+		expect(credentials.blockFor("INTERNAL.TEST.")?.reason).toBe("loopback")
+		expect(credentials.blockFor("[FD00::ABCD]")).toMatchObject({ host: "fd00::abcd", optInHelps: true })
+		expect(credentials.blockFor("fd00::abcd")).toBeDefined()
+	})
+
+	it("keeps one block per host, and the newest one wins", async () => {
+		network.setRecords("internal.test", (call) => (call === 1 ? ["127.0.0.1"] : ["10.0.0.1"]))
+
+		await proxyRequest(`http://internal.test:${internalServer.port}/first`)
+		expect(credentials.blockFor("internal.test")?.address).toBe("127.0.0.1")
+		await proxyRequest(`http://internal.test:${internalServer.port}/second`)
+
+		expect(credentials.blockFor("internal.test")).toMatchObject({ address: "10.0.0.1", reason: "private network" })
+	})
+
+	it("keeps the block for a host after more than 64 other hosts were blocked", async () => {
+		const navigation = await proxyRequest(`http://127.0.0.1:${internalServer.port}/page`)
+		for (let index = 0; index < 70; index += 1) {
+			const tunnel = await openConnect(`10.0.0.${index + 1}:443`)
+			tunnel.socket.destroy()
+		}
+
+		expect(navigation.status).toBe(403)
+		expect(credentials.blockFor("127.0.0.1")).toEqual(loopbackBlock)
+		expect(credentials.blockFor("10.0.0.70")?.host).toBe("10.0.0.70")
+	})
+
+	it("at the limit of 256 hosts, ignores a new host and keeps the first block", async () => {
+		const navigation = await proxyRequest(`http://127.0.0.1:${internalServer.port}/page`)
+		await blockUniqueHosts(255)
+		expect(credentials.blockFor(privateHost(254))).toBeDefined()
+
+		const tunnel = await openConnect("10.200.0.1:443")
+		tunnel.socket.destroy()
+
+		expect(navigation.status).toBe(403)
+		expect(tunnel.status).toBe(403)
+		expect(credentials.blockFor("10.200.0.1")).toBeUndefined()
+		expect(credentials.blockFor("127.0.0.1")).toEqual(loopbackBlock)
+	})
+
+	it("at the limit of 256 hosts, still updates a host it already has", async () => {
+		network.setRecords("internal.test", (call) => (call === 1 ? ["127.0.0.1"] : ["10.250.0.1"]))
+		await proxyRequest(`http://internal.test:${internalServer.port}/first`)
+		await blockUniqueHosts(255)
+
+		await proxyRequest(`http://internal.test:${internalServer.port}/second`)
+
+		expect(credentials.blockFor("internal.test")).toMatchObject({ address: "10.250.0.1", reason: "private network" })
+	})
+
+	it("drops the blocks on release", async () => {
+		const registration = proxy.register(PUBLIC_ONLY)
+		await proxyRequest(`http://127.0.0.1:${internalServer.port}/private`, {}, registration)
+		expect(registration.blockFor("127.0.0.1")).toEqual(loopbackBlock)
+
+		registration.release()
+
+		expect(registration.blockFor("127.0.0.1")).toBeUndefined()
+	})
+})
+
+describe("egress proxy release while a request is in flight", () => {
+	let lookupStarted: Promise<void>
+	let openLookup: () => void
+
+	beforeEach(async () => {
+		let markStarted = () => {}
+		lookupStarted = new Promise((resolve) => {
+			markStarted = resolve
+		})
+		const lookupOpened = new Promise<void>((resolve) => {
+			openLookup = resolve
+		})
+		await proxy.stop()
+		proxy = await startEgressProxy({
+			dial: {
+				lookup: async (hostname) => {
+					markStarted()
+					await lookupOpened
+					return await network.lookup(hostname)
+				},
+				connect: network.connect,
+				proxyEnv: {},
+			},
+		})
+		closers.push(() => proxy.stop())
+	})
+
+	it("plain HTTP: release during the dial closes the client and the target gets no request", async () => {
+		const registration = proxy.register(PUBLIC_ONLY)
+		const outcome = proxyRequest("http://public.test/late", {}, registration).then(
+			(response) => `answered ${response.status}`,
+			(error: Error) => error.message,
+		)
+		await lookupStarted
+
+		registration.release()
+		openLookup()
+
+		expect(await outcome).toBe("socket hang up")
+		expect(publicServer.requests).toEqual([])
+	})
+
+	it("CONNECT: release during the dial closes the client without a 200", async () => {
+		const registration = proxy.register(PUBLIC_ONLY)
+		const socket = net.connect({ host: "127.0.0.1", port: proxy.port })
+		let received = ""
+		socket.setEncoding("latin1")
+		socket.on("data", (chunk) => {
+			received += chunk
+		})
+		const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()))
+		socket.write(
+			`CONNECT public.test:80 HTTP/1.1\r\nHost: public.test:80\r\n` +
+				`Proxy-Authorization: ${authorizationFor(registration)}\r\n\r\n`,
+		)
+		await lookupStarted
+
+		registration.release()
+		openLookup()
+		await closed
+
+		expect(received).toBe("")
+		expect(publicServer.requests).toEqual([])
+	})
+
+	it("a block that ends after release is not recorded", async () => {
+		network.setRecords("internal.test", ["127.0.0.1"])
+		const registration = proxy.register(PUBLIC_ONLY)
+		const outcome = proxyRequest(`http://internal.test:${internalServer.port}/late`, {}, registration).then(
+			(response) => `answered ${response.status}`,
+			(error: Error) => error.message,
+		)
+		await lookupStarted
+
+		registration.release()
+		openLookup()
+		await outcome
+
+		expect(registration.blockFor("internal.test")).toBeUndefined()
+		expect(internalServer.connections).toBe(0)
+	})
+
+	it("plain HTTP: release while the target is answering closes the client", async () => {
+		openLookup()
+		let targetGotRequest = () => {}
+		const requestArrived = new Promise<void>((resolve) => {
+			targetGotRequest = resolve
+		})
+		// The target never answers, so only release can end the request.
+		publicHandler = () => targetGotRequest()
+		const registration = proxy.register(PUBLIC_ONLY)
+		const outcome = proxyRequest("http://public.test/slow", {}, registration).then(
+			(response) => `answered ${response.status}`,
+			(error: Error) => error.message,
+		)
+		await requestArrived
+
+		registration.release()
+
+		expect(await outcome).toBe("socket hang up")
+	})
+})
+
+describe("egress proxy cancels pending dials", () => {
+	const BLACKHOLE = "93.184.215.99"
+	let hung: net.Socket[]
+	let hungWaiters: Array<() => void>
+
+	beforeEach(async () => {
+		hung = []
+		hungWaiters = []
+		network.setRecords("blackhole.test", [BLACKHOLE])
+		await proxy.stop()
+		proxy = await startEgressProxy({
+			dial: {
+				lookup: network.lookup,
+				connect: (target) => {
+					if (target.host !== BLACKHOLE) return network.connect(target)
+					// An unconnected socket never emits connect or error, like a blackholed address.
+					const socket = new net.Socket()
+					hung.push(socket)
+					for (const wake of hungWaiters.splice(0)) wake()
+					return socket
+				},
+				proxyEnv: {},
+			},
+		})
+		credentials = proxy.register(PUBLIC_ONLY)
+		closers.push(() => proxy.stop())
+	})
+
+	async function waitForHung(count: number): Promise<void> {
+		while (hung.length < count) await new Promise<void>((resolve) => hungWaiters.push(resolve))
+	}
+
+	it("CONNECT: release aborts the pending dial and closes the client quietly", async () => {
+		const registration = proxy.register(PUBLIC_ONLY)
+		const client = await openRawConnect("blackhole.test:443", registration)
+		await waitForHung(1)
+
+		registration.release()
+		await client.closed
+
+		expect(hung[0]?.destroyed).toBe(true)
+		expect(client.received()).toBe("")
+		expect(registration.blockFor("blackhole.test")).toBeUndefined()
+	})
+
+	it("plain HTTP: release aborts the pending dial and closes the client without a status", async () => {
+		const registration = proxy.register(PUBLIC_ONLY)
+		const outcome = proxyRequest("http://blackhole.test/", {}, registration).then(
+			(response) => `answered ${response.status}`,
+			(error: Error) => error.message,
+		)
+		await waitForHung(1)
+
+		registration.release()
+
+		expect(await outcome).toBe("socket hang up")
+		expect(hung[0]?.destroyed).toBe(true)
+	})
+
+	it("release leaves the pending dials of another registration running", async () => {
+		const released = proxy.register(PUBLIC_ONLY)
+		const kept = proxy.register(PUBLIC_ONLY)
+		const releasedClient = await openRawConnect("blackhole.test:443", released)
+		await waitForHung(1)
+		const keptClient = await openRawConnect("blackhole.test:443", kept)
+		await waitForHung(2)
+
+		released.release()
+		await releasedClient.closed
+
+		expect(hung[0]?.destroyed).toBe(true)
+		expect(hung[1]?.destroyed).toBe(false)
+		expect(keptClient.isClosed()).toBe(false)
+		keptClient.socket.destroy()
+	})
+
+	it("stop aborts pending dials", async () => {
+		const client = await openRawConnect("blackhole.test:443", credentials)
+		await waitForHung(1)
+
+		await proxy.stop()
+		await client.closed
+
+		expect(hung[0]?.destroyed).toBe(true)
+	})
+})
+
+describe("egress proxy behind an upstream proxy", () => {
+	let upstream: FakeUpstreamProxy
+
+	beforeEach(async () => {
+		upstream = await startFakeUpstreamProxy()
+		closers.push(upstream.close)
+		upstream.route("public.test", publicServer.port)
+		await proxy.stop()
+		proxy = await startEgressProxy({
+			dial: {
+				lookup: network.lookup,
+				connect: network.connect,
+				proxyEnv: {
+					httpProxy: `http://user:pass@127.0.0.1:${upstream.port}`,
+					httpsProxy: `http://user:pass@127.0.0.1:${upstream.port}`,
+				},
+			},
+		})
+		credentials = proxy.register(PUBLIC_ONLY)
+		closers.push(() => proxy.stop())
+	})
+
+	it("forwards a plain http request upstream in absolute form, not CONNECT", async () => {
+		let received: http.IncomingHttpHeaders = {}
+		publicHandler = (request, response) => {
+			received = request.headers
+			response.end("forwarded")
+		}
+
+		const response = await proxyRequest("http://public.test/hello?query=yes")
+
+		expect(response.status).toBe(200)
+		expect(response.body).toBe("forwarded")
+		expect(upstream.connects).toEqual([])
+		expect(upstream.forwards).toHaveLength(1)
+		expect(upstream.forwards[0]?.target).toBe("http://public.test/hello?query=yes")
+		expect(upstream.forwards[0]?.headers.host).toBe("public.test")
+		// The upstream proxy gets its own credentials, never the browser's local ones.
+		expect(upstream.forwards[0]?.headers["proxy-authorization"]).toBe("Basic dXNlcjpwYXNz")
+		expect(publicServer.requests).toEqual(["GET /hello?query=yes"])
+		expect(received["proxy-authorization"]).toBeUndefined()
+	})
+
+	it("keeps a non-default port in the forwarded target", async () => {
+		const response = await proxyRequest("http://public.test:8080/p")
+
+		expect(response.status).toBe(200)
+		expect(upstream.forwards[0]?.target).toBe("http://public.test:8080/p")
+		expect(upstream.forwards[0]?.headers.host).toBe("public.test:8080")
+	})
+
+	it("blocks a plain http target whose local DNS answer is private; the upstream proxy receives nothing", async () => {
+		network.setRecords("inward.test", ["10.0.0.5"])
+
+		const response = await proxyRequest("http://inward.test/")
+
+		expect(response.status).toBe(403)
+		expect(upstream.connections).toBe(0)
+	})
+
+	it("still uses CONNECT upstream for a browser CONNECT", async () => {
+		const tunnel = await openConnect("public.test:443")
+		tunnel.socket.destroy()
+
+		expect(tunnel.status).toBe(200)
+		expect(upstream.connects).toEqual(["public.test:443"])
+		expect(upstream.forwards).toEqual([])
+	})
+})
+
+describe("Host on forwarded requests", () => {
+	it("sets Host from the absolute-form target, not from the client's Host header", async () => {
+		let host: string | undefined
+		publicHandler = (request, response) => {
+			host = request.headers.host
+			response.end("ok")
+		}
+
+		await proxyRequest("http://public.test/", { Host: "spoofed.test" })
+
+		expect(host).toBe("public.test")
+	})
+})
+
+describe("User-Agent passthrough", () => {
+	it("forwards the browser's own User-Agent unchanged and adds none", async () => {
+		let received: http.IncomingMessage | undefined
+		publicHandler = (request, response) => {
+			received = request
+			response.end("ok")
+		}
+
+		await proxyRequest("http://public.test/", { "User-Agent": "Mozilla/5.0 Test" })
+
+		expect(received?.headers["user-agent"]).toBe("Mozilla/5.0 Test")
+		expect(
+			received?.rawHeaders.filter((value, index) => index % 2 === 0 && value.toLowerCase() === "user-agent"),
+		).toHaveLength(1)
+	})
+
+	it("does not add a User-Agent when the browser sends none", async () => {
+		let received: http.IncomingHttpHeaders = {}
+		publicHandler = (request, response) => {
+			received = request.headers
+			response.end("ok")
+		}
+
+		await proxyRequest("http://public.test/")
+
+		expect(received["user-agent"]).toBeUndefined()
+	})
+})
+
+function authorizationFor(registration: Pick<EgressProxyRegistration, "username" | "password">): string {
+	return `Basic ${Buffer.from(`${registration.username}:${registration.password}`).toString("base64")}`
+}
+
+function authorizationValue(): string {
+	return authorizationFor(credentials)
+}
+
+function authorizationHeader(): string {
+	return `Proxy-Authorization: ${authorizationValue()}\r\n`
+}
+
+async function blockUniqueHosts(count: number): Promise<void> {
+	for (let index = 0; index < count; index += 1) {
+		const tunnel = await openConnect(`${privateHost(index)}:443`)
+		tunnel.socket.destroy()
+	}
+}
+
+function privateHost(index: number): string {
+	return `10.0.${Math.floor(index / 250)}.${(index % 250) + 1}`
+}
+
+/** Sends CONNECT without waiting for a response head, for dials that never finish. */
+async function openRawConnect(
+	target: string,
+	registration: Pick<EgressProxyRegistration, "username" | "password">,
+): Promise<{ socket: net.Socket; closed: Promise<void>; received(): string; isClosed(): boolean }> {
+	const socket = net.connect({ host: "127.0.0.1", port: proxy.port })
+	let received = ""
+	let isClosed = false
+	socket.setEncoding("latin1")
+	socket.on("data", (chunk) => {
+		received += chunk
+	})
+	socket.on("error", () => {})
+	const closed = new Promise<void>((resolve) =>
+		socket.once("close", () => {
+			isClosed = true
+			resolve()
+		}),
+	)
+	await new Promise<void>((resolve) => socket.once("connect", () => resolve()))
+	socket.write(
+		`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\nProxy-Authorization: ${authorizationFor(registration)}\r\n\r\n`,
+	)
+	return { socket, closed, received: () => received, isClosed: () => isClosed }
+}
+
+async function proxyRequest(
+	target: string,
+	headers: http.OutgoingHttpHeaders = {},
+	registration: Pick<EgressProxyRegistration, "username" | "password"> = credentials,
+): Promise<{ status: number; body: string }> {
+	return await new Promise((resolve, reject) => {
+		const request = http.request(
+			{
+				host: "127.0.0.1",
+				port: proxy.port,
+				method: "GET",
+				path: target,
+				headers: { ...headers, "Proxy-Authorization": authorizationFor(registration) },
+				agent: false,
+			},
+			(response) => {
+				let body = ""
+				response.setEncoding("utf8")
+				response.on("data", (chunk) => {
+					body += chunk
+				})
+				response.once("end", () => resolve({ status: response.statusCode ?? 0, body }))
+			},
+		)
+		request.once("error", reject)
+		request.end()
+	})
+}
+
+async function openConnect(
+	target: string,
+	options?: { credentials?: false | string },
+): Promise<{ socket: net.Socket; status: number; headers: Record<string, string> }> {
+	const socket = net.connect({ host: "127.0.0.1", port: proxy.port })
+	await new Promise<void>((resolve, reject) => {
+		socket.once("connect", resolve)
+		socket.once("error", reject)
+	})
+	const credentials = options?.credentials === false ? "" : (options?.credentials ?? authorizationValue())
+	const authorization = credentials === "" ? "" : `Proxy-Authorization: ${credentials}\r\n`
+	socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n${authorization}\r\n`)
+	return await readResponseHead(socket)
+}
+
+async function readResponseHead(
+	socket: net.Socket,
+): Promise<{ socket: net.Socket; status: number; headers: Record<string, string> }> {
+	return await new Promise((resolve, reject) => {
+		let buffer = Buffer.alloc(0)
+		socket.on("data", onData)
+		socket.once("error", onError)
+
+		function cleanup() {
+			socket.off("data", onData)
+			socket.off("error", onError)
+		}
+		function onError(error: Error) {
+			cleanup()
+			reject(error)
+		}
+		function onData(chunk: Buffer) {
+			buffer = Buffer.concat([buffer, chunk])
+			const headEnd = buffer.indexOf("\r\n\r\n")
+			if (headEnd === -1) return
+			cleanup()
+			const lines = buffer.subarray(0, headEnd).toString("latin1").split("\r\n")
+			const status = Number(lines[0]?.split(" ")[1])
+			const headers: Record<string, string> = {}
+			for (const line of lines.slice(1)) {
+				const colon = line.indexOf(":")
+				if (colon !== -1) headers[line.slice(0, colon).toLowerCase()] = line.slice(colon + 1).trim()
+			}
+			const remainder = buffer.subarray(headEnd + 4)
+			socket.pause()
+			if (remainder.length > 0) socket.unshift(remainder)
+			resolve({ socket, status, headers })
+		}
+	})
+}
+
+async function readSocket(socket: net.Socket): Promise<string> {
+	return await new Promise((resolve, reject) => {
+		let data = ""
+		socket.setEncoding("utf8")
+		socket.on("data", (chunk) => {
+			data += chunk
+		})
+		socket.once("end", () => resolve(data))
+		socket.once("error", reject)
+		socket.resume()
+	})
+}
+
+async function rawRequest(requestText: string): Promise<string> {
+	const socket = net.connect({ host: "127.0.0.1", port: proxy.port })
+	await new Promise<void>((resolve, reject) => {
+		socket.once("connect", resolve)
+		socket.once("error", reject)
+	})
+	socket.write(requestText)
+	return await readSocket(socket)
+}
+
+async function startEchoWebSocketServer(): Promise<{ port: number; connections: number; close(): Promise<void> }> {
+	const sockets = new Set<net.Socket>()
+	let connections = 0
+	const server = http.createServer()
+	const webSockets = new WebSocketServer({ noServer: true })
+	webSockets.on("connection", (socket) => {
+		socket.on("message", (message) => socket.send(message))
+	})
+	server.on("upgrade", (request, socket, head) => {
+		webSockets.handleUpgrade(request, socket, head, (webSocket) => {
+			webSockets.emit("connection", webSocket, request)
+		})
+	})
+	server.on("connection", (socket) => {
+		connections += 1
+		sockets.add(socket)
+		socket.once("close", () => sockets.delete(socket))
+	})
+	const port = await listenOnLoopback(server)
+	return {
+		port,
+		get connections() {
+			return connections
+		},
+		async close() {
+			for (const client of webSockets.clients) client.terminate()
+			for (const socket of sockets) socket.destroy()
+			await new Promise<void>((resolve, reject) => {
+				webSockets.close((error) => (error ? reject(error) : resolve()))
+			})
+			await new Promise<void>((resolve, reject) => {
+				server.close((error) => (error ? reject(error) : resolve()))
+			})
+		},
+	}
+}
+
+async function closeWebSocket(socket: WebSocket): Promise<void> {
+	await new Promise<void>((resolve, reject) => {
+		socket.once("close", () => resolve())
+		socket.once("error", reject)
+		socket.close()
+	})
+}

@@ -7,6 +7,7 @@ import * as undici from "undici"
 // and loading it early unbrands the compiled binary (π title, `.pi` config
 // dir). See idle-timeout-override.ts.
 import { setStreamIdleTimeoutOverride } from "./idle-timeout-override.js"
+import { resolveProxyEnv } from "./proxy-env.js"
 
 /**
  * Install undici's EnvHttpProxyAgent as the global dispatcher so that
@@ -35,14 +36,6 @@ import { setStreamIdleTimeoutOverride } from "./idle-timeout-override.js"
  * KIMCHI_PROXY/KIMCHI_NO_PROXY overrides only take effect under Node, since
  * only the dispatcher below knows about them.
  */
-function resolveProxyEnv() {
-	return {
-		httpProxy: process.env.KIMCHI_PROXY ?? process.env.HTTP_PROXY ?? process.env.http_proxy,
-		httpsProxy: process.env.KIMCHI_PROXY ?? process.env.HTTPS_PROXY ?? process.env.https_proxy,
-		noProxy: process.env.KIMCHI_NO_PROXY ?? process.env.NO_PROXY ?? process.env.no_proxy,
-	}
-}
-
 function createDispatcher() {
 	const { httpProxy, httpsProxy, noProxy } = resolveProxyEnv()
 	return new undici.EnvHttpProxyAgent({

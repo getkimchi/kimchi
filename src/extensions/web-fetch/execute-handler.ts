@@ -7,6 +7,7 @@
 
 import { cacheGet, cacheSet } from "./cache.js"
 import { convertContent, type OutputFormat } from "./content-converter.js"
+import { readEgressPolicy } from "./egress-setting.js"
 import { FetchError, type FetchResult, fetchPage } from "./page-fetcher.js"
 import { validateURL } from "./url-validator.js"
 
@@ -44,6 +45,7 @@ function buildOutput(metadataLines: string[], content: string, truncationNotice:
 export async function executeWebFetch(params: WebFetchParams, signal?: AbortSignal): Promise<WebFetchResult> {
 	const format: OutputFormat = params.format ?? "markdown"
 	const timeoutSeconds = params.timeout != null ? Math.max(0, Math.min(params.timeout, MAX_TIMEOUT_SECONDS)) : undefined
+	const policy = readEgressPolicy()
 	const startedAt = Date.now()
 
 	const errorResult = (text: string): WebFetchResult => ({
@@ -52,13 +54,13 @@ export async function executeWebFetch(params: WebFetchParams, signal?: AbortSign
 	})
 
 	// Validate URL
-	const validation = validateURL(params.url)
+	const validation = validateURL(params.url, policy)
 	if (!validation.valid) {
 		return errorResult(`Error: ${validation.error}`)
 	}
 
 	// Check cache
-	const cached = cacheGet(params.url, format)
+	const cached = cacheGet(params.url, format, policy)
 	if (cached != null) {
 		return {
 			content: [{ type: "text" as const, text: cached }],
@@ -69,20 +71,10 @@ export async function executeWebFetch(params: WebFetchParams, signal?: AbortSign
 	// Fetch
 	let result: FetchResult
 	try {
-		result = await fetchPage(params.url, { timeoutSeconds, format, signal })
+		result = await fetchPage(params.url, { timeoutSeconds, format, signal, policy })
 	} catch (err: unknown) {
 		const message = err instanceof FetchError ? err.message : err instanceof Error ? err.message : String(err)
 		return errorResult(`Error: ${message}`)
-	}
-
-	// The pre-fetch check only covers the REQUESTED URL, but fetchPage
-	// follows redirects — a public URL can 302 to a private or metadata
-	// address. Revalidate the final URL before serving the body.
-	if (result.finalURL !== params.url) {
-		const finalValidation = validateURL(result.finalURL)
-		if (!finalValidation.valid) {
-			return errorResult(`Error: redirect target blocked: ${finalValidation.error}`)
-		}
 	}
 
 	// Convert content based on format.
@@ -128,7 +120,7 @@ export async function executeWebFetch(params: WebFetchParams, signal?: AbortSign
 	cachedLines[cacheIndex] = "Cache: hit"
 	// Truncated responses are cached as-is: re-fetching would hit the same
 	// truncation limit, so serving the truncated copy is correct.
-	cacheSet(params.url, format, buildOutput(cachedLines, content, truncationNotice))
+	cacheSet(params.url, format, policy, buildOutput(cachedLines, content, truncationNotice))
 
 	return {
 		content: [{ type: "text" as const, text: output }],

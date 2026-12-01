@@ -1,62 +1,68 @@
+import type http from "node:http"
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest"
 
-vi.mock("../../utils/http.js", () => ({
-	fetchWithRetry: (
-		url: string,
-		init?: RequestInit,
-		options?: { timeoutMs?: number; signal?: AbortSignal; fetchImpl?: typeof fetch },
-	) => {
-		const ctrl = new AbortController()
-		if (options?.timeoutMs) {
-			setTimeout(() => ctrl.abort(), options.timeoutMs)
-		}
-		const signals = [ctrl.signal, options?.signal, init?.signal].filter(Boolean) as AbortSignal[]
-		const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0]
-		return globalThis.fetch(url, { ...init, signal })
-	},
+vi.mock("./egress/http-client.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./egress/http-client.js")>()),
+	httpGet: vi.fn(),
 }))
 
 // Mock browser-pool to control Playwright availability.
-vi.mock("./browser-pool.js", () => ({
+vi.mock("./browser-pool.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./browser-pool.js")>()),
 	getBrowser: vi.fn(),
 }))
 
-import { getBrowser } from "./browser-pool.js"
+import { normalizeHost } from "../../utils/url.js"
+import { EgressProxyStartError, getBrowser } from "./browser-pool.js"
+import { startCountingServer } from "./egress/__fixtures__/servers.js"
+import { type EgressBlock, EgressBlockedError, OPT_IN_HINT } from "./egress/errors.js"
+import { HttpClientError, type HttpGetResult, httpGet } from "./egress/http-client.js"
+import type { EgressPolicy } from "./egress/policy.js"
 import { FetchError, fetchPage } from "./page-fetcher.js"
 
 const getBrowserMock = getBrowser as unknown as MockInstance
+const httpGetMock = httpGet as unknown as MockInstance
+const PUBLIC_ONLY: EgressPolicy = { allowPrivateNetworks: false }
 
 describe("fetchPage — native fetch fallback", () => {
-	let fetchSpy: MockInstance
-
 	beforeEach(() => {
 		// Simulate Playwright not installed — getBrowser returns null.
 		getBrowserMock.mockResolvedValue(null)
-		fetchSpy = vi.spyOn(globalThis, "fetch")
+		httpGetMock.mockReset()
 	})
 
 	afterEach(() => {
 		vi.restoreAllMocks()
 	})
 
-	function mockResponse(body: string, init?: ResponseInit & { url?: string }) {
+	function mockResponse(body: string, init?: ResponseInit & { url?: string }): HttpGetResult {
 		const headers = new Headers(init?.headers)
 		if (!headers.has("content-type")) {
 			headers.set("content-type", "text/html; charset=utf-8")
 		}
-		const response = new Response(body, { ...init, headers })
-		// Override the url property to simulate redirect resolution
-		if (init?.url) {
-			Object.defineProperty(response, "url", { value: init.url })
+		return {
+			body,
+			contentType: headers.get("content-type") ?? "",
+			statusCode: init?.status ?? 200,
+			statusText: init?.statusText ?? "OK",
+			finalURL: init?.url ?? "",
 		}
-		return response
+	}
+
+	async function withNativeServer(handler: http.RequestListener, run: (url: string) => Promise<void>): Promise<void> {
+		const server = await startCountingServer(handler)
+		try {
+			await run(`http://127.0.0.1:${server.port}`)
+		} finally {
+			await server.close()
+		}
 	}
 
 	describe("successful fetches", () => {
 		it("returns HTML body with metadata", async () => {
-			fetchSpy.mockResolvedValue(mockResponse("<h1>Hello</h1>", { url: "https://example.com/" }))
+			httpGetMock.mockResolvedValue(mockResponse("<h1>Hello</h1>", { url: "https://example.com/" }))
 
-			const result = await fetchPage("https://example.com/")
+			const result = await fetchPage("https://example.com/", { policy: PUBLIC_ONLY })
 			expect(result.body).toBe("<h1>Hello</h1>")
 			expect(result.contentType).toBe("text/html; charset=utf-8")
 			expect(result.statusCode).toBe(200)
@@ -64,57 +70,57 @@ describe("fetchPage — native fetch fallback", () => {
 		})
 
 		it("returns final URL after redirect", async () => {
-			fetchSpy.mockResolvedValue(mockResponse("<p>Redirected</p>", { url: "https://example.com/final" }))
+			httpGetMock.mockResolvedValue(mockResponse("<p>Redirected</p>", { url: "https://example.com/final" }))
 
-			const result = await fetchPage("https://example.com/old")
+			const result = await fetchPage("https://example.com/old", { policy: PUBLIC_ONLY })
 			expect(result.finalURL).toBe("https://example.com/final")
 		})
 
 		it("returns JSON content as-is", async () => {
 			const json = '{"key": "value"}'
-			fetchSpy.mockResolvedValue(
+			httpGetMock.mockResolvedValue(
 				mockResponse(json, {
 					headers: { "content-type": "application/json" },
 					url: "https://api.example.com/data",
 				}),
 			)
 
-			const result = await fetchPage("https://api.example.com/data")
+			const result = await fetchPage("https://api.example.com/data", { policy: PUBLIC_ONLY })
 			expect(result.body).toBe(json)
 			expect(result.isHTML).toBe(false)
 		})
 
 		it("returns XML content as-is", async () => {
 			const xml = "<root><item>1</item></root>"
-			fetchSpy.mockResolvedValue(
+			httpGetMock.mockResolvedValue(
 				mockResponse(xml, {
 					headers: { "content-type": "application/xml" },
 					url: "https://example.com/feed.xml",
 				}),
 			)
 
-			const result = await fetchPage("https://example.com/feed.xml")
+			const result = await fetchPage("https://example.com/feed.xml", { policy: PUBLIC_ONLY })
 			expect(result.body).toBe(xml)
 			expect(result.isHTML).toBe(false)
 		})
 
 		it("returns plain text as-is", async () => {
-			fetchSpy.mockResolvedValue(
+			httpGetMock.mockResolvedValue(
 				mockResponse("Hello, world!", {
 					headers: { "content-type": "text/plain" },
 					url: "https://example.com/file.txt",
 				}),
 			)
 
-			const result = await fetchPage("https://example.com/file.txt")
+			const result = await fetchPage("https://example.com/file.txt", { policy: PUBLIC_ONLY })
 			expect(result.body).toBe("Hello, world!")
 			expect(result.isHTML).toBe(false)
 		})
 
 		it("includes fallback warning when using native fetch", async () => {
-			fetchSpy.mockResolvedValue(mockResponse("<h1>Hello</h1>", { url: "https://example.com/" }))
+			httpGetMock.mockResolvedValue(mockResponse("<h1>Hello</h1>", { url: "https://example.com/" }))
 
-			const result = await fetchPage("https://example.com/")
+			const result = await fetchPage("https://example.com/", { policy: PUBLIC_ONLY })
 			expect(result.fallbackWarning).toBeDefined()
 			expect(result.fallbackWarning).toContain("Playwright is not installed")
 			expect(result.fallbackWarning).toContain("npx playwright install chromium")
@@ -123,16 +129,16 @@ describe("fetchPage — native fetch fallback", () => {
 
 	describe("HTTP errors", () => {
 		it("throws FetchError for 404", async () => {
-			fetchSpy.mockResolvedValue(
+			httpGetMock.mockResolvedValue(
 				mockResponse("Not Found", { status: 404, statusText: "Not Found", url: "https://example.com/missing" }),
 			)
 
-			await expect(fetchPage("https://example.com/missing")).rejects.toThrow(FetchError)
-			await expect(fetchPage("https://example.com/missing")).rejects.toThrow("HTTP 404")
+			await expect(fetchPage("https://example.com/missing", { policy: PUBLIC_ONLY })).rejects.toThrow(FetchError)
+			await expect(fetchPage("https://example.com/missing", { policy: PUBLIC_ONLY })).rejects.toThrow("HTTP 404")
 		})
 
 		it("throws FetchError for 500", async () => {
-			fetchSpy.mockResolvedValue(
+			httpGetMock.mockResolvedValue(
 				mockResponse("Internal Server Error", {
 					status: 500,
 					statusText: "Internal Server Error",
@@ -141,7 +147,7 @@ describe("fetchPage — native fetch fallback", () => {
 			)
 
 			try {
-				await fetchPage("https://example.com/error")
+				await fetchPage("https://example.com/error", { policy: PUBLIC_ONLY })
 				expect.unreachable("should have thrown")
 			} catch (err) {
 				expect(err).toBeInstanceOf(FetchError)
@@ -151,12 +157,12 @@ describe("fetchPage — native fetch fallback", () => {
 		})
 
 		it("throws FetchError for 403", async () => {
-			fetchSpy.mockResolvedValue(
+			httpGetMock.mockResolvedValue(
 				mockResponse("Forbidden", { status: 403, statusText: "Forbidden", url: "https://example.com/" }),
 			)
 
 			try {
-				await fetchPage("https://example.com/")
+				await fetchPage("https://example.com/", { policy: PUBLIC_ONLY })
 				expect.unreachable("should have thrown")
 			} catch (err) {
 				expect(err).toBeInstanceOf(FetchError)
@@ -167,10 +173,10 @@ describe("fetchPage — native fetch fallback", () => {
 
 	describe("network errors", () => {
 		it("categorizes DNS failure", async () => {
-			fetchSpy.mockRejectedValue(new Error("getaddrinfo ENOTFOUND no-such-host.example"))
+			httpGetMock.mockRejectedValue(new HttpClientError("dns", "getaddrinfo ENOTFOUND no-such-host.example"))
 
 			try {
-				await fetchPage("https://no-such-host.example/")
+				await fetchPage("https://no-such-host.example/", { policy: PUBLIC_ONLY })
 				expect.unreachable("should have thrown")
 			} catch (err) {
 				expect(err).toBeInstanceOf(FetchError)
@@ -180,10 +186,10 @@ describe("fetchPage — native fetch fallback", () => {
 		})
 
 		it("categorizes connection refused", async () => {
-			fetchSpy.mockRejectedValue(new Error("ECONNREFUSED"))
+			httpGetMock.mockRejectedValue(new HttpClientError("network", "connect ECONNREFUSED"))
 
 			try {
-				await fetchPage("https://example.com:12345/")
+				await fetchPage("https://example.com:12345/", { policy: PUBLIC_ONLY })
 				expect.unreachable("should have thrown")
 			} catch (err) {
 				expect(err).toBeInstanceOf(FetchError)
@@ -193,10 +199,10 @@ describe("fetchPage — native fetch fallback", () => {
 		})
 
 		it("categorizes connection reset", async () => {
-			fetchSpy.mockRejectedValue(new Error("ECONNRESET"))
+			httpGetMock.mockRejectedValue(new HttpClientError("network", "read ECONNRESET"))
 
 			try {
-				await fetchPage("https://example.com/")
+				await fetchPage("https://example.com/", { policy: PUBLIC_ONLY })
 				expect.unreachable("should have thrown")
 			} catch (err) {
 				expect(err).toBeInstanceOf(FetchError)
@@ -206,33 +212,144 @@ describe("fetchPage — native fetch fallback", () => {
 		})
 
 		it("categorizes generic network error", async () => {
-			fetchSpy.mockRejectedValue(new Error("Something weird happened"))
+			httpGetMock.mockRejectedValue(new HttpClientError("network", "Something weird happened"))
 
 			try {
-				await fetchPage("https://example.com/")
+				await fetchPage("https://example.com/", { policy: PUBLIC_ONLY })
 				expect.unreachable("should have thrown")
 			} catch (err) {
 				expect(err).toBeInstanceOf(FetchError)
 				expect((err as FetchError).category).toBe("network")
 			}
 		})
+
+		it("native path: a blocked request becomes FetchError blocked with the policy message", async () => {
+			httpGetMock.mockRejectedValue(
+				new EgressBlockedError({
+					host: "127.0.0.1",
+					address: "127.0.0.1",
+					reason: "private network",
+					optInHelps: true,
+				}),
+			)
+
+			const error = await fetchPage("http://127.0.0.1/", { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+			expect(error).toBeInstanceOf(FetchError)
+			expect((error as FetchError).category).toBe("blocked")
+			expect((error as FetchError).message).toBe(`Blocked: 127.0.0.1 (private network).\n${OPT_IN_HINT}`)
+		})
+
+		it("native path: a DNS error keeps the DNS message", async () => {
+			httpGetMock.mockRejectedValue(new HttpClientError("dns", "queryA ENOTFOUND private.example"))
+
+			const error = await fetchPage("https://private.example/", { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+			expect(error).toBeInstanceOf(FetchError)
+			expect((error as FetchError).category).toBe("network")
+			expect((error as FetchError).message).toBe('DNS error: could not resolve hostname for "https://private.example/"')
+		})
+	})
+
+	it("native path: a cancelled request becomes FetchError cancelled", async () => {
+		httpGetMock.mockRejectedValue(new HttpClientError("cancelled", "Request cancelled"))
+
+		const error = await fetchPage("https://example.com/", { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect((error as FetchError).category).toBe("cancelled")
+		expect((error as FetchError).message).toBe('Fetch of "https://example.com/" was cancelled')
+	})
+
+	it("native path: a redirect error becomes FetchError http", async () => {
+		httpGetMock.mockRejectedValue(new HttpClientError("redirect", "Too many redirects"))
+
+		const error = await fetchPage("https://example.com/", { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect((error as FetchError).category).toBe("http")
+		expect((error as FetchError).message).toBe("Too many redirects")
+	})
+
+	it("native path: a 404 image response keeps HTTP error precedence", async () => {
+		const { httpGet: realHttpGet } =
+			await vi.importActual<typeof import("./egress/http-client.js")>("./egress/http-client.js")
+		httpGetMock.mockImplementation(realHttpGet)
+
+		await withNativeServer(
+			(_request, response) => {
+				response.writeHead(404, "Not Found", { "Content-Type": "image/png" })
+				response.end("not an image")
+			},
+			async (baseURL) => {
+				const url = `${baseURL}/missing`
+				const error = await fetchPage(url, { policy: { allowPrivateNetworks: true } }).catch((err: unknown) => err)
+
+				expect(error).toBeInstanceOf(FetchError)
+				expect((error as FetchError).category).toBe("http")
+				expect((error as FetchError).message).toBe(`HTTP 404 Not Found fetching "${url}"`)
+			},
+		)
+	})
+
+	it("native path: a response without Content-Type is rejected as octet-stream", async () => {
+		const { httpGet: realHttpGet } =
+			await vi.importActual<typeof import("./egress/http-client.js")>("./egress/http-client.js")
+		httpGetMock.mockImplementation(realHttpGet)
+
+		await withNativeServer(
+			(_request, response) => {
+				response.writeHead(200, "OK")
+				response.end("headerless")
+			},
+			async (baseURL) => {
+				const error = await fetchPage(`${baseURL}/headerless`, {
+					policy: { allowPrivateNetworks: true },
+				}).catch((err: unknown) => err)
+
+				expect(error).toBeInstanceOf(FetchError)
+				expect((error as FetchError).category).toBe("binary")
+				expect((error as FetchError).message).toBe(
+					`Unsupported binary content-type "application/octet-stream" for "${baseURL}/headerless". Only text-based content is supported`,
+				)
+			},
+		)
+	})
+
+	it("native path: passes the policy and limits to httpGet", async () => {
+		httpGetMock.mockResolvedValue(mockResponse("<h1>Hello</h1>", { url: "https://example.com/" }))
+		const signal = new AbortController().signal
+		const policy: EgressPolicy = { allowPrivateNetworks: true }
+
+		await fetchPage("https://example.com/", { policy, timeoutSeconds: 2, signal })
+
+		expect(httpGetMock).toHaveBeenCalledWith("https://example.com/", {
+			policy,
+			timeoutMs: 2000,
+			maxBytes: 5 * 1024 * 1024,
+			maxRetries: 4,
+			signal,
+			headers: { Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" },
+			rejectContentType: expect.any(Function),
+		})
+		const rejectContentType = httpGetMock.mock.calls[0]?.[1].rejectContentType as (
+			contentType: string,
+		) => string | undefined
+		expect(rejectContentType("image/png")).toBe(
+			'Unsupported binary content-type "image/png" for "https://example.com/". Only text-based content is supported',
+		)
+		expect(rejectContentType("text/html")).toBeUndefined()
+		expect(rejectContentType("")).toBe(
+			'Unsupported binary content-type "application/octet-stream" for "https://example.com/". Only text-based content is supported',
+		)
 	})
 
 	describe("timeout handling", () => {
 		it("throws timeout error when request exceeds timeout", async () => {
-			fetchSpy.mockImplementation(
-				(_url: string, init?: RequestInit) =>
-					new Promise((_resolve, reject) => {
-						// Simulate the abort signal triggering
-						init?.signal?.addEventListener("abort", () => {
-							const err = new DOMException("The operation was aborted.", "AbortError")
-							reject(err)
-						})
-					}),
-			)
+			httpGetMock.mockRejectedValue(new HttpClientError("timeout", "Request timed out after 50 ms"))
 
 			try {
-				await fetchPage("https://slow.example.com/", { timeoutSeconds: 0.05 })
+				await fetchPage("https://slow.example.com/", { policy: PUBLIC_ONLY, timeoutSeconds: 0.05 })
 				expect.unreachable("should have thrown")
 			} catch (err) {
 				expect(err).toBeInstanceOf(FetchError)
@@ -244,15 +361,15 @@ describe("fetchPage — native fetch fallback", () => {
 
 	describe("binary content rejection", () => {
 		it("rejects image/png", async () => {
-			fetchSpy.mockResolvedValue(
-				mockResponse("binary data", {
-					headers: { "content-type": "image/png" },
-					url: "https://example.com/image.png",
-				}),
+			httpGetMock.mockRejectedValue(
+				new HttpClientError(
+					"binary",
+					'Unsupported binary content-type "image/png" for "https://example.com/image.png". Only text-based content is supported',
+				),
 			)
 
 			try {
-				await fetchPage("https://example.com/image.png")
+				await fetchPage("https://example.com/image.png", { policy: PUBLIC_ONLY })
 				expect.unreachable("should have thrown")
 			} catch (err) {
 				expect(err).toBeInstanceOf(FetchError)
@@ -262,15 +379,15 @@ describe("fetchPage — native fetch fallback", () => {
 		})
 
 		it("rejects application/pdf", async () => {
-			fetchSpy.mockResolvedValue(
-				mockResponse("pdf bytes", {
-					headers: { "content-type": "application/pdf" },
-					url: "https://example.com/doc.pdf",
-				}),
+			httpGetMock.mockRejectedValue(
+				new HttpClientError(
+					"binary",
+					'Unsupported binary content-type "application/pdf" for "https://example.com/doc.pdf". Only text-based content is supported',
+				),
 			)
 
 			try {
-				await fetchPage("https://example.com/doc.pdf")
+				await fetchPage("https://example.com/doc.pdf", { policy: PUBLIC_ONLY })
 				expect.unreachable("should have thrown")
 			} catch (err) {
 				expect(err).toBeInstanceOf(FetchError)
@@ -279,15 +396,15 @@ describe("fetchPage — native fetch fallback", () => {
 		})
 
 		it("rejects application/octet-stream", async () => {
-			fetchSpy.mockResolvedValue(
-				mockResponse("bytes", {
-					headers: { "content-type": "application/octet-stream" },
-					url: "https://example.com/file.bin",
-				}),
+			httpGetMock.mockRejectedValue(
+				new HttpClientError(
+					"binary",
+					'Unsupported binary content-type "application/octet-stream" for "https://example.com/file.bin". Only text-based content is supported',
+				),
 			)
 
 			try {
-				await fetchPage("https://example.com/file.bin")
+				await fetchPage("https://example.com/file.bin", { policy: PUBLIC_ONLY })
 				expect.unreachable("should have thrown")
 			} catch (err) {
 				expect(err).toBeInstanceOf(FetchError)
@@ -298,18 +415,10 @@ describe("fetchPage — native fetch fallback", () => {
 
 	describe("response size limits", () => {
 		it("rejects response when Content-Length exceeds 5MB", async () => {
-			fetchSpy.mockResolvedValue(
-				mockResponse("small body", {
-					headers: {
-						"content-type": "text/html",
-						"content-length": String(6 * 1024 * 1024),
-					},
-					url: "https://example.com/huge",
-				}),
-			)
+			httpGetMock.mockRejectedValue(new HttpClientError("too_large", "Response exceeds 5242880 bytes"))
 
 			try {
-				await fetchPage("https://example.com/huge")
+				await fetchPage("https://example.com/huge", { policy: PUBLIC_ONLY })
 				expect.unreachable("should have thrown")
 			} catch (err) {
 				expect(err).toBeInstanceOf(FetchError)
@@ -319,6 +428,31 @@ describe("fetchPage — native fetch fallback", () => {
 		})
 	})
 })
+
+it("a proxy start failure becomes a clear network error", async () => {
+	const proxyError = new EgressProxyStartError(new Error("listen EACCES"))
+	const getBrowser = vi.fn().mockRejectedValue(proxyError)
+	httpGetMock.mockClear()
+
+	const error = await fetchPage("https://example.com/", { policy: PUBLIC_ONLY, getBrowser }).catch(
+		(err: unknown) => err,
+	)
+
+	expect(error).toBeInstanceOf(FetchError)
+	expect((error as FetchError).category).toBe("network")
+	expect((error as FetchError).message).toBe(
+		"Could not start the web_fetch network guard: Failed to start the web_fetch egress proxy",
+	)
+	expect(httpGetMock).not.toHaveBeenCalled()
+})
+
+const PRIVATE_EXAMPLE_BLOCK: EgressBlock = { host: "private.example", reason: "private network", optInHelps: true }
+const LOOPBACK_HOP_BLOCK: EgressBlock = {
+	host: "127.0.0.1",
+	address: "127.0.0.1",
+	reason: "private network",
+	optInHelps: true,
+}
 
 describe("fetchPage — Playwright path", () => {
 	afterEach(() => {
@@ -336,34 +470,99 @@ describe("fetchPage — Playwright path", () => {
 		content?: string
 		textContent?: string
 		gotoError?: Error
+		/**
+		 * `afterLoad` requests fire during the networkidle wait, like a script navigation.
+		 * `status` emits a response for the request; without it the request got no response.
+		 */
+		requests?: Array<{ url: string; navigation?: boolean; mainFrame?: boolean; afterLoad?: boolean; status?: number }>
+		/** page.url() once the networkidle wait is over. */
+		urlAfterLoad?: string
+		blocks?: EgressBlock[]
+		onGoto?: () => void
 	}) {
+		interface MockRequest {
+			url(): string
+			isNavigationRequest(): boolean
+			frame(): unknown
+		}
+		interface MockNavigationResponse {
+			request(): MockRequest
+			status(): number
+		}
+
+		const requestListeners = new Set<(request: MockRequest) => void>()
+		const responseListeners = new Set<(response: MockNavigationResponse) => void>()
+		const mainFrame = {}
+		const subFrame = {}
+		let gotoRequest: MockRequest = { url: () => "", isNavigationRequest: () => true, frame: () => mainFrame }
+
 		const resp = overrides.gotoResponse ?? {}
 		const mockResponse = {
 			status: () => resp.status ?? 200,
 			statusText: () => resp.statusText ?? "OK",
 			headers: () => resp.headers ?? { "content-type": "text/html; charset=utf-8" },
 			body: () => Promise.resolve(resp.body ?? Buffer.from("")),
+			request: () => gotoRequest,
 		}
 
+		function emitRequests(afterLoad: boolean): void {
+			for (const request of overrides.requests ?? []) {
+				if ((request.afterLoad ?? false) !== afterLoad) continue
+				const mockRequest: MockRequest = {
+					url: () => request.url,
+					isNavigationRequest: () => request.navigation ?? true,
+					frame: () => (request.mainFrame === false ? subFrame : mainFrame),
+				}
+				if (!afterLoad && mockRequest.isNavigationRequest() && mockRequest.frame() === mainFrame) {
+					gotoRequest = mockRequest
+				}
+				for (const listener of requestListeners) listener(mockRequest)
+				const status = request.status
+				if (status !== undefined) {
+					for (const listener of responseListeners) listener({ request: () => mockRequest, status: () => status })
+				}
+			}
+		}
+
+		let currentURL = overrides.url ?? "https://example.com/"
 		const page = {
-			goto: overrides.gotoError
-				? vi.fn().mockRejectedValue(overrides.gotoError)
-				: vi.fn().mockResolvedValue(mockResponse),
-			url: vi.fn().mockReturnValue(overrides.url ?? "https://example.com/"),
+			goto: vi.fn().mockImplementation(async () => {
+				overrides.onGoto?.()
+				emitRequests(false)
+				if (overrides.gotoError) throw overrides.gotoError
+				return mockResponse
+			}),
+			on: vi.fn().mockImplementation((event: string, listener: never) => {
+				if (event === "request") requestListeners.add(listener)
+				if (event === "response") responseListeners.add(listener)
+				return page
+			}),
+			mainFrame: vi.fn().mockReturnValue(mainFrame),
+			url: vi.fn(() => currentURL),
 			content: vi.fn().mockResolvedValue(overrides.content ?? "<html><body><h1>Test</h1></body></html>"),
 			textContent: vi.fn().mockResolvedValue(overrides.textContent ?? "Test"),
-			waitForLoadState: vi.fn().mockResolvedValue(undefined),
+			waitForLoadState: vi.fn().mockImplementation(async () => {
+				emitRequests(true)
+				if (overrides.urlAfterLoad !== undefined) currentURL = overrides.urlAfterLoad
+			}),
 			close: vi.fn().mockResolvedValue(undefined),
+		}
+		const blocks = overrides.blocks ?? []
+		const pooledPage = {
+			page,
+			blockFor: vi.fn((host: string) => blocks.find((block) => normalizeHost(block.host) === normalizeHost(host))),
+			close: vi.fn().mockImplementation(async () => {
+				await page.close()
+			}),
 		}
 
 		const browser = {
-			newPage: vi.fn().mockResolvedValue(page),
-			isConnected: () => true,
+			newPage: vi.fn().mockResolvedValue(pooledPage),
 		}
 
 		getBrowserMock.mockResolvedValue(browser)
 
-		return { browser, page, mockResponse }
+		return { browser, page, pooledPage, mockResponse }
 	}
 
 	it("returns HTML content via Playwright", async () => {
@@ -371,11 +570,29 @@ describe("fetchPage — Playwright path", () => {
 			content: "<html><body><h1>Hello Playwright</h1></body></html>",
 		})
 
-		const result = await fetchPage("https://example.com/")
+		const result = await fetchPage("https://example.com/", { policy: PUBLIC_ONLY })
 		expect(result.body).toBe("<html><body><h1>Hello Playwright</h1></body></html>")
 		expect(result.isHTML).toBe(true)
 		expect(result.fallbackWarning).toBeUndefined()
 		expect(page.close).toHaveBeenCalled()
+	})
+
+	it("passes the caller's policy to the browser page", async () => {
+		const { browser } = mockPage({})
+		const policy: EgressPolicy = { allowPrivateNetworks: true }
+
+		await fetchPage("https://example.com/", { policy })
+
+		expect(browser.newPage).toHaveBeenCalledOnce()
+		expect(browser.newPage).toHaveBeenCalledWith(policy)
+	})
+
+	it("passes a strict policy to the browser page", async () => {
+		const { browser } = mockPage({})
+
+		await fetchPage("https://example.com/", { policy: PUBLIC_ONLY })
+
+		expect(browser.newPage).toHaveBeenCalledWith(PUBLIC_ONLY)
 	})
 
 	it("uses page.textContent for format: text", async () => {
@@ -383,7 +600,7 @@ describe("fetchPage — Playwright path", () => {
 			textContent: "Hello plain text from Playwright",
 		})
 
-		const result = await fetchPage("https://example.com/", { format: "text" })
+		const result = await fetchPage("https://example.com/", { policy: PUBLIC_ONLY, format: "text" })
 		expect(result.body).toBe("Hello plain text from Playwright")
 		expect(page.textContent).toHaveBeenCalledWith("body")
 		expect(page.content).not.toHaveBeenCalled()
@@ -394,7 +611,7 @@ describe("fetchPage — Playwright path", () => {
 			content: "<html><body><h1>Markdown source</h1></body></html>",
 		})
 
-		const result = await fetchPage("https://example.com/", { format: "markdown" })
+		const result = await fetchPage("https://example.com/", { policy: PUBLIC_ONLY, format: "markdown" })
 		expect(result.body).toContain("Markdown source")
 		expect(page.content).toHaveBeenCalled()
 		expect(page.textContent).not.toHaveBeenCalled()
@@ -405,7 +622,7 @@ describe("fetchPage — Playwright path", () => {
 			content: "<html><body><h1>Raw HTML</h1></body></html>",
 		})
 
-		const result = await fetchPage("https://example.com/", { format: "html" })
+		const result = await fetchPage("https://example.com/", { policy: PUBLIC_ONLY, format: "html" })
 		expect(result.body).toContain("Raw HTML")
 		expect(page.content).toHaveBeenCalled()
 	})
@@ -415,7 +632,7 @@ describe("fetchPage — Playwright path", () => {
 			url: "https://example.com/final-destination",
 		})
 
-		const result = await fetchPage("https://example.com/redirect")
+		const result = await fetchPage("https://example.com/redirect", { policy: PUBLIC_ONLY })
 		expect(result.finalURL).toBe("https://example.com/final-destination")
 	})
 
@@ -425,7 +642,7 @@ describe("fetchPage — Playwright path", () => {
 		})
 
 		try {
-			await fetchPage("https://example.com/missing")
+			await fetchPage("https://example.com/missing", { policy: PUBLIC_ONLY })
 			expect.unreachable("should have thrown")
 		} catch (err) {
 			expect(err).toBeInstanceOf(FetchError)
@@ -434,13 +651,340 @@ describe("fetchPage — Playwright path", () => {
 		}
 	})
 
+	it("Playwright path: a proxy-blocked main navigation becomes a blocked error, not a network error", async () => {
+		const { pooledPage } = mockPage({
+			gotoError: new Error("net::ERR_TUNNEL_CONNECTION_FAILED"),
+			requests: [{ url: "https://private.example/" }],
+			blocks: [PRIVATE_EXAMPLE_BLOCK],
+		})
+
+		const error = await fetchPage("https://private.example/", { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect((error as FetchError).category).toBe("blocked")
+		expect((error as FetchError).message).toBe(`Blocked: "private.example" (private network).\n${OPT_IN_HINT}`)
+		expect(pooledPage.blockFor).toHaveBeenCalledWith("private.example")
+	})
+
+	it("Playwright path: the navigation block is found among many other blocked hosts on the page", async () => {
+		const subresourceBlocks = Array.from({ length: 100 }, (_, index) => ({
+			host: `tracker-${index}.example`,
+			reason: "private network",
+			optInHelps: true,
+		}))
+		mockPage({
+			gotoError: new Error("net::ERR_TUNNEL_CONNECTION_FAILED"),
+			requests: [{ url: "https://private.example/" }],
+			blocks: [PRIVATE_EXAMPLE_BLOCK, ...subresourceBlocks],
+		})
+
+		const error = await fetchPage("https://private.example/", { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect((error as FetchError).category).toBe("blocked")
+		expect((error as FetchError).message).toBe(`Blocked: "private.example" (private network).\n${OPT_IN_HINT}`)
+	})
+
+	it("Playwright path: concurrent fetches each read only the blocks of their own page", async () => {
+		const blocked = mockPage({
+			gotoError: new Error("net::ERR_TUNNEL_CONNECTION_FAILED"),
+			requests: [{ url: "https://private.example/" }],
+			blocks: [PRIVATE_EXAMPLE_BLOCK],
+		})
+		const allowed = mockPage({
+			gotoResponse: { status: 403, statusText: "Forbidden" },
+			requests: [{ url: "https://private.example/public" }],
+		})
+		getBrowserMock.mockResolvedValue({
+			newPage: vi.fn().mockResolvedValueOnce(blocked.pooledPage).mockResolvedValueOnce(allowed.pooledPage),
+		})
+
+		const [blockedError, allowedError] = await Promise.all([
+			fetchPage("https://private.example/", { policy: PUBLIC_ONLY }).catch((err: unknown) => err),
+			fetchPage("https://private.example/public", { policy: PUBLIC_ONLY }).catch((err: unknown) => err),
+		])
+
+		expect((blockedError as FetchError).category).toBe("blocked")
+		expect((blockedError as FetchError).message).toBe(`Blocked: "private.example" (private network).\n${OPT_IN_HINT}`)
+		expect((allowedError as FetchError).category).toBe("http")
+		expect((allowedError as FetchError).message).toBe('HTTP 403 Forbidden fetching "https://private.example/public"')
+	})
+
+	it("Playwright path: a proxy 403 on the main navigation becomes a blocked error", async () => {
+		mockPage({
+			gotoResponse: { status: 403, statusText: "Forbidden" },
+			requests: [{ url: "https://private.example/" }],
+			blocks: [PRIVATE_EXAMPLE_BLOCK],
+		})
+
+		const error = await fetchPage("https://private.example/", { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect((error as FetchError).category).toBe("blocked")
+		expect((error as FetchError).message).toBe(`Blocked: "private.example" (private network).\n${OPT_IN_HINT}`)
+	})
+
+	it("Playwright path: a real 403 without a recent block stays an http error", async () => {
+		mockPage({
+			gotoResponse: { status: 403, statusText: "Forbidden" },
+			requests: [{ url: "https://public.example/" }],
+		})
+
+		const error = await fetchPage("https://public.example/", { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect((error as FetchError).category).toBe("http")
+		expect((error as FetchError).message).toBe('HTTP 403 Forbidden fetching "https://public.example/"')
+	})
+
+	it("Playwright path: a blocked redirect hop names the redirect URL", async () => {
+		mockPage({
+			gotoError: new Error("net::ERR_TUNNEL_CONNECTION_FAILED"),
+			requests: [{ url: "https://public.example/start" }, { url: "http://127.0.0.1/private" }],
+			blocks: [{ host: "public.example", reason: "private network", optInHelps: true }, LOOPBACK_HOP_BLOCK],
+		})
+
+		const error = await fetchPage("https://public.example/start", { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect((error as FetchError).category).toBe("blocked")
+		expect((error as FetchError).message).toBe(
+			`redirect to "http://127.0.0.1/private" blocked: 127.0.0.1 (private network).\n${OPT_IN_HINT}`,
+		)
+	})
+
+	it("Playwright path: a redirect block names the redirect URL when only the hop is blocked", async () => {
+		mockPage({
+			gotoResponse: { status: 403, statusText: "Forbidden" },
+			requests: [{ url: "https://public.example/start" }, { url: "http://127.0.0.1/private" }],
+			blocks: [LOOPBACK_HOP_BLOCK],
+		})
+
+		const error = await fetchPage("https://public.example/start", { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect((error as FetchError).category).toBe("blocked")
+		expect((error as FetchError).message).toBe(
+			`redirect to "http://127.0.0.1/private" blocked: 127.0.0.1 (private network).\n${OPT_IN_HINT}`,
+		)
+	})
+
+	it("Playwright path: a blocked subresource does not fail the page", async () => {
+		mockPage({
+			requests: [{ url: "https://public.example/" }, { url: "https://private.example/tracker.js", navigation: false }],
+			blocks: [PRIVATE_EXAMPLE_BLOCK],
+		})
+
+		const result = await fetchPage("https://public.example/", { policy: PUBLIC_ONLY })
+
+		expect(result.statusCode).toBe(200)
+		expect(result.body).toContain("<h1>Test</h1>")
+	})
+
+	it("Playwright path: a script navigation to a blocked host after load names that URL", async () => {
+		const { page } = mockPage({
+			requests: [
+				{ url: "https://public.example/", status: 200 },
+				{ url: "https://private.example/", afterLoad: true },
+			],
+			urlAfterLoad: "chrome-error://chromewebdata/",
+			blocks: [PRIVATE_EXAMPLE_BLOCK],
+		})
+
+		const error = await fetchPage("https://public.example/", { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect((error as FetchError).category).toBe("blocked")
+		expect((error as FetchError).message).toBe(
+			`redirect to "https://private.example/" blocked: "private.example" (private network).\n${OPT_IN_HINT}`,
+		)
+		expect(page.content).not.toHaveBeenCalled()
+	})
+
+	it("Playwright path: a script navigation to a blocked plain-http host after load is not returned as the proxy page", async () => {
+		mockPage({
+			requests: [
+				{ url: "https://public.example/", status: 200 },
+				{ url: "http://127.0.0.1/private", afterLoad: true, status: 403 },
+			],
+			urlAfterLoad: "http://127.0.0.1/private",
+			content: "<html><body>Blocked by web_fetch network policy.</body></html>",
+			blocks: [LOOPBACK_HOP_BLOCK],
+		})
+
+		const error = await fetchPage("https://public.example/", { policy: PUBLIC_ONLY, format: "text" }).catch(
+			(err: unknown) => err,
+		)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect((error as FetchError).category).toBe("blocked")
+		expect((error as FetchError).message).toBe(
+			`redirect to "http://127.0.0.1/private" blocked: 127.0.0.1 (private network).\n${OPT_IN_HINT}`,
+		)
+	})
+
+	it("Playwright path: a script navigation that redirects to a blocked host names the blocked hop", async () => {
+		mockPage({
+			requests: [
+				{ url: "https://public.example/", status: 200 },
+				{ url: "https://public.example/next", afterLoad: true, status: 302 },
+				{ url: "https://private.example/", afterLoad: true },
+			],
+			urlAfterLoad: "chrome-error://chromewebdata/",
+			blocks: [PRIVATE_EXAMPLE_BLOCK],
+		})
+
+		const error = await fetchPage("https://public.example/", { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+		expect((error as FetchError).category).toBe("blocked")
+		expect((error as FetchError).message).toBe(
+			`redirect to "https://private.example/" blocked: "private.example" (private network).\n${OPT_IN_HINT}`,
+		)
+	})
+
+	it("Playwright path: a script navigation to an allowed URL after load returns its content and URL", async () => {
+		mockPage({
+			requests: [
+				{ url: "https://public.example/", status: 200 },
+				{ url: "https://public.example/next", afterLoad: true, status: 200 },
+			],
+			url: "https://public.example/",
+			urlAfterLoad: "https://public.example/next",
+			content: "<html><body><h1>Next page</h1></body></html>",
+		})
+
+		const result = await fetchPage("https://public.example/", { policy: PUBLIC_ONLY })
+
+		expect(result.finalURL).toBe("https://public.example/next")
+		expect(result.body).toContain("Next page")
+	})
+
+	it("Playwright path: an allowed script navigation is not blamed for a subresource block on the same host", async () => {
+		mockPage({
+			requests: [
+				{ url: "https://public.example/", status: 200 },
+				{ url: "https://cdn.example/page", afterLoad: true, status: 200 },
+			],
+			urlAfterLoad: "https://cdn.example/page",
+			content: "<html><body><h1>CDN page</h1></body></html>",
+			blocks: [{ host: "cdn.example", reason: "private network", optInHelps: true }],
+		})
+
+		const result = await fetchPage("https://public.example/", { policy: PUBLIC_ONLY })
+
+		expect(result.finalURL).toBe("https://cdn.example/page")
+		expect(result.body).toContain("CDN page")
+	})
+
+	it("Playwright path: blocks from the initial navigation are not reported after a later allowed navigation", async () => {
+		mockPage({
+			requests: [
+				{ url: "https://public.example/", status: 200 },
+				{ url: "https://private.example/tracker.js", navigation: false },
+				{ url: "https://public.example/next", afterLoad: true, status: 200 },
+			],
+			urlAfterLoad: "https://public.example/next",
+			blocks: [PRIVATE_EXAMPLE_BLOCK],
+		})
+
+		const result = await fetchPage("https://public.example/", { policy: PUBLIC_ONLY })
+
+		expect(result.finalURL).toBe("https://public.example/next")
+		expect(result.statusCode).toBe(200)
+	})
+
+	it("Playwright path: a subframe navigation to a blocked host after load does not fail the page", async () => {
+		mockPage({
+			requests: [
+				{ url: "https://public.example/", status: 200 },
+				{ url: "https://private.example/frame", afterLoad: true, mainFrame: false },
+			],
+			blocks: [PRIVATE_EXAMPLE_BLOCK],
+		})
+
+		const result = await fetchPage("https://public.example/", { policy: PUBLIC_ONLY })
+
+		expect(result.body).toContain("<h1>Test</h1>")
+	})
+
+	it("Playwright path: a page that ends on a browser error page without a block is a network error", async () => {
+		const { page } = mockPage({
+			requests: [
+				{ url: "https://public.example/", status: 200 },
+				{ url: "https://down.example/", afterLoad: true },
+			],
+			urlAfterLoad: "chrome-error://chromewebdata/",
+		})
+
+		const error = await fetchPage("https://public.example/", { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect((error as FetchError).category).toBe("network")
+		expect((error as FetchError).message).toBe(
+			'Network error fetching "https://public.example/": the page navigated to "https://down.example/", which did not load',
+		)
+		expect(page.content).not.toHaveBeenCalled()
+	})
+
+	it("Playwright path: a page that ends on a non-http URL without a navigation request names that URL", async () => {
+		mockPage({
+			requests: [{ url: "https://public.example/", status: 200 }],
+			urlAfterLoad: "about:blank",
+		})
+
+		const error = await fetchPage("https://public.example/", { policy: PUBLIC_ONLY, format: "text" }).catch(
+			(err: unknown) => err,
+		)
+
+		expect((error as FetchError).category).toBe("network")
+		expect((error as FetchError).message).toBe(
+			'Network error fetching "https://public.example/": the page navigated to "about:blank", which did not load',
+		)
+	})
+
+	it("Playwright path: without a later navigation the final URL is read after the networkidle wait", async () => {
+		mockPage({
+			requests: [{ url: "https://public.example/", status: 200 }],
+			url: "https://public.example/",
+			urlAfterLoad: "https://public.example/#section",
+		})
+
+		const result = await fetchPage("https://public.example/", { policy: PUBLIC_ONLY })
+
+		expect(result.finalURL).toBe("https://public.example/#section")
+		expect(result.body).toContain("<h1>Test</h1>")
+	})
+
+	it("Playwright path: a non-HTML response keeps the URL read before any wait", async () => {
+		const { page } = mockPage({
+			gotoResponse: { headers: { "content-type": "text/plain" }, body: Buffer.from("plain") },
+			url: "https://public.example/file.txt",
+		})
+
+		const result = await fetchPage("https://public.example/file.txt", { policy: PUBLIC_ONLY })
+
+		expect(result.finalURL).toBe("https://public.example/file.txt")
+		expect(result.body).toBe("plain")
+		expect(page.waitForLoadState).not.toHaveBeenCalled()
+	})
+
+	it("Playwright path: closes the pooled page after success and after failure", async () => {
+		const success = mockPage({})
+		await fetchPage("https://example.com/", { policy: PUBLIC_ONLY })
+		expect(success.pooledPage.close).toHaveBeenCalledOnce()
+
+		const failure = mockPage({ gotoError: new Error("net::ERR_CONNECTION_RESET") })
+		await expect(fetchPage("https://example.com/", { policy: PUBLIC_ONLY })).rejects.toThrow(FetchError)
+		expect(failure.pooledPage.close).toHaveBeenCalledOnce()
+	})
+
 	it("throws FetchError on timeout", async () => {
 		mockPage({
 			gotoError: new Error("Timeout 30000ms exceeded"),
 		})
 
 		try {
-			await fetchPage("https://slow.example.com/", { timeoutSeconds: 5 })
+			await fetchPage("https://slow.example.com/", { policy: PUBLIC_ONLY, timeoutSeconds: 5 })
 			expect.unreachable("should have thrown")
 		} catch (err) {
 			expect(err).toBeInstanceOf(FetchError)
@@ -455,7 +999,7 @@ describe("fetchPage — Playwright path", () => {
 		mockPage({ gotoError: err })
 
 		try {
-			await fetchPage("https://slow.example.com/", { timeoutSeconds: 5 })
+			await fetchPage("https://slow.example.com/", { policy: PUBLIC_ONLY, timeoutSeconds: 5 })
 			expect.unreachable("should have thrown")
 		} catch (err) {
 			expect(err).toBeInstanceOf(FetchError)
@@ -470,7 +1014,7 @@ describe("fetchPage — Playwright path", () => {
 		})
 
 		try {
-			await fetchPage("https://nonexistent.example/")
+			await fetchPage("https://nonexistent.example/", { policy: PUBLIC_ONLY })
 			expect.unreachable("should have thrown")
 		} catch (err) {
 			expect(err).toBeInstanceOf(FetchError)
@@ -488,7 +1032,7 @@ describe("fetchPage — Playwright path", () => {
 		})
 
 		try {
-			await fetchPage("https://example.com/image.png")
+			await fetchPage("https://example.com/image.png", { policy: PUBLIC_ONLY })
 			expect.unreachable("should have thrown")
 		} catch (err) {
 			expect(err).toBeInstanceOf(FetchError)
@@ -502,7 +1046,7 @@ describe("fetchPage — Playwright path", () => {
 		})
 
 		try {
-			await fetchPage("https://example.com/error")
+			await fetchPage("https://example.com/error", { policy: PUBLIC_ONLY })
 		} catch {
 			// expected
 		}
@@ -512,7 +1056,7 @@ describe("fetchPage — Playwright path", () => {
 	it("waits for networkidle after load", async () => {
 		const { page } = mockPage({})
 
-		await fetchPage("https://example.com/")
+		await fetchPage("https://example.com/", { policy: PUBLIC_ONLY })
 		expect(page.waitForLoadState).toHaveBeenCalledWith("networkidle", expect.any(Object))
 	})
 
@@ -525,7 +1069,7 @@ describe("fetchPage — Playwright path", () => {
 			},
 		})
 
-		const result = await fetchPage("https://api.example.com/data")
+		const result = await fetchPage("https://api.example.com/data", { policy: PUBLIC_ONLY })
 		expect(result.body).toBe('{"hello":"world"}')
 		expect(result.isHTML).toBe(false)
 	})

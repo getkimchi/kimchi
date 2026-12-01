@@ -1,0 +1,788 @@
+import net from "node:net"
+import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { ProxyConfigError } from "../../../http/proxy-env.js"
+import { ADDRESS_TABLE } from "./__fixtures__/address-table.js"
+import { rejectionOf, sleep } from "./__fixtures__/promises.js"
+import {
+	type CountingServer,
+	listenOnLoopback,
+	proxyUrl,
+	startCountingServer,
+	startFakeUpstreamProxy,
+} from "./__fixtures__/servers.js"
+import { createTestNetwork, type TestNetwork } from "./__fixtures__/test-network.js"
+import { connectChecked, type DialOptions, type DialTarget, dial } from "./dialer.js"
+import { EgressBlockedError } from "./errors.js"
+import type { EgressPolicy } from "./policy.js"
+
+const PUBLIC_ONLY: EgressPolicy = { allowPrivateNetworks: false }
+const PRIVATE_NETWORKS: EgressPolicy = { allowPrivateNetworks: true }
+const NAME_RECORDS: Record<string, string> = {
+	localhost: "127.0.0.1",
+	"foo.localhost": "127.0.0.1",
+	"printer.local": "127.0.0.1",
+	"metadata.google.internal": "169.254.169.254",
+}
+
+let network: TestNetwork
+let sink: CountingServer
+let closers: Array<() => Promise<void>>
+
+beforeEach(async () => {
+	network = createTestNetwork()
+	sink = await startCountingServer()
+	closers = [sink.close]
+})
+
+afterEach(async () => {
+	for (const close of closers.reverse()) await close()
+})
+
+for (const { label, policy, outcome } of [
+	{ label: "public-only", policy: PUBLIC_ONLY, outcome: "publicOnly" as const },
+	{ label: "private-networks opt-in", policy: PRIVATE_NETWORKS, outcome: "optIn" as const },
+]) {
+	describe(label, () => {
+		it.each(ADDRESS_TABLE)("dial agrees with the policy for $host", async (row) => {
+			const canonicalHost = canonical(row.host)
+			const resolvedAddress = net.isIP(canonicalHost) === 0 ? NAME_RECORDS[row.host] : canonicalHost
+			if (net.isIP(canonicalHost) === 0) {
+				network.setRecords(row.host, [resolvedAddress])
+			}
+			network.route(resolvedAddress, 80, sink.port)
+
+			const pending = dial(httpTarget(row.host), directOptions({ policy }))
+			if (row[outcome] === "block") {
+				const error = await rejectionOf(pending)
+				expect(error).toBeInstanceOf(EgressBlockedError)
+				if (policy === PUBLIC_ONLY) {
+					expect((error as EgressBlockedError).block.reason).toBe(row.reason)
+				}
+				expect(network.connectCalls).toEqual([])
+				expect(sink.connections).toBe(0)
+				return
+			}
+
+			const { socket } = await pending
+			socket.destroy()
+			expect(network.connectCalls).toHaveLength(1)
+		})
+	})
+}
+
+it("checks literal IP hosts without DNS", async () => {
+	network.route("93.184.215.14", 80, sink.port)
+	const { socket } = await dial(httpTarget("93.184.215.14"), directOptions())
+	socket.destroy()
+	expect(network.lookupCalls).toEqual([])
+})
+
+it("blocks a host where one of several A/AAAA records is private", async () => {
+	network.setRecords("mixed.test", ["93.184.215.14", "10.0.0.5"])
+	network.route("93.184.215.14", 80, sink.port)
+	network.route("10.0.0.5", 80, sink.port)
+	const error = await rejectionOf(dial(httpTarget("mixed.test"), directOptions()))
+	expect(error).toBeInstanceOf(EgressBlockedError)
+	expect((error as EgressBlockedError).block.address).toBe("10.0.0.5")
+	expect(network.connectCalls).toEqual([])
+	expect(sink.connections).toBe(0)
+})
+
+it("connects to the address it checked", async () => {
+	network.setRecords("pinned.test", ["93.184.215.14"])
+	network.route("93.184.215.14", 80, sink.port)
+	const { socket } = await dial(httpTarget("pinned.test"), directOptions())
+	socket.destroy()
+	expect(network.lookupCalls).toHaveLength(1)
+	expect(network.connectCalls[0]?.host).toBe("93.184.215.14")
+})
+
+it("a DNS failure gives a DNS error, not a blocked error", async () => {
+	const error = await rejectionOf(dial(httpTarget("unknown.test"), directOptions()))
+	expect(error).toMatchObject({ code: "ENOTFOUND" })
+	expect(error).not.toBeInstanceOf(EgressBlockedError)
+})
+
+it("an empty DNS answer gives a DNS error", async () => {
+	network.setRecords("empty.test", [])
+	const error = await rejectionOf(dial(httpTarget("empty.test"), directOptions()))
+	expect(error).toMatchObject({ code: "ENOTFOUND" })
+	expect(error).not.toBeInstanceOf(EgressBlockedError)
+})
+
+it("a hostname rule blocks before DNS", async () => {
+	network.setRecords("localhost", ["127.0.0.1"])
+	network.route("127.0.0.1", 80, sink.port)
+	const error = await rejectionOf(dial(httpTarget("localhost"), directOptions()))
+	expect(error).toBeInstanceOf(EgressBlockedError)
+	expect(network.lookupCalls).toEqual([])
+	expect(network.connectCalls).toEqual([])
+	expect(sink.connections).toBe(0)
+})
+
+it("an allowed hostname rule still checks the resolved addresses", async () => {
+	network.setRecords("foo.localhost", ["169.254.169.254"])
+	network.route("169.254.169.254", 80, sink.port)
+	const error = await rejectionOf(dial(httpTarget("foo.localhost"), directOptions({ policy: PRIVATE_NETWORKS })))
+	expect(error).toBeInstanceOf(EgressBlockedError)
+	expect(network.connectCalls).toEqual([])
+	expect(sink.connections).toBe(0)
+})
+
+it("abort destroys the pending connection", async () => {
+	const pendingSocket = new net.Socket()
+	const controller = new AbortController()
+	const pending = dial(
+		httpTarget("pending.test"),
+		directOptions({
+			lookup: async () => [{ address: "93.184.215.14", family: 4 }],
+			connect: () => {
+				queueMicrotask(() => controller.abort())
+				return pendingSocket
+			},
+			signal: controller.signal,
+		}),
+	)
+	const error = await rejectionOf(pending)
+	expect(error).toBeInstanceOf(DOMException)
+	expect(error).toMatchObject({ name: "AbortError" })
+	expect(pendingSocket.destroyed).toBe(true)
+})
+
+it("with an upstream proxy, blocks when local DNS answers with a private address", async () => {
+	const proxy = await startProxy()
+	network.setRecords("mixed.test", ["93.184.215.14", "10.0.0.5"])
+	network.route("93.184.215.14", 443, sink.port)
+	network.route("10.0.0.5", 443, sink.port)
+	const error = await rejectionOf(dial(httpsTarget("mixed.test"), proxyOptions({ httpsProxy: proxyUrl(proxy.port) })))
+	expect(error).toBeInstanceOf(EgressBlockedError)
+	expect(network.connectCalls).toEqual([])
+	expect(sink.connections).toBe(0)
+	expect(proxy.connects).toEqual([])
+})
+
+it("with an upstream proxy, tunnels through CONNECT when local DNS fails", async () => {
+	const proxy = await startProxy()
+	proxy.route("corp-only.test", sink.port)
+	const { socket } = await dial(httpsTarget("corp-only.test"), proxyOptions({ httpsProxy: proxyUrl(proxy.port) }))
+	const response = await request(socket, "/proxied")
+	expect(proxy.connects).toEqual(["corp-only.test:443"])
+	expect(response).toContain("HTTP/1.1 200 OK")
+	expect(response.endsWith("ok")).toBe(true)
+	expect(sink.requests).toEqual(["GET /proxied"])
+})
+
+it("preserves payload sent with the CONNECT response", async () => {
+	const proxy = await startPayloadProxy()
+	const { socket } = await dial(httpsTarget("payload.test"), proxyOptions({ httpsProxy: proxyUrl(proxy.port) }))
+	const received = new Promise<string>((resolve, reject) => {
+		let payload = ""
+		socket.setEncoding("utf8")
+		socket.on("data", (chunk) => {
+			payload += chunk
+		})
+		socket.once("end", () => resolve(payload))
+		socket.once("error", reject)
+		socket.resume()
+	})
+	await expect(received).resolves.toBe("EARLYLATE")
+})
+
+it("with an upstream proxy, applies hostname rules when local DNS fails", async () => {
+	const proxy = await startProxy()
+	const error = await rejectionOf(dial(httpsTarget("localhost"), proxyOptions({ httpsProxy: proxyUrl(proxy.port) })))
+	expect(error).toBeInstanceOf(EgressBlockedError)
+	expect(network.connectCalls).toEqual([])
+	expect(proxy.connects).toEqual([])
+})
+
+it("with an upstream proxy, blocks a literal private IP without DNS", async () => {
+	const proxy = await startProxy()
+	network.route("127.0.0.1", 443, sink.port)
+	const error = await rejectionOf(dial(httpsTarget("127.0.0.1"), proxyOptions({ httpsProxy: proxyUrl(proxy.port) })))
+	expect(error).toBeInstanceOf(EgressBlockedError)
+	expect(network.lookupCalls).toEqual([])
+	expect(network.connectCalls).toEqual([])
+	expect(sink.connections).toBe(0)
+	expect(proxy.connects).toEqual([])
+})
+
+it("a NO_PROXY target dials direct and pinned", async () => {
+	const proxy = await startProxy()
+	network.setRecords("pinned.test", ["93.184.215.14"])
+	network.route("93.184.215.14", 443, sink.port)
+	const { socket } = await dial(
+		httpsTarget("pinned.test"),
+		proxyOptions({ httpsProxy: proxyUrl(proxy.port), noProxy: "pinned.test" }),
+	)
+	socket.destroy()
+	expect(proxy.connects).toEqual([])
+	expect(network.connectCalls[0]?.host).toBe("93.184.215.14")
+})
+
+it("a plain http target behind a proxy gets a forward-proxy socket and no CONNECT", async () => {
+	// Changed on purpose: plain http used CONNECT before, which Squid refuses for port 80.
+	const proxy = await startProxy()
+	proxy.route("plain.test", sink.port)
+	const { socket, forwardProxy } = await dial(
+		httpTarget("plain.test"),
+		proxyOptions({ httpProxy: `http://user:pass@127.0.0.1:${proxy.port}` }),
+	)
+	socket.destroy()
+	expect(forwardProxy).toEqual({ headers: { "Proxy-Authorization": "Basic dXNlcjpwYXNz" } })
+	expect(network.connectCalls).toEqual([{ host: "127.0.0.1", port: proxy.port }])
+	expect(proxy.connects).toEqual([])
+})
+
+it("a plain http target behind a proxy without credentials gets no proxy headers", async () => {
+	const proxy = await startProxy()
+	const { socket, forwardProxy } = await dial(
+		httpTarget("plain.test"),
+		proxyOptions({ httpProxy: proxyUrl(proxy.port) }),
+	)
+	socket.destroy()
+	expect(forwardProxy).toEqual({ headers: {} })
+})
+
+it("a secure target behind a proxy returns a tunnel, not a forward-proxy socket", async () => {
+	const proxy = await startProxy()
+	proxy.route("secure.test", sink.port)
+	const { socket, forwardProxy } = await dial(
+		httpsTarget("secure.test"),
+		proxyOptions({ httpsProxy: proxyUrl(proxy.port) }),
+	)
+	socket.destroy()
+	expect(forwardProxy).toBeUndefined()
+	expect(proxy.connects).toEqual(["secure.test:443"])
+})
+
+it("a direct connection has no forward-proxy headers", async () => {
+	network.setRecords("pinned.test", ["93.184.215.14"])
+	network.route("93.184.215.14", 80, sink.port)
+	const { socket, forwardProxy } = await dial(httpTarget("pinned.test"), directOptions())
+	socket.destroy()
+	expect(forwardProxy).toBeUndefined()
+})
+
+it("a plain http target behind a proxy is blocked when local DNS answers with a private address", async () => {
+	const proxy = await startProxy()
+	network.setRecords("inward.test", ["10.0.0.5"])
+	const error = await rejectionOf(dial(httpTarget("inward.test"), proxyOptions({ httpProxy: proxyUrl(proxy.port) })))
+	expect(error).toBeInstanceOf(EgressBlockedError)
+	expect(network.connectCalls).toEqual([])
+	expect(proxy.connections).toBe(0)
+})
+
+it("a plain http target behind a proxy applies hostname rules when local DNS fails", async () => {
+	const proxy = await startProxy()
+	const error = await rejectionOf(
+		dial(httpTarget("metadata.google.internal"), proxyOptions({ httpProxy: proxyUrl(proxy.port) })),
+	)
+	expect(error).toBeInstanceOf(EgressBlockedError)
+	expect(proxy.connections).toBe(0)
+})
+
+it("a plain http target behind a proxy uses the proxy when local DNS fails and no rule blocks it", async () => {
+	const proxy = await startProxy()
+	const { socket, forwardProxy } = await dial(
+		httpTarget("corp-only.test"),
+		proxyOptions({ httpProxy: proxyUrl(proxy.port) }),
+	)
+	socket.destroy()
+	expect(forwardProxy).toBeDefined()
+	expect(network.lookupCalls).toEqual(["corp-only.test"])
+})
+
+it("abort during the local DNS check behind a proxy rejects and never reaches the proxy", async () => {
+	const proxy = await startProxy()
+	const controller = new AbortController()
+	const error = await rejectionOf(
+		dial(
+			httpTarget("slow.test"),
+			directOptions({
+				proxyEnv: { httpProxy: proxyUrl(proxy.port) },
+				lookup: () => {
+					queueMicrotask(() => controller.abort())
+					return new Promise(() => {})
+				},
+				signal: controller.signal,
+			}),
+		),
+	)
+	expect(error).toMatchObject({ name: "AbortError" })
+	expect(proxy.connections).toBe(0)
+})
+
+it("a NO_PROXY match for a plain http target connects direct and is still checked", async () => {
+	const proxy = await startProxy()
+	network.setRecords("inward.test", ["10.0.0.5"])
+	const error = await rejectionOf(
+		dial(httpTarget("inward.test"), proxyOptions({ httpProxy: proxyUrl(proxy.port), noProxy: "inward.test" })),
+	)
+	expect(error).toBeInstanceOf(EgressBlockedError)
+	expect(proxy.connections).toBe(0)
+	expect(network.connectCalls).toEqual([])
+})
+
+it("a NO_PROXY CIDR match connects direct and is still checked", async () => {
+	const proxy = await startProxy()
+	const error = await rejectionOf(
+		dial(httpTarget("10.1.2.3"), proxyOptions({ httpProxy: proxyUrl(proxy.port), noProxy: "10.0.0.0/8" })),
+	)
+	expect(error).toBeInstanceOf(EgressBlockedError)
+	expect(proxy.connections).toBe(0)
+	expect(network.connectCalls).toEqual([])
+})
+
+it("a NO_PROXY match for a plain http target connects direct to the checked address", async () => {
+	const proxy = await startProxy()
+	network.setRecords("pinned.test", ["93.184.215.14"])
+	network.route("93.184.215.14", 80, sink.port)
+	const { socket, forwardProxy } = await dial(
+		httpTarget("pinned.test"),
+		proxyOptions({ httpProxy: proxyUrl(proxy.port), noProxy: "pinned.test" }),
+	)
+	socket.destroy()
+	expect(forwardProxy).toBeUndefined()
+	expect(proxy.connections).toBe(0)
+	expect(network.connectCalls).toEqual([{ host: "93.184.215.14", port: 80 }])
+})
+
+it("sends Proxy-Authorization from the proxy URL credentials", async () => {
+	const proxy = await startProxy()
+	proxy.route("secure.test", sink.port)
+	const { socket } = await dial(
+		httpsTarget("secure.test"),
+		proxyOptions({ httpsProxy: `http://user:pass@127.0.0.1:${proxy.port}` }),
+	)
+	socket.destroy()
+	expect(proxy.authHeaders).toEqual(["Basic dXNlcjpwYXNz"])
+})
+
+it("fails before connecting when proxy credentials cannot be decoded", async () => {
+	// Changed on purpose: a bare "%" is a config error found when the proxy URL is parsed, not a URIError.
+	const proxy = await startProxy()
+	const error = await rejectionOf(
+		dial(
+			httpsTarget("secure.test"),
+			proxyOptions({ httpsProxy: `http://%:pass@127.0.0.1:${proxy.port}`, httpsProxySource: "HTTPS_PROXY" }),
+		),
+	)
+	expect(error).toBeInstanceOf(ProxyConfigError)
+	// The exact text shows that no part of the credentials leaks into it.
+	expect((error as Error).message).toBe(
+		'HTTPS_PROXY has a proxy user name or password with invalid percent-encoding. Write a literal "%" as "%25".',
+	)
+	expect(network.lookupCalls).toEqual([])
+	expect(network.connectCalls).toEqual([])
+	expect(proxy.connections).toBe(0)
+})
+
+it("fails when the upstream proxy refuses the CONNECT", async () => {
+	const proxy = await startProxy()
+	proxy.respondWith(407)
+	const error = await rejectionOf(dial(httpsTarget("refused.test"), proxyOptions({ httpsProxy: proxyUrl(proxy.port) })))
+	expect(error).toBeInstanceOf(Error)
+	expect((error as Error).message).toContain(
+		"Upstream proxy refused CONNECT to refused.test:443: HTTP/1.1 407 Proxy Authentication Required",
+	)
+})
+
+it("rejects an https:// upstream proxy URL, names the variable and never connects", async () => {
+	const error = await rejectionOf(
+		dial(
+			httpsTarget("secure.test"),
+			proxyOptions({ httpsProxy: "https://user:secret@proxy.test:8443", httpsProxySource: "HTTPS_PROXY" }),
+		),
+	)
+	expect(error).toBeInstanceOf(ProxyConfigError)
+	expect((error as Error).message).toBe(
+		'HTTPS_PROXY uses the unsupported proxy scheme "https://". Only plain HTTP proxies are supported. Use the form http://host:port.',
+	)
+	expect((error as Error).message).not.toContain("secret")
+	expect(network.lookupCalls).toEqual([])
+	expect(network.connectCalls).toEqual([])
+})
+
+it("connects to a scheme-less proxy value as an http:// proxy", async () => {
+	const proxy = await startProxy()
+	proxy.route("secure.test", sink.port)
+	const { socket } = await dial(
+		httpsTarget("secure.test"),
+		proxyOptions({ httpsProxy: `user:pass@127.0.0.1:${proxy.port}` }),
+	)
+	socket.destroy()
+	expect(proxy.connects).toEqual(["secure.test:443"])
+	expect(proxy.authHeaders).toEqual(["Basic dXNlcjpwYXNz"])
+})
+
+describe("direct connection race", () => {
+	const V6_A = "2606:4700::1111"
+	const V6_B = "2606:4700::1001"
+	const V4_A = "93.184.215.14"
+	const V4_B = "93.184.215.15"
+
+	type Behavior = "hang" | "refuse" | "sink"
+
+	function raceNetwork(behaviors: Record<string, Behavior | { refuseCode: string }>) {
+		const calls: string[] = []
+		const sockets = new Map<string, net.Socket>()
+		const connect = (target: { host: string; port: number }) => {
+			calls.push(target.host)
+			const behavior = behaviors[target.host]
+			let socket: net.Socket
+			if (behavior === "sink") {
+				socket = net.connect({ host: "127.0.0.1", port: sink.port })
+			} else {
+				// An unconnected socket never emits "connect", like a blackholed address.
+				socket = new net.Socket()
+				if (behavior !== "hang") {
+					const code = behavior === "refuse" ? "ECONNREFUSED" : behavior.refuseCode
+					setImmediate(() => socket.emit("error", Object.assign(new Error(`connect ${code} ${target.host}`), { code })))
+				}
+			}
+			sockets.set(target.host, socket)
+			return socket
+		}
+		return { calls, sockets, connect }
+	}
+
+	function lookupOf(...addresses: string[]) {
+		return async () => addresses.map((address) => ({ address, family: net.isIP(address) }))
+	}
+
+	it("makes only one attempt when the first address connects", async () => {
+		const race = raceNetwork({ [V6_A]: "sink", [V4_A]: "sink" })
+		const { socket } = await dial(
+			httpTarget("dual.test"),
+			directOptions({ lookup: lookupOf(V6_A, V4_A), connect: race.connect, attemptDelayMs: 1000 }),
+		)
+		socket.destroy()
+		expect(race.calls).toEqual([V6_A])
+	})
+
+	it("starts IPv4 after the delay when IPv6 never answers and destroys the hung socket", async () => {
+		const race = raceNetwork({ [V6_A]: "hang", [V4_A]: "sink" })
+		const started = Date.now()
+		const { socket } = await dial(
+			httpTarget("dual.test"),
+			directOptions({ lookup: lookupOf(V6_A, V4_A), connect: race.connect, attemptDelayMs: 30 }),
+		)
+		const elapsed = Date.now() - started
+		expect(race.calls).toEqual([V6_A, V4_A])
+		expect(socket).toBe(race.sockets.get(V4_A))
+		expect(socket.destroyed).toBe(false)
+		expect(race.sockets.get(V6_A)?.destroyed).toBe(true)
+		expect(elapsed).toBeGreaterThanOrEqual(25)
+		socket.destroy()
+	})
+
+	it("starts the next attempt at once when an attempt fails", async () => {
+		const race = raceNetwork({ [V6_A]: "refuse", [V4_A]: "sink" })
+		// The delay is longer than the test timeout, so only the failure can start the second attempt.
+		const { socket } = await dial(
+			httpTarget("dual.test"),
+			directOptions({
+				lookup: lookupOf(V6_A, V4_A),
+				connect: race.connect,
+				attemptDelayMs: 60_000,
+			}),
+		)
+		socket.destroy()
+		expect(race.calls).toEqual([V6_A, V4_A])
+		expect(race.sockets.get(V6_A)?.destroyed).toBe(true)
+	})
+
+	it("rejects with the last error when every attempt fails", async () => {
+		const race = raceNetwork({
+			[V6_A]: { refuseCode: "EHOSTUNREACH" },
+			[V4_A]: { refuseCode: "ENETUNREACH" },
+			[V6_B]: { refuseCode: "ECONNREFUSED" },
+		})
+		const error = await rejectionOf(
+			dial(
+				httpTarget("down.test"),
+				directOptions({
+					lookup: lookupOf(V6_A, V6_B, V4_A),
+					connect: race.connect,
+					attemptDelayMs: 60_000,
+				}),
+			),
+		)
+		expect(error).toMatchObject({ code: "ECONNREFUSED" })
+		expect(race.calls).toEqual([V6_A, V4_A, V6_B])
+		for (const socket of race.sockets.values()) expect(socket.destroyed).toBe(true)
+	})
+
+	it("rejects with the error of the attempt that failed last", async () => {
+		const race = raceNetwork({ [V6_A]: "hang", [V4_A]: "refuse" })
+		const controller = new AbortController()
+		const pending = dial(
+			httpTarget("down.test"),
+			directOptions({
+				lookup: lookupOf(V6_A, V4_A),
+				connect: race.connect,
+				attemptDelayMs: 5,
+				signal: controller.signal,
+			}),
+		)
+		// The hung IPv6 attempt keeps the race open after IPv4 fails.
+		await sleep(40)
+		expect(race.calls).toEqual([V6_A, V4_A])
+		race.sockets.get(V6_A)?.emit("error", Object.assign(new Error("connect ETIMEDOUT"), { code: "ETIMEDOUT" }))
+		const error = await rejectionOf(pending)
+		expect(error).toMatchObject({ code: "ETIMEDOUT" })
+	})
+
+	it("abort during the race destroys every pending socket", async () => {
+		const race = raceNetwork({ [V6_A]: "hang", [V4_A]: "hang" })
+		const controller = new AbortController()
+		const pending = dial(
+			httpTarget("dual.test"),
+			directOptions({
+				lookup: lookupOf(V6_A, V4_A),
+				connect: race.connect,
+				attemptDelayMs: 5,
+				signal: controller.signal,
+			}),
+		)
+		await sleep(40)
+		expect(race.calls).toEqual([V6_A, V4_A])
+		controller.abort()
+		const error = await rejectionOf(pending)
+		expect(error).toBeInstanceOf(DOMException)
+		expect(error).toMatchObject({ name: "AbortError" })
+		expect(race.sockets.get(V6_A)?.destroyed).toBe(true)
+		expect(race.sockets.get(V4_A)?.destroyed).toBe(true)
+	})
+
+	it("interleaves families starting with the first answer's family", async () => {
+		const v6First = raceNetwork({ [V6_A]: "refuse", [V6_B]: "refuse", [V4_A]: "refuse", [V4_B]: "refuse" })
+		await rejectionOf(
+			dial(
+				httpTarget("many.test"),
+				directOptions({
+					lookup: lookupOf(V6_A, V6_B, V4_A, V4_B),
+					connect: v6First.connect,
+					attemptDelayMs: 60_000,
+				}),
+			),
+		)
+		expect(v6First.calls).toEqual([V6_A, V4_A, V6_B, V4_B])
+
+		const v4First = raceNetwork({ [V6_A]: "refuse", [V6_B]: "refuse", [V4_A]: "refuse" })
+		await rejectionOf(
+			dial(
+				httpTarget("many.test"),
+				directOptions({
+					lookup: lookupOf(V4_A, V6_A, V6_B),
+					connect: v4First.connect,
+					attemptDelayMs: 60_000,
+				}),
+			),
+		)
+		expect(v4First.calls).toEqual([V4_A, V6_A, V6_B])
+	})
+
+	it("a single address makes one attempt and waits for it past the delay", async () => {
+		const race = raceNetwork({ [V4_A]: "hang" })
+		const pending = dial(
+			httpTarget(V4_A),
+			directOptions({ lookup: lookupOf(), connect: race.connect, attemptDelayMs: 5 }),
+		)
+		await sleep(40)
+		race.sockets.get(V4_A)?.emit("error", Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }))
+		const error = await rejectionOf(pending)
+		expect(error).toMatchObject({ code: "ECONNREFUSED" })
+		expect(race.calls).toEqual([V4_A])
+	})
+
+	it("a connect function that throws counts as a failed attempt", async () => {
+		const race = raceNetwork({ [V4_A]: "sink" })
+		const calls: string[] = []
+		const { socket } = await dial(
+			httpTarget("dual.test"),
+			directOptions({
+				lookup: lookupOf(V6_A, V4_A),
+				connect: (target) => {
+					calls.push(target.host)
+					if (target.host === V6_A) throw new Error("EAFNOSUPPORT")
+					return race.connect(target)
+				},
+				attemptDelayMs: 60_000,
+			}),
+		)
+		socket.destroy()
+		expect(calls).toEqual([V6_A, V4_A])
+	})
+})
+
+it("an already-aborted signal on the direct path rejects before DNS or connect", async () => {
+	network.setRecords("pinned.test", ["93.184.215.14"])
+	network.route("93.184.215.14", 80, sink.port)
+	const controller = new AbortController()
+	controller.abort()
+	const error = await rejectionOf(dial(httpTarget("pinned.test"), directOptions({ signal: controller.signal })))
+	expect(error).toBeInstanceOf(DOMException)
+	expect(error).toMatchObject({ name: "AbortError" })
+	expect(network.lookupCalls).toEqual([])
+	expect(network.connectCalls).toEqual([])
+	expect(sink.connections).toBe(0)
+})
+
+describe("upstream proxy connect", () => {
+	const PROXY_PORT = 3128
+
+	function proxyDial(connect: DialOptions["connect"], signal?: AbortSignal) {
+		return dial(
+			httpsTarget("corp-only.test"),
+			directOptions({ proxyEnv: { httpsProxy: proxyUrl(PROXY_PORT) }, connect, signal }),
+		)
+	}
+
+	it("an already-aborted signal rejects before the proxy is dialed", async () => {
+		const calls: Array<{ host: string; port: number }> = []
+		const controller = new AbortController()
+		controller.abort()
+		const error = await rejectionOf(
+			proxyDial((target) => {
+				calls.push(target)
+				return new net.Socket()
+			}, controller.signal),
+		)
+		expect(error).toMatchObject({ name: "AbortError" })
+		expect(calls).toEqual([])
+	})
+
+	it("abort while the proxy connect is pending destroys the socket", async () => {
+		const pendingSocket = new net.Socket()
+		const calls: Array<{ host: string; port: number }> = []
+		const controller = new AbortController()
+		const error = await rejectionOf(
+			proxyDial((target) => {
+				calls.push(target)
+				queueMicrotask(() => controller.abort())
+				return pendingSocket
+			}, controller.signal),
+		)
+		expect(error).toBeInstanceOf(DOMException)
+		expect(error).toMatchObject({ name: "AbortError" })
+		expect(pendingSocket.destroyed).toBe(true)
+		expect(calls).toEqual([{ host: "127.0.0.1", port: PROXY_PORT }])
+	})
+
+	it("abort fired inside the connect call destroys the returned socket", async () => {
+		const pendingSocket = new net.Socket()
+		const controller = new AbortController()
+		const error = await rejectionOf(
+			proxyDial(() => {
+				controller.abort()
+				return pendingSocket
+			}, controller.signal),
+		)
+		expect(error).toMatchObject({ name: "AbortError" })
+		expect(pendingSocket.destroyed).toBe(true)
+	})
+
+	it("a proxy connect error destroys the socket and rejects with that error", async () => {
+		const failingSocket = new net.Socket()
+		const error = await rejectionOf(
+			proxyDial(() => {
+				setImmediate(() =>
+					failingSocket.emit("error", Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })),
+				)
+				return failingSocket
+			}),
+		)
+		expect(error).toMatchObject({ code: "ECONNREFUSED" })
+		expect(failingSocket.destroyed).toBe(true)
+	})
+
+	it("a connect function that throws rejects with the thrown error", async () => {
+		const thrown = new Error("EAFNOSUPPORT")
+		const error = await rejectionOf(
+			proxyDial(() => {
+				throw thrown
+			}),
+		)
+		expect(error).toBe(thrown)
+	})
+})
+
+describe("connectChecked", () => {
+	it("rejects with a clear error when there are no addresses", async () => {
+		const calls: string[] = []
+		const error = await rejectionOf(
+			connectChecked([], 80, {
+				connect: (target) => {
+					calls.push(target.host)
+					return new net.Socket()
+				},
+				attemptDelayMs: 5,
+			}),
+		)
+		expect(error).toBeInstanceOf(Error)
+		expect((error as Error).message).toBe("No addresses to connect to on port 80")
+		expect(calls).toEqual([])
+	})
+})
+
+function directOptions(overrides: Partial<DialOptions> = {}): DialOptions {
+	return { policy: PUBLIC_ONLY, proxyEnv: {}, lookup: network.lookup, connect: network.connect, ...overrides }
+}
+
+function proxyOptions(proxyEnv: DialOptions["proxyEnv"]): DialOptions {
+	return directOptions({ proxyEnv })
+}
+
+function httpTarget(host: string): DialTarget {
+	return { host, port: 80, secure: false }
+}
+
+function httpsTarget(host: string): DialTarget {
+	return { host, port: 443, secure: true }
+}
+
+async function startProxy() {
+	const proxy = await startFakeUpstreamProxy()
+	closers.push(proxy.close)
+	return proxy
+}
+
+async function startPayloadProxy(): Promise<{ port: number }> {
+	const sockets = new Set<net.Socket>()
+	const server = net.createServer((socket) => {
+		sockets.add(socket)
+		socket.once("close", () => sockets.delete(socket))
+		socket.once("data", () => {
+			socket.write("HTTP/1.1 200 Connection Established\r\n\r\nEARLY")
+			setImmediate(() => socket.end("LATE"))
+		})
+	})
+	const port = await listenOnLoopback(server)
+	closers.push(async () => {
+		for (const socket of sockets) socket.destroy()
+		await new Promise<void>((resolve, reject) => {
+			server.close((error) => (error ? reject(error) : resolve()))
+		})
+	})
+	return { port }
+}
+
+function canonical(host: string): string {
+	return new URL(`http://${host}/`).hostname.replace(/^\[(.*)\]$/, "$1")
+}
+
+async function request(socket: net.Socket, path: string): Promise<string> {
+	return new Promise((resolve, reject) => {
+		let response = ""
+		socket.setEncoding("utf8")
+		socket.on("data", (chunk) => {
+			response += chunk
+		})
+		socket.once("end", () => resolve(response))
+		socket.once("error", reject)
+		socket.write(`GET ${path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n`)
+		socket.resume()
+	})
+}

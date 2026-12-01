@@ -26,6 +26,10 @@ vi.mock("./url-validator.js", () => ({
 	validateURL: vi.fn(),
 }))
 
+vi.mock("./egress-setting.js", () => ({
+	readEgressPolicy: vi.fn(),
+}))
+
 vi.mock("./content-converter.js", () => ({
 	convertContent: vi.fn(),
 }))
@@ -33,9 +37,15 @@ vi.mock("./content-converter.js", () => ({
 import { getBrowser } from "./browser-pool.js"
 import { cacheGet, cacheSet } from "./cache.js"
 import { convertContent } from "./content-converter.js"
+import { OPT_IN_HINT } from "./egress/errors.js"
+import type { EgressPolicy } from "./egress/policy.js"
+import { readEgressPolicy } from "./egress-setting.js"
 import { executeWebFetch } from "./execute-handler.js"
 import { fetchPage } from "./page-fetcher.js"
 import { validateURL } from "./url-validator.js"
+
+const PUBLIC_ONLY: EgressPolicy = { allowPrivateNetworks: false }
+const PRIVATE_NETWORKS: EgressPolicy = { allowPrivateNetworks: true }
 
 const cacheGetMock = cacheGet as unknown as MockInstance
 const cacheSetMock = cacheSet as unknown as MockInstance
@@ -46,6 +56,7 @@ beforeEach(() => {
 	vi.mocked(cacheGet).mockReset().mockReturnValue(undefined)
 	vi.mocked(cacheSet).mockReset()
 	vi.mocked(fetchPage).mockReset()
+	vi.mocked(readEgressPolicy).mockReset().mockReturnValue(PUBLIC_ONLY)
 	vi.mocked(getBrowser).mockReset().mockResolvedValue(null)
 	vi.mocked(validateURL)
 		.mockReset()
@@ -74,23 +85,29 @@ function mockFetchResult(
 
 describe("executeWebFetch", () => {
 	describe("redirect revalidation", () => {
-		it("rejects a redirect whose final URL resolves to a private or metadata address", async () => {
-			// The pre-fetch validateURL only covers the requested URL; fetchPage
-			// follows redirects, so the final URL must be revalidated before
-			// serving the body.
-			fetchPageMock.mockResolvedValue(
-				mockFetchResult("metadata payload", { finalURL: "http://169.254.169.254/latest/meta-data/" }),
-			)
-			vi.mocked(validateURL)
-				.mockReturnValueOnce({ valid: true, url: new URL("https://example.com/") })
-				.mockReturnValueOnce({ valid: false, error: "URL resolves to a private or metadata address" })
+		it("returns a blocked redirect message from the fetcher unchanged and does not cache it", async () => {
+			// The dialer checks every redirect hop, so the fetcher already fails with the redirect form.
+			const { FetchError } = await import("./page-fetcher.js")
+			const finalURL = "http://169.254.169.254/latest/meta-data/"
+			const msg = `redirect to "${finalURL}" blocked: 169.254.169.254 (link-local / cloud metadata).\nweb_fetch never reaches this address.`
+			fetchPageMock.mockRejectedValue(new FetchError(msg, "blocked"))
 
 			const result = await executeWebFetch({ url: "https://example.com/" })
 
-			expect(result.content[0].text).toBe(
-				"Error: redirect target blocked: URL resolves to a private or metadata address",
-			)
+			expect(result.content[0].text).toBe(`Error: ${msg}`)
+			expect(result.content[0].text).not.toContain(OPT_IN_HINT)
 			expect(cacheSetMock).not.toHaveBeenCalled()
+		})
+
+		it("validates only the requested URL, not the final URL after redirects", async () => {
+			fetchPageMock.mockResolvedValue(
+				mockFetchResult("<p>Hello</p>", { finalURL: "https://other.example.com/landing" }),
+			)
+
+			await executeWebFetch({ url: "https://example.com/" })
+
+			expect(validateURL).toHaveBeenCalledOnce()
+			expect(validateURL).toHaveBeenCalledWith("https://example.com/", PUBLIC_ONLY)
 		})
 
 		it("serves the body when the redirect target passes validation", async () => {
@@ -106,13 +123,79 @@ describe("executeWebFetch", () => {
 		})
 	})
 
+	describe("policy enforcement", () => {
+		it("a blocked input URL returns the policy message", async () => {
+			vi.mocked(validateURL).mockReturnValue({
+				valid: false,
+				error: `Blocked: 10.0.0.5 (private network).\n${OPT_IN_HINT}`,
+			})
+
+			const result = await executeWebFetch({ url: "http://10.0.0.5/" })
+
+			expect(result.content[0].text).toBe(`Error: Blocked: 10.0.0.5 (private network).\n${OPT_IN_HINT}`)
+			expect(fetchPageMock).not.toHaveBeenCalled()
+		})
+
+		it("a blocked fetch returns the policy message", async () => {
+			const { FetchError } = await import("./page-fetcher.js")
+			const msg = `Blocked: 10.0.0.5 (private network).\n${OPT_IN_HINT}`
+			fetchPageMock.mockRejectedValue(new FetchError(msg, "blocked"))
+
+			const result = await executeWebFetch({ url: "http://10.0.0.5/" })
+
+			expect(result.content[0].text).toBe(`Error: ${msg}`)
+		})
+
+		it("the cache key includes the opt-in state", async () => {
+			vi.mocked(readEgressPolicy).mockReturnValue(PRIVATE_NETWORKS)
+			fetchPageMock.mockResolvedValue(mockFetchResult("<p>Hello</p>"))
+			convertContentMock.mockReturnValue("Hello")
+
+			await executeWebFetch({ url: "https://example.com/" })
+
+			expect(cacheGetMock).toHaveBeenCalledWith("https://example.com/", "markdown", PRIVATE_NETWORKS)
+			expect(cacheSetMock).toHaveBeenCalledWith(
+				"https://example.com/",
+				"markdown",
+				PRIVATE_NETWORKS,
+				expect.any(String),
+			)
+		})
+
+		it("reads the opt-in on every call", async () => {
+			vi.mocked(readEgressPolicy).mockReturnValueOnce(PUBLIC_ONLY).mockReturnValueOnce(PRIVATE_NETWORKS)
+			fetchPageMock.mockResolvedValue(mockFetchResult("<p>Hello</p>"))
+
+			await executeWebFetch({ url: "https://example.com/" })
+			await executeWebFetch({ url: "https://example.com/" })
+
+			expect(readEgressPolicy).toHaveBeenCalledTimes(2)
+			expect(validateURL).toHaveBeenNthCalledWith(1, "https://example.com/", PUBLIC_ONLY)
+			expect(validateURL).toHaveBeenNthCalledWith(2, "https://example.com/", PRIVATE_NETWORKS)
+			expect(fetchPageMock).toHaveBeenNthCalledWith(1, "https://example.com/", {
+				timeoutSeconds: undefined,
+				format: "markdown",
+				policy: PUBLIC_ONLY,
+			})
+			expect(fetchPageMock).toHaveBeenNthCalledWith(2, "https://example.com/", {
+				timeoutSeconds: undefined,
+				format: "markdown",
+				policy: PRIVATE_NETWORKS,
+			})
+		})
+	})
+
 	describe("timeout parameter", () => {
 		it("passes timeout to fetchPage when provided", async () => {
 			fetchPageMock.mockResolvedValue(mockFetchResult("<p>Hello</p>"))
 
 			await executeWebFetch({ url: "https://example.com/", timeout: 60 })
 
-			expect(fetchPageMock).toHaveBeenCalledWith("https://example.com/", { timeoutSeconds: 60, format: "markdown" })
+			expect(fetchPageMock).toHaveBeenCalledWith("https://example.com/", {
+				timeoutSeconds: 60,
+				format: "markdown",
+				policy: PUBLIC_ONLY,
+			})
 		})
 
 		it("clamps timeout values above 120 to 120", async () => {
@@ -120,7 +203,11 @@ describe("executeWebFetch", () => {
 
 			await executeWebFetch({ url: "https://example.com/", timeout: 300 })
 
-			expect(fetchPageMock).toHaveBeenCalledWith("https://example.com/", { timeoutSeconds: 120, format: "markdown" })
+			expect(fetchPageMock).toHaveBeenCalledWith("https://example.com/", {
+				timeoutSeconds: 120,
+				format: "markdown",
+				policy: PUBLIC_ONLY,
+			})
 		})
 
 		it("clamps timeout of exactly 121 to 120", async () => {
@@ -128,7 +215,11 @@ describe("executeWebFetch", () => {
 
 			await executeWebFetch({ url: "https://example.com/", timeout: 121 })
 
-			expect(fetchPageMock).toHaveBeenCalledWith("https://example.com/", { timeoutSeconds: 120, format: "markdown" })
+			expect(fetchPageMock).toHaveBeenCalledWith("https://example.com/", {
+				timeoutSeconds: 120,
+				format: "markdown",
+				policy: PUBLIC_ONLY,
+			})
 		})
 
 		it("passes through timeout values at or below 120", async () => {
@@ -136,7 +227,11 @@ describe("executeWebFetch", () => {
 
 			await executeWebFetch({ url: "https://example.com/", timeout: 120 })
 
-			expect(fetchPageMock).toHaveBeenCalledWith("https://example.com/", { timeoutSeconds: 120, format: "markdown" })
+			expect(fetchPageMock).toHaveBeenCalledWith("https://example.com/", {
+				timeoutSeconds: 120,
+				format: "markdown",
+				policy: PUBLIC_ONLY,
+			})
 		})
 
 		it("does not pass timeoutSeconds when timeout is not provided", async () => {
@@ -147,6 +242,7 @@ describe("executeWebFetch", () => {
 			expect(fetchPageMock).toHaveBeenCalledWith("https://example.com/", {
 				timeoutSeconds: undefined,
 				format: "markdown",
+				policy: PUBLIC_ONLY,
 			})
 		})
 
@@ -338,9 +434,10 @@ describe("executeWebFetch", () => {
 			await executeWebFetch({ url: "https://example.com/" })
 
 			expect(cacheSetMock).toHaveBeenCalledOnce()
-			const [url, format, output] = cacheSetMock.mock.calls[0]
+			const [url, format, policy, output] = cacheSetMock.mock.calls[0]
 			expect(url).toBe("https://example.com/")
 			expect(format).toBe("markdown")
+			expect(policy).toBe(PUBLIC_ONLY)
 			expect(output).toContain("Cache: hit")
 			expect(output).not.toContain("Cache: miss")
 		})
@@ -360,7 +457,7 @@ describe("executeWebFetch", () => {
 
 			await executeWebFetch({ url: "https://example.com/", format: "text" })
 
-			expect(cacheSetMock).toHaveBeenCalledWith("https://example.com/", "text", expect.any(String))
+			expect(cacheSetMock).toHaveBeenCalledWith("https://example.com/", "text", PUBLIC_ONLY, expect.any(String))
 		})
 
 		it("checks cache with the correct format key", async () => {
@@ -370,7 +467,7 @@ describe("executeWebFetch", () => {
 
 			await executeWebFetch({ url: "https://example.com/", format: "html" })
 
-			expect(cacheGetMock).toHaveBeenCalledWith("https://example.com/", "html")
+			expect(cacheGetMock).toHaveBeenCalledWith("https://example.com/", "html", PUBLIC_ONLY)
 		})
 
 		it("does not check cache when URL validation fails", async () => {
@@ -395,7 +492,7 @@ describe("executeWebFetch", () => {
 			expect(text).toContain("Status: Cache: miss — retry later")
 
 			// Cached output has Cache: hit in metadata but body is untouched
-			const [, , cachedOutput] = cacheSetMock.mock.calls[0]
+			const [, , , cachedOutput] = cacheSetMock.mock.calls[0]
 			expect(cachedOutput).toContain("Cache: hit")
 			expect(cachedOutput).toContain("Status: Cache: miss — retry later")
 		})
