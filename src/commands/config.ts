@@ -3,6 +3,7 @@ import {
 	loadConfig,
 	normalizeLanguageSetting,
 	normalizeTuiTimezone,
+	projectConfigHasWebFetchAllowPrivateNetworks,
 	readTelemetryConfig,
 	readWebFetchAllowPrivateNetworksSetting,
 	writeLanguage,
@@ -38,6 +39,8 @@ interface WritableKeyDef<T = number | string | boolean> {
 	formatWritten?: (key: string, value: T) => string
 	/** Optional display sourced outside the merged config. */
 	readDisplay?: () => string
+	/** Optional warning printed to stderr after `get`, for state the display line cannot show. */
+	warnOnGet?: () => string | undefined
 	describeValue: string
 	defaultDisplay: string
 }
@@ -86,6 +89,10 @@ const WRITABLE_KEYS: Record<string, WritableKeyDef> = {
 			if (setting === undefined) return "off (default)"
 			return `${setting ? "on" : "off"} (from global config)`
 		},
+		warnOnGet: () =>
+			ignoredProjectWebFetchWarning(" Use `kimchi config set webFetch.allowPrivateNetworks <on|off>` instead."),
+		// The user just ran `config set`, so do not suggest it again.
+		warnIfShadowed: () => ignoredProjectWebFetchWarning(""),
 		describeValue: 'a switch such as "on" or "off"',
 		defaultDisplay: "off (default)",
 	}),
@@ -110,6 +117,13 @@ const WRITABLE_KEYS: Record<string, WritableKeyDef> = {
 		describeValue: 'a language name or code such as "ko", "Korean" or "fr", or "auto" to mirror the user',
 		defaultDisplay: "unset (replies in the language you write in)",
 	}),
+}
+
+// A project config must not lower the web_fetch policy, so the key is read
+// only from the global config. Without this note a project value looks broken.
+function ignoredProjectWebFetchWarning(suffix: string): string | undefined {
+	if (!projectConfigHasWebFetchAllowPrivateNetworks(process.cwd())) return undefined
+	return `warning: this project's .kimchi/config.json sets webFetch.allowPrivateNetworks, which is ignored. Only the global config is read, so a project cannot change this setting.${suffix}`
 }
 
 /**
@@ -278,6 +292,8 @@ function handleGet(args: string[]): number {
 	}
 	if (def.readDisplay) {
 		console.log(`${key}: ${def.readDisplay()}`)
+		const warning = def.warnOnGet?.()
+		if (warning) console.error(warning)
 		return 0
 	}
 	// Dot-walk the merged config — project config (trusted) wins over global.

@@ -1393,6 +1393,17 @@ export function readWebFetchAllowPrivateNetworksSetting(configPath: string = KIM
 	return typeof value === "boolean" ? value : undefined
 }
 
+/**
+ * True when the project .kimchi/config.json under `cwd` has the key, with any
+ * value. The key is never read from there, so `kimchi config` can say why a
+ * value set in the project has no effect.
+ */
+export function projectConfigHasWebFetchAllowPrivateNetworks(cwd: string): boolean {
+	const webFetch = readConfigObject(resolve(cwd, ".kimchi", "config.json"))?.webFetch
+	if (!webFetch || typeof webFetch !== "object" || Array.isArray(webFetch)) return false
+	return Object.hasOwn(webFetch, "allowPrivateNetworks")
+}
+
 export function readWebFetchAllowPrivateNetworks(configPath: string = KIMCHI_CONFIG_PATH): boolean {
 	return readWebFetchAllowPrivateNetworksSetting(configPath) === true
 }

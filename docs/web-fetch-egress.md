@@ -81,7 +81,9 @@ because they are never a useful target.
 
 The setting is read only from the global config (`~/.config/kimchi/config.json`,
 key `webFetch.allowPrivateNetworks`). A value in a project
-`.kimchi/config.json` is ignored, without a warning. A cloned repository must
+`.kimchi/config.json` is ignored. `kimchi config get` and `kimchi config set`
+for this key print a warning when the project config in the current folder
+sets it, so the user knows why that value has no effect. A cloned repository must
 not be able to lower this policy, even after the user trusts the project
 folder (see [project-trust.md](project-trust.md)).
 

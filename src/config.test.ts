@@ -18,6 +18,7 @@ import {
 	MAX_LANGUAGE_SETTING_LENGTH,
 	normalizeLanguageSetting,
 	normalizeTuiTimezone,
+	projectConfigHasWebFetchAllowPrivateNetworks,
 	RETRY_DEFAULTS,
 	readApiKeyFromConfigFile,
 	readClaudeCodeInstructionsNoticeSeenAt,
@@ -824,6 +825,49 @@ describe("webFetch.allowPrivateNetworks config", () => {
 
 		writeFileSync(configPath, "{not json")
 		expect(readWebFetchAllowPrivateNetworksSetting(configPath)).toBeUndefined()
+	})
+
+	describe("projectConfigHasWebFetchAllowPrivateNetworks", () => {
+		const writeProjectConfig = (content: string) => {
+			mkdirSync(join(tempDir, ".kimchi"), { recursive: true })
+			writeFileSync(join(tempDir, ".kimchi", "config.json"), content)
+		}
+
+		it("is false when the project has no .kimchi/config.json", () => {
+			expect(projectConfigHasWebFetchAllowPrivateNetworks(tempDir)).toBe(false)
+		})
+
+		it("is false when the project config does not have the key", () => {
+			writeProjectConfig(JSON.stringify({ language: "fr" }))
+			expect(projectConfigHasWebFetchAllowPrivateNetworks(tempDir)).toBe(false)
+
+			writeProjectConfig(JSON.stringify({ webFetch: {} }))
+			expect(projectConfigHasWebFetchAllowPrivateNetworks(tempDir)).toBe(false)
+		})
+
+		it("is true for any value of the key, not only a boolean", () => {
+			for (const value of [true, false, "true", null]) {
+				writeProjectConfig(JSON.stringify({ webFetch: { allowPrivateNetworks: value } }))
+				expect(projectConfigHasWebFetchAllowPrivateNetworks(tempDir)).toBe(true)
+			}
+		})
+
+		it("is false when webFetch is not an object", () => {
+			for (const webFetch of [true, ["allowPrivateNetworks"], null, "x"]) {
+				writeProjectConfig(JSON.stringify({ webFetch }))
+				expect(projectConfigHasWebFetchAllowPrivateNetworks(tempDir)).toBe(false)
+			}
+		})
+
+		it("is false for a malformed project config file", () => {
+			writeProjectConfig("{not json")
+			expect(projectConfigHasWebFetchAllowPrivateNetworks(tempDir)).toBe(false)
+		})
+
+		it("does not read the global config path", () => {
+			writeFileSync(configPath, JSON.stringify({ webFetch: { allowPrivateNetworks: true } }))
+			expect(projectConfigHasWebFetchAllowPrivateNetworks(tempDir)).toBe(false)
+		})
 	})
 
 	it("writeWebFetchAllowPrivateNetworks writes the key and keeps other keys", () => {

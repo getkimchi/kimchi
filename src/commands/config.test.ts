@@ -11,6 +11,7 @@ vi.mock("../config.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../config.js")>()),
 	readTelemetryConfig: vi.fn(),
 	readWebFetchAllowPrivateNetworksSetting: vi.fn(),
+	projectConfigHasWebFetchAllowPrivateNetworks: vi.fn(),
 	writeTelemetryEnabled: vi.fn(),
 	writeWebFetchAllowPrivateNetworks: vi.fn(),
 	writeTuiWheelScrollLines: vi.fn(),
@@ -35,6 +36,7 @@ vi.mock("../telemetry-policy.js", () => telemetryPolicyMock)
 
 import {
 	loadConfig,
+	projectConfigHasWebFetchAllowPrivateNetworks,
 	readTelemetryConfig,
 	readWebFetchAllowPrivateNetworksSetting,
 	writeLanguage,
@@ -561,6 +563,7 @@ describe("kimchi config set/get webFetch.allowPrivateNetworks", () => {
 	beforeEach(() => {
 		vi.clearAllMocks()
 		vi.mocked(readWebFetchAllowPrivateNetworksSetting).mockReturnValue(undefined)
+		vi.mocked(projectConfigHasWebFetchAllowPrivateNetworks).mockReturnValue(false)
 		vi.spyOn(console, "log").mockImplementation(() => {})
 		vi.spyOn(console, "error").mockImplementation(() => {})
 	})
@@ -620,6 +623,44 @@ describe("kimchi config set/get webFetch.allowPrivateNetworks", () => {
 
 		expect(await runConfig(["get", "webFetch.allowPrivateNetworks"])).toBe(0)
 		expect(console.log).toHaveBeenCalledWith("webFetch.allowPrivateNetworks: off (from global config)")
+	})
+
+	const ignoredProjectWarning =
+		"warning: this project's .kimchi/config.json sets webFetch.allowPrivateNetworks, which is ignored. Only the global config is read, so a project cannot change this setting."
+	const ignoredProjectWarningOnGet = `${ignoredProjectWarning} Use \`kimchi config set webFetch.allowPrivateNetworks <on|off>\` instead.`
+
+	it("get warns when the project config sets the ignored key", async () => {
+		vi.mocked(projectConfigHasWebFetchAllowPrivateNetworks).mockReturnValue(true)
+
+		expect(await runConfig(["get", "webFetch.allowPrivateNetworks"])).toBe(0)
+		expect(console.log).toHaveBeenCalledWith("webFetch.allowPrivateNetworks: off (default)")
+		expect(console.error).toHaveBeenCalledWith(ignoredProjectWarningOnGet)
+		expect(projectConfigHasWebFetchAllowPrivateNetworks).toHaveBeenCalledWith(process.cwd())
+	})
+
+	it("get prints no warning when the project config does not set the key", async () => {
+		expect(await runConfig(["get", "webFetch.allowPrivateNetworks"])).toBe(0)
+		expect(console.error).not.toHaveBeenCalled()
+	})
+
+	it("set warns after the write when the project config sets the ignored key", async () => {
+		vi.mocked(projectConfigHasWebFetchAllowPrivateNetworks).mockReturnValue(true)
+
+		expect(await runConfig(["set", "webFetch.allowPrivateNetworks", "on"])).toBe(0)
+		expect(writeWebFetchAllowPrivateNetworks).toHaveBeenCalledWith(true)
+		expect(console.error).toHaveBeenCalledWith(ignoredProjectWarning)
+	})
+
+	it("set prints no warning when the project config does not set the key", async () => {
+		expect(await runConfig(["set", "webFetch.allowPrivateNetworks", "off"])).toBe(0)
+		expect(console.error).not.toHaveBeenCalled()
+	})
+
+	it("an invalid set value does not check the project config", async () => {
+		vi.mocked(projectConfigHasWebFetchAllowPrivateNetworks).mockReturnValue(true)
+
+		expect(await runConfig(["set", "webFetch.allowPrivateNetworks", "sometimes"])).toBe(2)
+		expect(console.error).not.toHaveBeenCalledWith(expect.stringContaining(ignoredProjectWarning))
 	})
 })
 
