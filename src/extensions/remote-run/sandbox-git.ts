@@ -2,7 +2,7 @@
  * Deterministic remote git execution for the PR-first flow.
  *
  * Runs `git -C <cwd> <args...>` on the sandbox over the sandbox-ssh
- * transport (teleport/provisioning/sandbox-ssh.ts: one ssh policy, the proxy
+ * transport (sandbox/provisioning/sandbox-ssh.ts: one ssh policy, the proxy
  * auth env, and the per-call known_hosts session). Every review-phase
  * git observation (stat/diff/status) and the consent-gated push go through
  * here.
@@ -30,19 +30,19 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process"
 import type { BearerCredentials } from "../../auth/gateway-credentials.js"
 import { authenticateWorkspace } from "../../sandbox/cloud/auth.js"
-import { WorkerClient } from "../../sandbox/worker/client.js"
-import { getSession } from "../../sandbox/worker/sessions.js"
-import type { RemoteSessionMeta } from "../agents/manager/remote-agent-runner.js"
-import { readE2eSeam } from "../e2e-seam.js"
-import { SANDBOX_USER } from "../teleport/provisioning/constants.js"
-import { buildProxyCommand } from "../teleport/provisioning/proxy-command.js"
+import { SANDBOX_USER } from "../../sandbox/provisioning/constants.js"
+import { buildProxyCommand } from "../../sandbox/provisioning/proxy-command.js"
 import {
 	buildSshArgv,
 	buildSshCommandString,
 	buildSshProxyEnv,
 	shellQuote,
 	withSshSession,
-} from "../teleport/provisioning/sandbox-ssh.js"
+} from "../../sandbox/provisioning/sandbox-ssh.js"
+import { WorkerClient } from "../../sandbox/worker/client.js"
+import { getSession } from "../../sandbox/worker/sessions.js"
+import type { RemoteSessionMeta } from "../agents/manager/remote-agent-runner.js"
+import { readE2eSeam } from "../e2e-seam.js"
 
 /** Connection parameters for sandbox-side git over SSH. Resolve once, reuse. */
 export interface SandboxGitConnection {
@@ -67,7 +67,7 @@ export interface RunSandboxGitOptions {
 	timeoutMs?: number
 	/** Fired with each stdout chunk as it arrives (streaming diff viewer). */
 	onStdoutChunk?: (chunk: string) => void
-	/** Override path to the vendored teleport-proxy.js. Tests inject a stub. */
+	/** Override the SSH ProxyCommand. Tests inject a stub. */
 	proxyCommand?: string
 	/** Test seam: injectable spawner. Defaults to child_process.spawn. */
 	_spawn?: typeof spawn

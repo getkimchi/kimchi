@@ -78,7 +78,7 @@ export type PlanningMode = "adhoc" | "ferment"
  * Deferred review nit (3472286340): the reviewer suggested renaming `idle`
  * to `inactive` and absorbing it into `PlanningMode` to remove `ActiveMode`
  * entirely. That rename is out of scope for this PR because `"idle"` is
- * used as a status string in unrelated modules (mcp-adapter, teleport,
+ * used as a status string in unrelated modules (mcp-adapter, remote-run,
  * sandbox/cloud, ferment continuation engine, tool-scope FermentToolProfile,
  * etc.) and disentangling them needs design work to confirm the boundary.
  */

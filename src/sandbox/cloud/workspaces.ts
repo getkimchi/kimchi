@@ -19,8 +19,8 @@ export async function listWorkspaces(
 	const signal = options?.signal
 
 	try {
-		// Callers that already verified the key (e.g. /remote-sessions, which
-		// caches both ids for its refresh loop) pass them through to skip the
+		// Callers that already verified the key (and cache both ids for a refresh
+		// loop) pass them through to skip the
 		// duplicate verifyKey round-trip. The pair is atomic: partial ids are
 		// discarded and a fresh verify supplies both from the same key.
 		let orgId = options?.orgId

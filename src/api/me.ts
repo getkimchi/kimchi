@@ -28,7 +28,7 @@ function resolveEndpoint(options?: GetMeOptions): string {
 
 /**
  * Fetch the authenticated user's profile from /v1/me.
- * Re-usable across teleport and telemetry — does not depend on teleport-specific types.
+ * Shared by telemetry and remote-session identity checks.
  */
 export async function getMe(apiKey: string, options?: GetMeOptions): Promise<MeResponse> {
 	const endpoint = resolveEndpoint(options)

@@ -4,7 +4,7 @@ let rawInputCaptureCount = 0
  * Claim exclusive raw terminal input. While at least one claim is held,
  * global shortcut listeners (e.g. Shift+Tab cycle mode, Ctrl+P cycle model)
  * defer to the foreground UI that took the claim — typically a full-screen
- * input forwarder such as the teleport overlay.
+ * input forwarder.
  *
  * Returns a release function. Multiple concurrent claims are supported via
  * reference count; releasing the same function twice is a no-op.

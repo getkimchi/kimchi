@@ -38,7 +38,6 @@ import { savedWorkSummary } from "./__mocks__/work-summary.js"
 import * as ledgerRecords from "./pr-cost-reporting/ledger/records.js"
 import { backendFor } from "./pr-cost-reporting/ledger/records.js"
 import requestTimingExtension from "./request-timing.js"
-import { copySessionFileAndAddHandoffNote, removeTempDir } from "./teleport/provisioning/handoff-note.js"
 import * as billingSource from "./work-attribution/billing-source.js"
 import { createWorkCommitTrackingOperations } from "./work-attribution/commits.js"
 import * as continuation from "./work-attribution/continuation.js"
@@ -1391,7 +1390,7 @@ describe("local work attribution", () => {
 	it.each([
 		false,
 		true,
-	])("does not invent accounting history from a teleported conversation (explicit: %s)", async (explicit) => {
+	])("does not invent accounting history from a transferred conversation (explicit: %s)", async (explicit) => {
 		vi.mocked(scope.readWorkScope).mockRestore()
 		const captured = createWorkScopeSnapshot(join(dir, "sandbox", ".git"))
 		vi.mocked(scope.captureWorkScope).mockResolvedValue(captured)
@@ -1404,8 +1403,23 @@ describe("local work attribution", () => {
 		const source = join(dir, "local-session.jsonl")
 		const text = `${[local.getHeader(), ...local.getEntries()].map((entry) => JSON.stringify(entry)).join("\n")}\n`
 		writeFileSync(source, text)
-		const copy = copySessionFileAndAddHandoffNote(source, "[Teleport] Moved to a fresh sandbox.")
-		if (!copy) throw new Error("Expected annotated session copy")
+		const copy = join(dir, "sandbox-session.jsonl")
+		const entries = text.trimEnd().split("\n")
+		const lastEntry = JSON.parse(entries.at(-1) ?? "{}") as { id?: string }
+		entries.push(
+			JSON.stringify({
+				type: "message",
+				id: randomUUID(),
+				parentId: lastEntry.id,
+				timestamp: new Date().toISOString(),
+				message: {
+					role: "user",
+					content: [{ type: "text", text: "[Remote handoff] Moved to a fresh sandbox." }],
+					timestamp: Date.now(),
+				},
+			}),
+		)
+		writeFileSync(copy, `${entries.join("\n")}\n`)
 		try {
 			const sessionManager = SessionManager.open(copy)
 			const ctx = { ...createContext({ cwd: join(dir, "sandbox") }), sessionManager }
@@ -1433,7 +1447,7 @@ describe("local work attribution", () => {
 			expect(readFileSync(source, "utf8")).toBe(text)
 			await api.getHandler<SessionShutdownEvent>("session_shutdown")({ type: "session_shutdown", reason: "quit" }, ctx)
 		} finally {
-			removeTempDir(dirname(copy))
+			rmSync(copy, { force: true })
 		}
 	})
 

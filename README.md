@@ -279,40 +279,13 @@ The agent is prompted to prefer LSP tools over text-based alternatives (e.g., `l
 
 When LSP servers are active, the status bar shows the server name(s) and current diagnostic error count (e.g., `LSP: typescript-language-server (3 diags)`).
 
-## Remote Sessions
+## Remote execution
 
-Hand off an in-progress session to a cloud sandbox with `/teleport` — the agent keeps running when you close your laptop, switch machines, or hand off to a teammate. Resume from the CLI, the Kimchi console, or VS Code.
-
-> **Requires Kimchi CLI v0.1.52+.** Check with `kimchi --version`, update with `kimchi update`. Not available on Windows.
-
-```bash
-/teleport
-```
-### Commands
-
-| Command | Description |
-|---------|-------------|
-| `/teleport [name] [flags]` | Rsync working tree to a cloud sandbox and foreground it |
-| `/remote-sessions` | Browse all workspaces and sessions; reattach with Enter |
-| `/sync up\|down --workspace <name> --source <path> --target <path>` | Push or pull files without restarting the session |
-| `/terminal [name-or-id]` | Open a raw SSH shell on the sandbox |
-
-
-### `/teleport` flags
-
-| Flag | Description |
-|------|-------------|
-| `--workspace <id\|name>` | Reuse an existing workspace instead of creating a new one |
-| `--git-repo <url>` | Clone from a git URL instead of rsyncing local files |
-| `--branch <branch>` | Branch to check out after cloning (requires `--git-repo`) |
-| `--allow-dirty` | Proceed with uncommitted changes |
-| `--force` | Override the 5 GB workspace size limit |
-| `--no-git-token` | Skip git credentials prompt |
-| `--skip-session` | Start remote agent fresh (don't upload current session history) |
+Run a task in a cloud sandbox with `/remote-run <prompt>`. The remote agent works in the background and notifies you when it completes; you can then review its results or pull its changes back to your machine.
 
 ### Workspace templates (`kimchi_workspace.yaml`)
 
-Declare how the sandboxes your project creates should be shaped — workspaces minted by `/teleport` and headless cloud agents alike — in a `kimchi_workspace.yaml` at the **root of your project**:
+Declare how the sandboxes your project's cloud agents create should be shaped in a `kimchi_workspace.yaml` at the **root of your project**:
 
 ```yaml
 # kimchi_workspace.yaml — safe to commit; no secrets belong here
@@ -338,9 +311,7 @@ egressPolicy:
 
 Unknown fields inside a section are refused rather than silently ignored, and invalid values stop the command before anything is sent, naming the offending field. When you run kimchi from a subdirectory, the file is looked up walking toward the repository root.
 
-Templates apply **only when a workspace is created** — resources are immutable once provisioned, and dependencies/egress policy are applied at boot of the first pod. Editing the file later won't change an existing workspace: delete it (`/remote-sessions`) and re-teleport to pick up new values.
-
-Once teleported, you're in the **PTY overlay** — a fullscreen tabbed terminal. Use `Ctrl+B c` / `n` / `p` to open and switch tabs. Press `Ctrl+D` to drop back to local kimchi; the sandbox and agent keep running.
+Templates apply **only when a workspace is created** — resources are immutable once provisioned, and dependencies/egress policy are applied at boot of the first pod. Editing the file later won't change an existing workspace; use a new workspace to pick up new values.
 
 For full documentation see [docs.kimchi.dev/docs/coding-remote-sessions](https://docs.kimchi.dev/docs/coding-remote-sessions).
 
@@ -614,7 +585,8 @@ src/
   modes/
     interactive/        -- TUI harness
     acp/                -- JSON-RPC over stdio (IDE integration)
-    teleport/           -- Remote session multiplexing
+  sandbox/
+    provisioning/       -- Remote clone, Git, SSH, and file-sync helpers
   agent-discovery/      -- Detection & migration of other coding agents
   config/               -- Config loading & merging
   auth/                 -- API key management

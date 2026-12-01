@@ -28,9 +28,8 @@ const DISABLE_VALUES = new Set(["0", "false"])
 
 /**
  * Remote run is enabled by default. It is disabled when:
- * - running inside a sandbox cluster or on Windows — the same environments
- *   where the teleport extension is disabled, since spawning remote sandbox
- *   workers from there is not meaningful, or
+ * - running inside a sandbox cluster or on Windows, since spawning another
+ *   remote sandbox worker from there is not meaningful, or
  * - KIMCHI_REMOTE_RUN is set to an explicit falsy value ("0", "false" —
  *   case-insensitive). Unset, empty, "1", "true", or any other value keeps
  *   it enabled (legacy opt-in values are harmless no-ops).

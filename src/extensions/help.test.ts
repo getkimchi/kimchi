@@ -141,7 +141,6 @@ describe("help — slash command list", () => {
 		"clear",
 		// advanced or undocumented surfaces
 		"plugins",
-		"ssh-config",
 		"remote-run",
 		"ferment-v2",
 		// feature-gated: the command only exists when extensions.memory is enabled
@@ -213,6 +212,14 @@ describe("help — slash command list", () => {
 		}
 	})
 
+	it("does not register or advertise the removed Teleport commands", () => {
+		const registered = registeredCommandNames()
+		for (const name of ["teleport", "terminal", "sync", "remote-sessions", "ssh-config"]) {
+			expect(registered.has(name), `/${name} is still registered`).toBe(false)
+			expect(SLASH_COMMANDS, `/${name} is still advertised`).not.toHaveProperty(name)
+		}
+	})
+
 	it("no longer lists the deprecated /multi-model and describes /resources as the resources manager", () => {
 		// Multi-model is deprecated since the Auto default (#1357); the command
 		// still exists for role configuration but is not advertised.
@@ -238,7 +245,6 @@ describe("help — slash command list", () => {
 			"budget",
 			"memory-residency",
 			"update",
-			"teleport",
 			"status",
 			"hooks",
 		]) {

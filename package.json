@@ -79,7 +79,6 @@
 		"@types/proper-lockfile": "^4.1.4",
 		"@types/ssh2": "^1.15.5",
 		"@xmldom/xmldom": "^0.9.12",
-		"@xterm/headless": "^6.0.0",
 		"better-sqlite3": "link:shims/better-sqlite3",
 		"chokidar": "^5.0.0",
 		"diff": "^9.0.0",

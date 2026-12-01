@@ -6,8 +6,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
 import { resolveEndpoints } from "../../config.js"
 import { authenticateWorkspace } from "../../sandbox/cloud/auth.js"
+import { runRsync } from "../../sandbox/provisioning/rsync-runner.js"
 import type { RemoteSessionMeta } from "../agents/manager/remote-agent-runner.js"
-import { runRsync } from "../teleport/provisioning/rsync-runner.js"
 import { handleRemoteCompletion, handleRemoteFailure } from "./post-completion.js"
 
 // Mock all external dependencies — we only care about the steer message
@@ -23,9 +23,9 @@ vi.mock("../../auth/gateway-credentials.js", () => ({
 vi.mock("../ferment/prompt-ui.js", () => ({ withWorkingHidden: vi.fn((_ui, fn) => fn()) }))
 vi.mock("../herdr-events.js", () => ({ withBlocked: vi.fn((_events, _label, fn) => fn()) }))
 vi.mock("../steer-marker.js", () => ({ markHarnessSteer: (s: string) => s }))
-vi.mock("../teleport/provisioning/constants.js", () => ({ SANDBOX_USER: "sandbox" }))
-vi.mock("../teleport/provisioning/rsync-runner.js", () => ({ runRsync: vi.fn() }))
-vi.mock("../teleport/provisioning/sync-local-changes.js", () => ({
+vi.mock("../../sandbox/provisioning/constants.js", () => ({ SANDBOX_USER: "sandbox" }))
+vi.mock("../../sandbox/provisioning/rsync-runner.js", () => ({ runRsync: vi.fn() }))
+vi.mock("../../sandbox/provisioning/sync-local-changes.js", () => ({
 	DIFF_RSYNC_EXCLUDES: [".git/", ".env", ".env.*", ".envrc", ".kimchi/"],
 }))
 

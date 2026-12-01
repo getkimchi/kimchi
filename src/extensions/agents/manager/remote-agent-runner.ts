@@ -34,6 +34,8 @@ import type { BearerCredentials } from "../../../auth/gateway-credentials.js"
 import { authenticateWorkspace, authenticateWorkspaceProbe } from "../../../sandbox/cloud/auth.js"
 import { waitForWorkspaceReady } from "../../../sandbox/cloud/readiness.js"
 import type { WorkspaceCredentials, WorkspaceSpecConfig } from "../../../sandbox/cloud/types.js"
+import { provisionGitCredential } from "../../../sandbox/provisioning/git-provision.js"
+import { syncLocalChangesAfterClone } from "../../../sandbox/provisioning/sync-local-changes.js"
 import {
 	type AcpSessionCallbacks,
 	AcpSessionClient,
@@ -46,8 +48,6 @@ import { createSession, deleteSession, getSession } from "../../../sandbox/worke
 import { type CreateSessionRequest, type SessionStatus, WorkerError } from "../../../sandbox/worker/types.js"
 import { readE2eSeam } from "../../e2e-seam.js"
 import { appendTranscriptGapMarker } from "../../remote-run/session-recovery.js"
-import { provisionGitCredential } from "../../teleport/provisioning/git-provision.js"
-import { syncLocalChangesAfterClone } from "../../teleport/provisioning/sync-local-changes.js"
 
 /** Remote session metadata for reconnection/steer/resume/sync. */
 export interface RemoteSessionMeta {
@@ -68,7 +68,7 @@ export interface RemoteRunOptions {
 	signal?: AbortSignal
 	/** Event callbacks — same shape as RunOptions callbacks from agent-runner.ts. */
 	callbacks?: AcpSessionCallbacks
-	/** Git clone details for provisioning the sandbox with a repo (like /teleport --fast). */
+	/** Git clone details for provisioning the sandbox with a repository. */
 	gitDetails?: { repo: string; branch?: string; targetDirectory: string; noHistory?: boolean }
 	/** Local working directory to diff-sync on top of the clone (when gitDetails is set). */
 	localPath?: string

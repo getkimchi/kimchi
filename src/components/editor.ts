@@ -84,8 +84,8 @@ export class PromptEditor extends CustomEditor {
 
 	/**
 	 * Show a short session label in its own row just inside the editor's top
-	 * border. Used by the teleport extension to remind the user they are
-	 * connected to a remote worker. Pass `null` to clear.
+	 * border. Available to extensions that need to display connection context.
+	 * Pass `null` to clear.
 	 */
 	setSessionIndicator(text: string | null) {
 		if (this._sessionIndicator === text) return

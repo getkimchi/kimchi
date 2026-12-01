@@ -5,8 +5,8 @@
 src/extensions/ferment/ @getkimchi/core
 src/ferment/ @getkimchi/core
 
-# Teleport subsystem
-src/modes/teleport/ @getkimchi/core
+# Remote Workspace provisioning
+src/sandbox/provisioning/ @getkimchi/core
 
 # CI and repo config
 .github/ @getkimchi/core
