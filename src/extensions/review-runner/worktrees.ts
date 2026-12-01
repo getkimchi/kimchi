@@ -171,39 +171,8 @@ function revisionSha(revision: ReviewRevision, baseSha: string, headSha: string)
 	return revision === "base" ? baseSha : headSha
 }
 
-function worktreeEnvironment(worktree: Omit<ReviewWorktree, "env">): Record<string, string> {
-	const cache = (...parts: string[]) => join(worktree.cacheDir, ...parts)
-	return {
-		HOME: worktree.homeDir,
-		TMPDIR: worktree.scratchDir,
-		TMP: worktree.scratchDir,
-		TEMP: worktree.scratchDir,
-		XDG_CACHE_HOME: cache("xdg"),
-		XDG_CONFIG_HOME: join(worktree.homeDir, ".config"),
-		XDG_DATA_HOME: join(worktree.homeDir, ".local", "share"),
-		npm_config_cache: cache("npm"),
-		PNPM_STORE_PATH: cache("pnpm-store"),
-		YARN_CACHE_FOLDER: cache("yarn"),
-		GOPATH: cache("go"),
-		GOMODCACHE: cache("go", "pkg", "mod"),
-		GOCACHE: cache("go-build"),
-		GOTMPDIR: worktree.scratchDir,
-		PIP_CACHE_DIR: cache("pip"),
-		UV_CACHE_DIR: cache("uv"),
-		POETRY_CACHE_DIR: cache("poetry"),
-		CARGO_HOME: cache("cargo"),
-		CARGO_TARGET_DIR: join(worktree.buildDir, "cargo-target"),
-		GRADLE_USER_HOME: cache("gradle"),
-		COMPOSER_HOME: cache("composer-home"),
-		COMPOSER_CACHE_DIR: cache("composer"),
-		BUNDLE_PATH: join(worktree.buildDir, "bundle"),
-		DENO_DIR: cache("deno"),
-		COREPACK_HOME: cache("corepack"),
-		NPM_CONFIG_USERCONFIG: join(worktree.homeDir, ".npmrc"),
-		NPM_CONFIG_GLOBALCONFIG: join(worktree.homeDir, ".npmrc-global"),
-		KIMCHI_REVIEW_WORKTREE: worktree.path,
-		KIMCHI_REVIEW_SCRATCH_DIR: worktree.scratchDir,
-	}
+export function reviewWorktreeScratchDir(checkoutPath: string): string {
+	return join(dirname(checkoutPath), "scratch")
 }
 
 class WorktreePool implements ReviewWorktreePool {
@@ -265,11 +234,8 @@ class WorktreePool implements ReviewWorktreePool {
 				kind,
 				revision,
 				path,
+				scratchDir: reviewWorktreeScratchDir(path),
 				pinnedSha: revisionSha(revision, this.manifest.baseSha, this.manifest.headSha),
-				scratchDir: join(directory, "scratch"),
-				buildDir: join(directory, "build"),
-				cacheDir: join(directory, "cache"),
-				homeDir: join(directory, "home"),
 			}
 			const entry: WorktreeManifestEntry = {
 				id,
@@ -281,11 +247,6 @@ class WorktreePool implements ReviewWorktreePool {
 			}
 			try {
 				await mkdir(directory, { recursive: true, mode: 0o700 })
-				await Promise.all(
-					[worktreeBase.scratchDir, worktreeBase.buildDir, worktreeBase.cacheDir, worktreeBase.homeDir].map((part) =>
-						mkdir(part, { recursive: true, mode: 0o700 }),
-					),
-				)
 				this.entries.set(key, entry)
 				this.manifest.worktrees = [...this.entries.values()]
 				this.manifest.updatedAt = Date.now()
@@ -296,14 +257,14 @@ class WorktreePool implements ReviewWorktreePool {
 				})
 				await this.crashPoint?.("after-add", { path, runDir: this.runDir })
 				const gitAdminDir = await captureReviewWorktreeGitAdmin(path, AbortSignal.timeout(CLEANUP_TIMEOUT_MS))
+				await mkdir(worktreeBase.scratchDir, { recursive: true, mode: 0o700 })
 				entry.gitAdminDir = gitAdminDir
 				entry.status = "ready"
 				this.entries.set(key, entry)
 				this.manifest.worktrees = [...this.entries.values()]
 				this.manifest.updatedAt = Date.now()
 				await atomicJson(join(this.runDir, MANIFEST), this.manifest)
-				const worktreeMetadata = { ...worktreeBase, gitAdminDir }
-				const worktree: ReviewWorktree = { ...worktreeMetadata, env: worktreeEnvironment(worktreeMetadata) }
+				const worktree: ReviewWorktree = { ...worktreeBase, gitAdminDir }
 				this.worktrees.set(key, worktree)
 				return worktree
 			} catch (error) {

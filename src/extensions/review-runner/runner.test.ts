@@ -7,15 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createContext, createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import type { RunOptions, RunResult } from "../agents/manager/agent-runner.js"
+import { readReviewAgentMetrics, reviewAgentMetricPath } from "../review-panel/output.js"
 import { parseReviewTargetArgs } from "../review-targets/parser.js"
 import { resolveReviewTarget } from "../review-targets/resolve.js"
 import type { ExplicitReviewRequest } from "../review-targets/types.js"
-import type { ReviewNetworkBoundary } from "./network-boundary.js"
 import { ReviewRunner } from "./runner.js"
-
-// This fixture isolates writer worktrees, not network enforcement. Inject its
-// boundary explicitly so it behaves identically on macOS and restricted CI.
-const testBoundary: ReviewNetworkBoundary = { kind: "sandbox-exec", wrap: (command) => command }
 
 function git(cwd: string, ...args: string[]): string {
 	return execFileSync("git", ["-C", cwd, ...args], {
@@ -43,7 +39,12 @@ async function branchTarget(root: string, contextDir: string) {
 }
 
 function completedRun(responseText: string): RunResult {
-	return { responseText, session: {} as RunResult["session"], aborted: false, steered: false }
+	return { responseText, session: { messages: [] } as unknown as RunResult["session"], aborted: false, steered: false }
+}
+
+function blockMetricArtifacts(outputDir: string): void {
+	mkdirSync(join(outputDir, "state"), { recursive: true })
+	writeFileSync(join(outputDir, "state", "agent-metrics"), "not a directory")
 }
 
 describe("review runner writer and worktree isolation", () => {
@@ -97,9 +98,11 @@ describe("review runner writer and worktree isolation", () => {
 			outputDir,
 			rootDir: join(sandbox, "worktrees"),
 			concurrency: 2,
-			executionPolicy: { mode: "local", networkBoundary: testBoundary },
+			execute: true,
 			spawnAgent: async ({ prompt, options }): Promise<RunResult> => {
 				const writer = prompt
+				expect(options).not.toHaveProperty("reviewExecution")
+				expect(options.toolNames).toBeUndefined()
 				spawns.push({
 					cwd: options.cwd,
 					isolated: options.isolated,
@@ -112,8 +115,15 @@ describe("review runner writer and worktree isolation", () => {
 					if (typeof extension === "function") extension(child.api)
 					else extension.factory(child.api)
 				}
+				expect(child.api.getAllTools().map((tool) => tool.name)).not.toContain("run_review_command")
+				expect(child.api.getAllTools().map((tool) => tool.name)).not.toContain("run_review_check")
 				const testPath = join(options.cwd ?? "", "focused.test.cjs")
-				writeFileSync(testPath, `console.log(${JSON.stringify(writer)})`)
+				writeFileSync(
+					testPath,
+					`if (process.env.HOME !== ${JSON.stringify(process.env.HOME)}) throw new Error("HOME was isolated")\n` +
+						`if (process.env.PNPM_STORE_PATH !== ${JSON.stringify(process.env.PNPM_STORE_PATH)}) throw new Error("package cache was isolated")\n` +
+						`console.log(${JSON.stringify(writer)})`,
+				)
 				// Make the two runs overlap after both have written the same relative path.
 				await new Promise((resolve) => setTimeout(resolve, 30))
 				const contexts = createToolContext({ cwd: options.cwd, hasUI: false })
@@ -135,7 +145,7 @@ describe("review runner writer and worktree isolation", () => {
 					contexts,
 				)
 				expect(submitted.details).toMatchObject({ accepted: true })
-				return { responseText: writer, session: {} as RunResult["session"], aborted: false, steered: false }
+				return completedRun(writer)
 			},
 		})
 		const [one, two] = await Promise.all([
@@ -145,8 +155,8 @@ describe("review runner writer and worktree isolation", () => {
 		expect(one.worktree.path).not.toBe(two.worktree.path)
 		expect(readFileSync(join(one.worktree.path, "focused.test.cjs"), "utf8")).toContain("spec")
 		expect(readFileSync(join(two.worktree.path, "focused.test.cjs"), "utf8")).toContain("security")
-		expect(one.execution.records.at(-1)).toMatchObject({ status: "passed", network: "offline" })
-		expect(two.execution.records.at(-1)).toMatchObject({ status: "passed", network: "offline" })
+		expect(one).not.toHaveProperty("execution")
+		expect(two).not.toHaveProperty("execution")
 		expect(JSON.parse(readFileSync(join(outputDir, "summary", "spec.json"), "utf8"))).toMatchObject({
 			writer: "spec",
 			body: "spec temporary test passed",
@@ -162,6 +172,75 @@ describe("review runner writer and worktree isolation", () => {
 			expect(spawn.signal).toBeDefined()
 			expect(spawn.cwd).toBe(one.worktree.path === spawn.cwd ? one.worktree.path : two.worktree.path)
 		}
+	})
+
+	it("gives static reviewers only read/search and submission tools", async () => {
+		const target = await branchTarget(repo, join(sandbox, "review-context"))
+		runner = await ReviewRunner.create({
+			ctx: createContext({ cwd: repo }),
+			pi: createExtensionApi().api,
+			target,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: false,
+			spawnAgent: async ({ options }): Promise<RunResult> => {
+				expect(options).not.toHaveProperty("reviewExecution")
+				expect(options.toolNames).toEqual(["read", "grep", "find"])
+				expect(options.additionalToolNames).toEqual(["submit_finding", "submit_summary", "submit_reply"])
+				const child = createExtensionApi()
+				for (const extension of options.extensionFactories ?? []) {
+					if (typeof extension === "function") extension(child.api)
+					else extension.factory(child.api)
+				}
+				expect(
+					child.api
+						.getAllTools()
+						.map((tool) => tool.name)
+						.sort(),
+				).toEqual(["submit_finding", "submit_reply", "submit_summary"])
+				const submitted = await child
+					.getRegisteredTool("submit_summary")
+					.execute(
+						"static-summary",
+						{ body: "Static review completed", environment_gaps: [] },
+						options.signal,
+						undefined,
+						createToolContext({ cwd: options.cwd, hasUI: false }),
+					)
+				expect(submitted.details).toMatchObject({ accepted: true })
+				return completedRun("static")
+			},
+		})
+
+		await expect(runner.spawnReviewer({ id: "spec", prompt: "static" })).resolves.toMatchObject({
+			responseText: "static",
+		})
+		expect(JSON.parse(readFileSync(join(outputDir, "summary", "spec.json"), "utf8"))).toMatchObject({
+			body: "Static review completed",
+		})
+	})
+
+	it("gives each review role an explicit turn cap", async () => {
+		const target = await branchTarget(repo, join(sandbox, "review-context"))
+		const received: RunOptions[] = []
+		runner = await ReviewRunner.create({
+			ctx: createContext({ cwd: repo }),
+			pi: createExtensionApi().api,
+			target,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: true,
+			spawnAgent: async ({ options }): Promise<RunResult> => {
+				received.push(options)
+				return completedRun("done")
+			},
+		})
+
+		await runner.spawnReviewer({ id: "spec", prompt: "spec" })
+		await runner.spawnFollowUp({ id: "follow-up-1", revision: "head", prompt: "follow up" })
+		await runner.spawnOrchestrator({ id: "orchestrator", prompt: "orchestration" })
+
+		expect(received.map((options) => options.maxTurns)).toEqual([80, 80, 120])
 	})
 
 	it("writes durable session headers while every lens and verifier runs in its worktree", async () => {
@@ -194,22 +273,64 @@ describe("review runner writer and worktree isolation", () => {
 			outputDir,
 			rootDir: join(sandbox, "worktrees"),
 			concurrency: 2,
-			executionPolicy: { mode: "local", networkBoundary: testBoundary },
+			execute: true,
 			spawnAgent: async ({ ctx: parentContext, options }): Promise<RunResult> => {
 				expect(parentContext).toBe(ctx)
 				const writer = options.description?.replace("Review writer ", "") ?? ""
 				spawns.push({ writer, cwd: options.cwd, sessionFile: options.sessionFile, sessionDir: options.sessionDir })
-				return completedRun(writer)
+				options.onToolActivity?.({
+					toolName: writer === "orchestrator" ? "submit_reconciliation" : "submit_summary",
+					status: "completed",
+					rawOutput: { details: { accepted: true } },
+				})
+				return {
+					...completedRun(writer),
+					session: {
+						messages: [
+							{
+								role: "assistant",
+								provider: "fixture-provider",
+								model: "fixture-model-a",
+								usage: { input: 10, output: 5, cacheRead: 3, cacheWrite: 2 },
+								stopReason: "stop",
+							},
+							{
+								role: "assistant",
+								provider: "fixture-provider",
+								model: "fixture-model-b",
+								usage: { input: 20, output: 10, cacheRead: 6, cacheWrite: 4 },
+								stopReason: "stop",
+							},
+						],
+					} as unknown as RunResult["session"],
+					turnsUsed: 4,
+					maxTurns: 9,
+					steered: true,
+					modelUsage: [
+						{
+							provider: "fixture-provider",
+							model: "fixture-model-a",
+							usage: { input: 10, output: 5, cacheRead: 3, cacheWrite: 2 },
+						},
+						{
+							provider: "fixture-provider",
+							model: "fixture-model-b",
+							usage: { input: 20, output: 10, cacheRead: 6, cacheWrite: 4 },
+						},
+					],
+				}
 			},
 		})
 
-		const worktreePaths = [
-			(await runner.spawnReviewer({ id: "spec", prompt: "spec" })).worktree.path,
-			(await runner.spawnReviewer({ id: "standards", prompt: "standards" })).worktree.path,
-			(await runner.spawnVerifier({ id: "reconciliation", prompt: "reconciliation" })).worktree.path,
+		const runs = [
+			await runner.spawnReviewer({ id: "spec", prompt: "spec" }),
+			await runner.spawnReviewer({ id: "standards", prompt: "standards" }),
+			await runner.spawnOrchestrator({ id: "orchestrator", prompt: "orchestration" }),
 		]
+		const worktreePaths = runs.map((run) => run.worktree.path)
+		const metrics = (await readReviewAgentMetrics(outputDir)).sort((left, right) => left.sequence - right.sequence)
 
-		expect(spawns.map((spawn) => spawn.writer)).toEqual(["spec", "standards", "reconciliation"])
+		expect(spawns.map((spawn) => spawn.writer)).toEqual(["spec", "standards", "orchestrator"])
 		for (const [index, spawn] of spawns.entries()) {
 			expect(spawn.cwd).toBe(worktreePaths[index])
 			expect(spawn.sessionDir).toBe(parentSessionDir)
@@ -221,6 +342,7 @@ describe("review runner writer and worktree isolation", () => {
 					(line) =>
 						JSON.parse(line) as {
 							type?: string
+							id?: string
 							parentSession?: string
 							cwd?: string
 							customType?: string
@@ -234,10 +356,78 @@ describe("review runner writer and worktree isolation", () => {
 				customType: "kimchi:subagent-session",
 				data: { type: `review:${spawn.writer}` },
 			})
+			expect(metrics[index]).toMatchObject({
+				sessionId: entries[0].id,
+				sessionFile: spawn.sessionFile,
+				turnsUsed: 4,
+				maxTurns: 9,
+				aborted: false,
+				steered: true,
+				stopReason: "stop",
+				models: [
+					{
+						provider: "fixture-provider",
+						model: "fixture-model-a",
+						usage: { input: 10, output: 5, cacheRead: 3, cacheWrite: 2 },
+					},
+					{
+						provider: "fixture-provider",
+						model: "fixture-model-b",
+						usage: { input: 20, output: 10, cacheRead: 6, cacheWrite: 4 },
+					},
+				],
+			})
+			expect(metrics[index]?.firstSubmittedAt).toBeDefined()
+			expect(metrics[index]?.sessionId).toBe(runs[index]?.sessionId)
+			expect(Date.parse(metrics[index]?.endedAt ?? "")).toBeGreaterThanOrEqual(
+				Date.parse(metrics[index]?.startedAt ?? ""),
+			)
+			expect(metrics[index]?.durationSeconds).toBe((metrics[index]?.durationMs ?? 0) / 1000)
 		}
+		expect(metrics.map((metric) => metric.role)).toEqual(["lens", "lens", "orchestrator"])
+		expect(metrics.map((metric) => metric.sequence)).toEqual([1, 2, 3])
+		expect(new Set(metrics.map((metric) => metric.runId)).size).toBe(1)
+		expect(new Set(metrics.map((metric) => reviewAgentMetricPath(outputDir, metric))).size).toBe(3)
 	})
 
-	it("passes no session paths when the parent has no session file", async () => {
+	it("records only the first accepted submission", async () => {
+		const target = await branchTarget(repo, join(sandbox, "review-context"))
+		runner = await ReviewRunner.create({
+			ctx: createContext({ cwd: repo }),
+			pi: createExtensionApi().api,
+			target,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			spawnAgent: async ({ options }): Promise<RunResult> => {
+				options.onToolActivity?.({
+					toolName: "submit_finding",
+					status: "completed",
+					rawOutput: { details: { accepted: false } },
+				})
+				submissionTime = 20_000
+				options.onToolActivity?.({
+					toolName: "submit_finding",
+					status: "completed",
+					rawOutput: { details: { accepted: true } },
+				})
+				submissionTime = 30_000
+				options.onToolActivity?.({
+					toolName: "submit_finding",
+					status: "completed",
+					rawOutput: { details: { accepted: true } },
+				})
+				return completedRun("done")
+			},
+		})
+		let submissionTime = 10_000
+		vi.spyOn(Date, "now").mockImplementation(() => submissionTime)
+
+		const lens = await runner.spawnReviewer({ id: "spec", prompt: "spec" })
+
+		expect(lens.metric.firstSubmittedAt).toBe("1970-01-01T00:00:20.000Z")
+	})
+
+	it("persists child sessions under the run directory when the parent has no session file", async () => {
 		const target = await branchTarget(repo, join(sandbox, "review-context"))
 		const parentSessionDir = join(sandbox, "in-memory-parent")
 		mkdirSync(parentSessionDir)
@@ -251,25 +441,37 @@ describe("review runner writer and worktree isolation", () => {
 			target,
 			outputDir,
 			rootDir: join(sandbox, "worktrees"),
-			executionPolicy: { mode: "local", networkBoundary: testBoundary },
+			execute: true,
 			spawnAgent: async ({ options }): Promise<RunResult> => {
 				received.push(options)
 				return completedRun("done")
 			},
 		})
 
-		await runner.spawnReviewer({ id: "spec", prompt: "spec" })
-		await runner.spawnVerifier({ id: "reconciliation", prompt: "reconciliation" })
+		const results = [
+			await runner.spawnReviewer({ id: "spec", prompt: "spec" }),
+			await runner.spawnOrchestrator({ id: "orchestrator", prompt: "orchestration" }),
+		]
 
+		const sessionDir = join(outputDir, "state", "sessions")
 		expect(received).toHaveLength(2)
+		for (const result of results) {
+			expect(result.metric.sessionId).toEqual(expect.any(String))
+			expect(result.metric.sessionFile).toEqual(expect.any(String))
+			expect(result.sessionFile).toBe(result.metric.sessionFile)
+			expect(existsSync(result.sessionFile ?? "")).toBe(true)
+		}
 		for (const options of received) {
-			expect(options).not.toHaveProperty("sessionFile")
-			expect(options).not.toHaveProperty("sessionDir")
+			expect(options.sessionDir).toBe(sessionDir)
+			expect(dirname(options.sessionFile ?? "")).toBe(sessionDir)
+			const header = JSON.parse(readFileSync(options.sessionFile ?? "", "utf8").split("\n")[0])
+			expect(header).toMatchObject({ type: "session", cwd: repo })
+			expect(header).not.toHaveProperty("parentSession")
 		}
 		expect(readdirSync(parentSessionDir)).toEqual([])
 	})
 
-	it("passes no session paths when a fresh parent's allocated file is not flushed yet", async () => {
+	it("uses the run session directory when a fresh parent's allocated file is not flushed yet", async () => {
 		const target = await branchTarget(repo, join(sandbox, "review-context"))
 		const parentSessionDir = join(sandbox, "fresh-parent")
 		const parentSessionFile = join(parentSessionDir, "allocated.jsonl")
@@ -284,7 +486,7 @@ describe("review runner writer and worktree isolation", () => {
 			target,
 			outputDir,
 			rootDir: join(sandbox, "worktrees"),
-			executionPolicy: { mode: "local", networkBoundary: testBoundary },
+			execute: true,
 			spawnAgent: async ({ options }): Promise<RunResult> => {
 				received.push(options)
 				return completedRun("done")
@@ -295,8 +497,10 @@ describe("review runner writer and worktree isolation", () => {
 			responseText: "done",
 		})
 		expect(received).toHaveLength(1)
-		expect(received[0]).not.toHaveProperty("sessionFile")
-		expect(received[0]).not.toHaveProperty("sessionDir")
+		const sessionDir = join(outputDir, "state", "sessions")
+		expect(received[0].sessionDir).toBe(sessionDir)
+		expect(dirname(received[0].sessionFile ?? "")).toBe(sessionDir)
+		expect(existsSync(received[0].sessionFile ?? "")).toBe(true)
 		expect(existsSync(parentSessionFile)).toBe(false)
 		expect(readdirSync(parentSessionDir)).toEqual([])
 	})
@@ -320,7 +524,7 @@ describe("review runner writer and worktree isolation", () => {
 			target,
 			outputDir,
 			rootDir: join(sandbox, "worktrees"),
-			executionPolicy: { mode: "local", networkBoundary: testBoundary },
+			execute: true,
 			spawnAgent: async ({ options }): Promise<RunResult> => {
 				received = options
 				return completedRun("continued")
@@ -334,6 +538,50 @@ describe("review runner writer and worktree isolation", () => {
 		expect(received).not.toHaveProperty("sessionDir")
 		expect(warning).toHaveBeenCalledOnce()
 		expect(warning).toHaveBeenCalledWith(expect.stringContaining("Continuing without a persisted transcript"))
+	})
+
+	it("returns a successful agent result when metric persistence fails", async () => {
+		const target = await branchTarget(repo, join(sandbox, "review-context"))
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
+		runner = await ReviewRunner.create({
+			ctx: createContext({ cwd: repo }),
+			pi: createExtensionApi().api,
+			target,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: true,
+			spawnAgent: async () => completedRun("successful despite metrics"),
+		})
+		blockMetricArtifacts(outputDir)
+
+		await expect(runner.spawnReviewer({ id: "spec", prompt: "spec" })).resolves.toMatchObject({
+			responseText: "successful despite metrics",
+		})
+		expect(warning).toHaveBeenCalledOnce()
+		expect(warning).toHaveBeenCalledWith(expect.stringContaining("Could not save metrics for spec attempt 1"))
+		expect(String(warning.mock.calls[0]?.[0]).length).toBeLessThan(240)
+	})
+
+	it("rethrows the original spawn error when metric persistence also fails", async () => {
+		const target = await branchTarget(repo, join(sandbox, "review-context"))
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
+		const original = new Error("original spawn failure")
+		runner = await ReviewRunner.create({
+			ctx: createContext({ cwd: repo }),
+			pi: createExtensionApi().api,
+			target,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: true,
+			spawnAgent: async () => {
+				throw original
+			},
+		})
+		blockMetricArtifacts(outputDir)
+
+		await expect(runner.spawnReviewer({ id: "spec", prompt: "spec" })).rejects.toBe(original)
+		expect(warning).toHaveBeenCalledOnce()
+		expect(warning).toHaveBeenCalledWith(expect.stringContaining("Could not save metrics for spec attempt 1"))
 	})
 
 	it("rejects duplicate writer runs and finishes cancellation before worktree cleanup", async () => {
@@ -357,7 +605,7 @@ describe("review runner writer and worktree isolation", () => {
 			target,
 			outputDir,
 			rootDir: join(sandbox, "worktrees"),
-			executionPolicy: { mode: "local", networkBoundary: testBoundary },
+			execute: true,
 			spawnAgent: async ({ options }): Promise<RunResult> => {
 				worktreePath = options.cwd ?? ""
 				started()
@@ -382,6 +630,101 @@ describe("review runner writer and worktree isolation", () => {
 		await cleanup
 		expect(agentFinished).toBe(true)
 		expect(existsSync(worktreePath)).toBe(false)
+		const metrics = await readReviewAgentMetrics(outputDir)
+		expect(metrics).toHaveLength(1)
+		expect(metrics[0]).toMatchObject({
+			writer: "spec",
+			role: "lens",
+			error: "Review runner cleanup requested",
+		})
+	})
+
+	it("does not wrap up again when an accepted summary was projected away by compaction", async () => {
+		const target = await branchTarget(repo, join(sandbox, "review-context"))
+		const resumeAgent = vi.fn(async () => completedRun("unexpected wrap-up"))
+		runner = await ReviewRunner.create({
+			ctx: createContext({ cwd: repo }),
+			pi: createExtensionApi().api,
+			target,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: true,
+			resumeAgent,
+			spawnAgent: async ({ options }): Promise<RunResult> => {
+				options.onToolActivity?.({
+					toolName: "submit_summary",
+					status: "completed",
+					rawOutput: { details: { accepted: true } },
+				})
+				return { ...completedRun("done"), aborted: true, abortReason: "max_turns" }
+			},
+		})
+
+		const result = await runner.spawnReviewer({ id: "spec", prompt: "spec" })
+
+		expect(resumeAgent).not.toHaveBeenCalled()
+		expect(result).toMatchObject({ aborted: true, abortReason: "max_turns" })
+		expect(result.metric).toMatchObject({ aborted: true, abortReason: "max_turns" })
+	})
+
+	it("cleans both runtimes and preserves max-turn and usage data through wrap-up", async () => {
+		const target = await branchTarget(repo, join(sandbox, "review-context"))
+		const initialCleanup = vi.fn()
+		const resumeCleanup = vi.fn()
+		runner = await ReviewRunner.create({
+			ctx: createContext({ cwd: repo }),
+			pi: createExtensionApi().api,
+			target,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: true,
+			resumeAgent: async (session, _prompt, options) => {
+				options?.onRuntimeCleanupRegistered?.(resumeCleanup)
+				return {
+					...completedRun("wrapped"),
+					session,
+					turnsUsed: 2,
+					aborted: false,
+					modelUsage: [
+						{ provider: "fixture", model: "model-b", usage: { input: 2, output: 1, cacheRead: 0, cacheWrite: 0 } },
+					],
+				}
+			},
+			spawnAgent: async ({ options }): Promise<RunResult> => {
+				options.onRuntimeCleanupRegistered?.(initialCleanup)
+				return {
+					...completedRun("turn limited"),
+					aborted: true,
+					abortReason: "max_turns",
+					turnsUsed: 1,
+					modelUsage: [
+						{ provider: "fixture", model: "model-a", usage: { input: 5, output: 3, cacheRead: 0, cacheWrite: 0 } },
+					],
+				}
+			},
+		})
+
+		const result = await runner.spawnReviewer({ id: "spec", prompt: "spec" })
+
+		expect(result).toMatchObject({
+			responseText: "wrapped",
+			aborted: false,
+			abortReason: "max_turns",
+			wrappedUp: true,
+			turnsUsed: 3,
+		})
+		expect(result.metric).toMatchObject({
+			aborted: false,
+			abortReason: "max_turns",
+			wrappedUp: true,
+			turnsUsed: 3,
+		})
+		expect(result.metric.models).toEqual([
+			{ provider: "fixture", model: "model-a", usage: { input: 5, output: 3, cacheRead: 0, cacheWrite: 0 } },
+			{ provider: "fixture", model: "model-b", usage: { input: 2, output: 1, cacheRead: 0, cacheWrite: 0 } },
+		])
+		expect(initialCleanup).toHaveBeenCalledOnce()
+		expect(resumeCleanup).toHaveBeenCalledOnce()
 	})
 
 	it("releases the target when runner validation fails before pool creation", async () => {

@@ -1,6 +1,8 @@
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
 import { getParsedCliArgs } from "../../cli-args.js"
+import { registerReadOnlyToolProvider } from "../../shared/planning/tool-profile-manager.js"
+import { REVIEW_SUBMISSION_TOOL_NAMES } from "../../shared/review-submissions.js"
 import { resolveReviewDirectories } from "./paths.js"
 import {
 	DEFAULT_WRITER_LIMIT,
@@ -28,6 +30,8 @@ function invalidWriterLimit(configuredLimit: string | undefined): SubmitResult |
 	return undefined
 }
 
+export const REVIEW_RESULT_SUBMISSION_TOOL_NAMES = REVIEW_SUBMISSION_TOOL_NAMES
+
 type ReviewInvocation =
 	| { context: ReviewSubmitContext; rejection?: never }
 	| { context?: never; rejection: SubmitResult }
@@ -40,6 +44,10 @@ export default function reviewSubmitExtension(pi: ExtensionAPI, binding?: Review
 	if (binding === undefined) {
 		pi.registerFlag("review", {
 			description: "Enable review mode and its submit tools",
+			type: "boolean",
+		})
+		pi.registerFlag("trust-change", {
+			description: "Permit repository code for a plain headless /review target",
 			type: "boolean",
 		})
 		pi.registerFlag("review-writer", {
@@ -68,6 +76,7 @@ export default function reviewSubmitExtension(pi: ExtensionAPI, binding?: Review
 		const value = pi.getFlag(name)
 		return typeof value === "string" ? value : undefined
 	}
+	registerReadOnlyToolProvider(pi, () => REVIEW_RESULT_SUBMISSION_TOOL_NAMES)
 	const contextFor = (cwd: string): ReviewInvocation => {
 		if (binding) return { context: binding }
 		const rejection = invalidWriterLimit(stringFlag("review-writer-limit"))

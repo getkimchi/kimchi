@@ -13,7 +13,6 @@ import { SESSION_TAG_PARENT_SESSION_ID } from "../../../sandbox/worker/types.js"
 import { runAsAgentWorker } from "../../agent-worker-context.js"
 import type { RemoteGitWorkflow } from "../../remote-run/git-workflow.js"
 import { captureBaseline, resolveSandboxGitConnection, SandboxGitError } from "../../remote-run/sandbox-git.js"
-import type { ReviewPermissionPolicy } from "../../review-runner/execution.js"
 import { type ClonePlan, resolveClonePlan } from "../../teleport/provisioning/clone-plan.js"
 import { resolveGitToken } from "../../teleport/provisioning/git-token.js"
 import { repoBasename } from "../../teleport/provisioning/paths.js"
@@ -89,8 +88,6 @@ export interface SpawnOptions {
 	cwd?: string
 	/** Inline extensions appended to the child session's loader (load even with extensions disabled). */
 	extensionFactories?: InlineExtension[]
-	/** Review execution controls bound to this child's private checkout and parent approvals. */
-	reviewExecution?: ReviewPermissionPolicy
 	/** Extra inline tool names the host activates for an isolated child. */
 	additionalToolNames?: readonly string[]
 	/** Keep project settings and configuration in the invoking session when cwd names a review worktree. */
@@ -384,7 +381,6 @@ export class AgentManager {
 					maxDuration: options.maxDuration,
 					cwd: options.cwd,
 					extensionFactories: options.extensionFactories,
-					reviewExecution: options.reviewExecution,
 					additionalToolNames: options.additionalToolNames,
 					isolateProjectConfiguration: options.isolateProjectConfiguration,
 					agentId: record.id,

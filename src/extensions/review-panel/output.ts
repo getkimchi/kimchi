@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto"
-import { lstat, open, readFile, rename, rm } from "node:fs/promises"
+import { lstat, open, readdir, readFile, rename, rm } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
+import type { ReviewAgentRunMetric } from "../review-runner/agent-metrics.js"
 import { checkReviewDirectory } from "../review-submit/directory-safety.js"
 import {
 	capReviewFindingPriority,
@@ -24,7 +25,11 @@ import type { ReviewPanelCandidate } from "./types.js"
 export function reviewPanelPaths(outputDir: string) {
 	return {
 		statePath: join(outputDir, "state", "panel.json"),
-		routineChecksPath: join(outputDir, "state", "routine-checks.json"),
+		setupPath: join(outputDir, "state", "setup.json"),
+		orchestrationPath: join(outputDir, "state", "orchestration.json"),
+		coveragePath: join(outputDir, "state", "coverage.json"),
+		agentMetricsDir: join(outputDir, "state", "agent-metrics"),
+		agentReportsDir: join(outputDir, "state", "agent-reports"),
 		reconciliationRequestPath: join(outputDir, "state", "reconciliation-request.json"),
 		findingsPath: join(outputDir, "findings", "final.jsonl"),
 		summaryPath: join(outputDir, "summary", "final.json"),
@@ -56,6 +61,90 @@ export async function atomicWriteReviewFile(path: string, contents: string): Pro
 
 export async function writeReviewJson(path: string, value: unknown): Promise<void> {
 	await atomicWriteReviewFile(path, `${JSON.stringify(value, null, 2)}\n`)
+}
+
+export function reviewAgentMetricPath(
+	outputDir: string,
+	metric: Pick<ReviewAgentRunMetric, "writer" | "runId" | "sequence">,
+): string {
+	const attempt = createHash("sha256")
+		.update(JSON.stringify([metric.writer, metric.runId, metric.sequence]))
+		.digest("hex")
+	return join(reviewPanelPaths(outputDir).agentMetricsDir, `${metric.writer}-${attempt}.json`)
+}
+
+export async function writeReviewAgentMetric(outputDir: string, metric: ReviewAgentRunMetric): Promise<void> {
+	await writeReviewJson(reviewAgentMetricPath(outputDir, metric), metric)
+}
+
+function parseAgentMetric(value: unknown, path: string): ReviewAgentRunMetric {
+	if (value === null || typeof value !== "object" || Array.isArray(value)) {
+		throw new Error(`Review agent metric ${path} is not an object.`)
+	}
+	const metric = value as Record<string, unknown>
+	for (const field of ["runId", "writer", "worktreePath", "startedAt", "endedAt"] as const) {
+		if (typeof metric[field] !== "string" || !metric[field]) {
+			throw new Error(`Review agent metric ${path} has an invalid ${field}.`)
+		}
+	}
+	if (
+		!["lens", "orchestrator", "follow-up"].includes(String(metric.role)) ||
+		typeof metric.sequence !== "number" ||
+		!Number.isSafeInteger(metric.sequence) ||
+		metric.sequence < 1 ||
+		typeof metric.durationMs !== "number" ||
+		!Number.isFinite(metric.durationMs) ||
+		typeof metric.durationSeconds !== "number" ||
+		!Number.isFinite(metric.durationSeconds) ||
+		typeof metric.aborted !== "boolean" ||
+		typeof metric.steered !== "boolean" ||
+		!Array.isArray(metric.models) ||
+		!metric.models.every(
+			(entry) =>
+				entry !== null &&
+				typeof entry === "object" &&
+				!Array.isArray(entry) &&
+				typeof entry.provider === "string" &&
+				typeof entry.model === "string" &&
+				entry.usage !== null &&
+				typeof entry.usage === "object" &&
+				!Array.isArray(entry.usage) &&
+				["input", "output", "cacheRead", "cacheWrite"].every(
+					(field) =>
+						typeof (entry.usage as Record<string, unknown>)[field] === "number" &&
+						Number.isFinite((entry.usage as Record<string, unknown>)[field]),
+				),
+		)
+	) {
+		throw new Error(`Review agent metric ${path} has invalid attempt or usage fields.`)
+	}
+	return value as ReviewAgentRunMetric
+}
+
+export async function readReviewAgentMetrics(outputDir: string): Promise<ReviewAgentRunMetric[]> {
+	const directory = reviewPanelPaths(outputDir).agentMetricsDir
+	let names: string[]
+	try {
+		names = await readdir(directory)
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return []
+		throw error
+	}
+	const metrics: ReviewAgentRunMetric[] = []
+	for (const name of names.sort()) {
+		if (!name.endsWith(".json")) continue
+		const path = join(directory, name)
+		const metadata = await lstat(path)
+		if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > MAX_OUTPUT_FILE_BYTES) {
+			throw new Error(`Review agent metric ${path} is not a regular file within the output limit.`)
+		}
+		const metric = parseAgentMetric(JSON.parse(await readFile(path, "utf8")), path)
+		if (reviewAgentMetricPath(outputDir, metric) !== path) {
+			throw new Error(`Review agent metric ${path} does not match its attempt identity.`)
+		}
+		metrics.push(metric)
+	}
+	return metrics
 }
 
 export function serializeFinalFindings(records: readonly ReviewFindingRecord[]): string {
@@ -145,7 +234,7 @@ export async function readFindingWriter(
 }
 
 function candidateOrder(left: ReviewPanelCandidate, right: ReviewPanelCandidate): number {
-	const lensOrder = new Map(REVIEW_LENSES.map((lens, index) => [lens.id, index]))
+	const lensOrder = new Map<string, number>(REVIEW_LENSES.map((lens, index) => [lens.id, index]))
 	return (
 		(lensOrder.get(left.lens) ?? REVIEW_LENSES.length) - (lensOrder.get(right.lens) ?? REVIEW_LENSES.length) ||
 		left.finding.seq - right.finding.seq ||

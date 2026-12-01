@@ -12,6 +12,7 @@ import {
 	runReviewPanel,
 	wrapUpReviewPanel,
 } from "../review-panel/index.js"
+import { writeReviewJson } from "../review-panel/output.js"
 import { recoverReviewWorktrees } from "../review-runner/index.js"
 import { resolveReviewDirectories } from "../review-submit/paths.js"
 import {
@@ -34,7 +35,6 @@ import {
 	readReviewManifest,
 } from "./manifest.js"
 import { createLocalReviewRunDirectory, reviewOwnedDirectories } from "./run-directory.js"
-import { readTrustedReviewSettings } from "./settings.js"
 import {
 	configureReviewPrintStream,
 	emitReviewAgentSettled,
@@ -43,6 +43,7 @@ import {
 	flushReviewPrintEvents,
 	startReviewPrintTermination,
 } from "./stream.js"
+import { announceReviewTrust, isPlanReview, type ResolvedReviewTrust, resolveReviewTrust } from "./trust.js"
 
 const STALE_REVIEW_AGE_MS = 24 * 60 * 60 * 1000
 
@@ -53,7 +54,6 @@ export interface ReviewCommandDependencies {
 	resolvePanel: typeof resolveReviewPanel
 	runPanel: typeof runReviewPanel
 	wrapUp: typeof wrapUpReviewPanel
-	readSettings: typeof readTrustedReviewSettings
 	cleanSnapshots: typeof cleanupStaleReviewSnapshots
 	recoverWorktrees: typeof recoverReviewWorktrees
 	readManifest: typeof readReviewManifest
@@ -67,7 +67,6 @@ const dependencies: ReviewCommandDependencies = {
 	resolvePanel: resolveReviewPanel,
 	runPanel: runReviewPanel,
 	wrapUp: wrapUpReviewPanel,
-	readSettings: readTrustedReviewSettings,
 	cleanSnapshots: cleanupStaleReviewSnapshots,
 	recoverWorktrees: recoverReviewWorktrees,
 	readManifest: readReviewManifest,
@@ -139,17 +138,26 @@ function showDetails(ctx: ExtensionCommandContext, pi: ExtensionAPI, message: st
 	notify(ctx, message)
 }
 
-function reviewResultSummary(result: Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath">): string[] {
+function reviewResultSummary(
+	result: Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath">,
+	execution: ResolvedReviewTrust["execution"] = "execute",
+): string[] {
 	const coverage = result.progress.coverage
 	return [
 		`Review ${coverage.status}: ${result.findings.length} final finding${result.findings.length === 1 ? "" : "s"}.`,
+		...(execution === "static" ? ["Static review: no repository code was run."] : []),
 		coverage.unfinished_lenses.length
 			? `Partial coverage; unfinished lenses: ${coverage.unfinished_lenses.join(", ")}.`
 			: "Complete review coverage.",
 	]
 }
 
-export function reporter(ctx: ExtensionCommandContext, visible: boolean, pi: ExtensionAPI): Reporter {
+export function reporter(
+	ctx: ExtensionCommandContext,
+	visible: boolean,
+	pi: ExtensionAPI,
+	execution: ResolvedReviewTrust["execution"] = "execute",
+): Reporter {
 	let scopeLines: string[] = []
 	let selectionLines: string[] = []
 	let progressLines: string[] = []
@@ -208,7 +216,7 @@ export function reporter(ctx: ExtensionCommandContext, visible: boolean, pi: Ext
 			const findings = result.findings.length
 				? result.findings.map((finding) => `${finding.priority} ${finding.path}:${finding.line} ${finding.title}`)
 				: ["No findings."]
-			const summary = reviewResultSummary(result)
+			const summary = reviewResultSummary(result, execution)
 			// Keep complete findings in scrollback; the live widget shrinks to a summary.
 			scopeLines = []
 			selectionLines = []
@@ -336,6 +344,23 @@ function matchDirectories(
 	}
 }
 
+async function writeTrustArtifact(
+	outputDir: string,
+	target: ResolvedReviewTarget,
+	trust: ResolvedReviewTrust,
+): Promise<void> {
+	await writeReviewJson(join(outputDir, "state", "trust.json"), {
+		schema_version: "review-trust/v1",
+		execution: trust.execution,
+		basis: trust.basis,
+		invocation: trust.invocation,
+		projectTrusted: trust.projectTrusted,
+		targetKind: trust.target.kind,
+		repositoryRelation: trust.target.kind === "provider" ? trust.target.repositoryRelation : "same",
+		pinned: structuredClone(target.scope.pinned),
+	})
+}
+
 function manifestPathForLog(args: string[]): string {
 	return args[0] === "--manifest" ? (args[1] ?? "<required>") : args[0]?.slice("--manifest=".length) || "<required>"
 }
@@ -378,7 +403,7 @@ async function runHeadless(
 			if (!tools.has(required))
 				throw new ReviewTargetError("missing_submit_tool", `Review startup is missing ${required}.`)
 		}
-		const settings = deps.readSettings(pi)
+		const execute = !isPlanReview(ctx)
 		report.scope(prepared.target)
 		if (wrapUp) {
 			const result = await deps.wrapUp({
@@ -392,11 +417,9 @@ async function runHeadless(
 					contextDir: prepared.manifest.context_dir,
 					outputDir: prepared.manifest.output_dir,
 				},
-				...settings,
-				checkDefinitions: settings.checkDefinitions,
+				execute,
 				environmentGaps: headlessEnvironmentGaps(),
 				deadline: prepared.deadlineMs,
-				executionPolicy: { mode: "headless" },
 				signal: termination.signal,
 				onProgress: report.progress,
 				onChildUsage: (usage) => emitReviewChildUsage(usage),
@@ -406,11 +429,20 @@ async function runHeadless(
 		}
 		const targetRequest = deps.parseTarget(parsedManifest?.panelArgs ?? [])
 		if (targetRequest.kind !== "bare") throw invalid("--manifest composes only with lens and concurrency options.")
-		const selection = deps.resolvePanel({
-			...targetRequest.panel,
-			requiredLenses: settings.requiredLenses,
-		})
+		const selection = deps.resolvePanel(targetRequest.panel)
 		report.selection(selection)
+		const trust = await resolveReviewTrust(
+			ctx,
+			{
+				invocation: "manifest",
+				target: { kind: "local" },
+				projectTrusted: ctx.isProjectTrusted(),
+				planMode: !execute,
+			},
+			`${prepared.manifest.base_sha}..${prepared.manifest.head_sha}`,
+		)
+		announceReviewTrust(ctx, trust, true)
+		await writeTrustArtifact(prepared.manifest.output_dir, prepared.target, trust)
 		await staleSweep(prepared.manifest.checkout_path, deps, termination.signal)
 		const result = await deps.runPanel({
 			ctx,
@@ -418,11 +450,9 @@ async function runHeadless(
 			target: prepared.target,
 			outputDir: prepared.manifest.output_dir,
 			...targetRequest.panel,
-			requiredLenses: settings.requiredLenses,
-			checkDefinitions: settings.checkDefinitions,
+			execute: trust.execution === "execute",
 			environmentGaps: headlessEnvironmentGaps(),
 			deadline: prepared.deadlineMs,
-			executionPolicy: { mode: "headless" },
 			signal: termination.signal,
 			onProgress: report.progress,
 			onChildUsage: (usage) => emitReviewChildUsage(usage),
@@ -467,7 +497,6 @@ async function runLocal(
 		// Bare pickers own Esc themselves; begin review cancellation once the
 		// picker is gone and before target snapshots or lock acquisition.
 		pending.captureInput()
-		const settings = deps.readSettings(pi)
 		const directories = cliDirectories(ctx)
 		const target = await deps.resolveTarget(request, {
 			root: ctx.cwd,
@@ -475,18 +504,40 @@ async function runLocal(
 			excludedDirectories: reviewOwnedDirectories(directories),
 			signal: pending.signal,
 		})
-		const report = reporter(ctx, !isPrintModeEnabled(), pi)
+		const invocation = isPrintModeEnabled() ? "plain-headless" : "interactive"
+		// The selector owns Escape/Ctrl+C. Keep pending cancellation active for
+		// target resolution, then transfer input back after the trust decision.
+		pending.releaseInput()
+		const trust = await resolveReviewTrust(
+			ctx,
+			{
+				invocation,
+				target: { kind: "local" },
+				projectTrusted: ctx.isProjectTrusted(),
+				planMode: isPlanReview(ctx),
+				trustChange: getParsedCliArgs().options["trust-change"] === true,
+			},
+			`${target.scope.kind} ${target.scope.pinned.baseSha}..${target.scope.pinned.headSha}`,
+		)
+		pending.captureInput()
+		announceReviewTrust(ctx, trust, isPrintModeEnabled())
+		if (trust.execution === "cancelled") {
+			await target.cleanup().catch(() => {})
+			return
+		}
+		const report = reporter(ctx, !isPrintModeEnabled(), pi, trust.execution)
 		let operation: ReviewOperation | undefined
 		try {
 			pending.signal.throwIfAborted()
 			const run = await createLocalReviewRunDirectory(directories.outputDir)
+			await writeTrustArtifact(run.runDir, target, trust)
 			operation = await acquireReviewOperation(ctx, target.scope.checkoutPath, run, undefined, pending.signal)
 			// Transfer terminal ownership. Otherwise the pending listener consumes
 			// the key and the panel's distinct active controller never aborts.
 			pending.releaseInput()
 			operation.signal.throwIfAborted()
 			report.scope(target, run.runDir)
-			const selection = deps.resolvePanel({ ...request.panel, requiredLenses: settings.requiredLenses })
+			const selection = deps.resolvePanel(request.panel)
 			report.selection(selection)
 			const result = await deps.runPanel({
 				ctx,
@@ -494,15 +545,14 @@ async function runLocal(
 				target,
 				outputDir: run.runDir,
 				...request.panel,
-				requiredLenses: settings.requiredLenses,
-				checkDefinitions: settings.checkDefinitions,
+				execute: trust.execution === "execute",
 				signal: operation.signal,
 				submitGraceMs: 1_000,
 				onProgress: report.progress,
 			})
 			report.result(result)
 			if (isPrintModeEnabled()) {
-				console.log([...reviewResultSummary(result), `Report: ${result.summaryPath}`].join("\n"))
+				console.log([...reviewResultSummary(result, trust.execution), `Report: ${result.summaryPath}`].join("\n"))
 			}
 		} catch (error) {
 			if (isPrintModeEnabled()) throw error
@@ -531,7 +581,9 @@ export async function runReviewCommand(
 		const headless = ["wrap-up", "--manifest"].includes(args[0] ?? "") || Boolean(args[0]?.startsWith("--manifest="))
 		if (headless) await runHeadless(args, ctx, pi, deps, options.resumed === true)
 		else if (options.allowLocal === false) {
-			throw invalid("Local /review targets require --enable-experimental-features; use --manifest or wrap-up.")
+			throw invalid(
+				"Local /review targets require experimental mode or --review print mode; use --manifest or wrap-up.",
+			)
 		} else await runLocal(args, ctx, pi, deps)
 	} catch (error) {
 		if (isPrintModeEnabled()) {

@@ -44,7 +44,6 @@ import { loadProjectContextFiles } from "../../prompt-construction/context-files
 import { pinnedLanguageSection } from "../../prompt-construction/system-prompt.js"
 import requestTimingExtension from "../../request-timing.js"
 import { createResponseRecoveryExtension } from "../../response-recovery.js"
-import type { ReviewPermissionPolicy } from "../../review-runner/execution.js"
 import type { SkillTriggerHit } from "../../skills-manager/skill-triggers.js"
 import telemetryExtension from "../../telemetry/index.js"
 import { COST_PER_PR_RESOURCE_ID } from "../../work-attribution/resource.js"
@@ -77,7 +76,15 @@ import { PARENT_SESSION_ID_ENV_KEY } from "./constants.js"
 import { sanitizeToolName } from "./result-text.js"
 import { SubagentResourceLoader } from "./subagent-resource-loader.js"
 import { subagentWebToolFactories } from "./subagent-web-tools.js"
-import { addUsage, getLifetimeTotal, getOutputTotal, getSessionUsage, type LifetimeUsage } from "./usage.js"
+import {
+	addUsage,
+	getOutputTotal,
+	getSessionUsage,
+	type LifetimeUsage,
+	type ModelIdentity,
+	type ModelUsage,
+	ModelUsageAccumulator,
+} from "./usage.js"
 
 /**
  * Names of tools that subagents must NOT inherit from the parent session.
@@ -335,8 +342,10 @@ export interface RunOptions {
 	onSystemPrompt?: (prompt: string) => void
 	/** Inline extensions appended to the child session's loader. They load even when extensions are disabled. */
 	extensionFactories?: readonly InlineExtension[]
-	/** Review execution controls bound to this child's private checkout and parent approvals. */
-	reviewExecution?: ReviewPermissionPolicy
+	/** Cwd-bound tool instances registered directly by Pi at session creation. */
+	customTools?: CreateAgentSessionOptions["customTools"]
+	/** Override the persona's built-in tools before inline tools are added. */
+	toolNames?: readonly string[]
 	/** Extra inline tool names the host activates for an isolated child. */
 	additionalToolNames?: readonly string[]
 	/** Keep all project configuration sources in the invoking session, not the overridden cwd. */
@@ -351,12 +360,18 @@ export interface RunResult {
 	/** True if the agent was hard-aborted by max turns or token budget. */
 	aborted: boolean
 	abortReason?: AgentAbortReason
+	/** True when a turn-limited attempt continued once for submission wrap-up. */
+	wrappedUp?: true
+	/** True when an accepted terminal report deliberately ended the run. */
+	acceptedTermination?: boolean
 	/** True if the agent was steered to wrap up (hit soft turn limit) but finished in time. */
 	steered: boolean
 	turnsUsed?: number
 	maxTurns?: number
 	/** Absolute path to the saved plan file, if the agent produced a plan. */
 	planPath?: string
+	/** Complete run-scoped usage deltas by actual provider/model, unchanged by transcript compaction. */
+	modelUsage?: ModelUsage[]
 	/** Skills auto-loaded into the system prompt because the task brief
 	 *  matched their declared triggers. */
 	autoLoadedSkills?: SkillTriggerHit[]
@@ -407,6 +422,14 @@ function getLastAssistantText(session: AgentSession): string {
 	return ""
 }
 
+function getLastAssistantModel(session: AgentSession): ModelIdentity | undefined {
+	for (let index = session.messages.length - 1; index >= 0; index--) {
+		const message = session.messages[index]
+		if (message.role === "assistant") return { provider: message.provider, model: message.model }
+	}
+	return undefined
+}
+
 function usageDelta(total: LifetimeUsage | undefined, observed: LifetimeUsage): LifetimeUsage | undefined {
 	if (!total) return undefined
 	const delta = {
@@ -415,14 +438,7 @@ function usageDelta(total: LifetimeUsage | undefined, observed: LifetimeUsage): 
 		cacheRead: Math.max(0, total.cacheRead - observed.cacheRead),
 		cacheWrite: Math.max(0, total.cacheWrite - observed.cacheWrite),
 	}
-	return getLifetimeTotal(delta) > 0 ? delta : undefined
-}
-
-function resetUsage(usage: LifetimeUsage): void {
-	usage.input = 0
-	usage.output = 0
-	usage.cacheRead = 0
-	usage.cacheWrite = 0
+	return Object.values(delta).some((value) => value > 0) ? delta : undefined
 }
 
 /**
@@ -559,7 +575,7 @@ async function runAgentInner(
 		languageBlock: pinnedLanguage === undefined ? undefined : pinnedLanguageSection(pinnedLanguage),
 	}
 
-	let toolNames = [...getToolNamesForType(type), ...(options.additionalToolNames ?? [])].filter(
+	let toolNames = [...(options.toolNames ?? getToolNamesForType(type)), ...(options.additionalToolNames ?? [])].filter(
 		(name, index, all) => all.indexOf(name) === index,
 	)
 
@@ -684,7 +700,6 @@ ${skillLines}`
 		persona: agentConfig?.name ?? type,
 		agentId: options.agentId,
 		description: options.description ?? prompt.slice(0, 200),
-		...(options.reviewExecution ? { reviewExecution: options.reviewExecution } : {}),
 	})
 	const extensionFactories = buildInlineExtensionFactories({
 		effectiveMaxDuration,
@@ -762,6 +777,7 @@ ${skillLines}`
 		model,
 		resourceLoader: loader,
 		modelRuntime,
+		...(options.customTools ? { customTools: [...options.customTools] } : {}),
 	}
 	if (effectiveExtensions === false) {
 		if (agentConfig?.source != null) {
@@ -816,6 +832,10 @@ ${skillLines}`
 	}
 
 	const { session } = await createAgentSession(sessionOpts)
+	// Opening a persisted session loads earlier attempts into getSessionStats().
+	// Capture their totals before this attempt emits usage so final reconciliation
+	// cannot charge those entries to the current attempt's per-model metrics.
+	const sessionUsageAtOpen = options.sessionFile ? getSessionUsage(session) : undefined
 	registerWorkerParentSession(session, parentSessionId)
 	sessionTimeBudgets.set(session, timeBudget)
 
@@ -850,7 +870,11 @@ ${skillLines}`
 			(name) => session.getToolDefinition(name) !== undefined,
 			disallowedSet,
 		)
-		const dropped = computeDroppedToolNames(toolNames, activeTools, disallowedSet)
+		const dropped = computeDroppedToolNames(
+			toolNames.filter((name) => !options.additionalToolNames?.includes(name)),
+			activeTools,
+			disallowedSet,
+		)
 		if (dropped.length > 0) droppedToolNames = dropped
 		// upstream pi: only ACTIVE tools are callable (registered-but-inactive now
 		// fails tool lookup at execution time). The report tool registers for a
@@ -884,6 +908,7 @@ ${skillLines}`
 	let cumulativeTokens = 0
 	const observedUsage: LifetimeUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
 	const windowObservedUsage: LifetimeUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+	const modelUsage = new ModelUsageAccumulator()
 	let softLimitReached = false
 	let aborted = false
 	let abortReason: AgentAbortReason | undefined
@@ -991,7 +1016,7 @@ ${skillLines}`
 			}
 		}
 		if (event.type === "tool_execution_end") {
-			options.onToolActivity?.({ status: "completed", toolName: event.toolName })
+			options.onToolActivity?.({ status: "completed", toolName: event.toolName, rawOutput: event.result })
 			if (
 				(event.toolName === WORKER_REPORT_TOOL_NAME && options.workerReport?.isAccepted()) ||
 				options.shouldTerminateAfterTool?.(event.toolName)
@@ -1015,6 +1040,7 @@ ${skillLines}`
 				}
 				addUsage(observedUsage, usage)
 				addUsage(windowObservedUsage, usage)
+				modelUsage.observe(event.message, usage)
 				options.onAssistantUsage?.(usage)
 				if (!reportAccepted && effectiveTokenBudget != null && !budgetAborted) {
 					cumulativeTokens += getOutputTotal(usage)
@@ -1036,7 +1062,6 @@ ${skillLines}`
 			}
 		}
 		if (event.type === "compaction_end" && !event.aborted && event.result) {
-			resetUsage(windowObservedUsage)
 			options.onCompaction?.({ reason: event.reason, tokensBefore: event.result.tokensBefore })
 		}
 	})
@@ -1108,10 +1133,13 @@ ${skillLines}`
 		leavePersonaEnv?.()
 	}
 
-	const finalUsageDelta = usageDelta(getSessionUsage(session), windowObservedUsage)
+	const reconciliationObservedUsage = { ...windowObservedUsage }
+	if (sessionUsageAtOpen) addUsage(reconciliationObservedUsage, sessionUsageAtOpen)
+	const finalUsageDelta = usageDelta(getSessionUsage(session), reconciliationObservedUsage)
 	if (finalUsageDelta) {
 		addUsage(observedUsage, finalUsageDelta)
 		addUsage(windowObservedUsage, finalUsageDelta)
+		modelUsage.reconcile(finalUsageDelta, getLastAssistantModel(session))
 		cumulativeTokens += getOutputTotal(finalUsageDelta)
 		options.onAssistantUsage?.(finalUsageDelta)
 	}
@@ -1143,10 +1171,12 @@ ${skillLines}`
 		session,
 		aborted: reportAccepted ? false : aborted || budgetAborted,
 		abortReason: reportAccepted ? undefined : abortReason,
+		acceptedTermination: reportAccepted,
 		steered: softLimitReached,
 		turnsUsed: turnCount,
 		maxTurns: effectiveMaxTurns,
 		planPath,
+		modelUsage: modelUsage.snapshot(),
 		autoLoadedSkills,
 		droppedToolNames,
 	}
@@ -1314,11 +1344,16 @@ export async function resumeAgent(
 		inactivityMode?: InactivityMode
 		maxDuration?: number
 		hardTurnLimit?: boolean
+		/** Replace the active tools after the resume lifecycle restarts extensions. */
+		activeToolNames?: readonly string[]
 		shouldTerminateAfterTool?: (toolName: string) => boolean
 		/** Registers a hard-fallback cleanup for runner-owned resources. */
 		onRuntimeCleanupRegistered?: (cleanup: () => void) => void
 	} = {},
 ): Promise<RunResult> {
+	// A resumed session carries earlier turns in its lifetime stats. Capture the
+	// opening total so reconciliation can report only this resume's usage.
+	const sessionUsageAtResume = getSessionUsage(session)
 	// runAgentInner emits session_shutdown after every run (the per-run flush,
 	// mirroring the ACP pattern), which tears the MCP adapter's connections down
 	// terminally (its lifecycle manager cannot reconnect). A resumed session is
@@ -1332,6 +1367,7 @@ export async function resumeAgent(
 	}
 	try {
 		await session.extensionRunner?.emit({ type: "session_start", reason: "resume" })
+		if (options.activeToolNames) session.setActiveToolsByName([...options.activeToolNames])
 	} catch (error) {
 		host?.cleanup()
 		throw error
@@ -1367,12 +1403,8 @@ export async function resumeAgent(
 	const timeBudget = sessionTimeBudgets.get(session) ?? { budget: resumeTimeBudget }
 	timeBudget.budget = resumeTimeBudget
 	sessionTimeBudgets.set(session, timeBudget)
-	const observedUsage: LifetimeUsage = getSessionUsage(session) ?? {
-		input: 0,
-		output: 0,
-		cacheRead: 0,
-		cacheWrite: 0,
-	}
+	const observedUsage: LifetimeUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+	const modelUsage = new ModelUsageAccumulator()
 	let turnCount = 0
 	let cumulativeTokens = 0
 	let softLimitReached = false
@@ -1414,7 +1446,7 @@ export async function resumeAgent(
 			}
 		}
 		if (event.type === "tool_execution_end") {
-			options.onToolActivity?.({ status: "completed", toolName: event.toolName })
+			options.onToolActivity?.({ status: "completed", toolName: event.toolName, rawOutput: event.result })
 			if (options.shouldTerminateAfterTool?.(event.toolName)) {
 				terminationToolCompleted = true
 				queueMicrotask(() => hardAbort(session))
@@ -1434,6 +1466,7 @@ export async function resumeAgent(
 					cacheWrite: u.cacheWrite ?? 0,
 				}
 				addUsage(observedUsage, usage)
+				modelUsage.observe(event.message, usage)
 				cumulativeTokens += getOutputTotal(usage)
 				options.onAssistantUsage?.(usage)
 				if (!terminationToolCompleted && effectiveTokenBudget != null && !budgetAborted) {
@@ -1497,9 +1530,12 @@ export async function resumeAgent(
 		cleanupAbort()
 	}
 
-	const finalUsageDelta = usageDelta(getSessionUsage(session), observedUsage)
+	const reconciliationObservedUsage = { ...observedUsage }
+	if (sessionUsageAtResume) addUsage(reconciliationObservedUsage, sessionUsageAtResume)
+	const finalUsageDelta = usageDelta(getSessionUsage(session), reconciliationObservedUsage)
 	if (finalUsageDelta) {
 		addUsage(observedUsage, finalUsageDelta)
+		modelUsage.reconcile(finalUsageDelta, getLastAssistantModel(session))
 		cumulativeTokens += getOutputTotal(finalUsageDelta)
 		options.onAssistantUsage?.(finalUsageDelta)
 	}
@@ -1520,9 +1556,11 @@ export async function resumeAgent(
 		session,
 		aborted: terminationToolCompleted ? false : aborted || budgetAborted,
 		abortReason: terminationToolCompleted ? undefined : abortReason,
+		acceptedTermination: terminationToolCompleted,
 		steered: softLimitReached,
 		turnsUsed: turnCount,
 		maxTurns: effectiveMaxTurns,
+		modelUsage: modelUsage.snapshot(),
 	}
 }
 

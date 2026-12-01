@@ -9,13 +9,7 @@ import {
 	validateStoredReviewFinding,
 } from "../review-submit/store.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
-import {
-	isReviewLensId,
-	type RequiredReviewLens,
-	type ResolvedReviewPanel,
-	type ReviewLensId,
-	type ReviewPanelArguments,
-} from "./lenses.js"
+import { isReviewLensId, type ResolvedReviewPanel, type ReviewLensId, type ReviewPanelArguments } from "./lenses.js"
 import { reviewPanelPaths, writeReviewJson } from "./output.js"
 import { sameFilesystemPath } from "./paths.js"
 import {
@@ -51,7 +45,7 @@ function assertState(value: unknown): asserts value is ReviewPanelRunState {
 	if (!object(value.panel) || !Array.isArray(value.lenses) || !Array.isArray(value.candidates)) {
 		throw new Error("Review panel state has no panel configuration, lenses, or candidates.")
 	}
-	if (!Array.isArray(value.panel.requiredLenses) || !Array.isArray(value.panel.resolved)) {
+	if (!Array.isArray(value.panel.resolved)) {
 		throw new Error("Review panel state has no resolved lens metadata.")
 	}
 	const configured = new Set<ReviewLensId>()
@@ -70,13 +64,14 @@ function assertState(value: unknown): asserts value is ReviewPanelRunState {
 		configured.add(lensId)
 	}
 	const ids = new Set<string>()
-	const nextSeqByLens = new Map<ReviewLensId, number>()
+	const nextSeqByLens = new Map<string, number>()
 	for (const candidate of value.candidates) {
 		if (!object(candidate) || typeof candidate.id !== "string" || ids.has(candidate.id)) {
 			throw new Error("Review panel state has an invalid or duplicate candidate ID.")
 		}
 		const lensId = String(candidate.lens)
-		if (!isReviewLensId(lensId) || !configured.has(lensId) || !object(candidate.finding)) {
+		const validSource = configured.has(lensId as ReviewLensId) || /^follow-up-[1-3]$/.test(lensId)
+		if (!validSource || !object(candidate.finding)) {
 			throw new Error(`Review panel candidate ${candidate.id} has no valid source lens or finding.`)
 		}
 		if (candidate.finding.id !== candidate.id || candidate.finding.writer !== candidate.lens) {
@@ -188,7 +183,6 @@ export function createInitialPanelState(
 	target: ResolvedReviewTarget,
 	selection: ResolvedReviewPanel,
 	args: ReviewPanelArguments,
-	requiredLenses: readonly RequiredReviewLens[],
 	outputDir: string,
 ): ReviewPanelRunState {
 	return {
@@ -199,11 +193,11 @@ export function createInitialPanelState(
 		panel: {
 			lenses: [...args.lenses],
 			all: args.all,
-			concurrency: args.concurrency,
+			concurrency: args.concurrency ?? selection.requestedConcurrency,
 			resolved: selection.lenses.map((lens) => structuredClone(lens)),
 			requestedConcurrency: selection.requestedConcurrency,
 			slotCount: selection.slotCount,
-			requiredLenses: requiredLenses.map((lens) => ({ ...lens })),
+			concurrencyReason: selection.concurrencyReason,
 		},
 		lenses: selection.lenses.map((lens) => ({
 			id: lens.id,
@@ -236,6 +230,8 @@ export function createInitialPanelState(
 
 export async function loadReviewPanelState(outputDir: string): Promise<ReviewPanelRunState> {
 	const value: unknown = JSON.parse(await readFile(reviewPanelPaths(outputDir).statePath, "utf8"))
+	// Metrics live in independent attempt artifacts, including for late-settling children.
+	if (object(value)) value.agents = undefined
 	assertState(value)
 	assertCoverage(value.coverage)
 	return value

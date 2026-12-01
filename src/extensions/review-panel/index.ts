@@ -1,5 +1,4 @@
 export type {
-	RequiredReviewLens,
 	ResolvedReviewPanel,
 	ReviewLensDefinition,
 	ReviewLensId,
@@ -15,6 +14,7 @@ export {
 	REVIEW_LENSES,
 	resolveReviewPanel,
 } from "./lenses.js"
+export { reviewAgentMetricPath, writeReviewAgentMetric } from "./output.js"
 export { runReviewPanel, wrapUpReviewPanel } from "./panel.js"
 export { assertReviewPanelIdentity, loadReviewPanelState } from "./state.js"
 export type {

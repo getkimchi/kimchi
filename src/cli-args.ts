@@ -202,6 +202,11 @@ export const CLI_OPTIONS: Record<string, CliOptionDef> = {
 		description: "Enable review mode and its submit tools",
 		hidden: true,
 	},
+	"trust-change": {
+		type: "boolean",
+		description: "Permit repository code for a plain headless /review target",
+		hidden: true,
+	},
 	"review-writer": {
 		type: "string",
 		description: "Writer ID for submitted review records (default: final)",
@@ -294,6 +299,7 @@ export interface SessionCliArgs {
 		approve?: boolean
 		"no-approve"?: boolean
 		review?: boolean
+		"trust-change"?: boolean
 		"review-writer"?: string
 		"review-writer-limit"?: string
 		"review-context-dir"?: string
@@ -398,6 +404,7 @@ export const CACHEABLE_OPTION_NAMES = [
 	"approve",
 	"no-approve",
 	"review",
+	"trust-change",
 	"review-writer",
 	"review-writer-limit",
 	"review-context-dir",

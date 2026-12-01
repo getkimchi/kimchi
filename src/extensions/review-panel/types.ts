@@ -1,12 +1,6 @@
 import type { Api, Model } from "@earendil-works/pi-ai"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
-import type {
-	ReviewAgentOptions,
-	ReviewAgentSpawner,
-	ReviewCheckDefinition,
-	ReviewCommandRecord,
-	ReviewExecutionPolicyOptions,
-} from "../review-runner/index.js"
+import type { ReviewAgentOptions, ReviewAgentSpawner } from "../review-runner/index.js"
 import type {
 	EnvironmentGap,
 	FindingInput,
@@ -15,18 +9,19 @@ import type {
 	ReviewSummaryRecord,
 } from "../review-submit/store.js"
 import type { ResolvedReviewScope, ResolvedReviewTarget } from "../review-targets/types.js"
-import type { RequiredReviewLens, ReviewLensId, ReviewPanelArguments, ReviewPanelSelectionInput } from "./lenses.js"
+import type { ReviewLensId, ReviewPanelArguments, ReviewPanelSelectionInput } from "./lenses.js"
 
 export const REVIEW_PANEL_STATE_VERSION = "review-panel/v1"
 export const REVIEW_RECONCILIATION_REQUEST_VERSION = "review-reconciliation-request/v1"
 export const REVIEW_RECONCILIATION_VERSION = "review-reconciliation/v1"
 
 export type ReviewLensStatus = "queued" | "running" | "submitted" | "failed" | "cancelled"
-export type ReviewPanelPhase = "reviewing" | "reserve" | "reconciling" | "complete"
+export type ReviewPanelPhase = "setup" | "reviewing" | "reserve" | "reconciling" | "complete"
 
 export interface ReviewPanelCandidate {
 	id: string
-	lens: ReviewLensId
+	/** Fixed lens ID or bounded follow-up writer ID. */
+	lens: string
 	finding: ReviewFindingRecord
 }
 
@@ -38,7 +33,6 @@ export interface ReviewLensRunState {
 	candidateIds: string[]
 	error?: string
 	worktreePath?: string
-	commands?: ReviewCommandRecord[]
 }
 
 export interface ReconciliationDecision {
@@ -49,9 +43,18 @@ export interface ReconciliationDecision {
 	reason: string
 }
 
-export interface ReconciliationFinding extends Omit<FindingInput, "derived_from"> {
+export interface ReconciliationFinding
+	extends Omit<FindingInput, "derived_from" | "path" | "line" | "description" | "explanation" | "suggestion" | "type"> {
 	id: string
 	candidate_ids: string[]
+	path?: FindingInput["path"]
+	line?: FindingInput["line"]
+	description?: FindingInput["description"]
+	explanation?: FindingInput["explanation"]
+	suggestion?: FindingInput["suggestion"]
+	type?: FindingInput["type"]
+	/** Evidence-based rationale required for retained single-candidate body corrections. */
+	correction_reason?: string
 }
 
 export interface ReconciliationThread {
@@ -70,6 +73,13 @@ export interface SemanticReconciliation {
 	findings: ReconciliationFinding[]
 	decisions: ReconciliationDecision[]
 	threads: ReconciliationThread[]
+	orchestration?: {
+		summary: string
+		suite_outcome: { status: "full" | "partial" | "not_run"; note: string }
+		unresolved_questions: string[]
+		/** Stable writer-local environment gap IDs resolved by orchestrator verification. */
+		resolved_environment_gaps?: string[]
+	}
 }
 
 export interface ReviewReconciliationState {
@@ -99,7 +109,8 @@ export interface ReviewPanelRunState {
 		}>
 		requestedConcurrency: number
 		slotCount: number
-		requiredLenses: RequiredReviewLens[]
+		/** Why this run selected its effective worker count. */
+		concurrencyReason?: string
 	}
 	lenses: ReviewLensRunState[]
 	candidates: ReviewPanelCandidate[]
@@ -145,9 +156,9 @@ export interface RunReviewPanelOptions extends ReviewPanelSelectionInput {
 	pi: ExtensionAPI
 	target: ResolvedReviewTarget
 	outputDir: string
-	checkDefinitions?: ReviewCheckDefinition[]
+	/** False selects a read-only tool profile and never registers Bash. */
+	execute?: boolean
 	environmentGaps?: EnvironmentGap[]
-	executionPolicy?: ReviewExecutionPolicyOptions
 	/** Absolute epoch-millisecond deadline, parsed by stage 5 from the manifest's RFC 3339 timestamp. */
 	deadline?: number
 	signal?: AbortSignal
@@ -158,7 +169,6 @@ export interface RunReviewPanelOptions extends ReviewPanelSelectionInput {
 	onUsageDropped?: (dropped: ReviewPanelDroppedUsage) => void
 	parentToolCallId?: string
 	agent?: ReviewPanelModelOptions
-	reconciliationAgent?: ReviewPanelModelOptions
 	/** Override only for a test-owned worktree parent. */
 	rootDir?: string
 	/** @internal Real ReviewRunner with a deterministic child-script seam used by offline tests. */
@@ -187,16 +197,15 @@ export interface WrapUpReviewPanelOptions {
 	outputDir: string
 	/** Stage 5 passes the new manifest identity. Deadline intentionally is not part of identity. */
 	expected?: ReviewPanelIdentity
-	checkDefinitions?: ReviewCheckDefinition[]
+	execute?: boolean
 	environmentGaps?: EnvironmentGap[]
-	executionPolicy?: ReviewExecutionPolicyOptions
 	deadline?: number
 	signal?: AbortSignal
 	onProgress?: (progress: ReviewPanelProgress) => void
 	onChildUsage?: (usage: ReviewPanelChildUsage, signal: AbortSignal) => void | Promise<void>
 	onUsageDropped?: (dropped: ReviewPanelDroppedUsage) => void
 	parentToolCallId?: string
-	reconciliationAgent?: ReviewPanelModelOptions
+	agent?: ReviewPanelModelOptions
 	rootDir?: string
 	/** @internal */ spawnAgent?: ReviewAgentSpawner
 	/** @internal Test-only bound used while cancelling same-process abandoned children; production allows one second. */

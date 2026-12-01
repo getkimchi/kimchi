@@ -1,13 +1,17 @@
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
+import type { FakeResponseScript } from "../tui/support/fake-openai-server.js"
 import {
 	createReviewInterruptionFixture,
 	git,
 	REVIEW_VALUE_FILE,
 	type ReviewInterruptionFixture,
 	reviewInterruptionResponseScript,
+	reviewOrchestratorResponseScripts,
 	reviewResponseScripts,
+	reviewStaticExecutionProbe,
+	reviewStaticExecutionResponse,
 	seedReviewRepository,
 } from "../tui/support/review-fixture.js"
 import { type AcpFixture, STARTUP_TIMEOUT_MS, startAcpFixture } from "./support/acp-fixture.js"
@@ -164,6 +168,40 @@ describe("ACP review command", () => {
 	)
 
 	it(
+		"stops without starting a review when ACP trust selection is cancelled without elicitation",
+		async () => {
+			let marker = ""
+			let command = ""
+			const responses: FakeResponseScript[] = [reviewStaticExecutionResponse(() => command), ...reviewResponseScripts()]
+			fixture = await startAcpFixture({
+				artifactName: "acp-review-command-trust-prompt-cancelled",
+				responses,
+				seedHome: (homeDir, workDir) => {
+					const probe = reviewStaticExecutionProbe(homeDir)
+					marker = probe.marker
+					command = probe.command
+					seedReviewRepository(workDir)
+					mkdirSync(join(workDir, ".kimchi"), { recursive: true })
+					writeFileSync(join(workDir, ".kimchi", "config.json"), "{}")
+				},
+				extraArgs: ENABLED_REVIEW_ARGS,
+			})
+			const sessionId = await newSession(fixture, fixture.workDir)
+			fixture.client.answerNextPermissionWith({ outcome: { outcome: "cancelled" } })
+			const response = await prompt(fixture, sessionId, "/review working-tree --lens spec")
+			expect(response.stopReason).not.toBe("TIMEOUT")
+			expect(existsSync(marker)).toBe(false)
+			expect(fixture.client.elicitationRequests).toHaveLength(0)
+			expect(fixture.client.permissionRequests.length).toBeGreaterThan(0)
+			const runsRoot = join(fixture.workDir, ".kimchi", "review-output", "runs")
+			expect(existsSync(runsRoot)).toBe(false)
+			expect(JSON.stringify(fixture.client.extNotifications)).toContain("Review cancelled.")
+			expect(JSON.stringify(fixture.client.extNotifications)).not.toContain("Review partial:")
+		},
+		STARTUP_TIMEOUT_MS + 60_000,
+	)
+
+	it(
 		"cancels an in-flight reviewer command, finalizes partial coverage, and cleans all resources",
 		async () => {
 			let interruption: ReviewInterruptionFixture | undefined
@@ -175,7 +213,10 @@ describe("ACP review command", () => {
 			}
 			fixture = await startAcpFixture({
 				artifactName: "acp-review-command-cancel",
-				responses: [reviewInterruptionResponseScript(() => requiredInterruption().toolArguments)],
+				responses: [
+					reviewInterruptionResponseScript(() => requiredInterruption().toolArguments),
+					...reviewOrchestratorResponseScripts(false),
+				],
 				seedHome: (homeDir, workDir) => {
 					interruption = createReviewInterruptionFixture(homeDir)
 					seedReviewRepository(workDir)

@@ -173,14 +173,13 @@ describe("review panel reconciliation and fallback", () => {
 		candidates: ReviewPanelCandidate[],
 		stateOutputDir = outputDir,
 	): Promise<ReviewPanelStateStore> {
-		const lenses = [...new Set(candidates.map((entry) => entry.lens))]
+		const lenses = [...new Set(candidates.map((entry) => entry.lens as ReviewLensId))]
 		const selected = lenses.length > 0 ? lenses : (["spec"] as ReviewLensId[])
 		const selection = resolveReviewPanel({ lenses: selected })
 		const state = createInitialPanelState(
 			target(contextDir),
 			selection,
 			{ lenses: selected, all: false, concurrency: 2 },
-			[],
 			stateOutputDir,
 		)
 		state.candidates = candidates
@@ -656,12 +655,101 @@ describe("review panel reconciliation and fallback", () => {
 		])
 	})
 
-	it("rejects reconciliation rewrites outside title and priority", async () => {
+	it("fills omitted preserved fields from the first candidate listed in candidate_ids", async () => {
+		const candidates = [
+			candidate("spec", 1, { description: "The spec lens wording." }),
+			candidate("standards", 1, {
+				line: 11,
+				description: "The standards lens wording.",
+				explanation: "The standards lens explanation.",
+				suggestion: "The standards lens suggestion.",
+				type: "convention",
+			}),
+		]
+		const finding = reconciledFinding(candidates[0], {
+			title: "Merged finding",
+			priority: "P1",
+			candidate_ids: [candidates[1].id, candidates[0].id],
+		})
+		for (const field of ["path", "line", "description", "explanation", "suggestion", "type"] as const) {
+			delete finding[field]
+		}
+		const validated = await validateSemanticReconciliation(semantic([finding], candidates), candidates, {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.semantic.findings[0]).toMatchObject({
+			path: candidates[1].finding.path,
+			line: 11,
+			title: "Merged finding",
+			description: "The standards lens wording.",
+			explanation: "The standards lens explanation.",
+			suggestion: "The standards lens suggestion.",
+			priority: "P1",
+			type: "convention",
+			candidate_ids: [candidates[1].id, candidates[0].id],
+		})
+		expect(validated.findings[0]).toMatchObject({
+			line: 11,
+			description: "The standards lens wording.",
+			type: "convention",
+		})
+	})
+
+	it("synthesizes merged text while retaining source anchors and normal validation", async () => {
+		const candidates = [
+			candidate("spec", 1, {
+				description: "The first lens observed the user impact.",
+				explanation: "The first lens reproduced a 1200ms failure.",
+				suggestion: "Use the median of per-repetition maxima.",
+			}),
+			candidate("standards", 1, {
+				description: "The second lens observed the same impact.",
+				explanation: "The second lens confirmed the timing evidence independently.",
+				suggestion: "Exclude transient setup from the measurement.",
+			}),
+		]
+		const synthesized = {
+			description: "Combined candidate evidence shows that users can exceed the intended timeout.",
+			explanation: "Both candidates observed the same defect; one contributed a concrete 1200ms dry-run.",
+			suggestion: "Use the median of per-repetition maxima, or exclude transient setup from the measurement.",
+		}
+		const output = semantic(
+			[
+				reconciledFinding(candidates[0], {
+					...synthesized,
+					candidate_ids: candidates.map((entry) => entry.id),
+				}),
+			],
+			candidates,
+		)
+		const validated = await validateSemanticReconciliation(output, candidates, {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.semantic.findings[0]).toMatchObject(synthesized)
+		expect(validated.findings[0]).toMatchObject({
+			...synthesized,
+			path: candidates[0].finding.path,
+			line: candidates[0].finding.line,
+			derived_from: candidates.map((entry) => entry.id),
+		})
+
+		const invalid = structuredClone(output)
+		invalid.findings[0].description = "x".repeat(FINDING_TEXT_LIMITS.description + 1)
+		await expect(
+			validateSemanticReconciliation(invalid, candidates, { writer: "final", contextDir, outputDir }),
+		).rejects.toThrow("failed field or anchor validation")
+	})
+
+	it("rejects merged rewrites of preserved non-text fields with candidate details", async () => {
 		const candidates = [candidate("spec", 1), candidate("standards", 1)]
 		const output = semantic(
 			[
 				reconciledFinding(candidates[0], {
-					description: "A consolidated description invented by the reconciler.",
+					type: "convention",
 					candidate_ids: candidates.map((entry) => entry.id),
 				}),
 			],
@@ -669,7 +757,79 @@ describe("review panel reconciliation and fallback", () => {
 		)
 		await expect(
 			validateSemanticReconciliation(output, candidates, { writer: "final", contextDir, outputDir }),
-		).rejects.toThrow("may rewrite only title and priority")
+		).rejects.toThrow(
+			/candidate spec-1 first mismatch type: expected .*actual .*candidate standards-1 first mismatch type: expected .*actual/,
+		)
+	})
+
+	it("accepts a reasoned single-candidate body correction without changing anchors or provenance", async () => {
+		const source = candidate("spec", 1)
+		const corrected = {
+			description: "The guard rejects valid requests before reaching the changed parser.",
+			explanation: "Orchestrator execution reproduced the rejection and located the inconsistent guard.",
+			suggestion: "Move the guard after parsing and add a focused valid-input regression test.",
+		}
+		const output = semantic(
+			[
+				reconciledFinding(source, {
+					...corrected,
+					correction_reason:
+						"The lens did not run its proposed check; orchestrator verification supplied the missing evidence.",
+				}),
+			],
+			[source],
+		)
+		const validated = await validateSemanticReconciliation(output, [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.semantic.findings[0]).toMatchObject({
+			...corrected,
+			correction_reason:
+				"The lens did not run its proposed check; orchestrator verification supplied the missing evidence.",
+		})
+		expect(validated.findings[0]).toMatchObject({
+			...corrected,
+			path: source.finding.path,
+			line: source.finding.line,
+			derived_from: [source.id],
+		})
+		expect(validated.findings[0]).not.toHaveProperty("correction_reason")
+
+		const moved = structuredClone(output)
+		moved.findings[0].line = source.finding.line + 1
+		await expect(
+			validateSemanticReconciliation(moved, [source], { writer: "final", contextDir, outputDir }),
+		).rejects.toThrow("first mismatch line")
+	})
+
+	it("rejects a single-candidate body correction without correction_reason", async () => {
+		const source = candidate("spec", 1)
+		const output = semantic(
+			[reconciledFinding(source, { description: "A substantive correction of the source description." })],
+			[source],
+		)
+		await expect(
+			validateSemanticReconciliation(output, [source], { writer: "final", contextDir, outputDir }),
+		).rejects.toThrow("requires a short correction_reason")
+	})
+
+	it("retains an unchanged single-candidate copy without correction_reason", async () => {
+		const source = candidate("spec", 1)
+		const output = semantic([reconciledFinding(source)], [source])
+		expect(output.findings[0].correction_reason).toBeUndefined()
+		const validated = await validateSemanticReconciliation(output, [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings[0]).toMatchObject({
+			description: source.finding.description,
+			explanation: source.finding.explanation,
+			suggestion: source.finding.suggestion,
+			derived_from: [source.id],
+		})
 	})
 
 	it("normalizes preserved reconciliation fields before comparing and publishing them", async () => {
@@ -702,12 +862,6 @@ describe("review panel reconciliation and fallback", () => {
 			explanation: source.finding.explanation,
 			suggestion: source.finding.suggestion,
 		})
-
-		const rewritten = structuredClone(output)
-		rewritten.findings[0].description = "A substantive rewrite of the preserved description."
-		await expect(
-			validateSemanticReconciliation(rewritten, [source], { writer: "final", contextDir, outputDir }),
-		).rejects.toThrow("may rewrite only title and priority")
 	})
 
 	it.each([

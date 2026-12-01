@@ -21,6 +21,17 @@ export class ReconciliationInvocationError extends Error {
 	override readonly name = "ReconciliationInvocationError"
 }
 
+const BODY_FIELDS = ["description", "explanation", "suggestion"] as const
+const PRESERVED_FIELDS = ["path", "line", ...BODY_FIELDS, "type"] as const
+const CORRECTION_REASON_LIMIT = 2048
+type ResolvedReconciliationFinding = ReconciliationFinding &
+	Required<Pick<ReconciliationFinding, (typeof PRESERVED_FIELDS)[number]>>
+
+function reconciliationExcerpt(value: string | number): string {
+	const text = JSON.stringify(value) ?? String(value)
+	return text.length <= 120 ? text : `${text.slice(0, 117)}...`
+}
+
 function object(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value)
 }
@@ -69,7 +80,7 @@ export async function validateSemanticReconciliation(
 	context: ReviewSubmitContext,
 ): Promise<ValidatedReconciliation> {
 	const root = requireObject(value, "Reconciliation")
-	requireKeys(root, ["schema_version", "findings", "decisions", "threads"], "Reconciliation")
+	requireKeys(root, ["schema_version", "findings", "decisions", "threads", "orchestration"], "Reconciliation")
 	if (root.schema_version !== REVIEW_RECONCILIATION_VERSION) {
 		throw new Error(`Reconciliation must use ${REVIEW_RECONCILIATION_VERSION}.`)
 	}
@@ -81,6 +92,45 @@ export async function validateSemanticReconciliation(
 		throw new Error(`Reconciliation must account for all ${candidates.length} candidates exactly once.`)
 	}
 	if (rawThreads.length > REPLY_LIMIT) throw new Error("Reconciliation exceeds the 30-reply limit.")
+	let orchestration: SemanticReconciliation["orchestration"]
+	if (root.orchestration !== undefined) {
+		const raw = requireObject(root.orchestration, "Reconciliation orchestration")
+		requireKeys(
+			raw,
+			["summary", "suite_outcome", "unresolved_questions", "resolved_environment_gaps"],
+			"Reconciliation orchestration",
+		)
+		const suite = requireObject(raw.suite_outcome, "Reconciliation suite_outcome")
+		requireKeys(suite, ["status", "note"], "Reconciliation suite_outcome")
+		if (suite.status !== "full" && suite.status !== "partial" && suite.status !== "not_run") {
+			throw new Error("Reconciliation suite_outcome has an unsupported status.")
+		}
+		const questions = requireArray(raw.unresolved_questions, "Reconciliation unresolved_questions")
+		if (questions.length > 50) throw new Error("Reconciliation has too many unresolved questions.")
+		const resolvedGaps = requireArray(
+			raw.resolved_environment_gaps ?? [],
+			"Reconciliation resolved_environment_gaps",
+		).map((gap, index) => {
+			const id = requireString(gap, `Reconciliation resolved_environment_gaps[${index}]`)
+			if (Buffer.byteLength(id, "utf8") > 160) throw new Error("Reconciliation environment gap ID is too long.")
+			return id
+		})
+		if (resolvedGaps.length > 50) throw new Error("Reconciliation has too many resolved environment gaps.")
+		if (new Set(resolvedGaps).size !== resolvedGaps.length) {
+			throw new Error("Reconciliation repeats a resolved environment gap ID.")
+		}
+		orchestration = {
+			summary: requireString(raw.summary, "Reconciliation summary"),
+			suite_outcome: {
+				status: suite.status,
+				note: requireString(suite.note, "Reconciliation suite note"),
+			},
+			unresolved_questions: questions.map((question, index) =>
+				requireString(question, `Reconciliation unresolved_questions[${index}]`),
+			),
+			...(raw.resolved_environment_gaps === undefined ? {} : { resolved_environment_gaps: resolvedGaps }),
+		}
+	}
 
 	const candidateById = new Map(candidates.map((candidate) => [candidate.id, candidate]))
 	const decisions = new Map<string, ReconciliationDecision>()
@@ -111,14 +161,26 @@ export async function validateSemanticReconciliation(
 	}
 	if (decisions.size !== candidates.length) throw new Error("Reconciliation omitted one or more candidates.")
 
-	const groups: Array<{ candidates: ReviewPanelCandidate[]; finding: ReconciliationFinding }> = []
+	const groups: Array<{ candidates: ReviewPanelCandidate[]; finding: ResolvedReconciliationFinding }> = []
 	const semanticFindings: ReconciliationFinding[] = []
 	const findingGroups = new Map<string, ReconciliationFinding>()
 	for (const [index, value] of rawFindings.entries()) {
 		const raw = requireObject(value, `findings[${index}]`)
 		requireKeys(
 			raw,
-			["id", "path", "line", "title", "description", "explanation", "suggestion", "priority", "type", "candidate_ids"],
+			[
+				"id",
+				"path",
+				"line",
+				"title",
+				"description",
+				"explanation",
+				"suggestion",
+				"priority",
+				"type",
+				"candidate_ids",
+				"correction_reason",
+			],
 			`findings[${index}]`,
 		)
 		const id = requireString(raw.id, `findings[${index}].id`)
@@ -129,24 +191,6 @@ export async function validateSemanticReconciliation(
 		if (candidateIds.length === 0 || new Set(candidateIds).size !== candidateIds.length) {
 			throw new Error(`Finding ${id} must reference each source candidate once and cannot be empty.`)
 		}
-		const input = {
-			path: requireString(raw.path, `findings[${index}].path`),
-			line: raw.line as number,
-			title: requireString(raw.title, `findings[${index}].title`),
-			description: requireString(raw.description, `findings[${index}].description`),
-			explanation: requireString(raw.explanation, `findings[${index}].explanation`),
-			suggestion: requireString(raw.suggestion, `findings[${index}].suggestion`),
-			priority: raw.priority as ReconciliationFinding["priority"],
-			type: raw.type as ReconciliationFinding["type"],
-		}
-		const invalid = await validateReviewFindingInput(input, context)
-		if (invalid) throw new Error(`Finding ${id} failed field or anchor validation: ${invalid.message}`)
-		const finding: ReconciliationFinding = {
-			id,
-			...normalizeFindingInput(input),
-			candidate_ids: candidateIds,
-		}
-		findingGroups.set(id, finding)
 		const groupCandidates = candidateIds.map((candidateId) => {
 			const candidate = candidateById.get(candidateId)
 			if (!candidate) throw new Error(`Finding ${id} references unknown candidate ${candidateId}.`)
@@ -162,14 +206,74 @@ export async function validateSemanticReconciliation(
 			}
 			return candidate
 		})
+		const correctionReason =
+			raw.correction_reason === undefined
+				? undefined
+				: requireString(raw.correction_reason, `findings[${index}].correction_reason`)
+		if (correctionReason !== undefined && Buffer.byteLength(correctionReason, "utf8") > CORRECTION_REASON_LIMIT) {
+			throw new Error(`Finding ${id} has an oversized correction_reason.`)
+		}
+		const copySource = groupCandidates[0]
+		const input = {
+			path: raw.path === undefined ? copySource.finding.path : requireString(raw.path, `findings[${index}].path`),
+			line: raw.line === undefined ? copySource.finding.line : (raw.line as number),
+			title: requireString(raw.title, `findings[${index}].title`),
+			description:
+				raw.description === undefined
+					? copySource.finding.description
+					: requireString(raw.description, `findings[${index}].description`),
+			explanation:
+				raw.explanation === undefined
+					? copySource.finding.explanation
+					: requireString(raw.explanation, `findings[${index}].explanation`),
+			suggestion:
+				raw.suggestion === undefined
+					? copySource.finding.suggestion
+					: requireString(raw.suggestion, `findings[${index}].suggestion`),
+			priority: raw.priority as ReconciliationFinding["priority"],
+			type: raw.type === undefined ? copySource.finding.type : (raw.type as NonNullable<ReconciliationFinding["type"]>),
+		}
+		const invalid = await validateReviewFindingInput(input, context)
+		if (invalid) throw new Error(`Finding ${id} failed field or anchor validation: ${invalid.message}`)
+		const finding: ResolvedReconciliationFinding = {
+			id,
+			...normalizeFindingInput(input),
+			candidate_ids: candidateIds,
+			...(correctionReason === undefined ? {} : { correction_reason: correctionReason }),
+		}
+		const correctedFields = BODY_FIELDS.filter((field) => finding[field] !== copySource.finding[field])
+		if (candidateIds.length === 1 && correctedFields.length > 0 && correctionReason === undefined) {
+			throw new Error(`Finding ${id} rewrites ${correctedFields.join(", ")} and requires a short correction_reason.`)
+		}
+		findingGroups.set(id, finding)
 		const orderedSources = orderedCandidates(groupCandidates)
-		const preservedFields = ["path", "line", "description", "explanation", "suggestion", "type"] as const
-		const source = orderedSources.find((candidate) =>
-			preservedFields.every((field) => candidate.finding[field] === finding[field]),
-		)
-		if (!source) {
+		let matchesSource = false
+		const mismatches: string[] = []
+		for (const candidate of orderedSources) {
+			const field = PRESERVED_FIELDS.find((field) => {
+				const synthesizedBodyField =
+					raw[field] !== undefined &&
+					BODY_FIELDS.some((bodyField) => bodyField === field) &&
+					(candidateIds.length > 1 || correctionReason !== undefined)
+				return !synthesizedBodyField && candidate.finding[field] !== finding[field]
+			})
+			if (field === undefined) {
+				matchesSource = true
+				break
+			}
+			mismatches.push(
+				`candidate ${candidate.id} first mismatch ${field}: expected ${reconciliationExcerpt(
+					candidate.finding[field],
+				)}, actual ${reconciliationExcerpt(finding[field])}`,
+			)
+		}
+		if (!matchesSource) {
+			const rewriteRule =
+				candidateIds.length > 1
+					? "may rewrite title and priority and synthesize explicitly supplied description, explanation, and suggestion fields"
+					: "may rewrite title and priority and correct explicitly supplied description, explanation, and suggestion fields with correction_reason"
 			throw new Error(
-				`Finding ${id} may rewrite only title and priority; after input normalization, path, line, description, explanation, suggestion, and type must match one best-supported source candidate.`,
+				`Finding ${id} ${rewriteRule}; other fields, and all omitted fields after copy-from-first normalization, must match one best-supported source candidate. Candidate checks: ${mismatches.join("; ")}.`,
 			)
 		}
 		semanticFindings.push(finding)
@@ -229,6 +333,7 @@ export async function validateSemanticReconciliation(
 		findings: semanticFindings,
 		decisions: [...decisions.values()],
 		threads,
+		...(orchestration ? { orchestration } : {}),
 	}
 	const packed = buildReconciledCheckpoint(groups)
 	const findings = packed.records
