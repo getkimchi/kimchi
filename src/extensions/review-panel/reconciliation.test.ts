@@ -7,6 +7,7 @@ import {
 	FINDING_SCHEMA_VERSION,
 	FINDING_TEXT_LIMITS,
 	MAX_OUTPUT_FILE_BYTES,
+	MAX_SUMMARY_BODY_BYTES,
 	type ReviewFindingRecord,
 } from "../review-submit/store.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
@@ -1208,6 +1209,61 @@ describe("review panel reconciliation and fallback", () => {
 		expect(result.state.reconciliation.status).toBe("reconciled")
 		expect(result.findings).toEqual([])
 		expect(result.summary.body).toContain("Orchestrator: The orchestrator found no actionable findings.")
+	})
+
+	it.each([14, 50])("preserves accountability with %i maximum-sized gaps", async (gapCount) => {
+		const store = await makeStore([])
+		const gaps = Array.from({ length: gapCount }, (_, index) => ({
+			kind: "k".repeat(64),
+			name: `${String(index).padStart(2, "0")}${"n".repeat(510)}`,
+			note: "x".repeat(2048),
+		}))
+		mkdirSync(join(outputDir, "summary"), { recursive: true })
+		writeFileSync(
+			join(outputDir, "summary", "spec.json"),
+			JSON.stringify({
+				schema_version: "review-summary/v1",
+				writer: "spec",
+				created_at: "2026-11-24T12:00:00Z",
+				body: "The lens could not finish all environment checks.",
+				environment_gaps: gaps,
+			}),
+		)
+		await ReviewOrchestrationStore.create(outputDir, {
+			setup: {
+				schema_version: REVIEW_SETUP_STATE_VERSION,
+				startedAt: 0,
+				cutoffFired: false,
+				worktrees: [{ worktree: "spec", path: "/fixture/spec", status: "ready", note: "Ready." }],
+			},
+			orchestration: {
+				schema_version: REVIEW_ORCHESTRATION_STATE_VERSION,
+				phase: "complete",
+				execute: true,
+				lensesStarted: true,
+				orchestrator: { id: "orchestrator", status: "submitted", worktreePath: "/fixture/orchestrator" },
+				followUps: [],
+				suiteOutcome: { status: "partial", note: "Environment checks were incomplete." },
+				unresolvedQuestions: ["Which environment credentials are required?"],
+				resolvedEnvironmentGaps: [],
+			},
+		})
+
+		const result = await finalizeReviewPanel({ store, outputDir, contextDir, hasVerifier: false })
+
+		expect(Buffer.byteLength(result.summary.body, "utf8")).toBeLessThanOrEqual(MAX_SUMMARY_BODY_BYTES)
+		expect(result.summary.body).toContain("Coverage: complete.")
+		expect(result.summary.body).toContain("Relevant tests: partial. Environment checks were incomplete.")
+		expect(result.summary.body).toContain("Unresolved questions: Which environment credentials are required?")
+		expect(result.summary.environment_gaps).toEqual(gaps)
+		expect(result.summary.coverage).toMatchObject({ status: "complete", final_finding_count: 0 })
+		const coverage = JSON.parse(readFileSync(reviewPanelPaths(outputDir).coveragePath, "utf8")) as {
+			environment_gaps: unknown[]
+			environment_gaps_encountered: unknown[]
+		}
+		expect(coverage.environment_gaps).toEqual(gaps)
+		expect(coverage.environment_gaps_encountered).toHaveLength(gapCount)
+		if (gapCount === 50) expect(result.summary.body).toContain("more (see structured environment_gaps)")
 	})
 
 	it("validates fixed and equivalent replies and preserves every final artifact byte on wrap-up", async () => {

@@ -4,6 +4,7 @@ import { join } from "node:path"
 import {
 	type EnvironmentGap,
 	MAX_OUTPUT_FILE_BYTES,
+	MAX_SUMMARY_BODY_BYTES,
 	REPLY_LIMIT,
 	REPLY_SCHEMA_VERSION,
 	type ReviewFindingRecord,
@@ -264,9 +265,45 @@ export async function collectEnvironmentGaps(
 	return { coordinator: sortedCoordinator, encountered, unresolved }
 }
 
-function formatEncounteredGap(gap: ReviewEncounteredEnvironmentGap): string {
+function formatEncounteredGapReference(gap: ReviewEncounteredEnvironmentGap): string {
 	const sources = gap.sources.map((source) => source.id).join(", ")
-	return `${sources} ${gap.kind}/${gap.name}: ${gap.note}${gap.resolved ? " [resolved]" : ""}`
+	return `${sources} ${gap.kind}/${gap.name}`
+}
+
+function formatEncounteredGap(gap: ReviewEncounteredEnvironmentGap): string {
+	return `${formatEncounteredGapReference(gap)}: ${gap.note}${gap.resolved ? " [resolved]" : ""}`
+}
+
+const SUMMARY_TRUNCATION_NOTICE =
+	"\n[Summary truncated; complete environment gaps are preserved in structured artifacts.]"
+const COMPACT_GAP_NOTE_BYTES = 256
+
+function utf8Prefix(value: string, maxBytes: number): string {
+	if (maxBytes <= 0) return ""
+	let prefix = ""
+	let bytes = 0
+	for (const character of value) {
+		const size = Buffer.byteLength(character, "utf8")
+		if (bytes + size > maxBytes) break
+		prefix += character
+		bytes += size
+	}
+	return prefix
+}
+
+function compactGapNote(note: string): string {
+	if (Buffer.byteLength(note, "utf8") <= COMPACT_GAP_NOTE_BYTES) return note
+	return `${utf8Prefix(note, COMPACT_GAP_NOTE_BYTES - Buffer.byteLength("…", "utf8"))}…`
+}
+
+function boundSummaryBody(body: string, footer?: string): string {
+	if (Buffer.byteLength(body, "utf8") <= MAX_SUMMARY_BODY_BYTES) return body
+	const suffix = footer === undefined ? "" : `\n${footer}`
+	const prefix = suffix && body.endsWith(suffix) ? body.slice(0, -suffix.length) : body
+	const budget = MAX_SUMMARY_BODY_BYTES - Buffer.byteLength(suffix + SUMMARY_TRUNCATION_NOTICE, "utf8")
+	if (budget >= 0) return `${utf8Prefix(prefix, budget)}${SUMMARY_TRUNCATION_NOTICE}${suffix}`
+	// The accountability footer wins even if its own fields exceed the cap.
+	return utf8Prefix(footer ?? body, MAX_SUMMARY_BODY_BYTES)
 }
 
 async function summaryBody(
@@ -290,7 +327,7 @@ async function summaryBody(
 		readReviewSetupState(store.state.outputDir),
 		readReviewOrchestrationState(store.state.outputDir),
 	])
-	if (!setup || !orchestration) return base
+	if (!setup || !orchestration) return boundSummaryBody(base)
 	const parts = [base]
 	const semanticSummary = store.state.reconciliation.semantic?.orchestration?.summary
 	if (store.state.reconciliation.status === "reconciled" && semanticSummary) {
@@ -308,23 +345,69 @@ async function summaryBody(
 			`Setup status unknown: ${setupStatusUnknown.map((entry) => `${entry.worktree}: ${entry.note}`).join("; ")}`,
 		)
 	}
+	const unresolvedLensGaps = environmentGaps.encountered.filter((gap) => !gap.resolved)
+	const footer = [`Relevant tests: ${orchestration.suiteOutcome.status}. ${orchestration.suiteOutcome.note}`]
+	if (orchestration.unresolvedQuestions.length)
+		footer.push(`Unresolved questions: ${orchestration.unresolvedQuestions.join(" | ")}`)
+	const compose = (gapParts: readonly string[]) => [...parts, ...gapParts, ...footer].join("\n")
+	const fullGapParts: string[] = []
 	if (environmentGaps.encountered.length) {
-		parts.push(
+		fullGapParts.push(
 			`Environment gaps encountered by lenses: ${environmentGaps.encountered.map(formatEncounteredGap).join("; ")}`,
 		)
 	}
-	const unresolvedLensGaps = environmentGaps.encountered.filter((gap) => !gap.resolved)
 	if (unresolvedLensGaps.length || environmentGaps.coordinator.length) {
 		const details = [
 			...unresolvedLensGaps.map(formatEncounteredGap),
 			...environmentGaps.coordinator.map((gap) => `coordinator ${gap.kind}/${gap.name}: ${gap.note}`),
 		]
-		parts.push(`Unresolved environment gaps: ${details.join("; ")}`)
+		fullGapParts.push(`Unresolved environment gaps: ${details.join("; ")}`)
 	}
-	parts.push(`Relevant tests: ${orchestration.suiteOutcome.status}. ${orchestration.suiteOutcome.note}`)
-	if (orchestration.unresolvedQuestions.length)
-		parts.push(`Unresolved questions: ${orchestration.unresolvedQuestions.join(" | ")}`)
-	return parts.join("\n")
+	const fullBody = compose(fullGapParts)
+	if (Buffer.byteLength(fullBody, "utf8") <= MAX_SUMMARY_BODY_BYTES) return fullBody
+
+	const encounteredDetails = environmentGaps.encountered.map((gap) =>
+		formatEncounteredGap({ ...gap, note: compactGapNote(gap.note) }),
+	)
+	const unresolvedDetails = [
+		...unresolvedLensGaps.map(formatEncounteredGapReference),
+		...environmentGaps.coordinator.map((gap) => `coordinator ${gap.kind}/${gap.name}: ${compactGapNote(gap.note)}`),
+	]
+	let encounteredOmitted = 0
+	let unresolvedOmitted = 0
+	const renderSection = (title: string, details: readonly string[], omitted: number) => {
+		const entries = [...details]
+		if (omitted > 0) entries.push(`…and ${omitted} more (see structured environment_gaps)`)
+		return `${title} ${entries.join("; ")}`
+	}
+	const encounteredSection = () =>
+		renderSection("Environment gaps encountered by lenses:", encounteredDetails, encounteredOmitted)
+	const unresolvedSection = () => renderSection("Unresolved environment gaps:", unresolvedDetails, unresolvedOmitted)
+	const compactGapParts = () => {
+		const gapParts: string[] = []
+		if (environmentGaps.encountered.length) gapParts.push(encounteredSection())
+		if (unresolvedLensGaps.length || environmentGaps.coordinator.length) gapParts.push(unresolvedSection())
+		return gapParts
+	}
+	let compactBody = compose(compactGapParts())
+	while (
+		Buffer.byteLength(compactBody, "utf8") > MAX_SUMMARY_BODY_BYTES &&
+		(encounteredDetails.length > 0 || unresolvedDetails.length > 0)
+	) {
+		const dropEncountered =
+			encounteredDetails.length > 0 &&
+			(unresolvedDetails.length === 0 ||
+				Buffer.byteLength(encounteredSection(), "utf8") >= Buffer.byteLength(unresolvedSection(), "utf8"))
+		if (dropEncountered) {
+			encounteredDetails.pop()
+			encounteredOmitted += 1
+		} else {
+			unresolvedDetails.pop()
+			unresolvedOmitted += 1
+		}
+		compactBody = compose(compactGapParts())
+	}
+	return boundSummaryBody(compactBody, footer.join("\n"))
 }
 
 export interface FinalizeReviewPanelOptions {
