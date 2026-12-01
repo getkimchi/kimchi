@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { createCommandContext } from "../__mocks__/context.js"
 import {
+	announceReviewTrust,
 	decideReviewTrust,
 	REVIEW_TRUST_CHOICES,
 	type ReviewTargetTrust,
@@ -8,6 +9,10 @@ import {
 	resolveReviewTrust,
 	reviewTrustPrompt,
 } from "./trust.js"
+
+afterEach(() => {
+	vi.restoreAllMocks()
+})
 
 const localTargets: Array<{ name: string; target: ReviewTargetTrust }> = [
 	{ name: "working tree", target: { kind: "local" } },
@@ -159,5 +164,98 @@ describe("interactive review trust resolution", () => {
 		expect(
 			reviewTrustPrompt(input({ target: { kind: "provider", repositoryRelation: "unknown" } }), "Provider change"),
 		).toContain("The source repository cannot be determined. Run repository code while reviewing this exact change?")
+	})
+})
+
+describe("static review notices", () => {
+	it.each([
+		{
+			basis: "plan",
+			message:
+				"Plan mode is on, so this is a static review: reviewers read the code but won't run builds, tests or reproductions. Leave plan mode to run them.",
+		},
+		{
+			basis: "plain-headless-default",
+			message: "Static review: no repository code will be run. Pass --trust-change to allow builds and tests.",
+		},
+		{
+			basis: "prompt-unavailable",
+			message:
+				"Static review: the trust prompt could not be shown, so no repository code will be run. Retry in an interactive session to allow builds and tests.",
+		},
+	] as const)("announces the $basis reason and remedy at info level", ({ basis, message }) => {
+		const ctx = createCommandContext()
+
+		announceReviewTrust(ctx, { execution: "static", basis }, false)
+
+		expect(ctx.ui.notify).toHaveBeenCalledOnce()
+		expect(ctx.ui.notify).toHaveBeenCalledWith(message, "info")
+	})
+
+	it("writes print-mode notices to stderr without using the headless stdout fallback", () => {
+		const ctx = createCommandContext()
+		ctx.hasUI = false
+		const log = vi.spyOn(console, "log").mockImplementation(() => {})
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+
+		announceReviewTrust(
+			ctx,
+			{
+				execution: "static",
+				basis: "plain-headless-default",
+			},
+			true,
+		)
+
+		expect(error).toHaveBeenCalledExactlyOnceWith(
+			"Static review: no repository code will be run. Pass --trust-change to allow builds and tests.",
+		)
+		expect(log).not.toHaveBeenCalled()
+	})
+
+	it("still reports an unavailable prompt through the non-print headless fallback", () => {
+		const ctx = createCommandContext()
+		ctx.hasUI = false
+		const log = vi.spyOn(console, "log").mockImplementation(() => {})
+
+		announceReviewTrust(ctx, { execution: "static", basis: "prompt-unavailable" }, false)
+
+		expect(log).toHaveBeenCalledExactlyOnceWith(
+			"Static review: the trust prompt could not be shown, so no repository code will be run. Retry in an interactive session to allow builds and tests.",
+		)
+	})
+
+	it.each([
+		"prompt-declined",
+		"prompt-cancelled",
+	] as const)("does not repeat the user's explicit $basis choice", (basis) => {
+		const ctx = createCommandContext()
+		const log = vi.spyOn(console, "log").mockImplementation(() => {})
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+
+		for (const printMode of [false, true]) announceReviewTrust(ctx, { execution: "static", basis }, printMode)
+
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		expect(log).not.toHaveBeenCalled()
+		expect(error).not.toHaveBeenCalled()
+	})
+
+	it.each([
+		"manifest",
+		"trust-change",
+		"trusted-local",
+		"same-repository",
+		"prompt-approved",
+	] as const)("emits nothing for the execute decision $basis", (basis) => {
+		const ctx = createCommandContext()
+		ctx.hasUI = false
+		const log = vi.spyOn(console, "log").mockImplementation(() => {})
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+
+		for (const printMode of [false, true]) announceReviewTrust(ctx, { execution: "execute", basis }, printMode)
+
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		expect(log).not.toHaveBeenCalled()
+		expect(error).not.toHaveBeenCalled()
 	})
 })

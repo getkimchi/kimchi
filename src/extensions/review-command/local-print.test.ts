@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { populateCliArgs } from "../../cli-args.js"
 import { createCommandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { clearPermissionModeEnv, setPermissionMode } from "../permissions/mode-controller.js"
+import { unregisterSessionPermissionFlagController } from "../permissions/mode-controller-registry.js"
 import { withPrintGate } from "../print-mode.js"
 import { runReviewCommand } from "./command.js"
 
@@ -13,6 +15,8 @@ const previousExitCode = process.exitCode
 
 afterEach(() => {
 	populateCliArgs([])
+	clearPermissionModeEnv("test-session")
+	unregisterSessionPermissionFlagController("test-session")
 	vi.restoreAllMocks()
 	process.exitCode = previousExitCode
 	for (const path of temporaryDirectories.splice(0)) rmSync(path, { recursive: true, force: true })
@@ -79,6 +83,7 @@ describe("local review print mode", () => {
 		ctx.hasUI = false
 		const { api } = createExtensionApi()
 		const log = vi.spyOn(console, "log").mockImplementation(() => {})
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
 		const summaryPath = join(root, "report.json")
 		const deps = dependencies(root, summaryPath)
 		api.getSettings = vi.fn(() => {
@@ -92,7 +97,10 @@ describe("local review print mode", () => {
 
 		expect(process.exitCode).not.toBe(1)
 		expect(log).toHaveBeenCalledWith(
-			`Review complete: 0 final findings.\nComplete review coverage.\nReport: ${summaryPath}`,
+			`Review complete: 0 final findings.\nStatic review: no repository code was run.\nComplete review coverage.\nReport: ${summaryPath}`,
+		)
+		expect(error).toHaveBeenCalledExactlyOnceWith(
+			"Static review: no repository code will be run. Pass --trust-change to allow builds and tests.",
 		)
 		expect(existsSync(join(root, ".kimchi", "review-output", "active-review.json"))).toBe(false)
 		expect(deps.runPanel).toHaveBeenCalledWith(expect.objectContaining({ execute: false }))
@@ -113,6 +121,7 @@ describe("local review print mode", () => {
 		ctx.isProjectTrusted = vi.fn(() => false)
 		const { api } = createExtensionApi()
 		vi.spyOn(console, "log").mockImplementation(() => {})
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
 		const deps = dependencies(root, join(root, "report.json"))
 
 		await withPrintGate({ print: true }, () =>
@@ -120,6 +129,7 @@ describe("local review print mode", () => {
 		)
 
 		expect(deps.runPanel).toHaveBeenCalledWith(expect.objectContaining({ execute: true }))
+		expect(error).not.toHaveBeenCalled()
 		const [run] = readdirSync(join(root, ".kimchi", "review-output", "runs"))
 		const trust = JSON.parse(
 			readFileSync(join(root, ".kimchi", "review-output", "runs", run ?? "", "state", "trust.json"), "utf8"),
@@ -146,5 +156,40 @@ describe("local review print mode", () => {
 		)
 		expect(deps.resolveTarget).not.toHaveBeenCalled()
 		expect(deps.runPanel).not.toHaveBeenCalled()
+	})
+})
+
+describe("local review command trust notices", () => {
+	it("emits the plan notice before the panel and labels the result static", async () => {
+		const root = sandbox()
+		const summaryPath = join(root, "report.json")
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		const { api } = createExtensionApi()
+		setPermissionMode(ctx.sessionManager.getSessionId(), { mode: "plan", initiatedBy: "user", source: "runtime" }, true)
+		const events: string[] = []
+		const message =
+			"Plan mode is on, so this is a static review: reviewers read the code but won't run builds, tests or reproductions. Leave plan mode to run them."
+		vi.mocked(ctx.ui.notify).mockImplementation((notice) => {
+			if (notice === message) events.push("notice")
+		})
+		const runPanel = vi.fn(async () => {
+			events.push("panel")
+			return {
+				progress: { coverage: { status: "complete", unfinished_lenses: [] } },
+				findings: [],
+				summaryPath,
+			}
+		})
+		const deps = dependencies(root, summaryPath, runPanel)
+
+		await withPrintGate({ print: false }, () =>
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+		)
+
+		expect(events).toEqual(["notice", "panel"])
+		expect(ctx.ui.notify).toHaveBeenCalledWith(message, "info")
+		expect(deps.runPanel).toHaveBeenCalledWith(expect.objectContaining({ execute: false }))
+		expect(vi.mocked(ctx.ui.notify).mock.calls.at(-1)?.[0]).toContain("Static review: no repository code was run.")
 	})
 })

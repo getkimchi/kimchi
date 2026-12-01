@@ -415,6 +415,10 @@ it("keeps plain headless local review static with zero command execution", { tim
 		const [run] = readdirSync(runsRoot)
 		const state = JSON.parse(readFileSync(join(runsRoot, run ?? "", "state", "panel.json"), "utf8"))
 		expect(result.stdout, JSON.stringify(state.lenses)).toContain("Review partial: 0 final findings.")
+		expect(result.stdout).toContain("Static review: no repository code was run.")
+		expect(result.stderr).toContain(
+			"Static review: no repository code will be run. Pass --trust-change to allow builds and tests.",
+		)
 		expect(existsSync(marker)).toBe(false)
 		const trust = JSON.parse(readFileSync(join(runsRoot, run ?? "", "state", "trust.json"), "utf8"))
 		expect(trust).toMatchObject({ invocation: "plain-headless", basis: "plain-headless-default", execution: "static" })

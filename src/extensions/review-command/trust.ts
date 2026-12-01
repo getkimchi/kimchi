@@ -1,4 +1,5 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
+import { notifyUser } from "../../utils/notify-user.js"
 import { getPermissionMode } from "../permissions/mode-controller.js"
 
 /** Provider PR/MR URL targets are not supported yet. This provenance type and
@@ -113,4 +114,28 @@ export async function resolveReviewTrust(
 	} catch {
 		return { ...input, execution: "static", basis: "prompt-unavailable" }
 	}
+}
+
+const STATIC_REVIEW_NOTICES: Partial<Record<ReviewTrustBasis, string>> = {
+	plan: "Plan mode is on, so this is a static review: reviewers read the code but won't run builds, tests or reproductions. Leave plan mode to run them.",
+	"plain-headless-default":
+		"Static review: no repository code will be run. Pass --trust-change to allow builds and tests.",
+	"prompt-unavailable":
+		"Static review: the trust prompt could not be shown, so no repository code will be run. Retry in an interactive session to allow builds and tests.",
+}
+
+/** Announce a newly resolved static decision once, unless the user just chose it. */
+export function announceReviewTrust(
+	ctx: Pick<ExtensionCommandContext, "hasUI" | "ui">,
+	trust: Pick<ResolvedReviewTrust, "execution" | "basis">,
+	printMode: boolean,
+): void {
+	if (trust.execution !== "static") return
+	const message = STATIC_REVIEW_NOTICES[trust.basis]
+	if (!message) return
+	if (printMode) {
+		console.error(message)
+		return
+	}
+	notifyUser(ctx, message, "info")
 }

@@ -36,6 +36,16 @@ blocks, classifier, danger setting, and parent prompt queue.
   `--trust-change`, or a manifest.
 - The local decision is bound to the resolved base/head identity.
 
+When Plan or the plain-headless default selects a static review, the command
+announces the reason and how to enable execution once before reviewers start.
+An unavailable or failed trust prompt also announces that the review is static
+because the prompt could not be shown. Choosing **Review without running code**
+or cancelling the prompt adds no duplicate startup notice. Interactive and ACP
+sessions use an info notification; print mode writes the notice to stderr so
+stdout and JSON output are unchanged. TUI/ACP result text and print-mode text
+summaries also state when no repository code was run, without changing
+`summary/final.json`.
+
 Provider PR/MR URL targets are **not supported yet**. Their
 `ReviewRepositoryRelation` (`same | fork | unknown`) type and pure trust
 decision table are only a future-resolver seam in this phase. When URL targets

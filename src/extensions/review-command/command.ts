@@ -43,7 +43,7 @@ import {
 	flushReviewPrintEvents,
 	startReviewPrintTermination,
 } from "./stream.js"
-import { isPlanReview, type ResolvedReviewTrust, resolveReviewTrust } from "./trust.js"
+import { announceReviewTrust, isPlanReview, type ResolvedReviewTrust, resolveReviewTrust } from "./trust.js"
 
 const STALE_REVIEW_AGE_MS = 24 * 60 * 60 * 1000
 
@@ -138,17 +138,26 @@ function showDetails(ctx: ExtensionCommandContext, pi: ExtensionAPI, message: st
 	notify(ctx, message)
 }
 
-function reviewResultSummary(result: Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath">): string[] {
+function reviewResultSummary(
+	result: Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath">,
+	execution: ResolvedReviewTrust["execution"] = "execute",
+): string[] {
 	const coverage = result.progress.coverage
 	return [
 		`Review ${coverage.status}: ${result.findings.length} final finding${result.findings.length === 1 ? "" : "s"}.`,
+		...(execution === "static" ? ["Static review: no repository code was run."] : []),
 		coverage.unfinished_lenses.length
 			? `Partial coverage; unfinished lenses: ${coverage.unfinished_lenses.join(", ")}.`
 			: "Complete review coverage.",
 	]
 }
 
-export function reporter(ctx: ExtensionCommandContext, visible: boolean, pi: ExtensionAPI): Reporter {
+export function reporter(
+	ctx: ExtensionCommandContext,
+	visible: boolean,
+	pi: ExtensionAPI,
+	execution: ResolvedReviewTrust["execution"] = "execute",
+): Reporter {
 	let scopeLines: string[] = []
 	let selectionLines: string[] = []
 	let progressLines: string[] = []
@@ -207,7 +216,7 @@ export function reporter(ctx: ExtensionCommandContext, visible: boolean, pi: Ext
 			const findings = result.findings.length
 				? result.findings.map((finding) => `${finding.priority} ${finding.path}:${finding.line} ${finding.title}`)
 				: ["No findings."]
-			const summary = reviewResultSummary(result)
+			const summary = reviewResultSummary(result, execution)
 			// Keep complete findings in scrollback; the live widget shrinks to a summary.
 			scopeLines = []
 			selectionLines = []
@@ -432,6 +441,7 @@ async function runHeadless(
 			},
 			`${prepared.manifest.base_sha}..${prepared.manifest.head_sha}`,
 		)
+		announceReviewTrust(ctx, trust, true)
 		await writeTrustArtifact(prepared.manifest.output_dir, prepared.target, trust)
 		await staleSweep(prepared.manifest.checkout_path, deps, termination.signal)
 		const result = await deps.runPanel({
@@ -506,7 +516,8 @@ async function runLocal(
 			},
 			`${target.scope.kind} ${target.scope.pinned.baseSha}..${target.scope.pinned.headSha}`,
 		)
-		const report = reporter(ctx, !isPrintModeEnabled(), pi)
+		announceReviewTrust(ctx, trust, isPrintModeEnabled())
+		const report = reporter(ctx, !isPrintModeEnabled(), pi, trust.execution)
 		let operation: ReviewOperation | undefined
 		try {
 			pending.signal.throwIfAborted()
@@ -533,7 +544,7 @@ async function runLocal(
 			})
 			report.result(result)
 			if (isPrintModeEnabled()) {
-				console.log([...reviewResultSummary(result), `Report: ${result.summaryPath}`].join("\n"))
+				console.log([...reviewResultSummary(result, trust.execution), `Report: ${result.summaryPath}`].join("\n"))
 			}
 		} catch (error) {
 			if (isPrintModeEnabled()) throw error
