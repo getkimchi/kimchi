@@ -150,10 +150,21 @@ export function createA2aServer(options: A2aServerOptions) {
 	let token = ""
 	const tasks = new Map<string, Held>()
 
-	const card = () => ({
+	/**
+	 * The address the client used, from its Host header: through an SSH forward, tailcat or a proxy it differs from
+	 * where this endpoint listens. It steers only the client that sent it.
+	 */
+	const reachedAt = (host: string | undefined) => {
+		const reached = host ? `http://${host}/` : undefined
+		if (!reached || !URL.canParse(reached)) return url
+		const { protocol, host: named } = new URL(reached)
+		return `${protocol}//${named}/`
+	}
+
+	const card = (host: string | undefined) => ({
 		name: "Kimchi",
 		description: "A Kimchi coding session. Send it a request in plain text; it replies, or first asks what it needs.",
-		supportedInterfaces: [{ url, protocolBinding: "JSONRPC", protocolVersion: A2A_VERSION }],
+		supportedInterfaces: [{ url: reachedAt(host), protocolBinding: "JSONRPC", protocolVersion: A2A_VERSION }],
 		version: getVersion(),
 		capabilities: { streaming: false, pushNotifications: false, extendedAgentCard: false },
 		securitySchemes: { bearer: { httpAuthSecurityScheme: { scheme: "Bearer" } } },
@@ -282,7 +293,7 @@ export function createA2aServer(options: A2aServerOptions) {
 
 	async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
 		const target = new URL(req.url ?? "/", "http://127.0.0.1")
-		if (req.method === "GET" && target.pathname === AGENT_CARD_PATH) return json(res, 200, card())
+		if (req.method === "GET" && target.pathname === AGENT_CARD_PATH) return json(res, 200, card(req.headers.host))
 		if (req.method !== "POST" || target.pathname !== "/") return json(res, 404, { error: "Not found" })
 		if (!authorized(req.headers.authorization)) {
 			res.writeHead(401, { "WWW-Authenticate": "Bearer" })

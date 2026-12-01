@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto"
+import { once } from "node:events"
 import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import http from "node:http"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, expect, it, vi } from "vitest"
@@ -252,4 +254,21 @@ it("refuses a token file others can read, or that is not a plain file, and says 
 	await expect(server.start()).rejects.toThrow("must be a file only you can read")
 	rmSync(tokenFile)
 	expect(await server.start()).toContain("http://127.0.0.1:")
+})
+
+it("names in its card the address the client used, as through a forwarded port", async () => {
+	const { url } = await endpoint()
+	const { port } = new URL(url)
+	const asked = http.get({
+		host: "127.0.0.1",
+		port,
+		path: "/.well-known/agent-card.json",
+		headers: { Host: "127.0.0.1:47100" },
+	})
+	const [response] = (await once(asked, "response")) as [http.IncomingMessage]
+	let body = ""
+	for await (const chunk of response) body += chunk
+	expect(JSON.parse(body).supportedInterfaces).toEqual([
+		{ url: "http://127.0.0.1:47100/", protocolBinding: "JSONRPC", protocolVersion: "1.0" },
+	])
 })
