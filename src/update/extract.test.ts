@@ -1,13 +1,90 @@
+import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join, relative, resolve } from "node:path"
 import JSZip from "jszip"
 import { expect, it, vi } from "vitest"
 import { extractArchive } from "./extract.js"
 
+vi.mock("node:child_process", async (importOriginal) => {
+	const childProcess = await importOriginal<typeof import("node:child_process")>()
+	return { ...childProcess, execFileSync: vi.fn(childProcess.execFileSync) }
+})
+
 vi.mock("node:fs", async (importOriginal) => {
 	const fs = await importOriginal<typeof import("node:fs")>()
 	return { ...fs, existsSync: vi.fn(fs.existsSync) }
+})
+
+vi.mock("node:path", async (importOriginal) => {
+	const path = await importOriginal<typeof import("node:path")>()
+	return { ...path, relative: vi.fn(path.relative) }
+})
+
+it.each([
+	{ description: "an absolute result from a different drive", archiveArgument: resolve("release.zip") },
+	{ description: "non-ASCII characters in the relative path", archiveArgument: "新版/release.zip" },
+])("uses PowerShell for $description and supplies only the system module path", async ({ archiveArgument }) => {
+	const systemDir = join("C:\\Windows", "System32")
+	const powerShellDir = join(systemDir, "WindowsPowerShell", "v1.0")
+	const archivePath = resolve("release.zip")
+	vi.stubGlobal("process", {
+		...process,
+		platform: "win32",
+		env: { ...process.env, SystemRoot: "relative-root", PSMODULEPATH: "inherited", PSModulePath: "also inherited" },
+	})
+	vi.mocked(relative).mockReturnValueOnce(archiveArgument)
+	vi.mocked(execFileSync).mockReturnValueOnce(Buffer.alloc(0))
+	let extracted: string | undefined
+	try {
+		extracted = await extractArchive(archivePath)
+		expect(execFileSync).toHaveBeenLastCalledWith(
+			join(powerShellDir, "powershell.exe"),
+			expect.any(Array),
+			expect.objectContaining({
+				env: expect.objectContaining({ PSModulePath: join(powerShellDir, "Modules"), KIMCHI_UPDATE_ZIP: archivePath }),
+			}),
+		)
+		const options = vi.mocked(execFileSync).mock.lastCall?.[2]
+		expect(Object.keys(options?.env ?? {}).filter((key) => key.toLowerCase() === "psmodulepath")).toEqual([
+			"PSModulePath",
+		])
+	} finally {
+		vi.unstubAllGlobals()
+		vi.mocked(execFileSync).mockReset()
+		vi.mocked(relative).mockReset()
+		if (extracted) rmSync(extracted, { recursive: true, force: true })
+	}
+})
+
+it("cleans up partial output and preserves the cause when tar rejects the ZIP", async () => {
+	const failure = new Error("tar rejected the archive")
+	let root: string | undefined
+	vi.stubGlobal("process", { ...process, platform: "win32" })
+	vi.mocked(existsSync).mockReturnValueOnce(true)
+	vi.mocked(relative).mockReturnValueOnce("../release.zip")
+	vi.mocked(execFileSync).mockImplementationOnce((file, _args, options) => {
+		expect(basename(file)).toBe("tar.exe")
+		expect(typeof options?.cwd).toBe("string")
+		root = String(options?.cwd)
+		writeFileSync(join(root, "partial"), "partial output")
+		throw failure
+	})
+	try {
+		await expect(extractArchive(resolve("release.zip"))).rejects.toMatchObject({
+			message: "Failed to extract Windows update ZIP",
+			cause: failure,
+		})
+		expect(root).toBeDefined()
+		expect(existsSync(root as string)).toBe(false)
+		expect(execFileSync).toHaveBeenCalledTimes(1)
+	} finally {
+		vi.unstubAllGlobals()
+		vi.mocked(existsSync).mockReset()
+		vi.mocked(execFileSync).mockReset()
+		vi.mocked(relative).mockReset()
+		if (root) rmSync(root, { recursive: true, force: true })
+	}
 })
 
 it.runIf(process.platform === "win32").each([

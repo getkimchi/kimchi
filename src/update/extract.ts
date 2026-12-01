@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { createReadStream, existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, relative } from "node:path"
+import { isAbsolute, join, relative } from "node:path"
 import { pipeline } from "node:stream/promises"
 import { extract as tarExtract } from "tar"
 
@@ -56,13 +56,15 @@ export async function extractTarGz(archivePath: string): Promise<string> {
 
 function extractZip(archivePath: string): string {
 	const root = mkdtempSync(join(tmpdir(), "kimchi-update-"))
-	const systemDir = join(process.env.SystemRoot ?? "C:\\Windows", "System32")
+	const systemRoot = process.env.SystemRoot
+	const systemDir = join(systemRoot && /^[a-z]:[\\/]/i.test(systemRoot) ? systemRoot : "C:\\Windows", "System32")
 	const tar = join(systemDir, "tar.exe")
 	try {
-		if (existsSync(tar)) {
-			// Both update directories share the system temp path. Keep it out of tar's
-			// arguments because Windows bsdtar can misdecode non-ASCII paths there.
-			execFileSync(tar, ["-xf", relative(root, archivePath)], { cwd: root })
+		const relativeArchive = relative(root, archivePath)
+		// The updater keeps both directories under the same temp path. Windows bsdtar
+		// can misdecode non-ASCII arguments, including an absolute path on another drive.
+		if (!isAbsolute(relativeArchive) && !/[^\p{ASCII}]/u.test(relativeArchive) && existsSync(tar)) {
+			execFileSync(tar, ["-xf", relativeArchive], { cwd: root, stdio: "pipe" })
 		} else {
 			const powerShellDir = join(systemDir, "WindowsPowerShell", "v1.0")
 			// Windows environment variable names are case-insensitive, even when copied into a JS object.
@@ -79,6 +81,7 @@ function extractZip(archivePath: string): string {
 					"Expand-Archive -LiteralPath $env:KIMCHI_UPDATE_ZIP -DestinationPath ([WildcardPattern]::Escape($env:KIMCHI_UPDATE_DESTINATION)) -Force -ErrorAction Stop",
 				],
 				{
+					stdio: "pipe",
 					env: {
 						...env,
 						PSModulePath: join(powerShellDir, "Modules"),
@@ -90,7 +93,7 @@ function extractZip(archivePath: string): string {
 		}
 	} catch (error) {
 		rmSync(root, { recursive: true, force: true })
-		throw error
+		throw new Error("Failed to extract Windows update ZIP", { cause: error })
 	}
 	return root
 }
