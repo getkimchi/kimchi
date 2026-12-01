@@ -105,6 +105,7 @@ import dapExtension from "./extensions/dap.js"
 import documentIntakeExtension from "./extensions/documents/intake.js"
 import { setExperimentalFeaturesEnabled } from "./extensions/experimental.js"
 import explorationGuardExtension from "./extensions/exploration-guard.js"
+import factoriesExtension from "./extensions/factories/index.js"
 import feedbackExtension from "./extensions/feedback/index.js"
 import fermentExtension from "./extensions/ferment/index.js"
 import { FERMENT_V2_RESOURCE_ID } from "./extensions/ferment-v2/constants.js"
@@ -913,7 +914,8 @@ async function cliMain(): Promise<void> {
 				shouldSkip: () => startupAuthState.cancelled,
 			})
 			// Terminal chrome extensions need an actual TUI, not just an extension UI protocol.
-			const terminalUiExtensionFactories = isTerminalUiMode(rawArgs, terminalIo)
+			const terminalUi = isTerminalUiMode(rawArgs, terminalIo)
+			const terminalUiExtensionFactories = terminalUi
 				? [terminalColorsExtension, kimchiMinimalTintsExtension, uiExtension]
 				: []
 			// Config-derived skill paths resolve lazily: the trust prompt is answered
@@ -925,8 +927,14 @@ async function cliMain(): Promise<void> {
 			// multiply downstream expansion work per discovery.
 			const configuredSkillPaths = (): string[] => [...new Set(loadConfig().skillPaths ?? [])]
 			const mcpAdapterExtensions = enabledExtensionFactories([
-				{ id: "plugins.mcp-apps", factory: mcpAdapterExtension },
+				{
+					id: "plugins.mcp-apps",
+					factory: terminalUi
+						? createKimchiMcpAdapterExtension({ registerGatewayCommands: factoriesExtension })
+						: mcpAdapterExtension,
+				},
 			] satisfies ManagedExtensionFactory[])
+			if (terminalUi && !mcpAdapterExtensions.length) terminalUiExtensionFactories.push(factoriesExtension)
 			// Native `--mode rpc` hosts get background runs unconditionally:
 			// every run effect (wake turn, steering, tool events) is a native
 			// rpc event and the rpc abort command stops the wake turn. ACP

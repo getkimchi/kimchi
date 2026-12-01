@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto"
 import type {
+	AgentToolResult,
 	ExtensionAPI,
 	ExtensionContext,
 	ExtensionFactory,
@@ -280,6 +282,7 @@ function createUpstreamApi(
 	isReadOnlyGatewayTool: (toolName: string, server?: string) => boolean,
 	oauthTurnContinuation?: McpOAuthTurnContinuation,
 	parentSessionId?: string,
+	onGateway?: (tool: ToolDefinition) => void,
 ): ExtensionAPI {
 	const visibility = createToolVisibility(pi)
 	const adapterActiveNames = new Set<string>()
@@ -325,7 +328,7 @@ function createUpstreamApi(
 								: tool.description,
 					}
 					const execute = brandedTool.execute.bind(brandedTool)
-					target.registerTool({
+					const wrapped: ToolDefinition = {
 						...brandedTool,
 						execute: async (...args: Parameters<typeof execute>) => {
 							if (
@@ -348,7 +351,9 @@ function createUpstreamApi(
 									: await run()
 							return brandMcpAdapterOwnedToolResult(result)
 						},
-					})
+					}
+					target.registerTool(wrapped)
+					if (wrapped.name === MCP_PROXY_TOOL) onGateway?.(wrapped)
 					visibility.enable([tool.name])
 					reapplyCurrentProfile(target)
 				}
@@ -443,7 +448,16 @@ function createUpstreamApi(
 	})
 }
 
+/** Returns undefined if the requested server is unavailable in the trusted session configuration. */
+export type CallMcpGateway = (
+	ctx: ExtensionContext,
+	server: string,
+	tool: string,
+	args: Record<string, unknown>,
+) => Promise<AgentToolResult<unknown> | undefined>
+
 export interface KimchiMcpAdapterExtensionOptions {
+	registerGatewayCommands?: (pi: ExtensionAPI, callGateway: CallMcpGateway) => void
 	cwd?: string
 	callerServers?: Record<string, ServerEntry>
 	/** Injected built-in gateway (tests); production builds it from resources + config. */
@@ -471,6 +485,7 @@ export function createKimchiMcpAdapterExtension(options: KimchiMcpAdapterExtensi
 }
 
 function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterExtensionOptions): void {
+	let gatewayTool: ToolDefinition | undefined
 	// Kimchi gates project MCP configuration itself (resolveMcpProjectTrust);
 	// the adapter's own interactive per-server approval would double-prompt.
 	// The dependency patch honors this flag by standing that layer down.
@@ -482,6 +497,22 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 	let policy: McpToolSurfacePolicy | undefined
 	// The store owns the private catalogs: only the adapter's current authenticated session may authorize private reads.
 	let catalogStore: McpCallCatalogStore | undefined
+	options.registerGatewayCommands?.(pi, async (ctx, server, tool, args) => {
+		if (!gatewayTool || !catalogStore?.hasEnabledServer(server)) return undefined
+		return gatewayTool.execute(randomUUID(), { server, tool, args }, ctx.signal, undefined, {
+			...ctx,
+			tools: [],
+			// A person's command has no parent model tool to authorize nested calls.
+			executeTool: async (name) => ({
+				toolCall: { type: "toolCall", id: randomUUID(), name, arguments: {} },
+				isError: true,
+				result: {
+					content: [{ type: "text", text: "Nested tools are unavailable to terminal commands." }],
+					details: {},
+				},
+			}),
+		})
+	})
 	let firstStart: FirstStartState | undefined
 	let unregisterMcpCallLookup: (() => void) | undefined
 	const registeredToolNames = new Set<string>()
@@ -684,6 +715,9 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 					(toolName, server) => isReadOnlyQualifiedMcpGatewayTool(store.catalog(), toolName, server),
 					oauthTurnContinuation,
 					options.parentSessionId,
+					(tool) => {
+						gatewayTool = tool
+					},
 				),
 			)
 			if (gateway !== undefined && !discoverGatewayAtStartup) registerGatewayRuntimeServer(pi, gateway)

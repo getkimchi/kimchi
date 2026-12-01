@@ -59,6 +59,11 @@ export class McpCallCatalogStore {
 		this.version += 1
 	}
 
+	hasEnabledServer(name: string): boolean {
+		const server = this.config.mcpServers[name]
+		return !!server && !server.disabled
+	}
+
 	setPrivateCatalog(serverName: string, entry: ServerCacheEntry): void {
 		this.privateCatalogs.set(serverName, entry)
 		this.version += 1

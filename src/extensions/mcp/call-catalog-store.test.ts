@@ -40,6 +40,16 @@ const entry: ServerCacheEntry = {
 }
 
 describe("McpCallCatalogStore", () => {
+	it("checks the current server configuration without loading tool metadata", () => {
+		const { store, snapshot } = setup()
+		expect(store.hasEnabledServer("factory")).toBe(false)
+		store.setConfig({ mcpServers: { factory: { command: "fixture" } } })
+		expect(store.hasEnabledServer("factory")).toBe(true)
+		store.setConfig({ mcpServers: { factory: { command: "fixture", disabled: true } } })
+		expect(store.hasEnabledServer("factory")).toBe(false)
+		expect(snapshot).not.toHaveBeenCalled()
+	})
+
 	it("reuses the catalog while the freshness key is unchanged", () => {
 		const { store, snapshot } = setup()
 		const first = store.catalog()

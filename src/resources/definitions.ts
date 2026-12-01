@@ -20,6 +20,14 @@ export const XLSX_SKILL_RESOURCE_ID: ResourceId = "skills.xlsx"
 
 export const STATIC_RESOURCE_DEFINITIONS: readonly ResourceDefinition[] = [
 	{
+		id: "skills.factory-runs",
+		kind: "skills",
+		label: "Factory runs skill",
+		description: "Inspect runs and handle approvals on a configured factory MCP server.",
+		defaultEnabled: false,
+		restartRequired: true,
+	},
+	{
 		id: PPTX_SKILL_RESOURCE_ID,
 		kind: "skills",
 		label: "PPTX skill",

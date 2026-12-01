@@ -215,7 +215,7 @@ vi.mock("./project-trust.js", () => ({
 import { lookupMcpCall } from "../../shared/mcp-call-lookup.js"
 import { debugToolSurface } from "../../shared/planning/tool-profile-manager.js"
 import { describeMcpCall, type McpCallCatalog } from "./call-facts.js"
-import mcpAdapterExtension, { createKimchiMcpAdapterExtension } from "./index.js"
+import mcpAdapterExtension, { type CallMcpGateway, createKimchiMcpAdapterExtension } from "./index.js"
 import { migrateLegacyOAuthCredentials } from "./oauth-migration.js"
 import { resolveMcpProjectTrust } from "./project-trust.js"
 import type { McpToolCandidate } from "./read-only.js"
@@ -867,10 +867,15 @@ describe("upstream MCP adapter facade", () => {
 		readOnlyState.wireNames.add("docs_get_issue")
 		const gatewayExecute = vi.fn(tool("mcp", "MCP").execute)
 		const harness = createExtensionApi()
-		mcpAdapterExtension(harness.api)
+		const registerCommands = vi.fn<(_pi: ExtensionAPI, call: CallMcpGateway) => void>()
+		createKimchiMcpAdapterExtension({ registerGatewayCommands: registerCommands })(harness.api)
+		const call = registerCommands.mock.calls[0][1]
+		const command = createContext()
+		expect(await call(command, "docs", "get_issue", {})).toBeUndefined()
 		await start(harness)
 		upstream.api?.registerTool({ ...tool("mcp", "MCP"), execute: gatewayExecute })
 		const gateway = harness.getRegisteredTool("mcp")
+		expect(await call(command, "missing", "get_issue", {})).toBeUndefined()
 
 		const readOnlyCalls = [
 			["status", {}],
@@ -931,6 +936,13 @@ describe("upstream MCP adapter facade", () => {
 			})
 		}
 		expect(gatewayExecute).toHaveBeenCalledTimes(readOnlyCalls.length)
+		expect(await call(command, "docs", "set_issue", {})).toMatchObject({ details: { error: "plan_mode_mcp_blocked" } })
+		expect(gatewayExecute).toHaveBeenCalledTimes(readOnlyCalls.length)
+		await call(command, "docs", "get_issue", {})
+		expect(gatewayExecute).toHaveBeenCalledTimes(readOnlyCalls.length + 1)
+		const panelContext = gatewayExecute.mock.calls[readOnlyCalls.length][4]
+		expect(panelContext.tools).toEqual([])
+		expect(await panelContext.executeTool("edit", {})).toMatchObject({ isError: true })
 	})
 
 	it("uses the parent's live mode for a subagent's mutating gateway calls", async () => {
