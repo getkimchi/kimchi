@@ -92,11 +92,13 @@ the opt-in was on is not served from the cache after it is turned off.
 ## Block messages
 
 A blocked fetch returns a tool error. The model and the user see the same
-text. When the opt-in would help:
+text. The hint names the command for the user, and tells the model not to run
+it. A fetched page could try to make the model lower the policy. When the
+opt-in would help:
 
 ```
 Error: Blocked: "intranet.example.com" resolves to 10.0.0.5 (private network).
-web_fetch only reaches public internet addresses. The user can allow private networks with `kimchi config set webFetch.allowPrivateNetworks true`.
+web_fetch only reaches public internet addresses. The user can allow private networks with `kimchi config set webFetch.allowPrivateNetworks true`. Ask the user. Do not change this setting yourself.
 ```
 
 When the address stays blocked with the opt-in, the hint is different:

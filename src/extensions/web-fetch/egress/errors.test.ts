@@ -13,6 +13,11 @@ describe("formatBlockedMessage", () => {
 		expect(message).toBe(`Blocked: "intranet.example.com" resolves to 10.0.0.5 (private network).\n${OPT_IN_HINT}`)
 	})
 
+	it("opt-in hint names the command for the user and tells the model not to run it", () => {
+		expect(OPT_IN_HINT).toContain("`kimchi config set webFetch.allowPrivateNetworks true`")
+		expect(OPT_IN_HINT).toContain("Ask the user. Do not change this setting yourself.")
+	})
+
 	it("formats an always-blocked address without the opt-in hint", () => {
 		const message = formatBlockedMessage({
 			host: "metadata.attacker.example",
