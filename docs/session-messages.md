@@ -13,7 +13,7 @@ session works in the same repository (worktrees of one repository count):
 
 ```text
 Ask your other session instead?
-“Checkout rounding” is open in this repository and may already know this work.
+“Checkout rounding [e50820]” is open in this repository and may already know this work.
 Yes lets your sessions message each other from now on. /session-messages changes it.
 ```
 
@@ -38,15 +38,15 @@ no, `steer_subagent` and `resume_subagent` still reach your subagents.
 Ask in plain words, for example:
 
 ```text
-List the other Kimchi sessions, then ask the web-app session to run its tests and reply to me.
+Ask @web-app to run its tests and reply to me.
 ```
 
 The agent uses three tools:
 
 - `list_agents` shows this session's subagents first (ID, type, status, task, start time),
   then each other session as `name [ref]`, idle or busy, with its branch, folder, start time and
-  whether it works in the same repository. Work that such a session already owns goes to it
-  as a message; other work can still go to a new subagent.
+  whether it works in the same repository. Linked sessions, which the agent can message, are
+  listed apart from the others.
   A session's name is its session name (set with `/name` or picked after the first turn)
   or, before that, the folder name. The ref is the last six characters of the session id.
 - `message_agent` takes `to` and the text. `to` is a subagent ID, a session name or tag, or
@@ -66,16 +66,17 @@ src/
 ```
 
 - **Tags at the start** send the rest of the prompt straight to those sessions, as your own
-  words: `@api use the v2 endpoint instead` reaches the api session as your instruction. A
-  busy session reads it when its current step ends. An idle session starts a turn. Answers
-  come back to the sending session.
+  words: `@api use the v2 endpoint instead` reaches the api session as your instruction, and
+  the sending session only shows it. A busy session reads it when its current step ends. An
+  idle session starts a turn. Answers come back to the sending session.
 - **Tags anywhere else** leave it to the agent: `ask @api and @web to agree on the endpoint
   shape`. It sends each session its part and tells them about each other, so they can work
   it out as a team.
 
-A tag names whom you mean, not everyone: ask for checks on "what the other sessions
-built" with one tag, and the agent still finds the untagged ones, in any repository. It
-reads their folders but leaves their files alone, and sends each one what it found.
+A tag links the tagged session, and the first message links back; sessions tagged in one
+prompt can message each other. A yes to the subagent question links the sessions it names.
+A session nobody linked takes no message from an agent; older builds reach it only through
+a leading tag.
 Names with spaces, quotes or backslashes use JSON quoting, as in `@"Checkout \"VAT\" fix"`.
 Two sessions with one name get their ref, as in `@"shop [e50820]"`. You can still type in either session.
 
@@ -110,9 +111,9 @@ user instructions are exempt.
 ## Permission modes
 
 The one question is whether sessions may message each other. Once that is yes, a session
-takes every message without asking, in any permission mode. What its agent then does
-follows that session's own mode: in default or auto mode it still asks before the tools
-it always asks about. Subagents follow their parent session's mode.
+takes every message from a linked session without asking, in any permission mode. What its
+agent then does follows that session's own mode: in default or auto mode it still asks
+before the tools it always asks about. Subagents follow their parent session's mode.
 
 ## Studio and other ACP clients
 
