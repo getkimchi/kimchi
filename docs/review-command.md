@@ -30,8 +30,9 @@ blocks, classifier, danger setting, and parent prompt queue.
 - An untrusted project asks once per review, before worktree/reviewer setup. Its
   choices are **Run code for this change**, **Review without running code**, and
   **Cancel**. There is no remembered “always” exception.
-- Declining, cancelling, lacking a usable prompt surface, or a prompt failure
-  produces a static/read-only review.
+- Choosing **Review without running code** produces a static/read-only review.
+  **Cancel** and Escape stop the command without starting a review. Lacking a
+  usable prompt surface or a prompt failure falls back to a static review.
 - Plan always produces a static/read-only review, regardless of project trust,
   `--trust-change`, or a manifest.
 - The local decision is bound to the resolved base/head identity.
@@ -40,9 +41,12 @@ When Plan or the plain-headless default selects a static review, the command
 announces the reason and how to enable execution once before reviewers start.
 An unavailable or failed trust prompt also announces that the review is static
 because the prompt could not be shown. Choosing **Review without running code**
-or cancelling the prompt adds no duplicate startup notice. Interactive and ACP
-sessions use an info notification; print mode writes the notice to stderr so
-stdout and JSON output are unchanged. TUI/ACP result text and print-mode text
+adds no duplicate startup notice. Interactive and ACP sessions use an info
+notification; print mode writes static notices to stderr so stdout and JSON
+output are unchanged. A cancelled TUI or ACP selection shows `Review cancelled.`
+and creates no run directory, reviewer sessions, or model turns; a real ACP
+`session/cancel` still resolves the original prompt with `stopReason: "cancelled"`.
+Print sessions do not show a trust prompt or cancellation notice. TUI/ACP result text and print-mode text
 summaries also state when no repository code was run, without changing
 `summary/final.json`.
 

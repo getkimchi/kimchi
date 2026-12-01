@@ -168,7 +168,7 @@ describe("ACP review command", () => {
 	)
 
 	it(
-		"keeps review static when ACP trust selection is cancelled without elicitation",
+		"stops without starting a review when ACP trust selection is cancelled without elicitation",
 		async () => {
 			let marker = ""
 			let command = ""
@@ -190,18 +190,13 @@ describe("ACP review command", () => {
 			fixture.client.answerNextPermissionWith({ outcome: { outcome: "cancelled" } })
 			const response = await prompt(fixture, sessionId, "/review working-tree --lens spec")
 			expect(response.stopReason).not.toBe("TIMEOUT")
-			await waitFor(
-				() => JSON.stringify(fixture?.client.extNotifications ?? []),
-				(messages) =>
-					messages.includes("Review partial: 0 final findings.") && messages.includes("unfinished lenses: spec"),
-			)
 			expect(existsSync(marker)).toBe(false)
 			expect(fixture.client.elicitationRequests).toHaveLength(0)
 			expect(fixture.client.permissionRequests.length).toBeGreaterThan(0)
 			const runsRoot = join(fixture.workDir, ".kimchi", "review-output", "runs")
-			const [run] = readdirSync(runsRoot)
-			const trust = JSON.parse(readFileSync(join(runsRoot, run ?? "", "state", "trust.json"), "utf8"))
-			expect(trust).toMatchObject({ execution: "static", basis: "prompt-cancelled" })
+			expect(existsSync(runsRoot)).toBe(false)
+			expect(JSON.stringify(fixture.client.extNotifications)).toContain("Review cancelled.")
+			expect(JSON.stringify(fixture.client.extNotifications)).not.toContain("Review partial:")
 		},
 		STARTUP_TIMEOUT_MS + 60_000,
 	)

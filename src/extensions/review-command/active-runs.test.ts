@@ -477,4 +477,43 @@ describe("active local review runs", () => {
 		expect(targetSignal?.aborted).toBe(true)
 		expect(runPanel).not.toHaveBeenCalled()
 	})
+
+	it("stops at trust cancellation without creating a review run", async () => {
+		const { root } = sandbox()
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.isProjectTrusted = vi.fn(() => false)
+		ctx.ui.select = vi.fn(async () => undefined)
+		const { api } = createExtensionApi()
+		const cleanup = vi.fn(async () => {})
+		const runPanel = vi.fn(async () => ({
+			progress: { coverage: { status: "complete", unfinished_lenses: [] } },
+			findings: [],
+			summaryPath: "unused",
+		}))
+
+		await runReviewCommand("working-tree --lens spec", ctx, api, {
+			dependencies: {
+				cleanSnapshots: async () => [],
+				recoverWorktrees: async () => [],
+				resolveTarget: async () =>
+					({
+						scope: {
+							kind: "working-tree",
+							checkoutPath: root,
+							files: { changed: 1 },
+							pinned: { baseSha: "a", headSha: "b" },
+						},
+						cleanup,
+					}) as never,
+				resolvePanel: () => ({ lenses: [], slotCount: 1 }) as never,
+				runPanel: runPanel as never,
+			},
+		})
+
+		expect(runPanel).not.toHaveBeenCalled()
+		expect(cleanup).toHaveBeenCalledOnce()
+		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith("Review cancelled.", "info")
+		expect(existsSync(join(root, ".kimchi", "review-output", "runs"))).toBe(false)
+	})
 })

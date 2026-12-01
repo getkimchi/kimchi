@@ -122,16 +122,21 @@ describe("interactive review trust resolution", () => {
 		expect(choices).not.toContain(expect.stringMatching(/always/i))
 	})
 
-	it.each([
-		{ choice: REVIEW_TRUST_CHOICES[1], basis: "prompt-declined" },
-		{ choice: REVIEW_TRUST_CHOICES[2], basis: "prompt-cancelled" },
-		{ choice: undefined, basis: "prompt-cancelled" },
-	])("stays static after prompt result $choice", async ({ choice, basis }) => {
+	it("stays static only for the explicit no-code choice", async () => {
+		const ctx = createCommandContext()
+		ctx.ui.select = vi.fn(async () => REVIEW_TRUST_CHOICES[1])
+		await expect(resolveReviewTrust(ctx, input({ projectTrusted: false }), "local branch")).resolves.toMatchObject({
+			execution: "static",
+			basis: "prompt-declined",
+		})
+	})
+
+	it.each([REVIEW_TRUST_CHOICES[2], undefined])("cancels instead of reviewing after prompt result %s", async (choice) => {
 		const ctx = createCommandContext()
 		ctx.ui.select = vi.fn(async () => choice)
 		await expect(resolveReviewTrust(ctx, input({ projectTrusted: false }), "local branch")).resolves.toMatchObject({
-			execution: "static",
-			basis,
+			execution: "cancelled",
+			basis: "prompt-cancelled",
 		})
 	})
 
@@ -155,6 +160,12 @@ describe("interactive review trust resolution", () => {
 			execution: "static",
 			basis: "prompt-unavailable",
 		})
+	})
+
+	it("uses an untrusted-project header for local prompts", () => {
+		expect(reviewTrustPrompt(input({ projectTrusted: false }), "local working tree").split("\n")[0]).toBe(
+			"Untrusted project: run code?",
+		)
 	})
 
 	it("uses exact fork and unknown-provenance wording", () => {

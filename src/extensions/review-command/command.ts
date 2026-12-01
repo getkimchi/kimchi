@@ -505,6 +505,9 @@ async function runLocal(
 			signal: pending.signal,
 		})
 		const invocation = isPrintModeEnabled() ? "plain-headless" : "interactive"
+		// The selector owns Escape/Ctrl+C. Keep pending cancellation active for
+		// target resolution, then transfer input back after the trust decision.
+		pending.releaseInput()
 		const trust = await resolveReviewTrust(
 			ctx,
 			{
@@ -516,7 +519,12 @@ async function runLocal(
 			},
 			`${target.scope.kind} ${target.scope.pinned.baseSha}..${target.scope.pinned.headSha}`,
 		)
+		pending.captureInput()
 		announceReviewTrust(ctx, trust, isPrintModeEnabled())
+		if (trust.execution === "cancelled") {
+			await target.cleanup().catch(() => {})
+			return
+		}
 		const report = reporter(ctx, !isPrintModeEnabled(), pi, trust.execution)
 		let operation: ReviewOperation | undefined
 		try {

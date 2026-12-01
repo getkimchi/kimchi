@@ -39,7 +39,7 @@ export interface ReviewTrustDecision {
 }
 
 export interface ResolvedReviewTrust extends ReviewTrustInput {
-	execution: "execute" | "static"
+	execution: "execute" | "static" | "cancelled"
 	basis: ReviewTrustBasis
 }
 
@@ -64,6 +64,17 @@ export function decideReviewTrust(input: ReviewTrustInput): ReviewTrustDecision 
 	}
 }
 
+function trustHeader(input: ReviewTrustInput): string {
+	if (!input.projectTrusted) return "Untrusted project: run code?"
+	if (input.target.kind === "provider" && input.target.repositoryRelation === "fork") {
+		return "Fork contribution: run code?"
+	}
+	if (input.target.kind === "provider" && input.target.repositoryRelation === "unknown") {
+		return "Indeterminate provenance: run code?"
+	}
+	return "Run repository code for this change?"
+}
+
 function trustQuestion(input: ReviewTrustInput): string {
 	if (!input.projectTrusted) return "This project is not trusted. Run repository code in this exact change?"
 	if (input.target.kind === "provider" && input.target.repositoryRelation === "fork") {
@@ -77,7 +88,7 @@ function trustQuestion(input: ReviewTrustInput): string {
  * and URL), never instructions loaded from the reviewed checkout. */
 export function reviewTrustPrompt(input: ReviewTrustInput, change: string): string {
 	return [
-		"Fork or indeterminate provenance: run code?",
+		trustHeader(input),
 		`Change: ${change}`,
 		`Project: ${input.projectTrusted ? "trusted" : "untrusted"}`,
 		"",
@@ -91,8 +102,8 @@ export function isPlanReview(ctx: ExtensionCommandContext): boolean {
 	return getPermissionMode(ctx.sessionManager.getSessionId())?.mode === "plan"
 }
 
-/** Resolve one prompt for one review. A declined, cancelled, failed, or
- * unavailable prompt always produces a static review. */
+/** Resolve one prompt for one review. Only the explicit no-code choice is
+ * static; cancellation stops the command and prompt failures stay safe/static. */
 export async function resolveReviewTrust(
 	ctx: ExtensionCommandContext,
 	input: ReviewTrustInput,
@@ -106,11 +117,8 @@ export async function resolveReviewTrust(
 	try {
 		const choice = await ctx.ui.select(reviewTrustPrompt(input, change), [...REVIEW_TRUST_CHOICES])
 		if (choice === REVIEW_TRUST_CHOICES[0]) return { ...input, execution: "execute", basis: "prompt-approved" }
-		return {
-			...input,
-			execution: "static",
-			basis: choice === REVIEW_TRUST_CHOICES[1] ? "prompt-declined" : "prompt-cancelled",
-		}
+		if (choice === REVIEW_TRUST_CHOICES[1]) return { ...input, execution: "static", basis: "prompt-declined" }
+		return { ...input, execution: "cancelled", basis: "prompt-cancelled" }
 	} catch {
 		return { ...input, execution: "static", basis: "prompt-unavailable" }
 	}
@@ -124,12 +132,16 @@ const STATIC_REVIEW_NOTICES: Partial<Record<ReviewTrustBasis, string>> = {
 		"Static review: the trust prompt could not be shown, so no repository code will be run. Retry in an interactive session to allow builds and tests.",
 }
 
-/** Announce a newly resolved static decision once, unless the user just chose it. */
+/** Announce static and cancelled decisions; a printed trust prompt is never interactive. */
 export function announceReviewTrust(
 	ctx: Pick<ExtensionCommandContext, "hasUI" | "ui">,
 	trust: Pick<ResolvedReviewTrust, "execution" | "basis">,
 	printMode: boolean,
 ): void {
+	if (trust.execution === "cancelled") {
+		if (!printMode) notifyUser(ctx, "Review cancelled.", "info")
+		return
+	}
 	if (trust.execution !== "static") return
 	const message = STATIC_REVIEW_NOTICES[trust.basis]
 	if (!message) return
