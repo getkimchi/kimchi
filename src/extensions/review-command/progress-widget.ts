@@ -1,5 +1,5 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent"
-import { Loader, type TUI, truncateToWidth } from "@earendil-works/pi-tui"
+import { Loader, type TUI, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui"
 import type { ResolvedReviewPanel, ReviewOrchestrationProgress, ReviewPanelProgress } from "../review-panel/index.js"
 import type { ResolvedReviewTarget } from "../review-targets/index.js"
 import { sanitizeReviewDisplayText } from "../review-targets/provider-url.js"
@@ -60,7 +60,7 @@ export function mountReviewProgressComponent(
 	if (!loader) {
 		loader = new ReviewActivityLoader(
 			ui,
-			(frame) => theme.fg("accent", frame),
+			(frame) => frame,
 			(text) => text,
 			"",
 		)
@@ -94,9 +94,19 @@ function phase(model: ReviewProgressModel): ReviewOrchestrationProgress["phase"]
 	return model.orchestration?.phase ?? model.progress?.phase ?? "setup"
 }
 
+function columnsLine(width: number, statusColumn: number, name: string, status: string): string {
+	const safeWidth = Math.max(1, width)
+	if (safeWidth === 1) return truncateToWidth(name, 1, "…")
+	const column = Math.max(1, Math.min(statusColumn, safeWidth - 1))
+	const left = truncateToWidth(name, column, "…")
+	const right = truncateToWidth(status, safeWidth - column, "…")
+	return `${left}${" ".repeat(Math.max(0, column - visibleWidth(left)))}${right}`
+}
+
 function stageLine(
 	theme: Theme,
 	width: number,
+	statusColumn: number,
 	indicator: () => string,
 	number: number,
 	title: string,
@@ -106,7 +116,7 @@ function stageLine(
 	return stateColor(
 		theme,
 		state,
-		truncateToWidth(`  ${number} ${title.padEnd(13)} ${stateIcon(state, indicator)} ${label}`, width, "…"),
+		columnsLine(width, statusColumn, `  ${number} ${title}`, `${stateIcon(state, indicator)} ${label}`),
 	)
 }
 
@@ -116,7 +126,7 @@ interface WorkRow {
 	candidateCount: number
 }
 
-function workRow(theme: Theme, width: number, indicator: () => string, row: WorkRow, nameWidth: number): string {
+function workRow(theme: Theme, width: number, statusColumn: number, indicator: () => string, row: WorkRow): string {
 	const state: StageState =
 		row.status === "submitted"
 			? "done"
@@ -125,30 +135,32 @@ function workRow(theme: Theme, width: number, indicator: () => string, row: Work
 				: row.status === "failed" || row.status === "cancelled"
 					? "failed"
 					: "waiting"
-	const status = row.status === "queued" ? "waiting" : row.status === "submitted" ? "done" : row.status
-	const issues = issueCount(row.candidateCount, row.status)
-	const count = issues === "no issues" ? theme.fg("dim", issues) : issues
-	const content = `      ${stateIcon(state, indicator)} ${row.id.padEnd(nameWidth)} ${status.padEnd(8)}${count ? ` ${count}` : ""}`
-	return stateColor(theme, state, truncateToWidth(content, width, "…"))
+	const fallbackStatus = row.status === "queued" ? "waiting" : row.status === "submitted" ? "done" : row.status
+	const status = issueCount(row.candidateCount, row.status) || fallbackStatus
+	return stateColor(
+		theme,
+		state,
+		columnsLine(width, statusColumn, `      ${row.id}`, `${stateIcon(state, indicator)} ${status}`),
+	)
 }
 
-function summaryWorkRow(theme: Theme, width: number, indicator: () => string, rows: readonly WorkRow[]): string {
+function summaryWorkRow(
+	theme: Theme,
+	width: number,
+	statusColumn: number,
+	indicator: () => string,
+	rows: readonly WorkRow[],
+): string {
 	const status: WorkStatus = rows.some((row) => row.status === "running" || row.status === "queued")
 		? "running"
 		: rows.some((row) => row.status === "failed" || row.status === "cancelled")
 			? "failed"
 			: "submitted"
-	return workRow(
-		theme,
-		width,
-		indicator,
-		{
-			id: `${rows.length} more follow-ups`,
-			status,
-			candidateCount: rows.reduce((total, row) => total + row.candidateCount, 0),
-		},
-		18,
-	)
+	return workRow(theme, width, statusColumn, indicator, {
+		id: `${rows.length} more follow-ups`,
+		status,
+		candidateCount: rows.reduce((total, row) => total + row.candidateCount, 0),
+	})
 }
 
 function reviewStage(model: ReviewProgressModel, followUps: readonly WorkRow[]): { state: StageState; label: string } {
@@ -228,50 +240,55 @@ export function renderReviewProgress(
 			: currentPhase === "complete"
 				? "done"
 				: "waiting"
+	const selectedLenses = model.selection?.lenses ?? []
+	const availableFollowUpRows = Math.max(0, 7 - selectedLenses.length)
+	const summarizedFollowUpCount =
+		followUps.length > availableFollowUpRows ? followUps.length - Math.max(0, availableFollowUpRows - 1) : 0
+	const followUpSummary = summarizedFollowUpCount > 0 ? `${summarizedFollowUpCount} more follow-ups` : undefined
+	const statusColumn = Math.max(
+		20,
+		...selectedLenses.map((lens) => lens.id.length + 7),
+		...followUps.map((followUp) => followUp.id.length + 7),
+		...(followUpSummary ? [followUpSummary.length + 7] : []),
+	)
 	const lines = [
 		header,
 		stageLine(
 			theme,
 			safeWidth,
+			statusColumn,
 			indicator,
 			1,
 			"Setup",
 			setupState,
 			setupState === "running" ? "preparing worktrees" : setupState === "failed" ? "setup stopped" : "worktrees ready",
 		),
-		stageLine(theme, safeWidth, indicator, 2, "Review", review.state, review.label),
+		stageLine(theme, safeWidth, statusColumn, indicator, 2, "Review", review.state, review.label),
 	]
-	const selectedLenses = model.selection?.lenses ?? []
 	const progressById = new Map(model.progress?.lenses.map((lens) => [lens.id, lens]) ?? [])
 	const lensRows = selectedLenses.map((lens) => {
 		const current = progressById.get(lens.id)
-		return workRow(
-			theme,
-			safeWidth,
-			indicator,
-			{
-				id: lens.id,
-				status: current?.status ?? "queued",
-				candidateCount: current?.candidateCount ?? 0,
-			},
-			12,
-		)
+		return workRow(theme, safeWidth, statusColumn, indicator, {
+			id: lens.id,
+			status: current?.status ?? "queued",
+			candidateCount: current?.candidateCount ?? 0,
+		})
 	})
-	const followUpRows = followUps.map((followUp) => workRow(theme, safeWidth, indicator, followUp, 18))
-	const availableFollowUpRows = Math.max(0, 7 - lensRows.length)
+	const followUpRows = followUps.map((followUp) => workRow(theme, safeWidth, statusColumn, indicator, followUp))
 	if (followUpRows.length <= availableFollowUpRows) {
 		lines.push(...lensRows, ...followUpRows)
 	} else {
 		const individualCount = Math.max(0, availableFollowUpRows - 1)
 		lines.push(...lensRows, ...followUpRows.slice(0, individualCount))
 		const remaining = followUps.slice(individualCount)
-		if (remaining.length > 0) lines.push(summaryWorkRow(theme, safeWidth, indicator, remaining))
+		if (remaining.length > 0) lines.push(summaryWorkRow(theme, safeWidth, statusColumn, indicator, remaining))
 	}
 	lines.push(
-		stageLine(theme, safeWidth, indicator, 3, "Final review", finalState, finalLabel),
+		stageLine(theme, safeWidth, statusColumn, indicator, 3, "Final review", finalState, finalLabel),
 		stageLine(
 			theme,
 			safeWidth,
+			statusColumn,
 			indicator,
 			4,
 			"Report",

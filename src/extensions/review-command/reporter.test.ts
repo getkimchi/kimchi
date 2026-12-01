@@ -1,4 +1,4 @@
-import { Text, type TUI } from "@earendil-works/pi-tui"
+import { stripTerminalSequences, Text, type TUI } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { createCommandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
@@ -183,6 +183,33 @@ describe("orchestrated TUI review progress", () => {
 		expect(isReviewWidgetMounted(ctx)).toBe(false)
 	})
 
+	it("aligns phase and agent status columns and colours every row by state", () => {
+		const ctx = commandContext()
+		const { api } = createExtensionApi()
+		const selected = selection({ lenses: ["spec", "standards", "operational"], concurrency: 1 })
+		const report = reporter(ctx, true, api)
+		report.scope(target())
+		report.selection(selected)
+		report.progress(progress(selected))
+		report.orchestration(activity("reviewing"))
+		const rows = widgetRows(ctx, 120)
+		const plain = rows.map(stripTerminalSequences)
+		const review = plain.find((row) => row.includes("2 Review"))
+		const running = plain.find((row) => row.includes("standards"))
+		expect(running?.indexOf("⠋")).toBe(review?.indexOf("⠋"))
+		const done = plain.find((row) => row.includes("spec"))
+		expect(done).toContain("2 issues")
+		expect(done).not.toContain("done")
+
+		const green = testTheme.fg("success", "marker").split("marker")[0]
+		const yellow = testTheme.fg("warning", "marker").split("marker")[0]
+		const dim = testTheme.fg("dim", "marker").split("marker")[0]
+		expect(rows.find((row) => row.includes("spec"))?.startsWith(green)).toBe(true)
+		expect(rows.find((row) => row.includes("standards"))?.startsWith(yellow)).toBe(true)
+		expect(rows.find((row) => row.includes("operational"))?.startsWith(dim)).toBe(true)
+		expect(rows.find((row) => row.includes("3 Final review"))?.startsWith(dim)).toBe(true)
+	})
+
 	it("shows follow-ups, a PR title, and the deterministic fallback without diagnostic reasons", () => {
 		const ctx = commandContext()
 		const { api } = createExtensionApi()
@@ -231,9 +258,12 @@ describe("orchestrated TUI review progress", () => {
 		report.selection(selected)
 		report.progress(current)
 		report.orchestration(activity("reviewing"))
-		const output = widgetRows(ctx, 120).join("\n")
-		expect(output).toContain(testTheme.fg("dim", "no issues"))
+		const rows = widgetRows(ctx, 120)
+		const output = rows.join("\n")
+		expect(output).toContain("no issues")
 		expect(output).not.toContain("0 issues")
+		const green = testTheme.fg("success", "marker").split("marker")[0]
+		expect(rows.find((row) => row.includes("no issues"))?.startsWith(green)).toBe(true)
 	})
 
 	for (const input of [
