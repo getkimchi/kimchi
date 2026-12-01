@@ -139,6 +139,20 @@ describe("command process identity", () => {
 		expect(known.get(101)?.startTime).toBe("old-child")
 	})
 
+	it("does not adopt group members when a known root PID has a new identity", () => {
+		const known = new Map<number, CommandProcessEntry>()
+		const rootA = entry(100, 1, new Date(2_000).toISOString(), "S", 100)
+		expect(ownedEntries(snapshot([rootA]), 100, known, true, 1_000).size).toBe(1)
+
+		const rootB = entry(100, 1, new Date(3_000).toISOString(), "S", 100)
+		const childB = entry(300, 1, new Date(4_000).toISOString(), "S", 100)
+		const owned = ownedEntries(snapshot([rootB, childB]), 100, known, true, 1_000)
+
+		expect(owned.size).toBe(0)
+		expect(known.get(100)?.startTime).toBe(rootA.startTime)
+		expect(known.has(300)).toBe(false)
+	})
+
 	it("rejects a Linux PID recycled within one lstart second when its tick generation changes", () => {
 		const original = entry(4242, 1, "Mon Nov 30 16:00:00 2026")
 		original.startTicks = "100000"
