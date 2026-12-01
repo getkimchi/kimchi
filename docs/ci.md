@@ -42,6 +42,17 @@ three e2e suites. In the merge queue and in manual runs the `changes` job
 does not filter, but `tui-e2e` and `mcp-conformance` still skip the merge
 queue.
 
+The perf gate also runs every night on master at 02:43 UTC. Its run
+artifacts feed the weekly budget ratchet described in
+[tools/perf/README.md](../tools/perf/README.md).
+
+A weekly workflow, `perf-ratchet.yml`, runs Mondays at 06:17 UTC. It
+lowers perf budgets from the last 7 days of nightly runs and opens a PR
+labeled `perf-ratchet` from `perf/budget-ratchet`. The stale bot skips
+that label. On a week that lowers nothing, the ratchet closes its open
+PR with a comment that says why. See the Ratchet section of
+[tools/perf/README.md](../tools/perf/README.md#ratchet).
+
 A suite result in the merge queue blocks nothing. The queue merges once
 `master-checks` passes, so an `acp-e2e` failure there shows only in the
 Actions tab.

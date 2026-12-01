@@ -22,3 +22,4 @@ jobs:
           days-before-issue-stale: 60
           days-before-issue-close: 1
           operations-per-run: 200
+          exempt-pr-labels: 'perf-ratchet'

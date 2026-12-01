@@ -1,0 +1,119 @@
+name: Perf budget ratchet
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-ratchet
+  cancel-in-progress: false
+
+jobs:
+  ratchet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # Push perf/budget-ratchet, and delete it when the PR is closed.
+      contents: write
+      # Open, update, label, comment on and close the ratchet PR.
+      pull-requests: write
+      # Read nightly perf-gate runs and their artifacts, and dispatch CI on the PR.
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Ratchet checks
+        run: python3 tools/perf/ratchet_checks.py
+
+      - name: Collect nightly runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/artifacts"
+          gh run list --workflow perf-gate.yml --event schedule --branch master \
+            --created ">=$(date -u -d '7 days ago' +%FT%TZ)" \
+            --json databaseId,headSha,createdAt,url --limit 20 > "$RUNNER_TEMP/runs.json"
+          jq '[.[] | {run_id: (.databaseId | tostring), head_sha: .headSha, created_at: .createdAt, url: .url}]' \
+            "$RUNNER_TEMP/runs.json" > "$RUNNER_TEMP/index.json"
+          for id in $(jq -r '.[].run_id' "$RUNNER_TEMP/index.json"); do
+            gh run download "$id" -n perf-gate-runs -D "$RUNNER_TEMP/artifacts/$id" || echo "no artifact for $id"
+          done
+
+      - name: Ratchet
+        id: ratchet
+        run: |
+          python3 tools/perf/ratchet.py \
+            --artifacts "$RUNNER_TEMP/artifacts" \
+            --index "$RUNNER_TEMP/index.json" \
+            --budgets tools/perf/budgets.json \
+            --history tools/perf/history.jsonl \
+            --pr-body "$RUNNER_TEMP/pr-body.md" \
+            --summary "$RUNNER_TEMP/summary.md" \
+            --today "$(date -u +%F)"
+          cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open or update PR
+        id: cpr
+        if: steps.ratchet.outputs.status == 'changed'
+        continue-on-error: true
+        uses: peter-evans/create-pull-request@v8
+        with:
+          branch: perf/budget-ratchet
+          base: master
+          delete-branch: true
+          labels: perf-ratchet
+          title: 'perf: lower budgets (${{ steps.ratchet.outputs.week }})'
+          commit-message: 'perf: lower budgets (${{ steps.ratchet.outputs.week }})'
+          body-path: ${{ runner.temp }}/pr-body.md
+          add-paths: |
+            tools/perf/budgets.json
+            tools/perf/history.jsonl
+
+      - name: PR permission help
+        if: steps.cpr.outcome == 'failure'
+        run: |
+          {
+            echo 'Could not open or update the PR. The branch perf/budget-ratchet may have been pushed.'
+            echo 'Check the "Open or update PR" step log for the real error.'
+            echo 'If the error is about permissions, ask an org admin to turn on Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests".'
+            echo 'Or open the PR by hand from perf/budget-ratchet.'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      # A skipped or unchanged week proves nothing new, so an open PR from an
+      # earlier week may hold numbers that are no longer valid.
+      - name: Close stale PR
+        if: steps.ratchet.outputs.status == 'skipped' || steps.ratchet.outputs.status == 'unchanged'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          WEEK: ${{ steps.ratchet.outputs.week }}
+          STATUS: ${{ steps.ratchet.outputs.status }}
+          REASON: ${{ steps.ratchet.outputs.reason }}
+        run: |
+          set -euo pipefail
+          pr=$(gh pr list --head perf/budget-ratchet --base master --state open \
+            --json number --jq '.[0].number // empty')
+          if [ -z "$pr" ]; then
+            echo 'No open ratchet PR to close.'
+            exit 0
+          fi
+          body="Closing: the ratchet for week ${WEEK:-unknown} was ${STATUS} (${REASON:-no reason given}). The numbers in this PR are no longer proven. The next weekly run opens a fresh PR if a budget can drop."
+          gh pr close "$pr" --delete-branch --comment "$body"
+          echo "Closed stale ratchet PR #$pr." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Start CI on the PR
+        if: steps.cpr.outputs.pull-request-operation == 'created' || steps.cpr.outputs.pull-request-operation == 'updated'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # PRs opened with GITHUB_TOKEN do not start pull_request workflows.
+          gh workflow run ci.yml --ref perf/budget-ratchet
+          gh workflow run perf-gate.yml --ref perf/budget-ratchet

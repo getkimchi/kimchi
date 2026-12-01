@@ -155,6 +155,56 @@ Linux arm64 runner label, and `budgets.json` records the calibration
 context (arch, commit, runner, counter tier). A different runner class
 needs its own budget set; the macOS backend is for local runs only.
 
+## Ratchet
+
+Budgets only go down, and a weekly workflow proposes the change.
+
+The perf gate runs every night on master at 02:43 UTC. Each run uploads
+a `perf-gate-runs` artifact with `session.jsonl`, `resume.jsonl` and
+`idle.jsonl`. The ratchet reads these artifacts.
+
+`perf-ratchet.yml` runs Mondays at 06:17 UTC. It reads the scheduled
+master runs created in the exact 7 days before it starts (a full UTC
+timestamp, not midnight, so an eighth night cannot slip in). When a
+budget can drop, it opens or updates the PR `perf/budget-ratchet` with
+label `perf-ratchet`. When the week is skipped or nothing can drop, it
+closes an open ratchet PR from an earlier week, deletes its branch and
+leaves a comment with the week, the status and the reason. Those
+numbers are no longer proven, for example because `budgets.json`
+changed and reset the window. The next week that can lower a budget
+opens a fresh PR.
+
+The rule, in 3 lines:
+
+- A night counts only if it is valid (same runner, counter tier and CPU model, and measured on a commit that includes the latest `budgets.json` change); fewer than 5 valid nights skips the week.
+- New limit = ceil(week max x headroom), where week max is the highest nightly median.
+- The limit is lowered only if the new value is at least one step lower. Limits never rise.
+
+Never ratcheted:
+
+- `session.think_instr`, `session.submit_echo_max_ms`, `idle.keylat_p95_ms`: fixed detectors, keyed to regression size and not to machine noise.
+- `idle.pids_peak`: an exact discrete count.
+- `resume.load_instr`, `resume.turn_instr`: work moves between them in jumps while their sum stays stable.
+
+To change a step, edit `RATCHET_STEP` in `gate.py`. A metric absent from
+that table never ratchets. To give the PR reader a reason for an excluded
+metric, add it to `RATCHET_EXCLUDED` next to it.
+
+To run it locally on downloaded artifacts (`<dir>/<run_id>/<scenario>.jsonl`
+plus an index JSON list of `run_id`, `head_sha`, `created_at`, `url`):
+
+```sh
+python3 tools/perf/ratchet.py --artifacts <dir> --index <index.json> \
+  --budgets <copy-of-budgets.json> --history <tmp>/history.jsonl \
+  --pr-body <tmp>/body.md --summary <tmp>/summary.md \
+  --today 2026-12-07 --repo-root .
+```
+
+If the PR cannot be opened, check the "Open or update PR" step log.
+If the error is about permissions, an org admin must enable "Allow
+GitHub Actions to create and approve pull requests" (Settings, Actions,
+General). Or open the PR by hand from `perf/budget-ratchet`.
+
 ## Fixtures
 
 `fixtures.py` generates everything deterministically (seeded UUIDs, fixed

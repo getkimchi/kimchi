@@ -16,6 +16,9 @@ on:
       - 'test-cases/**'
       - 'src/**/*.test.ts'
       - 'tests/**'
+  schedule:
+    # Nightly run on master; feeds the weekly budget ratchet.
+    - cron: '43 2 * * *'
   workflow_dispatch:
     inputs:
       calibrate:
@@ -27,10 +30,9 @@ permissions:
   contents: read
 
 concurrency:
-  # github.ref (not head_ref) so workflow_dispatch runs on master keep a stable
-  # group too; same-ref PR pushes cancel superseded runs.
-  group: perf-gate-${{ github.ref }}
-  cancel-in-progress: true
+  # Nightly runs keep their own stable group; PR pushes cancel superseded runs.
+  group: perf-gate-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
   perf-gate:
@@ -86,6 +88,9 @@ jobs:
         run: pnpm run perf:selfcheck
         env:
           KIMCHI_PERF_REQUIRE_EXACT: "1"
+
+      - name: Ratchet checks
+        run: python3 tools/perf/ratchet_checks.py
 
       - name: Gate classifier selfcheck
         # Contract-tests gate.py's fail-closed decision logic on synthetic

@@ -52,6 +52,20 @@ WORK = 1.25
 IDLE_WORK = 1.35
 IDLE_READS = 1.25  # pass-phase shifts whole passes in/out of the window:
                    # measured same-SHA spread 8.4% (x3), vs 0.03% for session bytes
+# Per-metric minimum ratchet step (fraction of budget). Read by the ratchet
+# post-processor. A metric absent from the table never ratchets. Steps derive
+# from measured run-to-run ranges.
+RATCHET_STEP = {
+    "session": {"instr": 0.03, "disk_w_mb": 0.02, "peak_mem_mb": 0.05},
+    "resume": {"peak_mem_mb": 0.05},
+    "idle": {"instr": 0.05, "read_mb": 0.05, "stuck_instr": 0.03, "stuck_read_mb": 0.02},
+}
+# Why a RATIO metric outside RATCHET_STEP is kept, shown to ratchet PR readers.
+# Work moves between resume load and turn in a bimodal jump while their sum
+# stays stable, so neither half has a stable floor.
+RATCHET_EXCLUDED = {
+    "resume": {"load_instr": "boundary jump", "turn_instr": "boundary jump"},
+}
 # Budget modes: ("ratio", h) → ceil(median × h); ("add", a) → max reps + a,
 # for exact discrete counters where ratio-on-small-integers is meaningless;
 # ("abs", c) → constant c regardless of calibration, for coarse detectors
@@ -162,6 +176,16 @@ def budget_limit(sc, m, v):
     if mode == ADD:
         return max(v) + param
     return param  # ABS: constant detector, independent of observation
+
+
+def aggregate(mode, values):
+    """One run's value for a metric across its reps."""
+    return statistics.median(values) if mode == RATIO else max(values)
+
+
+def dump_budgets(budgets):
+    """budgets.json text; one serializer so ratchet diffs touch only limits."""
+    return json.dumps(budgets, indent=1) + "\n"
 
 
 def tier_mismatch(recs, expected):
@@ -417,7 +441,7 @@ def compare(scenario, metrics, budgets):
             rows.append((scenario, m, None, None, None, "FAIL (metric never measured)"))
             failures.append((scenario, m, None, None, None))
             continue
-        measured = statistics.median(values) if mode == RATIO else max(values)
+        measured = aggregate(mode, values)
         # Flat/non-object budget values (malformed file, hand edit) fail
         # closed as "no budget" instead of crashing with AttributeError.
         spec = budgets.get(scenario, {}).get(m)
@@ -680,8 +704,7 @@ def main():
                                "budget_note": EXTRACTORS[sc][m][2]}
                           for m, v in metrics.items()}
         with open(args.budgets, "w") as f:
-            json.dump(budgets, f, indent=1)
-            f.write("\n")
+            f.write(dump_budgets(budgets))
         print(f"[gate] calibrated budgets written to {args.budgets}")
         return
 

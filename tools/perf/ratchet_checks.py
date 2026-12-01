@@ -1,0 +1,1172 @@
+#!/usr/bin/env python3
+"""Unit tests for the perf budget ratchet step table and nightly run loader."""
+from __future__ import annotations
+
+import copy
+import json
+import math
+import os
+import statistics
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+# Import gate and ratchet from the same directory.
+sys.path.insert(0, os.path.dirname(__file__))
+import gate
+import ratchet as _ratchet
+
+_SCENARIOS = _ratchet.SCENARIOS
+
+# ---------------------------------------------------------------------------
+# Synthetic record builders
+# ---------------------------------------------------------------------------
+
+def _deep_update(base: dict, patch: dict) -> dict:
+    """Return a copy of base with patch applied recursively."""
+    result = dict(base)
+    for k, v in patch.items():
+        if isinstance(v, dict) and isinstance(result.get(k), dict):
+            result[k] = _deep_update(result[k], v)
+        else:
+            result[k] = v
+    return result
+
+
+def _base_record(scenario: str, ok: bool, counter: str, arch: str, cpu: str) -> dict:
+    """Return a minimal valid JSONL record for the given scenario.
+
+    The record shape matches what gate.EXTRACTORS expects so night_values
+    produces nonzero output without needing a real binary run.
+    """
+    host = {"arch": arch, "cpu_model": cpu}
+    if scenario == "session":
+        return {
+            "scenario": "session",
+            "ok": ok,
+            "counter": counter,
+            "host": host,
+            "total": {
+                "instr": 1_000_000,
+                "cycles": 0,
+                "cpu_ms": 0,
+                "disk_w": 2_000_000,
+                "disk_r": 1_000_000,
+                "logical_w": 0,
+                "peak_mem": 100_000_000,
+            },
+            "think_instr": 6_000_000_000,
+        }
+    if scenario == "resume":
+        return {
+            "scenario": "resume",
+            "ok": ok,
+            "counter": counter,
+            "host": host,
+            "load": {"instr": 1_000_000, "cycles": 0, "cpu_ms": 0},
+            "turn": {"instr": 1_000_000, "cycles": 0, "cpu_ms": 0},
+            "peak_mem": 100_000_000,
+        }
+    # idle: phase-1 and phase-2 buckets needed for all idle extractors.
+    return {
+        "scenario": "idle",
+        "ok": ok,
+        "counter": counter,
+        "host": host,
+        "buckets": [
+            # Phase 1, bucket 0: skipped by the instr/read_mb extractors.
+            {"instr": 0, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
+             "desc_cpu_ms": 0, "disk_r": 0, "desc_disk_r": 0},
+            # Phase 1, bucket 1: counted.
+            {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
+             "desc_cpu_ms": 0, "disk_r": 1_000_000, "desc_disk_r": 0},
+            # Phase 2, bucket 0: skipped by stuck_instr/stuck_read_mb.
+            {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
+             "desc_cpu_ms": 0, "disk_r": 1_000_000, "desc_disk_r": 0, "p": 2},
+            # Phase 2, bucket 1: counted.
+            {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
+             "desc_cpu_ms": 0, "disk_r": 1_000_000, "desc_disk_r": 0, "p": 2},
+        ],
+        "pids_peak": 4,
+        "keylat_p95_ms": 5.0,
+    }
+
+
+def make_night(
+    tmp: str,
+    run_id: str,
+    sha: str,
+    *,
+    values: dict | None = None,
+    ok: bool = True,
+    counter: str = "cgroup-instructions",
+    arch: str = "aarch64",
+    cpu: str = "Neoverse-N2",
+    scenarios: tuple = _SCENARIOS,
+    created_at: str = "2024-01-01T00:00:00Z",
+    url: str = "https://example.com",
+) -> dict:
+    """Write 2-rep JSONL files for run_id into tmp/run_id/.
+
+    values: {scenario: [dict_to_merge_into_rep0, dict_to_merge_into_rep1]}.
+    Patches are merged recursively into the base record so callers only need
+    to specify the fields that differ from the defaults.
+    Returns the index entry dict for this night.
+    """
+    run_dir = os.path.join(tmp, run_id)
+    os.makedirs(run_dir, exist_ok=True)
+    for sc in scenarios:
+        path = os.path.join(run_dir, f"{sc}.jsonl")
+        overrides = (values or {}).get(sc, [{}, {}])
+        # Pad to 2 entries so we always write exactly 2 reps.
+        while len(overrides) < 2:
+            overrides = list(overrides) + [{}]
+        with open(path, "w") as f:
+            for i in range(2):
+                rec = _base_record(sc, ok, counter, arch, cpu)
+                patch = overrides[i]
+                if patch:
+                    rec = _deep_update(rec, patch)
+                f.write(json.dumps(rec) + "\n")
+    return {"run_id": run_id, "head_sha": sha, "created_at": created_at, "url": url}
+
+
+def _write_index(tmp: str, entries: list[dict]) -> str:
+    """Write an index JSON file and return its path."""
+    path = os.path.join(tmp, "index.json")
+    with open(path, "w") as f:
+        json.dump(entries, f)
+    return path
+
+
+def _setup_git_repo(tmp: str):
+    """Create a temp git repo with 3 commits: A, B (touches budgets.json), C.
+
+    Returns (repo_path, sha_a, sha_c) where sha_a predates the budgets
+    change and sha_c comes after it.
+    """
+    repo = os.path.join(tmp, "repo")
+    os.makedirs(os.path.join(repo, "tools", "perf"))
+
+    def git(*args):
+        return subprocess.run(
+            ["git"] + list(args), cwd=repo,
+            capture_output=True, text=True, check=True,
+        )
+
+    git("init")
+    git("config", "user.email", "test@test.com")
+    git("config", "user.name", "Test")
+
+    # Commit A: does not touch budgets.json.
+    with open(os.path.join(repo, "other.txt"), "w") as f:
+        f.write("A")
+    git("add", ".")
+    git("commit", "-m", "A")
+    sha_a = git("rev-parse", "HEAD").stdout.strip()
+
+    # Commit B: creates tools/perf/budgets.json (the ratchet change).
+    with open(os.path.join(repo, "tools", "perf", "budgets.json"), "w") as f:
+        json.dump({"_meta": {}}, f)
+    git("add", ".")
+    git("commit", "-m", "B")
+
+    # Commit C: touches something else; B is an ancestor of C.
+    with open(os.path.join(repo, "other.txt"), "w") as f:
+        f.write("C")
+    git("add", ".")
+    git("commit", "-m", "C")
+    sha_c = git("rev-parse", "HEAD").stdout.strip()
+
+    return repo, sha_a, sha_c
+
+
+# ---------------------------------------------------------------------------
+# StepTableChecks: RATCHET_STEP table correctness
+# ---------------------------------------------------------------------------
+
+class StepTableChecks(unittest.TestCase):
+    """Checks for RATCHET_STEP table correctness."""
+
+    def test_exact_values(self):
+        """Test that RATCHET_STEP has the exact required values."""
+        self.assertEqual(gate.RATCHET_STEP, {
+            "session": {"instr": 0.03, "disk_w_mb": 0.02, "peak_mem_mb": 0.05},
+            "resume": {"peak_mem_mb": 0.05},
+            "idle": {"instr": 0.05, "read_mb": 0.05, "stuck_instr": 0.03, "stuck_read_mb": 0.02},
+        })
+
+    def test_keys_exist_and_are_ratio(self):
+        """Test that all metrics in RATCHET_STEP exist in EXTRACTORS and are RATIO type."""
+        for sc, steps in gate.RATCHET_STEP.items():
+            for m in steps:
+                self.assertIn(m, gate.EXTRACTORS[sc])
+                self.assertEqual(gate.EXTRACTORS[sc][m][3][0], gate.RATIO)
+
+    def test_steps_in_range(self):
+        """Test that all step values are valid fractions between 0 and 1."""
+        for steps in gate.RATCHET_STEP.values():
+            for v in steps.values():
+                self.assertTrue(0 < v < 1)
+
+    def test_excluded_metrics(self):
+        """Test that excluded metrics are not in RATCHET_STEP."""
+        for sc, m in [("resume", "load_instr"), ("resume", "turn_instr"), ("idle", "pids_peak"),
+                      ("idle", "keylat_p95_ms"), ("session", "think_instr"), ("session", "submit_echo_max_ms")]:
+            self.assertNotIn(m, gate.RATCHET_STEP.get(sc, {}))
+
+
+# ---------------------------------------------------------------------------
+# NightChecks: nightly run loader and validity classifier
+# ---------------------------------------------------------------------------
+
+class NightChecks(unittest.TestCase):
+    """Checks for the nightly run loader and validity classifier."""
+
+    # Default budgets meta used by most tests.
+    _META = {"counter": "cgroup-instructions", "arch": "aarch64"}
+
+    def test_loads_index_and_records(self):
+        """load_nights returns 2 nights sorted by created_at, each with 3 scenarios."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e1 = make_night(tmp, "r1", "sha1", created_at="2024-01-02T00:00:00Z")
+            e2 = make_night(tmp, "r2", "sha2", created_at="2024-01-01T00:00:00Z")
+            # r2 has an earlier created_at so it must sort first.
+            index = _write_index(tmp, [e1, e2])
+            nights = _ratchet.load_nights(tmp, index)
+            self.assertEqual(len(nights), 2)
+            self.assertEqual(nights[0].run_id, "r2")
+            self.assertEqual(nights[1].run_id, "r1")
+            for n in nights:
+                self.assertEqual(set(n.records.keys()), {"session", "resume", "idle"})
+                for sc in _SCENARIOS:
+                    self.assertEqual(len(n.records[sc]), 2)
+
+    def test_missing_artifact_folder(self):
+        """A run in the index with no artifact folder produces missing scenario reason."""
+        with tempfile.TemporaryDirectory() as tmp:
+            # Write no files for run_id "r1" -- the folder will not exist.
+            entry = {"run_id": "r1", "head_sha": "sha1",
+                     "created_at": "2024-01-01T00:00:00Z", "url": ""}
+            index = _write_index(tmp, [entry])
+            nights = _ratchet.load_nights(tmp, index)
+            self.assertEqual(len(nights), 1)
+            reason = _ratchet.invalid_reason(
+                nights[0], self._META, None, True
+            )
+            self.assertEqual(reason, "missing scenario: session")
+
+    def test_truncated_last_line(self):
+        """A truncated final JSONL line is ignored; complete reps are used."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1")
+            # Append a half-cut line to session.jsonl.
+            session_path = os.path.join(tmp, "r1", "session.jsonl")
+            with open(session_path, "a") as f:
+                f.write('{"scenario": "session", "ok": tru')
+            index = _write_index(tmp, [e])
+            nights = _ratchet.load_nights(tmp, index)
+            # The night must be valid: truncated line skipped, 2 good reps remain.
+            self.assertEqual(len(nights[0].records["session"]), 2)
+            reason = _ratchet.invalid_reason(
+                nights[0], self._META, None, True
+            )
+            self.assertIsNone(reason)
+
+    def test_failed_rep(self):
+        """A rep with ok=false in idle produces the expected reason string."""
+        with tempfile.TemporaryDirectory() as tmp:
+            # Second rep of idle has ok=false.
+            e = make_night(tmp, "r1", "sha1",
+                           values={"idle": [{}, {"ok": False}]})
+            index = _write_index(tmp, [e])
+            nights = _ratchet.load_nights(tmp, index)
+            reason = _ratchet.invalid_reason(
+                nights[0], self._META, None, True
+            )
+            self.assertEqual(reason, "failed rep in idle")
+
+    def test_missing_ok_is_failed_rep(self):
+        """A rep with no ok field is not proven good: fail closed like gate.py."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1")
+            path = os.path.join(tmp, "r1", "resume.jsonl")
+            with open(path) as f:
+                recs = [json.loads(l) for l in f if l.strip()]
+            del recs[1]["ok"]
+            with open(path, "w") as f:
+                f.write("".join(json.dumps(r) + "\n" for r in recs))
+            nights = _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+            reason = _ratchet.invalid_reason(nights[0], self._META, None, True)
+            self.assertEqual(reason, "failed rep in resume")
+
+    def test_non_true_ok_is_failed_rep(self):
+        """ok must be exactly true; a truthy string does not count."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1", values={"session": [{}, {"ok": "yes"}]})
+            nights = _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+            reason = _ratchet.invalid_reason(nights[0], self._META, None, True)
+            self.assertEqual(reason, "failed rep in session")
+
+    def _append(self, tmp, run_id, sc, text):
+        with open(os.path.join(tmp, run_id, f"{sc}.jsonl"), "a") as f:
+            f.write(text)
+
+    def test_bad_json_mid_file(self):
+        """Invalid JSON that is not the last line raises with the file and line."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1")
+            # Line 3 is broken, line 4 is a good rep after it.
+            good = json.dumps(_base_record("session", True, "c", "a", "x"))
+            self._append(tmp, "r1", "session", '{"scenario": "sess\n' + good + "\n")
+            with self.assertRaises(_ratchet.RatchetError) as ctx:
+                _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+            msg = str(ctx.exception)
+            self.assertIn(os.path.join(tmp, "r1", "session.jsonl"), msg)
+            self.assertIn("line 3", msg)
+            self.assertIn("not valid JSON", msg)
+
+    def test_truncated_last_line_after_blank_lines(self):
+        """Trailing blank lines do not turn a cut-off final record into an error."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1")
+            self._append(tmp, "r1", "idle", '{"scenario": "idle", "ok"\n\n\n')
+            nights = _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+            self.assertEqual(len(nights[0].records["idle"]), 2)
+
+    def test_non_object_line(self):
+        """A JSON line that is not an object raises with the file and line."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1")
+            self._append(tmp, "r1", "idle", "[1, 2]\n")
+            with self.assertRaises(_ratchet.RatchetError) as ctx:
+                _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+            msg = str(ctx.exception)
+            self.assertIn(os.path.join(tmp, "r1", "idle.jsonl"), msg)
+            self.assertIn("line 3", msg)
+            self.assertIn("not a JSON object", msg)
+
+    def test_wrong_or_missing_scenario(self):
+        """A record for another scenario, or with none, raises with the file and line."""
+        for patch, shown in [({"scenario": "idle"}, "'idle'"), (None, "None")]:
+            with tempfile.TemporaryDirectory() as tmp:
+                rec = _base_record("resume", True, "c", "a", "x")
+                if patch is None:
+                    del rec["scenario"]
+                else:
+                    rec.update(patch)
+                e = make_night(tmp, "r1", "sha1")
+                self._append(tmp, "r1", "resume", json.dumps(rec) + "\n")
+                with self.assertRaises(_ratchet.RatchetError) as ctx:
+                    _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+                msg = str(ctx.exception)
+                self.assertIn(os.path.join(tmp, "r1", "resume.jsonl") + " line 3", msg)
+                self.assertIn(f"has scenario {shown}, expected 'resume'", msg)
+
+    def test_counter_mismatch(self):
+        """A record whose counter differs from meta produces the right reason."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1", counter="cpu_ms")
+            index = _write_index(tmp, [e])
+            nights = _ratchet.load_nights(tmp, index)
+            reason = _ratchet.invalid_reason(
+                nights[0], self._META, None, True
+            )
+            self.assertEqual(reason, "counter cpu_ms, budgets use cgroup-instructions")
+
+    def test_arch_mismatch(self):
+        """A record whose arch differs from meta produces the right reason."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1", arch="x86_64")
+            index = _write_index(tmp, [e])
+            nights = _ratchet.load_nights(tmp, index)
+            reason = _ratchet.invalid_reason(
+                nights[0], self._META, None, True
+            )
+            self.assertEqual(reason, "arch x86_64, budgets use aarch64")
+
+    def test_cpu_outlier(self):
+        """6 Neoverse-N2 nights and 1 Neoverse-V2 night: only the V2 is invalid."""
+        with tempfile.TemporaryDirectory() as tmp:
+            entries = []
+            for i in range(6):
+                entries.append(make_night(
+                    tmp, f"r{i}", f"sha{i}", cpu="Neoverse-N2",
+                    created_at=f"2024-01-{i + 1:02d}T00:00:00Z",
+                ))
+            entries.append(make_night(
+                tmp, "r6", "sha6", cpu="Neoverse-V2",
+                created_at="2024-01-07T00:00:00Z",
+            ))
+            index = _write_index(tmp, entries)
+            nights = _ratchet.load_nights(tmp, index)
+            valid, invalid = _ratchet.split_nights(
+                nights, self._META, lambda _: True
+            )
+            self.assertEqual(len(valid), 6)
+            self.assertEqual(len(invalid), 1)
+            night, reason = invalid[0]
+            self.assertEqual(reason, "cpu Neoverse-V2, most nights use Neoverse-N2")
+            self.assertEqual(night.run_id, "r6")
+
+    def test_before_budgets_change(self):
+        """Nights whose sha predates the latest budgets change are marked invalid."""
+        with tempfile.TemporaryDirectory() as tmp:
+            entries = []
+            current_shas = {"sha2", "sha3"}
+            for i in range(4):
+                entries.append(make_night(
+                    tmp, f"r{i}", f"sha{i}",
+                    created_at=f"2024-01-{i + 1:02d}T00:00:00Z",
+                ))
+            index = _write_index(tmp, entries)
+            nights = _ratchet.load_nights(tmp, index)
+            is_current = lambda sha: sha in current_shas
+            valid, invalid = _ratchet.split_nights(
+                nights, self._META, is_current
+            )
+            self.assertEqual(len(valid), 2)
+            self.assertEqual(len(invalid), 2)
+            invalid_shas = {n.head_sha for n, _ in invalid}
+            self.assertEqual(invalid_shas, {"sha0", "sha1"})
+            for _, reason in invalid:
+                self.assertEqual(reason, "measured before the latest budgets.json change")
+
+    def test_extra_scenario_ignored(self):
+        """A ledger.jsonl in the artifact folder does not affect validity or values."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1")
+            # Write a ledger.jsonl that load_nights must not load.
+            ledger_path = os.path.join(tmp, "r1", "ledger.jsonl")
+            with open(ledger_path, "w") as f:
+                f.write(json.dumps({"scenario": "ledger", "ok": False}) + "\n")
+            index = _write_index(tmp, [e])
+            nights = _ratchet.load_nights(tmp, index)
+            self.assertNotIn("ledger", nights[0].records)
+            reason = _ratchet.invalid_reason(
+                nights[0], self._META, None, True
+            )
+            self.assertIsNone(reason)
+            vals = _ratchet.night_values(nights[0])
+            ledger_keys = [k for k in vals if k[0] == "ledger"]
+            self.assertEqual(ledger_keys, [])
+
+    def test_night_values_median(self):
+        """RATIO metrics use median across reps; ADD metrics use max."""
+        with tempfile.TemporaryDirectory() as tmp:
+            # disk_w_mb = total.disk_w / 1e6; reps 10 MB and 20 MB -> median 15.0
+            # pids_peak is ADD mode; reps 16 and 17 -> max 17
+            e = make_night(
+                tmp, "r1", "sha1",
+                values={
+                    "session": [
+                        {"total": {"disk_w": 10_000_000}},
+                        {"total": {"disk_w": 20_000_000}},
+                    ],
+                    "idle": [
+                        {"pids_peak": 16},
+                        {"pids_peak": 17},
+                    ],
+                },
+            )
+            index = _write_index(tmp, [e])
+            nights = _ratchet.load_nights(tmp, index)
+            vals = _ratchet.night_values(nights[0])
+            self.assertAlmostEqual(vals[("session", "disk_w_mb")], 15.0)
+            self.assertEqual(vals[("idle", "pids_peak")], 17)
+
+    def test_invalid_reason_check6_bool(self):
+        """invalid_reason check 6 fires on False and clears on True."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1")
+            index = _write_index(tmp, [e])
+            nights = _ratchet.load_nights(tmp, index)
+            night = nights[0]
+            # is_current=False triggers check 6.
+            reason = _ratchet.invalid_reason(night, self._META, None, False)
+            self.assertEqual(reason, "measured before the latest budgets.json change")
+            # is_current=True: night is otherwise valid so None is returned.
+            reason = _ratchet.invalid_reason(night, self._META, None, True)
+            self.assertIsNone(reason)
+
+    def test_git_is_current_true_false(self):
+        """is_current(sha) returns True when sha descends from the budgets commit."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, sha_a, sha_c = _setup_git_repo(tmp)
+            is_current = _ratchet.git_is_current(repo, "tools/perf/budgets.json")
+            # sha_a predates commit B so B is not an ancestor of A.
+            self.assertFalse(is_current(sha_a))
+            # sha_c comes after B so B is an ancestor of C.
+            self.assertTrue(is_current(sha_c))
+
+    def test_git_is_current_shallow(self):
+        """An unknown commit (shallow history) raises RatchetError with fetch-depth hint."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, _sha_a, _sha_c = _setup_git_repo(tmp)
+            is_current = _ratchet.git_is_current(repo, "tools/perf/budgets.json")
+            unknown_sha = "a" * 40
+            with self.assertRaises(_ratchet.RatchetError) as ctx:
+                is_current(unknown_sha)
+            self.assertIn("fetch-depth: 0", str(ctx.exception))
+
+
+# ---------------------------------------------------------------------------
+# DecideChecks: Decision and decide
+# ---------------------------------------------------------------------------
+
+class DecideChecks(unittest.TestCase):
+    """Checks for the ratchet decision rule (Decision and decide)."""
+
+    # Base budgets that cover every EXTRACTORS metric with slack so that
+    # individual tests only need to override the limits they care about.
+    _BUDGETS = {
+        "_meta": {"counter": "cgroup-instructions", "arch": "aarch64"},
+        "session": {
+            "instr": {"limit": 2_000_000},
+            "disk_w_mb": {"limit": 5.0},
+            "peak_mem_mb": {"limit": 200.0},
+            "think_instr": {"limit": 40e9},
+            "submit_echo_max_ms": {"limit": 1000.0},
+        },
+        "resume": {
+            "load_instr": {"limit": 2_000_000},
+            "turn_instr": {"limit": 2_000_000},
+            "peak_mem_mb": {"limit": 200.0},
+        },
+        "idle": {
+            "instr": {"limit": 500},
+            "read_mb": {"limit": 5.0},
+            "stuck_instr": {"limit": 500},
+            "stuck_read_mb": {"limit": 5.0},
+            "pids_peak": {"limit": 10},
+            "keylat_p95_ms": {"limit": 100.0},
+        },
+    }
+
+    def _budgets(self, overrides=None):
+        """Return a deep copy of base budgets with per-metric limit overrides.
+
+        overrides: dict of {(scenario, metric): limit} pairs.
+        """
+        b = copy.deepcopy(self._BUDGETS)
+        for (sc, m), limit in (overrides or {}).items():
+            b.setdefault(sc, {})[m] = {"limit": limit}
+        return b
+
+    def _load(self, tmp, entries):
+        """Load Night objects from entries written to tmp."""
+        return _ratchet.load_nights(tmp, _write_index(tmp, entries))
+
+    def _get(self, decisions, sc, m):
+        """Find one Decision by scenario and metric; fail if absent."""
+        return next(d for d in decisions if d.scenario == sc and d.metric == m)
+
+    def test_lowers_clear_improvement(self):
+        """week_max=24.1 with current=41 lowers to ceil(24.1*1.1)=27, change=-0.341."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e1 = make_night(tmp, "r0", "s0", created_at="2024-01-01T00:00:00Z",
+                            values={"session": [{"total": {"disk_w": 24_000_000}},
+                                                {"total": {"disk_w": 24_000_000}}]})
+            e2 = make_night(tmp, "r1", "s1", created_at="2024-01-02T00:00:00Z",
+                            values={"session": [{"total": {"disk_w": 24_100_000}},
+                                                {"total": {"disk_w": 24_100_000}}]})
+            nights = self._load(tmp, [e1, e2])
+            budgets = self._budgets({("session", "disk_w_mb"): 41.0})
+            decisions = _ratchet.decide(nights, budgets)
+            d = self._get(decisions, "session", "disk_w_mb")
+            self.assertEqual(d.reason, "lowered")
+            self.assertEqual(d.new, 27.0)
+            self.assertTrue(d.lowered)
+            self.assertAlmostEqual(d.change, (27 - 41) / 41)
+
+    def test_below_min_step(self):
+        """proposed=99 is 1% below current=100 but step is 2%: below min step."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r0", "s0",
+                           values={"session": [{"total": {"disk_w": 89_900_000}},
+                                               {"total": {"disk_w": 89_900_000}}]})
+            nights = self._load(tmp, [e])
+            budgets = self._budgets({("session", "disk_w_mb"): 100.0})
+            decisions = _ratchet.decide(nights, budgets)
+            d = self._get(decisions, "session", "disk_w_mb")
+            # ceil(89.9 * 1.1) = ceil(98.89) = 99; 99 > 100*0.98=98 -> below min step
+            self.assertEqual(d.reason, "below min step")
+            self.assertEqual(d.new, 100.0)
+            self.assertFalse(d.lowered)
+
+    def test_no_room(self):
+        """proposed equals current: no room to lower."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r0", "s0",
+                           values={"session": [{"total": {"disk_w": 36_500_000}},
+                                               {"total": {"disk_w": 36_500_000}}]})
+            nights = self._load(tmp, [e])
+            budgets = self._budgets({("session", "disk_w_mb"): 41.0})
+            decisions = _ratchet.decide(nights, budgets)
+            d = self._get(decisions, "session", "disk_w_mb")
+            # ceil(36.5 * 1.1) = ceil(40.15) = 41 >= 41 -> no room
+            self.assertEqual(d.reason, "no room")
+            self.assertEqual(d.new, 41.0)
+            self.assertFalse(d.lowered)
+
+    def test_exact_step_boundary(self):
+        """proposed == current*(1-step) is exactly at the boundary: lowered (<=)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            # session.instr: headroom=WORK=1.25, step=0.03
+            # week_max=77.6 -> ceil(77.6*1.25)=ceil(97.0)=97; 97<=100*0.97=97 -> lowered
+            e = make_night(tmp, "r0", "s0",
+                           values={"session": [{"total": {"instr": 0, "cycles": 0, "cpu_ms": 77.6}},
+                                               {"total": {"instr": 0, "cycles": 0, "cpu_ms": 77.6}}]})
+            nights = self._load(tmp, [e])
+            budgets = self._budgets({("session", "instr"): 100.0})
+            decisions = _ratchet.decide(nights, budgets)
+            d = self._get(decisions, "session", "instr")
+            self.assertEqual(d.reason, "lowered")
+            self.assertEqual(d.new, 97.0)
+            self.assertTrue(d.lowered)
+
+    def test_never_raises(self):
+        """When week_max exceeds current, proposed >= current and new stays at current."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r0", "s0",
+                           values={"session": [{"total": {"disk_w": 50_000_000}},
+                                               {"total": {"disk_w": 50_000_000}}]})
+            nights = self._load(tmp, [e])
+            budgets = self._budgets({("session", "disk_w_mb"): 41.0})
+            decisions = _ratchet.decide(nights, budgets)
+            d = self._get(decisions, "session", "disk_w_mb")
+            # ceil(50.0 * 1.1) = 55 >= 41 -> no room
+            self.assertEqual(d.reason, "no room")
+            self.assertEqual(d.new, 41.0)
+            self.assertFalse(d.lowered)
+
+    def test_max_not_mean(self):
+        """week_max is used, not the mean: one spike night prevents lowering."""
+        with tempfile.TemporaryDirectory() as tmp:
+            entries = []
+            for i in range(6):
+                entries.append(make_night(
+                    tmp, f"r{i}", f"s{i}", created_at=f"2024-01-{i+1:02d}T00:00:00Z",
+                    values={"session": [{"total": {"disk_w": 24_000_000}},
+                                        {"total": {"disk_w": 24_000_000}}]},
+                ))
+            entries.append(make_night(
+                tmp, "r6", "s6", created_at="2024-01-07T00:00:00Z",
+                values={"session": [{"total": {"disk_w": 37_000_000}},
+                                    {"total": {"disk_w": 37_000_000}}]},
+            ))
+            nights = self._load(tmp, entries)
+            budgets = self._budgets({("session", "disk_w_mb"): 41.0})
+            decisions = _ratchet.decide(nights, budgets)
+            d = self._get(decisions, "session", "disk_w_mb")
+            # week_max=37.0, proposed=ceil(37.0*1.1)=ceil(40.7)=41 >= 41 -> no room
+            self.assertEqual(d.reason, "no room")
+            self.assertAlmostEqual(d.week_max, 37.0)
+            self.assertAlmostEqual(d.week_median, 24.0)
+
+    def test_own_step_per_metric(self):
+        """The same 4% proposed drop lowers disk_w_mb (step 2%) but not read_mb (step 5%)."""
+        # read_mb = 76.5 MB comes from the phase-1 non-first bucket.
+        idle_buckets = copy.deepcopy(_base_record("idle", True, "cgroup-instructions", "aarch64", "Neoverse-N2")["buckets"])
+        idle_buckets[1]["disk_r"] = 76_500_000
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r0", "s0", values={
+                "session": [{"total": {"disk_w": 87_000_000}},
+                             {"total": {"disk_w": 87_000_000}}],
+                "idle": [{"buckets": idle_buckets}, {"buckets": idle_buckets}],
+            })
+            nights = self._load(tmp, [e])
+            budgets = self._budgets({
+                ("session", "disk_w_mb"): 100.0,
+                ("idle", "read_mb"): 100.0,
+            })
+            decisions = _ratchet.decide(nights, budgets)
+            # disk_w_mb: ceil(87.0*1.1)=ceil(95.7)=96 <= 100*0.98=98 -> lowered
+            dw = self._get(decisions, "session", "disk_w_mb")
+            self.assertEqual(dw.reason, "lowered")
+            self.assertEqual(dw.new, 96.0)
+            # read_mb: ceil(76.5*1.25)=ceil(95.625)=96 > 100*0.95=95 -> below min step
+            dr = self._get(decisions, "idle", "read_mb")
+            self.assertEqual(dr.reason, "below min step")
+            self.assertEqual(dr.new, 100.0)
+
+    def test_not_ratcheted_metrics(self):
+        """Non-ratcheting metrics get mode-based reasons regardless of data."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r0", "s0")
+            nights = self._load(tmp, [e])
+            decisions = _ratchet.decide(nights, self._BUDGETS)
+            # RATIO but excluded from RATCHET_STEP for the load/turn boundary jump.
+            for m in ("load_instr", "turn_instr"):
+                d = self._get(decisions, "resume", m)
+                self.assertEqual(d.reason, "boundary jump")
+                self.assertEqual(d.new, d.current)
+            # ADD mode.
+            pp = self._get(decisions, "idle", "pids_peak")
+            self.assertEqual(pp.reason, "discrete count")
+            self.assertEqual(pp.new, pp.current)
+            # ABS mode.
+            kl = self._get(decisions, "idle", "keylat_p95_ms")
+            self.assertEqual(kl.reason, "fixed detector")
+            self.assertEqual(kl.new, kl.current)
+
+    def test_unlisted_ratio_metric_reason(self):
+        """A RATIO metric with no step and no known cause reads 'not ratcheted'."""
+        steps = copy.deepcopy(_ratchet.RATCHET_STEP)
+        del steps["idle"]["instr"]
+        with tempfile.TemporaryDirectory() as tmp:
+            nights = self._load(tmp, [make_night(tmp, "r0", "s0")])
+            with mock.patch.dict(_ratchet.RATCHET_STEP, steps):
+                decisions = _ratchet.decide(nights, self._BUDGETS)
+        d = self._get(decisions, "idle", "instr")
+        self.assertEqual(d.reason, "not ratcheted")
+        self.assertEqual(d.new, d.current)
+
+    def test_step_boundary_float_error(self):
+        """500*(1-0.07) is 464.99999999999994 in floats; proposed 465 must still lower."""
+        self.assertLess(500.0 * (1 - 0.07), 465)  # guards the premise
+        steps = copy.deepcopy(_ratchet.RATCHET_STEP)
+        steps["session"]["disk_w_mb"] = 0.07
+        with tempfile.TemporaryDirectory() as tmp:
+            # ceil(422.5 * 1.1) = ceil(464.75) = 465
+            e = make_night(tmp, "r0", "s0",
+                           values={"session": [{"total": {"disk_w": 422_500_000}}] * 2})
+            nights = self._load(tmp, [e])
+            budgets = self._budgets({("session", "disk_w_mb"): 500})
+            with mock.patch.dict(_ratchet.RATCHET_STEP, steps):
+                decisions = _ratchet.decide(nights, budgets)
+        d = self._get(decisions, "session", "disk_w_mb")
+        self.assertEqual(d.reason, "lowered")
+        self.assertEqual(d.new, 465.0)
+
+    def test_missing_budget_entry(self):
+        """Missing or bare-number budget entry gives 'no budget'; budgets unchanged."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r0", "s0",
+                           values={"session": [{"total": {"disk_w": 24_000_000}},
+                                               {"total": {"disk_w": 24_000_000}}]})
+            nights = self._load(tmp, [e])
+
+            # Case 1: key absent.
+            budgets = self._budgets()
+            del budgets["session"]["disk_w_mb"]
+            before = copy.deepcopy(budgets)
+            decisions = _ratchet.decide(nights, budgets)
+            d = self._get(decisions, "session", "disk_w_mb")
+            self.assertEqual(d.reason, "no budget")
+            self.assertIsNone(d.current)
+            self.assertIsNone(d.new)
+            self.assertFalse(d.lowered)
+            self.assertIsNone(d.change)
+            self.assertEqual(budgets, before)
+
+            # Case 2: entry is a bare number, not a dict with a numeric limit.
+            budgets2 = self._budgets()
+            budgets2["session"]["disk_w_mb"] = 41
+            before2 = copy.deepcopy(budgets2)
+            decisions2 = _ratchet.decide(nights, budgets2)
+            d2 = self._get(decisions2, "session", "disk_w_mb")
+            self.assertEqual(d2.reason, "no budget")
+            self.assertEqual(budgets2, before2)
+
+    def test_same_sha_two_nights(self):
+        """Two nights sharing a head_sha both contribute to week_max."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e1 = make_night(tmp, "r0", "same-sha", created_at="2024-01-01T00:00:00Z",
+                            values={"session": [{"total": {"disk_w": 24_000_000}},
+                                                {"total": {"disk_w": 24_000_000}}]})
+            e2 = make_night(tmp, "r1", "same-sha", created_at="2024-01-02T00:00:00Z",
+                            values={"session": [{"total": {"disk_w": 37_000_000}},
+                                                {"total": {"disk_w": 37_000_000}}]})
+            nights = self._load(tmp, [e1, e2])
+            budgets = self._budgets({("session", "disk_w_mb"): 41.0})
+            decisions = _ratchet.decide(nights, budgets)
+            d = self._get(decisions, "session", "disk_w_mb")
+            # Both nights count: week_max=37.0, proposed=ceil(37.0*1.1)=ceil(40.7)=41 >= 41 -> no room
+            self.assertAlmostEqual(d.week_max, 37.0)
+            self.assertEqual(d.reason, "no room")
+
+    def test_formula_matches_calibrate(self):
+        """With one valid night, decide lowers each stepped metric to gate's calibrate limit."""
+        with tempfile.TemporaryDirectory() as tmp:
+            # Uneven reps so the night median differs from either rep.
+            e = make_night(tmp, "r0", "s0", values={
+                "session": [{"total": {"cpu_ms": 77.6, "disk_w": 24_100_000,
+                                       "peak_mem": 300_000_000}},
+                            {"total": {"cpu_ms": 80.0, "disk_w": 24_300_000,
+                                       "peak_mem": 310_000_000}}],
+                "resume": [{"peak_mem": 150_000_000}, {"peak_mem": 160_000_000}],
+            })
+            nights = self._load(tmp, [e])
+            # Raw per-rep values as gate.collect sees them for calibration.
+            per_rep = {sc: gate.collect(nights[0].records[sc])[0] for sc in _SCENARIOS}
+            # Limits far above any proposal so every stepped metric can lower.
+            budgets = self._budgets({(sc, m): 1e12
+                                     for sc, steps in gate.RATCHET_STEP.items()
+                                     for m in steps})
+            decisions = _ratchet.decide(nights, budgets)
+        checked = 0
+        for sc, steps in gate.RATCHET_STEP.items():
+            for m in steps:
+                mode, h = gate.EXTRACTORS[sc][m][3]
+                self.assertEqual(mode, gate.RATIO)
+                vals = per_rep[sc][m]
+                self.assertTrue(vals, f"{sc}.{m} has no data")
+                expected = math.ceil(statistics.median(vals) * h)
+                d = self._get(decisions, sc, m)
+                self.assertAlmostEqual(d.week_max, statistics.median(vals), msg=f"{sc}.{m}")
+                self.assertEqual(d.reason, "lowered", f"{sc}.{m}")
+                self.assertEqual(d.new, expected, f"{sc}.{m}")
+                checked += 1
+        self.assertEqual(checked, sum(len(s) for s in gate.RATCHET_STEP.values()))
+
+
+# ---------------------------------------------------------------------------
+# OutputChecks and CliChecks: budgets/history/PR body writers and the CLI
+# ---------------------------------------------------------------------------
+
+_REAL_BUDGETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "budgets.json")
+_CALIBRATED = {
+    "_meta": {"counter": "cgroup-instructions", "arch": "aarch64"},
+    "session": {
+        "instr": {"limit": 2_000_000, "budget_note": "n"},
+        "disk_w_mb": {"limit": 41, "budget_note": "n"},
+        "peak_mem_mb": {"limit": 492, "budget_note": "n"},
+        "think_instr": {"limit": 40e9},
+        "submit_echo_max_ms": {"limit": 1000.0},
+    },
+    "resume": {
+        "load_instr": {"limit": 2_000_000},
+        "turn_instr": {"limit": 2_000_000},
+        "peak_mem_mb": {"limit": 200},
+    },
+    "idle": {
+        "instr": {"limit": 500},
+        "read_mb": {"limit": 5.0},
+        "stuck_instr": {"limit": 500},
+        "stuck_read_mb": {"limit": 5.0},
+        "pids_peak": {"limit": 10},
+        "keylat_p95_ms": {"limit": 100.0},
+    },
+}
+
+
+def _write_json(path: str, obj, indent=1) -> None:
+    with open(path, "w") as f:
+        f.write(json.dumps(obj, indent=indent) + "\n")
+
+
+class OutputChecks(unittest.TestCase):
+    """Checks for apply_limits, dump_budgets, history_line and pr_body."""
+
+    def _decisions(self, tmp, mb_week=(24_000_000, 24_100_000), nights=6, invalid=0):
+        """Return (valid, invalid, decisions) with disk_w and peak_mem lowered."""
+        entries = []
+        for i in range(nights):
+            entries.append(make_night(
+                tmp, f"r{i}", f"sha{i}abcdef", created_at=f"2024-01-0{i + 1}T00:00:00Z",
+                url=f"https://example.com/{i}",
+                values={"session": [{"total": {"disk_w": mb_week[i % 2],
+                                               "peak_mem": 300_000_000}}] * 2}))
+        for j in range(invalid):
+            entries.append(make_night(
+                tmp, f"bad{j}", f"bad{j}abcdef", ok=False,
+                created_at=f"2024-01-0{nights + j + 1}T00:00:00Z",
+                url=f"https://example.com/bad{j}"))
+        index = _write_index(tmp, entries)
+        budgets = copy.deepcopy(_CALIBRATED)
+        nights_ = _ratchet.load_nights(tmp, index)
+        valid, inv = _ratchet.split_nights(nights_, budgets["_meta"], lambda s: True)
+        return valid, inv, _ratchet.decide(valid, budgets)
+
+    def test_roundtrip_identity(self):
+        with open(_REAL_BUDGETS) as f:
+            raw = f.read()
+        self.assertEqual(_ratchet.dump_budgets(json.loads(raw)), raw)
+
+    def test_only_limits_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, _, decisions = self._decisions(tmp)
+        old = copy.deepcopy(_CALIBRATED)
+        snapshot = copy.deepcopy(old)
+        new = _ratchet.apply_limits(old, decisions)
+        self.assertEqual(old, snapshot)
+        import difflib
+        diff = [l for l in difflib.unified_diff(
+            _ratchet.dump_budgets(old).splitlines(),
+            _ratchet.dump_budgets(new).splitlines(), lineterm="", n=0)
+            if l[:1] in "+-" and l[:3] not in ("+++", "---")]
+        changed = {(d.scenario, d.metric) for d in decisions if d.lowered}
+        self.assertEqual(len(diff), 2 * len(changed))
+        self.assertTrue(all('"limit"' in l for l in diff), diff)
+        self.assertEqual(new["session"]["disk_w_mb"]["limit"], 27)
+
+    def test_one_lowered_changes_exactly_one_line(self):
+        d = _ratchet.Decision("session", "disk_w_mb", 41.0, 27.0, 24.1, 24.1, "lowered")
+        old = copy.deepcopy(_CALIBRATED)
+        new = _ratchet.apply_limits(old, [d])
+        a = _ratchet.dump_budgets(old).splitlines()
+        b = _ratchet.dump_budgets(new).splitlines()
+        self.assertEqual(len(a), len(b))
+        diff = [(x, y) for x, y in zip(a, b) if x != y]
+        self.assertEqual(diff, [('   "limit": 41,', '   "limit": 27,')])
+
+    def test_no_key_added(self):
+        d = _ratchet.Decision("session", "ghost_mb", None, None, 5.0, 5.0, "no budget")
+        old = copy.deepcopy(_CALIBRATED)
+        new = _ratchet.apply_limits(old, [d])
+        self.assertEqual(_ratchet.dump_budgets(new), _ratchet.dump_budgets(old))
+        self.assertIsNot(new, old)
+
+    def test_history_line_shape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            valid, _, decisions = self._decisions(tmp)
+        line = _ratchet.history_line("2026-W49", valid, decisions, "cgroup-instructions")
+        self.assertNotIn(" ", line)
+        obj = json.loads(line)
+        self.assertEqual(list(obj), ["week", "from_sha", "to_sha", "nights", "valid",
+                                     "counter", "metrics"])
+        self.assertEqual(obj["from_sha"], "sha0abc")
+        self.assertEqual(obj["to_sha"], "sha5abc")
+        self.assertEqual((obj["nights"], obj["valid"]), (6, 6))
+        lowered = {f"{d.scenario}.{d.metric}" for d in decisions if d.lowered}
+        self.assertEqual(set(obj["metrics"]), lowered)
+        m = obj["metrics"]["session.disk_w_mb"]
+        self.assertEqual(list(m), ["before", "after", "week_max", "week_median"])
+        self.assertEqual((m["before"], m["after"], m["week_max"]), (41, 27, 24.1))
+        self.assertEqual(m["week_median"], 24.1)
+
+    def test_history_nights_counts_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            valid, _, decisions = self._decisions(tmp)
+        obj = json.loads(_ratchet.history_line("w", valid, decisions, "c", total_nights=9))
+        self.assertEqual((obj["nights"], obj["valid"]), (9, 6))
+
+    def test_history_rounding_non_mb(self):
+        d = _ratchet.Decision("session", "instr", 30e9, 21735347634.0,
+                              19_759_407_849.0, 19_000_000_001.0, "lowered")
+        n = _ratchet.Night("r", "abcdef123", "2024-01-01T00:00:00Z", "u")
+        obj = json.loads(_ratchet.history_line("w", [n], [d], "c"))
+        m = obj["metrics"]["session.instr"]
+        self.assertEqual((m["week_max"], m["week_median"]), (19_800_000_000, 19_000_000_000))
+
+    def test_pr_body_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            valid, inv, decisions = self._decisions(tmp)
+        body = _ratchet.pr_body(valid, inv, decisions, "cgroup-instructions")
+        lines = body.splitlines()
+        self.assertTrue(lines[0].startswith("Master got cheaper. This PR lowers"))
+        self.assertIn("No limit goes up.", body)
+        for l in lines[:6]:
+            if not l.startswith("|"):
+                self.assertLessEqual(len(l), 80, l)
+        head, _, tail = body.partition("<summary>Unchanged metrics")
+        rows = [l for l in head.splitlines() if l.startswith("| ") and "." in l.split("|")[1]]
+        want = [f"{d.scenario}.{d.metric}"
+                for d in sorted((d for d in decisions if d.lowered), key=lambda d: d.change)]
+        self.assertGreaterEqual(len(want), 3)
+        self.assertEqual(want[-1], "session.peak_mem_mb")
+        self.assertEqual([r.split("|")[1].strip() for r in rows], want)
+        self.assertIn("| session.disk_w_mb | 41 | 27 | \u221234% | 24.1 |", head)
+        self.assertNotIn("| idle.pids_peak |", head)
+        self.assertIn("| idle.pids_peak |", tail)
+        self.assertIn("| resume.load_instr | 2.00M | 1.00M | boundary jump |", tail)
+        self.assertNotIn("step table", body)
+        self.assertIn("6/6 nights valid \u00b7 master sha0abc..sha5abc \u00b7 cgroup-instructions", body)
+        self.assertNotIn("\u2014", body)
+
+    def test_pr_body_large_number_suffix(self):
+        d = _ratchet.Decision("session", "instr", 30e9, 21735347634.0,
+                              19_759_407_849.0, 19e9, "lowered")
+        n = _ratchet.Night("r", "abcdef123", "2024-01-01T00:00:00Z", "u")
+        body = _ratchet.pr_body([n], [], [d], "c")
+        self.assertIn("| session.instr | 30.00G | 21.74G | \u221228% | 19.76G |", body)
+        self.assertIn("lowers 1 limit.", body)
+
+    def test_pr_body_lists_invalid_nights(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            valid, inv, decisions = self._decisions(tmp, invalid=1)
+        self.assertEqual(len(inv), 1)
+        body = _ratchet.pr_body(valid, inv, decisions, "c")
+        self.assertIn("[2024-01-07](https://example.com/bad0) (skipped: failed rep in session)", body)
+        self.assertEqual(body.count("- [2024-"), 7)
+        self.assertIn("6/7 nights valid", body)
+
+
+class CliChecks(unittest.TestCase):
+    """Checks for main on synthetic artifacts."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = self._tmp.name
+        self.art = os.path.join(self.tmp, "art")
+        os.makedirs(self.art)
+        self.out = os.path.join(self.tmp, "out")
+        os.makedirs(self.out)
+        self.budgets = os.path.join(self.out, "budgets.json")
+        _write_json(self.budgets, _CALIBRATED)
+        self.gh = os.path.join(self.out, "gh_output")
+        self.addCleanup(os.environ.pop, "GITHUB_OUTPUT", None)
+        os.environ["GITHUB_OUTPUT"] = self.gh
+
+    def _p(self, name):
+        return os.path.join(self.out, name)
+
+    def _nights(self, good, bad=0, low=True):
+        entries = []
+        for i in range(good):
+            vals = {"session": [{"total": {"disk_w": 24_000_000}}] * 2} if low else None
+            entries.append(make_night(self.art, f"g{i}", f"sha{i}", values=vals,
+                                      created_at=f"2024-01-0{i + 1}T00:00:00Z"))
+        for j in range(bad):
+            entries.append(make_night(self.art, f"b{j}", f"bad{j}", ok=False,
+                                      created_at=f"2024-01-{j + 11}T00:00:00Z"))
+        path = os.path.join(self.tmp, "index.json")
+        _write_json(path, entries)
+        return path
+
+    def _run(self, index):
+        return _ratchet.main([
+            "--artifacts", self.art, "--index", index, "--budgets", self.budgets,
+            "--history", self._p("history.jsonl"), "--pr-body", self._p("body.md"),
+            "--summary", self._p("summary.md"), "--today", "2026-12-07",
+            "--repo-root", self.tmp,
+        ], is_current=lambda sha: True)
+
+    def _gh(self):
+        with open(self.gh) as f:
+            return f.read()
+
+    def _written(self):
+        return sorted(n for n in os.listdir(self.out) if n != "gh_output")
+
+    def test_changed(self):
+        self.assertEqual(self._run(self._nights(7)), 0)
+        self.assertEqual(self._gh(), "status=changed\nweek=2026-W50\nreason=\n")
+        self.assertEqual(self._written(),
+                         ["body.md", "budgets.json", "history.jsonl", "summary.md"])
+        with open(self.budgets) as f:
+            self.assertEqual(json.load(f)["session"]["disk_w_mb"]["limit"], 27)
+        with open(self._p("history.jsonl")) as f:
+            lines = f.read().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(json.loads(lines[0])["nights"], 7)
+
+    def test_unchanged(self):
+        index = self._nights(7, low=False)
+        # Current limits sit right at the week's level, so nothing lowers.
+        b = copy.deepcopy(_CALIBRATED)
+        for sc in b:
+            for m in b[sc] if sc != "_meta" else []:
+                b[sc][m]["limit"] = 1
+        _write_json(self.budgets, b)
+        with open(self.budgets, "rb") as f:
+            before = f.read()
+        self.assertEqual(self._run(index), 0)
+        self.assertIn("status=unchanged", self._gh())
+        with open(self.budgets, "rb") as f:
+            self.assertEqual(f.read(), before)
+        self.assertEqual(self._written(), ["budgets.json", "summary.md"])
+        with open(self._p("summary.md")) as f:
+            text = f.read()
+        self.assertIn("| metric | limit | new | week max | week median | reason |", text)
+        row = [l for l in text.splitlines() if l.startswith("| session.disk_w_mb |")]
+        self.assertEqual(len(row), 1)
+        self.assertEqual(len(row[0].split("|")) - 2, 6)
+        self.assertIn("| no room |", row[0])
+        self.assertIn("| resume.turn_instr |", text)
+        self.assertIn("| boundary jump |", text)
+        self.assertIn("reason=no metric has room to drop this week\n", self._gh())
+
+    def test_skipped_four_nights(self):
+        self.assertEqual(self._run(self._nights(4, bad=3)), 0)
+        self.assertIn("status=skipped", self._gh())
+        with open(self._p("summary.md")) as f:
+            self.assertIn("4 valid nights, need 5", f.read())
+        self.assertEqual(self._written(), ["budgets.json", "summary.md"])
+        self.assertIn("reason=4 valid nights, need 5\n", self._gh())
+        # Exactly one line per key, so the workflow can read it.
+        self.assertEqual(self._gh().splitlines(),
+                         ["status=skipped", "week=2026-W50", "reason=4 valid nights, need 5"])
+
+    def test_exactly_five_nights(self):
+        self.assertEqual(self._run(self._nights(5)), 0)
+        self.assertNotIn("status=skipped", self._gh())
+
+    def test_empty_index(self):
+        self.assertEqual(self._run(self._nights(0)), 0)
+        self.assertIn("status=skipped", self._gh())
+
+    def test_malformed_index(self):
+        path = os.path.join(self.tmp, "bad.json")
+        _write_json(path, {"x": 1})
+        self._assert_error(path)
+
+    def _run_err(self, index):
+        import contextlib
+        import io
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = self._run(index)
+        return rc, err.getvalue()
+
+    def _assert_error(self, index, *parts):
+        rc, err = self._run_err(index)
+        self.assertEqual(rc, 1)
+        self.assertTrue(err.startswith("[ratchet] error:"), err)
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
+        self.assertNotIn("Traceback", err)
+        for p in parts:
+            self.assertIn(p, err)
+        self.assertFalse(os.path.exists(self.gh))
+
+    def _corrupt(self, sc, line):
+        """Write 7 good nights, then put line into g3's scenario file, mid-file."""
+        index = self._nights(7)
+        path = os.path.join(self.art, "g3", f"{sc}.jsonl")
+        with open(path) as f:
+            lines = f.read().splitlines()
+        lines.insert(1, line)
+        with open(path, "w") as f:
+            f.write("\n".join(lines) + "\n")
+        return index, path
+
+    def test_cli_bad_json_mid_file(self):
+        index, path = self._corrupt("session", '{"scenario": "session", "ok": tr')
+        self._assert_error(index, path + " line 2", "not valid JSON")
+
+    def test_cli_non_object_line(self):
+        index, path = self._corrupt("idle", '"just a string"')
+        self._assert_error(index, path + " line 2", "not a JSON object")
+
+    def test_cli_wrong_scenario(self):
+        rec = _base_record("idle", True, "cgroup-instructions", "aarch64", "Neoverse-N2")
+        index, path = self._corrupt("resume", json.dumps(rec))
+        self._assert_error(index, path + " line 2", "scenario 'idle', expected 'resume'")
+
+    def test_cli_missing_scenario(self):
+        rec = _base_record("resume", True, "cgroup-instructions", "aarch64", "Neoverse-N2")
+        del rec["scenario"]
+        index, path = self._corrupt("resume", json.dumps(rec))
+        self._assert_error(index, path + " line 2", "scenario None, expected 'resume'")
+
+    def test_cli_missing_meta_key(self):
+        for key in ("counter", "arch"):
+            b = copy.deepcopy(_CALIBRATED)
+            del b["_meta"][key]
+            _write_json(self.budgets, b)
+            self._assert_error(self._nights(7), f"budgets.json _meta.{key} is missing",
+                               "pnpm run perf:budgets")
+
+    def test_cli_missing_meta(self):
+        b = copy.deepcopy(_CALIBRATED)
+        del b["_meta"]
+        _write_json(self.budgets, b)
+        self._assert_error(self._nights(7), "budgets.json _meta.counter is missing")
+
+
+if __name__ == "__main__":
+    unittest.main()
