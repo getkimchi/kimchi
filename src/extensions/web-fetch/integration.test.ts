@@ -447,6 +447,29 @@ describe.skipIf(!hasPlaywrightBrowsers)("integration: Playwright egress guard", 
 		expect(result.body).not.toContain("Public start page")
 	}, 15_000)
 
+	it("a script navigation to an error page after load fails with an HTTP error", async () => {
+		publicHandler = (request, response) => {
+			if (request.url === "/gone") {
+				response.writeHead(404, { "Content-Type": "text/html; charset=utf-8" })
+				response.end("<!DOCTYPE html><html><body><h1>Missing page</h1></body></html>")
+				return
+			}
+			response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+			response.end(navigateAfterLoad(`${publicBaseURL}/gone`))
+		}
+
+		const error = await fetchPage(`${publicBaseURL}/navigate-missing`, {
+			policy: PUBLIC_ONLY,
+			getBrowser: () => pool.getBrowser(),
+		}).catch((e: unknown) => e)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect(error).toMatchObject({
+			category: "http",
+			message: `HTTP 404 Not Found fetching "${publicBaseURL}/navigate-missing" (the page navigated to "${publicBaseURL}/gone")`,
+		})
+	}, 15_000)
+
 	it("an allowed ws:// connection from the page works through the proxy", async () => {
 		publicHandler = (_request, response) => {
 			response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })

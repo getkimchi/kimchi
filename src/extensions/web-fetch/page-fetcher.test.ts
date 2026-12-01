@@ -474,7 +474,14 @@ describe("fetchPage — Playwright path", () => {
 		 * `afterLoad` requests fire during the networkidle wait, like a script navigation.
 		 * `status` emits a response for the request; without it the request got no response.
 		 */
-		requests?: Array<{ url: string; navigation?: boolean; mainFrame?: boolean; afterLoad?: boolean; status?: number }>
+		requests?: Array<{
+			url: string
+			navigation?: boolean
+			mainFrame?: boolean
+			afterLoad?: boolean
+			status?: number
+			statusText?: string
+		}>
 		/** page.url() once the networkidle wait is over. */
 		urlAfterLoad?: string
 		blocks?: EgressBlock[]
@@ -488,6 +495,7 @@ describe("fetchPage — Playwright path", () => {
 		interface MockNavigationResponse {
 			request(): MockRequest
 			status(): number
+			statusText(): string
 		}
 
 		const requestListeners = new Set<(request: MockRequest) => void>()
@@ -519,7 +527,10 @@ describe("fetchPage — Playwright path", () => {
 				for (const listener of requestListeners) listener(mockRequest)
 				const status = request.status
 				if (status !== undefined) {
-					for (const listener of responseListeners) listener({ request: () => mockRequest, status: () => status })
+					const statusText = request.statusText ?? ""
+					for (const listener of responseListeners) {
+						listener({ request: () => mockRequest, status: () => status, statusText: () => statusText })
+					}
 				}
 			}
 		}
@@ -857,6 +868,62 @@ describe("fetchPage — Playwright path", () => {
 
 		expect(result.finalURL).toBe("https://public.example/next")
 		expect(result.body).toContain("Next page")
+	})
+
+	it("Playwright path: a script navigation to an error page after load fails with an HTTP error naming both URLs", async () => {
+		const { page } = mockPage({
+			requests: [
+				{ url: "https://public.example/", status: 200 },
+				{ url: "https://public.example/gone", afterLoad: true, status: 404, statusText: "Not Found" },
+			],
+			urlAfterLoad: "https://public.example/gone",
+			content: "<html><body><h1>Not Found</h1></body></html>",
+		})
+
+		const error = await fetchPage("https://public.example/", { policy: PUBLIC_ONLY }).catch((e: unknown) => e)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect(error).toMatchObject({
+			category: "http",
+			message:
+				'HTTP 404 Not Found fetching "https://public.example/" (the page navigated to "https://public.example/gone")',
+		})
+		expect(page.content).not.toHaveBeenCalled()
+	})
+
+	it("Playwright path: a script navigation that redirects to a working page is not an HTTP error", async () => {
+		mockPage({
+			requests: [
+				{ url: "https://public.example/", status: 200 },
+				{ url: "https://public.example/old", afterLoad: true, status: 301, statusText: "Moved Permanently" },
+				{ url: "https://public.example/new", afterLoad: true, status: 200 },
+			],
+			urlAfterLoad: "https://public.example/new",
+			content: "<html><body><h1>New page</h1></body></html>",
+		})
+
+		const result = await fetchPage("https://public.example/", { policy: PUBLIC_ONLY })
+
+		expect(result.finalURL).toBe("https://public.example/new")
+		expect(result.body).toContain("New page")
+	})
+
+	it("Playwright path: a blocked script navigation keeps the block message, not an HTTP error", async () => {
+		mockPage({
+			requests: [
+				{ url: "https://public.example/", status: 200 },
+				{ url: "http://127.0.0.1/private", afterLoad: true, status: 403, statusText: "Forbidden" },
+			],
+			urlAfterLoad: "http://127.0.0.1/private",
+			blocks: [{ host: "127.0.0.1", address: "127.0.0.1", reason: "loopback", optInHelps: true }],
+		})
+
+		const error = await fetchPage("https://public.example/", { policy: PUBLIC_ONLY }).catch((e: unknown) => e)
+
+		expect(error).toMatchObject({
+			category: "blocked",
+			message: expect.stringContaining('redirect to "http://127.0.0.1/private" blocked'),
+		})
 	})
 
 	it("Playwright path: an allowed script navigation is not blamed for a subresource block on the same host", async () => {

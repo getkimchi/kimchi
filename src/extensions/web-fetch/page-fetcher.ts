@@ -7,7 +7,7 @@
  * through the egress guard.
  */
 
-import type { Request } from "playwright"
+import type { Request, Response } from "playwright"
 import { THIRD_PARTY_MAX_RETRIES } from "../../config.js"
 import { EgressProxyStartError, getBrowser, type PooledBrowser, type PooledPage } from "./browser-pool.js"
 import { EgressBlockedError, formatBlockedMessage } from "./egress/errors.js"
@@ -142,7 +142,7 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 	}
 
 	const navigations: Request[] = []
-	const navigationStatus = new Map<Request, number>()
+	const navigationResponses = new Map<Request, Response>()
 	page.on("request", (request) => {
 		if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
 			navigations.push(request)
@@ -150,7 +150,7 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 	})
 	page.on("response", (response) => {
 		const request = response.request()
-		if (navigations.includes(request)) navigationStatus.set(request, response.status())
+		if (navigations.includes(request)) navigationResponses.set(request, response)
 	})
 
 	try {
@@ -225,11 +225,20 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 		// Page script can move the main frame after load. Chromium then shows its own
 		// error page or the proxy's 403 body, and neither is the content the caller asked for.
 		const laterNavigations = navigations.slice(navigations.indexOf(response.request()) + 1)
-		const laterBlock = findLaterNavigationBlock(pooledPage, laterNavigations, navigationStatus, url)
+		const laterBlock = findLaterNavigationBlock(pooledPage, laterNavigations, navigationResponses, url)
 		if (laterBlock) throw laterBlock
+		const lastNavigation = laterNavigations.at(-1)
+		const lastResponse = lastNavigation && navigationResponses.get(lastNavigation)
+		// The same rule as the initial response: an error page is not the content the caller asked for.
+		if (lastNavigation && lastResponse && lastResponse.status() >= 400) {
+			throw new FetchError(
+				`HTTP ${lastResponse.status()} ${lastResponse.statusText()} fetching "${url}" (the page navigated to "${lastNavigation.url()}")`,
+				"http",
+			)
+		}
 		const finalURL = page.url()
 		if (!isHTTPURL(finalURL)) {
-			const target = laterNavigations.at(-1)?.url() ?? finalURL
+			const target = lastNavigation?.url() ?? finalURL
 			throw new FetchError(
 				`Network error fetching "${url}": the page navigated to "${target}", which did not load`,
 				"network",
@@ -322,12 +331,12 @@ function findNavigationBlock(
 function findLaterNavigationBlock(
 	pooledPage: PooledPage,
 	laterNavigations: Request[],
-	navigationStatus: Map<Request, number>,
+	navigationResponses: Map<Request, Response>,
 	initialURL: string,
 ): FetchError | undefined {
 	const last = laterNavigations.at(-1)
 	if (!last) return undefined
-	const status = navigationStatus.get(last)
+	const status = navigationResponses.get(last)?.status()
 	if (status !== undefined && status < 400) return undefined
 	return navigationBlockError(pooledPage, last.url(), initialURL)
 }

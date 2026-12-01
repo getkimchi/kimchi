@@ -112,6 +112,8 @@ Other forms:
 - A blocked redirect hop: `redirect to "<url>" blocked: "<host>" resolves to ...`
 - A blocked navigation started by a page script after load: the same
   redirect form.
+- A script navigation to an error page:
+  `HTTP 404 Not Found fetching "<url>" (the page navigated to "<target>")`
 - A script navigation that did not load and has no block:
   `Network error fetching "<url>": the page navigated to "<target>", which did not load`
 
@@ -205,7 +207,9 @@ initial response. If that navigation got no response or a status of 400 or
 more, and its host has a block on this page, `web_fetch` returns the redirect
 form of the block message for that URL. A navigation that got a successful
 response is never reported, even if a subresource on the same host was
-blocked. If the page ends on a non-http(s) URL, such as Chromium's error page,
+blocked. If that navigation got a status of 400 or more and has no block,
+`web_fetch` returns an HTTP error that names both URLs, the same rule as for
+the initial response. If the page ends on a non-http(s) URL, such as Chromium's error page,
 and no block is found, `web_fetch` returns a network error that names the URL
 the page tried to open. It never returns the error page text. The final URL
 in the result is read after the wait, so it shows where a script navigation
