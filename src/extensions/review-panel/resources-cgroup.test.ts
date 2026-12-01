@@ -1,5 +1,5 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir, totalmem } from "node:os"
+import { availableParallelism, tmpdir, totalmem } from "node:os"
 import { join } from "node:path"
 import { afterEach, expect, it } from "vitest"
 import { readReviewResources, reviewConcurrencyForResources } from "./resources.js"
@@ -36,6 +36,40 @@ it("reads a nested cgroup v2 memory limit", () => {
 	writeFileSync(join(dir, "sandbox", "memory.max"), String(2 * GiB))
 	const membership = join(dir, "self.cgroup")
 	writeFileSync(membership, "0::/sandbox\n")
+	expect(readReviewResources(dir, membership).memoryBytes).toBe(2 * GiB)
+})
+
+it("keeps scanning after an unlimited direct v2 memory value", () => {
+	const dir = sandbox("cgroup-v2-direct-unlimited-")
+	writeFileSync(join(dir, "memory.max"), "max\n")
+	mkdirSync(join(dir, "sandbox"))
+	const nestedMemory = Math.max(1, Math.floor(totalmem() / 2))
+	writeFileSync(join(dir, "sandbox", "memory.max"), String(nestedMemory))
+	const membership = join(dir, "self.cgroup")
+	writeFileSync(membership, "0::/sandbox\n")
+
+	expect(readReviewResources(dir, membership).memoryBytes).toBe(nestedMemory)
+})
+
+it("keeps scanning after an unlimited direct v2 CPU quota", () => {
+	const dir = sandbox("cgroup-v2-cpu-direct-unlimited-")
+	writeFileSync(join(dir, "cpu.max"), "max 100000\n")
+	mkdirSync(join(dir, "sandbox"))
+	const nestedCpus = availableParallelism() + 1
+	writeFileSync(join(dir, "sandbox", "cpu.max"), `${nestedCpus * 100000} 100000\n`)
+	const membership = join(dir, "self.cgroup")
+	writeFileSync(membership, "0::/sandbox\n")
+
+	expect(readReviewResources(dir, membership).cpus).toBe(nestedCpus)
+})
+
+it("reads a nested cgroup v1 memory limit below the memory controller", () => {
+	const dir = sandbox("cgroup-v1-nested-")
+	mkdirSync(join(dir, "memory", "sandbox"), { recursive: true })
+	writeFileSync(join(dir, "memory", "sandbox", "memory.limit_in_bytes"), String(2 * GiB))
+	const membership = join(dir, "self.cgroup")
+	writeFileSync(membership, "2:memory:/sandbox\n")
+
 	expect(readReviewResources(dir, membership).memoryBytes).toBe(2 * GiB)
 })
 
