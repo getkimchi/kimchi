@@ -50,7 +50,7 @@ import {
 	trackSubagentSpawned,
 	trySessionId,
 } from "../telemetry/index.js"
-import { canWakeForegroundCompletionAfterTurn } from "./foreground-continuation.js"
+import { canWakeForegroundCompletionAfterTurn, registerForegroundJoinGate } from "./foreground-continuation.js"
 import { AgentManager, buildAgentOutcome } from "./manager/agent-manager.js"
 import {
 	getAgentConversation,
@@ -1401,6 +1401,20 @@ export default function (pi: ExtensionAPI) {
 			)
 	}
 
+	function retireForegroundContinuation(): void {
+		for (const record of unresolvedYieldedForeground()) retiredYieldedForeground.add(record)
+		foregroundJoinPromptHeld = false
+		foregroundJoinGuardOutstanding = false
+		foregroundResultDelivered.clear()
+	}
+
+	// AcpServer consults this existing state when its initial model chain
+	// drains. The session-manager key keeps concurrent sessions independent.
+	const foregroundJoinGate = {
+		hasPending: () => unresolvedYieldedForeground().some((record) => isActiveStatus(record.status)),
+		cancel: retireForegroundContinuation,
+	}
+
 	function deliverForegroundResultInHeldPrompt(record: AgentRecord): boolean {
 		if (foregroundResultDelivered.has(record.id) || record.resultConsumed || record.visibility === "system") {
 			return false
@@ -1426,10 +1440,7 @@ export default function (pi: ExtensionAPI) {
 		if (message.stopReason === "aborted" || message.stopReason === "error") {
 			// Cancellation is authoritative. Retire every unresolved record
 			// belonging to this prompt before releasing its guard and ledger.
-			for (const record of unresolvedYieldedForeground()) retiredYieldedForeground.add(record)
-			foregroundJoinPromptHeld = false
-			foregroundJoinGuardOutstanding = false
-			foregroundResultDelivered.clear()
+			retireForegroundContinuation()
 			return
 		}
 		if (message.stopReason !== "stop") return
@@ -1784,6 +1795,9 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		messengers.set(manager, messageOwnSubagent)
+		// Rebind on fork/clone so adopted foreground work belongs to the new
+		// session manager, not the tool context that originally released it.
+		if (!canWakeForegroundCompletionAfterTurn(ctx)) registerForegroundJoinGate(ctx.sessionManager, foregroundJoinGate)
 		manager.clearCompleted()
 		// Sessions can live in a different project than the process cwd (ACP,
 		// worktrees) — pick up that project's agents and settings.
@@ -2774,8 +2788,7 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 				}
 
 				// Capture both policies before waiting: the session may be replaced
-				// while the queued-input waiter owns the tool call. The first keeps
-				// the established TUI-facing text; the second also covers opted-in ACP.
+				// while the queued-input waiter owns the tool call.
 				const notificationsReachUser = backgroundNotificationsReachUser(ctx.mode)
 				const canWakeAfterTurn = canWakeForegroundCompletionAfterTurn(ctx)
 				// Cancels only this observer if Ctrl+B wins, never the child run.

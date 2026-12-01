@@ -186,7 +186,7 @@ describe("ACP integration — yielded foreground completion policies", () => {
 	const childTask = "CHILD-TASK-ACP-COMPLETION-CAPABILITY"
 	const childResult = "CHILD-RESULT-AFTER-STEER"
 	const steeredResponse = "The steer was handled before child completion."
-	const guardResponse = "The join guard is keeping the original prompt open."
+	const guardResponse = "The parent is trying to finish without joining the child."
 	const finalResponse = "The parent received the foreground child result."
 
 	afterEach(async () => {
@@ -263,7 +263,8 @@ describe("ACP integration — yielded foreground completion policies", () => {
 				const originalPrompt = await promptPromise
 				expect(originalPrompt.stopReason).toBe("end_turn")
 			} else {
-				// The in-prompt join guard must keep this exact request alive.
+				// The model ignores the join instruction and never calls the tool.
+				// The harness must keep this request alive regardless.
 				await waitFor(
 					() => requestLog,
 					(requests) =>
@@ -286,6 +287,15 @@ describe("ACP integration — yielded foreground completion policies", () => {
 				})
 				await delay(250)
 				expect(settled, "prompt may not resolve while its foreground child is held").toBe(false)
+				const joinsBeforeRelease = fixture.fake.requests.flatMap((request) => {
+					const body = request.body as
+						| { messages?: Array<{ tool_calls?: Array<{ function?: { name?: string } }> }> }
+						| undefined
+					return (body?.messages ?? []).flatMap((message) =>
+						(message.tool_calls ?? []).filter((call) => call.function?.name === "get_subagent_result"),
+					)
+				})
+				expect(joinsBeforeRelease, "the parent must not have cooperated by calling the join tool").toEqual([])
 			}
 
 			const requestsBeforeRelease = fixture.fake.requests.length

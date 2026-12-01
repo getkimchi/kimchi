@@ -47,10 +47,15 @@ ACP uses the existing `backgroundRuns` client capability to select the result
 continuation. An opted-in client permits the original prompt to end with the
 foreground child running, and receives its completion in an agent-initiated
 follow-up bracketed by `background_run_start` / `background_run_end`. Without
-that opt-in, the original prompt cannot finish while a yielded child is
-unresolved: an in-prompt join reminder and result delivery keep it active
-instead. Cancellation never starts a guard continuation. The child remains
-foreground and non-background in both modes.
+that opt-in, an in-prompt reminder requests a join and completion delivers the
+result directly to the parent. **A model's decision to join is not a lifecycle
+guarantee.** The ACP server retains the original turn after the model chain
+drains if the child is still running, and resolves `session/prompt` only after
+the result-delivery turn has settled. A plain `session/cancel` can release this
+retained turn without stopping or reclassifying the child; shutdown and session
+close have their own cleanup paths. The child remains foreground and
+non-background in both modes. This enforcement uses an internal
+session-scoped gate: a re-enqueued join reminder is not sufficient by itself.
 
 ## Permissions
 
