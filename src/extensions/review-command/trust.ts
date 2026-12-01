@@ -2,10 +2,8 @@ import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
 import { notifyUser } from "../../utils/notify-user.js"
 import { getPermissionMode } from "../permissions/mode-controller.js"
 
-/** Provider PR/MR URL targets are not supported yet. This provenance type and
- * the pure decision table are the only provider seam in this phase; the
- * resolver wiring and fetched-head metadata will be connected when URL targets
- * land. No provider lookup or identity check runs today. */
+/** Provider metadata proves same/fork provenance when possible. Missing
+ * identity and every cached external repository use the unknown relation. */
 export type ReviewRepositoryRelation = "same" | "fork" | "unknown"
 export type ReviewTargetTrust = { kind: "local" } | { kind: "provider"; repositoryRelation: ReviewRepositoryRelation }
 export type ReviewTrustInvocation = "interactive" | "plain-headless" | "manifest"
@@ -93,7 +91,7 @@ function trustQuestion(input: ReviewTrustInput): string {
 	if (input.target.kind === "provider" && input.target.repositoryRelation === "fork") {
 		return "This contribution comes from a fork. Run repository code while reviewing this exact change?"
 	}
-	return "The source repository cannot be determined. Run repository code while reviewing this exact change?"
+	return "This target is outside the current project. Run repository code while reviewing this exact change?"
 }
 
 /** Public prompt text shared by interactive frontends. `change` is coordinator
@@ -121,6 +119,7 @@ export async function resolveReviewTrust(
 	ctx: ExtensionCommandContext,
 	input: ReviewTrustInput,
 	change: string,
+	signal?: AbortSignal,
 ): Promise<ResolvedReviewTrust> {
 	const decision = decideReviewTrust(input)
 	if (decision.action === "execute" || decision.action === "static") {
@@ -131,21 +130,22 @@ export async function resolveReviewTrust(
 			installAllowed: decision.action === "execute" && input.allowInstall === true,
 		}
 	}
+	if (signal?.aborted) return { ...input, execution: "cancelled", basis: "prompt-cancelled", installAllowed: false }
 	if (!ctx.hasUI) return { ...input, execution: "static", basis: "prompt-unavailable", installAllowed: false }
 	try {
-		const choice = await ctx.ui.select(reviewTrustPrompt(input, change), [...REVIEW_TRUST_CHOICES])
-		if (choice === REVIEW_TRUST_CHOICES[0] || choice === REVIEW_TRUST_CHOICES[1]) {
-			return {
-				...input,
-				execution: "execute",
-				basis: "prompt-approved",
-				installAllowed: choice === REVIEW_TRUST_CHOICES[1] || input.allowInstall === true,
-			}
+		const choice = await ctx.ui.select(reviewTrustPrompt(input, change), [...REVIEW_TRUST_CHOICES], { signal })
+		if (signal?.aborted) return { ...input, execution: "cancelled", basis: "prompt-cancelled", installAllowed: false }
+		if (choice === REVIEW_TRUST_CHOICES[0]) {
+			return { ...input, execution: "execute", basis: "prompt-approved", installAllowed: input.allowInstall === true }
+		}
+		if (choice === REVIEW_TRUST_CHOICES[1]) {
+			return { ...input, execution: "execute", basis: "prompt-approved", installAllowed: true }
 		}
 		if (choice === REVIEW_TRUST_CHOICES[2])
 			return { ...input, execution: "static", basis: "prompt-declined", installAllowed: false }
 		return { ...input, execution: "cancelled", basis: "prompt-cancelled", installAllowed: false }
 	} catch {
+		if (signal?.aborted) return { ...input, execution: "cancelled", basis: "prompt-cancelled", installAllowed: false }
 		return { ...input, execution: "static", basis: "prompt-unavailable", installAllowed: false }
 	}
 }

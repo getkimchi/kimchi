@@ -15,9 +15,37 @@ and does not require the experimental flag. All `--review*` switches,
 parse normally.
 
 ```text
-/review working-tree [--lens <id>] [--all] [--concurrency <n>] [--fetch]
-/review branch <ref> --base <ref> [--include-working-tree] [panel options] [--fetch]
+/review working-tree [panel options] [--fetch]
+/review <branch> [--base <ref>] [--prefer local|remote] [panel options] [--fetch]
+/review branch <ref> [--base <ref>] [--prefer local|remote] [--include-working-tree] [panel options] [--fetch]
+/review <GitHub PR or GitLab MR URL> [--base <ref>] [panel options]
 ```
+
+A bare branch uses a local or remote-tracking branch directly. An unknown bare
+name is fetched once with a narrow head-to-tracking refspec. Different local
+and remote tips show ahead/behind counts in the TUI; ACP and print sessions must
+disambiguate them with `--prefer local` or `--prefer remote`. GitHub PR URLs and
+GitLab MR URLs, including nested groups and self-hosted GitLab, may be used
+inside or outside a checkout. Completions use the same target grammar and keep
+the complete command text when an option or branch is selected.
+
+PR/MR metadata comes from `gh` or `glab`. A missing CLI or unusable
+authentication falls back to the unauthenticated public provider API with a
+30-second deadline; other CLI failures remain explicit. Query strings,
+fragments, and userinfo are removed before a URL is used or persisted, and
+provider titles and branch names are stripped of control sequences. Each head
+is fetched into a unique private ref pinned to its fetched SHA; a move from the
+metadata-reported SHA produces a warning. The provider target branch is
+refreshed whenever it supplies the implicit base.
+
+When the current checkout has no matching remote, resolution uses a cached bare
+clone under `~/.kimchi/review-repos/<host>/<path>.git`. `proper-lockfile`
+serializes cache access with stale takeover and bounded waits; compromise
+cancels the review. Clones are staged and renamed atomically, invalid caches
+are recoverable, and abandoned staging directories are collected under the
+lock. Each cached resolution owns a temporary checkout and cleans it with its
+private head ref. Cancellation signals cover metadata, clone/fetch, cache-lock
+wait, target resolution, and every interactive choice.
 
 ## Change trust and ordinary execution
 
@@ -60,27 +88,33 @@ stdout and JSON output are unchanged. A cancelled TUI or ACP selection shows
 `Review cancelled.`
 and creates no run directory, reviewer sessions, or model turns; a real ACP
 `session/cancel` still resolves the original prompt with `stopReason: "cancelled"`.
-Print sessions do not show a trust prompt or cancellation notice. TUI/ACP result text and print-mode text
-summaries also state when no repository code was run, without changing
-`summary/final.json`.
+Print sessions do not show a trust prompt or cancellation notice. TUI/ACP result
+text and print-mode text summaries also state when no repository code was run,
+without changing `summary/final.json`.
 
-Provider PR/MR URL targets are **not supported yet**. Their
-`ReviewRepositoryRelation` (`same | fork | unknown`) type and pure trust
-decision table are only a future-resolver seam in this phase. When URL targets
-land, trusted same-repository targets will execute interactively and in plain
-headless mode, fork/unknown provenance will ask interactively and stay static
-headlessly, and trust will bind to fetched-head metadata. No provider
-resolution, provider calls, or author identity checks run today.
+Repository identity determines provider-target trust:
 
-The prompt identifies the exact change and its trusted/untrusted project, then
-uses the applicable question:
+- A PR/MR executes without an additional prompt only when provider metadata
+  positively confirms that its head belongs to the current repository. A
+  matching Git remote alone is not enough: provider PR/MR refs can contain a
+  contributor's fork head.
+- GitHub uses `isCrossRepository` and repository owner/name when available;
+  GitLab compares source and target project IDs. A fork asks to run code. Public
+  API data without positive repository identity, missing or conflicting fields,
+  and any other doubt use `unknown` provenance and also ask.
+- A target materialized from a cached clone of another repository is external
+  (`unknown` provenance). Bare branch targets on the current project's remote
+  are not PR heads and retain the existing local-branch trust behavior.
+- Fork and unknown prompts offer **Run code for this change**, **Review without
+  running code**, or **Cancel**. Plain headless remains static unless
+  `--trust-change`; Plan remains static.
 
-- Untrusted project: “This project is not trusted. Run repository code in this
-  exact change?”
-- Fork: “This contribution comes from a fork. Run repository code while
-  reviewing this exact change?”
-- Unknown: “The source repository cannot be determined. Run repository code
-  while reviewing this exact change?”
+The prompt identifies the exact sanitized change and pinned head. An untrusted
+project asks, “This project is not trusted. Run repository code in this exact
+change?” A fork asks, “This contribution comes from a fork. Run repository code
+while reviewing this exact change?” An external or indeterminate target asks,
+“This target is outside the current project. Run repository code while
+reviewing this exact change?”
 
 It warns that repository code may run with normal network, user caches,
 toolchains, and environment access, and that dependency installation requires
@@ -142,18 +176,13 @@ project/provenance classification, invocation kind, pinned identity, and
 
 ### Plain headless versus manifest runs
 
-Plain headless `/review` without a manifest cannot prompt, so it applies the
-same implied-trust rules as interactive execution and fails safe where
-interactive would ask. A trusted local target (or a future trusted
-same-repository provider target) executes directly:
+A print-mode positional `/review` prompt without `--review` fails during
+startup with exit code 1 and a message requiring that flag, before any model or
+review work starts. Other unknown slash commands are unchanged.
 
-```sh
-kimchi -p --review '/review working-tree --lens spec'
-```
-
-An untrusted project or fork/unknown provider provenance remains static unless
-the process-level `--trust-change` flag explicitly enables ordinary execution
-for that one resolved target:
+Plain headless `/review` without a manifest cannot prompt and is static by
+default. The process-level `--trust-change` flag explicitly enables ordinary
+execution for that one resolved target:
 
 ```sh
 kimchi -p --review --trust-change '/review working-tree --lens spec'
@@ -186,9 +215,26 @@ still selects static review. Manifest runs do not add a review-scoped mode
 override or `--allow-install` approval channel; their ordinary permission
 behavior is unchanged.
 
+## Interactive presentation
+
+The TUI shows a branch-to-base header, including a sanitized PR title when
+present, and at most 12 progress rows: **Setup**, **Review** with each selected
+lens and any started follow-ups, **Final review** for orchestrator verification
+or deterministic fallback, and **Report**. Running rows share a spinner.
+Completed empty lenses say “no issues”; other issue counts are shown only when
+nonzero. Checkout paths, selection reasons, and diagnostic text stay out of the
+widget. Startup tips are hidden while it is mounted, and it is removed on every
+exit path.
+
+Completion publishes one transcript message with a done, incomplete, or failed
+headline, findings grouped by priority, width-safe paths and text, and
+**Ctrl+O** expansion for full descriptions, evidence, and suggestions. ACP keeps
+the existing notification and string-widget sequence; print JSON and
+`summary/final.json` keep their existing contracts.
+
 ## Run directories, cancellation, and Plan
 
-The adapter shows immutable base/head, selected lenses, effective slot count,
+ACP reports immutable base/head, selected lenses, effective slot count,
 per-lens progress, final findings, and complete or partial coverage. Structured
 artifacts use `.kimchi/review-context` and `.kimchi/review-output` by default,
 outside reviewer worktrees. Startup sweeps reclaim private snapshot refs and
@@ -208,8 +254,9 @@ components are rejected and subsequent paths use canonical locations. Effective
 context/output directories are excluded exactly from working-tree discovery so
 generated artifacts cannot appear as changes in a later review.
 
-Escape and Ctrl+C cancel a TUI review. ACP `session/cancel` and session shutdown
-use the same active controller. Cancellation stops queued launches, grants a
+Escape and Ctrl+C cancel a TUI review, including target resolution and prompts.
+ACP `session/cancel` and session shutdown use the same pending/active
+controller. Cancellation stops queued launches, grants a
 one-second submission window and bounded cleanup, finalizes saved candidates as
 partial coverage, removes owned worktrees and the snapshot ref, and then
 returns. Generic command lifecycle ownership cleans up descendants. ACP releases

@@ -276,13 +276,31 @@ describe("interactive review trust resolution", () => {
 		)
 	})
 
-	it("uses exact fork and unknown-provenance wording", () => {
-		expect(
-			reviewTrustPrompt(input({ target: { kind: "provider", repositoryRelation: "fork" } }), "Provider change"),
-		).toContain("This contribution comes from a fork. Run repository code while reviewing this exact change?")
-		expect(
-			reviewTrustPrompt(input({ target: { kind: "provider", repositoryRelation: "unknown" } }), "Provider change"),
-		).toContain("The source repository cannot be determined. Run repository code while reviewing this exact change?")
+	it("returns cancelled when the operation signal aborts the trust prompt", async () => {
+		const ctx = createCommandContext()
+		const controller = new AbortController()
+		ctx.ui.select = vi.fn(async (_title, _choices, options) => {
+			controller.abort(new Error("review cancelled"))
+			options?.signal?.throwIfAborted()
+			return undefined
+		})
+		await expect(
+			resolveReviewTrust(ctx, input({ projectTrusted: false }), "external branch", controller.signal),
+		).resolves.toMatchObject({ execution: "cancelled", basis: "prompt-cancelled" })
+	})
+
+	it("uses exact fork and external-provenance headers and wording", () => {
+		const fork = reviewTrustPrompt(input({ target: { kind: "provider", repositoryRelation: "fork" } }), "Provider change")
+		expect(fork.split("\n")[0]).toBe("Fork contribution: run code?")
+		expect(fork).toContain("This contribution comes from a fork. Run repository code while reviewing this exact change?")
+		const external = reviewTrustPrompt(
+			input({ target: { kind: "provider", repositoryRelation: "unknown" } }),
+			"Provider change",
+		)
+		expect(external.split("\n")[0]).toBe("Indeterminate provenance: run code?")
+		expect(external).toContain(
+			"This target is outside the current project. Run repository code while reviewing this exact change?",
+		)
 	})
 })
 

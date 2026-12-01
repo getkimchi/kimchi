@@ -22,10 +22,18 @@ import {
 	getReviewTargetChoices,
 	parseReviewTargetArgs,
 	type ResolvedReviewTarget,
+	type ReviewBaseSuggestion,
+	type ReviewBranchRevisionChoice,
+	type ReviewTargetInteractions,
 	resolveReviewTarget,
 } from "../review-targets/index.js"
 import { ReviewTargetError } from "../review-targets/types.js"
-import { acquireReviewOperation, type ReviewOperation, registerPendingReview } from "./active-runs.js"
+import {
+	acquireReviewOperation,
+	cancelActiveReview,
+	type ReviewOperation,
+	registerPendingReview,
+} from "./active-runs.js"
 import { headlessEnvironmentGaps } from "./environment-gaps.js"
 import {
 	loadPreparedReviewManifest,
@@ -127,7 +135,7 @@ interface Reporter {
 	error: (error: unknown) => void
 }
 
-function notify(ctx: ExtensionCommandContext, message: string, severity: "info" | "error" = "info"): void {
+function notify(ctx: ExtensionCommandContext, message: string, severity: "info" | "warning" | "error" = "info"): void {
 	if (ctx.hasUI) ctx.ui.notify(message, severity)
 }
 
@@ -241,6 +249,70 @@ export function reporter(
 	}
 }
 
+function friendlyRef(ref: string): string {
+	return ref.replace(/^refs\/(?:heads|remotes)\//, "")
+}
+
+async function chooseDivergedBranch(
+	ctx: ExtensionCommandContext,
+	choice: ReviewBranchRevisionChoice,
+	signal: AbortSignal,
+): Promise<"local" | "remote" | undefined> {
+	const counts = `${choice.local.ahead} ahead, ${choice.local.behind} behind`
+	const local = `Review local ${choice.branch} (${counts}; ${choice.local.sha.slice(0, 7)})`
+	const remote = `Review ${choice.remote}/${choice.branch} (${choice.remoteRevision.sha.slice(0, 7)})`
+	const picked = await ctx.ui.select(`Review local ${choice.branch} (${counts})?`, [local, remote], { signal })
+	signal.throwIfAborted()
+	return picked === local ? "local" : picked === remote ? "remote" : undefined
+}
+
+async function chooseReviewBase(
+	ctx: ExtensionCommandContext,
+	choice: { branch: string; candidates: ReviewBaseSuggestion[] },
+	signal: AbortSignal,
+): Promise<string | undefined> {
+	const chooseAnother = "Choose another base"
+	if (choice.candidates.length === 1) {
+		const candidate = choice.candidates[0]
+		const yes = `Yes, use ${friendlyRef(candidate.ref)}`
+		const picked = await ctx.ui.select(
+			`Review ${choice.branch} against ${friendlyRef(candidate.resolvedRef ?? candidate.ref)}?`,
+			[yes, chooseAnother],
+			{ signal },
+		)
+		signal.throwIfAborted()
+		if (picked === yes) return candidate.ref
+		if (picked !== chooseAnother) return undefined
+	}
+	const enterBase = "Enter another base"
+	const labels = [...choice.candidates.map((candidate) => friendlyRef(candidate.ref)), enterBase]
+	const picked = await ctx.ui.select(`Base for ${choice.branch}`, labels, { signal })
+	signal.throwIfAborted()
+	if (!picked) return undefined
+	if (picked !== enterBase) {
+		return choice.candidates.find((candidate) => friendlyRef(candidate.ref) === picked)?.ref
+	}
+	const enteredBase = await ctx.ui.input("Base ref", "main or origin/main", { signal })
+	signal.throwIfAborted()
+	return enteredBase?.trim() || undefined
+}
+
+export function reviewTargetInteractions(
+	ctx: ExtensionCommandContext,
+	signal: AbortSignal,
+): ReviewTargetInteractions | undefined {
+	if (!ctx.hasUI || ctx.mode !== "tui" || isPrintModeEnabled()) return undefined
+	return {
+		chooseBranchRevision: (choice) => chooseDivergedBranch(ctx, choice, signal),
+		chooseBase: (choice) => chooseReviewBase(ctx, choice, signal),
+	}
+}
+
+function surfaceNotice(ctx: ExtensionCommandContext, message: string, warning = false): void {
+	if (isPrintModeEnabled() && !jsonPrintEnabled()) console.error(message)
+	else notify(ctx, message, warning ? "warning" : "info")
+}
+
 async function staleSweep(root: string, deps: ReviewCommandDependencies, signal?: AbortSignal): Promise<void> {
 	await Promise.all([
 		deps.cleanSnapshots({ root, olderThanMs: STALE_REVIEW_AGE_MS, signal }),
@@ -288,15 +360,18 @@ export async function selectBareTarget(
 		(choice) =>
 			`${choice.kind === "working-tree" ? "Working tree" : "Branch"}${choice.preselected ? " (default)" : ""}`,
 	)
-	const picked = await ctx.ui.select("Review target", labels)
+	const picked = await ctx.ui.select("Review target", labels, { signal })
+	signal?.throwIfAborted()
 	if (!picked) return {}
 	const selected = ordered[labels.indexOf(picked)]
 	if (selected?.kind === "working-tree") {
 		return { request: { kind: "working-tree", fetch: request.fetch, panel: request.panel } }
 	}
-	const branchRef = await ctx.ui.input("Branch ref to review", "feature or origin/feature")
+	const branchRef = await ctx.ui.input("Branch ref to review", "feature or origin/feature", { signal })
+	signal?.throwIfAborted()
 	if (!branchRef?.trim()) return {}
-	const baseRef = await ctx.ui.input("Base ref", branch.baseSuggestion?.ref ?? "--base is required")
+	const baseRef = await ctx.ui.input("Base ref", branch.baseSuggestion?.ref ?? "--base is required", { signal })
+	signal?.throwIfAborted()
 	if (baseRef === undefined) return {}
 	if (!baseRef.trim() && !branch.baseSuggestion?.ref) return {}
 	return {
@@ -482,7 +557,13 @@ async function runLocal(
 	const pending = registerPendingReview(ctx)
 	if (parsed.kind !== "bare") pending.captureInput()
 	try {
-		await staleSweep(ctx.cwd, deps, pending.signal)
+		let deferredSweep = parsed.kind === "pull-request"
+		try {
+			await staleSweep(ctx.cwd, deps, pending.signal)
+			deferredSweep = false
+		} catch (error) {
+			if (!deferredSweep || !(error instanceof ReviewTargetError) || error.code !== "not_a_worktree") throw error
+		}
 		let request: ExplicitReviewRequest
 		if (parsed.kind === "bare") {
 			const selected = await selectBareTarget(parsed, ctx, deps, pending.signal)
@@ -504,7 +585,13 @@ async function runLocal(
 			root: ctx.cwd,
 			contextDir: directories.contextDir,
 			excludedDirectories: reviewOwnedDirectories(directories),
+			interactions: reviewTargetInteractions(ctx, pending.signal),
 			signal: pending.signal,
+			onCacheCompromised: (error) => {
+				void cancelActiveReview(ctx.sessionManager.getSessionId(), error.message)
+			},
+			onBaseSelected: (suggestion) => surfaceNotice(ctx, `Using base ${friendlyRef(suggestion.ref)}.`),
+			onWarning: (message) => surfaceNotice(ctx, message, true),
 		})
 		const invocation = isPrintModeEnabled() ? "plain-headless" : "interactive"
 		const cliOptions = getParsedCliArgs().options
@@ -519,13 +606,19 @@ async function runLocal(
 			ctx,
 			{
 				invocation,
-				target: { kind: "local" },
+				target:
+					request.kind === "pull-request"
+						? { kind: "provider", repositoryRelation: target.repositoryRelation ?? "unknown" }
+						: { kind: "local" },
 				projectTrusted: ctx.isProjectTrusted(),
 				planMode: explicitPlan,
 				trustChange,
 				allowInstall,
 			},
-			`${target.scope.kind} ${target.scope.pinned.baseSha}..${target.scope.pinned.headSha}`,
+			target.scope.pullRequest
+				? `${target.scope.pullRequest.title} ${target.scope.pullRequest.url} ${target.scope.pinned.headSha}`
+				: `${target.scope.kind} ${target.scope.pinned.baseSha}..${target.scope.pinned.headSha}`,
+			pending.signal,
 		)
 		let reviewPermissionMode: "auto" | "default" | undefined
 		let reviewModeNotice: string | undefined
@@ -573,6 +666,7 @@ async function runLocal(
 			// the key and the panel's distinct active controller never aborts.
 			pending.releaseInput()
 			operation.signal.throwIfAborted()
+			if (deferredSweep) await staleSweep(target.scope.checkoutPath, deps, operation.signal)
 			report.scope(target, run.runDir)
 			const selection = deps.resolvePanel(request.panel)
 			report.selection(selection)
