@@ -183,6 +183,85 @@ describe("command process lifecycle failures", () => {
 		expect(observation).toEqual({ status: "uncertain", reason: "unsupported" })
 	})
 
+	it("leaves an undefined command environment for the backend shell fallback", async () => {
+		const exec = vi.fn<BashOperations["exec"]>(async () => ({ exitCode: 0 }))
+		const operations = createCommandProcessLifecycleOperations(
+			{ exec },
+			{ platform: "darwin", snapshot: async () => snapshot([]), settleMs: 0 },
+		)
+
+		await operations.exec("true", "/tmp", { onData: () => {} })
+
+		const [command, , execOptions] = exec.mock.calls[0] ?? []
+		expect(command).toContain("export KIMCHI_COMMAND_OWNER=")
+		expect(execOptions?.env).toBeUndefined()
+	})
+
+	it("returns early when no process was ever owned", async () => {
+		const scan = vi.fn(async () => snapshot([]))
+		let observation: CommandCleanupObservation | undefined
+		const operations = createCommandProcessLifecycleOperations(
+			{ exec: async () => ({ exitCode: 0 }) },
+			{
+				platform: "darwin",
+				snapshot: scan,
+				pollMs: 10_000,
+				settleMs: 500,
+				onCleanup: (value) => (observation = value),
+			},
+		)
+		const started = Date.now()
+
+		await operations.exec("true", "/tmp", { onData: () => {} })
+
+		expect(Date.now() - started).toBeLessThan(400)
+		expect(scan.mock.calls.length).toBeLessThanOrEqual(2)
+		expect(observation).toEqual({ status: "clean" })
+	})
+
+	it("skips settle delays when identity revalidation prevents every signal", async () => {
+		let observation: CommandCleanupObservation | undefined
+		const operations = createCommandProcessLifecycleOperations(
+			{ exec: async () => ({ exitCode: 0 }) },
+			{
+				platform: "darwin",
+				snapshot: async () => snapshot([entry(4242, 1, "owned")], [4242]),
+				revalidate: async () => "changed",
+				settleMs: 500,
+				onCleanup: (value) => (observation = value),
+			},
+		)
+		const started = Date.now()
+
+		await operations.exec("true", "/tmp", { onData: () => {} })
+
+		expect(Date.now() - started).toBeLessThan(400)
+		expect(observation).toEqual({ status: "uncertain", reason: "processes-survived" })
+	})
+
+	it("backs off process observation after the initial fast polling window", async () => {
+		let scans = 0
+		let finish: ((result: { exitCode: number }) => void) | undefined
+		const operations = createCommandProcessLifecycleOperations(
+			{ exec: async () => new Promise<{ exitCode: number }>((resolve) => (finish = resolve)) },
+			{
+				platform: "darwin",
+				snapshot: async () => {
+					scans += 1
+					return snapshot([])
+				},
+				pollMs: 5,
+			},
+		)
+		const execution = operations.exec("slow-command", "/tmp", { onData: () => {} })
+		await new Promise((resolve) => setTimeout(resolve, 3_200))
+		const runningScans = scans
+		finish?.({ exitCode: 0 })
+		await execution
+
+		expect(runningScans).toBeLessThan(400)
+	}, 10_000)
+
 	it("records failed enumeration without replacing the command result", async () => {
 		let observation: CommandCleanupObservation | undefined
 		const operations = createCommandProcessLifecycleOperations(

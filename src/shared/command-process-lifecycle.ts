@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { tmpdir, uptime } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
 import type { BashOperations } from "@earendil-works/pi-coding-agent"
@@ -9,6 +9,9 @@ import type { BashOperations } from "@earendil-works/pi-coding-agent"
 const execFileAsync = promisify(execFile)
 const COMMAND_OWNER_ENV = "KIMCHI_COMMAND_OWNER"
 const DEFAULT_POLL_MS = 75
+const DEFAULT_SLOW_POLL_MS = 1_500
+const POLL_BACKOFF_AFTER_MS = 1_500
+const LINUX_CLOCK_TICKS_PER_SECOND = 100
 const DEFAULT_SETTLE_MS = 50
 const DEFAULT_SCAN_TIMEOUT_MS = 1_000
 const DEFAULT_CLEANUP_TIMEOUT_MS = 4_000
@@ -31,6 +34,8 @@ export interface CommandProcessEntry {
 	startTime: string
 	/** Linux field 22: process start time in clock ticks since boot. */
 	startTicks?: string
+	/** Best-effort wall-clock start used to reject late adoption of a recycled root PID. */
+	startedAtMs?: number
 	/** Wall-clock age and observation time give Darwin elapsed-time consistency checks. */
 	elapsedSeconds?: number
 	observedAtMs?: number
@@ -108,6 +113,7 @@ function darwinEntry(pid: number, ppid: number, pgid: number, state: string, sta
 		ppid,
 		pgid,
 		startTime,
+		startedAtMs: Date.parse(startTime),
 		elapsedSeconds: elapsedSeconds(elapsed),
 		observedAtMs: Date.now(),
 		state,
@@ -139,7 +145,11 @@ async function darwinProcessEntries(
 	return entries
 }
 
-function linuxProcessEntry(stat: string, observedAtMs: number): CommandProcessEntry | undefined {
+function linuxProcessEntry(
+	stat: string,
+	observedAtMs: number,
+	systemUptimeSeconds = uptime(),
+): CommandProcessEntry | undefined {
 	const pid = Number(stat.slice(0, stat.indexOf(" ")))
 	const fields = stat
 		.slice(stat.lastIndexOf(")") + 2)
@@ -151,6 +161,9 @@ function linuxProcessEntry(stat: string, observedAtMs: number): CommandProcessEn
 		pgid: Number(fields[2]),
 		startTime: `ticks:${fields[19]}`,
 		startTicks: fields[19],
+		startedAtMs:
+			observedAtMs -
+			Math.max(0, systemUptimeSeconds - Number(fields[19]) / LINUX_CLOCK_TICKS_PER_SECOND) * 1_000,
 		observedAtMs,
 		state: fields[0],
 	}
@@ -164,12 +177,13 @@ async function readLinuxProcessEntry(pid: number): Promise<CommandProcessEntry |
 async function linuxProcessEntries(): Promise<CommandProcessEntry[]> {
 	const names = await readdir("/proc")
 	const observedAtMs = Date.now()
+	const systemUptimeSeconds = uptime()
 	const entries = await Promise.all(
 		names
 			.filter((entry) => /^[1-9][0-9]*$/.test(entry))
 			.map(async (entry): Promise<CommandProcessEntry | undefined> => {
 				try {
-					return linuxProcessEntry(await readFile(`/proc/${entry}/stat`, "utf8"), observedAtMs)
+					return linuxProcessEntry(await readFile(`/proc/${entry}/stat`, "utf8"), observedAtMs, systemUptimeSeconds)
 				} catch {
 					// Processes can vanish between the directory read and stat read.
 					return undefined
@@ -191,14 +205,36 @@ async function currentProcessEntry(
 
 /** The default eww listing exposes inherited environments on macOS. Output is
  * held only in memory and never included in command output or observations. */
-async function darwinMarkedProcessIds(owner: string, scanTimeoutMs: number): Promise<Set<number>> {
-	const { stdout } = await execFileAsync("ps", ["eww", "-A"], {
-		encoding: "utf8",
-		timeout: scanTimeoutMs,
-		killSignal: "SIGKILL",
-		windowsHide: true,
-		maxBuffer: 16 * 1024 * 1024,
-	})
+async function darwinMarkedProcessIds(
+	owner: string,
+	scanTimeoutMs: number,
+	pids: readonly number[],
+): Promise<Set<number>> {
+	if (pids.length === 0) return new Set<number>()
+	let stdout: string
+	try {
+		stdout = (
+			await execFileAsync("ps", ["eww", "-p", pids.join(",")], {
+				encoding: "utf8",
+				timeout: scanTimeoutMs,
+				killSignal: "SIGKILL",
+				windowsHide: true,
+				maxBuffer: 16 * 1024 * 1024,
+			})
+		).stdout
+	} catch (error) {
+		const failure = error as { code?: unknown; stdout?: unknown; stderr?: unknown }
+		// Any listed PID may exit between the table and environment scans. Keep
+		// the surviving rows; unrelated errors must still report uncertainty.
+		const stderr = String(failure.stderr)
+		if (
+			failure.code !== 1 ||
+			typeof failure.stdout !== "string" ||
+			(stderr.trim() !== "" && !stderr.includes("no such process"))
+		)
+			throw error
+		stdout = failure.stdout
+	}
 	const marker = `${COMMAND_OWNER_ENV}=${owner}`
 	const result = new Set<number>()
 	for (const line of stdout.split("\n")) {
@@ -209,21 +245,18 @@ async function darwinMarkedProcessIds(owner: string, scanTimeoutMs: number): Pro
 	return result
 }
 
-async function linuxMarkedProcessIds(owner: string): Promise<Set<number>> {
-	const names = await readdir("/proc")
+async function linuxMarkedProcessIds(owner: string, pids: readonly number[]): Promise<Set<number>> {
 	const marker = `${COMMAND_OWNER_ENV}=${owner}`
 	const owners = await Promise.all(
-		names
-			.filter((entry) => /^[1-9][0-9]*$/.test(entry))
-			.map(async (entry): Promise<number | undefined> => {
-				try {
-					const environment = await readFile(`/proc/${entry}/environ`, "utf8")
-					if (environment.split("\0").includes(marker)) return Number(entry)
-				} catch {
-					// Vanished or unreadable entries are not ownership evidence.
-				}
-				return undefined
-			}),
+		pids.map(async (pid): Promise<number | undefined> => {
+			try {
+				const environment = await readFile(`/proc/${pid}/environ`, "utf8")
+				if (environment.split("\0").includes(marker)) return pid
+			} catch {
+				// Vanished or unreadable entries are not ownership evidence.
+			}
+			return undefined
+		}),
 	)
 	return new Set(owners.filter((pid): pid is number => pid !== undefined))
 }
@@ -232,23 +265,30 @@ async function scanProcesses(
 	owner: string,
 	platform: NodeJS.Platform,
 	scanTimeoutMs: number,
+	environmentPids: Set<number>,
 ): Promise<CommandProcessSnapshot> {
-	if (platform === "linux") {
-		const [table, marked] = await Promise.allSettled([linuxProcessEntries(), linuxMarkedProcessIds(owner)])
-		return {
-			entries: table.status === "fulfilled" ? table.value : [],
-			markedIds: marked.status === "fulfilled" ? marked.value : new Set<number>(),
-			complete: table.status === "fulfilled" && marked.status === "fulfilled",
-		}
-	}
-	const [table, marked] = await Promise.allSettled([
-		darwinProcessEntries(true, undefined, scanTimeoutMs),
-		darwinMarkedProcessIds(owner, scanTimeoutMs),
+	const table = await Promise.allSettled([
+		platform === "linux" ? linuxProcessEntries() : darwinProcessEntries(true, undefined, scanTimeoutMs),
 	])
+	const entries = table[0]?.status === "fulfilled" ? table[0].value : []
+	const currentPids = new Set(entries.map((entry) => entry.pid))
+	for (const pid of environmentPids) if (!currentPids.has(pid)) environmentPids.delete(pid)
+	const newEnvironmentPids = entries.filter((entry) => !environmentPids.has(entry.pid)).map((entry) => entry.pid)
+	for (const pid of newEnvironmentPids) environmentPids.add(pid)
+	let markedIds = new Set<number>()
+	let markedComplete = true
+	try {
+		markedIds =
+			platform === "linux"
+				? await linuxMarkedProcessIds(owner, newEnvironmentPids)
+				: await darwinMarkedProcessIds(owner, scanTimeoutMs, newEnvironmentPids)
+	} catch {
+		markedComplete = false
+	}
 	return {
-		entries: table.status === "fulfilled" ? table.value : [],
-		markedIds: marked.status === "fulfilled" ? marked.value : new Set<number>(),
-		complete: table.status === "fulfilled" && marked.status === "fulfilled",
+		entries,
+		markedIds,
+		complete: table[0]?.status === "fulfilled" && markedComplete,
 	}
 }
 
@@ -286,6 +326,7 @@ function ownedEntries(
 	rootPid: number | undefined,
 	known: Map<number, CommandProcessEntry>,
 	rootGroupOwned = false,
+	rootNotBeforeMs?: number,
 ): Map<number, CommandProcessEntry> {
 	const live = liveEntries(snapshot)
 	const owned = new Map<number, CommandProcessEntry>()
@@ -303,17 +344,33 @@ function ownedEntries(
 			owned.set(pid, entry)
 		}
 	}
-	if (rootPid !== undefined && rootGroupOwned) {
-		for (const entry of live.values()) {
-			if (entry.pgid === rootPid) remember(entry)
-		}
-	}
 	for (const pid of snapshot.markedIds) {
 		const entry = live.get(pid)
 		if (entry) remember(entry)
 	}
-	if (rootPid !== undefined) {
-		const root = live.get(rootPid)
+	const startSecond = (entry: CommandProcessEntry): number | undefined => {
+		const startedAt = entry.startedAtMs ?? Date.parse(entry.startTime)
+		return Number.isFinite(startedAt) ? Math.floor(startedAt / 1_000) * 1_000 : undefined
+	}
+	const root = rootPid === undefined ? undefined : live.get(rootPid)
+	const rootStartedAt = root ? startSecond(root) : undefined
+	const rootAccepted =
+		rootPid === undefined ||
+		known.has(rootPid) ||
+		rootNotBeforeMs === undefined ||
+		(rootStartedAt !== undefined && rootStartedAt >= rootNotBeforeMs)
+	if (rootPid !== undefined && rootGroupOwned && (rootAccepted || root === undefined)) {
+		for (const entry of live.values()) {
+			if (entry.pgid !== rootPid) continue
+			const entryStartedAt = startSecond(entry)
+			if (
+				rootAccepted ||
+				(rootNotBeforeMs !== undefined && entryStartedAt !== undefined && entryStartedAt >= rootNotBeforeMs)
+			)
+				remember(entry)
+		}
+	}
+	if (rootPid !== undefined && rootAccepted) {
 		if (root && remember(root)) {
 			const children = new Map<number, CommandProcessEntry[]>()
 			for (const entry of live.values()) {
@@ -364,6 +421,7 @@ export function createCommandProcessLifecycleOperations(
 	const platform = options.platform ?? process.platform
 	const supported = platform === "darwin" || platform === "linux"
 	const pollMs = options.pollMs ?? DEFAULT_POLL_MS
+	const slowPollMs = Math.max(1_000, options.pollMs ?? DEFAULT_SLOW_POLL_MS)
 	const settleMs = options.settleMs ?? DEFAULT_SETTLE_MS
 	const cleanupTimeoutMs = options.cleanupTimeoutMs ?? DEFAULT_CLEANUP_TIMEOUT_MS
 	const scanTimeoutMs = options.scanTimeoutMs ?? DEFAULT_SCAN_TIMEOUT_MS
@@ -378,11 +436,15 @@ export function createCommandProcessLifecycleOperations(
 			}
 			const owner = randomUUID()
 			const known = new Map<number, CommandProcessEntry>()
+			const environmentPids = new Set<number>()
+			const observationStartedAt = Date.now()
+			const commandStartedAt = observationStartedAt
 			const executionAbort = new AbortController()
 			let temporaryDirectory: string | undefined
 			let pidFile: string | undefined
 			let rootPid: number | undefined
 			let observing = true
+			let everOwned = false
 			let enumerationFailed = false
 			const identityUnverified = new Set<number>()
 			let cleanupTimedOut = false
@@ -397,11 +459,14 @@ export function createCommandProcessLifecycleOperations(
 						wakeObservation = undefined
 						resolve()
 					}
-					timer = setTimeout(complete, pollMs)
+					timer = setTimeout(
+						complete,
+						Date.now() - observationStartedAt < POLL_BACKOFF_AFTER_MS ? pollMs : slowPollMs,
+					)
 					wakeObservation = complete
 				})
 			const defaultSnapshot = async (): Promise<CommandProcessSnapshot> => {
-				const result = await within(scanProcesses(owner, platform, scanTimeoutMs), scanTimeoutMs)
+				const result = await within(scanProcesses(owner, platform, scanTimeoutMs, environmentPids), scanTimeoutMs)
 				return result === timedOut ? { entries: [], markedIds: new Set<number>(), complete: false } : result
 			}
 			const snapshot = async (): Promise<Map<number, CommandProcessEntry>> => {
@@ -415,7 +480,14 @@ export function createCommandProcessLifecycleOperations(
 				}
 				const current = await (options.snapshot ?? defaultSnapshot)(owner)
 				if (!current.complete) enumerationFailed = true
-				const owned = ownedEntries(current, rootPid, known, options.processGroup === "owned")
+				const owned = ownedEntries(
+					current,
+					rootPid,
+					known,
+					options.processGroup === "owned",
+					Math.floor(commandStartedAt / 1_000) * 1_000,
+				)
+				if (owned.size > 0) everOwned = true
 				if (rootPid !== undefined && current.complete && !liveEntries(current).has(rootPid)) requestCleanup?.()
 				return owned
 			}
@@ -467,9 +539,14 @@ export function createCommandProcessLifecycleOperations(
 					try {
 						if ((await within(observationLoop, remaining())) === timedOut) cleanupTimedOut = true
 						const before = await capture()
+						if (!everOwned && before?.size === 0) {
+							if (cleanupTimedOut) return { status: "uncertain", reason: "cleanup-timeout" }
+							if (enumerationFailed) return { status: "uncertain", reason: "enumeration-failed" }
+							return { status: "clean" }
+						}
 						if (before) {
 							await signal(before.values(), "SIGTERM")
-							await delay(Math.min(settleMs, remaining()))
+							if (signalled) await delay(Math.min(settleMs, remaining()))
 						}
 						const during = await capture()
 						if (during) {
@@ -478,12 +555,12 @@ export function createCommandProcessLifecycleOperations(
 								"SIGTERM",
 							)
 							await signal(during.values(), "SIGKILL")
-							await delay(Math.min(settleMs, remaining()))
+							if (signalled) await delay(Math.min(settleMs, remaining()))
 						}
 						let after = await capture()
 						if (after?.size) {
 							await signal(after.values(), "SIGKILL")
-							await delay(Math.min(settleMs, remaining()))
+							if (signalled) await delay(Math.min(settleMs, remaining()))
 							after = await capture()
 						}
 						if (cleanupTimedOut) return { status: "uncertain", reason: "cleanup-timeout" }
@@ -519,12 +596,14 @@ export function createCommandProcessLifecycleOperations(
 				} catch {
 					enumerationFailed = true
 				}
-				const ownedCommand = pidFile ? `printf '%s\\n' "$$" > ${shellQuote(pidFile)}\n${command}` : command
+				const commandWithOwner = `export ${COMMAND_OWNER_ENV}=${shellQuote(owner)}\n${command}`
+				const ownedCommand = pidFile
+					? `printf '%s\\n' "$$" > ${shellQuote(pidFile)}\n${commandWithOwner}`
+					: commandWithOwner
 				try {
 					return await operations.exec(ownedCommand, cwd, {
 						...execOptions,
 						signal: executionAbort.signal,
-						env: { ...(execOptions.env ?? process.env), [COMMAND_OWNER_ENV]: owner },
 					})
 				} finally {
 					cleanupObservation = await terminate()

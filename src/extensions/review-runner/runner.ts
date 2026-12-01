@@ -159,7 +159,7 @@ function mergeReviewRunResults(initial: RunResult, wrapUp: RunResult): RunResult
 }
 
 function lifecycleOperations() {
-	return createCommandProcessLifecycleOperations(createLocalBashOperations())
+	return createCommandProcessLifecycleOperations(createLocalBashOperations(), { processGroup: "owned" })
 }
 
 /** Standard Bash with generic descendant lifecycle ownership, scoped to this
