@@ -268,6 +268,14 @@ Limits of this mode:
 - A name that the proxy can resolve but local DNS cannot is only checked by
   the hostname rules. Its real address is not checked.
 - What the proxy itself can reach is decided by the proxy, not by kimchi.
+  Proxy operators should block loopback, link-local (including cloud
+  metadata) and private network ranges at the proxy. Only the proxy sees
+  the address it finally connects to.
+
+Local DNS failure does not block the fetch. Failing closed would break
+networks where only the proxy can resolve names. It would also not close
+the gap above, because the proxy resolves the name again even when local
+DNS answers.
 
 Use `NO_PROXY` for targets that should be dialed directly. Direct targets get
 the full check and DNS pinning.
