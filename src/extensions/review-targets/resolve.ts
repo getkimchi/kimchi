@@ -256,6 +256,46 @@ async function writeAnchorMap(contextDir: string, contents: unknown): Promise<st
 	return writeReviewContextFile(contextDir, "commentable-lines.json", `${JSON.stringify(contents, null, 2)}\n`)
 }
 
+const REMOTE_BASE_FETCH_TIMEOUT_MS = 60_000
+
+async function refreshRemoteBase(
+	root: string,
+	ref: string | undefined,
+	baseSha: string,
+	fallbackRemote: string | undefined,
+	configuredRemotes: string[],
+	options: ResolveReviewTargetOptions,
+): Promise<void> {
+	if (!ref?.startsWith("refs/remotes/")) return
+	const remote = remoteFromRef(ref, configuredRemotes) ?? fallbackRemote
+	if (!remote) return
+	let branch = ref.slice(`refs/remotes/${remote}/`.length)
+	if (branch === "HEAD")
+		branch = (await symbolicRef(root, ref, options.signal))?.slice(`refs/remotes/${remote}/`.length) ?? branch
+	if (!branch || branch === "HEAD") return
+	const targetRef = `refs/remotes/${remote}/${branch}`
+	const timeout = AbortSignal.timeout(REMOTE_BASE_FETCH_TIMEOUT_MS)
+	const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
+	try {
+		await gitText(
+			root,
+			["fetch", "--no-tags", "--no-recurse-submodules", remote, `+refs/heads/${branch}:${targetRef}`],
+			{
+				signal,
+				lazyFetch: true,
+			},
+		)
+	} catch (error) {
+		if (options.signal?.aborted) throw error
+		const commitDate = await gitText(root, ["show", "-s", "--format=%cI", baseSha], {
+			signal: options.signal,
+		}).catch(() => "an unknown date")
+		options.onWarning?.(
+			`Could not refresh base ${targetRef}; using the local ref from ${commitDate}, which may be stale.`,
+		)
+	}
+}
+
 async function comparison(
 	root: string,
 	request: BranchReviewRequest,
@@ -318,14 +358,24 @@ async function comparison(
 	}
 	if (!baseRef) throw new ReviewTargetError("base_required", "Supply --base <ref> explicitly.")
 	const baseRevision = await resolveTargetRevision(root, baseRef, "base", options.signal)
+	const baseDisplayRef =
+		baseSuggestion?.resolvedRef ??
+		(baseRevision.ref.startsWith("refs/remotes/") && baseRevision.ref.endsWith("/HEAD")
+			? await symbolicRef(root, baseRevision.ref, options.signal)
+			: undefined)
+	await refreshRemoteBase(
+		root,
+		baseDisplayRef ?? baseRevision.ref,
+		baseRevision.commitSha,
+		remote.name,
+		remote.configured,
+		options,
+	)
+	const refreshedBaseRevision = await resolveTargetRevision(root, baseRevision.ref, "base", options.signal)
 	return {
-		baseRef: baseRevision.ref,
-		baseDisplayRef:
-			baseSuggestion?.resolvedRef ??
-			(baseRevision.ref.startsWith("refs/remotes/") && baseRevision.ref.endsWith("/HEAD")
-				? await symbolicRef(root, baseRevision.ref, options.signal)
-				: undefined),
-		baseSha: await mergeBase(root, baseRevision.commitSha, tipSha, options.signal),
+		baseRef: refreshedBaseRevision.ref,
+		baseDisplayRef,
+		baseSha: await mergeBase(root, refreshedBaseRevision.commitSha, tipSha, options.signal),
 		tipSha,
 		source: request.base !== undefined ? "explicit" : (baseSuggestion?.source ?? "explicit"),
 	}

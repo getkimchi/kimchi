@@ -492,6 +492,85 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 		expect(choices.choices[1].requiresExplicitBase).toBe(false)
 	})
 
+	it("refreshes the inferred remote base with a narrow refspec before pinning", async () => {
+		const base = initialize()
+		const upstream = join(sandbox, "upstream.git")
+		git(sandbox, "init", "--bare", upstream)
+		git(repo, "remote", "add", "origin", upstream)
+		git(repo, "push", "--set-upstream", "origin", "main")
+		git(repo, "fetch", "origin")
+		const advanced = join(sandbox, "advanced")
+		git(sandbox, "clone", upstream, advanced)
+		git(advanced, "checkout", "-B", "main", "origin/main")
+		git(advanced, "config", "user.name", "Upstream Fixture")
+		git(advanced, "config", "user.email", "upstream@example.invalid")
+		write(advanced, "upstream.txt", "upstream advanced\n")
+		git(advanced, "add", "upstream.txt")
+		git(advanced, "commit", "-m", "advance upstream")
+		const advancedSha = git(advanced, "rev-parse", "HEAD")
+		git(advanced, "push", "origin", "main")
+		// Cut the feature from the new remote commit without advancing origin/main.
+		git(repo, "fetch", "origin", "+refs/heads/main:refs/kimchi-review-test/advanced-base")
+		git(repo, "checkout", "-b", "feature", advancedSha)
+		git(repo, "update-ref", "-d", "refs/kimchi-review-test/advanced-base")
+		git(repo, "update-ref", "refs/remotes/origin/main", base)
+		write(repo, "feature.txt", "feature\n")
+		git(repo, "add", "feature.txt")
+		git(repo, "commit", "-m", "feature")
+		const feature = git(repo, "rev-parse", "HEAD")
+		expect(git(repo, "rev-parse", "origin/main")).toBe(base)
+
+		const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim()
+		const bin = join(sandbox, "instrumented-bin")
+		mkdirSync(bin)
+		const log = join(sandbox, "git-invocations.log")
+		writeFileSync(join(bin, "git"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "$REVIEW_GIT_LOG"\nexec "${realGit}" "$@"\n`)
+		chmodSync(join(bin, "git"), 0o755)
+		vi.stubEnv("PATH", `${bin}:${process.env.PATH ?? ""}`)
+		vi.stubEnv("REVIEW_GIT_LOG", log)
+		const onWarning = vi.fn()
+		const target = await resolve(parseReviewTargetArgs(["feature"]) as ExplicitReviewRequest, { onWarning })
+
+		expect(git(repo, "rev-parse", "origin/main")).toBe(advancedSha)
+		expect(target.scope.pinned.baseSha).toBe(advancedSha)
+		expect(target.scope.pinned.headSha).toBe(feature)
+		expect(target.scope.refs.resolvedBase).toBe("refs/remotes/origin/main")
+		expect(git(repo, "diff", "--name-only", `${target.scope.pinned.baseSha}..${target.scope.pinned.headSha}`)).toBe(
+			"feature.txt",
+		)
+		expect(onWarning).not.toHaveBeenCalled()
+		const invocations = readFileSync(log, "utf8")
+		expect(invocations).toContain(
+			"fetch --no-tags --no-recurse-submodules origin +refs/heads/main:refs/remotes/origin/main",
+		)
+		expect(invocations).not.toContain("+refs/heads/feature:")
+		await target.cleanup()
+	})
+
+	it("warns once with the local base date and proceeds when the base refresh fails", async () => {
+		const base = initialize()
+		const upstream = join(sandbox, "upstream.git")
+		git(sandbox, "init", "--bare", upstream)
+		git(repo, "remote", "add", "origin", upstream)
+		git(repo, "push", "--set-upstream", "origin", "main")
+		git(repo, "fetch", "origin")
+		git(repo, "checkout", "-b", "feature")
+		write(repo, "feature.txt", "feature\n")
+		git(repo, "add", "feature.txt")
+		git(repo, "commit", "-m", "feature")
+		renameSync(upstream, `${upstream}-offline`)
+		const baseDate = git(repo, "show", "-s", "--format=%cI", base)
+		const onWarning = vi.fn()
+
+		const target = await resolve(parseReviewTargetArgs(["feature"]) as ExplicitReviewRequest, { onWarning })
+
+		expect(target.scope.pinned.baseSha).toBe(base)
+		expect(onWarning).toHaveBeenCalledExactlyOnceWith(
+			`Could not refresh base refs/remotes/origin/main; using the local ref from ${baseDate}, which may be stale.`,
+		)
+		await target.cleanup()
+	})
+
 	it("infers a local main base and requires a choice when no conventional base exists", async () => {
 		initialize()
 		git(repo, "checkout", "-b", "feature")

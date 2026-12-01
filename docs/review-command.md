@@ -24,10 +24,21 @@ parse normally.
 A bare branch uses a local or remote-tracking branch directly. An unknown bare
 name is fetched once with a narrow head-to-tracking refspec. Different local
 and remote tips show ahead/behind counts in the TUI; ACP and print sessions must
-disambiguate them with `--prefer local` or `--prefer remote`. GitHub PR URLs and
-GitLab MR URLs, including nested groups and self-hosted GitLab, may be used
-inside or outside a checkout. Completions use the same target grammar and keep
-the complete command text when an option or branch is selected.
+disambiguate them with `--prefer local` or `--prefer remote`. Local branch heads
+are not fetched merely because they have a configured remote.
+
+After a remote-tracking base is selected—whether explicit, inferred from remote
+HEAD/main/master, or chosen interactively—the resolver fetches only that branch,
+with the run's cancellation signal and a 60-second bound. After a successful
+refresh, the tracking ref is resolved again before computing the merge base, so
+a stale pre-fetch SHA cannot survive into the pinned comparison. A failed
+refresh continues with the existing local ref and emits one warning containing
+its commit date so staleness is explicit. Local bases are not fetched, and
+working-tree comparisons keep their usual HEAD base.
+
+GitHub PR URLs and GitLab MR URLs, including nested groups and self-hosted
+GitLab, may be used inside or outside a checkout. Completions use the same target
+grammar and keep the complete command text when an option or branch is selected.
 
 PR/MR metadata comes from `gh` or `glab`. A missing CLI or unusable
 authentication falls back to the unauthenticated public provider API with a
