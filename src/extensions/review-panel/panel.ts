@@ -422,8 +422,10 @@ class OrchestrationDriver {
 	private completionCursor = 0
 	private readonly completionWaiters = new Set<() => void>()
 	private orchestratorSessionId: string | undefined
+	private nextFollowUpId = 1
 
 	constructor(private readonly options: OrchestrationDriverOptions) {
+		this.nextFollowUpId = this.options.orchestration.orchestrationState.followUps.length + 1
 		this.reserveTriggered = new Promise<void>((resolveReserve) => {
 			this.notifyReserve = resolveReserve
 		})
@@ -438,19 +440,37 @@ class OrchestrationDriver {
 				})
 			: this.runOrchestrator()
 		this.active.set("orchestrator", orchestratorRun)
+		let orchestrator!: { result?: ReviewAgentResult; error?: string }
 		try {
 			await Promise.race([orchestratorRun, this.reserveTriggered])
 			if (this.reservePromise) await this.reservePromise
 			else await orchestratorRun
+			orchestrator = await orchestratorRun
+			if (orchestrator.error && !this.reserveStarted) {
+				if (
+					!this.options.resume &&
+					!this.lensWorkersStarted &&
+					!this.options.orchestration.orchestrationState.lensesStarted
+				) {
+					await this.startLenses(
+						this.options.orchestration.setupState.worktrees.map((worktree) => ({
+							worktree: worktree.worktree,
+							status: this.options.execute ? "skipped" : "static",
+							note: this.options.execute
+								? "The orchestrator stopped before setup was reported; coordinator setup did not run. Continue best effort from the checked-out revision."
+								: "Static read-only review; the orchestrator stopped before setup was reported.",
+						})),
+					)
+				}
+				if (this.lensWorkersStarted) {
+					await Promise.race([this.allLenses, this.reserveTriggered])
+					if (this.reservePromise) await this.reservePromise
+				}
+			}
 		} finally {
 			if (this.reserveTimer) clearTimeout(this.reserveTimer)
 			if (this.cutoffTimer) clearTimeout(this.cutoffTimer)
 			this.options.signal?.removeEventListener("abort", this.abort)
-		}
-		const orchestrator = await orchestratorRun
-		if (orchestrator.error && this.lensWorkersStarted && !this.reserveStarted) {
-			await Promise.race([this.allLenses, this.reserveTriggered])
-			if (this.reservePromise) await this.reservePromise
 		}
 		this.options.setPhase("reconciling")
 		this.options.onProgress?.(progressFor(this.options.store.state, "reconciling"))
@@ -728,6 +748,13 @@ class OrchestrationDriver {
 			)
 			return { done: pending.length === 0, pending: pending.map((lens) => lens.id), results }
 		}
+		if (!this.options.orchestration.orchestrationState.lensesStarted) {
+			return {
+				...take(),
+				started: false,
+				hint: "No lens has started. Call start_lenses before wait_for_lenses.",
+			}
+		}
 		if (
 			this.completionCursor < this.completed.length ||
 			this.options.store.state.lenses.every((lens) => this.publishedLenses.has(lens.writer))
@@ -748,10 +775,10 @@ class OrchestrationDriver {
 	}
 
 	private async startFollowUp(prompt: string, revision: "head" | "base"): Promise<unknown> {
-		const state = this.options.orchestration.orchestrationState
 		if (this.reserveStarted) throw new Error("The review reserve has begun; no new follow-up may start.")
-		if (state.followUps.length >= 3) throw new Error("At most three follow-ups may run during a review.")
-		const id = `follow-up-${state.followUps.length + 1}`
+		if (this.nextFollowUpId > 3) throw new Error("At most three follow-ups may run during a review.")
+		const id = `follow-up-${this.nextFollowUpId}`
+		this.nextFollowUpId += 1
 		const worktree = await this.options.runner.worktrees.getWorktree(id, { kind: "follow-up", revision })
 		await this.options.orchestration.updateOrchestration((current) => {
 			current.phase = "follow-ups"
@@ -1005,6 +1032,7 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 		concurrency: selection.slotCount,
 		execute: options.execute,
 		rootDir: options.rootDir,
+		signal: options.signal,
 		spawnAgent: options.spawnAgent,
 	})
 	try {
@@ -1092,6 +1120,10 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 	let phase: ReviewPanelPhase = "reserve"
 	const store = await ReviewPanelStateStore.load(outputDir, (state) => options.onProgress?.(progressFor(state, phase)))
 	await assertReviewPanelIdentity(store.state, options.expected)
+	const orchestration = await ReviewOrchestrationStore.recover(outputDir, {
+		execute: options.execute === true,
+		lensesStarted: store.state.lenses.some((lens) => lens.status !== "queued"),
+	})
 	await rescanAllWriters(store, outputDir)
 	await store.update((state) => {
 		for (const lens of state.lenses) {
@@ -1101,7 +1133,6 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 			}
 		}
 	})
-	const orchestration = await ReviewOrchestrationStore.load(outputDir)
 	await orchestration.updateOrchestration((state) => {
 		for (const followUp of state.followUps) if (followUp.status === "running") followUp.status = "cancelled"
 	})
@@ -1115,6 +1146,7 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 		concurrency: 1,
 		execute: options.execute,
 		rootDir: options.rootDir,
+		signal: options.signal,
 		spawnAgent: options.spawnAgent,
 	})
 	try {
@@ -1135,12 +1167,7 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 				state.orchestrator.status = "running"
 				state.execute = options.execute === true
 			})
-			const resumeWorktrees = [
-				{ id: "orchestrator", path: worktree.path },
-				...orchestration.setupState.worktrees
-					.filter((entry) => entry.worktree !== "orchestrator")
-					.map((entry) => ({ id: entry.worktree, path: entry.path })),
-			]
+			const resumeWorktrees = [{ id: "orchestrator", path: worktree.path }]
 			await orchestration.updateSetup((state) => {
 				state.worktrees = resumeWorktrees.map((entry) => ({
 					worktree: entry.id,

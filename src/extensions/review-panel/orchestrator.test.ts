@@ -1,5 +1,41 @@
 import { describe, expect, it } from "vitest"
+import { createExtensionApi } from "../__mocks__/extension-api.js"
+import type { ResolvedReviewTarget } from "../review-targets/types.js"
+import {
+	buildReviewOrchestratorPrompt,
+	createReviewOrchestratorExtension,
+	WAIT_FOR_LENSES_TOOL,
+} from "./orchestrator.js"
 import { reviewSetupCutoff } from "./panel.js"
+
+describe("review orchestrator tools", () => {
+	it("uses the maximum wait by default to avoid spending turns polling", async () => {
+		const { api, getRegisteredTool } = createExtensionApi()
+		let timeout: number | undefined
+		createReviewOrchestratorExtension({
+			startLenses: async () => ({}),
+			waitForLenses: async (timeoutSeconds) => {
+				timeout = timeoutSeconds
+				return {}
+			},
+			startFollowUp: async () => ({}),
+		})(api)
+
+		await getRegisteredTool(WAIT_FOR_LENSES_TOOL).execute("wait-1", {}, undefined, undefined, {} as never)
+
+		expect(timeout).toBe(300)
+	})
+
+	it("states the wait timeout behavior in the orchestrator prompt", () => {
+		const target = {
+			scope: { pinned: { baseSha: "base", headSha: "head" }, contextDir: "review-context" },
+		} as ResolvedReviewTarget
+		const prompt = buildReviewOrchestratorPrompt({ target, execute: true, worktrees: [] })
+
+		expect(prompt).toContain("wait_for_lenses waits up to 300 seconds by default")
+		expect(prompt).toContain("returns immediately with a start_lenses hint when no lens has started")
+	})
+})
 
 describe("review setup cutoff", () => {
 	const headroom = 5_000

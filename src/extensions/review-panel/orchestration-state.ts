@@ -109,6 +109,42 @@ export class ReviewOrchestrationStore {
 		return new ReviewOrchestrationStore(outputDir, setup, orchestration)
 	}
 
+	/** Recover the small crash window between panel.json and durable worktree metadata. */
+	static async recover(
+		outputDir: string,
+		options: { execute: boolean; lensesStarted: boolean },
+	): Promise<ReviewOrchestrationStore> {
+		const [setup, savedOrchestration] = await Promise.all([
+			readReviewSetupState(outputDir),
+			readReviewOrchestrationState(outputDir),
+		])
+		if (setup && savedOrchestration) return ReviewOrchestrationStore.load(outputDir)
+		const recoveredSetup: ReviewSetupState = setup ?? {
+			schema_version: REVIEW_SETUP_STATE_VERSION,
+			startedAt: 0,
+			cutoffFired: false,
+			worktrees: [],
+		}
+		const recoveredOrchestration: ReviewOrchestrationState = savedOrchestration ?? {
+			schema_version: REVIEW_ORCHESTRATION_STATE_VERSION,
+			phase: "failed",
+			execute: options.execute,
+			lensesStarted: options.lensesStarted,
+			orchestrator: { id: "orchestrator", status: "cancelled", worktreePath: "" },
+			followUps: [],
+			suiteOutcome: { status: "not_run", note: "No orchestrator test outcome was recovered after a crash." },
+			unresolvedQuestions: [],
+			resolvedEnvironmentGaps: [],
+		}
+		await Promise.all([
+			...(setup ? [] : [writeReviewJson(reviewPanelPaths(outputDir).setupPath, recoveredSetup)]),
+			...(savedOrchestration
+				? []
+				: [writeReviewJson(reviewPanelPaths(outputDir).orchestrationPath, recoveredOrchestration)]),
+		])
+		return new ReviewOrchestrationStore(outputDir, recoveredSetup, recoveredOrchestration)
+	}
+
 	get setupState(): ReviewSetupState {
 		return this.setup
 	}

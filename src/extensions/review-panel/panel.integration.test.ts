@@ -903,6 +903,145 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect((await readReviewAgentMetrics(outputDir)).filter((metric) => metric.role === "orchestrator")).toHaveLength(1)
 	})
 
+	it("still runs lenses when the orchestrator stops before start_lenses", async () => {
+		const script: PanelScript = (call) =>
+			call.agent === "orchestrator" ? { text: "I answer in prose and stop." } : defaultScript(call)
+		const { ctx, requests } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		expect(requests.filter((request) => request.agent !== "orchestrator").length).toBeGreaterThan(0)
+		expect(result.findings).toHaveLength(1)
+		expect(result.state.reconciliation.status).toBe("fallback")
+		expect((await readReviewSetupState(outputDir))?.worktrees.find((entry) => entry.worktree === "spec")).toMatchObject({
+			status: "skipped",
+			note: expect.stringContaining("before setup"),
+		})
+	})
+
+	it("honours abort while lenses finish after an orchestrator failure", async () => {
+		const controller = new AbortController()
+		const script: PanelScript = (call) => {
+			if (call.agent === "orchestrator")
+				return call.turn === 1 ? nextOrchestratorStep(call) : { text: "orchestrator gave up" }
+			const turn = defaultScript(call)
+			return call.turn === 1 ? { ...turn, delayMs: 4000 } : turn
+		}
+		const { ctx } = await scriptedContext(script)
+		const started = Date.now()
+		setTimeout(() => controller.abort(new Error("Escape")), 800)
+		await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				signal: controller.signal,
+				cancellationGraceMs: 200,
+				submitGraceMs: 200,
+			}),
+		)
+		expect(Date.now() - started).toBeLessThan(2500)
+	})
+
+	it("gives parallel start_follow_up calls distinct ids", async () => {
+		let launched = false
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: () => {
+					if (launched) return undefined
+					launched = true
+					return {
+						toolCalls: [
+							{ name: "start_follow_up", arguments: { prompt: "FOLLOW_UP_TEST 1\nCheck head.", revision: "head" } },
+							{ name: "start_follow_up", arguments: { prompt: "FOLLOW_UP_TEST 2\nCheck base.", revision: "base" } },
+						],
+					}
+				},
+			})
+		}
+		const { ctx } = await scriptedContext(script)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const followUps = (await readReviewOrchestrationState(outputDir))?.followUps ?? []
+		expect(new Set(followUps.map((followUp) => followUp.id)).size).toBe(followUps.length)
+		expect(followUps.every((followUp) => followUp.status !== "running")).toBe(true)
+	})
+
+	it("does not steer the orchestrator as stalled during a long follow-up", async () => {
+		let launched = false
+		const script: PanelScript = (call) => {
+			if (call.agent.startsWith("follow-up")) {
+				const turn = defaultScript(call)
+				return call.turn === 1 ? { ...turn, delayMs: 12_500 } : turn
+			}
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: () => {
+					if (launched) return undefined
+					launched = true
+					return {
+						toolCalls: [
+							{ name: "start_follow_up", arguments: { prompt: "FOLLOW_UP_TEST 1\nCheck head.", revision: "head" } },
+						],
+					}
+				},
+			})
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				agent: { maxTurns: 20, maxDuration: 60, inactivityTimeout: 1000 },
+			}),
+		)
+		const orchestrator = requests.filter((request) => request.agent === "orchestrator").at(-1)
+		const stallSteers = JSON.stringify(orchestrator?.context.messages).match(/appear to be stalled/g) ?? []
+		expect(stallSteers.length).toBe(0)
+	}, 60_000)
+
+	it("can wrap up a panel whose orchestration sidecars were never written", async () => {
+		const { ctx } = await scriptedContext(defaultScript)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const store = await ReviewPanelStateStore.load(outputDir)
+		await store.update((state) => {
+			state.reconciliation = {
+				status: "fallback",
+				reason: "Deterministic fallback checkpoint; semantic reconciliation is pending.",
+			}
+		})
+		await store.close()
+		rmSync(reviewPanelPaths(outputDir).setupPath)
+		rmSync(reviewPanelPaths(outputDir).orchestrationPath)
+		await expect(
+			wrapUpReviewPanel({
+				ctx,
+				pi: createExtensionApi().api,
+				outputDir,
+				rootDir: join(sandbox, "resume-worktrees"),
+				execute: true,
+			}),
+		).resolves.toBeDefined()
+	})
+
+	it("returns immediately with a start_lenses hint when no lens has started", async () => {
+		let waitStartedAt = 0
+		let waitReturnedAt = 0
+		let earlyResult: unknown
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) {
+				waitStartedAt = Date.now()
+				return { toolCalls: [{ name: "wait_for_lenses", arguments: { timeout_seconds: 2 } }] }
+			}
+			if (call.turn === 2) {
+				waitReturnedAt = Date.now()
+				earlyResult = toolJson(call.context, "wait_for_lenses").at(-1)
+				return nextOrchestratorStep({ ...call, turn: 1 })
+			}
+			return nextOrchestratorStep(call)
+		}
+		const { ctx } = await scriptedContext(script)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		expect(earlyResult).toMatchObject({ started: false, hint: expect.stringContaining("start_lenses") })
+		expect(waitReturnedAt - waitStartedAt).toBeLessThan(1000)
+	})
+
 	it("uses deterministic candidates when the orchestrator fails", async () => {
 		const script: PanelScript = (call) => {
 			if (call.agent === "orchestrator")
@@ -929,9 +1068,14 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		})
 		await store.close()
 		const sessionFile = (await readReviewOrchestrationState(outputDir))?.orchestrator.sessionFile
+		const deletedLensPath = (await readReviewSetupState(outputDir))?.worktrees.find(
+			(entry) => entry.worktree === "spec",
+		)?.path
 		expect(sessionFile).toBeDefined()
+		expect(deletedLensPath).toBeDefined()
 		const requestCount = requests.length
 		const resumeDurations: Array<number | undefined> = []
+		let resumePrompt = ""
 		const resumed = await wrapUpReviewPanel({
 			ctx,
 			pi: createExtensionApi().api,
@@ -940,6 +1084,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			execute: true,
 			spawnAgent: ({ ctx: parent, type, prompt, options }) => {
 				resumeDurations.push(options.maxDuration)
+				resumePrompt = prompt
 				return runAgent(parent, type, prompt, options)
 			},
 		})
@@ -950,6 +1095,8 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(resume?.agent).toBe("orchestrator")
 		expect(JSON.stringify(resume?.context.messages)).toContain("crash resume")
 		expect(JSON.stringify(resume?.context.messages)).toContain("1 candidates are durable")
+		expect(resumePrompt).not.toContain(deletedLensPath)
+		expect(resumePrompt).toContain("lens worktree paths in earlier messages were deleted")
 		const orchestration = await readReviewOrchestrationState(outputDir)
 		expect(orchestration?.orchestrator.sessionFile).toBe(sessionFile)
 		expect(resumeDurations).toEqual([0])

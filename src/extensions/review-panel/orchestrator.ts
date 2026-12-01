@@ -71,7 +71,7 @@ export function createReviewOrchestratorExtension(hooks: ReviewOrchestratorToolH
 			async execute(_id, params) {
 				const release = holdAgentWorkerInactivity()
 				try {
-					return textResult(await hooks.waitForLenses(params.timeout_seconds ?? 30))
+					return textResult(await hooks.waitForLenses(params.timeout_seconds ?? 300))
 				} finally {
 					release()
 				}
@@ -87,7 +87,12 @@ export function createReviewOrchestratorExtension(hooks: ReviewOrchestratorToolH
 				revision: Type.Union([Type.Literal("head"), Type.Literal("base")]),
 			}),
 			async execute(_id, params) {
-				return textResult(await hooks.startFollowUp(params.prompt, params.revision))
+				const release = holdAgentWorkerInactivity()
+				try {
+					return textResult(await hooks.startFollowUp(params.prompt, params.revision))
+				} finally {
+					release()
+				}
 			},
 		})
 	}
@@ -113,13 +118,13 @@ Resources available to this review: ${resources.cpus} ${resources.cpus === 1 ? "
 Worktrees checked out by the coordinator, with each agent's owned scratch directory beside its checkout:
 ${worktrees}
 Use your orchestrator scratch directory for temporary scripts and captured output. Each lens or follow-up uses only its own scratch directory; the coordinator removes these directories with their worktrees.
-${options.resume ? `This is a crash resume of your persisted session. ${options.candidateCount ?? 0} candidates are durable. Previous background Bash processes did not survive; decide whether to rerun relevant tests. Lens work that had not completed was cancelled and will not be restarted. New worktree paths above supersede paths in earlier messages. ` : ""}${
+${options.resume ? `This is a crash resume of your persisted session. ${options.candidateCount ?? 0} candidates are durable. Previous background Bash processes did not survive; decide whether to rerun relevant tests. Lens work that had not completed was cancelled and will not be restarted. Only the orchestrator worktree was recreated; lens worktree paths in earlier messages were deleted. ` : ""}${
 	execute
 		? "Set up each lens worktree only to minimum lens readiness, installing just what focused lens checks need with ordinary tools and permissions. Use the resource figures above to pace setup: set up worktrees one at a time when memory is under ~4 GiB, otherwise a few at a time. Work out the minimum steps in your own orchestrator worktree and repeat them as needed. Skip setup that clearly cannot work and record why. A quick focused check is optional, not a gate. Call start_lenses as soon as lens worktrees are minimally ready or setup is clearly impossible; do not delay them for optional integration setup, and every lens runs best effort regardless of its note. Each note must include any shared artifact paths and exact commands the lens may use, plus the integration checks you own; lenses may read or execute shared artifacts named by their note. After start_lenses, run orchestrator-owned integration verification in YOUR worktree as background Bash: scoped build/tests relevant to the change by default, including any builds or full selfchecks the change needs. Run the full test suite only for a stated cross-cutting reason. Write complete output to a file once and inspect that file instead of rerunning. Do not wait synchronously for long tests: use the ordinary bash handoff and bash_control while reviewing lens results."
 		: "This is a static/read-only review selected by the trust decision. Do not run setup, install, builds, tests, reproductions, or other commands. Call start_lenses immediately with static notes. Review evidence read-only; your follow-ups are read-only too."
 }
 ${execute ? `${REVIEW_COMMAND_EXIT_STATUS_PROMPT} ${REVIEW_PROBE_SAFETY_PROMPT}` : ""}
-Use wait_for_lenses until every lens has returned. It returns findings, reports, and environment gaps and may return early. Lenses never see your context or each other's context; judge their evidence independently. Check whether findings make sense, their reproductions are credible, findings contradict each other or relevant test results, and any material area remains uncovered.
+Use wait_for_lenses until every lens has returned. When called without timeout_seconds, wait_for_lenses waits up to 300 seconds by default (the maximum), returns findings, reports, and environment gaps, and may return early with completed results. The wait_for_lenses tool returns immediately with a start_lenses hint when no lens has started. Lenses never see your context or each other's context; judge their evidence independently. Check whether findings make sense, their reproductions are credible, findings contradict each other or relevant test results, and any material area remains uncovered.
 You may use start_follow_up at most ${options.followUpsRemaining ?? 3} more time(s), for a total cap of three including earlier attempts. Write each follow-up's complete prompt: the focused question, relevant findings/failures, setup steps that worked, and the evidence/reproduction required. Choose head or base deliberately. The follow-up sets up from your steps with ordinary tools and submits candidates like a lens. Leave unconfirmed claims out or list them as unresolved.
 Finally call ${REVIEW_RECONCILIATION_TOOL}; do not call submit_finding, submit_summary, or submit_reply. Its existing schema and validation are authoritative. Every candidate must have exactly one retained/merged/rejected decision. Use \`retained\` only for single-candidate findings; every candidate in a multi-candidate finding must be \`merged\`, including the first. For each finding, give id, candidate_ids (best-supported first), title, and priority; omit path, line, description, explanation, suggestion, and type to copy them from the first listed candidate. Title and priority may be rewritten. A merged finding may supply its own description, explanation, and/or suggestion that synthesizes all candidates' evidence and alternative fixes; omitted fields retain the copy-from-first default, and synthesized fields undergo the same field and anchor validation. A retained single-candidate finding may also replace those body fields when your evidence justifies a correction, such as verification contradicting a lens's unrun-check claim or an internally inconsistent suggested fix. Whenever a retained finding's description, explanation, or suggestion differs from its source candidate, include a short correction_reason explaining that evidence. Keep candidate_ids, path/line anchors, and all other preserved fields unchanged. Use schema_version "${REVIEW_RECONCILIATION_VERSION}". Include findings and decisions even when empty and thread replies within existing limits.
 Also include the optional orchestration object on this final submission, with summary (a concise accountable review summary), suite_outcome {status: "full" | "partial" | "not_run", note}, and unresolved_questions. The summary must not state finding counts or per-priority counts; the coordinator computes and prepends them. "full" means the chosen relevant command completed, whether it passed or failed; explain pass/fail and command scope in note. Use "pre-existing" only after executing the base and observing the same failure; otherwise write "not shown to be related" and name the evidence in suite_outcome.note. Optionally include resolved_environment_gaps with the stable gap IDs returned by wait_for_lenses for gaps your integration verification actually resolved; keep all other gaps unresolved. Environment gaps retain lens provenance and are collected with setup failures from saved notes and lens summaries.
