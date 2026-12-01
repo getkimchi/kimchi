@@ -273,7 +273,13 @@ describe("ACP review command", () => {
 				const state = JSON.parse(readFileSync(join(runsRoot, run, "state", "panel.json"), "utf8"))
 				expect(state.lenses[0].status).toBe("cancelled")
 				expect(state.coverage).toMatchObject({ status: "partial", unfinished_lenses: ["spec"] })
-				expect(JSON.stringify(fixture.client.extNotifications)).toContain("unfinished lenses: spec")
+				// Prompt completion does not wait for fire-and-forget UI notifications.
+				const { client } = fixture
+				await waitFor(
+					() => JSON.stringify(client.extNotifications),
+					(notifications) => notifications.includes("unfinished lenses: spec"),
+				)
+				expect(JSON.stringify(client.extNotifications)).toContain("unfinished lenses: spec")
 				expect(git(fixture.workDir, "for-each-ref", "--format=%(refname)", "refs/kimchi/review/snapshots/")).toBe("")
 				expect(git(fixture.workDir, "worktree", "list", "--porcelain")).not.toContain("kimchi-review-worktrees")
 			} finally {
