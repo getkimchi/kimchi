@@ -100,6 +100,7 @@ import {
 	markCredentialStale,
 	prepareCredentialForLogin,
 } from "../../credential-staleness.js"
+import { getForegroundJoinGate } from "../../extensions/agents/foreground-continuation.js"
 import { markDeclaredArtifactsEmitted } from "../../extensions/artifacts/declared-emissions.js"
 import {
 	observeDirectArtifactWrite,
@@ -565,7 +566,7 @@ export class KimchiAcpAgent {
 		const entry = this.sessions.get(notifiedSessionId)
 		const turn = entry?.turn
 		if (!entry || !turn?.planReviewHeld || turn.planReviewExecuting) return
-		this.finalizeHeldPlanReviewTurn(entry, turn)
+		this.finalizeHeldTurn(entry, turn)
 	})
 
 	/**
@@ -1946,6 +1947,20 @@ export class KimchiAcpAgent {
 				// resolution, the follow-up chained into this same prompt run
 				// (planReviewExecuting already true) and finalization proceeds below.
 				if (entry.turn.planReviewHeld && !entry.turn.planReviewExecuting) return
+				// A model can ignore the join reminder and end its chain. Owning the
+				// prompt does not give it permission to discard live foreground work:
+				// retain this TurnContext for the existing result-delivery wake.
+				// This is internal lifecycle state; plain clients receive no new
+				// notifications or run boundaries while the prompt remains open.
+				if (getForegroundJoinGate(entry.session.sessionManager)?.hasPending()) {
+					entry.turn.foregroundJoinHeld = true
+					return
+				}
+				if (entry.turn.foregroundJoinHeld) {
+					if (!entry.turn.foregroundJoinExecuting) return
+					this.finalizeHeldTurn(entry, entry.turn)
+					return
+				}
 				// Resolved with terminal "error" (retries exhausted): do not report
 
 				// end_turn — the client would show a silent empty reply.
@@ -2048,6 +2063,10 @@ export class KimchiAcpAgent {
 		const entry = this.sessions.get(params.sessionId)
 		if (!entry) return
 		if (entry.turn) entry.turn.cancelled = true
+		// A parent held solely for a foreground join may already be idle. Retire
+		// automatic continuation before aborting so completion cannot wake it later.
+		// This retires prompt bookkeeping; it neither stops nor backgrounds children.
+		getForegroundJoinGate(entry.session.sessionManager)?.cancel()
 		// An unsolicited run (no prompt owns it) has no turn to mark: flag its
 		// passive context so agent_settled closes the run boundary with
 		// stopReason "cancelled" instead of mislabeling the cancel "end_turn".
@@ -2075,7 +2094,7 @@ export class KimchiAcpAgent {
 		// no-op (nothing is streaming) and no agent_settled is coming — finalize
 		// here. Held-executing turns finalize via agent_settled after the abort.
 		const heldTurn = entry.turn
-		if (heldTurn?.planReviewHeld && !heldTurn.planReviewExecuting) {
+		if (heldTurn?.foregroundJoinHeld || (heldTurn?.planReviewHeld && !heldTurn.planReviewExecuting)) {
 			this.finalizeTurn(entry, "cancelled")
 		}
 	}
@@ -2947,9 +2966,10 @@ export class KimchiAcpAgent {
 						void entry.session.abort()
 					}
 				}
-				// A held plan-review turn seeing the follow-up turn begin: pi events
-				// derive "decision applied with work" — no extension notification.
+				// A held turn seeing its follow-up begin: pi events derive execution
+				// from the observable turn, not an extension notification.
 				if (turn?.planReviewHeld) turn.planReviewExecuting = true
+				if (turn?.foregroundJoinHeld) turn.foregroundJoinExecuting = true
 				// Cancel raced the run start (acp-tck ACP-CANCEL-001/002):
 				// pi-mono's session.abort() drops the abort when it lands after
 				// _startRun marked the session active (_agentRunAbortRequested is only
@@ -2971,8 +2991,15 @@ export class KimchiAcpAgent {
 				// compaction) completes — the deterministic end point for an internal
 				// turn that has no session.prompt() promise to await. Prompt-owned
 				// only: an unsolicited run has no prompt to hold open.
+				if (
+					entry.turn?.foregroundJoinHeld &&
+					entry.turn.foregroundJoinExecuting &&
+					!getForegroundJoinGate(entry.session.sessionManager)?.hasPending()
+				) {
+					this.finalizeHeldTurn(entry, entry.turn)
+				}
 				if (entry.turn?.planReviewHeld && entry.turn.planReviewExecuting) {
-					this.finalizeHeldPlanReviewTurn(entry, entry.turn)
+					this.finalizeHeldTurn(entry, entry.turn)
 				}
 				// An unsolicited run finished its full chain: flush its buffered
 				// artifacts and final usage the way finalizeTurn does for prompts,
@@ -4072,13 +4099,16 @@ export class KimchiAcpAgent {
 	}
 
 	/**
-	 * Finalize a held plan-review turn, mirroring the outcome rules of the
-	 * normal prompt-resolution path: client cancel → "cancelled", terminal
-	 * assistant error → JSON-RPC failure (never a silent end_turn), otherwise
-	 * a clean end_turn. Invoked from agent_settled (execution drained) and the
-	 * plan-review-closed notification (rework / menu dismissal).
+	 * Finalize a held turn, mirroring normal prompt-resolution outcome rules:
+	 * client cancel → "cancelled", terminal assistant error → JSON-RPC failure,
+	 * otherwise a clean end_turn. A plan review and a foreground join may share
+	 * the turn; neither may release it while a foreground child is still active.
 	 */
-	private finalizeHeldPlanReviewTurn(entry: SessionRecord, turn: TurnContext): void {
+	private finalizeHeldTurn(entry: SessionRecord, turn: TurnContext): void {
+		if (getForegroundJoinGate(entry.session.sessionManager)?.hasPending()) {
+			turn.foregroundJoinHeld = true
+			return
+		}
 		if (turn.cancelled) {
 			this.finalizeTurn(entry, "cancelled")
 		} else if (turn.lastAssistantError) {

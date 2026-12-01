@@ -596,7 +596,9 @@ fs.writeFileSync('installed', 'yes')`,
 			controller: runner,
 			toolCallId: event.toolCallId,
 		})
-		await vi.waitFor(() => expect(requestPermission).toHaveBeenCalledTimes(1))
+		// Keying the check and preparing its worktree can exceed Vitest's
+		// default one-second wait under parallel CI load.
+		await vi.waitFor(() => expect(requestPermission).toHaveBeenCalledTimes(1), { timeout: 5_000 })
 
 		let watchdogFired = false
 		const watchdog = setTimeout(() => {

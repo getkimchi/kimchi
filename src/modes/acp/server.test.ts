@@ -208,6 +208,7 @@ import {
 } from "../../config.js"
 import { isCredentialStale, markCredentialStale, resetCredentialStalenessForTests } from "../../credential-staleness.js"
 import { createMiniEventBus } from "../../extensions/__mocks__/mini-event-bus.js"
+import { registerForegroundJoinGate } from "../../extensions/agents/foreground-continuation.js"
 import { PARENT_SESSION_ID_ENV_KEY } from "../../extensions/agents/manager/constants.js"
 import { clearAutoRoutingState, setAutoRoutingState } from "../../extensions/auto-model/state.js"
 import { preserveRawErrorMessage } from "../../extensions/error-preservation.js"
@@ -2542,6 +2543,54 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 			u.update.sessionUpdate === "agent_message_chunk" ? [(u.update.content as TextContent).text] : [],
 		)
 		expect(chunks).toEqual(["first", "second"])
+	})
+
+	describe("an unresolved foreground subagent without backgroundRuns", () => {
+		let childRunning: boolean
+		let cancelled: boolean
+
+		beforeEach(() => {
+			childRunning = true
+			cancelled = false
+			registerForegroundJoinGate(asSession(fake).sessionManager, {
+				hasPending: () => childRunning,
+				cancel: () => {
+					cancelled = true
+					childRunning = false
+				},
+			})
+		})
+
+		it("holds the original prompt until the completion turn settles", async () => {
+			const pending = agent.prompt({ sessionId, prompt: [{ type: "text", text: "do not end early" }] })
+			let outcome: string | undefined
+			void pending.then((result) => {
+				outcome = result.stopReason
+			})
+			await delay(0)
+
+			// The model chain may drain, but an unresolved foreground child must not
+			// be turned into an end_turn response by completing that chain.
+			expect(outcome).toBeUndefined()
+
+			childRunning = false
+			fake.emit({ type: "agent_start" })
+			await delay(0)
+			expect(outcome).toBeUndefined()
+
+			fake.emit({ type: "agent_settled", aborted: false })
+			await expect(pending).resolves.toEqual({ stopReason: "end_turn" })
+			expect(cancelled).toBe(false)
+		})
+
+		it("cancellation releases the held prompt without waiting for the child", async () => {
+			const pending = agent.prompt({ sessionId, prompt: [{ type: "text", text: "cancelable wait" }] })
+			await delay(0)
+			await agent.cancel({ sessionId })
+
+			expect(cancelled).toBe(true)
+			await expect(pending).resolves.toEqual({ stopReason: "cancelled" })
+		})
 	})
 
 	// Cancel arrives between chained agent.continue() cycles. Cycle 1 completes
