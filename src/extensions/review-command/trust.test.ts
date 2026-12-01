@@ -131,7 +131,10 @@ describe("interactive review trust resolution", () => {
 		})
 	})
 
-	it.each([REVIEW_TRUST_CHOICES[2], undefined])("cancels instead of reviewing after prompt result %s", async (choice) => {
+	it.each([
+		REVIEW_TRUST_CHOICES[2],
+		undefined,
+	])("cancels instead of reviewing after prompt result %s", async (choice) => {
 		const ctx = createCommandContext()
 		ctx.ui.select = vi.fn(async () => choice)
 		await expect(resolveReviewTrust(ctx, input({ projectTrusted: false }), "local branch")).resolves.toMatchObject({

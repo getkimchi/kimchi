@@ -94,8 +94,7 @@ export function readReviewResources(
 		...(v1Memory ? [v1Memory] : []),
 	])
 	return {
-		cpus:
-			readCgroupCpus([join(cgroupDir, "cpu.max"), ...(v2Cpu ? [v2Cpu] : [])]) ?? availableParallelism(),
+		cpus: readCgroupCpus([join(cgroupDir, "cpu.max"), ...(v2Cpu ? [v2Cpu] : [])]) ?? availableParallelism(),
 		memoryBytes: Math.min(memoryLimit ?? totalmem(), totalmem()),
 	}
 }

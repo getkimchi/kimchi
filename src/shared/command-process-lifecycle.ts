@@ -162,8 +162,7 @@ function linuxProcessEntry(
 		startTime: `ticks:${fields[19]}`,
 		startTicks: fields[19],
 		startedAtMs:
-			observedAtMs -
-			Math.max(0, systemUptimeSeconds - Number(fields[19]) / LINUX_CLOCK_TICKS_PER_SECOND) * 1_000,
+			observedAtMs - Math.max(0, systemUptimeSeconds - Number(fields[19]) / LINUX_CLOCK_TICKS_PER_SECOND) * 1_000,
 		observedAtMs,
 		state: fields[0],
 	}
@@ -459,10 +458,7 @@ export function createCommandProcessLifecycleOperations(
 						wakeObservation = undefined
 						resolve()
 					}
-					timer = setTimeout(
-						complete,
-						Date.now() - observationStartedAt < POLL_BACKOFF_AFTER_MS ? pollMs : slowPollMs,
-					)
+					timer = setTimeout(complete, Date.now() - observationStartedAt < POLL_BACKOFF_AFTER_MS ? pollMs : slowPollMs)
 					wakeObservation = complete
 				})
 			const defaultSnapshot = async (): Promise<CommandProcessSnapshot> => {

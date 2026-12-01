@@ -911,10 +911,12 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(requests.filter((request) => request.agent !== "orchestrator").length).toBeGreaterThan(0)
 		expect(result.findings).toHaveLength(1)
 		expect(result.state.reconciliation.status).toBe("fallback")
-		expect((await readReviewSetupState(outputDir))?.worktrees.find((entry) => entry.worktree === "spec")).toMatchObject({
-			status: "skipped",
-			note: expect.stringContaining("before setup"),
-		})
+		expect((await readReviewSetupState(outputDir))?.worktrees.find((entry) => entry.worktree === "spec")).toMatchObject(
+			{
+				status: "skipped",
+				note: expect.stringContaining("before setup"),
+			},
+		)
 	})
 
 	it("honours abort while lenses finish after an orchestrator failure", async () => {
