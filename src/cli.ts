@@ -24,6 +24,7 @@ import {
 	normalizeBooleanFlagArgs,
 	normalizeResumeIdArgs,
 	populateCliArgs,
+	printReviewRequiredError,
 	resolveAdditionalSkillPaths,
 	type SessionResourceFlags,
 	stripAdditionalSkillsPathsArg,
@@ -859,6 +860,8 @@ async function cliMain(): Promise<void> {
 
 			// Parse Kimchi-local CLI flags once before upstream pi-mono sees them.
 			populateCliArgs(rawArgs)
+			const reviewRequiredError = printReviewRequiredError(rawArgs)
+			if (reviewRequiredError) throw new Error(reviewRequiredError)
 			const resourceOptions = getParsedCliArgs().options
 			if (resourceOptions["no-skills"]) process.env.KIMCHI_INHERIT_NO_SKILLS = "1"
 			if (resourceOptions["no-context-files"]) process.env.KIMCHI_INHERIT_NO_CONTEXT_FILES = "1"
