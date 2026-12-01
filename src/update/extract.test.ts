@@ -14,9 +14,9 @@ it.runIf(process.platform === "win32").each([
 	{ extractor: "system tar", tarAvailable: true },
 	{ extractor: "PowerShell fallback", tarAvailable: false },
 ])(
-	"extracts a release ZIP from a Unicode temp path with $extractor despite an incompatible PowerShell archive module",
+	"extracts from a temp path with Unicode and a bracket using $extractor despite an incompatible archive module",
 	async ({ tarAvailable }) => {
-		const dir = mkdtempSync(join(tmpdir(), "kimchi-zip-张三-"))
+		const dir = mkdtempSync(join(tmpdir(), "kimchi-zip-张三[-"))
 		let extracted: string | undefined
 		try {
 			// Model a parent shell whose Expand-Archive module cannot run on Windows PowerShell 5.1.

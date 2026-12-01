@@ -75,7 +75,8 @@ function extractZip(archivePath: string): string {
 					"-NoProfile",
 					"-NonInteractive",
 					"-Command",
-					"Expand-Archive -LiteralPath $env:KIMCHI_UPDATE_ZIP -DestinationPath $env:KIMCHI_UPDATE_DESTINATION -Force -ErrorAction Stop",
+					// DestinationPath accepts wildcard patterns, so quote its wildcard characters.
+					"Expand-Archive -LiteralPath $env:KIMCHI_UPDATE_ZIP -DestinationPath ([WildcardPattern]::Escape($env:KIMCHI_UPDATE_DESTINATION)) -Force -ErrorAction Stop",
 				],
 				{
 					env: {
