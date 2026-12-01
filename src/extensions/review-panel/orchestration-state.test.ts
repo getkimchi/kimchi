@@ -61,6 +61,16 @@ describe("review orchestration durable state", () => {
 		await expect(readReviewOrchestrationState(outputDir)).rejects.toThrow(REVIEW_ORCHESTRATION_STATE_VERSION)
 	})
 
+	it("reports malformed JSON with its sidecar path", async () => {
+		const paths = reviewPanelPaths(outputDir)
+		mkdirSync(dirname(paths.setupPath), { recursive: true })
+		writeFileSync(paths.setupPath, "{")
+		writeFileSync(paths.orchestrationPath, "{")
+
+		await expect(readReviewSetupState(outputDir)).rejects.toThrow(paths.setupPath)
+		await expect(readReviewOrchestrationState(outputDir)).rejects.toThrow(paths.orchestrationPath)
+	})
+
 	it("rejects setup worktrees without their required recovery fields", async () => {
 		const paths = reviewPanelPaths(outputDir)
 		write(paths.setupPath, { ...setup, worktrees: [{ worktree: "spec", status: "ready" }] })

@@ -47,6 +47,7 @@ function nestedCgroupFile(cgroupDir: string, relative: string | undefined, filen
 }
 
 function readCgroupMemory(paths: readonly string[]): number | undefined {
+	let minimum: number | undefined
 	for (const path of paths) {
 		try {
 			const value = readFileSync(path, "utf8").trim()
@@ -54,15 +55,16 @@ function readCgroupMemory(paths: readonly string[]): number | undefined {
 			const bytes = Number(value)
 			// v1 reports PAGE_COUNTER_MAX rather than "max" when unlimited.
 			if (bytes >= 2 ** 60) continue
-			if (Number.isFinite(bytes) && bytes > 0) return bytes
+			if (Number.isFinite(bytes) && bytes > 0) minimum = Math.min(minimum ?? bytes, bytes)
 		} catch {
 			// Try the next direct/nested representation.
 		}
 	}
-	return undefined
+	return minimum
 }
 
 function readCgroupCpus(paths: readonly string[]): number | undefined {
+	let minimum: number | undefined
 	for (const path of paths) {
 		try {
 			const [quotaValue, periodValue] = readFileSync(path, "utf8").trim().split(/\s+/)
@@ -70,13 +72,14 @@ function readCgroupCpus(paths: readonly string[]): number | undefined {
 			const quota = Number(quotaValue)
 			const period = Number(periodValue)
 			if (Number.isFinite(quota) && quota > 0 && Number.isFinite(period) && period > 0) {
-				return Math.max(1, Math.ceil(quota / period))
+				const cpus = Math.max(1, Math.ceil(quota / period))
+				minimum = Math.min(minimum ?? cpus, cpus)
 			}
 		} catch {
 			// Try the nested representation when a cgroup namespace is absent.
 		}
 	}
-	return undefined
+	return minimum
 }
 
 export function readReviewResources(

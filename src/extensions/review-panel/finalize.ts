@@ -296,14 +296,14 @@ function compactGapNote(note: string): string {
 	return `${utf8Prefix(note, COMPACT_GAP_NOTE_BYTES - Buffer.byteLength("…", "utf8"))}…`
 }
 
-function boundSummaryBody(body: string, footer?: string): string {
-	if (Buffer.byteLength(body, "utf8") <= MAX_SUMMARY_BODY_BYTES) return body
+function boundSummaryBody(prefix: string, footer?: string): string {
 	const suffix = footer === undefined ? "" : `\n${footer}`
-	const prefix = suffix && body.endsWith(suffix) ? body.slice(0, -suffix.length) : body
+	const body = `${prefix}${suffix}`
+	if (Buffer.byteLength(body, "utf8") <= MAX_SUMMARY_BODY_BYTES) return body
 	const budget = MAX_SUMMARY_BODY_BYTES - Buffer.byteLength(suffix + SUMMARY_TRUNCATION_NOTICE, "utf8")
 	if (budget >= 0) return `${utf8Prefix(prefix, budget)}${SUMMARY_TRUNCATION_NOTICE}${suffix}`
 	// The accountability footer wins even if its own fields exceed the cap.
-	return utf8Prefix(footer ?? body, MAX_SUMMARY_BODY_BYTES)
+	return utf8Prefix(footer ?? prefix, MAX_SUMMARY_BODY_BYTES)
 }
 
 async function summaryBody(
@@ -349,7 +349,8 @@ async function summaryBody(
 	const footer = [`Relevant tests: ${orchestration.suiteOutcome.status}. ${orchestration.suiteOutcome.note}`]
 	if (orchestration.unresolvedQuestions.length)
 		footer.push(`Unresolved questions: ${orchestration.unresolvedQuestions.join(" | ")}`)
-	const compose = (gapParts: readonly string[]) => [...parts, ...gapParts, ...footer].join("\n")
+	const composePrefix = (gapParts: readonly string[]) => [...parts, ...gapParts].join("\n")
+	const compose = (gapParts: readonly string[]) => [composePrefix(gapParts), ...footer].join("\n")
 	const fullGapParts: string[] = []
 	if (environmentGaps.encountered.length) {
 		fullGapParts.push(
@@ -407,7 +408,7 @@ async function summaryBody(
 		}
 		compactBody = compose(compactGapParts())
 	}
-	return boundSummaryBody(compactBody, footer.join("\n"))
+	return boundSummaryBody(composePrefix(compactGapParts()), footer.join("\n"))
 }
 
 export interface FinalizeReviewPanelOptions {

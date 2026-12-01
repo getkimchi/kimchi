@@ -1266,6 +1266,45 @@ describe("review panel reconciliation and fallback", () => {
 		if (gapCount === 50) expect(result.summary.body).toContain("more (see structured environment_gaps)")
 	})
 
+	it("preserves valid UTF-8 and the footer at the hard summary cap", async () => {
+		const store = await makeStore([])
+		await ReviewOrchestrationStore.create(outputDir, {
+			setup: {
+				schema_version: REVIEW_SETUP_STATE_VERSION,
+				startedAt: 0,
+				cutoffFired: false,
+				worktrees: [
+					{
+						worktree: "spec",
+						path: "/fixture/spec",
+						status: "failed",
+						note: "🍎".repeat(MAX_SUMMARY_BODY_BYTES / 4 + 1),
+					},
+				],
+			},
+			orchestration: {
+				schema_version: REVIEW_ORCHESTRATION_STATE_VERSION,
+				phase: "complete",
+				execute: true,
+				lensesStarted: true,
+				orchestrator: { id: "orchestrator", status: "submitted", worktreePath: "/fixture/orchestrator" },
+				followUps: [],
+				suiteOutcome: { status: "partial", note: "Environment checks were incomplete." },
+				unresolvedQuestions: ["Which environment credentials are required?"],
+				resolvedEnvironmentGaps: [],
+			},
+		})
+
+		const result = await finalizeReviewPanel({ store, outputDir, contextDir, hasVerifier: false })
+		const footer =
+			"Relevant tests: partial. Environment checks were incomplete.\n" +
+			"Unresolved questions: Which environment credentials are required?"
+
+		expect(Buffer.byteLength(result.summary.body, "utf8")).toBeLessThanOrEqual(MAX_SUMMARY_BODY_BYTES)
+		expect(Buffer.from(result.summary.body, "utf8").toString("utf8")).toBe(result.summary.body)
+		expect(result.summary.body.endsWith(footer)).toBe(true)
+	})
+
 	it("validates fixed and equivalent replies and preserves every final artifact byte on wrap-up", async () => {
 		writeFileSync(
 			join(contextDir, "comments.json"),

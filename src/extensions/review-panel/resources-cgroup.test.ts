@@ -73,6 +73,41 @@ it("reads a nested cgroup v1 memory limit below the memory controller", () => {
 	expect(readReviewResources(dir, membership).memoryBytes).toBe(2 * GiB)
 })
 
+it("uses the smaller nested v2 memory limit", () => {
+	const dir = sandbox("cgroup-v2-memory-minimum-")
+	mkdirSync(join(dir, "sandbox"))
+	const nestedMemory = Math.max(1, Math.floor(totalmem() / 4))
+	writeFileSync(join(dir, "memory.max"), String(nestedMemory * 2))
+	writeFileSync(join(dir, "sandbox", "memory.max"), String(nestedMemory))
+	const membership = join(dir, "self.cgroup")
+	writeFileSync(membership, "0::/sandbox\n")
+
+	expect(readReviewResources(dir, membership).memoryBytes).toBe(nestedMemory)
+})
+
+it("uses the smaller nested v2 CPU limit", () => {
+	const dir = sandbox("cgroup-v2-cpu-minimum-")
+	mkdirSync(join(dir, "sandbox"))
+	writeFileSync(join(dir, "cpu.max"), "400000 100000\n")
+	writeFileSync(join(dir, "sandbox", "cpu.max"), "200000 100000\n")
+	const membership = join(dir, "self.cgroup")
+	writeFileSync(membership, "0::/sandbox\n")
+
+	expect(readReviewResources(dir, membership).cpus).toBe(2)
+})
+
+it("uses the smaller nested v1 memory limit", () => {
+	const dir = sandbox("cgroup-v1-memory-minimum-")
+	mkdirSync(join(dir, "memory", "sandbox"), { recursive: true })
+	const nestedMemory = Math.max(1, Math.floor(totalmem() / 4))
+	writeFileSync(join(dir, "memory", "memory.limit_in_bytes"), String(nestedMemory * 2))
+	writeFileSync(join(dir, "memory", "sandbox", "memory.limit_in_bytes"), String(nestedMemory))
+	const membership = join(dir, "self.cgroup")
+	writeFileSync(membership, "2:memory:/sandbox\n")
+
+	expect(readReviewResources(dir, membership).memoryBytes).toBe(nestedMemory)
+})
+
 it("ignores the cgroup v1 unlimited sentinel", () => {
 	const dir = sandbox("cgroup-v1-unlimited-")
 	mkdirSync(join(dir, "memory"))

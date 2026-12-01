@@ -5,7 +5,8 @@ import { reviewPanelPaths, writeReviewJson } from "./output.js"
 export const REVIEW_SETUP_STATE_VERSION = "review-setup/v1"
 export const REVIEW_ORCHESTRATION_STATE_VERSION = "review-orchestration/v1"
 
-export type ReviewSetupStatus = "ready" | "failed" | "skipped" | "not_finished" | "not_reported" | "static"
+const REVIEW_SETUP_STATUSES = ["ready", "failed", "skipped", "not_finished", "not_reported", "static"] as const
+export type ReviewSetupStatus = (typeof REVIEW_SETUP_STATUSES)[number]
 
 export interface ReviewSetupNote {
 	worktree: string
@@ -22,8 +23,11 @@ export interface ReviewSetupState {
 	worktrees: ReviewSetupNote[]
 }
 
+const REVIEW_SUITE_OUTCOME_STATUSES = ["full", "partial", "not_run"] as const
+type ReviewSuiteOutcomeStatus = (typeof REVIEW_SUITE_OUTCOME_STATUSES)[number]
+
 export interface ReviewSuiteOutcome {
-	status: "full" | "partial" | "not_run"
+	status: ReviewSuiteOutcomeStatus
 	note: string
 }
 
@@ -32,9 +36,12 @@ export interface ReviewEncounteredEnvironmentGap extends EnvironmentGap {
 	resolved: boolean
 }
 
+const REVIEW_AGENT_SESSION_STATUSES = ["running", "submitted", "failed", "cancelled"] as const
+type ReviewAgentSessionStatus = (typeof REVIEW_AGENT_SESSION_STATUSES)[number]
+
 export interface ReviewAgentSessionState {
 	id: string
-	status: "running" | "submitted" | "failed" | "cancelled"
+	status: ReviewAgentSessionStatus
 	worktreePath: string
 	sessionId?: string
 	sessionFile?: string
@@ -46,9 +53,12 @@ export interface ReviewFollowUpState extends ReviewAgentSessionState {
 	revision: "head" | "base"
 }
 
+const REVIEW_ORCHESTRATION_PHASES = ["setup", "lenses", "follow-ups", "submitting", "complete", "failed"] as const
+type ReviewOrchestrationPhase = (typeof REVIEW_ORCHESTRATION_PHASES)[number]
+
 export interface ReviewOrchestrationState {
 	schema_version: typeof REVIEW_ORCHESTRATION_STATE_VERSION
-	phase: "setup" | "lenses" | "follow-ups" | "submitting" | "complete" | "failed"
+	phase: ReviewOrchestrationPhase
 	execute: boolean
 	lensesStarted: boolean
 	orchestrator: ReviewAgentSessionState
@@ -67,11 +77,24 @@ function stringArray(value: unknown): value is string[] {
 	return Array.isArray(value) && value.every((entry) => typeof entry === "string")
 }
 
+function isOneOf<T extends string>(values: readonly T[], value: unknown): value is T {
+	return values.some((option) => option === value)
+}
+
+function parseReviewStateJson(contents: string, path: string): unknown {
+	try {
+		return JSON.parse(contents)
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error)
+		throw new Error(`Could not parse review state ${path}: ${message}`, { cause: error })
+	}
+}
+
 function validAgentSession(value: unknown): value is ReviewAgentSessionState {
 	if (!object(value)) return false
 	return (
 		typeof value.id === "string" &&
-		["running", "submitted", "failed", "cancelled"].includes(String(value.status)) &&
+		isOneOf(REVIEW_AGENT_SESSION_STATUSES, value.status) &&
 		typeof value.worktreePath === "string" &&
 		(value.sessionId === undefined || typeof value.sessionId === "string") &&
 		(value.sessionFile === undefined || typeof value.sessionFile === "string") &&
@@ -108,7 +131,7 @@ function assertSetupState(value: unknown, path: string): asserts value is Review
 			typeof note.worktree !== "string" ||
 			typeof note.path !== "string" ||
 			typeof note.note !== "string" ||
-			!["ready", "failed", "skipped", "not_finished", "not_reported", "static"].includes(String(note.status))
+			!isOneOf(REVIEW_SETUP_STATUSES, note.status)
 		) {
 			throw new Error(`Review setup state ${path} has an invalid worktree entry.`)
 		}
@@ -120,7 +143,7 @@ function assertOrchestrationState(value: unknown, path: string): asserts value i
 		throw new Error(`Review orchestration state ${path} must use ${REVIEW_ORCHESTRATION_STATE_VERSION}.`)
 	}
 	if (
-		!["setup", "lenses", "follow-ups", "submitting", "complete", "failed"].includes(String(value.phase)) ||
+		!isOneOf(REVIEW_ORCHESTRATION_PHASES, value.phase) ||
 		typeof value.execute !== "boolean" ||
 		typeof value.lensesStarted !== "boolean" ||
 		!validAgentSession(value.orchestrator) ||
@@ -131,7 +154,7 @@ function assertOrchestrationState(value: unknown, path: string): asserts value i
 	}
 	if (
 		!object(value.suiteOutcome) ||
-		!["full", "partial", "not_run"].includes(String(value.suiteOutcome.status)) ||
+		!isOneOf(REVIEW_SUITE_OUTCOME_STATUSES, value.suiteOutcome.status) ||
 		typeof value.suiteOutcome.note !== "string"
 	) {
 		throw new Error(`Review orchestration state ${path} has an invalid suite outcome.`)
@@ -147,7 +170,7 @@ function assertOrchestrationState(value: unknown, path: string): asserts value i
 export async function readReviewOrchestrationState(outputDir: string): Promise<ReviewOrchestrationState | undefined> {
 	const path = reviewPanelPaths(outputDir).orchestrationPath
 	try {
-		const value: unknown = JSON.parse(await readFile(path, "utf8"))
+		const value = parseReviewStateJson(await readFile(path, "utf8"), path)
 		assertOrchestrationState(value, path)
 		return value
 	} catch (error) {
@@ -159,7 +182,7 @@ export async function readReviewOrchestrationState(outputDir: string): Promise<R
 export async function readReviewSetupState(outputDir: string): Promise<ReviewSetupState | undefined> {
 	const path = reviewPanelPaths(outputDir).setupPath
 	try {
-		const value: unknown = JSON.parse(await readFile(path, "utf8"))
+		const value = parseReviewStateJson(await readFile(path, "utf8"), path)
 		assertSetupState(value, path)
 		return value
 	} catch (error) {
