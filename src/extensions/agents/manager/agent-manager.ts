@@ -647,7 +647,7 @@ export class AgentManager {
 		record: AgentRecord,
 		prompt: string,
 		options: SpawnOptions,
-		_ctx: ExtensionContext,
+		ctx: ExtensionContext,
 	): Promise<RemoteRunResult> {
 		const credentials = resolveGatewayCredentials(loadConfig())
 		if (!credentials.token) throw new Error("No credentials configured. Run `kimchi` and sign in (API key or SSO).")
@@ -662,6 +662,7 @@ export class AgentManager {
 			remoteSession: continuation.remoteSession,
 			acpSessionId: continuation.acpSessionId,
 			prompt,
+			parentSessionId: ctx.sessionManager.getSessionId(),
 			outputFile: record.outputFile,
 			onReady: async (acpClient, meta) => {
 				remoteSession.bindClient(acpClient, meta)
@@ -1354,6 +1355,7 @@ export class AgentManager {
 			remoteSession: state.remoteSession,
 			acpSessionId: state.acpSessionId,
 			outputFile: state.outputFile,
+			parentSessionId: ctx.sessionManager.getSessionId(),
 			// Keep recovered work available until the completion menu is handled.
 			keepAlive: true,
 			onReconnecting: (reconnecting) => {

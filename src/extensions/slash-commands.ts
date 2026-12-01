@@ -37,7 +37,7 @@ export const SLASH_COMMANDS = {
 	"pr-reporting": { hint: "PR cost reporting: on, off, or status" },
 	"pr-watch": { hint: "Watch this PR locally, inspect its monitor, and fix CI or review feedback" },
 	"session-messages": {
-		hint: "Let Kimchi sessions on this machine message each other, and choose who answers their questions and approvals and how many messages they send in a row",
+		hint: "Let Kimchi sessions message each other, on this machine, on others or over A2A, and choose who answers their questions and approvals and how many messages they send in a row",
 	},
 	tags: { hint: "Manage usage tracking tags" },
 	stats: { hint: "View coding analytics and metrics" },

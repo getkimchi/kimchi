@@ -165,7 +165,7 @@ import {
 	terminalPrompter,
 	withWorkingHidden,
 } from "./prompts.js"
-import { routeApproval, routeQuestionnaire } from "./requester-registry.js"
+import { type ForwardedCall, type RoutedApproval, routeApproval, routeQuestionnaire } from "./requester-registry.js"
 import { evaluateRules, parseRules, stringifyRule } from "./rules.js"
 import { SessionMemory } from "./session-memory.js"
 import { canPromptThroughSession, resolveSessionPermissionPrompter } from "./session-prompter-registry.js"
@@ -1289,6 +1289,27 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 							// The blocked-session event covers the whole request, held back
 							// or shown, on the PARENT's bus.
 							return await withPermissionBlocked(pi.events, `Permission (subagent): ${req.toolName}`, async () => {
+								// A subagent has no route of its own: the session it works for decides as it would for
+								// its own call, judged against the subagent's folder. Only a local subagent with a known
+								// ID goes there, since its ID ties the call to the request it was started for; a remote
+								// worker's call stays with this session's user. The request's controller carries the
+								// subagent's stop and a mode change.
+								const worker = req.remote ? undefined : req.origin?.agentId
+								const routed =
+									worker &&
+									(await routeApproval(
+										ctx,
+										forwardedCall({
+											toolName: req.toolName,
+											input: req.input,
+											subtitle: req.subtitle,
+											riskScore: req.riskScore,
+											cwd: req.cwd ?? ctx.cwd,
+											worker,
+										}),
+										controller.signal,
+									))
+								if (routed) return settle(routedOutcome(routed))
 								while (true) {
 									// Held back OUTSIDE the queue. A request that waits for an
 									// empty input is not on screen, and the session's own
@@ -2677,6 +2698,27 @@ function needsPerson(toolName: string, input: Record<string, unknown>, cwd: stri
 	return riskScore !== "low"
 }
 
+/** One shape for this session's own calls and its subagents', so both reach the other session alike. */
+function forwardedCall(call: Omit<ForwardedCall, "needsPerson">): ForwardedCall {
+	const { toolName, input, subtitle, riskScore, cwd, worker } = call
+	return {
+		toolName,
+		input,
+		subtitle,
+		riskScore,
+		cwd,
+		worker,
+		needsPerson: needsPerson(toolName, input, cwd, riskScore),
+	}
+}
+
+/** Another session's decision as the outcome a prompt here would have given. */
+function routedOutcome(decision: RoutedApproval): ApprovalOutcome {
+	if (decision.kind === "allow") return { kind: "allowed-elsewhere" }
+	if (decision.kind === "deny") return { kind: "denied-elsewhere", reason: decision.reason }
+	return decision
+}
+
 /**
  * Lets another session decide a prompt this session would show (session messages asks the session whose request
  * this one works on). "ask-here" means no decision came, so the prompt shows here and nothing is allowed by
@@ -2689,35 +2731,25 @@ async function decideElsewhere(
 	signal: AbortSignal,
 ): Promise<{ block: true; reason: string } | "aborted" | undefined | "ask-here"> {
 	if (opts.askedElsewhere) return "ask-here"
-	const call = {
+	const call = forwardedCall({
 		toolName: event.toolName,
 		input,
 		subtitle: opts.subtitle,
 		riskScore: opts.riskScore,
-		needsPerson: needsPerson(event.toolName, input, opts.ctx.cwd, opts.riskScore),
-	}
+		cwd: opts.ctx.cwd,
+	})
 	const routing = routeApproval(opts.ctx, call, signal)
 	const decision =
 		routing && (await withPermissionBlocked(opts.pi.events, `Permission: ${event.toolName}`, () => routing))
 	if (!decision) return "ask-here"
-	const outcome: ApprovalOutcome = { kind: decision.kind === "allow" ? "allow-once" : decision.kind }
+	const outcome = routedOutcome(decision)
 	opts.pi.events.emit(PERMISSION_EVENTS.AFTER_DECISION, {
 		toolCallId: event.toolCallId,
 		toolName: event.toolName,
 		decision: approvalOutcomeToDecision(outcome),
 	})
-	if (decision.kind === "aborted") {
-		emitOutcomeDecision(opts.pi, event, opts.permissionMode, "aborted")
-		return "aborted"
-	}
-	emitToolDecision(
-		opts.pi,
-		event,
-		opts.permissionMode,
-		decision.kind === "allow" ? "accept" : "reject",
-		"another_session",
-	)
-	return decision.kind === "allow" ? undefined : { block: true, reason: decision.reason }
+	emitOutcomeDecision(opts.pi, event, opts.permissionMode, outcome.kind)
+	return applyApprovalOutcome(outcome, opts.session)
 }
 
 async function handleConfirm(
@@ -2767,6 +2799,7 @@ async function handleConfirm(
 						riskScore: opts.riskScore,
 						choices: opts.choices ?? buildPermissionChoices(event.toolName, input),
 						signal: abort.signal,
+						cwd: opts.ctx.cwd,
 					}),
 				abort.signal,
 			)
@@ -2954,7 +2987,8 @@ function applyApprovalOutcome(
 				"Denied by the connected client's permission policy (the request was cancelled without approval). Ask the user to approve this action in the client, or use an approach the client permits.",
 		}
 	}
-	if (outcome.kind === "allow-once") return undefined
+	if (outcome.kind === "allow-once" || outcome.kind === "allowed-elsewhere") return undefined
+	if (outcome.kind === "denied-elsewhere") return { block: true, reason: outcome.reason }
 	if (outcome.kind === "allow-remember") {
 		session.addMany(outcome.rules)
 		return undefined
@@ -3012,6 +3046,10 @@ function approvalOutcomeToDecision(outcome: ApprovalOutcome): PermissionDecision
 			return "denied_by_client"
 		case "aborted":
 			return "aborted"
+		case "allowed-elsewhere":
+			return "allow_once"
+		case "denied-elsewhere":
+			return "deny"
 		default: {
 			const _exhaustive: never = outcome
 			throw new Error(`Unhandled approval outcome: ${(_exhaustive as ApprovalOutcome).kind}`)
