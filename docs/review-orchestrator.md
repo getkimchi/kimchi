@@ -39,6 +39,12 @@ At the cutoff the coordinator stops the orchestrator's pre-lens Bash cohort, mar
 
 The existing reserve and final-write headroom bound cancellation, fallback, and artifact writes. An orchestrator failure, invalid/absent final submission, cancellation, or deadline produces the deterministic ranked-candidate fallback rather than another verifier. If the orchestrator fails before `start_lenses`, the coordinator starts the lenses anyway with deterministic notes that coordinator setup did not run, waits for their candidates with Escape and the deadline still active, and includes them in that fallback. Commands run by the orchestrator have no suite registry, output withholding, privacy classification, or pass/fail reinterpretation.
 
+The TUI maps this lifecycle onto Setup, Review (including follow-ups), Final
+review, and Report. It receives those extra phase details through
+`onOrchestrationProgress`; the shared `onProgress` stream used by ACP retains
+its existing phases and notification timing. Deterministic fallback is shown
+as the final-review method when reconciliation cannot supply a submission.
+
 ## Durable artifacts and recovery
 
 Run state under `state/` contains:
