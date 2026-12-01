@@ -1,3 +1,5 @@
+// Throwaway key and self-signed cert for the local test TLS server (CN public.test).
+// They protect nothing. Only tests import this file, so it is not in the built binary.
 export const TEST_TLS_KEY = `-----BEGIN PRIVATE KEY-----
 MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQDNPYoRX3QJR2XM
 zvNCnO7NNECnUVQtRHYOyPG0c2wxlIti1NVS603swEY38V9qslN5xtdlazUFYMFO
