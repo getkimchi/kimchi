@@ -131,6 +131,7 @@ export const IGNORED_ENV_VARS: string[] = [
 	"KIMCHI_TELEMETRY_DEBUG",
 	// debugging
 	"KIMCHI_DEBUG_SESSION",
+	"KIMCHI_DEBUG_AUTH",
 	// set by kimchi for child processes, hooks, and pi-mono
 	"KIMCHI_ORGANIZATION_ID",
 	"KIMCHI_ORIGINAL_PI_CODING_AGENT_DIR",
