@@ -272,35 +272,56 @@ describe("subagent registry and child projection", () => {
 		await expect(agent.prompt({ sessionId: "native-child", prompt: [] })).rejects.toThrow()
 	})
 
-	it("projects a consumed orchestrator steer as a session-directed message", async () => {
+	it.each([
+		{ queue: "steering", prompt: "Review the failed assertion" },
+		{ queue: "followUp", prompt: "Check the alternate fixture" },
+	] as const)("projects a consumed $queue entry only to the child without duplicating a queue snapshot", async ({
+		queue,
+		prompt,
+	}) => {
 		const { agent, updates } = await createRoot("parent")
 		agents.push(agent)
 		const child = new ProjectionFakeSession("native-child")
 		createChild(agent, childEvent("parent", child))
 		updates.length = 0
-		child.emit({ type: "queue_update", steering: ["Review the failed assertion"], followUp: [] } as AgentSessionEvent)
+		const queued = { type: "queue_update", steering: [], followUp: [], [queue]: [prompt] } as AgentSessionEvent
+		child.emit(queued)
+		child.emit(queued)
 		child.emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
 
-		expect(updates).toHaveLength(3)
+		expect(updates).toHaveLength(2)
+		expect(updates.every((entry) => entry.sessionId === "native-child")).toBe(true)
 		expect(updates.every((entry) => update(entry).sessionUpdate !== "user_message_chunk")).toBe(true)
-		const parentMessage = update(updates[0] as SessionNotification)
-		const childMessage = update(updates[1] as SessionNotification)
-		expect(parentMessage).toMatchObject({
+		expect(
+			updates.filter((entry) => entry.sessionId === "parent" && update(entry).sessionUpdate === "session_message"),
+		).toEqual([])
+		const childMessage = update(updates[0] as SessionNotification)
+		expect(childMessage).toMatchObject({
 			sessionUpdate: "session_message",
 			senderSessionId: "parent",
 			recipientSessionId: "native-child",
+			content: [],
 		})
-		expect(updates[1]?.sessionId).toBe("native-child")
-		expect(parentMessage.recipientMessageId).toBe(childMessage.messageId)
-		expect(childMessage.senderMessageId).toBe(parentMessage.messageId)
-		expect(reconstructMessageText(updates).get(String(childMessage.messageId))).toBe("Review the failed assertion")
+		expect(childMessage.messageId).toEqual(expect.any(String))
+		expect(childMessage).not.toHaveProperty("senderMessageId")
+		expect(updates[1]).toMatchObject({
+			sessionId: "native-child",
+			update: {
+				sessionUpdate: "session_message_chunk",
+				messageId: childMessage.messageId,
+				content: { type: "text", text: prompt },
+			},
+		})
+		expect(reconstructMessageText(updates).get(String(childMessage.messageId))).toBe(prompt)
 	})
 
-	it("projects a resumed prompt on the existing route without re-announcing", async () => {
+	it("keeps only a genuine resumption on the parent after queue projection", async () => {
 		const { agent, updates } = await createRoot("parent")
 		agents.push(agent)
 		const child = new ProjectionFakeSession("native-child")
 		createChild(agent, childEvent("parent", child))
+		child.emit({ type: "queue_update", steering: ["Budget reminder"], followUp: [] } as AgentSessionEvent)
+		child.emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
 		updates.length = 0
 
 		createChild(

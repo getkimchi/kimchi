@@ -295,6 +295,7 @@ import {
 	type SubagentSessionCreatedEvent,
 	type SubagentSessionFailedEvent,
 	subagentPromptMessages,
+	subagentQueuePromptMessages,
 	subagentSessionCreatedExtension,
 	withSubagentSessionLink,
 } from "./subagents.js"
@@ -2753,7 +2754,7 @@ export class KimchiAcpAgent {
 			if (update.sessionUpdate !== "user_message_chunk" || update.content.type !== "text") continue
 			const prompt = takeSteerEchoOriginal(entry.steerEchoRewrites, update.content.text)
 			const event = { sessionId: entry.session.sessionId, prompt }
-			for (const message of subagentPromptMessages(route.parentSessionId, event)) this.send(message)
+			for (const message of subagentQueuePromptMessages(route.parentSessionId, event)) this.send(message)
 		}
 	}
 
