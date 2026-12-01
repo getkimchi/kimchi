@@ -1,6 +1,7 @@
 import { homedir } from "node:os"
-import type { MessageRenderer, Theme } from "@earendil-works/pi-coding-agent"
-import { sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
+import { isAbsolute, relative } from "node:path"
+import { getMarkdownTheme, type MessageRenderer, type Theme } from "@earendil-works/pi-coding-agent"
+import { Markdown } from "@earendil-works/pi-tui"
 import type { ReviewFindingRecord, ReviewPanelResult } from "../review-panel/types.js"
 import { sanitizeReviewDisplayText } from "../review-targets/provider-url.js"
 import type { ResolvedReviewScope } from "../review-targets/types.js"
@@ -14,8 +15,13 @@ export interface ReviewResultDetails {
 	findings: ReviewFindingRecord[]
 	coverage: ReviewPanelResult["progress"]["coverage"]
 	summaryPath: string
+	reviewSummary?: string
 	staticReview?: boolean
+	cwd?: string
 }
+
+export type ReviewResultInput = Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath"> &
+	Partial<Pick<ReviewPanelResult, "summary">>
 
 function friendlyRef(value: string): string {
 	return sanitizeReviewDisplayText(value.replace(/^refs\/(?:heads|remotes)\//, ""))
@@ -23,9 +29,10 @@ function friendlyRef(value: string): string {
 
 export function reviewResultDetails(
 	scope: ResolvedReviewScope,
-	result: Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath">,
+	result: ReviewResultInput,
 	baseDisplayRef?: string,
 	execution: ResolvedReviewTrust["execution"] = "execute",
+	cwd?: string,
 ): ReviewResultDetails {
 	return {
 		branch: friendlyRef(scope.refs.head),
@@ -33,7 +40,9 @@ export function reviewResultDetails(
 		findings: result.findings,
 		coverage: result.progress.coverage,
 		summaryPath: result.summaryPath,
+		reviewSummary: result.summary?.body,
 		staticReview: execution === "static",
+		...(cwd ? { cwd } : {}),
 	}
 }
 
@@ -66,18 +75,12 @@ function summaryLine(details: ReviewResultDetails): string {
 		.join(", ")
 	const findingLabel =
 		total === 0 ? "no findings" : `${total} finding${total === 1 ? "" : "s"}${counts ? ` (${counts})` : ""}`
-	const comparison = `${details.branch} → ${details.base}`
 	if (details.coverage.status === "partial" || details.coverage.unfinished_lenses.length > 0) {
 		return details.coverage.submitted_lenses === 0
-			? `✖ Review failed · ${findingLabel} · ${comparison}`
-			: `▲ Review incomplete · ${findingLabel} · ${comparison}`
+			? `✖ Review failed · ${findingLabel}`
+			: `▲ Review incomplete · ${findingLabel}`
 	}
-	return `✔ Review done · ${findingLabel} · ${comparison}`
-}
-
-function headlineColor(details: ReviewResultDetails): "success" | "warning" | "error" {
-	if (details.coverage.status !== "partial" && details.coverage.unfinished_lenses.length === 0) return "success"
-	return details.coverage.submitted_lenses === 0 ? "error" : "warning"
+	return `✔ Review done · ${findingLabel}`
 }
 
 function partialCoverageLine(details: ReviewResultDetails): string | undefined {
@@ -86,269 +89,100 @@ function partialCoverageLine(details: ReviewResultDetails): string | undefined {
 	return `▲ Partial coverage: ${lenses || "one or more stages"} did not finish.`
 }
 
-function wrap(value: string, width: number): string[] {
-	return Number.isFinite(width) ? wrapTextWithAnsi(value, Math.max(1, width)) : [value]
+function cleanText(value: string): string {
+	return sanitizeReviewDisplayText(value).trim()
 }
 
-function trailing(value: string, width: number): string {
-	const valueWidth = visibleWidth(value)
-	if (valueWidth <= width) return value
-	return sliceByColumn(value, valueWidth - width, width, true)
+/** Escape text inserted into the fixed result structure. */
+function markdownText(value: string): string {
+	const escaped = cleanText(value)
+		.replace(/\\/g, "\\\\")
+		.replace(/([`*_\[\]<>#])/g, "\\$1")
+	return escaped.replace(/^([+-])(?=\s)/, "\\$1").replace(/^(\d+)([.)])(?=\s)/, "$1\\$2")
 }
 
-function middleTruncate(value: string, width: number, keepSuffix?: string): string {
-	if (visibleWidth(value) <= width) return value
-	if (width <= 1) return "…"
-	const suffix = keepSuffix ?? trailing(value, Math.floor((width - 1) / 2))
-	const available = width - visibleWidth(suffix) - 1
-	if (available < 1) return truncateToWidth(value, width, "…")
-	return `${truncateToWidth(value, available, "")}…${suffix}`
+function markdownParagraphs(value: string): string {
+	return value
+		.split(/\r?\n/)
+		.map(markdownText)
+		.filter((line) => line.length > 0)
+		.join("\n\n")
 }
 
-function fileLocation(finding: Pick<ReviewFindingRecord, "path" | "line">, width: number): string {
-	const value = `${finding.path.replace(/^\.\//, "")}:${finding.line}`
-	const tail = value.slice(value.lastIndexOf("/") + 1)
-	const suffix = trailing(tail, Math.max(1, Math.floor(width / 2)))
-	return middleTruncate(value, width, suffix)
+function inlineCode(value: string): string {
+	const text = cleanText(value)
+	if (!text) return ""
+	const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((match) => match[0].length))
+	const fence = "`".repeat(longest + 1)
+	const padding = text.startsWith("`") || text.endsWith("`") ? " " : ""
+	return `${fence}${padding}${text}${padding}${fence}`
 }
 
-function displayPath(value: string, width: number): string {
+function displayPath(details: ReviewResultDetails): string {
+	if (details.cwd) {
+		const fromCwd = relative(details.cwd, details.summaryPath)
+		if (fromCwd && !fromCwd.startsWith("..") && !isAbsolute(fromCwd)) return fromCwd
+	}
 	const home = homedir()
-	const shortened = value === home || value.startsWith(`${home}/`) ? `~${value.slice(home.length)}` : value
-	return middleTruncate(shortened, width)
+	const value = details.summaryPath
+	return value === home || value.startsWith(`${home}/`) ? `~${value.slice(home.length)}` : value
 }
 
-function inlineText(value: string, theme: Theme | undefined): string {
-	let result = ""
-	let cursor = 0
-	for (const match of value.matchAll(/`([^`\r\n]+)`/g)) {
-		const index = match.index
-		result += value.slice(cursor, index)
-		result += theme ? theme.fg("accent", match[1]) : match[1]
-		cursor = index + match[0].length
-	}
-	return result + value.slice(cursor)
-}
+/** Build safe, assistant-style Markdown rather than a row-specific custom layout. */
+export function buildReviewResultMarkdown(details: ReviewResultDetails, expanded: boolean): string {
+	const blocks: string[] = []
+	const complete = details.coverage.status !== "partial" && details.coverage.unfinished_lenses.length === 0
+	blocks.push(
+		`## ${details.findings.length === 0 && complete ? "No issues found" : markdownText(summaryLine(details))}`,
+	)
+	blocks.push(`${inlineCode(details.branch)} → ${inlineCode(details.base)}`)
+	const partial = partialCoverageLine(details)
+	if (partial) blocks.push(markdownText(partial))
+	if (details.staticReview) blocks.push("Static review: no repository code was run.")
+	if (details.reviewSummary?.trim()) blocks.push(markdownParagraphs(details.reviewSummary))
 
-function prose(value: string): string {
-	return sanitizeReviewDisplayText(value)
-}
-
-function fitVisibleLine(value: string, width: number): string {
-	const availableWidth = Math.max(1, width)
-	return visibleWidth(value) <= availableWidth ? value : truncateToWidth(value, availableWidth, "…")
-}
-
-function findingColor(finding: ReviewFindingRecord): "error" | "warning" | "accent" {
-	return finding.priority === "P0" ? "error" : priorityRank(finding.priority) <= 2 ? "warning" : "accent"
-}
-
-function oneLine(value: string): string {
-	return prose(value).replace(/\s+/g, " ").trim()
-}
-
-function findingTitle(finding: ReviewFindingRecord, theme: Theme | undefined, width: number): string {
-	const label = `${finding.priority} · ${finding.type} · `
-	const title = fitVisibleLine(oneLine(finding.title), Math.max(1, width - visibleWidth(label)))
-	if (!theme) return fitVisibleLine(`${label}${title}`, width)
-	const priority = theme.fg(findingColor(finding), finding.priority)
-	const type = theme.fg("dim", finding.type)
-	return fitVisibleLine(`${priority} · ${type} · ${theme.bold(title)}`, width)
-}
-
-function compactP4Finding(finding: ReviewFindingRecord, theme: Theme | undefined, width: number): string {
-	const content = middleTruncate(`${oneLine(finding.title)} · ${fileLocation(finding, width)}`, width)
-	return theme ? theme.bold(content) : content
-}
-
-function collapsedDescription(finding: ReviewFindingRecord, theme: Theme | undefined, width: number): string[] {
-	const content = inlineText(oneLine(finding.description), theme)
-	const rows = wrap(content, width)
-	if (rows.length <= 2) return rows
-	return [rows[0] ?? "", fitVisibleLine(`${rows[1] ?? ""}…`, width)]
-}
-
-const MIN_INLINE_FIELD_CONTENT_WIDTH = 10
-const EXPANDED_REFLOW_MAX_WIDTH = 60
-const TINY_RESULT_WIDTH = 10
-
-function expandedField(value: string, label: string | undefined, theme: Theme | undefined, width: number): string[] {
-	const prefix = label ? `${label} ` : ""
-	const prefixWidth = visibleWidth(prefix)
-	const inlineLabel = Boolean(label) && width - prefixWidth >= MIN_INLINE_FIELD_CONTENT_WIDTH
-	const continuation = inlineLabel ? " ".repeat(prefixWidth) : ""
-	const styledPrefix = theme ? theme.fg("dim", prefix) : prefix
-	const paragraphs = value.split(/\r?\n\s*\r?\n/).filter((paragraph) => paragraph.trim())
-	const rows: string[] = []
-	if (label && !inlineLabel) {
-		const standaloneLabel = theme ? theme.fg("dim", prefix.trimEnd()) : prefix.trimEnd()
-		for (const row of wrap(standaloneLabel, width)) rows.push(fitVisibleLine(row, width))
-	}
-	let contentRow = 0
-	for (const [paragraphIndex, paragraph] of paragraphs.entries()) {
-		if (paragraphIndex > 0) rows.push("")
-		const contentWidth = inlineLabel ? width - prefixWidth : width
-		for (const row of wrap(inlineText(prose(paragraph), theme), contentWidth)) {
-			const rowPrefix = inlineLabel ? (contentRow === 0 ? styledPrefix : continuation) : ""
-			rows.push(fitVisibleLine(`${rowPrefix}${row}`, width))
-			contentRow++
+	let previousPriority: Priority | undefined
+	for (const finding of sortedFindings(details.findings)) {
+		if (finding.priority !== previousPriority) {
+			blocks.push(`### ${finding.priority}`)
+			previousPriority = finding.priority
+		}
+		blocks.push(`**${markdownText(finding.title)}**`)
+		blocks.push(`${inlineCode(finding.type)} · ${inlineCode(`${finding.path.replace(/^\.\//, "")}:${finding.line}`)}`)
+		blocks.push(markdownParagraphs(finding.description))
+		if (expanded) {
+			if (finding.explanation) blocks.push(`Explanation: ${markdownParagraphs(finding.explanation)}`)
+			if (finding.suggestion) blocks.push(`Fix: ${markdownParagraphs(finding.suggestion)}`)
 		}
 	}
-	return rows
+	blocks.push(`Report: ${inlineCode(displayPath(details))}`)
+	blocks.push(`_${expanded ? "ctrl+o to collapse details" : "ctrl+o for full details"}_`)
+	return blocks.filter((block) => block.length > 0).join("\n\n")
 }
 
-/** Compact or expanded presentation used only by the live TUI. */
+function markdownResultComponent(details: ReviewResultDetails, expanded: boolean, width: number, outputPad: number) {
+	const safeWidth = Math.max(1, width)
+	const padding = Math.min(Math.max(0, outputPad), safeWidth - 1)
+	return new Markdown(buildReviewResultMarkdown(details, expanded), padding, 0, getMarkdownTheme())
+}
+
 export function renderReviewResultLines(
 	details: ReviewResultDetails,
-	theme: Theme | undefined,
+	_theme: Theme | undefined,
 	width: number,
 	expanded = true,
 	outputPad = 0,
 ): string[] {
-	const renderWidth = Math.max(1, width)
-	const padding = renderWidth < TINY_RESULT_WIDTH ? 0 : Math.min(Math.max(0, outputPad), renderWidth - 1)
-	const safeWidth = Math.max(1, renderWidth - padding)
-	const line = (value: string) => (value ? fitVisibleLine(`${" ".repeat(padding)}${value}`, renderWidth) : "")
-	const narrowExpanded = expanded && renderWidth < EXPANDED_REFLOW_MAX_WIDTH
-	const bodyIndent = expanded && safeWidth < TINY_RESULT_WIDTH ? "" : "  "
-	const bodyWidth = Math.max(1, safeWidth - visibleWidth(bodyIndent))
-	const lines: string[] = []
-	if (details.findings.length === 0) {
-		lines.push(line(theme ? theme.fg(headlineColor(details), "No issues found") : "No issues found"))
-	} else {
-		const summary = truncateToWidth(summaryLine(details), safeWidth, "…")
-		lines.push(line(theme ? theme.fg(headlineColor(details), summary) : summary))
-	}
-	const partial = partialCoverageLine(details)
-	if (partial) {
-		lines.push("", ...wrap(partial, safeWidth).map((value) => line(theme ? theme.fg("warning", value) : value)))
-	}
-	if (details.staticReview) {
-		lines.push(
-			"",
-			...wrap("Static review: no repository code was run.", safeWidth).map((value) =>
-				line(theme ? theme.fg("dim", value) : value),
-			),
-		)
-	}
-	if (details.findings.length > 0) lines.push("")
-	let previousPriority: Priority | undefined
-	let renderedFindings = 0
-	for (const finding of sortedFindings(details.findings)) {
-		if (renderedFindings > 0) lines.push(line(""))
-		if (finding.priority !== previousPriority) {
-			const group = theme ? theme.bold(theme.fg(findingColor(finding), finding.priority)) : finding.priority
-			lines.push(line(group))
-			previousPriority = finding.priority
-		}
-		if (!expanded && finding.priority === "P4") {
-			lines.push(line(compactP4Finding(finding, theme, safeWidth)))
-			renderedFindings++
-			continue
-		}
-		if (narrowExpanded) {
-			const titleRows = expandedField(
-				oneLine(finding.title),
-				`${finding.priority} · ${finding.type} ·`,
-				theme,
-				bodyWidth,
-			)
-			for (const row of titleRows) lines.push(line(row ? `${bodyIndent}${row}` : ""))
-			const location = `${finding.path.replace(/^\.\//, "")}:${finding.line}`
-			for (const row of expandedField(location, undefined, theme, bodyWidth)) {
-				lines.push(line(row ? `${bodyIndent}${row}` : ""))
-			}
-		} else {
-			lines.push(line(findingTitle(finding, theme, safeWidth)))
-			lines.push(line(`  ${fileLocation(finding, Math.max(1, safeWidth - 2))}`))
-		}
-		if (!expanded) {
-			for (const row of collapsedDescription(finding, theme, Math.max(1, safeWidth - 2))) {
-				lines.push(line(`  ${row}`))
-			}
-		} else {
-			for (const field of [
-				{ value: finding.description, label: undefined },
-				{ value: finding.explanation, label: "Explanation:" },
-				{ value: finding.suggestion, label: "Suggestion:" },
-			]) {
-				if (!field.value) continue
-				for (const row of expandedField(field.value, field.label, theme, bodyWidth)) {
-					lines.push(line(row ? `${bodyIndent}${row}` : ""))
-				}
-			}
-		}
-		renderedFindings++
-	}
-	const toggle = expanded ? "ctrl+o to collapse details" : "ctrl+o for full details"
-	const path = displayPath(details.summaryPath, Math.max(1, safeWidth - visibleWidth(`${toggle} · report: `)))
-	const footer = fitVisibleLine(`${toggle} · report: ${path}`, safeWidth)
-	lines.push("", line(theme ? theme.fg("dim", footer) : footer))
-	return lines
+	return markdownResultComponent(details, expanded, width, outputPad).render(Math.max(1, width))
 }
 
-/** Legacy plaintext fallback for persistence and non-TUI consumers. */
-function renderLegacyResultLines(details: ReviewResultDetails, theme: Theme | undefined, width: number): string[] {
-	const summary = summaryLine(details)
-	const lines = wrap(theme ? theme.fg(headlineColor(details), summary) : summary, width)
-	const partial = partialCoverageLine(details)
-	if (partial) {
-		lines.push("", ...wrap(theme ? theme.fg("warning", partial) : partial, width))
-	}
-	if (details.staticReview) {
-		lines.push(
-			"",
-			...wrap(
-				theme
-					? theme.fg("dim", "Static review: no repository code was run.")
-					: "Static review: no repository code was run.",
-				width,
-			),
-		)
-	}
-	for (const finding of sortedFindings(details.findings)) {
-		const color = finding.priority === "P0" ? "error" : priorityRank(finding.priority) <= 2 ? "warning" : "accent"
-		const icon = finding.priority === "P0" ? "✖" : priorityRank(finding.priority) <= 2 ? "▲" : "●"
-		const label = `${icon} ${finding.priority} `
-		const path = `${finding.path}:${finding.line}`
-		const marker = theme ? theme.fg(color, label) : label
-		const pathLines = wrap(path, width - visibleWidth(` ${label}`))
-		lines.push("", ` ${marker}${theme ? theme.bold(pathLines[0]) : pathLines[0]}`)
-		for (const continuation of pathLines.slice(1)) {
-			lines.push(`   ${theme ? theme.bold(continuation) : continuation}`)
-		}
-		for (const descriptionLine of wrap(finding.description, width - 3)) lines.push(`   ${descriptionLine}`)
-		if (finding.suggestion) {
-			const suggestionPrefix = "   Suggestion: "
-			const suggestionLines = wrap(finding.suggestion, width - visibleWidth(suggestionPrefix))
-			lines.push(
-				theme
-					? theme.fg("dim", `${suggestionPrefix}${suggestionLines[0]}`)
-					: `${suggestionPrefix}${suggestionLines[0]}`,
-			)
-			for (const continuation of suggestionLines.slice(1)) {
-				lines.push(theme ? theme.fg("dim", `   ${continuation}`) : `   ${continuation}`)
-			}
-		}
-	}
-	lines.push("", theme ? theme.fg("dim", " Report:") : " Report:")
-	for (const reportLine of wrap(details.summaryPath, width - 2)) {
-		lines.push(theme ? theme.fg("dim", `  ${reportLine}`) : `  ${reportLine}`)
-	}
-	return lines
+/** Raw Markdown persisted with the TUI-only custom transcript message. */
+export function renderReviewResult(details: ReviewResultDetails, _theme?: Theme): string {
+	return buildReviewResultMarkdown(details, true)
 }
 
-export function renderReviewResult(details: ReviewResultDetails, theme?: Theme): string {
-	return renderLegacyResultLines(details, theme, Number.POSITIVE_INFINITY).join("\n")
-}
-
-export const reviewResultRenderer: MessageRenderer<ReviewResultDetails> = (message, options, theme) => {
+export const reviewResultRenderer: MessageRenderer<ReviewResultDetails> = (message, options, _theme) => {
 	if (!message.details) return undefined
 	const details = message.details
-	return {
-		render(width: number): string[] {
-			return renderReviewResultLines(details, theme, Math.max(1, width), options.expanded, options.outputPad)
-		},
-		invalidate(): void {},
-	}
+	return markdownResultComponent(details, options.expanded, 1, options.outputPad)
 }

@@ -30,7 +30,7 @@ for (const scenario of [
 	{
 		name: "partial with unfinished lens",
 		partial: true,
-		finalText: "No issues found",
+		finalText: "✖ Review failed · no findings",
 		coverage: "Partial coverage: spec did not finish.",
 	},
 ] as const) {
@@ -78,11 +78,13 @@ test("review command publishes final findings to the transcript", async ({ termi
 				full: true,
 			})
 			terminal.keyPress(Key.Enter)
-			await waitForText(terminal, "✔ Review done · 2 findings (1 P0, 1 P1) · working-tree → HEAD", {
+			await waitForText(terminal, "✔ Review done · 2 findings (1 P0, 1 P1)", {
 				full: true,
 			})
-			await waitForText(terminal, "P0 · security · Additional exported flag bypasses authorization", { full: true })
-			await waitForText(terminal, "P1 · bug · New export changes behavior without a guard", { full: true })
+			await waitForText(terminal, "Fixture orchestration complete.", { full: true })
+			await waitForText(terminal, "Additional exported flag bypasses authorization", { full: true })
+			await waitForText(terminal, "New export changes behavior without a guard", { full: true })
+			await waitForText(terminal, "security · value.ts:2", { full: true })
 			await waitForText(terminal, "value.ts:2", { full: true })
 			await waitForText(terminal, "critical authorization bypass because every caller now enables", { full: true })
 			await waitForText(terminal, "Consumers of the changed export can observe unintended behavior on the main path.", {
@@ -120,7 +122,7 @@ test("declining change trust stays static without executing Bash", async ({ term
 			terminal.keyDown()
 			terminal.keyDown()
 			terminal.keyPress(Key.Enter)
-			await waitForText(terminal, "No issues found", { full: true })
+			await waitForText(terminal, "✖ Review failed · no findings", { full: true })
 			await waitForText(terminal, "Partial coverage: spec did not finish.", { full: true })
 			expect(existsSync(marker)).toBe(false)
 			const runsRoot = join(fixture.workDir, ".kimchi", "review-output", "runs")
@@ -178,7 +180,7 @@ for (const cancellationKey of ["Escape", "Ctrl+C"] as const) {
 					expect(lensRow?.indexOf("running")).toBe(phaseRow?.indexOf("running"))
 					if (cancellationKey === "Escape") terminal.keyPress(Key.Escape)
 					else terminal.keyCtrlC()
-					await waitForText(terminal, "No issues found", { timeoutMs: 20_000 })
+					await waitForText(terminal, "✖ Review failed · no findings", { timeoutMs: 20_000 })
 					await waitForText(terminal, "Partial coverage: spec did not finish.")
 					await new Promise((resolvePromise) => setTimeout(resolvePromise, 2_100))
 					expect(existsSync(requiredInterruption().survived)).toBe(false)

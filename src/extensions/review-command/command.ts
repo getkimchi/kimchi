@@ -45,7 +45,7 @@ import {
 } from "./manifest.js"
 import { reviewPermissionModeRequest, selectExecutingReviewPermissionMode } from "./permission-mode.js"
 import { mountReviewProgressComponent, type ReviewProgressModel, stopReviewProgressAnimation } from "./progress-widget.js"
-import { REVIEW_RESULT_CUSTOM_TYPE, renderReviewResult, reviewResultDetails } from "./result-message.js"
+import { REVIEW_RESULT_CUSTOM_TYPE, type ReviewResultInput, renderReviewResult, reviewResultDetails } from "./result-message.js"
 import { createLocalReviewRunDirectory, reviewOwnedDirectories } from "./run-directory.js"
 import {
 	configureReviewPrintStream,
@@ -135,7 +135,7 @@ interface Reporter {
 	selection: (selection: ResolvedReviewPanel) => void
 	progress: (progress: ReviewPanelProgress) => void
 	orchestration: (progress: ReviewOrchestrationProgress) => void
-	result: (result: Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath">) => void
+	result: (result: ReviewResultInput) => void
 	error: (error: unknown) => void
 }
 
@@ -290,7 +290,7 @@ function tuiReporter(
 			if (!visible) return
 			clearReviewWidget(ctx)
 			if (!target) return
-			const details = reviewResultDetails(target.scope, result, target.baseDisplayRef, execution)
+			const details = reviewResultDetails(target.scope, result, target.baseDisplayRef, execution, ctx.cwd)
 			pi.sendMessage({
 				customType: REVIEW_RESULT_CUSTOM_TYPE,
 				content: renderReviewResult(details),
