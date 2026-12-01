@@ -415,7 +415,7 @@ describe("local review command trust notices", () => {
 		)
 
 		expect(events).toEqual(["notice", "panel"])
-		expect(ctx.ui.notify).toHaveBeenCalledWith(message, "info")
+		expect(ctx.ui.notify).toHaveBeenCalledWith(message, "warning")
 		expect(deps.runPanel).toHaveBeenCalledWith(expect.objectContaining({ execute: false }))
 		expect(String(sendMessage.mock.calls.at(-1)?.[0].content)).toContain("Static review: no repository code was run.")
 	})

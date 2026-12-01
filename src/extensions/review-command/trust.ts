@@ -189,5 +189,5 @@ export function announceReviewTrust(
 		console.error(message)
 		return
 	}
-	notifyUser(ctx, message, "info")
+	notifyUser(ctx, message, "warning")
 }

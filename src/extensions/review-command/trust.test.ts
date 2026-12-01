@@ -321,13 +321,13 @@ describe("static review notices", () => {
 			message:
 				"Static review: the trust prompt could not be shown, so no repository code will be run. Retry in an interactive session to allow builds and tests.",
 		},
-	] as const)("announces the $basis reason and remedy at info level", ({ basis, message }) => {
+	] as const)("announces the $basis reason and remedy at warning level", ({ basis, message }) => {
 		const ctx = createCommandContext()
 
 		announceReviewTrust(ctx, { execution: "static", basis }, false)
 
 		expect(ctx.ui.notify).toHaveBeenCalledOnce()
-		expect(ctx.ui.notify).toHaveBeenCalledWith(message, "info")
+		expect(ctx.ui.notify).toHaveBeenCalledWith(message, "warning")
 	})
 
 	it("writes print-mode notices to stderr without using the headless stdout fallback", () => {
@@ -351,16 +351,18 @@ describe("static review notices", () => {
 		expect(log).not.toHaveBeenCalled()
 	})
 
-	it("still reports an unavailable prompt through the non-print headless fallback", () => {
+	it("still reports an unavailable prompt through the non-print headless warning fallback", () => {
 		const ctx = createCommandContext()
 		ctx.hasUI = false
 		const log = vi.spyOn(console, "log").mockImplementation(() => {})
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
 
 		announceReviewTrust(ctx, { execution: "static", basis: "prompt-unavailable" }, false)
 
-		expect(log).toHaveBeenCalledExactlyOnceWith(
+		expect(warn).toHaveBeenCalledExactlyOnceWith(
 			"Static review: the trust prompt could not be shown, so no repository code will be run. Retry in an interactive session to allow builds and tests.",
 		)
+		expect(log).not.toHaveBeenCalled()
 	})
 
 	it.each([
