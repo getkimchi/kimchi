@@ -184,5 +184,10 @@ export function renderReviewResult(details: ReviewResultDetails, _theme?: Theme)
 export const reviewResultRenderer: MessageRenderer<ReviewResultDetails> = (message, options, _theme) => {
 	if (!message.details) return undefined
 	const details = message.details
-	return markdownResultComponent(details, options.expanded, 1, options.outputPad)
+	return {
+		render(width: number): string[] {
+			return markdownResultComponent(details, options.expanded, width, options.outputPad).render(Math.max(1, width))
+		},
+		invalidate(): void {},
+	}
 }

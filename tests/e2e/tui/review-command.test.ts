@@ -90,7 +90,11 @@ test("review command publishes final findings to the transcript", async ({ termi
 			await waitForText(terminal, "Consumers of the changed export can observe unintended behavior on the main path.", {
 				full: true,
 			})
-			expect(viewText(terminal)).not.toContain("(widget truncated)")
+			const resultText = viewText(terminal)
+			const headlineIndex = resultText.indexOf("✔ Review done")
+			expect(headlineIndex).toBeGreaterThan(0)
+			expect(resultText[headlineIndex - 1]).toBe(" ")
+			expect(resultText).not.toContain("(widget truncated)")
 		},
 	)
 })

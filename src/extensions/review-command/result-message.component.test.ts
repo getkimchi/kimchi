@@ -52,13 +52,27 @@ const message: CustomMessage<ReviewResultDetails> = {
 }
 
 const RENDER_WIDTHS = [...Array.from({ length: 40 }, (_, index) => index + 1), 60, 80, 120]
-const FULL_CONTENT_WIDTHS = RENDER_WIDTHS.filter((width) => width > 1)
+// Below four columns the one-column margin leaves too little room to preserve long fields.
+const FULL_CONTENT_WIDTHS = RENDER_WIDTHS.filter((width) => width > 3)
 
 function compactText(value: string): string {
 	return stripTerminalSequences(value).replace(/\s+/g, "")
 }
 
 describe("review result CustomMessageComponent", () => {
+	it.each([60, 80, 100])("uses assistant-style left padding in collapsed and expanded states at width %i", (width) => {
+		initTheme("kimchi")
+		const component = new CustomMessageComponent(message, (_message, options, theme) =>
+			reviewResultRenderer(message, options, theme),
+		)
+		for (const expanded of [false, true]) {
+			component.setExpanded(expanded)
+			const nonEmptyRows = component.render(width).filter((row) => row.trim().length > 0)
+			expect(nonEmptyRows.length).toBeGreaterThan(0)
+			expect(nonEmptyRows.every((row) => row.startsWith(" "))).toBe(true)
+		}
+	})
+
 	it.each([60, 80, 100])("fits collapsed and expanded rows within width %i", (width) => {
 		initTheme("kimchi")
 		const component = new CustomMessageComponent(message, (_message, options, theme) =>
