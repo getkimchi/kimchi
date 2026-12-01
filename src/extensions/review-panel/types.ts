@@ -139,6 +139,20 @@ export interface ReviewPanelProgress {
 	reconciliation: Pick<ReviewReconciliationState, "status" | "reason">
 }
 
+export interface ReviewFollowUpProgress {
+	id: string
+	status: "running" | "submitted" | "failed" | "cancelled"
+	candidateCount: number
+}
+
+/** TUI-only orchestration detail. It is deliberately separate from onProgress
+ * so existing ACP notification timing and payloads remain unchanged. */
+export interface ReviewOrchestrationProgress {
+	phase: ReviewPanelPhase | "finalizing"
+	followUps: ReviewFollowUpProgress[]
+	fallback: boolean
+}
+
 export interface ReviewPanelChildUsage {
 	writer: string
 	provider: string
@@ -171,6 +185,7 @@ export interface RunReviewPanelOptions extends ReviewPanelSelectionInput {
 	deadline?: number
 	signal?: AbortSignal
 	onProgress?: (progress: ReviewPanelProgress) => void
+	onOrchestrationProgress?: (progress: ReviewOrchestrationProgress) => void
 	/** Buffered per child/provider/model; the supplied signal aborts on delivery timeout and closure. */
 	onChildUsage?: (usage: ReviewPanelChildUsage, signal: AbortSignal) => void | Promise<void>
 	/** Deltas not delivered by the final deadline margin; a pending callback is never awaited past it. */
@@ -210,6 +225,7 @@ export interface WrapUpReviewPanelOptions {
 	deadline?: number
 	signal?: AbortSignal
 	onProgress?: (progress: ReviewPanelProgress) => void
+	onOrchestrationProgress?: (progress: ReviewOrchestrationProgress) => void
 	onChildUsage?: (usage: ReviewPanelChildUsage, signal: AbortSignal) => void | Promise<void>
 	onUsageDropped?: (dropped: ReviewPanelDroppedUsage) => void
 	parentToolCallId?: string

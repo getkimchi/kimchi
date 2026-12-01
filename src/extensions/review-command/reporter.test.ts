@@ -1,53 +1,62 @@
-import { Text } from "@earendil-works/pi-tui"
-import { describe, expect, it, vi } from "vitest"
+import { Text, type TUI } from "@earendil-works/pi-tui"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { createCommandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { testTheme } from "../__mocks__/theme.js"
 import { type ReviewPanelSelectionInput, resolveReviewPanel } from "../review-panel/lenses.js"
-import type { ReviewPanelProgress, ReviewPanelResult } from "../review-panel/types.js"
+import type {
+	ReviewFollowUpProgress,
+	ReviewOrchestrationProgress,
+	ReviewPanelProgress,
+	ReviewPanelResult,
+} from "../review-panel/types.js"
 import { FINDING_SCHEMA_VERSION } from "../review-submit/store.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import { reporter } from "./command.js"
+import { isReviewWidgetMounted, stopReviewProgressAnimation } from "./progress-widget.js"
+import { REVIEW_RESULT_CUSTOM_TYPE } from "./result-message.js"
 
 const BASE_SHA = "a".repeat(40)
 const HEAD_SHA = "b".repeat(40)
-const CHECKOUT_PATH = `/tmp/${"checkout-path-segment/".repeat(16)}repository`
-const RUN_DIRECTORY = `${CHECKOUT_PATH}/.kimchi/review-output/runs/${"run-segment-".repeat(16)}`
-const LONG_REASON_SUFFIX =
-	"because an explicitly verbose policy requires additional context that must remain available without repeating during progress refreshes"
-const FINDING_TITLE = "The new export lacks a behavior guard"
-const FINDING_DESCRIPTION = "The new export changes behavior without a guard."
+const CHECKOUT_PATH = "/private/review/checkout/must-not-appear"
 const WIDTHS = [60, 80, 120] as const
+const contexts = new Set<ReturnType<typeof createCommandContext>>()
+
+function commandContext() {
+	const ctx = createCommandContext()
+	contexts.add(ctx)
+	return ctx
+}
+
+afterEach(() => {
+	for (const ctx of contexts) stopReviewProgressAnimation(ctx)
+	contexts.clear()
+	vi.useRealTimers()
+})
 
 function target(): ResolvedReviewTarget {
 	return {
 		scope: {
-			kind: "working-tree",
-			refs: { base: "main", resolvedBase: BASE_SHA, head: HEAD_SHA },
-			includeWorkingTree: true,
+			kind: "branch",
+			refs: { branch: "feature", base: "main", resolvedBase: "refs/heads/main", head: "feature" },
+			includeWorkingTree: false,
 			baseSource: "explicit",
 			pinned: { baseSha: BASE_SHA, headSha: HEAD_SHA, tipSha: HEAD_SHA },
-			headKind: "working-tree-snapshot",
-			dirty: true,
+			headKind: "commit",
+			dirty: false,
 			files: { changed: 3, anchorable: 3, unanchorable: 0 },
 			anchorSource: "local",
 			checkoutPath: CHECKOUT_PATH,
-			contextDir: `${CHECKOUT_PATH}/.kimchi/review-context`,
-			commentableLinesPath: `${CHECKOUT_PATH}/.kimchi/review-context/commentable-lines.json`,
+			contextDir: "/private/review/context",
+			commentableLinesPath: "/private/review/context/commentable-lines.json",
 			limitations: [],
 		},
 		cleanup: async () => {},
 	}
 }
 
-function selection(input: ReviewPanelSelectionInput): ReturnType<typeof resolveReviewPanel> {
-	const selected = resolveReviewPanel(input)
-	return {
-		...selected,
-		lenses: selected.lenses.map((lens) => ({
-			...lens,
-			reasons: [...lens.reasons, `${lens.id}: ${lens.reasons.join("; ")} ${LONG_REASON_SUFFIX}`],
-		})),
-	}
+function selection(input: ReviewPanelSelectionInput = { concurrency: 1 }) {
+	return resolveReviewPanel(input)
 }
 
 function coverage(lensCount: number): ReviewPanelProgress["coverage"] {
@@ -58,30 +67,31 @@ function coverage(lensCount: number): ReviewPanelProgress["coverage"] {
 		submitted_lenses: lensCount,
 		failed_lenses: 0,
 		cancelled_lenses: 0,
-		candidate_count: lensCount,
+		candidate_count: 3,
 		final_finding_count: 1,
 		provenance_truncated_count: 0,
 		findings_by_priority: { P0: 0, P1: 0, P2: 1, P3: 0, P4: 0 },
 	}
 }
 
-function progress(selected: ReturnType<typeof selection>, complete: boolean): ReviewPanelProgress {
+function progress(selected: ReturnType<typeof selection>, complete = false): ReviewPanelProgress {
 	return {
 		phase: complete ? "complete" : "reviewing",
 		lenses: selected.lenses.map((lens, index) => ({
 			id: lens.id,
 			writer: lens.writer,
-			status: !complete && index === 0 ? "running" : "submitted",
+			status: complete ? "submitted" : index === 0 ? "submitted" : index === 1 ? "running" : "queued",
 			reasons: lens.reasons,
-			candidateCount: 1,
+			candidateCount: index === 0 ? 2 : index === 1 ? 1 : 0,
+			...(index === 2 ? { error: "diagnostic text that must not enter the widget" } : {}),
 		})),
 		counts: {
-			queued: 0,
-			running: complete ? 0 : 1,
-			submitted: complete ? selected.lenses.length : selected.lenses.length - 1,
+			queued: complete ? 0 : Math.max(0, selected.lenses.length - 2),
+			running: complete || selected.lenses.length < 2 ? 0 : 1,
+			submitted: complete ? selected.lenses.length : 1,
 			failed: 0,
 			cancelled: 0,
-			candidates: selected.lenses.length,
+			candidates: 3,
 		},
 		coverage: coverage(selected.lenses.length),
 		reconciliation: complete
@@ -102,79 +112,190 @@ function result(
 				writer: "final",
 				seq: 1,
 				created_at: "2026-11-25T12:00:00Z",
-				path: `${CHECKOUT_PATH}/src/value.ts`,
+				path: "src/value.ts",
 				line: 2,
-				title: FINDING_TITLE,
-				description: FINDING_DESCRIPTION,
-				explanation: "Static inspection of the changed export shows the missing guard.",
+				title: "The new export lacks a behavior guard",
+				description: "The new export changes behavior without a guard.",
+				explanation: "Static inspection confirms the missing guard.",
 				suggestion: "Guard the changed behavior.",
 				priority: "P2",
 				type: "bug",
 				derived_from: ["candidate-1"],
 			},
 		],
-		summaryPath: `${RUN_DIRECTORY}/summary/final.json`,
+		summaryPath: "/private/review/output/summary/final.json",
 	}
 }
 
-function expectAtMostTenRenderedRows(ctx: ReturnType<typeof createCommandContext>, width: number, phase: string): void {
+function activity(
+	phase: ReviewOrchestrationProgress["phase"],
+	followUps: ReviewFollowUpProgress[] = [],
+	fallback = false,
+): ReviewOrchestrationProgress {
+	return { phase, followUps, fallback }
+}
+
+function widgetRows(ctx: ReturnType<typeof createCommandContext>, width: number): string[] {
 	const content = vi.mocked(ctx.ui.setWidget).mock.calls.at(-1)?.[1]
-	expect(Array.isArray(content), `${phase} must supply text lines`).toBe(true)
-	if (!Array.isArray(content)) return
-	const rows = content.flatMap((line) => new Text(line, 1, 0).render(width))
-	expect(rows.length, `${phase} at width ${width}:\n${rows.join("\n")}`).toBeLessThanOrEqual(10)
+	expect(typeof content).toBe("function")
+	if (typeof content !== "function") return []
+	const factory = content as unknown as (tui: TUI, theme: typeof testTheme) => { render(width: number): string[] }
+	return factory({ requestRender: vi.fn() } as unknown as TUI, testTheme).render(width)
 }
 
-function occurrences(text: string, value: string): number {
-	return text.split(value).length - 1
+function expectWidgetBudget(ctx: ReturnType<typeof createCommandContext>, width: number): string[] {
+	const rows = widgetRows(ctx, width)
+	expect(rows.length, rows.join("\n")).toBeLessThanOrEqual(12)
+	for (const row of rows) if (row) expect(new Text(row, 0, 0).render(width)).toHaveLength(1)
+	return rows
 }
 
-const cases = [
-	{ name: "single-lens panel", input: { lenses: ["spec"], concurrency: 1 }, lensCount: 1 },
-	{ name: "default four-lens panel", input: { concurrency: 2 }, lensCount: 4 },
-	{ name: "--all five-lens panel", input: { all: true, concurrency: 2 }, lensCount: 5 },
-] satisfies Array<{ name: string; input: ReviewPanelSelectionInput; lensCount: number }>
+describe("orchestrated TUI review progress", () => {
+	it("moves Setup, Review, Final review, and Report through their lifecycle", () => {
+		vi.useFakeTimers()
+		const ctx = commandContext()
+		const { api } = createExtensionApi()
+		const selected = selection({ lenses: ["spec", "standards"], concurrency: 1 })
+		const report = reporter(ctx, true, api)
+		report.scope(target())
+		expect(widgetRows(ctx, 120).find((row) => row.includes("1 Setup"))).toContain("preparing worktrees")
+		report.selection(selected)
+		report.progress(progress(selected))
+		report.orchestration(activity("reviewing"))
+		const first = widgetRows(ctx, 120).join("\n")
+		expect(first).toContain("⠋")
+		expect(first).toContain("2 Review")
+		expect(first).toContain("3 Final review")
+		expect(isReviewWidgetMounted(ctx)).toBe(true)
 
-describe("review command reporter", () => {
-	for (const testCase of cases) {
+		vi.advanceTimersByTime(80)
+		report.orchestration(activity("reconciling"))
+		const reconciling = widgetRows(ctx, 120)
+		expect(reconciling.find((row) => row.includes("3 Final review"))).toContain("verifying & reconciling")
+		expect(reconciling.find((row) => row.includes("4 Report"))).toContain("○")
+		report.orchestration(activity("finalizing"))
+		expect(widgetRows(ctx, 120).find((row) => row.includes("4 Report"))).toContain("⠙")
+
+		report.orchestration(activity("complete"))
+		expect(widgetRows(ctx, 120).find((row) => row.includes("4 Report"))).toContain("findings written")
+		report.result(result(selected))
+		expect(vi.getTimerCount()).toBe(0)
+		expect(isReviewWidgetMounted(ctx)).toBe(false)
+	})
+
+	it("shows follow-ups, a PR title, and the deterministic fallback without diagnostic reasons", () => {
+		const ctx = commandContext()
+		const { api } = createExtensionApi()
+		const selected = selection({ all: true, concurrency: 2 })
+		const prTarget = target()
+		prTarget.scope.pullRequest = {
+			provider: "github",
+			url: "https://github.com/owner/repository/pull/42",
+			number: 42,
+			title: "Improve review target handling",
+			reportedHeadSha: HEAD_SHA,
+			headMoved: false,
+		}
+		const report = reporter(ctx, true, api)
+		report.scope(prTarget)
+		report.selection(selected)
+		report.progress(progress(selected, true))
+		report.orchestration(
+			activity(
+				"reconciling",
+				[1, 2, 3].map((index) => ({ id: `follow-up-${index}`, status: "running" as const, candidateCount: index })),
+				true,
+			),
+		)
+		const rows = expectWidgetBudget(ctx, 120)
+		const output = rows.join("\n")
+		expect(output).toContain("feature  →  main · Improve review target handling")
+		expect(output).toContain("follow-up-1")
+		expect(output).toContain("2 more follow-ups")
+		expect(output).toContain("deterministic fallback")
+		expect(output).not.toContain("candidates")
+		expect(output).not.toContain("diagnostic text")
+		expect(output).not.toContain(CHECKOUT_PATH)
+		expect(output).not.toContain(HEAD_SHA)
+		expect(rows).toHaveLength(12)
+	})
+
+	it("says no issues only for a completed empty lens and never emits zero issue counts", () => {
+		const ctx = commandContext()
+		const { api } = createExtensionApi()
+		const selected = selection({ lenses: ["spec"], concurrency: 1 })
+		const current = progress(selected, true)
+		current.lenses[0].candidateCount = 0
+		const report = reporter(ctx, true, api)
+		report.scope(target())
+		report.selection(selected)
+		report.progress(current)
+		report.orchestration(activity("reviewing"))
+		const output = widgetRows(ctx, 120).join("\n")
+		expect(output).toContain(testTheme.fg("dim", "no issues"))
+		expect(output).not.toContain("0 issues")
+	})
+
+	for (const input of [
+		{ lenses: ["spec"], concurrency: 1 },
+		{ concurrency: 2 },
+		{ all: true, concurrency: 2 },
+	] satisfies ReviewPanelSelectionInput[]) {
 		for (const width of WIDTHS) {
-			it(`keeps every phase of the ${testCase.name} within 10 rendered rows at width ${width}`, () => {
-				const ctx = createCommandContext()
-				const { api, sendMessage } = createExtensionApi()
-				const selected = selection(testCase.input)
-				expect(selected.lenses).toHaveLength(testCase.lensCount)
+			it(`keeps ${JSON.stringify(input)} within one terminal row per line at width ${width}`, () => {
+				const ctx = commandContext()
+				const { api } = createExtensionApi()
+				const selected = selection(input)
 				const report = reporter(ctx, true, api)
-				report.scope(target(), RUN_DIRECTORY)
-				expectAtMostTenRenderedRows(ctx, width, "scope")
+				report.scope(target())
 				report.selection(selected)
-				expectAtMostTenRenderedRows(ctx, width, "selection")
-				report.progress(progress(selected, false))
-				expectAtMostTenRenderedRows(ctx, width, "progress")
-				report.error(new Error(`Failure with extended diagnostics: ${"error detail ".repeat(40)}`))
-				expectAtMostTenRenderedRows(ctx, width, "error")
-				report.result(result(selected))
-				expectAtMostTenRenderedRows(ctx, width, "result")
-				expect(vi.mocked(ctx.ui.setWidget).mock.calls.at(-1)?.[1]).toEqual([
-					"Review complete: 1 final finding.",
-					"Complete review coverage.",
-				])
-
-				expect(sendMessage).toHaveBeenCalledTimes(2)
-				const transcript = [
-					...sendMessage.mock.calls.map(([message]) => String(message.content)),
-					...vi.mocked(ctx.ui.notify).mock.calls.map(([message]) => message),
-				].join("\n")
-				expect(occurrences(transcript, `${BASE_SHA}..${HEAD_SHA}`)).toBe(1)
-				expect(occurrences(transcript, CHECKOUT_PATH)).toBeGreaterThanOrEqual(1)
-				expect(occurrences(transcript, RUN_DIRECTORY)).toBeGreaterThanOrEqual(1)
-				for (const lens of selected.lenses) {
-					expect(occurrences(transcript, lens.reasons[1] ?? "")).toBe(1)
-				}
-				expect(transcript).toContain(`Effective concurrency: ${selected.slotCount}`)
-				expect(transcript).toContain("Complete review coverage.")
-				expect(transcript).toContain(FINDING_TITLE)
-				expect(transcript).toContain(`Report: ${RUN_DIRECTORY}/summary/final.json`)
+				report.progress(progress(selected))
+				report.orchestration(activity("reviewing"))
+				expectWidgetBudget(ctx, width)
 			})
 		}
 	}
+
+	it("removes the widget and publishes one custom transcript result", () => {
+		const ctx = commandContext()
+		const { api, sendMessage } = createExtensionApi()
+		const selected = selection({ lenses: ["spec"], concurrency: 1 })
+		const report = reporter(ctx, true, api)
+		report.scope(target())
+		report.selection(selected)
+		report.result(result(selected))
+		expect(vi.mocked(ctx.ui.setWidget).mock.calls.at(-1)?.[1]).toBeUndefined()
+		expect(sendMessage).toHaveBeenCalledOnce()
+		expect(sendMessage.mock.calls[0]?.[0].customType).toBe(REVIEW_RESULT_CUSTOM_TYPE)
+		expect(String(sendMessage.mock.calls[0]?.[0].content)).toContain("✔ Review done · 1 finding (1 P2)")
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+	})
+})
+
+describe("unchanged non-TUI review reporting", () => {
+	it("keeps the exact notification and string-array widget sequence", () => {
+		const ctx = commandContext()
+		ctx.mode = "rpc"
+		const { api, sendMessage } = createExtensionApi()
+		const selected = selection({ lenses: ["spec"], concurrency: 1 })
+		const report = reporter(ctx, true, api)
+		report.scope(target(), "/private/review/run")
+		report.selection(selected)
+		report.progress(progress(selected))
+		const beforeActivity = vi.mocked(ctx.ui.setWidget).mock.calls.length
+		report.orchestration(activity("finalizing"))
+		expect(vi.mocked(ctx.ui.setWidget).mock.calls).toHaveLength(beforeActivity)
+		report.result(result(selected))
+		expect(vi.mocked(ctx.ui.notify).mock.calls.map(([message]) => message)).toEqual([
+			`Review scope pinned:\n${BASE_SHA}..${HEAD_SHA}\nCheckout: ${CHECKOUT_PATH}\nRun directory: /private/review/run`,
+			"Review lenses:\nspec (Selected with --lens.)\nEffective concurrency: 1",
+			"Review complete: 1 final finding.\nComplete review coverage.\nP2 src/value.ts:2 The new export lacks a behavior guard\nReport: /private/review/output/summary/final.json",
+		])
+		expect(ctx.ui.setWidget).toHaveBeenLastCalledWith(
+			"review-panel",
+			["Review complete: 1 final finding.", "Complete review coverage."],
+			{ placement: "aboveEditor" },
+		)
+		expect(sendMessage).not.toHaveBeenCalled()
+	})
 })

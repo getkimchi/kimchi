@@ -1,7 +1,10 @@
-import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent"
+import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent"
 import type { TUI } from "@earendil-works/pi-tui"
 import { visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { testTheme } from "../__mocks__/theme.js"
+import { mountReviewProgressComponent, stopReviewProgressAnimation } from "../review-command/progress-widget.js"
+import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import tipsExtension, { setTipWidgetLocation, TIPS_WIDGET_KEY } from "./index.js"
 import { TipRegistry } from "./registry.js"
 
@@ -37,6 +40,7 @@ vi.mock("./tips-panel.js", () => ({
 type Handler = (event: unknown, ctx: unknown) => unknown
 const harnesses: Array<{ shutdown: () => unknown }> = []
 const restoreLocations: Array<() => void> = []
+const reviewContexts = new Set<ExtensionContext>()
 
 function theme(): Theme {
 	return {
@@ -109,6 +113,8 @@ beforeEach(() => {
 
 afterEach(() => {
 	for (const harness of harnesses.splice(0)) harness.shutdown()
+	for (const ctx of reviewContexts) stopReviewProgressAnimation(ctx)
+	reviewContexts.clear()
 	for (const restore of restoreLocations.splice(0).reverse()) restore()
 })
 
@@ -124,6 +130,25 @@ describe("tips extension", () => {
 		const lines = harness.component()?.render(32)
 		expect(lines).toHaveLength(1)
 		expect(visibleWidth(lines?.[0] ?? "")).toBeLessThanOrEqual(32)
+	})
+
+	it("hides the startup tip while review progress is mounted", () => {
+		const harness = createHarness({ hasUI: true })
+		harness.start()
+		harness.ui.setWidget.mockClear()
+		const reviewCtx = harness.ctx as unknown as ExtensionContext
+		reviewContexts.add(reviewCtx)
+		const model = () => ({ target: {} as ResolvedReviewTarget })
+
+		mountReviewProgressComponent(reviewCtx, harness.tui, testTheme, model)
+		expect(harness.ui.setWidget).toHaveBeenCalledWith(TIPS_WIDGET_KEY, undefined, {
+			placement: "aboveEditor",
+		})
+
+		stopReviewProgressAnimation(reviewCtx)
+		expect(harness.ui.setWidget).toHaveBeenLastCalledWith(TIPS_WIDGET_KEY, expect.any(Function), {
+			placement: "aboveEditor",
+		})
 	})
 
 	it("keeps the mounted widget visible and rerenders after turns while tips remain eligible", () => {

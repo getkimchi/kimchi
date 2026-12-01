@@ -290,9 +290,14 @@ describe("interactive review trust resolution", () => {
 	})
 
 	it("uses exact fork and external-provenance headers and wording", () => {
-		const fork = reviewTrustPrompt(input({ target: { kind: "provider", repositoryRelation: "fork" } }), "Provider change")
+		const fork = reviewTrustPrompt(
+			input({ target: { kind: "provider", repositoryRelation: "fork" } }),
+			"Provider change",
+		)
 		expect(fork.split("\n")[0]).toBe("Fork contribution: run code?")
-		expect(fork).toContain("This contribution comes from a fork. Run repository code while reviewing this exact change?")
+		expect(fork).toContain(
+			"This contribution comes from a fork. Run repository code while reviewing this exact change?",
+		)
 		const external = reviewTrustPrompt(
 			input({ target: { kind: "provider", repositoryRelation: "unknown" } }),
 			"Provider change",

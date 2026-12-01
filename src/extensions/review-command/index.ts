@@ -4,6 +4,7 @@ import { isExperimentalFeaturesEnabled } from "../experimental.js"
 import { isPrintModeEnabled } from "../print-mode.js"
 import { cancelActiveReview } from "./active-runs.js"
 import { runReviewCommand } from "./command.js"
+import { REVIEW_RESULT_CUSTOM_TYPE, reviewResultRenderer } from "./result-message.js"
 
 export type { ReviewCommandDependencies } from "./command.js"
 export { runReviewCommand } from "./command.js"
@@ -16,6 +17,7 @@ export {
 	readReviewManifest,
 	validateReviewManifest,
 } from "./manifest.js"
+export { REVIEW_RESULT_CUSTOM_TYPE, reviewResultRenderer } from "./result-message.js"
 export {
 	decideReviewTrust,
 	type ResolvedReviewTrust,
@@ -29,6 +31,7 @@ export function isReviewCommandEnabled(options: { experimental: boolean; review:
 
 export default function reviewCommandExtension(pi: ExtensionAPI): void {
 	let resumed = false
+	pi.registerMessageRenderer(REVIEW_RESULT_CUSTOM_TYPE, reviewResultRenderer)
 	pi.on("session_start", (event, ctx) => {
 		resumed =
 			event.reason === "resume" ||

@@ -6,6 +6,7 @@ import { getParsedCliArgs } from "../../cli-args.js"
 import { isPrintModeEnabled } from "../print-mode.js"
 import {
 	type ResolvedReviewPanel,
+	type ReviewOrchestrationProgress,
 	type ReviewPanelProgress,
 	type ReviewPanelResult,
 	resolveReviewPanel,
@@ -43,6 +44,8 @@ import {
 	readReviewManifest,
 } from "./manifest.js"
 import { reviewPermissionModeRequest, selectExecutingReviewPermissionMode } from "./permission-mode.js"
+import { mountReviewProgressComponent, type ReviewProgressModel, stopReviewProgressAnimation } from "./progress-widget.js"
+import { REVIEW_RESULT_CUSTOM_TYPE, renderReviewResult, reviewResultDetails } from "./result-message.js"
 import { createLocalReviewRunDirectory, reviewOwnedDirectories } from "./run-directory.js"
 import {
 	configureReviewPrintStream,
@@ -131,6 +134,7 @@ interface Reporter {
 	scope: (target: ResolvedReviewTarget, runDirectory?: string) => void
 	selection: (selection: ResolvedReviewPanel) => void
 	progress: (progress: ReviewPanelProgress) => void
+	orchestration: (progress: ReviewOrchestrationProgress) => void
 	result: (result: Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath">) => void
 	error: (error: unknown) => void
 }
@@ -139,18 +143,16 @@ function notify(ctx: ExtensionCommandContext, message: string, severity: "info" 
 	if (ctx.hasUI) ctx.ui.notify(message, severity)
 }
 
-// The widget API exposes no terminal width. Fifty-two columns plus Text's
-// padding stays on one row at the minimum sixty-column width we support here.
-function widgetLine(value: string): string {
-	return truncateToWidth(value, 52, "…")
+const REVIEW_WIDGET_OPTIONS = { placement: "aboveEditor" } as const
+
+function clearReviewWidget(ctx: ExtensionCommandContext): void {
+	stopReviewProgressAnimation(ctx)
+	if (ctx.hasUI && ctx.mode === "tui") ctx.ui.setWidget("review-panel", undefined, REVIEW_WIDGET_OPTIONS)
 }
 
-function showDetails(ctx: ExtensionCommandContext, pi: ExtensionAPI, message: string): void {
-	if (ctx.mode === "tui") {
-		pi.sendMessage({ customType: "review-details", content: message, display: true })
-		return
-	}
-	notify(ctx, message)
+// Preserve the existing ACP string-array widget and notification sequence.
+function nonTuiWidgetLine(value: string): string {
+	return truncateToWidth(value, 52, "…")
 }
 
 function reviewResultSummary(
@@ -167,32 +169,29 @@ function reviewResultSummary(
 	]
 }
 
-export function reporter(
+function nonTuiReporter(
 	ctx: ExtensionCommandContext,
 	visible: boolean,
-	pi: ExtensionAPI,
 	execution: ResolvedReviewTrust["execution"] = "execute",
 ): Reporter {
 	let scopeLines: string[] = []
 	let selectionLines: string[] = []
 	let progressLines: string[] = []
 	const paint = (resultLines: string[] = []) => {
-		if (visible) {
-			ctx.ui.setWidget(
-				"review-panel",
-				[...scopeLines, ...selectionLines, ...progressLines, ...resultLines].map(widgetLine),
-				{ placement: "aboveEditor" },
-			)
-		}
+		if (!visible) return
+		ctx.ui.setWidget(
+			"review-panel",
+			[...scopeLines, ...selectionLines, ...progressLines, ...resultLines].map(nonTuiWidgetLine),
+			REVIEW_WIDGET_OPTIONS,
+		)
 	}
 	return {
 		scope(target, runDirectory) {
 			if (!visible) return
 			const scope = target.scope
 			scopeLines = [`Review ${scope.kind}; ${scope.files.changed} changed files`]
-			showDetails(
+			notify(
 				ctx,
-				pi,
 				[
 					"Review scope pinned:",
 					`${scope.pinned.baseSha}..${scope.pinned.headSha}`,
@@ -205,9 +204,8 @@ export function reporter(
 		selection(selection) {
 			if (!visible) return
 			selectionLines = [`Lenses: ${selection.lenses.length}; concurrency ${selection.slotCount}`]
-			showDetails(
+			notify(
 				ctx,
-				pi,
 				[
 					"Review lenses:",
 					...selection.lenses.map((lens) => `${lens.id} (${lens.reasons.join("; ")})`),
@@ -226,13 +224,13 @@ export function reporter(
 			]
 			paint()
 		},
+		orchestration() {},
 		result(result) {
 			if (!visible) return
 			const findings = result.findings.length
 				? result.findings.map((finding) => `${finding.priority} ${finding.path}:${finding.line} ${finding.title}`)
 				: ["No findings."]
 			const summary = reviewResultSummary(result, execution)
-			// Keep complete findings in scrollback; the live widget shrinks to a summary.
 			scopeLines = []
 			selectionLines = []
 			progressLines = []
@@ -247,6 +245,78 @@ export function reporter(
 			notify(ctx, message, "error")
 		},
 	}
+}
+
+function tuiReporter(
+	ctx: ExtensionCommandContext,
+	visible: boolean,
+	pi: ExtensionAPI,
+	execution: ResolvedReviewTrust["execution"],
+): Reporter {
+	let target: ResolvedReviewTarget | undefined
+	let model: ReviewProgressModel | undefined
+	const showWidget = visible && ctx.hasUI
+	const paint = () => {
+		if (!showWidget || !model) return
+		ctx.ui.setWidget(
+			"review-panel",
+			(tui, theme) => mountReviewProgressComponent(ctx, tui, theme, () => model as ReviewProgressModel),
+			REVIEW_WIDGET_OPTIONS,
+		)
+	}
+	return {
+		scope(nextTarget) {
+			if (!visible) return
+			target = nextTarget
+			model = { target: nextTarget }
+			paint()
+		},
+		selection(selection) {
+			if (!visible || !model) return
+			model = { ...model, selection }
+			paint()
+		},
+		progress(progress) {
+			if (!visible || !model) return
+			model = { ...model, progress }
+			paint()
+		},
+		orchestration(progress) {
+			if (!visible || !model) return
+			model = { ...model, orchestration: progress }
+			paint()
+		},
+		result(result) {
+			if (!visible) return
+			clearReviewWidget(ctx)
+			if (!target) return
+			const details = reviewResultDetails(target.scope, result, target.baseDisplayRef, execution)
+			pi.sendMessage({
+				customType: REVIEW_RESULT_CUSTOM_TYPE,
+				content: renderReviewResult(details),
+				display: true,
+				details,
+			})
+		},
+		error(error) {
+			if (!visible) return
+			const message = `Review failed: ${error instanceof Error ? error.message : String(error)}`
+			if (model) {
+				model = { ...model, error: message }
+				paint()
+			}
+			notify(ctx, message, "error")
+		},
+	}
+}
+
+export function reporter(
+	ctx: ExtensionCommandContext,
+	visible: boolean,
+	pi: ExtensionAPI,
+	execution: ResolvedReviewTrust["execution"] = "execute",
+): Reporter {
+	return ctx.mode === "tui" ? tuiReporter(ctx, visible, pi, execution) : nonTuiReporter(ctx, visible, execution)
 }
 
 function friendlyRef(ref: string): string {
@@ -682,6 +752,7 @@ async function runLocal(
 				signal: operation.signal,
 				submitGraceMs: 1_000,
 				onProgress: report.progress,
+				onOrchestrationProgress: report.orchestration,
 			})
 			report.result(result)
 			if (isPrintModeEnabled()) {
@@ -719,7 +790,7 @@ export async function runReviewCommand(
 			)
 		} else await runLocal(args, ctx, pi, deps)
 	} catch (error) {
-		if (isPrintModeEnabled()) {
+		if (isPrintModeEnabled() || !ctx.hasUI || ctx.mode === "print" || ctx.mode === "json") {
 			printReviewError(error)
 			if (reviewCliEnabled() && jsonPrintEnabled()) {
 				emitReviewAgentSettled()
@@ -729,6 +800,8 @@ export async function runReviewCommand(
 		} else {
 			reporter(ctx, true, pi).error(error)
 		}
+	} finally {
+		clearReviewWidget(ctx)
 	}
 }
 

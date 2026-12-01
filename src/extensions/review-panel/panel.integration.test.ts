@@ -25,7 +25,7 @@ import { readReviewOrchestrationState, readReviewSetupState } from "./orchestrat
 import { readReviewAgentMetrics, reviewPanelPaths } from "./output.js"
 import { runReviewPanel, wrapUpReviewPanel } from "./panel.js"
 import { ReviewPanelStateStore } from "./state.js"
-import type { RunReviewPanelOptions } from "./types.js"
+import type { ReviewOrchestrationProgress, ReviewPanelProgress, RunReviewPanelOptions } from "./types.js"
 
 vi.mock("../env.js", () => ({ detectEnv: vi.fn().mockResolvedValue({ os: "linux", shell: "bash" }) }))
 vi.mock("../agents/prompt/prompts.js", () => ({
@@ -502,7 +502,19 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 
 	it("runs one orchestrator and independent lenses through validated final submission", async () => {
 		const { ctx, requests } = await scriptedContext(defaultScript)
-		const result = await runReviewPanel(runOptions(ctx, await target()))
+		const progress: ReviewPanelProgress[] = []
+		const activity: ReviewOrchestrationProgress[] = []
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				onProgress: (update) => progress.push(update),
+				onOrchestrationProgress: (update) => activity.push(update),
+			}),
+		)
+		expect(activity.map((update) => update.phase)).toEqual(
+			expect.arrayContaining(["reviewing", "reconciling", "finalizing", "complete"]),
+		)
+		expect(progress.map((update) => update.phase)).not.toContain("finalizing")
+		expect(activity.at(-1)).toMatchObject({ phase: "complete", fallback: false, followUps: [] })
 		expect(result.findings).toHaveLength(4)
 		expect(result.state.panel).toMatchObject({
 			requestedConcurrency: 4,
@@ -1260,9 +1272,11 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		}
 		const { ctx, requests } = await scriptedContext(script)
 		const durations: Array<{ description?: string; maxDuration?: number }> = []
+		const activity: ReviewOrchestrationProgress[] = []
 		const result = await runReviewPanel(
 			runOptions(ctx, await target(), {
 				lenses: ["spec"],
+				onOrchestrationProgress: (update) => activity.push(update),
 				spawnAgent: ({ ctx: parent, type, prompt, options }) => {
 					durations.push({ description: options.description, maxDuration: options.maxDuration })
 					return runAgent(parent, type, prompt, options)
@@ -1296,6 +1310,11 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		const orchestration = await readReviewOrchestrationState(outputDir)
 		expect(orchestration?.orchestrator.sessionFile).toEqual(expect.any(String))
 		expect(orchestration?.followUps).toHaveLength(3)
+		expect(activity.at(-1)?.followUps).toEqual([
+			{ id: "follow-up-1", status: "submitted", candidateCount: 1 },
+			{ id: "follow-up-2", status: "submitted", candidateCount: 1 },
+			{ id: "follow-up-3", status: "submitted", candidateCount: 1 },
+		])
 		for (const followUp of orchestration?.followUps ?? []) {
 			expect(followUp.sessionFile?.startsWith(join(outputDir, "state", "sessions"))).toBe(true)
 			expect(existsSync(followUp.sessionFile ?? "")).toBe(true)
@@ -1339,7 +1358,17 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		const script: PanelScript = (call) =>
 			call.agent === "orchestrator" ? { text: "I answer in prose and stop." } : defaultScript(call)
 		const { ctx, requests } = await scriptedContext(script)
-		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const activity: ReviewOrchestrationProgress[] = []
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				onOrchestrationProgress: (update) => activity.push(update),
+			}),
+		)
+		expect(activity.map((update) => update.phase)).toEqual(
+			expect.arrayContaining(["reviewing", "reconciling", "finalizing", "complete"]),
+		)
+		expect(activity.at(-1)?.fallback).toBe(true)
 		expect(requests.filter((request) => request.agent !== "orchestrator").length).toBeGreaterThan(0)
 		expect(result.findings).toHaveLength(1)
 		expect(result.state.reconciliation.status).toBe("fallback")

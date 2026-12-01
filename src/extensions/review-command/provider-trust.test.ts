@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -87,6 +87,18 @@ describe("provider command trust", () => {
 		)
 		expect(choices).toEqual([...REVIEW_TRUST_CHOICES])
 		expect(executions).toEqual([false])
+	})
+
+	it("announces and stops without a run when a fork trust prompt is cancelled", async () => {
+		const { ctx, dependencies, executions, root } = commandContext()
+		ctx.ui.select = vi.fn(async () => REVIEW_TRUST_CHOICES[2])
+		const { api } = createExtensionApi()
+
+		await runReviewCommand(FORK_URL, ctx, api, { dependencies })
+
+		expect(executions).toEqual([])
+		expect(ctx.ui.notify).toHaveBeenCalledWith("Review cancelled.", "info")
+		expect(existsSync(join(root, ".kimchi", "review-output", "runs"))).toBe(false)
 	})
 
 	it("keeps a fork PR static in headless mode without --trust-change", async () => {

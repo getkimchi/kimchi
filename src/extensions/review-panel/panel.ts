@@ -60,6 +60,7 @@ import { ReconciliationInvocationError, validateSemanticReconciliation } from ".
 import { readReviewResources } from "./resources.js"
 import { assertReviewPanelIdentity, createInitialPanelState, progressFor, ReviewPanelStateStore } from "./state.js"
 import type {
+	ReviewOrchestrationProgress,
 	ReviewPanelModelOptions,
 	ReviewPanelPhase,
 	ReviewPanelResult,
@@ -449,6 +450,7 @@ interface OrchestrationDriverOptions {
 	cancellationGraceMs?: number
 	setPhase(phase: ReviewPanelPhase): void
 	onProgress?: RunReviewPanelOptions["onProgress"]
+	onOrchestrationProgress?: RunReviewPanelOptions["onOrchestrationProgress"]
 	resume?: boolean
 }
 
@@ -485,6 +487,19 @@ class OrchestrationDriver {
 		this.nextFollowUpId = this.options.orchestration.orchestrationState.followUps.length + 1
 		this.reserveTriggered = new Promise<void>((resolveReserve) => {
 			this.notifyReserve = resolveReserve
+		})
+	}
+
+	private reportOrchestration(phase: ReviewOrchestrationProgress["phase"], fallback = false): void {
+		this.options.onOrchestrationProgress?.({
+			phase,
+			fallback,
+			followUps: this.options.orchestration.orchestrationState.followUps.map((followUp) => ({
+				id: followUp.id,
+				status: followUp.status,
+				candidateCount: this.options.store.state.candidates.filter((candidate) => candidate.lens === followUp.id)
+					.length,
+			})),
 		})
 	}
 
@@ -534,6 +549,8 @@ class OrchestrationDriver {
 		this.options.setPhase("reconciling")
 		this.options.onProgress?.(progressFor(this.options.store.state, "reconciling"))
 		const failed = orchestrator.error
+		this.reportOrchestration("reconciling", failed !== undefined)
+		this.reportOrchestration("finalizing", failed !== undefined)
 		const result = await finalizeWithWriterRescan(this.options.store, this.options.outputDir, {
 			hasVerifier: !failed && orchestrator.result?.reconciliation !== undefined,
 			reconcile: async () => {
@@ -545,6 +562,7 @@ class OrchestrationDriver {
 			environmentGaps: this.options.environmentGaps,
 		})
 		await this.options.orchestration.idle()
+		this.reportOrchestration("complete", result.progress.reconciliation.status === "fallback")
 		return result
 	}
 
@@ -785,6 +803,7 @@ class OrchestrationDriver {
 				if (shared) state.shared = shared
 			})
 			this.options.setPhase("reviewing")
+			this.reportOrchestration("reviewing")
 			return { started: false, resumed: true, cutoff_fired: this.options.orchestration.setupState.cutoffFired }
 		}
 		if (this.options.orchestration.orchestrationState.lensesStarted) {
@@ -820,6 +839,7 @@ class OrchestrationDriver {
 			state.shared = shared ?? { artifacts: [], paths: [], commands: [] }
 		})
 		this.options.setPhase("reviewing")
+		this.reportOrchestration("reviewing")
 		this.startLensWorkers()
 		return { started: true, cutoff_fired: this.options.orchestration.setupState.cutoffFired }
 	}
@@ -840,6 +860,7 @@ class OrchestrationDriver {
 				current.phase = "lenses"
 			})
 			this.options.setPhase("reviewing")
+			this.reportOrchestration("reviewing")
 			this.startLensWorkers()
 		} catch (error) {
 			await this.options.orchestration.updateOrchestration((state) => {
@@ -915,25 +936,9 @@ class OrchestrationDriver {
 			if (shared) current.shared = shared
 			current.followUps.push({ id, prompt, revision, status: "running", worktreePath: "" })
 		})
-		if (this.reserveStarted) {
-			const error = "The review reserve began before this follow-up could be queued."
-			await this.options.orchestration.updateOrchestration((current) => {
-				const followUp = current.followUps.find((entry) => entry.id === id)
-				if (followUp) {
-					followUp.status = "cancelled"
-					followUp.error = error
-				}
-			})
-			this.publish(await this.saveReport(id, revision, "cancelled", undefined, error))
-			return {
-				accepted: false,
-				status: "rejected",
-				id,
-				error: "The review reserve has begun; no new follow-up may start.",
-			}
-		}
 		this.slotQueue.push({ kind: "follow-up", id, prompt, revision, shared: effectiveShared })
 		this.pumpSlots()
+		this.reportOrchestration("reviewing")
 		return { accepted: true, status: "queued", id, revision }
 	}
 
@@ -1014,10 +1019,12 @@ class OrchestrationDriver {
 				followUp.sessionFile = result?.sessionFile ?? followUp.sessionFile
 			}
 		})
+		this.reportOrchestration(this.reserveStarted ? "reconciling" : "reviewing", this.reserveStarted)
 		this.publish(await this.saveReport(id, revision, status, result, error))
 	}
 
 	private async validateSubmission(value: SemanticReconciliation): Promise<void> {
+		this.reportOrchestration("reconciling")
 		const orchestration = value.orchestration
 		if (!orchestration)
 			throw new Error("The orchestrator must report orchestration summary, suite_outcome, and unresolved_questions.")
@@ -1287,6 +1294,7 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 				phase = next
 			},
 			onProgress: options.onProgress,
+			onOrchestrationProgress: options.onOrchestrationProgress,
 		}).run()
 		await usage.flush()
 		options.onProgress?.(result.progress)
@@ -1429,6 +1437,7 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 					phase = next
 				},
 				onProgress: options.onProgress,
+				onOrchestrationProgress: options.onOrchestrationProgress,
 				resume: true,
 			}).run()
 		}
