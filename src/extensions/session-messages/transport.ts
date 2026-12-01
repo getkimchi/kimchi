@@ -4,6 +4,8 @@ export const SESSION_PROTOCOL = 2
 export const MAX_FRAME_CHARS = 64 * 1024
 export const REQUEST_TIMEOUT_MS = 600
 export const HOLD_EXPIRY_MS = 5 * 60_000
+/** A message names at most this many sessions tagged together with its target. */
+export const MAX_TEAM = 64
 
 export interface SessionInfo {
 	protocol?: number
@@ -44,6 +46,8 @@ export type Request =
 			hops: number
 			replyToken?: string
 			inReplyTo?: string
+			/** Refs of the sessions the sender's user tagged together with the target, which the receiver links. */
+			team?: string[]
 	  }
 export type Reply =
 	| { ok: true; info?: SessionInfo; held?: boolean; idle?: boolean; watching?: boolean }

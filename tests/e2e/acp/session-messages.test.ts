@@ -132,7 +132,7 @@ it("an opted-in client lists sessions for its @ list and shows a solicited reply
 		mkdirSync(liveDir(fixture.homeDir), { recursive: true, mode: 0o700 })
 		await new Promise<void>((resolve) => web.listen(join(liveDir(fixture.homeDir), "fffff1.sock"), resolve))
 		const sessionId = await newSession(fixture, fixture.workDir)
-		expect((await prompt(fixture, sessionId, "Ask web how the tests went.")).stopReason).toBe("end_turn")
+		expect((await prompt(fixture, sessionId, "Ask @web how the tests went.")).stopReason).toBe("end_turn")
 		expect(chatRequests(fixture).some((request) => requestAdvertisesTool(request, "message_agent"))).toBe(true)
 		expect(advertisedCommands(fixture)).toContain("session-messages")
 
