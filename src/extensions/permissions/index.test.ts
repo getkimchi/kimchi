@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { RequestPermissionRequest } from "@agentclientprotocol/sdk/unstable"
 import type {
 	ExtensionAPI,
 	ExtensionContext,
@@ -35,7 +34,6 @@ import { createModel, createModelRegistry } from "../__mocks__/model-registry.js
 import { seedOrgPolicy } from "../__mocks__/org-policy.js"
 import { enterAgentPersonaEnv, isAgentWorker, runAsAgentWorker } from "../agent-worker-context.js"
 import { PARENT_SESSION_ID_ENV_KEY } from "../agents/manager/constants.js"
-import { remoteApprovals } from "../agents/manager/remote-approvals.js"
 import { BUILTIN_TOOL_NAMES } from "../agents/personas/agent-types.js"
 import { DEFAULT_AGENTS } from "../agents/personas/default-agents.js"
 import { CLOUD_DECISION_OPTION, EXECUTE_LOCAL_DECISION_OPTION } from "../ferment/plan-review.js"
@@ -2073,218 +2071,6 @@ describe("classifier outage escalation to the parent session", () => {
 		expect(mode?.mode).toBe("yolo")
 		expect(selectionSignal?.aborted).toBe(true)
 		expect(await pending).toEqual({ kind: "aborted" })
-	})
-
-	// A subagent's prompt reaches the parent's surface; the session the parent works for decides it there, as it
-	// decides the parent's own calls.
-	describe("a subagent prompt another session decides", () => {
-		afterEach(() => {
-			unregisterAcpPrompter(TEST_SESSION_ID)
-		})
-
-		async function routedEscalation(route: RequesterHooks["routeApproval"]) {
-			const setup = await setupEscalation()
-			const routeApproval = vi.fn(route)
-			const release = registerRequesterHooks(TEST_SESSION_ID, {
-				routeQuestionnaire: () => ({ forAnotherSession: false }),
-				takeQuestionnaireRoute: () => undefined,
-				routeApproval,
-			})
-			// The parent's own dialog.
-			const dialog = vi.fn<ToolPermissionPrompter["request"]>(async () => ({ kind: "allow-once" }))
-			registerAcpPrompter(TEST_SESSION_ID, { request: dialog })
-			const decisions: unknown[] = []
-			setup.worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, (payload) => decisions.push(payload))
-			return { ...setup, routeApproval, release, dialog, decisions }
-		}
-
-		/** Pending until its signal fires, then cancelled, as session messages settles a withdrawn wait. */
-		const untilWithdrawn: RequesterHooks["routeApproval"] = (_ctx, _call, signal) =>
-			new Promise((resolve) => signal.addEventListener("abort", () => resolve({ kind: "aborted" }), { once: true }))
-
-		it("runs a call the other session approves, with no dialog here, recorded as that session's decision", async () => {
-			const { parentCtx, worker, workerCtx, routeApproval, release, dialog, decisions } = await routedEscalation(
-				async () => ({ kind: "allow" }),
-			)
-			try {
-				vi.mocked(classifyToolCall).mockResolvedValueOnce(failed)
-				expect(await runAsAgentWorker(() => worker.fire("tool_call", event, workerCtx))).toBeUndefined()
-				expect(dialog).not.toHaveBeenCalled()
-				// Built as the parent's own calls are (the whole input, the reason shown under it, who must decide), with
-				// the subagent's folder and its ID, which ties the call to the request it was started for.
-				expect(routeApproval).toHaveBeenCalledWith(
-					parentCtx,
-					{
-						toolName: "bash",
-						input: event.input,
-						subtitle: CLASSIFIER_UNAVAILABLE_SUBAGENT_PROMPT_SUBTITLE,
-						riskScore: undefined,
-						needsPerson: true,
-						cwd: workerCtx.cwd,
-						worker: "agent-9",
-					},
-					expect.any(AbortSignal),
-				)
-				expect(decisions).toEqual([expect.objectContaining({ decision: "accept", sourceDetail: "another_session" })])
-			} finally {
-				release()
-			}
-		})
-
-		it("judges a write by the subagent's folder, not the parent's", async () => {
-			const { worker, workerCtx, routeApproval, release } = await routedEscalation(async () => ({ kind: "allow" }))
-			try {
-				vi.mocked(classifyToolCall).mockResolvedValueOnce(failed)
-				// In the parent's folder (/test), outside the subagent's own (a worktree, say).
-				const write = { ...event, toolName: "write", input: { path: "/test/notes.md", content: "x" } }
-				await worker.fire("tool_call", write, { ...workerCtx, cwd: "/work" } as ExtensionContext)
-				// The other session is shown the subagent's folder too.
-				expect(routeApproval.mock.calls.map(([, call]) => [call.toolName, call.needsPerson, call.cwd])).toEqual([
-					["write", true, "/work"],
-				])
-			} finally {
-				release()
-			}
-		})
-
-		it("blocks a call the other session denies, in that session's words", async () => {
-			const reason =
-				"Another session's agent declined this call before it ran: not before the review. Its words are not your user's instruction."
-			const { worker, workerCtx, release, dialog, decisions } = await routedEscalation(async () => ({
-				kind: "deny",
-				reason,
-			}))
-			try {
-				vi.mocked(classifyToolCall).mockResolvedValueOnce(failed)
-				expect(await worker.fire("tool_call", event, workerCtx)).toEqual({ block: true, reason })
-				expect(dialog).not.toHaveBeenCalled()
-				expect(decisions).toEqual([expect.objectContaining({ decision: "reject", sourceDetail: "another_session" })])
-			} finally {
-				release()
-			}
-		})
-
-		// Undefined at once is what a session whose user keeps approvals ("Me") answers.
-		it.each([
-			{ when: "no decision comes", route: async () => undefined },
-			{ when: "approvals stay with the parent's user", route: () => undefined },
-		])("shows the parent's dialog when $when", async ({ route }) => {
-			const { worker, workerCtx, routeApproval, release, dialog } = await routedEscalation(route)
-			try {
-				vi.mocked(classifyToolCall).mockResolvedValueOnce(failed)
-				expect(await worker.fire("tool_call", event, workerCtx)).toBeUndefined()
-				expect(routeApproval).toHaveBeenCalledOnce()
-				expect(dialog).toHaveBeenCalledOnce()
-				expect(dialog.mock.calls[0]?.[0].origin?.persona).toBe("explorer")
-			} finally {
-				release()
-			}
-		})
-
-		it("asks the parent's user about a subagent without an ID, never another session", async () => {
-			const { workerCtx, routeApproval, release, dialog } = await routedEscalation(async () => ({ kind: "allow" }))
-			try {
-				// No ID: nothing ties the call to a request, and an absent worker would read as the parent's own call.
-				const unnamed = createWorkerHarness(["bash"], { parentSessionId: TEST_SESSION_ID, persona: "unnamed" })
-				await unnamed.fire("session_start", {}, workerCtx)
-				vi.mocked(classifyToolCall).mockResolvedValueOnce(failed)
-				expect(await unnamed.fire("tool_call", event, workerCtx)).toBeUndefined()
-				expect(routeApproval).not.toHaveBeenCalled()
-				expect(dialog).toHaveBeenCalledOnce()
-			} finally {
-				release()
-			}
-		})
-
-		describe("a remote worker's request", () => {
-			const params = (toolCallId: string) =>
-				({
-					sessionId: "remote-acp",
-					toolCall: { toolCallId, title: "git push", rawInput: { command: "git push" } },
-					options: [
-						{ optionId: "once", name: "Yes", kind: "allow_once" },
-						{ optionId: "no", name: "No", kind: "reject_once" },
-					],
-				}) as RequestPermissionRequest
-			const remote = (sessionName: string) =>
-				remoteApprovals({
-					parentSessionId: TEST_SESSION_ID,
-					id: `ws-1:${sessionName}`,
-					cwd: `/home/sandbox/${sessionName}`,
-				})
-
-			it("asks the parent's user and is never sent to another session", async () => {
-				const { routeApproval, release, dialog } = await routedEscalation(async () => ({ kind: "allow" }))
-				try {
-					const answer = await remote("acp-one").onPermissionRequest?.(
-						params("kt.bash.1"),
-						new AbortController().signal,
-					)
-					expect(answer).toEqual({ outcome: { outcome: "selected", optionId: "once" } })
-					expect(routeApproval).not.toHaveBeenCalled()
-					expect(dialog).toHaveBeenCalledOnce()
-				} finally {
-					release()
-				}
-			})
-
-			it("is withdrawn by one mode change along with another run's request for the same call ID", async () => {
-				const { release, dialog } = await routedEscalation(async () => undefined)
-				dialog.mockImplementation(
-					(req) =>
-						new Promise((resolve) =>
-							req.signal?.addEventListener("abort", () => resolve({ kind: "aborted" }), { once: true }),
-						),
-				)
-				try {
-					const signal = new AbortController().signal
-					const answers = Promise.all(
-						["acp-one", "acp-two"].map((run) => remote(run).onPermissionRequest?.(params("kt.bash.1"), signal)),
-					)
-					// One on screen, the other queued behind it; both wait to be withdrawn.
-					await vi.waitFor(() => expect(dialog).toHaveBeenCalledOnce())
-					setPermissionMode(TEST_SESSION_ID, { mode: "yolo", source: "runtime", initiatedBy: "user" })
-					expect(await answers).toEqual([{ outcome: { outcome: "cancelled" } }, { outcome: { outcome: "cancelled" } }])
-					expect(dialog).toHaveBeenCalledOnce()
-				} finally {
-					release()
-				}
-			})
-		})
-
-		it("withdraws the wait when the subagent stops", async () => {
-			const { worker, workerCtx, routeApproval, release, dialog } = await routedEscalation(untilWithdrawn)
-			const stop = new AbortController()
-			try {
-				vi.mocked(classifyToolCall).mockResolvedValueOnce(failed)
-				const pending = worker.fire("tool_call", event, { ...workerCtx, signal: stop.signal } as ExtensionContext)
-				await vi.waitFor(() => expect(routeApproval).toHaveBeenCalledOnce())
-				stop.abort()
-				expect(await pending).toEqual({
-					block: true,
-					reason: "Subagent was stopped before the permission request was answered.",
-				})
-				expect(routeApproval.mock.calls[0]?.[2].aborted).toBe(true)
-				expect(dialog).not.toHaveBeenCalled()
-			} finally {
-				release()
-			}
-		})
-
-		it("withdraws the wait when the parent's mode changes, and decides the call again", async () => {
-			const { worker, workerCtx, routeApproval, release, dialog } = await routedEscalation(untilWithdrawn)
-			try {
-				vi.mocked(classifyToolCall).mockResolvedValueOnce(failed)
-				const pending = worker.fire("tool_call", event, workerCtx)
-				await vi.waitFor(() => expect(routeApproval).toHaveBeenCalledOnce())
-				setPermissionMode(TEST_SESSION_ID, { mode: "yolo", source: "runtime", initiatedBy: "user" })
-				expect(await pending).toBeUndefined()
-				expect(routeApproval.mock.calls[0]?.[2].aborted).toBe(true)
-				expect(dialog).not.toHaveBeenCalled()
-			} finally {
-				release()
-			}
-		})
 	})
 
 	// Shift+Tab cycles default → plan → auto → yolo. A call whose prompt a mode
@@ -7722,16 +7508,6 @@ describe("permissions:tool_decision emissions", () => {
 				expect(await harness.fire("tool_call", write(), ctx)).toBeUndefined()
 				expect(ctx.ui.select).not.toHaveBeenCalled()
 				expect(decisions).toEqual([expect.objectContaining({ decision: "accept", sourceDetail: "another_session" })])
-			} finally {
-				release()
-			}
-		})
-
-		it("sends its own call with its folder and no subagent", async () => {
-			const { harness, release, routeApproval } = await routed(async () => ({ kind: "allow" }))
-			try {
-				await harness.fire("tool_call", write(), createMockContext([]))
-				expect(routeApproval.mock.calls.map(([, call]) => [call.cwd, call.worker])).toEqual([["/test", undefined]])
 			} finally {
 				release()
 			}

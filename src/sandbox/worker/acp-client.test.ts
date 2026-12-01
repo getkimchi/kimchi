@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vite
 import {
 	type AcpSessionCallbacks,
 	AcpSessionClient,
-	type AcpSessionClientOptions,
 	AcpSessionDetachedError,
 	extractFinalAssistantText,
 	RemoteConnectionError,
@@ -1733,59 +1732,6 @@ describe("AcpSessionClient", () => {
 			serverSendMessage(socket, rpcResponse(promptReq.id, { stopReason: "end_turn" }))
 			await p
 			client.close()
-		})
-	})
-
-	describe("requestPermission (onPermissionRequest)", () => {
-		const params = {
-			sessionId: "session-abc",
-			options: [
-				{ optionId: "yes", name: "Allow", kind: "allow_once" },
-				{ optionId: "no", name: "Reject", kind: "reject_once" },
-			],
-			toolCall: { toolCallId: "kt.bash.1", title: "Run bash", rawInput: { command: "git push" } },
-		}
-
-		/** Sends one permission request mid-turn and returns the outcome the client answered with. */
-		async function answerTo(onPermissionRequest: AcpSessionClientOptions["onPermissionRequest"]) {
-			const client = new AcpSessionClient({
-				sessionName: "sess-1",
-				credentials: makeCredentials(),
-				WebSocketImpl: MockWebSocket,
-				onPermissionRequest,
-			})
-			const { socket } = await initClient(client)
-			const p = client.prompt("hello")
-			await vi.waitFor(() => {
-				expect(getSentMessages(socket).some((m) => m.method === "session/prompt")).toBe(true)
-			})
-			serverSendMessage(socket, { jsonrpc: "2.0", id: "perm-3", method: "session/request_permission", params })
-			await vi.waitFor(() => {
-				expect(getSentMessages(socket).some((m) => m.id === "perm-3" && m.result)).toBe(true)
-			})
-			const outcome = (getSentMessages(socket).find((m) => m.id === "perm-3")?.result as Record<string, unknown>)
-				?.outcome
-			serverSendMessage(
-				socket,
-				rpcResponse(findRequest(getSentMessages(socket), "session/prompt").id, { stopReason: "end_turn" }),
-			)
-			await p
-			client.close()
-			return outcome
-		}
-
-		it("answers with what the callback decides", async () => {
-			const decide = vi.fn(async () => ({ outcome: { outcome: "selected" as const, optionId: "no" } }))
-			expect(await answerTo(decide)).toEqual({ outcome: "selected", optionId: "no" })
-			expect(decide).toHaveBeenCalledWith(params, expect.any(AbortSignal))
-		})
-
-		it("cancels the request when the callback fails", async () => {
-			expect(
-				await answerTo(async () => {
-					throw new Error("no surface")
-				}),
-			).toEqual({ outcome: "cancelled" })
 		})
 	})
 

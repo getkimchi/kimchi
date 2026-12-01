@@ -44,7 +44,7 @@ test("takes peer messages without a dialog while a questionnaire is open, in arr
 			},
 			async (fixture, trace) => {
 				terminal.submit("/session-messages enable")
-				await waitForText(terminal, "Sessions can message each other.")
+				await waitForText(terminal, "Sessions on this machine can message each other.")
 				terminal.submit("Ask me about the label.")
 				await waitForText(terminal, "1. Yes", { full: false })
 				const dir = join(home, ".config/kimchi/live-sessions")
@@ -124,7 +124,7 @@ test("holds the questionnaire of another session's request, and the agent sends 
 			},
 			async (fixture, trace) => {
 				terminal.submit("/session-messages enable")
-				await waitForText(terminal, "Sessions can message each other.")
+				await waitForText(terminal, "Sessions on this machine can message each other.")
 				const dir = join(home, ".config/kimchi/live-sessions")
 				const [inbox] = readdirSync(dir).filter((file) => file.endsWith(".sock"))
 				// Checkout's inbox: it says who it is and keeps every message that reaches it.
@@ -208,7 +208,7 @@ test.describe("approval dialog at 80x24", () => {
 				},
 				async () => {
 					terminal.submit("/session-messages enable")
-					await waitForText(terminal, "Sessions can message each other.")
+					await waitForText(terminal, "Sessions on this machine can message each other.")
 					const dir = join(home, ".config/kimchi/live-sessions")
 					const [inbox] = readdirSync(dir).filter((file) => file.endsWith(".sock"))
 					// A dialog body as the working session builds it for a 200-line write: 14 rows.

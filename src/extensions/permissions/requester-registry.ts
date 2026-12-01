@@ -10,13 +10,6 @@ export interface ForwardedCall {
 	riskScore?: RiskScore
 	/** The other session's user must decide it, not that session's agent. */
 	needsPerson: boolean
-	/** The asking call's folder, which paths in the input are relative to; a subagent's in a worktree is its own. */
-	cwd: string
-	/**
-	 * The agent ID of the subagent whose call this is; absent for the session's own calls. A subagent's call may be
-	 * sent only to the session whose request that subagent was started for.
-	 */
-	worker?: string
 }
 
 /** A questionnaire another session answers: what the agent is told to do, and the session it names. */

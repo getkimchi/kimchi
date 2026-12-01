@@ -272,23 +272,6 @@ describe("escalated subagent requests", () => {
 		})
 	})
 
-	it("places a subagent's paths in its own folder, such as a remote worker's sandbox", async () => {
-		const { conn, permissionPayloads } = makeRecordingConnection({ outcome: "selected", optionId: "choice-0" })
-		const prompter = createAcpPermissionPrompter(conn, "sess-1", {} as never, () => "acp-remote", "/parent")
-		await prompter.request({
-			...originReq,
-			toolName: "write",
-			input: { path: "src/a.ts", content: "x" },
-			cwd: "/home/sandbox/acp-1",
-		})
-		await prompter.request({ ...originReq, toolName: "write", input: { path: "src/a.ts", content: "x" } })
-
-		expect(permissionPayloads.map((payload) => payload.toolCall.locations)).toEqual([
-			[{ path: "/home/sandbox/acp-1/src/a.ts" }],
-			[{ path: "/parent/src/a.ts" }],
-		])
-	})
-
 	it("keeps the main session's own cards unchanged (no title prefix, no status update)", async () => {
 		const { conn, permissionPayloads, updates } = makeRecordingConnection({
 			outcome: "selected",

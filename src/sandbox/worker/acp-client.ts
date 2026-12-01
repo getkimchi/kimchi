@@ -129,11 +129,6 @@ export interface AcpSessionClientOptions {
 	 *  it as the turn-end signal and recover the result immediately (the remote
 	 *  child may be reaped shortly after the session goes idle). */
 	onForeignResponse?: (response: unknown) => void
-	/**
-	 * Decides a permission request from the remote agent; the signal ends with the request or the connection.
-	 * Without it, or when it throws, the request is cancelled.
-	 */
-	onPermissionRequest?: (params: RequestPermissionRequest, signal: AbortSignal) => Promise<RequestPermissionResponse>
 	/** Abort sends remote cancel, unless the reason is AcpSessionDetachedError (local disconnect only). */
 	signal?: AbortSignal
 	/** Working directory for the session (passed to newSession). */
@@ -222,9 +217,7 @@ export class AcpSessionClient {
 		const stream = this._bridgeStreams()
 
 		const app = client()
-			.onRequest(methods.client.session.requestPermission, ({ params, signal }) =>
-				this._handleRequestPermission(params, signal),
-			)
+			.onRequest(methods.client.session.requestPermission, ({ params }) => this._handleRequestPermission(params))
 			.onNotification(methods.client.session.update, ({ params }) => this._handleSessionUpdate(params))
 			// Preserve the legacy client's ignore-by-default behavior for custom
 			// extension notifications. Exact handlers take precedence over this fallback.
@@ -436,11 +429,6 @@ export class AcpSessionClient {
 	 *  Must NOT be called while a turn is in flight (single-owner contract). */
 	setCallbacks(callbacks: AcpSessionCallbacks): void {
 		this._options.callbacks = callbacks
-	}
-
-	/** A kept connection asks the session that runs it now, not the one that opened it. */
-	setPermissionRequestHandler(handler: AcpSessionClientOptions["onPermissionRequest"]): void {
-		this._options.onPermissionRequest = handler
 	}
 
 	/** Transfer cancellation ownership when a kept connection starts a new run. */
@@ -833,30 +821,23 @@ export class AcpSessionClient {
 	}
 
 	/**
-	 * Hands a permission request from the remote worker to `onPermissionRequest`, or cancels it.
+	 * Rejects all permission requests from the remote worker.
 	 *
 	 * The remote session is created with `yolo: true`, so this should never fire.
 	 * If it does, the remote worker is misconfigured or compromised — auto-approving
-	 * would grant unauthorised access. Without a callback we log a warning and cancel
-	 * the request so the agent does not proceed with an unauthorised tool call; a
-	 * callback that fails cancels it too.
+	 * would grant unauthorised access. We log a warning and cancel the request so
+	 * the agent does not proceed with an unauthorised tool call. Future versions
+	 * could forward permission requests to the local UI via a callback.
 	 */
-	private async _handleRequestPermission(
-		params: RequestPermissionRequest,
-		signal: AbortSignal,
-	): Promise<RequestPermissionResponse> {
-		const decide = this._options.onPermissionRequest
-		if (decide) {
-			try {
-				return await decide(params, signal)
-			} catch {
-				return { outcome: { outcome: "cancelled" } }
-			}
-		}
+	private _handleRequestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
 		console.warn(
 			`[acp-client] unexpected permission request from remote agent (toolCall: ${params.toolCall.title ?? "unknown"}) — rejecting despite yolo session`,
 		)
-		return { outcome: { outcome: "cancelled" } }
+		return Promise.resolve({
+			outcome: {
+				outcome: "cancelled",
+			},
+		})
 	}
 }
 

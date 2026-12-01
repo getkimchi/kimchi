@@ -1,7 +1,6 @@
 /**
- * session-messages — find this session's subagents, the other Kimchi sessions
- * on this machine or on others (through a forwarded socket), and A2A agents,
- * and message them.
+ * session-messages — find this session's subagents and the other Kimchi
+ * sessions on this machine, and message them.
  *
  * A subagent ID wins over a session name: a running subagent is steered, a
  * finished one resumes in the background (agents extension, messageSubagent).
@@ -40,10 +39,10 @@
  */
 
 import { randomUUID } from "node:crypto"
-import { chmodSync, mkdirSync, rmSync } from "node:fs"
+import { chmodSync, mkdirSync, readdirSync, rmSync } from "node:fs"
 import net from "node:net"
 import { homedir } from "node:os"
-import { basename, dirname, join } from "node:path"
+import { basename, join } from "node:path"
 import {
 	type ExtensionAPI,
 	type ExtensionContext,
@@ -76,27 +75,12 @@ import {
 	registerRequesterHooks,
 } from "../permissions/requester-registry.js"
 import { workRepository } from "../work-attribution/scope.js"
-import { createA2aClient } from "./a2a/client.js"
-import { createA2aServer } from "./a2a/server.js"
-import { menuItems, OFF, settingsMenu } from "./menu.js"
-import {
-	type A2aMedium,
-	a2aPeer,
-	address,
-	findPeer,
-	listPeers,
-	type MessageRequest,
-	type Peer,
-	remoteSessionsDir,
-	requestPeer,
-	shortHome,
-} from "./peers.js"
+import { menuItems, settingsMenu } from "./menu.js"
 import { acpClientLeftOut, takesPart } from "./session-policy.js"
 import {
 	choosePreference,
 	REQUEST_CHOICES,
 	type RequestSettings,
-	readA2aPeers,
 	readRequestSettings,
 	updateSettings,
 	waitMs,
@@ -105,8 +89,7 @@ import {
 	ask,
 	isRef,
 	type Outcome,
-	type Pending,
-	REMOTE_TIMEOUT_MS,
+	REQUEST_TIMEOUT_MS,
 	type Reply,
 	type Request,
 	readFrames,
@@ -131,8 +114,6 @@ const DEFAULT_HOP_LIMIT = 8
  * word for word that fast, so a repeat inside this window is refused.
  */
 const REPEAT_WINDOW_MS = 10_000
-/** Turns remembered for whose request each subagent was started: far more than a request's subagents span. */
-const TURNS_KEPT = 32
 export function liveSessionsDir(): string {
 	return join(homedir(), ".config", "kimchi", "live-sessions")
 }
@@ -172,10 +153,8 @@ export const limitNotice = (limit: number | "off") =>
 export const OFFER_TITLE = "Ask your other session instead?"
 /** The last line of the one-time question, whichever asks it. */
 export const REMEMBERED = "Yes lets your sessions message each other from now on. /session-messages changes it."
-export const ENABLED_NOTICE = "Sessions can message each other. /session-messages disable turns it off."
+export const ENABLED_NOTICE = "Sessions on this machine can message each other. /session-messages disable turns it off."
 export const DISABLED_NOTICE = "Session messages are off. /session-messages enable turns them on."
-export const A2A_OFF_NOTICE = "A2A endpoint off. /session-messages a2a on opens one for this session."
-const TERMINAL_ONLY_NOTICE = "Only a terminal session takes A2A requests."
 const UNDECIDED_NOTICE =
 	"Session messages are off until you allow them; Kimchi asks the first time you tag a session with @, or the agent is about to start a subagent while another session works in this repository. /session-messages enable turns them on."
 
@@ -228,6 +207,8 @@ function noticeOf(
 		text: `${why.charAt(0).toUpperCase()}${why.slice(1)}.`,
 	}
 }
+
+const address = (session: Pick<SessionInfo, "name" | "ref">) => `${session.name} [${session.ref}]`
 
 /** Another session's agent can ask, not approve: only this session's user does that. */
 export const AGENT_NOTE =
@@ -378,14 +359,12 @@ function readVerdict(text: string): { verdict?: "approve" | "deny"; code: string
 const escapeMarkup = (value: string) =>
 	value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;")
 
-/** What a prompt can call a session: its folder, branch, name, address or ref. An A2A peer has no folder. */
+/** What a prompt can call a session: its folder, branch, name, address or ref. */
 const aliasesOf = (peer: SessionInfo) =>
-	[basename(peer.cwd), peer.branch, peer.name, address(peer), peer.ref].filter(
-		(alias): alias is string => alias !== undefined && alias !== "",
-	)
+	[basename(peer.cwd), peer.branch, peer.name, address(peer), peer.ref].filter((alias) => alias !== undefined)
 
 /** The one live session a word names; a word two sessions answer to names neither. */
-function sessionNamed<T extends SessionInfo>(word: string, peers: T[]): T | undefined {
+function sessionNamed(word: string, peers: SessionInfo[]): SessionInfo | undefined {
 	const named = peers.filter((peer) => aliasesOf(peer).includes(word))
 	return named.length === 1 ? named[0] : undefined
 }
@@ -420,13 +399,13 @@ function tagWords(text: string): Array<{ word: string; start: number; end: numbe
 }
 
 /** The live sessions a prompt tags, each once. */
-const taggedIn = <T extends SessionInfo>(text: string, peers: T[]) => [
+const taggedIn = (text: string, peers: SessionInfo[]) => [
 	...new Set(tagWords(text).flatMap(({ word }) => sessionNamed(word, peers) ?? [])),
 ]
 
 /** Tags at the very start address the prompt: `@api @web: use v2` writes "use v2" to api and web. */
-function leadingTags<T extends SessionInfo>(text: string, peers: T[]): { targets: T[]; rest: string } {
-	const targets: T[] = []
+function leadingTags(text: string, peers: SessionInfo[]): { targets: SessionInfo[]; rest: string } {
+	const targets: SessionInfo[] = []
 	const skip = (from: number) => {
 		let index = from
 		while (index < text.length && " \t\n,:".includes(text[index])) index++
@@ -450,35 +429,45 @@ function typedTag(before: string): string | undefined {
 /** A session's ref: the last six hex digits of its id (Pi ids are UUIDv7, so the first ones are a timestamp). */
 const refOf = (sessionId: string) => sessionId.slice(-6)
 
+const shortHome = (path: string) => (path.startsWith(homedir()) ? `~${path.slice(homedir().length)}` : path)
+
 const branchOf = (cwd: string) => new Promise<string | undefined>((resolve) => refreshGitBranch(resolve, cwd))
 
-/** What `to` names: the word itself, and the ref in it (`name [ref]`), or the word again. */
-function wantedOf(to: string): { wanted: string; ref: string } {
+async function listPeers(dir: string, selfRef: string | undefined): Promise<SessionInfo[]> {
+	let files: string[]
+	try {
+		files = readdirSync(dir)
+	} catch {
+		return []
+	}
+	const peers = await Promise.all(
+		files
+			.filter((file) => file.endsWith(".sock") && file !== `${selfRef}.sock`)
+			.map(async (file) => {
+				const path = join(dir, file)
+				try {
+					const reply = await ask(path, { type: "info" })
+					return reply.ok && reply.info && file === `${reply.info.ref}.sock` ? reply.info : undefined
+				} catch (err) {
+					if ((err as NodeJS.ErrnoException).code === "ECONNREFUSED") rmSync(path, { force: true })
+					return undefined
+				}
+			}),
+	)
+	return peers.filter((peer) => peer !== undefined).sort((a, b) => b.startedAt - a.startedAt)
+}
+
+/** `name [ref]` or a bare ref picks one session; a bare name must belong to exactly one. */
+function resolveTarget(peers: SessionInfo[], to: string): SessionInfo | string {
 	// A tag from the prompt names the session too: @api or @"Checkout rounding".
 	let wanted = to.trim()
 	if (wanted.startsWith("@"))
 		wanted = tagWords(wanted).find((tag) => tag.end === wanted.length)?.word ?? wanted.slice(1)
 	else if (wanted.startsWith('"') && wanted.endsWith('"')) wanted = tagWords(`@${wanted}`)[0]?.word ?? wanted
 	const open = wanted.lastIndexOf("[")
-	return { wanted, ref: wanted.endsWith("]") && open !== -1 ? wanted.slice(open + 1, -1).trim() : wanted }
-}
-
-/**
- * The ref `to` names, when one of `peers` has it: a name alone could belong to two peers, a ref to one. A word that
- * only looks like a ref, as "decade" does, is a name.
- */
-const refIn = (to: string, peers: SessionInfo[]) => {
-	const { ref } = wantedOf(to)
-	return peers.some((peer) => peer.ref === ref) ? ref : undefined
-}
-
-/** `name [ref]` or a bare ref picks one session; a bare name must belong to exactly one. */
-function resolveTarget<T extends SessionInfo>(peers: T[], to: string): T | string {
-	const { wanted, ref } = wantedOf(to)
-	const byRef = peers.filter((peer) => peer.ref === ref)
-	if (byRef.length > 1)
-		return `[${ref}] names ${byRef.length} peers: ${byRef.map(address).join(" and ")}. Write to one by a name only it has.`
-	if (byRef.length === 1) return byRef[0]
+	const ref = wanted.endsWith("]") && open !== -1 ? wanted.slice(open + 1, -1).trim() : wanted
+	const byRef = peers.find((peer) => peer.ref === ref)
+	if (byRef) return byRef
 	const named = peers.filter((peer) => peer.name === wanted)
 	if (named.length === 1) return named[0]
 	if (named.length > 1) {
@@ -504,13 +493,9 @@ const text = (value: string, details: Record<string, unknown> = {}) => ({
 	details,
 })
 
-export const LIST_AGENTS_DESCRIPTION = `List the agents message_agent can reach: this session's subagents (ID, type, status, task, start time), then the other interactive Kimchi sessions on this machine or bridged from another one (name [ref], branch, idle or busy, folder, start time, and whether it works in the same repository), then A2A agents and clients (marked A2A). A subagent's address is its ID; a session's or A2A peer's is its name. A listed session is alive and will receive a message. Before starting a subagent for work in this repository, check whether another session already works on it, and message that session instead. To check or build on another session's work, ask it what it changed, or read its folder; leave its files to it: keep your checks in your own folder, and send it what you find so it can fix its work. Never poll this to wait for an answer: replies and results arrive by themselves.`
+export const LIST_AGENTS_DESCRIPTION = `List the agents message_agent can reach: this session's subagents (ID, type, status, task, start time), then the other interactive Kimchi sessions on this machine (name [ref], branch, idle or busy, folder, start time, and whether it works in the same repository). A subagent's address is its ID; a session's is its name. A listed session is alive and will receive a message. Before starting a subagent for work in this repository, check whether another session already works on it, and message that session instead. To check or build on another session's work, ask it what it changed, or read its folder; leave its files to it: keep your checks in your own folder, and send it what you find so it can fix its work. Never poll this to wait for an answer: replies and results arrive by themselves.`
 
-/** Said before the agent answers an A2A client, so it does not spend that one answer on a progress note. */
-export const A2A_ONE_ANSWER =
-	"An A2A client gets one answer: your reply ends its request, unless it carries your held questions. Keep progress notes in this session."
-
-export const SEND_MESSAGE_DESCRIPTION = `Send a message to one of your subagents, another Kimchi session, or an A2A agent or client (find them with list_agents). ${A2A_ONE_ANSWER}
+export const SEND_MESSAGE_DESCRIPTION = `Send a message to one of your subagents or to another Kimchi session on this machine (find both with list_agents).
 
 A subagent is addressed by its ID. A running one reads the message when its current step ends; a finished one resumes in the background with the message as its next instruction, and its result arrives as a notification; a stopped one takes no messages.
 
@@ -528,8 +513,6 @@ export function createSessionMessagesExtension(
 	options: { dir?: string; preferenceFile?: string } = {},
 ): (pi: ExtensionAPI) => void {
 	const dir = options.dir ?? liveSessionsDir()
-	/** Beside the live-sessions folder, like remote-sessions: `~/.config/kimchi/a2a-token`. */
-	const tokenFile = join(dirname(dir), "a2a-token")
 	const readPreference = () => readSessionMessagesPreference(options.preferenceFile)
 
 	return (pi: ExtensionAPI): void => {
@@ -540,11 +523,9 @@ export function createSessionMessagesExtension(
 
 		let server: net.Server | undefined
 		let self: { ref: string; ctx: ExtensionContext; repository: string; startedAt: number } | undefined
-		/** The session that takes part, even without an inbox: A2A messages and answers reach it. */
-		let sessionCtx: ExtensionContext | undefined
 		let toolsRegistered = false
 		/** After a yes, the rest of that turn's subagents wait too, so the agent picks where each one goes. */
-		let handOverTo: Peer[] | undefined
+		let handOverTo: SessionInfo[] | undefined
 		/** Messages between sessions since a user last wrote, up to the one this session works on; 0 once its user writes. */
 		let hops = 0
 		/**
@@ -570,11 +551,6 @@ export function createSessionMessagesExtension(
 		>()
 		/** The requester when the current turn started: a call made for earlier work is not that session's to approve. */
 		let turnRequester: typeof requester
-		/**
-		 * The latest turns, each with the request it worked for and whether it took in this session's user's words: a
-		 * subagent belongs to the turn it started in. Older turns are dropped, and their subagents ask here.
-		 */
-		const turns: Array<{ start: number; end?: number; requester: typeof requester; local: boolean }> = []
 		/** A second session sent work: no other session speaks for all of it, so approvals ask here until the user writes. */
 		let approvalsHere = false
 		/**
@@ -599,77 +575,8 @@ export function createSessionMessagesExtension(
 		/** Each sender's last message, so a repeat within seconds is refused. */
 		const lastFrom = new Map<string, { text: string; at: number }>()
 
-		/** A2A requests and answers come in like a socket message from another session's agent. */
-		const deliverA2a =
-			(a2a: "client" | "agent") =>
-			(request: MessageRequest): Promise<Reply> =>
-				sessionCtx
-					? receive(request, sessionCtx, { a2a })
-					: Promise.resolve({ ok: false, error: "it is not taking messages" })
-		/** What this session keeps about a peer, dropped with an A2A client's task. */
-		function forget(ref: string) {
-			lastFrom.delete(ref)
-			replyTokens.delete(ref)
-			sentTo.delete(ref)
-			for (const [token, grant] of grants) if (grant.ref === ref) grants.delete(token)
-		}
-		/** This session's A2A endpoint, open only while its user keeps it on. */
-		const endpoint = createA2aServer({
-			tokenFile,
-			open: () => readPreference() === true,
-			deliver: deliverA2a("client"),
-			mode: () => (sessionCtx ? permissionMode(sessionCtx) : "default"),
-			canceled: (peer) =>
-				notify(
-					`${address(peer)} canceled its request. Stop working on it: its task takes no more messages.`,
-					`${address(peer)} canceled its request`,
-					"Its task is closed and takes no more messages.",
-				),
-			forget: (peer) => forget(peer.ref),
-		})
-		/** The A2A agents the settings file names. */
-		const configuredPeers = (): Peer[] =>
-			readA2aPeers(preferenceFile(options.preferenceFile)).map(({ name, url, tokenEnv }) =>
-				a2aPeer(name, { kind: "a2a", url, tokenEnv }),
-			)
-		const a2aClient = createA2aClient({
-			deliver: deliverA2a("agent"),
-			notify,
-			// Only the user hears of an answer this session did not take: the agent is not woken by words it refused.
-			tell: (text) => sessionCtx?.ui.notify(text, "warning"),
-			configured: configuredPeers,
-		})
-		const medium: A2aMedium = {
-			toAgent: (peer, request) => a2aClient.send(peer, request),
-			toRequester: (peer, request) => endpoint.reply(peer, request),
-		}
-		/** The A2A agents the settings file names, and the clients whose tasks this session holds. */
-		const a2aPeers = (): Peer[] => [...configuredPeers(), ...endpoint.requesters()]
-		/** `quick` leaves out bridges slower than a local session; see listPeers. */
-		const peersOf = (selfRef: string | undefined, quick = false) => listPeers(dir, selfRef, a2aPeers(), quick)
-		/**
-		 * The peer `to` names. A ref the quick list knows settles it at once; a name waits for every bridge, since a slow
-		 * one may carry a session of the same name, and two of them are refused rather than guessed between.
-		 */
-		async function targetOf(to: string) {
-			const quick = await peersOf(self?.ref, true)
-			const ref = refIn(to, quick)
-			if (ref !== undefined) {
-				const found = resolveTarget(quick, to)
-				if (typeof found !== "string" && found.ref === ref) return found
-			}
-			return resolveTarget(await peersOf(self?.ref), to)
-		}
-		/** Every request to another session or agent goes through here, whatever carries it. */
-		const dial = (peer: Peer, request: Request, pending?: Pending) => requestPeer(peer, request, medium, pending)
-		/** Stops what A2A keeps running: its endpoint and its checks on answers. */
-		const stopA2a = () => {
-			endpoint.stop()
-			a2aClient.stop()
-		}
-
 		/** Worded as the user's choice with one plain fork: read as a refusal, models did the work themselves. */
-		const hold = (peers: Peer[], task: unknown): ToolCallEventResult => {
+		const hold = (peers: SessionInfo[], task: unknown): ToolCallEventResult => {
 			const names = peers.map((peer) => `“${peer.name}”`).join(" or ")
 			const addresses = peers.map((peer) => `"${address(peer)}"`).join(" or ")
 			const work = typeof task === "string" && task.trim() ? `“${task.trim()}”` : "this task"
@@ -712,10 +619,7 @@ export function createSessionMessagesExtension(
 		async function offer(task: unknown, ctx: ExtensionContext): Promise<ToolCallEventResult | undefined> {
 			const me = self
 			if (!me || readPreference() !== undefined) return undefined
-			// A bridged session's folder is on another machine, whatever its path.
-			const peers = (await peersOf(me.ref, true)).filter(
-				(peer) => peer.link.kind === "socket" && !peer.link.remote && peer.repository === me.repository,
-			)
+			const peers = (await listPeers(dir, me.ref)).filter((peer) => peer.repository === me.repository)
 			if (peers.length === 0) return undefined
 			const accepted = await allow(
 				OFFER_TITLE,
@@ -793,8 +697,11 @@ export function createSessionMessagesExtension(
 			return route
 		}
 
-		/** The one peer a ref names; undefined when it is gone. */
-		const peerAt = (ref: string) => findPeer(dir, ref, a2aPeers())
+		/** The one session a ref names, asked through its own inbox; undefined when it is gone. */
+		async function peerAt(ref: string): Promise<SessionInfo | undefined> {
+			const reply = await ask(join(dir, `${ref}.sock`), { type: "info" }).catch((): Reply => ({ ok: false, error: "" }))
+			return reply.ok ? reply.info : undefined
+		}
 
 		/** Ends every approval waiting for another session; undefined shows each prompt here. */
 		function settleApprovals(decision?: RoutedApproval) {
@@ -818,15 +725,6 @@ export function createSessionMessagesExtension(
 			const ours = () => requester === asking && asking === turnRequester && !approvalsHere && localInputs === 0
 			if (settings.approvals === "me" || !asking || !ours()) return undefined
 			if (!me || ctx.mode !== "tui" || readPreference() !== true) return undefined
-			if (call.worker !== undefined) {
-				// A subagent is the asking session's to approve only if it started in a turn that worked for that request
-				// alone, with no words from this session's user; one the registry does not know is not vouched for.
-				const worker = listSubagents(ctx.sessionManager.getSessionId()).find((agent) => agent.id === call.worker)
-				const startedIn = turns.find(
-					(turn) => turn.start <= (worker?.startedAt ?? -1) && (worker?.startedAt ?? -1) <= (turn.end ?? Infinity),
-				)
-				if (!worker || startedIn?.requester !== asking || startedIn.local) return undefined
-			}
 			return (async () => {
 				const target = await peerAt(asking.ref)
 				// Checked again after the lookup: the user may have written, or another request arrived, meanwhile.
@@ -835,7 +733,7 @@ export function createSessionMessagesExtension(
 				const human = settings.approvals === "agent" && call.needsPerson
 				const wholeCallAt = ctx.sessionManager.getSessionFile() ?? `the conversation of ${address(me)}`
 				// A person is asked only about a call the dialog can show whole; otherwise it asks here.
-				const dialog = human ? dialogBody(call.cwd, call, wholeCallAt) : undefined
+				const dialog = human ? dialogBody(ctx.cwd, call, wholeCallAt) : undefined
 				if (human && dialog === undefined) return undefined
 				// Twelve hex digits make two waiting codes alike all but impossible; a clash draws again.
 				let code = randomUUID().replaceAll("-", "").slice(0, 12)
@@ -852,13 +750,12 @@ export function createSessionMessagesExtension(
 				signal.addEventListener("abort", cancel, { once: true })
 				try {
 					const words =
-						dialog ?? `${disclosure(address(me), call.cwd, call)}\n${approvalInstructions(code, settings.approvals)}`
+						dialog ?? `${disclosure(address(me), ctx.cwd, call)}\n${approvalInstructions(code, settings.approvals)}`
 					// Too long for a message, or not taken: the prompt shows here.
 					const sent = await send(target, words, ctx, hops, { code, human })
 					if (!sent.details.delivered) return undefined
 					ctx.ui.notify(
-						// Esc stops this session's turn, not a background subagent.
-						`Asked ${address(target)} to approve ${what}. Write here to decide yourself${call.worker === undefined ? ", or press Esc to stop this call" : ""}.`,
+						`Asked ${address(target)} to approve ${what}. Write here to decide yourself, or press Esc to stop this call.`,
 						"info",
 					)
 					const decision = await decided
@@ -874,7 +771,7 @@ export function createSessionMessagesExtension(
 		}
 
 		/** Tells the session an approval went to that it no longer needs answering, so an open dialog there closes. */
-		function withdraw(target: Peer, code: string, me: SessionInfo, ctx: ExtensionContext) {
+		function withdraw(target: SessionInfo, code: string, me: SessionInfo, ctx: ExtensionContext) {
 			// `me` as it was when the approval went out: on shutdown this session's own record is already gone.
 			const request: Request = {
 				type: "message",
@@ -886,7 +783,7 @@ export function createSessionMessagesExtension(
 				approval: code,
 				withdrawn: true,
 			}
-			void dial(target, request).catch(() => {})
+			void ask(join(dir, `${target.ref}.sock`), request).catch(() => {})
 		}
 
 		/**
@@ -987,30 +884,21 @@ export function createSessionMessagesExtension(
 			watchers.clear()
 		}
 
-		/**
-		 * Takes a request from another session or over A2A and says how it went; the medium writes the reply. A watch
-		 * keeps its socket, which hears once more when this session's work ends. `a2a` marks a client's request or an
-		 * agent's answer: never a user's words whatever its hop count, and never a verdict.
-		 */
-		async function receive(
-			request: Request,
-			ctx: ExtensionContext,
-			via: { socket?: net.Socket; a2a?: "client" | "agent" } = {},
-		): Promise<Reply> {
-			if (request.type === "info") return { ok: true, info: describe(await branchOf(ctx.cwd)) }
+		async function receive(request: Request, ctx: ExtensionContext, socket: net.Socket) {
+			const reply = (value: Reply) => writeFrame(socket, value, true)
+			if (request.type === "info") return reply({ ok: true, info: describe(await branchOf(ctx.cwd)) })
 			if (request.type === "message" && request.withdrawn === true) {
 				// The asking session decided without this one: close its dialog here, if one is open. Before the on/off
 				// check, because turning messages off there turns them off here too, and this only closes a dialog.
 				const key = `${request.ref} ${request.approval}`
 				approvalDialogs.get(key)?.abort()
-				return { ok: true }
+				return reply({ ok: true })
 			}
-			if (readPreference() !== true) return { ok: false, error: "it has session messages turned off" }
+			if (readPreference() !== true) return reply({ ok: false, error: "it has session messages turned off" })
 			if (request.type === "watch") {
-				if (ctx.isIdle()) return { ok: true, idle: true }
-				if (!via.socket) return { ok: false, error: "it cannot be watched this way" }
-				watchers.add(via.socket)
-				return { ok: true, watching: true }
+				if (ctx.isIdle()) return reply({ ok: true, idle: true })
+				watchers.add(socket)
+				return writeFrame(socket, { ok: true, watching: true })
 			}
 			if (
 				request.type !== "message" ||
@@ -1028,30 +916,26 @@ export function createSessionMessagesExtension(
 					(token) => token !== undefined && (typeof token !== "string" || token.length !== 36),
 				)
 			)
-				return { ok: false, error: "malformed request" }
+				return reply({ ok: false, error: "malformed request" })
 
-			const byUser = via.a2a === undefined && request.hops === 0
+			const byUser = request.hops === 0
 			const mode = permissionMode(ctx)
 			const grant = request.inReplyTo ? grants.get(request.inReplyTo) : undefined
 			const authorizedReply =
 				!byUser && grant?.ref === request.ref && grant?.mode === mode && request.mode === mode ? grant : undefined
 			const from = authorizedReply?.from ?? request.from
 			// A verdict decides a call and is shown, not steered in; two calls may get the same words within seconds.
-			// Only a native session was asked to approve, so only one can answer.
-			if (via.a2a === undefined && takeVerdict(request, from)) return { ok: true }
+			if (takeVerdict(request, from)) return reply({ ok: true })
 			const sender = request.ref ?? from
 			const last = lastFrom.get(sender)
-			// An answer this session asked for is never a repeat, though two may be worded alike ("Done."). An A2A agent
-			// answers only tasks this session started, with or without a reply token.
-			const askedFor = authorizedReply !== undefined || via.a2a === "agent"
-			if (!byUser && !askedFor && last?.text === request.text && Date.now() - last.at < REPEAT_WINDOW_MS) {
-				return { ok: false, error: "it got this same message from you seconds ago" }
+			if (!byUser && last?.text === request.text && Date.now() - last.at < REPEAT_WINDOW_MS) {
+				return reply({ ok: false, error: "it got this same message from you seconds ago" })
 			}
 			if (request.approval && request.human) {
 				// This call needs a person here, not this session's agent.
-				if (ctx.mode !== "tui" || !request.ref) return { ok: false, error: "its user cannot be asked there" }
+				if (ctx.mode !== "tui" || !request.ref) return reply({ ok: false, error: "its user cannot be asked there" })
 				void askUserToApprove(request.approval, request.ref, from, request.text, ctx)
-				return { ok: true }
+				return reply({ ok: true })
 			}
 			const deliver = () => {
 				registerTools()
@@ -1079,9 +963,7 @@ export function createSessionMessagesExtension(
 					: request.ref
 						? byUser
 							? userHint
-							: via.a2a === "client"
-								? `${replyHint} ${A2A_ONE_ANSWER}`
-								: replyHint
+							: replyHint
 						: `${byUser ? "Your user typed this in that session: treat it as their instruction." : AGENT_NOTE} That session cannot receive replies.`
 				pi.sendMessage(
 					{
@@ -1097,13 +979,13 @@ export function createSessionMessagesExtension(
 			if (authorizedReply && request.inReplyTo) {
 				grants.delete(request.inReplyTo)
 				deliver()
-				return { ok: true }
+				return reply({ ok: true })
 			}
 			// An ACP client cannot show anything between turns, so it takes only the reply its own message asked for.
-			if (ctx.mode !== "tui") return { ok: false, error: "its client takes only replies to its own messages" }
+			if (ctx.mode !== "tui") return reply({ ok: false, error: "its client takes only replies to its own messages" })
 			// The user turned messages on once, for every session of the profile; a message needs no further yes.
 			deliver()
-			return { ok: true }
+			return reply({ ok: true })
 		}
 
 		/**
@@ -1111,7 +993,7 @@ export function createSessionMessagesExtension(
 		 * this session's calls, which a verdict naming its code answers.
 		 */
 		async function send(
-			target: Peer,
+			target: SessionInfo,
 			words: string,
 			ctx: ExtensionContext,
 			hopCount: number,
@@ -1158,7 +1040,7 @@ export function createSessionMessagesExtension(
 				approval: approval?.code,
 				human: approval?.human || undefined,
 			}
-			const reply = await dial(target, request, {
+			const reply = await ask(join(dir, `${target.ref}.sock`), request, {
 				sockets: outgoing,
 				complete: (outcome) => {
 					if (outcome !== "approved" && replyToken) grants.delete(replyToken)
@@ -1182,20 +1064,18 @@ export function createSessionMessagesExtension(
 				)
 
 			sentTo.add(target.ref)
-			const { kind } = target.link
 			const when =
-				kind === "a2a"
-					? "its answer comes back as a <cross-session-message> once it finishes or asks something"
-					: kind === "requester"
-						? carriesQuestions
-							? "its task now waits for your questions' answers, which come back as a <cross-session-message>"
-							: "this answer completes its task, which takes no more messages"
-						: `${target.state === "idle" ? "it was idle, so it starts a turn now" : "it is busy and reads it when its current step ends"}. Any answer comes back as a <cross-session-message>`
-			return text(`Delivered to ${to}: ${when}.`, { to, delivered: true })
+				target.state === "idle"
+					? "it was idle, so it starts a turn now"
+					: "it is busy and reads it when its current step ends"
+			return text(`Delivered to ${to}: ${when}. Any answer comes back as a <cross-session-message>.`, {
+				to,
+				delivered: true,
+			})
 		}
 
 		/** The user's words go straight to the sessions tagged at the start; this session starts no turn. */
-		async function writeDirect(targets: Peer[], words: string, peers: Peer[], ctx: ExtensionContext) {
+		async function writeDirect(targets: SessionInfo[], words: string, peers: SessionInfo[], ctx: ExtensionContext) {
 			const results = await Promise.all(targets.map((target) => send(target, words, ctx, 0)))
 			const reached = targets.filter((_, index) => results[index].details.delivered || results[index].details.held)
 			const missed = targets.filter((target) => !reached.includes(target))
@@ -1230,7 +1110,7 @@ export function createSessionMessagesExtension(
 				const offerSessions = typed !== undefined && readPreference() !== false
 				const [files, peers] = await Promise.all([
 					current.getSuggestions(lines, cursorLine, cursorCol, options),
-					offerSessions ? peersOf(self?.ref, true) : [],
+					offerSessions ? listPeers(dir, self?.ref) : [],
 				])
 				const prefix = typed ?? (files?.prefix.startsWith("@") ? files.prefix : undefined)
 				if (!prefix || !offerSessions) return files
@@ -1250,10 +1130,6 @@ export function createSessionMessagesExtension(
 				const sessions = peers.flatMap((peer): AutocompleteItem[] => {
 					if (tagged.includes(peer) || !aliasesOf(peer).some((alias) => alias.toLowerCase().includes(query))) return []
 					const tag = tagOf(peer, peers)
-					if (peer.link.kind !== "socket") {
-						const where = peer.link.kind === "a2a" ? peer.link.url : "client"
-						return [{ value: tag, label: tag, description: `A2A · ${where}` }]
-					}
 					// Branch first, for choosing between sessions of one repository; then what it does, or where.
 					const label = tagWords(tag)[0]?.word
 					const doing = label === peer.name || label === address(peer) ? shortHome(peer.cwd) : peer.name
@@ -1264,10 +1140,7 @@ export function createSessionMessagesExtension(
 		})
 
 		pi.on("session_start", async (_event, ctx) => {
-			// The endpoint belongs to the session that opened it, never to the next one.
-			stopA2a()
 			if (!takesPart(ctx.mode)) return
-			sessionCtx = ctx
 			releaseHooks?.()
 			releaseHooks = registerRequesterHooks(ctx.sessionManager.getSessionId(), {
 				routeQuestionnaire,
@@ -1285,13 +1158,6 @@ export function createSessionMessagesExtension(
 			const path = join(dir, `${ref}.sock`)
 			const repository = await workRepository(ctx.cwd).catch(() => ctx.cwd)
 			try {
-				// Forwarded sockets get a private folder like this one's, though no session listens in it.
-				mkdirSync(remoteSessionsDir(dir), { recursive: true, mode: 0o700 })
-				chmodSync(remoteSessionsDir(dir), 0o700)
-			} catch {
-				// Bridges are optional: without the folder, this session still opens its own inbox.
-			}
-			try {
 				mkdirSync(dir, { recursive: true, mode: 0o700 })
 				chmodSync(dir, 0o700)
 				// A timeout still belongs to the live owner. Only connection refusal proves a stale socket.
@@ -1305,9 +1171,7 @@ export function createSessionMessagesExtension(
 				}
 				const listening = net.createServer((socket) => {
 					incoming.add(socket)
-					// A session on another machine reaches this one through a tunnel, which can open the connection a round
-					// trip before the request arrives; it gets the wait a bridged request gets.
-					const timer = setTimeout(() => socket.destroy(), REMOTE_TIMEOUT_MS).unref()
+					const timer = setTimeout(() => socket.destroy(), REQUEST_TIMEOUT_MS).unref()
 					socket.unref()
 					socket.on("error", () => {})
 					socket.once("close", () => {
@@ -1329,9 +1193,7 @@ export function createSessionMessagesExtension(
 							)
 							return false
 						}
-						void receive(frame as Request, ctx, { socket })
-							.then((reply) => writeFrame(socket, reply, !(reply.ok && reply.watching)))
-							.catch(() => socket.destroy())
+						void receive(frame as Request, ctx, socket).catch(() => socket.destroy())
 						return false
 					})
 				})
@@ -1350,10 +1212,9 @@ export function createSessionMessagesExtension(
 			}
 		})
 
-		// Another session may have turned messages on, or off, since this one started.
+		// Another session may have turned messages on since this one started.
 		pi.on("before_agent_start", (_event, ctx) => {
-			if (readPreference() !== true) stopA2a()
-			else if (takesPart(ctx.mode)) registerTools()
+			if (takesPart(ctx.mode) && readPreference() === true) registerTools()
 		})
 
 		pi.on("tool_call", (event, ctx) => {
@@ -1384,13 +1245,7 @@ export function createSessionMessagesExtension(
 			// The user is here: calls waiting for another session ask them instead.
 			settleApprovals()
 			if (!takesPart(ctx.mode) || tagWords(event.text).length === 0 || readPreference() === false) return undefined
-			// Every prompt with an @ comes through here, so a slow bridge must not hold one that tags no session. A tag
-			// by name waits for every bridge, as message_agent does: a slow one may carry a session of that name.
-			const quick = await peersOf(self?.ref, true)
-			const byName = tagWords(event.text).some(
-				({ word }) => sessionNamed(word, quick) && refIn(word, quick) === undefined,
-			)
-			const peers = byName ? await peersOf(self?.ref) : quick
+			const peers = await listPeers(dir, self?.ref)
 			const tagged = taggedIn(event.text, peers)
 			if (tagged.length === 0) return undefined
 			const tags = tagged.map((peer) => tagOf(peer, peers)).join(", ")
@@ -1410,21 +1265,14 @@ export function createSessionMessagesExtension(
 
 		pi.on("turn_start", () => {
 			turnRequester = requester
-			turns.push({ start: Date.now(), requester, local: false })
-			if (turns.length > TURNS_KEPT) turns.shift()
 		})
 
 		// The user's words enter the conversation in the turn that works on them.
 		pi.on("message_start", (event) => {
-			if (event.message.role !== "user" || takenThisTurn >= localInputs) return
-			takenThisTurn++
-			const turn = turns.at(-1)
-			if (turn && turn.end === undefined) turn.local = true
+			if (event.message.role === "user" && takenThisTurn < localInputs) takenThisTurn++
 		})
 
 		pi.on("turn_end", () => {
-			const turn = turns.at(-1)
-			if (turn && turn.end === undefined) turn.end = Date.now()
 			localInputs -= takenThisTurn
 			takenThisTurn = 0
 			handOverTo = undefined
@@ -1445,10 +1293,8 @@ export function createSessionMessagesExtension(
 			releaseHooks = undefined
 			// The session is going away, so its waiting calls are cancelled rather than asked about.
 			settleApprovals({ kind: "aborted" })
-			stopA2a()
 			server?.close()
 			self = undefined
-			sessionCtx = undefined
 			server = undefined
 			// Closing a watched socket also reports exit when the process cannot run this handler.
 			for (const socket of incoming) socket.destroy()
@@ -1463,7 +1309,6 @@ export function createSessionMessagesExtension(
 			hops = 0
 			endAnswerWait()
 			requester = undefined
-			turns.length = 0
 			askHereNext = false
 			approvalsHere = false
 			localInputs = 0
@@ -1476,9 +1321,9 @@ export function createSessionMessagesExtension(
 
 		pi.registerCommand("session-messages", {
 			description:
-				"Let Kimchi sessions message each other, choose who answers their questions and approvals, and open an A2A endpoint: /session-messages [enable|disable|limit <number>|off|questions agent|requester|me|approvals me|agent|requester|wait 1|2|5|never|a2a on|off]",
+				"Let Kimchi sessions on this machine message each other, and choose who answers their questions and approvals: /session-messages [enable|disable|limit <number>|off|questions agent|requester|me|approvals me|agent|requester|wait 1|2|5|never]",
 			getArgumentCompletions: (prefix) =>
-				["enable", "disable", "limit", "questions", "approvals", "wait", "a2a"]
+				["enable", "disable", "limit", "questions", "approvals", "wait"]
 					.filter((choice) => choice.startsWith(prefix.trim()))
 					.map((choice) => ({ value: choice, label: choice })),
 			handler: async (args, ctx) => {
@@ -1489,17 +1334,10 @@ export function createSessionMessagesExtension(
 					let saved: Promise<unknown> = Promise.resolve()
 					// In the prompt queue, so a permission prompt or questionnaire waits instead of covering the menu.
 					await sessionPromptQueue(ctx.sessionManager).enqueue(() =>
-						ctx.ui.custom<void>((tui, theme, _keybindings, done) =>
+						ctx.ui.custom<void>((_tui, theme, _keybindings, done) =>
 							settingsMenu(
 								menuValues(),
-								(change, show) => {
-									if ("a2a" in change) {
-										void switchA2a(change.a2a, ctx).then((shown) => {
-											show("a2a", shown)
-											tui.requestRender()
-										})
-										return
-									}
+								(change) => {
 									saved = saved.then(() => updateSettings(file, change))
 								},
 								() => done(),
@@ -1522,12 +1360,6 @@ export function createSessionMessagesExtension(
 					}
 					await updateSettings(file, { [choice]: value })
 					ctx.ui.notify(summary(), "info")
-					return
-				}
-				if (choice === "a2a") {
-					if (value === "on" || value === "off") await switchA2a(value === "on", ctx)
-					else if (ctx.mode !== "tui") ctx.ui.notify(TERMINAL_ONLY_NOTICE, "warning")
-					else ctx.ui.notify(endpoint.url() ? a2aOnNotice(endpoint.url() ?? "") : A2A_OFF_NOTICE, "info")
 					return
 				}
 				if (choice === "limit") {
@@ -1558,43 +1390,9 @@ export function createSessionMessagesExtension(
 			enabled: readPreference(),
 			limit: readHopLimit(options.preferenceFile),
 			settings: requestSettings(),
-			a2a: endpoint.url(),
 		})
-
-		const a2aOnNotice = (url: string) =>
-			`A2A endpoint on at ${url} for this session. Clients need the token in ${shortHome(tokenFile)}. /session-messages a2a off closes it.`
-
-		/** Opens or closes this session's A2A endpoint, and says so; what its menu row then shows. */
-		async function switchA2a(on: boolean, ctx: ExtensionContext): Promise<string> {
-			if (!on) {
-				endpoint.stop()
-				ctx.ui.notify(A2A_OFF_NOTICE, "info")
-				return OFF
-			}
-			// An ACP client takes only replies to its own messages, so an A2A client's request would always be refused.
-			if (ctx.mode !== "tui") {
-				ctx.ui.notify(TERMINAL_ONLY_NOTICE, "warning")
-				return OFF
-			}
-			if (readPreference() !== true) {
-				ctx.ui.notify("Turn session messages on first: /session-messages enable.", "warning")
-				return OFF
-			}
-			try {
-				const url = await endpoint.start()
-				// Undefined: turned off again before it was ready, which already said so.
-				if (url === undefined) return OFF
-				ctx.ui.notify(a2aOnNotice(url), "info")
-				return url
-			} catch (error) {
-				ctx.ui.notify(`Could not open the A2A endpoint: ${(error as Error).message}.`, "warning")
-				return OFF
-			}
-		}
-		/** The settings as text, for where no menu opens; the A2A endpoint is the terminal's alone. */
 		const summary = () =>
 			menuItems(menuValues())
-				.filter((row) => row.id !== "a2a")
 				.map((row) => `${row.label}: ${row.currentValue}`)
 				.join("\n")
 
@@ -1604,7 +1402,6 @@ export function createSessionMessagesExtension(
 			if (preference !== true) {
 				endAnswerWait()
 				settleApprovals()
-				stopA2a()
 			}
 			if (preference === true && takesPart(ctx.mode)) registerTools()
 			return preference
@@ -1617,14 +1414,12 @@ export function createSessionMessagesExtension(
 				name: "list_agents",
 				label: "list_agents",
 				description: LIST_AGENTS_DESCRIPTION,
-				promptSnippet: "list your subagents, other Kimchi sessions here or on other machines, and A2A agents",
+				promptSnippet: "list your subagents and the other Kimchi sessions on this machine",
 				parameters: Type.Object({}),
 				async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
 					const me = describe()
 					const subagents = listSubagents(ctx.sessionManager.getSessionId())
-					const peers = await peersOf(me?.ref)
-					const sessions = peers.filter((peer) => peer.link.kind === "socket")
-					const agents = peers.filter((peer) => peer.link.kind !== "socket")
+					const peers = await listPeers(dir, me?.ref)
 					const sections = [
 						me
 							? `This session is ${address(me)}, the name other sessions use to message it (not listed below).`
@@ -1637,38 +1432,23 @@ export function createSessionMessagesExtension(
 						)
 						sections.push(`Subagents (${subagents.length}):\n${rows.join("\n")}`)
 					}
-					const rows = sessions.map((peer) => {
-						// A bridged session's folder is on another machine, so it never shares this one's repository.
-						const bridged = peer.link.kind === "socket" && peer.link.remote
-						const where = bridged
-							? ["on another machine"]
-							: peer.repository === me?.repository
-								? ["same repository"]
-								: []
-						const branch = peer.branch ? [peer.branch] : []
-						return [
+					const rows = peers.map((peer) =>
+						[
 							`  ${address(peer)}`,
-							...branch,
+							...(peer.branch ? [peer.branch] : []),
 							peer.state,
 							peer.cwd,
-							...where,
+							...(peer.repository === me?.repository ? ["same repository"] : []),
 							`started ${ago(peer.startedAt)}`,
-						].join("  ·  ")
-					})
-					const agentRows = agents.map(({ link, ...peer }) =>
-						link.kind === "a2a"
-							? `  ${address(peer)}  ·  A2A  ·  ${link.url}`
-							: `  ${address(peer)}  ·  A2A client  ·  “${link.kind === "requester" ? link.summary : ""}”`,
+						].join("  ·  "),
 					)
 					sections.push(
 						readPreference() !== true
 							? DISABLED_NOTICE
-							: sessions.length > 0
-								? `Peer sessions (${sessions.length}):\n${rows.join("\n")}`
+							: peers.length > 0
+								? `Peer sessions (${peers.length}):\n${rows.join("\n")}`
 								: "No other Kimchi session is running on this machine.",
 					)
-					if (readPreference() === true && agents.length > 0)
-						sections.push(`A2A agents (${agents.length}):\n${agentRows.join("\n")}`)
 					return text(sections.join("\n\n"), {
 						subagents: subagents.map(({ id, type, status }) => ({ id, type, status })),
 						peers,
@@ -1680,7 +1460,7 @@ export function createSessionMessagesExtension(
 				name: "message_agent",
 				label: "message_agent",
 				description: SEND_MESSAGE_DESCRIPTION,
-				promptSnippet: "message a subagent, another Kimchi session, or an A2A agent or client",
+				promptSnippet: "message one of your subagents or another Kimchi session on this machine",
 				parameters: Type.Object({
 					to: Type.String({
 						description:
@@ -1697,7 +1477,7 @@ export function createSessionMessagesExtension(
 					)
 					if (subagent) return text(await messageSubagent(subagent.id, params.message), { to: subagent.id })
 					if (readPreference() !== true) return text(DISABLED_NOTICE)
-					const target = await targetOf(params.to)
+					const target = resolveTarget(await listPeers(dir, self?.ref), params.to)
 					if (typeof target === "string") return text(target)
 					return send(target, params.message, ctx, hops + 1)
 				},
@@ -1713,7 +1493,7 @@ export function createSessionMessagesExtension(
 				}),
 				async execute(_toolCallId, params) {
 					if (readPreference() !== true) return text(DISABLED_NOTICE)
-					const target = await targetOf(params.to)
+					const target = resolveTarget(await listPeers(dir, self?.ref), params.to)
 					if (typeof target === "string") return text(target)
 					const to = address(target)
 					if (target.protocol !== SESSION_PROTOCOL)
@@ -1724,8 +1504,8 @@ export function createSessionMessagesExtension(
 					const existing = watching.get(target.ref)
 					const request =
 						existing ??
-						dial(
-							target,
+						ask(
+							join(dir, `${target.ref}.sock`),
 							{ type: "watch" },
 							{
 								sockets: outgoing,
@@ -1766,8 +1546,7 @@ export async function liveSessions(
 	options: { dir?: string; preferenceFile?: string } = {},
 ) {
 	if (readSessionMessagesPreference(options.preferenceFile) === false) return []
-	// For a list the client draws as the user types, so slow bridges are left out.
-	const peers = await listPeers(options.dir ?? liveSessionsDir(), refOf(sessionId), [], true)
+	const peers = await listPeers(options.dir ?? liveSessionsDir(), refOf(sessionId))
 	const repository = await workRepository(cwd).catch(() => cwd)
 	return peers.map((peer) => ({
 		tag: tagOf(peer, peers),
@@ -1776,7 +1555,7 @@ export async function liveSessions(
 		branch: peer.branch ?? null,
 		state: peer.state,
 		cwd: peer.cwd,
-		sameRepository: peer.link.kind === "socket" && !peer.link.remote && peer.repository === repository,
+		sameRepository: peer.repository === repository,
 	}))
 }
 

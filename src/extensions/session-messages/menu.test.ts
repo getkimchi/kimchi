@@ -25,10 +25,7 @@ it("shows every setting in plain words with its saved value, approvals from the 
 		},
 		{ label: "Wait before asking here", currentValue: "2 min", values: ["1 min", "2 min", "5 min", "Never"] },
 		{ label: "Messages in a row", currentValue: "8", values: ["4", "8", "16", "32", "No limit"] },
-		{ label: "A2A endpoint", currentValue: "Off", values: ["Off", "On"] },
 	])
-	// While this session's endpoint is on, the row shows its address.
-	expect(menuItems({ ...saved, a2a: "http://127.0.0.1:4100/" })[5].currentValue).toBe("http://127.0.0.1:4100/")
 	// A limit set with /session-messages limit stays on offer among the presets.
 	expect(menuItems({ ...saved, limit: 20 })[4].values).toEqual(["4", "8", "16", "20", "32", "No limit"])
 	const uncapped = menuItems({ ...saved, limit: "off" })[4]
@@ -47,8 +44,6 @@ it("saves each row's new value under its own setting", () => {
 	expect(savedChange("wait", "Never")).toEqual({ wait: "never" })
 	expect(savedChange("limit", "16")).toEqual({ limit: 16 })
 	expect(savedChange("limit", "No limit")).toEqual({ limit: "off" })
-	expect(savedChange("a2a", "On")).toEqual({ a2a: true })
-	expect(savedChange("a2a", "Off")).toEqual({ a2a: false })
 })
 
 it("shows a heading, saves a change as soon as it is made, and closes on Esc", () => {
@@ -58,7 +53,7 @@ it("shows a heading, saves a change as soon as it is made, and closes on Esc", (
 	expect(stripVTControlCharacters(menu.render(80).join("\n"))).toContain("Session messages")
 	menu.handleInput?.("\x1b[B")
 	menu.handleInput?.("\r")
-	expect(save).toHaveBeenCalledWith({ questions: "requester" }, expect.any(Function))
+	expect(save).toHaveBeenCalledWith({ questions: "requester" })
 	menu.handleInput?.("\x1b")
 	expect(done).toHaveBeenCalled()
 })

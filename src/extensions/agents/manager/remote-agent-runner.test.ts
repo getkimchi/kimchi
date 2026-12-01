@@ -1,4 +1,3 @@
-import type { RequestPermissionRequest } from "@agentclientprotocol/sdk/unstable"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 // All external dependencies are mocked at the module level.
@@ -90,7 +89,6 @@ vi.mock("../../../sandbox/worker/acp-client.js", async (importOriginal) => {
 				forceDisconnect: mockForceDisconnect,
 				setCallbacks: vi.fn(),
 				setSignal: vi.fn(),
-				setPermissionRequestHandler: vi.fn(),
 			}
 		}),
 		RemoteConnectionError,
@@ -104,7 +102,6 @@ vi.mock("../../../sandbox/worker/acp-client.js", async (importOriginal) => {
 import { authenticateWorkspace, authenticateWorkspaceProbe } from "../../../sandbox/cloud/auth.js"
 import { waitForWorkspaceReady } from "../../../sandbox/cloud/readiness.js"
 import {
-	type AcpSessionCallbacks,
 	AcpSessionClient,
 	type AcpSessionClientOptions,
 	AcpSessionDetachedError,
@@ -112,13 +109,7 @@ import {
 } from "../../../sandbox/worker/acp-client.js"
 import { WorkerClient } from "../../../sandbox/worker/client.js"
 import { createSession, deleteSession, getSession } from "../../../sandbox/worker/sessions.js"
-import { SESSION_TAG_PARENT_SESSION_ID, WorkerError } from "../../../sandbox/worker/types.js"
-import {
-	type ParentSurface,
-	registerParentSurface,
-	unregisterParentSurface,
-} from "../../permissions/parent-surface-registry.js"
-import type { ApprovalOutcome } from "../../permissions/prompts.js"
+import { WorkerError } from "../../../sandbox/worker/types.js"
 import { appendTranscriptGapMarker } from "../../remote-run/session-recovery.js"
 import { provisionGitCredential } from "../../teleport/provisioning/git-provision.js"
 import { syncLocalChangesAfterClone } from "../../teleport/provisioning/sync-local-changes.js"
@@ -233,7 +224,6 @@ beforeEach(() => {
 			forceDisconnect: mockForceDisconnect,
 			setCallbacks: vi.fn(),
 			setSignal: vi.fn(),
-			setPermissionRequestHandler: vi.fn(),
 			get loadReplay() {
 				return mockLoadReplay
 			},
@@ -2039,118 +2029,6 @@ describe("continueRemoteAgent", () => {
 		)
 
 		expect(order).toEqual(["initialize", "onReady", "prompt"])
-	})
-})
-
-describe("a remote agent's permission request", () => {
-	const PARENT = "parent-session-1"
-	const params = (toolCallId = "kt.bash.3") =>
-		({
-			sessionId: "remote-acp",
-			toolCall: { toolCallId, title: "git push", rawInput: { command: "git push" } },
-			options: [
-				{ optionId: "once", name: "Yes", kind: "allow_once" },
-				{ optionId: "no", name: "No", kind: "reject_once" },
-			],
-		}) as RequestPermissionRequest
-	const signal = new AbortController().signal
-	const askedWith = (options: Record<string, unknown> | undefined) =>
-		options?.onPermissionRequest as AcpSessionClientOptions["onPermissionRequest"]
-
-	function parentAnswering(...outcomes: ApprovalOutcome[]) {
-		const requestPermission = vi.fn<NonNullable<ParentSurface["requestPermission"]>>()
-		for (const outcome of outcomes) requestPermission.mockResolvedValueOnce(outcome)
-		const reportEscalatedCall = vi.fn<NonNullable<ParentSurface["reportEscalatedCall"]>>()
-		registerParentSurface(PARENT, { notify: vi.fn(), requestPermission, reportEscalatedCall })
-		return { requestPermission, reportEscalatedCall }
-	}
-
-	afterEach(() => {
-		unregisterParentSurface(PARENT)
-	})
-
-	it("asks the session that started the run, as that run, about calls in its folder", async () => {
-		const { requestPermission } = parentAnswering({ kind: "allow-once" })
-		await runRemoteAgent(WORKSPACE_ID, PROMPT, makeOptions({ tags: { [SESSION_TAG_PARENT_SESSION_ID]: PARENT } }))
-		const { sessionName, cwd } = capturedOptions as { sessionName: string; cwd: string }
-		expect(await askedWith(capturedOptions)?.(params(), signal)).toEqual({
-			outcome: { outcome: "selected", optionId: "once" },
-		})
-		expect(requestPermission).toHaveBeenCalledWith(
-			expect.objectContaining({
-				origin: { persona: "remote worker", agentId: `${WORKSPACE_ID}:${sessionName}` },
-				cwd,
-				remote: true,
-			}),
-		)
-	})
-
-	it("ends an allowed call's card from the run's tool activity, or when the run ends first", async () => {
-		const { reportEscalatedCall } = parentAnswering({ kind: "allow-once" }, { kind: "allow-once" })
-		const options = makeOptions({ tags: { [SESSION_TAG_PARENT_SESSION_ID]: PARENT } })
-		mockPrompt.mockImplementationOnce(async () => {
-			const client = capturedOptions as { callbacks: AcpSessionCallbacks }
-			await askedWith(capturedOptions)?.(params("kt.bash.1"), signal)
-			await askedWith(capturedOptions)?.(params("kt.bash.2"), signal)
-			client.callbacks.onToolActivity?.({ toolName: "bash", toolCallId: "kt.bash.1", status: "completed" })
-			return { stopReason: "end_turn", usage: undefined }
-		})
-		await runRemoteAgent(WORKSPACE_ID, PROMPT, options)
-		expect(reportEscalatedCall.mock.calls.map(([report]) => [report.toolCallId, report.status])).toEqual([
-			["kt.bash.1", "running"],
-			["kt.bash.2", "running"],
-			["kt.bash.1", "completed"],
-			["kt.bash.2", "failed"],
-		])
-		// The caller still sees every activity.
-		expect(options.callbacks?.onToolActivity).toHaveBeenCalledWith(
-			expect.objectContaining({ toolCallId: "kt.bash.1", status: "completed" }),
-		)
-	})
-
-	it("keeps refusing when the run names no parent session", async () => {
-		await runRemoteAgent(WORKSPACE_ID, PROMPT, makeOptions())
-		expect(askedWith(capturedOptions)).toBeUndefined()
-	})
-
-	it("asks the given session when attaching to a run", async () => {
-		const { requestPermission } = parentAnswering({ kind: "allow-once" })
-		vi.mocked(getSession).mockResolvedValue({
-			name: "s",
-			agentMode: "ACP",
-			yolo: true,
-			alive: true,
-			agentRunning: false,
-			clientConnected: false,
-			connectedThroughBridge: false,
-			finishedAt: new Date().toISOString(),
-		})
-		await attachRemoteAgent({
-			credentials: TEST_CREDENTIALS,
-			remoteSession: { workspaceId: WORKSPACE_ID, sessionName: "acp-a", wsUrl: "wss://w", host: "w", cwd: "/a" },
-			acpSessionId: "remote-acp-1",
-			parentSessionId: PARENT,
-		})
-		await askedWith(capturedOptions)?.(params(), signal)
-		expect(requestPermission).toHaveBeenCalledWith(
-			expect.objectContaining({ origin: { persona: "remote worker", agentId: `${WORKSPACE_ID}:acp-a` }, cwd: "/a" }),
-		)
-	})
-
-	it("asks the given session on each steer, also over a kept connection", async () => {
-		parentAnswering({ kind: "deny" })
-		const remoteSession = { workspaceId: WORKSPACE_ID, sessionName: "acp-c", wsUrl: "wss://w", host: "w", cwd: "/c" }
-		const steer = { credentials: TEST_CREDENTIALS, remoteSession, acpSessionId: "acp-1", prompt: "go" }
-		await continueRemoteAgent({ ...steer, parentSessionId: PARENT })
-		expect(await askedWith(capturedOptions)?.(params(), signal)).toEqual({
-			outcome: { outcome: "selected", optionId: "no" },
-		})
-
-		await continueRemoteAgent({ ...steer, parentSessionId: "a-later-session" })
-		const kept = vi.mocked(AcpSessionClient).mock.results[0]?.value as {
-			setPermissionRequestHandler: ReturnType<typeof vi.fn>
-		}
-		expect(kept.setPermissionRequestHandler).toHaveBeenCalledWith(expect.any(Function))
 	})
 })
 
