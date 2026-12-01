@@ -3,7 +3,8 @@
  *
  * - Lazy initialization: browser is created on first use.
  * - Reuse: subsequent fetches reuse the same browser instance.
- * - Idle timeout: browser auto-closes after 60 seconds of inactivity.
+ * - Idle timeout: browser auto-closes after 60 seconds with no getBrowser() call
+ *   and no open page.
  * - Crash recovery: if the browser dies, the next call lazily creates a new one.
  */
 
@@ -43,6 +44,12 @@ interface ActiveBrowser {
 	browser: Browser
 	pooled: PooledBrowser
 	stopProxy: () => Promise<void>
+	openPages: number
+}
+
+interface PageTracker {
+	opened(): void
+	closed(): void
 }
 
 function proxyServer(proxy: Pick<EgressProxy, "port">): string {
@@ -139,8 +146,17 @@ export class BrowserPool {
 			const browser = await pw.chromium.launch(buildChromiumLaunchOptions(proxy))
 			const active: ActiveBrowser = {
 				browser,
-				pooled: createPooledBrowser(browser, proxy),
+				pooled: createPooledBrowser(browser, proxy, {
+					opened: () => {
+						active.openPages++
+					},
+					closed: () => {
+						active.openPages--
+						if (active.openPages === 0 && this.active === active) this.resetIdleTimer()
+					},
+				}),
 				stopProxy,
+				openPages: 0,
 			}
 
 			// Auto-cleanup if the browser crashes or disconnects unexpectedly.
@@ -206,6 +222,9 @@ export class BrowserPool {
 	private resetIdleTimer(): void {
 		if (this.idleTimer) clearTimeout(this.idleTimer)
 		this.idleTimer = setTimeout(() => {
+			this.idleTimer = null
+			// A fetch can take longer than the idle timeout. Closing the last page restarts the timer.
+			if (this.active && this.active.openPages > 0) return
 			void this.closeBrowser()
 		}, this.idleTimeoutMs)
 	}
@@ -229,10 +248,18 @@ export class BrowserPool {
 	}
 }
 
-function createPooledBrowser(browser: Browser, proxy: EgressProxy): PooledBrowser {
+function createPooledBrowser(browser: Browser, proxy: EgressProxy, pages: PageTracker): PooledBrowser {
 	return {
 		async newPage(policy) {
 			const registration = proxy.register(policy)
+			pages.opened()
+			let released = false
+			// close(), the context "close" event and the error paths can all fire for one page.
+			const pageClosed = () => {
+				if (released) return
+				released = true
+				pages.closed()
+			}
 			let context: BrowserContext
 			try {
 				context = await browser.newContext({
@@ -245,10 +272,14 @@ function createPooledBrowser(browser: Browser, proxy: EgressProxy): PooledBrowse
 				})
 			} catch (error) {
 				registration.release()
+				pageClosed()
 				throw error
 			}
 			// Covers a context closed by a browser crash too, not only by close().
-			context.once("close", () => registration.release())
+			context.once("close", () => {
+				registration.release()
+				pageClosed()
+			})
 			try {
 				const page = await context.newPage()
 				let closePromise: Promise<void> | null = null
@@ -257,7 +288,10 @@ function createPooledBrowser(browser: Browser, proxy: EgressProxy): PooledBrowse
 					blockFor: (host) => registration.blockFor(host),
 					close() {
 						if (!closePromise) {
-							closePromise = context.close().finally(() => registration.release())
+							closePromise = context.close().finally(() => {
+								registration.release()
+								pageClosed()
+							})
 						}
 						return closePromise
 					},
@@ -265,6 +299,7 @@ function createPooledBrowser(browser: Browser, proxy: EgressProxy): PooledBrowse
 			} catch (error) {
 				await context.close().catch(() => {})
 				registration.release()
+				pageClosed()
 				throw error
 			}
 		},

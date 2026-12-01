@@ -88,8 +88,10 @@ function contextOptions(index: number): unknown {
 async function expectUsesProxy(browser: PooledBrowser | null, proxy: MockProxy): Promise<void> {
 	if (!browser) throw new Error("expected a pooled browser")
 	const registered = proxy.register.mock.calls.length
-	await browser.newPage(PUBLIC_ONLY)
+	const page = await browser.newPage(PUBLIC_ONLY)
 	expect(proxy.register).toHaveBeenCalledTimes(registered + 1)
+	// An open page keeps the browser from closing on idle, so the probe must not leave one behind.
+	await page.close()
 }
 
 const PUBLIC_ONLY: EgressPolicy = { allowPrivateNetworks: false }
@@ -582,6 +584,114 @@ describe("BrowserPool", () => {
 			// Advance past the reset timer
 			await vi.advanceTimersByTimeAsync(100)
 			expect(mockBrowser.close).toHaveBeenCalledOnce()
+		})
+
+		async function openPage() {
+			const browser = await pool.getBrowser()
+			if (!browser) throw new Error("expected a pooled browser")
+			return browser.newPage(PUBLIC_ONLY)
+		}
+
+		function fireContextClose(callIndex = 0): void {
+			const onClose = mockContext.once.mock.calls.filter((call: unknown[]) => call[0] === "close")[callIndex]?.[1]
+			if (typeof onClose !== "function") throw new Error("expected a context close listener")
+			onClose()
+		}
+
+		it("keeps the browser and proxy open while a page is open past the idle timeout", async () => {
+			await openPage()
+
+			await vi.advanceTimersByTimeAsync(2000)
+
+			expect(mockBrowser.close).not.toHaveBeenCalled()
+			expect(mockProxy.stop).not.toHaveBeenCalled()
+		})
+
+		it("closes the browser one idle timeout after the last page closes", async () => {
+			const page = await openPage()
+			await vi.advanceTimersByTimeAsync(2000)
+
+			await page.close()
+			await vi.advanceTimersByTimeAsync(499)
+			expect(mockBrowser.close).not.toHaveBeenCalled()
+
+			await vi.advanceTimersByTimeAsync(1)
+			expect(mockBrowser.close).toHaveBeenCalledOnce()
+			expect(mockProxy.stop).toHaveBeenCalledOnce()
+		})
+
+		it("stays open until every open page is closed", async () => {
+			const first = await openPage()
+			const second = await openPage()
+
+			await first.close()
+			await vi.advanceTimersByTimeAsync(2000)
+			expect(mockBrowser.close).not.toHaveBeenCalled()
+
+			await second.close()
+			await vi.advanceTimersByTimeAsync(500)
+			expect(mockBrowser.close).toHaveBeenCalledOnce()
+		})
+
+		it("counts a page once when close() and the context close event both fire", async () => {
+			const first = await openPage()
+			const second = await openPage()
+
+			await first.close()
+			fireContextClose(0)
+			await first.close()
+			await vi.advanceTimersByTimeAsync(2000)
+
+			expect(mockBrowser.close).not.toHaveBeenCalled()
+
+			await second.close()
+			await vi.advanceTimersByTimeAsync(500)
+			expect(mockBrowser.close).toHaveBeenCalledOnce()
+		})
+
+		it("a context closed without close(), such as by a crash, no longer counts as open", async () => {
+			await openPage()
+
+			fireContextClose()
+			await vi.advanceTimersByTimeAsync(500)
+
+			expect(mockBrowser.close).toHaveBeenCalledOnce()
+		})
+
+		it("a page whose context failed to open does not keep the browser open", async () => {
+			mockBrowser.newContext.mockRejectedValueOnce(new Error("newContext failed"))
+
+			await expect(openPage()).rejects.toThrow("newContext failed")
+			await vi.advanceTimersByTimeAsync(500)
+
+			expect(mockBrowser.close).toHaveBeenCalledOnce()
+		})
+
+		it("a page that failed to open does not keep the browser open", async () => {
+			mockContext.newPage.mockRejectedValueOnce(new Error("newPage failed"))
+
+			await expect(openPage()).rejects.toThrow("newPage failed")
+			await vi.advanceTimersByTimeAsync(500)
+
+			expect(mockBrowser.close).toHaveBeenCalledOnce()
+		})
+
+		it("shutdown closes the browser even while a page is open", async () => {
+			await openPage()
+
+			await pool.shutdown()
+
+			expect(mockBrowser.close).toHaveBeenCalledOnce()
+			expect(mockProxy.stop).toHaveBeenCalledOnce()
+		})
+
+		it("closing a page of a browser that is no longer active starts no idle timer", async () => {
+			const page = await openPage()
+			await pool.shutdown()
+
+			await page.close()
+
+			expect(vi.getTimerCount()).toBe(0)
 		})
 
 		it("creates a new browser after idle timeout closed the previous one", async () => {
