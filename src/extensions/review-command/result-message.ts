@@ -89,6 +89,22 @@ function partialCoverageLine(details: ReviewResultDetails): string | undefined {
 	return `▲ Partial coverage: ${lenses || "one or more stages"} did not finish.`
 }
 
+function coverageSummary(details: ReviewResultDetails): string {
+	const coverage = details.coverage
+	if (coverage.status === "partial" || coverage.unfinished_lenses.length > 0) {
+		const unfinished = coverage.unfinished_lenses.join(", ") || "one or more stages"
+		return `Coverage: partial. Unfinished lenses: ${unfinished}. ${coverage.submitted_lenses}/${coverage.selected_lenses} selected lenses submitted.`
+	}
+	return `Coverage: complete. All ${coverage.selected_lenses} selected lenses submitted.`
+}
+
+/** The coordinator owns this base-line layout; no count or priority text is parsed. */
+function remainderOfReviewSummary(body: string): string {
+	if (!body.startsWith("Coverage: ")) return body
+	const firstLineBreak = body.indexOf("\n")
+	return firstLineBreak < 0 ? "" : body.slice(firstLineBreak + 1)
+}
+
 function cleanText(value: string): string {
 	return sanitizeReviewDisplayText(value).trim()
 }
@@ -139,7 +155,11 @@ export function buildReviewResultMarkdown(details: ReviewResultDetails, expanded
 	const partial = partialCoverageLine(details)
 	if (partial) blocks.push(markdownText(partial))
 	if (details.staticReview) blocks.push("Static review: no repository code was run.")
-	if (details.reviewSummary?.trim()) blocks.push(markdownParagraphs(details.reviewSummary))
+	blocks.push(markdownText(coverageSummary(details)))
+	if (details.reviewSummary) {
+		const remaining = remainderOfReviewSummary(details.reviewSummary)
+		if (remaining.trim()) blocks.push(markdownParagraphs(remaining))
+	}
 
 	let previousPriority: Priority | undefined
 	for (const finding of sortedFindings(details.findings)) {

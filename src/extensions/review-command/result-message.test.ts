@@ -60,7 +60,8 @@ function details(overrides: Partial<ReviewResultDetails> = {}): ReviewResultDeta
 			provenance_truncated_count: 0,
 			findings_by_priority: { P0: 0, P1: 0, P2: 0, P3: 0, P4: 0 },
 		},
-		reviewSummary: "Coverage: complete. All checks passed.\nOrchestrator: reconciled the findings carefully.",
+		reviewSummary:
+			"Coverage: complete. All 2 selected lenses submitted; 2 final findings from 3 accepted candidates. Priority counts: P4=2.\nOrchestrator: reconciled the findings carefully.",
 		summaryPath: "/tmp/review/summary/final.json",
 		cwd: "/tmp/review",
 		...overrides,
@@ -84,7 +85,10 @@ describe("review Markdown structure", () => {
 		)
 		expect(source).toContain("## ✔ Review done · 2 findings (1 P3, 1 P4)")
 		expect(source).toContain("`feature` → `main`")
-		expect(source).toContain("Coverage: complete. All checks passed.")
+		expect(source).toContain("Coverage: complete. All 2 selected lenses submitted.")
+		expect(source).not.toContain("final findings from")
+		expect(source).not.toContain("accepted candidate")
+		expect(source).not.toContain("Priority counts:")
 		expect(source).toContain("Orchestrator: reconciled the findings carefully.")
 		expect(source.indexOf("### P3")).toBeLessThan(source.indexOf("### P4"))
 		for (const target of [
@@ -110,6 +114,9 @@ describe("review Markdown structure", () => {
 		})
 		const markdown = buildReviewResultMarkdown(failed, false)
 		expect(markdown).toContain("## ✖ Review failed · no findings")
+		expect(markdown).toContain("Coverage: partial. Unfinished lenses: spec. 0/2 selected lenses submitted.")
+		expect(markdown).not.toContain("accepted candidate")
+		expect(markdown).not.toContain("Priority counts:")
 		expect(markdown).not.toContain("## ✔ Review done")
 	})
 
@@ -239,10 +246,11 @@ describe("assistant-style Markdown rendering", () => {
 				record.explanation,
 				record.suggestion,
 			]),
-			source.reviewSummary ?? "",
+			"Orchestrator: reconciled the findings carefully.",
 		]) {
 			expect(output).toContain(compactText(field))
 		}
+		expect(output).toContain("Coverage:complete.All2selectedlensessubmitted.")
 		expect(renderReviewResult(source)).toBe(buildReviewResultMarkdown(source, true))
 	})
 })

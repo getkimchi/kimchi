@@ -94,6 +94,9 @@ test("review command publishes final findings to the transcript", async ({ termi
 			const headlineIndex = resultText.indexOf("✔ Review done")
 			expect(headlineIndex).toBeGreaterThan(0)
 			expect(resultText[headlineIndex - 1]).toBe(" ")
+			expect(resultText).toContain("Coverage: complete. All 1 selected lenses submitted.")
+			expect(resultText).not.toContain("accepted candidate")
+			expect(resultText).not.toContain("Priority counts:")
 			expect(resultText).not.toContain("(widget truncated)")
 		},
 	)
