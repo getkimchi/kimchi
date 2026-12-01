@@ -6,6 +6,8 @@ import { isAbsolute, join, relative } from "node:path"
 import { pipeline } from "node:stream/promises"
 import { extract as tarExtract } from "tar"
 
+const WINDOWS_EXTRACTION_TIMEOUT_MS = 5 * 60_000
+
 /**
  * Verify the SHA-256 of `path` matches `expected` (raw bytes). Throws on
  * mismatch — that's a hard error, the binary on disk after rename would
@@ -56,6 +58,7 @@ export async function extractTarGz(archivePath: string): Promise<string> {
 
 function extractZip(archivePath: string): string {
 	const root = mkdtempSync(join(tmpdir(), "kimchi-update-"))
+	// SystemRoot is trusted host configuration and may be on a non-default drive.
 	const systemRoot = process.env.SystemRoot
 	const systemDir = join(systemRoot && /^[a-z]:[\\/]/i.test(systemRoot) ? systemRoot : "C:\\Windows", "System32")
 	const tar = join(systemDir, "tar.exe")
@@ -64,7 +67,11 @@ function extractZip(archivePath: string): string {
 		// The updater keeps both directories under the same temp path. Windows bsdtar
 		// can misdecode non-ASCII arguments, including an absolute path on another drive.
 		if (!isAbsolute(relativeArchive) && !/[^\p{ASCII}]/u.test(relativeArchive) && existsSync(tar)) {
-			execFileSync(tar, ["-xf", relativeArchive], { cwd: root, stdio: "pipe" })
+			execFileSync(tar, ["-xf", relativeArchive], {
+				cwd: root,
+				stdio: "pipe",
+				timeout: WINDOWS_EXTRACTION_TIMEOUT_MS,
+			})
 		} else {
 			const powerShellDir = join(systemDir, "WindowsPowerShell", "v1.0")
 			// Windows environment variable names are case-insensitive, even when copied into a JS object.
@@ -82,6 +89,7 @@ function extractZip(archivePath: string): string {
 				],
 				{
 					stdio: "pipe",
+					timeout: WINDOWS_EXTRACTION_TIMEOUT_MS,
 					env: {
 						...env,
 						PSModulePath: join(powerShellDir, "Modules"),
@@ -92,7 +100,11 @@ function extractZip(archivePath: string): string {
 			)
 		}
 	} catch (error) {
-		rmSync(root, { recursive: true, force: true })
+		try {
+			rmSync(root, { recursive: true, force: true, maxRetries: 3 })
+		} catch {
+			// A temporary directory lock must not hide the extraction failure.
+		}
 		throw new Error("Failed to extract Windows update ZIP", { cause: error })
 	}
 	return root
