@@ -15,6 +15,7 @@ import {
 	submitSummary,
 } from "../review-submit/store.js"
 import { completionForCoverage, reviewChecksForOutcome } from "./checks.js"
+import { boundedText, utf8Prefix } from "./excerpt.js"
 import {
 	type ReviewEncounteredEnvironmentGap,
 	readReviewOrchestrationState,
@@ -299,24 +300,6 @@ function formatEncounteredGap(gap: ReviewEncounteredEnvironmentGap): string {
 const SUMMARY_TRUNCATION_NOTICE =
 	"\n[Summary truncated; complete environment gaps are preserved in structured artifacts.]"
 const COMPACT_GAP_NOTE_BYTES = 256
-
-function utf8Prefix(value: string, maxBytes: number): string {
-	if (maxBytes <= 0) return ""
-	let prefix = ""
-	let bytes = 0
-	for (const character of value) {
-		const size = Buffer.byteLength(character, "utf8")
-		if (bytes + size > maxBytes) break
-		prefix += character
-		bytes += size
-	}
-	return prefix
-}
-
-function boundedText(value: string, maxBytes: number): string {
-	if (Buffer.byteLength(value, "utf8") <= maxBytes) return value
-	return `${utf8Prefix(value, maxBytes - Buffer.byteLength("…", "utf8"))}…`
-}
 
 function boundSummaryBody(prefix: string, footer?: string): string {
 	const cleanPrefix = withoutNul(prefix)

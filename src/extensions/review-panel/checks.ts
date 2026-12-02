@@ -1,6 +1,9 @@
 import type { ReviewCoverage, ReviewSummaryChecks, ReviewSummaryCompletion } from "../review-submit/store.js"
-import { compactExcerpt } from "./excerpt.js"
+import { compactExcerpt, compactPlainExcerpt } from "./excerpt.js"
 import type { ReviewSuiteOutcome } from "./orchestration-state.js"
+
+const CHECK_REASON_MAX_BYTES = 300
+const CHECK_REASON_DISPLAY_WIDTH = 60
 
 export interface ReviewChecksPresentation {
 	text: string
@@ -13,7 +16,9 @@ export function reviewChecksForOutcome(
 	staticReview: boolean,
 ): ReviewSummaryChecks {
 	if (staticReview) return { status: "static", reason: "Static review" }
-	const reason = outcome?.note ? compactExcerpt(outcome.note, 1, 60) : "No focused checks were selected"
+	const reason = outcome?.note
+		? compactPlainExcerpt(outcome.note, 1, CHECK_REASON_MAX_BYTES)
+		: "No focused checks were selected"
 	return outcome?.status === "full"
 		? { status: "ran" }
 		: outcome?.status === "partial"
@@ -28,6 +33,7 @@ export function reviewChecksPresentation(
 	timeLimitReached = false,
 ): ReviewChecksPresentation {
 	const checks = reviewChecksForOutcome(outcome, staticReview)
+	const displayReason = checks.reason ? compactExcerpt(checks.reason, 1, CHECK_REASON_DISPLAY_WIDTH) : ""
 	const incomplete = coverage.status === "partial" || coverage.unfinished_lenses.length > 0
 	const incompleteCoverage = timeLimitReached
 		? `Stopped at the time limit: ${coverage.submitted_lenses} of ${coverage.selected_lenses} reviewers finished; some areas may not have been checked.`
@@ -41,8 +47,8 @@ export function reviewChecksPresentation(
 				: checks.status === "ran"
 					? "Relevant tests ran"
 					: checks.status === "partial"
-						? `Some relevant tests didn't run: ${checks.reason ?? ""}`
-						: `Relevant tests didn't run: ${checks.reason ?? ""}`,
+						? `Some relevant tests didn't run: ${displayReason}`
+						: `Relevant tests didn't run: ${displayReason}`,
 		tone: checks.status === "static" ? "muted" : checks.status === "ran" ? "normal" : "warning",
 		...(incomplete && incompleteCoverage ? { incompleteCoverage } : {}),
 	}

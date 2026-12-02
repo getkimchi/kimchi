@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util"
 import { describe, expect, it } from "vitest"
 import type { ReviewCoverage } from "../review-submit/store.js"
 import { completionForCoverage, formatReviewChecks, reviewChecksForOutcome } from "./checks.js"
@@ -34,6 +35,29 @@ describe("review checks derivation", () => {
 		["not_run", { status: "not_run", reason: "Scoped checks reported their outcome." }],
 	] as const)("maps suite status %s to the summary record", (status, expected) => {
 		expect(reviewChecksForOutcome(suite(status), false)).toEqual(expected)
+	})
+
+	it("persists a plain first-sentence reason within 300 UTF-8 bytes on character boundaries", () => {
+		const note = `${"pnpm install stalled;  ".repeat(10)}${"🍎".repeat(100)}. A second sentence must not be included.`
+		const reason = reviewChecksForOutcome({ status: "partial", note }, false).reason
+
+		if (reason === undefined) throw new Error("Expected a checks reason.")
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: Persisted summaries must not contain terminal controls.
+		expect(reason).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/)
+		expect(Buffer.byteLength(reason, "utf8")).toBeLessThanOrEqual(300)
+		expect(Buffer.byteLength(reason, "utf8")).toBeGreaterThan(60)
+		expect(reason).toMatch(/\u{1F34E}+…$/u)
+		expect(reason).not.toContain("A second sentence")
+	})
+
+	it("keeps display truncation at 60 columns independently of the persisted reason", () => {
+		const prefix = "Some relevant tests didn't run: "
+		const display = stripVTControlCharacters(
+			formatReviewChecks({ status: "partial", note: "N".repeat(400) }, coverage()),
+		)
+
+		expect(display.startsWith(prefix)).toBe(true)
+		expect(display.slice(prefix.length)).toBe(`${"N".repeat(59)}…`)
 	})
 
 	it("uses static state when repository code cannot execute", () => {

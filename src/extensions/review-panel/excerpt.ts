@@ -50,7 +50,25 @@ function hasOpenBacktickSpan(value: string): boolean {
 	return run !== 0
 }
 
-export function compactExcerpt(value: string, sentenceLimit: number, maxWidth: number): string {
+export function utf8Prefix(value: string, maxBytes: number): string {
+	if (maxBytes <= 0) return ""
+	let prefix = ""
+	let bytes = 0
+	for (const character of value) {
+		const size = Buffer.byteLength(character, "utf8")
+		if (bytes + size > maxBytes) break
+		prefix += character
+		bytes += size
+	}
+	return prefix
+}
+
+export function boundedText(value: string, maxBytes: number): string {
+	if (Buffer.byteLength(value, "utf8") <= maxBytes) return value
+	return `${utf8Prefix(value, maxBytes - Buffer.byteLength("…", "utf8"))}…`
+}
+
+function excerptBySentence(value: string, sentenceLimit: number): string {
 	const normalized = sanitizeReviewDisplayText(value).trim().replace(/\s+/g, " ")
 	const sentences = sentenceParts(normalized)
 	const truncatedBySentence = sentences.length > sentenceLimit
@@ -60,5 +78,13 @@ export function compactExcerpt(value: string, sentenceLimit: number, maxWidth: n
 	} else if (truncatedBySentence) {
 		excerpt += " …"
 	}
-	return truncateToWidth(excerpt, maxWidth, "…")
+	return excerpt
+}
+
+export function compactPlainExcerpt(value: string, sentenceLimit: number, maxBytes: number): string {
+	return boundedText(excerptBySentence(value, sentenceLimit), maxBytes)
+}
+
+export function compactExcerpt(value: string, sentenceLimit: number, maxWidth: number): string {
+	return truncateToWidth(excerptBySentence(value, sentenceLimit), maxWidth, "…")
 }
