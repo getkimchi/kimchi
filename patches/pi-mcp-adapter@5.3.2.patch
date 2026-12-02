@@ -74,7 +74,9 @@
 #   - OAuth post-authentication cleanup recovery: https://github.com/nicobailon/pi-mcp-adapter/issues/972 (remove when upstream emits an owning watcher's authenticated terminal status even after post-auth manager cleanup fails)
 #   - Structured manual OAuth handoff: https://github.com/nicobailon/pi-mcp-adapter/issues/971 (remove when upstream exposes equivalent structured handoff metadata for remote redirects without automatic capture, or guarantees automatic capture)
 #   - Windows OAuth URL launch: https://github.com/nicobailon/pi-mcp-adapter/issues/960, security base https://github.com/nicobailon/pi-mcp-adapter/pull/966, and batch forwarding https://github.com/nicobailon/pi-mcp-adapter/pull/982 (remove when upgrading to an adapter release that validates HTTP(S) URLs, uses the Windows protocol handler without cmd.exe, and forwards explicit batch helpers with the same single argument)
+# - Probe auto-auth browser handoff: current upstream's browser-launch contract in https://github.com/nicobailon/pi-mcp-adapter/pull/966 (remove when upgrading to an adapter release whose proxy auto-auth forwards the host browser opener through authenticate())
 # Changes:
+# - proxy-modes: forward state.openBrowser to authenticate() as openAuthorizationUrl while preserving optional auth storage, AbortSignal, and runtime options, so pre-session Windows probes use the configured BROWSER helper.
 #   - utils (+dist mirrors): preserve openUrl(pi, url, browser, signal), keep non-Windows pi.exec behavior, and use safe Windows launch arguments. Defaults use rundll32; executable overrides launch directly; explicit .bat/.cmd overrides use the existing cross-spawn dependency with AbortSignal forwarding. Reject non-HTTP(S) openUrl targets without reconstructing their query parameters.
 #   - proxy-modes: once authenticate() succeeds, a post-auth state.manager.close() failure emits a UI warning instead of replacing the background watcher's authenticated terminal status. The owning flow can therefore settle without treating another session's shared grant as proof of completion.
 #   - proxy-modes: remote HTTPS redirects without loopback capture return details.handoff: "manual" alongside the manual instructions, so hosts can identify the follow-up-prompt contract without depending on presentation wording.
@@ -2498,7 +2500,7 @@ index 0000000000000000000000000000000000000000..01bf2d87c50f03e0f1d7ea2ead1be8b4
 +  return null;
 +}
 diff --git a/proxy-modes.ts b/proxy-modes.ts
-index 453e728eaf6e76771aecb0e4386dbb1273aefe45..79b01a16363e7816bb178dd8da3361e3a3fd11f8 100644
+index 453e728eaf6e76771aecb0e4386dbb1273aefe45..467cf76afa66458a4e212bcdf6259899921608db 100644
 --- a/proxy-modes.ts
 +++ b/proxy-modes.ts
 @@ -15,7 +15,7 @@ import { resolveMcpResultContent, transformMcpResourceContents } from "./tool-re
@@ -2588,6 +2590,25 @@ index 453e728eaf6e76771aecb0e4386dbb1273aefe45..79b01a16363e7816bb178dd8da3361e3
      `mcp({ action: "auth-complete", server: "${serverName}", args: { redirectUrl: "PASTE_REDIRECT_URL_HERE" } })`,
      "",
      redirect.remote
+@@ -393,14 +409,14 @@ async function attemptAutoAuth(
+         serverUrl,
+         definition,
+         signal
+-          ? { authStorageOptions: state.authStorageOptions, signal, runtime: state.oauthRuntime }
+-          : { authStorageOptions: state.authStorageOptions, runtime: state.oauthRuntime },
++          ? { authStorageOptions: state.authStorageOptions, signal, runtime: state.oauthRuntime, openAuthorizationUrl: state.openBrowser }
++          : { authStorageOptions: state.authStorageOptions, runtime: state.oauthRuntime, openAuthorizationUrl: state.openBrowser },
+       );
+     } else {
+       if (signal) {
+-        await authenticate(serverName, serverUrl, definition, { signal, runtime: state.oauthRuntime });
++        await authenticate(serverName, serverUrl, definition, { signal, runtime: state.oauthRuntime, openAuthorizationUrl: state.openBrowser });
+       } else {
+-        await authenticate(serverName, serverUrl, definition, { runtime: state.oauthRuntime });
++        await authenticate(serverName, serverUrl, definition, { runtime: state.oauthRuntime, openAuthorizationUrl: state.openBrowser });
+       }
+     }
+     return { status: "success" };
 @@ -626,7 +642,7 @@ export async function executeAuthStart(state: McpExtensionState, serverName: str
        };
      }
