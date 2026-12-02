@@ -39,7 +39,7 @@ import { BASH_CONTROL_TOOL_NAME } from "../../extensions/bash-background/bash-co
 import { isFermentOnlyToolName } from "../../extensions/ferment/tool-names.js"
 import { getDisabledToolNames } from "../../extensions/prompt-construction/tool-visibility.js"
 import { isDefaultToolEnabled } from "../../settings-watcher.js"
-import { getToolsForProfile, isAdhocOnlyToolName, type ToolProfile } from "./tool-catalog.js"
+import { getToolsForProfile, isAdhocOnlyToolName, SHARED_CORE_TOOLS, type ToolProfile } from "./tool-catalog.js"
 import { getToolSessionScope } from "./tool-session-scope.js"
 
 // ---------------------------------------------------------------------------
@@ -135,7 +135,16 @@ export function isProviderReadOnlyTool(pi: ExtensionAPI, name: string): boolean 
  * them — a deactivation outlives every subsequent idle apply.
  */
 let surfaceBaselineByScope = new WeakMap<object, string[]>()
+/** The registry when each scope's baseline was last set, to tell late registrations apart. */
+let registeredAtBaselineByScope = new WeakMap<object, ReadonlySet<string>>()
 let lastAppliedByScope = new WeakMap<object, string[]>()
+
+const SHARED_CORE_TOOL_NAMES = new Set(SHARED_CORE_TOOLS.map((tool) => tool.name))
+
+function setBaseline(scope: object, pi: ExtensionAPI, names: string[]): void {
+	surfaceBaselineByScope.set(scope, names)
+	registeredAtBaselineByScope.set(scope, new Set(pi.getAllTools().map((t) => t.name)))
+}
 
 /** What caused a tool-profile snapshot: a deliberate apply, or a deferred resnapshot. */
 export type ProfileApplyTrigger = "apply" | "resnapshot"
@@ -194,7 +203,7 @@ export function applyCore(profile: ToolProfile, pi: ExtensionAPI, trigger: Profi
 	// from it, so a widening profile (implementation's full-registry union)
 	// can never reshape what chat returns to.
 	if (trigger === "apply" && profile !== "idle" && !surfaceBaselineByScope.has(scope)) {
-		surfaceBaselineByScope.set(scope, previousActive)
+		setBaseline(scope, pi, previousActive)
 	}
 
 	// Fold external activations into the baseline regardless of the profile
@@ -204,11 +213,19 @@ export function applyCore(profile: ToolProfile, pi: ExtensionAPI, trigger: Profi
 	// survive the profile's exit. Only REGISTERED names fold — profile
 	// utilities the manager itself applied are already in lastApplied, and
 	// ephemeral admissions (planning read-only providers) are unregistered.
+	// A shared-core tool that registered after the baseline was taken (session
+	// messages turned on mid-plan) folds too, even though the planning profile
+	// lists it: had it registered before the profile, it would be in the
+	// baseline already, and the plan's exit must not strip it.
 	const baseline = surfaceBaselineByScope.get(scope)
 	if (baseline) {
 		const registeredNames = new Set(pi.getAllTools().map((t) => t.name))
+		const registeredAtBaseline = registeredAtBaselineByScope.get(scope)
 		const externallyActivated = previousActive.filter(
-			(name) => registeredNames.has(name) && !lastApplied.includes(name) && !baseline.includes(name),
+			(name) =>
+				registeredNames.has(name) &&
+				!baseline.includes(name) &&
+				(!lastApplied.includes(name) || (SHARED_CORE_TOOL_NAMES.has(name) && !registeredAtBaseline?.has(name))),
 		)
 		if (externallyActivated.length > 0) {
 			surfaceBaselineByScope.set(scope, [...baseline, ...externallyActivated])
@@ -323,7 +340,7 @@ export function applyCore(profile: ToolProfile, pi: ExtensionAPI, trigger: Profi
 		// The achieved surface becomes the restore surface: names a widening
 		// profile dragged in are forgotten here, and idle resnapshots fold
 		// late admissions (e.g. freshly registered MCP tools) into it.
-		surfaceBaselineByScope.set(scope, allowedNames)
+		setBaseline(scope, pi, allowedNames)
 	}
 }
 
@@ -377,6 +394,7 @@ export function resetAll(): void {
 	turnListenersByPi = new WeakSet()
 	lastProfileByScope = new WeakMap()
 	surfaceBaselineByScope = new WeakMap()
+	registeredAtBaselineByScope = new WeakMap()
 	lastAppliedByScope = new WeakMap()
 }
 

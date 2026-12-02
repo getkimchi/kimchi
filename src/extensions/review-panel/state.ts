@@ -1,14 +1,15 @@
 import { readFile } from "node:fs/promises"
 import { resolve } from "node:path"
-import type { ReviewCoverage } from "../review-submit/store.js"
-import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import {
-	isReviewLensId,
-	type RequiredReviewLens,
-	type ResolvedReviewPanel,
-	type ReviewLensId,
-	type ReviewPanelArguments,
-} from "./lenses.js"
+	capReviewFindingPriority,
+	REVIEW_FINDING_PRIORITIES,
+	type ReviewCoverage,
+	type ReviewFindingRecord,
+	validateReviewFindingIdentity,
+	validateStoredReviewFinding,
+} from "../review-submit/store.js"
+import type { ResolvedReviewTarget } from "../review-targets/types.js"
+import { isReviewLensId, type ResolvedReviewPanel, type ReviewLensId, type ReviewPanelArguments } from "./lenses.js"
 import { reviewPanelPaths, writeReviewJson } from "./output.js"
 import { sameFilesystemPath } from "./paths.js"
 import {
@@ -44,7 +45,7 @@ function assertState(value: unknown): asserts value is ReviewPanelRunState {
 	if (!object(value.panel) || !Array.isArray(value.lenses) || !Array.isArray(value.candidates)) {
 		throw new Error("Review panel state has no panel configuration, lenses, or candidates.")
 	}
-	if (!Array.isArray(value.panel.requiredLenses) || !Array.isArray(value.panel.resolved)) {
+	if (!Array.isArray(value.panel.resolved)) {
 		throw new Error("Review panel state has no resolved lens metadata.")
 	}
 	const configured = new Set<ReviewLensId>()
@@ -63,17 +64,27 @@ function assertState(value: unknown): asserts value is ReviewPanelRunState {
 		configured.add(lensId)
 	}
 	const ids = new Set<string>()
+	const nextSeqByLens = new Map<string, number>()
 	for (const candidate of value.candidates) {
 		if (!object(candidate) || typeof candidate.id !== "string" || ids.has(candidate.id)) {
 			throw new Error("Review panel state has an invalid or duplicate candidate ID.")
 		}
 		const lensId = String(candidate.lens)
-		if (!isReviewLensId(lensId) || !configured.has(lensId) || !object(candidate.finding)) {
+		const validSource = configured.has(lensId as ReviewLensId) || /^follow-up-[1-3]$/.test(lensId)
+		if (!validSource || !object(candidate.finding)) {
 			throw new Error(`Review panel candidate ${candidate.id} has no valid source lens or finding.`)
 		}
 		if (candidate.finding.id !== candidate.id || candidate.finding.writer !== candidate.lens) {
 			throw new Error(`Review panel candidate ${candidate.id} has an inconsistent writer identity.`)
 		}
+		const expectedSeq = (nextSeqByLens.get(lensId) ?? 0) + 1
+		const invalid =
+			validateStoredReviewFinding(candidate.finding) ??
+			validateReviewFindingIdentity(candidate.finding, lensId, expectedSeq)
+		if (invalid) {
+			throw new Error(`Review panel candidate ${candidate.id} has an invalid stored finding: ${invalid.message}`)
+		}
+		nextSeqByLens.set(lensId, expectedSeq)
 		ids.add(candidate.id)
 	}
 	if (
@@ -107,12 +118,29 @@ function assertCoverage(coverage: ReviewCoverage): void {
 			throw new Error(`Review panel coverage has an invalid ${field}.`)
 		}
 	}
+	if (!object(coverage.findings_by_priority)) throw new Error("Review panel coverage has no priority counts.")
+	let findingTotal = 0
+	for (const priority of REVIEW_FINDING_PRIORITIES) {
+		const count = coverage.findings_by_priority[priority]
+		if (!Number.isSafeInteger(count) || count < 0) {
+			throw new Error(`Review panel coverage has an invalid findings_by_priority.${priority}.`)
+		}
+		findingTotal += count
+	}
+	if (findingTotal !== coverage.final_finding_count) {
+		throw new Error("Review panel priority counts do not match its final finding count.")
+	}
 }
 
-export function coverageFor(state: ReviewPanelRunState, finalFindingCount: number): ReviewCoverage {
+export function coverageFor(state: ReviewPanelRunState, findings: readonly ReviewFindingRecord[]): ReviewCoverage {
 	const count = (status: ReviewPanelRunState["lenses"][number]["status"]) =>
 		state.lenses.filter((lens) => lens.status === status).length
 	const unfinished = state.lenses.filter((lens) => lens.status !== "submitted").map((lens) => lens.id)
+	const findingsByPriority = { P0: 0, P1: 0, P2: 0, P3: 0, P4: 0 }
+	for (const finding of findings) {
+		const priority = capReviewFindingPriority(finding.priority, finding.type)
+		findingsByPriority[priority] += 1
+	}
 	return {
 		status: unfinished.length === 0 ? "complete" : "partial",
 		unfinished_lenses: unfinished,
@@ -121,8 +149,9 @@ export function coverageFor(state: ReviewPanelRunState, finalFindingCount: numbe
 		failed_lenses: count("failed"),
 		cancelled_lenses: count("cancelled"),
 		candidate_count: state.candidates.length,
-		final_finding_count: finalFindingCount,
+		final_finding_count: findings.length,
 		provenance_truncated_count: state.reconciliation.provenanceTruncatedCount ?? 0,
+		findings_by_priority: findingsByPriority,
 	}
 }
 
@@ -154,7 +183,6 @@ export function createInitialPanelState(
 	target: ResolvedReviewTarget,
 	selection: ResolvedReviewPanel,
 	args: ReviewPanelArguments,
-	requiredLenses: readonly RequiredReviewLens[],
 	outputDir: string,
 ): ReviewPanelRunState {
 	return {
@@ -165,11 +193,11 @@ export function createInitialPanelState(
 		panel: {
 			lenses: [...args.lenses],
 			all: args.all,
-			concurrency: args.concurrency,
+			concurrency: args.concurrency ?? selection.requestedConcurrency,
 			resolved: selection.lenses.map((lens) => structuredClone(lens)),
 			requestedConcurrency: selection.requestedConcurrency,
 			slotCount: selection.slotCount,
-			requiredLenses: requiredLenses.map((lens) => ({ ...lens })),
+			concurrencyReason: selection.concurrencyReason,
 		},
 		lenses: selection.lenses.map((lens) => ({
 			id: lens.id,
@@ -195,12 +223,15 @@ export function createInitialPanelState(
 			candidate_count: 0,
 			final_finding_count: 0,
 			provenance_truncated_count: 0,
+			findings_by_priority: { P0: 0, P1: 0, P2: 0, P3: 0, P4: 0 },
 		},
 	}
 }
 
 export async function loadReviewPanelState(outputDir: string): Promise<ReviewPanelRunState> {
 	const value: unknown = JSON.parse(await readFile(reviewPanelPaths(outputDir).statePath, "utf8"))
+	// Metrics live in independent attempt artifacts, including for late-settling children.
+	if (object(value)) value.agents = undefined
 	assertState(value)
 	assertCoverage(value.coverage)
 	return value
@@ -246,6 +277,8 @@ export class ReviewPanelStateStore {
 		outputDir: string,
 		onChange?: (state: ReviewPanelRunState) => void,
 	): Promise<ReviewPanelStateStore> {
+		assertState(state)
+		assertCoverage(state.coverage)
 		await writeReviewJson(reviewPanelPaths(outputDir).statePath, state)
 		return new ReviewPanelStateStore(state, reviewPanelPaths(outputDir).statePath, onChange)
 	}

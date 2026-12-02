@@ -188,6 +188,7 @@ beforeEach(async () => {
 })
 afterEach(async () => {
 	vi.restoreAllMocks()
+	vi.unstubAllEnvs()
 	await mock.close()
 })
 
@@ -664,6 +665,7 @@ describe("refreshKimchiOauth", () => {
 	})
 
 	it("logs secret-free refresh diagnostics for attempts and success", async () => {
+		vi.stubEnv("KIMCHI_DEBUG_AUTH", "1")
 		const diagnostics = vi.spyOn(console, "info").mockImplementation(() => {})
 		const credential = { ...storedCredential, tokenUrl: `${mock.url}/token` }
 
@@ -680,6 +682,7 @@ describe("refreshKimchiOauth", () => {
 	})
 
 	it("logs a secret-free refresh failure category", async () => {
+		vi.stubEnv("KIMCHI_DEBUG_AUTH", "1")
 		mock.setResponder(() => ({ status: 500, body: { error: "server_error" } }))
 		const info = vi.spyOn(console, "info").mockImplementation(() => {})
 		const errors = vi.spyOn(console, "error").mockImplementation(() => {})
@@ -692,6 +695,42 @@ describe("refreshKimchiOauth", () => {
 		expect(errors).toHaveBeenCalledWith({ event: "kimchi.oauth.refresh", outcome: "failed", category: "http_5xx" })
 		const logged = JSON.stringify([...info.mock.calls, ...errors.mock.calls])
 		for (const secret of ["id-1", "rt-1", "authorization"]) expect(logged).not.toContain(secret)
+	})
+
+	it("keeps the success path silent when KIMCHI_DEBUG_AUTH is unset", async () => {
+		// Startup model discovery renews expired credentials before the TUI mounts,
+		// where stdout is the user's terminal: these lines must not print by default.
+		vi.stubEnv("KIMCHI_DEBUG_AUTH", undefined)
+		expect("KIMCHI_DEBUG_AUTH" in process.env).toBe(false)
+		const info = vi.spyOn(console, "info").mockImplementation(() => {})
+		const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+		const credential = { ...storedCredential, tokenUrl: `${mock.url}/token` }
+
+		const refreshed = await refreshKimchiOauth(credential, new AbortController().signal)
+		expect(refreshed.access).toBe("id-2")
+
+		mock.setResponder(() => ({ status: 500, body: { error: "server_error" } }))
+		await expect(refreshKimchiOauth(credential, new AbortController().signal)).rejects.toMatchObject({
+			status: 500,
+		})
+
+		// Success stays silent on both streams; a failure keeps its secret-free
+		// category on stderr, which is the auth_status diagnostics contract.
+		expect(info).not.toHaveBeenCalled()
+		expect(errors).toHaveBeenCalledWith({ event: "kimchi.oauth.refresh", outcome: "failed", category: "http_5xx" })
+	})
+
+	// Only the literal "1" enables the signals; other present values stay silent,
+	// so a presence- or truthiness-based check would fail here.
+	it.each(["", "0", "true", "yes"])("stays silent for KIMCHI_DEBUG_AUTH=%j", async (value) => {
+		vi.stubEnv("KIMCHI_DEBUG_AUTH", value)
+		const info = vi.spyOn(console, "info").mockImplementation(() => {})
+		const credential = { ...storedCredential, tokenUrl: `${mock.url}/token` }
+
+		const refreshed = await refreshKimchiOauth(credential, new AbortController().signal)
+
+		expect(refreshed.access).toBe("id-2")
+		expect(info).not.toHaveBeenCalled()
 	})
 
 	it("keeps the existing refresh token when the server rotates silently (no refresh_token in response)", async () => {

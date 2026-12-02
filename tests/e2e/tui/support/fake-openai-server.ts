@@ -43,7 +43,7 @@ export interface FakeResponseScript {
 	rawDeltas?: { delta: Record<string, unknown>; delayMs?: number }[]
 	/** Final streamed finish reason. Defaults to the existing tool-call-aware value.
 	 *  `content_filter` simulates a gateway guardrail refusing the request. */
-	finishReason?: "stop" | "tool_calls" | "content_filter"
+	finishReason?: "stop" | "length" | "tool_calls" | "content_filter"
 	/** Guardrail stop details written flat on the content_filter finish chunk —
 	 *  the guardrail proxy's refusal shape (guardrail_name, flagged_checks). */
 	guardrailRefusal?: { guardrail_name: string; flagged_checks: string[] }
@@ -139,6 +139,10 @@ interface StartFakeOpenAiServerOptions {
 	 *  (api-keys:verify + settings:resolve). Undefined = those endpoints 404, so
 	 *  the policy fetch fails as unreachable and the harness fails open. */
 	policy?: FakeOrgPolicy
+	/** Serve workspace-tokens:verifyKey. It resolves the org named by the
+	 *  X-CastAi-Organization-Id header, like the real API, else the default org.
+	 *  Other workspace routes keep the default 404 and are still recorded. */
+	workspaceApi?: { defaultOrganizationId: string }
 }
 
 /** Org policy served by the fake platform endpoints; `modes: undefined` means "no modes field". */
@@ -252,6 +256,17 @@ export async function startFakeOpenAiServer(options: StartFakeOpenAiServerOption
 					authorized ? 200 : 401,
 					authorized ? { items: options.billingRows(tag) } : { error: "Invalid fixture key" },
 				)
+				return
+			}
+			if (
+				req.method === "POST" &&
+				req.url === "/ai-optimizer/v1beta/workspace-tokens:verifyKey" &&
+				options.workspaceApi
+			) {
+				const orgHeader = req.headers["x-castai-organization-id"]
+				const organizationId =
+					typeof orgHeader === "string" && orgHeader ? orgHeader : options.workspaceApi.defaultOrganizationId
+				writeJson(res, 200, { organizationId, userId: "fake-user" })
 				return
 			}
 			if (req.method === "POST" && req.url === "/oauth/token" && options.refreshedOAuthAccessToken) {

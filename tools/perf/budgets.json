@@ -13,6 +13,12 @@
   "runner_arch": "ARM64",
   "counter": "cgroup-instructions"
  },
+ "cold": {
+  "keylat_max_ms": {
+   "limit": 1000.0,
+   "budget_note": "maximum terminal echo latency through the first cold-ledger reconciliation pass; isolated event-loop blocker detector"
+  }
+ },
  "session": {
   "instr": {
    "limit": 21735347634,

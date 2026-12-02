@@ -1,4 +1,5 @@
 import { ReviewTargetError } from "../review-targets/types.js"
+import { type ReviewResources, reviewConcurrencyForResources } from "./resources.js"
 
 export type ReviewLensId = "spec" | "standards" | "operational" | "adversarial" | "security"
 
@@ -7,23 +8,17 @@ export interface ReviewLensDefinition {
 	focus: string
 }
 
-export interface RequiredReviewLens {
-	id: ReviewLensId
-	reason: string
-}
-
 export interface ReviewPanelArguments {
 	/** Explicit --lens values, deduplicated in command-line order. Empty means the default panel unless all is set. */
 	lenses: ReviewLensId[]
 	all: boolean
-	concurrency: number
+	concurrency?: number
 }
 
 export interface ReviewPanelSelectionInput {
 	lenses?: readonly ReviewLensId[]
 	all?: boolean
 	concurrency?: number
-	requiredLenses?: readonly RequiredReviewLens[]
 }
 
 export interface SelectedReviewLens extends ReviewLensDefinition {
@@ -35,6 +30,7 @@ export interface ResolvedReviewPanel {
 	lenses: SelectedReviewLens[]
 	requestedConcurrency: number
 	slotCount: number
+	concurrencyReason: string
 }
 
 export const DEFAULT_REVIEW_PANEL = ["spec", "standards", "operational", "adversarial"] as const
@@ -78,22 +74,22 @@ export function assertReviewLensId(value: string): ReviewLensId {
 	if (!isReviewLensId(value)) {
 		throw new ReviewTargetError(
 			"invalid_arguments",
-			`Unknown review lens "${value}". Available lenses: ${REVIEW_LENSES.map((lens) => lens.id).join(", ")}.`,
+			`Unknown review lens "${value}". Available lenses: ${REVIEW_LENSES.map((lens) => lens.id).join(", ")}. Use --all to run every lens.`,
 		)
 	}
 	return value
 }
 
-/** Resolve CLI-style selection with trusted policy additions. Required lenses are
- * deliberately not read from the reviewed checkout; stage 5 supplies them from
- * the invoking session's trusted settings. */
-export function resolveReviewPanel(input: ReviewPanelSelectionInput = {}): ResolvedReviewPanel {
+/** Resolve CLI-style selection without consulting reviewed-tree input. */
+export function resolveReviewPanel(
+	input: ReviewPanelSelectionInput = {},
+	resources?: ReviewResources,
+): ResolvedReviewPanel {
 	const explicit = [...new Set(input.lenses ?? [])]
 	for (const lens of explicit) assertReviewLensId(lens)
 	if (input.all && explicit.length > 0)
 		throw new ReviewTargetError("invalid_arguments", "--lens cannot be combined with --all.")
-	const concurrency = input.concurrency ?? DEFAULT_REVIEW_CONCURRENCY
-	if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
+	if (input.concurrency !== undefined && (!Number.isSafeInteger(input.concurrency) || input.concurrency < 1)) {
 		throw new ReviewTargetError("invalid_arguments", "--concurrency must be a positive integer.")
 	}
 	const reasons = new Map<ReviewLensId, string[]>()
@@ -109,21 +105,23 @@ export function resolveReviewPanel(input: ReviewPanelSelectionInput = {}): Resol
 	} else {
 		for (const id of DEFAULT_REVIEW_PANEL) select(id, "Selected by the default panel.")
 	}
-	for (const required of input.requiredLenses ?? []) {
-		assertReviewLensId(required.id)
-		if (typeof required.reason !== "string" || !required.reason.trim() || required.reason.includes("\0")) {
-			throw new ReviewTargetError(
-				"invalid_arguments",
-				`Policy-required lens ${required.id} needs a non-empty reason without NUL.`,
-			)
-		}
-		select(required.id, `Required by policy: ${required.reason.trim()}`)
-	}
-	// Registry order gives stable queueing and output regardless of policy additions.
+	// Registry order gives stable queueing and output.
 	const lenses = REVIEW_LENSES.filter((lens) => reasons.has(lens.id)).map((lens) => ({
 		...lens,
 		writer: lens.id,
 		reasons: reasons.get(lens.id) ?? [],
 	}))
-	return { lenses, requestedConcurrency: concurrency, slotCount: Math.min(concurrency, lenses.length) }
+	const automatic =
+		input.concurrency === undefined && resources ? reviewConcurrencyForResources(resources, lenses.length) : undefined
+	const concurrency = input.concurrency ?? automatic?.slotCount ?? DEFAULT_REVIEW_CONCURRENCY
+	const concurrencyReason =
+		input.concurrency !== undefined
+			? `Explicit --concurrency ${input.concurrency}.`
+			: (automatic?.reason ?? `Default concurrency ${DEFAULT_REVIEW_CONCURRENCY}.`)
+	return {
+		lenses,
+		requestedConcurrency: concurrency,
+		slotCount: Math.min(concurrency, lenses.length),
+		concurrencyReason,
+	}
 }

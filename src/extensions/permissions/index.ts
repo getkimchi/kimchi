@@ -30,6 +30,7 @@ import {
 import * as PromptSupplementRegistry from "../../shared/planning/prompt-supplement-registry.js"
 import { getToolsForProfile, SUBMIT_PLAN_TOOL_NAME } from "../../shared/planning/tool-catalog.js"
 import * as ToolProfileManager from "../../shared/planning/tool-profile-manager.js"
+import { isReviewResultSubmissionToolName } from "../../shared/review-submissions.js"
 import { resolveBundledSkillsDir } from "../../shared/skill-discovery/resolve-skill-roots.js"
 import { notifyUser } from "../../utils/notify-user.js"
 import { isInSandboxCluster } from "../../utils/sandbox.js"
@@ -82,12 +83,6 @@ import {
 } from "../prompt-construction/tool-visibility.js"
 import { buildRemotePlanPromptWithIntent } from "../remote-run/prompt-builder.js"
 import { isRemoteRunEnabled, runCloudAgent } from "../remote-run/runner.js"
-import {
-	isReviewResultSubmissionTool,
-	type ReviewAuthorizationResult,
-	type ReviewPermissionPolicy,
-	reviewApprovalPresentation,
-} from "../review-runner/execution.js"
 import { isRawInputCaptureActive } from "../shared-input.js"
 import { isStaleCtxError } from "../stale-ctx.js"
 import { markHarnessSteer } from "../steer-marker.js"
@@ -145,7 +140,7 @@ import {
 	releaseTargetForPlanApproval,
 } from "./policy.js"
 import { getPermissionPolicySource, registerPermissionPolicySource } from "./policy-source-registry.js"
-import { PromptQueue } from "./prompt-queue.js"
+import { PromptQueue, sessionPromptQueue } from "./prompt-queue.js"
 import {
 	type EscalatedCallStatus,
 	MODE_CHANGED_ABORT_ERROR,
@@ -234,6 +229,11 @@ const BUILTIN_ALLOW_TOOL_NAMES = [
 	"codemode",
 	"get_subagent_result",
 	"steer_subagent",
+	// Like steer_subagent, a message changes nothing here; the receiving
+	// session gates whatever it does with its own permission mode.
+	"message_agent",
+	// A watch only asks another session for one notice when its work ends.
+	"watch_session",
 	// Plan-review control plane: writes the plan artifact and opens the review
 	// flow — there is nothing for permissions to gate here.
 	SUBMIT_PLAN_TOOL_NAME,
@@ -327,8 +327,6 @@ export interface WorkerPermissionsOptions extends PermissionsExtensionOptions {
 	 * that they never prompt. Defaults to asking.
 	 */
 	askParent?: boolean
-	/** Review-local execution controls. Inherited mode, trust and org policy still run first. */
-	reviewExecution?: ReviewPermissionPolicy
 }
 
 type GateOptions = ({ role: "main" } & PermissionsExtensionOptions) | ({ role: "worker" } & WorkerPermissionsOptions)
@@ -358,6 +356,10 @@ export default function permissionsExtension(pi: ExtensionAPI): void {
 
 export function createWorkerPermissionsExtension(options: WorkerPermissionsOptions): (pi: ExtensionAPI) => void {
 	return (pi) => registerPermissions(pi, { ...options, role: "worker" })
+}
+
+function isRegisteredReviewResultSubmission(pi: ExtensionAPI, toolName: string): boolean {
+	return isReviewResultSubmissionToolName(toolName) && ToolProfileManager.isProviderReadOnlyTool(pi, toolName)
 }
 
 function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
@@ -507,7 +509,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				allRules,
 				permissionMode,
 				worker: true,
-				promptQueue,
+				promptQueue: sessionPromptQueue(ctx.sessionManager),
 				prompter: { request: (request) => requestPermission({ ...request, origin }) },
 				// Keep the main session's option order. The parent TUI waits for
 				// an idle editor instead of relying on deny-first ordering.
@@ -521,43 +523,6 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		} finally {
 			releaseHold()
 		}
-	}
-
-	function reviewBashPolicy(command: string): ReviewAuthorizationResult {
-		const { mode } = getRuntimePermissionMode()
-		const decision = sharedBashPolicy(command, mode, allRules(), isDangerBypass(), true)
-		if (decision.kind !== "block") return undefined
-		return {
-			block: true,
-			reason: decision.reason,
-			...(mode !== "yolo" && decision.source === "hard-block" ? { deferToReviewApproval: true } : {}),
-		}
-	}
-
-	if (options.role === "worker" && options.reviewExecution) {
-		options.reviewExecution.bindApprover(async (request, execution) => {
-			if (!execution.event || !execution.ctx) return "unavailable"
-			const input: Record<string, unknown> = { ...reviewApprovalPresentation(request) }
-			const subtitle = isHardBlockedBash(request.command)
-				? `Hard-blocked command; explicit approval is required to run it: ${request.intendedCheck}`
-				: request.kind === "offline-unavailable"
-					? `Offline network access cannot be enforced here; approve this command online: ${request.intendedCheck}`
-					: `${request.kind === "direct-install" ? "Review package installation" : "Review online command rerun"}: ${request.intendedCheck}`
-			const escalated = await requestWorkerApproval(
-				execution.event,
-				execution.ctx,
-				getRuntimePermissionMode().mode,
-				request.toolName ?? "bash",
-				input,
-				subtitle,
-				undefined,
-				execution.signal,
-			)
-			if (!escalated) return "unavailable"
-			if (escalated.result === "aborted") return "aborted"
-			return escalated.result === undefined ? "approved" : "declined"
-		})
-		options.reviewExecution.bindCommandAuthorizer(async (command) => reviewBashPolicy(command))
 	}
 
 	const builtinRules: Rule[] = parseRules(BUILTIN_DENY, "deny", "builtin")
@@ -598,11 +563,6 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	/** Associates each open permission prompt's abort controller with its tool
 	 *  call, so mode changes that dismiss prompts can be attributed per call. */
 	const activePromptToolCalls = new Map<AbortController, string>()
-	/** At most one permission prompt at a time in this session: pi keeps a
-	 *  single dialog slot, so a concurrent second prompt would silently
-	 *  replace the first and orphan its promise. Escalated subagent prompts
-	 *  (requestPermission on the session's registered sink) share the queue. */
-	const promptQueue = new PromptQueue()
 	const dialogActivity = isWorker
 		? undefined
 		: createBlockedDialogActivity(pi.events, () => permissionPromptDepth.get(pi.events) ?? 0)
@@ -1292,7 +1252,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 									// prompts must not wait behind it.
 									if (terminal && !(await terminal.waitUntilPromptable())) return settle({ kind: "aborted" })
 									const outcome = await runQueuedPrompt(
-										promptQueue,
+										sessionPromptQueue(ctx.sessionManager),
 										async (): Promise<EscalatedPromptResult> => {
 											if (controller.signal.aborted) return { kind: "aborted" }
 											// At the front of the queue. The input may have become
@@ -2029,9 +1989,6 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 
 	async function gateToolCall(event: ToolCallEvent, ctx: ExtensionContext): Promise<GateResult> {
 		refreshWorkerPolicy(ctx)
-		if (options.role === "worker") {
-			options.reviewExecution?.captureExecution(event, ctx, getRuntimePermissionMode().mode)
-		}
 		const toolName = event.toolName.toLowerCase()
 		const input = event.input as Record<string, unknown>
 
@@ -2137,45 +2094,6 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				refreshWorkerPolicy(ctx)
 				const { mode } = getRuntimePermissionMode()
 
-				const reviewApproval =
-					options.role === "worker" && mode !== "plan" && !isDangerBypass()
-						? options.reviewExecution?.approvalFor(toolName, input)
-						: undefined
-				if (reviewApproval && options.role === "worker" && options.reviewExecution) {
-					// Local review approval never overrides the inherited deny rules or
-					// hard blocks. Plan mode returned no request above, so its ordinary
-					// read-only gate below still rejects every script before this point.
-					const command = typeof input.command === "string" ? input.command : ""
-					if (!reviewBashPolicy(command)) {
-						const status = await options.reviewExecution.requestApproval(
-							{ ...reviewApproval, toolCallId: event.toolCallId },
-							{ event, ctx, mode },
-						)
-						options.reviewExecution.settleBashApproval(event.toolCallId, status, {
-							...reviewApproval,
-							toolCallId: event.toolCallId,
-							toolName,
-						})
-						if (status === "aborted" && ctx.signal?.aborted) {
-							emitToolDecision(pi, event, mode, "reject", "abort")
-							return { block: true, reason: "Subagent was stopped before the review approval was answered." }
-						}
-						if (status === "aborted") continue
-						if (status === "approved") {
-							emitToolDecision(pi, event, mode, "accept", "allow_once")
-							return undefined
-						}
-						emitToolDecision(pi, event, mode, "reject", status === "unavailable" ? "no_ui" : "deny")
-						return {
-							block: true,
-							reason:
-								status === "unavailable"
-									? "Review online work needs explicit approval, but no approver is available. The command was not run; record it in review coverage."
-									: "The user declined this review's online command. The command was not run; record it in review coverage.",
-						}
-					}
-				}
-
 				if (toolName === "bash") {
 					const command = typeof input.command === "string" ? input.command : ""
 					const decision = sharedBashPolicy(command, mode, allRules(), isDangerBypass())
@@ -2222,12 +2140,6 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				}
 
 				if (mode === "plan") {
-					// Review result submissions are coordinator-owned output, not worktree
-					// files or scripts. Other review tools (run_review_*) remain gated.
-					if (options.role === "worker" && options.reviewExecution && isReviewResultSubmissionTool(toolName)) {
-						emitToolDecision(pi, event, mode, "accept", "preapproved")
-						return undefined
-					}
 					if (!isPlanModeTool(event.toolName)) {
 						emitToolDecision(pi, event, mode, "reject", "plan_gate")
 						return {
@@ -2295,7 +2207,10 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					emitToolDecision(pi, event, mode, "accept", "questionnaire_promotion")
 					return undefined
 				}
-				if (autoMcpDecision?.action !== "classify" && isReadOnlyTool(toolName)) {
+				if (
+					autoMcpDecision?.action !== "classify" &&
+					(isReadOnlyTool(toolName) || isRegisteredReviewResultSubmission(pi, event.toolName))
+				) {
 					emitToolDecision(pi, event, mode, "accept", "readonly")
 					return undefined
 				}
@@ -2306,10 +2221,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						return undefined
 					}
 				}
-				if (
-					options.preApproved?.(toolName, input) ||
-					(options.role === "worker" && options.reviewExecution?.preApproved(toolName))
-				) {
+				if (options.preApproved?.(toolName, input)) {
 					emitToolDecision(pi, event, mode, "accept", "preapproved")
 					return undefined
 				}
@@ -2436,7 +2348,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 							promptToolCalls: activePromptToolCalls,
 							allRules,
 							permissionMode: mode,
-							promptQueue,
+							promptQueue: sessionPromptQueue(ctx.sessionManager),
 							registerParentAbort,
 						})
 						const settledOutcome = settleWorkerAbort(result)
@@ -2483,7 +2395,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						allRules,
 						permissionMode: mode,
 						worker: isWorker,
-						promptQueue,
+						promptQueue: sessionPromptQueue(ctx.sessionManager),
 						registerParentAbort,
 					})
 					const settledOutcome = settleWorkerAbort(result)
@@ -2507,7 +2419,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 								allRules,
 								permissionMode: mode,
 								worker: isWorker,
-								promptQueue,
+								promptQueue: sessionPromptQueue(ctx.sessionManager),
 								registerParentAbort,
 							})
 							const settledOutcome = settleWorkerAbort(result)
@@ -2525,7 +2437,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					allRules,
 					permissionMode: mode,
 					worker: isWorker,
-					promptQueue,
+					promptQueue: sessionPromptQueue(ctx.sessionManager),
 					registerParentAbort,
 				})
 				const settledOutcome = settleWorkerAbort(result)
@@ -2988,22 +2900,20 @@ type SharedBashPolicyDecision =
 	| { kind: "allow"; source: "plan" | "compound" | "rule"; rule?: Rule }
 	| { kind: "block"; source: "plan" | "compound" | "hard-block" | "rule"; reason: string; rule?: Rule }
 
-/** Deterministic bash policy shared by the ordinary gate and review execution. */
+/** Deterministic bash policy shared by ordinary main-session and worker gates. */
 function sharedBashPolicy(
 	command: string,
 	mode: PermissionMode,
 	rules: Rule[],
 	dangerBypass: boolean,
-	reviewExecution = false,
 ): SharedBashPolicyDecision {
 	if (mode === "plan") {
 		if (!isReadOnlyBashCommand(command) && !isReadOnlyDocCliCommand(command)) {
 			return {
 				kind: "block",
 				source: "plan",
-				reason: reviewExecution
-					? "Blocked: the session is in plan mode (read-only); review commands cannot run scripts."
-					: "Blocked: the session is in plan mode (read-only). Do not retry writes — present the plan to the user; if they want it executed now, they can switch mode (/permissions mode default or auto).",
+				reason:
+					"Blocked: the session is in plan mode (read-only). Do not retry writes — present the plan to the user; if they want it executed now, they can switch mode (/permissions mode default or auto).",
 			}
 		}
 		return { kind: "allow", source: "plan" }
@@ -3016,12 +2926,6 @@ function sharedBashPolicy(
 			return { kind: "block", source: "rule", rule: match.rule, reason: `Denied by rule ${formatRule(match.rule)}` }
 		}
 		if (match.decision === "allow") return { kind: "allow", source: "rule", rule: match.rule }
-		if (reviewExecution && isCompoundCommand(command)) {
-			const compound = checkCompoundCommand(command, rules)
-			if (compound.decision === "deny") {
-				return { kind: "block", source: "compound", reason: compound.deniedReason ?? "Subcommand denied" }
-			}
-		}
 		if (isHardBlockedBash(command)) {
 			return {
 				kind: "block",
@@ -3046,11 +2950,6 @@ function sharedBashPolicy(
 	}
 	if (match.decision === "allow") return { kind: "allow", source: "rule", rule: match.rule }
 
-	// Review wrappers cannot pause their already-authorized inner command for
-	// the ordinary prompt/classifier. Fail closed instead of dropping that gate.
-	if (reviewExecution && !dangerBypass && isHardBlockedBash(command)) {
-		return { kind: "block", source: "hard-block", reason: `Hard-blocked program in command: ${command}` }
-	}
 	return { kind: "continue" }
 }
 

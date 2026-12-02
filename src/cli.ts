@@ -22,6 +22,8 @@ import {
 	normalizeBooleanFlagArgs,
 	normalizeResumeIdArgs,
 	populateCliArgs,
+	resolveAdditionalSkillPaths,
+	stripAdditionalSkillsPathsArg,
 	stripExperimentalFeaturesArg,
 } from "./cli-args.js"
 import { applyPostMainInfrastructureExitPolicy } from "./cli-infrastructure-exit.js"
@@ -30,6 +32,7 @@ import { dispatchSubcommand } from "./commands/dispatch.js"
 import { isKnownCommand } from "./commands/registry.js"
 import { createGuidedCodemodeExtension } from "./extensions/codemode/guidance.js"
 import { installModelTableRenderer } from "./model-selector-table.js"
+import { installOneShotCustomMessageGuard } from "./one-shot-custom-message-guard.js"
 import { setProjectScopeTrusted } from "./project-scope-trust.js"
 import { resolvePreMainProjectTrustWithOverrides } from "./project-trust.js"
 import { installThinkingLevelAdvisor } from "./thinking-selection.js"
@@ -66,6 +69,7 @@ import { isBunBinary } from "./env.js"
 import { discoverEnvironmentModels, installEnvironmentModels } from "./environment-models.js"
 import activityExtension from "./extensions/activity.js"
 import idleGcExtension from "./extensions/adaptive-gc.js"
+import { createAdditionalSkillRootsExtension } from "./extensions/additional-skill-roots.js"
 import { installAgentEndWillRetryPatch } from "./extensions/agent-end-will-retry.js"
 import agentsExtension from "./extensions/agents/index.js"
 import { WEB_TOOL_MANAGED_FACTORIES } from "./extensions/agents/manager/subagent-web-tools.js"
@@ -162,10 +166,12 @@ import rateLimitNoticeExtension from "./extensions/rate-limit-notice.js"
 import refusedTurnsExtension, { applyRefusalNoticeRenderingPatch } from "./extensions/refused-turns.js"
 import remoteRunExtension from "./extensions/remote-run/index.js"
 import requestTimingExtension from "./extensions/request-timing.js"
+import { responseRecoveryExtension } from "./extensions/response-recovery.js"
 import reviewCommandExtension from "./extensions/review-command/index.js"
 import reviewSubmitExtension from "./extensions/review-submit/index.js"
 import { createRunOutcomeTracker } from "./extensions/run-outcome.js"
 import sessionMemoryStatsExtension from "./extensions/session-memory-stats.js"
+import sessionMessagesExtension from "./extensions/session-messages/index.js"
 import sessionMetadataExtension from "./extensions/session-metadata/index.js"
 import sessionNameExtension from "./extensions/session-name.js"
 import orphanToolResultRepairExtension from "./extensions/session-repair/orphan-tool-result-repair.js"
@@ -352,6 +358,7 @@ async function cliMain(): Promise<void> {
 	const infrastructureErrorTracker = createInfrastructureErrorTracker()
 	// Detects print/json runs that end without a prompt or final answer.
 	const runOutcomeTracker = createRunOutcomeTracker()
+	installOneShotCustomMessageGuard()
 	if (!IS_ACP_MODE) observeAgentSessionPrompts(AgentSession.prototype, runOutcomeTracker.notePrompt)
 
 	// --- Org policy ---
@@ -936,7 +943,23 @@ async function cliMain(): Promise<void> {
 			// decides per client at initialize instead (server.ts). See
 			// extensions/bash-background/session-policy.ts.
 			if (getCliModeArg(rawArgs) === "rpc") setBackgroundRunsPermitted(true)
+			// Process-scoped additional skill roots from --additional-skill-paths,
+			// already validated by populateCliArgs. Non-ACP modes contribute them
+			// through the inline additional-skill-roots extension below (upstream
+			// main() has no additionalSkillPaths parameter); ACP consumes them
+			// directly through RunAcpOptions, so it must not load this factory too.
+			const additionalSkillRoots = resolveAdditionalSkillPaths()
 			const extensionFactories = [
+				// --additional-skill-paths roots, non-ACP only, and FIRST among
+				// skill-contributing factories: upstream's loader appends extension
+				// contributions after settings/native additionalSkillPaths, with
+				// first-named-skill-wins, so prepending lands the additional roots
+				// exactly where ACP's native additionalSkillPaths sit (after
+				// base/settings, before repository contributions). Existing factory
+				// order is untouched.
+				...(additionalSkillRoots.length > 0 && !IS_ACP_MODE
+					? [createAdditionalSkillRootsExtension(() => additionalSkillRoots)]
+					: []),
 				// First so its session_start handler syncs project trust onto the
 				// settings watcher before any other handler reads settings.
 				settingsTrustSyncExtension,
@@ -1039,6 +1062,7 @@ async function cliMain(): Promise<void> {
 				// the concrete pick, re-sync capabilities, and (main session) install the
 				// catalog-driven Auto default.
 				autoModelRoutingExtension,
+				responseRecoveryExtension,
 				...enabledExtensionFactories([
 					{ id: "extensions.claude-code-skills", factory: (pi) => claudeCodeSkillsExtension(pi, configuredSkillPaths) },
 				] satisfies ManagedExtensionFactory[]),
@@ -1147,6 +1171,7 @@ async function cliMain(): Promise<void> {
 				submitTimingExtension,
 				llmResponseLogExtension,
 				activityExtension,
+				sessionMessagesExtension,
 				infrastructureErrorTracker.extension,
 				runOutcomeTracker.extension,
 				infrastructureBreakerExtension,
@@ -1158,7 +1183,7 @@ async function cliMain(): Promise<void> {
 
 			if (IS_ACP_MODE) {
 				const { runAcpMode } = await import("./modes/acp/server.js")
-				const parsedPiArgs = parsePiArgs(piArgs)
+				const parsedPiArgs = parsePiArgs(stripAdditionalSkillsPathsArg(piArgs))
 				await runAcpMode({
 					extensionFactories,
 					agentDir,
@@ -1171,13 +1196,18 @@ async function cliMain(): Promise<void> {
 					appendSystemPrompt: parsedPiArgs.appendSystemPrompt,
 					systemPrompt: parsedPiArgs.systemPrompt,
 					noSkills: parsedPiArgs.noSkills,
-					// Relative to where the server was started, as Pi's own CLI resolves them.
-					additionalSkillPaths: parsedPiArgs.skills?.map((path) => resolve(path)),
+					// Pi's --skill paths are relative to launch cwd. Kimchi's additional roots are relative to each session.
+					explicitSkillPaths: parsedPiArgs.skills?.map((path) => resolve(path)),
+					additionalSkillPaths: additionalSkillRoots,
 				})
 			} else {
-				// Delegate to pi-mono's CLI main function, injecting the kimchi extension
+				// Delegate to pi-mono's CLI main function, injecting the kimchi extension.
+				// --additional-skill-paths is Kimchi-local: strip it so non-ACP modes
+				// never see the raw flag; its roots are contributed additively by the
+				// prepended additional-skill-roots inline extension instead (never
+				// rewritten to --skill).
 				const { main } = await import("@earendil-works/pi-coding-agent")
-				await main(piArgs, { extensionFactories })
+				await main(stripAdditionalSkillsPathsArg(piArgs), { extensionFactories })
 			}
 			applyPostMainInfrastructureExitPolicy(
 				infrastructureErrorTracker.getFailure(),

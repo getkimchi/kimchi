@@ -13,7 +13,6 @@ import { SESSION_TAG_PARENT_SESSION_ID } from "../../../sandbox/worker/types.js"
 import { runAsAgentWorker } from "../../agent-worker-context.js"
 import type { RemoteGitWorkflow } from "../../remote-run/git-workflow.js"
 import { captureBaseline, resolveSandboxGitConnection, SandboxGitError } from "../../remote-run/sandbox-git.js"
-import type { ReviewPermissionPolicy } from "../../review-runner/execution.js"
 import { type ClonePlan, resolveClonePlan } from "../../teleport/provisioning/clone-plan.js"
 import { resolveGitToken } from "../../teleport/provisioning/git-token.js"
 import { repoBasename } from "../../teleport/provisioning/paths.js"
@@ -89,8 +88,6 @@ export interface SpawnOptions {
 	cwd?: string
 	/** Inline extensions appended to the child session's loader (load even with extensions disabled). */
 	extensionFactories?: InlineExtension[]
-	/** Review execution controls bound to this child's private checkout and parent approvals. */
-	reviewExecution?: ReviewPermissionPolicy
 	/** Extra inline tool names the host activates for an isolated child. */
 	additionalToolNames?: readonly string[]
 	/** Keep project settings and configuration in the invoking session when cwd names a review worktree. */
@@ -225,6 +222,7 @@ export class AgentManager {
 	private onCompact?: OnAgentCompact
 	private onSessionCreated?: OnAgentSessionCreated
 	private onSessionResumed?: OnAgentSessionResumed
+	private onQueuedAbort?: OnAgentComplete
 	private sessionCreatedRecords = new WeakSet<AgentRecord>()
 	private maxConcurrent: number
 
@@ -238,12 +236,14 @@ export class AgentManager {
 		onCompact?: OnAgentCompact,
 		onSessionCreated?: OnAgentSessionCreated,
 		onSessionResumed?: OnAgentSessionResumed,
+		onQueuedAbort?: OnAgentComplete,
 	) {
 		this.onComplete = onComplete
 		this.onStart = onStart
 		this.onCompact = onCompact
 		this.onSessionCreated = onSessionCreated
 		this.onSessionResumed = onSessionResumed
+		this.onQueuedAbort = onQueuedAbort
 		this.maxConcurrent = maxConcurrent
 		this.cleanupInterval = setInterval(() => this.cleanup(), 60_000)
 	}
@@ -381,7 +381,6 @@ export class AgentManager {
 					maxDuration: options.maxDuration,
 					cwd: options.cwd,
 					extensionFactories: options.extensionFactories,
-					reviewExecution: options.reviewExecution,
 					additionalToolNames: options.additionalToolNames,
 					isolateProjectConfiguration: options.isolateProjectConfiguration,
 					agentId: record.id,
@@ -612,13 +611,13 @@ export class AgentManager {
 		}
 
 		if (!record.isBackground && !record.gitWorkflow && !this.remoteSignal(record).aborted) {
-			const apiKey = resolveGatewayCredentials(loadConfig()).token
-			if (apiKey)
-				await deleteRemoteSession(result.remoteSession, apiKey, { endpoint: process.env.KIMCHI_REMOTE_ENDPOINT }).catch(
-					(err) => {
-						console.warn(`[agent-manager] failed to retire remote session: ${err}`)
-					},
-				)
+			const credentials = resolveGatewayCredentials(loadConfig())
+			if (credentials.token)
+				await deleteRemoteSession(result.remoteSession, credentials, {
+					endpoint: process.env.KIMCHI_REMOTE_ENDPOINT,
+				}).catch((err) => {
+					console.warn(`[agent-manager] failed to retire remote session: ${err}`)
+				})
 		}
 
 		return {
@@ -646,14 +645,14 @@ export class AgentManager {
 		options: SpawnOptions,
 		_ctx: ExtensionContext,
 	): Promise<RemoteRunResult> {
-		const apiKey = resolveGatewayCredentials(loadConfig()).token
-		if (!apiKey) throw new Error("No credentials configured. Run `kimchi` and sign in (API key or SSO).")
+		const credentials = resolveGatewayCredentials(loadConfig())
+		if (!credentials.token) throw new Error("No credentials configured. Run `kimchi` and sign in (API key or SSO).")
 		const continuation = options.continuation
 		if (!continuation) throw new Error("_runRemoteContinuation requires options.continuation")
 
 		const remoteSession = this._prepareRemoteAdapter(record, prompt, options)
 		const result = await continueRemoteAgent({
-			apiKey,
+			credentials,
 			endpoint: process.env.KIMCHI_REMOTE_ENDPOINT,
 			signal: this.remoteSignal(record),
 			remoteSession: continuation.remoteSession,
@@ -701,10 +700,10 @@ export class AgentManager {
 		const remoteUi = ctx.ui
 		const remoteMode = ctx.mode
 
-		const apiKey = resolveGatewayCredentials(loadConfig()).token
-		if (!apiKey) throw new Error("No credentials configured. Run `kimchi` and sign in (API key or SSO).")
+		const credentials = resolveGatewayCredentials(loadConfig())
+		if (!credentials.token) throw new Error("No credentials configured. Run `kimchi` and sign in (API key or SSO).")
 
-		const workspaces = await listWorkspaces(apiKey, {
+		const workspaces = await listWorkspaces(credentials, {
 			endpoint: process.env.KIMCHI_REMOTE_ENDPOINT,
 			signal: this.remoteSignal(record),
 		})
@@ -754,7 +753,7 @@ export class AgentManager {
 
 		let baselineCaptureAttempted = false
 		const result = await runRemoteAgent(workspaceId, prompt, {
-			apiKey,
+			credentials,
 			endpoint: process.env.KIMCHI_REMOTE_ENDPOINT,
 			signal: this.remoteSignal(record),
 			// Keep the result recoverable until the originating session handles
@@ -798,7 +797,7 @@ export class AgentManager {
 					// status 255. Everything else fails once, honestly.
 					for (let attempt = 0; ; attempt++) {
 						try {
-							const connection = await resolveSandboxGitConnection(meta, apiKey, {
+							const connection = await resolveSandboxGitConnection(meta, credentials, {
 								endpoint: process.env.KIMCHI_REMOTE_ENDPOINT,
 							})
 							const baseline = await captureBaseline(connection, {
@@ -1128,6 +1127,7 @@ export class AgentManager {
 			this.queue = this.queue.filter((q) => q.id !== id)
 			record.status = "stopped"
 			record.completedAt = Date.now()
+			this.onQueuedAbort?.(record)
 			return true
 		}
 
@@ -1327,9 +1327,11 @@ export class AgentManager {
 			return "completed"
 		}
 
-		const apiKey = resolveGatewayCredentials(loadConfig()).token
-		if (!apiKey) throw new Error("No credentials configured. Run `kimchi` and sign in (API key or SSO).")
-		if (await isRemoteSessionConnected(state.remoteSession, apiKey, { endpoint: process.env.KIMCHI_REMOTE_ENDPOINT })) {
+		const credentials = resolveGatewayCredentials(loadConfig())
+		if (!credentials.token) throw new Error("No credentials configured. Run `kimchi` and sign in (API key or SSO).")
+		if (
+			await isRemoteSessionConnected(state.remoteSession, credentials, { endpoint: process.env.KIMCHI_REMOTE_ENDPOINT })
+		) {
 			return "already-watched"
 		}
 		if (this.disposed) return "already-watched"
@@ -1342,7 +1344,7 @@ export class AgentManager {
 		record.session = adapter as unknown as AgentSession
 
 		const promise = attachRemoteAgent({
-			apiKey,
+			credentials,
 			endpoint: process.env.KIMCHI_REMOTE_ENDPOINT,
 			signal: this.remoteSignal(record),
 			remoteSession: state.remoteSession,
@@ -1556,6 +1558,7 @@ export class AgentManager {
 			if (record) {
 				record.status = "stopped"
 				record.completedAt = Date.now()
+				this.onQueuedAbort?.(record)
 				count++
 			}
 		}

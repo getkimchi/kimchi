@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { REVIEW_LENSES, resolveReviewPanel } from "../review-panel/lenses.js"
 import { parseReviewTargetArgs } from "./parser.js"
 
-const defaultPanel = { lenses: [], all: false, concurrency: 2 }
+const defaultPanel = { lenses: [], all: false }
 
 describe("review target parser", () => {
 	it("parses every stage 2 invocation with the default panel", () => {
@@ -45,7 +45,7 @@ describe("review target parser", () => {
 		expect(resolveReviewPanel({ lenses: ["spec"], concurrency: 8 }).slotCount).toBe(1)
 	})
 
-	it("activates repeatable --lens with deduplication and shows policy reasons", () => {
+	it("activates repeatable --lens with deduplication", () => {
 		const parsed = parseReviewTargetArgs([
 			"working-tree",
 			"--lens",
@@ -56,14 +56,8 @@ describe("review target parser", () => {
 			"--concurrency=1",
 		])
 		expect(parsed.panel).toEqual({ lenses: ["security", "spec"], all: false, concurrency: 1 })
-		const resolved = resolveReviewPanel({
-			...parsed.panel,
-			requiredLenses: [{ id: "operational", reason: "Organization production policy" }],
-		})
-		expect(resolved.lenses.map((lens) => lens.id)).toEqual(["spec", "operational", "security"])
-		expect(resolved.lenses.find((lens) => lens.id === "operational")?.reasons).toContain(
-			"Required by policy: Organization production policy",
-		)
+		const resolved = resolveReviewPanel(parsed.panel)
+		expect(resolved.lenses.map((lens) => lens.id)).toEqual(["spec", "security"])
 		expect(resolved.slotCount).toBe(1)
 	})
 
@@ -72,6 +66,41 @@ describe("review target parser", () => {
 		expect(resolved.lenses.map((lens) => lens.id)).toEqual(REVIEW_LENSES.map((lens) => lens.id))
 		expect(resolved.lenses.map((lens) => lens.id)).toContain("security")
 		expect(resolved.slotCount).toBe(3)
+	})
+
+	it.each([
+		{ argument: "–lens", suggestion: "--lens" },
+		{ argument: "—lens", suggestion: "--lens" },
+		{ argument: "—-lens", suggestion: "--lens" },
+	])("suggests ASCII dashes for $argument", ({ argument, suggestion }) => {
+		expect(() => parseReviewTargetArgs(["working-tree", argument])).toThrow(
+			`Unknown argument "${argument}". Did you mean "${suggestion}"? (A typographic dash replaced "--".)`,
+		)
+	})
+
+	it("suggests ASCII dashes for a typographic option in the first token", () => {
+		expect(() => parseReviewTargetArgs(["—lens", "security"])).toThrow(
+			'Unknown argument "—lens". Did you mean "--lens"? (A typographic dash replaced "--".)',
+		)
+	})
+
+	it("does not suggest a replacement for an unknown typographic-dash option", () => {
+		expect(() => parseReviewTargetArgs(["working-tree", "—-mystery"])).toThrow(
+			'Unexpected argument "—-mystery" after working-tree.',
+		)
+		expect(() => parseReviewTargetArgs(["working-tree", "—-mystery"])).not.toThrow("Did you mean")
+	})
+
+	it.each(["all", "ALL", "All"])("suggests --all for the lens value %s", (value) => {
+		expect(() => parseReviewTargetArgs(["working-tree", "--lens", value])).toThrow(
+			`Unknown review lens "${value}". Available lenses: spec, standards, operational, adversarial, security. Use --all to run every lens.`,
+		)
+	})
+
+	it("mentions --all after other unknown lens values", () => {
+		expect(() => parseReviewTargetArgs(["working-tree", "--lens", "unknown"])).toThrow(
+			'Unknown review lens "unknown". Available lenses: spec, standards, operational, adversarial, security. Use --all to run every lens.',
+		)
 	})
 
 	it.each([

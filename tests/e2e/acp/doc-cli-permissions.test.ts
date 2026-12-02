@@ -22,6 +22,9 @@ const repoRoot = process.env.KIMCHI_REPO_ROOT
 	: resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
 const binaryDir = join(repoRoot, "dist", "bin")
 
+/** Time for a background doc-cli command to render the expected artifact. */
+const ARTIFACT_TIMEOUT_MS = 30_000
+
 /** Make the built binary resolvable as bare `kimchi` inside the session's
  *  bash tool, and pin the permission mode. Restores both on teardown. */
 async function withDocCliEnv(mode: undefined | "auto" | "plan", run: () => Promise<void>): Promise<void> {
@@ -43,6 +46,10 @@ async function driveDocCliCreate(
 ): Promise<{ fixture: Awaited<ReturnType<typeof startAcpFixture>>; sessionId: string }> {
 	const fixture = await startAcpFixture({
 		artifactName,
+		// Prefer the product's 15s handoff limit (not a fixed wait) so the
+		// create usually finishes inside the original tool call. A user-facing
+		// session can still hand off early, so completion is awaited below.
+		bashHandoffSeconds: 15,
 		responses: [
 			{
 				toolCalls: [
@@ -70,7 +77,26 @@ async function driveDocCliCreate(
 			update.content.type === "text" &&
 			update.content.text.includes("PDF created."),
 	)
+	// A background handoff lets the model turn finish while the command keeps
+	// running. Wait for THIS call's terminal update before checking its file;
+	// accepting either terminal status lets the assertions below report errors.
+	await waitForSessionUpdate(
+		fixture,
+		sessionId,
+		(update) =>
+			update.sessionUpdate === "tool_call_update" &&
+			(update.status === "completed" || update.status === "failed") &&
+			update._meta?.piToolCallId === "call_doccli",
+	)
 	return { fixture, sessionId }
+}
+
+async function expectCreatedPdf(workDir: string): Promise<void> {
+	// Slow commands are handed off to background bash before the scripted
+	// final response arrives; the contract is that the artifact is created.
+	await expect
+		.poll(() => existsSync(join(workDir, "hello.pdf")), { timeout: ARTIFACT_TIMEOUT_MS })
+		.toBe(true, "artifact created")
 }
 
 it(
@@ -83,7 +109,7 @@ it(
 				// The deterministic gate accepted the command: no permission
 				// request crossed the protocol surface.
 				expect(fixture.client.permissionRequests).toEqual([])
-				expect(existsSync(join(fixture.workDir, "hello.pdf")), "artifact created").toBe(true)
+				await expectCreatedPdf(fixture.workDir)
 			} finally {
 				await fixture.stop()
 			}
@@ -102,7 +128,7 @@ it(
 				// Default mode prompts per action; the fixture client
 				// auto-approves allow_once, so the command still runs.
 				expect(fixture.client.permissionRequests.length, "permission requests").toBe(1)
-				expect(existsSync(join(fixture.workDir, "hello.pdf")), "artifact created").toBe(true)
+				await expectCreatedPdf(fixture.workDir)
 			} finally {
 				await fixture.stop()
 			}
@@ -126,6 +152,8 @@ it(
 			const marker = "PLANMODE_MARKER_X7F391"
 			const fixture = await startAcpFixture({
 				artifactName: "doc-cli-plan-read",
+				// The read runs the binary and parses a PDF: keep it inside the tool call.
+				bashHandoffSeconds: 15,
 				responses: [
 					{
 						toolCalls: [

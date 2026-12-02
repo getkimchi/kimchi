@@ -36,7 +36,7 @@ type LoaderReloadOptions = Parameters<ResourceLoader["reload"]>[0]
  * another set of subscriptions, another session-start lifecycle) just to
  * re-read a directory listing. This adapter makes a skill refresh a
  * resources-only operation: a throwaway discovery loader (noExtensions, no
- * inline factories, no additional paths) scans the same cwd/agentDir with
+ * inline factories, no additional extension paths) scans the same cwd/agentDir with
  * the same trusted SettingsManager, the live runner's `resources_discover`
  * results are staged into it via the public `extendResources`, and only then
  * does `getSkills()` switch to the new snapshot.
@@ -77,7 +77,7 @@ export class AcpSessionResourceLoader implements ResourceLoader {
 		cwd: string
 		agentDir: string
 		settingsManager: SettingsManager
-		/** The main loader's `--no-skills` / `--skill` options, so a refresh finds the same skills. */
+		/** Use the same skill roots and discovery settings at startup and on refresh. */
 		skillOptions?: SkillLoaderOptions
 		/** ACP append base (CLI flag + `_meta["kimchi.dev"].appendSystemPrompt`). */
 		baseAppend: () => string[]

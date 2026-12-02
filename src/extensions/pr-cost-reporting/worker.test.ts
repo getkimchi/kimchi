@@ -133,25 +133,29 @@ const eventUploads = () => http.mock.calls.filter(([url]) => String(url).endsWit
 
 async function seedCoverageEvents(storedKey: string, count: number, alternates: readonly string[] = []): Promise<void> {
 	const actual = await vi.importActual<typeof outbox>("./ledger/outbox.js")
-	for (let index = 0; index < count; index++) {
-		const key = alternates[index % alternates.length] ?? storedKey
-		actual.observeEvents(
-			directory,
-			key,
-			[
-				{
-					entityId: `aaaaaaaa-aaaa-4aaa-8aaa-${index.toString(16).padStart(12, "0")}`,
-					source: "codex",
-					sourceVersion: "test",
-					deviceId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-					observeTime: "2026-10-24T00:00:00.123456789Z",
-					coverage: { code: "observed", count: "1" },
-				},
-			],
-			[],
-			() => {},
-		)
-	}
+	// One transaction around the whole seed: the in-memory ledger snapshots all of its state on every
+	// outermost tx, so one tx per event makes seeding quadratic (seconds for 500 events on Node 26).
+	backendFor(directory).tx(() => {
+		for (let index = 0; index < count; index++) {
+			const key = alternates[index % alternates.length] ?? storedKey
+			actual.observeEvents(
+				directory,
+				key,
+				[
+					{
+						entityId: `aaaaaaaa-aaaa-4aaa-8aaa-${index.toString(16).padStart(12, "0")}`,
+						source: "codex",
+						sourceVersion: "test",
+						deviceId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+						observeTime: "2026-10-24T00:00:00.123456789Z",
+						coverage: { code: "observed", count: "1" },
+					},
+				],
+				[],
+				() => {},
+			)
+		}
+	})
 	vi.spyOn(outbox, "pendingBatch").mockImplementation(actual.pendingBatch)
 }
 
@@ -2267,8 +2271,10 @@ describe("incremental translation", () => {
 			units: entities.map((entity) => ({ account, entities: [entity], recordHashes: [] })),
 			unresolved: [],
 		})
-		const clock = vi.spyOn(Date, "now")
+		// Frozen from the start, so the pass deadline is exactly start + 5 s. A
+		// running clock raced the pass's own start on a slow runner.
 		const start = Date.now()
+		const clock = vi.spyOn(Date, "now").mockReturnValue(start)
 		// The first chunk leaves the pass without time for another.
 		vi.mocked(outbox.observeEvents).mockImplementationOnce(() => {
 			clock.mockReturnValue(start + 4_800)
@@ -2541,8 +2547,10 @@ describe("incremental translation", () => {
 			units: entities.map((entity) => ({ account, entities: [entity], recordHashes: [] })),
 			unresolved: [],
 		})
-		const clock = vi.spyOn(Date, "now")
+		// Frozen from the start, so the pass deadline is exactly start + 5 s. A
+		// running clock raced the pass's own start on a slow runner.
 		const start = Date.now()
+		const clock = vi.spyOn(Date, "now").mockReturnValue(start)
 		// The first chunk leaves the pass without time for another: the notes suspend the group mid-way.
 		vi.mocked(outbox.observeEvents).mockImplementationOnce(() => {
 			clock.mockReturnValue(start + 4_800)
@@ -2588,8 +2596,10 @@ describe("incremental translation", () => {
 			units: entities.map((entity) => ({ account, entities: [entity], recordHashes: [] })),
 			unresolved: [],
 		})
-		const clock = vi.spyOn(Date, "now")
+		// Frozen from the start, so the pass deadline is exactly start + 5 s. A
+		// running clock raced the pass's own start on a slow runner.
 		const start = Date.now()
+		const clock = vi.spyOn(Date, "now").mockReturnValue(start)
 		vi.mocked(outbox.observeEvents).mockImplementationOnce(() => {
 			clock.mockReturnValue(start + 4_800)
 		})
@@ -2627,8 +2637,10 @@ describe("incremental translation", () => {
 			units: entities.map((entity) => ({ account, entities: [entity], recordHashes: [] })),
 			unresolved: [],
 		})
-		const clock = vi.spyOn(Date, "now")
+		// Frozen from the start, so the pass deadline is exactly start + 5 s. A
+		// running clock raced the pass's own start on a slow runner.
 		const start = Date.now()
+		const clock = vi.spyOn(Date, "now").mockReturnValue(start)
 		vi.mocked(outbox.observeEvents).mockImplementationOnce(() => {
 			clock.mockReturnValue(start + 4_800)
 		})
@@ -2662,8 +2674,10 @@ describe("incremental translation", () => {
 			units: entities.map((entity) => ({ account, entities: [entity], recordHashes: [] })),
 			unresolved: [],
 		})
-		const clock = vi.spyOn(Date, "now")
+		// Frozen from the start, so the pass deadline is exactly start + 5 s. A
+		// running clock raced the pass's own start on a slow runner.
 		const start = Date.now()
+		const clock = vi.spyOn(Date, "now").mockReturnValue(start)
 		vi.mocked(outbox.observeEvents).mockImplementationOnce(() => {
 			clock.mockReturnValue(start + 4_800)
 		})
@@ -2719,8 +2733,10 @@ describe("incremental translation", () => {
 			units: entities.map((entity) => ({ account, entities: [entity], recordHashes: [] })),
 			unresolved: [],
 		})
-		const clock = vi.spyOn(Date, "now")
+		// Frozen from the start, so the pass deadline is exactly start + 5 s. A
+		// running clock raced the pass's own start on a slow runner.
 		const start = Date.now()
+		const clock = vi.spyOn(Date, "now").mockReturnValue(start)
 		vi.mocked(outbox.observeEvents).mockImplementationOnce(() => {
 			clock.mockReturnValue(start + 4_800)
 		})
@@ -2777,8 +2793,10 @@ describe("incremental translation", () => {
 			units: entities.map((entity) => ({ account, entities: [entity], recordHashes: [] })),
 			unresolved: [],
 		})
-		const clock = vi.spyOn(Date, "now")
+		// Frozen from the start, so the pass deadline is exactly start + 5 s. A
+		// running clock raced the pass's own start on a slow runner.
 		const start = Date.now()
+		const clock = vi.spyOn(Date, "now").mockReturnValue(start)
 		vi.mocked(outbox.observeEvents).mockImplementationOnce(() => {
 			clock.mockReturnValue(start + 4_800)
 		})
@@ -2816,8 +2834,10 @@ describe("incremental translation", () => {
 			units: entities.map((entity) => ({ account, entities: [entity], recordHashes: [] })),
 			unresolved: [],
 		}
-		const clock = vi.spyOn(Date, "now")
+		// Frozen from the start, so the pass deadline is exactly start + 5 s. A
+		// running clock raced the pass's own start on a slow runner.
 		const start = Date.now()
+		const clock = vi.spyOn(Date, "now").mockReturnValue(start)
 		// A large group's read, report and event build take longer than one 5 s pass.
 		vi.mocked(eventBuilder.buildEvents).mockImplementation(async () => {
 			clock.mockReturnValue(start + 6_000)
@@ -2886,8 +2906,10 @@ describe("incremental translation", () => {
 		vi.mocked(eventBuilder.buildEvents).mockImplementation(async (stored) =>
 			ofBig(stored) ? bigGroup.built : smallGroup.built,
 		)
-		const clock = vi.spyOn(Date, "now")
+		// Frozen from the start, so the pass deadline is exactly start + 5 s. A
+		// running clock raced the pass's own start on a slow runner.
 		const start = Date.now()
+		const clock = vi.spyOn(Date, "now").mockReturnValue(start)
 		// The small group (first by work id) completes; the big group's first chunk then exhausts the pass.
 		vi.mocked(outbox.observeEvents).mockImplementation((_dir, _account, list) => {
 			if (list[0]?.entityId === "big-0") clock.mockReturnValue(start + 4_800)

@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process"
-import { mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import type { FakeResponseScript } from "./tui/support/fake-openai-server.js"
 
 export const REVIEW_VALUE_FILE = "value.ts"
@@ -93,6 +92,17 @@ function lensResponse(lens: string, partial: boolean): FakeResponseScript[] {
 	]
 }
 
+const FIXTURE_FINDING = {
+	path: REVIEW_VALUE_FILE,
+	line: 2,
+	title: "New export changes behavior without a guard",
+	description: "Consumers of the changed export can observe unintended behavior on the main path.",
+	explanation: "Static inspection of value.ts:2 at the head revision confirmed that the new export has no guard.",
+	suggestion: "Guard the changed behavior and add a focused regression test.",
+	priority: "P1",
+	type: "bug",
+} as const
+
 export function reviewResponseScripts(options: { partial?: boolean; finding?: boolean } = {}): FakeResponseScript[] {
 	const scripts = options.finding ? [] : lensResponse("spec", options.partial === true)
 	if (options.finding) {
@@ -106,14 +116,7 @@ export function reviewResponseScripts(options: { partial?: boolean; finding?: bo
 						id: "call_spec_finding",
 						function: {
 							name: "submit_finding",
-							arguments: JSON.stringify({
-								path: REVIEW_VALUE_FILE,
-								line: 2,
-								severity: "warning",
-								type: "bug",
-								description: "The new export changes behavior without a guard; revision head inspection confirmed it.",
-								suggestion: "Guard the changed behavior and add a focused regression test.",
-							}),
+							arguments: JSON.stringify(FIXTURE_FINDING),
 						},
 					},
 				],
@@ -136,27 +139,69 @@ export function reviewResponseScripts(options: { partial?: boolean; finding?: bo
 			{ match: (request) => requestText(request).includes("REVIEW_LENS spec"), stream: ["Spec submitted."], usage },
 		)
 	}
-	scripts.push({
-		match: (request) => requestText(request).includes("semantic review reconciler"),
-		stream: [JSON.stringify(reconciliation(options.finding === true))],
-		usage: { prompt_tokens: 17, completion_tokens: 3 },
-	})
-	return scripts
+	return [...scripts, ...reviewOrchestratorResponseScripts(options.finding === true)]
+}
+
+export function reviewOrchestratorResponseScripts(withFinding: boolean): FakeResponseScript[] {
+	const matchesOrchestrator = (request: { body: unknown }) =>
+		requestText(request).includes("You are the review orchestrator")
+	const usage = { prompt_tokens: 17, completion_tokens: 3 }
+	const hasDone = (request: { body: unknown }) =>
+		requestText(request).includes('"done":true') || requestText(request).includes('done\\":true')
+	return [
+		{
+			match: (request) => matchesOrchestrator(request) && !requestText(request).includes('"role":"tool"'),
+			toolCalls: [
+				{
+					id: "call_orchestrator_start_lenses",
+					function: { name: "start_lenses", arguments: JSON.stringify({ notes: [] }) },
+				},
+			],
+			usage,
+		},
+		{
+			match: (request) => matchesOrchestrator(request) && !hasDone(request),
+			toolCalls: [
+				{
+					id: "call_orchestrator_wait_for_lenses",
+					function: { name: "wait_for_lenses", arguments: JSON.stringify({ timeout_seconds: 1 }) },
+				},
+			],
+			usage,
+		},
+		{
+			match: (request) => matchesOrchestrator(request) && hasDone(request),
+			toolCalls: [
+				{
+					id: "call_orchestrator_submit_reconciliation",
+					function: { name: "submit_reconciliation", arguments: JSON.stringify(reconciliation(withFinding)) },
+				},
+			],
+			usage,
+		},
+	]
 }
 
 function reconciliation(withFinding: boolean): Record<string, unknown> {
-	if (!withFinding) return { schema_version: "review-reconciliation/v1", findings: [], decisions: [], threads: [] }
+	if (!withFinding) {
+		return {
+			schema_version: "review-reconciliation/v1",
+			findings: [],
+			decisions: [],
+			threads: [],
+			orchestration: {
+				summary: "Fixture orchestration complete.",
+				suite_outcome: { status: "not_run", note: "No relevant fixture tests were requested." },
+				unresolved_questions: [],
+			},
+		}
+	}
 	return {
 		schema_version: "review-reconciliation/v1",
 		findings: [
 			{
 				id: "changed-export",
-				path: REVIEW_VALUE_FILE,
-				line: 2,
-				severity: "warning",
-				type: "bug",
-				description: "The new export changes behavior without a guard; revision head inspection confirmed it.",
-				suggestion: "Guard the changed behavior and add a focused regression test.",
+				...FIXTURE_FINDING,
 				candidate_ids: ["spec-1"],
 			},
 		],
@@ -169,7 +214,47 @@ function reconciliation(withFinding: boolean): Record<string, unknown> {
 			},
 		],
 		threads: [],
+		orchestration: {
+			summary: "Fixture orchestration complete.",
+			suite_outcome: { status: "not_run", note: "No relevant fixture tests were requested." },
+			unresolved_questions: [],
+		},
 	}
+}
+
+/** Registered before server startup; the home-specific command resolves only
+ * when the fake provider serves this response. */
+export function reviewStaticExecutionResponse(getCommand: () => string): FakeResponseScript {
+	return {
+		match: (request) =>
+			JSON.stringify(request.body).includes("REVIEW_LENS spec") &&
+			!JSON.stringify(request.body).includes('"role":"tool"'),
+		toolCalls: [
+			{
+				id: "call_review_static_execution_probe",
+				function: {
+					name: "bash",
+					get arguments() {
+						return JSON.stringify({ command: getCommand() })
+					},
+				},
+			},
+		],
+		usage: { prompt_tokens: 11, completion_tokens: 3 },
+	}
+}
+
+/** A short, finite Bash attempt that proves static execution never happened. */
+export function reviewStaticExecutionProbe(homeDir: string): {
+	marker: string
+	command: string
+	response: FakeResponseScript
+} {
+	const marker = join(homeDir, "review-static-execution-marker")
+	const script = join(homeDir, "review-static-execution-probe.mjs")
+	const command = [process.execPath, script, marker].join(" ")
+	writeFileSync(script, `import { writeFileSync } from "node:fs"\nwriteFileSync(process.argv[2], "executed")\n`)
+	return { marker, command, response: reviewStaticExecutionResponse(() => command) }
 }
 
 export interface ReviewInterruptionFixture {
@@ -188,61 +273,22 @@ export function createReviewInterruptionFixture(homeDir: string): ReviewInterrup
 		pidFile: `review-command-${suffix}.pid`,
 		grandchildPidFile: `review-command-grandchild-${suffix}.pid`,
 	}
-	const worktreeRoot = join(tmpdir(), "kimchi-review-worktrees")
-	const markerPath = (name: keyof typeof names) => {
-		let located: string | undefined
-		return () => {
-			if (!located) {
-				try {
-					for (const entry of readdirSync(worktreeRoot, { recursive: true, withFileTypes: true })) {
-						if (entry.isFile() && entry.name === names[name]) {
-							located = join(entry.parentPath, entry.name)
-							break
-						}
-					}
-				} catch {
-					// The run directory may not exist yet or may be removed during cleanup.
-				}
-			}
-			if (!located && name !== "started") {
-				const start = markerPath("started")()
-				if (start !== join(homeDir, names.started)) located = join(dirname(start), names[name])
-			}
-			return located ?? join(homeDir, names[name])
-		}
-	}
-	const started = markerPath("started")
-	const survived = markerPath("survived")
-	const pidFile = markerPath("pidFile")
-	const grandchildPidFile = markerPath("grandchildPidFile")
+	const started = join(homeDir, names.started)
+	const survived = join(homeDir, names.survived)
+	const pidFile = join(homeDir, names.pidFile)
+	const grandchildPidFile = join(homeDir, names.grandchildPidFile)
 	const script = join(homeDir, "review-command.mjs")
 	writeFileSync(
 		script,
 		`import { spawn } from "node:child_process"\nimport { writeFileSync } from "node:fs"\nconst grandchild = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" })\ngrandchild.unref()\nwriteFileSync(process.argv[3], String(process.pid))\nwriteFileSync(process.argv[5], String(grandchild.pid))\nwriteFileSync(process.argv[2], "started")\nsetTimeout(() => writeFileSync(process.argv[4], "survived"), 2000)\nsetInterval(() => {}, 1000)\n`,
 	)
 	return {
-		get started() {
-			return started()
-		},
-		get survived() {
-			return survived()
-		},
-		get pidFile() {
-			return pidFile()
-		},
-		get grandchildPidFile() {
-			return grandchildPidFile()
-		},
+		started,
+		survived,
+		pidFile,
+		grandchildPidFile,
 		toolArguments: JSON.stringify({
-			command: [
-				process.execPath,
-				script,
-				...[names.started, names.pidFile, names.survived, names.grandchildPidFile].map(
-					(name) => `"$KIMCHI_REVIEW_SCRATCH_DIR/${name}"`,
-				),
-			].join(" "),
-			cwd: ".",
-			intended_check: "long-running reviewer command for cancellation cleanup",
+			command: [process.execPath, script, started, pidFile, survived, grandchildPidFile].join(" "),
 		}),
 	}
 }
@@ -256,7 +302,7 @@ export function reviewInterruptionResponseScript(getArguments: () => string): Fa
 			{
 				id: "call_review_interrupt_command",
 				function: {
-					name: "run_review_command",
+					name: "bash",
 					get arguments() {
 						return getArguments()
 					},

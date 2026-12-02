@@ -1,5 +1,14 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { expect, it } from "vitest"
@@ -8,7 +17,13 @@ import {
 	type FakeResponseScript,
 	startFakeOpenAiServer,
 } from "../e2e/tui/support/fake-openai-server.js"
-import { reviewResponseScripts, seedReviewRepository, writeReviewManifest } from "../e2e/tui/support/review-fixture.js"
+import {
+	reviewOrchestratorResponseScripts,
+	reviewResponseScripts,
+	reviewStaticExecutionProbe,
+	seedReviewRepository,
+	writeReviewManifest,
+} from "../e2e/tui/support/review-fixture.js"
 import { writeKimchiConfig } from "./print-config.js"
 
 const BINARY_PATH = resolve("dist/bin/kimchi")
@@ -22,6 +37,14 @@ interface JsonEvent {
 	model?: string
 	usage?: { input: number; output: number; cacheRead: number; cacheWrite: number }
 	message?: { role?: string; toolsAdded?: Array<{ name: string }> }
+}
+
+interface SessionJsonEntry {
+	type?: string
+	id?: string
+	parentSession?: string
+	customType?: string
+	data?: { type?: string }
 }
 
 interface PrintResult {
@@ -40,10 +63,11 @@ interface RunningPrint {
 	done: Promise<PrintResult>
 }
 
-function parseEvents(stdout: string): JsonEvent[] {
+function parseEvents(stdout: string, allowTextOutput = false): JsonEvent[] {
 	return stdout
 		.split("\n")
 		.filter(Boolean)
+		.filter((line) => !allowTextOutput || line.trimStart().startsWith("{"))
 		.map((line) => JSON.parse(line) as JsonEvent)
 }
 
@@ -56,7 +80,9 @@ function runPrint(
 		timeoutMs?: number
 		submitGraceMs?: number
 		worktreeTempDir?: string
+		sessionDir?: string
 		cwd?: string
+		allowTextOutput?: boolean
 	} = {},
 ): RunningPrint {
 	const runDir = join(homeDir, "run")
@@ -75,6 +101,7 @@ function runPrint(
 			"--yolo",
 			"--no-approve",
 			...(options.sessionId ? ["--session", options.sessionId] : []),
+			...(options.sessionDir ? ["--session-dir", options.sessionDir] : []),
 			"--review",
 			"--review-writer",
 			"final",
@@ -142,7 +169,7 @@ function runPrint(
 					signal,
 					stdout,
 					stderr,
-					events: parseEvents(stdout),
+					events: parseEvents(stdout, options.allowTextOutput === true),
 					usageTimes,
 					exitedAt: Date.now(),
 					timedOut,
@@ -183,7 +210,11 @@ function expectPanelStartup(result: PrintResult, expectedCode = 0): string {
 }
 
 async function fixture(
-	options: { partial?: boolean; scripts?: FakeResponseScript[]; reviewSettings?: Record<string, unknown> } = {},
+	options: {
+		partial?: boolean
+		scripts?: FakeResponseScript[]
+		prepareResponses?: (homeDir: string) => FakeResponseScript[]
+	} = {},
 ): Promise<{
 	tempRoot: string
 	homeDir: string
@@ -202,15 +233,13 @@ async function fixture(
 	const runDir = join(homeDir, "run")
 	mkdirSyncSafe(runDir)
 	mkdirSyncSafe(checkout)
+	const customResponses = options.prepareResponses?.(homeDir) ?? options.scripts
 	const fake = await startFakeOpenAiServer({
-		responses: options.scripts ?? reviewResponseScripts({ partial: options.partial }),
+		responses: customResponses
+			? [...customResponses, ...reviewOrchestratorResponseScripts(false)]
+			: reviewResponseScripts({ partial: options.partial }),
 	})
 	writeKimchiConfig(homeDir, fake.baseUrl, [{ slug: "basic", displayName: "Fake", contextWindow: 200_000 }])
-	if (options.reviewSettings) {
-		const settingsPath = join(homeDir, ".config", "kimchi", "harness", "settings.json")
-		const settings = JSON.parse(readFileSync(settingsPath, "utf8"))
-		writeFileSync(settingsPath, JSON.stringify({ ...settings, review: options.reviewSettings }))
-	}
 	const { baseSha, headSha, root } = seedReviewRepository(checkout)
 	const directories = { contextDir, outputDir }
 	const manifestPath = writeReviewManifest({ ...directories, baseSha, headSha, checkoutPath: root })
@@ -240,12 +269,54 @@ it("dispatches a zero-finding manifest panel with ordered events and ingestible 
 		expect(summary.coverage).toMatchObject({ status: "complete", unfinished_lenses: [], final_finding_count: 0 })
 		expect(summary.body).not.toMatch(/time.limit|timed out|deadline/i)
 		const usage = result.events.filter((event) => event.type === "child_usage")
-		expect(usage.map((event) => event.writer)).toEqual(["spec"])
+		expect(new Set(usage.map((event) => event.writer))).toEqual(new Set(["spec", "orchestrator"]))
 		expect(usage.every((event) => event.provider === "fake" && event.model === "basic")).toBe(true)
 		expect(usage.every((event) => event.usage && event.usage.input > 0)).toBe(true)
 		const resumed = await runPrint(f.homeDir, "/review wrap-up", f.directories, { sessionId }).done
 		expectPanelStartup(resumed)
 		expect(readFileSync(join(f.directories.outputDir, "findings", "final.jsonl"), "utf8")).toBe(finalFindings)
+	} finally {
+		await cleanup(f.tempRoot, f.fake)
+	}
+})
+
+it("saves reviewer and orchestrator sessions next to the parent session", { timeout: 45_000 }, async () => {
+	const f = await fixture({ scripts: reviewResponseScripts({ finding: true }) })
+	try {
+		const sessionDir = join(realpathSync(f.homeDir), "sessions")
+		const result = await runPrint(f.homeDir, `/review --manifest ${f.manifestPath} --lens spec`, f.directories, {
+			sessionDir,
+		}).done
+		const sessionId = expectPanelStartup(result)
+		const sessions = readdirSync(sessionDir)
+			.filter((name) => name.endsWith(".jsonl"))
+			.map((name) => {
+				const path = join(sessionDir, name)
+				return {
+					path,
+					entries: readFileSync(path, "utf8")
+						.trimEnd()
+						.split("\n")
+						.map((line) => JSON.parse(line) as SessionJsonEntry),
+				}
+			})
+		expect(sessions, result.stderr).toHaveLength(3)
+		const parent = sessions.find((session) => session.entries[0]?.id === sessionId)
+		if (!parent) throw new Error("The parent session JSONL was not written to the explicit session directory.")
+		const children = sessions.filter((session) => session.path !== parent.path)
+		expect(
+			children
+				.map(
+					(session) =>
+						session.entries.find((entry) => entry.type === "custom" && entry.customType === "kimchi:subagent-session")
+							?.data?.type,
+				)
+				.sort(),
+		).toEqual(["review:orchestrator", "review:spec"])
+		for (const child of children) {
+			expect(child.entries[0]).toMatchObject({ type: "session", parentSession: parent.path })
+			expect(child.entries.some((entry) => entry.type === "message")).toBe(true)
+		}
 	} finally {
 		await cleanup(f.tempRoot, f.fake)
 	}
@@ -305,7 +376,7 @@ for (const scenario of [
 	})
 }
 
-it("rejects bare local review without the experimental flag and preserves JSON stdout", {
+it("returns target guidance for bare plain headless review and preserves JSON stdout", {
 	timeout: 30_000,
 }, async () => {
 	const f = await fixture()
@@ -313,9 +384,8 @@ it("rejects bare local review without the experimental flag and preserves JSON s
 		const result = await runPrint(f.homeDir, "/review", f.directories, { cwd: f.checkout }).done
 		expect(result.timedOut).toBe(false)
 		expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1)
-		expect(result.stderr).toContain(
-			"Review error [invalid_arguments]: Local /review targets require --enable-experimental-features; use --manifest or wrap-up.",
-		)
+		expect(result.stderr).toContain("Review error [invalid_arguments]: Choose an explicit review target:")
+		expect(result.stderr).toContain("/review working-tree [--fetch]")
 		for (const line of result.stdout.split("\n").filter(Boolean)) {
 			expect(() => JSON.parse(line)).not.toThrow()
 		}
@@ -324,7 +394,40 @@ it("rejects bare local review without the experimental flag and preserves JSON s
 	}
 })
 
-it("shares repeated routine checks and allows only one panel command at a time", { timeout: 45_000 }, async () => {
+it("keeps plain headless local review static with zero command execution", { timeout: 45_000 }, async () => {
+	let marker = ""
+	const f = await fixture({
+		prepareResponses(homeDir) {
+			const probe = reviewStaticExecutionProbe(homeDir)
+			marker = probe.marker
+			return [probe.response, ...reviewResponseScripts()]
+		},
+	})
+	try {
+		const result = await runPrint(f.homeDir, "/review working-tree --lens spec", f.directories, {
+			cwd: f.checkout,
+			allowTextOutput: true,
+			timeoutMs: 10_000,
+		}).done
+		expect(result.timedOut).toBe(false)
+		expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0)
+		const runsRoot = join(f.directories.outputDir, "runs")
+		const [run] = readdirSync(runsRoot)
+		const state = JSON.parse(readFileSync(join(runsRoot, run ?? "", "state", "panel.json"), "utf8"))
+		expect(result.stdout, JSON.stringify(state.lenses)).toContain("Review partial: 0 final findings.")
+		expect(result.stdout).toContain("Static review: no repository code was run.")
+		expect(result.stderr).toContain(
+			"Static review: no repository code will be run. Pass --trust-change to allow builds and tests.",
+		)
+		expect(existsSync(marker)).toBe(false)
+		const trust = JSON.parse(readFileSync(join(runsRoot, run ?? "", "state", "trust.json"), "utf8"))
+		expect(trust).toMatchObject({ invocation: "plain-headless", basis: "plain-headless-default", execution: "static" })
+	} finally {
+		await cleanup(f.tempRoot, f.fake)
+	}
+})
+
+it("runs focused commands through ordinary Bash with the invoking environment", { timeout: 45_000 }, async () => {
 	const root = mkdtempSync(join(tmpdir(), "kimchi-review-command-queue-"))
 	const script = join(root, "check.mjs")
 	const logPath = join(root, "executions.json")
@@ -335,7 +438,7 @@ it("shares repeated routine checks and allows only one panel command at a time",
 const [kind, logPath, activePath] = process.argv.slice(2)
 const active = (existsSync(activePath) ? Number(readFileSync(activePath, "utf8")) : 0) + 1
 writeFileSync(activePath, String(active))
-appendFileSync(logPath, JSON.stringify({ event: "start", kind, active }) + "\\n")
+appendFileSync(logPath, JSON.stringify({ event: "start", kind, active, home: process.env.HOME }) + "\\n")
 setTimeout(() => {
   appendFileSync(logPath, JSON.stringify({ event: "end", kind }) + "\\n")
   writeFileSync(activePath, "0")
@@ -358,26 +461,12 @@ setTimeout(() => {
 				usage: { prompt_tokens: 9, completion_tokens: 4 },
 			})
 			scripts.push(
-				tool(0, "run_review_check", { id: "unit" }),
-				tool(1, "run_review_command", { command: commandFor(`focused-${lens}`) }),
-				tool(2, "submit_summary", { body: `${lens} checks complete.`, environment_gaps: [] }),
-				{ match: turn(3), stream: [`${lens} done.`], usage: { prompt_tokens: 9, completion_tokens: 4 } },
+				tool(0, "bash", { command: commandFor(`focused-${lens}`) }),
+				tool(1, "submit_summary", { body: `${lens} focused command complete.`, environment_gaps: [] }),
+				{ match: turn(2), stream: [`${lens} done.`], usage: { prompt_tokens: 9, completion_tokens: 4 } },
 			)
 		}
-		f = await fixture({
-			scripts,
-			reviewSettings: {
-				checks: [
-					{
-						id: "unit",
-						kind: "test",
-						command: commandFor("shared-routine"),
-						toolchain: "fixture",
-						dependencies: ["value.ts"],
-					},
-				],
-			},
-		})
+		f = await fixture({ scripts })
 		const result = await runPrint(
 			f.homeDir,
 			`/review --manifest ${f.manifestPath} --lens spec --lens standards`,
@@ -390,10 +479,15 @@ setTimeout(() => {
 			.trim()
 			.split("\n")
 			.map((line) => JSON.parse(line))
-		expect(executions).toHaveLength(6)
-		expect(executions.filter((event) => event.event === "start" && event.kind === "shared-routine")).toHaveLength(1)
-		expect(Math.max(...executions.filter((event) => event.event === "start").map((event) => event.active))).toBe(1)
-		expect(executions.map((event) => event.event)).toEqual(["start", "end", "start", "end", "start", "end"])
+		expect(executions).toHaveLength(4)
+		expect(
+			executions
+				.filter((event) => event.event === "start")
+				.map((event) => event.kind)
+				.sort(),
+		).toEqual(["focused-spec", "focused-standards"])
+		expect(executions.filter((event) => event.event === "start").every((event) => event.home === f?.homeDir)).toBe(true)
+		expect(executions.filter((event) => event.event === "start").every((event) => event.active >= 1)).toBe(true)
 	} finally {
 		if (f) await cleanup(f.tempRoot, f.fake)
 		rmSync(root, { recursive: true, force: true })
@@ -508,14 +602,14 @@ for (const withFinding of [false, true] as const) {
 	})
 }
 
-it("TERM followed by KILL stops every reviewer process in Kimchi's process group", { timeout: 30_000 }, async () => {
+it("TERM cleanup stops every reviewer command descendant", { timeout: 30_000 }, async () => {
 	const commandScripts: FakeResponseScript[] = [
 		{
 			match: (request) => JSON.stringify(request.body).includes("REVIEW_LENS spec"),
 			toolCalls: [
 				{
 					id: "call_slow_review_command",
-					function: { name: "run_review_command", arguments: "" },
+					function: { name: "bash", arguments: "" },
 				},
 			],
 		},
@@ -532,20 +626,19 @@ it("TERM followed by KILL stops every reviewer process in Kimchi's process group
 	if (!call) throw new Error("Missing slow-command fixture call")
 	call.function.arguments = JSON.stringify({
 		command: `${process.execPath} ${script} ${started} ${survived}`,
-		cwd: ".",
-		intended_check: "keep one command in flight until the process-group watchdog fires",
 	})
 	try {
-		const running = runPrint(f.homeDir, `/review --manifest ${f.manifestPath} --lens spec`, f.directories)
+		const running = runPrint(f.homeDir, `/review --manifest ${f.manifestPath} --lens spec`, f.directories, {
+			submitGraceMs: 250,
+		})
 		await waitForProbe(() => existsSync(started), "the reviewer command to start")
 		signalGroup(running.child, "SIGTERM")
-		await new Promise((resolvePromise) => setTimeout(resolvePromise, 100))
-		signalGroup(running.child, "SIGKILL")
 		const result = await running.done
 		expect(result.timedOut).toBe(false)
+		expect(result.code).toBe(143)
 		await new Promise((resolvePromise) => setTimeout(resolvePromise, 1_250))
 		expect(existsSync(started)).toBe(true)
-		expect(existsSync(survived), "the command survived TERM+KILL and wrote its marker").toBe(false)
+		expect(existsSync(survived), "a command descendant survived TERM cleanup and wrote its marker").toBe(false)
 	} finally {
 		await cleanup(f.tempRoot, f.fake)
 	}
@@ -556,11 +649,13 @@ it.skipIf(process.platform === "win32")(
 	{ timeout: 45_000 },
 	async () => {
 		const root = mkdtempSync(join(tmpdir(), "review-kill-worktrees-"))
-		const started = join(root, "base-command-started")
+		const started = join(root, "review-command-started")
+		const commandPid = join(root, "review-command.pid")
+		const grandchildPid = join(root, "review-grandchild.pid")
 		const script = join(root, "held-command.mjs")
 		writeFileSync(
 			script,
-			`import { spawn } from "node:child_process"\nimport { writeFileSync } from "node:fs"\nconst child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" })\nchild.unref()\nwriteFileSync(process.argv[2], "started")\nsetInterval(() => {}, 1000)\n`,
+			`import { spawn } from "node:child_process"\nimport { writeFileSync } from "node:fs"\nconst child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" })\nchild.unref()\nwriteFileSync(process.argv[2], "started")\nwriteFileSync(process.argv[3], String(process.pid))\nwriteFileSync(process.argv[4], String(child.pid))\nsetInterval(() => {}, 1000)\n`,
 		)
 		const scripts: FakeResponseScript[] = [
 			{
@@ -569,14 +664,11 @@ it.skipIf(process.platform === "win32")(
 					!JSON.stringify(request.body).includes('"role":"tool"'),
 				toolCalls: [
 					{
-						id: "call_base_command",
+						id: "call_held_command",
 						function: {
-							name: "run_review_command",
+							name: "bash",
 							arguments: JSON.stringify({
-								command: `${process.execPath} ${script} ${started}`,
-								cwd: ".",
-								revision: "base",
-								intended_check: "hold the real base worktree until the hard kill",
+								command: `${process.execPath} ${script} ${started} ${commandPid} ${grandchildPid}`,
 							}),
 						},
 					},
@@ -591,7 +683,7 @@ it.skipIf(process.platform === "win32")(
 				timeoutMs: 30_000,
 				worktreeTempDir: f.homeDir,
 			})
-			await waitForProbe(() => existsSync(started), "the base-revision reviewer command to start")
+			await waitForProbe(() => existsSync(started), "the reviewer command to start")
 			signalGroup(running.child, "SIGKILL")
 			const killed = await running.done
 			expect(killed.signal).toBe("SIGKILL")
@@ -607,7 +699,7 @@ it.skipIf(process.platform === "win32")(
 				worktrees: Array<{ path: string }>
 			}
 			expect(manifest.ownerPid).toBe(running.child.pid)
-			expect(manifest.worktrees).toHaveLength(2)
+			expect(manifest.worktrees).toHaveLength(2) // orchestrator + spec
 			const paths = manifest.worktrees.map((entry) => entry.path)
 			const registrationsBefore = execFileSync("git", ["-C", f.checkout, "worktree", "list", "--porcelain"], {
 				encoding: "utf8",
@@ -638,6 +730,12 @@ it.skipIf(process.platform === "win32")(
 				),
 			).toBe("")
 		} finally {
+			for (const path of [commandPid, grandchildPid]) {
+				if (!existsSync(path)) continue
+				try {
+					process.kill(Number(readFileSync(path, "utf8")), "SIGKILL")
+				} catch {}
+			}
 			if (running && running.child.exitCode === null && running.child.signalCode === null) {
 				try {
 					signalGroup(running.child, "SIGKILL")

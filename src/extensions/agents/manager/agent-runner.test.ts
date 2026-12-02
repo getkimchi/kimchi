@@ -153,6 +153,11 @@ vi.mock("../../auto-model/index.js", () => ({
 	createAutoModelRoutingExtension: vi.fn(() => () => {}),
 }))
 
+vi.mock("../../response-recovery.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../../response-recovery.js")>()
+	return { ...actual, createResponseRecoveryExtension: vi.fn(actual.createResponseRecoveryExtension) }
+})
+
 // Partial mocks: real extension behaviour with an identity spy on top, so the
 // buildInlineExtensionFactories composition tests can assert factory wiring
 // without changing what the factories do.
@@ -163,6 +168,11 @@ vi.mock("../../work-attribution.js", async (importOriginal) => {
 vi.mock("../subagent-bash-clamp.js", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../subagent-bash-clamp.js")>()
 	return { ...actual, createSubagentBashClampExtension: vi.fn(actual.createSubagentBashClampExtension) }
+})
+// Real loader with a spy on top, so one test can make the import fail.
+vi.mock("./permissions-loader.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./permissions-loader.js")>()
+	return { ...actual, loadPermissionsModule: vi.fn(actual.loadPermissionsModule) }
 })
 vi.mock("../worker-report.js", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../worker-report.js")>()
@@ -204,6 +214,7 @@ import { createKimchiMcpAdapterExtension } from "../../mcp/index.js"
 import { buildRoleGuidelinesSection } from "../../orchestration/model-registry/guidelines/guidelines-resolver.js"
 import { loadProjectContextFiles } from "../../prompt-construction/context-files.js"
 import requestTimingExtension from "../../request-timing.js"
+import { createResponseRecoveryExtension } from "../../response-recovery.js"
 import telemetryExtension from "../../telemetry/index.js"
 import { createInteractiveTimeBudget } from "../interactive-time-budget.js"
 import { getAgentConfig, getConfig, getToolNamesForType } from "../personas/agent-types.js"
@@ -221,6 +232,7 @@ import {
 } from "./agent-runner.js"
 import { registerAgentWorkerSessionAdapter } from "./agent-worker-session.js"
 import { PARENT_SESSION_ID_ENV_KEY } from "./constants.js"
+import { loadPermissionsModule } from "./permissions-loader.js"
 import { formatRunResultText } from "./result-text.js"
 
 const mockCreateAgentSession = vi.mocked(createAgentSession)
@@ -232,6 +244,7 @@ const mockBuildAgentPrompt = vi.mocked(buildAgentPrompt)
 const mockScanBriefSkills = vi.mocked(scanBriefSkills)
 const mockBuildRoleGuidelinesSection = vi.mocked(buildRoleGuidelinesSection)
 const mockCreateAutoModelRoutingExtension = vi.mocked(createAutoModelRoutingExtension)
+const mockCreateResponseRecoveryExtension = vi.mocked(createResponseRecoveryExtension)
 const mockDefaultResourceLoader = vi.mocked(DefaultResourceLoader)
 const mockTelemetryExtension = vi.mocked(telemetryExtension)
 const mockReadTelemetryConfig = vi.mocked(readTelemetryConfig)
@@ -241,6 +254,7 @@ const mockCreateWorkAttributionExtension = vi.mocked(createWorkAttributionExtens
 const mockCreateWorkerReportExtension = vi.mocked(createWorkerReportExtension)
 const mockCreateWorkerPermissionsExtension = vi.mocked(createWorkerPermissionsExtension)
 const mockGetPermissionsExtensionOptions = vi.mocked(getPermissionsExtensionOptions)
+const mockLoadPermissionsModule = vi.mocked(loadPermissionsModule)
 const mockCreateSubagentBashClampExtension = vi.mocked(createSubagentBashClampExtension)
 const mockCreateKimchiMcpAdapterExtension = vi.mocked(createKimchiMcpAdapterExtension)
 
@@ -465,7 +479,7 @@ describe("runAgent — telemetry extension", () => {
 		const ctorArg = mockDefaultResourceLoader.mock.calls[0]?.[0]
 		expect(ctorArg).toHaveProperty("extensionFactories")
 		expect(Array.isArray(ctorArg?.extensionFactories)).toBe(true)
-		expect(ctorArg?.extensionFactories).toHaveLength(7)
+		expect(ctorArg?.extensionFactories).toHaveLength(8)
 		expect(ctorArg?.extensionFactories).toContain(codexCorrelationExtension)
 		expect(ctorArg?.extensionFactories).not.toContain(dapExtension)
 		expect(mockReadTelemetryConfig).toHaveBeenCalled()
@@ -527,6 +541,20 @@ describe("runAgent — telemetry extension", () => {
 				pi: pi as unknown as RunOptions["pi"],
 			}),
 		).rejects.toThrow("gate initialization failed")
+		expect(mockDefaultResourceLoader).not.toHaveBeenCalled()
+		expect(mockCreateAgentSession).not.toHaveBeenCalled()
+	})
+
+	it("fails before loader initialization when the permissions module cannot be loaded", async () => {
+		mockLoadPermissionsModule.mockRejectedValueOnce(new Error("permissions import failed"))
+
+		await expect(
+			runAgent(ctx as unknown as Parameters<typeof runAgent>[0], "General-Purpose", "do something", {
+				pi: pi as unknown as RunOptions["pi"],
+			}),
+		).rejects.toThrow("permissions import failed")
+		expect(mockLoadPermissionsModule).toHaveBeenCalledTimes(1)
+		expect(mockCreateWorkerPermissionsExtension).not.toHaveBeenCalled()
 		expect(mockDefaultResourceLoader).not.toHaveBeenCalled()
 		expect(mockCreateAgentSession).not.toHaveBeenCalled()
 	})
@@ -623,7 +651,7 @@ describe("runAgent — telemetry extension", () => {
 		const ctorArg = mockDefaultResourceLoader.mock.calls[0]?.[0]
 		expect(ctorArg).toHaveProperty("extensionFactories")
 		expect(Array.isArray(ctorArg?.extensionFactories)).toBe(true)
-		expect(ctorArg?.extensionFactories).toHaveLength(7)
+		expect(ctorArg?.extensionFactories).toHaveLength(8)
 		expect(ctorArg?.extensionFactories).not.toContain(dapExtension)
 		expect(mockReadTelemetryConfig).toHaveBeenCalled()
 		expect(mockTelemetryExtension).toHaveBeenCalledWith(mockReadTelemetryConfig.mock.results[0].value)
@@ -681,7 +709,7 @@ describe("runAgent — telemetry extension", () => {
 		})
 
 		const ctorArg = mockDefaultResourceLoader.mock.calls[0]?.[0]
-		expect(ctorArg?.extensionFactories).toHaveLength(8)
+		expect(ctorArg?.extensionFactories).toHaveLength(9)
 		expect(ctorArg?.extensionFactories).toContain(dapExtension)
 		// The debug tool names must flow into the child session's tool allowlist so the
 		// SDK activates them once the dap extension registers them on session_start.
@@ -739,10 +767,10 @@ describe("runAgent — telemetry extension", () => {
 		const loaderOptions = mockDefaultResourceLoader.mock.calls[0]?.[0]
 		expect(loaderOptions?.noExtensions).toBe(true)
 		expect(loaderOptions?.noSkills).toBe(true)
-		// Six host-installed factories plus the worker permission gate: no web
+		// Seven host-installed factories plus the worker permission gate: no web
 		// or MCP factories, and no caller-provided inline factories in this
 		// focused profile run.
-		expect(loaderOptions?.extensionFactories).toHaveLength(7)
+		expect(loaderOptions?.extensionFactories).toHaveLength(8)
 		expect(mockScanBriefSkills).not.toHaveBeenCalled()
 		expect(mockCreateKimchiMcpAdapterExtension).not.toHaveBeenCalled()
 	})
@@ -801,10 +829,10 @@ describe("runAgent — telemetry extension", () => {
 
 		const linkedLoaderOptions = mockDefaultResourceLoader.mock.calls[0]?.[0]
 		const ordinaryLoaderOptions = mockDefaultResourceLoader.mock.calls[1]?.[0]
-		// Counts include the two bundled web-tool factories appended after the
+		// Counts include recovery and the two bundled web-tool factories appended after the
 		// builder's list (extensions: true → inherited via registration).
-		expect(linkedLoaderOptions?.extensionFactories).toHaveLength(11)
-		expect(ordinaryLoaderOptions?.extensionFactories).toHaveLength(10)
+		expect(linkedLoaderOptions?.extensionFactories).toHaveLength(12)
+		expect(ordinaryLoaderOptions?.extensionFactories).toHaveLength(11)
 		expect(linkedSession.setActiveToolsByName).toHaveBeenCalledWith(["submit_agent_report"])
 		expect(ordinarySession.setActiveToolsByName).toHaveBeenCalledWith([])
 	})
@@ -992,16 +1020,25 @@ describe("runAgent — telemetry extension", () => {
 
 	it("stops a session after a caller-accepted terminal tool, but not after a rejected call", async () => {
 		const abortSpy = vi.fn()
+		const toolResults: unknown[] = []
 		let accepted = false
 		const session = makeFakeSession({
 			abortSpy,
 			emitUsage: false,
 			promptAction: async (emit) => {
-				emit({ type: "tool_execution_end", toolName: "submit_verdict" })
+				emit({
+					type: "tool_execution_end",
+					toolName: "submit_verdict",
+					result: { details: { accepted: false } },
+				})
 				await new Promise<void>((resolve) => queueMicrotask(() => resolve()))
 				expect(abortSpy).not.toHaveBeenCalled()
 				accepted = true
-				emit({ type: "tool_execution_end", toolName: "submit_verdict" })
+				emit({
+					type: "tool_execution_end",
+					toolName: "submit_verdict",
+					result: { details: { accepted: true } },
+				})
 				await new Promise<void>((resolve) => queueMicrotask(() => resolve()))
 			},
 		})
@@ -1015,10 +1052,15 @@ describe("runAgent — telemetry extension", () => {
 		const result = await runAgent(ctx as unknown as Parameters<typeof runAgent>[0], "General-Purpose", "verify", {
 			pi: pi as unknown as RunOptions["pi"],
 			shouldTerminateAfterTool: (toolName) => toolName === "submit_verdict" && accepted,
+			onToolActivity: (activity) => {
+				if (activity.status === "completed") toolResults.push(activity.rawOutput)
+			},
 		})
 
 		expect(abortSpy).toHaveBeenCalledOnce()
 		expect(result.aborted).toBe(false)
+		expect(result.acceptedTermination).toBe(true)
+		expect(toolResults).toEqual([{ details: { accepted: false } }, { details: { accepted: true } }])
 	})
 
 	it("emits session_shutdown after prompt completes so telemetry flushes and timers are cleared", async () => {
@@ -1276,12 +1318,12 @@ describe("runAgent — tokenBudget forwarding", () => {
 		expect(result.abortReason).toBe("token_budget")
 	})
 
-	it("reconciles final session stats against the current post-compaction window", async () => {
+	it("reconciles only unobserved compaction usage against lifetime session stats", async () => {
 		const abortSpy = vi.fn()
 		const usageEvents: Array<{ input: number; output: number; cacheRead: number; cacheWrite: number }> = []
 		const session = makeFakeSession({
 			abortSpy,
-			statsTokens: { input: 1_000, output: 500, cacheRead: 0, cacheWrite: 0 },
+			statsTokens: { input: 10_000, output: 1_500, cacheRead: 0, cacheWrite: 0 },
 			events: [
 				{
 					type: "message_end",
@@ -1320,6 +1362,156 @@ describe("runAgent — tokenBudget forwarding", () => {
 		])
 		expect(result.aborted).toBe(true)
 		expect(result.abortReason).toBe("token_budget")
+	})
+
+	it("keeps per-model lifetime usage across compaction and a model switch", async () => {
+		const usageEvents: Array<{ input: number; output: number; cacheRead: number; cacheWrite: number }> = []
+		const session = makeFakeSession({
+			statsTokens: { input: 11_500, output: 1_550, cacheRead: 550, cacheWrite: 65 },
+			events: [
+				{
+					type: "message_end",
+					message: {
+						role: "assistant",
+						provider: "provider-a",
+						model: "model-a",
+						usage: { input: 9_000, output: 1_000, cacheRead: 300, cacheWrite: 40 },
+					},
+				},
+				{
+					type: "compaction_end",
+					aborted: false,
+					reason: "threshold",
+					result: { tokensBefore: 10_000 },
+				},
+				{
+					type: "message_end",
+					message: {
+						role: "assistant",
+						provider: "provider-b",
+						model: "model-b",
+						usage: { input: 2_000, output: 100, cacheRead: 200, cacheWrite: 20 },
+					},
+				},
+				{ type: "turn_end" },
+			],
+		})
+		// getSessionStats sums every entry, including pre-compaction model-A usage.
+		;(session.messages as unknown[]).push({
+			role: "assistant",
+			provider: "provider-b",
+			model: "model-b",
+			content: [],
+			usage: { input: 2_000, output: 100, cacheRead: 200, cacheWrite: 20 },
+			stopReason: "stop",
+		})
+		mockCreateAgentSession.mockResolvedValue({
+			session: session as unknown as Awaited<ReturnType<typeof createAgentSession>>["session"],
+			extensionsResult: { extensions: [], tools: [] } as unknown as Awaited<
+				ReturnType<typeof createAgentSession>
+			>["extensionsResult"],
+		})
+
+		const result = await runAgent(ctx as unknown as Parameters<typeof runAgent>[0], "General-Purpose", "do something", {
+			pi: pi as unknown as RunOptions["pi"],
+			onAssistantUsage: (usage) => usageEvents.push(usage),
+		})
+
+		expect(usageEvents).toEqual([
+			{ input: 9_000, output: 1_000, cacheRead: 300, cacheWrite: 40 },
+			{ input: 2_000, output: 100, cacheRead: 200, cacheWrite: 20 },
+			{ input: 500, output: 450, cacheRead: 50, cacheWrite: 5 },
+		])
+		expect(result.modelUsage).toEqual([
+			{
+				provider: "provider-a",
+				model: "model-a",
+				usage: { input: 9_000, output: 1_000, cacheRead: 300, cacheWrite: 40 },
+			},
+			{
+				provider: "provider-b",
+				model: "model-b",
+				usage: { input: 2_500, output: 550, cacheRead: 250, cacheWrite: 25 },
+			},
+		])
+	})
+
+	it("does not count pre-compaction usage twice", async () => {
+		const A = { input: 9_000, output: 1_000, cacheRead: 300, cacheWrite: 40 }
+		const B = { input: 2_000, output: 100, cacheRead: 200, cacheWrite: 20 }
+		const session = makeFakeSession({
+			statsTokens: { input: 11_000, output: 1_100, cacheRead: 500, cacheWrite: 60 },
+			events: [
+				{ type: "message_end", message: { role: "assistant", provider: "pa", model: "ma", usage: A } },
+				{ type: "compaction_end", aborted: false, reason: "threshold", result: { tokensBefore: 10_000 } },
+				{ type: "message_end", message: { role: "assistant", provider: "pb", model: "mb", usage: B } },
+				{ type: "turn_end" },
+			],
+		})
+		mockCreateAgentSession.mockResolvedValue({
+			session: session as unknown as Awaited<ReturnType<typeof createAgentSession>>["session"],
+			extensionsResult: { extensions: [], tools: [] } as unknown as Awaited<
+				ReturnType<typeof createAgentSession>
+			>["extensionsResult"],
+		})
+		const usageEvents: unknown[] = []
+		const result = await runAgent(ctx as unknown as Parameters<typeof runAgent>[0], "General-Purpose", "x", {
+			pi: pi as unknown as RunOptions["pi"],
+			onAssistantUsage: (usage) => usageEvents.push(usage),
+		})
+		expect(result.modelUsage).toEqual([
+			{ provider: "pa", model: "ma", usage: A },
+			{ provider: "pb", model: "mb", usage: B },
+		])
+		expect(usageEvents).toEqual([A, B])
+	})
+
+	it("reports only new usage when a persisted session has prior-attempt totals", async () => {
+		const priorUsage = { input: 700, output: 80, cacheRead: 60, cacheWrite: 6 }
+		const currentUsage = { input: 200, output: 30, cacheRead: 20, cacheWrite: 2 }
+		const statsTokens = { ...priorUsage }
+		const session = makeFakeSession({
+			statsTokens,
+			promptAction: async (emit) => {
+				statsTokens.input = priorUsage.input + currentUsage.input
+				statsTokens.output = priorUsage.output + currentUsage.output
+				statsTokens.cacheRead = priorUsage.cacheRead + currentUsage.cacheRead
+				statsTokens.cacheWrite = priorUsage.cacheWrite + currentUsage.cacheWrite
+				emit({
+					type: "message_end",
+					message: {
+						role: "assistant",
+						provider: "provider-current",
+						model: "model-current",
+						usage: currentUsage,
+					},
+				})
+				emit({ type: "turn_end" })
+			},
+		})
+		mockCreateAgentSession.mockResolvedValue({
+			session: session as unknown as Awaited<ReturnType<typeof createAgentSession>>["session"],
+			extensionsResult: { extensions: [], tools: [] } as unknown as Awaited<
+				ReturnType<typeof createAgentSession>
+			>["extensionsResult"],
+		})
+		const onAssistantUsage = vi.fn()
+
+		const result = await runAgent(ctx as unknown as Parameters<typeof runAgent>[0], "General-Purpose", "do something", {
+			pi: pi as unknown as RunOptions["pi"],
+			sessionFile: join(attributionDir, "existing-session.jsonl"),
+			onAssistantUsage,
+		})
+
+		expect(onAssistantUsage).toHaveBeenCalledOnce()
+		expect(onAssistantUsage).toHaveBeenCalledWith(currentUsage)
+		expect(result.modelUsage).toEqual([
+			{
+				provider: "provider-current",
+				model: "model-current",
+				usage: currentUsage,
+			},
+		])
 	})
 
 	it("does NOT abort when token usage stays below tokenBudget", async () => {
@@ -1564,6 +1756,28 @@ describe("runAgent — token_budget tool skip (R2)", () => {
 		await resumeAgent(session as unknown as AgentSession, "continue", {})
 
 		expect(emitSpy).toHaveBeenCalledWith({ type: "session_start", reason: "resume" })
+	})
+
+	it("resumeAgent: applies an active-tool allowlist after extensions restart", async () => {
+		const lifecycle: string[] = []
+		const session = {
+			subscribe: vi.fn(() => () => {}),
+			abort: vi.fn(),
+			steer: vi.fn(),
+			messages: [],
+			extensionRunner: { emit: vi.fn(async () => lifecycle.push("session_start")) },
+			setActiveToolsByName: vi.fn((names: string[]) => lifecycle.push(`tools:${names.join(",")}`)),
+			getSessionStats: vi.fn().mockReturnValue({
+				tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			}),
+			prompt: vi.fn(async () => lifecycle.push("prompt")),
+		}
+
+		await resumeAgent(session as unknown as AgentSession, "submit findings", {
+			activeToolNames: ["submit_finding", "submit_summary"],
+		})
+
+		expect(lifecycle).toEqual(["session_start", "tools:submit_finding,submit_summary", "prompt"])
 	})
 
 	it("resumeAgent: restores the owning worker's host before its resume lifecycle", async () => {
@@ -3367,6 +3581,29 @@ describe("resumeAgent — inactivity steering", () => {
 		expect(result.aborted).toBe(false)
 	})
 
+	it("subtracts prior session usage when reconciling a resumed turn", async () => {
+		const priorUsage = { input: 700, output: 80, cacheRead: 60, cacheWrite: 6 }
+		const resumedUsage = { input: 200, output: 30, cacheRead: 20, cacheWrite: 2 }
+		const statsTokens = { ...priorUsage }
+		const session = makeFakeSession({
+			emitUsage: false,
+			statsTokens,
+			promptAction: async () => {
+				statsTokens.input = priorUsage.input + resumedUsage.input
+				statsTokens.output = priorUsage.output + resumedUsage.output
+				statsTokens.cacheRead = priorUsage.cacheRead + resumedUsage.cacheRead
+				statsTokens.cacheWrite = priorUsage.cacheWrite + resumedUsage.cacheWrite
+			},
+		})
+		const onAssistantUsage = vi.fn()
+
+		const result = await resumeAgent(session as unknown as AgentSession, "resume prompt", { onAssistantUsage })
+
+		expect(onAssistantUsage).toHaveBeenCalledOnce()
+		expect(onAssistantUsage).toHaveBeenCalledWith(resumedUsage)
+		expect(result.modelUsage).toEqual([])
+	})
+
 	it("charges resume usage from final session stats when message usage is missing", async () => {
 		const { resumeAgent } = await import("./agent-runner.js")
 		const onAssistantUsage = vi.fn()
@@ -3529,6 +3766,7 @@ describe("buildInlineExtensionFactories", () => {
 			requestTimingExtension,
 			autoRoutingFactory,
 			expect.any(Function), // auto-model prompt rebuild
+			mockCreateResponseRecoveryExtension.mock.results[0].value,
 			clampFactory,
 			infrastructureBreakerExtension,
 			codexCorrelationExtension,
@@ -3540,6 +3778,7 @@ describe("buildInlineExtensionFactories", () => {
 		expect(mockReadTelemetryConfig).toHaveBeenCalledTimes(1)
 		expect(mockTelemetryExtension).toHaveBeenCalledWith(mockReadTelemetryConfig.mock.results[0].value)
 		expect(mockCreateWorkAttributionExtension).toHaveBeenCalledWith("work-1", segment)
+		expect(mockCreateResponseRecoveryExtension).toHaveBeenCalledWith({ headlessNotices: "suppress" })
 		expect(mockCreateSubagentBashClampExtension).toHaveBeenCalledWith(
 			900,
 			expect.any(Number),
@@ -3554,11 +3793,11 @@ describe("buildInlineExtensionFactories", () => {
 		expect(mockCreateWorkAttributionExtension).toHaveBeenCalledTimes(1)
 		expect(mockCreateWorkAttributionExtension).toHaveBeenCalledWith(null, undefined)
 		const attributionFactory = mockCreateWorkAttributionExtension.mock.results[0].value
-		expect(enabled).toHaveLength(8)
+		expect(enabled).toHaveLength(9)
 		expect(enabled).toContain(attributionFactory)
 
 		const disabled = buildInlineExtensionFactories(makeDeps({ costPerPrEnabled: false }))
-		expect(disabled).toHaveLength(7)
+		expect(disabled).toHaveLength(8)
 		expect(disabled).not.toContain(attributionFactory)
 	})
 
@@ -3585,13 +3824,13 @@ describe("buildInlineExtensionFactories", () => {
 		const routed = buildInlineExtensionFactories(makeDeps({ model: AUTO_MODEL }))
 		expect(mockCreateAutoModelRoutingExtension).toHaveBeenCalledWith()
 		expect(routed).toContain(autoRoutingFactory)
-		expect(routed).toHaveLength(9)
+		expect(routed).toHaveLength(10)
 
 		mockCreateAutoModelRoutingExtension.mockClear()
 		const concrete = buildInlineExtensionFactories(makeDeps({ model: CONCRETE_MODEL }))
 		expect(mockCreateAutoModelRoutingExtension).not.toHaveBeenCalled()
 		expect(concrete).not.toContain(autoRoutingFactory)
-		expect(concrete).toHaveLength(7)
+		expect(concrete).toHaveLength(8)
 	})
 
 	it("registers the dap extension exactly when shouldRegisterDapForTools admits the tool names", () => {
@@ -3648,7 +3887,7 @@ describe("buildInlineExtensionFactories", () => {
 		const factories = buildInlineExtensionFactories(makeDeps({ mcpAppsEnabled: false }))
 
 		expect(mockCreateKimchiMcpAdapterExtension).not.toHaveBeenCalled()
-		expect(factories).toHaveLength(6)
+		expect(factories).toHaveLength(7)
 	})
 
 	it("omits the MCP adapter factory for allowlists that exclude MCP", () => {
@@ -3656,21 +3895,21 @@ describe("buildInlineExtensionFactories", () => {
 		// servers) only to filter its tool out afterwards.
 		const unrelated = buildInlineExtensionFactories(makeDeps({ effectiveExtensions: ["unrelated"] }))
 		expect(mockCreateKimchiMcpAdapterExtension).not.toHaveBeenCalled()
-		expect(unrelated).toHaveLength(6) // core factories + lazy worker permission gate
+		expect(unrelated).toHaveLength(7) // core factories + lazy worker permission gate
 
 		// The worker-report edge: workerReport + extensions:false resolves to
 		// [], which no longer registers the adapter either.
 		mockCreateKimchiMcpAdapterExtension.mockClear()
 		const emptyArray = buildInlineExtensionFactories(makeDeps({ effectiveExtensions: [] }))
 		expect(mockCreateKimchiMcpAdapterExtension).not.toHaveBeenCalled()
-		expect(emptyArray).toHaveLength(6)
+		expect(emptyArray).toHaveLength(7)
 	})
 
 	it("omits the MCP adapter factory for isolated children (effectiveExtensions false)", () => {
 		const factories = buildInlineExtensionFactories(makeDeps({ effectiveExtensions: false }))
 
 		expect(mockCreateKimchiMcpAdapterExtension).not.toHaveBeenCalled()
-		expect(factories).toHaveLength(6) // core factories + lazy worker permission gate
+		expect(factories).toHaveLength(7) // core factories + lazy worker permission gate
 	})
 
 	it("passes the effective cwd to the MCP adapter factory", () => {

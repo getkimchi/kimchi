@@ -16,7 +16,12 @@ export {
 	readReviewManifest,
 	validateReviewManifest,
 } from "./manifest.js"
-export { readTrustedReviewSettings } from "./settings.js"
+export {
+	decideReviewTrust,
+	type ResolvedReviewTrust,
+	type ReviewRepositoryRelation,
+	type ReviewTargetTrust,
+} from "./trust.js"
 
 export function isReviewCommandEnabled(options: { experimental: boolean; review: boolean; print: boolean }): boolean {
 	return options.experimental || (options.review && options.print)
@@ -44,7 +49,10 @@ export default function reviewCommandExtension(pi: ExtensionAPI): void {
 		description:
 			"Review a pinned working-tree or branch comparison with a configurable panel; print JSON sessions accept --manifest and resumed wrap-up",
 		handler: async (args, ctx) => {
-			await runReviewCommand(args, ctx, pi, { resumed, allowLocal: experimental })
+			await runReviewCommand(args, ctx, pi, {
+				resumed,
+				allowLocal: experimental || isPrintModeEnabled(),
+			})
 		},
 	})
 }

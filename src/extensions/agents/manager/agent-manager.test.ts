@@ -162,6 +162,24 @@ describe("AgentManager", () => {
 		await record?.promise
 	})
 
+	it("notifies queued aborts without routing them through run completion", () => {
+		const onQueuedAbort = vi.fn()
+		const onComplete = vi.fn()
+		manager = new AgentManager(onComplete, 0, undefined, undefined, undefined, undefined, onQueuedAbort)
+		const first = manager.spawn(fakePi(), fakeCtx(), "Explore", "first", {
+			description: "first",
+			isBackground: true,
+		})
+		expect(manager.abort(first)).toBe(true)
+		expect(onQueuedAbort).toHaveBeenCalledWith(expect.objectContaining({ id: first, status: "stopped" }))
+		expect(onComplete).not.toHaveBeenCalled()
+
+		manager.spawn(fakePi(), fakeCtx(), "Explore", "second", { description: "second", isBackground: true })
+		expect(manager.abortAll()).toBe(1)
+		expect(onQueuedAbort).toHaveBeenCalledTimes(2)
+		expect(onComplete).not.toHaveBeenCalled()
+	})
+
 	it("marks a run as aborted when runAgent reports an abort", async () => {
 		mockRunAgent.mockResolvedValueOnce({
 			responseText: "partial output",
@@ -1397,7 +1415,11 @@ describe("AgentManager remote stale-session resilience", () => {
 			remote: true,
 		})
 		expect(record.status).toBe("completed")
-		expect(deleteRemoteSession).toHaveBeenCalledWith(expect.anything(), "test-key", expect.anything())
+		expect(deleteRemoteSession).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ token: "test-key" }),
+			expect.anything(),
+		)
 	})
 
 	it("completes with the captured session facts when the ctx goes stale mid workspace lookup", async () => {
@@ -1772,8 +1794,8 @@ describe("AgentManager git-intent baseline capture", () => {
 		mockResolveSandboxGitConnection.mockResolvedValue({
 			host: META.host,
 			remoteUser: "sandbox",
-			authToken: "tok",
 			cwd: META.cwd,
+			credentials: { token: "tok" },
 		})
 		if (opts?.captureError) {
 			mockCaptureBaseline.mockRejectedValue(new Error("ssh unreachable"))
@@ -1815,7 +1837,7 @@ describe("AgentManager git-intent baseline capture", () => {
 
 		expect(mockResolveSandboxGitConnection).toHaveBeenCalledWith(
 			META,
-			"test-key",
+			expect.objectContaining({ token: "test-key" }),
 			expect.objectContaining({ endpoint: undefined }),
 		)
 		expect(mockCaptureBaseline).toHaveBeenCalledTimes(1)
@@ -1946,7 +1968,7 @@ describe("AgentManager steer continuation", () => {
 		expect(record.result).toBe("steered result")
 		expect(mockContinueRemoteAgent).toHaveBeenCalledTimes(1)
 		expect(mockContinueRemoteAgent.mock.calls[0]?.[0]).toMatchObject({
-			apiKey: "test-key",
+			credentials: expect.objectContaining({ token: "test-key" }),
 			prompt: "steer prompt text",
 			acpSessionId: "acp-9",
 			remoteSession: CONTINUE_META,

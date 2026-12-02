@@ -1,13 +1,17 @@
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
+import type { FakeResponseScript } from "../tui/support/fake-openai-server.js"
 import {
 	createReviewInterruptionFixture,
 	git,
 	REVIEW_VALUE_FILE,
 	type ReviewInterruptionFixture,
 	reviewInterruptionResponseScript,
+	reviewOrchestratorResponseScripts,
 	reviewResponseScripts,
+	reviewStaticExecutionProbe,
+	reviewStaticExecutionResponse,
 	seedReviewRepository,
 } from "../tui/support/review-fixture.js"
 import { type AcpFixture, STARTUP_TIMEOUT_MS, startAcpFixture } from "./support/acp-fixture.js"
@@ -68,10 +72,8 @@ describe("ACP review command", () => {
 				expect(messages).toContain("spec (Selected with --lens.)")
 				expect(messages).toContain("Effective concurrency: 1")
 				if (scenario.finding) {
-					expect(messages).toContain("WARNING value.ts:2")
-					expect(messages).toContain(
-						"The new export changes behavior without a guard; revision head inspection confirmed it.",
-					)
+					expect(messages).toContain("P1 value.ts:2")
+					expect(messages).toContain("New export changes behavior without a guard")
 				} else {
 					expect(messages).toContain("No findings.")
 				}
@@ -115,6 +117,11 @@ describe("ACP review command", () => {
 			})
 			const sessionId = await newSession(fixture, fixture.workDir)
 			await prompt(fixture, sessionId, "/review")
+			// Prompt completion does not wait for fire-and-forget UI notifications.
+			await waitFor(
+				() => JSON.stringify(fixture?.client.extNotifications ?? []),
+				(notifications) => notifications.includes("/review working-tree [--fetch]"),
+			)
 			expect(JSON.stringify(fixture.client.extNotifications)).toContain("/review working-tree [--fetch]")
 			expect(fixture.client.permissionRequests).toHaveLength(0)
 			expect(fixture.client.elicitationRequests).toHaveLength(0)
@@ -161,6 +168,40 @@ describe("ACP review command", () => {
 	)
 
 	it(
+		"stops without starting a review when ACP trust selection is cancelled without elicitation",
+		async () => {
+			let marker = ""
+			let command = ""
+			const responses: FakeResponseScript[] = [reviewStaticExecutionResponse(() => command), ...reviewResponseScripts()]
+			fixture = await startAcpFixture({
+				artifactName: "acp-review-command-trust-prompt-cancelled",
+				responses,
+				seedHome: (homeDir, workDir) => {
+					const probe = reviewStaticExecutionProbe(homeDir)
+					marker = probe.marker
+					command = probe.command
+					seedReviewRepository(workDir)
+					mkdirSync(join(workDir, ".kimchi"), { recursive: true })
+					writeFileSync(join(workDir, ".kimchi", "config.json"), "{}")
+				},
+				extraArgs: ENABLED_REVIEW_ARGS,
+			})
+			const sessionId = await newSession(fixture, fixture.workDir)
+			fixture.client.answerNextPermissionWith({ outcome: { outcome: "cancelled" } })
+			const response = await prompt(fixture, sessionId, "/review working-tree --lens spec")
+			expect(response.stopReason).not.toBe("TIMEOUT")
+			expect(existsSync(marker)).toBe(false)
+			expect(fixture.client.elicitationRequests).toHaveLength(0)
+			expect(fixture.client.permissionRequests.length).toBeGreaterThan(0)
+			const runsRoot = join(fixture.workDir, ".kimchi", "review-output", "runs")
+			expect(existsSync(runsRoot)).toBe(false)
+			expect(JSON.stringify(fixture.client.extNotifications)).toContain("Review cancelled.")
+			expect(JSON.stringify(fixture.client.extNotifications)).not.toContain("Review partial:")
+		},
+		STARTUP_TIMEOUT_MS + 60_000,
+	)
+
+	it(
 		"cancels an in-flight reviewer command, finalizes partial coverage, and cleans all resources",
 		async () => {
 			let interruption: ReviewInterruptionFixture | undefined
@@ -172,7 +213,10 @@ describe("ACP review command", () => {
 			}
 			fixture = await startAcpFixture({
 				artifactName: "acp-review-command-cancel",
-				responses: [reviewInterruptionResponseScript(() => requiredInterruption().toolArguments)],
+				responses: [
+					reviewInterruptionResponseScript(() => requiredInterruption().toolArguments),
+					...reviewOrchestratorResponseScripts(false),
+				],
 				seedHome: (homeDir, workDir) => {
 					interruption = createReviewInterruptionFixture(homeDir)
 					seedReviewRepository(workDir)
@@ -193,11 +237,35 @@ describe("ACP review command", () => {
 				grandchildPid = Number(readFileSync(requiredInterruption().grandchildPidFile, "utf8"))
 				await fixture.conn.notify("session/cancel", { sessionId })
 				expect((await pending).stopReason).toBe("cancelled")
-				await new Promise((resolvePromise) => setTimeout(resolvePromise, 2_100))
+				const isAlive = (processId: number | undefined): boolean => {
+					if (processId === undefined) return false
+					try {
+						process.kill(processId, 0)
+						return true
+					} catch (error) {
+						return (error as NodeJS.ErrnoException).code !== "ESRCH"
+					}
+				}
+				const activeReviewPath = join(fixture.workDir, ".kimchi", "review-output", "active-review.json")
+				// A process that survives for 2s writes the marker, permanently
+				// failing this condition just as it failed the old 2.1s sleep.
+				// Successful earlier cleanup no longer waits out the full clock.
+				// Allow 10s so the poll exceeds the 2s marker delay and stays bounded.
+				await waitFor(
+					() => ({
+						survived: existsSync(requiredInterruption().survived),
+						pidAlive: isAlive(pid),
+						grandchildPidAlive: isAlive(grandchildPid),
+						activeReview: existsSync(activeReviewPath),
+					}),
+					({ survived, pidAlive, grandchildPidAlive, activeReview }) =>
+						!survived && !pidAlive && !grandchildPidAlive && !activeReview,
+					10_000,
+				)
 				expect(existsSync(requiredInterruption().survived)).toBe(false)
 				if (pid === undefined || grandchildPid === undefined) throw new Error("Missing reviewer command PID")
-				expect(() => process.kill(pid, 0)).toThrow()
-				expect(() => process.kill(grandchildPid, 0)).toThrow()
+				expect(isAlive(pid)).toBe(false)
+				expect(isAlive(grandchildPid)).toBe(false)
 				expect(existsSync(join(fixture.workDir, ".kimchi", "review-output", "active-review.json"))).toBe(false)
 				const runsRoot = join(fixture.workDir, ".kimchi", "review-output", "runs")
 				const [run] = readdirSync(runsRoot)
@@ -205,7 +273,13 @@ describe("ACP review command", () => {
 				const state = JSON.parse(readFileSync(join(runsRoot, run, "state", "panel.json"), "utf8"))
 				expect(state.lenses[0].status).toBe("cancelled")
 				expect(state.coverage).toMatchObject({ status: "partial", unfinished_lenses: ["spec"] })
-				expect(JSON.stringify(fixture.client.extNotifications)).toContain("unfinished lenses: spec")
+				// Prompt completion does not wait for fire-and-forget UI notifications.
+				const { client } = fixture
+				await waitFor(
+					() => JSON.stringify(client.extNotifications),
+					(notifications) => notifications.includes("unfinished lenses: spec"),
+				)
+				expect(JSON.stringify(client.extNotifications)).toContain("unfinished lenses: spec")
 				expect(git(fixture.workDir, "for-each-ref", "--format=%(refname)", "refs/kimchi/review/snapshots/")).toBe("")
 				expect(git(fixture.workDir, "worktree", "list", "--porcelain")).not.toContain("kimchi-review-worktrees")
 			} finally {

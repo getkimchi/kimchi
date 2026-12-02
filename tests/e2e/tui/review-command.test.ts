@@ -3,6 +3,7 @@ import { join } from "node:path"
 import { expect, Key, test } from "@microsoft/tui-test"
 import { poll } from "@microsoft/tui-test/lib/utils/poll.js"
 import { viewText, waitForText } from "./support/assertions.js"
+import type { FakeResponseScript } from "./support/fake-openai-server.js"
 import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 import {
 	createReviewInterruptionFixture,
@@ -10,7 +11,10 @@ import {
 	REVIEW_VALUE_FILE,
 	type ReviewInterruptionFixture,
 	reviewInterruptionResponseScript,
+	reviewOrchestratorResponseScripts,
 	reviewResponseScripts,
+	reviewStaticExecutionProbe,
+	reviewStaticExecutionResponse,
 	seedReviewRepository,
 } from "./support/review-fixture.js"
 
@@ -42,6 +46,10 @@ for (const scenario of [
 			},
 			async () => {
 				terminal.submit("/review working-tree --lens spec --concurrency 1")
+				await waitForText(terminal, "This project is not trusted. Run repository code in this exact change?", {
+					full: true,
+				})
+				terminal.keyPress(Key.Enter)
 				await waitForText(terminal, "Review scope pinned:", { full: true })
 				await waitForText(terminal, "spec (Selected with --lens.)", { full: true })
 				await waitForText(terminal, "Effective concurrency: 1", { full: true })
@@ -68,14 +76,51 @@ test("review command publishes final findings to the transcript", async ({ termi
 		},
 		async () => {
 			terminal.submit("/review working-tree --lens spec --concurrency 1")
+			await waitForText(terminal, "This project is not trusted. Run repository code in this exact change?", {
+				full: true,
+			})
+			terminal.keyPress(Key.Enter)
 			await waitForText(terminal, "Review complete: 1 final finding.", { full: true })
-			await waitForText(terminal, "WARNING value.ts:2", { full: true })
-			await waitForText(
-				terminal,
-				"The new export changes behavior without a guard; revision head inspection confirmed it.",
-				{ full: true },
-			)
+			await waitForText(terminal, "P1 value.ts:2", { full: true })
+			await waitForText(terminal, "New export changes behavior without a guard", { full: true })
 			expect(viewText(terminal)).not.toContain("(widget truncated)")
+		},
+	)
+})
+
+test("declining change trust stays static without executing Bash", async ({ terminal }) => {
+	let marker = ""
+	let command = ""
+	const responses: FakeResponseScript[] = [reviewStaticExecutionResponse(() => command), ...reviewResponseScripts()]
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "review-command-trust-declined-static",
+			gitInit: true,
+			extraArgs: ["--yolo", "--no-approve", "--plan=false", "--enable-experimental-features"],
+			seedHome: (homeDir, workDir) => {
+				const probe = reviewStaticExecutionProbe(homeDir)
+				marker = probe.marker
+				command = probe.command
+				seedReviewRepository(workDir)
+			},
+			responses,
+		},
+		async (fixture) => {
+			terminal.submit("/review working-tree --lens spec")
+			await waitForText(terminal, "This project is not trusted. Run repository code in this exact change?", {
+				full: true,
+			})
+			terminal.keyDown()
+			terminal.keyPress(Key.Enter)
+			await waitForText(terminal, "Review partial: 0 final findings.", { full: true })
+			await waitForText(terminal, "unfinished lenses: spec", { full: true })
+			expect(existsSync(marker)).toBe(false)
+			const runsRoot = join(fixture.workDir, ".kimchi", "review-output", "runs")
+			const [run] = readdirSync(runsRoot)
+			const trust = JSON.parse(readFileSync(join(runsRoot, run ?? "", "state", "trust.json"), "utf8"))
+			expect(trust.execution).toBe("static")
+			expect(trust.basis).toBe("prompt-declined")
 		},
 	)
 })
@@ -101,11 +146,18 @@ for (const cancellationKey of ["Escape", "Ctrl+C"] as const) {
 					interruption = createReviewInterruptionFixture(homeDir)
 					seedReviewRepository(workDir)
 				},
-				responses: [reviewInterruptionResponseScript(() => requiredInterruption().toolArguments)],
+				responses: [
+					reviewInterruptionResponseScript(() => requiredInterruption().toolArguments),
+					...reviewOrchestratorResponseScripts(false),
+				],
 			},
 			async (fixture) => {
 				try {
 					terminal.submit("/review working-tree --lens spec")
+					await waitForText(terminal, "This project is not trusted. Run repository code in this exact change?", {
+						full: true,
+					})
+					terminal.keyPress(Key.Enter)
 					await poll(() => existsSync(requiredInterruption().started), 100, 15_000).then((seen) =>
 						expect(seen).toBe(true),
 					)
