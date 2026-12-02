@@ -1517,13 +1517,15 @@ class StalePrChecks(unittest.TestCase):
             "PYTHONUTF8": "0",
             "PYTHONIOENCODING": "ascii:strict",
         }
-        # Owner name contains é (U+00E9), which is 2 bytes in UTF-8.
-        owner = "g\u00e9tkimchi"
+        # The non-ASCII text is in a label, not the owner: on Linux the C
+        # locale decodes argv as ASCII, so a non-ASCII --owner never matches.
+        # GitHub logins are ASCII anyway.
         # ensure_ascii=False emits literal UTF-8 bytes; default json.dumps escapes
         # non-ASCII as \uXXXX (all ASCII), which would not trigger the bug.
-        raw = json.dumps([_pr(5, owner=owner)], ensure_ascii=False).encode("utf-8")
+        pr = _pr(5, labels=("perf-ratchet", "caf\u00e9"))
+        raw = json.dumps([pr], ensure_ascii=False).encode("utf-8")
         result = subprocess.run(
-            [sys.executable, _STALE_PR_PATH, "--owner", owner],
+            [sys.executable, _STALE_PR_PATH, "--owner", "getkimchi"],
             input=raw,
             capture_output=True,
             env=env,
