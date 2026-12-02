@@ -1,4 +1,4 @@
-import { SAFETY_LIMIT_REASON, type TailSnapshot, USER_STOP_REASON } from "./process-registry.js"
+import { ABORTED_REASON, SAFETY_LIMIT_REASON, type TailSnapshot, USER_STOP_REASON } from "./process-registry.js"
 
 /**
  * Append a status line to the output, separated by a blank line.
@@ -29,7 +29,7 @@ export function throwIfTerminal(
 	output: string,
 	deadlineSeconds: number,
 ): void {
-	if (snapshot.reason === "aborted") {
+	if (snapshot.reason === ABORTED_REASON) {
 		throw new Error(appendStatus(output, "Command aborted"))
 	}
 	// A killed command often has a null exit code, which would read as success.

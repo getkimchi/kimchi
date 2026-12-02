@@ -32,9 +32,9 @@ vi.mock("./telemetry/index.js", async (importOriginal) => ({
 	trackRemoteExecution: vi.fn(),
 }))
 
-import type { AgentSession } from "@earendil-works/pi-coding-agent"
+import type { AgentSession, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { listBackgroundWork, stopBackgroundWork } from "../../shared/background-work.js"
-import { createContext, createToolContext } from "../__mocks__/context.js"
+import { createContext, createToolContext, sendTerminalInput } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { createStopBackgroundPrompt, formatStopNotice, STOP_ALL, STOPPING_NOTICE } from "../stop-background/prompt.js"
 import agentsExtension, { messageSubagent } from "./index.js"
@@ -42,6 +42,7 @@ import type { AgentManager } from "./manager/agent-manager.js"
 import { resumeAgent, runAgent } from "./manager/agent-runner.js"
 
 const SESSION = "stop-background-provider"
+const PLAIN_ESC = { editorWasEmpty: true }
 const releases: Array<() => void> = []
 const cleanups: Array<() => Promise<void>> = []
 
@@ -178,9 +179,12 @@ it("Stop all in the dialog reports the agent as stopped only after its run settl
 	const id = spawn("wedged agent")
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
 
-	const prompt = createStopBackgroundPrompt(() => ctx)
+	const prompt = createStopBackgroundPrompt(
+		() => ctx,
+		() => false,
+	)
 	cleanups.push(async () => prompt.dispose())
-	prompt.onEscape()
+	prompt.onEscape(PLAIN_ESC)
 	await vi.advanceTimersByTimeAsync(1_000)
 	expect(ctx.ui.select).toHaveBeenCalledTimes(1)
 	expect(manager.getRecord(id)?.status).toBe("stopped")
@@ -204,8 +208,11 @@ it("shows no result notice after dispose during the wait", async () => {
 	spawn("wedged agent")
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
 
-	const prompt = createStopBackgroundPrompt(() => ctx)
-	prompt.onEscape()
+	const prompt = createStopBackgroundPrompt(
+		() => ctx,
+		() => false,
+	)
+	prompt.onEscape(PLAIN_ESC)
 	await vi.advanceTimersByTimeAsync(1_000)
 	expect(ctx.ui.select).toHaveBeenCalledTimes(1)
 	prompt.dispose()
@@ -515,4 +522,93 @@ it("a group notice wakes the model unless every member's current attempt was use
 	const [oneMessage, oneOptions] = await nextNotification(harness, 2)
 	expect(oneMessage.content).toEqual(expect.stringContaining("Background agent group completed"))
 	expect(oneOptions?.triggerTurn).toBe(true)
+})
+
+// ---- Ctrl+X is a user stop too ----
+
+const CTRL_X = "\x18"
+
+async function pressCtrlX(harness: Harness, ctx: ExtensionContext): Promise<void> {
+	// The agents extension installs its key handlers on the first tool call with a UI.
+	await harness.emit("tool_execution_start", { type: "tool_execution_start" }, ctx)
+	sendTerminalInput(ctx, CTRL_X)
+}
+
+it("Ctrl+X stops a background agent without waking the model", async () => {
+	runUntilAborted(childSession())
+	const { ctx, harness, manager, spawn } = await setup()
+	const id = spawn("Index repo")
+	await vi.waitFor(() => expect(manager.getRecord(id)?.status).toBe("running"))
+
+	await pressCtrlX(harness, ctx)
+
+	const [message, options] = await nextNotification(harness, 1)
+	expect(options?.triggerTurn).toBe(false)
+	// Stop all sends the same note, so it must not name a key.
+	expect(message.content).toEqual(expect.stringContaining("The user stopped this agent manually. Do not retry"))
+	const record = manager.getRecord(id)
+	expect(record?.status).toBe("stopped")
+	expect(record?.userStoppedAttemptId).toBe(record?.currentAttemptId)
+	expect(ctx.ui.notify).toHaveBeenCalledWith("Stopped Explore agent", "info")
+})
+
+it("Ctrl+X clears the stop mark when the abort is refused", async () => {
+	runUntilAborted(childSession())
+	const { ctx, harness, manager, spawn } = await setup()
+	const id = spawn("Index repo")
+	await vi.waitFor(() => expect(manager.getRecord(id)?.status).toBe("running"))
+	vi.spyOn(manager, "abort").mockReturnValueOnce(false)
+
+	await pressCtrlX(harness, ctx)
+
+	expect(manager.abort).toHaveBeenCalledWith(id)
+	expect(manager.getRecord(id)?.userStoppedAttemptId).toBeUndefined()
+	expect(manager.getRecord(id)?.status).toBe("running")
+	expect(ctx.ui.notify).not.toHaveBeenCalledWith("Stopped Explore agent", "info")
+})
+
+it("Ctrl+X skips a newer system agent and stops the agent the user can see", async () => {
+	vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, options) => {
+		await untilAborted(options.signal)
+		return { responseText: "partial", session: childSession(), aborted: true, steered: false }
+	})
+	const { ctx, harness, manager, spawn } = await setup()
+	const userId = spawn("Index repo")
+	await vi.waitFor(() => expect(manager.getRecord(userId)?.status).toBe("running"))
+	// listAgents() orders by start time, so let the clock move on.
+	await new Promise((resolve) => setTimeout(resolve, 5))
+	const graderId = manager.spawn(harness.api, ctx, "Explore", "grade", {
+		description: "Ferment grader",
+		isBackground: true,
+		visibility: "system",
+	})
+	await vi.waitFor(() => expect(manager.getRecord(graderId)?.status).toBe("running"))
+	// Newest first, so without the filter Ctrl+X would pick the grader.
+	expect(manager.listAgents()[0]?.id).toBe(graderId)
+
+	await pressCtrlX(harness, ctx)
+
+	await vi.waitFor(() => expect(manager.getRecord(userId)?.status).toBe("stopped"))
+	expect(manager.getRecord(graderId)?.status).toBe("running")
+})
+
+it("a completion after a resume that follows Ctrl+X wakes the model", async () => {
+	const session = childSession()
+	runUntilAborted(session)
+	const { ctx, harness, manager, spawn } = await setup()
+	const id = spawn("Index repo")
+	await vi.waitFor(() => expect(manager.getRecord(id)?.status).toBe("running"))
+	await pressCtrlX(harness, ctx)
+	await nextNotification(harness, 1)
+
+	resumeWith(session, "resumed directly")
+	await resumeDirectly(harness, id)
+	resumeWith(session, "answered message")
+	await messageSubagent(id, "one more thing")
+	const [, options] = await nextNotification(harness, 2)
+
+	expect(options?.triggerTurn).toBe(true)
+	const record = manager.getRecord(id)
+	expect(record?.currentAttemptId).toBe(2)
+	expect(record?.userStoppedAttemptId).toBe(0)
 })

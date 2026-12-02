@@ -7,7 +7,13 @@ import {
 import { truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import { safePanelText as safeBashText } from "../../components/input-panel.js"
 import { ToolText, toolHeader, withBranch } from "../tool-rendering.js"
-import { type ProcessDisplaySnapshot, type ProcessRegistry, USER_STOP_REASON } from "./process-registry.js"
+import {
+	ABORTED_REASON,
+	type ProcessDisplaySnapshot,
+	type ProcessRegistry,
+	STOP_REASON,
+	USER_STOP_REASON,
+} from "./process-registry.js"
 
 type BashCallRenderer = NonNullable<ToolDefinition["renderCall"]>
 type BashResultRenderer = NonNullable<ToolDefinition["renderResult"]>
@@ -43,8 +49,8 @@ const LIVE_TICK_MS = 10_000
 export function bashStatus(snapshot: ProcessDisplaySnapshot, now = snapshot.observedAt): string {
 	const elapsed = `${Math.max(0, Math.floor(((snapshot.finishedAt ?? now) - snapshot.startedAt) / 1000))}s`
 	if (snapshot.reason === "deadline") return `Deadline reached · ${elapsed}`
-	if (snapshot.reason === "stop" || snapshot.reason === USER_STOP_REASON) return `Stopped · ${elapsed}`
-	if (snapshot.reason === "aborted") return `Aborted · ${elapsed}`
+	if (snapshot.reason === STOP_REASON || snapshot.reason === USER_STOP_REASON) return `Stopped · ${elapsed}`
+	if (snapshot.reason === ABORTED_REASON) return `Aborted · ${elapsed}`
 	if (snapshot.state === "running") return `Running · ${elapsed}`
 	if (snapshot.exitCode === 0) return `Exited 0 · ${elapsed}`
 	if (snapshot.exitCode !== null) return `Failed (exit ${snapshot.exitCode}) · ${elapsed}`

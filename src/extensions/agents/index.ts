@@ -31,11 +31,7 @@ import { resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
 import { loadConfig } from "../../config.js"
 import { isToolExpanded, registerToolCall } from "../../expand-state.js"
 import { isProjectScopeAllowed } from "../../project-scope-trust.js"
-import {
-	type BackgroundAgentItem,
-	backgroundWorkLabel,
-	registerBackgroundWorkProvider,
-} from "../../shared/background-work.js"
+import { type BackgroundAgentItem, registerBackgroundWorkProvider } from "../../shared/background-work.js"
 import { notifyUser } from "../../utils/notify-user.js"
 import { createDeferredReveal } from "../deferred-reveal.js"
 import { getRawErrorMessage } from "../error-preservation.js"
@@ -54,6 +50,7 @@ import {
 	trackSubagentSpawned,
 	trySessionId,
 } from "../telemetry/index.js"
+import { ctrlXTarget } from "./ctrl-x-target.js"
 import { AgentManager, buildAgentOutcome } from "./manager/agent-manager.js"
 import {
 	getAgentConversation,
@@ -535,7 +532,7 @@ function formatTaskNotification(record: AgentRecord, resultMaxLen: number): stri
 
 	const note =
 		record.status === "stopped"
-			? "The user stopped this agent manually (Ctrl+X). Do not retry or reason about the stop — continue with other work or return control to the user."
+			? "The user stopped this agent manually. Do not retry or reason about the stop — continue with other work or return control to the user."
 			: null
 
 	return [
@@ -1635,8 +1632,21 @@ export default function (pi: ExtensionAPI) {
 	const agentItem = (record: AgentRecord): BackgroundAgentItem => ({
 		kind: "agent",
 		id: agentWorkId(record),
-		label: backgroundWorkLabel(record.description),
+		label: record.description,
 	})
+	// A user stop (Stop all, Ctrl+X) must not wake the model. The completion
+	// callback runs later and reads the mark, so it is set before the abort.
+	const abortAsUserStop = (record: AgentRecord): boolean => {
+		record.userStoppedAttemptId = record.currentAttemptId
+		let aborted = false
+		try {
+			aborted = manager.abort(record.id)
+		} finally {
+			// The agent still runs, so its later completion must be able to wake the model.
+			if (!aborted) record.userStoppedAttemptId = undefined
+		}
+		return aborted
+	}
 	let unregisterBackgroundWork: (() => void) | undefined
 	// An aborted runner can take a while to reach its finally block. Report the
 	// agent as stopped only once it has, but never wait longer than the bound.
@@ -1661,14 +1671,9 @@ export default function (pi: ExtensionAPI) {
 				for (const record of userStoppableAgents()) {
 					const itemId = agentWorkId(record)
 					if (!wanted.has(itemId)) continue
-					// Set before abort: the completion callback runs later and
-					// reads it to keep the notice from starting a turn.
 					try {
-						record.userStoppedAttemptId = record.currentAttemptId
-						if (manager.abort(record.id)) accepted.push({ itemId, agentId: record.id })
+						if (abortAsUserStop(record)) accepted.push({ itemId, agentId: record.id })
 					} catch (err) {
-						// The agent still runs, so its later completion must be able to wake the model.
-						record.userStoppedAttemptId = undefined
 						console.warn(`[agents] could not stop background agent ${record.id}:`, err)
 					}
 				}
@@ -2061,16 +2066,13 @@ export default function (pi: ExtensionAPI) {
 					return { consume: true }
 				})
 
-				// Ctrl+X: kill the most recently spawned running background agent.
+				// Ctrl+X: stop the agent the widget hint marks, as a user stop.
 				unsubKill = newUi.onTerminalInput((data) => {
 					if (isRawInputCaptureActive()) return undefined
 					if (!matchesKey(data, Key.ctrl("x")) || isKeyRelease(data)) return undefined
 
-					const bgRunning = manager.listAgents().filter((a) => a.status === "running" && a.isBackground)
-					if (bgRunning.length === 0) return undefined
-
-					const target = bgRunning[0]
-					manager.abort(target.id)
+					const target = ctrlXTarget(manager.listAgents())
+					if (!target || !abortAsUserStop(target)) return undefined
 					currentUi?.notify(`Stopped ${getDisplayName(target.type)} agent`, "info")
 					return { consume: true }
 				})

@@ -152,6 +152,49 @@ test("Esc on the dialog keeps the command running", async ({ terminal }) => {
 	)
 })
 
+test("Esc that edits text or aborts a ! command leaves the running command alone", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{ artifactName: "stop-background-text", responses: waitOnBackgroundCommand },
+		async (fixture, trace) => {
+			const pids: number[] = []
+			try {
+				terminal.submit("Run a long sleep and wait for it")
+				pids.push(await readPid(join(fixture.workDir, "shell.pid")))
+				pids.push(await readPid(join(fixture.workDir, "child.pid")))
+				await waitForText(terminal, "Bash Control", { timeoutMs: STREAM_TIMEOUT_MS })
+				terminal.keyPress(Key.Escape)
+				await waitForText(terminal, DIALOG_TITLE, { timeoutMs: STREAM_TIMEOUT_MS })
+				terminal.keyPress(Key.Escape)
+				await waitForText(terminal, (text) => !text.includes(DIALOG_TITLE), {
+					timeoutMs: INPUT_TIMEOUT_MS,
+					full: false,
+				})
+				trace.step("Keep running leaves the command running while idle")
+				terminal.write("draft")
+				await waitForText(terminal, "draft", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				terminal.keyPress(Key.Escape)
+				await sleep(1_500)
+				expect(viewText(terminal)).not.toContain(DIALOG_TITLE)
+				trace.step("Esc with text in the editor opens no dialog")
+				for (let i = 0; i < "draft".length; i++) terminal.keyPress(Key.Backspace)
+				terminal.submit("!echo bang-started; sleep 30")
+				await waitForText(terminal, "bang-started", { timeoutMs: STREAM_TIMEOUT_MS })
+				terminal.keyPress(Key.Escape)
+				await sleep(1_500)
+				expect(viewText(terminal)).not.toContain(DIALOG_TITLE)
+				trace.step("Esc that aborts a ! command opens no dialog")
+				terminal.keyPress(Key.Escape)
+				await waitForText(terminal, DIALOG_TITLE, { timeoutMs: INPUT_TIMEOUT_MS })
+				trace.step("Esc on an empty editor asks again")
+				for (const pid of pids) expect(isAlive(pid)).toBe(true)
+			} finally {
+				killAll(pids)
+			}
+		},
+	)
+})
+
 test("Esc while idle with a background agent asks, and Stop all stops it", async ({ terminal }) => {
 	const childCommand = 'echo "$$" > sub-shell.pid; sleep 300 & echo "$!" > sub-child.pid; wait'
 	await runKimchiSession(

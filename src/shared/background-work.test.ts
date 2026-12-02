@@ -14,6 +14,7 @@ import {
 	registerBackgroundWorkProvider,
 	type StopBackgroundWorkResult,
 	stopBackgroundWork,
+	UNNAMED_LABEL,
 } from "./background-work.js"
 
 const proc = (id: string): BackgroundProcessItem => ({ kind: "process", id, label: id })
@@ -346,7 +347,19 @@ describe("background-work", () => {
 			"copy",
 			"npm run dev",
 			"a    bc",
-			"",
+			UNNAMED_LABEL,
 		])
+	})
+
+	it("lists work with an empty or blank label as unnamed", () => {
+		register(
+			"s1",
+			"process",
+			provider([
+				{ kind: "process", id: "p1", label: "" },
+				{ kind: "process", id: "p2", label: " \n\t " },
+			]),
+		)
+		expect(listBackgroundWork("s1").map((item) => item.label)).toEqual([UNNAMED_LABEL, UNNAMED_LABEL])
 	})
 })

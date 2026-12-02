@@ -1132,7 +1132,7 @@ export class AgentManager {
 			// onComplete already publishes the terminal lifecycle event, so
 			// onQueuedAbort is only the fallback.
 			// The record is already stopped and dequeued, so a failed report must not
-			// turn into a failed stop for callers (Stop all, Escape, Ctrl+X).
+			// turn into a failed stop for the caller (Stop all).
 			try {
 				if (!this.disposed && this.onComplete) this.onComplete(record)
 				else this.onQueuedAbort?.(record)

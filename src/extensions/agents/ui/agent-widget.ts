@@ -5,6 +5,7 @@
 import { truncateToWidth } from "@earendil-works/pi-tui"
 import { remountTipWidget } from "../../tips/index.js"
 import { claimTodoCrowding, remountTodosWidget } from "../../todos/widget.js"
+import { ctrlXTarget } from "../ctrl-x-target.js"
 import type { AgentManager } from "../manager/agent-manager.js"
 import { getLifetimeTotal, getSessionContextPercent, type LifetimeUsage, type SessionLike } from "../manager/usage.js"
 import { getConfig } from "../personas/agent-types.js"
@@ -292,7 +293,7 @@ export class AgentWidget {
 
 		const runningLines: string[][] = []
 		let hintShown = false
-		const killTargetId = running.find((a) => a.isBackground)?.id
+		const stopTargetId = ctrlXTarget(running)?.id
 		for (const a of running) {
 			const name = getDisplayName(a.type)
 			const elapsed = formatMs(Date.now() - a.startedAt)
@@ -330,7 +331,7 @@ export class AgentWidget {
 			const bgTag = a.isBackground ? ` ${theme.fg("muted", "[background]")}` : ""
 			const bgHint = !hintShown && !a.isBackground ? `  ${theme.fg("muted", "(ctrl+b to run in background)")}` : ""
 			if (bgHint) hintShown = true
-			const killHint = a.id === killTargetId ? `  ${theme.fg("muted", "(ctrl+x to kill)")}` : ""
+			const stopHint = a.id === stopTargetId ? `  ${theme.fg("muted", "(ctrl+x to stop)")}` : ""
 			// Sanitize description to a single line — cloud agent prompts can contain
 			// multi-line markdown that would break the widget's line-based layout.
 			const descLine = truncateLine(a.description)
@@ -338,7 +339,7 @@ export class AgentWidget {
 				truncate(
 					`${theme.fg("dim", "├─")} ${theme.fg("accent", frame)} ${theme.bold(name)}${modelTag}${bgTag}${reconnectingTag}  ${theme.fg("muted", descLine)} ${theme.fg("dim", "·")} ${theme.fg("dim", statsText)}`,
 				),
-				truncate(theme.fg("dim", "│  ") + theme.fg("dim", `  ⎿  ${activity}`) + bgHint + killHint),
+				truncate(theme.fg("dim", "│  ") + theme.fg("dim", `  ⎿  ${activity}`) + bgHint + stopHint),
 			])
 		}
 

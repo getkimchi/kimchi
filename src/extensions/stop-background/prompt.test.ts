@@ -1,6 +1,7 @@
 import type { ExtensionContext, ExtensionUIDialogOptions } from "@earendil-works/pi-coding-agent"
 import { visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import type { AfterEscape } from "../../components/editor.js"
 import {
 	type BackgroundAgentItem,
 	type BackgroundProcessItem,
@@ -23,6 +24,10 @@ import {
 } from "./prompt.js"
 
 const SESSION = "test-session"
+const PLAIN_ESC: AfterEscape = { editorWasEmpty: true }
+const TEXT_ESC: AfterEscape = { editorWasEmpty: false }
+// Whether a `!` command runs, as the prompt's probe reports it.
+let userBashRunning = false
 
 const processItem = (label: string, id = label): BackgroundProcessItem => ({ kind: "process", id, label })
 const agentItem = (label: string, id = label): BackgroundAgentItem => ({ kind: "agent", id, label })
@@ -104,8 +109,8 @@ describe("formatStopped", () => {
 		expect(formatStopped(counts(0, 1))).toBe("Stopped 1 agent")
 	})
 
-	it("says nothing was running when both are zero", () => {
-		expect(formatStopped(counts(0, 0))).toBe("Nothing was running")
+	it("says the work had already ended when both are zero", () => {
+		expect(formatStopped(counts(0, 0))).toBe("The work had already ended")
 	})
 })
 
@@ -124,7 +129,7 @@ describe("formatStopNotice", () => {
 		})
 	})
 
-	it("never says nothing was running when a stop failed", () => {
+	it("never says the work had already ended when a stop failed", () => {
 		expect(formatStopNotice(result(0, 0, 2, 1))).toEqual({
 			message: "Could not stop 2 commands and 1 agent.",
 			severity: "warning",
@@ -184,8 +189,8 @@ describe("formatStopNotice", () => {
 		expect(formatStopNotice(result(2, 1))).toEqual({ message: "Stopped 2 commands and 1 agent", severity: "info" })
 	})
 
-	it('keeps "Nothing was running" when nothing stopped and nothing failed', () => {
-		expect(formatStopNotice(result(0, 0))).toEqual({ message: "Nothing was running", severity: "info" })
+	it("says the work had already ended when nothing stopped and nothing failed", () => {
+		expect(formatStopNotice(result(0, 0))).toEqual({ message: "The work had already ended", severity: "info" })
 	})
 })
 
@@ -196,7 +201,7 @@ describe("stopBackgroundWork into formatStopNotice", () => {
 		for (const cleanup of cleanups.splice(0)) cleanup()
 	})
 
-	// A failed stop plus a failed re-list must not read as "Nothing was running".
+	// A failed stop plus a failed re-list must not read as "The work had already ended".
 	it("warns that a stop could not be confirmed when the stop rejects and the re-list throws", async () => {
 		const bash = registerWork("process", [processItem("sleep 300")])
 		cleanups.push(bash.unregister)
@@ -223,6 +228,7 @@ describe("createStopBackgroundPrompt", () => {
 
 	afterEach(() => {
 		for (const cleanup of cleanups.splice(0)) cleanup()
+		userBashRunning = false
 		vi.useRealTimers()
 		vi.restoreAllMocks()
 	})
@@ -245,7 +251,10 @@ describe("createStopBackgroundPrompt", () => {
 	}
 
 	function setup(ctx: ExtensionContext | null) {
-		const prompt = createStopBackgroundPrompt(() => ctx)
+		const prompt = createStopBackgroundPrompt(
+			() => ctx,
+			() => userBashRunning,
+		)
 		cleanups.push(() => prompt.dispose())
 		return prompt
 	}
@@ -260,14 +269,69 @@ describe("createStopBackgroundPrompt", () => {
 		cleanups.push(bash.unregister, agents.unregister)
 		vi.spyOn(console, "error").mockImplementation(() => {})
 		const { ctx } = makeCtx({ choice: STOP_ALL })
-		setup(ctx).onEscape()
+		setup(ctx).onEscape(PLAIN_ESC)
 		await flush()
 		expect(ctx.ui.notify).toHaveBeenCalledWith("Stopped 1 agent. Could not stop 1 command.", "warning")
 	})
 
+	it("opens no dialog for an idle Esc with text in the editor", async () => {
+		cleanups.push(registerWork("process", [processItem("sleep 300")]).unregister)
+		const { ctx, select } = makeCtx()
+		setup(ctx).onEscape(TEXT_ESC)
+		await flush()
+		expect(select).not.toHaveBeenCalled()
+	})
+
+	it("opens no dialog for an idle Esc that aborts a ! command", async () => {
+		cleanups.push(registerWork("process", [processItem("sleep 300")]).unregister)
+		const { ctx, select } = makeCtx()
+		userBashRunning = true
+		setup(ctx).onEscape(PLAIN_ESC)
+		await flush()
+		expect(select).not.toHaveBeenCalled()
+	})
+
+	it("still asks after the run for an Esc during a run with text in the editor", async () => {
+		cleanups.push(registerWork("process", [processItem("sleep 300")]).unregister)
+		const { ctx, select, setIdle } = makeCtx({ idle: false, choice: KEEP_RUNNING })
+		const prompt = setup(ctx)
+		prompt.onRunStart()
+		prompt.onEscape(TEXT_ESC)
+		setIdle(true)
+		prompt.onRunSettled(ctx)
+		await flush()
+		expect(select).toHaveBeenCalledTimes(1)
+	})
+
+	it("an idle Esc with text does not cancel an Esc remembered from the run", async () => {
+		cleanups.push(registerWork("process", [processItem("sleep 300")]).unregister)
+		const { ctx, select, setIdle } = makeCtx({ idle: false, choice: KEEP_RUNNING })
+		const prompt = setup(ctx)
+		prompt.onRunStart()
+		prompt.onEscape(PLAIN_ESC)
+		setIdle(true)
+		prompt.onEscape(TEXT_ESC)
+		prompt.onRunSettled(ctx)
+		await flush()
+		expect(select).toHaveBeenCalledTimes(1)
+	})
+
+	it("says the work had already ended when it ended while the dialog was open", async () => {
+		const work = registerWork("process", [processItem("sleep 300")])
+		cleanups.push(work.unregister)
+		const { ctx, select } = makeCtx()
+		select.mockImplementation(async () => {
+			work.state.items = []
+			return STOP_ALL
+		})
+		setup(ctx).onEscape(PLAIN_ESC)
+		await flush()
+		expect(vi.mocked(ctx.ui.notify).mock.calls).toEqual([["The work had already ended", "info"]])
+	})
+
 	it("opens no dialog when nothing runs and the run is idle", async () => {
 		const { ctx, select } = makeCtx()
-		setup(ctx).onEscape()
+		setup(ctx).onEscape(PLAIN_ESC)
 		await flush()
 		expect(select).not.toHaveBeenCalled()
 	})
@@ -276,7 +340,7 @@ describe("createStopBackgroundPrompt", () => {
 		cleanups.push(registerWork("process", [processItem("sleep 300")]).unregister)
 		const select = vi.fn()
 		const ctx = createContext({ hasUI: false, isIdle: vi.fn(() => true), ui: { select } })
-		setup(ctx).onEscape()
+		setup(ctx).onEscape(PLAIN_ESC)
 		await flush()
 		expect(select).not.toHaveBeenCalled()
 	})
@@ -291,7 +355,7 @@ describe("createStopBackgroundPrompt", () => {
 			capturedDuringDialog = isRawInputCaptureActive()
 			return STOP_ALL
 		})
-		setup(ctx).onEscape()
+		setup(ctx).onEscape(PLAIN_ESC)
 		await flush()
 		expect(select).toHaveBeenCalledWith(
 			"Background work is still running\n2 commands   npm run build · sleep 300\n1 agent   long sleeper",
@@ -316,7 +380,7 @@ describe("createStopBackgroundPrompt", () => {
 			agents.state.items.push(agentItem("new agent", "a1"))
 			return STOP_ALL
 		})
-		setup(ctx).onEscape()
+		setup(ctx).onEscape(PLAIN_ESC)
 		await flush()
 		expect(bash.provider.stop).toHaveBeenCalledWith(["p1"])
 		expect(agents.provider.stop).not.toHaveBeenCalled()
@@ -332,7 +396,7 @@ describe("createStopBackgroundPrompt", () => {
 		const bash = registerWork("process", [processItem("sleep 300")])
 		cleanups.push(bash.unregister)
 		const { ctx, select } = makeCtx({ choice })
-		setup(ctx).onEscape()
+		setup(ctx).onEscape(PLAIN_ESC)
 		await flush()
 		expect(select).toHaveBeenCalledTimes(1)
 		expect(bash.provider.stop).not.toHaveBeenCalled()
@@ -344,8 +408,8 @@ describe("createStopBackgroundPrompt", () => {
 		const { ctx, select, setIdle } = makeCtx({ idle: false, choice: KEEP_RUNNING })
 		const prompt = setup(ctx)
 		prompt.onRunStart()
-		prompt.onEscape()
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
+		prompt.onEscape(PLAIN_ESC)
 		await flush()
 		expect(select).not.toHaveBeenCalled()
 		setIdle(true)
@@ -359,7 +423,7 @@ describe("createStopBackgroundPrompt", () => {
 		// Compaction or a branch summary: busy, but no run and no agent_settled.
 		const { ctx, select, setIdle } = makeCtx({ idle: false })
 		const prompt = setup(ctx)
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
 		setIdle(true)
 		await flush()
 		prompt.onRunStart()
@@ -374,7 +438,7 @@ describe("createStopBackgroundPrompt", () => {
 		const { ctx, select, setIdle } = makeCtx({ idle: false })
 		const prompt = setup(ctx)
 		prompt.onRunStart()
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
 		bash.state.items = []
 		setIdle(true)
 		prompt.onRunSettled(ctx)
@@ -396,7 +460,7 @@ describe("createStopBackgroundPrompt", () => {
 		const { ctx, select, setIdle } = makeCtx({ idle: false, choice: KEEP_RUNNING })
 		const prompt = setup(ctx)
 		prompt.onRunStart()
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
 		setIdle(true)
 		prompt.onRunSettled(ctx)
 		await flush()
@@ -416,13 +480,13 @@ describe("createStopBackgroundPrompt", () => {
 				}),
 		)
 		const prompt = setup(ctx)
-		prompt.onEscape()
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
+		prompt.onEscape(PLAIN_ESC)
 		await flush()
 		expect(select).toHaveBeenCalledTimes(1)
 		resolve(KEEP_RUNNING)
 		await flush()
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
 		await flush()
 		expect(select).toHaveBeenCalledTimes(2)
 	})
@@ -440,7 +504,7 @@ describe("createStopBackgroundPrompt", () => {
 			})
 		})
 		const prompt = setup(ctx)
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
 		await flush()
 		prompt.dispose()
 		expect(signal?.aborted).toBe(true)
@@ -454,7 +518,7 @@ describe("createStopBackgroundPrompt", () => {
 		const { ctx, select, setIdle } = makeCtx({ idle: false })
 		const prompt = setup(ctx)
 		prompt.onRunStart()
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
 		prompt.dispose()
 		setIdle(true)
 		prompt.onRunSettled(ctx)
@@ -466,7 +530,7 @@ describe("createStopBackgroundPrompt", () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
 		const work = registerSlowWork()
 		const { ctx } = makeCtx({ choice: STOP_ALL })
-		setup(ctx).onEscape()
+		setup(ctx).onEscape(PLAIN_ESC)
 		await vi.advanceTimersByTimeAsync(499)
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
 		await vi.advanceTimersByTimeAsync(1)
@@ -483,7 +547,7 @@ describe("createStopBackgroundPrompt", () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
 		cleanups.push(registerWork("process", [processItem("sleep 300")]).unregister)
 		const { ctx } = makeCtx({ choice: STOP_ALL })
-		setup(ctx).onEscape()
+		setup(ctx).onEscape(PLAIN_ESC)
 		await flush()
 		await vi.advanceTimersByTimeAsync(1_000)
 		expect(vi.mocked(ctx.ui.notify).mock.calls).toEqual([["Stopped 1 command", "info"]])
@@ -494,7 +558,7 @@ describe("createStopBackgroundPrompt", () => {
 		const work = registerSlowWork()
 		const { ctx } = makeCtx({ choice: STOP_ALL })
 		const prompt = setup(ctx)
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
 		await flush()
 		prompt.dispose()
 		await vi.advanceTimersByTimeAsync(1_000)
@@ -503,18 +567,97 @@ describe("createStopBackgroundPrompt", () => {
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
 	})
 
-	it("ignores Esc while idle during a slow stop", async () => {
+	it("opens no second dialog for an Esc while idle during a slow stop", async () => {
 		const work = registerSlowWork()
 		const { ctx, select } = makeCtx({ choice: STOP_ALL })
 		const prompt = setup(ctx)
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
 		await flush()
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
 		await flush()
 		expect(select).toHaveBeenCalledTimes(1)
 		work.finish()
 		await flush()
 		expect(select).toHaveBeenCalledTimes(1)
+	})
+
+	it("shows the stopping notice at once for an idle Esc during a slow stop", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+		const work = registerSlowWork()
+		const { ctx } = makeCtx({ choice: STOP_ALL })
+		const prompt = setup(ctx)
+		prompt.onEscape(PLAIN_ESC)
+		await flush()
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		prompt.onEscape(PLAIN_ESC)
+		expect(vi.mocked(ctx.ui.notify).mock.calls).toEqual([[STOPPING_NOTICE, "info"]])
+		// The 500 ms timer must not show it a second time.
+		await vi.advanceTimersByTimeAsync(1_000)
+		work.finish()
+		await flush()
+		expect(vi.mocked(ctx.ui.notify).mock.calls).toEqual([
+			[STOPPING_NOTICE, "info"],
+			["Stopped 1 command", "info"],
+		])
+	})
+
+	it("does not repeat the stopping notice for an Esc after it was shown", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+		const work = registerSlowWork()
+		const { ctx } = makeCtx({ choice: STOP_ALL })
+		const prompt = setup(ctx)
+		prompt.onEscape(PLAIN_ESC)
+		await vi.advanceTimersByTimeAsync(500)
+		prompt.onEscape(PLAIN_ESC)
+		prompt.onEscape(PLAIN_ESC)
+		expect(vi.mocked(ctx.ui.notify).mock.calls).toEqual([[STOPPING_NOTICE, "info"]])
+		work.finish()
+		await flush()
+	})
+
+	it("an old stop that ends after dispose leaves the new stop's notice in place", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+		const oldWork = registerSlowWork()
+		const { ctx } = makeCtx({ choice: STOP_ALL })
+		const prompt = setup(ctx)
+		prompt.onEscape(PLAIN_ESC)
+		await flush()
+		prompt.dispose()
+		const newWork = registerSlowWork()
+		prompt.onEscape(PLAIN_ESC)
+		await flush()
+		oldWork.finish()
+		await flush()
+		prompt.onEscape(PLAIN_ESC)
+		expect(vi.mocked(ctx.ui.notify).mock.calls).toEqual([[STOPPING_NOTICE, "info"]])
+		newWork.finish()
+		await flush()
+	})
+
+	it("shows no stopping notice for an idle Esc that did something else", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+		const work = registerSlowWork()
+		const { ctx } = makeCtx({ choice: STOP_ALL })
+		const prompt = setup(ctx)
+		prompt.onEscape(PLAIN_ESC)
+		await flush()
+		prompt.onEscape(TEXT_ESC)
+		userBashRunning = true
+		prompt.onEscape(PLAIN_ESC)
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		work.finish()
+		await flush()
+	})
+
+	it("shows no stopping notice for an Esc while the dialog is open", async () => {
+		cleanups.push(registerWork("process", [processItem("sleep 300")]).unregister)
+		const { ctx, select } = makeCtx()
+		select.mockImplementation(() => new Promise(() => {}))
+		const prompt = setup(ctx)
+		prompt.onEscape(PLAIN_ESC)
+		await flush()
+		prompt.onEscape(PLAIN_ESC)
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
 	})
 
 	it("Esc in a turn that ends during a slow stop asks once the stop is done", async () => {
@@ -523,12 +666,12 @@ describe("createStopBackgroundPrompt", () => {
 		cleanups.push(registerWork("agent", []).unregister)
 		const { ctx, select, setIdle } = makeCtx({ choice: STOP_ALL })
 		const prompt = setup(ctx)
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
 		await flush()
 		setIdle(false)
 		prompt.onRunStart()
 		work.state.items.push(processItem("npm test", "p2"))
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
 		setIdle(true)
 		prompt.onRunSettled(ctx)
 		await flush()
@@ -544,12 +687,12 @@ describe("createStopBackgroundPrompt", () => {
 		const work = registerSlowWork()
 		const { ctx, select, setIdle } = makeCtx({ choice: STOP_ALL })
 		const prompt = setup(ctx)
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
 		await flush()
 		setIdle(false)
 		prompt.onRunStart()
 		work.state.items.push(processItem("npm test", "p2"))
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
 		work.finish()
 		await flush()
 		expect(select).toHaveBeenCalledTimes(1)
@@ -560,15 +703,38 @@ describe("createStopBackgroundPrompt", () => {
 		expect(select).toHaveBeenCalledTimes(2)
 	})
 
+	it("Esc in a turn that settles just after the stop ends asks once the stop is done", async () => {
+		const work = registerSlowWork()
+		const { ctx, select, setIdle } = makeCtx({ choice: STOP_ALL })
+		const prompt = setup(ctx)
+		prompt.onEscape(PLAIN_ESC)
+		await flush()
+		setIdle(false)
+		prompt.onRunStart()
+		work.state.items.push(processItem("npm test", "p2"))
+		prompt.onEscape(PLAIN_ESC)
+		// The stop notice is shown after the stop ended but before the dialog
+		// has fully closed. The turn settles in exactly that gap.
+		vi.mocked(ctx.ui.notify).mockImplementationOnce(() => {
+			setIdle(true)
+			prompt.onRunSettled(ctx)
+		})
+		select.mockResolvedValue(KEEP_RUNNING)
+		work.finish()
+		await flush()
+		expect(select).toHaveBeenCalledTimes(2)
+		expect(select.mock.calls[1][0]).toBe("Background work is still running\n1 command   npm test")
+	})
+
 	it("a remembered Esc opens no dialog when nothing runs after the stop", async () => {
 		const work = registerSlowWork()
 		const { ctx, select, setIdle } = makeCtx({ choice: STOP_ALL })
 		const prompt = setup(ctx)
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
 		await flush()
 		setIdle(false)
 		prompt.onRunStart()
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
 		setIdle(true)
 		prompt.onRunSettled(ctx)
 		work.finish()
@@ -580,12 +746,12 @@ describe("createStopBackgroundPrompt", () => {
 		const work = registerSlowWork()
 		const { ctx, select, setIdle } = makeCtx({ choice: STOP_ALL })
 		const prompt = setup(ctx)
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
 		await flush()
 		setIdle(false)
 		prompt.onRunStart()
 		work.state.items.push(processItem("npm test", "p2"))
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
 		prompt.onRunSettled(ctx)
 		// A follow-up turn starts before the stop finishes.
 		prompt.onRunStart()
@@ -604,10 +770,10 @@ describe("createStopBackgroundPrompt", () => {
 		const { ctx, select, setIdle } = makeCtx({ idle: false, choice: KEEP_RUNNING })
 		const prompt = setup(ctx)
 		prompt.onRunStart()
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
 		// Idle again, but agent_settled has not fired yet.
 		setIdle(true)
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
 		await flush()
 		prompt.onRunSettled(ctx)
 		await flush()
@@ -626,9 +792,9 @@ describe("createStopBackgroundPrompt", () => {
 		)
 		const prompt = setup(ctx)
 		prompt.onRunStart()
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
 		setIdle(true)
-		prompt.onEscape()
+		prompt.onEscape(PLAIN_ESC)
 		await flush()
 		prompt.onRunSettled(ctx)
 		answer(KEEP_RUNNING)
@@ -640,6 +806,6 @@ describe("createStopBackgroundPrompt", () => {
 		const live = createLiveContext()
 		live.invalidate()
 		const prompt = setup(live.ctx)
-		expect(() => prompt.onEscape()).not.toThrow()
+		expect(() => prompt.onEscape(PLAIN_ESC)).not.toThrow()
 	})
 })

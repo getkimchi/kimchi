@@ -30,11 +30,13 @@ import { readE2eSeam } from "../e2e-seam.js"
 import { createWorkCommitTrackingOperations } from "../work-attribution/commits.js"
 import { createBashRenderers } from "./bash-display.js"
 import {
+	ABORTED_REASON,
 	createProcessRegistry,
 	DEFAULT_BASH_PROCESS_LIMIT_SECONDS,
 	elapsedSecondsSince,
 	type ProcessDisplaySnapshot,
 	type ProcessRegistry,
+	TIMEOUT_REASON,
 } from "./process-registry.js"
 import { createReviewCoordinator } from "./review-coordinator.js"
 import type { BashSessionState } from "./session-registry.js"
@@ -53,8 +55,8 @@ export interface BackgroundBashToolDetails extends BashToolDetails {
 	exitCode?: number | null
 	/** True when this result is the pre-exit background handoff (process still alive). */
 	handoff?: boolean
-	/** Why the process stopped: "stop", "aborted", "timeout", "safety-limit",
-	 *  "user-stop", or "unknown". A failed exec stores its error message. */
+	/** Why the process stopped: a KillReason, or UNKNOWN_REASON for an unknown
+	 *  handle. A failed exec stores its error message. */
 	reason?: string | null
 	/** Whole seconds the process has run (from spawn). Omitted when no handle is known. */
 	elapsedSeconds?: number
@@ -211,7 +213,7 @@ export function createBackgroundBashToolDefinition(
 		}
 
 		if (outcome === "aborted") {
-			await registry.kill(handle, "aborted")
+			await registry.kill(handle, ABORTED_REASON)
 			unsubscribe?.()
 			coordinator.handleRemoved(handle)
 			await registry.remove(handle).catch(() => {})
@@ -400,7 +402,7 @@ export function createBackgroundBashToolDefinition(
 		try {
 			const outcome = await awaitExitOrTimeout(handle, timeoutSeconds, signal)
 			if (outcome === "aborted") {
-				await registry.kill(handle, "aborted")
+				await registry.kill(handle, ABORTED_REASON)
 				throw new Error("Command aborted")
 			}
 			if (outcome === "timeout") {
@@ -410,14 +412,14 @@ export function createBackgroundBashToolDefinition(
 				// would untrack it silently (no output capture, no guard
 				// visibility), so the entry stays registered and the harness
 				// safety limit / shutdown drain still bound it.
-				await registry.kill(handle, "timeout").catch(() => {})
+				await registry.kill(handle, TIMEOUT_REASON).catch(() => {})
 				if (registry.getEntry(handle)?.state === "running") {
 					throw new Error(`Command timed out after ${timeoutSeconds} seconds but could not be stopped`)
 				}
 				// The reason renders as `killed (timeout)` in the facts
 				// header; the error text carries the upstream timeout spelling so
 				// bash-timeout-guidance steers compose unchanged.
-				await registry.kill(handle, "timeout").catch(() => {})
+				await registry.kill(handle, TIMEOUT_REASON).catch(() => {})
 			}
 
 			const entry = registry.getEntry(handle)

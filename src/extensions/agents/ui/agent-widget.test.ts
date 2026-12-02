@@ -115,6 +115,29 @@ describe("AgentWidget token display", () => {
 		expect(rendered).toContain("⟳2")
 	})
 
+	it("marks the agent Ctrl+X stops with a stop hint, also while it reconnects", () => {
+		const base = { type: "general-purpose", visibility: "user", toolUses: 0, lifetimeUsage: ZERO_USAGE }
+		const records = [
+			{ ...base, id: "fg-1", description: "foreground", status: "running", startedAt: Date.now() - 1_000 },
+			{
+				...base,
+				id: "bg-1",
+				description: "remote work",
+				status: "reconnecting",
+				isBackground: true,
+				startedAt: Date.now() - 2_000,
+			},
+		]
+		const manager = { listAgents: () => records } as unknown as AgentManager
+
+		const lines = renderOnce(manager, new Map()).split("\n")
+
+		expect(lines.filter((line) => line.includes("(ctrl+x to stop)"))).toHaveLength(1)
+		const hintIndex = lines.findIndex((line) => line.includes("(ctrl+x to stop)"))
+		expect(lines[hintIndex - 1]).toContain("remote work")
+		expect(lines.join("\n")).not.toContain("ctrl+x to kill")
+	})
+
 	it("running agent lines show the context percent alone when usage totals are absent (old server)", () => {
 		const record = {
 			id: "run-2",

@@ -1,5 +1,5 @@
 /**
- * E2E for Ctrl+B detach-to-background and Ctrl+X kill.
+ * E2E for Ctrl+B detach-to-background and Ctrl+X stop.
  *
  * response[0]: orchestrator calls Agent (foreground, run_in_background: false pinned)
  * response[1]: inner agent's slow stream (time to press Ctrl+B before it finishes)
@@ -136,7 +136,7 @@ test("completion notification fires after detached agent finishes", async ({ ter
 	)
 })
 
-test("Ctrl+X kills background agents one by one", async ({ terminal }) => {
+test("Ctrl+X stops background agents one by one", async ({ terminal }) => {
 	await runKimchiSession(
 		terminal,
 		{
@@ -151,7 +151,7 @@ test("Ctrl+X kills background agents one by one", async ({ terminal }) => {
 						backgroundAgentCall("call_kill_2", "second bg", "Reply with: working", 1),
 					],
 				},
-				// Inner agent "first bg" — slow stream so it's still running when we kill
+				// Inner agent "first bg" — slow stream so it's still running when we stop it
 				{ ...SLOW_STREAM, forSubagent: true },
 				// Inner agent "second bg" — slow stream
 				{ ...SLOW_STREAM, forSubagent: true },
@@ -163,32 +163,32 @@ test("Ctrl+X kills background agents one by one", async ({ terminal }) => {
 			terminal.submit("spawn two background agents")
 			await waitForText(terminal, "first bg", { timeoutMs: STREAM_TIMEOUT_MS })
 			await waitForText(terminal, "second bg", { timeoutMs: STREAM_TIMEOUT_MS })
-			await waitForText(terminal, "ctrl+x to kill", { timeoutMs: 5_000, full: false })
+			await waitForText(terminal, "ctrl+x to stop", { timeoutMs: 5_000, full: false })
 			trace.step("two background agents running")
 
 			// Kill the most recent one (second bg — listAgents sorts by startedAt desc)
 			terminal.keyPress("x", { ctrl: true })
 			await waitForText(terminal, "Stopped", { timeoutMs: 5_000, full: false })
-			trace.step("killed second bg")
+			trace.step("stopped second bg")
 
-			// Wait for the widget to re-render — the kill hint should still be
+			// Wait for the widget to re-render — the stop hint should still be
 			// present on the remaining background agent
-			await waitForText(terminal, "ctrl+x to kill", { timeoutMs: 5_000, full: false })
-			trace.step("kill hint still visible on remaining agent")
+			await waitForText(terminal, "ctrl+x to stop", { timeoutMs: 5_000, full: false })
+			trace.step("stop hint still visible on remaining agent")
 
 			// Kill the remaining one
 			terminal.keyPress("x", { ctrl: true })
 			await waitForText(terminal, "Stopped", { timeoutMs: 5_000, full: false })
-			trace.step("killed first bg")
+			trace.step("stopped first bg")
 
-			// No more background agents — kill hint should be gone
+			// No more background agents — stop hint should be gone
 			const view = await waitForCurrentView(
 				terminal,
-				(text) => !text.includes("ctrl+x to kill"),
-				"ctrl+x kill hint to disappear",
+				(text) => !text.includes("ctrl+x to stop"),
+				"ctrl+x stop hint to disappear",
 			)
-			expect(view).not.toContain("ctrl+x to kill")
-			trace.step("no kill hint remaining — all background agents killed")
+			expect(view).not.toContain("ctrl+x to stop")
+			trace.step("no stop hint remaining — all background agents stopped")
 		},
 	)
 })

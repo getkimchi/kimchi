@@ -3006,6 +3006,19 @@ describe("user stop of background agents", () => {
 		await harness.emit("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx)
 	})
 
+	it("clears the stop mark of an agent whose abort is refused", async () => {
+		const { harness, ctx, manager } = await startSession("agents-stop-refused")
+		manager._records.set("a", makeRunningRecord({ id: "a", isBackground: true }))
+		manager.abort.mockReturnValue(false)
+		const listed = listBackgroundWork("agents-stop-refused")
+		const result = await stopBackgroundWork("agents-stop-refused", listed)
+		expect(manager.abort).toHaveBeenCalledWith("a")
+		expect(result.stopped.agent).toBe(0)
+		expect(result.failed.agent).toBe(1)
+		expect(manager._records.get("a")?.userStoppedAttemptId).toBeUndefined()
+		await harness.emit("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx)
+	})
+
 	it("a normal background completion still starts a turn", async () => {
 		const { harness, ctx, manager } = await startSession("agents-normal")
 		const record = makeRunningRecord({ id: "bg", isBackground: true })

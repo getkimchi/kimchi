@@ -28,11 +28,7 @@ import type {
 } from "@earendil-works/pi-coding-agent"
 import { resolveBashProcessLimitSeconds } from "../../cli-args.js"
 import { SHELLS_STATUS_KEY } from "../../components/status-line.js"
-import {
-	type BackgroundProcessItem,
-	backgroundWorkLabel,
-	registerBackgroundWorkProvider,
-} from "../../shared/background-work.js"
+import { type BackgroundProcessItem, registerBackgroundWorkProvider } from "../../shared/background-work.js"
 import {
 	BASH_BACKGROUND_SETTLE_MESSAGE_TYPE,
 	type BashBackgroundSettleData,
@@ -86,7 +82,7 @@ export interface BashBackgroundExtensionOptions {
 }
 
 function processItem(snapshot: ProcessDisplaySnapshot): BackgroundProcessItem {
-	return { kind: "process", id: snapshot.handle, label: backgroundWorkLabel(snapshot.description || snapshot.command) }
+	return { kind: "process", id: snapshot.handle, label: snapshot.description || snapshot.command }
 }
 
 function runningSnapshots(registry: ProcessRegistry): ProcessDisplaySnapshot[] {

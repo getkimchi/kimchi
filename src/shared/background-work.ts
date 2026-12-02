@@ -6,8 +6,8 @@
 // a final state. The model learns about it on its next turn, but the stop
 // itself must not start a new model turn. Providers own that rule.
 //
-// Labels are always cleaned, so a provider that forgets cannot send model-written
-// terminal sequences to the TUI.
+// Providers return raw labels. They are often model-written, so this module
+// cleans them in one place before they can reach the terminal.
 //
 // This module must stay free of imports from src/extensions/** so that shared
 // code never depends on a feature.
@@ -95,15 +95,17 @@ function orderedProviders(sessionId: string): Array<[BackgroundWorkKind, Backgro
 	return ordered
 }
 
-/** Running background work of SESSIONID, in BACKGROUND_WORK_KINDS order.
- *  Labels are cleaned through backgroundWorkLabel, so a provider that forgets
- *  cannot send model-written terminal sequences into the stop dialog. */
+/** Shown for work whose label is empty once cleaned, so its dialog row is not blank. */
+export const UNNAMED_LABEL = "(unnamed)"
+
+/** Running background work of SESSIONID, in BACKGROUND_WORK_KINDS order, with
+ *  labels cleaned through backgroundWorkLabel. */
 export function listBackgroundWork(sessionId: string): BackgroundWorkItem[] {
 	return orderedProviders(sessionId).flatMap(([kind, provider]) => {
 		try {
 			return provider.list().map((item) => ({
 				...item,
-				label: backgroundWorkLabel(item.label),
+				label: backgroundWorkLabel(item.label) || UNNAMED_LABEL,
 			}))
 		} catch (err) {
 			console.error(`background-work: ${kind} provider failed to list:`, err)

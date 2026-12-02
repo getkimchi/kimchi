@@ -3,6 +3,7 @@
 // deliberate choice, so pressing Esc many times can never kill work.
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { visibleWidth } from "@earendil-works/pi-tui"
+import type { AfterEscape } from "../../components/editor.js"
 import {
 	BACKGROUND_WORK_KINDS,
 	type BackgroundWorkItem,
@@ -21,6 +22,9 @@ export const KEEP_RUNNING = "Keep running"
 export const STOP_ALL = "Stop all"
 
 export const STOPPING_NOTICE = "Stopping background work…"
+// The dialog only opens when work runs, so a stop that ends nothing means the
+// listed work ended by itself while the dialog was open.
+export const ALREADY_ENDED_NOTICE = "The work had already ended"
 
 const MAX_LABELS = 3
 const MAX_LINE_WIDTH = 100
@@ -70,7 +74,7 @@ function joinCounts(counts: KindCounts): string {
 
 /** Notice after "Stop all". Work may end on its own while the dialog is open. */
 export function formatStopped(stopped: KindCounts): string {
-	return total(stopped) === 0 ? "Nothing was running" : `Stopped ${joinCounts(stopped)}`
+	return total(stopped) === 0 ? ALREADY_ENDED_NOTICE : `Stopped ${joinCounts(stopped)}`
 }
 
 /** Notice for the result of "Stop all". Anything but a clean stop is a warning. */
@@ -90,15 +94,19 @@ export function formatStopNotice(result: StopBackgroundWorkResult): { message: s
 }
 
 export interface StopBackgroundPrompt {
-	onEscape(): void
-	/** Call from `agent_start`. */
+	onEscape(state: AfterEscape): void
+	/** Call from `before_agent_start` and `agent_start`. */
 	onRunStart(): void
 	/** Call from `agent_settled`: an Esc during the run asks once the run has ended. */
 	onRunSettled(ctx: ExtensionContext): void
 	dispose(): void
 }
 
-export function createStopBackgroundPrompt(getCtx: () => ExtensionContext | null): StopBackgroundPrompt {
+/** `isUserBashRunning` tells whether a `!` command runs in a session. An Esc then aborts it. */
+export function createStopBackgroundPrompt(
+	getCtx: () => ExtensionContext | null,
+	isUserBashRunning: (sessionManager: object) => boolean,
+): StopBackgroundPrompt {
 	let busy = false
 	// The user chose "Stop all" and the stop has not finished yet.
 	let stopping = false
@@ -107,6 +115,8 @@ export function createStopBackgroundPrompt(getCtx: () => ExtensionContext | null
 	// Esc came during a run. The run is still aborting, so ask when it has settled.
 	let askAfterRun = false
 	let dialogAbort: AbortController | undefined
+	// Pending while a stop runs and its "stopping" notice has not been shown yet.
+	let slowStop: ReturnType<typeof setTimeout> | undefined
 	// Bumped on dispose so work started for an old session ends quietly.
 	let generation = 0
 
@@ -123,16 +133,21 @@ export function createStopBackgroundPrompt(getCtx: () => ExtensionContext | null
 		if (choice !== STOP_ALL || gen !== generation) return
 		// Stop only what the dialog showed. A turn may have started while it was
 		// open, and its foreground commands must not be killed.
-		const slowStop = setTimeout(() => {
+		const timer = setTimeout(() => {
+			if (slowStop === timer) slowStop = undefined
 			if (gen === generation && ctx.hasUI) ctx.ui.notify(STOPPING_NOTICE, "info")
 		}, STOPPING_NOTICE_DELAY_MS)
+		slowStop = timer
 		let result: StopBackgroundWorkResult
+		// Cleared in run() together with busy. A turn that settles between the two
+		// must still see the stop as running, or it drops a remembered Esc.
 		stopping = true
 		try {
 			result = await stopBackgroundWork(sessionId, items)
 		} finally {
-			clearTimeout(slowStop)
-			if (gen === generation) stopping = false
+			clearTimeout(timer)
+			// A stop from an older generation must not clear a newer stop's timer.
+			if (slowStop === timer) slowStop = undefined
 		}
 		if (gen !== generation) return
 		const notice = formatStopNotice(result)
@@ -149,6 +164,7 @@ export function createStopBackgroundPrompt(getCtx: () => ExtensionContext | null
 			.finally(() => {
 				if (gen !== generation) return
 				busy = false
+				stopping = false
 				dialogAbort = undefined
 				// An Esc came during a turn that settled while this stop still ran.
 				if (askAfterRun && !runActive) askAgain()
@@ -169,7 +185,7 @@ export function createStopBackgroundPrompt(getCtx: () => ExtensionContext | null
 	}
 
 	return {
-		onEscape() {
+		onEscape(state) {
 			const ctx = getCtx()
 			if (!ctx) return
 			try {
@@ -180,7 +196,20 @@ export function createStopBackgroundPrompt(getCtx: () => ExtensionContext | null
 					if (runActive && (!busy || stopping)) askAfterRun = true
 					return
 				}
-				if (busy) return
+				// The Esc already did its own job: it left bash mode, aborted a
+				// `!` command, or the user was editing text. The aborted command is
+				// still counted as running here: upstream drops it only after an await.
+				// Not covered: an Esc while a slow user_bash hook delays the command's start.
+				if (!state.editorWasEmpty || isUserBashRunning(ctx.sessionManager)) return
+				if (busy) {
+					// The user is waiting for the stop. Say so now, not after the delay.
+					if (stopping && slowStop !== undefined) {
+						clearTimeout(slowStop)
+						slowStop = undefined
+						ctx.ui.notify(STOPPING_NOTICE, "info")
+					}
+					return
+				}
 				if (listBackgroundWork(ctx.sessionManager.getSessionId()).length === 0) return
 				// This dialog answers an Esc remembered from the run as well.
 				askAfterRun = false
@@ -204,6 +233,8 @@ export function createStopBackgroundPrompt(getCtx: () => ExtensionContext | null
 		},
 		dispose() {
 			generation++
+			clearTimeout(slowStop)
+			slowStop = undefined
 			runActive = false
 			askAfterRun = false
 			dialogAbort?.abort()

@@ -55,11 +55,31 @@ export const DEFAULT_TAIL_BYTES = 8192
  */
 export const DEFAULT_BASH_PROCESS_LIMIT_SECONDS = 3600
 
+/** Kill reason for a stop that bash_control asked for. The default reason. */
+export const STOP_REASON = "stop"
+
+/** Kill reason when the tool call that waits on a command is aborted. */
+export const ABORTED_REASON = "aborted"
+
+/** Kill reason when a foreground command passes its timeout. */
+export const TIMEOUT_REASON = "timeout"
+
 /** Reason recorded when the harness safety limit kills a process. */
 export const SAFETY_LIMIT_REASON = "safety-limit"
 
 /** Kill reason for a stop the user asked for. Its exit must not wake the model. */
 export const USER_STOP_REASON = "user-stop"
+
+/** Why the registry killed a process. */
+export type KillReason =
+	| typeof STOP_REASON
+	| typeof ABORTED_REASON
+	| typeof TIMEOUT_REASON
+	| typeof SAFETY_LIMIT_REASON
+	| typeof USER_STOP_REASON
+
+/** Reason reported for a handle the registry does not know. */
+export const UNKNOWN_REASON = "unknown"
 
 /**
  * Inline output budget for terminal results. Output beyond either limit is
@@ -106,8 +126,8 @@ export interface TailSnapshot {
 	bytes: number
 	state: ProcessState
 	exitCode: number | null
-	/** Why the process stopped: "stop", "aborted", "timeout", SAFETY_LIMIT_REASON,
-	 *  USER_STOP_REASON, or "unknown". A failed exec stores its error message. */
+	/** Why the process stopped: a KillReason, or UNKNOWN_REASON for an unknown
+	 *  handle. A failed exec stores its error message, so this stays a string. */
 	reason: string | null
 }
 
@@ -576,8 +596,8 @@ export interface ProcessRegistry {
 	finalSnapshot(handle: string, fullOutput?: boolean): FinalSnapshot | undefined
 	/** Final result for a recently removed command, until eviction or session shutdown. */
 	completedSnapshot(handle: string): CompletedProcessSnapshot | undefined
-	/** Kill a running process and await abort settlement. `reason` defaults to "stop". */
-	kill(handle: string, reason?: string): Promise<void>
+	/** Kill a running process and await abort settlement. `reason` defaults to STOP_REASON. */
+	kill(handle: string, reason?: KillReason): Promise<void>
 	/** Promise that resolves with the exit code when the process ends. */
 	whenExited(handle: string): Promise<{ exitCode: number | null }>
 	/** Read-only entry state, or undefined if unknown. */
@@ -667,7 +687,7 @@ export function createProcessRegistry(): ProcessRegistry {
 		return () => runningCountListeners.delete(listener)
 	}
 
-	function killInternal(entry: ProcessEntry, reason: string): void {
+	function killInternal(entry: ProcessEntry, reason: KillReason): void {
 		if (entry.state !== "running") return
 		entry.state = "stopped"
 		entry.reason = reason
@@ -786,7 +806,7 @@ export function createProcessRegistry(): ProcessRegistry {
 	function snapshotTail(handle: string, maxBytes: number = DEFAULT_TAIL_BYTES): TailSnapshot {
 		const entry = entries.get(handle)
 		if (!entry) {
-			return { text: "", bytes: 0, state: "stopped", exitCode: null, reason: "unknown" }
+			return { text: "", bytes: 0, state: "stopped", exitCode: null, reason: UNKNOWN_REASON }
 		}
 		const { text, bytes } = entry.buffer.snapshot(maxBytes)
 		return { text, bytes, state: entry.state, exitCode: entry.exitCode, reason: entry.reason }
@@ -874,7 +894,7 @@ export function createProcessRegistry(): ProcessRegistry {
 				totalBytes: 0,
 				state: "stopped",
 				exitCode: null,
-				reason: "unknown",
+				reason: UNKNOWN_REASON,
 			}
 		}
 		const cursor = Math.min(entry.deliveredCursor, entry.buffer.appendedBytes)
@@ -955,7 +975,7 @@ export function createProcessRegistry(): ProcessRegistry {
 		if (cursor > entry.deliveredCursor) entry.deliveredCursor = cursor
 	}
 
-	async function kill(handle: string, reason = "stop"): Promise<void> {
+	async function kill(handle: string, reason: KillReason = STOP_REASON): Promise<void> {
 		const entry = entries.get(handle)
 		if (!entry) return
 		killInternal(entry, reason)

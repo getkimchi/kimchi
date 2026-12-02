@@ -556,6 +556,34 @@ describe("PromptEditor", () => {
 			expect(calls).toEqual(["upstream", "after"])
 		})
 
+		it("tells the handler the editor was empty before Esc", () => {
+			const { editor } = makeEditor(interruptKeybindings())
+			const after = vi.fn()
+			editor.setAfterEscapeHandler(after)
+			editor.handleInput(ESC)
+			expect(after).toHaveBeenCalledWith({ editorWasEmpty: true })
+		})
+
+		it("treats whitespace-only text as empty, like upstream's Esc", () => {
+			const { editor } = makeEditor(interruptKeybindings())
+			const after = vi.fn()
+			editor.setAfterEscapeHandler(after)
+			editor.setText("  \n ")
+			editor.handleInput(ESC)
+			expect(after).toHaveBeenCalledWith({ editorWasEmpty: true })
+		})
+
+		// Upstream clears the text when Esc leaves bash mode, so the state must be read first.
+		it("reports the text as it was before upstream's Esc changed it", () => {
+			const { editor } = makeEditor(interruptKeybindings())
+			const after = vi.fn()
+			editor.onEscape = () => editor.setText("")
+			editor.setAfterEscapeHandler(after)
+			editor.setText("!ls")
+			editor.handleInput(ESC)
+			expect(after).toHaveBeenCalledWith({ editorWasEmpty: false })
+		})
+
 		it("does not run while autocomplete is showing", () => {
 			const { editor } = makeEditor(interruptKeybindings())
 			const after = vi.fn()

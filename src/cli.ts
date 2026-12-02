@@ -121,6 +121,7 @@ import {
 	default as interactiveErrorSurfaceExtension,
 } from "./extensions/interactive-error-surface.js"
 import { applyInteractiveModelSessionPatch } from "./extensions/interactive-model-session.js"
+import { applyInteractiveUserBashPatch } from "./extensions/interactive-user-bash.js"
 import { applyInteractiveWorkingIndicatorPatch } from "./extensions/interactive-working-indicator.js"
 import kimchiHooksAdapter from "./extensions/kimchi-hooks/index.js"
 import kimchiMinimalTintsExtension from "./extensions/kimchi-minimal-tints.js"
@@ -265,6 +266,7 @@ applyInteractiveErrorSurfacePatch()
 // component instance is constructed.
 applyRefusalNoticeRenderingPatch()
 applyInteractiveModelSessionPatch()
+applyInteractiveUserBashPatch()
 // Arm the working spinner at prompt acceptance instead of first turn_start,
 // so slow before_agent_start hooks (the memory digest's bounded first-turn
 // wait) show the regular spinner rather than a parked screen. Must run before

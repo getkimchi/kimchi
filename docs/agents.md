@@ -373,8 +373,8 @@ resumable; explicitly stopping a remote agent still cancels its remote turn.
 In the TUI, Esc ends the turn but never stops a background agent by itself.
 If local background agents (or background Bash commands) are still running,
 Esc asks whether to stop them. **Keep running** is the default, and Esc in the
-dialog keeps them running. **Stop all** (or `2`) aborts every queued and
-running local background agent as a user stop: the completion notice is still
+dialog keeps them running. **Stop all** (or `2`) aborts every local background
+agent the dialog listed, queued or running, as a user stop: the completion notice is still
 recorded, but it does not start a new parent turn. An agent counts as stopped
 only once its run has ended. Stop all waits up to 5 seconds for all stopped
 runs together, and shows `Stopping background work…` when the wait is longer
@@ -385,7 +385,9 @@ resumed while the dialog is open, the new attempt keeps running, and its
 completion wakes the model as usual. Cloud agents are not
 listed and keep running. A queued cloud agent also stays queued and starts
 later. Internal system agents (such as the Ferment grader) are not listed or
-stopped either. Ctrl+X still stops the most recent background agent.
+stopped either. Ctrl+X stops the agent the widget marks with `(ctrl+x to stop)` at once: the
+most recent background agent that is running or reconnecting. It skips system agents, like
+Stop all. It is a user stop too, so its completion does not start a new parent turn.
 See [bash-commands.md](bash-commands.md#stopping-background-commands).
 
 Over ACP, `session/cancel` stops the turn's foreground subagents, and closing a

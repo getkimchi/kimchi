@@ -25,6 +25,7 @@ import { refreshGitBranch } from "../utils.js"
 import { getCommunityTierHeaderNotice, subscribeBillingStatus } from "./billing/status.js"
 import { isBareExitAlias } from "./exit-utils.js"
 import { formatDuration } from "./format.js"
+import { isUserBashRunning } from "./interactive-user-bash.js"
 import { sessionHasImages } from "./model-guard.js"
 import { isReviewTerminalInputActive } from "./review-command/active-runs.js"
 import { isRawInputCaptureActive } from "./shared-input.js"
@@ -401,7 +402,7 @@ export default function uiExtension(pi: ExtensionAPI) {
 	let scriptPending = false
 	let scriptGeneration = 0
 	let currentCtx: ExtensionContext | null = null
-	const stopPrompt = createStopBackgroundPrompt(() => currentCtx)
+	const stopPrompt = createStopBackgroundPrompt(() => currentCtx, isUserBashRunning)
 	let sessionStartMs = 0
 	let turnStartMs = 0
 	let linesAdded = 0
@@ -509,7 +510,7 @@ export default function uiExtension(pi: ExtensionAPI) {
 					collapseAll()
 				}
 			})
-			editor.setAfterEscapeHandler(() => stopPrompt.onEscape())
+			editor.setAfterEscapeHandler((state) => stopPrompt.onEscape(state))
 			currentEditor = editor
 			if (pasteImageHandler) {
 				editor.onPasteImage = pasteImageHandler
@@ -722,6 +723,11 @@ export default function uiExtension(pi: ExtensionAPI) {
 				ctx.ui.setWorkingVisible(false)
 			}, 2500)
 		}
+	})
+	// Upstream is busy from the moment a run starts, but agent_start comes only
+	// after every before_agent_start handler. An Esc in that gap must be remembered.
+	pi.on("before_agent_start", () => {
+		stopPrompt.onRunStart()
 	})
 	pi.on("agent_start", () => {
 		stopPrompt.onRunStart()
