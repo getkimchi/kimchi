@@ -4,6 +4,8 @@
  * prove it. See docs/pi-upgrade.md.
  *
  *   node scripts/pi-upgrade/upgrade.ts settle                        # newest Pi version that is ready to move to
+ *   node scripts/pi-upgrade/upgrade.ts report    [--target 1.6.0]    # daily readiness report, never upgrades
+ *   node scripts/pi-upgrade/upgrade.ts publish   [--apply]           # rolling-issue dry-run / mutation
  *   node scripts/pi-upgrade/upgrade.ts surface   --target 1.6.0     # new upstream surface vs policy
  *   node scripts/pi-upgrade/upgrade.ts changelog --target 1.6.0     # announced behaviour changes vs policy
  *   node scripts/pi-upgrade/upgrade.ts hooks     --target 1.6.0     # Pi members kimchi patches at runtime vs policy
@@ -17,29 +19,20 @@
  * Steps exchange JSON in --out (default .kimchi/pi-upgrade/run-<target>/).
  */
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
-import { PI_PACKAGES, patchFileName, readPinnedPi, regeneratePatch, runBump, unpackPackage } from "./bump.ts"
-import { type ChangelogPolicy, classifyChangelog, entriesToDecide, parseChangelog } from "./changelog.ts"
+import { PI_PACKAGES, patchFileName, readPinnedPi, regeneratePatch, runBump } from "./bump.ts"
 import { renderEvidence } from "./evidence.ts"
-import { classifyHooks, compareHooks, type HooksExtra, type HooksPolicy, scanHooks } from "./hooks.ts"
-import { classify, diffSurface, inventory, type Surface, type SurfacePolicy } from "./surface.ts"
+import { LOCK_PATH, runChangelogGate, runHooksGate, runSurfaceGate } from "./gates.ts"
+import { runPublish } from "./publish.ts"
+import { runReport } from "./report.ts"
+import { inventory } from "./surface.ts"
 import { DEFAULT_SUITES, FULL_SUITES, runVerify, SUITES, type SuiteName } from "./verify.ts"
 import { behind, type NpmTimes, selectTarget } from "./versions.ts"
 
-const HERE = import.meta.dirname
-export const LOCK_PATH = join(HERE, "surface.lock.json")
-export const POLICY_PATH = join(HERE, "surface-policy.json")
-export const CHANGELOG_POLICY_PATH = join(HERE, "changelog-policy.json")
-export const HOOKS_EXTRA_PATH = join(HERE, "hooks-extra.json")
-export const HOOKS_POLICY_PATH = join(HERE, "hooks-policy.json")
-/** Pi packages whose env reads count toward the surface (kimchi pins them, see bump.ts). */
+/** Pi packages whose env reads count toward the lock's surface inventory. */
 const SURFACE_SIBLINGS = ["@earendil-works/pi-ai", "@earendil-works/pi-tui"]
-
-function readJson<T>(path: string): T {
-	return JSON.parse(readFileSync(path, "utf8")) as T
-}
 
 function parseSuites(v: string | undefined): SuiteName[] {
 	if (!v) return DEFAULT_SUITES
@@ -60,6 +53,7 @@ async function main(): Promise<void> {
 			cache: { type: "string" },
 			suites: { type: "string" },
 			label: { type: "string", default: "candidate" },
+			apply: { type: "boolean", default: false },
 			"keep-going": { type: "boolean", default: true },
 		},
 	})
@@ -82,20 +76,20 @@ async function main(): Promise<void> {
 			)
 			return
 		}
+		case "report": {
+			const report = runReport({ repoRoot, outDir, cacheDir, target: values.target })
+			console.log(report.markdown)
+			return
+		}
+		case "publish": {
+			const { result } = runPublish({ outDir, apply: values.apply })
+			console.log(result)
+			return
+		}
 		case "surface": {
-			const lock = readJson<Surface>(LOCK_PATH)
-			const policy = readJson<SurfacePolicy>(POLICY_PATH)
-			const targetSurface = inventory(
-				unpackPackage("@earendil-works/pi-coding-agent", target, cacheDir),
-				SURFACE_SIBLINGS.map((name) => unpackPackage(name, target, cacheDir)),
-			)
-			const changes = classify(diffSurface(lock, targetSurface), policy, repoRoot, {
-				from: lock.version,
-				to: targetSurface.version,
-			})
+			const result = runSurfaceGate({ repoRoot, target, outDir, cacheDir })
+			const { changes } = result
 			const problems = changes.filter((c) => c.problem)
-			const result = { from: lock.version, to: targetSurface.version, changes, pass: problems.length === 0 }
-			writeFileSync(join(outDir, "surface.json"), JSON.stringify(result, null, 2))
 			for (const c of changes) {
 				console.log(
 					`${c.problem ? "✗" : "✓"} ${c.kind.padEnd(7)} ${c.category}:${c.id} ${c.policy ? `→ ${c.policy.decision}` : ""} ${c.problem ?? ""}`,
@@ -110,16 +104,9 @@ async function main(): Promise<void> {
 			return
 		}
 		case "changelog": {
-			const from = readJson<Surface>(LOCK_PATH).version
-			const pkg = unpackPackage("@earendil-works/pi-coding-agent", target, cacheDir)
-			const entries = classifyChangelog(
-				entriesToDecide(parseChangelog(readFileSync(join(pkg, "CHANGELOG.md"), "utf8")), from, target),
-				readJson<ChangelogPolicy>(CHANGELOG_POLICY_PATH),
-				repoRoot,
-			)
+			const result = runChangelogGate({ repoRoot, target, outDir, cacheDir })
+			const { entries } = result
 			const problems = entries.filter((e) => e.problem)
-			const result = { from, to: target, entries, pass: problems.length === 0 }
-			writeFileSync(join(outDir, "changelog.json"), JSON.stringify(result, null, 2))
 			for (const e of entries)
 				console.log(`${e.problem ? "✗" : "✓"} ${e.id} [${e.section}] ${e.text}${e.problem ? `\n    ${e.problem}` : ""}`)
 			console.log(
@@ -131,26 +118,10 @@ async function main(): Promise<void> {
 			return
 		}
 		case "hooks": {
-			const from = readJson<Surface>(LOCK_PATH).version
-			const scan = scanHooks(repoRoot, readJson<HooksExtra>(HOOKS_EXTRA_PATH))
-			const pkgs = [...new Set(scan.hooks.map((h) => h.pkg))]
-			const unpack = (version: string) => pkgs.map((name) => unpackPackage(name, version, cacheDir))
-			const hooks = classifyHooks(
-				compareHooks(scan.hooks, unpack(from), unpack(target)),
-				readJson<HooksPolicy>(HOOKS_POLICY_PATH),
-				repoRoot,
-				{ from, to: target },
-			)
+			const result = runHooksGate({ repoRoot, target, outDir, cacheDir })
+			const { hooks } = result
 			const undecided = hooks.filter((h) => h.problem)
-			const result = {
-				from,
-				to: target,
-				hooks,
-				problems: scan.problems,
-				pass: !undecided.length && !scan.problems.length,
-			}
-			writeFileSync(join(outDir, "hooks.json"), JSON.stringify(result, null, 2))
-			for (const p of scan.problems) console.log(`✗ ${p}`)
+			for (const p of result.problems) console.log(`✗ ${p}`)
 			for (const h of hooks)
 				if (h.status !== "identical")
 					console.log(
@@ -159,7 +130,7 @@ async function main(): Promise<void> {
 			console.log(
 				result.pass
 					? `hooks: all ${hooks.length} patched members are unchanged or decided`
-					: `hooks: ${scan.problems.length} scan problem(s), ${undecided.length} of ${hooks.length} members need a decision — add them to hooks-policy.json`,
+					: `hooks: ${result.problems.length} scan problem(s), ${undecided.length} of ${hooks.length} members need a decision — add them to hooks-policy.json`,
 			)
 			process.exitCode = result.pass ? 0 : 1
 			return
@@ -217,7 +188,7 @@ async function main(): Promise<void> {
 		}
 		default:
 			console.error(
-				"usage: node scripts/pi-upgrade/upgrade.ts <settle|surface|changelog|hooks|lock|bump|regen|verify|evidence> [--target X.Y.Z] [--out dir]",
+				"usage: node scripts/pi-upgrade/upgrade.ts <settle|report|publish|surface|changelog|hooks|lock|bump|regen|verify|evidence> [--target X.Y.Z] [--out dir] [--apply]",
 			)
 			process.exit(2)
 	}

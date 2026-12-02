@@ -231,6 +231,47 @@ decisions, patch rebase table, suites vs baseline, MCP matrix, A/B verdicts with
 continuity checks and config diffs, plus the manual checklist below. A step that did not run is
 shown as "not run" rather than omitted.
 
+## Daily readiness report and rolling issue
+
+The report is a measurement layer, not an upgrade. It calls `settle`, runs the surface, changelog
+and hooks gates for a selected target, and calls the real patch rebase against a temporary copy of
+only the manifests, patches and run directory. It does **not** change the checkout, call a model, run
+an agent, or run deterministic/live verification suites.
+
+```bash
+pnpm pi-upgrade report --out .kimchi/pi-upgrade/daily
+pnpm pi-upgrade report --target 1.7.0 --out .kimchi/pi-upgrade/report-1.7.0  # summary-only target
+pnpm pi-upgrade publish --out .kimchi/pi-upgrade/daily                         # dry-run; prints the action
+# Only the scheduled workflow performs the actual issue mutation:
+pnpm pi-upgrade publish --out .kimchi/pi-upgrade/daily --apply
+```
+
+`report.md` shows the version chain, each gate's undecided entries, every changed hooked Pi member,
+per-file patch results (including conflicts and missing files), and the plain `-p` command for
+starting the upgrade workflow. `report.json` carries the same gate and bump JSON for publishing.
+Undecided decisions and patch conflicts are content and exit 0. An npm failure, a crashed gate, or
+a hook scanner problem exits non-zero and produces no publishable report. Reporting the pinned
+version is valid and skips the already-pinned bump.
+
+`publish` considers only the latest `pi-upgrade`-labelled issue authored by `github-actions[bot]`.
+One hidden JSON marker in its body stores the last target, report content hash, and whether the job
+closed it. There is no state comment. Unchanged reports do nothing; changed content edits the body;
+a moved target also adds one comment. A person's close suppresses that target until a later one.
+No newer settled release leaves a still-settling issue alone; an up-to-date pin closes the open
+issue. A corrupt marker means unknown state: repair the existing body, never create a second issue.
+Explicit-target reports are summary-only and cannot publish.
+
+Upstream strings are neutralised so they cannot terminate the marker, mention users, or auto-link
+issues/PRs. Bodies over GitHub's 65,536-character limit drop whole table rows and record how many
+are omitted; the marker always survives.
+
+`.github/workflows/pi-upgrade.yml` runs this daily. The scheduled event publishes with only
+`contents: read`, `issues: write`, and `github.token`; dependency install scripts are ignored and
+checkout credentials are not persisted. `workflow_dispatch` (with or without its optional stable
+`target`) only writes the job summary and never updates the issue. The input travels through `env`,
+not shell/script source. A report failure skips publishing; this workflow is not a required check
+and is deliberately separate from `ci.yml`.
+
 ## Running it in a cloud session
 
 ```bash
