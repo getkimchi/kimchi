@@ -6,6 +6,8 @@ const DEFAULT_EVENTS = "master,merge_queue,nightly"
 const PAGE_SIZE = 100
 const MAX_PAGES = 200
 const DETAIL_CONCURRENCY = 8
+// Launches are read in parallel: a 50-iteration soak creates about 550 of them.
+const LAUNCH_CONCURRENCY = 6
 const SKIPPED_TEST_STATUSES = new Set(["skipped", "pending"])
 
 export function classify(records, options = {}) {
@@ -138,10 +140,9 @@ export async function runReport({ env = process.env, fetchImpl = fetch, now = ()
 		(launch) => Number(launch.createdDate) >= since && events.has(tagMap(launch).get("event")),
 	)
 
-	const records = []
-	for (const [launchIndex, launch] of launches.entries()) {
+	let launchesDone = 0
+	const recordsByLaunch = await mapWithConcurrency(launches, LAUNCH_CONCURRENCY, async (launch) => {
 		const launchStartedAt = performance.now()
-		console.error(`flaky-report: launch ${launchIndex + 1}/${launches.length} id=${launch.id} started`)
 		const tags = tagMap(launch)
 		const summaries = await getAllPages(client, "/api/rs/testresult", { launchId: launch.id, sort: "id,asc" })
 		const detailRequestCount = summaries.filter(needsResultDetail).length
@@ -151,12 +152,14 @@ export async function runReport({ env = process.env, fetchImpl = fetch, now = ()
 			const detail = needsResultDetail(summary) ? await client.get(`/api/rs/testresult/${id}`) : summary
 			return normalizeResult({ launch, tags, summary, detail, resultId: id })
 		})
-		records.push(...normalized)
+		launchesDone += 1
 		const elapsedSeconds = ((performance.now() - launchStartedAt) / 1000).toFixed(1)
 		console.error(
-			`flaky-report: launch ${launchIndex + 1}/${launches.length} id=${launch.id} results=${summaries.length} detailRequests=${detailRequestCount} elapsed=${elapsedSeconds}s`,
+			`flaky-report: launch ${launchesDone}/${launches.length} id=${launch.id} results=${summaries.length} detailRequests=${detailRequestCount} elapsed=${elapsedSeconds}s`,
 		)
-	}
+		return normalized
+	})
+	const records = recordsByLaunch.flat()
 
 	const report = classify(records, {
 		endpoint: config.endpoint,

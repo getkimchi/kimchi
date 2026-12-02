@@ -50,7 +50,7 @@ Actions tab.
 
 `flaky-soak.yml` runs at 03:17 UTC, before `flaky-triage.yml`, and uploads every
 iteration of the unit, ACP E2E, and TUI E2E suites to TestOps with the
-`nightly` kind. A manual dispatch accepts 1–10 iterations (default 5); runs
+`nightly` kind. A manual dispatch accepts 1–50 iterations (default 5); runs
 outside master and pull requests use the `experiment` kind instead.
 
 Pull requests do nothing unless they carry the `flaky-soak` label. Add that

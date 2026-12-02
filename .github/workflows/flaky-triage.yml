@@ -28,8 +28,10 @@ jobs:
     name: flaky-triage
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'testops-experiment')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # A 50-iteration soak leaves about 550 launches and 1M results to read.
+    timeout-minutes: 60
     env:
+      NODE_OPTIONS: --max-old-space-size=6144
       ALLURE_ENDPOINT: https://castai.testops.cloud
       ALLURE_PROJECT_ID: ${{ vars.ALLURE_PROJECT_ID }}
       ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}

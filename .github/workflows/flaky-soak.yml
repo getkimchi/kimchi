@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       iterations:
-        description: "Iterations per suite (1-10)"
+        description: "Iterations per suite (1-50)"
         type: string
         required: false
         default: "5"
@@ -35,8 +35,8 @@ jobs:
         env:
           ITERATIONS: ${{ inputs.iterations || '5' }}
         run: |
-          if ! [[ "$ITERATIONS" =~ ^([1-9]|10)$ ]]; then
-            echo "iterations must be an integer from 1 through 10, got: $ITERATIONS" >&2
+          if ! [[ "$ITERATIONS" =~ ^([1-9]|[1-4][0-9]|50)$ ]]; then
+            echo "iterations must be an integer from 1 through 50, got: $ITERATIONS" >&2
             exit 1
           fi
           echo "list=$(jq -nc --argjson n "$ITERATIONS" '[range(1; $n + 1)]')" >> "$GITHUB_OUTPUT"
