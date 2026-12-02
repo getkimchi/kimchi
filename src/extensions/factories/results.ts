@@ -13,6 +13,7 @@ export const attempt = z.object({
 	stage: line,
 	attempt: z.number().int().positive(),
 	state: line,
+	state_enum: z.string().optional(),
 	answer: recordedAnswer.optional(),
 })
 const sha = line.optional()
@@ -48,10 +49,21 @@ export const visitResult = attempt.extend({
 	items: z.array(item),
 })
 
+export function shortId(id: string) {
+	return id.slice(0, 8)
+}
+
+export function shortTime(value: string) {
+	const time = new Date(value)
+	if (Number.isNaN(time.getTime())) return "—"
+	const day = time.toDateString() === new Date().toDateString() ? {} : ({ month: "short", day: "numeric" } as const)
+	return time.toLocaleString([], { ...day, hour: "2-digit", minute: "2-digit" })
+}
+
 export function answerAttribution(answer: z.infer<typeof recordedAnswer>) {
 	const lines: string[] = []
 	if (answer.answered_by) lines.push(`Answered by  ${answer.answered_by}`)
-	if (answer.answer_time) lines.push(`Answered at  ${answer.answer_time}`)
+	if (answer.answer_time) lines.push(`Answered at  ${shortTime(answer.answer_time)}`)
 	if (answer.note) lines.push(`Note  ${answer.note}`)
 	return lines
 }
@@ -61,14 +73,14 @@ export function visitLines(visit: z.infer<typeof visitResult>) {
 		`Stage  ${visit.stage}     Status  ${visit.state}`,
 		`Attempt  ${visit.attempt}     Tries  ${visit.tries}`,
 	]
-	if (visit.start_time) lines.push(`Started  ${visit.start_time}`)
-	if (visit.end_time) lines.push(`Ended  ${visit.end_time}`)
+	if (visit.start_time) lines.push(`Started  ${shortTime(visit.start_time)}`)
+	if (visit.end_time) lines.push(`Ended  ${shortTime(visit.end_time)}`)
 	if (visit.summary) lines.push(visit.summary)
 	if (visit.answer && !visit.items.some((i) => i.decision))
 		lines.push(`Decision  ${visit.answer.decision}`, ...answerAttribution(visit.answer))
 	for (const i of visit.items) {
 		lines.push("", i.name || i.kind)
-		if (i.produced_time) lines.push(`Recorded  ${i.produced_time}`)
+		if (i.produced_time) lines.push(`Recorded  ${shortTime(i.produced_time)}`)
 		if (i.decision) {
 			lines.push(`Decision  ${i.decision.decision}`, ...answerAttribution(i.decision))
 			if (visit.answer?.decision === i.decision.decision && visit.answer.note) lines.push(`Note  ${visit.answer.note}`)
@@ -81,7 +93,7 @@ export function visitLines(visit: z.infer<typeof visitResult>) {
 		for (const [key, value] of Object.entries(fields)) {
 			if (value === undefined || value === "") continue
 			const label = (key[0].toUpperCase() + key.slice(1)).replaceAll("_", " ").replace("sha", "SHA")
-			lines.push(`${label}  ${value}`)
+			lines.push(`${label}  ${key.endsWith("_sha") && typeof value === "string" ? shortId(value) : value}`)
 		}
 		if (i.uri) lines.push(`Link  ${i.uri}`)
 	}

@@ -2,7 +2,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { z } from "zod"
 import { safePanelText } from "../../components/input-panel.js"
 import type { CallMcpGateway } from "../mcp/index.js"
-import { attempt, line, recordedAnswer, visitResult } from "./results.js"
+import { attempt, line, recordedAnswer, shortId, shortTime, visitResult } from "./results.js"
 
 export const setupMessage =
 	'Configure and enable a stdio server named "factory" in ~/.config/kimchi/harness/mcp.json, then run /reload.'
@@ -16,6 +16,7 @@ const run = z.object({
 	stage: line,
 	status: line,
 	status_enum: z.string(),
+	update_time: line.optional(),
 	stage_progress: z.array(z.object({ stage: line, state: line, state_enum: z.string() })).optional(),
 })
 const page = z.object({ runs: z.array(run), next_cursor: z.string().optional() })
@@ -28,6 +29,7 @@ const stop = z.object({
 })
 const detail = run.extend({
 	need: line,
+	work_stages: z.array(line).optional(),
 	allowed_actions: z.array(z.object({ action: z.string(), next_stage: line.optional() })).transform((offers) =>
 		offers.flatMap((offer) => {
 			const known = action.safeParse(offer.action)
@@ -54,6 +56,8 @@ const detail = run.extend({
 				stage: line.optional(),
 				attempt: z.number().int().optional(),
 				occur_time: line.optional(),
+				head_sha: line.optional(),
+				pull_request: z.object({ uri: line.optional() }).optional(),
 				answer: recordedAnswer.optional(),
 				stop: stop.optional(),
 			}),
@@ -142,8 +146,8 @@ export function factoryClient(callGateway: CallMcpGateway, ctx: ExtensionContext
 				if (receipt.run_id !== selected.id || receipt.successor_run_id === selected.id)
 					throw new Error("Read the run to verify its successor.")
 				return receipt.already_restarted
-					? `Already restarted as ${receipt.successor_run_id}.`
-					: `Restarted as ${receipt.successor_run_id}.`
+					? `Already restarted as ${shortId(receipt.successor_run_id)}.`
+					: `Restarted as ${shortId(receipt.successor_run_id)}.`
 			}
 			if (!selected.pending_approval) throw new Error("Read the current approval before answering.")
 			args.approval_id = selected.pending_approval.id
@@ -151,7 +155,7 @@ export function factoryClient(callGateway: CallMcpGateway, ctx: ExtensionContext
 			const answer = receipt.answer
 			if (receipt.run_id !== selected.id || answer.decision !== choice)
 				throw new Error("Read the run to verify its recorded answer.")
-			const recorded = `Recorded ${answer.decision} by ${answer.answered_by} at ${answer.answer_time}.`
+			const recorded = `Recorded ${answer.decision} by ${answer.answered_by} at ${shortTime(answer.answer_time)}.`
 			return answer.note ? `${recorded} Note: ${answer.note}` : recorded
 		},
 	}

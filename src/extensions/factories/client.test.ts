@@ -2,11 +2,15 @@ import { describe, expect, it, vi } from "vitest"
 import { createCommandContext } from "../__mocks__/context.js"
 import { type Detail, factoryClient, setupMessage } from "./client.js"
 
+import { shortTime } from "./results.js"
+
+const answerTime = "2030-01-02T03:04:05Z"
 const row = {
 	id: "run-1",
 	task: "TEST-7",
 	factory: "testOrg",
 	flow: "ship",
+	update_time: "2030-01-02T02:03:04Z",
 	stage: "Team_PR-watch",
 	status: "paused-for-audit",
 	status_enum: "FACTORY_RUN_STATUS_PAUSED_FOR_AUDIT",
@@ -14,6 +18,7 @@ const row = {
 const selected: Detail = {
 	...row,
 	need: "Review this attempt.",
+	work_stages: ["One", "Two"],
 	allowed_actions: [{ action: "approve" }, { action: "decline", next_stage: "Plan_it" }],
 	pending_approval: { id: "visit-2", stage: row.stage },
 }
@@ -110,7 +115,7 @@ describe("factory client", () => {
 		expect(result).toBe(
 			choice === "restart"
 				? "Restarted as new-id."
-				: `Recorded ${choice} by reviewer at 2030-01-02T03:04:05Z. Note: recorded note`,
+				: `Recorded ${choice} by reviewer at ${shortTime(answerTime)}. Note: recorded note`,
 		)
 		expect(execute.mock.calls.map((call) => call.slice(1))).toEqual([
 			[

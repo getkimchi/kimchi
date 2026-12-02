@@ -19,7 +19,12 @@ export default function factoriesExtension(pi: ExtensionAPI, callGateway?: CallM
 					},
 					{
 						overlay: true,
-						overlayOptions: { anchor: "center", width: `${overlayPercent}%`, maxHeight: `${overlayPercent}%` },
+						overlayOptions: {
+							anchor: "center",
+							width: `${overlayPercent}%`,
+							minWidth: 80,
+							maxHeight: `${overlayPercent}%`,
+						},
 					},
 				)
 			} finally {

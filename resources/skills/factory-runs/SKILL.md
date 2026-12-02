@@ -6,7 +6,7 @@ requires-resource: skills.factory-runs
 
 # Factory runs
 
-1. **Find the run.** Use the six tools from the configured `factory` MCP server. Your harness may prefix their names. Use `list_runs` to find issues and run IDs by flow or text. Keep the same filters and order when following `next_cursor`. To follow several runs, keep their IDs and read those runs again when asked.
+1. **Find the run.** Use the six tools from the configured `factory` MCP server. Your harness may prefix their names. Use `list_runs` to find issues and run IDs by flow or text. Its `update_time` is when the run last changed. Keep the same filters and order when following `next_cursor`. To follow several runs, keep their IDs and read those runs again when asked.
 
 2. **Read the run.** Call `get_run(run_id)` for its newest-first history, current position, pending approval and `allowed_actions`. Say the configured `stage` and the server’s `status` exactly as returned, for example “stage pr-watch, status waiting-for-person.”
 

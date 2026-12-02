@@ -1,39 +1,19 @@
 import type { Theme } from "@earendil-works/pi-coding-agent"
-import {
-	Input,
-	isKeyRelease,
-	isKeyRepeat,
-	matchesKey,
-	truncateToWidth,
-	visibleWidth,
-	wrapTextWithAnsi,
-} from "@earendil-works/pi-tui"
+import { Input, isKeyRelease, isKeyRepeat, matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import { safePanelText } from "../../components/input-panel.js"
 import { createModalChrome } from "../../components/modal-chrome.js"
 import type { Action, Detail, FactoryClient, Run } from "./client.js"
-import { answerAttribution, visitLines } from "./results.js"
+import { overview, priority, runTable, statusCell } from "./overview.js"
+import { answerAttribution, shortId, shortTime, visitLines } from "./results.js"
 
 type Screen = { requestRender(): void; terminal: { rows: number } }
 
 const actions = { approve: ["a", "Approve"], decline: ["d", "Decline"], restart: ["r", "Restart"] } as const
 const waitingStatus = "FACTORY_RUN_STATUS_WAITING_FOR_PERSON"
-const attention = [waitingStatus, "FACTORY_RUN_STATUS_ENDED_NEEDING_A_PERSON", "FACTORY_RUN_STATUS_FAILED"]
 // Wait for repeated arrow keys before reading the selected run.
 const selectionDelayMs = 150
 // Leave the harness visible around the centered overlay.
 export const overlayPercent = 92
-
-function priority(run: Run) {
-	const index = attention.indexOf(run.status_enum)
-	return index < 0 ? attention.length : index
-}
-
-function statusColor(name: string) {
-	if (attention.includes(name)) return "error"
-	if (name === "FACTORY_RUN_STATUS_RUNNING") return "warning"
-	if (name === "FACTORY_RUN_STATUS_SUCCEEDED") return "success"
-	return "dim"
-}
 
 function words(error: unknown) {
 	return error instanceof Error ? safePanelText(error.message) : "The factory server could not be reached."
@@ -49,7 +29,7 @@ function evidence(d: Detail) {
 	if (p) {
 		lines.push(`Approval stage  ${p.stage}`)
 		if (p.merge_request_uri) lines.push(`Request  ${p.merge_request_uri}`)
-		if (p.head_sha) lines.push(`Commit ${p.head_sha}`)
+		if (p.head_sha) lines.push(`Commit ${shortId(p.head_sha)}`)
 		if (p.checks) {
 			lines.push(`Checks  ${p.checks.complete ? "complete" : "incomplete"} · ${p.checks.items.length} recorded`)
 			for (const c of p.checks.items) lines.push(`  ${c.name} · ${c.state}${c.uri ? `  ${c.uri}` : ""}`)
@@ -61,8 +41,8 @@ function evidence(d: Detail) {
 		lines.push(`Cause  ${s.reason}`)
 		lines.push(s.explanation ? `Author’s words  “${s.explanation}”` : "No explanation was recorded.")
 	}
-	if (d.restart_of_run_id) lines.push(`Restart of  ${d.restart_of_run_id}`)
-	if (d.successor_run_id) lines.push(`Successor run  ${d.successor_run_id}`)
+	if (d.restart_of_run_id) lines.push(`Restart of  ${shortId(d.restart_of_run_id)}`)
+	if (d.successor_run_id) lines.push(`Successor run  ${shortId(d.successor_run_id)}`)
 	return lines
 }
 
@@ -71,6 +51,7 @@ export class FactoriesPanel {
 	private selected = 0
 	private detail?: Detail
 	private visit?: { index: number; lines: string[] }
+	private section?: "history" | "checks"
 	private confirm?: Action
 	private confirmationVisible = false
 	private note = ""
@@ -103,7 +84,7 @@ export class FactoriesPanel {
 		const selectedID = this.runs[this.selected]?.id
 		this.runs = []
 		this.selected = -1
-		this.visit = this.confirm = this.detail = undefined
+		this.section = this.visit = this.confirm = this.detail = undefined
 		this.problem = this.listProblem = ""
 		this.loading = "Reading factory runs…"
 		this.tui.requestRender()
@@ -111,6 +92,7 @@ export class FactoriesPanel {
 			const seen = new Set<string>()
 			let cursor = ""
 			let reading: Promise<void> | undefined
+			let initialSelection = this.selectionVersion
 			do {
 				if (seen.has(cursor)) throw new Error("The API repeated a page cursor. Refresh the list.")
 				seen.add(cursor)
@@ -121,9 +103,12 @@ export class FactoriesPanel {
 				for (const row of page.runs) if (!rows.has(row.id)) rows.set(row.id, row)
 				this.runs = [...rows.values()].sort((a, b) => priority(a) - priority(b))
 				cursor = page.next_cursor ?? ""
-				this.selected = this.runs.findIndex((r) => r.id === (activeID ?? selectedID))
-				if (!activeID && (this.selected >= 0 || !selectedID || !cursor)) {
+				const followFirst = !selectedID && initialSelection === this.selectionVersion
+				const target = followFirst ? this.runs[0]?.id : (activeID ?? selectedID)
+				this.selected = this.runs.findIndex((r) => r.id === target)
+				if ((followFirst && target !== activeID) || (!activeID && (this.selected >= 0 || !cursor))) {
 					reading = this.select(Math.max(0, this.selected))
+					initialSelection = this.selectionVersion
 				}
 				this.tui.requestRender()
 			} while (cursor)
@@ -141,7 +126,7 @@ export class FactoriesPanel {
 		const version = ++this.selectionVersion
 		this.selected = index
 		this.detail = undefined
-		this.visit = undefined
+		this.section = this.visit = undefined
 		this.confirm = action
 		this.confirmationVisible = false
 		this.note = ""
@@ -246,12 +231,12 @@ export class FactoriesPanel {
 			this.tui.requestRender()
 			return
 		}
-		if (this.visit && this.detail) {
+		if ((this.visit || this.section) && this.detail) {
 			if (matchesKey(key, "escape") || matchesKey(key, "q")) {
-				this.visit = undefined
+				this.section = this.visit = undefined
 				this.offset = 0
 				this.tui.requestRender()
-			} else if (matchesKey(key, "left") || matchesKey(key, "right")) {
+			} else if (this.visit && (matchesKey(key, "left") || matchesKey(key, "right"))) {
 				void this.openVisit(this.detail, this.visit.index + (matchesKey(key, "left") ? -1 : 1))
 			}
 			return
@@ -299,6 +284,13 @@ export class FactoriesPanel {
 				this.notice = ""
 				void this.select(next, true)
 			} else if (this.detail && !isKeyRepeat(key)) {
+				if (matchesKey(key, "h") && this.detail.history?.length) this.section = "history"
+				if (matchesKey(key, "c") && this.detail.pending_approval?.checks?.items.length) this.section = "checks"
+				if (this.section) {
+					this.offset = this.lastOffset = 0
+					this.tui.requestRender()
+					return
+				}
 				if (matchesKey(key, "v") && this.detail.attempts?.length) {
 					const { stop, attempts } = this.detail
 					const origin = attempts.findIndex((a) => a.stage === stop?.stage && a.attempt === stop.attempt)
@@ -333,9 +325,7 @@ export class FactoriesPanel {
 		const cols = Math.max(1, width)
 		const chrome = createModalChrome(this.theme, cols)
 		const inner = chrome.contentWidth
-		const cell = (s: string, w: number) => truncateToWidth(s, w, "…", true)
 		const border = (s: string) => fg("borderMuted", s)
-		const statusCell = (r: Run) => `${fg(statusColor(r.status_enum), "●")} ${r.status}`
 		const frame = (title: string, lines: string[]) =>
 			[
 				chrome.topBorder(title),
@@ -354,13 +344,39 @@ export class FactoriesPanel {
 				"← →  Select visit     Esc  Back",
 			])
 		}
+		if (d && this.section) {
+			const history = this.section === "history"
+			const lines = history
+				? (d.history ?? [])
+						.slice(0, 5)
+						.flatMap((e) => [
+							[
+								e.occur_time && shortTime(e.occur_time),
+								e.stage,
+								e.head_sha ? e.sentence.replaceAll(e.head_sha, shortId(e.head_sha)) : e.sentence,
+							]
+								.filter(Boolean)
+								.join("  ·  "),
+							...(e.answer ? answerAttribution(e.answer) : []),
+							...(e.stop?.explanation ? [`Author  “${e.stop.explanation}”`] : []),
+						])
+				: (d.pending_approval?.checks?.items ?? []).flatMap((c) => [
+						`${c.name} · ${c.state}`,
+						...(c.uri ? [fg("muted", c.uri)] : []),
+					])
+			return frame(history ? "Recent history" : "Checks", [
+				this.theme.bold(d.task),
+				...this.page(wrap(lines), Math.max(2, height - 5)),
+				"Esc  Back",
+			])
+		}
 		if (d && this.confirm) {
 			const action = this.confirm
 			const title = wrap([
 				this.theme.bold(`${actions[action][1]} ${d.task}?`),
-				`Run  ${safePanelText(d.id).replaceAll("\n", " ")}`,
+				`Run  ${shortId(safePanelText(d.id).replaceAll("\n", " "))}`,
 			])
-			const position = `Stage  ${d.stage || "—"}     Status  ${statusCell(d)}`
+			const position = `Stage  ${d.stage || "—"}     Status  ${statusCell(this.theme, d)}`
 			const next = d.allowed_actions.find((offer) => offer.action === action)?.next_stage
 			const body = [position, ...evidence(d)]
 			if (action === "restart") body.push("Start a new run from the beginning. This run stays in history.")
@@ -386,102 +402,55 @@ export class FactoriesPanel {
 				...(this.noteEditor || this.confirmationVisible ? keys : shortcuts(false)),
 			])
 		}
-		const footer = [border("─".repeat(inner))]
-		const info: string[] = []
-		if (this.notice) info.push(this.notice)
-		if (this.problem) info.push(fg("error", this.problem))
-		if (this.listProblem) info.push(fg("error", this.listProblem))
-		if (d) {
-			info.push(this.theme.bold(d.task) + (d.title ? `  ${d.title}` : ""))
-			const flow = [d.factory, d.flow].filter(Boolean).join(" / ")
-			if (flow) info.push(fg("muted", flow))
-			info.push(`Stage  ${d.stage || "—"}     Status  ${statusCell(d)}`, d.need, ...evidence(d))
-			if (d.has_files) info.push("Original definition files available.")
-			if (d.stage_progress?.length) {
-				info.push("Flow progress", ...d.stage_progress.map((p) => `  ${p.stage}  ·  ${p.state}`))
-			}
-			if (d.history?.length) {
-				info.push("History · newest first")
-				for (const event of d.history) {
-					info.push(
-						[event.occur_time, event.stage, event.attempt && `attempt ${event.attempt}`, event.sentence]
-							.filter(Boolean)
-							.join("  ·  "),
-					)
-					if (event.answer) info.push(...answerAttribution(event.answer))
-					if (event.stop?.explanation) info.push(`Author’s words  “${event.stop.explanation}”`)
-				}
-			}
-		}
+		const info = d ? overview(this.theme, d, inner) : []
+		if (this.notice) info.push(...wrap([this.notice]))
+		if (this.problem) info.push(...wrap([fg("error", this.problem)]))
+		if (this.listProblem) info.push(...wrap([fg("error", this.listProblem)]))
 		if (this.loading) info.push(fg("muted", this.loading))
-		footer.push(...this.page(wrap(info), Math.max(2, height - 11)))
+
+		const hints: string[] = []
+		const hint = (key: string, label: string) => `${fg("accent", `[${key}]`)} ${label}`
 		if (d && !this.submitting) {
-			const hints = offered(d).map(({ action }) => `${fg("accent", `[${actions[action][0]}]`)} ${actions[action][1]}`)
-			if (d.attempts?.length) hints.push(`${fg("accent", "[v]")} Visit results`)
-			if (hints.length) footer.push(hints.join("     "))
+			for (const { action } of offered(d)) {
+				const [key, label] = actions[action]
+				hints.push(hint(key, label))
+			}
+			if (d.attempts?.length) hints.push(hint("v", "Visits"))
+			if (d.history?.length) hints.push(hint("h", "History"))
+			if (d.pending_approval?.checks?.items.length) hints.push(hint("c", "Checks"))
 		}
-		footer.push(
-			"",
-			fg(
-				"dim",
-				this.confirm
-					? "Esc  Cancel"
-					: this.submitting
-						? "Esc  Close"
-						: "↑ ↓  Select     Ctrl+R  Refresh     Esc  Close",
-			),
-		)
+		const keys = hints.length ? wrap([hints.join("   ")]) : []
 		const waiting = this.runs.filter((r) => r.status_enum === waitingStatus)
-		const approvals = waiting.length ? `  ·  ${waiting.length} ${waiting[0].status}` : ""
 		const counts =
-			!this.problem && (this.runs.length || !this.loading)
-				? fg("muted", `${this.runs.length} ${this.runs.length === 1 ? "run" : "runs"}${approvals}`)
-				: ""
-		const content = [counts, ""]
-		// The two borders and the column heading sit outside the window of runs.
-		const room = Math.floor((this.tui.terminal.rows * overlayPercent) / 100) - content.length - footer.length - 3
-		const visible = Math.max(1, this.runs.length > room ? room - 1 : room)
+			`${this.runs.length} ${this.runs.length === 1 ? "run" : "runs"}` +
+			(waiting.length ? `   ·   ${waiting.length} ${waiting[0].status}` : "")
+		const content = [fg("muted", counts), ""]
+		// Reserve the run list first. Exceptionally long notices can page within the remaining space.
+		const room = Math.max(1, height - 9 - keys.length)
+		const detailRoom = Math.max(2, room - Math.min(6, this.runs.length) - 1)
+		const details = this.page(info, detailRoom)
+		const rowsRoom = Math.max(1, room - details.length)
+		const visible = Math.max(1, rowsRoom - (this.runs.length > rowsRoom ? 1 : 0))
 		const start = Math.max(0, Math.min(this.selected - Math.floor(visible / 2), this.runs.length - visible))
 		const rows = this.runs.slice(start, start + visible)
-		const gap = "   "
-		const marker = "› "
-		const statusWidth = Math.min(
-			Math.max("Status".length, ...rows.map((r) => visibleWidth(statusCell(r)))),
-			Math.floor(inner / 2),
-		)
-		const available = inner - marker.length - statusWidth
-		const columns = [
-			{ title: "Issue", value: (r: Run, selected: boolean) => (selected ? this.theme.bold(r.task) : r.task) },
-			...(available >= "Issue   Flow   Stage   ".length ? [{ title: "Flow", value: (r: Run) => r.flow || "—" }] : []),
-			{ title: "Stage", value: (r: Run) => r.stage || "—" },
-		]
-		let remaining = available - gap.length * columns.length
-		const widths = columns.map(({ title, value }, i) => {
-			const widest = Math.max(title.length, ...rows.map((r) => visibleWidth(value(r, false))))
-			const width = Math.max(1, Math.min(widest, Math.floor(remaining / (columns.length - i))))
-			remaining -= width
-			return width
-		})
-		const cells = (row?: Run, selected = false) =>
-			[
-				...columns.map(({ title, value }, i) => cell(row ? value(row, selected) : title, widths[i])),
-				row ? statusCell(row) : "Status",
-			].join(gap)
-		content.push(fg("dim", `  ${cells()}`))
-		for (const [i, row] of rows.entries()) {
-			const selected = i + start === this.selected
-			content.push((selected ? fg("accent", marker) : "  ") + cells(row, selected))
-		}
+		content.push(...runTable(this.theme, rows, this.selected - start, inner))
 		if (!this.runs.length && !this.loading && !this.problem) content.push("  No factory runs.")
 		if (this.runs.length > visible)
 			content.push(fg("dim", `  ${start + 1}–${start + rows.length} of ${this.runs.length}`))
-		content.push(...footer)
+		content.push(
+			"",
+			border("─".repeat(inner)),
+			...details,
+			...keys,
+			"",
+			fg("dim", this.submitting ? "Esc  Close" : "↑ ↓  Select     Ctrl+R  Refresh     Esc  Close"),
+		)
 		return frame("Factories", content)
 	}
 
 	invalidate() {}
 	dispose() {
-		this.visit = undefined
+		this.section = this.visit = undefined
 		clearTimeout(this.timer)
 		this.selectionVersion++
 		this.listVersion++

@@ -1,6 +1,7 @@
 import { stripVTControlCharacters } from "node:util"
 import { visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, expect, it, vi } from "vitest"
+import { factoryRuns } from "../../../tests/e2e/tui/support/factory-runs.js"
 import { testTheme } from "../__mocks__/theme.js"
 import type { Action, Detail, FactoryClient, Run } from "./client.js"
 import { FactoriesPanel } from "./panel.js"
@@ -57,44 +58,62 @@ function fixture(rows: Detail[] = [stopped, waiting]) {
 }
 afterEach(() => vi.useRealTimers())
 
-it("shows the approval subject, bound checks, and configured stage progress", async () => {
+it("keeps check details behind c, including failed names on the overview", async () => {
 	const f = fixture([waiting])
 	await f.view.refresh()
-	for (const text of [
-		"Request  https://example.test/requests/2",
-		"Commit a1b2c3d4",
-		"complete · 1 recorded",
-		"unit · passed",
-		"Plan_it  ·  done",
-	]) {
-		expect(f.text()).toContain(text)
-	}
+	expect(f.text()).toContain("https://example.test/requests/2")
+	expect(f.text()).toContain("Commit  a1b2c3d4   ·   1 passed")
+	expect(f.text()).not.toContain("unit · passed")
+	f.view.handleInput("c")
+	expect(f.text()).toContain("unit · passed")
+	for (const key of ["a", "r", "d", "y"]) f.view.handleInput(key)
+	expect(f.text()).toContain("Esc  Back")
+	expect(f.get).toHaveBeenCalledOnce()
+	expect(f.answer).not.toHaveBeenCalled()
+	f.view.handleInput("\x1b")
 	for (const [checks, label] of [
-		[undefined, "No checks were recorded"],
-		[{ complete: true, items: [] }, "complete · 0 recorded"],
-		[{ complete: false, items: [] }, "incomplete · 0 recorded"],
+		[undefined, "No checks recorded"],
+		[{ complete: true, items: [] }, "No checks recorded"],
+		[{ complete: false, items: [] }, "Check results incomplete"],
+		[{ complete: false, items: [{ name: "types", state: "failed" }] }, "Failed: types · incomplete"],
 	] as const) {
 		f.get.mockResolvedValueOnce({
 			...waiting,
-			pending_approval: { id: "visit-2", stage: waiting.stage, checks: checks && { ...checks, items: [] } },
+			pending_approval: {
+				id: "visit-2",
+				stage: waiting.stage,
+				checks: checks && { ...checks, items: [...checks.items] },
+			},
 		})
 		await f.view.refresh()
 		expect(f.text()).toContain(label)
 	}
 })
 
-it("keeps the flow from the list when detail contains only visited attempts", async () => {
-	const row = {
-		...waiting,
-		stage_progress: [{ stage: "publish", state: "not-reached", state_enum: "FACTORY_STAGE_STATE_NOT_REACHED" }],
-	}
-	const f = fixture([row])
-	f.get.mockResolvedValue({ ...waiting, stage_progress: [] })
+it("keeps the configured flow from the list when detail supplies only visits", async () => {
+	const progress = (stage: string, code: string) => ({
+		stage,
+		state: "display word",
+		state_enum: `FACTORY_STAGE_STATE_${code}`,
+	})
+	const f = fixture([
+		{
+			...waiting,
+			stage_progress: [
+				progress("finish", "DONE"),
+				progress(waiting.stage, "WAITING_FOR_PERSON"),
+				progress("ship", "NOT_REACHED"),
+				progress("ordinaryName", "NOT_REACHED"),
+			],
+		},
+	])
+	f.get.mockResolvedValue({ ...waiting, work_stages: ["finish", waiting.stage, "ship"], stage_progress: [] })
 	await f.view.refresh()
-	expect(f.text()).toContain("publish  ·  not-reached")
+	expect(f.text()).toContain(`● ◉ ○   ${waiting.stage}`)
+	expect(f.view.render(95).join("\n")).toContain(testTheme.fg("error", "◉"))
 	f.view.handleInput("a")
 	await vi.waitFor(() => expect(f.text()).toContain("Approve TASK-1?"))
-	expect(f.text()).not.toContain("publish  ·  not-reached")
+	expect(f.text()).not.toContain("◉")
 })
 
 it.each([
@@ -155,7 +174,7 @@ it("pages through a long approval before enabling confirmation", async () => {
 	expect(f.answer).toHaveBeenCalledOnce()
 })
 
-it("shows the successor and missing authored reason, and only offers actions from the server", async () => {
+it("shows the recorded cause and successor and only offers actions from the server", async () => {
 	const row = {
 		...stopped,
 		allowed_actions: [],
@@ -164,9 +183,9 @@ it("shows the successor and missing authored reason, and only offers actions fro
 	}
 	const f = fixture([row])
 	await f.view.refresh()
-	expect(f.text()).toContain("Cause  Future pause.")
-	expect(f.text()).toContain("No explanation was recorded.")
-	expect(f.text()).toContain("Successor run  new-run")
+	expect(f.text()).toContain("Future pause.")
+	expect(f.text()).not.toContain("Author  “")
+	expect(f.text()).toContain("Restarted as new-run")
 	expect(f.text()).not.toContain("[r]")
 	f.view.handleInput("r")
 	f.view.handleInput("y")
@@ -205,7 +224,7 @@ it("keeps stage and status separate and sorts and colours by the enum", async ()
 	const f = fixture([running, unknown, succeeded, stopped, handoff, waiting])
 	await f.view.refresh()
 	expect(f.text()).toMatch(/Issue +Flow +Stage +Status/)
-	expect(f.text()).toContain("Stage  Team_PR-watch     Status  ● waiting-for-person")
+	expect(f.text()).toMatch(/› TASK-1 +ship +Team_PR-watch +● waiting-for-person/)
 	expect(f.text().indexOf("TASK-1")).toBeLessThan(f.text().indexOf("TASK-2"))
 	const rendered = f.view.render(95).join("\n")
 	for (const [color, status] of [
@@ -230,9 +249,8 @@ it("loads a resting selection once and refreshes the cache on Ctrl+R", async () 
 	expect(f.get.mock.calls).toEqual([[waiting.id]])
 	f.view.handleInput("j")
 	await vi.advanceTimersByTimeAsync(200)
-	expect(f.text()).toContain("Stopped at verify · attempt 2")
-	expect(f.text()).toContain("Cause  Stage failed.")
-	expect(f.text()).toContain("Author’s words  “I stopped after the unit check failed.”")
+	expect(f.text()).toContain("verify (attempt 2) · Stage failed.")
+	expect(f.text()).toContain("Author  “I stopped after the unit check failed.”")
 	f.view.handleInput("k")
 	await vi.advanceTimersByTimeAsync(0)
 	f.view.handleInput("\x12")
@@ -253,7 +271,7 @@ it.each([
 	expect(f.answer).not.toHaveBeenCalled()
 	await vi.waitFor(() => expect(f.text()).toContain("n / Esc  Cancel"))
 	expect(f.get.mock.calls).toEqual([[row.id], [row.id]])
-	expect(f.text()).toContain(row.id)
+	expect(f.text()).toContain(row.id.slice(0, 8))
 	expect(f.text()).toContain(action === "restart" ? "from the beginning" : "Commit a1b2c3d4")
 	f.view.handleInput("\x1b")
 	f.view.handleInput("y")
@@ -331,9 +349,48 @@ it("shows the first page while the next page is still loading", async () => {
 	next({ runs: [waiting, stopped] })
 	await loading
 	expect(f.text()).toContain("2 runs")
-	expect(f.text()).toContain(`› ${stopped.task}`)
+	expect(f.text()).toContain(`› ${waiting.task}`)
 	expect(f.text().indexOf(waiting.task)).toBeLessThan(f.text().indexOf(stopped.task))
 })
+it("keeps a person's selection when a later page contains a waiting run", async () => {
+	const [waiting, , , failed, , running] = factoryRuns()
+	const f = fixture([waiting, failed, running])
+	let finish!: (page: { runs: Run[] }) => void
+	f.list.mockResolvedValueOnce({ runs: [failed, running], next_cursor: "next" }).mockReturnValueOnce(
+		new Promise((resolve) => {
+			finish = resolve
+		}),
+	)
+	const loading = f.view.refresh()
+	await vi.waitFor(() => expect(f.text()).toContain(`› ${failed.task}`))
+	f.view.handleInput("j")
+	finish({ runs: [waiting] })
+	await loading
+	expect(f.text()).toContain(`› ${running.task}`)
+	f.view.dispose()
+})
+
+it("opens only the five newest history entries with short times and commit IDs", async () => {
+	const sha = "aabbccdd001122334455"
+	const history = Array.from({ length: 7 }, (_, i) => ({
+		kind: "branch-pushed",
+		stage: "build",
+		occur_time: "2031-02-01T10:12:34.112233Z",
+		head_sha: sha,
+		sentence: `Event ${i} at ${sha}.`,
+	}))
+	const f = fixture([{ ...waiting, history }])
+	await f.view.refresh()
+	expect(f.text()).not.toContain("Event 0")
+	f.view.handleInput("h")
+	const screen = f.text()
+	expect(screen).toContain("Event 0 at aabbccdd.")
+	expect(screen).toContain("Event 4")
+	expect(screen).not.toContain("Event 5")
+	expect(screen).not.toContain("112233Z")
+	expect(screen).not.toContain(sha)
+})
+
 it("stops a repeated cursor and rejects mismatched detail without offering an action", async () => {
 	const f = fixture()
 	f.list.mockResolvedValue({ runs: [waiting], next_cursor: "again" })
@@ -380,10 +437,17 @@ it("reads only the requested visit summary and keeps action keys out of visit br
 		.mockResolvedValueOnce({ ...attempts[1], tries: 1, items: [] })
 	await f.view.refresh()
 	const before = f.text()
-	expect(before).toContain("Original definition files available")
-	expect(before).toContain("Restart of  parent")
-	expect(before).toContain("Answered by  reviewer")
-	expect(before.indexOf("Decision recorded")).toBeLessThan(before.indexOf("Run admitted."))
+	expect(before).not.toContain("Original definition files")
+	expect(before).toContain("Restart of parent")
+	expect(before).not.toContain("Answered by")
+	f.view.handleInput("h")
+	const history = f.text()
+	expect(history).toContain("Answered by  reviewer")
+	expect(history.indexOf("Decision recorded")).toBeLessThan(history.indexOf("Run admitted."))
+	for (const key of ["a", "r", "d", "y"]) f.view.handleInput(key)
+	expect(f.get).toHaveBeenCalledOnce()
+	expect(f.answer).not.toHaveBeenCalled()
+	f.view.handleInput("\x1b")
 	expect(f.step).not.toHaveBeenCalled()
 	f.view.handleInput("v")
 	await vi.waitFor(() => expect(f.text()).toContain("Total  0"))
@@ -394,6 +458,23 @@ it("reads only the requested visit summary and keeps action keys out of visit br
 	f.view.handleInput("\x1b[C")
 	await vi.waitFor(() => expect(f.text()).toContain("No result items were recorded."))
 	f.view.handleInput("\x1b")
-	expect(f.text()).toContain("[v] Visit results")
+	expect(f.text()).toContain("[v] Visits")
 	expect(f.done).not.toHaveBeenCalled()
+})
+
+it("keeps all seven issues and the complete overview visible at narrow and wide terminal sizes", async () => {
+	const rows = factoryRuns()
+	const f = fixture(rows)
+	await f.view.refresh()
+	for (const width of [80, 110, 160]) {
+		const lines = f.view.render(width).map(stripVTControlCharacters)
+		const body = lines.join("\n")
+		expect(lines.filter((l) => l.includes("TASK-") && l.includes("●"))).toHaveLength(7)
+		expect(body).toContain("Updated")
+		expect(body).toContain("3 passed")
+		expect(body).toContain("Tighten the release checklist")
+		expect(body).not.toContain("PgUp/PgDn")
+		expect(lines.filter((l) => l.includes("◉"))).toHaveLength(1)
+		expect(lines.every((l) => visibleWidth(l) <= width)).toBe(true)
+	}
 })

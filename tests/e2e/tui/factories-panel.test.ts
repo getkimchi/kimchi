@@ -1,5 +1,6 @@
 import { expect, Key, test } from "@microsoft/tui-test"
 import { waitForText } from "./support/assertions.js"
+import { factoryRuns } from "./support/factory-runs.js"
 import { PROMPT_READY, runMcpKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 import { mcpToolResult } from "./support/mcp-fixture.js"
 import { chatRequests } from "./support/wire-requests.js"
@@ -7,15 +8,7 @@ import { chatRequests } from "./support/wire-requests.js"
 test.use(TUI_TEST_CONFIG)
 
 test("review a factory approval, cancel it and confirm a decline with a note", async ({ terminal }) => {
-	const run = {
-		id: "test-run-7",
-		task: "TASK-7",
-		factory: "testOrg",
-		flow: "ship",
-		stage: "Team_PR-watch",
-		status: "waiting-for-person",
-		status_enum: "FACTORY_RUN_STATUS_WAITING_FOR_PERSON",
-	}
+	const [run] = factoryRuns()
 	await runMcpKimchiSession(
 		terminal,
 		{
@@ -97,9 +90,17 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 			terminal.submit("/factories")
 			await fixture.mcp.waitForEvent("tool_called", { where: { name: "list_runs" } })
 			await fixture.mcp.waitForEvent("tool_called", { where: { name: "get_run" } })
-			await waitForText(terminal, "Stage  Team_PR-watch", { full: false })
-			await waitForText(terminal, "Status  ● waiting-for-person", { full: false })
+			await waitForText(terminal, "Team_PR-watch", { full: false })
+			await waitForText(terminal, "● waiting-for-person", { full: false })
 			trace.step("the selected run shows its configured stage and server status")
+			terminal.keyPress("h")
+			await waitForText(terminal, "Approval requested.", { full: false })
+			terminal.keyEscape()
+			await waitForText(terminal, "[c] Checks", { full: false })
+			terminal.keyPress("c")
+			await waitForText(terminal, "unit tests · passed", { full: false })
+			terminal.keyEscape()
+			await waitForText(terminal, "[v] Visits", { full: false })
 			terminal.keyPress("v")
 			await waitForText(terminal, "Passed  0", { full: false })
 			terminal.keyEscape()

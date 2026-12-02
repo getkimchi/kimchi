@@ -1,5 +1,5 @@
-import { expect, it } from "vitest"
-import { visitLines, visitResult } from "./results.js"
+import { expect, it, onTestFinished, vi } from "vitest"
+import { shortTime, visitLines, visitResult } from "./results.js"
 
 it("shows typed facts, including measured zeroes, without opening item text", () => {
 	const visit = visitResult.parse({
@@ -21,7 +21,7 @@ it("shows typed facts, including measured zeroes, without opening item text", ()
 			{
 				name: "Gate",
 				kind: "decision",
-				decision: { decision: "approve", answered_by: "reviewer", answer_time: "09:04" },
+				decision: { decision: "approve", answered_by: "reviewer", answer_time: "2030-01-02T09:04:59.124Z" },
 			},
 			{ name: "Publication", kind: "link", link: { request_number: 4, merge_status: "merged" } },
 			{ name: "Visit", kind: "unspecified", stage_state: "future-state", uri: "https://example.test/trace" },
@@ -40,7 +40,7 @@ it("shows typed facts, including measured zeroes, without opening item text", ()
 		"Findings  0",
 		"Decision  approve",
 		"Answered by  reviewer",
-		"Answered at  09:04",
+		`Answered at  ${shortTime("2030-01-02T09:04:59.124Z")}`,
 		"Request number  4",
 		"Merge status  merged",
 		"Stage state  future-state",
@@ -62,4 +62,26 @@ it("shows an anonymous decision without creating a person or a time", () => {
 	})
 	expect(lines).toContain("Decision  approve")
 	expect(lines.join("\n")).not.toContain("Answered")
+})
+
+it("shortens identifiers and dates in visit evidence", () => {
+	vi.useFakeTimers()
+	vi.setSystemTime(new Date("2031-02-01T10:00:00Z"))
+	onTestFinished(() => {
+		vi.useRealTimers()
+	})
+	const when = "2030-01-02T09:04:59.123456789Z"
+	const visit = visitLines({
+		stage: "Create",
+		attempt: 1,
+		state: "done",
+		tries: 1,
+		start_time: when,
+		items: [{ name: "Commit", kind: "commit", commit: { head_sha: "aabbccdd00112233" } }],
+	})
+	expect(visit).toContain("Head SHA  aabbccdd")
+	expect(visit).toContain(
+		`Started  ${new Date(when).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}`,
+	)
+	expect(visit.join(" ")).not.toContain("123456789")
 })
