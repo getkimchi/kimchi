@@ -246,12 +246,12 @@ export function createEscalatedTerminalInteraction(
 						watchEscalatedDialog(
 							ctx,
 							() => {
-								// Do not forward later request aborts into this displaced
-								// selector or text box. Pi 1.6 keeps it in the extension
-								// dialog stack, so close only this stale prompt to remove
-								// its entry and pending promise before reopening it.
+								// Never forward later request aborts into this displaced
+								// selector or text box. Only a displaced selector must be
+								// closed to leave Pi 1.6's extension dialog stack and release
+								// its pending promise. Feedback keeps its non-abort settlement.
 								detachParentAbort()
-								selectionController.abort()
+								if (phase === "selector") selectionController.abort()
 								onWithdraw()
 							},
 							hasForeignDialog,
