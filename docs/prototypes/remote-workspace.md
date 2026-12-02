@@ -98,6 +98,16 @@ It is live in both directions. Change a default and the next `kimchi` honours it
 
 Safety: the shell uses a **sandbox preferences file** (`KIMCHI_REMOTE_PROTOTYPE_PREFS`), so your real `~/.config/kimchi` is untouched. Because it is a full shell, `ttyd` listens only on a private Unix socket and is reached through the page's own origin; foreign `Origin`/`Host` requests are rejected. Only `127.0.0.1:7680` is open. Stop it with Ctrl+C.
 
+### `/remote`: start a Remote session from a local one
+
+The local empty-state header promotes it ("Type /remote to start one…"). Inside any local session, type `/remote`:
+
+- **You have workspaces** (sidebar: *I have workspaces*): a selector lists them plus **+ Create new Remote Workspace**. Picking one starts a fresh session whose header reads `REMOTE · <workspace>`, and remembers that workspace and Remote as your defaults.
+- **No workspace yet** (sidebar: *None yet*): "You don't have a Remote Workspace yet", with **Create one in the console** or **Not now**. The console option opens the console and explains to come back and run `/remote`. Flip the sidebar back to *I have workspaces* to simulate returning from it.
+- Choosing **+ Create new Remote Workspace** from the list takes the same console handoff.
+
+Prototype limits: no VM is created and nothing is transferred; the "remote session" is a new session carrying the Remote presentation, and it says so. `/remote` is TUI-only for now (not registered in ACP). Typing `kimchi` with Remote as the default and no workspaces also goes straight to console setup.
+
 For scripted walkthroughs without a shell, `kimchi --flows` and `kimchi --flow=<id>` still run each scenario on throwaway preferences.
 
 ## Try it in 2 minutes

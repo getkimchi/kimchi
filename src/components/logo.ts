@@ -119,7 +119,7 @@ export class LogoHeader implements Component {
 			: "Run agents in parallel in isolated cloud workspaces — they keep working when you close your laptop."
 		const secondaryText = workspace
 			? "Inspect ongoing sessions, branch state, and uncommitted changes in this cloud VM, without using your laptop's compute."
-			: "Use a team template to configure dependencies, setup, workspace size, and network access."
+			: "Type /remote to start one, using a team template for dependencies, setup, workspace size, and network access."
 
 		const labelWrap = wrapTextWithAnsi(labelLine, rightColWidth)
 		const wrap1 = wrapTextWithAnsi(tip1Text, rightColWidth)
