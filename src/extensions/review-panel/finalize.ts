@@ -20,6 +20,7 @@ import {
 	type ReviewEncounteredEnvironmentGap,
 	readReviewOrchestrationState,
 	readReviewSetupState,
+	reviewSetupFailures,
 	writeReviewCoverageArtifact,
 } from "./orchestration-state.js"
 import {
@@ -368,9 +369,11 @@ async function summaryBody(
 		)
 	}
 	const lensSetup = setup.worktrees.filter((entry) => entry.worktree !== "orchestrator")
-	const setupFailures = lensSetup.filter((entry) => ["failed", "not_finished"].includes(entry.status))
+	const setupFailures = reviewSetupFailures(lensSetup)
 	if (setupFailures.length) {
-		parts.push(`Setup failures: ${setupFailures.map((entry) => `${entry.worktree}: ${entry.note}`).join("; ")}`)
+		parts.push(
+			`Setup failures: ${setupFailures.map((entry) => `${entry.worktree}: ${entry.reason ?? entry.note}`).join("; ")}`,
+		)
 	}
 	const setupStatusUnknown = lensSetup.filter((entry) => entry.status === "not_reported")
 	if (setupStatusUnknown.length) {

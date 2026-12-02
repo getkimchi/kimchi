@@ -1,18 +1,34 @@
 import { readFile } from "node:fs/promises"
+import type { ReviewSetupDeclaration } from "../review-runner/setup.js"
 import type { EnvironmentGap, ReviewCoverage } from "../review-submit/store.js"
 import { reviewPanelPaths, writeReviewJson } from "./output.js"
 
-export const REVIEW_SETUP_STATE_VERSION = "review-setup/v1"
+export const REVIEW_SETUP_STATE_VERSION = "review-setup/v2"
+export const LEGACY_REVIEW_SETUP_STATE_VERSION = "review-setup/v1"
 export const REVIEW_ORCHESTRATION_STATE_VERSION = "review-orchestration/v1"
 
-const REVIEW_SETUP_STATUSES = ["ready", "failed", "skipped", "not_finished", "not_reported", "static"] as const
+const REVIEW_SETUP_STATUSES = [
+	"prepared",
+	"not_needed",
+	"unavailable",
+	"ready",
+	"failed",
+	"skipped",
+	"not_finished",
+	"not_reported",
+	"static",
+] as const
 export type ReviewSetupStatus = (typeof REVIEW_SETUP_STATUSES)[number]
 
 export interface ReviewSetupNote {
 	worktree: string
 	path: string
 	status: ReviewSetupStatus
+	/** Legacy/additional orchestrator context; never determines the tool profile. */
 	note: string
+	/** Coordinator-owned factual outcome. Optional only for pre-option-C state. */
+	reason?: string
+	logPath?: string
 }
 
 export interface ReviewSharedSetup {
@@ -22,10 +38,12 @@ export interface ReviewSharedSetup {
 }
 
 export interface ReviewSetupState {
-	schema_version: typeof REVIEW_SETUP_STATE_VERSION
+	schema_version: typeof REVIEW_SETUP_STATE_VERSION | typeof LEGACY_REVIEW_SETUP_STATE_VERSION
 	startedAt: number
 	cutoffAt?: number
 	cutoffFired: boolean
+	/** Optional for state written before coordinator-owned setup replay. */
+	setup?: ReviewSetupDeclaration
 	worktrees: ReviewSetupNote[]
 }
 
@@ -123,6 +141,18 @@ function validSharedSetup(value: unknown): value is ReviewSharedSetup {
 	return object(value) && ["artifacts", "paths", "commands"].every((field) => stringArray(value[field]))
 }
 
+function validSetupDeclaration(value: unknown): value is ReviewSetupDeclaration {
+	if (!object(value) || typeof value.kind !== "string") return false
+	if (value.kind === "not_needed" || value.kind === "unavailable") return typeof value.reason === "string"
+	return (
+		value.kind === "recipe" &&
+		Array.isArray(value.commands) &&
+		value.commands.every(
+			(command) => object(command) && typeof command.command === "string" && typeof command.cwd === "string",
+		)
+	)
+}
+
 function validFollowUp(value: unknown): value is ReviewFollowUpState {
 	return (
 		validAgentSession(value, true) &&
@@ -134,14 +164,20 @@ function validFollowUp(value: unknown): value is ReviewFollowUpState {
 }
 
 function assertSetupState(value: unknown, path: string): asserts value is ReviewSetupState {
-	if (!object(value) || value.schema_version !== REVIEW_SETUP_STATE_VERSION) {
-		throw new Error(`Review setup state ${path} must use ${REVIEW_SETUP_STATE_VERSION}.`)
+	if (
+		!object(value) ||
+		(value.schema_version !== REVIEW_SETUP_STATE_VERSION && value.schema_version !== LEGACY_REVIEW_SETUP_STATE_VERSION)
+	) {
+		throw new Error(
+			`Review setup state ${path} has unsupported schema version ${String(object(value) ? value.schema_version : value)}; supported versions are ${REVIEW_SETUP_STATE_VERSION} and ${LEGACY_REVIEW_SETUP_STATE_VERSION}.`,
+		)
 	}
 	if (
 		typeof value.startedAt !== "number" ||
 		!Number.isFinite(value.startedAt) ||
 		(value.cutoffAt !== undefined && (typeof value.cutoffAt !== "number" || !Number.isFinite(value.cutoffAt))) ||
 		typeof value.cutoffFired !== "boolean" ||
+		(value.setup !== undefined && !validSetupDeclaration(value.setup)) ||
 		!Array.isArray(value.worktrees)
 	) {
 		throw new Error(`Review setup state ${path} has invalid timing or worktree metadata.`)
@@ -152,6 +188,8 @@ function assertSetupState(value: unknown, path: string): asserts value is Review
 			typeof note.worktree !== "string" ||
 			typeof note.path !== "string" ||
 			typeof note.note !== "string" ||
+			(note.reason !== undefined && typeof note.reason !== "string") ||
+			(note.logPath !== undefined && typeof note.logPath !== "string") ||
 			!isOneOf(REVIEW_SETUP_STATUSES, note.status)
 		) {
 			throw new Error(`Review setup state ${path} has an invalid worktree entry.`)
@@ -187,6 +225,25 @@ function assertOrchestrationState(value: unknown, path: string): asserts value i
 	) {
 		throw new Error(`Review orchestration state ${path} has invalid question or environment-gap metadata.`)
 	}
+}
+
+const REVIEW_SETUP_FAILURE_STATUSES: readonly ReviewSetupStatus[] = ["failed", "not_finished", "unavailable"]
+const DECIDED_REVIEW_SETUP_STATUSES: readonly ReviewSetupStatus[] = [
+	"prepared",
+	"not_needed",
+	"unavailable",
+	"failed",
+	"static",
+]
+
+export function isDecidedReviewSetupStatus(status: ReviewSetupStatus): boolean {
+	return DECIDED_REVIEW_SETUP_STATUSES.includes(status)
+}
+
+export function reviewSetupFailures(worktrees: readonly ReviewSetupNote[]): ReviewSetupNote[] {
+	return worktrees.filter(
+		(entry) => entry.worktree !== "orchestrator" && REVIEW_SETUP_FAILURE_STATUSES.includes(entry.status),
+	)
 }
 
 export async function readReviewOrchestrationState(outputDir: string): Promise<ReviewOrchestrationState | undefined> {
@@ -335,9 +392,7 @@ export async function writeReviewCoverageArtifact(
 		schema_version: "review-orchestration-coverage/v1",
 		coverage,
 		static: !orchestration.execute,
-		setup_failures: setup.worktrees.filter(
-			(entry) => entry.worktree !== "orchestrator" && ["failed", "not_finished"].includes(entry.status),
-		),
+		setup_failures: reviewSetupFailures(setup.worktrees),
 		setup_status_unknown: setup.worktrees.filter(
 			(entry) => entry.worktree !== "orchestrator" && entry.status === "not_reported",
 		),

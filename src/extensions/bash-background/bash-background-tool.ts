@@ -72,7 +72,18 @@ const backgroundBashSchema = Type.Object({
 	checkin_interval: Type.Optional(Type.Number()),
 })
 
+const backgroundBashWithCwdSchema = Type.Intersect([
+	backgroundBashSchema,
+	Type.Object({
+		cwd: Type.Optional(
+			Type.String({ minLength: 1, description: "Working directory resolved and validated by the caller." }),
+		),
+	}),
+])
+
 export type BackgroundBashInput = Static<typeof backgroundBashSchema>
+
+type BackgroundBashWithCwdInput = Static<typeof backgroundBashWithCwdSchema>
 
 export interface CreateBackgroundBashToolOptions extends BashToolOptions {
 	/** State owned by the calling session; omission creates an isolated tool-owned registry. */
@@ -91,6 +102,8 @@ export interface CreateBackgroundBashToolOptions extends BashToolOptions {
 	 * (./index.ts) always wires the check against the live active tool set.
 	 */
 	controlToolAvailable?: () => boolean
+	/** Opt in to a model-visible cwd parameter. The host validates every value before spawn. */
+	resolveCwd?: (cwd: string | undefined) => string
 }
 
 /**
@@ -155,7 +168,7 @@ export function createBackgroundBashToolDefinition(
 
 	async function execute(
 		toolCallId: string,
-		params: BackgroundBashInput,
+		params: BackgroundBashWithCwdInput,
 		signal: AbortSignal | undefined,
 		onUpdate: Parameters<ToolDefinition["execute"]>[3] | undefined,
 		ctx: Parameters<ToolDefinition["execute"]>[4],
@@ -165,6 +178,10 @@ export function createBackgroundBashToolDefinition(
 	}> {
 		const { command } = params
 		const { registry, coordinator } = state
+		if (params.cwd !== undefined && !options?.resolveCwd) {
+			throw new Error("A cwd parameter is not enabled for this Bash tool.")
+		}
+		const commandCwd = options?.resolveCwd?.(params.cwd) ?? cwd
 
 		// Blocking fallback (see module docstring): without a callable
 		// bash_control, no command is ever backgrounded. When the option is
@@ -178,13 +195,13 @@ export function createBackgroundBashToolDefinition(
 			controlAvailable = false
 		}
 		if (!controlAvailable) {
-			return executeBlocking(toolCallId, params, signal, onUpdate, ctx)
+			return executeBlocking(toolCallId, params, commandCwd, signal, onUpdate, ctx)
 		}
 
 		const handle = registry.spawn(
 			options?.operations ?? createWorkCommitTrackingOperations(ctx, toolCallId, defaultLocalOps(options)),
 			command,
-			cwd,
+			commandCwd,
 			undefined,
 			{
 				limitSeconds: state.limitSeconds,
@@ -365,7 +382,8 @@ export function createBackgroundBashToolDefinition(
 	 */
 	async function executeBlocking(
 		toolCallId: string,
-		params: BackgroundBashInput,
+		params: BackgroundBashWithCwdInput,
+		commandCwd: string,
 		signal: AbortSignal | undefined,
 		onUpdate: Parameters<ToolDefinition["execute"]>[3] | undefined,
 		ctx: Parameters<ToolDefinition["execute"]>[4],
@@ -379,7 +397,7 @@ export function createBackgroundBashToolDefinition(
 		const handle = registry.spawn(
 			options?.operations ?? createWorkCommitTrackingOperations(ctx, toolCallId, defaultLocalOps(options)),
 			command,
-			cwd,
+			commandCwd,
 			undefined,
 			{
 				limitSeconds: state.limitSeconds,
@@ -488,6 +506,8 @@ export function createBackgroundBashToolDefinition(
 		}
 	}
 
+	// The optional resolver narrows the runtime schema without changing the
+	// long-standing public TypeScript return type for existing callers.
 	return {
 		name: "bash",
 		label: wrapped.label,
@@ -495,7 +515,7 @@ export function createBackgroundBashToolDefinition(
 		promptSnippet: wrapped.promptSnippet,
 		// Background execution bypasses upstream's PI_* env injection. Do not
 		// advertise those variables in codemode's nested-tool declaration.
-		parameters: backgroundBashSchema,
+		parameters: options?.resolveCwd ? backgroundBashWithCwdSchema : backgroundBashSchema,
 		renderShell: wrapped.renderShell,
 		prepareArguments: wrapped.prepareArguments as
 			| ToolDefinition<typeof backgroundBashSchema>["prepareArguments"]
@@ -503,7 +523,7 @@ export function createBackgroundBashToolDefinition(
 		executionMode: wrapped.executionMode,
 		execute: execute as ToolDefinition<typeof backgroundBashSchema, BackgroundBashToolDetails | undefined>["execute"],
 		...createBashRenderers(() => state.registry),
-	}
+	} as ToolDefinition<typeof backgroundBashSchema, BackgroundBashToolDetails | undefined>
 }
 
 function snapshotBodyFallback(text: string): string {

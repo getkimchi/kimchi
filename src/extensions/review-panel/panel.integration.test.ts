@@ -279,11 +279,14 @@ function reconciliationArguments(
 	}
 }
 
+function javascriptString(value: string): string {
+	return `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`
+}
+
 const WORKTREE_IDS = ["orchestrator", "spec", "standards", "operational", "adversarial", "security"]
 function setupNotes(staticReview = false, failed = false) {
 	return WORKTREE_IDS.map((worktree) => ({
 		worktree,
-		status: staticReview ? "static" : failed && worktree === "spec" ? "failed" : "ready",
 		note: staticReview
 			? "Static review only."
 			: failed && worktree === "spec"
@@ -300,20 +303,28 @@ interface Automation {
 
 function nextOrchestratorStep(call: ScriptCall, automation: Automation = {}): ScriptTurn {
 	const messages = JSON.stringify(call.context.messages)
+	const staticReview = messages.includes("static/read-only review selected")
 	if (call.turn === 1)
 		return {
 			toolCalls: [
 				{
 					name: "start_lenses",
 					arguments: {
-						notes: setupNotes(messages.includes("static/read-only review selected"), automation.failedSetup).filter(
-							(note) => messages.includes(`- ${note.worktree}: `),
+						notes: setupNotes(staticReview, automation.failedSetup).filter((note) =>
+							messages.includes(`- ${note.worktree}: `),
 						),
 						shared: {
 							artifacts: ["shared fixture artifact"],
 							paths: ["fixture/shared"],
 							commands: ["run the scoped fixture check"],
 						},
+						...(staticReview
+							? {}
+							: {
+									setup: automation.failedSetup
+										? { unavailable: "Private fixture credentials are unavailable." }
+										: { not_needed: "The fixture needs no dependency installation or build." },
+								}),
 					},
 				},
 			],
@@ -540,7 +551,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
 		expect(result.state.lenses.every((lens) => lens.status === "submitted")).toBe(true)
 		const setup = await readReviewSetupState(outputDir)
-		expect(setup?.worktrees.every((entry) => entry.status === "ready")).toBe(true)
+		expect(setup?.worktrees.every((entry) => entry.status === "not_needed")).toBe(true)
 		expect(result.reviewPaths).toMatchObject({
 			checkoutPaths: setup?.worktrees.map((worktree) => worktree.path),
 			scratchPaths: setup?.worktrees.map((worktree) => reviewWorktreeScratchDir(worktree.path)),
@@ -591,14 +602,14 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		for (const request of requests.filter((entry) => entry.agent !== "orchestrator")) {
 			const messages = JSON.stringify(request.context.messages)
 			expect(messages).not.toContain("You are the review orchestrator")
-			expect(messages).toContain(`Coordinator setup note for ${request.agent} (status: ready)`)
+			expect(messages).toContain(`Coordinator setup outcome for ${request.agent}: not_needed.`)
 			expect(messages).toContain("dependency installation: not allowed")
 			expect(messages).toContain("Shared binary: /tmp/review-shared/kimchi")
 			expect(messages).toContain("orchestrator owns its build and the full selfcheck")
 			expect(messages).toContain("shared fixture artifact")
 			expect(messages).toContain("fixture/shared")
 			expect(messages).toContain("run the scoped fixture check")
-			expect(messages).toContain("You may read and execute shared artifacts at paths it explicitly names")
+			expect(messages).toContain("You may read and execute the named artifacts and paths")
 			expect(messages).toContain("Your owned scratch directory is ")
 			expect(messages).toContain("Preserve the real exit status of every test/validation command")
 			expect(messages).toContain("Write generated inputs and corpora as data files with the file-write tool")
@@ -719,7 +730,14 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 				const notes = setupNotes(false, true).filter(
 					(note) => note.worktree !== "orchestrator" && messages.includes(`- ${note.worktree}: `),
 				)
-				return { toolCalls: [{ name: "start_lenses", arguments: { notes } }] }
+				return {
+					toolCalls: [
+						{
+							name: "start_lenses",
+							arguments: { notes, setup: { unavailable: "Private fixture credentials are unavailable." } },
+						},
+					],
+				}
 			}
 			return nextOrchestratorStep(call)
 		}
@@ -751,9 +769,9 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 						arguments: {
 							notes: setup.worktrees.map((worktree) => ({
 								worktree: `${worktree.path}/`,
-								status: "ready",
 								note: "Ready by checkout path.",
 							})),
+							setup: { not_needed: "The fixture needs no setup." },
 						},
 					},
 				],
@@ -764,7 +782,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		const setup = await readReviewSetupState(outputDir)
 		expect(setup?.worktrees).toHaveLength(2)
 		expect(
-			setup?.worktrees.every((entry) => entry.status === "ready" && entry.note === "Ready by checkout path."),
+			setup?.worktrees.every((entry) => entry.status === "not_needed" && entry.note === "Ready by checkout path."),
 		).toBe(true)
 		expect(result.state.lenses[0]?.status).toBe("submitted")
 	})
@@ -777,8 +795,12 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			if (call.turn === 1) {
 				const messages = JSON.stringify(call.context.messages)
 				const notes = setupNotes().filter((note) => messages.includes(`- ${note.worktree}: `))
-				notes.push({ worktree: "missing-worktree", status: "ready", note: "Not a listed worktree." })
-				return { toolCalls: [{ name: "start_lenses", arguments: { notes } }] }
+				notes.push({ worktree: "missing-worktree", note: "Not a listed worktree." })
+				return {
+					toolCalls: [
+						{ name: "start_lenses", arguments: { notes, setup: { not_needed: "The fixture needs no setup." } } },
+					],
+				}
 			}
 			if (call.turn === 2) {
 				rejection = toolJson(call.context, "start_lenses").at(-1)
@@ -798,6 +820,295 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(lensesStartedAfterRejection).toBe(false)
 		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
 		expect(result.state.lenses[0]?.status).toBe("submitted")
+	})
+
+	it("rejects unexecuted and failed recipes until exact commands succeed, then prepares with a log", async () => {
+		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
+		const failedCommand = `node -e "process.exit(7)"`
+		const successfulCommand = `node -e "process.exit(0)"`
+		const start = (command: string): ScriptTurn => ({
+			toolCalls: [{ name: "start_lenses", arguments: { notes: [], setup: { recipe: [{ command }] } } }],
+		})
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return start(successfulCommand)
+			if (call.turn === 2) return { toolCalls: [{ name: "bash", arguments: { command: failedCommand } }] }
+			if (call.turn === 3) return start(failedCommand)
+			if (call.turn === 4) return { toolCalls: [{ name: "bash", arguments: { command: successfulCommand } }] }
+			if (call.turn === 5) return start(successfulCommand)
+			return nextOrchestratorStep(call)
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const finalOrchestrator = requests.filter((request) => request.agent === "orchestrator").at(-1)
+		if (!finalOrchestrator) throw new Error("The orchestrator did not run.")
+		const starts = toolJson(finalOrchestrator.context, "start_lenses") as Array<{
+			started?: boolean
+			error?: string
+			unverified_commands?: Array<{ command: string }>
+		}>
+		expect(starts).toHaveLength(3)
+		expect(starts.slice(0, 2).every((start) => start.started === false)).toBe(true)
+		expect(starts[0]?.unverified_commands?.[0]?.command).toBe(successfulCommand)
+		expect(starts[1]?.unverified_commands?.[0]?.command).toBe(failedCommand)
+		expect(starts[0]?.error).toContain("same relative cwd")
+		expect(starts[2]?.started, JSON.stringify(starts)).toBe(true)
+		expect(result.state.reconciliation.status).toBe("reconciled")
+		const setup = await readReviewSetupState(outputDir)
+		expect(setup?.setup).toEqual({ kind: "recipe", commands: [{ command: successfulCommand, cwd: "." }] })
+		expect(setup?.worktrees.find((entry) => entry.worktree === "spec")).toMatchObject({
+			status: "prepared",
+			reason: "Coordinator replay succeeded on attempt 1.",
+			logPath: expect.stringContaining("setup.log"),
+		})
+		const lensPrompt = JSON.stringify(requests.find((request) => request.agent === "spec")?.context.messages)
+		expect(lensPrompt).toContain("Your worktree was prepared with:")
+		expect(lensPrompt).toContain("process.exit(0)")
+	})
+
+	it("verifies and replays commands at a nested worktree-relative cwd", async () => {
+		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
+		const eventsPath = join(sandbox, "nested-cwd-events")
+		const makeDirectory = "mkdir -p packages/app"
+		const nestedCommand = `node -e "require('fs').appendFileSync(${javascriptString(eventsPath)}, process.cwd() + '\\n')"`
+		const commands = [
+			{ command: makeDirectory, cwd: "." },
+			{ command: nestedCommand, cwd: "packages/app" },
+		]
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return { toolCalls: [{ name: "bash", arguments: { command: makeDirectory } }] }
+			if (call.turn === 2)
+				return {
+					toolCalls: [{ name: "bash", arguments: { command: nestedCommand, cwd: "packages/app" } }],
+				}
+			if (call.turn === 3)
+				return {
+					toolCalls: [{ name: "start_lenses", arguments: { notes: [], setup: { recipe: commands } } }],
+				}
+			return nextOrchestratorStep(call)
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		const events = readFileSync(eventsPath, "utf8").trim().split("\n")
+		expect(events).toHaveLength(2)
+		expect(events.filter((cwd) => cwd.endsWith("packages/app"))).toHaveLength(2)
+		expect((await readReviewSetupState(outputDir))?.worktrees.find((entry) => entry.worktree === "spec")?.status).toBe(
+			"prepared",
+		)
+	})
+
+	it("marks a twice-failed replay failed and launches that lens read-only", async () => {
+		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
+		const command = `node -e "process.exit(process.cwd().includes('orchestrator-head-') ? 0 : 1)"`
+		const profiles = new Map<string, { toolNames?: readonly string[]; prompt: string }>()
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return { toolCalls: [{ name: "bash", arguments: { command } }] }
+			if (call.turn === 2)
+				return {
+					toolCalls: [{ name: "start_lenses", arguments: { notes: [], setup: { recipe: [{ command }] } } }],
+				}
+			return nextOrchestratorStep(call)
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+					profiles.set(options.description?.replace("Review writer ", "") ?? "unknown", {
+						toolNames: options.toolNames,
+						prompt,
+					})
+					return runAgent(parent, type, prompt, options)
+				},
+			}),
+		)
+		expect(result.state.reconciliation.status).toBe("reconciled")
+		const setup = await readReviewSetupState(outputDir)
+		expect(setup?.worktrees.find((entry) => entry.worktree === "spec")?.status).toBe("failed")
+		expect(setup?.worktrees.find((entry) => entry.worktree === "spec")?.reason).toContain("Retry also failed")
+		expect(profiles.get("spec")?.toolNames).toEqual(["read", "grep", "find"])
+		expect(profiles.get("spec")?.prompt).toContain("This lens is read-only because its worktree could not be prepared")
+		expect(profiles.get("spec")?.prompt).toContain("Do not refile the already-recorded setup environment gap")
+	})
+
+	it("uses the read-only profile for unavailable lens and follow-up worktrees", async () => {
+		const profiles = new Map<string, { toolNames?: readonly string[]; prompt: string }>()
+		let followUps = 0
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				failedSetup: true,
+				beforeFinal: () =>
+					followUps++ === 0
+						? {
+								toolCalls: [
+									{
+										name: "start_follow_up",
+										arguments: { prompt: "FOLLOW_UP_TEST 1\nInspect the unavailable environment.", revision: "head" },
+									},
+								],
+							}
+						: undefined,
+			})
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+					profiles.set(options.description?.replace("Review writer ", "") ?? "unknown", {
+						toolNames: options.toolNames,
+						prompt,
+					})
+					return runAgent(parent, type, prompt, options)
+				},
+			}),
+		)
+		expect(result.state.reconciliation.status).toBe("reconciled")
+		for (const writer of ["spec", "follow-up-1"]) {
+			expect(profiles.get(writer)?.toolNames).toEqual(["read", "grep", "find"])
+			expect(profiles.get(writer)?.prompt).toContain("Private fixture credentials are unavailable")
+			expect(profiles.get(writer)?.prompt).toContain("do not refile")
+		}
+		expect(
+			(await readReviewSetupState(outputDir))?.worktrees.find((entry) => entry.worktree === "follow-up-1")?.status,
+		).toBe("unavailable")
+	})
+
+	it("pipelines later worktree recipes while the first lenses run", async () => {
+		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
+		const eventsPath = join(sandbox, "pipelined-setup-events")
+		const command = `node -e "require('fs').appendFileSync(${javascriptString(eventsPath)}, process.cwd() + '\\n')"`
+		let operationalPreparedBeforeSpecFinished = false
+		const script: PanelScript = (call) => {
+			if (call.agent === "orchestrator") {
+				if (call.turn === 1) return { toolCalls: [{ name: "bash", arguments: { command } }] }
+				if (call.turn === 2)
+					return {
+						toolCalls: [{ name: "start_lenses", arguments: { notes: [], setup: { recipe: [{ command }] } } }],
+					}
+				return nextOrchestratorStep(call)
+			}
+			const next = defaultScript(call)
+			if (call.agent === "spec" && call.turn === 1) return { ...next, delayMs: 150 }
+			if (call.agent === "spec" && call.turn === 2) {
+				operationalPreparedBeforeSpecFinished = readFileSync(eventsPath, "utf8")
+					.split("\n")
+					.some((line) => line.includes("operational"))
+			}
+			return next
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), { lenses: ["spec", "standards", "operational"], concurrency: 2 }),
+		)
+		expect(result.state.reconciliation.status).toBe("reconciled")
+		expect(operationalPreparedBeforeSpecFinished).toBe(true)
+		const setup = await readReviewSetupState(outputDir)
+		for (const writer of ["spec", "standards", "operational"]) {
+			expect(setup?.worktrees.find((entry) => entry.worktree === writer)?.status).toBe("prepared")
+		}
+	})
+
+	it("settles queued setup outcomes when reserve aborts an earlier replay", async () => {
+		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
+		const eventsPath = join(sandbox, "reserve-setup-events")
+		const command = `node -e "require('fs').appendFileSync(${javascriptString(eventsPath)}, process.cwd() + '\\n'); if (!process.cwd().includes('orchestrator-head-')) setTimeout(() => {}, 10000)"`
+		const controller = new AbortController()
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return { toolCalls: [{ name: "bash", arguments: { command } }] }
+			if (call.turn === 2)
+				return {
+					toolCalls: [{ name: "start_lenses", arguments: { notes: [], setup: { recipe: [{ command }] } } }],
+				}
+			return nextOrchestratorStep(call)
+		}
+		const { ctx } = await scriptedContext(script)
+		const running = runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec", "standards"],
+				concurrency: 1,
+				signal: controller.signal,
+			}),
+		)
+		const abortBy = Date.now() + 5_000
+		while (!existsSync(eventsPath) || readFileSync(eventsPath, "utf8").trim().split("\n").length < 2) {
+			if (Date.now() > abortBy) {
+				controller.abort(new Error("Fixture could not observe setup replay start."))
+				throw new Error("Timed out waiting for queued setup replay.")
+			}
+			await waitForDelay(20)
+		}
+		controller.abort(new Error("Exercise setup reserve."))
+		await running
+
+		const setup = await readReviewSetupState(outputDir)
+		expect(setup?.worktrees.find((entry) => entry.worktree === "standards")).toMatchObject({
+			status: "unavailable",
+			reason: "The reconciliation reserve began before setup replay started.",
+		})
+	})
+
+	it("preserves recipe outcomes across crash wrap-up without replaying finished setup", async () => {
+		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
+		let resume = false
+		let redeclared = false
+		const eventsPath = join(sandbox, "resumed-setup-events")
+		const command = `node -e "require('fs').appendFileSync(${javascriptString(eventsPath)}, process.cwd() + '\\n')"`
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (resume && !redeclared) {
+				redeclared = true
+				return {
+					toolCalls: [
+						{ name: "start_lenses", arguments: { notes: [], setup: { unavailable: "Fresh declaration ignored." } } },
+					],
+				}
+			}
+			if (call.turn === 1) return { toolCalls: [{ name: "bash", arguments: { command } }] }
+			if (call.turn === 2)
+				return {
+					toolCalls: [{ name: "start_lenses", arguments: { notes: [], setup: { recipe: [{ command }] } } }],
+				}
+			return nextOrchestratorStep(call)
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const before = await readReviewSetupState(outputDir)
+		const executionsBeforeResume = readFileSync(eventsPath, "utf8")
+		const store = await ReviewPanelStateStore.load(outputDir)
+		await store.update((state) => {
+			state.reconciliation = { status: "pending", reason: "Semantic reconciliation still needs the orchestrator." }
+		})
+		await store.close()
+
+		resume = true
+		await wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "resume-setup-worktrees"),
+			execute: true,
+		})
+
+		const after = await readReviewSetupState(outputDir)
+		expect(after?.setup).toEqual(before?.setup)
+		expect(after?.worktrees.find((entry) => entry.worktree === "spec")).toEqual(
+			before?.worktrees.find((entry) => entry.worktree === "spec"),
+		)
+		expect(readFileSync(eventsPath, "utf8")).toBe(executionsBeforeResume)
+		const finalOrchestrator = requests.filter((request) => request.agent === "orchestrator").at(-1)
+		if (!finalOrchestrator) throw new Error("The resumed orchestrator did not run.")
+		expect(toolJson(finalOrchestrator.context, "start_lenses").at(-1)).toMatchObject({
+			started: false,
+			resumed: true,
+			setup_ignored: true,
+		})
 	})
 
 	it("keeps the complete static review and its follow-up read-only without execution gaps", async () => {
@@ -856,7 +1167,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		}
 	})
 
-	it("starts best-effort lenses after failed setup and reaps a background test left running", async () => {
+	it("starts read-only lenses after unavailable setup and reaps an orchestrator background test", async () => {
 		const pidPath = join(sandbox, "background-test.pid")
 		const script: PanelScript = (call) => {
 			if (call.agent !== "orchestrator") return defaultScript(call)
@@ -910,7 +1221,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(result.summary.body).toContain("spec: Private fixture credentials are unavailable")
 		expect(result.summary.body).toContain("Relevant tests: partial")
 		expect((await readReviewSetupState(outputDir))?.worktrees.find((entry) => entry.worktree === "spec")?.status).toBe(
-			"failed",
+			"unavailable",
 		)
 		const pid = Number(readFileSync(pidPath, "utf8"))
 		expect(pid).toBeGreaterThan(0)
@@ -918,6 +1229,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 	})
 
 	it("starts lenses at the setup cutoff when the orchestrator did not call start_lenses", async () => {
+		let specProfile: { toolNames?: readonly string[]; prompt: string } | undefined
 		const script: PanelScript = (call) => {
 			if (call.agent !== "orchestrator") return defaultScript(call)
 			if (call.turn === 1)
@@ -931,6 +1243,12 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 				deadline: Date.now() + 2000,
 				finalWriteHeadroomMs: 50,
 				reconciliationReserveMs: 0,
+				spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+					if (options.description === "Review writer spec") {
+						specProfile = { toolNames: options.toolNames, prompt }
+					}
+					return runAgent(parent, type, prompt, options)
+				},
 			}),
 		)
 		expect(result.findings).toHaveLength(1)
@@ -938,6 +1256,8 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(result.summary.body).toContain("Setup did not finish before the cutoff")
 		expect(result.summary.coverage?.status).toBe("complete")
 		expect(result.summary.completion?.time_limit_reached).toBe(false)
+		expect(specProfile?.toolNames).toEqual(["read", "grep", "find"])
+		expect(specProfile?.prompt).toContain("This lens is read-only because its worktree could not be prepared")
 	})
 
 	it("preserves design findings through submission, reconciliation, and final publication", async () => {
@@ -1473,7 +1793,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(result.state.reconciliation.status).toBe("fallback")
 		expect((await readReviewSetupState(outputDir))?.worktrees.find((entry) => entry.worktree === "spec")).toMatchObject(
 			{
-				status: "skipped",
+				status: "unavailable",
 				note: expect.stringContaining("before setup"),
 			},
 		)

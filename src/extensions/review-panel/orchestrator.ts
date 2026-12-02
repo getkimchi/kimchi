@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
 import { registerReadOnlyToolProvider } from "../../shared/planning/tool-profile-manager.js"
 import { holdAgentWorkerInactivity } from "../agent-worker-context.js"
+import { normalizeReviewSetupCwd, type ReviewSetupDeclaration } from "../review-runner/setup.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import { REVIEW_FINDING_CONTRACT_PROMPT } from "./finding-contract.js"
 import type { ReviewSetupNote, ReviewSharedSetup } from "./orchestration-state.js"
@@ -24,6 +25,39 @@ export const REVIEW_EXECUTION_RULES_PROMPT =
 	"If your assigned worktree lacks the required matching environment, never copy, symlink, reuse, or redirect resolution to another checkout's dependencies, explicitly or through resolver configuration such as aliases or path variables, and never fabricate a missing dependency or alter module resolution to make a project check run. Install consent decides only the remedy: if installation is allowed, install inside your assigned worktree only; otherwise use dependency-independent checks and record the limitation once. Test doubles are fine for deliberate unit isolation, never as a substitute for an unavailable pinned environment; report results obtained that way as simulated, not as a real suite run. A reportable environment gap is a needed check that could not be done even with available alternatives; if an alternative fully covered the check, do not file a gap. Report failing scoped tests as failing; no base rerun is needed for that fact."
 
 const MAX_SHARED_SETUP_BYTES = 16_384
+
+const setupSchema = Type.Union(
+	[
+		Type.Object(
+			{
+				recipe: Type.Array(
+					Type.Object(
+						{
+							command: Type.String({ minLength: 1, maxLength: 16_000 }),
+							cwd: Type.Optional(
+								Type.String({ minLength: 1, maxLength: 4096, description: "cwd relative to the worktree root." }),
+							),
+						},
+						{ additionalProperties: false },
+					),
+					{ minItems: 1, maxItems: 20 },
+				),
+			},
+			{ additionalProperties: false },
+		),
+		Type.Object({ not_needed: Type.String({ minLength: 1, maxLength: 2000 }) }, { additionalProperties: false }),
+		Type.Object({ unavailable: Type.String({ minLength: 1, maxLength: 2000 }) }, { additionalProperties: false }),
+	],
+	{
+		description:
+			"Coordinator-owned worktree setup. A recipe must contain exactly commands already run successfully in the orchestrator worktree.",
+	},
+)
+
+type ReviewStartLensesSetup =
+	| { recipe: Array<{ command: string; cwd?: string }> }
+	| { not_needed: string }
+	| { unavailable: string }
 
 const sharedSetupSchema = Type.Object(
 	{
@@ -51,8 +85,9 @@ const sharedSetupSchema = Type.Object(
 
 export interface ReviewOrchestratorToolHooks {
 	startLenses(
-		notes: Array<Pick<ReviewSetupNote, "worktree" | "status" | "note">>,
+		notes: Array<Pick<ReviewSetupNote, "worktree" | "note">>,
 		shared: ReviewSharedSetup | undefined,
+		setup: ReviewSetupDeclaration | undefined,
 	): Promise<unknown>
 	waitForResults(timeoutSeconds: number): Promise<unknown>
 	startFollowUp(prompt: string, revision: "head" | "base", shared: ReviewSharedSetup | undefined): Promise<unknown>
@@ -74,6 +109,20 @@ function normalizeSharedSetup(shared: Partial<ReviewSharedSetup> | undefined): R
 	return normalized
 }
 
+function normalizeSetupDeclaration(setup: ReviewStartLensesSetup | undefined): ReviewSetupDeclaration | undefined {
+	if (!setup) return undefined
+	if ("recipe" in setup)
+		return {
+			kind: "recipe",
+			commands: setup.recipe.map((command) => ({
+				...command,
+				cwd: normalizeReviewSetupCwd(command.cwd),
+			})),
+		}
+	if ("not_needed" in setup) return { kind: "not_needed", reason: setup.not_needed }
+	return { kind: "unavailable", reason: setup.unavailable }
+}
+
 export function createReviewOrchestratorExtension(
 	hooks: ReviewOrchestratorToolHooks,
 	options: { resume?: boolean } = {},
@@ -85,31 +134,25 @@ export function createReviewOrchestratorExtension(
 			name: START_LENSES_TOOL,
 			label: "Start review lenses",
 			description:
-				"Start all fixed review lenses after minimally ready worktree setup. Every lens runs even when its setup failed or is unfinished. Include per-worktree notes and a structured shared setup of artifacts, paths, and working command recipes; the coordinator appends it to every lens prompt.",
+				"Start all fixed review lenses. For an executing review, declare setup as a verified recipe, not_needed, or unavailable; the coordinator replays a recipe into each worktree. Static reviews omit setup. Optional notes provide supplemental integration context and shared supplies shared artifacts, paths, and working commands.",
 			parameters: Type.Object({
 				notes: Type.Array(
 					Type.Object({
 						worktree: Type.String({
 							description: "Worktree id exactly as listed in the prompt (e.g. spec), or its path.",
 						}),
-						status: Type.Optional(
-							Type.Union([
-								Type.Literal("ready"),
-								Type.Literal("failed"),
-								Type.Literal("skipped"),
-								Type.Literal("static"),
-							]),
-						),
 						note: Type.String({ maxLength: 2000 }),
 					}),
 				),
 				shared: Type.Optional(sharedSetupSchema),
+				setup: Type.Optional(setupSchema),
 			}),
 			async execute(_id, params) {
 				return textResult(
 					await hooks.startLenses(
-						params.notes.map((note) => ({ ...note, status: note.status ?? "ready" })),
+						params.notes.map((note) => ({ worktree: note.worktree, note: note.note })),
 						normalizeSharedSetup(params.shared),
+						normalizeSetupDeclaration(params.setup),
 					),
 				)
 			},
@@ -178,10 +221,10 @@ dependency installation: ${allowInstall ? "allowed" : "not allowed"}
 Worktrees checked out by the coordinator, with each agent's owned scratch directory beside its checkout:
 ${worktrees}
 Use your orchestrator scratch directory for temporary scripts and captured output. Each lens or follow-up uses only its own scratch directory; the coordinator removes these directories with their worktrees.
-${options.resume ? `This is a crash resume of your persisted session. ${options.candidateCount ?? 0} candidates are durable. Previous background Bash processes did not survive; decide whether to rerun relevant tests. Lens and follow-up work that had not completed was cancelled and will not be restarted. Only the orchestrator worktree was recreated; lens worktree paths in earlier messages were deleted. The former wait_for_lenses name remains available only for compatibility with persisted calls; use wait_for_results for new calls. ` : ""}${
+${options.resume ? `This is a crash resume of your persisted session. ${options.candidateCount ?? 0} candidates are durable. Previous background Bash processes did not survive; decide whether to rerun relevant tests. Lens and follow-up work that had not completed was cancelled and will not be restarted. Only the orchestrator worktree was recreated; lens worktree paths in earlier messages were deleted. Persisted setup remains authoritative for new follow-ups; if start_lenses receives a fresh setup declaration, its result explicitly confirms setup_ignored instead of replacing that state. The former wait_for_lenses name remains available only for compatibility with persisted calls; use wait_for_results for new calls. ` : ""}${
 	execute
-		? "Set up each lens worktree only to minimum lens readiness, installing just what focused lens checks need with ordinary tools and permissions. Use the resource figures above to pace setup: set up worktrees one at a time when memory is under ~4 GiB, otherwise a few at a time. Work out the minimum steps in your own orchestrator worktree and repeat them as needed. Skip setup that clearly cannot work and record why. A quick focused check is optional, not a gate. Setup notes must cover every area of the diff that has tests, including a different-language subtree, and state what cannot run here (for example, no test runner and installs not allowed) so lenses skip dead ends. File each such environment gap once at the coordinator rather than having every lens file it. Call start_lenses as soon as lens worktrees are minimally ready or setup is clearly impossible; do not delay them for optional integration setup, and every lens runs best effort regardless of its note. Give start_lenses a structured shared object with artifacts, paths, and working command recipes every agent may use; an optional shared on start_follow_up replaces it later. The coordinator appends the current shared setup to every lens and follow-up prompt. Per-worktree notes still identify setup status and integration checks you own. After start_lenses, run orchestrator-owned integration verification in YOUR worktree as background Bash: scoped build/tests for the changed area by default. Run the full suite only for a cross-cutting change (build or config, a widely imported module, dependencies or toolchain) and state that reason in suite_outcome.note. Write complete output to a file once and inspect that file instead of rerunning. Do not wait synchronously for long tests: use the ordinary bash handoff and bash_control while reviewing lens results."
-		: `This is a static/read-only review selected by the trust decision. Do not run setup, install, builds, tests, reproductions, or other commands. Call start_lenses immediately with static notes and shared setup. Review evidence read-only; your follow-ups are read-only too. ${STATIC_REVIEW_EXECUTION_GAP_PROMPT}`
+		? 'Prepare your OWN orchestrator worktree first, then call start_lenses promptly. Work out only the minimum setup lenses need: use lockfile-exact dependency installation when dependencies are required and add only a build step lenses actually need. Run every recipe command yourself with ordinary Bash from the intended worktree-relative cwd and require exit 0. Declare exactly one setup outcome on start_lenses: {recipe: [{command, cwd?}]} containing exactly those successfully executed commands, {not_needed: "reason"} for something like a docs-only change, or {unavailable: "reason"} for something like disallowed installs or a missing toolchain. The coordinator rejects any recipe command you did not already run successfully at the same cwd. It replays accepted commands directly into lens and follow-up worktrees, retries a failure once, records logs/outcomes, and makes failed or unavailable worktrees read-only. Do not set up individual lens worktrees yourself and never link, copy, or redirect dependency environments between checkouts; the dependency integrity rule below is unconditional. Call start_lenses as soon as your own preparation is complete, unnecessary, or clearly unavailable; never delay it for optional integration setup. File each setup-related environment gap once in your setup reason rather than having lenses refile it. Optional per-worktree notes are supplemental integration context only, not setup status; shared artifacts, paths, and working command recipes remain useful for checks after setup. An optional shared on start_follow_up replaces shared later. After start_lenses, run orchestrator-owned integration verification in YOUR worktree as background Bash: scoped build/tests for the changed area by default. Run the full suite only for a cross-cutting change (build or config, a widely imported module, dependencies or toolchain) and state that reason in suite_outcome.note. Write complete output to a file once and inspect that file instead of rerunning. Do not wait synchronously for long tests: use the ordinary bash handoff and bash_control while reviewing lens results.'
+		: `This is a static/read-only review selected by the trust decision. Do not run setup, install, builds, tests, reproductions, or other commands. Call start_lenses immediately without a setup recipe, with static notes and shared setup. Review evidence read-only; your follow-ups are read-only too. ${STATIC_REVIEW_EXECUTION_GAP_PROMPT}`
 }
 ${execute ? `${REVIEW_COMMAND_EXIT_STATUS_PROMPT} ${REVIEW_PROBE_SAFETY_PROMPT} ${REVIEW_EXECUTION_RULES_PROMPT}` : ""}
 ${execute ? `Pace heavy background checks using the resource figures above: on up to two CPUs or under ~4 GiB memory run one at a time; otherwise run at most two at a time. Never start the whole set at once while lenses are starting. Report failing scoped tests as failing without base reruns. Failures from an allowed broad run outside the changed area are facts with their file list only: no attribution, no base run, and no follow-up for them. Never call a failure pre-existing without observing that same failure on base.` : ""}

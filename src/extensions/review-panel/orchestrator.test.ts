@@ -106,8 +106,8 @@ describe("review orchestrator tools", () => {
 		const { api, getRegisteredTool } = createExtensionApi()
 		const calls: unknown[] = []
 		createReviewOrchestratorExtension({
-			startLenses: async (_notes, shared) => {
-				calls.push(shared)
+			startLenses: async (_notes, shared, setup) => {
+				calls.push({ shared, setup })
 				return { started: true }
 			},
 			waitForResults: async () => ({}),
@@ -119,7 +119,11 @@ describe("review orchestrator tools", () => {
 
 		await getRegisteredTool(START_LENSES_TOOL).execute(
 			"start-1",
-			{ notes: [], shared: { artifacts: ["fixture artifact"], commands: ["run scoped check"] } },
+			{
+				notes: [],
+				shared: { artifacts: ["fixture artifact"], commands: ["run scoped check"] },
+				setup: { recipe: [{ command: "install-locked" }] },
+			},
 			undefined,
 			undefined,
 			{} as never,
@@ -133,11 +137,42 @@ describe("review orchestrator tools", () => {
 		)
 
 		expect(calls).toEqual([
-			{ artifacts: ["fixture artifact"], paths: [], commands: ["run scoped check"] },
+			{
+				shared: { artifacts: ["fixture artifact"], paths: [], commands: ["run scoped check"] },
+				setup: { kind: "recipe", commands: [{ command: "install-locked", cwd: "." }] },
+			},
 			{ artifacts: [], paths: ["fixture/shared"], commands: [] },
 		])
 		expect(followUp.details).toMatchObject({ accepted: true, status: "queued", id: "follow-up-1" })
 		expect(followUp.details).not.toHaveProperty("results")
+	})
+
+	it("normalizes recipe cwd and forwards notes without a self-reported setup status", async () => {
+		const { api, getRegisteredTool } = createExtensionApi()
+		let received: { notes: unknown; setup: unknown } | undefined
+		createReviewOrchestratorExtension({
+			...toolHooks(),
+			startLenses: async (notes, _shared, setup) => {
+				received = { notes, setup }
+				return { started: true }
+			},
+		})(api)
+
+		await getRegisteredTool(START_LENSES_TOOL).execute(
+			"start-normalized",
+			{
+				notes: [{ worktree: "spec", note: "Integration checks remain coordinator-owned." }],
+				setup: { recipe: [{ command: "install-locked", cwd: "packages/app/" }] },
+			},
+			undefined,
+			undefined,
+			{} as never,
+		)
+
+		expect(received).toEqual({
+			notes: [{ worktree: "spec", note: "Integration checks remain coordinator-owned." }],
+			setup: { kind: "recipe", commands: [{ command: "install-locked", cwd: "packages/app" }] },
+		})
 	})
 
 	it("rejects a schema-valid shared setup whose serialized prompt is oversized", async () => {
@@ -181,8 +216,11 @@ describe("review prompts", () => {
 			"Report failing scoped tests as failing without base reruns",
 			"no attribution, no base run, and no follow-up for them",
 			"Never call a failure pre-existing without observing that same failure on base",
-			"every area of the diff that has tests",
-			"File each such environment gap once at the coordinator",
+			"Prepare your OWN orchestrator worktree first",
+			"lockfile-exact dependency installation",
+			"The coordinator rejects any recipe command you did not already run successfully",
+			"Do not set up individual lens worktrees yourself",
+			"File each setup-related environment gap once in your setup reason",
 			"when an available alternative fully covered the needed check",
 			"verify a specific finding or a contradiction between findings",
 			"explore a coverage gap visible in lens reports",
@@ -199,19 +237,26 @@ describe("review prompts", () => {
 
 	it("keeps dependency isolation unconditional and limits installation to the assigned worktree", () => {
 		const worktree = { path: "/fixture/spec", scratchDir: "/fixture/spec-scratch" }
+		const setupNote = {
+			worktree: "spec",
+			path: worktree.path,
+			status: "prepared" as const,
+			note: "Ready.",
+			reason: "Coordinator replay succeeded.",
+		}
 		const lensPrompt = reviewerPrompt(
 			target,
 			{ id: "spec", focus: "Spec and correctness." },
 			true,
 			true,
 			worktree,
-			undefined,
+			setupNote,
 			undefined,
 		)
 		const prompts = [
 			buildReviewOrchestratorPrompt({ target, execute: true, worktrees: [] }),
 			lensPrompt,
-			followUpPrompt(target, "Verify one finding.", true, true, worktree, undefined, undefined),
+			followUpPrompt(target, "Verify one finding.", true, true, worktree, setupNote, undefined),
 		]
 		for (const prompt of prompts) {
 			for (const expected of [
@@ -224,9 +269,7 @@ describe("review prompts", () => {
 			}
 			expect(prompt).not.toContain("When installing dependencies is not allowed or is blocked")
 		}
-		expect(lensPrompt).toContain(
-			"When installation is allowed, install required matching dependencies inside your assigned worktree; otherwise report environment gaps rather than troubleshooting a full suite.",
-		)
+		expect(lensPrompt).toContain("Execute best effort using the prepared environment.")
 		expect(lensPrompt).not.toContain("installing competing dependencies")
 	})
 
@@ -242,9 +285,11 @@ describe("review prompts", () => {
 
 	it("states structured shared setup and replacement semantics", () => {
 		const prompt = buildReviewOrchestratorPrompt({ target, execute: true, worktrees: [] })
-		expect(prompt).toContain("structured shared object with artifacts, paths, and working command recipes")
-		expect(prompt).toContain("optional shared on start_follow_up replaces it later")
-		expect(prompt).toContain("coordinator appends the current shared setup to every lens and follow-up prompt")
+		expect(prompt).toContain("shared artifacts, paths, and working command recipes")
+		expect(prompt).toContain("An optional shared on start_follow_up replaces shared later")
+		expect(prompt).toContain(
+			"shared artifacts, paths, and working command recipes remain useful for checks after setup",
+		)
 	})
 
 	it("states likely-impact severity, critical-path test gaps, and intentional design findings", () => {
@@ -267,7 +312,13 @@ describe("review prompts", () => {
 
 	it("puts dependency, environment, and finding-evidence rules in lens and follow-up prompts", () => {
 		const worktree = { path: "/fixture/spec", scratchDir: "/fixture/spec-scratch" }
-		const setupNote = { worktree: "spec", path: "/fixture/spec", status: "ready" as const, note: "Ready." }
+		const setupNote = {
+			worktree: "spec",
+			path: "/fixture/spec",
+			status: "prepared" as const,
+			note: "Ready.",
+			reason: "Coordinator replay succeeded.",
+		}
 		const shared = { artifacts: ["fixture artifact"], paths: ["fixture/shared"], commands: ["run focused check"] }
 		const lensPrompt = reviewerPrompt(
 			target,
@@ -278,7 +329,7 @@ describe("review prompts", () => {
 			setupNote,
 			shared,
 		)
-		const followPrompt = followUpPrompt(target, "Verify one finding.", true, true, worktree, undefined, shared)
+		const followPrompt = followUpPrompt(target, "Verify one finding.", true, true, worktree, setupNote, shared)
 		for (const prompt of [lensPrompt, followPrompt]) {
 			expect(prompt).toContain('"artifacts": [')
 			expect(prompt).toContain("fixture/shared")

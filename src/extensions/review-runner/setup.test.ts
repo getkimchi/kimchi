@@ -1,0 +1,247 @@
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import type { BashOperations } from "@earendil-works/pi-coding-agent"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { DEFAULT_BASH_PROCESS_LIMIT_SECONDS } from "../bash-background/process-registry.js"
+import {
+	DEFAULT_REVIEW_SETUP_COMMAND_TIMEOUT_MS,
+	replayReviewSetupRecipe,
+	reviewSetupCommandTimeoutMs,
+	reviewSetupLogPath,
+} from "./setup.js"
+import type { ReviewWorktree } from "./types.js"
+
+describe("review setup replay", () => {
+	let sandbox: string
+	let worktree: ReviewWorktree
+
+	beforeEach(() => {
+		sandbox = mkdtempSync(join(tmpdir(), "review-setup-replay-"))
+		worktree = {
+			id: "spec",
+			kind: "reviewer",
+			revision: "head",
+			path: join(sandbox, "checkout"),
+			scratchDir: join(sandbox, "scratch"),
+			pinnedSha: "head",
+		}
+		mkdirSync(worktree.path, { recursive: true })
+	})
+
+	afterEach(() => {
+		vi.restoreAllMocks()
+		rmSync(sandbox, { recursive: true, force: true })
+	})
+
+	it("runs commands sequentially at resolved relative cwd and captures their output", async () => {
+		const calls: Array<{ command: string; cwd: string }> = []
+		const operations: BashOperations = {
+			exec: async (command, cwd, options) => {
+				calls.push({ command, cwd })
+				options.onData(Buffer.from(`output:${command}\n`))
+				return { exitCode: 0 }
+			},
+		}
+		mkdirSync(join(worktree.path, "packages/app"), { recursive: true })
+
+		const result = await replayReviewSetupRecipe(
+			worktree,
+			[
+				{ command: "install-locked", cwd: "." },
+				{ command: "build-needed", cwd: "packages/app" },
+			],
+			{ headroomMs: 0, operations },
+		)
+
+		expect(result).toEqual({
+			status: "prepared",
+			reason: "Coordinator replay succeeded on attempt 1.",
+			logPath: reviewSetupLogPath(worktree),
+		})
+		expect(calls).toEqual([
+			{ command: "install-locked", cwd: realpathSync(worktree.path) },
+			{ command: "build-needed", cwd: realpathSync(join(worktree.path, "packages/app")) },
+		])
+		expect(readFileSync(result.logPath, "utf8")).toContain("output:install-locked")
+		expect(readFileSync(result.logPath, "utf8")).toContain("output:build-needed")
+	})
+
+	it("retries the whole recipe once and reports success on the second attempt", async () => {
+		let calls = 0
+		const operations: BashOperations = {
+			exec: async () => {
+				calls += 1
+				return { exitCode: calls === 1 ? 7 : 0 }
+			},
+		}
+
+		const result = await replayReviewSetupRecipe(worktree, [{ command: "flaky-install", cwd: "." }], {
+			headroomMs: 0,
+			operations,
+		})
+
+		expect(calls).toBe(2)
+		expect(result.status).toBe("prepared")
+		expect(result.reason).toContain("attempt 2")
+		expect(readFileSync(result.logPath, "utf8")).toContain("[retrying recipe once]")
+	})
+
+	it("marks the worktree failed after the retry also fails and preserves the log", async () => {
+		const exec = vi.fn(async () => ({ exitCode: 9 }))
+		const result = await replayReviewSetupRecipe(worktree, [{ command: "broken-build", cwd: "." }], {
+			headroomMs: 0,
+			operations: { exec },
+		})
+
+		expect(exec).toHaveBeenCalledTimes(2)
+		expect(result).toMatchObject({ status: "failed", logPath: reviewSetupLogPath(worktree) })
+		expect(result.reason).toContain("status 9")
+		expect(result.reason).toContain("Retry also failed")
+		expect(readFileSync(result.logPath, "utf8").split("[attempt 2 failed").length).toBe(2)
+	})
+
+	it("bounds each command by remaining deadline/headroom and times out with a retry", async () => {
+		const exec = vi.fn(
+			async (_command: string, _cwd: string, options: { signal?: AbortSignal; onData: (data: Buffer) => void }) => {
+				await new Promise<void>((resolve) => options.signal?.addEventListener("abort", () => resolve(), { once: true }))
+				return { exitCode: null }
+			},
+		)
+		const deadline = Date.now() + 25
+
+		const result = await replayReviewSetupRecipe(worktree, [{ command: "slow-install", cwd: "." }], {
+			deadline,
+			headroomMs: 0,
+			operations: { exec },
+		})
+
+		expect(exec).toHaveBeenCalledTimes(2)
+		expect(result.status).toBe("failed")
+		expect(result.reason).toContain("timed out")
+	})
+
+	it("rejects a recipe cwd that resolves through a symlink outside the worktree", async () => {
+		const outside = join(sandbox, "outside")
+		mkdirSync(outside)
+		symlinkSync(outside, join(worktree.path, "escape"), "dir")
+		const escaped = join(outside, "escaped.txt")
+		const operations: BashOperations = {
+			exec: async (_command, cwd) => {
+				writeFileSync(join(realpathSync(cwd), "escaped.txt"), "must not be written")
+				return { exitCode: 0 }
+			},
+		}
+
+		const result = await replayReviewSetupRecipe(worktree, [{ command: "probe", cwd: "escape" }], {
+			headroomMs: 0,
+			operations,
+		})
+
+		expect(result.status).toBe("failed")
+		expect(result.reason).toContain("escapes its assigned worktree")
+		expect(existsSync(escaped)).toBe(false)
+	})
+
+	it("records a log write failure instead of emitting an unhandled stream error", async () => {
+		const fakeLog = {
+			write: vi.fn(async () => {
+				throw new Error("ENOSPC: fixture log write failed")
+			}),
+			close: vi.fn(async () => {}),
+		}
+		const operations: BashOperations = { exec: async () => ({ exitCode: 0 }) }
+		const options = {
+			headroomMs: 0,
+			operations,
+			createLog: async () => fakeLog,
+		} as Parameters<typeof replayReviewSetupRecipe>[2]
+
+		const result = await replayReviewSetupRecipe(worktree, [{ command: "install", cwd: "." }], options)
+
+		expect(result.status).toBe("failed")
+		expect(result.reason).toContain("ENOSPC")
+		expect(fakeLog.close).toHaveBeenCalledOnce()
+	})
+
+	it("constructs the default lifecycle backend once for a retried recipe", async () => {
+		let constructions = 0
+		let executions = 0
+		const options = {
+			headroomMs: 0,
+			deadline: Date.now() + 2_000,
+			createOperations: () => {
+				constructions += 1
+				return {
+					exec: async () => {
+						executions += 1
+						return { exitCode: executions === 1 ? 1 : 0 }
+					},
+				}
+			},
+		} as Parameters<typeof replayReviewSetupRecipe>[2]
+
+		const result = await replayReviewSetupRecipe(
+			worktree,
+			[
+				{ command: "exit 0", cwd: "." },
+				{ command: "exit 0", cwd: "." },
+			],
+			options,
+		)
+
+		expect(constructions).toBe(1)
+		expect(executions).toBe(3)
+		expect(result.status).toBe("prepared")
+	})
+
+	it("closes replay stdin so a command reading to EOF cannot wait for input", {
+		timeout: 5_000,
+	}, async () => {
+		const command = `node -e "process.stdin.on('end', () => process.exit(0)); process.stdin.resume(); setTimeout(() => process.exit(7), 1000).unref()"`
+		const result = await replayReviewSetupRecipe(worktree, [{ command, cwd: "." }], {
+			deadline: Date.now() + 2_000,
+			headroomMs: 0,
+		})
+
+		expect(result.status).toBe("prepared")
+	})
+
+	it("honors the review abort without retrying", async () => {
+		const controller = new AbortController()
+		const exec = vi.fn(async () => {
+			controller.abort(new Error("review cancelled"))
+			return { exitCode: null }
+		})
+
+		const result = await replayReviewSetupRecipe(worktree, [{ command: "install", cwd: "." }], {
+			headroomMs: 0,
+			signal: controller.signal,
+			operations: { exec },
+		})
+
+		expect(exec).toHaveBeenCalledTimes(1)
+		expect(result).toMatchObject({ status: "failed", reason: "Review setup was aborted." })
+	})
+})
+
+describe("review setup command timeout", () => {
+	it("uses a bounded default without a deadline", () => {
+		expect(reviewSetupCommandTimeoutMs(undefined, 5000, 1000)).toBe(DEFAULT_REVIEW_SETUP_COMMAND_TIMEOUT_MS)
+		expect(DEFAULT_REVIEW_SETUP_COMMAND_TIMEOUT_MS).toBe(DEFAULT_BASH_PROCESS_LIMIT_SECONDS * 1000)
+	})
+
+	it("uses remaining deadline/headroom when it is tighter", () => {
+		expect(reviewSetupCommandTimeoutMs(12_000, 2000, 1000)).toBe(9000)
+		expect(reviewSetupCommandTimeoutMs(1000, 2000, 3000)).toBe(1)
+	})
+})

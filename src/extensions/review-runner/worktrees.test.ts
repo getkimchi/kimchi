@@ -11,8 +11,9 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs"
+import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { reviewProcessStartIdentity } from "../review-command/owner-identity.js"
@@ -161,6 +162,23 @@ describe("review worktree lifecycle", () => {
 		await pool.cleanup()
 		expect(existsSync(first.scratchDir)).toBe(false)
 		expect(checkoutState(repo)).toEqual(before)
+	})
+
+	it("keeps every worktree outside the invoking checkout and its parent node_modules", async () => {
+		const marker = join(repo, "node_modules", "review-parent-marker")
+		mkdirSync(marker, { recursive: true })
+		writeFileSync(join(marker, "package.json"), JSON.stringify({ name: "review-parent-marker", main: "index.js" }))
+		writeFileSync(join(marker, "index.js"), "module.exports = 'from invoking checkout'\n")
+		const invokingRequire = createRequire(join(repo, "package.json"))
+		expect(invokingRequire("review-parent-marker")).toBe("from invoking checkout")
+		const pool = await createReviewWorktreePool({ target: await branchTarget(), outputDir, rootDir })
+		const worktrees = await Promise.all([pool.getWorktree("one"), pool.getWorktree("two")])
+		for (const worktree of worktrees) {
+			expect(relative(realpathSync(repo), realpathSync(worktree.path)).startsWith("..")).toBe(true)
+			const reviewRequire = createRequire(join(worktree.path, "package.json"))
+			expect(() => reviewRequire("review-parent-marker")).toThrow(/Cannot find module 'review-parent-marker'/)
+		}
+		await pool.cleanup()
 	})
 
 	it("captures git admin paths when the repository path contains a newline", async () => {

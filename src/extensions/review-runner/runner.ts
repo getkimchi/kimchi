@@ -1,15 +1,13 @@
 import { randomUUID } from "node:crypto"
-import { existsSync, mkdirSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { existsSync, mkdirSync, realpathSync } from "node:fs"
+import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import type { Api, Model } from "@earendil-works/pi-ai"
 import {
 	createBashToolDefinition,
-	createLocalBashOperations,
 	defineTool,
 	type ExtensionAPI,
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent"
-import { createCommandProcessLifecycleOperations } from "../../shared/command-process-lifecycle.js"
 import {
 	type RunOptions,
 	type RunResult,
@@ -40,6 +38,13 @@ import {
 	type ReviewAgentRole,
 	type ReviewAgentRunMetric,
 } from "./agent-metrics.js"
+import {
+	createReviewCommandOperations,
+	normalizeReviewSetupCwd,
+	type ReviewExecutedCommand,
+	type ReviewSetupCommand,
+	resolveReviewSetupCwd,
+} from "./setup.js"
 import type { ReviewRevision, ReviewWorktree, ReviewWorktreePool } from "./types.js"
 import { createReviewWorktreePool } from "./worktrees.js"
 
@@ -63,6 +68,8 @@ export interface ReviewAgentOptions {
 export interface SpawnReviewerOptions {
 	id: string
 	prompt: string
+	/** Per-agent environment capability; omission retains the review-wide trust decision. */
+	execute?: boolean
 	type?: SubagentType
 	description?: string
 	signal?: AbortSignal
@@ -163,10 +170,6 @@ function mergeReviewRunResults(initial: RunResult, wrapUp: RunResult): RunResult
 	}
 }
 
-function lifecycleOperations() {
-	return createCommandProcessLifecycleOperations(createLocalBashOperations(), { processGroup: "owned" })
-}
-
 /** Standard Bash with generic descendant lifecycle ownership, scoped to this
  * reviewer worktree. No review-specific environment or permission wrapper. */
 function createReviewBashExtension(cwd: string): (pi: ExtensionAPI) => void {
@@ -175,9 +178,16 @@ function createReviewBashExtension(cwd: string): (pi: ExtensionAPI) => void {
 	}
 }
 
+function lifecycleOperations(
+	onExecuted?: (execution: { command: string; cwd: string; exitCode: number | null }) => void,
+) {
+	return createReviewCommandOperations(onExecuted)
+}
+
 export class ReviewRunner {
 	private readonly runId = randomUUID()
 	private metricSequence = 0
+	private readonly orchestratorCommands: ReviewExecutedCommand[] = []
 	private readonly active = new Map<string, AbortController>()
 	private readonly activeRuns = new Map<string, Promise<ReviewAgentResult>>()
 	private cleanupPromise?: Promise<void>
@@ -214,6 +224,18 @@ export class ReviewRunner {
 
 	get activeReviewers(): readonly string[] {
 		return [...this.active.keys()]
+	}
+
+	unverifiedOrchestratorRecipe(commands: readonly ReviewSetupCommand[]): ReviewSetupCommand[] {
+		return commands.filter(
+			(command) =>
+				!this.orchestratorCommands.some(
+					(executed) =>
+						executed.command === command.command &&
+						executed.cwd === normalizeReviewSetupCwd(command.cwd) &&
+						executed.exitCode === 0,
+				),
+		)
 	}
 
 	cancelReviewer(id: string, reason?: unknown): boolean {
@@ -362,10 +384,11 @@ export class ReviewRunner {
 			)
 		}
 		await options.onSessionPrepared?.({ sessionId, sessionFile, sessionDir })
-		const execute = this.options.execute === true
-		const permissionMode: RunOptions["permissionMode"] = this.options.permissionMode
-			? { mode: this.options.permissionMode, source: "runtime", initiatedBy: "system" }
-			: undefined
+		const execute = options.execute ?? this.options.execute === true
+		const permissionMode: RunOptions["permissionMode"] =
+			execute && this.options.permissionMode
+				? { mode: this.options.permissionMode, source: "runtime", initiatedBy: "system" }
+				: undefined
 		const userApprovals =
 			execute && this.options.allowInstall === true
 				? [
@@ -379,9 +402,22 @@ export class ReviewRunner {
 			outputDir: resolve(this.options.outputDir),
 		}
 		const orchestrator = role === "orchestrator"
+		const commandOperations = lifecycleOperations(
+			orchestrator
+				? (execution) => {
+						const cwd = relative(realpathSync(worktree.path), realpathSync(execution.cwd))
+						if (cwd.startsWith("..") || isAbsolute(cwd)) return
+						this.orchestratorCommands.push({
+							command: execution.command,
+							cwd: normalizeReviewSetupCwd(cwd),
+							exitCode: execution.exitCode,
+						})
+					}
+				: undefined,
+		)
 		const background =
 			orchestrator && execute
-				? { state: createBashBackgroundSessionState(worktree.path), operations: lifecycleOperations() }
+				? { state: createBashBackgroundSessionState(worktree.path), operations: commandOperations }
 				: undefined
 		const spawnOptions: RunOptions = {
 			...options.agent,
@@ -411,6 +447,7 @@ export class ReviewRunner {
 								createBackgroundBashToolDefinition(worktree.path, {
 									state: background.state,
 									operations: background.operations,
+									resolveCwd: (cwd) => resolveReviewSetupCwd(worktree, cwd),
 								}),
 							),
 							defineTool(createBashControlToolDefinition(() => background.state)),

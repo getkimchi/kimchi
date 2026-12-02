@@ -64,11 +64,35 @@ describe("createBackgroundBashToolDefinition — shape", () => {
 			required?: string[]
 		}
 		expect(schema.properties).toHaveProperty("command")
+		expect(schema.properties).not.toHaveProperty("cwd")
 		expect(schema.required).toEqual(["command"])
 		// Legacy timing inputs are retained for compatibility but carry no
 		// description that would teach the model to use them.
 		expect(schema.properties.timeout?.description).toBeUndefined()
 		expect(schema.properties.checkin_interval?.description).toBeUndefined()
+	})
+
+	it("adds and applies a cwd only through the host opt-in resolver", async () => {
+		const state = makeState(5)
+		const ops = createFakeOps()
+		const tool = createBackgroundBashToolDefinition("/test/root", {
+			operations: ops,
+			state,
+			resolveCwd: (cwd) => (cwd === undefined ? "/test/root" : `/test/root/${cwd}`),
+		})
+		expect(Value.Check(tool.parameters, { command: "pwd", cwd: "packages/app" })).toBe(true)
+
+		const resultPromise = tool.execute(
+			"call-cwd",
+			{ command: "pwd", cwd: "packages/app" } as never,
+			undefined,
+			undefined,
+			createToolContext({ cwd: "/test/root" }),
+		)
+		await Promise.resolve()
+		expect(ops.started[0]?.cwd).toBe("/test/root/packages/app")
+		await ops.exit(0)
+		await resultPromise
 	})
 
 	it("base description stays timeout-free; the production description is composed by bashBackgroundExtension", () => {

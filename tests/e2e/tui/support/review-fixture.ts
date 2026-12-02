@@ -186,7 +186,10 @@ export function reviewOrchestratorResponseScripts(withFinding: boolean, withCrit
 			toolCalls: [
 				{
 					id: "call_orchestrator_start_lenses",
-					function: { name: "start_lenses", arguments: JSON.stringify({ notes: [] }) },
+					function: {
+						name: "start_lenses",
+						arguments: JSON.stringify({ notes: [], setup: { not_needed: "The smoke fixture needs no setup." } }),
+					},
 				},
 			],
 			usage,

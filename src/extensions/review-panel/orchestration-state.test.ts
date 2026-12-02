@@ -45,9 +45,13 @@ describe("review orchestration durable state", () => {
 		writeFileSync(path, JSON.stringify(value))
 	}
 
+	it("versions coordinator-owned setup state explicitly", () => {
+		expect(REVIEW_SETUP_STATE_VERSION).toBe("review-setup/v2")
+	})
+
 	it("rejects an unsupported setup schema version with its path", async () => {
 		const path = reviewPanelPaths(outputDir).setupPath
-		write(path, { ...setup, schema_version: "review-setup/v2" })
+		write(path, { ...setup, schema_version: "review-setup/v3" })
 
 		await expect(readReviewSetupState(outputDir)).rejects.toThrow(path)
 		await expect(readReviewSetupState(outputDir)).rejects.toThrow(REVIEW_SETUP_STATE_VERSION)
@@ -89,12 +93,12 @@ describe("review orchestration durable state", () => {
 
 	it("loads existing v1 sidecars with optional fields omitted", async () => {
 		const paths = reviewPanelPaths(outputDir)
-		write(paths.setupPath, setup)
+		write(paths.setupPath, { ...setup, schema_version: "review-setup/v1" })
 		write(paths.orchestrationPath, orchestration)
 
 		const store = await ReviewOrchestrationStore.load(outputDir)
 
-		expect(store.setupState).toEqual(setup)
+		expect(store.setupState).toEqual({ ...setup, schema_version: "review-setup/v1" })
 		expect(store.orchestrationState).toEqual(orchestration)
 	})
 
