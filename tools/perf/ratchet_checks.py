@@ -552,6 +552,42 @@ class NightChecks(unittest.TestCase):
             reason = _ratchet.invalid_reason(nights[0], self._META, None, True)
             self.assertEqual(reason, "incomplete reps in session: got [0, 1, 2], want 2")
 
+    def test_eleven_reps_valid(self):
+        """Rep IDs sort as numbers, so 0..10 is complete when NIGHTLY_REPS is 11."""
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(_ratchet, "NIGHTLY_REPS", 11):
+            e = make_night(tmp, "r1", "sha1", reps=11)
+            nights = _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+            self.assertIsNone(_ratchet.invalid_reason(nights[0], self._META, None, True))
+
+    def test_twelve_reps_message_in_numeric_order(self):
+        """A missing rep among 12 is reported with the IDs in numeric order."""
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(_ratchet, "NIGHTLY_REPS", 12):
+            e = make_night(tmp, "r1", "sha1", reps=11)
+            nights = _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+            reason = _ratchet.invalid_reason(nights[0], self._META, None, True)
+            self.assertEqual(
+                reason,
+                "incomplete reps in session: got [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], want 12",
+            )
+
+    def test_bool_rep_id(self):
+        """rep=True is not rep 1, even though True == 1 in Python."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1", values={"session": [{}, {"rep": True}]})
+            nights = _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+            reason = _ratchet.invalid_reason(nights[0], self._META, None, True)
+            self.assertEqual(reason, "incomplete reps in session: got [0, True], want 2")
+
+    def test_string_rep_id(self):
+        """rep="1" is not rep 1."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1", values={"idle": [{}, {"rep": "1"}]})
+            nights = _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+            reason = _ratchet.invalid_reason(nights[0], self._META, None, True)
+            self.assertEqual(reason, "incomplete reps in idle: got [0, '1'], want 2")
+
     # --- Check 2b: positive finite values in ratcheted metrics ---
 
     def test_zero_counter(self):

@@ -124,6 +124,11 @@ def night_values(night: Night) -> dict[tuple[str, str], float]:
     return result
 
 
+def _sorted_reps(reps: list) -> list:
+    """Sort rep IDs for an error message: ints in numeric order, then the rest."""
+    return sorted(reps, key=lambda r: (0, r, "") if type(r) is int else (1, 0, repr(r)))
+
+
 def invalid_reason(
     night: Night,
     meta: dict,
@@ -154,12 +159,13 @@ def invalid_reason(
             return f"failed rep in {sc}"
 
     # Check 2a: every scenario must have exactly NIGHTLY_REPS reps with unique
-    # sequential IDs [0, 1, ..., NIGHTLY_REPS-1]. Sort with key=str so None
-    # doesn't raise. Covers missing reps, duplicate IDs and missing rep field.
+    # sequential IDs [0, 1, ..., NIGHTLY_REPS-1]. Covers missing reps,
+    # duplicate IDs and a missing rep field. A bool is not a rep ID, even
+    # though True == 1 in Python.
     for sc in SCENARIOS:
-        reps = sorted([rec.get("rep") for rec in night.records[sc]], key=str)
-        if reps != list(range(NIGHTLY_REPS)):
-            return f"incomplete reps in {sc}: got {reps}, want {NIGHTLY_REPS}"
+        reps = [rec.get("rep") for rec in night.records[sc]]
+        if not all(type(r) is int for r in reps) or sorted(reps) != list(range(NIGHTLY_REPS)):
+            return f"incomplete reps in {sc}: got {_sorted_reps(reps)}, want {NIGHTLY_REPS}"
 
     # Check 2b: every ratcheted metric must be present and positive and finite
     # in every rep. Only RATCHET_STEP metrics are checked because they are the
