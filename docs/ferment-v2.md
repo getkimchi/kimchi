@@ -282,6 +282,8 @@ Ferment V1 is legacy under `extensions.ferment-legacy` and `/ferment-legacy`, of
 
 If you turned Ferment V2 on and the old Ferment off (`extensions.ferment-v2: true` and `extensions.ferment: false`), Ferment is now off for you, because `extensions.ferment` now names the new Ferment. Turn it back on with: `kimchi resources enable extensions.ferment`.
 
+An organization policy that locks `extensions.ferment-v2` off still locks Ferment off. Other old settings for `extensions.ferment-v2` no longer apply.
+
 ## Implementation references
 
 - [V2 extension](../src/extensions/ferment-v2/index.ts), [reducer](../src/extensions/ferment-v2/reducer.ts), [prompt](../src/extensions/ferment-v2/prompt.ts), [evaluator (verifier core)](../src/extensions/ferment-v2/evaluator.ts), [verifier report tools](../src/extensions/ferment-v2/verifier-report.ts), [verifier guard](../src/extensions/ferment-v2/verifier-guard.ts), [verifier prompt](../src/extensions/ferment-v2/verifier-prompt.ts), [workspace (baseline, facts, worktree)](../src/extensions/ferment-v2/workspace.ts), and [types](../src/extensions/ferment-v2/types.ts)

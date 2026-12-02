@@ -243,14 +243,49 @@ describe("inherited org FORCE_OFF (extensions.ferment-legacy from extensions.fer
 })
 
 describe("retired extensions.ferment-v2 id", () => {
+	let tempDir: string
+	let settingsPath: string
+
+	beforeEach(() => {
+		tempDir = mkdtempSync(join(tmpdir(), "kimchi-resources-retired-"))
+		settingsPath = join(tempDir, "settings.json")
+	})
+
+	afterEach(() => {
+		resetOrgPolicyForTests()
+		rmSync(tempDir, { recursive: true, force: true })
+	})
+
 	it("ignores a stale extensions.ferment-v2 override", () => {
-		const tempDir = mkdtempSync(join(tmpdir(), "kimchi-resources-stale-"))
-		const settingsPath = join(tempDir, "settings.json")
-		try {
-			writeFileSync(settingsPath, JSON.stringify({ resources: { "extensions.ferment-v2": false } }))
-			expect(isResourceEnabled("extensions.ferment", settingsPath)).toBe(true)
-		} finally {
-			rmSync(tempDir, { recursive: true, force: true })
-		}
+		writeFileSync(settingsPath, JSON.stringify({ resources: { "extensions.ferment-v2": false } }))
+		expect(isResourceEnabled("extensions.ferment", settingsPath)).toBe(true)
+	})
+
+	it("an org FORCE_OFF on the old id still locks extensions.ferment off", async () => {
+		await setOrgPolicyForTests({ resources: { "extensions.ferment-v2": "FORCE_OFF" } })
+		expect(isResourceEnabled("extensions.ferment")).toBe(false)
+		expect(isResourceLocked("extensions.ferment")).toBe(true)
+		expect(getResourcePolicySource("extensions.ferment")).toBe("extensions.ferment-v2")
+		expect(orgLockMessage("extensions.ferment")).toContain("through extensions.ferment-v2")
+	})
+
+	it("the new id's own org entry wins over the old id", async () => {
+		await setOrgPolicyForTests({ resources: { "extensions.ferment": "ON", "extensions.ferment-v2": "FORCE_OFF" } })
+		expect(isResourceEnabled("extensions.ferment")).toBe(true)
+		expect(getResourcePolicySource("extensions.ferment")).toBe("extensions.ferment")
+	})
+
+	it("FORCE_ON and OFF on the old id are not carried over", async () => {
+		// FORCE_ON on the old id does not force extensions.ferment on
+		await setOrgPolicyForTests({ resources: { "extensions.ferment-v2": "FORCE_ON" } })
+		writeFileSync(settingsPath, JSON.stringify({ resources: { "extensions.ferment": false } }))
+		expect(isResourceEnabled("extensions.ferment", settingsPath)).toBe(false)
+		expect(isResourceLocked("extensions.ferment")).toBe(false)
+
+		// OFF on the old id does not act as a soft default; the resource stays on by default
+		resetOrgPolicyForTests()
+		await setOrgPolicyForTests({ resources: { "extensions.ferment-v2": "OFF" } })
+		expect(isResourceEnabled("extensions.ferment", join(tempDir, "empty.json"))).toBe(true)
+		expect(isResourceLocked("extensions.ferment")).toBe(false)
 	})
 })

@@ -12,6 +12,7 @@ import { discoverBashHookResources } from "./bash-hook-discovery.js"
 import { discoverClaudeCodeHookResourceDefinitions } from "./claude-code-hook-resources.js"
 import { discoverKimchiHookResourceDefinitions } from "./kimchi-hook-resources.js"
 import { discoverPackageResources } from "./package-resources.js"
+import { RETIRED_FERMENT_V2_RESOURCE_ID } from "./retired.js"
 import type { ResourceDefinition, ResourceId, ResourceKind } from "./types.js"
 
 export const PPTX_SKILL_RESOURCE_ID: ResourceId = "skills.pptx"
@@ -203,8 +204,12 @@ export const STATIC_RESOURCE_DEFINITIONS: readonly ResourceDefinition[] = [
 		description: "Persistent objectives with guarded automatic continuation.",
 		defaultEnabled: true,
 		restartRequired: true,
+		// An org that locked extensions.ferment-v2 off meant to block autonomous Ferment,
+		// so a FORCE_OFF on the old id still locks this resource off.
+		inheritsOrgForceOffFrom: RETIRED_FERMENT_V2_RESOURCE_ID,
 	},
-	// Old extensions.ferment-v2 overrides stay inert on purpose (same as side-chat-pill, #1774).
+	// Old local extensions.ferment-v2 overrides stay inert on purpose, but an org
+	// FORCE_OFF on it still locks Ferment off (see inheritsOrgForceOffFrom above).
 	{
 		id: FERMENT_LEGACY_RESOURCE_ID,
 		kind: "extensions",
