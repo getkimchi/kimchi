@@ -8,7 +8,14 @@ import {
 } from "../../shared/background-work.js"
 import { createContext, createLiveContext } from "../__mocks__/context.js"
 import { isRawInputCaptureActive } from "../shared-input.js"
-import { createStopBackgroundPrompt, formatStopped, formatTitle, KEEP_RUNNING, STOP_ALL } from "./prompt.js"
+import {
+	createStopBackgroundPrompt,
+	formatStopNotice,
+	formatStopped,
+	formatTitle,
+	KEEP_RUNNING,
+	STOP_ALL,
+} from "./prompt.js"
 
 const SESSION = "test-session"
 
@@ -95,6 +102,37 @@ describe("formatStopped", () => {
 	})
 })
 
+describe("formatStopNotice", () => {
+	const result = (processes: number, agents: number, failedProcesses = 0, failedAgents = 0) => ({
+		processes,
+		agents,
+		failedProcesses,
+		failedAgents,
+	})
+
+	it("warns with both parts when some work could not be stopped", () => {
+		expect(formatStopNotice(result(0, 1, 1, 0))).toEqual({
+			message: "Stopped 1 agent. Could not stop 1 command.",
+			severity: "warning",
+		})
+	})
+
+	it("never says nothing was running when a stop failed", () => {
+		expect(formatStopNotice(result(0, 0, 2, 1))).toEqual({
+			message: "Could not stop 2 commands and 1 agent.",
+			severity: "warning",
+		})
+	})
+
+	it("keeps the info notice when everything stopped", () => {
+		expect(formatStopNotice(result(2, 1))).toEqual({ message: "Stopped 2 commands and 1 agent", severity: "info" })
+	})
+
+	it('keeps "Nothing was running" when nothing stopped and nothing failed', () => {
+		expect(formatStopNotice(result(0, 0))).toEqual({ message: "Nothing was running", severity: "info" })
+	})
+})
+
 describe("createStopBackgroundPrompt", () => {
 	const cleanups: Array<() => void> = []
 
@@ -107,6 +145,21 @@ describe("createStopBackgroundPrompt", () => {
 		cleanups.push(() => prompt.dispose())
 		return prompt
 	}
+
+	it("Stop all shows a warning when some work could not be stopped", async () => {
+		const bash = registerWork("bash", [processItem("sleep 300")])
+		// The command stays listed, so it counts as not stopped.
+		bash.provider.stop = vi.fn(async () => {
+			throw new Error("kill failed")
+		})
+		const agents = registerWork("agents", [agentItem("long sleeper")])
+		cleanups.push(bash.unregister, agents.unregister)
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const { ctx } = makeCtx({ choice: STOP_ALL })
+		setup(ctx).onEscape()
+		await flush()
+		expect(ctx.ui.notify).toHaveBeenCalledWith("Stopped 1 agent. Could not stop 1 command.", "warning")
+	})
 
 	it("opens no dialog when nothing runs and the run is idle", async () => {
 		const { ctx, select } = makeCtx()

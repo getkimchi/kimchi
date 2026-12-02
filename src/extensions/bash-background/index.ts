@@ -178,8 +178,18 @@ export function bashBackgroundExtension(pi: ExtensionAPI, options: BashBackgroun
 				stop: async (ids) => {
 					const wanted = new Set(ids)
 					const running = runningSnapshots(registry).filter((snapshot) => wanted.has(snapshot.handle))
-					await Promise.all(running.map((snapshot) => registry.kill(snapshot.handle, USER_STOP_REASON)))
-					return running.map(processItem)
+					// One failed kill must not hide the commands that did stop.
+					const results = await Promise.allSettled(
+						running.map((snapshot) => registry.kill(snapshot.handle, USER_STOP_REASON)),
+					)
+					return running
+						.filter((snapshot, index) => {
+							const result = results[index]
+							if (result.status === "fulfilled") return true
+							console.error("bash-background: could not stop", snapshot.handle, result.reason)
+							return false
+						})
+						.map(processItem)
 				},
 			}),
 		)

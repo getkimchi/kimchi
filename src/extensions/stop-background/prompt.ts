@@ -7,6 +7,7 @@ import {
 	type BackgroundWorkItem,
 	fitToWidth,
 	listBackgroundWork,
+	type StopBackgroundWorkResult,
 	stopBackgroundWork,
 } from "../../shared/background-work.js"
 import { withRawInputCapture } from "../shared-input.js"
@@ -58,6 +59,24 @@ export function formatStopped(processes: number, agents: number): string {
 	return `Stopped ${parts.join(" and ")}`
 }
 
+/** Notice for the result of "Stop all". Work that could not be stopped is a warning. */
+export function formatStopNotice(result: StopBackgroundWorkResult): { message: string; severity: "info" | "warning" } {
+	const { processes, agents, failedProcesses, failedAgents } = result
+	if (failedProcesses === 0 && failedAgents === 0) {
+		return { message: formatStopped(processes, agents), severity: "info" }
+	}
+	const join = (p: number, a: number) => {
+		const parts: string[] = []
+		if (p > 0) parts.push(plural(p, "command"))
+		if (a > 0) parts.push(plural(a, "agent"))
+		return parts.join(" and ")
+	}
+	const sentences: string[] = []
+	if (processes > 0 || agents > 0) sentences.push(`Stopped ${join(processes, agents)}.`)
+	sentences.push(`Could not stop ${join(failedProcesses, failedAgents)}.`)
+	return { message: sentences.join(" "), severity: "warning" }
+}
+
 export interface StopBackgroundPrompt {
 	onEscape(): void
 	/** Call from `agent_start`. */
@@ -90,9 +109,10 @@ export function createStopBackgroundPrompt(getCtx: () => ExtensionContext | null
 		if (choice !== STOP_ALL || gen !== generation) return
 		// Stop only what the dialog showed. A turn may have started while it was
 		// open, and its foreground commands must not be killed.
-		const { processes, agents } = await stopBackgroundWork(sessionId, items)
+		const result = await stopBackgroundWork(sessionId, items)
 		if (gen !== generation) return
-		if (ctx.hasUI) ctx.ui.notify(formatStopped(processes, agents), "info")
+		const notice = formatStopNotice(result)
+		if (ctx.hasUI) ctx.ui.notify(notice.message, notice.severity)
 	}
 
 	const run = (ctx: ExtensionContext) => {

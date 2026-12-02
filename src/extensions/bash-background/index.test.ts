@@ -99,12 +99,45 @@ describe("bashBackgroundExtension — shutdown drain ordering", () => {
 			const laterOps = createFakeOps()
 			const later = state.registry.spawn(laterOps, "npm test", "/tmp", undefined, { limitSeconds: 60 })
 
-			await expect(stopBackgroundWork("session-stop", listed)).resolves.toEqual({ processes: 2, agents: 0 })
+			await expect(stopBackgroundWork("session-stop", listed)).resolves.toEqual({
+				processes: 2,
+				agents: 0,
+				failedProcesses: 0,
+				failedAgents: 0,
+			})
 			expect(ops.aborted).toBe(true)
 			expect(state.registry.displaySnapshot(described)?.reason).toBe(USER_STOP_REASON)
 			expect(state.registry.displaySnapshot(multiLine)?.reason).toBe(USER_STOP_REASON)
 			expect(laterOps.aborted).toBe(false)
 			expect(listBackgroundWork("session-stop")).toEqual([{ kind: "process", id: later, label: "npm test" }])
+		} finally {
+			await emit("session_shutdown", {}, ctx)
+		}
+	})
+
+	it("a failing kill does not hide the commands that did stop", async () => {
+		const ctx = createContext({ sessionManager: { getSessionId: () => "session-kill-fail" } })
+		const { api, emit } = createExtensionApi()
+		bashBackgroundExtension(api)
+		await emit("session_start", {}, ctx)
+		const state = getSessionState("session-kill-fail")
+		if (!state) throw new Error("expected session state")
+		try {
+			const ok = state.registry.spawn(createFakeOps(), "npm run dev", "/tmp", undefined, { limitSeconds: 60 })
+			const stuck = state.registry.spawn(createFakeOps(), "npm run watch", "/tmp", undefined, { limitSeconds: 60 })
+			const realKill = state.registry.kill.bind(state.registry)
+			vi.spyOn(state.registry, "kill").mockImplementation((handle, reason) =>
+				handle === stuck ? Promise.reject(new Error("kill failed")) : realKill(handle, reason),
+			)
+			vi.spyOn(console, "error").mockImplementation(() => {})
+
+			await expect(stopBackgroundWork("session-kill-fail", listBackgroundWork("session-kill-fail"))).resolves.toEqual({
+				processes: 1,
+				agents: 0,
+				failedProcesses: 1,
+				failedAgents: 0,
+			})
+			expect(state.registry.displaySnapshot(ok)?.reason).toBe(USER_STOP_REASON)
 		} finally {
 			await emit("session_shutdown", {}, ctx)
 		}

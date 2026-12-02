@@ -92,14 +92,23 @@ const PROVIDER_KIND: Record<BackgroundWorkProviderKey, BackgroundWorkItem["kind"
 	agents: "agent",
 }
 
+export interface StopBackgroundWorkResult {
+	/** Stopped. */
+	processes: number
+	agents: number
+	/** Requested, and still running after the stop. */
+	failedProcesses: number
+	failedAgents: number
+}
+
 /** Stop ITEMS of SESSIONID as a user stop. Only these items are stopped: work
  *  that started after ITEMS was listed may be a foreground call of a new turn.
- *  A failing provider does not keep the others from stopping; counts cover
- *  only what stopped. */
+ *  A failing provider does not keep the others from stopping. The counts cover
+ *  what stopped; the failed counts cover requested work that still runs. */
 export async function stopBackgroundWork(
 	sessionId: string,
 	items: readonly BackgroundWorkItem[],
-): Promise<{ processes: number; agents: number }> {
+): Promise<StopBackgroundWorkResult> {
 	const providers = orderedProviders(sessionId).flatMap(([key, provider]) => {
 		const ids = items.filter((item) => item.kind === PROVIDER_KIND[key]).map((item) => item.id)
 		return ids.length > 0 ? [{ key, provider, ids }] : []
@@ -108,19 +117,32 @@ export async function stopBackgroundWork(
 	const results = await Promise.allSettled(
 		providers.map(({ provider, ids }) => Promise.resolve().then(() => provider.stop(ids))),
 	)
-	let processes = 0
-	let agents = 0
+	const total: StopBackgroundWorkResult = { processes: 0, agents: 0, failedProcesses: 0, failedAgents: 0 }
 	results.forEach((result, index) => {
 		if (result.status === "rejected") {
 			console.error(`background-work: ${providers[index].key} provider failed to stop:`, result.reason)
 			return
 		}
 		for (const item of result.value) {
-			if (item.kind === "process") processes++
-			else agents++
+			if (item.kind === "process") total.processes++
+			else total.agents++
 		}
 	})
-	return { processes, agents }
+	// List again: whatever was requested and is still listed could not be stopped.
+	// If listing fails we cannot know, so that provider reports no failures.
+	for (const { key, provider, ids } of providers) {
+		let running: Set<string>
+		try {
+			running = new Set(provider.list().map((item) => item.id))
+		} catch (err) {
+			console.error(`background-work: ${key} provider failed to list:`, err)
+			continue
+		}
+		const failed = [...new Set(ids)].filter((id) => running.has(id)).length
+		if (PROVIDER_KIND[key] === "process") total.failedProcesses += failed
+		else total.failedAgents += failed
+	}
+	return total
 }
 
 /** Cut TEXT to at most MAXWIDTH terminal columns, ending with "…" when cut.

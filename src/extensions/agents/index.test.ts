@@ -2957,7 +2957,12 @@ describe("user stop of background agents", () => {
 		const later = makeRunningRecord({ id: "later", isBackground: true })
 		manager._records.set("later", later)
 
-		await expect(stopBackgroundWork("agents-stop", listed)).resolves.toEqual({ processes: 0, agents: 1 })
+		await expect(stopBackgroundWork("agents-stop", listed)).resolves.toEqual({
+			processes: 0,
+			agents: 1,
+			failedProcesses: 0,
+			failedAgents: 0,
+		})
 		expect(manager.abort).toHaveBeenCalledWith("bg")
 		expect(manager.abort).not.toHaveBeenCalledWith("later")
 		expect(later.userStopped).toBeUndefined()
