@@ -22,6 +22,7 @@ export interface TuiOpenResult {
 const stripAnsi = (s: string) =>
 	s
 		.split(String.fromCharCode(27))
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: OSC terminator BEL is intentional in this ANSI parser.
 		.map((part, i) => (i === 0 ? part : part.replace(/^(\[[0-9;?]*[a-zA-Z]|\][^\u0007]*\u0007|[()][A-Z0-9]|.)/, "")))
 		.join("")
 
