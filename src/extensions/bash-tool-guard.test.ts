@@ -157,6 +157,21 @@ describe("classifyBashCommand — write patterns", () => {
 		expect(classifyBashCommand("cat <<EOF > src/foo.ts\nhi\nEOF")?.category).toBe("write")
 	})
 
+	it.each([
+		"cat <<EOF>|f\nx\nEOF",
+		"cat <<EOF 2>|f\nx\nEOF",
+		"cat <<-EOF>|f\nx\nEOF",
+		"(ls > /tmp/out)",
+		"(ls >/tmp/out)",
+		"(ls >| /tmp/out)",
+	])("flags clobber or subshell file write: %j", (command) => {
+		expect(classifyBashCommand(command)?.category).toBe("write")
+	})
+
+	it.each(["(ls > /dev/null)", "(ls 2>/dev/null)"])("does not flag subshell stream redirect: %j", (command) => {
+		expect(classifyBashCommand(command)).toBeNull()
+	})
+
 	it("does not flag `echo '...' > /dev/null` (stream target)", () => {
 		expect(classifyBashCommand("echo 'progress' > /dev/null")).toBeNull()
 	})

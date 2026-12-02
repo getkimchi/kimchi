@@ -323,10 +323,13 @@ export function classifyBashCommand(command: string): BashClassification | null 
 	// permission taxonomy's poison segment.
 	if (segments.some((segment) => segment.ops.some(({ op }) => op === "(" || op === "<<"))) {
 		const firstLine = command.split("\n", 1)[0]
-		const redirect = /(?:^|\s)\d*(?:&>>|&>|>>|>)/.exec(maskQuotedShellText(firstLine))
+		const redirect = /(?:^|(?<=\s)|(?<=<<-?\w+))\d*(?:&>>|&>|>>|>\||>)/.exec(maskQuotedShellText(firstLine))
 		if (redirect) {
 			const originalTarget = firstLine.slice(redirect.index + redirect[0].length)
-			const target = /^\s*(?:"[^"]*"|'[^']*'|[^\s;|&]+)/.exec(originalTarget)?.[0].trim()
+			const rawTarget = /^\s*(?:"[^"]*"|'[^']*'|[^\s;|&]+)/.exec(originalTarget)?.[0].trim()
+			// A closing `)` of a subshell sticks to an unquoted target. Strip it so
+			// `(ls > /dev/null)` is seen as a stream target.
+			const target = rawTarget && !/^["']/.test(rawTarget) ? rawTarget.replace(/\)+$/, "") : rawTarget
 			if (target && !isStreamRedirectTarget(target)) {
 				return {
 					category: "write",
