@@ -118,7 +118,8 @@ for (const file of kimchiThemeFiles) {
 if (!isDev) {
 	cpSync(join(projectRoot, "package.json"), join(projectRoot, "dist", "share", "kimchi", "package.json"))
 
-	// The parser loads these files from the shared data directory in packaged builds.
+	// Built dist JS loads these files through distWasmPath in bash-parser.ts.
+	// The compiled binary uses embedded copies instead.
 	const requireFrom = createRequire(join(projectRoot, "package.json"))
 	const treeSitterDest = join(projectRoot, "dist", "share", "kimchi", "tree-sitter")
 	mkdirSync(treeSitterDest, { recursive: true })
