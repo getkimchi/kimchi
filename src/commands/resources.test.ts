@@ -13,6 +13,45 @@ import { setOrgPolicyForTests } from "../org-policy.test-utils.js"
 import { getResourceOverride } from "../resources/store.js"
 import { runResources } from "./resources.js"
 
+describe("runResources retired-id refusals", () => {
+	let tempDir: string
+	let log: ReturnType<typeof vi.spyOn>
+	let error: ReturnType<typeof vi.spyOn>
+
+	beforeEach(() => {
+		tempDir = mkdtempSync(join(tmpdir(), "kimchi-resources-cli-"))
+		process.env.KIMCHI_CODING_AGENT_DIR = tempDir
+		log = vi.spyOn(console, "log").mockImplementation(() => {})
+		error = vi.spyOn(console, "error").mockImplementation(() => {})
+	})
+
+	afterEach(() => {
+		if (process.env.KIMCHI_CODING_AGENT_DIR === tempDir) delete process.env.KIMCHI_CODING_AGENT_DIR
+		rmSync(tempDir, { recursive: true, force: true })
+		log.mockRestore()
+		error.mockRestore()
+	})
+
+	it("enable on the retired id exits 2 and shows a rename hint, writes nothing", async () => {
+		await expect(runResources(["enable", "extensions.ferment-v2"])).resolves.toBe(2)
+		expect(error).toHaveBeenCalledWith(
+			"extensions.ferment-v2 was renamed to extensions.ferment. Run: kimchi resources enable extensions.ferment",
+		)
+		expect(getResourceOverride("extensions.ferment-v2", join(tempDir, "settings.json"))).toBeUndefined()
+	})
+
+	it("set on the retired id exits 2 and shows a rename hint", async () => {
+		await expect(runResources(["set", "extensions.ferment-v2", "off"])).resolves.toBe(2)
+		expect(error).toHaveBeenCalledWith(
+			"extensions.ferment-v2 was renamed to extensions.ferment. Run: kimchi resources set extensions.ferment off",
+		)
+	})
+
+	it("reset on the retired id still exits 0", async () => {
+		await expect(runResources(["reset", "extensions.ferment-v2"])).resolves.toBe(0)
+	})
+})
+
 describe("runResources org-policy refusals", () => {
 	let tempDir: string
 	let log: ReturnType<typeof vi.spyOn>

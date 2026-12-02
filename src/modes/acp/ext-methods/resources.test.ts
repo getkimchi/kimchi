@@ -155,6 +155,16 @@ describe("handleSetResourceEnabled", () => {
 		expect(typed.code).toBe(-32602)
 	})
 
+	it("rejects the retired extensions.ferment-v2 id with an invalidParams and a rename hint", () => {
+		const err = thrownRequestError(() =>
+			handleSetResourceEnabled({}, { resourceId: "extensions.ferment-v2", enabled: true }),
+		)
+		expect(err.code).toBe(-32602)
+		expect(err.message).toContain(
+			"extensions.ferment-v2 was renamed to extensions.ferment. Use resourceId extensions.ferment.",
+		)
+	})
+
 	it("rejects an unknown-but-well-formed resource id — no inert overrides", () => {
 		const err = thrownRequestError(() =>
 			handleSetResourceEnabled({ settingsPath }, { resourceId: "extensions.no-such-thing", enabled: true }),
