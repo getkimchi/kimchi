@@ -561,6 +561,57 @@ describe("parseBash model", () => {
 	})
 })
 
+// The grammar ends a word at a backslash escape right after a quote. Bash
+// keeps one word, so these parses must fail closed.
+describe("parseBash split words", () => {
+	it.each([
+		String.raw`'r'\m -rf /`,
+		String.raw`"r"\m -rf /`,
+		String.raw`echo 'a'\b`,
+		String.raw`echo $'a'\b`,
+		String.raw`echo $"a"\b`,
+		String.raw`echo $X\y`,
+		String.raw`echo $(ls)\x`,
+		String.raw`echo {a,b}\c`,
+		String.raw`echo a'b'\c'd'`,
+		String.raw`x='a'\b ls`,
+		String.raw`x='a'\b`,
+		String.raw`ls > '/dev/null'\x`,
+		String.raw`cat <<< 'a'\b`,
+		String.raw`ls && 'r'\m -rf /`,
+		String.raw`echo "$('r'\m -rf /)"`,
+	])("refuses %s", (command) => {
+		expect(parseBash(command)).toBeNull()
+	})
+
+	it.each([
+		[String.raw`echo 'it'\''s'`, ["echo", "it's"]],
+		[String.raw`git commit -m 'it'\''s done'`, ["git", "commit", "-m", "it's done"]],
+		[String.raw`echo a'b'c`, ["echo", "abc"]],
+		[String.raw`echo "$a$b" \${x}y`, ["echo", "$a$b", "${x}y"]],
+		[String.raw`echo 'a'\\`, ["echo", "a\\"]],
+		["x='a' ls", ["ls"]],
+		["echo a>b", ["echo", "a"]],
+		["cat <<<'x' y", ["cat", "y"]],
+	])("still parses %s as one word per bash word", (command, words) => {
+		const stage = parseBash(command)?.statements[0].stages[0]
+		expect(stage?.kind === "command" ? stage.words.map((word) => word.text) : null).toEqual(words)
+	})
+
+	// Word parts touch by design inside these nodes, so they must not count as a split.
+	it.each([
+		'echo ${X:-a"b"c}',
+		'echo "${X:-$a$b}"',
+		"echo $a$b",
+		'echo "$(ls)$(pwd)"',
+		"echo a{b,c}$d",
+		"cat <<EOF\n$a$b\nEOF",
+		"cat <<EOF\n${X:-a}$(pwd)\nEOF",
+	])("still parses touching word parts in %j", (command) => {
+		expect(parseBash(command)).not.toBeNull()
+	})
+})
+
 describe("parseBash cache", () => {
 	it("returns the cached model for a repeated command", () => {
 		const first = parseBash("ls -la cache-hit")

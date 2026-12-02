@@ -223,6 +223,63 @@ function hasOnlyAllowedNodes(root: Node): boolean {
 	return !someNode(root, (node) => node.isNamed && !NAMED_NODE_ALLOWLIST.has(node.type))
 }
 
+const WORD_LIKE_NODES = new Set([...COOKABLE_WORD_NODE_TYPES, "number", "command_name", "variable_assignment"])
+const REDIRECT_NODES = new Set(["file_redirect", "herestring_redirect"])
+// The children of these nodes are parts of one word, so they touch by design.
+const WORD_PART_PARENTS = new Set([
+	"concatenation",
+	"string",
+	"translated_string",
+	"expansion",
+	"simple_expansion",
+	"brace_expression",
+	"arithmetic_expansion",
+	"heredoc_body",
+])
+
+// This grammar release ends a word at a backslash escape right after a quote:
+// `'r'\m` becomes `'r'` and `\m`, but bash runs `rm`. The same split moves
+// an assignment value into the command name and cuts a redirect target. Two
+// word nodes that touch outside a word are such a split, so the parse fails
+// closed and the raw-text fallback checks the command.
+function hasSplitWord(root: Node): boolean {
+	// A cursor walk reads only types and offsets. Node objects are too slow
+	// for a 64 KiB command.
+	const cursor = root.walk()
+	const parents: string[] = []
+	try {
+		while (true) {
+			const type = cursor.nodeType
+			const end = cursor.endIndex
+			if (cursor.gotoFirstChild()) {
+				parents.push(type)
+				continue
+			}
+			let previousType = type
+			let previousEnd = end
+			while (true) {
+				if (cursor.gotoNextSibling()) {
+					if (
+						previousEnd === cursor.startIndex &&
+						WORD_LIKE_NODES.has(cursor.nodeType) &&
+						(WORD_LIKE_NODES.has(previousType) || REDIRECT_NODES.has(previousType)) &&
+						!WORD_PART_PARENTS.has(parents.at(-1) ?? "")
+					) {
+						return true
+					}
+					break
+				}
+				if (!cursor.gotoParent()) return false
+				parents.pop()
+				previousType = cursor.nodeType
+				previousEnd = cursor.endIndex
+			}
+		}
+	} finally {
+		cursor.delete()
+	}
+}
+
 function convertBashTree(root: Node, source: string): ParsedBash | null {
 	const sourceText = (node: Node): string => source.slice(node.startIndex, node.endIndex)
 	const cook = (node: Node) => cookWord(node, convertBody, source)
@@ -585,7 +642,7 @@ function deepFreeze<T>(value: T): T {
 function parseBashUncached(command: string): ParsedBash | null {
 	if (command.includes("\u0000")) return null
 	return withBashTree(normalizeReadWriteRedirects(command), (root) => {
-		if (!hasOnlyAllowedNodes(root)) return null
+		if (!hasOnlyAllowedNodes(root) || hasSplitWord(root)) return null
 		return convertBashTree(root, command)
 	})
 }

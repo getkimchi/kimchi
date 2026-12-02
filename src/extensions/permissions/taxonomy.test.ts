@@ -161,6 +161,12 @@ describe("isReadOnlyBashCommand", () => {
 		expect(() => bashSegmentForms(command)).not.toThrow()
 	})
 
+	it("does not trust a word the grammar split after a quote", () => {
+		expect(isReadOnlyBashCommand(String.raw`ls > '/dev/null'\x`)).toBe(false)
+		expect(isReadOnlyBashCommand(String.raw`echo 'a'\b`)).toBe(false)
+		expect(isReadOnlyBashCommand(String.raw`echo 'it'\''s'`)).toBe(true)
+	})
+
 	it("allows no-op and probe builtins", () => {
 		expect(isReadOnlyBashCommand("true")).toBe(true)
 		expect(isReadOnlyBashCommand("false")).toBe(true)
@@ -777,6 +783,18 @@ describe("isHardBlockedBash", () => {
 		expect(isHardBlockedBash(command)).toBe(false)
 	})
 
+	// The grammar splits a word at an escape right after a quote. Bash does not.
+	it.each([
+		String.raw`'r'\m -rf /`,
+		String.raw`"r"\m -rf /`,
+		String.raw`x='a'\b rm -rf /`,
+		String.raw`x='a'\b sudo id`,
+		String.raw`'s'\udo id`,
+		String.raw`'d'\d if=/dev/zero of=/dev/sda`,
+	])("blocks the split-word command %s", (command) => {
+		expect(isHardBlockedBash(command)).toBe(true)
+	})
+
 	it("blocks recursive rm of root-adjacent paths across flag syntaxes", () => {
 		expect(isHardBlockedBash("rm -rf /")).toBe(true)
 		expect(isHardBlockedBash("rm -fr /")).toBe(true)
@@ -1005,6 +1023,10 @@ describe("bashSegmentForms", () => {
 		expect(bashSegmentForms(String.raw`ls | g$'\151't push`)).toEqual(["ls", "git push"])
 		expect(bashSegmentForms(String.raw`$'\u0067it' push`)).toEqual(["git push"])
 		expect(bashSegmentForms(String.raw`$'\x67it' push $((1))`)).toEqual(["git push", "1"])
+	})
+
+	it("joins a word the grammar split after a quote so deny rules match", () => {
+		expect(bashSegmentForms(String.raw`g'i'\t push`)).toEqual(["git push"])
 	})
 
 	it("decodes locale quotes so deny rules match", () => {

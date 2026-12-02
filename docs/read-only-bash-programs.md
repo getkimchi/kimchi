@@ -49,6 +49,8 @@ The grammar leaves some substitutions as plain text, although bash runs them: ba
 
 ANSI-C strings (`$'…'`) are decoded the way bash 4.2+ decodes them, including `\xHH`, `\nnn`, `\uHHHH`, `\UHHHHHHHH` and `\cX`, so `$'\x72m' -rf /` is hard-blocked as `rm`. A NUL ends the string. A `\u` or `\U` escape, a byte above 0x7f and a control character make the word an unknown value, because bash 3.2 and the locale can change them. The raw-text fallback decodes these strings too.
 
+This grammar release ends a word at a backslash escape right after a quote: it reads `'r'\m` as `'r'` and `\m`, but bash runs `rm`. The same split moves an assignment value into the command name in `x='a'\b ls`, and cuts the redirect target in `> '/dev/null'\x`. When two words touch outside one word, the parse fails and the fallback above applies. The common `'it'\''s'` idiom parses as one word.
+
 Bash can change argument tokens before a program runs. Segments for Git, kubectl and registry tools with argument rules are rejected when they contain:
 
 - parameter expansion, quoted or unquoted, except inside single quotes;
