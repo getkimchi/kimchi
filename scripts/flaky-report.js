@@ -2,7 +2,8 @@ import { appendFileSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 
-const DEFAULT_EVENTS = "master,merge_queue,nightly"
+const DEFAULT_EVENTS = "pr,master,merge_queue,nightly"
+const TRUSTED_EVENTS = new Set(["master", "merge_queue", "nightly", "experiment"])
 const PAGE_SIZE = 100
 const MAX_PAGES = 200
 const DETAIL_CONCURRENCY = 8
@@ -55,21 +56,26 @@ export function classify(records, options = {}) {
 			passed: commitResults.some((result) => result.status === "passed"),
 			failed: commitResults.some((result) => result.status === "failed"),
 		}))
-		const mixedCommitCount = commitOutcomes.filter((outcome) => outcome.passed && outcome.failed).length
 		const failureCommitCount = commitOutcomes.filter((outcome) => outcome.failed && !outcome.passed).length
-		const flakyFlagCount = testResults.filter((result) => result.flaky).length
+		const trustedResults = testResults.filter((result) => TRUSTED_EVENTS.has(result.event))
+		const prResults = testResults.filter((result) => result.event === "pr")
+		const retryRecoveredCount = [...trustedResults, ...prResults].filter((result) => result.flaky).length
+		const mixedCommitCount =
+			countMixedCommits(trustedResults) + countMixedCommits(prResults, { distinctAttempts: true })
+		const flakyFlagCount = retryRecoveredCount
 		const failures = testResults.filter((result) => result.status === "failed").length
-		const latestResult = testResults.reduce(
-			(latest, result) => (result.createdAt >= latest.createdAt ? result : latest),
-			testResults[0],
+		const trustedFailures = trustedResults.filter((result) => result.status === "failed").length
+		const latestResult = trustedResults.reduce(
+			(latest, result) => (!latest || result.createdAt >= latest.createdAt ? result : latest),
+			null,
 		)
-		const latestResults = testResults.filter((result) => result.commit === latestResult.commit)
+		const latestResults = latestResult ? trustedResults.filter((result) => result.commit === latestResult.commit) : []
 		const latestHasPass = latestResults.some((result) => result.status === "passed")
 		const latestHasFailures = latestResults.some((result) => result.status === "failed")
 		const classification =
-			mixedCommitCount > 0 || flakyFlagCount > 0
+			mixedCommitCount > 0 || retryRecoveredCount > 0
 				? "flaky"
-				: latestHasFailures && !latestHasPass && failures > 0
+				: latestHasFailures && !latestHasPass && trustedFailures > 0
 					? "failing"
 					: "stable"
 		if (classification === "stable") continue
@@ -89,6 +95,9 @@ export function classify(records, options = {}) {
 			messages.set(message, (messages.get(message) ?? 0) + 1)
 		}
 		const links = uniqueLinks(testResults, options)
+		const signals = []
+		if (retryRecoveredCount > 0) signals.push("Retry-recovered")
+		if (mixedCommitCount > 0) signals.push("Same-commit mixed")
 		output[classification].push({
 			testKey: String(testKey),
 			fullName: testResults[0].fullName,
@@ -97,7 +106,8 @@ export function classify(records, options = {}) {
 			flakyFlagCount,
 			mixedCommitCount,
 			failureCommitCount,
-			failureRate: failures / testResults.length,
+			failureRate: trustedResults.length > 0 ? trustedFailures / trustedResults.length : null,
+			signals,
 			firstSeen: Math.min(...createdTimes),
 			lastSeen: Math.max(...createdTimes),
 			lastFailedCommit,
@@ -112,7 +122,7 @@ export function classify(records, options = {}) {
 	const byFlakyRank = (left, right) =>
 		right.mixedCommitCount - left.mixedCommitCount ||
 		right.flakyFlagCount - left.flakyFlagCount ||
-		right.failureRate - left.failureRate ||
+		(right.failureRate ?? -1) - (left.failureRate ?? -1) ||
 		left.fullName.localeCompare(right.fullName)
 	output.flaky.sort(byFlakyRank)
 	output.failing.sort((left, right) => left.fullName.localeCompare(right.fullName))
@@ -280,6 +290,7 @@ function publicReport(report) {
 		mixedCommitCount: row.mixedCommitCount,
 		failureCommitCount: row.failureCommitCount,
 		failureRate: row.failureRate,
+		signals: row.signals,
 		lastFailedCommit: row.lastFailedCommit,
 		lastSeen: row.lastSeen,
 		failureMessages: row.failureMessages,
@@ -442,7 +453,10 @@ function normalizeResult({ launch, tags, summary, detail, resultId }) {
 		fullName: String(fullName),
 		status: normalizeStatus(detail.status ?? summary.status),
 		flaky: hasFlakyFlag(summary, detail),
+		event: tags.get("event") ?? null,
 		commit: tags.get("commit") ?? null,
+		suite: tags.get("suite") ?? null,
+		shard: tags.get("shard") ?? null,
 		runId: tags.get("run_id") ?? null,
 		runAttempt: tags.get("run_attempt") ?? null,
 		launchId: launch.id,
@@ -481,6 +495,7 @@ function validateRecord(record) {
 	if (record.status !== "passed" && record.status !== "failed")
 		throw new TypeError("Malformed record: status must be passed or failed")
 	if (typeof record.flaky !== "boolean") throw new TypeError("Malformed record: flaky must be boolean")
+	if (typeof record.event !== "string" || !record.event) throw new TypeError("Malformed record: event is required")
 	if (typeof record.commit !== "string" || !record.commit) throw new TypeError("Malformed record: commit is required")
 	if (!Number.isFinite(record.createdAt)) throw new TypeError("Malformed record: createdAt must be a timestamp")
 	if (
@@ -491,6 +506,24 @@ function validateRecord(record) {
 	) {
 		throw new TypeError("Malformed record: launchId and resultId are required")
 	}
+}
+
+function countMixedCommits(results, { distinctAttempts = false } = {}) {
+	const outcomes = new Map()
+	for (const result of results) {
+		if (distinctAttempts && (!result.suite || !result.shard)) continue
+		const key = distinctAttempts ? `${result.commit}\0${result.suite}\0${result.shard}` : result.commit
+		const outcome = outcomes.get(key) ?? { passed: false, failed: false, executions: new Set() }
+		outcome.passed ||= result.status === "passed"
+		outcome.failed ||= result.status === "failed"
+		outcome.executions.add(
+			result.runId ? `run:${result.runId}:${result.runAttempt ?? "unknown"}` : `launch:${result.launchId}`,
+		)
+		outcomes.set(key, outcome)
+	}
+	return [...outcomes.values()].filter(
+		(outcome) => outcome.passed && outcome.failed && (!distinctAttempts || outcome.executions.size > 1),
+	).length
 }
 
 function uniqueLinks(results, options) {
@@ -542,12 +575,13 @@ function appendTable(lines, rows) {
 		return
 	}
 	lines.push(
-		"| Test | Runs | Failures | Flaky flags | Mixed commits | Failure rate | Last failed commit | Last seen | Failure messages | Links |",
+		"| Test | Signals | Runs | Failures | Flaky flags | Mixed commits | Failure rate | Last failed commit | Last seen | Failure messages | Links |",
 	)
-	lines.push("| --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | --- |")
+	lines.push("| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | --- |")
 	for (const row of rows) {
+		const failureRate = row.failureRate === null ? "—" : `${(row.failureRate * 100).toFixed(1)}%`
 		lines.push(
-			`| ${cell(row.fullName)} | ${row.totalRuns} | ${row.failures} | ${row.flakyFlagCount} | ${row.mixedCommitCount} | ${(row.failureRate * 100).toFixed(1)}% | ${cell(row.lastFailedCommit ?? "—")} | ${dateCell(row.lastSeen)} | ${cell(row.failureMessages.join("<br>") || "—")} | ${row.links.map((link) => `[${cell(link.title)}](${link.url})`).join("<br>") || "—"} |`,
+			`| ${cell(row.fullName)} | ${row.signals.map(cell).join("<br>") || "—"} | ${row.totalRuns} | ${row.failures} | ${row.flakyFlagCount} | ${row.mixedCommitCount} | ${failureRate} | ${cell(row.lastFailedCommit ?? "—")} | ${dateCell(row.lastSeen)} | ${cell(row.failureMessages.join("<br>") || "—")} | ${row.links.map((link) => `[${cell(link.title)}](${link.url})`).join("<br>") || "—"} |`,
 		)
 	}
 }

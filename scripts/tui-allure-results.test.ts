@@ -468,37 +468,46 @@ it("offers non-blocking Allure uploads with visible failures in the reusable tes
 	expect(warning.run).toContain("GITHUB_STEP_SUMMARY")
 })
 
-it("uses merge-queue and experiment unit and ACP reporting and always uploads TUI logs", () => {
+it("reports every PR, master push, and merge queue run and always uploads TUI logs", () => {
 	const workflow = parse(readFileSync(join(repoRoot, ".github", "workflows", "ci.yml"), "utf8"))
-	expect(workflow.on.push).toBeUndefined()
+	expect(workflow.on.push.branches).toEqual(["master"])
 	expect(workflow.jobs.unit.secrets.ALLURE_TOKEN).toBe(githubExpression("secrets.ALLURE_TOKEN"))
 	expect(workflow.jobs["acp-e2e"].secrets.ALLURE_TOKEN).toBe(githubExpression("secrets.ALLURE_TOKEN"))
 	expect(workflow.jobs["tui-e2e"].secrets.ALLURE_TOKEN).toBe(githubExpression("secrets.ALLURE_TOKEN"))
 	expect(workflow.jobs.unit.with).toMatchObject({
 		"allure-launch": "Vitest",
 		"allure-upload": githubExpression(
-			"github.event_name == 'merge_group' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'testops-experiment'))",
+			"github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group'",
 		),
 		"allure-kind": githubExpression(
-			"github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'testops-experiment') && 'experiment' || 'merge_queue'",
+			"github.event_name == 'pull_request' && 'pr' || github.event_name == 'push' && 'master' || 'merge_queue'",
 		),
+		"allure-signals-only": githubExpression("github.event_name == 'pull_request'"),
 		iteration: "1",
 	})
 	expect(workflow.jobs["acp-e2e"].with).toMatchObject({
 		"allure-launch": "ACP E2E",
 		"allure-upload": githubExpression(
-			"github.event_name == 'merge_group' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'testops-experiment'))",
+			"github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group'",
 		),
 		"allure-kind": githubExpression(
-			"github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'testops-experiment') && 'experiment' || 'merge_queue'",
+			"github.event_name == 'pull_request' && 'pr' || github.event_name == 'push' && 'master' || 'merge_queue'",
 		),
+		"allure-signals-only": githubExpression("github.event_name == 'pull_request'"),
 		iteration: "1",
 	})
 	expect(workflow.jobs["tui-e2e"].with).toMatchObject({
+		"allure-upload": githubExpression(
+			"github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group'",
+		),
+		"allure-kind": githubExpression(
+			"github.event_name == 'pull_request' && 'pr' || github.event_name == 'push' && 'master' || 'merge_queue'",
+		),
+		"allure-signals-only": githubExpression("github.event_name == 'pull_request'"),
 		"always-artifacts": true,
 		"report-artifacts": "tui-e2e-timings.json",
 	})
-	expect(workflow.jobs["tui-e2e"].if).toContain("github.event_name != 'merge_group'")
+	expect(workflow.jobs["tui-e2e"].if).toBe(githubExpression("needs.changes.outputs.tui == 'true'"))
 })
 
 it("correlates reusable TestOps uploads by run, attempt, shard, and suite", () => {

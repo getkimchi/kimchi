@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { parse as parseYaml } from "yaml"
 
 const { apiShape, classify, getAllPages, runReport } = await import(new URL("./flaky-report.js", import.meta.url).href)
 
@@ -10,7 +11,10 @@ interface TestRecord {
 	fullName: string
 	status: "passed" | "failed" | "skipped" | "pending"
 	flaky: boolean
+	event: string
 	commit: string | null
+	suite: string | null
+	shard: string | null
 	runId: string | null
 	runAttempt: string | null
 	launchId: number
@@ -25,7 +29,10 @@ function record(overrides: Partial<TestRecord> = {}): TestRecord {
 		fullName: "tests/e2e/tui/example.test.ts",
 		status: "passed",
 		flaky: false,
+		event: "experiment",
 		commit: "abc123",
+		suite: "unit",
+		shard: "1",
 		runId: "123",
 		runAttempt: "1",
 		launchId: 10,
@@ -38,6 +45,47 @@ function record(overrides: Partial<TestRecord> = {}): TestRecord {
 
 afterEach(() => {
 	vi.restoreAllMocks()
+})
+
+describe("TestOps collection workflows", () => {
+	const ci = parseYaml(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"))
+	const triage = parseYaml(readFileSync(new URL("../.github/workflows/flaky-triage.yml", import.meta.url), "utf8"))
+	const githubExpression = (expression: string) => `\${{ ${expression} }}`
+
+	it.each(["unit", "acp-e2e", "tui-e2e"])("collects %s results from every trusted CI event", (job) => {
+		expect(ci.on.push.branches).toEqual(["master"])
+		expect(ci.jobs[job].with).toMatchObject({
+			"allure-upload": githubExpression(
+				"github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group'",
+			),
+			"allure-kind": githubExpression(
+				"github.event_name == 'pull_request' && 'pr' || github.event_name == 'push' && 'master' || 'merge_queue'",
+			),
+			"allure-signals-only": githubExpression("github.event_name == 'pull_request'"),
+		})
+	})
+
+	it("runs TUI E2E in the merge queue", () => {
+		expect(ci.jobs["tui-e2e"].if).toBe(githubExpression("needs.changes.outputs.tui == 'true'"))
+	})
+
+	it("retains run and attempt tags for same-commit pairing", () => {
+		const suite = parseYaml(readFileSync(new URL("../.github/workflows/_test-suite.yml", import.meta.url), "utf8"))
+		const upload = suite.jobs.run.steps.find(
+			(step: { name?: string }) => step.name === "Upload results to Allure TestOps",
+		)
+		expect(upload.run).toContain("run_id=$GITHUB_RUN_ID")
+		expect(upload.run).toContain("run_attempt=$GITHUB_RUN_ATTEMPT")
+	})
+
+	it("includes PR and protected-branch launches in triage defaults", () => {
+		expect(triage.on.workflow_dispatch.inputs.events.default).toBe("pr,master,merge_queue,nightly,experiment")
+		expect(triage.jobs.triage.env.FLAKY_EVENTS).toBe(
+			githubExpression(
+				"github.event_name == 'pull_request' && 'pr,master,merge_queue,nightly,experiment' || github.event_name == 'workflow_dispatch' && inputs.events || 'pr,master,merge_queue,nightly'",
+			),
+		)
+	})
 })
 
 describe("classify detected outcomes", () => {
@@ -122,6 +170,115 @@ describe("classify detected outcomes", () => {
 		expect(report.flaky.map((test: TestRecord) => test.fullName)).toEqual(flakyNames)
 		expect(report.failing.map((test: TestRecord) => test.fullName)).toEqual(failingNames)
 		if (assert) assert(report.flaky[0] ?? report.failing[0])
+	})
+})
+
+describe("classify event trust", () => {
+	it.each([
+		"master",
+		"merge_queue",
+		"nightly",
+		"experiment",
+	])("keeps retry-recovered %s results as flake evidence", (event) => {
+		const report = classify([record({ event, flaky: true })])
+		expect(report.flaky).toHaveLength(1)
+		expect(report.flaky[0]).toMatchObject({ signals: ["Retry-recovered"], failureRate: 0 })
+		expect(report.failing).toEqual([])
+	})
+
+	it.each([
+		"master",
+		"merge_queue",
+		"nightly",
+		"experiment",
+	])("keeps persistent %s failures in the failing report", (event) => {
+		const report = classify([record({ event, status: "failed" })])
+		expect(report.flaky).toEqual([])
+		expect(report.failing).toHaveLength(1)
+		expect(report.failing[0].failureRate).toBe(1)
+	})
+
+	it("flags a retry-recovered PR result without treating it as persistently failing", () => {
+		const report = classify([record({ event: "pr", flaky: true })])
+		expect(report.flaky).toHaveLength(1)
+		expect(report.flaky[0]).toMatchObject({ signals: ["Retry-recovered"], failureRate: null })
+		expect(report.failing).toEqual([])
+	})
+
+	it("pairs a PR failure and pass on the same commit across attempts", () => {
+		const report = classify([
+			record({ event: "pr", status: "failed", runAttempt: "1", launchId: 10, resultId: 20 }),
+			record({ event: "pr", status: "passed", runAttempt: "2", launchId: 11, resultId: 21 }),
+		])
+		expect(report.flaky).toHaveLength(1)
+		expect(report.flaky[0]).toMatchObject({
+			signals: ["Same-commit mixed"],
+			mixedCommitCount: 1,
+			failureRate: null,
+		})
+		expect(report.failing).toEqual([])
+	})
+
+	it("pairs PR results across different workflow runs", () => {
+		const report = classify([
+			record({ event: "pr", status: "failed", runId: "123", launchId: 10, resultId: 20 }),
+			record({ event: "pr", status: "passed", runId: "456", launchId: 11, resultId: 21 }),
+		])
+		expect(report.flaky).toHaveLength(1)
+		expect(report.flaky[0].signals).toEqual(["Same-commit mixed"])
+	})
+})
+
+describe("classify PR evidence error cases", () => {
+	it("ignores a plain PR-only failure and its absent rerun result", () => {
+		const report = classify([record({ event: "pr", status: "failed", runAttempt: "1" })])
+		expect(report.flaky).toEqual([])
+		expect(report.failing).toEqual([])
+	})
+
+	it("does not turn repeated PR failures without a pass into persistent failures", () => {
+		const report = classify([
+			record({ event: "pr", status: "failed", runAttempt: "1", resultId: 20 }),
+			record({ event: "pr", status: "failed", runAttempt: "2", resultId: 21 }),
+		])
+		expect(report.flaky).toEqual([])
+		expect(report.failing).toEqual([])
+	})
+
+	it("does not pair a PR pass and failure from the same attempt", () => {
+		const report = classify([
+			record({ event: "pr", status: "failed", resultId: 20 }),
+			record({ event: "pr", status: "passed", resultId: 21 }),
+		])
+		expect(report.flaky).toEqual([])
+		expect(report.failing).toEqual([])
+	})
+
+	it("does not pair PR results from different commits", () => {
+		const report = classify([
+			record({ event: "pr", status: "failed", commit: "old", runAttempt: "1", resultId: 20 }),
+			record({ event: "pr", status: "passed", commit: "new", runAttempt: "2", resultId: 21 }),
+		])
+		expect(report.flaky).toEqual([])
+		expect(report.failing).toEqual([])
+	})
+
+	it("does not pair PR results from different suites", () => {
+		const report = classify([
+			record({ event: "pr", status: "failed", suite: "unit", runAttempt: "1", resultId: 20 }),
+			record({ event: "pr", status: "passed", suite: "tui-e2e", runAttempt: "2", resultId: 21 }),
+		])
+		expect(report.flaky).toEqual([])
+		expect(report.failing).toEqual([])
+	})
+
+	it("does not pair PR results from different shards", () => {
+		const report = classify([
+			record({ event: "pr", status: "failed", shard: "1", runAttempt: "1", resultId: 20 }),
+			record({ event: "pr", status: "passed", shard: "2", runAttempt: "2", resultId: 21 }),
+		])
+		expect(report.flaky).toEqual([])
+		expect(report.failing).toEqual([])
 	})
 })
 
@@ -369,6 +526,7 @@ describe("report mode", () => {
 				malformedReasons: {},
 			})
 			expect(json.flaky[0].firstSeen).toBeUndefined()
+			expect(json.flaky[0].signals).toEqual(["Retry-recovered"])
 			expect(json.skipped).toBeUndefined()
 			const markdown = readFileSync(join(root, "out", "flaky-report.md"), "utf8")
 			expect(markdown).toContain("Window: 48h")
@@ -378,6 +536,8 @@ describe("report mode", () => {
 			expect(markdown).not.toContain("First seen")
 			expect(markdown).toContain("## Flaky")
 			expect(markdown).toContain("zz-planted-flaky.test.ts")
+			expect(markdown).toContain("Signals")
+			expect(markdown).toContain("Retry-recovered")
 			expect(markdown).toContain("## Persistently failing")
 			expect(markdown).toContain("bash-commands.test.ts")
 			expect(readFileSync(summaryPath, "utf8")).toBe(markdown)

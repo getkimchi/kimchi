@@ -30,7 +30,7 @@ three e2e suites run after `build` and use its binary.
 
 | Job | When it runs |
 |---|---|
-| `tui-e2e` | 6 shards. PRs whose change can affect the TUI |
+| `tui-e2e` | 6 shards. PRs whose change can affect the TUI, and every merge queue run |
 | `acp-e2e` | PRs whose change can affect ACP, and every merge queue run |
 | `mcp-conformance` | PRs whose change can affect the MCP client |
 | `acp-wire-tripwire` | every PR |
@@ -39,12 +39,27 @@ three e2e suites run after `build` and use its binary.
 The `changes` job decides which suites a PR needs. The rules are in
 `scripts/ci/changes.js`, with tests beside it. Docs-only changes skip all
 three e2e suites. In the merge queue and in manual runs the `changes` job
-does not filter, but `tui-e2e` and `mcp-conformance` still skip the merge
-queue.
+does not filter, but `mcp-conformance` still skips the merge queue.
 
 A suite result in the merge queue blocks nothing. The queue merges once
 `master-checks` passes, so an `acp-e2e` failure there shows only in the
 Actions tab.
+
+## TestOps flake collection
+
+The unit, ACP E2E, and TUI E2E suites upload to TestOps on every pull request,
+master push, and merge queue run, tagged respectively as `pr`, `master`, and
+`merge_queue`. Uploads retain the workflow run and attempt tags so retries of
+the same commit can be compared. First-attempt PR uploads contain only failed,
+broken, and retry-recovered results; reruns upload every result. A test missing
+from a rerun is not a pass.
+
+A plain PR failure is not flake evidence because the branch may contain broken
+work in progress, and PR-only failures never appear as persistently failing.
+PR data flags a flake only when a test passed after a retry, or failed in one
+run or attempt and actually passed in another for the same commit, suite, and
+shard. PR-only report rows omit failure rates because first-attempt plain
+passes are intentionally filtered out.
 
 ## Nightly flaky soak
 
