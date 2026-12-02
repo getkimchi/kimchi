@@ -39,12 +39,16 @@ function redactUrlQueries(text: string): string {
 async function verifyNativeLauncherArtifact(artifact: string, browser: string, output: string): Promise<void> {
 	const script = `
 		import { pathToFileURL } from "node:url"
+		import crossSpawn from "cross-spawn"
 		const { openUrl } = await import(pathToFileURL(process.env.TEST_LAUNCHER_MODULE).href)
 		const controller = new AbortController()
 		// A bare eval driver must stay alive while the launcher and its timer are unref'd.
 		const keepAlive = setTimeout(() => {}, 10_000)
 		try {
 			await openUrl({ exec: async () => { throw new Error("unexpected pi.exec") } }, process.env.TEST_LAUNCHER_URL, process.env.TEST_LAUNCHER_BROWSER, controller.signal)
+		} catch (error) {
+			const result = crossSpawn.sync(process.env.TEST_LAUNCHER_BROWSER, [process.env.TEST_LAUNCHER_URL], { encoding: "utf8", timeout: 10_000 })
+			throw new Error(error.message + "\n" + JSON.stringify({ status: result.status, stdout: result.stdout, stderr: result.stderr, error: result.error?.message }))
 		} finally {
 			clearTimeout(keepAlive)
 		}
