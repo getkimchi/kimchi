@@ -70,7 +70,7 @@
 		"@earendil-works/pi-codemode": "1.3.0",
 		"@earendil-works/pi-coding-agent": "1.3.0",
 		"@earendil-works/pi-tui": "1.3.0",
-		"@getkimchi/kimchi-bridge": "github:getkimchi/kimchi-bridge#96c0288bee29f7aed340b414d1d3eacbe8c99ae1",
+		"@getkimchi/kimchi-bridge": "github:getkimchi/kimchi-bridge#623e5d7d193715e8a4ee038684f703f2f24b68a2",
 		"@hyzyla/pdfium": "^3.0.0",
 		"@kimchi-dev/kimchi-workflows": "0.0.10",
 		"@modelcontextprotocol/client": "2.3.1",

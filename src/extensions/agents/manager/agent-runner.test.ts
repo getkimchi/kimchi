@@ -18,6 +18,8 @@ let attributionDir: string
 beforeEach(() => {
 	attributionDir = mkdtempSync(join(tmpdir(), "agent-attribution-"))
 	vi.stubEnv("PI_CODING_AGENT_DIR", attributionDir)
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 })
 afterEach(async () => {
 	await flushWorkSummaries()
@@ -215,6 +217,7 @@ import { loadProjectContextFiles } from "../../prompt-construction/context-files
 import requestTimingExtension from "../../request-timing.js"
 import { createResponseRecoveryExtension } from "../../response-recovery.js"
 import telemetryExtension from "../../telemetry/index.js"
+import { installKimchiHostPorts } from "../../work-attribution/host-ports.js"
 import { createInteractiveTimeBudget } from "../interactive-time-budget.js"
 import { getAgentConfig, getConfig, getToolNamesForType } from "../personas/agent-types.js"
 import { scanBriefSkills } from "../prompt/brief-skill-loader.js"

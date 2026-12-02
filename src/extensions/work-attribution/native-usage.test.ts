@@ -10,12 +10,15 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { createContext } from "../__mocks__/context.js"
 import { createModel } from "../__mocks__/model-registry.js"
 import { pinProviderUsage, prepareProviderRequest, recordProviderRequest, setWorkId } from "../work-attribution.js"
+import { installKimchiHostPorts } from "./host-ports.js"
 import { createNativeUsageCapture, withNativeUsage } from "./native-usage.js"
 
 let dir: string
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "kimchi-native-usage-"))
 	vi.stubEnv("PI_CODING_AGENT_DIR", dir)
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 })
 afterEach(() => {
 	vi.restoreAllMocks()

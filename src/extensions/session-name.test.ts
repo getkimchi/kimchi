@@ -16,7 +16,7 @@ import sessionNameExtension, {
 	SESSION_NAME_MODEL,
 	suggestSessionName,
 } from "./session-name.js"
-
+import { installKimchiHostPorts } from "./work-attribution/host-ports.js"
 import { flushWorkSummaries } from "./work-attribution/summary.js"
 import { getWorkId, setWorkId } from "./work-attribution.js"
 
@@ -63,6 +63,8 @@ let attributionDir: string
 beforeEach(() => {
 	attributionDir = mkdtempSync(join(tmpdir(), "name-attribution-"))
 	vi.stubEnv("PI_CODING_AGENT_DIR", attributionDir)
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 	// Isolate from the ambient Kimchi agent dir: keyless configs now fall back
 	// to $KIMCHI_CODING_AGENT_DIR/auth.json, and a developer shell's real login
 	// would make the fallback tests send live requests.

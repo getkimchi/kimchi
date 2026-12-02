@@ -18,6 +18,7 @@ import { createModel, createModelRegistry } from "./__mocks__/model-registry.js"
 import { createWorkScopeSnapshot } from "./__mocks__/work-scope.js"
 import * as health from "./telemetry/pr-cost.js"
 import * as continuation from "./work-attribution/continuation.js"
+import { installKimchiHostPorts } from "./work-attribution/host-ports.js"
 import * as supervisor from "./work-attribution/reconcile-supervisor.js"
 import * as scope from "./work-attribution/scope.js"
 import * as semantic from "./work-attribution/semantic.js"
@@ -40,6 +41,9 @@ beforeEach(() => {
 	vi.spyOn(scope, "readWorkScope").mockReturnValue(captured.scope)
 	vi.spyOn(supervisor, "subscribeFileReconciliation").mockReturnValue(async () => {})
 	vi.spyOn(supervisor, "subscribeCostReconciliation").mockReturnValue(async () => {})
+
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 })
 afterEach(async () => {
 	await flushWorkSummaries()

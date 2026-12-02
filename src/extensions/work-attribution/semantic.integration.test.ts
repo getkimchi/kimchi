@@ -35,6 +35,7 @@ import {
 	setWorkId,
 	WORK_CHANGED_EVENT,
 } from "../work-attribution.js"
+import { installKimchiHostPorts } from "./host-ports.js"
 import { changeWorkIssue } from "./issues.js"
 import * as supervisor from "./reconcile-supervisor.js"
 import type * as WorkAccounts from "./scope.js"
@@ -86,6 +87,10 @@ beforeEach(() => {
 	vi.mocked(captureWorkScope).mockResolvedValue(captured)
 	vi.mocked(readWorkScope).mockReturnValue(captured.scope)
 	vi.stubEnv("PI_CODING_AGENT_DIR", join(root, "agent"))
+	// The bridge pins the agent dir with realpath before saving a scope; production always has it, so create it here.
+	mkdirSync(join(root, "agent"))
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 	execFileSync("git", ["init", "-q", cwd])
 	vi.mocked(classifyWorkIntent).mockReset()
 	vi.spyOn(supervisor, "subscribeFileReconciliation").mockReturnValue(async () => {})

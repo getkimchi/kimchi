@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest"
 import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import requestTimingExtension from "./request-timing.js"
+import { installKimchiHostPorts } from "./work-attribution/host-ports.js"
 import { createWorkAttributionExtension, getWorkId, setWorkId } from "./work-attribution.js"
 
 type Handler = (...args: unknown[]) => Promise<void> | void
@@ -83,6 +84,8 @@ describe("requestTimingExtension", () => {
 	it.each([false, true])("uses this request's identity with timing registered first: %s", async (timingFirst) => {
 		const dir = mkdtempSync(join(tmpdir(), "request-timing-"))
 		vi.stubEnv("PI_CODING_AGENT_DIR", dir)
+		// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+		installKimchiHostPorts()
 		try {
 			const mock = createExtensionApi()
 			const ctx = createContext({ cwd: dir })

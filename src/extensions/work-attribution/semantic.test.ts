@@ -21,6 +21,7 @@ import { createModel, createModelRegistry } from "../__mocks__/model-registry.js
 import * as redactionConfig from "../pii-redaction/config.js"
 import { redactTextOrThrow } from "../pii-redaction/redactor.js"
 import { getWorkId, setWorkId } from "../work-attribution.js"
+import { installKimchiHostPorts } from "./host-ports.js"
 import type * as WorkAccounts from "./scope.js"
 import {
 	classifyWorkIntent,
@@ -102,6 +103,8 @@ async function provider(
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "kimchi-selected-model-")))
 	roots.push(root)
 	vi.stubEnv("PI_CODING_AGENT_DIR", join(root, "agent"))
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 	const requests: { headers: Record<string, unknown>; body: string; persisted: boolean }[] = []
 	const delays: number[] = []
 	const server = createServer(async (request, response) => {
@@ -650,6 +653,8 @@ function repositoryFixture() {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "kimchi-semantic-metadata-")))
 	roots.push(root)
 	vi.stubEnv("PI_CODING_AGENT_DIR", join(root, "agent"))
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 	const cwd = join(root, "repo")
 	mkdirSync(cwd)
 	const git = (...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim()

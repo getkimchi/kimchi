@@ -8,6 +8,7 @@ import * as diagnostics from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createContext } from "../__mocks__/context.js"
 import { createModel } from "../__mocks__/model-registry.js"
+import { installKimchiHostPorts } from "../work-attribution/host-ports.js"
 import { flushWorkSummaries } from "../work-attribution/summary.js"
 import { getWorkId, setWorkId } from "../work-attribution.js"
 import {
@@ -1147,6 +1148,8 @@ describe("judgeApiCall", () => {
 	beforeEach(() => {
 		attributionDir = mkdtempSync(join(tmpdir(), "judge-attribution-"))
 		vi.stubEnv("PI_CODING_AGENT_DIR", attributionDir)
+		// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+		installKimchiHostPorts()
 		captureJudgeContext(undefined, undefined, createContext())
 	})
 	afterEach(async () => {

@@ -15,13 +15,17 @@ import {
 	telemetryPolicyMock,
 } from "../__mocks__/telemetry-policy.js"
 import { trackPRCostMetric } from "../telemetry/pr-cost.js"
-import { kimchiHostPorts } from "./host-ports.js"
+import { installKimchiHostPorts, kimchiHostPorts } from "./host-ports.js"
+import { captureWorkAccount } from "./scope.js"
 
 vi.mock("../../api/org-settings.js", () => ({ fetchOrgPolicy: vi.fn() }))
 vi.mock("../../telemetry-policy.js", () => telemetryPolicyMock)
 vi.mock("../telemetry/pr-cost.js", () => ({ trackPRCostMetric: vi.fn() }))
 
 const mockedFetchOrgPolicy = vi.mocked(fetchOrgPolicy)
+
+const ORG = "30000000-0000-4000-8000-000000000003"
+const USER = "40000000-0000-4000-8000-000000000004"
 const mockedTrackPRCostMetric = vi.mocked(trackPRCostMetric)
 
 /** The global config the isolated home gives every test (see tests/setup/isolated-home.ts). */
@@ -52,6 +56,8 @@ describe("kimchiHostPorts", () => {
 	})
 
 	afterEach(() => {
+		vi.restoreAllMocks()
+		vi.unstubAllEnvs()
 		for (const project of projects) rmSync(project, { recursive: true, force: true })
 		resetProjectScopeTrustForTests()
 		resetOrgPolicyForTests()
@@ -94,6 +100,38 @@ describe("kimchiHostPorts", () => {
 			expect(credentials.token).toBe("")
 			expect(credentials.organizationId).toBeUndefined()
 			expect(credentials.token).toBe(resolveGatewayCredentials(loadConfig({ cwd: homedir() })).token)
+		})
+
+		it("routes an SSO login through the bridge's single verification with its organization header", async () => {
+			// The SSO composition only the embedding process exercises end to end: auth.json
+			// supplies the OAuth bearer and organization, the credentials port hands them to the
+			// bridge's verification, and the verify request carries both headers.
+			writeGlobalConfig({ apiKey: "" })
+			const agentDir = mkdtempSync(join(tmpdir(), "kimchi-sso-agent-"))
+			writeFileSync(
+				join(agentDir, "auth.json"),
+				JSON.stringify({ "kimchi-dev": { type: "oauth", access: "oauth-access", refresh: "r", orgId: ORG } }),
+			)
+			vi.stubEnv("KIMCHI_CODING_AGENT_DIR", agentDir)
+			installKimchiHostPorts()
+			const verifyRequests: { url: string; headers: Headers }[] = []
+			vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+				const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+				if (url.includes("/ai-optimizer/v1beta/api-keys:verify")) {
+					verifyRequests.push({ url, headers: new Headers(init?.headers) })
+					return new Response(JSON.stringify({ organizationId: ORG, userId: USER }), {
+						status: 200,
+						headers: { "content-type": "application/json" },
+					})
+				}
+				throw new Error(`unexpected fetch in test: ${url}`)
+			})
+			const account = await captureWorkAccount(homedir())
+			expect(account?.account).toMatchObject({ organizationId: ORG, userId: USER })
+			expect(verifyRequests).toHaveLength(1)
+			expect(verifyRequests[0].headers.get("authorization")).toBe("Bearer oauth-access")
+			expect(verifyRequests[0].headers.get("x-castai-organization-id")).toBe(ORG)
+			rmSync(agentDir, { recursive: true, force: true })
 		})
 	})
 

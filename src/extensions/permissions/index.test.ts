@@ -100,6 +100,7 @@ vi.mock("../remote-run/runner.js", async (importOriginal) => {
 
 const runCloudAgentMock = vi.mocked(runCloudAgent)
 
+import { installKimchiHostPorts } from "../work-attribution/host-ports.js"
 import { SessionMemory } from "./session-memory.js"
 import { registerSessionPermissionPrompter } from "./session-prompter-registry.js"
 import type { PermissionModeState, Rule } from "./types.js"
@@ -178,6 +179,8 @@ let attributionDir: string
 beforeEach(() => {
 	attributionDir = mkdtempSync(join(tmpdir(), "plan-attribution-"))
 	vi.stubEnv("PI_CODING_AGENT_DIR", attributionDir)
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 })
 afterEach(async () => {
 	await flushWorkSummaries()

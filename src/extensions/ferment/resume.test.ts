@@ -27,6 +27,7 @@ import { resetOrgPolicyForTests } from "../../org-policy.js"
 import { createCommandContext, createContext } from "../__mocks__/context.js"
 import { createMiniEventBus } from "../__mocks__/mini-event-bus.js"
 import { seedOrgPolicy } from "../__mocks__/org-policy.js"
+import { installKimchiHostPorts } from "../work-attribution/host-ports.js"
 import { flushWorkSummaries } from "../work-attribution/summary.js"
 import { getWorkId, recordProviderRequest, setWorkId } from "../work-attribution.js"
 import { FermentCommandController } from "./commands.js"
@@ -123,6 +124,8 @@ let prevFermentsDir: string | undefined
 beforeEach(() => {
 	h = createHarness()
 	vi.stubEnv("PI_CODING_AGENT_DIR", join(h.fermentsDir, "agent"))
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 	vi.stubEnv("KIMCHI_FERMENT_LOCK_DIR", join(h.fermentsDir, "locks"))
 	setRuntimeStatePersistRoot(h.fermentsDir)
 	clearFermentCache()

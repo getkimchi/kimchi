@@ -51,7 +51,9 @@ it("reopens tracked edits, immutable scope and issue notes without automatic JSO
 		`
 import { createTrackedWriteTool } from ${moduleUrl("./file-transitions.ts")};
 import { setWorkId } from ${moduleUrl("../work-attribution.ts")};
-import { saveNewWorkScope, readWorkScope } from ${moduleUrl("./scope.ts")};
+import { saveNewWorkScope, readWorkScope } from ${moduleUrl("./scope.ts")};import { installKimchiHostPorts } from ${moduleUrl("./host-ports.ts")};
+installKimchiHostPorts();
+
 import { changeWorkIssue } from ${moduleUrl("./issues.ts")};
 import { readWorkRecords } from ${moduleUrl("./summary.ts")};
 const ctx = { cwd: ${JSON.stringify(cwd)}, sessionManager: { getSessionId: () => "bookkeeping" } };
@@ -67,7 +69,9 @@ console.log(JSON.stringify({ scope: readWorkScope(${JSON.stringify(WORK)}), tran
 	const reopened = run(
 		agentDir,
 		`
-import { readWorkScope } from ${moduleUrl("./scope.ts")};
+import { readWorkScope } from ${moduleUrl("./scope.ts")};import { installKimchiHostPorts } from ${moduleUrl("./host-ports.ts")};
+installKimchiHostPorts();
+
 import { readWorkIssue } from ${moduleUrl("./issues.ts")};
 import { readWorkRecords } from ${moduleUrl("./summary.ts")};
 console.log(JSON.stringify({ scope: readWorkScope(${JSON.stringify(WORK)}), issue: readWorkIssue(${JSON.stringify(agentDir)}, ${JSON.stringify(WORK)}), transitions: readWorkRecords(${JSON.stringify(agentDir)}).filter(row => row.type === "file_transition").length }));
@@ -101,7 +105,9 @@ it("keeps legacy scope and issue inputs byte-identical while new selections move
 	const result = run(
 		agentDir,
 		`
-import { readWorkScope, saveNewWorkScope } from ${moduleUrl("./scope.ts")};
+import { readWorkScope, saveNewWorkScope } from ${moduleUrl("./scope.ts")};import { installKimchiHostPorts } from ${moduleUrl("./host-ports.ts")};
+installKimchiHostPorts();
+
 import { readWorkIssue, changeWorkIssue } from ${moduleUrl("./issues.ts")};
 const before = readWorkIssue(${JSON.stringify(agentDir)}, ${JSON.stringify(WORK)});
 saveNewWorkScope(${JSON.stringify(WORK)}, { account: { apiUrl: "https://other.invalid", organizationId: ${JSON.stringify(ORG)}, userId: ${JSON.stringify(USER)} }, repository: "must-not-replace" });

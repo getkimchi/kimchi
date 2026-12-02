@@ -32,6 +32,7 @@ import {
 	setWorkId,
 	tryWorkAttribution,
 } from "../work-attribution.js"
+import { installKimchiHostPorts } from "./host-ports.js"
 import {
 	flushWorkSummaries,
 	journalParser,
@@ -49,6 +50,8 @@ let dir: string
 beforeEach(() => {
 	dir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "kimchi-work-summary-")))
 	vi.stubEnv("PI_CODING_AGENT_DIR", dir)
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 	vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
 })
 afterEach(async () => {

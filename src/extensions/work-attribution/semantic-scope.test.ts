@@ -11,8 +11,8 @@ import {
 	setNote,
 	useBackendFactory,
 } from "@getkimchi/kimchi-bridge/ledger"
-import { afterEach, beforeEach, expect, it, vi } from "vitest"
-import * as organizations from "../../api/organizations.js"
+import { afterEach, beforeEach, expect, it, type MockInstance, vi } from "vitest"
+import type * as organizations from "../../api/organizations.js"
 import * as settings from "../../config/settings.js"
 import * as config from "../../config.js"
 import { savePlanMarkdown } from "../../shared/planning/plan-markdown.js"
@@ -26,6 +26,7 @@ import {
 	recordProviderRequest,
 	workLedgerPath,
 } from "../work-attribution.js"
+import { installKimchiHostPorts } from "./host-ports.js"
 import * as scope from "./scope.js"
 import { loadWorkIntents, rememberWorkIntent, workIntentPath } from "./semantic.js"
 import { flushWorkSummaries, readWorkRecords } from "./summary.js"
@@ -39,6 +40,11 @@ let cwd: string
 let key: string
 let endpoint: string
 let identity: organizations.VerifyApiKeyResponse
+let verifyBehavior: "identity" | "offline-once" | "offline" = "identity"
+/** When set, the next verify fetch stays pending until resolved through `heldVerify`. */
+let holdNextVerify = false
+let heldVerify: { resolve: (identity: organizations.VerifyApiKeyResponse) => void } | undefined
+let verifyFetch: MockInstance | undefined
 
 beforeEach(() => {
 	root = realpathSync(mkdtempSync(join(tmpdir(), "kimchi-work-scope-")))
@@ -46,6 +52,10 @@ beforeEach(() => {
 	mkdirSync(cwd)
 	execFileSync("git", ["init", "-q", cwd])
 	vi.stubEnv("PI_CODING_AGENT_DIR", join(root, "agent"))
+	// The bridge pins the agent dir with realpath before saving a scope; production always has it, so create it here.
+	mkdirSync(join(root, "agent"))
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 	useBackendFactory(() => createMemoryRecords())
 	saveWorkSummary(join(root, "agent"), { workId: WORK, sessions: ["seed"] })
 	key = randomUUID()
@@ -56,7 +66,32 @@ beforeEach(() => {
 	vi.spyOn(config, "loadConfig").mockImplementation(() => ({ ...original, apiKey: key }))
 	vi.spyOn(config, "resolveEndpoints").mockImplementation(() => ({ ...endpoints, platformApiUrl: endpoint }))
 	vi.spyOn(settings, "readConfigSetting").mockReturnValue(true)
-	vi.spyOn(organizations, "verifyApiKey").mockImplementation(async () => identity)
+	verifyBehavior = "identity"
+	holdNextVerify = false
+	heldVerify = undefined
+	// The bridge verifies the key through HostPorts' fetch (global fetch); no test reaches the network.
+	verifyFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+		const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+		if (url.includes("/api-keys:verify")) {
+			if (holdNextVerify) {
+				holdNextVerify = false
+				return new Promise<Response>((resolve) => {
+					heldVerify = {
+						resolve: (id) =>
+							resolve(
+								new Response(JSON.stringify(id), { status: 200, headers: { "content-type": "application/json" } }),
+							),
+					}
+				})
+			}
+			if (verifyBehavior === "offline" || verifyBehavior === "offline-once") {
+				if (verifyBehavior === "offline-once") verifyBehavior = "identity"
+				throw new Error("Offline")
+			}
+			return new Response(JSON.stringify(identity), { status: 200, headers: { "content-type": "application/json" } })
+		}
+		throw new Error(`unexpected fetch in test: ${url}`)
+	})
 })
 afterEach(async () => {
 	await flushWorkSummaries()
@@ -143,7 +178,7 @@ it("starts separate work after an account switch and preserves the first request
 
 it("scopes a new work at its first verified input without relabelling earlier requests", async () => {
 	vi.mocked(settings.readConfigSetting).mockReturnValue(false)
-	vi.mocked(organizations.verifyApiKey).mockRejectedValueOnce(new Error("Offline"))
+	verifyBehavior = "offline-once"
 	const ctx = createContext({ cwd })
 	const api = createExtensionApi()
 	createWorkAttributionExtension()(api.api)
@@ -166,7 +201,7 @@ it("scopes a new work at its first verified input without relabelling earlier re
 
 it("starts separate work when the account changes before a new work's first verified input", async () => {
 	vi.mocked(settings.readConfigSetting).mockReturnValue(false)
-	vi.mocked(organizations.verifyApiKey).mockRejectedValueOnce(new Error("Offline"))
+	verifyBehavior = "offline-once"
 	const ctx = createContext({ cwd })
 	const api = createExtensionApi()
 	createWorkAttributionExtension()(api.api)
@@ -206,7 +241,7 @@ it.each([
 
 it("starts separate work when the account changes after an extension-started turn could not verify it", async () => {
 	vi.mocked(settings.readConfigSetting).mockReturnValue(false)
-	vi.mocked(organizations.verifyApiKey).mockRejectedValueOnce(new Error("Offline"))
+	verifyBehavior = "offline-once"
 	const ctx = createContext({ cwd })
 	const api = createExtensionApi()
 	createWorkAttributionExtension()(api.api)
@@ -263,13 +298,13 @@ it("scopes a new work from its own session, not from a child working in another 
 
 it("verifies the account once for an input and the turn it starts", async () => {
 	vi.mocked(settings.readConfigSetting).mockReturnValue(false)
-	vi.mocked(organizations.verifyApiKey).mockRejectedValue(new Error("Offline"))
+	verifyBehavior = "offline"
 	const ctx = createContext({ cwd })
 	const api = createExtensionApi()
 	createWorkAttributionExtension()(api.api)
 	await api.getHandler<InputEvent>("input")({ type: "input", source: "interactive", text: "Plan the export" }, ctx)
 	await api.getHandler("before_agent_start")({}, ctx)
-	expect(organizations.verifyApiKey).toHaveBeenCalledOnce()
+	expect(verifyFetch).toHaveBeenCalledOnce()
 })
 
 it("keeps a Git failure during optional matching off the screen and counts the input as with matching off", async () => {
@@ -425,17 +460,11 @@ it("does not retain a matchable intent when authenticated actor identity is unav
 })
 
 it("does not save an intent under an account that changed during verification", async () => {
-	let finish!: (value: organizations.VerifyApiKeyResponse) => void
-	vi.mocked(organizations.verifyApiKey).mockImplementationOnce(
-		() =>
-			new Promise((resolve) => {
-				finish = resolve
-			}),
-	)
+	holdNextVerify = true
 	const pending = rememberWorkIntent(cwd, WORK, "Private task")
-	await vi.waitFor(() => expect(finish).toBeDefined(), { timeout: 100 })
+	await vi.waitFor(() => expect(heldVerify).toBeDefined(), { timeout: 100 })
 	key = randomUUID()
-	finish(identity)
+	heldVerify?.resolve(identity)
 	await pending
 	expect(existsSync(workIntentPath(WORK))).toBe(false)
 })

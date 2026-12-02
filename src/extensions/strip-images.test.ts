@@ -59,6 +59,7 @@ vi.mock("./model-guard.js", async () => {
 import { getLatestMessages, markImagesAsStripped, sessionHasImages, storeImageDescription } from "./model-guard.js"
 // Import the extension after mocks are set up
 import stripImagesExtension from "./strip-images.js"
+import { installKimchiHostPorts } from "./work-attribution/host-ports.js"
 
 describe("strip-images extension", () => {
 	let attributionDir: string
@@ -72,6 +73,8 @@ describe("strip-images extension", () => {
 	beforeEach(() => {
 		attributionDir = mkdtempSync(join(tmpdir(), "strip-attribution-"))
 		vi.stubEnv("PI_CODING_AGENT_DIR", attributionDir)
+		// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+		installKimchiHostPorts()
 		vi.clearAllMocks()
 		completeMock.mockReset()
 		mockNotify.mockClear()
