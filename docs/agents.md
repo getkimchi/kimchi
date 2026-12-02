@@ -385,15 +385,9 @@ resumed while the dialog is open, the new attempt keeps running, and its
 completion wakes the model as usual. Cloud agents are not
 listed and keep running. A queued cloud agent also stays queued and starts
 later. Internal system agents (such as the Ferment grader) are not listed or
-stopped either. Ctrl+X stops the agent the widget marks with `(ctrl+x to stop)` at once: the
-most recent background agent that is running or reconnecting. It skips system agents, like
-Stop all. It is a user stop too, so its completion does not start a new parent turn.
+stopped either. Ctrl+X still stops the most recent background agent. It is not a user
+stop, so its completion starts a new parent turn, as before.
 See [bash-commands.md](bash-commands.md#stopping-background-commands).
-
-Over ACP, `session/cancel` stops the turn's foreground subagents, and closing a
-session or shutting down the server stops all of them. Each waits until every
-stopped local subagent has ended, whether it was in its first run or in a
-resume. This wait has no time limit, so a finished stop means the runs are over.
 
 Remote runs belong to their originating session. Resuming that session reattaches
 to work still running on the worker, or restores a saved result and its completion

@@ -221,50 +221,6 @@ it("shows no result notice after dispose during the wait", async () => {
 	expect(vi.mocked(ctx.ui.notify).mock.calls).toEqual([[STOPPING_NOTICE, "info"]])
 })
 
-it("abort wrapper's stopped waits for an active resume", async () => {
-	const session = {
-		sessionId: "child-session",
-		sessionManager: { getHeader: () => undefined },
-		dispose: vi.fn(),
-	} as unknown as AgentSession
-	vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, opts) => {
-		opts.onSessionCreated?.(session)
-		return { responseText: "first run", session, aborted: false, steered: false }
-	})
-	let releaseResume!: () => void
-	vi.mocked(resumeAgent).mockImplementation(async () => {
-		// The resumed run ignores its abort signal until the test releases it.
-		await new Promise<void>((resolve) => {
-			releaseResume = resolve
-			releases.push(resolve)
-		})
-		return { responseText: "resumed", session, aborted: true, steered: false }
-	})
-	const { ctx, harness, manager } = await setup()
-	const record = await manager.spawnAndWait(harness.api, ctx, "Explore", "work", {
-		description: "resumable agent",
-	})
-	const created = vi
-		.mocked(harness.api.events.emit)
-		.mock.calls.find(([name]) => name === "subagents:session_created")?.[1] as
-		| { abort: () => { accepted: boolean; stopped: Promise<void> } }
-		| undefined
-	if (!created) throw new Error("no session_created event")
-
-	const resume = manager.resume(record.id, "continue")
-	await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalledTimes(1))
-	expect(record.promise).toBeUndefined()
-
-	const { accepted, stopped } = created.abort()
-	expect(accepted).toBe(true)
-	expect(await isPending(stopped)).toBe(true)
-
-	releaseResume()
-	await stopped
-	await resume
-	expect(record.status).toBe("stopped")
-})
-
 // ---- A user stop belongs to one attempt (F1, F2) ----
 
 const childSession = () =>
@@ -524,7 +480,7 @@ it("a group notice wakes the model unless every member's current attempt was use
 	expect(oneOptions?.triggerTurn).toBe(true)
 })
 
-// ---- Ctrl+X is a user stop too ----
+// ---- Ctrl+X is not a user stop ----
 
 const CTRL_X = "\x18"
 
@@ -534,7 +490,8 @@ async function pressCtrlX(harness: Harness, ctx: ExtensionContext): Promise<void
 	sendTerminalInput(ctx, CTRL_X)
 }
 
-it("Ctrl+X stops a background agent without waking the model", async () => {
+// Ctrl+X keeps its master behavior in this change. A follow-up may make it a user stop.
+it("Ctrl+X stops a background agent and still wakes the model", async () => {
 	runUntilAborted(childSession())
 	const { ctx, harness, manager, spawn } = await setup()
 	const id = spawn("Index repo")
@@ -543,72 +500,10 @@ it("Ctrl+X stops a background agent without waking the model", async () => {
 	await pressCtrlX(harness, ctx)
 
 	const [message, options] = await nextNotification(harness, 1)
-	expect(options?.triggerTurn).toBe(false)
-	// Stop all sends the same note, so it must not name a key.
+	expect(options?.triggerTurn).toBe(true)
 	expect(message.content).toEqual(expect.stringContaining("The user stopped this agent manually. Do not retry"))
 	const record = manager.getRecord(id)
 	expect(record?.status).toBe("stopped")
-	expect(record?.userStoppedAttemptId).toBe(record?.currentAttemptId)
+	expect(record?.userStoppedAttemptId).toBeUndefined()
 	expect(ctx.ui.notify).toHaveBeenCalledWith("Stopped Explore agent", "info")
-})
-
-it("Ctrl+X clears the stop mark when the abort is refused", async () => {
-	runUntilAborted(childSession())
-	const { ctx, harness, manager, spawn } = await setup()
-	const id = spawn("Index repo")
-	await vi.waitFor(() => expect(manager.getRecord(id)?.status).toBe("running"))
-	vi.spyOn(manager, "abort").mockReturnValueOnce(false)
-
-	await pressCtrlX(harness, ctx)
-
-	expect(manager.abort).toHaveBeenCalledWith(id)
-	expect(manager.getRecord(id)?.userStoppedAttemptId).toBeUndefined()
-	expect(manager.getRecord(id)?.status).toBe("running")
-	expect(ctx.ui.notify).not.toHaveBeenCalledWith("Stopped Explore agent", "info")
-})
-
-it("Ctrl+X skips a newer system agent and stops the agent the user can see", async () => {
-	vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, options) => {
-		await untilAborted(options.signal)
-		return { responseText: "partial", session: childSession(), aborted: true, steered: false }
-	})
-	const { ctx, harness, manager, spawn } = await setup()
-	const userId = spawn("Index repo")
-	await vi.waitFor(() => expect(manager.getRecord(userId)?.status).toBe("running"))
-	// listAgents() orders by start time, so let the clock move on.
-	await new Promise((resolve) => setTimeout(resolve, 5))
-	const graderId = manager.spawn(harness.api, ctx, "Explore", "grade", {
-		description: "Ferment grader",
-		isBackground: true,
-		visibility: "system",
-	})
-	await vi.waitFor(() => expect(manager.getRecord(graderId)?.status).toBe("running"))
-	// Newest first, so without the filter Ctrl+X would pick the grader.
-	expect(manager.listAgents()[0]?.id).toBe(graderId)
-
-	await pressCtrlX(harness, ctx)
-
-	await vi.waitFor(() => expect(manager.getRecord(userId)?.status).toBe("stopped"))
-	expect(manager.getRecord(graderId)?.status).toBe("running")
-})
-
-it("a completion after a resume that follows Ctrl+X wakes the model", async () => {
-	const session = childSession()
-	runUntilAborted(session)
-	const { ctx, harness, manager, spawn } = await setup()
-	const id = spawn("Index repo")
-	await vi.waitFor(() => expect(manager.getRecord(id)?.status).toBe("running"))
-	await pressCtrlX(harness, ctx)
-	await nextNotification(harness, 1)
-
-	resumeWith(session, "resumed directly")
-	await resumeDirectly(harness, id)
-	resumeWith(session, "answered message")
-	await messageSubagent(id, "one more thing")
-	const [, options] = await nextNotification(harness, 2)
-
-	expect(options?.triggerTurn).toBe(true)
-	const record = manager.getRecord(id)
-	expect(record?.currentAttemptId).toBe(2)
-	expect(record?.userStoppedAttemptId).toBe(0)
 })

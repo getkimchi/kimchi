@@ -44,8 +44,6 @@ function hiddenControl(ctx: Parameters<BashCallRenderer>[2], registry: ProcessRe
 	return !ctx.state.bashControlError && !!rowsForSession(registry)?.has(stringArg(ctx.args, "handle"))
 }
 
-const LIVE_TICK_MS = 10_000
-
 export function bashStatus(snapshot: ProcessDisplaySnapshot, now = snapshot.observedAt): string {
 	const elapsed = `${Math.max(0, Math.floor(((snapshot.finishedAt ?? now) - snapshot.startedAt) / 1000))}s`
 	if (snapshot.reason === "deadline") return `Deadline reached · ${elapsed}`
@@ -128,45 +126,17 @@ const renderBashResult: (
 			rows.get(display.handle)?.unsubscribe?.()
 			rows.set(display.handle, row)
 			const target = row
-			const handle = display.handle
 			let subscribed = false
-			let running = false
-			let tick: ReturnType<typeof setInterval> | undefined
-			const stopTick = () => {
-				clearInterval(tick)
-				tick = undefined
-			}
-			const stopObserving = registry.observeDisplay(handle, (snapshot) => {
+			target.unsubscribe = registry.observeDisplay(display.handle, (snapshot) => {
 				const final = snapshot.state !== "running" ? registry.finalSnapshot(snapshot.handle, true) : undefined
 				target.result = {
 					content: [{ type: "text", text: final?.content ?? snapshot.output }],
 					details: { ...final, display: snapshot },
 				}
-				running = snapshot.state === "running"
-				target.isPartial = running
-				if (!running) stopTick()
+				target.isPartial = snapshot.state === "running"
 				if (subscribed) target.invalidate()
 			})
 			subscribed = true
-			// The registry only notifies on output and exit, so a silent command needs
-			// a clock to keep its elapsed time and output age moving. The clock is slow
-			// because a changed card above the viewport makes the TUI repaint everything.
-			if (running) {
-				tick = setInterval(() => {
-					const snapshot = registry.displaySnapshot(handle)
-					if (snapshot?.state !== "running") return stopTick()
-					target.result = {
-						content: target.result.content,
-						details: Object.assign({}, target.result.details, { display: snapshot }),
-					}
-					target.invalidate()
-				}, LIVE_TICK_MS)
-				tick.unref()
-			}
-			target.unsubscribe = () => {
-				stopTick()
-				stopObserving()
-			}
 		} else if (row.source.content !== result.content || row.source.details !== result.details) {
 			// Pi recreates the result wrapper on invalidation; only a new payload is an update.
 			row.source = result

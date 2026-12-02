@@ -180,7 +180,8 @@ export async function stopBackgroundWork(
 }
 
 /** Cut TEXT to at most MAXWIDTH terminal columns, ending with "…" when cut.
- *  Cuts fall between graphemes, so emoji and wide characters stay whole. */
+ *  Cuts fall between graphemes, so emoji and wide characters stay whole.
+ *  Not truncateToWidth: it adds reset codes, and labels must stay plain text. */
 export function fitToWidth(text: string, maxWidth: number): string {
 	if (visibleWidth(text) <= maxWidth) return text
 	if (maxWidth < 1) return ""

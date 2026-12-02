@@ -85,8 +85,9 @@ function processItem(snapshot: ProcessDisplaySnapshot): BackgroundProcessItem {
 	return { kind: "process", id: snapshot.handle, label: snapshot.description || snapshot.command }
 }
 
+// The dialog needs no output, so skip reading each command's output tail.
 function runningSnapshots(registry: ProcessRegistry): ProcessDisplaySnapshot[] {
-	return registry.listDisplaySnapshots().filter((snapshot) => snapshot.state === "running")
+	return registry.listDisplaySnapshots(0).filter((snapshot) => snapshot.state === "running")
 }
 
 /**

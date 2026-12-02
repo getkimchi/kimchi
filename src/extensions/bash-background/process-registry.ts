@@ -79,7 +79,7 @@ export type KillReason =
 	| typeof USER_STOP_REASON
 
 /** Reason reported for a handle the registry does not know. */
-export const UNKNOWN_REASON = "unknown"
+const UNKNOWN_REASON = "unknown"
 
 /**
  * Inline output budget for terminal results. Output beyond either limit is

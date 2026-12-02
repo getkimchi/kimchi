@@ -5017,16 +5017,6 @@ function toolResultContent(result: unknown): ToolCallContent[] {
 }
 
 /**
- * `details` fields that serve TUI rendering only, by tool name. ACP `rawOutput`
- * keeps its legacy shape until a reviewed `_meta` projection exists. Other
- * tools' fields of the same name stay.
- */
-const ACP_HIDDEN_DETAILS: Readonly<Record<string, readonly string[]>> = {
-	codemode: ["contextReduction"],
-	get_subagent_result: ["waitCancelled"],
-}
-
-/**
  * A tool result safe to place on the wire as `rawOutput`: content text blocks
  * with externalization markers resolved (see toolResultContent). The MCP
  * adapter's manual-handoff marker is host coordination state, exposed only
@@ -5055,17 +5045,17 @@ function wireSafeToolResult(
 		const { handoff: _manualHandoff, ...visibleDetails } = details
 		r = { ...r, details: visibleDetails }
 	}
-	const hidden = ACP_HIDDEN_DETAILS[toolName]
-	const rawDetails = r.details
 	if (
-		hidden &&
-		rawDetails &&
-		typeof rawDetails === "object" &&
-		!Array.isArray(rawDetails) &&
-		hidden.some((key) => key in rawDetails)
+		toolName === "codemode" &&
+		r.details &&
+		typeof r.details === "object" &&
+		!Array.isArray(r.details) &&
+		"contextReduction" in r.details
 	) {
-		const visibleDetails: Record<string, unknown> = { ...rawDetails }
-		for (const key of hidden) delete visibleDetails[key]
+		// Codemode's context estimate is part of its `details` (RPC clients get
+		// it), but ACP's legacy rawOutput keeps its pre-estimate shape until a
+		// reviewed `_meta` projection exists. Other tools' field of the same name stays.
+		const { contextReduction: _contextReduction, ...visibleDetails } = r.details as Record<string, unknown>
 		const { details: _details, ...withoutDetails } = r
 		r = Object.keys(visibleDetails).length === 0 ? withoutDetails : { ...withoutDetails, details: visibleDetails }
 	}

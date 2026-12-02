@@ -32,6 +32,7 @@ import { loadConfig } from "../../config.js"
 import { isToolExpanded, registerToolCall } from "../../expand-state.js"
 import { isProjectScopeAllowed } from "../../project-scope-trust.js"
 import { type BackgroundAgentItem, registerBackgroundWorkProvider } from "../../shared/background-work.js"
+import { raceWithTimeout } from "../../shared/race-with-timeout.js"
 import { notifyUser } from "../../utils/notify-user.js"
 import { createDeferredReveal } from "../deferred-reveal.js"
 import { getRawErrorMessage } from "../error-preservation.js"
@@ -50,7 +51,6 @@ import {
 	trackSubagentSpawned,
 	trySessionId,
 } from "../telemetry/index.js"
-import { ctrlXTarget } from "./ctrl-x-target.js"
 import { AgentManager, buildAgentOutcome } from "./manager/agent-manager.js"
 import {
 	getAgentConversation,
@@ -275,7 +275,6 @@ interface GetSubagentResultDetails {
 	error?: string
 	bodyText: string
 	agentOutcome?: AgentOutcome
-	waitCancelled?: boolean
 }
 
 function formatAgentOutcomeBlock(outcome: AgentOutcome | undefined): string {
@@ -1553,8 +1552,11 @@ export default function (pi: ExtensionAPI) {
 				agentSession: session,
 				abort: () => {
 					const accepted = manager.abort(record.id)
-					// Also covers a resumed run, which has no record.promise.
-					return { accepted, stopped: manager.whenSettled(record.id) }
+					const running = record.promise
+					return {
+						accepted,
+						stopped: running ? running.then(() => {}) : Promise.resolve(),
+					}
 				},
 			})
 		},
@@ -1634,7 +1636,7 @@ export default function (pi: ExtensionAPI) {
 		id: agentWorkId(record),
 		label: record.description,
 	})
-	// A user stop (Stop all, Ctrl+X) must not wake the model. The completion
+	// A user stop (Stop all) must not wake the model. The completion
 	// callback runs later and reads the mark, so it is set before the abort.
 	const abortAsUserStop = (record: AgentRecord): boolean => {
 		record.userStoppedAttemptId = record.currentAttemptId
@@ -1650,13 +1652,12 @@ export default function (pi: ExtensionAPI) {
 	let unregisterBackgroundWork: (() => void) | undefined
 	// An aborted runner can take a while to reach its finally block. Report the
 	// agent as stopped only once it has, but never wait longer than the bound.
-	const settlesInTime = (id: string): Promise<boolean> => {
-		let timer: ReturnType<typeof setTimeout> | undefined
-		const timeout = new Promise<boolean>((resolve) => {
-			timer = setTimeout(() => resolve(false), SUBAGENT_SHUTDOWN_WAIT_MS)
-		})
-		return Promise.race([manager.whenSettled(id).then(() => true), timeout]).finally(() => clearTimeout(timer))
-	}
+	const settlesInTime = (id: string): Promise<boolean> =>
+		raceWithTimeout(
+			manager.whenSettled(id).then(() => true),
+			SUBAGENT_SHUTDOWN_WAIT_MS,
+			false,
+		)
 
 	pi.on("session_start", async (_event, ctx) => {
 		messengers.set(manager, messageOwnSubagent)
@@ -1735,7 +1736,8 @@ export default function (pi: ExtensionAPI) {
 				agentSession: record.session,
 				abort: () => {
 					const accepted = manager.abort(record.id)
-					return { accepted, stopped: manager.whenSettled(record.id) }
+					const running = record.promise
+					return { accepted, stopped: running ? running.then(() => {}) : Promise.resolve() }
 				},
 			})
 		}
@@ -2066,13 +2068,16 @@ export default function (pi: ExtensionAPI) {
 					return { consume: true }
 				})
 
-				// Ctrl+X: stop the agent the widget hint marks, as a user stop.
+				// Ctrl+X: kill the most recently spawned running background agent.
 				unsubKill = newUi.onTerminalInput((data) => {
 					if (isRawInputCaptureActive()) return undefined
 					if (!matchesKey(data, Key.ctrl("x")) || isKeyRelease(data)) return undefined
 
-					const target = ctrlXTarget(manager.listAgents())
-					if (!target || !abortAsUserStop(target)) return undefined
+					const bgRunning = manager.listAgents().filter((a) => a.status === "running" && a.isBackground)
+					if (bgRunning.length === 0) return undefined
+
+					const target = bgRunning[0]
+					manager.abort(target.id)
 					currentUi?.notify(`Stopped ${getDisplayName(target.type)} agent`, "info")
 					return { consume: true }
 				})
@@ -2927,7 +2932,6 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 
 				const texts = backgroundText(backgroundNotificationsReachUser(surfaceMode))
 				let bodyForDisplay: string
-				let waitCancelled: true | undefined
 				if (record.status === "queued") {
 					bodyForDisplay = texts.queuedBody(manager.getMaxConcurrent())
 					output += bodyForDisplay
@@ -2936,7 +2940,6 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 						bodyForDisplay = texts.timedOutBody(GET_SUBAGENT_RESULT_WAIT_CAP_MS / 1000)
 					} else if (waitOutcome === "aborted") {
 						bodyForDisplay = texts.abortedBody
-						waitCancelled = true
 					} else {
 						bodyForDisplay = texts.runningBody
 					}
@@ -2986,7 +2989,6 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 					error: record.error,
 					bodyText: formatAgentBodyForDisplay(bodyForDisplay),
 					agentOutcome: record.latestOutcome,
-					...(waitCancelled && { waitCancelled }),
 				}
 
 				return textResult(output, details)

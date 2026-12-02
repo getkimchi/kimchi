@@ -17,14 +17,14 @@ import {
 import { withRawInputCapture } from "../shared-input.js"
 import { isStaleCtxError } from "../stale-ctx.js"
 
-export const STOP_DIALOG_TITLE = "Background work is still running"
+const STOP_DIALOG_TITLE = "Background work is still running"
 export const KEEP_RUNNING = "Keep running"
 export const STOP_ALL = "Stop all"
 
 export const STOPPING_NOTICE = "Stopping background work…"
 // The dialog only opens when work runs, so a stop that ends nothing means the
 // listed work ended by itself while the dialog was open.
-export const ALREADY_ENDED_NOTICE = "The work had already ended"
+const ALREADY_ENDED_NOTICE = "The work had already ended"
 
 const MAX_LABELS = 3
 const MAX_LINE_WIDTH = 100
