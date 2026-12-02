@@ -209,8 +209,9 @@ The rule:
   cancelled run counts when its records meet these rules. A value over
   budget can only raise the week max. A failed scenario shows up as a
   failed or missing rep, and that night does not count.
-- The CPU model of "most other nights" is counted only among nights
-  that pass every other rule. On a tie, the earliest night wins.
+- The CPU model of "most other nights" is counted among nights that
+  pass the scenario, rep, value, counter tier and arch rules. On a tie,
+  the earliest night wins.
 - With fewer than 5 valid nights, the week is skipped.
 - New limit = ceil(week max x headroom). Week max is the highest
   nightly median.
@@ -249,9 +250,9 @@ One-time setup:
 - The `perf-ratchet` label must exist. The stale step closes only a PR
   with this label, and the stale bot skips it.
 
-`ratchet_checks.py` runs in the `lint` job of `ci.yml`, so a broken
-ratchet blocks the merge. The weekly job runs it again before it reads
-the nights. The nightly perf gate does not run it.
+The perf gate runs `ratchet_checks.py` on PRs, but not on the nightly
+run, so a broken test does not cost a measurement. The weekly job runs
+it again before it reads the nights.
 
 ## Fixtures
 

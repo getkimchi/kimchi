@@ -55,8 +55,7 @@ PR with a comment that says why. See the Ratchet section of
 
 GitHub sends the failure email for a scheduled run to the person who last
 changed its `cron` line. When master is over budget, that person gets an
-email every night until master is fixed. The lint job runs
-`tools/perf/ratchet_checks.py`, so a broken ratchet blocks the merge.
+email every night until master is fixed.
 
 A suite result in the merge queue blocks nothing. The queue merges once
 `master-checks` passes, so an `acp-e2e` failure there shows only in the

@@ -52,8 +52,8 @@ WORK = 1.25
 IDLE_WORK = 1.35
 IDLE_READS = 1.25  # pass-phase shifts whole passes in/out of the window:
                    # measured same-SHA spread 8.4% (x3), vs 0.03% for session bytes
-# The ratchet requires exactly this many reps per scenario on a nightly run.
-# perf-gate.yml relies on the --reps default, so keep the two in step.
+# Nightly perf-gate.yml runs pass no --reps, so they use this value, and the
+# ratchet requires exactly this many reps per scenario.
 NIGHTLY_REPS = 2
 
 # Per-metric minimum ratchet step (fraction of budget). Read by the ratchet

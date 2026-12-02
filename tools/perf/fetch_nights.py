@@ -35,18 +35,15 @@ def has_artifact(run_id: str) -> bool:
     return any(a.get("name") == ARTIFACT and not a.get("expired") for a in artifacts)
 
 
-def fetch(index: list[dict], out_dir: str) -> list[str]:
-    """Download each run's artifact into out_dir/<run_id>. Return skipped run IDs."""
-    skipped = []
+def fetch(index: list[dict], out_dir: str) -> None:
+    """Download each run's artifact into out_dir/<run_id>."""
     for entry in index:
         run_id = entry["run_id"]
         if not has_artifact(run_id):
             print(f"[fetch-nights] run {run_id}: no {ARTIFACT} artifact (missing or expired), skipped")
-            skipped.append(run_id)
             continue
         _gh("run", "download", run_id, "-n", ARTIFACT, "-D", os.path.join(out_dir, run_id))
         print(f"[fetch-nights] run {run_id}: downloaded")
-    return skipped
 
 
 def main(argv=None) -> int:

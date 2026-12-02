@@ -144,9 +144,8 @@ def invalid_reason(
 
     Checks run in a fixed order; the first match wins.
     is_current is a plain bool: True when the night's sha descends from
-    the latest budgets.json commit, False otherwise.
-    common_cpu should come from nights that pass every other check, so
-    that cpu outliers are measured relative to the nights that can count.
+    the latest budgets.json commit, False otherwise. common_cpu=None skips
+    check 5.
     A valid night has exactly NIGHTLY_REPS reps per scenario with unique IDs
     (check 2a) and a finite positive value in every rep for each ratcheted
     metric (check 2b). Run conclusion is not checked. An over-budget value can
@@ -220,29 +219,20 @@ def split_nights(
 ) -> tuple[list[Night], list[tuple[Night, str]]]:
     """Partition nights into valid and invalid.
 
-    common_cpu is the most common model among nights that pass every check
-    except check 5. Nights measured before the latest budgets change get no
-    vote, because they can never count. On a tie the earliest night in
-    input order wins.
+    common_cpu is derived from nights that pass checks 1-4 only, so cpu
+    outliers are caught relative to the majority rather than a fixed value.
     Returns (valid_nights, [(night, reason), ...]) preserving input order.
     """
-    # git runs only for nights that pass the cheap checks, once per sha.
-    current: dict[str, bool] = {}
-
-    def night_is_current(n: Night) -> bool:
-        if n.head_sha not in current:
-            current[n.head_sha] = is_current(n.head_sha)
-        return current[n.head_sha]
-
-    # common_cpu=None skips check 5; is_current=True skips check 6.
-    voters = [
+    # First pass: find nights that pass checks 1-4 to establish common_cpu.
+    # Pass common_cpu=None to skip check 5, True to skip check 6.
+    passing_1_to_4 = [
         n for n in nights
-        if invalid_reason(n, meta, None, True) is None and night_is_current(n)
+        if invalid_reason(n, meta, None, True) is None
     ]
 
     # One vote per night. Check 1 guarantees every scenario has records.
     cpu_counts = Counter(
-        cpu for n in voters
+        cpu for n in passing_1_to_4
         if (cpu := (n.records[SCENARIOS[0]][0].get("host") or {}).get("cpu_model"))
     )
     common_cpu = cpu_counts.most_common(1)[0][0] if cpu_counts else None
@@ -250,9 +240,10 @@ def split_nights(
     valid: list[Night] = []
     invalid: list[tuple[Night, str]] = []
     for n in nights:
+        # git runs only for nights that pass checks 1-5.
         reason = invalid_reason(n, meta, common_cpu, True)
         if reason is None:
-            reason = invalid_reason(n, meta, common_cpu, night_is_current(n))
+            reason = invalid_reason(n, meta, common_cpu, is_current(n.head_sha))
         if reason is None:
             valid.append(n)
         else:
@@ -319,29 +310,24 @@ def decide(valid: list[Night], budgets: dict) -> list[Decision]:
             else:
                 current = None
 
-            # Determine reason and new limit. Mode checks come first because
-            # they describe the metric's design, not the state of data or budgets.
+            # Mode checks come first because they describe the metric's
+            # design, not the state of data or budgets.
+            new = current
             if mode == ABS:
                 reason = "fixed detector"
-                new = current
             elif mode == ADD:
                 reason = "discrete count"
-                new = current
             elif metric not in RATCHET_STEP.get(sc, {}):
                 reason = RATCHET_EXCLUDED.get(sc, {}).get(metric, "not ratcheted")
-                new = current
             elif current is None:
                 reason = "no budget"
-                new = None
             elif week_max_val is None:
                 reason = "no data"
-                new = current
             else:
                 step = RATCHET_STEP[sc][metric]
                 proposed = budget_limit(sc, metric, [week_max_val])
                 if proposed >= current:
                     reason = "no room"
-                    new = current
                 # Rounding keeps an exact boundary such as 500*(1-0.07)=465
                 # from losing to float error (464.99999999999994).
                 elif proposed <= round(current * (1 - step), 9):
@@ -349,7 +335,6 @@ def decide(valid: list[Night], budgets: dict) -> list[Decision]:
                     new = float(proposed)
                 else:
                     reason = "below min step"
-                    new = current
 
             decisions.append(Decision(
                 scenario=sc,
@@ -412,19 +397,14 @@ def git_is_current(
     return is_current
 
 
-def iso_week(today: datetime.date) -> str:
-    """Return the ISO year and week, e.g. 2026-W49."""
-    year, week, _ = today.isocalendar()
-    return f"{year}-W{week:02d}"
-
-
 def run_week(today: datetime.date) -> str:
-    """Return the week label for a run started on today.
+    """Return the ISO week label, e.g. 2026-W49, for a run started on today.
 
     The Monday run reads the nights of the week before, so the label names
     the week of the day before the run.
     """
-    return iso_week(today - datetime.timedelta(days=1))
+    year, week, _ = (today - datetime.timedelta(days=1)).isocalendar()
+    return f"{year}-W{week:02d}"
 
 
 def apply_limits(budgets: dict, decisions: list[Decision]) -> dict:
@@ -493,8 +473,7 @@ def _fmt(metric: str, v: float | None) -> str:
         return f"{v / 1e9:.2f}G"
     if abs(v) >= 1e6:
         return f"{v / 1e6:.2f}M"
-    v = _round_metric(metric, v)
-    return str(int(v)) if float(v).is_integer() else str(v)
+    return str(_round_metric(metric, v))
 
 
 def _pct(change: float) -> str:
