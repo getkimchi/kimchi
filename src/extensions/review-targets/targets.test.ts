@@ -221,6 +221,23 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 		expect(() => git(repo, "cat-file", "-e", `${scope.pinned.headSha}:deleted.txt`)).toThrow()
 		expect(() => git(repo, "cat-file", "-e", `${scope.pinned.headSha}:ignored.txt`)).toThrow()
 
+		expect(scope.diff).toBeDefined()
+		if (!scope.diff) throw new Error("expected pinned diff metadata")
+		const diff = readFileSync(scope.diff.path)
+		const expectedDiff = gitBuffer(
+			repo,
+			"diff",
+			"--function-context",
+			`${scope.pinned.baseSha}..${scope.pinned.headSha}`,
+			"--",
+		)
+		expect(diff.equals(expectedDiff)).toBe(true)
+		expect(diff.toString("utf8")).toContain("-delete me")
+		expect(diff.toString("utf8")).toContain("+working tree wins")
+		expect(diff.toString("utf8")).toContain("Binary files")
+		expect(scope.diff.byteSize).toBe(diff.length)
+		expect(scope.diff.lineCount).toBe(diff.toString("utf8").split("\n").length - 1)
+
 		const map = JSON.parse(readFileSync(scope.commentableLinesPath, "utf8")) as ProviderAnchorMap
 		expect(map).toMatchObject({
 			schema_version: "commentable-lines/v1",

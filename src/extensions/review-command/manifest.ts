@@ -1,6 +1,7 @@
 import { readFile, realpath } from "node:fs/promises"
 import { isAbsolute, join, resolve } from "node:path"
 import { localAnchors, selectAnchors } from "../review-targets/anchors.js"
+import { writeReviewDiff } from "../review-targets/diff.js"
 import { GitCommandError, gitText, repositoryRoot, resolveCommit } from "../review-targets/git.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import { ReviewTargetError } from "../review-targets/types.js"
@@ -204,7 +205,10 @@ export async function prepareReviewManifestTarget(
 		)
 	}
 
-	const local = await localAnchors(root, manifest.base_sha, manifest.head_sha, signal)
+	const [local, diff] = await Promise.all([
+		localAnchors(root, manifest.base_sha, manifest.head_sha, signal),
+		writeReviewDiff(root, manifest.context_dir, manifest.base_sha, manifest.head_sha, signal),
+	])
 	let provider: unknown
 	try {
 		provider = JSON.parse(await readFile(join(manifest.context_dir, "commentable-lines.json"), "utf8"))
@@ -231,6 +235,7 @@ export async function prepareReviewManifestTarget(
 			checkoutPath: root,
 			contextDir: manifest.context_dir,
 			commentableLinesPath: join(manifest.context_dir, "commentable-lines.json"),
+			diff,
 			limitations: anchors.limitations,
 		},
 		cleanup: async () => {},

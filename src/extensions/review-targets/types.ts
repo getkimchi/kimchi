@@ -112,6 +112,12 @@ export interface ReviewLimitation {
 	message: string
 }
 
+export interface ReviewDiffContext {
+	path: string
+	byteSize: number
+	lineCount: number
+}
+
 export interface ResolvedReviewScope {
 	kind: "working-tree" | "branch"
 	/** Ref spellings supplied by the user, plus the base selected by resolution. */
@@ -141,6 +147,8 @@ export interface ResolvedReviewScope {
 	checkoutPath: string
 	contextDir: string
 	commentableLinesPath: string
+	/** Optional while loading state saved before pinned diff artifacts were introduced. */
+	diff?: ReviewDiffContext
 	limitations: ReviewLimitation[]
 }
 

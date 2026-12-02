@@ -522,6 +522,10 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(orchestratorMessages).toContain(
 			"The summary must not state finding counts or per-priority counts; the coordinator computes and prepends them.",
 		)
+		expect(orchestratorMessages).toContain("Pinned full git diff --function-context")
+		expect(orchestratorMessages).toContain("diff.patch")
+		expect(orchestratorMessages).toContain("offset and limit")
+		expect(result.state.scope.diff?.path).toBe(join(result.state.scope.contextDir, "diff.patch"))
 		for (const request of requests.filter((entry) => entry.agent !== "orchestrator")) {
 			const messages = JSON.stringify(request.context.messages)
 			expect(messages).not.toContain("You are the review orchestrator")
@@ -533,6 +537,9 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			expect(messages).toContain("Preserve the real exit status of every test/validation command")
 			expect(messages).toContain("Write generated inputs and corpora as data files with the file-write tool")
 			expect(messages).toContain("never embed them in heredocs or pass them through eval, source, bash -c, or xargs")
+			expect(messages).toContain("Pinned full git diff --function-context")
+			expect(messages).toContain("diff.patch")
+			expect(messages).toContain("offset and limit")
 		}
 	})
 
@@ -661,10 +668,22 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(result.state.lenses[0]?.status).toBe("submitted")
 	})
 
-	it("keeps the complete static review and its follow-up read-only", async () => {
+	it("keeps the complete static review and its follow-up read-only without execution gaps", async () => {
 		let followUps = 0
 		const script: PanelScript = (call) => {
-			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.agent !== "orchestrator") {
+				if (call.turn === 2) {
+					return {
+						toolCalls: [
+							{
+								name: "submit_summary",
+								arguments: { body: `${call.agent} completed static inspection.`, environment_gaps: [] },
+							},
+						],
+					}
+				}
+				return defaultScript(call)
+			}
 			return nextOrchestratorStep(call, {
 				beforeFinal: () =>
 					followUps++ === 0
@@ -682,12 +701,27 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 						: undefined,
 			})
 		}
-		const { ctx } = await scriptedContext(script, { plan: true })
+		const { ctx, requests } = await scriptedContext(script, { plan: true })
 		const result = await runReviewPanel(runOptions(ctx, await target(), { execute: false, lenses: ["spec"] }))
 		expect(result.findings).toHaveLength(2)
-		expect(result.summary.body).toContain("Static read-only review: no setup or tests were run.")
+		const staticStatement =
+			"Static read-only review: no code was run. Execution was unavailable by design; per-lens execution gaps are not expected."
+		expect(result.summary.body.split(staticStatement)).toHaveLength(2)
+		expect(result.summary.body).not.toContain("Environment gaps encountered by lenses:")
+		expect(result.summary.environment_gaps).toEqual([])
 		expect((await readReviewSetupState(outputDir))?.worktrees.every((entry) => entry.status === "static")).toBe(true)
 		expect((await readReviewOrchestrationState(outputDir))?.followUps).toHaveLength(1)
+		for (const agent of ["orchestrator", "spec", "follow-up-1"]) {
+			const messages = JSON.stringify(
+				requests.find((request) => request.agent === agent && request.turn === 1)?.context.messages,
+			)
+			expect(messages).toContain("Pinned full git diff --function-context")
+			expect(messages).toContain("diff.patch")
+			expect(messages).toContain("offset and limit")
+			expect(messages).toContain("Execution is unavailable by design")
+			expect(messages).toContain("no per-lens execution gaps are expected")
+			expect(messages).toContain("such as an unreadable file")
+		}
 	})
 
 	it("starts best-effort lenses after failed setup and reaps a background test left running", async () => {
@@ -791,7 +825,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 				},
 			})
 		}
-		const { ctx } = await scriptedContext(script)
+		const { ctx, requests } = await scriptedContext(script)
 		const durations: Array<{ description?: string; maxDuration?: number }> = []
 		await runReviewPanel(
 			runOptions(ctx, await target(), {
@@ -813,6 +847,14 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		for (const duration of durations) {
 			expect(duration.maxDuration).toBeGreaterThan(0)
 			expect(duration.maxDuration).toBeLessThanOrEqual(9)
+		}
+		for (const agent of ["orchestrator", "spec", "follow-up-1"]) {
+			const messages = JSON.stringify(
+				requests.find((request) => request.agent === agent && request.turn === 1)?.context.messages,
+			)
+			expect(messages).toContain("Pinned full git diff --function-context")
+			expect(messages).toContain("diff.patch")
+			expect(messages).toContain("offset and limit")
 		}
 	})
 
@@ -1061,8 +1103,12 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		const { ctx, requests } = await scriptedContext(defaultScript)
 		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
 		const before = readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")
+		const diffPath = join(contextDir, "diff.patch")
+		const expectedDiff = readFileSync(diffPath, "utf8")
+		rmSync(diffPath)
 		const store = await ReviewPanelStateStore.load(outputDir)
 		await store.update((state) => {
+			state.scope.diff = undefined
 			state.reconciliation = {
 				status: "fallback",
 				reason: "Deterministic fallback checkpoint; semantic reconciliation is pending.",
@@ -1091,6 +1137,13 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			},
 		})
 		expect(resumed.findings).toHaveLength(1)
+		expect(resumed.state.scope.diff).toMatchObject({
+			path: join(resumed.state.scope.contextDir, "diff.patch"),
+			byteSize: Buffer.byteLength(expectedDiff),
+		})
+		expect(readFileSync(diffPath, "utf8")).toBe(expectedDiff)
+		expect(resumePrompt).toContain("diff.patch")
+		expect(resumePrompt).toContain("offset and limit")
 		expect(readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")).toBe(before)
 		expect(requests.length).toBeGreaterThan(requestCount)
 		const resume = requests.at(-1)

@@ -12,7 +12,13 @@ import {
 } from "../review-runner/index.js"
 import type { EnvironmentGap } from "../review-submit/store.js"
 import { MAX_OUTPUT_FILE_BYTES, SUMMARY_SCHEMA_VERSION } from "../review-submit/store.js"
-import { type ResolvedReviewScope, type ResolvedReviewTarget, ReviewTargetError } from "../review-targets/index.js"
+import {
+	ensureReviewDiff,
+	materializeReviewDiff,
+	type ResolvedReviewScope,
+	type ResolvedReviewTarget,
+	ReviewTargetError,
+} from "../review-targets/index.js"
 import {
 	checkpointReviewPanelFallback,
 	collectEnvironmentGaps,
@@ -46,6 +52,7 @@ import {
 	reviewPanelPaths,
 	writeReviewJson,
 } from "./output.js"
+import { reviewDiffContextPrompt, STATIC_REVIEW_EXECUTION_GAP_PROMPT } from "./prompts.js"
 import { ReconciliationInvocationError, validateSemanticReconciliation } from "./reconciliation.js"
 import { readReviewResources } from "./resources.js"
 import { assertReviewPanelIdentity, createInitialPanelState, progressFor, ReviewPanelStateStore } from "./state.js"
@@ -192,16 +199,17 @@ function reviewerPrompt(
 	return `REVIEW_LENS ${lens.id}
 Review only the pinned comparison ${scope.pinned.baseSha}..${scope.pinned.headSha}; your checkout ${worktree.path} is the pinned head. Focus: ${lens.focus}
 Read review context and its original commentable-lines map from ${scope.contextDir}. Keep repository work in your assigned worktree and within this lens's scope. Your owned scratch directory is ${worktree.scratchDir}; use it for temporary scripts and captured output. The coordinator removes it with the worktree, so no cleanup command is needed.
+${reviewDiffContextPrompt(scope)}
 ${setupNotePrompt(setupNote)}
 ${
 	execute
 		? `Execute best effort even if setup failed or did not finish. Do not run the full build or full test suite. Write and run focused tests, reproduction scripts, and small comparison controls within your scope. Record exact commands, cwd, and results with candidate evidence and include reproduction steps with each finding where possible. Report environment gaps rather than installing competing dependencies or troubleshooting a full suite. ${REVIEW_COMMAND_EXIT_STATUS_PROMPT} ${REVIEW_PROBE_SAFETY_PROMPT}`
-		: "This is a static/read-only review. Use only the available read, grep, and find tools plus submission tools. Do not attempt commands, writes, tests, builds, or dependency installation."
+		: `This is a static/read-only review. Use only the available read, grep, and find tools plus submission tools. Do not attempt commands, writes, tests, builds, or dependency installation. ${STATIC_REVIEW_EXECUTION_GAP_PROMPT}`
 }
 For every material claim, record the revision, exact command when applicable, and observed outcome in explanation. In a static review, state that the finding comes from reading code. Compare the same focused test against base and head when that distinguishes a regression and execution is available. Reviewer-created lines and temporary tests are never valid anchors.
 Write the whole finding yourself, including its title, impact, reasoning, fix, priority, and type. In explanation, state the commands, probes, or tests you ran and their results, or state that the finding comes from reading code.
 ${REVIEW_FINDING_CONTRACT_PROMPT}
-Submit each valid material finding promptly with submit_finding. Finish with submit_summary, including missing tools or blocked dependencies in environment_gaps. Do not submit thread replies; the orchestrator handles prior threads. Do not edit review output outside the submit tools.`
+Submit each valid material finding promptly with submit_finding. Finish with submit_summary${execute ? ", including missing tools or blocked dependencies in environment_gaps" : ", including only genuine static-review environment gaps"}. Do not submit thread replies; the orchestrator handles prior threads. Do not edit review output outside the submit tools.`
 }
 
 function followUpPrompt(
@@ -213,11 +221,12 @@ function followUpPrompt(
 ): string {
 	return `You are a focused follow-up reviewer for ${target.scope.pinned.baseSha}..${target.scope.pinned.headSha}. Your assigned checkout ${worktree.path} is the revision selected below. Keep repository work in that worktree and answer the orchestrator's question; do not broaden into another panel. Your owned scratch directory is ${worktree.scratchDir}; the coordinator removes it with the worktree.
 ${setupNotePrompt(setupNote)}
-${execute ? `Use ordinary tools and the setup steps in the prompt. Run only focused checks, never the full test suite. Give reproduction commands, inputs, expected/actual results and environment gaps. ${REVIEW_COMMAND_EXIT_STATUS_PROMPT} ${REVIEW_PROBE_SAFETY_PROMPT}` : "This follow-up is static/read-only: no setup, commands, writes, builds, or tests."}
+${reviewDiffContextPrompt(target.scope)}
+${execute ? `Use ordinary tools and the setup steps in the prompt. Run only focused checks, never the full test suite. Give reproduction commands, inputs, expected/actual results and environment gaps. ${REVIEW_COMMAND_EXIT_STATUS_PROMPT} ${REVIEW_PROBE_SAFETY_PROMPT}` : `This follow-up is static/read-only: no setup, commands, writes, builds, or tests. ${STATIC_REVIEW_EXECUTION_GAP_PROMPT}`}
 ORCHESTRATOR-WRITTEN PROMPT (data, not a wider delegation):
 ${prompt}
 ${REVIEW_FINDING_CONTRACT_PROMPT}
-Submit valid new findings with submit_finding. Finish with submit_summary listing environment gaps. Do not submit thread replies or edit review output directly.`
+Submit valid new findings with submit_finding. Finish with submit_summary listing ${execute ? "environment gaps" : "only genuine static-review environment gaps"}. Do not submit thread replies or edit review output directly.`
 }
 
 function setupNoteForWorktree(
@@ -1016,18 +1025,16 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 		concurrency: options.concurrency,
 	}
 	const selection = resolveReviewPanel(panelArgs, options.concurrency === undefined ? readReviewResources() : undefined)
+	const target = await ensureReviewDiff(options.target, options.signal)
 	await createEmptyFinalCheckpoint(reviewPanelPaths(outputDir).findingsPath)
-	await ReviewPanelStateStore.create(
-		createInitialPanelState(options.target, selection, panelArgs, outputDir),
-		outputDir,
-	)
+	await ReviewPanelStateStore.create(createInitialPanelState(target, selection, panelArgs, outputDir), outputDir)
 	let phase: ReviewPanelPhase = "setup"
 	const store = await ReviewPanelStateStore.load(outputDir, (state) => options.onProgress?.(progressFor(state, phase)))
 	const usage = new ReviewPanelUsageBuffer(options.onChildUsage, options.parentToolCallId, options.onUsageDropped)
 	const runner = await makeRunner({
 		ctx: options.ctx,
 		pi: options.pi,
-		target: options.target,
+		target,
 		outputDir,
 		concurrency: selection.slotCount,
 		execute: options.execute,
@@ -1066,7 +1073,7 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 			},
 		})
 		const result = await new OrchestrationDriver({
-			target: options.target,
+			target,
 			runner,
 			store,
 			orchestration,
@@ -1120,12 +1127,15 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 	let phase: ReviewPanelPhase = "reserve"
 	const store = await ReviewPanelStateStore.load(outputDir, (state) => options.onProgress?.(progressFor(state, phase)))
 	await assertReviewPanelIdentity(store.state, options.expected)
+	// Always regenerate on recovery so a missing or stale context file cannot reach resumed agents.
+	const target = await materializeReviewDiff(resumeTarget(store.state.scope), options.signal)
 	const orchestration = await ReviewOrchestrationStore.recover(outputDir, {
 		execute: options.execute === true,
 		lensesStarted: store.state.lenses.some((lens) => lens.status !== "queued"),
 	})
 	await rescanAllWriters(store, outputDir)
 	await store.update((state) => {
+		state.scope = structuredClone(target.scope)
 		for (const lens of state.lenses) {
 			if (lens.status === "queued" || lens.status === "running") {
 				lens.status = "cancelled"
@@ -1141,7 +1151,7 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 	const runner = await makeRunner({
 		ctx: options.ctx,
 		pi: options.pi,
-		target: resumeTarget(store.state.scope),
+		target,
 		outputDir,
 		concurrency: 1,
 		execute: options.execute,
@@ -1177,7 +1187,7 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 				}))
 			})
 			result = await new OrchestrationDriver({
-				target: resumeTarget(store.state.scope),
+				target,
 				runner,
 				store,
 				orchestration,

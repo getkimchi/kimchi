@@ -1,3 +1,4 @@
+export { ensureReviewDiff, materializeReviewDiff, REVIEW_DIFF_FILENAME, writeReviewDiff } from "./diff.js"
 export { parseReviewTargetArgs } from "./parser.js"
 export {
 	cleanupReviewSnapshot,
@@ -21,6 +22,7 @@ export type {
 	ResolvedReviewTarget,
 	ResolveReviewTargetOptions,
 	ReviewBaseSuggestion,
+	ReviewDiffContext,
 	ReviewInvocationOptions,
 	ReviewLimitation,
 	ReviewTargetChoice,

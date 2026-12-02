@@ -102,7 +102,7 @@ describe("prepared manifest checkout", () => {
 		await exec("git", ["init", checkout])
 		await exec("git", ["-C", checkout, "config", "user.email", "review@example.invalid"])
 		await exec("git", ["-C", checkout, "config", "user.name", "Review fixture"])
-		await writeFile(join(checkout, "file.txt"), "base\n")
+		await writeFile(join(checkout, "file.txt"), "base\nremove me\n")
 		await exec("git", ["-C", checkout, "add", "file.txt"])
 		await exec("git", ["-C", checkout, "commit", "-m", "base"])
 		const base = (await exec("git", ["-C", checkout, "rev-parse", "HEAD"])).stdout.trim()
@@ -130,6 +130,14 @@ describe("prepared manifest checkout", () => {
 		expect(prepared.target.scope.checkoutPath).toContain(checkout.slice(1))
 		expect(prepared.target.scope.contextDir).toBe(context)
 		expect(prepared.target.scope.files).toEqual({ changed: 1, anchorable: 1, unanchorable: 0 })
+		const diff = prepared.target.scope.diff
+		expect(diff).toBeDefined()
+		if (!diff) throw new Error("expected pinned diff metadata")
+		const patch = await readFile(diff.path)
+		expect(patch.toString("utf8")).toContain("-remove me")
+		expect(patch.toString("utf8")).toContain("+head")
+		expect(diff.byteSize).toBe(patch.length)
+		expect(diff.lineCount).toBe(patch.toString("utf8").split("\n").length - 1)
 		expect(prepared.deadlineMs).toBe(Date.parse(manifest.deadline))
 	})
 

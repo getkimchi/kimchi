@@ -353,7 +353,11 @@ async function summaryBody(
 	if (store.state.reconciliation.status === "reconciled" && semanticSummary) {
 		parts.push(`Orchestrator: ${semanticSummary}`)
 	}
-	if (!orchestration.execute) parts.push("Static read-only review: no setup or tests were run.")
+	if (!orchestration.execute) {
+		parts.push(
+			"Static read-only review: no code was run. Execution was unavailable by design; per-lens execution gaps are not expected.",
+		)
+	}
 	const lensSetup = setup.worktrees.filter((entry) => entry.worktree !== "orchestrator")
 	const setupFailures = lensSetup.filter((entry) => ["failed", "not_finished"].includes(entry.status))
 	if (setupFailures.length) {

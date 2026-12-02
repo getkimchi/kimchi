@@ -23,7 +23,7 @@ This includes the effective context/output roots used by the command adapter,
 with canonicalization through an existing ancestor to cover symlink spellings
 and output roots that do not exist yet.
 
-`ResolvedReviewScope` contains the original ref spellings and selected fully qualified base ref, immutable base/tip/head object IDs, target kind, whether the head is a snapshot, changed/anchorable/unanchorable file counts, context paths, anchor source, and structured limitations. `ResolvedReviewTarget.cleanup`, the standalone cleanup function, and stale cleanup remove only private snapshot refs that still match their expected head.
+`ResolvedReviewScope` contains the original ref spellings and selected fully qualified base ref, immutable base/tip/head object IDs, target kind, whether the head is a snapshot, changed/anchorable/unanchorable file counts, context paths, pinned diff metadata, anchor source, and structured limitations. `ResolvedReviewTarget.cleanup`, the standalone cleanup function, and stale cleanup remove only private snapshot refs that still match their expected head.
 
 ## Subprocess and conversion safety
 
@@ -80,6 +80,12 @@ The following inputs fail explicitly rather than dropping content:
 - working-tree changes detected during capture, a moving checkout `HEAD`, or an unsafe context directory.
 
 Binary content, deletion-only diffs, pure renames, pure mode changes, submodules already committed in a branch comparison, and other entries without new-side text hunks receive `reason: "no_patch"` in local anchor data. Large Git output beyond the subprocess cap is an error, never a truncated map.
+
+## Pinned diff context
+
+Local target resolution and manifest preparation both atomically write `diff.patch` beside `commentable-lines.json`, before any review agent starts. It is the output of `git diff --function-context <base>..<head>` for the immutable pinned IDs, produced through `gitBytes` with hooks, configured content filters, external diff drivers, and textconv disabled. Binary changes remain in Git's ordinary patch representation; the artifact is not truncated. The existing safe-Git output cap still applies, and exceeding it fails the operation rather than saving a partial patch.
+
+`scope.diff` records the artifact path, exact byte size, and line count. Lens, follow-up, and orchestrator prompts use that metadata to direct agents to the `read` tool with `offset` and `limit` for manageable slices of large patches. Ordinary startup reuses an intact artifact; an older scope without metadata or a missing/mismatched file is regenerated. Wrap-up always regenerates the patch from the persisted pinned IDs before resuming agents.
 
 ## Anchor-map correspondence
 

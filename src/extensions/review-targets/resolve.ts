@@ -1,9 +1,9 @@
-import { randomUUID } from "node:crypto"
-import { open, rename, rm } from "node:fs/promises"
-import { basename, dirname, join, resolve } from "node:path"
+import { resolve } from "node:path"
 import { checkReviewDirectory } from "../review-submit/directory-safety.js"
 import { resolveReviewDirectories } from "../review-submit/paths.js"
 import { localAnchors, selectAnchors } from "./anchors.js"
+import { writeReviewContextFile } from "./context-files.js"
+import { writeReviewDiff } from "./diff.js"
 import {
 	errorMessage,
 	gitBytes,
@@ -217,21 +217,7 @@ async function mergeBase(root: string, baseSha: string, tipSha: string, signal?:
 }
 
 async function writeAnchorMap(contextDir: string, contents: unknown): Promise<string> {
-	const destination = join(contextDir, "commentable-lines.json")
-	const temporary = join(dirname(destination), `.${basename(destination)}.${process.pid}.${randomUUID()}.tmp`)
-	let handle: Awaited<ReturnType<typeof open>> | undefined
-	try {
-		handle = await open(temporary, "wx", 0o600)
-		await handle.writeFile(`${JSON.stringify(contents, null, 2)}\n`, "utf8")
-		await handle.sync()
-		await handle.close()
-		handle = undefined
-		await rename(temporary, destination)
-		return destination
-	} finally {
-		await handle?.close().catch(() => {})
-		await rm(temporary, { force: true }).catch(() => {})
-	}
+	return writeReviewContextFile(contextDir, "commentable-lines.json", `${JSON.stringify(contents, null, 2)}\n`)
 }
 
 async function comparison(
@@ -328,7 +314,10 @@ export async function resolveReviewTarget(
 					`Review context directory ${directories.contextDir} is ${checked.kind}${checked.kind === "unsafe" ? `: ${checked.reason}` : "."}`,
 				)
 			}
-			const local = await localAnchors(root, baseSha, snapshot.headSha, options.signal)
+			const [local, diff] = await Promise.all([
+				localAnchors(root, baseSha, snapshot.headSha, options.signal),
+				writeReviewDiff(root, checked.path, baseSha, snapshot.headSha, options.signal),
+			])
 			const selection = selectAnchors(local.map, options.providerAnchorMap, snapshot.dirty, baseSha, snapshot.headSha)
 			const commentableLinesPath = await writeAnchorMap(checked.path, selection.map)
 			const cleanup = async () => snapshot.cleanup()
@@ -354,6 +343,7 @@ export async function resolveReviewTarget(
 				checkoutPath: root,
 				contextDir: checked.path,
 				commentableLinesPath,
+				diff,
 				limitations: selection.limitations,
 			}
 			return { scope, cleanup }
