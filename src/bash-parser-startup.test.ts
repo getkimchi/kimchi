@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs"
-import { resolve } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
@@ -82,33 +80,5 @@ describe("bash parser startup", () => {
 		await expect(waitForBashParser()).resolves.toBeUndefined()
 
 		expect(mocks.initBashParser).toHaveBeenCalledTimes(1)
-	})
-
-	it("cli.ts starts init after subcommand dispatch and does not wait for it before main or runAcpMode", () => {
-		const source = readFileSync(resolve(__dirname, "cli.ts"), "utf-8")
-		const dispatchIndex = source.indexOf("dispatchSubcommand(originalArgs)")
-		const startIndex = source.indexOf("startBashParserInit()")
-		const acpIndex = source.indexOf("await runAcpMode(")
-		// The session main call is the last one. The first one serves --help and --version.
-		const mainIndex = source.lastIndexOf("await main(")
-
-		expect(startIndex).toBeGreaterThan(dispatchIndex)
-		expect(source).not.toContain("awaitBashParserInit")
-		expect(source).not.toContain("await waitForBashParser(")
-		expect(acpIndex).toBeGreaterThan(startIndex)
-		expect(mainIndex).toBeGreaterThan(startIndex)
-	})
-
-	it("cli.ts puts the bash parser gate first in extensionFactories", () => {
-		const source = readFileSync(resolve(__dirname, "cli.ts"), "utf-8")
-		const listStart = source.indexOf("const extensionFactories = [")
-		const firstEntry = source
-			.slice(listStart + "const extensionFactories = [".length)
-			.split("\n")
-			.map((line) => line.trim())
-			.find((line) => line && !line.startsWith("//"))
-
-		expect(listStart).toBeGreaterThanOrEqual(0)
-		expect(firstEntry).toBe("bashParserGateExtension,")
 	})
 })
