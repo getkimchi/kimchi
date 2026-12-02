@@ -30,12 +30,12 @@ it("shows typed facts, including measured zeroes, without opening item text", ()
 	const lines = visitLines(visit)
 	for (const text of [
 		"Steps  0",
-		"Start SHA  aaa",
-		"Head SHA  bbb",
+		"Previous commit  aaa",
+		"Commit  bbb",
 		"Changed files  0",
-		"Paths truncated  true",
+		"Only some changed paths were recorded.",
 		"Exit code  0",
-		"Complete  false",
+		"Visit  2 of 3",
 		"Verdict  accept",
 		"Findings  0",
 		"Decision  approve",
@@ -48,7 +48,7 @@ it("shows typed facts, including measured zeroes, without opening item text", ()
 	])
 		expect(lines).toContain(text)
 	expect(lines.join("\n")).not.toContain("Private opening")
-	expect(lines.join("\n")).not.toContain("Total")
+	expect(lines.join("\n")).not.toContain("false")
 })
 
 it("shows an anonymous decision without creating a person or a time", () => {
@@ -79,9 +79,19 @@ it("shortens identifiers and dates in visit evidence", () => {
 		start_time: when,
 		items: [{ name: "Commit", kind: "commit", commit: { head_sha: "aabbccdd00112233" } }],
 	})
-	expect(visit).toContain("Head SHA  aabbccdd")
-	expect(visit).toContain(
-		`Started  ${new Date(when).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}`,
-	)
+	expect(visit).toContain("Commit  aabbccdd")
+	expect(visit).toContain(`Started  ${shortTime(when)}`)
 	expect(visit.join(" ")).not.toContain("123456789")
+})
+
+it("shows a pending decision without an unspecified verdict", () => {
+	const lines = visitLines({
+		stage: "sign-off",
+		state: "waiting-for-person",
+		attempt: 1,
+		tries: 1,
+		items: [{ kind: "decision", name: "Decision" }],
+	})
+	expect(lines).toContain("No decision recorded.")
+	expect(lines).not.toContain("Decision")
 })

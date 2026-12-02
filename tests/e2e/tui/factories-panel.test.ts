@@ -1,6 +1,5 @@
 import { expect, Key, test } from "@microsoft/tui-test"
 import { waitForText } from "./support/assertions.js"
-import { factoryRuns } from "./support/factory-runs.js"
 import { PROMPT_READY, runMcpKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 import { mcpToolResult } from "./support/mcp-fixture.js"
 import { chatRequests } from "./support/wire-requests.js"
@@ -8,7 +7,15 @@ import { chatRequests } from "./support/wire-requests.js"
 test.use(TUI_TEST_CONFIG)
 
 test("review a factory approval, cancel it and confirm a decline with a note", async ({ terminal }) => {
-	const [run] = factoryRuns()
+	const run = {
+		id: "test-run",
+		task: "TASK-7",
+		factory: "testOrg",
+		flow: "ship",
+		stage: "Team_PR-watch",
+		status: "waiting-for-person",
+		status_enum: "FACTORY_RUN_STATUS_WAITING_FOR_PERSON",
+	}
 	await runMcpKimchiSession(
 		terminal,
 		{
@@ -30,15 +37,17 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 						mcpToolResult(
 							"list_runs",
 							{ content: [{ type: "text", text: "One run." }], structuredContent: { runs: [run] } },
-							{ limit: 4 },
+							{ sort_by: "status" },
 						),
 						mcpToolResult(
 							"get_run",
 							{
-								content: [{ type: "text", text: "Review the proposal." }],
+								// The adapter truncates the text at 12 KiB and retains this structured result.
+								content: [{ type: "text", text: "Review the proposal. ".repeat(600) }],
 								structuredContent: {
 									...run,
 									need: "Review the proposal.",
+									history: [{ kind: "approval-requested", sentence: "Approval requested." }],
 									attempts: [{ stage: run.stage, attempt: 1, state: "waiting-for-person" }],
 									allowed_actions: [{ action: "approve" }, { action: "decline", next_stage: "revise" }],
 									pending_approval: {
@@ -107,7 +116,7 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 			await waitForText(terminal, "[a] Approve", { full: false })
 			terminal.keyPress("a")
 			await waitForText(terminal, "Approve TASK-7?")
-			await waitForText(terminal, "Commit a1b2c3d4")
+			await waitForText(terminal, "Commit  a1b2c3d4")
 			terminal.keyEscape()
 			await waitForText(terminal, "↑ ↓  Select", { full: false })
 			terminal.keyPress("y")

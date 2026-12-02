@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { safePanelText } from "../../components/input-panel.js"
+import { formatRelativeTime } from "../../components/relative-time.js"
 
 export const line = z.string().transform((value) => safePanelText(value).replaceAll("\n", " "))
 const count = z.number().int().optional()
@@ -12,6 +13,8 @@ export const recordedAnswer = z.object({
 export const attempt = z.object({
 	stage: line,
 	attempt: z.number().int().positive(),
+	visit_index: z.number().int().positive().optional(),
+	visit_count: z.number().int().positive().optional(),
 	state: line,
 	state_enum: z.string().optional(),
 	answer: recordedAnswer.optional(),
@@ -45,7 +48,6 @@ export const visitResult = attempt.extend({
 	tries: z.number().int(),
 	start_time: line.optional(),
 	end_time: line.optional(),
-	summary: line.optional(),
 	items: z.array(item),
 })
 
@@ -54,10 +56,7 @@ export function shortId(id: string) {
 }
 
 export function shortTime(value: string) {
-	const time = new Date(value)
-	if (Number.isNaN(time.getTime())) return "—"
-	const day = time.toDateString() === new Date().toDateString() ? {} : ({ month: "short", day: "numeric" } as const)
-	return time.toLocaleString([], { ...day, hour: "2-digit", minute: "2-digit" })
+	return formatRelativeTime(new Date(value))
 }
 
 export function answerAttribution(answer: z.infer<typeof recordedAnswer>) {
@@ -71,30 +70,45 @@ export function answerAttribution(answer: z.infer<typeof recordedAnswer>) {
 export function visitLines(visit: z.infer<typeof visitResult>) {
 	const lines = [
 		`Stage  ${visit.stage}     Status  ${visit.state}`,
-		`Attempt  ${visit.attempt}     Tries  ${visit.tries}`,
+		`Visit  ${visit.attempt}${visit.tries >= visit.attempt ? ` of ${visit.tries}` : ""}`,
 	]
 	if (visit.start_time) lines.push(`Started  ${shortTime(visit.start_time)}`)
 	if (visit.end_time) lines.push(`Ended  ${shortTime(visit.end_time)}`)
-	if (visit.summary) lines.push(visit.summary)
-	if (visit.answer && !visit.items.some((i) => i.decision))
+	if (
+		visit.answer &&
+		visit.answer.decision !== "unspecified" &&
+		!visit.items.some((i) => i.decision?.decision === visit.answer?.decision)
+	)
 		lines.push(`Decision  ${visit.answer.decision}`, ...answerAttribution(visit.answer))
 	for (const i of visit.items) {
-		lines.push("", i.name || i.kind)
+		const missingDecision =
+			i.kind === "decision" && (!i.decision || i.decision.decision === "unspecified") && !visit.answer
+		lines.push("", missingDecision ? "No decision recorded." : i.name || i.kind)
 		if (i.produced_time) lines.push(`Recorded  ${shortTime(i.produced_time)}`)
-		if (i.decision) {
+		if (i.decision && i.decision.decision !== "unspecified") {
 			lines.push(`Decision  ${i.decision.decision}`, ...answerAttribution(i.decision))
 			if (visit.answer?.decision === i.decision.decision && visit.answer.note) lines.push(`Note  ${visit.answer.note}`)
 		}
-		const fields = i.document ??
-			i.commit ??
-			i.checks ??
-			i.review ??
-			i.link ?? { head_sha: i.decision?.head_sha, stage_state: i.stage_state }
-		for (const [key, value] of Object.entries(fields)) {
-			if (value === undefined || value === "") continue
-			const label = (key[0].toUpperCase() + key.slice(1)).replaceAll("_", " ").replace("sha", "SHA")
-			lines.push(`${label}  ${key.endsWith("_sha") && typeof value === "string" ? shortId(value) : value}`)
+		const fact = (label: string, value: string | number | undefined) => {
+			if (value !== undefined && value !== "") lines.push(`${label}  ${value}`)
 		}
+		const base = i.commit?.start_sha
+		if (base) fact("Previous commit", shortId(base))
+		const head = i.commit?.head_sha ?? i.checks?.head_sha ?? i.decision?.head_sha ?? i.link?.head_sha
+		if (head) fact("Commit", shortId(head))
+		fact("Steps", i.document?.steps)
+		fact("Changed files", i.commit?.changed_files)
+		if (i.commit?.paths_truncated) lines.push("Only some changed paths were recorded.")
+		fact("Exit code", i.checks?.exit_code)
+		fact("Checks", i.checks?.total)
+		fact("Passed", i.checks?.passed)
+		fact("Failed", i.checks?.failed)
+		if (i.checks?.complete) lines.push("All checks reported.")
+		fact("Verdict", i.review?.verdict)
+		fact("Findings", i.review?.findings)
+		fact("Request number", i.link?.request_number)
+		fact("Merge status", i.link?.merge_status)
+		fact("Stage state", i.stage_state)
 		if (i.uri) lines.push(`Link  ${i.uri}`)
 	}
 	if (!visit.items.length) lines.push("No result items were recorded.")

@@ -38,40 +38,19 @@ describe("factory client", () => {
 			.mockResolvedValueOnce(reply({ runs: [row] }))
 			.mockResolvedValueOnce(reply(selected))
 		const client = factoryClient(execute, createCommandContext())
-		expect((await client.list("next")).runs[0]).toEqual(row)
+		expect((await client.list()).runs[0]).toEqual(row)
 		expect(await client.get(row.id)).toEqual(selected)
 		expect(execute.mock.calls.map((call) => call.slice(1))).toEqual([
-			["factory", "list_runs", { cursor: "next", limit: 4 }],
+			["factory", "list_runs", { sort_by: "status" }],
 			["factory", "get_run", { run_id: row.id }],
 		])
 	})
-	it("resizes guarded list pages and keeps the cursor, without retrying a refusal", async () => {
-		const guarded = { content: [], details: { outputGuard: { truncated: true } } }
+	it("reports an omitted list page without replaying the read", async () => {
 		const execute = vi
 			.fn()
-			.mockResolvedValueOnce(guarded)
-			.mockResolvedValueOnce(reply({ runs: [row], next_cursor: "more" }))
-			.mockResolvedValueOnce(reply({ runs: [] }))
-			.mockResolvedValueOnce({
-				content: [],
-				details: { mcpResult: { isError: true, structuredContent: { message: "Access denied." } } },
-			})
-		const client = factoryClient(execute, createCommandContext())
-		expect((await client.list()).next_cursor).toBe("more")
-		await client.list("more")
-		await expect(client.list()).rejects.toThrow("Access denied.")
-		expect(execute.mock.calls.map((c) => c.at(-1))).toEqual([
-			{ limit: 4 },
-			{ limit: 2 },
-			{ cursor: "more", limit: 2 },
-			{ limit: 2 },
-		])
-		execute.mockResolvedValue({ content: [], details: { mcpResult: { omitted: true } } })
-		await expect(client.list("end")).rejects.toThrow("output limit")
-		expect(execute.mock.calls.slice(-2).map((c) => c.at(-1))).toEqual([
-			{ cursor: "end", limit: 2 },
-			{ cursor: "end", limit: 1 },
-		])
+			.mockResolvedValue({ content: [], details: { outputGuard: { truncated: true }, mcpResult: { omitted: true } } })
+		await expect(factoryClient(execute, createCommandContext()).list()).rejects.toThrow("output limit")
+		expect(execute).toHaveBeenCalledOnce()
 	})
 	it("requests only the exact visit summary and keeps the decision identity separate from public text", async () => {
 		const visit = { stage: "review", attempt: 2, state: "done" }
@@ -91,7 +70,7 @@ describe("factory client", () => {
 		])
 		expect(result.items[0].decision).toEqual(decision)
 		expect(result.items[0]).not.toHaveProperty("preview")
-		expect(result.summary).toBe("Approved by a person.")
+		expect(result).not.toHaveProperty("summary")
 	})
 	it.each([
 		"approve",
@@ -115,7 +94,7 @@ describe("factory client", () => {
 		expect(result).toBe(
 			choice === "restart"
 				? "Restarted as new-id."
-				: `Recorded ${choice} by reviewer at ${shortTime(answerTime)}. Note: recorded note`,
+				: `Recorded ${choice} by reviewer · ${shortTime(answerTime)}. Note: recorded note`,
 		)
 		expect(execute.mock.calls.map((call) => call.slice(1))).toEqual([
 			[
@@ -178,4 +157,41 @@ describe("factory client", () => {
 		)
 		expect(execute).toHaveBeenCalledTimes(4)
 	})
+})
+
+it("uses guarded structured approval evidence and keeps omissions and policy refusals closed", async () => {
+	const guarded = { ...reply(selected), details: { ...reply(selected).details, outputGuard: { truncated: true } } }
+	const execute = vi
+		.fn()
+		.mockResolvedValueOnce(guarded)
+		.mockResolvedValueOnce({
+			content: [],
+			details: { ...guarded.details, mcpResult: { omitted: true, structuredContent: selected } },
+		})
+		.mockResolvedValueOnce({
+			content: [{ type: "text", text: "Action blocked." }],
+			details: { ...guarded.details, error: "blocked" },
+		})
+	const client = factoryClient(execute, createCommandContext())
+	expect((await client.get(row.id)).pending_approval?.id).toBe("visit-2")
+	await expect(client.get(row.id)).rejects.toThrow("output limit")
+	await expect(client.get(row.id)).rejects.toThrow("Action blocked.")
+})
+it("requests a single status-sorted list page", async () => {
+	const execute = vi.fn().mockResolvedValue(reply({ runs: [row], next_cursor: "next" }))
+	await factoryClient(execute, createCommandContext()).list()
+	expect(execute.mock.calls.map((c) => c.at(-1))).toEqual([{ sort_by: "status" }])
+})
+
+it("marks an old answer as already recorded with its original time", async () => {
+	const execute = vi.fn().mockResolvedValue(
+		reply({
+			run_id: row.id,
+			already_recorded: true,
+			answer: { decision: "approve", answered_by: "reviewer", answer_time: answerTime },
+		}),
+	)
+	expect(await factoryClient(execute, createCommandContext()).answer("approve", selected)).toBe(
+		`Already recorded approve by reviewer · ${shortTime(answerTime)}.`,
+	)
 })

@@ -17,7 +17,7 @@ const run = z.object({
 	status: line,
 	status_enum: z.string(),
 	update_time: line.optional(),
-	stage_progress: z.array(z.object({ stage: line, state: line, state_enum: z.string() })).optional(),
+	successor_run_id: line.optional(),
 })
 const page = z.object({ runs: z.array(run), next_cursor: z.string().optional() })
 const action = z.enum(["approve", "decline", "restart"])
@@ -29,6 +29,10 @@ const stop = z.object({
 })
 const detail = run.extend({
 	need: line,
+	visit_count: z.number().int().nonnegative().optional(),
+	history_count: z.number().int().nonnegative().optional(),
+	request_uri: line.optional(),
+	head_sha: line.optional(),
 	work_stages: z.array(line).optional(),
 	allowed_actions: z.array(z.object({ action: z.string(), next_stage: line.optional() })).transform((offers) =>
 		offers.flatMap((offer) => {
@@ -66,10 +70,10 @@ const detail = run.extend({
 	attempts: z.array(attempt).optional(),
 	has_files: z.boolean().optional(),
 	restart_of_run_id: line.optional(),
-	successor_run_id: line.optional(),
 })
 const failure = z.object({ message: line })
 const answerReceipt = z.object({
+	already_recorded: z.boolean().optional(),
 	run_id: z.string(),
 	answer: z.object({
 		decision: line,
@@ -111,31 +115,21 @@ export function factoryClient(callGateway: CallMcpGateway, ctx: ExtensionContext
 		const info = gatewayDetails.safeParse(result.details).data
 		if (info?.error === "server_not_found" || info?.error === "server_disabled") throw new Error(setupMessage)
 		const raw = info?.mcpResult
-		if (info?.outputGuard || raw?.omitted) throw new OutputLimitError()
 		if (info?.error || raw?.isError) {
 			const refusal =
-				failure.safeParse(raw?.structuredContent).data?.message ??
+				(raw?.isError && !raw.omitted ? failure.safeParse(raw.structuredContent).data?.message : undefined) ??
 				result.content.find((block) => block.type === "text")?.text
 			throw new Error(refusal ? safePanelText(refusal) : "The factory server could not complete the request.")
 		}
+		if (raw?.omitted || (info?.outputGuard && raw?.structuredContent == null)) throw new OutputLimitError()
 		const parsed = schema.safeParse(raw?.structuredContent)
 		if (!parsed.success) throw new Error("The factory server returned an unreadable result.")
 		return parsed.data
 	}
-	// Each row includes the whole flow. Reuse the smaller limit on subsequent pages.
-	let limit = 4
-	async function list(cursor = ""): Promise<z.infer<typeof page>> {
-		try {
-			return await call("list_runs", cursor ? { cursor, limit } : { limit }, page)
-		} catch (error) {
-			if (!(error instanceof OutputLimitError) || limit === 1) throw error
-			limit = Math.max(1, Math.floor(limit / 2))
-			return list(cursor)
-		}
-	}
 	return {
-		list,
-		get: (id: string) => call("get_run", { run_id: id }, detail),
+		list: () => call("list_runs", { sort_by: "status" }, page),
+		get: (id: string, visitOffset?: number) =>
+			call("get_run", visitOffset === undefined ? { run_id: id } : { run_id: id, visit_offset: visitOffset }, detail),
 		step: (id: string, visit: z.infer<typeof attempt>) =>
 			call("get_step", { run_id: id, stage: visit.stage, attempt: visit.attempt }, visitResult),
 		answer: async (choice: Action, selected: Detail, note = "") => {
@@ -155,7 +149,7 @@ export function factoryClient(callGateway: CallMcpGateway, ctx: ExtensionContext
 			const answer = receipt.answer
 			if (receipt.run_id !== selected.id || answer.decision !== choice)
 				throw new Error("Read the run to verify its recorded answer.")
-			const recorded = `Recorded ${answer.decision} by ${answer.answered_by} at ${shortTime(answer.answer_time)}.`
+			const recorded = `${receipt.already_recorded ? "Already recorded" : "Recorded"} ${answer.decision} by ${answer.answered_by} · ${shortTime(answer.answer_time)}.`
 			return answer.note ? `${recorded} Note: ${answer.note}` : recorded
 		},
 	}

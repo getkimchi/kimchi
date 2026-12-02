@@ -1,4 +1,4 @@
-import type { Detail } from "../../../../src/extensions/factories/client.js"
+import type { Detail } from "../factories/client.js"
 
 export function factoryRuns(now = new Date()): Detail[] {
 	const ago = (minutes: number) => new Date(now.getTime() - minutes * 60_000).toISOString()
@@ -29,7 +29,6 @@ export function factoryRuns(now = new Date()): Detail[] {
 			status_enum: `FACTORY_RUN_STATUS_${status.toUpperCase().replaceAll("-", "_")}`,
 			update_time: ago(minutes),
 			work_stages: work,
-			stage_progress: progress,
 			attempts: progress.filter((p) => visited.includes(p.stage)).map((p) => ({ ...p, attempt: 1 })),
 			history: [{ kind: "admitted", sentence: "Run admitted.", occur_time: ago(minutes + 4) }],
 			need: "",
@@ -58,7 +57,16 @@ export function factoryRuns(now = new Date()): Detail[] {
 		reason: "Stage ran out of tries.",
 		explanation: "The export still lacks a header.",
 	}
-	failed.attempts?.push({ stage: "verify", state: "failed", state_enum: "FACTORY_STAGE_STATE_FAILED", attempt: 2 })
+	failed.visit_count = 4
+	failed.attempts?.pop()
+	failed.attempts?.push({
+		visit_count: 2,
+		visit_index: 4,
+		stage: "verify",
+		state: "failed",
+		state_enum: "FACTORY_STAGE_STATE_FAILED",
+		attempt: 2,
+	})
 	failed.allowed_actions = [{ action: "restart" }]
 	const parent = run(4, "Refresh the sample palette", "", "failed", 26)
 	parent.stop = { stage: "", reason: "Run could not start." }
@@ -97,6 +105,8 @@ export function factoryRuns(now = new Date()): Detail[] {
 	ended.allowed_actions = [{ action: "restart" }]
 	const succeeded = run(1, "Publish the example release", "delivered", "succeeded", 61, "publish", "done")
 	succeeded.stop = { stage: "publish", reason: "Flow completed." }
+	succeeded.request_uri = "https://example.test/requests/1"
+	succeeded.head_sha = "9922aabb554433221100"
 	succeeded.history?.unshift({
 		kind: "merged",
 		sentence: "Request merged.",

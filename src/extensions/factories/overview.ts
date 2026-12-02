@@ -1,29 +1,26 @@
-import type { Theme } from "@earendil-works/pi-coding-agent"
+import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent"
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
-import { formatRelativeTime } from "../teleport/ui/sessions-table.js"
 import type { Detail, Run } from "./client.js"
 import { shortId } from "./results.js"
 
-const attention = [
-	"FACTORY_RUN_STATUS_WAITING_FOR_PERSON",
-	"FACTORY_RUN_STATUS_ENDED_NEEDING_A_PERSON",
-	"FACTORY_RUN_STATUS_FAILED",
-]
+type Group = { color: ThemeColor; priority?: number; waiting?: boolean }
+const groups: Record<string, Group> = {
+	FACTORY_RUN_STATUS_WAITING_FOR_PERSON: { color: "error", priority: 0, waiting: true },
+	FACTORY_RUN_STATUS_ENDED_NEEDING_A_PERSON: { color: "error", priority: 1 },
+	FACTORY_RUN_STATUS_FAILED: { color: "error", priority: 2 },
+	FACTORY_RUN_STATUS_RUNNING: { color: "warning" },
+	FACTORY_RUN_STATUS_SUCCEEDED: { color: "success" },
+}
+export function group(run: Run): Group {
+	return Object.hasOwn(groups, run.status_enum) ? groups[run.status_enum] : { color: "dim" }
+}
 
 export function priority(run: Run) {
-	const index = attention.indexOf(run.status_enum)
-	return index < 0 ? attention.length : index
+	return run.successor_run_id ? 3 : (group(run).priority ?? 3)
 }
 
 export function statusCell(theme: Theme, run: Run) {
-	const color = attention.includes(run.status_enum)
-		? "error"
-		: run.status_enum === "FACTORY_RUN_STATUS_RUNNING"
-			? "warning"
-			: run.status_enum === "FACTORY_RUN_STATUS_SUCCEEDED"
-				? "success"
-				: "dim"
-	return `${theme.fg(color, "●")} ${run.status}`
+	return `${theme.fg(group(run).color, "●")} ${run.status}`
 }
 
 function stageColor(code: string) {
@@ -41,17 +38,17 @@ function stageColor(code: string) {
 }
 
 function flowLine(theme: Theme, d: Detail, width: number) {
-	const work = new Set(d.work_stages)
-	const visited = new Map(d.attempts?.map((a) => [a.stage, a]))
-	const dots = (d.stage_progress ?? []).flatMap((p) => {
-		const code = (work.has(p.stage) && visited.get(p.stage)?.state_enum) || p.state_enum
-		const color = stageColor(code)
-		const reached = visited.has(p.stage) || color !== "dim" || code === "FACTORY_STAGE_STATE_SKIPPED"
-		if (!reached && !work.has(p.stage)) return []
-		const dot = p.stage === d.stage ? "◉" : reached ? "●" : "○"
-		return [theme.fg(color, dot)]
+	const visits = new Map(d.attempts?.map((v) => [v.stage, v]))
+	if (!d.stage && !visits.size) return ""
+	const stages = new Set([...(d.work_stages ?? []), ...visits.keys()])
+	if (d.stage) stages.add(d.stage)
+	const dots = Array.from(stages, (stage) => {
+		const current = stage === d.stage
+		const visit = visits.get(stage)
+		const color = visit?.state_enum ? stageColor(visit.state_enum) : current ? group(d).color : "dim"
+		return theme.fg(color, current ? "◉" : visit ? "●" : "○")
 	})
-	const name = d.stage || "No current stage"
+	const name = d.stage
 	const room = Math.max(1, width - visibleWidth(name) - 10)
 	const track = truncateToWidth(dots.join(dots.length * 2 - 1 <= room ? " " : ""), room, "…")
 	return `${theme.fg("muted", "Stage")}  ${track ? `${track}   ` : ""}${name}`
@@ -73,74 +70,46 @@ function twoLines(text: string, width: number) {
 	return lines.length > 2 ? [lines[0], truncateToWidth(lines.slice(1).join(" "), width, "…")] : lines
 }
 
-export function overview(theme: Theme, d: Detail, width: number) {
-	const title = d.title ? `${theme.fg("muted", d.task)}  ${theme.bold(d.title)}` : theme.bold(d.task)
-	const lines = twoLines(title, width)
+export function evidence(theme: Theme, d: Detail) {
 	const p = d.pending_approval
-	if (p) lines.push(...twoLines(`Review the request at ${p.stage}.`, width))
-	else if (d.stop) {
-		const s = d.stop
-		const origin = s.stage && `${s.stage}${s.attempt ? ` (attempt ${s.attempt})` : ""} · `
-		lines.push(...twoLines(`${origin}${s.reason}`, width))
-		if (s.explanation) lines.push(...twoLines(`Author  “${s.explanation}”`, width))
-	} else if (attention.includes(d.status_enum) && d.need) {
-		lines.push(...twoLines(d.need, width))
+	const situation: string[] = []
+	if (group(d).priority !== undefined) {
+		if (p) situation.push(d.need || `Review the request at ${p.stage}.`)
+		else if (d.stop) {
+			const s = d.stop
+			const origin = s.stage && `${s.stage}${s.attempt ? ` (visit ${s.attempt})` : ""} · `
+			situation.push(`${origin}${s.reason}`)
+			if (s.explanation) situation.push(`Author  “${s.explanation}”`)
+		} else if (d.need) situation.push(d.need)
 	}
-	lines.push(flowLine(theme, d, width))
-	const publication = p ? undefined : d.history?.find((e) => e.pull_request?.uri)
-	const uri = p ? p.merge_request_uri : publication?.pull_request?.uri
-	if (uri) lines.push(`${theme.fg("muted", "Request")}  ${uri}`)
-	if (p) {
-		const fact = checkSummary(p.checks)
-		lines.push(p.head_sha ? `${theme.fg("muted", "Commit")}  ${shortId(p.head_sha)}   ·   ${fact}` : fact)
-	} else if (publication?.head_sha) {
-		lines.push(`${theme.fg("muted", "Commit")}  ${shortId(publication.head_sha)}`)
-	} else {
-		const push = d.history?.find((e) => e.kind === "branch-pushed" && e.head_sha)
-		if (push?.head_sha) lines.push(`${theme.fg("muted", "Last push")}  ${shortId(push.head_sha)}`)
-	}
-	const links = [
-		d.restart_of_run_id && `Restart of ${shortId(d.restart_of_run_id)}`,
-		d.successor_run_id && `Restarted as ${shortId(d.successor_run_id)}`,
-	]
-	if (links.some(Boolean)) lines.push(links.filter(Boolean).join("   ·   "))
-	return lines
+	const facts: string[] = []
+	const uri = p ? p.merge_request_uri : d.request_uri
+	if (uri) facts.push(`${theme.fg("muted", "Request")}  ${uri}`)
+	const sha = p ? p.head_sha : d.head_sha
+	const commit = sha && `${theme.fg("muted", "Commit")}  ${shortId(sha)}`
+	const observation = p && checkSummary(p.checks)
+	if (commit || observation) facts.push([commit, observation].filter(Boolean).join("   ·   "))
+	return { situation, facts }
 }
 
-export function runTable(theme: Theme, rows: Run[], selected: number, inner: number) {
-	const gap = inner >= 90 ? "   " : "  "
-	const now = new Date()
-	const header = ["Issue", "Flow", "Stage", "Status", "Updated"]
-	const values = rows.map((r) => {
-		const changed = new Date(r.update_time ?? "")
-		return [
-			r.task,
-			r.flow || "—",
-			r.stage || "—",
-			statusCell(theme, r),
-			Number.isNaN(changed.getTime()) ? "—" : formatRelativeTime(changed, now),
-		]
-	})
-	const widths = header.map((label, i) => Math.max(label.length, ...values.map((v) => visibleWidth(v[i]))))
-	// Keep status and time legible while long issue, flow and stage names share the remaining space.
-	widths[3] = Math.min(widths[3], Math.max(6, Math.floor(inner / 2)))
-	const free = Math.max(3, inner - 2 - gap.length * 4 - widths[3] - widths[4])
-	const flexible = widths.slice(0, 3).map((w) => Math.min(w, free))
-	let used = flexible.reduce((a, b) => a + b, 0)
-	while (used > free) {
-		const i = flexible.indexOf(Math.max(...flexible))
-		flexible[i]--
-		used--
-	}
-	const extra = free - used
-	for (let i = 0; i < 3; i++) widths[i] = flexible[i] + Math.floor(extra / 3) + (i < extra % 3 ? 1 : 0)
-	const cells = (row: string[]) => row.map((v, i) => truncateToWidth(v, widths[i], "…", i < 4)).join(gap)
-	return [
-		theme.fg("muted", `  ${cells(header)}`),
-		...values.map((row, i) => {
-			if (i !== selected) return `  ${cells(row)}`
-			row[0] = theme.bold(row[0])
-			return theme.fg("accent", "› ") + cells(row)
-		}),
+export function overview(theme: Theme, d: Detail, width: number, rows: Run[] = []) {
+	const title = d.title ? `${theme.fg("muted", d.task)}  ${theme.bold(d.title)}` : theme.bold(d.task)
+	const { situation, facts } = evidence(theme, d)
+	const flow = flowLine(theme, d, width)
+	const lines = [
+		...twoLines(title, width),
+		...situation.flatMap((line) => twoLines(line, width)),
+		...(flow ? [flow] : []),
+		...facts,
 	]
+	const links: string[] = []
+	if (d.restart_of_run_id) links.push(`Restart of ${shortId(d.restart_of_run_id)}`)
+	if (d.successor_run_id) {
+		// A restart carries the original issue even when its successor is on another page.
+		const issue =
+			rows.find((r) => r.id === d.successor_run_id)?.task ?? (d.task !== d.id ? d.task : shortId(d.successor_run_id))
+		links.push(`Restarted as ${issue}`)
+	}
+	if (links.length) lines.push(links.join("   ·   "))
+	return lines
 }

@@ -1,9 +1,9 @@
 import { stripVTControlCharacters } from "node:util"
-import { visibleWidth } from "@earendil-works/pi-tui"
 import { expect, it } from "vitest"
-import { factoryRuns } from "../../../tests/e2e/tui/support/factory-runs.js"
+import { factoryRuns } from "../__mocks__/factory-runs.js"
 import { testTheme } from "../__mocks__/theme.js"
-import { overview, runTable } from "./overview.js"
+import { runTable } from "./list.js"
+import { overview, priority } from "./overview.js"
 
 it("colours each configured stage from its state and includes only reached outcomes", () => {
 	const [waiting, , ended] = factoryRuns()
@@ -40,25 +40,37 @@ it("keeps the submitted approval evidence separate from an earlier request or pu
 		pull_request: { uri: "https://example.test/requests/1" },
 	}
 	const summary = (d: typeof waiting) => stripVTControlCharacters(overview(testTheme, d, 74).join("\n"))
-	const current = summary({ ...waiting, history: [event] })
+	const current = summary({ ...waiting, request_uri: event.pull_request.uri, head_sha: event.head_sha, history: [] })
 	expect(current).toContain("requests/7")
 	expect(current).not.toContain("requests/1")
-	const missing = summary({ ...waiting, pending_approval: { id: "v", stage: "review" }, history: [event] })
+	const missing = summary({
+		...waiting,
+		pending_approval: { id: "v", stage: "review" },
+		request_uri: event.pull_request.uri,
+		head_sha: event.head_sha,
+		history: [],
+	})
 	expect(missing).not.toContain("requests/1")
 	expect(missing).not.toContain("9922aabb")
-	const previous = summary({ ...waiting, pending_approval: undefined, history: [event] })
+	const previous = summary({
+		...waiting,
+		pending_approval: undefined,
+		request_uri: event.pull_request.uri,
+		head_sha: event.head_sha,
+		history: [],
+	})
 	expect(previous).toContain("requests/1")
 	expect(previous).toContain("9922aabb")
 	expect(previous).not.toContain("ccddeeff")
 })
 
-it("keeps the change time and the full status readable at 80 columns", () => {
+it("omits an unreached strip and a successful terminal stop, and keeps a restarted failure red", () => {
 	const rows = factoryRuns()
-	const [head, ...lines] = runTable(testTheme, rows, 0, 74).map(stripVTControlCharacters)
-	expect(head).toMatch(/Issue +Flow +Stage +Status +Updated/)
-	expect(lines[0]).toMatch(/› TASK-7.*waiting-for-person +3m ago/)
-	expect(lines.some((l) => l.includes("ended-needing-a-person"))).toBe(true)
-	expect(lines.every((l) => visibleWidth(l) <= 74)).toBe(true)
-	const unknown = runTable(testTheme, [{ ...rows[0], update_time: undefined }], 0, 74)
-	expect(stripVTControlCharacters(unknown[1])).toMatch(/—$/)
+	const parent = overview(testTheme, rows[4], 74, rows).map(stripVTControlCharacters)
+	expect(parent).toContain("Restarted as TASK-4")
+	expect(priority(rows[4])).toBeGreaterThan(priority(rows[3]))
+	expect(parent.join(" ")).not.toContain("○")
+	const ended = overview(testTheme, rows[6], 74).map(stripVTControlCharacters)
+	expect(ended.join(" ")).not.toContain("Flow completed")
+	expect(runTable(testTheme, rows, 4, 74)[5]).toContain(testTheme.fg("error", "●"))
 })
