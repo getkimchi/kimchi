@@ -1,6 +1,7 @@
 import { basename } from "node:path"
 import { readGitToken } from "../../../config.js"
 import { authenticateWorkspace } from "../../../sandbox/cloud/auth.js"
+import { waitForWorkspaceReady } from "../../../sandbox/cloud/readiness.js"
 import { RemoteAuthError, type WorkspaceCredentials } from "../../../sandbox/cloud/types.js"
 import { getGitRemoteHost } from "../../../sandbox/git-credentials.js"
 import { WorkerClient } from "../../../sandbox/worker/client.js"
@@ -11,7 +12,7 @@ import { buildProxyCommand } from "../provisioning/proxy-command.js"
 import { buildSshProxyEnv } from "../provisioning/sandbox-ssh.js"
 import type { TeleportContext } from "../types.js"
 import { type HandoffTui, runChildWithTTYHandoff as runChildWithTTYHandoffImpl } from "../ui/tty-handoff.js"
-import { authFailureMessage, info, refuse, status, warn } from "./errors.js"
+import { authFailureMessage, info, readyFailureMessage, refuse, status, warn } from "./errors.js"
 import { resolveWorkspaceRef } from "./workspace-ref.js"
 
 type RunChildFn = typeof runChildWithTTYHandoffImpl
@@ -23,6 +24,8 @@ export interface RunTerminalInternals {
 
 const USAGE_HINT = "Usage: /terminal <workspace>"
 const INTERACTIVE_ONLY = "/terminal needs the interactive terminal."
+// ssh's own failures (connection, auth, proxy) exit 255; a remote shell's code passes through.
+const SSH_ERROR_EXIT = 255
 
 export async function runTerminal(
 	rawArgs: string,
@@ -75,6 +78,21 @@ export async function runTerminal(
 		}
 		refuse(ctx, authFailureMessage(err))
 	}
+
+	// Auth resumes a hibernated workspace but does not wait for it, and ssh fails until it is up.
+	status(ctx, "Waiting for the sandbox…")
+	try {
+		await waitForWorkspaceReady({
+			wsUrl: creds.wsUrl,
+			connectToken: creds.connectToken,
+			signal: ctx.signal,
+			onTick: ({ elapsedMs, lastError }) => {
+				if (lastError) status(ctx, `Waking the sandbox… ${Math.round(elapsedMs / 1000)}s`)
+			},
+		})
+	} catch (err) {
+		refuse(ctx, readyFailureMessage(err))
+	}
 	status(ctx, undefined)
 
 	const gitHost = await getGitRemoteHost(ctx.cwd)
@@ -116,6 +134,9 @@ export async function runTerminal(
 			// No abort signal: it belongs to the agent turn, and ending a turn
 			// must not close the user's shell.
 			tui,
+			// ssh prints why it failed on the child screen, which closes when ssh exits.
+			holdScreen: (exitCode) =>
+				exitCode === SSH_ERROR_EXIT ? "ssh failed. Press any key to return to Kimchi." : undefined,
 		})
 	} catch (err) {
 		refuse(ctx, `Failed to launch ssh: ${err instanceof Error ? err.message : String(err)}`)

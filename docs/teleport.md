@@ -152,12 +152,14 @@ Open a raw SSH shell into a workspace. This bypasses the PTY overlay and gives y
 
 **What it does:**
 
-1. Authenticates the workspace.
-2. Propagates saved git credentials if available.
-3. Hands off your TTY to an `ssh` process connected to the sandbox.
+1. Authenticates the workspace. This wakes a hibernated workspace.
+2. Waits until the workspace is ready. While it wakes, the status line shows `Waking the sandbox… Ns`.
+3. Propagates saved git credentials if available.
+4. Hands off your TTY to an `ssh` process connected to the sandbox.
 
 - Kimchi pauses its own screen while ssh runs. When you leave ssh, Kimchi restores its screen. In fullscreen mode you get the fullscreen view back. In regular mode the chat transcript stays in the scrollback.
-- `/terminal` works only in the interactive TUI. In ACP, print, json and rpc modes it refuses with `/terminal needs the interactive terminal.`
+- `/terminal` works only in the interactive TUI. In ACP, print, json and rpc modes it refuses with `/terminal needs the interactive terminal.` In print and json modes the message goes to stderr.
+- If ssh itself fails (exit code 255), Kimchi keeps ssh's screen open so you can read the error. Press any key to return to Kimchi.
 - If this kimchi build cannot reach its own screen, `/terminal` refuses and lists what is missing. Update kimchi to fix it.
 - The agent can keep working while ssh runs. When the agent's turn ends or is cancelled, your ssh session stays open.
 - If Kimchi cannot pause its screen, it does not start ssh and shows `Failed to launch ssh: Could not pause the Kimchi screen: …`.

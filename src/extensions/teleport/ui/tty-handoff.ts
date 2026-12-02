@@ -5,12 +5,20 @@ export type SpawnLike = (command: string, args: readonly string[], options: Spaw
 
 export type HandoffTui = Pick<TUI, "stop" | "start" | "renderNow">
 
+export type KeyInput = Pick<
+	NodeJS.ReadStream,
+	"isTTY" | "isRaw" | "readableEnded" | "setRawMode" | "resume" | "pause" | "on" | "off"
+>
+
 export interface RunChildOptions {
 	cmd: string
 	args: string[]
 	env?: NodeJS.ProcessEnv
 	tui: HandoffTui
+	/** Text to show on the child screen before leaving it, for exit codes whose output the user must read. */
+	holdScreen?: (exitCode: number) => string | undefined
 	_spawn?: SpawnLike
+	_stdin?: KeyInput
 }
 
 // Separate screen for the child. In pi-tui 1.3.0, stop({ preserveScreen: true })
@@ -66,7 +74,7 @@ export async function runChildWithTTYHandoff(opts: RunChildOptions): Promise<num
 	}
 
 	try {
-		return await new Promise<number>((resolve, reject) => {
+		const exitCode = await new Promise<number>((resolve, reject) => {
 			const child = spawner(opts.cmd, opts.args, {
 				stdio: "inherit",
 				env: opts.env ?? process.env,
@@ -74,6 +82,9 @@ export async function runChildWithTTYHandoff(opts: RunChildOptions): Promise<num
 			child.on("exit", (code, signal) => resolve(code ?? (signal ? 128 : 0)))
 			child.on("error", reject)
 		})
+		const notice = opts.holdScreen?.(exitCode)
+		if (notice) await waitForKey(opts._stdin ?? process.stdin, notice, realStdoutWrite)
+		return exitCode
 	} finally {
 		try {
 			;(process.stdout as { write: typeof process.stdout.write }).write = realStdoutWrite
@@ -87,6 +98,36 @@ export async function runChildWithTTYHandoff(opts: RunChildOptions): Promise<num
 			// best-effort
 		}
 		resumeTui(opts.tui)
+	}
+}
+
+// Raw mode so that any key, Ctrl-C included, only returns to Kimchi and sends no signal.
+async function waitForKey(input: KeyInput, notice: string, write: (text: string) => boolean): Promise<void> {
+	// No key can arrive on a closed or non-terminal input.
+	if (!input.isTTY || input.readableEnded) return
+	const wasRaw = input.isRaw
+	try {
+		write(`\r\n${notice}`)
+		input.setRawMode(true)
+		input.resume()
+		await new Promise<void>((resolve) => {
+			const done = () => {
+				input.off("data", done)
+				input.off("end", done)
+				resolve()
+			}
+			input.on("data", done)
+			input.on("end", done)
+		})
+	} catch {
+		// best-effort: the TUI comes back either way
+	} finally {
+		try {
+			input.pause()
+			input.setRawMode(wasRaw)
+		} catch {
+			// best-effort
+		}
 	}
 }
 

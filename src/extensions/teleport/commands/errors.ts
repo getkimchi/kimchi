@@ -1,4 +1,5 @@
 import { RemoteQuotaError } from "../../../sandbox/cloud/types.js"
+import { notifyUser } from "../../../utils/notify-user.js"
 import { STATUS_KEY, type TeleportContext } from "../types.js"
 
 export class TeleportRefusal extends Error {
@@ -10,7 +11,7 @@ export class TeleportRefusal extends Error {
 
 export function refuse(ctx: TeleportContext, message: string): never {
 	ctx.ui.setStatus(STATUS_KEY, undefined)
-	ctx.ui.notify(message, "error")
+	notifyUser(ctx, message, "error")
 	throw new TeleportRefusal(message)
 }
 
@@ -25,12 +26,17 @@ export function authFailureMessage(err: unknown): string {
 	return `Authentication failed: ${err instanceof Error ? err.message : String(err)}`
 }
 
+/** Message shown when waitForWorkspaceReady() throws. */
+export function readyFailureMessage(err: unknown): string {
+	return `Sandbox never became ready: ${err instanceof Error ? err.message : String(err)}`
+}
+
 export function warn(ctx: TeleportContext, message: string) {
-	ctx.ui.notify(message, "warning")
+	notifyUser(ctx, message, "warning")
 }
 
 export function info(ctx: TeleportContext, message: string) {
-	ctx.ui.notify(message, "info")
+	notifyUser(ctx, message, "info")
 }
 
 export function status(ctx: TeleportContext, text: string | undefined) {

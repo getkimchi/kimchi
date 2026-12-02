@@ -15,6 +15,8 @@ function makeCtx(): TeleportContext & {
 		endpoint: undefined,
 		cwd: "/work",
 		signal: undefined,
+		mode: "tui",
+		hasUI: true,
 		ui: ui as unknown as TeleportContext["ui"],
 	} as TeleportContext & { ui: typeof ui }
 }

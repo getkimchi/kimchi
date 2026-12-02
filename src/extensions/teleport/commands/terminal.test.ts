@@ -12,6 +12,7 @@ const {
 	getTuiMock,
 	getSideChatHostMock,
 	missingHarnessMembersMock,
+	waitReadyMock,
 } = vi.hoisted(() => ({
 	authMock: vi.fn(),
 	getGitRemoteHostMock: vi.fn(),
@@ -23,9 +24,11 @@ const {
 	getTuiMock: vi.fn(),
 	getSideChatHostMock: vi.fn(),
 	missingHarnessMembersMock: vi.fn(() => [] as string[]),
+	waitReadyMock: vi.fn(),
 }))
 
 vi.mock("../../../sandbox/cloud/auth.js", () => ({ authenticateWorkspace: authMock }))
+vi.mock("../../../sandbox/cloud/readiness.js", () => ({ waitForWorkspaceReady: waitReadyMock }))
 vi.mock("../../../sandbox/cloud/keys.js", () => ({ verifyApiKey: verifyApiKeyMock }))
 vi.mock("../../../sandbox/cloud/workspaces.js", () => ({ listWorkspaces: listWorkspacesMock }))
 vi.mock("../../../sandbox/git-credentials.js", () => ({ getGitRemoteHost: getGitRemoteHostMock }))
@@ -113,6 +116,7 @@ function makeCtx(over: Partial<TeleportContext> = {}): {
 		ui,
 		signal: undefined,
 		mode: "tui",
+		hasUI: true,
 		...over,
 	}
 	return { ctx, ui }
@@ -130,6 +134,7 @@ beforeEach(() => {
 	getTuiMock.mockReset().mockReturnValue(liveTui)
 	getSideChatHostMock.mockReset()
 	missingHarnessMembersMock.mockReset().mockReturnValue([])
+	waitReadyMock.mockReset().mockResolvedValue(undefined)
 })
 
 describe("runTerminal", () => {
@@ -399,5 +404,93 @@ describe("TUI lookup through the side-chat host", () => {
 		expect(authMock).not.toHaveBeenCalled()
 		expect(listWorkspacesMock).not.toHaveBeenCalled()
 		expect(runChild).not.toHaveBeenCalled()
+	})
+})
+
+describe("waiting for a waking workspace", () => {
+	const ID = "33333333-3333-4333-8333-333333333333"
+
+	it("waits for the workspace after auth and before git setup and ssh", async () => {
+		const order: string[] = []
+		authMock.mockImplementation(async () => {
+			order.push("auth")
+			return CREDS
+		})
+		waitReadyMock.mockImplementation(async () => {
+			order.push("ready")
+		})
+		getGitRemoteHostMock.mockResolvedValue("github.com")
+		readGitTokenMock.mockReturnValue("ghp_x")
+		provisionGitCredentialMock.mockImplementation(async () => {
+			order.push("git")
+		})
+		const runChild = vi.fn(async () => {
+			order.push("ssh")
+			return 0
+		})
+		const controller = new AbortController()
+		const { ctx } = makeCtx({ signal: controller.signal })
+
+		await runTerminal(ID, ctx, { _runChildWithTTYHandoff: runChild })
+
+		expect(order).toEqual(["auth", "ready", "git", "ssh"])
+		expect(waitReadyMock).toHaveBeenCalledWith(
+			expect.objectContaining({ wsUrl: CREDS.wsUrl, connectToken: CREDS.connectToken, signal: controller.signal }),
+		)
+	})
+
+	it("shows the waiting status, then clears it before ssh", async () => {
+		const { ctx, ui } = makeCtx()
+		const runChild = vi.fn(async () => {
+			expect(ui.setStatus).toHaveBeenLastCalledWith("teleport", undefined)
+			return 0
+		})
+
+		await runTerminal(ID, ctx, { _runChildWithTTYHandoff: runChild })
+
+		expect(ui.setStatus).toHaveBeenCalledWith("teleport", "Waiting for the sandbox…")
+		expect(runChild).toHaveBeenCalledOnce()
+	})
+
+	it("shows waking progress only while the probe fails", async () => {
+		waitReadyMock.mockImplementation(async ({ onTick }) => {
+			onTick({ elapsedMs: 0 })
+			onTick({ elapsedMs: 3_400, lastError: "HTTP 503" })
+		})
+		const { ctx, ui } = makeCtx()
+
+		await runTerminal(ID, ctx, { _runChildWithTTYHandoff: vi.fn().mockResolvedValue(0) })
+
+		const texts = ui.setStatus.mock.calls.map((call) => call[1])
+		expect(texts).toContain("Waking the sandbox… 3s")
+		expect(texts.filter((text) => typeof text === "string" && text.startsWith("Waking"))).toHaveLength(1)
+	})
+
+	it("refuses and does not start ssh when the workspace never becomes ready", async () => {
+		waitReadyMock.mockRejectedValue(new Error("Workspace did not become ready within 600s (last probe: HTTP 503)"))
+		const { ctx, ui } = makeCtx()
+		const runChild = vi.fn().mockResolvedValue(0)
+
+		await expect(runTerminal(ID, ctx, { _runChildWithTTYHandoff: runChild })).rejects.toBeInstanceOf(TeleportRefusal)
+		expect(ui.notify).toHaveBeenCalledWith(
+			"Sandbox never became ready: Workspace did not become ready within 600s (last probe: HTTP 503)",
+			"error",
+		)
+		expect(ui.setStatus).toHaveBeenLastCalledWith("teleport", undefined)
+		expect(provisionGitCredentialMock).not.toHaveBeenCalled()
+		expect(runChild).not.toHaveBeenCalled()
+	})
+})
+
+describe("keeping ssh errors on screen", () => {
+	it("holds the screen only for ssh's own failure code 255", async () => {
+		const { ctx } = makeCtx()
+		const runChild = vi.fn().mockResolvedValue(0)
+
+		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, { _runChildWithTTYHandoff: runChild })
+
+		const { holdScreen } = runChild.mock.calls[0][0]
+		expect(holdScreen(255)).toBe("ssh failed. Press any key to return to Kimchi.")
+		for (const code of [0, 1, 2, 128, 130, 143]) expect(holdScreen(code)).toBeUndefined()
 	})
 })

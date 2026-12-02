@@ -2,7 +2,7 @@ import type { ChildProcess } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { type Terminal, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { type HandoffTui, runChildWithTTYHandoff, type SpawnLike } from "./tty-handoff.js"
+import { type HandoffTui, type KeyInput, runChildWithTTYHandoff, type SpawnLike } from "./tty-handoff.js"
 
 const CHILD_ENTRY = "\x1b[?1049h\x1b[?25h\x1b[0m\x1b[H"
 const CHILD_EXIT = "\x1b[?1049l"
@@ -278,6 +278,137 @@ describe("runChildWithTTYHandoff", () => {
 		process.stderr.write("stderr-after")
 		expect(log.at(-1)).toBe("write:stdout-after")
 		expect(stderrWrites).toEqual(["stderr-after"])
+	})
+})
+
+function makeStdin(over: { isTTY?: boolean; readableEnded?: boolean; setRawModeThrows?: boolean } = {}) {
+	const stdin = Object.assign(new EventEmitter(), {
+		isTTY: over.isTTY ?? true,
+		isRaw: false,
+		readableEnded: over.readableEnded ?? false,
+		setRawMode: vi.fn((raw: boolean) => {
+			log.push(`raw:${raw}`)
+			if (over.setRawModeThrows) throw new Error("raw failed")
+			return stdin
+		}),
+		resume: vi.fn(() => {
+			log.push("resume")
+			return stdin
+		}),
+		pause: vi.fn(() => {
+			log.push("pause")
+			return stdin
+		}),
+	})
+	return stdin
+}
+
+const HOLD = "ssh failed. Press any key."
+
+function startHeldHandoff(
+	stdin: ReturnType<typeof makeStdin>,
+	holdScreen = vi.fn((code: number) => (code === 255 ? HOLD : undefined)),
+) {
+	const { child, spawnChild } = makeSpawn()
+	const result = runChildWithTTYHandoff({
+		cmd: "ssh",
+		args: [],
+		tui: makeTui(),
+		holdScreen,
+		_spawn: spawnChild,
+		_stdin: stdin as unknown as KeyInput,
+	})
+	return { child, result, holdScreen }
+}
+
+describe("holding the child screen after exit", () => {
+	it("shows the notice and leaves the child screen only after a key", async () => {
+		const stdin = makeStdin()
+		const { child, result } = startHeldHandoff(stdin)
+		child.emit("exit", 255, null)
+		await vi.waitFor(() => expect(stdin.listenerCount("data")).toBe(1))
+		expect(log).not.toContain(`write:${CHILD_EXIT}`)
+
+		stdin.emit("data", "x")
+
+		await expect(result).resolves.toBe(255)
+		expect(log).toEqual([
+			'stop:{"preserveScreen":true}',
+			`write:${CHILD_ENTRY}`,
+			"spawn",
+			`write:\r\n${HOLD}`,
+			"raw:true",
+			"resume",
+			"pause",
+			"raw:false",
+			`write:${CHILD_EXIT}`,
+			"start",
+			"render",
+		])
+		expect(stdin.listenerCount("data")).toBe(0)
+		expect(stdin.listenerCount("end")).toBe(0)
+	})
+
+	it("returns when the input ends instead of sending a key", async () => {
+		const stdin = makeStdin()
+		const { child, result } = startHeldHandoff(stdin)
+		child.emit("exit", 255, null)
+		await vi.waitFor(() => expect(stdin.listenerCount("end")).toBe(1))
+
+		stdin.emit("end")
+
+		await expect(result).resolves.toBe(255)
+		expect(log.slice(-3)).toEqual([`write:${CHILD_EXIT}`, "start", "render"])
+	})
+
+	it("does not hold when the hold callback returns nothing", async () => {
+		const stdin = makeStdin()
+		const { child, result, holdScreen } = startHeldHandoff(stdin)
+		child.emit("exit", 0, null)
+
+		await expect(result).resolves.toBe(0)
+		expect(holdScreen).toHaveBeenCalledWith(0)
+		expect(log).toEqual(FULL_LIFECYCLE)
+	})
+
+	it("passes the signal exit code to the hold callback", async () => {
+		const stdin = makeStdin()
+		const { child, result, holdScreen } = startHeldHandoff(stdin)
+		child.emit("exit", null, "SIGTERM")
+
+		await expect(result).resolves.toBe(128)
+		expect(holdScreen).toHaveBeenCalledWith(128)
+	})
+
+	it.each([
+		["the input is not a terminal", { isTTY: false }],
+		["the input has already ended", { readableEnded: true }],
+	])("does not wait when %s", async (_name, over) => {
+		const stdin = makeStdin(over)
+		const { child, result } = startHeldHandoff(stdin)
+		child.emit("exit", 255, null)
+
+		await expect(result).resolves.toBe(255)
+		expect(log).toEqual(FULL_LIFECYCLE)
+	})
+
+	it("still restarts the TUI when raw mode cannot be set", async () => {
+		const stdin = makeStdin({ setRawModeThrows: true })
+		const { child, result } = startHeldHandoff(stdin)
+		child.emit("exit", 255, null)
+
+		await expect(result).resolves.toBe(255)
+		expect(log.slice(-3)).toEqual([`write:${CHILD_EXIT}`, "start", "render"])
+		expect(stdin.listenerCount("data")).toBe(0)
+	})
+
+	it("does not ask about holding when the spawn fails", async () => {
+		const stdin = makeStdin()
+		const { child, result, holdScreen } = startHeldHandoff(stdin)
+		child.emit("error", new Error("spawn failed"))
+
+		await expect(result).rejects.toThrow("spawn failed")
+		expect(holdScreen).not.toHaveBeenCalled()
 	})
 })
 

@@ -108,7 +108,11 @@ describe("teleportExtension", () => {
 		)
 	})
 
-	it.each(["tui", "rpc"] as const)("passes the %s run mode to /terminal", async (mode) => {
+	it.each([
+		["tui", true],
+		["rpc", true],
+		["print", false],
+	] as const)("passes the %s run mode and its UI presence to /terminal", async (mode, hasUI) => {
 		const pi = makePi()
 		teleportExtension(pi)
 		const calls = (pi.registerCommand as ReturnType<typeof vi.fn>).mock.calls
@@ -116,8 +120,26 @@ describe("teleportExtension", () => {
 			handler: (args: string, ctx: ReturnType<typeof createCommandContext>) => Promise<void>
 		}
 
-		await terminal.handler("ws", { ...createCommandContext(), mode })
+		await terminal.handler("ws", { ...createCommandContext(), mode, hasUI })
 
-		expect(runTerminal).toHaveBeenCalledWith("ws", expect.objectContaining({ mode }))
+		expect(runTerminal).toHaveBeenCalledWith("ws", expect.objectContaining({ mode, hasUI }))
+	})
+
+	it("prints an unexpected command error to stderr when there is no UI", async () => {
+		vi.mocked(runTerminal).mockRejectedValueOnce(new Error("boom"))
+		const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+		const pi = makePi()
+		teleportExtension(pi)
+		const calls = (pi.registerCommand as ReturnType<typeof vi.fn>).mock.calls
+		const terminal = calls.find(([name]) => name === "terminal")?.[1] as {
+			handler: (args: string, ctx: ReturnType<typeof createCommandContext>) => Promise<void>
+		}
+		const ctx = { ...createCommandContext(), mode: "print" as const, hasUI: false }
+
+		await terminal.handler("ws", ctx)
+
+		expect(consoleError).toHaveBeenCalledWith("boom")
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		consoleError.mockRestore()
 	})
 })

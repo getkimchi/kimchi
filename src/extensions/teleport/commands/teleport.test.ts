@@ -234,6 +234,7 @@ function makeCtx(over: Partial<TeleportContext> = {}): {
 		ui,
 		signal: undefined,
 		mode: "tui",
+		hasUI: true,
 		...over,
 	}
 	return { ctx, ui }

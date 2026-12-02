@@ -86,6 +86,7 @@ function makeCtx(): { ctx: TeleportContext; ui: ReturnType<typeof makeUi> } {
 		ui,
 		signal: undefined,
 		mode: "tui",
+		hasUI: true,
 	}
 	return { ctx, ui }
 }
