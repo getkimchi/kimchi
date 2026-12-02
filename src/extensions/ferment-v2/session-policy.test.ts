@@ -3,13 +3,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { resetOrgPolicyForTests } from "../../org-policy.js"
-import { setResourceOverride } from "../../resources/store.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
-import { isFermentV2LoadedAndEnabled, resetFermentV2LoadedForTests } from "./availability.js"
-import { FERMENT_V2_RESOURCE_ID } from "./constants.js"
+import { isFermentV2Loaded, resetFermentV2LoadedForTests } from "./availability.js"
 import fermentV2Extension from "./index.js"
 import { isFermentPermitted, setFermentPermitted } from "./session-policy.js"
-import { fermentStubExtension } from "./stub.js"
 
 const acpHost = vi.hoisted(() => ({ value: false }))
 vi.mock("../../modes/acp/state.js", async (importOriginal) => ({
@@ -66,7 +63,7 @@ describe("Ferment over ACP", () => {
 		fermentV2Extension(harness.api)
 		expect(harness.registerCommand).not.toHaveBeenCalled()
 		expect(harness.registerTool).not.toHaveBeenCalled()
-		expect(isFermentV2LoadedAndEnabled()).toBe(false)
+		expect(isFermentV2Loaded()).toBe(false)
 	})
 
 	it("loads for a client that opted in", () => {
@@ -76,25 +73,6 @@ describe("Ferment over ACP", () => {
 		fermentV2Extension(harness.api)
 		expect(harness.getRegisteredCommand("ferment")).toBeDefined()
 		expect(harness.registerTool).toHaveBeenCalled()
-		expect(isFermentV2LoadedAndEnabled()).toBe(true)
-	})
-
-	// The user chose "plain prompt": without the opt-in `/ferment` reaches the
-	// model as text, the same as other opt-in commands such as /pr-watch.
-	it("does not register the stub for a client that did not opt in", () => {
-		acpHost.value = true
-		setResourceOverride(FERMENT_V2_RESOURCE_ID, false)
-		const harness = createExtensionApi()
-		fermentStubExtension(harness.api)
-		expect(harness.registerCommand).not.toHaveBeenCalled()
-	})
-
-	it("registers the stub for a client that opted in while Ferment is off", () => {
-		acpHost.value = true
-		setFermentPermitted(true)
-		setResourceOverride(FERMENT_V2_RESOURCE_ID, false)
-		const harness = createExtensionApi()
-		fermentStubExtension(harness.api)
-		expect(harness.getRegisteredCommand("ferment")).toBeDefined()
+		expect(isFermentV2Loaded()).toBe(true)
 	})
 })

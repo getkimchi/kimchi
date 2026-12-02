@@ -270,9 +270,9 @@ Ferment continues work in turns that no prompt starts, so it also needs `backgro
 
 The agent advertises `ferment: true` in `agentCapabilities._meta["kimchi.dev"]` so clients can detect the gate.
 
-With the opt-in, Ferment behaves as described above. The palette lists `/ferment` when Ferment loaded at startup and is still on. Replies to `/ferment` commands are also sent as agent text, so clients that do not render `pi_notify` still see them.
+With the opt-in, Ferment behaves as described above. The palette lists `/ferment` when Ferment loaded at startup. Turning `extensions.ferment` off applies after restart, so the palette keeps `/ferment` until then. Replies to `/ferment` commands arrive as `pi_notify`.
 
-Without the opt-in, Ferment does not load. There is no `/ferment` command, its stub, or its tools. A typed `/ferment ...` goes to the model as an ordinary prompt, like other opt-in commands such as `/pr-watch`. Approving a plan with **Execute** runs it as a plain turn, without a notice.
+Without the opt-in, Ferment does not load. There is no `/ferment` command and no Ferment tools. A typed `/ferment ...` goes to the model as an ordinary prompt, like other opt-in commands such as `/pr-watch`. Approving a plan with **Execute** runs it as a plain turn, without a notice.
 
 Legacy Ferment (V1) never loads over ACP, with or without the opt-in and even when `extensions.ferment-legacy` is on. Over ACP, the hint for a legacy word such as `/ferment list` says that legacy Ferment is not available in this client.
 

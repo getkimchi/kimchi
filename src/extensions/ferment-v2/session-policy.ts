@@ -8,7 +8,7 @@ export function setFermentPermitted(permitted: boolean): void {
 	fermentPermitted = permitted
 }
 
-/** Gates `/ferment`, its stub, and its plan executor. Always true outside ACP. */
+/** Gates `/ferment` and its plan executor. Always true outside ACP. */
 export function isFermentPermitted(): boolean {
 	return !isAcpSessionHost() || fermentPermitted
 }

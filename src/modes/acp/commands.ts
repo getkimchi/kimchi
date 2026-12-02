@@ -2,7 +2,7 @@ import type { AvailableCommand } from "@agentclientprotocol/sdk/unstable"
 import type { AgentSession, ResourceLoader } from "@earendil-works/pi-coding-agent"
 
 import { isExperimentalFeaturesEnabled } from "../../extensions/experimental.js"
-import { isFermentV2LoadedAndEnabled } from "../../extensions/ferment-v2/availability.js"
+import { isFermentV2Loaded } from "../../extensions/ferment-v2/availability.js"
 import { FERMENT_V2_COMMAND_NAME } from "../../extensions/ferment-v2/constants.js"
 import { SLASH_COMMANDS } from "../../extensions/slash-commands.js"
 import {
@@ -125,8 +125,8 @@ export function composeAvailableCommands(
 		),
 		// The palette is not built from registered commands. Ferment loads only
 		// when it was on at startup and the client opted in, so this covers both
-		// gates. The `/ferment` stub (Ferment off) is not listed.
-		...(isFermentV2LoadedAndEnabled() ? [FERMENT_AVAILABLE_COMMAND] : []),
+		// gates. A later setting change applies after restart.
+		...(isFermentV2Loaded() ? [FERMENT_AVAILABLE_COMMAND] : []),
 		...buildSkillAvailableCommands(Array.from(skillCommands.values())),
 	]
 }

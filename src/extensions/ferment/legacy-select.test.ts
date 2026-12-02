@@ -1,18 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { populateCliArgs } from "../../cli-args.js"
-import { createCommandContext, createContext } from "../__mocks__/context.js"
+import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import permissionsExtension from "../permissions/index.js"
 import { clearPermissionModeEnv, getPermissionMode } from "../permissions/mode-controller.js"
 import { hasActiveFerment } from "./state.js"
 
 const isFermentLegacyEnabledMock = vi.hoisted(() => vi.fn<() => boolean>())
-const fermentLegacyNotLoadedMessageMock = vi.hoisted(() => vi.fn<(subject: string) => string>())
 const markFermentLegacyLoadedSpy = vi.hoisted(() => vi.fn<() => void>())
 vi.mock("./resource.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./resource.js")>()),
 	isFermentLegacyEnabled: isFermentLegacyEnabledMock,
-	fermentLegacyNotLoadedMessage: fermentLegacyNotLoadedMessageMock,
 	markFermentLegacyLoaded: markFermentLegacyLoadedSpy,
 }))
 
@@ -23,85 +21,33 @@ vi.mock("../../modes/acp/state.js", async (importOriginal) => ({
 }))
 
 import fermentExtension from "./index.js"
-import { fermentLegacyStubExtension, selectFermentLegacyExtension } from "./legacy-stub.js"
+import { fermentLegacyOffExtension, selectFermentLegacyExtension } from "./legacy-select.js"
 
 describe("selectFermentLegacyExtension", () => {
 	beforeEach(() => {
 		isFermentLegacyEnabledMock.mockReset()
 	})
 
-	it("picks V1 when legacy is on at startup, so the stub does not take its name", () => {
+	it("picks V1 when legacy is on at startup", () => {
 		isFermentLegacyEnabledMock.mockReturnValue(true)
 		expect(selectFermentLegacyExtension()).toBe(fermentExtension)
 	})
 
-	// Regression: with legacy off nothing owned /ferment-legacy, so the text
-	// went to the model as a prompt.
-	it("picks the stub when legacy is off at startup", () => {
+	it("picks the off extension when legacy is off at startup", () => {
 		isFermentLegacyEnabledMock.mockReturnValue(false)
-		expect(selectFermentLegacyExtension()).toBe(fermentLegacyStubExtension)
-	})
-})
-
-describe("fermentLegacyStubExtension", () => {
-	let consoleWarn: ReturnType<typeof vi.spyOn>
-
-	beforeEach(() => {
-		fermentLegacyNotLoadedMessageMock.mockReset()
-		fermentLegacyNotLoadedMessageMock.mockImplementation((subject) => `${subject} is not loaded.`)
-		consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {})
+		expect(selectFermentLegacyExtension()).toBe(fermentLegacyOffExtension)
 	})
 
-	afterEach(() => {
-		consoleWarn.mockRestore()
-	})
-
-	function setup() {
+	// With legacy off, /ferment-legacy is not a command, the same as any unknown name.
+	it("the off extension registers no command and no tool", () => {
 		const harness = createExtensionApi()
-		fermentLegacyStubExtension(harness.api)
-		return { harness, command: harness.getRegisteredCommand("ferment-legacy") }
-	}
-
-	it("registers only the /ferment-legacy command", () => {
-		const { harness, command } = setup()
-		expect(harness.registerCommand).toHaveBeenCalledTimes(1)
-		expect(command.description).toBe("Legacy Ferment (V1) is not loaded. Run it to see how to turn it on.")
+		fermentLegacyOffExtension(harness.api)
+		expect(harness.registerCommand).not.toHaveBeenCalled()
 		expect(harness.registerTool).not.toHaveBeenCalled()
 	})
-
-	it("shows the not-loaded message as a warning and sends nothing to the model", async () => {
-		const { harness, command } = setup()
-		const ctx = createCommandContext()
-		await command.handler("", ctx)
-		expect(fermentLegacyNotLoadedMessageMock).toHaveBeenCalledWith("/ferment-legacy")
-		expect(ctx.ui.notify).toHaveBeenCalledWith("/ferment-legacy is not loaded.", "warning")
-		expect(harness.sendMessage).not.toHaveBeenCalled()
-	})
-
-	it.each([
-		"list",
-		'new "Name"',
-		"switch abc",
-		"  exit  ",
-	])("ignores the arguments in /ferment-legacy %s", async (args) => {
-		const { harness, command } = setup()
-		const ctx = createCommandContext()
-		await command.handler(args, ctx)
-		expect(fermentLegacyNotLoadedMessageMock).toHaveBeenCalledWith("/ferment-legacy")
-		expect(ctx.ui.notify).toHaveBeenCalledWith("/ferment-legacy is not loaded.", "warning")
-		expect(harness.sendMessage).not.toHaveBeenCalled()
-	})
-
-	it("prints the message to stderr when there is no UI, as in print mode", async () => {
-		const { command } = setup()
-		const ctx = { ...createCommandContext(), hasUI: false }
-		await command.handler("list", ctx)
-		expect(ctx.ui.notify).not.toHaveBeenCalled()
-		expect(consoleWarn).toHaveBeenCalledWith("/ferment-legacy is not loaded.")
-	})
 })
 
-// Legacy Ferment is not supported over ACP: neither V1 nor its stub loads there.
+// Legacy Ferment is not supported over ACP.
 describe("legacy Ferment over ACP", () => {
 	beforeEach(() => {
 		acpHost.value = true
@@ -109,12 +55,6 @@ describe("legacy Ferment over ACP", () => {
 
 	afterEach(() => {
 		acpHost.value = false
-	})
-
-	it("the stub registers nothing, so ACP has no /ferment-legacy", () => {
-		const harness = createExtensionApi()
-		fermentLegacyStubExtension(harness.api)
-		expect(harness.registerCommand).not.toHaveBeenCalled()
 	})
 
 	it("V1 registers nothing and is not marked loaded, even when legacy is on", () => {
@@ -133,16 +73,16 @@ describe("stale KIMCHI_ACTIVE_FERMENT", () => {
 		acpHost.value = false
 	})
 
-	it("the stub clears a stale active-ferment id, so permissions do not elevate", () => {
+	it("the off extension clears a stale active-ferment id, so permissions do not elevate", () => {
 		process.env.KIMCHI_ACTIVE_FERMENT = "stale-legacy-run"
-		fermentLegacyStubExtension(createExtensionApi().api)
+		fermentLegacyOffExtension(createExtensionApi().api)
 		expect(hasActiveFerment()).toBe(false)
 	})
 
-	it("the stub clears it over ACP too, before it returns", () => {
+	it("the off extension clears it over ACP too", () => {
 		process.env.KIMCHI_ACTIVE_FERMENT = "stale-legacy-run"
 		acpHost.value = true
-		fermentLegacyStubExtension(createExtensionApi().api)
+		fermentLegacyOffExtension(createExtensionApi().api)
 		expect(hasActiveFerment()).toBe(false)
 	})
 
@@ -179,11 +119,11 @@ describe("stale KIMCHI_ACTIVE_FERMENT and the permissions mode", () => {
 		populateCliArgs([])
 	})
 
-	async function startSession(withStub: boolean) {
+	async function startSession(withOffExtension: boolean) {
 		// Mode controllers are global per session id, so each test needs its own.
-		const sessionId = `legacy-stub-perm-${++sessionCounter}`
+		const sessionId = `legacy-off-perm-${++sessionCounter}`
 		const harness = createExtensionApi()
-		if (withStub) fermentLegacyStubExtension(harness.api)
+		if (withOffExtension) fermentLegacyOffExtension(harness.api)
 		permissionsExtension(harness.api)
 		const ctx = createContext({ sessionManager: { getSessionId: () => sessionId, getEntries: () => [] } })
 		await harness.emit("session_start", { reason: "startup" }, ctx)
@@ -192,14 +132,14 @@ describe("stale KIMCHI_ACTIVE_FERMENT and the permissions mode", () => {
 		return mode
 	}
 
-	it("keeps plan mode when the stub loads before permissions", async () => {
+	it("keeps plan mode when the off extension loads before permissions", async () => {
 		const mode = await startSession(true)
 		expect(mode?.mode).toBe("plan")
 		expect(mode?.initiatedBy).not.toBe("ferment")
 	})
 
-	// Control: proves the test above depends on the stub, not on the setup.
-	it("switches to yolo for Ferment when the stub does not load", async () => {
+	// Control: proves the test above depends on the off extension, not on the setup.
+	it("switches to yolo for Ferment when the off extension does not load", async () => {
 		const mode = await startSession(false)
 		expect(mode).toMatchObject({ mode: "yolo", initiatedBy: "ferment" })
 	})

@@ -244,61 +244,16 @@ describe("legacy Ferment words typed into /ferment", () => {
 		expect(parseFermentV2Command(input)).toEqual({ action: "legacy-hint", word })
 	})
 
+	// Known limit: only a bare word gives the hint. V1 argument forms, even
+	// incomplete ones, are objectives like any other text.
 	it.each([
-		["delete old-auth", "delete", "old-auth"],
-		['delete "Old Auth"', "delete", '"Old Auth"'],
-		["switch abc123", "switch", "abc123"],
-		['switch "Build Tetris" --force', "switch", '"Build Tetris" --force'],
-		["switch --force abc123", "switch", "--force abc123"],
-		["revise goal", "revise", "goal"],
-		["revise GOAL", "revise", "GOAL"],
-		["revise constraints", "revise", "constraints"],
-		['new "Build Tetris"', "new", '"Build Tetris"'],
-		["new 'X'", "new", "'X'"],
-		['abandon "no longer needed"', "abandon", '"no longer needed"'],
-		['one-shot "fix the build"', "one-shot", '"fix the build"'],
-	])("returns a hint for the V1 argument form %j", (input, word, args) => {
-		expect(parseFermentV2Command(input)).toEqual({ action: "legacy-hint", word, args })
-	})
-
-	it.each([
-		"revise the README goal",
-		"new Build Tetris",
-		"abandon this approach",
-		"delete --tokens 5k",
-		'switch to "pnpm" now',
-	])("still starts a run for text that only looks like a V1 form: %j", (input) => {
-		expect(parseFermentV2Command(input).action).toBe("set")
-	})
-
-	// Empty-argument forms: V1 required an argument but got none.
-	// They should show the legacy hint instead of starting a run.
-	it.each([
-		["switch --force", "switch"],
-		["switch", "switch"],
-		['switch ""', "switch"],
-		["switch ''", "switch"],
-		['switch "" --force', "switch"],
-		["switch --force ''", "switch"],
-		['new ""', "new"],
-		["new ''", "new"],
-		["one-shot ''", "one-shot"],
-		['one-shot ""', "one-shot"],
-		['delete ""', "delete"],
-		['abandon ""', "abandon"],
-		["abandon ''", "abandon"],
-	])("returns a legacy hint for empty V1 argument form %j", (input, word) => {
-		expect(parseFermentV2Command(input)).toEqual({ action: "legacy-hint", word })
-	})
-
-	// Controls: these must still start a run.
-	it.each([
-		"switch the README to markdown",
-		"new feature for the parser",
-		'new "" please',
-		'switch "" to the new branch',
-	])("still starts a run for look-alike text that is a real objective: %j", (input) => {
-		expect(parseFermentV2Command(input).action).toBe("set")
+		"delete old-auth",
+		'new "Build Tetris"',
+		"switch --force",
+		'new ""',
+		"revise goal",
+	])("starts a run for a V1 argument form: %j", (input) => {
+		expect(parseFermentV2Command(input)).toEqual({ action: "set", objective: input })
 	})
 
 	it.each([
@@ -395,17 +350,6 @@ describe("legacy Ferment words typed into /ferment", () => {
 			expect(formatFermentLegacyWordHint("list")).toContain("It is on now, but it loads only when kimchi starts.")
 		})
 
-		it("shows the typed arguments", () => {
-			setResourceOverride(FERMENT_LEGACY_RESOURCE_ID, true)
-			markFermentLegacyLoaded()
-			expect(formatFermentLegacyWordHint("delete", "old-auth")).toBe(
-				[
-					"/ferment delete old-auth is a legacy Ferment command. Use /ferment-legacy delete old-auth.",
-					"To start a Ferment with this as the objective, rephrase it as a sentence.",
-				].join("\n"),
-			)
-		})
-
 		it.each(["exit", "abandon"] as const)("points to pause and clear for %s", (word) => {
 			setResourceOverride(FERMENT_LEGACY_RESOURCE_ID, true)
 			markFermentLegacyLoaded()
@@ -441,15 +385,6 @@ describe("legacy Ferment words typed into /ferment", () => {
 				const hint = formatFermentLegacyWordHint("switch")
 				expect(hint).not.toContain("/ferment-legacy")
 				expect(hint).not.toContain("kimchi resources enable")
-			})
-
-			it("shows the typed arguments", () => {
-				expect(formatFermentLegacyWordHint("delete", "old-auth")).toBe(
-					[
-						"/ferment delete old-auth is a legacy Ferment command. Legacy Ferment is not available in this client.",
-						"To start a Ferment with this as the objective, rephrase it as a sentence.",
-					].join("\n"),
-				)
 			})
 
 			it.each(["exit", "abandon"] as const)("still points to pause and clear for %s", (word) => {

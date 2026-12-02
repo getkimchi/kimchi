@@ -24,7 +24,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { resetOrgPolicyForTests } from "../../org-policy.js"
 import { setOrgPolicyForTests } from "../../org-policy.test-utils.js"
 import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "../../project-scope-trust.js"
-import { isInCommandReplyScope } from "../../shared/command-reply-scope.js"
 import { getToolsForProfile } from "../../shared/planning/tool-catalog.js"
 import { discardPendingSession, markSessionPending, markSessionReady } from "../../shared/session-ready.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
@@ -39,7 +38,7 @@ import { TODO_CUSTOM_ENTRY_TYPE } from "../todos/constants.js"
 import { __resetTodoStore, applyWriteTodos, GLOBAL_TODO_SCOPE, getTodosForScope } from "../todos/store.js"
 import { MARK_TODO_TOOL_NAME, TODO_TOOL_NAMES, UPDATE_TODOS_TOOL_NAME } from "../todos/tool.js"
 import { TODO_TOOL_RESULT_SCHEMA_VERSION, type TodoItem } from "../todos/types.js"
-import { isFermentV2LoadedAndEnabled, resetFermentV2LoadedForTests } from "./availability.js"
+import { isFermentV2Loaded, resetFermentV2LoadedForTests } from "./availability.js"
 import {
 	FERMENT_V2_CONTEXT_MESSAGE_TYPE,
 	FERMENT_V2_CONTROL_MESSAGE_TYPE,
@@ -141,13 +140,13 @@ describe("Ferment V2 loaded marker", () => {
 	it("marks Ferment as loaded when the extension runs", () => {
 		const harness = createExtensionApi()
 		fermentV2Extension(harness.api)
-		expect(isFermentV2LoadedAndEnabled()).toBe(true)
+		expect(isFermentV2Loaded()).toBe(true)
 	})
 
 	it("does not mark Ferment as loaded in an agent worker", async () => {
 		const harness = createExtensionApi()
 		await runAsAgentWorker(async () => fermentV2Extension(harness.api))
-		expect(isFermentV2LoadedAndEnabled()).toBe(false)
+		expect(isFermentV2Loaded()).toBe(false)
 	})
 })
 
@@ -227,26 +226,6 @@ describe("Ferment V2 extension", () => {
 		)
 	})
 
-	it("sends command replies inside a reply scope for its own session only", async () => {
-		const sessionId = harness.ctx.sessionManager.getSessionId()
-		const scopes: Array<{ own: boolean; other: boolean }> = []
-		harness.ui.notify.mockImplementation(() => {
-			scopes.push({ own: isInCommandReplyScope(sessionId), other: isInCommandReplyScope("other-session") })
-		})
-
-		await harness.command("")
-		await harness.command("pause")
-		await harness.command("list")
-		await harness.command("do it --tokens")
-
-		expect(harness.ui.notify).toHaveBeenLastCalledWith(
-			"Token budget must be a positive number, optionally suffixed with k or m.",
-			"warning",
-		)
-		expect(scopes).toEqual(Array.from({ length: 4 }, () => ({ own: true, other: false })))
-		expect(isInCommandReplyScope(sessionId)).toBe(false)
-	})
-
 	it("prints the legacy hint in print mode", async () => {
 		const headless = createHarness({ hasUI: false })
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
@@ -258,19 +237,6 @@ describe("Ferment V2 extension", () => {
 		} finally {
 			warn.mockRestore()
 		}
-	})
-
-	it("shows the hint and starts no run for delete old-auth", async () => {
-		const modeBefore = getPermissionMode(TEST_SESSION_ID)
-		await harness.command("delete old-auth")
-
-		expect(harness.currentFermentV2()).toBeUndefined()
-		expect(harness.sendMessage).not.toHaveBeenCalled()
-		expect(getPermissionMode(TEST_SESSION_ID)).toEqual(modeBefore)
-		expect(harness.ui.notify).toHaveBeenLastCalledWith(
-			expect.stringContaining("Use /ferment-legacy delete old-auth."),
-			"warning",
-		)
 	})
 
 	it("keeps the current run and asks nothing when a legacy word is typed during a run", async () => {
@@ -511,6 +477,21 @@ describe("Ferment V2 extension", () => {
 			expect(harness.ui.confirm).not.toHaveBeenCalled()
 			expect(harness.ui.notify).toHaveBeenLastCalledWith(FERMENT_V2_PLAN_ONLY_MESSAGE, "warning")
 			expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "plan", initiatedBy: "user", source: "runtime" })
+		})
+
+		it("prints the refusal on stderr in a headless run", async () => {
+			const headless = createHarness({ hasUI: false })
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+			try {
+				await setOrgPolicyForTests(PLAN_ONLY)
+
+				await headless.command("build a cache")
+
+				expect(headless.currentFermentV2()).toBeUndefined()
+				expect(warn).toHaveBeenCalledWith(FERMENT_V2_PLAN_ONLY_MESSAGE)
+			} finally {
+				warn.mockRestore()
+			}
 		})
 
 		it("refuses to resume a paused run", async () => {

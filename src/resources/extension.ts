@@ -1,13 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { getResourceDefinition, getResourceDefinitions } from "./definitions.js"
-import { getRetiredResourceReplacement, retiredResourceMessage, staleRetiredOverrideNotes } from "./retired.js"
-import {
-	isResourceEnabled,
-	isResourceLocked,
-	orgLockMessage,
-	readResourceSettings,
-	setResourceOverride,
-} from "./store.js"
+import { getRetiredResourceReplacement, retiredResourceMessage } from "./retired.js"
+import { isResourceEnabled, isResourceLocked, orgLockMessage, setResourceOverride } from "./store.js"
 import type { ResourceKind } from "./types.js"
 import { createResourceManager } from "./ui.js"
 
@@ -69,14 +63,12 @@ async function handleResourcesCommand(args: string, ctx: ExtensionContext): Prom
 
 async function openResourceMenu(ctx: ExtensionContext): Promise<void> {
 	if (ctx.mode !== "tui") return showResourceStatus(ctx)
-	notifyStaleRetiredOverrides(ctx)
 
 	await ctx.ui.custom<void>((tui, theme, _keybindings, done) => createResourceManager(tui, theme, done))
 }
 
 async function openResourceKindMenu(ctx: ExtensionContext, kind: ResourceKind): Promise<void> {
 	if (ctx.mode !== "tui") return showResourceStatus(ctx)
-	notifyStaleRetiredOverrides(ctx)
 
 	await ctx.ui.custom<void>((tui, theme, _keybindings, done) => createResourceManager(tui, theme, done, kind))
 }
@@ -88,11 +80,6 @@ function showResourceStatus(ctx: ExtensionContext): void {
 		return `${status}  ${resource.id}${lock}  ${resource.description}`
 	})
 	ctx.ui.notify(lines.join("\n"), "info")
-	notifyStaleRetiredOverrides(ctx)
-}
-
-function notifyStaleRetiredOverrides(ctx: ExtensionContext): void {
-	for (const note of staleRetiredOverrideNotes(readResourceSettings().resources)) ctx.ui.notify(note, "warning")
 }
 
 /** Warn and refuse when the resource id has been retired; names the replacement. */

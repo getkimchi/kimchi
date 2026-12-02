@@ -44,7 +44,7 @@ export function fermentLegacyOffMessage(subject: string): string | undefined {
 	return resourceOffMessage(subject, FERMENT_LEGACY_RESOURCE_ID, "the legacy Ferment")
 }
 
-/** For entry points that exist only when V1 loaded at startup, such as the `/ferment-legacy` stub. */
+/** For entry points that need V1 loaded at startup, such as "Start as ferment" and the legacy-word hint. */
 export function fermentLegacyNotLoadedMessage(subject: string): string {
 	return resourceNotLoadedMessage(subject, FERMENT_LEGACY_RESOURCE_ID, "the legacy Ferment")
 }

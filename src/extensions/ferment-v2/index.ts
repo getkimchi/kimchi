@@ -9,7 +9,6 @@ import type {
 } from "@earendil-works/pi-coding-agent"
 import { buildSessionContext } from "@earendil-works/pi-coding-agent"
 import { type Static, Type } from "typebox"
-import { withCommandReplyScope } from "../../shared/command-reply-scope.js"
 import { activateRegisteredTools } from "../../shared/planning/tool-profile-manager.js"
 import { whenSessionReady } from "../../shared/session-ready.js"
 import { notifyUser } from "../../utils/notify-user.js"
@@ -1232,12 +1231,13 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 		let terminalWaiter: Promise<void> | undefined
 		const approvedPlan = presentation?.kind === "approved-plan"
 		if (!ensureFermentV2ToolsActive()) {
+			// The permissions extension tells the user and runs the plan as a plain turn.
 			if (!approvedPlan) notifyFermentV2ToolsUnavailable(ctx)
-			return "unavailable"
+			return "tools-unavailable"
 		}
 		// An approved plan is told by the permissions extension already.
 		if (!isFermentRunnable()) {
-			if (!approvedPlan) ctx.ui.notify(FERMENT_V2_PLAN_ONLY_MESSAGE, "warning")
+			if (!approvedPlan) notifyUser(ctx, FERMENT_V2_PLAN_ONLY_MESSAGE, "warning")
 			return "unavailable"
 		}
 		if (captured && captured.status !== "complete") {
@@ -1446,7 +1446,7 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 		const captured = currentFermentV2
 		let terminalWaiter: Promise<void> | undefined
 		if (!captured) return ctx.ui.notify("No Ferment is currently set.", "warning")
-		if (!isFermentRunnable()) return ctx.ui.notify(FERMENT_V2_PLAN_ONLY_MESSAGE, "warning")
+		if (!isFermentRunnable()) return notifyUser(ctx, FERMENT_V2_PLAN_ONLY_MESSAGE, "warning")
 		await serializeUserMutation(sessionId, captured, ctx, "resume", () => {
 			assertCurrentSession(ctx, sessionId)
 			const current = assertUnchanged(captured)
@@ -1530,9 +1530,6 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 	})
 
 	registerFermentV2PlanExecutor(pi, async (execution, ctx) => {
-		// Return early when the required tools are filtered out in this session.
-		// The permissions extension notifies the user and runs the plan as a plain turn.
-		if (!ensureFermentV2ToolsActive()) return "tools-unavailable"
 		const result = await handleSetFermentV2(
 			execution.objective,
 			undefined,
@@ -1546,7 +1543,6 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 			},
 			false,
 		)
-		// Missing tools returned above, so only the org's plan-only policy is left.
 		// The permissions extension shows its own error for a rejection.
 		if (result === "unavailable") throw new Error("The org policy does not allow Ferment runs in this session.")
 		return result
@@ -1727,31 +1723,27 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 				label: value,
 				description: `/${FERMENT_V2_COMMAND_NAME} ${value}`,
 			})),
-		// The reply scope lets ACP show these notifies to plain clients. It ends
-		// when the handler returns, so notifies from a turn it queued are not
-		// mirrored.
-		handler: (args, ctx) =>
-			withCommandReplyScope(ctx.sessionManager.getSessionId(), async () => {
-				try {
-					const command = parseFermentV2Command(args)
-					if (command.action === "show") {
-						bindSession(ctx)
-						ctx.ui.notify(formatFermentV2Summary(currentFermentV2, liveElapsedMs()), "info")
-						return
-					}
-					if (command.action === "legacy-hint") {
-						notifyUser(ctx, formatFermentLegacyWordHint(command.word, command.args), "warning")
-						return
-					}
-					if (command.action === "set") await handleSetFermentV2(command.objective, command.tokenBudget, ctx)
-					else if (command.action === "edit") await handleEditFermentV2(command.objective, ctx)
-					else if (command.action === "pause") await handlePauseFermentV2(ctx)
-					else if (command.action === "resume") await handleResumeFermentV2(ctx)
-					else await handleClearFermentV2(ctx)
-				} catch (error) {
-					ctx.ui.notify(errorMessage(error), "warning")
+		handler: async (args, ctx) => {
+			try {
+				const command = parseFermentV2Command(args)
+				if (command.action === "show") {
+					bindSession(ctx)
+					ctx.ui.notify(formatFermentV2Summary(currentFermentV2, liveElapsedMs()), "info")
+					return
 				}
-			}),
+				if (command.action === "legacy-hint") {
+					notifyUser(ctx, formatFermentLegacyWordHint(command.word), "warning")
+					return
+				}
+				if (command.action === "set") await handleSetFermentV2(command.objective, command.tokenBudget, ctx)
+				else if (command.action === "edit") await handleEditFermentV2(command.objective, ctx)
+				else if (command.action === "pause") await handlePauseFermentV2(ctx)
+				else if (command.action === "resume") await handleResumeFermentV2(ctx)
+				else await handleClearFermentV2(ctx)
+			} catch (error) {
+				ctx.ui.notify(errorMessage(error), "warning")
+			}
+		},
 	})
 
 	pi.on("session_start", (_event, ctx) => {

@@ -182,16 +182,18 @@ describe("composeAvailableCommands — /ferment", () => {
 		expect(composeAvailableCommands(new Map(), true).map((c) => c.name)).not.toContain("ferment")
 	})
 
-	it("hides /ferment when the user turns Ferment off after load", () => {
+	// The setting applies after restart. Until then the loaded command works, so
+	// the palette keeps it and no update is needed when the setting changes.
+	it("keeps /ferment listed when the user turns Ferment off after load", () => {
 		markFermentV2Loaded()
 		setResourceOverride(FERMENT_V2_RESOURCE_ID, false)
-		expect(composeAvailableCommands(new Map(), true).map((c) => c.name)).not.toContain("ferment")
+		expect(composeAvailableCommands(new Map(), true).map((c) => c.name)).toContain("ferment")
 	})
 
-	it("hides /ferment when the org locks Ferment off after load", async () => {
+	it("keeps /ferment listed when an org policy refresh locks Ferment off after load", async () => {
 		markFermentV2Loaded()
 		await setOrgPolicyForTests({ resources: { [FERMENT_V2_RESOURCE_ID]: "FORCE_OFF" } })
-		expect(composeAvailableCommands(new Map(), true).map((c) => c.name)).not.toContain("ferment")
+		expect(composeAvailableCommands(new Map(), true).map((c) => c.name)).toContain("ferment")
 	})
 
 	it("puts /ferment before skills", () => {

@@ -107,8 +107,9 @@ import documentIntakeExtension from "./extensions/documents/intake.js"
 import { setExperimentalFeaturesEnabled } from "./extensions/experimental.js"
 import explorationGuardExtension from "./extensions/exploration-guard.js"
 import feedbackExtension from "./extensions/feedback/index.js"
-import { selectFermentLegacyExtension } from "./extensions/ferment/legacy-stub.js"
-import { selectFermentExtension } from "./extensions/ferment-v2/stub.js"
+import { selectFermentLegacyExtension } from "./extensions/ferment/legacy-select.js"
+import { FERMENT_V2_RESOURCE_ID } from "./extensions/ferment-v2/constants.js"
+import fermentV2Extension from "./extensions/ferment-v2/index.js"
 import helpExtension from "./extensions/help.js"
 import hiddenToolGuidanceExtension from "./extensions/hidden-tool-guidance.js"
 import hideThinkingExtension from "./extensions/hide-thinking.js"
@@ -1045,7 +1046,6 @@ async function cliMain(): Promise<void> {
 				// Ferment must see raw input before prompt enrichment rewrites print-mode text.
 				// Same gate as the flags. Later entry points (plan option, tips) also
 				// check that this factory ran, through isFermentLegacyLoadedAndEnabled().
-				// When V1 is not loaded, a stub keeps /ferment-legacy away from the model.
 				selectFermentLegacyExtension(),
 				questionnaireExtension,
 				// Backend-routed virtual models (`auto`, `auto-beta`, …) learn + display
@@ -1090,8 +1090,9 @@ async function cliMain(): Promise<void> {
 					{ id: "extensions.agents", factory: agentsExtension },
 					{ id: "extensions.workflows", factory: piWorkflowsExtension },
 				] satisfies ManagedExtensionFactory[]),
-				// When Ferment is off, a stub keeps /ferment away from the model.
-				selectFermentExtension(),
+				...enabledExtensionFactories([
+					{ id: FERMENT_V2_RESOURCE_ID, factory: fermentV2Extension },
+				] satisfies ManagedExtensionFactory[]),
 				helpExtension,
 				themeSelectorExtension,
 				customizeStatusLineExtension,

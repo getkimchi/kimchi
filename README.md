@@ -114,7 +114,7 @@ If you turned Ferment V2 on and the old Ferment off (`extensions.ferment-v2: tru
 
 An organization policy that locks `extensions.ferment-v2` off still locks Ferment off. Only a lock (on or off) that the organization sets on `extensions.ferment` itself replaces it. A plain on or off default there does not, because before the rename that entry was about the legacy Ferment. Other old settings for `extensions.ferment-v2` no longer apply.
 
-> **Old V1 commands.** `/ferment` no longer runs V1 subcommands. A V1 command such as `/ferment list` or `/ferment delete <name>` shows a hint and starts nothing. Any other text is a new objective and starts an autonomous run. To use V1, enable `extensions.ferment-legacy`, restart, and use `/ferment-legacy`.
+> **Old V1 commands.** `/ferment` no longer runs V1 subcommands. A bare V1 word such as `/ferment list` or `/ferment exit` shows a hint and starts nothing. Any other text, including V1 forms with arguments such as `/ferment delete <name>`, is a new objective and starts an autonomous run. To use V1, enable `extensions.ferment-legacy`, restart, and use `/ferment-legacy`.
 
 | Command | Description |
 |---------|-------------|

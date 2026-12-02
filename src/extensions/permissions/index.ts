@@ -1014,7 +1014,6 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			notifyUser(ctx, FERMENT_ENABLED_AFTER_START_NOTICE, "info")
 		}
 		if (executor) {
-			let toolsUnavailable = false
 			try {
 				const result = await executor(
 					{
@@ -1025,14 +1024,12 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					},
 					ctx,
 				)
-				if (result === "tools-unavailable") {
-					notifyUser(ctx, FERMENT_TOOLS_UNAVAILABLE_NOTICE, "info")
-					toolsUnavailable = true
-				}
+				if (result !== "tools-unavailable") return
+				notifyUser(ctx, FERMENT_TOOLS_UNAVAILABLE_NOTICE, "info")
 			} catch {
 				notifyUser(ctx, "Could not start the approved plan automatically.", "error")
+				return
 			}
-			if (!toolsUnavailable) return
 		}
 		// Send the approved plan as the execution trigger. No compaction needed —
 		// the plan text is already in context from the planning conversation.
