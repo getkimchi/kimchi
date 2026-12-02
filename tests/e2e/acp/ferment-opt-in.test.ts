@@ -96,6 +96,41 @@ describe("ACP integration — Ferment opt-in", () => {
 		expect(JSON.stringify(chatRequests(active)[0]?.body)).toContain(UPDATE_FERMENT_V2_TOOL_NAME)
 	})
 
+	it("updates the palette when extensions.ferment is turned off and on over ACP", async () => {
+		fixture = await startAcpFixture({
+			artifactName: "acp-ferment-opt-in-toggle",
+			responses: [],
+			clientMeta: FERMENT_META,
+		})
+		const active = fixture
+		const sessionId = await newSession(active, active.workDir)
+
+		// Confirm /ferment is in the palette before toggling.
+		expect(await paletteOf(active, sessionId)).toContain("ferment")
+
+		// Turn ferment off; the palette must drop /ferment.
+		await active.conn.request("_kimchi.dev/set_resource_enabled", {
+			resourceId: "extensions.ferment",
+			enabled: false,
+		})
+		await waitFor(
+			() => commandNames(active, sessionId),
+			(names) => !names.includes("ferment"),
+		)
+
+		// Turn ferment back on; the palette must include /ferment again.
+		await active.conn.request("_kimchi.dev/set_resource_enabled", {
+			resourceId: "extensions.ferment",
+			enabled: true,
+		})
+		await waitFor(
+			() => commandNames(active, sessionId),
+			(names) => names.includes("ferment"),
+		)
+		// The fixture's isolated home dir contains the override; it is cleaned
+		// up when the fixture stops in afterEach.
+	})
+
 	// Legacy Ferment is not supported over ACP: no palette entry and no stub,
 	// even with legacy on at startup and the Ferment opt-in set.
 	it("never loads legacy Ferment, even with legacy on and the opt-in set", async () => {

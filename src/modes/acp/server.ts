@@ -2215,10 +2215,17 @@ export class KimchiAcpAgent {
 				// Sessionless read: every known resource with its effective state
 				// — the /resources machinery for client-built settings UIs.
 				return handleListResources()
-			case AVAILABLE_EXT_METHODS.set_resource_enabled:
+			case AVAILABLE_EXT_METHODS.set_resource_enabled: {
 				// Sessionless write: the persistent resource override; the response
 				// carries restartRequired so the client can surface the hint.
-				return handleSetResourceEnabled({}, params)
+				const result = handleSetResourceEnabled({}, params)
+				// The palette reads resource state live, but nothing else tells
+				// clients it changed. Push an update to every live session.
+				for (const sid of this.sessions.keys()) {
+					this.scheduleAvailableCommandsUpdate(sid)
+				}
+				return result
+			}
 			case AVAILABLE_EXT_METHODS.memory_status:
 				// Session-scoped: the session's memory toggle state plus the
 				// sessionless store overview (adminOverview).
