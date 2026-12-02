@@ -1,10 +1,9 @@
 name: CI
 
-# Master pushes supplement PR and merge-queue results in TestOps.
+# No push trigger: the merge queue (squash, master-checks green, no bypass)
+# has already tested the exact tree that lands on master.
 on:
   pull_request:
-  push:
-    branches: [master]
   merge_group:
   workflow_dispatch:
 
@@ -70,8 +69,8 @@ jobs:
       playwright: true
       command: pnpm run test --shard="$SHARD_INDEX/$SHARD_TOTAL"
       allure-launch: Vitest
-      allure-upload: ${{ github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group' }}
-      allure-kind: ${{ github.event_name == 'pull_request' && 'pr' || github.event_name == 'push' && 'master' || 'merge_queue' }}
+      allure-upload: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+      allure-kind: ${{ github.event_name == 'pull_request' && 'pr' || 'merge_queue' }}
       allure-signals-only: ${{ github.event_name == 'pull_request' }}
       iteration: "1"
 
@@ -141,8 +140,8 @@ jobs:
       use-build: true
       search-tools: true
       allure-launch: TUI E2E
-      allure-upload: ${{ github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group' }}
-      allure-kind: ${{ github.event_name == 'pull_request' && 'pr' || github.event_name == 'push' && 'master' || 'merge_queue' }}
+      allure-upload: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+      allure-kind: ${{ github.event_name == 'pull_request' && 'pr' || 'merge_queue' }}
       allure-signals-only: ${{ github.event_name == 'pull_request' }}
       bubblewrap: true
       # The timings file feeds pnpm run test:e2e:tui:timings (docs/ci.md).
@@ -169,8 +168,8 @@ jobs:
       search-tools: true
       command: pnpm run test:e2e:acp:ci
       allure-launch: ACP E2E
-      allure-upload: ${{ github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group' }}
-      allure-kind: ${{ github.event_name == 'pull_request' && 'pr' || github.event_name == 'push' && 'master' || 'merge_queue' }}
+      allure-upload: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+      allure-kind: ${{ github.event_name == 'pull_request' && 'pr' || 'merge_queue' }}
       allure-signals-only: ${{ github.event_name == 'pull_request' }}
       iteration: "1"
       failure-artifacts: |

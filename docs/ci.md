@@ -47,12 +47,14 @@ Actions tab.
 
 ## TestOps flake collection
 
-The unit, ACP E2E, and TUI E2E suites upload to TestOps on every pull request,
-master push, and merge queue run, tagged respectively as `pr`, `master`, and
-`merge_queue`. Uploads retain the workflow run and attempt tags so retries of
-the same commit can be compared. First-attempt PR uploads contain only failed,
-broken, and retry-recovered results; reruns upload every result. A test missing
-from a rerun is not a pass.
+The unit, ACP E2E, and TUI E2E suites upload to TestOps on every pull request
+and merge queue run, tagged as `pr` and `merge_queue`. The merge queue already
+tests the exact tree that lands on master, so a duplicate master-push CI run is
+unnecessary; historical launches tagged `master` remain trusted. Uploads retain
+the workflow run and attempt tags so retries of the same commit can be
+compared. First-attempt PR uploads contain only failed, broken, and
+retry-recovered results; reruns upload every result. A test missing from a
+rerun is not a pass.
 
 A plain PR failure is not flake evidence because the branch may contain broken
 work in progress, and PR-only failures never appear as persistently failing.

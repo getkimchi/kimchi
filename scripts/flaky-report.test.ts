@@ -52,15 +52,11 @@ describe("TestOps collection workflows", () => {
 	const triage = parseYaml(readFileSync(new URL("../.github/workflows/flaky-triage.yml", import.meta.url), "utf8"))
 	const githubExpression = (expression: string) => `\${{ ${expression} }}`
 
-	it.each(["unit", "acp-e2e", "tui-e2e"])("collects %s results from every trusted CI event", (job) => {
-		expect(ci.on.push.branches).toEqual(["master"])
+	it.each(["unit", "acp-e2e", "tui-e2e"])("collects %s results from every PR and merge queue run", (job) => {
+		expect(ci.on.push).toBeUndefined()
 		expect(ci.jobs[job].with).toMatchObject({
-			"allure-upload": githubExpression(
-				"github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group'",
-			),
-			"allure-kind": githubExpression(
-				"github.event_name == 'pull_request' && 'pr' || github.event_name == 'push' && 'master' || 'merge_queue'",
-			),
+			"allure-upload": githubExpression("github.event_name == 'pull_request' || github.event_name == 'merge_group'"),
+			"allure-kind": githubExpression("github.event_name == 'pull_request' && 'pr' || 'merge_queue'"),
 			"allure-signals-only": githubExpression("github.event_name == 'pull_request'"),
 		})
 	})
