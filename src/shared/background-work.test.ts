@@ -2,7 +2,10 @@ import { visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest"
 import {
 	BACKGROUND_WORK_KINDS,
+	type BackgroundAgentItem,
+	type BackgroundProcessItem,
 	type BackgroundWorkItem,
+	type BackgroundWorkItemOf,
 	type BackgroundWorkKind,
 	type BackgroundWorkProvider,
 	backgroundWorkLabel,
@@ -13,12 +16,12 @@ import {
 	stopBackgroundWork,
 } from "./background-work.js"
 
-const proc = (id: string): BackgroundWorkItem => ({ kind: "process", id, label: id })
+const proc = (id: string): BackgroundProcessItem => ({ kind: "process", id, label: id })
 const counts = (process = 0, agent = 0) => ({ process, agent })
-const agent = (id: string): BackgroundWorkItem => ({ kind: "agent", id, label: id })
+const agent = (id: string): BackgroundAgentItem => ({ kind: "agent", id, label: id })
 
 // Stopped items leave the list, like a real provider after a successful stop.
-function provider(items: BackgroundWorkItem[]): BackgroundWorkProvider {
+function provider<T extends BackgroundWorkItem>(items: T[]): BackgroundWorkProvider<T> {
 	const stopped = new Set<string>()
 	return {
 		list: () => items.filter((item) => !stopped.has(item.id)),
@@ -32,8 +35,12 @@ function provider(items: BackgroundWorkItem[]): BackgroundWorkProvider {
 
 describe("background-work", () => {
 	const cleanups: Array<() => void> = []
-	const register = (...args: Parameters<typeof registerBackgroundWorkProvider>) => {
-		const unregister = registerBackgroundWorkProvider(...args)
+	const register = <K extends BackgroundWorkKind>(
+		sessionId: string,
+		kind: K,
+		workProvider: BackgroundWorkProvider<BackgroundWorkItemOf<NoInfer<K>>>,
+	) => {
+		const unregister = registerBackgroundWorkProvider(sessionId, kind, workProvider)
 		cleanups.push(unregister)
 		return unregister
 	}
@@ -46,6 +53,19 @@ describe("background-work", () => {
 	it("lists every kind", () => {
 		expectTypeOf<(typeof BACKGROUND_WORK_KINDS)[number]>().toEqualTypeOf<BackgroundWorkKind>()
 		expect(BACKGROUND_WORK_KINDS).toEqual(["process", "agent"])
+	})
+
+	it("accepts only providers that list items of the registered kind", () => {
+		// Stop requests are routed by item kind, so a mismatch would send ids to the wrong provider.
+		const mixed: BackgroundWorkItem[] = [proc("p1"), agent("a1")]
+		const check = () => {
+			// @ts-expect-error an agent item under the process kind
+			registerBackgroundWorkProvider("s1", "process", provider([agent("a1")]))
+			// @ts-expect-error items of any kind under the agent kind
+			registerBackgroundWorkProvider("s1", "agent", provider(mixed))
+			registerBackgroundWorkProvider("s1", "process", provider([proc("p1")]))
+		}
+		expectTypeOf(check).toBeFunction()
 	})
 
 	it("is empty and a no-op stop for an unknown session", async () => {

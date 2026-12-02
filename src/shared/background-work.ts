@@ -29,6 +29,8 @@ export type BackgroundWorkItem = BackgroundProcessItem | BackgroundAgentItem
 
 export type BackgroundWorkKind = BackgroundWorkItem["kind"]
 
+export type BackgroundWorkItemOf<K extends BackgroundWorkKind> = Extract<BackgroundWorkItem, { kind: K }>
+
 /** Every kind, in display order. A kind missing here breaks the type test in
  *  background-work.test.ts, so a new kind cannot be forgotten. */
 export const BACKGROUND_WORK_KINDS = ["process", "agent"] as const satisfies readonly BackgroundWorkKind[]
@@ -46,9 +48,9 @@ export interface BackgroundWorkStopReport {
 	stillStopping: string[]
 }
 
-export interface BackgroundWorkProvider {
+export interface BackgroundWorkProvider<T extends BackgroundWorkItem = BackgroundWorkItem> {
 	/** Work that is still running and that a user stop would end. */
-	list(): BackgroundWorkItem[]
+	list(): T[]
 	/** Stop the work with these ids as a user stop: no model wake-up. Ids that
 	 *  no longer run are skipped, and work not named is never touched. Resolves
 	 *  with what happened to each id. */
@@ -59,13 +61,14 @@ const LABEL_MAX_WIDTH = 80
 
 const providersBySession = new Map<string, Map<BackgroundWorkKind, BackgroundWorkProvider>>()
 
-/** Register PROVIDER for SESSIONID under KIND, replacing an earlier one. The
- *  returned function removes only this provider, so a stale unregister from a
- *  replaced session cannot remove its successor. */
-export function registerBackgroundWorkProvider(
+/** Register PROVIDER for SESSIONID under KIND, replacing an earlier one. Stop
+ *  requests are routed by item kind, so the provider may list only items of
+ *  KIND. The returned function removes only this provider, so a stale
+ *  unregister from a replaced session cannot remove its successor. */
+export function registerBackgroundWorkProvider<K extends BackgroundWorkKind>(
 	sessionId: string,
-	kind: BackgroundWorkKind,
-	provider: BackgroundWorkProvider,
+	kind: K,
+	provider: BackgroundWorkProvider<BackgroundWorkItemOf<NoInfer<K>>>,
 ): () => void {
 	let providers = providersBySession.get(sessionId)
 	if (!providers) {
