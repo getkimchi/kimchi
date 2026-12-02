@@ -235,4 +235,31 @@ describe("background-work", () => {
 		// A lone CR would move the cursor back over the label; treat it as a line break.
 		expect(backgroundWorkLabel("  \rnpm run dev\rhidden")).toBe("npm run dev")
 	})
+
+	it("cleans labels from every provider before they are listed", () => {
+		register(
+			"s1",
+			"bash",
+			provider([
+				{ kind: "process", id: "p1", label: "\x1b[2Jnpm\x1b[31m run\x1b[0m dev" },
+				{ kind: "process", id: "p2", label: "\x1b]52;c;aGVsbG8=\x07copy" },
+				{ kind: "process", id: "p3", label: "  \rnpm run dev\rhidden" },
+			]),
+		)
+		register(
+			"s1",
+			"agents",
+			provider([
+				{ kind: "agent", id: "a1", label: "a\tb\x00c" },
+				{ kind: "agent", id: "a2", label: "\x1b[0m\x00" },
+			]),
+		)
+		expect(listBackgroundWork("s1").map((item) => item.label)).toEqual([
+			"npm run dev",
+			"copy",
+			"npm run dev",
+			"a    bc",
+			"",
+		])
+	})
 })

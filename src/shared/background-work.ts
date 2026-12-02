@@ -6,6 +6,9 @@
 // a final state. The model learns about it on its next turn, but the stop
 // itself must not start a new model turn. Providers own that rule.
 //
+// Labels are always cleaned, so a provider that forgets cannot send model-written
+// terminal sequences to the TUI.
+//
 // This module must stay free of imports from src/extensions/** so that shared
 // code never depends on a feature.
 
@@ -75,11 +78,16 @@ function orderedProviders(sessionId: string): Array<[BackgroundWorkProviderKey, 
 	return ordered
 }
 
-/** Running background work of SESSIONID: bash processes first, then agents. */
+/** Running background work of SESSIONID: bash processes first, then agents.
+ *  Labels are cleaned through backgroundWorkLabel, so a provider that forgets
+ *  cannot send model-written terminal sequences into the stop dialog. */
 export function listBackgroundWork(sessionId: string): BackgroundWorkItem[] {
 	return orderedProviders(sessionId).flatMap(([key, provider]) => {
 		try {
-			return provider.list()
+			return provider.list().map((item) => ({
+				...item,
+				label: backgroundWorkLabel(item.label),
+			}))
 		} catch (err) {
 			console.error(`background-work: ${key} provider failed to list:`, err)
 			return []
