@@ -24,7 +24,9 @@ describe("test read-only arguments", () => {
 		"[ -d src ]",
 		"test -n x && ls",
 		"[ a = b ]",
-		"test x -eq 1",
+		"test 1 -eq 1",
+		"[ -3 -lt +4 ]",
+		"test 1 -ne 2 -a 3 -ge 3",
 		"test -R 'a[$(id)]'",
 		"[ -z '' ]",
 		"test",
@@ -52,6 +54,27 @@ describe("test read-only arguments", () => {
 		'test "$X" x{a,b}',
 		"test $'\\x2dv' x*",
 	])("rejects %s", (command) => {
+		expect(isReadOnlyBashCommand(command)).toBe(false)
+	})
+
+	// Arithmetic evaluation can run $(...) from an array subscript.
+	it.each([
+		...["-eq", "-ne", "-lt", "-le", "-gt", "-ge"].flatMap((op) => [
+			`test 1 ${op} 'x[$(sudo id)]'`,
+			`[ 1 ${op} 'x[$(sudo id)]' ]`,
+			`test 'x[$(sudo id)]' ${op} 1`,
+		]),
+		String.raw`test 1 -eq x[\$\(id\)]`,
+		String.raw`test 1 -eq "x[\$(id)]"`,
+		`y='x[$(id)]'; test 1 -eq "$y"`,
+		'test "$n" -gt 0',
+		"[ $# -eq 0 ]",
+		"test x -eq 1",
+		"test 1 -eq",
+		"test -eq 1",
+		"test 1 -eq ' 1'",
+		"test 1 -eq 0x1",
+	])("rejects the non-literal arithmetic operand in %s", (command) => {
 		expect(isReadOnlyBashCommand(command)).toBe(false)
 	})
 

@@ -64,7 +64,7 @@ This keeps kubectl `--kubeconfig` safe: `kubectl get pods {--kubeconfig=x,-A}`, 
 
 One exception: a `[`-leading glob is allowed on `git check-mailmap`, because all its options are read-only. Every other expansion form is still rejected there.
 
-`test` and `[` refuse any `-v` argument. Bash 4.2+ expands an array subscript in the variable name, and that runs `$(…)` even inside single quotes. `test` does not parse options with getopt, so the check looks at every token.
+`test` and `[` refuse any `-v` argument. Bash 4.2+ expands an array subscript in the variable name, and that runs `$(…)` even inside single quotes. `test` does not parse options with getopt, so the check looks at every token. The integer operators `-eq`, `-ne`, `-lt`, `-le`, `-gt`, and `-ge` are read-only only between plain decimal numbers, such as `[ 1 -lt 2 ]`. Bash's `test` builtin rejects other operands, but `[[` and other shells evaluate them as arithmetic, where an array subscript runs `$(…)`. So `test "$n" -gt 0` and `[ $# -eq 0 ]` prompt.
 
 Command substitution `$(…)`, backticks, and input process substitution `<(…)` are allowed when every nested command is independently read-only and the outer program accepts a run-time argument value. Plain programs accept these values, so `cat "$(pwd)/f"` and `echo "$(date)"` do not prompt. Programs with argument rules refuse them unless their spec has a specific rule for unknown values. For example, `test` accepts at most one quoted unknown value, and only when no argument contains `[` or can expand by glob or brace. This prevents an unknown `-v` from being paired with an array subscript. Output process substitution `>(…)` remains refused. Deny and hard-block checks also inspect nested commands.
 
