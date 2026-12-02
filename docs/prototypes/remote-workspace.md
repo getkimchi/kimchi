@@ -78,9 +78,7 @@ Run `./dist/bin/kimchi --flows` to trigger every scenario from one menu, without
 
 Each flow runs the real startup code against throwaway preferences, so your saved defaults are never changed. After a flow you can go back to the menu, or **Launch Kimchi this way** to enter a real session with that result (for example the Remote header and YOLO messaging).
 
-### Browser host with a floating flow selector
-
-To present the prototype in a browser, with the flow picker outside the terminal:
+### Browser host: type `kimchi`, with live defaults on the left
 
 ```sh
 brew install ttyd            # one-time
@@ -88,9 +86,19 @@ pnpm run build:binary
 node docs/prototypes/remote-workspace-host/serve.mjs
 ```
 
-Open <http://localhost:7680/>. The bar above the terminal has one button per flow; clicking one restarts the terminal in that scenario (`kimchi --flow=<id>`), and **Restart flow** replays the current one. A flow can be linked directly, for example `http://localhost:7680/#browse`. Everything binds to `127.0.0.1` only. Flow ids are listed in `src/commands/prototype-flows.ts`; a test keeps the page's buttons in sync.
+Open <http://localhost:7680/>. The right side is a **real shell** (bash in a PTY, rendered by xterm.js through `ttyd`) with `kimchi` on its PATH, so you launch it the way a user would: `kimchi`, `kimchi --remote`, `kimchi --local`.
 
-Flows that end at the console handoff exit the terminal; click the flow again to replay it.
+The left sidebar shows and edits the saved defaults:
+
+- **Start new sessions:** Not chosen yet (first run) / On this computer / In a Remote Workspace.
+- **Default workspace:** `storefront-redesign`, `billing-webhooks`, or `legacy-sandbox` (which no longer exists, to try the fallback).
+- **Reset to first run.**
+
+It is live in both directions. Change a default and the next `kimchi` honours it; choose Local/Remote or pin a workspace inside Kimchi and the sidebar updates within a second.
+
+Safety: the shell uses a **sandbox preferences file** (`KIMCHI_REMOTE_PROTOTYPE_PREFS`), so your real `~/.config/kimchi` is untouched. Because it is a full shell, `ttyd` listens only on a private Unix socket and is reached through the page's own origin; foreign `Origin`/`Host` requests are rejected. Only `127.0.0.1:7680` is open. Stop it with Ctrl+C.
+
+For scripted walkthroughs without a shell, `kimchi --flows` and `kimchi --flow=<id>` still run each scenario on throwaway preferences.
 
 ## Try it in 2 minutes
 

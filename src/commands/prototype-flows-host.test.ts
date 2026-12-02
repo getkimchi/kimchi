@@ -1,11 +1,22 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { describe, expect, it } from "vitest"
-import { FLOW_SCENARIOS } from "./prototype-flows.js"
+import { EXISTING_WORKSPACES } from "./start-remote-workspace.js"
+
+const host = resolve(__dirname, "../../docs/prototypes/remote-workspace-host")
 
 describe("browser host page", () => {
-	it("offers every prototype scenario as a selector button", () => {
-		const html = readFileSync(resolve(__dirname, "../../docs/prototypes/remote-workspace-host/index.html"), "utf8")
-		for (const scenario of FLOW_SCENARIOS) expect(html).toContain(`id: "${scenario.id}"`)
+	it("offers every workspace Kimchi knows about, plus one that no longer exists", () => {
+		const html = readFileSync(resolve(host, "index.html"), "utf8")
+		for (const workspace of EXISTING_WORKSPACES) {
+			expect(html).toContain(`workspaceName: "${workspace.workspaceName}", templateName: "${workspace.templateName}"`)
+		}
+		expect(html).toContain('workspaceName: "legacy-sandbox"')
+	})
+
+	it("points the spawned shell's kimchi at a sandbox preferences file, never the real config", () => {
+		const server = readFileSync(resolve(host, "serve.mjs"), "utf8")
+		expect(server).toContain("KIMCHI_REMOTE_PROTOTYPE_PREFS")
+		expect(server).toContain("--check-origin")
 	})
 })

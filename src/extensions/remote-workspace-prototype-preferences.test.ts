@@ -1,9 +1,10 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import {
 	clearWorkspaceDefaults,
+	PREFERENCES_PATH_ENV,
 	pinWorkspace,
 	readWorkspacePreferences,
 	rememberLastWorkspace,
@@ -26,6 +27,18 @@ describe("remote workspace preferences", () => {
 		cleanup.add(path.slice(0, path.lastIndexOf("/preferences.json")))
 		return path
 	}
+
+	it("reads and writes the file named by the host-page env var instead of the real config", () => {
+		const path = file()
+		vi.stubEnv(PREFERENCES_PATH_ENV, path)
+		try {
+			saveStartLocation("local")
+			expect(readWorkspacePreferences()).toEqual({ startLocation: "local" })
+			expect(readWorkspacePreferences(path)).toEqual({ startLocation: "local" })
+		} finally {
+			vi.unstubAllEnvs()
+		}
+	})
 
 	it("starts with Ask when no preference exists", () => {
 		expect(readWorkspacePreferences(file())).toEqual({ startLocation: "ask" })

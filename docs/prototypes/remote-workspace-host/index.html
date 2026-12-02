@@ -7,96 +7,148 @@
 <style>
 	:root { color-scheme: dark; --bg: #1b1b1d; --panel: #26262a; --line: #3a3a40; --text: #ececf0; --dim: #9a9aa5; --accent: #ff6b4a; }
 	* { box-sizing: border-box; }
-	html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-	.selector {
-		position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 10;
-		width: min(1080px, calc(100% - 32px)); padding: 10px 12px;
-		background: color-mix(in srgb, var(--panel) 92%, transparent); backdrop-filter: blur(10px);
-		border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 30px rgb(0 0 0 / 45%);
-	}
-	.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-	.title { font-weight: 600; margin-right: 6px; }
-	.title small { color: var(--dim); font-weight: 400; margin-left: 6px; }
-	button { font: inherit; color: var(--text); background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; cursor: pointer; }
+	html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+	body { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 16px; padding: 16px; }
+	aside { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; overflow: auto; }
+	h1 { font-size: 15px; margin: 0 0 2px; }
+	.sub { color: var(--dim); margin: 0 0 16px; font-size: 12.5px; }
+	fieldset { border: 0; padding: 0; margin: 0 0 18px; }
+	legend { font-weight: 600; padding: 0; margin-bottom: 8px; }
+	label.opt { display: grid; grid-template-columns: 18px 1fr; gap: 2px 8px; padding: 8px 10px; margin: 0 0 6px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+	label.opt:hover { border-color: var(--dim); }
+	label.opt:has(input:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+	label.opt:has(input:disabled) { opacity: .45; cursor: not-allowed; }
+	label.opt input { margin: 3px 0 0; accent-color: var(--accent); }
+	label.opt small { grid-column: 2; color: var(--dim); }
+	button { font: inherit; color: var(--text); background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; cursor: pointer; }
 	button:hover { border-color: var(--dim); }
-	button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #111; font-weight: 600; }
-	button.restart { margin-left: auto; }
-	.hint { margin: 8px 2px 0; color: var(--dim); min-height: 1.4em; }
-	main { height: 100%; padding: 136px 16px 16px; }
-	#slot { height: 100%; }
-	iframe, .empty { width: 100%; height: 100%; border: 1px solid var(--line); border-radius: 10px; background: #000; }
-	.empty { display: grid; place-items: center; color: var(--dim); background: var(--panel); text-align: center; padding: 24px; }
-	[hidden] { display: none !important; }
+	.try { margin: 0; padding: 12px; border: 1px dashed var(--line); border-radius: 8px; color: var(--dim); font-size: 12.5px; }
+	.try code { color: var(--text); background: #00000055; border-radius: 4px; padding: 1px 5px; font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; }
+	.try p { margin: 0 0 6px; }
+	.status { margin: 14px 0 0; color: var(--dim); font-size: 12px; min-height: 1.4em; }
+	main { min-width: 0; min-height: 0; }
+	iframe { width: 100%; height: 100%; border: 1px solid var(--line); border-radius: 10px; background: #000; }
+	@media (max-width: 760px) { body { grid-template-columns: 1fr; grid-template-rows: auto minmax(360px, 1fr); } }
 </style>
 </head>
 <body>
-<nav class="selector" aria-label="Prototype flows">
-	<div class="row">
-		<span class="title">Prototype flows<small>mock data · nothing is created</small></span>
-		<span class="row" id="flows" role="group" aria-label="Flows"></span>
-		<button class="restart" id="restart" type="button" disabled>Restart flow</button>
-	</div>
-	<p class="hint" id="hint">Pick a flow to start Kimchi in that scenario.</p>
-</nav>
-<main>
-	<div class="empty" id="empty">Choose a flow above. Each one restarts the terminal in that scenario with throwaway preferences, so your saved defaults are never changed.</div>
-	<div id="slot" hidden></div>
-</main>
-<script>
-	// Keep ids in sync with FLOW_SCENARIOS in src/commands/prototype-flows.ts (enforced by a test).
-	const FLOWS = [
-		{ id: "first-time", label: "First run", hint: "kimchi with no saved preferences: choose Local or Remote." },
-		{ id: "returning-remote", label: "Returning Remote", hint: "kimchi with a remembered workspace: starts there immediately." },
-		{ id: "returning-local", label: "Returning Local", hint: "kimchi with Local remembered: starts immediately." },
-		{ id: "workspace-step", label: "Reuse or create", hint: "Remote chosen: pick an existing workspace, or hand off to the console." },
-		{ id: "missing-default", label: "Workspace missing", hint: "The remembered workspace no longer exists: falls back to reuse or create." },
-		{ id: "browse", label: "Browse sessions", hint: "kimchi --remote: ongoing sessions grouped by workspace." },
-	];
-	const TERMINAL_PORT = new URLSearchParams(location.search).get("terminal") || "7681";
-	const flows = document.getElementById("flows");
-	const slot = document.getElementById("slot");
-	const empty = document.getElementById("empty");
-	const hint = document.getElementById("hint");
-	const restart = document.getElementById("restart");
-	let current = null;
+<aside aria-label="Saved defaults">
+	<h1>Saved defaults</h1>
+	<p class="sub">What Kimchi has remembered about this user. Changes apply the next time you type <code>kimchi</code>, and update here when you choose something in the terminal.</p>
 
-	function select(id) {
-		current = FLOWS.find((flow) => flow.id === id);
-		for (const button of flows.children) button.setAttribute("aria-pressed", String(button.dataset.id === id));
-		hint.textContent = current.hint;
-		restart.disabled = false;
-		empty.hidden = true;
-		slot.hidden = false;
-		// ttyd --url-arg appends each ?arg= value to the kimchi command line; a nonce forces a fresh process.
-		const url = new URL(`http://${location.hostname}:${TERMINAL_PORT}/`);
-		url.searchParams.append("arg", `--flow=${id}`);
-		url.searchParams.set("t", String(Date.now()));
-		// Replace the iframe instead of navigating it: ttyd registers a beforeunload prompt that
-		// would otherwise ask "Leave site?" on every flow switch.
-		const frame = document.createElement("iframe");
-		frame.title = "Kimchi terminal";
-		frame.allow = "clipboard-read; clipboard-write";
-		frame.addEventListener("load", () => frame.contentWindow?.focus());
-		frame.src = url.toString();
-		slot.replaceChildren(frame);
-		history.replaceState(null, "", `#${id}`);
+	<fieldset id="location">
+		<legend>Start new sessions</legend>
+		<label class="opt"><input type="radio" name="startLocation" value="ask"><span>Not chosen yet</span><small>First run: Kimchi explains Local vs Remote and asks.</small></label>
+		<label class="opt"><input type="radio" name="startLocation" value="local"><span>On this computer</span><small>Local is my default. Starts straight away.</small></label>
+		<label class="opt"><input type="radio" name="startLocation" value="remote"><span>In a Remote Workspace</span><small>Remote is my default. Starts in the workspace below.</small></label>
+	</fieldset>
+
+	<fieldset id="workspace">
+		<legend>Default workspace</legend>
+		<div id="workspaces"></div>
+	</fieldset>
+
+	<fieldset>
+		<button id="reset" type="button">Reset to first run</button>
+	</fieldset>
+
+	<div class="try">
+		<p>Type in the terminal:</p>
+		<p><code>kimchi</code> start a new session with the saved defaults</p>
+		<p><code>kimchi --remote</code> browse ongoing sessions</p>
+		<p><code>kimchi --local</code> start locally once, keeping the saved default</p>
+	</div>
+	<p class="status" id="status" role="status"></p>
+</aside>
+
+<main>
+	<iframe id="terminal" src="/term/" title="Terminal" allow="clipboard-read; clipboard-write"></iframe>
+</main>
+
+<script>
+	// "legacy-sandbox" is deliberately absent from Kimchi's workspace list: choosing it shows the
+	// "remembered workspace no longer exists" fallback.
+	const WORKSPACES = [
+		{ workspaceName: "storefront-redesign", templateName: "team-frontend", note: "active" },
+		{ workspaceName: "billing-webhooks", templateName: "team-backend", note: "suspended" },
+		{ workspaceName: "legacy-sandbox", templateName: "team-legacy", note: "deleted since you last used it" },
+	];
+	const workspacesEl = document.getElementById("workspaces");
+	const statusEl = document.getElementById("status");
+	let state = { startLocation: "ask", defaultWorkspace: undefined };
+	let saving = false;
+
+	for (const workspace of WORKSPACES) {
+		const label = document.createElement("label");
+		label.className = "opt";
+		label.innerHTML = '<input type="radio" name="workspace"><span></span><small></small>';
+		label.querySelector("input").value = workspace.workspaceName;
+		label.querySelector("span").textContent = workspace.workspaceName;
+		label.querySelector("small").textContent = `${workspace.templateName} · ${workspace.note}`;
+		workspacesEl.append(label);
 	}
-	for (const flow of FLOWS) {
-		const button = document.createElement("button");
-		button.type = "button";
-		button.textContent = flow.label;
-		button.dataset.id = flow.id;
-		button.setAttribute("aria-pressed", "false");
-		button.addEventListener("click", () => select(flow.id));
-		flows.append(button);
+
+	function render() {
+		for (const input of document.querySelectorAll('input[name="startLocation"]')) input.checked = input.value === state.startLocation;
+		const selected = state.defaultWorkspace?.workspaceName;
+		for (const input of workspacesEl.querySelectorAll("input")) {
+			input.checked = input.value === selected;
+			input.disabled = state.startLocation !== "remote";
+		}
+		if (!selected && state.startLocation === "remote") statusEl.textContent = "No default workspace: Kimchi will ask where to run.";
 	}
-	restart.addEventListener("click", () => current && select(current.id));
-	function selectFromHash() {
-		const id = location.hash.slice(1);
-		if (id !== current?.id && FLOWS.some((flow) => flow.id === id)) select(id);
+
+	async function save(next) {
+		saving = true;
+		state = next;
+		render();
+		try {
+			const response = await fetch("/api/preferences", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(next),
+			});
+			state = await response.json();
+			statusEl.textContent = "Saved. Applies the next time you run kimchi.";
+		} catch {
+			statusEl.textContent = "Could not save. Is the host server still running?";
+		} finally {
+			saving = false;
+			render();
+		}
 	}
-	window.addEventListener("hashchange", selectFromHash);
-	selectFromHash();
+
+	document.getElementById("location").addEventListener("change", (event) => {
+		const startLocation = event.target.value;
+		let defaultWorkspace = state.defaultWorkspace;
+		// Remote needs somewhere to go; pick the first workspace rather than leaving it half-configured.
+		if (startLocation === "remote" && !defaultWorkspace) {
+			const { workspaceName, templateName } = WORKSPACES[0];
+			defaultWorkspace = { workspaceName, templateName, pinned: true };
+		}
+		save({ startLocation, defaultWorkspace });
+	});
+	workspacesEl.addEventListener("change", (event) => {
+		const { workspaceName, templateName } = WORKSPACES.find((workspace) => workspace.workspaceName === event.target.value);
+		save({ startLocation: "remote", defaultWorkspace: { workspaceName, templateName, pinned: true } });
+	});
+	document.getElementById("reset").addEventListener("click", () => save({ startLocation: "ask", defaultWorkspace: undefined }));
+
+	// Live view: Kimchi in the terminal writes this same file when you choose Local/Remote or pin a workspace.
+	async function poll() {
+		if (saving) return;
+		try {
+			const next = await (await fetch("/api/preferences", { cache: "no-store" })).json();
+			if (JSON.stringify(next) !== JSON.stringify(state)) {
+				state = next;
+				render();
+				statusEl.textContent = "Updated from the terminal.";
+			}
+		} catch {}
+	}
+	poll().then(render);
+	setInterval(poll, 1000);
+	document.getElementById("terminal").addEventListener("load", (event) => event.target.contentWindow?.focus());
 </script>
 </body>
 </html>
