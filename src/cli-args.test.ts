@@ -353,6 +353,18 @@ describe("hasFermentOneshotArg (Chunk 7 gate composition)", () => {
 	it("returns false when the suffix appears inside an unrelated flag", () => {
 		expect(hasFermentOneshotArg(["--foo-ferment-oneshot=true"])).toBe(false)
 	})
+
+	it("returns false when the flag appears after a bare --", () => {
+		expect(hasFermentOneshotArg(["--", "--ferment-oneshot"])).toBe(false)
+	})
+
+	it("returns false when the flag is a separated value of a string option", () => {
+		expect(hasFermentOneshotArg(["--system-prompt", "--ferment-oneshot"])).toBe(false)
+	})
+
+	it("returns true when the flag follows a string option's consumed value", () => {
+		expect(hasFermentOneshotArg(["-t", "read", "--ferment-oneshot"])).toBe(true)
+	})
 })
 
 describe("stripExperimentalFeaturesArg", () => {
@@ -1124,5 +1136,23 @@ describe("fermentLegacyFlagError", () => {
 	it("returns undefined when org policy FORCE_ON locks legacy on", async () => {
 		await setOrgPolicyForTests({ resources: { [FERMENT_LEGACY_RESOURCE_ID]: "FORCE_ON" } })
 		expect(fermentLegacyFlagError(["--ferment-oneshot"])).toBeUndefined()
+	})
+
+	it.each([
+		[["--print", "--", "--init-git"]],
+		[["--print", "--system-prompt", "--init-git", "hello"]],
+		[["--print", "--", "--ferment-oneshot"]],
+		[["--print", "--", "ferment-oneshot=true"]],
+		[["-t", "--init-git", "hi"]],
+	] as [string[]][])("returns undefined when flag is not in an option position: %j", (args) => {
+		expect(fermentLegacyFlagError(args)).toBeUndefined()
+	})
+
+	it("still errors when equals form is used (equals consumes no next token): --system-prompt=x --init-git", () => {
+		expect(fermentLegacyFlagError(["--system-prompt=x", "--init-git"])).toContain("--init-git needs the legacy Ferment")
+	})
+
+	it("still errors when flag is in option position before a bare --", () => {
+		expect(fermentLegacyFlagError(["--init-git", "--", "text"])).toContain("--init-git needs the legacy Ferment")
 	})
 })

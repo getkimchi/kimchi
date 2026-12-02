@@ -527,9 +527,12 @@ export function isExperimentalFeaturesArg(args: string[]): boolean {
 
 /** True when argv requests a ferment one-shot `--ferment-oneshot[=true]` or the
  * bare kwarg form. A headless one-shot planner still needs the ferment suite,
- * so suppression must compose. */
+ * so suppression must compose. Tokens after a bare `--` or in a value position
+ * of a string option are prompt text, not flags, and are not checked. */
 export function hasFermentOneshotArg(args: readonly string[]): boolean {
-	return args.some((a) => a === "--ferment-oneshot" || a === "--ferment-oneshot=true" || a === "ferment-oneshot=true")
+	return optionPositionTokens(args).some(
+		(a) => a === "--ferment-oneshot" || a === "--ferment-oneshot=true" || a === "ferment-oneshot=true",
+	)
 }
 
 /** Error text for a V1-only flag used while the legacy Ferment is off. Returns
@@ -549,9 +552,30 @@ export function fermentLegacyFlagError(args: readonly string[]): string | undefi
 
 /** True for `--flag` and any `--flag=<value>`. With legacy off the flag is not
  * registered, so upstream rejects every value (even `=false`) as an unknown
- * option. The gate must catch them all to show its own message instead. */
+ * option. The gate must catch them all to show its own message instead. Only
+ * option-position tokens are scanned; values and post-`--` tokens are prompt
+ * text. */
 function mentionsFlag(args: readonly string[], flag: string): boolean {
-	return args.some((a) => a === flag || a.startsWith(`${flag}=`))
+	return optionPositionTokens(args).some((a) => a === flag || a.startsWith(`${flag}=`))
+}
+
+/** Returns the tokens that occupy option positions: those before the first bare
+ * `--` and not in the value slot of a value-taking option. Uses the same rules
+ * as scanAdditionalSkillsPathsArgs: VALUE_FLAG_TOKENS (long and short forms)
+ * consume the next token as their value. */
+function optionPositionTokens(args: readonly string[]): string[] {
+	const result: string[] = []
+	let inValuePosition = false
+	for (const arg of args) {
+		if (inValuePosition) {
+			inValuePosition = false
+			continue
+		}
+		if (arg === "--") break
+		result.push(arg)
+		inValuePosition = VALUE_FLAG_TOKENS.has(arg)
+	}
+	return result
 }
 
 export function stripExperimentalFeaturesArg(args: string[]): string[] {
