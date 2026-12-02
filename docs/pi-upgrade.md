@@ -55,7 +55,7 @@ flowchart TD
 | 5 | Verify | `pnpm pi-upgrade verify --label candidate` (+ `--label baseline` on master) | deterministic | no *new* failures vs baseline |
 | 6 | Live | `pnpm pi-upgrade:live all --release latest --candidate dist/bin/kimchi` | real model + real MCP | no regression, continuity pass |
 | 7 | Lock | `pnpm pi-upgrade lock` | deterministic | — (reviewed surface moves to X) |
-| 8 | Evidence | `pnpm pi-upgrade evidence --target X` | deterministic | exits 1 when a gate that ran fails, a full suite is missing, or results are stale (PR body) |
+| 8 | Evidence | `pnpm pi-upgrade evidence --target X` | deterministic | exits 1 when a gate fails or was not run, a full suite is missing, or results are stale (PR body) |
 
 Steps exchange JSON in `.kimchi/pi-upgrade/run-<target>/`, so any step can be re-run alone and a
 failed run keeps everything it produced.

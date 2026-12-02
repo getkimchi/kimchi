@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vitest"
-import { missingSuites, staleReasons } from "./evidence.ts"
-import type { SourceStamp } from "./source.ts"
+import { execFileSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { missingSuites, renderEvidence, staleReasons } from "./evidence.ts"
+import { type SourceStamp, stampSource } from "./source.ts"
 import { FULL_SUITES, type SuiteName, type SuiteResult, type VerifyResult } from "./verify.ts"
 
 const stamp = (over: Partial<SourceStamp> = {}): SourceStamp => ({
@@ -71,5 +75,116 @@ describe("missingSuites", () => {
 			"e2e-mcp",
 		])
 		expect(missingSuites(group("candidate", ...FULL_SUITES.map((s) => result(s))))).toEqual([])
+	})
+})
+
+// A throwaway real git repo, so `renderEvidence`'s staleness checks (stampSource, changedSince,
+// commitsBehindMaster) run against a repo whose current stamp the fixture's runs claim to have tested.
+let repo = ""
+let green: SourceStamp
+const dirs: string[] = []
+const runDir = () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-upgrade-evidence-run-"))
+	dirs.push(dir)
+	return dir
+}
+
+/** Writes every gate's file in a passing state; `without` drops files so that gate reads "not run". */
+function writeGreenRun(dir: string, without: string[] = []) {
+	const w = (file: string, value: unknown) => {
+		if (without.includes(file)) return
+		const path = join(dir, file)
+		mkdirSync(dirname(path), { recursive: true })
+		writeFileSync(path, JSON.stringify(value, null, 2))
+	}
+	w("bump.json", { baseline: "1.0.0", target: "1.1.0", packageJson: {}, patches: [], clean: true })
+	w("surface.json", { from: "1.0.0", to: "1.1.0", changes: [], pass: true })
+	w("changelog.json", { from: "1.0.0", to: "1.1.0", entries: [], pass: true })
+	w("hooks.json", { from: "1.0.0", to: "1.1.0", hooks: [], problems: [], pass: true })
+	w("verify-candidate.json", {
+		label: "candidate",
+		results: FULL_SUITES.map((suite) => ({ ...result(suite, green), exitCode: 0 })),
+	})
+	w("live/live.json", {
+		startedAt: "2026-01-01T00:00:00.000Z",
+		model: "test-model",
+		release: { binary: "release-bin", version: "1.0.0" },
+		candidate: { binary: "candidate-bin", version: "1.1.0" },
+		source: green,
+		probe: {
+			release: [],
+			candidate: [],
+			comparison: [
+				{
+					server: "stdio",
+					gating: true,
+					release: true,
+					candidate: true,
+					sameTools: true,
+					sameSchemas: true,
+					verdict: "pass",
+				},
+			],
+		},
+		ab: {
+			verdicts: [
+				{
+					scenario: "s",
+					covers: "c",
+					release: true,
+					candidate: true,
+					verdict: "pass",
+					releaseAttempts: "1/1",
+					candidateAttempts: "1/1",
+				},
+			],
+			usage: { input: 0, output: 0 },
+		},
+		continuity: {
+			pass: true,
+			checks: [{ step: "resume", name: "session resumes", pass: true, gating: true }],
+			sessionFile: null,
+			builds: [],
+			configDiff: [],
+			steps: [],
+		},
+	})
+	return dir
+}
+
+beforeAll(() => {
+	repo = mkdtempSync(join(tmpdir(), "pi-upgrade-evidence-repo-"))
+	dirs.push(repo)
+	const git = (args: string[]) =>
+		execFileSync("git", args, { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
+	git(["init", "-q"])
+	git(["config", "user.email", "test@example.com"])
+	git(["config", "user.name", "test"])
+	writeFileSync(join(repo, "file.txt"), "content\n")
+	git(["add", "-A"])
+	git(["commit", "-qm", "init"])
+	git(["update-ref", "refs/remotes/origin/master", "HEAD"])
+	green = stampSource(repo)
+})
+
+afterAll(() => {
+	for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
+})
+
+describe("renderEvidence when a gate was not run", () => {
+	it("fails on an empty run dir", () => {
+		expect(renderEvidence(runDir(), repo).pass).toBe(false)
+	})
+
+	it("fails when one gate's file is missing and the rest pass, keeping the not-run row", () => {
+		const { markdown, pass } = renderEvidence(writeGreenRun(runDir(), ["surface.json"]), repo)
+		expect(pass).toBe(false)
+		expect(markdown).toContain("| Upstream surface classified | — | not run |")
+	})
+})
+
+describe("renderEvidence with every gate green", () => {
+	it("passes", () => {
+		expect(renderEvidence(writeGreenRun(runDir()), repo).pass).toBe(true)
 	})
 })

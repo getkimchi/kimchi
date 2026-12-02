@@ -297,5 +297,6 @@ export function renderEvidence(outDir: string, repoRoot: string): { markdown: st
 	out.push("")
 	for (const m of MANUAL_CHECKS) out.push(`- [ ] ${m.area} — ${m.why}`)
 	out.push("")
-	return { markdown: out.join("\n"), pass: gates.every(([, ok]) => ok !== false) }
+	// Only a gate that ran and is green passes the evidence; one that never ran (null) fails it.
+	return { markdown: out.join("\n"), pass: gates.every(([, ok]) => ok === true) }
 }
