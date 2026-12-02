@@ -71,7 +71,7 @@ async function verifyNativeLauncherArtifact(artifact: string, browser: string, o
 		const detail = inspect(error, { depth: 2, breakLength: 120 })
 		throw new Error(`Failed to verify ${artifact}: ${redactUrlQueries(detail)}`)
 	}
-	await vi.waitFor(async () => expect((await readFile(output, "utf8")).trimEnd()).toBe(url), {
+	await vi.waitFor(async () => expect((await readFile(output, "utf8")).trimEnd().replace(/^"|"$/g, "")).toBe(url), {
 		timeout: 5000,
 		interval: 50,
 	})
@@ -126,7 +126,7 @@ describe("openUrl", () => {
 			const directory = await mkdtemp(join(tmpdir(), "kimchi batch launcher space "))
 			const browser = join(directory, "oauth helper.cmd")
 			try {
-				await writeFile(browser, '@echo off\r\necho %~1>"%~dp0received-url.txt"\r\n')
+				await writeFile(browser, '@echo off\r\necho "%~1">"%~dp0received-url.txt"\r\n')
 				for (const artifact of ["utils.ts", "dist/utils.js"]) {
 					await verifyNativeLauncherArtifact(
 						join(REPO_ROOT, "node_modules/pi-mcp-adapter", artifact),
