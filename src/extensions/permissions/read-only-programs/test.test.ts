@@ -78,6 +78,15 @@ describe("test read-only arguments", () => {
 		expect(isReadOnlyBashCommand(command)).toBe(false)
 	})
 
+	// The unknown value may contain `[`. Only a known word with `[` can be a subscript.
+	it.each(['test "$X[foo]" = y', '[ "$X[1]" = y ]'])("allows %s with a bracket inside the unknown value", (command) => {
+		expect(isReadOnlyBashCommand(command)).toBe(true)
+	})
+
+	it.each(['test "$X" = a[1]', '[ "$X" = "a[1]" ]'])("rejects %s with a bracket in a known word", (command) => {
+		expect(isReadOnlyBashCommand(command)).toBe(false)
+	})
+
 	it.each(['test "$X" = y', "test -f x*"])("still allows %s without a glob next to an unknown value", (command) => {
 		expect(isReadOnlyBashCommand(command)).toBe(true)
 	})
