@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest"
 import type { Node } from "web-tree-sitter"
-import type { ParsedBash, Stage, Word } from "./bash-model.js"
+import type { Draft, ParsedBash, Stage, Word } from "./bash-model.js"
 import { parseBash, withBashTree } from "./bash-parser.js"
 import { cookWord, isBraceForm } from "./bash-words.js"
 
-function nestedBody(body: Node): ParsedBash {
+function nestedBody(body: Node): Draft<ParsedBash> {
 	return {
 		statements: [{ stages: [], source: body.text, next: "" }],
 		assignments: [],

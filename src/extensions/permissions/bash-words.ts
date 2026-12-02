@@ -1,8 +1,8 @@
 import type { Node } from "web-tree-sitter"
-import type { ParsedBash, Word } from "./bash-model.js"
+import type { Draft, ParsedBash, Word } from "./bash-model.js"
 
 type Quote = "'" | '"' | "ansi-c"
-export type ConvertBody = (body: Node) => ParsedBash | null
+export type ConvertBody = (body: Node) => Draft<ParsedBash> | null
 type NodeText = (node: Node) => string
 
 function isWordDelimiter(char: string): boolean {
@@ -51,11 +51,11 @@ export function isBraceForm(text: string, openIndex: number): boolean {
 	return false
 }
 
-export function emptyWord(): Word {
+export function emptyWord(): Draft<Word> {
 	return { text: "", unknown: false, quoted: false, globs: false, brace: false, nested: [], procSubst: false }
 }
 
-export function merge(into: Word, part: Word): void {
+export function merge(into: Draft<Word>, part: Draft<Word>): void {
 	into.text += part.text
 	into.unknown ||= part.unknown
 	into.globs ||= part.globs
@@ -110,7 +110,7 @@ function scanWordFlags(text: string): { globs: boolean; brace: boolean } {
 	return flags
 }
 
-function cookUnquoted(text: string): Word {
+function cookUnquoted(text: string): Draft<Word> {
 	const word = emptyWord()
 	Object.assign(word, scanWordFlags(text))
 	for (let i = 0; i < text.length; i++) {
@@ -226,14 +226,14 @@ export function decodeAnsiC(content: string): { text: string; unknown: boolean }
 	return { text, unknown }
 }
 
-function cookAnsi(text: string): Word {
+function cookAnsi(text: string): Draft<Word> {
 	const word = emptyWord()
 	word.quoted = true
 	Object.assign(word, decodeAnsiC(text.startsWith("$'") ? text.slice(2, -1) : text.slice(1, -1)))
 	return word
 }
 
-function cookNestedBody(node: Node, convertBody: ConvertBody, text: NodeText): ParsedBash {
+function cookNestedBody(node: Node, convertBody: ConvertBody, text: NodeText): Draft<ParsedBash> {
 	const raw = text(node)
 	if (raw.startsWith("`") && raw.slice(1, -1).includes("`")) throw new UnsupportedWord()
 	const body = convertBody(node)
@@ -268,7 +268,7 @@ function hasUnparsedSubstitution(raw: string): boolean {
 	return UNPARSED_SUBSTITUTION.test(raw)
 }
 
-function collectExpansionParts(node: Node, into: Word, convertBody: ConvertBody, text: NodeText): void {
+function collectExpansionParts(node: Node, into: Draft<Word>, convertBody: ConvertBody, text: NodeText): void {
 	for (const child of node.namedChildren) {
 		// The operator word of `${X:-...}` is a plain `word` leaf even when it
 		// holds a backtick or process substitution that bash runs.
@@ -298,7 +298,7 @@ function collectExpansionParts(node: Node, into: Word, convertBody: ConvertBody,
 	}
 }
 
-function cook(node: Node, convertBody: ConvertBody, text: NodeText): Word {
+function cook(node: Node, convertBody: ConvertBody, text: NodeText): Draft<Word> {
 	const raw = text(node)
 	switch (node.type) {
 		case "word":
@@ -411,7 +411,7 @@ function cook(node: Node, convertBody: ConvertBody, text: NodeText): Word {
 }
 
 /** Cook one AST word. Null means that the whole parse must fail closed. */
-export function cookWord(node: Node, convertBody: ConvertBody, source?: string): Word | null {
+export function cookWord(node: Node, convertBody: ConvertBody, source?: string): Draft<Word> | null {
 	const text = (current: Node): string => source?.slice(current.startIndex, current.endIndex) ?? current.text
 	try {
 		const word = cook(node, convertBody, text)

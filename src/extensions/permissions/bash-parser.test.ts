@@ -589,6 +589,27 @@ describe("parseBash cache", () => {
 		}
 	})
 
+	it("does not let one consumer change the model a later read gets", () => {
+		const first = parseBash("echo cache-contract $(ls nested)")
+		const stage = first?.statements[0].stages[0]
+		if (stage?.kind !== "command") throw new Error("expected a command stage")
+		// The casts stand in for code that ignores the read-only types.
+		expect(() => {
+			;(stage.words[0] as { text: string }).text = "changed-after-first-read"
+		}).toThrow(TypeError)
+		expect(() => (stage.words as unknown[]).push("extra")).toThrow(TypeError)
+		expect(() => (first?.statements as unknown[]).pop()).toThrow(TypeError)
+		const nested = stage.words[2].nested[0].statements[0]
+		expect(() => {
+			;(nested as { source: string }).source = "changed"
+		}).toThrow(TypeError)
+
+		const again = parseBash("echo cache-contract $(ls nested)")
+		expect(again).toBe(first)
+		expect(again?.statements[0].stages[0]).toMatchObject({ words: [{ text: "echo" }, { text: "cache-contract" }, {}] })
+		expect(nested.source).toBe("ls nested")
+	})
+
 	it("evicts the least recently used command past the limit", () => {
 		const kept = parseBash("echo kept")
 		const evicted = parseBash("echo evicted")

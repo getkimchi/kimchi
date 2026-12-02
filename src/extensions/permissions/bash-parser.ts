@@ -3,7 +3,7 @@ import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
 import { Language, type Node, Parser } from "web-tree-sitter"
 import { isPackagedBinaryExecPath } from "../../update/packaged-binary.js"
-import type { Assignment, ParsedBash, Redirect, Stage, Statement } from "./bash-model.js"
+import type { Assignment, Draft, ParsedBash, Redirect, Stage, Statement } from "./bash-model.js"
 import { cookWord, emptyWord, merge } from "./bash-words.js"
 
 export const MAX_COMMAND_LENGTH = 64 * 1024
@@ -227,7 +227,7 @@ function convertBashTree(root: Node, source: string): ParsedBash | null {
 	const sourceText = (node: Node): string => source.slice(node.startIndex, node.endIndex)
 	const cook = (node: Node) => cookWord(node, convertBody, source)
 
-	const convertAssignment = (node: Node): Assignment | null => {
+	const convertAssignment = (node: Node): Draft<Assignment> | null => {
 		const name = node.childForFieldName("name")
 		if (!name) return null
 		const valueNode = node.childForFieldName("value")
@@ -235,7 +235,7 @@ function convertBashTree(root: Node, source: string): ParsedBash | null {
 		return value ? { name: name.text, value } : null
 	}
 
-	const appendRedirects = (node: Node, stage: Stage | undefined): boolean => {
+	const appendRedirects = (node: Node, stage: Draft<Stage> | undefined): boolean => {
 		for (const redirectNode of node.childrenForFieldName("redirect")) {
 			const redirect = convertRedirect(redirectNode)
 			if (!redirect || !stage) return false
@@ -244,7 +244,7 @@ function convertBashTree(root: Node, source: string): ParsedBash | null {
 		return true
 	}
 
-	const convertRedirect = (node: Node): Redirect | null => {
+	const convertRedirect = (node: Node): Draft<Redirect> | null => {
 		const operatorNode = node.children.find((child) => !child.isNamed && REDIRECT_OPERATORS.has(child.type))
 		let op = operatorNode?.type
 		if (!op || !operatorNode) return null
@@ -273,14 +273,14 @@ function convertBashTree(root: Node, source: string): ParsedBash | null {
 		const fdClose = (op === ">&" || op === "<&") && source.slice(operatorNode.endIndex).trimStart().startsWith("-")
 		const target = fdClose ? { ...emptyWord(), text: "-" } : targetNode ? cook(targetNode) : null
 		if (targetNode && !target) return null
-		const redirect: Redirect = { ...base, target }
+		const redirect: Draft<Redirect> = { ...base, target }
 		if (!fdClose && (op === ">&" || op === "<&") && targetNode?.type === "number" && /^\d+$/.test(targetNode.text)) {
 			redirect.fdTarget = targetNode.text
 		}
 		return redirect
 	}
 
-	const convertCommand = (node: Node): Stage | null => {
+	const convertCommand = (node: Node): Draft<Stage> | null => {
 		const words = []
 		const name = node.childForFieldName("name")
 		if (name) {
@@ -309,18 +309,18 @@ function convertBashTree(root: Node, source: string): ParsedBash | null {
 			if (!word) return null
 			words.push(word)
 		}
-		const env: Assignment[] = []
+		const env: Draft<Assignment>[] = []
 		for (const child of node.namedChildren) {
 			if (child.type !== "variable_assignment") continue
 			const assignment = convertAssignment(child)
 			if (!assignment) return null
 			env.push(assignment)
 		}
-		const stage: Stage = { kind: "command", words, env, redirects: [] }
+		const stage: Draft<Stage> = { kind: "command", words, env, redirects: [] }
 		return appendRedirects(node, stage) ? stage : null
 	}
 
-	const convertComplex = (node: Node): Stage | null => {
+	const convertComplex = (node: Node): Draft<Stage> | null => {
 		if (node.type === "for_statement" && /^select\b/.test(sourceText(node))) return null
 		for (const word of node.descendantsOfType(COOKABLE_WORD_NODE_TYPES)) {
 			let parent = word.parent
@@ -334,7 +334,7 @@ function convertBashTree(root: Node, source: string): ParsedBash | null {
 			}
 			if (!alreadyCooked && !cook(word)) return null
 		}
-		const inner: ParsedBash = { statements: [], assignments: [] }
+		const inner: Draft<ParsedBash> = { statements: [], assignments: [] }
 		for (const assignmentNode of node.descendantsOfType(["variable_assignment"])) {
 			if (assignmentNode.parent?.type === "command") continue
 			const assignment = convertAssignment(assignmentNode)
@@ -375,7 +375,7 @@ function convertBashTree(root: Node, source: string): ParsedBash | null {
 		return { kind: "complex", node: node.type, inner, source: sourceText(node), redirects: [] }
 	}
 
-	const convertStage = (node: Node): Stage | null => {
+	const convertStage = (node: Node): Draft<Stage> | null => {
 		if (node.type === "command") return convertCommand(node)
 		if (COMPLEX_NODES.has(node.type)) return convertComplex(node)
 		if (node.type !== "redirected_statement") return null
@@ -385,14 +385,14 @@ function convertBashTree(root: Node, source: string): ParsedBash | null {
 		return stage && appendRedirects(node, stage) ? stage : null
 	}
 
-	const convertStatementStages = (node: Node): Stage[] | null => {
+	const convertStatementStages = (node: Node): Draft<Stage>[] | null => {
 		const body = node.type === "redirected_statement" ? node.childForFieldName("body") : null
 		if (body?.type === "pipeline") {
 			const stages = convertStatementStages(body)
 			return stages && appendRedirects(node, stages.at(-1)) ? stages : null
 		}
 		if (node.type === "pipeline") {
-			const stages: Stage[] = []
+			const stages: Draft<Stage>[] = []
 			for (const child of node.namedChildren) {
 				if (child.type === "comment") continue
 				const stage = convertStage(child)
@@ -405,14 +405,14 @@ function convertBashTree(root: Node, source: string): ParsedBash | null {
 		return stage ? [stage] : null
 	}
 
-	const convertStatement = (node: Node, next: string): Statement | null => {
+	const convertStatement = (node: Node, next: string): Draft<Statement> | null => {
 		const stages = convertStatementStages(node)
 		if (!stages) return null
 		return { stages, source: sourceText(node), next }
 	}
 
-	const convertContainer = (container: Node): ParsedBash | null => {
-		const parsed: ParsedBash = { statements: [], assignments: [] }
+	const convertContainer = (container: Node): Draft<ParsedBash> | null => {
+		const parsed: Draft<ParsedBash> = { statements: [], assignments: [] }
 
 		const convertLeaf = (node: Node, next: string): boolean => {
 			const body = node.type === "redirected_statement" ? node.childForFieldName("body") : null
@@ -475,7 +475,7 @@ function convertBashTree(root: Node, source: string): ParsedBash | null {
 	}
 
 	let conversionDepth = 0
-	const convertBody = (node: Node): ParsedBash | null => {
+	const convertBody = (node: Node): Draft<ParsedBash> | null => {
 		if (
 			(node.type !== "command_substitution" && node.type !== "process_substitution") ||
 			conversionDepth >= MAX_NESTING_DEPTH
@@ -555,7 +555,7 @@ function normalizeReadWriteRedirects(command: string): string {
 }
 
 // One tool call checks the same command in many places (hard block, rules,
-// read-only, guard). Callers must treat the result as read-only.
+// read-only, guard), and they all share one cached model.
 const PARSE_CACHE_SIZE = 32
 const parseCache = new Map<string, ParsedBash | null>()
 
@@ -564,13 +564,22 @@ export function parseBash(command: string): ParsedBash | null {
 	if (!parser) return null
 	// The cache limits entries, not bytes, so an oversized key must not enter it.
 	if (command.length > MAX_COMMAND_LENGTH) return null
-	const parsed = parseCache.has(command) ? (parseCache.get(command) ?? null) : parseBashUncached(command)
+	const parsed = parseCache.has(command) ? (parseCache.get(command) ?? null) : deepFreeze(parseBashUncached(command))
 	// Re-insert so the Map's insertion order is least recently used first.
 	parseCache.delete(command)
 	parseCache.set(command, parsed)
 	const oldest = parseCache.keys().next().value
 	if (parseCache.size > PARSE_CACHE_SIZE && oldest !== undefined) parseCache.delete(oldest)
 	return parsed
+}
+
+// The types are read-only too, but a cast or a test helper can bypass them.
+// A frozen model makes a stray write throw instead of changing later checks.
+function deepFreeze<T>(value: T): T {
+	if (typeof value !== "object" || value === null || Object.isFrozen(value)) return value
+	Object.freeze(value)
+	for (const child of Object.values(value)) deepFreeze(child)
+	return value
 }
 
 function parseBashUncached(command: string): ParsedBash | null {
