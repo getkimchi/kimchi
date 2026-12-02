@@ -9,7 +9,7 @@ import { provisionHarnessConfig } from "../provisioning/harness-config.js"
 import { formatRsyncFailure, runRsync } from "../provisioning/rsync-runner.js"
 import type { TeleportContext } from "../types.js"
 import { formatBytes } from "../ui/format-bytes.js"
-import { mountInlineProgress } from "../ui/progress-row.js"
+import { SyncProgressRow } from "../ui/sync-progress-row.js"
 import { parseSyncArgs, type SyncArgs } from "./args.js"
 import { authFailureMessage, info, refuse } from "./errors.js"
 import { resolveWorkspaceRef } from "./workspace-ref.js"
@@ -38,7 +38,7 @@ export async function runSyncArgs(args: SyncArgs, ctx: TeleportContext): Promise
 		refuse(ctx, `rsync is not on PATH. ${rsyncInstallHint()}`)
 	}
 
-	const progress = mountInlineProgress(ctx.ui, SYNC_WIDGET_KEY)
+	const progress = createInlineProgress(ctx)
 	try {
 		progress.setPhase("Resolving workspace…")
 		const workspace = await resolveWorkspaceRef(ctx, args.workspace, {
@@ -87,7 +87,7 @@ export async function runSyncArgs(args: SyncArgs, ctx: TeleportContext): Promise
 				onPhase: (phase) => {
 					progress.setPhase(phase === "mkdir" ? "Preparing destination…" : `Syncing ${args.direction}…`)
 				},
-				onProgress: (pct, bytes) => progress.setSuffix(` ${formatBytes(bytes)} (${pct}%)`),
+				onProgress: (pct, bytes) => progress.setRsyncTick(pct, bytes),
 			})
 
 			const kb = (result.totalBytes / 1024).toFixed(0)
@@ -117,6 +117,66 @@ export async function runSyncArgs(args: SyncArgs, ctx: TeleportContext): Promise
 }
 
 const SYNC_WIDGET_KEY = "kimchi-sync-progress"
+const SPIN_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+const SPIN_MS = 100
+
+interface InlineProgress {
+	setPhase(text: string): void
+	setRsyncTick(pct: number, bytes: number): void
+	stop(): void
+}
+
+/**
+ * Mount a single-line progress widget above the editor for the duration of
+ * `/sync`. The setInterval keeps the spinner ticking even during sub-steps
+ * that don't emit rsync progress (workspace listing, auth, ssh mkdir).
+ * `setRsyncTick` only stashes the latest pct/bytes — the next spinner tick
+ * picks them up, so we don't fight rsync's per-file flurry of updates.
+ */
+function createInlineProgress(ctx: TeleportContext): InlineProgress {
+	let phase = ""
+	let suffix = ""
+	let frame = 0
+	let stopped = false
+	let tui: { requestRender(force?: boolean): void } | undefined
+
+	const getState = () => ({ spinnerFrame: SPIN_FRAMES[frame], phase, suffix })
+
+	ctx.ui.setWidget(
+		SYNC_WIDGET_KEY,
+		(t, theme) => {
+			tui = t
+			return new SyncProgressRow(getState, theme)
+		},
+		{ placement: "aboveEditor" },
+	)
+
+	const id = setInterval(() => {
+		if (stopped) return
+		frame = (frame + 1) % SPIN_FRAMES.length
+		tui?.requestRender()
+	}, SPIN_MS)
+
+	return {
+		setPhase(text) {
+			if (stopped) return
+			phase = text
+			suffix = ""
+			tui?.requestRender()
+		},
+		setRsyncTick(pct, bytes) {
+			if (stopped) return
+			suffix = ` ${formatBytes(bytes)} (${pct}%)`
+		},
+		stop() {
+			if (stopped) return
+			stopped = true
+			clearInterval(id)
+			ctx.ui.setWidget(SYNC_WIDGET_KEY, undefined, { placement: "aboveEditor" })
+		},
+	}
+}
+
 export interface ResolvedPaths {
 	/** Always the local path — source for `up`, target for `down`. */
 	localPath: string

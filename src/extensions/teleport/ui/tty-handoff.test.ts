@@ -2,7 +2,7 @@ import type { ChildProcess } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { type Terminal, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { type HandoffTui, type KeyInput, runChildWithTTYHandoff, type SpawnLike } from "./tty-handoff.js"
+import { type HandoffTui, runChildWithTTYHandoff, type SpawnLike } from "./tty-handoff.js"
 
 const CHILD_ENTRY = "\x1b[?1049h\x1b[?25h\x1b[0m\x1b[H"
 const CHILD_EXIT = "\x1b[?1049l"
@@ -45,25 +45,29 @@ afterEach(() => {
 	vi.restoreAllMocks()
 })
 
-function makeTui(overrides: Partial<Record<keyof HandoffTui, () => never>> = {}) {
+/** `throws` maps a TUI method to the value it throws. */
+function makeTui(throws: Partial<Record<keyof HandoffTui, unknown>> = {}) {
+	const fail = (method: keyof HandoffTui) => {
+		if (method in throws) throw throws[method]
+	}
 	return {
 		stop: vi.fn((options?: { preserveScreen?: boolean }) => {
 			log.push(`stop:${JSON.stringify(options)}`)
-			overrides.stop?.()
+			fail("stop")
 		}),
 		start: vi.fn(() => {
 			log.push("start")
-			overrides.start?.()
+			fail("start")
 		}),
 		renderNow: vi.fn(() => {
 			log.push("render")
-			overrides.renderNow?.()
+			fail("renderNow")
 		}),
 	}
 }
 
 function makeSpawn() {
-	const child = new EventEmitter()
+	const child = Object.assign(new EventEmitter(), { kill: vi.fn() })
 	const spawnChild: SpawnLike = vi.fn(() => {
 		log.push("spawn")
 		return child as unknown as ChildProcess
@@ -71,9 +75,9 @@ function makeSpawn() {
 	return { child, spawnChild }
 }
 
-function startHandoff(tui: HandoffTui = makeTui()) {
+function startHandoff(tui: HandoffTui = makeTui(), signal?: AbortSignal) {
 	const { child, spawnChild } = makeSpawn()
-	const result = runChildWithTTYHandoff({ cmd: "ssh", args: [], tui, _spawn: spawnChild })
+	const result = runChildWithTTYHandoff({ cmd: "ssh", args: [], tui, signal, _spawn: spawnChild })
 	expect(spawnChild).toHaveBeenCalledWith("ssh", [], { stdio: "inherit", env: process.env })
 	return { child, result }
 }
@@ -86,6 +90,19 @@ const FULL_LIFECYCLE = [
 	"start",
 	"render",
 ]
+
+const CHILD_ENDINGS = [
+	["the child exits", (child: EventEmitter) => child.emit("exit", 0, null)],
+	["the spawn fails", (child: EventEmitter) => child.emit("error", new Error("spawn failed"))],
+] as const
+
+/** Both writers reach the test spies again, so the handoff put the real ones back. */
+function expectWritersRestored() {
+	process.stdout.write("stdout-after")
+	process.stderr.write("stderr-after")
+	expect(log.at(-1)).toBe("write:stdout-after")
+	expect(stderrWrites).toEqual(["stderr-after"])
+}
 
 describe("runChildWithTTYHandoff", () => {
 	it("stops the TUI and gives the child a clean screen, then restarts and repaints the TUI", async () => {
@@ -121,6 +138,17 @@ describe("runChildWithTTYHandoff", () => {
 		expect(log).toEqual(FULL_LIFECYCLE)
 	})
 
+	it("kills the child on abort and restarts the TUI", async () => {
+		const controller = new AbortController()
+		const { child, result } = startHandoff(makeTui(), controller.signal)
+		controller.abort()
+		expect(child.kill).toHaveBeenCalledWith("SIGTERM")
+		child.emit("exit", null, "SIGTERM")
+
+		await expect(result).resolves.toBe(128)
+		expect(log).toEqual(FULL_LIFECYCLE)
+	})
+
 	it("rejects with the spawn error and restarts the TUI", async () => {
 		const { child, result } = startHandoff()
 		child.emit("error", new Error("spawn failed"))
@@ -139,18 +167,11 @@ describe("runChildWithTTYHandoff", () => {
 			"spawn threw",
 		)
 		expect(log).toEqual(FULL_LIFECYCLE)
-		process.stdout.write("stdout-after")
-		process.stderr.write("stderr-after")
-		expect(log.at(-1)).toBe("write:stdout-after")
-		expect(stderrWrites).toEqual(["stderr-after"])
+		expectWritersRestored()
 	})
 
 	it("does not start the child and resumes the TUI when stop throws", async () => {
-		const tui = makeTui({
-			stop: () => {
-				throw new Error("stop failed")
-			},
-		})
+		const tui = makeTui({ stop: new Error("stop failed") })
 		const { spawnChild } = makeSpawn()
 
 		const result = runChildWithTTYHandoff({ cmd: "ssh", args: [], tui, _spawn: spawnChild })
@@ -161,11 +182,7 @@ describe("runChildWithTTYHandoff", () => {
 	})
 
 	it("names a non-Error stop failure in the rejection", async () => {
-		const tui = makeTui({
-			stop: () => {
-				throw "boom"
-			},
-		})
+		const tui = makeTui({ stop: "boom" })
 		const { spawnChild } = makeSpawn()
 
 		await expect(runChildWithTTYHandoff({ cmd: "ssh", args: [], tui, _spawn: spawnChild })).rejects.toThrow(
@@ -176,12 +193,8 @@ describe("runChildWithTTYHandoff", () => {
 
 	it("keeps the stop error and still renders when stop and start both throw", async () => {
 		const tui = makeTui({
-			stop: () => {
-				throw new Error("stop failed")
-			},
-			start: () => {
-				throw new Error("start failed")
-			},
+			stop: new Error("stop failed"),
+			start: new Error("start failed"),
 		})
 		const { spawnChild } = makeSpawn()
 
@@ -193,40 +206,26 @@ describe("runChildWithTTYHandoff", () => {
 	})
 
 	it("keeps parent writes working when stop throws", async () => {
-		const tui = makeTui({
-			stop: () => {
-				throw new Error("stop failed")
-			},
-		})
+		const tui = makeTui({ stop: new Error("stop failed") })
 		const { spawnChild } = makeSpawn()
 
 		await expect(runChildWithTTYHandoff({ cmd: "ssh", args: [], tui, _spawn: spawnChild })).rejects.toThrow()
-		process.stderr.write("stderr-after")
 
-		expect(stderrWrites).toEqual(["stderr-after"])
+		expectWritersRestored()
 	})
 
 	it("keeps the child result and restores writers when start throws", async () => {
-		const tui = makeTui({
-			start: () => {
-				throw new Error("start failed")
-			},
-		})
+		const tui = makeTui({ start: new Error("start failed") })
 		const { child, result } = startHandoff(tui)
 		child.emit("exit", 7, null)
 
 		await expect(result).resolves.toBe(7)
 		expect(log).toEqual(FULL_LIFECYCLE)
-		process.stdout.write("stdout-after")
-		expect(log.at(-1)).toBe("write:stdout-after")
+		expectWritersRestored()
 	})
 
 	it("keeps the spawn error when start throws", async () => {
-		const tui = makeTui({
-			start: () => {
-				throw new Error("start failed")
-			},
-		})
+		const tui = makeTui({ start: new Error("start failed") })
 		const { child, result } = startHandoff(tui)
 		child.emit("error", new Error("spawn failed"))
 
@@ -234,11 +233,7 @@ describe("runChildWithTTYHandoff", () => {
 	})
 
 	it("keeps the child result when renderNow throws", async () => {
-		const tui = makeTui({
-			renderNow: () => {
-				throw new Error("render failed")
-			},
-		})
+		const tui = makeTui({ renderNow: new Error("render failed") })
 		const { child, result } = startHandoff(tui)
 		child.emit("exit", 0, null)
 
@@ -265,202 +260,12 @@ describe("runChildWithTTYHandoff", () => {
 		expect(stderrWrites).toEqual([])
 	})
 
-	it("refuses a second handoff while the first holds the terminal, and leaves the first intact", async () => {
+	it.each(CHILD_ENDINGS)("restores stdout and stderr writers after %s", async (_name, end) => {
 		const { child, result } = startHandoff()
-		const secondTui = makeTui()
-		const secondSpawn = vi.fn()
-
-		await expect(runChildWithTTYHandoff({ cmd: "ssh", args: [], tui: secondTui, _spawn: secondSpawn })).rejects.toThrow(
-			"Another program already has the terminal.",
-		)
-		expect(secondTui.stop).not.toHaveBeenCalled()
-		expect(secondTui.start).not.toHaveBeenCalled()
-		expect(secondSpawn).not.toHaveBeenCalled()
-
-		child.emit("exit", 0, null)
-		await expect(result).resolves.toBe(0)
-		expect(log).toEqual(FULL_LIFECYCLE)
-		process.stdout.write("stdout-after")
-		process.stderr.write("stderr-after")
-		expect(log.at(-1)).toBe("write:stdout-after")
-		expect(stderrWrites).toEqual(["stderr-after"])
-	})
-
-	it.each([
-		["the child exits", (child: EventEmitter) => child.emit("exit", 0, null)],
-		["the spawn fails", (child: EventEmitter) => child.emit("error", new Error("spawn failed"))],
-	])("allows a new handoff after %s", async (_name, end) => {
-		const first = startHandoff()
-		end(first.child)
-		await first.result.catch(() => undefined)
-
-		const second = startHandoff()
-		second.child.emit("exit", 3, null)
-
-		await expect(second.result).resolves.toBe(3)
-	})
-
-	it("allows a new handoff after stop throws", async () => {
-		const failing = makeTui({
-			stop: () => {
-				throw new Error("stop failed")
-			},
-		})
-		await expect(runChildWithTTYHandoff({ cmd: "ssh", args: [], tui: failing, _spawn: vi.fn() })).rejects.toThrow(
-			"stop failed",
-		)
-
-		const { child, result } = startHandoff()
-		child.emit("exit", 0, null)
-
-		await expect(result).resolves.toBe(0)
-	})
-
-	it.each([
-		["success", "exit"],
-		["spawn error", "error"],
-	])("restores stdout and stderr writers after %s", async (_name, event) => {
-		const { child, result } = startHandoff()
-		if (event === "exit") child.emit("exit", 0, null)
-		else child.emit("error", new Error("spawn failed"))
+		end(child)
 		await result.catch(() => undefined)
 
-		process.stdout.write("stdout-after")
-		process.stderr.write("stderr-after")
-		expect(log.at(-1)).toBe("write:stdout-after")
-		expect(stderrWrites).toEqual(["stderr-after"])
-	})
-})
-
-function makeStdin(over: { isTTY?: boolean; readableEnded?: boolean; setRawModeThrows?: boolean } = {}) {
-	const stdin = Object.assign(new EventEmitter(), {
-		isTTY: over.isTTY ?? true,
-		isRaw: false,
-		readableEnded: over.readableEnded ?? false,
-		setRawMode: vi.fn((raw: boolean) => {
-			log.push(`raw:${raw}`)
-			if (over.setRawModeThrows) throw new Error("raw failed")
-			return stdin
-		}),
-		resume: vi.fn(() => {
-			log.push("resume")
-			return stdin
-		}),
-		pause: vi.fn(() => {
-			log.push("pause")
-			return stdin
-		}),
-	})
-	return stdin
-}
-
-const HOLD = "ssh failed. Press any key."
-const KEY_WAIT_EVENTS = ["data", "end", "close", "error"] as const
-
-function startHeldHandoff(
-	stdin: ReturnType<typeof makeStdin>,
-	holdScreen = vi.fn((code: number) => (code === 255 ? HOLD : undefined)),
-) {
-	const { child, spawnChild } = makeSpawn()
-	const result = runChildWithTTYHandoff({
-		cmd: "ssh",
-		args: [],
-		tui: makeTui(),
-		holdScreen,
-		_spawn: spawnChild,
-		_stdin: stdin as unknown as KeyInput,
-	})
-	return { child, result, holdScreen }
-}
-
-describe("holding the child screen after exit", () => {
-	it("shows the notice and leaves the child screen only after a key", async () => {
-		const stdin = makeStdin()
-		const { child, result } = startHeldHandoff(stdin)
-		child.emit("exit", 255, null)
-		await vi.waitFor(() => expect(stdin.listenerCount("data")).toBe(1))
-		expect(log).not.toContain(`write:${CHILD_EXIT}`)
-
-		stdin.emit("data", "x")
-
-		await expect(result).resolves.toBe(255)
-		expect(log).toEqual([
-			'stop:{"preserveScreen":true}',
-			`write:${CHILD_ENTRY}`,
-			"spawn",
-			`write:\r\n${HOLD}`,
-			"raw:true",
-			"resume",
-			"pause",
-			"raw:false",
-			`write:${CHILD_EXIT}`,
-			"start",
-			"render",
-		])
-		for (const event of KEY_WAIT_EVENTS) expect(stdin.listenerCount(event)).toBe(0)
-	})
-
-	it.each(["end", "close", "error"] as const)("returns when the input emits %s instead of a key", async (event) => {
-		const stdin = makeStdin()
-		const { child, result } = startHeldHandoff(stdin)
-		child.emit("exit", 255, null)
-		await vi.waitFor(() => expect(stdin.listenerCount(event)).toBe(1))
-
-		stdin.emit(event, new Error("EIO"))
-
-		await expect(result).resolves.toBe(255)
-		expect(log.slice(-3)).toEqual([`write:${CHILD_EXIT}`, "start", "render"])
-		for (const name of KEY_WAIT_EVENTS) expect(stdin.listenerCount(name)).toBe(0)
-	})
-
-	it("does not hold when the hold callback returns nothing", async () => {
-		const stdin = makeStdin()
-		const { child, result, holdScreen } = startHeldHandoff(stdin)
-		child.emit("exit", 0, null)
-
-		await expect(result).resolves.toBe(0)
-		expect(holdScreen).toHaveBeenCalledWith(0)
-		expect(log).toEqual(FULL_LIFECYCLE)
-	})
-
-	it("passes the signal exit code to the hold callback", async () => {
-		const stdin = makeStdin()
-		const { child, result, holdScreen } = startHeldHandoff(stdin)
-		child.emit("exit", null, "SIGTERM")
-
-		await expect(result).resolves.toBe(128)
-		expect(holdScreen).toHaveBeenCalledWith(128)
-	})
-
-	it.each([
-		["the input is not a terminal", { isTTY: false }],
-		["the input has already ended", { readableEnded: true }],
-	])("does not wait when %s", async (_name, over) => {
-		const stdin = makeStdin(over)
-		const { child, result } = startHeldHandoff(stdin)
-		child.emit("exit", 255, null)
-
-		await expect(result).resolves.toBe(255)
-		expect(log).toEqual(FULL_LIFECYCLE)
-	})
-
-	it("still restarts the TUI when raw mode cannot be set", async () => {
-		const stdin = makeStdin({ setRawModeThrows: true })
-		const { child, result } = startHeldHandoff(stdin)
-		child.emit("exit", 255, null)
-
-		await expect(result).resolves.toBe(255)
-		expect(log.slice(-3)).toEqual([`write:${CHILD_EXIT}`, "start", "render"])
-		expect(stdin.listenerCount("data")).toBe(0)
-	})
-
-	it("does not ask about holding when the spawn fails", async () => {
-		const stdin = makeStdin()
-		const { child, result, holdScreen } = startHeldHandoff(stdin)
-		child.emit("error", new Error("spawn failed"))
-
-		await expect(result).rejects.toThrow("spawn failed")
-		expect(holdScreen).not.toHaveBeenCalled()
+		expectWritersRestored()
 	})
 })
 
@@ -516,36 +321,34 @@ describe("with a real renderer", () => {
 	afterEach(() => {
 		for (const tui of liveTuis.splice(0)) tui.stop()
 	})
-	function track<T extends HandoffTui>(tui: T): T {
-		liveTuis.push(tui)
-		return tui
-	}
 
-	it("keeps the scrollback and does not repaint in regular mode", async () => {
-		const { terminal, writes } = makeFakeTerminal()
-		const tui = track(new TuiMainScreen(terminal, false))
-		tui.addChild({ render: () => ["line one", "line two"], invalidate() {} })
+	/** Starts a real renderer on a fake terminal and marks where its first paint ends. */
+	async function startRealTui(Screen: typeof TuiMainScreen | typeof TuiAltScreen) {
+		const { terminal, writes, size } = makeFakeTerminal()
+		const lines = ["line one", "line two"]
+		const tui = new Screen(terminal, false)
+		liveTuis.push(tui)
+		tui.addChild({ render: () => [...lines], invalidate() {} })
 		tui.start()
 		await settle()
 		const mark = writes.length
+		return { tui, lines, size, writtenSinceStart: () => writes.slice(mark).join("") }
+	}
+
+	it("keeps the scrollback and does not repaint in regular mode", async () => {
+		const { tui, writtenSinceStart } = await startRealTui(TuiMainScreen)
 
 		await expect(runRealHandoff(tui)).resolves.toBe(0)
 		await settle()
 
-		const after = writes.slice(mark).join("")
+		const after = writtenSinceStart()
 		expect(after).not.toContain("\x1b[3J")
 		expect(after).not.toContain("\x1b[2J")
 		expect(after).not.toContain("line one")
 	})
 
 	it("paints output that arrived during the child, without clearing, in regular mode", async () => {
-		const { terminal, writes } = makeFakeTerminal()
-		const tui = track(new TuiMainScreen(terminal, false))
-		const lines = ["line one"]
-		tui.addChild({ render: () => [...lines], invalidate() {} })
-		tui.start()
-		await settle()
-		const mark = writes.length
+		const { tui, lines, writtenSinceStart } = await startRealTui(TuiMainScreen)
 
 		await expect(
 			runRealHandoff(tui, () => {
@@ -555,19 +358,14 @@ describe("with a real renderer", () => {
 		).resolves.toBe(0)
 		await settle()
 
-		const after = writes.slice(mark).join("")
+		const after = writtenSinceStart()
 		expect(after).toContain("notice")
 		expect(after).not.toContain("\x1b[3J")
 		expect(after).not.toContain("\x1b[2J")
 	})
 
 	it("redraws at the new width after a resize during the child, in regular mode", async () => {
-		const { terminal, writes, size } = makeFakeTerminal()
-		const tui = track(new TuiMainScreen(terminal, false))
-		tui.addChild({ render: () => ["line one", "line two"], invalidate() {} })
-		tui.start()
-		await settle()
-		const mark = writes.length
+		const { tui, size, writtenSinceStart } = await startRealTui(TuiMainScreen)
 
 		await expect(
 			runRealHandoff(tui, () => {
@@ -576,22 +374,17 @@ describe("with a real renderer", () => {
 		).resolves.toBe(0)
 		await settle()
 
-		const after = writes.slice(mark).join("")
+		const after = writtenSinceStart()
 		expect(after).toContain("line one")
 	})
 
 	it("re-enters the alt screen, turns the mouse back on and repaints, in fullscreen mode", async () => {
-		const { terminal, writes } = makeFakeTerminal()
-		const tui = track(new TuiAltScreen(terminal, false))
-		tui.addChild({ render: () => ["line one", "line two"], invalidate() {} })
-		tui.start()
-		await settle()
-		const mark = writes.length
+		const { tui, writtenSinceStart } = await startRealTui(TuiAltScreen)
 
 		await expect(runRealHandoff(tui)).resolves.toBe(0)
 		await settle()
 
-		const after = writes.slice(mark).join("")
+		const after = writtenSinceStart()
 		expect(after).toContain("\x1b[?1049h")
 		expect(after).toContain("\x1b[?1000h")
 		expect(after).toContain("\x1b[?1006h")
@@ -599,13 +392,7 @@ describe("with a real renderer", () => {
 	})
 
 	it("repaints a render requested during the child, in fullscreen mode", async () => {
-		const { terminal, writes } = makeFakeTerminal()
-		const tui = track(new TuiAltScreen(terminal, false))
-		const lines = ["line one"]
-		tui.addChild({ render: () => [...lines], invalidate() {} })
-		tui.start()
-		await settle()
-		const mark = writes.length
+		const { tui, lines, writtenSinceStart } = await startRealTui(TuiAltScreen)
 
 		await expect(
 			runRealHandoff(tui, () => {
@@ -615,7 +402,7 @@ describe("with a real renderer", () => {
 		).resolves.toBe(0)
 		await settle()
 
-		const after = writes.slice(mark).join("")
+		const after = writtenSinceStart()
 		expect(after).toContain("line one")
 		expect(after).toContain("notice")
 	})

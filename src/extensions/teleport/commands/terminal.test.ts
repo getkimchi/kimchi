@@ -1,4 +1,4 @@
-import { stripVTControlCharacters } from "node:util"
+import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const {
@@ -9,10 +9,8 @@ const {
 	buildProxyCommandMock,
 	listWorkspacesMock,
 	verifyApiKeyMock,
-	getTuiMock,
 	getSideChatHostMock,
 	missingHarnessMembersMock,
-	waitReadyMock,
 } = vi.hoisted(() => ({
 	authMock: vi.fn(),
 	getGitRemoteHostMock: vi.fn(),
@@ -21,14 +19,11 @@ const {
 	buildProxyCommandMock: vi.fn(),
 	listWorkspacesMock: vi.fn(),
 	verifyApiKeyMock: vi.fn(),
-	getTuiMock: vi.fn(),
 	getSideChatHostMock: vi.fn(),
 	missingHarnessMembersMock: vi.fn(() => [] as string[]),
-	waitReadyMock: vi.fn(),
 }))
 
 vi.mock("../../../sandbox/cloud/auth.js", () => ({ authenticateWorkspace: authMock }))
-vi.mock("../../../sandbox/cloud/readiness.js", () => ({ waitForWorkspaceReady: waitReadyMock }))
 vi.mock("../../../sandbox/cloud/keys.js", () => ({ verifyApiKey: verifyApiKeyMock }))
 vi.mock("../../../sandbox/cloud/workspaces.js", () => ({ listWorkspaces: listWorkspacesMock }))
 vi.mock("../../../sandbox/git-credentials.js", () => ({ getGitRemoteHost: getGitRemoteHostMock }))
@@ -44,21 +39,12 @@ vi.mock("../../side-chat/harness.js", () => ({
 vi.mock("../provisioning/proxy-command.js", () => ({ buildProxyCommand: buildProxyCommandMock }))
 
 import { RemoteAuthError } from "../../../sandbox/cloud/types.js"
-import { createCommandContext, sendTerminalInput } from "../../__mocks__/context.js"
 import { createSideChatHost } from "../../__mocks__/side-chat-host.js"
-import { testTheme } from "../../__mocks__/theme.js"
 import type { TeleportContext } from "../types.js"
 import { TeleportRefusal } from "./errors.js"
-import { runTerminal as runTerminalImpl } from "./terminal.js"
+import { runTerminal } from "./terminal.js"
 
-const runTerminal: typeof runTerminalImpl = (rawArgs, ctx, internals = {}) =>
-	runTerminalImpl(rawArgs, ctx, { _getTui: getTuiMock, ...internals })
-
-function makeLiveTui() {
-	return { stop: vi.fn(), start: vi.fn(), renderNow: vi.fn() }
-}
-
-let liveTui: ReturnType<typeof makeLiveTui>
+let liveTui: ReturnType<typeof createSideChatHost>["host"]["ui"]
 
 const CREDS = {
 	connectToken: "tok-1",
@@ -67,33 +53,60 @@ const CREDS = {
 	host: "h.example",
 }
 
-function makeCtx(over: Partial<TeleportContext> = {}) {
-	const host = createCommandContext()
+function makeUi(): ExtensionUIContext & {
+	notify: ReturnType<typeof vi.fn>
+	setStatus: ReturnType<typeof vi.fn>
+} {
+	return {
+		notify: vi.fn(),
+		setStatus: vi.fn(),
+		setHeader: vi.fn(),
+		setWidget: vi.fn(),
+		setTitle: vi.fn(),
+		setEditorText: vi.fn(),
+		setWorkingMessage: vi.fn(),
+		setWorkingVisible: vi.fn(),
+		setWorkingIndicator: vi.fn(),
+		setHiddenThinkingLabel: vi.fn(),
+		setFooter: vi.fn(),
+		setEditorComponent: vi.fn(),
+		getEditorComponent: vi.fn(),
+		getEditorText: vi.fn(),
+		pasteToEditor: vi.fn(),
+		select: vi.fn(),
+		confirm: vi.fn(),
+		input: vi.fn(),
+		editor: vi.fn(),
+		onTerminalInput: vi.fn(() => vi.fn()),
+		addAutocompleteProvider: vi.fn(),
+		custom: vi.fn(async () => undefined),
+		theme: {} as never,
+		getAllThemes: vi.fn(() => []),
+		getTheme: vi.fn(),
+		setTheme: vi.fn(() => ({ success: true })),
+		getToolsExpanded: vi.fn(() => false),
+		setToolsExpanded: vi.fn(),
+	} as unknown as ExtensionUIContext & {
+		notify: ReturnType<typeof vi.fn>
+		setStatus: ReturnType<typeof vi.fn>
+	}
+}
+
+function makeCtx(over: Partial<TeleportContext> = {}): {
+	ctx: TeleportContext
+	ui: ReturnType<typeof makeUi>
+} {
+	const ui = makeUi()
 	const ctx: TeleportContext = {
 		credentials: { token: "test-key" },
 		endpoint: "https://api.example.com",
 		cwd: "/work/proj",
-		ui: host.ui,
+		ui,
 		signal: undefined,
 		mode: "tui",
-		hasUI: true,
 		...over,
 	}
-	return { ctx, ui: vi.mocked(host.ui), press: (data: string) => sendTerminalInput(host, data) }
-}
-
-const PROGRESS_KEY = "kimchi-terminal-progress"
-
-type Ui = ReturnType<typeof makeCtx>["ui"]
-
-/** Text of the /terminal progress row, or undefined while no row is mounted. */
-function progressText(ui: Ui): string | undefined {
-	const calls = ui.setWidget.mock.calls.filter(([key]) => key === PROGRESS_KEY)
-	const factory = calls.at(-1)?.[1]
-	if (typeof factory !== "function") return undefined
-	const row = factory({ requestRender: vi.fn() } as never, testTheme) as { render(width: number): string[] }
-	// slice(2) drops the spinner frame and its space.
-	return stripVTControlCharacters(row.render(200).join("")).slice(2)
+	return { ctx, ui }
 }
 
 beforeEach(() => {
@@ -104,11 +117,10 @@ beforeEach(() => {
 	buildProxyCommandMock.mockReset().mockReturnValue("kimchi --ssh-proxy %h")
 	listWorkspacesMock.mockReset().mockResolvedValue([])
 	verifyApiKeyMock.mockReset().mockResolvedValue("org-1")
-	liveTui = makeLiveTui()
-	getTuiMock.mockReset().mockReturnValue(liveTui)
-	getSideChatHostMock.mockReset()
+	const { host } = createSideChatHost()
+	liveTui = host.ui
+	getSideChatHostMock.mockReset().mockReturnValue(host)
 	missingHarnessMembersMock.mockReset().mockReturnValue([])
-	waitReadyMock.mockReset().mockResolvedValue(undefined)
 })
 
 describe("runTerminal", () => {
@@ -179,7 +191,7 @@ describe("runTerminal", () => {
 	})
 
 	it("refuses without a live TUI and does not authenticate or start ssh", async () => {
-		getTuiMock.mockReturnValue(undefined)
+		getSideChatHostMock.mockReturnValue(undefined)
 		const { ctx, ui } = makeCtx()
 		const runChild = vi.fn().mockResolvedValue(0)
 
@@ -205,12 +217,12 @@ describe("runTerminal", () => {
 			runTerminal("33333333-3333-4333-8333-333333333333", ctx, { _runChildWithTTYHandoff: runChild }),
 		).rejects.toBeInstanceOf(TeleportRefusal)
 		expect(ui.notify).toHaveBeenCalledWith("/terminal needs the interactive terminal.", "error")
-		expect(getTuiMock).not.toHaveBeenCalled()
+		expect(getSideChatHostMock).not.toHaveBeenCalled()
 		expect(authMock).not.toHaveBeenCalled()
 		expect(runChild).not.toHaveBeenCalled()
 	})
 
-	it("does not give the agent turn's abort signal to the ssh handoff", async () => {
+	it("gives the agent turn's abort signal to the ssh handoff", async () => {
 		const controller = new AbortController()
 		const { ctx } = makeCtx({ signal: controller.signal })
 		const runChild = vi.fn().mockResolvedValue(0)
@@ -218,7 +230,19 @@ describe("runTerminal", () => {
 		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, { _runChildWithTTYHandoff: runChild })
 
 		expect(runChild).toHaveBeenCalledOnce()
-		expect(runChild.mock.calls[0][0]).not.toHaveProperty("signal")
+		expect(runChild.mock.calls[0][0].signal).toBe(controller.signal)
+	})
+
+	it("still gives the agent turn's abort signal to the git setup", async () => {
+		getGitRemoteHostMock.mockResolvedValue("github.com")
+		readGitTokenMock.mockReturnValue("ghp_cached")
+		const controller = new AbortController()
+		const { ctx } = makeCtx({ signal: controller.signal })
+		const runChild = vi.fn().mockResolvedValue(0)
+
+		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, { _runChildWithTTYHandoff: runChild })
+
+		expect(provisionGitCredentialMock.mock.calls[0][2]).toBe(controller.signal)
 	})
 
 	it("reports a handoff that could not pause the screen as a failed ssh launch", async () => {
@@ -344,7 +368,7 @@ describe("TUI lookup through the side-chat host", () => {
 		const { ctx } = makeCtx()
 		const runChild = vi.fn().mockResolvedValue(0)
 
-		await runTerminalImpl(ID, ctx, { _runChildWithTTYHandoff: runChild })
+		await runTerminal(ID, ctx, { _runChildWithTTYHandoff: runChild })
 
 		expect(runChild.mock.calls[0][0].tui).toBe(host.ui)
 	})
@@ -354,9 +378,7 @@ describe("TUI lookup through the side-chat host", () => {
 		const { ctx, ui } = makeCtx()
 		const runChild = vi.fn().mockResolvedValue(0)
 
-		await expect(runTerminalImpl(ID, ctx, { _runChildWithTTYHandoff: runChild })).rejects.toBeInstanceOf(
-			TeleportRefusal,
-		)
+		await expect(runTerminal(ID, ctx, { _runChildWithTTYHandoff: runChild })).rejects.toBeInstanceOf(TeleportRefusal)
 		expect(ui.notify).toHaveBeenCalledWith("/terminal needs the interactive terminal.", "error")
 		expect(authMock).not.toHaveBeenCalled()
 		expect(runChild).not.toHaveBeenCalled()
@@ -368,9 +390,7 @@ describe("TUI lookup through the side-chat host", () => {
 		const { ctx, ui } = makeCtx()
 		const runChild = vi.fn().mockResolvedValue(0)
 
-		await expect(runTerminalImpl(ID, ctx, { _runChildWithTTYHandoff: runChild })).rejects.toBeInstanceOf(
-			TeleportRefusal,
-		)
+		await expect(runTerminal(ID, ctx, { _runChildWithTTYHandoff: runChild })).rejects.toBeInstanceOf(TeleportRefusal)
 		expect(ui.notify).toHaveBeenCalledWith(
 			"/terminal cannot reach the Kimchi screen in this build (missing InteractiveMode.init, TuiAltScreen.foo). Update kimchi.",
 			"error",
@@ -378,365 +398,5 @@ describe("TUI lookup through the side-chat host", () => {
 		expect(authMock).not.toHaveBeenCalled()
 		expect(listWorkspacesMock).not.toHaveBeenCalled()
 		expect(runChild).not.toHaveBeenCalled()
-	})
-})
-
-describe("waiting for a waking workspace", () => {
-	const ID = "33333333-3333-4333-8333-333333333333"
-
-	it("waits for the workspace after auth and before git setup and ssh", async () => {
-		const order: string[] = []
-		authMock.mockImplementation(async () => {
-			order.push("auth")
-			return CREDS
-		})
-		waitReadyMock.mockImplementation(async () => {
-			order.push("ready")
-		})
-		getGitRemoteHostMock.mockResolvedValue("github.com")
-		readGitTokenMock.mockReturnValue("ghp_x")
-		provisionGitCredentialMock.mockImplementation(async () => {
-			order.push("git")
-		})
-		const runChild = vi.fn(async () => {
-			order.push("ssh")
-			return 0
-		})
-		const { ctx } = makeCtx()
-
-		await runTerminal(ID, ctx, { _runChildWithTTYHandoff: runChild })
-
-		expect(order).toEqual(["auth", "ready", "git", "ssh"])
-		expect(waitReadyMock).toHaveBeenCalledWith(
-			expect.objectContaining({ wsUrl: CREDS.wsUrl, connectToken: CREDS.connectToken }),
-		)
-	})
-
-	it("does not give the agent turn's abort signal to the wait or the git setup", async () => {
-		getGitRemoteHostMock.mockResolvedValue("github.com")
-		readGitTokenMock.mockReturnValue("ghp_x")
-		const controller = new AbortController()
-		const { ctx } = makeCtx({ signal: controller.signal })
-
-		await runTerminal(ID, ctx, { _runChildWithTTYHandoff: vi.fn().mockResolvedValue(0) })
-
-		expect(waitReadyMock.mock.calls[0][0].signal).not.toBe(controller.signal)
-		expect(provisionGitCredentialMock.mock.calls[0]).toHaveLength(2)
-	})
-
-	it("keeps going to ssh when the agent turn is cancelled during the wait", async () => {
-		const controller = new AbortController()
-		// Like the real wait: it rejects once a signal it was given aborts.
-		waitReadyMock.mockImplementation(async ({ signal }: { signal?: AbortSignal }) => {
-			controller.abort()
-			if (signal?.aborted) throw new Error("Aborted while waiting for workspace to become ready")
-		})
-		const { ctx, ui } = makeCtx({ signal: controller.signal })
-		const runChild = vi.fn().mockResolvedValue(0)
-
-		await runTerminal(ID, ctx, { _runChildWithTTYHandoff: runChild })
-
-		expect(runChild).toHaveBeenCalledOnce()
-		expect(ui.notify).not.toHaveBeenCalledWith(expect.anything(), "error")
-	})
-
-	it("shows each step in a progress row, then removes the row before ssh", async () => {
-		const seen: (string | undefined)[] = []
-		getGitRemoteHostMock.mockResolvedValue("github.com")
-		readGitTokenMock.mockReturnValue("ghp_x")
-		const { ctx, ui } = makeCtx()
-		authMock.mockImplementation(async () => {
-			seen.push(progressText(ui))
-			return CREDS
-		})
-		waitReadyMock.mockImplementation(async () => {
-			seen.push(progressText(ui))
-		})
-		provisionGitCredentialMock.mockImplementation(async () => {
-			seen.push(progressText(ui))
-		})
-		const runChild = vi.fn(async () => {
-			seen.push(progressText(ui))
-			return 0
-		})
-
-		await runTerminal(ID, ctx, { _runChildWithTTYHandoff: runChild })
-
-		expect(seen).toEqual([
-			"Authenticating…",
-			"Waiting for the sandbox… · Esc to cancel",
-			"Setting up git credentials…",
-			undefined,
-		])
-		expect(ui.setWidget).toHaveBeenLastCalledWith(PROGRESS_KEY, undefined, { placement: "aboveEditor" })
-	})
-
-	it("skips the git step in the progress row when there is no saved token", async () => {
-		const { ctx, ui } = makeCtx()
-		const runChild = vi.fn(async () => 0)
-
-		await runTerminal(ID, ctx, { _runChildWithTTYHandoff: runChild })
-
-		const factories = ui.setWidget.mock.calls.filter(([key, factory]) => key === PROGRESS_KEY && factory)
-		expect(factories).toHaveLength(1)
-		expect(provisionGitCredentialMock).not.toHaveBeenCalled()
-	})
-
-	it("shows waking progress only while the probe fails", async () => {
-		const seen: (string | undefined)[] = []
-		const { ctx, ui } = makeCtx()
-		waitReadyMock.mockImplementation(async ({ onTick }) => {
-			onTick({ elapsedMs: 0 })
-			seen.push(progressText(ui))
-			onTick({ elapsedMs: 3_400, lastError: "HTTP 503" })
-			seen.push(progressText(ui))
-		})
-
-		await runTerminal(ID, ctx, { _runChildWithTTYHandoff: vi.fn().mockResolvedValue(0) })
-
-		expect(seen).toEqual(["Waiting for the sandbox… · Esc to cancel", "Waking the sandbox… 3s · Esc to cancel"])
-	})
-
-	it("removes the progress row when authentication fails", async () => {
-		authMock.mockRejectedValue(new Error("denied"))
-		const { ctx, ui } = makeCtx()
-
-		await expect(runTerminal(ID, ctx, { _runChildWithTTYHandoff: vi.fn() })).rejects.toBeInstanceOf(TeleportRefusal)
-
-		expect(progressText(ui)).toBeUndefined()
-	})
-
-	it("removes the progress row when git setup fails, and still starts ssh", async () => {
-		getGitRemoteHostMock.mockResolvedValue("github.com")
-		readGitTokenMock.mockReturnValue("ghp_x")
-		provisionGitCredentialMock.mockRejectedValue(new Error("cred boom"))
-		const { ctx, ui } = makeCtx()
-		const runChild = vi.fn(async () => {
-			expect(progressText(ui)).toBeUndefined()
-			return 0
-		})
-
-		await runTerminal(ID, ctx, { _runChildWithTTYHandoff: runChild })
-
-		expect(runChild).toHaveBeenCalledOnce()
-	})
-
-	it("refuses and does not start ssh when the workspace never becomes ready", async () => {
-		waitReadyMock.mockRejectedValue(new Error("Workspace did not become ready within 600s (last probe: HTTP 503)"))
-		const { ctx, ui } = makeCtx()
-		const runChild = vi.fn().mockResolvedValue(0)
-
-		await expect(runTerminal(ID, ctx, { _runChildWithTTYHandoff: runChild })).rejects.toBeInstanceOf(TeleportRefusal)
-		expect(ui.notify).toHaveBeenCalledWith(
-			"Sandbox never became ready: Workspace did not become ready within 600s (last probe: HTTP 503)",
-			"error",
-		)
-		expect(progressText(ui)).toBeUndefined()
-		expect(provisionGitCredentialMock).not.toHaveBeenCalled()
-		expect(runChild).not.toHaveBeenCalled()
-	})
-})
-
-describe("keeping ssh errors on screen", () => {
-	it("holds the screen only for ssh's own failure code 255", async () => {
-		const { ctx } = makeCtx()
-		const runChild = vi.fn().mockResolvedValue(0)
-
-		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, { _runChildWithTTYHandoff: runChild })
-
-		const { holdScreen } = runChild.mock.calls[0][0]
-		expect(holdScreen(255)).toBe("ssh exited with code 255. Press any key to return to Kimchi.")
-		for (const code of [0, 1, 2, 128, 130, 143]) expect(holdScreen(code)).toBeUndefined()
-	})
-})
-
-describe("one /terminal at a time", () => {
-	const ID = "33333333-3333-4333-8333-333333333333"
-
-	it("refuses a second /terminal while the first waits for the workspace", async () => {
-		let wake!: () => void
-		waitReadyMock.mockImplementationOnce(() => new Promise<void>((resolve) => (wake = resolve)))
-		const first = makeCtx()
-		const firstChild = vi.fn().mockResolvedValue(0)
-		const firstRun = runTerminal(ID, first.ctx, { _runChildWithTTYHandoff: firstChild })
-		await vi.waitFor(() => expect(waitReadyMock).toHaveBeenCalledOnce())
-
-		const second = makeCtx()
-		const secondChild = vi.fn().mockResolvedValue(0)
-		await expect(runTerminal(ID, second.ctx, { _runChildWithTTYHandoff: secondChild })).rejects.toBeInstanceOf(
-			TeleportRefusal,
-		)
-		expect(second.ui.notify).toHaveBeenCalledWith("/terminal is already open or starting.", "error")
-		expect(authMock).toHaveBeenCalledOnce()
-		expect(secondChild).not.toHaveBeenCalled()
-
-		wake()
-		await firstRun
-		expect(firstChild).toHaveBeenCalledOnce()
-	})
-
-	it("refuses a second /terminal while ssh runs", async () => {
-		let exit!: (code: number) => void
-		const firstChild = vi.fn(() => new Promise<number>((resolve) => (exit = resolve)))
-		const firstRun = runTerminal(ID, makeCtx().ctx, { _runChildWithTTYHandoff: firstChild })
-		await vi.waitFor(() => expect(firstChild).toHaveBeenCalledOnce())
-
-		const second = makeCtx()
-		await expect(runTerminal(ID, second.ctx, { _runChildWithTTYHandoff: vi.fn() })).rejects.toBeInstanceOf(
-			TeleportRefusal,
-		)
-		expect(second.ui.notify).toHaveBeenCalledWith("/terminal is already open or starting.", "error")
-
-		exit(0)
-		await firstRun
-	})
-
-	it.each([
-		["ssh exits", () => vi.fn().mockResolvedValue(0)],
-		["ssh fails to launch", () => vi.fn().mockRejectedValue(new Error("spawn failed"))],
-	])("allows a new /terminal after %s", async (_name, makeChild) => {
-		await runTerminal(ID, makeCtx().ctx, { _runChildWithTTYHandoff: makeChild() }).catch(() => undefined)
-
-		const runChild = vi.fn().mockResolvedValue(0)
-		await runTerminal(ID, makeCtx().ctx, { _runChildWithTTYHandoff: runChild })
-
-		expect(runChild).toHaveBeenCalledOnce()
-	})
-
-	it("allows a new /terminal after the workspace never becomes ready", async () => {
-		waitReadyMock.mockRejectedValueOnce(new Error("timed out"))
-		await expect(runTerminal(ID, makeCtx().ctx, { _runChildWithTTYHandoff: vi.fn() })).rejects.toBeInstanceOf(
-			TeleportRefusal,
-		)
-
-		const runChild = vi.fn().mockResolvedValue(0)
-		await runTerminal(ID, makeCtx().ctx, { _runChildWithTTYHandoff: runChild })
-
-		expect(runChild).toHaveBeenCalledOnce()
-	})
-
-	it("does not block a later /terminal after a refusal before it started", async () => {
-		await expect(runTerminal("a b", makeCtx().ctx)).rejects.toBeInstanceOf(TeleportRefusal)
-		await expect(runTerminal(ID, makeCtx({ mode: "rpc" }).ctx)).rejects.toBeInstanceOf(TeleportRefusal)
-
-		const runChild = vi.fn().mockResolvedValue(0)
-		await runTerminal(ID, makeCtx().ctx, { _runChildWithTTYHandoff: runChild })
-
-		expect(runChild).toHaveBeenCalledOnce()
-	})
-})
-
-describe("cancelling the wait for a waking workspace", () => {
-	const ID = "33333333-3333-4333-8333-333333333333"
-	const ESC = "\x1b"
-	const CTRL_C = "\x03"
-
-	// Like the real wait: it runs until its signal aborts, then rejects.
-	function waitUntilAborted() {
-		waitReadyMock.mockImplementation(
-			({ signal }: { signal: AbortSignal }) =>
-				new Promise<void>((_resolve, reject) => {
-					signal.addEventListener("abort", () => reject(new Error("Aborted while waiting for workspace")))
-				}),
-		)
-	}
-
-	it.each([
-		["Esc", ESC],
-		["Ctrl-C", CTRL_C],
-	])("cancels /terminal on %s, without git setup or ssh", async (_name, key) => {
-		waitUntilAborted()
-		getGitRemoteHostMock.mockResolvedValue("github.com")
-		readGitTokenMock.mockReturnValue("ghp_x")
-		const { ctx, ui, press } = makeCtx()
-		const runChild = vi.fn().mockResolvedValue(0)
-		const run = runTerminal(ID, ctx, { _runChildWithTTYHandoff: runChild })
-		await vi.waitFor(() => expect(waitReadyMock).toHaveBeenCalledOnce())
-
-		press(key)
-
-		await expect(run).resolves.toBeUndefined()
-		expect(ui.notify).toHaveBeenCalledWith("/terminal cancelled.", "info")
-		expect(ui.notify).not.toHaveBeenCalledWith(expect.anything(), "error")
-		expect(progressText(ui)).toBeUndefined()
-		expect(provisionGitCredentialMock).not.toHaveBeenCalled()
-		expect(runChild).not.toHaveBeenCalled()
-	})
-
-	it("consumes only the cancel keys and lets other input through", async () => {
-		let handler!: Parameters<typeof ctx.ui.onTerminalInput>[0]
-		waitReadyMock.mockImplementation(async () => {
-			handler = ui.onTerminalInput.mock.calls[0][0]
-		})
-		const { ctx, ui } = makeCtx()
-
-		await runTerminal(ID, ctx, { _runChildWithTTYHandoff: vi.fn().mockResolvedValue(0) })
-
-		for (const data of ["a", "\r", "\x1b[A"]) expect(handler(data)).toBeUndefined()
-		// Kitty keyboard protocol release event for Esc.
-		expect(handler("\x1b[27;1:3u")).toBeUndefined()
-		expect(handler(ESC)).toEqual({ consume: true })
-	})
-
-	it("ignores a cancel key that arrives after the wait", async () => {
-		const { ctx, ui, press } = makeCtx()
-		const runChild = vi.fn(async () => {
-			press(ESC)
-			return 0
-		})
-
-		await runTerminal(ID, ctx, { _runChildWithTTYHandoff: runChild })
-
-		expect(runChild).toHaveBeenCalledOnce()
-		expect(ui.notify).not.toHaveBeenCalledWith("/terminal cancelled.", "info")
-	})
-
-	it.each([
-		["the workspace is ready", () => waitReadyMock.mockResolvedValue(undefined), (_press: (d: string) => void) => {}],
-		["the wait fails", () => waitReadyMock.mockRejectedValue(new Error("timed out")), () => {}],
-		["the user cancels", waitUntilAborted, (press: (d: string) => void) => press(ESC)],
-	])("stops listening for keys when %s", async (_name, setup, act) => {
-		setup()
-		const { ctx, ui, press } = makeCtx()
-		const subscribe = ui.onTerminalInput.getMockImplementation()
-		const unsubscribe = vi.fn()
-		ui.onTerminalInput.mockImplementation((handler) => {
-			const off = subscribe?.(handler)
-			return () => {
-				unsubscribe()
-				off?.()
-			}
-		})
-		const run = runTerminal(ID, ctx, { _runChildWithTTYHandoff: vi.fn().mockResolvedValue(0) }).catch(() => undefined)
-		await vi.waitFor(() => expect(waitReadyMock).toHaveBeenCalledOnce())
-		act(press)
-		await run
-
-		expect(ui.onTerminalInput).toHaveBeenCalledOnce()
-		expect(unsubscribe).toHaveBeenCalledOnce()
-	})
-
-	it("does not listen for keys before the wait starts", async () => {
-		authMock.mockRejectedValue(new Error("denied"))
-		const { ctx, ui } = makeCtx()
-
-		await expect(runTerminal(ID, ctx, { _runChildWithTTYHandoff: vi.fn() })).rejects.toBeInstanceOf(TeleportRefusal)
-
-		expect(ui.onTerminalInput).not.toHaveBeenCalled()
-	})
-
-	it("allows a new /terminal after a cancel", async () => {
-		waitUntilAborted()
-		const first = makeCtx()
-		const run = runTerminal(ID, first.ctx, { _runChildWithTTYHandoff: vi.fn() })
-		await vi.waitFor(() => expect(waitReadyMock).toHaveBeenCalledOnce())
-		first.press(ESC)
-		await run
-
-		waitReadyMock.mockResolvedValue(undefined)
-		const runChild = vi.fn().mockResolvedValue(0)
-		await runTerminal(ID, makeCtx().ctx, { _runChildWithTTYHandoff: runChild })
-
-		expect(runChild).toHaveBeenCalledOnce()
 	})
 })

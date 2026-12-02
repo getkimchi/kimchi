@@ -12,8 +12,6 @@ export interface TeleportContext {
 	signal?: AbortSignal
 	/** Run mode; only "tui" owns a terminal that a command can hand to a child. */
 	mode: ExtensionCommandContext["mode"]
-	/** False in print and json modes, where `ui.notify` reaches no one. */
-	hasUI: boolean
 	ui: ExtensionCommandContext["ui"]
 	/** Path to the local harness session.jsonl, if a session is active. */
 	sessionFile?: string

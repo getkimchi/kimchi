@@ -8,7 +8,7 @@ import type { Session } from "../../../sandbox/worker/types.js"
 import { createTabsOverlay } from "../overlay/overlay-component.js"
 import type { TeleportContext } from "../types.js"
 import { createTeleportProgress } from "../ui/progress.js"
-import { authFailureMessage, readyFailureMessage, refuse } from "./errors.js"
+import { authFailureMessage, refuse } from "./errors.js"
 
 export interface AttachArgs {
 	workspaceId: string
@@ -46,7 +46,7 @@ export async function runAttachSession(args: AttachArgs, ctx: TeleportContext): 
 				signal: ctx.signal,
 			})
 		} catch (err) {
-			refuse(ctx, readyFailureMessage(err))
+			refuse(ctx, `Sandbox never became ready: ${err instanceof Error ? err.message : String(err)}`)
 		}
 		progress.complete("Sandbox ready")
 

@@ -85,29 +85,6 @@ describe("waitForWorkspaceReady", () => {
 		expect(fetchMock).toHaveBeenCalledTimes(2)
 	})
 
-	it("reports the time waited when the tick fires, including a slow probe", async () => {
-		vi.useFakeTimers()
-		const ticks: number[] = []
-		vi.stubGlobal(
-			"fetch",
-			vi.fn(
-				() =>
-					new Promise<Response>((resolve) => setTimeout(() => resolve({ ok: true, status: 200 } as Response), 5_000)),
-			),
-		)
-
-		const promise = waitForWorkspaceReady({
-			wsUrl: "wss://h.example.com/",
-			connectToken: "tok",
-			probeTimeoutMs: 10_000,
-			onTick: (t) => ticks.push(t.elapsedMs),
-		})
-		await vi.advanceTimersByTimeAsync(5_000)
-		await promise
-
-		expect(ticks).toEqual([5_000])
-	})
-
 	it("rejects on overall timeout with the last probe error in the message", async () => {
 		mockFetch([{ ok: false, status: 503 }])
 

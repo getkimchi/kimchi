@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import { createCommandContext } from "../__mocks__/context.js"
 import { runRemoteSessions } from "./commands/remote-sessions.js"
 import { runTerminal } from "./commands/terminal.js"
@@ -36,14 +36,18 @@ function makePi() {
 	return { registerCommand: vi.fn() } as unknown as ExtensionAPI
 }
 
+function getHandler(pi: ExtensionAPI, name: string) {
+	const calls = (pi.registerCommand as ReturnType<typeof vi.fn>).mock.calls
+	const config = calls.find(([registered]) => registered === name)?.[1] as {
+		handler: (args: string, ctx: ReturnType<typeof createCommandContext>) => Promise<void>
+	}
+	return config.handler
+}
+
 describe("teleportExtension", () => {
 	beforeEach(() => {
 		isInSandboxClusterMock.mockReturnValue(false)
 		osTypeMock.mockReturnValue("Linux")
-	})
-
-	afterEach(() => {
-		vi.restoreAllMocks()
 	})
 
 	it("registers commands on Linux", () => {
@@ -97,12 +101,8 @@ describe("teleportExtension", () => {
 	it("passes the SSO organization from auth.json to the commands", async () => {
 		const pi = makePi()
 		teleportExtension(pi)
-		const calls = (pi.registerCommand as ReturnType<typeof vi.fn>).mock.calls
-		const remoteSessions = calls.find(([name]) => name === "remote-sessions")?.[1] as {
-			handler: (args: string, ctx: ReturnType<typeof createCommandContext>) => Promise<void>
-		}
 
-		await remoteSessions.handler("", createCommandContext())
+		await getHandler(pi, "remote-sessions")("", createCommandContext())
 
 		expect(runRemoteSessions).toHaveBeenCalledWith(
 			"",
@@ -112,37 +112,12 @@ describe("teleportExtension", () => {
 		)
 	})
 
-	it.each([
-		["tui", true],
-		["rpc", true],
-		["print", false],
-	] as const)("passes the %s run mode and its UI presence to /terminal", async (mode, hasUI) => {
+	it.each(["tui", "rpc"] as const)("passes the %s run mode to /terminal", async (mode) => {
 		const pi = makePi()
 		teleportExtension(pi)
-		const calls = (pi.registerCommand as ReturnType<typeof vi.fn>).mock.calls
-		const terminal = calls.find(([name]) => name === "terminal")?.[1] as {
-			handler: (args: string, ctx: ReturnType<typeof createCommandContext>) => Promise<void>
-		}
 
-		await terminal.handler("ws", { ...createCommandContext(), mode, hasUI })
+		await getHandler(pi, "terminal")("ws", { ...createCommandContext(), mode })
 
-		expect(runTerminal).toHaveBeenCalledWith("ws", expect.objectContaining({ mode, hasUI }))
-	})
-
-	it("prints an unexpected command error to stderr when there is no UI", async () => {
-		vi.mocked(runTerminal).mockRejectedValueOnce(new Error("boom"))
-		const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
-		const pi = makePi()
-		teleportExtension(pi)
-		const calls = (pi.registerCommand as ReturnType<typeof vi.fn>).mock.calls
-		const terminal = calls.find(([name]) => name === "terminal")?.[1] as {
-			handler: (args: string, ctx: ReturnType<typeof createCommandContext>) => Promise<void>
-		}
-		const ctx = { ...createCommandContext(), mode: "print" as const, hasUI: false }
-
-		await terminal.handler("ws", ctx)
-
-		expect(consoleError).toHaveBeenCalledWith("boom")
-		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		expect(runTerminal).toHaveBeenCalledWith("ws", expect.objectContaining({ mode }))
 	})
 })

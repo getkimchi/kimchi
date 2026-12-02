@@ -1,7 +1,6 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
 import { resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
 import { loadConfig } from "../../config.js"
-import { notifyUser } from "../../utils/notify-user.js"
 import { isWindows } from "../../utils/os-metadata.js"
 import { isInSandboxCluster } from "../../utils/sandbox.js"
 import { getTeleportArgumentCompletions } from "./commands/args.js"
@@ -26,7 +25,6 @@ function makeHandler(run: CommandFn) {
 			cwd: ctx.cwd,
 			signal: ctx.signal,
 			mode: ctx.mode,
-			hasUI: ctx.hasUI,
 			ui: ctx.ui,
 			sessionFile: ctx.sessionManager.getSessionFile(),
 			getContextUsage: () => ctx.getContextUsage(),
@@ -36,7 +34,7 @@ function makeHandler(run: CommandFn) {
 		} catch (err) {
 			if (err instanceof TeleportRefusal) return
 			const message = err instanceof Error ? err.message : String(err)
-			notifyUser(ctx, message, "error")
+			ctx.ui.notify(message, "error")
 		}
 	}
 }

@@ -20,7 +20,6 @@ function makeCtx(): TeleportContext {
 		cwd: "/work",
 		signal: undefined,
 		mode: "tui",
-		hasUI: true,
 		ui: {
 			notify: (msg: string, level: string) => {
 				notifies.push({ msg, level })

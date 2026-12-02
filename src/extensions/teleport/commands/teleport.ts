@@ -34,7 +34,7 @@ import { formatBytes } from "../ui/format-bytes.js"
 import { promptTeleportHelp } from "../ui/help-modal.js"
 import { createTeleportProgress } from "../ui/progress.js"
 import { parseTeleportArgs } from "./args.js"
-import { authFailureMessage, info, readyFailureMessage, refuse, warn } from "./errors.js"
+import { authFailureMessage, refuse, warn } from "./errors.js"
 import { resolveWorkspaceRef } from "./workspace-ref.js"
 
 /** Per-call timeout for createSession: 10min — the 30s WorkerClient default aborts mid-flight on large repos. */
@@ -62,7 +62,10 @@ export async function runTeleport(rawArgs: string, ctx: TeleportContext): Promis
 		try {
 			writeTeleportHelpSeenAt(new Date().toISOString(), ctx.configPath)
 		} catch (err) {
-			warn(ctx, `Could not save teleport help state: ${err instanceof Error ? err.message : String(err)}`)
+			ctx.ui.notify(
+				`Could not save teleport help state: ${err instanceof Error ? err.message : String(err)}`,
+				"warning",
+			)
 		}
 		await promptTeleportHelp(ctx.ui)
 	}
@@ -201,7 +204,7 @@ export async function runTeleport(rawArgs: string, ctx: TeleportContext): Promis
 			})
 		} catch (err) {
 			if (signal.aborted) throw err
-			refuse(ctx, readyFailureMessage(err))
+			refuse(ctx, `Sandbox never became ready: ${err instanceof Error ? err.message : String(err)}`)
 		}
 		progress.complete("Sandbox ready")
 
@@ -494,7 +497,7 @@ export async function runTeleport(rawArgs: string, ctx: TeleportContext): Promis
 			const wsHint = creds
 				? ` Workspace ${workspaceId} is still up. Use /remote-sessions to remove or /teleport ${workspaceId} to resume.`
 				: ""
-			info(ctx, `Teleport cancelled.${wsHint}`)
+			ctx.ui.notify(`Teleport cancelled.${wsHint}`, "info")
 			return
 		}
 		throw err
