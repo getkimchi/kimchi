@@ -1,4 +1,5 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent"
+import { WORKFLOW_SUBMIT_RESULT_TOOL_NAME } from "./shared/planning/tool-catalog.js"
 
 export const KIMCHI_NO_PROMPT_EXIT_CODE = 2
 export const KIMCHI_NO_RESULT_EXIT_CODE = 3
@@ -39,6 +40,9 @@ function finalEntryEvent(entry: MessageLikeSessionEntry | undefined): RunOutcome
 	if (!entry) return { kind: "none" }
 	if (entry.type === "custom_message") return { kind: "final-message", role: "custom" }
 	const msg = entry.message
+	// A successful workflow_submit_result deliberately ends the agent loop with a tool result,
+	// not assistant text, so it counts as the run's outcome.
+	if (msg.role === "toolResult" && msg.toolName === WORKFLOW_SUBMIT_RESULT_TOOL_NAME && !msg.isError) return undefined
 	if (msg.role !== "assistant") return { kind: "final-message", role: msg.role }
 	if (msg.content.some((block) => block.type === "text" && block.text.trim().length > 0)) return undefined
 	return { kind: "final-message", role: "assistant", stopReason: msg.stopReason }

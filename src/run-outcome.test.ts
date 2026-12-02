@@ -22,7 +22,7 @@ function createAssistantMessage(
 	return createAssistantEntry(content, { id: "msg-2", parentId: "msg-1", stopReason })
 }
 
-function createToolResultMessage(): MessageLikeSessionEntry {
+function createToolResultMessage(toolName = "read", isError = false): MessageLikeSessionEntry {
 	return {
 		type: "message" as const,
 		id: "msg-3",
@@ -32,8 +32,8 @@ function createToolResultMessage(): MessageLikeSessionEntry {
 			role: "toolResult" as const,
 			content: [{ type: "text", text: "result" }],
 			toolCallId: "tool-1",
-			toolName: "read",
-			isError: false,
+			toolName,
+			isError,
 			timestamp: Date.now(),
 		},
 	}
@@ -216,6 +216,30 @@ describe("classifyRunOutcome", () => {
 			kind: "no-result",
 			lastEvent: { kind: "final-message", role: "toolResult" },
 		})
+	})
+
+	it("accepts a successful terminal workflow result submission", () => {
+		const snapshot: RunOutcomeSnapshot = {
+			active: true,
+			inputSeen: false,
+			runSeen: true,
+			promptSeen: true,
+			aborted: false,
+			finalEntry: createToolResultMessage("workflow_submit_result"),
+		}
+		expect(classifyRunOutcome(snapshot)).toEqual({ kind: "ok" })
+	})
+
+	it("rejects a failed terminal workflow result submission", () => {
+		const snapshot: RunOutcomeSnapshot = {
+			active: true,
+			inputSeen: false,
+			runSeen: true,
+			promptSeen: true,
+			aborted: false,
+			finalEntry: createToolResultMessage("workflow_submit_result", true),
+		}
+		expect(classifyRunOutcome(snapshot)).toMatchObject({ kind: "no-result" })
 	})
 
 	it("rejects a custom message after a real answer", () => {
