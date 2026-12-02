@@ -4,6 +4,7 @@
  * prove it. See docs/pi-upgrade.md.
  *
  *   node scripts/pi-upgrade/upgrade.ts surface   --target 1.6.0     # new upstream surface vs policy
+ *   node scripts/pi-upgrade/upgrade.ts changelog --target 1.6.0     # announced behaviour changes vs policy
  *   node scripts/pi-upgrade/upgrade.ts bump      --target 1.6.0     # pins + mechanical patch rebase
  *   node scripts/pi-upgrade/upgrade.ts regen     --target 1.6.0     # rebuild patches after hand-resolving .rej
  *   node scripts/pi-upgrade/upgrade.ts verify    [--suites a,b|full] [--label candidate|baseline]
@@ -17,6 +18,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { PI_PACKAGES, patchFileName, readPinnedPi, regeneratePatch, runBump, unpackPackage } from "./bump.ts"
+import { type ChangelogPolicy, classifyChangelog, entriesToDecide, parseChangelog } from "./changelog.ts"
 import { renderEvidence } from "./evidence.ts"
 import { classify, diffSurface, inventory, type Surface, type SurfacePolicy } from "./surface.ts"
 import { DEFAULT_SUITES, FULL_SUITES, runVerify, SUITES, type SuiteName } from "./verify.ts"
@@ -24,6 +26,7 @@ import { DEFAULT_SUITES, FULL_SUITES, runVerify, SUITES, type SuiteName } from "
 const HERE = import.meta.dirname
 export const LOCK_PATH = join(HERE, "surface.lock.json")
 export const POLICY_PATH = join(HERE, "surface-policy.json")
+export const CHANGELOG_POLICY_PATH = join(HERE, "changelog-policy.json")
 /** Pi packages whose env reads count toward the surface (kimchi pins them, see bump.ts). */
 const SURFACE_SIBLINGS = ["@earendil-works/pi-ai", "@earendil-works/pi-tui"]
 
@@ -68,7 +71,10 @@ async function main(): Promise<void> {
 				unpackPackage("@earendil-works/pi-coding-agent", target, cacheDir),
 				SURFACE_SIBLINGS.map((name) => unpackPackage(name, target, cacheDir)),
 			)
-			const changes = classify(diffSurface(lock, targetSurface), policy, repoRoot)
+			const changes = classify(diffSurface(lock, targetSurface), policy, repoRoot, {
+				from: lock.version,
+				to: targetSurface.version,
+			})
 			const problems = changes.filter((c) => c.problem)
 			const result = { from: lock.version, to: targetSurface.version, changes, pass: problems.length === 0 }
 			writeFileSync(join(outDir, "surface.json"), JSON.stringify(result, null, 2))
@@ -81,6 +87,27 @@ async function main(): Promise<void> {
 				result.pass
 					? "surface: every change has a decision"
 					: `surface: ${problems.length} undecided change(s) — add them to surface-policy.json`,
+			)
+			process.exitCode = result.pass ? 0 : 1
+			return
+		}
+		case "changelog": {
+			const from = readJson<Surface>(LOCK_PATH).version
+			const pkg = unpackPackage("@earendil-works/pi-coding-agent", target, cacheDir)
+			const entries = classifyChangelog(
+				entriesToDecide(parseChangelog(readFileSync(join(pkg, "CHANGELOG.md"), "utf8")), from, target),
+				readJson<ChangelogPolicy>(CHANGELOG_POLICY_PATH),
+				repoRoot,
+			)
+			const problems = entries.filter((e) => e.problem)
+			const result = { from, to: target, entries, pass: problems.length === 0 }
+			writeFileSync(join(outDir, "changelog.json"), JSON.stringify(result, null, 2))
+			for (const e of entries)
+				console.log(`${e.problem ? "✗" : "✓"} ${e.id} [${e.section}] ${e.text}${e.problem ? `\n    ${e.problem}` : ""}`)
+			console.log(
+				result.pass
+					? "changelog: every relevant entry has a decision"
+					: `changelog: ${problems.length} of ${entries.length} entries need a decision — add them to changelog-policy.json`,
 			)
 			process.exitCode = result.pass ? 0 : 1
 			return
@@ -130,14 +157,15 @@ async function main(): Promise<void> {
 			return
 		}
 		case "evidence": {
-			const md = renderEvidence(outDir, repoRoot)
-			writeFileSync(join(outDir, "evidence.md"), md)
-			console.log(md)
+			const { markdown, pass } = renderEvidence(outDir, repoRoot)
+			writeFileSync(join(outDir, "evidence.md"), markdown)
+			console.log(markdown)
+			process.exitCode = pass ? 0 : 1
 			return
 		}
 		default:
 			console.error(
-				"usage: node scripts/pi-upgrade/upgrade.ts <surface|lock|bump|regen|verify|evidence> [--target X.Y.Z] [--out dir]",
+				"usage: node scripts/pi-upgrade/upgrade.ts <surface|changelog|lock|bump|regen|verify|evidence> [--target X.Y.Z] [--out dir]",
 			)
 			process.exit(2)
 	}

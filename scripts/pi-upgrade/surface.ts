@@ -174,7 +174,7 @@ export interface PolicyEntry {
 	reason: string
 	/** For `disable`: the test (path, optionally `path::name`) proving it stays off. */
 	enforcedBy?: string
-	/** Pi version in which this decision was made. */
+	/** Target Pi version this decision was made for. */
 	since?: string
 }
 
@@ -187,16 +187,46 @@ export interface ClassifiedChange extends SurfaceChange {
 	problem?: string
 }
 
+/** Numeric order of plain `x.y.z` versions. */
+export function compareVersions(a: string, b: string): number {
+	const x = a.split(".").map(Number)
+	const y = b.split(".").map(Number)
+	for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0)
+	return 0
+}
+
 /**
- * Pairs every change with its policy entry. A change is a problem when it has no decision, or is
+ * A decision covers the change it was made for. An added item may be decided anywhere between the
+ * reviewed and the target version; a changed one must be decided for this target, because the
+ * value may have moved again since.
+ */
+function staleDecision(c: SurfaceChange, entry: PolicyEntry, range: { from: string; to: string }): string | undefined {
+	if (!entry.since) return "decision has no `since` version"
+	const current =
+		c.kind === "changed"
+			? entry.since === range.to
+			: compareVersions(entry.since, range.from) > 0 && compareVersions(entry.since, range.to) <= 0
+	return current ? undefined : `decided for ${entry.since}, decide again for ${range.to}`
+}
+
+/**
+ * Pairs every change with its policy entry. A change is a problem when it has no decision, when
+ * the decision was made for an earlier change of the item, or when it is
  * `disable`d without an existing enforcement test. Removals are informational unless kimchi
  * references the removed id (checked by typecheck/tests, not here), so they need no decision.
  */
-export function classify(changes: SurfaceChange[], policy: SurfacePolicy, repoRoot: string): ClassifiedChange[] {
+export function classify(
+	changes: SurfaceChange[],
+	policy: SurfacePolicy,
+	repoRoot: string,
+	range: { from: string; to: string },
+): ClassifiedChange[] {
 	return changes.map((c) => {
 		const entry = policy[policyKey(c)]
 		if (c.kind === "removed") return { ...c, policy: entry }
 		if (!entry) return { ...c, problem: "no decision in surface-policy.json" }
+		const stale = staleDecision(c, entry, range)
+		if (stale) return { ...c, policy: entry, problem: stale }
 		if (entry.decision === "disable") {
 			const file = entry.enforcedBy?.split("::")[0]
 			if (!file) return { ...c, policy: entry, problem: "disabled without enforcedBy test" }

@@ -16,7 +16,7 @@ Three independent failure classes, each caught by a different gate:
 | Class | Example | Caught by |
 | --- | --- | --- |
 | **Patches rot.** kimchi patches Pi's `dist/` (`patches/*.patch`); upstream moves code. | 1.6 moved Markdown's per-line loop into a cached `renderBlock()`. | `bump` + typecheck + suites |
-| **Silent behaviour changes.** Upstream changes a default or contract; nothing fails to compile. | 1.6 changed `cacheWarming` to `idle` (extra billed requests between runs); 0.85.1's `setModel()` started persisting. | `surface` gate + live A/B |
+| **Silent behaviour changes.** Upstream changes a default or contract; nothing fails to compile. | 1.6 changed `cacheWarming` to `idle` (extra billed requests between runs); 0.85.1's `setModel()` started persisting; 1.4 made extension dialogs a stack. | `surface` gate + `changelog` gate + live A/B |
 | **New upstream features that must stay off.** A feature that duplicates or conflicts with a kimchi one. | 1.3's built-in MCP vs `pi-mcp-adapter`; 1.6's `pi auth login` bypassing `kimchi login`. | `surface` gate (forces a decision + enforcement test) |
 
 On top of that, a real user upgrades *mid-session*: their session files, config, MCP servers and
@@ -27,6 +27,8 @@ skills were written by the previous release. That is what the continuity check e
 ```mermaid
 flowchart TD
   T[target version] --> S[surface: diff Pi's user-visible surface vs surface.lock.json]
+  T --> C[changelog: announced changes since the reviewed version]
+  C -->|every entry decided| E
   T --> B[bump: move pins, rebase patches exact → fuzz]
   B -->|conflicts .rej| A[coding agent resolves hunks, ports kimchi code]
   A --> R[regen: rebuild patches from work dirs]
@@ -43,13 +45,14 @@ flowchart TD
 | # | Step | Command | Kind | Gate |
 | --- | --- | --- | --- | --- |
 | 1 | Surface | `pnpm pi-upgrade surface --target X` | deterministic | every added/changed item has a decision in `surface-policy.json`; `disable` needs an existing `enforcedBy` test |
+| 1b | Changelog | `pnpm pi-upgrade changelog --target X` | deterministic | every relevant entry has a decision in `changelog-policy.json`; `affects` needs an existing `provenBy` test |
 | 2 | Bump | `pnpm pi-upgrade bump --target X` | deterministic | — (exit 3 = conflicts to resolve) |
 | 3 | Rework | coding agent (kimchi / Claude) in the cloud session | AI | typecheck clean |
 | 4 | Regen | `pnpm pi-upgrade regen` | deterministic | refuses while `.rej` remain |
 | 5 | Verify | `pnpm pi-upgrade verify --label candidate` (+ `--label baseline` on master) | deterministic | no *new* failures vs baseline |
 | 6 | Live | `pnpm pi-upgrade:live all --release latest --candidate dist/bin/kimchi` | real model + real MCP | no regression, continuity pass |
 | 7 | Lock | `pnpm pi-upgrade lock` | deterministic | — (reviewed surface moves to X) |
-| 8 | Evidence | `pnpm pi-upgrade evidence --target X` | deterministic | — (PR body) |
+| 8 | Evidence | `pnpm pi-upgrade evidence --target X` | deterministic | exits 1 when a gate that ran fails, a full suite is missing, or results are stale (PR body) |
 
 Steps exchange JSON in `.kimchi/pi-upgrade/run-<target>/`, so any step can be re-run alone and a
 failed run keeps everything it produced.
@@ -76,6 +79,26 @@ This is the mechanism for "an upgrade must not switch on built-in MCP": a new bu
 extension, a changed default or a new subcommand cannot ship without someone writing down why,
 and a `disable` cannot ship without a test. The lock moves to the new version in the upgrade PR
 (`pnpm pi-upgrade lock`), so the next upgrade only reviews what is new since.
+
+A decision covers the change it was made for. `since` is the target version it was made for: an
+added item needs one after the locked version and up to the target, a changed item one for exactly
+this target. A setting whose default moves again is decided again.
+
+### 1b. Changelog gate
+
+An inventory cannot see behaviour. Pi announces it: 1.4's changelog lists the dialog stack under
+*Fixed*, 1.6's lists cached `render()` arrays under *Breaking Changes*; both broke kimchi in the 1.6
+upgrade. `changelog` reads the target package's `CHANGELOG.md` and takes every entry after the
+locked version: *Breaking Changes* and *Removed* always, *Changed* and *Fixed* when they mention the
+extension API or the TUI. Each needs an entry in `changelog-policy.json`, keyed by the printed id
+(`<version>:<hash>`):
+
+| Decision | Meaning | Requirement |
+| --- | --- | --- |
+| `affects` | kimchi depends on the changed behaviour | a reason **and** `provenBy`: an existing test that exercises it |
+| `no-impact` | kimchi does not depend on it | a reason |
+
+Run it before `lock`: the locked version is where the range starts.
 
 ### 2–4. Bump, rework, regen
 
@@ -107,6 +130,14 @@ Why `full` is not optional: in the 1.6 upgrade, typecheck, unit, smoke and the w
 passed while the TUI crashed on `/resume` (a kimchi render hook mutated pi-tui 1.6's cached
 render array — reached through an `any`-typed prototype, so invisible to the type checker, and
 print-mode live runs never render the TUI). Only the `mcp-stdio` TUI e2e caught it.
+
+`verify` and the live checks record what they tested: commit, content (uncommitted files included)
+and the merge base with `origin/master`. `evidence` compares that with the branch and fails when
+tested files changed, the branch moved to another master base, the baseline ran on a commit other
+than that base, or a `full` suite has no candidate result. Docs, `*.md` and `scripts/pi-upgrade/`
+may change afterwards. It also shows how far master is ahead. The 1.6 branch was built on Nov 21
+master; the subagent prompt that Pi's dialog stack broke landed on master on Nov 24 (#1818), so no
+run before the rebase could have failed. Rebase, then verify again.
 
 ### 6. Live checks
 
@@ -180,14 +211,16 @@ shown as "not run" rather than omitted.
 
 ```bash
 pnpm install
+git fetch origin
 pnpm pi-upgrade surface --target 1.6.0      # what is new upstream; decide in surface-policy.json
+pnpm pi-upgrade changelog --target 1.6.0    # what upstream announced; decide in changelog-policy.json
 pnpm pi-upgrade bump --target 1.6.0         # pins + mechanical patch rebase
 # resolve .kimchi/pi-upgrade/run-1.6.0/rebase/*/**/*.rej, fix kimchi code, then:
 pnpm pi-upgrade regen --target 1.6.0
 pnpm install --no-frozen-lockfile && pnpm run typecheck
-pnpm pi-upgrade verify --label candidate
-(git worktree add ../base origin/master && cd ../base && pnpm install && \
-  node scripts/pi-upgrade/upgrade.ts verify --label baseline --out "$OLDPWD/.kimchi/pi-upgrade/run-1.6.0")
+pnpm pi-upgrade verify --label candidate --suites full
+(git worktree add ../base "$(git merge-base HEAD origin/master)" && cd ../base && pnpm install && \
+  node scripts/pi-upgrade/upgrade.ts verify --label baseline --suites full --out "$OLDPWD/.kimchi/pi-upgrade/run-1.6.0")
 KIMCHI_API_KEY=… pnpm pi-upgrade:live all --release latest --candidate dist/bin/kimchi \
   --out .kimchi/pi-upgrade/run-1.6.0/live
 pnpm pi-upgrade lock

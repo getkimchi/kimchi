@@ -13,6 +13,7 @@ import { randomBytes } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
+import { type SourceStamp, stampSource } from "../source.ts"
 import { type AbVerdict, runAb } from "./ab.ts"
 import { type ContinuityResult, runContinuity } from "./continuity.ts"
 import { createLiveEnv, startHttpServers } from "./env.ts"
@@ -28,6 +29,8 @@ export interface LiveReport {
 	model: string
 	release: { binary: string; version: string }
 	candidate: { binary: string; version: string }
+	/** The checkout the run was started from; absent in older reports. */
+	source?: SourceStamp
 	probe?: { release: ProbeOutcome[]; candidate: ProbeOutcome[]; comparison: ProbeComparison[] }
 	ab?: { verdicts: AbVerdict[]; usage: { input: number; output: number } }
 	continuity?: ContinuityResult
@@ -118,14 +121,17 @@ async function main(): Promise<void> {
 	const installed = installServers(join(cacheDir, "mcp"))
 	const ticketSecret = randomBytes(16).toString("hex")
 	const reportPath = join(outDir, "live.json")
-	const report: LiveReport = existsSync(reportPath)
-		? (JSON.parse(readFileSync(reportPath, "utf8")) as LiveReport)
-		: {
-				startedAt: new Date().toISOString(),
-				model: values.model,
-				release: { binary: release, version: binaryVersion(release) },
-				candidate: { binary: candidate, version: binaryVersion(candidate) },
-			}
+	// A single step adds to the report of the run it belongs to; `all` replaces it.
+	const report: LiveReport =
+		step !== "all" && existsSync(reportPath)
+			? (JSON.parse(readFileSync(reportPath, "utf8")) as LiveReport)
+			: {
+					startedAt: new Date().toISOString(),
+					model: values.model,
+					release: { binary: release, version: binaryVersion(release) },
+					candidate: { binary: candidate, version: binaryVersion(candidate) },
+					source: stampSource(process.cwd()),
+				}
 	const save = () => {
 		report.gate = gate(report)
 		writeFileSync(reportPath, JSON.stringify(report, null, 2))

@@ -7,6 +7,7 @@
 import { spawn } from "node:child_process"
 import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { type SourceStamp, stampSource } from "./source.ts"
 
 export const SUITES = {
 	install: ["pnpm", ["install", "--frozen-lockfile=false"]],
@@ -51,6 +52,8 @@ export interface SuiteResult {
 	tail: string
 	/** Failing test names parsed from vitest / tui-test output, when available. */
 	failingTests: string[]
+	/** What was tested; absent in results from before this was recorded. */
+	source?: SourceStamp
 }
 
 export interface VerifyResult {
@@ -141,13 +144,15 @@ export async function runVerify(opts: {
 	const logDir = join(opts.outDir, `verify-${opts.label}`)
 	mkdirSync(logDir, { recursive: true })
 	const results: SuiteResult[] = []
+	// Before the first suite: what changes while they run makes the results stale.
+	const source = stampSource(opts.repoRoot)
 	for (const suite of opts.suites) {
 		console.error(`[verify:${opts.label}] ${suite} …`)
 		const r = await runSuite(suite, opts.repoRoot, logDir)
 		console.error(
 			`[verify:${opts.label}] ${suite}: ${r.pass ? "pass" : `FAIL (exit ${r.exitCode})`} in ${Math.round(r.durationMs / 1000)}s`,
 		)
-		results.push(r)
+		results.push({ ...r, source })
 		if (!r.pass && (suite === "install" || suite === "proxy-helper" || suite === "binary" || !opts.keepGoing)) break
 	}
 	const result = { label: opts.label, results }

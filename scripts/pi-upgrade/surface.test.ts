@@ -69,10 +69,16 @@ describe("surface inventory", () => {
 		const out = classify(
 			diff,
 			{
-				"slashCommand:share": { decision: "disable", reason: "r", enforcedBy: "guard.test.ts" },
-				"cliSubcommand:auth login": { decision: "disable", reason: "r", enforcedBy: "missing.test.ts" },
+				"slashCommand:share": { decision: "disable", reason: "r", enforcedBy: "guard.test.ts", since: "2.0.0" },
+				"cliSubcommand:auth login": {
+					decision: "disable",
+					reason: "r",
+					enforcedBy: "missing.test.ts",
+					since: "2.0.0",
+				},
 			},
 			repo,
+			{ from: "1.0.0", to: "2.0.0" },
 		)
 		expect(out.map((c) => c.problem ?? "ok")).toEqual([
 			"ok",
@@ -81,8 +87,35 @@ describe("surface inventory", () => {
 		])
 	})
 
+	it("does not accept a decision made for an earlier change of the same item", () => {
+		const problem = (since: string | undefined, range: { from: string; to: string }) =>
+			classify(
+				diffSurface(before, after).filter((c) => c.id === "cacheWarming"),
+				{ "setting:cacheWarming": { decision: "adopt", reason: "r", since } },
+				tmpdir(),
+				range,
+			)[0].problem
+		expect(problem("1.10.0", { from: "1.9.0", to: "1.10.0" })).toBeUndefined()
+		// Decided before the reviewed version, or for another target: the change is a new one.
+		expect(problem("1.3.0", { from: "1.9.0", to: "1.10.0" })).toMatch(/decided for 1\.3\.0/)
+		expect(problem("1.9.1", { from: "1.9.0", to: "1.10.0" })).toMatch(/decided for 1\.9\.1/)
+		expect(problem(undefined, { from: "1.9.0", to: "1.10.0" })).toMatch(/no `since`/)
+	})
+
+	it("keeps an added item's decision while the target moves past it", () => {
+		const problem = (since: string) =>
+			classify(
+				diffSurface(before, after).filter((c) => c.id === "share"),
+				{ "slashCommand:share": { decision: "adopt", reason: "r", since } },
+				tmpdir(),
+				{ from: "1.9.0", to: "1.10.1" },
+			)[0].problem
+		expect(problem("1.10.0")).toBeUndefined()
+		expect(problem("1.9.0")).toMatch(/decided for 1\.9\.0/)
+	})
+
 	it("treats removals as informational", () => {
-		const out = classify(diffSurface(after, before), {}, tmpdir())
+		const out = classify(diffSurface(after, before), {}, tmpdir(), { from: "1.0.0", to: "2.0.0" })
 		expect(out.every((c) => c.kind !== "removed" || !c.problem)).toBe(true)
 	})
 

@@ -6,10 +6,20 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { BumpResult } from "./bump.ts"
+import type { ClassifiedEntry } from "./changelog.ts"
 import type { LiveReport } from "./live/cli.ts"
 import { renderLive } from "./live/render.ts"
+import { changedSince, commitsBehindMaster, type SourceStamp, stampSource } from "./source.ts"
 import type { ClassifiedChange } from "./surface.ts"
-import { compareVerify, parseFailingTests, readVerify, type VerifyResult } from "./verify.ts"
+import {
+	compareVerify,
+	FULL_SUITES,
+	parseFailingTests,
+	readVerify,
+	type SuiteName,
+	type SuiteResult,
+	type VerifyResult,
+} from "./verify.ts"
 
 function readOpt<T>(path: string): T | null {
 	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as T) : null
@@ -38,6 +48,50 @@ export function readVerifyGroup(outDir: string, label: string): VerifyResult | n
 	return { label, results: [...bySuite.values()] }
 }
 
+/** Suites an upgrade needs that have no candidate result. */
+export function missingSuites(candidate: VerifyResult): SuiteName[] {
+	const ran = new Set(candidate.results.map((r) => r.suite))
+	return FULL_SUITES.filter((s) => !ran.has(s))
+}
+
+const short = (sha: string) => sha.slice(0, 9)
+
+/** Why results no longer describe the branch; empty when everything tested what is there now. */
+export function staleReasons(
+	runs: { candidate: VerifyResult | null; baseline: VerifyResult | null; live: SourceStamp | null | undefined },
+	current: SourceStamp,
+	changed: (tested: SourceStamp) => string[],
+): string[] {
+	const reasons: string[] = []
+	const check = (name: string, tested: SourceStamp | undefined) => {
+		if (!tested) return reasons.push(`${name} does not record what it tested`)
+		const files = changed(tested)
+		if (files.length > 0)
+			reasons.push(
+				`${name} ran on ${short(tested.commit)}; ${files.length} file(s) changed since (${files[0]}${files.length > 1 ? ", …" : ""})`,
+			)
+		if (tested.base !== current.base)
+			reasons.push(`${name} ran on master base ${short(tested.base)}, the branch is now on ${short(current.base)}`)
+	}
+	// Suites of one pass share a stamp: report them together.
+	const passes = (results: SuiteResult[]) => {
+		const byStamp = new Map<string, SuiteResult[]>()
+		for (const r of results) {
+			const key = r.source ? `${r.source.commit} ${r.source.tree} ${r.source.base}` : ""
+			byStamp.set(key, [...(byStamp.get(key) ?? []), r])
+		}
+		return [...byStamp.values()].map((rs) => ({ name: rs.map((r) => r.suite).join(", "), source: rs[0].source }))
+	}
+	for (const p of passes(runs.candidate?.results ?? [])) check(p.name, p.source)
+	for (const p of passes(runs.baseline?.results ?? [])) {
+		if (!p.source) reasons.push(`baseline ${p.name} does not record what it tested`)
+		else if (p.source.commit !== current.base)
+			reasons.push(`baseline ${p.name} ran on ${short(p.source.commit)}, not on the master base ${short(current.base)}`)
+	}
+	if (runs.live !== null) check("live", runs.live)
+	return reasons
+}
+
 const mark = (ok: boolean | null) => (ok === null ? "—" : ok ? "✅" : "❌")
 
 export interface ManualCheck {
@@ -57,22 +111,38 @@ export const MANUAL_CHECKS: ManualCheck[] = [
 	{ area: "ferment / ferment-v2 one short run", why: "long-running orchestration, not in the live matrix" },
 ]
 
-export function renderEvidence(outDir: string, _repoRoot: string): string {
+export function renderEvidence(outDir: string, repoRoot: string): { markdown: string; pass: boolean } {
 	const out: string[] = []
 	const bump = readOpt<BumpResult>(join(outDir, "bump.json"))
 	const surface = readOpt<{ from: string; to: string; changes: ClassifiedChange[]; pass: boolean }>(
 		join(outDir, "surface.json"),
+	)
+	const changelog = readOpt<{ from: string; to: string; entries: ClassifiedEntry[]; pass: boolean }>(
+		join(outDir, "changelog.json"),
 	)
 	const candidate = readVerifyGroup(outDir, "candidate")
 	const baseline = readVerifyGroup(outDir, "baseline")
 	const live = readOpt<LiveReport>(join(outDir, "live", "live.json"))
 
 	const verifyCmp = candidate ? compareVerify(candidate, baseline) : []
+	const missing = candidate ? missingSuites(candidate) : []
+	const ranAnything = candidate !== null || baseline !== null || live !== null
+	const stale = ranAnything
+		? staleReasons({ candidate, baseline, live: live ? live.source : null }, stampSource(repoRoot), (tested) =>
+				changedSince(repoRoot, tested),
+			)
+		: []
+	const behind = ranAnything ? commitsBehindMaster(repoRoot) : 0
 	const gates: [string, boolean | null, string][] = [
 		[
 			"Upstream surface classified",
 			surface ? surface.pass : null,
 			surface ? `${surface.changes.length} change(s) ${surface.from} → ${surface.to}` : "not run",
+		],
+		[
+			"Pi changelog decided",
+			changelog ? changelog.pass : null,
+			changelog ? `${changelog.entries.length} entries ${changelog.from} → ${changelog.to}` : "not run",
 		],
 		[
 			"Patches rebased",
@@ -83,8 +153,23 @@ export function renderEvidence(outDir: string, _repoRoot: string): string {
 		],
 		[
 			"Deterministic suites",
-			candidate ? verifyCmp.every((c) => c.verdict !== "new-failure") : null,
-			candidate ? verifyCmp.map((c) => `${c.suite}:${c.verdict}`).join(", ") : "not run",
+			candidate ? missing.length === 0 && verifyCmp.every((c) => c.verdict !== "new-failure") : null,
+			candidate
+				? [
+						...verifyCmp.map((c) => `${c.suite}:${c.verdict}`),
+						...(missing.length > 0 ? [`**missing: ${missing.join(", ")}**`] : []),
+					].join(", ")
+				: "not run",
+		],
+		[
+			"Evidence matches the branch",
+			ranAnything ? stale.length === 0 : null,
+			ranAnything
+				? [
+						...(stale.length > 0 ? stale : ["every run tested the current tree"]),
+						...(behind > 0 ? [`master is ${behind} commit(s) ahead`] : []),
+					].join("<br>")
+				: "not run",
 		],
 		[
 			"MCP matrix (probe)",
@@ -120,6 +205,18 @@ export function renderEvidence(outDir: string, _repoRoot: string): string {
 				`| ${c.kind} | \`${c.category}:${c.id}\`${detail} | ${c.policy?.decision ?? (c.kind === "removed" ? "—" : "**UNDECIDED**")} | ${c.problem ?? c.policy?.reason ?? ""} | ${c.policy?.enforcedBy ? `\`${c.policy.enforcedBy}\`` : ""} |`,
 			)
 		}
+		out.push("")
+	}
+
+	if (changelog) {
+		out.push("### Announced changes and decisions")
+		out.push("")
+		out.push("| Version | Section | Entry | Decision | Why | Proven by |")
+		out.push("| --- | --- | --- | --- | --- | --- |")
+		for (const e of changelog.entries)
+			out.push(
+				`| ${e.version} | ${e.section} | ${e.text.replaceAll("|", "\\|")} | ${e.policy?.decision ?? "**UNDECIDED**"} | ${e.problem ?? e.policy?.reason ?? ""} | ${e.policy?.provenBy ? `\`${e.policy.provenBy}\`` : ""} |`,
+			)
 		out.push("")
 	}
 
@@ -176,5 +273,5 @@ export function renderEvidence(outDir: string, _repoRoot: string): string {
 	out.push("")
 	for (const m of MANUAL_CHECKS) out.push(`- [ ] ${m.area} — ${m.why}`)
 	out.push("")
-	return out.join("\n")
+	return { markdown: out.join("\n"), pass: gates.every(([, ok]) => ok !== false) }
 }
