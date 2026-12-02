@@ -1,6 +1,6 @@
 import type { ChildProcess } from "node:child_process"
 import { EventEmitter } from "node:events"
-import { type Terminal, TuiMainScreen } from "@earendil-works/pi-tui"
+import { type Terminal, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { type HandoffTui, runChildWithTTYHandoff, type SpawnLike } from "./tty-handoff.js"
 
@@ -279,6 +279,8 @@ function settle(): Promise<void> {
 async function runRealHandoff(tui: HandoffTui, duringChild?: () => void): Promise<number> {
 	const { child, result } = startHandoff(tui)
 	duringChild?.()
+	// A real child runs for at least one macrotask, so a queued pi-tui nextTick fires while the TUI is stopped.
+	await new Promise((resolve) => setTimeout(resolve, 0))
 	child.emit("exit", 0, null)
 	return result
 }
@@ -332,5 +334,64 @@ describe("with a real renderer", () => {
 		expect(after).toContain("notice")
 		expect(after).not.toContain("\x1b[3J")
 		expect(after).not.toContain("\x1b[2J")
+	})
+
+	it("redraws at the new width after a resize during the child, in regular mode", async () => {
+		const { terminal, writes, size } = makeFakeTerminal()
+		const tui = track(new TuiMainScreen(terminal, false))
+		tui.addChild({ render: () => ["line one", "line two"], invalidate() {} })
+		tui.start()
+		await settle()
+		const mark = writes.length
+
+		await expect(
+			runRealHandoff(tui, () => {
+				size.columns = 60
+			}),
+		).resolves.toBe(0)
+		await settle()
+
+		const after = writes.slice(mark).join("")
+		expect(after).toContain("line one")
+	})
+
+	it("re-enters the alt screen, turns the mouse back on and repaints, in fullscreen mode", async () => {
+		const { terminal, writes } = makeFakeTerminal()
+		const tui = track(new TuiAltScreen(terminal, false))
+		tui.addChild({ render: () => ["line one", "line two"], invalidate() {} })
+		tui.start()
+		await settle()
+		const mark = writes.length
+
+		await expect(runRealHandoff(tui)).resolves.toBe(0)
+		await settle()
+
+		const after = writes.slice(mark).join("")
+		expect(after).toContain("\x1b[?1049h")
+		expect(after).toContain("\x1b[?1000h")
+		expect(after).toContain("\x1b[?1006h")
+		expect(after).toContain("line one")
+	})
+
+	it("repaints a render requested during the child, in fullscreen mode", async () => {
+		const { terminal, writes } = makeFakeTerminal()
+		const tui = track(new TuiAltScreen(terminal, false))
+		const lines = ["line one"]
+		tui.addChild({ render: () => [...lines], invalidate() {} })
+		tui.start()
+		await settle()
+		const mark = writes.length
+
+		await expect(
+			runRealHandoff(tui, () => {
+				lines.push("notice")
+				tui.requestRender()
+			}),
+		).resolves.toBe(0)
+		await settle()
+
+		const after = writes.slice(mark).join("")
+		expect(after).toContain("line one")
+		expect(after).toContain("notice")
 	})
 })
