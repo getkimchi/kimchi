@@ -6,6 +6,7 @@ import { createCommandContext, createContext, createReplacedSessionContext } fro
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import { testTheme } from "./__mocks__/theme.js"
 import { isBareExitAlias } from "./exit-utils.js"
+import { markFermentV2Loaded, resetFermentV2LoadedForTests } from "./ferment-v2/availability.js"
 import { FERMENT_V2_RESOURCE_ID } from "./ferment-v2/constants.js"
 import uiExtension, {
 	__setWorkingAnimatorForTest,
@@ -456,6 +457,7 @@ describe("startup header Ferment tips", () => {
 	type HeaderFactory = (tui: unknown, theme: unknown) => { render(width: number): string[]; dispose?(): void }
 
 	afterEach(() => {
+		resetFermentV2LoadedForTests()
 		resetResourceOverride(FERMENT_V2_RESOURCE_ID)
 	})
 
@@ -490,6 +492,7 @@ describe("startup header Ferment tips", () => {
 	}
 
 	it("advertises /ferment when V2 registered it and it is enabled", () => {
+		markFermentV2Loaded()
 		const text = renderHeader([fermentCommand])
 		expect(text).toContain("Kimchi's special:")
 		expect(text).toContain("/ferment pause")
@@ -504,6 +507,7 @@ describe("startup header Ferment tips", () => {
 	})
 
 	it("does not advertise /ferment when extensions.ferment is turned off", () => {
+		markFermentV2Loaded()
 		setResourceOverride(FERMENT_V2_RESOURCE_ID, false)
 		const text = renderHeader([fermentCommand])
 		// The folder and branch lines can contain "ferment", so check the tips only.
