@@ -503,25 +503,35 @@ async function cliMain(): Promise<void> {
 			const { main } = await import("@earendil-works/pi-coding-agent")
 			await main(originalArgs, { extensionFactories: [] })
 		} else {
-			// Choose the execution location BEFORE any agent session exists.
-			const { runExecutionLocationPrototype } = await import("./commands/execution-location.js")
-			const { readWorkspacePreferences } = await import("./extensions/remote-workspace-prototype-preferences.js")
-			const locationExitCode = await runExecutionLocationPrototype({
-				args: originalArgs,
-				io: terminalIo,
-				nonInteractiveMode: IS_ACP_MODE,
-				cwd: process.cwd(),
-				preferences: readWorkspacePreferences(),
-			})
-			if (locationExitCode !== undefined) {
-				await drainPreSessionTelemetry()
-				process.exitCode = locationExitCode
-				return
-			}
-			if (readRemoteWorkspaceBrowserRequested()) {
-				const { runRemoteWorkspaceBrowserBeforeSession } = await import("./extensions/remote-workspace-browser.js")
-				await runRemoteWorkspaceBrowserBeforeSession()
-				clearRemoteWorkspaceBrowserRequested()
+			// Experimental: `--flows` lets reviewers trigger each startup scenario.
+			if (getParsedCliArgs().options.flows && terminalIo.stdinIsTTY && terminalIo.stdoutIsTTY && !IS_ACP_MODE) {
+				const { runPrototypeFlows } = await import("./commands/prototype-flows.js")
+				if ((await runPrototypeFlows(process.cwd())) === "quit") {
+					await drainPreSessionTelemetry()
+					process.exitCode = 0
+					return
+				}
+			} else {
+				// Choose the execution location BEFORE any agent session exists.
+				const { runExecutionLocationPrototype } = await import("./commands/execution-location.js")
+				const { readWorkspacePreferences } = await import("./extensions/remote-workspace-prototype-preferences.js")
+				const locationExitCode = await runExecutionLocationPrototype({
+					args: originalArgs,
+					io: terminalIo,
+					nonInteractiveMode: IS_ACP_MODE,
+					cwd: process.cwd(),
+					preferences: readWorkspacePreferences(),
+				})
+				if (locationExitCode !== undefined) {
+					await drainPreSessionTelemetry()
+					process.exitCode = locationExitCode
+					return
+				}
+				if (readRemoteWorkspaceBrowserRequested()) {
+					const { runRemoteWorkspaceBrowserBeforeSession } = await import("./extensions/remote-workspace-browser.js")
+					await runRemoteWorkspaceBrowserBeforeSession()
+					clearRemoteWorkspaceBrowserRequested()
+				}
 			}
 
 			const experimentalFeatures = isExperimentalFeaturesArg(originalArgs)

@@ -63,6 +63,25 @@ describe("execution location startup prompt", () => {
 		expect(chooseLocation).toHaveBeenCalledWith(false)
 	})
 
+	it("shows first-time setup only when there is no remembered workspace", async () => {
+		const firstTimeSetup = vi.fn()
+		await runExecutionLocationPrototype(context, { chooseLocation: async () => "local", firstTimeSetup })
+		expect(firstTimeSetup).toHaveBeenCalledTimes(1)
+
+		firstTimeSetup.mockClear()
+		await runExecutionLocationPrototype(
+			{
+				...context,
+				preferences: {
+					startLocation: "remote",
+					defaultWorkspace: { workspaceName: "storefront-redesign", templateName: "team-frontend", pinned: true },
+				},
+			},
+			{ chooseLocation: async () => "local", firstTimeSetup },
+		)
+		expect(firstTimeSetup).not.toHaveBeenCalled()
+	})
+
 	it("starts a new workspace with template and name after a Remote choice", async () => {
 		const { runStartRemoteWorkspace } = await import("./start-remote-workspace.js")
 		const chooseLocation = vi.fn(() => Promise.resolve("remote" as const))

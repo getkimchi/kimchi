@@ -1,4 +1,4 @@
-import { isCancel, select } from "@clack/prompts"
+import { isCancel, note, select } from "@clack/prompts"
 import { getParsedCliArgs, hasPrintFlag } from "../cli-args.js"
 import {
 	clearRemoteWorkspaceBrowserRequested,
@@ -24,6 +24,7 @@ export interface ExecutionLocationContext {
 
 export interface ExecutionLocationPromptDependencies {
 	chooseLocation(remoteByDefault: boolean): Promise<"local" | "remote" | symbol>
+	firstTimeSetup?: () => void
 }
 
 function isResumeArg(arg: string): boolean {
@@ -59,7 +60,14 @@ async function chooseLocation(remoteByDefault: boolean): Promise<"local" | "remo
 	})
 }
 
-const DEFAULT_DEPENDENCIES: ExecutionLocationPromptDependencies = { chooseLocation }
+const DEFAULT_DEPENDENCIES: ExecutionLocationPromptDependencies = {
+	chooseLocation,
+	firstTimeSetup: () =>
+		note(
+			"This is your first session. Kimchi will remember your location and workspace as defaults. pin another workspace later from the session browser if you need to switch.",
+			"First-time setup",
+		),
+}
 
 /** Runs before main() creates an agent session, without any cloud mutation. */
 export async function runExecutionLocationPrototype(
@@ -80,6 +88,7 @@ export async function runExecutionLocationPrototype(
 	}
 
 	const preferences = context.preferences ?? readWorkspacePreferences()
+	if (preferences.startLocation === "ask" && !preferences.defaultWorkspace) deps.firstTimeSetup?.()
 	if (preferences.startLocation === "local") return undefined
 	if (preferences.startLocation === "remote" && preferences.defaultWorkspace) {
 		if (!availableWorkspace(preferences.defaultWorkspace.workspaceName)) {

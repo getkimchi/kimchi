@@ -1,5 +1,5 @@
 import { emitKeypressEvents } from "node:readline"
-import { type Component, isKeyRelease, Key, matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui"
+import { type Component, isKeyRelease, Key, matchesKey, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import {
 	type RemoteWorkspacePresentation,
 	setRemoteWorkspacePresentation,
@@ -133,6 +133,22 @@ export class RemoteWorkspaceBrowser implements Component {
 				return this.dim(label)
 		}
 	}
+	private frame(content: string[], width: number): string[] {
+		const safeWidth = Math.max(1, width)
+		const bodyWidth = Math.max(1, safeWidth - 4)
+		const title = " Remote Workspaces "
+		const left = Math.max(0, Math.floor((bodyWidth - visibleWidth(title)) / 2))
+		const right = Math.max(0, bodyWidth - visibleWidth(title) - left)
+		const lines = [this.dim(`╭─${"─".repeat(left)}${title}${"─".repeat(right)}╮`)]
+		for (const rawLine of content) {
+			for (const line of wrapTextWithAnsi(rawLine, bodyWidth)) {
+				const padded = line + " ".repeat(Math.max(0, bodyWidth - visibleWidth(line)))
+				lines.push(this.dim(`│ ${padded} │`))
+			}
+		}
+		lines.push(this.dim(`╰${"─".repeat(Math.max(1, bodyWidth + 2))}╯`))
+		return lines
+	}
 	private renderSessions(): string[] {
 		const all = this.activeWorkspace === undefined
 		const groups = all
@@ -148,7 +164,11 @@ export class RemoteWorkspaceBrowser implements Component {
 				const selected = this.visibleSessions.indexOf(session) === this.selectedSession
 				const title = `${selected ? ">" : " "} ${this.statusBadge(session)} ${session.name}`
 				lines.push(selected ? this.theme.fg("accent", title) : title)
-				lines.push(this.dim(`     ${this.branchText(session)} · ${this.changesText(session)}`))
+				if (session.branch === undefined || session.changes === "unknown") {
+					lines.push(this.dim(`     ${this.branchText(session)} · ${this.changesText(session)}`))
+				} else if (!(session.branch === "main" && session.changes === "clean")) {
+					lines.push(this.dim(`     ${this.branchText(session)} · ${this.changesText(session)}`))
+				}
 			}
 			if (groupIndex < groups.length - 1) lines.push("")
 		}
@@ -163,17 +183,17 @@ export class RemoteWorkspaceBrowser implements Component {
 	}
 	render(width: number): string[] {
 		const workspace = this.activeWorkspace
-		return [
-			this.theme.bold("Remote Workspaces"),
+		const content = [
 			this.dim(`${SESSIONS.length} sessions · ${this.workspaces.length} workspaces`),
 			"",
 			...this.renderTabs(),
 			...(workspace ? [this.theme.bold(`${workspace.workspaceName} · ${workspace.templateName}`)] : []),
 			...this.renderSessions(),
 			"",
-			this.dim(this.refreshed ? "refreshed just now · r refresh" : "+N −N = uncommitted worktree changes · r refresh"),
-			this.dim("←/→ workspace · ↑/↓ session · enter resume · p set as default · esc back"),
-		].flatMap((line) => wrapTextWithAnsi(line, Math.max(1, width - 4)))
+			this.dim("←/→ workspace · ↑/↓ session · enter resume · p default"),
+			this.dim(this.refreshed ? "refreshed just now · esc close" : "r refresh · esc close"),
+		]
+		return this.frame(content, width)
 	}
 	invalidate(): void {}
 

@@ -118,7 +118,7 @@ export class LogoHeader implements Component {
 			? "Run builds, tests, and agents in this cloud VM while your laptop is closed."
 			: "Run agents in parallel in isolated cloud workspaces — they keep working when you close your laptop."
 		const secondaryText = workspace
-			? "Reconnect over SSH or open the Web IDE to continue from another device."
+			? "Inspect ongoing sessions, branch state, and uncommitted changes in this cloud VM, without using your laptop's compute."
 			: "Use a team template to configure dependencies, setup, workspace size, and network access."
 
 		const labelWrap = wrapTextWithAnsi(labelLine, rightColWidth)

@@ -1,6 +1,6 @@
 # Remote Workspace prototype
 
-Experimental, **in-memory** Kimchi flows for workspace creation and ongoing sessions. No API calls, actual provisioning, file copies, or SSH connections are made. Workspace/session data and the `☁ REMOTE` logo label are bundled examples, so another developer can exercise the exact same flows on their machine.
+Experimental, **in-memory** Kimchi flows for workspace creation and ongoing sessions. No API calls, actual provisioning, file copies, or SSH connections are made. Workspace/session data and the `REMOTE` logo label are bundled examples, so another developer can exercise the exact same flows on their machine.
 
 ## Run this branch
 
@@ -21,13 +21,17 @@ The currently already-launched tmux preview sessions are local-only. Do not use 
 
 ### New session: Local or Remote Workspace
 
-Starts with the location picker. Choosing Local continues with ordinary Kimchi. Choosing Remote opens workspace reuse/create options, then shows the `☁ REMOTE` logo label and usage tips under the Kimchi wordmark.
+Starts with the location picker. Choosing Local continues with ordinary Kimchi. Choosing Remote opens workspace reuse/create options, then shows the `REMOTE` logo label and usage tips under the Kimchi wordmark.
 
 ```sh
 cd workspace-improvements && ./dist/bin/kimchi --plan=true
 ```
 
 This also covers **Use an existing Remote Workspace** and **Create new Remote Workspace**. Creation opens the console; configuration does not happen in Kimchi’s TUI.
+
+### First-time setup
+
+With no saved preferences, startup shows **First-time setup** before the Local/Remote selector so new users can understand why a cloud VM is useful. Selecting Remote reuses an existing workspace, or opens the console for configuration. Once there’s a remembered target, startup skips this guide and goes directly to the selected workspace. If you need to start locally once, use `./dist/bin/kimchi --local`.
 
 ### Remembered defaults
 
@@ -59,13 +63,28 @@ cd workspace-improvements && pnpm run prototype:remote-workspace
 
 That alias is equivalent to `pnpm run dev -- --remote`. For normal Local/Remote startup without the direct browser shortcut, use `pnpm run dev` instead.
 
+## Flow navigator
+
+Run `./dist/bin/kimchi --flows` to trigger every scenario from one menu, without having to reset your saved preferences by hand:
+
+| Flow | Equivalent real launch |
+| --- | --- |
+| First run: choose Local or Remote | `kimchi` with no saved preferences |
+| Returning Remote user | `kimchi` with a remembered default workspace |
+| Returning Local user | `kimchi` with Local remembered |
+| Remote chosen: reuse a workspace or create one | the workspace step, including the console handoff |
+| Remembered workspace no longer exists | fallback to reuse / create |
+| Browse ongoing sessions | `kimchi --remote` |
+
+Each flow runs the real startup code against throwaway preferences, so your saved defaults are never changed. After a flow you can go back to the menu, or **Launch Kimchi this way** to enter a real session with that result (for example the Remote header and YOLO messaging).
+
 ## Try it in 2 minutes
 
 1. **Try a new session:** Clone and build as above, then run `./dist/bin/kimchi --plan=true`.
    - Choose **On this computer** for a local session or **In a Remote Workspace** for the prototype flow.
    - If you choose Remote, either select an existing workspace or choose **+ Create new Remote Workspace**.
    - Choosing **+ Create new Remote Workspace** opens the console’s `/remote-sessions` UI. Finish the workspace/template setup there, then run `kimchi` again and select the completed workspace instead of repeating the creation flow.
-   - When Kimchi opens, look for **`☁ REMOTE` below the logo**, with usage tips on the right.
+   - When Kimchi opens, look for **`REMOTE` below the logo**, with usage tips on the right.
 2. **Browse ongoing sessions:** Run `./dist/bin/kimchi --remote --plan=true`.
    - **←/→**: switch workspace tabs; **All** shows every session.
    - **↑/↓**: select a session; **Enter**: resume it.

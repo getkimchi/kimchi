@@ -1,0 +1,128 @@
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { populateCliArgs } from "../cli-args.js"
+import {
+	clearRemoteWorkspaceBrowserRequested,
+	clearRemoteWorkspacePresentation,
+	setRemoteWorkspacePresentation,
+} from "../extensions/remote-workspace-prototype-context.js"
+import { readWorkspacePreferences } from "../extensions/remote-workspace-prototype-preferences.js"
+import {
+	describeOutcome,
+	FLOW_SCENARIOS,
+	type FlowDependencies,
+	type FlowScenario,
+	runPrototypeFlows,
+	runScenario,
+} from "./prototype-flows.js"
+
+const prompts = vi.hoisted(() => ({ answers: [] as unknown[] }))
+vi.mock("@clack/prompts", () => ({
+	select: vi.fn(async () => prompts.answers.shift()),
+	note: vi.fn(),
+	log: { info: vi.fn() },
+	isCancel: (value: unknown) => value === "cancel",
+}))
+vi.mock("./new-workspace.js", () => ({ runNewWorkspace: vi.fn(async () => 130) }))
+
+function scenario(id: string): FlowScenario {
+	const found = FLOW_SCENARIOS.find((candidate) => candidate.id === id)
+	if (!found) throw new Error(`missing scenario ${id}`)
+	return found
+}
+
+describe("prototype flow scenarios", () => {
+	beforeEach(() => {
+		prompts.answers = []
+		clearRemoteWorkspacePresentation()
+		clearRemoteWorkspaceBrowserRequested()
+		populateCliArgs([])
+	})
+
+	it("starts a returning Remote user directly in the remembered workspace", async () => {
+		const outcome = await runScenario(scenario("returning-remote"), "/repo", async () => {})
+		expect(outcome).toMatchObject({
+			kind: "remote",
+			workspace: { workspaceName: "storefront-redesign", templateName: "team-frontend" },
+		})
+	})
+
+	it("starts a returning Local user locally without prompting", async () => {
+		expect(await runScenario(scenario("returning-local"), "/repo", async () => {})).toEqual({ kind: "local" })
+	})
+
+	it("walks a first-time user from location choice to workspace choice", async () => {
+		prompts.answers = ["remote", 1]
+		const outcome = await runScenario(scenario("first-time"), "/repo", async () => {})
+		expect(outcome).toEqual({
+			kind: "remote",
+			workspace: { workspaceName: "billing-webhooks", templateName: "team-backend" },
+		})
+	})
+
+	it("falls back to workspace selection when the remembered workspace is gone", async () => {
+		prompts.answers = [0]
+		const outcome = await runScenario(scenario("missing-default"), "/repo", async () => {})
+		expect(outcome).toMatchObject({ kind: "remote", workspace: { workspaceName: "storefront-redesign" } })
+	})
+
+	it("stops at the console handoff when the user chooses to create a workspace", async () => {
+		prompts.answers = ["new"]
+		expect(await runScenario(scenario("workspace-step"), "/repo", async () => {})).toEqual({
+			kind: "stopped",
+			code: 130,
+		})
+	})
+
+	it("opens the ongoing-session browser and reports the chosen session's workspace", async () => {
+		const runBrowser = vi.fn(async () => {
+			setRemoteWorkspacePresentation({ workspaceName: "billing-webhooks", templateName: "team-backend" })
+		})
+		const outcome = await runScenario(scenario("browse"), "/repo", runBrowser)
+		expect(runBrowser).toHaveBeenCalledOnce()
+		expect(outcome).toMatchObject({ kind: "remote", workspace: { workspaceName: "billing-webhooks" } })
+	})
+
+	it("reports a closed browser when no session was chosen", async () => {
+		expect(await runScenario(scenario("browse"), "/repo", async () => {})).toEqual({ kind: "closed" })
+	})
+
+	it("never modifies the user's saved preferences", async () => {
+		const before = JSON.stringify(readWorkspacePreferences())
+		prompts.answers = ["remote", 0]
+		await runScenario(scenario("first-time"), "/repo", async () => {})
+		expect(JSON.stringify(readWorkspacePreferences())).toBe(before)
+	})
+
+	it("describes every outcome in plain language", () => {
+		expect(describeOutcome({ kind: "local" })).toContain("Local")
+		expect(describeOutcome({ kind: "stopped", code: 130 })).toContain("console")
+		expect(describeOutcome({ kind: "closed" })).toContain("closed")
+	})
+})
+
+describe("prototype flow navigator", () => {
+	beforeEach(() => {
+		prompts.answers = []
+		clearRemoteWorkspacePresentation()
+		populateCliArgs([])
+	})
+
+	function deps(scenarios: string[], nexts: Array<"menu" | "launch" | "quit">): FlowDependencies {
+		return {
+			chooseScenario: vi.fn(async () => scenarios.shift() ?? "quit"),
+			chooseNext: vi.fn(async () => nexts.shift() ?? "quit"),
+			runBrowser: vi.fn(async () => {}),
+			showOutcome: vi.fn(),
+		}
+	}
+
+	it("lets the user try several flows before launching one", async () => {
+		const d = deps(["returning-local", "returning-remote"], ["menu", "launch"])
+		expect(await runPrototypeFlows("/repo", d)).toBe("launch")
+		expect(d.showOutcome).toHaveBeenCalledTimes(2)
+	})
+
+	it("quits from the menu", async () => {
+		expect(await runPrototypeFlows("/repo", deps(["quit"], []))).toBe("quit")
+	})
+})
