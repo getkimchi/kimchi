@@ -7,6 +7,15 @@ describe("hostname read-only arguments", () => {
 	})
 
 	it.each([
+		"hostname --",
+		"hostname -",
+		"hostname -- -s",
+		"hostname -s --",
+	])("rejects lone dash tokens: %s", (command) => {
+		expect(isReadOnlyBashCommand(command)).toBe(false)
+	})
+
+	it.each([
 		"hostname newname",
 		"hostname -F f",
 		"hostname -bF f",
