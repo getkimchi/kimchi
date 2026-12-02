@@ -10,6 +10,8 @@ const {
 	listWorkspacesMock,
 	verifyApiKeyMock,
 	getTuiMock,
+	getSideChatHostMock,
+	missingHarnessMembersMock,
 } = vi.hoisted(() => ({
 	authMock: vi.fn(),
 	getGitRemoteHostMock: vi.fn(),
@@ -19,6 +21,8 @@ const {
 	listWorkspacesMock: vi.fn(),
 	verifyApiKeyMock: vi.fn(),
 	getTuiMock: vi.fn(),
+	getSideChatHostMock: vi.fn(),
+	missingHarnessMembersMock: vi.fn(() => [] as string[]),
 }))
 
 vi.mock("../../../sandbox/cloud/auth.js", () => ({ authenticateWorkspace: authMock }))
@@ -29,6 +33,10 @@ vi.mock("../../../config.js", () => ({ readGitToken: readGitTokenMock }))
 vi.mock("../../../sandbox/worker/client.js", () => ({ WorkerClient: class {} }))
 vi.mock("../provisioning/git-provision.js", () => ({
 	provisionGitCredential: provisionGitCredentialMock,
+}))
+vi.mock("../../side-chat/harness.js", () => ({
+	getSideChatHost: getSideChatHostMock,
+	missingHarnessMembers: missingHarnessMembersMock,
 }))
 vi.mock("../provisioning/proxy-command.js", () => ({ buildProxyCommand: buildProxyCommandMock }))
 
@@ -118,6 +126,8 @@ beforeEach(() => {
 	verifyApiKeyMock.mockReset().mockResolvedValue("org-1")
 	liveTui = makeLiveTui()
 	getTuiMock.mockReset().mockReturnValue(liveTui)
+	getSideChatHostMock.mockReset()
+	missingHarnessMembersMock.mockReset().mockReturnValue([])
 })
 
 describe("runTerminal", () => {
@@ -299,5 +309,32 @@ describe("runTerminal", () => {
 			"No credentials configured. Run `kimchi` and sign in (API key or SSO).",
 			"error",
 		)
+	})
+})
+
+describe("TUI lookup through the side-chat host", () => {
+	const ID = "33333333-3333-4333-8333-333333333333"
+
+	it("hands the side-chat host's TUI to the terminal handoff", async () => {
+		getSideChatHostMock.mockReturnValue({ ui: liveTui })
+		const { ctx } = makeCtx()
+		const runChild = vi.fn().mockResolvedValue(0)
+
+		await runTerminalImpl(ID, ctx, { _runChildWithTTYHandoff: runChild })
+
+		expect(runChild.mock.calls[0][0].tui).toBe(liveTui)
+	})
+
+	it("refuses when there is no side-chat host", async () => {
+		getSideChatHostMock.mockReturnValue(undefined)
+		const { ctx, ui } = makeCtx()
+		const runChild = vi.fn().mockResolvedValue(0)
+
+		await expect(runTerminalImpl(ID, ctx, { _runChildWithTTYHandoff: runChild })).rejects.toBeInstanceOf(
+			TeleportRefusal,
+		)
+		expect(ui.notify).toHaveBeenCalledWith("/terminal needs the interactive terminal.", "error")
+		expect(authMock).not.toHaveBeenCalled()
+		expect(runChild).not.toHaveBeenCalled()
 	})
 })
