@@ -9,7 +9,6 @@ export interface RunChildOptions {
 	cmd: string
 	args: string[]
 	env?: NodeJS.ProcessEnv
-	signal?: AbortSignal
 	tui: HandoffTui
 	_spawn?: SpawnLike
 }
@@ -30,7 +29,10 @@ const LEAVE_CHILD_SCREEN = "\x1b[?1049l"
  * uses the same pair around the external editor. Writing these modes by hand
  * drifts from what the live renderer actually enabled.
  *
- * Returns the child's exit code (128 if killed by a signal).
+ * Returns the child's exit code (128 if killed by a signal). Rejects without
+ * starting the child if the TUI cannot stop, because the TUI would still read
+ * the terminal. The TUI is then restarted best-effort: pi-tui does not say how
+ * far a failed stop() got.
  */
 export async function runChildWithTTYHandoff(opts: RunChildOptions): Promise<number> {
 	const spawner: SpawnLike = opts._spawn ?? (spawn as unknown as SpawnLike)
@@ -38,24 +40,17 @@ export async function runChildWithTTYHandoff(opts: RunChildOptions): Promise<num
 	try {
 		// preserveScreen leaves the fullscreen alt screen without dumping the transcript to scrollback.
 		opts.tui.stop({ preserveScreen: true })
-	} catch {
-		// best-effort
+	} catch (err) {
+		resumeTui(opts.tui)
+		throw new Error(`Could not pause the Kimchi screen: ${err instanceof Error ? err.message : String(err)}`, {
+			cause: err,
+		})
 	}
 	try {
 		process.stdout.write(ENTER_CHILD_SCREEN)
 	} catch {
 		// best-effort
 	}
-
-	let child: ChildProcess | undefined
-	const onAbort = () => {
-		try {
-			child?.kill("SIGTERM")
-		} catch {
-			// ignore
-		}
-	}
-	opts.signal?.addEventListener("abort", onAbort, { once: true })
 
 	// A stopped TUI no longer renders, but notifications and logs can still
 	// write. The child's inherited stdio goes to the fd directly, so a no-op
@@ -72,7 +67,7 @@ export async function runChildWithTTYHandoff(opts: RunChildOptions): Promise<num
 
 	try {
 		return await new Promise<number>((resolve, reject) => {
-			child = spawner(opts.cmd, opts.args, {
+			const child = spawner(opts.cmd, opts.args, {
 				stdio: "inherit",
 				env: opts.env ?? process.env,
 			})
@@ -80,7 +75,6 @@ export async function runChildWithTTYHandoff(opts: RunChildOptions): Promise<num
 			child.on("error", reject)
 		})
 	} finally {
-		opts.signal?.removeEventListener("abort", onAbort)
 		try {
 			;(process.stdout as { write: typeof process.stdout.write }).write = realStdoutWrite
 			;(process.stderr as { write: typeof process.stderr.write }).write = realStderrWrite
@@ -92,18 +86,22 @@ export async function runChildWithTTYHandoff(opts: RunChildOptions): Promise<num
 		} catch {
 			// best-effort
 		}
-		try {
-			opts.tui.start()
-		} catch {
-			// best-effort
-		}
-		// A render requested while stopped leaves a flag that makes start()'s own
-		// request a no-op, so render now. A forced render would reset the
-		// main-screen renderer and clear the scrollback.
-		try {
-			opts.tui.renderNow()
-		} catch {
-			// best-effort
-		}
+		resumeTui(opts.tui)
+	}
+}
+
+function resumeTui(tui: HandoffTui): void {
+	try {
+		tui.start()
+	} catch {
+		// best-effort
+	}
+	// A render requested while stopped leaves a flag that makes start()'s own
+	// request a no-op, so render now. A forced render would reset the
+	// main-screen renderer and clear the scrollback.
+	try {
+		tui.renderNow()
+	} catch {
+		// best-effort
 	}
 }

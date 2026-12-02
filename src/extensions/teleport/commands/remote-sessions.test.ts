@@ -131,6 +131,7 @@ function makeCtx(over: Partial<TeleportContext> = {}): { ctx: TeleportContext; u
 		cwd: "/work/proj",
 		ui,
 		signal: undefined,
+		mode: "tui",
 		...over,
 	}
 	return { ctx, ui }

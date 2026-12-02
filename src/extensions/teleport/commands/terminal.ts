@@ -22,6 +22,7 @@ export interface RunTerminalInternals {
 }
 
 const USAGE_HINT = "Usage: /terminal <workspace>"
+const INTERACTIVE_ONLY = "/terminal needs the interactive terminal."
 
 export async function runTerminal(
 	rawArgs: string,
@@ -37,14 +38,20 @@ export async function runTerminal(
 	const rawRef = tokens[0]
 
 	// ssh needs the real TTY, which only the interactive TUI can hand over.
+	if (ctx.mode !== "tui") {
+		refuse(ctx, INTERACTIVE_ONLY)
+	}
 	const tui = internals._getTui ? internals._getTui() : getSideChatHost()?.ui
 	if (!tui) {
 		// The TUI comes from the side-chat harness, so an incompatible pi hides a live TUI.
 		const missing = missingHarnessMembers()
 		if (missing.length > 0) {
-			refuse(ctx, `/terminal is unavailable with this pi version (missing ${missing.join(", ")}).`)
+			refuse(
+				ctx,
+				`/terminal cannot reach the Kimchi screen in this build (missing ${missing.join(", ")}). Update kimchi.`,
+			)
 		}
-		refuse(ctx, "/terminal needs the interactive terminal.")
+		refuse(ctx, INTERACTIVE_ONLY)
 	}
 
 	if (!ctx.credentials.token) {
@@ -106,7 +113,8 @@ export async function runTerminal(
 			cmd: "ssh",
 			args: sshArgs,
 			env,
-			signal: ctx.signal,
+			// No abort signal: it belongs to the agent turn, and ending a turn
+			// must not close the user's shell.
 			tui,
 		})
 	} catch (err) {

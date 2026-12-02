@@ -62,13 +62,18 @@ function makeTui(overrides: Partial<Record<keyof HandoffTui, () => never>> = {})
 	}
 }
 
-function startHandoff(tui: HandoffTui = makeTui(), signal?: AbortSignal) {
-	const child = Object.assign(new EventEmitter(), { kill: vi.fn(() => true) })
+function makeSpawn() {
+	const child = new EventEmitter()
 	const spawnChild: SpawnLike = vi.fn(() => {
 		log.push("spawn")
 		return child as unknown as ChildProcess
 	})
-	const result = runChildWithTTYHandoff({ cmd: "ssh", args: [], tui, signal, _spawn: spawnChild })
+	return { child, spawnChild }
+}
+
+function startHandoff(tui: HandoffTui = makeTui()) {
+	const { child, spawnChild } = makeSpawn()
+	const result = runChildWithTTYHandoff({ cmd: "ssh", args: [], tui, _spawn: spawnChild })
 	expect(spawnChild).toHaveBeenCalledWith("ssh", [], { stdio: "inherit", env: process.env })
 	return { child, result }
 }
@@ -140,28 +145,65 @@ describe("runChildWithTTYHandoff", () => {
 		expect(stderrWrites).toEqual(["stderr-after"])
 	})
 
-	it("kills the child on abort and restarts the TUI", async () => {
-		const controller = new AbortController()
-		const { child, result } = startHandoff(makeTui(), controller.signal)
-		controller.abort()
-		expect(child.kill).toHaveBeenCalledWith("SIGTERM")
-		child.emit("exit", null, "SIGTERM")
-
-		await expect(result).resolves.toBe(128)
-		expect(log).toEqual(FULL_LIFECYCLE)
-	})
-
-	it("still runs the child and restarts the TUI when stop throws", async () => {
+	it("does not start the child and resumes the TUI when stop throws", async () => {
 		const tui = makeTui({
 			stop: () => {
 				throw new Error("stop failed")
 			},
 		})
-		const { child, result } = startHandoff(tui)
-		child.emit("exit", 0, null)
+		const { spawnChild } = makeSpawn()
 
-		await expect(result).resolves.toBe(0)
-		expect(log).toEqual(FULL_LIFECYCLE)
+		const result = runChildWithTTYHandoff({ cmd: "ssh", args: [], tui, _spawn: spawnChild })
+
+		await expect(result).rejects.toThrow("Could not pause the Kimchi screen: stop failed")
+		expect(spawnChild).not.toHaveBeenCalled()
+		expect(log).toEqual(['stop:{"preserveScreen":true}', "start", "render"])
+	})
+
+	it("names a non-Error stop failure in the rejection", async () => {
+		const tui = makeTui({
+			stop: () => {
+				throw "boom"
+			},
+		})
+		const { spawnChild } = makeSpawn()
+
+		await expect(runChildWithTTYHandoff({ cmd: "ssh", args: [], tui, _spawn: spawnChild })).rejects.toThrow(
+			"Could not pause the Kimchi screen: boom",
+		)
+		expect(spawnChild).not.toHaveBeenCalled()
+	})
+
+	it("keeps the stop error and still renders when stop and start both throw", async () => {
+		const tui = makeTui({
+			stop: () => {
+				throw new Error("stop failed")
+			},
+			start: () => {
+				throw new Error("start failed")
+			},
+		})
+		const { spawnChild } = makeSpawn()
+
+		const result = runChildWithTTYHandoff({ cmd: "ssh", args: [], tui, _spawn: spawnChild })
+
+		await expect(result).rejects.toThrow("Could not pause the Kimchi screen: stop failed")
+		expect(spawnChild).not.toHaveBeenCalled()
+		expect(log).toEqual(['stop:{"preserveScreen":true}', "start", "render"])
+	})
+
+	it("keeps parent writes working when stop throws", async () => {
+		const tui = makeTui({
+			stop: () => {
+				throw new Error("stop failed")
+			},
+		})
+		const { spawnChild } = makeSpawn()
+
+		await expect(runChildWithTTYHandoff({ cmd: "ssh", args: [], tui, _spawn: spawnChild })).rejects.toThrow()
+		process.stderr.write("stderr-after")
+
+		expect(stderrWrites).toEqual(["stderr-after"])
 	})
 
 	it("keeps the child result and restores writers when start throws", async () => {

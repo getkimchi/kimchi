@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { createCommandContext } from "../__mocks__/context.js"
 import { runRemoteSessions } from "./commands/remote-sessions.js"
+import { runTerminal } from "./commands/terminal.js"
 import teleportExtension from "./index.js"
 
 const { isInSandboxClusterMock, osTypeMock } = vi.hoisted(() => ({
@@ -105,5 +106,18 @@ describe("teleportExtension", () => {
 				credentials: expect.objectContaining({ token: "tok", organizationId: "org-a" }),
 			}),
 		)
+	})
+
+	it.each(["tui", "rpc"] as const)("passes the %s run mode to /terminal", async (mode) => {
+		const pi = makePi()
+		teleportExtension(pi)
+		const calls = (pi.registerCommand as ReturnType<typeof vi.fn>).mock.calls
+		const terminal = calls.find(([name]) => name === "terminal")?.[1] as {
+			handler: (args: string, ctx: ReturnType<typeof createCommandContext>) => Promise<void>
+		}
+
+		await terminal.handler("ws", { ...createCommandContext(), mode })
+
+		expect(runTerminal).toHaveBeenCalledWith("ws", expect.objectContaining({ mode }))
 	})
 })

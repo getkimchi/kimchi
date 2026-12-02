@@ -158,7 +158,9 @@ Open a raw SSH shell into a workspace. This bypasses the PTY overlay and gives y
 
 - Kimchi pauses its own screen while ssh runs. When you leave ssh, Kimchi restores its screen. In fullscreen mode you get the fullscreen view back. In regular mode the chat transcript stays in the scrollback.
 - `/terminal` works only in the interactive TUI. In ACP, print, json and rpc modes it refuses with `/terminal needs the interactive terminal.`
-- If the installed pi version is not compatible, it refuses and lists the missing members.
+- If this kimchi build cannot reach its own screen, `/terminal` refuses and lists what is missing. Update kimchi to fix it.
+- The agent can keep working while ssh runs. When the agent's turn ends or is cancelled, your ssh session stays open.
+- If Kimchi cannot pause its screen, it does not start ssh and shows `Failed to launch ssh: Could not pause the Kimchi screen: …`.
 
 When you exit the SSH session (`exit` or Ctrl-D), you return to kimchi.
 
