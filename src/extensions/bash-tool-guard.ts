@@ -294,7 +294,7 @@ function maskQuotedShellText(command: string): string {
 			continue
 		}
 		// A word-start `#` begins a comment. Mask it so comment text cannot
-		// trigger the redirect or nohup fallbacks. Keep the newline.
+		// trigger the redirect, nohup or background fallbacks. Keep the newline.
 		if (char === "#" && (index === 0 || /[\s;&|()]/.test(command[index - 1]))) {
 			while (index < command.length && command[index] !== "\n") {
 				masked += " "
@@ -439,7 +439,7 @@ function detectBackgrounding(command: string, segments: Segment[]): BashClassifi
 	}
 
 	const hasBackgroundOperator =
-		hasStandaloneBackgroundOperator(command) &&
+		hasStandaloneBackgroundOperator(unquoted) &&
 		segments.some((segment) => segment.ops.some(({ op }) => op === "&" || op === "("))
 	if (hasBackgroundOperator) {
 		return {
@@ -453,34 +453,9 @@ function detectBackgrounding(command: string, segments: Segment[]): BashClassifi
 	return null
 }
 
-function hasStandaloneBackgroundOperator(command: string): boolean {
-	let quote: "'" | '"' | undefined
-	for (let index = 0; index < command.length; index++) {
-		const char = command[index]
-		if (quote) {
-			if (quote === '"' && char === "\\") index++
-			else if (char === quote) quote = undefined
-			continue
-		}
-		if (char === "\\") {
-			index++
-			continue
-		}
-		if (char === "'" || char === '"') {
-			quote = char
-			continue
-		}
-		if (
-			char === "&" &&
-			command[index - 1] !== "&" &&
-			command[index - 1] !== ">" &&
-			command[index + 1] !== "&" &&
-			command[index + 1] !== ">"
-		) {
-			return true
-		}
-	}
-	return false
+// Takes masked text, so quoted, escaped and commented `&` are already blank.
+function hasStandaloneBackgroundOperator(masked: string): boolean {
+	return /(?<![&>])&(?![&>])/.test(masked)
 }
 
 const STREAM_REDIRECT_TARGETS = new Set(["/dev/null", "/dev/stdout", "/dev/stderr"])

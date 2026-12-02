@@ -946,4 +946,31 @@ describe("classifyBashCommand: comments in fallback checks", () => {
 	it("detects a write on the line after a comment", () => {
 		expect(classifyBashCommand("(true) # note > /dev/null\nls > /tmp/out")?.category).toBe("write")
 	})
+
+	it.each([
+		"(echo x) # &",
+		"(echo x # &\necho y)",
+		"(echo x) # a & b",
+	])("ignores a background operator inside the comment in %j", (command) => {
+		expect(classifyBashCommand(command)).toBeNull()
+	})
+
+	it.each([
+		"(sleep 2 &)",
+		"(echo x) # note\n(sleep 2 &)",
+		"(sleep 2 & # note\n)",
+	])("still detects a real background operator in %j", (command) => {
+		expect(classifyBashCommand(command)?.category).toBe("background")
+	})
+
+	it.each([
+		"(echo '&')",
+		'(echo "a & b")',
+		"(echo a \\& b)",
+		"(ls 2>&1)",
+		"(ls &> /dev/null)",
+		"(true && ls)",
+	])("does not treat a quoted, escaped or redirect ampersand as background in %j", (command) => {
+		expect(classifyBashCommand(command)?.category).not.toBe("background")
+	})
 })
