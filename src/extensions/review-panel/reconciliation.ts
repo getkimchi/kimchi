@@ -97,13 +97,16 @@ export async function validateSemanticReconciliation(
 		const raw = requireObject(root.orchestration, "Reconciliation orchestration")
 		requireKeys(
 			raw,
-			["summary", "suite_outcome", "unresolved_questions", "resolved_environment_gaps"],
+			["summary", "reviewed", "suite_outcome", "unresolved_questions", "resolved_environment_gaps"],
 			"Reconciliation orchestration",
 		)
 		const suite = requireObject(raw.suite_outcome, "Reconciliation suite_outcome")
-		requireKeys(suite, ["status", "note"], "Reconciliation suite_outcome")
+		requireKeys(suite, ["status", "note", "relevant_failures"], "Reconciliation suite_outcome")
 		if (suite.status !== "full" && suite.status !== "partial" && suite.status !== "not_run") {
 			throw new Error("Reconciliation suite_outcome has an unsupported status.")
+		}
+		if (suite.relevant_failures !== undefined && typeof suite.relevant_failures !== "boolean") {
+			throw new Error("Reconciliation relevant_failures must be boolean.")
 		}
 		const questions = requireArray(raw.unresolved_questions, "Reconciliation unresolved_questions")
 		if (questions.length > 50) throw new Error("Reconciliation has too many unresolved questions.")
@@ -119,11 +122,20 @@ export async function validateSemanticReconciliation(
 		if (new Set(resolvedGaps).size !== resolvedGaps.length) {
 			throw new Error("Reconciliation repeats a resolved environment gap ID.")
 		}
+		let reviewed: string | undefined
+		if (raw.reviewed !== undefined) {
+			reviewed = requireString(raw.reviewed, "Reconciliation reviewed").trim()
+			if (!reviewed || /[\r\n]/.test(reviewed) || Buffer.byteLength(reviewed, "utf8") > 350) {
+				throw new Error("Reconciliation reviewed must be one non-empty paragraph of at most 350 UTF-8 bytes.")
+			}
+		}
 		orchestration = {
 			summary: requireString(raw.summary, "Reconciliation summary"),
+			...(reviewed === undefined ? {} : { reviewed }),
 			suite_outcome: {
 				status: suite.status,
 				note: requireString(suite.note, "Reconciliation suite note"),
+				...(suite.relevant_failures === undefined ? {} : { relevant_failures: suite.relevant_failures }),
 			},
 			unresolved_questions: questions.map((question, index) =>
 				requireString(question, `Reconciliation unresolved_questions[${index}]`),

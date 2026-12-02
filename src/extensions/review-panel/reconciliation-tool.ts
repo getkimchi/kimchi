@@ -98,9 +98,11 @@ export function createReconciliationSubmissionExtension(
 						Type.Object(
 							{
 								summary: Type.String({ minLength: 1, maxLength: 16_000 }),
+								reviewed: Type.Optional(Type.String({ minLength: 1, maxLength: 350, pattern: "^[^\\r\\n]+$" })),
 								suite_outcome: Type.Object({
 									status: Type.Union([Type.Literal("full"), Type.Literal("partial"), Type.Literal("not_run")]),
 									note: Type.String({ minLength: 1, maxLength: 4000 }),
+									relevant_failures: Type.Optional(Type.Boolean()),
 								}),
 								unresolved_questions: Type.Array(Type.String({ minLength: 1, maxLength: 2000 }), {
 									maxItems: 50,

@@ -1,0 +1,111 @@
+import { describe, expect, it } from "vitest"
+import type { ReviewSuiteOutcome } from "./orchestration-state.js"
+import { computeReviewVerdict, type ReviewVerdictKind } from "./verdict.js"
+
+function suite(status: ReviewSuiteOutcome["status"], note: string): ReviewSuiteOutcome {
+	return { status, note }
+}
+
+describe("computeReviewVerdict", () => {
+	it.each([
+		["P0", "blocking"],
+		["P1", "blocking"],
+		["P2", "worth-fixing"],
+		["P3", "minor"],
+		["P4", "minor"],
+	] as const)("uses the highest finding severity for %s", (priority, kind) => {
+		const verdict = computeReviewVerdict({ findings: [{ priority }], suiteOutcome: suite("full", "Checks passed.") })
+		expect(verdict).toMatchObject({ kind })
+		expect(verdict).not.toHaveProperty("qualifier")
+	})
+
+	it("counts only minor findings when no higher priority exists", () => {
+		expect(computeReviewVerdict({ findings: [{ priority: "P3" }, { priority: "P4" }] }).text).toBe(
+			"Only minor issues found",
+		)
+	})
+
+	it("returns no issues when there are no findings", () => {
+		expect(computeReviewVerdict({ findings: [], suiteOutcome: suite("full", "Checks passed.") })).toEqual({
+			kind: "none",
+			text: "No issues found",
+		})
+	})
+
+	it("treats explicitly change-attributed relevant-test failure as blocking", () => {
+		expect(
+			computeReviewVerdict({
+				findings: [],
+				suiteOutcome: { ...suite("full", "Focused checks failed."), relevant_failures: true },
+			}).text,
+		).toBe("Blocking issues found")
+	})
+
+	it.each([
+		"2 tests failed; pre-existing on the base revision with the same output on head.",
+		"3 failed in the fixture, but the failures were not shown to be related.",
+		"Checks failed because the dependency was unavailable.",
+	])("does not infer change-related failure from ambiguous or pre-existing notes: %s", (note) => {
+		expect(computeReviewVerdict({ findings: [], suiteOutcome: suite("partial", note) })).toMatchObject({
+			kind: "none",
+			text: "No issues found",
+		})
+	})
+
+	it("does not add a qualifier to an executing review's verdict", () => {
+		expect(
+			computeReviewVerdict({ findings: [{ priority: "P2" }], suiteOutcome: suite("not_run", "No tests ran.") }),
+		).toEqual({ kind: "worth-fixing", text: "Issues worth fixing found" })
+	})
+
+	it("does not mark unresolved environment gaps as unverified", () => {
+		expect(
+			computeReviewVerdict({
+				findings: [{ priority: "P3" }],
+				suiteOutcome: suite("full", "Checks passed."),
+				unresolvedEnvironmentGapCount: 2,
+			}),
+		).toEqual({
+			kind: "minor",
+			text: "Only minor issues found",
+		})
+	})
+
+	it("does not qualify partial runs in the verdict", () => {
+		expect(
+			computeReviewVerdict({ findings: [{ priority: "P4" }], suiteOutcome: suite("partial", "Some checks ran.") }),
+		).toEqual({ kind: "minor", text: "Only minor issues found" })
+	})
+
+	it("does not qualify static reviews in the verdict", () => {
+		expect(
+			computeReviewVerdict({
+				findings: [{ priority: "P3" }],
+				suiteOutcome: suite("partial", "Some checks ran."),
+				unresolvedEnvironmentGapCount: 3,
+				staticReview: true,
+			}),
+		).toEqual({ kind: "minor", text: "Only minor issues found" })
+	})
+
+	it("does not infer structured test failure from scoped-looking prose alone", () => {
+		expect(
+			computeReviewVerdict({
+				findings: [],
+				suiteOutcome: suite("full", "Scoped cancel-command tests failed after the changed cleanup path."),
+			}),
+		).toMatchObject({ kind: "none", text: "No issues found" })
+		expect(
+			computeReviewVerdict({
+				findings: [],
+				suiteOutcome: { ...suite("full", "Changed-area tests failed."), relevant_failures: true },
+			}),
+		).toMatchObject({ kind: "blocking", text: "Blocking issues found" })
+	})
+
+	it("keeps a no-findings verdict unqualified", () => {
+		const result = computeReviewVerdict({ findings: [], suiteOutcome: suite("not_run", "No command ran.") })
+		expect(result.kind satisfies ReviewVerdictKind).toBe("none")
+		expect(result.text).toBe("No issues found")
+	})
+})

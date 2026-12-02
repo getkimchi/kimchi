@@ -55,6 +55,15 @@ Interim candidate checkpoints preserve submitted priorities. Only final wrap-up 
 
 `<review-output>/summary/final.json` remains the review summary. Its optional structured `coverage` includes lens completion counts, candidate and final finding counts, `provenance_truncated_count`, and `findings_by_priority`, an object with nonnegative `P0` through `P4` counts whose sum equals `final_finding_count`. The panel summary body includes the same capped-priority counts.
 
+The following optional fields coexist with `body`, which stays as its own backward-compatible fallback rather than duplicating or replacing producer prose:
+
+- `reviewed`: 1–2 reader-facing sentences, maximum 350 UTF-8 bytes.
+- `checks`: an object with `status` (`ran`, `partial`, `not_run`, `static`) and optional `reason`. `ran` means every chosen scoped relevant command completed (pass or fail), `partial` means some chosen checks could not complete, `not_run` means execution was available but no checks ran, and `static` means repository code was not allowed to run. The CLI uses the same helper and clipped backtick-safe reason text for the same value.
+- `relevant_tests_failed`: boolean from the orchestrator's structured `suite_outcome.relevant_failures`, not from failure prose. Missing old submissions default to false.
+- `completion`: `reviewers_total`, `reviewers_finished`, `reviewers_failed`, and `time_limit_reached`. Reviewers are lenses. Counts reuse existing coverage; the deadline flag is set only when deadline reserve/setup cutoff is reached with unfinished reviewers, not for ordinary user cancellation.
+
+If present, `checks.status`, `relevant_tests_failed`, and `completion.time_limit_reached` must be booleans or the required enum values as appropriate; completion counts are nonnegative and may not exceed `reviewers_total`. Validator unknown fields remain rejected. Older readers ignore these optional fields, and older records without them remain valid. The shared v1 fixture includes each of these fields while retaining its original body.
+
 ## `review-comments/v1`
 
 `<review-context>/comments.json` is one JSON object, never a raw array or an unversioned document:

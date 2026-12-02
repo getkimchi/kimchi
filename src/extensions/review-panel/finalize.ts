@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { lstat, readFile, stat } from "node:fs/promises"
 import { join } from "node:path"
+import { reviewWorktreeScratchDir } from "../review-runner/index.js"
 import {
 	type EnvironmentGap,
 	MAX_OUTPUT_FILE_BYTES,
@@ -13,6 +14,7 @@ import {
 	SUMMARY_SCHEMA_VERSION,
 	submitSummary,
 } from "../review-submit/store.js"
+import { completionForCoverage, reviewChecksForOutcome } from "./checks.js"
 import {
 	type ReviewEncounteredEnvironmentGap,
 	readReviewOrchestrationState,
@@ -28,9 +30,10 @@ import {
 	orderedCandidates,
 	readFinalFindings,
 	reviewPanelPaths,
-	writeFinalFindings,
+	writePresentedFinalFindings,
 	writeReviewJson,
 } from "./output.js"
+import { replaceReviewPaths } from "./path-placeholders.js"
 import { sameFilesystemPath } from "./paths.js"
 import {
 	parseSemanticReconciliation,
@@ -39,7 +42,13 @@ import {
 	validateSemanticReconciliation,
 } from "./reconciliation.js"
 import { coverageFor, type ReviewPanelStateStore } from "./state.js"
-import { REVIEW_RECONCILIATION_REQUEST_VERSION, type ReconciliationThread, type ReviewPanelResult } from "./types.js"
+import {
+	REVIEW_RECONCILIATION_REQUEST_VERSION,
+	type ReconciliationThread,
+	type ReviewPanelResult,
+	type ReviewPresentationPaths,
+} from "./types.js"
+import { computeReviewVerdict } from "./verdict.js"
 
 const AWAITING_RECONCILIATION = "Deterministic fallback checkpoint; semantic reconciliation is pending."
 
@@ -71,11 +80,12 @@ export function reconciliationRequest(state: ReviewPanelStateStore["state"], con
 export async function checkpointReviewPanelFallback(
 	store: ReviewPanelStateStore,
 	findingsPath: string,
+	presentationPaths?: ReviewPresentationPaths,
 ): Promise<ReviewFindingRecord[]> {
 	const candidates = orderedCandidates(store.state.candidates)
 	const digest = candidateInputDigest(candidates)
 	const packed = buildFallbackCheckpoint(candidates)
-	await writeFinalFindings(findingsPath, packed.records)
+	await writePresentedFinalFindings(findingsPath, packed.records, presentationPaths)
 	await store.update((state) => {
 		state.reconciliation = {
 			status: "fallback",
@@ -283,7 +293,7 @@ function formatEncounteredGapReference(gap: ReviewEncounteredEnvironmentGap): st
 }
 
 function formatEncounteredGap(gap: ReviewEncounteredEnvironmentGap): string {
-	return `${formatEncounteredGapReference(gap)}: ${gap.note}${gap.resolved ? " [resolved]" : ""}`
+	return `${formatEncounteredGapReference(gap)}: ${gap.note}`
 }
 
 const SUMMARY_TRUNCATION_NOTICE =
@@ -308,10 +318,6 @@ function boundedText(value: string, maxBytes: number): string {
 	return `${utf8Prefix(value, maxBytes - Buffer.byteLength("…", "utf8"))}…`
 }
 
-function compactGapNote(note: string): string {
-	return boundedText(note, COMPACT_GAP_NOTE_BYTES)
-}
-
 function boundSummaryBody(prefix: string, footer?: string): string {
 	const cleanPrefix = withoutNul(prefix)
 	const cleanFooter = footer === undefined ? undefined : withoutNul(footer)
@@ -330,6 +336,7 @@ async function summaryBody(
 	store: ReviewPanelStateStore,
 	finalFindings: readonly ReviewFindingRecord[],
 	environmentGaps: CollectedEnvironmentGaps,
+	presentationPaths: ReviewPresentationPaths,
 ): Promise<string> {
 	const coverage = coverageFor(store.state, finalFindings)
 	const findingCount = finalFindings.length
@@ -347,11 +354,23 @@ async function summaryBody(
 		readReviewSetupState(store.state.outputDir),
 		readReviewOrchestrationState(store.state.outputDir),
 	])
-	if (!setup || !orchestration) return boundSummaryBody(base)
-	const parts = [base]
-	const semanticSummary = store.state.reconciliation.semantic?.orchestration?.summary
-	if (store.state.reconciliation.status === "reconciled" && semanticSummary) {
-		parts.push(`Orchestrator: ${semanticSummary}`)
+	const verdict = computeReviewVerdict({
+		findings: finalFindings,
+		suiteOutcome: orchestration?.suiteOutcome,
+		staticReview: orchestration?.execute === false,
+		unresolvedEnvironmentGapCount: environmentGaps.unresolved.length,
+	})
+	if (!setup || !orchestration) {
+		return boundSummaryBody(replaceReviewPaths([`Verdict: ${verdict.text}`, base].join("\n"), presentationPaths))
+	}
+	const parts = [`Verdict: ${verdict.text}`]
+	const semanticOrchestration = store.state.reconciliation.semantic?.orchestration
+	if (store.state.reconciliation.status === "reconciled" && semanticOrchestration?.reviewed) {
+		parts.push(`Reviewed: ${semanticOrchestration.reviewed}`)
+	}
+	parts.push(base)
+	if (store.state.reconciliation.status === "reconciled" && semanticOrchestration?.summary) {
+		parts.push(`Orchestrator: ${semanticOrchestration.summary}`)
 	}
 	if (!orchestration.execute) {
 		parts.push(
@@ -369,76 +388,67 @@ async function summaryBody(
 			`Setup status unknown: ${setupStatusUnknown.map((entry) => `${entry.worktree}: ${entry.note}`).join("; ")}`,
 		)
 	}
-	const unresolvedLensGaps = environmentGaps.encountered.filter((gap) => !gap.resolved)
+	const merged = new Map<string, { text: string; resolved: boolean }>()
+	for (const gap of environmentGaps.encountered) {
+		merged.set(gapKey(gap), { text: formatEncounteredGap(gap), resolved: gap.resolved })
+	}
+	for (const gap of environmentGaps.coordinator) {
+		const key = gapKey(gap)
+		const existing = merged.get(key)
+		if (existing) {
+			existing.text = `coordinator, ${existing.text}`
+			existing.resolved = false
+		} else {
+			merged.set(key, { text: `coordinator ${gap.kind}/${gap.name}: ${gap.note}`, resolved: false })
+		}
+	}
 	const footer = [`Relevant tests: ${orchestration.suiteOutcome.status}. ${orchestration.suiteOutcome.note}`]
-	if (orchestration.unresolvedQuestions.length)
+	if (orchestration.unresolvedQuestions.length) {
 		footer.push(`Unresolved questions: ${orchestration.unresolvedQuestions.join(" | ")}`)
+	}
 	const composePrefix = (gapParts: readonly string[]) => [...parts, ...gapParts].join("\n")
 	const compose = (gapParts: readonly string[]) => [composePrefix(gapParts), ...footer].join("\n")
 	const fullGapParts: string[] = []
-	if (environmentGaps.encountered.length) {
-		fullGapParts.push(
-			`Environment gaps encountered by lenses: ${environmentGaps.encountered.map(formatEncounteredGap).join("; ")}`,
-		)
-	}
-	if (unresolvedLensGaps.length || environmentGaps.coordinator.length) {
-		const details = [
-			...unresolvedLensGaps.map(formatEncounteredGap),
-			...environmentGaps.coordinator.map((gap) => `coordinator ${gap.kind}/${gap.name}: ${gap.note}`),
-		]
-		fullGapParts.push(`Unresolved environment gaps: ${details.join("; ")}`)
+	if (merged.size > 0) {
+		fullGapParts.push("Environment gaps:")
+		for (const gap of merged.values()) fullGapParts.push(`- ${gap.text} ${gap.resolved ? "[resolved]" : "[unresolved]"}`)
 	}
 	const fullBody = withoutNul(compose(fullGapParts))
-	if (Buffer.byteLength(fullBody, "utf8") <= MAX_SUMMARY_BODY_BYTES) return fullBody
+	if (Buffer.byteLength(fullBody, "utf8") <= MAX_SUMMARY_BODY_BYTES) return replaceReviewPaths(fullBody, presentationPaths)
 
-	const encounteredDetails = environmentGaps.encountered.map((gap) =>
-		formatEncounteredGap({ ...gap, note: compactGapNote(gap.note) }),
-	)
-	const unresolvedDetails = [
-		...unresolvedLensGaps.map(formatEncounteredGapReference),
-		...environmentGaps.coordinator.map((gap) => `coordinator ${gap.kind}/${gap.name}: ${compactGapNote(gap.note)}`),
-	]
-	let encounteredOmitted = 0
-	let unresolvedOmitted = 0
-	const renderSection = (title: string, details: readonly string[], omitted: number) => {
-		const entries = [...details]
-		if (omitted > 0) entries.push(`…and ${omitted} more (see structured environment_gaps)`)
-		return `${title} ${entries.join("; ")}`
-	}
-	const encounteredSection = () =>
-		renderSection("Environment gaps encountered by lenses:", encounteredDetails, encounteredOmitted)
-	const unresolvedSection = () => renderSection("Unresolved environment gaps:", unresolvedDetails, unresolvedOmitted)
-	const compactGapParts = () => {
-		const gapParts: string[] = []
-		if (environmentGaps.encountered.length) gapParts.push(encounteredSection())
-		if (unresolvedLensGaps.length || environmentGaps.coordinator.length) gapParts.push(unresolvedSection())
-		return gapParts
-	}
-	let compactBody = compose(compactGapParts())
-	while (
-		Buffer.byteLength(compactBody, "utf8") > MAX_SUMMARY_BODY_BYTES &&
-		(encounteredDetails.length > 0 || unresolvedDetails.length > 0)
-	) {
-		const dropEncountered =
-			encounteredDetails.length > 0 &&
-			(unresolvedDetails.length === 0 ||
-				Buffer.byteLength(encounteredSection(), "utf8") >= Buffer.byteLength(unresolvedSection(), "utf8"))
-		if (dropEncountered) {
-			encounteredDetails.pop()
-			encounteredOmitted += 1
-		} else {
-			unresolvedDetails.pop()
-			unresolvedOmitted += 1
+	for (const [key, gap] of merged) merged.set(key, { ...gap, text: boundedText(gap.text, COMPACT_GAP_NOTE_BYTES) })
+	let compactBody = compose(fullGapParts)
+	let omitted = 0
+	while (Buffer.byteLength(compactBody, "utf8") > MAX_SUMMARY_BODY_BYTES && merged.size > 0) {
+		let largestKey: string | undefined
+		let largestBytes = -1
+		for (const [key, gap] of merged) {
+			const bytes = Buffer.byteLength(gap.text, "utf8")
+			if (bytes >= largestBytes) {
+				largestKey = key
+				largestBytes = bytes
+			}
 		}
-		compactBody = compose(compactGapParts())
+		if (largestKey === undefined) break
+		merged.delete(largestKey)
+		omitted += 1
+		const compactGapParts: string[] = []
+		if (merged.size > 0) {
+			compactGapParts.push("Environment gaps:")
+			for (const gap of merged.values()) compactGapParts.push(`- ${gap.text} ${gap.resolved ? "[resolved]" : "[unresolved]"}`)
+		}
+		if (omitted > 0) compactGapParts.push(`- …and ${omitted} more (see structured environment_gaps)`)
+		compactBody = withoutNul(compose(compactGapParts))
 	}
-	return boundSummaryBody(composePrefix(compactGapParts()), footer.join("\n"))
+	return boundSummaryBody(replaceReviewPaths(compactBody, presentationPaths), footer.join("\n"))
 }
 
 export interface FinalizeReviewPanelOptions {
 	store: ReviewPanelStateStore
 	outputDir: string
 	contextDir: string
+	/** Runtime-only pool root used for result presentation redaction. */
+	worktreeRoot?: string
 	/** Initial result, or a repaired result after receiving validation errors. */
 	reconcile?: (validationErrors?: string) => Promise<unknown>
 	hasVerifier: boolean
@@ -448,6 +458,28 @@ export interface FinalizeReviewPanelOptions {
 	environmentGaps?: EnvironmentGap[]
 }
 
+async function finalizationPresentationPaths(
+	outputDir: string,
+	worktreeRoot: string | undefined,
+): Promise<ReviewPresentationPaths> {
+	const [setup, orchestration] = await Promise.all([
+		readReviewSetupState(outputDir),
+		readReviewOrchestrationState(outputDir),
+	])
+	const checkoutPaths = [
+		...new Set([
+			...(setup?.worktrees.map((worktree) => worktree.path) ?? []),
+			...(orchestration?.followUps.map((followUp) => followUp.worktreePath) ?? []),
+			...(orchestration?.orchestrator.worktreePath ? [orchestration.orchestrator.worktreePath] : []),
+		]),
+	].filter((path) => path.length > 0)
+	return {
+		checkoutPaths,
+		scratchPaths: checkoutPaths.map(reviewWorktreeScratchDir),
+		...(worktreeRoot ? { reviewRoot: worktreeRoot } : {}),
+	}
+}
+
 async function publishValidatedReconciliation(
 	store: ReviewPanelStateStore,
 	outputDir: string,
@@ -455,15 +487,19 @@ async function publishValidatedReconciliation(
 	validated: ValidatedReconciliation,
 	replies: PreparedReplyBatch,
 	threadHistoryDigest: string | undefined,
+	presentationPaths: ReviewPresentationPaths,
 ): Promise<ReviewFindingRecord[]> {
 	const published = capFinalReviewFindings({
 		records: validated.findings,
 		provenance: validated.provenance,
 		provenanceTruncatedCount: validated.provenanceTruncatedCount,
 	})
-	await writeFinalFindings(reviewPanelPaths(outputDir).findingsPath, published.records)
+	await writePresentedFinalFindings(reviewPanelPaths(outputDir).findingsPath, published.records, presentationPaths)
 	if (replies.changed) {
-		await atomicWriteReviewFile(reviewPanelPaths(outputDir).repliesPath, replies.contents)
+		const contents = serializeReplyBatch(
+			replies.records.map((record) => ({ ...record, body: replaceReviewPaths(record.body, presentationPaths) })),
+		)
+		await atomicWriteReviewFile(reviewPanelPaths(outputDir).repliesPath, contents)
 	}
 	await store.update((state) => {
 		state.reconciliation = {
@@ -492,10 +528,11 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 	const outputDir = store.state.outputDir
 	const contextDir = store.state.contextDir
 	const paths = reviewPanelPaths(outputDir)
+	const presentationPaths = await finalizationPresentationPaths(outputDir, options.worktreeRoot)
 	const candidates = orderedCandidates(store.state.candidates)
 	const digest = candidateInputDigest(candidates)
 	if (store.state.reconciliation.inputDigest !== digest || !(await fileExists(paths.findingsPath))) {
-		await checkpointReviewPanelFallback(store, paths.findingsPath)
+		await checkpointReviewPanelFallback(store, paths.findingsPath, presentationPaths)
 	}
 
 	let findings = await readFinalFindings(paths.findingsPath)
@@ -529,7 +566,7 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 			replyBatch = undefined
 			const packed = buildFallbackCheckpoint(candidates)
 			findings = packed.records
-			await writeFinalFindings(paths.findingsPath, findings)
+			await writePresentedFinalFindings(paths.findingsPath, findings, presentationPaths)
 			await store.update((state) => {
 				state.reconciliation = {
 					status: "fallback",
@@ -630,12 +667,13 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 			validated,
 			replyBatch,
 			threadHistoryDigest,
+			presentationPaths,
 		)
 	} else {
 		// Fallback records and complete provenance are one deterministic derivation.
 		// Always publish both so a rerun converges after a crash between either write.
 		const published = buildFinalFallback(candidates)
-		await writeFinalFindings(paths.findingsPath, published.records)
+		await writePresentedFinalFindings(paths.findingsPath, published.records, presentationPaths)
 		await store.update((state) => {
 			state.reconciliation.provenance = published.provenance
 			state.reconciliation.provenanceTruncatedCount = published.provenanceTruncatedCount
@@ -649,10 +687,24 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 	})
 	const environmentGaps = await collectEnvironmentGaps(store, outputDir, options.environmentGaps)
 	await writeReviewCoverageArtifact(outputDir, coverage, environmentGaps.unresolved, environmentGaps.encountered)
+	const [orchestration, setup] = await Promise.all([
+		readReviewOrchestrationState(outputDir),
+		readReviewSetupState(outputDir),
+	])
+	const reviewed =
+		store.state.reconciliation.status === "reconciled"
+			? store.state.reconciliation.semantic?.orchestration?.reviewed
+			: undefined
+	const timeLimitReached =
+		orchestration?.timeLimitReached === true || (setup?.cutoffFired === true && coverage.unfinished_lenses.length > 0)
 	const input = {
-		body: await summaryBody(store, findings, environmentGaps),
+		body: await summaryBody(store, findings, environmentGaps, presentationPaths),
 		environment_gaps: environmentGaps.unresolved,
 		coverage,
+		...(reviewed ? { reviewed } : {}),
+		...(orchestration ? { checks: reviewChecksForOutcome(orchestration.suiteOutcome, !orchestration.execute) } : {}),
+		relevant_tests_failed: orchestration?.suiteOutcome.relevant_failures === true,
+		completion: completionForCoverage(coverage, timeLimitReached),
 	}
 	let summary: ReviewSummaryRecord | undefined
 	if (await fileExists(paths.summaryPath)) {
@@ -662,7 +714,11 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 			existing.writer === "final" &&
 			existing.body === input.body &&
 			JSON.stringify(existing.environment_gaps) === JSON.stringify(input.environment_gaps) &&
-			JSON.stringify(existing.coverage) === JSON.stringify(input.coverage)
+			JSON.stringify(existing.coverage) === JSON.stringify(input.coverage) &&
+			existing.reviewed === input.reviewed &&
+			JSON.stringify(existing.checks) === JSON.stringify(input.checks) &&
+			existing.relevant_tests_failed === input.relevant_tests_failed &&
+			JSON.stringify(existing.completion) === JSON.stringify(input.completion)
 		) {
 			summary = existing
 		}
@@ -677,6 +733,7 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 	}
 	const state = store.state
 	return {
+		reviewPaths: presentationPaths,
 		state,
 		progress: {
 			phase: "complete",

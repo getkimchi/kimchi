@@ -54,7 +54,17 @@ const FINDING_FIELDS = [
 	"derived_from",
 ]
 const FINDING_RECORD_FIELDS = ["schema_version", "id", "writer", "seq", "created_at", ...FINDING_FIELDS]
-const SUMMARY_FIELDS = ["body", "score", "estimated_effort_to_review", "environment_gaps", "coverage"]
+const SUMMARY_FIELDS = [
+	"body",
+	"score",
+	"estimated_effort_to_review",
+	"environment_gaps",
+	"coverage",
+	"reviewed",
+	"checks",
+	"relevant_tests_failed",
+	"completion",
+]
 const COVERAGE_FIELDS = [
 	"status",
 	"unfinished_lenses",
@@ -118,12 +128,28 @@ export interface ReviewCoverage {
 	findings_by_priority: Record<ReviewFindingPriority, number>
 }
 
+export interface ReviewSummaryChecks {
+	status: "ran" | "partial" | "not_run" | "static"
+	reason?: string
+}
+
+export interface ReviewSummaryCompletion {
+	reviewers_total: number
+	reviewers_finished: number
+	reviewers_failed: number
+	time_limit_reached: boolean
+}
+
 export interface SummaryInput {
 	body: string
 	score?: number
 	estimated_effort_to_review?: number
 	environment_gaps?: EnvironmentGap[]
 	coverage?: ReviewCoverage
+	reviewed?: string
+	checks?: ReviewSummaryChecks
+	relevant_tests_failed?: boolean
+	completion?: ReviewSummaryCompletion
 }
 
 export interface ReviewSummaryRecord {
@@ -135,6 +161,10 @@ export interface ReviewSummaryRecord {
 	estimated_effort_to_review?: number
 	environment_gaps: EnvironmentGap[]
 	coverage?: ReviewCoverage
+	reviewed?: string
+	checks?: ReviewSummaryChecks
+	relevant_tests_failed?: boolean
+	completion?: ReviewSummaryCompletion
 }
 
 export interface ReplyInput {
@@ -846,6 +876,51 @@ export async function submitSummary(input: SummaryInput, context: ReviewSubmitCo
 	if (bodyError) return bodyError
 	const coverageError = validateCoverage(input.coverage)
 	if (coverageError) return coverageError
+	if (input.reviewed !== undefined) {
+		const error = validateString(input.reviewed, "reviewed", 350)
+		if (error) return error
+		if (input.reviewed.trim().length === 0) return invalidField("reviewed", "reviewed must be non-empty.")
+	}
+	if (input.checks !== undefined) {
+		if (!input.checks || typeof input.checks !== "object" || Array.isArray(input.checks)) {
+			return invalidField("checks", "checks must be an object.")
+		}
+		const unknown = validateFields(input.checks as unknown as Record<string, unknown>, ["status", "reason"])
+		if (unknown) return unknown
+		if (!["ran", "partial", "not_run", "static"].includes(input.checks.status)) {
+			return invalidField("checks.status", "checks.status must be ran, partial, not_run, or static.")
+		}
+		if (input.checks.reason !== undefined) {
+			const error = validateString(input.checks.reason, "checks.reason", 4000)
+			if (error) return error
+		}
+	}
+	if (input.relevant_tests_failed !== undefined && typeof input.relevant_tests_failed !== "boolean") {
+		return invalidField("relevant_tests_failed", "relevant_tests_failed must be boolean.")
+	}
+	if (input.completion !== undefined) {
+		const completion = input.completion
+		if (!completion || typeof completion !== "object" || Array.isArray(completion)) {
+			return invalidField("completion", "completion must be an object.")
+		}
+		const unknown = validateFields(completion as unknown as Record<string, unknown>, [
+			"reviewers_total",
+			"reviewers_finished",
+			"reviewers_failed",
+			"time_limit_reached",
+		])
+		if (unknown) return unknown
+		for (const field of ["reviewers_total", "reviewers_finished", "reviewers_failed"] as const) {
+			const error = validateInteger(completion[field], `completion.${field}`, 0)
+			if (error) return error
+		}
+		if (typeof completion.time_limit_reached !== "boolean") {
+			return invalidField("completion.time_limit_reached", "completion.time_limit_reached must be boolean.")
+		}
+		if (completion.reviewers_finished + completion.reviewers_failed > completion.reviewers_total) {
+			return invalidField("completion", "completion reviewers exceed reviewers_total.")
+		}
+	}
 	for (const [field, minimum, maximum] of [
 		["score", 0, 100],
 		["estimated_effort_to_review", 1, 5],
@@ -891,6 +966,10 @@ export async function submitSummary(input: SummaryInput, context: ReviewSubmitCo
 				: { estimated_effort_to_review: input.estimated_effort_to_review }),
 			environment_gaps: gaps,
 			...(input.coverage === undefined ? {} : { coverage: input.coverage }),
+			...(input.reviewed === undefined ? {} : { reviewed: input.reviewed }),
+			...(input.checks === undefined ? {} : { checks: input.checks }),
+			...(input.relevant_tests_failed === undefined ? {} : { relevant_tests_failed: input.relevant_tests_failed }),
+			...(input.completion === undefined ? {} : { completion: input.completion }),
 		}
 		const contents = `${JSON.stringify(record, null, 2)}\n`
 		if (utf8Length(contents) > MAX_OUTPUT_FILE_BYTES) {

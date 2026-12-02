@@ -18,6 +18,7 @@ import { runAgent } from "../agents/manager/agent-runner.js"
 import { registerAgents } from "../agents/personas/agent-types.js"
 import { DEFAULT_CONFIG } from "../permissions/constants.js"
 import { registerPermissionPolicySource } from "../permissions/policy-source-registry.js"
+import { reviewWorktreeScratchDir } from "../review-runner/index.js"
 import { parseReviewTargetArgs } from "../review-targets/parser.js"
 import { resolveReviewTarget } from "../review-targets/resolve.js"
 import type { ExplicitReviewRequest, ResolvedReviewTarget } from "../review-targets/types.js"
@@ -270,6 +271,7 @@ function reconciliationArguments(
 		threads: [],
 		orchestration: {
 			summary: "The orchestrator checked setup notes, findings, environment gaps, and available test evidence.",
+			reviewed: "Examined the changed parser and execution paths, then ran typechecking and focused regression tests.",
 			suite_outcome: suite,
 			unresolved_questions: [],
 			...(resolvedEnvironmentGaps === undefined ? {} : { resolved_environment_gaps: resolvedEnvironmentGaps }),
@@ -504,17 +506,31 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		const { ctx, requests } = await scriptedContext(defaultScript)
 		const progress: ReviewPanelProgress[] = []
 		const activity: ReviewOrchestrationProgress[] = []
+		let finalizingAt = 0
+		let resultReadyAt = 0
+		let readyResult: Awaited<ReturnType<typeof runReviewPanel>> | undefined
 		const result = await runReviewPanel(
 			runOptions(ctx, await target(), {
 				onProgress: (update) => progress.push(update),
-				onOrchestrationProgress: (update) => activity.push(update),
+				onOrchestrationProgress: (update) => {
+					activity.push(update)
+					if (update.phase === "finalizing" && finalizingAt === 0) finalizingAt = performance.now()
+				},
+				onResultReady: (ready) => {
+					readyResult = ready
+					resultReadyAt = performance.now()
+				},
 			}),
 		)
+		const returnedAt = performance.now()
 		expect(activity.map((update) => update.phase)).toEqual(
 			expect.arrayContaining(["reviewing", "reconciling", "finalizing", "complete"]),
 		)
 		expect(progress.map((update) => update.phase)).not.toContain("finalizing")
 		expect(activity.at(-1)).toMatchObject({ phase: "complete", fallback: false, followUps: [] })
+		expect(readyResult).toBe(result)
+		expect(resultReadyAt).toBeGreaterThanOrEqual(finalizingAt)
+		expect(returnedAt).toBeGreaterThanOrEqual(resultReadyAt)
 		expect(result.findings).toHaveLength(4)
 		expect(result.state.panel).toMatchObject({
 			requestedConcurrency: 4,
@@ -523,14 +539,35 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		})
 		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
 		expect(result.state.lenses.every((lens) => lens.status === "submitted")).toBe(true)
-		expect((await readReviewSetupState(outputDir))?.worktrees.every((entry) => entry.status === "ready")).toBe(true)
+		const setup = await readReviewSetupState(outputDir)
+		expect(setup?.worktrees.every((entry) => entry.status === "ready")).toBe(true)
+		expect(result.reviewPaths).toMatchObject({
+			checkoutPaths: setup?.worktrees.map((worktree) => worktree.path),
+			scratchPaths: setup?.worktrees.map((worktree) => reviewWorktreeScratchDir(worktree.path)),
+			reviewRoot: expect.stringContaining("worktrees"),
+		})
 		expect(result.summary.body).toContain("Relevant tests: not_run")
+		expect(
+			result.summary.body.startsWith(
+				"Verdict: Issues worth fixing found\nReviewed: Examined the changed parser and execution paths, then ran typechecking and focused regression tests.\nCoverage: complete.",
+			),
+		).toBe(true)
 		expect(result.summary.body).toContain(
-			"Environment gaps encountered by lenses: spec:1 dependency/fixture-private: Credentials unavailable.",
+			"Environment gaps:\n- spec:1 dependency/fixture-private: Credentials unavailable. [unresolved]",
 		)
-		expect(result.summary.body).toContain(
-			"Unresolved environment gaps: spec:1 dependency/fixture-private: Credentials unavailable.",
-		)
+		expect(result.summary.body).not.toContain("Environment gaps encountered by lenses:")
+		expect(result.summary.body).not.toContain("Unresolved environment gaps:")
+		expect(result.summary).toMatchObject({
+			reviewed: "Examined the changed parser and execution paths, then ran typechecking and focused regression tests.",
+			checks: { status: "not_run", reason: "No relevant test command was needed in this fixture." },
+			relevant_tests_failed: false,
+			completion: {
+				reviewers_total: 4,
+				reviewers_finished: 4,
+				reviewers_failed: 0,
+				time_limit_reached: false,
+			},
+		})
 		const metrics = await readReviewAgentMetrics(outputDir)
 		expect(metrics.filter((metric) => metric.role === "lens")).toHaveLength(4)
 		expect(metrics.filter((metric) => metric.role === "orchestrator")).toHaveLength(1)
@@ -582,6 +619,60 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			expect(messages).toContain("dependency installation: allowed")
 			expect(messages).not.toContain("dependency installation: not allowed")
 		}
+	})
+
+	it("resets completed tool hints and ignores stale tool-call completions", async () => {
+		const { ctx } = await scriptedContext(defaultScript)
+		const activity: ReviewOrchestrationProgress[] = []
+		const hints: Array<ReviewOrchestrationProgress["activity"]> = []
+		let injected = false
+		await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				onOrchestrationProgress: (update) => activity.push(update),
+				spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+					if (options.description !== "Review writer orchestrator") return runAgent(parent, type, prompt, options)
+					const onToolActivity = options.onToolActivity
+					options.onToolActivity = (event) => {
+						onToolActivity?.(event)
+						if (injected || event.toolName !== "wait_for_lenses" || event.status !== "completed") return
+						injected = true
+						hints.push(activity.at(-1)?.activity)
+						onToolActivity?.({ toolName: "bash", toolCallId: "current-bash", status: "in_progress" })
+						hints.push(activity.at(-1)?.activity)
+						onToolActivity?.({ toolName: "wait_for_lenses", toolCallId: "stale-wait", status: "completed" })
+						hints.push(activity.at(-1)?.activity)
+						onToolActivity?.({ toolName: "bash", toolCallId: "current-bash", status: "completed" })
+						hints.push(activity.at(-1)?.activity)
+					}
+					return runAgent(parent, type, prompt, options)
+				},
+			}),
+		)
+
+		expect(injected).toBe(true)
+		expect(hints).toEqual(["reviewing findings", "running commands", "running commands", "reviewing findings"])
+	})
+
+	it("records deadline completion for unfinished reviewers", async () => {
+		const { ctx } = await scriptedContext(defaultScript)
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec", "standards"],
+				deadline: Date.now() - 1000,
+				reconciliationReserveMs: 0,
+				finalWriteHeadroomMs: 0,
+			}),
+		)
+		expect(result.summary).toMatchObject({
+			relevant_tests_failed: false,
+			completion: {
+				reviewers_total: 2,
+				reviewers_finished: 0,
+				reviewers_failed: 0,
+				time_limit_reached: true,
+			},
+		})
 	})
 
 	it("keeps lens provenance while excluding resolved environment gaps from unresolved output", async () => {
@@ -1315,6 +1406,12 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			{ id: "follow-up-2", status: "submitted", candidateCount: 1 },
 			{ id: "follow-up-3", status: "submitted", candidateCount: 1 },
 		])
+		expect(
+			activity.some(
+				(update) =>
+					update.activity === "follow-up running" && update.followUps.some((followUp) => followUp.status === "running"),
+			),
+		).toBe(true)
 		for (const followUp of orchestration?.followUps ?? []) {
 			expect(followUp.sessionFile?.startsWith(join(outputDir, "state", "sessions"))).toBe(true)
 			expect(existsSync(followUp.sessionFile ?? "")).toBe(true)

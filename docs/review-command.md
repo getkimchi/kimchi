@@ -232,20 +232,72 @@ behavior is unchanged.
 
 ## Interactive presentation
 
-The TUI shows a branch-to-base header, including a sanitized PR title when
-present, and at most 12 progress rows: **Setup**, **Review** with each selected
-lens and any started follow-ups, **Final review** for orchestrator verification
-or deterministic fallback, and **Report**. Running rows share a spinner.
+The TUI shows a branch-to-base header with the pinned head's short SHA when
+available, and at most 13 progress rows: **Setup**, **Review** with selected
+lenses only, **Verify** with orchestrator follow-ups and its current checking or
+test activity, and **Report**. Every follow-up has its own row, with no summary
+row, and follow-ups never change Review's counts; Review
+and Verify can run concurrently. Verify starts with the first follow-up or when
+all lenses are terminal, whichever comes first, so post-lens checking is not a
+silent waiting gap. Running rows share the existing spinner without elapsed
+time labels.
+
 Completed empty lenses say “no issues”; other issue counts are shown only when
 nonzero. Checkout paths, selection reasons, and diagnostic text stay out of the
 widget. Startup tips are hidden while it is mounted, and it is removed on every
-exit path.
+exit path. Report remains active through final artifact writing. The TUI
+publishes the completed transcript message before best-effort store and
+worktree cleanup; ACP and print lifecycle ordering are unchanged.
 
-Completion publishes one transcript message with a done, incomplete, or failed
-headline, findings grouped by priority, width-safe paths and text, and
-**Ctrl+O** expansion for full descriptions, evidence, and suggestions. ACP keeps
-the existing notification and string-widget sequence; print JSON and
-`summary/final.json` keep their existing contracts.
+Completion publishes one transcript message whose headline includes the finding
+count, refs, and available short pinned head SHA. Refs wrap onto a separate
+indented line at narrow widths, never dropping the count. Findings are grouped
+under counted, severity-colored priority headings (`Critical`, `Blocking`,
+`Worth fixing`, or `Minor`). A deterministic Verdict is **Blocking issues
+found** for any P0/P1 or explicitly attributed scoped/change-related test
+failure, **Issues worth fixing found** for P2, **Only minor issues found** for
+P3/P4 only, and **No issues found** otherwise, with no verification qualifier.
+Notes marked pre-existing or not shown to be related do not prove a change
+failure. `full` means every scoped relevant command chosen completed, whether
+passed or failed; `partial` means some chosen checks could not complete due to
+timeout, missing tool, or environment. Deliberately not running the full
+repository suite is not partial by itself. The same shared helper writes optional
+`reviewed`, `checks`, `relevant_tests_failed`, and `completion` fields to
+`summary/final.json`; it does not infer failure from note text, and the
+verdict uses only the structured `suite_outcome.relevant_failures` boolean
+(default false for older submissions). `completion` reuses coverage, with
+deadline/cutoff time-limit state rather than ordinary cancellation.
+
+The collapsed block aligns optional reader-facing Reviewed text and Checks with
+Verdict; older/fallback sessions omit Reviewed. Checks says `Relevant tests
+ran`, `Some relevant tests didn't run: <reason>`, or `Relevant tests didn't
+run: <reason>` with warning color, and `Code not run (static review)` muted. A
+warning `review incomplete: M of N lenses finished` appears only for incomplete
+coverage; complete coverage adds no lens text. Reasons are capped at roughly
+60 columns using the backtick-safe sentence logic. No failure count is inferred
+from free text. **Ctrl+O**
+appends the full process account, relevant-test note, and environment gaps.
+Expanded findings separate metadata from the description, add standalone bold
+Explanation and Fix labels with indented paragraphs, and place dim rules
+between findings. Long explanations split only at sentence boundaries outside
+backtick spans. Inline code uses accent text without backticks in the TUI and
+moves complete short spans to the next line when needed; the Markdown mirror
+retains backticks. Semantic category colors and the priority colors are
+independently defined; finding paths remain accent.
+
+The shared exact coordinator/home path alias replaces `<checkout>`, `<scratch>`,
+`<review>`, and `~` in finding description/explanation/suggestion display and in
+outward `findings/final.jsonl`, `summary/final.json`, and reply bodies for TUI
+and manifest/headless consumers. The longest known prefix wins; raw per-agent
+candidates, `panel.json`, semantic state, and checkpoints retain their original
+text for debugging. Unresolved gaps render individually (at
+most five) and resolved gaps collapse to a count. All labels and wrapped lines
+reserve their prefixes and output padding.
+
+ACP keeps the existing notification and string-widget sequence; print JSON and
+`summary/final.json` keep their existing schemas and structured fields. The
+posted summary body prepends the same deterministic Verdict and validated
+Reviewed text, when present, before its existing coverage and process details.
 
 ## Run directories, cancellation, and Plan
 

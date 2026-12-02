@@ -48,10 +48,12 @@ const message: CustomMessage<ReviewResultDetails> = {
 			},
 		],
 		summaryPath: "/private/var/folders/a-very-long-path/review/summary/final.json",
+		reviewSummary:
+			"Coverage: complete. All 1 selected lenses submitted.\nOrchestrator: Reviewed the pinned migration with source evidence and focused verification before reconciling every candidate into the final result. This deliberately long summary exercises fitting through the actual transcript component.\nEnvironment gaps:\n- spec:1 missing_tool/pytest: `python -c 'import pytest; print(pytest.__version__)'` failed with `ModuleNotFoundError: No module named 'pytest'`, so the focused fixture could not start. [unresolved]\nRelevant tests: partial. The focused suite passed with an environment limitation recorded in the full report.",
 	},
 }
 
-const RENDER_WIDTHS = [...Array.from({ length: 40 }, (_, index) => index + 1), 60, 80, 120]
+const RENDER_WIDTHS = [...Array.from({ length: 40 }, (_, index) => index + 1), 60, 80, 100, 120, 220]
 // Below four columns the one-column margin leaves too little room to preserve long fields.
 const FULL_CONTENT_WIDTHS = RENDER_WIDTHS.filter((width) => width > 3)
 
@@ -73,7 +75,7 @@ describe("review result CustomMessageComponent", () => {
 		}
 	})
 
-	it.each([60, 80, 100])("fits collapsed and expanded rows within width %i", (width) => {
+	it.each([60, 100, 220])("fits collapsed and expanded rows within width %i", (width) => {
 		initTheme("kimchi")
 		const component = new CustomMessageComponent(message, (_message, options, theme) =>
 			reviewResultRenderer(message, options, theme),
@@ -85,7 +87,9 @@ describe("review result CustomMessageComponent", () => {
 			expect(
 				rows.some((row) => row.includes(expanded ? "ctrl+o to collapse details" : "ctrl+o for full details")),
 			).toBe(true)
-			expect(rows.map(visibleWidth).every((lineWidth) => lineWidth <= width)).toBe(true)
+			expect(
+				rows.map((row) => visibleWidth(stripTerminalSequences(row))).every((lineWidth) => lineWidth <= width),
+			).toBe(true)
 		}
 	})
 

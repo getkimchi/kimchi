@@ -1,7 +1,7 @@
 import { lstat, readFile, stat } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { raceWithTimeout } from "../../shared/race-with-timeout.js"
-import { runAgent } from "../agents/manager/agent-runner.js"
+import { runAgent, type ToolActivity } from "../agents/manager/agent-runner.js"
 import { getSessionState } from "../bash-background/session-registry.js"
 import {
 	type ReviewAgentResult,
@@ -61,6 +61,7 @@ import { readReviewResources } from "./resources.js"
 import { assertReviewPanelIdentity, createInitialPanelState, progressFor, ReviewPanelStateStore } from "./state.js"
 import type {
 	ReviewOrchestrationProgress,
+	ReviewOrchestratorActivity,
 	ReviewPanelModelOptions,
 	ReviewPanelPhase,
 	ReviewPanelResult,
@@ -190,6 +191,27 @@ export function reviewSetupCutoff(
 /** Zero is the agent runner's unlimited wall-clock duration; turn limits still apply. */
 export function reviewAgentMaxDuration(deadline: number | undefined, headroomMs: number, now = Date.now()): number {
 	return deadline === undefined ? 0 : Math.max(1, Math.floor((deadline - headroomMs - now) / 1000))
+}
+
+function orchestratorActivity(toolName: string): ReviewOrchestratorActivity {
+	switch (toolName.toLowerCase()) {
+		case "read":
+		case "grep":
+		case "find":
+			return "reading files"
+		case "bash":
+		case "bash_control":
+			return "running commands"
+		case "start_follow_up":
+			return "starting follow-up"
+		case "wait_for_results":
+		case "wait_for_lenses":
+			return "waiting for lenses"
+		case "submit_reconciliation":
+			return "submitting findings"
+		default:
+			return "checking findings"
+	}
 }
 
 function setupNotePrompt(note: ReviewSetupNote | undefined, execute: boolean): string {
@@ -403,7 +425,7 @@ async function rescanAllWriters(store: ReviewPanelStateStore, outputDir: string)
 async function finalizeWithWriterRescan(
 	store: ReviewPanelStateStore,
 	outputDir: string,
-	options: Pick<FinalizeReviewPanelOptions, "hasVerifier" | "reconcile" | "environmentGaps">,
+	options: Pick<FinalizeReviewPanelOptions, "hasVerifier" | "reconcile" | "environmentGaps" | "worktreeRoot">,
 ): Promise<ReviewPanelResult> {
 	for (let attempt = 0; attempt < 4; attempt += 1) {
 		const inputDigest = candidateInputDigest(store.state.candidates)
@@ -428,6 +450,7 @@ async function finalizeWithWriterRescan(
 		contextDir: store.state.contextDir,
 		hasVerifier: false,
 		environmentGaps: options.environmentGaps,
+		worktreeRoot: options.worktreeRoot,
 	})
 }
 
@@ -482,6 +505,10 @@ class OrchestrationDriver {
 	private readonly completionWaiters = new Set<() => void>()
 	private orchestratorSessionId: string | undefined
 	private nextFollowUpId = 1
+	private progressPhase: ReviewOrchestrationProgress["phase"] = "setup"
+	private progressFallback = false
+	private activity: ReviewOrchestratorActivity | undefined
+	private activityToolCallId: string | undefined
 
 	constructor(private readonly options: OrchestrationDriverOptions) {
 		this.nextFollowUpId = this.options.orchestration.orchestrationState.followUps.length + 1
@@ -491,9 +518,20 @@ class OrchestrationDriver {
 	}
 
 	private reportOrchestration(phase: ReviewOrchestrationProgress["phase"], fallback = false): void {
+		this.progressPhase = phase
+		this.progressFallback = fallback
+		if (phase === "finalizing" || phase === "complete") {
+			this.activity = undefined
+			this.activityToolCallId = undefined
+		}
+		const followUpRunning =
+			this.activity === "starting follow-up" &&
+			this.options.orchestration.orchestrationState.followUps.some((followUp) => followUp.status === "running")
+		const activity = followUpRunning ? "follow-up running" : this.activity
 		this.options.onOrchestrationProgress?.({
 			phase,
 			fallback,
+			...(activity ? { activity } : {}),
 			followUps: this.options.orchestration.orchestrationState.followUps.map((followUp) => ({
 				id: followUp.id,
 				status: followUp.status,
@@ -552,6 +590,7 @@ class OrchestrationDriver {
 		this.reportOrchestration("reconciling", failed !== undefined)
 		this.reportOrchestration("finalizing", failed !== undefined)
 		const result = await finalizeWithWriterRescan(this.options.store, this.options.outputDir, {
+			worktreeRoot: this.options.runner.worktrees.runDir,
 			hasVerifier: !failed && orchestrator.result?.reconciliation !== undefined,
 			reconcile: async () => {
 				if (failed || !orchestrator.result?.reconciliation) {
@@ -562,8 +601,39 @@ class OrchestrationDriver {
 			environmentGaps: this.options.environmentGaps,
 		})
 		await this.options.orchestration.idle()
-		this.reportOrchestration("complete", result.progress.reconciliation.status === "fallback")
 		return result
+	}
+
+	complete(result: ReviewPanelResult): void {
+		this.reportOrchestration("complete", result.progress.reconciliation.status === "fallback")
+	}
+
+	private updateActivity(activity: ToolActivity): void {
+		if (activity.status === "pending" || activity.status === "in_progress") {
+			this.activityToolCallId = activity.toolCallId
+			this.activity = orchestratorActivity(activity.toolName)
+		} else {
+			if (
+				(this.activityToolCallId !== undefined || activity.toolCallId !== undefined) &&
+				this.activityToolCallId !== activity.toolCallId
+			) {
+				return
+			}
+			this.activityToolCallId = undefined
+			this.activity = "reviewing findings"
+		}
+		const allLensWorkTerminal =
+			this.options.store.state.lenses.length > 0 &&
+			this.options.store.state.lenses.every((lens) => lens.status !== "queued" && lens.status !== "running")
+		if (
+			this.progressPhase !== "setup" &&
+			(this.options.orchestration.orchestrationState.followUps.length > 0 ||
+				allLensWorkTerminal ||
+				this.progressPhase === "reconciling" ||
+				this.progressPhase === "reserve")
+		) {
+			this.reportOrchestration(this.progressPhase, this.progressFallback)
+		}
 	}
 
 	private readonly abort = () => void this.beginReserve()
@@ -856,6 +926,9 @@ class OrchestrationDriver {
 			const state = this.orchestratorSessionId ? getSessionState(this.orchestratorSessionId) : undefined
 			if (state) await state.registry.shutdown()
 			await this.options.orchestration.updateOrchestration((current) => {
+				if (this.options.store.state.lenses.some((lens) => lens.status === "queued" || lens.status === "running")) {
+					current.timeLimitReached = true
+				}
 				current.lensesStarted = true
 				current.phase = "lenses"
 			})
@@ -938,6 +1011,7 @@ class OrchestrationDriver {
 		})
 		this.slotQueue.push({ kind: "follow-up", id, prompt, revision, shared: effectiveShared })
 		this.pumpSlots()
+		this.activity = "starting follow-up"
 		this.reportOrchestration("reviewing")
 		return { accepted: true, status: "queued", id, revision }
 	}
@@ -1094,9 +1168,17 @@ class OrchestrationDriver {
 					})
 				},
 				agent: {
-					...childAgentOptions(this.options.agent, "orchestrator", this.options.usage, undefined, (session) => {
-						this.orchestratorSessionId = session.sessionId
-					}),
+					...childAgentOptions(
+						this.options.agent,
+						"orchestrator",
+						this.options.usage,
+						(activity) => {
+							this.updateActivity(activity)
+						},
+						(session) => {
+							this.orchestratorSessionId = session.sessionId
+						},
+					),
 					...(this.options.resume && orchestrator.sessionFile ? { sessionFile: orchestrator.sessionFile } : {}),
 					maxDuration: reviewAgentMaxDuration(this.options.deadline, this.options.headroomMs),
 				},
@@ -1144,6 +1226,23 @@ class OrchestrationDriver {
 		this.completionWaiters.clear()
 		this.options.setPhase("reserve")
 		this.reservePromise = (async () => {
+			const { deadline, headroomMs } = this.options
+			const reserveAt =
+				deadline === undefined
+					? undefined
+					: deadline - (this.options.reconciliationReserveMs ?? DEFAULT_RECONCILIATION_RESERVE_MS)
+			const finalWriteCutoff = deadline === undefined ? undefined : deadline - headroomMs
+			const deadlineReached =
+				(reserveAt !== undefined && Date.now() >= reserveAt) ||
+				(finalWriteCutoff !== undefined && Date.now() >= finalWriteCutoff)
+			if (
+				deadlineReached &&
+				this.options.store.state.lenses.some((lens) => lens.status === "queued" || lens.status === "running")
+			) {
+				await this.options.orchestration.updateOrchestration((current) => {
+					current.timeLimitReached = true
+				})
+			}
 			await this.options.orchestration.updateOrchestration((state) => {
 				for (const followUp of state.followUps) {
 					if (queuedFollowUps.has(followUp.id) && followUp.status === "running") {
@@ -1273,7 +1372,7 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 				resolvedEnvironmentGaps: [],
 			},
 		})
-		const result = await new OrchestrationDriver({
+		const driver = new OrchestrationDriver({
 			target,
 			runner,
 			store,
@@ -1295,9 +1394,12 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 			},
 			onProgress: options.onProgress,
 			onOrchestrationProgress: options.onOrchestrationProgress,
-		}).run()
+		})
+		const result = await driver.run()
 		await usage.flush()
+		driver.complete(result)
 		options.onProgress?.(result.progress)
+		options.onResultReady?.(result)
 		return result
 	} finally {
 		try {
@@ -1384,8 +1486,10 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 			(store.state.reconciliation.status === "fallback" &&
 				store.state.reconciliation.reason !== AWAITING_RECONCILIATION)
 		let result: ReviewPanelResult
+		let driver: OrchestrationDriver | undefined
 		if (finalReusable) {
 			result = await finalizeWithWriterRescan(store, outputDir, {
+				worktreeRoot: runner?.worktrees.runDir,
 				hasVerifier: false,
 				environmentGaps: options.environmentGaps,
 			})
@@ -1418,7 +1522,7 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 					note: state.worktrees.find((old) => old.worktree === entry.id)?.note ?? "Previous setup did not finish.",
 				}))
 			})
-			result = await new OrchestrationDriver({
+			driver = new OrchestrationDriver({
 				target,
 				runner,
 				store,
@@ -1439,9 +1543,11 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 				onProgress: options.onProgress,
 				onOrchestrationProgress: options.onOrchestrationProgress,
 				resume: true,
-			}).run()
+			})
+			result = await driver.run()
 		}
 		await usage.flush()
+		driver?.complete(result)
 		options.onProgress?.(result.progress)
 		return result
 	} finally {

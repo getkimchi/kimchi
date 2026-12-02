@@ -749,6 +749,12 @@ async function runLocal(
 			report.scope(target, run.runDir)
 			const selection = deps.resolvePanel(request.panel)
 			report.selection(selection)
+			let resultPublished = false
+			const publishResult = (result: ReviewPanelResult) => {
+				if (resultPublished) return
+				resultPublished = true
+				report.result(result)
+			}
 			const result = await deps.runPanel({
 				ctx,
 				pi,
@@ -762,8 +768,9 @@ async function runLocal(
 				submitGraceMs: 1_000,
 				onProgress: report.progress,
 				onOrchestrationProgress: report.orchestration,
+				...(ctx.mode === "tui" && !isPrintModeEnabled() ? { onResultReady: publishResult } : {}),
 			})
-			report.result(result)
+			publishResult(result)
 			if (isPrintModeEnabled()) {
 				console.log([...reviewResultSummary(result, trust.execution), `Report: ${result.summaryPath}`].join("\n"))
 			}

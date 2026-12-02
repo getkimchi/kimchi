@@ -35,6 +35,8 @@ type ReviewSuiteOutcomeStatus = (typeof REVIEW_SUITE_OUTCOME_STATUSES)[number]
 export interface ReviewSuiteOutcome {
 	status: ReviewSuiteOutcomeStatus
 	note: string
+	/** Structured change/scoped-area test failure; absent in older submissions. */
+	relevant_failures?: boolean
 }
 
 export interface ReviewEncounteredEnvironmentGap extends EnvironmentGap {
@@ -75,6 +77,8 @@ export interface ReviewOrchestrationState {
 	/** Optional for compatibility with state written before shared setup. */
 	shared?: ReviewSharedSetup
 	suiteOutcome: ReviewSuiteOutcome
+	/** True when a deadline reserve/cutoff cancelled unfinished lenses. */
+	timeLimitReached?: boolean
 	unresolvedQuestions: string[]
 	/** Optional for compatibility with state written before gap resolution reporting. */
 	resolvedEnvironmentGaps?: string[]

@@ -145,13 +145,13 @@ function widgetRows(ctx: ReturnType<typeof createCommandContext>, width: number)
 
 function expectWidgetBudget(ctx: ReturnType<typeof createCommandContext>, width: number): string[] {
 	const rows = widgetRows(ctx, width)
-	expect(rows.length, rows.join("\n")).toBeLessThanOrEqual(12)
+	expect(rows.length, rows.join("\n")).toBeLessThanOrEqual(13)
 	for (const row of rows) if (row) expect(new Text(row, 0, 0).render(width)).toHaveLength(1)
 	return rows
 }
 
 describe("orchestrated TUI review progress", () => {
-	it("moves Setup, Review, Final review, and Report through their lifecycle", () => {
+	it("moves Setup, Review, Verify, and Report through their lifecycle", () => {
 		vi.useFakeTimers()
 		const ctx = commandContext()
 		const { api } = createExtensionApi()
@@ -165,13 +165,13 @@ describe("orchestrated TUI review progress", () => {
 		const first = widgetRows(ctx, 120).join("\n")
 		expect(first).toContain("⠋")
 		expect(first).toContain("2 Review")
-		expect(first).toContain("3 Final review")
+		expect(first).toContain("3 Verify")
 		expect(isReviewWidgetMounted(ctx)).toBe(true)
 
 		vi.advanceTimersByTime(80)
 		report.orchestration(activity("reconciling"))
 		const reconciling = widgetRows(ctx, 120)
-		expect(reconciling.find((row) => row.includes("3 Final review"))).toContain("verifying & reconciling")
+		expect(reconciling.find((row) => row.includes("3 Verify"))).toContain("verifying & reconciling")
 		expect(reconciling.find((row) => row.includes("4 Report"))).toContain("○")
 		report.orchestration(activity("finalizing"))
 		expect(widgetRows(ctx, 120).find((row) => row.includes("4 Report"))).toContain("⠙")
@@ -207,10 +207,10 @@ describe("orchestrated TUI review progress", () => {
 		expect(rows.find((row) => row.includes("spec"))?.startsWith(green)).toBe(true)
 		expect(rows.find((row) => row.includes("standards"))?.startsWith(yellow)).toBe(true)
 		expect(rows.find((row) => row.includes("operational"))?.startsWith(dim)).toBe(true)
-		expect(rows.find((row) => row.includes("3 Final review"))?.startsWith(dim)).toBe(true)
+		expect(rows.find((row) => row.includes("3 Verify"))?.startsWith(dim)).toBe(true)
 	})
 
-	it("shows follow-ups, a PR title, and the deterministic fallback without diagnostic reasons", () => {
+	it("shows follow-ups, the short pinned head SHA, and the deterministic fallback without diagnostic reasons", () => {
 		const ctx = commandContext()
 		const { api } = createExtensionApi()
 		const selected = selection({ all: true, concurrency: 2 })
@@ -230,21 +230,125 @@ describe("orchestrated TUI review progress", () => {
 		report.orchestration(
 			activity(
 				"reconciling",
-				[1, 2, 3].map((index) => ({ id: `follow-up-${index}`, status: "running" as const, candidateCount: index })),
+				[
+					{ id: "follow-up-1", status: "submitted", candidateCount: 2 },
+					{ id: "follow-up-2", status: "running", candidateCount: 1 },
+					{ id: "follow-up-3", status: "failed", candidateCount: 0 },
+				],
 				true,
 			),
 		)
 		const rows = expectWidgetBudget(ctx, 120)
-		const output = rows.join("\n")
-		expect(output).toContain("feature  →  main · Improve review target handling")
-		expect(output).toContain("follow-up-1")
-		expect(output).toContain("2 more follow-ups")
+		const plain = rows.map(stripTerminalSequences)
+		const output = plain.join("\n")
+		expect(output).toContain(`feature  →  main · ${HEAD_SHA.slice(0, 7)}`)
+		expect(output).not.toContain("Improve review target handling")
+		expect(output).toContain("5 lenses done")
 		expect(output).toContain("deterministic fallback")
+		expect(output).not.toContain("more follow-ups")
 		expect(output).not.toContain("candidates")
 		expect(output).not.toContain("diagnostic text")
 		expect(output).not.toContain(CHECKOUT_PATH)
 		expect(output).not.toContain(HEAD_SHA)
-		expect(rows).toHaveLength(12)
+		expect(plain.find((row) => row.includes("follow-up-1"))).toContain("● 2 issues")
+		expect(plain.find((row) => row.includes("follow-up-2"))).toContain("1 issue so far")
+		expect(plain.find((row) => row.includes("follow-up-3"))).toContain("✖ failed")
+		expect(plain.findIndex((row) => row.includes("3 Verify"))).toBeLessThan(
+			plain.findIndex((row) => row.includes("follow-up-1")),
+		)
+		expect(plain.at(-1)).toContain("4 Report")
+		expect(rows).toHaveLength(13)
+	})
+
+	it.each(["branch", "working-tree"] as const)("shows the short pinned head SHA for a %s target", (kind) => {
+		const ctx = commandContext()
+		const { api } = createExtensionApi()
+		const scopedTarget = target()
+		scopedTarget.scope.kind = kind
+		const report = reporter(ctx, true, api)
+		report.scope(scopedTarget)
+		expect(stripTerminalSequences(widgetRows(ctx, 120)[0] ?? "")).toBe(
+			`Reviewing  feature  →  main · ${HEAD_SHA.slice(0, 7)}`,
+		)
+	})
+
+	it("omits the head qualifier when no pinned SHA is available", () => {
+		const ctx = commandContext()
+		const { api } = createExtensionApi()
+		const scopedTarget = target()
+		scopedTarget.scope.pinned.headSha = ""
+		const report = reporter(ctx, true, api)
+		report.scope(scopedTarget)
+		expect(stripTerminalSequences(widgetRows(ctx, 120)[0] ?? "")).toBe("Reviewing  feature  →  main")
+	})
+
+	it("keeps overlapping Review and Verify independent and places follow-ups under Verify", () => {
+		const ctx = commandContext()
+		const { api } = createExtensionApi()
+		const selected = selection({ lenses: ["spec", "standards"], concurrency: 2 })
+		const report = reporter(ctx, true, api)
+		report.scope(target())
+		report.selection(selected)
+		report.progress(progress(selected))
+		report.orchestration({
+			...activity("reviewing", [{ id: "follow-up-1", status: "running", candidateCount: 0 }]),
+			activity: "starting follow-up",
+		})
+		const plain = widgetRows(ctx, 120).map(stripTerminalSequences)
+		const review = plain.find((row) => row.includes("2 Review"))
+		const verifyIndex = plain.findIndex((row) => row.includes("3 Verify"))
+		const followUpIndex = plain.findIndex((row) => row.includes("follow-up-1"))
+		expect(review).toContain("running · 1/2 done")
+		expect(review).not.toContain("1/3")
+		expect(plain[verifyIndex]).toContain("starting follow-up")
+		expect(plain[verifyIndex]).toContain("⠋")
+		expect(followUpIndex).toBeGreaterThan(verifyIndex)
+	})
+
+	it("runs Verify during the post-lens checking gap instead of leaving it waiting", () => {
+		const ctx = commandContext()
+		const { api } = createExtensionApi()
+		const selected = selection({ lenses: ["spec", "standards"], concurrency: 2 })
+		const report = reporter(ctx, true, api)
+		report.scope(target())
+		report.selection(selected)
+		report.progress(progress(selected, true))
+		report.orchestration(activity("reviewing"))
+		const plain = widgetRows(ctx, 120).map(stripTerminalSequences)
+		expect(plain.find((row) => row.includes("2 Review"))).toContain("2 lenses done")
+		expect(plain.find((row) => row.includes("3 Verify"))).toContain("checking findings")
+		expect(plain.find((row) => row.includes("3 Verify"))).toContain("⠋")
+		expect(plain.find((row) => row.includes("4 Report"))).toContain("waiting")
+	})
+
+	it("keeps running stages and work rows free of elapsed durations", () => {
+		vi.useFakeTimers()
+		const ctx = commandContext()
+		const { api } = createExtensionApi()
+		const selected = selection({ lenses: ["spec", "standards"], concurrency: 2 })
+		const report = reporter(ctx, true, api)
+		report.scope(target())
+		report.selection(selected)
+		report.progress(progress(selected))
+		report.orchestration({
+			...activity("reviewing", [{ id: "follow-up-1", status: "running", candidateCount: 1 }]),
+			activity: "running commands",
+		})
+		vi.advanceTimersByTime(60_100)
+		const output = widgetRows(ctx, 120).map(stripTerminalSequences).join("\n")
+		expect(output).toContain("running commands")
+		expect(output).toContain("follow-up-1")
+		expect(output).not.toMatch(/\d+(?:\.\d+)?(?:ms|s)\b/)
+
+		report.orchestration({
+			...activity("reviewing", [{ id: "follow-up-1", status: "running", candidateCount: 1 }]),
+			activity: "reviewing findings",
+		})
+		const verify = widgetRows(ctx, 120)
+			.map(stripTerminalSequences)
+			.find((row) => row.includes("3 Verify"))
+		expect(verify).toContain("reviewing findings")
+		expect(verify).not.toContain("running commands")
 	})
 
 	it("says no issues only for a completed empty lens and never emits zero issue counts", () => {
@@ -297,7 +401,7 @@ describe("orchestrated TUI review progress", () => {
 		expect(vi.mocked(ctx.ui.setWidget).mock.calls.at(-1)?.[1]).toBeUndefined()
 		expect(sendMessage).toHaveBeenCalledOnce()
 		expect(sendMessage.mock.calls[0]?.[0].customType).toBe(REVIEW_RESULT_CUSTOM_TYPE)
-		expect(String(sendMessage.mock.calls[0]?.[0].content)).toContain("✔ Review done · 1 finding (1 P2)")
+		expect(String(sendMessage.mock.calls[0]?.[0].content)).toContain("✔ Review done · 1 finding")
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
 	})
 })

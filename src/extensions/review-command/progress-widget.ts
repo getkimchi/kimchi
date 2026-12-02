@@ -2,7 +2,7 @@ import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent"
 import { Loader, type TUI, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui"
 import type { ResolvedReviewPanel, ReviewOrchestrationProgress, ReviewPanelProgress } from "../review-panel/index.js"
 import type { ResolvedReviewTarget } from "../review-targets/index.js"
-import { friendlyRef, sanitizeReviewDisplayText } from "../review-targets/provider-url.js"
+import { friendlyRef } from "../review-targets/provider-url.js"
 
 export interface ReviewProgressModel {
 	target: ResolvedReviewTarget
@@ -147,45 +147,23 @@ function workRow(theme: Theme, width: number, statusColumn: number, indicator: (
 	)
 }
 
-function summaryWorkRow(
-	theme: Theme,
-	width: number,
-	statusColumn: number,
-	indicator: () => string,
-	rows: readonly WorkRow[],
-): string {
-	const status: WorkStatus = rows.some((row) => row.status === "running" || row.status === "queued")
-		? "running"
-		: rows.some((row) => row.status === "failed" || row.status === "cancelled")
-			? "failed"
-			: "submitted"
-	return workRow(theme, width, statusColumn, indicator, {
-		id: `${rows.length} more follow-ups`,
-		status,
-		candidateCount: rows.reduce((total, row) => total + row.candidateCount, 0),
-	})
-}
-
-function reviewStage(model: ReviewProgressModel, followUps: readonly WorkRow[]): { state: StageState; label: string } {
+function reviewStage(model: ReviewProgressModel): { state: StageState; label: string } {
 	if (phase(model) === "setup") return { state: "waiting", label: "waiting" }
 	const selected = model.selection?.lenses ?? []
 	const byId = new Map(model.progress?.lenses.map((lens) => [lens.id, lens]) ?? [])
-	const rows: WorkRow[] = [
-		...selected.map((lens) => ({
-			id: lens.id,
-			status: byId.get(lens.id)?.status ?? ("queued" as const),
-			candidateCount: byId.get(lens.id)?.candidateCount ?? 0,
-		})),
-		...followUps,
-	]
+	const rows: WorkRow[] = selected.map((lens) => ({
+		id: lens.id,
+		status: byId.get(lens.id)?.status ?? ("queued" as const),
+		candidateCount: byId.get(lens.id)?.candidateCount ?? 0,
+	}))
 	const total = rows.length
 	if (total === 0) return { state: model.error ? "failed" : "waiting", label: "waiting" }
 	const terminal = rows.filter((row) => row.status !== "queued" && row.status !== "running")
 	const unsuccessful = rows.some((row) => row.status === "failed" || row.status === "cancelled")
 	if (terminal.length === total) {
 		return unsuccessful
-			? { state: "failed", label: "unfinished review work" }
-			: { state: "done", label: `${total} ${total === 1 ? "reviewer" : "reviewers"} done` }
+			? { state: "failed", label: "unfinished lens work" }
+			: { state: "done", label: `${total} ${total === 1 ? "lens" : "lenses"} done` }
 	}
 	if (model.error) return { state: "failed", label: "review stopped" }
 	return { state: "running", label: terminal.length > 0 ? `running · ${terminal.length}/${total} done` : "running" }
@@ -202,25 +180,32 @@ function renderReviewProgress(
 	const scope = model.target.scope
 	const branch = friendlyRef(scope.refs.head)
 	const base = friendlyRef(model.target.baseDisplayRef ?? scope.refs.resolvedBase)
-	const title = scope.pullRequest?.title ? ` · ${sanitizeReviewDisplayText(scope.pullRequest.title)}` : ""
-	const header = theme.bold(truncateToWidth(`Reviewing  ${branch}  →  ${base}${title}`, safeWidth, "…"))
+	const headQualifier = scope.pinned.headSha ? ` · ${scope.pinned.headSha.slice(0, 7)}` : ""
+	const header = theme.bold(truncateToWidth(`Reviewing  ${branch}  →  ${base}${headQualifier}`, safeWidth, "…"))
 	const setupState: StageState = currentPhase === "setup" ? (model.error ? "failed" : "running") : "done"
 	const followUps: WorkRow[] = (model.orchestration?.followUps ?? []).map((followUp) => ({
 		id: followUp.id,
 		status: followUp.status,
 		candidateCount: followUp.candidateCount,
 	}))
-	const review = reviewStage(model, followUps)
+	const review = reviewStage(model)
+	const selectedLenses = model.selection?.lenses ?? []
+	const lensWorkTerminal =
+		selectedLenses.length > 0 &&
+		selectedLenses.every((lens) => {
+			const status = model.progress?.lenses.find((entry) => entry.id === lens.id)?.status ?? "queued"
+			return status !== "queued" && status !== "running"
+		})
+	const verifying =
+		followUps.length > 0 || lensWorkTerminal || currentPhase === "reconciling" || currentPhase === "reserve"
 	const finalState: StageState =
-		currentPhase === "reconciling" || currentPhase === "reserve"
-			? model.error
+		currentPhase === "complete"
+			? "done"
+			: model.error && (verifying || currentPhase === "finalizing")
 				? "failed"
-				: "running"
-			: currentPhase === "finalizing" || currentPhase === "complete"
-				? model.error && currentPhase === "finalizing"
-					? "failed"
-					: "done"
-				: "waiting"
+				: verifying || currentPhase === "finalizing"
+					? "running"
+					: "waiting"
 	const fallback =
 		finalState !== "waiting" &&
 		(model.orchestration?.fallback === true ||
@@ -229,9 +214,14 @@ function renderReviewProgress(
 		finalState === "waiting"
 			? "waiting"
 			: finalState === "running"
-				? fallback
-					? "deterministic fallback"
-					: "verifying & reconciling"
+				? (model.orchestration?.activity ??
+					(fallback
+						? "deterministic fallback"
+						: currentPhase === "reconciling" || currentPhase === "reserve"
+							? "verifying & reconciling"
+							: currentPhase === "finalizing"
+								? "findings reconciled"
+								: "checking findings"))
 				: fallback
 					? "deterministic fallback"
 					: "findings reconciled"
@@ -243,16 +233,10 @@ function renderReviewProgress(
 			: currentPhase === "complete"
 				? "done"
 				: "waiting"
-	const selectedLenses = model.selection?.lenses ?? []
-	const availableFollowUpRows = Math.max(0, 7 - selectedLenses.length)
-	const summarizedFollowUpCount =
-		followUps.length > availableFollowUpRows ? followUps.length - Math.max(0, availableFollowUpRows - 1) : 0
-	const followUpSummary = summarizedFollowUpCount > 0 ? `${summarizedFollowUpCount} more follow-ups` : undefined
 	const statusColumn = Math.max(
 		20,
 		...selectedLenses.map((lens) => lens.id.length + 7),
 		...followUps.map((followUp) => followUp.id.length + 7),
-		...(followUpSummary ? [followUpSummary.length + 7] : []),
 	)
 	const lines = [
 		header,
@@ -278,16 +262,9 @@ function renderReviewProgress(
 		})
 	})
 	const followUpRows = followUps.map((followUp) => workRow(theme, safeWidth, statusColumn, indicator, followUp))
-	if (followUpRows.length <= availableFollowUpRows) {
-		lines.push(...lensRows, ...followUpRows)
-	} else {
-		const individualCount = Math.max(0, availableFollowUpRows - 1)
-		lines.push(...lensRows, ...followUpRows.slice(0, individualCount))
-		const remaining = followUps.slice(individualCount)
-		if (remaining.length > 0) lines.push(summaryWorkRow(theme, safeWidth, statusColumn, indicator, remaining))
-	}
+	lines.push(...lensRows, stageLine(theme, safeWidth, statusColumn, indicator, 3, "Verify", finalState, finalLabel))
+	lines.push(...followUpRows)
 	lines.push(
-		stageLine(theme, safeWidth, statusColumn, indicator, 3, "Final review", finalState, finalLabel),
 		stageLine(
 			theme,
 			safeWidth,
@@ -299,7 +276,7 @@ function renderReviewProgress(
 			reportState === "running" ? "writing findings" : reportState === "done" ? "findings written" : "waiting",
 		),
 	)
-	return lines.slice(0, 12)
+	return lines
 }
 
 function createReviewProgressComponent(theme: Theme, model: () => ReviewProgressModel, indicator?: () => string) {

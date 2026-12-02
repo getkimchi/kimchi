@@ -135,6 +135,38 @@ describe("review command widget lifecycle", () => {
 		expect(ctx.ui.notify).toHaveBeenCalledWith("Review failed: panel exploded", "error")
 	})
 
+	it("publishes the TUI result once before post-result cleanup", async () => {
+		const ctx = context()
+		const { api, sendMessage } = createExtensionApi()
+		const events: string[] = []
+		const resolved = target(ctx.cwd)
+		vi.mocked(resolved.cleanup).mockImplementation(async () => {
+			events.push("target cleaned")
+		})
+		const runPanel = vi.fn(async (options: Parameters<ReviewCommandDependencies["runPanel"]>[0]) => {
+			const result = {
+				progress: { coverage: { status: "complete", unfinished_lenses: [] } },
+				findings: [],
+				summaryPath: "/private/review/summary/final.json",
+			} as unknown as Awaited<ReturnType<ReviewCommandDependencies["runPanel"]>>
+			options.onOrchestrationProgress?.({ phase: "finalizing", followUps: [], fallback: false })
+			options.onResultReady?.(result)
+			expect(sendMessage).toHaveBeenCalledTimes(1)
+			events.push("result published")
+			await new Promise((resolve) => setTimeout(resolve, 10))
+			events.push("panel settled")
+			return result
+		}) as ReviewCommandDependencies["runPanel"]
+		const deps = dependencies(runPanel)
+		deps.resolveTarget = vi.fn(async () => resolved)
+
+		await runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps })
+
+		expect(events).toEqual(["result published", "panel settled", "target cleaned"])
+		expect(sendMessage).toHaveBeenCalledTimes(1)
+		expect(resolved.cleanup).toHaveBeenCalledTimes(1)
+	})
+
 	it("warns and continues after deferred resource maintenance fails", async () => {
 		const ctx = context()
 		const { api } = createExtensionApi()

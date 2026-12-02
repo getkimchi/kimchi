@@ -53,6 +53,14 @@ describe("review orchestrator tools", () => {
 		expect(prompt).toContain("wait_for_results waits up to 300 seconds by default")
 		expect(prompt).toContain("returns immediately with a start_lenses hint when no lens has started")
 		expect(prompt).toContain("dependency installation: allowed")
+		expect(prompt).toContain("Add optional reviewed: 1–2 plain sentences for the PR author")
+		expect(prompt).toContain("at most 350 characters, one paragraph")
+		expect(prompt).toContain("builds, typechecks, tests, or reproductions actually executed")
+		expect(prompt).toContain('use "partial" only when some of those chosen checks could not complete')
+		expect(prompt).toContain("including the reason for any full-suite run")
+		expect(prompt).toContain(
+			"Set relevant_failures true exactly when scoped or changed-area tests failed because of this change",
+		)
 	})
 
 	it("states when dependency installation consent was not granted", () => {
