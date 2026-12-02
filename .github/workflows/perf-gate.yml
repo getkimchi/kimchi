@@ -90,6 +90,9 @@ jobs:
           KIMCHI_PERF_REQUIRE_EXACT: "1"
 
       - name: Ratchet checks
+        # A broken ratchet test must not cost a nightly measurement. The
+        # weekly ratchet job runs these checks before it reads the nights.
+        if: github.event_name != 'schedule'
         run: python3 tools/perf/ratchet_checks.py
 
       - name: Gate classifier selfcheck

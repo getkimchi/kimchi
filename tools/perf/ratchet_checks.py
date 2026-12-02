@@ -417,6 +417,66 @@ class NightChecks(unittest.TestCase):
             self.assertEqual(reason, "cpu Neoverse-V2, most nights use Neoverse-N2")
             self.assertEqual(night.run_id, "r6")
 
+    def _split_cpus(self, tmp, cpus, current_shas=None):
+        """Write one night per cpu in order and split them."""
+        entries = [
+            make_night(tmp, f"r{i}", f"sha{i}", cpu=cpu,
+                       created_at=f"2024-01-{i + 1:02d}T00:00:00Z")
+            for i, cpu in enumerate(cpus)
+        ]
+        nights = _ratchet.load_nights(tmp, _write_index(tmp, entries))
+        is_current = (lambda _: True) if current_shas is None \
+            else (lambda sha: sha in current_shas)
+        return _ratchet.split_nights(nights, self._META, is_current)
+
+    def test_outdated_nights_do_not_vote_on_cpu(self):
+        """4 outdated nights on V2 must not outvote 3 current nights on N2."""
+        with tempfile.TemporaryDirectory() as tmp:
+            valid, invalid = self._split_cpus(
+                tmp, ["Neoverse-V2"] * 4 + ["Neoverse-N2"] * 3,
+                current_shas={"sha4", "sha5", "sha6"},
+            )
+        self.assertEqual([n.head_sha for n in valid], ["sha4", "sha5", "sha6"])
+        # Check 5 runs before check 6, so the cpu reason is reported first.
+        self.assertEqual(
+            [reason for _, reason in invalid],
+            ["cpu Neoverse-V2, most nights use Neoverse-N2"] * 4,
+        )
+
+    def test_cpu_tie_earliest_night_wins(self):
+        """On a 2:2 tie the cpu of the earliest night is the common one."""
+        with tempfile.TemporaryDirectory() as tmp:
+            valid, invalid = self._split_cpus(
+                tmp, ["Neoverse-V2", "Neoverse-N2", "Neoverse-N2", "Neoverse-V2"],
+            )
+        self.assertEqual([n.head_sha for n in valid], ["sha0", "sha3"])
+        self.assertEqual(
+            [(n.head_sha, reason) for n, reason in invalid],
+            [("sha1", "cpu Neoverse-N2, most nights use Neoverse-V2"),
+             ("sha2", "cpu Neoverse-N2, most nights use Neoverse-V2")],
+        )
+
+    def test_git_runs_once_per_sha_and_skips_bad_nights(self):
+        """is_current runs only for nights that pass the cheap checks, once per sha."""
+        with tempfile.TemporaryDirectory() as tmp:
+            entries = [
+                make_night(tmp, "r0", "shaA", created_at="2024-01-01T00:00:00Z"),
+                make_night(tmp, "r1", "shaA", created_at="2024-01-02T00:00:00Z"),
+                make_night(tmp, "r2", "shaB", ok=False,
+                           created_at="2024-01-03T00:00:00Z"),
+            ]
+            nights = _ratchet.load_nights(tmp, _write_index(tmp, entries))
+            asked = []
+
+            def is_current(sha):
+                asked.append(sha)
+                return True
+
+            valid, invalid = _ratchet.split_nights(nights, self._META, is_current)
+        self.assertEqual(asked, ["shaA"])
+        self.assertEqual(len(valid), 2)
+        self.assertEqual([n.head_sha for n, _ in invalid], ["shaB"])
+
     def test_before_budgets_change(self):
         """Nights whose sha predates the latest budgets change are marked invalid."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -1107,6 +1167,22 @@ class OutputChecks(unittest.TestCase):
         m = obj["metrics"]["session.instr"]
         self.assertEqual((m["week_max"], m["week_median"]), (19_800_000_000, 19_000_000_000))
 
+    def test_history_rounded_counters_are_ints(self):
+        """A rounded counter is written as 19800000000, not 19800000000.0."""
+        d = _ratchet.Decision("session", "instr", 30e9, 21735347634.0,
+                              19_759_407_849.0, 19_000_000_001.0, "lowered")
+        n = _ratchet.Night("r", "abcdef123", "2024-01-01T00:00:00Z", "u")
+        line = _ratchet.history_line("w", [n], [d], "c")
+        self.assertIn('"week_max":19800000000,', line)
+        self.assertIn('"week_median":19000000000}', line)
+
+    def test_history_whole_mb_is_int_fractional_stays(self):
+        d = _ratchet.Decision("session", "disk_w_mb", 41, 27, 24.0, 23.46, "lowered")
+        n = _ratchet.Night("r", "abcdef123", "2024-01-01T00:00:00Z", "u")
+        line = _ratchet.history_line("w", [n], [d], "c")
+        self.assertIn('"week_max":24,', line)
+        self.assertIn('"week_median":23.5}', line)
+
     def test_pr_body_table(self):
         with tempfile.TemporaryDirectory() as tmp:
             valid, inv, decisions = self._decisions(tmp)
@@ -1442,6 +1518,14 @@ _WORKFLOW_PATH = os.path.join(_REPO_ROOT, ".github", "workflows", "perf-ratchet.
 _PERF_GATE_PATH = os.path.join(_REPO_ROOT, ".github", "workflows", "perf-gate.yml")
 
 
+def _step(lines: list[str], name: str) -> list[str]:
+    """Return the stripped lines of the step called name, from a job's lines."""
+    start = lines.index(f"- name: {name}")
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("- ")),
+               len(lines))
+    return lines[start:end]
+
+
 def _workflow_jobs(text: str) -> dict[str, list[str]]:
     """Split a workflow into {job id: its lines}.
 
@@ -1512,6 +1596,35 @@ class WorkflowChecks(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertNotIn("--reps", calls[0])
 
+    def test_ratchet_job_requires_master(self):
+        # From another branch every night looks outdated, and the stale
+        # step would close a valid ratchet PR. The guard must come first.
+        lines = self.jobs["ratchet"]
+        first_step = next(line for line in lines if line.startswith("- "))
+        self.assertEqual(first_step, "- name: Require master")
+        step = _step(lines, "Require master")
+        self.assertIn("if: github.ref != 'refs/heads/master'", step)
+        self.assertIn("exit 1", step)
+
+    def test_write_job_pins_every_action_by_sha(self):
+        uses = [line.split("uses:", 1)[1].strip() for line in self.jobs["ratchet"]
+                if line.startswith(("uses:", "- uses:"))]
+        self.assertEqual(len(uses), 2)
+        for ref in uses:
+            self.assertRegex(ref, r"^[\w.-]+/[\w.-]+@[0-9a-f]{40} # v\d")
+
+    def test_nightly_gate_skips_ratchet_checks(self):
+        # A broken ratchet test must not stop the nightly measurement.
+        with open(_PERF_GATE_PATH, encoding="utf-8") as f:
+            jobs = _workflow_jobs(f.read())
+        step = _step(jobs["perf-gate"], "Ratchet checks")
+        self.assertIn("if: github.event_name != 'schedule'", step)
+
+    def test_step_helper_on_fixture(self):
+        lines = ["steps:", "- name: a", "run: x", "- name: b", "if: y", "run: z"]
+        self.assertEqual(_step(lines, "a"), ["- name: a", "run: x"])
+        self.assertEqual(_step(lines, "b"), ["- name: b", "if: y", "run: z"])
+
     def test_parser_on_fixture(self):
         text = (
             "name: x\n"
@@ -1572,6 +1685,13 @@ class StalePrChecks(unittest.TestCase):
         # Cross-repository PR must not match.
         self.assertIsNone(
             stale_pr.pick_stale_pr([_pr(7, cross=True, owner="someone")], "getkimchi")
+        )
+
+    def test_cross_repo_with_our_owner(self):
+        # isCrossRepository alone must reject the PR, even when the owner
+        # and label match.
+        self.assertIsNone(
+            stale_pr.pick_stale_pr([_pr(7, cross=True)], "getkimchi")
         )
 
     def test_same_repo_without_label(self):

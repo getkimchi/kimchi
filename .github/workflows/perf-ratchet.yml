@@ -28,7 +28,16 @@ jobs:
     outputs:
       pr-operation: ${{ steps.cpr.outputs.pull-request-operation }}
     steps:
-      - uses: actions/checkout@v4
+      # Nights come from master, but the budgets commit is read from the
+      # checked-out branch. On any other branch every night looks outdated,
+      # and the stale step would close a valid ratchet PR.
+      - name: Require master
+        if: github.ref != 'refs/heads/master'
+        run: |
+          echo "::error::Run this workflow from master, not ${GITHUB_REF_NAME}."
+          exit 1
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -66,7 +75,7 @@ jobs:
         id: cpr
         if: steps.ratchet.outputs.status == 'changed'
         continue-on-error: true
-        # This job has write tokens; a mutable tag must not run here.
+        # This job has write tokens, so every action here is pinned by SHA.
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           branch: perf/budget-ratchet

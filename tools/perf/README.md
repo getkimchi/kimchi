@@ -174,6 +174,10 @@ numbers are no longer proven, for example because `budgets.json`
 changed and reset the window. The next week that can lower a budget
 opens a fresh PR.
 
+To run it by hand, start it from master. On any other branch the job
+fails at once. The nights always come from master, so on another branch
+the budgets commit would not match any night.
+
 A PR opened with `GITHUB_TOKEN` does not start CI by itself. A second
 job, `start-ci`, starts `ci.yml` and `perf-gate.yml` on the branch. Only
 that job may write to Actions, and it runs no third-party action.
@@ -185,8 +189,15 @@ The rule:
     calibration, and on the same CPU model as most other nights;
   - was measured on a commit that includes the latest `budgets.json`
     change;
-  - has every rep of every scenario, with unique rep IDs;
+  - has every rep of every scenario, all `ok`, with unique rep IDs;
   - has a positive, finite value for every ratcheted metric in every rep.
+
+  The run result itself is not checked. A night from a failed or
+  cancelled run counts when its records meet these rules. A value over
+  budget can only raise the week max. A failed scenario shows up as a
+  failed or missing rep, and that night does not count.
+- The CPU model of "most other nights" is counted only among nights
+  that pass every other rule. On a tie, the earliest night wins.
 - With fewer than 5 valid nights, the week is skipped.
 - New limit = ceil(week max x headroom). Week max is the highest
   nightly median.

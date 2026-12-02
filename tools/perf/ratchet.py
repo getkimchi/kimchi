@@ -145,12 +145,13 @@ def invalid_reason(
     Checks run in a fixed order; the first match wins.
     is_current is a plain bool: True when the night's sha descends from
     the latest budgets.json commit, False otherwise.
-    common_cpu should be derived only from nights passing checks 1-4 so
-    that cpu outliers are measured relative to the majority.
+    common_cpu should come from nights that pass every other check, so
+    that cpu outliers are measured relative to the nights that can count.
     A valid night has exactly NIGHTLY_REPS reps per scenario with unique IDs
     (check 2a) and a finite positive value in every rep for each ratcheted
-    metric (check 2b). Run conclusion is not checked: a completed over-budget
-    night still raises the week max.
+    metric (check 2b). Run conclusion is not checked. An over-budget value can
+    only raise the week max, and a failed scenario already shows as a failed
+    or missing rep.
     """
     # Check 1: all three scenarios must be present.
     for sc in SCENARIOS:
@@ -219,20 +220,29 @@ def split_nights(
 ) -> tuple[list[Night], list[tuple[Night, str]]]:
     """Partition nights into valid and invalid.
 
-    common_cpu is derived from nights that pass checks 1-4 only, so cpu
-    outliers are caught relative to the majority rather than a fixed value.
+    common_cpu is the most common model among nights that pass every check
+    except check 5. Nights measured before the latest budgets change get no
+    vote, because they can never count. On a tie the earliest night in
+    input order wins.
     Returns (valid_nights, [(night, reason), ...]) preserving input order.
     """
-    # First pass: find nights that pass checks 1-4 to establish common_cpu.
-    # Pass common_cpu=None to skip check 5, True to skip check 6.
-    passing_1_to_4 = [
+    # git runs only for nights that pass the cheap checks, once per sha.
+    current: dict[str, bool] = {}
+
+    def night_is_current(n: Night) -> bool:
+        if n.head_sha not in current:
+            current[n.head_sha] = is_current(n.head_sha)
+        return current[n.head_sha]
+
+    # common_cpu=None skips check 5; is_current=True skips check 6.
+    voters = [
         n for n in nights
-        if invalid_reason(n, meta, None, True) is None
+        if invalid_reason(n, meta, None, True) is None and night_is_current(n)
     ]
 
     # One vote per night. Check 1 guarantees every scenario has records.
     cpu_counts = Counter(
-        cpu for n in passing_1_to_4
+        cpu for n in voters
         if (cpu := (n.records[SCENARIOS[0]][0].get("host") or {}).get("cpu_model"))
     )
     common_cpu = cpu_counts.most_common(1)[0][0] if cpu_counts else None
@@ -240,11 +250,9 @@ def split_nights(
     valid: list[Night] = []
     invalid: list[tuple[Night, str]] = []
     for n in nights:
-        # Check 1-5 first without calling the git predicate (lazy evaluation).
         reason = invalid_reason(n, meta, common_cpu, True)
         if reason is None:
-            # Only evaluate the callable when checks 1-5 pass.
-            reason = invalid_reason(n, meta, common_cpu, is_current(n.head_sha))
+            reason = invalid_reason(n, meta, common_cpu, night_is_current(n))
         if reason is None:
             valid.append(n)
         else:
@@ -430,10 +438,10 @@ def _as_limit(v: float):
 def _round_metric(metric: str, v: float) -> float:
     """1 decimal for MB metrics, 3 significant digits for the rest."""
     if metric.endswith("_mb"):
-        return round(v, 1)
+        return _as_limit(round(v, 1))
     if v == 0:
         return 0
-    return round(v, 2 - int(math.floor(math.log10(abs(v)))))
+    return _as_limit(round(v, 2 - int(math.floor(math.log10(abs(v))))))
 
 
 def history_line(
