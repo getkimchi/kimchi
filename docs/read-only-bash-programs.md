@@ -37,6 +37,8 @@ For a bare long option, an exact `valueLong` match wins over prefix matching. Ot
 
 The no-value reading wins if the same exact name appears in both `noValueLong` and `valueLong`. The parser leaves the next token to be processed normally instead of consuming it. This conservative overlap rule prevents a later dangerous flag from being hidden as a value. It can add a prompt when the next token becomes an extra operand.
 
+Deny rules also apply after `--`. An undeclared value option can take `--` as its value, so a denied flag after it would otherwise be hidden. As a result, `rg -- --pre file` prompts. Operand counting and `check` still treat everything after `--` as operands.
+
 ## Shell expansion
 
 Permission checks parse commands with the tree-sitter bash grammar. Parse failures and unsupported syntax fail closed. A command that does not parse is never read-only, so it prompts.

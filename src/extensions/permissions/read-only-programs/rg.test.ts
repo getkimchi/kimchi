@@ -27,3 +27,20 @@ describe("rg read-only arguments", () => {
 		expect(isReadOnlyBashCommand(command)).toBe(false)
 	})
 })
+
+describe("rg flags after --", () => {
+	it.each([
+		"rg -e -- --pre=./pre.sh f",
+		"rg -g -- --pre=./pre.sh hi f",
+		"rg --regexp -- --pre=./pre.sh f",
+		"rg -e -- --pre ./pre.sh f",
+		"rg -- --pre f",
+		"rg -g -- -g -- --pre=./p f",
+	])("rejects %s", (command) => {
+		expect(isReadOnlyBashCommand(command)).toBe(false)
+	})
+
+	it.each(["rg -- -foo file"])("allows %s", (command) => {
+		expect(isReadOnlyBashCommand(command)).toBe(true)
+	})
+})

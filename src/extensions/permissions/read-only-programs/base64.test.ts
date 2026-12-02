@@ -10,3 +10,14 @@ describe("base64 read-only arguments", () => {
 		expect(isReadOnlyBashCommand(command)).toBe(false)
 	})
 })
+
+describe("base64 flags after --", () => {
+	it.each([
+		"base64 -i -- -o out",
+		"base64 -w -- -o out",
+		"base64 -b -- -o out",
+		"base64 -i -- -w -- -o out",
+	])("rejects %s", (command) => {
+		expect(isReadOnlyBashCommand(command)).toBe(false)
+	})
+})

@@ -87,14 +87,19 @@ export function hasLongOption(typed: string, name: string): boolean {
 	return typed !== "" && name.startsWith(typed)
 }
 
+function hasDeniedFlag(parsed: ParsedArgs, spec: ToolSpec): boolean {
+	const { denyShort, denyLong } = spec
+	if (denyShort && parsed.shortFlags.some((flag) => denyShort.includes(flag.letter))) return true
+	return Boolean(denyLong && parsed.longFlags.some((flag) => denyLong.some((name) => hasLongOption(flag.typed, name))))
+}
+
 export function evaluate(spec: ToolSpec, args: readonly string[]): boolean {
 	const parsed = parseArgs(args, spec)
-	const denyShort = spec.denyShort
-	if (denyShort && parsed.shortFlags.some((flag) => denyShort.includes(flag.letter))) return false
+	if (hasDeniedFlag(parsed, spec)) return false
 
-	const denyLong = spec.denyLong
-	if (denyLong && parsed.longFlags.some((flag) => denyLong.some((name) => hasLongOption(flag.typed, name)))) {
-		return false
+	// An undeclared value option may take "--" as its value, so flags after any "--" are still live.
+	for (let i = args.indexOf("--"); i !== -1; i = args.indexOf("--", i + 1)) {
+		if (hasDeniedFlag(parseArgs(args.slice(i + 1), spec), spec)) return false
 	}
 
 	if (

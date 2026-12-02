@@ -34,3 +34,9 @@ describe("fd read-only arguments", () => {
 		expect(isReadOnlyBashCommand("fd -ex")).toBe(false)
 	})
 })
+
+describe("fd flags after --", () => {
+	it.each(["fd -e -- -x rm"])("rejects %s", (command) => {
+		expect(isReadOnlyBashCommand(command)).toBe(false)
+	})
+})

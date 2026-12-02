@@ -27,3 +27,13 @@ describe("yq read-only arguments", () => {
 		expect(isReadOnlyBashCommand(command)).toBe(false)
 	})
 })
+
+describe("yq flags after --", () => {
+	it.each([
+		"yq -f -- -i '.a = 2' y.yaml",
+		"yq --front-matter -- -i x",
+		"yq --lua-prefix -- -i x",
+	])("rejects %s", (command) => {
+		expect(isReadOnlyBashCommand(command)).toBe(false)
+	})
+})

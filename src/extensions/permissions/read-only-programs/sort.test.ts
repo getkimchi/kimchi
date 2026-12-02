@@ -9,7 +9,6 @@ describe("sort read-only arguments", () => {
 		"sort -rn f",
 		"sort --random-source=/dev/urandom f",
 		"sort -to f",
-		"sort -- -o",
 	])("allows %s", (command) => {
 		expect(isReadOnlyBashCommand(command)).toBe(true)
 	})
@@ -26,6 +25,7 @@ describe("sort read-only arguments", () => {
 		"sort --compress-prog=sh f",
 		"sort f -o x",
 		"sort -t -- -o x f",
+		"sort -- -o",
 	])("rejects %s", (command) => {
 		expect(isReadOnlyBashCommand(command)).toBe(false)
 	})

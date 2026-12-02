@@ -126,6 +126,20 @@ describe("evaluate", () => {
 		expect(evaluate({ names: ["t"], audit, maxOperands: 1 }, ["in", "-c"])).toBe(false))
 	it("rejects when check returns false", () =>
 		expect(evaluate({ names: ["t"], audit, check: () => false }, [])).toBe(false))
+	it("rejects a denied short flag after -- following an undeclared value option", () =>
+		expect(evaluate({ names: ["t"], audit, denyShort: "o" }, ["-i", "--", "-o", "out"])).toBe(false))
+	it("rejects a denied long flag after --", () =>
+		expect(evaluate({ names: ["t"], audit, denyLong: ["pre"] }, ["-e", "--", "--pre=x", "f"])).toBe(false))
+	it("rejects a denied short flag after a second --", () =>
+		expect(evaluate({ names: ["t"], audit, denyShort: "o" }, ["-i", "--", "-j", "--", "-o", "out"])).toBe(false))
+	it("rejects a denied long prefix after --", () =>
+		expect(evaluate({ names: ["t"], audit, denyLong: ["pre"] }, ["--", "--pr", "f"])).toBe(false))
+	it("allows an unrelated short-looking token after --", () =>
+		expect(evaluate({ names: ["t"], audit, denyShort: "x" }, ["--", "-foo", "f"])).toBe(true))
+	it("allows a plain operand after --", () =>
+		expect(evaluate({ names: ["t"], audit, denyShort: "o" }, ["--", "plain", "f"])).toBe(true))
+	it("keeps operand counting after --", () =>
+		expect(evaluate({ names: ["t"], audit, denyShort: "o", maxOperands: 2 }, ["--", "a", "b"])).toBe(true))
 	it("rejects a denied long option after an exact no-value long option", () =>
 		expect(
 			evaluate({ names: ["t"], audit, valueLong: ["output"], noValueLong: ["output"], denyLong: ["denied"] }, [

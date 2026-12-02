@@ -47,6 +47,7 @@ describe("test read-only arguments", () => {
 		'test "${X:--v}" x*',
 		'X=-v; test "$X" x*',
 		'test "$(printf -- -v)" x*',
+		'test "$(printf -- -v)" x',
 		'[ "$X" = x? ]',
 		'test "$X" x{a,b}',
 		"test $'\\x2dv' x*",
@@ -54,11 +55,7 @@ describe("test read-only arguments", () => {
 		expect(isReadOnlyBashCommand(command)).toBe(false)
 	})
 
-	it.each([
-		'test "$X" = y',
-		'test "$(printf -- -v)" x',
-		"test -f x*",
-	])("still allows %s without a glob next to an unknown value", (command) => {
+	it.each(['test "$X" = y', "test -f x*"])("still allows %s without a glob next to an unknown value", (command) => {
 		expect(isReadOnlyBashCommand(command)).toBe(true)
 	})
 

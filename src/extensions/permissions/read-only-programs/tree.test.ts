@@ -24,3 +24,9 @@ describe("tree read-only arguments", () => {
 		expect(isReadOnlyBashCommand("tree -Iout")).toBe(false)
 	})
 })
+
+describe("tree flags after --", () => {
+	it.each(["tree -P -- -o out"])("rejects %s", (command) => {
+		expect(isReadOnlyBashCommand(command)).toBe(false)
+	})
+})
