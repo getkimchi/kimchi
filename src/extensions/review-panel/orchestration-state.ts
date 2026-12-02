@@ -15,6 +15,12 @@ export interface ReviewSetupNote {
 	note: string
 }
 
+export interface ReviewSharedSetup {
+	artifacts: string[]
+	paths: string[]
+	commands: string[]
+}
+
 export interface ReviewSetupState {
 	schema_version: typeof REVIEW_SETUP_STATE_VERSION
 	startedAt: number
@@ -66,6 +72,8 @@ export interface ReviewOrchestrationState {
 	lensesStarted: boolean
 	orchestrator: ReviewAgentSessionState
 	followUps: ReviewFollowUpState[]
+	/** Optional for compatibility with state written before shared setup. */
+	shared?: ReviewSharedSetup
 	suiteOutcome: ReviewSuiteOutcome
 	unresolvedQuestions: string[]
 	/** Optional for compatibility with state written before gap resolution reporting. */
@@ -103,6 +111,10 @@ function validAgentSession(value: unknown): value is ReviewAgentSessionState {
 		(value.sessionFile === undefined || typeof value.sessionFile === "string") &&
 		(value.error === undefined || typeof value.error === "string")
 	)
+}
+
+function validSharedSetup(value: unknown): value is ReviewSharedSetup {
+	return object(value) && ["artifacts", "paths", "commands"].every((field) => stringArray(value[field]))
 }
 
 function validFollowUp(value: unknown): value is ReviewFollowUpState {
@@ -151,7 +163,8 @@ function assertOrchestrationState(value: unknown, path: string): asserts value i
 		typeof value.lensesStarted !== "boolean" ||
 		!validAgentSession(value.orchestrator) ||
 		!Array.isArray(value.followUps) ||
-		!value.followUps.every(validFollowUp)
+		!value.followUps.every(validFollowUp) ||
+		(value.shared !== undefined && !validSharedSetup(value.shared))
 	) {
 		throw new Error(`Review orchestration state ${path} has invalid phase, execution, or agent metadata.`)
 	}

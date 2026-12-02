@@ -22,7 +22,7 @@ runner.cancelActiveReviewers(reason)
 await runner.cleanup()
 ```
 
-`prepareOrchestration` creates the pinned head checkouts before setup begins. Each `ReviewWorktree` also exposes an agent-owned `scratchDir` beside its checkout. `spawnReviewer` uses the existing bounded lease pool. Orchestrator and follow-up worktrees are separate and do not consume lens leases; follow-ups select pinned `head` or `base`. Worktree creation/removal is serialized per repository. There is no verifier spawn method.
+`prepareOrchestration` creates the pinned head checkouts before setup begins. Each `ReviewWorktree` also exposes an agent-owned `scratchDir` beside its checkout. `spawnReviewer` uses the existing bounded lease pool. Orchestrator and follow-up worktrees are separate and do not consume lens leases; the panel scheduler nevertheless places follow-ups in the same effective reviewer slot budget as lenses. Follow-ups select pinned `head` or `base`. Worktree creation/removal is serialized per repository. There is no verifier spawn method.
 
 `ReviewAgentResult` includes the ordinary `RunResult`, writer/worktree, optional structured reconciliation, session identity, and per-attempt metric. Metrics distinguish `lens`, `orchestrator`, and `follow-up`; a resumed orchestrator creates another attempt artifact against the same persisted session. `firstSubmittedAt` records the first accepted submission, not a rejected attempt. An accepted terminal reconciliation is a successful outcome: the deliberate trailing abort does not become its stop reason or error.
 
@@ -39,7 +39,7 @@ Every executing child receives the normal persona tools and standard worker perm
 
 Coordinator-owned finding/summary/reply/reconciliation submissions and orchestrator panel tools register as read-only providers so Plan can write review output without running repository code.
 
-Lens prompts deliver the orchestrator's own setup note, authorize reading/executing explicitly named shared artifacts, identify orchestrator-owned integration verification, and name the lens's scratch directory. They prohibit duplicating integration builds/full selfchecks and running the full build/test suite. They permit focused tests, reproductions, and comparison controls, request reproduction steps, require preserving every test/validation command's real exit status, and ask for environment gaps instead of competing dependency repair. Follow-ups receive the same exit-status and scratch guidance plus a setup note when one exists for their worktree. Agents do not clean their scratch directories themselves; coordinator cleanup owns that lifecycle.
+Lens and follow-up prompts deliver the coordinator's current structured shared setup (`artifacts`, `paths`, and working `commands`) automatically, authorize reading/executing explicitly named shared artifacts, and name each agent's scratch directory. Lens prompts also include the orchestrator's own setup note and identify orchestrator-owned integration verification. They prohibit duplicating integration builds/full selfchecks and running the full build/test suite. They permit focused tests, reproductions, and comparison controls, request reproduction steps, require preserving every test/validation command's real exit status, and ask for environment gaps instead of competing dependency repair. Follow-ups receive the same exit-status and scratch guidance plus a setup note when one exists for their worktree. Agents do not clean their scratch directories themselves; coordinator cleanup owns that lifecycle.
 
 ## Sessions and submissions
 
