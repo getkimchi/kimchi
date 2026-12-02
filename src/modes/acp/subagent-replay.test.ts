@@ -2,28 +2,9 @@ import type { AgentContext, ClientCapabilities, SessionNotification } from "@age
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { asSession } from "./__mocks__/fake-agent-session.js"
-import { RecordingFakeAgentSession } from "./__mocks__/recording-agent-session.js"
+import { ReplayFakeSession } from "./__mocks__/replay-agent-session.js"
 import { KimchiAcpAgent } from "./server.js"
 import { SubagentConfigReporter } from "./subagent-config.js"
-
-class ReplayFakeSession extends RecordingFakeAgentSession {
-	entries: unknown[] = []
-	failBranch = false
-
-	constructor(sessionId: string, cwd = "/workspace", parentSessionFile?: string) {
-		super(sessionId)
-		this.sessionManager.getCwd = () => cwd
-		Object.assign(this.sessionManager, {
-			getBranch: () => {
-				if (this.failBranch) throw new Error("parent recovery failed")
-				return this.entries
-			},
-			getEntries: () => this.entries,
-			getSessionFile: () => `/sessions/${sessionId}.jsonl`,
-			getHeader: () => ({ cwd, parentSession: parentSessionFile }),
-		})
-	}
-}
 
 function capabilities(agent: KimchiAcpAgent, value: ClientCapabilities | undefined): void {
 	Reflect.set(agent, "clientCapabilities", value)
