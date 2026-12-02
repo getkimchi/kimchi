@@ -8,6 +8,8 @@ Per-program rules live in `src/extensions/permissions/read-only-programs/`. The 
 
 Programs with no dangerous argument forms live in `plain.ts`. Programs with write, execution, operand, or other special rules have their own files. Git remains in `taxonomy.ts` because it has a separate subcommand-aware classifier.
 
+`htop` is not a read-only program, so it prompts. It writes `htoprc` even with `--readonly`, and it reads piped stdin as keystrokes, which can kill processes. `top` stays read-only: without a TTY it has no write or kill path.
+
 Specs use exact program names, not paths. For example, the `fd` spec also names `fdfind`, and the `bat` spec also names `batcat`.
 
 ## Union rule
