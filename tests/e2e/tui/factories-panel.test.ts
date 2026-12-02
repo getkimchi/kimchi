@@ -1,12 +1,14 @@
 import { expect, Key, test } from "@microsoft/tui-test"
-import { waitForText } from "./support/assertions.js"
+import { viewText, waitForText } from "./support/assertions.js"
 import { PROMPT_READY, runMcpKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 import { mcpToolResult } from "./support/mcp-fixture.js"
 import { chatRequests } from "./support/wire-requests.js"
 
 test.use(TUI_TEST_CONFIG)
 
-test("review a factory approval, cancel it and confirm a decline with a note", async ({ terminal }) => {
+test("switch factory workflows in place, review an approval and confirm a decline with a note", async ({
+	terminal,
+}) => {
 	const run = {
 		id: "test-run",
 		task: "TASK-7",
@@ -15,6 +17,15 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 		stage: "Team_PR-watch",
 		status: "waiting-for-approval",
 		status_enum: "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL",
+	}
+	const other = {
+		...run,
+		id: "index-run",
+		task: "TASK-3",
+		flow: "index",
+		stage: "scan",
+		status: "running",
+		status_enum: "FACTORY_RUN_STATUS_RUNNING",
 	}
 	await runMcpKimchiSession(
 		terminal,
@@ -36,7 +47,7 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 					tools: [
 						mcpToolResult(
 							"list_runs",
-							{ content: [{ type: "text", text: "One run." }], structuredContent: { runs: [run] } },
+							{ content: [], structuredContent: { runs: [run, other] } },
 							{ sort_by: "status" },
 						),
 						mcpToolResult(
@@ -47,8 +58,16 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 								structuredContent: {
 									...run,
 									need: "Review the proposal.",
+									work_stages: ["outline", run.stage, "publish"],
+									stage_progress: [
+										{ stage: "outline", state: "done", state_enum: "FACTORY_STAGE_STATE_DONE" },
+										{ stage: run.stage, state: run.status, state_enum: "FACTORY_STAGE_STATE_WAITING_FOR_APPROVAL" },
+										{ stage: "publish", state: "not-reached", state_enum: "FACTORY_STAGE_STATE_NOT_REACHED" },
+										{ stage: "handoff", state: "not-reached", state_enum: "FACTORY_STAGE_STATE_NOT_REACHED" },
+									],
 									history: [{ kind: "approval-requested", sentence: "Approval requested." }],
 									attempts: [
+										{ stage: "outline", attempt: 1, state: "done", state_enum: "FACTORY_STAGE_STATE_DONE" },
 										{
 											stage: run.stage,
 											attempt: 1,
@@ -66,6 +85,20 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 								},
 							},
 							{ run_id: run.id },
+						),
+						mcpToolResult(
+							"get_run",
+							{
+								content: [],
+								structuredContent: {
+									...other,
+									need: "",
+									allowed_actions: [],
+									work_stages: ["scan", "upload"],
+									stage_progress: [{ stage: "scan", state: "running" }],
+								},
+							},
+							{ run_id: other.id },
 						),
 						mcpToolResult(
 							"get_step",
@@ -106,9 +139,21 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 			terminal.submit("/factories")
 			await fixture.mcp.waitForEvent("tool_called", { where: { name: "list_runs" } })
 			await fixture.mcp.waitForEvent("tool_called", { where: { name: "get_run" } })
-			await waitForText(terminal, "Team_PR-watch", { full: false })
-			await waitForText(terminal, "● waiting-for-approval", { full: false })
-			trace.step("the selected run shows its configured stage and server status")
+			await waitForText(terminal, "→  Full flow", { full: false })
+			terminal.keyRight()
+			await waitForText(terminal, "Current · Waiting for approval", { full: false })
+			expect(viewText(terminal)).toContain("1 of 3 completed")
+			expect(viewText(terminal)).toContain("◇ handoff")
+			terminal.keyPress("j")
+			await waitForText(terminal, "Current · Running", { full: false })
+			expect(viewText(terminal)).toContain("index  /  TASK-3")
+			expect(viewText(terminal)).toContain("upload")
+			expect(viewText(terminal)).not.toContain("Team_PR-watch")
+			terminal.keyPress("k")
+			await waitForText(terminal, "Current · Waiting for approval", { full: false })
+			terminal.keyLeft()
+			await waitForText(terminal, "[h] History", { full: false })
+			trace.step("full flow stays open across two run switches and returns to the selected run")
 			terminal.keyPress("h")
 			await waitForText(terminal, "Approval requested.", { full: false })
 			terminal.keyEscape()
@@ -132,6 +177,8 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 			expect(fixture.mcp.eventsOfType("tool_called").map((e) => e.name)).toEqual([
 				"list_runs",
 				"get_run",
+				"get_run",
+				"get_run",
 				"get_step",
 				"get_run",
 			])
@@ -152,6 +199,8 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 			await waitForText(terminal, PROMPT_READY, { full: false })
 			expect(fixture.mcp.eventsOfType("tool_called").map((e) => e.name)).toEqual([
 				"list_runs",
+				"get_run",
+				"get_run",
 				"get_run",
 				"get_step",
 				"get_run",

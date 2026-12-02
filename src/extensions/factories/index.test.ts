@@ -16,7 +16,7 @@ it("asks for a restart when the MCP plugin is off", async () => {
 	expect(ctx.ui.custom).not.toHaveBeenCalled()
 })
 
-it("shows loading immediately, explains a missing server and disposes after the overlay closes", async () => {
+it("opens the inline menu, shows loading and cleans up after a missing-server error", async () => {
 	const pi = createExtensionApi()
 	const ctx = createCommandContext()
 	const dispose = vi.spyOn(FactoriesPanel.prototype, "dispose")
@@ -37,6 +37,7 @@ it("shows loading immediately, explains a missing server and disposes after the 
 	try {
 		factoriesExtension(pi.api, call)
 		await pi.getRegisteredCommand("factories").handler("", ctx)
+		expect(ctx.ui.custom).toHaveBeenCalledWith(expect.any(Function))
 		expect(dispose).toHaveBeenCalledOnce()
 	} finally {
 		dispose.mockRestore()

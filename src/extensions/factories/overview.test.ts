@@ -1,21 +1,21 @@
 import { stripVTControlCharacters } from "node:util"
+import { visibleWidth } from "@earendil-works/pi-tui"
 import { expect, it } from "vitest"
 import { factoryRuns } from "../__mocks__/factory-runs.js"
 import { testTheme } from "../__mocks__/theme.js"
 import { runTable } from "./list.js"
-import { overview } from "./overview.js"
+import { overview, runStages } from "./overview.js"
 
-it("colours each configured stage from its state and includes only reached outcomes", () => {
+it("summarizes the work stages and keeps terminal outcomes separate", () => {
 	const [waiting, , ended] = factoryRuns()
-	const flow = (d: typeof waiting) =>
-		overview(testTheme, d, 74).find((line) => stripVTControlCharacters(line).startsWith("Stage ")) ?? ""
-	const current = flow(waiting)
-	expect(stripVTControlCharacters(current)).toContain("● ● ● ◉ ○   Team_PR-watch")
-	expect(current).toContain(testTheme.fg("success", "●"))
-	expect(current).toContain(testTheme.fg("error", "◉"))
-	expect(current).toContain(testTheme.fg("dim", "○"))
-	expect(stripVTControlCharacters(flow(ended))).toContain("● ● ● ● ○ ◉   handoff")
-	expect(stripVTControlCharacters(flow({ ...waiting, work_stages: undefined }))).toContain("● ● ● ◉   Team_PR-watch")
+	const flow = (d: typeof waiting) => overview(testTheme, d, 160).find((line) => line.includes("Workflow")) ?? ""
+	expect(stripVTControlCharacters(flow(waiting))).toBe("Workflow  ✓─✓─✓─◉─○  Team_PR-watch")
+	expect(flow(waiting)).toContain(testTheme.fg("error", "◉"))
+	const stages = runStages(ended)
+	expect(stages.map((s) => s.name)).toEqual(ended.stage_progress?.map((s) => s.stage))
+	expect(stages.filter((s) => s.outcome).map((s) => s.name)).toEqual(["handoff", "delivered", "halt"])
+	expect(stages.filter((s) => s.current).map((s) => s.name)).toEqual(["handoff"])
+	expect(runStages({ ...ended, work_stages: undefined }).some((s) => s.outcome)).toBe(false)
 })
 
 it("uses the latest visit when the server omits stage progress", () => {
@@ -46,11 +46,32 @@ it("uses the ordered stage states even when the current stage has no visit", () 
 			{ stage: "unused-outcome", state: "not-reached", state_enum: "FACTORY_STAGE_STATE_NOT_REACHED" },
 		],
 	}
-	const strip = overview(testTheme, run, 74).find((line) => line.includes("◉")) ?? ""
-	expect(stripVTControlCharacters(strip)).toContain("● ◉   Team_PR-watch")
+	const strip = overview(testTheme, run, 120).find((line) => line.includes("◉")) ?? ""
+	expect(stripVTControlCharacters(strip)).toContain("✓─◉  Team_PR-watch")
 	expect(strip).toContain(testTheme.fg("error", "◉"))
 	const missing = overview(testTheme, { ...run, stage_progress: undefined }, 74).join("\n")
 	expect(missing).toContain(testTheme.fg("dim", "◉"))
+})
+
+it("shows the queued workflow and labels partial or missing stage information", () => {
+	const queued = factoryRuns()[6]
+	const summary = (d: typeof queued) => stripVTControlCharacters(overview(testTheme, d, 160).join("\n"))
+	expect(summary(queued)).toContain("Workflow  ○─○─○─○─○  No current stage")
+	expect(summary(queued)).not.toContain("(current)")
+	const legacy = { ...queued, work_stages: undefined, stage_progress: undefined }
+	expect(summary(legacy)).toContain("Workflow unavailable")
+	expect(summary({ ...legacy, stage: "deploy", attempts: [{ stage: "build", attempt: 1, state: "done" }] })).toContain(
+		"Known stages  ✓─◉  deploy",
+	)
+})
+
+it("preserves the current name when it is missing from progress and spans multiple lines", () => {
+	const queued = factoryRuns()[6]
+	const stage = "承認".repeat(12)
+	const lines = overview(testTheme, { ...queued, stage }, 24).map(stripVTControlCharacters)
+	expect(lines.every((line) => visibleWidth(line) <= 24)).toBe(true)
+	expect(lines.join("").replaceAll(" ", "")).toContain(stage)
+	expect(runStages({ ...queued, stage }).at(-1)).toMatchObject({ name: stage, current: true, completed: false })
 })
 
 it("keeps the submitted approval evidence separate from an earlier request or pushed commit", () => {
@@ -86,12 +107,14 @@ it("keeps the submitted approval evidence separate from an earlier request or pu
 	expect(previous).not.toContain("ccddeeff")
 })
 
-it("omits an unreached strip and a successful terminal stop, and keeps a restarted failure red", () => {
+it("keeps the workflow visible before a first visit and identifies the reached terminal outcome", () => {
 	const rows = factoryRuns()
 	const parent = overview(testTheme, rows[4], 74, rows).map(stripVTControlCharacters)
 	expect(parent).toContain("Restarted as TASK-4")
-	expect(parent.join(" ")).not.toContain("○")
+	expect(parent.join(" ")).toContain("No current stage")
+	expect(parent.join(" ")).toContain("○─○─○─○─○")
 	const ended = overview(testTheme, rows[7], 74).map(stripVTControlCharacters)
+	expect(ended.join(" ")).toContain("◉  delivered")
 	expect(ended.join(" ")).not.toContain("Flow completed")
 	expect(runTable(testTheme, rows, 4, 74)[5]).toContain(testTheme.fg("error", "●"))
 })

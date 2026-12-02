@@ -1,6 +1,6 @@
 # Factory runs
 
-Open `/factories` in the Kimchi terminal to inspect runs and answer a waiting run. The panel works without a model prompt.
+Open `/factories` to browse runs and answer a waiting run. The menu opens in the Kimchi terminal’s input area and keeps the conversation visible above it. Browsing runs uses no model turns.
 
 ## Set up the server
 
@@ -10,17 +10,27 @@ Set `directTools` to `false` to use the gateway without adding six tool schemas 
 
 If **MCP apps** is off, enable it in `/resources` and restart Kimchi. If only the server configuration changed, run `/reload`. Open `/mcp` and expand `factory` to check the six tools.
 
-## Use the panel
+## Browse the menu
 
 The server orders one page by attention, with open approvals first. **Stage** keeps the flow’s configured name. **Status** shows the server’s enum in lowercase with hyphens, including unfamiliar values.
 
-Select with **↑/↓** or **j/k**. Below the list, the selected run shows its title, what needs attention and one dot per stage. The ring marks the current stage, even when it has no recorded visit. Unvisited outcomes stay hidden. When the pinned flow is unavailable, the strip shows recorded visits. **Ctrl+R** refreshes the page and its cached details. A failed refresh leaves the previous list visible.
+Select a run with **↑/↓** or **j/k**. The **Workflow** line shows a compact stage strip and the current stage name. Press **→** to switch from **Runs** to **Full flow**. **Tab** cycles between the two views. **f** and **Enter** also open the selected run’s flow.
 
-![Run list with a pending approval selected, its request, commit and three passing checks](../assets/factories/panel-waiting.png)
+The screenshots show sample runs in the Kimchi terminal.
+
+![The factory run list with TASK-7 selected and the Runs tab active in the terminal menu.](../assets/factories/panel-waiting.png)
+
+In **Full flow**, **↑/↓** or **j/k** switches runs without closing the screen. **✓** marks a completed stage, **◉** marks the current stage, and **○** marks a stage the run has yet to reach. The current row also shows whether the stage is running, waiting for approval, or stopped. **Outcomes** lists the flow’s possible endings when the server identifies them.
+
+![Full flow for TASK-7, with three completed stages, the current approval stage highlighted and the possible outcomes below.](../assets/factories/flow-waiting.png)
+
+![The same screen on TASK-3 in an 80-column terminal. Outline is complete, build is running, and three work stages remain.](../assets/factories/panel-running.png)
+
+Long workflows open at the current stage. **PgUp/PgDn** scrolls through the rest. **Ctrl+R** refreshes the list and selected run. A failed list refresh keeps the previous list visible. **←** or **Esc** returns to **Runs** with the same run selected. A second **Esc** restores the prompt. Queued runs show their upcoming stages. When the server supplies only visits and the current stage, **Known stages** identifies the partial view.
 
 A stopped run shows the cause and any explanation from its author. **h** shows the five newest history entries, **c** opens individual checks and **v** opens a visit summary. **←/→** switches visits, **PgUp/PgDn** scrolls and **Esc** returns. An item with readable content shows a **Content ID**. Ask for that item to read an excerpt.
 
-![A failed run at 80 columns, with the originating visit and author’s explanation below the list](../assets/factories/panel-failed.png)
+![Full flow for TASK-5 with two completed stages and verify highlighted as failed.](../assets/factories/panel-failed.png)
 
 When offered, **a** opens approval, **d** decline and **r** restart. Each confirmation reads the run again. For decline and restart, **e** edits an optional note and **Enter** keeps it for review. A next-stage hint applies only with an empty note. **y** sends once after the confirmation has been displayed. **n** or **Esc** cancels.
 

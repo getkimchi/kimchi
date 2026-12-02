@@ -10,8 +10,8 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui"
 import { safePanelText } from "../../components/input-panel.js"
-import { createModalChrome } from "../../components/modal-chrome.js"
 import type { Action, Detail, FactoryClient, Run } from "./client.js"
+import { fullFlow } from "./flow.js"
 import { runList } from "./list.js"
 import { overview } from "./overview.js"
 import { visitLines } from "./results.js"
@@ -21,8 +21,6 @@ type Screen = Pick<TUI, "requestRender"> & { terminal: Pick<Terminal, "rows"> }
 
 // Wait for repeated arrow keys before reading the selected run.
 const selectionDelayMs = 150
-// Leave the harness visible around the centered overlay.
-export const overlayPercent = 92
 
 function words(error: unknown) {
 	return error instanceof Error ? safePanelText(error.message) : "The factory server could not be reached."
@@ -31,6 +29,8 @@ function words(error: unknown) {
 export class FactoriesPanel {
 	private runs: Run[] = []
 	private selected = 0
+	private showingFlow = false
+	private focusStage = false
 	private more = false
 	private detail?: Detail
 	private visit?: { index: number; lines: string[] }
@@ -89,6 +89,7 @@ export class FactoriesPanel {
 		clearTimeout(this.timer)
 		const version = ++this.selectionVersion
 		this.selected = index
+		this.focusStage = this.showingFlow
 		if (action || this.detail?.id !== this.runs[index]?.id) this.detail = undefined
 		this.section = this.visit = undefined
 		this.confirm = action
@@ -235,7 +236,19 @@ export class FactoriesPanel {
 			}
 			return
 		}
-		if (matchesKey(key, "escape") || matchesKey(key, "q")) {
+		const back = matchesKey(key, "escape") || matchesKey(key, "q")
+		const toggle = matchesKey(key, "tab") || matchesKey(key, "f")
+		const changeView = this.showingFlow
+			? toggle || back || matchesKey(key, "left")
+			: toggle || matchesKey(key, "right") || (this.runs.length > 0 && matchesKey(key, "enter"))
+		if (!this.submitting && changeView && !isKeyRepeat(key)) {
+			this.showingFlow = !this.showingFlow
+			this.focusStage = this.showingFlow
+			this.offset = this.lastOffset = 0
+			this.tui.requestRender()
+			return
+		}
+		if (back) {
 			this.dispose()
 			this.done()
 			return
@@ -251,8 +264,9 @@ export class FactoriesPanel {
 				const next = Math.max(0, Math.min(this.runs.length - 1, this.selected + direction))
 				if (next === this.selected) return
 				this.notice = ""
+				if (this.showingFlow) this.details.delete(this.runs[next].id)
 				void this.select(next, true)
-			} else if (this.detail && !isKeyRepeat(key)) {
+			} else if (!this.showingFlow && this.detail && !isKeyRepeat(key)) {
 				if (matchesKey(key, "h") && this.detail.history?.length) this.section = "history"
 				if (matchesKey(key, "c") && this.detail.pending_approval?.checks?.items.length) this.section = "checks"
 				if (this.section) {
@@ -296,41 +310,60 @@ export class FactoriesPanel {
 	render(width: number): string[] {
 		const fg = (c: Parameters<Theme["fg"]>[0], s: string) => this.theme.fg(c, s)
 		const cols = Math.max(1, width)
-		const chrome = createModalChrome(this.theme, cols)
-		const inner = chrome.contentWidth
-		const frame = (title: string, lines: string[]) =>
-			[
-				chrome.topBorder(title),
-				...lines.map((line) => chrome.measuredRow(truncateToWidth(line, inner))),
-				chrome.bottomBorder,
-			].map((line) => truncateToWidth(line, cols))
-		const height = Math.floor((this.tui.terminal.rows * overlayPercent) / 100)
+		const inner = Math.max(1, cols - 4)
+		const tab = (name: string, active: boolean) =>
+			active ? this.theme.bg("selectedBg", this.theme.bold(fg("accent", ` ${name} `))) : fg("muted", ` ${name} `)
+		const menu = (lines: string[], section?: string) => {
+			const views = section
+				? fg("muted", `›  ${section}`)
+				: `${tab("Runs", !this.showingFlow)}  ${tab("Full flow", this.showingFlow)}`
+			return [`${this.theme.bold("Factories")}    ${views}`, fg("border", "─".repeat(inner)), ...lines].map((s) =>
+				truncateToWidth(`  ${truncateToWidth(s, inner)}`, cols),
+			)
+		}
+		// Reserve part of the terminal for the transcript and session footer.
+		const height = Math.max(1, this.tui.terminal.rows - Math.max(4, Math.ceil(this.tui.terminal.rows / 4)))
 		const wrap = (lines: string[]) => lines.flatMap((line) => wrapTextWithAnsi(line, inner))
-		if (!this.runs.length && this.listProblem) return frame("Factories", wrap([this.listProblem]))
 		const d = this.detail
+		if (this.showingFlow) {
+			const messages = [this.problem, this.listProblem].filter(Boolean).map((s) => fg("error", s))
+			if (this.loading) messages.push(fg("muted", this.loading))
+			return menu(
+				fullFlow(this.theme, inner, height, this.runs, this.selected, d, messages, (lines, room, current) => {
+					if (d && !this.loading && this.focusStage) {
+						this.offset = current >= room - 1 ? current - Math.floor((room - 1) / 2) : 0
+						this.focusStage = false
+					}
+					return this.page(lines, room).lines
+				}),
+			)
+		}
+		if (!this.runs.length && this.listProblem) return menu(wrap([this.listProblem]))
 		if (d && this.visit) {
 			const { index, lines } = this.visit
-			return frame("Visit results", [
-				`${this.theme.bold(d.task)}  ·  ${index + 1} of ${d.visit_count ?? d.attempts?.length}`,
-				...this.page(wrap(lines), Math.max(2, height - 5)).lines,
-				"← →  Select visit     Esc  Back",
-			])
+			return menu(
+				[
+					`${this.theme.bold(d.task)}  ·  ${index + 1} of ${d.visit_count ?? d.attempts?.length}`,
+					...this.page(wrap(lines), Math.max(2, height - 5)).lines,
+					"← →  Select visit     Esc  Back",
+				],
+				"Visit results",
+			)
 		}
 		if (d && this.section) {
 			const history = this.section === "history"
 			const lines = history ? historyLines(d) : checkLines(this.theme, d, inner)
-			return frame(history ? "Recent history" : "Checks", [
-				this.theme.bold(d.task),
-				...this.page(wrap(lines), Math.max(2, height - 5)).lines,
-				"Esc  Back",
-			])
+			return menu(
+				[this.theme.bold(d.task), ...this.page(wrap(lines), Math.max(2, height - 5)).lines, "Esc  Back"],
+				history ? "Recent history" : "Checks",
+			)
 		}
 		if (d && this.confirm) {
 			const view = confirmation(this.theme, d, this.confirm, this.note, this.noteEditor, inner, height, (lines, room) =>
 				this.page(lines, room),
 			)
 			this.confirmationVisible = view.visible
-			return frame("Factories", view.lines)
+			return menu(view.lines, actions[this.confirm][1])
 		}
 
 		const info = d ? overview(this.theme, d, inner, this.runs) : []
@@ -353,11 +386,12 @@ export class FactoriesPanel {
 			info,
 			(lines, room) => this.page(lines, room).lines,
 		)
-		return frame("Factories", list)
+		return menu(list)
 	}
 
 	invalidate() {}
 	dispose() {
+		this.showingFlow = false
 		this.section = this.visit = undefined
 		clearTimeout(this.timer)
 		this.selectionVersion++

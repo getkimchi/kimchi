@@ -83,7 +83,7 @@ export function runList(
 		...details,
 		...keys,
 		"",
-		fg("dim", submitting ? "Esc  Close" : "↑ ↓  Select     Ctrl+R  Refresh     Esc  Close"),
+		fg("dim", submitting ? "Esc  Close" : "↑ ↓  Select     →  Full flow     Ctrl+R  Refresh     Esc  Close"),
 	)
 	return content
 }

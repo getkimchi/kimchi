@@ -19,37 +19,60 @@ export function statusCell(theme: Theme, run: Run) {
 	return `${theme.fg(group(run).color, "●")} ${run.status}`
 }
 
-function stageColor(code: string | undefined) {
-	switch (code) {
-		case "FACTORY_STAGE_STATE_RUNNING":
-			return "warning"
-		case "FACTORY_STAGE_STATE_FAILED":
-		case "FACTORY_STAGE_STATE_WAITING_FOR_APPROVAL":
-		case "FACTORY_STAGE_STATE_NEEDS_HUMAN":
-			return "error"
-		case "FACTORY_STAGE_STATE_DONE":
-			return "success"
-		default:
-			return "dim"
-	}
+const stageStates = new Map<string, [string, string, ThemeColor]>([
+	["done", ["✓", "Completed", "success"]],
+	["running", ["●", "Running", "warning"]],
+	["waiting-for-approval", ["●", "Waiting for approval", "error"]],
+	["needs-human", ["!", "Needs human", "error"]],
+	["failed", ["×", "Failed", "error"]],
+	["skipped", ["–", "Skipped", "muted"]],
+	["not-reached", ["○", "", "dim"]],
+])
+
+export function runStages(d: Detail) {
+	const progress = new Map(d.stage_progress?.map((s) => [s.stage, s]))
+	const visits = new Map(d.attempts?.map((v) => [v.stage, v]))
+	const work = new Set(d.work_stages)
+	const names = new Set([...progress.keys(), ...work, ...visits.keys(), d.stage])
+	names.delete("")
+	return Array.from(names, (name) => {
+		const record = progress.get(name) ?? visits.get(name)
+		const state =
+			record?.state_enum
+				?.replace(/^FACTORY_STAGE_STATE_/, "")
+				.toLowerCase()
+				.replaceAll("_", "-") ?? record?.state
+		const [symbol, label, color] = stageStates.get(state ?? "") ?? [
+			visits.has(name) ? "●" : "○",
+			record?.state ?? "",
+			"dim",
+		]
+		const current = name === d.stage
+		const outcome = work.size > 0 && progress.has(name) && !work.has(name)
+		return {
+			name,
+			current,
+			outcome,
+			completed: state === "done",
+			symbol: current ? "◉" : outcome && symbol === "○" ? "◇" : symbol,
+			label,
+			color,
+		}
+	})
 }
 
-function flowLine(theme: Theme, d: Detail, width: number) {
-	const visits = new Map(d.attempts?.map((v) => [v.stage, v]))
-	if (!d.stage && !visits.size) return ""
-	const stages = new Set([...(d.work_stages ?? []), ...visits.keys()])
-	if (d.stage) stages.add(d.stage)
-	const progress = d.stage_progress?.length
-		? d.stage_progress.filter((s) => stages.has(s.stage))
-		: Array.from(stages, (stage) => ({ stage, state_enum: visits.get(stage)?.state_enum }))
-	const dots = progress.map(({ stage, state_enum }) => {
-		const current = stage === d.stage
-		return theme.fg(stageColor(state_enum), current ? "◉" : visits.has(stage) ? "●" : "○")
-	})
-	const name = d.stage
-	const room = Math.max(1, width - visibleWidth(name) - 10)
-	const track = truncateToWidth(dots.join(dots.length * 2 - 1 <= room ? " " : ""), room, "…")
-	return `${theme.fg("muted", "Stage")}  ${track ? `${track}   ` : ""}${name}`
+function workflowLines(theme: Theme, d: Detail, width: number) {
+	const stages = runStages(d)
+	if (!stages.length) return wrapTextWithAnsi(theme.fg("muted", "Workflow unavailable"), width)
+	const label = d.stage_progress?.length || d.work_stages?.length ? "Workflow" : "Known stages"
+	const current = d.stage || "No current stage"
+	const track = stages
+		.filter((s) => !s.outcome || s.current)
+		.map((s) => theme.fg(s.color, s.symbol))
+		.join(theme.fg("borderMuted", "─"))
+	const room = Math.max(0, width - visibleWidth(label) - visibleWidth(current) - 4)
+	const strip = truncateToWidth(track, room, "…")
+	return wrapTextWithAnsi([theme.fg("muted", label), strip, theme.bold(current)].filter(Boolean).join("  "), width)
 }
 
 function checkSummary(checks: NonNullable<Detail["pending_approval"]>["checks"]) {
@@ -93,11 +116,10 @@ export function evidence(theme: Theme, d: Detail) {
 export function overview(theme: Theme, d: Detail, width: number, rows: Run[] = []) {
 	const title = d.title ? `${theme.fg("muted", d.task)}  ${theme.bold(d.title)}` : theme.bold(d.task)
 	const { situation, facts } = evidence(theme, d)
-	const flow = flowLine(theme, d, width)
 	const lines = [
 		...twoLines(title, width),
 		...situation.flatMap((line) => twoLines(line, width)),
-		...(flow ? [flow] : []),
+		...workflowLines(theme, d, width),
 		...facts,
 	]
 	const links: string[] = []

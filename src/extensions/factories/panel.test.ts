@@ -106,11 +106,139 @@ it("draws the configured flow solely from the selected run", async () => {
 		],
 	})
 	await f.view.refresh()
-	expect(f.text()).toContain(`● ◉ ○   ${waiting.stage}`)
-	expect(f.view.render(95).join("\n")).toContain(testTheme.fg("error", "◉"))
+	expect(f.text()).toContain(`Workflow  ✓─◉─○  ${waiting.stage}`)
+	f.view.handleInput("\r")
+	const flow = f.text()
+	expect(flow).toContain("Switch run")
+	expect(flow).not.toContain("╭")
+	expect(flow).toMatch(/✓ +finish +Completed/)
+	expect(flow).toMatch(/◉ +Team_PR-watch +Current · Waiting for approval/)
+	expect(flow).toContain("○  ship")
+	for (const key of ["a", "r", "d", "y"]) f.view.handleInput(key)
+	expect(f.get).toHaveBeenCalledOnce()
+	expect(f.answer).not.toHaveBeenCalled()
+	f.view.handleInput("\x1b")
 	f.view.handleInput("a")
 	await vi.waitFor(() => expect(f.text()).toContain("Approve TASK-1?"))
-	expect(f.text()).not.toContain("◉")
+})
+
+it("changes menu tabs with arrows and Tab, retains the selection and returns to the editor", async () => {
+	const f = fixture()
+	await f.view.refresh()
+	const tab = (name: string) => testTheme.bg("selectedBg", testTheme.bold(testTheme.fg("accent", ` ${name} `)))
+	const active = () => f.view.render(80)[0]
+	expect(active()).toContain(tab("Runs"))
+	f.view.handleInput("\x1b[C")
+	expect(active()).toContain(tab("Full flow"))
+	f.view.handleInput("j")
+	await vi.waitFor(() => expect(f.text()).toContain("Current stage  review"))
+	f.view.handleInput("\x1b[D")
+	expect(active()).toContain(tab("Runs"))
+	expect(f.text()).toContain("› TASK-2")
+	f.view.handleInput("\t")
+	expect(active()).toContain(tab("Full flow"))
+	f.view.handleInput("\x1b")
+	expect(active()).toContain(tab("Runs"))
+	f.view.handleInput("\x1b")
+	expect(f.done).toHaveBeenCalledOnce()
+})
+
+it("moves the current marker on refresh and pages through every stage of a long workflow", async () => {
+	const stages = Array.from({ length: 60 }, (_, i) => `stage-${i + 1}`)
+	const row = { ...waiting, stage: stages[39], work_stages: stages }
+	const f = fixture([row])
+	f.screen.terminal.rows = 23
+	await f.view.refresh()
+	f.view.handleInput("f")
+	expect(f.text(80)).toMatch(/◉ +stage-40 +Current/)
+	expect(f.text(80)).not.toContain("○  stage-1 ")
+	f.get.mockResolvedValueOnce({ ...row, stage: stages[6] })
+	f.view.handleInput("\x12")
+	await vi.waitFor(() => expect(f.text(80)).toContain("Current stage  stage-7"))
+	expect(f.text(80)).toMatch(/◉ +stage-7 +Current/)
+	for (let i = 0; i < 6 && !f.text(80).includes("○  stage-1 "); i++) f.view.handleInput("\x1b[5~")
+	expect(f.text(80)).toContain("○  stage-1 ")
+	expect(f.text(80)).not.toContain("○  stage-60")
+	const pages = [f.text(80)]
+	for (let i = 0; i < 60 && !pages.at(-1)?.includes("○  stage-60"); i++) {
+		f.view.handleInput("\x1b[6~")
+		pages.push(f.text(80))
+	}
+	expect(pages.join("\n")).toMatch(/◉ +stage-7 +Current/)
+	expect(pages.at(-1)).toContain("○  stage-60")
+	expect(f.get).toHaveBeenCalledTimes(2)
+})
+
+it("keeps full flow attached to the selection through late replies, failed reads and an empty refresh", async () => {
+	vi.useFakeTimers()
+	const rows = factoryRuns()
+	const f = fixture(rows)
+	await f.view.refresh()
+	f.view.handleInput("f")
+	expect(f.text()).toContain("3 of 5 completed")
+	expect(f.text()).toContain("◇ handoff")
+	let late!: (d: Detail) => void
+	f.get.mockReturnValueOnce(
+		new Promise((resolve) => {
+			late = resolve
+		}),
+	)
+	f.view.handleInput("j")
+	await vi.advanceTimersByTimeAsync(200)
+	f.view.handleInput("j")
+	expect(f.text()).toContain("Reading selected run")
+	expect(f.text()).not.toContain("3 of 5 completed")
+	await vi.advanceTimersByTimeAsync(200)
+	late(rows[1])
+	await vi.advanceTimersByTimeAsync(0)
+	expect(f.text()).toMatch(/◉ +handoff +Current · Needs human/)
+	expect(f.text()).toContain("› TASK-2")
+	f.get.mockRejectedValueOnce(new Error("Run is unavailable."))
+	f.view.handleInput("j")
+	await vi.advanceTimersByTimeAsync(200)
+	expect(f.text()).toContain("Run is unavailable.")
+	expect(f.text()).not.toContain("Outcomes")
+	f.view.handleInput("\x12")
+	await vi.advanceTimersByTimeAsync(0)
+	expect(f.text()).toMatch(/◉ +verify +Current · Failed/)
+	f.view.handleInput("\x1b")
+	expect(f.text()).toContain("› TASK-5")
+	expect(f.done).not.toHaveBeenCalled()
+	f.view.handleInput("f")
+	f.list.mockResolvedValueOnce({ runs: [] })
+	await f.view.refresh()
+	expect(f.text()).toContain("Switch run")
+	expect(f.text()).toContain("No factory runs.")
+})
+
+it("keeps long stage names readable in the single-column view and counts only completed stages", async () => {
+	const name = "承認".repeat(12)
+	const f = fixture([
+		{
+			...stopped,
+			stage: name,
+			work_stages: ["failed-stage", "skipped-stage", name],
+			stage_progress: [
+				{ stage: "failed-stage", state: "failed" },
+				{ stage: "skipped-stage", state: "skipped" },
+				{ stage: name, state: "running" },
+			],
+		},
+	])
+	await f.view.refresh()
+	f.view.handleInput("f")
+	for (const width of [25, 55, 80, 120]) expect(f.view.render(width).every((l) => visibleWidth(l) <= width)).toBe(true)
+	expect(f.text(55)).toContain("1 of 1")
+	expect(f.text(55)).toContain("0 of 3 completed")
+	expect(f.text(55)).toContain("Skipped")
+	expect(f.text(55)).toContain("Failed")
+	const folded = f
+		.text(25)
+		.split("\n")
+		.map((line) => line.trim())
+		.join("")
+		.replaceAll(" ", "")
+	expect(folded).toContain(name)
 })
 it.each([
 	["d", waiting, "decline"],
