@@ -11,11 +11,21 @@ const waiting: Detail = {
 	factory: "testOrg",
 	flow: "ship",
 	stage: "Team_PR-watch",
-	status: "waiting-for-approval",
-	status_enum: "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL",
+	status: "waiting",
+	status_enum: "FACTORY_RUN_STATUS_WAITING",
 	need: "Review the proposed change.",
-	actions: ["approve", "decline"],
-	approval: { ref: "visit-2", attempt: 2, head: "a1b2c3d4" },
+	allowed_actions: [
+		{ action: "approve", next_stage: "merge" },
+		{ action: "decline", next_stage: "revise" },
+	],
+	pending_approval: {
+		id: "visit-2",
+		stage: "Team_PR-watch",
+		head_sha: "a1b2c3d4",
+		merge_request_uri: "https://example.test/requests/2",
+		checks: { complete: true, items: [{ name: "unit", state: "passed" }] },
+	},
+	stage_progress: [{ stage: "Plan_it", state: "done", state_enum: "FACTORY_STAGE_STATE_DONE" }],
 }
 const stopped: Detail = {
 	...waiting,
@@ -24,10 +34,10 @@ const stopped: Detail = {
 	status: "failed",
 	status_enum: "FACTORY_RUN_STATUS_FAILED",
 	stage: "review",
-	approval: undefined,
-	actions: ["restart"],
+	pending_approval: undefined,
+	allowed_actions: [{ action: "restart" }],
 	need: "Review the stopped run.",
-	stop: "No reason was recorded.",
+	stop: { stage: "verify", attempt: 2, result: "checks_failed", explanation: "I stopped after the unit check failed." },
 }
 
 function fixture(rows: Detail[] = [stopped, waiting]) {
@@ -37,7 +47,7 @@ function fixture(rows: Detail[] = [stopped, waiting]) {
 		if (!row) throw new Error("Run not found")
 		return row
 	})
-	const answer = vi.fn(async (_choice: Action, _run: Detail) => ({ message: "Answer sent." }))
+	const answer = vi.fn(async (_choice: Action, _run: Detail, _note?: string) => "Recorded by the reviewer.")
 	const screen = { requestRender: vi.fn(), terminal: { rows: 40 } }
 	const done = vi.fn()
 	const view = new FactoriesPanel(screen, testTheme, { list, get, answer }, done)
@@ -45,6 +55,102 @@ function fixture(rows: Detail[] = [stopped, waiting]) {
 	return { list, get, answer, screen, view, text, done }
 }
 afterEach(() => vi.useRealTimers())
+
+it("shows the approval subject, bound checks, and configured stage progress", async () => {
+	const f = fixture([waiting])
+	await f.view.refresh()
+	for (const text of [
+		"Request  https://example.test/requests/2",
+		"Commit a1b2c3d4",
+		"complete · 1 recorded",
+		"unit · passed",
+		"Plan_it  ·  done",
+	]) {
+		expect(f.text()).toContain(text)
+	}
+	for (const [checks, label] of [
+		[undefined, "No checks were recorded"],
+		[{ complete: true, items: [] }, "complete · 0 recorded"],
+		[{ complete: false, items: [] }, "incomplete · 0 recorded"],
+	] as const) {
+		f.get.mockResolvedValueOnce({
+			...waiting,
+			pending_approval: { id: "visit-2", stage: waiting.stage, checks: checks && { ...checks, items: [] } },
+		})
+		await f.view.refresh()
+		expect(f.text()).toContain(label)
+	}
+})
+
+it.each([
+	["d", waiting, "decline"],
+	["r", stopped, "restart"],
+] as const)("edits an optional note for %s without sending on a typed shortcut", async (key, row, action) => {
+	const f = fixture([row])
+	await f.view.refresh()
+	f.view.handleInput(key)
+	await vi.waitFor(() => expect(f.text()).toContain("Edit optional note"))
+	if (action === "decline") expect(f.text()).toContain("Next stage  revise")
+	f.view.handleInput("e")
+	for (const ch of "retry") f.view.handleInput(ch)
+	expect(f.text()).not.toContain("Next stage")
+	f.view.handleInput("\r")
+	f.view.handleInput("y")
+	expect(f.answer).not.toHaveBeenCalled()
+	expect(f.text()).toContain("Note  retry")
+	expect(f.text()).not.toContain("Next stage")
+	f.view.handleInput("e")
+	f.view.handleInput("n")
+	f.view.handleInput("\x1b")
+	expect(f.text()).toContain("Note  retry")
+	f.view.handleInput("y")
+	f.view.handleInput("y")
+	expect(f.answer.mock.calls).toEqual([[action, row, "retry"]])
+})
+
+it("pages through a long approval before enabling confirmation", async () => {
+	const f = fixture([
+		{
+			...waiting,
+			pending_approval: {
+				id: "v",
+				stage: "review",
+				checks: {
+					complete: true,
+					items: Array.from({ length: 24 }, (_, i) => ({ name: `check-${i}`, state: "passed" })),
+				},
+			},
+		},
+	])
+	f.screen.terminal.rows = 20
+	await f.view.refresh()
+	f.view.handleInput("a")
+	await vi.waitFor(() => expect(f.text()).toContain("PgUp/PgDn"))
+	expect(f.text()).not.toContain("Edit optional note")
+	expect(f.text()).toContain("PgDn  Review")
+	expect(f.text()).not.toContain("Send once")
+	f.view.handleInput("y")
+	expect(f.answer).not.toHaveBeenCalled()
+	for (let i = 0; i < 5; i++) {
+		f.view.handleInput("\x1b[6~")
+		f.text()
+	}
+	expect(f.text()).toContain("check-23")
+	f.view.handleInput("y")
+	expect(f.answer).toHaveBeenCalledOnce()
+})
+
+it("shows the successor and missing authored reason, and only offers actions from the server", async () => {
+	const row = { ...stopped, allowed_actions: [], stop: { stage: "", result: "halt" }, successor_run_id: "new-run" }
+	const f = fixture([row])
+	await f.view.refresh()
+	expect(f.text()).toContain("No explanation was recorded.")
+	expect(f.text()).toContain("Successor run  new-run")
+	expect(f.text()).not.toContain("[r]")
+	f.view.handleInput("r")
+	f.view.handleInput("y")
+	expect(f.answer).not.toHaveBeenCalled()
+})
 
 it("keeps stage and status separate and sorts and colours by the enum", async () => {
 	const unknown = {
@@ -71,7 +177,7 @@ it("keeps stage and status separate and sorts and colours by the enum", async ()
 	const f = fixture([running, unknown, succeeded, stopped, waiting])
 	await f.view.refresh()
 	expect(f.text()).toMatch(/Issue +Flow +Stage +Status/)
-	expect(f.text()).toContain("Stage  Team_PR-watch     Status  ● waiting-for-approval")
+	expect(f.text()).toContain("Stage  Team_PR-watch     Status  ● waiting")
 	expect(f.text().indexOf("TASK-1")).toBeLessThan(f.text().indexOf("TASK-2"))
 	const rendered = f.view.render(95).join("\n")
 	for (const [color, status] of [
@@ -95,7 +201,9 @@ it("loads a resting selection once and refreshes the cache on Ctrl+R", async () 
 	expect(f.get.mock.calls).toEqual([[waiting.id]])
 	f.view.handleInput("j")
 	await vi.advanceTimersByTimeAsync(200)
-	expect(f.text()).toContain("No reason was recorded.")
+	expect(f.text()).toContain("Stopped at verify · attempt 2")
+	expect(f.text()).toContain("Result  checks_failed")
+	expect(f.text()).toContain("Author’s words  “I stopped after the unit check failed.”")
 	f.view.handleInput("k")
 	await vi.advanceTimersByTimeAsync(0)
 	f.view.handleInput("\x12")
@@ -130,14 +238,14 @@ it.each([
 	f.text()
 	f.view.handleInput("y")
 	f.view.handleInput("y")
-	expect(f.answer.mock.calls).toEqual([[action, row]])
-	await vi.waitFor(() => expect(f.text()).toContain("Answer sent."))
+	expect(f.answer.mock.calls).toEqual([[action, row, ""]])
+	await vi.waitFor(() => expect(f.text()).toContain("Recorded by the reviewer."))
 })
 
-it("shows the fresh attempt and sends only the reference that was confirmed", async () => {
+it("shows the fresh commit and answers only the approval that was confirmed", async () => {
 	const f = fixture([waiting])
 	await f.view.refresh()
-	const fresh = { ...waiting, approval: { ref: "new-visit", attempt: 3, head: "bbbb2222" } }
+	const fresh = { ...waiting, pending_approval: { id: "new-visit", stage: waiting.stage, head_sha: "bbbb2222" } }
 	f.get.mockResolvedValueOnce(fresh)
 	f.view.handleInput("a")
 	f.view.handleInput("y")
@@ -145,7 +253,7 @@ it("shows the fresh attempt and sends only the reference that was confirmed", as
 	expect(f.text()).not.toContain("a1b2c3d4")
 	expect(f.answer).not.toHaveBeenCalled()
 	f.view.handleInput("y")
-	expect(f.answer.mock.calls).toEqual([["approve", fresh]])
+	expect(f.answer.mock.calls).toEqual([["approve", fresh, ""]])
 })
 
 it("withdraws a stale action when a fresh read fails or stops offering it", async () => {
@@ -153,7 +261,7 @@ it("withdraws a stale action when a fresh read fails or stops offering it", asyn
 		const f = fixture([waiting])
 		await f.view.refresh()
 		if (failed) f.get.mockRejectedValueOnce(new Error("Run is unavailable."))
-		else f.get.mockResolvedValueOnce({ ...waiting, actions: [], approval: undefined })
+		else f.get.mockResolvedValueOnce({ ...waiting, allowed_actions: [], pending_approval: undefined })
 		f.view.handleInput("d")
 		await vi.waitFor(() => expect(f.text()).toContain(failed ? "Run is unavailable." : "no longer available"))
 		f.view.handleInput("y")
@@ -164,7 +272,7 @@ it("withdraws a stale action when a fresh read fails or stops offering it", asyn
 it("closes during a send without resubmitting or reading the closed panel", async () => {
 	const f = fixture([waiting])
 	await f.view.refresh()
-	let finish!: (value: { message: string }) => void
+	let finish!: (value: string) => void
 	f.answer.mockReturnValueOnce(
 		new Promise((resolve) => {
 			finish = resolve
@@ -175,7 +283,7 @@ it("closes during a send without resubmitting or reading the closed panel", asyn
 	f.view.handleInput("y")
 	f.view.handleInput("\x1b")
 	expect(f.done).toHaveBeenCalledOnce()
-	finish({ message: "Answer sent." })
+	finish("Recorded by the reviewer.")
 	await Promise.resolve()
 	expect(f.answer).toHaveBeenCalledTimes(1)
 	expect(f.get).toHaveBeenCalledTimes(2)

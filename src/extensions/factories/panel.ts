@@ -1,5 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent"
 import {
+	Input,
 	isKeyRelease,
 	isKeyRepeat,
 	matchesKey,
@@ -14,7 +15,7 @@ import type { Action, Detail, FactoryClient, Run } from "./client.js"
 type Screen = { requestRender(): void; terminal: { rows: number } }
 
 const actions = { approve: ["a", "Approve"], decline: ["d", "Decline"], restart: ["r", "Restart"] } as const
-const waitingStatus = "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL"
+const waitingStatus = "FACTORY_RUN_STATUS_WAITING"
 const attention = [waitingStatus, "FACTORY_RUN_STATUS_NEEDS_HUMAN", "FACTORY_RUN_STATUS_FAILED"]
 // Wait for repeated arrow keys before reading the selected run.
 const selectionDelayMs = 150
@@ -37,12 +38,43 @@ function words(error: unknown) {
 	return error instanceof Error ? safePanelText(error.message) : "The factory server could not be reached."
 }
 
+function offered(d: Detail) {
+	return d.allowed_actions.filter(({ action }) => action === "restart" || d.pending_approval)
+}
+
+function evidence(d: Detail) {
+	const lines: string[] = []
+	const p = d.pending_approval
+	if (p) {
+		lines.push(`Approval stage  ${p.stage}`)
+		if (p.merge_request_uri) lines.push(`Request  ${p.merge_request_uri}`)
+		if (p.head_sha) lines.push(`Commit ${p.head_sha}`)
+		if (p.checks) {
+			lines.push(`Checks  ${p.checks.complete ? "complete" : "incomplete"} · ${p.checks.items.length} recorded`)
+			for (const c of p.checks.items) lines.push(`  ${c.name} · ${c.state}${c.uri ? `  ${c.uri}` : ""}`)
+		} else lines.push("No checks were recorded for this approval.")
+	}
+	if (d.stop) {
+		const s = d.stop
+		lines.push(`Stopped at ${s.stage || "an unrecorded stage"}${s.attempt ? ` · attempt ${s.attempt}` : ""}`)
+		if (s.result) lines.push(`Result  ${s.result}`)
+		lines.push(s.explanation ? `Author’s words  “${s.explanation}”` : "No explanation was recorded.")
+	}
+	if (d.successor_run_id) lines.push(`Successor run  ${d.successor_run_id}`)
+	return lines
+}
+
 export class FactoriesPanel {
 	private runs: Run[] = []
 	private selected = 0
 	private detail?: Detail
 	private confirm?: Action
 	private confirmationVisible = false
+	private note = ""
+	private noteEditor?: Input
+	private offset = 0
+	private pageSize = 1
+	private lastOffset = 0
 	private submitting = false
 	private loading = "Reading factory runs…"
 	private notice = ""
@@ -108,6 +140,9 @@ export class FactoriesPanel {
 		this.detail = undefined
 		this.confirm = action
 		this.confirmationVisible = false
+		this.note = ""
+		this.noteEditor = undefined
+		this.offset = this.lastOffset = 0
 		this.problem = ""
 		const row = this.runs[index]
 		this.loading = action ? "Checking the current run…" : row ? "Reading selected run…" : ""
@@ -134,7 +169,7 @@ export class FactoriesPanel {
 			const d = await request
 			if (version !== this.selectionVersion) return
 			this.detail = d
-			if (this.confirm && (!d.actions.includes(this.confirm) || (this.confirm !== "restart" && !d.approval))) {
+			if (this.confirm && !offered(d).some(({ action }) => action === this.confirm)) {
 				this.confirm = undefined
 				this.notice = "This action is no longer available for the current run."
 			}
@@ -162,7 +197,7 @@ export class FactoriesPanel {
 		this.tui.requestRender()
 		let notice: string
 		try {
-			notice = (await this.client.answer(action, d)).message
+			notice = await this.client.answer(action, d, this.note)
 		} catch (error) {
 			notice = words(error)
 		}
@@ -175,11 +210,39 @@ export class FactoriesPanel {
 
 	handleInput(key: string) {
 		if (isKeyRelease(key)) return
+		if (this.noteEditor) {
+			this.noteEditor.handleInput(key)
+			this.tui.requestRender()
+			return
+		}
+		if (matchesKey(key, "pageDown") || matchesKey(key, "pageUp")) {
+			const direction = matchesKey(key, "pageDown") ? 1 : -1
+			this.offset = Math.max(0, Math.min(this.lastOffset, this.offset + direction * this.pageSize))
+			this.confirmationVisible = false
+			this.tui.requestRender()
+			return
+		}
 		if (this.confirm) {
 			if (this.detail && this.confirmationVisible && matchesKey(key, "y") && !isKeyRepeat(key))
 				void this.send(this.confirm, this.detail)
-			else if (matchesKey(key, "escape") || matchesKey(key, "n")) {
+			else if (this.detail && this.confirm !== "approve" && matchesKey(key, "e") && !isKeyRepeat(key)) {
+				const input = new Input({ prompt: "Note  " })
+				input.setValue(this.note)
+				input.focused = true
+				input.onSubmit = (value) => {
+					this.note = safePanelText(value).replaceAll("\n", " ")
+					this.noteEditor = undefined
+					this.offset = 0
+				}
+				input.onEscape = () => {
+					this.noteEditor = undefined
+				}
+				this.noteEditor = input
+				this.confirmationVisible = false
+				this.tui.requestRender()
+			} else if (matchesKey(key, "escape") || matchesKey(key, "n")) {
 				this.confirm = undefined
+				this.offset = 0
 				this.tui.requestRender()
 			}
 			return
@@ -202,13 +265,27 @@ export class FactoriesPanel {
 				this.notice = ""
 				void this.select(next, true)
 			} else if (this.detail && !isKeyRepeat(key)) {
-				const action = this.detail.actions.find((a) => matchesKey(key, actions[a][0]))
-				if (action) {
+				const offer = offered(this.detail).find(({ action }) => matchesKey(key, actions[action][0]))
+				if (offer) {
 					this.notice = ""
-					void this.select(this.selected, false, action)
+					void this.select(this.selected, false, offer.action)
 				}
 			}
 		}
+	}
+
+	private page(lines: string[], room: number) {
+		if (lines.length <= room) {
+			this.offset = this.lastOffset = 0
+			return lines
+		}
+		this.pageSize = Math.max(1, room - 1)
+		this.lastOffset = Math.max(0, lines.length - this.pageSize)
+		this.offset = Math.min(this.offset, this.lastOffset)
+		return [
+			...lines.slice(this.offset, this.offset + this.pageSize),
+			this.theme.fg("dim", `PgUp/PgDn  ${this.offset + 1}–${this.offset + this.pageSize} of ${lines.length}`),
+		]
 	}
 
 	render(width: number): string[] {
@@ -225,47 +302,62 @@ export class FactoriesPanel {
 				...lines.map((line) => chrome.measuredRow(truncateToWidth(line, inner))),
 				chrome.bottomBorder,
 			].map((line) => truncateToWidth(line, cols))
-		const footer = [border("─".repeat(inner))]
-		if (!this.runs.length && this.listProblem) return frame("Factories", wrapTextWithAnsi(this.listProblem, inner))
+		const height = Math.floor((this.tui.terminal.rows * overlayPercent) / 100)
+		const wrap = (lines: string[]) => lines.flatMap((line) => wrapTextWithAnsi(line, inner))
+		if (!this.runs.length && this.listProblem) return frame("Factories", wrap([this.listProblem]))
 		const d = this.detail
 		if (d && this.confirm) {
-			const lines = [
-				this.theme.bold(`${actions[this.confirm][1]} ${d.task}?`),
+			const action = this.confirm
+			const title = wrap([
+				this.theme.bold(`${actions[action][1]} ${d.task}?`),
 				`Run  ${safePanelText(d.id).replaceAll("\n", " ")}`,
-				`Stage  ${d.stage || "—"}     Status  ${statusCell(d)}`,
-				...(this.confirm === "restart"
-					? ["Start a new run from the beginning. This run stays in history."]
-					: [
-							d.need,
-							d.approval && `Attempt ${d.approval.attempt}`,
-							d.approval?.pull_request,
-							d.approval?.head && `Commit ${d.approval.head}`,
-						].filter((s): s is string => !!s)),
-				"",
-				"y  Send once     n / Esc  Cancel",
-			].flatMap((line) => wrapTextWithAnsi(line, inner))
-			// A buffered y cannot confirm before the person can see the target and the keys.
-			this.confirmationVisible =
-				cols >= 12 && lines.length + 2 <= Math.floor((this.tui.terminal.rows * overlayPercent) / 100)
-			return frame("Factories", this.confirmationVisible ? lines : ["Resize to confirm.", "Esc  Cancel"])
+			])
+			const position = `Stage  ${d.stage || "—"}     Status  ${statusCell(d)}`
+			const next = d.allowed_actions.find((offer) => offer.action === action)?.next_stage
+			const body = [position, ...evidence(d)]
+			if (action === "restart") body.push("Start a new run from the beginning. This run stays in history.")
+			if (next && !this.note && !this.noteEditor) body.push(`Next stage  ${next}`)
+			if (this.note && !this.noteEditor) body.push(`Note  ${this.note}`)
+			const shortcuts = (send: boolean) =>
+				wrap([
+					...(action === "approve" ? [] : ["e  Edit optional note"]),
+					`${send ? "y  Send once" : "PgDn  Review"}     n / Esc  Cancel`,
+				])
+			const keys = this.noteEditor
+				? [...this.noteEditor.render(inner), ...wrap(["Enter  Keep note     Esc  Discard edit"])]
+				: shortcuts(true)
+			const room = height - title.length - keys.length - 2
+			this.confirmationVisible = false
+			if (cols < 12 || room < 2) return frame("Factories", ["Resize to confirm.", "Esc  Cancel"])
+			const visible = this.page(wrap(body), room)
+			// A buffered y cannot confirm evidence or an edited note that has not been shown.
+			this.confirmationVisible = !this.noteEditor && this.offset === this.lastOffset
+			return frame("Factories", [
+				...title,
+				...visible,
+				...(this.noteEditor || this.confirmationVisible ? keys : shortcuts(false)),
+			])
 		}
+		const footer = [border("─".repeat(inner))]
+		const info: string[] = []
+		if (this.notice) info.push(this.notice)
+		if (this.problem) info.push(fg("error", this.problem))
+		if (this.listProblem) info.push(fg("error", this.listProblem))
 		if (d) {
-			footer.push(this.theme.bold(d.task) + (d.title ? `  ${d.title}` : ""))
-			const attempt = d.approval ? `  ·  attempt ${d.approval.attempt}` : ""
+			info.push(this.theme.bold(d.task) + (d.title ? `  ${d.title}` : ""))
 			const flow = [d.factory, d.flow].filter(Boolean).join(" / ")
-			if (flow) footer.push(fg("muted", flow))
-			footer.push(...wrapTextWithAnsi(`Stage  ${d.stage || "—"}     Status  ${statusCell(d)}${attempt}`, inner))
-			if (d.approval?.pull_request) footer.push(d.approval.pull_request)
-			if (d.stop) footer.push(...wrapTextWithAnsi(d.stop, inner))
-			footer.push(...wrapTextWithAnsi(d.need, inner))
-			if (d.actions.length && !this.submitting) {
-				footer.push("", d.actions.map((a) => `${fg("accent", `[${actions[a][0]}]`)} ${actions[a][1]}`).join("     "))
+			if (flow) info.push(fg("muted", flow))
+			info.push(`Stage  ${d.stage || "—"}     Status  ${statusCell(d)}`, d.need, ...evidence(d))
+			if (d.stage_progress?.length) {
+				info.push("Flow progress", ...d.stage_progress.map((p) => `  ${p.stage}  ·  ${p.state}`))
 			}
 		}
-		if (this.loading) footer.push(fg("muted", this.loading))
-		if (this.notice) footer.push(...wrapTextWithAnsi(this.notice, inner))
-		if (this.problem) footer.push(...wrapTextWithAnsi(fg("error", this.problem), inner))
-		if (this.listProblem) footer.push(...wrapTextWithAnsi(fg("error", this.listProblem), inner))
+		if (this.loading) info.push(fg("muted", this.loading))
+		footer.push(...this.page(wrap(info), Math.max(2, height - 11)))
+		if (d && !this.submitting) {
+			const hints = offered(d).map(({ action }) => `${fg("accent", `[${actions[action][0]}]`)} ${actions[action][1]}`)
+			if (hints.length) footer.push(hints.join("     "))
+		}
 		footer.push(
 			"",
 			fg(

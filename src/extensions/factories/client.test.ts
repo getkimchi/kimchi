@@ -14,15 +14,17 @@ const row = {
 const selected: Detail = {
 	...row,
 	need: "Review this attempt.",
-	actions: ["approve", "decline"],
-	approval: { ref: "visit-2", attempt: 2 },
+	allowed_actions: [{ action: "approve" }, { action: "decline", next_stage: "Plan_it" }],
+	pending_approval: { id: "visit-2", stage: row.stage },
 }
 function reply(structuredContent: unknown) {
 	return { content: [], details: { mcpResult: { structuredContent } } }
 }
 describe("factory client", () => {
 	it("shows the run and its known actions when the server adds an action", async () => {
-		const call = vi.fn().mockResolvedValue(reply({ ...selected, actions: ["approve", "pause", "decline"] }))
+		const call = vi
+			.fn()
+			.mockResolvedValue(reply({ ...selected, allowed_actions: [...selected.allowed_actions, { action: "pause" }] }))
 		expect(await factoryClient(call, createCommandContext()).get(selected.id)).toEqual(selected)
 	})
 	it("routes reads to the configured server and preserves unknown enums and configured stage names", async () => {
@@ -42,15 +44,50 @@ describe("factory client", () => {
 		"approve",
 		"decline",
 		"restart",
-	] as const)("sends %s once with only its required arguments", async (choice) => {
-		const execute = vi.fn().mockResolvedValue(reply({ message: "Request received." }))
-		await factoryClient(execute, createCommandContext()).answer(choice, selected)
-		expect(execute).toHaveBeenCalledTimes(1)
-		expect(execute.mock.calls[0].slice(1)).toEqual([
-			"factory",
-			`${choice}_run`,
-			{ run_id: row.id, ...(choice === "restart" ? {} : { approval: "visit-2" }) },
+	] as const)("sends %s once and displays only what was recorded", async (choice) => {
+		const receipt =
+			choice === "restart"
+				? { run_id: row.id, successor_run_id: "new-id", already_restarted: false }
+				: {
+						run_id: row.id,
+						answer: {
+							decision: choice,
+							answered_by: "reviewer",
+							answer_time: "2030-01-02T03:04:05Z",
+							note: "recorded note",
+						},
+					}
+		const execute = vi.fn().mockResolvedValue(reply(receipt))
+		const result = await factoryClient(execute, createCommandContext()).answer(choice, selected, "entered note")
+		expect(result).toBe(
+			choice === "restart"
+				? "Restarted as new-id."
+				: `Recorded ${choice} by reviewer at 2030-01-02T03:04:05Z. Note: recorded note`,
+		)
+		expect(execute.mock.calls.map((call) => call.slice(1))).toEqual([
+			[
+				"factory",
+				`${choice}_run`,
+				{ run_id: row.id, note: "entered note", ...(choice === "restart" ? {} : { approval_id: "visit-2" }) },
+			],
 		])
+	})
+	it("shows an existing successor and refuses unrelated or incomplete receipts", async () => {
+		const good = { run_id: row.id, successor_run_id: "new-id", already_restarted: true }
+		const execute = vi
+			.fn()
+			.mockResolvedValueOnce(reply(good))
+			.mockResolvedValueOnce(reply({ ...good, run_id: "other" }))
+			.mockResolvedValueOnce(
+				reply({ run_id: row.id, answer: { decision: "approve", answered_by: "reviewer", answer_time: "now" } }),
+			)
+			.mockResolvedValueOnce(reply({ message: "Submitted" }))
+		const client = factoryClient(execute, createCommandContext())
+		expect(await client.answer("restart", selected)).toBe("Already restarted as new-id.")
+		expect(execute.mock.calls[0].at(-1)).toEqual({ run_id: row.id })
+		await expect(client.answer("restart", selected)).rejects.toThrow("verify its successor")
+		await expect(client.answer("decline", selected)).rejects.toThrow("verify its recorded answer")
+		await expect(client.answer("approve", selected)).rejects.toThrow("unreadable result")
 	})
 	it("keeps the backend refusal and the harness policy explanation", async () => {
 		const execute = vi
@@ -83,7 +120,9 @@ describe("factory client", () => {
 		await expect(client.list()).rejects.toThrow(setupMessage)
 		await expect(client.list()).rejects.toThrow("unreadable result")
 		await expect(client.list()).rejects.toThrow("output limit")
-		expect(() => client.answer("approve", { ...selected, approval: undefined })).toThrow("Read the current approval")
+		await expect(client.answer("approve", { ...selected, pending_approval: undefined })).rejects.toThrow(
+			"Read the current approval",
+		)
 		expect(execute).toHaveBeenCalledTimes(4)
 	})
 })

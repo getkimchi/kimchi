@@ -14,9 +14,9 @@ If **MCP apps** is off, enable it in `/resources` and restart Kimchi. If only th
 
 The list puts approvals, runs needing a person and failures first. **Stage** keeps the flow’s configured name. **Status** shows the server’s enum in lowercase with hyphens, including unfamiliar values.
 
-- Select with ↑/↓ or j/k. The panel reads details when the selection rests and caches them for browsing. **Ctrl+R** refreshes.
-- **a** opens approval, **d** opens decline and **r** opens restart when offered. Each opens with a fresh read of the selected run. Check the run and its attempt or restart effect. **y** sends once. **n** or **Esc** cancels the confirmation.
-- **Esc** closes the list, including while a confirmed request is in flight. Once sent, the request continues. The open panel shows the server’s reply and reads the run again for the outcome. Restart requests a new run from the beginning and preserves the original.
+- Select with ↑/↓ or j/k. The panel reads details when the selection rests and caches them for browsing. A waiting run shows the request, commit and checks the server recorded. A stopped run shows the stage, result and the author’s explanation when available. **PgUp/PgDn** scrolls details. **Ctrl+R** refreshes.
+- **a** opens approval, **d** decline and **r** restart when the server offers them. Each opens with a fresh read. Check the approval subject or restart effect. For decline and restart, **e** edits an optional note and **Enter** keeps it for review. A next-stage hint applies only with an empty note. **y** sends once after the confirmation has been displayed. **n** or **Esc** cancels.
+- The receipt shows the recorded decision, person, time and returned note, or the successor run ID. Restart starts a new run from the beginning and preserves the original. The panel displays refusals and refreshes the selected run after a reply. **Esc** can close the list while a confirmed request is in flight.
 
 ## How it works
 
