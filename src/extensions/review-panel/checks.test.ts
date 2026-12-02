@@ -68,8 +68,8 @@ describe("review completion derivation", () => {
 			reviewers_failed: 1,
 			time_limit_reached: true,
 		})
-		expect(formatReviewChecks(suite("full"), current)).toBe(
-			"Relevant tests ran · review incomplete: 3 of 5 lenses finished",
+		expect(formatReviewChecks(suite("full"), current, false, true)).toBe(
+			"Relevant tests ran · Stopped at the time limit: 3 of 5 reviewers finished; some areas may not have been checked.",
 		)
 	})
 })

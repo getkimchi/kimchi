@@ -206,7 +206,7 @@ function orchestratorActivity(toolName: string): ReviewOrchestratorActivity {
 			return "starting follow-up"
 		case "wait_for_results":
 		case "wait_for_lenses":
-			return "waiting for lenses"
+			return "waiting for reviewers"
 		case "submit_reconciliation":
 			return "submitting findings"
 		default:
@@ -952,7 +952,10 @@ class OrchestrationDriver {
 			)
 			.map((lens) => lens.id)
 		const followUps = this.options.orchestration.orchestrationState.followUps
-			.filter((followUp) => followUp.status === "running" || !this.publishedResults.has(followUp.id))
+			.filter(
+				(followUp) =>
+					followUp.status === "queued" || followUp.status === "running" || !this.publishedResults.has(followUp.id),
+			)
 			.map((followUp) => followUp.id)
 		return [...lenses, ...followUps]
 	}
@@ -1007,13 +1010,20 @@ class OrchestrationDriver {
 		await this.options.orchestration.updateOrchestration((current) => {
 			current.phase = "follow-ups"
 			if (shared) current.shared = shared
-			current.followUps.push({ id, prompt, revision, status: "running", worktreePath: "" })
+			current.followUps.push({ id, prompt, revision, status: "queued", worktreePath: "" })
 		})
 		this.slotQueue.push({ kind: "follow-up", id, prompt, revision, shared: effectiveShared })
 		this.pumpSlots()
 		this.activity = "starting follow-up"
 		this.reportOrchestration("reviewing")
 		return { accepted: true, status: "queued", id, revision }
+	}
+
+	private async markFollowUpRunning(id: string): Promise<void> {
+		await this.options.orchestration.updateOrchestration((current) => {
+			const followUp = current.followUps.find((entry) => entry.id === id)
+			if (followUp?.status === "queued") followUp.status = "running"
+		})
 	}
 
 	private async runFollowUp(
@@ -1027,6 +1037,7 @@ class OrchestrationDriver {
 		if (this.reserveStarted) failure = new Error("The reconciliation reserve began before this follow-up launched.")
 		else {
 			try {
+				await this.markFollowUpRunning(id)
 				const worktree = await this.options.runner.worktrees.getWorktree(id, { kind: "follow-up", revision })
 				await this.options.orchestration.updateOrchestration((current) => {
 					const followUp = current.followUps.find((entry) => entry.id === id)
@@ -1245,7 +1256,7 @@ class OrchestrationDriver {
 			}
 			await this.options.orchestration.updateOrchestration((state) => {
 				for (const followUp of state.followUps) {
-					if (queuedFollowUps.has(followUp.id) && followUp.status === "running") {
+					if (queuedFollowUps.has(followUp.id) && (followUp.status === "queued" || followUp.status === "running")) {
 						followUp.status = "cancelled"
 						followUp.error = "The reconciliation reserve began before this follow-up launched."
 					}

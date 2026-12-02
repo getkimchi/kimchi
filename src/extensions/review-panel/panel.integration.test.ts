@@ -635,12 +635,12 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 					const onToolActivity = options.onToolActivity
 					options.onToolActivity = (event) => {
 						onToolActivity?.(event)
-						if (injected || event.toolName !== "wait_for_lenses" || event.status !== "completed") return
+						if (injected || event.toolName !== "wait_for_results" || event.status !== "completed") return
 						injected = true
 						hints.push(activity.at(-1)?.activity)
 						onToolActivity?.({ toolName: "bash", toolCallId: "current-bash", status: "in_progress" })
 						hints.push(activity.at(-1)?.activity)
-						onToolActivity?.({ toolName: "wait_for_lenses", toolCallId: "stale-wait", status: "completed" })
+						onToolActivity?.({ toolName: "wait_for_results", toolCallId: "stale-wait", status: "completed" })
 						hints.push(activity.at(-1)?.activity)
 						onToolActivity?.({ toolName: "bash", toolCallId: "current-bash", status: "completed" })
 						hints.push(activity.at(-1)?.activity)
@@ -1409,7 +1409,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(
 			activity.some(
 				(update) =>
-					update.activity === "follow-up running" && update.followUps.some((followUp) => followUp.status === "running"),
+					update.activity === "starting follow-up" && update.followUps.some((followUp) => followUp.status === "queued"),
 			),
 		).toBe(true)
 		for (const followUp of orchestration?.followUps ?? []) {

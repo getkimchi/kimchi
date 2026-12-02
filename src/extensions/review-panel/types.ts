@@ -143,7 +143,7 @@ export interface ReviewPanelProgress {
 
 export interface ReviewFollowUpProgress {
 	id: string
-	status: "running" | "submitted" | "failed" | "cancelled"
+	status: "queued" | "running" | "submitted" | "failed" | "cancelled"
 	candidateCount: number
 }
 
@@ -152,7 +152,7 @@ export type ReviewOrchestratorActivity =
 	| "running commands"
 	| "starting follow-up"
 	| "follow-up running"
-	| "waiting for lenses"
+	| "waiting for reviewers"
 	| "submitting findings"
 	| "checking findings"
 	| "reviewing findings"

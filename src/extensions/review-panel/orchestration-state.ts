@@ -59,7 +59,9 @@ export interface ReviewAgentSessionState {
 const REVIEW_FOLLOW_UP_REVISIONS = ["head", "base"] as const
 type ReviewFollowUpRevision = (typeof REVIEW_FOLLOW_UP_REVISIONS)[number]
 
-export interface ReviewFollowUpState extends ReviewAgentSessionState {
+export interface ReviewFollowUpState extends Omit<ReviewAgentSessionState, "status"> {
+	/** Queued work belongs to the slot queue; pending older resumes may say running. */
+	status: ReviewAgentSessionStatus | "queued"
 	prompt: string
 	revision: ReviewFollowUpRevision
 }

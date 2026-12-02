@@ -80,7 +80,8 @@ function exitCode(failure: GitProcessError | undefined): number {
 
 /** Turn a failed result back into the error that permissive callers must not mistake for absence. */
 export function gitResultError(args: readonly string[], result: GitResult, lazyFetch?: boolean): Error {
-	const diagnostic = sanitizeGitStderr(result.stderr) || sanitizeGitStderr(result.failure?.message ?? "") || "unknown Git failure"
+	const diagnostic =
+		sanitizeGitStderr(result.stderr) || sanitizeGitStderr(result.failure?.message ?? "") || "unknown Git failure"
 	const detail = result.timedOut ? `Git command timed out. ${diagnostic}` : diagnostic
 	if (!lazyFetchAllowed(lazyFetch) && missingObjectOutput(detail)) {
 		return new ReviewTargetError(

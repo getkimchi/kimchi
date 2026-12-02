@@ -25,9 +25,15 @@ export function reviewChecksPresentation(
 	outcome: ReviewSuiteOutcome | undefined,
 	coverage: ReviewCoverage,
 	staticReview = false,
+	timeLimitReached = false,
 ): ReviewChecksPresentation {
 	const checks = reviewChecksForOutcome(outcome, staticReview)
 	const incomplete = coverage.status === "partial" || coverage.unfinished_lenses.length > 0
+	const incompleteCoverage = timeLimitReached
+		? `Stopped at the time limit: ${coverage.submitted_lenses} of ${coverage.selected_lenses} reviewers finished; some areas may not have been checked.`
+		: coverage.failed_lenses > 0
+			? `${coverage.failed_lenses} of ${coverage.selected_lenses} reviewers failed; some areas may not have been checked.`
+			: `${coverage.submitted_lenses} of ${coverage.selected_lenses} reviewers finished; some areas may not have been checked.`
 	return {
 		text:
 			checks.status === "static"
@@ -38,11 +44,7 @@ export function reviewChecksPresentation(
 						? `Some relevant tests didn't run: ${checks.reason ?? ""}`
 						: `Relevant tests didn't run: ${checks.reason ?? ""}`,
 		tone: checks.status === "static" ? "muted" : checks.status === "ran" ? "normal" : "warning",
-		...(incomplete
-			? {
-					incompleteCoverage: `review incomplete: ${coverage.submitted_lenses} of ${coverage.selected_lenses} lenses finished`,
-				}
-			: {}),
+		...(incomplete && incompleteCoverage ? { incompleteCoverage } : {}),
 	}
 }
 
@@ -50,8 +52,9 @@ export function formatReviewChecks(
 	outcome: ReviewSuiteOutcome | undefined,
 	coverage: ReviewCoverage,
 	staticReview = false,
+	timeLimitReached = false,
 ): string {
-	const presentation = reviewChecksPresentation(outcome, coverage, staticReview)
+	const presentation = reviewChecksPresentation(outcome, coverage, staticReview, timeLimitReached)
 	return presentation.incompleteCoverage
 		? `${presentation.text} · ${presentation.incompleteCoverage}`
 		: presentation.text

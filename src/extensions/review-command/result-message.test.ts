@@ -73,6 +73,10 @@ function compactText(value: string): string {
 	return stripTerminalSequences(value).replace(/\s+/g, "")
 }
 
+function snapshotOutput(value: string): string {
+	return stripTerminalSequences(value).replace(/[ \t]+$/gm, "")
+}
+
 function round6Details(): ReviewResultDetails {
 	const priorities = [
 		...Array.from({ length: 3 }, () => "P1" as const),
@@ -154,7 +158,7 @@ describe("Round 8 display behavior", () => {
 		["full", "complete", "Relevant tests ran"],
 		["partial", "complete", "Some relevant tests didn't run: Fixture note."],
 		["not_run", "complete", "Relevant tests didn't run: Fixture note."],
-		["full", "partial", "Relevant tests ran · review incomplete: 1 of 2 lenses finished"],
+		["full", "partial", "Relevant tests ran · 1 of 2 reviewers finished; some areas may not have been checked."],
 	] as const)("formats Checks for %s and %s coverage", (status, coverageStatus, expected) => {
 		const coverage = details().coverage
 		expect(
@@ -232,26 +236,26 @@ describe("Round 6 result snapshots", () => {
 		it(`renders the 11-finding collapsed result at width ${width}`, () => {
 			const rows = renderReviewResultLines(round6Details(), testTheme, width, false, 1)
 			expect(rows.every((row) => visibleWidth(stripTerminalSequences(row)) <= width)).toBe(true)
-			expect(stripTerminalSequences(rows.join("\n"))).toMatchSnapshot()
+			expect(snapshotOutput(rows.join("\n"))).toMatchSnapshot()
 		})
 
 		it(`renders the 11-finding expanded result at width ${width}`, () => {
 			const rows = renderReviewResultLines(round6Details(), testTheme, width, true, 1)
 			expect(rows.every((row) => visibleWidth(stripTerminalSequences(row)) <= width)).toBe(true)
-			expect(stripTerminalSequences(rows.join("\n"))).toMatchSnapshot()
+			expect(snapshotOutput(rows.join("\n"))).toMatchSnapshot()
 		})
 	}
 
 	it("renders a long expanded finding with safe paths and inline commands at width 160", () => {
 		const rows = renderReviewResultLines(round8LongFindingDetails(), testTheme, 160, true, 1)
 		expect(rows.every((row) => visibleWidth(stripTerminalSequences(row)) <= 160)).toBe(true)
-		expect(stripTerminalSequences(rows.join("\n"))).toMatchSnapshot()
+		expect(snapshotOutput(rows.join("\n"))).toMatchSnapshot()
 	})
 
 	it("renders a P3-only result with minor verdict semantics", () => {
 		const rows = renderReviewResultLines(round6P3Details(), testTheme, 100, false, 1)
 		expect(rows.every((row) => visibleWidth(stripTerminalSequences(row)) <= 100)).toBe(true)
-		expect(stripTerminalSequences(rows.join("\n"))).toMatchSnapshot()
+		expect(snapshotOutput(rows.join("\n"))).toMatchSnapshot()
 	})
 })
 
@@ -292,17 +296,17 @@ describe("review Markdown structure", () => {
 		const partial = details({
 			coverage: { ...details().coverage, status: "partial", unfinished_lenses: ["spec"], submitted_lenses: 1 },
 		})
-		expect(buildReviewResultMarkdown(partial, false)).toContain("## ▲ Review incomplete · no findings")
+		expect(buildReviewResultMarkdown(partial, false)).toContain("## ▲ 1 of 2 reviewers finished · no findings")
 		expect(buildReviewResultMarkdown(partial, false)).toContain(
-			"**Checks:** Relevant tests didn't run: No focused checks were selected · review incomplete: 1 of 2 lenses finished",
+			"**Checks:** Relevant tests didn't run: No focused checks were selected · 1 of 2 reviewers finished; some areas may not have been checked.",
 		)
 		const failed = details({
 			coverage: { ...details().coverage, status: "partial", unfinished_lenses: ["spec"], submitted_lenses: 0 },
 		})
 		const markdown = buildReviewResultMarkdown(failed, false)
-		expect(markdown).toContain("## ✖ Review failed · no findings")
+		expect(markdown).toContain("## ✖ Review could not be completed · no findings")
 		expect(markdown).toContain(
-			"**Checks:** Relevant tests didn't run: No focused checks were selected · review incomplete: 0 of 2 lenses finished",
+			"**Checks:** Relevant tests didn't run: No focused checks were selected · 0 of 2 reviewers finished; some areas may not have been checked.",
 		)
 		expect(markdown).not.toContain("accepted candidate")
 		expect(markdown).not.toContain("Priority counts:")
@@ -511,8 +515,10 @@ describe("review result terminal presentation", () => {
 		})
 		const partialOutput = renderReviewResultLines(partial, testTheme, 100, false, 1).join("\n")
 		expect(partialOutput).toContain(testTheme.fg("warning", "Relevant tests didn't run: No command ran."))
-		expect(partialOutput).toContain(" · review incomplete:")
-		expect(partialOutput).toContain(testTheme.bold(testTheme.fg("error", "incomplete")))
+		expect(stripTerminalSequences(partialOutput).replace(/\s+/g, " ")).toContain(
+			"1 of 2 reviewers finished; some areas may not have been checked.",
+		)
+		expect(partialOutput).toContain(testTheme.bold(testTheme.fg("error", "1 of 2 reviewers finished")))
 		expect(partialOutput).not.toContain("not fully verified")
 
 		const staticOutput = renderReviewResultLines(details({ staticReview: true }), testTheme, 100, false, 1).join("\n")

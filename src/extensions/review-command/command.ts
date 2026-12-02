@@ -45,8 +45,17 @@ import {
 	readReviewManifest,
 } from "./manifest.js"
 import { reviewPermissionModeRequest, selectExecutingReviewPermissionMode } from "./permission-mode.js"
-import { mountReviewProgressComponent, type ReviewProgressModel, stopReviewProgressAnimation } from "./progress-widget.js"
-import { REVIEW_RESULT_CUSTOM_TYPE, type ReviewResultInput, renderReviewResult, reviewResultDetails } from "./result-message.js"
+import {
+	mountReviewProgressComponent,
+	type ReviewProgressModel,
+	stopReviewProgressAnimation,
+} from "./progress-widget.js"
+import {
+	REVIEW_RESULT_CUSTOM_TYPE,
+	type ReviewResultInput,
+	renderReviewResult,
+	reviewResultDetails,
+} from "./result-message.js"
 import { createLocalReviewRunDirectory, reviewOwnedDirectories } from "./run-directory.js"
 import {
 	configureReviewPrintStream,
@@ -165,8 +174,8 @@ function reviewResultSummary(
 		`Review ${coverage.status}: ${result.findings.length} final finding${result.findings.length === 1 ? "" : "s"}.`,
 		...(execution === "static" ? ["Static review: no repository code was run."] : []),
 		coverage.unfinished_lenses.length
-			? `Partial coverage; unfinished lenses: ${coverage.unfinished_lenses.join(", ")}.`
-			: "Complete review coverage.",
+			? `Reviewer coverage deferred; unfinished reviewers: ${coverage.unfinished_lenses.join(", ")}.`
+			: "Complete reviewer coverage.",
 	]
 }
 
@@ -204,11 +213,11 @@ function nonTuiReporter(
 		},
 		selection(selection) {
 			if (!visible) return
-			selectionLines = [`Lenses: ${selection.lenses.length}; concurrency ${selection.slotCount}`]
+			selectionLines = [`Reviewers: ${selection.lenses.length}; concurrency ${selection.slotCount}`]
 			notify(
 				ctx,
 				[
-					"Review lenses:",
+					"Reviewers:",
 					...selection.lenses.map((lens) => `${lens.id} (${lens.reasons.join("; ")})`),
 					`Effective concurrency: ${selection.slotCount}`,
 				].join("\n"),

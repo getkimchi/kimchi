@@ -28,6 +28,7 @@ export interface ReviewResultDetails {
 	reviewSummary?: string
 	reviewed?: string
 	suiteOutcome?: ReviewSuiteOutcome
+	timeLimitReached?: boolean
 	unresolvedEnvironmentGapCount?: number
 	staticReview?: boolean
 	reviewPaths?: ReviewPresentationPaths
@@ -58,6 +59,7 @@ export function reviewResultDetails(
 		...(result.summary?.environment_gaps
 			? { unresolvedEnvironmentGapCount: result.summary.environment_gaps.length }
 			: {}),
+		...(result.summary?.completion ? { timeLimitReached: result.summary.completion.time_limit_reached } : {}),
 		staticReview: execution === "static",
 		...(result.reviewPaths ? { reviewPaths: result.reviewPaths } : {}),
 		...(cwd ? { cwd } : {}),
@@ -90,8 +92,8 @@ function summaryLine(details: ReviewResultDetails): string {
 	const findingLabel = total === 0 ? "no findings" : `${total} finding${total === 1 ? "" : "s"}`
 	if (details.coverage.status === "partial" || details.coverage.unfinished_lenses.length > 0) {
 		return details.coverage.submitted_lenses === 0
-			? `✖ Review failed · ${findingLabel}`
-			: `▲ Review incomplete · ${findingLabel}`
+			? `✖ Review could not be completed · ${findingLabel}`
+			: `▲ ${details.coverage.submitted_lenses} of ${details.coverage.selected_lenses} reviewers finished · ${findingLabel}`
 	}
 	return `✔ Review done · ${findingLabel}`
 }
@@ -289,6 +291,7 @@ function checksValue(details: ReviewResultDetails, summary: ReviewSummaryPresent
 		details.suiteOutcome ?? summarySuiteOutcome(summary),
 		details.coverage,
 		details.staticReview,
+		details.timeLimitReached,
 	)
 }
 
@@ -530,7 +533,10 @@ function renderResultText(
 	}
 	const headlineStyle = (text: string) => {
 		if (complete) return bold(text)
-		const status = details.coverage.submitted_lenses === 0 ? "failed" : "incomplete"
+		const status =
+			details.coverage.submitted_lenses === 0
+				? "could not be completed"
+				: `${details.coverage.submitted_lenses} of ${details.coverage.selected_lenses} reviewers finished`
 		const start = text.indexOf(status)
 		if (start < 0) return bold(text)
 		return `${bold(text.slice(0, start))}${bold(statusStyle(status, status))}${bold(text.slice(start + status.length))}`
@@ -575,18 +581,14 @@ function renderResultText(
 		details.suiteOutcome ?? summarySuiteOutcome(summary),
 		details.coverage,
 		details.staticReview,
+		details.timeLimitReached,
 	)
-	pushLabelled(
-		"Checks:",
-		checks.text,
-		(text) => {
-			const stateText =
-				checks.tone === "muted" ? dim(text) : checks.tone === "warning" ? (theme?.fg("warning", text) ?? text) : text
-			const incomplete = checks.incompleteCoverage ? ` · ${checks.incompleteCoverage}` : ""
-			return `${stateText}${incomplete ? (theme?.fg("warning", incomplete) ?? incomplete) : ""}`
-		},
-		1,
-	)
+	pushLabelled("Checks:", checks.text, (text) => {
+		const stateText =
+			checks.tone === "muted" ? dim(text) : checks.tone === "warning" ? (theme?.fg("warning", text) ?? text) : text
+		const incomplete = checks.incompleteCoverage ? ` · ${checks.incompleteCoverage}` : ""
+		return `${stateText}${incomplete ? (theme?.fg("warning", incomplete) ?? incomplete) : ""}`
+	})
 
 	let previousPriority: Priority | undefined
 	let number = 0

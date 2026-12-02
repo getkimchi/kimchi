@@ -86,7 +86,7 @@ describe("provider command trust", () => {
 			"This contribution comes from a fork. Run repository code while reviewing this exact change?",
 		)
 		expect(choices).toEqual([...REVIEW_TRUST_CHOICES])
-		expect(executions).toEqual([false])
+		expect(executions).toEqual([true])
 	})
 
 	it("uses only the sanitized URL and pinned SHA, never provider title text, in the trust decision", async () => {
@@ -108,7 +108,7 @@ describe("provider command trust", () => {
 
 	it("announces and stops without a run when a fork trust prompt is cancelled", async () => {
 		const { ctx, dependencies, executions, root } = commandContext()
-		ctx.ui.select = vi.fn(async () => REVIEW_TRUST_CHOICES[2])
+		ctx.ui.select = vi.fn(async () => REVIEW_TRUST_CHOICES[3])
 		const { api } = createExtensionApi()
 
 		await runReviewCommand(FORK_URL, ctx, api, { dependencies })

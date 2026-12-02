@@ -348,8 +348,8 @@ async function summaryBody(
 	const prioritySummary = `Priority counts: ${priorities || "none"}.`
 	const base =
 		coverage.status === "complete"
-			? `Coverage: complete. All ${coverage.selected_lenses} selected lenses submitted; ${findings} ${prioritySummary}`
-			: `Coverage: partial. Unfinished lenses: ${coverage.unfinished_lenses.join(", ")}. ${coverage.submitted_lenses}/${coverage.selected_lenses} selected lenses submitted; ${findings} ${prioritySummary}`
+			? `Coverage: complete. All ${coverage.selected_lenses} selected reviewers submitted; ${findings} ${prioritySummary}`
+			: `Coverage: partial. Unfinished reviewers: ${coverage.unfinished_lenses.join(", ")}. ${coverage.submitted_lenses}/${coverage.selected_lenses} selected reviewers submitted; ${findings} ${prioritySummary}`
 	const [setup, orchestration] = await Promise.all([
 		readReviewSetupState(store.state.outputDir),
 		readReviewOrchestrationState(store.state.outputDir),
@@ -411,10 +411,12 @@ async function summaryBody(
 	const fullGapParts: string[] = []
 	if (merged.size > 0) {
 		fullGapParts.push("Environment gaps:")
-		for (const gap of merged.values()) fullGapParts.push(`- ${gap.text} ${gap.resolved ? "[resolved]" : "[unresolved]"}`)
+		for (const gap of merged.values())
+			fullGapParts.push(`- ${gap.text} ${gap.resolved ? "[resolved]" : "[unresolved]"}`)
 	}
 	const fullBody = withoutNul(compose(fullGapParts))
-	if (Buffer.byteLength(fullBody, "utf8") <= MAX_SUMMARY_BODY_BYTES) return replaceReviewPaths(fullBody, presentationPaths)
+	if (Buffer.byteLength(fullBody, "utf8") <= MAX_SUMMARY_BODY_BYTES)
+		return replaceReviewPaths(fullBody, presentationPaths)
 
 	for (const [key, gap] of merged) merged.set(key, { ...gap, text: boundedText(gap.text, COMPACT_GAP_NOTE_BYTES) })
 	let compactBody = compose(fullGapParts)
@@ -435,7 +437,8 @@ async function summaryBody(
 		const compactGapParts: string[] = []
 		if (merged.size > 0) {
 			compactGapParts.push("Environment gaps:")
-			for (const gap of merged.values()) compactGapParts.push(`- ${gap.text} ${gap.resolved ? "[resolved]" : "[unresolved]"}`)
+			for (const gap of merged.values())
+				compactGapParts.push(`- ${gap.text} ${gap.resolved ? "[resolved]" : "[unresolved]"}`)
 		}
 		if (omitted > 0) compactGapParts.push(`- …and ${omitted} more (see structured environment_gaps)`)
 		compactBody = withoutNul(compose(compactGapParts))

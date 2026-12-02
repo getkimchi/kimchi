@@ -162,8 +162,8 @@ function reviewStage(model: ReviewProgressModel): { state: StageState; label: st
 	const unsuccessful = rows.some((row) => row.status === "failed" || row.status === "cancelled")
 	if (terminal.length === total) {
 		return unsuccessful
-			? { state: "failed", label: "unfinished lens work" }
-			: { state: "done", label: `${total} ${total === 1 ? "lens" : "lenses"} done` }
+			? { state: "failed", label: "reviewers did not finish" }
+			: { state: "done", label: `${total} reviewer${total === 1 ? "" : "s"} done` }
 	}
 	if (model.error) return { state: "failed", label: "review stopped" }
 	return { state: "running", label: terminal.length > 0 ? `running · ${terminal.length}/${total} done` : "running" }

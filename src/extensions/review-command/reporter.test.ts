@@ -243,7 +243,7 @@ describe("orchestrated TUI review progress", () => {
 		const output = plain.join("\n")
 		expect(output).toContain(`feature  →  main · ${HEAD_SHA.slice(0, 7)}`)
 		expect(output).not.toContain("Improve review target handling")
-		expect(output).toContain("5 lenses done")
+		expect(output).toContain("5 reviewers done")
 		expect(output).toContain("deterministic fallback")
 		expect(output).not.toContain("more follow-ups")
 		expect(output).not.toContain("candidates")
@@ -315,7 +315,7 @@ describe("orchestrated TUI review progress", () => {
 		report.progress(progress(selected, true))
 		report.orchestration(activity("reviewing"))
 		const plain = widgetRows(ctx, 120).map(stripTerminalSequences)
-		expect(plain.find((row) => row.includes("2 Review"))).toContain("2 lenses done")
+		expect(plain.find((row) => row.includes("2 Review"))).toContain("2 reviewers done")
 		expect(plain.find((row) => row.includes("3 Verify"))).toContain("checking findings")
 		expect(plain.find((row) => row.includes("3 Verify"))).toContain("⠋")
 		expect(plain.find((row) => row.includes("4 Report"))).toContain("waiting")
@@ -422,12 +422,12 @@ describe("unchanged non-TUI review reporting", () => {
 		report.result(result(selected))
 		expect(vi.mocked(ctx.ui.notify).mock.calls.map(([message]) => message)).toEqual([
 			`Review scope pinned:\n${BASE_SHA}..${HEAD_SHA}\nCheckout: ${CHECKOUT_PATH}\nRun directory: /private/review/run`,
-			"Review lenses:\nspec (Selected with --lens.)\nEffective concurrency: 1",
-			"Review complete: 1 final finding.\nComplete review coverage.\nP2 src/value.ts:2 The new export lacks a behavior guard\nReport: /private/review/output/summary/final.json",
+			"Reviewers:\nspec (Selected with --lens.)\nEffective concurrency: 1",
+			"Review complete: 1 final finding.\nComplete reviewer coverage.\nP2 src/value.ts:2 The new export lacks a behavior guard\nReport: /private/review/output/summary/final.json",
 		])
 		expect(ctx.ui.setWidget).toHaveBeenLastCalledWith(
 			"review-panel",
-			["Review complete: 1 final finding.", "Complete review coverage."],
+			["Review complete: 1 final finding.", "Complete reviewer coverage."],
 			{ placement: "aboveEditor" },
 		)
 		expect(sendMessage).not.toHaveBeenCalled()

@@ -234,15 +234,15 @@ behavior is unchanged.
 
 The TUI shows a branch-to-base header with the pinned head's short SHA when
 available, and at most 13 progress rows: **Setup**, **Review** with selected
-lenses only, **Verify** with orchestrator follow-ups and its current checking or
-test activity, and **Report**. Every follow-up has its own row, with no summary
-row, and follow-ups never change Review's counts; Review
+reviewers only, **Verify** with queued and actively running follow-ups plus its
+current checking or test activity, and **Report**. Every follow-up has its own
+row, with no summary row, and follow-ups never change Review's counts; Review
 and Verify can run concurrently. Verify starts with the first follow-up or when
-all lenses are terminal, whichever comes first, so post-lens checking is not a
-silent waiting gap. Running rows share the existing spinner without elapsed
-time labels.
+all reviewers are terminal, whichever comes first, so post-review checking is
+not a silent waiting gap. Running rows share the existing spinner without
+elapsed time labels.
 
-Completed empty lenses say “no issues”; other issue counts are shown only when
+Completed empty reviewer rows say “no issues”; other issue counts are shown only when
 nonzero. Checkout paths, selection reasons, and diagnostic text stay out of the
 widget. Startup tips are hidden while it is mounted, and it is removed on every
 exit path. Report remains active through final artifact writing. The TUI
@@ -272,10 +272,10 @@ The collapsed block aligns optional reader-facing Reviewed text and Checks with
 Verdict; older/fallback sessions omit Reviewed. Checks says `Relevant tests
 ran`, `Some relevant tests didn't run: <reason>`, or `Relevant tests didn't
 run: <reason>` with warning color, and `Code not run (static review)` muted. A
-warning `review incomplete: M of N lenses finished` appears only for incomplete
-coverage; complete coverage adds no lens text. Reasons are capped at roughly
-60 columns using the backtick-safe sentence logic. No failure count is inferred
-from free text. **Ctrl+O**
+warning describes the time limit, failed reviewers, or partial reviewer
+coverage; complete coverage adds no reviewer-finished text. Reasons are capped
+at roughly 60 columns using the backtick-safe sentence logic. No failure count
+is inferred from free text. **Ctrl+O**
 appends the full process account, relevant-test note, and environment gaps.
 Expanded findings separate metadata from the description, add standalone bold
 Explanation and Fix labels with indented paragraphs, and place dim rules
