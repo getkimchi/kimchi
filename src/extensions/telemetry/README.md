@@ -233,7 +233,7 @@ The side-chat extension publishes lifecycle facts on the `side-chat:*` pi.events
 
 | Event | Meaning | Attributes |
 |---|---|---|
-| `side_chat.started` | A side chat opens (`/btw` open / `/btw new`) | `quoted_selection` *(opened with a quoted transcript selection)*, `turn_index`, `model` |
+| `side_chat.started` | A side chat opens with `/btw` | `quoted_selection` *(opened with a quoted transcript selection)*, `turn_index`, `model` |
 | `side_chat.message_sent` | User sends a question into the side chat | `quoted_selection` *(message carries a quoted selection)*, `message_index` *(1-based count of user messages in this side chat, the one being reported included — continues across a `/btw history` reopen)*, `turn_index`, `model` |
 | `side_chat.history_reopened` | `/btw history` (or the ≡ panel list) reopens a past side chat | `message_count_user`, `message_count_assistant` *(of the reopened thread)*, `turn_index`, `model` |
 | `side_chat.wrapped` | `/wrap` steering prompt is enqueued to the main agent | `message_count_user`, `message_count_assistant` *(of the wrapped thread)*, `turn_index`, `model` |

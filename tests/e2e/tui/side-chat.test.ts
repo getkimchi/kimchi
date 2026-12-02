@@ -141,6 +141,38 @@ test("a fresh settings.json gets /btw by default", async ({ terminal }) => {
 	)
 })
 
+test("the retired /btw new prefix is a question in a branched side chat", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "side-chat-retired-new-prefix",
+			extraArgs: ["--plan=false"],
+			seedHome: enableSideChat,
+			responses: [
+				{ match: isMainRequest, stream: ["Noted."] },
+				{ match: isSideRequest, stream: ["The main codeword is PAPAYA-42."] },
+			],
+		},
+		async (fixture, trace) => {
+			terminal.submit("The main-only codeword is PAPAYA-42.")
+			await waitForText(terminal, "Noted.", { full: false })
+
+			terminal.submit("/btw new Which cache?")
+			await waitForText(terminal, "The main codeword is PAPAYA-42.", { full: false })
+
+			expect(viewText(terminal)).toContain("Side chat · new Which cache?")
+			expect(viewText(terminal)).toContain("Branched from the main session")
+			expect(viewText(terminal)).not.toContain("Fresh side chat")
+			const sideRequest = fixture.fake.requests
+				.filter((request) => request.url === "/openai/v1/chat/completions")
+				.find(isSideRequest)
+			expect(JSON.stringify(sideRequest?.body)).toContain("PAPAYA-42")
+			expect(JSON.stringify(sideRequest?.body)).toContain("new Which cache?")
+			trace.step("the retired prefix stays in the question and the side request inherits main context")
+		},
+	)
+})
+
 test("side chat answers next to the session and wraps up into a steer for the main agent", async ({ terminal }) => {
 	await runKimchiSession(
 		terminal,
