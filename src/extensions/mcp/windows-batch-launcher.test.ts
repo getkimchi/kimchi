@@ -1,0 +1,115 @@
+import { execFile, type spawn as nodeSpawn } from "node:child_process"
+import { EventEmitter } from "node:events"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { platform, tmpdir } from "node:os"
+import { dirname, join, resolve } from "node:path"
+import { nextTick } from "node:process"
+import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { openUrl } from "../../../node_modules/pi-mcp-adapter/utils.ts"
+import { createExtensionApi } from "../__mocks__/extension-api.js"
+
+const spawn = vi.hoisted(() => vi.fn<typeof nodeSpawn>())
+vi.mock("node:child_process", async (importOriginal) => ({
+	...(await importOriginal<typeof import("node:child_process")>()),
+	spawn,
+}))
+vi.mock("node:os", async (importOriginal) => {
+	const os = await importOriginal<typeof import("node:os")>()
+	return { ...os, platform: vi.fn(os.platform) }
+})
+
+const execFileAsync = promisify(execFile)
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..")
+const url =
+	"https://127.0.0.1:8080/authorize?client_id=fixture-client&redirect_uri=http%3A%2F%2F127.0.0.1%3A65432%2Fcallback&state=fixture-state&code_challenge=fixture-challenge&code_challenge_method=S256"
+const launchOptions = { stdio: "ignore", detached: true } as const
+
+function successfulLaunch<TChildProcess>(): TChildProcess {
+	const child = Object.assign(new EventEmitter(), { unref: vi.fn() })
+	nextTick(() => child.emit("exit", 0, null))
+	return child as unknown as TChildProcess
+}
+
+async function verifyNativeLauncherArtifact(artifact: string, browser: string, output: string): Promise<void> {
+	const script = `
+		import { pathToFileURL } from "node:url"
+		const { openUrl } = await import(pathToFileURL(process.env.TEST_LAUNCHER_MODULE).href)
+		const controller = new AbortController()
+		await openUrl({ exec: async () => { throw new Error("unexpected pi.exec") } }, process.env.TEST_LAUNCHER_URL, process.env.TEST_LAUNCHER_BROWSER, controller.signal)
+	`
+	await execFileAsync(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", script], {
+		cwd: REPO_ROOT,
+		env: {
+			...process.env,
+			TEST_LAUNCHER_MODULE: artifact,
+			TEST_LAUNCHER_URL: url,
+			TEST_LAUNCHER_BROWSER: browser,
+		},
+		timeout: 10_000,
+	})
+	await vi.waitFor(async () => expect(await readFile(output, "utf8")).toBe(url), { timeout: 5000, interval: 50 })
+}
+
+function createBrowserApi() {
+	const { api } = createExtensionApi()
+	return { ...api, exec: vi.fn(async () => ({ code: 0, killed: false, stderr: "", stdout: "" })) }
+}
+
+describe("openUrl", () => {
+	beforeEach(() => {
+		vi.clearAllMocks()
+		vi.mocked(platform).mockReturnValue("win32")
+		vi.mocked(spawn).mockImplementation(() => successfulLaunch<ReturnType<typeof nodeSpawn>>())
+	})
+
+	it("opens the default Windows target without cmd.exe", async () => {
+		const api = createBrowserApi()
+
+		await openUrl(api, url)
+
+		expect(spawn).toHaveBeenCalledExactlyOnceWith("rundll32", ["url.dll,FileProtocolHandler", url], launchOptions)
+	})
+
+	it("launches an executable browser override directly", async () => {
+		const api = createBrowserApi()
+		const browser = "C:\\Browsers\\firefox.exe"
+
+		await openUrl(api, url, browser)
+
+		expect(spawn).toHaveBeenCalledExactlyOnceWith(browser, [url], launchOptions)
+	})
+
+	it.each(["file:///C:/Windows/System32/calc.exe", "ms-settings:privacy"])("rejects %s", async (target) => {
+		const api = createBrowserApi()
+
+		await expect(openUrl(api, target)).rejects.toThrow("only http and https URLs are opened")
+		expect(spawn).not.toHaveBeenCalled()
+	})
+
+	it.runIf(process.platform === "win32")(
+		"forwards the complete URL to a real helper in both launcher artifacts",
+		async () => {
+			const directory = await mkdtemp(join(tmpdir(), "kimchi batch launcher space "))
+			const browser = join(directory, "oauth helper.cmd")
+			try {
+				await writeFile(browser, '@echo off\r\nnode "%~dp0record-url.cjs" "%~1" "%~2"\r\n')
+				await writeFile(
+					join(directory, "record-url.cjs"),
+					'require("node:fs").writeFileSync(process.argv[3], process.argv[2] ?? "")\n',
+				)
+				for (const artifact of ["utils.ts", "dist/utils.js"]) {
+					await verifyNativeLauncherArtifact(
+						join(REPO_ROOT, "node_modules/pi-mcp-adapter", artifact),
+						browser,
+						join(directory, `${artifact.replaceAll("/", "-")}.txt`),
+					)
+				}
+			} finally {
+				await rm(directory, { recursive: true, force: true })
+			}
+		},
+		15_000,
+	)
+})
