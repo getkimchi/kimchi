@@ -1,13 +1,16 @@
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { packagedBinaryName } from "../../update/packaged-binary.js"
 import type { ParsedBash, Redirect, Stage } from "./bash-model.js"
 import { MAX_COMMAND_LENGTH, parseBash } from "./bash-parser.js"
 
 // About 130 ms locally, but up to 350 ms on shared CI runners with parallel
 // workers. The budget catches super-linear blowup, which takes seconds.
 const LARGE_INPUT_BUDGET_MS = 1000
+
+const PACKAGED_EXEC_PATH = join("/opt/kimchi/bin", packagedBinaryName())
 
 async function importFreshParser() {
 	vi.resetModules()
@@ -18,10 +21,19 @@ afterEach(() => {
 	vi.restoreAllMocks()
 	vi.unstubAllEnvs()
 	vi.doUnmock("node:fs")
+	vi.doUnmock("../../update/packaged-binary.js")
 	vi.doUnmock("node:module")
 })
 
 describe("bash parser", () => {
+	it("does not import update/paths.js, which binds node:fs", () => {
+		// The global test setup loads this module before any per-file vi.mock applies.
+		const source = readFileSync(new URL("./bash-parser.ts", import.meta.url), "utf8")
+
+		expect(source).not.toMatch(/from "[^"]*update\/paths\.js"/)
+		expect(source).toMatch(/from "\.\.\/\.\.\/update\/packaged-binary\.js"/)
+	})
+
 	it("withBashTree before init throws", async () => {
 		const { isBashParserReady, withBashTree } = await importFreshParser()
 
@@ -45,6 +57,9 @@ describe("bash parser", () => {
 	it("init failure names the file", async () => {
 		const missing = join(tmpdir(), "kimchi-definitely-missing-tree-sitter-bash.wasm")
 		vi.stubEnv("KIMCHI_TREE_SITTER_BASH_WASM_PATH", missing)
+		// The override only applies to the packaged binary.
+		vi.resetModules()
+		vi.doMock("../../update/packaged-binary.js", () => ({ isPackagedBinaryExecPath: () => true }))
 		const { BashParserInitError, initBashParser } = await importFreshParser()
 
 		const result = await initBashParser().then(
@@ -99,9 +114,32 @@ describe("bash parser", () => {
 		vi.stubEnv("KIMCHI_TREE_SITTER_BASH_WASM_PATH", "/embedded/tree-sitter-bash.wasm")
 		const { resolveBashParserWasm } = await importFreshParser()
 
-		expect(resolveBashParserWasm()).toEqual({
+		expect(resolveBashParserWasm(PACKAGED_EXEC_PATH)).toEqual({
 			runtime: "/embedded/web-tree-sitter.wasm",
 			grammar: "/embedded/tree-sitter-bash.wasm",
+		})
+	})
+
+	it("resolveBashParserWasm ignores inherited env paths outside the packaged binary", async () => {
+		vi.stubEnv("KIMCHI_TREE_SITTER_WASM_PATH", "/$bunfs/root/x.wasm")
+		vi.stubEnv("KIMCHI_TREE_SITTER_BASH_WASM_PATH", "/$bunfs/root/x.wasm")
+		const { resolveBashParserWasm } = await importFreshParser()
+
+		const paths = resolveBashParserWasm("/usr/local/bin/node")
+		expect(paths.runtime).not.toContain("$bunfs")
+		expect(paths.grammar).not.toContain("$bunfs")
+		expect(existsSync(paths.runtime)).toBe(true)
+		expect(existsSync(paths.grammar)).toBe(true)
+	})
+
+	it("resolveBashParserWasm honors env paths for the packaged binary", async () => {
+		vi.stubEnv("KIMCHI_TREE_SITTER_WASM_PATH", "/$bunfs/root/x.wasm")
+		vi.stubEnv("KIMCHI_TREE_SITTER_BASH_WASM_PATH", "/$bunfs/root/x.wasm")
+		const { resolveBashParserWasm } = await importFreshParser()
+
+		expect(resolveBashParserWasm(PACKAGED_EXEC_PATH)).toEqual({
+			runtime: "/$bunfs/root/x.wasm",
+			grammar: "/$bunfs/root/x.wasm",
 		})
 	})
 
@@ -110,7 +148,7 @@ describe("bash parser", () => {
 		vi.stubEnv("KIMCHI_TREE_SITTER_BASH_WASM_PATH", undefined)
 		const { resolveBashParserWasm } = await importFreshParser()
 
-		const paths = resolveBashParserWasm()
+		const paths = resolveBashParserWasm(process.execPath)
 		expect(existsSync(paths.runtime)).toBe(true)
 		expect(existsSync(paths.grammar)).toBe(true)
 	})

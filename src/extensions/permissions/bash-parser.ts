@@ -2,6 +2,7 @@ import { existsSync } from "node:fs"
 import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
 import { Language, type Node, Parser } from "web-tree-sitter"
+import { isPackagedBinaryExecPath } from "../../update/packaged-binary.js"
 import type { Assignment, ParsedBash, Redirect, Stage, Statement } from "./bash-model.js"
 import { cookWord, emptyWord, merge } from "./bash-words.js"
 
@@ -33,21 +34,28 @@ function distWasmPath(file: string): string {
 const RUNTIME_WASM_REQUEST = "web-tree-sitter/web-tree-sitter.wasm"
 const GRAMMAR_WASM_REQUEST = "tree-sitter-bash/tree-sitter-bash.wasm"
 
-function resolveWasm(override: string | undefined, distFile: string, request: string): string {
+function resolveWasm(override: string | undefined, distFile: string, request: string, execPath: string): string {
+	// Child processes inherit these variables, and a source run must not trust them.
+	if (override && isPackagedBinaryExecPath(execPath)) return override
 	const dist = distWasmPath(distFile)
-	return override || (existsSync(dist) ? dist : requireFromHere.resolve(request))
+	return existsSync(dist) ? dist : requireFromHere.resolve(request)
 }
 
-function resolveRuntimeWasm(): string {
-	return resolveWasm(process.env.KIMCHI_TREE_SITTER_WASM_PATH, "web-tree-sitter.wasm", RUNTIME_WASM_REQUEST)
+function resolveRuntimeWasm(execPath: string): string {
+	return resolveWasm(process.env.KIMCHI_TREE_SITTER_WASM_PATH, "web-tree-sitter.wasm", RUNTIME_WASM_REQUEST, execPath)
 }
 
-function resolveGrammarWasm(): string {
-	return resolveWasm(process.env.KIMCHI_TREE_SITTER_BASH_WASM_PATH, "tree-sitter-bash.wasm", GRAMMAR_WASM_REQUEST)
+function resolveGrammarWasm(execPath: string): string {
+	return resolveWasm(
+		process.env.KIMCHI_TREE_SITTER_BASH_WASM_PATH,
+		"tree-sitter-bash.wasm",
+		GRAMMAR_WASM_REQUEST,
+		execPath,
+	)
 }
 
-export function resolveBashParserWasm(): { runtime: string; grammar: string } {
-	return { runtime: resolveRuntimeWasm(), grammar: resolveGrammarWasm() }
+export function resolveBashParserWasm(execPath: string): { runtime: string; grammar: string } {
+	return { runtime: resolveRuntimeWasm(execPath), grammar: resolveGrammarWasm(execPath) }
 }
 
 function errorReason(error: unknown): string {
@@ -57,7 +65,7 @@ function errorReason(error: unknown): string {
 async function initialize(): Promise<void> {
 	let runtime = RUNTIME_WASM_REQUEST
 	try {
-		runtime = resolveRuntimeWasm()
+		runtime = resolveRuntimeWasm(process.execPath)
 		await Parser.init({ locateFile: () => runtime })
 	} catch (error) {
 		throw new BashParserInitError(runtime, errorReason(error))
@@ -65,7 +73,7 @@ async function initialize(): Promise<void> {
 
 	let grammar = GRAMMAR_WASM_REQUEST
 	try {
-		grammar = resolveGrammarWasm()
+		grammar = resolveGrammarWasm(process.execPath)
 		const language = await Language.load(grammar)
 		const initializedParser = new Parser()
 		initializedParser.setLanguage(language)

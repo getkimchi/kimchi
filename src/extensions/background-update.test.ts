@@ -27,8 +27,8 @@ vi.mock("../update/settings.js", () => ({
 	loadAutoUpdateNoticeShown: () => loadAutoUpdateNoticeShownMock(),
 }))
 vi.mock("../update/paths.js", async (importOriginal) => {
-	// isPackagedBinaryExecPath is pure (no I/O): keep the real one so the
-	// packaged-binary gate tests exercise it; mock only the Homebrew probe.
+	// Mock only the Homebrew probe. isPackagedBinaryExecPath lives in
+	// packaged-binary.js and stays real, so the gate tests exercise it.
 	const actual = await importOriginal<typeof import("../update/paths.js")>()
 	return {
 		...actual,
