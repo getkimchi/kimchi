@@ -6,8 +6,10 @@ import {
 	type BackgroundWorkKind,
 	type BackgroundWorkProvider,
 	backgroundWorkLabel,
+	type KindCounts,
 	listBackgroundWork,
 	registerBackgroundWorkProvider,
+	type StopBackgroundWorkResult,
 	stopBackgroundWork,
 } from "./background-work.js"
 
@@ -123,19 +125,19 @@ describe("background-work", () => {
 			stopped: counts(0, 1),
 			failed: counts(0, 0),
 			stillStopping: counts(),
-			unconfirmed: counts(),
+			unconfirmed: counts(1, 0),
 		})
 		expect(agents.stop).toHaveBeenCalledOnce()
 		expect(error).toHaveBeenCalledTimes(3)
 		expect(String(error.mock.calls[1][1])).toContain("stop boom")
 	})
 
-	it("counts a rejected stop as nothing stopped", async () => {
+	it("counts a rejected stop's work that no longer runs as stopped", async () => {
 		vi.spyOn(console, "error").mockImplementation(() => {})
 		register("s1", "process", { list: () => [], stop: () => Promise.reject(new Error("nope")) })
 		register("s1", "agent", provider([agent("a1"), agent("a2")]))
 		await expect(stopBackgroundWork("s1", [proc("p1"), agent("a1"), agent("a2")])).resolves.toEqual({
-			stopped: counts(0, 2),
+			stopped: counts(1, 2),
 			failed: counts(0, 0),
 			stillStopping: counts(),
 			unconfirmed: counts(),
@@ -180,21 +182,72 @@ describe("background-work", () => {
 		})
 	})
 
-	it("does not count failures when the re-list throws", async () => {
+	const boom = () => {
+		throw new Error("list boom")
+	}
+	const only = (key: keyof StopBackgroundWorkResult, c: KindCounts) => ({
+		stopped: counts(),
+		failed: counts(),
+		stillStopping: counts(),
+		unconfirmed: counts(),
+		[key]: c,
+	})
+
+	it("counts work as unconfirmed when the stop rejects and the re-list throws", async () => {
 		const error = vi.spyOn(console, "error").mockImplementation(() => {})
-		register("s1", "process", {
-			list: () => {
-				throw new Error("list boom")
-			},
-			stop: () => Promise.reject(new Error("nope")),
-		})
-		await expect(stopBackgroundWork("s1", [proc("p1")])).resolves.toEqual({
-			stopped: counts(0, 0),
-			failed: counts(0, 0),
-			stillStopping: counts(),
-			unconfirmed: counts(),
-		})
+		register("s1", "process", { list: boom, stop: () => Promise.reject(new Error("nope")) })
+		await expect(stopBackgroundWork("s1", [proc("p1")])).resolves.toEqual(only("unconfirmed", counts(1, 0)))
 		expect(error).toHaveBeenCalled()
+	})
+
+	it("counts work as unconfirmed when the stop skips it and the re-list throws", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		register("s1", "process", { list: boom, stop: async () => ({ stopped: [], stillStopping: [] }) })
+		await expect(stopBackgroundWork("s1", [proc("p1")])).resolves.toEqual(only("unconfirmed", counts(1, 0)))
+	})
+
+	it("keeps reported stops when the re-list throws", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		register("s1", "process", { list: boom, stop: async () => ({ stopped: ["p1"], stillStopping: [] }) })
+		await expect(stopBackgroundWork("s1", [proc("p1")])).resolves.toEqual(only("stopped", counts(1, 0)))
+	})
+
+	it("counts rejected-stop work that no longer runs as stopped", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		register("s1", "process", { list: () => [], stop: () => Promise.reject(new Error("nope")) })
+		await expect(stopBackgroundWork("s1", [proc("p1")])).resolves.toEqual(only("stopped", counts(1, 0)))
+	})
+
+	it("counts rejected-stop work that still runs as failed", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		register("s1", "process", { list: () => [proc("p1")], stop: () => Promise.reject(new Error("nope")) })
+		await expect(stopBackgroundWork("s1", [proc("p1")])).resolves.toEqual(only("failed", counts(1, 0)))
+	})
+
+	it("does not count work that ended on its own when the stop skipped it", async () => {
+		register("s1", "process", { list: () => [], stop: async () => ({ stopped: [], stillStopping: [] }) })
+		await expect(stopBackgroundWork("s1", [proc("p1")])).resolves.toEqual(only("stopped", counts()))
+	})
+
+	it("does not count reported ids that were not requested", async () => {
+		register("s1", "process", { list: () => [], stop: async () => ({ stopped: ["p1", "p9"], stillStopping: ["p8"] }) })
+		await expect(stopBackgroundWork("s1", [proc("p1")])).resolves.toEqual(only("stopped", counts(1, 0)))
+	})
+
+	it("counts an id reported as stopped and still stopping as stopped only", async () => {
+		register("s1", "agent", { list: () => [], stop: async () => ({ stopped: ["a1"], stillStopping: ["a1"] }) })
+		await expect(stopBackgroundWork("s1", [agent("a1")])).resolves.toEqual(only("stopped", counts(0, 1)))
+	})
+
+	it("counts still-stopping ids from the report", async () => {
+		register("s1", "agent", { list: () => [], stop: async () => ({ stopped: [], stillStopping: ["a1"] }) })
+		await expect(stopBackgroundWork("s1", [agent("a1")])).resolves.toEqual(only("stillStopping", counts(0, 1)))
+	})
+
+	it("counts still-stopping ids even when the re-list throws", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		register("s1", "agent", { list: boom, stop: async () => ({ stopped: [], stillStopping: ["a1"] }) })
+		await expect(stopBackgroundWork("s1", [agent("a1")])).resolves.toEqual(only("stillStopping", counts(0, 1)))
 	})
 
 	it("counts an item requested twice as one failure", async () => {

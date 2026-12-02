@@ -5,6 +5,7 @@ import {
 	type BackgroundWorkItem,
 	type BackgroundWorkProvider,
 	registerBackgroundWorkProvider,
+	stopBackgroundWork,
 } from "../../shared/background-work.js"
 import { createContext, createLiveContext } from "../__mocks__/context.js"
 import { isRawInputCaptureActive } from "../shared-input.js"
@@ -126,12 +127,90 @@ describe("formatStopNotice", () => {
 		})
 	})
 
+	it("warns when a stop could not be confirmed", () => {
+		expect(formatStopNotice({ ...result(0, 0), unconfirmed: counts(1, 0) })).toEqual({
+			message: "Could not confirm that 1 command stopped.",
+			severity: "warning",
+		})
+	})
+
+	it("says an agent is still stopping next to a stopped one", () => {
+		expect(formatStopNotice({ ...result(0, 1), stillStopping: counts(0, 1) })).toEqual({
+			message: "Stopped 1 agent. 1 agent is still stopping.",
+			severity: "warning",
+		})
+	})
+
+	it("uses are for several still-stopping agents", () => {
+		expect(formatStopNotice({ ...result(0, 0), stillStopping: counts(0, 2) })).toEqual({
+			message: "2 agents are still stopping.",
+			severity: "warning",
+		})
+	})
+
+	it("uses are when the total is more than one across kinds", () => {
+		expect(formatStopNotice({ ...result(0, 0), stillStopping: counts(1, 1) })).toEqual({
+			message: "1 command and 1 agent are still stopping.",
+			severity: "warning",
+		})
+	})
+
+	it("orders stopped, failed, still stopping and unconfirmed sentences", () => {
+		expect(
+			formatStopNotice({
+				...result(1, 0, 0, 1),
+				stillStopping: counts(0, 1),
+				unconfirmed: counts(1, 0),
+			}),
+		).toEqual({
+			message:
+				"Stopped 1 command. Could not stop 1 agent. 1 agent is still stopping. Could not confirm that 1 command stopped.",
+			severity: "warning",
+		})
+	})
+
+	it("joins stopped, failed and unconfirmed", () => {
+		expect(formatStopNotice({ ...result(1, 0, 0, 1), unconfirmed: counts(1, 0) })).toEqual({
+			message: "Stopped 1 command. Could not stop 1 agent. Could not confirm that 1 command stopped.",
+			severity: "warning",
+		})
+	})
+
 	it("keeps the info notice when everything stopped", () => {
 		expect(formatStopNotice(result(2, 1))).toEqual({ message: "Stopped 2 commands and 1 agent", severity: "info" })
 	})
 
 	it('keeps "Nothing was running" when nothing stopped and nothing failed', () => {
 		expect(formatStopNotice(result(0, 0))).toEqual({ message: "Nothing was running", severity: "info" })
+	})
+})
+
+describe("stopBackgroundWork into formatStopNotice", () => {
+	const cleanups: Array<() => void> = []
+
+	afterEach(() => {
+		for (const cleanup of cleanups.splice(0)) cleanup()
+	})
+
+	// A failed stop plus a failed re-list must not read as "Nothing was running".
+	it("warns that a stop could not be confirmed when the stop rejects and the re-list throws", async () => {
+		const bash = registerWork("process", [processItem("sleep 300")])
+		cleanups.push(bash.unregister)
+		bash.provider.stop = vi.fn(async () => {
+			throw new Error("kill failed")
+		})
+		bash.provider.list = () => {
+			throw new Error("list failed")
+		}
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		cleanups.push(() => error.mockRestore())
+
+		const result = await stopBackgroundWork(SESSION, [processItem("sleep 300")])
+
+		expect(formatStopNotice(result)).toEqual({
+			message: "Could not confirm that 1 command stopped.",
+			severity: "warning",
+		})
 	})
 })
 

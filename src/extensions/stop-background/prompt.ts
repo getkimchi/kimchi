@@ -69,15 +69,19 @@ export function formatStopped(stopped: KindCounts): string {
 	return total(stopped) === 0 ? "Nothing was running" : `Stopped ${joinCounts(stopped)}`
 }
 
-/** Notice for the result of "Stop all". Work that could not be stopped is a warning. */
+/** Notice for the result of "Stop all". Anything but a clean stop is a warning. */
 export function formatStopNotice(result: StopBackgroundWorkResult): { message: string; severity: "info" | "warning" } {
-	const { stopped, failed } = result
-	if (total(failed) === 0) {
+	const { stopped, failed, stillStopping, unconfirmed } = result
+	if (total(failed) + total(stillStopping) + total(unconfirmed) === 0) {
 		return { message: formatStopped(stopped), severity: "info" }
 	}
 	const sentences: string[] = []
 	if (total(stopped) > 0) sentences.push(`Stopped ${joinCounts(stopped)}.`)
-	sentences.push(`Could not stop ${joinCounts(failed)}.`)
+	if (total(failed) > 0) sentences.push(`Could not stop ${joinCounts(failed)}.`)
+	if (total(stillStopping) > 0) {
+		sentences.push(`${joinCounts(stillStopping)} ${total(stillStopping) > 1 ? "are" : "is"} still stopping.`)
+	}
+	if (total(unconfirmed) > 0) sentences.push(`Could not confirm that ${joinCounts(unconfirmed)} stopped.`)
 	return { message: sentences.join(" "), severity: "warning" }
 }
 

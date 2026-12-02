@@ -122,15 +122,21 @@ export interface StopBackgroundWorkResult {
 
 /** Stop ITEMS of SESSIONID as a user stop. Only these items are stopped: work
  *  that started after ITEMS was listed may be a foreground call of a new turn.
- *  A failing provider does not keep the others from stopping. The stopped
- *  counts cover what stopped; the failed counts cover requested work that
- *  still runs. */
+ *  A failing provider does not keep the others from stopping. Each requested
+ *  id ends in one of four outcomes:
+ *  - stopped: the report says so, or the stop failed but the work no longer runs.
+ *  - stillStopping: the report says the stop was accepted but not finished.
+ *  - failed: the work is still listed after the stop.
+ *  - unconfirmed: the stop was not reported and we cannot list to check.
+ *  An id that the stop skipped and that is no longer listed ended on its own,
+ *  so it is not counted. Only requested ids are counted: ids a provider
+ *  reports but that were not requested are ignored. */
 export async function stopBackgroundWork(
 	sessionId: string,
 	items: readonly BackgroundWorkItem[],
 ): Promise<StopBackgroundWorkResult> {
 	const providers = orderedProviders(sessionId).flatMap(([kind, provider]) => {
-		const ids = items.filter((item) => item.kind === kind).map((item) => item.id)
+		const ids = [...new Set(items.filter((item) => item.kind === kind).map((item) => item.id))]
 		return ids.length > 0 ? [{ kind, provider, ids }] : []
 	})
 	// The extra then() turns a synchronous throw into a rejection, so it is settled too.
@@ -143,26 +149,28 @@ export async function stopBackgroundWork(
 		stillStopping: emptyCounts(),
 		unconfirmed: emptyCounts(),
 	}
-	results.forEach((result, index) => {
-		const { kind } = providers[index]
+	providers.forEach(({ kind, provider, ids }, index) => {
+		const result = results[index]
 		if (result.status === "rejected") {
 			console.error(`background-work: ${kind} provider failed to stop:`, result.reason)
-			return
 		}
-		total.stopped[kind] += result.value.stopped.length
-	})
-	// List again: whatever was requested and is still listed could not be stopped.
-	// If listing fails we cannot know, so that provider reports no failures.
-	for (const { kind, provider, ids } of providers) {
-		let running: Set<string>
+		const reportedStopped = new Set(result.status === "fulfilled" ? result.value.stopped : [])
+		const reportedStillStopping = new Set(result.status === "fulfilled" ? result.value.stillStopping : [])
+		// List again: whatever is still listed without a report could not be stopped.
+		let running: Set<string> | undefined
 		try {
 			running = new Set(provider.list().map((item) => item.id))
 		} catch (err) {
 			console.error(`background-work: ${kind} provider failed to list:`, err)
-			continue
 		}
-		total.failed[kind] += [...new Set(ids)].filter((id) => running.has(id)).length
-	}
+		for (const id of ids) {
+			if (reportedStopped.has(id)) total.stopped[kind]++
+			else if (reportedStillStopping.has(id)) total.stillStopping[kind]++
+			else if (!running) total.unconfirmed[kind]++
+			else if (running.has(id)) total.failed[kind]++
+			else if (result.status === "rejected") total.stopped[kind]++
+		}
+	})
 	return total
 }
 
