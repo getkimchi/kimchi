@@ -23,6 +23,7 @@ import {
 	normalizeResumeIdArgs,
 	populateCliArgs,
 	resolveAdditionalSkillPaths,
+	type SessionResourceFlags,
 	stripAdditionalSkillsPathsArg,
 	stripExperimentalFeaturesArg,
 } from "./cli-args.js"
@@ -46,6 +47,7 @@ import "./paste-to-editor-patch.js"
 import { applyPiTelemetryPatch } from "./pi-telemetry-patch.js"
 import "./session-selector-adapter.js"
 import { defaultAgentDir } from "./agent-dir.js"
+import { installAgentDirCredentials } from "./auth/agent-dir-credentials.js"
 import { loginAuthPath, resolveGatewayCredentials } from "./auth/gateway-credentials.js"
 import {
 	captureApiKeyFromEnvironment,
@@ -304,6 +306,7 @@ const originalArgs = process.argv.slice(2)
 // (and --minify) reject TLA in bundled modules, so the remaining bootstrap
 // runs inside an explicit async main.
 async function cliMain(): Promise<void> {
+	installAgentDirCredentials()
 	// The memory capture worker runs as a detached child of an exiting session.
 	// In compiled binaries process.execPath is the kimchi binary itself, so the
 	// worker is routed as a subcommand here (capture.ts takes the bun-script
@@ -830,10 +833,18 @@ async function cliMain(): Promise<void> {
 				console.error(`Error: @file path must be a file, not a directory: ${atFileArgs.directoryArgs[0]}`)
 				process.exit(1)
 			}
-			const rawArgs = atFileArgs.args
+			// Workflow steps spawn a new Kimchi process with fresh argv and the parent's environment.
+			const rawArgs = [
+				...(process.env.KIMCHI_INHERIT_NO_SKILLS === "1" ? ["--no-skills"] : []),
+				...(process.env.KIMCHI_INHERIT_NO_CONTEXT_FILES === "1" ? ["--no-context-files"] : []),
+				...atFileArgs.args,
+			]
 
 			// Parse Kimchi-local CLI flags once before upstream pi-mono sees them.
 			populateCliArgs(rawArgs)
+			const resourceOptions = getParsedCliArgs().options
+			if (resourceOptions["no-skills"]) process.env.KIMCHI_INHERIT_NO_SKILLS = "1"
+			if (resourceOptions["no-context-files"]) process.env.KIMCHI_INHERIT_NO_CONTEXT_FILES = "1"
 			// Couple the background-bash pair BEFORE pi parses the args: a
 			// `--tools` allowlist that admits `bash` also admits `bash_control`,
 			// exactly as the two extensions are registered together below. Without
@@ -949,7 +960,7 @@ async function cliMain(): Promise<void> {
 			// main() has no additionalSkillPaths parameter); ACP consumes them
 			// directly through RunAcpOptions, so it must not load this factory too.
 			const additionalSkillRoots = resolveAdditionalSkillPaths()
-			const extensionFactories = [
+			const extensionFactories = (resources: SessionResourceFlags = {}) => [
 				// --additional-skill-paths roots, non-ACP only, and FIRST among
 				// skill-contributing factories: upstream's loader appends extension
 				// contributions after settings/native additionalSkillPaths, with
@@ -985,7 +996,9 @@ async function cliMain(): Promise<void> {
 				...enabledExtensionFactories([
 					{
 						id: "extensions.skills-manager",
-						factory: (pi: ExtensionAPI) => skillsManagerExtension(pi, { registerSkillManageTool: false }),
+						factory: (pi: ExtensionAPI) => {
+							if (!resources.noSkills) skillsManagerExtension(pi, { registerSkillManageTool: false })
+						},
 					},
 				] satisfies ManagedExtensionFactory[]),
 				artifactRecorderExtension,
@@ -1008,7 +1021,12 @@ async function cliMain(): Promise<void> {
 				...enabledExtensionFactories([
 					{ id: "extensions.loop-guard", factory: loopGuardExtension },
 					{ id: "extensions.exploration-guard", factory: explorationGuardExtension },
-					{ id: "extensions.agents-rules", factory: agentsRulesExtension },
+					{
+						id: "extensions.agents-rules",
+						factory: (pi) => {
+							if (!resources.noContextFiles) agentsRulesExtension(pi)
+						},
+					},
 					{ id: "extensions.lsp", factory: lspExtension },
 					{ id: "extensions.dap", factory: dapExtension },
 				] satisfies ManagedExtensionFactory[]),
@@ -1064,9 +1082,14 @@ async function cliMain(): Promise<void> {
 				autoModelRoutingExtension,
 				responseRecoveryExtension,
 				...enabledExtensionFactories([
-					{ id: "extensions.claude-code-skills", factory: (pi) => claudeCodeSkillsExtension(pi, configuredSkillPaths) },
+					{
+						id: "extensions.claude-code-skills",
+						factory: (pi) => {
+							if (!resources.noSkills) claudeCodeSkillsExtension(pi, configuredSkillPaths)
+						},
+					},
 				] satisfies ManagedExtensionFactory[]),
-				promptEnrichmentExtension(configuredSkillPaths),
+				promptEnrichmentExtension(configuredSkillPaths, resources),
 				...enabledExtensionFactories([
 					{ id: "extensions.claude-code-hook-adapter", factory: claudeCodeHooksAdapter },
 				] satisfies ManagedExtensionFactory[]),
@@ -1099,7 +1122,7 @@ async function cliMain(): Promise<void> {
 				sessionModeOnboarding,
 				tipsExtension(),
 				...enabledExtensionFactories([
-					{ id: "extensions.agents", factory: agentsExtension },
+					{ id: "extensions.agents", factory: (pi) => agentsExtension(pi, resources) },
 					{ id: "extensions.workflows", factory: piWorkflowsExtension },
 				] satisfies ManagedExtensionFactory[]),
 				...enabledExtensionFactories([
@@ -1196,6 +1219,7 @@ async function cliMain(): Promise<void> {
 					appendSystemPrompt: parsedPiArgs.appendSystemPrompt,
 					systemPrompt: parsedPiArgs.systemPrompt,
 					noSkills: parsedPiArgs.noSkills,
+					noContextFiles: parsedPiArgs.noContextFiles,
 					// Pi's --skill paths are relative to launch cwd. Kimchi's additional roots are relative to each session.
 					explicitSkillPaths: parsedPiArgs.skills?.map((path) => resolve(path)),
 					additionalSkillPaths: additionalSkillRoots,
@@ -1207,7 +1231,7 @@ async function cliMain(): Promise<void> {
 				// prepended additional-skill-roots inline extension instead (never
 				// rewritten to --skill).
 				const { main } = await import("@earendil-works/pi-coding-agent")
-				await main(stripAdditionalSkillsPathsArg(piArgs), { extensionFactories })
+				await main(stripAdditionalSkillsPathsArg(piArgs), { extensionFactories: extensionFactories() })
 			}
 			applyPostMainInfrastructureExitPolicy(
 				infrastructureErrorTracker.getFailure(),

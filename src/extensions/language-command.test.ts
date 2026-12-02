@@ -191,18 +191,14 @@ describe("/language", () => {
 
 describe("/language surface wiring", () => {
 	it("is registered in the extension list that both the TUI and ACP mode receive", () => {
-		// cli.ts builds one `extensionFactories` array and hands the same array to
-		// runAcpMode and to main(); ACP does not assemble its own set. Pin that so
-		// the command ACP advertises (src/modes/acp/commands.ts) cannot silently
-		// become a prompt the model receives as plain text. cli.ts cannot be
-		// imported in a unit test (it boots the CLI), so this reads the source;
-		// the checks are deliberately loose about formatting and order.
+		// Importing cli.ts boots the CLI. Check that both entry points use its language command factory.
 		const source = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "..", "cli.ts"), "utf8")
-		const listStart = source.search(/const extensionFactories\s*=\s*\[/)
+		const listStart = source.indexOf("const extensionFactories =")
 		expect(listStart).toBeGreaterThan(-1)
 		const listEnd = source.indexOf("\n\t\t\t]", listStart)
 		expect(listEnd).toBeGreaterThan(listStart)
 		expect(source.slice(listStart, listEnd)).toMatch(/\blanguageCommandExtension\b/)
 		expect(source).toMatch(/runAcpMode\(\{[\s\S]*?\bextensionFactories\b/)
+		expect(source).toMatch(/await main\([^\n]*\bextensionFactories:\s*extensionFactories\(\)/)
 	})
 })

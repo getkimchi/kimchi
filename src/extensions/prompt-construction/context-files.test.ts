@@ -356,6 +356,7 @@ describe("loadContextFiles with a global AGENTS.local.md", () => {
 		writeFileSync(join(nested, "AGENTS.md"), "project rules")
 		populateCliArgs(["--no-context-files"])
 		try {
+			expect(loadGlobalContextFiles({ includeClaudeCodeInstructions: true })).toEqual([])
 			expect(loadContextFiles(nested, { includeClaudeCodeInstructions: true })).toEqual([])
 			expect(loadProjectContextFiles(nested)).toEqual([])
 		} finally {

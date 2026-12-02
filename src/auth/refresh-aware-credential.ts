@@ -1,6 +1,7 @@
 import { type CredentialStore, InMemoryModelsStore } from "@earendil-works/pi-ai"
 import { ModelsError } from "@earendil-works/pi-ai/utils/models-error"
 import { ModelRuntime, type ModelRuntimeAuthOverrides, readStoredCredential } from "@earendil-works/pi-coding-agent"
+import { AuthStorage } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js"
 import { effectiveStoredOAuthExpiryMs } from "../cli-auth/oauth.js"
 import { KIMCHI_PROVIDER_ID } from "../kimchi-provider.js"
 
@@ -130,7 +131,8 @@ export async function resolveRefreshAwareKimchiAuth(
 			authPath: paths.authPath,
 			modelsPath: paths.modelsPath,
 			modelsStore: new InMemoryModelsStore(),
-			credentials: paths.credentials,
+			// A credential probe must always use the selected store, including an explicit ACP export path.
+			credentials: paths.credentials ?? AuthStorage.create(paths.authPath),
 			refreshOnCreate: false,
 		})
 		installOAuth(modelRuntime, owner)

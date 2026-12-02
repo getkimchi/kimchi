@@ -135,6 +135,8 @@ export interface AcpFixtureOptions {
 	 *  the second CLI process must see the first one's session store). The
 	 *  fixture never deletes an overridden dir — the test owns its lifecycle. */
 	homeDirOverride?: string
+	/** Explicit agent directory relative to this fixture's isolated HOME. */
+	agentDirInHome?: string
 	/** Reuse an existing work dir (paired with homeDirOverride — the session
 	 *  log's cwd header must match for session/load). */
 	workDirOverride?: string
@@ -547,7 +549,7 @@ export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<
 				// harness's runtime permission mode.
 				KIMCHI_PARENT_SESSION_ID: "",
 				// Drop the harness's agent dir so the child derives its own from HOME.
-				KIMCHI_CODING_AGENT_DIR: "",
+				KIMCHI_CODING_AGENT_DIR: options.agentDirInHome ? join(homeDir, options.agentDirInHome) : "",
 				KIMCHI_DISABLE_BUILTIN_PROVIDERS: "1",
 				PI_SKIP_VERSION_CHECK: "1",
 				// Disable startup network hooks (self-update probe) so the

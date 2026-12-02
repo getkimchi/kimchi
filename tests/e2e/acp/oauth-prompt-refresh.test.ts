@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import {
 	chatAuthorization,
@@ -8,13 +9,19 @@ import {
 	REFRESH_CONTINUED_REPLY,
 	REPLACEMENT_ACCESS_TOKEN,
 	seedExpiringOAuthCredential,
+	seedOAuthStage,
 	startFakeOAuthRefreshServer,
 } from "../tui/support/oauth-refresh.js"
 import { type AcpFixture, STARTUP_TIMEOUT_MS, startAcpFixture } from "./support/acp-fixture.js"
 import { newSession, prompt } from "./support/scenarios.js"
 
-for (const replacementExpiresInSeconds of [3600, 60]) {
-	describe(`ACP integration — active prompt with a ${replacementExpiresInSeconds}s OAuth replacement`, () => {
+for (const [replacementExpiresInSeconds, explicit] of [
+	[3600, false],
+	[60, false],
+	[3600, true],
+] as const) {
+	const directory = explicit ? "explicit agent dir" : "default agent dir"
+	describe(`ACP integration — active prompt with a ${replacementExpiresInSeconds}s OAuth replacement (${directory})`, () => {
 		let fixture: AcpFixture
 		let oauth: FakeOAuthRefreshServer
 		let authPath = ""
@@ -23,6 +30,8 @@ for (const replacementExpiresInSeconds of [3600, 60]) {
 			oauth = await startFakeOAuthRefreshServer({ expiresInSeconds: replacementExpiresInSeconds })
 			fixture = await startAcpFixture({
 				artifactName: "oauth-prompt-refresh",
+				agentDirInHome: explicit ? "stage-agent" : undefined,
+				clientMeta: explicit ? { "kimchi.dev": { sso_credential: true } } : undefined,
 				providerId: "kimchi-dev/openai",
 				defaultModel: "basic",
 				responses: [
@@ -41,7 +50,8 @@ for (const replacementExpiresInSeconds of [3600, 60]) {
 					},
 				],
 				seedHome: (homeDir) => {
-					authPath = seedExpiringOAuthCredential(homeDir, oauth.tokenUrl)
+					authPath = seedExpiringOAuthCredential(homeDir, oauth.tokenUrl, explicit ? "stage-org" : undefined)
+					if (explicit) seedOAuthStage(homeDir)
 				},
 			})
 		}, STARTUP_TIMEOUT_MS)
@@ -73,6 +83,15 @@ for (const replacementExpiresInSeconds of [3600, 60]) {
 			expect(followUp.stopReason).toBe("end_turn")
 			expect(followUp.chunks).toBe(`${REFRESH_CONTINUED_REPLY}Refreshed follow-up continued.`)
 			expect(oauth.grants).toHaveLength(replacementExpiresInSeconds === 60 ? 2 : 1)
+			if (explicit) {
+				// A stage can use the home login for prompts without exporting its bearer over ACP.
+				await expect(fixture.conn.request("_kimchi.dev/sso_credential", {})).rejects.toMatchObject({
+					data: { code: "SSO_NOT_AUTHENTICATED" },
+				})
+				expect(JSON.parse(readFileSync(join(fixture.homeDir, "stage-agent", "auth.json"), "utf8"))).toEqual({
+					other: { type: "api_key", key: "stage-only" },
+				})
+			}
 			const afterFollowUp = JSON.parse(readFileSync(authPath, "utf-8")) as Record<string, Record<string, unknown>>
 			for (const field of ["access", "refresh", "expires"]) {
 				expect(afterFollowUp["kimchi-dev/openai"]?.[field]).toBe(afterFollowUp["kimchi-dev"]?.[field])

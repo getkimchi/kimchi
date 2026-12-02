@@ -8,6 +8,7 @@ import { REFRESH_DEBOUNCE_MS } from "./commands.js"
 
 /** Minimal session surface the watcher needs (satisfied by SessionRecord). */
 export interface SkillWatchSession {
+	resourceOptions?: { additionalSkillPaths?: string[] }
 	cwd: string
 }
 
@@ -129,6 +130,7 @@ export function createSkillWatcher(opts: {
 			// post-cancel kicks): without this, ensure() would silently
 			// recreate a watcher that is never closed.
 			if (closed) return
+			add(additionalSkillRoots(session.cwd, session.resourceOptions?.additionalSkillPaths ?? []))
 			const refs = sessions.get(session.cwd) ?? 0
 			sessions.set(session.cwd, refs + 1)
 			if (refs === 0) {

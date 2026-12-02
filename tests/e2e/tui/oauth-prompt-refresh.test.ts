@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
 import { STREAM_TIMEOUT_MS, waitForText } from "./support/assertions.js"
 import { PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
@@ -9,13 +10,19 @@ import {
 	REFRESH_CONTINUED_REPLY,
 	REPLACEMENT_ACCESS_TOKEN,
 	seedExpiringOAuthCredential,
+	seedOAuthStage,
 	startFakeOAuthRefreshServer,
 } from "./support/oauth-refresh.js"
 
 test.use(TUI_TEST_CONFIG)
 
-for (const replacementExpiresInSeconds of [3600, 60]) {
-	test(`an active prompt reuses a ${replacementExpiresInSeconds}s replacement without a second grant`, async ({
+for (const [replacementExpiresInSeconds, explicit] of [
+	[3600, false],
+	[60, false],
+	[3600, true],
+] as const) {
+	const directory = explicit ? "explicit agent dir" : "default agent dir"
+	test(`an active prompt reuses a ${replacementExpiresInSeconds}s replacement without a second grant (${directory})`, async ({
 		terminal,
 	}) => {
 		const oauth = await startFakeOAuthRefreshServer({ expiresInSeconds: replacementExpiresInSeconds })
@@ -24,7 +31,7 @@ for (const replacementExpiresInSeconds of [3600, 60]) {
 			await runKimchiSession(
 				terminal,
 				{
-					artifactName: `oauth-prompt-refresh-${replacementExpiresInSeconds}`,
+					artifactName: `oauth-prompt-refresh-${replacementExpiresInSeconds}-${explicit ? "stage" : "home"}`,
 					providerId: "kimchi-dev/openai",
 					responses: [
 						{
@@ -43,6 +50,7 @@ for (const replacementExpiresInSeconds of [3600, 60]) {
 					],
 					seedHome: (homeDir) => {
 						authPath = seedExpiringOAuthCredential(homeDir, oauth.tokenUrl)
+						if (explicit) return { env: { KIMCHI_CODING_AGENT_DIR: seedOAuthStage(homeDir) } }
 					},
 				},
 				async (fixture, trace) => {
@@ -69,6 +77,11 @@ for (const replacementExpiresInSeconds of [3600, 60]) {
 					const authorizations = fixture.fake.requests.map(chatAuthorization).filter((value) => value !== undefined)
 					expect(authorizations).toEqual([`Bearer ${REPLACEMENT_ACCESS_TOKEN}`, `Bearer ${REPLACEMENT_ACCESS_TOKEN}`])
 					expect(oauth.grants).toHaveLength(replacementExpiresInSeconds === 60 ? 2 : 1)
+					if (explicit) {
+						expect(JSON.parse(readFileSync(join(fixture.homeDir, "stage-agent", "auth.json"), "utf8"))).toEqual({
+							other: { type: "api_key", key: "stage-only" },
+						})
+					}
 					const afterFollowUp = JSON.parse(readFileSync(authPath, "utf-8")) as Record<string, Record<string, unknown>>
 					for (const field of ["access", "refresh", "expires"]) {
 						expect(afterFollowUp["kimchi-dev/openai"]?.[field]).toBe(afterFollowUp["kimchi-dev"]?.[field])

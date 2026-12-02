@@ -126,6 +126,7 @@ function sameRealPath(a: string, b: string): boolean {
  * 2. Kimchi's AGENTS.md (+ AGENTS.local.md).
  */
 export function loadGlobalContextFiles(options: GlobalContextFileOptions): ContextFile[] {
+	if (getParsedCliArgs().options["no-context-files"]) return []
 	return readGlobalContextFiles(options).files
 }
 

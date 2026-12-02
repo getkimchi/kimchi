@@ -298,8 +298,7 @@ it("meets APA print startup and ignores the adjacent checkout's configuration an
 		writeKimchiConfig(homeDir, fake.baseUrl, [
 			{ slug: "basic", displayName: "Fake Review Model", reasoning: true, contextWindow: 200_000 },
 		])
-		// Keep startup on cached custom models: a fake catalog refresh replaces
-		// the kimchi-dev provider block and obscures the stream contract under test.
+		// Use the cached review model and its inline key. A stored Kimchi login would trigger catalog discovery.
 		const configPath = join(homeDir, ".config", "kimchi", "config.json")
 		const config = JSON.parse(readFileSync(configPath, "utf8"))
 		writeFileSync(configPath, JSON.stringify({ ...config, apiKey: "" }))
@@ -307,13 +306,6 @@ it("meets APA print startup and ignores the adjacent checkout's configuration an
 		const models = JSON.parse(readFileSync(modelsPath, "utf8"))
 		models.providers["kimchi-dev"] = { ...models.providers.fake, apiKey: "fake" }
 		writeFileSync(modelsPath, JSON.stringify(models))
-		writeFileSync(
-			join(homeDir, ".config", "kimchi", "harness", "auth.json"),
-			JSON.stringify({
-				"kimchi-dev": { type: "api_key", key: "fake" },
-				fake: { type: "api_key", key: "fake" },
-			}),
-		)
 
 		const directories = {
 			contextDir: join(homeDir, "review-context"),

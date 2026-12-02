@@ -272,6 +272,11 @@ export const CLI_OPTIONS: Record<string, CliOptionDef> = {
 	},
 }
 
+export interface SessionResourceFlags {
+	noSkills?: boolean
+	noContextFiles?: boolean
+}
+
 /**
  * Parsed Kimchi-local CLI flags that affect the running session / model
  * selection. Only options listed in `CACHEABLE_OPTION_NAMES` are cached;

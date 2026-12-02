@@ -14,6 +14,8 @@ import {
 	setCachedSkillListBlock,
 } from "./skill-commands.js"
 
+import type { AcpPrompt } from "./system-prompt.js"
+
 /** The skill options of a DefaultResourceLoader (Pi does not export its options type). */
 type SkillLoaderOptions = Pick<
 	ConstructorParameters<typeof DefaultResourceLoader>[0],
@@ -48,6 +50,7 @@ type LoaderReloadOptions = Parameters<ResourceLoader["reload"]>[0]
  * full reload.
  */
 export class AcpSessionResourceLoader implements ResourceLoader {
+	private nativePrompt?: AcpPrompt
 	private readonly mainLoader: DefaultResourceLoader
 	private readonly discoveryCwd: string
 	private readonly discoveryAgentDir: string
@@ -74,6 +77,7 @@ export class AcpSessionResourceLoader implements ResourceLoader {
 
 	constructor(options: {
 		mainLoader: DefaultResourceLoader
+		nativePrompt?: AcpPrompt
 		cwd: string
 		agentDir: string
 		settingsManager: SettingsManager
@@ -82,6 +86,7 @@ export class AcpSessionResourceLoader implements ResourceLoader {
 		/** ACP append base (CLI flag + `_meta["kimchi.dev"].appendSystemPrompt`). */
 		baseAppend: () => string[]
 	}) {
+		this.nativePrompt = options.nativePrompt
 		this.mainLoader = options.mainLoader
 		this.discoveryCwd = options.cwd
 		this.discoveryAgentDir = options.agentDir
@@ -110,12 +115,21 @@ export class AcpSessionResourceLoader implements ResourceLoader {
 		return this.mainLoader.getAgentsFiles()
 	}
 
+	hasNativePrompt(prompt: AcpPrompt | undefined): boolean {
+		return this.nativePrompt?.mode === prompt?.mode && this.nativePrompt?.text === prompt?.text
+	}
+
+	setNativePrompt(prompt: AcpPrompt | undefined): void {
+		this.nativePrompt = prompt
+	}
+
 	getSystemPrompt() {
-		return this.mainLoader.getSystemPrompt()
+		// Native ACP text is literal. The Pi CLI option can also name a local file.
+		return this.nativePrompt?.mode === "override" ? this.nativePrompt.text : this.mainLoader.getSystemPrompt()
 	}
 
 	getSystemPromptSource() {
-		return this.mainLoader.getSystemPromptSource()
+		return this.nativePrompt?.mode === "override" ? undefined : this.mainLoader.getSystemPromptSource()
 	}
 
 	/**
@@ -137,7 +151,11 @@ export class AcpSessionResourceLoader implements ResourceLoader {
 			}
 			setCachedSkillListBlock(this, block)
 		}
-		return [...this.baseAppend(), ...(block ? [block] : [])]
+		return [
+			...this.baseAppend(),
+			...(this.nativePrompt?.mode === "append" ? [this.nativePrompt.text] : []),
+			...(block ? [block] : []),
+		]
 	}
 
 	getAppendSystemPromptSources() {
@@ -145,7 +163,7 @@ export class AcpSessionResourceLoader implements ResourceLoader {
 	}
 
 	extendResources(paths: Parameters<ResourceLoader["extendResources"]>[0]): void {
-		this.mainLoader.extendResources(paths)
+		this.mainLoader.extendResources(this.discoverySkillOptions.noSkills ? { ...paths, skillPaths: [] } : paths)
 		// Resource changes alter the skill set the append block is built
 		// from — the cached block must not outlive them.
 		invalidateSkillListBlock(this)
@@ -246,7 +264,7 @@ export class AcpSessionResourceLoader implements ResourceLoader {
 		// session, its runner, and the main loader are left alone, so a
 		// discarded pass publishes nothing and rebuilds no prompts.
 		if (this.disposed || this.generation !== generation) return "discarded"
-		if (discovered.skillPaths.length > 0) {
+		if (!this.discoverySkillOptions.noSkills && discovered.skillPaths.length > 0) {
 			discovery.extendResources({
 				skillPaths: extensionResourcePaths(discovered.skillPaths),
 				promptPaths: [],

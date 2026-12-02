@@ -29,7 +29,7 @@ import { arch, homedir, version as osVersion, platform, userInfo } from "node:os
 import { join } from "node:path"
 import type { AssistantMessage, ToolCall } from "@earendil-works/pi-ai"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
-import { getParsedCliArgs } from "../../cli-args.js"
+import { getParsedCliArgs, type SessionResourceFlags } from "../../cli-args.js"
 import { loadConfig } from "../../config.js"
 import { isWithinDeprecationNotifyWindow } from "../../model-deprecation.js"
 import { isResourceEnabled } from "../../resources/store.js"
@@ -219,7 +219,7 @@ export function isSubagent(): boolean {
  * which re-runs after the trust decision (pi reloads resources post-trust),
  * always sees the current config instead of a startup-time snapshot.
  */
-export default function (getSkillPathsFromConfig: () => string[]) {
+export default function (getSkillPathsFromConfig: () => string[], resources: SessionResourceFlags = {}) {
 	return (pi: ExtensionAPI) => {
 		const subagentMode = isSubagent()
 
@@ -731,7 +731,7 @@ export default function (getSkillPathsFromConfig: () => string[]) {
 			// autocomplete, /resources) sees them. All discovery, filtering, and
 			// collision-avoidance logic lives in resolveSkillPathsForDiscovery.
 			// --no-skills stops these too; Pi still loads explicit --skill paths.
-			if (getParsedCliArgs().options["no-skills"]) return undefined
+			if (resources.noSkills || getParsedCliArgs().options["no-skills"]) return undefined
 			const extraPaths = getConfiguredSkillResourcePaths(event.cwd, getSkillPathsFromConfig(), {
 				// Bundled skills may shadow external skills by name while their own
 				// resource toggle is enabled (documents → Anthropic office skills);
@@ -750,9 +750,11 @@ export default function (getSkillPathsFromConfig: () => string[]) {
 
 			const activeToolNames = new Set(pi.getActiveTools())
 			const tools = pi.getAllTools().filter((tool) => activeToolNames.has(tool.name))
-			cachedContextFiles ??= loadContextFiles(ctx.cwd, {
-				includeClaudeCodeInstructions: isResourceEnabled(CLAUDE_CODE_INSTRUCTIONS_RESOURCE_ID),
-			})
+			cachedContextFiles ??= resources.noContextFiles
+				? []
+				: loadContextFiles(ctx.cwd, {
+						includeClaudeCodeInstructions: isResourceEnabled(CLAUDE_CODE_INSTRUCTIONS_RESOURCE_ID),
+					})
 			// Read skills from pi's resolved resource inventory (system prompt
 			// options) so the rebuilt prompt advertises exactly what pi
 			// loaded — honoring settings.json, --skill/--no-skills, trust,

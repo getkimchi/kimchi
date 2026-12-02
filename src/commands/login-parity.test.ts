@@ -13,11 +13,12 @@
  * applyOrganizationHeader / SettingsManager write real files.
  */
 
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { initTheme, ModelRegistry, ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { defaultAgentDir } from "../agent-dir.js"
 
 vi.mock("@clack/prompts", () => ({
 	spinner: () => ({ start: vi.fn(), stop: vi.fn() }),
@@ -150,9 +151,13 @@ interface SideResult {
 
 const tempDirs: string[] = []
 function allocateAgentDir(tag: string): string {
-	const dir = mkdtempSync(join(tmpdir(), `kimchi-login-parity-${tag}-`))
-	tempDirs.push(dir)
-	return dir
+	const home = mkdtempSync(join(tmpdir(), `kimchi-login-parity-${tag}-`))
+	tempDirs.push(home)
+	vi.stubEnv("HOME", home)
+	vi.stubEnv("USERPROFILE", home)
+	const agentDir = defaultAgentDir()
+	mkdirSync(agentDir, { recursive: true })
+	return agentDir
 }
 
 /** restoreAllMocks clears module-factory implementations — re-arm the seams every side needs. */

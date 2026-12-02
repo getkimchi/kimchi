@@ -41,7 +41,7 @@ let modelServer: FakeOpenAiServer
 
 describe("bundled Kimchi Workflows extension", () => {
 	beforeAll(async () => {
-		modelServer = await startFakeOpenAiServer({ responses: [] })
+		modelServer = await startFakeOpenAiServer({ responses: [{ stream: ["Child step completed."] }] })
 	})
 
 	afterAll(async () => {
@@ -93,6 +93,33 @@ export default createWorkflow({ name: "bundled-smoke" }).then(greet).commit()
 		)
 	})
 
+	it("keeps the parent's skill and context opt-outs in a background step", { timeout: TEST_TIMEOUT_MS }, async () => {
+		await createFixture(
+			async ({ workflowsDir, rpc }) => {
+				writeFileSync(
+					join(workflowsDir, "child-resources.workflow.ts"),
+					`import { createAgentStep, createWorkflow } from "@kimchi-dev/kimchi-workflows"
+const step = createAgentStep({ name: "child", background: true, model: "fake/basic", prompt: () => "child resource probe" })
+export default createWorkflow({ name: "child-resources" }).then(step).commit()
+`,
+				)
+				const response = await rpc.request("prompt", { message: "/workflow run child-resources" })
+				expect(response.success, response.error).toBe(true)
+				const request = await waitFor(
+					() =>
+						modelServer.requests.find(
+							(r) => r.url.endsWith("/chat/completions") && JSON.stringify(r.body).includes("child resource probe"),
+						),
+					"the workflow child's model request",
+					rpc.getError,
+				)
+				expect(JSON.stringify(request.body)).not.toContain("workflow-parent-context-marker")
+				expect(JSON.stringify(request.body)).not.toContain("workflow-parent-skill-marker")
+			},
+			{ workflowsEnabled: true, resourceFlags: ["--no-skills", "--no-context-files"] },
+		)
+	})
+
 	it("does not register /workflow by default", { timeout: TEST_TIMEOUT_MS }, async () => {
 		await createFixture(async (fixture) => {
 			const commands = await fixture.rpc.request("get_commands")
@@ -103,7 +130,7 @@ export default createWorkflow({ name: "bundled-smoke" }).then(greet).commit()
 
 async function createFixture(
 	run: (fixture: WorkflowFixture) => Promise<void>,
-	options: { readonly workflowsEnabled?: boolean } = {},
+	options: { readonly workflowsEnabled?: boolean; readonly resourceFlags?: string[] } = {},
 ): Promise<void> {
 	const { workflowsEnabled } = options
 	const home = mkdtempSync(join(tmpdir(), "kimchi-workflows-smoke-home-"))
@@ -113,6 +140,15 @@ async function createFixture(
 	const workflowsDir = join(workDir, ".kimchi", "workflows")
 	mkdirSync(agentDir, { recursive: true })
 	mkdirSync(workflowsDir, { recursive: true })
+	if (options.resourceFlags) {
+		writeFileSync(join(agentDir, "AGENTS.md"), "workflow-parent-context-marker")
+		const skill = join(agentDir, "skills", "workflow-parent-skill-marker")
+		mkdirSync(skill, { recursive: true })
+		writeFileSync(
+			join(skill, "SKILL.md"),
+			"---\nname: workflow-parent-skill-marker\ndescription: Fixture skill\n---\nBody.",
+		)
+	}
 	writeJson(join(configDir, "config.json"), {
 		apiKey: "smoke-test",
 		llmEndpoint: modelServer.baseUrl,
@@ -167,7 +203,7 @@ async function createFixture(
 	vi.stubEnv("KIMCHI_WORKFLOWS_PACKAGE_DIR", undefined)
 	let rpc: RpcProcess | undefined
 	try {
-		rpc = await startRpc(workDir)
+		rpc = await startRpc(workDir, options.resourceFlags)
 		await run({ workflowsDir, rpc })
 	} finally {
 		await rpc?.stop()
@@ -178,12 +214,16 @@ async function createFixture(
 }
 
 /** Pi's exported RpcClient launches a Node script, so this narrow helper targets the compiled binary directly. */
-async function startRpc(cwd: string): Promise<RpcProcess> {
-	const child = spawn(BINARY_PATH, ["--provider", "fake", "--model", "basic", "--mode", "rpc", "--no-session"], {
-		cwd,
-		env: process.env,
-		stdio: ["pipe", "pipe", "pipe"],
-	})
+async function startRpc(cwd: string, extraArgs: string[] = []): Promise<RpcProcess> {
+	const child = spawn(
+		BINARY_PATH,
+		["--provider", "fake", "--model", "basic", "--mode", "rpc", "--no-session", ...extraArgs],
+		{
+			cwd,
+			env: process.env,
+			stdio: ["pipe", "pipe", "pipe"],
+		},
+	)
 	let stderr = ""
 	let nextId = 1
 	child.stderr.setEncoding("utf8")

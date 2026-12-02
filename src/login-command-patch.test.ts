@@ -1,7 +1,9 @@
+import { join } from "node:path"
 import { getModels } from "@earendil-works/pi-ai/compat"
 import { InteractiveMode, initTheme } from "@earendil-works/pi-coding-agent"
 import { Text } from "@earendil-works/pi-tui"
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest"
+import { defaultAgentDir } from "./agent-dir.js"
 import * as configModule from "./config.js"
 import { setExperimentalFeaturesEnabled } from "./extensions/experimental.js"
 import * as loginPatch from "./login-command-patch.js"
@@ -212,14 +214,14 @@ it("intercepts the user-facing /login command and runs Kimchi browser auth", asy
 	expect(authSpy).toHaveBeenCalledOnce()
 	expect(fakeIm.showStatus).toHaveBeenCalledWith("Opening browser for Kimchi login...")
 	expect(piAuthModule.syncPiAuth).toHaveBeenCalledWith(
-		"/tmp/kimchi-login-test/auth.json",
+		join(defaultAgentDir(), "auth.json"),
 		"/tmp/kimchi-login-test/models.json",
 		"test-token-123",
 	)
 	expect(registry.refresh).toHaveBeenCalledOnce()
 	expect(fakeIm.session.setModel).toHaveBeenCalledWith({ id: "kimi-k2.6", provider: "kimchi-dev" }, { persist: true })
 	expect(getFeedbackMessages(fakeIm)).toContain(
-		"Logged in to Kimchi. Selected kimi-k2.6. Credentials saved to /tmp/kimchi-login-test/auth.json",
+		`Logged in to Kimchi. Selected kimi-k2.6. Credentials saved to ${join(defaultAgentDir(), "auth.json")}`,
 	)
 })
 
@@ -245,7 +247,7 @@ it("does not reuse a saved Kimchi key for explicit /login", async () => {
 	expect(fakeIm.showStatus).not.toHaveBeenCalledWith("Refreshing Kimchi models with existing login...")
 	expect(configModule.writeApiKey).toHaveBeenCalledWith("fresh-token", undefined, { region: "us" })
 	expect(piAuthModule.syncPiAuth).toHaveBeenCalledWith(
-		"/tmp/kimchi-api-login-test/auth.json",
+		join(defaultAgentDir(), "auth.json"),
 		"/tmp/kimchi-api-login-test/models.json",
 		"fresh-token",
 	)
@@ -582,7 +584,7 @@ it("prompts for Kimchi API key and endpoint with the default endpoint", async ()
 		},
 	)
 	expect(piAuthModule.syncPiAuth).toHaveBeenCalledWith(
-		"/tmp/kimchi-api-login-test/auth.json",
+		join(defaultAgentDir(), "auth.json"),
 		"/tmp/kimchi-api-login-test/models.json",
 		"api-key-123",
 	)
@@ -618,7 +620,7 @@ it("uses a custom Kimchi endpoint for API-key model discovery and config persist
 		region: "us",
 	})
 	expect(piAuthModule.syncPiAuth).toHaveBeenCalledWith(
-		"/tmp/kimchi-api-login-test/auth.json",
+		join(defaultAgentDir(), "auth.json"),
 		"/tmp/kimchi-api-login-test/models.json",
 		"api-key-456",
 	)
@@ -1026,7 +1028,7 @@ it("keeps the validated API key persisted when registry refresh rejects", async 
 		"Kimchi model refresh failed: registry refresh failed. Your API key was saved; wait a moment and try again.",
 	)
 	expect(piAuthModule.syncPiAuth).toHaveBeenCalledWith(
-		"/tmp/kimchi-api-login-test/auth.json",
+		join(defaultAgentDir(), "auth.json"),
 		"/tmp/kimchi-api-login-test/models.json",
 		"api-key-123",
 	)
@@ -1055,7 +1057,7 @@ it("keeps the validated API key persisted when no Kimchi models become available
 		"Kimchi login did not configure any available models. Your API key was saved; try again.",
 	)
 	expect(piAuthModule.syncPiAuth).toHaveBeenCalledWith(
-		"/tmp/kimchi-api-login-test/auth.json",
+		join(defaultAgentDir(), "auth.json"),
 		"/tmp/kimchi-api-login-test/models.json",
 		"api-key-123",
 	)
@@ -1260,7 +1262,7 @@ it("clears every persisted Kimchi credential from the running session on logout"
 
 	expect(configModule.clearApiKey).toHaveBeenCalledOnce()
 	expect(piAuthModule.syncPiAuth).toHaveBeenCalledWith(
-		"/tmp/kimchi-api-login-test/auth.json",
+		join(defaultAgentDir(), "auth.json"),
 		"/tmp/kimchi-api-login-test/models.json",
 		"",
 	)

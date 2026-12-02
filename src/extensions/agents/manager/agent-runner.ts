@@ -15,7 +15,7 @@ import {
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent"
-import { getParsedCliArgs } from "../../../cli-args.js"
+import { getParsedCliArgs, type SessionResourceFlags } from "../../../cli-args.js"
 import { loadConfig } from "../../../config.js"
 import { isResourceEnabled } from "../../../resources/store.js"
 import { requireModelRuntime } from "../../../shared/model-runtime.js"
@@ -296,7 +296,7 @@ export interface ToolActivity {
  */
 export type InactivityMode = "any_event" | "model_only"
 
-export interface RunOptions {
+export interface RunOptions extends SessionResourceFlags {
 	/** ExtensionAPI instance — used for pi.exec() instead of execSync. */
 	pi: ExtensionAPI
 	model?: Model<Api>
@@ -566,13 +566,15 @@ async function runAgentInner(
 	const extensions = options.isolated ? false : config.extensions
 	const effectiveExtensions = options.workerReport && extensions === false ? [] : extensions
 	// A parent run with --no-skills hands its subagents no skills either.
-	const skills = options.isolated || getParsedCliArgs().options["no-skills"] ? false : config.skills
+	const skills = options.isolated || options.noSkills || getParsedCliArgs().options["no-skills"] ? false : config.skills
 
 	const configurationCwd = options.isolateProjectConfiguration ? ctx.cwd : effectiveCwd
 	const pinnedLanguage = loadConfig({ cwd: configurationCwd }).language
 	const extras: PromptExtras = {
 		contextFiles:
-			agentConfig?.includeContextFiles && !options.isolated ? loadProjectContextFiles(effectiveCwd) : undefined,
+			agentConfig?.includeContextFiles && !options.isolated && !options.noContextFiles
+				? loadProjectContextFiles(effectiveCwd)
+				: undefined,
 		// "replace"-mode agents do not inherit the parent prompt, so the pinned
 		// language rule has to be carried explicitly; "append" mode inherits it.
 		languageBlock: pinnedLanguage === undefined ? undefined : pinnedLanguageSection(pinnedLanguage),
