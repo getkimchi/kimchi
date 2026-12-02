@@ -10,14 +10,16 @@ interface FakeTestCase {
 	state: "passed" | "failed" | "skipped"
 	retryCount?: number
 	error?: TestError
+	fails?: boolean
 }
 
-function fakeTestCase({ state, retryCount = 0, error }: FakeTestCase): TestCase {
+function fakeTestCase({ state, retryCount = 0, error, fails = false }: FakeTestCase): TestCase {
 	return {
 		name: "retries a request",
 		fullName: "billing > retries a request",
 		module: { relativeModuleId: "src/billing.test.ts" },
 		parent: { type: "suite", fullName: "billing" },
+		options: { fails },
 		result: () => ({ state, errors: error ? [error] : undefined }),
 		diagnostic: () => ({ startTime: 1_000, duration: 25, retryCount }),
 	} as unknown as TestCase
@@ -60,6 +62,14 @@ describe("successful Allure Vitest results", () => {
 				message: "passed after 2 failed attempts",
 				trace: "Error: first attempt failed\nstack",
 			},
+		},
+		{
+			// Vitest exhausts retries on an it.fails case before inverting it, so
+			// an expected failure is not a flake.
+			name: "expected-failure pass",
+			testCase: { state: "passed", retryCount: 2, fails: true },
+			status: "passed",
+			statusDetails: undefined,
 		},
 		{ name: "skip", testCase: { state: "skipped" }, status: "skipped", statusDetails: undefined },
 	] as const)("writes a $name result", ({ testCase, status, statusDetails }) => {

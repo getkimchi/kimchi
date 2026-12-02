@@ -35,7 +35,11 @@ export default class AllureVitestReporter implements Reporter {
 		const identity = createHash("sha256").update(fullName).digest("hex")
 		const start = diagnostic?.startTime ?? Date.now()
 		const firstError = result.errors?.[0]
-		const statusDetails = getStatusDetails(result.state, diagnostic?.retryCount ?? 0, firstError)
+		// Vitest retries an `it.fails` case before inverting its result, so an
+		// expected failure reaches "passed" only after exhausting every retry.
+		// Its retry count says nothing about flakiness.
+		const retryCount = testCase.options.fails ? 0 : (diagnostic?.retryCount ?? 0)
+		const statusDetails = getStatusDetails(result.state, retryCount, firstError)
 		const runUrl = githubRunUrl()
 		const uuid = randomUUID()
 
