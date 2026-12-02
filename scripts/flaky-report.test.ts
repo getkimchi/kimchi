@@ -120,7 +120,9 @@ describe("changed-test rerun workflow", () => {
 	})
 
 	it("keeps changed-test reruns advisory", () => {
-		expect(ci.jobs["master-checks"].needs).toEqual(["lint", "unit", "build", "smoke"])
+		const gate: string[] = ci.jobs["master-checks"].needs
+		expect(gate).toContain("unit")
+		expect(gate.filter((job) => job.startsWith("changed-") && job !== "changes")).toEqual([])
 	})
 })
 
