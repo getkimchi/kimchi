@@ -73,9 +73,10 @@ Cross-cutting upstream changes the rebaser must know:
 - **PORTED — model-selector table adapter.** `MAX_VISIBLE` is a module constant now and the
   native list shows a distinct model name (#5916); the kimchi table path is unchanged and
   the fallback list keeps upstream's name suffix.
-- **PORTED — collapsed `[Skill conflicts]` summary.** Upstream renamed its block to
-  `[Skill warnings]`; kimchi keeps its own label (pinned by the `skill-conflicts-summary`
-  TUI e2e).
+- **PORTED — collapsed skill diagnostics with upstream `[Skill warnings]` label.** Kimchi
+  retains its calm collapsed summary and expand behavior; the expanded block follows upstream's
+  `[Skill warnings]` rename instead of the former `[Skill conflicts]` override (pinned by the
+  `skill-conflicts-summary` TUI e2e).
 - **REBASED (fuzz) — loader, model-resolver, trust-manager, message components,
   thinking-selector, tool-execution.**
 

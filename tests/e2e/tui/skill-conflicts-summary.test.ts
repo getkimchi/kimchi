@@ -54,12 +54,12 @@ test("skill conflicts render as a calm one-line summary that expands via ctrl+o"
 			await waitForText(terminal, "[1 skill conflict]", { full: true })
 			await waitForText(terminal, "Some skills were found in multiple directories.", { full: true })
 			await waitForText(terminal, "(ctrl+o to expand)", { full: true })
-			expect(fullText(terminal)).not.toContain("[Skill conflicts]")
+			expect(fullText(terminal)).not.toContain("[Skill warnings]")
 
 			// ctrl+o (app.tools.expand) expands to the full detail: header plus
 			// winner/skipped lines.
 			terminal.keyPress("o", { ctrl: true })
-			await waitForText(terminal, "[Skill conflicts]", { full: true })
+			await waitForText(terminal, "[Skill warnings]", { full: true })
 			await waitForText(terminal, "(ctrl+o to collapse)", { full: true })
 			await waitForText(terminal, "(skipped)", { full: true })
 		},
@@ -90,7 +90,7 @@ test("skill issues are listed first in the summary, conflicts trail as 'Also'", 
 
 			// Expanded detail covers both the failure reason and the collision.
 			terminal.keyPress("o", { ctrl: true })
-			await waitForText(terminal, "[Skill conflicts]", { full: true })
+			await waitForText(terminal, "[Skill warnings]", { full: true })
 			await waitForText(terminal, "description is required", { full: true })
 			await waitForText(terminal, "(skipped)", { full: true })
 		},
@@ -145,7 +145,7 @@ test.describe("narrow terminal", () => {
 				await waitForText(terminal, PROMPT_READY, { full: true })
 
 				terminal.keyPress("o", { ctrl: true })
-				await waitForText(terminal, "[Skill conflicts]", { full: true })
+				await waitForText(terminal, "[Skill warnings]", { full: true })
 				// Crash signature: pi-tui's renderer throws on the overflowing line
 				// and the process writes this to stderr before dying.
 				expect(fullText(terminal)).not.toContain("exceeds terminal width")
