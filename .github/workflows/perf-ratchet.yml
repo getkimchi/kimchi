@@ -27,6 +27,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Ratchet checks
         run: python3 tools/perf/ratchet_checks.py
@@ -63,7 +64,8 @@ jobs:
         id: cpr
         if: steps.ratchet.outputs.status == 'changed'
         continue-on-error: true
-        uses: peter-evans/create-pull-request@v8
+        # This job has write tokens; a mutable tag must not run here.
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           branch: perf/budget-ratchet
           base: master
