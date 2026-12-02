@@ -108,7 +108,9 @@ export async function fetchPage(url: string, options: FetchOptions): Promise<Fet
 		browser = await (options.getBrowser ?? getBrowser)()
 	} catch (err) {
 		if (err instanceof EgressProxyStartError) {
-			throw new FetchError(`Could not start the web_fetch network guard: ${err.message}`, "network")
+			const cause = err.cause
+			const detail = cause instanceof Error ? cause.message : String(cause)
+			throw new FetchError(`Could not start the web_fetch network guard: ${detail}`, "network")
 		}
 		throw err
 	}

@@ -440,9 +440,22 @@ it("a proxy start failure becomes a clear network error", async () => {
 
 	expect(error).toBeInstanceOf(FetchError)
 	expect((error as FetchError).category).toBe("network")
-	expect((error as FetchError).message).toBe(
-		"Could not start the web_fetch network guard: Failed to start the web_fetch egress proxy",
+	expect((error as FetchError).message).toBe("Could not start the web_fetch network guard: listen EACCES")
+	expect(httpGetMock).not.toHaveBeenCalled()
+})
+
+it("a proxy start failure with a non-Error cause still gives a message", async () => {
+	const proxyError = new EgressProxyStartError("boom")
+	const getBrowser = vi.fn().mockRejectedValue(proxyError)
+	httpGetMock.mockClear()
+
+	const error = await fetchPage("https://example.com/", { policy: PUBLIC_ONLY, getBrowser }).catch(
+		(err: unknown) => err,
 	)
+
+	expect(error).toBeInstanceOf(FetchError)
+	expect((error as FetchError).category).toBe("network")
+	expect((error as FetchError).message).toBe("Could not start the web_fetch network guard: boom")
 	expect(httpGetMock).not.toHaveBeenCalled()
 })
 
