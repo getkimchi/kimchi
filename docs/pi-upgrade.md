@@ -73,7 +73,7 @@ reviewed. The gate diffs the target against it; each added or changed item needs
 | `adopt` | ship it to users as-is | a reason |
 | `disable` | keep it off; adopting it is separate work | a reason **and** `enforcedBy`: an existing test that proves it stays off |
 | `defer` | off for now, revisit with a tracking issue | a reason |
-| `ignore` | not reachable in kimchi (e.g. only used by a disabled built-in) | a reason **and** `enforcedBy`: an existing test that proves it is unreachable |
+| `ignore` | not reachable in kimchi: nothing kimchi runs reads or registers it | a reason **and** `enforcedBy`: an existing test that proves it is unreachable |
 
 This is the mechanism for "an upgrade must not switch on built-in MCP": a new built-in
 extension, a changed default or a new subcommand cannot ship without someone writing down why,
