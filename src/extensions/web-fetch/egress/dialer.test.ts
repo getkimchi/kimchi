@@ -129,6 +129,20 @@ it("an allowed hostname rule still checks the resolved addresses", async () => {
 	expect(sink.connections).toBe(0)
 })
 
+it("with the opt-in, blocks a name that resolves to a cloud metadata address", async () => {
+	network.setRecords("metadata-v6.test", ["fd00:ec2::254"])
+	network.setRecords("metadata-v4.test", ["100.100.100.200"])
+	network.route("fd00:ec2::254", 80, sink.port)
+	network.route("100.100.100.200", 80, sink.port)
+	for (const host of ["metadata-v6.test", "metadata-v4.test"]) {
+		const error = await rejectionOf(dial(httpTarget(host), directOptions({ policy: PRIVATE_NETWORKS })))
+		expect(error).toBeInstanceOf(EgressBlockedError)
+		expect((error as EgressBlockedError).block.reason).toBe("cloud metadata")
+	}
+	expect(network.connectCalls).toEqual([])
+	expect(sink.connections).toBe(0)
+})
+
 it("abort destroys the pending connection", async () => {
 	const pendingSocket = new net.Socket()
 	const controller = new AbortController()

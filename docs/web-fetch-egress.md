@@ -27,6 +27,7 @@ examples. Policy, dialer and parity tests all run against that table.
 | Internal hostnames | `*.internal` | blocked | allowed | `internal hostname` |
 | Link-local | `169.254.169.254`, `fe80::1` | blocked | **blocked** | `link-local / cloud metadata` |
 | Cloud metadata hostname | `metadata.google.internal` | blocked | **blocked** | `cloud metadata` |
+| Cloud metadata address | `fd00:ec2::254`, `100.100.100.200` | blocked | **blocked** | `cloud metadata` |
 | Unspecified | `0.0.0.0`, `0`, `::` | blocked | blocked | `unspecified address` |
 | Multicast, broadcast | `224.0.0.1`, `255.255.255.255` | blocked | blocked | `multicast`, `broadcast` |
 | Reserved and special purpose | `198.18.0.1`, `192.0.0.1`, `fec0::1`, `2001::1`, `100::1`, IPv6 outside `2000::/3` | blocked | blocked | `reserved address` |
@@ -67,13 +68,17 @@ kimchi config get webFetch.allowPrivateNetworks         # check
 `off (from global config)`.
 
 What the opt-in unlocks: loopback, RFC 1918 private ranges, carrier-grade NAT
-(`100.64.0.0/10`), IPv6 unique local addresses (`fc00::/7`), and the
-`localhost`, `*.localhost`, `*.local` and `*.internal` hostname rules.
+(`100.64.0.0/10`, except the metadata address below), IPv6 unique local
+addresses (`fc00::/7`), and the `localhost`, `*.localhost`, `*.local` and
+`*.internal` hostname rules.
 
 What it never unlocks: link-local (`169.254.0.0/16`, `fe80::/10`, and their
-IPv4-mapped, NAT64 and 6to4 forms) and `metadata.google.internal`. On a cloud
-VM or a CI runner these addresses lead to the instance metadata service. A
-user who only wants a local dev server must not open that service too.
+IPv4-mapped, NAT64 and 6to4 forms), `metadata.google.internal`, the AWS IPv6
+metadata address `fd00:ec2::254`, and the Alibaba Cloud metadata address
+`100.100.100.200`. The last two count in every encoding, including IPv4-mapped,
+NAT64 and 6to4 forms. On a cloud VM or a CI runner these addresses lead to the
+instance metadata service. A user who only wants a local dev server must not
+open that service too.
 Unspecified, multicast, broadcast and reserved addresses also stay blocked,
 because they are never a useful target.
 

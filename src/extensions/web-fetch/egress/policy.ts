@@ -52,6 +52,12 @@ export function checkHostname(hostname: string, policy: EgressPolicy): AddressVe
 	return undefined
 }
 
+// Metadata services hand out instance credentials, so the private-network opt-in must never
+// reach them. Compared in canonical form so that every encoding of the address matches.
+const CLOUD_METADATA_ADDRESSES: ReadonlySet<string> = new Set(
+	["fd00:ec2::254", "100.100.100.200"].map((address) => ipaddr.parse(address).toNormalizedString()),
+)
+
 export function checkAddress(ip: string, policy: EgressPolicy): AddressVerdict {
 	let addr: ipaddr.IPv4 | ipaddr.IPv6
 	try {
@@ -59,6 +65,10 @@ export function checkAddress(ip: string, policy: EgressPolicy): AddressVerdict {
 		addr = ipaddr.process(normalized)
 	} catch (error) {
 		throw new TypeError(`Invalid IP address: ${ip}`, { cause: error })
+	}
+
+	if (CLOUD_METADATA_ADDRESSES.has(addr.toNormalizedString())) {
+		return { allowed: false, reason: "cloud metadata", optInHelps: false }
 	}
 
 	let range = addr.range()
