@@ -25,6 +25,7 @@ import bashControlExtension from "../bash-background/bash-control-extension.js"
 import { createBashControlToolDefinition } from "../bash-background/bash-control-tool.js"
 import { bashBackgroundExtension, createBashBackgroundSessionState } from "../bash-background/index.js"
 import { writeReviewAgentMetric } from "../review-panel/output.js"
+import { STATIC_REVIEW_EXECUTION_GAP_PROMPT } from "../review-panel/prompts.js"
 import {
 	createReconciliationSubmissionExtension,
 	REVIEW_RECONCILIATION_TOOL,
@@ -123,7 +124,10 @@ const REVIEW_WRAP_UP_MAX_TURNS = 5
 const REVIEW_SUBMISSION_TOOL_NAMES = ["submit_finding", "submit_summary", "submit_reply"] as const
 const REVIEW_WRAP_UP_TOOL_NAMES = ["submit_finding", "submit_summary"] as const
 const STATIC_REVIEW_TOOL_NAMES = ["read", "grep", "find"] as const
-const REVIEW_WRAP_UP_PROMPT = `You reached your review turn limit before final submission. Submit verified findings now: call submit_finding once for each verified finding not already submitted in this session, without further investigation. Then call submit_summary as your final action, including any environment gaps. If there are no unsubmitted verified findings, submit only the summary. Do not read files, run commands, edit files, or perform more review work.`
+
+function reviewWrapUpPrompt(execute: boolean): string {
+	return `You reached your review turn limit before final submission. Submit verified findings now: call submit_finding once for each verified finding not already submitted in this session, without further investigation. Then call submit_summary as your final action, ${execute ? "including any environment gaps." : `including only genuine static-review environment gaps. ${STATIC_REVIEW_EXECUTION_GAP_PROMPT}`} If there are no unsubmitted verified findings, submit only the summary. Do not read files, run commands, edit files, or perform more review work.`
+}
 
 const defaultSpawner: ReviewAgentSpawner = ({ ctx, type, prompt, options }) => runAgent(ctx, type, prompt, options)
 
@@ -442,7 +446,7 @@ export class ReviewRunner {
 				!signal?.aborted &&
 				!acceptedSummary
 			) {
-				const wrapUp = await (this.options.resumeAgent ?? resumeAgent)(result.session, REVIEW_WRAP_UP_PROMPT, {
+				const wrapUp = await (this.options.resumeAgent ?? resumeAgent)(result.session, reviewWrapUpPrompt(execute), {
 					signal,
 					activeToolNames: REVIEW_WRAP_UP_TOOL_NAMES,
 					maxTurns: REVIEW_WRAP_UP_MAX_TURNS,

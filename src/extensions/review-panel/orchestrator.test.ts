@@ -28,12 +28,55 @@ describe("review orchestrator tools", () => {
 
 	it("states the wait timeout behavior in the orchestrator prompt", () => {
 		const target = {
-			scope: { pinned: { baseSha: "base", headSha: "head" }, contextDir: "review-context" },
+			scope: {
+				pinned: { baseSha: "base", headSha: "head" },
+				contextDir: "review-context",
+				diff: { path: "review-context/diff.patch", byteSize: 123, lineCount: 45 },
+			},
 		} as ResolvedReviewTarget
 		const prompt = buildReviewOrchestratorPrompt({ target, execute: true, worktrees: [] })
 
 		expect(prompt).toContain("wait_for_lenses waits up to 300 seconds by default")
 		expect(prompt).toContain("returns immediately with a start_lenses hint when no lens has started")
+	})
+
+	it.each([true, false])("mentions the readable pinned diff and static gap rules when execute=%s", (execute) => {
+		const target = {
+			scope: {
+				pinned: { baseSha: "base", headSha: "head" },
+				contextDir: "review-context",
+				diff: { path: "review-context/diff.patch", byteSize: 123, lineCount: 45 },
+			},
+		} as ResolvedReviewTarget
+		const prompt = buildReviewOrchestratorPrompt({ target, execute, worktrees: [] })
+
+		expect(prompt).toContain("review-context/diff.patch (123 bytes, 45 lines)")
+		expect(prompt).toContain("git diff --function-context base..head")
+		expect(prompt).toContain("offset and limit")
+		if (execute) expect(prompt).not.toContain("Execution is unavailable by design")
+		else {
+			expect(prompt).toContain("Execution is unavailable by design")
+			expect(prompt).toContain("no per-lens execution gaps are expected")
+			expect(prompt).toContain("read, grep, or find failures are reportable environment gaps")
+		}
+	})
+
+	it("describes reduced or unavailable diff context without throwing", () => {
+		const target = {
+			scope: {
+				pinned: { baseSha: "base", headSha: "head" },
+				contextDir: "review-context",
+				diff: { path: "review-context/diff.patch", byteSize: 123, lineCount: 45, format: "default" },
+			},
+		} as ResolvedReviewTarget
+		expect(buildReviewOrchestratorPrompt({ target, execute: false, worktrees: [] })).toContain(
+			"Pinned complete git diff base..head with default context",
+		)
+
+		target.scope.diff = undefined
+		expect(buildReviewOrchestratorPrompt({ target, execute: false, worktrees: [], resume: true })).toContain(
+			"Pinned diff context is unavailable after a recovery error",
+		)
 	})
 })
 

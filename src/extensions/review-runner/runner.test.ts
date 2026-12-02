@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { CURRENT_SESSION_VERSION } from "@earendil-works/pi-coding-agent"
+import { CURRENT_SESSION_VERSION, createReadToolDefinition } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createContext, createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
@@ -174,7 +174,7 @@ describe("review runner writer and worktree isolation", () => {
 		}
 	})
 
-	it("gives static reviewers only read/search and submission tools", async () => {
+	it("gives static reviewers read/search and submission tools that can read the pinned diff", async () => {
 		const target = await branchTarget(repo, join(sandbox, "review-context"))
 		runner = await ReviewRunner.create({
 			ctx: createContext({ cwd: repo }),
@@ -188,6 +188,7 @@ describe("review runner writer and worktree isolation", () => {
 				expect(options.toolNames).toEqual(["read", "grep", "find"])
 				expect(options.additionalToolNames).toEqual(["submit_finding", "submit_summary", "submit_reply"])
 				const child = createExtensionApi()
+				child.api.registerTool(createReadToolDefinition(options.cwd ?? repo))
 				for (const extension of options.extensionFactories ?? []) {
 					if (typeof extension === "function") extension(child.api)
 					else extension.factory(child.api)
@@ -197,7 +198,20 @@ describe("review runner writer and worktree isolation", () => {
 						.getAllTools()
 						.map((tool) => tool.name)
 						.sort(),
-				).toEqual(["submit_finding", "submit_reply", "submit_summary"])
+				).toEqual(["read", "submit_finding", "submit_reply", "submit_summary"])
+				if (!target.scope.diff) throw new Error("expected pinned diff metadata")
+				const toolContext = createToolContext({ cwd: options.cwd, hasUI: false })
+				const diffResult = await child
+					.getRegisteredTool("read")
+					.execute(
+						"read-pinned-diff",
+						{ path: target.scope.diff.path, offset: 1, limit: 200 },
+						options.signal,
+						undefined,
+						toolContext,
+					)
+				expect(JSON.stringify(diffResult.content)).toContain("-base")
+				expect(JSON.stringify(diffResult.content)).toContain("+head")
 				const submitted = await child
 					.getRegisteredTool("submit_summary")
 					.execute(
@@ -205,7 +219,7 @@ describe("review runner writer and worktree isolation", () => {
 						{ body: "Static review completed", environment_gaps: [] },
 						options.signal,
 						undefined,
-						createToolContext({ cwd: options.cwd, hasUI: false }),
+						toolContext,
 					)
 				expect(submitted.details).toMatchObject({ accepted: true })
 				return completedRun("static")
@@ -665,6 +679,34 @@ describe("review runner writer and worktree isolation", () => {
 		expect(resumeAgent).not.toHaveBeenCalled()
 		expect(result).toMatchObject({ aborted: true, abortReason: "max_turns" })
 		expect(result.metric).toMatchObject({ aborted: true, abortReason: "max_turns" })
+	})
+
+	it("keeps static turn-limit continuations from requesting execution gaps", async () => {
+		const target = await branchTarget(repo, join(sandbox, "review-context"))
+		let continuationPrompt = ""
+		runner = await ReviewRunner.create({
+			ctx: createContext({ cwd: repo }),
+			pi: createExtensionApi().api,
+			target,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: false,
+			resumeAgent: async (session, prompt) => {
+				continuationPrompt = prompt
+				return { ...completedRun("wrapped statically"), session }
+			},
+			spawnAgent: async (): Promise<RunResult> => ({
+				...completedRun("turn limited"),
+				aborted: true,
+				abortReason: "max_turns",
+			}),
+		})
+
+		await runner.spawnReviewer({ id: "spec", prompt: "spec" })
+
+		expect(continuationPrompt).toContain("including only genuine static-review environment gaps")
+		expect(continuationPrompt).toContain("Execution is unavailable by design")
+		expect(continuationPrompt).toContain("no per-lens execution gaps are expected")
 	})
 
 	it("cleans both runtimes and preserves max-turn and usage data through wrap-up", async () => {
