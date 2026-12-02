@@ -25,6 +25,8 @@ export interface PooledPage {
 	page: Page
 	/** A block this page's own requests hit for the host. Other pages never show up here. */
 	blockFor(host: string): EgressBlock | undefined
+	/** A sanitized upstream proxy config error this page hit for the host. */
+	proxyErrorFor(host: string): string | undefined
 	close(): Promise<void>
 }
 
@@ -286,6 +288,7 @@ function createPooledBrowser(browser: Browser, proxy: EgressProxy, pages: PageTr
 				return {
 					page,
 					blockFor: (host) => registration.blockFor(host),
+					proxyErrorFor: (host) => registration.proxyErrorFor(host),
 					close() {
 						if (!closePromise) {
 							closePromise = context.close().finally(() => {

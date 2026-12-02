@@ -752,6 +752,176 @@ describe("User-Agent passthrough", () => {
 	})
 })
 
+describe("egress proxy with a broken upstream proxy setting", () => {
+	// These tests create their own proxies and do not use the outer proxy variable.
+	function requestViaProxy(
+		port: number,
+		url: string,
+		reg: Pick<EgressProxyRegistration, "username" | "password">,
+	): Promise<{ status: number; body: string }> {
+		return new Promise((resolve, reject) => {
+			const req = http.request(
+				{
+					host: "127.0.0.1",
+					port,
+					method: "GET",
+					path: url,
+					headers: { "Proxy-Authorization": authorizationFor(reg) },
+					agent: false,
+				},
+				(res) => {
+					let body = ""
+					res.setEncoding("utf8")
+					res.on("data", (chunk: string) => {
+						body += chunk
+					})
+					res.once("end", () => resolve({ status: res.statusCode ?? 0, body }))
+				},
+			)
+			req.once("error", reject)
+			req.end()
+		})
+	}
+
+	async function connectViaProxy(
+		port: number,
+		target: string,
+		reg: Pick<EgressProxyRegistration, "username" | "password">,
+	): Promise<{ socket: net.Socket; status: number; headers: Record<string, string> }> {
+		const socket = net.connect({ host: "127.0.0.1", port })
+		await new Promise<void>((resolve, reject) => {
+			socket.once("connect", resolve)
+			socket.once("error", reject)
+		})
+		const auth = authorizationFor(reg)
+		socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\nProxy-Authorization: ${auth}\r\n\r\n`)
+		return readResponseHead(socket)
+	}
+
+	it("plain HTTP: an unsupported proxy scheme gets 502 and records the error", async () => {
+		const p = await startEgressProxy({
+			dial: {
+				lookup: network.lookup,
+				connect: network.connect,
+				proxyEnv: { httpProxy: "socks5://user:secret@proxy.example:1080", httpProxySource: "HTTP_PROXY" },
+			},
+		})
+		const reg = p.register(PUBLIC_ONLY)
+		try {
+			const response = await requestViaProxy(p.port, "http://public.test/", reg)
+
+			expect(response.status).toBe(502)
+			const proxyError = reg.proxyErrorFor("public.test")
+			expect(proxyError).toBeDefined()
+			expect(proxyError).toContain("HTTP_PROXY")
+			expect(proxyError).toContain("unsupported proxy scheme")
+			expect(proxyError).not.toContain("secret")
+			expect(proxyError).not.toContain("user")
+			expect(proxyError).not.toContain("proxy.example")
+		} finally {
+			await p.stop()
+		}
+	})
+
+	it("CONNECT: malformed proxy credentials fail the tunnel and record the error", async () => {
+		const p = await startEgressProxy({
+			dial: {
+				lookup: network.lookup,
+				connect: network.connect,
+				proxyEnv: { httpsProxy: "http://us%zzer:pw@127.0.0.1:1", httpsProxySource: "HTTPS_PROXY" },
+			},
+		})
+		const reg = p.register(PUBLIC_ONLY)
+		try {
+			const tunnel = await connectViaProxy(p.port, "public.test:443", reg)
+			tunnel.socket.destroy()
+
+			expect(tunnel.status).toBe(502)
+			const proxyError = reg.proxyErrorFor("public.test")
+			expect(proxyError).toBeDefined()
+			expect(proxyError).toContain("HTTPS_PROXY")
+			expect(proxyError).toContain("percent-encoding")
+			expect(proxyError).not.toContain("pw")
+		} finally {
+			await p.stop()
+		}
+	})
+
+	it("a proxy error is not recorded after release", async () => {
+		let release = () => {}
+		const p = await startEgressProxy({
+			dial: {
+				lookup: network.lookup,
+				connect: network.connect,
+				proxyEnv: {
+					get httpProxy() {
+						// Run release before the rejected dial resumes the proxy's catch block.
+						queueMicrotask(release)
+						return "socks5://user:secret@proxy.example:1080"
+					},
+					httpProxySource: "HTTP_PROXY",
+				},
+			},
+		})
+		const reg = p.register(PUBLIC_ONLY)
+		release = () => reg.release()
+		try {
+			const outcome = requestViaProxy(p.port, "http://public.test/", reg).then(
+				(response) => `answered ${response.status}`,
+				(error: Error) => error.message,
+			)
+
+			expect(await outcome).toBe("socket hang up")
+			expect(reg.proxyErrorFor("public.test")).toBeUndefined()
+		} finally {
+			await p.stop()
+		}
+	})
+
+	it("release drops recorded proxy errors", async () => {
+		const p = await startEgressProxy({
+			dial: {
+				lookup: network.lookup,
+				connect: network.connect,
+				proxyEnv: { httpProxy: "socks5://user:secret@proxy.example:1080", httpProxySource: "HTTP_PROXY" },
+			},
+		})
+		const reg = p.register(PUBLIC_ONLY)
+		try {
+			await requestViaProxy(p.port, "http://public.test/", reg)
+			expect(reg.proxyErrorFor("public.test")).toBeDefined()
+
+			reg.release()
+
+			expect(reg.proxyErrorFor("public.test")).toBeUndefined()
+		} finally {
+			await p.stop()
+		}
+	})
+
+	it("another registration does not see the proxy error", async () => {
+		const p = await startEgressProxy({
+			dial: {
+				lookup: network.lookup,
+				connect: network.connect,
+				proxyEnv: { httpProxy: "socks5://user:secret@proxy.example:1080", httpProxySource: "HTTP_PROXY" },
+			},
+		})
+		const reg1 = p.register(PUBLIC_ONLY)
+		const reg2 = p.register(PUBLIC_ONLY)
+		try {
+			await requestViaProxy(p.port, "http://public.test/", reg1)
+
+			expect(reg1.proxyErrorFor("public.test")).toBeDefined()
+			expect(reg2.proxyErrorFor("public.test")).toBeUndefined()
+		} finally {
+			reg1.release()
+			reg2.release()
+			await p.stop()
+		}
+	})
+})
+
 function authorizationFor(registration: Pick<EgressProxyRegistration, "username" | "password">): string {
 	return `Basic ${Buffer.from(`${registration.username}:${registration.password}`).toString("base64")}`
 }

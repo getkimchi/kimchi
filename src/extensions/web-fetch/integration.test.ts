@@ -605,6 +605,62 @@ describe.skipIf(!hasPlaywrightBrowsers)("integration: Playwright egress guard", 
 			await privateServer.close()
 		}
 	}, 30_000)
+
+	it("the browser path names a broken HTTP_PROXY instead of an empty 502", async () => {
+		const brokenPool = new browserPool.BrowserPool({
+			startProxy: () =>
+				startEgressProxy({
+					dial: {
+						lookup: network.lookup,
+						connect: network.connect,
+						proxyEnv: { httpProxy: "socks5://user:secret@proxy.example:1080", httpProxySource: "HTTP_PROXY" },
+					},
+				}),
+		})
+		try {
+			const error = await fetchPage(`http://public.test:${publicServer.port}/`, {
+				policy: PUBLIC_ONLY,
+				getBrowser: () => brokenPool.getBrowser(),
+			}).catch((caught: unknown) => caught)
+
+			expect(error).toBeInstanceOf(FetchError)
+			if (!(error instanceof FetchError)) throw error
+			expect(error.category).toBe("network")
+			expect(error.message).toContain("HTTP_PROXY")
+		} finally {
+			await brokenPool.shutdown()
+		}
+	}, 30_000)
+
+	it("a redirect from http to https with a broken HTTPS_PROXY names HTTPS_PROXY", async () => {
+		publicHandler = (_request, response) => {
+			response.writeHead(302, { Location: `https://public.test:${publicServer.port}/dest` })
+			response.end()
+		}
+		const brokenPool = new browserPool.BrowserPool({
+			startProxy: () =>
+				startEgressProxy({
+					dial: {
+						lookup: network.lookup,
+						connect: network.connect,
+						proxyEnv: { httpsProxy: "http://us%zzer:pw@127.0.0.1:1", httpsProxySource: "HTTPS_PROXY" },
+					},
+				}),
+		})
+		try {
+			const error = await fetchPage(`http://public.test:${publicServer.port}/start`, {
+				policy: PUBLIC_ONLY,
+				getBrowser: () => brokenPool.getBrowser(),
+			}).catch((caught: unknown) => caught)
+
+			expect(error).toBeInstanceOf(FetchError)
+			if (!(error instanceof FetchError)) throw error
+			expect(error.category).toBe("network")
+			expect(error.message).toContain("HTTPS_PROXY")
+		} finally {
+			await brokenPool.shutdown()
+		}
+	}, 30_000)
 })
 
 describe("integration: fetchPage + convertContent with format parameter", () => {

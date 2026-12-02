@@ -13,6 +13,7 @@ interface MockContext {
 
 interface MockRegistration extends EgressProxyRegistration {
 	blockFor: Mock
+	proxyErrorFor: Mock
 	release: Mock
 }
 
@@ -60,6 +61,7 @@ function makeProxy(port = 3128): MockProxy {
 				username: `user-${index}`,
 				password: `password-${index}`,
 				blockFor: vi.fn(),
+				proxyErrorFor: vi.fn(),
 				release: vi.fn(),
 			}
 			registrations.push({ policy, registration })

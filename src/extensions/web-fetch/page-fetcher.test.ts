@@ -485,6 +485,8 @@ describe("fetchPage — Playwright path", () => {
 		/** page.url() once the networkidle wait is over. */
 		urlAfterLoad?: string
 		blocks?: EgressBlock[]
+		/** Proxy config error messages keyed by normalized host. */
+		proxyErrors?: Record<string, string>
 		onGoto?: () => void
 	}) {
 		interface MockRequest {
@@ -559,9 +561,11 @@ describe("fetchPage — Playwright path", () => {
 			close: vi.fn().mockResolvedValue(undefined),
 		}
 		const blocks = overrides.blocks ?? []
+		const proxyErrors = overrides.proxyErrors ?? {}
 		const pooledPage = {
 			page,
 			blockFor: vi.fn((host: string) => blocks.find((block) => normalizeHost(block.host) === normalizeHost(host))),
+			proxyErrorFor: vi.fn((host: string) => proxyErrors[normalizeHost(host)]),
 			close: vi.fn().mockImplementation(async () => {
 				await page.close()
 			}),
@@ -746,6 +750,64 @@ describe("fetchPage — Playwright path", () => {
 		expect(error).toBeInstanceOf(FetchError)
 		expect((error as FetchError).category).toBe("http")
 		expect((error as FetchError).message).toBe('HTTP 403 Forbidden fetching "https://public.example/"')
+	})
+
+	const PROXY_ERROR_MSG =
+		'HTTP_PROXY uses the unsupported proxy scheme "socks5://". Only plain HTTP proxies are supported. Use the form http://host:port.'
+
+	it("Playwright path: a navigation that fails with a recorded proxy error reports the proxy setting", async () => {
+		mockPage({
+			gotoError: new Error("net::ERR_TUNNEL_CONNECTION_FAILED"),
+			requests: [{ url: "http://public.example/" }],
+			proxyErrors: { "public.example": PROXY_ERROR_MSG },
+		})
+
+		const error = await fetchPage("http://public.example/", { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect((error as FetchError).category).toBe("network")
+		expect((error as FetchError).message).toBe(PROXY_ERROR_MSG)
+	})
+
+	it("Playwright path: a 502 navigation with a recorded proxy error reports the proxy setting", async () => {
+		mockPage({
+			gotoResponse: { status: 502, statusText: "Bad Gateway" },
+			requests: [{ url: "http://public.example/" }],
+			proxyErrors: { "public.example": PROXY_ERROR_MSG },
+		})
+
+		const error = await fetchPage("http://public.example/", { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect((error as FetchError).category).toBe("network")
+		expect((error as FetchError).message).toBe(PROXY_ERROR_MSG)
+	})
+
+	it("Playwright path: a 502 without a recorded proxy error gives an HTTP error", async () => {
+		mockPage({
+			gotoResponse: { status: 502, statusText: "Bad Gateway" },
+			requests: [{ url: "http://public.example/" }],
+		})
+
+		const error = await fetchPage("http://public.example/", { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect((error as FetchError).category).toBe("http")
+		expect((error as FetchError).message).toBe('HTTP 502 Bad Gateway fetching "http://public.example/"')
+	})
+
+	it("Playwright path: a block takes precedence over a proxy error on the same host", async () => {
+		mockPage({
+			gotoResponse: { status: 403, statusText: "Forbidden" },
+			requests: [{ url: "https://private.example/" }],
+			blocks: [PRIVATE_EXAMPLE_BLOCK],
+			proxyErrors: { "private.example": PROXY_ERROR_MSG },
+		})
+
+		const error = await fetchPage("https://private.example/", { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect((error as FetchError).category).toBe("blocked")
 	})
 
 	it("Playwright path: a blocked redirect hop names the redirect URL", async () => {

@@ -318,7 +318,7 @@ function findNavigationBlock(
 	initialURL: string,
 ): FetchError | undefined {
 	for (const navigation of navigations.toReversed()) {
-		const blockedError = navigationBlockError(pooledPage, navigation.url(), initialURL)
+		const blockedError = navigationEgressError(pooledPage, navigation.url(), initialURL)
 		if (blockedError) return blockedError
 	}
 	return undefined
@@ -338,20 +338,25 @@ function findLaterNavigationBlock(
 	if (!last) return undefined
 	const status = navigationResponses.get(last)?.status()
 	if (status !== undefined && status < 400) return undefined
-	return navigationBlockError(pooledPage, last.url(), initialURL)
+	return navigationEgressError(pooledPage, last.url(), initialURL)
 }
 
-function navigationBlockError(
+function navigationEgressError(
 	pooledPage: PooledPage,
 	navigationURL: string,
 	initialURL: string,
 ): FetchError | undefined {
-	const block = pooledPage.blockFor(new URL(navigationURL).hostname)
-	if (!block) return undefined
-	return new FetchError(
-		formatBlockedMessage(block, navigationURL === initialURL ? undefined : { redirectURL: navigationURL }),
-		"blocked",
-	)
+	const host = new URL(navigationURL).hostname
+	const block = pooledPage.blockFor(host)
+	if (block) {
+		return new FetchError(
+			formatBlockedMessage(block, navigationURL === initialURL ? undefined : { redirectURL: navigationURL }),
+			"blocked",
+		)
+	}
+	const proxyError = pooledPage.proxyErrorFor(host)
+	if (proxyError) return new FetchError(proxyError, "network")
+	return undefined
 }
 
 function isHTTPURL(url: string): boolean {

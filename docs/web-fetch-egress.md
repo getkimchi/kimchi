@@ -258,7 +258,9 @@ traffic](#differences-from-other-kimchi-traffic).
   (`proxy.corp:3128` is `http://proxy.corp:3128`).
 - Only plain HTTP proxies are supported. An `https://` or `socks5://` proxy
   URL is a config error. The error names the variable and never prints the
-  value, because the value may contain credentials.
+  value, because the value may contain credentials. The browser path reports
+  the same config error message as the native HTTP path instead of an empty
+  502 or a generic navigation failure.
 - Credentials in the URL (`http://user:pass@proxy:3128`) are sent as
   `Proxy-Authorization: Basic`. Special characters in them must be
   percent-encoded.

@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto"
 import http from "node:http"
 import type net from "node:net"
 import type { Duplex } from "node:stream"
+import { ProxyConfigError } from "../../../http/proxy-env.js"
 import { normalizeHost } from "../../../utils/url.js"
 import { type DialOptions, type DialResult, dial } from "./dialer.js"
 import { type EgressBlock, EgressBlockedError } from "./errors.js"
@@ -23,6 +24,8 @@ export interface EgressProxyRegistration {
 	readonly password: string
 	/** The last block this registration hit for the host, until release(). */
 	blockFor(host: string): EgressBlock | undefined
+	/** The proxy config error message for the host, until release(). Undefined when no error was recorded. */
+	proxyErrorFor(host: string): string | undefined
 	release(): void
 }
 
@@ -47,6 +50,8 @@ interface Registration {
 	 * is never pushed out by blocked subresources.
 	 */
 	readonly blocks: Map<string, EgressBlock>
+	/** ProxyConfigError messages keyed by normalized host, with the same capacity limit as blocks. */
+	readonly proxyErrors: Map<string, string>
 }
 
 export async function startEgressProxy(options: EgressProxyOptions = {}): Promise<EgressProxy> {
@@ -95,6 +100,7 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 			inFlight: new Set(),
 			abort: new AbortController(),
 			blocks: new Map(),
+			proxyErrors: new Map(),
 		}
 		registrations.add(registration)
 		return {
@@ -103,10 +109,14 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 			blockFor(host) {
 				return registration.blocks.get(normalizeHost(host))
 			},
+			proxyErrorFor(host) {
+				return registration.proxyErrors.get(normalizeHost(host))
+			},
 			release() {
 				registrations.delete(registration)
 				registration.abort.abort()
 				registration.blocks.clear()
+				registration.proxyErrors.clear()
 				// Traffic started before release would otherwise keep the policy alive.
 				for (const stream of registration.inFlight) stream.destroy()
 				registration.inFlight.clear()
@@ -133,6 +143,13 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 		const host = normalizeHost(block.host)
 		if (!registration.blocks.has(host) && registration.blocks.size >= MAX_BLOCKS_PER_PAGE) return
 		registration.blocks.set(host, block)
+	}
+
+	function recordProxyError(registration: Registration, host: string, error: ProxyConfigError): void {
+		if (!registrations.has(registration)) return
+		const normalized = normalizeHost(host)
+		if (!registration.proxyErrors.has(normalized) && registration.proxyErrors.size >= MAX_BLOCKS_PER_PAGE) return
+		registration.proxyErrors.set(normalized, error.message)
 	}
 
 	/** Without the registration's signal, a released page's dials to blackholed addresses would wait for the OS connect timeout. */
@@ -182,6 +199,8 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 				client.destroy()
 				return
 			}
+			const proxyError = proxyConfigErrorOf(error)
+			if (proxyError) recordProxyError(registration, target.host, proxyError)
 			if (error instanceof EgressBlockedError) {
 				recordBlock(registration, error.block)
 				client.end(socketResponse(403))
@@ -239,6 +258,8 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 				response.destroy()
 				return
 			}
+			const proxyError = proxyConfigErrorOf(error)
+			if (proxyError) recordProxyError(registration, host, proxyError)
 			if (error instanceof EgressBlockedError) {
 				recordBlock(registration, error.block)
 				response.writeHead(403, { "Content-Type": "text/plain; charset=utf-8", Connection: "close" })
@@ -321,6 +342,12 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 	}
 
 	return { port: address.port, register, stop }
+}
+
+function proxyConfigErrorOf(error: unknown): ProxyConfigError | undefined {
+	if (error instanceof ProxyConfigError) return error
+	if (error instanceof Error && error.cause instanceof ProxyConfigError) return error.cause
+	return undefined
 }
 
 function parseBasicCredentials(
