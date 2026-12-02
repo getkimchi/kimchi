@@ -4732,6 +4732,11 @@ describe("checkCompoundCommand", () => {
 		expect(checkCompoundCommand("X=-x; fd $X sh .; ls", rules).decision).toBe("prompt")
 	})
 
+	it("prompts for a read-only part when an assignment feeds a flag", () => {
+		const rules: Rule[] = [{ toolName: "bash", content: "ls", behavior: "allow", source: "session" }]
+		expect(checkCompoundCommand('X=--pre=sh; rg "$X" foo', rules).decision).toBe("prompt")
+	})
+
 	it.each([false, true])("honors a whole-command deny with explicit segment allows: %s", (allowSegments) => {
 		const rules: Rule[] = [{ toolName: "bash", content: "ls && pwd", behavior: "deny", source: "user" }]
 		if (allowSegments) {
@@ -5383,6 +5388,36 @@ describe("handleCompoundConfirm", () => {
 		})
 
 		expect(ctx.ui.select).toHaveBeenCalledTimes(3)
+		expect(result).toBeUndefined()
+		expect(session.all()).toEqual([])
+	})
+
+	it("picker prompts for a read-only part when an assignment feeds a flag", async () => {
+		const subcommands = ["X=--pre=sh", 'rg "$X" foo']
+		const answers = ["Pick permissions per subcommand", "Yes — just this call", "Yes — just this call"]
+		const select = vi.fn(async () => answers.shift())
+		const ctx = createContext({
+			cwd: "/test",
+			sessionManager: { getSessionId: () => TEST_SESSION_ID, getEntries: () => [] },
+			ui: { select },
+		})
+		const event: ToolCallEvent = {
+			type: "tool_call",
+			toolName: "bash",
+			toolCallId: "assignment-feeds-flag",
+			input: { command: 'X=--pre=sh; rg "$X" foo' },
+		}
+		const result = await handleCompoundConfirm(event, {
+			ctx,
+			session,
+			pi,
+			activeAborts,
+			promptToolCalls,
+			subcommands,
+			permissionMode: "default",
+		})
+
+		expect(select).toHaveBeenCalledTimes(1 + subcommands.length)
 		expect(result).toBeUndefined()
 		expect(session.all()).toEqual([])
 	})

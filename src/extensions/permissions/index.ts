@@ -2722,6 +2722,14 @@ async function handleConfirm(
 	}
 }
 
+/**
+ * Split parts lose env and expansions from other parts, so the read-only
+ * shortcut is trusted only when the whole command hides nothing.
+ */
+function isReadOnlyCompoundPart(hidden: boolean, subcommand: string): boolean {
+	return !hidden && isReadOnlyBashCommand(subcommand)
+}
+
 export async function handleCompoundConfirm(
 	event: ToolCallEvent,
 	opts: ConfirmOptions & { subcommands: string[] },
@@ -2847,7 +2855,7 @@ export async function handleCompoundConfirm(
 					}
 					// Read-only segments, including cd/pushd/popd, need no approval
 					// or remembered rule, just as in standalone calls.
-					if (!hidden && isReadOnlyBashCommand(subcommand)) {
+					if (isReadOnlyCompoundPart(hidden, subcommand)) {
 						emitToolDecision(opts.pi, subEvent, opts.permissionMode, "accept", "readonly")
 						continue
 					}
@@ -3125,7 +3133,7 @@ export function checkCompoundCommand(command: string, rules: Rule[]): CompoundCh
 		// Rules were evaluated first, so an explicit deny on a read-only program
 		// still wins. This includes cd/pushd/popd; command rules do not scope
 		// approval to the directory where a command runs.
-		if (!hidden && isReadOnlyBashCommand(subcommand)) continue
+		if (isReadOnlyCompoundPart(hidden, subcommand)) continue
 		allAllowed = false
 	}
 
