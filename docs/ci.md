@@ -49,9 +49,16 @@ Actions tab.
 ## Nightly flaky soak
 
 `flaky-soak.yml` runs at 03:17 UTC, before `flaky-triage.yml`, and uploads every
-iteration of the unit, ACP E2E, and TUI E2E suites to TestOps with the
-`nightly` kind. A manual dispatch accepts 1–50 iterations (default 5); runs
-outside master and pull requests use the `experiment` kind instead.
+pass of the unit, ACP E2E, and TUI E2E suites to TestOps with the `nightly`
+kind. A manual dispatch accepts 1–50 in-job repetitions (default 5); runs
+outside master and pull requests use the `experiment` kind instead. All passes
+run even if one fails, with Vitest and TUI retries disabled so retry recovery
+cannot hide flakes. TestOps labels identify the pass and launches carry the
+repeat count.
+
+Repetition does not add jobs: the soak has 4 unit shards, 1 ACP job, and 6 TUI
+shards. Per-suite timeouts grow with the repeat count and are capped at 360
+minutes; TUI shards are budgeted at 7 minutes per pass plus 8 minutes of setup.
 
 Pull requests do nothing unless they carry the `flaky-soak` label. Add that
 label to exercise the workflow on a PR branch without polluting nightly flake

@@ -23,6 +23,14 @@ on:
       timeout-minutes:
         type: number
         default: 10
+      repeats:
+        description: "Number of times to run the suite in this job (1-50)"
+        type: number
+        default: 1
+      no-retries:
+        description: "Disable Vitest and TUI retries for every pass"
+        type: boolean
+        default: false
       use-build:
         description: "Download the binary and proxy-helper from the build job"
         type: boolean
@@ -67,6 +75,10 @@ on:
         description: "Optional TestOps iteration tag"
         type: string
         default: ""
+      allure-signals-only:
+        description: "Filter to retry-recovered and failed results before the first-attempt TestOps upload"
+        type: boolean
+        default: false
     secrets:
       ALLURE_TOKEN:
         required: false
@@ -123,7 +135,10 @@ jobs:
         env:
           SHARD_INDEX: ${{ matrix.shard }}
           SHARD_TOTAL: ${{ strategy.job-total }}
-        run: ${{ inputs.command }}
+          SUITE_COMMAND: ${{ inputs.command }}
+          REPEATS: ${{ inputs.repeats }}
+          NO_RETRIES: ${{ inputs.no-retries }}
+        run: node scripts/repeat-suite.js
 
       - name: Install and configure allurectl
         id: allurectl
@@ -135,6 +150,10 @@ jobs:
           allure-project-id: ${{ env.ALLURE_PROJECT_ID }}
           allure-token: ${{ secrets.ALLURE_TOKEN }}
 
+      - name: Filter Allure results to signals
+        if: always() && inputs.allure-signals-only && github.run_attempt == '1'
+        run: node scripts/allure-filter-results.js "$ALLURE_RESULTS"
+
       - name: Upload results to Allure TestOps
         id: allure-upload
         if: always() && steps.allurectl.outcome == 'success'
@@ -143,7 +162,7 @@ jobs:
           allurectl upload
           --job-run-uid "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ inputs.name }}-shard-${{ matrix.shard }}"
           --launch-name "${{ inputs.allure-launch }} ${{ inputs.allure-kind }} shard ${{ matrix.shard }}/${{ strategy.job-total }}"
-          --launch-tags "commit=$GITHUB_SHA,event=${{ inputs.allure-kind }},run_id=$GITHUB_RUN_ID,run_attempt=$GITHUB_RUN_ATTEMPT,shard=${{ matrix.shard }},suite=${{ inputs.name }}${{ inputs.iteration != '' && format(',iteration={0}', inputs.iteration) || '' }}"
+          --launch-tags "commit=$GITHUB_SHA,event=${{ inputs.allure-kind }},run_id=$GITHUB_RUN_ID,run_attempt=$GITHUB_RUN_ATTEMPT,shard=${{ matrix.shard }},suite=${{ inputs.name }},repeats=${{ inputs.repeats }}${{ inputs.iteration != '' && format(',iteration={0}', inputs.iteration) || '' }}"
           "$ALLURE_RESULTS"
 
       - name: Report TestOps upload failure

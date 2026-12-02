@@ -1,5 +1,5 @@
-# Repeats the flaky suites and uploads every run before flaky-triage reads
-# TestOps. Each iteration expands to 4 unit + 1 ACP E2E + 6 TUI E2E jobs.
+# Repeats the flaky suites in each job and uploads every pass before
+# flaky-triage reads TestOps: 4 unit + 1 ACP E2E + 6 TUI E2E suite jobs.
 name: flaky-soak
 
 on:
@@ -7,11 +7,11 @@ on:
     - cron: "17 3 * * *"
   workflow_dispatch:
     inputs:
-      iterations:
-        description: "Iterations per suite (1-50)"
-        type: string
+      repeats:
+        description: "Passes per suite (1-50)"
+        type: number
         required: false
-        default: "5"
+        default: 5
   pull_request:
     types: [opened, synchronize, reopened, labeled]
 
@@ -24,27 +24,36 @@ permissions:
   contents: read
 
 jobs:
-  iterations:
+  timeouts:
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'flaky-soak')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      list: ${{ steps.iterations.outputs.list }}
+      unit: ${{ steps.timeouts.outputs.unit }}
+      acp: ${{ steps.timeouts.outputs.acp }}
+      tui: ${{ steps.timeouts.outputs.tui }}
     steps:
-      - id: iterations
+      - id: timeouts
         env:
-          ITERATIONS: ${{ inputs.iterations || '5' }}
+          REPEATS: ${{ inputs.repeats || 5 }}
         run: |
-          if ! [[ "$ITERATIONS" =~ ^([1-9]|[1-4][0-9]|50)$ ]]; then
-            echo "iterations must be an integer from 1 through 50, got: $ITERATIONS" >&2
+          if ! [[ "$REPEATS" =~ ^([1-9]|[1-4][0-9]|50)$ ]]; then
+            echo "repeats must be an integer from 1 through 50, got: $REPEATS" >&2
             exit 1
           fi
-          echo "list=$(jq -nc --argjson n "$ITERATIONS" '[range(1; $n + 1)]')" >> "$GITHUB_OUTPUT"
+          unit=$((10 * REPEATS))
+          acp=$((15 * REPEATS))
+          tui=$((8 + 7 * REPEATS))
+          {
+            echo "unit=$((unit < 360 ? unit : 360))"
+            echo "acp=$((acp < 360 ? acp : 360))"
+            echo "tui=$((tui < 360 ? tui : 360))"
+          } >> "$GITHUB_OUTPUT"
 
   # Keep in sync with the build job in ci.yml.
   build:
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'flaky-soak')
-    needs: iterations
+    needs: timeouts
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -81,70 +90,71 @@ jobs:
 
   unit:
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'flaky-soak')
-    needs: iterations
+    needs: timeouts
     uses: ./.github/workflows/_test-suite.yml
     secrets:
       ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
     strategy:
       fail-fast: false
-      matrix:
-        iteration: ${{ fromJSON(needs.iterations.outputs.list) }}
+      max-parallel: 4
     with:
-      name: unit-${{ matrix.iteration }}
+      name: unit
       shards: "[1, 2, 3, 4]"
+      timeout-minutes: ${{ fromJSON(needs.timeouts.outputs.unit) }}
+      repeats: ${{ inputs.repeats || 5 }}
+      no-retries: true
       search-tools: true
       playwright: true
       command: pnpm run test --shard="$SHARD_INDEX/$SHARD_TOTAL"
       allure-launch: Vitest
       allure-upload: true
       allure-kind: ${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && 'nightly' || 'experiment' }}
-      iteration: "${{ matrix.iteration }}"
 
   acp-e2e:
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'flaky-soak')
-    needs: [iterations, build]
+    needs: [timeouts, build]
     uses: ./.github/workflows/_test-suite.yml
     secrets:
       ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
     strategy:
       fail-fast: false
-      matrix:
-        iteration: ${{ fromJSON(needs.iterations.outputs.list) }}
+      max-parallel: 1
     with:
-      name: acp-e2e-${{ matrix.iteration }}
-      timeout-minutes: 15
+      name: acp-e2e
+      timeout-minutes: ${{ fromJSON(needs.timeouts.outputs.acp) }}
+      repeats: ${{ inputs.repeats || 5 }}
+      no-retries: true
       use-build: true
       search-tools: true
       command: pnpm run test:e2e:acp:ci
       allure-launch: ACP E2E
       allure-upload: true
       allure-kind: ${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && 'nightly' || 'experiment' }}
-      iteration: "${{ matrix.iteration }}"
       failure-artifacts: |
         *.acp-e2e.log
         **/acp-traces/**
 
   tui-e2e:
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'flaky-soak')
-    needs: [iterations, build]
+    needs: [timeouts, build]
     uses: ./.github/workflows/_test-suite.yml
     secrets:
       ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
     strategy:
       fail-fast: false
-      matrix:
-        iteration: ${{ fromJSON(needs.iterations.outputs.list) }}
+      max-parallel: 6
     with:
-      name: tui-e2e-${{ matrix.iteration }}
-      # Shards are balanced by tests/e2e/tui/timings.json to about 7 minutes each.
+      name: tui-e2e
+      # Shards are balanced by tests/e2e/tui/timings.json to about 7 minutes per pass.
       shards: "[1, 2, 3, 4, 5, 6]"
-      timeout-minutes: 15
+      timeout-minutes: ${{ fromJSON(needs.timeouts.outputs.tui) }}
+      repeats: ${{ inputs.repeats || 5 }}
+      no-retries: true
       use-build: true
       search-tools: true
       allure-launch: TUI E2E
       allure-upload: true
       allure-kind: ${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && 'nightly' || 'experiment' }}
-      iteration: "${{ matrix.iteration }}"
       bubblewrap: true
       # The timings file feeds pnpm run test:e2e:tui:timings (docs/ci.md).
       command: KIMCHI_TUI_TIMINGS_OUT="$PWD/tui-e2e-timings.json" pnpm run test:e2e:tui:ci --shard "$SHARD_INDEX/$SHARD_TOTAL"

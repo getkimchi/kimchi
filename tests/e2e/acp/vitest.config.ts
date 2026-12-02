@@ -14,7 +14,7 @@ const SERIAL = ["tests/e2e/acp/mcp*.test.ts", "tests/e2e/acp/oauth*.test.ts"]
 export default withAllureReporter(
 	defineConfig({
 		test: {
-			retry: process.env.CI ? 2 : 0,
+			retry: process.env.VITEST_RETRY === undefined ? (process.env.CI ? 2 : 0) : Number(process.env.VITEST_RETRY),
 			testTimeout: 120_000,
 			projects: [
 				{
