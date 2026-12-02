@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { GitCommandError, gitBytes } from "./git.js"
+import { GitCommandError, gitResultError, gitText } from "./git.js"
 
 function git(cwd: string, ...args: string[]): string {
 	return execFileSync("git", ["-C", cwd, ...args], {
@@ -51,7 +51,7 @@ describe("review target Git execution", () => {
 		git(repo, "config", "filter.example-filter.required", "true")
 
 		const checkout = join(sandbox, "checkout")
-		await gitBytes(repo, ["worktree", "add", "--quiet", "--detach", checkout, "HEAD"])
+		await gitText(repo, ["worktree", "add", "--quiet", "--detach", checkout, "HEAD"])
 
 		expect(readFileSync(join(checkout, "data.dat"), "utf8")).toBe("original blob\n")
 	})
@@ -59,11 +59,26 @@ describe("review target Git execution", () => {
 	it("omits carriage-return and percentage progress from Git errors", () => {
 		const stderr =
 			"Updating files: 0% (0/2)\rUpdating files: 50% (1/2)\rUpdating files: 100% (2/2), done.\n" +
+			"Receiving objects: 99% (100/145), 1.20 MiB | 1.05 MiB/s\n" +
+			"remote: Compressing objects: 45% (5/11), 1.00 MiB | 2.00 MiB/s\n" +
 			"Receiving objects: 100% (2/2), done.\n" +
 			"fatal: destination already exists\n"
 		const error = new GitCommandError(["worktree", "add"], 128, stderr)
 
-		expect(error.stderr).toBe("fatal: destination already exists")
+		expect(error.stderr).toBe(stderr)
 		expect(error.message).toBe("git worktree add failed: fatal: destination already exists")
+	})
+
+	it("preserves the process failure when stderr contains only progress", () => {
+		const stderr = "Receiving objects: 50% (1/2), 1.00 MiB | 1.00 MiB/s\r"
+		const error = gitResultError(["fetch"], {
+			stdout: Buffer.alloc(0),
+			stderr,
+			exitCode: 1,
+			failure: Object.assign(new Error("git timed out after 30000ms"), { code: 1 }),
+		})
+
+		expect(error.message).toBe("git fetch failed: git timed out after 30000ms")
+		expect(error).toMatchObject({ stderr })
 	})
 })

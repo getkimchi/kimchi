@@ -44,7 +44,7 @@ export interface GitResult {
 }
 
 function sanitizeGitStderr(stderr: string): string {
-	const progress = /^(?:remote:\s+)?[A-Za-z][A-Za-z ]*:\s*\d{1,3}%\s+\(\d+\/\d+\)(?:,\s*done\.?)?$/
+	const progress = /^(?:remote:\s+)?[A-Za-z][A-Za-z ]*:\s*\d{1,3}%\s+\(\d+\/\d+\)/
 	return stderr
 		.split(/[\r\n]/)
 		.map((line) => line.trim())
@@ -53,17 +53,14 @@ function sanitizeGitStderr(stderr: string): string {
 }
 
 export class GitCommandError extends Error {
-	readonly stderr: string
-
 	constructor(
 		readonly args: readonly string[],
 		readonly exitCode: number | undefined,
-		stderr: string,
-		options?: { cause?: unknown },
+		readonly stderr: string,
+		options?: { cause?: unknown; detail?: string },
 	) {
-		const detail = sanitizeGitStderr(stderr)
-		super(`git ${args.join(" ")} failed${detail ? `: ${detail}` : ""}`, options)
-		this.stderr = detail
+		const detail = sanitizeGitStderr(options?.detail ?? stderr)
+		super(`git ${args.join(" ")} failed${detail ? `: ${detail}` : ""}`, { cause: options?.cause })
 	}
 }
 
@@ -80,16 +77,14 @@ function exitCode(failure: GitProcessError | undefined): number {
 /** Turn a failed result back into the error that permissive callers must not mistake for absence. */
 export function gitResultError(args: readonly string[], result: GitResult, lazyFetch?: boolean): Error {
 	const detail =
-		sanitizeGitStderr(result.stderr) ||
-		(result.stderr.trim() ? undefined : result.failure?.message) ||
-		"unknown Git failure"
+		sanitizeGitStderr(result.stderr) || sanitizeGitStderr(result.failure?.message ?? "") || "unknown Git failure"
 	if (!lazyFetchAllowed(lazyFetch) && missingObjectOutput(detail)) {
 		return new ReviewTargetError(
 			"missing_object",
 			`${detail}. An object is unavailable locally and lazy fetching is disabled. Make the promisor reachable and retry with --fetch.`,
 		)
 	}
-	return new GitCommandError(args, exitCode(result.failure), detail, { cause: result.failure })
+	return new GitCommandError(args, exitCode(result.failure), result.stderr, { cause: result.failure, detail })
 }
 
 function finished(raw: RawGitResult): GitResult {

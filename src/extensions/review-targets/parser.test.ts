@@ -78,6 +78,12 @@ describe("review target parser", () => {
 		)
 	})
 
+	it("suggests ASCII dashes for a typographic option in the first token", () => {
+		expect(() => parseReviewTargetArgs(["—lens", "security"])).toThrow(
+			'Unknown argument "—lens". Did you mean "--lens"? (A typographic dash replaced "--".)',
+		)
+	})
+
 	it("does not suggest a replacement for an unknown typographic-dash option", () => {
 		expect(() => parseReviewTargetArgs(["working-tree", "—-mystery"])).toThrow(
 			'Unexpected argument "—-mystery" after working-tree.',
