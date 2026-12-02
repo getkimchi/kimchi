@@ -260,6 +260,8 @@ describe("brace detection and cooking", () => {
 		"{a..c}",
 		"x{a,b}y",
 		"a{2,3}",
+		"{{a,b}}",
+		"{x,{a}}",
 	])("marks unquoted brace form %s without changing its text", (source) => {
 		expect(cook(source)).toMatchObject({ text: source, brace: true })
 	})
@@ -273,6 +275,7 @@ describe("brace detection and cooking", () => {
 		String.raw`\$'{a,b}'`,
 		"{}",
 		"{a}",
+		"{{a}}",
 		"${X}",
 	])("does not mark non-brace form %s", (source) => {
 		expect(cook(source)?.brace).toBe(false)

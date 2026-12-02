@@ -103,8 +103,9 @@ function scanWordFlags(text: string): { globs: boolean; brace: boolean } {
 		} else if (char === "{") braces.push(false)
 		else if (char === "}" && braces.length > 0) {
 			if (braces.pop()) flags.brace = true
-		} else if (braces.length === 1 && (char === "," || (char === "." && text[i + 1] === "."))) {
-			braces[0] = true
+		} else if (braces.length > 0 && (char === "," || (char === "." && text[i + 1] === "."))) {
+			// A separator belongs to the innermost open brace, so `{{a,b}}` expands.
+			braces[braces.length - 1] = true
 		}
 	}
 	return flags
