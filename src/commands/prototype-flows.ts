@@ -194,3 +194,31 @@ export async function runPrototypeFlows(
 		clearRemoteWorkspacePresentation()
 	}
 }
+
+/**
+ * Run one scenario by id (`kimchi --flow=<id>`), for hosts that pick the flow
+ * outside the terminal. Returns an exit code when Kimchi should stop (console
+ * handoff, cancelled prompt, or an unknown id); undefined means start a session.
+ */
+export async function runFlowById(
+	id: string,
+	cwd: string,
+	runBrowser: () => Promise<void>,
+	showOutcome: (outcome: FlowOutcome) => void = (outcome) => note(describeOutcome(outcome), "Result"),
+): Promise<number | undefined> {
+	const scenario = FLOW_SCENARIOS.find((candidate) => candidate.id === id)
+	if (!scenario) {
+		note(`Unknown flow "${id}". Available: ${FLOW_SCENARIOS.map((candidate) => candidate.id).join(", ")}`, "Flow")
+		return 2
+	}
+	const outcome = await runScenario(scenario, cwd, runBrowser)
+	if (outcome.kind === "stopped") {
+		showOutcome(outcome)
+		return outcome.code
+	}
+	if (outcome.kind === "closed") {
+		showOutcome(outcome)
+		return 0
+	}
+	return undefined
+}

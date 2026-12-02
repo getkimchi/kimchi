@@ -48,14 +48,26 @@ export function isPreDispatchValueFlag(arg: string): boolean {
 
 /** Remove experimental, in-memory launcher flags before upstream parses args. */
 export function stripRemotePrototypeArgs(args: string[]): string[] {
-	return args.filter(
-		(arg) =>
-			arg !== "--remote" &&
-			arg !== "--remote=true" &&
-			arg !== "--remote=false" &&
-			arg !== "--local" &&
-			arg !== "--flows",
-	)
+	const result: string[] = []
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]
+		if (arg === "--flow") {
+			i += 1
+			continue
+		}
+		if (
+			arg === "--remote" ||
+			arg === "--remote=true" ||
+			arg === "--remote=false" ||
+			arg === "--local" ||
+			arg === "--flows" ||
+			arg.startsWith("--flow=")
+		) {
+			continue
+		}
+		result.push(arg)
+	}
+	return result
 }
 
 export type CliOptionType = "string" | "boolean"
@@ -209,6 +221,11 @@ export const CLI_OPTIONS: Record<string, CliOptionDef> = {
 		type: "boolean",
 		description: "Experimental: open the Remote Workspace prototype flow navigator",
 	},
+	flow: {
+		type: "string",
+		placeholder: "<id>",
+		description: "Experimental: start one Remote Workspace prototype scenario directly",
+	},
 	"dangerously-skip-permissions": {
 		type: "boolean",
 		description: "Skip all permission checks (DANGER)",
@@ -339,6 +356,7 @@ export interface SessionCliArgs {
 		remote?: boolean
 		local?: boolean
 		flows?: boolean
+		flow?: string
 		"dangerously-skip-permissions"?: boolean
 		approve?: boolean
 		"no-approve"?: boolean
@@ -450,6 +468,7 @@ export const CACHEABLE_OPTION_NAMES = [
 	"remote",
 	"local",
 	"flows",
+	"flow",
 	"dangerously-skip-permissions",
 	"approve",
 	"no-approve",

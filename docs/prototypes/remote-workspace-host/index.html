@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kimchi · Remote Workspace prototype</title>
+<style>
+	:root { color-scheme: dark; --bg: #1b1b1d; --panel: #26262a; --line: #3a3a40; --text: #ececf0; --dim: #9a9aa5; --accent: #ff6b4a; }
+	* { box-sizing: border-box; }
+	html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+	.selector {
+		position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 10;
+		width: min(1080px, calc(100% - 32px)); padding: 10px 12px;
+		background: color-mix(in srgb, var(--panel) 92%, transparent); backdrop-filter: blur(10px);
+		border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 30px rgb(0 0 0 / 45%);
+	}
+	.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+	.title { font-weight: 600; margin-right: 6px; }
+	.title small { color: var(--dim); font-weight: 400; margin-left: 6px; }
+	button { font: inherit; color: var(--text); background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; cursor: pointer; }
+	button:hover { border-color: var(--dim); }
+	button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #111; font-weight: 600; }
+	button.restart { margin-left: auto; }
+	.hint { margin: 8px 2px 0; color: var(--dim); min-height: 1.4em; }
+	main { height: 100%; padding: 136px 16px 16px; }
+	#slot { height: 100%; }
+	iframe, .empty { width: 100%; height: 100%; border: 1px solid var(--line); border-radius: 10px; background: #000; }
+	.empty { display: grid; place-items: center; color: var(--dim); background: var(--panel); text-align: center; padding: 24px; }
+	[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<nav class="selector" aria-label="Prototype flows">
+	<div class="row">
+		<span class="title">Prototype flows<small>mock data · nothing is created</small></span>
+		<span class="row" id="flows" role="group" aria-label="Flows"></span>
+		<button class="restart" id="restart" type="button" disabled>Restart flow</button>
+	</div>
+	<p class="hint" id="hint">Pick a flow to start Kimchi in that scenario.</p>
+</nav>
+<main>
+	<div class="empty" id="empty">Choose a flow above. Each one restarts the terminal in that scenario with throwaway preferences, so your saved defaults are never changed.</div>
+	<div id="slot" hidden></div>
+</main>
+<script>
+	// Keep ids in sync with FLOW_SCENARIOS in src/commands/prototype-flows.ts (enforced by a test).
+	const FLOWS = [
+		{ id: "first-time", label: "First run", hint: "kimchi with no saved preferences: choose Local or Remote." },
+		{ id: "returning-remote", label: "Returning Remote", hint: "kimchi with a remembered workspace: starts there immediately." },
+		{ id: "returning-local", label: "Returning Local", hint: "kimchi with Local remembered: starts immediately." },
+		{ id: "workspace-step", label: "Reuse or create", hint: "Remote chosen: pick an existing workspace, or hand off to the console." },
+		{ id: "missing-default", label: "Workspace missing", hint: "The remembered workspace no longer exists: falls back to reuse or create." },
+		{ id: "browse", label: "Browse sessions", hint: "kimchi --remote: ongoing sessions grouped by workspace." },
+	];
+	const TERMINAL_PORT = new URLSearchParams(location.search).get("terminal") || "7681";
+	const flows = document.getElementById("flows");
+	const slot = document.getElementById("slot");
+	const empty = document.getElementById("empty");
+	const hint = document.getElementById("hint");
+	const restart = document.getElementById("restart");
+	let current = null;
+
+	function select(id) {
+		current = FLOWS.find((flow) => flow.id === id);
+		for (const button of flows.children) button.setAttribute("aria-pressed", String(button.dataset.id === id));
+		hint.textContent = current.hint;
+		restart.disabled = false;
+		empty.hidden = true;
+		slot.hidden = false;
+		// ttyd --url-arg appends each ?arg= value to the kimchi command line; a nonce forces a fresh process.
+		const url = new URL(`http://${location.hostname}:${TERMINAL_PORT}/`);
+		url.searchParams.append("arg", `--flow=${id}`);
+		url.searchParams.set("t", String(Date.now()));
+		// Replace the iframe instead of navigating it: ttyd registers a beforeunload prompt that
+		// would otherwise ask "Leave site?" on every flow switch.
+		const frame = document.createElement("iframe");
+		frame.title = "Kimchi terminal";
+		frame.allow = "clipboard-read; clipboard-write";
+		frame.addEventListener("load", () => frame.contentWindow?.focus());
+		frame.src = url.toString();
+		slot.replaceChildren(frame);
+		history.replaceState(null, "", `#${id}`);
+	}
+	for (const flow of FLOWS) {
+		const button = document.createElement("button");
+		button.type = "button";
+		button.textContent = flow.label;
+		button.dataset.id = flow.id;
+		button.setAttribute("aria-pressed", "false");
+		button.addEventListener("click", () => select(flow.id));
+		flows.append(button);
+	}
+	restart.addEventListener("click", () => current && select(current.id));
+	function selectFromHash() {
+		const id = location.hash.slice(1);
+		if (id !== current?.id && FLOWS.some((flow) => flow.id === id)) select(id);
+	}
+	window.addEventListener("hashchange", selectFromHash);
+	selectFromHash();
+</script>
+</body>
+</html>
