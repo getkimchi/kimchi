@@ -69,6 +69,41 @@ describe("review target parser", () => {
 	})
 
 	it.each([
+		{ argument: "–lens", suggestion: "--lens" },
+		{ argument: "—lens", suggestion: "--lens" },
+		{ argument: "—-lens", suggestion: "--lens" },
+	])("suggests ASCII dashes for $argument", ({ argument, suggestion }) => {
+		expect(() => parseReviewTargetArgs(["working-tree", argument])).toThrow(
+			`Unknown argument "${argument}". Did you mean "${suggestion}"? (A typographic dash replaced "--".)`,
+		)
+	})
+
+	it("suggests ASCII dashes for a typographic option in the first token", () => {
+		expect(() => parseReviewTargetArgs(["—lens", "security"])).toThrow(
+			'Unknown argument "—lens". Did you mean "--lens"? (A typographic dash replaced "--".)',
+		)
+	})
+
+	it("does not suggest a replacement for an unknown typographic-dash option", () => {
+		expect(() => parseReviewTargetArgs(["working-tree", "—-mystery"])).toThrow(
+			'Unexpected argument "—-mystery" after working-tree.',
+		)
+		expect(() => parseReviewTargetArgs(["working-tree", "—-mystery"])).not.toThrow("Did you mean")
+	})
+
+	it.each(["all", "ALL", "All"])("suggests --all for the lens value %s", (value) => {
+		expect(() => parseReviewTargetArgs(["working-tree", "--lens", value])).toThrow(
+			`Unknown review lens "${value}". Available lenses: spec, standards, operational, adversarial, security. Use --all to run every lens.`,
+		)
+	})
+
+	it("mentions --all after other unknown lens values", () => {
+		expect(() => parseReviewTargetArgs(["working-tree", "--lens", "unknown"])).toThrow(
+			'Unknown review lens "unknown". Available lenses: spec, standards, operational, adversarial, security. Use --all to run every lens.',
+		)
+	})
+
+	it.each([
 		[["working-tree", "--unknown"], "Unknown review target option"],
 		[["working-tree", "--base", "main"], "can only be used with a branch target"],
 		[["working-tree", "--include-working-tree"], "can only be used with a branch target"],

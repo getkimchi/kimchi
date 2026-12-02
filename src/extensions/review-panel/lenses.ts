@@ -74,7 +74,7 @@ export function assertReviewLensId(value: string): ReviewLensId {
 	if (!isReviewLensId(value)) {
 		throw new ReviewTargetError(
 			"invalid_arguments",
-			`Unknown review lens "${value}". Available lenses: ${REVIEW_LENSES.map((lens) => lens.id).join(", ")}.`,
+			`Unknown review lens "${value}". Available lenses: ${REVIEW_LENSES.map((lens) => lens.id).join(", ")}. Use --all to run every lens.`,
 		)
 	}
 	return value
