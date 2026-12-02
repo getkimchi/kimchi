@@ -186,7 +186,7 @@ Never ratcheted:
 - `idle.pids_peak`: an exact discrete count.
 - `resume.load_instr`, `resume.turn_instr`: work moves between them in jumps while their sum stays stable.
 
-To change a step, edit `RATCHET_STEP` in `gate.py`. A metric absent from
+To change a step, edit `RATCHET_STEP` in `gate.py` and the same values in `StepTableChecks.test_exact_values` in `ratchet_checks.py`, then run `python3 tools/perf/ratchet_checks.py`. The test holds a copy of the table on purpose, so a step cannot change by accident. A metric absent from
 that table never ratchets. To give the PR reader a reason for an excluded
 metric, add it to `RATCHET_EXCLUDED` next to it.
 
