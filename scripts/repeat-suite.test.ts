@@ -58,12 +58,10 @@ describe("repeat-suite", () => {
 			{ pass: "2", retries: ["0", "0"] },
 			{ pass: "3", retries: ["0", "0"] },
 		])
-		const passResults = [1, 2, 3].map((pass) => {
-			const files = readdirSync(join(results, `pass-${pass}`))
-			expect(files).toHaveLength(1)
-			return JSON.parse(readFileSync(join(results, `pass-${pass}`, files[0]), "utf8"))
-		})
-		expect(passResults.map((entry) => entry.labels)).toEqual([
+		const files = readdirSync(results).filter((name) => name.endsWith("-result.json"))
+		expect(files).toHaveLength(3)
+		const passResults = files.map((name) => JSON.parse(readFileSync(join(results, name), "utf8")))
+		expect(passResults.map((entry) => entry.labels).toSorted((a, b) => a[0].value.localeCompare(b[0].value))).toEqual([
 			[{ name: "pass", value: "1" }],
 			[{ name: "pass", value: "2" }],
 			[{ name: "pass", value: "3" }],
@@ -86,6 +84,18 @@ describe("repeat-suite", () => {
 			if (previousTuiRetry === undefined) delete process.env.TUI_RETRIES
 			else process.env.TUI_RETRIES = previousTuiRetry
 		}
+	})
+
+	it("leaves a single pass's root result byte-identical and unlabelled", () => {
+		const { result, results } = run({ repeats: "1" })
+
+		expect(result.status).toBe(0)
+		const files = readdirSync(results)
+		expect(files).toHaveLength(1)
+		const contents = readFileSync(join(results, files[0]), "utf8")
+		const entry = JSON.parse(contents)
+		expect(entry.labels).toEqual([])
+		expect(contents).toBe(JSON.stringify({ uuid: entry.uuid, labels: [] }))
 	})
 
 	it("does not fail a successful suite that writes no Allure results", () => {

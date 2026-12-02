@@ -18,7 +18,7 @@ const resultsRoot = process.env.ALLURE_RESULTS
 let failed = false
 for (let pass = 1; pass <= repeats; pass++) {
 	process.stdout.write(`\n[repeat-suite] pass ${pass}/${repeats}\n`)
-	const resultsDir = resultsRoot ? resolve(resultsRoot, `pass-${pass}`) : undefined
+	const resultsDir = resultsRoot ? resolve(resultsRoot) : undefined
 	const result = spawnSync(command, {
 		shell: "/bin/bash",
 		stdio: "inherit",
@@ -32,7 +32,7 @@ for (let pass = 1; pass <= repeats; pass++) {
 	if (result.error) process.stderr.write(`[repeat-suite] ${result.error.message}\n`)
 	if (result.status !== 0) failed = true
 
-	if (resultsDir) {
+	if (resultsDir && repeats > 1) {
 		try {
 			labelPassResults(resultsDir, pass)
 		} catch (error) {
@@ -51,6 +51,7 @@ function labelPassResults(resultsDir, pass) {
 		if (!entry.isFile() || !entry.name.endsWith("-result.json")) continue
 		const path = join(resultsDir, entry.name)
 		const result = JSON.parse(readFileSync(path, "utf8"))
+		if (result.labels?.some((label) => label.name === "pass")) continue
 		result.labels = [...(result.labels ?? []), { name: "pass", value: String(pass) }]
 		writeFileSync(path, `${JSON.stringify(result, null, 2)}\n`)
 	}
