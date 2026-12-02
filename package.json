@@ -19,6 +19,7 @@
 		"build:binary-windows-x64": "node scripts/build-binary.js --target windows-x64",
 		"dev": "make -C tools/proxy-helper/ copy-for-dev && bun run --preload ./src/set-package-dir.ts src/entry.ts",
 		"dev:overlay": "scripts/dev-overlay.sh",
+		"prototype:remote-workspace": "pnpm run dev -- --remote",
 		"dev:setup": "bun run --preload ./src/set-package-dir.ts src/entry.ts setup",
 		"lint": "biome check src/ scripts/ shims/ tests/ tools/",
 		"lint:fix": "biome check --write src/ scripts/ shims/ tests/ tools/",

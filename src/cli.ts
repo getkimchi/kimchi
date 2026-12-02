@@ -28,6 +28,7 @@ import {
 	type SessionResourceFlags,
 	stripAdditionalSkillsPathsArg,
 	stripExperimentalFeaturesArg,
+	stripRemotePrototypeArgs,
 } from "./cli-args.js"
 import { applyPostMainInfrastructureExitPolicy } from "./cli-infrastructure-exit.js"
 import { applyPostMainRunOutcomeExitPolicy } from "./cli-run-outcome-exit.js"
@@ -173,6 +174,10 @@ import questionnaireExtension from "./extensions/questionnaire/index.js"
 import rateLimitNoticeExtension from "./extensions/rate-limit-notice.js"
 import refusedTurnsExtension, { applyRefusalNoticeRenderingPatch } from "./extensions/refused-turns.js"
 import remoteRunExtension from "./extensions/remote-run/index.js"
+import {
+	clearRemoteWorkspaceBrowserRequested,
+	readRemoteWorkspaceBrowserRequested,
+} from "./extensions/remote-workspace-prototype-context.js"
 import requestTimingExtension from "./extensions/request-timing.js"
 import { responseRecoveryExtension } from "./extensions/response-recovery.js"
 import reviewCommandExtension from "./extensions/review-command/extension.js"
@@ -540,6 +545,25 @@ async function cliMain(): Promise<void> {
 			const { main } = await import("@earendil-works/pi-coding-agent")
 			await main(originalArgs, { extensionFactories: [] })
 		} else {
+			// Choose the execution location BEFORE any agent session exists.
+			const { runExecutionLocationPrototype } = await import("./commands/execution-location.js")
+			const locationExitCode = await runExecutionLocationPrototype({
+				args: originalArgs,
+				io: terminalIo,
+				nonInteractiveMode: IS_ACP_MODE,
+				cwd: process.cwd(),
+			})
+			if (locationExitCode !== undefined) {
+				await drainPreSessionTelemetry()
+				process.exitCode = locationExitCode
+				return
+			}
+			if (readRemoteWorkspaceBrowserRequested()) {
+				const { runRemoteWorkspaceBrowserBeforeSession } = await import("./extensions/remote-workspace-browser.js")
+				await runRemoteWorkspaceBrowserBeforeSession()
+				clearRemoteWorkspaceBrowserRequested()
+			}
+
 			const sessionLaunch = startSessionLaunch(startBashParserInit)
 			const experimentalFeatures = isExperimentalFeaturesArg(originalArgs)
 			// Publish to the module-level flag so extensions (daemon tools,
@@ -862,7 +886,7 @@ async function cliMain(): Promise<void> {
 				...atFileArgs.args,
 			]
 
-			// Parse Kimchi-local CLI flags once before upstream pi-mono sees them.
+			// Cache Kimchi-local flags, then strip prototype-only --remote before upstream parses argv.
 			populateCliArgs(rawArgs)
 			const reviewRequiredError = printReviewRequiredError(rawArgs)
 			if (reviewRequiredError) throw new Error(reviewRequiredError)
@@ -879,7 +903,7 @@ async function cliMain(): Promise<void> {
 			// extensions/bash-background/tool-coupling.ts). Explicit
 			// `--exclude-tools bash_control` is honored: those sessions fall back
 			// to plain blocking bash instead (execute-time availability check).
-			const piArgs = coupleBashControlToolArg(rawArgs)
+			const piArgs = coupleBashControlToolArg(stripRemotePrototypeArgs(rawArgs))
 			if (getParsedCliArgs().options.review === true && !piArgs.includes("--no-context-files")) {
 				// APA supplies review instructions through review-context/. Disable
 				// upstream global and ancestor AGENTS.md/CLAUDE.md discovery too.

@@ -2,6 +2,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent"
 import type { Component } from "@earendil-works/pi-tui"
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import { RST_FG } from "../ansi.js"
+import { readRemoteWorkspacePresentation } from "../extensions/remote-workspace-prototype-context.js"
 import { getVersion } from "../utils.js"
 import { buildCompactLogoLines, buildInfoLines, buildLogoLines } from "./logo-art.js"
 
@@ -111,19 +112,20 @@ export class LogoHeader implements Component {
 		})
 
 		// Right column content (static text — no dynamic tip mechanism exists yet)
-		const accentText = (text: string) => theme.fg("accent", text)
-		const labelLine = "Kimchi's special:"
-		const tip1Text = `Use ${accentText("/ferment")} to hand off a large task with minimal interruption.`
-		const tip2Text =
-			this.getRightColumnNotice?.() ??
-			`To leave the Ferment mode and return to a regular coding session, use ${accentText("/ferment exit")}.`
+		const workspace = readRemoteWorkspacePresentation()
+		const labelLine = workspace ? "Using this workspace:" : "Remote Workspaces:"
+		const tip1Text = workspace
+			? "Run builds, tests, and agents in this cloud VM while your laptop is closed."
+			: "Run agents in parallel in isolated cloud workspaces — they keep working when you close your laptop."
+		const secondaryText = workspace
+			? "Reconnect over SSH or open the Web IDE to continue from another device."
+			: "Use a team template to configure dependencies, setup, workspace size, and network access."
 
 		const labelWrap = wrapTextWithAnsi(labelLine, rightColWidth)
 		const wrap1 = wrapTextWithAnsi(tip1Text, rightColWidth)
-		const wrap2 = wrapTextWithAnsi(tip2Text, rightColWidth)
 		const hrLine = accentOpen + "─".repeat(Math.max(0, rightColWidth)) + RST_FG
-
-		const rightLines: string[] = [...labelWrap, ...wrap1, hrLine, ...wrap2]
+		const notice = this.getRightColumnNotice?.()
+		const rightLines = [...labelWrap, ...wrap1, hrLine, ...wrapTextWithAnsi(notice ?? secondaryText, rightColWidth)]
 
 		// Left column: generous vertical padding plus centered logo + info lines
 		const infoLineCount = infoLinesFitted.length

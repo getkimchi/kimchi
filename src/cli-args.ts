@@ -46,6 +46,11 @@ export function isPreDispatchValueFlag(arg: string): boolean {
 	return PRE_DISPATCH_VALUE_FLAGS.has(arg)
 }
 
+/** Remove the experimental, in-memory launcher flag before upstream parses args. */
+export function stripRemotePrototypeArgs(args: string[]): string[] {
+	return args.filter((arg) => arg !== "--remote" && arg !== "--remote=true" && arg !== "--remote=false")
+}
+
 export type CliOptionType = "string" | "boolean"
 
 export interface CliOptionDef {
@@ -185,6 +190,10 @@ export const CLI_OPTIONS: Record<string, CliOptionDef> = {
 		type: "boolean",
 		description: "Start in yolo mode (run freely, no classifier; deny rules still apply - DANGER)",
 	},
+	remote: {
+		type: "boolean",
+		description: "Experimental: browse existing Remote Workspaces and sessions",
+	},
 	"dangerously-skip-permissions": {
 		type: "boolean",
 		description: "Skip all permission checks (DANGER)",
@@ -312,6 +321,7 @@ export interface SessionCliArgs {
 		"pr-watch"?: boolean
 		auto?: boolean
 		yolo?: boolean
+		remote?: boolean
 		"dangerously-skip-permissions"?: boolean
 		approve?: boolean
 		"no-approve"?: boolean
@@ -420,6 +430,7 @@ export const CACHEABLE_OPTION_NAMES = [
 	"pr-watch",
 	"auto",
 	"yolo",
+	"remote",
 	"dangerously-skip-permissions",
 	"approve",
 	"no-approve",
