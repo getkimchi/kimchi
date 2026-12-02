@@ -10,6 +10,8 @@ import type {
 import { buildSessionContext } from "@earendil-works/pi-coding-agent"
 import { type Static, Type } from "typebox"
 import { withCommandReplyScope } from "../../shared/command-reply-scope.js"
+import { activateRegisteredTools } from "../../shared/planning/tool-profile-manager.js"
+import { whenSessionReady } from "../../shared/session-ready.js"
 import { notifyUser } from "../../utils/notify-user.js"
 import { isAgentWorker } from "../agent-worker-context.js"
 import { formatCount, formatDuration } from "../format.js"
@@ -631,8 +633,10 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 		return fermentV2?.presentation?.kind === "approved-plan" ? "plan execution" : "Ferment"
 	}
 
-	function fermentV2ToolsAvailable(fermentV2ToolNames: readonly string[] = [UPDATE_FERMENT_V2_TOOL_NAME]): boolean {
+	function ensureFermentV2ToolsActive(fermentV2ToolNames: readonly string[] = [UPDATE_FERMENT_V2_TOOL_NAME]): boolean {
 		try {
+			// A session saved while Ferment or Todos was off loads without these tools.
+			activateRegisteredTools(pi, [...FERMENT_V2_TOOL_NAMES, ...TODO_TOOL_NAMES])
 			const active = new Set(pi.getActiveTools())
 			return [...fermentV2ToolNames, ...TODO_TOOL_NAMES].every((name) => active.has(name))
 		} catch {
@@ -661,7 +665,7 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 		if (!current) return false
 		if (details.source === "evaluation_accepted") {
 			if (!matchesFermentV2(pendingFinalAnswer, current, currentSessionId)) return false
-		} else if (current.status !== "active" || !fermentV2ToolsAvailable([UPDATE_FERMENT_V2_TOOL_NAME])) return false
+		} else if (current.status !== "active" || !ensureFermentV2ToolsActive([UPDATE_FERMENT_V2_TOOL_NAME])) return false
 		if ((!queueDuringAgentRun && agentTurnIsBusy(ctx)) || fermentV2HasPendingMessages(ctx)) {
 			// Pi cannot remove one extension-owned queued message. Keep our intent
 			// retractable until settlement instead of lending it to the shared queue.
@@ -709,7 +713,7 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 		deliverAs: "steer" | "followUp" = "steer",
 		queueDuringAgentRun = false,
 	): boolean {
-		if (!fermentV2ToolsAvailable([UPDATE_FERMENT_V2_TOOL_NAME])) return false
+		if (!ensureFermentV2ToolsActive([UPDATE_FERMENT_V2_TOOL_NAME])) return false
 		const pending = pendingContinuation
 		if (
 			pending &&
@@ -1118,7 +1122,7 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 			matchesFermentV2(expected, fermentV2, sessionId) &&
 			!matchesFermentV2(pendingUserMutation, fermentV2, sessionId) &&
 			!fermentV2HasPendingMessages(ctx) &&
-			fermentV2ToolsAvailable([UPDATE_FERMENT_V2_TOOL_NAME])
+			ensureFermentV2ToolsActive([UPDATE_FERMENT_V2_TOOL_NAME])
 		)
 	}
 
@@ -1203,7 +1207,7 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 		if (capturedConversation === conversation) capturedConversation = undefined
 		// Nothing downstream will drive this Ferment V2 to a terminal state, so a
 		// headless command waiting on it would block forever.
-		if (!fermentV2ToolsAvailable()) resolveFermentV2Waiter(sessionId, conversation.fermentV2Id)
+		if (!ensureFermentV2ToolsActive()) resolveFermentV2Waiter(sessionId, conversation.fermentV2Id)
 	}
 
 	function assertUnchanged(captured: SessionFermentV2 | undefined): SessionFermentV2 | undefined {
@@ -1227,7 +1231,7 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 		const captured = currentFermentV2
 		let terminalWaiter: Promise<void> | undefined
 		const approvedPlan = presentation?.kind === "approved-plan"
-		if (!fermentV2ToolsAvailable()) {
+		if (!ensureFermentV2ToolsActive()) {
 			if (!approvedPlan) notifyFermentV2ToolsUnavailable(ctx)
 			return "unavailable"
 		}
@@ -1466,7 +1470,7 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 			}
 			if (current.status === "complete")
 				return ctx.ui.notify(`A completed ${displayObjectName(current)} cannot be resumed.`, "warning")
-			if (!fermentV2ToolsAvailable()) {
+			if (!ensureFermentV2ToolsActive()) {
 				notifyFermentV2ToolsUnavailable(ctx, current)
 				return
 			}
@@ -1528,7 +1532,7 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 	registerFermentV2PlanExecutor(pi, async (execution, ctx) => {
 		// Return early when the required tools are filtered out in this session.
 		// The permissions extension notifies the user and runs the plan as a plain turn.
-		if (!fermentV2ToolsAvailable()) return "tools-unavailable"
+		if (!ensureFermentV2ToolsActive()) return "tools-unavailable"
 		const result = await handleSetFermentV2(
 			execution.objective,
 			undefined,
@@ -1765,16 +1769,20 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 		const sessionId = currentSessionId
 		const fermentV2Id = fermentV2.id
 		const fermentV2Revision = fermentV2.revision
-		const resumeKickTimer = setTimeout(() => {
-			if (currentSessionId !== sessionId) return
-			const latest = currentFermentV2
-			if (latest?.id !== fermentV2Id || latest.revision !== fermentV2Revision || latest.status !== "active") return
-			if (fermentV2ResumeBlocked(ctx)) return
-			if (isReadyForFinalAnswer(latest, todoStateFor, sessionId, ctx.hasUI)) {
-				queueFinalAnswerTurn(ctx, latest, "followUp")
-			} else queueFermentV2Turn(ctx, latest, buildFermentV2StartSteer("resumed"), "session_start_resume", "followUp")
-		}, 0)
-		resumeKickTimer.unref()
+		if (sessionId === undefined) return
+		// An ACP host shows the session's turns only after it registers the session.
+		whenSessionReady(sessionId, () => {
+			const resumeKickTimer = setTimeout(() => {
+				if (currentSessionId !== sessionId) return
+				const latest = currentFermentV2
+				if (latest?.id !== fermentV2Id || latest.revision !== fermentV2Revision || latest.status !== "active") return
+				if (fermentV2ResumeBlocked(ctx)) return
+				if (isReadyForFinalAnswer(latest, todoStateFor, sessionId, ctx.hasUI)) {
+					queueFinalAnswerTurn(ctx, latest, "followUp")
+				} else queueFermentV2Turn(ctx, latest, buildFermentV2StartSteer("resumed"), "session_start_resume", "followUp")
+			}, 0)
+			resumeKickTimer.unref()
+		})
 	})
 
 	pi.on("session_tree", (_event, ctx) => {

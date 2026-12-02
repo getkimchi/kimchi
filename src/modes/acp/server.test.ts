@@ -235,6 +235,12 @@ import {
 	parseToolCallId,
 } from "../../sandbox/worker/acp-protocol.js"
 import { notifyPlanReviewClosed } from "../../shared/planning/plan-review-bus.js"
+import {
+	discardPendingSession,
+	markSessionPending,
+	markSessionReady,
+	whenSessionReady,
+} from "../../shared/session-ready.js"
 import { THINKING_LEVEL_DESCRIPTIONS } from "../../thinking-levels.js"
 import { AVAILABLE_EXT_METHODS, AVAILABLE_EXT_NOTIFICATIONS, CAPABILITIES_KEY } from "./capabilities.js"
 import { COMPACT_COMMAND_ENTRY_TYPE } from "./commands.js"
@@ -17786,5 +17792,113 @@ describe("KimchiAcpAgent background bash handoff", () => {
 		const parsed = parseToolCallId(laterCalls[0]?.toolCallId ?? "")
 		expect(parsed).not.toBeNull()
 		expect(parsed?.seq).toBeGreaterThan(7)
+	})
+})
+
+describe("KimchiAcpAgent — session ready signal for work queued at session_start", () => {
+	function makeSessionReadyAgent(
+		conn: AgentContext,
+		options: { created?: FakeAgentSession; loaded?: FakeAgentSession },
+	): KimchiAcpAgent {
+		return new KimchiAcpAgent(conn, {
+			extensionFactories: [],
+			agentDir: "/tmp/fake-agent-dir",
+			sessionFactory: async () => asSession(options.created ?? new FakeAgentSession("unused-ready")),
+			sessionLoader: async () => asSession(options.loaded ?? new FakeAgentSession("unused-ready")),
+		})
+	}
+
+	/** Queues work from inside the binding, where session_start handlers run. */
+	function queueDuringBind(fake: FakeAgentSession, run: () => void, bindError?: Error): void {
+		fake.bindExtensionsImpl = async () => {
+			whenSessionReady(fake.sessionId, run)
+			if (bindError) throw bindError
+		}
+	}
+
+	afterEach(() => {
+		for (const id of ["ready-new", "ready-load", "ready-alive"]) discardPendingSession(id)
+	})
+
+	it("session/new runs the queued work only after the binding finished", async () => {
+		const fake = new FakeAgentSession("ready-new")
+		const run = vi.fn()
+		let ranDuringBind = false
+		fake.bindExtensionsImpl = async () => {
+			whenSessionReady(fake.sessionId, run)
+			ranDuringBind = run.mock.calls.length > 0
+		}
+		const agent = makeSessionReadyAgent(makeConn(), { created: fake })
+
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+		expect(ranDuringBind).toBe(false)
+		expect(run).toHaveBeenCalledTimes(1)
+	})
+
+	it("session/load runs the queued work after the transcript replay", async () => {
+		const fake = new FakeAgentSession("ready-load")
+		fake.branch = [userTextEntry("earlier prompt")]
+		const { conn, updates } = makeRecordingConn()
+		let updatesWhenRun: number | undefined
+		queueDuringBind(fake, () => {
+			updatesWhenRun = updates.length
+		})
+		const agent = makeSessionReadyAgent(conn, { loaded: fake })
+
+		await agent.loadSession({ sessionId: "ready-load", cwd: "/tmp", mcpServers: [] })
+
+		expect(updates.some((u) => u.update.sessionUpdate === "user_message_chunk")).toBe(true)
+		expect(updatesWhenRun).toBeGreaterThan(0)
+	})
+
+	it("session/new drops the queued work when the binding fails", async () => {
+		const fake = new FakeAgentSession("ready-new")
+		const run = vi.fn()
+		queueDuringBind(fake, run, new Error("bind boom"))
+		const agent = makeSessionReadyAgent(makeConn(), { created: fake })
+
+		await expect(agent.newSession({ cwd: "/tmp", mcpServers: [] })).rejects.toThrow(/bind boom/)
+		markSessionReady("ready-new")
+
+		expect(run).not.toHaveBeenCalled()
+		// Nothing stays pending, so later work for the id runs at once.
+		const later = vi.fn()
+		whenSessionReady("ready-new", later)
+		expect(later).toHaveBeenCalledTimes(1)
+	})
+
+	it("session/load drops the queued work when the binding fails", async () => {
+		const fake = new FakeAgentSession("ready-load")
+		const run = vi.fn()
+		queueDuringBind(fake, run, new Error("bind boom"))
+		const agent = makeSessionReadyAgent(makeConn(), { loaded: fake })
+
+		await expect(agent.loadSession({ sessionId: "ready-load", cwd: "/tmp", mcpServers: [] })).rejects.toThrow(
+			/bind boom/,
+		)
+		markSessionReady("ready-load")
+
+		expect(run).not.toHaveBeenCalled()
+		const later = vi.fn()
+		whenSessionReady("ready-load", later)
+		expect(later).toHaveBeenCalledTimes(1)
+	})
+
+	it("a load rejected for a header-id mismatch keeps another pending session's queued work", async () => {
+		// The header id names a session another call is still binding. This load
+		// throws before it marks anything pending, so it must not discard that mark.
+		markSessionPending("ready-alive")
+		const run = vi.fn()
+		whenSessionReady("ready-alive", run)
+		const agent = makeSessionReadyAgent(makeConn(), { loaded: new FakeAgentSession("ready-alive") })
+
+		await expect(agent.loadSession({ sessionId: "ready-other", cwd: "/tmp", mcpServers: [] })).rejects.toMatchObject({
+			code: -32602,
+		})
+		expect(run).not.toHaveBeenCalled()
+
+		markSessionReady("ready-alive")
+		expect(run).toHaveBeenCalledTimes(1)
 	})
 })

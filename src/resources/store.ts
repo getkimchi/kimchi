@@ -40,9 +40,13 @@ export function getResourceOverride(id: string, path = getResourceSettingsPath()
  * know; those are inert — they only matter when something asks about that
  * id by name, and then only if a definition or gate consults it.
  *
- * A resource with no entry of its own can still be locked off through
- * `inheritsOrgForceOffFrom`. Every lock check reads this function, so the
- * inherited lock reaches the store guard, /resources, the CLI and ACP alike.
+ * A resource with no entry of its own is still locked off when the id named in
+ * `inheritsOrgForceOffFrom` has a FORCE_OFF entry. With
+ * `inheritedForceOffYieldsOnlyToForce`, that lock also holds over the
+ * resource's own ON or OFF entry. Only its own FORCE_ON or FORCE_OFF replaces it.
+ *
+ * Every lock check reads this function, so the inherited lock reaches the
+ * store guard, /resources, the CLI and ACP alike.
  */
 export function getResourcePolicy(id: string): ResourcePolicy | undefined {
 	assertResourceId(id)
@@ -59,10 +63,15 @@ export function getResourcePolicySource(id: string): ResourceId | undefined {
 	assertResourceId(id)
 	const policies = getOrgPolicy()?.resources
 	if (!policies) return undefined
-	if (policies[id] !== undefined) return id
-	const parent = getResourceDefinition(id)?.inheritsOrgForceOffFrom
-	if (parent !== undefined && policies[parent] === "FORCE_OFF") return parent
-	return undefined
+	const definition = getResourceDefinition(id)
+	const parent = definition?.inheritsOrgForceOffFrom
+	const inheritedForceOff = parent !== undefined && policies[parent] === "FORCE_OFF"
+	const own = policies[id]
+	const ownIsSoft = own === "ON" || own === "OFF"
+	if (own !== undefined && !(inheritedForceOff && ownIsSoft && definition?.inheritedForceOffYieldsOnlyToForce)) {
+		return id
+	}
+	return inheritedForceOff ? parent : undefined
 }
 
 /** Whether the org policy locks the resource (FORCE_ON / FORCE_OFF). */

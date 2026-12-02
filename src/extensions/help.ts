@@ -3,6 +3,8 @@ import { isKeyRelease, Key, matchesKey, visibleWidth } from "@earendil-works/pi-
 import { truncateLinesToWidth } from "../truncate-lines.js"
 import { isExperimentalFeaturesEnabled } from "./experimental.js"
 import { getRatingHelpEntries } from "./feedback/rating-keys.js"
+import { isFermentLegacyLoadedAndEnabled } from "./ferment/resource.js"
+import { FERMENT_LEGACY_COMMAND_NAME } from "./ferment/resource-id.js"
 import { isFermentV2LoadedAndEnabled } from "./ferment-v2/availability.js"
 import { FERMENT_V2_COMMAND_NAME } from "./ferment-v2/constants.js"
 import { SLASH_COMMANDS } from "./slash-commands.js"
@@ -29,6 +31,8 @@ function buildHelpRows(): HelpRow[] {
 			.filter(([key]) => key !== "review" || isExperimentalFeaturesEnabled())
 			// With Ferment off, `/ferment` is only a stub, so /help does not advertise it.
 			.filter(([key]) => key !== FERMENT_V2_COMMAND_NAME || isFermentV2LoadedAndEnabled())
+			// Legacy is off by default; list it only for users who turned it on.
+			.filter(([key]) => key !== FERMENT_LEGACY_COMMAND_NAME || isFermentLegacyLoadedAndEnabled())
 			.map(([key, { hint }]) => ({
 				kind: "entry" as const,
 				key: `/${key}`,

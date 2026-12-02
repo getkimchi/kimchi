@@ -25,6 +25,7 @@ const PRE_DISPATCH_VALUE_FLAG_SHORTS: Record<string, string | undefined> = {
 	"session-dir": undefined,
 	models: undefined,
 	tools: "t",
+	"exclude-tools": undefined,
 	thinking: undefined,
 	export: undefined,
 	extension: "e",
@@ -36,11 +37,16 @@ const PRE_DISPATCH_VALUE_FLAG_SHORTS: Record<string, string | undefined> = {
 	"session-id": undefined,
 }
 
-const PRE_DISPATCH_VALUE_FLAGS = new Set(
-	Object.entries(PRE_DISPATCH_VALUE_FLAG_SHORTS).flatMap(([name, short]) =>
+// Upstream aliases with more than one letter. parseArgs allows only
+// single-letter shorts, so these cannot go in the map above.
+const MULTI_LETTER_VALUE_FLAG_ALIASES = ["-xt"]
+
+const PRE_DISPATCH_VALUE_FLAGS = new Set([
+	...Object.entries(PRE_DISPATCH_VALUE_FLAG_SHORTS).flatMap(([name, short]) =>
 		short ? [`--${name}`, `-${short}`] : [`--${name}`],
 	),
-)
+	...MULTI_LETTER_VALUE_FLAG_ALIASES,
+])
 
 export function isPreDispatchValueFlag(arg: string): boolean {
 	return PRE_DISPATCH_VALUE_FLAGS.has(arg)
@@ -378,11 +384,12 @@ for (const [name, short] of Object.entries(PRE_DISPATCH_VALUE_FLAG_SHORTS)) {
  * parseArgs schema (long and short forms). Used to tell a value-position token
  * (e.g. the `--additional-skill-paths` in `--system-prompt
  * --additional-skill-paths`) apart from a standalone flag occurrence. */
-const VALUE_FLAG_TOKENS = new Set<string>(
-	Object.entries(PARSE_ARGS_OPTIONS).flatMap(([name, opt]) =>
+const VALUE_FLAG_TOKENS = new Set<string>([
+	...Object.entries(PARSE_ARGS_OPTIONS).flatMap(([name, opt]) =>
 		opt.type === "string" ? [`--${name}`, ...(opt.short ? [`-${opt.short}`] : [])] : [],
 	),
-)
+	...MULTI_LETTER_VALUE_FLAG_ALIASES,
+])
 
 /** Option names that affect the running session and are cached in `SessionCliArgs`. */
 export const CACHEABLE_OPTION_NAMES = [

@@ -1,9 +1,14 @@
 import { getResourceDefinitions } from "../resources/definitions.js"
-import { getRetiredResourceReplacement, retiredResourceMessage } from "../resources/retired.js"
+import {
+	getRetiredResourceReplacement,
+	retiredResourceMessage,
+	staleRetiredOverrideNotes,
+} from "../resources/retired.js"
 import {
 	isResourceEnabled,
 	isResourceLocked,
 	orgLockMessage,
+	readResourceSettings,
 	resetResourceOverride,
 	setResourceOverride,
 } from "../resources/store.js"
@@ -56,6 +61,7 @@ function printResources(): void {
 		const lock = isResourceLocked(resource.id) ? " [org-locked]" : ""
 		console.log(`${status}  ${resource.id}${lock}  ${resource.description}`)
 	}
+	for (const note of staleRetiredOverrideNotes(readResourceSettings().resources)) console.error(note)
 }
 
 /** Print a rename hint for retired resource ids; the caller exits with code 2. */

@@ -207,6 +207,9 @@ export const STATIC_RESOURCE_DEFINITIONS: readonly ResourceDefinition[] = [
 		// An org that locked extensions.ferment-v2 off meant to block autonomous Ferment,
 		// so a FORCE_OFF on the old id still locks this resource off.
 		inheritsOrgForceOffFrom: RETIRED_FERMENT_V2_RESOURCE_ID,
+		// A soft ON/OFF on extensions.ferment written before the rename was about
+		// V1, so only a FORCE_* entry on the new id overrides the old lock.
+		inheritedForceOffYieldsOnlyToForce: true,
 	},
 	// Old local extensions.ferment-v2 overrides stay inert on purpose, but an org
 	// FORCE_OFF on it still locks Ferment off (see inheritsOrgForceOffFrom above).

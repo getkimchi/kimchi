@@ -13,6 +13,7 @@ export const SLASH_COMMANDS = {
 	"customize-status-line": { hint: "Choose which status line elements are shown" },
 	status: { hint: "Show version, login, session, model, and MCP status" },
 	ferment: { hint: "Work on one objective until it is verified done" },
+	"ferment-legacy": { hint: "Legacy Ferment (V1) with phases and workers" },
 	todos: { hint: "Open todo overlay / manage short-lived todo items" },
 	work: { hint: "Show, start, or continue work and link its PRs" },
 	review: { hint: "Review a working tree or branch with a reviewer panel" },

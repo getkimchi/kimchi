@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { createCommandContext } from "../__mocks__/context.js"
+import { populateCliArgs } from "../../cli-args.js"
+import { createCommandContext, createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import permissionsExtension from "../permissions/index.js"
+import { clearPermissionModeEnv, getPermissionMode } from "../permissions/mode-controller.js"
 import { hasActiveFerment } from "./state.js"
 
 const isFermentLegacyEnabledMock = vi.hoisted(() => vi.fn<() => boolean>())
@@ -149,5 +152,55 @@ describe("stale KIMCHI_ACTIVE_FERMENT", () => {
 		fermentExtension(createExtensionApi().api)
 		expect(hasActiveFerment()).toBe(false)
 		expect(markFermentLegacyLoadedSpy).not.toHaveBeenCalled()
+	})
+})
+
+// Runs the real permissions session_start, because the bug was the mode
+// switching to yolo, not only the env var staying set.
+describe("stale KIMCHI_ACTIVE_FERMENT and the permissions mode", () => {
+	const envKeys = ["KIMCHI_PERMISSIONS", "KIMCHI_ACTIVE_FERMENT", "KIMCHI_PARENT_SESSION_ID"] as const
+	let savedEnv: Record<string, string | undefined>
+	let sessionCounter = 0
+
+	beforeEach(() => {
+		savedEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]))
+		// A parent session id changes where the initial mode is read from.
+		delete process.env.KIMCHI_PARENT_SESSION_ID
+		populateCliArgs([])
+		process.env.KIMCHI_PERMISSIONS = "plan"
+		process.env.KIMCHI_ACTIVE_FERMENT = "stale-legacy-run"
+	})
+
+	afterEach(() => {
+		for (const key of envKeys) {
+			if (savedEnv[key] === undefined) delete process.env[key]
+			else process.env[key] = savedEnv[key]
+		}
+		populateCliArgs([])
+	})
+
+	async function startSession(withStub: boolean) {
+		// Mode controllers are global per session id, so each test needs its own.
+		const sessionId = `legacy-stub-perm-${++sessionCounter}`
+		const harness = createExtensionApi()
+		if (withStub) fermentLegacyStubExtension(harness.api)
+		permissionsExtension(harness.api)
+		const ctx = createContext({ sessionManager: { getSessionId: () => sessionId, getEntries: () => [] } })
+		await harness.emit("session_start", { reason: "startup" }, ctx)
+		const mode = getPermissionMode(sessionId)
+		clearPermissionModeEnv(sessionId)
+		return mode
+	}
+
+	it("keeps plan mode when the stub loads before permissions", async () => {
+		const mode = await startSession(true)
+		expect(mode?.mode).toBe("plan")
+		expect(mode?.initiatedBy).not.toBe("ferment")
+	})
+
+	// Control: proves the test above depends on the stub, not on the setup.
+	it("switches to yolo for Ferment when the stub does not load", async () => {
+		const mode = await startSession(false)
+		expect(mode).toMatchObject({ mode: "yolo", initiatedBy: "ferment" })
 	})
 })

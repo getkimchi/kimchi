@@ -26,6 +26,7 @@ import { setOrgPolicyForTests } from "../../org-policy.test-utils.js"
 import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "../../project-scope-trust.js"
 import { isInCommandReplyScope } from "../../shared/command-reply-scope.js"
 import { getToolsForProfile } from "../../shared/planning/tool-catalog.js"
+import { discardPendingSession, markSessionPending, markSessionReady } from "../../shared/session-ready.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { createMiniEventBus } from "../__mocks__/mini-event-bus.js"
 import { runAsAgentWorker } from "../agent-worker-context.js"
@@ -1883,6 +1884,95 @@ describe("Ferment V2 extension", () => {
 
 		expect(harness.currentFermentV2()).not.toHaveProperty("lastEvaluation")
 		expect(harness.sendMessage.mock.lastCall?.[0]?.details?.source).not.toBe("evaluation_accepted")
+	})
+
+	// A session saved while Ferment or Todos was off restores without their tools.
+	it("turns the Ferment and Todo tools back on and resumes after such a reload", async () => {
+		await harness.command("ship it")
+		const capturedBranch = [...harness.branch]
+
+		const resumed = createHarness()
+		resumed.setSession("session-a", capturedBranch)
+		resumed.deactivateTools([...FERMENT_V2_TOOL_NAMES, ...TODO_TOOL_NAMES])
+		await resumed.fire("session_start", { type: "session_start", reason: "resume" })
+
+		await vi.waitFor(() => expect(resumed.sendMessage).toHaveBeenCalled())
+		expect(resumed.activeTools()).toEqual(expect.arrayContaining([...FERMENT_V2_TOOL_NAMES, ...TODO_TOOL_NAMES]))
+		expect(resumed.currentFermentV2()).toMatchObject({ status: "active" })
+	})
+
+	describe("resume kick and an ACP host that is still loading the session", () => {
+		const resumeKicks = (h: ReturnType<typeof createHarness>) =>
+			h.sendMessage.mock.calls.filter(([sent]) => sent?.details?.source === "session_start_resume")
+
+		async function startResumedSession(): Promise<ReturnType<typeof createHarness>> {
+			await harness.command("ship it")
+			const resumed = createHarness()
+			resumed.setSession("session-a", [...harness.branch])
+			return resumed
+		}
+
+		async function startUnderFakeTimers(resumed: ReturnType<typeof createHarness>): Promise<void> {
+			const started = resumed.fire("session_start", { type: "session_start", reason: "resume" })
+			await vi.runAllTimersAsync()
+			await started
+		}
+
+		afterEach(() => {
+			discardPendingSession("session-a")
+			vi.useRealTimers()
+		})
+
+		it("waits until the host marks the session ready, then resumes once", async () => {
+			const resumed = await startResumedSession()
+			markSessionPending("session-a")
+			vi.useFakeTimers()
+
+			await startUnderFakeTimers(resumed)
+			expect(resumeKicks(resumed)).toHaveLength(0)
+
+			markSessionReady("session-a")
+			await vi.runAllTimersAsync()
+			expect(resumeKicks(resumed)).toHaveLength(1)
+			expect(resumed.currentFermentV2()).toMatchObject({ status: "active" })
+		})
+
+		it("never resumes when the host discards the session because the load failed", async () => {
+			const resumed = await startResumedSession()
+			markSessionPending("session-a")
+			vi.useFakeTimers()
+
+			await startUnderFakeTimers(resumed)
+			discardPendingSession("session-a")
+			markSessionReady("session-a")
+			await vi.runAllTimersAsync()
+
+			expect(resumeKicks(resumed)).toHaveLength(0)
+		})
+
+		it("resumes without waiting when no host marked the session pending (TUI)", async () => {
+			const resumed = await startResumedSession()
+			vi.useFakeTimers()
+
+			await startUnderFakeTimers(resumed)
+
+			expect(resumeKicks(resumed)).toHaveLength(1)
+		})
+
+		it("skips the kick when the objective status changed while the host was loading", async () => {
+			const resumed = await startResumedSession()
+			markSessionPending("session-a")
+			vi.useFakeTimers()
+
+			await startUnderFakeTimers(resumed)
+			const paused = resumed.command("pause")
+			await vi.runAllTimersAsync()
+			await paused
+			markSessionReady("session-a")
+			await vi.runAllTimersAsync()
+
+			expect(resumeKicks(resumed)).toHaveLength(0)
+		})
 	})
 
 	it("drops a replayed met verdict with completed Todos when no accepted draft is restorable", async () => {
@@ -4065,6 +4155,19 @@ describe("Ferment V2 extension", () => {
 		expect(harness.ui.notify).not.toHaveBeenCalledWith("Ferment resumed.", "info")
 	})
 
+	it("starts a new objective when the tools are registered but were saved as inactive", async () => {
+		harness.deactivateTools([...FERMENT_V2_TOOL_NAMES, ...TODO_TOOL_NAMES])
+
+		await harness.command("ship it")
+
+		expect(harness.currentFermentV2()).toMatchObject({ objective: "ship it", status: "active" })
+		expect(harness.activeTools()).toEqual(expect.arrayContaining([...FERMENT_V2_TOOL_NAMES, ...TODO_TOOL_NAMES]))
+		expect(harness.ui.notify).not.toHaveBeenCalledWith(
+			"Ferment requires the Ferment and Todo tools to be enabled before it can run.",
+			"warning",
+		)
+	})
+
 	it("resumes when only the recovery getter is hidden", async () => {
 		await harness.command("ship it")
 		await harness.command("pause")
@@ -5246,6 +5349,8 @@ function createHarness(options: { hasUI?: boolean; cwd?: string } = {}) {
 	let idle = true
 	let pending = false
 	let activeTools: string[] = [...FERMENT_V2_TOOL_NAMES, ...TODO_TOOL_NAMES]
+	// Registered tools. `--tools` / `--exclude-tools` keep a tool from registering at all.
+	let registeredTools: string[] = [...activeTools]
 
 	let idleError: Error | undefined
 	let pendingMessagesError: Error | undefined
@@ -5277,6 +5382,11 @@ function createHarness(options: { hasUI?: boolean; cwd?: string } = {}) {
 		sendMessage,
 		events,
 		getActiveTools: vi.fn(() => activeTools),
+		getAllTools: vi.fn(() => registeredTools.map((name) => ({ name }))),
+		// Like pi: names that are not registered are ignored.
+		setActiveTools: vi.fn((names: string[]) => {
+			activeTools = names.filter((name) => registeredTools.includes(name))
+		}),
 	} as unknown as ExtensionAPI
 	const ctx = {
 		cwd: options.cwd ?? process.cwd(),
@@ -5343,8 +5453,17 @@ function createHarness(options: { hasUI?: boolean; cwd?: string } = {}) {
 		setPending(value: boolean) {
 			pending = value
 		},
+		/** Models a session filtered by `--tools` / `--exclude-tools`: only these tools exist. */
 		setActiveTools(value: string[]) {
 			activeTools = value
+			registeredTools = [...value]
+		},
+		activeTools(): readonly string[] {
+			return activeTools
+		},
+		/** Models a session restored from a transcript saved while these tools were off. */
+		deactivateTools(names: readonly string[]) {
+			activeTools = activeTools.filter((name) => !names.includes(name))
 		},
 		async fire(event: string, payload: unknown, eventSessionId = sessionId): Promise<unknown> {
 			const eventContext =

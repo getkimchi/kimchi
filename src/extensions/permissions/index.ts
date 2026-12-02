@@ -55,7 +55,7 @@ import {
 } from "../ferment/elevation-gate.js"
 import { appendRefEntry } from "../ferment/nudge.js"
 import { CLOUD_DECISION_OPTION, EXECUTE_LOCAL_DECISION_OPTION } from "../ferment/plan-review.js"
-import { isFermentLegacyLoadedAndEnabled } from "../ferment/resource.js"
+import { fermentLegacyNotLoadedMessage, isFermentLegacyLoadedAndEnabled } from "../ferment/resource.js"
 import { defaultFermentRuntime } from "../ferment/runtime.js"
 import { safeSendMessage } from "../ferment/safe-send.js"
 import {
@@ -1770,7 +1770,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					activePlanSlug = undefined
 					notifyUser(
 						ctx,
-						"Start as ferment needs the legacy Ferment, which is off. Ask the agent to submit the plan again, then choose Execute.",
+						`${fermentLegacyNotLoadedMessage("Start as ferment")}\nFor now, ask the agent to submit the plan again and choose Execute.`,
 						"warning",
 					)
 					notifyPlanReviewClosed(ctx.sessionManager.getSessionId())

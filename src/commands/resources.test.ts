@@ -4,7 +4,7 @@
  * code and a clear message, and the list marks locked entries. The lock
  * itself (precedence, write guard) is covered in src/resources/store.test.ts.
  */
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -49,6 +49,30 @@ describe("runResources retired-id refusals", () => {
 
 	it("reset on the retired id still exits 0", async () => {
 		await expect(runResources(["reset", "extensions.ferment-v2"])).resolves.toBe(0)
+	})
+
+	const STALE_NOTE =
+		"Note: your settings still have extensions.ferment-v2, which was renamed to extensions.ferment. The old setting has no effect. Remove it with: kimchi resources reset extensions.ferment-v2"
+
+	it("list notes a stale extensions.ferment-v2 override on stderr", async () => {
+		writeFileSync(join(tempDir, "settings.json"), JSON.stringify({ resources: { "extensions.ferment-v2": false } }))
+		await expect(runResources(["list"])).resolves.toBe(0)
+		expect(error).toHaveBeenCalledWith(STALE_NOTE)
+		// The list itself stays on stdout, so scripts that parse it are not affected.
+		expect(log).not.toHaveBeenCalledWith(STALE_NOTE)
+	})
+
+	it("list adds no note without a stale override", async () => {
+		await expect(runResources(["list"])).resolves.toBe(0)
+		expect(error).not.toHaveBeenCalled()
+	})
+
+	it("the note is gone after reset on the retired id", async () => {
+		writeFileSync(join(tempDir, "settings.json"), JSON.stringify({ resources: { "extensions.ferment-v2": true } }))
+		await expect(runResources(["reset", "extensions.ferment-v2"])).resolves.toBe(0)
+		error.mockClear()
+		await expect(runResources(["status"])).resolves.toBe(0)
+		expect(error).not.toHaveBeenCalled()
 	})
 })
 

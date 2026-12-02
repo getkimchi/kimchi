@@ -1144,8 +1144,44 @@ describe("fermentLegacyFlagError", () => {
 		[["--print", "--", "--ferment-oneshot"]],
 		[["--print", "--", "ferment-oneshot=true"]],
 		[["-t", "--init-git", "hi"]],
+		[["--print", "--exclude-tools", "--init-git", "hi"]],
+		[["--print", "-xt", "--init-git", "hi"]],
+		[["-xt", "--ferment-oneshot"]],
 	] as [string[]][])("returns undefined when flag is not in an option position: %j", (args) => {
 		expect(fermentLegacyFlagError(args)).toBeUndefined()
+	})
+
+	it("matches upstream: the token after --exclude-tools or -xt is its value", () => {
+		expect(parsePiArgs(["--exclude-tools", "--init-git", "hi"]).messages).toEqual(["hi"])
+		expect(parsePiArgs(["-xt", "--init-git", "hi"]).messages).toEqual(["hi"])
+	})
+
+	it("still errors after an --exclude-tools value: --exclude-tools bash --init-git", () => {
+		expect(fermentLegacyFlagError(["--exclude-tools", "bash", "--init-git"])).toContain(
+			"--init-git needs the legacy Ferment",
+		)
+		expect(fermentLegacyFlagError(["-xt", "bash", "--init-git"])).toContain("--init-git needs the legacy Ferment")
+	})
+
+	it("reads the legacy setting only when a V1-only flag is present", async () => {
+		vi.resetModules()
+		const isFermentLegacyEnabled = vi.fn(() => false)
+		vi.doMock("./extensions/ferment/resource.js", async (importOriginal) => ({
+			...(await importOriginal<Record<string, unknown>>()),
+			isFermentLegacyEnabled,
+		}))
+		try {
+			const fresh = await import("./cli-args.js")
+			expect(fresh.fermentLegacyFlagError(["--print", "hello"])).toBeUndefined()
+			expect(fresh.fermentLegacyFlagError(["--print", "--", "--init-git"])).toBeUndefined()
+			expect(isFermentLegacyEnabled).not.toHaveBeenCalled()
+
+			expect(fresh.fermentLegacyFlagError(["--init-git"])).toContain("--init-git needs the legacy Ferment")
+			expect(isFermentLegacyEnabled).toHaveBeenCalledTimes(1)
+		} finally {
+			vi.doUnmock("./extensions/ferment/resource.js")
+			vi.resetModules()
+		}
 	})
 
 	it("still errors when equals form is used (equals consumes no next token): --system-prompt=x --init-git", () => {

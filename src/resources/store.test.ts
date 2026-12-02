@@ -269,10 +269,31 @@ describe("retired extensions.ferment-v2 id", () => {
 		expect(orgLockMessage("extensions.ferment")).toContain("through extensions.ferment-v2")
 	})
 
-	it("the new id's own org entry wins over the old id", async () => {
-		await setOrgPolicyForTests({ resources: { "extensions.ferment": "ON", "extensions.ferment-v2": "FORCE_OFF" } })
-		expect(isResourceEnabled("extensions.ferment")).toBe(true)
+	it.each(["FORCE_ON", "FORCE_OFF"] as const)("the new id's own %s entry wins over the old id", async (own) => {
+		await setOrgPolicyForTests({ resources: { "extensions.ferment": own, "extensions.ferment-v2": "FORCE_OFF" } })
+		expect(isResourceEnabled("extensions.ferment")).toBe(own === "FORCE_ON")
 		expect(getResourcePolicySource("extensions.ferment")).toBe("extensions.ferment")
+		expect(getResourcePolicy("extensions.ferment")).toBe(own)
+		expect(inheritedLockNote("extensions.ferment")).toBe("")
+	})
+
+	// A soft entry on extensions.ferment written before the rename was about V1.
+	it.each(["ON", "OFF"] as const)("a soft %s on the new id does not cancel the old id's lock", async (own) => {
+		await setOrgPolicyForTests({ resources: { "extensions.ferment": own, "extensions.ferment-v2": "FORCE_OFF" } })
+		writeFileSync(settingsPath, JSON.stringify({ resources: { "extensions.ferment": true } }))
+
+		expect(isResourceEnabled("extensions.ferment", settingsPath)).toBe(false)
+		expect(isResourceLocked("extensions.ferment")).toBe(true)
+		expect(getResourcePolicySource("extensions.ferment")).toBe("extensions.ferment-v2")
+		expect(orgLockMessage("extensions.ferment")).toContain("through extensions.ferment-v2")
+		expect(() => setResourceOverride("extensions.ferment", true, settingsPath)).toThrow("through extensions.ferment-v2")
+	})
+
+	it.each(["ON", "OFF"] as const)("a soft %s on the new id still applies without an old lock", async (own) => {
+		await setOrgPolicyForTests({ resources: { "extensions.ferment": own, "extensions.ferment-v2": "ON" } })
+		expect(getResourcePolicySource("extensions.ferment")).toBe("extensions.ferment")
+		expect(isResourceLocked("extensions.ferment")).toBe(false)
+		expect(isResourceEnabled("extensions.ferment", join(tempDir, "empty.json"))).toBe(own === "ON")
 	})
 
 	it("FORCE_ON and OFF on the old id are not carried over", async () => {

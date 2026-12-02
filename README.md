@@ -112,7 +112,7 @@ Ferment is on by default. Its resource is `extensions.ferment`; turn it off unde
 
 If you turned Ferment V2 on and the old Ferment off (`extensions.ferment-v2: true` and `extensions.ferment: false`), Ferment is now off for you, because `extensions.ferment` now names the new Ferment. Turn it back on with: `kimchi resources enable extensions.ferment`.
 
-An organization policy that locks `extensions.ferment-v2` off still locks Ferment off. Other old settings for `extensions.ferment-v2` no longer apply.
+An organization policy that locks `extensions.ferment-v2` off still locks Ferment off. Only a lock (on or off) that the organization sets on `extensions.ferment` itself replaces it. A plain on or off default there does not, because before the rename that entry was about the legacy Ferment. Other old settings for `extensions.ferment-v2` no longer apply.
 
 > **Old V1 commands.** `/ferment` no longer runs V1 subcommands. A V1 command such as `/ferment list` or `/ferment delete <name>` shows a hint and starts nothing. Any other text is a new objective and starts an autonomous run. To use V1, enable `extensions.ferment-legacy`, restart, and use `/ferment-legacy`.
 

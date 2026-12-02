@@ -31,7 +31,7 @@ import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { createMiniEventBus } from "../__mocks__/mini-event-bus.js"
 import { createModel, createModelRegistry } from "../__mocks__/model-registry.js"
-import { seedOrgPolicy } from "../__mocks__/org-policy.js"
+import { seedFullOrgPolicy, seedOrgPolicy } from "../__mocks__/org-policy.js"
 import { enterAgentPersonaEnv, isAgentWorker, runAsAgentWorker } from "../agent-worker-context.js"
 import { PARENT_SESSION_ID_ENV_KEY } from "../agents/manager/constants.js"
 import { BUILTIN_TOOL_NAMES } from "../agents/personas/agent-types.js"
@@ -403,8 +403,12 @@ async function submitPlan(
 	return result
 }
 
-const START_FERMENT_LEGACY_OFF_NOTICE =
-	"Start as ferment needs the legacy Ferment, which is off. Ask the agent to submit the plan again, then choose Execute."
+const START_FERMENT_LEGACY_OFF_NOTICE = `Start as ferment needs the legacy Ferment, which is off. Turn it on with: kimchi resources enable ${FERMENT_LEGACY_RESOURCE_ID}
+Then restart kimchi to load it.
+For now, ask the agent to submit the plan again and choose Execute.`
+
+const START_FERMENT_LEGACY_NOT_LOADED_NOTICE = `Start as ferment needs the legacy Ferment. It is on now, but it loads only when kimchi starts. Restart kimchi to use it.
+For now, ask the agent to submit the plan again and choose Execute.`
 
 describe("auto MCP read-only approval", () => {
 	const toolCall = (toolName: string, input: Record<string, unknown>, toolCallId = "tc-mcp") => ({
@@ -3413,12 +3417,31 @@ describe("plan mode assumption detection", () => {
 			setProjectScopeTrusted(tmpDir, true)
 			await submitPlan(harness, "# Plan\n\n## Goal\nAdd caching layer.\n\n## Chunks\n- Chunk 1\nImplement cache.", ctx)
 
-			expect(ctx.ui.notify).toHaveBeenCalledWith(START_FERMENT_LEGACY_OFF_NOTICE, "warning")
+			expect(ctx.ui.notify).toHaveBeenCalledWith(START_FERMENT_LEGACY_NOT_LOADED_NOTICE, "warning")
 			expect(harness.pi.sendMessage).not.toHaveBeenCalled()
 			expect(existsSync(join(tmpDir, ".kimchi", "ferments"))).toBe(false)
 			expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "plan", source: "flag", initiatedBy: "user" })
 		} finally {
 			rmSync(tmpDir, { recursive: true, force: true })
+		}
+	})
+
+	// An org lock cannot be fixed locally, so the notice names the policy, not a command.
+	it("start_ferment under an org lock on legacy names the policy", async () => {
+		isResourceEnabledMock.mockImplementation((id) => id === COST_PER_PR_RESOURCE_ID)
+		await seedFullOrgPolicy({ resources: { [FERMENT_LEGACY_RESOURCE_ID]: "FORCE_OFF" } })
+		try {
+			const harness = createPermissionsHarness(["read", "bash"], { plan: true })
+			await harness.fire("session_start", {}, createMockContext([]))
+			const ctx = createMockContext(["Start as ferment (legacy)"])
+			await submitPlan(harness, "# Plan\n\n## Goal\nAdd caching layer.", ctx)
+
+			expect(ctx.ui.notify).toHaveBeenCalledWith(
+				`Start as ferment needs the legacy Ferment, which your organization turned off (${FERMENT_LEGACY_RESOURCE_ID} is locked off). Ask your organization admin to change the policy.\nFor now, ask the agent to submit the plan again and choose Execute.`,
+				"warning",
+			)
+		} finally {
+			resetOrgPolicyForTests()
 		}
 	})
 

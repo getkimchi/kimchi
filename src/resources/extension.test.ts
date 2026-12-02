@@ -10,6 +10,7 @@ const storeMocks = vi.hoisted(() => ({
 	isResourceLocked: vi.fn(),
 	setResourceOverride: vi.fn(),
 	orgLockMessage: vi.fn(),
+	readResourceSettings: vi.fn(),
 }))
 
 vi.mock("./ui.js", () => ({ createResourceManager: createResourceManagerMock }))
@@ -24,6 +25,49 @@ describe("resourcesExtension", () => {
 		vi.clearAllMocks()
 		storeMocks.isResourceEnabled.mockReturnValue(true)
 		storeMocks.isResourceLocked.mockReturnValue(false)
+		storeMocks.readResourceSettings.mockReturnValue({ resources: {} })
+	})
+
+	describe("stale retired-id override notice", () => {
+		const STALE_NOTE =
+			"Note: your settings still have extensions.ferment-v2, which was renamed to extensions.ferment. The old setting has no effect. Remove it with: kimchi resources reset extensions.ferment-v2"
+
+		it.each([
+			"",
+			"list",
+			"status",
+		])("'/resources %s' warns about a stale extensions.ferment-v2 override", async (args) => {
+			storeMocks.readResourceSettings.mockReturnValue({ resources: { "extensions.ferment-v2": false } })
+			const { api, commands } = makeMockPi()
+			const ctx = makeUIContext()
+			resourcesExtension(api)
+
+			await commands.get("resources")?.handler(args, ctx)
+
+			expect(ctx.ui.notify).toHaveBeenCalledWith(STALE_NOTE, "warning")
+		})
+
+		it("warns when a kind menu opens too", async () => {
+			storeMocks.readResourceSettings.mockReturnValue({ resources: { "extensions.ferment-v2": true } })
+			const { api, commands } = makeMockPi()
+			const ctx = makeUIContext()
+			resourcesExtension(api)
+
+			await commands.get("hooks")?.handler("", ctx)
+
+			expect(ctx.ui.notify).toHaveBeenCalledWith(STALE_NOTE, "warning")
+		})
+
+		it.each(["", "list"])("'/resources %s' adds no note without a stale override", async (args) => {
+			storeMocks.readResourceSettings.mockReturnValue({ resources: { "extensions.ferment": false } })
+			const { api, commands } = makeMockPi()
+			const ctx = makeUIContext()
+			resourcesExtension(api)
+
+			await commands.get("resources")?.handler(args, ctx)
+
+			expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("extensions.ferment-v2"), "warning")
+		})
 	})
 
 	it.each([
