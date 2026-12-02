@@ -4,24 +4,38 @@ import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import {
 	buildReviewOrchestratorPrompt,
 	createReviewOrchestratorExtension,
+	START_FOLLOW_UP_TOOL,
+	START_LENSES_TOOL,
 	WAIT_FOR_LENSES_TOOL,
+	WAIT_FOR_RESULTS_TOOL,
 } from "./orchestrator.js"
-import { reviewSetupCutoff } from "./panel.js"
+import { followUpPrompt, reviewerPrompt, reviewSetupCutoff } from "./panel.js"
+
+const target = {
+	scope: { pinned: { baseSha: "base", headSha: "head" }, contextDir: "review-context" },
+} as ResolvedReviewTarget
+
+function toolHooks() {
+	return {
+		startLenses: async () => ({}),
+		waitForResults: async () => ({}),
+		startFollowUp: async () => ({}),
+	}
+}
 
 describe("review orchestrator tools", () => {
 	it("uses the maximum wait by default to avoid spending turns polling", async () => {
 		const { api, getRegisteredTool } = createExtensionApi()
 		let timeout: number | undefined
 		createReviewOrchestratorExtension({
-			startLenses: async () => ({}),
-			waitForLenses: async (timeoutSeconds) => {
+			...toolHooks(),
+			waitForResults: async (timeoutSeconds) => {
 				timeout = timeoutSeconds
 				return {}
 			},
-			startFollowUp: async () => ({}),
 		})(api)
 
-		await getRegisteredTool(WAIT_FOR_LENSES_TOOL).execute("wait-1", {}, undefined, undefined, {} as never)
+		await getRegisteredTool(WAIT_FOR_RESULTS_TOOL).execute("wait-1", {}, undefined, undefined, {} as never)
 
 		expect(timeout).toBe(300)
 	})
@@ -36,8 +50,155 @@ describe("review orchestrator tools", () => {
 		} as ResolvedReviewTarget
 		const prompt = buildReviewOrchestratorPrompt({ target, execute: true, worktrees: [] })
 
-		expect(prompt).toContain("wait_for_lenses waits up to 300 seconds by default")
+		expect(prompt).toContain("wait_for_results waits up to 300 seconds by default")
 		expect(prompt).toContain("returns immediately with a start_lenses hint when no lens has started")
+	})
+
+	it("registers the legacy wait name only for resumed persisted sessions", async () => {
+		const fresh = createExtensionApi()
+		createReviewOrchestratorExtension(toolHooks())(fresh.api)
+		expect(fresh.getActiveToolNames()).not.toContain(WAIT_FOR_LENSES_TOOL)
+
+		let calls = 0
+		const resumed = createExtensionApi()
+		createReviewOrchestratorExtension(
+			{
+				...toolHooks(),
+				waitForResults: async () => {
+					calls += 1
+					return { done: true, results: [{ id: "follow-up-1" }] }
+				},
+			},
+			{ resume: true },
+		)(resumed.api)
+		expect(resumed.getActiveToolNames()).toContain(WAIT_FOR_RESULTS_TOOL)
+		expect(resumed.getActiveToolNames()).toContain(WAIT_FOR_LENSES_TOOL)
+		const result = await resumed
+			.getRegisteredTool(WAIT_FOR_LENSES_TOOL)
+			.execute("legacy-wait", { timeout_seconds: 0 }, undefined, undefined, {} as never)
+		expect(calls).toBe(1)
+		expect(result.details).toMatchObject({ results: [{ id: "follow-up-1" }] })
+	})
+
+	it("forwards normalized shared setup on start_lenses and start_follow_up", async () => {
+		const { api, getRegisteredTool } = createExtensionApi()
+		const calls: unknown[] = []
+		createReviewOrchestratorExtension({
+			startLenses: async (_notes, shared) => {
+				calls.push(shared)
+				return { started: true }
+			},
+			waitForResults: async () => ({}),
+			startFollowUp: async (_prompt, _revision, shared) => {
+				calls.push(shared)
+				return { accepted: true, status: "queued", id: "follow-up-1" }
+			},
+		})(api)
+
+		await getRegisteredTool(START_LENSES_TOOL).execute(
+			"start-1",
+			{ notes: [], shared: { artifacts: ["fixture artifact"], commands: ["run scoped check"] } },
+			undefined,
+			undefined,
+			{} as never,
+		)
+		const followUp = await getRegisteredTool(START_FOLLOW_UP_TOOL).execute(
+			"follow-1",
+			{ prompt: "Verify one finding.", revision: "head", shared: { paths: ["fixture/shared"] } },
+			undefined,
+			undefined,
+			{} as never,
+		)
+
+		expect(calls).toEqual([
+			{ artifacts: ["fixture artifact"], paths: [], commands: ["run scoped check"] },
+			{ artifacts: [], paths: ["fixture/shared"], commands: [] },
+		])
+		expect(followUp.details).toMatchObject({ accepted: true, status: "queued", id: "follow-up-1" })
+		expect(followUp.details).not.toHaveProperty("results")
+	})
+})
+
+describe("review prompts", () => {
+	it("states async results, scoped checks, pacing, failure, follow-up, and callee rules", () => {
+		const prompt = buildReviewOrchestratorPrompt({ target, execute: true, worktrees: [] })
+		for (const expected of [
+			"wait_for_results waits up to 300 seconds by default",
+			"returns immediately with a start_lenses hint when no lens has started",
+			"every lens AND follow-up",
+			"returns an accepted/rejected status and id immediately",
+			"Follow-ups take the same slots as lenses",
+			"scoped build/tests for the changed area by default",
+			"build or config, a widely imported module, dependencies or toolchain",
+			"state that reason in suite_outcome.note",
+			"Never start the whole set at once while lenses are starting",
+			"Report failing scoped tests as failing without base reruns",
+			"no attribution, no base run, and no follow-up for them",
+			"Never call a failure pre-existing without observing that same failure on base",
+			"do not copy, symlink, or point at another checkout's dependencies",
+			"every area of the diff that has tests",
+			"File each such environment gap once at the coordinator",
+			"when an available alternative fully covered the needed check",
+			"verify a specific finding or a contradiction between findings",
+			"explore a coverage gap visible in lens reports",
+			"Gap exploration normally follows some lens reports",
+			"Do not re-review covered areas or run base checks for unrelated test failures",
+			"Before retaining a P0-P2 finding whose claim depends on another function's behavior",
+			"open the cited callee's real definition and confirm it",
+			"A claim about what a call does",
+			"cite the callee's file:line in explanation",
+		]) {
+			expect(prompt).toContain(expected)
+		}
+	})
+
+	it("states structured shared setup and replacement semantics", () => {
+		const prompt = buildReviewOrchestratorPrompt({ target, execute: true, worktrees: [] })
+		expect(prompt).toContain("structured shared object with artifacts, paths, and working command recipes")
+		expect(prompt).toContain("optional shared on start_follow_up replaces it later")
+		expect(prompt).toContain("coordinator appends the current shared setup to every lens and follow-up prompt")
+	})
+
+	it("states likely-impact severity, critical-path test gaps, and intentional design findings", () => {
+		const prompt = buildReviewOrchestratorPrompt({ target, execute: false, worktrees: [] })
+		for (const expected of [
+			"likely impact under the conditions that actually trigger it, not by the worst case",
+			"an untested or drift-prone critical path (security checks, data integrity, or the main user flow) is P3",
+			"minor/edge paths or cosmetic duplication are P4",
+			"Never rate them above P3 unless a concrete bug is demonstrated",
+			"bug, security, reliability, performance, convention, test-gap, docs, or design",
+			"name the intent and where it is stated",
+			"propose an alternative that preserves the intent; use type design",
+			"Intent does not lower priority by itself",
+		]) {
+			expect(prompt).toContain(expected)
+		}
+		expect(prompt).not.toContain("duplicated validation invites future drift")
+	})
+
+	it("puts dependency, environment, and finding-evidence rules in lens and follow-up prompts", () => {
+		const worktree = { path: "/fixture/spec", scratchDir: "/fixture/spec-scratch" }
+		const setupNote = { worktree: "spec", path: "/fixture/spec", status: "ready" as const, note: "Ready." }
+		const shared = { artifacts: ["fixture artifact"], paths: ["fixture/shared"], commands: ["run focused check"] }
+		const lensPrompt = reviewerPrompt(
+			target,
+			{ id: "spec", focus: "Spec and correctness." },
+			true,
+			worktree,
+			setupNote,
+			shared,
+		)
+		const followPrompt = followUpPrompt(target, "Verify one finding.", true, worktree, undefined, shared)
+		for (const prompt of [lensPrompt, followPrompt]) {
+			expect(prompt).toContain('"artifacts": [')
+			expect(prompt).toContain("fixture/shared")
+			expect(prompt).toContain("run focused check")
+			expect(prompt).toContain("do not copy, symlink, or point at another checkout's dependencies")
+			expect(prompt).toContain("if an alternative fully covered the check, do not file a gap")
+			expect(prompt).toContain("Report failing scoped tests as failing; no base rerun is needed")
+			expect(prompt).toContain("cite the callee's file:line in explanation")
+			expect(prompt).toContain("docs, or design")
+		}
 	})
 
 	it.each([true, false])("mentions the readable pinned diff and static gap rules when execute=%s", (execute) => {

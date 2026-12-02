@@ -218,19 +218,24 @@ function toolJson(context: TranscriptContext, name: string): unknown[] {
 }
 
 function waitDone(context: TranscriptContext): boolean {
-	return toolJson(context, "wait_for_lenses").some((value) => (value as { done?: boolean }).done === true)
+	const waits = toolJson(context, "wait_for_results") as Array<{
+		done?: boolean
+		results?: Array<{ id?: string }>
+	}>
+	if (waits.at(-1)?.done !== true) return false
+	const completed = new Set(waits.flatMap((value) => (value.results ?? []).map((result) => result.id)))
+	return toolJson(context, "start_follow_up").every((value) => {
+		const acknowledgement = value as { accepted?: boolean; id?: string }
+		return acknowledgement.accepted !== true || completed.has(acknowledgement.id)
+	})
 }
 
 function candidatesFromContext(context: TranscriptContext): CandidateFinding[] {
 	const candidates = new Map<string, CandidateFinding>()
-	for (const value of toolJson(context, "wait_for_lenses")) {
+	for (const value of toolJson(context, "wait_for_results")) {
 		const data = value as { results?: Array<{ candidates?: CandidateFinding[] }> }
 		for (const report of data.results ?? [])
 			for (const finding of report.candidates ?? []) candidates.set(finding.id, finding)
-	}
-	for (const value of toolJson(context, "start_follow_up")) {
-		for (const finding of (value as { candidates?: CandidateFinding[] }).candidates ?? [])
-			candidates.set(finding.id, finding)
 	}
 	return [...candidates.values()]
 }
@@ -300,11 +305,16 @@ function nextOrchestratorStep(call: ScriptCall, automation: Automation = {}): Sc
 						notes: setupNotes(messages.includes("static/read-only review selected"), automation.failedSetup).filter(
 							(note) => messages.includes(`- ${note.worktree}: `),
 						),
+						shared: {
+							artifacts: ["shared fixture artifact"],
+							paths: ["fixture/shared"],
+							commands: ["run the scoped fixture check"],
+						},
 					},
 				},
 			],
 		}
-	if (!waitDone(call.context)) return { toolCalls: [{ name: "wait_for_lenses", arguments: { timeout_seconds: 1 } }] }
+	if (!waitDone(call.context)) return { toolCalls: [{ name: "wait_for_results", arguments: { timeout_seconds: 1 } }] }
 	const candidates = candidatesFromContext(call.context)
 	const extra = automation.beforeFinal?.(call, candidates)
 	if (extra) return extra
@@ -532,6 +542,9 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			expect(messages).toContain(`Coordinator setup note for ${request.agent} (status: ready)`)
 			expect(messages).toContain("Shared binary: /tmp/review-shared/kimchi")
 			expect(messages).toContain("orchestrator owns its build and the full selfcheck")
+			expect(messages).toContain("shared fixture artifact")
+			expect(messages).toContain("fixture/shared")
+			expect(messages).toContain("run the scoped fixture check")
 			expect(messages).toContain("You may read and execute shared artifacts at paths it explicitly names")
 			expect(messages).toContain("Your owned scratch directory is ")
 			expect(messages).toContain("Preserve the real exit status of every test/validation command")
@@ -789,7 +802,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		const script: PanelScript = (call) => {
 			if (call.agent !== "orchestrator") return defaultScript(call)
 			if (call.turn === 1)
-				return { toolCalls: [{ name: "wait_for_lenses", arguments: { timeout_seconds: 1 } }], delayMs: 50 }
+				return { toolCalls: [{ name: "wait_for_results", arguments: { timeout_seconds: 1 } }], delayMs: 50 }
 			return nextOrchestratorStep(call)
 		}
 		const { ctx } = await scriptedContext(script)
@@ -804,6 +817,212 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(result.findings).toHaveLength(1)
 		expect((await readReviewSetupState(outputDir))?.cutoffFired).toBe(true)
 		expect(result.summary.body).toContain("Setup did not finish before the cutoff")
+	})
+
+	it("preserves design findings through submission, reconciliation, and final publication", async () => {
+		const script: PanelScript = (call) => {
+			if (call.agent === "spec" && call.turn === 1) {
+				return {
+					toolCalls: [
+						{
+							name: "submit_finding",
+							arguments: {
+								...panelFinding("The documented tradeoff has a concrete impact on the main flow."),
+								type: "design",
+								priority: "P3",
+							},
+						},
+					],
+				}
+			}
+			return defaultScript(call)
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+
+		expect(result.findings).toHaveLength(1)
+		expect(result.findings[0]).toMatchObject({ type: "design", priority: "P3" })
+		expect(result.state.reconciliation.semantic?.findings[0]?.type).toBe("design")
+	})
+
+	it("starts follow-ups asynchronously, allows other tools, and returns updated shared setup and results", async () => {
+		let launchedAt = 0
+		let acknowledgementDelayMs: number | undefined
+		let acknowledgement: unknown
+		let readBeforeFollowUpResult = false
+		const script: PanelScript = (call) => {
+			if (call.agent.startsWith("follow-up")) {
+				const turn = defaultScript(call)
+				return call.turn === 1 ? { ...turn, delayMs: 3000 } : turn
+			}
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			const acknowledgements = toolJson(call.context, "start_follow_up")
+			const hasRead = call.context.messages.some(
+				(message) => message.role === "toolResult" && message.toolName === "read",
+			)
+			if (acknowledgements.length === 1 && !hasRead) {
+				acknowledgementDelayMs = Date.now() - launchedAt
+				acknowledgement = acknowledgements[0]
+				const waits = toolJson(call.context, "wait_for_results") as Array<{ results?: Array<{ id?: string }> }>
+				readBeforeFollowUpResult = waits.every(
+					(value) => !(value.results ?? []).some((result) => result.id === "follow-up-1"),
+				)
+				return { toolCalls: [{ name: "read", arguments: { path: "value.ts" } }] }
+			}
+			return nextOrchestratorStep(call, {
+				beforeFinal: () => {
+					if (launchedAt > 0) return undefined
+					launchedAt = Date.now()
+					return {
+						toolCalls: [
+							{
+								name: "start_follow_up",
+								arguments: {
+									prompt: "FOLLOW_UP_TEST 1\nVerify the focused finding.",
+									revision: "head",
+									shared: {
+										artifacts: ["updated follow-up artifact"],
+										paths: ["fixture/updated-shared"],
+										commands: ["run the updated follow-up check"],
+									},
+								},
+							},
+						],
+					}
+				},
+			})
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+
+		expect(acknowledgement).toMatchObject({ accepted: true, status: "queued", id: "follow-up-1" })
+		expect(acknowledgement).not.toHaveProperty("candidates")
+		expect(acknowledgementDelayMs).toBeLessThan(2000)
+		expect(readBeforeFollowUpResult).toBe(true)
+		expect(result.state.candidates.map((candidate) => candidate.id)).toEqual(["spec-1", "follow-up-1-1"])
+		const followUpMessages = JSON.stringify(
+			requests.find((request) => request.agent === "follow-up-1")?.context.messages,
+		)
+		expect(followUpMessages).toContain("updated follow-up artifact")
+		expect(followUpMessages).toContain("fixture/updated-shared")
+		expect(followUpMessages).toContain("run the updated follow-up check")
+		expect(followUpMessages).not.toContain("shared fixture artifact")
+		const lensMessages = JSON.stringify(requests.find((request) => request.agent === "spec")?.context.messages)
+		expect(lensMessages).toContain("shared fixture artifact")
+		expect(lensMessages).not.toContain("updated follow-up artifact")
+		const lastRequest = requests.at(-1)
+		const waits = lastRequest
+			? (toolJson(lastRequest.context, "wait_for_results") as Array<{ results?: Array<{ id?: string }> }>)
+			: []
+		expect(waits.flatMap((value) => value.results ?? []).some((report) => report.id === "follow-up-1")).toBe(true)
+	})
+
+	it("queues a follow-up for a free slot from the lens budget", async () => {
+		const running = new Set<string>()
+		const starts: string[] = []
+		let maximumActive = 0
+		let standardsRunningAtQueue = false
+		let launched = false
+		let releaseStandards!: () => void
+		const standardsGate = new Promise<void>((resolve) => {
+			releaseStandards = resolve
+		})
+		let released = false
+		const script: PanelScript = async (call) => {
+			if (call.agent === "standards" && call.turn === 1) {
+				await standardsGate
+				return defaultScript(call)
+			}
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return nextOrchestratorStep(call)
+			const waits = toolJson(call.context, "wait_for_results") as Array<{ results?: Array<{ id?: string }> }>
+			const completed = new Set(waits.flatMap((value) => (value.results ?? []).map((result) => result.id)))
+			if (!launched && completed.has("spec")) {
+				launched = true
+				return {
+					toolCalls: [
+						{
+							name: "start_follow_up",
+							arguments: { prompt: "FOLLOW_UP_TEST 1\nVerify the newly reported finding.", revision: "head" },
+						},
+					],
+				}
+			}
+			if (!released && toolJson(call.context, "start_follow_up").length === 1) {
+				standardsRunningAtQueue = running.has("standards")
+				released = true
+				releaseStandards()
+			}
+			if (!waitDone(call.context))
+				return { toolCalls: [{ name: "wait_for_results", arguments: { timeout_seconds: 1 } }] }
+			return {
+				toolCalls: [
+					{ name: "submit_reconciliation", arguments: reconciliationArguments(candidatesFromContext(call.context)) },
+				],
+			}
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec", "standards"],
+				concurrency: 1,
+				spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+					const writer = options.description?.replace("Review writer ", "") ?? "unknown"
+					if (writer !== "orchestrator") {
+						running.add(writer)
+						starts.push(writer)
+						maximumActive = Math.max(maximumActive, running.size)
+					}
+					return runAgent(parent, type, prompt, options).finally(() => running.delete(writer))
+				},
+			}),
+		)
+
+		expect(standardsRunningAtQueue).toBe(true)
+		expect(starts).toEqual(["spec", "standards", "follow-up-1"])
+		expect(maximumActive).toBe(1)
+		expect(result.state.candidates.map((candidate) => candidate.id)).toEqual(["spec-1", "standards-1", "follow-up-1-1"])
+	})
+
+	it("rejects a new follow-up after reserve without consuming the follow-up cap", async () => {
+		let acknowledgement: unknown
+		const script: PanelScript = async (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1 || !waitDone(call.context)) return nextOrchestratorStep(call)
+			const starts = toolJson(call.context, "start_follow_up")
+			if (starts.length === 0) {
+				await waitForDelay(1400)
+				return {
+					toolCalls: [
+						{
+							name: "start_follow_up",
+							arguments: { prompt: "FOLLOW_UP_TEST 1\nThis must be rejected at reserve.", revision: "head" },
+						},
+					],
+				}
+			}
+			acknowledgement = starts[0]
+			return {
+				toolCalls: [
+					{ name: "submit_reconciliation", arguments: reconciliationArguments(candidatesFromContext(call.context)) },
+				],
+			}
+		}
+		const { ctx } = await scriptedContext(script)
+		await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				deadline: Date.now() + 6000,
+				finalWriteHeadroomMs: 100,
+				reconciliationReserveMs: 5000,
+				submitGraceMs: 4000,
+				cancellationGraceMs: 100,
+			}),
+		)
+
+		expect(acknowledgement).toMatchObject({ accepted: false, status: "rejected" })
+		expect((acknowledgement as { error?: string }).error).toContain("reserve has begun")
+		expect((await readReviewOrchestrationState(outputDir))?.followUps).toEqual([])
 	})
 
 	it("gives the orchestrator, lens, and follow-up the remaining deadline", async () => {
@@ -896,6 +1115,19 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(durations.every((entry) => entry.maxDuration === 0)).toBe(true)
 		// Three launches, one rejected fourth launch, then the final-submission callback.
 		expect(attempts).toBe(5)
+		const finalOrchestrator = requests.filter((request) => request.agent === "orchestrator").at(-1)
+		if (!finalOrchestrator) throw new Error("The orchestrator did not run.")
+		expect(
+			toolJson(finalOrchestrator.context, "start_follow_up").map((value) => {
+				const acknowledgement = value as { accepted?: boolean; status?: string; id?: string }
+				return { accepted: acknowledgement.accepted, status: acknowledgement.status, id: acknowledgement.id }
+			}),
+		).toEqual([
+			{ accepted: true, status: "queued", id: "follow-up-1" },
+			{ accepted: true, status: "queued", id: "follow-up-2" },
+			{ accepted: true, status: "queued", id: "follow-up-3" },
+			{ accepted: false, status: "rejected", id: undefined },
+		])
 		expect(
 			result.state.candidates
 				.filter((candidate) => candidate.lens.startsWith("follow-up-"))
@@ -1071,11 +1303,11 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			if (call.agent !== "orchestrator") return defaultScript(call)
 			if (call.turn === 1) {
 				waitStartedAt = Date.now()
-				return { toolCalls: [{ name: "wait_for_lenses", arguments: { timeout_seconds: 2 } }] }
+				return { toolCalls: [{ name: "wait_for_results", arguments: { timeout_seconds: 2 } }] }
 			}
 			if (call.turn === 2) {
 				waitReturnedAt = Date.now()
-				earlyResult = toolJson(call.context, "wait_for_lenses").at(-1)
+				earlyResult = toolJson(call.context, "wait_for_results").at(-1)
 				return nextOrchestratorStep({ ...call, turn: 1 })
 			}
 			return nextOrchestratorStep(call)

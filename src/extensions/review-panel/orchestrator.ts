@@ -4,39 +4,79 @@ import { registerReadOnlyToolProvider } from "../../shared/planning/tool-profile
 import { holdAgentWorkerInactivity } from "../agent-worker-context.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import { REVIEW_FINDING_CONTRACT_PROMPT } from "./finding-contract.js"
-import type { ReviewSetupNote } from "./orchestration-state.js"
+import type { ReviewSetupNote, ReviewSharedSetup } from "./orchestration-state.js"
 import { reviewDiffContextPrompt, STATIC_REVIEW_EXECUTION_GAP_PROMPT } from "./prompts.js"
 import { REVIEW_RECONCILIATION_TOOL } from "./reconciliation-tool.js"
 import { readReviewResources } from "./resources.js"
 import { REVIEW_RECONCILIATION_VERSION } from "./types.js"
 
 export const START_LENSES_TOOL = "start_lenses"
+export const WAIT_FOR_RESULTS_TOOL = "wait_for_results"
+/** Reopened persisted sessions may still contain calls using the former name. */
 export const WAIT_FOR_LENSES_TOOL = "wait_for_lenses"
 export const START_FOLLOW_UP_TOOL = "start_follow_up"
-export const REVIEW_ORCHESTRATOR_TOOLS = [START_LENSES_TOOL, WAIT_FOR_LENSES_TOOL, START_FOLLOW_UP_TOOL] as const
+export const REVIEW_ORCHESTRATOR_TOOLS = [START_LENSES_TOOL, WAIT_FOR_RESULTS_TOOL, START_FOLLOW_UP_TOOL] as const
 export const REVIEW_COMMAND_EXIT_STATUS_PROMPT =
 	"Preserve the real exit status of every test/validation command: never let a pipeline or trailing echo mask failure; redirect complete output before filtering it, or capture PIPESTATUS and exit with the captured status."
 export const REVIEW_PROBE_SAFETY_PROMPT =
 	"Write generated inputs and corpora as data files with the file-write tool, especially when they contain shell syntax or dangerous strings; never embed them in heredocs or pass them through eval, source, bash -c, or xargs. Run reproductions one at a time with cwd inside your owned scratch directory. When probing a classifier or parser, feed destructive or git-administrative strings as data; never execute them."
+export const REVIEW_EXECUTION_RULES_PROMPT =
+	"When installing dependencies is not allowed or is blocked, do not copy, symlink, or point at another checkout's dependencies and do not build ad-hoc module resolution; record the environment gap once and continue with what the environment provides. A reportable environment gap is a needed check that could not be done even with available alternatives; if an alternative fully covered the check, do not file a gap. Report failing scoped tests as failing; no base rerun is needed for that fact."
+
+const sharedSetupSchema = Type.Object(
+	{
+		artifacts: Type.Optional(
+			Type.Array(Type.String({ minLength: 1, maxLength: 2000 }), {
+				maxItems: 50,
+				description: "Artifact paths and short usage notes every reviewer may use.",
+			}),
+		),
+		paths: Type.Optional(
+			Type.Array(Type.String({ minLength: 1, maxLength: 4096 }), {
+				maxItems: 50,
+				description: "Exact shared paths every reviewer may read or execute as stated.",
+			}),
+		),
+		commands: Type.Optional(
+			Type.Array(Type.String({ minLength: 1, maxLength: 4000 }), {
+				maxItems: 50,
+				description: "Working command recipes, including cwd when needed, every reviewer may use.",
+			}),
+		),
+	},
+	{ additionalProperties: false },
+)
 
 export interface ReviewOrchestratorToolHooks {
-	startLenses(notes: Array<Pick<ReviewSetupNote, "worktree" | "status" | "note">>): Promise<unknown>
-	waitForLenses(timeoutSeconds: number): Promise<unknown>
-	startFollowUp(prompt: string, revision: "head" | "base"): Promise<unknown>
+	startLenses(
+		notes: Array<Pick<ReviewSetupNote, "worktree" | "status" | "note">>,
+		shared: ReviewSharedSetup | undefined,
+	): Promise<unknown>
+	waitForResults(timeoutSeconds: number): Promise<unknown>
+	startFollowUp(prompt: string, revision: "head" | "base", shared: ReviewSharedSetup | undefined): Promise<unknown>
 }
 
 function textResult(value: unknown) {
 	return { content: [{ type: "text" as const, text: JSON.stringify(value) }], details: value }
 }
 
-export function createReviewOrchestratorExtension(hooks: ReviewOrchestratorToolHooks): (pi: ExtensionAPI) => void {
+function normalizeSharedSetup(shared: Partial<ReviewSharedSetup> | undefined): ReviewSharedSetup | undefined {
+	if (shared === undefined) return undefined
+	return { artifacts: shared.artifacts ?? [], paths: shared.paths ?? [], commands: shared.commands ?? [] }
+}
+
+export function createReviewOrchestratorExtension(
+	hooks: ReviewOrchestratorToolHooks,
+	options: { resume?: boolean } = {},
+): (pi: ExtensionAPI) => void {
 	return (pi) => {
-		registerReadOnlyToolProvider(pi, () => [...REVIEW_ORCHESTRATOR_TOOLS])
+		const toolNames: string[] = [...REVIEW_ORCHESTRATOR_TOOLS, ...(options.resume ? [WAIT_FOR_LENSES_TOOL] : [])]
+		registerReadOnlyToolProvider(pi, () => toolNames)
 		pi.registerTool({
 			name: START_LENSES_TOOL,
 			label: "Start review lenses",
 			description:
-				"Start all fixed review lenses after minimally ready worktree setup. Every lens runs even when its setup failed or is unfinished. Each lens receives its own note as actionable setup context; include shared artifact paths, exact commands, and the integration checks the orchestrator owns.",
+				"Start all fixed review lenses after minimally ready worktree setup. Every lens runs even when its setup failed or is unfinished. Include per-worktree notes and a structured shared setup of artifacts, paths, and working command recipes; the coordinator appends it to every lens prompt.",
 			parameters: Type.Object({
 				notes: Type.Array(
 					Type.Object({
@@ -54,46 +94,52 @@ export function createReviewOrchestratorExtension(hooks: ReviewOrchestratorToolH
 						note: Type.String({ maxLength: 2000 }),
 					}),
 				),
+				shared: Type.Optional(sharedSetupSchema),
 			}),
 			async execute(_id, params) {
 				return textResult(
-					await hooks.startLenses(params.notes.map((note) => ({ ...note, status: note.status ?? "ready" }))),
+					await hooks.startLenses(
+						params.notes.map((note) => ({ ...note, status: note.status ?? "ready" })),
+						normalizeSharedSetup(params.shared),
+					),
 				)
 			},
 		})
-		pi.registerTool({
-			name: WAIT_FOR_LENSES_TOOL,
-			label: "Wait for review lens results",
-			description:
-				"Wait for the next completed lens and return its report, candidates, summary, and environment gaps with stable IDs for resolution reporting. May return early with results already available.",
-			parameters: Type.Object({
-				timeout_seconds: Type.Optional(Type.Number({ minimum: 0, maximum: 300 })),
-			}),
-			async execute(_id, params) {
-				const release = holdAgentWorkerInactivity()
-				try {
-					return textResult(await hooks.waitForLenses(params.timeout_seconds ?? 300))
-				} finally {
-					release()
-				}
-			},
-		})
+		const registerWaitTool = (name: string, compatibility = false) => {
+			pi.registerTool({
+				name,
+				label: compatibility ? "Wait for review results (compatibility)" : "Wait for review results",
+				description:
+					"Wait for the next completed lens or follow-up and return its report, candidates, summary, and environment gaps with stable IDs. May return early with completed results. Follow-up results arrive only through this wait tool.",
+				parameters: Type.Object({
+					timeout_seconds: Type.Optional(Type.Number({ minimum: 0, maximum: 300 })),
+				}),
+				async execute(_id, params) {
+					const release = holdAgentWorkerInactivity()
+					try {
+						return textResult(await hooks.waitForResults(params.timeout_seconds ?? 300))
+					} finally {
+						release()
+					}
+				},
+			})
+		}
+		registerWaitTool(WAIT_FOR_RESULTS_TOOL)
+		if (options.resume) registerWaitTool(WAIT_FOR_LENSES_TOOL, true)
 		pi.registerTool({
 			name: START_FOLLOW_UP_TOOL,
 			label: "Start focused review follow-up",
 			description:
-				"Launch one ordinary subagent for a focused question. You write its complete prompt, including findings, setup steps, and requested reproduction evidence. At most three follow-ups are allowed.",
+				"Queue one focused follow-up and return immediately with its accepted/rejected status and id. It takes a normal reviewer slot and its result arrives through wait_for_results. Use only for finding/contradiction verification, your own check failures, or coverage gaps; at most three are allowed and none may start after reserve. An optional shared object replaces the shared setup for subsequent prompts.",
 			parameters: Type.Object({
 				prompt: Type.String({ minLength: 1, maxLength: 32_000 }),
 				revision: Type.Union([Type.Literal("head"), Type.Literal("base")]),
+				shared: Type.Optional(sharedSetupSchema),
 			}),
 			async execute(_id, params) {
-				const release = holdAgentWorkerInactivity()
-				try {
-					return textResult(await hooks.startFollowUp(params.prompt, params.revision))
-				} finally {
-					release()
-				}
+				return textResult(
+					await hooks.startFollowUp(params.prompt, params.revision, normalizeSharedSetup(params.shared)),
+				)
 			},
 		})
 	}
@@ -120,16 +166,17 @@ Resources available to this review: ${resources.cpus} ${resources.cpus === 1 ? "
 Worktrees checked out by the coordinator, with each agent's owned scratch directory beside its checkout:
 ${worktrees}
 Use your orchestrator scratch directory for temporary scripts and captured output. Each lens or follow-up uses only its own scratch directory; the coordinator removes these directories with their worktrees.
-${options.resume ? `This is a crash resume of your persisted session. ${options.candidateCount ?? 0} candidates are durable. Previous background Bash processes did not survive; decide whether to rerun relevant tests. Lens work that had not completed was cancelled and will not be restarted. Only the orchestrator worktree was recreated; lens worktree paths in earlier messages were deleted. ` : ""}${
+${options.resume ? `This is a crash resume of your persisted session. ${options.candidateCount ?? 0} candidates are durable. Previous background Bash processes did not survive; decide whether to rerun relevant tests. Lens and follow-up work that had not completed was cancelled and will not be restarted. Only the orchestrator worktree was recreated; lens worktree paths in earlier messages were deleted. The former wait_for_lenses name remains available only for compatibility with persisted calls; use wait_for_results for new calls. ` : ""}${
 	execute
-		? "Set up each lens worktree only to minimum lens readiness, installing just what focused lens checks need with ordinary tools and permissions. Use the resource figures above to pace setup: set up worktrees one at a time when memory is under ~4 GiB, otherwise a few at a time. Work out the minimum steps in your own orchestrator worktree and repeat them as needed. Skip setup that clearly cannot work and record why. A quick focused check is optional, not a gate. Call start_lenses as soon as lens worktrees are minimally ready or setup is clearly impossible; do not delay them for optional integration setup, and every lens runs best effort regardless of its note. Each note must include any shared artifact paths and exact commands the lens may use, plus the integration checks you own; lenses may read or execute shared artifacts named by their note. After start_lenses, run orchestrator-owned integration verification in YOUR worktree as background Bash: scoped build/tests relevant to the change by default, including any builds or full selfchecks the change needs. Run the full test suite only for a stated cross-cutting reason. Write complete output to a file once and inspect that file instead of rerunning. Do not wait synchronously for long tests: use the ordinary bash handoff and bash_control while reviewing lens results."
-		: `This is a static/read-only review selected by the trust decision. Do not run setup, install, builds, tests, reproductions, or other commands. Call start_lenses immediately with static notes. Review evidence read-only; your follow-ups are read-only too. ${STATIC_REVIEW_EXECUTION_GAP_PROMPT}`
+		? "Set up each lens worktree only to minimum lens readiness, installing just what focused lens checks need with ordinary tools and permissions. Use the resource figures above to pace setup: set up worktrees one at a time when memory is under ~4 GiB, otherwise a few at a time. Work out the minimum steps in your own orchestrator worktree and repeat them as needed. Skip setup that clearly cannot work and record why. A quick focused check is optional, not a gate. Setup notes must cover every area of the diff that has tests, including a different-language subtree, and state what cannot run here (for example, no test runner and installs not allowed) so lenses skip dead ends. File each such environment gap once at the coordinator rather than having every lens file it. Call start_lenses as soon as lens worktrees are minimally ready or setup is clearly impossible; do not delay them for optional integration setup, and every lens runs best effort regardless of its note. Give start_lenses a structured shared object with artifacts, paths, and working command recipes every agent may use; an optional shared on start_follow_up replaces it later. The coordinator appends the current shared setup to every lens and follow-up prompt. Per-worktree notes still identify setup status and integration checks you own. After start_lenses, run orchestrator-owned integration verification in YOUR worktree as background Bash: scoped build/tests for the changed area by default. Run the full suite only for a cross-cutting change (build or config, a widely imported module, dependencies or toolchain) and state that reason in suite_outcome.note. Write complete output to a file once and inspect that file instead of rerunning. Do not wait synchronously for long tests: use the ordinary bash handoff and bash_control while reviewing lens results."
+		: `This is a static/read-only review selected by the trust decision. Do not run setup, install, builds, tests, reproductions, or other commands. Call start_lenses immediately with static notes and shared setup. Review evidence read-only; your follow-ups are read-only too. ${STATIC_REVIEW_EXECUTION_GAP_PROMPT}`
 }
-${execute ? `${REVIEW_COMMAND_EXIT_STATUS_PROMPT} ${REVIEW_PROBE_SAFETY_PROMPT}` : ""}
-Use wait_for_lenses until every lens has returned. When called without timeout_seconds, wait_for_lenses waits up to 300 seconds by default (the maximum), returns findings, reports, and environment gaps, and may return early with completed results. The wait_for_lenses tool returns immediately with a start_lenses hint when no lens has started. Lenses never see your context or each other's context; judge their evidence independently. Check whether findings make sense, their reproductions are credible, findings contradict each other or relevant test results, and any material area remains uncovered.
-You may use start_follow_up at most ${options.followUpsRemaining ?? 3} more time(s), for a total cap of three including earlier attempts. Write each follow-up's complete prompt: the focused question, relevant findings/failures, setup steps that worked, and the evidence/reproduction required. Choose head or base deliberately. The follow-up sets up from your steps with ordinary tools and submits candidates like a lens. Leave unconfirmed claims out or list them as unresolved.
+${execute ? `${REVIEW_COMMAND_EXIT_STATUS_PROMPT} ${REVIEW_PROBE_SAFETY_PROMPT} ${REVIEW_EXECUTION_RULES_PROMPT}` : ""}
+Pace heavy background checks using the resource figures above: on up to two CPUs or under ~4 GiB memory run one at a time; otherwise run at most two at a time. Never start the whole set at once while lenses are starting. Report failing scoped tests as failing without base reruns. Failures from an allowed broad run outside the changed area are facts with their file list only: no attribution, no base run, and no follow-up for them. Never call a failure pre-existing without observing that same failure on base.
+Use wait_for_results until every lens AND follow-up has returned. When called without timeout_seconds, wait_for_results waits up to 300 seconds by default (the maximum), returns findings, reports, and environment gaps, and may return early with completed results. It returns immediately with a start_lenses hint when no lens has started. Lenses never see your context or each other's context; judge their evidence independently. Check whether findings make sense, their reproductions are credible, findings contradict each other or relevant test results, and any material area remains uncovered. Before retaining a P0-P2 finding whose claim depends on another function's behavior, open the cited callee's real definition and confirm it; drop or downgrade the finding if unconfirmed.
+You may use start_follow_up at most ${options.followUpsRemaining ?? 3} more time(s), for a total cap of three including earlier attempts. It returns an accepted/rejected status and id immediately without waiting for the agent; results arrive through wait_for_results. Follow-ups take the same slots as lenses, so you may use other tools while they run. A follow-up must verify a specific finding or a contradiction between findings, investigate a failure from your own checks, or explore a coverage gap visible in lens reports (an area, risk, or changed file no lens examined or one a lens flagged as unchecked). Gap exploration normally follows some lens reports. Do not re-review covered areas or run base checks for unrelated test failures. Write each complete prompt with the focused question, relevant evidence, and required result; choose head or base deliberately. The coordinator supplies shared setup automatically. No new follow-up may start once reserve begins; those still running are handled like running lenses. Leave unconfirmed claims out or list them as unresolved.
 Finally call ${REVIEW_RECONCILIATION_TOOL}; do not call submit_finding, submit_summary, or submit_reply. Its existing schema and validation are authoritative. Every candidate must have exactly one retained/merged/rejected decision. Use \`retained\` only for single-candidate findings; every candidate in a multi-candidate finding must be \`merged\`, including the first. For each finding, give id, candidate_ids (best-supported first), title, and priority; omit path, line, description, explanation, suggestion, and type to copy them from the first listed candidate. Title and priority may be rewritten. A merged finding may supply its own description, explanation, and/or suggestion that synthesizes all candidates' evidence and alternative fixes; omitted fields retain the copy-from-first default, and synthesized fields undergo the same field and anchor validation. A retained single-candidate finding may also replace those body fields when your evidence justifies a correction, such as verification contradicting a lens's unrun-check claim or an internally inconsistent suggested fix. Whenever a retained finding's description, explanation, or suggestion differs from its source candidate, include a short correction_reason explaining that evidence. Keep candidate_ids, path/line anchors, and all other preserved fields unchanged. Use schema_version "${REVIEW_RECONCILIATION_VERSION}". Include findings and decisions even when empty and thread replies within existing limits.
-Also include the optional orchestration object on this final submission, with summary (a concise accountable review summary), suite_outcome {status: "full" | "partial" | "not_run", note}, and unresolved_questions. The summary must not state finding counts or per-priority counts; the coordinator computes and prepends them. "full" means the chosen relevant command completed, whether it passed or failed; explain pass/fail and command scope in note. Use "pre-existing" only after executing the base and observing the same failure; otherwise write "not shown to be related" and name the evidence in suite_outcome.note. Optionally include resolved_environment_gaps with the stable gap IDs returned by wait_for_lenses for gaps your integration verification actually resolved; keep all other gaps unresolved. Environment gaps retain lens provenance and are collected with setup failures from saved notes and lens summaries.
+Also include the optional orchestration object on this final submission, with summary (a concise accountable review summary), suite_outcome {status: "full" | "partial" | "not_run", note}, and unresolved_questions. The summary must not state finding counts or per-priority counts; the coordinator computes and prepends them. "full" means the chosen relevant command completed, whether it passed or failed; explain pass/fail and command scope in note, including the reason for any full-suite run. Use "pre-existing" only after executing the base and observing the same failure; otherwise report observed failure facts and files without attribution. Optionally include resolved_environment_gaps with the stable gap IDs returned by wait_for_results for gaps your integration verification actually resolved; keep all other gaps unresolved. Do not file a gap when an available alternative fully covered the needed check. Environment gaps retain lens provenance and are collected with setup failures from saved notes and lens summaries.
 Do not reference candidate or finding IDs in reader-facing prose (summary, descriptions, or explanations); refer to findings by title instead.
 ${REVIEW_FINDING_CONTRACT_PROMPT}
 Reviewer-authored lines/tests cannot anchor findings. Do not edit review output outside submission tools. Your valid structured submission ends this session; if coordinator validation rejects it, correct that same submission in this same session.`

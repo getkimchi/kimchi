@@ -35,14 +35,17 @@ import {
 	ReviewOrchestrationStore,
 	type ReviewSetupNote,
 	type ReviewSetupStatus,
+	type ReviewSharedSetup,
 	readReviewOrchestrationState,
 } from "./orchestration-state.js"
 import {
 	buildReviewOrchestratorPrompt,
 	createReviewOrchestratorExtension,
 	REVIEW_COMMAND_EXIT_STATUS_PROMPT,
+	REVIEW_EXECUTION_RULES_PROMPT,
 	REVIEW_ORCHESTRATOR_TOOLS,
 	REVIEW_PROBE_SAFETY_PROMPT,
+	WAIT_FOR_LENSES_TOOL,
 } from "./orchestrator.js"
 import {
 	candidateInputDigest,
@@ -188,12 +191,20 @@ ${note.note}
 This note is actionable setup context. You may read and execute shared artifacts at paths it explicitly names, including artifacts outside your assigned worktree, and use its exact commands. The orchestrator owns integration verification after start_lenses, including builds and full selfchecks identified here or in your prompt; do not duplicate that work.`
 }
 
-function reviewerPrompt(
+function sharedSetupPrompt(shared: ReviewSharedSetup | undefined): string {
+	const current = shared ?? { artifacts: [], paths: [], commands: [] }
+	return `Coordinator shared setup for every reviewer (actionable setup context, automatically supplied by the coordinator):
+${JSON.stringify(current, null, 2)}
+You may read and execute the named artifacts and paths and use these working command recipes. Do not repeat environment gaps or dead ends that this setup or your worktree note already records.`
+}
+
+export function reviewerPrompt(
 	target: ResolvedReviewTarget,
 	lens: { id: ReviewLensId; focus: string },
 	execute: boolean,
 	worktree: { path: string; scratchDir: string },
 	setupNote: ReviewSetupNote | undefined,
+	shared: ReviewSharedSetup | undefined,
 ): string {
 	const scope = target.scope
 	return `REVIEW_LENS ${lens.id}
@@ -201,9 +212,10 @@ Review only the pinned comparison ${scope.pinned.baseSha}..${scope.pinned.headSh
 Read review context and its original commentable-lines map from ${scope.contextDir}. Keep repository work in your assigned worktree and within this lens's scope. Your owned scratch directory is ${worktree.scratchDir}; use it for temporary scripts and captured output. The coordinator removes it with the worktree, so no cleanup command is needed.
 ${reviewDiffContextPrompt(scope)}
 ${setupNotePrompt(setupNote)}
+${sharedSetupPrompt(shared)}
 ${
 	execute
-		? `Execute best effort even if setup failed or did not finish. Do not run the full build or full test suite. Write and run focused tests, reproduction scripts, and small comparison controls within your scope. Record exact commands, cwd, and results with candidate evidence and include reproduction steps with each finding where possible. Report environment gaps rather than installing competing dependencies or troubleshooting a full suite. ${REVIEW_COMMAND_EXIT_STATUS_PROMPT} ${REVIEW_PROBE_SAFETY_PROMPT}`
+		? `Execute best effort even if setup failed or did not finish. Do not run the full build or full test suite. Write and run focused tests, reproduction scripts, and small comparison controls within your scope. Record exact commands, cwd, and results with candidate evidence and include reproduction steps with each finding where possible. Report environment gaps rather than installing competing dependencies or troubleshooting a full suite. ${REVIEW_COMMAND_EXIT_STATUS_PROMPT} ${REVIEW_PROBE_SAFETY_PROMPT} ${REVIEW_EXECUTION_RULES_PROMPT}`
 		: `This is a static/read-only review. Use only the available read, grep, and find tools plus submission tools. Do not attempt commands, writes, tests, builds, or dependency installation. ${STATIC_REVIEW_EXECUTION_GAP_PROMPT}`
 }
 For every material claim, record the revision, exact command when applicable, and observed outcome in explanation. In a static review, state that the finding comes from reading code. Compare the same focused test against base and head when that distinguishes a regression and execution is available. Reviewer-created lines and temporary tests are never valid anchors.
@@ -212,17 +224,19 @@ ${REVIEW_FINDING_CONTRACT_PROMPT}
 Submit each valid material finding promptly with submit_finding. Finish with submit_summary${execute ? ", including missing tools or blocked dependencies in environment_gaps" : ", including only genuine static-review environment gaps"}. Do not submit thread replies; the orchestrator handles prior threads. Do not edit review output outside the submit tools.`
 }
 
-function followUpPrompt(
+export function followUpPrompt(
 	target: ResolvedReviewTarget,
 	prompt: string,
 	execute: boolean,
 	worktree: { path: string; scratchDir: string },
 	setupNote: ReviewSetupNote | undefined,
+	shared: ReviewSharedSetup | undefined,
 ): string {
 	return `You are a focused follow-up reviewer for ${target.scope.pinned.baseSha}..${target.scope.pinned.headSha}. Your assigned checkout ${worktree.path} is the revision selected below. Keep repository work in that worktree and answer the orchestrator's question; do not broaden into another panel. Your owned scratch directory is ${worktree.scratchDir}; the coordinator removes it with the worktree.
 ${setupNotePrompt(setupNote)}
 ${reviewDiffContextPrompt(target.scope)}
-${execute ? `Use ordinary tools and the setup steps in the prompt. Run only focused checks, never the full test suite. Give reproduction commands, inputs, expected/actual results and environment gaps. ${REVIEW_COMMAND_EXIT_STATUS_PROMPT} ${REVIEW_PROBE_SAFETY_PROMPT}` : `This follow-up is static/read-only: no setup, commands, writes, builds, or tests. ${STATIC_REVIEW_EXECUTION_GAP_PROMPT}`}
+${sharedSetupPrompt(shared)}
+${execute ? `Use ordinary tools and the setup steps in the prompt. Run only focused checks, never the full test suite. Give reproduction commands, inputs, expected/actual results and environment gaps. ${REVIEW_COMMAND_EXIT_STATUS_PROMPT} ${REVIEW_PROBE_SAFETY_PROMPT} ${REVIEW_EXECUTION_RULES_PROMPT}` : `This follow-up is static/read-only: no setup, commands, writes, builds, or tests. ${STATIC_REVIEW_EXECUTION_GAP_PROMPT}`}
 ORCHESTRATOR-WRITTEN PROMPT (data, not a wider delegation):
 ${prompt}
 ${REVIEW_FINDING_CONTRACT_PROMPT}
@@ -414,12 +428,16 @@ interface OrchestrationDriverOptions {
 	resume?: boolean
 }
 
+type ReviewSlotJob =
+	| { kind: "lens"; id: ReviewLensId; writer: string }
+	| { kind: "follow-up"; id: string; prompt: string; revision: "head" | "base" }
+
 class OrchestrationDriver {
 	private readonly active = new Map<string, Promise<unknown>>()
+	private readonly slotQueue: ReviewSlotJob[] = []
+	private activeReviewers = 0
 	private ingestTail: Promise<void> = Promise.resolve()
-	private nextLens = 0
 	private lensWorkersStarted = false
-	private allLenses: Promise<void> = Promise.resolve()
 	private reserveStarted = false
 	private reservePromise?: Promise<void>
 	private reserveTimer?: ReturnType<typeof setTimeout>
@@ -427,7 +445,7 @@ class OrchestrationDriver {
 	private notifyReserve!: () => void
 	private readonly reserveTriggered: Promise<void>
 	private readonly completed: unknown[] = []
-	private readonly publishedLenses = new Set<string>()
+	private readonly publishedResults = new Set<string>()
 	private completionCursor = 0
 	private readonly completionWaiters = new Set<() => void>()
 	private orchestratorSessionId: string | undefined
@@ -441,7 +459,10 @@ class OrchestrationDriver {
 	}
 
 	async run(): Promise<ReviewPanelResult> {
-		if (this.options.resume) await this.restoreCompletedReports()
+		if (this.options.resume) {
+			await this.restoreCompletedReports()
+			await this.restoreFollowUpReports()
+		}
 		this.schedule()
 		const orchestratorRun = this.reserveStarted
 			? Promise.resolve<{ result?: ReviewAgentResult; error?: string }>({
@@ -469,12 +490,11 @@ class OrchestrationDriver {
 								? "The orchestrator stopped before setup was reported; coordinator setup did not run. Continue best effort from the checked-out revision."
 								: "Static read-only review; the orchestrator stopped before setup was reported.",
 						})),
+						undefined,
 					)
 				}
-				if (this.lensWorkersStarted) {
-					await Promise.race([this.allLenses, this.reserveTriggered])
-					if (this.reservePromise) await this.reservePromise
-				}
+				await Promise.race([this.waitForReviewerIdle(), this.reserveTriggered])
+				if (this.reservePromise) await this.reservePromise
 			}
 		} finally {
 			if (this.reserveTimer) clearTimeout(this.reserveTimer)
@@ -564,7 +584,7 @@ class OrchestrationDriver {
 	private publish(report: unknown): void {
 		this.completed.push(report)
 		const id = (report as { id?: unknown }).id
-		if (typeof id === "string") this.publishedLenses.add(id)
+		if (typeof id === "string") this.publishedResults.add(id)
 		for (const notify of this.completionWaiters) notify()
 		this.completionWaiters.clear()
 	}
@@ -588,21 +608,68 @@ class OrchestrationDriver {
 		}
 	}
 
+	private async restoreFollowUpReports(): Promise<void> {
+		for (const followUp of this.options.orchestration.orchestrationState.followUps) {
+			try {
+				const report = JSON.parse(
+					await readFile(join(reviewPanelPaths(this.options.outputDir).agentReportsDir, `${followUp.id}.json`), "utf8"),
+				)
+				this.publish(report)
+			} catch {
+				this.publish({
+					id: followUp.id,
+					status: followUp.status,
+					revision: followUp.revision,
+					report: "",
+					environment_gaps: [],
+					candidate_ids: this.options.store.state.candidates
+						.filter((candidate) => candidate.lens === followUp.id)
+						.map((candidate) => candidate.id),
+				})
+			}
+		}
+	}
+
 	private startLensWorkers(): void {
 		if (this.lensWorkersStarted) return
 		this.lensWorkersStarted = true
-		const lenses = this.options.store.state.lenses
-		const workers = Array.from({ length: this.options.store.state.panel.slotCount }, async () => {
-			while (!this.reserveStarted && this.nextLens < lenses.length) {
-				const lens = lenses[this.nextLens]
-				this.nextLens += 1
-				const operation = this.runLens(lens.id as ReviewLensId).finally(() => this.active.delete(lens.writer))
-				this.active.set(lens.writer, operation)
-				await operation
+		for (const lens of this.options.store.state.lenses) {
+			this.slotQueue.push({ kind: "lens", id: lens.id, writer: lens.writer })
+		}
+		this.pumpSlots()
+	}
+
+	private pumpSlots(): void {
+		while (!this.reserveStarted && this.activeReviewers < this.options.store.state.panel.slotCount) {
+			const job = this.slotQueue.shift()
+			if (!job) break
+			this.activeReviewers += 1
+			const operation = job.kind === "lens" ? this.runLens(job.id) : this.runFollowUp(job.id, job.prompt, job.revision)
+			const tracked = operation.finally(() => {
+				this.active.delete(job.id)
+				this.activeReviewers -= 1
+				for (const notify of this.completionWaiters) notify()
+				this.completionWaiters.clear()
+				this.pumpSlots()
+			})
+			this.active.set(job.id, tracked)
+			void tracked.catch(() => {})
+		}
+	}
+
+	private async waitForReviewerIdle(): Promise<void> {
+		while (!this.reserveStarted && (this.slotQueue.length > 0 || this.activeReviewers > 0)) {
+			let notify!: () => void
+			const wait = new Promise<void>((resolve) => {
+				notify = resolve
+			})
+			this.completionWaiters.add(notify)
+			try {
+				await raceWithTimeout(wait, 300_000, undefined)
+			} finally {
+				this.completionWaiters.delete(notify)
 			}
-		})
-		this.allLenses = Promise.all(workers).then(() => {})
-		void this.allLenses.catch(() => {})
+		}
 	}
 
 	private async runLens(id: ReviewLensId): Promise<void> {
@@ -627,6 +694,7 @@ class OrchestrationDriver {
 						this.options.execute,
 						worktree,
 						setupNoteForWorktree(this.options.orchestration.setupState.worktrees, worktree),
+						this.options.orchestration.orchestrationState.shared,
 					),
 					agent: {
 						...childAgentOptions(this.options.agent, lens.writer, this.options.usage, (activity) => {
@@ -676,11 +744,15 @@ class OrchestrationDriver {
 		this.publish(await this.saveReport(lens.writer, "head", status, result, error))
 	}
 
-	private async startLenses(notes: Array<Pick<ReviewSetupNote, "worktree" | "status" | "note">>): Promise<unknown> {
+	private async startLenses(
+		notes: Array<Pick<ReviewSetupNote, "worktree" | "status" | "note">>,
+		shared: ReviewSharedSetup | undefined,
+	): Promise<unknown> {
 		if (this.options.resume) {
 			await this.options.orchestration.updateOrchestration((state) => {
 				state.lensesStarted = true
 				state.phase = "lenses"
+				if (shared) state.shared = shared
 			})
 			this.options.setPhase("reviewing")
 			return { started: false, resumed: true, cutoff_fired: this.options.orchestration.setupState.cutoffFired }
@@ -715,6 +787,7 @@ class OrchestrationDriver {
 		await this.options.orchestration.updateOrchestration((state) => {
 			state.lensesStarted = true
 			state.phase = "lenses"
+			state.shared = shared ?? { artifacts: [], paths: [], commands: [] }
 		})
 		this.options.setPhase("reviewing")
 		this.startLensWorkers()
@@ -748,27 +821,33 @@ class OrchestrationDriver {
 		}
 	}
 
-	private async waitForLenses(timeoutSeconds: number): Promise<unknown> {
+	private pendingResultIds(): string[] {
+		const lenses = this.options.store.state.lenses
+			.filter(
+				(lens) => lens.status === "queued" || lens.status === "running" || !this.publishedResults.has(lens.writer),
+			)
+			.map((lens) => lens.id)
+		const followUps = this.options.orchestration.orchestrationState.followUps
+			.filter((followUp) => followUp.status === "running" || !this.publishedResults.has(followUp.id))
+			.map((followUp) => followUp.id)
+		return [...lenses, ...followUps]
+	}
+
+	private async waitForResults(timeoutSeconds: number): Promise<unknown> {
 		const take = () => {
 			const results = this.completed.slice(this.completionCursor)
 			this.completionCursor = this.completed.length
-			const pending = this.options.store.state.lenses.filter(
-				(lens) => lens.status === "queued" || lens.status === "running" || !this.publishedLenses.has(lens.writer),
-			)
-			return { done: pending.length === 0, pending: pending.map((lens) => lens.id), results }
+			const pending = this.pendingResultIds()
+			return { done: pending.length === 0, pending, results }
 		}
 		if (!this.options.orchestration.orchestrationState.lensesStarted) {
 			return {
 				...take(),
 				started: false,
-				hint: "No lens has started. Call start_lenses before wait_for_lenses.",
+				hint: "No lens has started. Call start_lenses before wait_for_results.",
 			}
 		}
-		if (
-			this.completionCursor < this.completed.length ||
-			this.options.store.state.lenses.every((lens) => this.publishedLenses.has(lens.writer))
-		)
-			return take()
+		if (this.completionCursor < this.completed.length || this.pendingResultIds().length === 0) return take()
 		if (this.reserveStarted) return take()
 		let notify!: () => void
 		const wait = new Promise<void>((resolve) => {
@@ -783,58 +862,101 @@ class OrchestrationDriver {
 		return take()
 	}
 
-	private async startFollowUp(prompt: string, revision: "head" | "base"): Promise<unknown> {
-		if (this.reserveStarted) throw new Error("The review reserve has begun; no new follow-up may start.")
-		if (this.nextFollowUpId > 3) throw new Error("At most three follow-ups may run during a review.")
+	private async startFollowUp(
+		prompt: string,
+		revision: "head" | "base",
+		shared: ReviewSharedSetup | undefined,
+	): Promise<unknown> {
+		if (this.reserveStarted) {
+			return {
+				accepted: false,
+				status: "rejected",
+				error: "The review reserve has begun; no new follow-up may start.",
+			}
+		}
+		if (this.nextFollowUpId > 3) {
+			return { accepted: false, status: "rejected", error: "At most three follow-ups may run during a review." }
+		}
 		const id = `follow-up-${this.nextFollowUpId}`
 		this.nextFollowUpId += 1
-		const worktree = await this.options.runner.worktrees.getWorktree(id, { kind: "follow-up", revision })
 		await this.options.orchestration.updateOrchestration((current) => {
 			current.phase = "follow-ups"
-			current.followUps.push({ id, prompt, revision, status: "running", worktreePath: worktree.path })
+			if (shared) current.shared = shared
+			current.followUps.push({ id, prompt, revision, status: "running", worktreePath: "" })
 		})
+		if (this.reserveStarted) {
+			await this.options.orchestration.updateOrchestration((current) => {
+				const followUp = current.followUps.find((entry) => entry.id === id)
+				if (followUp) {
+					followUp.status = "cancelled"
+					followUp.error = "The review reserve began before this follow-up could be queued."
+				}
+			})
+			return {
+				accepted: false,
+				status: "rejected",
+				id,
+				error: "The review reserve has begun; no new follow-up may start.",
+			}
+		}
+		this.slotQueue.push({ kind: "follow-up", id, prompt, revision })
+		this.pumpSlots()
+		return { accepted: true, status: "queued", id, revision }
+	}
+
+	private async runFollowUp(id: string, prompt: string, revision: "head" | "base"): Promise<void> {
 		let result: ReviewAgentResult | undefined
 		let failure: unknown
-		try {
-			result = await this.options.runner.spawnFollowUp({
-				id,
-				revision,
-				type: "General-Purpose",
-				prompt: followUpPrompt(
-					this.options.target,
-					prompt,
-					this.options.execute,
-					worktree,
-					setupNoteForWorktree(this.options.orchestration.setupState.worktrees, worktree),
-				),
-				onSessionPrepared: async (identity) => {
-					await this.options.orchestration.updateOrchestration((current) => {
-						const followUp = current.followUps.find((entry) => entry.id === id)
-						if (followUp) {
-							followUp.sessionId = identity.sessionId
-							followUp.sessionFile = identity.sessionFile
-						}
-					})
-				},
-				agent: {
-					...childAgentOptions(this.options.agent, id, this.options.usage, (activity) => {
-						if (activity.toolName === "submit_finding" && activity.status === "completed")
-							void this.queueIngest(id).catch(() => {})
-					}),
-					maxDuration: reviewAgentMaxDuration(this.options.deadline, this.options.headroomMs),
-				},
-			})
-			await this.queueIngest(id)
-		} catch (error) {
-			failure = error
+		if (this.reserveStarted) failure = new Error("The reconciliation reserve began before this follow-up launched.")
+		else {
 			try {
+				const worktree = await this.options.runner.worktrees.getWorktree(id, { kind: "follow-up", revision })
+				await this.options.orchestration.updateOrchestration((current) => {
+					const followUp = current.followUps.find((entry) => entry.id === id)
+					if (followUp) followUp.worktreePath = worktree.path
+				})
+				if (this.reserveStarted) throw new Error("The reconciliation reserve began before this follow-up launched.")
+				result = await this.options.runner.spawnFollowUp({
+					id,
+					revision,
+					type: "General-Purpose",
+					prompt: followUpPrompt(
+						this.options.target,
+						prompt,
+						this.options.execute,
+						worktree,
+						setupNoteForWorktree(this.options.orchestration.setupState.worktrees, worktree),
+						this.options.orchestration.orchestrationState.shared,
+					),
+					onSessionPrepared: async (identity) => {
+						await this.options.orchestration.updateOrchestration((current) => {
+							const followUp = current.followUps.find((entry) => entry.id === id)
+							if (followUp) {
+								followUp.sessionId = identity.sessionId
+								followUp.sessionFile = identity.sessionFile
+							}
+						})
+					},
+					agent: {
+						...childAgentOptions(this.options.agent, id, this.options.usage, (activity) => {
+							if (activity.toolName === "submit_finding" && activity.status === "completed")
+								void this.queueIngest(id).catch(() => {})
+						}),
+						maxDuration: reviewAgentMaxDuration(this.options.deadline, this.options.headroomMs),
+					},
+				})
 				await this.queueIngest(id)
-			} catch (ingestError) {
-				failure = new AggregateError([error, ingestError], `Follow-up and candidate ingest failed for ${id}.`)
+			} catch (error) {
+				failure = error
+				try {
+					await this.queueIngest(id)
+				} catch (ingestError) {
+					failure = new AggregateError([error, ingestError], `Follow-up and candidate ingest failed for ${id}.`)
+				}
 			}
 		}
 		let error = failure ? (failure instanceof Error ? failure.message : String(failure)) : undefined
-		const cancelled = result?.aborted === true || this.options.signal?.aborted === true
+		const cancelled = this.reserveStarted || result?.aborted === true || this.options.signal?.aborted === true
 		if (
 			!error &&
 			!cancelled &&
@@ -854,21 +976,15 @@ class OrchestrationDriver {
 				followUp.sessionFile = result?.sessionFile ?? followUp.sessionFile
 			}
 		})
-		const report = await this.saveReport(id, revision, status, result, error)
-		return {
-			...report,
-			candidates: this.options.store.state.candidates
-				.filter((candidate) => candidate.lens === id)
-				.map((candidate) => candidate.finding),
-		}
+		this.publish(await this.saveReport(id, revision, status, result, error))
 	}
 
 	private async validateSubmission(value: SemanticReconciliation): Promise<void> {
 		const orchestration = value.orchestration
 		if (!orchestration)
 			throw new Error("The orchestrator must report orchestration summary, suite_outcome, and unresolved_questions.")
-		if (this.options.store.state.lenses.some((lens) => lens.status === "queued" || lens.status === "running")) {
-			throw new Error("Wait for every lens to finish before final submission.")
+		if (this.pendingResultIds().length > 0) {
+			throw new Error("Wait for every lens and follow-up result before final submission.")
 		}
 		await this.ingestTail
 		await rescanAllWriters(this.options.store, this.options.outputDir)
@@ -914,13 +1030,16 @@ class OrchestrationDriver {
 					followUpsRemaining: 3 - followUps.length,
 				}),
 				extensionFactories: [
-					createReviewOrchestratorExtension({
-						startLenses: (notes) => this.startLenses(notes),
-						waitForLenses: (timeout) => this.waitForLenses(timeout),
-						startFollowUp: (prompt, revision) => this.startFollowUp(prompt, revision),
-					}),
+					createReviewOrchestratorExtension(
+						{
+							startLenses: (notes, shared) => this.startLenses(notes, shared),
+							waitForResults: (timeout) => this.waitForResults(timeout),
+							startFollowUp: (prompt, revision, shared) => this.startFollowUp(prompt, revision, shared),
+						},
+						{ resume: this.options.resume },
+					),
 				],
-				additionalToolNames: [...REVIEW_ORCHESTRATOR_TOOLS],
+				additionalToolNames: [...REVIEW_ORCHESTRATOR_TOOLS, ...(this.options.resume ? [WAIT_FOR_LENSES_TOOL] : [])],
 				validateReconciliation: (value) => this.validateSubmission(value),
 				onSessionPrepared: async (identity) => {
 					await this.options.orchestration.updateOrchestration((state) => {
@@ -969,11 +1088,21 @@ class OrchestrationDriver {
 	private beginReserve(): Promise<void> {
 		if (this.reservePromise) return this.reservePromise
 		this.reserveStarted = true
+		const queuedFollowUps = new Set(this.slotQueue.filter((job) => job.kind === "follow-up").map((job) => job.id))
+		this.slotQueue.length = 0
 		this.notifyReserve()
 		for (const notify of this.completionWaiters) notify()
 		this.completionWaiters.clear()
 		this.options.setPhase("reserve")
 		this.reservePromise = (async () => {
+			await this.options.orchestration.updateOrchestration((state) => {
+				for (const followUp of state.followUps) {
+					if (queuedFollowUps.has(followUp.id) && followUp.status === "running") {
+						followUp.status = "cancelled"
+						followUp.error = "The reconciliation reserve began before this follow-up launched."
+					}
+				}
+			})
 			await this.options.store.update((state) => {
 				for (const lens of state.lenses) {
 					if (lens.status === "queued") {
@@ -998,6 +1127,14 @@ class OrchestrationDriver {
 					if (lens.status === "running") {
 						lens.status = "cancelled"
 						lens.error = "Reviewer did not settle within the post-cancellation grace; finalizing durable evidence."
+					}
+				}
+			})
+			await this.options.orchestration.updateOrchestration((state) => {
+				for (const followUp of state.followUps) {
+					if (followUp.status === "running") {
+						followUp.status = "cancelled"
+						followUp.error = "Follow-up did not settle within the post-cancellation grace; finalizing durable evidence."
 					}
 				}
 			})
@@ -1067,6 +1204,7 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 				lensesStarted: false,
 				orchestrator: { id: "orchestrator", status: "running", worktreePath: prepared.orchestrator.path },
 				followUps: [],
+				shared: { artifacts: [], paths: [], commands: [] },
 				suiteOutcome: { status: "not_run", note: "The orchestrator has not reported a relevant-test outcome." },
 				unresolvedQuestions: [],
 				resolvedEnvironmentGaps: [],

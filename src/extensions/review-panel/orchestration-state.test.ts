@@ -98,6 +98,24 @@ describe("review orchestration durable state", () => {
 		expect(store.orchestrationState).toEqual(orchestration)
 	})
 
+	it("round-trips structured shared setup while keeping it optional for old state", async () => {
+		const paths = reviewPanelPaths(outputDir)
+		const withShared = {
+			...orchestration,
+			shared: {
+				artifacts: ["fixture artifact"],
+				paths: ["fixture/shared"],
+				commands: ["run scoped check"],
+			},
+		}
+		write(paths.setupPath, setup)
+		write(paths.orchestrationPath, withShared)
+
+		await expect(readReviewOrchestrationState(outputDir)).resolves.toEqual(withShared)
+		write(paths.orchestrationPath, { ...withShared, shared: { artifacts: [], paths: "not-a-list" } })
+		await expect(readReviewOrchestrationState(outputDir)).rejects.toThrow("invalid phase, execution, or agent metadata")
+	})
+
 	it("round-trips valid head and base follow-ups", async () => {
 		const paths = reviewPanelPaths(outputDir)
 		const withFollowUps = {

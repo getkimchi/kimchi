@@ -73,7 +73,8 @@ and follow-ups get only `read`, `grep`, `find`, and coordinator panel/submission
 tools—no Bash, write/edit, or other command tools. Executing lenses use focused
 tests/reproductions rather than a full build or full test suite and record exact
 commands and results. One orchestrator sets up worktrees, reviews findings, and
-may run relevant tests as ordinary background Bash; see
+may run relevant tests as ordinary background Bash. Its asynchronous follow-ups
+share the lens slot budget and return through `wait_for_results`; see
 [review-orchestrator.md](review-orchestrator.md).
 
 Static prompts state that execution is unavailable by design rather than being
