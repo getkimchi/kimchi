@@ -1,17 +1,10 @@
 import { emitKeypressEvents } from "node:readline"
-import {
-	type Component,
-	isKeyRelease,
-	Key,
-	matchesKey,
-	truncateToWidth,
-	visibleWidth,
-	wrapTextWithAnsi,
-} from "@earendil-works/pi-tui"
+import { type Component, isKeyRelease, Key, matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import {
 	type RemoteWorkspacePresentation,
 	setRemoteWorkspacePresentation,
 } from "./remote-workspace-prototype-context.js"
+import { pinWorkspace } from "./remote-workspace-prototype-preferences.js"
 
 export interface WorkspaceBrowserTheme {
 	fg(color: string, text: string): string
@@ -68,13 +61,6 @@ const SESSIONS: WorkspaceSession[] = [
 	},
 ]
 
-function truncate(text: string, width: number): string {
-	return truncateToWidth(text, Math.max(1, width), "…")
-}
-function padded(text: string, width: number): string {
-	return truncate(text, width) + " ".repeat(Math.max(0, width - visibleWidth(truncate(text, width))))
-}
-
 export class RemoteWorkspaceBrowser implements Component {
 	private tab = 0
 	private selectedSession = 0
@@ -84,6 +70,7 @@ export class RemoteWorkspaceBrowser implements Component {
 		private readonly theme: WorkspaceBrowserTheme,
 		private readonly tui: { requestRender(): void },
 		private readonly done: (result: RemoteWorkspacePresentation | undefined) => void,
+		private readonly preferencesFilePath?: string,
 	) {}
 
 	private get workspaces(): Array<{ workspaceName: string; templateName: string; count: number }> {
@@ -134,20 +121,37 @@ export class RemoteWorkspaceBrowser implements Component {
 				.join("  "),
 		]
 	}
+	private statusBadge(session: WorkspaceSession): string {
+		const label = `[${session.status.toUpperCase()}]`
+		switch (session.status) {
+			case "running":
+				return this.theme.fg("success", label)
+			case "waiting":
+				return this.theme.fg("warning", label)
+			case "disconnected":
+			case "completed":
+				return this.dim(label)
+		}
+	}
 	private renderSessions(): string[] {
 		const all = this.activeWorkspace === undefined
-		const sessionWidth = 36
-		const lines = [this.dim("SESSION"), this.dim("─".repeat(22))]
-		this.visibleSessions.forEach((session, index) => {
-			const selected = index === this.selectedSession
-			const title = `${selected ? ">" : " "} ${padded(session.name, sessionWidth)} ${session.status}`
-			lines.push(selected ? this.theme.fg("accent", title) : title)
-			const metadata = [all ? session.workspaceName : "", this.branchText(session), this.changesText(session)]
-				.filter(Boolean)
-				.join(" · ")
-			lines.push(this.dim(`   ${metadata}`))
-			if (index < this.visibleSessions.length - 1) lines.push("")
-		})
+		const groups = all
+			? this.workspaces.map((workspace) => ({
+					workspace,
+					sessions: this.visibleSessions.filter((session) => session.workspaceName === workspace.workspaceName),
+				}))
+			: [{ workspace: this.activeWorkspace, sessions: this.visibleSessions }]
+		const lines: string[] = []
+		for (const [groupIndex, group] of groups.entries()) {
+			if (all && group.workspace) lines.push(this.theme.bold(group.workspace.workspaceName))
+			for (const session of group.sessions) {
+				const selected = this.visibleSessions.indexOf(session) === this.selectedSession
+				const title = `${selected ? ">" : " "} ${this.statusBadge(session)} ${session.name}`
+				lines.push(selected ? this.theme.fg("accent", title) : title)
+				lines.push(this.dim(`     ${this.branchText(session)} · ${this.changesText(session)}`))
+			}
+			if (groupIndex < groups.length - 1) lines.push("")
+		}
 		const session = this.activeSession
 		if (session?.branch === undefined) {
 			lines.push(
@@ -161,19 +165,14 @@ export class RemoteWorkspaceBrowser implements Component {
 		const workspace = this.activeWorkspace
 		return [
 			this.theme.bold("Remote Workspaces"),
-			this.dim("Choose a session to resume. The first tab keeps every workspace in view."),
+			this.dim(`${SESSIONS.length} sessions · ${this.workspaces.length} workspaces`),
 			"",
 			...this.renderTabs(),
-			"",
-			this.theme.bold(workspace ? `${workspace.workspaceName} · ${workspace.templateName}` : "All workspaces"),
-			"",
+			...(workspace ? [this.theme.bold(`${workspace.workspaceName} · ${workspace.templateName}`)] : []),
 			...this.renderSessions(),
 			"",
-			this.dim("Uncertainties are shown as —. Uncommitted changes are worktree-specific, not a branch-wide diff."),
-			this.dim(
-				this.refreshed ? "Diff status refreshed just now (prototype data)." : "r refresh diff · enter resume session",
-			),
-			this.dim("←/→ tabs · ↑/↓ session · enter resume · esc stay local"),
+			this.dim(this.refreshed ? "refreshed just now · r refresh" : "+N −N = uncommitted worktree changes · r refresh"),
+			this.dim("←/→ workspace · ↑/↓ session · enter resume · p set as default · esc back"),
 		].flatMap((line) => wrapTextWithAnsi(line, Math.max(1, width - 4)))
 	}
 	invalidate(): void {}
@@ -218,6 +217,17 @@ export class RemoteWorkspaceBrowser implements Component {
 		if (matchesKey(data, Key.enter)) {
 			const session = this.activeSession
 			if (session) this.done({ workspaceName: session.workspaceName, templateName: session.templateName })
+			return
+		}
+		if (data === "p") {
+			const session = this.activeSession
+			if (session) {
+				pinWorkspace(
+					{ workspaceName: session.workspaceName, templateName: session.templateName },
+					this.preferencesFilePath,
+				)
+				this.done({ workspaceName: session.workspaceName, templateName: session.templateName })
+			}
 		}
 	}
 }

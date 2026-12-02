@@ -1,6 +1,10 @@
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { Theme } from "@earendil-works/pi-coding-agent"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { RemoteWorkspaceBrowser } from "./remote-workspace-browser.js"
+import { readWorkspacePreferences } from "./remote-workspace-prototype-preferences.js"
 
 function makeTheme(): Theme {
 	return {
@@ -8,11 +12,18 @@ function makeTheme(): Theme {
 		bold: (text: string) => text,
 	} as Theme
 }
+const tempDirs: string[] = []
+afterEach(() => {
+	for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
 function setup() {
 	const done = vi.fn()
 	const tui = { requestRender: vi.fn() }
-	const panel = new RemoteWorkspaceBrowser(makeTheme(), tui, done)
-	return { panel, done, tui }
+	const preferencesFilePath = join(mkdtempSync(join(tmpdir(), "workspace-browser-test-")), "preferences.json")
+	tempDirs.push(preferencesFilePath.slice(0, preferencesFilePath.lastIndexOf("/preferences.json")))
+	const panel = new RemoteWorkspaceBrowser(makeTheme(), tui, done, preferencesFilePath)
+	return { panel, done, tui, preferencesFilePath }
 }
 function text(panel: RemoteWorkspaceBrowser): string {
 	return panel.render(150).join("\n")
@@ -35,7 +46,7 @@ describe("RemoteWorkspaceBrowser", () => {
 		const selectedRow = text(panel)
 			.split("\n")
 			.find((line) => line.startsWith("> "))
-		expect(selectedRow).toContain("> Fix flaky checkout tests")
+		expect(selectedRow).toContain("> [RUNNING] Fix flaky checkout tests")
 		expect(selectedRow).not.toContain("> storefront-redesign")
 	})
 
@@ -70,6 +81,17 @@ describe("RemoteWorkspaceBrowser", () => {
 		panel.handleInput("r")
 		expect(text(panel)).toContain("refreshed just now")
 		expect(tui.requestRender).toHaveBeenCalled()
+	})
+
+	it("lets the user pin the selected workspace as a reusable default", () => {
+		const { panel, done, preferencesFilePath } = setup()
+		panel.handleInput("l")
+		panel.handleInput("p")
+		expect(readWorkspacePreferences(preferencesFilePath)).toEqual({
+			startLocation: "remote",
+			defaultWorkspace: { workspaceName: "storefront-redesign", templateName: "team-frontend", pinned: true },
+		})
+		expect(done).toHaveBeenCalledWith({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
 	})
 
 	it("keeps session browsing free of workspace creation", () => {

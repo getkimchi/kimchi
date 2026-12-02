@@ -1,61 +1,39 @@
-import { basename } from "node:path"
-import { isCancel, log, select, text } from "@clack/prompts"
-import { setRemoteWorkspacePresentation } from "../extensions/remote-workspace-prototype-context.js"
-
-type TemplateName = "team-frontend" | "team-backend"
-
-const TEMPLATES = [
-	{
-		value: "team-frontend",
-		label: "team-frontend",
-		hint: "4 vCPU · 8 GB RAM · 40 GB · node@22, pnpm, jq, tmux",
-	},
-	{
-		value: "team-backend",
-		label: "team-backend",
-		hint: "2 vCPU · 4 GB RAM · 20 GB · go@1.25, git, jq, tmux",
-	},
-] as const
+import { log, note } from "@clack/prompts"
+import open from "open"
 
 export interface NewWorkspacePromptDependencies {
-	chooseTemplate(): Promise<TemplateName | symbol>
-	nameWorkspace(defaultName: string): Promise<string | symbol>
+	openConsole(url: string): Promise<unknown>
 }
 
-async function chooseTemplate(): Promise<TemplateName | symbol> {
-	return select<TemplateName>({
-		message: "Choose a base template for the new Remote Workspace:",
-		options: TEMPLATES.map((template) => ({ ...template })),
-		initialValue: "team-frontend",
-	})
+/** Point users at the console's existing workspace/template configuration surface. */
+export function newWorkspaceConsoleUrl(
+	env: Partial<Record<"KIMCHI_WEB_APP_URL", string | undefined>> = process.env,
+): string {
+	const base = env.KIMCHI_WEB_APP_URL || "https://app.kimchi.dev"
+	return new URL("remote-sessions", base.endsWith("/") ? base : `${base}/`).toString()
 }
 
-export function validateWorkspaceName(name: string | undefined): string | Error | undefined {
-	if (!name?.trim()) return new Error("Enter a name for this Remote Workspace.")
-	return undefined
-}
-
-/** Select a template, then name the new workspace before a harness session exists. */
+/**
+ * Workspace/template configuration stays in the console. Returning 130 means no
+ * new harness session is started while configuration is pending; on the next
+ * normal startup the reuse selector offers the completed workspace as its target.
+ */
 export async function runNewWorkspacePrototype(
-	cwd: string,
+	_cwd: string,
 	deps: NewWorkspacePromptDependencies,
 ): Promise<number | undefined> {
-	const template = await deps.chooseTemplate()
-	if (isCancel(template) || typeof template !== "string") return 130
-
-	const defaultName = basename(cwd) || "kimchi"
-	const name = await deps.nameWorkspace(defaultName)
-	if (isCancel(name) || typeof name !== "string" || !name.trim()) return 130
-
-	setRemoteWorkspacePresentation({ workspaceName: name.trim(), templateName: template })
-	log.info(`Configured ${name.trim()} from ${template} (UX preview).`)
-	return undefined
+	const url = newWorkspaceConsoleUrl()
+	await deps.openConsole(url)
+	log.info(`Configure your workspace and template in the console: ${url}`)
+	note(
+		"Created or configured your workspace in the console?\nStart Kimchi again and choose it from your existing workspaces.",
+		"Almost ready",
+	)
+	return 130
 }
 
 const DEFAULT_DEPENDENCIES: NewWorkspacePromptDependencies = {
-	chooseTemplate,
-	nameWorkspace: (defaultName) =>
-		text({ message: "Name this Remote Workspace:", initialValue: defaultName, validate: validateWorkspaceName }),
+	openConsole: async (url) => open(url),
 }
 
 export function runNewWorkspace(cwd: string): Promise<number | undefined> {
