@@ -151,6 +151,57 @@ describe("local review print mode", () => {
 		expect(trust).toMatchObject({ basis: "trusted-local", execution: "execute", installAllowed: false })
 	})
 
+	it.each([
+		"auto",
+		"default",
+	] as const)("does not grant dependency installation for an explicitly chosen %s mode without --allow-install", async (mode) => {
+		const root = sandbox()
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		ctx.isProjectTrusted = vi.fn(() => true)
+		setPermissionMode(ctx.sessionManager.getSessionId(), { mode, initiatedBy: "user", source: "runtime" }, true)
+		const { api } = createExtensionApi()
+		vi.spyOn(console, "log").mockImplementation(() => {})
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const deps = dependencies(root, join(root, "report.json"))
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+		)
+
+		expect(deps.runPanel).toHaveBeenCalledWith(expect.objectContaining({ execute: true, allowInstall: false }))
+		const [run] = readdirSync(join(root, ".kimchi", "review-output", "runs"))
+		const trust = JSON.parse(
+			readFileSync(join(root, ".kimchi", "review-output", "runs", run ?? "", "state", "trust.json"), "utf8"),
+		)
+		expect(trust).toMatchObject({ execution: "execute", installAllowed: false })
+	})
+
+	it("grants dependency installation for an explicitly chosen yolo mode without --allow-install", async () => {
+		const root = sandbox()
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		ctx.isProjectTrusted = vi.fn(() => true)
+		setPermissionMode(ctx.sessionManager.getSessionId(), { mode: "yolo", initiatedBy: "user", source: "runtime" }, true)
+		const { api } = createExtensionApi()
+		vi.spyOn(console, "log").mockImplementation(() => {})
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const deps = dependencies(root, join(root, "report.json"))
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+		)
+
+		expect(deps.runPanel).toHaveBeenCalledWith(expect.objectContaining({ execute: true, allowInstall: true }))
+		const [run] = readdirSync(join(root, ".kimchi", "review-output", "runs"))
+		const trust = JSON.parse(
+			readFileSync(join(root, ".kimchi", "review-output", "runs", run ?? "", "state", "trust.json"), "utf8"),
+		)
+		expect(trust).toMatchObject({ execution: "execute", installAllowed: true })
+	})
+
 	it("grants dependency installation with --allow-install when execution is already granted", async () => {
 		populateCliArgs(["--allow-install"])
 		const root = sandbox()

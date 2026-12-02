@@ -540,6 +540,9 @@ async function runLocal(
 			} else if (mode.kind === "override") {
 				reviewPermissionMode = mode.mode
 				reviewModeNotice = mode.notice
+			} else if (mode.kind === "inherit" && modeRequest.current.mode === "yolo") {
+				// Explicit yolo already bypasses per-command approval for reviewer workers.
+				trust = { ...trust, installAllowed: true }
 			}
 		}
 		pending.captureInput()

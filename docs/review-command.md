@@ -104,7 +104,11 @@ mode behavior. Deny rules, hard blocks, independent risks, and out-of-scope
 effects still apply. Without consent, classification, prompts, and
 fail-closed headless behavior are unchanged. Static reviews never carry consent.
 Orchestrator, lens, and follow-up prompts state `dependency installation:
-allowed` or `dependency installation: not allowed`.
+allowed` or `dependency installation: not allowed`. An explicitly chosen yolo
+mode counts as installation consent for an executing review without
+`--allow-install` or the interactive install choice, because it already
+bypasses install approval. Auto/default modes still require one of those
+choices, and static reviews never carry consent.
 
 Static orchestrator, lenses, and follow-ups get only `read`, `grep`, `find`, and
 coordinator panel/submission tools—no Bash, write/edit, or other command tools.
