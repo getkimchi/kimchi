@@ -79,6 +79,27 @@ describe("changed-tests CLI", () => {
 		expect(result.stderr).toContain("src/cap-21.test.ts")
 	})
 
+	it("skips test paths with shell metacharacters", () => {
+		const repo = createRepository()
+		write(repo, "README.md", "base\n")
+		git(repo, "add", ".")
+		git(repo, "commit", "-m", "base")
+		git(repo, "update-ref", "refs/remotes/origin/master", "master")
+		git(repo, "checkout", "-b", "feature")
+		write(repo, "src/safe.test.ts", "test\n")
+		write(repo, "src/a$(touch pwned).test.ts", "test\n")
+		write(repo, "src/b;id.test.ts", "test\n")
+		git(repo, "add", ".")
+		git(repo, "commit", "-m", "unsafe names")
+
+		const result = run(repo, ["origin/master"])
+		expect(result.status).toBe(0)
+		expect(result.stdout).toBe(
+			["unit=src/safe.test.ts", "acp=", "tui=", "has_unit=true", "has_acp=false", "has_tui=false", ""].join("\n"),
+		)
+		expect(result.stderr).toContain("skipped unsafe path")
+	})
+
 	it("rejects a missing PR base", () => {
 		const repo = createRepository()
 		const result = run(repo, [])

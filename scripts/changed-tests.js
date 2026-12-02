@@ -6,6 +6,9 @@ import { appendFileSync } from "node:fs"
 import { matchesGlob } from "node:path"
 
 const MAX_FILES_PER_SUITE = 20
+// The lists are pasted into shell commands in ci.yml, so only plain path
+// characters are allowed through.
+const SAFE_PATH = /^[A-Za-z0-9._/-]+$/
 const SUITE_GLOBS = {
 	unit: ["src/**/*.test.ts", "scripts/**/*.test.ts", "tests/setup/**/*.test.ts"],
 	acp: ["tests/e2e/acp/**/*.test.ts"],
@@ -26,6 +29,10 @@ try {
 		.sort()
 	const suites = Object.fromEntries(Object.keys(SUITE_GLOBS).map((suite) => [suite, []]))
 	for (const file of changedFiles) {
+		if (!SAFE_PATH.test(file)) {
+			console.error(`changed-tests: skipped unsafe path ${JSON.stringify(file)}`)
+			continue
+		}
 		const suite = Object.entries(SUITE_GLOBS).find(([, globs]) => globs.some((glob) => matchesGlob(file, glob)))?.[0]
 		if (suite) suites[suite].push(file)
 	}
