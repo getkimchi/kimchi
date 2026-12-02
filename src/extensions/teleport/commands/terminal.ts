@@ -10,7 +10,7 @@ import { provisionGitCredential } from "../provisioning/git-provision.js"
 import { buildProxyCommand } from "../provisioning/proxy-command.js"
 import { buildSshProxyEnv } from "../provisioning/sandbox-ssh.js"
 import type { TeleportContext } from "../types.js"
-import { type HandoffTui, runChildWithTTYHandoff as runChildWithTTYHandoffImpl } from "../ui/tty-handoff.js"
+import { runChildWithTTYHandoff as runChildWithTTYHandoffImpl } from "../ui/tty-handoff.js"
 import { authFailureMessage, info, refuse, status, warn } from "./errors.js"
 import { resolveWorkspaceRef } from "./workspace-ref.js"
 
