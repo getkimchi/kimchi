@@ -346,7 +346,11 @@ function navigationEgressError(
 	const block = pooledPage.blockFor(host)
 	if (block) {
 		return new FetchError(
-			formatBlockedMessage(block, navigationURL === initialURL ? undefined : { redirectURL: navigationURL }),
+			// Chromium reports canonical URLs, so the requested URL is compared in the same form.
+			formatBlockedMessage(
+				block,
+				navigationURL === new URL(initialURL).href ? undefined : { redirectURL: navigationURL },
+			),
 			"blocked",
 		)
 	}

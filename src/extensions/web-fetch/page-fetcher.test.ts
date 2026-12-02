@@ -766,6 +766,24 @@ describe("fetchPage — Playwright path", () => {
 		expect(pooledPage.blockFor).toHaveBeenCalledWith("private.example")
 	})
 
+	it.each([
+		["no trailing slash", "https://private.example"],
+		["upper-case host", "https://PRIVATE.example/"],
+		["default port", "https://private.example:443/"],
+	])("Playwright path: a blocked URL with %s is not reported as a redirect", async (_, requestedURL) => {
+		mockPage({
+			gotoError: new Error("net::ERR_TUNNEL_CONNECTION_FAILED"),
+			requests: [{ url: "https://private.example/" }],
+			blocks: [PRIVATE_EXAMPLE_BLOCK],
+		})
+
+		const error = await fetchPage(requestedURL, { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect((error as FetchError).category).toBe("blocked")
+		expect((error as FetchError).message).toBe(`Blocked: "private.example" (private network).\n${OPT_IN_HINT}`)
+	})
+
 	it("Playwright path: the navigation block is found among many other blocked hosts on the page", async () => {
 		const subresourceBlocks = Array.from({ length: 100 }, (_, index) => ({
 			host: `tracker-${index}.example`,
