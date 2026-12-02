@@ -315,6 +315,42 @@ describe("subagent registry and child projection", () => {
 		expect(reconstructMessageText(updates).get(String(childMessage.messageId))).toBe(prompt)
 	})
 
+	it("marks harness messages for opted-in clients across live initial, queue, resume, and root queue paths", async () => {
+		const reminder = "<system-reminder>\nAutomatic budget reminder.\n</system-reminder>"
+		const { agent, root, updates } = await createRoot("parent", {
+			subagents: {},
+			_meta: { "kimchi.dev": { messageOrigins: true } },
+		} as ClientCapabilities)
+		agents.push(agent)
+		const child = new ProjectionFakeSession("native-child")
+		createChild(agent, childEvent("parent", child, { prompt: reminder }))
+
+		const harnessMeta = { "kimchi.dev": { messageSource: "harness" } }
+		const initialDirected = updates.filter(
+			({ update }) => update.sessionUpdate === "session_message" || update.sessionUpdate === "session_message_chunk",
+		)
+		expect(initialDirected).toHaveLength(3)
+		expect(initialDirected.map((entry) => entry.update._meta)).toEqual([harnessMeta, harnessMeta, harnessMeta])
+
+		updates.length = 0
+		child.emit({ type: "queue_update", steering: [reminder], followUp: [] } as AgentSessionEvent)
+		child.emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
+		expect(updates).toHaveLength(2)
+		expect(updates.map((entry) => entry.update._meta)).toEqual([harnessMeta, harnessMeta])
+
+		updates.length = 0
+		createChild(agent, childEvent("parent", child, { prompt: reminder, phase: "resumed" }))
+		expect(updates).toHaveLength(3)
+		expect(updates.map((entry) => entry.update._meta)).toEqual([harnessMeta, harnessMeta, harnessMeta])
+
+		updates.length = 0
+		root.emit({ type: "queue_update", steering: [reminder], followUp: [] } as AgentSessionEvent)
+		root.emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
+		root.emit({ type: "queue_update", steering: ["A human steer"], followUp: [] } as AgentSessionEvent)
+		root.emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
+		expect(updates.map((entry) => entry.update._meta)).toEqual([harnessMeta, undefined])
+	})
+
 	it("keeps only a genuine resumption on the parent after queue projection", async () => {
 		const { agent, updates } = await createRoot("parent")
 		agents.push(agent)

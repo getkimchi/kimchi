@@ -220,6 +220,19 @@ export function getClientOptedIntoSessionMessages(capabilities: ClientCapabiliti
 }
 
 /**
+ * Client opt-in for `_meta["kimchi.dev"].messageSource` on harness-injected
+ * transcript messages. ACP v1 has no native message-origin field or RFD; this
+ * is an own-design, no-spec-track extension. Non-opted clients receive the
+ * existing updates unchanged.
+ */
+export const MESSAGE_ORIGINS_CAPABILITY = "messageOrigins"
+
+export function getClientOptedIntoMessageOrigins(capabilities: ClientCapabilities | undefined): boolean {
+	const flags = capabilities?._meta?.[CAPABILITIES_KEY] as Record<string, boolean> | undefined
+	return flags?.[MESSAGE_ORIGINS_CAPABILITY] === true
+}
+
+/**
  * A `_meta` payload namespaced under the kimchi.dev capability key — the
  * shape `kimchiDevMetaOf` produces and `_meta` readers consume.
  */

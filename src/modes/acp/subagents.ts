@@ -7,6 +7,7 @@ import type {
 	ToolCallContent,
 } from "@agentclientprotocol/sdk/unstable"
 import type { AgentSession, InlineExtension } from "@earendil-works/pi-coding-agent"
+import { withHarnessMessageSource } from "./message-origin.js"
 import { truncate } from "./utils.js"
 
 export const SUBAGENT_SESSION_CREATED_EVENT = "subagents:session_created"
@@ -153,10 +154,19 @@ function replayMessageId(kind: "ksp" | "ksc", parentSessionId: string, event: Su
 export function subagentReplayPromptMessages(
 	parentSessionId: string,
 	event: SubagentSessionCreatedPayload,
+	messageOrigins = false,
 ): SessionNotification[] {
 	const parentMessageId = replayMessageId("ksp", parentSessionId, event)
 	const childMessageId = replayMessageId("ksc", parentSessionId, event)
-	return directedSubagentPromptMessages(parentSessionId, event, parentMessageId, childMessageId)
+	return directedSubagentPromptMessages(
+		parentSessionId,
+		event,
+		parentMessageId,
+		childMessageId,
+		event.prompt,
+		true,
+		messageOrigins,
+	)
 }
 
 /** Only successful asynchronous handoffs can acquire a late session link.
@@ -224,14 +234,24 @@ export function subagentPromptMessages(
 	parentSessionId: string,
 	event: Pick<SubagentSessionCreatedPayload, "sessionId" | "prompt">,
 	prompt = event.prompt,
+	messageOrigins = false,
 ): SessionNotification[] {
-	return directedSubagentPromptMessages(parentSessionId, event, `ksp.${randomUUID()}`, `ksc.${randomUUID()}`, prompt)
+	return directedSubagentPromptMessages(
+		parentSessionId,
+		event,
+		`ksp.${randomUUID()}`,
+		`ksc.${randomUUID()}`,
+		prompt,
+		true,
+		messageOrigins,
+	)
 }
 
 /** Queue deliveries have no outgoing parent view or corresponding message id. */
 export function subagentQueuePromptMessages(
 	parentSessionId: string,
 	event: Pick<SubagentSessionCreatedPayload, "sessionId" | "prompt">,
+	messageOrigins = false,
 ): SessionNotification[] {
 	return directedSubagentPromptMessages(
 		parentSessionId,
@@ -240,6 +260,7 @@ export function subagentQueuePromptMessages(
 		`ksc.${randomUUID()}`,
 		event.prompt,
 		false,
+		messageOrigins,
 	)
 }
 
@@ -250,6 +271,7 @@ function directedSubagentPromptMessages(
 	childMessageId: string,
 	prompt = event.prompt,
 	includeParentMessage = true,
+	messageOrigins = false,
 ): SessionNotification[] {
 	const parentMessage: SessionNotification = {
 		sessionId: parentSessionId,
@@ -281,5 +303,9 @@ function directedSubagentPromptMessages(
 			content: { type: "text", text: prompt },
 		},
 	}
-	return includeParentMessage ? [parentMessage, childMessage, childChunk] : [childMessage, childChunk]
+	const messages = includeParentMessage ? [parentMessage, childMessage, childChunk] : [childMessage, childChunk]
+	return messages.map((message) => ({
+		...message,
+		update: withHarnessMessageSource(message.update, prompt, messageOrigins),
+	}))
 }

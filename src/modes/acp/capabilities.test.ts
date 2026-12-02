@@ -2,6 +2,7 @@ import { expect, it } from "vitest"
 import {
 	getClientOptedIntoArtifacts,
 	getClientOptedIntoMcpOAuthTurn,
+	getClientOptedIntoMessageOrigins,
 	getClientOptedIntoModelThinking,
 	getClientOptedIntoPRMonitoring,
 	getClientOptedIntoSessionMessages,
@@ -47,6 +48,17 @@ it.each([
 	{ flags: { backgroundRuns: true, sessionMessages: true }, allowed: true },
 ])("requires both session messages and background-run support: $flags", ({ flags, allowed }) => {
 	expect(getClientOptedIntoSessionMessages(flags ? { _meta: { "kimchi.dev": flags } } : undefined)).toBe(allowed)
+})
+
+it.each([
+	{ flags: undefined, allowed: false },
+	{ flags: {}, allowed: false },
+	{ flags: { messageOrigins: false }, allowed: false },
+	{ flags: { messageOrigins: 1 }, allowed: false },
+	{ flags: { messageOrigins: "true" }, allowed: false },
+	{ flags: { messageOrigins: true }, allowed: true },
+])("requires explicit boolean message-origin opt-in: $flags", ({ flags, allowed }) => {
+	expect(getClientOptedIntoMessageOrigins(flags ? { _meta: { "kimchi.dev": flags } } : undefined)).toBe(allowed)
 })
 
 it.each([

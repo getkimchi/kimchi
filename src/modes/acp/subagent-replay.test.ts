@@ -29,7 +29,7 @@ function capabilities(agent: KimchiAcpAgent, value: ClientCapabilities | undefin
 	Reflect.set(agent, "clientCapabilities", value)
 }
 
-function association(parentId: string, childId: string, status = "completed"): unknown {
+function association(parentId: string, childId: string, status = "completed", prompt?: string): unknown {
 	return {
 		type: "custom",
 		customType: "subagents:record",
@@ -40,7 +40,7 @@ function association(parentId: string, childId: string, status = "completed"): u
 			parentSessionId: parentId,
 			parentSessionFile: `/sessions/${parentId}.jsonl`,
 			toolCallId: `provider-spawn-${childId}`,
-			prompt: `Original delegated task for ${childId}`,
+			prompt: prompt ?? `Original delegated task for ${childId}`,
 			description: `Description for ${childId}`,
 			cwd: "/workspace/child",
 			visibility: "user",
@@ -242,6 +242,39 @@ describe("ACP parent-driven subagent replay", () => {
 			false,
 		)
 		expect(updates.slice(beforeResume).some((item) => item.update.sessionUpdate === "agent_message_chunk")).toBe(false)
+	})
+
+	it.each([false, true])("applies harness provenance to child replay only when opted in: %s", async (optedIn) => {
+		const reminder = "<system-reminder>\nAutomatic budget reminder.\n</system-reminder>"
+		const root = new ReplayFakeSession("parent")
+		root.entries = [association("parent", "child", "completed", reminder)]
+		const child = new ReplayFakeSession("child", "/workspace/child", "/sessions/parent.jsonl")
+		child.entries = [
+			{ type: "message", message: { role: "user", content: reminder, timestamp: 1 } },
+			{ type: "message", message: { role: "user", content: "A human follow-up", timestamp: 2 } },
+			...toolTurn(),
+		]
+		const clientCapabilities = {
+			subagents: {},
+			...(optedIn ? { _meta: { "kimchi.dev": { messageOrigins: true } } } : {}),
+		} as ClientCapabilities
+		const { agent, updates } = harness(root, () => child, clientCapabilities)
+
+		await agent.loadSession({ sessionId: "parent", cwd: "/workspace", mcpServers: [] })
+		await flush()
+
+		const expected = optedIn ? { "kimchi.dev": { messageSource: "harness" } } : undefined
+		const directed = updates.filter(
+			({ update }) => update.sessionUpdate === "session_message" || update.sessionUpdate === "session_message_chunk",
+		)
+		expect(directed).toHaveLength(3)
+		expect(directed.map(({ update }) => update._meta)).toEqual([expected, expected, expected])
+		const replayedUsers = updates.filter(
+			({ update }) => update.sessionUpdate === "user_message_chunk" && update.content.type === "text",
+		)
+		expect(replayedUsers).toHaveLength(2)
+		expect(replayedUsers[0]?.update._meta).toEqual(expected)
+		expect(replayedUsers[1]?.update._meta).toBeUndefined()
 	})
 
 	it("replays existing live children with stable text identity without reopening or replacing them", async () => {
