@@ -34,11 +34,23 @@ describe("bash parser", () => {
 		expect(source).toMatch(/from "\.\.\/\.\.\/update\/packaged-binary\.js"/)
 	})
 
-	it("withBashTree before init throws", async () => {
+	it("withBashTree before init returns null", async () => {
 		const { isBashParserReady, withBashTree } = await importFreshParser()
+		const use = vi.fn(() => true)
 
 		expect(isBashParserReady()).toBe(false)
-		expect(() => withBashTree("ls", () => undefined)).toThrow("bash parser used before initBashParser()")
+		expect(withBashTree("ls", use)).toBeNull()
+		expect(use).not.toHaveBeenCalled()
+	})
+
+	it("a command is not read-only before init", async () => {
+		// Not importFreshParser: taxonomy and parser must share one fresh module registry.
+		vi.resetModules()
+		const { isReadOnlyBashCommand } = await import("./taxonomy.js")
+		const { isBashParserReady } = await import("./bash-parser.js")
+
+		expect(isBashParserReady()).toBe(false)
+		expect(isReadOnlyBashCommand("ls")).toBe(false)
 	})
 
 	it("initBashParser twice loads the grammar once", async () => {
@@ -206,9 +218,18 @@ function expectRedirect(command: string, expected: Partial<Redirect> & { op: str
 }
 
 describe("parseBash model", () => {
-	it("throws before init", async () => {
+	it("returns null before init", async () => {
 		const fresh = await importFreshParser()
-		expect(() => fresh.parseBash("ls")).toThrow("bash parser used before initBashParser()")
+		expect(fresh.parseBash("ls")).toBeNull()
+	})
+
+	it("does not keep a null from before init once the parser is ready", async () => {
+		const fresh = await importFreshParser()
+		expect(fresh.parseBash("ls -la")).toBeNull()
+
+		await fresh.initBashParser()
+
+		expect(fresh.parseBash("ls -la")).not.toBeNull()
 	})
 
 	it.each(["", "   ", "# c"])("returns an empty model for %j", (command) => {

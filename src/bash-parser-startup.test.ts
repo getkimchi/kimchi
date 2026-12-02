@@ -32,12 +32,12 @@ describe("bash parser startup", () => {
 		vi.restoreAllMocks()
 	})
 
-	it("start then await resolves once init resolves", async () => {
+	it("start then wait resolves once init resolves", async () => {
 		mocks.initBashParser.mockResolvedValue(undefined)
-		const { awaitBashParserInit, startBashParserInit } = await loadCoordinator()
+		const { waitForBashParser, startBashParserInit } = await loadCoordinator()
 
 		startBashParserInit()
-		await expect(awaitBashParserInit()).resolves.toBeUndefined()
+		await expect(waitForBashParser()).resolves.toBeUndefined()
 
 		expect(mocks.initBashParser).toHaveBeenCalledTimes(1)
 	})
@@ -58,43 +58,57 @@ describe("bash parser startup", () => {
 		}
 	})
 
-	it("await after rejection prints the message and exits 1", async () => {
+	it("wait after rejection rejects with the init error without printing or exiting", async () => {
 		const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
 		const processExit = vi.spyOn(process, "exit").mockImplementation(() => undefined as never)
-		const { awaitBashParserInit, BashParserInitError, startBashParserInit } = await loadCoordinator()
+		const { waitForBashParser, BashParserInitError, startBashParserInit } = await loadCoordinator()
 		const error = new BashParserInitError("tree-sitter-bash.wasm", "file not found")
 		mocks.initBashParser.mockRejectedValue(error)
 
 		startBashParserInit()
 		await Promise.resolve()
-		await awaitBashParserInit()
+		await expect(waitForBashParser()).rejects.toBe(error)
+		// Every later run must see the same failure.
+		await expect(waitForBashParser()).rejects.toBe(error)
 
-		expect(consoleError).toHaveBeenCalledWith(error.message)
-		expect(processExit).toHaveBeenCalledWith(1)
+		expect(consoleError).not.toHaveBeenCalled()
+		expect(processExit).not.toHaveBeenCalled()
 	})
 
-	it("await without start starts init", async () => {
+	it("wait without start starts init", async () => {
 		mocks.initBashParser.mockResolvedValue(undefined)
-		const { awaitBashParserInit } = await loadCoordinator()
+		const { waitForBashParser } = await loadCoordinator()
 
-		await expect(awaitBashParserInit()).resolves.toBeUndefined()
+		await expect(waitForBashParser()).resolves.toBeUndefined()
 
 		expect(mocks.initBashParser).toHaveBeenCalledTimes(1)
 	})
 
-	it("cli.ts starts init after subcommand dispatch and awaits before main and runAcpMode", () => {
+	it("cli.ts starts init after subcommand dispatch and does not wait for it before main or runAcpMode", () => {
 		const source = readFileSync(resolve(__dirname, "cli.ts"), "utf-8")
 		const dispatchIndex = source.indexOf("dispatchSubcommand(originalArgs)")
 		const startIndex = source.indexOf("startBashParserInit()")
-		const awaitIndex = source.indexOf("awaitBashParserInit()")
 		const acpIndex = source.indexOf("await runAcpMode(")
 		// The session main call is the last one. The first one serves --help and --version.
 		const mainIndex = source.lastIndexOf("await main(")
 
 		expect(startIndex).toBeGreaterThan(dispatchIndex)
-		expect(awaitIndex).toBeGreaterThanOrEqual(0)
-		expect(awaitIndex).toBeLessThan(acpIndex)
+		expect(source).not.toContain("awaitBashParserInit")
+		expect(source).not.toContain("await waitForBashParser(")
+		expect(acpIndex).toBeGreaterThan(startIndex)
 		expect(mainIndex).toBeGreaterThan(startIndex)
-		expect(awaitIndex).toBeLessThan(mainIndex)
+	})
+
+	it("cli.ts puts the bash parser gate first in extensionFactories", () => {
+		const source = readFileSync(resolve(__dirname, "cli.ts"), "utf-8")
+		const listStart = source.indexOf("const extensionFactories = [")
+		const firstEntry = source
+			.slice(listStart + "const extensionFactories = [".length)
+			.split("\n")
+			.map((line) => line.trim())
+			.find((line) => line && !line.startsWith("//"))
+
+		expect(listStart).toBeGreaterThanOrEqual(0)
+		expect(firstEntry).toBe("bashParserGateExtension,")
 	})
 })

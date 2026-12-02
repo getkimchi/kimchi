@@ -110,3 +110,9 @@ These safe forms deliberately prompt. Do not weaken a deny rule to remove the pr
 A newline splits commands like `;`. A `#` inside a word is text, not a comment, so `echo x#; rm -rf src` still checks `rm`. Heredoc bodies are not split into commands. A `KEY=value;` segment with no command is still checked against the unsafe env list.
 
 In a compound command, read-only parts are auto-allowed only when the whole command has no hidden effects: unsafe env assignments (including a bare `KEY=value;` part) or expansions for programs with rules. Otherwise those parts prompt like any other part. Parts allowed by a rule stay allowed.
+
+## Parser loading
+
+The bash parser is a WASM module. Startup starts loading it and does not wait for it. The first agent run and the first `!` command wait until it is ready. A parse before the parser is ready is treated as unparseable, so it fails closed: no auto-allow, and hard blocks and deny rules over-match.
+
+If loading fails, startup still works. Each agent run stops with an error notice, and each `!` command fails with exit code 1. Both show the same message, which names the file and asks the user to reinstall kimchi. In print mode the message goes to stderr.

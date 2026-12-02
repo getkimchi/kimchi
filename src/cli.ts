@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url"
 import { AgentSession, type ExtensionAPI, parseArgs as parsePiArgs } from "@earendil-works/pi-coding-agent"
 import piWorkflowsExtension from "@kimchi-dev/kimchi-workflows/extension"
 import { resolveAuxiliaryFilesDir } from "./auxiliary-files/resolver.js"
-import { awaitBashParserInit, startBashParserInit } from "./bash-parser-startup.js"
+import { startBashParserInit } from "./bash-parser-startup.js"
 import {
 	applyDebugPromptsOptOut,
 	dropRetiredMultiModelArg,
@@ -86,6 +86,7 @@ import { bashBackgroundExtension } from "./extensions/bash-background/index.js"
 import { setBackgroundRunsPermitted } from "./extensions/bash-background/session-policy.js"
 import { coupleBashControlToolArg } from "./extensions/bash-background/tool-coupling.js"
 import bashHooksAdapterExtension from "./extensions/bash-hooks-adapter.js"
+import { bashParserGateExtension } from "./extensions/bash-parser-gate.js"
 import bashTimeoutGuidanceExtension from "./extensions/bash-timeout-guidance.js"
 import bashToolGuardExtension from "./extensions/bash-tool-guard.js"
 import behavioursExtension from "./extensions/behaviours/index.js"
@@ -941,6 +942,8 @@ async function cliMain(): Promise<void> {
 			// directly through RunAcpOptions, so it must not load this factory too.
 			const additionalSkillRoots = resolveAdditionalSkillPaths()
 			const extensionFactories = [
+				// First so later before_agent_start and user_bash handlers see a ready parser.
+				bashParserGateExtension,
 				// --additional-skill-paths roots, non-ACP only, and FIRST among
 				// skill-contributing factories: upstream's loader appends extension
 				// contributions after settings/native additionalSkillPaths, with
@@ -1155,7 +1158,6 @@ async function cliMain(): Promise<void> {
 				imagePayloadBudgetExtension,
 			]
 
-			await awaitBashParserInit()
 			if (IS_ACP_MODE) {
 				const { runAcpMode } = await import("./modes/acp/server.js")
 				await runAcpMode({

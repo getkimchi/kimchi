@@ -1,21 +1,16 @@
-import { BashParserInitError, initBashParser } from "./extensions/permissions/bash-parser.js"
+import { initBashParser } from "./extensions/permissions/bash-parser.js"
 
 let initPromise: Promise<void> | undefined
 
 export function startBashParserInit(): void {
 	if (initPromise) return
 	initPromise = initBashParser()
-	// The await path reports failures; this handles rejection before that path runs.
+	// The gate reports failures later; this handles a rejection before anyone waits.
 	void initPromise.catch(() => {})
 }
 
-export async function awaitBashParserInit(): Promise<void> {
+// Keeps the first promise, so every later wait after a failure gets the same error.
+export function waitForBashParser(): Promise<void> {
 	startBashParserInit()
-	try {
-		await initPromise
-	} catch (error) {
-		if (!(error instanceof BashParserInitError)) throw error
-		console.error(error.message)
-		process.exit(1)
-	}
+	return initPromise ?? Promise.resolve()
 }

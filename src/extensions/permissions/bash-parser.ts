@@ -114,7 +114,9 @@ function someNode(root: Node, predicate: (node: Node) => boolean): boolean {
 
 export function withBashTree<T>(command: string, use: (root: Node) => T): T | null {
 	const activeParser = parser
-	if (!activeParser) throw new Error("bash parser used before initBashParser()")
+	// Startup does not wait for the load. Callers treat null as unparseable,
+	// which fails closed.
+	if (!activeParser) return null
 	if (command.length > MAX_COMMAND_LENGTH) return null
 
 	const tree = activeParser.parse(command)
@@ -531,6 +533,8 @@ const PARSE_CACHE_SIZE = 32
 const parseCache = new Map<string, ParsedBash | null>()
 
 export function parseBash(command: string): ParsedBash | null {
+	// A null from before the load must not stay in the cache after it.
+	if (!parser) return null
 	const parsed = parseCache.has(command) ? (parseCache.get(command) ?? null) : parseBashUncached(command)
 	// Re-insert so the Map's insertion order is least recently used first.
 	parseCache.delete(command)
