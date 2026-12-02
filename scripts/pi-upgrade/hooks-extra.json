@@ -1,0 +1,19 @@
+{
+	"src/cli.ts": {
+		"AgentSession": ["prompt"]
+	},
+	"src/extensions/side-chat/harness.ts": {
+		"TuiAltScreen": ["getSelectionBounds", "getActiveSelectionText"],
+		"InteractiveMode": ["getMarkdownThemeWithSettings", "getRegisteredToolDefinition"]
+	},
+	"src/extensions/timestamps.ts": {
+		"UserMessageComponent": ["render"],
+		"AssistantMessageComponent": ["render"],
+		"ToolExecutionComponent": ["render"],
+		"BashExecutionComponent": ["render"],
+		"CustomMessageComponent": ["render"],
+		"CompactionSummaryMessageComponent": ["render"],
+		"BranchSummaryMessageComponent": ["render"],
+		"SkillInvocationMessageComponent": ["render"]
+	}
+}

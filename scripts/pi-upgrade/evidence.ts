@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { BumpResult } from "./bump.ts"
 import type { ClassifiedEntry } from "./changelog.ts"
+import type { ClassifiedHook } from "./hooks.ts"
 import type { LiveReport } from "./live/cli.ts"
 import { renderLive } from "./live/render.ts"
 import { changedSince, commitsBehindMaster, type SourceStamp, stampSource } from "./source.ts"
@@ -120,6 +121,10 @@ export function renderEvidence(outDir: string, repoRoot: string): { markdown: st
 	const changelog = readOpt<{ from: string; to: string; entries: ClassifiedEntry[]; pass: boolean }>(
 		join(outDir, "changelog.json"),
 	)
+	const hooks = readOpt<{ from: string; to: string; hooks: ClassifiedHook[]; problems: string[]; pass: boolean }>(
+		join(outDir, "hooks.json"),
+	)
+	const moved = hooks?.hooks.filter((h) => h.status !== "identical") ?? []
 	const candidate = readVerifyGroup(outDir, "candidate")
 	const baseline = readVerifyGroup(outDir, "baseline")
 	const live = readOpt<LiveReport>(join(outDir, "live", "live.json"))
@@ -143,6 +148,13 @@ export function renderEvidence(outDir: string, repoRoot: string): { markdown: st
 			"Pi changelog decided",
 			changelog ? changelog.pass : null,
 			changelog ? `${changelog.entries.length} entries ${changelog.from} → ${changelog.to}` : "not run",
+		],
+		[
+			"Patched Pi members decided",
+			hooks ? hooks.pass : null,
+			hooks
+				? `${moved.length} of ${hooks.hooks.length} changed ${hooks.from} → ${hooks.to}${hooks.problems.length > 0 ? `<br>${hooks.problems.join("<br>")}` : ""}`
+				: "not run",
 		],
 		[
 			"Patches rebased",
@@ -216,6 +228,18 @@ export function renderEvidence(outDir: string, repoRoot: string): { markdown: st
 		for (const e of changelog.entries)
 			out.push(
 				`| ${e.version} | ${e.section} | ${e.text.replaceAll("|", "\\|")} | ${e.policy?.decision ?? "**UNDECIDED**"} | ${e.problem ?? e.policy?.reason ?? ""} | ${e.policy?.provenBy ? `\`${e.policy.provenBy}\`` : ""} |`,
+			)
+		out.push("")
+	}
+
+	if (moved.length > 0) {
+		out.push("### Changed Pi members kimchi patches")
+		out.push("")
+		out.push("| Change | Member | Patched by | Decision | Why | Proven by |")
+		out.push("| --- | --- | --- | --- | --- | --- |")
+		for (const h of moved)
+			out.push(
+				`| ${h.status} | \`${h.className}.${h.member}\` | ${h.files.join("<br>")} | ${h.policy?.decision ?? "**UNDECIDED**"} | ${h.problem ?? h.policy?.reason ?? ""} | ${h.policy?.provenBy ? `\`${h.policy.provenBy}\`` : ""} |`,
 			)
 		out.push("")
 	}
