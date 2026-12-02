@@ -293,6 +293,16 @@ function maskQuotedShellText(command: string): string {
 			masked += " "
 			continue
 		}
+		// A word-start `#` begins a comment. Mask it so comment text cannot
+		// trigger the redirect or nohup fallbacks. Keep the newline.
+		if (char === "#" && (index === 0 || /[\s;&|()]/.test(command[index - 1]))) {
+			while (index < command.length && command[index] !== "\n") {
+				masked += " "
+				index++
+			}
+			if (index < command.length) masked += "\n"
+			continue
+		}
 		masked += char
 	}
 	return masked

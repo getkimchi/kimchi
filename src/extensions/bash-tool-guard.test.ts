@@ -901,3 +901,34 @@ describe("bashToolGuardExtension — stat-gated settings reads", () => {
 		expect(settingsReads.count).toBe(2)
 	})
 })
+
+describe("classifyBashCommand: comments in fallback checks", () => {
+	it("ignores redirect text inside a comment", () => {
+		expect(classifyBashCommand("(echo x) # > /tmp/f")).toBeNull()
+	})
+
+	it("ignores nohup text inside a comment", () => {
+		expect(classifyBashCommand("(sleep 5) # nohup this")).toBeNull()
+	})
+
+	it("still detects a real redirect before a comment", () => {
+		expect(classifyBashCommand("(echo x > /tmp/f) # note")?.category).toBe("write")
+	})
+
+	it("treats a hash inside a word as normal text", () => {
+		expect(classifyBashCommand("(echo a#b > /tmp/f)")?.category).toBe("write")
+	})
+
+	it("treats a quoted hash as normal text", () => {
+		expect(classifyBashCommand('(echo "#" > /tmp/f)')?.category).toBe("write")
+	})
+
+	// The mask must stop at the newline, or later lines would be hidden too.
+	it("ends a comment at the newline and still checks the next line", () => {
+		expect(classifyBashCommand("(sleep 5) # note\n(true; nohup sleep 5)")?.category).toBe("background")
+	})
+
+	it("detects a write on the line after a comment", () => {
+		expect(classifyBashCommand("(true) # note > /dev/null\nls > /tmp/out")?.category).toBe("write")
+	})
+})
