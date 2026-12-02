@@ -68,7 +68,7 @@
   },
   "pids_peak": {
    "limit": 21,
-   "budget_note": "peak helper concurrency (git pollers, tar+gzip archiver)"
+   "budget_note": "idle tree-sitter WASM compile threads plus peak helper concurrency (git pollers, tar+gzip archiver)"
   },
   "keylat_p95_ms": {
    "limit": 100.0,
