@@ -2025,7 +2025,7 @@ index 1724059..26432e1 100644
 +                    invalidate() {
 +                    }
 +                }
-+                this.loadedResourcesContainer.addChild(new SkillConflictsLine(summaryText, "[Skill conflicts]", warningLines, this.getStartupExpansionState()));
++                this.loadedResourcesContainer.addChild(new SkillConflictsLine(summaryText, "[Skill warnings]", warningLines, this.getStartupExpansionState()));
                  this.loadedResourcesContainer.addChild(new Spacer(1));
              }
              const promptDiagnostics = promptsResult.diagnostics;
