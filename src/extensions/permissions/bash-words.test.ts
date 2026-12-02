@@ -64,7 +64,7 @@ describe("cookWord cooking", () => {
 })
 
 describe("cookWord unknown values", () => {
-	it.each(["$x", "${x}", "${x:-y}", '"$x"', "$(x)", "`x`", String.raw`$'\x2d'`])("marks %s unknown", (source) => {
+	it.each(["$x", "${x}", "${x:-y}", '"$x"', "$(x)", "`x`"])("marks %s unknown", (source) => {
 		expect(cook(source)?.unknown).toBe(true)
 	})
 
@@ -90,6 +90,65 @@ describe("cookWord unknown values", () => {
 
 	it("decodes an ANSI-C tab", () => {
 		expect(cook(String.raw`$'a\tb'`)).toMatchObject({ text: "a\tb", unknown: false })
+	})
+})
+
+// Expected values were taken from bash 4.4 and 5.2.
+describe("cookWord ANSI-C escapes", () => {
+	it.each([
+		[String.raw`$'\x72m'`, "rm"],
+		[String.raw`$'r\x6d'`, "rm"],
+		[String.raw`$'\x2d'`, "-"],
+		[String.raw`$'\162m'`, "rm"],
+		[String.raw`$'\1234'`, "S4"],
+		[String.raw`$'\'\"\?\\'`, `'"?\\`],
+		[String.raw`$'\q'`, String.raw`\q`],
+		[String.raw`$'\x'`, String.raw`\x`],
+		[String.raw`$'\xZ'`, String.raw`\xZ`],
+		[String.raw`$'\u'`, String.raw`\u`],
+		[String.raw`$'\c'`, String.raw`\c`],
+	])("decodes %s to %j as a known value", (source, text) => {
+		expect(cook(source)).toMatchObject({ text, unknown: false, quoted: true })
+	})
+
+	it.each([
+		[String.raw`$'\u0072m'`, "rm"],
+		[String.raw`$'\U00000072m'`, "rm"],
+	])("decodes %s to %j but keeps it unknown, because bash 3.2 keeps it literal", (source, text) => {
+		expect(cook(source)).toMatchObject({ text, unknown: true })
+	})
+
+	it.each([
+		[String.raw`$'\a\b\e\E\f\r\v'`, "\u0007\b\u001b\u001b\f\r\v"],
+		[String.raw`$'\cA\c?'`, "\u0001\u007f"],
+		[String.raw`$'\x01'`, "\u0001"],
+	])("decodes control escapes in %s and marks them unknown", (source, text) => {
+		expect(cook(source)).toMatchObject({ text, unknown: true })
+	})
+
+	it.each([
+		String.raw`$'\xe9'`,
+		String.raw`$'\351'`,
+		String.raw`$'\u00e9'`,
+	])("marks the locale-dependent byte %s unknown", (source) => {
+		expect(cook(source)?.unknown).toBe(true)
+	})
+
+	it.each([
+		[String.raw`$'r\0m'`, "r"],
+		[String.raw`$'r\x00m'`, "r"],
+		[String.raw`$'r\c@m'`, "r"],
+	])("ends %s at the NUL byte like bash", (source, text) => {
+		expect(cook(source)).toMatchObject({ text })
+	})
+
+	it("ends only the ANSI-C part at a NUL byte in a concatenation", () => {
+		expect(cook(String.raw`$'r\0m'x`)).toMatchObject({ text: "rx" })
+	})
+
+	it("decodes an escaped program name in command position", () => {
+		expect(commandStage(String.raw`$'\x72m' -rf /`).words[0]).toMatchObject({ text: "rm", unknown: false })
+		expect(commandStage(String.raw`r$'\x6d' -rf /`).words[0]).toMatchObject({ text: "rm", unknown: false })
 	})
 
 	it("gives input process substitution a path and marker", () => {

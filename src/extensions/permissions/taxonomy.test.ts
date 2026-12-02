@@ -143,6 +143,13 @@ describe("isReadOnlyBashCommand", () => {
 		expect(isReadOnlyBashCommand("rg foo")).toBe(true)
 	})
 
+	it("reads an ANSI-C encoded program name the way bash does", () => {
+		expect(isReadOnlyBashCommand(String.raw`$'\x65cho' harmless`)).toBe(true)
+		expect(isReadOnlyBashCommand(String.raw`$'\x72m' foo.txt`)).toBe(false)
+		// bash 3.2 keeps `\u` literally, so the name is not certain.
+		expect(isReadOnlyBashCommand(String.raw`$'\u0065cho' harmless`)).toBe(false)
+	})
+
 	it("allows no-op and probe builtins", () => {
 		expect(isReadOnlyBashCommand("true")).toBe(true)
 		expect(isReadOnlyBashCommand("false")).toBe(true)
@@ -724,6 +731,41 @@ describe("isHardBlockedBash", () => {
 		expect(isHardBlockedBash(String.raw`\$"rm" -rf /`)).toBe(false)
 	})
 
+	// Bash decodes these names before it runs them.
+	it.each([
+		String.raw`$'\x72m' -rf /`,
+		String.raw`$'\162m' -rf /`,
+		String.raw`$'r\x6d' -rf /`,
+		String.raw`r$'\x6d' -rf /`,
+		String.raw`$'\u0072m' -rf /`,
+		String.raw`$'\U00000072m' -rf /`,
+		String.raw`$'\x73udo' -v`,
+		String.raw`$'\163\165\144\157' -v`,
+		String.raw`$'\x73hutdown' now`,
+		String.raw`$'\x64d' if=/dev/zero of=/dev/disk0`,
+		String.raw`ls && $'\x72m' -rf /`,
+		String.raw`echo "$($'\x72m' -rf /)"`,
+	])("blocks the ANSI-C encoded command %s", (command) => {
+		expect(isHardBlockedBash(command)).toBe(true)
+	})
+
+	// `$((...))` is refused by the parser, so these use the raw-text fallback.
+	it.each([
+		String.raw`$'\x72m' -rf / $((1))`,
+		String.raw`$'\x73udo' id $((1))`,
+		String.raw`$'\163udo' id $((1))`,
+	])("blocks the ANSI-C encoded command %s when the parse fails", (command) => {
+		expect(isHardBlockedBash(command)).toBe(true)
+	})
+
+	it.each([
+		String.raw`$'\x65cho' harmless`,
+		String.raw`$'\x72m' foo.txt`,
+		String.raw`$'\x72m' -rf ./build $((1))`,
+	])("does not block the harmless ANSI-C encoded command %s", (command) => {
+		expect(isHardBlockedBash(command)).toBe(false)
+	})
+
 	it("blocks recursive rm of root-adjacent paths across flag syntaxes", () => {
 		expect(isHardBlockedBash("rm -rf /")).toBe(true)
 		expect(isHardBlockedBash("rm -fr /")).toBe(true)
@@ -945,6 +987,13 @@ describe("bashSegmentForms", () => {
 		expect(bashSegmentForms("cat <<EOF\nhi\nEOF")).toEqual(["cat EOF hi EOF"])
 		expect(bashSegmentForms("echo hello >&-")).toEqual(["echo hello"])
 		expect(bashSegmentForms("git pull && echo 'done' > progress.txt")).toEqual(["git pull", "echo done"])
+	})
+
+	it("decodes ANSI-C quotes so deny rules match", () => {
+		expect(bashSegmentForms(String.raw`$'\x67it' push`)).toEqual(["git push"])
+		expect(bashSegmentForms(String.raw`ls | g$'\151't push`)).toEqual(["ls", "git push"])
+		expect(bashSegmentForms(String.raw`$'\u0067it' push`)).toEqual(["git push"])
+		expect(bashSegmentForms(String.raw`$'\x67it' push $((1))`)).toEqual(["git push", "1"])
 	})
 
 	it("decodes locale quotes so deny rules match", () => {

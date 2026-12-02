@@ -47,6 +47,8 @@ Kimchi refuses some syntax that bash runs. Examples are `$((…))`, `$[…]`, `!
 
 The grammar leaves some substitutions as plain text, although bash runs them: backticks and `<(…)`/`>(…)` inside a `${X:-…}` operator word, and backticks inside an unquoted heredoc body. The checker refuses these words, so the parse fails and the fallback above applies. A heredoc with a quoted delimiter (`<<'EOF'`, `<<"EOF"`, `<<\EOF`) is literal text, and its body is not checked for commands.
 
+ANSI-C strings (`$'…'`) are decoded the way bash 4.2+ decodes them, including `\xHH`, `\nnn`, `\uHHHH`, `\UHHHHHHHH` and `\cX`, so `$'\x72m' -rf /` is hard-blocked as `rm`. A NUL ends the string. A `\u` or `\U` escape, a byte above 0x7f and a control character make the word an unknown value, because bash 3.2 and the locale can change them. The raw-text fallback decodes these strings too.
+
 Bash can change argument tokens before a program runs. Segments for Git, kubectl and registry tools with argument rules are rejected when they contain:
 
 - parameter expansion, quoted or unquoted, except inside single quotes;

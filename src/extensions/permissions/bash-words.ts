@@ -141,26 +141,95 @@ function cookStringContent(text: string): string {
 	return cooked
 }
 
+const ANSI_SIMPLE_ESCAPES: Record<string, string> = {
+	a: "\u0007",
+	b: "\b",
+	e: "\u001b",
+	E: "\u001b",
+	f: "\f",
+	n: "\n",
+	r: "\r",
+	t: "\t",
+	v: "\v",
+	"\\": "\\",
+	"'": "'",
+	'"': '"',
+	"?": "?",
+}
+
+// Digit count limits match bash: \nnn, \xHH, \uHHHH, \UHHHHHHHH.
+const ANSI_NUMERIC_ESCAPES: Record<string, { digits: RegExp; radix: number; versioned: boolean }> = {
+	x: { digits: /^[0-9A-Fa-f]{1,2}/, radix: 16, versioned: false },
+	u: { digits: /^[0-9A-Fa-f]{1,4}/, radix: 16, versioned: true },
+	U: { digits: /^[0-9A-Fa-f]{1,8}/, radix: 16, versioned: true },
+}
+
+function isControl(char: string): boolean {
+	return char < " " || char === "\u007f"
+}
+
+/**
+ * Decode the content of a `$'...'` string the way bash 4.2+ does. `unknown`
+ * is set when the result depends on the bash version or locale: bash 3.2 keeps
+ * `\u` literally, and bytes above 0x7f depend on the locale. Control
+ * characters are unknown too, except an escaped newline or tab. The text is
+ * still the best guess, so deny rules and hard blocks can match it.
+ */
+export function decodeAnsiC(content: string): { text: string; unknown: boolean } {
+	let text = ""
+	let unknown = false
+	// Bash ends the string at the first NUL byte.
+	const append = (code: number, versioned: boolean): boolean => {
+		if (code === 0) return false
+		const char = String.fromCodePoint(Math.min(code, 0x10ffff))
+		if (code > 0x7f || versioned || isControl(char)) unknown = true
+		text += char
+		return true
+	}
+
+	for (let i = 0; i < content.length; i++) {
+		const char = content[i]
+		if (char !== "\\" || i + 1 >= content.length) {
+			if (isControl(char)) unknown = true
+			text += char
+			continue
+		}
+		const next = content[++i]
+		const simple = ANSI_SIMPLE_ESCAPES[next]
+		if (simple !== undefined) {
+			if (isControl(simple) && simple !== "\n" && simple !== "\t") unknown = true
+			text += simple
+			continue
+		}
+		const octal = /^[0-7]{1,3}/.exec(content.slice(i))
+		if (octal) {
+			i += octal[0].length - 1
+			if (!append(Number.parseInt(octal[0], 8) & 0xff, false)) break
+			continue
+		}
+		const numeric = ANSI_NUMERIC_ESCAPES[next]
+		const digits = numeric?.digits.exec(content.slice(i + 1))
+		if (numeric && digits) {
+			i += digits[0].length
+			if (!append(Number.parseInt(digits[0], numeric.radix), numeric.versioned)) break
+			continue
+		}
+		if (next === "c" && i + 1 < content.length) {
+			const control = content[++i]
+			if (control > "\u007f") unknown = true
+			if (!append(control === "?" ? 0x7f : control.toUpperCase().charCodeAt(0) & 0x1f, false)) break
+			continue
+		}
+		// Bash keeps an unknown escape, and a numeric escape without digits, as typed.
+		text += `\\${next}`
+	}
+	return { text, unknown }
+}
+
 function cookAnsi(text: string): Word {
 	const word = emptyWord()
 	word.quoted = true
-	const content = text.startsWith("$'") ? text.slice(2, -1) : text.slice(1, -1)
-	for (let i = 0; i < content.length; i++) {
-		const char = content[i]
-		if (char === "\\" && i + 1 < content.length) {
-			const next = content[++i]
-			if (next === "n") word.text += "\n"
-			else if (next === "t") word.text += "\t"
-			else if (next === "\\" || next === "'") word.text += next
-			else {
-				word.unknown = true
-				word.text += next
-			}
-			continue
-		}
-		if (char < " " || char === "\u007f") word.unknown = true
-		word.text += char
-	}
+	Object.assign(word, decodeAnsiC(text.startsWith("$'") ? text.slice(2, -1) : text.slice(1, -1)))
 	return word
 }
 

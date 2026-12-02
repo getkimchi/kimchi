@@ -1,6 +1,6 @@
 import type { ParsedBash, Redirect, Stage, Word } from "./bash-model.js"
 import { MAX_NESTING_DEPTH, parseBash } from "./bash-parser.js"
-import { emptyWord } from "./bash-words.js"
+import { decodeAnsiC, emptyWord } from "./bash-words.js"
 import { evaluateWords, hasLongOption, specHasRules } from "./read-only-programs/args.js"
 import {
 	getProgramSpec,
@@ -529,7 +529,9 @@ export function isHardBlockedBash(command: string): boolean {
 
 	const parsed = parseBash(command)
 	if (!parsed) {
-		if (HARD_BLOCK_PROGRAM_PATTERN.test(command)) return true
+		if (HARD_BLOCK_PROGRAM_PATTERN.test(command) || HARD_BLOCK_PROGRAM_PATTERN.test(decodeAnsiCQuotes(command))) {
+			return true
+		}
 		return looseCommandTokens(command).some((tokens) => isHardBlockedSegment({ ...emptySegment(), tokens }))
 	}
 	return isHardBlockedParsed(parsed)
@@ -538,26 +540,33 @@ export function isHardBlockedBash(command: string): boolean {
 const LOOSE_SEPARATOR = /\|\|?|&&?|;|\n|\$\(|`|[<>]\(|[(){}]/
 const LOOSE_KEYWORDS = new Set(["!", "if", "then", "else", "elif", "while", "until", "do", "time", "exec"])
 
+// `$'\x72m'` is `rm` to bash, so the raw text must be decoded before matching.
+function decodeAnsiCQuotes(command: string): string {
+	return command.replace(/\$'((?:[^'\\]|\\[\s\S])*)'/g, (_quote, content: string) => decodeAnsiC(content).text)
+}
+
 // Kimchi refuses some syntax that bash runs, so a failed parse must not hide
 // commands from deny rules and hard blocks. This split over-matches on purpose:
 // each fragment is checked as if it were a command.
 function looseCommandTokens(command: string): string[][] {
-	return command.split(LOOSE_SEPARATOR).flatMap((fragment) => {
-		const tokens = fragment
-			.replace(/\\\n/g, "")
-			.replace(/["'\\]/g, "")
-			.split(/\s+/)
-			.filter((token) => token.length > 0)
-		let start = 0
-		while (
-			start < tokens.length &&
-			(LOOSE_KEYWORDS.has(tokens[start]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[start]))
-		) {
-			start++
-		}
-		const rest = tokens.slice(start)
-		return rest.length > 0 ? [rest] : []
-	})
+	return decodeAnsiCQuotes(command)
+		.split(LOOSE_SEPARATOR)
+		.flatMap((fragment) => {
+			const tokens = fragment
+				.replace(/\\\n/g, "")
+				.replace(/["'\\]/g, "")
+				.split(/\s+/)
+				.filter((token) => token.length > 0)
+			let start = 0
+			while (
+				start < tokens.length &&
+				(LOOSE_KEYWORDS.has(tokens[start]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[start]))
+			) {
+				start++
+			}
+			const rest = tokens.slice(start)
+			return rest.length > 0 ? [rest] : []
+		})
 }
 
 /**
