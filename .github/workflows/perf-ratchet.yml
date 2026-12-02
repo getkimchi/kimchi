@@ -16,13 +16,17 @@ jobs:
   ratchet:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # The third-party PR action runs in this job, so it gets no actions: write.
+    # The start-ci job below dispatches CI instead.
     permissions:
       # Push perf/budget-ratchet, and delete it when the PR is closed.
       contents: write
       # Open, update, label, comment on and close the ratchet PR.
       pull-requests: write
-      # Read nightly perf-gate runs and their artifacts, and dispatch CI on the PR.
-      actions: write
+      # Read nightly perf-gate runs and their artifacts.
+      actions: read
+    outputs:
+      pr-operation: ${{ steps.cpr.outputs.pull-request-operation }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -113,11 +117,22 @@ jobs:
           gh pr close "$pr" --delete-branch --comment "$body"
           echo "Closed stale ratchet PR #$pr." >> "$GITHUB_STEP_SUMMARY"
 
+  # PRs opened with GITHUB_TOKEN do not start pull_request workflows, so CI is
+  # dispatched on the branch. Only this job holds actions: write, and it runs
+  # no third-party code.
+  start-ci:
+    needs: ratchet
+    if: needs.ratchet.outputs.pr-operation == 'created' || needs.ratchet.outputs.pr-operation == 'updated'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
       - name: Start CI on the PR
-        if: steps.cpr.outputs.pull-request-operation == 'created' || steps.cpr.outputs.pull-request-operation == 'updated'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          # PRs opened with GITHUB_TOKEN do not start pull_request workflows.
+          set -euo pipefail
           gh workflow run ci.yml --ref perf/budget-ratchet
           gh workflow run perf-gate.yml --ref perf/budget-ratchet

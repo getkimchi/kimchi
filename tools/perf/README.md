@@ -174,6 +174,10 @@ numbers are no longer proven, for example because `budgets.json`
 changed and reset the window. The next week that can lower a budget
 opens a fresh PR.
 
+A PR opened with `GITHUB_TOKEN` does not start CI by itself. A second
+job, `start-ci`, starts `ci.yml` and `perf-gate.yml` on the branch. Only
+that job may write to Actions, and it runs no third-party action.
+
 The rule, in 3 lines:
 
 - A night counts only if it is valid (same runner, counter tier and CPU model, measured on a commit that includes the latest `budgets.json` change, has every rep of every scenario with unique IDs, and every ratcheted metric is positive and finite); fewer than 5 valid nights skips the week.

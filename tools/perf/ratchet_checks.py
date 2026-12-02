@@ -1399,6 +1399,89 @@ class RepoChecks(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# WorkflowChecks: token scopes in perf-ratchet.yml
+# ---------------------------------------------------------------------------
+
+_WORKFLOW_PATH = os.path.join(_REPO_ROOT, ".github", "workflows", "perf-ratchet.yml")
+
+
+def _workflow_jobs(text: str) -> dict[str, list[str]]:
+    """Split a workflow into {job id: its lines}.
+
+    The runner has no YAML parser, so this reads the fixed layout of
+    perf-ratchet.yml: job ids sit at two spaces under a top-level "jobs:".
+    """
+    jobs: dict[str, list[str]] = {}
+    current = None
+    in_jobs = False
+    for line in text.splitlines():
+        if line and not line[0].isspace():
+            in_jobs = line.rstrip() == "jobs:"
+            current = None
+            continue
+        if in_jobs and line.startswith("  ") and not line.startswith("   ") \
+                and line.rstrip().endswith(":") and not line.lstrip().startswith("#"):
+            current = line.strip()[:-1]
+            jobs[current] = []
+        elif current is not None:
+            jobs[current].append(line.strip())
+    return jobs
+
+
+class WorkflowChecks(unittest.TestCase):
+    """The third-party PR action must not run in a job that has actions: write."""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(_WORKFLOW_PATH, encoding="utf-8") as f:
+            cls.jobs = _workflow_jobs(f.read())
+
+    def _job_with(self, needle: str) -> str:
+        found = [name for name, lines in self.jobs.items()
+                 if any(needle in line for line in lines)]
+        self.assertEqual(len(found), 1, f"want one job with {needle!r}, got {found}")
+        return found[0]
+
+    def test_parser_finds_both_jobs(self):
+        self.assertEqual(sorted(self.jobs), ["ratchet", "start-ci"])
+
+    def test_pr_action_job_cannot_write_actions(self):
+        lines = self.jobs[self._job_with("peter-evans/create-pull-request@")]
+        self.assertIn("actions: read", lines)
+        self.assertNotIn("actions: write", lines)
+
+    def test_dispatch_job_runs_no_actions(self):
+        name = self._job_with("gh workflow run")
+        lines = self.jobs[name]
+        self.assertIn("actions: write", lines)
+        self.assertEqual([l for l in lines if l.startswith(("uses:", "- uses:"))], [])
+        self.assertIn("needs: ratchet", lines)
+
+    def test_only_dispatch_job_writes_actions(self):
+        writers = [name for name, lines in self.jobs.items() if "actions: write" in lines]
+        self.assertEqual(writers, [self._job_with("gh workflow run")])
+
+    def test_parser_on_fixture(self):
+        text = (
+            "name: x\n"
+            "jobs:\n"
+            "  # a comment\n"
+            "  a:\n"
+            "    permissions:\n"
+            "      actions: read\n"
+            "  b:\n"
+            "    steps:\n"
+            "      - uses: foo/bar@abc\n"
+            "env:\n"
+            "  c:\n"
+        )
+        self.assertEqual(_workflow_jobs(text), {
+            "a": ["permissions:", "actions: read"],
+            "b": ["steps:", "- uses: foo/bar@abc"],
+        })
+
+
+# ---------------------------------------------------------------------------
 # StalePrChecks: pick_stale_pr logic and CLI
 # ---------------------------------------------------------------------------
 
