@@ -156,6 +156,10 @@ Open a raw SSH shell into a workspace. This bypasses the PTY overlay and gives y
 2. Propagates saved git credentials if available.
 3. Hands off your TTY to an `ssh` process connected to the sandbox.
 
+- Kimchi pauses its own screen while ssh runs. When you leave ssh, Kimchi restores its screen. In fullscreen mode you get the fullscreen view back. In regular mode the chat transcript stays in the scrollback.
+- `/terminal` works only in the interactive TUI. In ACP, print, json and rpc modes it refuses with `/terminal needs the interactive terminal.`
+- If the installed pi version is not compatible, it refuses and lists the missing members.
+
 When you exit the SSH session (`exit` or Ctrl-D), you return to kimchi.
 
 **Examples:**
