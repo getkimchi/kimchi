@@ -94,8 +94,14 @@ With consent, the review worker supplies a scoped approval fact to the ordinary
 classifier: dependency installation from that reviewer's assigned worktree and
 its ordinary cache/toolchain effects are already user-approved. The classifier
 must identify the semantic operation and its scope; there is no command-name or
-package-manager matching. Deny rules, hard blocks, independent risks, and
-out-of-scope effects still apply. Without consent, classification, prompts, and
+package-manager matching. Whenever a classifier verdict relies on consent,
+including in auto mode, a deterministic backstop also requires a single shell
+command without directory changes, substitutions, redirections, leading
+environment assignments, or explicit paths outside the reviewer's worktree.
+Consent-backed calls that fail this check retain the ordinary prompt or
+headless block. Safe verdicts that do not rely on consent keep the ordinary
+mode behavior. Deny rules, hard blocks, independent risks, and out-of-scope
+effects still apply. Without consent, classification, prompts, and
 fail-closed headless behavior are unchanged. Static reviews never carry consent.
 Orchestrator, lens, and follow-up prompts state `dependency installation:
 allowed` or `dependency installation: not allowed`.
@@ -162,7 +168,11 @@ kimchi -p --review --allow-install '/review working-tree --lens spec'
 ```
 
 On a static decision the install flag has no effect and produces a one-line
-notice. No additional prompt is introduced for implied trust.
+notice. No additional prompt is introduced for implied trust. Like
+`--trust-change`, this is a process-level option: if an interactive process runs
+multiple `/review` commands, the flag applies to each of them. These parsed flags
+are not written to session logs or replayed by resuming in a new process;
+interactively selected install consent still belongs only to its one review.
 
 A `review-manifest/v1` run is different: its caller supplies the outer execution
 boundary and owns change trust. It executes with ordinary subagent tools and no

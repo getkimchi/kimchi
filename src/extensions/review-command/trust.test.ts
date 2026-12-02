@@ -294,10 +294,6 @@ describe("static review notices", () => {
 				"Plan mode is on, so this is a static review: reviewers read the code but won't run builds, tests or reproductions. Leave plan mode to run them.",
 		},
 		{
-			basis: "plain-headless-default",
-			message: "Static review: no repository code will be run. Pass --trust-change to allow builds and tests.",
-		},
-		{
 			basis: "prompt-unavailable",
 			message:
 				"Static review: the trust prompt could not be shown, so no repository code will be run. Retry in an interactive session to allow builds and tests.",
@@ -321,13 +317,13 @@ describe("static review notices", () => {
 			ctx,
 			{
 				execution: "static",
-				basis: "plain-headless-default",
+				basis: "project-untrusted",
 			},
 			true,
 		)
 
 		expect(error).toHaveBeenCalledExactlyOnceWith(
-			"Static review: no repository code will be run. Pass --trust-change to allow builds and tests.",
+			"Static review: the project is not trusted, so no repository code will be run. Pass --trust-change to allow builds and tests.",
 		)
 		expect(log).not.toHaveBeenCalled()
 	})

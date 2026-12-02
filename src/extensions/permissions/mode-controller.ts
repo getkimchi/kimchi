@@ -22,18 +22,38 @@ export interface InitialPermissionModeResolution {
 	explicit: boolean
 }
 
-const initialPermissionModes = new Map<string, InitialPermissionModeResolution>()
+export interface InitialPermissionModeRegistration {
+	sessionId: string
+	resolution: InitialPermissionModeResolution
+}
 
-export function recordInitialPermissionMode(sessionId: string, resolution: InitialPermissionModeResolution): void {
-	initialPermissionModes.set(sessionId, resolution)
+// MULTI-OWNER slots: concurrent same-id attaches must not displace or evict
+// each other's records. Registrations push; removals require the exact object.
+const initialPermissionModes = new Map<string, InitialPermissionModeRegistration[]>()
+
+export function recordInitialPermissionMode(
+	sessionId: string,
+	resolution: InitialPermissionModeResolution,
+): InitialPermissionModeRegistration {
+	const registration = { sessionId, resolution }
+	const registrations = initialPermissionModes.get(sessionId) ?? []
+	registrations.push(registration)
+	initialPermissionModes.set(sessionId, registrations)
+	return registration
 }
 
 export function getInitialPermissionMode(sessionId: string): InitialPermissionModeResolution | undefined {
-	return initialPermissionModes.get(sessionId)
+	const registrations = initialPermissionModes.get(sessionId)
+	return registrations?.[registrations.length - 1]?.resolution
 }
 
-export function clearInitialPermissionMode(sessionId: string): void {
-	initialPermissionModes.delete(sessionId)
+export function clearInitialPermissionMode(sessionId: string, expected: InitialPermissionModeRegistration): void {
+	const registrations = initialPermissionModes.get(sessionId)
+	if (!registrations) return
+	const index = registrations.lastIndexOf(expected)
+	if (index < 0) return
+	registrations.splice(index, 1)
+	if (registrations.length === 0) initialPermissionModes.delete(sessionId)
 }
 
 /**

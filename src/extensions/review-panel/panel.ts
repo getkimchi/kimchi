@@ -1215,7 +1215,10 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 	const selection = resolveReviewPanel(panelArgs, options.concurrency === undefined ? readReviewResources() : undefined)
 	const target = await ensureReviewDiff(options.target, options.signal)
 	await createEmptyFinalCheckpoint(reviewPanelPaths(outputDir).findingsPath)
-	await ReviewPanelStateStore.create(createInitialPanelState(target, selection, panelArgs, outputDir), outputDir)
+	await ReviewPanelStateStore.create(
+		createInitialPanelState(target, selection, panelArgs, outputDir, options),
+		outputDir,
+	)
 	let phase: ReviewPanelPhase = "setup"
 	const store = await ReviewPanelStateStore.load(outputDir, (state) => options.onProgress?.(progressFor(state, phase)))
 	const usage = new ReviewPanelUsageBuffer(options.onChildUsage, options.parentToolCallId, options.onUsageDropped)
@@ -1364,6 +1367,8 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 	})
 	await recoverReviewWorktrees({ rootDir: options.rootDir, olderThanMs: 0, signal: options.signal })
 	const usage = new ReviewPanelUsageBuffer(options.onChildUsage, options.parentToolCallId, options.onUsageDropped)
+	const permissionMode = store.state.permissionMode
+	const allowInstall = options.execute === true && store.state.allowInstall === true
 	let runner: ReviewRunner | undefined
 	try {
 		const finalReusable =
@@ -1384,6 +1389,8 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 				outputDir,
 				concurrency: 1,
 				execute: options.execute,
+				permissionMode,
+				allowInstall,
 				rootDir: options.rootDir,
 				signal: options.signal,
 				spawnAgent: options.spawnAgent,
@@ -1412,7 +1419,7 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 				usage,
 				agent: options.agent,
 				execute: options.execute === true,
-				allowInstall: false,
+				allowInstall,
 				deadline,
 				headroomMs,
 				signal: options.signal,

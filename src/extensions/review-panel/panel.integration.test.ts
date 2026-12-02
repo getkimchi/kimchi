@@ -1514,6 +1514,8 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		const requestCount = requests.length
 		const resumeDurations: Array<number | undefined> = []
 		let resumePrompt = ""
+		let resumePermissionMode: unknown
+		let resumeUserApprovals: unknown
 		const resumed = await wrapUpReviewPanel({
 			ctx,
 			pi: createExtensionApi().api,
@@ -1523,6 +1525,8 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			spawnAgent: ({ ctx: parent, type, prompt, options }) => {
 				resumeDurations.push(options.maxDuration)
 				resumePrompt = prompt
+				resumePermissionMode = options.permissionMode
+				resumeUserApprovals = options.userApprovals
 				return runAgent(parent, type, prompt, options)
 			},
 		})
@@ -1545,6 +1549,8 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		const orchestration = await readReviewOrchestrationState(outputDir)
 		expect(orchestration?.orchestrator.sessionFile).toBe(sessionFile)
 		expect(resumeDurations).toEqual([0])
+		expect(resumePermissionMode).toBeUndefined()
+		expect(resumeUserApprovals).toBeUndefined()
 		expect((await readReviewAgentMetrics(outputDir)).filter((metric) => metric.role === "orchestrator")).toHaveLength(2)
 	})
 
@@ -1637,6 +1643,46 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(waits.at(-1)).toMatchObject({ done: true, pending: [] })
 		expect(resumed.findings).toHaveLength(2)
 		expect(resumed.state.reconciliation.status, resumed.state.reconciliation.reason).toBe("reconciled")
+	})
+
+	it("restores review-scoped install consent and permission mode during crash wrap-up", async () => {
+		const { ctx } = await scriptedContext(defaultScript)
+		await runReviewPanel(
+			runOptions(ctx, await target(), { lenses: ["spec"], permissionMode: "default", allowInstall: true }),
+		)
+		const store = await ReviewPanelStateStore.load(outputDir)
+		await store.update((state) => {
+			state.reconciliation = {
+				status: "fallback",
+				reason: "Deterministic fallback checkpoint; semantic reconciliation is pending.",
+			}
+		})
+		await store.close()
+		let resumePermissionMode: unknown
+		let resumeUserApprovals: unknown
+		let resumePrompt = ""
+
+		await wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "resume-worktrees"),
+			execute: true,
+			spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+				resumePermissionMode = options.permissionMode
+				resumeUserApprovals = options.userApprovals
+				resumePrompt = prompt
+				return runAgent(parent, type, prompt, options)
+			},
+		})
+
+		expect(resumePermissionMode).toEqual({ mode: "default", source: "runtime", initiatedBy: "system" })
+		expect(resumeUserApprovals).toEqual([
+			expect.stringContaining("The user explicitly approved dependency installation for this review"),
+		])
+		expect(resumePrompt).toContain("dependency installation: allowed")
+		const persisted = JSON.parse(readFileSync(reviewPanelPaths(outputDir).statePath, "utf8"))
+		expect(persisted).toMatchObject({ permissionMode: "default", allowInstall: true })
 	})
 
 	it("resumes turn-limited lenses and follow-ups for submission-only wrap-up", async () => {

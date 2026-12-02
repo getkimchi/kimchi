@@ -7,11 +7,15 @@ import { PARENT_SESSION_ID_ENV_KEY } from "../agents/manager/constants.js"
 import type { LoadedConfig } from "./config.js"
 import { PERMISSION_MODE_SESSION_ENTRY_TYPE } from "./mode.js"
 import {
+	clearInitialPermissionMode,
 	clearPermissionModeEnv,
 	createSessionPermissionFlagController,
+	getInitialPermissionMode,
 	getPermissionMode,
 	getPersistedPermissionMode,
+	type InitialPermissionModeResolution,
 	persistPermissionModeIfChanged,
+	recordInitialPermissionMode,
 	resolveInitialPermissionMode,
 	resolveInitialPermissionModeDetailed,
 	setPermissionMode,
@@ -57,6 +61,28 @@ function makeSessionManager(modes: PermissionMode[]) {
 		getEntries: () => makeEntries(modes),
 	}
 }
+
+describe("initial permission mode registrations", () => {
+	it("removes only the owner's registration when concurrent attaches share a session id", () => {
+		const sessionId = "shared-initial-mode"
+		const resolution = (mode: PermissionMode): InitialPermissionModeResolution => ({
+			state: { mode, source: "flag", initiatedBy: "user" },
+			requested: mode,
+			explicit: true,
+		})
+		const firstResolution = resolution("default")
+		const liveResolution = resolution("auto")
+		const staleOwner = recordInitialPermissionMode(sessionId, firstResolution)
+		const liveOwner = recordInitialPermissionMode(sessionId, liveResolution)
+		expect(getInitialPermissionMode(sessionId)).toEqual(liveResolution)
+
+		clearInitialPermissionMode(sessionId, staleOwner)
+
+		expect(getInitialPermissionMode(sessionId)).toEqual(liveResolution)
+		clearInitialPermissionMode(sessionId, liveOwner)
+		expect(getInitialPermissionMode(sessionId)).toBeUndefined()
+	})
+})
 
 describe("getPersistedPermissionMode", () => {
 	it("returns undefined when no permission_mode entries exist", () => {

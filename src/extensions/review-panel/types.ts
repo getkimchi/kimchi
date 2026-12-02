@@ -100,6 +100,10 @@ export interface ReviewPanelRunState {
 	scope: ResolvedReviewScope
 	contextDir: string
 	outputDir: string
+	/** Review-scoped worker override captured at panel creation; absent means inherited/caller-owned. */
+	permissionMode?: "auto" | "default"
+	/** Normalized install consent from the original panel run. Optional for pre-existing v1 state. */
+	allowInstall?: boolean
 	panel: ReviewPanelArguments & {
 		resolved: Array<{
 			id: ReviewLensId
