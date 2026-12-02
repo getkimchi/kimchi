@@ -53,6 +53,7 @@ IDLE_WORK = 1.35
 IDLE_READS = 1.25  # pass-phase shifts whole passes in/out of the window:
                    # measured same-SHA spread 8.4% (x3), vs 0.03% for session bytes
 # The ratchet requires exactly this many reps per scenario on a nightly run.
+# perf-gate.yml relies on the --reps default, so keep the two in step.
 NIGHTLY_REPS = 2
 
 # Per-metric minimum ratchet step (fraction of budget). Read by the ratchet
@@ -706,7 +707,7 @@ def main():
             budgets[sc] = {m: {"limit": budget_limit(sc, m, v),
                                "budget_note": EXTRACTORS[sc][m][2]}
                           for m, v in metrics.items()}
-        with open(args.budgets, "w") as f:
+        with open(args.budgets, "w", encoding="utf-8") as f:
             f.write(dump_budgets(budgets))
         print(f"[gate] calibrated budgets written to {args.budgets}")
         return

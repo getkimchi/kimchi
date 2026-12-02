@@ -107,6 +107,8 @@ jobs:
           if [ "$CALIBRATE" = "true" ]; then
             pnpm run perf:budgets --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION"
           else
+            # No --reps: the ratchet requires exactly gate.py's NIGHTLY_REPS
+            # reps per scenario on a nightly run.
             pnpm run perf:gate --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION"
           fi
 

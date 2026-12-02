@@ -39,17 +39,15 @@ jobs:
       - name: Collect nightly runs
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/artifacts"
           gh run list --workflow perf-gate.yml --event schedule --branch master \
             --created ">=$(date -u -d '7 days ago' +%FT%TZ)" \
             --json databaseId,headSha,createdAt,url --limit 20 > "$RUNNER_TEMP/runs.json"
           jq '[.[] | {run_id: (.databaseId | tostring), head_sha: .headSha, created_at: .createdAt, url: .url}]' \
             "$RUNNER_TEMP/runs.json" > "$RUNNER_TEMP/index.json"
-          for id in $(jq -r '.[].run_id' "$RUNNER_TEMP/index.json"); do
-            gh run download "$id" -n perf-gate-runs -D "$RUNNER_TEMP/artifacts/$id" || echo "no artifact for $id"
-          done
+          python3 tools/perf/fetch_nights.py --index "$RUNNER_TEMP/index.json" --out "$RUNNER_TEMP/artifacts"
 
       - name: Ratchet
         id: ratchet

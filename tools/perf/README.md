@@ -181,7 +181,8 @@ that job may write to Actions, and it runs no third-party action.
 The rule:
 
 - A night counts only if it is valid. A valid night:
-  - ran on the same runner, counter tier and CPU model as the others;
+  - ran on the same CPU architecture and counter tier as the budgets
+    calibration, and on the same CPU model as most other nights;
   - was measured on a commit that includes the latest `budgets.json`
     change;
   - has every rep of every scenario, with unique rep IDs;

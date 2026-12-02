@@ -127,7 +127,7 @@ def make_night(
         # Pad to reps entries so the caller only specifies overriding slots.
         while len(overrides) < reps:
             overrides.append({})
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             for i in range(reps):
                 rec = _base_record(sc, ok, counter, arch, cpu)
                 # Set rep ID before the patch so the patch can override it.
@@ -142,7 +142,7 @@ def make_night(
 def _write_index(tmp: str, entries: list[dict]) -> str:
     """Write an index JSON file and return its path."""
     path = os.path.join(tmp, "index.json")
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         json.dump(entries, f)
     return path
 
@@ -159,7 +159,7 @@ def _setup_git_repo(tmp: str):
     def git(*args):
         return subprocess.run(
             ["git"] + list(args), cwd=repo,
-            capture_output=True, text=True, check=True,
+            capture_output=True, encoding="utf-8", check=True,
         )
 
     git("init")
@@ -167,20 +167,20 @@ def _setup_git_repo(tmp: str):
     git("config", "user.name", "Test")
 
     # Commit A: does not touch budgets.json.
-    with open(os.path.join(repo, "other.txt"), "w") as f:
+    with open(os.path.join(repo, "other.txt"), "w", encoding="utf-8") as f:
         f.write("A")
     git("add", ".")
     git("commit", "-m", "A")
     sha_a = git("rev-parse", "HEAD").stdout.strip()
 
     # Commit B: creates tools/perf/budgets.json (the ratchet change).
-    with open(os.path.join(repo, "tools", "perf", "budgets.json"), "w") as f:
+    with open(os.path.join(repo, "tools", "perf", "budgets.json"), "w", encoding="utf-8") as f:
         json.dump({"_meta": {}}, f)
     git("add", ".")
     git("commit", "-m", "B")
 
     # Commit C: touches something else; B is an ancestor of C.
-    with open(os.path.join(repo, "other.txt"), "w") as f:
+    with open(os.path.join(repo, "other.txt"), "w", encoding="utf-8") as f:
         f.write("C")
     git("add", ".")
     git("commit", "-m", "C")
@@ -270,7 +270,7 @@ class NightChecks(unittest.TestCase):
             e = make_night(tmp, "r1", "sha1")
             # Append a half-cut line to session.jsonl.
             session_path = os.path.join(tmp, "r1", "session.jsonl")
-            with open(session_path, "a") as f:
+            with open(session_path, "a", encoding="utf-8") as f:
                 f.write('{"scenario": "session", "ok": tru')
             index = _write_index(tmp, [e])
             nights = _ratchet.load_nights(tmp, index)
@@ -299,10 +299,10 @@ class NightChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             e = make_night(tmp, "r1", "sha1")
             path = os.path.join(tmp, "r1", "resume.jsonl")
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 recs = [json.loads(l) for l in f if l.strip()]
             del recs[1]["ok"]
-            with open(path, "w") as f:
+            with open(path, "w", encoding="utf-8") as f:
                 f.write("".join(json.dumps(r) + "\n" for r in recs))
             nights = _ratchet.load_nights(tmp, _write_index(tmp, [e]))
             reason = _ratchet.invalid_reason(nights[0], self._META, None, True)
@@ -317,7 +317,7 @@ class NightChecks(unittest.TestCase):
             self.assertEqual(reason, "failed rep in session")
 
     def _append(self, tmp, run_id, sc, text):
-        with open(os.path.join(tmp, run_id, f"{sc}.jsonl"), "a") as f:
+        with open(os.path.join(tmp, run_id, f"{sc}.jsonl"), "a", encoding="utf-8") as f:
             f.write(text)
 
     def test_bad_json_mid_file(self):
@@ -446,7 +446,7 @@ class NightChecks(unittest.TestCase):
             e = make_night(tmp, "r1", "sha1")
             # Write a ledger.jsonl that load_nights must not load.
             ledger_path = os.path.join(tmp, "r1", "ledger.jsonl")
-            with open(ledger_path, "w") as f:
+            with open(ledger_path, "w", encoding="utf-8") as f:
                 f.write(json.dumps({"scenario": "ledger", "ok": False}) + "\n")
             index = _write_index(tmp, [e])
             nights = _ratchet.load_nights(tmp, index)
@@ -1009,7 +1009,7 @@ _CALIBRATED = {
 
 
 def _write_json(path: str, obj, indent=1) -> None:
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         f.write(json.dumps(obj, indent=indent) + "\n")
 
 
@@ -1037,7 +1037,7 @@ class OutputChecks(unittest.TestCase):
         return valid, inv, _ratchet.decide(valid, budgets)
 
     def test_roundtrip_identity(self):
-        with open(_REAL_BUDGETS) as f:
+        with open(_REAL_BUDGETS, encoding="utf-8") as f:
             raw = f.read()
         self.assertEqual(_ratchet.dump_budgets(json.loads(raw)), raw)
 
@@ -1192,7 +1192,7 @@ class CliChecks(unittest.TestCase):
         ], is_current=lambda sha: True)
 
     def _gh(self):
-        with open(self.gh) as f:
+        with open(self.gh, encoding="utf-8") as f:
             return f.read()
 
     def _written(self):
@@ -1203,9 +1203,9 @@ class CliChecks(unittest.TestCase):
         self.assertEqual(self._gh(), "status=changed\nweek=2026-W50\nreason=\n")
         self.assertEqual(self._written(),
                          ["body.md", "budgets.json", "history.jsonl", "summary.md"])
-        with open(self.budgets) as f:
+        with open(self.budgets, encoding="utf-8") as f:
             self.assertEqual(json.load(f)["session"]["disk_w_mb"]["limit"], 27)
-        with open(self._p("history.jsonl")) as f:
+        with open(self._p("history.jsonl"), encoding="utf-8") as f:
             lines = f.read().splitlines()
         self.assertEqual(len(lines), 1)
         self.assertEqual(json.loads(lines[0])["nights"], 7)
@@ -1225,7 +1225,7 @@ class CliChecks(unittest.TestCase):
         with open(self.budgets, "rb") as f:
             self.assertEqual(f.read(), before)
         self.assertEqual(self._written(), ["budgets.json", "summary.md"])
-        with open(self._p("summary.md")) as f:
+        with open(self._p("summary.md"), encoding="utf-8") as f:
             text = f.read()
         self.assertIn("| metric | limit | new | week max | week median | reason |", text)
         row = [l for l in text.splitlines() if l.startswith("| session.disk_w_mb |")]
@@ -1239,7 +1239,7 @@ class CliChecks(unittest.TestCase):
     def test_skipped_four_nights(self):
         self.assertEqual(self._run(self._nights(4, bad=3)), 0)
         self.assertIn("status=skipped", self._gh())
-        with open(self._p("summary.md")) as f:
+        with open(self._p("summary.md"), encoding="utf-8") as f:
             self.assertIn("4 valid nights, need 5", f.read())
         self.assertEqual(self._written(), ["budgets.json", "summary.md"])
         self.assertIn("reason=4 valid nights, need 5\n", self._gh())
@@ -1282,10 +1282,10 @@ class CliChecks(unittest.TestCase):
         """Write 7 good nights, then put line into g3's scenario file, mid-file."""
         index = self._nights(7)
         path = os.path.join(self.art, "g3", f"{sc}.jsonl")
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             lines = f.read().splitlines()
         lines.insert(1, line)
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
         return index, path
 
@@ -1342,7 +1342,7 @@ class CliChecks(unittest.TestCase):
         with open(self.budgets, "rb") as f:
             self.assertEqual(f.read(), before)
         self.assertEqual(self._written(), ["budgets.json", "summary.md"])
-        with open(self._p("summary.md")) as f:
+        with open(self._p("summary.md"), encoding="utf-8") as f:
             self.assertIn("bad value for session.instr: 0", f.read())
 
     def test_cli_one_rep_skip(self):
@@ -1360,7 +1360,7 @@ class CliChecks(unittest.TestCase):
         self.assertIn("status=skipped", self._gh())
         self.assertIn("reason=0 valid nights, need 5", self._gh())
         self.assertEqual(self._written(), ["budgets.json", "summary.md"])
-        with open(self._p("summary.md")) as f:
+        with open(self._p("summary.md"), encoding="utf-8") as f:
             self.assertIn("incomplete reps in session", f.read())
 
     def test_non_utf8_locale(self):
@@ -1419,7 +1419,7 @@ class RepoChecks(unittest.TestCase):
         # A source copy without its own .git (a tarball, or a copy inside
         # another repo) cannot answer these checks. CI always has a checkout.
         top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=_REPO_ROOT,
-                             capture_output=True, text=True).stdout.strip()
+                             capture_output=True, encoding="utf-8").stdout.strip()
         if not top or os.path.realpath(top) != os.path.realpath(_REPO_ROOT):
             raise unittest.SkipTest(f"{_REPO_ROOT} is not a git checkout")
 
@@ -1439,6 +1439,7 @@ class RepoChecks(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 _WORKFLOW_PATH = os.path.join(_REPO_ROOT, ".github", "workflows", "perf-ratchet.yml")
+_PERF_GATE_PATH = os.path.join(_REPO_ROOT, ".github", "workflows", "perf-gate.yml")
 
 
 def _workflow_jobs(text: str) -> dict[str, list[str]]:
@@ -1496,6 +1497,20 @@ class WorkflowChecks(unittest.TestCase):
     def test_only_dispatch_job_writes_actions(self):
         writers = [name for name, lines in self.jobs.items() if "actions: write" in lines]
         self.assertEqual(writers, [self._job_with("gh workflow run")])
+
+    def test_download_step_uses_fetch_nights(self):
+        # A bare `gh run download ... || echo` hid API errors as missing
+        # artifacts. The step must go through fetch_nights.py, which fails.
+        lines = self.jobs["ratchet"]
+        self.assertTrue(any("tools/perf/fetch_nights.py" in line for line in lines))
+        self.assertEqual([line for line in lines if "gh run download" in line], [])
+
+    def test_nightly_gate_uses_default_reps(self):
+        # The ratchet requires exactly NIGHTLY_REPS reps, the --reps default.
+        with open(_PERF_GATE_PATH, encoding="utf-8") as f:
+            calls = [line for line in f if "pnpm run perf:gate" in line]
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("--reps", calls[0])
 
     def test_parser_on_fixture(self):
         text = (
@@ -1651,6 +1666,133 @@ class StalePrChecks(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout, b"5\n")
+
+
+# ---------------------------------------------------------------------------
+# FetchNightsChecks: fetch_nights.py against a fake gh
+# ---------------------------------------------------------------------------
+
+_FETCH_NIGHTS_PATH = os.path.join(os.path.dirname(__file__), "fetch_nights.py")
+
+# Replies come from FAKE_GH_SPEC: {run_id: {"artifacts": [...]} or
+# {"api_error": true} or {"download_error": true}}. Every call is logged.
+_FAKE_GH = r'''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as f:
+    f.write(json.dumps(args) + "\n")
+spec = json.loads(os.environ["FAKE_GH_SPEC"])
+if args[0] == "api":
+    run_id = args[1].split("/runs/")[1].split("/")[0]
+    entry = spec[run_id]
+    if entry.get("api_error"):
+        sys.stderr.write("HTTP 502: Bad Gateway\n")
+        sys.exit(1)
+    print(json.dumps({"artifacts": entry.get("artifacts", [])}))
+elif args[:2] == ["run", "download"]:
+    run_id, out = args[2], args[args.index("-D") + 1]
+    if spec[run_id].get("download_error"):
+        sys.stderr.write("HTTP 403: rate limit exceeded\n")
+        sys.exit(1)
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, "session.jsonl"), "w", encoding="utf-8") as f:
+        f.write("{}\n")
+else:
+    sys.exit(2)
+'''
+
+
+def _art(name="perf-gate-runs", expired=False):
+    return {"name": name, "expired": expired}
+
+
+class FetchNightsChecks(unittest.TestCase):
+    """Only a missing or expired artifact may skip a night; other errors fail."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = self._tmp.name
+        bindir = os.path.join(self.tmp, "bin")
+        os.makedirs(bindir)
+        gh = os.path.join(bindir, "gh")
+        with open(gh, "w", encoding="utf-8") as f:
+            f.write(_FAKE_GH)
+        os.chmod(gh, 0o755)
+        self.bindir = bindir
+        self.log = os.path.join(self.tmp, "gh.log")
+        self.out = os.path.join(self.tmp, "artifacts")
+
+    def _run(self, spec: dict):
+        index = _write_index(self.tmp, [{"run_id": r} for r in spec])
+        env = {
+            **os.environ,
+            "PATH": self.bindir + os.pathsep + os.environ.get("PATH", ""),
+            "FAKE_GH_SPEC": json.dumps(spec),
+            "FAKE_GH_LOG": self.log,
+        }
+        return subprocess.run(
+            [sys.executable, _FETCH_NIGHTS_PATH, "--index", index, "--out", self.out],
+            capture_output=True, encoding="utf-8", env=env,
+        )
+
+    def _calls(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log, encoding="utf-8") as f:
+            return [json.loads(line) for line in f]
+
+    def _downloaded(self):
+        return sorted(os.listdir(self.out)) if os.path.isdir(self.out) else []
+
+    def test_downloads_present_artifacts(self):
+        result = self._run({"1": {"artifacts": [_art()]}, "2": {"artifacts": [_art()]}})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._downloaded(), ["1", "2"])
+        self.assertIn("run 1: downloaded", result.stdout)
+
+    def test_missing_artifact_skipped(self):
+        result = self._run({"1": {"artifacts": []}, "2": {"artifacts": [_art()]}})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._downloaded(), ["2"])
+        self.assertIn("run 1: no perf-gate-runs artifact (missing or expired), skipped", result.stdout)
+        self.assertNotIn(["run", "download", "1"], [c[:3] for c in self._calls()])
+
+    def test_expired_artifact_skipped(self):
+        result = self._run({"1": {"artifacts": [_art(expired=True)]}})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._downloaded(), [])
+        self.assertIn("missing or expired", result.stdout)
+
+    def test_other_artifact_name_skipped(self):
+        result = self._run({"1": {"artifacts": [_art(name="recalibrated-budgets")]}})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._downloaded(), [])
+
+    def test_api_error_fails(self):
+        result = self._run({"1": {"api_error": True}, "2": {"artifacts": [_art()]}})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("HTTP 502: Bad Gateway", result.stderr)
+        # It stops at the first error and does not go on to later runs.
+        self.assertEqual(self._downloaded(), [])
+        self.assertEqual(len(self._calls()), 1)
+
+    def test_download_error_fails(self):
+        result = self._run({"1": {"artifacts": [_art()], "download_error": True}})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("HTTP 403: rate limit exceeded", result.stderr)
+
+    def test_empty_index(self):
+        result = self._run({})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._calls(), [])
+        self.assertEqual(self._downloaded(), [])
+
+    def test_api_asks_for_this_run(self):
+        self._run({"42": {"artifacts": []}})
+        self.assertEqual(self._calls(), [
+            ["api", "repos/{owner}/{repo}/actions/runs/42/artifacts?name=perf-gate-runs"],
+        ])
 
 
 if __name__ == "__main__":

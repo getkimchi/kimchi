@@ -373,7 +373,7 @@ def git_is_current(
         ["git", "log", "-1", "--format=%H", "--", budgets_rel],
         cwd=repo_root,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
     )
     budgets_sha = result.stdout.strip()
     if not budgets_sha:
