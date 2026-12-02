@@ -194,12 +194,16 @@ describe("LogoHeader", () => {
 		const text = header.render(120).map(stripAnsi).join(" ")
 
 		expect(text).toContain("v1.0.0-test · /sandbox")
-		expect(text).toContain("☁ REMOTE · storefront-redesign")
+		expect(text).toContain("REMOTE · storefront-redesign")
+		expect(text).not.toContain("☁")
 		expect(text).not.toContain("template: team-frontend")
 		expect(text).not.toContain("workspace-improvements")
 		expect(text).toContain("Using this workspace:")
 		expect(text).toContain("Run builds, tests, and agents in this cloud VM")
-		expect(text).toContain("Reconnect over SSH or open the Web IDE")
+		expect(text).toContain("Inspect ongoing sessions, branch state, and uncommitted")
+		expect(text).toContain("changes in this cloud VM")
+		expect(text).not.toContain("Reconnect over SSH")
+		expect(text).not.toContain("open the Web IDE")
 		expect(text).not.toContain("Connected to Remote Workspace")
 	})
 

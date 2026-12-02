@@ -81,7 +81,7 @@ export function buildInfoLines(
 	const vdot = ` ${dim}·${RST_FG} `
 	const lines: string[] = [`${dim}v${cachedVersion}${RST_FG}${vdot}${dim}${folder}${RST_FG}`]
 	if (workspace) {
-		lines.push(`${branchColor}☁ REMOTE · ${workspace.workspaceName}${RST_FG}`)
+		lines.push(`${branchColor}REMOTE · ${workspace.workspaceName}${RST_FG}`)
 	}
 	if (branch) {
 		lines.push(`${branchColor}${branch}${RST_FG}`)

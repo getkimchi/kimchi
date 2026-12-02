@@ -14,8 +14,15 @@ export interface WorkspacePreferences {
 
 export const DEFAULT_WORKSPACE_PREFERENCES: WorkspacePreferences = { startLocation: "ask" }
 
+let preferencesPathOverride: string | undefined
+
+/** Lets the flow navigator replay scenarios without touching the user's saved defaults. */
+export function setPreferencesPathOverride(filePath: string | undefined): void {
+	preferencesPathOverride = filePath
+}
+
 function preferencesPath(): string {
-	return resolve(getAgentConfigDir(), "remote-workspace-preferences.json")
+	return preferencesPathOverride ?? resolve(getAgentConfigDir(), "remote-workspace-preferences.json")
 }
 
 function validTarget(value: unknown): WorkspaceDefaultTarget | undefined {

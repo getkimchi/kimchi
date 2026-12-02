@@ -38,14 +38,15 @@ describe("RemoteWorkspaceBrowser", () => {
 		expect(rendered).toContain("fix/checkout-tests")
 		expect(rendered).toContain("+187")
 		expect(rendered).toContain("−32")
-		expect(rendered).toContain("clean")
+		expect(rendered).not.toContain("main · clean")
+		expect(rendered).toContain("Remote Workspaces")
 	})
 
 	it("makes the session name the primary field on All instead of the workspace", () => {
 		const { panel } = setup()
 		const selectedRow = text(panel)
 			.split("\n")
-			.find((line) => line.startsWith("> "))
+			.find((line) => line.includes("> [RUNNING]"))
 		expect(selectedRow).toContain("> [RUNNING] Fix flaky checkout tests")
 		expect(selectedRow).not.toContain("> storefront-redesign")
 	})
