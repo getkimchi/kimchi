@@ -46,17 +46,10 @@ const WORD_ROWS = [
 	"   ▀  ▀ ▀▀▀ ▀   ▀  ▀▀ ▀  ▀ ▀▀▀",
 ]
 
-function cloudAntennaLines(theme: Theme): string[] {
-	const color = theme.getFgAnsi("mdLink")
-	return [`${color}     ☁${RST_FG}`, `${color}     │${RST_FG}`]
-}
-
 export function buildLogoLines(theme: Theme): string[] {
-	const remote = readRemoteWorkspacePresentation() !== undefined
 	const L = theme.getFgAnsi("accent")
-	const G = remote ? theme.getFgAnsi("mdLink") : theme.getFgAnsi("bashMode")
+	const G = theme.getFgAnsi("bashMode")
 	return [
-		...(remote ? cloudAntennaLines(theme) : []),
 		`${G}${PEPPER_ROWS[0]}${RST_FG}${L}${WORD_ROWS[0]}${RST_FG}`,
 		...PEPPER_ROWS.slice(1).map((pepper, i) => `${L}${pepper}${WORD_ROWS[i + 1]}${RST_FG}`),
 	]
@@ -67,14 +60,9 @@ export function buildLogoLines(theme: Theme): string[] {
  * word-art would leave no room for the rest of the header.
  */
 export function buildCompactLogoLines(theme: Theme): string[] {
-	const remote = readRemoteWorkspacePresentation() !== undefined
 	const L = theme.getFgAnsi("accent")
-	const G = remote ? theme.getFgAnsi("mdLink") : theme.getFgAnsi("bashMode")
-	return [
-		...(remote ? cloudAntennaLines(theme) : []),
-		`${G}${PEPPER_ROWS[0]}${RST_FG}`,
-		...PEPPER_ROWS.slice(1).map((pepper) => `${L}${pepper}${RST_FG}`),
-	]
+	const G = theme.getFgAnsi("bashMode")
+	return [`${G}${PEPPER_ROWS[0]}${RST_FG}`, ...PEPPER_ROWS.slice(1).map((pepper) => `${L}${pepper}${RST_FG}`)]
 }
 
 export function buildInfoLines(
@@ -84,17 +72,16 @@ export function buildInfoLines(
 	if (!cachedVersion) cachedVersion = getVersion()
 	const dim = theme.getFgAnsi("dim")
 	const branchColor = theme.getFgAnsi("mdLink")
-	let folder = getFolder()
+	const workspace = readRemoteWorkspacePresentation()
+	let folder = workspace ? "/sandbox" : getFolder()
 	if (folderMaxWidth !== undefined && folder.length > folderMaxWidth) {
 		folder = truncatePath(folder, folderMaxWidth)
 	}
-	const workspace = readRemoteWorkspacePresentation()
-	const branch = getBranch ? getBranch() : getGitBranch()
+	const branch = workspace ? undefined : getBranch ? getBranch() : getGitBranch()
 	const vdot = ` ${dim}·${RST_FG} `
 	const lines: string[] = [`${dim}v${cachedVersion}${RST_FG}${vdot}${dim}${folder}${RST_FG}`]
 	if (workspace) {
 		lines.push(`${branchColor}☁ REMOTE · ${workspace.workspaceName}${RST_FG}`)
-		lines.push(`${dim}template: ${workspace.templateName}${RST_FG}`)
 	}
 	if (branch) {
 		lines.push(`${branchColor}${branch}${RST_FG}`)

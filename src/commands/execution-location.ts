@@ -4,7 +4,14 @@ import {
 	clearRemoteWorkspaceBrowserRequested,
 	clearRemoteWorkspacePresentation,
 	setRemoteWorkspaceBrowserRequested,
+	setRemoteWorkspacePresentation,
 } from "../extensions/remote-workspace-prototype-context.js"
+import {
+	readWorkspacePreferences,
+	saveStartLocation,
+	type WorkspacePreferences,
+} from "../extensions/remote-workspace-prototype-preferences.js"
+import { availableWorkspace } from "./start-remote-workspace.js"
 
 export interface ExecutionLocationContext {
 	cwd: string
@@ -12,6 +19,7 @@ export interface ExecutionLocationContext {
 	io: { stdinIsTTY: boolean; stdoutIsTTY: boolean }
 	/** ACP and any other protocol/automation launch mode. */
 	nonInteractiveMode: boolean
+	preferences?: WorkspacePreferences
 }
 
 export interface ExecutionLocationPromptDependencies {
@@ -53,10 +61,7 @@ async function chooseLocation(remoteByDefault: boolean): Promise<"local" | "remo
 
 const DEFAULT_DEPENDENCIES: ExecutionLocationPromptDependencies = { chooseLocation }
 
-/**
- * Runs before main() creates an agent session. The choice is only about
- * presentation/navigation — no VM, repository, or network operation is started.
- */
+/** Runs before main() creates an agent session, without any cloud mutation. */
 export async function runExecutionLocationPrototype(
 	context: ExecutionLocationContext,
 	deps: ExecutionLocationPromptDependencies = DEFAULT_DEPENDENCIES,
@@ -64,19 +69,31 @@ export async function runExecutionLocationPrototype(
 	if (!shouldShowExecutionLocationPrompt(context)) return undefined
 
 	const requestedRemote = getParsedCliArgs().options.remote
-	// Explicit false is an opt-out for scripted/manual previews of old behavior.
-	if (requestedRemote === false) return undefined
 	clearRemoteWorkspacePresentation()
 	clearRemoteWorkspaceBrowserRequested()
-
-	// --remote is the independent session browser, not a new-session location selector.
+	// --local is a one-shot override; it must not discard the user's Remote preference.
+	if (requestedRemote === false || getParsedCliArgs().options.local === true) return undefined
+	// --remote always opens the independent session browser.
 	if (requestedRemote === true) {
 		setRemoteWorkspaceBrowserRequested(true)
 		return undefined
 	}
 
+	const preferences = context.preferences ?? readWorkspacePreferences()
+	if (preferences.startLocation === "local") return undefined
+	if (preferences.startLocation === "remote" && preferences.defaultWorkspace) {
+		if (!availableWorkspace(preferences.defaultWorkspace.workspaceName)) {
+			const alternative = await import("./start-remote-workspace.js")
+			return alternative.runStartRemoteWorkspace(context.cwd)
+		}
+		clearRemoteWorkspaceBrowserRequested()
+		setRemoteWorkspacePresentation(preferences.defaultWorkspace)
+		return undefined
+	}
+
 	const location = await deps.chooseLocation(false)
 	if (isCancel(location)) return 130
+	saveStartLocation(location)
 	if (location === "remote") {
 		const { runStartRemoteWorkspace } = await import("./start-remote-workspace.js")
 		return runStartRemoteWorkspace(context.cwd)

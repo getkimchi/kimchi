@@ -429,6 +429,13 @@ describe("experimental remote launcher flag", () => {
 		expect(getParsedCliArgs().options.remote).toBe(false)
 	})
 
+	it("parses the one-off --local override", () => {
+		populateCliArgs(["--local"])
+		expect(getParsedCliArgs().options.local).toBe(true)
+		populateCliArgs([])
+		expect(getParsedCliArgs().options.local).toBeUndefined()
+	})
+
 	it("strips all prototype-only forms without disturbing other args", () => {
 		expect(stripRemotePrototypeArgs(["--remote", "--model", "auto", "task"])).toEqual(["--model", "auto", "task"])
 		expect(stripRemotePrototypeArgs(["--remote=true", "--remote=false", "--plan"])).toEqual(["--plan"])

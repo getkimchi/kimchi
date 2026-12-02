@@ -185,32 +185,32 @@ describe("LogoHeader", () => {
 		expect(rightText).not.toContain("Use a team template")
 	})
 
-	it("shows workspace identity below the logo and usage tips on the right", () => {
+	it("shows only the remote workspace label and path below the logo with usage tips on the right", () => {
+		getFolderMock.mockReturnValue("/Users/someone/Documents/vibe/workspace-improvements")
+		getGitBranchMock.mockReturnValue("workspace-improvements")
 		setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
 		const theme = createMockTheme()
 		const header = new LogoHeader(theme)
-		const lines = header.render(120).map(stripAnsi)
-		const text = lines.join(" ")
+		const text = header.render(120).map(stripAnsi).join(" ")
 
+		expect(text).toContain("v1.0.0-test · /sandbox")
 		expect(text).toContain("☁ REMOTE · storefront-redesign")
-		expect(text).toContain("template: team-frontend")
+		expect(text).not.toContain("template: team-frontend")
+		expect(text).not.toContain("workspace-improvements")
 		expect(text).toContain("Using this workspace:")
 		expect(text).toContain("Run builds, tests, and agents in this cloud VM")
 		expect(text).toContain("Reconnect over SSH or open the Web IDE")
-		expect(text.split("storefront-redesign")).toHaveLength(2)
 		expect(text).not.toContain("Connected to Remote Workspace")
-		expect(text).toContain("main")
 	})
 
-	it("adds the cloud antenna to full and compact logos only when remote", () => {
+	it("does not add the cloud antenna anywhere to the logo, including remote", () => {
 		const theme = createMockTheme()
 		expect(buildLogoLines(theme)[0]).not.toContain("☁")
 		expect(buildCompactLogoLines(theme)[0]).not.toContain("☁")
 
 		setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
-		expect(buildLogoLines(theme)[0]).toContain("☁")
-		expect(buildLogoLines(theme)[1]).toContain("│")
-		expect(buildCompactLogoLines(theme)[0]).toContain("☁")
+		expect(buildLogoLines(theme)[0]).not.toContain("☁")
+		expect(buildCompactLogoLines(theme)[0]).not.toContain("☁")
 	})
 
 	it("centers the logo and info lines vertically as a unit", () => {

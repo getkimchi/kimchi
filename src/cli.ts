@@ -505,11 +505,13 @@ async function cliMain(): Promise<void> {
 		} else {
 			// Choose the execution location BEFORE any agent session exists.
 			const { runExecutionLocationPrototype } = await import("./commands/execution-location.js")
+			const { readWorkspacePreferences } = await import("./extensions/remote-workspace-prototype-preferences.js")
 			const locationExitCode = await runExecutionLocationPrototype({
 				args: originalArgs,
 				io: terminalIo,
 				nonInteractiveMode: IS_ACP_MODE,
 				cwd: process.cwd(),
+				preferences: readWorkspacePreferences(),
 			})
 			if (locationExitCode !== undefined) {
 				await drainPreSessionTelemetry()

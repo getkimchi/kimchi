@@ -1,8 +1,9 @@
 import { isCancel, select } from "@clack/prompts"
 import { setRemoteWorkspacePresentation } from "../extensions/remote-workspace-prototype-context.js"
+import { rememberLastWorkspace, saveStartLocation } from "../extensions/remote-workspace-prototype-preferences.js"
 import { runNewWorkspace } from "./new-workspace.js"
 
-const EXISTING_WORKSPACES = [
+export const EXISTING_WORKSPACES = [
 	{ workspaceName: "storefront-redesign", templateName: "team-frontend", status: "active" },
 	{ workspaceName: "billing-webhooks", templateName: "team-backend", status: "suspended · resumes when opened" },
 ] as const
@@ -26,6 +27,10 @@ async function chooseWorkspace(): Promise<number | "new" | symbol> {
 	})
 }
 
+export function availableWorkspace(name: string): boolean {
+	return EXISTING_WORKSPACES.some((workspace) => workspace.workspaceName === name)
+}
+
 /** Reuse an existing workspace or create one with template + name before main() starts a session. */
 export async function runStartRemoteWorkspacePrototype(
 	cwd: string,
@@ -39,6 +44,8 @@ export async function runStartRemoteWorkspacePrototype(
 	const workspace = EXISTING_WORKSPACES[selection]
 	if (!workspace) return 130
 	setRemoteWorkspacePresentation({ workspaceName: workspace.workspaceName, templateName: workspace.templateName })
+	saveStartLocation("remote")
+	rememberLastWorkspace(workspace)
 	return undefined
 }
 
