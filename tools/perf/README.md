@@ -176,7 +176,7 @@ opens a fresh PR.
 
 The rule, in 3 lines:
 
-- A night counts only if it is valid (same runner, counter tier and CPU model, and measured on a commit that includes the latest `budgets.json` change); fewer than 5 valid nights skips the week.
+- A night counts only if it is valid (same runner, counter tier and CPU model, measured on a commit that includes the latest `budgets.json` change, has every rep of every scenario with unique IDs, and every ratcheted metric is positive and finite); fewer than 5 valid nights skips the week.
 - New limit = ceil(week max x headroom), where week max is the highest nightly median.
 - The limit is lowered only if the new value is at least one step lower. Limits never rise.
 

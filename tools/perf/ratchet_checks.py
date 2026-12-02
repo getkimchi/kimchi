@@ -108,25 +108,30 @@ def make_night(
     scenarios: tuple = _SCENARIOS,
     created_at: str = "2024-01-01T00:00:00Z",
     url: str = "https://example.com",
+    reps: int = 2,
 ) -> dict:
-    """Write 2-rep JSONL files for run_id into tmp/run_id/.
+    """Write reps-rep JSONL files for run_id into tmp/run_id/.
 
-    values: {scenario: [dict_to_merge_into_rep0, dict_to_merge_into_rep1]}.
+    reps: how many records to write per scenario (default 2).
+    values: {scenario: [dict_to_merge_into_rep0, ...]}.
     Patches are merged recursively into the base record so callers only need
-    to specify the fields that differ from the defaults.
+    to specify the fields that differ from the defaults. rec["rep"] = i is set
+    before the patch so a patch can override it (e.g. to inject a duplicate).
     Returns the index entry dict for this night.
     """
     run_dir = os.path.join(tmp, run_id)
     os.makedirs(run_dir, exist_ok=True)
     for sc in scenarios:
         path = os.path.join(run_dir, f"{sc}.jsonl")
-        overrides = (values or {}).get(sc, [{}, {}])
-        # Pad to 2 entries so we always write exactly 2 reps.
-        while len(overrides) < 2:
-            overrides = list(overrides) + [{}]
+        overrides = list((values or {}).get(sc, []))
+        # Pad to reps entries so the caller only specifies overriding slots.
+        while len(overrides) < reps:
+            overrides.append({})
         with open(path, "w") as f:
-            for i in range(2):
+            for i in range(reps):
                 rec = _base_record(sc, ok, counter, arch, cpu)
+                # Set rep ID before the patch so the patch can override it.
+                rec["rep"] = i
                 patch = overrides[i]
                 if patch:
                     rec = _deep_update(rec, patch)
@@ -511,6 +516,119 @@ class NightChecks(unittest.TestCase):
             with self.assertRaises(_ratchet.RatchetError) as ctx:
                 is_current(unknown_sha)
             self.assertIn("fetch-depth: 0", str(ctx.exception))
+
+
+    # --- Check 2a: rep completeness ---
+
+    def test_one_rep(self):
+        """A night with only 1 rep fails check 2a: got [0], want 2."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1", reps=1)
+            nights = _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+            reason = _ratchet.invalid_reason(nights[0], self._META, None, True)
+            self.assertEqual(reason, "incomplete reps in session: got [0], want 2")
+
+    def test_duplicate_rep_ids(self):
+        """Two reps with the same ID fail check 2a: got [0, 0], want 2."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1", values={"session": [{}, {"rep": 0}]})
+            nights = _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+            reason = _ratchet.invalid_reason(nights[0], self._META, None, True)
+            self.assertEqual(reason, "incomplete reps in session: got [0, 0], want 2")
+
+    def test_missing_rep_field(self):
+        """A rep whose 'rep' field is None fails check 2a: got [0, None], want 2."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1", values={"resume": [{}, {"rep": None}]})
+            nights = _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+            reason = _ratchet.invalid_reason(nights[0], self._META, None, True)
+            self.assertEqual(reason, "incomplete reps in resume: got [0, None], want 2")
+
+    def test_three_reps(self):
+        """Three reps fail check 2a: got [0, 1, 2], want 2."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1", reps=3)
+            nights = _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+            reason = _ratchet.invalid_reason(nights[0], self._META, None, True)
+            self.assertEqual(reason, "incomplete reps in session: got [0, 1, 2], want 2")
+
+    # --- Check 2b: positive finite values in ratcheted metrics ---
+
+    def test_zero_counter(self):
+        """Both reps have instr=0 (counter broken): bad value for session.instr."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1",
+                           values={"session": [{"total": {"instr": 0}},
+                                               {"total": {"instr": 0}}]})
+            nights = _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+            reason = _ratchet.invalid_reason(nights[0], self._META, None, True)
+            self.assertEqual(reason, "bad value for session.instr: 0")
+
+    def test_zero_in_one_rep(self):
+        """Only rep 1 has instr=0: bad value for session.instr."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1",
+                           values={"session": [{}, {"total": {"instr": 0}}]})
+            nights = _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+            reason = _ratchet.invalid_reason(nights[0], self._META, None, True)
+            self.assertEqual(reason, "bad value for session.instr: 0")
+
+    def test_nan_value(self):
+        """NaN is truthy so _wu keeps it; it is not finite: bad value."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1",
+                           values={"session": [{"total": {"instr": float("nan")}}, {}]})
+            nights = _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+            reason = _ratchet.invalid_reason(nights[0], self._META, None, True)
+            self.assertEqual(reason, "bad value for session.instr: nan")
+
+    def test_negative_value(self):
+        """A negative counter value is not positive: bad value."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1",
+                           values={"session": [{"total": {"instr": -1}}, {}]})
+            nights = _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+            reason = _ratchet.invalid_reason(nights[0], self._META, None, True)
+            self.assertEqual(reason, "bad value for session.instr: -1")
+
+    def test_absent_memory_reading_is_zero(self):
+        """peak_mem=None turns into 0.0 via the extractor: bad value."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1",
+                           values={"session": [{}, {"total": {"peak_mem": None}}]})
+            nights = _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+            reason = _ratchet.invalid_reason(nights[0], self._META, None, True)
+            self.assertEqual(reason, "bad value for session.peak_mem_mb: 0.0")
+
+    def test_ratcheted_metric_missing_in_one_rep(self):
+        """Extractor returning None for one rep triggers the missing-count branch."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1")
+            nights = _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+            # Patch the extractor to return None when rep == 1.
+            orig = gate.EXTRACTORS["session"]["peak_mem_mb"]
+            patched_fn = lambda r: None if r.get("rep") == 1 else 100.0
+            with mock.patch.dict(gate.EXTRACTORS["session"],
+                                 {"peak_mem_mb": (patched_fn,) + orig[1:]}):
+                reason = _ratchet.invalid_reason(nights[0], self._META, None, True)
+            self.assertEqual(reason, "missing session.peak_mem_mb in some reps")
+
+    def test_zero_unratcheted_metric_still_valid(self):
+        """idle.pids_peak=0 is not ratcheted (ADD mode): night stays valid."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1",
+                           values={"idle": [{"pids_peak": 0}, {"pids_peak": 0}]})
+            nights = _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+            reason = _ratchet.invalid_reason(nights[0], self._META, None, True)
+            self.assertIsNone(reason)
+
+    def test_good_night_still_valid(self):
+        """Default make_night (2 good reps, positive finite metrics) is valid."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e = make_night(tmp, "r1", "sha1")
+            nights = _ratchet.load_nights(tmp, _write_index(tmp, [e]))
+            reason = _ratchet.invalid_reason(nights[0], self._META, None, True)
+            self.assertIsNone(reason)
 
 
 # ---------------------------------------------------------------------------
@@ -1167,6 +1285,47 @@ class CliChecks(unittest.TestCase):
         del b["_meta"]
         _write_json(self.budgets, b)
         self._assert_error(self._nights(7), "budgets.json _meta.counter is missing")
+
+    def test_cli_zero_counters_skip(self):
+        """Five nights with instr=0 are all invalid: status=skipped, budgets unchanged."""
+        entries = []
+        for i in range(5):
+            entries.append(make_night(
+                self.art, f"z{i}", f"sha{i}",
+                values={"session": [{"total": {"instr": 0}},
+                                    {"total": {"instr": 0}}]},
+                created_at=f"2024-01-{i + 1:02d}T00:00:00Z",
+            ))
+        path = os.path.join(self.tmp, "index_z.json")
+        _write_json(path, entries)
+        with open(self.budgets, "rb") as f:
+            before = f.read()
+        self.assertEqual(self._run(path), 0)
+        self.assertIn("status=skipped", self._gh())
+        self.assertIn("reason=0 valid nights, need 5", self._gh())
+        with open(self.budgets, "rb") as f:
+            self.assertEqual(f.read(), before)
+        self.assertEqual(self._written(), ["budgets.json", "summary.md"])
+        with open(self._p("summary.md")) as f:
+            self.assertIn("bad value for session.instr: 0", f.read())
+
+    def test_cli_one_rep_skip(self):
+        """Five nights with only 1 rep are all invalid: status=skipped."""
+        entries = []
+        for i in range(5):
+            entries.append(make_night(
+                self.art, f"q{i}", f"sha{i}",
+                reps=1,
+                created_at=f"2024-01-{i + 1:02d}T00:00:00Z",
+            ))
+        path = os.path.join(self.tmp, "index_q.json")
+        _write_json(path, entries)
+        self.assertEqual(self._run(path), 0)
+        self.assertIn("status=skipped", self._gh())
+        self.assertIn("reason=0 valid nights, need 5", self._gh())
+        self.assertEqual(self._written(), ["budgets.json", "summary.md"])
+        with open(self._p("summary.md")) as f:
+            self.assertIn("incomplete reps in session", f.read())
 
 
 # ---------------------------------------------------------------------------

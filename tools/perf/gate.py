@@ -52,6 +52,9 @@ WORK = 1.25
 IDLE_WORK = 1.35
 IDLE_READS = 1.25  # pass-phase shifts whole passes in/out of the window:
                    # measured same-SHA spread 8.4% (x3), vs 0.03% for session bytes
+# The ratchet requires exactly this many reps per scenario on a nightly run.
+NIGHTLY_REPS = 2
+
 # Per-metric minimum ratchet step (fraction of budget). Read by the ratchet
 # post-processor. A metric absent from the table never ratchets. Steps derive
 # from measured run-to-run ranges.
@@ -580,7 +583,7 @@ def main():
     ap.add_argument("--binary", default=os.path.join(os.path.dirname(HERE), "..", "dist", "bin", "kimchi"))
     ap.add_argument("--budgets", default=DEFAULT_BUDGETS)
     ap.add_argument("--out", default=None, help="runs directory (default: <temp>/kimchi-perf-gate; must be outside any kimchi project)")
-    ap.add_argument("--reps", type=int, default=2)
+    ap.add_argument("--reps", type=int, default=NIGHTLY_REPS)
     ap.add_argument("--scenarios", default="cold,session,resume,idle")
     ap.add_argument("--idle", type=float, default=90.0)  # whole 30s pass periods
     ap.add_argument("--stuck", type=float, default=60.0,

@@ -16,8 +16,8 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 # Running the script puts its folder on sys.path, so gate imports directly.
-from gate import (ABS, ADD, EXTRACTORS, RATCHET_EXCLUDED, RATCHET_STEP, aggregate,
-                  collect, dump_budgets, budget_limit)
+from gate import (ABS, ADD, EXTRACTORS, NIGHTLY_REPS, RATCHET_EXCLUDED, RATCHET_STEP,
+                  aggregate, collect, dump_budgets, budget_limit)
 
 # Only these three scenarios are compared by the ratchet.
 # Ledger and any future scenarios are silently ignored.
@@ -137,6 +137,10 @@ def invalid_reason(
     the latest budgets.json commit, False otherwise.
     common_cpu should be derived only from nights passing checks 1-4 so
     that cpu outliers are measured relative to the majority.
+    A valid night has exactly NIGHTLY_REPS reps per scenario with unique IDs
+    (check 2a) and a finite positive value in every rep for each ratcheted
+    metric (check 2b). Run conclusion is not checked: a completed over-budget
+    night still raises the week max.
     """
     # Check 1: all three scenarios must be present.
     for sc in SCENARIOS:
@@ -148,6 +152,27 @@ def invalid_reason(
     for sc in SCENARIOS:
         if any(rec.get("ok") is not True for rec in night.records[sc]):
             return f"failed rep in {sc}"
+
+    # Check 2a: every scenario must have exactly NIGHTLY_REPS reps with unique
+    # sequential IDs [0, 1, ..., NIGHTLY_REPS-1]. Sort with key=str so None
+    # doesn't raise. Covers missing reps, duplicate IDs and missing rep field.
+    for sc in SCENARIOS:
+        reps = sorted([rec.get("rep") for rec in night.records[sc]], key=str)
+        if reps != list(range(NIGHTLY_REPS)):
+            return f"incomplete reps in {sc}: got {reps}, want {NIGHTLY_REPS}"
+
+    # Check 2b: every ratcheted metric must be present and positive and finite
+    # in every rep. Only RATCHET_STEP metrics are checked because they are the
+    # only limits the ratchet lowers; ADD/ABS counts can legitimately be 0.
+    for sc in SCENARIOS:
+        per_metric, _ = collect(night.records[sc])
+        for metric in RATCHET_STEP.get(sc, {}):
+            vals = per_metric.get(metric, [])
+            if len(vals) != NIGHTLY_REPS:
+                return f"missing {sc}.{metric} in some reps"
+            for v in vals:
+                if not (math.isfinite(v) and v > 0):
+                    return f"bad value for {sc}.{metric}: {v}"
 
     recs = [rec for sc in SCENARIOS for rec in night.records[sc]]
 
