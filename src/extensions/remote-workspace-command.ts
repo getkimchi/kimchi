@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
 import open from "open"
-import { newWorkspaceConsoleUrl } from "../commands/new-workspace.js"
+import { NO_WORKSPACE_MESSAGE, newWorkspaceConsoleUrl } from "../commands/new-workspace.js"
 import { existingWorkspaces } from "../commands/start-remote-workspace.js"
 import { IS_ACP_MODE } from "../modes/acp/state.js"
 import {
@@ -14,14 +14,14 @@ export interface RemoteCommandDependencies {
 }
 
 const CREATE_OPTION = "+ Create new Remote Workspace"
-const CREATE_IN_CONSOLE = "Create one in the console"
+const OPEN_CONSOLE = "Open the console"
 const NOT_NOW = "Not now"
 
 async function handOffToConsole(ctx: ExtensionCommandContext, deps: RemoteCommandDependencies): Promise<void> {
 	const url = newWorkspaceConsoleUrl()
 	await deps.openConsole(url)
 	ctx.ui.notify(
-		`Configure your workspace and template in the console: ${url}\nWhen it's ready, come back and run /remote to start a session in it.`,
+		`Opened the console's workspaces page: ${url}\nCreate your workspace there, then come back and run /remote to start a session in it.`,
 		"info",
 	)
 }
@@ -39,8 +39,8 @@ export async function runRemoteCommand(
 	const workspaces = existingWorkspaces()
 
 	if (workspaces.length === 0) {
-		const choice = await ctx.ui.select("You don't have a Remote Workspace yet", [CREATE_IN_CONSOLE, NOT_NOW])
-		if (choice === CREATE_IN_CONSOLE) await handOffToConsole(ctx, deps)
+		const choice = await ctx.ui.select(NO_WORKSPACE_MESSAGE.replace("\n", " "), [OPEN_CONSOLE, NOT_NOW])
+		if (choice === OPEN_CONSOLE) await handOffToConsole(ctx, deps)
 		return
 	}
 

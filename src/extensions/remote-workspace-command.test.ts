@@ -64,7 +64,7 @@ describe("/remote command", () => {
 		it("hands off to the console when the user wants a new workspace", async () => {
 			const { ctx, openConsole } = setup("+ Create new Remote Workspace")
 			await runRemoteCommand(ctx, { openConsole })
-			expect(openConsole).toHaveBeenCalledWith(expect.stringContaining("remote-sessions"))
+			expect(openConsole).toHaveBeenCalledWith("https://app.kimchi.dev/remote-sessions")
 			expect(ctx.newSession).not.toHaveBeenCalled()
 			expect(readRemoteWorkspacePresentation()).toBeUndefined()
 		})
@@ -97,10 +97,13 @@ describe("/remote command", () => {
 		})
 
 		it("explains there is nothing to reuse and offers console setup", async () => {
-			const { ctx, openConsole } = setup("Create one in the console")
+			const { ctx, openConsole } = setup("Open the console")
 			await runRemoteCommand(ctx, { openConsole })
-			expect(vi.mocked(ctx.ui.select).mock.calls[0][0]).toBe("You don't have a Remote Workspace yet")
+			expect(vi.mocked(ctx.ui.select).mock.calls[0][0]).toBe(
+				"You don't have a workspace yet. Go to the console, create a workspace, then come back here.",
+			)
 			expect(openConsole).toHaveBeenCalledOnce()
+			expect(openConsole).toHaveBeenCalledWith("https://app.kimchi.dev/remote-sessions")
 			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("run /remote"), "info")
 			expect(ctx.newSession).not.toHaveBeenCalled()
 		})

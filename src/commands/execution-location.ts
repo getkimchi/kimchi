@@ -1,5 +1,6 @@
 import { isCancel, note, select } from "@clack/prompts"
 import { getParsedCliArgs, hasPrintFlag } from "../cli-args.js"
+import { accountHasWorkspaces } from "../extensions/remote-workspace-prototype-account.js"
 import {
 	clearRemoteWorkspaceBrowserRequested,
 	clearRemoteWorkspacePresentation,
@@ -52,10 +53,27 @@ export const LOCATION_OPTIONS = [
 	},
 ] as const
 
+/**
+ * First-run personas: someone who already has a workspace picks Remote and reuses it; someone
+ * with none yet is told up front that Remote starts with creating one in the console.
+ */
+export function locationOptionsFor(
+	hasWorkspaces: boolean,
+): Array<{ value: "local" | "remote"; label: string; hint: string }> {
+	return LOCATION_OPTIONS.map((option) =>
+		option.value === "remote" && !hasWorkspaces
+			? {
+					...option,
+					hint: "You don't have a workspace yet. We'll take you to the console to create one, then you come back here.",
+				}
+			: { ...option },
+	)
+}
+
 async function chooseLocation(remoteByDefault: boolean): Promise<"local" | "remote" | symbol> {
 	return select<"local" | "remote">({
 		message: "Where should this new Kimchi session run?",
-		options: LOCATION_OPTIONS.map((option) => ({ ...option })),
+		options: locationOptionsFor(accountHasWorkspaces()),
 		initialValue: remoteByDefault ? "remote" : "local",
 	})
 }
@@ -90,8 +108,10 @@ export async function runExecutionLocationPrototype(
 	const preferences = context.preferences ?? readWorkspacePreferences()
 	if (preferences.startLocation === "ask" && !preferences.defaultWorkspace) deps.firstTimeSetup?.()
 	if (preferences.startLocation === "local") return undefined
-	if (preferences.startLocation === "remote" && preferences.defaultWorkspace) {
-		if (!availableWorkspace(preferences.defaultWorkspace.workspaceName)) {
+	if (preferences.startLocation === "remote") {
+		// Remote was chosen before but no workspace is remembered (e.g. the user went to the console to
+		// create one and is back): skip the Local/Remote question and go to choosing/creating a workspace.
+		if (!preferences.defaultWorkspace || !availableWorkspace(preferences.defaultWorkspace.workspaceName)) {
 			const alternative = await import("./start-remote-workspace.js")
 			return alternative.runStartRemoteWorkspace(context.cwd)
 		}
