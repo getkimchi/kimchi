@@ -535,6 +535,8 @@ const parseCache = new Map<string, ParsedBash | null>()
 export function parseBash(command: string): ParsedBash | null {
 	// A null from before the load must not stay in the cache after it.
 	if (!parser) return null
+	// The cache limits entries, not bytes, so an oversized key must not enter it.
+	if (command.length > MAX_COMMAND_LENGTH) return null
 	const parsed = parseCache.has(command) ? (parseCache.get(command) ?? null) : parseBashUncached(command)
 	// Re-insert so the Map's insertion order is least recently used first.
 	parseCache.delete(command)

@@ -550,6 +550,22 @@ describe("parseBash cache", () => {
 		expect(parseBash("echo $((1 +")).toBeNull()
 	})
 
+	it("keeps commands over the length limit out of the cache", async () => {
+		const { Parser } = await import("web-tree-sitter")
+		const parse = vi.spyOn(Parser.prototype, "parse")
+		try {
+			const kept = parseBash("echo kept-past-oversized")
+			parse.mockClear()
+			const oversized = "a".repeat(MAX_COMMAND_LENGTH + 1)
+			for (let i = 0; i < 40; i++) expect(parseBash(`${oversized}${i}`)).toBeNull()
+			expect(parse).not.toHaveBeenCalled()
+			// 40 cached entries would have evicted this one.
+			expect(parseBash("echo kept-past-oversized")).toBe(kept)
+		} finally {
+			parse.mockRestore()
+		}
+	})
+
 	it("evicts the least recently used command past the limit", () => {
 		const kept = parseBash("echo kept")
 		const evicted = parseBash("echo evicted")
