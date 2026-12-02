@@ -98,15 +98,33 @@ It is live in both directions. Change a default and the next `kimchi` honours it
 
 Safety: the shell uses a **sandbox preferences file** (`KIMCHI_REMOTE_PROTOTYPE_PREFS`), so your real `~/.config/kimchi` is untouched. Because it is a full shell, `ttyd` listens only on a private Unix socket and is reached through the page's own origin; foreign `Origin`/`Host` requests are rejected. Only `127.0.0.1:7680` is open. Stop it with Ctrl+C.
 
+### Two first-run personas
+
+The sidebar's **Who is using Kimchi** switch picks the persona:
+
+- **Has a workspace:** choosing Remote lists their workspaces (plus **+ Create new Remote Workspace**).
+- **No workspace yet:** the Remote option itself warns "You don't have a workspace yet. We'll take you to the console to create one, then you come back here." Choosing it shows:
+
+  > You don't have a workspace yet.
+  > Go to the console, create a workspace, then come back here.
+
+  and opens the console's workspaces page. Kimchi then exits; no session starts. Switch the sidebar to *Has a workspace* to simulate returning from the console: the next `kimchi` skips the Local/Remote question (Remote was already chosen) and goes straight to picking a workspace.
+
+### Console handoff
+
+Every "create a workspace" path opens the console's **Remote Workspaces** page (it lists workspaces and has **New workspace**), at `<console>/remote-sessions`. The base follows the configured region, so EU users land on `app.eu.kimchi.dev`, and `KIMCHI_WEB_APP_URL` still overrides it.
+
+> The `/remote-sessions` path is inferred, not confirmed: the docs describe the page ("Remote Workspaces", formerly "Remote Sessions") without giving its route, and the harness's own web-IDE link uses `/remote-sessions/<workspaceId>/ide`. The console is a single-page app, so a request cannot confirm a route without signing in. If the real route differs, change `WORKSPACES_PAGE_PATH` in `src/commands/new-workspace.ts`.
+
 ### `/remote`: start a Remote session from a local one
 
 The local empty-state header promotes it ("Type /remote to start one…"). Inside any local session, type `/remote`:
 
-- **You have workspaces** (sidebar: *I have workspaces*): a selector lists them plus **+ Create new Remote Workspace**. Picking one starts a fresh session whose header reads `REMOTE · <workspace>`, and remembers that workspace and Remote as your defaults.
-- **No workspace yet** (sidebar: *None yet*): "You don't have a Remote Workspace yet", with **Create one in the console** or **Not now**. The console option opens the console and explains to come back and run `/remote`. Flip the sidebar back to *I have workspaces* to simulate returning from it.
-- Choosing **+ Create new Remote Workspace** from the list takes the same console handoff.
+- **Has a workspace:** a selector lists them plus **+ Create new Remote Workspace**. Picking one starts a fresh session whose header reads `REMOTE · <workspace>`, and remembers that workspace and Remote as your defaults.
+- **No workspace yet:** "You don't have a workspace yet. Go to the console, create a workspace, then come back here.", with **Open the console** or **Not now**. Opening the console explains to come back and run `/remote`.
+- **+ Create new Remote Workspace** from the list takes the same console handoff.
 
-Prototype limits: no VM is created and nothing is transferred; the "remote session" is a new session carrying the Remote presentation, and it says so. `/remote` is TUI-only for now (not registered in ACP). Typing `kimchi` with Remote as the default and no workspaces also goes straight to console setup.
+Prototype limits: no VM is created and nothing is transferred; the "remote session" is a new session carrying the Remote presentation, and it says so. `/remote` is TUI-only for now (not registered in ACP).
 
 For scripted walkthroughs without a shell, `kimchi --flows` and `kimchi --flow=<id>` still run each scenario on throwaway preferences.
 

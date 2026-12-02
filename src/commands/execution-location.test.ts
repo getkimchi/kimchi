@@ -9,6 +9,7 @@ import {
 import { DEFAULT_WORKSPACE_PREFERENCES } from "../extensions/remote-workspace-prototype-preferences.js"
 import {
 	LOCATION_OPTIONS,
+	locationOptionsFor,
 	runExecutionLocationPrototype,
 	shouldShowExecutionLocationPrompt,
 } from "./execution-location.js"
@@ -53,6 +54,15 @@ describe("execution location startup prompt", () => {
 		expect(LOCATION_OPTIONS[0]?.hint).toContain("local tools")
 		expect(LOCATION_OPTIONS[1]?.hint).toContain("isolated cloud VM")
 		expect(LOCATION_OPTIONS[1]?.hint).toContain("close your laptop")
+	})
+
+	it("warns a first-run user with no workspace before they choose Remote", () => {
+		const withWorkspaces = locationOptionsFor(true).find((option) => option.value === "remote")
+		const none = locationOptionsFor(false).find((option) => option.value === "remote")
+		expect(withWorkspaces?.hint).toContain("isolated cloud VM")
+		expect(none?.hint).toContain("You don't have a workspace yet")
+		expect(none?.hint).toContain("console")
+		expect(locationOptionsFor(false).find((option) => option.value === "local")).toEqual(LOCATION_OPTIONS[0])
 	})
 
 	it("keeps a Local choice local and opens no remote browser", async () => {
@@ -140,6 +150,18 @@ describe("execution location startup prompt", () => {
 		})
 		expect(runStartRemoteWorkspace).toHaveBeenCalledWith(context.cwd)
 		expect(readRemoteWorkspacePresentation()).toBeUndefined()
+	})
+
+	it("returns from the console straight to choosing a workspace, without asking Local vs Remote again", async () => {
+		const { runStartRemoteWorkspace } = await import("./start-remote-workspace.js")
+		vi.mocked(runStartRemoteWorkspace).mockClear()
+		const chooseLocation = vi.fn()
+		await runExecutionLocationPrototype(
+			{ ...context, preferences: { startLocation: "remote" } },
+			{ chooseLocation, firstTimeSetup: vi.fn() },
+		)
+		expect(chooseLocation).not.toHaveBeenCalled()
+		expect(runStartRemoteWorkspace).toHaveBeenCalledWith(context.cwd)
 	})
 
 	it("offers Local once with --local without erasing the saved workspace", async () => {
