@@ -1168,5 +1168,36 @@ class CliChecks(unittest.TestCase):
         self._assert_error(self._nights(7), "budgets.json _meta.counter is missing")
 
 
+# ---------------------------------------------------------------------------
+# RepoChecks: Git tracking of the ratchet history file
+# ---------------------------------------------------------------------------
+
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+_HISTORY_REL = "tools/perf/history.jsonl"
+
+
+class RepoChecks(unittest.TestCase):
+    """The ratchet PR commits history.jsonl, so git must not ignore it."""
+
+    @classmethod
+    def setUpClass(cls):
+        # A source copy without its own .git (a tarball, or a copy inside
+        # another repo) cannot answer these checks. CI always has a checkout.
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=_REPO_ROOT,
+                             capture_output=True, text=True).stdout.strip()
+        if not top or os.path.realpath(top) != os.path.realpath(_REPO_ROOT):
+            raise unittest.SkipTest(f"{_REPO_ROOT} is not a git checkout")
+
+    def _git(self, *args):
+        return subprocess.run(["git", *args], cwd=_REPO_ROOT, capture_output=True)
+
+    def test_history_not_ignored(self):
+        # check-ignore exits 1 when the path is not ignored.
+        self.assertEqual(self._git("check-ignore", "-q", _HISTORY_REL).returncode, 1)
+
+    def test_history_tracked(self):
+        self.assertEqual(self._git("ls-files", "--error-unmatch", _HISTORY_REL).returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
