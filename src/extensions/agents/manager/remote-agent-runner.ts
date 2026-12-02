@@ -1010,9 +1010,9 @@ export async function runRemoteAgent(
 
 		signal?.throwIfAborted()
 
-		// Success — the run is confirmed done; clean up the remote session
-		// unless the caller keeps it alive for the PR review/steer loop
-		// (git-intent runs — deleted only on terminal actions or server TTL).
+		// Clean up only a confirmed outcome unless the caller keeps it alive for
+		// the PR review/steer loop. A recovery_failed outcome is unknown and the
+		// remote run may still be working, so retention is bounded by server TTL.
 		// With keepAlive, the ACP client's WebSocket survives too: the steer
 		// continuation reuses the SAME connection (no session/load).
 		if (!options.keepAlive && stopReason !== "recovery_failed") {

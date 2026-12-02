@@ -183,8 +183,16 @@ function gapKey(gap: EnvironmentGap): string {
 	return JSON.stringify([gap.kind, gap.name, gap.note])
 }
 
+function withoutNul(value: string): string {
+	return value.replaceAll("\0", "�")
+}
+
 function rawEnvironmentGap(gap: EnvironmentGap): EnvironmentGap {
-	return { kind: gap.kind, name: gap.name, note: gap.note }
+	return {
+		kind: boundedText(withoutNul(gap.kind), 64) || "unknown",
+		name: boundedText(withoutNul(gap.name), 512) || "unknown",
+		note: boundedText(withoutNul(gap.note), 2048),
+	}
 }
 
 export async function collectEnvironmentGaps(
@@ -194,21 +202,25 @@ export async function collectEnvironmentGaps(
 	resolvedGapIds?: readonly string[],
 ): Promise<CollectedEnvironmentGaps> {
 	const coordinator = new Map<string, EnvironmentGap>()
-	for (const gap of coordinatorGaps) coordinator.set(gapKey(gap), rawEnvironmentGap(gap))
+	for (const gap of coordinatorGaps) {
+		const normalized = rawEnvironmentGap(gap)
+		coordinator.set(gapKey(normalized), normalized)
+	}
 	const orchestration = await readReviewOrchestrationState(outputDir)
 	const resolved = new Set(resolvedGapIds ?? orchestration?.resolvedEnvironmentGaps ?? [])
 	const knownIds = new Set<string>()
 	const gaps = new Map<string, ReviewEncounteredEnvironmentGap>()
 	const addGap = (writer: string, id: string, input: EnvironmentGap) => {
 		knownIds.add(id)
-		const key = gapKey(input)
+		const normalized = rawEnvironmentGap(input)
+		const key = gapKey(normalized)
 		const existing = gaps.get(key)
 		if (existing) {
 			existing.sources.push({ id, writer })
 			existing.resolved ||= resolved.has(id)
 		} else {
 			gaps.set(key, {
-				...rawEnvironmentGap(input),
+				...normalized,
 				sources: [{ id, writer }],
 				resolved: resolved.has(id),
 			})
@@ -291,19 +303,27 @@ function utf8Prefix(value: string, maxBytes: number): string {
 	return prefix
 }
 
+function boundedText(value: string, maxBytes: number): string {
+	if (Buffer.byteLength(value, "utf8") <= maxBytes) return value
+	return `${utf8Prefix(value, maxBytes - Buffer.byteLength("…", "utf8"))}…`
+}
+
 function compactGapNote(note: string): string {
-	if (Buffer.byteLength(note, "utf8") <= COMPACT_GAP_NOTE_BYTES) return note
-	return `${utf8Prefix(note, COMPACT_GAP_NOTE_BYTES - Buffer.byteLength("…", "utf8"))}…`
+	return boundedText(note, COMPACT_GAP_NOTE_BYTES)
 }
 
 function boundSummaryBody(prefix: string, footer?: string): string {
-	const suffix = footer === undefined ? "" : `\n${footer}`
-	const body = `${prefix}${suffix}`
+	const cleanPrefix = withoutNul(prefix)
+	const cleanFooter = footer === undefined ? undefined : withoutNul(footer)
+	const suffix = cleanFooter === undefined ? "" : `\n${cleanFooter}`
+	const body = `${cleanPrefix}${suffix}`
 	if (Buffer.byteLength(body, "utf8") <= MAX_SUMMARY_BODY_BYTES) return body
 	const budget = MAX_SUMMARY_BODY_BYTES - Buffer.byteLength(suffix + SUMMARY_TRUNCATION_NOTICE, "utf8")
-	if (budget >= 0) return `${utf8Prefix(prefix, budget)}${SUMMARY_TRUNCATION_NOTICE}${suffix}`
+	if (budget >= 0) return `${utf8Prefix(cleanPrefix, budget)}${SUMMARY_TRUNCATION_NOTICE}${suffix}`
 	// The accountability footer wins even if its own fields exceed the cap.
-	return utf8Prefix(footer ?? prefix, MAX_SUMMARY_BODY_BYTES)
+	const retained = cleanFooter ?? cleanPrefix
+	const footerBudget = MAX_SUMMARY_BODY_BYTES - Buffer.byteLength(SUMMARY_TRUNCATION_NOTICE, "utf8")
+	return `${utf8Prefix(retained, footerBudget)}${SUMMARY_TRUNCATION_NOTICE}`
 }
 
 async function summaryBody(
@@ -364,7 +384,7 @@ async function summaryBody(
 		]
 		fullGapParts.push(`Unresolved environment gaps: ${details.join("; ")}`)
 	}
-	const fullBody = compose(fullGapParts)
+	const fullBody = withoutNul(compose(fullGapParts))
 	if (Buffer.byteLength(fullBody, "utf8") <= MAX_SUMMARY_BODY_BYTES) return fullBody
 
 	const encounteredDetails = environmentGaps.encountered.map((gap) =>

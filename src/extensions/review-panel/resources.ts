@@ -39,11 +39,11 @@ function readCgroupMembership(path: string): CgroupMembership {
 	return membership
 }
 
-function nestedCgroupFile(cgroupDir: string, relative: string | undefined, filename: string): string | undefined {
-	if (!relative) return undefined
+function nestedCgroupFiles(cgroupDir: string, relative: string | undefined, filename: string): string[] {
+	if (!relative) return []
 	const parts = relative.split("/").filter(Boolean)
-	if (parts.length === 0 || parts.some((part) => part === "." || part === "..")) return undefined
-	return join(cgroupDir, ...parts, filename)
+	if (parts.length === 0 || parts.some((part) => part === "." || part === "..")) return []
+	return parts.map((_, index) => join(cgroupDir, ...parts.slice(0, index + 1), filename))
 }
 
 function readCgroupMemory(paths: readonly string[]): number | undefined {
@@ -87,17 +87,17 @@ export function readReviewResources(
 	selfCgroupFile = "/proc/self/cgroup",
 ): ReviewResources {
 	const membership = readCgroupMembership(selfCgroupFile)
-	const v2Memory = nestedCgroupFile(cgroupDir, membership.v2Path, "memory.max")
-	const v1Memory = nestedCgroupFile(join(cgroupDir, "memory"), membership.v1MemoryPath, "memory.limit_in_bytes")
-	const v2Cpu = nestedCgroupFile(cgroupDir, membership.v2Path, "cpu.max")
+	const v2Memory = nestedCgroupFiles(cgroupDir, membership.v2Path, "memory.max")
+	const v1Memory = nestedCgroupFiles(join(cgroupDir, "memory"), membership.v1MemoryPath, "memory.limit_in_bytes")
+	const v2Cpu = nestedCgroupFiles(cgroupDir, membership.v2Path, "cpu.max")
 	const memoryLimit = readCgroupMemory([
 		join(cgroupDir, "memory.max"),
-		...(v2Memory ? [v2Memory] : []),
+		...v2Memory,
 		join(cgroupDir, "memory", "memory.limit_in_bytes"),
-		...(v1Memory ? [v1Memory] : []),
+		...v1Memory,
 	])
 	return {
-		cpus: readCgroupCpus([join(cgroupDir, "cpu.max"), ...(v2Cpu ? [v2Cpu] : [])]) ?? availableParallelism(),
+		cpus: readCgroupCpus([join(cgroupDir, "cpu.max"), ...v2Cpu]) ?? availableParallelism(),
 		memoryBytes: Math.min(memoryLimit ?? totalmem(), totalmem()),
 	}
 }

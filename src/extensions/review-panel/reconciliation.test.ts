@@ -1211,6 +1211,67 @@ describe("review panel reconciliation and fallback", () => {
 		expect(result.summary.body).toContain("Orchestrator: The orchestrator found no actionable findings.")
 	})
 
+	it("normalizes invalid gap fields and NUL sidecar text before final submission", async () => {
+		const store = await makeStore([])
+		mkdirSync(join(outputDir, "summary"), { recursive: true })
+		writeFileSync(
+			join(outputDir, "summary", "spec.json"),
+			JSON.stringify({
+				schema_version: "review-summary/v1",
+				writer: "spec",
+				created_at: "2026-11-24T12:00:00Z",
+				body: "The lens completed.",
+				environment_gaps: [],
+			}),
+		)
+		await ReviewOrchestrationStore.create(outputDir, {
+			setup: {
+				schema_version: REVIEW_SETUP_STATE_VERSION,
+				startedAt: 0,
+				cutoffFired: false,
+				worktrees: [{ worktree: "spec", path: "/fixture/spec", status: "failed", note: "setup\0failure" }],
+			},
+			orchestration: {
+				schema_version: REVIEW_ORCHESTRATION_STATE_VERSION,
+				phase: "complete",
+				execute: true,
+				lensesStarted: true,
+				orchestrator: { id: "orchestrator", status: "submitted", worktreePath: "/fixture/orchestrator" },
+				followUps: [],
+				suiteOutcome: { status: "partial", note: "suite\0note" },
+				unresolvedQuestions: ["question\0?"],
+				resolvedEnvironmentGaps: [],
+			},
+		})
+
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: false,
+			environmentGaps: [
+				{ kind: "", name: "oversized", note: "x".repeat(2049) },
+				{ kind: "bad\0kind", name: "bad\0name", note: "bad\0note" },
+			],
+		})
+
+		expect(result.summary.environment_gaps).toHaveLength(2)
+		expect(result.summary.environment_gaps).toContainEqual({
+			kind: "unknown",
+			name: "oversized",
+			note: `${"x".repeat(2045)}…`,
+		})
+		expect(result.summary.environment_gaps).toContainEqual({
+			kind: "bad�kind",
+			name: "bad�name",
+			note: "bad�note",
+		})
+		expect(result.summary.body).not.toContain("\0")
+		expect(result.summary.body).toContain("Setup failures: spec: setup�failure")
+		expect(result.summary.body).toContain("Relevant tests: partial. suite�note")
+		expect(result.summary.body).toContain("Unresolved questions: question�?")
+	})
+
 	it.each([14, 50])("preserves accountability with %i maximum-sized gaps", async (gapCount) => {
 		const store = await makeStore([])
 		const gaps = Array.from({ length: gapCount }, (_, index) => ({
@@ -1263,7 +1324,13 @@ describe("review panel reconciliation and fallback", () => {
 		}
 		expect(coverage.environment_gaps).toEqual(gaps)
 		expect(coverage.environment_gaps_encountered).toHaveLength(gapCount)
-		if (gapCount === 50) expect(result.summary.body).toContain("more (see structured environment_gaps)")
+		if (gapCount === 14) {
+			// Fourteen full entries fit without omission; fifty exercise compaction and omission.
+			expect(result.summary.body).not.toContain("more (see structured environment_gaps)")
+			expect(result.summary.body).toContain("spec:14")
+		} else {
+			expect(result.summary.body).toContain("more (see structured environment_gaps)")
+		}
 	})
 
 	it("preserves valid UTF-8 and the footer at the hard summary cap", async () => {
@@ -1303,6 +1370,39 @@ describe("review panel reconciliation and fallback", () => {
 		expect(Buffer.byteLength(result.summary.body, "utf8")).toBeLessThanOrEqual(MAX_SUMMARY_BODY_BYTES)
 		expect(Buffer.from(result.summary.body, "utf8").toString("utf8")).toBe(result.summary.body)
 		expect(result.summary.body.endsWith(footer)).toBe(true)
+	})
+
+	it("marks truncation when the accountability footer itself exceeds the cap", async () => {
+		const store = await makeStore([])
+		await ReviewOrchestrationStore.create(outputDir, {
+			setup: {
+				schema_version: REVIEW_SETUP_STATE_VERSION,
+				startedAt: 0,
+				cutoffFired: false,
+				worktrees: [{ worktree: "spec", path: "/fixture/spec", status: "ready", note: "Ready." }],
+			},
+			orchestration: {
+				schema_version: REVIEW_ORCHESTRATION_STATE_VERSION,
+				phase: "complete",
+				execute: true,
+				lensesStarted: true,
+				orchestrator: { id: "orchestrator", status: "submitted", worktreePath: "/fixture/orchestrator" },
+				followUps: [],
+				suiteOutcome: { status: "not_run", note: "N".repeat(MAX_SUMMARY_BODY_BYTES + 4096) },
+				unresolvedQuestions: ["Which environment credentials are required?"],
+				resolvedEnvironmentGaps: [],
+			},
+		})
+
+		const result = await finalizeReviewPanel({ store, outputDir, contextDir, hasVerifier: false })
+		const truncationNotice = "[Summary truncated; complete environment gaps are preserved in structured artifacts.]"
+
+		expect(Buffer.byteLength(result.summary.body, "utf8")).toBeLessThanOrEqual(MAX_SUMMARY_BODY_BYTES)
+		expect(Buffer.from(result.summary.body, "utf8").toString("utf8")).toBe(result.summary.body)
+		expect(result.summary.body.startsWith("Relevant tests: not_run. ")).toBe(true)
+		expect(result.summary.body.endsWith(truncationNotice)).toBe(true)
+		expect(result.summary.body).not.toContain("Coverage:")
+		expect(result.summary.body).not.toContain("Unresolved questions:")
 	})
 
 	it("validates fixed and equivalent replies and preserves every final artifact byte on wrap-up", async () => {

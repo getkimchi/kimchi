@@ -97,4 +97,64 @@ describe("review orchestration durable state", () => {
 		expect(store.setupState).toEqual(setup)
 		expect(store.orchestrationState).toEqual(orchestration)
 	})
+
+	it("round-trips valid head and base follow-ups", async () => {
+		const paths = reviewPanelPaths(outputDir)
+		const withFollowUps = {
+			...orchestration,
+			followUps: [
+				{
+					id: "follow-up-1",
+					status: "submitted",
+					worktreePath: "/fixture/head",
+					prompt: "Verify the head revision.",
+					revision: "head",
+				},
+				{
+					id: "follow-up-2",
+					status: "failed",
+					worktreePath: "/fixture/base",
+					prompt: "Compare the base revision.",
+					revision: "base",
+				},
+			],
+		}
+		write(paths.setupPath, setup)
+		write(paths.orchestrationPath, withFollowUps)
+
+		await expect(readReviewOrchestrationState(outputDir)).resolves.toEqual(withFollowUps)
+	})
+
+	it.each([
+		{
+			name: "missing prompt",
+			followUp: { id: "follow-up-1", status: "running", worktreePath: "/fixture/head", revision: "head" },
+		},
+		{
+			name: "invalid revision",
+			followUp: {
+				id: "follow-up-1",
+				status: "running",
+				worktreePath: "/fixture/head",
+				prompt: "Verify the change.",
+				revision: "both",
+			},
+		},
+		{
+			name: "invalid agent status",
+			followUp: {
+				id: "follow-up-1",
+				status: "complete",
+				worktreePath: "/fixture/head",
+				prompt: "Verify the change.",
+				revision: "head",
+			},
+		},
+	])("rejects a follow-up with a $name", async ({ followUp }) => {
+		const paths = reviewPanelPaths(outputDir)
+		write(paths.setupPath, setup)
+		write(paths.orchestrationPath, { ...orchestration, followUps: [followUp] })
+
+		await expect(readReviewOrchestrationState(outputDir)).rejects.toThrow("invalid phase, execution, or agent metadata")
+	})
 })

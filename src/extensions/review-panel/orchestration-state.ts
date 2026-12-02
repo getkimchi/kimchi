@@ -48,9 +48,12 @@ export interface ReviewAgentSessionState {
 	error?: string
 }
 
+const REVIEW_FOLLOW_UP_REVISIONS = ["head", "base"] as const
+type ReviewFollowUpRevision = (typeof REVIEW_FOLLOW_UP_REVISIONS)[number]
+
 export interface ReviewFollowUpState extends ReviewAgentSessionState {
 	prompt: string
-	revision: "head" | "base"
+	revision: ReviewFollowUpRevision
 }
 
 const REVIEW_ORCHESTRATION_PHASES = ["setup", "lenses", "follow-ups", "submitting", "complete", "failed"] as const
@@ -108,7 +111,7 @@ function validFollowUp(value: unknown): value is ReviewFollowUpState {
 		"prompt" in value &&
 		typeof value.prompt === "string" &&
 		"revision" in value &&
-		(value.revision === "head" || value.revision === "base")
+		isOneOf(REVIEW_FOLLOW_UP_REVISIONS, value.revision)
 	)
 }
 

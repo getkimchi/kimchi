@@ -114,3 +114,29 @@ it("ignores the cgroup v1 unlimited sentinel", () => {
 	writeFileSync(join(dir, "memory", "memory.limit_in_bytes"), "9223372036854771712\n")
 	expect(readReviewResources(dir).memoryBytes).toBe(totalmem())
 })
+
+it("uses v2 memory and CPU limits from an intermediate ancestor", () => {
+	const dir = sandbox("cgroup-v2-intermediate-")
+	writeFileSync(join(dir, "memory.max"), "max\n")
+	writeFileSync(join(dir, "cpu.max"), "max 100000\n")
+	mkdirSync(join(dir, "kubepods.slice", "pod.slice"), { recursive: true })
+	const nestedMemory = Math.max(1, Math.min(2 * GiB, totalmem()))
+	writeFileSync(join(dir, "kubepods.slice", "pod.slice", "memory.max"), String(nestedMemory))
+	writeFileSync(join(dir, "kubepods.slice", "pod.slice", "cpu.max"), "200000 100000\n")
+	const membership = join(dir, "self.cgroup")
+	writeFileSync(membership, "0::/kubepods.slice/pod.slice/ctr.scope\n")
+
+	expect(readReviewResources(dir, membership)).toEqual({ cpus: 2, memoryBytes: nestedMemory })
+})
+
+it("uses a v1 memory limit from an intermediate ancestor", () => {
+	const dir = sandbox("cgroup-v1-intermediate-")
+	mkdirSync(join(dir, "memory", "kubepods.slice", "pod.slice"), { recursive: true })
+	writeFileSync(join(dir, "memory", "memory.limit_in_bytes"), "9223372036854771712\n")
+	const nestedMemory = Math.max(1, Math.min(2 * GiB, totalmem()))
+	writeFileSync(join(dir, "memory", "kubepods.slice", "pod.slice", "memory.limit_in_bytes"), String(nestedMemory))
+	const membership = join(dir, "self.cgroup")
+	writeFileSync(membership, "2:memory:/kubepods.slice/pod.slice/ctr.scope\n")
+
+	expect(readReviewResources(dir, membership).memoryBytes).toBe(nestedMemory)
+})
