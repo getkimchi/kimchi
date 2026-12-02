@@ -20,8 +20,12 @@ export const STOP_DIALOG_TITLE = "Background work is still running"
 export const KEEP_RUNNING = "Keep running"
 export const STOP_ALL = "Stop all"
 
+export const STOPPING_NOTICE = "Stopping background work…"
+
 const MAX_LABELS = 3
 const MAX_LINE_WIDTH = 100
+// A stop can wait for agents to end. Say so only when the wait is long enough to notice.
+const STOPPING_NOTICE_DELAY_MS = 500
 
 const NOUN: Record<BackgroundWorkKind, string> = { process: "command", agent: "agent" }
 
@@ -96,6 +100,8 @@ export interface StopBackgroundPrompt {
 
 export function createStopBackgroundPrompt(getCtx: () => ExtensionContext | null): StopBackgroundPrompt {
 	let busy = false
+	// The user chose "Stop all" and the stop has not finished yet.
+	let stopping = false
 	// Compaction is not idle either, but it emits no agent_settled.
 	let runActive = false
 	// Esc came during a run. The run is still aborting, so ask when it has settled.
@@ -117,7 +123,17 @@ export function createStopBackgroundPrompt(getCtx: () => ExtensionContext | null
 		if (choice !== STOP_ALL || gen !== generation) return
 		// Stop only what the dialog showed. A turn may have started while it was
 		// open, and its foreground commands must not be killed.
-		const result = await stopBackgroundWork(sessionId, items)
+		const slowStop = setTimeout(() => {
+			if (gen === generation && ctx.hasUI) ctx.ui.notify(STOPPING_NOTICE, "info")
+		}, STOPPING_NOTICE_DELAY_MS)
+		let result: StopBackgroundWorkResult
+		stopping = true
+		try {
+			result = await stopBackgroundWork(sessionId, items)
+		} finally {
+			clearTimeout(slowStop)
+			if (gen === generation) stopping = false
+		}
 		if (gen !== generation) return
 		const notice = formatStopNotice(result)
 		if (ctx.hasUI) ctx.ui.notify(notice.message, notice.severity)
@@ -134,21 +150,40 @@ export function createStopBackgroundPrompt(getCtx: () => ExtensionContext | null
 				if (gen !== generation) return
 				busy = false
 				dialogAbort = undefined
+				// An Esc came during a turn that settled while this stop still ran.
+				if (askAfterRun && !runActive) askAgain()
 			})
+	}
+
+	const askAgain = () => {
+		// Not idle without a run means compaction or similar. Like an Esc during
+		// compaction, the remembered Esc is dropped then: no agent_settled follows.
+		askAfterRun = false
+		const ctx = getCtx()
+		if (!ctx) return
+		try {
+			if (ctx.hasUI && ctx.isIdle()) run(ctx)
+		} catch (err) {
+			if (!isStaleCtxError(err)) console.error("stop-background: dialog failed:", err)
+		}
 	}
 
 	return {
 		onEscape() {
-			if (busy) return
 			const ctx = getCtx()
 			if (!ctx) return
 			try {
 				if (!ctx.hasUI) return
+				// A turn can start while a stop still runs. An Esc in that turn
+				// must still ask once the turn has settled and the stop is done.
 				if (!ctx.isIdle()) {
-					if (runActive) askAfterRun = true
+					if (runActive && (!busy || stopping)) askAfterRun = true
 					return
 				}
+				if (busy) return
 				if (listBackgroundWork(ctx.sessionManager.getSessionId()).length === 0) return
+				// This dialog answers an Esc remembered from the run as well.
+				askAfterRun = false
 				run(ctx)
 			} catch (err) {
 				if (!isStaleCtxError(err)) throw err
@@ -160,7 +195,10 @@ export function createStopBackgroundPrompt(getCtx: () => ExtensionContext | null
 		onRunSettled(ctx) {
 			runActive = false
 			if (!askAfterRun) return
+			// While a stop still runs, the question waits for it to finish.
+			if (stopping) return
 			askAfterRun = false
+			// An open dialog already answers the Esc.
 			if (busy || !ctx.hasUI) return
 			run(ctx)
 		},
@@ -171,6 +209,7 @@ export function createStopBackgroundPrompt(getCtx: () => ExtensionContext | null
 			dialogAbort?.abort()
 			dialogAbort = undefined
 			busy = false
+			stopping = false
 		},
 	}
 }

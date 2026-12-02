@@ -36,7 +36,7 @@ import type { AgentSession } from "@earendil-works/pi-coding-agent"
 import { listBackgroundWork, stopBackgroundWork } from "../../shared/background-work.js"
 import { createContext, createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
-import { createStopBackgroundPrompt, formatStopNotice, STOP_ALL } from "../stop-background/prompt.js"
+import { createStopBackgroundPrompt, formatStopNotice, STOP_ALL, STOPPING_NOTICE } from "../stop-background/prompt.js"
 import agentsExtension, { messageSubagent } from "./index.js"
 import type { AgentManager } from "./manager/agent-manager.js"
 import { resumeAgent, runAgent } from "./manager/agent-runner.js"
@@ -172,7 +172,33 @@ it("stops a queued agent without waiting", async () => {
 	expect(manager.getRecord(queuedId)?.status).toBe("stopped")
 })
 
-it("shows no notice after dispose during the wait", async () => {
+it("Stop all in the dialog reports the agent as stopped only after its run settles", async () => {
+	wedgeRuns()
+	const { ctx, manager, spawn } = await setup({ select: async () => STOP_ALL })
+	const id = spawn("wedged agent")
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+
+	const prompt = createStopBackgroundPrompt(() => ctx)
+	cleanups.push(async () => prompt.dispose())
+	prompt.onEscape()
+	await vi.advanceTimersByTimeAsync(1_000)
+	expect(ctx.ui.select).toHaveBeenCalledTimes(1)
+	expect(manager.getRecord(id)?.status).toBe("stopped")
+	// The run still ends, so the user hears only that the stop is in progress.
+	expect(vi.mocked(ctx.ui.notify).mock.calls).toEqual([[STOPPING_NOTICE, "info"]])
+
+	releases.splice(0).forEach((release) => {
+		release()
+	})
+	await vi.advanceTimersByTimeAsync(0)
+	expect(vi.mocked(ctx.ui.notify).mock.calls).toEqual([
+		[STOPPING_NOTICE, "info"],
+		["Stopped 1 agent", "info"],
+	])
+	expect(manager.getRecord(id)?.promise).toBeUndefined()
+})
+
+it("shows no result notice after dispose during the wait", async () => {
 	wedgeRuns()
 	const { ctx, spawn } = await setup({ select: async () => STOP_ALL })
 	spawn("wedged agent")
@@ -184,7 +210,8 @@ it("shows no notice after dispose during the wait", async () => {
 	expect(ctx.ui.select).toHaveBeenCalledTimes(1)
 	prompt.dispose()
 	await vi.advanceTimersByTimeAsync(5_000)
-	expect(ctx.ui.notify).not.toHaveBeenCalled()
+	// Only the in-progress notice from before the dispose.
+	expect(vi.mocked(ctx.ui.notify).mock.calls).toEqual([[STOPPING_NOTICE, "info"]])
 })
 
 it("abort wrapper's stopped waits for an active resume", async () => {

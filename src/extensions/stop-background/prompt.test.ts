@@ -2,7 +2,10 @@ import type { ExtensionContext, ExtensionUIDialogOptions } from "@earendil-works
 import { visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import {
-	type BackgroundWorkItem,
+	type BackgroundAgentItem,
+	type BackgroundProcessItem,
+	type BackgroundWorkItemOf,
+	type BackgroundWorkKind,
 	type BackgroundWorkProvider,
 	registerBackgroundWorkProvider,
 	stopBackgroundWork,
@@ -16,16 +19,17 @@ import {
 	formatTitle,
 	KEEP_RUNNING,
 	STOP_ALL,
+	STOPPING_NOTICE,
 } from "./prompt.js"
 
 const SESSION = "test-session"
 
-const processItem = (label: string, id = label): BackgroundWorkItem => ({ kind: "process", id, label })
-const agentItem = (label: string, id = label): BackgroundWorkItem => ({ kind: "agent", id, label })
+const processItem = (label: string, id = label): BackgroundProcessItem => ({ kind: "process", id, label })
+const agentItem = (label: string, id = label): BackgroundAgentItem => ({ kind: "agent", id, label })
 
-function registerWork(kind: "process" | "agent", items: BackgroundWorkItem[]) {
+function registerWork<K extends BackgroundWorkKind>(kind: K, items: BackgroundWorkItemOf<NoInfer<K>>[]) {
 	const state = { items: [...items] }
-	const provider: BackgroundWorkProvider = {
+	const provider: BackgroundWorkProvider<BackgroundWorkItemOf<K>> = {
 		list: () => state.items,
 		stop: vi.fn(async (ids: readonly string[]) => {
 			const stopped = state.items.filter((item) => ids.includes(item.id))
@@ -219,7 +223,26 @@ describe("createStopBackgroundPrompt", () => {
 
 	afterEach(() => {
 		for (const cleanup of cleanups.splice(0)) cleanup()
+		vi.useRealTimers()
+		vi.restoreAllMocks()
 	})
+
+	// A process provider whose stop resolves only when the test calls finish().
+	function registerSlowWork() {
+		const work = registerWork("process", [processItem("sleep 300")])
+		let finish: () => void = () => {}
+		work.provider.stop = vi.fn(
+			(ids: readonly string[]) =>
+				new Promise<{ stopped: string[]; stillStopping: string[] }>((resolve) => {
+					finish = () => {
+						work.state.items = work.state.items.filter((item) => !ids.includes(item.id))
+						resolve({ stopped: [...ids], stillStopping: [] })
+					}
+				}),
+		)
+		cleanups.push(work.unregister)
+		return { ...work, finish: () => finish() }
+	}
 
 	function setup(ctx: ExtensionContext | null) {
 		const prompt = createStopBackgroundPrompt(() => ctx)
@@ -437,6 +460,180 @@ describe("createStopBackgroundPrompt", () => {
 		prompt.onRunSettled(ctx)
 		await flush()
 		expect(select).not.toHaveBeenCalled()
+	})
+
+	it("says the stop is running when it takes longer than 500 ms", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+		const work = registerSlowWork()
+		const { ctx } = makeCtx({ choice: STOP_ALL })
+		setup(ctx).onEscape()
+		await vi.advanceTimersByTimeAsync(499)
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		await vi.advanceTimersByTimeAsync(1)
+		expect(ctx.ui.notify).toHaveBeenCalledWith(STOPPING_NOTICE, "info")
+		work.finish()
+		await flush()
+		expect(vi.mocked(ctx.ui.notify).mock.calls).toEqual([
+			[STOPPING_NOTICE, "info"],
+			["Stopped 1 command", "info"],
+		])
+	})
+
+	it("says nothing extra when the stop is quick", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+		cleanups.push(registerWork("process", [processItem("sleep 300")]).unregister)
+		const { ctx } = makeCtx({ choice: STOP_ALL })
+		setup(ctx).onEscape()
+		await flush()
+		await vi.advanceTimersByTimeAsync(1_000)
+		expect(vi.mocked(ctx.ui.notify).mock.calls).toEqual([["Stopped 1 command", "info"]])
+	})
+
+	it("shows no stopping notice after dispose during a slow stop", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+		const work = registerSlowWork()
+		const { ctx } = makeCtx({ choice: STOP_ALL })
+		const prompt = setup(ctx)
+		prompt.onEscape()
+		await flush()
+		prompt.dispose()
+		await vi.advanceTimersByTimeAsync(1_000)
+		work.finish()
+		await flush()
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+	})
+
+	it("ignores Esc while idle during a slow stop", async () => {
+		const work = registerSlowWork()
+		const { ctx, select } = makeCtx({ choice: STOP_ALL })
+		const prompt = setup(ctx)
+		prompt.onEscape()
+		await flush()
+		prompt.onEscape()
+		await flush()
+		expect(select).toHaveBeenCalledTimes(1)
+		work.finish()
+		await flush()
+		expect(select).toHaveBeenCalledTimes(1)
+	})
+
+	it("Esc in a turn that ends during a slow stop asks once the stop is done", async () => {
+		const work = registerSlowWork()
+		// Work the stop did not list: it started in the new turn and keeps running.
+		cleanups.push(registerWork("agent", []).unregister)
+		const { ctx, select, setIdle } = makeCtx({ choice: STOP_ALL })
+		const prompt = setup(ctx)
+		prompt.onEscape()
+		await flush()
+		setIdle(false)
+		prompt.onRunStart()
+		work.state.items.push(processItem("npm test", "p2"))
+		prompt.onEscape()
+		setIdle(true)
+		prompt.onRunSettled(ctx)
+		await flush()
+		expect(select).toHaveBeenCalledTimes(1)
+		select.mockResolvedValue(KEEP_RUNNING)
+		work.finish()
+		await flush()
+		expect(select).toHaveBeenCalledTimes(2)
+		expect(select.mock.calls[1][0]).toBe("Background work is still running\n1 command   npm test")
+	})
+
+	it("Esc in a turn that outlasts a slow stop asks when the turn settles", async () => {
+		const work = registerSlowWork()
+		const { ctx, select, setIdle } = makeCtx({ choice: STOP_ALL })
+		const prompt = setup(ctx)
+		prompt.onEscape()
+		await flush()
+		setIdle(false)
+		prompt.onRunStart()
+		work.state.items.push(processItem("npm test", "p2"))
+		prompt.onEscape()
+		work.finish()
+		await flush()
+		expect(select).toHaveBeenCalledTimes(1)
+		select.mockResolvedValue(KEEP_RUNNING)
+		setIdle(true)
+		prompt.onRunSettled(ctx)
+		await flush()
+		expect(select).toHaveBeenCalledTimes(2)
+	})
+
+	it("a remembered Esc opens no dialog when nothing runs after the stop", async () => {
+		const work = registerSlowWork()
+		const { ctx, select, setIdle } = makeCtx({ choice: STOP_ALL })
+		const prompt = setup(ctx)
+		prompt.onEscape()
+		await flush()
+		setIdle(false)
+		prompt.onRunStart()
+		prompt.onEscape()
+		setIdle(true)
+		prompt.onRunSettled(ctx)
+		work.finish()
+		await flush()
+		expect(select).toHaveBeenCalledTimes(1)
+	})
+
+	it("a remembered Esc waits for a turn that started before the stop ended", async () => {
+		const work = registerSlowWork()
+		const { ctx, select, setIdle } = makeCtx({ choice: STOP_ALL })
+		const prompt = setup(ctx)
+		prompt.onEscape()
+		await flush()
+		setIdle(false)
+		prompt.onRunStart()
+		work.state.items.push(processItem("npm test", "p2"))
+		prompt.onEscape()
+		prompt.onRunSettled(ctx)
+		// A follow-up turn starts before the stop finishes.
+		prompt.onRunStart()
+		work.finish()
+		await flush()
+		expect(select).toHaveBeenCalledTimes(1)
+		select.mockResolvedValue(KEEP_RUNNING)
+		setIdle(true)
+		prompt.onRunSettled(ctx)
+		await flush()
+		expect(select).toHaveBeenCalledTimes(2)
+	})
+
+	it("Keep running is final when an Esc from the run opened the dialog early", async () => {
+		cleanups.push(registerWork("process", [processItem("sleep 300")]).unregister)
+		const { ctx, select, setIdle } = makeCtx({ idle: false, choice: KEEP_RUNNING })
+		const prompt = setup(ctx)
+		prompt.onRunStart()
+		prompt.onEscape()
+		// Idle again, but agent_settled has not fired yet.
+		setIdle(true)
+		prompt.onEscape()
+		await flush()
+		prompt.onRunSettled(ctx)
+		await flush()
+		expect(select).toHaveBeenCalledTimes(1)
+	})
+
+	it("Keep running is final when the run settles while the dialog is open", async () => {
+		cleanups.push(registerWork("process", [processItem("sleep 300")]).unregister)
+		const { ctx, select, setIdle } = makeCtx({ idle: false })
+		let answer: (value: string | undefined) => void = () => {}
+		select.mockImplementation(
+			() =>
+				new Promise<string | undefined>((resolve) => {
+					answer = resolve
+				}),
+		)
+		const prompt = setup(ctx)
+		prompt.onRunStart()
+		prompt.onEscape()
+		setIdle(true)
+		prompt.onEscape()
+		await flush()
+		prompt.onRunSettled(ctx)
+		answer(KEEP_RUNNING)
+		await flush()
+		expect(select).toHaveBeenCalledTimes(1)
 	})
 
 	it("returns quietly when the context is stale", async () => {
