@@ -20,14 +20,6 @@ export const XLSX_SKILL_RESOURCE_ID: ResourceId = "skills.xlsx"
 
 export const STATIC_RESOURCE_DEFINITIONS: readonly ResourceDefinition[] = [
 	{
-		id: "skills.factory-runs",
-		kind: "skills",
-		label: "Factory runs skill",
-		description: "Inspect runs and handle approvals on a configured factory MCP server.",
-		defaultEnabled: false,
-		restartRequired: true,
-	},
-	{
 		id: PPTX_SKILL_RESOURCE_ID,
 		kind: "skills",
 		label: "PPTX skill",
@@ -61,6 +53,14 @@ export const STATIC_RESOURCE_DEFINITIONS: readonly ResourceDefinition[] = [
 		description:
 			"Ship the bundled Excel skill for reading, creating, and editing .xlsx/.xlsm/.csv files. While on, it takes precedence over a user-installed xlsx skill.",
 		defaultEnabled: true,
+		restartRequired: true,
+	},
+	{
+		id: "skills.factory-runs",
+		kind: "skills",
+		label: "Factory runs skill",
+		description: "Inspect runs and handle approvals on a configured factory MCP server.",
+		defaultEnabled: false,
 		restartRequired: true,
 	},
 	{
