@@ -48,7 +48,7 @@ def load_nights(artifacts_dir: str, index_path: str) -> list[Night]:
     A truncated final JSONL line is tolerated, like gate.load_runs does. Any
     other malformed line raises RatchetError naming the file and line.
     """
-    with open(index_path) as f:
+    with open(index_path, encoding="utf-8") as f:
         entries = json.load(f)
 
     nights = []
@@ -81,7 +81,7 @@ def _read_jsonl(path: str, scenario: str) -> list[dict]:
     """
     if not os.path.exists(path):
         return []
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         lines = [(i, ln.strip()) for i, ln in enumerate(f, 1) if ln.strip()]
     records = []
     for pos, (lineno, text) in enumerate(lines):
@@ -571,14 +571,14 @@ def summary(status, week, valid, invalid, decisions, counter, reason) -> str:
 
 
 def _write(path: str, text: str) -> None:
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         f.write(text)
 
 
 def _run(args, is_current) -> None:
     """Do the work; raises RatchetError on bad input."""
     try:
-        with open(args.budgets) as f:
+        with open(args.budgets, encoding="utf-8") as f:
             budgets = json.load(f)
         nights = load_nights(args.artifacts, args.index)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
@@ -612,7 +612,7 @@ def _run(args, is_current) -> None:
 
     if status == "changed":
         _write(args.budgets, dump_budgets(apply_limits(budgets, decisions)))
-        with open(args.history, "a") as f:
+        with open(args.history, "a", encoding="utf-8") as f:
             f.write(history_line(week, valid, decisions, counter, len(nights)) + "\n")
         _write(args.pr_body, pr_body(valid, invalid, decisions, counter))
     _write(args.summary,
@@ -620,7 +620,7 @@ def _run(args, is_current) -> None:
 
     out_path = os.environ.get("GITHUB_OUTPUT")
     if out_path:
-        with open(out_path, "a") as f:
+        with open(out_path, "a", encoding="utf-8") as f:
             # The workflow quotes reason in a PR comment; a newline would
             # start a new output key.
             one_line = " ".join(reason.split())

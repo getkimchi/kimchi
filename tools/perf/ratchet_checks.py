@@ -1327,6 +1327,45 @@ class CliChecks(unittest.TestCase):
         with open(self._p("summary.md")) as f:
             self.assertIn("incomplete reps in session", f.read())
 
+    def test_non_utf8_locale(self):
+        """ratchet must write non-ASCII characters (U+2212, U+00B7) under a non-UTF-8 locale."""
+        index = self._nights(7)
+        argv = [
+            "--artifacts", self.art, "--index", index, "--budgets", self.budgets,
+            "--history", self._p("history.jsonl"), "--pr-body", self._p("body.md"),
+            "--summary", self._p("summary.md"), "--today", "2026-12-07",
+            "--repo-root", self.tmp,
+        ]
+        code = (
+            "import sys, json, ratchet; "
+            f"sys.exit(ratchet.main(json.loads({json.dumps(json.dumps(argv))}),"
+            " is_current=lambda sha: True))"
+        )
+        env = {
+            **os.environ,
+            "PYTHONUTF8": "0",
+            "PYTHONCOERCECLOCALE": "0",
+            "LC_ALL": "C",
+            "LANG": "C",
+            "GITHUB_OUTPUT": self.gh,
+        }
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=os.path.dirname(os.path.abspath(__file__)),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with open(self._p("body.md"), encoding="utf-8") as f:
+            body = f.read()
+        self.assertIn("\u2212", body)
+        self.assertIn("\u00b7", body)
+        with open(self._p("summary.md"), encoding="utf-8") as f:
+            self.assertIn("status: changed", f.read())
+        self.assertIn("status=changed", self._gh())
+
 
 # ---------------------------------------------------------------------------
 # RepoChecks: Git tracking of the ratchet history file
