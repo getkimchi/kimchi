@@ -935,6 +935,25 @@ describe("createAcpUIContext — command replies as agent text", () => {
 		})
 	})
 
+	it("does not mirror an unrelated notify while a command is pending", async () => {
+		const { conn, extNotification, send } = makeConn()
+		const ui = createAcpUIContext(conn, "sess-1", undefined, send)
+		let releaseCommand!: () => void
+		const commandPending = new Promise<void>((resolve) => {
+			releaseCommand = resolve
+		})
+		const command = withCommandReplyScope("sess-1", () => commandPending)
+
+		ui.notify("unrelated background outcome", "info")
+		await new Promise((r) => setImmediate(r))
+
+		expect(agentTextChunks(send)).toHaveLength(0)
+		expect(extNotification).toHaveBeenCalledTimes(1)
+		expect(extNotification.mock.calls[0][0]).toBe(AVAILABLE_EXT_NOTIFICATIONS.pi_notify)
+		releaseCommand()
+		await command
+	})
+
 	it("does not mirror outside a scope", async () => {
 		const { conn, extNotification, send } = makeConn()
 		const ui = createAcpUIContext(conn, "sess-1", undefined, send)

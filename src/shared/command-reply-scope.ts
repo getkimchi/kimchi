@@ -1,31 +1,34 @@
-// Marks the time a slash-command handler runs, per session, so a surface
+// Marks a slash-command handler's own async work, per session, so a surface
 // that cannot show notifications (ACP plain clients) can send them as reply
 // text instead.
 //
-// The scope is a per-session counter, not AsyncLocalStorage. A handler that
-// queues a turn starts that turn inside its own async context, so async
-// context would follow the turn and mirror the run's later notifications.
-// A counter ends when the handler's promise settles.
+// A counter alone cannot tell the command's notifies from other work in the
+// session. Async context alone would follow a turn the command queued. The
+// scope needs both: async context identifies the work, and the open token ends
+// mirroring when the handler's promise settles.
 //
 // No imports from src/modes/: extensions open the scope and ACP reads it.
 
-const activeScopes = new Map<string, number>()
+import { AsyncLocalStorage } from "node:async_hooks"
+
+const commandReplyScopes = new AsyncLocalStorage<{ sessionId: string; token: symbol }>()
+const openTokens = new Set<symbol>()
 
 export async function withCommandReplyScope<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
-	activeScopes.set(sessionId, (activeScopes.get(sessionId) ?? 0) + 1)
+	const token = Symbol(sessionId)
+	openTokens.add(token)
 	try {
-		return await run()
+		return await commandReplyScopes.run({ sessionId, token }, run)
 	} finally {
-		const remaining = (activeScopes.get(sessionId) ?? 1) - 1
-		if (remaining > 0) activeScopes.set(sessionId, remaining)
-		else activeScopes.delete(sessionId)
+		openTokens.delete(token)
 	}
 }
 
 export function isInCommandReplyScope(sessionId: string): boolean {
-	return activeScopes.has(sessionId)
+	const scope = commandReplyScopes.getStore()
+	return scope?.sessionId === sessionId && openTokens.has(scope.token)
 }
 
 export function resetCommandReplyScopesForTests(): void {
-	activeScopes.clear()
+	openTokens.clear()
 }
