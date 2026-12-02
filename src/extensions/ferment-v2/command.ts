@@ -68,8 +68,7 @@ function matchesFermentLegacyArgs(word: FermentLegacyWord, rest: string): boolea
 		case "delete":
 			return TOKEN_OR_QUOTED(rest)
 		case "switch": {
-			const target = rest.replace(/^--force\s+/, "").replace(/\s+--force$/, "")
-			return TOKEN_OR_QUOTED(target)
+			return TOKEN_OR_QUOTED(stripSwitchForce(rest))
 		}
 		case "revise":
 			return /^(?:goal|criteria|constraints)$/i.test(rest)
@@ -80,6 +79,34 @@ function matchesFermentLegacyArgs(word: FermentLegacyWord, rest: string): boolea
 		default:
 			return false
 	}
+}
+
+// Empty quoted string: looks like a V1 argument but provides no value.
+const EMPTY_QUOTED = /^(?:""|'')$/
+
+/**
+ * True when the text after a legacy word is a recognizable empty form.
+ * `switch --force` with no target, and empty quotes after words that take
+ * a target or a quoted argument, all count as incomplete V1 commands.
+ */
+function isEmptyFermentLegacyArgs(word: FermentLegacyWord, args: string): boolean {
+	switch (word) {
+		case "switch": {
+			if (args === "--force") return true
+			return EMPTY_QUOTED.test(stripSwitchForce(args))
+		}
+		case "new":
+		case "one-shot":
+		case "abandon":
+		case "delete":
+			return EMPTY_QUOTED.test(args)
+		default:
+			return false
+	}
+}
+
+function stripSwitchForce(args: string): string {
+	return args.replace(/^--force\s+/, "").replace(/\s+--force$/, "")
 }
 
 /**
@@ -148,6 +175,7 @@ export function parseFermentV2Command(args: string): FermentV2Command {
 	if (isFermentLegacyWord(action)) {
 		if (rest.length === 0) return { action: "legacy-hint", word: action }
 		const args = trimmed.slice(first.length).trim()
+		if (isEmptyFermentLegacyArgs(action, args)) return { action: "legacy-hint", word: action }
 		if (matchesFermentLegacyArgs(action, args)) return { action: "legacy-hint", word: action, args }
 	}
 	const parsed = parseTokenBudget(trimmed)

@@ -271,6 +271,36 @@ describe("legacy Ferment words typed into /ferment", () => {
 		expect(parseFermentV2Command(input).action).toBe("set")
 	})
 
+	// Empty-argument forms: V1 required an argument but got none.
+	// They should show the legacy hint instead of starting a run.
+	it.each([
+		["switch --force", "switch"],
+		["switch", "switch"],
+		['switch ""', "switch"],
+		["switch ''", "switch"],
+		['switch "" --force', "switch"],
+		["switch --force ''", "switch"],
+		['new ""', "new"],
+		["new ''", "new"],
+		["one-shot ''", "one-shot"],
+		['one-shot ""', "one-shot"],
+		['delete ""', "delete"],
+		['abandon ""', "abandon"],
+		["abandon ''", "abandon"],
+	])("returns a legacy hint for empty V1 argument form %j", (input, word) => {
+		expect(parseFermentV2Command(input)).toEqual({ action: "legacy-hint", word })
+	})
+
+	// Controls: these must still start a run.
+	it.each([
+		"switch the README to markdown",
+		"new feature for the parser",
+		'new "" please',
+		'switch "" to the new branch',
+	])("still starts a run for look-alike text that is a real objective: %j", (input) => {
+		expect(parseFermentV2Command(input).action).toBe("set")
+	})
+
 	it.each([
 		"list all todos in the repo",
 		"exit early when the build fails",
