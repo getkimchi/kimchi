@@ -337,4 +337,22 @@ describe("TUI lookup through the side-chat host", () => {
 		expect(authMock).not.toHaveBeenCalled()
 		expect(runChild).not.toHaveBeenCalled()
 	})
+
+	it("refuses with the pi version problem when the side-chat harness is incompatible", async () => {
+		getSideChatHostMock.mockReturnValue(undefined)
+		missingHarnessMembersMock.mockReturnValue(["InteractiveMode.init", "TuiAltScreen.foo"])
+		const { ctx, ui } = makeCtx()
+		const runChild = vi.fn().mockResolvedValue(0)
+
+		await expect(runTerminalImpl(ID, ctx, { _runChildWithTTYHandoff: runChild })).rejects.toBeInstanceOf(
+			TeleportRefusal,
+		)
+		expect(ui.notify).toHaveBeenCalledWith(
+			"/terminal is unavailable with this pi version (missing InteractiveMode.init, TuiAltScreen.foo).",
+			"error",
+		)
+		expect(authMock).not.toHaveBeenCalled()
+		expect(listWorkspacesMock).not.toHaveBeenCalled()
+		expect(runChild).not.toHaveBeenCalled()
+	})
 })

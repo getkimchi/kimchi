@@ -4,7 +4,7 @@ import { authenticateWorkspace } from "../../../sandbox/cloud/auth.js"
 import { RemoteAuthError, type WorkspaceCredentials } from "../../../sandbox/cloud/types.js"
 import { getGitRemoteHost } from "../../../sandbox/git-credentials.js"
 import { WorkerClient } from "../../../sandbox/worker/client.js"
-import { getSideChatHost } from "../../side-chat/harness.js"
+import { getSideChatHost, missingHarnessMembers } from "../../side-chat/harness.js"
 import { SANDBOX_USER } from "../provisioning/constants.js"
 import { provisionGitCredential } from "../provisioning/git-provision.js"
 import { buildProxyCommand } from "../provisioning/proxy-command.js"
@@ -39,6 +39,11 @@ export async function runTerminal(
 	// ssh needs the real TTY, which only the interactive TUI can hand over.
 	const tui = internals._getTui ? internals._getTui() : getSideChatHost()?.ui
 	if (!tui) {
+		// The TUI comes from the side-chat harness, so an incompatible pi hides a live TUI.
+		const missing = missingHarnessMembers()
+		if (missing.length > 0) {
+			refuse(ctx, `/terminal is unavailable with this pi version (missing ${missing.join(", ")}).`)
+		}
 		refuse(ctx, "/terminal needs the interactive terminal.")
 	}
 
