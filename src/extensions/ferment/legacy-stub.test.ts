@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createCommandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { hasActiveFerment } from "./state.js"
 
 const isFermentLegacyEnabledMock = vi.hoisted(() => vi.fn<() => boolean>())
 const fermentLegacyNotLoadedMessageMock = vi.hoisted(() => vi.fn<(subject: string) => string>())
@@ -119,6 +120,34 @@ describe("legacy Ferment over ACP", () => {
 		fermentExtension(harness.api)
 		expect(harness.registerCommand).not.toHaveBeenCalled()
 		expect(harness.registerTool).not.toHaveBeenCalled()
+		expect(markFermentLegacyLoadedSpy).not.toHaveBeenCalled()
+	})
+})
+
+describe("stale KIMCHI_ACTIVE_FERMENT", () => {
+	afterEach(() => {
+		delete process.env.KIMCHI_ACTIVE_FERMENT
+		acpHost.value = false
+	})
+
+	it("the stub clears a stale active-ferment id, so permissions do not elevate", () => {
+		process.env.KIMCHI_ACTIVE_FERMENT = "stale-legacy-run"
+		fermentLegacyStubExtension(createExtensionApi().api)
+		expect(hasActiveFerment()).toBe(false)
+	})
+
+	it("the stub clears it over ACP too, before it returns", () => {
+		process.env.KIMCHI_ACTIVE_FERMENT = "stale-legacy-run"
+		acpHost.value = true
+		fermentLegacyStubExtension(createExtensionApi().api)
+		expect(hasActiveFerment()).toBe(false)
+	})
+
+	it("V1 clears it when it does not load over ACP", () => {
+		process.env.KIMCHI_ACTIVE_FERMENT = "stale-legacy-run"
+		acpHost.value = true
+		fermentExtension(createExtensionApi().api)
+		expect(hasActiveFerment()).toBe(false)
 		expect(markFermentLegacyLoadedSpy).not.toHaveBeenCalled()
 	})
 })

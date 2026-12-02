@@ -62,7 +62,7 @@ import { safeSendMessage } from "./safe-send.js"
 import { scheduleFermentWakeUp, scheduleNextFermentAction } from "./scheduler.js"
 import { FERMENT_REQUEST_MESSAGE_TYPE, type FermentRequestMessageDetails } from "./scoping.js"
 import { confirmPendingScope } from "./scoping-confirmation.js"
-import { getActive, getActiveId, getContinuationPolicy } from "./state.js"
+import { clearActiveFermentId, getActive, getActiveId, getContinuationPolicy } from "./state.js"
 import { canToggleFermentStopPolicy, FERMENT_STOP_POLICY_SHORTCUT } from "./status-line.js"
 import { createFermentTipProvider } from "./tips.js"
 import { registerFermentTodoSync } from "./todo-sync.js"
@@ -157,7 +157,11 @@ const fermentRequestRenderer: MessageRenderer<FermentRequestMessageDetails> = (m
 
 export default function fermentExtension(pi: ExtensionAPI, runtime: FermentRuntime = defaultFermentRuntime) {
 	// Legacy Ferment is not supported over ACP. Only Ferment V2 is, behind a client opt-in.
-	if (isAcpSessionHost()) return
+	// Only V1 sets this id, and V1 is not loading, so a value here is stale.
+	if (isAcpSessionHost()) {
+		clearActiveFermentId()
+		return
+	}
 	markFermentLegacyLoaded()
 	// Wire pi.events into the runtime so createApplyAndPersist can emit domain
 	// events for every state mutation without importing from telemetry.
