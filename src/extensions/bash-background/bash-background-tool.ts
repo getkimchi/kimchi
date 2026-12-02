@@ -53,7 +53,8 @@ export interface BackgroundBashToolDetails extends BashToolDetails {
 	exitCode?: number | null
 	/** True when this result is the pre-exit background handoff (process still alive). */
 	handoff?: boolean
-	/** Reason the process stopped, if any ("stop" | "safety-limit" | "aborted" | …). */
+	/** Why the process stopped: "stop", "aborted", "timeout", "safety-limit",
+	 *  "user-stop", or "unknown". A failed exec stores its error message. */
 	reason?: string | null
 	/** Whole seconds the process has run (from spawn). Omitted when no handle is known. */
 	elapsedSeconds?: number

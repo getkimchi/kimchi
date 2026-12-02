@@ -106,7 +106,8 @@ export interface TailSnapshot {
 	bytes: number
 	state: ProcessState
 	exitCode: number | null
-	/** Set when the process was killed (`"stop"` | `"deadline"` | `"aborted"`). */
+	/** Why the process stopped: "stop", "aborted", "timeout", SAFETY_LIMIT_REASON,
+	 *  USER_STOP_REASON, or "unknown". A failed exec stores its error message. */
 	reason: string | null
 }
 
