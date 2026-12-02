@@ -1,24 +1,14 @@
-import type { AgentContext, SessionNotification } from "@agentclientprotocol/sdk/unstable"
+import type { SessionNotification } from "@agentclientprotocol/sdk/unstable"
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent"
 import { describe, expect, it } from "vitest"
 import { asSession } from "./__mocks__/fake-agent-session.js"
 import { RecordingFakeAgentSession } from "./__mocks__/recording-agent-session.js"
+import { createRecordingConnection } from "./__mocks__/recording-connection.js"
 import { ReplayFakeSession } from "./__mocks__/replay-agent-session.js"
 import { KimchiAcpAgent } from "./server.js"
 
 // TUI-only `details` fields must not change rawOutput for a client that
 // negotiated nothing, live or on replay.
-
-function recordingConn(): { conn: AgentContext; updates: SessionNotification[] } {
-	const updates: SessionNotification[] = []
-	const conn = {
-		notify: async (method: string, params: unknown) => {
-			if (method === "session/update") updates.push(params as SessionNotification)
-		},
-		request: async () => ({}),
-	} as unknown as AgentContext
-	return { conn, updates }
-}
 
 const ARGS = { agent_id: "agent-1", wait: true }
 const DETAILS = {
@@ -51,7 +41,7 @@ async function liveRawOutput(
 	result: { content: unknown[]; details?: Record<string, unknown> },
 ): Promise<RawOutput | undefined> {
 	const fake = new RecordingFakeAgentSession("live-session")
-	const { conn, updates } = recordingConn()
+	const { conn, updates } = createRecordingConnection()
 	const agent = new KimchiAcpAgent(conn, {
 		extensionFactories: [],
 		agentDir: "/tmp/fake-agent-dir",
@@ -170,7 +160,7 @@ describe("TUI-only details on the ACP wire", () => {
 				},
 			},
 		]
-		const { conn, updates } = recordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
