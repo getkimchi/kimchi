@@ -85,8 +85,8 @@ jobs:
       ALLURE_ENDPOINT: https://castai.testops.cloud
       ALLURE_PROJECT_ID: ${{ vars.ALLURE_PROJECT_ID }}
       ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
-      KIMCHI_API_KEY: ${{ secrets.KIMCHI_API_KEY }}
-      KIMCHI_API_KEY_AVAILABLE: ${{ secrets.KIMCHI_API_KEY != '' }}
+      KIMCHI_API_KEY: ${{ secrets.FLAKY_TRIAGE_KIMCHI_API_KEY }}
+      KIMCHI_API_KEY_AVAILABLE: ${{ secrets.FLAKY_TRIAGE_KIMCHI_API_KEY != '' }}
       FLAKY_REPORT: flaky-report/flaky-report.json
       FLAKY_FIX_OUT_DIR: flaky-fix
       FLAKY_FIX_MODEL: kimi-k3.1-pro
@@ -98,7 +98,7 @@ jobs:
 
       - name: Report missing Kimchi authentication
         if: env.KIMCHI_API_KEY_AVAILABLE != 'true'
-        run: echo "KIMCHI_API_KEY is missing; AI flaky-fix triage skipped" >> "$GITHUB_STEP_SUMMARY"
+        run: echo "FLAKY_TRIAGE_KIMCHI_API_KEY secret is missing; AI flaky-fix triage skipped" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: ./.github/actions/setup
         if: env.KIMCHI_API_KEY_AVAILABLE == 'true'
