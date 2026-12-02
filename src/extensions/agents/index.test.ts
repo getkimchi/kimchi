@@ -153,6 +153,7 @@ vi.mock("./manager/agent-manager.js", () => {
 							id,
 							type,
 							status: "running",
+							currentAttemptId: 0,
 							...options,
 							promise: Promise.resolve(),
 							lifetimeUsage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -1529,6 +1530,7 @@ function makeRunningRecord(overrides: Record<string, unknown> = {}): Record<stri
 		status: "running",
 		toolUses: 0,
 		startedAt: Date.now(),
+		currentAttemptId: 0,
 		lifetimeUsage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		...overrides,
 	}
@@ -2896,8 +2898,8 @@ describe("user stop of background agents", () => {
 		manager._records.set("done", makeRunningRecord({ id: "done", isBackground: true, status: "completed" }))
 
 		expect(listBackgroundWork("agents-list")).toEqual([
-			{ kind: "agent", id: "bg", label: "Index repo" },
-			{ kind: "agent", id: "q", label: "queued one" },
+			{ kind: "agent", id: "bg#0", label: "Index repo" },
+			{ kind: "agent", id: "q#0", label: "queued one" },
 		])
 
 		await harness.emit("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx)
@@ -2911,12 +2913,12 @@ describe("user stop of background agents", () => {
 		manager._records.set("bg", makeRunningRecord({ id: "bg", description: "local", isBackground: true }))
 		manager.abort.mockReturnValue(true)
 
-		expect(listBackgroundWork("agents-queued-remote")).toEqual([{ kind: "agent", id: "bg", label: "local" }])
+		expect(listBackgroundWork("agents-queued-remote")).toEqual([{ kind: "agent", id: "bg#0", label: "local" }])
 
-		await stopBackgroundWork("agents-queued-remote", [{ kind: "agent", id: "qr", label: "qr" }])
+		await stopBackgroundWork("agents-queued-remote", [{ kind: "agent", id: "qr#0", label: "qr" }])
 		expect(manager.abort).not.toHaveBeenCalledWith("qr")
 		expect(queuedRemote.status).toBe("queued")
-		expect(queuedRemote.userStopped).toBeUndefined()
+		expect(queuedRemote.userStoppedAttemptId).toBeUndefined()
 
 		await harness.emit("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx)
 	})
@@ -2932,12 +2934,12 @@ describe("user stop of background agents", () => {
 		expect(listBackgroundWork("agents-system")).toEqual([])
 
 		await stopBackgroundWork("agents-system", [
-			{ kind: "agent", id: "sr", label: "sr" },
-			{ kind: "agent", id: "sq", label: "sq" },
+			{ kind: "agent", id: "sr#0", label: "sr" },
+			{ kind: "agent", id: "sq#0", label: "sq" },
 		])
 		expect(manager.abort).not.toHaveBeenCalled()
-		expect(running.userStopped).toBeUndefined()
-		expect(queued.userStopped).toBeUndefined()
+		expect(running.userStoppedAttemptId).toBeUndefined()
+		expect(queued.userStoppedAttemptId).toBeUndefined()
 
 		await harness.emit("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx)
 	})
@@ -2949,8 +2951,8 @@ describe("user stop of background agents", () => {
 		manager.abort.mockImplementation((id: string) => {
 			const target = manager._records.get(id)
 			if (!target) return false
-			// The flag must already be set when the run is aborted.
-			expect(target.userStopped).toBe(true)
+			// The stopped attempt must already be marked when the run is aborted.
+			expect(target.userStoppedAttemptId).toBe(target.currentAttemptId)
 			target.status = "stopped"
 			return true
 		})
@@ -2968,7 +2970,7 @@ describe("user stop of background agents", () => {
 		})
 		expect(manager.abort).toHaveBeenCalledWith("bg")
 		expect(manager.abort).not.toHaveBeenCalledWith("later")
-		expect(later.userStopped).toBeUndefined()
+		expect(later.userStoppedAttemptId).toBeUndefined()
 
 		record.completedAt = Date.now()
 		manager.onComplete(record)
@@ -2998,7 +3000,7 @@ describe("user stop of background agents", () => {
 		const result = await stopBackgroundWork("agents-stop-throw", listed)
 		expect(manager.abort).toHaveBeenCalledWith("b")
 		expect(result.stopped.agent).toBe(1)
-		expect(manager._records.get("a")?.userStopped).toBeUndefined()
+		expect(manager._records.get("a")?.userStoppedAttemptId).toBeUndefined()
 		expect(String(warn.mock.calls[0])).toContain("abort boom")
 		warn.mockRestore()
 		await harness.emit("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx)

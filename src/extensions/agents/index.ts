@@ -1121,6 +1121,9 @@ export default function (pi: ExtensionAPI) {
 		nudgeScheduler.cancel(key)
 	}
 
+	// A user stop silences only the attempt it ended, not a later resume.
+	const stoppedByUser = (record: AgentRecord) => record.userStoppedAttemptId === record.currentAttemptId
+
 	function emitIndividualNudge(record: AgentRecord) {
 		if (record.visibility === "system") return
 		if (record.resultConsumed) return
@@ -1136,7 +1139,7 @@ export default function (pi: ExtensionAPI) {
 					display: true,
 					details: buildNotificationDetails(record, 500, agentActivity.get(record.id)),
 				},
-				{ deliverAs: "followUp", triggerTurn: !record.userStopped },
+				{ deliverAs: "followUp", triggerTurn: !stoppedByUser(record) },
 			)
 		} catch (err) {
 			if (isStaleCtxError(err)) return
@@ -1185,7 +1188,7 @@ export default function (pi: ExtensionAPI) {
 						display: true,
 						details,
 					},
-					{ deliverAs: "followUp", triggerTurn: !unconsumed.every((r) => r.userStopped) },
+					{ deliverAs: "followUp", triggerTurn: !unconsumed.every(stoppedByUser) },
 				)
 			} catch (err) {
 				if (isStaleCtxError(err)) return
@@ -1626,9 +1629,12 @@ export default function (pi: ExtensionAPI) {
 					r.visibility !== "system" &&
 					(r.status === "queued" || (r.isBackground === true && isActiveStatus(r.status))),
 			)
+	// Per attempt, so a dialog opened before a resume cannot stop the new attempt.
+	// Opaque to the registry, and never parsed back.
+	const agentWorkId = (record: AgentRecord) => `${record.id}#${record.currentAttemptId}`
 	const agentItem = (record: AgentRecord): BackgroundAgentItem => ({
 		kind: "agent",
-		id: record.id,
+		id: agentWorkId(record),
 		label: backgroundWorkLabel(record.description),
 	})
 	let unregisterBackgroundWork: (() => void) | undefined
@@ -1650,26 +1656,28 @@ export default function (pi: ExtensionAPI) {
 			list: () => userStoppableAgents().map(agentItem),
 			stop: async (ids) => {
 				const wanted = new Set(ids)
-				const accepted: string[] = []
+				// Pairs the listed item id with the agent id to wait on.
+				const accepted: Array<{ itemId: string; agentId: string }> = []
 				for (const record of userStoppableAgents()) {
-					if (!wanted.has(record.id)) continue
+					const itemId = agentWorkId(record)
+					if (!wanted.has(itemId)) continue
 					// Set before abort: the completion callback runs later and
 					// reads it to keep the notice from starting a turn.
 					try {
-						record.userStopped = true
-						if (manager.abort(record.id)) accepted.push(record.id)
+						record.userStoppedAttemptId = record.currentAttemptId
+						if (manager.abort(record.id)) accepted.push({ itemId, agentId: record.id })
 					} catch (err) {
 						// The agent still runs, so its later completion must be able to wake the model.
-						record.userStopped = undefined
+						record.userStoppedAttemptId = undefined
 						console.warn(`[agents] could not stop background agent ${record.id}:`, err)
 					}
 				}
 				// Abort everything first, then wait for all runs together, so the
 				// whole stop takes at most one bound and not one bound per agent.
-				const settled = await Promise.all(accepted.map((id) => settlesInTime(id)))
+				const settled = await Promise.all(accepted.map(({ agentId }) => settlesInTime(agentId)))
 				return {
-					stopped: accepted.filter((_, index) => settled[index]),
-					stillStopping: accepted.filter((_, index) => !settled[index]),
+					stopped: accepted.filter((_, index) => settled[index]).map(({ itemId }) => itemId),
+					stillStopping: accepted.filter((_, index) => !settled[index]).map(({ itemId }) => itemId),
 				}
 			},
 		})
