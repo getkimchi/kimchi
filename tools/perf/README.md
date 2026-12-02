@@ -178,11 +178,19 @@ A PR opened with `GITHUB_TOKEN` does not start CI by itself. A second
 job, `start-ci`, starts `ci.yml` and `perf-gate.yml` on the branch. Only
 that job may write to Actions, and it runs no third-party action.
 
-The rule, in 3 lines:
+The rule:
 
-- A night counts only if it is valid (same runner, counter tier and CPU model, measured on a commit that includes the latest `budgets.json` change, has every rep of every scenario with unique IDs, and every ratcheted metric is positive and finite); fewer than 5 valid nights skips the week.
-- New limit = ceil(week max x headroom), where week max is the highest nightly median.
-- The limit is lowered only if the new value is at least one step lower. Limits never rise.
+- A night counts only if it is valid. A valid night:
+  - ran on the same runner, counter tier and CPU model as the others;
+  - was measured on a commit that includes the latest `budgets.json`
+    change;
+  - has every rep of every scenario, with unique rep IDs;
+  - has a positive, finite value for every ratcheted metric in every rep.
+- With fewer than 5 valid nights, the week is skipped.
+- New limit = ceil(week max x headroom). Week max is the highest
+  nightly median.
+- The limit is lowered only if the new value is at least one step
+  lower. Limits never rise.
 
 Never ratcheted:
 
@@ -190,9 +198,12 @@ Never ratcheted:
 - `idle.pids_peak`: an exact discrete count.
 - `resume.load_instr`, `resume.turn_instr`: work moves between them in jumps while their sum stays stable.
 
-To change a step, edit `RATCHET_STEP` in `gate.py` and the same values in `StepTableChecks.test_exact_values` in `ratchet_checks.py`, then run `python3 tools/perf/ratchet_checks.py`. The test holds a copy of the table on purpose, so a step cannot change by accident. A metric absent from
-that table never ratchets. To give the PR reader a reason for an excluded
-metric, add it to `RATCHET_EXCLUDED` next to it.
+To change a step, edit `RATCHET_STEP` in `gate.py` and the same values
+in `StepTableChecks.test_exact_values` in `ratchet_checks.py`. Then run
+`python3 tools/perf/ratchet_checks.py`. The test holds a copy of the
+table on purpose, so a step cannot change by accident. A metric absent
+from that table never ratchets. To give the PR reader a reason for an
+excluded metric, add it to `RATCHET_EXCLUDED` next to it.
 
 To run it locally on downloaded artifacts (`<dir>/<run_id>/<scenario>.jsonl`
 plus an index JSON list of `run_id`, `head_sha`, `created_at`, `url`):

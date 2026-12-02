@@ -253,7 +253,7 @@ class NightChecks(unittest.TestCase):
     def test_missing_artifact_folder(self):
         """A run in the index with no artifact folder produces missing scenario reason."""
         with tempfile.TemporaryDirectory() as tmp:
-            # Write no files for run_id "r1" -- the folder will not exist.
+            # Write no files for run_id "r1". The folder will not exist.
             entry = {"run_id": "r1", "head_sha": "sha1",
                      "created_at": "2024-01-01T00:00:00Z", "url": ""}
             index = _write_index(tmp, [entry])

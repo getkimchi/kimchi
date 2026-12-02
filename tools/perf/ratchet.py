@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Load and validate nightly perf runs for the budget ratchet."""
+"""Weekly perf budget ratchet.
+
+Loads the nightly perf-gate runs, drops invalid nights, and lowers the limits
+in budgets.json when the week shows a clear improvement. It also writes the
+history line, the PR body and the job summary.
+"""
 from __future__ import annotations
 
 import argparse
@@ -390,7 +395,7 @@ def git_is_current(
         # Exit 128 means an unknown commit, which happens in a shallow clone.
         raise RatchetError(
             f"git merge-base exited {proc.returncode} while checking {sha!r}; "
-            "the checkout may be too shallow -- re-run with fetch-depth: 0"
+            "the checkout may be too shallow. Re-run with fetch-depth: 0."
         )
 
     return is_current
