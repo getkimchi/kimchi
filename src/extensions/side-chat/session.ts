@@ -30,18 +30,11 @@ import type { SideThread } from "./store.js"
 
 export const SIDE_CHAT_TOOLS = ["read", "grep", "find", "ls"]
 
-export function sideChatPrompt(fresh: boolean): string {
+export function sideChatPrompt(): string {
 	return [
 		"<side_chat>",
-		...(fresh
-			? [
-					"You are in a fresh side chat the user opened next to their main working session.",
-					"You do not see the main session's conversation; another agent is handling that work. Rely on the user's words, the project instructions and the code.",
-				]
-			: [
-					"You are in a side chat the user branched off their main working session.",
-					"Messages before the branch point are context only: another agent is still handling that work, so do not continue it on your own.",
-				]),
+		"You are in a side chat the user branched off their main working session.",
+		"Messages before the branch point are context only: another agent is still handling that work, so do not continue it on your own.",
 		"Answer the user's side questions, help them think, explore the code, and plan.",
 		"The side chat is read-only by design. You cannot create, edit, or modify files or any other session artifacts, and only these tools are available here: " +
 			`${SIDE_CHAT_TOOLS.join(", ")}. Never attempt to change anything and never claim to have changed files; if the answer requires a change, describe the change instead of making it.`,
@@ -171,26 +164,21 @@ export async function createSideSession(
 	ctx: ExtensionContext,
 	options: {
 		branchLeafId: string | null
-		fresh: boolean
 		thinkingLevel: AgentSession["thinkingLevel"]
 		/** Side thread of a reopened side chat, replayed after the inherited context. */
 		thread?: SideThread
 	},
 ): Promise<SideChatSession> {
 	const sessionManager = SessionManager.inMemory(ctx.cwd)
-	let branched: SideThread = []
-	let seeded: SideThread = []
-	if (!options.fresh) {
-		branched = buildSessionContext(ctx.sessionManager.getEntries(), options.branchLeafId).messages
-		seeded = seedSideContext(branched)
-	}
+	const branched = buildSessionContext(ctx.sessionManager.getEntries(), options.branchLeafId).messages
+	const seeded = seedSideContext(branched)
 	for (const message of [...seeded, ...(options.thread ?? [])]) {
 		sessionManager.appendMessage(message as AppendableMessage)
 	}
 	const session = await createChildSession(ctx, {
 		sessionManager,
 		systemPrompt: ctx.getSystemPrompt(),
-		appendSystemPrompt: [sideChatPrompt(options.fresh)],
+		appendSystemPrompt: [sideChatPrompt()],
 		tools: SIDE_CHAT_TOOLS,
 		thinkingLevel: options.thinkingLevel,
 	})

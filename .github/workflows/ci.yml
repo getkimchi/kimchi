@@ -331,6 +331,20 @@ jobs:
         *.tui-e2e.log
         **/tui-traces/**
 
+  # Exercise the installed adapter through a real Windows command processor.
+  windows-mcp-batch-launcher:
+    needs: [changes]
+    if: needs.changes.outputs.mcp == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          bun: "true"
+      - name: MCP batch browser launcher
+        run: pnpm exec vitest run src/extensions/mcp/windows-batch-launcher.test.ts
+
   # The only required check. The "Master" ruleset requires the context
   # "master-checks", so the job keeps that name. Add a job to `needs` to make
   # it block merges; shards and new jobs then never touch branch protection.
@@ -341,7 +355,7 @@ jobs:
   # skip the gate the same way.
   master-checks:
     if: always()
-    needs: [lint, unit, build, smoke]
+    needs: [changes, lint, unit, build, smoke, windows-mcp-batch-launcher]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -350,4 +364,4 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$NEEDS" | jq -e 'all(.[]; .result == "success")' > /dev/null
+          echo "$NEEDS" | jq -e 'all(to_entries[]; .value.result == "success" or (.key == "windows-mcp-batch-launcher" and .value.result == "skipped"))' > /dev/null

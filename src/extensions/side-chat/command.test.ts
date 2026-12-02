@@ -7,9 +7,9 @@ describe("parseBtwArgs", () => {
 		["  Which cache?  ", { action: "open", question: "Which cache?" }],
 		["history", { action: "history" }],
 		[" close ", { action: "close" }],
-		["new", { action: "new", question: undefined }],
-		["new Why LRU?", { action: "new", question: "Why LRU?" }],
-		["new\nmulti\nline", { action: "new", question: "multi\nline" }],
+		["new", { action: "open", question: "new" }],
+		["new Why LRU?", { action: "open", question: "new Why LRU?" }],
+		["new\nmulti\nline", { action: "open", question: "new\nmulti\nline" }],
 	])("parses %j", (args, expected) => {
 		expect(parseBtwArgs(args)).toEqual(expected)
 	})
@@ -27,7 +27,7 @@ describe("parseBtwArgs", () => {
 
 describe("btwCompletions", () => {
 	it("suggests every action for an empty argument", () => {
-		expect(btwCompletions("")?.map((item) => item.value)).toEqual(["new", "history", "close"])
+		expect(btwCompletions("")?.map((item) => item.value)).toEqual(["history", "close"])
 	})
 
 	it("narrows by the typed prefix", () => {
