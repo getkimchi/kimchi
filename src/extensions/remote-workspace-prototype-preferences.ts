@@ -21,8 +21,15 @@ export function setPreferencesPathOverride(filePath: string | undefined): void {
 	preferencesPathOverride = filePath
 }
 
+/** Browser host page: points a spawned shell's kimchi at a sandbox file instead of the real config. */
+export const PREFERENCES_PATH_ENV = "KIMCHI_REMOTE_PROTOTYPE_PREFS"
+
 function preferencesPath(): string {
-	return preferencesPathOverride ?? resolve(getAgentConfigDir(), "remote-workspace-preferences.json")
+	return (
+		preferencesPathOverride ||
+		process.env[PREFERENCES_PATH_ENV] ||
+		resolve(getAgentConfigDir(), "remote-workspace-preferences.json")
+	)
 }
 
 function validTarget(value: unknown): WorkspaceDefaultTarget | undefined {

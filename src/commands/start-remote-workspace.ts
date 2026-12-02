@@ -43,9 +43,10 @@ export async function runStartRemoteWorkspacePrototype(
 
 	const workspace = EXISTING_WORKSPACES[selection]
 	if (!workspace) return 130
-	setRemoteWorkspacePresentation({ workspaceName: workspace.workspaceName, templateName: workspace.templateName })
+	const target = { workspaceName: workspace.workspaceName, templateName: workspace.templateName }
+	setRemoteWorkspacePresentation(target)
 	saveStartLocation("remote")
-	rememberLastWorkspace(workspace)
+	rememberLastWorkspace(target)
 	return undefined
 }
 
