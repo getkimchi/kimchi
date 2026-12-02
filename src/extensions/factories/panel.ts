@@ -11,12 +11,13 @@ import {
 import { safePanelText } from "../../components/input-panel.js"
 import { createModalChrome } from "../../components/modal-chrome.js"
 import type { Action, Detail, FactoryClient, Run } from "./client.js"
+import { answerAttribution, visitLines } from "./results.js"
 
 type Screen = { requestRender(): void; terminal: { rows: number } }
 
 const actions = { approve: ["a", "Approve"], decline: ["d", "Decline"], restart: ["r", "Restart"] } as const
-const waitingStatus = "FACTORY_RUN_STATUS_WAITING"
-const attention = [waitingStatus, "FACTORY_RUN_STATUS_NEEDS_HUMAN", "FACTORY_RUN_STATUS_FAILED"]
+const waitingStatus = "FACTORY_RUN_STATUS_WAITING_FOR_PERSON"
+const attention = [waitingStatus, "FACTORY_RUN_STATUS_ENDED_NEEDING_A_PERSON", "FACTORY_RUN_STATUS_FAILED"]
 // Wait for repeated arrow keys before reading the selected run.
 const selectionDelayMs = 150
 // Leave the harness visible around the centered overlay.
@@ -57,9 +58,10 @@ function evidence(d: Detail) {
 	if (d.stop) {
 		const s = d.stop
 		lines.push(`Stopped at ${s.stage || "an unrecorded stage"}${s.attempt ? ` · attempt ${s.attempt}` : ""}`)
-		if (s.result) lines.push(`Result  ${s.result}`)
+		lines.push(`Cause  ${s.reason}`)
 		lines.push(s.explanation ? `Author’s words  “${s.explanation}”` : "No explanation was recorded.")
 	}
+	if (d.restart_of_run_id) lines.push(`Restart of  ${d.restart_of_run_id}`)
 	if (d.successor_run_id) lines.push(`Successor run  ${d.successor_run_id}`)
 	return lines
 }
@@ -68,6 +70,7 @@ export class FactoriesPanel {
 	private runs: Run[] = []
 	private selected = 0
 	private detail?: Detail
+	private visit?: { index: number; lines: string[] }
 	private confirm?: Action
 	private confirmationVisible = false
 	private note = ""
@@ -100,7 +103,7 @@ export class FactoriesPanel {
 		const selectedID = this.runs[this.selected]?.id
 		this.runs = []
 		this.selected = -1
-		this.confirm = this.detail = undefined
+		this.visit = this.confirm = this.detail = undefined
 		this.problem = this.listProblem = ""
 		this.loading = "Reading factory runs…"
 		this.tui.requestRender()
@@ -138,6 +141,7 @@ export class FactoriesPanel {
 		const version = ++this.selectionVersion
 		this.selected = index
 		this.detail = undefined
+		this.visit = undefined
 		this.confirm = action
 		this.confirmationVisible = false
 		this.note = ""
@@ -168,15 +172,17 @@ export class FactoriesPanel {
 			}
 			const d = await request
 			if (version !== this.selectionVersion) return
-			this.detail = d
+			// The list supplies the full flow, including stages the run has never visited.
+			this.detail =
+				!d.stage_progress?.length && row.stage_progress?.length ? { ...d, stage_progress: row.stage_progress } : d
 			if (this.confirm && !offered(d).some(({ action }) => action === this.confirm)) {
 				this.confirm = undefined
 				this.notice = "This action is no longer available for the current run."
 			}
-			this.runs[this.selected] = d
+			this.runs[this.selected] = this.detail
 			if (priority(row) !== priority(d)) {
 				this.runs.sort((a, b) => priority(a) - priority(b))
-				this.selected = this.runs.indexOf(d)
+				this.selected = this.runs.indexOf(this.detail)
 			}
 		} catch (error) {
 			if (this.details.get(row.id) === request) this.details.delete(row.id)
@@ -186,6 +192,24 @@ export class FactoriesPanel {
 		}
 		this.loading = ""
 		this.tui.requestRender()
+	}
+
+	private async openVisit(d: Detail, index: number) {
+		const attempt = d.attempts?.[index]
+		if (!attempt) return
+		const view = { index, lines: ["Reading visit results…"] }
+		this.visit = view
+		this.offset = 0
+		this.tui.requestRender()
+		try {
+			const result = await this.client.step(d.id, attempt)
+			if (result.stage !== attempt.stage || result.attempt !== attempt.attempt)
+				throw new Error("The factory returned a different visit.")
+			view.lines = visitLines(result)
+		} catch (error) {
+			view.lines = [words(error)]
+		}
+		if (this.visit === view) this.tui.requestRender()
 	}
 
 	private async send(action: Action, d: Detail) {
@@ -220,6 +244,16 @@ export class FactoriesPanel {
 			this.offset = Math.max(0, Math.min(this.lastOffset, this.offset + direction * this.pageSize))
 			this.confirmationVisible = false
 			this.tui.requestRender()
+			return
+		}
+		if (this.visit && this.detail) {
+			if (matchesKey(key, "escape") || matchesKey(key, "q")) {
+				this.visit = undefined
+				this.offset = 0
+				this.tui.requestRender()
+			} else if (matchesKey(key, "left") || matchesKey(key, "right")) {
+				void this.openVisit(this.detail, this.visit.index + (matchesKey(key, "left") ? -1 : 1))
+			}
 			return
 		}
 		if (this.confirm) {
@@ -265,6 +299,12 @@ export class FactoriesPanel {
 				this.notice = ""
 				void this.select(next, true)
 			} else if (this.detail && !isKeyRepeat(key)) {
+				if (matchesKey(key, "v") && this.detail.attempts?.length) {
+					const { stop, attempts } = this.detail
+					const origin = attempts.findIndex((a) => a.stage === stop?.stage && a.attempt === stop.attempt)
+					void this.openVisit(this.detail, origin >= 0 ? origin : attempts.length - 1)
+					return
+				}
 				const offer = offered(this.detail).find(({ action }) => matchesKey(key, actions[action][0]))
 				if (offer) {
 					this.notice = ""
@@ -306,6 +346,14 @@ export class FactoriesPanel {
 		const wrap = (lines: string[]) => lines.flatMap((line) => wrapTextWithAnsi(line, inner))
 		if (!this.runs.length && this.listProblem) return frame("Factories", wrap([this.listProblem]))
 		const d = this.detail
+		if (d && this.visit) {
+			const { index, lines } = this.visit
+			return frame("Visit results", [
+				`${this.theme.bold(d.task)}  ·  ${index + 1} of ${d.attempts?.length}`,
+				...this.page(wrap(lines), Math.max(2, height - 5)),
+				"← →  Select visit     Esc  Back",
+			])
+		}
 		if (d && this.confirm) {
 			const action = this.confirm
 			const title = wrap([
@@ -348,14 +396,28 @@ export class FactoriesPanel {
 			const flow = [d.factory, d.flow].filter(Boolean).join(" / ")
 			if (flow) info.push(fg("muted", flow))
 			info.push(`Stage  ${d.stage || "—"}     Status  ${statusCell(d)}`, d.need, ...evidence(d))
+			if (d.has_files) info.push("Original definition files available.")
 			if (d.stage_progress?.length) {
 				info.push("Flow progress", ...d.stage_progress.map((p) => `  ${p.stage}  ·  ${p.state}`))
+			}
+			if (d.history?.length) {
+				info.push("History · newest first")
+				for (const event of d.history) {
+					info.push(
+						[event.occur_time, event.stage, event.attempt && `attempt ${event.attempt}`, event.sentence]
+							.filter(Boolean)
+							.join("  ·  "),
+					)
+					if (event.answer) info.push(...answerAttribution(event.answer))
+					if (event.stop?.explanation) info.push(`Author’s words  “${event.stop.explanation}”`)
+				}
 			}
 		}
 		if (this.loading) info.push(fg("muted", this.loading))
 		footer.push(...this.page(wrap(info), Math.max(2, height - 11)))
 		if (d && !this.submitting) {
 			const hints = offered(d).map(({ action }) => `${fg("accent", `[${actions[action][0]}]`)} ${actions[action][1]}`)
+			if (d.attempts?.length) hints.push(`${fg("accent", "[v]")} Visit results`)
 			if (hints.length) footer.push(hints.join("     "))
 		}
 		footer.push(
@@ -419,6 +481,7 @@ export class FactoriesPanel {
 
 	invalidate() {}
 	dispose() {
+		this.visit = undefined
 		clearTimeout(this.timer)
 		this.selectionVersion++
 		this.listVersion++

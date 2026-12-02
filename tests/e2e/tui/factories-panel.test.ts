@@ -13,8 +13,8 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 		factory: "testOrg",
 		flow: "ship",
 		stage: "Team_PR-watch",
-		status: "waiting",
-		status_enum: "FACTORY_RUN_STATUS_WAITING",
+		status: "waiting-for-person",
+		status_enum: "FACTORY_RUN_STATUS_WAITING_FOR_PERSON",
 	}
 	await runMcpKimchiSession(
 		terminal,
@@ -37,7 +37,7 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 						mcpToolResult(
 							"list_runs",
 							{ content: [{ type: "text", text: "One run." }], structuredContent: { runs: [run] } },
-							{},
+							{ limit: 4 },
 						),
 						mcpToolResult(
 							"get_run",
@@ -46,6 +46,7 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 								structuredContent: {
 									...run,
 									need: "Review the proposal.",
+									attempts: [{ stage: run.stage, attempt: 1, state: "waiting-for-person" }],
 									allowed_actions: [{ action: "approve" }, { action: "decline", next_stage: "revise" }],
 									pending_approval: {
 										id: "test-visit",
@@ -56,6 +57,20 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 								},
 							},
 							{ run_id: run.id },
+						),
+						mcpToolResult(
+							"get_step",
+							{
+								content: [],
+								structuredContent: {
+									stage: run.stage,
+									attempt: 1,
+									state: "waiting-for-person",
+									tries: 1,
+									items: [{ name: "Checks", kind: "checks", checks: { passed: 0 } }],
+								},
+							},
+							{ run_id: run.id, stage: run.stage, attempt: 1 },
 						),
 						mcpToolResult(
 							"decline_run",
@@ -83,8 +98,12 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 			await fixture.mcp.waitForEvent("tool_called", { where: { name: "list_runs" } })
 			await fixture.mcp.waitForEvent("tool_called", { where: { name: "get_run" } })
 			await waitForText(terminal, "Stage  Team_PR-watch", { full: false })
-			await waitForText(terminal, "Status  ● waiting", { full: false })
+			await waitForText(terminal, "Status  ● waiting-for-person", { full: false })
 			trace.step("the selected run shows its configured stage and server status")
+			terminal.keyPress("v")
+			await waitForText(terminal, "Passed  0", { full: false })
+			terminal.keyEscape()
+			await waitForText(terminal, "[a] Approve", { full: false })
 			terminal.keyPress("a")
 			await waitForText(terminal, "Approve TASK-7?")
 			await waitForText(terminal, "Commit a1b2c3d4")
@@ -92,7 +111,12 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 			await waitForText(terminal, "↑ ↓  Select", { full: false })
 			terminal.keyPress("y")
 			await waitForText(terminal, "[a] Approve", { full: false })
-			expect(fixture.mcp.eventsOfType("tool_called").map((e) => e.name)).toEqual(["list_runs", "get_run", "get_run"])
+			expect(fixture.mcp.eventsOfType("tool_called").map((e) => e.name)).toEqual([
+				"list_runs",
+				"get_run",
+				"get_step",
+				"get_run",
+			])
 			terminal.keyPress("d")
 			await waitForText(terminal, "Decline TASK-7?")
 			await waitForText(terminal, "unit tests · passed")
@@ -111,6 +135,7 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 			expect(fixture.mcp.eventsOfType("tool_called").map((e) => e.name)).toEqual([
 				"list_runs",
 				"get_run",
+				"get_step",
 				"get_run",
 				"get_run",
 				"decline_run",

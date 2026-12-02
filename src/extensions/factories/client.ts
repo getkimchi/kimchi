@@ -2,11 +2,11 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { z } from "zod"
 import { safePanelText } from "../../components/input-panel.js"
 import type { CallMcpGateway } from "../mcp/index.js"
+import { attempt, line, recordedAnswer, visitResult } from "./results.js"
 
 export const setupMessage =
 	'Configure and enable a stdio server named "factory" in ~/.config/kimchi/harness/mcp.json, then run /reload.'
 
-const line = z.string().transform((value) => safePanelText(value).replaceAll("\n", " "))
 const run = z.object({
 	id: z.string().min(1),
 	task: line,
@@ -20,6 +20,12 @@ const run = z.object({
 })
 const page = z.object({ runs: z.array(run), next_cursor: z.string().optional() })
 const action = z.enum(["approve", "decline", "restart"])
+const stop = z.object({
+	stage: line,
+	attempt: z.number().int().positive().optional(),
+	reason: line,
+	explanation: z.string().transform(safePanelText).optional(),
+})
 const detail = run.extend({
 	need: line,
 	allowed_actions: z.array(z.object({ action: z.string(), next_stage: line.optional() })).transform((offers) =>
@@ -39,14 +45,23 @@ const detail = run.extend({
 				.optional(),
 		})
 		.optional(),
-	stop: z
-		.object({
-			stage: line,
-			attempt: z.number().int().positive().optional(),
-			result: line.optional(),
-			explanation: z.string().transform(safePanelText).optional(),
-		})
+	stop: stop.optional(),
+	history: z
+		.array(
+			z.object({
+				kind: line,
+				sentence: line,
+				stage: line.optional(),
+				attempt: z.number().int().optional(),
+				occur_time: line.optional(),
+				answer: recordedAnswer.optional(),
+				stop: stop.optional(),
+			}),
+		)
 		.optional(),
+	attempts: z.array(attempt).optional(),
+	has_files: z.boolean().optional(),
+	restart_of_run_id: line.optional(),
 	successor_run_id: line.optional(),
 })
 const failure = z.object({ message: line })
@@ -64,10 +79,21 @@ const restartReceipt = z.object({
 	successor_run_id: line.pipe(z.string().min(1)),
 	already_restarted: z.boolean(),
 })
+class OutputLimitError extends Error {
+	constructor() {
+		super("The factory reply exceeded the session’s MCP output limit.")
+	}
+}
 const gatewayDetails = z.object({
 	error: z.string().optional(),
 	outputGuard: z.unknown().optional(),
-	mcpResult: z.object({ isError: z.boolean().optional(), structuredContent: z.unknown() }).optional(),
+	mcpResult: z
+		.object({
+			omitted: z.boolean().optional(),
+			isError: z.boolean().optional(),
+			structuredContent: z.unknown().optional(),
+		})
+		.optional(),
 })
 
 export type Run = z.infer<typeof run>
@@ -75,13 +101,13 @@ export type Detail = z.infer<typeof detail>
 export type Action = z.infer<typeof action>
 
 export function factoryClient(callGateway: CallMcpGateway, ctx: ExtensionContext) {
-	async function call<T>(tool: string, args: Record<string, string>, schema: z.ZodType<T>): Promise<T> {
+	async function call<T>(tool: string, args: Record<string, string | number>, schema: z.ZodType<T>): Promise<T> {
 		const result = await callGateway(ctx, "factory", tool, args)
 		if (!result) throw new Error(setupMessage)
 		const info = gatewayDetails.safeParse(result.details).data
 		if (info?.error === "server_not_found" || info?.error === "server_disabled") throw new Error(setupMessage)
 		const raw = info?.mcpResult
-		if (info?.outputGuard) throw new Error("The factory reply exceeded the session’s MCP output limit.")
+		if (info?.outputGuard || raw?.omitted) throw new OutputLimitError()
 		if (info?.error || raw?.isError) {
 			const refusal =
 				failure.safeParse(raw?.structuredContent).data?.message ??
@@ -92,9 +118,22 @@ export function factoryClient(callGateway: CallMcpGateway, ctx: ExtensionContext
 		if (!parsed.success) throw new Error("The factory server returned an unreadable result.")
 		return parsed.data
 	}
+	// Each row includes the whole flow. Reuse the smaller limit on subsequent pages.
+	let limit = 4
+	async function list(cursor = ""): Promise<z.infer<typeof page>> {
+		try {
+			return await call("list_runs", cursor ? { cursor, limit } : { limit }, page)
+		} catch (error) {
+			if (!(error instanceof OutputLimitError) || limit === 1) throw error
+			limit = Math.max(1, Math.floor(limit / 2))
+			return list(cursor)
+		}
+	}
 	return {
-		list: (cursor = "") => call("list_runs", cursor ? { cursor } : {}, page),
+		list,
 		get: (id: string) => call("get_run", { run_id: id }, detail),
+		step: (id: string, visit: z.infer<typeof attempt>) =>
+			call("get_step", { run_id: id, stage: visit.stage, attempt: visit.attempt }, visitResult),
 		answer: async (choice: Action, selected: Detail, note = "") => {
 			const args: Record<string, string> = { run_id: selected.id }
 			if (note) args.note = note

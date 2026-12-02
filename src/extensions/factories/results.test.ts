@@ -1,0 +1,65 @@
+import { expect, it } from "vitest"
+import { visitLines, visitResult } from "./results.js"
+
+it("shows typed facts, including measured zeroes, without opening item text", () => {
+	const visit = visitResult.parse({
+		stage: "team-Check",
+		state: "done",
+		attempt: 2,
+		tries: 3,
+		start_time: "09:00",
+		end_time: "09:05",
+		items: [
+			{ name: "Proposal", kind: "document", document: { steps: 0 }, preview: "Private opening" },
+			{
+				name: "Patch",
+				kind: "commit",
+				commit: { start_sha: "aaa", head_sha: "bbb", changed_files: 0, paths_truncated: true },
+			},
+			{ name: "Checks", kind: "checks", checks: { exit_code: 0, complete: false } },
+			{ name: "Review", kind: "review", review: { verdict: "accept", findings: 0 } },
+			{
+				name: "Gate",
+				kind: "decision",
+				decision: { decision: "approve", answered_by: "reviewer", answer_time: "09:04" },
+			},
+			{ name: "Publication", kind: "link", link: { request_number: 4, merge_status: "merged" } },
+			{ name: "Visit", kind: "unspecified", stage_state: "future-state", uri: "https://example.test/trace" },
+		],
+	})
+	const lines = visitLines(visit)
+	for (const text of [
+		"Steps  0",
+		"Start SHA  aaa",
+		"Head SHA  bbb",
+		"Changed files  0",
+		"Paths truncated  true",
+		"Exit code  0",
+		"Complete  false",
+		"Verdict  accept",
+		"Findings  0",
+		"Decision  approve",
+		"Answered by  reviewer",
+		"Answered at  09:04",
+		"Request number  4",
+		"Merge status  merged",
+		"Stage state  future-state",
+		"Link  https://example.test/trace",
+	])
+		expect(lines).toContain(text)
+	expect(lines.join("\n")).not.toContain("Private opening")
+	expect(lines.join("\n")).not.toContain("Total")
+})
+
+it("shows an anonymous decision without creating a person or a time", () => {
+	const lines = visitLines({
+		stage: "gate",
+		state: "done",
+		attempt: 1,
+		tries: 1,
+		items: [],
+		answer: { decision: "approve" },
+	})
+	expect(lines).toContain("Decision  approve")
+	expect(lines.join("\n")).not.toContain("Answered")
+})

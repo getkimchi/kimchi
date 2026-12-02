@@ -36,9 +36,57 @@ describe("factory client", () => {
 		expect((await client.list("next")).runs[0]).toEqual(row)
 		expect(await client.get(row.id)).toEqual(selected)
 		expect(execute.mock.calls.map((call) => call.slice(1))).toEqual([
-			["factory", "list_runs", { cursor: "next" }],
+			["factory", "list_runs", { cursor: "next", limit: 4 }],
 			["factory", "get_run", { run_id: row.id }],
 		])
+	})
+	it("resizes guarded list pages and keeps the cursor, without retrying a refusal", async () => {
+		const guarded = { content: [], details: { outputGuard: { truncated: true } } }
+		const execute = vi
+			.fn()
+			.mockResolvedValueOnce(guarded)
+			.mockResolvedValueOnce(reply({ runs: [row], next_cursor: "more" }))
+			.mockResolvedValueOnce(reply({ runs: [] }))
+			.mockResolvedValueOnce({
+				content: [],
+				details: { mcpResult: { isError: true, structuredContent: { message: "Access denied." } } },
+			})
+		const client = factoryClient(execute, createCommandContext())
+		expect((await client.list()).next_cursor).toBe("more")
+		await client.list("more")
+		await expect(client.list()).rejects.toThrow("Access denied.")
+		expect(execute.mock.calls.map((c) => c.at(-1))).toEqual([
+			{ limit: 4 },
+			{ limit: 2 },
+			{ cursor: "more", limit: 2 },
+			{ limit: 2 },
+		])
+		execute.mockResolvedValue({ content: [], details: { mcpResult: { omitted: true } } })
+		await expect(client.list("end")).rejects.toThrow("output limit")
+		expect(execute.mock.calls.slice(-2).map((c) => c.at(-1))).toEqual([
+			{ cursor: "end", limit: 2 },
+			{ cursor: "end", limit: 1 },
+		])
+	})
+	it("requests only the exact visit summary and keeps the decision identity separate from public text", async () => {
+		const visit = { stage: "review", attempt: 2, state: "done" }
+		const decision = { decision: "approve", answered_by: "reviewer" }
+		const wire = {
+			...visit,
+			tries: 2,
+			summary: "Approved by a person.",
+			items: [{ kind: "decision", name: "Approval", decision, preview: "private opening" }],
+		}
+		const execute = vi.fn().mockResolvedValue(reply(wire))
+		const result = await factoryClient(execute, createCommandContext()).step(row.id, visit)
+		expect(execute.mock.calls[0].slice(1)).toEqual([
+			"factory",
+			"get_step",
+			{ run_id: row.id, stage: "review", attempt: 2 },
+		])
+		expect(result.items[0].decision).toEqual(decision)
+		expect(result.items[0]).not.toHaveProperty("preview")
+		expect(result.summary).toBe("Approved by a person.")
 	})
 	it.each([
 		"approve",
@@ -119,7 +167,7 @@ describe("factory client", () => {
 		await expect(client.list()).rejects.toThrow(setupMessage)
 		await expect(client.list()).rejects.toThrow(setupMessage)
 		await expect(client.list()).rejects.toThrow("unreadable result")
-		await expect(client.list()).rejects.toThrow("output limit")
+		await expect(client.answer("decline", selected)).rejects.toThrow("output limit")
 		await expect(client.answer("approve", { ...selected, pending_approval: undefined })).rejects.toThrow(
 			"Read the current approval",
 		)

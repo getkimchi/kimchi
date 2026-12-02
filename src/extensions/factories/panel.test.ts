@@ -2,7 +2,7 @@ import { stripVTControlCharacters } from "node:util"
 import { visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, expect, it, vi } from "vitest"
 import { testTheme } from "../__mocks__/theme.js"
-import type { Action, Detail, Run } from "./client.js"
+import type { Action, Detail, FactoryClient, Run } from "./client.js"
 import { FactoriesPanel } from "./panel.js"
 
 const waiting: Detail = {
@@ -11,8 +11,8 @@ const waiting: Detail = {
 	factory: "testOrg",
 	flow: "ship",
 	stage: "Team_PR-watch",
-	status: "waiting",
-	status_enum: "FACTORY_RUN_STATUS_WAITING",
+	status: "waiting-for-person",
+	status_enum: "FACTORY_RUN_STATUS_WAITING_FOR_PERSON",
 	need: "Review the proposed change.",
 	allowed_actions: [
 		{ action: "approve", next_stage: "merge" },
@@ -37,7 +37,7 @@ const stopped: Detail = {
 	pending_approval: undefined,
 	allowed_actions: [{ action: "restart" }],
 	need: "Review the stopped run.",
-	stop: { stage: "verify", attempt: 2, result: "checks_failed", explanation: "I stopped after the unit check failed." },
+	stop: { stage: "verify", attempt: 2, reason: "Stage failed.", explanation: "I stopped after the unit check failed." },
 }
 
 function fixture(rows: Detail[] = [stopped, waiting]) {
@@ -47,12 +47,13 @@ function fixture(rows: Detail[] = [stopped, waiting]) {
 		if (!row) throw new Error("Run not found")
 		return row
 	})
+	const step = vi.fn<FactoryClient["step"]>()
 	const answer = vi.fn(async (_choice: Action, _run: Detail, _note?: string) => "Recorded by the reviewer.")
 	const screen = { requestRender: vi.fn(), terminal: { rows: 40 } }
 	const done = vi.fn()
-	const view = new FactoriesPanel(screen, testTheme, { list, get, answer }, done)
+	const view = new FactoriesPanel(screen, testTheme, { list, get, step, answer }, done)
 	const text = (width = 95) => stripVTControlCharacters(view.render(width).join("\n"))
-	return { list, get, answer, screen, view, text, done }
+	return { list, get, step, answer, screen, view, text, done }
 }
 afterEach(() => vi.useRealTimers())
 
@@ -80,6 +81,20 @@ it("shows the approval subject, bound checks, and configured stage progress", as
 		await f.view.refresh()
 		expect(f.text()).toContain(label)
 	}
+})
+
+it("keeps the flow from the list when detail contains only visited attempts", async () => {
+	const row = {
+		...waiting,
+		stage_progress: [{ stage: "publish", state: "not-reached", state_enum: "FACTORY_STAGE_STATE_NOT_REACHED" }],
+	}
+	const f = fixture([row])
+	f.get.mockResolvedValue({ ...waiting, stage_progress: [] })
+	await f.view.refresh()
+	expect(f.text()).toContain("publish  ·  not-reached")
+	f.view.handleInput("a")
+	await vi.waitFor(() => expect(f.text()).toContain("Approve TASK-1?"))
+	expect(f.text()).not.toContain("publish  ·  not-reached")
 })
 
 it.each([
@@ -141,9 +156,15 @@ it("pages through a long approval before enabling confirmation", async () => {
 })
 
 it("shows the successor and missing authored reason, and only offers actions from the server", async () => {
-	const row = { ...stopped, allowed_actions: [], stop: { stage: "", result: "halt" }, successor_run_id: "new-run" }
+	const row = {
+		...stopped,
+		allowed_actions: [],
+		stop: { stage: "", reason: "Future pause." },
+		successor_run_id: "new-run",
+	}
 	const f = fixture([row])
 	await f.view.refresh()
+	expect(f.text()).toContain("Cause  Future pause.")
 	expect(f.text()).toContain("No explanation was recorded.")
 	expect(f.text()).toContain("Successor run  new-run")
 	expect(f.text()).not.toContain("[r]")
@@ -174,15 +195,23 @@ it("keeps stage and status separate and sorts and colours by the enum", async ()
 		status: "succeeded",
 		status_enum: "FACTORY_RUN_STATUS_SUCCEEDED",
 	}
-	const f = fixture([running, unknown, succeeded, stopped, waiting])
+	const handoff = {
+		...unknown,
+		id: "handoff",
+		task: "TASK-6",
+		status: "ended-needing-a-person",
+		status_enum: "FACTORY_RUN_STATUS_ENDED_NEEDING_A_PERSON",
+	}
+	const f = fixture([running, unknown, succeeded, stopped, handoff, waiting])
 	await f.view.refresh()
 	expect(f.text()).toMatch(/Issue +Flow +Stage +Status/)
-	expect(f.text()).toContain("Stage  Team_PR-watch     Status  ● waiting")
+	expect(f.text()).toContain("Stage  Team_PR-watch     Status  ● waiting-for-person")
 	expect(f.text().indexOf("TASK-1")).toBeLessThan(f.text().indexOf("TASK-2"))
 	const rendered = f.view.render(95).join("\n")
 	for (const [color, status] of [
 		["dim", unknown.status],
 		["error", waiting.status],
+		["error", handoff.status],
 		["error", stopped.status],
 		["warning", running.status],
 		["success", succeeded.status],
@@ -202,7 +231,7 @@ it("loads a resting selection once and refreshes the cache on Ctrl+R", async () 
 	f.view.handleInput("j")
 	await vi.advanceTimersByTimeAsync(200)
 	expect(f.text()).toContain("Stopped at verify · attempt 2")
-	expect(f.text()).toContain("Result  checks_failed")
+	expect(f.text()).toContain("Cause  Stage failed.")
 	expect(f.text()).toContain("Author’s words  “I stopped after the unit check failed.”")
 	f.view.handleInput("k")
 	await vi.advanceTimersByTimeAsync(0)
@@ -318,4 +347,53 @@ it("stops a repeated cursor and rejects mismatched detail without offering an ac
 	f.text()
 	f.view.handleInput("y")
 	expect(f.answer).not.toHaveBeenCalled()
+})
+
+it("reads only the requested visit summary and keeps action keys out of visit browsing", async () => {
+	const attempts = [
+		{ stage: "verify", attempt: 2, state: "failed" },
+		{ stage: "finish", attempt: 1, state: "done" },
+	]
+	const row = {
+		...stopped,
+		attempts,
+		has_files: true,
+		restart_of_run_id: "parent",
+		history: [
+			{
+				kind: "approval-answered",
+				sentence: "Decision recorded: decline.",
+				stage: "verify",
+				attempt: 2,
+				answer: { decision: "decline", answered_by: "reviewer", note: "Fix it." },
+			},
+			{ kind: "admitted", sentence: "Run admitted." },
+		],
+	}
+	const f = fixture([row])
+	f.step
+		.mockResolvedValueOnce({
+			...attempts[0],
+			tries: 2,
+			items: [{ name: "Check report", kind: "checks", checks: { total: 0, complete: false } }],
+		})
+		.mockResolvedValueOnce({ ...attempts[1], tries: 1, items: [] })
+	await f.view.refresh()
+	const before = f.text()
+	expect(before).toContain("Original definition files available")
+	expect(before).toContain("Restart of  parent")
+	expect(before).toContain("Answered by  reviewer")
+	expect(before.indexOf("Decision recorded")).toBeLessThan(before.indexOf("Run admitted."))
+	expect(f.step).not.toHaveBeenCalled()
+	f.view.handleInput("v")
+	await vi.waitFor(() => expect(f.text()).toContain("Total  0"))
+	expect(f.text()).toContain("Complete  false")
+	expect(f.step.mock.calls).toEqual([[row.id, attempts[0]]])
+	for (const key of ["a", "d", "r", "y"]) f.view.handleInput(key)
+	expect(f.answer).not.toHaveBeenCalled()
+	f.view.handleInput("\x1b[C")
+	await vi.waitFor(() => expect(f.text()).toContain("No result items were recorded."))
+	f.view.handleInput("\x1b")
+	expect(f.text()).toContain("[v] Visit results")
+	expect(f.done).not.toHaveBeenCalled()
 })
