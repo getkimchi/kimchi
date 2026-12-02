@@ -23,6 +23,8 @@ import bashBackgroundExtension from "./index.js"
 import { DEFAULT_BASH_PROCESS_LIMIT_SECONDS, USER_STOP_REASON } from "./process-registry.js"
 import { type BashSessionState, getSessionState, setSessionState } from "./session-registry.js"
 
+const counts = (process = 0, agent = 0) => ({ process, agent })
+
 const sessionCtx = createContext({ cwd: "/tmp" })
 const sessionId = sessionCtx.sessionManager.getSessionId()
 
@@ -100,10 +102,10 @@ describe("bashBackgroundExtension — shutdown drain ordering", () => {
 			const later = state.registry.spawn(laterOps, "npm test", "/tmp", undefined, { limitSeconds: 60 })
 
 			await expect(stopBackgroundWork("session-stop", listed)).resolves.toEqual({
-				processes: 2,
-				agents: 0,
-				failedProcesses: 0,
-				failedAgents: 0,
+				stopped: counts(2, 0),
+				failed: counts(0, 0),
+				stillStopping: counts(),
+				unconfirmed: counts(),
 			})
 			expect(ops.aborted).toBe(true)
 			expect(state.registry.displaySnapshot(described)?.reason).toBe(USER_STOP_REASON)
@@ -132,10 +134,10 @@ describe("bashBackgroundExtension — shutdown drain ordering", () => {
 			vi.spyOn(console, "error").mockImplementation(() => {})
 
 			await expect(stopBackgroundWork("session-kill-fail", listBackgroundWork("session-kill-fail"))).resolves.toEqual({
-				processes: 1,
-				agents: 0,
-				failedProcesses: 1,
-				failedAgents: 0,
+				stopped: counts(1, 0),
+				failed: counts(1, 0),
+				stillStopping: counts(),
+				unconfirmed: counts(),
 			})
 			expect(state.registry.displaySnapshot(ok)?.reason).toBe(USER_STOP_REASON)
 		} finally {

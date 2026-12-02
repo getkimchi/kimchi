@@ -22,17 +22,17 @@ const SESSION = "test-session"
 const processItem = (label: string, id = label): BackgroundWorkItem => ({ kind: "process", id, label })
 const agentItem = (label: string, id = label): BackgroundWorkItem => ({ kind: "agent", id, label })
 
-function registerWork(key: "bash" | "agents", items: BackgroundWorkItem[]) {
+function registerWork(kind: "process" | "agent", items: BackgroundWorkItem[]) {
 	const state = { items: [...items] }
 	const provider: BackgroundWorkProvider = {
 		list: () => state.items,
 		stop: vi.fn(async (ids: readonly string[]) => {
 			const stopped = state.items.filter((item) => ids.includes(item.id))
 			state.items = state.items.filter((item) => !ids.includes(item.id))
-			return stopped
+			return { stopped: stopped.map((item) => item.id), stillStopping: [] }
 		}),
 	}
-	const unregister = registerBackgroundWorkProvider(SESSION, key, provider)
+	const unregister = registerBackgroundWorkProvider(SESSION, kind, provider)
 	return { state, provider, unregister }
 }
 
@@ -87,27 +87,29 @@ describe("formatTitle", () => {
 	})
 })
 
+const counts = (process = 0, agent = 0) => ({ process, agent })
+
 describe("formatStopped", () => {
 	it("names both kinds", () => {
-		expect(formatStopped(2, 1)).toBe("Stopped 2 commands and 1 agent")
+		expect(formatStopped(counts(2, 1))).toBe("Stopped 2 commands and 1 agent")
 	})
 
 	it("names one kind", () => {
-		expect(formatStopped(1, 0)).toBe("Stopped 1 command")
-		expect(formatStopped(0, 1)).toBe("Stopped 1 agent")
+		expect(formatStopped(counts(1, 0))).toBe("Stopped 1 command")
+		expect(formatStopped(counts(0, 1))).toBe("Stopped 1 agent")
 	})
 
 	it("says nothing was running when both are zero", () => {
-		expect(formatStopped(0, 0)).toBe("Nothing was running")
+		expect(formatStopped(counts(0, 0))).toBe("Nothing was running")
 	})
 })
 
 describe("formatStopNotice", () => {
 	const result = (processes: number, agents: number, failedProcesses = 0, failedAgents = 0) => ({
-		processes,
-		agents,
-		failedProcesses,
-		failedAgents,
+		stopped: counts(processes, agents),
+		failed: counts(failedProcesses, failedAgents),
+		stillStopping: counts(),
+		unconfirmed: counts(),
 	})
 
 	it("warns with both parts when some work could not be stopped", () => {
@@ -147,12 +149,12 @@ describe("createStopBackgroundPrompt", () => {
 	}
 
 	it("Stop all shows a warning when some work could not be stopped", async () => {
-		const bash = registerWork("bash", [processItem("sleep 300")])
+		const bash = registerWork("process", [processItem("sleep 300")])
 		// The command stays listed, so it counts as not stopped.
 		bash.provider.stop = vi.fn(async () => {
 			throw new Error("kill failed")
 		})
-		const agents = registerWork("agents", [agentItem("long sleeper")])
+		const agents = registerWork("agent", [agentItem("long sleeper")])
 		cleanups.push(bash.unregister, agents.unregister)
 		vi.spyOn(console, "error").mockImplementation(() => {})
 		const { ctx } = makeCtx({ choice: STOP_ALL })
@@ -169,7 +171,7 @@ describe("createStopBackgroundPrompt", () => {
 	})
 
 	it("opens no dialog without a UI", async () => {
-		cleanups.push(registerWork("bash", [processItem("sleep 300")]).unregister)
+		cleanups.push(registerWork("process", [processItem("sleep 300")]).unregister)
 		const select = vi.fn()
 		const ctx = createContext({ hasUI: false, isIdle: vi.fn(() => true), ui: { select } })
 		setup(ctx).onEscape()
@@ -178,8 +180,8 @@ describe("createStopBackgroundPrompt", () => {
 	})
 
 	it("Stop all stops the work and shows one notice with the counts", async () => {
-		const bash = registerWork("bash", [processItem("npm run build"), processItem("sleep 300")])
-		const agents = registerWork("agents", [agentItem("long sleeper")])
+		const bash = registerWork("process", [processItem("npm run build"), processItem("sleep 300")])
+		const agents = registerWork("agent", [agentItem("long sleeper")])
 		cleanups.push(bash.unregister, agents.unregister)
 		const { ctx, select } = makeCtx({ choice: STOP_ALL })
 		let capturedDuringDialog = false
@@ -202,8 +204,8 @@ describe("createStopBackgroundPrompt", () => {
 	})
 
 	it("Stop all stops only the work the dialog listed", async () => {
-		const bash = registerWork("bash", [processItem("npm run dev", "p1")])
-		const agents = registerWork("agents", [])
+		const bash = registerWork("process", [processItem("npm run dev", "p1")])
+		const agents = registerWork("agent", [])
 		cleanups.push(bash.unregister, agents.unregister)
 		const { ctx, select } = makeCtx()
 		select.mockImplementation(async () => {
@@ -225,7 +227,7 @@ describe("createStopBackgroundPrompt", () => {
 		["Keep running", KEEP_RUNNING],
 		["Esc", undefined],
 	])("%s keeps the work running", async (_name, choice) => {
-		const bash = registerWork("bash", [processItem("sleep 300")])
+		const bash = registerWork("process", [processItem("sleep 300")])
 		cleanups.push(bash.unregister)
 		const { ctx, select } = makeCtx({ choice })
 		setup(ctx).onEscape()
@@ -236,7 +238,7 @@ describe("createStopBackgroundPrompt", () => {
 	})
 
 	it("Esc during a run asks once the run has settled", async () => {
-		cleanups.push(registerWork("bash", [processItem("sleep 300")]).unregister)
+		cleanups.push(registerWork("process", [processItem("sleep 300")]).unregister)
 		const { ctx, select, setIdle } = makeCtx({ idle: false, choice: KEEP_RUNNING })
 		const prompt = setup(ctx)
 		prompt.onRunStart()
@@ -251,7 +253,7 @@ describe("createStopBackgroundPrompt", () => {
 	})
 
 	it("Esc while busy outside a run does not ask after a later run", async () => {
-		cleanups.push(registerWork("bash", [processItem("npm run dev")]).unregister)
+		cleanups.push(registerWork("process", [processItem("npm run dev")]).unregister)
 		// Compaction or a branch summary: busy, but no run and no agent_settled.
 		const { ctx, select, setIdle } = makeCtx({ idle: false })
 		const prompt = setup(ctx)
@@ -265,7 +267,7 @@ describe("createStopBackgroundPrompt", () => {
 	})
 
 	it("opens no dialog when the work ended with the run", async () => {
-		const bash = registerWork("bash", [processItem("sleep 300")])
+		const bash = registerWork("process", [processItem("sleep 300")])
 		cleanups.push(bash.unregister)
 		const { ctx, select, setIdle } = makeCtx({ idle: false })
 		const prompt = setup(ctx)
@@ -279,7 +281,7 @@ describe("createStopBackgroundPrompt", () => {
 	})
 
 	it("a run that settles without an Esc opens no dialog", async () => {
-		cleanups.push(registerWork("bash", [processItem("sleep 300")]).unregister)
+		cleanups.push(registerWork("process", [processItem("sleep 300")]).unregister)
 		const { ctx, select } = makeCtx()
 		const prompt = setup(ctx)
 		prompt.onRunSettled(ctx)
@@ -288,7 +290,7 @@ describe("createStopBackgroundPrompt", () => {
 	})
 
 	it("asks only after the first settled run", async () => {
-		cleanups.push(registerWork("bash", [processItem("sleep 300")]).unregister)
+		cleanups.push(registerWork("process", [processItem("sleep 300")]).unregister)
 		const { ctx, select, setIdle } = makeCtx({ idle: false, choice: KEEP_RUNNING })
 		const prompt = setup(ctx)
 		prompt.onRunStart()
@@ -302,7 +304,7 @@ describe("createStopBackgroundPrompt", () => {
 	})
 
 	it("does not open a second dialog while one is open", async () => {
-		cleanups.push(registerWork("bash", [processItem("sleep 300")]).unregister)
+		cleanups.push(registerWork("process", [processItem("sleep 300")]).unregister)
 		const { ctx, select } = makeCtx()
 		let resolve: (value: string | undefined) => void = () => {}
 		select.mockImplementation(
@@ -324,7 +326,7 @@ describe("createStopBackgroundPrompt", () => {
 	})
 
 	it("dispose closes an open dialog and stops nothing", async () => {
-		const bash = registerWork("bash", [processItem("sleep 300")])
+		const bash = registerWork("process", [processItem("sleep 300")])
 		cleanups.push(bash.unregister)
 		const { ctx, select } = makeCtx()
 		let signal: AbortSignal | undefined
@@ -346,7 +348,7 @@ describe("createStopBackgroundPrompt", () => {
 	})
 
 	it("dispose drops an Esc that waits for the run to settle", async () => {
-		cleanups.push(registerWork("bash", [processItem("sleep 300")]).unregister)
+		cleanups.push(registerWork("process", [processItem("sleep 300")]).unregister)
 		const { ctx, select, setIdle } = makeCtx({ idle: false })
 		const prompt = setup(ctx)
 		prompt.onRunStart()

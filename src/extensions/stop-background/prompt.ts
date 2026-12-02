@@ -4,8 +4,11 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { visibleWidth } from "@earendil-works/pi-tui"
 import {
+	BACKGROUND_WORK_KINDS,
 	type BackgroundWorkItem,
+	type BackgroundWorkKind,
 	fitToWidth,
+	type KindCounts,
 	listBackgroundWork,
 	type StopBackgroundWorkResult,
 	stopBackgroundWork,
@@ -19,6 +22,8 @@ export const STOP_ALL = "Stop all"
 
 const MAX_LABELS = 3
 const MAX_LINE_WIDTH = 100
+
+const NOUN: Record<BackgroundWorkKind, string> = { process: "command", agent: "agent" }
 
 function plural(count: number, noun: string): string {
 	return `${count} ${noun}${count === 1 ? "" : "s"}`
@@ -38,42 +43,41 @@ function kindLine(items: BackgroundWorkItem[], noun: string): string | null {
 export function formatTitle(items: BackgroundWorkItem[]): string {
 	const lines = [
 		STOP_DIALOG_TITLE,
-		kindLine(
-			items.filter((item) => item.kind === "process"),
-			"command",
-		),
-		kindLine(
-			items.filter((item) => item.kind === "agent"),
-			"agent",
+		...BACKGROUND_WORK_KINDS.map((kind) =>
+			kindLine(
+				items.filter((item) => item.kind === kind),
+				NOUN[kind],
+			),
 		),
 	]
 	return lines.filter((line): line is string => line !== null).join("\n")
 }
 
+function total(counts: KindCounts): number {
+	return BACKGROUND_WORK_KINDS.reduce((sum, kind) => sum + counts[kind], 0)
+}
+
+/** "1 command and 2 agents": the non-zero kinds, in display order. */
+function joinCounts(counts: KindCounts): string {
+	return BACKGROUND_WORK_KINDS.filter((kind) => counts[kind] > 0)
+		.map((kind) => plural(counts[kind], NOUN[kind]))
+		.join(" and ")
+}
+
 /** Notice after "Stop all". Work may end on its own while the dialog is open. */
-export function formatStopped(processes: number, agents: number): string {
-	const parts: string[] = []
-	if (processes > 0) parts.push(plural(processes, "command"))
-	if (agents > 0) parts.push(plural(agents, "agent"))
-	if (parts.length === 0) return "Nothing was running"
-	return `Stopped ${parts.join(" and ")}`
+export function formatStopped(stopped: KindCounts): string {
+	return total(stopped) === 0 ? "Nothing was running" : `Stopped ${joinCounts(stopped)}`
 }
 
 /** Notice for the result of "Stop all". Work that could not be stopped is a warning. */
 export function formatStopNotice(result: StopBackgroundWorkResult): { message: string; severity: "info" | "warning" } {
-	const { processes, agents, failedProcesses, failedAgents } = result
-	if (failedProcesses === 0 && failedAgents === 0) {
-		return { message: formatStopped(processes, agents), severity: "info" }
-	}
-	const join = (p: number, a: number) => {
-		const parts: string[] = []
-		if (p > 0) parts.push(plural(p, "command"))
-		if (a > 0) parts.push(plural(a, "agent"))
-		return parts.join(" and ")
+	const { stopped, failed } = result
+	if (total(failed) === 0) {
+		return { message: formatStopped(stopped), severity: "info" }
 	}
 	const sentences: string[] = []
-	if (processes > 0 || agents > 0) sentences.push(`Stopped ${join(processes, agents)}.`)
-	sentences.push(`Could not stop ${join(failedProcesses, failedAgents)}.`)
+	if (total(stopped) > 0) sentences.push(`Stopped ${joinCounts(stopped)}.`)
+	sentences.push(`Could not stop ${joinCounts(failed)}.`)
 	return { message: sentences.join(" "), severity: "warning" }
 }
 

@@ -1640,25 +1640,25 @@ export default function (pi: ExtensionAPI) {
 		messengers.set(manager, messageOwnSubagent)
 		manager.clearCompleted()
 		unregisterBackgroundWork?.()
-		unregisterBackgroundWork = registerBackgroundWorkProvider(ctx.sessionManager.getSessionId(), "agents", {
+		unregisterBackgroundWork = registerBackgroundWorkProvider(ctx.sessionManager.getSessionId(), "agent", {
 			list: () => userStoppableAgents().map(agentItem),
 			stop: async (ids) => {
 				const wanted = new Set(ids)
-				const stopped: BackgroundAgentItem[] = []
+				const stopped: string[] = []
 				for (const record of userStoppableAgents()) {
 					if (!wanted.has(record.id)) continue
 					// Set before abort: the completion callback runs later and
 					// reads it to keep the notice from starting a turn.
 					try {
 						record.userStopped = true
-						if (manager.abort(record.id)) stopped.push(agentItem(record))
+						if (manager.abort(record.id)) stopped.push(record.id)
 					} catch (err) {
 						// The agent still runs, so its later completion must be able to wake the model.
 						record.userStopped = undefined
 						console.warn(`[agents] could not stop background agent ${record.id}:`, err)
 					}
 				}
-				return stopped
+				return { stopped, stillStopping: [] }
 			},
 		})
 		// Sessions can live in a different project than the process cwd (ACP,

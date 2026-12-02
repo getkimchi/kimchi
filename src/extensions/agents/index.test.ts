@@ -1517,6 +1517,8 @@ function latestManagerInstance(): MockManagerInstance {
 	return instance as MockManagerInstance
 }
 
+const counts = (process = 0, agent = 0) => ({ process, agent })
+
 function makeRunningRecord(overrides: Record<string, unknown> = {}): Record<string, unknown> {
 	return {
 		id: "agent-1",
@@ -2958,10 +2960,10 @@ describe("user stop of background agents", () => {
 		manager._records.set("later", later)
 
 		await expect(stopBackgroundWork("agents-stop", listed)).resolves.toEqual({
-			processes: 0,
-			agents: 1,
-			failedProcesses: 0,
-			failedAgents: 0,
+			stopped: counts(0, 1),
+			failed: counts(0, 0),
+			stillStopping: counts(),
+			unconfirmed: counts(),
 		})
 		expect(manager.abort).toHaveBeenCalledWith("bg")
 		expect(manager.abort).not.toHaveBeenCalledWith("later")
@@ -2994,7 +2996,7 @@ describe("user stop of background agents", () => {
 		const listed = listBackgroundWork("agents-stop-throw")
 		const result = await stopBackgroundWork("agents-stop-throw", listed)
 		expect(manager.abort).toHaveBeenCalledWith("b")
-		expect(result.agents).toBe(1)
+		expect(result.stopped.agent).toBe(1)
 		expect(manager._records.get("a")?.userStopped).toBeUndefined()
 		expect(String(warn.mock.calls[0])).toContain("abort boom")
 		warn.mockRestore()

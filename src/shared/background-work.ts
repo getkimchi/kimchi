@@ -27,30 +27,44 @@ export interface BackgroundAgentItem {
 }
 export type BackgroundWorkItem = BackgroundProcessItem | BackgroundAgentItem
 
+export type BackgroundWorkKind = BackgroundWorkItem["kind"]
+
+/** Every kind, in display order. A kind missing here breaks the type test in
+ *  background-work.test.ts, so a new kind cannot be forgotten. */
+export const BACKGROUND_WORK_KINDS = ["process", "agent"] as const satisfies readonly BackgroundWorkKind[]
+
+export type KindCounts = Record<BackgroundWorkKind, number>
+
+function emptyCounts(): KindCounts {
+	return { process: 0, agent: 0 }
+}
+
+export interface BackgroundWorkStopReport {
+	/** Ids that ended because of this stop. */
+	stopped: string[]
+	/** Ids whose stop was accepted but that had not ended when the provider gave up waiting. */
+	stillStopping: string[]
+}
+
 export interface BackgroundWorkProvider {
 	/** Work that is still running and that a user stop would end. */
 	list(): BackgroundWorkItem[]
 	/** Stop the work with these ids as a user stop: no model wake-up. Ids that
 	 *  no longer run are skipped, and work not named is never touched. Resolves
-	 *  with what was stopped. */
-	stop(ids: readonly string[]): Promise<BackgroundWorkItem[]>
+	 *  with what happened to each id. */
+	stop(ids: readonly string[]): Promise<BackgroundWorkStopReport>
 }
-
-export type BackgroundWorkProviderKey = "bash" | "agents"
-
-// Fixed order so a list always shows processes before agents.
-const PROVIDER_ORDER: readonly BackgroundWorkProviderKey[] = ["bash", "agents"]
 
 const LABEL_MAX_WIDTH = 80
 
-const providersBySession = new Map<string, Map<BackgroundWorkProviderKey, BackgroundWorkProvider>>()
+const providersBySession = new Map<string, Map<BackgroundWorkKind, BackgroundWorkProvider>>()
 
-/** Register PROVIDER for SESSIONID under KEY, replacing an earlier one. The
+/** Register PROVIDER for SESSIONID under KIND, replacing an earlier one. The
  *  returned function removes only this provider, so a stale unregister from a
  *  replaced session cannot remove its successor. */
 export function registerBackgroundWorkProvider(
 	sessionId: string,
-	key: BackgroundWorkProviderKey,
+	kind: BackgroundWorkKind,
 	provider: BackgroundWorkProvider,
 ): () => void {
 	let providers = providersBySession.get(sessionId)
@@ -58,97 +72,96 @@ export function registerBackgroundWorkProvider(
 		providers = new Map()
 		providersBySession.set(sessionId, providers)
 	}
-	providers.set(key, provider)
+	providers.set(kind, provider)
 	return () => {
 		const current = providersBySession.get(sessionId)
-		if (current?.get(key) !== provider) return
-		current.delete(key)
+		if (current?.get(kind) !== provider) return
+		current.delete(kind)
 		if (current.size === 0) providersBySession.delete(sessionId)
 	}
 }
 
-function orderedProviders(sessionId: string): Array<[BackgroundWorkProviderKey, BackgroundWorkProvider]> {
+function orderedProviders(sessionId: string): Array<[BackgroundWorkKind, BackgroundWorkProvider]> {
 	const providers = providersBySession.get(sessionId)
 	if (!providers) return []
-	const ordered: Array<[BackgroundWorkProviderKey, BackgroundWorkProvider]> = []
-	for (const key of PROVIDER_ORDER) {
-		const provider = providers.get(key)
-		if (provider) ordered.push([key, provider])
+	const ordered: Array<[BackgroundWorkKind, BackgroundWorkProvider]> = []
+	for (const kind of BACKGROUND_WORK_KINDS) {
+		const provider = providers.get(kind)
+		if (provider) ordered.push([kind, provider])
 	}
 	return ordered
 }
 
-/** Running background work of SESSIONID: bash processes first, then agents.
+/** Running background work of SESSIONID, in BACKGROUND_WORK_KINDS order.
  *  Labels are cleaned through backgroundWorkLabel, so a provider that forgets
  *  cannot send model-written terminal sequences into the stop dialog. */
 export function listBackgroundWork(sessionId: string): BackgroundWorkItem[] {
-	return orderedProviders(sessionId).flatMap(([key, provider]) => {
+	return orderedProviders(sessionId).flatMap(([kind, provider]) => {
 		try {
 			return provider.list().map((item) => ({
 				...item,
 				label: backgroundWorkLabel(item.label),
 			}))
 		} catch (err) {
-			console.error(`background-work: ${key} provider failed to list:`, err)
+			console.error(`background-work: ${kind} provider failed to list:`, err)
 			return []
 		}
 	})
 }
 
-const PROVIDER_KIND: Record<BackgroundWorkProviderKey, BackgroundWorkItem["kind"]> = {
-	bash: "process",
-	agents: "agent",
-}
-
 export interface StopBackgroundWorkResult {
-	/** Stopped. */
-	processes: number
-	agents: number
+	/** Ended because of this stop. */
+	stopped: KindCounts
 	/** Requested, and still running after the stop. */
-	failedProcesses: number
-	failedAgents: number
+	failed: KindCounts
+	/** Stop accepted, but the work had not ended when the provider gave up waiting. */
+	stillStopping: KindCounts
+	/** Could not tell whether the work ended. */
+	unconfirmed: KindCounts
 }
 
 /** Stop ITEMS of SESSIONID as a user stop. Only these items are stopped: work
  *  that started after ITEMS was listed may be a foreground call of a new turn.
- *  A failing provider does not keep the others from stopping. The counts cover
- *  what stopped; the failed counts cover requested work that still runs. */
+ *  A failing provider does not keep the others from stopping. The stopped
+ *  counts cover what stopped; the failed counts cover requested work that
+ *  still runs. */
 export async function stopBackgroundWork(
 	sessionId: string,
 	items: readonly BackgroundWorkItem[],
 ): Promise<StopBackgroundWorkResult> {
-	const providers = orderedProviders(sessionId).flatMap(([key, provider]) => {
-		const ids = items.filter((item) => item.kind === PROVIDER_KIND[key]).map((item) => item.id)
-		return ids.length > 0 ? [{ key, provider, ids }] : []
+	const providers = orderedProviders(sessionId).flatMap(([kind, provider]) => {
+		const ids = items.filter((item) => item.kind === kind).map((item) => item.id)
+		return ids.length > 0 ? [{ kind, provider, ids }] : []
 	})
 	// The extra then() turns a synchronous throw into a rejection, so it is settled too.
 	const results = await Promise.allSettled(
 		providers.map(({ provider, ids }) => Promise.resolve().then(() => provider.stop(ids))),
 	)
-	const total: StopBackgroundWorkResult = { processes: 0, agents: 0, failedProcesses: 0, failedAgents: 0 }
+	const total: StopBackgroundWorkResult = {
+		stopped: emptyCounts(),
+		failed: emptyCounts(),
+		stillStopping: emptyCounts(),
+		unconfirmed: emptyCounts(),
+	}
 	results.forEach((result, index) => {
+		const { kind } = providers[index]
 		if (result.status === "rejected") {
-			console.error(`background-work: ${providers[index].key} provider failed to stop:`, result.reason)
+			console.error(`background-work: ${kind} provider failed to stop:`, result.reason)
 			return
 		}
-		for (const item of result.value) {
-			if (item.kind === "process") total.processes++
-			else total.agents++
-		}
+		total.stopped[kind] += result.value.stopped.length
 	})
 	// List again: whatever was requested and is still listed could not be stopped.
 	// If listing fails we cannot know, so that provider reports no failures.
-	for (const { key, provider, ids } of providers) {
+	for (const { kind, provider, ids } of providers) {
 		let running: Set<string>
 		try {
 			running = new Set(provider.list().map((item) => item.id))
 		} catch (err) {
-			console.error(`background-work: ${key} provider failed to list:`, err)
+			console.error(`background-work: ${kind} provider failed to list:`, err)
 			continue
 		}
-		const failed = [...new Set(ids)].filter((id) => running.has(id)).length
-		if (PROVIDER_KIND[key] === "process") total.failedProcesses += failed
-		else total.failedAgents += failed
+		total.failed[kind] += [...new Set(ids)].filter((id) => running.has(id)).length
 	}
 	return total
 }

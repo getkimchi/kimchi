@@ -173,7 +173,7 @@ export function bashBackgroundExtension(pi: ExtensionAPI, options: BashBackgroun
 		unregisterBackgroundWorkBySession.get(sessionId)?.()
 		unregisterBackgroundWorkBySession.set(
 			sessionId,
-			registerBackgroundWorkProvider(sessionId, "bash", {
+			registerBackgroundWorkProvider(sessionId, "process", {
 				list: () => runningSnapshots(registry).map(processItem),
 				stop: async (ids) => {
 					const wanted = new Set(ids)
@@ -182,14 +182,15 @@ export function bashBackgroundExtension(pi: ExtensionAPI, options: BashBackgroun
 					const results = await Promise.allSettled(
 						running.map((snapshot) => registry.kill(snapshot.handle, USER_STOP_REASON)),
 					)
-					return running
+					const stopped = running
 						.filter((snapshot, index) => {
 							const result = results[index]
 							if (result.status === "fulfilled") return true
 							console.error("bash-background: could not stop", snapshot.handle, result.reason)
 							return false
 						})
-						.map(processItem)
+						.map((snapshot) => snapshot.handle)
+					return { stopped, stillStopping: [] }
 				},
 			}),
 		)

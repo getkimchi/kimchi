@@ -1,7 +1,9 @@
 import { visibleWidth } from "@earendil-works/pi-tui"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest"
 import {
+	BACKGROUND_WORK_KINDS,
 	type BackgroundWorkItem,
+	type BackgroundWorkKind,
 	type BackgroundWorkProvider,
 	backgroundWorkLabel,
 	listBackgroundWork,
@@ -10,6 +12,7 @@ import {
 } from "./background-work.js"
 
 const proc = (id: string): BackgroundWorkItem => ({ kind: "process", id, label: id })
+const counts = (process = 0, agent = 0) => ({ process, agent })
 const agent = (id: string): BackgroundWorkItem => ({ kind: "agent", id, label: id })
 
 // Stopped items leave the list, like a real provider after a successful stop.
@@ -20,7 +23,7 @@ function provider(items: BackgroundWorkItem[]): BackgroundWorkProvider {
 		stop: vi.fn(async (ids) => {
 			const done = items.filter((item) => ids.includes(item.id))
 			for (const item of done) stopped.add(item.id)
-			return done
+			return { stopped: done.map((item) => item.id), stillStopping: [] }
 		}),
 	}
 }
@@ -38,19 +41,24 @@ describe("background-work", () => {
 		vi.restoreAllMocks()
 	})
 
+	it("lists every kind", () => {
+		expectTypeOf<(typeof BACKGROUND_WORK_KINDS)[number]>().toEqualTypeOf<BackgroundWorkKind>()
+		expect(BACKGROUND_WORK_KINDS).toEqual(["process", "agent"])
+	})
+
 	it("is empty and a no-op stop for an unknown session", async () => {
 		expect(listBackgroundWork("missing")).toEqual([])
 		await expect(stopBackgroundWork("missing", [proc("p1")])).resolves.toEqual({
-			processes: 0,
-			agents: 0,
-			failedProcesses: 0,
-			failedAgents: 0,
+			stopped: counts(0, 0),
+			failed: counts(0, 0),
+			stillStopping: counts(),
+			unconfirmed: counts(),
 		})
 	})
 
 	it("lists bash work before agent work, whatever the registration order", () => {
-		register("s1", "agents", provider([agent("a1")]))
-		register("s1", "bash", provider([proc("p1"), proc("p2")]))
+		register("s1", "agent", provider([agent("a1")]))
+		register("s1", "process", provider([proc("p1"), proc("p2")]))
 		expect(listBackgroundWork("s1").map((item) => item.id)).toEqual(["p1", "p2", "a1"])
 		expect(listBackgroundWork("s2")).toEqual([])
 	})
@@ -58,14 +66,14 @@ describe("background-work", () => {
 	it("sends each provider the ids of its kind and counts per kind", async () => {
 		const bash = provider([proc("p1"), proc("p2")])
 		const agents = provider([agent("a1")])
-		register("s1", "bash", bash)
-		register("s1", "agents", agents)
+		register("s1", "process", bash)
+		register("s1", "agent", agents)
 		const items = [proc("p1"), proc("p2"), agent("a1")]
 		await expect(stopBackgroundWork("s1", items)).resolves.toEqual({
-			processes: 2,
-			agents: 1,
-			failedProcesses: 0,
-			failedAgents: 0,
+			stopped: counts(2, 1),
+			failed: counts(0, 0),
+			stillStopping: counts(),
+			unconfirmed: counts(),
 		})
 		expect(bash.stop).toHaveBeenCalledWith(["p1", "p2"])
 		expect(agents.stop).toHaveBeenCalledWith(["a1"])
@@ -73,12 +81,12 @@ describe("background-work", () => {
 
 	it("stops only the given items, not work that started later", async () => {
 		const bash = provider([proc("p1"), proc("later")])
-		register("s1", "bash", bash)
+		register("s1", "process", bash)
 		await expect(stopBackgroundWork("s1", [proc("p1")])).resolves.toEqual({
-			processes: 1,
-			agents: 0,
-			failedProcesses: 0,
-			failedAgents: 0,
+			stopped: counts(1, 0),
+			failed: counts(0, 0),
+			stillStopping: counts(),
+			unconfirmed: counts(),
 		})
 		expect(bash.stop).toHaveBeenCalledWith(["p1"])
 	})
@@ -86,13 +94,13 @@ describe("background-work", () => {
 	it("does not call a provider with no items of its kind", async () => {
 		const bash = provider([proc("p1")])
 		const agents = provider([agent("a1")])
-		register("s1", "bash", bash)
-		register("s1", "agents", agents)
+		register("s1", "process", bash)
+		register("s1", "agent", agents)
 		await expect(stopBackgroundWork("s1", [agent("a1")])).resolves.toEqual({
-			processes: 0,
-			agents: 1,
-			failedProcesses: 0,
-			failedAgents: 0,
+			stopped: counts(0, 1),
+			failed: counts(0, 0),
+			stillStopping: counts(),
+			unconfirmed: counts(),
 		})
 		expect(bash.stop).not.toHaveBeenCalled()
 	})
@@ -100,7 +108,7 @@ describe("background-work", () => {
 	it("keeps going when one provider throws and logs the error", async () => {
 		const error = vi.spyOn(console, "error").mockImplementation(() => {})
 		const agents = provider([agent("a1")])
-		register("s1", "bash", {
+		register("s1", "process", {
 			list: () => {
 				throw new Error("list boom")
 			},
@@ -108,14 +116,14 @@ describe("background-work", () => {
 				throw new Error("stop boom")
 			},
 		})
-		register("s1", "agents", agents)
+		register("s1", "agent", agents)
 
 		expect(listBackgroundWork("s1")).toEqual([agent("a1")])
 		await expect(stopBackgroundWork("s1", [proc("p1"), agent("a1")])).resolves.toEqual({
-			processes: 0,
-			agents: 1,
-			failedProcesses: 0,
-			failedAgents: 0,
+			stopped: counts(0, 1),
+			failed: counts(0, 0),
+			stillStopping: counts(),
+			unconfirmed: counts(),
 		})
 		expect(agents.stop).toHaveBeenCalledOnce()
 		expect(error).toHaveBeenCalledTimes(3)
@@ -124,87 +132,93 @@ describe("background-work", () => {
 
 	it("counts a rejected stop as nothing stopped", async () => {
 		vi.spyOn(console, "error").mockImplementation(() => {})
-		register("s1", "bash", { list: () => [], stop: () => Promise.reject(new Error("nope")) })
-		register("s1", "agents", provider([agent("a1"), agent("a2")]))
+		register("s1", "process", { list: () => [], stop: () => Promise.reject(new Error("nope")) })
+		register("s1", "agent", provider([agent("a1"), agent("a2")]))
 		await expect(stopBackgroundWork("s1", [proc("p1"), agent("a1"), agent("a2")])).resolves.toEqual({
-			processes: 0,
-			agents: 2,
-			failedProcesses: 0,
-			failedAgents: 0,
+			stopped: counts(0, 2),
+			failed: counts(0, 0),
+			stillStopping: counts(),
+			unconfirmed: counts(),
 		})
 	})
 
 	it("counts requested work that still runs after the stop as failed", async () => {
-		register("s1", "bash", { list: () => [proc("p1")], stop: vi.fn(async () => []) })
-		register("s1", "agents", provider([agent("a1")]))
+		register("s1", "process", {
+			list: () => [proc("p1")],
+			stop: vi.fn(async () => ({ stopped: [], stillStopping: [] })),
+		})
+		register("s1", "agent", provider([agent("a1")]))
 		await expect(stopBackgroundWork("s1", [proc("p1"), agent("a1")])).resolves.toEqual({
-			processes: 0,
-			agents: 1,
-			failedProcesses: 1,
-			failedAgents: 0,
+			stopped: counts(0, 1),
+			failed: counts(1, 0),
+			stillStopping: counts(),
+			unconfirmed: counts(),
 		})
 	})
 
 	it("counts a rejected provider's still running items as failed", async () => {
 		vi.spyOn(console, "error").mockImplementation(() => {})
-		register("s1", "bash", {
+		register("s1", "process", {
 			list: () => [proc("p1"), proc("p2")],
 			stop: () => Promise.reject(new Error("nope")),
 		})
 		await expect(stopBackgroundWork("s1", [proc("p1"), proc("p2")])).resolves.toEqual({
-			processes: 0,
-			agents: 0,
-			failedProcesses: 2,
-			failedAgents: 0,
+			stopped: counts(0, 0),
+			failed: counts(2, 0),
+			stillStopping: counts(),
+			unconfirmed: counts(),
 		})
 	})
 
 	it("does not count work that ended on its own as failed", async () => {
-		register("s1", "bash", { list: () => [], stop: vi.fn(async () => []) })
+		register("s1", "process", { list: () => [], stop: vi.fn(async () => ({ stopped: [], stillStopping: [] })) })
 		await expect(stopBackgroundWork("s1", [proc("p1")])).resolves.toEqual({
-			processes: 0,
-			agents: 0,
-			failedProcesses: 0,
-			failedAgents: 0,
+			stopped: counts(0, 0),
+			failed: counts(0, 0),
+			stillStopping: counts(),
+			unconfirmed: counts(),
 		})
 	})
 
 	it("does not count failures when the re-list throws", async () => {
 		const error = vi.spyOn(console, "error").mockImplementation(() => {})
-		register("s1", "bash", {
+		register("s1", "process", {
 			list: () => {
 				throw new Error("list boom")
 			},
 			stop: () => Promise.reject(new Error("nope")),
 		})
 		await expect(stopBackgroundWork("s1", [proc("p1")])).resolves.toEqual({
-			processes: 0,
-			agents: 0,
-			failedProcesses: 0,
-			failedAgents: 0,
+			stopped: counts(0, 0),
+			failed: counts(0, 0),
+			stillStopping: counts(),
+			unconfirmed: counts(),
 		})
 		expect(error).toHaveBeenCalled()
 	})
 
 	it("counts an item requested twice as one failure", async () => {
-		register("s1", "bash", { list: () => [proc("p1")], stop: vi.fn(async () => []) })
+		register("s1", "process", {
+			list: () => [proc("p1")],
+			stop: vi.fn(async () => ({ stopped: [], stillStopping: [] })),
+		})
 		await expect(stopBackgroundWork("s1", [proc("p1"), proc("p1")])).resolves.toEqual({
-			processes: 0,
-			agents: 0,
-			failedProcesses: 1,
-			failedAgents: 0,
+			stopped: counts(0, 0),
+			failed: counts(1, 0),
+			stillStopping: counts(),
+			unconfirmed: counts(),
 		})
 	})
 
 	it("replaces a provider registered again under the same key", () => {
-		register("s1", "bash", provider([proc("old")]))
-		register("s1", "bash", provider([proc("new")]))
+		register("s1", "process", provider([proc("old")]))
+		register("s1", "process", provider([proc("new")]))
 		expect(listBackgroundWork("s1").map((item) => item.id)).toEqual(["new"])
 	})
 
 	it("an old unregister does not remove a newer provider", () => {
-		const unregisterOld = register("s1", "bash", provider([proc("old")]))
-		const unregisterNew = register("s1", "bash", provider([proc("new")]))
+		const unregisterOld = register("s1", "process", provider([proc("old")]))
+		const unregisterNew = register("s1", "process", provider([proc("new")]))
 		unregisterOld()
 		expect(listBackgroundWork("s1").map((item) => item.id)).toEqual(["new"])
 		unregisterNew()
@@ -239,7 +253,7 @@ describe("background-work", () => {
 	it("cleans labels from every provider before they are listed", () => {
 		register(
 			"s1",
-			"bash",
+			"process",
 			provider([
 				{ kind: "process", id: "p1", label: "\x1b[2Jnpm\x1b[31m run\x1b[0m dev" },
 				{ kind: "process", id: "p2", label: "\x1b]52;c;aGVsbG8=\x07copy" },
@@ -248,7 +262,7 @@ describe("background-work", () => {
 		)
 		register(
 			"s1",
-			"agents",
+			"agent",
 			provider([
 				{ kind: "agent", id: "a1", label: "a\tb\x00c" },
 				{ kind: "agent", id: "a2", label: "\x1b[0m\x00" },
