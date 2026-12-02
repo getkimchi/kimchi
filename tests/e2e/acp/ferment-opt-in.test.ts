@@ -58,6 +58,28 @@ describe("ACP integration — Ferment opt-in", () => {
 		expect(body).not.toContain(UPDATE_FERMENT_V2_TOOL_NAME)
 	})
 
+	it("with ferment but without backgroundRuns: no /ferment and no Ferment tools", async () => {
+		fixture = await startAcpFixture({
+			artifactName: "acp-ferment-opt-in-no-background-runs",
+			responses: [{ stream: ["Plain reply."] }],
+			clientMeta: { "kimchi.dev": { ferment: true, backgroundRuns: false } },
+		})
+		const active = fixture
+		const sessionId = await newSession(active, active.workDir)
+
+		expect(await paletteOf(active, sessionId)).not.toContain("ferment")
+
+		const result = await prompt(active, sessionId, "/ferment refactor auth")
+		expect(result.stopReason).toBe("end_turn")
+		expect(result.chunks).toContain("Plain reply.")
+
+		const requests = chatRequests(active)
+		expect(requests).toHaveLength(1)
+		const body = JSON.stringify(requests[0]?.body)
+		expect(body).toContain("/ferment refactor auth")
+		expect(body).not.toContain(UPDATE_FERMENT_V2_TOOL_NAME)
+	})
+
 	it("with the opt-in: /ferment is listed once and its tools reach the model", async () => {
 		fixture = await startAcpFixture({
 			artifactName: "acp-ferment-opt-in-on",

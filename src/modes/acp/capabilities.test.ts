@@ -48,9 +48,11 @@ it.each([
 	{ flags: { ferment: "true" }, allowed: false },
 	{ flags: { ferment: 1 }, allowed: false },
 	{ flags: { backgroundRuns: true }, allowed: false },
-	{ flags: { ferment: true }, allowed: true },
-	{ flags: { ferment: true, backgroundRuns: false }, allowed: true },
-])("requires an explicit Ferment opt-in, independent of background runs: $flags", ({ flags, allowed }) => {
+	{ flags: { ferment: true }, allowed: false },
+	{ flags: { ferment: true, backgroundRuns: false }, allowed: false },
+	{ flags: { ferment: true, backgroundRuns: "true" }, allowed: false },
+	{ flags: { ferment: true, backgroundRuns: true }, allowed: true },
+])("requires both the Ferment opt-in and background-run support: $flags", ({ flags, allowed }) => {
 	expect(getClientOptedIntoFerment(flags ? { _meta: { "kimchi.dev": flags } } : undefined)).toBe(allowed)
 })
 

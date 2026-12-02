@@ -256,12 +256,15 @@ Ferment is not fully tested over ACP yet, so an ACP client must opt in at `initi
   "clientCapabilities": {
     "_meta": {
       "kimchi.dev": {
-        "ferment": true
+        "ferment": true,
+        "backgroundRuns": true
       }
     }
   }
 }
 ```
+
+Ferment continues work in turns that no prompt starts, so it also needs `backgroundRuns`. A client that sets `ferment` without `backgroundRuns` does not get Ferment.
 
 The agent advertises `ferment: true` in `agentCapabilities._meta["kimchi.dev"]` so clients can detect the gate.
 
