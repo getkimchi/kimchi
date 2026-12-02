@@ -87,8 +87,9 @@ for 20 seconds after READY, including the normal five-second delayed first
 pass, and gates maximum echo at an absolute 1,000 ms. P50 and p95 remain
 advisory for this lane. A five-second echo timeout records a 5,000 ms
 lower-bound sample and fails the repetition. A process exit during the
-window fails the repetition and records its exit code and screen tail. No echo samples or no PR-cost
-snapshot upload during the window also fails, so a disengaged cold fixture
+window fails the repetition and records its exit code and screen tail. No
+echo samples, or no PR-cost snapshot upload after READY, also fails, so a
+disengaged cold fixture or a first pass that ran before the probes started
 cannot turn into a green run.
 
 **The gate fails closed**: a metric missing from `budgets.json`, a scenario

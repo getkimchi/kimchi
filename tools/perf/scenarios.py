@@ -50,6 +50,9 @@ def launch(env, cwd, argv, scenario, rep_tag="r", sampler_interval=0.2):
     sampler = TreeSampler(tp.proc.pid, interval=sampler_interval, cgroup=cg)
     return tp, sampler, cg
 
+
+_ORIGINAL_LAUNCH = launch
+
 READY_MARKERS = ["ask anything or type / for commands", "ask anything", "type / for commands"]
 REPOS = 8
 KEYLAT_SLOW_MS = 100  # probes slower than this are recorded with their time and phase
@@ -636,8 +639,8 @@ def finalize_cold_result(res):
 
 def run_cold(binary, env, cwd, srv_state, window_s=COLD_WINDOW_S):
     """Fresh process, populated ledger, delayed first reconciliation pass."""
-    routes_before, _ = srv_state.snapshot()
     argv = [binary, "--provider", "fake", "--model", "basic"]
+    routes_before = {}
     t0 = time.time()
     tp, sampler, cg = launch(env, cwd, argv, "cold")
     pid = tp.proc.pid
@@ -667,6 +670,8 @@ def run_cold(binary, env, cwd, srv_state, window_s=COLD_WINDOW_S):
             res["screen_tail"] = tp.plain()[-1200:]
             return res
         res["ready_s"] = time.time() - t0
+        # A pass that finished before READY was never measured by the probes.
+        routes_before.update(srv_state.snapshot()[0])
         deadline = time.time() + window_s
         while time.time() < deadline:
             t_probe = time.time() - t0
@@ -1003,6 +1008,23 @@ def cold_result_failures():
                 or pty_dead.get("screen_tail") != "fake screen"
                 or not pty_dead.get("error", "").startswith("process exited")):
             failures.append("cold: a PTY write error after a crash was not reported as an exit")
+    before_ready = _FakeRoutes(uploads=0)
+    early = _stub_cold_run(before_ready, probe=lambda tp: 20.0,
+                           on_launch=lambda: setattr(before_ready, "uploads", 3))
+    if early.get("ok") or early.get("error") != "cold first pass did not reach snapshot upload":
+        failures.append("cold: a first pass that finished before READY counted as engaged")
+
+    in_window = _FakeRoutes(uploads=0)
+
+    def probe_with_upload(tp):
+        in_window.uploads += 1
+        return 20.0
+
+    engaged = _stub_cold_run(in_window, probe=probe_with_upload)
+    if not engaged.get("ok") or engaged.get("upload_attempts", 0) < 1:
+        failures.append("cold: uploads inside the window no longer count as engagement")
+    if launch is not _ORIGINAL_LAUNCH:
+        failures.append("cold: stub helper did not restore the real launch")
     return failures
 
 
