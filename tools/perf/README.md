@@ -19,10 +19,11 @@ nondeterministically — the cgroup never misses. Wall clock is never gated,
 with the one deliberate exception of keystroke echo latency, gated as a
 coarse absolute detector (below).
 
-Three scenarios, one per shipped regression class:
+Four gated scenarios, one per shipped regression class:
 
 | scenario | fixture | gated metrics | catches |
 |---|---|---|---|
+| `cold` | 35,040 populated-ledger records awaiting first translation | maximum keystroke echo latency | isolated first-pass event-loop freezes on cold data |
 | `session` | clean HOME, 2-turn TUI session with tools | work units, MB written, peak MB | per-turn blowups, write churn (v1.22) |
 | `resume` | 31 MB session, 12+ compactions, `--continue` | load/turn work units, peak MB | pre-compaction render cost (v1.11) |
 | `idle` | aged synthetic install (ledger + stuck reporting queue), 90 s idle | steady-state work units, MB read, peak helper concurrency, keystroke p95 | background work scaling with data (v1.10) |
@@ -78,7 +79,18 @@ not max — a VM pause can stall one probe; it cannot lift 95% of them).
 Normal p95 is ~4 ms and the historical regressions stalled every
 keystroke at 0.9–1.9 s, so the threshold sits 25x above noise and 9x
 below a real regression — pass/fail is decided by orders of magnitude,
-never scheduling jitter. p50/max stay advisory.
+never scheduling jitter. Idle p50/max stay advisory.
+
+The cold scenario targets the opposite shape: one isolated hold during the
+first reconciliation pass, which p95 would dilute. It probes continuously
+for 20 seconds after READY, including the normal five-second delayed first
+pass, and gates maximum echo at an absolute 1,000 ms. P50 and p95 remain
+advisory for this lane. A five-second echo timeout records a 5,000 ms
+lower-bound sample and fails the repetition. A process exit during the
+window fails the repetition and records its exit code and screen tail. No
+echo samples, or no PR-cost snapshot upload after READY, also fails, so a
+disengaged cold fixture or a first pass that ran before the probes started
+cannot turn into a green run.
 
 **The gate fails closed**: a metric missing from `budgets.json`, a scenario
 with no completed records, any failed rep (a crash cannot hide behind a
@@ -105,7 +117,7 @@ Run the selfcheck whenever you touch `fixtures.py`, `fakellm.py`,
 `sampler.py` or `scenarios.py`: it regenerates every fixture twice and
 asserts byte-identical output, runs the product's own validators over the
 aged fixture (`tools/perf/validate-fixture.ts`, needs bun), smoke-runs all
-three scenarios, and asserts the aged reporting queue actually engaged
+four gated scenarios, and asserts the aged reporting queue actually engaged
 (its state file is rewritten when the 413-rejected pass applies backoff).
 The CI workflow runs it as its first step, before the timed scenarios.
 
@@ -154,6 +166,13 @@ copied; when the underlying schemas change
 (`src/extensions/pr-cost-reporting/ledger/schema.ts`, `queue.ts`
 `ReportingState`, `snapshot.ts` `SnapshotContent`), regenerate and review.
 
+The cold fixture uses the same generator at 35,040 records across eight
+repositories. Every record has a `pending_translation` marker: the new
+process has real-shaped captured history that has never had a first
+translation pass, rather than a large set of already-settled rows. Its
+selfcheck asserts both counts before launch. Idle homes retain the default
+zero markers.
+
 `SCHEMA_VERSION` in `fixtures.py` must track the store's: a mismatch makes
 kimchi refuse to open the ledger, which fails the gate loudly — update the
 transcription in the same PR that bumps the schema.
@@ -169,6 +188,32 @@ post-regression one (or, for the idle detector, a code-level fault):
 | resume | v1.10.1 | v1.11.0 | FAIL: load 7.9x, turn 9.9x over budget |
 | session writes | v1.21.6 | v1.22.5 | FAIL: disk_w 1.08x over budget (1.53x over median) |
 | idle | master | master + reconcile tick 30s→10s | FAIL: instr 1.82x, reads 1.20x over budget |
+
+The cold detector used [backtest run
+46417307325](https://github.com/getkimchi/kimchi/actions/runs/46417307325)
+on 2026-11-30 with four repetitions per tree on four-core Neoverse-N2
+Linux ARM64 runners (`ubuntu24-arm64`, `cgroup-instructions`). Values below
+are the per-repetition ranges of `keylat_max_ms` from `cold.jsonl`.
+
+| tree | result | cold max echo range |
+|---|---|---|
+| `5f1262e2` (pre-#1769) | **FAIL**, gate 2.40x the 1,000 ms limit | 2,225.6-2,396.6 ms |
+| `9d16df90` (#1769 fix) | PASS | 457.2-515.7 ms |
+| `47ed46f5` current-a | PASS | 480.0-541.9 ms |
+| `47ed46f5` current-b | PASS | 523.8-559.0 ms |
+
+Every pre-fix rep stalled at 7.6-7.8 seconds after launch during the pending
+first translation. This is separate from the small post-READY sample seen
+in every build; that earlier sample remains below the 1,000 ms limit.
+
+The 1,000 ms limit sits about 1.8x above the highest healthy maximum (559.0 ms)
+and about 2.2x below the lowest pre-fix maximum (2,225.6 ms). The geometric
+midpoint of these two maxima is about 1,115 ms. The gate includes the samples
+right after READY on purpose. If the first pass ever runs earlier, because of a
+shorter delay or a faster startup, the gate must still measure it. A false
+failure needs one echo over one second, which is about twice the worst healthy
+sample. If the lane fails on CI without a regression, recalibrate with new
+data. Do not exclude samples.
 
 A clean run of the same gate passes at ratio 0.65-0.78.
 
