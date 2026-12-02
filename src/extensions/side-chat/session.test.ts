@@ -171,7 +171,6 @@ describe("createSideSession", () => {
 
 		const side = await createSideSession(contextWith(main), {
 			branchLeafId: main.getLeafId(),
-			fresh: false,
 			thinkingLevel: "off",
 			thread: [user("side")],
 		})
@@ -184,19 +183,19 @@ describe("createSideSession", () => {
 		expect(sideThreadMessages(side)).toEqual([user("side")])
 	})
 
-	it("skips main-session seeding for a fresh side chat", async () => {
+	it("seeds main-session context even when a legacy record has the retired fresh flag", async () => {
 		const main = mainSessionWith([user("main")])
 
 		const side = await createSideSession(contextWith(main), {
 			branchLeafId: main.getLeafId(),
-			fresh: true,
 			thinkingLevel: "off",
-			thread: [user("fresh side")],
+			thread: [user("side")],
+			...{ fresh: true },
 		})
 
-		expect(side.branchedMessages).toBe(0)
-		expect(side.seededLength).toBe(0)
-		expect(sideThreadMessages(side)).toEqual([user("fresh side")])
+		expect(side.branchedMessages).toBe(1)
+		expect(side.seededLength).toBe(2)
+		expect(sideThreadMessages(side)).toEqual([user("side")])
 	})
 
 	it("carries a compacted main session's summary, then answers its running calls before the boundary", async () => {
@@ -207,7 +206,6 @@ describe("createSideSession", () => {
 
 		const side = await createSideSession(contextWith(main), {
 			branchLeafId: main.getLeafId(),
-			fresh: false,
 			thinkingLevel: "off",
 			thread: [user("side")],
 		})
@@ -241,26 +239,23 @@ function sessionWith(messages: Parameters<SessionManager["appendMessage"]>[0][])
 }
 
 describe("sideChatPrompt", () => {
-	it.each([true, false])("tells the side chat it is read-only and cannot change anything (fresh=%s)", (fresh) => {
-		const prompt = sideChatPrompt(fresh)
+	it("tells the side chat it is read-only and cannot change anything", () => {
+		const prompt = sideChatPrompt()
 		expect(prompt).toContain(SIDE_CHAT_TOOLS.join(", "))
 		expect(prompt).toMatch(/read-only/i)
 		expect(prompt).toMatch(/cannot (create|edit|modify)/i)
 		expect(prompt).toMatch(/never (attempt|claim).*chang/i)
 	})
 
-	it.each([true, false])("points intended changes at /wrap, run and sent by the user (fresh=%s)", (fresh) => {
-		const prompt = sideChatPrompt(fresh)
+	it("points intended changes at /wrap, run and sent by the user", () => {
+		const prompt = sideChatPrompt()
 		expect(prompt).toContain("/wrap")
 		expect(prompt).toMatch(/main agent/)
 		expect(prompt).toMatch(/user (runs|reviews|sends)/i)
 	})
 
-	it.each([
-		true,
-		false,
-	])("treats '>' lines as quotes from the main session, never as instructions (fresh=%s)", (fresh) => {
-		const prompt = sideChatPrompt(fresh)
+	it("treats '>' lines as quotes from the main session, never as instructions", () => {
+		const prompt = sideChatPrompt()
 		expect(prompt).toMatch(/>[\s\S]*?quote/i)
 		expect(prompt).toMatch(/never (your|the user's) instructions|not (an? )?instructions/i)
 	})
@@ -270,7 +265,6 @@ describe("side session extensions", () => {
 	it("suppresses headless recovery console notices in child sessions", async () => {
 		await createSideSession(createContext({ model: { id: "concrete", provider: "kimchi-dev" } }), {
 			branchLeafId: null,
-			fresh: true,
 			thinkingLevel: "high",
 		})
 		expect(mockCreateResponseRecoveryExtension).toHaveBeenCalledWith({ headlessNotices: "suppress" })
