@@ -58,6 +58,9 @@ const CLOUD_METADATA_ADDRESSES: ReadonlySet<string> = new Set(
 	["fd00:ec2::254", "100.100.100.200"].map((address) => ipaddr.parse(address).toNormalizedString()),
 )
 
+// RFC 8215 local-use prefix. Its IPv4 position varies, so it is blocked as a whole.
+const NAT64_LOCAL_USE = ipaddr.parse("64:ff9b:1::")
+
 export function checkAddress(ip: string, policy: EgressPolicy): AddressVerdict {
 	let addr: ipaddr.IPv4 | ipaddr.IPv6
 	try {
@@ -79,10 +82,17 @@ export function checkAddress(ip: string, policy: EgressPolicy): AddressVerdict {
 		return { allowed: true }
 	}
 
+	if (addr instanceof ipaddr.IPv6 && range === "rfc6052" && addr.match(NAT64_LOCAL_USE, 48)) {
+		// RFC 8215 lets operators pick longer prefixes inside this /48, so the IPv4 position
+		// is unknown and no decoding is safe.
+		return { allowed: false, reason: "NAT64 local-use address", optInHelps: false }
+	}
+
 	if (addr instanceof ipaddr.IPv6 && (range === "rfc6052" || range === "6to4")) {
 		// The translator or relay forwards to the carried IPv4, so that address is the real
 		// destination. DNS64 networks map every IPv4-only site into 64:ff9b::/96.
-		const carried = range === "rfc6052" ? ipv4FromRfc6052(addr) : ipv4FromParts(addr.parts[1], addr.parts[2])
+		const carried =
+			range === "rfc6052" ? ipv4FromParts(addr.parts[6], addr.parts[7]) : ipv4FromParts(addr.parts[1], addr.parts[2])
 		return checkAddress(carried.toString(), policy)
 	}
 
@@ -109,14 +119,6 @@ function blockedAddress(ip: string, reason: string, policy: EgressPolicy): Addre
 		reason,
 		optInHelps: policy.allowPrivateNetworks ? false : checkAddress(ip, { allowPrivateNetworks: true }).allowed,
 	}
-}
-
-function ipv4FromRfc6052(addr: ipaddr.IPv6): ipaddr.IPv4 {
-	if (addr.match(ipaddr.parse("64:ff9b:1::"), 48)) {
-		// RFC 6052 /48 splits the carried octets around the reserved u-octet.
-		return new ipaddr.IPv4([addr.parts[3] >> 8, addr.parts[3] & 0xff, addr.parts[4] & 0xff, addr.parts[5] >> 8])
-	}
-	return ipv4FromParts(addr.parts[6], addr.parts[7])
 }
 
 function ipv4FromParts(high: number, low: number): ipaddr.IPv4 {

@@ -26,12 +26,6 @@ function hex16(high: number, low: number): string {
 	return ((high << 8) | low).toString(16)
 }
 
-// RFC 6052 /48 layout: octets 1-2, then the zero u-octet, then octets 3-4.
-function nat64Slash48(v4: string): string {
-	const [a, b, c, d] = octets(v4)
-	return `64:ff9b:1:${hex16(a, b)}:${hex16(0, c)}:${hex16(d, 0)}::`
-}
-
 function sixToFour(v4: string): string {
 	const [a, b, c, d] = octets(v4)
 	return `2002:${hex16(a, b)}:${hex16(c, d)}::`
@@ -69,7 +63,6 @@ describe("checkAddress and checkHostname", () => {
 	describe("NAT64 and 6to4 addresses take the verdict of the IPv4 address they carry", () => {
 		const forms = [
 			{ name: "NAT64 /96", wrap: (v4: string) => `64:ff9b::${v4}` },
-			{ name: "NAT64 /48", wrap: (v4: string) => nat64Slash48(v4) },
 			{ name: "6to4", wrap: (v4: string) => sixToFour(v4) },
 		]
 		const carriedCases = [
@@ -95,7 +88,7 @@ describe("checkAddress and checkHostname", () => {
 		}
 
 		it("allows a public carried IPv4 with and without the opt-in", () => {
-			for (const ip of ["64:ff9b::5db8:d70e", "64:ff9b:1:5db8:d7:e00:808:808", "2002:5db8:d70e::1"]) {
+			for (const ip of ["64:ff9b::5db8:d70e", "2002:5db8:d70e::1"]) {
 				expect(checkAddress(ip, PUBLIC_ONLY)).toEqual({ allowed: true })
 				expect(checkAddress(ip, PRIVATE_NETWORKS)).toEqual({ allowed: true })
 			}
@@ -104,7 +97,6 @@ describe("checkAddress and checkHostname", () => {
 		it("blocks a private or loopback carried IPv4 unless the opt-in is on, and says the opt-in helps", () => {
 			for (const [ip, reason] of [
 				["64:ff9b::a00:5", "private network"],
-				["64:ff9b:1:a00:0:500::", "private network"],
 				["2002:c0a8:101::", "private network"],
 				["64:ff9b::7f00:1", "loopback"],
 				["2002:7f00:1::", "loopback"],
@@ -115,7 +107,7 @@ describe("checkAddress and checkHostname", () => {
 		})
 
 		it("always blocks a carried cloud metadata address, and the opt-in does not help", () => {
-			for (const ip of ["64:ff9b::a9fe:a9fe", "64:ff9b:1:a9fe:a9:fe00::", "2002:a9fe:a9fe::"]) {
+			for (const ip of ["64:ff9b::a9fe:a9fe", "2002:a9fe:a9fe::"]) {
 				for (const policy of [PUBLIC_ONLY, PRIVATE_NETWORKS]) {
 					expect(checkAddress(ip, policy)).toEqual({
 						allowed: false,
@@ -130,6 +122,34 @@ describe("checkAddress and checkHostname", () => {
 			for (const v4 of carriedCases) {
 				for (const policy of [PUBLIC_ONLY, PRIVATE_NETWORKS]) {
 					expect(checkAddress(`64:ff9b::${v4}`, policy)).not.toMatchObject({ reason: "IPv6 transition address" })
+				}
+			}
+		})
+	})
+
+	describe("NAT64 local-use prefix 64:ff9b:1::/48", () => {
+		it("blocks the NAT64 local-use prefix even with the opt-in, because its IPv4 layout is unknown", () => {
+			expect(checkAddress("64:ff9b:1:aaaa::7f00:1", PRIVATE_NETWORKS)).toEqual({
+				allowed: false,
+				reason: "NAT64 local-use address",
+				optInHelps: false,
+			})
+		})
+
+		it("blocks every address in the /48 with the same verdict, including ones that look public", () => {
+			for (const ip of [
+				"64:ff9b:1::",
+				"64:ff9b:1:5db8:d7:e00:808:808",
+				"64:ff9b:1:aaaa::a00:1",
+				"64:ff9b:1:aaaa::a9fe:a9fe",
+				"64:ff9b:1:ffff:ffff:ffff:ffff:ffff",
+			]) {
+				for (const policy of [PUBLIC_ONLY, PRIVATE_NETWORKS]) {
+					expect(checkAddress(ip, policy)).toEqual({
+						allowed: false,
+						reason: "NAT64 local-use address",
+						optInHelps: false,
+					})
 				}
 			}
 		})
@@ -174,7 +194,7 @@ describe("checkAddress and checkHostname", () => {
 		for (const policy of [PUBLIC_ONLY, PRIVATE_NETWORKS]) {
 			expect(checkAddress("64:ff9b:1:a9fe:a9:fe00:808:808", policy)).toEqual({
 				allowed: false,
-				reason: "link-local / cloud metadata",
+				reason: "NAT64 local-use address",
 				optInHelps: false,
 			})
 		}

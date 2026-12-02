@@ -31,14 +31,18 @@ examples. Policy, dialer and parity tests all run against that table.
 | Unspecified | `0.0.0.0`, `0`, `::` | blocked | blocked | `unspecified address` |
 | Multicast, broadcast | `224.0.0.1`, `255.255.255.255` | blocked | blocked | `multicast`, `broadcast` |
 | Reserved and special purpose | `198.18.0.1`, `192.0.0.1`, `fec0::1`, `2001::1`, `100::1`, IPv6 outside `2000::/3` | blocked | blocked | `reserved address` |
+| NAT64 local-use | `64:ff9b:1::/48`, any address in it | blocked | **blocked** | `NAT64 local-use address` |
 
 Some IPv6 forms carry an IPv4 address. They are judged by that IPv4 address,
 because it is the real destination:
 
 - IPv4-mapped (`::ffff:10.0.0.5`) is the same as `10.0.0.5`.
-- NAT64 (`64:ff9b::/96` and `64:ff9b:1::/48`, RFC 6052) and 6to4
-  (`2002::/16`) addresses are judged by the IPv4 address inside them. So
-  `64:ff9b::a9fe:a9fe` is link-local, and `2002:5db8:d70e::` is public.
+- NAT64 (`64:ff9b::/96`, RFC 6052) and 6to4 (`2002::/16`) addresses are
+  judged by the IPv4 address inside them. So `64:ff9b::a9fe:a9fe` is
+  link-local, and `2002:5db8:d70e::` is public.
+- NAT64 local-use (`64:ff9b:1::/48`, RFC 8215) addresses are always blocked,
+  even with the opt-in. RFC 8215 lets operators use longer prefixes inside
+  this /48, so the IPv4 position is unknown and no decoding is safe.
 - Deprecated IPv4-compatible addresses (`::8.8.8.8`) are outside `2000::/3`,
   so they are blocked as reserved.
 
@@ -73,10 +77,11 @@ addresses (`fc00::/7`), and the `localhost`, `*.localhost`, `*.local` and
 `*.internal` hostname rules.
 
 What it never unlocks: link-local (`169.254.0.0/16`, `fe80::/10`, and their
-IPv4-mapped, NAT64 and 6to4 forms), `metadata.google.internal`, the AWS IPv6
-metadata address `fd00:ec2::254`, and the Alibaba Cloud metadata address
-`100.100.100.200`. The last two count in every encoding, including IPv4-mapped,
-NAT64 and 6to4 forms. On a cloud VM or a CI runner these addresses lead to the
+IPv4-mapped, NAT64 and 6to4 forms), the NAT64 local-use prefix
+`64:ff9b:1::/48`, `metadata.google.internal`, the AWS IPv6 metadata address
+`fd00:ec2::254`, and the Alibaba Cloud metadata address `100.100.100.200`.
+The last two count in every encoding, including IPv4-mapped, NAT64 and 6to4
+forms. On a cloud VM or a CI runner these addresses lead to the
 instance metadata service. A user who only wants a local dev server must not
 open that service too.
 Unspecified, multicast, broadcast and reserved addresses also stay blocked,
