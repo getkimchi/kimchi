@@ -2,17 +2,33 @@
  * Workflow-level tests for scripts/pi-upgrade/pi-upgrade.workflow.ts: the flow, the approval
  * boundary, and the failure paths — driven through the package's testing support with scripted
  * agent replies and step overrides. No network, no real commands: every step that spawns a
- * command (settle, gates, regate, regate-2, bump, rework-check, regen, install, typecheck, verify,
- * live, lock, evidence) is stubbed; the new logic (draft batching, draft validation, decisions.json,
- * approval by file, applying to policy files) runs for real against temp directories.
+ * command (settle, gates, regate, regate-2, bump, rework-recheck, verify, live, lock, evidence) is
+ * stubbed; the new logic (draft batching, draft validation, decisions.json merging, approval by
+ * file, applying to policy files, .rej counting, the rework-round routing) runs for real against
+ * temp directories. Focused helper tests sit beside them.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { type AgentScripts, createTestRun, raw, reply, type StepOverrides } from "@kimchi-dev/kimchi-workflows/testing"
+import {
+	type AgentScripts,
+	createTestRun,
+	raw,
+	reply,
+	type StepOverrides,
+	withSideEffect,
+} from "@kimchi-dev/kimchi-workflows/testing"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import workflow from "./pi-upgrade.workflow.ts"
-import { type DecisionsFile, decisionsPath } from "./workflow-helpers.ts"
+import {
+	baselineWarning,
+	type DecisionsFile,
+	decisionsPath,
+	type GatesSnapshot,
+	itemsNeedingDraft,
+	recordDrafts,
+	type Undecided,
+} from "./workflow-helpers.ts"
 
 const TARGET = "1.7.0"
 const FROM = "1.6.0"
@@ -32,43 +48,72 @@ function tempRepo(): { repoRoot: string; outDir: string; policyDir: string } {
 	return { repoRoot, outDir, policyDir }
 }
 
-/** The three gate results, in the shape the `gates` step's output schema demands. */
-function gateResults(opts: { decided?: boolean }) {
-	const decided = opts.decided === true
-	const surfaceChange = {
-		category: "slashCommand" as const,
-		id: "/new",
-		kind: "added" as const,
-		...(decided ? {} : { problem: "no decision in surface-policy.json" }),
-	}
-	const changelogEntry = {
-		id: "1.7.0:abcd1234",
-		version: "1.7.0",
-		section: "Changed",
-		text: "dialogs are now a stack",
-		...(decided ? {} : { problem: "no decision in changelog-policy.json" }),
-	}
-	const patchedMember = {
-		pkg: "@earendil-works/pi-tui",
-		className: "Container",
-		member: "render",
-		files: ["src/x.ts"],
-		status: "changed" as const,
-		...(decided ? {} : { problem: "no decision in hooks-policy.json" }),
-	}
+const SURFACE_ITEM: Undecided = { gate: "surface", key: "slashCommand:/new", summary: "added slashCommand:/new" }
+const CHANGELOG_ITEM: Undecided = {
+	gate: "changelog",
+	key: "1.7.0:abcd1234",
+	summary: "[1.7.0/Changed] dialogs are now a stack",
+}
+const HOOKS_ITEM: Undecided = { gate: "hooks", key: "Container.render", summary: "changed Container.render (src/x.ts)" }
+
+/** The three gate results, per gate decided or not, in the shape the `gates` step's schema demands. */
+function gateResults(opts: { decided?: boolean; surface?: boolean; changelog?: boolean; hooks?: boolean }) {
+	const decided = (flag?: boolean) => flag ?? opts.decided === true
+	const surface = decided(opts.surface)
+	const changelog = decided(opts.changelog)
+	const hooks = decided(opts.hooks)
+	const undecided = [
+		...(surface ? [] : [SURFACE_ITEM]),
+		...(changelog ? [] : [CHANGELOG_ITEM]),
+		...(hooks ? [] : [HOOKS_ITEM]),
+	]
 	return {
-		pass: decided,
-		undecided: decided
-			? []
-			: [
-					{ gate: "surface" as const, key: "slashCommand:/new", summary: "added slashCommand:/new" },
-					{ gate: "changelog" as const, key: "1.7.0:abcd1234", summary: "[1.7.0/Changed] dialogs are now a stack" },
-					{ gate: "hooks" as const, key: "Container.render", summary: "changed Container.render (src/x.ts)" },
-				],
+		pass: undecided.length === 0,
+		undecided,
 		scanProblems: [] as string[],
-		surface: { from: FROM, to: TARGET, changes: [surfaceChange], pass: decided },
-		changelog: { from: FROM, to: TARGET, entries: [changelogEntry], pass: decided },
-		hooks: { from: FROM, to: TARGET, hooks: [patchedMember], problems: [] as string[], pass: decided },
+		surface: {
+			from: FROM,
+			to: TARGET,
+			changes: [
+				{
+					category: "slashCommand" as const,
+					id: "/new",
+					kind: "added" as const,
+					...(surface ? {} : { problem: "no decision in surface-policy.json" }),
+				},
+			],
+			pass: surface,
+		},
+		changelog: {
+			from: FROM,
+			to: TARGET,
+			entries: [
+				{
+					id: "1.7.0:abcd1234",
+					version: "1.7.0",
+					section: "Changed",
+					text: "dialogs are now a stack",
+					...(changelog ? {} : { problem: "no decision in changelog-policy.json" }),
+				},
+			],
+			pass: changelog,
+		},
+		hooks: {
+			from: FROM,
+			to: TARGET,
+			hooks: [
+				{
+					pkg: "@earendil-works/pi-tui",
+					className: "Container",
+					member: "render",
+					files: ["src/x.ts"],
+					status: "changed" as const,
+					...(hooks ? {} : { problem: "no decision in hooks-policy.json" }),
+				},
+			],
+			problems: [] as string[],
+			pass: hooks,
+		},
 	}
 }
 
@@ -106,7 +151,7 @@ const validHooksDraft = () => ({
 			gate: "hooks" as const,
 			key: "Container.render",
 			decision: "affects",
-			reason: "hooks.json: Container.render changed; kimchi patches it in src/x.ts.",
+			reason: "hooks.json: Container.render changed; kimchi patches it in src/x.ts (redrafted with an existing test).",
 			since: TARGET,
 			provenBy: "src/foo.test.ts",
 		},
@@ -130,10 +175,8 @@ function commandStubs(
 		gates: () => gates(),
 		regate: () => regate(),
 		bump: () => ({ clean: true, conflicts: 0 }),
-		"rework-check": () => ({ clean: true, rejected: [], typecheckOk: true }),
-		regen: () => ({ done: true }),
-		install: () => ({ done: true }),
-		typecheck: () => ({ done: true }),
+		"rework-recheck": () => ({ clean: true, rejected: [], typecheckOk: true, typecheckTail: "" }),
+		"regate-2": () => gateResults({ decided: true }),
 		verify: () => ({ done: true }),
 		live: () => ({ done: true }),
 		lock: () => ({ done: true }),
@@ -202,7 +245,7 @@ describe("pi-upgrade workflow", () => {
 				since: TARGET,
 			},
 		})
-		// The drafting agent ran once, on the pinned self-hosted model; rework never ran.
+		// The drafting agent ran once, on the pinned self-hosted model; a clean bump needs no rework.
 		expect(run2.agent("draft-1").messages).toHaveLength(1)
 		expect(run2.agent("draft-1").models[0]).toBe("kimchi-dev/glm-5.3")
 		expect(run2.agent("rework").messages).toHaveLength(0)
@@ -261,8 +304,8 @@ describe("pi-upgrade workflow", () => {
 			steps: commandStubs(
 				repo,
 				() => gateResults({ decided: false }),
-				// After applying the two approved drafts, the hooks item is still undecided.
-				() => (++regateCalls === 1 ? gateResults({ decided: false }) : gateResults({ decided: true })),
+				// After applying the two approved drafts, only the hooks item is still undecided.
+				() => (++regateCalls === 1 ? gateResults({ surface: true, changelog: true }) : gateResults({ decided: true })),
 			),
 			agents: {
 				"draft-1": [reply(withBad)],
@@ -284,9 +327,11 @@ describe("pi-upgrade workflow", () => {
 		writeFileSync(decisionsPath(repo.outDir), `${JSON.stringify(file, null, "\t")}\n`)
 		const run2 = await run1.resume()
 
-		// Round 2: regate still sees the hooks item undecided → redraft → approve-2 blocks again.
+		// Round 2: regate still sees the hooks item undecided → only it is redrafted → approve-2 blocks.
 		expect(run2.status).toBe("crashed")
 		expect(run2.path ?? "").toMatch(/approve-2$/)
+		// Only the hooks item went to the agent: the valid surface/changelog drafts were not remade.
+		expect(run2.agent("draft-2").messages).toHaveLength(1)
 		const round2 = readDecisionsFile(repo)
 		expect(round2.drafts).toHaveLength(1)
 		expect(round2.drafts[0]).toMatchObject({ gate: "hooks", key: "Container.render", valid: true })
@@ -296,6 +341,45 @@ describe("pi-upgrade workflow", () => {
 		// close-decisions restarted wholesale: apply-drafts wrote the round-2 approval, regate passed.
 		expect(run3.status).toBe("completed")
 		expect(read(join(repo.policyDir, "hooks-policy.json"))).toContain("Container.render")
+	})
+
+	it("keeps valid unapproved drafts for later passes instead of redrafting them", async () => {
+		let regateCalls = 0
+		const run1 = await createTestRun(workflow, {
+			steps: commandStubs(
+				repo,
+				() => gateResults({ decided: false }),
+				// The person approved only the surface draft: changelog and hooks are still undecided;
+				// after they are approved in the next pass, everything is decided.
+				() => (++regateCalls === 1 ? gateResults({ surface: true }) : gateResults({ decided: true })),
+			),
+			agents: { "draft-1": [reply(validDrafts())] } satisfies AgentScripts,
+		})
+		expect(run1.status).toBe("crashed")
+
+		// Approve only the surface draft; changelog and hooks stay valid-but-unapproved.
+		const file = readDecisionsFile(repo)
+		file.drafts[0].approved = true
+		writeFileSync(decisionsPath(repo.outDir), `${JSON.stringify(file, null, "\t")}\n`)
+		const run2 = await run1.resume()
+
+		// Round 2 blocks again — and nothing was redrafted: both leftover drafts are still valid,
+		// so the agent was not even called, and the person reads the same drafts as before.
+		expect(run2.status).toBe("crashed")
+		expect(run2.path ?? "").toMatch(/approve-2$/)
+		expect(run2.agent("draft-2").messages).toHaveLength(0)
+		const kept = readDecisionsFile(repo).drafts
+		expect(kept).toHaveLength(2)
+		expect(kept.map((d) => d.key)).toEqual(["1.7.0:abcd1234", "Container.render"])
+		expect(kept.every((d) => !d.approved && d.valid)).toBe(true)
+		expect(kept[0]).toMatchObject({ reason: validDrafts().drafts[1].reason })
+		expect(kept[1]).toMatchObject({ reason: validDrafts().drafts[2].reason })
+
+		approveAll(repo)
+		const run3 = await run2.resume()
+		expect(run3.status).toBe("completed")
+		for (const name of ["surface-policy.json", "changelog-policy.json", "hooks-policy.json"])
+			expect(read(join(repo.policyDir, name))).not.toBe("{}\n")
 	})
 
 	it("writes nothing to a policy file before approval", async () => {
@@ -335,36 +419,79 @@ describe("pi-upgrade workflow", () => {
 	})
 
 	it("recovers from bump conflicts through the rework loop", async () => {
+		const rejPath = addRejectedHunk(repo, "pi-tui/render.ts.rej")
 		let checkCalls = 0
 		const run = await createTestRun(workflow, {
 			steps: {
 				...commandStubs(repo, () => gateResults({ decided: true })),
 				bump: () => ({ clean: false, conflicts: 2 }),
-				"rework-check": () =>
+				"rework-recheck": () =>
 					++checkCalls === 1
-						? { clean: false, rejected: ["pi-tui/render.ts.rej"], typecheckOk: false }
-						: { clean: true, rejected: [], typecheckOk: true },
+						? { clean: false, rejected: ["pi-tui/render.ts.rej"], typecheckOk: true, typecheckTail: "" }
+						: { clean: true, rejected: [], typecheckOk: true, typecheckTail: "" },
 			},
-			agents: { rework: [raw("round 1: still conflicts"), raw("round 2: all hunks ported")] } satisfies AgentScripts,
+			// The side effect is the agent's product: the rejected hunk is resolved.
+			agents: { rework: [withSideEffect(raw("ported the hunks"), () => rmSync(rejPath))] } satisfies AgentScripts,
 		})
 		expect(run.status).toBe("completed")
-		expect(stepRuns(run.events, "rework")).toBe(2)
+		expect(run.agent("rework").messages).toHaveLength(1)
 		expect(stepRuns(run.events, "evidence")).toBe(1)
 	})
 
+	it("recovers from a failing typecheck after a clean bump, tail in the next round's prompt", async () => {
+		const tail = "src/foo.ts(42,1): error TS2345: cannot find name 'Widget'"
+		let checkCalls = 0
+		const run = await createTestRun(workflow, {
+			steps: {
+				...commandStubs(repo, () => gateResults({ decided: true })),
+				"rework-recheck": () =>
+					++checkCalls === 1
+						? { clean: false, rejected: [], typecheckOk: false, typecheckTail: tail }
+						: { clean: true, rejected: [], typecheckOk: true, typecheckTail: "" },
+			},
+			agents: { rework: [raw("fixed the kimchi code")] } satisfies AgentScripts,
+		})
+		expect(run.status).toBe("completed")
+		// Round 1 skipped the agent (clean bump, no .rej, no tail); round 2 ran it with the tail.
+		expect(run.agent("rework").messages).toHaveLength(1)
+		expect(run.agent("rework").messages[0]).toContain("error TS2345")
+		expect(stepRuns(run.events, "evidence")).toBe(1)
+	})
+
+	it("skips a bump that already ran for this target (bump.json), instead of re-running it", async () => {
+		writeFileSync(
+			join(repo.outDir, "bump.json"),
+			`${JSON.stringify({ target: TARGET, patches: [{ conflicts: 2 }] }, null, 2)}\n`,
+		)
+		const { bump: _stubbedBump, ...stubs } = commandStubs(repo, () => gateResults({ decided: true }))
+		const run = await createTestRun(workflow, {
+			// No `bump` stub: the real step must see the marker and skip the command (spawning it
+			// against the temp repo would fail the run, so this test is red by construction without the skip).
+			steps: stubs,
+		})
+		expect(run.status).toBe("completed")
+		expect(run.stepOutput("bump")).toEqual({ clean: false, conflicts: 2 })
+	})
+
 	it("fails the run when the rework loop runs out of iterations", async () => {
+		addRejectedHunk(repo, "pi-tui/render.ts.rej")
 		const run = await createTestRun(workflow, {
 			steps: {
 				...commandStubs(repo, () => gateResults({ decided: true })),
 				bump: () => ({ clean: false, conflicts: 3 }),
-				"rework-check": () => ({ clean: false, rejected: ["pi-tui/render.ts.rej"], typecheckOk: false }),
+				"rework-recheck": () => ({
+					clean: false,
+					rejected: ["pi-tui/render.ts.rej"],
+					typecheckOk: true,
+					typecheckTail: "",
+				}),
 			},
 			agents: { rework: [raw("1"), raw("2"), raw("3")] } satisfies AgentScripts,
 		})
 		expect(run.status).toBe("crashed")
 		expect(run.error ?? "").toMatch(/rework-loop.*exceeded its max of 3/i)
-		// It never continues past a failing typecheck: nothing after the loop ran.
-		expect(stepRuns(run.events, "regen")).toBe(0)
+		// It never continues past a failing check: nothing after the loop ran.
+		expect(stepRuns(run.events, "verify")).toBe(0)
 		expect(stepRuns(run.events, "evidence")).toBe(0)
 	})
 
@@ -383,6 +510,14 @@ describe("pi-upgrade workflow", () => {
 	})
 })
 
+/** A .rej file where the workflow counts rejected hunks; returns its path for later removal. */
+function addRejectedHunk(repo: { outDir: string }, rel: string): string {
+	const path = join(repo.outDir, "rebase", rel)
+	mkdirSync(join(path, ".."), { recursive: true })
+	writeFileSync(path, "--- a/render.ts\n+++ b/render.ts\n")
+	return path
+}
+
 function read(path: string): string {
 	return readFileSync(path, "utf8")
 }
@@ -390,3 +525,80 @@ function read(path: string): string {
 function readDecisionsFile(r: { outDir: string }): DecisionsFile {
 	return JSON.parse(read(decisionsPath(r.outDir))) as DecisionsFile
 }
+
+describe("workflow helpers", () => {
+	const gates = () => gateResults({ decided: false }) as unknown as GatesSnapshot
+
+	it("keeps a valid existing draft verbatim and remakes only invalid or missing ones", () => {
+		const existing: DecisionsFile = {
+			target: TARGET,
+			generatedAt: "2026-01-01T00:00:00.000Z",
+			drafts: [
+				{
+					gate: "surface",
+					key: "slashCommand:/new",
+					decision: "ignore",
+					reason: "original surface reason",
+					since: TARGET,
+					summary: SURFACE_ITEM.summary,
+					valid: true,
+					approved: false,
+				},
+				{
+					gate: "hooks",
+					key: "Container.render",
+					decision: "affects",
+					reason: "original invalid hooks reason",
+					since: TARGET,
+					summary: HOOKS_ITEM.summary,
+					valid: false,
+					problem: "provenBy src/missing.test.ts does not exist",
+					approved: false,
+				},
+			],
+		}
+		const merged = recordDrafts(
+			existing,
+			[validHooksDraft().drafts[0]],
+			[SURFACE_ITEM, CHANGELOG_ITEM, HOOKS_ITEM],
+			gates(),
+			TARGET,
+			repo.repoRoot,
+		)
+		// The valid surface draft is untouched — the person was reading it.
+		expect(merged.drafts.find((d) => d.key === "slashCommand:/new")).toEqual(existing.drafts[0])
+		// The invalid hooks draft is replaced; the missing changelog item has no draft yet.
+		expect(merged.drafts.find((d) => d.key === "Container.render")).toMatchObject({
+			valid: true,
+			approved: false,
+		})
+		expect(merged.drafts.some((d) => d.key === "1.7.0:abcd1234")).toBe(false)
+	})
+
+	it("needs a draft only for items without a valid one", () => {
+		const existing: DecisionsFile = {
+			target: TARGET,
+			generatedAt: "2026-01-01T00:00:00.000Z",
+			drafts: [
+				{
+					gate: "surface",
+					key: "slashCommand:/new",
+					decision: "ignore",
+					reason: "r",
+					since: TARGET,
+					summary: "",
+					valid: true,
+					approved: false,
+				},
+			],
+		}
+		expect(itemsNeedingDraft([SURFACE_ITEM, CHANGELOG_ITEM], existing, TARGET)).toEqual([CHANGELOG_ITEM])
+		expect(itemsNeedingDraft([SURFACE_ITEM, CHANGELOG_ITEM], undefined, TARGET)).toEqual([SURFACE_ITEM, CHANGELOG_ITEM])
+	})
+
+	it("warns when the run dir has no baseline results, and stays quiet when it does", () => {
+		expect(baselineWarning(repo.outDir)).toMatch(/verify-baseline.*\.json/)
+		writeFileSync(join(repo.outDir, "verify-baseline.json"), "{}\n")
+		expect(baselineWarning(repo.outDir)).toBeUndefined()
+	})
+})

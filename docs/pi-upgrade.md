@@ -260,7 +260,8 @@ npm registry and PyPI, github.com release downloads, the model gateway, and `mcp
 `scripts/pi-upgrade/pi-upgrade.workflow.ts` runs the same documented flow as a kimchi workflow
 (`@kimchi-dev/kimchi-workflows`): every deterministic step calls the existing command above and
 adds no logic of its own; the only model calls are the two agent steps (drafting gate decisions,
-reworking patch conflicts), and their output is checked in code, never trusted.
+reworking patch conflicts), and their output is checked in code, never trusted. Run it with plain
+`-p` — with `--mode json` the command string goes to the model as text.
 
 ```bash
 PI_UPGRADE_TARGET=1.7.0 kimchi -p "/workflow run scripts/pi-upgrade/pi-upgrade.workflow.ts" \
@@ -277,9 +278,20 @@ kimchi -p "/workflow resume <run-id>" --model kimchi-dev/glm-5.3
 ```
 
 Only approved (and code-checked) drafts are written to the policy files; the gates then re-run, and
-anything still undecided comes back as a new drafting round and blocks again. To decide items
+anything still undecided comes back as a new drafting round and blocks again — a draft you have
+not approved yet is kept exactly as you last saw it, never redrafted. To decide items
 manually instead, write them into the policy files, delete `decisions.json`, and resume — the gates
-pick the entries up. The workflow never commits, pushes, or opens a PR; a failed evidence gate (or
+pick the entries up. After `bump`, one rework loop drives the conflicts to zero: each round sends
+the agent the rejected hunks (and the tail of a failing typecheck), then regenerates the patches,
+reinstalls, and typechecks against the **new** Pi; a clean bump skips straight to that check. A
+finished bump is recorded in `bump.json` and never re-run — a re-run would wipe hand-resolved work
+in `rebase/`.
+
+`verify` accepts a failing suite (exit 1) and `live` accepts a failed live gate: evidence decides
+which failures are new. The workflow never runs the **master baseline** — put
+`verify-baseline*.json` in the run dir yourself (same suites, `--label baseline`, from a master
+checkout of the merge base); without it every failing suite counts as new, and `verify` says so in
+its run log. The workflow never commits, pushes, or opens a PR; a failed evidence gate (or
 any other failing step) ends the run as failed, resumable from the last completed step.
 
 Why approval is by file: a workflow questionnaire blocks a run, but a **headless process cannot
@@ -290,9 +302,9 @@ which is why `approve` is one: resuming re-runs only `approve`, never the gates 
 
 Two limits of the current binaries: the workflow's agent steps with an `output` run as isolated
 background subprocesses and need the no-final-answer guard fix for a final `workflow_submit_result`
-(kimchi #1862, commit `fcbcf0703`, branch `pi-upgrade-1.6.0`) — without it every `draft-*` step
-fails with exit 3; and the `/workflow` loader type-checks the workflow's whole import graph with
-`noUncheckedIndexedAccess`, which is why the imported gate scripts satisfy it.
+(getkimchi/kimchi#1964) — without it every `draft-*` step fails with exit 3; and the `/workflow`
+loader type-checks the workflow's whole import graph with `noUncheckedIndexedAccess`, which is why
+the imported gate scripts satisfy it.
 
 ## Manual checks still required
 

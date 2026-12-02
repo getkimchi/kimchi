@@ -212,8 +212,13 @@ export function draftProblem(draft: Draft, gates: GatesSnapshot, target: string,
 	}
 }
 
-/** Validate drafts in code — the agent is never trusted to check its own output. */
+/**
+ * Validate drafts in code — the agent is never trusted to check its own output. A VALID existing
+ * draft is kept verbatim: a person must be able to approve in several passes without an agent
+ * rewriting what they were reading; only invalid or missing drafts are (re)made.
+ */
 export function recordDrafts(
+	existing: DecisionsFile | undefined,
 	drafts: Draft[],
 	undecided: readonly Undecided[],
 	gates: GatesSnapshot,
@@ -221,16 +226,43 @@ export function recordDrafts(
 	repoRoot: string,
 	now = new Date(),
 ): DecisionsFile {
-	const byKey = new Map(undecided.map((u) => [`${u.gate}:${u.key}`, u]))
-	return {
-		target,
-		generatedAt: now.toISOString(),
-		drafts: drafts.map((d) => {
-			const item = byKey.get(`${d.gate}:${d.key}`)
-			const problem = item ? draftProblem(d, gates, target, repoRoot) : `not an undecided item (${d.gate} ${d.key})`
-			return { ...d, summary: item?.summary ?? "", valid: !problem, ...(problem ? { problem } : {}), approved: false }
-		}),
+	const fresh = new Map<string, Draft>(drafts.map((d) => [`${d.gate}:${d.key}`, d]))
+	const previous = new Map<string, RecordedDraft>(
+		(existing?.target === target ? existing.drafts : []).map((d) => [`${d.gate}:${d.key}`, d]),
+	)
+	const merged: RecordedDraft[] = []
+	for (const u of undecided) {
+		const key = `${u.gate}:${u.key}`
+		const kept = previous.get(key)
+		if (kept?.valid) {
+			merged.push(kept)
+			continue
+		}
+		const d = fresh.get(key)
+		if (d) {
+			const problem = draftProblem(d, gates, target, repoRoot)
+			merged.push({
+				...d,
+				summary: u.summary,
+				valid: !problem,
+				...(problem ? { problem } : {}),
+				approved: false,
+			})
+		} else if (kept) merged.push(kept)
 	}
+	return { target, generatedAt: now.toISOString(), drafts: merged }
+}
+
+/** The undecided items that need a draft: those without a valid one in decisions.json. */
+export function itemsNeedingDraft(
+	undecided: readonly Undecided[],
+	existing: DecisionsFile | undefined,
+	target: string,
+): Undecided[] {
+	const hasValid = new Set(
+		(existing?.target === target ? existing.drafts : []).filter((d) => d.valid).map((d) => `${d.gate}:${d.key}`),
+	)
+	return undecided.filter((u) => !hasValid.has(`${u.gate}:${u.key}`))
 }
 
 /** Split items into batches: one agent call drafts a batch, keeping each prompt to a reviewable size. */
@@ -303,6 +335,44 @@ export function countRejected(outDir: string): string[] {
 	}
 	walk(root)
 	return found.sort()
+}
+
+export interface BumpOutcome {
+	clean: boolean
+	conflicts: number
+}
+
+/**
+ * A finished bump for this target, recorded by the bump command itself as <outDir>/bump.json.
+ * Present means the pins moved and the rebase dirs were created — re-running bump would redo the
+ * rebase and wipe any hand-resolved work in rebase/, so a resume must skip it instead.
+ */
+export function recordedBump(outDir: string, target: string): BumpOutcome | undefined {
+	const path = join(outDir, "bump.json")
+	if (!existsSync(path)) return undefined
+	const r = JSON.parse(readFileSync(path, "utf8")) as {
+		target: string
+		patches?: { conflicts?: number }[]
+	}
+	if (r.target !== target)
+		throw new Error(`bump.json in ${outDir} reports target ${r.target}, not ${target} — wrong run dir?`)
+	const conflicts = (r.patches ?? []).reduce((n, p) => n + (p.conflicts ?? 0), 0)
+	return { clean: conflicts === 0, conflicts }
+}
+
+/**
+ * What to log before verify runs: without a `verify-baseline*.json` in the run dir every failing
+ * suite counts as NEW. The workflow never runs the master baseline itself — a person (or CI) must
+ * put it there; evidence is what finally decides which failures are pre-existing.
+ */
+export function baselineWarning(outDir: string): string | undefined {
+	if (existsSync(outDir) && readdirSync(outDir).some((f) => /^verify-baseline.*\.json$/.test(f))) return undefined
+	return [
+		`no baseline results in ${outDir} (verify-baseline*.json): every failing suite will count as NEW.`,
+		"Run the same suites on master (node scripts/pi-upgrade/upgrade.ts verify --label baseline --suites full",
+		`--out ${outDir} from a master checkout of the merge base), then re-run this workflow's verify;`,
+		"evidence decides which failures are pre-existing.",
+	].join(" ")
 }
 
 /** The version kimchi currently pins — the `from` of an upgrade when PI_UPGRADE_TARGET names the to. */
