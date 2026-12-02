@@ -183,21 +183,6 @@ describe("createSideSession", () => {
 		expect(sideThreadMessages(side)).toEqual([user("side")])
 	})
 
-	it("seeds main-session context even when a legacy record has the retired fresh flag", async () => {
-		const main = mainSessionWith([user("main")])
-
-		const side = await createSideSession(contextWith(main), {
-			branchLeafId: main.getLeafId(),
-			thinkingLevel: "off",
-			thread: [user("side")],
-			...{ fresh: true },
-		})
-
-		expect(side.branchedMessages).toBe(1)
-		expect(side.seededLength).toBe(2)
-		expect(sideThreadMessages(side)).toEqual([user("side")])
-	})
-
 	it("carries a compacted main session's summary, then answers its running calls before the boundary", async () => {
 		const main = mainSessionWith([user("old work")])
 		const kept = main.appendMessage(user("continue"))

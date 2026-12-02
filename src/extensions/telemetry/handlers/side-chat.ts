@@ -48,7 +48,7 @@ function quotedSelectionAttr(payload: { quotedSelection?: unknown }): TelemetryA
 }
 
 /**
- * A side chat opened (`/btw` open / `/btw new`).
+ * A side chat opened with `/btw`.
  *
  * Privacy: only the quote flag — never the quoted text or the opening prompt.
  */
