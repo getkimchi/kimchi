@@ -5,7 +5,7 @@ import { platform, tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { nextTick } from "node:process"
 import { fileURLToPath } from "node:url"
-import { promisify } from "node:util"
+import { inspect, promisify } from "node:util"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { openUrl } from "../../../node_modules/pi-mcp-adapter/utils.ts"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
@@ -32,6 +32,12 @@ function successfulLaunch<TChildProcess>(): TChildProcess {
 	return child as unknown as TChildProcess
 }
 
+function redactUrlQueries(text: string): string {
+	return text.replace(/https?:\/\/[^\s\u001b"'`]+/gi, (uri) =>
+		uri.replace(/([?&][^&=\s]+)=[^&\s\u001b"'`]+/g, "$1=<redacted>"),
+	)
+}
+
 async function verifyNativeLauncherArtifact(artifact: string, browser: string, output: string): Promise<void> {
 	const script = `
 		import { pathToFileURL } from "node:url"
@@ -39,16 +45,22 @@ async function verifyNativeLauncherArtifact(artifact: string, browser: string, o
 		const controller = new AbortController()
 		await openUrl({ exec: async () => { throw new Error("unexpected pi.exec") } }, process.env.TEST_LAUNCHER_URL, process.env.TEST_LAUNCHER_BROWSER, controller.signal)
 	`
-	await execFileAsync(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", script], {
-		cwd: REPO_ROOT,
-		env: {
-			...process.env,
-			TEST_LAUNCHER_MODULE: artifact,
-			TEST_LAUNCHER_URL: url,
-			TEST_LAUNCHER_BROWSER: browser,
-		},
-		timeout: 10_000,
-	})
+	try {
+		await execFileAsync(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", script], {
+			cwd: REPO_ROOT,
+			env: {
+				...process.env,
+				TEST_LAUNCHER_MODULE: artifact,
+				TEST_LAUNCHER_URL: url,
+				TEST_LAUNCHER_BROWSER: browser,
+			},
+			timeout: 10_000,
+		})
+	} catch (error) {
+		// execFile keeps child stderr on the error object, not in the rejection message.
+		const detail = inspect(error, { depth: 2, breakLength: 120 })
+		throw new Error(`Failed to verify ${artifact}: ${redactUrlQueries(detail)}`)
+	}
 	await vi.waitFor(async () => expect(await readFile(output, "utf8")).toBe(url), { timeout: 5000, interval: 50 })
 }
 
@@ -86,6 +98,13 @@ describe("openUrl", () => {
 
 		await expect(openUrl(api, target)).rejects.toThrow("only http and https URLs are opened")
 		expect(spawn).not.toHaveBeenCalled()
+	})
+
+	it("redacts query values but preserves their names", () => {
+		const input = "https://example.com/authorize?state=sensitive&code_challenge=private&code_challenge_method=S256"
+		expect(redactUrlQueries(input)).toBe(
+			"https://example.com/authorize?state=<redacted>&code_challenge=<redacted>&code_challenge_method=<redacted>",
+		)
 	})
 
 	it.runIf(process.platform === "win32")(
