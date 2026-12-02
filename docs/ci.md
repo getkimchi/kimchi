@@ -45,6 +45,26 @@ A suite result in the merge queue blocks nothing. The queue merges once
 `master-checks` passes, so an `acp-e2e` failure there shows only in the
 Actions tab.
 
+## Changed-test reruns
+
+On pull requests, the `changed-tests` job uses `scripts/changed-tests.js` to
+diff the branch against the merge-base of `origin/$GITHUB_BASE_REF`. Added and
+modified test files are split into unit (`src`, `scripts`, and `tests/setup`),
+ACP E2E, and TUI E2E lists. Deleted tests and changes that only landed on the
+base branch are excluded. Each suite is capped at 20 files; the job log names
+any files dropped by the cap.
+
+A suite with changed files gets an advisory `changed-unit`, `changed-acp`, or
+`changed-tui` job; an empty suite is skipped. These jobs run only the listed
+files for 10 passes with Vitest and TUI retries disabled, under a 60-minute
+timeout. ACP and TUI use the shared `build` artifact. None of these jobs is in
+`master-checks`, so they do not block merging.
+
+Every pass uploads to TestOps with the `pr_changed` kind, without the
+first-attempt signals-only filter. Because retries are disabled and all passes
+are retained, passed and failed results for one test on the same commit are
+trusted flake evidence in `flaky-triage.yml`.
+
 ## TestOps flake collection
 
 The unit, ACP E2E, and TUI E2E suites upload to TestOps on every pull request

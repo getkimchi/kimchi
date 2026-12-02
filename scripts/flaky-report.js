@@ -2,8 +2,8 @@ import { appendFileSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 
-const DEFAULT_EVENTS = "pr,master,merge_queue,nightly"
-const TRUSTED_EVENTS = new Set(["master", "merge_queue", "nightly", "experiment"])
+const DEFAULT_EVENTS = "pr,pr_changed,master,merge_queue,nightly"
+const TRUSTED_EVENTS = new Set(["master", "merge_queue", "nightly", "experiment", "pr_changed"])
 const PAGE_SIZE = 100
 const MAX_PAGES = 200
 const DETAIL_CONCURRENCY = 8

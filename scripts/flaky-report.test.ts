@@ -75,12 +75,52 @@ describe("TestOps collection workflows", () => {
 	})
 
 	it("includes PR and protected-branch launches in triage defaults", () => {
-		expect(triage.on.workflow_dispatch.inputs.events.default).toBe("pr,master,merge_queue,nightly,experiment")
+		expect(triage.on.workflow_dispatch.inputs.events.default).toBe(
+			"pr,pr_changed,master,merge_queue,nightly,experiment",
+		)
 		expect(triage.jobs.triage.env.FLAKY_EVENTS).toBe(
 			githubExpression(
-				"github.event_name == 'pull_request' && 'pr,master,merge_queue,nightly,experiment' || github.event_name == 'workflow_dispatch' && inputs.events || 'pr,master,merge_queue,nightly'",
+				"github.event_name == 'pull_request' && 'pr,pr_changed,master,merge_queue,nightly,experiment' || github.event_name == 'workflow_dispatch' && inputs.events || 'pr,pr_changed,master,merge_queue,nightly'",
 			),
 		)
+	})
+})
+
+describe("changed-test rerun workflow", () => {
+	const ci = parseYaml(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"))
+	const githubExpression = (expression: string) => `\${{ ${expression} }}`
+
+	it("detects changed tests only for pull requests", () => {
+		expect(ci.jobs["changed-tests"].if).toBe(githubExpression("github.event_name == 'pull_request'"))
+		expect(ci.jobs["changed-tests"].run).toBeUndefined()
+		expect(ci.jobs["changed-tests"].steps.at(-1).run).toContain("node scripts/changed-tests.js")
+	})
+
+	it.each([
+		{ job: "changed-unit", suite: "unit", needs: ["changed-tests"] },
+		{ job: "changed-acp", suite: "acp", needs: ["changed-tests", "build"] },
+		{ job: "changed-tui", suite: "tui", needs: ["changed-tests", "build"] },
+	])("runs $job for ten no-retry passes with complete pr_changed uploads", ({ job, suite, needs }) => {
+		const definition = ci.jobs[job]
+		expect(definition.needs).toEqual(needs)
+		expect(definition.if).toBe(
+			githubExpression(`github.event_name == 'pull_request' && needs.changed-tests.outputs.has_${suite} == 'true'`),
+		)
+		expect(definition.with).toMatchObject({
+			repeats: 10,
+			"no-retries": true,
+			"allure-upload": true,
+			"allure-kind": "pr_changed",
+		})
+		expect(definition.with["timeout-minutes"]).toBe(
+			githubExpression(`fromJSON(needs.changed-tests.outputs.${suite}_timeout)`),
+		)
+		expect(definition.with["allure-signals-only"]).toBeUndefined()
+		expect(definition.with.command).toContain(`needs.changed-tests.outputs.${suite}`)
+	})
+
+	it("keeps changed-test reruns advisory", () => {
+		expect(ci.jobs["master-checks"].needs).toEqual(["lint", "unit", "build", "smoke"])
 	})
 })
 
@@ -175,6 +215,7 @@ describe("classify event trust", () => {
 		"merge_queue",
 		"nightly",
 		"experiment",
+		"pr_changed",
 	])("keeps retry-recovered %s results as flake evidence", (event) => {
 		const report = classify([record({ event, flaky: true })])
 		expect(report.flaky).toHaveLength(1)
@@ -187,11 +228,26 @@ describe("classify event trust", () => {
 		"merge_queue",
 		"nightly",
 		"experiment",
+		"pr_changed",
 	])("keeps persistent %s failures in the failing report", (event) => {
 		const report = classify([record({ event, status: "failed" })])
 		expect(report.flaky).toEqual([])
 		expect(report.failing).toHaveLength(1)
 		expect(report.failing[0].failureRate).toBe(1)
+	})
+
+	it("flags mixed pr_changed results on one commit without requiring separate attempts", () => {
+		const report = classify([
+			record({ event: "pr_changed", status: "failed", resultId: 20 }),
+			record({ event: "pr_changed", status: "passed", resultId: 21 }),
+		])
+		expect(report.flaky).toHaveLength(1)
+		expect(report.flaky[0]).toMatchObject({
+			signals: ["Same-commit mixed"],
+			mixedCommitCount: 1,
+			failureRate: 0.5,
+		})
+		expect(report.failing).toEqual([])
 	})
 
 	it("flags a retry-recovered PR result without treating it as persistently failing", () => {

@@ -47,6 +47,45 @@ jobs:
             node scripts/ci/changes.js --all
           fi
 
+  # Finds tests added or changed against the PR base for early flake detection.
+  changed-tests:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      unit: ${{ steps.detect.outputs.unit }}
+      acp: ${{ steps.detect.outputs.acp }}
+      tui: ${{ steps.detect.outputs.tui }}
+      has_unit: ${{ steps.detect.outputs.has_unit }}
+      has_acp: ${{ steps.detect.outputs.has_acp }}
+      has_tui: ${{ steps.detect.outputs.has_tui }}
+      unit_timeout: ${{ steps.timeouts.outputs.unit }}
+      acp_timeout: ${{ steps.timeouts.outputs.acp }}
+      tui_timeout: ${{ steps.timeouts.outputs.tui }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.19.0"
+      - id: timeouts
+        env:
+          REPEATS: "10"
+        run: |
+          unit=$((10 * REPEATS))
+          acp=$((15 * REPEATS))
+          tui=$((8 + 7 * REPEATS))
+          {
+            echo "unit=$((unit < 60 ? unit : 60))"
+            echo "acp=$((acp < 60 ? acp : 60))"
+            echo "tui=$((tui < 60 ? tui : 60))"
+          } >> "$GITHUB_OUTPUT"
+      - id: detect
+        run: |
+          git fetch --quiet origin "$GITHUB_BASE_REF"
+          node scripts/changed-tests.js
+
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -224,6 +263,73 @@ jobs:
           bun: "true"
       - name: Document unit tests
         run: pnpm exec vitest run src/extensions/documents
+
+  # Advisory: rerun only new and changed tests to expose flakes before merge.
+  changed-unit:
+    needs: [changed-tests]
+    if: ${{ github.event_name == 'pull_request' && needs.changed-tests.outputs.has_unit == 'true' }}
+    uses: ./.github/workflows/_test-suite.yml
+    secrets:
+      ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
+    with:
+      name: changed-unit
+      timeout-minutes: ${{ fromJSON(needs.changed-tests.outputs.unit_timeout) }}
+      repeats: 10
+      no-retries: true
+      search-tools: true
+      playwright: true
+      command: pnpm exec vitest run ${{ needs.changed-tests.outputs.unit }}
+      allure-launch: Changed Vitest
+      allure-upload: true
+      allure-kind: pr_changed
+
+  changed-acp:
+    needs: [changed-tests, build]
+    if: ${{ github.event_name == 'pull_request' && needs.changed-tests.outputs.has_acp == 'true' }}
+    uses: ./.github/workflows/_test-suite.yml
+    secrets:
+      ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
+    with:
+      name: changed-acp
+      timeout-minutes: ${{ fromJSON(needs.changed-tests.outputs.acp_timeout) }}
+      repeats: 10
+      no-retries: true
+      use-build: true
+      search-tools: true
+      command: pnpm run test:e2e:acp:ci ${{ needs.changed-tests.outputs.acp }}
+      allure-launch: Changed ACP E2E
+      allure-upload: true
+      allure-kind: pr_changed
+      failure-artifacts: |
+        *.acp-e2e.log
+        **/acp-traces/**
+
+  changed-tui:
+    needs: [changed-tests, build]
+    if: ${{ github.event_name == 'pull_request' && needs.changed-tests.outputs.has_tui == 'true' }}
+    uses: ./.github/workflows/_test-suite.yml
+    secrets:
+      ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
+    with:
+      name: changed-tui
+      timeout-minutes: ${{ fromJSON(needs.changed-tests.outputs.tui_timeout) }}
+      repeats: 10
+      no-retries: true
+      use-build: true
+      search-tools: true
+      bubblewrap: true
+      command: |
+        status=0
+        for file in ${{ needs.changed-tests.outputs.tui }}; do
+          pnpm run test:e2e:tui:ci "$PWD/$file" || status=$?
+        done
+        exit "$status"
+      allure-launch: Changed TUI E2E
+      allure-upload: true
+      allure-kind: pr_changed
+      failure-artifacts: |
+        *.tui-e2e.log
+        **/tui-traces/**
 
   # The only required check. The "Master" ruleset requires the context
   # "master-checks", so the job keeps that name. Add a job to `needs` to make
