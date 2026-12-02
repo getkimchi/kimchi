@@ -282,10 +282,13 @@ anything still undecided comes back as a new drafting round and blocks again —
 not approved yet is kept exactly as you last saw it, never redrafted. To decide items
 manually instead, write them into the policy files, delete `decisions.json`, and resume — the gates
 pick the entries up. After `bump`, one rework loop drives the conflicts to zero: each round sends
-the agent the rejected hunks (and the tail of a failing typecheck), then regenerates the patches,
-reinstalls, and typechecks against the **new** Pi; a clean bump skips straight to that check. A
-finished bump is recorded in `bump.json` and never re-run — a re-run would wipe hand-resolved work
-in `rebase/`.
+the agent the unresolved leftovers — rejected hunks (`.rej`) and `.missing.patch` markers, which
+hold a patch section whose target file the new Pi removed or moved (move the change to where the
+code now lives, or drop it with a recorded reason, then delete the marker) — and the tail of a
+failing typecheck; the round then regenerates the patches, reinstalls, and typechecks against the
+**new** Pi, so a clean bump with a kimchi type error recovers instead of ending the run. A failing
+typecheck loops back to the agent; a failing regen or install fails the run. A finished bump is
+recorded in `bump.json` and never re-run — a re-run would wipe hand-resolved work in `rebase/`.
 
 `verify` accepts a failing suite (exit 1) and `live` accepts a failed live gate: evidence decides
 which failures are new. The workflow never runs the **master baseline** — put

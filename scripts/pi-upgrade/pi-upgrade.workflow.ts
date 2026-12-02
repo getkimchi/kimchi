@@ -17,7 +17,7 @@ import {
 	applyDrafts,
 	baselineWarning,
 	batchItems,
-	countRejected,
+	countUnresolved,
 	decisionsPath,
 	expectExit,
 	type GatesSnapshot,
@@ -167,12 +167,12 @@ const ApplyOut = Type.Object({
 const BumpOut = Type.Object({ clean: Type.Boolean(), conflicts: Type.Number() })
 const ReworkOut = Type.Object({
 	clean: Type.Boolean(),
-	rejected: Type.Array(Type.String()),
+	unresolved: Type.Array(Type.String()),
 	typecheckOk: Type.Boolean(),
 	/** The tail of a failing typecheck — it reaches the next round's agent through its prompt. */
 	typecheckTail: Type.String(),
 })
-const ReworkNeededOut = Type.Object({ rejected: Type.Array(Type.String()), typecheckTail: Type.String() })
+const ReworkNeededOut = Type.Object({ unresolved: Type.Array(Type.String()), typecheckTail: Type.String() })
 const DoneOut = Type.Object({ done: Type.Boolean() })
 
 // --- step plumbing ----------------------------------------------------------------------------------------
@@ -478,40 +478,43 @@ const bump = createStep({
 			cwd: cfg.repoRoot,
 			label: "bump",
 		})
-		if (r.code === 3) return { clean: false, conflicts: Math.max(1, countRejected(cfg.outDir).length) }
+		if (r.code === 3) return { clean: false, conflicts: Math.max(1, countUnresolved(cfg.outDir).length) }
 		expectExit("bump", r, [0])
 		return { clean: true, conflicts: 0 }
 	},
 })
 
-/** What this rework round has for the agent: rejected hunks, and a failing typecheck to fix. */
+/** What this rework round has for the agent: unresolved leftovers, and a failing typecheck to fix. */
 const reworkNeeded = createStep({
 	name: "rework-needed",
-	output: Type.Object({ rejected: Type.Array(Type.String()), typecheckTail: Type.String() }),
+	output: ReworkNeededOut,
 	run: ({ ctx }) => {
 		const cfg = phase(ctx)
-		if (!cfg) return { rejected: [], typecheckTail: "" }
+		if (!cfg) return { unresolved: [], typecheckTail: "" }
 		const tail = ctx.getStepResult<Static<typeof ReworkOut>>("rework-recheck")?.typecheckTail ?? ""
-		return { rejected: countRejected(cfg.outDir), typecheckTail: tail }
+		return { unresolved: countUnresolved(cfg.outDir), typecheckTail: tail }
 	},
 })
 
 const rework = createAgentStep({
 	name: "rework",
-	input: Type.Object({ rejected: Type.Array(Type.String()), typecheckTail: Type.String() }),
+	input: Type.Object({ unresolved: Type.Array(Type.String()), typecheckTail: Type.String() }),
 	model: MODEL,
 	background: true,
 	prompt: ({ input, ctx }) => {
 		const cfg = phase(ctx)
 		if (!cfg) throw new Error("no target: nothing to rework")
 		const lines = [`Resolve the remaining conflicts of kimchi's Pi upgrade to ${cfg.target}.`, ""]
-		if (input.rejected.length > 0) {
+		if (input.unresolved.length > 0) {
 			lines.push(
-				`Rejected hunks (.rej files) under ${cfg.outDir}/rebase/<pkg>/ — each directory is a git repo of`,
-				"the target package with kimchi's patch applied as far as it would go. Work through EVERY .rej",
-				"file listed below: read the rejected hunk, read the surrounding file, apply the change by hand.",
-				"Rejected hunks:",
-				...input.rejected.map((r) => `- ${r}`),
+				`Unresolved leftovers under ${cfg.outDir}/rebase/<pkg>/ — each directory is a git repo of`,
+				"the target package with kimchi's patch applied as far as it would go. Work through EVERY leftover",
+				"below. A `.rej` file holds rejected hunks: read the hunk, read the surrounding file, apply the",
+				"change by hand. A `.missing.patch` marker holds a whole patch section whose target file no",
+				"longer exists in this Pi version: move the change to where the code now lives, or drop it —",
+				"either way record the decision, then delete the marker.",
+				"Unresolved leftovers:",
+				...input.unresolved.map((r) => `- ${r}`),
 				"",
 			)
 		}
@@ -537,20 +540,21 @@ const rework = createAgentStep({
 })
 
 /**
- * The round's check: .rej left → not clean (regen refuses while .rej remain). Otherwise regen +
- * install + typecheck — against the NEW Pi, because the pins moved before the loop was entered.
- * A failing typecheck does not crash the round: its tail is carried to the next round's agent.
+ * The round's check: unresolved leftovers → not clean (regen refuses while they remain).
+ * Otherwise regen + install + typecheck — against the NEW Pi, because the pins moved before the
+ * loop was entered. A failing typecheck does not crash the round: its tail is carried to the
+ * next round's agent. A failing regen or install does crash the run.
  */
 const reworkRecheck = createStep({
 	name: "rework-recheck",
 	output: ReworkOut,
 	run: ({ ctx, logger }) => {
 		const cfg = phase(ctx)
-		if (!cfg) return { clean: true, rejected: [], typecheckOk: true, typecheckTail: "" }
-		const rejected = countRejected(cfg.outDir)
-		if (rejected.length > 0) {
-			logger.error(`rework round not clean: ${rejected.length} .rej left (${rejected.join(", ")})`)
-			return { clean: false, rejected, typecheckOk: true, typecheckTail: "" }
+		if (!cfg) return { clean: true, unresolved: [], typecheckOk: true, typecheckTail: "" }
+		const unresolved = countUnresolved(cfg.outDir)
+		if (unresolved.length > 0) {
+			logger.error(`rework round not clean: ${unresolved.length} leftover(s) (${unresolved.join(", ")})`)
+			return { clean: false, unresolved, typecheckOk: true, typecheckTail: "" }
 		}
 		const regen = runCommand(process.execPath, ["scripts/pi-upgrade/upgrade.ts", "regen", "--target", cfg.target], {
 			cwd: cfg.repoRoot,
@@ -566,7 +570,7 @@ const reworkRecheck = createStep({
 		const typecheckOk = tc.code === 0
 		const tail = [tc.stdout, tc.stderr].filter(Boolean).join("\n").trimEnd().split("\n").slice(-30).join("\n")
 		if (!typecheckOk) logger.error(`typecheck failing against Pi ${cfg.target}:\n${tail}`)
-		return { clean: typecheckOk, rejected: [], typecheckOk, typecheckTail: typecheckOk ? "" : tail }
+		return { clean: typecheckOk, unresolved: [], typecheckOk, typecheckTail: typecheckOk ? "" : tail }
 	},
 })
 
@@ -696,9 +700,10 @@ const noReworkArm = createWorkflow({ name: "no-rework-arm" })
 	.commit()
 
 /**
- * One rework round: the agent — only when there is work for it (.rej hunks to resolve, or a failing
- * typecheck from the previous round) — then the check. The check leaves .rej rounds unclean without
- * regenerating (regen refuses while .rej remain); clear rounds regen + install + typecheck against
+ * One rework round: the agent — only when there is work for it (unresolved leftovers to resolve,
+ * or a failing typecheck from the previous round) — then the check. The check leaves rounds with
+ * leftovers unclean without regenerating (regen refuses while they remain); clear rounds regen +
+ * install + typecheck against
  * the new Pi, and a failing typecheck's tail rides into the next round's prompt.
  */
 const reworkRound = createWorkflow({ name: "rework-round" })
@@ -708,14 +713,14 @@ const reworkRound = createWorkflow({ name: "rework-round" })
 			[
 				(ctx) => {
 					const n = ctx.getStepResult<Static<typeof ReworkNeededOut>>("rework-needed")
-					return (n?.rejected.length ?? 0) > 0 || (n?.typecheckTail ?? "") !== ""
+					return (n?.unresolved.length ?? 0) > 0 || (n?.typecheckTail ?? "") !== ""
 				},
 				reworkHunksArm,
 			],
 			[
 				(ctx) => {
 					const n = ctx.getStepResult<Static<typeof ReworkNeededOut>>("rework-needed")
-					return (n?.rejected.length ?? 0) === 0 && (n?.typecheckTail ?? "") === ""
+					return (n?.unresolved.length ?? 0) === 0 && (n?.typecheckTail ?? "") === ""
 				},
 				noReworkArm,
 			],

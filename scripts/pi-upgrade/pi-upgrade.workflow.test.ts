@@ -4,7 +4,7 @@
  * agent replies and step overrides. No network, no real commands: every step that spawns a
  * command (settle, gates, regate, regate-2, bump, rework-recheck, verify, live, lock, evidence) is
  * stubbed; the new logic (draft batching, draft validation, decisions.json merging, approval by
- * file, applying to policy files, .rej counting, the rework-round routing) runs for real against
+ * file, applying to policy files, leftover counting, the rework-round routing) runs for real against
  * temp directories. Focused helper tests sit beside them.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -175,7 +175,7 @@ function commandStubs(
 		gates: () => gates(),
 		regate: () => regate(),
 		bump: () => ({ clean: true, conflicts: 0 }),
-		"rework-recheck": () => ({ clean: true, rejected: [], typecheckOk: true, typecheckTail: "" }),
+		"rework-recheck": () => ({ clean: true, unresolved: [], typecheckOk: true, typecheckTail: "" }),
 		"regate-2": () => gateResults({ decided: true }),
 		verify: () => ({ done: true }),
 		live: () => ({ done: true }),
@@ -419,7 +419,7 @@ describe("pi-upgrade workflow", () => {
 	})
 
 	it("recovers from bump conflicts through the rework loop", async () => {
-		const rejPath = addRejectedHunk(repo, "pi-tui/render.ts.rej")
+		const rejPath = addLeftover(repo, "pi-tui/render.ts.rej")
 		let checkCalls = 0
 		const run = await createTestRun(workflow, {
 			steps: {
@@ -427,10 +427,10 @@ describe("pi-upgrade workflow", () => {
 				bump: () => ({ clean: false, conflicts: 2 }),
 				"rework-recheck": () =>
 					++checkCalls === 1
-						? { clean: false, rejected: ["pi-tui/render.ts.rej"], typecheckOk: true, typecheckTail: "" }
-						: { clean: true, rejected: [], typecheckOk: true, typecheckTail: "" },
+						? { clean: false, unresolved: ["pi-tui/render.ts.rej"], typecheckOk: true, typecheckTail: "" }
+						: { clean: true, unresolved: [], typecheckOk: true, typecheckTail: "" },
 			},
-			// The side effect is the agent's product: the rejected hunk is resolved.
+			// The side effect is the agent's product: the leftover is resolved.
 			agents: { rework: [withSideEffect(raw("ported the hunks"), () => rmSync(rejPath))] } satisfies AgentScripts,
 		})
 		expect(run.status).toBe("completed")
@@ -446,8 +446,8 @@ describe("pi-upgrade workflow", () => {
 				...commandStubs(repo, () => gateResults({ decided: true })),
 				"rework-recheck": () =>
 					++checkCalls === 1
-						? { clean: false, rejected: [], typecheckOk: false, typecheckTail: tail }
-						: { clean: true, rejected: [], typecheckOk: true, typecheckTail: "" },
+						? { clean: false, unresolved: [], typecheckOk: false, typecheckTail: tail }
+						: { clean: true, unresolved: [], typecheckOk: true, typecheckTail: "" },
 			},
 			agents: { rework: [raw("fixed the kimchi code")] } satisfies AgentScripts,
 		})
@@ -473,15 +473,30 @@ describe("pi-upgrade workflow", () => {
 		expect(run.stepOutput("bump")).toEqual({ clean: false, conflicts: 2 })
 	})
 
+	it("routes .missing.patch leftovers to the rework agent, not just .rej", async () => {
+		addLeftover(repo, "pi-tui/render.ts.missing.patch")
+		const run = await createTestRun(workflow, {
+			steps: {
+				...commandStubs(repo, () => gateResults({ decided: true })),
+				bump: () => ({ clean: false, conflicts: 1 }),
+				"rework-recheck": () => ({ clean: true, unresolved: [], typecheckOk: true, typecheckTail: "" }),
+			},
+			agents: { rework: [raw("moved the change to its new place")] } satisfies AgentScripts,
+		})
+		expect(run.status).toBe("completed")
+		expect(run.agent("rework").messages).toHaveLength(1)
+		expect(run.agent("rework").messages[0]).toContain("render.ts.missing.patch")
+	})
+
 	it("fails the run when the rework loop runs out of iterations", async () => {
-		addRejectedHunk(repo, "pi-tui/render.ts.rej")
+		addLeftover(repo, "pi-tui/render.ts.rej")
 		const run = await createTestRun(workflow, {
 			steps: {
 				...commandStubs(repo, () => gateResults({ decided: true })),
 				bump: () => ({ clean: false, conflicts: 3 }),
 				"rework-recheck": () => ({
 					clean: false,
-					rejected: ["pi-tui/render.ts.rej"],
+					unresolved: ["pi-tui/render.ts.rej"],
 					typecheckOk: true,
 					typecheckTail: "",
 				}),
@@ -510,8 +525,8 @@ describe("pi-upgrade workflow", () => {
 	})
 })
 
-/** A .rej file where the workflow counts rejected hunks; returns its path for later removal. */
-function addRejectedHunk(repo: { outDir: string }, rel: string): string {
+/** An unresolved leftover (.rej or .missing.patch) where the workflow counts them. */
+function addLeftover(repo: { outDir: string }, rel: string): string {
 	const path = join(repo.outDir, "rebase", rel)
 	mkdirSync(join(path, ".."), { recursive: true })
 	writeFileSync(path, "--- a/render.ts\n+++ b/render.ts\n")

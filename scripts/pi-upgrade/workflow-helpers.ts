@@ -8,7 +8,7 @@
 import { spawnSync } from "node:child_process"
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { readPinnedPi } from "./bump.ts"
+import { isUnresolvedLeftover, readPinnedPi } from "./bump.ts"
 import { type ChangelogEntry, decisionProblem } from "./changelog.ts"
 import { type ClassifiedHook, classifyHooks } from "./hooks.ts"
 import { type ClassifiedChange, classify, type Decision, type PolicyEntry, policyKey } from "./surface.ts"
@@ -321,8 +321,12 @@ export function applyDrafts(
 	return counts
 }
 
-/** .rej files left under <outDir>/rebase/, relative to it. */
-export function countRejected(outDir: string): string[] {
+/**
+ * Every unresolved leftover under <outDir>/rebase/, relative to it — `.rej` rejected hunks and
+ * `.missing.patch` markers (a patched file the target Pi removed or moved). One shared definition
+ * of "unresolved" with `regeneratePatch`, via `isUnresolvedLeftover`, so the two cannot drift.
+ */
+export function countUnresolved(outDir: string): string[] {
 	const root = join(outDir, "rebase")
 	const found: string[] = []
 	const walk = (dir: string): void => {
@@ -330,7 +334,7 @@ export function countRejected(outDir: string): string[] {
 		for (const name of readdirSync(dir)) {
 			const path = join(dir, name)
 			if (statSync(path).isDirectory()) walk(path)
-			else if (name.endsWith(".rej")) found.push(path.slice(root.length + 1))
+			else if (isUnresolvedLeftover(name)) found.push(path.slice(root.length + 1))
 		}
 	}
 	walk(root)
