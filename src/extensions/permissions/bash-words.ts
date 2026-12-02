@@ -9,48 +9,6 @@ function isWordDelimiter(char: string): boolean {
 	return /[ \t\n]/.test(char) || ";|&<>()".includes(char)
 }
 
-// Separators inside nested braces belong to the nested form, not this candidate.
-export function isBraceForm(text: string, openIndex: number): boolean {
-	let depth = 1
-	let hasSeparator = false
-	let quote: Quote | undefined
-
-	for (let i = openIndex + 1; i < text.length; i++) {
-		const char = text[i]
-		if (quote !== undefined) {
-			if (char === "\\" && (quote === '"' || quote === "ansi-c") && i + 1 < text.length) i++
-			else if (char === (quote === "ansi-c" ? "'" : quote)) quote = undefined
-			continue
-		}
-		if (char === "$" && text[i + 1] === "'") {
-			quote = "ansi-c"
-			i++
-			continue
-		}
-		if (char === "\\") {
-			i++
-			continue
-		}
-		if (char === "'" || char === '"') {
-			quote = char
-			continue
-		}
-		if (isWordDelimiter(char)) return false
-		if (char === "{") {
-			depth++
-			continue
-		}
-		if (char === "}") {
-			if (depth === 1) return hasSeparator
-			depth--
-			continue
-		}
-		if (depth !== 1) continue
-		if (char === "," || (char === "." && text[i + 1] === ".")) hasSeparator = true
-	}
-	return false
-}
-
 export function emptyWord(): Draft<Word> {
 	return { text: "", unknown: false, quoted: false, globs: false, brace: false, nested: [], procSubst: false }
 }

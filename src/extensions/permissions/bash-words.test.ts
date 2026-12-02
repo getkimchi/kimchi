@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import type { Node } from "web-tree-sitter"
 import type { Draft, ParsedBash, Stage, Word } from "./bash-model.js"
 import { parseBash, withBashTree } from "./bash-parser.js"
-import { cookWord, isBraceForm } from "./bash-words.js"
+import { cookWord } from "./bash-words.js"
 
 function nestedBody(body: Node): Draft<ParsedBash> {
 	return {
@@ -242,17 +242,6 @@ describe("cookWord glob detection", () => {
 })
 
 describe("brace detection and cooking", () => {
-	it.each([
-		["{a,b}", 0, true],
-		["{a..c}", 0, true],
-		["x{a,b}y", 1, true],
-		["a{2,3}", 1, true],
-		["{}", 0, false],
-		["{a}", 0, false],
-	])("isBraceForm(%s, %s) is %s", (text, openIndex, expected) => {
-		expect(isBraceForm(text, openIndex)).toBe(expected)
-	})
-
 	it.each([
 		"{a,b}",
 		"{1..3}",
