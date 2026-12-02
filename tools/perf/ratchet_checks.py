@@ -17,6 +17,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(__file__))
 import gate
 import ratchet as _ratchet
+import stale_pr
 
 _SCENARIOS = _ratchet.SCENARIOS
 
@@ -1197,6 +1198,140 @@ class RepoChecks(unittest.TestCase):
 
     def test_history_tracked(self):
         self.assertEqual(self._git("ls-files", "--error-unmatch", _HISTORY_REL).returncode, 0)
+
+
+# ---------------------------------------------------------------------------
+# StalePrChecks: pick_stale_pr logic and CLI
+# ---------------------------------------------------------------------------
+
+def _pr(number, cross=False, owner="getkimchi", labels=("perf-ratchet",)):
+    """Return the gh JSON shape for a PR used in stale-PR tests."""
+    return {
+        "number": number,
+        "isCrossRepository": cross,
+        "headRepositoryOwner": {"login": owner},
+        "labels": [{"name": l} for l in labels],
+    }
+
+
+_STALE_PR_PATH = os.path.join(os.path.dirname(__file__), "stale_pr.py")
+
+
+class StalePrChecks(unittest.TestCase):
+    """Checks for stale_pr.pick_stale_pr and the stale_pr CLI."""
+
+    def test_null_owner_skipped(self):
+        # gh can return null fields; a PR without a known owner is not ours.
+        pr = dict(_pr(5), headRepositoryOwner=None)
+        self.assertIsNone(stale_pr.pick_stale_pr([pr], "getkimchi"))
+
+    def test_null_labels_skipped(self):
+        pr = dict(_pr(5), labels=None)
+        self.assertIsNone(stale_pr.pick_stale_pr([pr], "getkimchi"))
+
+    def test_upstream_and_fork_same_branch(self):
+        # Fork PR is cross-repository; only the owned PR matches.
+        self.assertEqual(
+            stale_pr.pick_stale_pr([_pr(7, cross=True, owner="someone"), _pr(5)], "getkimchi"),
+            5,
+        )
+
+    def test_only_fork(self):
+        # Cross-repository PR must not match.
+        self.assertIsNone(
+            stale_pr.pick_stale_pr([_pr(7, cross=True, owner="someone")], "getkimchi")
+        )
+
+    def test_same_repo_without_label(self):
+        # Owned PR without the perf-ratchet label must not match.
+        self.assertIsNone(
+            stale_pr.pick_stale_pr([_pr(5, labels=())], "getkimchi")
+        )
+
+    def test_other_owner_not_cross(self):
+        # Defense in depth: different owner even if not flagged cross-repository.
+        self.assertIsNone(
+            stale_pr.pick_stale_pr([_pr(5, owner="someone")], "getkimchi")
+        )
+
+    def test_empty(self):
+        # Empty list produces no match.
+        self.assertIsNone(stale_pr.pick_stale_pr([], "getkimchi"))
+
+    def test_owner_case_insensitive(self):
+        # Owner comparison is case-insensitive.
+        self.assertEqual(
+            stale_pr.pick_stale_pr([_pr(5, owner="GetKimchi")], "getkimchi"),
+            5,
+        )
+
+    def test_two_owned_raise(self):
+        # More than one match must raise ValueError.
+        with self.assertRaises(ValueError):
+            stale_pr.pick_stale_pr([_pr(5), _pr(6)], "getkimchi")
+
+    def test_cli_prints_number(self):
+        # CLI prints the PR number followed by a newline when exactly one matches.
+        result = subprocess.run(
+            [sys.executable, _STALE_PR_PATH, "--owner", "getkimchi"],
+            input=json.dumps([_pr(7, cross=True, owner="x"), _pr(5)]),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "5\n")
+
+    def test_cli_no_match_prints_nothing(self):
+        # CLI prints nothing and exits 0 when there is no match.
+        result = subprocess.run(
+            [sys.executable, _STALE_PR_PATH, "--owner", "getkimchi"],
+            input="[]",
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+
+    def test_cli_two_owned_fails(self):
+        # CLI exits 1 and reports both PR numbers on stderr when multiple match.
+        result = subprocess.run(
+            [sys.executable, _STALE_PR_PATH, "--owner", "getkimchi"],
+            input=json.dumps([_pr(5), _pr(6)]),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("2 open ratchet PRs match: #5, #6", result.stderr)
+
+    def test_cli_utf8_stdin_under_c_locale(self):
+        # stdin must be read with explicit UTF-8, not the process locale encoding.
+        # PYTHONIOENCODING=ascii:strict forces sys.stdin to use strict ASCII, so
+        # sys.stdin.read() raises UnicodeDecodeError on non-ASCII bytes.
+        # stdin.buffer.read().decode('utf-8') bypasses this and works under any locale.
+        env = {
+            **os.environ,
+            "LANG": "C",
+            "LC_ALL": "C",
+            "PYTHONUTF8": "0",
+            "PYTHONIOENCODING": "ascii:strict",
+        }
+        # Owner name contains é (U+00E9), which is 2 bytes in UTF-8.
+        owner = "g\u00e9tkimchi"
+        # ensure_ascii=False emits literal UTF-8 bytes; default json.dumps escapes
+        # non-ASCII as \uXXXX (all ASCII), which would not trigger the bug.
+        raw = json.dumps([_pr(5, owner=owner)], ensure_ascii=False).encode("utf-8")
+        result = subprocess.run(
+            [sys.executable, _STALE_PR_PATH, "--owner", owner],
+            input=raw,
+            capture_output=True,
+            env=env,
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"5\n")
 
 
 if __name__ == "__main__":

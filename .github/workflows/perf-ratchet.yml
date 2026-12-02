@@ -88,7 +88,8 @@ jobs:
           exit 1
 
       # A skipped or unchanged week proves nothing new, so an open PR from an
-      # earlier week may hold numbers that are no longer valid.
+      # earlier week may hold numbers that are no longer valid. Only a non-fork
+      # PR in this repo with the perf-ratchet label is closed.
       - name: Close stale PR
         if: steps.ratchet.outputs.status == 'skipped' || steps.ratchet.outputs.status == 'unchanged'
         env:
@@ -100,7 +101,8 @@ jobs:
         run: |
           set -euo pipefail
           pr=$(gh pr list --head perf/budget-ratchet --base master --state open \
-            --json number --jq '.[0].number // empty')
+            --json number,isCrossRepository,headRepositoryOwner,labels \
+            | python3 tools/perf/stale_pr.py --owner "$GITHUB_REPOSITORY_OWNER")
           if [ -z "$pr" ]; then
             echo 'No open ratchet PR to close.'
             exit 0
