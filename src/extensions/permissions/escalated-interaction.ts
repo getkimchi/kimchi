@@ -246,9 +246,12 @@ export function createEscalatedTerminalInteraction(
 						watchEscalatedDialog(
 							ctx,
 							() => {
-								// Never forward later aborts into a selector or text box
-								// whose slot was already taken by another dialog.
+								// Do not forward later request aborts into this displaced
+								// selector or text box. Pi 1.6 keeps it in the extension
+								// dialog stack, so close only this stale prompt to remove
+								// its entry and pending promise before reopening it.
 								detachParentAbort()
+								selectionController.abort()
 								onWithdraw()
 							},
 							hasForeignDialog,
@@ -263,8 +266,8 @@ export function createEscalatedTerminalInteraction(
 					workingLeftHidden = false
 					return outcome
 				}
-				// A different dialog withdrew this selection. The old selector is
-				// left alone; the request waits again and a fresh one is opened.
+				// A different dialog withdrew this selection. The request waits again
+				// and a fresh selector is opened once the other dialog closes.
 				workingLeftHidden = true
 				return { kind: "deferred" }
 			} finally {
