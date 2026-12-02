@@ -16,7 +16,11 @@ export const plainSpecs: ToolSpec[] = [
 	{ names: ["which", "whereis", "type"], audit: "Locate commands and report their names or paths only." },
 	{ names: ["printenv", "uname", "whoami", "who", "id"], audit: "Read environment, system, or identity state." },
 	{ names: ["cal", "uptime", "ps"], audit: "Display calendar, uptime, or process information only." },
-	{ names: ["top"], audit: "Displays process state; interactive use requires a TTY and stays in that session." },
+	{
+		names: ["top"],
+		audit:
+			"No flag writes a file or runs a command. procps top exits without a TTY unless -b is given, and batch mode reads no input, so its rcfile write, kill, renice, and inspect commands are interactive only. macOS top cannot send signals in logging mode. procps may create empty config directories at startup, which is accepted because it writes no files.",
+	},
 	{ names: ["free"], audit: "Reads memory usage and writes the summary only to stdout." },
 	{ names: ["grep", "egrep", "fgrep"], audit: "Search input and write matching text only to stdout." },
 	{ names: ["jq"], audit: "Filters JSON input and writes the result only to stdout." },

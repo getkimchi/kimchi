@@ -1187,6 +1187,20 @@ describe("read-only program registry (LLM-4829)", () => {
 		expect(isReadOnlyBashCommand("htop")).toBe(false)
 	})
 
+	// htop writes htoprc even with --readonly and reads piped stdin as keystrokes,
+	// which can kill processes. The user chose to keep it behind prompts.
+	it.each([
+		"htop -d 10",
+		"htop --readonly",
+		"printf 'tq' | htop --readonly",
+	])("keeps htop behind prompts: %s", (command) => {
+		expect(isReadOnlyBashCommand(command)).toBe(false)
+	})
+
+	it.each(["top -l 1", "top -b -n 1"])("allows non-TTY top: %s", (command) => {
+		expect(isReadOnlyBashCommand(command)).toBe(true)
+	})
+
 	it("does not borrow registry rules for path-qualified programs", () => {
 		expect(isReadOnlyBashCommand("/usr/bin/uniq a b")).toBe(false)
 		expect(isReadOnlyBashCommand("./fd -x sh .")).toBe(false)
