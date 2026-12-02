@@ -18,6 +18,7 @@ Usage:
       --out runs.jsonl [--workroot DIR] [--reps 2]
 """
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -618,7 +619,10 @@ def finalize_cold_result(res):
     lat = sorted(res.get("keylat_ms") or [])
     res.update(keylat_summary(lat))
     res["ok"] = False
-    if res.get("echo_timeout"):
+    if res.get("exited"):
+        # A dead process is not an echo timeout, so report it first.
+        res["error"] = f"process exited during the cold window (exit code {res.get('exit_code')})"
+    elif res.get("echo_timeout"):
         res["error"] = "keystroke echo timed out"
     elif not lat:
         res["error"] = "no keystroke echo samples"
@@ -638,7 +642,16 @@ def run_cold(binary, env, cwd, srv_state, window_s=COLD_WINDOW_S):
     tp, sampler, cg = launch(env, cwd, argv, "cold")
     pid = tp.proc.pid
     res = {"ok": False, "keylat_ms": [], "keylat_slow": [], "upload_attempts": 0,
-           "first_upload_s": None, "echo_timeout": False}
+           "first_upload_s": None, "echo_timeout": False, "exited": False}
+
+    def record_exit():
+        code = tp.proc.poll()
+        if code is None:
+            return False
+        res["exited"] = True
+        res["exit_code"] = code
+        res["screen_tail"] = tp.plain()[-1200:]
+        return True
 
     def record_engagement():
         routes, _ = srv_state.snapshot()
@@ -657,8 +670,15 @@ def run_cold(binary, env, cwd, srv_state, window_s=COLD_WINDOW_S):
         deadline = time.time() + window_s
         while time.time() < deadline:
             t_probe = time.time() - t0
-            lat = probe_keylat(tp, timeout_s=COLD_ECHO_TIMEOUT_MS / 1000)
+            try:
+                lat = probe_keylat(tp, timeout_s=COLD_ECHO_TIMEOUT_MS / 1000)
+            except OSError:
+                # Writing to a dead child's PTY raises EIO.
+                lat = None
             if lat is None:
+                # A crash also stops echo. Do not log it as a 5,000 ms sample.
+                if record_exit():
+                    break
                 lat = COLD_ECHO_TIMEOUT_MS
                 res["echo_timeout"] = True
             res["keylat_ms"].append(lat)
@@ -667,6 +687,9 @@ def run_cold(binary, env, cwd, srv_state, window_s=COLD_WINDOW_S):
             record_engagement()
             if res["echo_timeout"]:
                 break
+        # The process can die after the last probe but before the window ends.
+        if not res["exited"]:
+            record_exit()
         # Count routes even when a tiny test window never entered the loop.
         record_engagement()
         sampler.sample()
@@ -956,6 +979,30 @@ def cold_result_failures():
                                         "error": "stale"})
     if not stale_error.get("ok") or "error" in stale_error:
         failures.append("cold: finalization kept a stale error on a passing rep")
+    exited = finalize_cold_result({"keylat_ms": [4.0], "keylat_slow": [], "upload_attempts": 1,
+                                   "first_upload_s": 6.0, "echo_timeout": False, "ok": False,
+                                   "exited": True, "exit_code": 137, "screen_tail": "x"})
+    if exited.get("ok") or exited.get("error") != "process exited during the cold window (exit code 137)":
+        failures.append("cold: an exited process was not reported as an exit")
+    crashed = _stub_cold_run(_FakeRoutes(uploads=0), probe=lambda tp: None, dead_exit_code=137)
+    if (crashed.get("ok") or crashed.get("exit_code") != 137 or crashed.get("screen_tail") != "fake screen"
+            or not crashed.get("error", "").startswith("process exited") or 5000.0 in crashed.get("keylat_ms", [])):
+        failures.append("cold: a crash in the window was reported as an echo timeout")
+    late_death = _stub_cold_run(_FakeRoutes(uploads=0), probe=lambda tp: 20.0, dead_exit_code=1)
+    if (late_death.get("ok") or late_death.get("exit_code") != 1
+            or not late_death.get("error", "").startswith("process exited")):
+        failures.append("cold: a process that exited without an echo timeout still passed")
+    def probe_raises(tp):
+        raise OSError(errno.EIO, "pty write failed")
+    try:
+        pty_dead = _stub_cold_run(_FakeRoutes(uploads=0), probe=probe_raises, dead_exit_code=139)
+    except OSError as exc:
+        failures.append(f"cold: a PTY write error escaped the cold loop ({exc})")
+    else:
+        if (pty_dead.get("ok") or pty_dead.get("exit_code") != 139
+                or pty_dead.get("screen_tail") != "fake screen"
+                or not pty_dead.get("error", "").startswith("process exited")):
+            failures.append("cold: a PTY write error after a crash was not reported as an exit")
     return failures
 
 
