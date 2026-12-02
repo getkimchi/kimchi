@@ -850,6 +850,104 @@ def prepare(root, scenario, base_url, session_target_mb=8, binary=None):
     return env, wd
 
 
+class _FakeRoutes:
+    """Fake server state for testing. Attribute `uploads: int`. `snapshot()`
+    returns a route count map and None."""
+    def __init__(self, uploads=0):
+        self.uploads = uploads
+
+    def snapshot(self):
+        return ({"POST /pr-cost-snapshots": self.uploads}, None)
+
+
+def _stub_cold_run(srv_state, probe, dead_exit_code=None, on_launch=None):
+    """Run run_cold against fake launch, cleanup, probe and footprint."""
+    global launch, cleanup, probe_keylat, home_footprint
+    orig_launch = launch
+    orig_cleanup = cleanup
+    orig_probe_keylat = probe_keylat
+    orig_home_footprint = home_footprint
+
+    class FakeProc:
+        pid = 0
+        def poll(self):
+            return dead_exit_code
+
+    class FakePty:
+        def __init__(self):
+            self.proc = FakeProc()
+        def wait_for(self, markers, timeout):
+            return True
+        def plain(self):
+            return "fake screen"
+        def send(self, data):
+            pass
+
+    class FakeSampler:
+        def sample(self):
+            pass
+        def totals(self):
+            return {}
+
+    def fake_launch(env, cwd, argv, scenario, rep_tag="r", sampler_interval=0.2):
+        if on_launch is not None:
+            on_launch()
+        return FakePty(), FakeSampler(), None
+
+    def fake_cleanup(tp, pid, sampler, cg=None):
+        pass
+
+    def fake_probe_keylat(tp, timeout_s=5.0):
+        return probe(tp)
+
+    def fake_home_footprint(home):
+        return 0
+
+    try:
+        launch = fake_launch
+        cleanup = fake_cleanup
+        probe_keylat = fake_probe_keylat
+        home_footprint = fake_home_footprint
+
+        result = run_cold("fake-binary", {"HOME": "/nonexistent"}, "/nonexistent", srv_state, window_s=0.05)
+        return result
+    finally:
+        launch = orig_launch
+        cleanup = orig_cleanup
+        probe_keylat = orig_probe_keylat
+        home_footprint = orig_home_footprint
+
+
+def cold_result_failures():
+    """Run every binary-free cold check and return failure messages.
+    An empty list means pass."""
+    failures = []
+    # Cold result reduction rejects empty and disengaged measurements.
+    cold_cases = [
+        ("valid", [4.0, 12.0], 1, 6.0, False, None),
+        ("empty", [], 1, 6.0, False, "no keystroke echo samples"),
+        ("disengaged", [4.0], 0, None, False, "cold first pass did not reach snapshot upload"),
+        ("timeout", [4.0, 5000.0], 1, 6.0, True, "keystroke echo timed out"),
+    ]
+    if keylat_summary([12.0, 4.0, 8.0]) != {"keylat_p50_ms": 8.0, "keylat_p95_ms": 8.0,
+                                             "keylat_max_ms": 12.0}:
+        failures.append("keylat summary depends on the caller sorting the samples")
+    for name, samples, attempts, first_upload, timed_out, expected in cold_cases:
+        record = {"keylat_ms": list(samples), "keylat_slow": [], "upload_attempts": attempts,
+                  "first_upload_s": first_upload, "echo_timeout": timed_out, "ok": False}
+        result = finalize_cold_result(record)
+        if expected is None:
+            if not result.get("ok") or result.get("keylat_max_ms") != 12.0:
+                failures.append("cold: valid finalization did not preserve samples and pass")
+        elif result.get("ok") or result.get("error") != expected:
+            failures.append(f"cold: {name} finalization did not fail with {expected!r}")
+        if result.get("keylat_ms") != samples:
+            failures.append(f"cold: {name} finalization changed the raw echo samples")
+        if timed_out and result.get("keylat_max_ms") != 5000.0:
+            failures.append("cold: echo timeout did not retain its 5000ms lower bound")
+    return failures
+
+
 def selfcheck(binary, session_mb=2, idle_s=20):
     """Assert the harness itself works: fixtures are deterministic, product
     validators pass, and all four gated scenarios run green against the binary.
@@ -911,28 +1009,7 @@ def selfcheck(binary, session_mb=2, idle_s=20):
             if p.returncode != 0:
                 failures.append(f"product validators rejected the fixture: {p.stdout} {p.stderr}")
         # 4. Cold result reduction rejects empty and disengaged measurements.
-        cold_cases = [
-            ("valid", [4.0, 12.0], 1, 6.0, False, None),
-            ("empty", [], 1, 6.0, False, "no keystroke echo samples"),
-            ("disengaged", [4.0], 0, None, False, "cold first pass did not reach snapshot upload"),
-            ("timeout", [4.0, 5000.0], 1, 6.0, True, "keystroke echo timed out"),
-        ]
-        if keylat_summary([12.0, 4.0, 8.0]) != {"keylat_p50_ms": 8.0, "keylat_p95_ms": 8.0,
-                                                 "keylat_max_ms": 12.0}:
-            failures.append("keylat summary depends on the caller sorting the samples")
-        for name, samples, attempts, first_upload, timed_out, expected in cold_cases:
-            record = {"keylat_ms": list(samples), "keylat_slow": [], "upload_attempts": attempts,
-                      "first_upload_s": first_upload, "echo_timeout": timed_out, "ok": False}
-            result = finalize_cold_result(record)
-            if expected is None:
-                if not result.get("ok") or result.get("keylat_max_ms") != 12.0:
-                    failures.append("cold: valid finalization did not preserve samples and pass")
-            elif result.get("ok") or result.get("error") != expected:
-                failures.append(f"cold: {name} finalization did not fail with {expected!r}")
-            if result.get("keylat_ms") != samples:
-                failures.append(f"cold: {name} finalization changed the raw echo samples")
-            if timed_out and result.get("keylat_max_ms") != 5000.0:
-                failures.append("cold: echo timeout did not retain its 5000ms lower bound")
+        failures.extend(cold_result_failures())
         # 5. one short rep per scenario (gated four + the healthy idle lane:
         #    its queue must drain within the window, proving the accept regime)
         srv, state, base = fakellm.start()
