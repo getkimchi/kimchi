@@ -43,14 +43,27 @@ export interface GitResult {
 	failure?: GitProcessError
 }
 
+function sanitizeGitStderr(stderr: string): string {
+	const progress = /^(?:remote:\s+)?[A-Za-z][A-Za-z ]*:\s*\d{1,3}%\s+\(\d+\/\d+\)(?:,\s*done\.?)?$/
+	return stderr
+		.split(/[\r\n]/)
+		.map((line) => line.trim())
+		.filter((line) => line && !progress.test(line))
+		.join("\n")
+}
+
 export class GitCommandError extends Error {
+	readonly stderr: string
+
 	constructor(
 		readonly args: readonly string[],
 		readonly exitCode: number | undefined,
-		readonly stderr: string,
+		stderr: string,
 		options?: { cause?: unknown },
 	) {
-		super(`git ${args.join(" ")} failed${stderr.trim() ? `: ${stderr.trim()}` : ""}`, options)
+		const detail = sanitizeGitStderr(stderr)
+		super(`git ${args.join(" ")} failed${detail ? `: ${detail}` : ""}`, options)
+		this.stderr = detail
 	}
 }
 
@@ -66,7 +79,10 @@ function exitCode(failure: GitProcessError | undefined): number {
 
 /** Turn a failed result back into the error that permissive callers must not mistake for absence. */
 export function gitResultError(args: readonly string[], result: GitResult, lazyFetch?: boolean): Error {
-	const detail = result.stderr.trim() || result.failure?.message || "unknown Git failure"
+	const detail =
+		sanitizeGitStderr(result.stderr) ||
+		(result.stderr.trim() ? undefined : result.failure?.message) ||
+		"unknown Git failure"
 	if (!lazyFetchAllowed(lazyFetch) && missingObjectOutput(detail)) {
 		return new ReviewTargetError(
 			"missing_object",
@@ -137,6 +153,8 @@ function filterOverrides(output: Buffer): string[] {
 			`filter.${driver}.smudge=`,
 			"-c",
 			`filter.${driver}.process=`,
+			"-c",
+			`filter.${driver}.required=false`,
 		])
 }
 

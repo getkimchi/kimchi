@@ -252,7 +252,7 @@ class WorktreePool implements ReviewWorktreePool {
 				this.manifest.updatedAt = Date.now()
 				await atomicJson(join(this.runDir, MANIFEST), this.manifest)
 				await this.crashPoint?.("before-add", { path, runDir: this.runDir })
-				await gitText(this.repository, ["worktree", "add", "--detach", path, worktreeBase.pinnedSha], {
+				await gitText(this.repository, ["worktree", "add", "--quiet", "--detach", path, worktreeBase.pinnedSha], {
 					signal: AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
 				})
 				await this.crashPoint?.("after-add", { path, runDir: this.runDir })

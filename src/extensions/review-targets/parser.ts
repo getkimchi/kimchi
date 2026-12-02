@@ -10,6 +10,17 @@ function rejectUnknownOption(argument: string): never {
 	throw argumentError(`Unknown review target option "${argument}".`)
 }
 
+const knownOptions = new Set(["--lens", "--all", "--concurrency", "--fetch", "--base", "--include-working-tree"])
+
+function rejectTypographicDashOption(argument: string): void {
+	if (!/^[\u2013\u2014]/.test(argument)) return
+	const suggestion = argument.replace(/^[\u2013\u2014][-\u2013\u2014]*/, "--")
+	if (!knownOptions.has(suggestion.split("=", 1)[0])) return
+	throw argumentError(
+		`Unknown argument "${argument}". Did you mean "${suggestion}"? (A typographic dash replaced "--".)`,
+	)
+}
+
 function optionValue(args: readonly string[], index: number, option: string): { value: string; nextIndex: number } {
 	const argument = args[index]
 	const equals = argument.indexOf("=")
@@ -34,6 +45,7 @@ function extractPanelOptions(args: readonly string[]): {
 	let sawConcurrency = false
 	for (let index = 0; index < args.length; index += 1) {
 		const argument = args[index]
+		rejectTypographicDashOption(argument)
 		const option = argument.split("=", 1)[0]
 		if (option === "--lens") {
 			const { value, nextIndex } = optionValue(args, index, "--lens")
