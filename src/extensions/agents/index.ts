@@ -1649,8 +1649,14 @@ export default function (pi: ExtensionAPI) {
 					if (!wanted.has(record.id)) continue
 					// Set before abort: the completion callback runs later and
 					// reads it to keep the notice from starting a turn.
-					record.userStopped = true
-					if (manager.abort(record.id)) stopped.push(agentItem(record))
+					try {
+						record.userStopped = true
+						if (manager.abort(record.id)) stopped.push(agentItem(record))
+					} catch (err) {
+						// The agent still runs, so its later completion must be able to wake the model.
+						record.userStopped = undefined
+						console.warn(`[agents] could not stop background agent ${record.id}:`, err)
+					}
 				}
 				return stopped
 			},

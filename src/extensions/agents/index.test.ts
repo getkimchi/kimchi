@@ -2974,6 +2974,28 @@ describe("user stop of background agents", () => {
 		await harness.emit("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx)
 	})
 
+	it("keeps stopping the other listed agents when one abort throws", async () => {
+		const { harness, ctx, manager } = await startSession("agents-stop-throw")
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+		manager._records.set("a", makeRunningRecord({ id: "a", isBackground: true }))
+		manager._records.set("b", makeRunningRecord({ id: "b", isBackground: true }))
+		manager.abort.mockImplementation((id: string) => {
+			if (id === "a") throw new Error("abort boom")
+			const target = manager._records.get(id)
+			if (!target) return false
+			target.status = "stopped"
+			return true
+		})
+		const listed = listBackgroundWork("agents-stop-throw")
+		const result = await stopBackgroundWork("agents-stop-throw", listed)
+		expect(manager.abort).toHaveBeenCalledWith("b")
+		expect(result.agents).toBe(1)
+		expect(manager._records.get("a")?.userStopped).toBeUndefined()
+		expect(String(warn.mock.calls[0])).toContain("abort boom")
+		warn.mockRestore()
+		await harness.emit("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx)
+	})
+
 	it("a normal background completion still starts a turn", async () => {
 		const { harness, ctx, manager } = await startSession("agents-normal")
 		const record = makeRunningRecord({ id: "bg", isBackground: true })

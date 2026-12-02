@@ -1131,8 +1131,16 @@ export class AgentManager {
 			// completion notice is lost and a join group waits on it forever.
 			// onComplete already publishes the terminal lifecycle event, so
 			// onQueuedAbort is only the fallback.
-			if (!this.disposed && this.onComplete) this.onComplete(record)
-			else this.onQueuedAbort?.(record)
+			// The record is already stopped and dequeued, so a failed report must not
+			// turn into a failed stop for callers (Stop all, Escape, Ctrl+X).
+			try {
+				if (!this.disposed && this.onComplete) this.onComplete(record)
+				else this.onQueuedAbort?.(record)
+			} catch (err) {
+				console.warn(
+					`[agent-manager] completion report for stopped agent ${id} failed: ${err instanceof Error ? err.message : err}`,
+				)
+			}
 			return true
 		}
 
