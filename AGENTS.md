@@ -57,6 +57,10 @@ Behavior and contracts documented per topic — read the linked doc when working
 - [docs/pr-cost-reporting.md](docs/pr-cost-reporting.md) — PR cost reporting and its accuracy checks ([docs/work-attribution-accuracy.md](docs/work-attribution-accuracy.md))
 - [docs/project-trust.md](docs/project-trust.md) — project-trust permission master switch and the `.kimchi/` folder contract
 - [docs/response-language.md](docs/response-language.md) — reply-language rule and the `language` pin (`kimchi config set language`, `/language`)
+- [docs/review-command.md](docs/review-command.md) — `/review`, manifests, headless protocol, and TUI/ACP/print coordination
+- [docs/review-runner.md](docs/review-runner.md) — review worktrees and ordinary subagent execution
+- [docs/review-panel.md](docs/review-panel.md) — panel selection, candidate checkpoints, reconciliation, and wrap-up
+- [docs/review-orchestrator.md](docs/review-orchestrator.md) — continuous orchestrator lifecycle, setup, follow-ups, and recovery
 - [docs/review-targets.md](docs/review-targets.md) — local target parsing/resolution, working-tree snapshots, and commentable-line anchors
 - [docs/session-build-entry.md](docs/session-build-entry.md) — `kimchi_build` session entry: which harness build (version/commit/dirty) produced a session
 - [docs/session-messages.md](docs/session-messages.md) — `list_agents` / `message_agent` to subagents and other local TUI sessions: routing, socket folder, delivery, permission-mode approval
