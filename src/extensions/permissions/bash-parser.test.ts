@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { packagedBinaryName } from "../../update/packaged-binary.js"
 import type { ParsedBash, Redirect, Stage } from "./bash-model.js"
-import { MAX_COMMAND_LENGTH, parseBash } from "./bash-parser.js"
+import { MAX_COMMAND_LENGTH, MAX_TREE_DEPTH, parseBash, withBashTree } from "./bash-parser.js"
 
 // About 130 ms locally, but up to 350 ms on shared CI runners with parallel
 // workers. The budget catches super-linear blowup, which takes seconds.
@@ -508,6 +508,29 @@ describe("parseBash model", () => {
 		}).not.toThrow()
 		expect(parsed).toBeNull()
 		expect(deleteTree).toHaveBeenCalledTimes(1)
+	})
+
+	// Each level must fit the 64 KiB limit, so these stay valid bash near it.
+	const deepExpansion = (levels: number): string => `echo ${"${X:-".repeat(levels)}y${"}".repeat(levels)}`
+	const deepQuotedExpansion = (levels: number): string => `echo ${'"${X:-'.repeat(levels)}y${'}"'.repeat(levels)}`
+
+	it.each([
+		["parameter expansions", deepExpansion(Math.floor((MAX_COMMAND_LENGTH - 10) / 6))],
+		["quoted parameter expansions", deepQuotedExpansion(Math.floor((MAX_COMMAND_LENGTH - 10) / 8))],
+	])("refuses deeply nested %s near the length limit without overflowing", (_name, command) => {
+		expect(command.length).toBeLessThanOrEqual(MAX_COMMAND_LENGTH)
+		expect(() => parseBash(command)).not.toThrow()
+		expect(parseBash(command)).toBeNull()
+	})
+
+	it("refuses a tree deeper than the limit before the callback runs", () => {
+		const use = vi.fn(() => true)
+		expect(withBashTree(deepExpansion(MAX_TREE_DEPTH), use)).toBeNull()
+		expect(use).not.toHaveBeenCalled()
+	})
+
+	it("still parses moderately nested parameter expansions", () => {
+		expect(parseBash(deepExpansion(20))?.statements[0].stages[0]).toMatchObject({ kind: "command" })
 	})
 
 	it.each([

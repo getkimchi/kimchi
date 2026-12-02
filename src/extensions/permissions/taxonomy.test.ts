@@ -150,6 +150,17 @@ describe("isReadOnlyBashCommand", () => {
 		expect(isReadOnlyBashCommand(String.raw`$'\u0065cho' harmless`)).toBe(false)
 	})
 
+	// These overflowed the call stack in conversion before the tree depth limit.
+	it.each([
+		["parameter expansions", `echo ${"${X:-".repeat(10000)}y${"}".repeat(10000)}`],
+		["quoted parameter expansions", `echo ${'"${X:-'.repeat(5000)}y${'}"'.repeat(5000)}`],
+	])("fails closed on deeply nested %s without throwing", (_name, command) => {
+		expect(() => isReadOnlyBashCommand(command)).not.toThrow()
+		expect(isReadOnlyBashCommand(command)).toBe(false)
+		expect(() => isHardBlockedBash(command)).not.toThrow()
+		expect(() => bashSegmentForms(command)).not.toThrow()
+	})
+
 	it("allows no-op and probe builtins", () => {
 		expect(isReadOnlyBashCommand("true")).toBe(true)
 		expect(isReadOnlyBashCommand("false")).toBe(true)

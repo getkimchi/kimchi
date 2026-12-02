@@ -9,6 +9,9 @@ import { cookWord, emptyWord, merge } from "./bash-words.js"
 export const MAX_COMMAND_LENGTH = 64 * 1024
 // Shared with the read-only check, so conversion stops where that check stops.
 export const MAX_NESTING_DEPTH = 4
+// Conversion and the permission checks recurse over the tree. Real commands
+// stay far below this, and deeper input would overflow the call stack.
+export const MAX_TREE_DEPTH = 256
 
 export class BashParserInitError extends Error {
 	constructor(
@@ -112,6 +115,30 @@ function someNode(root: Node, predicate: (node: Node) => boolean): boolean {
 	}
 }
 
+// The grammar nests `a && b && c` lists to the left, but conversion walks a
+// list in a loop. So list nodes do not count toward the depth.
+function exceedsTreeDepth(root: Node): boolean {
+	const cursor = root.walk()
+	const counted: boolean[] = []
+	let depth = 0
+	try {
+		while (true) {
+			const counts = cursor.nodeType !== "list"
+			if (cursor.gotoFirstChild()) {
+				counted.push(counts)
+				if (counts && ++depth > MAX_TREE_DEPTH) return true
+				continue
+			}
+			while (!cursor.gotoNextSibling()) {
+				if (!cursor.gotoParent()) return false
+				if (counted.pop()) depth--
+			}
+		}
+	} finally {
+		cursor.delete()
+	}
+}
+
 export function withBashTree<T>(command: string, use: (root: Node) => T): T | null {
 	const activeParser = parser
 	// Startup does not wait for the load. Callers treat null as unparseable,
@@ -123,7 +150,7 @@ export function withBashTree<T>(command: string, use: (root: Node) => T): T | nu
 	if (!tree) return null
 	try {
 		const root = tree.rootNode
-		if (root.hasError || someNode(root, (node) => node.isMissing)) return null
+		if (root.hasError || someNode(root, (node) => node.isMissing) || exceedsTreeDepth(root)) return null
 		return use(root)
 	} finally {
 		tree.delete()
