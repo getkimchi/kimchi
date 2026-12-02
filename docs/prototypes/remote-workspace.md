@@ -78,6 +78,20 @@ Run `./dist/bin/kimchi --flows` to trigger every scenario from one menu, without
 
 Each flow runs the real startup code against throwaway preferences, so your saved defaults are never changed. After a flow you can go back to the menu, or **Launch Kimchi this way** to enter a real session with that result (for example the Remote header and YOLO messaging).
 
+### Browser host with a floating flow selector
+
+To present the prototype in a browser, with the flow picker outside the terminal:
+
+```sh
+brew install ttyd            # one-time
+pnpm run build:binary
+node docs/prototypes/remote-workspace-host/serve.mjs
+```
+
+Open <http://localhost:7680/>. The bar above the terminal has one button per flow; clicking one restarts the terminal in that scenario (`kimchi --flow=<id>`), and **Restart flow** replays the current one. A flow can be linked directly, for example `http://localhost:7680/#browse`. Everything binds to `127.0.0.1` only. Flow ids are listed in `src/commands/prototype-flows.ts`; a test keeps the page's buttons in sync.
+
+Flows that end at the console handoff exit the terminal; click the flow again to replay it.
+
 ## Try it in 2 minutes
 
 1. **Try a new session:** Clone and build as above, then run `./dist/bin/kimchi --plan=true`.

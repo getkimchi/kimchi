@@ -429,6 +429,15 @@ describe("experimental remote launcher flag", () => {
 		expect(getParsedCliArgs().options.remote).toBe(false)
 	})
 
+	it("parses --flow=<id> and strips it before upstream sees the args", () => {
+		populateCliArgs(["--flow=first-time"])
+		expect(getParsedCliArgs().options.flow).toBe("first-time")
+		expect(stripRemotePrototypeArgs(["--plan=true", "--flow=first-time", "--flow", "browse", "--flows", "x"])).toEqual([
+			"--plan=true",
+			"x",
+		])
+	})
+
 	it("parses the one-off --local override", () => {
 		populateCliArgs(["--local"])
 		expect(getParsedCliArgs().options.local).toBe(true)

@@ -11,6 +11,7 @@ import {
 	FLOW_SCENARIOS,
 	type FlowDependencies,
 	type FlowScenario,
+	runFlowById,
 	runPrototypeFlows,
 	runScenario,
 } from "./prototype-flows.js"
@@ -124,5 +125,34 @@ describe("prototype flow navigator", () => {
 
 	it("quits from the menu", async () => {
 		expect(await runPrototypeFlows("/repo", deps(["quit"], []))).toBe("quit")
+	})
+})
+
+describe("direct flow launch (--flow=<id>)", () => {
+	beforeEach(() => {
+		prompts.answers = []
+		clearRemoteWorkspacePresentation()
+		clearRemoteWorkspaceBrowserRequested()
+		populateCliArgs([])
+	})
+
+	it("continues into a session after a flow that picked an environment", async () => {
+		expect(await runFlowById("returning-remote", "/repo", async () => {}, vi.fn())).toBeUndefined()
+		expect(await runFlowById("returning-local", "/repo", async () => {}, vi.fn())).toBeUndefined()
+	})
+
+	it("stops with the console-handoff exit code", async () => {
+		prompts.answers = ["new"]
+		const show = vi.fn()
+		expect(await runFlowById("workspace-step", "/repo", async () => {}, show)).toBe(130)
+		expect(show).toHaveBeenCalledWith({ kind: "stopped", code: 130 })
+	})
+
+	it("exits cleanly when the session browser is closed without a choice", async () => {
+		expect(await runFlowById("browse", "/repo", async () => {}, vi.fn())).toBe(0)
+	})
+
+	it("rejects an unknown flow id", async () => {
+		expect(await runFlowById("nope", "/repo", async () => {}, vi.fn())).toBe(2)
 	})
 })

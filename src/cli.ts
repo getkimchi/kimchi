@@ -503,8 +503,18 @@ async function cliMain(): Promise<void> {
 			const { main } = await import("@earendil-works/pi-coding-agent")
 			await main(originalArgs, { extensionFactories: [] })
 		} else {
-			// Experimental: `--flows` lets reviewers trigger each startup scenario.
-			if (getParsedCliArgs().options.flows && terminalIo.stdinIsTTY && terminalIo.stdoutIsTTY && !IS_ACP_MODE) {
+			// Experimental: `--flow=<id>` starts one scenario directly (used by the browser host page).
+			const requestedFlow = getParsedCliArgs().options.flow
+			if (requestedFlow && terminalIo.stdinIsTTY && terminalIo.stdoutIsTTY && !IS_ACP_MODE) {
+				const { runFlowById } = await import("./commands/prototype-flows.js")
+				const { runRemoteWorkspaceBrowserBeforeSession } = await import("./extensions/remote-workspace-browser.js")
+				const flowExitCode = await runFlowById(requestedFlow, process.cwd(), runRemoteWorkspaceBrowserBeforeSession)
+				if (flowExitCode !== undefined) {
+					await drainPreSessionTelemetry()
+					process.exitCode = flowExitCode
+					return
+				}
+			} else if (getParsedCliArgs().options.flows && terminalIo.stdinIsTTY && terminalIo.stdoutIsTTY && !IS_ACP_MODE) {
 				const { runPrototypeFlows } = await import("./commands/prototype-flows.js")
 				if ((await runPrototypeFlows(process.cwd())) === "quit") {
 					await drainPreSessionTelemetry()
