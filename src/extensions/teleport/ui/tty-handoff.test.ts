@@ -1,5 +1,6 @@
 import type { ChildProcess } from "node:child_process"
 import { EventEmitter } from "node:events"
+import { type Terminal, TuiMainScreen } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { type HandoffTui, runChildWithTTYHandoff, type SpawnLike } from "./tty-handoff.js"
 
@@ -54,9 +55,9 @@ function makeTui(overrides: Partial<Record<keyof HandoffTui, () => never>> = {})
 			log.push("start")
 			overrides.start?.()
 		}),
-		requestRender: vi.fn((force?: boolean) => {
-			log.push(`render:${force}`)
-			overrides.requestRender?.()
+		renderNow: vi.fn(() => {
+			log.push("render")
+			overrides.renderNow?.()
 		}),
 	}
 }
@@ -78,7 +79,7 @@ const FULL_LIFECYCLE = [
 	"spawn",
 	`write:${CHILD_EXIT}`,
 	"start",
-	"render:true",
+	"render",
 ]
 
 describe("runChildWithTTYHandoff", () => {
@@ -190,9 +191,9 @@ describe("runChildWithTTYHandoff", () => {
 		await expect(result).rejects.toThrow("spawn failed")
 	})
 
-	it("keeps the child result when requestRender throws", async () => {
+	it("keeps the child result when renderNow throws", async () => {
 		const tui = makeTui({
-			requestRender: () => {
+			renderNow: () => {
 				throw new Error("render failed")
 			},
 		})
@@ -208,7 +209,7 @@ describe("runChildWithTTYHandoff", () => {
 		child.emit("exit", 0, null)
 
 		await expect(result).resolves.toBe(0)
-		expect(log).toEqual(['stop:{"preserveScreen":true}', "spawn", `write:${CHILD_EXIT}`, "start", "render:true"])
+		expect(log).toEqual(['stop:{"preserveScreen":true}', "spawn", `write:${CHILD_EXIT}`, "start", "render"])
 	})
 
 	it("swallows other writes while the child owns the terminal", async () => {
@@ -235,5 +236,101 @@ describe("runChildWithTTYHandoff", () => {
 		process.stderr.write("stderr-after")
 		expect(log.at(-1)).toBe("write:stdout-after")
 		expect(stderrWrites).toEqual(["stderr-after"])
+	})
+})
+
+function makeFakeTerminal(size = { columns: 40, rows: 10 }) {
+	const writes: string[] = []
+	const noop = () => {}
+	const terminal: Terminal = {
+		start: noop,
+		stop: noop,
+		drainInput: async () => {},
+		write: (data: string) => {
+			writes.push(data)
+		},
+		get columns() {
+			return size.columns
+		},
+		get rows() {
+			return size.rows
+		},
+		get kittyProtocolActive() {
+			return false
+		},
+		moveBy: noop,
+		hideCursor: noop,
+		showCursor: noop,
+		clearLine: noop,
+		clearFromCursor: noop,
+		clearScreen: noop,
+		setTitle: noop,
+		setProgress: noop,
+		setProgramStatus: noop,
+	}
+	return { terminal, writes, size }
+}
+
+// Lets pending nextTick and throttled renders finish.
+function settle(): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, 50))
+}
+
+async function runRealHandoff(tui: HandoffTui, duringChild?: () => void): Promise<number> {
+	const { child, result } = startHandoff(tui)
+	duringChild?.()
+	child.emit("exit", 0, null)
+	return result
+}
+
+describe("with a real renderer", () => {
+	// Stop in afterEach so a failed assertion does not leave a renderer running.
+	const liveTuis: HandoffTui[] = []
+	afterEach(() => {
+		for (const tui of liveTuis.splice(0)) tui.stop()
+	})
+	function track<T extends HandoffTui>(tui: T): T {
+		liveTuis.push(tui)
+		return tui
+	}
+
+	it("keeps the scrollback and does not repaint in regular mode", async () => {
+		const { terminal, writes } = makeFakeTerminal()
+		const tui = track(new TuiMainScreen(terminal, false))
+		tui.addChild({ render: () => ["line one", "line two"], invalidate() {} })
+		tui.start()
+		await settle()
+		const mark = writes.length
+
+		await expect(runRealHandoff(tui)).resolves.toBe(0)
+		await settle()
+
+		const after = writes.slice(mark).join("")
+		expect(after).not.toContain("\x1b[3J")
+		expect(after).not.toContain("\x1b[2J")
+		expect(after).not.toContain("line one")
+	})
+
+	it("paints output that arrived during the child, without clearing, in regular mode", async () => {
+		const { terminal, writes } = makeFakeTerminal()
+		const tui = track(new TuiMainScreen(terminal, false))
+		const lines = ["line one"]
+		tui.addChild({ render: () => [...lines], invalidate() {} })
+		tui.start()
+		await settle()
+		const mark = writes.length
+
+		await expect(
+			runRealHandoff(tui, () => {
+				lines.push("notice")
+				tui.requestRender()
+			}),
+		).resolves.toBe(0)
+		await settle()
+
+		const after = writes.slice(mark).join("")
+		expect(after).toContain("notice")
+		expect(after).not.toContain("\x1b[3J")
+		expect(after).not.toContain("\x1b[2J")
 	})
 })

@@ -41,7 +41,7 @@ const runTerminal: typeof runTerminalImpl = (rawArgs, ctx, internals = {}) =>
 	runTerminalImpl(rawArgs, ctx, { _getTui: getTuiMock, ...internals })
 
 function makeLiveTui() {
-	return { stop: vi.fn(), start: vi.fn(), requestRender: vi.fn() }
+	return { stop: vi.fn(), start: vi.fn(), renderNow: vi.fn() }
 }
 
 let liveTui: ReturnType<typeof makeLiveTui>

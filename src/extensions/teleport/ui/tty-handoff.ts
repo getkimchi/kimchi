@@ -3,7 +3,7 @@ import type { TUI } from "@earendil-works/pi-tui"
 
 export type SpawnLike = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess
 
-export type HandoffTui = Pick<TUI, "stop" | "start" | "requestRender">
+export type HandoffTui = Pick<TUI, "stop" | "start" | "renderNow">
 
 export interface RunChildOptions {
 	cmd: string
@@ -97,8 +97,11 @@ export async function runChildWithTTYHandoff(opts: RunChildOptions): Promise<num
 		} catch {
 			// best-effort
 		}
+		// A render requested while stopped leaves a flag that makes start()'s own
+		// request a no-op, so render now. A forced render would reset the
+		// main-screen renderer and clear the scrollback.
 		try {
-			opts.tui.requestRender(true)
+			opts.tui.renderNow()
 		} catch {
 			// best-effort
 		}
