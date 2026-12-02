@@ -57,8 +57,7 @@ READY_MARKERS = ["ask anything or type / for commands", "ask anything", "type / 
 REPOS = 8
 KEYLAT_SLOW_MS = 100  # probes slower than this are recorded with their time and phase
 COLD_FILLER_PER_REPO = 4200
-# 140 transitions + 40 commits per repo are fixtures.aged_home defaults.
-COLD_EXPECTED_RECORDS = REPOS * (140 + 40 + COLD_FILLER_PER_REPO)
+COLD_EXPECTED_RECORDS = REPOS * (fixtures.AGED_TRANSITIONS_PER_REPO + fixtures.AGED_COMMITS_PER_REPO + COLD_FILLER_PER_REPO)
 COLD_WINDOW_S = 20.0
 COLD_ECHO_TIMEOUT_MS = 5000.0
 

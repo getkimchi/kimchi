@@ -369,7 +369,12 @@ def _costs_note(repo_i, requests=200):
     return json.dumps(body)
 
 
-def aged_home(home, base_url, repos, transitions_per_repo=140, commits_per_repo=40,
+# ---- aged HOME fixture constants
+AGED_TRANSITIONS_PER_REPO = 140
+AGED_COMMITS_PER_REPO = 40
+
+
+def aged_home(home, base_url, repos, transitions_per_repo=AGED_TRANSITIONS_PER_REPO, commits_per_repo=AGED_COMMITS_PER_REPO,
               filler_per_repo=900, producer_id=None, pending_translation=False):
     """Seed a kimchi HOME with an aged, reporting-active install.
 
