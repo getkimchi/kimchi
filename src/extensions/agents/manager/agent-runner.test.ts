@@ -2858,6 +2858,22 @@ describe("runAgent — inline extension factories and model-only inactivity", ()
 		expect(mockCreateWorkerPermissionsExtension.mock.calls[0]?.[0]).not.toHaveProperty("askParent")
 	})
 
+	it("passes scoped mode and user approval facts to the worker gate", async () => {
+		mockSession(makeFakeSession({ emitUsage: false }))
+		const permissionMode: RunOptions["permissionMode"] = { mode: "auto", source: "runtime", initiatedBy: "system" }
+		const userApprovals = ["Dependency installation is approved inside the assigned fixture worktree."]
+
+		await runAgent(ctx as unknown as Parameters<typeof runAgent>[0], "General-Purpose", "review", {
+			pi: pi as unknown as RunOptions["pi"],
+			permissionMode,
+			userApprovals,
+		})
+
+		expect(mockCreateWorkerPermissionsExtension).toHaveBeenCalledWith(
+			expect.objectContaining({ modeOverride: permissionMode, userApprovals }),
+		)
+	})
+
 	it("refuses to start a child whose host supplies two permission gates", async () => {
 		mockGetPermissionsExtensionOptions.mockImplementation(() => ({}))
 

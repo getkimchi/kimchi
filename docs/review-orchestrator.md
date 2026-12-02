@@ -14,6 +14,14 @@ The review panel runs **one continuous orchestrator session**. It prepares the c
 
 A static trust decision selects the simpler consistent rule everywhere: orchestrator, lenses, and follow-ups are read-only, with no setup, install, build, test, or reproduction execution. The orchestrator still starts lenses, reviews their read-only findings, may start read-only follow-ups, and submits the same final contract. Per-lens setup failures never make only that lens static. Execution is unavailable by design, so prompts prohibit reporting its absence as an environment gap. Failures of otherwise available static read, grep, or find work, including unreadable files, are gaps. The coordinator records this through the existing static setup/orchestration state and emits one final-summary statement that no code was run and per-lens execution gaps are not expected; it does not filter submitted gaps by their text.
 
+## Worker modes and dependency-install consent
+
+An explicitly selected user mode remains live-inherited through the ordinary worker policy. When no mode was explicitly selected and execution was granted, the coordinator instead fixes each review worker to the selected allowed `auto` or `default` mode. This override lives in the worker gate, not the invoking session, and ends with the review; it is never persisted and cannot implicitly select `yolo`. A static review has no executing override.
+
+Install consent is separate from code-execution trust. With consent, each worker supplies the ordinary classifier a host-owned approval fact scoped to its assigned worktree, including ordinary cache/toolchain effects of installation from that worktree. The classifier returns an explicit `userApproved` verdict when the semantic operation is fully covered; there is no package-manager or command matching. Existing deny rules, hard blocks, independent-risk checks, and fail-closed behavior remain in force. Without consent the original classifier and prompt paths are unchanged. Every orchestrator, lens, and follow-up prompt states `dependency installation: allowed` or `dependency installation: not allowed`; absence of review-scoped consent does not replace ordinary per-call permission decisions.
+
+Manifest runs retain their caller-owned trust boundary and do not add a review-scoped mode override or install approval channel.
+
 ## Turn budgets and submission wrap-up
 
 Lenses and follow-ups have an 80-turn cap; the orchestrator has a 120-turn cap. If a lens or follow-up exhausts its turn budget without an accepted summary and was not cancelled, the coordinator resumes the same session once for at most five hard-capped turns. This continuation activates only `submit_finding` and `submit_summary`, and asks for already-verified unsubmitted findings plus a summary without further investigation. Its submissions use the ordinary writer-bound validation, checkpoint, and candidate-ingestion path.

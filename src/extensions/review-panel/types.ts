@@ -100,6 +100,10 @@ export interface ReviewPanelRunState {
 	scope: ResolvedReviewScope
 	contextDir: string
 	outputDir: string
+	/** Review-scoped worker override captured at panel creation; absent means inherited/caller-owned. */
+	permissionMode?: "auto" | "default"
+	/** Normalized install consent from the original panel run. Optional for pre-existing v1 state. */
+	allowInstall?: boolean
 	panel: ReviewPanelArguments & {
 		resolved: Array<{
 			id: ReviewLensId
@@ -158,6 +162,10 @@ export interface RunReviewPanelOptions extends ReviewPanelSelectionInput {
 	outputDir: string
 	/** False selects a read-only tool profile and never registers Bash. */
 	execute?: boolean
+	/** Implicit executing mode scoped to this panel's workers only. */
+	permissionMode?: "auto" | "default"
+	/** Explicit review-scoped consent for dependency installation. */
+	allowInstall?: boolean
 	environmentGaps?: EnvironmentGap[]
 	/** Absolute epoch-millisecond deadline, parsed by stage 5 from the manifest's RFC 3339 timestamp. */
 	deadline?: number

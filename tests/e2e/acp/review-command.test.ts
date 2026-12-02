@@ -193,12 +193,89 @@ describe("ACP review command", () => {
 			expect(existsSync(marker)).toBe(false)
 			expect(fixture.client.elicitationRequests).toHaveLength(0)
 			expect(fixture.client.permissionRequests.length).toBeGreaterThan(0)
+			expect(fixture.client.permissionRequests[0]?.options.map((option) => option.name)).toEqual([
+				"Run code for this change",
+				"Run code and install dependencies",
+				"Review without running code",
+				"Cancel",
+			])
 			const runsRoot = join(fixture.workDir, ".kimchi", "review-output", "runs")
 			expect(existsSync(runsRoot)).toBe(false)
 			expect(JSON.stringify(fixture.client.extNotifications)).toContain("Review cancelled.")
 			expect(JSON.stringify(fixture.client.extNotifications)).not.toContain("Review partial:")
 		},
 		STARTUP_TIMEOUT_MS + 60_000,
+	)
+
+	it(
+		"announces the implicit reviewer permission mode to ACP clients",
+		async () => {
+			fixture = await startAcpFixture({
+				artifactName: "acp-review-command-mode-notice",
+				responses: reviewResponseScripts(),
+				seedHome: (_homeDir, workDir) => seedReviewRepository(workDir),
+				extraArgs: ["--enable-experimental-features"],
+			})
+			const sessionId = await newSession(fixture, fixture.workDir)
+			const response = await prompt(fixture, sessionId, "/review working-tree --lens spec --concurrency 1")
+			expect(response.stopReason).not.toBe("TIMEOUT")
+			const expectedNotice = 'Review runs in "auto" mode (no mode was set; execution was granted for this change).'
+			await waitFor(
+				() =>
+					(fixture?.client.extNotifications ?? []).some(
+						({ params }) => (params as { message?: string }).message === expectedNotice,
+					),
+				(found) => found,
+			)
+		},
+		STARTUP_TIMEOUT_MS + 60_000,
+	)
+
+	it(
+		"announces plan and ignored execution flags to ACP clients",
+		async () => {
+			fixture = await startAcpFixture({
+				artifactName: "acp-review-command-ignored-option-notices",
+				responses: reviewResponseScripts(),
+				seedHome: (_homeDir, workDir) => seedReviewRepository(workDir),
+				extraArgs: ["--enable-experimental-features", "--plan", "--trust-change", "--allow-install"],
+			})
+			const sessionId = await newSession(fixture, fixture.workDir)
+			const response = await prompt(fixture, sessionId, "/review working-tree --lens spec --concurrency 1")
+			expect(response.stopReason).not.toBe("TIMEOUT")
+			await waitFor(
+				() => JSON.stringify(fixture?.client.extNotifications ?? []),
+				(notifications) =>
+					notifications.includes("Plan mode is on, so this is a static review") &&
+					notifications.includes("--trust-change was ignored because plan mode was explicitly requested.") &&
+					notifications.includes("--allow-install was ignored because this is a static review."),
+			)
+		},
+		STARTUP_TIMEOUT_MS + 60_000,
+	)
+
+	it(
+		"reports the yolo-only permission-mode failure to ACP clients",
+		async () => {
+			fixture = await startAcpFixture({
+				artifactName: "acp-review-command-permission-mode-required",
+				policy: { modes: { plan: false, default: false, auto: false, yolo: true } },
+				responses: [],
+				seedHome: (_homeDir, workDir) => seedReviewRepository(workDir),
+				extraArgs: ["--enable-experimental-features"],
+			})
+			const sessionId = await newSession(fixture, fixture.workDir)
+			const response = await prompt(fixture, sessionId, "/review working-tree --lens spec")
+			expect(response.stopReason).not.toBe("TIMEOUT")
+			await waitFor(
+				() => JSON.stringify(fixture?.client.extNotifications ?? []),
+				(notifications) =>
+					notifications.includes("Review failed: Review execution needs an explicitly chosen permission mode") &&
+					notifications.includes("Pass --yolo explicitly"),
+			)
+			expect(existsSync(join(fixture.workDir, ".kimchi", "review-output", "runs"))).toBe(false)
+		},
+		STARTUP_TIMEOUT_MS + 30_000,
 	)
 
 	it(

@@ -234,6 +234,32 @@ describe("review runner writer and worktree isolation", () => {
 		})
 	})
 
+	it("scopes implicit mode and install approval to the review worker and its worktree", async () => {
+		const target = await branchTarget(repo, join(sandbox, "review-context"))
+		let received: RunOptions | undefined
+		runner = await ReviewRunner.create({
+			ctx: createContext({ cwd: repo }),
+			pi: createExtensionApi().api,
+			target,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: true,
+			permissionMode: "auto",
+			allowInstall: true,
+			spawnAgent: async ({ options }): Promise<RunResult> => {
+				received = options
+				return completedRun("done")
+			},
+		})
+
+		await runner.spawnReviewer({ id: "spec", prompt: "spec" })
+
+		expect(received?.permissionMode).toEqual({ mode: "auto", source: "runtime", initiatedBy: "system" })
+		expect(received?.userApprovals).toHaveLength(1)
+		expect(received?.userApprovals?.[0]).toContain("explicitly approved dependency installation")
+		expect(received?.userApprovals?.[0]).toContain(received?.cwd)
+	})
+
 	it("gives each review role an explicit turn cap", async () => {
 		const target = await branchTarget(repo, join(sandbox, "review-context"))
 		const received: RunOptions[] = []

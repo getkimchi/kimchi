@@ -9,6 +9,8 @@ const runner = await ReviewRunner.create({
   ctx, pi, target, outputDir,
   concurrency: 2,
   execute: true, // command coordinator already resolved change trust
+  permissionMode: "auto", // optional implicit mode for review workers only
+  allowInstall: true, // optional review-scoped installation consent
   signal,
 })
 
@@ -30,11 +32,11 @@ await runner.cleanup()
 
 `execute` selects only the tool profile. It never approves commands, disables rules, or selects a special environment. Omitting it defaults to static/read-only.
 
-Every executing child receives the normal persona tools and standard worker permission gate: inherited session mode, allow/deny/hard-block rules, danger behavior, classifier, and parent prompt queue. Review project instructions, hooks, settings, skills, and extensions are not loaded from the reviewed head. All children use `inheritContext: false` and isolated project configuration.
+Every executing child receives the normal persona tools and standard worker permission gate: allow/deny/hard-block rules, danger behavior, classifier, and parent prompt queue. Explicit user modes remain inherited. An optional `permissionMode` instead fixes an implicit auto/default choice in that worker gate only, without changing or persisting the invoking session's mode. Optional `allowInstall` gives that gate a host-owned, worktree-scoped installation approval fact; the ordinary classifier must explicitly recognize the covered operation, and every independent check still applies. Without it, the permission path is unchanged. Review project instructions, hooks, settings, skills, and extensions are not loaded from the reviewed head. All children use `inheritContext: false` and isolated project configuration.
 
 - Lenses and follow-ups get ordinary Bash at their worktree cwd through `createCommandProcessLifecycleOperations(createLocalBashOperations(), { processGroup: "owned" })`.
 - The orchestrator gets the existing `bash-background` and `bash_control` extensions with the same lifecycle-wrapped backend. Session shutdown kills any commands it leaves running.
-- No child gets review-specific custom command tools, pre-approved setup/tests, an isolated HOME/cache map, an offline wrapper, or a coordinator-executed command.
+- No child gets review-specific custom command tools, pre-approved builds/tests, an isolated HOME/cache map, an offline wrapper, or a coordinator-executed command. Install consent is semantic classifier context, not command matching or a blanket setup/test approval.
 - Static children get `read`, `grep`, and `find` plus coordinator submission/panel tools. Bash and write/edit tools are absent. A static trust decision applies to orchestrator, all lenses, and all follow-ups.
 
 Coordinator-owned finding/summary/reply/reconciliation submissions and orchestrator panel tools register as read-only providers so Plan can write review output without running repository code.
