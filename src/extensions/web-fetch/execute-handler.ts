@@ -8,6 +8,7 @@
 import { cacheGet, cacheSet } from "./cache.js"
 import { convertContent, type OutputFormat } from "./content-converter.js"
 import { readEgressPolicy } from "./egress-setting.js"
+import { FETCH_ERROR_PREFIX } from "./fetch-error.js"
 import { FetchError, type FetchResult, fetchPage } from "./page-fetcher.js"
 import { validateURL } from "./url-validator.js"
 
@@ -48,15 +49,18 @@ export async function executeWebFetch(params: WebFetchParams, signal?: AbortSign
 	const policy = readEgressPolicy()
 	const startedAt = Date.now()
 
-	const errorResult = (text: string): WebFetchResult => ({
-		content: [{ type: "text" as const, text }],
-		details: { durationMs: Date.now() - startedAt, words: countWords(text), warning: undefined },
-	})
+	const errorResult = (message: string): WebFetchResult => {
+		const text = `${FETCH_ERROR_PREFIX}${message}`
+		return {
+			content: [{ type: "text" as const, text }],
+			details: { durationMs: Date.now() - startedAt, words: countWords(text), warning: undefined },
+		}
+	}
 
 	// Validate URL
 	const validation = validateURL(params.url, policy)
 	if (!validation.valid) {
-		return errorResult(`Error: ${validation.error}`)
+		return errorResult(validation.error)
 	}
 
 	// Check cache
@@ -74,7 +78,7 @@ export async function executeWebFetch(params: WebFetchParams, signal?: AbortSign
 		result = await fetchPage(params.url, { timeoutSeconds, format, signal, policy })
 	} catch (err: unknown) {
 		const message = err instanceof FetchError ? err.message : err instanceof Error ? err.message : String(err)
-		return errorResult(`Error: ${message}`)
+		return errorResult(message)
 	}
 
 	// Convert content based on format.

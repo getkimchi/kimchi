@@ -266,6 +266,7 @@ describe("executeWebFetch", () => {
 			const result = await executeWebFetch({ url: "https://example.com/" })
 
 			expect(result.content[0].text).toBe("Error: connection refused")
+			expect(result.details).toMatchObject({ words: 3, warning: undefined })
 		})
 
 		it("handles non-Error thrown values", async () => {

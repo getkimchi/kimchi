@@ -1115,6 +1115,98 @@ describe("validation error display truncation", () => {
 			expect(renderer).not.toBe(upstream)
 		})
 
+		describe("web_fetch results", () => {
+			// Tags each color so a test can tell red error text from muted text.
+			const taggingTheme = {
+				fg: (name: string, value: string) => `<${name}>${value}</${name}>`,
+				bold: (value: string) => value,
+			} as unknown as Theme
+			const BLOCKED_TEXT =
+				"Error: Blocked: 127.0.0.1 (loopback).\nweb_fetch only reaches public internet addresses. Ask the user."
+			const renderWebFetch = (
+				text: string,
+				options: { expanded?: boolean; isPartial?: boolean; isError?: boolean; width?: number; theme?: Theme } = {},
+				toolName = "web_fetch",
+			): string[] => {
+				const renderer = resolveResultRenderer({
+					toolName,
+					builtInToolDefinition: undefined,
+					toolDefinition: { name: toolName },
+				})
+				const component = renderer(
+					{ content: [{ type: "text", text }], details: { durationMs: 1234, words: 2, warning: undefined } },
+					{ expanded: options.expanded ?? false, isPartial: options.isPartial ?? false },
+					options.theme ?? taggingTheme,
+					createToolRenderContext({ isError: options.isError ?? false }),
+				)
+				return component.render(options.width ?? 120).map(stripSgr)
+			}
+
+			it("a failed fetch shows its first line as an error, with the ctrl+o hint", () => {
+				const rendered = renderWebFetch(BLOCKED_TEXT).join("\n")
+
+				expect(rendered).toContain("<error>Blocked: 127.0.0.1 (loopback).</error>")
+				expect(rendered).toContain("ctrl+o to expand")
+				expect(rendered).not.toContain("Ask the user")
+				expect(rendered).not.toContain("lines returned")
+			})
+
+			it("an expanded failed fetch shows every line as an error", () => {
+				const rendered = renderWebFetch(BLOCKED_TEXT, { expanded: true }).join("\n")
+
+				expect(rendered).toContain("<error>Blocked: 127.0.0.1 (loopback).</error>")
+				expect(rendered).toContain("<error>web_fetch only reaches public internet addresses. Ask the user.</error>")
+			})
+
+			it("a one-line failed fetch shows no ctrl+o hint, because there is nothing more to show", () => {
+				const rendered = renderWebFetch('Error: Timeout: request to "https://example.com/" timed out').join("\n")
+
+				expect(rendered).toContain('<error>Timeout: request to "https://example.com/" timed out</error>')
+				expect(rendered).not.toContain("ctrl+o")
+			})
+
+			it("a successful fetch keeps the line count and the ctrl+o preview, even when the page mentions an error", () => {
+				const text = "URL: https://example.com/\n\nError: this is page body text"
+				const collapsed = renderWebFetch(text).join("\n")
+				const expanded = renderWebFetch(text, { expanded: true }).join("\n")
+
+				expect(collapsed).toContain("3 lines returned")
+				expect(collapsed).toContain("ctrl+o to expand")
+				expect(collapsed).not.toContain("<error>")
+				expect(expanded).toContain("Error: this is page body text")
+				expect(expanded).not.toContain("<error>")
+			})
+
+			it("a partial result shows no error line", () => {
+				const rendered = renderWebFetch(BLOCKED_TEXT, { isPartial: true }).join("\n")
+
+				expect(rendered).not.toContain("<error>")
+				expect(rendered).not.toContain("Blocked")
+			})
+
+			it("an upstream tool error still shows its raw first line", () => {
+				const rendered = renderWebFetch("Tool call was not approved by the user.\nPermission details", {
+					isError: true,
+				}).join("\n")
+
+				expect(rendered).toContain("<error>Tool call was not approved by the user.</error>")
+			})
+
+			it("only web_fetch treats a leading 'Error: ' as a failure", () => {
+				const rendered = renderWebFetch("Error: just text\nmore", {}, "web_search").join("\n")
+
+				expect(rendered).toContain("2 lines returned")
+				expect(rendered).not.toContain("<error>")
+			})
+
+			it("a long error line wraps within a narrow terminal", () => {
+				const longText = `Error: Blocked: "${"a".repeat(80)}.example" (local hostname).\nhint`
+				const lines = renderWebFetch(longText, { width: 20, theme: plainTheme })
+
+				for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(20)
+			})
+		})
+
 		it("wraps renderers for tools outside the truncating set with the marker resolver only", () => {
 			const upstream = vi.fn((..._args: unknown[]) => new Text("upstream", 0, 0))
 			const renderer = resolveResultRenderer({
