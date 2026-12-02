@@ -552,6 +552,82 @@ describe("egress proxy release while a request is in flight", () => {
 	})
 })
 
+describe("egress proxy truncated upstream responses", () => {
+	// Sends a proxied GET to http://public.test/truncated and resolves when the client
+	// response closes, errors, or aborts — without waiting for a full body.
+	function awaitClientClose(registration: Pick<EgressProxyRegistration, "username" | "password">): Promise<void> {
+		return new Promise<void>((resolve) => {
+			const req = http.request(
+				{
+					host: "127.0.0.1",
+					port: proxy.port,
+					method: "GET",
+					path: "http://public.test/truncated",
+					headers: { "Proxy-Authorization": authorizationFor(registration) },
+					agent: false,
+				},
+				(res) => {
+					res.once("close", resolve)
+					res.once("aborted", resolve)
+					res.resume()
+				},
+			)
+			req.once("error", () => resolve())
+			req.end()
+		})
+	}
+
+	it("plain HTTP: an upstream FIN after a short fixed-length body ends the client response", async () => {
+		publicHandler = (_request, response) => {
+			response.writeHead(200, { "Content-Length": "100" })
+			response.write("short", () => {
+				response.socket?.destroy()
+			})
+		}
+
+		const registration = proxy.register(PUBLIC_ONLY)
+
+		await Promise.race([
+			awaitClientClose(registration),
+			new Promise<void>((_resolve, reject) =>
+				setTimeout(() => reject(new Error("client response not closed within 2000 ms")), 2000),
+			),
+		])
+
+		// The registration's credentials must still work after truncation.
+		publicHandler = (_request, response) => response.end("ok")
+		const followUp = await proxyRequest("http://public.test/follow-up", {}, registration)
+		expect(followUp.status).toBe(200)
+
+		registration.release()
+	})
+
+	it("plain HTTP: an upstream RST after a short fixed-length body ends the client response", async () => {
+		publicHandler = (_request, response) => {
+			response.writeHead(200, { "Content-Length": "100" })
+			response.write("short", () => {
+				response.socket?.resetAndDestroy()
+			})
+		}
+
+		const registration = proxy.register(PUBLIC_ONLY)
+
+		await Promise.race([
+			awaitClientClose(registration),
+			new Promise<void>((_resolve, reject) =>
+				setTimeout(() => reject(new Error("client response not closed within 2000 ms")), 2000),
+			),
+		])
+
+		// The registration's credentials must still work after truncation.
+		publicHandler = (_request, response) => response.end("ok")
+		const followUp = await proxyRequest("http://public.test/follow-up", {}, registration)
+		expect(followUp.status).toBe(200)
+
+		registration.release()
+	})
+})
+
 describe("egress proxy cancels pending dials", () => {
 	const BLACKHOLE = "93.184.215.99"
 	let hung: net.Socket[]

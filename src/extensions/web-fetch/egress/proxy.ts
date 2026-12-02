@@ -300,6 +300,11 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 			(upstreamResponse) => {
 				const headers = withoutHopByHopHeaders(upstreamResponse.headers)
 				response.writeHead(upstreamResponse.statusCode ?? 502, upstreamResponse.statusMessage, headers)
+				// pipe() does not forward source errors, and the client request does not emit
+				// error once a response exists. Destroy the client response so it does not
+				// hang half-open when the upstream body is cut short.
+				upstreamResponse.once("aborted", () => response.destroy())
+				upstreamResponse.once("error", () => response.destroy())
 				upstreamResponse.pipe(response)
 			},
 		)
