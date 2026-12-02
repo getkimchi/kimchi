@@ -159,7 +159,6 @@ describe("review prompts", () => {
 			"Report failing scoped tests as failing without base reruns",
 			"no attribution, no base run, and no follow-up for them",
 			"Never call a failure pre-existing without observing that same failure on base",
-			"do not copy, symlink, or point at another checkout's dependencies",
 			"every area of the diff that has tests",
 			"File each such environment gap once at the coordinator",
 			"when an available alternative fully covered the needed check",
@@ -174,6 +173,38 @@ describe("review prompts", () => {
 		]) {
 			expect(prompt).toContain(expected)
 		}
+	})
+
+	it("keeps dependency isolation unconditional and limits installation to the assigned worktree", () => {
+		const worktree = { path: "/fixture/spec", scratchDir: "/fixture/spec-scratch" }
+		const lensPrompt = reviewerPrompt(
+			target,
+			{ id: "spec", focus: "Spec and correctness." },
+			true,
+			worktree,
+			undefined,
+			undefined,
+		)
+		const prompts = [
+			buildReviewOrchestratorPrompt({ target, execute: true, worktrees: [] }),
+			lensPrompt,
+			followUpPrompt(target, "Verify one finding.", true, worktree, undefined, undefined),
+		]
+		for (const prompt of prompts) {
+			for (const expected of [
+				"If your assigned worktree lacks the required matching environment, never copy, symlink, reuse, or redirect resolution to another checkout's dependencies, explicitly or through resolver configuration such as aliases or path variables",
+				"never fabricate a missing dependency or alter module resolution to make a project check run",
+				"Install consent decides only the remedy: if installation is allowed, install inside your assigned worktree only; otherwise use dependency-independent checks and record the limitation once",
+				"Test doubles are fine for deliberate unit isolation, never as a substitute for an unavailable pinned environment; report results obtained that way as simulated, not as a real suite run",
+			]) {
+				expect(prompt).toContain(expected)
+			}
+			expect(prompt).not.toContain("When installing dependencies is not allowed or is blocked")
+		}
+		expect(lensPrompt).toContain(
+			"When installation is allowed, install required matching dependencies inside your assigned worktree; otherwise report environment gaps rather than troubleshooting a full suite.",
+		)
+		expect(lensPrompt).not.toContain("installing competing dependencies")
 	})
 
 	it("omits background-check pacing and failure attribution from static prompts", () => {
@@ -228,7 +259,6 @@ describe("review prompts", () => {
 			expect(prompt).toContain('"artifacts": [')
 			expect(prompt).toContain("fixture/shared")
 			expect(prompt).toContain("run focused check")
-			expect(prompt).toContain("do not copy, symlink, or point at another checkout's dependencies")
 			expect(prompt).toContain("if an alternative fully covered the check, do not file a gap")
 			expect(prompt).toContain("Report failing scoped tests as failing; no base rerun is needed")
 			expect(prompt).toContain("cite the callee's file:line in explanation")
