@@ -43,6 +43,12 @@
 		<label class="opt"><input type="radio" name="startLocation" value="remote"><span>In a Remote Workspace</span><small>Remote is my default. Starts in the workspace below.</small></label>
 	</fieldset>
 
+	<fieldset id="account">
+		<legend>Workspaces in this account</legend>
+		<label class="opt"><input type="radio" name="accountWorkspaces" value="some"><span>I have workspaces</span><small>Starting Remote lets me reuse one.</small></label>
+		<label class="opt"><input type="radio" name="accountWorkspaces" value="none"><span>None yet</span><small>New to Remote: starting Remote goes to console setup. Switch back to simulate returning from it.</small></label>
+	</fieldset>
+
 	<fieldset id="workspace">
 		<legend>Default workspace</legend>
 		<div id="workspaces"></div>
@@ -57,6 +63,7 @@
 		<p><code>kimchi</code> start a new session with the saved defaults</p>
 		<p><code>kimchi --remote</code> browse ongoing sessions</p>
 		<p><code>kimchi --local</code> start locally once, keeping the saved default</p>
+		<p><code>/remote</code> inside a local session: start a Remote Workspace session</p>
 	</div>
 	<p class="status" id="status" role="status"></p>
 </aside>
@@ -76,6 +83,7 @@
 	const workspacesEl = document.getElementById("workspaces");
 	const statusEl = document.getElementById("status");
 	let state = { startLocation: "ask", defaultWorkspace: undefined };
+	let account = { workspaces: "some" };
 	let saving = false;
 
 	for (const workspace of WORKSPACES) {
@@ -90,6 +98,7 @@
 
 	function render() {
 		for (const input of document.querySelectorAll('input[name="startLocation"]')) input.checked = input.value === state.startLocation;
+		for (const input of document.querySelectorAll('input[name="accountWorkspaces"]')) input.checked = input.value === account.workspaces;
 		const selected = state.defaultWorkspace?.workspaceName;
 		for (const input of workspacesEl.querySelectorAll("input")) {
 			input.checked = input.value === selected;
@@ -132,6 +141,19 @@
 		const { workspaceName, templateName } = WORKSPACES.find((workspace) => workspace.workspaceName === event.target.value);
 		save({ startLocation: "remote", defaultWorkspace: { workspaceName, templateName, pinned: true } });
 	});
+	document.getElementById("account").addEventListener("change", async (event) => {
+		try {
+			account = await (await fetch("/api/account", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ workspaces: event.target.value }),
+			})).json();
+			statusEl.textContent = account.workspaces === "none" ? "Account now has no workspaces." : "Account now has workspaces.";
+		} catch {
+			statusEl.textContent = "Could not save. Is the host server still running?";
+		}
+		render();
+	});
 	document.getElementById("reset").addEventListener("click", () => save({ startLocation: "ask", defaultWorkspace: undefined }));
 
 	// Live view: Kimchi in the terminal writes this same file when you choose Local/Remote or pin a workspace.
@@ -146,6 +168,7 @@
 			}
 		} catch {}
 	}
+	fetch("/api/account", { cache: "no-store" }).then((r) => r.json()).then((next) => { account = next; render(); }).catch(() => {});
 	poll().then(render);
 	setInterval(poll, 1000);
 	document.getElementById("terminal").addEventListener("load", (event) => event.target.contentWindow?.focus());

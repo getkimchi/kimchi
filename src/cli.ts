@@ -174,6 +174,7 @@ import questionnaireExtension from "./extensions/questionnaire/index.js"
 import rateLimitNoticeExtension from "./extensions/rate-limit-notice.js"
 import refusedTurnsExtension, { applyRefusalNoticeRenderingPatch } from "./extensions/refused-turns.js"
 import remoteRunExtension from "./extensions/remote-run/index.js"
+import remoteWorkspaceCommandExtension from "./extensions/remote-workspace-command.js"
 import {
 	clearRemoteWorkspaceBrowserRequested,
 	readRemoteWorkspaceBrowserRequested,
@@ -1217,6 +1218,7 @@ async function cliMain(): Promise<void> {
 				bugReportDestinationExtension,
 				tagsExtension,
 				teleportExtension,
+				remoteWorkspaceCommandExtension,
 				...enabledExtensionFactories([
 					{ id: "extensions.remote-run", factory: remoteRunExtension },
 					{ id: "extensions.pr-watch", factory: prWatchExtension },

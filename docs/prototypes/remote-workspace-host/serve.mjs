@@ -5,7 +5,8 @@
 //
 // What runs:
 //   - a REAL bash shell in a PTY, served by ttyd (xterm.js in the browser) with `kimchi` on PATH;
-//   - a sandbox preferences file that this shell's kimchi reads/writes (KIMCHI_REMOTE_PROTOTYPE_PREFS),
+//   - a sandbox preferences file that this shell's kimchi reads/writes (KIMCHI_REMOTE_PROTOTYPE_PREFS)
+//     and a mock-account file saying whether the user has any Remote Workspace yet (KIMCHI_REMOTE_PROTOTYPE_ACCOUNT),
 //     so your real ~/.config/kimchi preferences are never touched;
 //   - the sidebar page, which edits that same file through /api/preferences (live, both directions).
 //
@@ -36,6 +37,7 @@ if (!existsSync(binary)) {
 const sandbox = mkdtempSync(join(tmpdir(), "kimchi-host-"))
 chmodSync(sandbox, 0o700)
 const prefsFile = join(sandbox, "preferences.json")
+const accountFile = join(sandbox, "account.json")
 const socketPath = join(sandbox, "term.sock")
 const binDir = join(sandbox, "bin")
 mkdirSync(binDir)
@@ -86,11 +88,44 @@ function writePreferences(next) {
 }
 writePreferences({ startLocation: "ask" })
 
+// ---- mock account: does this user already have a Remote Workspace? (read by kimchi via KIMCHI_REMOTE_PROTOTYPE_ACCOUNT) ----
+function readAccount() {
+	try {
+		return { workspaces: JSON.parse(readFileSync(accountFile, "utf8")).workspaces === "none" ? "none" : "some" }
+	} catch {
+		return { workspaces: "some" }
+	}
+}
+function writeAccount(next) {
+	const clean = { workspaces: next?.workspaces === "none" ? "none" : "some" }
+	writeFileSync(`${accountFile}.tmp`, `${JSON.stringify(clean)}\n`, { mode: 0o600 })
+	renameSync(`${accountFile}.tmp`, accountFile)
+	return clean
+}
+writeAccount({ workspaces: "some" })
+
 // ---- the terminal: a real shell behind ttyd on a private Unix socket ----
 const ttyd = spawn(
 	"ttyd",
-	["--interface", socketPath, "--writable", "--check-origin", "--base-path", "/term", "--cwd", root, "bash", "--noprofile", "--rcfile", join(sandbox, "bashrc"), "-i"],
-	{ stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, KIMCHI_REMOTE_PROTOTYPE_PREFS: prefsFile } },
+	[
+		"--interface",
+		socketPath,
+		"--writable",
+		"--check-origin",
+		"--base-path",
+		"/term",
+		"--cwd",
+		root,
+		"bash",
+		"--noprofile",
+		"--rcfile",
+		join(sandbox, "bashrc"),
+		"-i",
+	],
+	{
+		stdio: ["ignore", "ignore", "inherit"],
+		env: { ...process.env, KIMCHI_REMOTE_PROTOTYPE_PREFS: prefsFile, KIMCHI_REMOTE_PROTOTYPE_ACCOUNT: accountFile },
+	},
 )
 ttyd.on("error", (error) => {
 	console.error(`Could not start ttyd (${error.message}). Install it first: brew install ttyd`)
@@ -130,15 +165,20 @@ const server = createServer(async (request, response) => {
 		response.end(readFileSync(resolve(here, "index.html")))
 		return
 	}
-	if (path === "/api/preferences") {
+	const resource = {
+		"/api/preferences": [readPreferences, writePreferences],
+		"/api/account": [readAccount, writeAccount],
+	}[path]
+	if (resource) {
+		const [read, write] = resource
 		if (request.method === "GET") {
 			response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })
-			response.end(JSON.stringify(readPreferences()))
+			response.end(JSON.stringify(read()))
 			return
 		}
 		if (request.method === "POST" && request.headers["content-type"]?.startsWith("application/json")) {
 			try {
-				const saved = writePreferences(JSON.parse(await readBody(request)))
+				const saved = write(JSON.parse(await readBody(request)))
 				response.writeHead(200, { "content-type": "application/json" })
 				response.end(JSON.stringify(saved))
 			} catch {

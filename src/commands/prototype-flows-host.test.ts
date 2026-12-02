@@ -18,5 +18,6 @@ describe("browser host page", () => {
 		const server = readFileSync(resolve(host, "serve.mjs"), "utf8")
 		expect(server).toContain("KIMCHI_REMOTE_PROTOTYPE_PREFS")
 		expect(server).toContain("--check-origin")
+		expect(server).toContain("KIMCHI_REMOTE_PROTOTYPE_ACCOUNT")
 	})
 })

@@ -1,4 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { ACCOUNT_PATH_ENV } from "../extensions/remote-workspace-prototype-account.js"
 import {
 	clearRemoteWorkspacePresentation,
 	readRemoteWorkspacePresentation,
@@ -30,5 +34,27 @@ describe("start a remote session", () => {
 		})
 		expect(code).toBe(130)
 		expect(readRemoteWorkspacePresentation()).toBeUndefined()
+	})
+
+	describe("when the account has no workspaces yet", () => {
+		let dir: string
+		beforeEach(() => {
+			dir = mkdtempSync(join(tmpdir(), "account-"))
+			writeFileSync(join(dir, "account.json"), JSON.stringify({ workspaces: "none" }))
+			vi.stubEnv(ACCOUNT_PATH_ENV, join(dir, "account.json"))
+			vi.mocked(runNewWorkspace).mockClear()
+		})
+		afterEach(() => {
+			vi.unstubAllEnvs()
+			rmSync(dir, { recursive: true, force: true })
+		})
+
+		it("skips the workspace chooser and goes straight to console setup", async () => {
+			const chooseWorkspace = vi.fn(async () => 0)
+			await runStartRemoteWorkspacePrototype("/repo/project", { chooseWorkspace })
+			expect(chooseWorkspace).not.toHaveBeenCalled()
+			expect(runNewWorkspace).toHaveBeenCalledWith("/repo/project")
+			expect(readRemoteWorkspacePresentation()).toBeUndefined()
+		})
 	})
 })

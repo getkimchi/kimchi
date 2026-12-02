@@ -91,6 +91,7 @@ describe("LogoHeader", () => {
 		expect(rightText).toContain("Remote Workspaces:")
 		expect(rightText).toContain("isolated cloud workspaces")
 		expect(rightText).toContain("close your laptop")
+		expect(rightText).toContain("/remote")
 		expect(rightText).toContain("team template")
 		expect(rightText).toContain("network access")
 
