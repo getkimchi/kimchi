@@ -80,8 +80,8 @@ export async function waitForEscalatedInput(
 }
 
 /**
- * Treat a selector as withdrawn without aborting or hiding it. A later mode
- * change must not make that stale selector clear the new dialog's slot.
+ * Report once when another dialog needs the screen while this one is open.
+ * The caller closes its own dialog.
  */
 export function watchEscalatedDialog(
 	ctx: ExtensionContext,
@@ -246,12 +246,9 @@ export function createEscalatedTerminalInteraction(
 						watchEscalatedDialog(
 							ctx,
 							() => {
-								// Never forward later request aborts into this displaced
-								// selector or text box. Only a displaced selector must be
-								// closed to leave Pi 1.6's extension dialog stack and release
-								// its pending promise. Feedback keeps its non-abort settlement.
+								// The prompt closes its displaced dialog itself; the request
+								// goes on and must not reach it any more.
 								detachParentAbort()
-								if (phase === "selector") selectionController.abort()
 								onWithdraw()
 							},
 							hasForeignDialog,

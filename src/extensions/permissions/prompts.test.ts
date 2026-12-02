@@ -125,7 +125,7 @@ describe("promptForApproval — withWorkingHidden", () => {
 	})
 
 	it("settles without the selector when another dialog takes its place", async () => {
-		// The displaced selector never resolves. The prompt must still return,
+		// The selector does not resolve by itself. The prompt must still return,
 		// and must not hold the working animation paused or touch the indicator
 		// that now belongs to the other dialog.
 		const ctx = fakeCtx()
@@ -148,7 +148,8 @@ describe("promptForApproval — withWorkingHidden", () => {
 			withdraw?.()
 
 			expect(await pending).toEqual({ kind: "aborted" })
-			expect(ctx.ui.select.mock.calls[0]?.[2]?.signal?.aborted).toBe(false)
+			// Pi keeps a covered selector in its dialog stack until it is closed.
+			expect(ctx.ui.select.mock.calls[0]?.[2]?.signal?.aborted).toBe(true)
 			expect(controller.pause).toHaveBeenCalledTimes(1)
 			expect(controller.resume).toHaveBeenCalledTimes(1)
 			expect(ctx.ui.setWorkingVisible).toHaveBeenCalledTimes(1)
@@ -193,7 +194,7 @@ describe("promptForApproval — withWorkingHidden", () => {
 		it("settles as a plain denial when another dialog takes its place", async () => {
 			const ctx = fakeCtx()
 			ctx.ui.select = vi.fn(async () => DENY)
-			// The displaced text box never settles.
+			// Settles only through the withdrawal, not by itself.
 			ctx.ui.input = vi.fn(() => new Promise<string | undefined>(() => {}))
 			const controller = { pause: vi.fn(), resume: vi.fn(), stop: vi.fn() }
 			__setWorkingAnimatorForTest(controller)
@@ -220,10 +221,10 @@ describe("promptForApproval — withWorkingHidden", () => {
 				expect(controller.resume).toHaveBeenCalledTimes(2)
 				expect(ctx.ui.setWorkingVisible).toHaveBeenLastCalledWith(false)
 
-				// A later abort of the request must not reach the text box: by now
-				// another dialog is on screen in its place.
-				request.abort()
-				expect(ctx.ui.input.mock.calls[0]?.[2]?.signal?.aborted).toBe(false)
+				// Pi keeps a covered text box in its dialog stack until it is closed.
+				expect(ctx.ui.input.mock.calls[0]?.[2]?.signal?.aborted).toBe(true)
+				// Closing the box leaves the request itself alone.
+				expect(request.signal.aborted).toBe(false)
 			} finally {
 				__setWorkingAnimatorForTest(undefined)
 			}

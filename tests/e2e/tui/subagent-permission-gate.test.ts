@@ -22,6 +22,7 @@ const CLASSIFIER_MODEL = {
 }
 const MODELS = [MAIN_MODEL, CLASSIFIER_MODEL]
 const ALLOW_PROMPT = "Allow the assistant to run this?"
+const FEEDBACK_PROMPT = "Tell the assistant what to do differently:"
 const WAITING_STATUS = "its prompt opens when the input is empty"
 const SUBAGENT_PROMPT_HEADER = "Subagent General-Purpose — write output file wants to run:"
 const WRITE_ARGS = JSON.stringify({ path: "output.txt", content: "hello world" })
@@ -444,6 +445,84 @@ test("a questionnaire opened after the subagent prompt stays answerable", async 
 			await waitForText(terminal, "CHILD-QUESTION-AFTER-PROMPT-APPROVED", { timeoutMs: STREAM_TIMEOUT_MS })
 			expect(existsSync(join(fixture.workDir, "output.txt"))).toBe(true)
 			trace.step("the selector returns and its first choice approves the write")
+		},
+	)
+})
+
+test("a feedback box replaced by a questionnaire does not come back after it", async ({ terminal }) => {
+	let releaseParentQuestion: (() => void) | undefined
+	const parentQuestionHold = new Promise<void>((resolve) => {
+		releaseParentQuestion = resolve
+	})
+	const questionnaireArgs = JSON.stringify({
+		header: "One question",
+		questions: [
+			{
+				id: "color",
+				type: "single",
+				prompt: "Pick a color",
+				options: [
+					{ id: "alpha", label: "Alpha" },
+					{ id: "beta", label: "Beta" },
+				],
+			},
+		],
+	})
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "subagent-feedback-displaced",
+			providerId: "kimchi-dev",
+			models: MODELS,
+			extraArgs: ["--auto"],
+			responses: [
+				{ stream: ["Delegating in background."], toolCalls: [agentCall(true)] },
+				{
+					forSubagent: true,
+					stream: ["I'll create the file."],
+					toolCalls: [{ function: { name: "write", arguments: WRITE_ARGS } }],
+				},
+				{
+					holdUntil: parentQuestionHold,
+					toolCalls: [{ function: { name: "questionnaire", arguments: questionnaireArgs } }],
+				},
+				{
+					match: (request) => isClassifierRequest(request.body),
+					stream: [
+						'{"verdict":"requires-confirmation","reason":"The worker cannot ask for approval","riskScore":"high"}',
+					],
+				},
+				{ stream: ["CHILD-WRITE-DENIED"], forSubagent: true },
+				{ stream: ["PARENT-QUESTION-AFTER-FEEDBACK-ANSWERED"] },
+				{ stream: ["EDITOR-STILL-WORKS"] },
+			],
+		},
+		async (fixture, trace) => {
+			terminal.submit("Start a background subagent to create output.txt")
+			await waitForText(terminal, ALLOW_PROMPT, { timeoutMs: STREAM_TIMEOUT_MS })
+			// Past the opening guard, which swallows keys.
+			await new Promise((resolve) => setTimeout(resolve, 500))
+			for (let presses = 0; presses < 6 && !/[→❯>›]\s*\d+\. No — tell/.test(viewText(terminal)); presses++) {
+				terminal.keyDown()
+				await new Promise((resolve) => setTimeout(resolve, 150))
+			}
+			terminal.submit("")
+			await waitForText(terminal, FEEDBACK_PROMPT, { timeoutMs: STREAM_TIMEOUT_MS, full: false })
+			trace.step("No was chosen and the feedback box is open")
+
+			if (!releaseParentQuestion) throw new Error("parent question release was not initialized")
+			releaseParentQuestion()
+			await waitForText(terminal, "Pick a color", { timeoutMs: STREAM_TIMEOUT_MS, full: false })
+			await new Promise((resolve) => setTimeout(resolve, 250))
+			terminal.submit("")
+			await waitForText(terminal, "PARENT-QUESTION-AFTER-FEEDBACK-ANSWERED", { timeoutMs: STREAM_TIMEOUT_MS })
+			trace.step("the questionnaire that took the box's place is answered")
+
+			expect(viewText(terminal)).not.toContain(FEEDBACK_PROMPT)
+			expect(existsSync(join(fixture.workDir, "output.txt"))).toBe(false)
+			terminal.submit("is the editor usable")
+			await waitForText(terminal, "EDITOR-STILL-WORKS", { timeoutMs: STREAM_TIMEOUT_MS })
+			trace.step("the answered box stays closed and the editor takes input")
 		},
 	)
 })
