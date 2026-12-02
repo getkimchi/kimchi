@@ -44,3 +44,19 @@ describe("rg flags after --", () => {
 		expect(isReadOnlyBashCommand(command)).toBe(true)
 	})
 })
+
+describe("rg value options", () => {
+	it.each([
+		"rg -e -foo f",
+		"rg -g '!*.lock' foo",
+		"rg -A 3 foo",
+		"rg --type ts foo",
+		"rg -m1 foo",
+		// Real rg takes --pre=x as the pattern, so this passes only if -e takes a value.
+		"rg -e --pre=x f",
+		// Hidden alias of --max-depth; rg rejects --pre=x as a depth.
+		"rg --maxdepth --pre=x f",
+	])("allows %s", (command) => {
+		expect(isReadOnlyBashCommand(command)).toBe(true)
+	})
+})
