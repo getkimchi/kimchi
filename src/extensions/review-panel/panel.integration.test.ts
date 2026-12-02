@@ -1,0 +1,1209 @@
+import { execFileSync } from "node:child_process"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import {
+	type Api,
+	type AssistantMessage,
+	createAssistantMessageEventStream,
+	type Model,
+	type ToolCall,
+	type TranscriptContext,
+} from "@earendil-works/pi-ai"
+import { type AgentSession, CURRENT_SESSION_VERSION, ModelRuntime } from "@earendil-works/pi-coding-agent"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { createContext } from "../__mocks__/context.js"
+import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { runAgent } from "../agents/manager/agent-runner.js"
+import { registerAgents } from "../agents/personas/agent-types.js"
+import { DEFAULT_CONFIG } from "../permissions/constants.js"
+import { registerPermissionPolicySource } from "../permissions/policy-source-registry.js"
+import { parseReviewTargetArgs } from "../review-targets/parser.js"
+import { resolveReviewTarget } from "../review-targets/resolve.js"
+import type { ExplicitReviewRequest, ResolvedReviewTarget } from "../review-targets/types.js"
+import { readReviewOrchestrationState, readReviewSetupState } from "./orchestration-state.js"
+import { readReviewAgentMetrics, reviewPanelPaths } from "./output.js"
+import { runReviewPanel, wrapUpReviewPanel } from "./panel.js"
+import { ReviewPanelStateStore } from "./state.js"
+import type { RunReviewPanelOptions } from "./types.js"
+
+vi.mock("../env.js", () => ({ detectEnv: vi.fn().mockResolvedValue({ os: "linux", shell: "bash" }) }))
+vi.mock("../agents/prompt/prompts.js", () => ({
+	buildAgentPrompt: vi.fn().mockReturnValue("System prompt text"),
+	formatTokenBudget: vi.fn().mockImplementation((n: number) => String(n)),
+}))
+vi.mock("../agents/prompt/skill-loader.js", () => ({
+	listAvailableSkillNames: vi.fn().mockReturnValue([]),
+	preloadSkills: vi.fn().mockReturnValue([]),
+}))
+vi.mock("../agents/prompt/brief-skill-loader.js", () => ({
+	scanBriefSkills: vi.fn().mockResolvedValue({ available: [], matched: [] }),
+	renderBriefSkillBlock: vi.fn().mockReturnValue(""),
+}))
+vi.mock("../agents/prompt/context.js", () => ({
+	buildParentContext: vi.fn().mockReturnValue(undefined),
+	extractText: vi.fn().mockImplementation((content: unknown) => (typeof content === "string" ? content : "")),
+}))
+vi.mock("../memory/memory.js", () => ({
+	buildMemoryBlock: vi.fn().mockReturnValue(""),
+	buildReadOnlyMemoryBlock: vi.fn().mockReturnValue(""),
+}))
+vi.mock("../prompt-construction/context-files.js", () => ({ loadProjectContextFiles: vi.fn().mockReturnValue([]) }))
+vi.mock("../telemetry/index.js", () => ({ default: vi.fn().mockReturnValue(() => {}) }))
+vi.mock("../../config.js", () => ({
+	readTelemetryConfig: vi.fn().mockReturnValue({ enabled: false }),
+	resolveEndpoints: vi.fn(() => ({ platformApiUrl: "https://policy.test" })),
+	loadConfig: vi.fn(() => ({})),
+}))
+vi.mock("../orchestration/model-registry/guidelines/guidelines-resolver.js", () => ({
+	buildRoleGuidelinesSection: vi.fn().mockReturnValue(""),
+}))
+vi.mock("../auto-model/index.js", () => ({ createAutoModelRoutingExtension: vi.fn(() => () => {}) }))
+vi.mock("./resources.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./resources.js")>()),
+	readReviewResources: vi.fn().mockReturnValue({ cpus: 8, memoryBytes: 16 * 1024 ** 3 }),
+}))
+
+const model: Model<Api> = {
+	id: "panel-scripted",
+	name: "Panel Scripted",
+	api: "openai-completions",
+	provider: "panel-scripted-provider",
+	baseUrl: "http://localhost",
+	reasoning: false,
+	input: ["text"],
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+	contextWindow: 200_000,
+	maxTokens: 8192,
+}
+
+interface ScriptTurn {
+	text?: string
+	toolCalls?: Array<{ name: string; arguments: ToolCall["arguments"] }>
+	delayMs?: number
+}
+interface ScriptCall {
+	agent: string
+	turn: number
+	context: TranscriptContext
+}
+type PanelScript = (call: ScriptCall) => ScriptTurn | Promise<ScriptTurn>
+type CandidateFinding = ReturnType<typeof panelFinding> & { id: string }
+
+function baseMessage(): AssistantMessage {
+	return {
+		role: "assistant",
+		api: model.api,
+		provider: model.provider,
+		model: model.id,
+		content: [],
+		usage: {
+			input: 1,
+			output: 1,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 2,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason: "stop",
+		timestamp: Date.now(),
+	}
+}
+
+function pushResponse(
+	stream: ReturnType<typeof createAssistantMessageEventStream>,
+	turn: ScriptTurn,
+	aborted: boolean,
+): void {
+	const partial = baseMessage()
+	stream.push({ type: "start", partial })
+	if (aborted) {
+		stream.push({
+			type: "error",
+			reason: "aborted",
+			error: { ...partial, stopReason: "aborted", errorMessage: "script cancelled" } as AssistantMessage,
+		})
+		return
+	}
+	const content: AssistantMessage["content"] = []
+	let contentIndex = 0
+	if (turn.text) {
+		stream.push({ type: "text_start", contentIndex, partial })
+		const withText = { ...partial, content: [{ type: "text" as const, text: turn.text }] }
+		stream.push({ type: "text_delta", contentIndex, delta: turn.text, partial: withText })
+		stream.push({ type: "text_end", contentIndex, content: turn.text, partial: withText })
+		content.push({ type: "text", text: turn.text })
+		contentIndex += 1
+	}
+	for (const call of turn.toolCalls ?? []) {
+		const toolCall = {
+			type: "toolCall" as const,
+			id: `script-call-${contentIndex}-${call.name}`,
+			name: call.name,
+			arguments: call.arguments,
+		}
+		stream.push({ type: "toolcall_start", contentIndex, partial })
+		stream.push({ type: "toolcall_end", contentIndex, toolCall, partial: { ...partial, content: [toolCall] } })
+		content.push(toolCall)
+		contentIndex += 1
+	}
+	const final = {
+		...partial,
+		content,
+		stopReason: (turn.toolCalls?.length ? "toolUse" : "stop") as AssistantMessage["stopReason"],
+	}
+	stream.push({ type: "done", reason: turn.toolCalls?.length ? "toolUse" : "stop", message: final })
+}
+
+function pushProviderError(stream: ReturnType<typeof createAssistantMessageEventStream>, error: unknown): void {
+	const partial = baseMessage()
+	stream.push({ type: "start", partial })
+	stream.push({
+		type: "error",
+		reason: "error",
+		error: { ...partial, stopReason: "error", errorMessage: error instanceof Error ? error.message : String(error) },
+	})
+}
+
+function waitForDelay(milliseconds: number, signal?: AbortSignal): Promise<void> {
+	if (signal?.aborted) return Promise.resolve()
+	return new Promise((resolve) => {
+		const timer = setTimeout(done, milliseconds)
+		function done() {
+			clearTimeout(timer)
+			signal?.removeEventListener("abort", done)
+			resolve()
+		}
+		signal?.addEventListener("abort", done, { once: true })
+	})
+}
+
+function agentName(context: TranscriptContext): string {
+	const serialized = JSON.stringify(context.messages)
+	if (serialized.includes("You are the review orchestrator")) return "orchestrator"
+	const followUp = /FOLLOW_UP_TEST ([1-3])/.exec(serialized)
+	if (followUp) return `follow-up-${followUp[1]}`
+	const match = /REVIEW_LENS (spec|standards|operational|adversarial|security)/.exec(serialized)
+	if (!match) throw new Error(`Scripted provider could not identify the child prompt: ${serialized.slice(0, 500)}`)
+	return match[1]
+}
+
+function panelFinding(description: string, suggestion = "Add the missing guard and cover the changed path.") {
+	return {
+		path: "value.ts",
+		line: 2,
+		title: "Scripted review finding",
+		description,
+		explanation: `Static inspection of the pinned value.ts change supports this finding: ${description}`,
+		suggestion,
+		priority: "P2" as const,
+		type: "bug" as const,
+	}
+}
+
+function toolJson(context: TranscriptContext, name: string): unknown[] {
+	const values: unknown[] = []
+	for (const message of context.messages) {
+		if (message.role !== "toolResult" || message.toolName !== name) continue
+		for (const part of message.content) {
+			if (part.type !== "text") continue
+			try {
+				values.push(JSON.parse(part.text))
+			} catch {
+				// Tool validation failures are plain text and intentionally not JSON results.
+			}
+		}
+	}
+	return values
+}
+
+function waitDone(context: TranscriptContext): boolean {
+	return toolJson(context, "wait_for_lenses").some((value) => (value as { done?: boolean }).done === true)
+}
+
+function candidatesFromContext(context: TranscriptContext): CandidateFinding[] {
+	const candidates = new Map<string, CandidateFinding>()
+	for (const value of toolJson(context, "wait_for_lenses")) {
+		const data = value as { results?: Array<{ candidates?: CandidateFinding[] }> }
+		for (const report of data.results ?? [])
+			for (const finding of report.candidates ?? []) candidates.set(finding.id, finding)
+	}
+	for (const value of toolJson(context, "start_follow_up")) {
+		for (const finding of (value as { candidates?: CandidateFinding[] }).candidates ?? [])
+			candidates.set(finding.id, finding)
+	}
+	return [...candidates.values()]
+}
+
+function reconciliationArguments(
+	candidates: CandidateFinding[],
+	suite = { status: "not_run", note: "No relevant test command was needed in this fixture." },
+	resolvedEnvironmentGaps?: string[],
+) {
+	return {
+		schema_version: "review-reconciliation/v1",
+		findings: candidates.map((candidate) => ({
+			id: `finding-${candidate.id}`,
+			path: candidate.path,
+			line: candidate.line,
+			title: candidate.title,
+			description: candidate.description,
+			explanation: candidate.explanation,
+			suggestion: candidate.suggestion,
+			priority: candidate.priority,
+			type: candidate.type,
+			candidate_ids: [candidate.id],
+		})),
+		decisions: candidates.map((candidate) => ({
+			candidate_id: candidate.id,
+			disposition: "retained",
+			finding: `finding-${candidate.id}`,
+			reason: "The scripted orchestrator checked this candidate and retained it independently.",
+		})),
+		threads: [],
+		orchestration: {
+			summary: "The orchestrator checked setup notes, findings, environment gaps, and available test evidence.",
+			suite_outcome: suite,
+			unresolved_questions: [],
+			...(resolvedEnvironmentGaps === undefined ? {} : { resolved_environment_gaps: resolvedEnvironmentGaps }),
+		},
+	}
+}
+
+const WORKTREE_IDS = ["orchestrator", "spec", "standards", "operational", "adversarial", "security"]
+function setupNotes(staticReview = false, failed = false) {
+	return WORKTREE_IDS.map((worktree) => ({
+		worktree,
+		status: staticReview ? "static" : failed && worktree === "spec" ? "failed" : "ready",
+		note: staticReview
+			? "Static review only."
+			: failed && worktree === "spec"
+				? "Private fixture credentials are unavailable."
+				: "Minimal documented fixture setup is ready. Shared binary: /tmp/review-shared/kimchi; orchestrator owns its build and the full selfcheck.",
+	}))
+}
+
+interface Automation {
+	failedSetup?: boolean
+	beforeFinal?: (call: ScriptCall, candidates: CandidateFinding[]) => ScriptTurn | undefined
+	suite?: { status: string; note: string }
+}
+
+function nextOrchestratorStep(call: ScriptCall, automation: Automation = {}): ScriptTurn {
+	const messages = JSON.stringify(call.context.messages)
+	if (call.turn === 1)
+		return {
+			toolCalls: [
+				{
+					name: "start_lenses",
+					arguments: {
+						notes: setupNotes(messages.includes("static/read-only review selected"), automation.failedSetup).filter(
+							(note) => messages.includes(`- ${note.worktree}: `),
+						),
+					},
+				},
+			],
+		}
+	if (!waitDone(call.context)) return { toolCalls: [{ name: "wait_for_lenses", arguments: { timeout_seconds: 1 } }] }
+	const candidates = candidatesFromContext(call.context)
+	const extra = automation.beforeFinal?.(call, candidates)
+	if (extra) return extra
+	return {
+		toolCalls: [{ name: "submit_reconciliation", arguments: reconciliationArguments(candidates, automation.suite) }],
+	}
+}
+
+function defaultScript(call: ScriptCall): ScriptTurn {
+	if (call.agent === "orchestrator") return nextOrchestratorStep(call)
+	if (call.turn === 1) {
+		return {
+			toolCalls: [
+				{
+					name: "submit_finding",
+					arguments: panelFinding(`${call.agent}: static inspection observed a concrete regression.`),
+				},
+			],
+		}
+	}
+	if (call.turn === 2) {
+		return {
+			toolCalls: [
+				{
+					name: "submit_summary",
+					arguments: {
+						body: `${call.agent} completed best-effort code inspection.`,
+						environment_gaps:
+							call.agent === "spec"
+								? [{ kind: "dependency", name: "fixture-private", note: "Credentials unavailable." }]
+								: [],
+					},
+				},
+			],
+			delayMs: 20,
+		}
+	}
+	return { text: `${call.agent} complete` }
+}
+
+function git(cwd: string, ...args: string[]): string {
+	return execFileSync("git", ["-C", cwd, ...args], {
+		encoding: "utf8",
+		env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", LC_ALL: "C" },
+		stdio: ["ignore", "pipe", "pipe"],
+	}).trim()
+}
+
+describe("review orchestrator with real runner and scripted model", { timeout: 60_000 }, () => {
+	let sandbox: string
+	let repo: string
+	let outputDir: string
+	let contextDir: string
+	let savedAgentDir: string | undefined
+	let unregisterPolicy: (() => void) | undefined
+
+	beforeAll(() => {
+		savedAgentDir = process.env.KIMCHI_CODING_AGENT_DIR
+		registerAgents(new Map())
+	})
+
+	afterAll(() => {
+		if (savedAgentDir === undefined) delete process.env.KIMCHI_CODING_AGENT_DIR
+		else process.env.KIMCHI_CODING_AGENT_DIR = savedAgentDir
+	})
+
+	beforeEach(() => {
+		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "0.05")
+		sandbox = mkdtempSync(join(tmpdir(), "review-orchestrator-integration-"))
+		process.env.KIMCHI_CODING_AGENT_DIR = join(sandbox, "agent-home")
+		repo = join(sandbox, "repo")
+		outputDir = join(sandbox, "review-output")
+		contextDir = join(sandbox, "review-context")
+		mkdirSync(repo)
+		git(repo, "init", "--initial-branch=main")
+		git(repo, "config", "user.name", "Panel Test")
+		git(repo, "config", "user.email", "panel@localhost")
+		writeFileSync(join(repo, "value.ts"), "export const value = 1\n")
+		git(repo, "add", "value.ts")
+		git(repo, "commit", "-m", "base")
+		writeFileSync(join(repo, "value.ts"), "export const value = 1\nexport const risky = true\n")
+		git(repo, "add", "value.ts")
+		git(repo, "commit", "-m", "head")
+	})
+
+	afterEach(() => {
+		vi.restoreAllMocks()
+		vi.unstubAllEnvs()
+		unregisterPolicy?.()
+		unregisterPolicy = undefined
+		rmSync(sandbox, { recursive: true, force: true })
+	})
+
+	async function target(): Promise<ResolvedReviewTarget> {
+		return resolveReviewTarget(
+			parseReviewTargetArgs(["branch", "main", "--base", git(repo, "rev-parse", "HEAD^")]) as ExplicitReviewRequest,
+			{
+				root: repo,
+				contextDir,
+			},
+		)
+	}
+
+	async function scriptedContext(script: PanelScript, options: { plan?: boolean; sessions?: boolean } = {}) {
+		const requests: ScriptCall[] = []
+		const streamSimple = (_model: Model<Api>, context: TranscriptContext, streamOptions?: { signal?: AbortSignal }) => {
+			const agent = agentName(context)
+			const turn = context.messages.filter((message) => message.role === "assistant").length + 1
+			const call = { agent, turn, context }
+			requests.push(call)
+			const stream = createAssistantMessageEventStream()
+			void (async () => {
+				const scripted = await script(call)
+				await waitForDelay(scripted.delayMs ?? 0, streamOptions?.signal)
+				pushResponse(stream, scripted, streamOptions?.signal?.aborted === true)
+			})().catch((error: unknown) => pushProviderError(stream, error))
+			return stream
+		}
+		const modelRuntime = await ModelRuntime.create({ authPath: join(sandbox, "auth.json"), modelsPath: null })
+		modelRuntime.registerProvider(model.provider, {
+			name: "Panel scripted provider",
+			baseUrl: model.baseUrl,
+			apiKey: "offline",
+			api: "openai-completions",
+			streamSimple,
+		})
+		const parentSessionDir = options.sessions ? join(sandbox, "parent-sessions") : undefined
+		const parentSessionFile = parentSessionDir ? join(parentSessionDir, "parent.jsonl") : undefined
+		if (parentSessionDir && parentSessionFile) {
+			mkdirSync(parentSessionDir)
+			writeFileSync(
+				parentSessionFile,
+				`${JSON.stringify({ type: "session", version: CURRENT_SESSION_VERSION, id: "panel-parent", timestamp: new Date().toISOString(), cwd: repo })}\n`,
+			)
+		}
+		const ctx = createContext({
+			cwd: repo,
+			model,
+			mode: "tui",
+			hasUI: false,
+			modelRegistry: {
+				find: vi.fn().mockReturnValue(undefined),
+				getAvailable: vi.fn().mockReturnValue([model]),
+				runtime: modelRuntime,
+			} as unknown as RunReviewPanelOptions["ctx"]["modelRegistry"],
+			sessionManager: {
+				getSessionId: vi.fn().mockReturnValue("panel-parent"),
+				getSessionDir: vi.fn().mockReturnValue(parentSessionDir),
+				getSessionFile: vi.fn().mockReturnValue(parentSessionFile),
+			},
+		})
+		unregisterPolicy = registerPermissionPolicySource("panel-parent", {
+			getMode: () => ({ mode: options.plan ? "plan" : "yolo", initiatedBy: "user", source: "runtime" }),
+			getRules: () => [],
+			getConfig: () => ({
+				config: DEFAULT_CONFIG,
+				allowBySource: { user: [], project: [], local: [], cli: [] },
+				denyBySource: { user: [], project: [], local: [], cli: [] },
+				paths: {},
+			}),
+			isDangerBypass: () => false,
+			whenModeSettled: async () => {},
+		})
+		return { ctx, requests }
+	}
+
+	function runOptions(
+		ctx: RunReviewPanelOptions["ctx"],
+		resolvedTarget: ResolvedReviewTarget,
+		extra: Partial<RunReviewPanelOptions> = {},
+	): RunReviewPanelOptions {
+		return {
+			ctx,
+			pi: createExtensionApi().api,
+			target: resolvedTarget,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: true,
+			agent: { maxTurns: 20, maxDuration: 30, inactivityTimeout: 30_000 },
+			...extra,
+		}
+	}
+
+	it("runs one orchestrator and independent lenses through validated final submission", async () => {
+		const { ctx, requests } = await scriptedContext(defaultScript)
+		const result = await runReviewPanel(runOptions(ctx, await target()))
+		expect(result.findings).toHaveLength(4)
+		expect(result.state.panel).toMatchObject({
+			requestedConcurrency: 4,
+			slotCount: 4,
+			concurrencyReason: expect.stringContaining("Resource default"),
+		})
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		expect(result.state.lenses.every((lens) => lens.status === "submitted")).toBe(true)
+		expect((await readReviewSetupState(outputDir))?.worktrees.every((entry) => entry.status === "ready")).toBe(true)
+		expect(result.summary.body).toContain("Relevant tests: not_run")
+		expect(result.summary.body).toContain(
+			"Environment gaps encountered by lenses: spec:1 dependency/fixture-private: Credentials unavailable.",
+		)
+		expect(result.summary.body).toContain(
+			"Unresolved environment gaps: spec:1 dependency/fixture-private: Credentials unavailable.",
+		)
+		const metrics = await readReviewAgentMetrics(outputDir)
+		expect(metrics.filter((metric) => metric.role === "lens")).toHaveLength(4)
+		expect(metrics.filter((metric) => metric.role === "orchestrator")).toHaveLength(1)
+		expect(metrics.some((metric) => metric.writer === "reconciliation")).toBe(false)
+		const orchestratorMessages = JSON.stringify(
+			requests.find((request) => request.agent === "orchestrator")?.context.messages,
+		)
+		expect(orchestratorMessages).toContain("Write generated inputs and corpora as data files with the file-write tool")
+		expect(orchestratorMessages).toContain(
+			"Run reproductions one at a time with cwd inside your owned scratch directory",
+		)
+		expect(orchestratorMessages).toContain("include a short correction_reason")
+		expect(orchestratorMessages).toContain(
+			"The summary must not state finding counts or per-priority counts; the coordinator computes and prepends them.",
+		)
+		for (const request of requests.filter((entry) => entry.agent !== "orchestrator")) {
+			const messages = JSON.stringify(request.context.messages)
+			expect(messages).not.toContain("You are the review orchestrator")
+			expect(messages).toContain(`Coordinator setup note for ${request.agent} (status: ready)`)
+			expect(messages).toContain("Shared binary: /tmp/review-shared/kimchi")
+			expect(messages).toContain("orchestrator owns its build and the full selfcheck")
+			expect(messages).toContain("You may read and execute shared artifacts at paths it explicitly names")
+			expect(messages).toContain("Your owned scratch directory is ")
+			expect(messages).toContain("Preserve the real exit status of every test/validation command")
+			expect(messages).toContain("Write generated inputs and corpora as data files with the file-write tool")
+			expect(messages).toContain("never embed them in heredocs or pass them through eval, source, bash -c, or xargs")
+		}
+	})
+
+	it("keeps lens provenance while excluding resolved environment gaps from unresolved output", async () => {
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: (_call, candidates) => ({
+					toolCalls: [
+						{
+							name: "submit_reconciliation",
+							arguments: reconciliationArguments(candidates, undefined, ["spec:1"]),
+						},
+					],
+				}),
+			})
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target()))
+
+		expect(result.summary.body).toContain("spec:1 dependency/fixture-private: Credentials unavailable. [resolved]")
+		expect(result.summary.body).not.toContain("Unresolved environment gaps:")
+		expect(result.summary.environment_gaps).toEqual([])
+		const coverage = JSON.parse(readFileSync(reviewPanelPaths(outputDir).coveragePath, "utf8")) as {
+			environment_gaps: unknown[]
+			environment_gaps_encountered: Array<{
+				sources: Array<{ id: string; writer: string }>
+				resolved: boolean
+			}>
+		}
+		expect(coverage.environment_gaps).toEqual([])
+		expect(coverage.environment_gaps_encountered).toEqual([
+			expect.objectContaining({
+				sources: [{ id: "spec:1", writer: "spec" }],
+				resolved: true,
+			}),
+		])
+	})
+
+	it("omits the orchestrator worktree from lens setup reporting", async () => {
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) {
+				const messages = JSON.stringify(call.context.messages)
+				const notes = setupNotes(false, true).filter(
+					(note) => note.worktree !== "orchestrator" && messages.includes(`- ${note.worktree}: `),
+				)
+				return { toolCalls: [{ name: "start_lenses", arguments: { notes } }] }
+			}
+			return nextOrchestratorStep(call)
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+
+		const setupFailureLine = result.summary.body.split("\n").find((line) => line.startsWith("Setup failures:"))
+		expect(setupFailureLine).toContain("spec: Private fixture credentials are unavailable.")
+		expect(setupFailureLine).not.toContain("orchestrator:")
+		expect(result.summary.body).not.toContain("Setup status unknown")
+		const coverage = JSON.parse(readFileSync(reviewPanelPaths(outputDir).coveragePath, "utf8")) as {
+			setup_failures: Array<{ worktree: string }>
+			setup_status_unknown: Array<{ worktree: string }>
+		}
+		expect(coverage.setup_failures.map((entry) => entry.worktree)).toEqual(["spec"])
+		expect(coverage.setup_status_unknown).toEqual([])
+	})
+
+	it("matches setup notes by checkout path with trailing slashes", async () => {
+		const script: PanelScript = async (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn !== 1) return nextOrchestratorStep(call)
+			const setup = await readReviewSetupState(outputDir)
+			if (!setup) throw new Error("Setup state was not initialized.")
+			return {
+				toolCalls: [
+					{
+						name: "start_lenses",
+						arguments: {
+							notes: setup.worktrees.map((worktree) => ({
+								worktree: `${worktree.path}/`,
+								status: "ready",
+								note: "Ready by checkout path.",
+							})),
+						},
+					},
+				],
+			}
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const setup = await readReviewSetupState(outputDir)
+		expect(setup?.worktrees).toHaveLength(2)
+		expect(
+			setup?.worktrees.every((entry) => entry.status === "ready" && entry.note === "Ready by checkout path."),
+		).toBe(true)
+		expect(result.state.lenses[0]?.status).toBe("submitted")
+	})
+
+	it("rejects unmatched setup notes and allows a same-session retry", async () => {
+		let rejection: unknown
+		let lensesStartedAfterRejection: boolean | undefined
+		const script: PanelScript = async (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) {
+				const messages = JSON.stringify(call.context.messages)
+				const notes = setupNotes().filter((note) => messages.includes(`- ${note.worktree}: `))
+				notes.push({ worktree: "missing-worktree", status: "ready", note: "Not a listed worktree." })
+				return { toolCalls: [{ name: "start_lenses", arguments: { notes } }] }
+			}
+			if (call.turn === 2) {
+				rejection = toolJson(call.context, "start_lenses").at(-1)
+				lensesStartedAfterRejection = (await readReviewOrchestrationState(outputDir))?.lensesStarted
+				return nextOrchestratorStep({ ...call, turn: 1 })
+			}
+			return nextOrchestratorStep(call)
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		expect(rejection).toMatchObject({
+			started: false,
+			unmatched_worktrees: ["missing-worktree"],
+			valid_worktree_ids: ["orchestrator", "spec"],
+		})
+		expect((rejection as { error: string }).error).toContain("missing-worktree")
+		expect(lensesStartedAfterRejection).toBe(false)
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		expect(result.state.lenses[0]?.status).toBe("submitted")
+	})
+
+	it("keeps the complete static review and its follow-up read-only", async () => {
+		let followUps = 0
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: () =>
+					followUps++ === 0
+						? {
+								toolCalls: [
+									{
+										name: "start_follow_up",
+										arguments: {
+											prompt: "FOLLOW_UP_TEST 1\nInspect the guard read-only; no setup is needed.",
+											revision: "head",
+										},
+									},
+								],
+							}
+						: undefined,
+			})
+		}
+		const { ctx } = await scriptedContext(script, { plan: true })
+		const result = await runReviewPanel(runOptions(ctx, await target(), { execute: false, lenses: ["spec"] }))
+		expect(result.findings).toHaveLength(2)
+		expect(result.summary.body).toContain("Static read-only review: no setup or tests were run.")
+		expect((await readReviewSetupState(outputDir))?.worktrees.every((entry) => entry.status === "static")).toBe(true)
+		expect((await readReviewOrchestrationState(outputDir))?.followUps).toHaveLength(1)
+	})
+
+	it("starts best-effort lenses after failed setup and reaps a background test left running", async () => {
+		const pidPath = join(sandbox, "background-test.pid")
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return nextOrchestratorStep(call, { failedSetup: true })
+			if (call.turn === 2)
+				return {
+					toolCalls: [
+						{
+							name: "bash",
+							arguments: {
+								command: `printf '%s' $$ > ${JSON.stringify(pidPath)}; exec sleep 30`,
+								description: "relevant fixture tests",
+							},
+						},
+					],
+				}
+			return nextOrchestratorStep(call, {
+				suite: { status: "partial", note: "The still-running fixture command was stopped by coordinator cleanup." },
+			})
+		}
+		const { ctx } = await scriptedContext(script, { sessions: true })
+		let activeTools: string[] = []
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				agent: {
+					maxTurns: 20,
+					maxDuration: 30,
+					inactivityTimeout: 30_000,
+					onSessionCreated: (session) => {
+						if (session.getToolDefinition("start_lenses")) activeTools = session.getActiveToolNames()
+					},
+				},
+			}),
+		)
+		expect(activeTools).toContain("bash_control")
+		const sessionFile = (await readReviewOrchestrationState(outputDir))?.orchestrator.sessionFile
+		const bashResult = readFileSync(sessionFile ?? "", "utf8")
+			.split("\n")
+			.filter(Boolean)
+			.map(
+				(line) =>
+					JSON.parse(line) as {
+						message?: { role?: string; toolName?: string; details?: { handoff?: boolean; handle?: string } }
+					},
+			)
+			.find((entry) => entry.message?.role === "toolResult" && entry.message.toolName === "bash")
+		expect(bashResult?.message?.details).toMatchObject({ handoff: true })
+		expect(bashResult?.message?.details?.handle).toEqual(expect.any(String))
+		expect(result.state.lenses[0]?.status).toBe("submitted")
+		expect(result.summary.body).toContain("spec: Private fixture credentials are unavailable")
+		expect(result.summary.body).toContain("Relevant tests: partial")
+		expect((await readReviewSetupState(outputDir))?.worktrees.find((entry) => entry.worktree === "spec")?.status).toBe(
+			"failed",
+		)
+		const pid = Number(readFileSync(pidPath, "utf8"))
+		expect(pid).toBeGreaterThan(0)
+		expect(() => process.kill(pid, 0)).toThrow()
+	})
+
+	it("starts lenses at the setup cutoff when the orchestrator did not call start_lenses", async () => {
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1)
+				return { toolCalls: [{ name: "wait_for_lenses", arguments: { timeout_seconds: 1 } }], delayMs: 50 }
+			return nextOrchestratorStep(call)
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				deadline: Date.now() + 2000,
+				finalWriteHeadroomMs: 50,
+				reconciliationReserveMs: 0,
+			}),
+		)
+		expect(result.findings).toHaveLength(1)
+		expect((await readReviewSetupState(outputDir))?.cutoffFired).toBe(true)
+		expect(result.summary.body).toContain("Setup did not finish before the cutoff")
+	})
+
+	it("gives the orchestrator, lens, and follow-up the remaining deadline", async () => {
+		let launchFollowUp = true
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: () => {
+					if (!launchFollowUp) return undefined
+					launchFollowUp = false
+					return {
+						toolCalls: [
+							{
+								name: "start_follow_up",
+								arguments: { prompt: "FOLLOW_UP_TEST 1\nReproduce the focused guard.", revision: "head" },
+							},
+						],
+					}
+				},
+			})
+		}
+		const { ctx } = await scriptedContext(script)
+		const durations: Array<{ description?: string; maxDuration?: number }> = []
+		await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				deadline: Date.now() + 10_000,
+				finalWriteHeadroomMs: 1000,
+				reconciliationReserveMs: 0,
+				spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+					durations.push({ description: options.description, maxDuration: options.maxDuration })
+					return runAgent(parent, type, prompt, options)
+				},
+			}),
+		)
+		expect(durations.map((entry) => entry.description)).toEqual([
+			"Review writer orchestrator",
+			"Review writer spec",
+			"Review writer follow-up-1",
+		])
+		for (const duration of durations) {
+			expect(duration.maxDuration).toBeGreaterThan(0)
+			expect(duration.maxDuration).toBeLessThanOrEqual(9)
+		}
+	})
+
+	it("enforces three orchestrator-written follow-ups and ingests their candidates", async () => {
+		let attempts = 0
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: () => {
+					attempts += 1
+					return attempts <= 4
+						? {
+								toolCalls: [
+									{
+										name: "start_follow_up",
+										arguments: {
+											prompt: `FOLLOW_UP_TEST ${Math.min(attempts, 3)}\nSetup: no dependencies.\nCheck this precise guard and reproduce expected versus actual.`,
+											revision: attempts % 2 === 0 ? "base" : "head",
+										},
+									},
+								],
+							}
+						: undefined
+				},
+			})
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		const durations: Array<{ description?: string; maxDuration?: number }> = []
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+					durations.push({ description: options.description, maxDuration: options.maxDuration })
+					return runAgent(parent, type, prompt, options)
+				},
+			}),
+		)
+		expect(durations).toHaveLength(5)
+		expect(durations.every((entry) => entry.maxDuration === 0)).toBe(true)
+		// Three launches, one rejected fourth launch, then the final-submission callback.
+		expect(attempts).toBe(5)
+		expect(
+			result.state.candidates
+				.filter((candidate) => candidate.lens.startsWith("follow-up-"))
+				.map((candidate) => candidate.id),
+		).toEqual(["follow-up-1-1", "follow-up-2-1", "follow-up-3-1"])
+		expect(result.findings).toHaveLength(4)
+		expect((await readReviewAgentMetrics(outputDir)).filter((metric) => metric.role === "follow-up")).toHaveLength(3)
+		const orchestration = await readReviewOrchestrationState(outputDir)
+		expect(orchestration?.orchestrator.sessionFile).toEqual(expect.any(String))
+		expect(orchestration?.followUps).toHaveLength(3)
+		for (const followUp of orchestration?.followUps ?? []) {
+			expect(followUp.sessionFile?.startsWith(join(outputDir, "state", "sessions"))).toBe(true)
+			expect(existsSync(followUp.sessionFile ?? "")).toBe(true)
+		}
+		const followUp = requests.find((request) => request.agent === "follow-up-2")
+		const followUpMessages = JSON.stringify(followUp?.context.messages)
+		expect(followUpMessages).toContain("Setup: no dependencies.")
+		expect(followUpMessages).toContain("Write generated inputs and corpora as data files with the file-write tool")
+		expect(followUpMessages).toContain("feed destructive or git-administrative strings as data; never execute them")
+	})
+
+	it("repairs an invalid final submission inside the same orchestrator session", async () => {
+		let invalid = true
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: (_call, candidates) => {
+					if (!invalid) return undefined
+					invalid = false
+					const value = reconciliationArguments(candidates)
+					const [first, ...rest] = value.decisions
+					const malformed = {
+						candidate_id: first.candidate_id,
+						finding: first.finding,
+						reason: first.reason,
+						action: "retained",
+					}
+					return {
+						toolCalls: [{ name: "submit_reconciliation", arguments: { ...value, decisions: [malformed, ...rest] } }],
+					}
+				},
+			})
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		expect((await readReviewAgentMetrics(outputDir)).filter((metric) => metric.role === "orchestrator")).toHaveLength(1)
+	})
+
+	it("still runs lenses when the orchestrator stops before start_lenses", async () => {
+		const script: PanelScript = (call) =>
+			call.agent === "orchestrator" ? { text: "I answer in prose and stop." } : defaultScript(call)
+		const { ctx, requests } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		expect(requests.filter((request) => request.agent !== "orchestrator").length).toBeGreaterThan(0)
+		expect(result.findings).toHaveLength(1)
+		expect(result.state.reconciliation.status).toBe("fallback")
+		expect((await readReviewSetupState(outputDir))?.worktrees.find((entry) => entry.worktree === "spec")).toMatchObject(
+			{
+				status: "skipped",
+				note: expect.stringContaining("before setup"),
+			},
+		)
+	})
+
+	it("honours abort while lenses finish after an orchestrator failure", async () => {
+		const controller = new AbortController()
+		const script: PanelScript = (call) => {
+			if (call.agent === "orchestrator")
+				return call.turn === 1 ? nextOrchestratorStep(call) : { text: "orchestrator gave up" }
+			const turn = defaultScript(call)
+			return call.turn === 1 ? { ...turn, delayMs: 4000 } : turn
+		}
+		const { ctx } = await scriptedContext(script)
+		const started = Date.now()
+		setTimeout(() => controller.abort(new Error("Escape")), 800)
+		await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				signal: controller.signal,
+				cancellationGraceMs: 200,
+				submitGraceMs: 200,
+			}),
+		)
+		expect(Date.now() - started).toBeLessThan(2500)
+	})
+
+	it("gives parallel start_follow_up calls distinct ids", async () => {
+		let launched = false
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: () => {
+					if (launched) return undefined
+					launched = true
+					return {
+						toolCalls: [
+							{ name: "start_follow_up", arguments: { prompt: "FOLLOW_UP_TEST 1\nCheck head.", revision: "head" } },
+							{ name: "start_follow_up", arguments: { prompt: "FOLLOW_UP_TEST 2\nCheck base.", revision: "base" } },
+						],
+					}
+				},
+			})
+		}
+		const { ctx } = await scriptedContext(script)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const followUps = (await readReviewOrchestrationState(outputDir))?.followUps ?? []
+		expect(new Set(followUps.map((followUp) => followUp.id)).size).toBe(followUps.length)
+		expect(followUps.every((followUp) => followUp.status !== "running")).toBe(true)
+	})
+
+	it("does not steer the orchestrator as stalled during a long follow-up", async () => {
+		let launched = false
+		const script: PanelScript = (call) => {
+			if (call.agent.startsWith("follow-up")) {
+				const turn = defaultScript(call)
+				return call.turn === 1 ? { ...turn, delayMs: 12_500 } : turn
+			}
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: () => {
+					if (launched) return undefined
+					launched = true
+					return {
+						toolCalls: [
+							{ name: "start_follow_up", arguments: { prompt: "FOLLOW_UP_TEST 1\nCheck head.", revision: "head" } },
+						],
+					}
+				},
+			})
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				agent: { maxTurns: 20, maxDuration: 60, inactivityTimeout: 1000 },
+			}),
+		)
+		const orchestrator = requests.filter((request) => request.agent === "orchestrator").at(-1)
+		const stallSteers = JSON.stringify(orchestrator?.context.messages).match(/appear to be stalled/g) ?? []
+		expect(stallSteers.length).toBe(0)
+	}, 60_000)
+
+	it("can wrap up a panel whose orchestration sidecars were never written", async () => {
+		const { ctx } = await scriptedContext(defaultScript)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const store = await ReviewPanelStateStore.load(outputDir)
+		await store.update((state) => {
+			state.reconciliation = {
+				status: "fallback",
+				reason: "Deterministic fallback checkpoint; semantic reconciliation is pending.",
+			}
+		})
+		await store.close()
+		rmSync(reviewPanelPaths(outputDir).setupPath)
+		rmSync(reviewPanelPaths(outputDir).orchestrationPath)
+		await expect(
+			wrapUpReviewPanel({
+				ctx,
+				pi: createExtensionApi().api,
+				outputDir,
+				rootDir: join(sandbox, "resume-worktrees"),
+				execute: true,
+			}),
+		).resolves.toBeDefined()
+	})
+
+	it("returns immediately with a start_lenses hint when no lens has started", async () => {
+		let waitStartedAt = 0
+		let waitReturnedAt = 0
+		let earlyResult: unknown
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) {
+				waitStartedAt = Date.now()
+				return { toolCalls: [{ name: "wait_for_lenses", arguments: { timeout_seconds: 2 } }] }
+			}
+			if (call.turn === 2) {
+				waitReturnedAt = Date.now()
+				earlyResult = toolJson(call.context, "wait_for_lenses").at(-1)
+				return nextOrchestratorStep({ ...call, turn: 1 })
+			}
+			return nextOrchestratorStep(call)
+		}
+		const { ctx } = await scriptedContext(script)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		expect(earlyResult).toMatchObject({ started: false, hint: expect.stringContaining("start_lenses") })
+		expect(waitReturnedAt - waitStartedAt).toBeLessThan(1000)
+	})
+
+	it("uses deterministic candidates when the orchestrator fails", async () => {
+		const script: PanelScript = (call) => {
+			if (call.agent === "orchestrator")
+				return call.turn === 1 ? nextOrchestratorStep(call) : { text: "orchestrator failed before reviewing findings" }
+			return defaultScript(call)
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		expect(result.state.reconciliation.status).toBe("fallback")
+		expect(result.findings).toHaveLength(1)
+		expect(result.state.candidates[0]?.id).toBe("spec-1")
+	})
+
+	it("resumes the persisted orchestrator session with durable candidates after a crash", async () => {
+		const { ctx, requests } = await scriptedContext(defaultScript)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const before = readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")
+		const store = await ReviewPanelStateStore.load(outputDir)
+		await store.update((state) => {
+			state.reconciliation = {
+				status: "fallback",
+				reason: "Deterministic fallback checkpoint; semantic reconciliation is pending.",
+			}
+		})
+		await store.close()
+		const sessionFile = (await readReviewOrchestrationState(outputDir))?.orchestrator.sessionFile
+		const deletedLensPath = (await readReviewSetupState(outputDir))?.worktrees.find(
+			(entry) => entry.worktree === "spec",
+		)?.path
+		expect(sessionFile).toBeDefined()
+		expect(deletedLensPath).toBeDefined()
+		const requestCount = requests.length
+		const resumeDurations: Array<number | undefined> = []
+		let resumePrompt = ""
+		const resumed = await wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "resume-worktrees"),
+			execute: true,
+			spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+				resumeDurations.push(options.maxDuration)
+				resumePrompt = prompt
+				return runAgent(parent, type, prompt, options)
+			},
+		})
+		expect(resumed.findings).toHaveLength(1)
+		expect(readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")).toBe(before)
+		expect(requests.length).toBeGreaterThan(requestCount)
+		const resume = requests.at(-1)
+		expect(resume?.agent).toBe("orchestrator")
+		expect(JSON.stringify(resume?.context.messages)).toContain("crash resume")
+		expect(JSON.stringify(resume?.context.messages)).toContain("1 candidates are durable")
+		expect(resumePrompt).not.toContain(deletedLensPath)
+		expect(resumePrompt).toContain("lens worktree paths in earlier messages were deleted")
+		const orchestration = await readReviewOrchestrationState(outputDir)
+		expect(orchestration?.orchestrator.sessionFile).toBe(sessionFile)
+		expect(resumeDurations).toEqual([0])
+		expect((await readReviewAgentMetrics(outputDir)).filter((metric) => metric.role === "orchestrator")).toHaveLength(2)
+	})
+
+	it("resumes turn-limited lenses and follow-ups for submission-only wrap-up", async () => {
+		const wrapUpPrompt = "Submit verified findings now"
+		let startFollowUp = true
+		const sessions: AgentSession[] = []
+		const script: PanelScript = (call) => {
+			if (call.agent === "orchestrator") {
+				return nextOrchestratorStep(call, {
+					beforeFinal: () => {
+						if (!startFollowUp) return undefined
+						startFollowUp = false
+						return {
+							toolCalls: [
+								{
+									name: "start_follow_up",
+									arguments: {
+										prompt: "FOLLOW_UP_TEST 1\nConfirm the focused regression.",
+										revision: "head",
+									},
+								},
+							],
+						}
+					},
+				})
+			}
+			if (JSON.stringify(call.context.messages).includes(wrapUpPrompt)) {
+				if (toolJson(call.context, "submit_summary").length > 0) return { text: `${call.agent} wrap-up complete` }
+				if (toolJson(call.context, "submit_finding").length === 0) {
+					return {
+						toolCalls: [
+							{
+								name: "submit_finding",
+								arguments: panelFinding(`${call.agent}: verified before the turn limit and submitted during wrap-up.`),
+							},
+						],
+					}
+				}
+				return {
+					toolCalls: [
+						{
+							name: "submit_summary",
+							arguments: { body: `${call.agent} preserved its verified work.`, environment_gaps: [] },
+						},
+					],
+				}
+			}
+			return { toolCalls: [{ name: "read", arguments: { path: "value.ts" } }] }
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				agent: {
+					maxTurns: 20,
+					maxDuration: 30,
+					inactivityTimeout: 30_000,
+					onSessionCreated: (session) => sessions.push(session),
+				},
+				spawnAgent: ({ ctx: parent, type, prompt, options }) =>
+					runAgent(parent, type, prompt, {
+						...options,
+						maxTurns: options.description === "Review writer orchestrator" ? options.maxTurns : 1,
+					}),
+			}),
+		)
+
+		expect(result.state.candidates.map((candidate) => candidate.id)).toEqual(["spec-1", "follow-up-1-1"])
+		expect(result.findings).toHaveLength(2)
+		expect(result.state.lenses[0]?.status, result.state.lenses[0]?.error).toBe("submitted")
+		const followUp = (await readReviewOrchestrationState(outputDir))?.followUps[0]
+		expect(followUp?.status, followUp?.error).toBe("submitted")
+		const wrappedAgents = requests
+			.filter((request) => JSON.stringify(request.context.messages).includes(wrapUpPrompt))
+			.map((request) => request.agent)
+		expect(new Set(wrappedAgents)).toEqual(new Set(["spec", "follow-up-1"]))
+		expect(sessions).toHaveLength(3)
+		for (const session of sessions.slice(1)) {
+			expect(session.getActiveToolNames().sort()).toEqual(["submit_finding", "submit_summary"])
+		}
+	})
+
+	it("does not consume the local orchestrator time limit while waiting for lenses", async () => {
+		const script: PanelScript = (call) => {
+			const turn = defaultScript(call)
+			return call.agent === "spec" && call.turn === 1 ? { ...turn, delayMs: 2500 } : turn
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				agent: { maxDuration: 2, maxTurns: 20, inactivityTimeout: 30_000 },
+				spawnAgent: ({ ctx: parent, type, prompt, options }) =>
+					runAgent(parent, type, prompt, {
+						...options,
+						maxDuration: options.description === "Review writer orchestrator" ? 2 : 10,
+					}),
+			}),
+		)
+		expect(result.state.lenses[0]?.status).toBe("submitted")
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		expect(existsSync(reviewPanelPaths(outputDir).summaryPath)).toBe(true)
+	})
+})

@@ -21,7 +21,6 @@ type Connection = Parameters<typeof collectCompletionDiff>[0]["connection"]
 const CONNECTION = {
 	host: "worker.example.com",
 	remoteUser: "sandbox",
-	authToken: "tok",
 	cwd: "/home/sandbox/acp-test",
 } as unknown as Connection
 

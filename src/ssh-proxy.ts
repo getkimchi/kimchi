@@ -1,8 +1,10 @@
 import { spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
+import { homedir } from "node:os"
 import { delimiter, join } from "node:path"
+import { defaultStoredAuthPath, readStoredBearer } from "./auth/stored-bearer.js"
 import { resolveAuxiliaryFilesDir } from "./auxiliary-files/resolver.js"
-import { loadConfig } from "./config.js"
+import { getEnvironmentApiKey, loadConfig } from "./config.js"
 
 interface FindProxyHelperOptions {
 	env?: NodeJS.ProcessEnv
@@ -61,9 +63,33 @@ export function isProxyMode(args: string[]): boolean {
 	return idx !== -1 && !!args[idx + 1] && !args[idx + 1].startsWith("-")
 }
 
+const NO_CREDENTIALS_MESSAGE = "kimchi --ssh-proxy: no credentials found. Run `kimchi` and sign in (API key or SSO).\n"
+
+/**
+ * A saved SSH alias runs this from a fresh shell, where config holds no key
+ * for SSO users, so the stored login is the last fallback.
+ */
+function proxyCredentialEnv(): NodeJS.ProcessEnv | undefined {
+	// In-app SSH passes the session token here and sets the org itself.
+	const envKey = getEnvironmentApiKey()
+	if (envKey) return { KIMCHI_API_KEY: envKey }
+	// The org key is set even when undefined so it overrides a stray shell
+	// value. spawn drops undefined values, so an API key is never routed by it.
+	const configKey = loadConfig().apiKey
+	if (configKey) return { KIMCHI_API_KEY: configKey, KIMCHI_ORGANIZATION_ID: undefined }
+	const stored = readStoredBearer(defaultStoredAuthPath(process.env, homedir()))
+	if (stored) return { KIMCHI_API_KEY: stored.token, KIMCHI_ORGANIZATION_ID: stored.organizationId }
+	return undefined
+}
+
 export function runProxy(sessionIDOrSandboxURL: string, proxyHelperPath?: string): never {
+	const credentialEnv = proxyCredentialEnv()
+	if (!credentialEnv) {
+		process.stderr.write(NO_CREDENTIALS_MESSAGE)
+		process.exit(1)
+	}
 	const bin = findProxyHelper(proxyHelperPath)
-	const env: NodeJS.ProcessEnv = { ...process.env, KIMCHI_API_KEY: loadConfig().apiKey }
+	const env: NodeJS.ProcessEnv = { ...process.env, ...credentialEnv }
 
 	const result = spawnSync(bin, ["ssh-proxy", sessionIDOrSandboxURL], {
 		stdio: "inherit",

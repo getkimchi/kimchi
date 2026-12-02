@@ -1,6 +1,7 @@
 import type { AvailableCommand } from "@agentclientprotocol/sdk/unstable"
 import type { AgentSession, ResourceLoader } from "@earendil-works/pi-coding-agent"
 
+import { isExperimentalFeaturesEnabled } from "../../extensions/experimental.js"
 import { SLASH_COMMANDS } from "../../extensions/slash-commands.js"
 import {
 	type AcpSkillInfo,
@@ -38,9 +39,19 @@ export const AVAILABLE_COMMANDS: AcpAvailableCommand[] = [
 		},
 	},
 	{
+		name: "review",
+		description: SLASH_COMMANDS.review.hint,
+		input: { hint: "Target, base, lenses, and concurrency; bare input returns explicit target syntax." },
+	},
+	{
 		name: "pr-watch",
 		description: SLASH_COMMANDS["pr-watch"].hint,
 		input: { hint: "Optional instructions, or an action: watch, monitor, status, or stop." },
+	},
+	{
+		name: "session-messages",
+		description: SLASH_COMMANDS["session-messages"].hint,
+		input: { hint: "enable, disable or limit <number>; nothing shows the current choice." },
 	},
 ]
 
@@ -90,13 +101,20 @@ export function tryParseCompactCommand(text: string): { instructions?: string } 
 	return instructions ? { instructions } : {}
 }
 
-/** Full session palette: static commands first, then skill commands. */
+/** Full session palette: static commands first, then skill commands. Opt-in features list theirs only when on. */
 export function composeAvailableCommands(
 	skillCommands: ReadonlyMap<string, AcpSkillInfo>,
 	prMonitoring = false,
+	sessionMessages = false,
+	review = isExperimentalFeaturesEnabled(),
 ): AvailableCommand[] {
 	return [
-		...AVAILABLE_COMMANDS.filter(({ name }) => name !== "pr-watch" || prMonitoring),
+		...AVAILABLE_COMMANDS.filter(
+			({ name }) =>
+				(name !== "pr-watch" || prMonitoring) &&
+				(name !== "session-messages" || sessionMessages) &&
+				(name !== "review" || review),
+		),
 		...buildSkillAvailableCommands(Array.from(skillCommands.values())),
 	]
 }

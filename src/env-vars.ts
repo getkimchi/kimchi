@@ -131,7 +131,9 @@ export const IGNORED_ENV_VARS: string[] = [
 	"KIMCHI_TELEMETRY_DEBUG",
 	// debugging
 	"KIMCHI_DEBUG_SESSION",
+	"KIMCHI_DEBUG_AUTH",
 	// set by kimchi for child processes, hooks, and pi-mono
+	"KIMCHI_ORGANIZATION_ID",
 	"KIMCHI_ORIGINAL_PI_CODING_AGENT_DIR",
 	"KIMCHI_DISABLE_BUILTIN_PROVIDERS",
 	"KIMCHI_OAUTH_TEMPLATE_DIR",
@@ -141,6 +143,12 @@ export const IGNORED_ENV_VARS: string[] = [
 	"KIMCHI_HOOK_EVENT",
 	"KIMCHI_TOOL_NAME",
 	"KIMCHI_TOOL_INPUT_COMMAND",
+	// internal per-command marker set on spawned commands so cleanup can identify owned descendants
+	"KIMCHI_COMMAND_OWNER",
+	// opt-in timing windows for real-process review smoke tests
+	"KIMCHI_REVIEW_TEST_TIMING",
+	"KIMCHI_REVIEW_TEST_SUBMIT_GRACE_MS",
+	"KIMCHI_REVIEW_TEST_CANCELLATION_GRACE_MS",
 	// diagnostics: submit-path timing marks (src/extensions/submit-timing.ts)
 	"KIMCHI_SUBMIT_TIMING",
 	// dev/staging endpoint overrides (same category as the OAuth overrides below)

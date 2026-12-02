@@ -375,3 +375,5 @@ to work still running on the worker, or restores a saved result and its completi
 menu. Finished output is persisted as `remote_run:state` with `completionPending`
 and `result` until the menu is handled. Plain remote sessions are retired after
 the menu, or after returning a foreground result; PR-intent sessions follow their review, steer, and terminal-action lifecycle.
+
+With SSO, kimchi looks for workspaces and remote runs in the organization you picked at sign-in. Remote runs and workspaces created by older versions were created in your default organization. If one of them is not found, sign in again, pick your default organization, and resume it there.

@@ -1,0 +1,314 @@
+import { execFileSync } from "node:child_process"
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import type { FakeResponseScript } from "./tui/support/fake-openai-server.js"
+
+export const REVIEW_VALUE_FILE = "value.ts"
+
+export function git(cwd: string, ...args: string[]): string {
+	return execFileSync("git", ["-C", cwd, ...args], {
+		encoding: "utf8",
+		env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", LC_ALL: "C" },
+		stdio: ["ignore", "pipe", "pipe"],
+	}).trim()
+}
+
+export function seedReviewRepository(workDir: string): { baseSha: string; headSha: string; root: string } {
+	git(workDir, "init", "--initial-branch=main")
+	git(workDir, "config", "user.name", "Review E2E")
+	git(workDir, "config", "user.email", "review@example.invalid")
+	writeFileSync(join(workDir, REVIEW_VALUE_FILE), "export const value = 1\n")
+	git(workDir, "add", REVIEW_VALUE_FILE)
+	git(workDir, "commit", "-m", "base")
+	writeFileSync(join(workDir, REVIEW_VALUE_FILE), "export const value = 1\nexport const changed = true\n")
+	git(workDir, "add", REVIEW_VALUE_FILE)
+	git(workDir, "commit", "-m", "head")
+	const baseSha = git(workDir, "rev-parse", "HEAD^")
+	const headSha = git(workDir, "rev-parse", "HEAD")
+	return { baseSha, headSha, root: realpathSync(workDir) }
+}
+
+export function writeReviewManifest(options: {
+	contextDir: string
+	outputDir: string
+	baseSha: string
+	headSha: string
+	checkoutPath: string
+	deadline?: string
+}): string {
+	mkdirSync(options.contextDir, { recursive: true })
+	writeFileSync(
+		join(options.contextDir, "commentable-lines.json"),
+		JSON.stringify({
+			schema_version: "commentable-lines/v1",
+			merge_base_sha: options.baseSha,
+			commit_sha: options.headSha,
+			files: { [REVIEW_VALUE_FILE]: { ranges: [{ start_line: 1, end_line: 20 }] } },
+		}),
+	)
+	const path = join(options.contextDir, "manifest.json")
+	writeFileSync(
+		path,
+		JSON.stringify(
+			{
+				schema_version: "review-manifest/v1",
+				base_sha: options.baseSha,
+				head_sha: options.headSha,
+				checkout_path: options.checkoutPath,
+				context_dir: options.contextDir,
+				output_dir: options.outputDir,
+				deadline: options.deadline ?? new Date(Date.now() + 10 * 60_000).toISOString(),
+			},
+			null,
+			2,
+		),
+	)
+	return path
+}
+
+function requestText(request: { body: unknown }): string {
+	return JSON.stringify(request.body)
+}
+
+function lensResponse(lens: string, partial: boolean): FakeResponseScript[] {
+	const matchesLens = (request: { body: unknown }) => requestText(request).includes(`REVIEW_LENS ${lens}`)
+	const usage = { prompt_tokens: 11, completion_tokens: 5 }
+	if (partial) return [{ match: matchesLens, stream: [`${lens} has no submission.`], usage }]
+	return [
+		{
+			match: (request) => matchesLens(request) && !requestText(request).includes('"role":"tool"'),
+			toolCalls: [
+				{
+					id: `call_${lens}_summary`,
+					function: {
+						name: "submit_summary",
+						arguments: JSON.stringify({ body: `${lens} completed with no findings.`, environment_gaps: [] }),
+					},
+				},
+			],
+			usage,
+		},
+		{ match: matchesLens, stream: [`${lens} completed.`], usage },
+	]
+}
+
+const FIXTURE_FINDING = {
+	path: REVIEW_VALUE_FILE,
+	line: 2,
+	title: "New export changes behavior without a guard",
+	description: "Consumers of the changed export can observe unintended behavior on the main path.",
+	explanation: "Static inspection of value.ts:2 at the head revision confirmed that the new export has no guard.",
+	suggestion: "Guard the changed behavior and add a focused regression test.",
+	priority: "P1",
+	type: "bug",
+} as const
+
+export function reviewResponseScripts(options: { partial?: boolean; finding?: boolean } = {}): FakeResponseScript[] {
+	const scripts = options.finding ? [] : lensResponse("spec", options.partial === true)
+	if (options.finding) {
+		const usage = { prompt_tokens: 13, completion_tokens: 7 }
+		scripts.push(
+			{
+				match: (request) =>
+					requestText(request).includes("REVIEW_LENS spec") && !requestText(request).includes('"role":"tool"'),
+				toolCalls: [
+					{
+						id: "call_spec_finding",
+						function: {
+							name: "submit_finding",
+							arguments: JSON.stringify(FIXTURE_FINDING),
+						},
+					},
+				],
+				usage,
+			},
+			{
+				match: (request) =>
+					requestText(request).includes("REVIEW_LENS spec") && requestText(request).includes('"role":"tool"'),
+				toolCalls: [
+					{
+						id: "call_spec_summary_after_finding",
+						function: {
+							name: "submit_summary",
+							arguments: JSON.stringify({ body: "One candidate found.", environment_gaps: [] }),
+						},
+					},
+				],
+				usage,
+			},
+			{ match: (request) => requestText(request).includes("REVIEW_LENS spec"), stream: ["Spec submitted."], usage },
+		)
+	}
+	return [...scripts, ...reviewOrchestratorResponseScripts(options.finding === true)]
+}
+
+export function reviewOrchestratorResponseScripts(withFinding: boolean): FakeResponseScript[] {
+	const matchesOrchestrator = (request: { body: unknown }) =>
+		requestText(request).includes("You are the review orchestrator")
+	const usage = { prompt_tokens: 17, completion_tokens: 3 }
+	const hasDone = (request: { body: unknown }) =>
+		requestText(request).includes('"done":true') || requestText(request).includes('done\\":true')
+	return [
+		{
+			match: (request) => matchesOrchestrator(request) && !requestText(request).includes('"role":"tool"'),
+			toolCalls: [
+				{
+					id: "call_orchestrator_start_lenses",
+					function: { name: "start_lenses", arguments: JSON.stringify({ notes: [] }) },
+				},
+			],
+			usage,
+		},
+		{
+			match: (request) => matchesOrchestrator(request) && !hasDone(request),
+			toolCalls: [
+				{
+					id: "call_orchestrator_wait_for_lenses",
+					function: { name: "wait_for_lenses", arguments: JSON.stringify({ timeout_seconds: 1 }) },
+				},
+			],
+			usage,
+		},
+		{
+			match: (request) => matchesOrchestrator(request) && hasDone(request),
+			toolCalls: [
+				{
+					id: "call_orchestrator_submit_reconciliation",
+					function: { name: "submit_reconciliation", arguments: JSON.stringify(reconciliation(withFinding)) },
+				},
+			],
+			usage,
+		},
+	]
+}
+
+function reconciliation(withFinding: boolean): Record<string, unknown> {
+	if (!withFinding) {
+		return {
+			schema_version: "review-reconciliation/v1",
+			findings: [],
+			decisions: [],
+			threads: [],
+			orchestration: {
+				summary: "Fixture orchestration complete.",
+				suite_outcome: { status: "not_run", note: "No relevant fixture tests were requested." },
+				unresolved_questions: [],
+			},
+		}
+	}
+	return {
+		schema_version: "review-reconciliation/v1",
+		findings: [
+			{
+				id: "changed-export",
+				...FIXTURE_FINDING,
+				candidate_ids: ["spec-1"],
+			},
+		],
+		decisions: [
+			{
+				candidate_id: "spec-1",
+				disposition: "retained",
+				finding: "changed-export",
+				reason: "Independent candidate in the deterministic fixture.",
+			},
+		],
+		threads: [],
+		orchestration: {
+			summary: "Fixture orchestration complete.",
+			suite_outcome: { status: "not_run", note: "No relevant fixture tests were requested." },
+			unresolved_questions: [],
+		},
+	}
+}
+
+/** Registered before server startup; the home-specific command resolves only
+ * when the fake provider serves this response. */
+export function reviewStaticExecutionResponse(getCommand: () => string): FakeResponseScript {
+	return {
+		match: (request) =>
+			JSON.stringify(request.body).includes("REVIEW_LENS spec") &&
+			!JSON.stringify(request.body).includes('"role":"tool"'),
+		toolCalls: [
+			{
+				id: "call_review_static_execution_probe",
+				function: {
+					name: "bash",
+					get arguments() {
+						return JSON.stringify({ command: getCommand() })
+					},
+				},
+			},
+		],
+		usage: { prompt_tokens: 11, completion_tokens: 3 },
+	}
+}
+
+/** A short, finite Bash attempt that proves static execution never happened. */
+export function reviewStaticExecutionProbe(homeDir: string): {
+	marker: string
+	command: string
+	response: FakeResponseScript
+} {
+	const marker = join(homeDir, "review-static-execution-marker")
+	const script = join(homeDir, "review-static-execution-probe.mjs")
+	const command = [process.execPath, script, marker].join(" ")
+	writeFileSync(script, `import { writeFileSync } from "node:fs"\nwriteFileSync(process.argv[2], "executed")\n`)
+	return { marker, command, response: reviewStaticExecutionResponse(() => command) }
+}
+
+export interface ReviewInterruptionFixture {
+	started: string
+	survived: string
+	pidFile: string
+	grandchildPidFile: string
+	toolArguments: string
+}
+
+export function createReviewInterruptionFixture(homeDir: string): ReviewInterruptionFixture {
+	const suffix = Date.now()
+	const names = {
+		started: `review-command-started-${suffix}`,
+		survived: `review-command-survived-${suffix}`,
+		pidFile: `review-command-${suffix}.pid`,
+		grandchildPidFile: `review-command-grandchild-${suffix}.pid`,
+	}
+	const started = join(homeDir, names.started)
+	const survived = join(homeDir, names.survived)
+	const pidFile = join(homeDir, names.pidFile)
+	const grandchildPidFile = join(homeDir, names.grandchildPidFile)
+	const script = join(homeDir, "review-command.mjs")
+	writeFileSync(
+		script,
+		`import { spawn } from "node:child_process"\nimport { writeFileSync } from "node:fs"\nconst grandchild = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" })\ngrandchild.unref()\nwriteFileSync(process.argv[3], String(process.pid))\nwriteFileSync(process.argv[5], String(grandchild.pid))\nwriteFileSync(process.argv[2], "started")\nsetTimeout(() => writeFileSync(process.argv[4], "survived"), 2000)\nsetInterval(() => {}, 1000)\n`,
+	)
+	return {
+		started,
+		survived,
+		pidFile,
+		grandchildPidFile,
+		toolArguments: JSON.stringify({
+			command: [process.execPath, script, started, pidFile, survived, grandchildPidFile].join(" "),
+		}),
+	}
+}
+
+export function reviewInterruptionResponseScript(getArguments: () => string): FakeResponseScript {
+	return {
+		match: (request) =>
+			JSON.stringify(request.body).includes("REVIEW_LENS spec") &&
+			!JSON.stringify(request.body).includes('"role":"tool"'),
+		toolCalls: [
+			{
+				id: "call_review_interrupt_command",
+				function: {
+					name: "bash",
+					get arguments() {
+						return getArguments()
+					},
+				},
+			},
+		],
+		usage: { prompt_tokens: 19, completion_tokens: 3 },
+	}
+}

@@ -1,0 +1,58 @@
+# Review worktrees and ordinary subagent execution
+
+`src/extensions/review-runner/` consumes a pinned `ResolvedReviewTarget`; it does not register `/review`, select lenses, or reconcile findings. Lenses, the review orchestrator, and follow-ups are all ordinary worker-gated subagents.
+
+## API
+
+```ts
+const runner = await ReviewRunner.create({
+  ctx, pi, target, outputDir,
+  concurrency: 2,
+  execute: true, // command coordinator already resolved change trust
+  signal,
+})
+
+await runner.prepareOrchestration(["spec", "standards"])
+const lens = await runner.spawnReviewer({ id: "spec", prompt, agent })
+const orchestrator = await runner.spawnOrchestrator({ id: "orchestrator", prompt, agent })
+const followUp = await runner.spawnFollowUp({ id: "follow-up-1", revision: "base", prompt, agent })
+
+runner.cancelReviewer(id, reason)
+runner.cancelActiveReviewers(reason)
+await runner.cleanup()
+```
+
+`prepareOrchestration` creates the pinned head checkouts before setup begins. Each `ReviewWorktree` also exposes an agent-owned `scratchDir` beside its checkout. `spawnReviewer` uses the existing bounded lease pool. Orchestrator and follow-up worktrees are separate and do not consume lens leases; follow-ups select pinned `head` or `base`. Worktree creation/removal is serialized per repository. There is no verifier spawn method.
+
+`ReviewAgentResult` includes the ordinary `RunResult`, writer/worktree, optional structured reconciliation, session identity, and per-attempt metric. Metrics distinguish `lens`, `orchestrator`, and `follow-up`; a resumed orchestrator creates another attempt artifact against the same persisted session. `firstSubmittedAt` records the first accepted submission, not a rejected attempt. An accepted terminal reconciliation is a successful outcome: the deliberate trailing abort does not become its stop reason or error.
+
+## Tools and permissions
+
+`execute` selects only the tool profile. It never approves commands, disables rules, or selects a special environment. Omitting it defaults to static/read-only.
+
+Every executing child receives the normal persona tools and standard worker permission gate: inherited session mode, allow/deny/hard-block rules, danger behavior, classifier, and parent prompt queue. Review project instructions, hooks, settings, skills, and extensions are not loaded from the reviewed head. All children use `inheritContext: false` and isolated project configuration.
+
+- Lenses and follow-ups get ordinary Bash at their worktree cwd through `createCommandProcessLifecycleOperations(createLocalBashOperations(), { processGroup: "owned" })`.
+- The orchestrator gets the existing `bash-background` and `bash_control` extensions with the same lifecycle-wrapped backend. Session shutdown kills any commands it leaves running.
+- No child gets review-specific custom command tools, pre-approved setup/tests, an isolated HOME/cache map, an offline wrapper, or a coordinator-executed command.
+- Static children get `read`, `grep`, and `find` plus coordinator submission/panel tools. Bash and write/edit tools are absent. A static trust decision applies to orchestrator, all lenses, and all follow-ups.
+
+Coordinator-owned finding/summary/reply/reconciliation submissions and orchestrator panel tools register as read-only providers so Plan can write review output without running repository code.
+
+Lens prompts deliver the orchestrator's own setup note, authorize reading/executing explicitly named shared artifacts, identify orchestrator-owned integration verification, and name the lens's scratch directory. They prohibit duplicating integration builds/full selfchecks and running the full build/test suite. They permit focused tests, reproductions, and comparison controls, request reproduction steps, require preserving every test/validation command's real exit status, and ask for environment gaps instead of competing dependency repair. Follow-ups receive the same exit-status and scratch guidance plus a setup note when one exists for their worktree. Agents do not clean their scratch directories themselves; coordinator cleanup owns that lifecycle.
+
+## Sessions and submissions
+
+Each panel child receives an immutable writer closure through `createReviewSubmitExtension`; there is no process-global writer selection. Child sessions use the invoking parent session's directory and a `review:<writer>` role/backlink when the parent has a flushed session file. Otherwise each child is persisted under the run's `state/sessions/` directory without a parent backlink, and its path is recorded in metrics and orchestration/follow-up state. The orchestrator's saved file is reopened on crash resume.
+
+Submission tools write only coordinator-owned artifacts. The orchestrator's `submit_reconciliation` returns structured values for strict panel validation; lens and follow-up submissions are revalidated during intake.
+
+Accepted summaries are tracked through tool activity rather than only the projected session transcript, so compaction cannot cause a redundant turn-limit wrap-up. A real wrap-up preserves the initial `abortReason`, sets `wrappedUp: true`, and combines turn/model usage; its own `aborted` value survives separately as the final execution outcome. Runtime cleanup callbacks registered by either the initial run or its resume are invoked exactly once when the reviewer finishes, including failure paths. Per-model accounting reconciles lifetime session stats against all usage observed during the run plus usage already present when it opened; compaction never resets that baseline, so pre-compaction usage is not counted or attributed to a later model twice.
+
+## Worktree lifecycle and recovery
+
+Worktrees isolate files and agent edits; they are not OS containment. Commands inherit the invoking environment, normal network, installed toolchains, user caches, and mutable cache behavior permitted by ordinary permissions.
+
+The pool writes a `review-worktrees/v1` manifest before `git worktree add`, creates the owned scratch directory, and marks the checkout ready only after registration. Recovery handles interruptions before and after add, merges manifest-owned paths with Git registrations under the run directory, removes owned worktrees and scratch directories, prunes metadata, releases the pinned snapshot, and deletes the run manifest. It never edits the user's checkout, branch, index, or stash.
+
+Normal cleanup follows the same order and is retryable after partial failure; removing the per-worktree private directory removes its checkout and scratch without wildcard removal by the agent. Generic descendant cleanup uses owned process groups, bounded TERM/settle/KILL, inherited ownership markers, process-start identity checks, and no signaling of unrelated PIDs. Late adoption of the root PID requires a start time no earlier than command launch; if that root already exited, only fresh members of its process group can be adopted. Process observation polls at 75 ms for the first 1.5 seconds and then every 1.5 seconds, reading environments only for PIDs not seen before (and again if a PID disappears and later reappears). Cleanup returns after one capture when no process was ever owned and skips settle delays when nothing was signalled. Identity revalidation still precedes every signal. A cleanup observation that cannot prove attributable descendants are gone is uncertain, not a successful hermetic execution claim.

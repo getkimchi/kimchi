@@ -30,6 +30,7 @@ import {
 import * as PromptSupplementRegistry from "../../shared/planning/prompt-supplement-registry.js"
 import { getToolsForProfile, SUBMIT_PLAN_TOOL_NAME } from "../../shared/planning/tool-catalog.js"
 import * as ToolProfileManager from "../../shared/planning/tool-profile-manager.js"
+import { isReviewResultSubmissionToolName } from "../../shared/review-submissions.js"
 import { resolveBundledSkillsDir } from "../../shared/skill-discovery/resolve-skill-roots.js"
 import { notifyUser } from "../../utils/notify-user.js"
 import { isInSandboxCluster } from "../../utils/sandbox.js"
@@ -139,7 +140,7 @@ import {
 	releaseTargetForPlanApproval,
 } from "./policy.js"
 import { getPermissionPolicySource, registerPermissionPolicySource } from "./policy-source-registry.js"
-import { PromptQueue } from "./prompt-queue.js"
+import { PromptQueue, sessionPromptQueue } from "./prompt-queue.js"
 import {
 	type EscalatedCallStatus,
 	MODE_CHANGED_ABORT_ERROR,
@@ -228,6 +229,11 @@ const BUILTIN_ALLOW_TOOL_NAMES = [
 	"codemode",
 	"get_subagent_result",
 	"steer_subagent",
+	// Like steer_subagent, a message changes nothing here; the receiving
+	// session gates whatever it does with its own permission mode.
+	"message_agent",
+	// A watch only asks another session for one notice when its work ends.
+	"watch_session",
 	// Plan-review control plane: writes the plan artifact and opens the review
 	// flow — there is nothing for permissions to gate here.
 	SUBMIT_PLAN_TOOL_NAME,
@@ -352,6 +358,10 @@ export function createWorkerPermissionsExtension(options: WorkerPermissionsOptio
 	return (pi) => registerPermissions(pi, { ...options, role: "worker" })
 }
 
+function isRegisteredReviewResultSubmission(pi: ExtensionAPI, toolName: string): boolean {
+	return isReviewResultSubmissionToolName(toolName) && ToolProfileManager.isProviderReadOnlyTool(pi, toolName)
+}
+
 function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	const isWorker = options.role === "worker"
 	if (!isWorker) {
@@ -467,6 +477,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		input: Record<string, unknown>,
 		subtitle: string,
 		riskScore?: RiskScore,
+		signal?: AbortSignal,
 	): Promise<{ result: PromptOutcome } | undefined> {
 		if (options.role !== "worker" || options.askParent === false) return undefined
 		const requestPermission = getParentSurface(options.parentSessionId)?.requestPermission
@@ -488,7 +499,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			const result = await handleConfirm(event, {
 				ctx,
 				pi,
+				input,
 				subtitle,
+				signal,
 				riskScore,
 				session,
 				activeAborts: activeAbortControllers,
@@ -496,7 +509,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				allRules,
 				permissionMode,
 				worker: true,
-				promptQueue,
+				promptQueue: sessionPromptQueue(ctx.sessionManager),
 				prompter: { request: (request) => requestPermission({ ...request, origin }) },
 				// Keep the main session's option order. The parent TUI waits for
 				// an idle editor instead of relying on deny-first ordering.
@@ -550,11 +563,6 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	/** Associates each open permission prompt's abort controller with its tool
 	 *  call, so mode changes that dismiss prompts can be attributed per call. */
 	const activePromptToolCalls = new Map<AbortController, string>()
-	/** At most one permission prompt at a time in this session: pi keeps a
-	 *  single dialog slot, so a concurrent second prompt would silently
-	 *  replace the first and orphan its promise. Escalated subagent prompts
-	 *  (requestPermission on the session's registered sink) share the queue. */
-	const promptQueue = new PromptQueue()
 	const dialogActivity = isWorker
 		? undefined
 		: createBlockedDialogActivity(pi.events, () => permissionPromptDepth.get(pi.events) ?? 0)
@@ -1244,7 +1252,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 									// prompts must not wait behind it.
 									if (terminal && !(await terminal.waitUntilPromptable())) return settle({ kind: "aborted" })
 									const outcome = await runQueuedPrompt(
-										promptQueue,
+										sessionPromptQueue(ctx.sessionManager),
 										async (): Promise<EscalatedPromptResult> => {
 											if (controller.signal.aborted) return { kind: "aborted" }
 											// At the front of the queue. The input may have become
@@ -2086,6 +2094,25 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				refreshWorkerPolicy(ctx)
 				const { mode } = getRuntimePermissionMode()
 
+				if (toolName === "bash") {
+					const command = typeof input.command === "string" ? input.command : ""
+					const decision = sharedBashPolicy(command, mode, allRules(), isDangerBypass())
+					if (decision.kind !== "continue") {
+						const sourceDetail =
+							decision.source === "plan"
+								? decision.kind === "block"
+									? "plan_gate"
+									: "plan_readonly"
+								: decision.source === "compound"
+									? "compound_rule"
+									: decision.source === "hard-block"
+										? "yolo_hard_block"
+										: ruleSourceDetail(decision.rule)
+						emitToolDecision(pi, event, mode, decision.kind === "block" ? "reject" : "accept", sourceDetail)
+						return decision.kind === "block" ? { block: true, reason: decision.reason } : undefined
+					}
+				}
+
 				// YOLO mode: skip approval prompts and the classifier — but the user's
 				// blocklist still wins. Deny rules (and the allow rules that can override
 				// builtin denies) are evaluated first, then the hard-block net for bash
@@ -2094,7 +2121,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				// that flag's documented use case, and those sessions enter yolo via
 				// the ACP client with no flag of their own) — keeps the full bypass.
 				if (mode === "yolo") {
-					if (!isDangerBypass()) {
+					if (!isDangerBypass() && toolName !== "bash") {
 						const match = evaluateRules(allRules(), toolName, input)
 						if (match.decision === "deny") {
 							emitToolDecision(pi, event, mode, "reject", ruleSourceDetail(match.rule))
@@ -2107,41 +2134,12 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 							emitToolDecision(pi, event, mode, "accept", ruleSourceDetail(match.rule))
 							return undefined
 						}
-						if (toolName === "bash") {
-							const command = typeof input.command === "string" ? input.command : ""
-							if (isHardBlockedBash(command)) {
-								emitToolDecision(pi, event, mode, "reject", "yolo_hard_block")
-								return {
-									block: true,
-									reason: `Blocked in yolo mode (hard-blocked command): ${command}`,
-								}
-							}
-						}
 					}
 					emitToolDecision(pi, event, mode, "accept", "yolo_bypass")
 					return undefined
 				}
 
 				if (mode === "plan") {
-					if (toolName === "bash") {
-						const command = typeof input.command === "string" ? input.command : ""
-						// Read-only doc-cli verbs count as read-only here too, but only
-						// through the strict single-segment gate (bundled-skill-cli.ts) —
-						// the generic matcher stays unaware of the route, so a compound
-						// like `… doc-cli pdf read x && echo done` keeps failing the
-						// plan read-only check and rejects, mirroring the classifier
-						// contract in default/auto.
-						if (!isReadOnlyBashCommand(command) && !isReadOnlyDocCliCommand(command)) {
-							emitToolDecision(pi, event, mode, "reject", "plan_gate")
-							return {
-								block: true,
-								reason:
-									"Blocked: the session is in plan mode (read-only). Do not retry writes — present the plan to the user; if they want it executed now, they can switch mode (/permissions mode default or auto).",
-							}
-						}
-						emitToolDecision(pi, event, mode, "accept", "plan_readonly")
-						return undefined
-					}
 					if (!isPlanModeTool(event.toolName)) {
 						emitToolDecision(pi, event, mode, "reject", "plan_gate")
 						return {
@@ -2174,37 +2172,16 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					return undefined
 				}
 
-				// Compound bash commands: early gate for deny/allow only.
-				// If the check returns "prompt", fall through to
-				// evaluateRules → auto-mode/classifier → prompt site below.
-				if (toolName === "bash") {
-					const command = typeof input.command === "string" ? input.command : ""
-					if (isCompoundCommand(command)) {
-						const compoundCheck = checkCompoundCommand(command, allRules())
-						if (compoundCheck.decision === "deny") {
-							emitToolDecision(pi, event, mode, "reject", "compound_rule")
-							return {
-								block: true,
-								reason: compoundCheck.deniedReason ?? "Subcommand denied",
-							}
-						}
-						if (compoundCheck.decision === "allow") {
-							emitToolDecision(pi, event, mode, "accept", "compound_rule")
-							return undefined
-						}
-						// "prompt" → fall through to existing flow
-					}
-				}
-
-				const match = evaluateRules(allRules(), toolName, input)
-				if (match.decision === "deny") {
+				// Bash rule and compound decisions were settled by sharedBashPolicy above.
+				const match = toolName === "bash" ? undefined : evaluateRules(allRules(), toolName, input)
+				if (match?.decision === "deny") {
 					emitToolDecision(pi, event, mode, "reject", ruleSourceDetail(match.rule))
 					return {
 						block: true,
 						reason: `Denied by rule ${formatRule(match.rule)}`,
 					}
 				}
-				if (match.decision === "allow") {
+				if (match?.decision === "allow") {
 					emitToolDecision(pi, event, mode, "accept", ruleSourceDetail(match.rule))
 					return undefined
 				}
@@ -2230,7 +2207,10 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					emitToolDecision(pi, event, mode, "accept", "questionnaire_promotion")
 					return undefined
 				}
-				if (autoMcpDecision?.action !== "classify" && isReadOnlyTool(toolName)) {
+				if (
+					autoMcpDecision?.action !== "classify" &&
+					(isReadOnlyTool(toolName) || isRegisteredReviewResultSubmission(pi, event.toolName))
+				) {
 					emitToolDecision(pi, event, mode, "accept", "readonly")
 					return undefined
 				}
@@ -2368,7 +2348,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 							promptToolCalls: activePromptToolCalls,
 							allRules,
 							permissionMode: mode,
-							promptQueue,
+							promptQueue: sessionPromptQueue(ctx.sessionManager),
 							registerParentAbort,
 						})
 						const settledOutcome = settleWorkerAbort(result)
@@ -2415,7 +2395,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						allRules,
 						permissionMode: mode,
 						worker: isWorker,
-						promptQueue,
+						promptQueue: sessionPromptQueue(ctx.sessionManager),
 						registerParentAbort,
 					})
 					const settledOutcome = settleWorkerAbort(result)
@@ -2439,7 +2419,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 								allRules,
 								permissionMode: mode,
 								worker: isWorker,
-								promptQueue,
+								promptQueue: sessionPromptQueue(ctx.sessionManager),
 								registerParentAbort,
 							})
 							const settledOutcome = settleWorkerAbort(result)
@@ -2457,7 +2437,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					allRules,
 					permissionMode: mode,
 					worker: isWorker,
-					promptQueue,
+					promptQueue: sessionPromptQueue(ctx.sessionManager),
 					registerParentAbort,
 				})
 				const settledOutcome = settleWorkerAbort(result)
@@ -2512,9 +2492,13 @@ type GateResult = Exclude<PromptOutcome, "aborted">
 interface ConfirmOptions {
 	ctx: ExtensionContext
 	session: SessionMemory
+	/** Presentation override for host approvals that include extra review evidence. */
+	input?: Record<string, unknown>
 	subtitle?: string
 	/** Risk score from the classifier LLM, for display in the prompt. */
 	riskScore?: RiskScore
+	/** Additional cancellation supplied by review execution. */
+	signal?: AbortSignal
 	activeAborts: Set<AbortController>
 	/** Associates open prompts with their tool call for mode-change dismissal
 	 *  attribution (mode-flap diagnostics). */
@@ -2566,6 +2550,7 @@ function createConfirmAbort(
 } {
 	const controller = new AbortController()
 	const unlinkAbort = linkAbortSignal(opts.ctx.signal, controller)
+	const unlinkExecutionAbort = linkAbortSignal(opts.signal, controller)
 	opts.activeAborts.add(controller)
 	opts.promptToolCalls.set(controller, toolCallId ?? "")
 	const unregister = opts.prompter ? undefined : opts.registerParentAbort?.(controller, toolCallId ?? "")
@@ -2573,6 +2558,7 @@ function createConfirmAbort(
 		controller,
 		cleanup: () => {
 			unregister?.()
+			unlinkExecutionAbort()
 			unlinkAbort()
 			opts.activeAborts.delete(controller)
 			opts.promptToolCalls.delete(controller)
@@ -2613,7 +2599,7 @@ async function handleConfirm(
 				classifierReason: opts.subtitle,
 			})
 
-			const input = event.input
+			const input = opts.input ?? event.input
 			const outcome = await runQueuedPrompt(
 				opts.promptQueue ?? sharedPromptQueue,
 				() =>
@@ -2907,6 +2893,64 @@ function splitFlag(raw: boolean | string | undefined): string[] {
 
 function formatRule(rule: Rule): string {
 	return `${stringifyRule(rule)} [${rule.source}]`
+}
+
+type SharedBashPolicyDecision =
+	| { kind: "continue" }
+	| { kind: "allow"; source: "plan" | "compound" | "rule"; rule?: Rule }
+	| { kind: "block"; source: "plan" | "compound" | "hard-block" | "rule"; reason: string; rule?: Rule }
+
+/** Deterministic bash policy shared by ordinary main-session and worker gates. */
+function sharedBashPolicy(
+	command: string,
+	mode: PermissionMode,
+	rules: Rule[],
+	dangerBypass: boolean,
+): SharedBashPolicyDecision {
+	if (mode === "plan") {
+		if (!isReadOnlyBashCommand(command) && !isReadOnlyDocCliCommand(command)) {
+			return {
+				kind: "block",
+				source: "plan",
+				reason:
+					"Blocked: the session is in plan mode (read-only). Do not retry writes — present the plan to the user; if they want it executed now, they can switch mode (/permissions mode default or auto).",
+			}
+		}
+		return { kind: "allow", source: "plan" }
+	}
+
+	if (mode === "yolo") {
+		if (dangerBypass) return { kind: "continue" }
+		const match = evaluateRules(rules, "bash", { command })
+		if (match.decision === "deny") {
+			return { kind: "block", source: "rule", rule: match.rule, reason: `Denied by rule ${formatRule(match.rule)}` }
+		}
+		if (match.decision === "allow") return { kind: "allow", source: "rule", rule: match.rule }
+		if (isHardBlockedBash(command)) {
+			return {
+				kind: "block",
+				source: "hard-block",
+				reason: `Blocked in yolo mode (hard-blocked command): ${command}`,
+			}
+		}
+		return { kind: "continue" }
+	}
+
+	if (isCompoundCommand(command)) {
+		const compound = checkCompoundCommand(command, rules)
+		if (compound.decision === "deny") {
+			return { kind: "block", source: "compound", reason: compound.deniedReason ?? "Subcommand denied" }
+		}
+		if (compound.decision === "allow") return { kind: "allow", source: "compound" }
+	}
+
+	const match = evaluateRules(rules, "bash", { command })
+	if (match.decision === "deny") {
+		return { kind: "block", source: "rule", rule: match.rule, reason: `Denied by rule ${formatRule(match.rule)}` }
+	}
+	if (match.decision === "allow") return { kind: "allow", source: "rule", rule: match.rule }
+
+	return { kind: "continue" }
 }
 
 interface CompoundCheckResult {

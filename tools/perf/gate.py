@@ -58,6 +58,13 @@ IDLE_READS = 1.25  # pass-phase shifts whole passes in/out of the window:
 # keyed to regression magnitude, never to machine noise.
 RATIO, ADD, ABS = "ratio", "add", "abs"
 EXTRACTORS = {
+    "cold": {
+        # A single first-pass hold is the regression class. A percentile over
+        # the probe window would dilute it, so preserve the worst echo.
+        "keylat_max_ms": (lambda r: r.get("keylat_max_ms"), "ms",
+                          "maximum terminal echo latency through the first cold-ledger reconciliation pass; "
+                          "isolated event-loop blocker detector", (ABS, 1000.0)),
+    },
     "session": {
         "instr": (lambda r: _wu((r.get("total") or {}).get("instr"), (r.get("total") or {}).get("cycles"),
                                 (r.get("total") or {}).get("cpu_ms")), "work units",
@@ -146,6 +153,17 @@ EXTRACTORS = {
     },
 }
 
+
+def budget_limit(sc, m, v):
+    """Calculate a metric's limit from observations without changing ABS."""
+    mode, param = EXTRACTORS[sc][m][3]
+    if mode == RATIO:
+        return math.ceil(statistics.median(v) * param)
+    if mode == ADD:
+        return max(v) + param
+    return param  # ABS: constant detector, independent of observation
+
+
 def tier_mismatch(recs, expected):
     """The counter tier(s) these records used vs the calibration tier, or
     None when they agree. Missing/None tiers never match — fail closed."""
@@ -180,6 +198,9 @@ def run_selfcheck():
                              {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
                               "desc_cpu_ms": 0, "disk_r": 1e6, "desc_disk_r": 0, "p": 2}],
                  "pids_peak": 4, "keylat_p95_ms": 5.0},
+        "cold": {"scenario": "cold", "ok": True, "counter": "cgroup-instructions",
+                 "keylat_max_ms": 10.0, "ready_s": 1.25, "first_upload_s": 6.0,
+                 "keylat_p50_ms": 4.0, "keylat_p95_ms": 8.0},
     }
 
     def budgets_for(over=None):
@@ -255,6 +276,70 @@ def run_selfcheck():
     _, fails = classify("session", present, good)
     if not any(f[1] == "submit_echo_max_ms" for f in fails):
         problems.append("session: over-budget submit_echo_max_ms did not fail")
+    # 8. Cold first-pass latency: one isolated stall must survive reduction.
+    cold_budget = budgets_for()
+    cold_budget["cold"] = {"keylat_max_ms": {"limit": 1000.0}}
+    for value in (10.0, 999.0, 1000.0):
+        cold = dict(rec_tpl["cold"], keylat_max_ms=value)
+        rows, fails = classify("cold", cold, cold_budget)
+        if fails or not any(r[1] == "keylat_max_ms" and r[5] == "PASS" for r in rows):
+            problems.append(f"cold: in-budget max {value}ms did not pass cleanly")
+    for value in (1001.0, 4176.0):
+        cold = dict(rec_tpl["cold"], keylat_max_ms=value)
+        _, fails = classify("cold", cold, cold_budget)
+        if not any(f[1] == "keylat_max_ms" for f in fails):
+            problems.append(f"cold: over-budget max {value}ms did not fail")
+    cold_slow = dict(rec_tpl["cold"], keylat_max_ms=1001.0)
+    cold_metrics, cold_adv = collect([rec_tpl["cold"], cold_slow])
+    _, fails = compare("cold", cold_metrics, cold_budget)
+    if not any(f[1] == "keylat_max_ms" and f[2] == 1001.0 for f in fails):
+        problems.append("cold: multiple reps did not gate the maximum latency")
+    if set(cold_metrics) != {"keylat_max_ms"} or cold_adv != {
+        "ready_s": [1.25, 1.25], "first_upload_s": [6.0, 6.0],
+        "keylat_p50_ms": [4.0, 4.0], "keylat_p95_ms": [8.0, 8.0],
+    }:
+        problems.append("cold: advisory timing fields leaked into gated metrics or were not collected")
+    cold_missing_metric = dict(rec_tpl["cold"])
+    del cold_missing_metric["keylat_max_ms"]
+    rows, _ = classify("cold", cold_missing_metric, cold_budget)
+    if not any(r[1] == "keylat_max_ms" and "metric never measured" in r[5] for r in rows):
+        problems.append("cold: missing max latency did not fail closed")
+    cold_zero = dict(rec_tpl["cold"], keylat_max_ms=0.0)
+    rows, _ = classify("cold", cold_zero, cold_budget)
+    if not any(r[1] == "keylat_max_ms" and "counter reads zero" in r[5] for r in rows):
+        problems.append("cold: zero max latency did not fail as a broken measurement")
+    cold_no_budget = budgets_for()
+    cold_no_budget["cold"] = {}
+    rows, _ = classify("cold", rec_tpl["cold"], cold_no_budget)
+    if not any(r[1] == "keylat_max_ms" and "no budget" in r[5] for r in rows):
+        problems.append("cold: missing max-latency budget did not fail closed")
+    if budget_limit("cold", "keylat_max_ms", [1.0]) != 1000.0:
+        problems.append("cold: calibration changed the absolute max-latency limit")
+    # The gate reads ABS limits from budgets.json, so a hand edit there would
+    # move the detector without touching the constant above.
+    with open(DEFAULT_BUDGETS) as f:
+        checked_in = json.load(f)
+    for sc, metrics in EXTRACTORS.items():
+        for m, meta in metrics.items():
+            mode, constant = meta[3]
+            if mode != ABS:
+                continue
+            limit = (checked_in.get(sc, {}).get(m) or {}).get("limit")
+            if limit != constant:
+                problems.append(f"{sc}: budgets.json {m} limit {limit} differs from ABS constant {constant}")
+    # 9. No cold records is a CLI-level failure, not an empty green report.
+    with tempfile.TemporaryDirectory(prefix="kimchi-gate-cold-selfcheck-") as tmp:
+        runs = os.path.join(tmp, "cold.jsonl")
+        open(runs, "w").close()
+        budgets_path = os.path.join(tmp, "budgets.json")
+        with open(budgets_path, "w") as f:
+            json.dump(cold_budget, f)
+        proc = subprocess.run(
+            [sys.executable, os.path.abspath(__file__), "--dry-run", "--scenarios", "cold",
+             "--runs", runs, "--budgets", budgets_path],
+            capture_output=True, text=True, check=False)
+        if proc.returncode == 0 or "FAIL (no records)" not in proc.stdout:
+            problems.append("cold: empty cold.jsonl did not fail the dry-run with no records")
     if tier_mismatch([rec_tpl["session"]], "cgroup-instructions") is not None:
         problems.append("tier guard: matching tier flagging as mismatch")
     if tier_mismatch([{"counter": "cpu_ms"}], "cgroup-instructions") is None:
@@ -269,6 +354,12 @@ def run_selfcheck():
 
 
 ADVISORY = {  # reported, never gated: wall-clock is contention noise
+    "cold": {
+        "ready_s": lambda r: r.get("ready_s"),
+        "first_upload_s": lambda r: r.get("first_upload_s"),
+        "keylat_p50_ms": lambda r: r.get("keylat_p50_ms"),
+        "keylat_p95_ms": lambda r: r.get("keylat_p95_ms"),
+    },
     "session": {
         "ready_s": lambda r: r.get("ready_s"),
         "startup_instr": lambda r: ((r.get("startup") or {}).get("instr")
@@ -466,7 +557,7 @@ def main():
     ap.add_argument("--budgets", default=DEFAULT_BUDGETS)
     ap.add_argument("--out", default=None, help="runs directory (default: <temp>/kimchi-perf-gate; must be outside any kimchi project)")
     ap.add_argument("--reps", type=int, default=2)
-    ap.add_argument("--scenarios", default="session,resume,idle")
+    ap.add_argument("--scenarios", default="cold,session,resume,idle")
     ap.add_argument("--idle", type=float, default=90.0)  # whole 30s pass periods
     ap.add_argument("--stuck", type=float, default=60.0,
                     help="idle stuck-queue phase window (s): retries retired past the window, work must collapse")
@@ -585,14 +676,7 @@ def main():
             if zero:
                 raise SystemExit(f"refusing to calibrate: {sc} read zero for {', '.join(zero)}; "
                                  "fix the counter before regenerating budgets")
-            def limit_of(sc, m, v):
-                mode, param = EXTRACTORS[sc][m][3]
-                if mode == RATIO:
-                    return math.ceil(statistics.median(v) * param)
-                if mode == ADD:
-                    return max(v) + param
-                return param  # ABS: constant detector, independent of observation
-            budgets[sc] = {m: {"limit": limit_of(sc, m, v),
+            budgets[sc] = {m: {"limit": budget_limit(sc, m, v),
                                "budget_note": EXTRACTORS[sc][m][2]}
                           for m, v in metrics.items()}
         with open(args.budgets, "w") as f:

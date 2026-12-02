@@ -15,6 +15,7 @@ export const SLASH_COMMANDS = {
 	ferment: { hint: "Run task in background" },
 	todos: { hint: "Open todo overlay / manage short-lived todo items" },
 	work: { hint: "Show, start, or continue work and link its PRs" },
+	review: { hint: "Review a working tree or branch with a reviewer panel" },
 	branch: { hint: "Branch this session and print a resume command" },
 	processes: { hint: "Inspect running Bash commands and their live output" },
 	compact: { hint: "Compact context window" },
@@ -35,6 +36,9 @@ export const SLASH_COMMANDS = {
 	"remote-sessions": { hint: "Browse workspaces and their kimchi sessions" },
 	"pr-reporting": { hint: "PR cost reporting: on, off, or status" },
 	"pr-watch": { hint: "Watch this PR locally, inspect its monitor, and fix CI or review feedback" },
+	"session-messages": {
+		hint: "Let Kimchi sessions on this machine message each other: enable, disable or limit <number>",
+	},
 	tags: { hint: "Manage usage tracking tags" },
 	stats: { hint: "View coding analytics and metrics" },
 	"session-costs": { hint: "Billed cost of this session and your recent sessions" },
