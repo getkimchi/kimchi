@@ -8,20 +8,27 @@ labeling and welcome messages, and the release workflows.
 ## What blocks a merge
 
 The "Master" ruleset requires one check: `master-checks`. It is a small gate
-job that passes only when every job in its `needs` list passed:
+job that passes only when every job in its `needs` list passed, apart from the
+conditional skip described below:
 
 | Job | What it runs |
 |---|---|
+| `changes` | change detection for path-filtered suites |
 | `lint` | `pnpm run check` (biome and typecheck) |
 | `unit` | unit tests in 4 shards (`vitest --shard`) |
 | `build` | proxy-helper tests, then the binary, uploaded as the `kimchi-build` artifact |
 | `smoke` | script tests and smoke tests against the built binary |
+| `windows-mcp-batch-launcher` | the real `.cmd` browser-launcher regression test on Windows |
 
 To make another job block merges, add it to `needs` of `master-checks`. Do
 not change the ruleset: the gate keeps the same name.
 
 The gate uses `if: always()`. Without it, a failed job makes the gate
 "skipped", and GitHub treats a skipped required check as passing.
+The Windows launcher job runs when `changes` detects an MCP-affecting PR. Only
+that job may report "skipped" to the gate on other PRs; `changes` itself must
+succeed so a filtering failure cannot bypass the test. Merge queue and manual
+runs do not filter the Windows job.
 
 ## Advisory suites
 
