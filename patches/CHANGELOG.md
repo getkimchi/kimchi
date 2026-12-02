@@ -107,7 +107,9 @@ Cross-cutting upstream changes the rebaser must know:
 
 `cacheWarming` default `streaming` → `idle` kept at `streaming` (seeded, user value wins);
 `pi auth login|logout` intercepted (`kimchi login`); `extensionChangelogVersions` adopted;
-`selfUpdateCommand` / `PI_SELF_UPDATE_COMMAND` / `PI_CODEMODE_MAX_WORKERS` unreachable.
+`selfUpdateCommand` / `PI_SELF_UPDATE_COMMAND` unreachable. `PI_CODEMODE_MAX_WORKERS` adopted as-is:
+default 2, pool shared by all sessions in the process, about 256 MB script heap limit per worker;
+no kimchi setting added.
 
 ---
 
