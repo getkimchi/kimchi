@@ -37,3 +37,19 @@ describe("yq flags after --", () => {
 		expect(isReadOnlyBashCommand(command)).toBe(false)
 	})
 })
+
+describe("yq value options", () => {
+	it.each([
+		"yq -f extract '.a' f.md",
+		"yq -I 4 '.a' y.yaml",
+		"yq --input-format json '.a' f",
+		// Real yq rejects -i as an indent value and writes nothing.
+		"yq -I -i '.a' f",
+	])("allows %s", (command) => {
+		expect(isReadOnlyBashCommand(command)).toBe(true)
+	})
+
+	it.each(["yq -f process -i '.a=1' f", "yq -I 2 -i '.a=1' f"])("rejects %s", (command) => {
+		expect(isReadOnlyBashCommand(command)).toBe(false)
+	})
+})
