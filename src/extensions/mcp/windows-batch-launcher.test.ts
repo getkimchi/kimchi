@@ -41,7 +41,13 @@ async function verifyNativeLauncherArtifact(artifact: string, browser: string, o
 		import { pathToFileURL } from "node:url"
 		const { openUrl } = await import(pathToFileURL(process.env.TEST_LAUNCHER_MODULE).href)
 		const controller = new AbortController()
-		await openUrl({ exec: async () => { throw new Error("unexpected pi.exec") } }, process.env.TEST_LAUNCHER_URL, process.env.TEST_LAUNCHER_BROWSER, controller.signal)
+		// A bare eval driver must stay alive while the launcher and its timer are unref'd.
+		const keepAlive = setTimeout(() => {}, 10_000)
+		try {
+			await openUrl({ exec: async () => { throw new Error("unexpected pi.exec") } }, process.env.TEST_LAUNCHER_URL, process.env.TEST_LAUNCHER_BROWSER, controller.signal)
+		} finally {
+			clearTimeout(keepAlive)
+		}
 	`
 	try {
 		await execFileAsync(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", script], {
