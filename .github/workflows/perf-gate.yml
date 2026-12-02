@@ -44,7 +44,9 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      # The weekly ratchet job, which has write tokens, trusts the artifacts
+      # this job uploads, so its actions are pinned by SHA too.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - uses: ./.github/actions/setup
         with:
@@ -89,12 +91,6 @@ jobs:
         env:
           KIMCHI_PERF_REQUIRE_EXACT: "1"
 
-      - name: Ratchet checks
-        # A broken ratchet test must not cost a nightly measurement. The
-        # weekly ratchet job runs these checks before it reads the nights.
-        if: github.event_name != 'schedule'
-        run: python3 tools/perf/ratchet_checks.py
-
       - name: Gate classifier selfcheck
         # Contract-tests gate.py's fail-closed decision logic on synthetic
         # records — the gate has no other unit tests, so a classifier
@@ -117,14 +113,14 @@ jobs:
 
       - name: Upload recalibrated budgets
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.calibrate == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: recalibrated-budgets
           path: tools/perf/budgets.json
 
       - name: Upload run records
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: perf-gate-runs
           path: ${{ runner.temp }}/perf-gate-runs/*.jsonl

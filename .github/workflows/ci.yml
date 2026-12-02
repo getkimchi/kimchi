@@ -57,6 +57,10 @@ jobs:
           bun: "true"
       - name: Check (lint + type check)
         run: pnpm run check
+      # Here and not in perf-gate.yml, so a broken ratchet blocks the merge
+      # instead of failing the next weekly run.
+      - name: Ratchet checks
+        run: python3 tools/perf/ratchet_checks.py
 
   unit:
     uses: ./.github/workflows/_test-suite.yml

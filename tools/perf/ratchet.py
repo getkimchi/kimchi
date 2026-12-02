@@ -400,10 +400,13 @@ def git_is_current(
             return True
         if proc.returncode == 1:
             return False
-        # Exit 128 means an unknown commit, which happens in a shallow clone.
+        # Exit 128 means an unknown commit: a shallow clone, or a commit
+        # that is no longer on master after a history rewrite.
         raise RatchetError(
             f"git merge-base exited {proc.returncode} while checking {sha!r}; "
-            "the checkout may be too shallow. Re-run with fetch-depth: 0."
+            "the commit is not in this checkout. Check that the checkout uses "
+            "fetch-depth: 0. If it does, the commit is no longer on master "
+            "(history rewrite): wait until that night leaves the 7-day window."
         )
 
     return is_current
@@ -413,6 +416,15 @@ def iso_week(today: datetime.date) -> str:
     """Return the ISO year and week, e.g. 2026-W49."""
     year, week, _ = today.isocalendar()
     return f"{year}-W{week:02d}"
+
+
+def run_week(today: datetime.date) -> str:
+    """Return the week label for a run started on today.
+
+    The Monday run reads the nights of the week before, so the label names
+    the week of the day before the run.
+    """
+    return iso_week(today - datetime.timedelta(days=1))
 
 
 def apply_limits(budgets: dict, decisions: list[Decision]) -> dict:
@@ -511,6 +523,13 @@ def pr_body(valid, invalid, decisions, counter) -> str:
     out = [
         f"Master got cheaper. This PR lowers {n} limit{'' if n == 1 else 's'}. "
         "No limit goes up.",
+        "",
+        # Short lines: the merge queue does not run the perf gate, so this
+        # note is the only check, and the reader must see all of it.
+        "**Before merging:** the merge queue does not run the perf gate.",
+        "Merge only when the `Perf gate` run on this branch is green.",
+        "If master changed since that run, update the branch from master",
+        "and wait for a new green run.",
         "",
         "| metric | limit | new | change | week max |",
         "|---|---:|---:|---:|---:|",
@@ -614,7 +633,7 @@ def _run(args, is_current) -> None:
     if is_current is None:
         is_current = git_is_current(args.repo_root)
 
-    week = iso_week(datetime.date.fromisoformat(args.today))
+    week = run_week(datetime.date.fromisoformat(args.today))
     counter = meta["counter"]
     valid, invalid = split_nights(nights, meta, is_current)
 

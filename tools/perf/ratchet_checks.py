@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import datetime
 import json
 import math
 import os
@@ -576,6 +577,8 @@ class NightChecks(unittest.TestCase):
             with self.assertRaises(_ratchet.RatchetError) as ctx:
                 is_current(unknown_sha)
             self.assertIn("fetch-depth: 0", str(ctx.exception))
+            self.assertIn("history rewrite", str(ctx.exception))
+            self.assertNotIn("too shallow", str(ctx.exception))
 
 
     # --- Check 2a: rep completeness ---
@@ -1190,7 +1193,13 @@ class OutputChecks(unittest.TestCase):
         lines = body.splitlines()
         self.assertTrue(lines[0].startswith("Master got cheaper. This PR lowers"))
         self.assertIn("No limit goes up.", body)
-        for l in lines[:6]:
+        # The merge queue does not run the perf gate, so the reader is told
+        # to merge only on a green run against current master.
+        self.assertIn("**Before merging:** the merge queue does not run the perf gate.", body)
+        self.assertIn("Merge only when the `Perf gate` run on this branch is green.", body)
+        self.assertIn("update the branch from master", body)
+        self.assertLess(body.index("Before merging"), body.index("| metric |"))
+        for l in lines[:10]:
             if not l.startswith("|"):
                 self.assertLessEqual(len(l), 80, l)
         head, _, tail = body.partition("<summary>Unchanged metrics")
@@ -1207,6 +1216,14 @@ class OutputChecks(unittest.TestCase):
         self.assertNotIn("step table", body)
         self.assertIn("6/6 nights valid \u00b7 master sha0abc..sha5abc \u00b7 cgroup-instructions", body)
         self.assertNotIn("\u2014", body)
+
+    def test_run_week_names_the_week_before(self):
+        # The Monday run reads the nights of the week before.
+        self.assertEqual(_ratchet.run_week(datetime.date(2026, 12, 7)), "2026-W49")
+        # A dispatch later in the week names that same week.
+        self.assertEqual(_ratchet.run_week(datetime.date(2026, 12, 9)), "2026-W50")
+        # Across the year boundary: Mon 2027-01-04 reads 2026-W53.
+        self.assertEqual(_ratchet.run_week(datetime.date(2027, 1, 4)), "2026-W53")
 
     def test_pr_body_large_number_suffix(self):
         d = _ratchet.Decision("session", "instr", 30e9, 21735347634.0,
@@ -1276,7 +1293,7 @@ class CliChecks(unittest.TestCase):
 
     def test_changed(self):
         self.assertEqual(self._run(self._nights(7)), 0)
-        self.assertEqual(self._gh(), "status=changed\nweek=2026-W50\nreason=\n")
+        self.assertEqual(self._gh(), "status=changed\nweek=2026-W49\nreason=\n")
         self.assertEqual(self._written(),
                          ["body.md", "budgets.json", "history.jsonl", "summary.md"])
         with open(self.budgets, encoding="utf-8") as f:
@@ -1321,7 +1338,7 @@ class CliChecks(unittest.TestCase):
         self.assertIn("reason=4 valid nights, need 5\n", self._gh())
         # Exactly one line per key, so the workflow can read it.
         self.assertEqual(self._gh().splitlines(),
-                         ["status=skipped", "week=2026-W50", "reason=4 valid nights, need 5"])
+                         ["status=skipped", "week=2026-W49", "reason=4 valid nights, need 5"])
 
     def test_exactly_five_nights(self):
         self.assertEqual(self._run(self._nights(5)), 0)
@@ -1516,6 +1533,7 @@ class RepoChecks(unittest.TestCase):
 
 _WORKFLOW_PATH = os.path.join(_REPO_ROOT, ".github", "workflows", "perf-ratchet.yml")
 _PERF_GATE_PATH = os.path.join(_REPO_ROOT, ".github", "workflows", "perf-gate.yml")
+_CI_PATH = os.path.join(_REPO_ROOT, ".github", "workflows", "ci.yml")
 
 
 def _step(lines: list[str], name: str) -> list[str]:
@@ -1613,12 +1631,30 @@ class WorkflowChecks(unittest.TestCase):
         for ref in uses:
             self.assertRegex(ref, r"^[\w.-]+/[\w.-]+@[0-9a-f]{40} # v\d")
 
-    def test_nightly_gate_skips_ratchet_checks(self):
-        # A broken ratchet test must not stop the nightly measurement.
-        with open(_PERF_GATE_PATH, encoding="utf-8") as f:
+    def test_ci_lint_runs_ratchet_checks(self):
+        # perf-gate.yml does not block merges; the lint job of ci.yml does.
+        with open(_CI_PATH, encoding="utf-8") as f:
             jobs = _workflow_jobs(f.read())
-        step = _step(jobs["perf-gate"], "Ratchet checks")
-        self.assertIn("if: github.event_name != 'schedule'", step)
+        step = _step(jobs["lint"], "Ratchet checks")
+        self.assertIn("run: python3 tools/perf/ratchet_checks.py", step)
+        self.assertEqual([l for l in step if l.startswith("if:")], [])
+        self.assertIn("lint", next(l for l in jobs["master-checks"] if l.startswith("needs:")))
+
+    def test_nightly_gate_runs_no_ratchet_checks(self):
+        # A broken ratchet test must not cost a nightly measurement.
+        with open(_PERF_GATE_PATH, encoding="utf-8") as f:
+            self.assertNotIn("ratchet_checks.py", f.read())
+
+    def test_perf_gate_pins_every_action_by_sha(self):
+        # The ratchet job, which has write tokens, trusts this job's artifacts.
+        with open(_PERF_GATE_PATH, encoding="utf-8") as f:
+            lines = [l.strip() for l in f]
+        uses = [l.split("uses:", 1)[1].strip() for l in lines
+                if l.startswith(("uses:", "- uses:"))]
+        remote = [u for u in uses if not u.startswith("./")]
+        self.assertGreaterEqual(len(remote), 3)
+        for ref in remote:
+            self.assertRegex(ref, r"^[\w.-]+/[\w.-]+@[0-9a-f]{40} # v\d")
 
     def test_step_helper_on_fixture(self):
         lines = ["steps:", "- name: a", "run: x", "- name: b", "if: y", "run: z"]

@@ -182,6 +182,19 @@ A PR opened with `GITHUB_TOKEN` does not start CI by itself. A second
 job, `start-ci`, starts `ci.yml` and `perf-gate.yml` on the branch. Only
 that job may write to Actions, and it runs no third-party action.
 
+The merge queue does not run the perf gate, so it does not check the new
+limits. Merge the ratchet PR only when the `Perf gate` run on its branch
+is green. If master changed since that run, update the branch from master
+and wait for a new green run. The PR body says the same.
+
+The PR title and the history line name the ISO week of the day before
+the run. For the Monday run, that is the week the nights come from.
+
+GitHub can start a scheduled run late. A night that has not finished
+when the Monday job starts has no artifact yet. It counts as invalid,
+and it is outside the next week's window too. With 5 of 7 nights
+needed, one late night alone does not skip the week.
+
 The rule:
 
 - A night counts only if it is valid. A valid night:
@@ -227,10 +240,18 @@ python3 tools/perf/ratchet.py --artifacts <dir> --index <index.json> \
   --today 2026-12-07 --repo-root .
 ```
 
-If the PR cannot be opened, check the "Open or update PR" step log.
-If the error is about permissions, an org admin must enable "Allow
-GitHub Actions to create and approve pull requests" (Settings, Actions,
-General). Or open the PR by hand from `perf/budget-ratchet`.
+One-time setup:
+
+- An org admin must enable "Allow GitHub Actions to create and approve
+  pull requests" (Settings, Actions, General). Without it, the "Open or
+  update PR" step fails. Check its log, or open the PR by hand from
+  `perf/budget-ratchet`.
+- The `perf-ratchet` label must exist. The stale step closes only a PR
+  with this label, and the stale bot skips it.
+
+`ratchet_checks.py` runs in the `lint` job of `ci.yml`, so a broken
+ratchet blocks the merge. The weekly job runs it again before it reads
+the nights. The nightly perf gate does not run it.
 
 ## Fixtures
 
