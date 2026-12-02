@@ -194,7 +194,12 @@ function expectPanelStartup(result: PrintResult, expectedCode = 0): string {
 	const sessionId = result.events[0]?.id
 	expect(sessionId).toMatch(/^[0-9a-f-]{36}$/)
 	const systemIndex = result.events.findIndex((event) => event.message?.role === "system")
-	expect(systemIndex, diagnostic).toBe(1)
+	// Pi 1.6 emits extension session-start entries instead of dropping them in JSON mode.
+	expect(systemIndex, diagnostic).toBeGreaterThan(0)
+	expect(
+		result.events.slice(1, systemIndex).map((event) => event.type),
+		diagnostic,
+	).toEqual(Array.from({ length: systemIndex - 1 }, () => "entry_appended"))
 	expect(result.events[systemIndex]?.message?.toolsAdded?.map((tool) => tool.name)).toEqual(
 		expect.arrayContaining(["submit_finding", "submit_summary", "submit_reply"]),
 	)
