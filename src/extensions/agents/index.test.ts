@@ -163,6 +163,7 @@ vi.mock("./manager/agent-manager.js", () => {
 					listAgents: vi.fn(() => [...records.values()]),
 					abort: vi.fn(),
 					abortAll: vi.fn(),
+					whenSettled: vi.fn().mockResolvedValue(undefined),
 					resumeRemoteRecord: vi.fn(),
 					waitForAll: vi.fn().mockResolvedValue(undefined),
 					clearCompleted: vi.fn(),

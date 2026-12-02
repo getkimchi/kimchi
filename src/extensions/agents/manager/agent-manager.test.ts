@@ -1137,6 +1137,78 @@ describe("AgentManager", () => {
 		}
 	})
 
+	it("whenSettled resolves after an aborted run settles", async () => {
+		const run = deferred<Awaited<ReturnType<typeof runAgent>>>()
+		// The run ignores the abort signal until the test releases it.
+		mockRunAgent.mockImplementationOnce(() => run.promise)
+		manager = new AgentManager()
+		const id = manager.spawn(fakePi(), fakeCtx(), "Explore", "inspect", { description: "inspect", isBackground: true })
+
+		expect(manager.abort(id)).toBe(true)
+		const settled = manager.whenSettled(id)
+		await expectStillPending(settled)
+
+		run.resolve({
+			responseText: "late",
+			session: { dispose: vi.fn() } as unknown as AgentSession,
+			aborted: true,
+			steered: false,
+		})
+		await settled
+		expect(manager.getRecord(id)?.promise).toBeUndefined()
+	})
+
+	it("whenSettled waits for an active resume", async () => {
+		const session = { dispose: vi.fn() } as unknown as AgentSession
+		mockRunAgent.mockResolvedValueOnce({ responseText: "checkpoint", session, aborted: false, steered: false })
+		const resumeResult = deferred<Awaited<ReturnType<typeof resumeAgent>>>()
+		mockResumeAgent.mockImplementationOnce(() => resumeResult.promise)
+		manager = new AgentManager()
+		const record = await manager.spawnAndWait(fakePi(), fakeCtx(), "Explore", "inspect", { description: "inspect" })
+
+		const resume = manager.resume(record.id, "continue")
+		await vi.waitFor(() => expect(mockResumeAgent).toHaveBeenCalledTimes(1))
+		manager.abort(record.id)
+		const settled = manager.whenSettled(record.id)
+		await expectStillPending(settled)
+
+		// A rejected resume still counts as settled: whenSettled never rejects.
+		resumeResult.reject(new Error("resume failed"))
+		await expect(settled).resolves.toBeUndefined()
+		await resume
+	})
+
+	it("whenSettled resolves at once for queued and unknown ids", async () => {
+		const run = deferred<Awaited<ReturnType<typeof runAgent>>>()
+		mockRunAgent.mockImplementationOnce(() => run.promise)
+		manager = new AgentManager(undefined, 1)
+		const running = manager.spawn(fakePi(), fakeCtx(), "Explore", "one", { description: "one", isBackground: true })
+		const queued = manager.spawn(fakePi(), fakeCtx(), "Explore", "two", { description: "two", isBackground: true })
+		expect(manager.getRecord(queued)?.status).toBe("queued")
+
+		let queuedSettled = false
+		let unknownSettled = false
+		void manager.whenSettled(queued).then(() => {
+			queuedSettled = true
+		})
+		void manager.whenSettled("no-such-agent").then(() => {
+			unknownSettled = true
+		})
+		await Promise.resolve()
+		await Promise.resolve()
+		expect({ queuedSettled, unknownSettled }).toEqual({ queuedSettled: true, unknownSettled: true })
+
+		manager.abort(queued)
+		manager.abort(running)
+		run.resolve({
+			responseText: "done",
+			session: { dispose: vi.fn() } as unknown as AgentSession,
+			aborted: true,
+			steered: false,
+		})
+		await manager.whenSettled(running)
+	})
+
 	it("clears registered runner inactivity cleanup during dispose as a hard fallback", () => {
 		const runnerCleanup = vi.fn()
 		mockRunAgent.mockImplementationOnce((_ctx, _type, _prompt, options) => {

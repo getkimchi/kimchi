@@ -1608,6 +1608,16 @@ export class AgentManager {
 		return count
 	}
 
+	/** Resolves when the record's current run or resume has settled. abort() marks a
+	 *  record stopped at once, but its runner may still be ending. The promises are
+	 *  read now, because the run's finally clears record.promise. Never rejects. */
+	whenSettled(id: string): Promise<void> {
+		const record = this.agents.get(id)
+		if (!record) return Promise.resolve()
+		const pending = [record.promise, this.activeResumePromises.get(record)].filter(Boolean)
+		return Promise.allSettled(pending).then(() => {})
+	}
+
 	async waitForAll(options?: { skipRemote?: boolean }): Promise<void> {
 		while (true) {
 			this.drainQueue()

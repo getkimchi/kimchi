@@ -1553,11 +1553,8 @@ export default function (pi: ExtensionAPI) {
 				agentSession: session,
 				abort: () => {
 					const accepted = manager.abort(record.id)
-					const running = record.promise
-					return {
-						accepted,
-						stopped: running ? running.then(() => {}) : Promise.resolve(),
-					}
+					// Also covers a resumed run, which has no record.promise.
+					return { accepted, stopped: manager.whenSettled(record.id) }
 				},
 			})
 		},
@@ -1635,6 +1632,15 @@ export default function (pi: ExtensionAPI) {
 		label: backgroundWorkLabel(record.description),
 	})
 	let unregisterBackgroundWork: (() => void) | undefined
+	// An aborted runner can take a while to reach its finally block. Report the
+	// agent as stopped only once it has, but never wait longer than the bound.
+	const settlesInTime = (id: string): Promise<boolean> => {
+		let timer: ReturnType<typeof setTimeout> | undefined
+		const timeout = new Promise<boolean>((resolve) => {
+			timer = setTimeout(() => resolve(false), SUBAGENT_SHUTDOWN_WAIT_MS)
+		})
+		return Promise.race([manager.whenSettled(id).then(() => true), timeout]).finally(() => clearTimeout(timer))
+	}
 
 	pi.on("session_start", async (_event, ctx) => {
 		messengers.set(manager, messageOwnSubagent)
@@ -1644,21 +1650,27 @@ export default function (pi: ExtensionAPI) {
 			list: () => userStoppableAgents().map(agentItem),
 			stop: async (ids) => {
 				const wanted = new Set(ids)
-				const stopped: string[] = []
+				const accepted: string[] = []
 				for (const record of userStoppableAgents()) {
 					if (!wanted.has(record.id)) continue
 					// Set before abort: the completion callback runs later and
 					// reads it to keep the notice from starting a turn.
 					try {
 						record.userStopped = true
-						if (manager.abort(record.id)) stopped.push(record.id)
+						if (manager.abort(record.id)) accepted.push(record.id)
 					} catch (err) {
 						// The agent still runs, so its later completion must be able to wake the model.
 						record.userStopped = undefined
 						console.warn(`[agents] could not stop background agent ${record.id}:`, err)
 					}
 				}
-				return { stopped, stillStopping: [] }
+				// Abort everything first, then wait for all runs together, so the
+				// whole stop takes at most one bound and not one bound per agent.
+				const settled = await Promise.all(accepted.map((id) => settlesInTime(id)))
+				return {
+					stopped: accepted.filter((_, index) => settled[index]),
+					stillStopping: accepted.filter((_, index) => !settled[index]),
+				}
 			},
 		})
 		// Sessions can live in a different project than the process cwd (ACP,
@@ -1710,8 +1722,7 @@ export default function (pi: ExtensionAPI) {
 				agentSession: record.session,
 				abort: () => {
 					const accepted = manager.abort(record.id)
-					const running = record.promise
-					return { accepted, stopped: running ? running.then(() => {}) : Promise.resolve() }
+					return { accepted, stopped: manager.whenSettled(record.id) }
 				},
 			})
 		}
