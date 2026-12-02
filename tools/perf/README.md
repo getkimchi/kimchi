@@ -206,6 +206,15 @@ Every pre-fix rep stalled at 7.6-7.8 seconds after launch during the pending
 first translation. This is separate from the small post-READY sample seen
 in every build; that earlier sample remains below the 1,000 ms limit.
 
+The 1,000 ms limit sits about 1.8x above the highest healthy maximum (559.0 ms)
+and about 2.2x below the lowest pre-fix maximum (2,225.6 ms). The geometric
+midpoint of these two maxima is about 1,115 ms. The gate includes the samples
+right after READY on purpose. If the first pass ever runs earlier, because of a
+shorter delay or a faster startup, the gate must still measure it. A false
+failure needs one echo over one second, which is about twice the worst healthy
+sample. If the lane fails on CI without a regression, recalibrate with new
+data. Do not exclude samples.
+
 A clean run of the same gate passes at ratio 0.65-0.78.
 
 ## Python
