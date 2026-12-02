@@ -109,7 +109,7 @@ function scanFile(file: string, text: string) {
 		const index = fn.parameters.indexOf(decl)
 		return (calls.get(decl.parent.name.text) ?? [])
 			.filter((c) => lookup(c.expression as ts.Identifier) === fn && c.arguments[index])
-			.map((c) => c.arguments[index])
+			.map((c) => c.arguments[index] as ts.Expression)
 	}
 
 	const classOf = (expr: ts.Expression, seen = new Set<ts.Node>()): PiClass | undefined => {

@@ -25,18 +25,18 @@ export function parseChangelog(markdown: string): ChangelogEntry[] {
 		const v = /^## \[(.+?)\]/.exec(line)
 		const s = /^### (.+)$/.exec(line)
 		if (v) {
-			version = v[1]
+			version = v[1] ?? ""
 			section = ""
 			open = false
 		} else if (s) {
-			section = s[1].trim()
+			section = (s[1] ?? "").trim()
 			open = false
 		} else if (line.startsWith("- ") && version && section) {
 			raw.push({ version, section, text: line.slice(2).trim() })
 			open = true
 		} else if (open && /^\s+\S/.test(line)) {
 			const last = raw[raw.length - 1]
-			last.text = `${last.text} ${line.trim()}`
+			if (last) last.text = `${last.text} ${line.trim()}`
 		} else if (line.trim() === "") {
 			open = false
 		}
