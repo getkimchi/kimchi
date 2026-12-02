@@ -28,6 +28,10 @@ export interface RunChildOptions {
 const ENTER_CHILD_SCREEN = "\x1b[?1049h\x1b[?25h\x1b[0m\x1b[H"
 const LEAVE_CHILD_SCREEN = "\x1b[?1049l"
 
+// A second handoff would save the first one's no-op writers as the real ones
+// and restore them on exit, which leaves Kimchi without output.
+let handoffActive = false
+
 /**
  * Hand off the controlling terminal to a child process and resume the kimchi
  * TUI when it exits.
@@ -40,9 +44,20 @@ const LEAVE_CHILD_SCREEN = "\x1b[?1049l"
  * Returns the child's exit code (128 if killed by a signal). Rejects without
  * starting the child if the TUI cannot stop, because the TUI would still read
  * the terminal. The TUI is then restarted best-effort: pi-tui does not say how
- * far a failed stop() got.
+ * far a failed stop() got. Also rejects, without touching the TUI, while
+ * another handoff holds the terminal.
  */
 export async function runChildWithTTYHandoff(opts: RunChildOptions): Promise<number> {
+	if (handoffActive) throw new Error("Another program already has the terminal.")
+	handoffActive = true
+	try {
+		return await handOff(opts)
+	} finally {
+		handoffActive = false
+	}
+}
+
+async function handOff(opts: RunChildOptions): Promise<number> {
 	const spawner: SpawnLike = opts._spawn ?? (spawn as unknown as SpawnLike)
 
 	try {
@@ -111,13 +126,13 @@ async function waitForKey(input: KeyInput, notice: string, write: (text: string)
 		input.setRawMode(true)
 		input.resume()
 		await new Promise<void>((resolve) => {
+			// A hangup can close or fail the input without "end".
+			const events = ["data", "end", "close", "error"] as const
 			const done = () => {
-				input.off("data", done)
-				input.off("end", done)
+				for (const event of events) input.off(event, done)
 				resolve()
 			}
-			input.on("data", done)
-			input.on("end", done)
+			for (const event of events) input.on(event, done)
 		})
 	} catch {
 		// best-effort: the TUI comes back either way

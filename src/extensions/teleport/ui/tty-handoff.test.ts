@@ -265,6 +265,57 @@ describe("runChildWithTTYHandoff", () => {
 		expect(stderrWrites).toEqual([])
 	})
 
+	it("refuses a second handoff while the first holds the terminal, and leaves the first intact", async () => {
+		const { child, result } = startHandoff()
+		const secondTui = makeTui()
+		const secondSpawn = vi.fn()
+
+		await expect(runChildWithTTYHandoff({ cmd: "ssh", args: [], tui: secondTui, _spawn: secondSpawn })).rejects.toThrow(
+			"Another program already has the terminal.",
+		)
+		expect(secondTui.stop).not.toHaveBeenCalled()
+		expect(secondTui.start).not.toHaveBeenCalled()
+		expect(secondSpawn).not.toHaveBeenCalled()
+
+		child.emit("exit", 0, null)
+		await expect(result).resolves.toBe(0)
+		expect(log).toEqual(FULL_LIFECYCLE)
+		process.stdout.write("stdout-after")
+		process.stderr.write("stderr-after")
+		expect(log.at(-1)).toBe("write:stdout-after")
+		expect(stderrWrites).toEqual(["stderr-after"])
+	})
+
+	it.each([
+		["the child exits", (child: EventEmitter) => child.emit("exit", 0, null)],
+		["the spawn fails", (child: EventEmitter) => child.emit("error", new Error("spawn failed"))],
+	])("allows a new handoff after %s", async (_name, end) => {
+		const first = startHandoff()
+		end(first.child)
+		await first.result.catch(() => undefined)
+
+		const second = startHandoff()
+		second.child.emit("exit", 3, null)
+
+		await expect(second.result).resolves.toBe(3)
+	})
+
+	it("allows a new handoff after stop throws", async () => {
+		const failing = makeTui({
+			stop: () => {
+				throw new Error("stop failed")
+			},
+		})
+		await expect(runChildWithTTYHandoff({ cmd: "ssh", args: [], tui: failing, _spawn: vi.fn() })).rejects.toThrow(
+			"stop failed",
+		)
+
+		const { child, result } = startHandoff()
+		child.emit("exit", 0, null)
+
+		await expect(result).resolves.toBe(0)
+	})
+
 	it.each([
 		["success", "exit"],
 		["spawn error", "error"],
@@ -304,6 +355,7 @@ function makeStdin(over: { isTTY?: boolean; readableEnded?: boolean; setRawModeT
 }
 
 const HOLD = "ssh failed. Press any key."
+const KEY_WAIT_EVENTS = ["data", "end", "close", "error"] as const
 
 function startHeldHandoff(
 	stdin: ReturnType<typeof makeStdin>,
@@ -345,20 +397,20 @@ describe("holding the child screen after exit", () => {
 			"start",
 			"render",
 		])
-		expect(stdin.listenerCount("data")).toBe(0)
-		expect(stdin.listenerCount("end")).toBe(0)
+		for (const event of KEY_WAIT_EVENTS) expect(stdin.listenerCount(event)).toBe(0)
 	})
 
-	it("returns when the input ends instead of sending a key", async () => {
+	it.each(["end", "close", "error"] as const)("returns when the input emits %s instead of a key", async (event) => {
 		const stdin = makeStdin()
 		const { child, result } = startHeldHandoff(stdin)
 		child.emit("exit", 255, null)
-		await vi.waitFor(() => expect(stdin.listenerCount("end")).toBe(1))
+		await vi.waitFor(() => expect(stdin.listenerCount(event)).toBe(1))
 
-		stdin.emit("end")
+		stdin.emit(event, new Error("EIO"))
 
 		await expect(result).resolves.toBe(255)
 		expect(log.slice(-3)).toEqual([`write:${CHILD_EXIT}`, "start", "render"])
+		for (const name of KEY_WAIT_EVENTS) expect(stdin.listenerCount(name)).toBe(0)
 	})
 
 	it("does not hold when the hold callback returns nothing", async () => {

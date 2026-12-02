@@ -117,7 +117,8 @@ export async function waitForWorkspaceReady(options: WaitForWorkspaceReadyOption
 			signal,
 		})
 
-		options.onTick?.({ elapsedMs, lastError: probe.error })
+		// A failed probe can take up to probeTimeoutMs, so measure after it.
+		options.onTick?.({ elapsedMs: Date.now() - startedAt, lastError: probe.error })
 
 		if (probe.ready) return
 		lastError = probe.error

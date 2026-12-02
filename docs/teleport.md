@@ -153,15 +153,18 @@ Open a raw SSH shell into a workspace. This bypasses the PTY overlay and gives y
 **What it does:**
 
 1. Authenticates the workspace. This wakes a hibernated workspace.
-2. Waits until the workspace is ready. While it wakes, the status line shows `Waking the sandbox… Ns`.
+2. Waits until the workspace is ready. While it wakes, a row above the editor shows `Waking the sandbox… Ns · Esc to cancel`. Press Esc or Ctrl-C to cancel `/terminal`. Kimchi shows `/terminal cancelled.` and does not start ssh.
 3. Propagates saved git credentials if available.
 4. Hands off your TTY to an `ssh` process connected to the sandbox.
 
 - Kimchi pauses its own screen while ssh runs. When you leave ssh, Kimchi restores its screen. In fullscreen mode you get the fullscreen view back. In regular mode the chat transcript stays in the scrollback.
 - `/terminal` works only in the interactive TUI. In ACP, print, json and rpc modes it refuses with `/terminal needs the interactive terminal.` In print and json modes the message goes to stderr.
-- If ssh itself fails (exit code 255), Kimchi keeps ssh's screen open so you can read the error. Press any key to return to Kimchi.
+- If ssh exits with code 255, Kimchi keeps ssh's screen open so you can read the error. ssh uses this code for its own failures, and also after `~.` or a dropped connection. Press any key to return to Kimchi.
 - If this kimchi build cannot reach its own screen, `/terminal` refuses and lists what is missing. Update kimchi to fix it.
-- The agent can keep working while ssh runs. When the agent's turn ends or is cancelled, your ssh session stays open.
+- The agent can keep working while ssh runs. When the agent's turn ends or is cancelled, `/terminal` keeps going. This holds while it waits for the workspace, and the ssh session stays open.
+- While it waits for the workspace, Esc and Ctrl-C cancel `/terminal`, not the agent's turn.
+- Kimchi's screen is paused while ssh runs. If the agent asks for permission or asks you a question in that time, the agent waits. You see the prompt when you leave ssh.
+- Only one `/terminal` runs at a time. While the agent is idle, Kimchi runs commands one after another, so a second `/terminal` waits until the first one ends. During an agent turn, commands run at once, so a second `/terminal` refuses with `/terminal is already open or starting.`
 - If Kimchi cannot pause its screen, it does not start ssh and shows `Failed to launch ssh: Could not pause the Kimchi screen: …`.
 
 When you exit the SSH session (`exit` or Ctrl-D), you return to kimchi.

@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createCommandContext } from "../__mocks__/context.js"
 import { runRemoteSessions } from "./commands/remote-sessions.js"
 import { runTerminal } from "./commands/terminal.js"
@@ -40,6 +40,10 @@ describe("teleportExtension", () => {
 	beforeEach(() => {
 		isInSandboxClusterMock.mockReturnValue(false)
 		osTypeMock.mockReturnValue("Linux")
+	})
+
+	afterEach(() => {
+		vi.restoreAllMocks()
 	})
 
 	it("registers commands on Linux", () => {
@@ -140,6 +144,5 @@ describe("teleportExtension", () => {
 
 		expect(consoleError).toHaveBeenCalledWith("boom")
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
-		consoleError.mockRestore()
 	})
 })

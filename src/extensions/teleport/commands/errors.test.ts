@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { createCommandContext } from "../../__mocks__/context.js"
 import { STATUS_KEY, type TeleportContext } from "../types.js"
 import { info, readyFailureMessage, refuse, TeleportRefusal, warn } from "./errors.js"
 
 function makeCtx(hasUI: boolean) {
-	const ui = { notify: vi.fn(), setStatus: vi.fn() }
-	// The report helpers read only these two fields.
-	const ctx: Pick<TeleportContext, "hasUI" | "ui"> = { hasUI, ui: ui as unknown as TeleportContext["ui"] }
-	return { ctx: ctx as TeleportContext, ui }
+	const { ui } = createCommandContext()
+	const ctx: TeleportContext = { credentials: { token: "test-key" }, cwd: "/tmp", mode: "tui", hasUI, ui }
+	return { ctx, ui: vi.mocked(ui) }
 }
 
 afterEach(() => {
