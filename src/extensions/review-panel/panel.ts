@@ -217,6 +217,7 @@ export function reviewerPrompt(
 	target: ResolvedReviewTarget,
 	lens: { id: ReviewLensId; focus: string },
 	execute: boolean,
+	allowInstall: boolean,
 	worktree: { path: string; scratchDir: string },
 	setupNote: ReviewSetupNote | undefined,
 	shared: ReviewSharedSetup | undefined,
@@ -224,6 +225,7 @@ export function reviewerPrompt(
 	const scope = target.scope
 	return `REVIEW_LENS ${lens.id}
 Review only the pinned comparison ${scope.pinned.baseSha}..${scope.pinned.headSha}; your checkout ${worktree.path} is the pinned head. Focus: ${lens.focus}
+dependency installation: ${execute && allowInstall ? "allowed" : "not allowed"}
 Read review context and its original commentable-lines map from ${scope.contextDir}. Keep repository work in your assigned worktree and within this lens's scope. Your owned scratch directory is ${worktree.scratchDir}; use it for temporary scripts and captured output. The coordinator removes it with the worktree, so no cleanup command is needed.
 ${reviewDiffContextPrompt(scope)}
 ${setupNotePrompt(setupNote, execute)}
@@ -243,11 +245,13 @@ export function followUpPrompt(
 	target: ResolvedReviewTarget,
 	prompt: string,
 	execute: boolean,
+	allowInstall: boolean,
 	worktree: { path: string; scratchDir: string },
 	setupNote: ReviewSetupNote | undefined,
 	shared: ReviewSharedSetup | undefined,
 ): string {
 	return `You are a focused follow-up reviewer for ${target.scope.pinned.baseSha}..${target.scope.pinned.headSha}. Your assigned checkout ${worktree.path} is the revision selected below. Keep repository work in that worktree and answer the orchestrator's question; do not broaden into another panel. Your owned scratch directory is ${worktree.scratchDir}; the coordinator removes it with the worktree.
+dependency installation: ${execute && allowInstall ? "allowed" : "not allowed"}
 ${setupNotePrompt(setupNote, execute)}
 ${reviewDiffContextPrompt(target.scope)}
 ${sharedSetupPrompt(shared, execute)}
@@ -299,6 +303,8 @@ async function makeRunner(options: {
 	signal?: AbortSignal
 	concurrency: number
 	execute?: boolean
+	permissionMode?: "auto" | "default"
+	allowInstall?: boolean
 	rootDir?: string
 	spawnAgent?: ReviewAgentSpawner
 }): Promise<ReviewRunner> {
@@ -324,6 +330,8 @@ async function makeRunner(options: {
 		signal: options.signal,
 		concurrency: options.concurrency,
 		execute: options.execute,
+		permissionMode: options.permissionMode,
+		allowInstall: options.allowInstall,
 		rootDir: options.rootDir,
 		spawnAgent,
 	})
@@ -431,6 +439,7 @@ interface OrchestrationDriverOptions {
 	usage: ReviewPanelUsageBuffer
 	agent?: ReviewPanelModelOptions
 	execute: boolean
+	allowInstall: boolean
 	deadline?: number
 	headroomMs: number
 	signal?: AbortSignal
@@ -714,6 +723,7 @@ class OrchestrationDriver {
 						this.options.target,
 						lens,
 						this.options.execute,
+						this.options.allowInstall,
 						worktree,
 						setupNoteForWorktree(this.options.orchestration.setupState.worktrees, worktree),
 						this.options.orchestration.orchestrationState.shared,
@@ -952,6 +962,7 @@ class OrchestrationDriver {
 						this.options.target,
 						prompt,
 						this.options.execute,
+						this.options.allowInstall,
 						worktree,
 						setupNoteForWorktree(this.options.orchestration.setupState.worktrees, worktree),
 						shared,
@@ -1047,6 +1058,7 @@ class OrchestrationDriver {
 				prompt: buildReviewOrchestratorPrompt({
 					target: this.options.target,
 					execute: this.options.execute,
+					allowInstall: this.options.allowInstall,
 					worktrees: this.options.orchestration.setupState.worktrees.map((worktree) => ({
 						id: worktree.worktree,
 						path: worktree.path,
@@ -1214,6 +1226,8 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 		outputDir,
 		concurrency: selection.slotCount,
 		execute: options.execute,
+		permissionMode: options.permissionMode,
+		allowInstall: options.allowInstall,
 		rootDir: options.rootDir,
 		signal: options.signal,
 		spawnAgent: options.spawnAgent,
@@ -1258,6 +1272,7 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 			usage,
 			agent: options.agent,
 			execute: options.execute === true,
+			allowInstall: options.allowInstall === true,
 			deadline,
 			headroomMs,
 			signal: options.signal,
@@ -1397,6 +1412,7 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 				usage,
 				agent: options.agent,
 				execute: options.execute === true,
+				allowInstall: false,
 				deadline,
 				headroomMs,
 				signal: options.signal,

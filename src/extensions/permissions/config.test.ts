@@ -93,6 +93,7 @@ describe("loadConfig merging", () => {
 		const { loaded, errors } = loadConfig({ cwd: tmpCwd })
 		expect(errors).toEqual([])
 		expect(loaded.config.defaultMode).toBe("plan")
+		expect(loaded.defaultModeConfigured).toBe(true)
 		expect(loaded.allowBySource.project).toContain("bash(git:*)")
 		expect(loaded.denyBySource.project).toContain("write(.env)")
 		expect(loaded.paths.project).toBeDefined()

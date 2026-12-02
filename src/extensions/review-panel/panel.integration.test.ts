@@ -531,6 +531,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			"Run reproductions one at a time with cwd inside your owned scratch directory",
 		)
 		expect(orchestratorMessages).toContain("include a short correction_reason")
+		expect(orchestratorMessages).toContain("dependency installation: not allowed")
 		expect(orchestratorMessages).toContain(
 			"The summary must not state finding counts or per-priority counts; the coordinator computes and prepends them.",
 		)
@@ -542,6 +543,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			const messages = JSON.stringify(request.context.messages)
 			expect(messages).not.toContain("You are the review orchestrator")
 			expect(messages).toContain(`Coordinator setup note for ${request.agent} (status: ready)`)
+			expect(messages).toContain("dependency installation: not allowed")
 			expect(messages).toContain("Shared binary: /tmp/review-shared/kimchi")
 			expect(messages).toContain("orchestrator owns its build and the full selfcheck")
 			expect(messages).toContain("shared fixture artifact")
@@ -555,6 +557,18 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			expect(messages).toContain("Pinned full git diff --function-context")
 			expect(messages).toContain("diff.patch")
 			expect(messages).toContain("offset and limit")
+		}
+	})
+
+	it("tells the orchestrator and lenses when dependency installation is allowed", async () => {
+		const { ctx, requests } = await scriptedContext(defaultScript)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"], allowInstall: true }))
+
+		expect(requests.map((request) => request.agent)).toEqual(expect.arrayContaining(["orchestrator", "spec"]))
+		for (const request of requests) {
+			const messages = JSON.stringify(request.context.messages)
+			expect(messages).toContain("dependency installation: allowed")
+			expect(messages).not.toContain("dependency installation: not allowed")
 		}
 	})
 

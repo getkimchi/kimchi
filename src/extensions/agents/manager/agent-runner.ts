@@ -40,6 +40,7 @@ import { createKimchiMcpAdapterExtension } from "../../mcp/index.js"
 import { buildRoleGuidelinesSection } from "../../orchestration/model-registry/guidelines/guidelines-resolver.js"
 import { ModelRegistry } from "../../orchestration/model-registry/index.js"
 import type { ModelRole } from "../../orchestration/model-registry/types.js"
+import type { PermissionModeState } from "../../permissions/types.js"
 import { loadProjectContextFiles } from "../../prompt-construction/context-files.js"
 import { pinnedLanguageSection } from "../../prompt-construction/system-prompt.js"
 import requestTimingExtension from "../../request-timing.js"
@@ -306,6 +307,10 @@ export interface RunOptions {
 	thinkingLevel?: ThinkingLevel
 	/** Override working directory (e.g. for worktree isolation). */
 	cwd?: string
+	/** Host-scoped worker mode; unlike parent inheritance this does not mutate the invoking session. */
+	permissionMode?: PermissionModeState
+	/** Trusted-host facts about explicit user approvals and their scope, supplied to the classifier. */
+	userApprovals?: readonly string[]
 	/** Persist this agent run to a pre-created session file. Omit for in-memory sessions. */
 	sessionFile?: string
 	/** Directory that owns sessionFile; used for later /new or branch operations. */
@@ -693,6 +698,8 @@ ${skillLines}`
 	}
 	const hostGateOptions = callerGates[0] ? getPermissionsExtensionOptions(callerGates[0]) : undefined
 	const workerPermissionsExtension = createWorkerPermissionsExtension({
+		...(options.permissionMode ? { modeOverride: options.permissionMode } : {}),
+		...(options.userApprovals?.length ? { userApprovals: options.userApprovals } : {}),
 		...(hostGateOptions?.preApproved ? { preApproved: hostGateOptions.preApproved } : {}),
 		...(hostGateOptions ? { askParent: false } : {}),
 		parentSessionId,

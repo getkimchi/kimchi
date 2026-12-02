@@ -15,6 +15,27 @@ import type {
 	SessionPermissionFlagController,
 } from "./types.js"
 
+export interface InitialPermissionModeResolution {
+	state: PermissionModeState
+	requested: PermissionMode
+	/** True only for an allowed CLI/env/config/persisted/user-runtime request. */
+	explicit: boolean
+}
+
+const initialPermissionModes = new Map<string, InitialPermissionModeResolution>()
+
+export function recordInitialPermissionMode(sessionId: string, resolution: InitialPermissionModeResolution): void {
+	initialPermissionModes.set(sessionId, resolution)
+}
+
+export function getInitialPermissionMode(sessionId: string): InitialPermissionModeResolution | undefined {
+	return initialPermissionModes.get(sessionId)
+}
+
+export function clearInitialPermissionMode(sessionId: string): void {
+	initialPermissionModes.delete(sessionId)
+}
+
 /**
  * Create a session-scoped permission mode controller.
  * Each agent/subagent session gets its own controller, isolating mode changes
@@ -157,7 +178,7 @@ export function resolveInitialPermissionModeDetailed(
 	permissionsEnvFlag: string | undefined,
 	cliFlag: PermissionMode | undefined,
 	config: LoadedConfig,
-): { state: PermissionModeState; requested: PermissionMode } {
+): InitialPermissionModeResolution {
 	const sessionId = sessionManager.getSessionId()
 	const runtimeMode = getPermissionMode(sessionId)
 
@@ -180,6 +201,17 @@ export function resolveInitialPermissionModeDetailed(
 		config: config.config.defaultMode,
 	})
 	// Org-policy clamp: a disallowed initial mode (CLI flag, env, persisted entry,
-	// config default) starts clamped to the nearest allowed mode.
-	return { state: { ...resolved, mode: clampMode(resolved.mode), initiatedBy: "user" }, requested: resolved.mode }
+	// config default) starts clamped to the nearest allowed mode. A clamped result
+	// is not an explicit choice of that effective mode.
+	const effectiveMode = clampMode(resolved.mode)
+	const requestedByUser =
+		resolved.source === "flag" ||
+		resolved.source === "env" ||
+		(resolved.source === "runtime" && resolved.initiatedBy === "user") ||
+		(resolved.source === "config" && config.defaultModeConfigured === true)
+	return {
+		state: { ...resolved, mode: effectiveMode, initiatedBy: "user" },
+		requested: resolved.mode,
+		explicit: requestedByUser && resolved.mode === effectiveMode,
+	}
 }

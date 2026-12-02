@@ -48,10 +48,24 @@ describe("review orchestrator tools", () => {
 				diff: { path: "review-context/diff.patch", byteSize: 123, lineCount: 45 },
 			},
 		} as ResolvedReviewTarget
-		const prompt = buildReviewOrchestratorPrompt({ target, execute: true, worktrees: [] })
+		const prompt = buildReviewOrchestratorPrompt({ target, execute: true, allowInstall: true, worktrees: [] })
 
 		expect(prompt).toContain("wait_for_results waits up to 300 seconds by default")
 		expect(prompt).toContain("returns immediately with a start_lenses hint when no lens has started")
+		expect(prompt).toContain("dependency installation: allowed")
+	})
+
+	it("states when dependency installation consent was not granted", () => {
+		const target = {
+			scope: { pinned: { baseSha: "base", headSha: "head" }, contextDir: "review-context" },
+		} as ResolvedReviewTarget
+
+		expect(buildReviewOrchestratorPrompt({ target, execute: true, worktrees: [] })).toContain(
+			"dependency installation: not allowed",
+		)
+		expect(buildReviewOrchestratorPrompt({ target, execute: false, allowInstall: true, worktrees: [] })).toContain(
+			"dependency installation: not allowed",
+		)
 	})
 
 	it("registers the legacy wait name only for resumed persisted sessions", async () => {
@@ -181,6 +195,7 @@ describe("review prompts", () => {
 			target,
 			{ id: "spec", focus: "Spec and correctness." },
 			true,
+			true,
 			worktree,
 			undefined,
 			undefined,
@@ -188,7 +203,7 @@ describe("review prompts", () => {
 		const prompts = [
 			buildReviewOrchestratorPrompt({ target, execute: true, worktrees: [] }),
 			lensPrompt,
-			followUpPrompt(target, "Verify one finding.", true, worktree, undefined, undefined),
+			followUpPrompt(target, "Verify one finding.", true, true, worktree, undefined, undefined),
 		]
 		for (const prompt of prompts) {
 			for (const expected of [
@@ -250,11 +265,12 @@ describe("review prompts", () => {
 			target,
 			{ id: "spec", focus: "Spec and correctness." },
 			true,
+			true,
 			worktree,
 			setupNote,
 			shared,
 		)
-		const followPrompt = followUpPrompt(target, "Verify one finding.", true, worktree, undefined, shared)
+		const followPrompt = followUpPrompt(target, "Verify one finding.", true, true, worktree, undefined, shared)
 		for (const prompt of [lensPrompt, followPrompt]) {
 			expect(prompt).toContain('"artifacts": [')
 			expect(prompt).toContain("fixture/shared")
@@ -313,11 +329,12 @@ describe("review prompts", () => {
 			target,
 			{ id: "spec", focus: "Spec and correctness." },
 			false,
+			false,
 			worktree,
 			setupNote,
 			shared,
 		)
-		const followPrompt = followUpPrompt(target, "Verify one finding.", false, worktree, setupNote, shared)
+		const followPrompt = followUpPrompt(target, "Verify one finding.", false, false, worktree, setupNote, shared)
 
 		for (const prompt of [lensPrompt, followPrompt]) {
 			expect(prompt).toContain("reference context only")

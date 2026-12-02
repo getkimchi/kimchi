@@ -13,6 +13,7 @@ import {
 	getPersistedPermissionMode,
 	persistPermissionModeIfChanged,
 	resolveInitialPermissionMode,
+	resolveInitialPermissionModeDetailed,
 	setPermissionMode,
 } from "./mode-controller.js"
 import type { PermissionMode, PermissionModeState } from "./types.js"
@@ -324,10 +325,39 @@ describe("org-policy mode clamping", () => {
 		expect(resolved.source).toBe("flag")
 	})
 
-	it("keeps an allowed CLI flag untouched", async () => {
+	it("marks allowed CLI, env, and persisted requests as explicit", async () => {
 		await allowModes({ plan: true, default: false, auto: true, yolo: false })
-		const resolved = resolveInitialPermissionMode(sessionManagerWith([]), undefined, "auto", TEST_CONFIG)
-		expect(resolved.mode).toBe("auto")
+		const byFlag = resolveInitialPermissionModeDetailed(sessionManagerWith([]), undefined, "auto", TEST_CONFIG)
+		const byEnv = resolveInitialPermissionModeDetailed(sessionManagerWith([]), "auto", undefined, TEST_CONFIG)
+		const byPersisted = resolveInitialPermissionModeDetailed(
+			sessionManagerWith(["auto"]),
+			undefined,
+			undefined,
+			TEST_CONFIG,
+		)
+
+		expect(byFlag).toMatchObject({ explicit: true, state: { mode: "auto", source: "flag" } })
+		expect(byEnv).toMatchObject({ explicit: true, state: { mode: "auto", source: "env" } })
+		expect(byPersisted).toMatchObject({ explicit: true, state: { mode: "auto", source: "runtime" } })
+	})
+
+	it("distinguishes a built-in default from an explicitly configured default", () => {
+		const implicit = resolveInitialPermissionModeDetailed(sessionManagerWith([]), undefined, undefined, TEST_CONFIG)
+		expect(implicit.explicit).toBe(false)
+
+		const configured = resolveInitialPermissionModeDetailed(sessionManagerWith([]), undefined, undefined, {
+			...TEST_CONFIG,
+			defaultModeConfigured: true,
+			config: { ...TEST_CONFIG.config, defaultMode: "plan" },
+		})
+		expect(configured).toMatchObject({ requested: "plan", explicit: true, state: { mode: "plan" } })
+	})
+
+	it("marks a policy-downgraded request as not explicit for the effective mode", async () => {
+		await allowModes({ plan: true, default: true, auto: false, yolo: false })
+		const resolved = resolveInitialPermissionModeDetailed(sessionManagerWith([]), undefined, "yolo", TEST_CONFIG)
+
+		expect(resolved).toMatchObject({ requested: "yolo", explicit: false, state: { mode: "default" } })
 	})
 
 	it("clamps a disallowed persisted mode on resume", async () => {

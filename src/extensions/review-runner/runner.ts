@@ -105,6 +105,10 @@ export interface ReviewRunnerOptions {
 	/** Change-level trust has already been resolved by the command coordinator.
 	 * Static is the safe default for direct library callers. */
 	execute?: boolean
+	/** Review-only implicit executing mode. Explicit modes remain live-inherited. */
+	permissionMode?: "auto" | "default"
+	/** Review-scoped user consent; enforced semantically by the ordinary classifier. */
+	allowInstall?: boolean
 	signal?: AbortSignal
 	/** Test/integration seam; production uses the real agent runner. */
 	spawnAgent?: ReviewAgentSpawner
@@ -359,6 +363,15 @@ export class ReviewRunner {
 		}
 		await options.onSessionPrepared?.({ sessionId, sessionFile, sessionDir })
 		const execute = this.options.execute === true
+		const permissionMode: RunOptions["permissionMode"] = this.options.permissionMode
+			? { mode: this.options.permissionMode, source: "runtime", initiatedBy: "system" }
+			: undefined
+		const userApprovals =
+			execute && this.options.allowInstall === true
+				? [
+						`The user explicitly approved dependency installation for this review when the command runs from the assigned review worktree at ${worktree.path} or a subdirectory. Ordinary cache and toolchain writes required by that installation are covered; unrelated operations and independent risks are not approved.`,
+					]
+				: undefined
 		const writerContext = {
 			writer: options.id,
 			writerLimit: options.id === "final" ? DEFAULT_WRITER_LIMIT : (this.options.writerLimit ?? DEFAULT_WRITER_LIMIT),
@@ -381,6 +394,8 @@ export class ReviewRunner {
 			...(sessionFile ? { sessionFile, sessionDir } : {}),
 			pi: this.options.pi,
 			cwd: worktree.path,
+			...(permissionMode ? { permissionMode } : {}),
+			...(userApprovals ? { userApprovals } : {}),
 			signal,
 			isolated: true,
 			inheritContext: false,

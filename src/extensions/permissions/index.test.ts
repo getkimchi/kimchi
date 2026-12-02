@@ -8371,6 +8371,8 @@ describe("inline worker permissions", () => {
 			withParent?: boolean
 			cliArgs?: string[]
 			preApproved?: PermissionsExtensionOptions["preApproved"]
+			modeOverride?: WorkerPermissionsOptions["modeOverride"]
+			userApprovals?: WorkerPermissionsOptions["userApprovals"]
 		} = {},
 	) {
 		const id = `worker-policy-${++sequence}`
@@ -8404,6 +8406,8 @@ describe("inline worker permissions", () => {
 				parentSessionId,
 				persona: options.persona ?? "Builder",
 				...(options.preApproved ? { preApproved: options.preApproved } : {}),
+				...(options.modeOverride ? { modeOverride: options.modeOverride } : {}),
+				...(options.userApprovals ? { userApprovals: options.userApprovals } : {}),
 			}),
 		)
 		const workerCtx = {
@@ -8526,6 +8530,45 @@ describe("inline worker permissions", () => {
 			})
 			expect(classifyToolCall).not.toHaveBeenCalled()
 		})
+	})
+
+	it("keeps a fixed worker mode when the parent mode differs", async () => {
+		const fixture = await setup(
+			{ plan: true },
+			{ modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" } },
+		)
+		const { parent, ctx: parentCtx } = requireParent(fixture.parent, fixture.parentCtx)
+
+		expect(await call(fixture.worker, fixture.workerCtx, "write", { path: "worker.txt" })).toBeUndefined()
+		expect(await call(parent, parentCtx, "write", { path: "parent.txt" })).toMatchObject({ block: true })
+	})
+
+	it("passes scoped user approvals to the classifier and preserves the no-consent block", async () => {
+		const userApprovals = ["Dependency installation is approved only inside this fixture worktree."]
+		const granted = await setup({ auto: true }, { userApprovals })
+		vi.mocked(classifyToolCall).mockResolvedValueOnce({
+			verdict: "safe",
+			reason: "approved in scope",
+			riskScore: "low",
+			userApproved: true,
+			ok: true,
+		})
+
+		expect(await call(granted.worker, granted.workerCtx, "bash", { command: "fixture setup" })).toBeUndefined()
+		expect(vi.mocked(classifyToolCall).mock.calls[0]?.[2]).toMatchObject({ userApprovals })
+
+		const ordinary = await setup({ auto: true })
+		vi.mocked(classifyToolCall).mockResolvedValueOnce({
+			verdict: "requires-confirmation",
+			reason: "Dependency installation needs approval",
+			riskScore: "medium",
+			ok: true,
+		})
+
+		expect(await call(ordinary.worker, ordinary.workerCtx, "bash", { command: "fixture setup" })).toMatchObject({
+			block: true,
+		})
+		expect(vi.mocked(classifyToolCall).mock.calls[1]?.[2]).not.toHaveProperty("userApprovals")
 	})
 
 	it("sees a remembered parent session rule added after the child started", async () => {
