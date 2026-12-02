@@ -117,6 +117,30 @@ describe("review orchestrator tools", () => {
 		expect(followUp.details).toMatchObject({ accepted: true, status: "queued", id: "follow-up-1" })
 		expect(followUp.details).not.toHaveProperty("results")
 	})
+
+	it("rejects a schema-valid shared setup whose serialized prompt is oversized", async () => {
+		const { api, getRegisteredTool } = createExtensionApi()
+		let called = false
+		createReviewOrchestratorExtension({
+			...toolHooks(),
+			startLenses: async () => {
+				called = true
+				return {}
+			},
+		})(api)
+		const shared = { commands: Array.from({ length: 5 }, () => "x".repeat(4000)) }
+
+		await expect(
+			getRegisteredTool(START_LENSES_TOOL).execute(
+				"oversized-shared",
+				{ notes: [], shared },
+				undefined,
+				undefined,
+				{} as never,
+			),
+		).rejects.toThrow(/Shared setup.*16384/)
+		expect(called).toBe(false)
+	})
 })
 
 describe("review prompts", () => {
@@ -152,6 +176,16 @@ describe("review prompts", () => {
 		}
 	})
 
+	it("omits background-check pacing and failure attribution from static prompts", () => {
+		const executing = buildReviewOrchestratorPrompt({ target, execute: true, worktrees: [] })
+		const staticReview = buildReviewOrchestratorPrompt({ target, execute: false, worktrees: [] })
+		const pacing = "Pace heavy background checks using the resource figures above"
+
+		expect(executing).toContain(pacing)
+		expect(staticReview).not.toContain(pacing)
+		expect(staticReview).not.toContain("Never call a failure pre-existing without observing that same failure on base")
+	})
+
 	it("states structured shared setup and replacement semantics", () => {
 		const prompt = buildReviewOrchestratorPrompt({ target, execute: true, worktrees: [] })
 		expect(prompt).toContain("structured shared object with artifacts, paths, and working command recipes")
@@ -166,6 +200,7 @@ describe("review prompts", () => {
 			"an untested or drift-prone critical path (security checks, data integrity, or the main user flow) is P3",
 			"minor/edge paths or cosmetic duplication are P4",
 			"Never rate them above P3 unless a concrete bug is demonstrated",
+			"Convention findings always publish as P4; for P3 critical-path maintainability findings, use reliability (or design when questioning intentional behavior).",
 			"bug, security, reliability, performance, convention, test-gap, docs, or design",
 			"name the intent and where it is stated",
 			"propose an alternative that preserves the intent; use type design",
@@ -238,6 +273,28 @@ describe("review prompts", () => {
 		expect(buildReviewOrchestratorPrompt({ target, execute: false, worktrees: [], resume: true })).toContain(
 			"Pinned diff context is unavailable after a recovery error",
 		)
+	})
+
+	it("keeps setup notes and shared setup informational in static prompts", () => {
+		const worktree = { path: "/fixture/spec", scratchDir: "/fixture/spec-scratch" }
+		const setupNote = { worktree: "spec", path: "/fixture/spec", status: "static" as const, note: "Static only." }
+		const shared = { artifacts: ["fixture artifact"], paths: ["fixture/shared"], commands: ["do not run this"] }
+		const lensPrompt = reviewerPrompt(
+			target,
+			{ id: "spec", focus: "Spec and correctness." },
+			false,
+			worktree,
+			setupNote,
+			shared,
+		)
+		const followPrompt = followUpPrompt(target, "Verify one finding.", false, worktree, setupNote, shared)
+
+		for (const prompt of [lensPrompt, followPrompt]) {
+			expect(prompt).toContain("reference context only")
+			expect(prompt).toContain("informational only")
+			expect(prompt).not.toContain("read and execute")
+			expect(prompt).not.toContain("use these working command recipes")
+		}
 	})
 })
 

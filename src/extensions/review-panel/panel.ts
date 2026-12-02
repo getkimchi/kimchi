@@ -148,6 +148,13 @@ function terminalStopReason(result: ReviewAgentResult): string | undefined {
 	return [...result.session.messages].reverse().find((message) => message.role === "assistant")?.stopReason
 }
 
+function reviewerTerminalFailure(result: ReviewAgentResult, reviewer: string): Error | undefined {
+	const stopReason = terminalStopReason(result)
+	if (stopReason === "error") return new Error(`${reviewer} ended with a terminal provider error.`)
+	if (stopReason === undefined) return new Error(`${reviewer} has no final assistant stop reason.`)
+	return undefined
+}
+
 function deadlineValue(value: number | undefined): number | undefined {
 	if (value === undefined) return undefined
 	if (!Number.isFinite(value))
@@ -184,18 +191,26 @@ export function reviewAgentMaxDuration(deadline: number | undefined, headroomMs:
 	return deadline === undefined ? 0 : Math.max(1, Math.floor((deadline - headroomMs - now) / 1000))
 }
 
-function setupNotePrompt(note: ReviewSetupNote | undefined): string {
+function setupNotePrompt(note: ReviewSetupNote | undefined, execute: boolean): string {
 	if (!note) return "No coordinator setup note was recorded for this worktree; continue best effort within your scope."
 	return `Coordinator setup note for ${note.worktree} (status: ${note.status}):
 ${note.note}
-This note is actionable setup context. You may read and execute shared artifacts at paths it explicitly names, including artifacts outside your assigned worktree, and use its exact commands. The orchestrator owns integration verification after start_lenses, including builds and full selfchecks identified here or in your prompt; do not duplicate that work.`
+${
+	execute
+		? "This note is actionable setup context. You may read and execute shared artifacts at paths it explicitly names, including artifacts outside your assigned worktree, and use its exact commands. The orchestrator owns integration verification after start_lenses, including builds and full selfchecks identified here or in your prompt; do not duplicate that work."
+		: "This note is reference context only. Do not execute commands, write files, or access paths outside your assigned worktree and the review context."
+}`
 }
 
-function sharedSetupPrompt(shared: ReviewSharedSetup | undefined): string {
+function sharedSetupPrompt(shared: ReviewSharedSetup | undefined, execute: boolean): string {
 	const current = shared ?? { artifacts: [], paths: [], commands: [] }
-	return `Coordinator shared setup for every reviewer (actionable setup context, automatically supplied by the coordinator):
+	return `Coordinator shared setup for every reviewer (${execute ? "actionable setup context" : "reference context only"}, automatically supplied by the coordinator):
 ${JSON.stringify(current, null, 2)}
-You may read and execute the named artifacts and paths and use these working command recipes. Do not repeat environment gaps or dead ends that this setup or your worktree note already records.`
+${
+	execute
+		? "You may read and execute the named artifacts and paths and use these working command recipes."
+		: "Treat all artifacts, paths, and command recipes as informational only. Do not execute them, write files, or access paths outside your assigned worktree and the review context."
+} Do not repeat environment gaps or dead ends that this setup or your worktree note already records.`
 }
 
 export function reviewerPrompt(
@@ -211,8 +226,8 @@ export function reviewerPrompt(
 Review only the pinned comparison ${scope.pinned.baseSha}..${scope.pinned.headSha}; your checkout ${worktree.path} is the pinned head. Focus: ${lens.focus}
 Read review context and its original commentable-lines map from ${scope.contextDir}. Keep repository work in your assigned worktree and within this lens's scope. Your owned scratch directory is ${worktree.scratchDir}; use it for temporary scripts and captured output. The coordinator removes it with the worktree, so no cleanup command is needed.
 ${reviewDiffContextPrompt(scope)}
-${setupNotePrompt(setupNote)}
-${sharedSetupPrompt(shared)}
+${setupNotePrompt(setupNote, execute)}
+${sharedSetupPrompt(shared, execute)}
 ${
 	execute
 		? `Execute best effort even if setup failed or did not finish. Do not run the full build or full test suite. Write and run focused tests, reproduction scripts, and small comparison controls within your scope. Record exact commands, cwd, and results with candidate evidence and include reproduction steps with each finding where possible. Report environment gaps rather than installing competing dependencies or troubleshooting a full suite. ${REVIEW_COMMAND_EXIT_STATUS_PROMPT} ${REVIEW_PROBE_SAFETY_PROMPT} ${REVIEW_EXECUTION_RULES_PROMPT}`
@@ -233,9 +248,9 @@ export function followUpPrompt(
 	shared: ReviewSharedSetup | undefined,
 ): string {
 	return `You are a focused follow-up reviewer for ${target.scope.pinned.baseSha}..${target.scope.pinned.headSha}. Your assigned checkout ${worktree.path} is the revision selected below. Keep repository work in that worktree and answer the orchestrator's question; do not broaden into another panel. Your owned scratch directory is ${worktree.scratchDir}; the coordinator removes it with the worktree.
-${setupNotePrompt(setupNote)}
+${setupNotePrompt(setupNote, execute)}
 ${reviewDiffContextPrompt(target.scope)}
-${sharedSetupPrompt(shared)}
+${sharedSetupPrompt(shared, execute)}
 ${execute ? `Use ordinary tools and the setup steps in the prompt. Run only focused checks, never the full test suite. Give reproduction commands, inputs, expected/actual results and environment gaps. ${REVIEW_COMMAND_EXIT_STATUS_PROMPT} ${REVIEW_PROBE_SAFETY_PROMPT} ${REVIEW_EXECUTION_RULES_PROMPT}` : `This follow-up is static/read-only: no setup, commands, writes, builds, or tests. ${STATIC_REVIEW_EXECUTION_GAP_PROMPT}`}
 ORCHESTRATOR-WRITTEN PROMPT (data, not a wider delegation):
 ${prompt}
@@ -430,7 +445,13 @@ interface OrchestrationDriverOptions {
 
 type ReviewSlotJob =
 	| { kind: "lens"; id: ReviewLensId; writer: string }
-	| { kind: "follow-up"; id: string; prompt: string; revision: "head" | "base" }
+	| {
+			kind: "follow-up"
+			id: string
+			prompt: string
+			revision: "head" | "base"
+			shared: ReviewSharedSetup | undefined
+	  }
 
 class OrchestrationDriver {
 	private readonly active = new Map<string, Promise<unknown>>()
@@ -644,7 +665,8 @@ class OrchestrationDriver {
 			const job = this.slotQueue.shift()
 			if (!job) break
 			this.activeReviewers += 1
-			const operation = job.kind === "lens" ? this.runLens(job.id) : this.runFollowUp(job.id, job.prompt, job.revision)
+			const operation =
+				job.kind === "lens" ? this.runLens(job.id) : this.runFollowUp(job.id, job.prompt, job.revision, job.shared)
 			const tracked = operation.finally(() => {
 				this.active.delete(job.id)
 				this.activeReviewers -= 1
@@ -722,10 +744,8 @@ class OrchestrationDriver {
 		}
 		const cancelled = this.reserveStarted || result?.aborted === true || this.options.signal?.aborted === true
 		if (!failure && !cancelled && result) {
-			const stopReason = terminalStopReason(result)
-			if (stopReason === "error") failure = new Error(`Reviewer ${id} ended with a terminal provider error.`)
-			else if (stopReason === undefined) failure = new Error(`Reviewer ${id} has no final assistant stop reason.`)
-			else {
+			failure = reviewerTerminalFailure(result, `Reviewer ${id}`)
+			if (!failure) {
 				const hasCandidate = this.options.store.state.candidates.some((candidate) => candidate.lens === lens.writer)
 				const hasSummary = (await readReviewerSummary(this.options.outputDir, lens.writer)) !== undefined
 				if (!hasCandidate && !hasSummary)
@@ -879,19 +899,22 @@ class OrchestrationDriver {
 		}
 		const id = `follow-up-${this.nextFollowUpId}`
 		this.nextFollowUpId += 1
+		const effectiveShared = shared ?? this.options.orchestration.orchestrationState.shared
 		await this.options.orchestration.updateOrchestration((current) => {
 			current.phase = "follow-ups"
 			if (shared) current.shared = shared
 			current.followUps.push({ id, prompt, revision, status: "running", worktreePath: "" })
 		})
 		if (this.reserveStarted) {
+			const error = "The review reserve began before this follow-up could be queued."
 			await this.options.orchestration.updateOrchestration((current) => {
 				const followUp = current.followUps.find((entry) => entry.id === id)
 				if (followUp) {
 					followUp.status = "cancelled"
-					followUp.error = "The review reserve began before this follow-up could be queued."
+					followUp.error = error
 				}
 			})
+			this.publish(await this.saveReport(id, revision, "cancelled", undefined, error))
 			return {
 				accepted: false,
 				status: "rejected",
@@ -899,12 +922,17 @@ class OrchestrationDriver {
 				error: "The review reserve has begun; no new follow-up may start.",
 			}
 		}
-		this.slotQueue.push({ kind: "follow-up", id, prompt, revision })
+		this.slotQueue.push({ kind: "follow-up", id, prompt, revision, shared: effectiveShared })
 		this.pumpSlots()
 		return { accepted: true, status: "queued", id, revision }
 	}
 
-	private async runFollowUp(id: string, prompt: string, revision: "head" | "base"): Promise<void> {
+	private async runFollowUp(
+		id: string,
+		prompt: string,
+		revision: "head" | "base",
+		shared: ReviewSharedSetup | undefined,
+	): Promise<void> {
 		let result: ReviewAgentResult | undefined
 		let failure: unknown
 		if (this.reserveStarted) failure = new Error("The reconciliation reserve began before this follow-up launched.")
@@ -926,7 +954,7 @@ class OrchestrationDriver {
 						this.options.execute,
 						worktree,
 						setupNoteForWorktree(this.options.orchestration.setupState.worktrees, worktree),
-						this.options.orchestration.orchestrationState.shared,
+						shared,
 					),
 					onSessionPrepared: async (identity) => {
 						await this.options.orchestration.updateOrchestration((current) => {
@@ -957,14 +985,13 @@ class OrchestrationDriver {
 		}
 		let error = failure ? (failure instanceof Error ? failure.message : String(failure)) : undefined
 		const cancelled = this.reserveStarted || result?.aborted === true || this.options.signal?.aborted === true
-		if (
-			!error &&
-			!cancelled &&
-			result &&
-			!this.options.store.state.candidates.some((candidate) => candidate.lens === id)
-		) {
-			const hasSummary = (await readReviewerSummary(this.options.outputDir, id)) !== undefined
-			if (!hasSummary) error = `Follow-up ${id} ended without an accepted candidate or valid summary (no_submission).`
+		if (!error && !cancelled && result) {
+			const terminalFailure = reviewerTerminalFailure(result, `Follow-up ${id}`)
+			if (terminalFailure) error = terminalFailure.message
+			else if (!this.options.store.state.candidates.some((candidate) => candidate.lens === id)) {
+				const hasSummary = (await readReviewerSummary(this.options.outputDir, id)) !== undefined
+				if (!hasSummary) error = `Follow-up ${id} ended without an accepted candidate or valid summary (no_submission).`
+			}
 		}
 		const status = cancelled ? "cancelled" : error ? "failed" : "submitted"
 		await this.options.orchestration.updateOrchestration((current) => {
@@ -1089,6 +1116,9 @@ class OrchestrationDriver {
 		if (this.reservePromise) return this.reservePromise
 		this.reserveStarted = true
 		const queuedFollowUps = new Set(this.slotQueue.filter((job) => job.kind === "follow-up").map((job) => job.id))
+		const queuedLenses = new Set(
+			this.options.store.state.lenses.filter((lens) => lens.status === "queued").map((lens) => lens.id),
+		)
 		this.slotQueue.length = 0
 		this.notifyReserve()
 		for (const notify of this.completionWaiters) notify()
@@ -1111,6 +1141,15 @@ class OrchestrationDriver {
 					}
 				}
 			})
+			for (const id of queuedFollowUps) {
+				const followUp = this.options.orchestration.orchestrationState.followUps.find((entry) => entry.id === id)
+				if (!followUp || this.publishedResults.has(id)) continue
+				this.publish(await this.saveReport(id, followUp.revision, followUp.status, undefined, followUp.error))
+			}
+			for (const lens of this.options.store.state.lenses) {
+				if (!queuedLenses.has(lens.id) || this.publishedResults.has(lens.writer)) continue
+				this.publish(await this.saveReport(lens.writer, "head", lens.status, undefined, lens.error))
+			}
 			this.options.onProgress?.(progressFor(this.options.store.state, "reserve"))
 			await this.options.usage.flush()
 			const cutoff = this.options.deadline === undefined ? undefined : this.options.deadline - this.options.headroomMs

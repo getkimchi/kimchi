@@ -81,6 +81,7 @@ interface ScriptTurn {
 	text?: string
 	toolCalls?: Array<{ name: string; arguments: ToolCall["arguments"] }>
 	delayMs?: number
+	omitStopReason?: boolean
 }
 interface ScriptCall {
 	agent: string
@@ -152,6 +153,7 @@ function pushResponse(
 		content,
 		stopReason: (turn.toolCalls?.length ? "toolUse" : "stop") as AssistantMessage["stopReason"],
 	}
+	if (turn.omitStopReason) Reflect.deleteProperty(final, "stopReason")
 	stream.push({ type: "done", reason: turn.toolCalls?.length ? "toolUse" : "stop", message: final })
 }
 
@@ -917,6 +919,43 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(waits.flatMap((value) => value.results ?? []).some((report) => report.id === "follow-up-1")).toBe(true)
 	})
 
+	it.each([
+		{ outcome: "a terminal provider error", providerError: true, expectedError: "terminal provider error" },
+		{ outcome: "a missing stop reason", providerError: false, expectedError: "no final assistant stop reason" },
+	])("marks a follow-up failed after $outcome despite prior submissions", async ({ providerError, expectedError }) => {
+		let launched = false
+		const script: PanelScript = (call) => {
+			if (call.agent === "follow-up-1" && call.turn === 3) {
+				if (providerError) throw new Error("scripted terminal provider failure")
+				return { ...defaultScript(call), omitStopReason: true }
+			}
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: () => {
+					if (launched) return undefined
+					launched = true
+					return {
+						toolCalls: [
+							{
+								name: "start_follow_up",
+								arguments: { prompt: "FOLLOW_UP_TEST 1\nVerify the focused finding.", revision: "head" },
+							},
+						],
+					}
+				},
+			})
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+
+		expect(result.state.candidates.some((candidate) => candidate.lens === "follow-up-1")).toBe(true)
+		const followUp = (await readReviewOrchestrationState(outputDir))?.followUps.find(
+			(entry) => entry.id === "follow-up-1",
+		)
+		expect(followUp).toMatchObject({ id: "follow-up-1", status: "failed" })
+		expect(followUp?.error).toContain(expectedError)
+	})
+
 	it("queues a follow-up for a free slot from the lens budget", async () => {
 		const running = new Set<string>()
 		const starts: string[] = []
@@ -982,6 +1021,111 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(starts).toEqual(["spec", "standards", "follow-up-1"])
 		expect(maximumActive).toBe(1)
 		expect(result.state.candidates.map((candidate) => candidate.id)).toEqual(["spec-1", "standards-1", "follow-up-1-1"])
+	})
+
+	it("snapshots shared setup when each follow-up is queued", async () => {
+		let releaseSpec!: () => void
+		const specGate = new Promise<void>((resolve) => {
+			releaseSpec = resolve
+		})
+		let released = false
+		const script: PanelScript = async (call) => {
+			if (call.agent === "spec" && call.turn === 1) {
+				await specGate
+				return defaultScript(call)
+			}
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return nextOrchestratorStep(call)
+			const starts = toolJson(call.context, "start_follow_up")
+			if (starts.length < 2) {
+				const id = starts.length + 1
+				return {
+					toolCalls: [
+						{
+							name: "start_follow_up",
+							arguments: {
+								prompt: `FOLLOW_UP_TEST ${id}\nVerify the focused finding.`,
+								revision: "head",
+								shared: { artifacts: [`follow-up ${id} artifact`], paths: [], commands: [] },
+							},
+						},
+					],
+				}
+			}
+			if (!released) {
+				released = true
+				releaseSpec()
+			}
+			if (!waitDone(call.context))
+				return { toolCalls: [{ name: "wait_for_results", arguments: { timeout_seconds: 1 } }] }
+			return {
+				toolCalls: [
+					{ name: "submit_reconciliation", arguments: reconciliationArguments(candidatesFromContext(call.context)) },
+				],
+			}
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"], concurrency: 1 }))
+
+		const first = JSON.stringify(requests.find((request) => request.agent === "follow-up-1")?.context.messages)
+		const second = JSON.stringify(requests.find((request) => request.agent === "follow-up-2")?.context.messages)
+		expect(first).toContain("follow-up 1 artifact")
+		expect(first).not.toContain("follow-up 2 artifact")
+		expect(second).toContain("follow-up 2 artifact")
+	})
+
+	it("publishes a cancelled result for a queued follow-up when reserve begins", async () => {
+		const script: PanelScript = async (call) => {
+			if (call.agent === "spec" && call.turn === 1) return { ...defaultScript(call), delayMs: 1500 }
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return nextOrchestratorStep(call)
+			if (toolJson(call.context, "start_follow_up").length === 0) {
+				return {
+					toolCalls: [
+						{
+							name: "start_follow_up",
+							arguments: { prompt: "FOLLOW_UP_TEST 1\nVerify the queued finding.", revision: "head" },
+						},
+					],
+				}
+			}
+			if (waitDone(call.context)) {
+				return {
+					toolCalls: [
+						{
+							name: "submit_reconciliation",
+							arguments: reconciliationArguments(candidatesFromContext(call.context)),
+						},
+					],
+				}
+			}
+			if (toolJson(call.context, "wait_for_results").length >= 2)
+				return { text: "Queued follow-up remained pending at reserve." }
+			if (toolJson(call.context, "wait_for_results").length === 1) await waitForDelay(1200)
+			return { toolCalls: [{ name: "wait_for_results", arguments: { timeout_seconds: 1 } }] }
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				concurrency: 1,
+				deadline: Date.now() + 5000,
+				finalWriteHeadroomMs: 100,
+				reconciliationReserveMs: 4000,
+				submitGraceMs: 4000,
+				cancellationGraceMs: 100,
+			}),
+		)
+
+		const orchestrator = requests.filter((request) => request.agent === "orchestrator").at(-1)
+		const waits = orchestrator ? toolJson(orchestrator.context, "wait_for_results") : []
+		const reports = waits.flatMap(
+			(value) => (value as { results?: Array<{ id?: string; status?: string; report?: string }> }).results ?? [],
+		)
+		expect(reports).toContainEqual(expect.objectContaining({ id: "follow-up-1", status: "cancelled", report: "" }))
+		expect(waits.at(-1)).toMatchObject({ done: true, pending: [] })
+		expect(requests.some((request) => request.agent === "follow-up-1")).toBe(false)
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
 	})
 
 	it("rejects a new follow-up after reserve without consuming the follow-up cap", async () => {
@@ -1412,6 +1556,73 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			message: "The pinned diff could not be regenerated during recovery; remaining review context is still usable.",
 		})
 		expect(readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")).toBe(before)
+	})
+
+	it("restores a placeholder result when a persisted follow-up report is missing", async () => {
+		let startFollowUp = true
+		let resuming = false
+		let resumeWaitRequested = false
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (resuming && !resumeWaitRequested) {
+				resumeWaitRequested = true
+				return { toolCalls: [{ name: "wait_for_results", arguments: { timeout_seconds: 1 } }] }
+			}
+			return nextOrchestratorStep(call, {
+				beforeFinal: () => {
+					if (!startFollowUp) return undefined
+					startFollowUp = false
+					return {
+						toolCalls: [
+							{
+								name: "start_follow_up",
+								arguments: { prompt: "FOLLOW_UP_TEST 1\nVerify the persisted finding.", revision: "head" },
+							},
+						],
+					}
+				},
+			})
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		rmSync(join(reviewPanelPaths(outputDir).agentReportsDir, "follow-up-1.json"))
+		const store = await ReviewPanelStateStore.load(outputDir)
+		await store.update((state) => {
+			state.reconciliation = {
+				status: "fallback",
+				reason: "Deterministic fallback checkpoint; semantic reconciliation is pending.",
+			}
+		})
+		await store.close()
+		const orchestration = await readReviewOrchestrationState(outputDir)
+		if (!orchestration?.followUps[0]) throw new Error("The follow-up state was not persisted.")
+		orchestration.followUps[0].status = "running"
+		writeFileSync(reviewPanelPaths(outputDir).orchestrationPath, JSON.stringify(orchestration))
+		const requestCount = requests.length
+
+		const resumed = await wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "resume-missing-report-worktrees"),
+			execute: true,
+			spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+				resuming = true
+				return runAgent(parent, type, prompt, options)
+			},
+		})
+
+		const waits = requests
+			.slice(requestCount)
+			.filter((request) => request.agent === "orchestrator")
+			.flatMap((request) => toolJson(request.context, "wait_for_results"))
+		const reports = waits.flatMap(
+			(value) => (value as { results?: Array<{ id?: string; status?: string; report?: string }> }).results ?? [],
+		)
+		expect(reports).toContainEqual(expect.objectContaining({ id: "follow-up-1", status: "cancelled", report: "" }))
+		expect(waits.at(-1)).toMatchObject({ done: true, pending: [] })
+		expect(resumed.findings).toHaveLength(2)
+		expect(resumed.state.reconciliation.status, resumed.state.reconciliation.reason).toBe("reconciled")
 	})
 
 	it("resumes turn-limited lenses and follow-ups for submission-only wrap-up", async () => {

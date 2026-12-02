@@ -23,6 +23,8 @@ export const REVIEW_PROBE_SAFETY_PROMPT =
 export const REVIEW_EXECUTION_RULES_PROMPT =
 	"When installing dependencies is not allowed or is blocked, do not copy, symlink, or point at another checkout's dependencies and do not build ad-hoc module resolution; record the environment gap once and continue with what the environment provides. A reportable environment gap is a needed check that could not be done even with available alternatives; if an alternative fully covered the check, do not file a gap. Report failing scoped tests as failing; no base rerun is needed for that fact."
 
+const MAX_SHARED_SETUP_BYTES = 16_384
+
 const sharedSetupSchema = Type.Object(
 	{
 		artifacts: Type.Optional(
@@ -62,7 +64,14 @@ function textResult(value: unknown) {
 
 function normalizeSharedSetup(shared: Partial<ReviewSharedSetup> | undefined): ReviewSharedSetup | undefined {
 	if (shared === undefined) return undefined
-	return { artifacts: shared.artifacts ?? [], paths: shared.paths ?? [], commands: shared.commands ?? [] }
+	const normalized = { artifacts: shared.artifacts ?? [], paths: shared.paths ?? [], commands: shared.commands ?? [] }
+	const size = Buffer.byteLength(JSON.stringify(normalized, null, 2))
+	if (size > MAX_SHARED_SETUP_BYTES) {
+		throw new Error(
+			`Shared setup must serialize to at most ${MAX_SHARED_SETUP_BYTES} bytes; got ${size}. Shorten or omit entries and retry.`,
+		)
+	}
+	return normalized
 }
 
 export function createReviewOrchestratorExtension(
@@ -172,7 +181,7 @@ ${options.resume ? `This is a crash resume of your persisted session. ${options.
 		: `This is a static/read-only review selected by the trust decision. Do not run setup, install, builds, tests, reproductions, or other commands. Call start_lenses immediately with static notes and shared setup. Review evidence read-only; your follow-ups are read-only too. ${STATIC_REVIEW_EXECUTION_GAP_PROMPT}`
 }
 ${execute ? `${REVIEW_COMMAND_EXIT_STATUS_PROMPT} ${REVIEW_PROBE_SAFETY_PROMPT} ${REVIEW_EXECUTION_RULES_PROMPT}` : ""}
-Pace heavy background checks using the resource figures above: on up to two CPUs or under ~4 GiB memory run one at a time; otherwise run at most two at a time. Never start the whole set at once while lenses are starting. Report failing scoped tests as failing without base reruns. Failures from an allowed broad run outside the changed area are facts with their file list only: no attribution, no base run, and no follow-up for them. Never call a failure pre-existing without observing that same failure on base.
+${execute ? `Pace heavy background checks using the resource figures above: on up to two CPUs or under ~4 GiB memory run one at a time; otherwise run at most two at a time. Never start the whole set at once while lenses are starting. Report failing scoped tests as failing without base reruns. Failures from an allowed broad run outside the changed area are facts with their file list only: no attribution, no base run, and no follow-up for them. Never call a failure pre-existing without observing that same failure on base.` : ""}
 Use wait_for_results until every lens AND follow-up has returned. When called without timeout_seconds, wait_for_results waits up to 300 seconds by default (the maximum), returns findings, reports, and environment gaps, and may return early with completed results. It returns immediately with a start_lenses hint when no lens has started. Lenses never see your context or each other's context; judge their evidence independently. Check whether findings make sense, their reproductions are credible, findings contradict each other or relevant test results, and any material area remains uncovered. Before retaining a P0-P2 finding whose claim depends on another function's behavior, open the cited callee's real definition and confirm it; drop or downgrade the finding if unconfirmed.
 You may use start_follow_up at most ${options.followUpsRemaining ?? 3} more time(s), for a total cap of three including earlier attempts. It returns an accepted/rejected status and id immediately without waiting for the agent; results arrive through wait_for_results. Follow-ups take the same slots as lenses, so you may use other tools while they run. A follow-up must verify a specific finding or a contradiction between findings, investigate a failure from your own checks, or explore a coverage gap visible in lens reports (an area, risk, or changed file no lens examined or one a lens flagged as unchecked). Gap exploration normally follows some lens reports. Do not re-review covered areas or run base checks for unrelated test failures. Write each complete prompt with the focused question, relevant evidence, and required result; choose head or base deliberately. The coordinator supplies shared setup automatically. No new follow-up may start once reserve begins; those still running are handled like running lenses. Leave unconfirmed claims out or list them as unresolved.
 Finally call ${REVIEW_RECONCILIATION_TOOL}; do not call submit_finding, submit_summary, or submit_reply. Its existing schema and validation are authoritative. Every candidate must have exactly one retained/merged/rejected decision. Use \`retained\` only for single-candidate findings; every candidate in a multi-candidate finding must be \`merged\`, including the first. For each finding, give id, candidate_ids (best-supported first), title, and priority; omit path, line, description, explanation, suggestion, and type to copy them from the first listed candidate. Title and priority may be rewritten. A merged finding may supply its own description, explanation, and/or suggestion that synthesizes all candidates' evidence and alternative fixes; omitted fields retain the copy-from-first default, and synthesized fields undergo the same field and anchor validation. A retained single-candidate finding may also replace those body fields when your evidence justifies a correction, such as verification contradicting a lens's unrun-check claim or an internally inconsistent suggested fix. Whenever a retained finding's description, explanation, or suggestion differs from its source candidate, include a short correction_reason explaining that evidence. Keep candidate_ids, path/line anchors, and all other preserved fields unchanged. Use schema_version "${REVIEW_RECONCILIATION_VERSION}". Include findings and decisions even when empty and thread replies within existing limits.
