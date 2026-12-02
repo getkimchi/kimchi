@@ -78,6 +78,7 @@ import permissionsExtension, {
 	createPermissionsExtension,
 	createWorkerPermissionsExtension,
 	FERMENT_ENABLED_AFTER_START_NOTICE,
+	FERMENT_TOOLS_UNAVAILABLE_NOTICE,
 	getPermissionsExtensionOptions,
 	handleCompoundConfirm,
 	notifyFermentActive,
@@ -3866,6 +3867,22 @@ describe("plan mode assumption detection", () => {
 				expect.objectContaining({ customType: "plan-execute" }),
 				expect.anything(),
 			)
+		})
+
+		it("Execute runs the plan as a plain turn with a notice when the Ferment tools are turned off", async () => {
+			isResourceEnabledMock.mockImplementation((id) => id === FERMENT_V2_RESOURCE_ID || id === COST_PER_PR_RESOURCE_ID)
+			const harness = createPermissionsHarness(["read", "bash"], { plan: true })
+			registerFermentV2PlanExecutor(harness.pi, async () => "tools-unavailable")
+			await harness.fire("session_start", {}, createMockContext([]))
+
+			const ctx = createMockContext(["Execute the plan locally"])
+			await submitPlan(harness, PLAN_V1, ctx)
+
+			// Approving this plan is an explicit user opt-in to a prompt-scoped turn, not a background wake.
+			expect(harness.pi.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ customType: "plan-execute" }), {
+				triggerTurn: true,
+			})
+			expect(ctx.ui.notify).toHaveBeenCalledWith(FERMENT_TOOLS_UNAVAILABLE_NOTICE, "info")
 		})
 
 		it("Execute shows only neutral failure copy when the Ferment V2 executor rejects", async () => {

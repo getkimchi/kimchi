@@ -211,6 +211,9 @@ const PLAN_MODE_MCP_NOTE =
 export const FERMENT_ENABLED_AFTER_START_NOTICE =
 	"Ferment was turned on after kimchi started, so this plan runs without Ferment. Restart kimchi to use Ferment."
 
+export const FERMENT_TOOLS_UNAVAILABLE_NOTICE =
+	"Ferment needs its Ferment and Todo tools, which are turned off in this session. Running the plan without Ferment."
+
 // Tools that auto-approve in headless/auto modes without LLM classification.
 // `agent`/`get_subagent_result`/`steer_subagent` are the agents-extension
 // surface — `agent` is the canonical delegation tool, allowed without its own
@@ -1011,8 +1014,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			notifyUser(ctx, FERMENT_ENABLED_AFTER_START_NOTICE, "info")
 		}
 		if (executor) {
+			let toolsUnavailable = false
 			try {
-				await executor(
+				const result = await executor(
 					{
 						objective: buildApprovedPlanObjective(planPath, planText),
 						title: approvedPlanTitle(planText, planPath, planSlug),
@@ -1021,10 +1025,14 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					},
 					ctx,
 				)
+				if (result === "tools-unavailable") {
+					notifyUser(ctx, FERMENT_TOOLS_UNAVAILABLE_NOTICE, "info")
+					toolsUnavailable = true
+				}
 			} catch {
 				notifyUser(ctx, "Could not start the approved plan automatically.", "error")
 			}
-			return
+			if (!toolsUnavailable) return
 		}
 		// Send the approved plan as the execution trigger. No compaction needed —
 		// the plan text is already in context from the planning conversation.

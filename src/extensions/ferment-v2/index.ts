@@ -1526,6 +1526,9 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 	})
 
 	registerFermentV2PlanExecutor(pi, async (execution, ctx) => {
+		// Return early when the required tools are filtered out in this session.
+		// The permissions extension notifies the user and runs the plan as a plain turn.
+		if (!fermentV2ToolsAvailable()) return "tools-unavailable"
 		const result = await handleSetFermentV2(
 			execution.objective,
 			undefined,
@@ -1539,7 +1542,9 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 			},
 			false,
 		)
-		if (result === "unavailable") throw new Error("The approved plan execution tools are unavailable.")
+		// Missing tools returned above, so only the org's plan-only policy is left.
+		// The permissions extension shows its own error for a rejection.
+		if (result === "unavailable") throw new Error("The org policy does not allow Ferment runs in this session.")
 		return result
 	})
 

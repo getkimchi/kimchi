@@ -560,13 +560,13 @@ describe("Ferment V2 extension", () => {
 			const executor = getFermentV2PlanExecutor(harness.pi)
 			if (!executor) throw new Error("expected approved-plan executor")
 
-			// The executor wrapper turns "unavailable" into a rejection.
+			// The executor wrapper turns a plan-only "unavailable" into a rejection.
 			await expect(
 				executor(
 					{ objective: "Read the plan.", title: "Cache plan", planText: "# Cache plan", planPath: "/tmp/plan.md" },
 					harness.ctx,
 				),
-			).rejects.toThrow("The approved plan execution tools are unavailable.")
+			).rejects.toThrow("The org policy does not allow Ferment runs in this session.")
 			expect(harness.ui.notify).not.toHaveBeenCalled()
 			expect(harness.currentFermentV2()).toBeUndefined()
 		})
@@ -669,7 +669,7 @@ describe("Ferment V2 extension", () => {
 		expect(JSON.stringify(events)).not.toMatch(/private|Private/)
 	})
 
-	it("fails an automatic approved-plan start silently when its required tools are unavailable", async () => {
+	it("returns tools-unavailable for an approved plan when its required tools are off, without starting or notifying", async () => {
 		const executor = getFermentV2PlanExecutor(harness.pi)
 		if (!executor) throw new Error("expected approved-plan executor")
 		harness.setActiveTools([])
@@ -684,7 +684,7 @@ describe("Ferment V2 extension", () => {
 				},
 				harness.ctx,
 			),
-		).rejects.toThrow()
+		).resolves.toBe("tools-unavailable")
 		expect(harness.currentFermentV2()).toBeUndefined()
 		expect(harness.ui.notify).not.toHaveBeenCalled()
 	})
