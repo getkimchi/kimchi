@@ -33,7 +33,7 @@ export const PERMISSION_MODE_META: Record<PermissionMode, PermissionModeMeta> = 
 	yolo: {
 		label: "YOLO",
 		tuiLabel: "yolo",
-		description: "No permissions asked (use in sandboxed environments)",
+		description: "No permission prompts — use an isolated remote workspace",
 		color: "error",
 	},
 }

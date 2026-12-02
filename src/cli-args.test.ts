@@ -19,6 +19,7 @@ import {
 	resolveBashProcessLimitSeconds,
 	stripExperimentalFeaturesArg,
 	stripMultiModelArgs,
+	stripRemotePrototypeArgs,
 } from "./cli-args.js"
 import { normalizeAtFileArgs } from "./fs-paths.js"
 
@@ -417,6 +418,20 @@ describe("boolean =-form normalization", () => {
 		expect(() => populateCliArgs(["--yolo=1", "fix tests"])).toThrow(
 			/--yolo expects a boolean \(=true or =false\); got --yolo="1"/,
 		)
+	})
+})
+
+describe("experimental remote launcher flag", () => {
+	it("parses --remote as an opt-in boolean", () => {
+		populateCliArgs(["--remote"])
+		expect(getParsedCliArgs().options.remote).toBe(true)
+		populateCliArgs(["--remote=false"])
+		expect(getParsedCliArgs().options.remote).toBe(false)
+	})
+
+	it("strips all prototype-only forms without disturbing other args", () => {
+		expect(stripRemotePrototypeArgs(["--remote", "--model", "auto", "task"])).toEqual(["--model", "auto", "task"])
+		expect(stripRemotePrototypeArgs(["--remote=true", "--remote=false", "--plan"])).toEqual(["--plan"])
 	})
 })
 

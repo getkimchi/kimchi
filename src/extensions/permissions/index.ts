@@ -125,6 +125,7 @@ import {
 } from "./taxonomy.js"
 import { emitOutcomeDecision, emitToolDecision, ruleSourceDetail } from "./tool-decision-emitter.js"
 import type { ModeChangeReason, PermissionMode, PermissionModeState, RiskScore, Rule, RuleSource } from "./types.js"
+import { getYoloWorkspaceWarning } from "./workspace-warning.js"
 
 /**
  * Check whether a file path is within .kimchi/plans/ relative to cwd.
@@ -405,10 +406,7 @@ export default function permissionsExtension(pi: ExtensionAPI): void {
 		if (!ctx.hasUI) return
 		const { mode, initiatedBy } = getRuntimePermissionMode()
 		if (mode === "yolo" && initiatedBy === "user") {
-			ctx.ui.setStatus(
-				"permissions-warning",
-				"WARNING: all permission checks disabled. Recommended for sandbox environments only.",
-			)
+			ctx.ui.setStatus("permissions-warning", getYoloWorkspaceWarning())
 		} else if (!hasExecutableMode()) {
 			// Org policy is plan-only: no approved plan can ever proceed to
 			// execution and shift+tab has nowhere to go. Surface that from session

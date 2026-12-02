@@ -1,6 +1,10 @@
 import type { Theme } from "@earendil-works/pi-coding-agent"
 import { visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import {
+	clearRemoteWorkspacePresentation,
+	setRemoteWorkspacePresentation,
+} from "../extensions/remote-workspace-prototype-context.js"
 
 const getVersionMock = vi.fn(() => "1.0.0-test")
 const getFolderMock = vi.fn(() => "/project")
@@ -13,6 +17,7 @@ vi.mock("../utils.js", () => ({
 }))
 
 const { LogoHeader } = await import("./logo.js")
+const { buildCompactLogoLines, buildLogoLines } = await import("./logo-art.js")
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape stripping in test assertions
 const ANSI_ESCAPE = /\x1b\[[\d;]*m/g
@@ -41,12 +46,14 @@ function createMockTheme(): Theme {
 
 describe("LogoHeader", () => {
 	beforeEach(() => {
+		clearRemoteWorkspacePresentation()
 		getVersionMock.mockReturnValue("1.0.0-test")
 		getFolderMock.mockReturnValue("/project")
 		getGitBranchMock.mockReturnValue("main")
 	})
 
 	afterEach(() => {
+		clearRemoteWorkspacePresentation()
 		vi.clearAllMocks()
 	})
 
@@ -81,9 +88,11 @@ describe("LogoHeader", () => {
 
 		// Contains right column content
 		const rightText = lines.slice(1, -1).map(stripAnsi).join(" ")
-		expect(rightText).toContain("Kimchi's special:")
-		expect(rightText).toContain("/ferment")
-		expect(rightText).toContain("exit")
+		expect(rightText).toContain("Remote Workspaces:")
+		expect(rightText).toContain("isolated cloud workspaces")
+		expect(rightText).toContain("close your laptop")
+		expect(rightText).toContain("team template")
+		expect(rightText).toContain("network access")
 
 		// Contains a horizontal rule in the right column
 		const hrRow = lines.slice(1, -1).find((l) => {
@@ -111,10 +120,9 @@ describe("LogoHeader", () => {
 		expect(lines.length).toBeGreaterThan(8)
 
 		const rightText = lines.slice(1, -1).map(stripAnsi).join(" ")
-		expect(rightText).toContain("Kimchi")
-		expect(rightText).toContain("special")
-		expect(rightText).toContain("ferment")
-		expect(rightText).toContain("exit")
+		expect(rightText).toContain("Remote")
+		expect(rightText).toContain("Workspaces")
+		expect(rightText).toContain("template")
 
 		for (const line of lines) {
 			expect(visibleWidth(line)).toBeLessThanOrEqual(60)
@@ -132,10 +140,9 @@ describe("LogoHeader", () => {
 
 		// Right column content wraps aggressively but remains present.
 		const rightChars = stripAnsi(lines.slice(1, -1).join(""))
-		expect(rightChars).toMatch(/K/i)
-		expect(rightChars).toMatch(/s\s*p\s*e\s*c/i)
-		expect(rightChars).toMatch(/f\s*e\s*r\s*m/i)
-		expect(rightChars).toMatch(/e\s*x\s*i\s*t/i)
+		expect(rightChars).toMatch(/R/i)
+		expect(rightChars).toMatch(/w\s*o\s*r\s*k/i)
+		expect(rightChars).toMatch(/t\s*e\s*a\s*m/i)
 		const contentRows = lines.slice(1, -1)
 		const rowsWithRightContent = contentRows.filter((l) => {
 			const stripped = stripAnsi(l)
@@ -148,7 +155,7 @@ describe("LogoHeader", () => {
 		}
 	})
 
-	it("uses accent color for borders, divider, and highlighted commands", () => {
+	it("uses accent color for borders and divider", () => {
 		const theme = createMockTheme()
 		const header = new LogoHeader(theme)
 		const lines = header.render(120)
@@ -157,14 +164,9 @@ describe("LogoHeader", () => {
 		for (const line of lines) {
 			expect(line).toContain("\x1b[36m")
 		}
-
-		// Highlighted commands use theme.fg("accent", ...) which wraps with accent + reset
-		const rightSection = lines.slice(1, -1).join("\n")
-		expect(rightSection).toContain("\x1b[36m/ferment\x1b[0m")
-		expect(rightSection).toContain("\x1b[36m/ferment exit\x1b[0m")
 	})
 
-	it("shows a long blocked-Community notice instead of the secondary ferment tip", () => {
+	it("shows a long blocked-Community notice instead of the template guidance", () => {
 		const theme = createMockTheme()
 		const header = new LogoHeader(theme, {
 			getRightColumnNotice: () =>
@@ -173,14 +175,42 @@ describe("LogoHeader", () => {
 		const lines = header.render(120)
 		const rightText = lines.slice(1, -1).map(stripAnsi).join(" ")
 
-		expect(rightText).toContain("Kimchi's special:")
-		expect(rightText).toContain("/ferment")
+		expect(rightText).toContain("Remote Workspaces:")
+		expect(rightText).toContain("isolated cloud workspaces")
 		expect(rightText).toContain("You are using the Community tier")
 		expect(rightText).toContain("bring your own")
 		expect(rightText).toContain("inference to the harness")
 		expect(rightText).toContain("upgrade")
 		expect(rightText).toContain("to Coder.")
-		expect(rightText).not.toContain("ferment exit")
+		expect(rightText).not.toContain("Use a team template")
+	})
+
+	it("shows workspace identity below the logo and usage tips on the right", () => {
+		setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+		const theme = createMockTheme()
+		const header = new LogoHeader(theme)
+		const lines = header.render(120).map(stripAnsi)
+		const text = lines.join(" ")
+
+		expect(text).toContain("☁ REMOTE · storefront-redesign")
+		expect(text).toContain("template: team-frontend")
+		expect(text).toContain("Using this workspace:")
+		expect(text).toContain("Run builds, tests, and agents in this cloud VM")
+		expect(text).toContain("Reconnect over SSH or open the Web IDE")
+		expect(text.split("storefront-redesign")).toHaveLength(2)
+		expect(text).not.toContain("Connected to Remote Workspace")
+		expect(text).toContain("main")
+	})
+
+	it("adds the cloud antenna to full and compact logos only when remote", () => {
+		const theme = createMockTheme()
+		expect(buildLogoLines(theme)[0]).not.toContain("☁")
+		expect(buildCompactLogoLines(theme)[0]).not.toContain("☁")
+
+		setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+		expect(buildLogoLines(theme)[0]).toContain("☁")
+		expect(buildLogoLines(theme)[1]).toContain("│")
+		expect(buildCompactLogoLines(theme)[0]).toContain("☁")
 	})
 
 	it("centers the logo and info lines vertically as a unit", () => {

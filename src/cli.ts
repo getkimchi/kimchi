@@ -20,6 +20,7 @@ import {
 	populateCliArgs,
 	stripExperimentalFeaturesArg,
 	stripMultiModelArgs,
+	stripRemotePrototypeArgs,
 } from "./cli-args.js"
 import { applyPostMainInfrastructureExitPolicy } from "./cli-infrastructure-exit.js"
 import { dispatchSubcommand } from "./commands/dispatch.js"
@@ -146,6 +147,10 @@ import questionnaireExtension from "./extensions/questionnaire/index.js"
 import rateLimitNoticeExtension from "./extensions/rate-limit-notice.js"
 import refusedTurnsExtension, { applyRefusalNoticeRenderingPatch } from "./extensions/refused-turns.js"
 import remoteRunExtension from "./extensions/remote-run/index.js"
+import {
+	clearRemoteWorkspaceBrowserRequested,
+	readRemoteWorkspaceBrowserRequested,
+} from "./extensions/remote-workspace-prototype-context.js"
 import requestTimingExtension from "./extensions/request-timing.js"
 import reviewWriteGuardExtension from "./extensions/review-write-guard.js"
 import sessionMemoryStatsExtension from "./extensions/session-memory-stats.js"
@@ -498,6 +503,25 @@ async function cliMain(): Promise<void> {
 			const { main } = await import("@earendil-works/pi-coding-agent")
 			await main(originalArgs, { extensionFactories: [] })
 		} else {
+			// Choose the execution location BEFORE any agent session exists.
+			const { runExecutionLocationPrototype } = await import("./commands/execution-location.js")
+			const locationExitCode = await runExecutionLocationPrototype({
+				args: originalArgs,
+				io: terminalIo,
+				nonInteractiveMode: IS_ACP_MODE,
+				cwd: process.cwd(),
+			})
+			if (locationExitCode !== undefined) {
+				await drainPreSessionTelemetry()
+				process.exitCode = locationExitCode
+				return
+			}
+			if (readRemoteWorkspaceBrowserRequested()) {
+				const { runRemoteWorkspaceBrowserBeforeSession } = await import("./extensions/remote-workspace-browser.js")
+				await runRemoteWorkspaceBrowserBeforeSession()
+				clearRemoteWorkspaceBrowserRequested()
+			}
+
 			const experimentalFeatures = isExperimentalFeaturesArg(originalArgs)
 			// Publish to the module-level flag so extensions (daemon tools,
 			// steering text) can gate on it — the CLI arg is stripped from the
@@ -795,9 +819,8 @@ async function cliMain(): Promise<void> {
 			}
 			const rawArgs = atFileArgs.args
 
-			// Parse Kimchi-local CLI flags once and strip virtual multi-model args
-			// before upstream pi-mono sees them (it does not recognize "multi-model"
-			// as a model id).
+			// Cache Kimchi-local flags, then remove virtual multi-model and
+			// prototype-only --remote args before upstream pi-mono parses argv.
 			populateCliArgs(rawArgs)
 			// Couple the background-bash pair BEFORE pi parses the args: a
 			// `--tools` allowlist that admits `bash` also admits `bash_control`,
@@ -809,7 +832,7 @@ async function cliMain(): Promise<void> {
 			// extensions/bash-background/tool-coupling.ts). Explicit
 			// `--exclude-tools bash_control` is honored: those sessions fall back
 			// to plain blocking bash instead (execute-time availability check).
-			const rawArgsWithoutMultiModel = coupleBashControlToolArg(stripMultiModelArgs(rawArgs))
+			const rawArgsWithoutMultiModel = coupleBashControlToolArg(stripRemotePrototypeArgs(stripMultiModelArgs(rawArgs)))
 
 			// Probe runs here (before pi-mono takes stdin) so the result is cached for
 			// the kimchi-minimal-tints and terminal-colors extensions. Skip non-TUI

@@ -71,6 +71,11 @@ export function stripMultiModelArgs(args: string[]): string[] {
 	return result
 }
 
+/** Remove the experimental, in-memory launcher flag before upstream parses args. */
+export function stripRemotePrototypeArgs(args: string[]): string[] {
+	return args.filter((arg) => arg !== "--remote" && arg !== "--remote=true" && arg !== "--remote=false")
+}
+
 export type CliOptionType = "string" | "boolean"
 
 /** Virtual model id that enables multi-model orchestration mode. */
@@ -192,6 +197,10 @@ export const CLI_OPTIONS: Record<string, CliOptionDef> = {
 		type: "boolean",
 		description: "Start in yolo mode (run freely, no classifier - DANGER)",
 	},
+	remote: {
+		type: "boolean",
+		description: "Experimental: browse existing Remote Workspaces and sessions",
+	},
 	"dangerously-skip-permissions": {
 		type: "boolean",
 		description: "Skip all permission checks (DANGER)",
@@ -262,6 +271,7 @@ export interface SessionCliArgs {
 		plan?: boolean
 		auto?: boolean
 		yolo?: boolean
+		remote?: boolean
 		"dangerously-skip-permissions"?: boolean
 		approve?: boolean
 		"no-approve"?: boolean
@@ -342,6 +352,7 @@ export const CACHEABLE_OPTION_NAMES = [
 	"plan",
 	"auto",
 	"yolo",
+	"remote",
 	"dangerously-skip-permissions",
 	"approve",
 	"no-approve",
