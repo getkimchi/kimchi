@@ -155,9 +155,6 @@ function parseTargetOnlyArgs(args: readonly string[]): ParsedReviewRequest {
 				fetch = true
 				continue
 			}
-			if (argument === "--base" || argument === "--include-working-tree" || argument === "--prefer") {
-				throw argumentError(`${argument} can only be used with a branch target.`)
-			}
 			if (argument.startsWith("--")) rejectUnknownOption(argument)
 			throw argumentError(`Unexpected argument "${argument}" after working-tree.`)
 		}

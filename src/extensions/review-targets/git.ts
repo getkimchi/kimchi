@@ -19,12 +19,13 @@ function lazyFetchAllowed(explicit: boolean | undefined): boolean {
 	return explicit ?? resolutionFetchAuthorization.getStore() ?? false
 }
 
-type GitProcessError = Error & { code?: number | string }
+type GitProcessError = Error & { code?: number | string; killed?: boolean }
 
 interface RawGitResult {
 	stdout: Buffer
 	stderr: Buffer
 	failure?: GitProcessError
+	timedOut?: boolean
 }
 
 export interface GitRunOptions {
@@ -32,6 +33,8 @@ export interface GitRunOptions {
 	env?: Record<string, string>
 	signal?: AbortSignal
 	allowFailure?: boolean
+	/** Per-command timeout override in milliseconds. */
+	timeout?: number
 	/** Per-command override; resolution-scoped authorization normally supplies this. */
 	lazyFetch?: boolean
 }
@@ -41,6 +44,7 @@ export interface GitResult {
 	exitCode: number
 	stderr: string
 	failure?: GitProcessError
+	timedOut?: boolean
 }
 
 function sanitizeGitStderr(stderr: string): string {
@@ -76,8 +80,8 @@ function exitCode(failure: GitProcessError | undefined): number {
 
 /** Turn a failed result back into the error that permissive callers must not mistake for absence. */
 export function gitResultError(args: readonly string[], result: GitResult, lazyFetch?: boolean): Error {
-	const detail =
-		sanitizeGitStderr(result.stderr) || sanitizeGitStderr(result.failure?.message ?? "") || "unknown Git failure"
+	const diagnostic = sanitizeGitStderr(result.stderr) || sanitizeGitStderr(result.failure?.message ?? "") || "unknown Git failure"
+	const detail = result.timedOut ? `Git command timed out. ${diagnostic}` : diagnostic
 	if (!lazyFetchAllowed(lazyFetch) && missingObjectOutput(detail)) {
 		return new ReviewTargetError(
 			"missing_object",
@@ -93,6 +97,7 @@ function finished(raw: RawGitResult): GitResult {
 		stderr: raw.stderr.toString("utf8"),
 		exitCode: exitCode(raw.failure),
 		...(raw.failure ? { failure: raw.failure } : {}),
+		...(raw.timedOut ? { timedOut: true } : {}),
 	}
 }
 
@@ -110,13 +115,20 @@ function runRaw(
 			["-c", "core.fsmonitor=false", "-c", `core.hooksPath=${hooksDir}`, ...extraConfig, "-C", cwd, ...args],
 			{
 				encoding: "buffer",
-				timeout: GIT_TIMEOUT_MS,
+				timeout: options.timeout ?? GIT_TIMEOUT_MS,
 				maxBuffer: MAX_GIT_OUTPUT_BYTES,
 				env,
 				signal: options.signal,
 			},
 			(error, stdout, stderr) => {
-				resolve({ stdout, stderr, ...(error ? { failure: error as GitProcessError } : {}) })
+				const failure = error as GitProcessError | null
+				const timedOut = failure?.killed === true && !options.signal?.aborted
+				resolve({
+					stdout,
+					stderr,
+					...(failure ? { failure } : {}),
+					...(timedOut ? { timedOut: true } : {}),
+				})
 			},
 		)
 		child.stdin?.on("error", () => {})

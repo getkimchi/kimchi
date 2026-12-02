@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { lstat, mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises"
+import { lstat, mkdir, mkdtemp, readdir, realpath, rename, rm } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, basename as pathBasename } from "node:path"
 import { promisify } from "node:util"
 import { type LockOptions, lock } from "proper-lockfile"
 import { errorMessage, gitText, optionalCommit, repositoryRoot } from "./git.js"
@@ -18,6 +18,7 @@ import { ReviewTargetError } from "./types.js"
 const execFileAsync = promisify(execFile)
 const OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
 const PROVIDER_TIMEOUT_MS = 30_000
+const PROVIDER_GIT_TIMEOUT_MS = 15 * 60_000
 
 export interface ProviderReviewMetadata {
 	headRefName: string
@@ -35,6 +36,8 @@ export interface PreparedProviderReview {
 	headRef: string
 	headRefName: string
 	baseRefName: string
+	/** Fresh remote-tracking ref for an explicit base in a cached repository. */
+	explicitBaseRef?: string
 	headSha: string
 	metadata: ProviderReviewMetadata
 	cleanup: () => Promise<void>
@@ -63,9 +66,9 @@ function validHead(value: string): string {
 }
 
 function unusableCliAuthentication(error: unknown): boolean {
-	const message = error instanceof Error ? error.message : String(error)
-	return /not logged in|login required|authentication required|requires authentication|unauthorized|invalid credentials|no credentials|oauth|401/i.test(
-		message,
+	if (!object(error) || typeof error.stderr !== "string") return false
+	return /not logged in|login required|authentication required|requires authentication|unauthorized|invalid credentials|no credentials|\boauth\b|\b401\b/i.test(
+		error.stderr,
 	)
 }
 
@@ -222,6 +225,26 @@ async function githubMetadata(request: ProviderReviewRequest, signal?: AbortSign
 	}
 }
 
+function configuredGitlabEnvironmentHost(): string | undefined {
+	const value = process.env.GITLAB_HOST ?? process.env.GL_HOST ?? process.env.GITLAB_URI ?? "gitlab.com"
+	try {
+		const url = new URL(value.includes("://") ? value : `https://${value}`)
+		return url.protocol === "https:" && url.pathname === "/" && !url.username && !url.password
+			? url.host.toLowerCase()
+			: undefined
+	} catch {
+		return undefined
+	}
+}
+
+function gitlabCliEnvironment(request: ProviderReviewRequest): NodeJS.ProcessEnv {
+	const env: NodeJS.ProcessEnv = { ...process.env, GITLAB_HOST: request.host, GIT_TERMINAL_PROMPT: "0" }
+	if (configuredGitlabEnvironmentHost() !== request.host.toLowerCase()) {
+		for (const name of ["GITLAB_TOKEN", "GLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"]) delete env[name]
+	}
+	return env
+}
+
 async function gitlabMetadata(request: ProviderReviewRequest, signal?: AbortSignal): Promise<ProviderReviewMetadata> {
 	try {
 		const { stdout } = await execFileAsync(
@@ -232,7 +255,7 @@ async function gitlabMetadata(request: ProviderReviewRequest, signal?: AbortSign
 				maxBuffer: 1024 * 1024,
 				encoding: "utf8",
 				signal,
-				env: { ...process.env, GITLAB_HOST: request.host, GIT_TERMINAL_PROMPT: "0" },
+				env: gitlabCliEnvironment(request),
 			},
 		)
 		const value = JSON.parse(stdout) as unknown
@@ -311,14 +334,18 @@ async function matchingLocalRemote(
 			continue
 		}
 		const normalized = normalizedRemote(url.trim())
-		if (normalized?.host.toLowerCase() === request.host.toLowerCase() && normalized.project === request.project)
-			return remote
+		const projectMatches =
+			normalized &&
+			(request.provider === "github"
+				? normalized.project.toLowerCase() === request.project.toLowerCase()
+				: normalized.project === request.project)
+		if (normalized?.host.toLowerCase() === request.host.toLowerCase() && projectMatches) return remote
 	}
 	return undefined
 }
 
 const REPOSITORY_CACHE_ORPHAN_STALE_MS = 60_000
-const REPOSITORY_CACHE_LOCK_STALE_MS = 10 * 60_000
+const REPOSITORY_CACHE_LOCK_STALE_MS = 60_000
 const REPOSITORY_CACHE_LOCK_WAIT_MS = 120_000
 const REPOSITORY_CACHE_LOCK_RETRY_OPTIONS: LockOptions["retries"] = {
 	retries: 119,
@@ -399,14 +426,21 @@ export async function acquireReviewRepositoryLock(
 			if (options.onCompromised) options.onCompromised(failure)
 			else throw failure
 		},
-	}).catch((error: unknown) => {
+	}).catch(async (error: unknown) => {
 		if (
 			(error as NodeJS.ErrnoException).code === "ELOCKED" ||
 			(error instanceof Error && error.message === "RetryOperation timeout occurred")
 		) {
+			let age = "unknown"
+			try {
+				const metadata = await lstat(`${cachePath}.lock`)
+				age = `${Math.max(0, Math.floor((Date.now() - metadata.mtimeMs) / 1000))} seconds`
+			} catch {
+				// The owner may have released the lock after the retry budget expired.
+			}
 			throw new ReviewTargetError(
 				"repository_cache_locked",
-				`The review repository cache lock remained busy for about two minutes: ${cachePath}.lock. Retry after the other review finishes.`,
+				`The review repository cache lock remained busy beyond its wait budget: ${cachePath}.lock. Observed lock age: ${age}. It may belong to a live review or have been abandoned by a crashed review; abandoned locks become stale after ${Math.ceil(stale / 1000)} seconds. Retry after the other review finishes.`,
 			)
 		}
 		throw error
@@ -443,8 +477,14 @@ function publicCloneUrl(request: ProviderReviewRequest): string {
 	return `https://${request.host}/${request.project.split("/").map(encodeURIComponent).join("/")}.git`
 }
 
+/** @internal Test seam for cache sibling naming across path separators. */
+export function repositoryCacheBasename(cachePath: string): string {
+	const basename = pathBasename(cachePath)
+	return basename.slice(basename.lastIndexOf("\\") + 1)
+}
+
 async function janitorRepositoryCache(cachePath: string, signal?: AbortSignal): Promise<void> {
-	const basename = cachePath.slice(cachePath.lastIndexOf("/") + 1)
+	const basename = repositoryCacheBasename(cachePath)
 	const candidates: Array<{ path: string; age: number; backup: boolean }> = []
 	let names: string[]
 	try {
@@ -491,6 +531,38 @@ async function validBareCache(cachePath: string, signal?: AbortSignal): Promise<
 	}
 }
 
+async function pruneStaleProviderWorktrees(cachePath: string, signal?: AbortSignal): Promise<void> {
+	const temporaryRoot = await realpath(tmpdir())
+	const cutoff = Date.now() - REPOSITORY_CACHE_ORPHAN_STALE_MS
+	const worktrees = await gitText(cachePath, ["worktree", "list", "--porcelain", "-z"], {
+		signal,
+		lazyFetch: true,
+	})
+	for (const field of worktrees.split("\0")) {
+		if (!field.startsWith("worktree ")) continue
+		const parent = dirname(field.slice("worktree ".length))
+		if (!pathBasename(parent).startsWith("kimchi-review-provider-")) continue
+		let canonicalParent: string
+		try {
+			canonicalParent = await realpath(parent)
+		} catch {
+			continue
+		}
+		if (
+			dirname(canonicalParent) !== temporaryRoot ||
+			!pathBasename(canonicalParent).startsWith("kimchi-review-provider-")
+		)
+			continue
+		const metadata = await lstat(canonicalParent)
+		if (metadata.mtimeMs >= cutoff) continue
+		await rm(canonicalParent, { recursive: true, force: true })
+	}
+	await gitText(cachePath, ["worktree", "prune", "--expire", "now"], {
+		signal,
+		lazyFetch: true,
+	})
+}
+
 async function cloneIntoCacheAtomically(
 	request: ProviderReviewRequest,
 	options: ResolveReviewTargetOptions,
@@ -505,6 +577,7 @@ async function cloneIntoCacheAtomically(
 		await gitText(options.root, ["clone", "--bare", "--filter=blob:none", publicCloneUrl(request), stagingPath], {
 			signal: options.signal,
 			lazyFetch: true,
+			timeout: options.providerNetworkTimeoutMs ?? PROVIDER_GIT_TIMEOUT_MS,
 		})
 		if (!(await validBareCache(stagingPath, options.signal))) throw new Error("Incomplete clone")
 		if (await pathExists(cachePath)) {
@@ -513,11 +586,11 @@ async function cloneIntoCacheAtomically(
 		}
 		await rename(stagingPath, cachePath)
 		installed = true
-	} catch {
+	} catch (error) {
 		if (backedUp && !installed) await rename(backupPath, cachePath).catch(() => {})
 		throw new ReviewTargetError(
 			"repository_cache_clone",
-			`Could not clone the public review repository ${request.host}/${request.project} into the Kimchi cache.`,
+			`Could not clone the public review repository ${sanitizeReviewDisplayText(`${request.host}/${request.project}`)} into the Kimchi cache: ${sanitizeReviewDisplayText(errorMessage(error))}`,
 		)
 	} finally {
 		await rm(stagingPath, { recursive: true, force: true }).catch(() => {})
@@ -525,10 +598,15 @@ async function cloneIntoCacheAtomically(
 	}
 }
 
+interface ReviewRepositoryLease {
+	root: string
+	release: () => Promise<void>
+}
+
 async function cachedBareRepository(
 	request: ProviderReviewRequest,
 	options: ResolveReviewTargetOptions,
-): Promise<string> {
+): Promise<ReviewRepositoryLease> {
 	const cacheRoot = options.cacheRoot ?? join(homedir(), ".kimchi", "review-repos")
 	const cachePath = reviewRepositoryCachePath(request, cacheRoot)
 	const release = await acquireReviewRepositoryLock(cachePath, {
@@ -541,27 +619,29 @@ async function cachedBareRepository(
 			try {
 				await gitText(
 					cachePath,
-					["fetch", "--no-tags", "--no-recurse-submodules", "origin", "+refs/heads/*:refs/remotes/origin/*"],
+					["fetch", "--prune", "--no-tags", "--no-recurse-submodules", "origin", "+refs/heads/*:refs/remotes/origin/*"],
 					{
 						signal: options.signal,
 						lazyFetch: true,
+						timeout: options.providerNetworkTimeoutMs ?? PROVIDER_GIT_TIMEOUT_MS,
 					},
 				)
-				return cachePath
-			} catch {
+				await pruneStaleProviderWorktrees(cachePath, options.signal)
+				return { root: cachePath, release }
+			} catch (error) {
 				throw new ReviewTargetError(
 					"repository_cache_fetch",
-					`Could not update the cached review repository for ${request.host}/${request.project}.`,
+					`Could not update the cached review repository for ${sanitizeReviewDisplayText(`${request.host}/${request.project}`)}: ${sanitizeReviewDisplayText(errorMessage(error))}`,
 				)
 			}
 		}
 		await cloneIntoCacheAtomically(request, options, cachePath)
-		return cachePath
+		await pruneStaleProviderWorktrees(cachePath, options.signal)
+		return { root: cachePath, release }
 	} catch (error) {
+		await release()
 		options.signal?.throwIfAborted()
 		throw error
-	} finally {
-		await release()
 	}
 }
 
@@ -652,24 +732,30 @@ export async function prepareProviderReview(
 		? await matchingLocalRemote(localRoot, request, options.remote, options.signal)
 		: undefined
 	const cached = !localRoot || !localRemote
-	const root = cached ? await cachedBareRepository(request, options) : localRoot
+	const cache = cached ? await cachedBareRepository(request, options) : undefined
+	const root = cache?.root ?? localRoot
 	const remote = cached ? "origin" : localRemote
 	if (!root || !remote) throw new ReviewTargetError("provider_repository", "Could not select a provider repository.")
 	const headRef = privateHeadRef(request)
 	let headSha: string | undefined
+	let explicitBaseRef: string | undefined
 	let worktreePath: string | undefined
 	let worktreeParent: string | undefined
 	let cleanupPromise: Promise<void> | undefined
 	const cleanup = () => {
 		cleanupPromise ??= (async () => {
 			try {
-				if (cached && worktreePath) await removeProviderWorktree(root, worktreePath)
+				try {
+					if (cached && worktreePath) await removeProviderWorktree(root, worktreePath)
+				} finally {
+					if (worktreeParent) await rm(worktreeParent, { recursive: true, force: true }).catch(() => {})
+					// Expected-SHA deletion makes cleanup unable to remove another resolution's ref.
+					await gitText(root, headSha ? ["update-ref", "-d", headRef, headSha] : ["update-ref", "-d", headRef], {
+						signal: AbortSignal.timeout(30_000),
+					})
+				}
 			} finally {
-				if (worktreeParent) await rm(worktreeParent, { recursive: true, force: true }).catch(() => {})
-				// Expected-SHA deletion makes cleanup unable to remove another resolution's ref.
-				await gitText(root, headSha ? ["update-ref", "-d", headRef, headSha] : ["update-ref", "-d", headRef], {
-					signal: AbortSignal.timeout(30_000),
-				})
+				await cache?.release()
 			}
 		})()
 		return cleanupPromise
@@ -677,6 +763,13 @@ export async function prepareProviderReview(
 	try {
 		headSha = await fetchProviderHead(root, remote, request, headRef, options.signal)
 		await ensureProviderBase(root, remote, metadata.baseRefName, request, options.signal)
+		if (cached && request.base && !request.base.startsWith("refs/") && !OBJECT_ID.test(request.base)) {
+			const candidate =
+				request.base === remote || request.base.startsWith(`${remote}/`)
+					? `refs/remotes/${request.base}`
+					: `refs/remotes/${remote}/${request.base}`
+			if (await optionalCommit(root, candidate, options.signal)) explicitBaseRef = candidate
+		}
 		if (cached) {
 			worktreeParent = await mkdtemp(join(tmpdir(), "kimchi-review-provider-"))
 			worktreePath = join(worktreeParent, "checkout")
@@ -703,6 +796,7 @@ export async function prepareProviderReview(
 		headRef,
 		headRefName: metadata.headRefName,
 		baseRefName: metadata.baseRefName,
+		...(explicitBaseRef ? { explicitBaseRef } : {}),
 		headSha,
 		metadata,
 		cleanup,

@@ -371,7 +371,7 @@ export function reviewTargetInteractions(
 }
 
 function surfaceNotice(ctx: ExtensionCommandContext, message: string, warning = false): void {
-	if (isPrintModeEnabled() && !jsonPrintEnabled()) console.error(message)
+	if (isPrintModeEnabled()) console.error(message)
 	else notify(ctx, message, warning ? "warning" : "info")
 }
 
@@ -661,6 +661,7 @@ async function runLocal(
 			onBaseSelected: (suggestion) => surfaceNotice(ctx, `Using base ${friendlyRef(suggestion.ref)}.`),
 			onWarning: (message) => surfaceNotice(ctx, message, true),
 		})
+		deferredSweep ||= request.kind === "pull-request" && target.repositoryRelation === "unknown"
 		const invocation = isPrintModeEnabled() ? "plain-headless" : "interactive"
 		const cliOptions = getParsedCliArgs().options
 		const trustChange = cliOptions["trust-change"] === true

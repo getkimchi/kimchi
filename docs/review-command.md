@@ -18,7 +18,7 @@ parse normally.
 /review working-tree [panel options] [--fetch]
 /review <branch> [--base <ref>] [--prefer local|remote] [panel options] [--fetch]
 /review branch <ref> [--base <ref>] [--prefer local|remote] [--include-working-tree] [panel options] [--fetch]
-/review <GitHub PR or GitLab MR URL> [--base <ref>] [panel options]
+/review <GitHub PR or GitLab MR URL> [--base <ref>] [panel options] [--fetch]
 ```
 
 A bare branch uses a local or remote-tracking branch directly. An unknown bare
@@ -46,9 +46,9 @@ authentication falls back to the unauthenticated public provider API with a
 private-network hosts, are supported directly. Metadata redirects are followed
 manually, with at most three hops only when scheme, host, and port match; other
 redirects are rejected. Other CLI failures
-remain explicit. Query strings, fragments, and userinfo are removed before a
-URL is used or persisted, and provider titles and branch names are stripped
-of control sequences. Each head is fetched into a unique private ref pinned to
+remain explicit. Query strings and fragments are removed before a URL is used
+or persisted; URLs containing userinfo are rejected. Provider titles and branch
+names are stripped of control sequences. Each head is fetched into a unique private ref pinned to
 its fetched SHA; a move from the metadata-reported SHA produces a warning. The
 provider target branch is refreshed whenever it supplies the implicit base.
 

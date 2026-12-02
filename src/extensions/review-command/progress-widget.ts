@@ -191,7 +191,7 @@ function reviewStage(model: ReviewProgressModel, followUps: readonly WorkRow[]):
 	return { state: "running", label: terminal.length > 0 ? `running · ${terminal.length}/${total} done` : "running" }
 }
 
-export function renderReviewProgress(
+function renderReviewProgress(
 	model: ReviewProgressModel,
 	theme: Theme,
 	width: number,
@@ -302,11 +302,7 @@ export function renderReviewProgress(
 	return lines.slice(0, 12)
 }
 
-export function createReviewProgressComponent(
-	theme: Theme,
-	model: () => ReviewProgressModel,
-	indicator?: () => string,
-) {
+function createReviewProgressComponent(theme: Theme, model: () => ReviewProgressModel, indicator?: () => string) {
 	return {
 		render(width: number): string[] {
 			return renderReviewProgress(model(), theme, width, indicator)

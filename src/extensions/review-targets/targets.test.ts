@@ -1329,7 +1329,7 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 		await second.cleanup()
 	})
 
-	it("reclaims only backdated leaked snapshots older than the requested threshold", async () => {
+	it("reclaims only backdated snapshot and provider refs older than the requested threshold", async () => {
 		const tip = initialize()
 		write(repo, "file.txt", "dirty\n")
 		const current = await resolve({ kind: "working-tree", fetch: false })
@@ -1351,11 +1351,23 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 				GIT_COMMITTER_DATE: "@1 +0000",
 			},
 		}).trim()
+		const staleProviderRef = "refs/kimchi/review/pr-42-backdated"
+		const currentProviderRef = "refs/kimchi/review/pr-43-current"
 		git(repo, "update-ref", staleRef, staleSha)
+		git(repo, "update-ref", staleProviderRef, staleSha)
+		git(repo, "update-ref", currentProviderRef, current.scope.pinned.headSha)
 		const removed = await cleanupStaleReviewSnapshots({ root: repo, olderThanMs: 60 * 60 * 1000 })
-		expect(removed).toEqual([{ ref: staleRef, headSha: staleSha }])
+		expect(removed).toHaveLength(2)
+		expect(removed).toEqual(
+			expect.arrayContaining([
+				{ ref: staleRef, headSha: staleSha },
+				{ ref: staleProviderRef, headSha: staleSha },
+			]),
+		)
 		expect(snapshotRefs(repo)).not.toContain(staleRef)
 		expect(snapshotRefs(repo)).toContain(currentRef)
+		expect(git(repo, "for-each-ref", "--format=%(refname)", "refs/kimchi/review/pr-*")).toBe(currentProviderRef)
+		git(repo, "update-ref", "-d", currentProviderRef)
 		await current.cleanup()
 	})
 

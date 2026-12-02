@@ -19,7 +19,7 @@ function repository(): string {
 	const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { stdio: "ignore" })
 	git("init", "--initial-branch=main")
 	git("config", "user.name", "Review Fixture")
-	git("config", "user.email", "[EMAIL_ADDRESS_5]")
+	git("config", "user.email", "review@example.invalid")
 	writeFileSync(join(root, "value.txt"), "base\n")
 	git("add", "value.txt")
 	git("commit", "-m", "base")
@@ -116,6 +116,29 @@ describe("review completion application through Pi", () => {
 		expect(await suggestions(root, "/review --lens spec working-tree --prefer ")).toBeNull()
 		expect(await suggestions(root, "/review working-tree --base=ma")).toBeNull()
 		expect(await suggestions(root, "/review https://github.com/owner/repository/pull/42 --prefer ")).toBeNull()
+	})
+
+	it.each([
+		"/review feature --lens",
+		"/review feature --lens ",
+		"/review feature --lens sp",
+		"/review feature --lens=sp",
+		"/review feature --concurrency",
+		"/review feature --concurrency ",
+		"/review feature --concurrency=sp",
+	])("does not reject while completing %s", async (line) => {
+		const root = repository()
+		await expect(suggestions(root, line)).resolves.toBeDefined()
+	})
+
+	it.each([
+		"/review feature --lens ",
+		"/review feature --lens sp",
+		"/review feature --lens=sp",
+	])("offers lens values for %s", async (line) => {
+		const root = repository()
+		const result = await suggestions(root, line)
+		expect(result?.items.map((item) => item.label)).toContain("spec")
 	})
 
 	it("retains the full target when completing later flags", async () => {

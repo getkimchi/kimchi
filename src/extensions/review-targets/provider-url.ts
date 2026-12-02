@@ -25,6 +25,9 @@ export interface ParsedProviderReviewUrl {
 	number: number
 }
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: Reject decoded controls before provider text reaches errors or terminals.
+const UNSAFE_PROVIDER_PATH_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\p{Cf}]/u
+
 function decodedSegments(pathname: string): string[] | undefined {
 	try {
 		const segments = pathname
@@ -33,7 +36,12 @@ function decodedSegments(pathname: string): string[] | undefined {
 			.map((segment) => decodeURIComponent(segment))
 		return segments.every(
 			(segment) =>
-				segment.length > 0 && segment !== "." && segment !== ".." && !segment.includes("/") && !segment.includes("\\"),
+				segment.length > 0 &&
+				segment !== "." &&
+				segment !== ".." &&
+				!segment.includes("/") &&
+				!segment.includes("\\") &&
+				!UNSAFE_PROVIDER_PATH_CHARACTERS.test(segment),
 		)
 			? segments
 			: undefined

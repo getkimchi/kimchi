@@ -8,7 +8,7 @@ export const REVIEW_TARGET_SYNTAX = [
 	"/review <branch> [--base <ref>] [--prefer local|remote] [--fetch]",
 	"/review branch <ref> [--base <ref>] [--prefer local|remote] [--fetch]",
 	"/review branch <ref> [--base <ref>] --include-working-tree [--fetch]",
-	"/review <GitHub pull-request or GitLab merge-request URL> [--base <ref>]",
+	"/review <GitHub pull-request or GitLab merge-request URL> [--base <ref>] [--fetch]",
 ] as const
 
 export interface BareReviewRequest {
@@ -118,6 +118,8 @@ export interface ResolveReviewTargetOptions extends ReviewInvocationOptions {
 	interactions?: ReviewTargetInteractions
 	/** Overrides the cache parent in tests; defaults to ~/.kimchi/review-repos. */
 	cacheRoot?: string
+	/** Provider clone/cache-fetch deadline in milliseconds; defaults to 15 minutes. */
+	providerNetworkTimeoutMs?: number
 	/** Reports a deterministic base selected without a prompt. */
 	onBaseSelected?: (suggestion: ReviewBaseSuggestion) => void
 	onWarning?: (message: string) => void

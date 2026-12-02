@@ -182,6 +182,7 @@ function markdownResultComponent(details: ReviewResultDetails, expanded: boolean
 	return new Markdown(buildReviewResultMarkdown(details, expanded), padding, 0, getMarkdownTheme())
 }
 
+/** @internal Test seam for rendered result geometry. */
 export function renderReviewResultLines(
 	details: ReviewResultDetails,
 	_theme: Theme | undefined,

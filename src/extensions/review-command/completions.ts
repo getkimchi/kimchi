@@ -29,16 +29,24 @@ function matching(items: AutocompleteItem[], current: string): AutocompleteItem[
 	return items.filter((candidate) => candidate.label.startsWith(current))
 }
 
-function matchingBase(items: AutocompleteItem[], prefix: string, current: string): AutocompleteItem[] {
+function matchingOptionValue(items: AutocompleteItem[], prefix: string, current: string): AutocompleteItem[] {
 	const typedValue = current.slice(current.indexOf("=") + 1)
 	const beforeCurrent = prefix.slice(0, prefix.length - current.length)
-	const basePrefix = current.slice(0, current.indexOf("=") + 1)
+	const optionPrefix = current.slice(0, current.indexOf("=") + 1)
 	return items
 		.filter((candidate) => candidate.label.startsWith(typedValue))
 		.map((candidate) => ({
 			...candidate,
-			value: `${beforeCurrent}${basePrefix}${candidate.label}`,
+			value: `${beforeCurrent}${optionPrefix}${candidate.label}`,
 		}))
+}
+
+function grammarArgs(tokens: readonly string[]): readonly string[] {
+	const current = tokens.at(-1) ?? ""
+	const previous = tokens.at(-2) ?? ""
+	if (previous === "--lens" || previous === "--concurrency") return tokens.slice(0, -2)
+	if (/^--(?:lens|concurrency)(?:=|$)/.test(current)) return tokens.slice(0, -1)
+	return tokens
 }
 
 export async function reviewArgumentCompletions(prefix: string, root: string): Promise<AutocompleteItem[] | null> {
@@ -47,10 +55,26 @@ export async function reviewArgumentCompletions(prefix: string, root: string): P
 	const tokens = leading ? leading.split(/\s+/) : [""]
 	const current = tokens.at(-1) ?? ""
 	const previous = tokens.at(-2) ?? ""
-	const grammar = reviewTargetGrammar(tokens)
+	let grammar: ReturnType<typeof reviewTargetGrammar>
+	try {
+		grammar = reviewTargetGrammar(grammarArgs(tokens))
+	} catch {
+		return null
+	}
 	const branchItems = () => branches(prefix, current, root)
 	if (current.startsWith("--base=")) {
-		return allowsReviewTargetOption(grammar.kind, "--base") ? matchingBase(await branchItems(), prefix, current) : null
+		return allowsReviewTargetOption(grammar.kind, "--base")
+			? matchingOptionValue(await branchItems(), prefix, current)
+			: null
+	}
+	if (current.startsWith("--lens=")) {
+		return allowsReviewTargetOption(grammar.kind, "--lens")
+			? matchingOptionValue(
+					REVIEW_LENSES.map((lens) => replacement(prefix, current, lens.id)),
+					prefix,
+					current,
+				)
+			: null
 	}
 	if (previous === "--base") {
 		return allowsReviewTargetOption(grammar.kind, "--base") ? matching(await branchItems(), current) : null

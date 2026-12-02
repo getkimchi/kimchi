@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, win32 } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { acquireReviewRepositoryLock } from "./provider.js"
+import { acquireReviewRepositoryLock, repositoryCacheBasename } from "./provider.js"
 import {
 	friendlyRef,
 	parseProviderReviewUrl,
@@ -55,9 +55,22 @@ describe("provider review URLs", () => {
 		"https://gitlab.example.test/group/project/merge_requests/4",
 		"https://gitlab.example.test/-/merge_requests/4",
 		"https://user@github.com/owner/repository/pull/42",
+		"https://user:not-a-real-password@github.com/owner/repository/pull/42",
+		"https://user:not-a-real-password@gitlab.example.test/group/repository/-/merge_requests/19",
 		"not a URL",
 	])("rejects invalid provider URL %s", (value) => {
 		expect(parseProviderReviewUrl(value)).toBeUndefined()
+	})
+
+	it.each([
+		"%1B%5B2J",
+		"%07",
+		"%E2%80%AE",
+		"%E2%81%A7",
+	])("rejects decoded terminal and formatting control %s in a provider project", (segment) => {
+		expect(
+			parseProviderReviewUrl(`https://gitlab.example.test/group/${segment}repository/-/merge_requests/19`),
+		).toBeUndefined()
 	})
 })
 
@@ -74,6 +87,13 @@ describe("provider presentation sanitization", () => {
 })
 
 describe("provider repository cache", () => {
+	it("derives cache sibling prefixes from POSIX and Windows paths", () => {
+		expect(repositoryCacheBasename("/cache/github.com/owner/repository.git")).toBe("repository.git")
+		expect(repositoryCacheBasename(win32.join("C:\\cache", "github.com", "owner", "repository.git"))).toBe(
+			"repository.git",
+		)
+	})
+
 	const quickRetries = {
 		retries: 100,
 		factor: 1,
@@ -176,6 +196,17 @@ describe("provider repository cache", () => {
 		await delay(25)
 		const next = await acquireReviewRepositoryLock(cachePath, { retries: quickRetries })
 		await next()
+	})
+
+	it("reports lock age and possible dead ownership after a busy wait", async () => {
+		const root = mkdtempSync(join(tmpdir(), "review-cache-busy-lock-"))
+		temporaryDirectories.push(root)
+		const cachePath = join(root, "host", "owner", "repository.git")
+		mkdirSync(`${cachePath}.lock`, { recursive: true })
+		await expect(acquireReviewRepositoryLock(cachePath, { retries: quickRetries })).rejects.toMatchObject({
+			code: "repository_cache_locked",
+			message: expect.stringMatching(/Observed lock age: .*crashed review/i),
+		})
 	})
 
 	it("takes over an old lock directory whose creating process has exited", async () => {

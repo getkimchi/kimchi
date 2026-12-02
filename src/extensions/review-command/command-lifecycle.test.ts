@@ -162,6 +162,28 @@ describe("review command widget lifecycle", () => {
 		expect(ctx.ui.notify).not.toHaveBeenCalledWith("Review failed: deferred sweep failed", "error")
 	})
 
+	it("sweeps a resolved provider cache when the invocation cwd is another worktree", async () => {
+		const ctx = context()
+		const { api } = createExtensionApi()
+		const cacheCheckout = mkdtempSync(join(tmpdir(), "review-command-provider-cache-"))
+		temporaryDirectories.push(cacheCheckout)
+		const resolved = { ...target(cacheCheckout), repositoryRelation: "unknown" as const }
+		const runPanel = vi.fn(async () => ({
+			progress: { coverage: { status: "complete", unfinished_lenses: [] } },
+			findings: [],
+			summaryPath: "/private/review/summary/final.json",
+		})) as unknown as ReviewCommandDependencies["runPanel"]
+		const deps = dependencies(runPanel)
+		deps.resolveTarget = vi.fn(async () => resolved)
+		const cleanSnapshots = vi.fn<ReviewCommandDependencies["cleanSnapshots"]>(async () => [])
+		deps.cleanSnapshots = cleanSnapshots
+		ctx.ui.select = vi.fn(async () => REVIEW_TRUST_CHOICES[1])
+
+		await runReviewCommand("https://github.com/owner/repository/pull/42", ctx, api, { dependencies: deps })
+
+		expect(cleanSnapshots.mock.calls.map(([options]) => options.root)).toEqual([ctx.cwd, cacheCheckout])
+	})
+
 	it("cancels pending target resolution with the operation signal", async () => {
 		const ctx = context()
 		const { api } = createExtensionApi()

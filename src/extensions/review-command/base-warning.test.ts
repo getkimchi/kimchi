@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { populateCliArgs } from "../../cli-args.js"
 import { createCommandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { withPrintGate } from "../print-mode.js"
@@ -17,6 +18,7 @@ const temporaryDirectories: string[] = []
 afterEach(() => {
 	for (const path of temporaryDirectories.splice(0)) rmSync(path, { recursive: true, force: true })
 	vi.restoreAllMocks()
+	populateCliArgs([])
 })
 
 function target(checkoutPath: string): ResolvedReviewTarget {
@@ -73,6 +75,32 @@ describe("stale-base warning surfaces", () => {
 			await runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: dependencies(ctx.cwd) })
 
 			expect(ctx.ui.notify).toHaveBeenCalledWith(WARNING, "warning")
+		}
+	})
+
+	it("writes warnings and selected-base notices to stderr in JSON print mode", async () => {
+		const ctx = commandContext()
+		ctx.hasUI = false
+		ctx.mode = "json"
+		const { api } = createExtensionApi()
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		const previousExitCode = process.exitCode
+		const deps = dependencies(ctx.cwd)
+		deps.resolveTarget = vi.fn(async (_request, options) => {
+			options.onBaseSelected?.({ ref: "refs/remotes/origin/main", source: "remote-default" })
+			options.onWarning?.(WARNING)
+			return target(ctx.cwd)
+		})
+		populateCliArgs(["--mode", "json"])
+		try {
+			await withPrintGate({ print: true }, () =>
+				runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+			)
+			expect(error).toHaveBeenCalledWith("Using base origin/main.")
+			expect(error).toHaveBeenCalledWith(WARNING)
+			expect(ctx.ui.notify).not.toHaveBeenCalled()
+		} finally {
+			process.exitCode = previousExitCode
 		}
 	})
 

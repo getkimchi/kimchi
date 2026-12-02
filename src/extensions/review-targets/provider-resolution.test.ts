@@ -5,6 +5,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
+	readFileSync,
 	realpathSync,
 	rmSync,
 	utimesSync,
@@ -12,6 +13,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { parseReviewTargetArgs } from "./parser.js"
 import { fetchProviderHead, providerReviewMetadata } from "./provider.js"
@@ -314,6 +316,86 @@ describe("PR/MR provider resolution", { timeout: 30_000 }, () => {
 		expect(git(source, "for-each-ref", "--format=%(refname)", "refs/kimchi/review/pr-42-")).toBe("")
 	})
 
+	it("retains cache ownership until its temporary checkout is cleaned up", async () => {
+		const outside = join(sandbox, "outside-lock-lifetime")
+		mkdirSync(outside)
+		const cacheRoot = join(sandbox, "lock-lifetime-cache")
+		const cachePath = reviewRepositoryCachePath(request(), cacheRoot)
+		let ready!: () => void
+		let resume!: () => void
+		const prepared = new Promise<void>((resolve) => (ready = resolve))
+		const paused = new Promise<void>((resolve) => (resume = resolve))
+		const first = resolveReviewTarget(request(), {
+			root: outside,
+			contextDir: join(sandbox, "lock-lifetime-first-context"),
+			cacheRoot,
+			beforeProviderResolution: async () => {
+				ready()
+				await paused
+			},
+		})
+		await prepared
+		git(cachePath, "config", "--unset", "remote.origin.url")
+		let secondSettled = false
+		const second = resolveReviewTarget(request(), {
+			root: outside,
+			contextDir: join(sandbox, "lock-lifetime-second-context"),
+			cacheRoot,
+		}).then(
+			(target) => ({ target }) as const,
+			(error: unknown) => ({ error }) as const,
+		)
+		void second.then(() => {
+			secondSettled = true
+		})
+		await delay(75)
+		const overlapped = secondSettled
+		resume()
+		const firstOutcome = await first.then(
+			(target) => ({ target }) as const,
+			(error: unknown) => ({ error }) as const,
+		)
+		if ("target" in firstOutcome) await firstOutcome.target.cleanup()
+		const secondOutcome = await second
+		if ("target" in secondOutcome) await secondOutcome.target.cleanup()
+
+		expect(overlapped).toBe(false)
+		expect(firstOutcome).toHaveProperty("target")
+		expect(secondOutcome).toHaveProperty("target")
+	})
+
+	it("collects stale provider worktrees and their temporary directories under the cache lock", async () => {
+		const outside = join(sandbox, "outside-stale-worktree")
+		mkdirSync(outside)
+		const cacheRoot = join(sandbox, "stale-worktree-cache")
+		const primed = await resolveReviewTarget(request(), {
+			root: outside,
+			contextDir: join(sandbox, "stale-worktree-primed-context"),
+			cacheRoot,
+		})
+		await primed.cleanup()
+		const cachePath = reviewRepositoryCachePath(request(), cacheRoot)
+		const staleParent = mkdtempSync(join(tmpdir(), "kimchi-review-provider-stale-"))
+		const staleCheckout = join(staleParent, "checkout")
+		git(cachePath, "worktree", "add", "--detach", staleCheckout, head)
+		const canonicalStaleCheckout = realpathSync(staleCheckout)
+		utimesSync(staleParent, new Date(0), new Date(0))
+		let target: Awaited<ReturnType<typeof resolveReviewTarget>> | undefined
+		try {
+			target = await resolveReviewTarget(request(), {
+				root: outside,
+				contextDir: join(sandbox, "stale-worktree-refresh-context"),
+				cacheRoot,
+			})
+			expect(existsSync(staleParent)).toBe(false)
+			expect(git(cachePath, "worktree", "list", "--porcelain")).not.toContain(canonicalStaleCheckout)
+		} finally {
+			await target?.cleanup()
+			rmSync(staleParent, { recursive: true, force: true })
+			git(cachePath, "worktree", "prune", "--expire", "now")
+		}
+	})
+
 	it("rebuilds an interrupted cache and reuses its validated clone", async () => {
 		const outside = join(sandbox, "outside")
 		mkdirSync(outside)
@@ -533,6 +615,146 @@ describe("PR/MR provider resolution", { timeout: 30_000 }, () => {
 			code: "provider_metadata",
 		})
 		expect(fetchMock).toHaveBeenCalledOnce()
+	})
+
+	it("does not pass environment GitLab tokens to an unconfigured pasted host", async () => {
+		const capture = join(sandbox, "captured-gitlab-token")
+		const glab = join(sandbox, "bin", "glab")
+		writeFileSync(
+			glab,
+			`#!/bin/sh\nprintf '%s' "\${GITLAB_TOKEN-}" > "${capture}"\nprintf 'authentication required\\n' >&2\nexit 1\n`,
+		)
+		chmodSync(glab, 0o755)
+		vi.stubEnv("GITLAB_HOST", "gitlab.com")
+		vi.stubEnv("GITLAB_TOKEN", "obviously-fake-token")
+		const fetchMock = vi.fn<typeof fetch>(async () => Response.json(gitlabCliMetadata()))
+		vi.stubGlobal("fetch", fetchMock)
+
+		await expect(providerReviewMetadata(gitlabRequest())).resolves.toMatchObject({ title: "Friendly merge request" })
+		expect(readFileSync(capture, "utf8")).toBe("")
+		expect(fetchMock).toHaveBeenCalledOnce()
+	})
+
+	it("keeps environment GitLab credentials on their explicitly configured host", async () => {
+		const capture = join(sandbox, "captured-gitlab-token")
+		const glab = join(sandbox, "bin", "glab")
+		writeFileSync(
+			glab,
+			`#!/bin/sh\nprintf '%s' "\${GITLAB_TOKEN-}" > "${capture}"\nprintf '%s\\n' '${JSON.stringify(gitlabCliMetadata())}'\n`,
+		)
+		chmodSync(glab, 0o755)
+		vi.stubEnv("GITLAB_HOST", "gitlab.example.test")
+		vi.stubEnv("GITLAB_TOKEN", "obviously-fake-token")
+		const fetchMock = vi.fn()
+		vi.stubGlobal("fetch", fetchMock)
+
+		await expect(providerReviewMetadata(gitlabRequest())).resolves.toMatchObject({ title: "Friendly merge request" })
+		expect(readFileSync(capture, "utf8")).toBe("obviously-fake-token")
+		expect(fetchMock).not.toHaveBeenCalled()
+	})
+
+	it("does not mistake a pull-request number in the command line for an authentication failure", async () => {
+		const gh = join(sandbox, "bin", "gh")
+		writeFileSync(gh, '#!/bin/sh\nprintf "network unreachable" >&2\nexit 1\n')
+		chmodSync(gh, 0o755)
+		const fetchMock = vi.fn()
+		vi.stubGlobal("fetch", fetchMock)
+		const numberedRequest = {
+			...request(),
+			url: "https://github.com/owner/repository/pull/1401",
+			number: 1401,
+		}
+		await expect(providerReviewMetadata(numberedRequest)).rejects.toMatchObject({ code: "provider_metadata" })
+		expect(fetchMock).not.toHaveBeenCalled()
+	})
+
+	it("matches GitHub local remotes without case-sensitive project comparisons", async () => {
+		const mixedCaseRemote = "https://github.com/Owner/Repository.git"
+		git(source, "remote", "set-url", "origin", mixedCaseRemote)
+		git(source, "config", "--global", "--add", `url.file://${source}.insteadOf`, mixedCaseRemote)
+		const target = await resolveReviewTarget(request(), {
+			root: source,
+			contextDir: join(sandbox, "mixed-case-remote-context"),
+		})
+		expect(target.scope.checkoutPath).toBe(realpathSync(source))
+		expect(target.repositoryRelation).toBe("same")
+		await target.cleanup()
+	})
+
+	it("uses a configurable provider cache deadline and retains timeout diagnostics", async () => {
+		const outside = join(sandbox, "outside-timeout")
+		mkdirSync(outside)
+		const wrapper = join(sandbox, "bin", "git")
+		writeFileSync(wrapper, `#!/bin/sh\ncase "$*" in\n  *clone*) sleep 2;;\nesac\nexec "${realGit}" "$@"\n`)
+		chmodSync(wrapper, 0o755)
+		const outcome = await resolveReviewTarget(request(), {
+			root: outside,
+			contextDir: join(sandbox, "timeout-context"),
+			cacheRoot: join(sandbox, "timeout-cache"),
+			providerNetworkTimeoutMs: 50,
+		}).catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))))
+		if (!(outcome instanceof Error)) await outcome.cleanup()
+		expect(outcome).toMatchObject({ code: "repository_cache_clone", message: expect.stringMatching(/timed out/i) })
+	})
+
+	it("prunes cached refs when an upstream branch gains a conflicting child", async () => {
+		const outside = join(sandbox, "outside-prune")
+		mkdirSync(outside)
+		const cacheRoot = join(sandbox, "prune-cache")
+		const primed = await resolveReviewTarget(request(), {
+			root: outside,
+			contextDir: join(sandbox, "prune-primed-context"),
+			cacheRoot,
+		})
+		await primed.cleanup()
+		const warmed = await resolveReviewTarget(request(), {
+			root: outside,
+			contextDir: join(sandbox, "prune-warmed-context"),
+			cacheRoot,
+		})
+		await warmed.cleanup()
+		git(source, "checkout", "main")
+		git(source, "branch", "-D", "feature")
+		git(source, "branch", "feature/x")
+
+		const target = await resolveReviewTarget(request(), {
+			root: outside,
+			contextDir: join(sandbox, "prune-refresh-context"),
+			cacheRoot,
+		})
+		const cachePath = reviewRepositoryCachePath(request(), cacheRoot)
+		expect(git(cachePath, "show-ref", "--verify", "refs/remotes/origin/feature/x")).toContain(
+			"refs/remotes/origin/feature/x",
+		)
+		expect(() => git(cachePath, "show-ref", "--verify", "refs/remotes/origin/feature")).toThrow()
+		await target.cleanup()
+	})
+
+	it("resolves an explicit cached base against the freshly fetched remote branch", async () => {
+		const outside = join(sandbox, "outside-explicit-base")
+		mkdirSync(outside)
+		const cacheRoot = join(sandbox, "explicit-base-cache")
+		const primed = await resolveReviewTarget(request(), {
+			root: outside,
+			contextDir: join(sandbox, "explicit-base-primed-context"),
+			cacheRoot,
+		})
+		await primed.cleanup()
+		git(source, "checkout", "main")
+		writeFileSync(join(source, "advanced-base.txt"), "advanced\n")
+		git(source, "add", "advanced-base.txt")
+		git(source, "commit", "-m", "advance explicit base")
+		const advancedBase = git(source, "rev-parse", "main")
+		git(source, "checkout", "feature")
+		git(source, "merge", "--no-ff", "main", "-m", "merge advanced base into PR")
+		git(source, "update-ref", "refs/pull/42/head", git(source, "rev-parse", "feature"))
+
+		const target = await resolveReviewTarget(
+			{ ...request(), base: "main" },
+			{ root: outside, contextDir: join(sandbox, "explicit-base-refresh-context"), cacheRoot },
+		)
+		expect(target.scope.pinned.baseSha).toBe(advancedBase)
+		await target.cleanup()
 	})
 
 	it("rejects non-auth CLI failures instead of hiding them behind the public fallback", async () => {

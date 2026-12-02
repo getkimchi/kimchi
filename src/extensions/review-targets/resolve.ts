@@ -395,7 +395,7 @@ export async function resolveReviewTarget(
 					{
 						kind: "branch",
 						branch: prepared.headRef,
-						base: request.base,
+						base: prepared.explicitBaseRef ?? request.base,
 						includeWorkingTree: false,
 						fetch: request.fetch,
 						panel: request.panel,

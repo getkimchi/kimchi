@@ -7,7 +7,7 @@ export interface ResolvedRevision {
 	commitSha: string
 }
 
-export async function refExists(root: string, ref: string, signal?: AbortSignal): Promise<boolean> {
+async function refExists(root: string, ref: string, signal?: AbortSignal): Promise<boolean> {
 	const args = ["show-ref", "--verify", "--quiet", ref] as const
 	const result = await gitBytes(root, args, { signal, allowFailure: true })
 	if (result.exitCode === 0) return true
