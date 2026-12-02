@@ -101,7 +101,9 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 
 	pi.on("session_start", async (event, ctx) => {
 		consentMigration ??= migrateReportingConsent()
-		const migration = await consentMigration
+		const pending = consentMigration
+		const migration = await pending
+		if (migration === "error" && consentMigration === pending) consentMigration = undefined
 		if ((migration === "conflict" || migration === "blocked") && event.reason !== "resume" && ctx.hasUI)
 			ctx.ui.notify(CONFLICT_WARNING, "warning")
 		started = true
@@ -158,6 +160,7 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 						)
 					}
 				} else {
+					await consentMigration
 					const consent = readPrReportingConsent()
 					if (hasPrReportingConflict()) ctx.ui.notify(CONFLICT_WARNING, "warning")
 					const status = statusText(

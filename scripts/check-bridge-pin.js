@@ -22,7 +22,8 @@
  */
 
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -123,6 +124,47 @@ async function resolvePackageCommit(sha, { fetchImpl = fetch, timeoutMs = 30_000
 	}
 }
 
+/** Hash one installed file exactly as Git hashes the corresponding blob. */
+function localBlobSha(path) {
+	const stat = lstatSync(path)
+	const content = stat.isSymbolicLink() ? Buffer.from(readlinkSync(path)) : readFileSync(path)
+	return createHash("sha1").update(`blob ${content.length}\0`).update(content).digest("hex")
+}
+
+/** Compare every pinned source blob with the installed package, not only its self-reported build marker. */
+async function verifyPackageTree(sha, packageRoot, { fetchImpl = fetch, timeoutMs = 30_000 } = {}) {
+	try {
+		const response = await fetchImpl(
+			`https://api.github.com/repos/getkimchi/kimchi-bridge/git/trees/${sha}?recursive=1`,
+			{ signal: AbortSignal.timeout(timeoutMs), headers: { Accept: "application/vnd.github+json" } },
+		)
+		if (!response.ok) return { error: `could not resolve pinned bridge tree ${sha}: HTTP ${response.status}` }
+		const body = await response.json()
+		if (body.truncated !== false || !Array.isArray(body.tree))
+			return { error: "pinned bridge tree listing is incomplete" }
+		// pnpm deliberately excludes these two repository-manager files from installed tarballs.
+		const blobs = body.tree.filter(
+			(entry) => entry.type === "blob" && entry.path !== ".gitignore" && entry.path !== "pnpm-lock.yaml",
+		)
+		if (!blobs.length || blobs.some((entry) => !/^[0-9a-f]{40}$/.test(entry.sha) || !entry.path))
+			return { error: "pinned bridge tree contains invalid blob metadata" }
+		for (const entry of blobs) {
+			let actual
+			try {
+				actual = localBlobSha(join(packageRoot, entry.path))
+			} catch (error) {
+				return { error: `installed bridge tree is missing ${entry.path}: ${error.message}` }
+			}
+			if (actual !== entry.sha) return { error: `installed bridge tree differs from pinned commit at ${entry.path}` }
+		}
+		return { ok: true }
+	} catch (error) {
+		return {
+			error: `could not verify pinned bridge tree ${sha}: ${error instanceof Error ? error.message : String(error)}`,
+		}
+	}
+}
+
 /**
  * The one decision this check makes. Resolves to { ok: true } or
  * { ok: false, reason } — reasons are printed verbatim by the CLI.
@@ -132,6 +174,8 @@ export async function evaluate({
 	bundleScript,
 	runLsRemote = lsRemote,
 	runCommitCheck = resolvePackageCommit,
+	runTreeCheck = runCommitCheck === resolvePackageCommit ? verifyPackageTree : undefined,
+	packageRoot = join(REPO_ROOT, "node_modules", "@getkimchi", "kimchi-bridge"),
 }) {
 	const version = parseBundledVersion(bundleScript)
 	if (!version) return { ok: false, reason: "scripts/bundle-bridge.sh has no VERSION pin" }
@@ -150,6 +194,10 @@ export async function evaluate({
 				ok: false,
 				reason: `pinned bridge commit ${pin.sha} resolved as a different commit ${checked.sha}`,
 			}
+		if (runTreeCheck) {
+			const tree = await runTreeCheck(pin.sha, packageRoot)
+			if (tree.error) return { ok: false, reason: tree.error }
+		}
 		return {
 			ok: true,
 			reason: `inline library and worker bundle both build from pinned commit ${pin.sha}`,
@@ -231,6 +279,17 @@ async function runSelfTest() {
 			},
 			runCommitCheck: (sha) => Promise.resolve({ sha }),
 			expect: (r) => r.ok === true && r.reason.includes(PIN_A),
+		},
+		{
+			name: "an installed package tree mismatch fails closed",
+			given: {
+				packageJsonSpec: `github:getkimchi/kimchi-bridge#${PIN_A}`,
+				bundleScript: "SOURCE=package\nVERSION=v0.1.0-rc.0\n",
+			},
+			runCommitCheck: (sha) => Promise.resolve({ sha }),
+			runTreeCheck: () =>
+				Promise.resolve({ error: "installed bridge tree differs from pinned commit at src/ledger/store.ts" }),
+			expect: (r) => r.ok === false && r.reason.includes("tree differs"),
 		},
 		{
 			name: "a nonexistent package commit fails closed",
@@ -337,6 +396,7 @@ async function runSelfTest() {
 			...fixture.given,
 			runLsRemote: fixture.lsRemote,
 			runCommitCheck: fixture.runCommitCheck,
+			runTreeCheck: fixture.runTreeCheck,
 		})
 		if (!fixture.expect(result)) {
 			failures++
@@ -348,9 +408,39 @@ async function runSelfTest() {
 		process.exit(1)
 	}
 	console.log(`check-bridge-pin --self-test: ${fixtures.length} fixtures OK`)
+	if (!(await assertPackageTreeVerification())) process.exit(1)
+	console.log("check-bridge-pin --self-test: installed tree hashes match the pinned blobs and reject tampering")
 	if (!assertLsRemoteTimeoutFailsClosed()) process.exit(1)
 	console.log("check-bridge-pin --self-test: ls-remote timeout fails closed within its bound")
 	return 0
+}
+
+/** Exercise the real local blob hashing and remote metadata comparison without network access. */
+async function assertPackageTreeVerification() {
+	const dir = mkdtempSync(join(tmpdir(), "check-bridge-pin-tree-"))
+	try {
+		mkdirSync(join(dir, "src"), { recursive: true })
+		writeFileSync(join(dir, "src", "store.ts"), "export const pinned = true\n")
+		const expected = localBlobSha(join(dir, "src", "store.ts"))
+		const fetchImpl = async () => ({
+			ok: true,
+			json: async () => ({ truncated: false, tree: [{ type: "blob", path: "src/store.ts", sha: expected }] }),
+		})
+		const unchanged = await verifyPackageTree(PIN_A, dir, { fetchImpl })
+		if (!unchanged.ok) {
+			console.error(`check-bridge-pin --self-test: unchanged installed file was rejected: ${unchanged.error}`)
+			return false
+		}
+		writeFileSync(join(dir, "src", "store.ts"), "export const pinned = false\n")
+		const changed = await verifyPackageTree(PIN_A, dir, { fetchImpl })
+		if (!changed.error?.includes("tree differs")) {
+			console.error(`check-bridge-pin --self-test: changed installed file was accepted: ${JSON.stringify(changed)}`)
+			return false
+		}
+		return true
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
 }
 
 /**

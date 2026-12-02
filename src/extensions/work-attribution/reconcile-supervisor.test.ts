@@ -296,6 +296,24 @@ describe("shared file reconciliation", () => {
 			finish()
 		}
 	})
+	it("requeues a channel subscriber that joins a frozen pass", async () => {
+		let finish!: () => void
+		const gate = new Promise<void>((resolve) => {
+			finish = resolve
+		})
+		passBody = async () => gate
+		subscribe()
+		try {
+			await vi.waitFor(() => expect(passInputs.length).toBe(1))
+			stops.push(subscribeCostReconciliation())
+			expect(passInputs[0].costs).toBeUndefined()
+			finish()
+			await vi.waitFor(() => expect(passInputs.length).toBe(2))
+			expect(passInputs[1].costs).toEqual({ signal: expect.any(AbortSignal) })
+		} finally {
+			finish()
+		}
+	})
 	it("discards a requested refresh when the last subscriber shuts down", async () => {
 		passBody = async (_input, io) => {
 			await aborted(io.signal)

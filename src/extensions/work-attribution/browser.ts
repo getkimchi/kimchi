@@ -225,10 +225,11 @@ function workRow(agentDir: string, work: SavedWork, current?: WorkDetailsRequest
 				`Last activity: ${activity === undefined ? "unknown" : localTime(activity)} · ${requests} request${requests === 1 ? "" : "s"}`,
 			]
 		: [`Summary unavailable: ${join(folder, "work.json")}`]
+	if (head?.truncated) context.push("PR links: partial projection; complete links remain in commit records")
 	const row: WorkRow = {
 		workId,
 		label: `${current ? "●" : " "} ${workId.slice(0, 8)} ${title || (head ? "untitled work" : "summary unavailable")}`,
-		value: `${spendText(spent)} · ${pullRequestState(links)}`,
+		value: `${spendText(spent, head?.truncated === true)} · ${pullRequestState(links, head?.truncated === true)}`,
 		description: [`Work ID: ${workId}`, ...context, ...lines, ...costLines].join("\n"),
 		details: [`Work ID: ${workId}`, ...lines, ...costLines].join("\n"),
 	}
@@ -236,7 +237,7 @@ function workRow(agentDir: string, work: SavedWork, current?: WorkDetailsRequest
 		row,
 		current: current !== undefined,
 		activity,
-		partial: !spent,
+		partial: !spent || head?.truncated === true,
 		unpriced,
 		group: totals?.group,
 	}
@@ -257,7 +258,8 @@ function spendText(spend: Spend | undefined, partial = false): string {
 	return `${roundedUsd(spend.nanos)}${complete ? "" : " known so far"}`
 }
 
-function pullRequestState(links: Link[]): string {
+function pullRequestState(links: Link[], partial = false): string {
+	if (partial) return "partial PR list"
 	if (links.length === 1) return pullRequestLabel(links[0])
 	if (!links.length) return "no PR"
 	return `${links.length} ${links.every((pr) => pr.provider === "gitlab") ? "MRs" : "PRs"}`

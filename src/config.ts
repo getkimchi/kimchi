@@ -1078,9 +1078,9 @@ export function getAgentConfigDir(): string {
 function updateConfigFile(
 	configPath: string,
 	update: (raw: Record<string, unknown>) => void,
-	options?: { createIfMissing?: boolean },
+	options?: { createIfMissing?: boolean; strictJson?: boolean },
 ): void {
-	const raw = readConfigObject(configPath)
+	const raw = options?.strictJson ? readJson(configPath) : readConfigObject(configPath)
 	if (!raw && options?.createIfMissing === false) return
 	const next = raw ?? {}
 	update(next)
@@ -1479,12 +1479,37 @@ function hasActiveConflictFallback(path: string, preferences: PrReportingPrefere
 	return true
 }
 
+function readLegacyReportingConsent(agentDir: string): PrReportingConsent | undefined {
+	const path = join(agentDir, "pr-cost-reporting", "state.json")
+	try {
+		const parsed: unknown = JSON.parse(readFileSync(path, "utf8"))
+		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined
+		const state = parsed as Record<string, unknown>
+		if (state.followsTelemetry) return "follow-telemetry"
+		return typeof state.enabled === "boolean" ? (state.enabled ? "on" : "off") : undefined
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return "follow-telemetry"
+		console.error(
+			`kimchi: could not read legacy reporting consent from ${path}: ${error instanceof Error ? error.message : String(error)}`,
+		)
+		return undefined
+	}
+}
+
 /** Stored persisted conflicts and failed conflict writes both fail closed. */
-export function readPrReportingConsent(configPath?: string): PrReportingConsent | undefined {
+export function readPrReportingConsent(configPath?: string, agentDir?: string): PrReportingConsent | undefined {
 	const path = configPath ?? KIMCHI_CONFIG_PATH
 	const preferences = readPrReportingPreferences(path)
 	if (preferences.invalidSync || preferences.sync?.state === "conflict") return "off"
 	if (hasActiveConflictFallback(path, preferences)) return "off"
+	if (agentDir) {
+		const legacy = readLegacyReportingConsent(agentDir)
+		const sync = preferences.sync
+		if (legacy === undefined || sync?.state === "pending") return "off"
+		if (preferences.consent && preferences.consent !== legacy) return "off"
+		if (sync && (sync.state !== "synchronized" || sync.config !== preferences.consent || sync.legacy !== legacy))
+			return "off"
+	}
 	return preferences.consent
 }
 
@@ -1502,19 +1527,23 @@ export function initializePrReportingConsent(
 	snapshot?: ReportingConsentSnapshot,
 ): void {
 	const path = configPath ?? KIMCHI_CONFIG_PATH
-	updateConfigFile(path, (raw) => {
-		if (raw.prReporting !== undefined) return
-		raw.prReporting = value
-		if (snapshot) {
-			raw.prReportingSync = {
-				protocol: 1,
-				state: "synchronized",
-				config: value,
-				legacy: snapshot.choice,
-				legacyVersion: snapshot.legacyVersion,
-			} satisfies PrReportingSync
-		}
-	})
+	updateConfigFile(
+		path,
+		(raw) => {
+			if (raw.prReporting !== undefined) return
+			raw.prReporting = value
+			if (snapshot) {
+				raw.prReportingSync = {
+					protocol: 1,
+					state: "synchronized",
+					config: value,
+					legacy: snapshot.choice,
+					legacyVersion: snapshot.legacyVersion,
+				} satisfies PrReportingSync
+			}
+		},
+		{ strictJson: true },
+	)
 	clearConflictFallback(path, value)
 }
 
@@ -1525,16 +1554,20 @@ export function writePrReportingConsent(
 	snapshot?: ReportingConsentSnapshot,
 ): void {
 	const path = configPath ?? KIMCHI_CONFIG_PATH
-	updateConfigFile(path, (raw) => {
-		raw.prReporting = value
-		raw.prReportingSync = {
-			protocol: 1,
-			state: "pending",
-			config: value,
-			legacy: snapshot?.choice ?? null,
-			legacyVersion: snapshot?.legacyVersion ?? null,
-		} satisfies PrReportingSync
-	})
+	updateConfigFile(
+		path,
+		(raw) => {
+			raw.prReporting = value
+			raw.prReportingSync = {
+				protocol: 1,
+				state: "pending",
+				config: value,
+				legacy: snapshot?.choice ?? null,
+				legacyVersion: snapshot?.legacyVersion ?? null,
+			} satisfies PrReportingSync
+		},
+		{ strictJson: true },
+	)
 	clearConflictFallback(path, value)
 }
 
@@ -1545,16 +1578,20 @@ export function writePrReportingSynchronized(
 	configPath?: string,
 ): void {
 	const path = configPath ?? KIMCHI_CONFIG_PATH
-	updateConfigFile(path, (raw) => {
-		if (raw.prReporting !== value) throw new Error("PR reporting consent changed during synchronization")
-		raw.prReportingSync = {
-			protocol: 1,
-			state: "synchronized",
-			config: value,
-			legacy: snapshot.choice,
-			legacyVersion: snapshot.legacyVersion,
-		} satisfies PrReportingSync
-	})
+	updateConfigFile(
+		path,
+		(raw) => {
+			if (raw.prReporting !== value) throw new Error("PR reporting consent changed during synchronization")
+			raw.prReportingSync = {
+				protocol: 1,
+				state: "synchronized",
+				config: value,
+				legacy: snapshot.choice,
+				legacyVersion: snapshot.legacyVersion,
+			} satisfies PrReportingSync
+		},
+		{ strictJson: true },
+	)
 	clearConflictFallback(path, value)
 }
 
@@ -1566,17 +1603,21 @@ export function adoptPrReportingConsent(
 	configPath?: string,
 ): void {
 	const path = configPath ?? KIMCHI_CONFIG_PATH
-	updateConfigFile(path, (raw) => {
-		if (raw.prReporting !== expected) throw new Error("PR reporting consent changed during synchronization")
-		raw.prReporting = value
-		raw.prReportingSync = {
-			protocol: 1,
-			state: "synchronized",
-			config: value,
-			legacy: snapshot.choice,
-			legacyVersion: snapshot.legacyVersion,
-		} satisfies PrReportingSync
-	})
+	updateConfigFile(
+		path,
+		(raw) => {
+			if (raw.prReporting !== expected) throw new Error("PR reporting consent changed during synchronization")
+			raw.prReporting = value
+			raw.prReportingSync = {
+				protocol: 1,
+				state: "synchronized",
+				config: value,
+				legacy: snapshot.choice,
+				legacyVersion: snapshot.legacyVersion,
+			} satisfies PrReportingSync
+		},
+		{ strictJson: true },
+	)
 	clearConflictFallback(path, value)
 }
 
@@ -1590,15 +1631,19 @@ export function writePrReportingConflict(
 	const key = conflictKey(path, value)
 	const previous = conflictFallbacks.get(key)
 	try {
-		updateConfigFile(path, (raw) => {
-			raw.prReportingSync = {
-				protocol: 1,
-				state: "conflict",
-				config: value,
-				legacy: snapshot?.choice ?? null,
-				legacyVersion: snapshot?.legacyVersion ?? null,
-			} satisfies PrReportingSync
-		})
+		updateConfigFile(
+			path,
+			(raw) => {
+				raw.prReportingSync = {
+					protocol: 1,
+					state: "conflict",
+					config: value,
+					legacy: snapshot?.choice ?? null,
+					legacyVersion: snapshot?.legacyVersion ?? null,
+				} satisfies PrReportingSync
+			},
+			{ strictJson: true },
+		)
 		if (conflictFallbacks.get(key)?.token === previous?.token) conflictFallbacks.delete(key)
 	} catch (error) {
 		conflictFallbacks.set(key, {

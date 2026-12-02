@@ -68,7 +68,7 @@ export function kimchiHostPorts(): HostPorts {
 		endpoints: (cwd) => resolveEndpoints({ cwd }),
 		orgPolicy: () => ({ resourceEnabled: (id) => isResourceEnabled(id) }),
 		telemetryConsent: isTelemetryEnabled,
-		reportingConsent: () => readPrReportingConsent(),
+		reportingConsent: () => readPrReportingConsent(undefined, resolve(getAgentDir())),
 		metric: trackPRCostMetric,
 		fetch: (input, init) => fetch(input, init),
 	}

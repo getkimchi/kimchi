@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionContext, SessionStartEvent } from "@earendil-works/pi-coding-agent"
@@ -8,6 +8,9 @@ import {
 	setReportingConsent as barrelSetReportingConsent,
 	queueSnapshots,
 	type ReportingConsentSnapshot,
+	type ReportingState,
+	readReportingState,
+	setReportingEnabled,
 } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
@@ -24,8 +27,6 @@ import * as supervisor from "../work-attribution/reconcile-supervisor.js"
 import { WORK_CHANGED_EVENT, WORK_STATE_REQUEST_EVENT, type WorkStateRequest } from "../work-attribution.js"
 import { CI_VARIABLES } from "./automation.js"
 import reportingExtension from "./index.js"
-import type * as queue from "./queue.js"
-import { readReportingState, setReportingEnabled } from "./queue.js"
 
 // The extension reads reporting state through the bridge barrel; its queue reads host
 // config through HostPorts, so bind Kimchi's in-process host outside a supervisor pass.
@@ -153,8 +154,8 @@ describe("optional PR reporting", () => {
 		const api = trackedApi(() => ctx)
 		reportingExtension(api.api)
 		await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
-		let release!: (value: queue.ReportingState) => void
-		const blocked = new Promise<queue.ReportingState>((resolve) => {
+		let release!: (value: ReportingState) => void
+		const blocked = new Promise<ReportingState>((resolve) => {
 			release = resolve
 		})
 		const read = vi.mocked(barrelReadReportingState).mockReturnValueOnce(blocked)
@@ -198,6 +199,19 @@ describe("optional PR reporting", () => {
 			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("consent choices conflict"), "warning")
 			await api.getHandler("session_shutdown")({}, ctx)
 		}
+	})
+	it("retries a failed consent migration with an explicit session-start result", async () => {
+		const reader = vi.mocked(barrelReadReportingConsentSnapshot).mockRejectedValueOnce(new Error("queue locked"))
+		const ctx = createContext()
+		const api = trackedApi(() => ctx)
+		reportingExtension(api.api)
+		await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
+		expect(readPrReportingPreferences().sync).toBeUndefined()
+		await api.getHandler("session_shutdown")({}, ctx)
+		await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
+		expect(reader).toHaveBeenCalledTimes(2)
+		expect(readPrReportingPreferences().sync?.state).toBe("synchronized")
+		await api.getHandler("session_shutdown")({}, ctx)
 	})
 	it("shows the recovery instruction when a command encounters a conflict", async () => {
 		await setReportingEnabled(directory, false)
@@ -407,6 +421,7 @@ describe("optional PR reporting", () => {
 
 describe("config-owned PR reporting consent", () => {
 	it("writes the config choice before the legacy state write", async () => {
+		await setReportingEnabled(directory, true)
 		vi.mocked(barrelSetReportingConsent).mockRejectedValueOnce(new Error("queue locked"))
 		const api = createExtensionApi()
 		reportingExtension(api.api)
@@ -416,9 +431,10 @@ describe("config-owned PR reporting consent", () => {
 			"PR reporting state could not be saved or read. Existing reports were retained.",
 			"warning",
 		)
-		// The opt-out is durable in config even though the legacy state write failed.
+		// The failed mirror retains its earlier raw opt-in; live effective consent is still off.
 		expect(readPrReportingConsent()).toBe("off")
-		expect((await readReportingState(directory)).enabled).toBe(true)
+		expect((await readReportingState(directory)).enabled).toBe(false)
+		expect(JSON.parse(readFileSync(join(directory, "pr-cost-reporting", "state.json"), "utf8")).enabled).toBe(true)
 	})
 
 	it("shows the legacy state before any choice and the config value after one", async () => {

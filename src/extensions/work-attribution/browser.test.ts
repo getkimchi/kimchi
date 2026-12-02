@@ -163,6 +163,22 @@ describe("work browser rows", () => {
 		expect(fs.readFileSync(join(agentDir, "work", recent, "work.json"), "utf8")).toBe("legacy bytes")
 	})
 
+	it("labels a reduced projection instead of presenting its PR subset as complete", async () => {
+		const id = workId(1)
+		await saveWorkSummary(
+			agentDir,
+			summary(id, { commits: [commit("a", [pullRequest(1, "open"), pullRequest(2, "open")])] }),
+		)
+		const head = await readWorkHead(agentDir, id)
+		expect(head).toBeDefined()
+		if (!head) throw new Error("expected a saved work head")
+		const { rows } = buildWorkBrowser(agentDir, { workId: id, lines: [] }, [
+			{ workId: id, head: { ...head, truncated: true } },
+		])
+		expect(rows[0].value).toContain("partial PR list")
+		expect(rows[0].description).toContain("complete links remain in commit records")
+	})
+
 	it("lists the current work first, then recent works by last activity, and leaves out old works", async () => {
 		const [current, older, newer, stale, idle] = [1, 2, 3, 4, 5].map(workId)
 		await save(current, { summary: summary(current, { requests: [request("r1", "2026-09-20T09:00:00Z")] }) }, NOW - DAY)

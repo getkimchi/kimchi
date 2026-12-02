@@ -261,7 +261,8 @@ function subscribeReconciliation(subscriber: ReconciliationSubscriber): () => Pr
 	owner.subscribers.add(subscription)
 	if (subscriber.kind !== "files" && !owner.channels.has(subscriber.kind))
 		owner.channels.set(subscriber.kind, { controller: new AbortController() })
-	// A reporting session joining mid-pass is not in the frozen snapshot: requeue.
+	// A channel-kind subscriber joining mid-pass was absent from the frozen input: requeue it.
+	if (owner.passFrozen && subscriber.kind !== "files") owner.requested = true
 	if (subscriber.kind === "reporting") refreshReportingChannel(owner)
 	if (owner.firstTick === undefined || owner.hadPass) tick(agentDir, owner)
 	// A subscriber joining inside the delayed first-pass window — before any pass has run — skips

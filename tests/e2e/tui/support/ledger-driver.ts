@@ -43,7 +43,7 @@ import {
 	readWorkSummary,
 	workRecordsImportedPresent,
 } from "@getkimchi/kimchi-bridge/ledger"
-import { reportingDirectory } from "../../../../src/extensions/pr-cost-reporting/queue.js"
+import { reportingDirectory } from "@getkimchi/kimchi-bridge/reconcile"
 import {
 	readWorkRecords,
 	readWorkRecordsAsync,
@@ -477,9 +477,7 @@ async function nativeDelivery(agent: string): Promise<void> {
 	const { deliverEvents, reconcileReporting } = await import("@getkimchi/kimchi-bridge/reconcile")
 	const { pendingBatch, observeEvents } = await import("@getkimchi/kimchi-bridge/ledger")
 	const { accountKey, queueSnapshots } = await import("@getkimchi/kimchi-bridge/reconcile")
-	const { readReportingState, setReportingEnabled } = await import(
-		"../../../../src/extensions/pr-cost-reporting/queue.js"
-	)
+	const { readReportingState, setReportingEnabled } = await import("@getkimchi/kimchi-bridge/reconcile")
 	const key = accountKey(account)
 	const check = () => {}
 	const posts: { url: string; body: string }[] = []
@@ -746,7 +744,7 @@ async function legacyFreezeScenario(agent: string): Promise<void> {
 		readReportingState,
 		reportingStatePath,
 		setReportingEnabled,
-	} = await import("../../../../src/extensions/pr-cost-reporting/queue.js")
+	} = await import("@getkimchi/kimchi-bridge/reconcile")
 	const { queueSnapshots } = await import("@getkimchi/kimchi-bridge/reconcile")
 	const { backendFor, closeBackends } = await import("@getkimchi/kimchi-bridge/ledger")
 	const check = () => {}
@@ -876,12 +874,10 @@ async function legacyFreezeScenario(agent: string): Promise<void> {
 }
 
 async function producerScenario(agent: string): Promise<void> {
-	const { readReportingState, reportingProducer } = await import(
-		"../../../../src/extensions/pr-cost-reporting/queue.js"
-	)
+	const { readReportingState, reportingProducer } = await import("@getkimchi/kimchi-bridge/reconcile")
 	const { backendFor, closeBackends } = await import("@getkimchi/kimchi-bridge/ledger")
 	const { observeEvents, pendingBatch } = await import("@getkimchi/kimchi-bridge/ledger")
-	const { machineFingerprint } = await import("../../../../src/extensions/pr-cost-reporting/machine.js")
+	const { machineFingerprint } = await import("@getkimchi/kimchi-bridge/reconcile")
 	const { accountKey } = await import("@getkimchi/kimchi-bridge/reconcile")
 	const state = await readReportingState(agent)
 	const entry = Object.values(state.entries)[0]

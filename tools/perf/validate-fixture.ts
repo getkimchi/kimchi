@@ -3,8 +3,7 @@
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
-import type { WireSnapshot } from "../../src/extensions/pr-cost-reporting/snapshot.js"
-import { validateSnapshot } from "../../src/extensions/pr-cost-reporting/snapshot.js"
+import { validateSnapshot, type WireSnapshot } from "@getkimchi/kimchi-bridge/reconcile"
 
 interface FixtureAccount {
 	apiUrl: string

@@ -1,4 +1,7 @@
 import type { WorkPullRequest } from "@getkimchi/kimchi-bridge/reconcile"
+
+export { decimalNanos, roundedUsd, time, totalRequestCosts, usd } from "@getkimchi/kimchi-bridge/reconcile"
+
 import type { WorkSegment } from "../work-attribution.js"
 import type { WorkAccount } from "./scope.js"
 
@@ -70,62 +73,4 @@ export interface PullRequestCostReport {
 	pullRequests: PullRequestCost[]
 	requests: RequestCostAllocation[]
 	unallocated: Record<Exclude<Allocation, "pull-request">, CostTotal>
-}
-
-const NANOS_PER_USD = 1_000_000_000n
-
-export function decimalNanos(value: unknown): bigint | undefined {
-	if (typeof value !== "string") return undefined
-	const match = /^(0|[1-9]\d{0,8})(?:\.(\d{1,9}))?$/.exec(value)
-	return match ? BigInt(match[1]) * NANOS_PER_USD + BigInt((match[2] ?? "").padEnd(9, "0")) : undefined
-}
-
-/** Render nanos as USD with nine decimals; a negative amount, such as a signed error, keeps its sign. */
-export function usd(nanos: bigint): string {
-	const absolute = nanos < 0n ? -nanos : nanos
-	return `${nanos < 0n ? "-" : ""}${absolute / NANOS_PER_USD}.${(absolute % NANOS_PER_USD).toString().padStart(9, "0")}`
-}
-
-/** Sum calculated request amounts without imposing the API's per-bill size limit on their subtotal. */
-export function totalRequestCosts(rows: readonly RequestCostAllocation[]): CostTotal {
-	const knownCostUsd = usd(
-		rows.reduce((sum, row) => {
-			const [whole, fraction = ""] = row.knownCostUsd.split(".")
-			return sum + BigInt(whole) * NANOS_PER_USD + BigInt(fraction.padEnd(9, "0"))
-		}, 0n),
-	)
-	return {
-		requestIds: rows.map((row) => row.requestId),
-		knownCostUsd,
-		totalCostUsd: rows.every((row) => row.priceStatus === "priced") ? knownCostUsd : null,
-	}
-}
-
-/**
- * Text people read; saved reports keep `usd()`. PR costs are often cents or less, so like the PR costs console page
- * this keeps about three significant digits below $1, three decimals below $10 and cents from $10, rounding half up.
- */
-export function roundedUsd(nanos: bigint): string {
-	if (!nanos) return "$0.00"
-	if (nanos < 1000n) return "<$0.000001"
-	const places =
-		nanos >= 10n * NANOS_PER_USD ? 2 : nanos >= NANOS_PER_USD ? 3 : Math.min(6, 12 - nanos.toString().length)
-	const unit = 10n ** BigInt(places)
-	const step = NANOS_PER_USD / unit
-	const rounded = (nanos + step / 2n) / step
-	const fraction = (rounded % unit).toString().padStart(places, "0").replace(/0+$/, "").padEnd(2, "0")
-	return `$${(rounded / unit).toLocaleString("en-US")}.${fraction}`
-}
-
-export function time(value: unknown): number | undefined {
-	if (
-		typeof value !== "string" ||
-		!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
-	)
-		return undefined
-	const parsed = Date.parse(value)
-	if (!Number.isFinite(parsed)) return undefined
-	// Date.parse accepts impossible dates such as February 30 by rolling into the next month.
-	const day = value.slice(0, 10)
-	return new Date(`${day}T00:00:00Z`).toISOString().startsWith(day) ? parsed : undefined
 }

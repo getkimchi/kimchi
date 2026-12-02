@@ -133,6 +133,17 @@ describe("revisioned consent decisions", () => {
 		expect(reader).toHaveBeenCalledTimes(2)
 	})
 
+	it("retries a pending intent when a value-equal legacy revision may only be queue progress", () => {
+		expect(
+			decidePrReportingSync({
+				config: "on",
+				sync: sync("pending", "on", "off", 2),
+				legacy: { choice: "off", legacyVersion: 5 },
+				invalidSync: false,
+			}).action,
+		).toBe("apply-config")
+	})
+
 	it("does not apply an older pending intent after both sides changed differently", () => {
 		expect(
 			decidePrReportingSync({
@@ -146,6 +157,41 @@ describe("revisioned consent decisions", () => {
 })
 
 describe("real queue and config reconciliation", () => {
+	it("preserves malformed config during startup reconciliation and explicit commands", async () => {
+		const malformed = '{"apiKey":'
+		writeFileSync(configPath, malformed)
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("conflict")
+		expect(readFileSync(configPath, "utf8")).toBe(malformed)
+		for (const choice of ["on", "off"] as const) {
+			writeFileSync(configPath, malformed)
+			await expect(choosePrReportingConsent(agentDir, choice, configPath)).resolves.toBe("error")
+			expect(readFileSync(configPath, "utf8")).toBe(malformed)
+		}
+	})
+
+	it("blocks live upload consent when persisted choices contradict older synchronization metadata", async () => {
+		await setReportingEnabled(agentDir, false)
+		const snapshot = await readReportingConsentSnapshot(agentDir)
+		writeFileSync(
+			configPath,
+			JSON.stringify({
+				prReporting: "on",
+				prReportingSync: {
+					protocol: 1,
+					state: "synchronized",
+					config: "off",
+					legacy: "off",
+					legacyVersion: snapshot.legacyVersion,
+				},
+			}),
+		)
+		// Another process does not have this process's in-memory conflict fallback.
+		__resetPrReportingConflictFallbacksForTest()
+		expect(readPrReportingConsent(configPath, agentDir)).toBe("off")
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("synchronized")
+		expect(readPrReportingConsent(configPath, agentDir)).toBe("on")
+	})
+
 	it("reconciles a legacy opt-out after upgrading to K1 without dropping the input", async () => {
 		await setReportingEnabled(agentDir, true)
 		const original = await readReportingConsentSnapshot(agentDir)
