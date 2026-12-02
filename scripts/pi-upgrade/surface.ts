@@ -172,7 +172,7 @@ export interface PolicyEntry {
 	decision: Decision
 	/** Why — read by reviewers of the upgrade PR. */
 	reason: string
-	/** For `disable`: the test (path, optionally `path::name`) proving it stays off. */
+	/** For `disable` or `ignore`: the test (path, optionally `path::name`) proving it stays off or unreachable. */
 	enforcedBy?: string
 	/** Target Pi version this decision was made for. */
 	since?: string
@@ -210,9 +210,19 @@ function staleDecision(c: SurfaceChange, entry: PolicyEntry, range: { from: stri
 }
 
 /**
+ * The gate checks only that the referenced test file exists. Reviewers judge whether the test
+ * actually proves that a disabled feature stays off or an ignored surface is unreachable.
+ */
+function enforcementProblem(entry: PolicyEntry, repoRoot: string): string | undefined {
+	const file = entry.enforcedBy?.split("::")[0]
+	if (!file) return `${entry.decision === "disable" ? "disabled" : "ignored"} without enforcedBy test`
+	if (!existsSync(join(repoRoot, file))) return `enforcedBy ${file} does not exist`
+}
+
+/**
  * Pairs every change with its policy entry. A change is a problem when it has no decision, when
- * the decision was made for an earlier change of the item, or when it is
- * `disable`d without an existing enforcement test. Removals are informational unless kimchi
+ * the decision was made for an earlier change of the item, or when a `disable` or `ignore`
+ * decision lacks an existing enforcement test. Removals are informational unless kimchi
  * references the removed id (checked by typecheck/tests, not here), so they need no decision.
  */
 export function classify(
@@ -227,11 +237,9 @@ export function classify(
 		if (!entry) return { ...c, problem: "no decision in surface-policy.json" }
 		const stale = staleDecision(c, entry, range)
 		if (stale) return { ...c, policy: entry, problem: stale }
-		if (entry.decision === "disable") {
-			const file = entry.enforcedBy?.split("::")[0]
-			if (!file) return { ...c, policy: entry, problem: "disabled without enforcedBy test" }
-			if (!existsSync(join(repoRoot, file)))
-				return { ...c, policy: entry, problem: `enforcedBy ${file} does not exist` }
+		if (entry.decision === "disable" || entry.decision === "ignore") {
+			const problem = enforcementProblem(entry, repoRoot)
+			if (problem) return { ...c, policy: entry, problem }
 		}
 		return { ...c, policy: entry }
 	})

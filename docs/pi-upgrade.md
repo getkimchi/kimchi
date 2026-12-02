@@ -34,7 +34,7 @@ flowchart TD
   A --> R[regen: rebuild patches from work dirs]
   B -->|clean| I
   R --> I[pnpm install + typecheck]
-  S -->|undecided change| D[decide: adopt / disable / defer / ignore<br/>disable ⇒ enforcement test]
+  S -->|undecided change| D[decide: adopt / disable / defer / ignore<br/>disable / ignore ⇒ enforcement test]
   D --> S
   I --> V[verify: deterministic suites, candidate vs master baseline]
   V --> L[live: MCP matrix probe · real-model A/B · upgrade continuity]
@@ -44,7 +44,7 @@ flowchart TD
 
 | # | Step | Command | Kind | Gate |
 | --- | --- | --- | --- | --- |
-| 1 | Surface | `pnpm pi-upgrade surface --target X` | deterministic | every added/changed item has a decision in `surface-policy.json`; `disable` needs an existing `enforcedBy` test |
+| 1 | Surface | `pnpm pi-upgrade surface --target X` | deterministic | every added/changed item has a decision in `surface-policy.json`; `disable` and `ignore` need an existing `enforcedBy` test |
 | 1b | Changelog | `pnpm pi-upgrade changelog --target X` | deterministic | every relevant entry has a decision in `changelog-policy.json`; `affects` needs an existing `provenBy` test |
 | 2 | Bump | `pnpm pi-upgrade bump --target X` | deterministic | — (exit 3 = conflicts to resolve) |
 | 3 | Rework | coding agent (kimchi / Claude) in the cloud session | AI | typecheck clean |
@@ -73,12 +73,18 @@ reviewed. The gate diffs the target against it; each added or changed item needs
 | `adopt` | ship it to users as-is | a reason |
 | `disable` | keep it off; adopting it is separate work | a reason **and** `enforcedBy`: an existing test that proves it stays off |
 | `defer` | off for now, revisit with a tracking issue | a reason |
-| `ignore` | not reachable in kimchi (e.g. only used by a disabled built-in) | a reason |
+| `ignore` | not reachable in kimchi (e.g. only used by a disabled built-in) | a reason **and** `enforcedBy`: an existing test that proves it is unreachable |
 
 This is the mechanism for "an upgrade must not switch on built-in MCP": a new built-in
 extension, a changed default or a new subcommand cannot ship without someone writing down why,
-and a `disable` cannot ship without a test. The lock moves to the new version in the upgrade PR
-(`pnpm pi-upgrade lock`), so the next upgrade only reviews what is new since.
+and a `disable` or `ignore` cannot ship without a test. For both decisions, the gate checks only
+that the `enforcedBy` test file exists; a reviewer judges whether the test actually proves the
+decision. The lock moves to the new version in the upgrade PR (`pnpm pi-upgrade lock`), so the
+next upgrade only reviews what is new since.
+
+Disabling a Pi built-in does not make what it reads unreachable when kimchi re-registers the same
+code. For example, `src/extensions/codemode/guidance.ts` calls Pi's `createCodemodeExtension()`,
+so codemode's environment variables remain reachable even when Pi's built-in is disabled.
 
 A decision covers the change it was made for. `since` is the target version it was made for: an
 added item needs one after the locked version and up to the target, a changed item one for exactly

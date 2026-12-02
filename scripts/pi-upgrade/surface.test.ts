@@ -38,6 +38,22 @@ function fakePi(version: string, opts: { commands: string[]; cacheWarming: strin
 	return dir
 }
 
+function classifyIgnore(repoRoot: string, enforcedBy?: string) {
+	return classify(
+		[{ category: "envVar", id: "PI_CODEMODE_MAX_WORKERS", kind: "added" }],
+		{
+			"envVar:PI_CODEMODE_MAX_WORKERS": {
+				decision: "ignore",
+				reason: "only used by Pi's built-in codemode",
+				enforcedBy,
+				since: "2.0.0",
+			},
+		},
+		repoRoot,
+		{ from: "1.0.0", to: "2.0.0" },
+	)[0]
+}
+
 describe("surface inventory", () => {
 	const before = inventory(fakePi("1.0.0", { commands: ["model"], cacheWarming: "streaming", subcommands: [] }))
 	const after = inventory(
@@ -85,6 +101,22 @@ describe("surface inventory", () => {
 			"enforcedBy missing.test.ts does not exist",
 			"no decision in surface-policy.json",
 		])
+	})
+
+	it("flags an ignore decision without enforcedBy", () => {
+		const repo = mkdtempSync(join(tmpdir(), "pi-repo-"))
+		expect(classifyIgnore(repo).problem).toBe("ignored without enforcedBy test")
+	})
+
+	it("flags an ignore decision when the enforcement test is missing", () => {
+		const repo = mkdtempSync(join(tmpdir(), "pi-repo-"))
+		expect(classifyIgnore(repo, "missing.test.ts").problem).toBe("enforcedBy missing.test.ts does not exist")
+	})
+
+	it("accepts an ignore decision with an existing enforcement test", () => {
+		const repo = mkdtempSync(join(tmpdir(), "pi-repo-"))
+		writeFileSync(join(repo, "guard.test.ts"), "")
+		expect(classifyIgnore(repo, "guard.test.ts::ignores codemode workers").problem).toBeUndefined()
 	})
 
 	it("does not accept a decision made for an earlier change of the same item", () => {
