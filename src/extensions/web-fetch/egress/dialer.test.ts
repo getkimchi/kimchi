@@ -1,4 +1,5 @@
 import net from "node:net"
+import tls from "node:tls"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { ProxyConfigError } from "../../../http/proxy-env.js"
 import { ADDRESS_TABLE } from "./__fixtures__/address-table.js"
@@ -11,6 +12,7 @@ import {
 	startFakeUpstreamProxy,
 } from "./__fixtures__/servers.js"
 import { createTestNetwork, type TestNetwork } from "./__fixtures__/test-network.js"
+import { TEST_TLS_CERT, TEST_TLS_KEY } from "./__fixtures__/tls.js"
 import { connectChecked, type DialOptions, type DialTarget, dial } from "./dialer.js"
 import { EgressBlockedError } from "./errors.js"
 import type { EgressPolicy } from "./policy.js"
@@ -307,6 +309,57 @@ it("a plain http target behind a proxy uses the proxy when local DNS fails and n
 	expect(network.lookupCalls).toEqual(["corp-only.test"])
 })
 
+describe("address check marker behind a proxy", () => {
+	it("marks a CONNECT tunnel when local DNS fails", async () => {
+		const proxy = await startProxy()
+		proxy.route("corp-only.test", sink.port)
+		const result = await dial(httpsTarget("corp-only.test"), proxyOptions({ httpsProxy: proxyUrl(proxy.port) }))
+		result.socket.destroy()
+		expect(result.addressUnchecked).toBe(true)
+	})
+
+	it("marks a forward-proxy socket when local DNS fails", async () => {
+		const proxy = await startProxy()
+		const result = await dial(httpTarget("corp-only.test"), proxyOptions({ httpProxy: proxyUrl(proxy.port) }))
+		result.socket.destroy()
+		expect(result.addressUnchecked).toBe(true)
+	})
+
+	it("marks a result when local DNS answers with no addresses", async () => {
+		const proxy = await startProxy()
+		const result = await dial(
+			httpTarget("empty.test"),
+			proxyOptions({ httpProxy: proxyUrl(proxy.port) }, { lookup: async () => [] }),
+		)
+		result.socket.destroy()
+		expect(result.addressUnchecked).toBe(true)
+	})
+
+	it("does not mark a name whose local DNS answer was checked", async () => {
+		const proxy = await startProxy()
+		network.setRecords("secure.test", ["93.184.215.14"])
+		proxy.route("secure.test", sink.port)
+		const result = await dial(httpsTarget("secure.test"), proxyOptions({ httpsProxy: proxyUrl(proxy.port) }))
+		result.socket.destroy()
+		expect(result.addressUnchecked).toBeUndefined()
+	})
+
+	it("does not mark an IP literal, which is checked without DNS", async () => {
+		const proxy = await startProxy()
+		const result = await dial(httpTarget("93.184.215.14"), proxyOptions({ httpProxy: proxyUrl(proxy.port) }))
+		result.socket.destroy()
+		expect(result.addressUnchecked).toBeUndefined()
+	})
+
+	it("does not mark a direct connection", async () => {
+		network.setRecords("pinned.test", ["93.184.215.14"])
+		network.route("93.184.215.14", 80, sink.port)
+		const result = await dial(httpTarget("pinned.test"), directOptions())
+		result.socket.destroy()
+		expect(result.addressUnchecked).toBeUndefined()
+	})
+})
+
 it("abort during the local DNS check behind a proxy rejects and never reaches the proxy", async () => {
 	const proxy = await startProxy()
 	const controller = new AbortController()
@@ -402,20 +455,175 @@ it("fails when the upstream proxy refuses the CONNECT", async () => {
 	)
 })
 
-it("rejects an https:// upstream proxy URL, names the variable and never connects", async () => {
+it("rejects a socks5:// upstream proxy URL, names the variable and never connects", async () => {
 	const error = await rejectionOf(
 		dial(
 			httpsTarget("secure.test"),
-			proxyOptions({ httpsProxy: "https://user:secret@proxy.test:8443", httpsProxySource: "HTTPS_PROXY" }),
+			proxyOptions({ httpsProxy: "socks5://user:secret@proxy.test:1080", httpsProxySource: "HTTPS_PROXY" }),
 		),
 	)
 	expect(error).toBeInstanceOf(ProxyConfigError)
 	expect((error as Error).message).toBe(
-		'HTTPS_PROXY uses the unsupported proxy scheme "https://". Only plain HTTP proxies are supported. Use the form http://host:port.',
+		'HTTPS_PROXY uses the unsupported proxy scheme "socks5://". Only HTTP and HTTPS proxies are supported. Use the form http://host:port or https://host:port.',
 	)
 	expect((error as Error).message).not.toContain("secret")
 	expect(network.lookupCalls).toEqual([])
 	expect(network.connectCalls).toEqual([])
+})
+
+describe("https:// upstream proxy", () => {
+	// The test certificate names public.test, so the proxy uses that name.
+	const PROXY_PORT = 8443
+
+	async function startTLSProxy() {
+		const proxy = await startFakeUpstreamProxy({ tls: { key: TEST_TLS_KEY, cert: TEST_TLS_CERT } })
+		closers.push(proxy.close)
+		network.route("public.test", PROXY_PORT, proxy.port)
+		return proxy
+	}
+
+	function tlsProxyOptions(proxyEnv: DialOptions["proxyEnv"], overrides: Partial<DialOptions> = {}): DialOptions {
+		return proxyOptions(proxyEnv, { proxyTls: { ca: TEST_TLS_CERT }, ...overrides })
+	}
+
+	it("tunnels a secure target with CONNECT inside TLS to the proxy", async () => {
+		const proxy = await startTLSProxy()
+		proxy.route("secure.test", sink.port)
+		const { socket, forwardProxy } = await dial(
+			httpsTarget("secure.test"),
+			tlsProxyOptions({ httpsProxy: `https://user:pass@public.test:${PROXY_PORT}` }),
+		)
+		socket.destroy()
+		expect(socket).toBeInstanceOf(tls.TLSSocket)
+		expect(forwardProxy).toBeUndefined()
+		expect(proxy.connects).toEqual(["secure.test:443"])
+		expect(proxy.authHeaders).toEqual(["Basic dXNlcjpwYXNz"])
+		expect(network.connectCalls).toEqual([{ host: "public.test", port: PROXY_PORT }])
+	})
+
+	it("returns a TLS forward-proxy socket for a plain http target", async () => {
+		const proxy = await startTLSProxy()
+		const { socket, forwardProxy } = await dial(
+			httpTarget("plain.test"),
+			tlsProxyOptions({ httpProxy: `https://user:pass@public.test:${PROXY_PORT}` }),
+		)
+		socket.destroy()
+		expect(socket).toBeInstanceOf(tls.TLSSocket)
+		expect(forwardProxy).toEqual({ headers: { "Proxy-Authorization": "Basic dXNlcjpwYXNz" } })
+		expect(proxy.connects).toEqual([])
+	})
+
+	it("checks the certificate of a proxy given by IP address", async () => {
+		const proxy = await startFakeUpstreamProxy({ tls: { key: TEST_TLS_KEY, cert: TEST_TLS_CERT } })
+		closers.push(proxy.close)
+		network.route("93.184.215.14", PROXY_PORT, proxy.port)
+		proxy.route("secure.test", sink.port)
+		const { socket } = await dial(
+			httpsTarget("secure.test"),
+			tlsProxyOptions({ httpsProxy: `https://93.184.215.14:${PROXY_PORT}` }),
+		)
+		socket.destroy()
+		expect(proxy.connects).toEqual(["secure.test:443"])
+	})
+
+	it("still blocks a private local DNS answer before it connects to the proxy", async () => {
+		const proxy = await startTLSProxy()
+		network.setRecords("inward.test", ["10.0.0.5"])
+		const error = await rejectionOf(
+			dial(httpsTarget("inward.test"), tlsProxyOptions({ httpsProxy: `https://public.test:${PROXY_PORT}` })),
+		)
+		expect(error).toBeInstanceOf(EgressBlockedError)
+		expect(proxy.connections).toBe(0)
+	})
+
+	it("reports an untrusted proxy certificate as a setting error that names the variable", async () => {
+		const proxy = await startTLSProxy()
+		const error = await rejectionOf(
+			dial(
+				httpsTarget("secure.test"),
+				proxyOptions({ httpsProxy: `https://user:secret@public.test:${PROXY_PORT}`, httpsProxySource: "HTTPS_PROXY" }),
+			),
+		)
+		expect(error).toBeInstanceOf(ProxyConfigError)
+		expect((error as Error).message).toMatch(/^The TLS connection to the proxy in HTTPS_PROXY failed: self.signed/)
+		expect((error as Error).message).not.toContain("secret")
+		expect(proxy.connects).toEqual([])
+	})
+
+	it("reports a proxy certificate for another name as a setting error", async () => {
+		const proxy = await startFakeUpstreamProxy({ tls: { key: TEST_TLS_KEY, cert: TEST_TLS_CERT } })
+		closers.push(proxy.close)
+		const error = await rejectionOf(
+			dial(
+				httpsTarget("secure.test"),
+				tlsProxyOptions({ httpsProxy: `https://127.0.0.1:${proxy.port}`, httpsProxySource: "KIMCHI_PROXY" }),
+			),
+		)
+		expect(error).toBeInstanceOf(ProxyConfigError)
+		expect((error as Error).message).toMatch(
+			/^The TLS connection to the proxy in KIMCHI_PROXY failed: Hostname\/IP does not match certificate's altnames/,
+		)
+		expect(proxy.connects).toEqual([])
+	})
+
+	it("reports an https:// URL for a plain HTTP proxy as a setting error", async () => {
+		// A plain HTTP proxy answers the TLS hello with an HTTP error.
+		const plainProxy = net.createServer((socket) =>
+			socket.once("data", () => socket.end("HTTP/1.1 400 Bad Request\r\n\r\n")),
+		)
+		const port = await listenOnLoopback(plainProxy)
+		closers.push(() => new Promise<void>((resolve) => plainProxy.close(() => resolve())))
+		network.route("public.test", PROXY_PORT, port)
+		const error = await rejectionOf(
+			dial(
+				httpsTarget("secure.test"),
+				tlsProxyOptions({ httpsProxy: `https://public.test:${PROXY_PORT}`, httpsProxySource: "HTTPS_PROXY" }),
+			),
+		)
+		expect(error).toBeInstanceOf(ProxyConfigError)
+		expect((error as Error).message).toBe(
+			"The TLS connection to the proxy in HTTPS_PROXY failed: ERR_SSL_WRONG_VERSION_NUMBER",
+		)
+	})
+
+	it("passes a reset during the proxy TLS handshake through as a network error, not a setting error", async () => {
+		const resetting = net.createServer((socket) => socket.resetAndDestroy())
+		const port = await listenOnLoopback(resetting)
+		closers.push(() => new Promise<void>((resolve) => resetting.close(() => resolve())))
+		network.route("public.test", PROXY_PORT, port)
+		const error = await rejectionOf(
+			dial(
+				httpsTarget("secure.test"),
+				tlsProxyOptions({ httpsProxy: `https://public.test:${PROXY_PORT}`, httpsProxySource: "HTTPS_PROXY" }),
+			),
+		)
+		expect(error).toBeInstanceOf(Error)
+		expect(error).not.toBeInstanceOf(ProxyConfigError)
+		expect((error as Error).message).not.toContain("HTTPS_PROXY")
+	})
+
+	it("abort during the proxy TLS handshake rejects with AbortError, not a setting error", async () => {
+		const sockets = new Set<net.Socket>()
+		const silent = net.createServer((socket) => sockets.add(socket))
+		const port = await listenOnLoopback(silent)
+		closers.push(async () => {
+			for (const socket of sockets) socket.destroy()
+			await new Promise<void>((resolve) => silent.close(() => resolve()))
+		})
+		network.route("public.test", PROXY_PORT, port)
+		const controller = new AbortController()
+		const pending = rejectionOf(
+			dial(
+				httpsTarget("secure.test"),
+				tlsProxyOptions({ httpsProxy: `https://public.test:${PROXY_PORT}` }, { signal: controller.signal }),
+			),
+		)
+		await sleep(50)
+		controller.abort()
+		const error = await pending
+		expect(error).toMatchObject({ name: "AbortError" })
+		expect(error).not.toBeInstanceOf(ProxyConfigError)
+	})
 })
 
 it("connects to a scheme-less proxy value as an http:// proxy", async () => {
@@ -745,8 +953,8 @@ function directOptions(overrides: Partial<DialOptions> = {}): DialOptions {
 	return { policy: PUBLIC_ONLY, proxyEnv: {}, lookup: network.lookup, connect: network.connect, ...overrides }
 }
 
-function proxyOptions(proxyEnv: DialOptions["proxyEnv"]): DialOptions {
-	return directOptions({ proxyEnv })
+function proxyOptions(proxyEnv: DialOptions["proxyEnv"], overrides: Partial<DialOptions> = {}): DialOptions {
+	return directOptions({ proxyEnv, ...overrides })
 }
 
 function httpTarget(host: string): DialTarget {

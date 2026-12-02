@@ -64,7 +64,7 @@ import {
 	vaultForPaint,
 	vaultForSession,
 } from "./pii-redaction/vault.js"
-import { fetchErrorLine } from "./web-fetch/fetch-error.js"
+import { fetchErrorLine, uncheckedAddressLine } from "./web-fetch/fetch-error.js"
 
 /**
  * The shape of a redaction span the model can carry: an irreversible marker
@@ -4246,7 +4246,13 @@ function renderOpenAiToolResult(
 		return makeText(ctx.lastComponent, withBranch(`${statusText}${hint}`, theme))
 	}
 	if (!expanded && !failed) {
-		return makeText(ctx.lastComponent, withBranch(`${statusText}${theme.fg("muted", " • ctrl+o to expand")}`, theme))
+		// The fetch worked, but the user should see that an address was not checked without expanding.
+		const addressWarning = name === "web_fetch" ? uncheckedAddressLine(raw) : undefined
+		const warningLine = addressWarning === undefined ? "" : `\n${theme.fg("warning", addressWarning)}`
+		return makeText(
+			ctx.lastComponent,
+			withBranch(`${statusText}${theme.fg("muted", " • ctrl+o to expand")}${warningLine}`, theme),
+		)
 	}
 
 	if (!failed && lines.length === 1) {

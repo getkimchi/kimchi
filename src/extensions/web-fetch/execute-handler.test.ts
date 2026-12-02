@@ -406,6 +406,93 @@ describe("executeWebFetch", () => {
 		})
 	})
 
+	describe("hosts reached without an address check", () => {
+		const ONE_HOST_NOTICE =
+			"Warning: The address of corp.test was not checked. Local DNS could not resolve it, so the upstream proxy resolved it."
+
+		it("adds a notice line and a warning for one host", async () => {
+			fetchPageMock.mockResolvedValue({ ...mockFetchResult("<p>Content</p>"), uncheckedHosts: ["corp.test"] })
+
+			const result = await executeWebFetch({ url: "https://corp.test/" })
+
+			expect(result.content[0].text.split("\n\n")[0].split("\n")).toContain(ONE_HOST_NOTICE)
+			expect(result.details.warning).toBe(ONE_HOST_NOTICE)
+		})
+
+		it("uses the plural for two hosts", async () => {
+			fetchPageMock.mockResolvedValue({
+				...mockFetchResult("<p>Content</p>"),
+				uncheckedHosts: ["corp.test", "cdn.corp.test"],
+			})
+
+			const result = await executeWebFetch({ url: "https://corp.test/" })
+
+			expect(result.content[0].text).toContain(
+				"Warning: The addresses of corp.test and cdn.corp.test were not checked. Local DNS could not resolve them, so the upstream proxy resolved them.",
+			)
+		})
+
+		it("names three hosts and counts the rest", async () => {
+			fetchPageMock.mockResolvedValue({
+				...mockFetchResult("<p>Content</p>"),
+				uncheckedHosts: ["a.test", "b.test", "c.test", "d.test", "e.test"],
+			})
+
+			const result = await executeWebFetch({ url: "https://a.test/" })
+
+			expect(result.content[0].text).toContain(
+				"Warning: The addresses of a.test, b.test, c.test and 2 more hosts were not checked.",
+			)
+		})
+
+		it("names exactly three hosts without a count", async () => {
+			fetchPageMock.mockResolvedValue({
+				...mockFetchResult("<p>Content</p>"),
+				uncheckedHosts: ["a.test", "b.test", "c.test"],
+			})
+
+			const result = await executeWebFetch({ url: "https://a.test/" })
+
+			expect(result.content[0].text).toContain("Warning: The addresses of a.test, b.test and c.test were not checked.")
+		})
+
+		it("keeps both the fallback warning and the notice", async () => {
+			fetchPageMock.mockResolvedValue({
+				...mockFetchResult("<p>Content</p>"),
+				fallbackWarning: "Warning: Playwright is not installed.",
+				uncheckedHosts: ["corp.test"],
+			})
+
+			const result = await executeWebFetch({ url: "https://corp.test/" })
+
+			expect(result.content[0].text).toContain("Warning: Playwright is not installed.")
+			expect(result.content[0].text).toContain(ONE_HOST_NOTICE)
+			expect(result.details.warning).toBe(`Warning: Playwright is not installed. ${ONE_HOST_NOTICE}`)
+		})
+
+		it("keeps the notice in the cached output", async () => {
+			fetchPageMock.mockResolvedValue({ ...mockFetchResult("<p>Content</p>"), uncheckedHosts: ["corp.test"] })
+
+			await executeWebFetch({ url: "https://corp.test/" })
+
+			expect(cacheSetMock).toHaveBeenCalledWith(
+				"https://corp.test/",
+				"markdown",
+				expect.anything(),
+				expect.stringContaining(ONE_HOST_NOTICE),
+			)
+		})
+
+		it("adds no notice and no warning when every address was checked", async () => {
+			fetchPageMock.mockResolvedValue(mockFetchResult("<p>Content</p>"))
+
+			const result = await executeWebFetch({ url: "https://example.com/" })
+
+			expect(result.content[0].text).not.toContain("was not checked")
+			expect(result.details.warning).toBeUndefined()
+		})
+	})
+
 	describe("cache behavior", () => {
 		it("returns cached output on cache hit without fetching", async () => {
 			cacheGetMock.mockReturnValue("cached output with Cache: hit")

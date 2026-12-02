@@ -62,6 +62,7 @@ function makeProxy(port = 3128): MockProxy {
 				password: `password-${index}`,
 				blockFor: vi.fn(),
 				proxyErrorFor: vi.fn(),
+				uncheckedHosts: vi.fn().mockReturnValue([]),
 				release: vi.fn(),
 			}
 			registrations.push({ policy, registration })
@@ -82,7 +83,12 @@ function makeContext(page = { close: vi.fn() }): MockContext {
 function contextOptions(index: number): unknown {
 	return {
 		serviceWorkers: "block",
-		proxy: { server: "http://127.0.0.1:3128", username: `user-${index}`, password: `password-${index}` },
+		proxy: {
+			server: "http://127.0.0.1:3128",
+			bypass: "<-loopback>",
+			username: `user-${index}`,
+			password: `password-${index}`,
+		},
 	}
 }
 

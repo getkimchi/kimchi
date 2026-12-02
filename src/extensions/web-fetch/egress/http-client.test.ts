@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto"
 import type http from "node:http"
+import net from "node:net"
 import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ProxyConfigError, type ProxyEnv } from "../../../http/proxy-env.js"
@@ -8,12 +9,13 @@ import { rejectionOf } from "./__fixtures__/promises.js"
 import {
 	type CountingServer,
 	type FakeUpstreamProxy,
+	listenOnLoopback,
 	proxyUrl,
 	startCountingServer,
 	startFakeUpstreamProxy,
 } from "./__fixtures__/servers.js"
 import { createTestNetwork, type TestNetwork } from "./__fixtures__/test-network.js"
-import { TEST_TLS_CERT } from "./__fixtures__/tls.js"
+import { TEST_TLS_CERT, TEST_TLS_KEY } from "./__fixtures__/tls.js"
 import { EgressBlockedError } from "./errors.js"
 import { HttpClientError, type HttpGetOptions, httpGet } from "./http-client.js"
 import type { EgressPolicy } from "./policy.js"
@@ -176,6 +178,31 @@ it("an http to https hop uses TLS with the hop's server name", async () => {
 	expect(result.body).toBe("secure")
 	expect(result.finalURL).toBe("https://public.test/secure")
 	expect(tlsServer.servernames).toEqual(["public.test"])
+})
+
+it.each([
+	["IPv4", PUBLIC_ADDRESS, PUBLIC_ADDRESS],
+	["IPv6", "[2001:4860:4860::8888]", "2001:4860:4860::8888"],
+])("fetches https from a public %s literal: no SNI, certificate checked against the IP", async (_family, urlHost, address) => {
+	const tlsServer = await startCountingServer((_request, response) => response.end("secure"), { tls: true })
+	closers.push(tlsServer.close)
+	network.route(address, 443, tlsServer.port)
+
+	const result = await httpGet(`https://${urlHost}/`, options({ tls: { ca: TEST_TLS_CERT } }))
+
+	expect(result.body).toBe("secure")
+	expect(tlsServer.servernames).toEqual([false])
+})
+
+it("rejects an https IP literal whose certificate does not name that IP", async () => {
+	const tlsServer = await startCountingServer((_request, response) => response.end("secure"), { tls: true })
+	closers.push(tlsServer.close)
+	network.route("93.184.215.15", 443, tlsServer.port)
+
+	const error = await rejectionOf(httpGet("https://93.184.215.15/", options({ tls: { ca: TEST_TLS_CERT } })))
+
+	expect(String(error)).toMatch(/IP: 93\.184\.215\.15 is not in the cert's list/)
+	expect(tlsServer.requests).toEqual([])
 })
 
 it("an https to http hop uses a plain connection", async () => {
@@ -515,6 +542,44 @@ describe("upstream proxy", () => {
 		expect(received?.["proxy-authorization"]).toBeUndefined()
 	})
 
+	it("reports a host that only the proxy could resolve", async () => {
+		proxy.route("corp.test", publicServer.port)
+
+		const result = await httpGet("http://corp.test/", viaProxy({ httpProxy: proxyUrl(proxy.port) }))
+
+		expect(result.body).toBe("ok")
+		expect(result.uncheckedHosts).toEqual(["corp.test"])
+	})
+
+	it("reports no unchecked host when local DNS answered", async () => {
+		const result = await httpGet("http://public.test/", viaProxy({ httpProxy: proxyUrl(proxy.port) }))
+
+		expect(result.uncheckedHosts).toBeUndefined()
+	})
+
+	it("reports an unchecked redirect hop once, even when the chain visits it twice", async () => {
+		proxy.route("corp.test", publicServer.port)
+		publicHandler = (request, response) => {
+			const next: Record<string, string> = {
+				"/": "http://corp.test/a",
+				"/a": "http://public.test/b",
+				"/b": "http://corp.test/c",
+			}
+			const location = next[request.url ?? ""]
+			if (location === undefined) {
+				response.end("done")
+				return
+			}
+			response.writeHead(302, { Location: location })
+			response.end()
+		}
+
+		const result = await httpGet("http://public.test/", viaProxy({ httpProxy: proxyUrl(proxy.port) }))
+
+		expect(result.body).toBe("done")
+		expect(result.uncheckedHosts).toEqual(["corp.test"])
+	})
+
 	it("keeps a non-default port in the absolute-form target and Host", async () => {
 		const result = await httpGet("http://public.test:8080/p", viaProxy({ httpProxy: proxyUrl(proxy.port) }))
 
@@ -547,6 +612,101 @@ describe("upstream proxy", () => {
 		expect(proxy.forwards).toEqual([])
 		expect(received?.host).toBe("public.test")
 		expect(received?.["proxy-authorization"]).toBeUndefined()
+	})
+
+	describe("over an https:// proxy URL", () => {
+		const TLS_PROXY_PORT = 8443
+		let tlsProxy: FakeUpstreamProxy
+
+		beforeEach(async () => {
+			tlsProxy = await startFakeUpstreamProxy({ tls: { key: TEST_TLS_KEY, cert: TEST_TLS_CERT } })
+			closers.push(tlsProxy.close)
+			tlsProxy.route("public.test", publicServer.port)
+			// The test certificate names public.test, so the proxy uses that name too.
+			network.route("public.test", TLS_PROXY_PORT, tlsProxy.port)
+		})
+
+		function viaTLSProxy(proxyEnv: ProxyEnv, overrides: Partial<HttpGetOptions> = {}): HttpGetOptions {
+			return options({
+				dial: { lookup: network.lookup, connect: network.connect, proxyEnv, proxyTls: { ca: TEST_TLS_CERT } },
+				...overrides,
+			})
+		}
+
+		it("forwards a plain http request in absolute form inside TLS to the proxy", async () => {
+			const result = await httpGet(
+				"http://public.test/plain",
+				viaTLSProxy({ httpProxy: `https://user:pass@public.test:${TLS_PROXY_PORT}` }),
+			)
+
+			expect(result.body).toBe("ok")
+			expect(tlsProxy.forwards).toEqual([expect.objectContaining({ target: "http://public.test/plain" })])
+			expect(tlsProxy.forwards[0]?.headers["proxy-authorization"]).toBe("Basic dXNlcjpwYXNz")
+			expect(publicServer.requests).toEqual(["GET /plain"])
+		})
+
+		it("runs TLS to the target inside the CONNECT tunnel through TLS to the proxy", async () => {
+			const tlsServer = await startCountingServer((_request, response) => response.end("secure"), { tls: true })
+			closers.push(tlsServer.close)
+			tlsProxy.route("public.test", tlsServer.port)
+
+			const result = await httpGet(
+				"https://public.test/secure",
+				viaTLSProxy({ httpsProxy: `https://public.test:${TLS_PROXY_PORT}` }, { tls: { ca: TEST_TLS_CERT } }),
+			)
+
+			expect(result.body).toBe("secure")
+			expect(tlsProxy.connects).toEqual(["public.test:443"])
+			expect(tlsServer.servernames).toEqual(["public.test"])
+		})
+
+		it("fails without retrying when the proxy certificate is not trusted", async () => {
+			const retryDelayMs = vi.fn().mockReturnValue(0)
+
+			const error = await expectHttpError(
+				httpGet(
+					"http://public.test/",
+					options({
+						dial: {
+							lookup: network.lookup,
+							connect: network.connect,
+							proxyEnv: { httpProxy: `https://public.test:${TLS_PROXY_PORT}`, httpProxySource: "HTTP_PROXY" },
+						},
+						maxRetries: 3,
+						retryDelayMs,
+					}),
+				),
+				"network",
+			)
+
+			expect(error.cause).toBeInstanceOf(ProxyConfigError)
+			expect(error.message).toContain("The TLS connection to the proxy in HTTP_PROXY failed")
+			expect(retryDelayMs).not.toHaveBeenCalled()
+			expect(tlsProxy.forwards).toEqual([])
+		})
+
+		it("retries a proxy that resets the TLS handshake, like any network error", async () => {
+			const resetting = net.createServer((socket) => socket.resetAndDestroy())
+			const port = await listenOnLoopback(resetting)
+			closers.push(() => new Promise<void>((resolve) => resetting.close(() => resolve())))
+			network.route("public.test", TLS_PROXY_PORT, port)
+			const retryDelayMs = vi.fn().mockReturnValue(0)
+
+			const error = await expectHttpError(
+				httpGet(
+					"http://public.test/",
+					viaTLSProxy(
+						{ httpProxy: `https://public.test:${TLS_PROXY_PORT}`, httpProxySource: "HTTP_PROXY" },
+						{ maxRetries: 2, retryDelayMs },
+					),
+				),
+				"network",
+			)
+
+			expect(error.cause).not.toBeInstanceOf(ProxyConfigError)
+			expect(error.message).not.toContain("HTTP_PROXY")
+			expect(retryDelayMs).toHaveBeenCalledTimes(2)
+		})
 	})
 
 	it("blocks a host whose local DNS answer is private; the proxy receives nothing", async () => {
@@ -644,7 +804,7 @@ describe("upstream proxy", () => {
 			httpGet(
 				"http://public.test/",
 				viaProxy(
-					{ httpProxy: "https://user:secret@proxy.test:8443", httpProxySource: "HTTP_PROXY" },
+					{ httpProxy: "socks5://user:secret@proxy.test:1080", httpProxySource: "HTTP_PROXY" },
 					{ maxRetries: 3, retryDelayMs },
 				),
 			),

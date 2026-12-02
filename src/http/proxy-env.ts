@@ -2,7 +2,7 @@ import net from "node:net"
 import ipaddr from "ipaddr.js"
 import { normalizeHost } from "../utils/url.js"
 
-export type ProxyEnvVar = "KIMCHI_PROXY" | "HTTPS_PROXY" | "https_proxy" | "HTTP_PROXY" | "http_proxy"
+type ProxyEnvVar = "KIMCHI_PROXY" | "HTTPS_PROXY" | "https_proxy" | "HTTP_PROXY" | "http_proxy"
 
 export interface ProxyEnv {
 	httpProxy?: string
@@ -43,8 +43,8 @@ function firstSet(env: NodeJS.ProcessEnv, names: ProxyEnvVar[]): { value: string
 }
 
 /**
- * Returns the http:// proxy URL for the target, or undefined for a direct connection.
- * Throws ProxyConfigError for a value that is not a plain HTTP proxy, so callers fail closed.
+ * Returns the http:// or https:// proxy URL for the target, or undefined for a direct connection.
+ * Throws ProxyConfigError for any other value, so callers fail closed.
  */
 export function proxyForTarget(
 	env: ProxyEnv,
@@ -52,8 +52,12 @@ export function proxyForTarget(
 ): URL | undefined {
 	const proxy = target.secure ? env.httpsProxy : env.httpProxy
 	if (!proxy || matchesNoProxy(env.noProxy, target)) return undefined
-	const source = (target.secure ? env.httpsProxySource : env.httpProxySource) ?? "the proxy setting"
-	return parseProxyURL(proxy, source)
+	return parseProxyURL(proxy, proxySettingName(env, target.secure))
+}
+
+/** The variable that holds the proxy for a target, for error messages that must not show its value. */
+export function proxySettingName(env: ProxyEnv, secure: boolean): string {
+	return (secure ? env.httpsProxySource : env.httpProxySource) ?? "the proxy setting"
 }
 
 function parseProxyURL(value: string, source: string): URL {
@@ -65,9 +69,9 @@ function parseProxyURL(value: string, source: string): URL {
 	} catch {
 		throw new ProxyConfigError(`${source} is not a valid proxy URL. Use the form http://host:port.`)
 	}
-	if (url.protocol !== "http:") {
+	if (url.protocol !== "http:" && url.protocol !== "https:") {
 		throw new ProxyConfigError(
-			`${source} uses the unsupported proxy scheme "${url.protocol}//". Only plain HTTP proxies are supported. Use the form http://host:port.`,
+			`${source} uses the unsupported proxy scheme "${url.protocol}//". Only HTTP and HTTPS proxies are supported. Use the form http://host:port or https://host:port.`,
 		)
 	}
 	if (url.hostname === "") {

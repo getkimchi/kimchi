@@ -1,6 +1,6 @@
 import http from "node:http"
 import net from "node:net"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import WebSocket, { WebSocketServer } from "ws"
 import {
 	type CountingServer,
@@ -10,6 +10,7 @@ import {
 	startFakeUpstreamProxy,
 } from "./__fixtures__/servers.js"
 import { createTestNetwork, type TestNetwork } from "./__fixtures__/test-network.js"
+import { TEST_TLS_CERT, TEST_TLS_KEY } from "./__fixtures__/tls.js"
 import type { EgressPolicy } from "./policy.js"
 import { type EgressProxy, type EgressProxyRegistration, startEgressProxy } from "./proxy.js"
 
@@ -553,9 +554,21 @@ describe("egress proxy release while a request is in flight", () => {
 })
 
 describe("egress proxy truncated upstream responses", () => {
-	// Sends a proxied GET to http://public.test/truncated and resolves when the client
-	// response closes, errors, or aborts — without waiting for a full body.
-	function awaitClientClose(registration: Pick<EgressProxyRegistration, "username" | "password">): Promise<void> {
+	// Sends a proxied GET to http://public.test/truncated. Resolves when the client response
+	// closes, errors or aborts, so it does not wait for a full body. Rejects after 2 s.
+	async function awaitClientClose(registration: Pick<EgressProxyRegistration, "username" | "password">): Promise<void> {
+		let timer: ReturnType<typeof setTimeout> | undefined
+		const timeout = new Promise<never>((_resolve, reject) => {
+			timer = setTimeout(() => reject(new Error("client response not closed within 2000 ms")), 2000)
+		})
+		try {
+			await Promise.race([clientClosed(registration), timeout])
+		} finally {
+			clearTimeout(timer)
+		}
+	}
+
+	function clientClosed(registration: Pick<EgressProxyRegistration, "username" | "password">): Promise<void> {
 		return new Promise<void>((resolve) => {
 			const req = http.request(
 				{
@@ -586,20 +599,16 @@ describe("egress proxy truncated upstream responses", () => {
 		}
 
 		const registration = proxy.register(PUBLIC_ONLY)
+		try {
+			await awaitClientClose(registration)
 
-		await Promise.race([
-			awaitClientClose(registration),
-			new Promise<void>((_resolve, reject) =>
-				setTimeout(() => reject(new Error("client response not closed within 2000 ms")), 2000),
-			),
-		])
-
-		// The registration's credentials must still work after truncation.
-		publicHandler = (_request, response) => response.end("ok")
-		const followUp = await proxyRequest("http://public.test/follow-up", {}, registration)
-		expect(followUp.status).toBe(200)
-
-		registration.release()
+			// The registration's credentials must still work after truncation.
+			publicHandler = (_request, response) => response.end("ok")
+			const followUp = await proxyRequest("http://public.test/follow-up", {}, registration)
+			expect(followUp.status).toBe(200)
+		} finally {
+			registration.release()
+		}
 	})
 
 	it("plain HTTP: an upstream RST after a short fixed-length body ends the client response", async () => {
@@ -611,20 +620,16 @@ describe("egress proxy truncated upstream responses", () => {
 		}
 
 		const registration = proxy.register(PUBLIC_ONLY)
+		try {
+			await awaitClientClose(registration)
 
-		await Promise.race([
-			awaitClientClose(registration),
-			new Promise<void>((_resolve, reject) =>
-				setTimeout(() => reject(new Error("client response not closed within 2000 ms")), 2000),
-			),
-		])
-
-		// The registration's credentials must still work after truncation.
-		publicHandler = (_request, response) => response.end("ok")
-		const followUp = await proxyRequest("http://public.test/follow-up", {}, registration)
-		expect(followUp.status).toBe(200)
-
-		registration.release()
+			// The registration's credentials must still work after truncation.
+			publicHandler = (_request, response) => response.end("ok")
+			const followUp = await proxyRequest("http://public.test/follow-up", {}, registration)
+			expect(followUp.status).toBe(200)
+		} finally {
+			registration.release()
+		}
 	})
 })
 
@@ -671,6 +676,38 @@ describe("egress proxy cancels pending dials", () => {
 		expect(hung[0]?.destroyed).toBe(true)
 		expect(client.received()).toBe("")
 		expect(registration.blockFor("blackhole.test")).toBeUndefined()
+	})
+
+	it("CONNECT: a client reset during the dial aborts the dial and raises no uncaught error", async () => {
+		const uncaught: unknown[] = []
+		const onUncaught = (error: unknown) => uncaught.push(error)
+		process.on("uncaughtException", onUncaught)
+		try {
+			const client = await openRawConnect("blackhole.test:443", credentials)
+			await waitForHung(1)
+
+			client.socket.resetAndDestroy()
+
+			await vi.waitFor(() => expect(hung[0]?.destroyed).toBe(true))
+			expect(uncaught).toEqual([])
+		} finally {
+			process.off("uncaughtException", onUncaught)
+		}
+	})
+
+	it("plain HTTP: a client that disconnects during the dial aborts the dial", async () => {
+		const registration = proxy.register(PUBLIC_ONLY)
+		const socket = net.connect({ host: "127.0.0.1", port: proxy.port })
+		socket.on("error", () => {})
+		socket.write(
+			`GET http://blackhole.test/ HTTP/1.1\r\nHost: blackhole.test\r\n` +
+				`Proxy-Authorization: ${authorizationFor(registration)}\r\n\r\n`,
+		)
+		await waitForHung(1)
+
+		socket.destroy()
+
+		await vi.waitFor(() => expect(hung[0]?.destroyed).toBe(true))
 	})
 
 	it("plain HTTP: release aborts the pending dial and closes the client without a status", async () => {
@@ -773,6 +810,64 @@ describe("egress proxy behind an upstream proxy", () => {
 
 		expect(response.status).toBe(403)
 		expect(upstream.connections).toBe(0)
+	})
+
+	it("plain HTTP: records a host that only the upstream proxy could resolve", async () => {
+		upstream.route("corp.test", publicServer.port)
+
+		const response = await proxyRequest("http://corp.test/")
+
+		expect(response.status).toBe(200)
+		expect(credentials.uncheckedHosts()).toEqual(["corp.test"])
+	})
+
+	it("CONNECT: records a host that only the upstream proxy could resolve", async () => {
+		upstream.route("corp.test", publicServer.port)
+
+		const tunnel = await openConnect("corp.test:443")
+		tunnel.socket.destroy()
+
+		expect(tunnel.status).toBe(200)
+		expect(credentials.uncheckedHosts()).toEqual(["corp.test"])
+	})
+
+	it("records no host when local DNS answered", async () => {
+		await proxyRequest("http://public.test/")
+
+		expect(credentials.uncheckedHosts()).toEqual([])
+	})
+
+	it("records unchecked hosts only on the registration that made the request", async () => {
+		upstream.route("corp.test", publicServer.port)
+		const other = proxy.register(PUBLIC_ONLY)
+
+		await proxyRequest("http://corp.test/")
+
+		expect(other.uncheckedHosts()).toEqual([])
+		other.release()
+	})
+
+	it("at the limit of 256 unchecked hosts, ignores a new host and keeps the first ones", async () => {
+		for (let index = 0; index <= 256; index++) upstream.route(`h${index}.corp.test`, publicServer.port)
+		for (let index = 0; index < 256; index++) await proxyRequest(`http://h${index}.corp.test/`)
+
+		const response = await proxyRequest("http://h256.corp.test/")
+
+		expect(response.status).toBe(200)
+		const hosts = credentials.uncheckedHosts()
+		expect(hosts).toHaveLength(256)
+		expect(hosts[0]).toBe("h0.corp.test")
+		expect(hosts).not.toContain("h256.corp.test")
+	})
+
+	it("drops unchecked hosts on release", async () => {
+		upstream.route("corp.test", publicServer.port)
+		const registration = proxy.register(PUBLIC_ONLY)
+		await proxyRequest("http://corp.test/", {}, registration)
+
+		registration.release()
+
+		expect(registration.uncheckedHosts()).toEqual([])
 	})
 
 	it("still uses CONNECT upstream for a browser CONNECT", async () => {
@@ -894,6 +989,90 @@ describe("egress proxy with a broken upstream proxy setting", () => {
 			expect(proxyError).not.toContain("secret")
 			expect(proxyError).not.toContain("user")
 			expect(proxyError).not.toContain("proxy.example")
+		} finally {
+			await p.stop()
+		}
+	})
+
+	it("CONNECT: tunnels through an https:// upstream proxy", async () => {
+		const upstream = await startFakeUpstreamProxy({ tls: { key: TEST_TLS_KEY, cert: TEST_TLS_CERT } })
+		closers.push(upstream.close)
+		upstream.route("public.test", publicServer.port)
+		// The test certificate names public.test, so the upstream proxy uses that name.
+		network.route("public.test", 8443, upstream.port)
+		const p = await startEgressProxy({
+			dial: {
+				lookup: network.lookup,
+				connect: network.connect,
+				proxyEnv: { httpsProxy: "https://public.test:8443", httpsProxySource: "HTTPS_PROXY" },
+				proxyTls: { ca: TEST_TLS_CERT },
+			},
+		})
+		const reg = p.register(PUBLIC_ONLY)
+		try {
+			const tunnel = await connectViaProxy(p.port, "public.test:443", reg)
+			expect(tunnel.status).toBe(200)
+			tunnel.socket.write("GET /through-tls-proxy HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+			const response = await readSocket(tunnel.socket)
+
+			expect(response).toContain("ok")
+			expect(upstream.connects).toEqual(["public.test:443"])
+			expect(publicServer.requests).toEqual(["GET /through-tls-proxy"])
+		} finally {
+			await p.stop()
+		}
+	})
+
+	it("plain HTTP: forwards an absolute-form request through an https:// upstream proxy", async () => {
+		const upstream = await startFakeUpstreamProxy({ tls: { key: TEST_TLS_KEY, cert: TEST_TLS_CERT } })
+		closers.push(upstream.close)
+		upstream.route("public.test", publicServer.port)
+		// The test certificate names public.test, so the upstream proxy uses that name.
+		network.route("public.test", 8443, upstream.port)
+		const p = await startEgressProxy({
+			dial: {
+				lookup: network.lookup,
+				connect: network.connect,
+				proxyEnv: { httpProxy: "https://user:pass@public.test:8443", httpProxySource: "HTTP_PROXY" },
+				proxyTls: { ca: TEST_TLS_CERT },
+			},
+		})
+		const reg = p.register(PUBLIC_ONLY)
+		try {
+			const response = await requestViaProxy(p.port, "http://public.test/through-tls-proxy", reg)
+
+			expect(response.status).toBe(200)
+			expect(response.body).toBe("ok")
+			expect(upstream.forwards).toEqual([expect.objectContaining({ target: "http://public.test/through-tls-proxy" })])
+			expect(upstream.forwards[0]?.headers["proxy-authorization"]).toBe("Basic dXNlcjpwYXNz")
+			expect(upstream.connects).toEqual([])
+			expect(publicServer.requests).toEqual(["GET /through-tls-proxy"])
+		} finally {
+			await p.stop()
+		}
+	})
+
+	it("CONNECT: an untrusted https:// upstream proxy fails the tunnel and records the error", async () => {
+		const upstream = await startFakeUpstreamProxy({ tls: { key: TEST_TLS_KEY, cert: TEST_TLS_CERT } })
+		closers.push(upstream.close)
+		network.route("public.test", 8443, upstream.port)
+		const p = await startEgressProxy({
+			dial: {
+				lookup: network.lookup,
+				connect: network.connect,
+				proxyEnv: { httpsProxy: "https://user:secret@public.test:8443", httpsProxySource: "HTTPS_PROXY" },
+			},
+		})
+		const reg = p.register(PUBLIC_ONLY)
+		try {
+			const tunnel = await connectViaProxy(p.port, "public.test:443", reg)
+			tunnel.socket.destroy()
+
+			expect(tunnel.status).toBe(502)
+			const proxyError = reg.proxyErrorFor("public.test")
+			expect(proxyError).toMatch(/^The TLS connection to the proxy in HTTPS_PROXY failed: /)
+			expect(proxyError).not.toContain("secret")
+			expect(upstream.connects).toEqual([])
 		} finally {
 			await p.stop()
 		}

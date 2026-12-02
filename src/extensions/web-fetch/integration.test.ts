@@ -362,6 +362,31 @@ describe.skipIf(!hasPlaywrightBrowsers)("integration: Playwright egress guard", 
 		expect(internalServer.requests).toEqual([])
 	}, 15_000)
 
+	it("loopback subresources still go through the guard when PLAYWRIGHT_DISABLE_FORCED_CHROMIUM_PROXIED_LOOPBACK is set", async () => {
+		vi.stubEnv("PLAYWRIGHT_DISABLE_FORCED_CHROMIUM_PROXIED_LOOPBACK", "1")
+		try {
+			publicHandler = (_request, response) => {
+				response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+				response.end(`<!DOCTYPE html><html><body>
+					<h1>Public page rendered</h1>
+					<img src="http://127.0.0.1:${internalServer.port}/image.png">
+					<script>fetch("http://127.0.0.1:${internalServer.port}/fetch").catch(() => {});</script>
+				</body></html>`)
+			}
+
+			const result = await fetchPage(`${publicBaseURL}/env-bypass`, {
+				policy: PUBLIC_ONLY,
+				getBrowser: () => pool.getBrowser(),
+			})
+
+			expect(result.body).toContain("Public page rendered")
+			expect(internalServer.connections).toBe(0)
+			expect(internalServer.requests).toEqual([])
+		} finally {
+			vi.unstubAllEnvs()
+		}
+	}, 15_000)
+
 	it("goto → 302 → internal returns the blocked error, and the internal server gets zero requests", async () => {
 		const internalURL = `http://127.0.0.1:${internalServer.port}/private`
 		publicHandler = (_request, response) => {

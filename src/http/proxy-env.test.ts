@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { ProxyConfigError, type ProxyEnv, proxyForTarget, resolveProxyEnv } from "./proxy-env.js"
+import { ProxyConfigError, type ProxyEnv, proxyForTarget, proxySettingName, resolveProxyEnv } from "./proxy-env.js"
 
 describe("resolveProxyEnv", () => {
 	it("prefers KIMCHI_PROXY over HTTP_PROXY and HTTPS_PROXY", () => {
@@ -105,14 +105,22 @@ describe("proxyForTarget URL forms", () => {
 	})
 
 	it.each([
-		["KIMCHI_PROXY", "https://proxy.corp:8443", "https:"],
-		["HTTPS_PROXY", "https://proxy.corp:8443", "https:"],
-		["https_proxy", "socks5://proxy.corp:1080", "socks5:"],
+		["https://proxy.corp:8443", "https://proxy.corp:8443/"],
+		["HTTPS://user:pass@Proxy.Corp", "https://user:pass@proxy.corp/"],
+	])("keeps the https:// value %s", (value, href) => {
+		expect(proxyForTarget({ httpsProxy: value }, secure)?.href).toBe(href)
+		expect(proxyForTarget({ httpProxy: value }, plain)?.href).toBe(href)
+	})
+
+	it.each([
+		["KIMCHI_PROXY", "socks5://proxy.corp:1080", "socks5:"],
+		["HTTPS_PROXY", "socks5h://proxy.corp:1080", "socks5h:"],
+		["https_proxy", "ftp://proxy.corp:21", "ftp:"],
 	] as const)("fails closed for %s with an unsupported scheme and names the variable", (source, value, scheme) => {
 		const env: ProxyEnv = { httpsProxy: value, httpsProxySource: source }
 		expect(() => proxyForTarget(env, secure)).toThrow(ProxyConfigError)
 		expect(() => proxyForTarget(env, secure)).toThrow(
-			`${source} uses the unsupported proxy scheme "${scheme}//". Only plain HTTP proxies are supported. Use the form http://host:port.`,
+			`${source} uses the unsupported proxy scheme "${scheme}//". Only HTTP and HTTPS proxies are supported. Use the form http://host:port or https://host:port.`,
 		)
 	})
 
@@ -130,7 +138,7 @@ describe("proxyForTarget URL forms", () => {
 	})
 
 	it("never puts proxy credentials in the error message", () => {
-		for (const value of ["https://alice:hunter2@proxy.corp:8443", "http://alice:hunter2@proxy corp:1"]) {
+		for (const value of ["socks5://alice:hunter2@proxy.corp:1080", "http://alice:hunter2@proxy corp:1"]) {
 			let message = ""
 			try {
 				proxyForTarget({ httpsProxy: value, httpsProxySource: "HTTPS_PROXY" }, secure)
@@ -169,11 +177,11 @@ describe("proxyForTarget URL forms", () => {
 	})
 
 	it("names a generic setting when the source is unknown", () => {
-		expect(() => proxyForTarget({ httpsProxy: "https://proxy.corp" }, secure)).toThrow(/^the proxy setting uses/)
+		expect(() => proxyForTarget({ httpsProxy: "socks5://proxy.corp" }, secure)).toThrow(/^the proxy setting uses/)
 	})
 
 	it("does not parse the proxy value when NO_PROXY bypasses the target", () => {
-		expect(proxyForTarget({ httpsProxy: "https://proxy.corp", noProxy: "example.com" }, secure)).toBeUndefined()
+		expect(proxyForTarget({ httpsProxy: "socks5://proxy.corp", noProxy: "example.com" }, secure)).toBeUndefined()
 	})
 
 	it("resolves end to end from KIMCHI_PROXY over HTTPS_PROXY", () => {
@@ -182,7 +190,7 @@ describe("proxyForTarget URL forms", () => {
 	})
 
 	it("names KIMCHI_PROXY when it holds the bad value", () => {
-		const env = resolveProxyEnv({ KIMCHI_PROXY: "https://proxy.corp", HTTPS_PROXY: "http://other:1" })
+		const env = resolveProxyEnv({ KIMCHI_PROXY: "socks5://proxy.corp", HTTPS_PROXY: "http://other:1" })
 		expect(() => proxyForTarget(env, secure)).toThrow(/^KIMCHI_PROXY uses/)
 	})
 })
@@ -361,5 +369,19 @@ describe("proxyForTarget", () => {
 		expect(proxyForTarget(env, { host: "example.com", port: 80, secure: false })).toBeUndefined()
 		expect(proxyForTarget(env, { host: "API.OTHER.TEST", port: 80, secure: false })).toBeUndefined()
 		expect(proxyForTarget(env, { host: "internal.test", port: 80, secure: false })).toBeUndefined()
+	})
+})
+
+describe("proxySettingName", () => {
+	const env: ProxyEnv = { httpProxySource: "http_proxy", httpsProxySource: "KIMCHI_PROXY" }
+
+	it("names the variable for the target's scheme", () => {
+		expect(proxySettingName(env, false)).toBe("http_proxy")
+		expect(proxySettingName(env, true)).toBe("KIMCHI_PROXY")
+	})
+
+	it("falls back to a generic name when the source is unknown", () => {
+		expect(proxySettingName({}, true)).toBe("the proxy setting")
+		expect(proxySettingName({}, false)).toBe("the proxy setting")
 	})
 })

@@ -8,7 +8,7 @@
 import { cacheGet, cacheSet } from "./cache.js"
 import { convertContent, type OutputFormat } from "./content-converter.js"
 import { readEgressPolicy } from "./egress-setting.js"
-import { FETCH_ERROR_PREFIX } from "./fetch-error.js"
+import { FETCH_ERROR_PREFIX, uncheckedAddressNotice } from "./fetch-error.js"
 import { FetchError, type FetchResult, fetchPage } from "./page-fetcher.js"
 import { validateURL } from "./url-validator.js"
 
@@ -96,6 +96,9 @@ export async function executeWebFetch(params: WebFetchParams, signal?: AbortSign
 		truncated = true
 	}
 
+	const uncheckedNotice = uncheckedAddressNotice(result.uncheckedHosts)
+	const warnings = [result.fallbackWarning, uncheckedNotice].filter((warning): warning is string => Boolean(warning))
+
 	// Build metadata header
 	const lines = [
 		`URL: ${params.url}`,
@@ -109,7 +112,7 @@ export async function executeWebFetch(params: WebFetchParams, signal?: AbortSign
 				]
 			: []),
 		"Cache: miss",
-		...(result.fallbackWarning ? [result.fallbackWarning] : []),
+		...warnings,
 	]
 
 	const truncationNotice = truncated
@@ -131,7 +134,7 @@ export async function executeWebFetch(params: WebFetchParams, signal?: AbortSign
 		details: {
 			durationMs: Date.now() - startedAt,
 			words: countWords(output),
-			warning: result.fallbackWarning,
+			warning: warnings.length > 0 ? warnings.join(" ") : undefined,
 		},
 	}
 }

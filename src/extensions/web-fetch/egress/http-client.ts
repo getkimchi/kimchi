@@ -2,17 +2,17 @@ import http from "node:http"
 import type net from "node:net"
 import { pipeline, type Transform } from "node:stream"
 import { setTimeout as delay } from "node:timers/promises"
-import tls from "node:tls"
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib"
 import { ProxyConfigError } from "../../../http/proxy-env.js"
 import { computeRetryDelayMs, isRetryableStatus, parseRetryAfterHeader } from "../../../utils/http.js"
 import { getVersion } from "../../../utils.js"
 import { type DialOptions, type DialResult, dial } from "./dialer.js"
-import { abortError, EgressBlockedError } from "./errors.js"
+import { EgressBlockedError } from "./errors.js"
 import type { EgressPolicy } from "./policy.js"
 import { hostPort, pinnedAgent, requestTarget } from "./request-target.js"
+import { connectTLS } from "./tls.js"
 
-export type HttpClientErrorKind = "timeout" | "cancelled" | "too_large" | "binary" | "redirect" | "dns" | "network"
+type HttpClientErrorKind = "timeout" | "cancelled" | "too_large" | "binary" | "redirect" | "dns" | "network"
 
 export class HttpClientError extends Error {
 	readonly kind: HttpClientErrorKind
@@ -33,7 +33,7 @@ export interface HttpGetOptions {
 	headers?: Record<string, string>
 	rejectContentType?: (contentType: string) => string | undefined
 	retryDelayMs?: (attempt: number) => number
-	dial?: Pick<DialOptions, "lookup" | "connect" | "proxyEnv">
+	dial?: Pick<DialOptions, "lookup" | "connect" | "proxyEnv" | "proxyTls">
 	tls?: { ca?: string }
 }
 
@@ -43,6 +43,8 @@ export interface HttpGetResult {
 	contentType: string
 	body: string
 	finalURL: string
+	/** Hosts an upstream proxy resolved without a local address check, in hop order. Absent when none. */
+	uncheckedHosts?: string[]
 }
 
 interface AttemptSuccess {
@@ -103,13 +105,15 @@ async function executeAttempt(
 	}, options.timeoutMs)
 
 	try {
-		const { response, finalURL } = await fetchFollowingRedirects(url, options, controller.signal)
+		const uncheckedHosts = new Set<string>()
+		const { response, finalURL } = await fetchFollowingRedirects(url, options, controller.signal, uncheckedHosts)
 		if (isRetryableStatus(response.statusCode ?? 0) && canRetryStatus) {
 			const retryAfterMs = parseRetryAfterHeader(header(response.headers["retry-after"]))
 			response.destroy()
 			return { type: "retry", retryAfterMs }
 		}
 		const result = await readResponse(response, finalURL, options)
+		if (uncheckedHosts.size > 0) result.uncheckedHosts = [...uncheckedHosts]
 		return { type: "success", result }
 	} catch (error) {
 		throw mapAttemptError(error, options, timedOut)
@@ -123,6 +127,7 @@ async function fetchFollowingRedirects(
 	url: string,
 	options: HttpGetOptions,
 	signal: AbortSignal,
+	uncheckedHosts: Set<string>,
 ): Promise<{ response: http.IncomingMessage; finalURL: URL }> {
 	let currentURL: URL
 	try {
@@ -134,7 +139,7 @@ async function fetchFollowingRedirects(
 	let headers = { ...options.headers }
 
 	for (let redirects = 0; ; ) {
-		const response = await requestOnce(currentURL, options, headers, signal, redirects > 0)
+		const response = await requestOnce(currentURL, options, headers, signal, redirects > 0, uncheckedHosts)
 		const location = response.headers.location
 		if (![301, 302, 303, 307, 308].includes(response.statusCode ?? 0) || location === undefined) {
 			return { response, finalURL: currentURL }
@@ -168,6 +173,7 @@ async function requestOnce(
 	headers: Record<string, string>,
 	signal: AbortSignal,
 	redirect: boolean,
+	uncheckedHosts: Set<string>,
 ): Promise<http.IncomingMessage> {
 	const secure = url.protocol === "https:"
 	const { host, port } = hostPort(url)
@@ -180,11 +186,12 @@ async function requestOnce(
 		}
 		throw error
 	}
+	if (dialed.addressUnchecked) uncheckedHosts.add(host)
 
 	const rawSocket = dialed.socket
 	let socket: net.Socket = rawSocket
 	try {
-		if (secure) socket = await wrapTLS(rawSocket, host, options, signal)
+		if (secure) socket = await connectTLS(rawSocket, host, { ca: options.tls?.ca, signal })
 	} catch (error) {
 		rawSocket.destroy()
 		throw error
@@ -242,52 +249,6 @@ function requestHeaders(
 		result["User-Agent"] = `kimchi/${getVersion()}`
 	}
 	return { ...result, ...proxyHeaders }
-}
-
-async function wrapTLS(
-	rawSocket: net.Socket,
-	host: string,
-	options: HttpGetOptions,
-	signal: AbortSignal,
-): Promise<tls.TLSSocket> {
-	const socket = tls.connect({
-		socket: rawSocket,
-		servername: host,
-		ca: options.tls?.ca,
-		ALPNProtocols: ["http/1.1"],
-	})
-
-	await new Promise<void>((resolve, reject) => {
-		const cleanup = () => {
-			socket.off("secureConnect", onSecureConnect)
-			socket.off("error", onError)
-			socket.off("close", onClose)
-			signal.removeEventListener("abort", onAbort)
-		}
-		const fail = (error: Error) => {
-			cleanup()
-			socket.destroy()
-			reject(error)
-		}
-		const onSecureConnect = () => {
-			cleanup()
-			resolve()
-		}
-		const onError = (error: Error) => fail(error)
-		const onClose = () => fail(new Error("TLS socket closed before the handshake completed"))
-		const onAbort = () => fail(abortError())
-		socket.once("secureConnect", onSecureConnect)
-		socket.once("error", onError)
-		socket.once("close", onClose)
-		signal.addEventListener("abort", onAbort, { once: true })
-		if (signal.aborted) {
-			onAbort()
-			return
-		}
-		// A CONNECT tunnel is paused until its consumer installs handlers.
-		rawSocket.resume()
-	})
-	return socket
 }
 
 async function readResponse(

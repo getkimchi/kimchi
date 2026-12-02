@@ -1,10 +1,17 @@
 import dns from "node:dns"
 import net from "node:net"
-import { type ProxyEnv, proxyForTarget, resolveProxyEnv } from "../../../http/proxy-env.js"
+import {
+	ProxyConfigError,
+	type ProxyEnv,
+	proxyForTarget,
+	proxySettingName,
+	resolveProxyEnv,
+} from "../../../http/proxy-env.js"
 import { normalizeHost } from "../../../utils/url.js"
 import { abortError, EgressBlockedError } from "./errors.js"
 import { checkAddress, checkHost, type EgressPolicy, literalAddress } from "./policy.js"
 import { hostPort } from "./request-target.js"
+import { connectTLS } from "./tls.js"
 
 type LookupAnswer = { address: string; family: number }
 export type LookupFn = (hostname: string) => Promise<LookupAnswer[]>
@@ -22,11 +29,13 @@ export interface DialOptions {
 	lookup?: LookupFn
 	connect?: ConnectFn
 	proxyEnv?: ProxyEnv
+	/** Extra trusted CA for an https:// upstream proxy, for tests. */
+	proxyTls?: { ca?: string }
 	/** Delay before the next direct address is tried while earlier attempts still run. */
 	attemptDelayMs?: number
 }
 
-export interface ConnectCheckedOptions {
+interface ConnectCheckedOptions {
 	connect: ConnectFn
 	signal?: AbortSignal
 	attemptDelayMs: number
@@ -41,12 +50,14 @@ const defaultConnect: ConnectFn = (target) => net.connect(target)
 /**
  * A checked connection. Without `forwardProxy`, the socket reaches the target itself (directly or
  * through a CONNECT tunnel), so the caller sends an origin-form request. With `forwardProxy`, the
- * socket reaches an upstream HTTP proxy, so the caller must send an absolute-form request and the
+ * socket reaches an upstream proxy, so the caller must send an absolute-form request and the
  * given proxy headers.
  */
 export interface DialResult {
 	socket: net.Socket
 	forwardProxy?: { headers: Record<string, string> }
+	/** Set when an upstream proxy resolved a name that local DNS could not, so no address was checked. */
+	addressUnchecked?: true
 }
 
 /**
@@ -63,7 +74,8 @@ export async function dial(target: DialTarget, options: DialOptions): Promise<Di
 		signal: options.signal,
 		attemptDelayMs: options.attemptDelayMs ?? DEFAULT_ATTEMPT_DELAY_MS,
 	}
-	const proxy = proxyForTarget(options.proxyEnv ?? resolveProxyEnv(), target)
+	const proxyEnv = options.proxyEnv ?? resolveProxyEnv()
+	const proxy = proxyForTarget(proxyEnv, target)
 
 	throwIfAborted(options.signal)
 	const block = checkHost(target.host, options.policy)
@@ -80,6 +92,7 @@ export async function dial(target: DialTarget, options: DialOptions): Promise<Di
 		return { socket: await connectChecked(addresses, target.port, connectOptions) }
 	}
 
+	let addressUnchecked = false
 	if (literal === undefined) {
 		// Names that only the proxy can resolve still pass the hostname rules above.
 		const answers = await withAbort(
@@ -87,14 +100,50 @@ export async function dial(target: DialTarget, options: DialOptions): Promise<Di
 			options.signal,
 		)
 		checkedAddresses(host, answers, options.policy)
+		addressUnchecked = answers.length === 0
 	}
+	const marker = addressUnchecked ? { addressUnchecked: true as const } : {}
 
 	const proxyHeaders = proxyAuthorizationHeaders(proxy)
 	const { host: proxyHost, port: proxyPort } = hostPort(proxy)
 	// The proxy comes from trusted config, so connect() may resolve its host name itself.
-	const socket = await connectChecked([proxyHost], proxyPort, connectOptions)
-	if (!target.secure) return { socket, forwardProxy: { headers: proxyHeaders } }
-	return { socket: await connectTunnel(socket, host, target.port, proxyHeaders, options.signal) }
+	let socket = await connectChecked([proxyHost], proxyPort, connectOptions)
+	if (proxy.protocol === "https:") {
+		socket = await connectProxyTLS(socket, proxyHost, proxySettingName(proxyEnv, target.secure), options)
+	}
+	if (!target.secure) return { socket, forwardProxy: { headers: proxyHeaders }, ...marker }
+	return { socket: await connectTunnel(socket, host, target.port, proxyHeaders, options.signal), ...marker }
+}
+
+/**
+ * A certificate or TLS protocol failure is a setting problem (untrusted CA, wrong host, an http proxy
+ * given as https://), so the error names the variable and is not retried. Socket errors such as a
+ * reset pass through unchanged, so callers retry them like any network error.
+ */
+async function connectProxyTLS(
+	socket: net.Socket,
+	proxyHost: string,
+	settingName: string,
+	options: DialOptions,
+): Promise<net.Socket> {
+	try {
+		return await connectTLS(socket, proxyHost, { ca: options.proxyTls?.ca, signal: options.signal })
+	} catch (error) {
+		socket.destroy()
+		if (!isTLSSetupError(error)) throw error
+		// OpenSSL protocol messages are long and differ between Node and Bun. Their code is short and the same.
+		const reason = error.code.startsWith("ERR_SSL_") ? error.code : error.message
+		throw new ProxyConfigError(`The TLS connection to the proxy in ${settingName} failed: ${reason}`)
+	}
+}
+
+// Node and Bun use the same OpenSSL-style codes, for example DEPTH_ZERO_SELF_SIGNED_CERT,
+// ERR_TLS_CERT_ALTNAME_INVALID and ERR_SSL_WRONG_VERSION_NUMBER.
+const TLS_SETUP_ERROR_CODE = /CERT|^UNABLE_TO_|^ERR_SSL_/
+
+function isTLSSetupError(error: unknown): error is Error & { code: string } {
+	if (!(error instanceof Error) || !("code" in error) || typeof error.code !== "string") return false
+	return TLS_SETUP_ERROR_CODE.test(error.code)
 }
 
 function proxyAuthorizationHeaders(proxy: URL): Record<string, string> {
@@ -232,7 +281,7 @@ function connectTunnel(
 
 		const cleanup = () => {
 			socket.off("data", onData)
-			socket.off("error", onError)
+			socket.off("error", fail)
 			socket.off("close", onClose)
 			signal?.removeEventListener("abort", onAbort)
 		}
@@ -241,7 +290,6 @@ function connectTunnel(
 			socket.destroy()
 			reject(error)
 		}
-		const onError = (error: Error) => fail(error)
 		const onClose = () => fail(new Error("Upstream proxy closed before CONNECT completed"))
 		const onAbort = () => fail(abortError())
 		const onData = (chunk: Buffer) => {
@@ -268,7 +316,7 @@ function connectTunnel(
 		}
 
 		socket.on("data", onData)
-		socket.once("error", onError)
+		socket.once("error", fail)
 		socket.once("close", onClose)
 		signal?.addEventListener("abort", onAbort, { once: true })
 		if (signal?.aborted) {

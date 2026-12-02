@@ -1199,6 +1199,53 @@ describe("validation error display truncation", () => {
 				expect(rendered).not.toContain("<error>")
 			})
 
+			const UNCHECKED_TEXT = [
+				"URL: http://corp.test/",
+				"Cache: miss",
+				"Warning: The address of corp.test was not checked. Local DNS could not resolve it, so the upstream proxy resolved it.",
+				"",
+				"page body",
+			].join("\n")
+
+			it("a successful fetch shows the unchecked address warning under the line count", () => {
+				const rendered = renderWebFetch(UNCHECKED_TEXT, { width: 200 })
+
+				expect(rendered.join("\n")).toContain("5 lines returned")
+				expect(rendered.join("\n")).toContain(
+					"<warning>Warning: The address of corp.test was not checked. Local DNS could not resolve it, so the upstream proxy resolved it.</warning>",
+				)
+				expect(rendered.findIndex((line) => line.includes("<warning>"))).toBeGreaterThan(
+					rendered.findIndex((line) => line.includes("lines returned")),
+				)
+			})
+
+			it("ignores an address warning in the page body, which the page controls", () => {
+				const text = "URL: http://example.com/\n\nWarning: The address of example.com was not checked."
+				const rendered = renderWebFetch(text).join("\n")
+
+				expect(rendered).not.toContain("<warning>")
+			})
+
+			it("does not show other header warnings in the collapsed view", () => {
+				const text = "URL: http://example.com/\nWarning: Playwright is not installed.\n\npage body"
+				const rendered = renderWebFetch(text).join("\n")
+
+				expect(rendered).not.toContain("<warning>")
+				expect(rendered).not.toContain("Playwright")
+			})
+
+			it("only web_fetch shows the address warning", () => {
+				const rendered = renderWebFetch(UNCHECKED_TEXT, {}, "web_search").join("\n")
+
+				expect(rendered).not.toContain("<warning>")
+			})
+
+			it("a long address warning wraps within a narrow terminal", () => {
+				const lines = renderWebFetch(UNCHECKED_TEXT, { width: 20, theme: plainTheme })
+
+				for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(20)
+			})
+
 			it("a long error line wraps within a narrow terminal", () => {
 				const longText = `Error: Blocked: "${"a".repeat(80)}.example" (local hostname).\nhint`
 				const lines = renderWebFetch(longText, { width: 20, theme: plainTheme })

@@ -54,6 +54,8 @@ export interface FetchResult {
 	isHTML: boolean
 	/** Set when Playwright was unavailable and the egress HTTP client was used instead. */
 	fallbackWarning?: string
+	/** Hosts an upstream proxy resolved without a local address check. Absent when none. */
+	uncheckedHosts?: string[]
 }
 
 export class FetchError extends Error {
@@ -128,6 +130,11 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 	const timeoutMs = (options.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS) * 1000
 	const pooledPage = await browser.newPage(options.policy)
 	const page = pooledPage.page
+	// Read before the finally block closes the page, which drops the registration's hosts.
+	const finish = (result: FetchResult): FetchResult => {
+		const uncheckedHosts = pooledPage.uncheckedHosts()
+		return uncheckedHosts.length > 0 ? { ...result, uncheckedHosts } : result
+	}
 
 	if (options.signal) {
 		if (options.signal.aborted) {
@@ -199,24 +206,24 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 			if (!isTextContentType(contentType)) {
 				// Unknown non-binary type — try to decode as text
 				try {
-					return {
+					return finish({
 						body: new TextDecoder().decode(buf),
 						finalURL,
 						contentType,
 						statusCode,
 						isHTML: false,
-					}
+					})
 				} catch {
 					throw new FetchError(`Unsupported content-type "${contentType}" for "${url}"`, "binary")
 				}
 			}
-			return {
+			return finish({
 				body: new TextDecoder().decode(buf),
 				finalURL,
 				contentType,
 				statusCode,
 				isHTML: false,
-			}
+			})
 		}
 
 		// HTML content — wait for network to settle so JS can finish rendering.
@@ -227,10 +234,14 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 		// Page script can move the main frame after load. Chromium then shows its own
 		// error page or the proxy's 403 body, and neither is the content the caller asked for.
 		const laterNavigations = navigations.slice(navigations.indexOf(response.request()) + 1)
-		const laterBlock = findLaterNavigationBlock(pooledPage, laterNavigations, navigationResponses, url)
-		if (laterBlock) throw laterBlock
 		const lastNavigation = laterNavigations.at(-1)
 		const lastResponse = lastNavigation && navigationResponses.get(lastNavigation)
+		// Only the last navigation decides where the page ended. Its host can also hold a block from
+		// a subresource, so a navigation that got a successful response is not reported as blocked.
+		if (lastNavigation && !(lastResponse && lastResponse.status() < 400)) {
+			const laterBlock = navigationEgressError(pooledPage, lastNavigation.url(), url)
+			if (laterBlock) throw laterBlock
+		}
 		// The same rule as the initial response: an error page is not the content the caller asked for.
 		if (lastNavigation && lastResponse && lastResponse.status() >= 400) {
 			throw new FetchError(
@@ -258,7 +269,7 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 					"too_large",
 				)
 			}
-			return {
+			return finish({
 				body: textContent,
 				finalURL,
 				contentType,
@@ -266,7 +277,7 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 				isHTML: true,
 				// Signal that text was extracted directly by Playwright — skip
 				// content-converter's DOM-based text extraction.
-			}
+			})
 		}
 
 		// For markdown/html, get the full rendered HTML.
@@ -279,13 +290,13 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 			)
 		}
 
-		return {
+		return finish({
 			body: html,
 			finalURL,
 			contentType,
 			statusCode,
 			isHTML: true,
-		}
+		})
 	} catch (err: unknown) {
 		if (err instanceof FetchError) throw err
 		if (options.signal?.aborted) {
@@ -324,23 +335,6 @@ function findNavigationBlock(
 		if (blockedError) return blockedError
 	}
 	return undefined
-}
-
-/**
- * Only the last navigation decides where the page ended. Its host can also hold a block from
- * a subresource, so a navigation that got a successful response is not reported as blocked.
- */
-function findLaterNavigationBlock(
-	pooledPage: PooledPage,
-	laterNavigations: Request[],
-	navigationResponses: Map<Request, Response>,
-	initialURL: string,
-): FetchError | undefined {
-	const last = laterNavigations.at(-1)
-	if (!last) return undefined
-	const status = navigationResponses.get(last)?.status()
-	if (status !== undefined && status < 400) return undefined
-	return navigationEgressError(pooledPage, last.url(), initialURL)
 }
 
 function navigationEgressError(
@@ -409,6 +403,7 @@ async function fetchWithNative(url: string, options: FetchOptions): Promise<Fetc
 		statusCode: result.statusCode,
 		isHTML: isHTMLContentType(contentType),
 		fallbackWarning: FALLBACK_WARNING,
+		...(result.uncheckedHosts ? { uncheckedHosts: result.uncheckedHosts } : {}),
 	}
 }
 

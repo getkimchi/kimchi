@@ -14,8 +14,8 @@ const BLOCKED_BODY = "Blocked by web_fetch network policy."
 /** A hostile page can ask for any number of unique blocked names, so the per-page map needs a limit. */
 const MAX_BLOCKS_PER_PAGE = 256
 
-export interface EgressProxyOptions {
-	dial?: Pick<DialOptions, "lookup" | "connect" | "proxyEnv">
+interface EgressProxyOptions {
+	dial?: Pick<DialOptions, "lookup" | "connect" | "proxyEnv" | "proxyTls">
 }
 
 /** Proxy credentials bound to one policy. They stop working after release(). */
@@ -26,6 +26,8 @@ export interface EgressProxyRegistration {
 	blockFor(host: string): EgressBlock | undefined
 	/** The proxy config error message for the host, until release(). Undefined when no error was recorded. */
 	proxyErrorFor(host: string): string | undefined
+	/** Hosts an upstream proxy resolved without a local address check, in first-seen order, until release(). */
+	uncheckedHosts(): string[]
 	release(): void
 }
 
@@ -52,6 +54,8 @@ interface Registration {
 	readonly blocks: Map<string, EgressBlock>
 	/** ProxyConfigError messages keyed by normalized host, with the same capacity limit as blocks. */
 	readonly proxyErrors: Map<string, string>
+	/** Normalized hosts, with the same capacity limit as blocks. */
+	readonly uncheckedHosts: Set<string>
 }
 
 export async function startEgressProxy(options: EgressProxyOptions = {}): Promise<EgressProxy> {
@@ -59,7 +63,6 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 	const clientSockets = new Set<Duplex>()
 	const upstreamSockets = new Set<net.Socket>()
 	const stopController = new AbortController()
-	let stopping = false
 	let stopPromise: Promise<void> | undefined
 
 	const server = http.createServer((request, response) => {
@@ -101,6 +104,7 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 			abort: new AbortController(),
 			blocks: new Map(),
 			proxyErrors: new Map(),
+			uncheckedHosts: new Set(),
 		}
 		registrations.add(registration)
 		return {
@@ -112,11 +116,15 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 			proxyErrorFor(host) {
 				return registration.proxyErrors.get(normalizeHost(host))
 			},
+			uncheckedHosts() {
+				return [...registration.uncheckedHosts]
+			},
 			release() {
 				registrations.delete(registration)
 				registration.abort.abort()
 				registration.blocks.clear()
 				registration.proxyErrors.clear()
+				registration.uncheckedHosts.clear()
 				// Traffic started before release would otherwise keep the policy alive.
 				for (const stream of registration.inFlight) stream.destroy()
 				registration.inFlight.clear()
@@ -137,26 +145,43 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 		return found
 	}
 
-	function recordBlock(registration: Registration, block: EgressBlock): void {
-		// A dial that ends after release() must not keep data for a page that is gone.
-		if (!registrations.has(registration)) return
-		const host = normalizeHost(block.host)
-		if (!registration.blocks.has(host) && registration.blocks.size >= MAX_BLOCKS_PER_PAGE) return
-		registration.blocks.set(host, block)
+	/**
+	 * The normalized host to record under, or undefined when the record must be dropped: a dial that
+	 * ends after release() must not keep data for a page that is gone, and a full record takes no new hosts.
+	 */
+	function recordKey(
+		registration: Registration,
+		records: { has(host: string): boolean; readonly size: number },
+		host: string,
+	): string | undefined {
+		if (!registrations.has(registration)) return undefined
+		const key = normalizeHost(host)
+		if (!records.has(key) && records.size >= MAX_BLOCKS_PER_PAGE) return undefined
+		return key
 	}
 
-	function recordProxyError(registration: Registration, host: string, error: ProxyConfigError): void {
-		if (!registrations.has(registration)) return
-		const normalized = normalizeHost(host)
-		if (!registration.proxyErrors.has(normalized) && registration.proxyErrors.size >= MAX_BLOCKS_PER_PAGE) return
-		registration.proxyErrors.set(normalized, error.message)
+	/** Records why a dial failed, so page-fetcher can explain the failed navigation. Returns true for a block. */
+	function recordDialFailure(registration: Registration, host: string, error: unknown): boolean {
+		if (error instanceof ProxyConfigError) {
+			const key = recordKey(registration, registration.proxyErrors, host)
+			if (key !== undefined) registration.proxyErrors.set(key, error.message)
+		}
+		if (!(error instanceof EgressBlockedError)) return false
+		const key = recordKey(registration, registration.blocks, error.block.host)
+		if (key !== undefined) registration.blocks.set(key, error.block)
+		return true
+	}
+
+	function recordUncheckedHost(registration: Registration, host: string): void {
+		const key = recordKey(registration, registration.uncheckedHosts, host)
+		if (key !== undefined) registration.uncheckedHosts.add(key)
 	}
 
 	/** Without the registration's signal, a released page's dials to blackholed addresses would wait for the OS connect timeout. */
-	function dialOptions(registration: Registration): DialOptions {
+	function dialOptions(registration: Registration, ...signals: AbortSignal[]): DialOptions {
 		return {
 			policy: registration.policy,
-			signal: AbortSignal.any([stopController.signal, registration.abort.signal]),
+			signal: AbortSignal.any([stopController.signal, registration.abort.signal, ...signals]),
 			...options.dial,
 		}
 	}
@@ -169,7 +194,7 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 	function adoptUpstream(socket: net.Socket, registration: Registration): boolean {
 		upstreamSockets.add(socket)
 		socket.once("close", () => upstreamSockets.delete(socket))
-		if (stopping || !registrations.has(registration)) {
+		if (stopController.signal.aborted || !registrations.has(registration)) {
 			socket.destroy()
 			return false
 		}
@@ -188,33 +213,35 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 			return
 		}
 
+		// The http server removes its own socket error listener before it emits "connect", so a
+		// client reset during the dial would be uncaught. It also means the dial is no longer needed.
+		const clientGone = new AbortController()
+		const onClientGone = () => clientGone.abort()
+		client.on("error", onClientGone)
+		client.once("close", onClientGone)
+
 		let dialed: DialResult
 		try {
 			// secure: true keeps an upstream proxy on CONNECT, so the browser gets a raw tunnel.
-			dialed = await dial({ ...target, secure: true }, dialOptions(registration))
+			dialed = await dial({ ...target, secure: true }, dialOptions(registration, clientGone.signal))
 		} catch (error) {
-			if (stopping) return
+			if (stopController.signal.aborted || clientGone.signal.aborted) return
 			// The page is gone, so a status would only be noise. adoptUpstream does the same.
 			if (registration.abort.signal.aborted) {
 				client.destroy()
 				return
 			}
-			const proxyError = proxyConfigErrorOf(error)
-			if (proxyError) recordProxyError(registration, target.host, proxyError)
-			if (error instanceof EgressBlockedError) {
-				recordBlock(registration, error.block)
-				client.end(socketResponse(403))
-			} else {
-				client.end(socketResponse(502))
-			}
+			client.end(socketResponse(recordDialFailure(registration, target.host, error) ? 403 : 502))
 			return
 		}
 
 		const upstream = dialed.socket
-		if (!adoptUpstream(upstream, registration)) {
+		if (!adoptUpstream(upstream, registration) || clientGone.signal.aborted) {
+			upstream.destroy()
 			client.destroy()
 			return
 		}
+		if (dialed.addressUnchecked) recordUncheckedHost(registration, target.host)
 		upstream.once("error", () => client.destroy())
 		client.once("error", () => upstream.destroy())
 		client.once("close", () => upstream.destroy())
@@ -248,20 +275,20 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 		}
 
 		const { host, port } = hostPort(target)
+		const clientGone = new AbortController()
+		response.once("close", () => clientGone.abort())
+
 		let dialed: DialResult
 		try {
-			dialed = await dial({ host, port, secure: false }, dialOptions(registration))
+			dialed = await dial({ host, port, secure: false }, dialOptions(registration, clientGone.signal))
 		} catch (error) {
-			if (stopping) return
+			if (stopController.signal.aborted || clientGone.signal.aborted) return
 			request.resume()
 			if (registration.abort.signal.aborted) {
 				response.destroy()
 				return
 			}
-			const proxyError = proxyConfigErrorOf(error)
-			if (proxyError) recordProxyError(registration, host, proxyError)
-			if (error instanceof EgressBlockedError) {
-				recordBlock(registration, error.block)
+			if (recordDialFailure(registration, host, error)) {
 				response.writeHead(403, { "Content-Type": "text/plain; charset=utf-8", Connection: "close" })
 				response.end(BLOCKED_BODY)
 			} else {
@@ -274,10 +301,12 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 		const upstream = dialed.socket
 		// Close without a status, like a released CONNECT tunnel. The page is gone, and a 407 would
 		// only invite a retry with dead credentials.
-		if (!adoptUpstream(upstream, registration)) {
+		if (!adoptUpstream(upstream, registration) || clientGone.signal.aborted) {
+			upstream.destroy()
 			response.destroy()
 			return
 		}
+		if (dialed.addressUnchecked) recordUncheckedHost(registration, host)
 		registration.inFlight.add(response)
 		response.once("close", () => registration.inFlight.delete(response))
 
@@ -308,28 +337,26 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 				upstreamResponse.pipe(response)
 			},
 		)
-		forwarded.once("error", () => {
+		const closeUpstream = () => {
 			agent.destroy()
 			upstream.destroy()
+		}
+		forwarded.once("error", () => {
+			closeUpstream()
 			if (response.headersSent) response.destroy()
 			else response.writeHead(502, { Connection: "close" }).end()
 		})
 		request.once("aborted", () => {
-			agent.destroy()
-			upstream.destroy()
+			closeUpstream()
 			forwarded.destroy()
 		})
-		response.once("close", () => {
-			agent.destroy()
-			upstream.destroy()
-		})
+		response.once("close", closeUpstream)
 		request.pipe(forwarded)
 		upstream.resume()
 	}
 
 	function stop(): Promise<void> {
 		if (stopPromise !== undefined) return stopPromise
-		stopping = true
 		stopController.abort()
 		registrations.clear()
 		for (const socket of clientSockets) socket.destroy()
@@ -347,12 +374,6 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 	}
 
 	return { port: address.port, register, stop }
-}
-
-function proxyConfigErrorOf(error: unknown): ProxyConfigError | undefined {
-	if (error instanceof ProxyConfigError) return error
-	if (error instanceof Error && error.cause instanceof ProxyConfigError) return error.cause
-	return undefined
 }
 
 function parseBasicCredentials(
@@ -382,16 +403,9 @@ function parseAuthority(authority: string): { host: string; port: number } | und
 	return { host, port }
 }
 
-const ERROR_REASONS: Record<number, string> = {
-	400: "Bad Request",
-	403: "Forbidden",
-	407: "Proxy Authentication Required",
-	502: "Bad Gateway",
-}
-
 function socketResponse(status: number, extraHeaders = ""): string {
 	if (status === 200) return "HTTP/1.1 200 Connection Established\r\n\r\n"
-	return `HTTP/1.1 ${status} ${ERROR_REASONS[status]}\r\n${extraHeaders}Connection: close\r\nContent-Length: 0\r\n\r\n`
+	return `HTTP/1.1 ${status} ${http.STATUS_CODES[status]}\r\n${extraHeaders}Connection: close\r\nContent-Length: 0\r\n\r\n`
 }
 
 const HOP_BY_HOP_HEADERS = new Set([

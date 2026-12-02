@@ -54,8 +54,10 @@ export function checkHostname(hostname: string, policy: EgressPolicy): AddressVe
 
 // Metadata services hand out instance credentials, so the private-network opt-in must never
 // reach them. Compared in canonical form so that every encoding of the address matches.
+// AWS IPv6 IMDS, Alibaba Cloud, and Azure WireServer (a public-range address that only
+// answers inside Azure VMs, so the range checks below would allow it).
 const CLOUD_METADATA_ADDRESSES: ReadonlySet<string> = new Set(
-	["fd00:ec2::254", "100.100.100.200"].map((address) => ipaddr.parse(address).toNormalizedString()),
+	["fd00:ec2::254", "100.100.100.200", "168.63.129.16"].map((address) => ipaddr.parse(address).toNormalizedString()),
 )
 
 // RFC 8215 local-use prefix. Its IPv4 position varies, so it is blocked as a whole.

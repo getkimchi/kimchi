@@ -2,8 +2,8 @@
 
 `web_fetch` only reaches public internet addresses by default. It does not
 reach loopback, private networks, link-local addresses or cloud metadata
-services. One setting lets the user allow private networks. Link-local and
-cloud metadata addresses stay blocked even then.
+services. One setting lets the user allow private networks. Link-local,
+cloud metadata and NAT64 local-use addresses stay blocked even then.
 
 The code lives in `src/extensions/web-fetch/egress/`. Every outbound
 connection of `web_fetch` goes through `dial()` in `egress/dialer.ts`. Both the
@@ -27,7 +27,7 @@ examples. Policy, dialer and parity tests all run against that table.
 | Internal hostnames | `*.internal` | blocked | allowed | `internal hostname` |
 | Link-local | `169.254.169.254`, `fe80::1` | blocked | **blocked** | `link-local / cloud metadata` |
 | Cloud metadata hostname | `metadata.google.internal` | blocked | **blocked** | `cloud metadata` |
-| Cloud metadata address | `fd00:ec2::254`, `100.100.100.200` | blocked | **blocked** | `cloud metadata` |
+| Cloud metadata address | `fd00:ec2::254`, `100.100.100.200`, `168.63.129.16` | blocked | **blocked** | `cloud metadata` |
 | Unspecified | `0.0.0.0`, `0`, `::` | blocked | blocked | `unspecified address` |
 | Multicast, broadcast | `224.0.0.1`, `255.255.255.255` | blocked | blocked | `multicast`, `broadcast` |
 | Reserved and special purpose | `198.18.0.1`, `192.0.0.1`, `fec0::1`, `2001::1`, `100::1`, IPv6 outside `2000::/3` | blocked | blocked | `reserved address` |
@@ -79,9 +79,11 @@ addresses (`fc00::/7`), and the `localhost`, `*.localhost`, `*.local` and
 What it never unlocks: link-local (`169.254.0.0/16`, `fe80::/10`, and their
 IPv4-mapped, NAT64 and 6to4 forms), the NAT64 local-use prefix
 `64:ff9b:1::/48`, `metadata.google.internal`, the AWS IPv6 metadata address
-`fd00:ec2::254`, and the Alibaba Cloud metadata address `100.100.100.200`.
-The last two count in every encoding, including IPv4-mapped, NAT64 and 6to4
-forms. On a cloud VM or a CI runner these addresses lead to the
+`fd00:ec2::254`, the Alibaba Cloud metadata address `100.100.100.200`, and the
+Azure WireServer address `168.63.129.16`. The last three count in every
+encoding, including IPv4-mapped, NAT64 and 6to4 forms. `168.63.129.16` is in a
+public range, but it only answers inside Azure VMs, so it is blocked by
+default too. On a cloud VM or a CI runner these addresses lead to the
 instance metadata service. A user who only wants a local dev server must not
 open that service too.
 Unspecified, multicast, broadcast and reserved addresses also stay blocked,
@@ -103,10 +105,12 @@ the opt-in was on is not served from the cache after it is turned off.
 
 ## Block messages
 
-A blocked fetch returns a tool error. The model and the user see the same
-text. The hint names the command for the user, and tells the model not to run
-it. A fetched page could try to make the model lower the policy. When the
-opt-in would help:
+A blocked fetch returns a normal tool result whose text starts with
+`Error: `, like every other failed fetch. The result is not marked as a tool
+error. The model and the user see the same text. The TUI shows the first line
+in red under the tool call, and the full text after ctrl+o. The hint names the
+command for the user, and tells the model not to run it. A fetched page could
+try to make the model lower the policy. When the opt-in would help:
 
 ```
 Error: Blocked: "intranet.example.com" resolves to 10.0.0.5 (private network).
@@ -200,9 +204,14 @@ proxy that kimchi runs in process (`egress/proxy.ts`):
   - `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`: no WebRTC
     UDP outside the proxy.
   - `--disable-quic`: no HTTP/3 over UDP, which a proxy cannot carry.
+- Each page context also sets the proxy bypass list to `<-loopback>`
+  itself. Playwright adds this rule on its own, but it skips it when
+  `PLAYWRIGHT_DISABLE_FORCED_CHROMIUM_PROXIED_LOOPBACK` is set. Without the
+  rule, Chromium would reach loopback addresses without the proxy.
 - Service workers are blocked in each context.
 
-A unit test pins these launch options. If you remove one, the test fails.
+Unit tests pin the launch and context options. If you remove one, a test
+fails.
 
 When a request is blocked, the proxy records the block on the page's own
 registration (its proxy credentials), one entry per host. When the main
@@ -256,15 +265,21 @@ traffic](#differences-from-other-kimchi-traffic).
 
 - A value without a scheme means an HTTP proxy, like curl
   (`proxy.corp:3128` is `http://proxy.corp:3128`).
-- Only plain HTTP proxies are supported. An `https://` or `socks5://` proxy
-  URL is a config error. The error names the variable and never prints the
-  value, because the value may contain credentials. The browser path reports
-  the same config error message as the native HTTP path instead of an empty
-  502 or a generic navigation failure.
+- `http://` and `https://` proxies are supported. An `https://` proxy is
+  reached over TLS. Its certificate must match the proxy host name and be
+  signed by a CA in the runtime's built-in list. To trust a company CA, set
+  `NODE_EXTRA_CA_CERTS` to its PEM file.
+- Any other scheme, such as `socks5://`, is a config error. A certificate or
+  TLS protocol failure with an `https://` proxy is a config error too. A
+  reset or a closed connection is a network error and is retried.
+- A config error names the variable and never prints the value, because the
+  value may contain credentials. It is not retried. The browser path reports
+  the same message as the native HTTP path instead of an empty 502 or a
+  generic navigation failure.
 - Credentials in the URL (`http://user:pass@proxy:3128`) are sent as
   `Proxy-Authorization: Basic`. Special characters in them must be
   percent-encoded.
-- The proxy port defaults to 80.
+- The proxy port defaults to 80 for `http://` and 443 for `https://`.
 
 When a proxy applies to the target, `dial()`:
 
@@ -272,10 +287,12 @@ When a proxy applies to the target, `dial()`:
 2. Tries to resolve the name locally. If local DNS answers, every answer is
    checked, and any blocked answer blocks the fetch.
 3. If local DNS fails, the fetch goes on with only the hostname rules. This
-   supports networks where only the proxy can resolve names.
-4. Connects to the proxy. https targets use a `CONNECT` tunnel. http targets
-   use an absolute-form request, because many proxies (Squid by default)
-   refuse `CONNECT` to ports other than 443.
+   supports networks where only the proxy can resolve names. The result
+   then names each such host in a warning line (see below).
+4. Connects to the proxy, over TLS for an `https://` proxy. https targets
+   use a `CONNECT` tunnel. http targets use an absolute-form request,
+   because many proxies (Squid by default) refuse `CONNECT` to ports other
+   than 443.
 
 Limits of this mode:
 
@@ -292,6 +309,20 @@ Local DNS failure does not block the fetch. Failing closed would break
 networks where only the proxy can resolve names. It would also not close
 the gap above, because the proxy resolves the name again even when local
 DNS answers.
+
+So that this case is visible, a successful fetch that reached such a host
+gets a warning line in its metadata header:
+
+```
+Warning: The address of intranet.corp was not checked. Local DNS could not resolve it, so the upstream proxy resolved it.
+```
+
+The line covers every host of the fetch: redirect hops on the HTTP path, and
+on the browser path every request of the page, subresources included. It
+names up to three hosts and counts the rest. The TUI shows the line under
+the tool call, so the user sees it without ctrl+o. The TUI reads it only from
+the metadata header, so a page body cannot fake it. The browser path records
+at most 256 such hosts per page, like blocks.
 
 Use `NO_PROXY` for targets that should be dialed directly. Direct targets get
 the full check and DNS pinning.
@@ -324,15 +355,21 @@ under Bun. The variable names are the same, but two rules differ:
 - `web_fetch` accepts CIDR entries in `NO_PROXY`. undici does not. Under
   Node, with `NO_PROXY=10.0.0.0/8`, a `web_fetch` to `10.1.2.3` connects
   directly while other traffic to that address uses the proxy.
-- `web_fetch` supports only `http://` proxy URLs. With an `https://` or
+- `web_fetch` supports only `http://` and `https://` proxy URLs. With a
   `socks5://` proxy, other traffic may work while `web_fetch` fails with a
   config error that names the variable.
 
 ## ACP
 
-There is no new ACP notification, ext method or capability. An ACP client
-sees a blocked fetch as a normal failed `web_fetch` tool call. Only the
-error text is new. A client that opts into nothing sees no other change.
+There is no new ACP notification, ext method or capability. A failed
+`web_fetch` result is not marked as a tool error, so an ACP client gets the
+tool call with status `completed` and the `Error: ...` text as its content.
+That was already true before this guard. The red first line is TUI-only.
+
+What a client that opts into nothing sees change: the text of a blocked
+`web_fetch` result, and a warning line in the metadata header when an
+upstream proxy reached a host without an address check. Nothing changes
+between turns or on replay.
 
 ## Tests
 
@@ -340,14 +377,29 @@ error text is new. A client that opts into nothing sees no other change.
   opt-in.
 - `egress/dialer.test.ts`: the same table through the real dialer, DNS
   pinning, mixed DNS answers, the IPv4/IPv6 connection race, and upstream
-  proxy cases.
+  proxy cases, including the marker for an unchecked address.
 - `egress/http-client.test.ts`: redirects to blocked targets, with a check
-  that the internal test server gets zero requests.
-- `egress/proxy.test.ts` and `browser-pool.test.ts`: proxy credentials,
-  blocked `CONNECT` and absolute-form requests, per-page block recording,
-  and the pinned launch flags.
+  that the internal test server gets zero requests. Also https to an IP
+  address, unchecked hosts across redirect hops, and bodies that are cut
+  short.
+- `egress/proxy.test.ts`: proxy credentials, blocked `CONNECT` and
+  absolute-form requests, per-page recording of blocks, proxy config errors
+  and unchecked hosts, a client that leaves during the dial, and an upstream
+  FIN or RST after a short body.
+- `browser-pool.test.ts`: the pinned launch flags and context options, and
+  the idle timer while pages are open.
+- `page-fetcher.test.ts`, `execute-handler.test.ts` and
+  `tool-rendering.test.ts`: block and proxy error messages, the unchecked
+  address warning line, and the red error line in the TUI.
+- `integration.test.ts`: the browser path with a real Chromium, including
+  subresources, script navigations and
+  `PLAYWRIGHT_DISABLE_FORCED_CHROMIUM_PROXIED_LOOPBACK`. It skips when no
+  Playwright browser is installed.
+- `src/config.test.ts` and `src/commands/config.test.ts`: the global-only
+  setting and the warning about a project config key.
 - `src/http/proxy-env.test.ts`: proxy variable and `NO_PROXY` parsing,
   including `*.example.com` and `*:port` entries.
 - `tests/e2e/tui/web-fetch-egress.test.ts`: the guard in the built binary.
   A blocked loopback fetch, a redirect to `0.0.0.0` that stays blocked with
-  the opt-in, and a loopback fetch that works after the opt-in.
+  the opt-in, a loopback fetch that works after the opt-in, and the unchecked
+  address warning behind an upstream proxy.

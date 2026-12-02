@@ -155,7 +155,13 @@ test("web_fetch reaches a loopback address after the global opt-in", async ({ te
 							},
 						],
 					},
-					{ stream: ["Loopback opt-in check complete."] },
+					// Reserved for the request that carries the fetched page, so this text on screen
+					// proves the tool result reached the model.
+					{
+						match: (request) => JSON.stringify(request.body).includes(PAGE_TEXT),
+						stream: ["The fetched page text arrived."],
+					},
+					{ stream: ["The fetched page text is missing."] },
 				],
 				seedHome: (homeDir) => {
 					const configPath = join(homeDir, ".config", "kimchi", "config.json")
@@ -166,14 +172,65 @@ test("web_fetch reaches a loopback address after the global opt-in", async ({ te
 			},
 			async (_fixture, trace) => {
 				terminal.submit("Check the loopback opt-in")
-				await waitForText(terminal, "Loopback opt-in check complete.", { timeoutMs: STREAM_TIMEOUT_MS })
+				await waitForText(terminal, "The fetched page text arrived.", { timeoutMs: STREAM_TIMEOUT_MS })
 
 				expect(server.requests.length).toBeGreaterThanOrEqual(1)
-				expect(fullText(terminal)).not.toContain("Blocked:")
+				const screen = fullText(terminal)
+				expect(screen).not.toContain("Blocked:")
+				expect(screen).not.toContain("Error:")
+				expect(screen).not.toContain("The fetched page text is missing.")
 				trace.step("global opt-in allowed the loopback fetch")
 			},
 		)
 	} finally {
 		await server.close()
+	}
+})
+
+test("web_fetch warns when an upstream proxy reached a name that local DNS cannot resolve", async ({ terminal }) => {
+	// A forward proxy that answers every absolute-form request itself, like a corporate proxy
+	// that can resolve internal names. ".invalid" never resolves locally (RFC 6761).
+	const proxy = await startCountingServer()
+	const unchecked = "Warning: The address of corp-only.invalid was not checked."
+	try {
+		await runKimchiSession(
+			terminal,
+			{
+				artifactName: "web-fetch-egress-unchecked-proxy",
+				env: { HTTP_PROXY: proxy.url, NO_PROXY: "127.0.0.1,localhost" },
+				responses: [
+					{
+						stream: ["Fetching through the proxy."],
+						toolCalls: [
+							{
+								id: "call_unchecked_proxy",
+								function: {
+									name: "web_fetch",
+									arguments: JSON.stringify({ url: "http://corp-only.invalid/", format: "text" }),
+								},
+							},
+						],
+					},
+					{
+						match: (request) => {
+							const body = JSON.stringify(request.body)
+							return body.includes(PAGE_TEXT) && body.includes(unchecked)
+						},
+						stream: ["The page and the address warning arrived."],
+					},
+					{ stream: ["The page or the address warning is missing."] },
+				],
+			},
+			async (_fixture, trace) => {
+				terminal.submit("Fetch through the proxy")
+				await waitForText(terminal, "The page and the address warning arrived.", { timeoutMs: STREAM_TIMEOUT_MS })
+
+				expect(proxy.requests).toEqual(["http://corp-only.invalid/"])
+				expect(fullText(terminal)).toContain(unchecked)
+				trace.step("the proxied fetch worked and the unchecked address is visible")
+			},
+		)
+	} finally {
+		await proxy.close()
 	}
 })

@@ -9,7 +9,7 @@ export function hostPort(url: URL): { host: string; port: number } {
 	return { host, port }
 }
 
-export interface RequestTarget {
+interface RequestTarget {
 	/** Origin form, or absolute form when the socket reaches a forward proxy. */
 	path: string
 	/** Host header value. URL.host already leaves out a default port. */

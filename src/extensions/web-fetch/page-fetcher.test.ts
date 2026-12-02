@@ -69,6 +69,25 @@ describe("fetchPage — native fetch fallback", () => {
 			expect(result.isHTML).toBe(true)
 		})
 
+		it("passes on hosts the HTTP client reached without an address check", async () => {
+			httpGetMock.mockResolvedValue({
+				...mockResponse("<h1>Hello</h1>", { url: "http://corp.test/" }),
+				uncheckedHosts: ["corp.test"],
+			})
+
+			const result = await fetchPage("http://corp.test/", { policy: PUBLIC_ONLY })
+
+			expect(result.uncheckedHosts).toEqual(["corp.test"])
+		})
+
+		it("leaves out unchecked hosts when the HTTP client reports none", async () => {
+			httpGetMock.mockResolvedValue(mockResponse("<h1>Hello</h1>", { url: "https://example.com/" }))
+
+			const result = await fetchPage("https://example.com/", { policy: PUBLIC_ONLY })
+
+			expect(result).not.toHaveProperty("uncheckedHosts")
+		})
+
 		it("returns final URL after redirect", async () => {
 			httpGetMock.mockResolvedValue(mockResponse("<p>Redirected</p>", { url: "https://example.com/final" }))
 
@@ -500,6 +519,8 @@ describe("fetchPage — Playwright path", () => {
 		blocks?: EgressBlock[]
 		/** Proxy config error messages keyed by normalized host. */
 		proxyErrors?: Record<string, string>
+		/** Hosts the proxy reached without a local address check. Cleared on close, like a released registration. */
+		uncheckedHosts?: string[]
 		onGoto?: () => void
 	}) {
 		interface MockRequest {
@@ -575,11 +596,14 @@ describe("fetchPage — Playwright path", () => {
 		}
 		const blocks = overrides.blocks ?? []
 		const proxyErrors = overrides.proxyErrors ?? {}
+		let uncheckedHosts = overrides.uncheckedHosts ?? []
 		const pooledPage = {
 			page,
 			blockFor: vi.fn((host: string) => blocks.find((block) => normalizeHost(block.host) === normalizeHost(host))),
 			proxyErrorFor: vi.fn((host: string) => proxyErrors[normalizeHost(host)]),
+			uncheckedHosts: vi.fn(() => [...uncheckedHosts]),
 			close: vi.fn().mockImplementation(async () => {
+				uncheckedHosts = []
 				await page.close()
 			}),
 		}
@@ -603,6 +627,54 @@ describe("fetchPage — Playwright path", () => {
 		expect(result.isHTML).toBe(true)
 		expect(result.fallbackWarning).toBeUndefined()
 		expect(page.close).toHaveBeenCalled()
+	})
+
+	describe("hosts reached without an address check", () => {
+		it("returns them for an HTML page", async () => {
+			mockPage({ uncheckedHosts: ["corp.test"] })
+
+			const result = await fetchPage("https://corp.test/", { policy: PUBLIC_ONLY })
+
+			expect(result.uncheckedHosts).toEqual(["corp.test"])
+		})
+
+		it("returns them for format: text", async () => {
+			mockPage({ uncheckedHosts: ["corp.test", "cdn.corp.test"] })
+
+			const result = await fetchPage("https://corp.test/", { policy: PUBLIC_ONLY, format: "text" })
+
+			expect(result.uncheckedHosts).toEqual(["corp.test", "cdn.corp.test"])
+		})
+
+		it("returns them for a non-HTML text response", async () => {
+			mockPage({
+				gotoResponse: { headers: { "content-type": "application/json" }, body: Buffer.from("{}") },
+				uncheckedHosts: ["corp.test"],
+			})
+
+			const result = await fetchPage("https://corp.test/data.json", { policy: PUBLIC_ONLY })
+
+			expect(result.uncheckedHosts).toEqual(["corp.test"])
+		})
+
+		it("returns them for an unknown non-binary content type", async () => {
+			mockPage({
+				gotoResponse: { headers: { "content-type": "application/x-custom" }, body: Buffer.from("raw") },
+				uncheckedHosts: ["corp.test"],
+			})
+
+			const result = await fetchPage("https://corp.test/raw", { policy: PUBLIC_ONLY })
+
+			expect(result.uncheckedHosts).toEqual(["corp.test"])
+		})
+
+		it("leaves the field out when every address was checked", async () => {
+			mockPage({})
+
+			const result = await fetchPage("https://example.com/", { policy: PUBLIC_ONLY })
+
+			expect(result).not.toHaveProperty("uncheckedHosts")
+		})
 	})
 
 	it("passes the caller's policy to the browser page", async () => {
@@ -766,7 +838,7 @@ describe("fetchPage — Playwright path", () => {
 	})
 
 	const PROXY_ERROR_MSG =
-		'HTTP_PROXY uses the unsupported proxy scheme "socks5://". Only plain HTTP proxies are supported. Use the form http://host:port.'
+		'HTTP_PROXY uses the unsupported proxy scheme "socks5://". Only HTTP and HTTPS proxies are supported. Use the form http://host:port or https://host:port.'
 
 	it("Playwright path: a navigation that fails with a recorded proxy error reports the proxy setting", async () => {
 		mockPage({

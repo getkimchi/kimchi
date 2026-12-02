@@ -1,7 +1,7 @@
 import http from "node:http"
 import https from "node:https"
 import net from "node:net"
-import type tls from "node:tls"
+import tls from "node:tls"
 import { TEST_TLS_CERT, TEST_TLS_KEY } from "./tls.js"
 
 export interface CountingServer {
@@ -93,7 +93,8 @@ export interface FakeUpstreamProxy {
 	close(): Promise<void>
 }
 
-export async function startFakeUpstreamProxy(): Promise<FakeUpstreamProxy> {
+/** With `tls`, the proxy speaks TLS to its clients, like an https:// proxy URL expects. */
+export async function startFakeUpstreamProxy(options: { tls?: tls.TlsOptions } = {}): Promise<FakeUpstreamProxy> {
 	const connects: string[] = []
 	const authHeaders: string[] = []
 	const forwards: ForwardedRequest[] = []
@@ -103,7 +104,7 @@ export async function startFakeUpstreamProxy(): Promise<FakeUpstreamProxy> {
 	const tunnelSockets = new Set<net.Socket>()
 	let forcedStatus: number | undefined
 
-	const server = net.createServer((socket) => {
+	const onConnection = (socket: net.Socket) => {
 		connections += 1
 		sockets.add(socket)
 		socket.on("close", () => sockets.delete(socket))
@@ -154,7 +155,8 @@ export async function startFakeUpstreamProxy(): Promise<FakeUpstreamProxy> {
 				if (leftover.length > 0) upstream.write(leftover)
 			})
 		})
-	})
+	}
+	const server = options.tls ? tls.createServer(options.tls, onConnection) : net.createServer(onConnection)
 
 	function forward(socket: net.Socket, method: string, target: string, headerLines: string[], body: Buffer): void {
 		const headers: Record<string, string> = {}

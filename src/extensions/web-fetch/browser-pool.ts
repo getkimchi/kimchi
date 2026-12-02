@@ -27,6 +27,8 @@ export interface PooledPage {
 	blockFor(host: string): EgressBlock | undefined
 	/** A sanitized upstream proxy config error this page hit for the host. */
 	proxyErrorFor(host: string): string | undefined
+	/** Hosts this page reached through an upstream proxy without a local address check. */
+	uncheckedHosts(): string[]
 	close(): Promise<void>
 }
 
@@ -114,7 +116,7 @@ export class BrowserPool {
 			return this.active.pooled
 		}
 
-		// Previous browser crashed or was closed — clean up its proxy too.
+		// The previous browser crashed or was closed. Clean up its proxy too.
 		if (this.active) await this.closeBrowser()
 
 		// Concurrent callers share one proxy and launch: awaiting launch() twice
@@ -244,7 +246,7 @@ export class BrowserPool {
 		try {
 			await active.browser.close()
 		} catch {
-			// Already closed or crashed — ignore.
+			// Already closed or crashed, so there is nothing to do.
 		}
 		await active.stopProxy().catch(() => {})
 	}
@@ -257,9 +259,10 @@ function createPooledBrowser(browser: Browser, proxy: EgressProxy, pages: PageTr
 			pages.opened()
 			let released = false
 			// close(), the context "close" event and the error paths can all fire for one page.
-			const pageClosed = () => {
+			const releasePage = () => {
 				if (released) return
 				released = true
+				registration.release()
 				pages.closed()
 			}
 			let context: BrowserContext
@@ -268,20 +271,19 @@ function createPooledBrowser(browser: Browser, proxy: EgressProxy, pages: PageTr
 					serviceWorkers: "block",
 					proxy: {
 						server: proxyServer(proxy),
+						// Explicit, because Playwright drops its own "<-loopback>" when
+						// PLAYWRIGHT_DISABLE_FORCED_CHROMIUM_PROXIED_LOOPBACK is set.
+						bypass: "<-loopback>",
 						username: registration.username,
 						password: registration.password,
 					},
 				})
 			} catch (error) {
-				registration.release()
-				pageClosed()
+				releasePage()
 				throw error
 			}
 			// Covers a context closed by a browser crash too, not only by close().
-			context.once("close", () => {
-				registration.release()
-				pageClosed()
-			})
+			context.once("close", releasePage)
 			try {
 				const page = await context.newPage()
 				let closePromise: Promise<void> | null = null
@@ -289,20 +291,17 @@ function createPooledBrowser(browser: Browser, proxy: EgressProxy, pages: PageTr
 					page,
 					blockFor: (host) => registration.blockFor(host),
 					proxyErrorFor: (host) => registration.proxyErrorFor(host),
+					uncheckedHosts: () => registration.uncheckedHosts(),
 					close() {
 						if (!closePromise) {
-							closePromise = context.close().finally(() => {
-								registration.release()
-								pageClosed()
-							})
+							closePromise = context.close().finally(releasePage)
 						}
 						return closePromise
 					},
 				}
 			} catch (error) {
 				await context.close().catch(() => {})
-				registration.release()
-				pageClosed()
+				releasePage()
 				throw error
 			}
 		},
