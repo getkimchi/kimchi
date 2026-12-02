@@ -29,13 +29,14 @@ export function factoryRuns(now = new Date()): Detail[] {
 			status_enum: `FACTORY_RUN_STATUS_${status.toUpperCase().replaceAll("-", "_")}`,
 			update_time: ago(minutes),
 			work_stages: work,
+			stage_progress: progress,
 			attempts: progress.filter((p) => visited.includes(p.stage)).map((p) => ({ ...p, attempt: 1 })),
 			history: [{ kind: "admitted", sentence: "Run admitted.", occur_time: ago(minutes + 4) }],
 			need: "",
 			allowed_actions: [],
 		}
 	}
-	const waiting = run(7, "Tighten the release checklist", work[3], "waiting-for-person", 3)
+	const waiting = run(7, "Tighten the release checklist", work[3], "waiting-for-approval", 3)
 	waiting.pending_approval = {
 		id: "test-visit",
 		stage: waiting.stage,
@@ -70,7 +71,7 @@ export function factoryRuns(now = new Date()): Detail[] {
 	failed.allowed_actions = [{ action: "restart" }]
 	const parent = run(4, "Refresh the sample palette", "", "failed", 26)
 	parent.stop = { stage: "", reason: "Run could not start." }
-	const restarted = run(8, parent.title ?? "", work[3], "waiting-for-person", 9)
+	const restarted = run(8, parent.title ?? "", work[3], "waiting-for-approval", 9)
 	parent.successor_run_id = restarted.id
 	restarted.task = parent.task
 	restarted.restart_of_run_id = parent.id
@@ -87,15 +88,7 @@ export function factoryRuns(now = new Date()): Detail[] {
 		},
 	}
 	restarted.allowed_actions = waiting.allowed_actions
-	const ended = run(
-		2,
-		"Update the approval checklist",
-		"handoff",
-		"ended-needing-a-person",
-		16,
-		work[3],
-		"waiting-for-person",
-	)
+	const ended = run(2, "Update the approval checklist", "handoff", "needs-human", 16, work[3])
 	ended.stop = {
 		stage: work[3],
 		attempt: 1,
@@ -116,5 +109,6 @@ export function factoryRuns(now = new Date()): Detail[] {
 		pull_request: { uri: "https://example.test/requests/1" },
 	})
 	const running = run(3, "Build the navigation index", "build", "running", 0)
-	return [waiting, restarted, ended, failed, parent, running, succeeded]
+	const queued = run(6, "Prepare the sample report", "", "queued", 2)
+	return [waiting, restarted, ended, failed, parent, running, queued, succeeded]
 }

@@ -34,6 +34,7 @@ const detail = run.extend({
 	request_uri: line.optional(),
 	head_sha: line.optional(),
 	work_stages: z.array(line).optional(),
+	stage_progress: z.array(attempt.pick({ stage: true, state: true, state_enum: true })).optional(),
 	allowed_actions: z.array(z.object({ action: z.string(), next_stage: line.optional() })).transform((offers) =>
 		offers.flatMap((offer) => {
 			const known = action.safeParse(offer.action)

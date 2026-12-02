@@ -19,6 +19,7 @@ const selected: Detail = {
 	...row,
 	need: "Review this attempt.",
 	work_stages: ["One", "Two"],
+	stage_progress: [{ stage: row.stage, state: "awaiting-input", state_enum: "FACTORY_STAGE_STATE_AWAITING_INPUT" }],
 	allowed_actions: [{ action: "approve" }, { action: "decline", next_stage: "Plan_it" }],
 	pending_approval: { id: "visit-2", stage: row.stage },
 }

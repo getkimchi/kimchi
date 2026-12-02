@@ -13,7 +13,7 @@ import { safePanelText } from "../../components/input-panel.js"
 import { createModalChrome } from "../../components/modal-chrome.js"
 import type { Action, Detail, FactoryClient, Run } from "./client.js"
 import { runList } from "./list.js"
-import { overview, priority } from "./overview.js"
+import { overview } from "./overview.js"
 import { visitLines } from "./results.js"
 import { actions, checkLines, confirmation, historyLines, offered } from "./views.js"
 
@@ -70,7 +70,7 @@ export class FactoriesPanel {
 			const id = this.runs[this.selected]?.id
 			this.details.clear()
 			this.more = Boolean(page.next_cursor)
-			this.runs = page.runs.sort((a, b) => priority(a) - priority(b))
+			this.runs = page.runs
 			await this.select(
 				Math.max(
 					0,
@@ -130,11 +130,6 @@ export class FactoriesPanel {
 				this.notice = "This action is no longer available for the current run."
 			}
 			this.runs[this.selected] = this.detail
-			// A successor can first appear in detail. Keep the row under the cursor when its status is unchanged.
-			if (row.status_enum !== d.status_enum && priority(row) !== priority(d)) {
-				this.runs.sort((a, b) => priority(a) - priority(b))
-				this.selected = this.runs.indexOf(this.detail)
-			}
 		} catch (error) {
 			if (this.details.get(row.id) === request) this.details.delete(row.id)
 			if (version !== this.selectionVersion) return

@@ -21,6 +21,8 @@ export const attempt = z.object({
 })
 const sha = line.optional()
 const item = z.object({
+	id: line.optional(),
+	can_open: z.boolean().optional(),
 	name: line,
 	kind: line,
 	produced_time: line.optional(),
@@ -109,6 +111,7 @@ export function visitLines(visit: z.infer<typeof visitResult>) {
 		fact("Request number", i.link?.request_number)
 		fact("Merge status", i.link?.merge_status)
 		fact("Stage state", i.stage_state)
+		if (i.can_open && i.id) fact("Content ID", i.id)
 		if (i.uri) lines.push(`Link  ${i.uri}`)
 	}
 	if (!visit.items.length) lines.push("No result items were recorded.")

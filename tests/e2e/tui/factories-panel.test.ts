@@ -13,8 +13,8 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 		factory: "testOrg",
 		flow: "ship",
 		stage: "Team_PR-watch",
-		status: "waiting-for-person",
-		status_enum: "FACTORY_RUN_STATUS_WAITING_FOR_PERSON",
+		status: "waiting-for-approval",
+		status_enum: "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL",
 	}
 	await runMcpKimchiSession(
 		terminal,
@@ -48,7 +48,14 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 									...run,
 									need: "Review the proposal.",
 									history: [{ kind: "approval-requested", sentence: "Approval requested." }],
-									attempts: [{ stage: run.stage, attempt: 1, state: "waiting-for-person" }],
+									attempts: [
+										{
+											stage: run.stage,
+											attempt: 1,
+											state: run.status,
+											state_enum: "FACTORY_STAGE_STATE_WAITING_FOR_APPROVAL",
+										},
+									],
 									allowed_actions: [{ action: "approve" }, { action: "decline", next_stage: "revise" }],
 									pending_approval: {
 										id: "test-visit",
@@ -67,9 +74,9 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 								structuredContent: {
 									stage: run.stage,
 									attempt: 1,
-									state: "waiting-for-person",
+									state: "waiting-for-approval",
 									tries: 1,
-									items: [{ name: "Checks", kind: "checks", checks: { passed: 0 } }],
+									items: [{ name: "Checks", kind: "checks", can_open: true, id: "1", checks: { passed: 0 } }],
 								},
 							},
 							{ run_id: run.id, stage: run.stage, attempt: 1 },
@@ -100,7 +107,7 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 			await fixture.mcp.waitForEvent("tool_called", { where: { name: "list_runs" } })
 			await fixture.mcp.waitForEvent("tool_called", { where: { name: "get_run" } })
 			await waitForText(terminal, "Team_PR-watch", { full: false })
-			await waitForText(terminal, "● waiting-for-person", { full: false })
+			await waitForText(terminal, "● waiting-for-approval", { full: false })
 			trace.step("the selected run shows its configured stage and server status")
 			terminal.keyPress("h")
 			await waitForText(terminal, "Approval requested.", { full: false })
@@ -112,6 +119,7 @@ test("review a factory approval, cancel it and confirm a decline with a note", a
 			await waitForText(terminal, "[v] Visits", { full: false })
 			terminal.keyPress("v")
 			await waitForText(terminal, "Passed  0", { full: false })
+			await waitForText(terminal, "Content ID  1", { full: false })
 			terminal.keyEscape()
 			await waitForText(terminal, "[a] Approve", { full: false })
 			terminal.keyPress("a")

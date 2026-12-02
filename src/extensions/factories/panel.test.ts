@@ -12,8 +12,8 @@ const waiting: Detail = {
 	factory: "testOrg",
 	flow: "ship",
 	stage: "Team_PR-watch",
-	status: "waiting-for-person",
-	status_enum: "FACTORY_RUN_STATUS_WAITING_FOR_PERSON",
+	status: "waiting-for-approval",
+	status_enum: "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL",
 	need: "Review the proposed change.",
 	allowed_actions: [
 		{ action: "approve", next_stage: "merge" },
@@ -41,8 +41,8 @@ const stopped: Detail = {
 	stop: { stage: "verify", attempt: 2, reason: "Stage failed.", explanation: "I stopped after the unit check failed." },
 }
 
-function fixture(rows: Detail[] = [stopped, waiting]) {
-	const list = vi.fn(async (_cursor?: string): Promise<{ runs: Run[]; next_cursor?: string }> => ({ runs: rows }))
+function fixture(rows: Detail[] = [waiting, stopped]) {
+	const list = vi.fn(async (_cursor?: string): Promise<{ runs: Run[]; next_cursor?: string }> => ({ runs: [...rows] }))
 	const get = vi.fn(async (id: string, _visitOffset?: number) => {
 		const row = rows.find((r) => r.id === id)
 		if (!row) throw new Error("Run not found")
@@ -97,7 +97,12 @@ it("draws the configured flow solely from the selected run", async () => {
 		work_stages: ["finish", waiting.stage, "ship"],
 		attempts: [
 			{ stage: "finish", state: "done", state_enum: "FACTORY_STAGE_STATE_DONE", attempt: 1 },
-			{ stage: waiting.stage, state: waiting.status, state_enum: "FACTORY_STAGE_STATE_WAITING_FOR_PERSON", attempt: 1 },
+			{
+				stage: waiting.stage,
+				state: waiting.status,
+				state_enum: "FACTORY_STAGE_STATE_WAITING_FOR_APPROVAL",
+				attempt: 1,
+			},
 		],
 	})
 	await f.view.refresh()
@@ -183,7 +188,7 @@ it("shows the recorded cause and successor and only offers actions from the serv
 	expect(f.answer).not.toHaveBeenCalled()
 })
 
-it("keeps stage and status separate and sorts and colours by the enum", async () => {
+it("shows the server’s page in order and colours statuses by enum", async () => {
 	const unknown = {
 		...stopped,
 		id: "new",
@@ -209,14 +214,20 @@ it("keeps stage and status separate and sorts and colours by the enum", async ()
 		...unknown,
 		id: "handoff",
 		task: "TASK-6",
-		status: "ended-needing-a-person",
-		status_enum: "FACTORY_RUN_STATUS_ENDED_NEEDING_A_PERSON",
+		status: "needs-human",
+		status_enum: "FACTORY_RUN_STATUS_NEEDS_HUMAN",
 	}
-	const f = fixture([running, unknown, succeeded, stopped, handoff, waiting])
+	const rows = [running, unknown, succeeded, stopped, handoff, waiting]
+	const f = fixture(rows)
 	await f.view.refresh()
 	expect(f.text()).toMatch(/Issue +Flow +Stage +Status/)
-	expect(f.text()).toMatch(/› TASK-1 +ship +Team_PR-watch +● waiting-for-person/)
-	expect(f.text().indexOf("TASK-1")).toBeLessThan(f.text().indexOf("TASK-2"))
+	expect(f.text()).toMatch(/› TASK-4 +ship +review +● server-word/)
+	const table = f
+		.text()
+		.split("\n")
+		.filter((line) => line.includes("● "))
+	expect(table).toHaveLength(rows.length)
+	for (const [i, row] of rows.entries()) expect(table[i]).toContain(row.task)
 	const rendered = f.view.render(95).join("\n")
 	for (const [color, status] of [
 		["dim", unknown.status],
@@ -431,14 +442,14 @@ it("reads only the requested visit summary and keeps action keys out of visit br
 	expect(f.done).not.toHaveBeenCalled()
 })
 
-it("keeps all seven issues and the complete overview visible at narrow and wide terminal sizes", async () => {
+it("keeps all fixture runs and the complete overview visible at narrow and wide terminal sizes", async () => {
 	const rows = factoryRuns()
 	const f = fixture(rows)
 	await f.view.refresh()
-	for (const width of [80, 110, 160]) {
+	for (const width of [80, 120, 160]) {
 		const lines = f.view.render(width).map(stripVTControlCharacters)
 		const body = lines.join("\n")
-		expect(lines.filter((l) => l.includes("TASK-") && l.includes("●"))).toHaveLength(7)
+		expect(lines.filter((l) => l.includes("TASK-") && l.includes("●"))).toHaveLength(rows.length)
 		expect(body).toContain("Updated")
 		expect(body).toContain("3 passed")
 		expect(body).toContain("Tighten the release checklist")
@@ -492,12 +503,18 @@ it("reads an older exact visit on navigation when it is outside the compact deta
 	expect(f.step.mock.calls.at(-1)).toEqual([row.id, old])
 })
 
-it("keeps arrow navigation in place when only the detail names a successor", async () => {
-	const parent = { ...stopped, id: "parent", task: "TASK-parent" }
-	const f = fixture([parent, stopped])
-	f.get.mockResolvedValueOnce({ ...parent, successor_run_id: "child", allowed_actions: [] })
+it("keeps a row in place when a fresh detail reports a new status and successor", async () => {
+	const parent = { ...waiting, id: "parent", task: "TASK-parent" }
+	const f = fixture([parent, waiting])
+	f.get.mockResolvedValueOnce({
+		...stopped,
+		id: parent.id,
+		task: parent.task,
+		successor_run_id: "child",
+		allowed_actions: [],
+	})
 	await f.view.refresh()
 	expect(f.text()).toContain("Restarted as TASK-parent")
 	f.view.handleInput("j")
-	await vi.waitFor(() => expect(f.text()).toContain(`› ${stopped.task}`))
+	await vi.waitFor(() => expect(f.text()).toContain(`› ${waiting.task}`))
 })

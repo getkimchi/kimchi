@@ -12,12 +12,21 @@ If **MCP apps** is off, enable it in `/resources` and restart Kimchi. If only th
 
 ## Use the panel
 
-On its first page the list puts approvals, runs needing a person and failures first. **Stage** keeps the flow’s configured name. **Status** shows the server’s enum in lowercase with hyphens, including unfamiliar values.
+The server orders one page by attention, with open approvals first. **Stage** keeps the flow’s configured name. **Status** shows the server’s enum in lowercase with hyphens, including unfamiliar values.
 
-- Select with ↑/↓ or j/k. The list shows when each run changed. The selected run shows its title, what needs attention and one dot per stage. The ring marks the current stage. Unvisited outcomes stay hidden. When the pinned flow is unavailable, the strip shows recorded visits. **Ctrl+R** refreshes one page and its cached details. A failed refresh leaves the previous list visible.
-- **h** shows the five newest history entries. **c** opens individual checks. **v** opens a visit summary, starting at the recorded stop. Use **←/→** to switch visits, **PgUp/PgDn** to scroll a long view and **Esc** to return. Visit summaries contain facts. Item contents require an explicit request.
-- **a** opens approval, **d** decline and **r** restart when the server offers them. Each opens with a fresh read. Check the approval subject or restart effect. For decline and restart, **e** edits an optional note and **Enter** keeps it for review. A next-stage hint applies only with an empty note. **y** sends once after the confirmation has been displayed. **n** or **Esc** cancels.
-- A replayed answer is marked already recorded. The receipt shows the recorded decision, person, time and returned note, or the successor run ID. Restart starts a new run from the beginning and preserves the original. The panel displays refusals and refreshes the selected run after a reply. **Esc** can close the list while a confirmed request is in flight.
+Select with **↑/↓** or **j/k**. Below the list, the selected run shows its title, what needs attention and one dot per stage. The ring marks the current stage, even when it has no recorded visit. Unvisited outcomes stay hidden. When the pinned flow is unavailable, the strip shows recorded visits. **Ctrl+R** refreshes the page and its cached details. A failed refresh leaves the previous list visible.
+
+![Run list with a pending approval selected, its request, commit and three passing checks](../assets/factories/panel-waiting.png)
+
+A stopped run shows the cause and any explanation from its author. **h** shows the five newest history entries, **c** opens individual checks and **v** opens a visit summary. **←/→** switches visits, **PgUp/PgDn** scrolls and **Esc** returns. An item with readable content shows a **Content ID**. Ask for that item to read an excerpt.
+
+![A failed run at 80 columns, with the originating visit and author’s explanation below the list](../assets/factories/panel-failed.png)
+
+When offered, **a** opens approval, **d** decline and **r** restart. Each confirmation reads the run again. For decline and restart, **e** edits an optional note and **Enter** keeps it for review. A next-stage hint applies only with an empty note. **y** sends once after the confirmation has been displayed. **n** or **Esc** cancels.
+
+![Approval confirmation with the reviewed request, commit, checks and cancel key](../assets/factories/panel-confirmation.png)
+
+The receipt shows the recorded decision, person, time and returned note, or the successor run ID. A replayed answer is marked already recorded. Restart starts a new run from the beginning and preserves the original. The panel displays refusals and refreshes the selected run after a reply. **Esc** can close the list while a confirmed request is in flight.
 
 ## How it works
 

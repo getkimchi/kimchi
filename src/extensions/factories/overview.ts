@@ -3,11 +3,11 @@ import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works
 import type { Detail, Run } from "./client.js"
 import { shortId } from "./results.js"
 
-type Group = { color: ThemeColor; priority?: number; waiting?: boolean }
+type Group = { color: ThemeColor; attention?: boolean; waiting?: boolean }
 const groups: Record<string, Group> = {
-	FACTORY_RUN_STATUS_WAITING_FOR_PERSON: { color: "error", priority: 0, waiting: true },
-	FACTORY_RUN_STATUS_ENDED_NEEDING_A_PERSON: { color: "error", priority: 1 },
-	FACTORY_RUN_STATUS_FAILED: { color: "error", priority: 2 },
+	FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL: { color: "error", attention: true, waiting: true },
+	FACTORY_RUN_STATUS_NEEDS_HUMAN: { color: "error", attention: true },
+	FACTORY_RUN_STATUS_FAILED: { color: "error", attention: true },
 	FACTORY_RUN_STATUS_RUNNING: { color: "warning" },
 	FACTORY_RUN_STATUS_SUCCEEDED: { color: "success" },
 }
@@ -15,20 +15,17 @@ export function group(run: Run): Group {
 	return Object.hasOwn(groups, run.status_enum) ? groups[run.status_enum] : { color: "dim" }
 }
 
-export function priority(run: Run) {
-	return run.successor_run_id ? 3 : (group(run).priority ?? 3)
-}
-
 export function statusCell(theme: Theme, run: Run) {
 	return `${theme.fg(group(run).color, "●")} ${run.status}`
 }
 
-function stageColor(code: string) {
+function stageColor(code: string | undefined) {
 	switch (code) {
 		case "FACTORY_STAGE_STATE_RUNNING":
 			return "warning"
 		case "FACTORY_STAGE_STATE_FAILED":
-		case "FACTORY_STAGE_STATE_WAITING_FOR_PERSON":
+		case "FACTORY_STAGE_STATE_WAITING_FOR_APPROVAL":
+		case "FACTORY_STAGE_STATE_NEEDS_HUMAN":
 			return "error"
 		case "FACTORY_STAGE_STATE_DONE":
 			return "success"
@@ -42,11 +39,12 @@ function flowLine(theme: Theme, d: Detail, width: number) {
 	if (!d.stage && !visits.size) return ""
 	const stages = new Set([...(d.work_stages ?? []), ...visits.keys()])
 	if (d.stage) stages.add(d.stage)
-	const dots = Array.from(stages, (stage) => {
+	const progress = d.stage_progress?.length
+		? d.stage_progress.filter((s) => stages.has(s.stage))
+		: Array.from(stages, (stage) => ({ stage, state_enum: visits.get(stage)?.state_enum }))
+	const dots = progress.map(({ stage, state_enum }) => {
 		const current = stage === d.stage
-		const visit = visits.get(stage)
-		const color = visit?.state_enum ? stageColor(visit.state_enum) : current ? group(d).color : "dim"
-		return theme.fg(color, current ? "◉" : visit ? "●" : "○")
+		return theme.fg(stageColor(state_enum), current ? "◉" : visits.has(stage) ? "●" : "○")
 	})
 	const name = d.stage
 	const room = Math.max(1, width - visibleWidth(name) - 10)
@@ -73,7 +71,7 @@ function twoLines(text: string, width: number) {
 export function evidence(theme: Theme, d: Detail) {
 	const p = d.pending_approval
 	const situation: string[] = []
-	if (group(d).priority !== undefined) {
+	if (group(d).attention) {
 		if (p) situation.push(d.need || `Review the request at ${p.stage}.`)
 		else if (d.stop) {
 			const s = d.stop
