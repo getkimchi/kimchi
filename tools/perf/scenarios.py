@@ -617,6 +617,7 @@ def finalize_cold_result(res):
     """Reduce cold echo samples and reject an unmeasured or disengaged pass."""
     lat = sorted(res.get("keylat_ms") or [])
     res.update(keylat_summary(lat))
+    res["ok"] = False
     if res.get("echo_timeout"):
         res["error"] = "keystroke echo timed out"
     elif not lat:
@@ -625,6 +626,7 @@ def finalize_cold_result(res):
         res["error"] = "cold first pass did not reach snapshot upload"
     else:
         res["ok"] = True
+        res.pop("error", None)
     return res
 
 
@@ -945,6 +947,15 @@ def cold_result_failures():
             failures.append(f"cold: {name} finalization changed the raw echo samples")
         if timed_out and result.get("keylat_max_ms") != 5000.0:
             failures.append("cold: echo timeout did not retain its 5000ms lower bound")
+    stale_ok = finalize_cold_result({"keylat_ms": [4.0, 5000.0], "keylat_slow": [], "upload_attempts": 1,
+                                     "first_upload_s": 6.0, "echo_timeout": True, "ok": True})
+    if stale_ok.get("ok") or stale_ok.get("error") != "keystroke echo timed out":
+        failures.append("cold: finalization kept a stale ok on a failed rep")
+    stale_error = finalize_cold_result({"keylat_ms": [4.0], "keylat_slow": [], "upload_attempts": 1,
+                                        "first_upload_s": 6.0, "echo_timeout": False, "ok": False,
+                                        "error": "stale"})
+    if not stale_error.get("ok") or "error" in stale_error:
+        failures.append("cold: finalization kept a stale error on a passing rep")
     return failures
 
 
