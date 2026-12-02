@@ -39,7 +39,9 @@ function redactUrlQueries(text: string): string {
 async function verifyNativeLauncherArtifact(artifact: string, browser: string, output: string): Promise<void> {
 	const script = `
 		import { pathToFileURL } from "node:url"
-		import crossSpawn from "cross-spawn"
+		import { createRequire } from "node:module"
+		import { realpathSync } from "node:fs"
+		const crossSpawn = createRequire(realpathSync(process.env.TEST_LAUNCHER_MODULE))("cross-spawn")
 		const { openUrl } = await import(pathToFileURL(process.env.TEST_LAUNCHER_MODULE).href)
 		const controller = new AbortController()
 		// A bare eval driver must stay alive while the launcher and its timer are unref'd.
