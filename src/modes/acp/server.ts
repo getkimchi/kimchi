@@ -255,7 +255,7 @@ import { handleSetSessionTitle } from "./ext-methods/set-session-title.js"
 import { SsoFlowManager, type SsoFlowManagerDeps, ssoError } from "./ext-methods/sso.js"
 import { handleSsoCredential } from "./ext-methods/sso-credential.js"
 import { handleSteering } from "./ext-methods/steering.js"
-import { withHarnessMessageSource } from "./message-origin.js"
+import { addHarnessMessageSource } from "./message-origin.js"
 import { type ModelAttribution, modelAttributionFrom, modelMetaFor, spreadModelMeta } from "./model-attribution.js"
 import {
 	buildModelThinkingMeta,
@@ -3641,16 +3641,14 @@ export class KimchiAcpAgent {
 	}
 
 	private send(params: SessionNotification): void {
-		// The single emission boundary covers live root queue chunks and every
-		// replay path. Directed subagent messages are marked by their builder,
-		// which also has the empty-upsert's full text available.
+		// Cover root queue chunks and all user-message replay paths here.
+		// Directed subagent messages are marked by their builder.
 		if (params.update.sessionUpdate === "user_message_chunk" && params.update.content.type === "text") {
-			const update = withHarnessMessageSource(
+			addHarnessMessageSource(
 				params.update,
 				params.update.content.text,
 				getClientOptedIntoMessageOrigins(this.clientCapabilities),
 			)
-			if (update !== params.update) params = { ...params, update }
 		}
 		// Fire-and-forget is safe here because the ACP SDK chains every outbound
 		// message onto a shared writeQueue Promise (see @agentclientprotocol/sdk

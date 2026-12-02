@@ -1,17 +1,15 @@
 import type { SessionUpdate } from "@agentclientprotocol/sdk/unstable"
 import { isHarnessSteer } from "../../extensions/steer-marker.js"
-import { kimchiDevMetaOf } from "./capabilities.js"
+import { CAPABILITIES_KEY } from "./capabilities.js"
 
-/** Attach harness provenance without changing the message content or legacy
- * client behavior. The caller supplies the complete message text even for an
- * empty directed-message upsert, so its chunks carry the same provenance. */
-export function withHarnessMessageSource<T extends SessionUpdate>(update: T, text: string, enabled: boolean): T {
-	if (!enabled || !isHarnessSteer(text)) return update
-	return {
-		...update,
-		_meta: {
-			...update._meta,
-			...kimchiDevMetaOf({ messageSource: "harness" }),
-		},
-	}
+const MESSAGE_SOURCE_META_KEY = "messageSource"
+
+/** Add harness provenance in place, preserving existing message metadata. */
+export function addHarnessMessageSource(update: SessionUpdate, text: string, enabled: boolean): void {
+	if (!enabled || !isHarnessSteer(text)) return
+	const meta = update._meta ?? {}
+	const namespace = (meta[CAPABILITIES_KEY] ?? {}) as Record<string, unknown>
+	namespace[MESSAGE_SOURCE_META_KEY] = "harness"
+	meta[CAPABILITIES_KEY] = namespace
+	update._meta = meta
 }

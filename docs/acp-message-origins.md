@@ -1,19 +1,16 @@
 # ACP harness-message origins
 
-ACP v1 has no native field that distinguishes harness-injected transcript
-messages from human input. Kimchi exposes that distinction through namespaced
-message metadata so clients such as Studio can hide or specially render
-automatic reminders without parsing their text.
+`messageSource` lets clients distinguish harness-injected reminders from other
+transcript messages. ACP v1 has no native field or RFD for message provenance,
+so Kimchi uses its `_meta["kimchi.dev"]` namespace.
 
-This is an own-design v1 extension with no corresponding ACP RFD. It follows
-the protocol's `_meta` extension mechanism and Kimchi's capability-gating
-rules in [ACP wire compatibility](./acp-compat.md).
+See [ACP wire compatibility](./acp-compat.md) for the opt-in rules.
 
 ## Negotiation
 
-The agent advertises `messageOrigins: true` under
-`agentCapabilities._meta["kimchi.dev"]`. A client opts in by echoing the same
-boolean during initialization:
+The agent advertises `messageOrigins: true` in
+`agentCapabilities._meta["kimchi.dev"]`. The client opts in during
+initialization:
 
 ```json
 {
@@ -27,13 +24,13 @@ boolean during initialization:
 }
 ```
 
-A client that omits the flag, sets it to `false`, or supplies a non-boolean
-value receives the legacy updates unchanged: no origin metadata is added.
+Without this exact boolean value, updates are unchanged and carry no origin
+metadata.
 
 ## Message metadata
 
-When enabled, a fully wrapped `<system-reminder>...</system-reminder>` message
-carries:
+For opted-in clients, a fully wrapped
+`<system-reminder>...</system-reminder>` message carries:
 
 ```json
 {
@@ -45,31 +42,18 @@ carries:
 }
 ```
 
-The content remains unchanged, including its reminder wrapper. Clients that
-want a clean presentation can use the marker to suppress the entire message
-or unwrap and restyle it.
+Message content is unchanged. Absence of `messageSource` means unannotated; it
+does not prove human authorship. `"harness"` is currently the only value.
 
-`messageSource` is an enum rather than a negative `userInjected: false` flag.
-Its absence means unknown or unannotated, **not** affirmative human
-authorship. Currently the only emitted value is `"harness"`; other origins may
-be added without redefining that meaning.
+## Projection paths
 
-## Surfaces and replay
+The marker covers:
 
-The marker applies consistently to:
+- subagent `session_message` upserts and `session_message_chunk` updates;
+- initial, resumed, and queued subagent messages;
+- live root `user_message_chunk` queue echoes; and
+- parent and child replayed `user_message_chunk` entries.
 
-- live and recovered subagent `session_message` upserts;
-- their `session_message_chunk` content updates, including child-only queue
-  steers and parent/child initial or resumed tasks;
-- ordinary live `user_message_chunk` queue echoes; and
-- replayed `user_message_chunk` entries in either parent or child histories.
-
-Directed-message upserts and chunks are all marked. In particular, the empty
-child upsert carries the same provenance as its following chunks, so a client
-does not need to wait for content before classifying the message.
-
-Replay preserves the same classification as live delivery. The underlying
-newline-delimited transcript is unchanged: provenance is computed when the
-recorded message is projected onto ACP. Currently that classification uses
-the existing `isHarnessSteer` full-wrapper convention, since Pi's
-`session.steer(string)` does not persist a separate structured origin field.
+Directed-message upserts and chunks all carry the marker, including empty
+child upserts. Live and replay paths use the same `isHarnessSteer` wrapper
+check. The stored transcript is unchanged.

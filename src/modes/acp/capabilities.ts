@@ -219,12 +219,8 @@ export function getClientOptedIntoSessionMessages(capabilities: ClientCapabiliti
 	return flags?.[SESSION_MESSAGES_CAPABILITY] === true && getClientOptedIntoBackgroundRuns(capabilities)
 }
 
-/**
- * Client opt-in for `_meta["kimchi.dev"].messageSource` on harness-injected
- * transcript messages. ACP v1 has no native message-origin field or RFD; this
- * is an own-design, no-spec-track extension. Non-opted clients receive the
- * existing updates unchanged.
- */
+/** Client opt-in for harness-message provenance. ACP v1 has no native field
+ * or RFD for message origins; non-opted clients receive unchanged updates. */
 export const MESSAGE_ORIGINS_CAPABILITY = "messageOrigins"
 
 export function getClientOptedIntoMessageOrigins(capabilities: ClientCapabilities | undefined): boolean {

@@ -7,7 +7,7 @@ import type {
 	ToolCallContent,
 } from "@agentclientprotocol/sdk/unstable"
 import type { AgentSession, InlineExtension } from "@earendil-works/pi-coding-agent"
-import { withHarnessMessageSource } from "./message-origin.js"
+import { addHarnessMessageSource } from "./message-origin.js"
 import { truncate } from "./utils.js"
 
 export const SUBAGENT_SESSION_CREATED_EVENT = "subagents:session_created"
@@ -304,8 +304,6 @@ function directedSubagentPromptMessages(
 		},
 	}
 	const messages = includeParentMessage ? [parentMessage, childMessage, childChunk] : [childMessage, childChunk]
-	return messages.map((message) => ({
-		...message,
-		update: withHarnessMessageSource(message.update, prompt, messageOrigins),
-	}))
+	for (const message of messages) addHarnessMessageSource(message.update, prompt, messageOrigins)
+	return messages
 }

@@ -8239,7 +8239,6 @@ describe("generated artifacts (live turns)", () => {
 			// Clients feature-detect the background-runs gate through this flag
 			// before deciding whether to opt in at initialize.
 			backgroundRuns: true,
-			// Harness-authored transcript provenance is likewise opt-in.
 			messageOrigins: true,
 		})
 	})
