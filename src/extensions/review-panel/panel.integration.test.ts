@@ -720,7 +720,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			expect(messages).toContain("offset and limit")
 			expect(messages).toContain("Execution is unavailable by design")
 			expect(messages).toContain("no per-lens execution gaps are expected")
-			expect(messages).toContain("such as an unreadable file")
+			expect(messages).toContain("read, grep, or find failures are reportable environment gaps")
 		}
 	})
 
@@ -1156,6 +1156,30 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(orchestration?.orchestrator.sessionFile).toBe(sessionFile)
 		expect(resumeDurations).toEqual([0])
 		expect((await readReviewAgentMetrics(outputDir)).filter((metric) => metric.role === "orchestrator")).toHaveLength(2)
+	})
+
+	it("converges durable results when crash recovery cannot regenerate the optional diff", async () => {
+		const { ctx } = await scriptedContext(defaultScript)
+		const initial = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		expect(initial.state.reconciliation.status).toBe("reconciled")
+		const before = readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")
+		rmSync(repo, { recursive: true, force: true })
+
+		const resumed = await wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "resume-worktrees"),
+			execute: true,
+		})
+
+		expect(resumed.findings).toHaveLength(1)
+		expect(resumed.state.scope.diff).toBeUndefined()
+		expect(resumed.state.scope.limitations).toContainEqual({
+			code: "diff_unavailable",
+			message: "The pinned diff could not be regenerated during recovery; remaining review context is still usable.",
+		})
+		expect(readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")).toBe(before)
 	})
 
 	it("resumes turn-limited lenses and follow-ups for submission-only wrap-up", async () => {

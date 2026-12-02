@@ -9,6 +9,7 @@ import { clearPermissionModeEnv, setPermissionMode } from "../permissions/mode-c
 import { unregisterSessionPermissionFlagController } from "../permissions/mode-controller-registry.js"
 import { withPrintGate } from "../print-mode.js"
 import { runReviewCommand } from "./command.js"
+import type { PreparedReviewManifest, ReviewManifest } from "./manifest.js"
 
 const temporaryDirectories: string[] = []
 const previousExitCode = process.exitCode
@@ -156,6 +157,50 @@ describe("local review print mode", () => {
 		)
 		expect(deps.resolveTarget).not.toHaveBeenCalled()
 		expect(deps.runPanel).not.toHaveBeenCalled()
+	})
+})
+
+describe("manifest review print mode", () => {
+	it("rejects mismatched manifest directories before preparation can write", async () => {
+		const root = sandbox()
+		const cliContext = join(root, "cli-context")
+		const manifestContext = join(root, "manifest-context")
+		const output = join(root, "output")
+		for (const directory of [cliContext, manifestContext, output]) mkdirSync(directory, { recursive: true })
+		const manifest: ReviewManifest = {
+			schema_version: "review-manifest/v1",
+			base_sha: "a".repeat(40),
+			head_sha: "b".repeat(40),
+			checkout_path: root,
+			context_dir: manifestContext,
+			output_dir: output,
+			deadline: new Date(Date.now() + 60_000).toISOString(),
+		}
+		const manifestPath = join(cliContext, "manifest.json")
+		writeFileSync(manifestPath, JSON.stringify(manifest))
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		Object.assign(ctx.sessionManager, { appendMessage: vi.fn() })
+		const { api } = createExtensionApi()
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		populateCliArgs(["--review", "--mode", "json", "--review-context-dir", cliContext, "--review-output-dir", output])
+		const prepareManifest = vi.fn(async (input: ReviewManifest) => {
+			writeFileSync(join(manifestContext, "diff.patch"), "unexpected write")
+			return {
+				manifest: input,
+				target: {} as PreparedReviewManifest["target"],
+				deadlineMs: Date.parse(input.deadline),
+			}
+		})
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand(`--manifest ${manifestPath}`, ctx, api, { dependencies: { prepareManifest } }),
+		)
+
+		expect(error).toHaveBeenCalledWith(expect.stringContaining("Review error [manifest_directory_mismatch]:"))
+		expect(prepareManifest).not.toHaveBeenCalled()
+		expect(existsSync(join(manifestContext, "diff.patch"))).toBe(false)
 	})
 })
 

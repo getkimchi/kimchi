@@ -1,9 +1,10 @@
+import { rm } from "node:fs/promises"
 import { resolve } from "node:path"
 import { checkReviewDirectory } from "../review-submit/directory-safety.js"
 import { resolveReviewDirectories } from "../review-submit/paths.js"
 import { localAnchors, selectAnchors } from "./anchors.js"
 import { writeReviewContextFile } from "./context-files.js"
-import { writeReviewDiff } from "./diff.js"
+import { reviewDiffLimitations, writeReviewDiff } from "./diff.js"
 import {
 	errorMessage,
 	gitBytes,
@@ -320,7 +321,17 @@ export async function resolveReviewTarget(
 			])
 			const selection = selectAnchors(local.map, options.providerAnchorMap, snapshot.dirty, baseSha, snapshot.headSha)
 			const commentableLinesPath = await writeAnchorMap(checked.path, selection.map)
-			const cleanup = async () => snapshot.cleanup()
+			const cleanup = async () => {
+				if (snapshot.dirty) {
+					try {
+						await rm(diff.path, { force: true })
+					} finally {
+						await snapshot.cleanup()
+					}
+				} else {
+					await snapshot.cleanup()
+				}
+			}
 			const scope: ResolvedReviewScope = {
 				kind: request.kind,
 				refs: {
@@ -344,7 +355,7 @@ export async function resolveReviewTarget(
 				contextDir: checked.path,
 				commentableLinesPath,
 				diff,
-				limitations: selection.limitations,
+				limitations: [...selection.limitations, ...reviewDiffLimitations(diff)],
 			}
 			return { scope, cleanup }
 		} catch (error) {

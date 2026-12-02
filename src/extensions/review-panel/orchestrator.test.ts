@@ -57,8 +57,26 @@ describe("review orchestrator tools", () => {
 		else {
 			expect(prompt).toContain("Execution is unavailable by design")
 			expect(prompt).toContain("no per-lens execution gaps are expected")
-			expect(prompt).toContain("such as an unreadable file")
+			expect(prompt).toContain("read, grep, or find failures are reportable environment gaps")
 		}
+	})
+
+	it("describes reduced or unavailable diff context without throwing", () => {
+		const target = {
+			scope: {
+				pinned: { baseSha: "base", headSha: "head" },
+				contextDir: "review-context",
+				diff: { path: "review-context/diff.patch", byteSize: 123, lineCount: 45, format: "default" },
+			},
+		} as ResolvedReviewTarget
+		expect(buildReviewOrchestratorPrompt({ target, execute: false, worktrees: [] })).toContain(
+			"Pinned complete git diff base..head with default context",
+		)
+
+		target.scope.diff = undefined
+		expect(buildReviewOrchestratorPrompt({ target, execute: false, worktrees: [], resume: true })).toContain(
+			"Pinned diff context is unavailable after a recovery error",
+		)
 	})
 })
 

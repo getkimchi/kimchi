@@ -79,17 +79,20 @@ may run relevant tests as ordinary background Bash; see
 Static prompts state that execution is unavailable by design rather than being
 an environment gap. Lenses, follow-ups, and the orchestrator therefore report no
 gap merely because shell/Git commands, tests, or reproductions are unavailable;
-they report only failures of work their read-only tools could otherwise perform,
-such as an unreadable file. The final summary separately states once that no
+they report failures of available static read, grep, or find work, including
+unreadable files. The final summary separately states once that no
 code was run and that per-lens execution gaps are not expected. Submitted gaps
 are preserved normally, without free-text filtering.
 
 All static and executing roles also receive `review-context/diff.patch` for the
-same pinned base/head comparison, with its byte size and line count. This is a
-full `git diff --function-context` artifact, including removed/replaced lines
-and Git's binary-file reports. Prompts direct agents to read large patches in
-`offset`/`limit` slices. Fresh local and manifest targets both write it before
-agents start, and wrap-up regenerates it from durable pinned identities.
+same pinned base/head comparison, with its byte size and line count. This is
+normally a full `git diff --function-context` artifact, including
+removed/replaced lines and Git's binary-file reports. If only that expanded
+form exceeds the Git output cap, a complete default-context patch is used and
+the reduced-context limitation is recorded. Prompts direct agents to read
+large patches in `offset`/`limit` slices. Fresh local and manifest targets both
+write the patch before agents start, and wrap-up attempts to regenerate it from
+durable pinned identities without blocking recovery when that is impossible.
 
 Fresh local runs write `state/trust.json` with the execution decision, basis,
 project/provenance classification, invocation kind, and pinned identity. It
@@ -166,9 +169,12 @@ or trust extras:
 Missing/additional fields, wrong types/schema, invalid deadlines, and
 subdirectory checkout paths are rejected. Kimchi canonicalizes the checkout,
 resolves both commit IDs, and verifies `base_sha` is its merge base of
-`head_sha`. The anchor map must identify the same comparison to be used as
-provider evidence; otherwise the normalized target uses local anchors and
-records the standard limitation.
+`head_sha`. Before reading provider anchors or writing `diff.patch`, Kimchi
+also validates `context_dir` with the shared directory-safety rules, rejects a
+symlink leaf or non-directory, and uses the checked canonical path. The anchor
+map must identify the same comparison to be used as provider evidence;
+otherwise the normalized target uses local anchors and records the standard
+limitation.
 
 ## Print JSON invocation
 

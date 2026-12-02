@@ -194,6 +194,7 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 		chmodSync(join(repo, "mode.sh"), 0o755)
 		write(repo, "untracked.txt", "first\nsecond\n")
 		write(repo, "ignored.txt", "not part of the review\n")
+		git(repo, "config", "diff.context", "20")
 		const before = checkoutState(repo)
 
 		const target = await resolveReviewTarget(
@@ -228,6 +229,12 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 			repo,
 			"diff",
 			"--function-context",
+			"--unified=3",
+			"--no-color",
+			"--no-ext-diff",
+			"--no-textconv",
+			"--submodule=short",
+			"--find-renames",
 			`${scope.pinned.baseSha}..${scope.pinned.headSha}`,
 			"--",
 		)
@@ -281,6 +288,7 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 		expect(() => git(repo, "cat-file", "-e", scope.pinned.headSha)).not.toThrow()
 		expectCheckoutState(repo, before)
 		expect(existsSync(join(outputDir, "findings", "spec.jsonl"))).toBe(true)
+		expect(existsSync(scope.diff.path)).toBe(false)
 	}, 30_000)
 
 	it("captures a normal edit when a staged new file was deleted from disk", async () => {
@@ -358,7 +366,11 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 			fetch: false,
 		})
 		expect(branch.scope.files).toEqual({ changed: 1, anchorable: 1, unanchorable: 0 })
+		expect(branch.scope.diff).toBeDefined()
+		if (!branch.scope.diff) throw new Error("expected pinned branch diff")
+		expect(existsSync(branch.scope.diff.path)).toBe(true)
 		await branch.cleanup()
+		expect(existsSync(branch.scope.diff.path)).toBe(true)
 	})
 
 	it("explains working-tree review before the first commit", async () => {

@@ -29,9 +29,9 @@ import { acquireReviewOperation, type ReviewOperation, registerPendingReview } f
 import { headlessEnvironmentGaps } from "./environment-gaps.js"
 import {
 	loadPreparedReviewManifest,
-	type PreparedReviewManifest,
 	prepareReviewManifestTarget,
 	REVIEW_MANIFEST_FILENAME,
+	type ReviewManifest,
 	readReviewManifest,
 } from "./manifest.js"
 import { createLocalReviewRunDirectory, reviewOwnedDirectories } from "./run-directory.js"
@@ -329,14 +329,8 @@ function assertHeadlessProtocol(): void {
 	}
 }
 
-function matchDirectories(
-	prepared: PreparedReviewManifest,
-	directories: ReturnType<typeof resolveReviewDirectories>,
-): void {
-	if (
-		directories.contextDir !== prepared.manifest.context_dir ||
-		directories.outputDir !== prepared.manifest.output_dir
-	) {
+function matchDirectories(manifest: ReviewManifest, directories: ReturnType<typeof resolveReviewDirectories>): void {
+	if (directories.contextDir !== manifest.context_dir || directories.outputDir !== manifest.output_dir) {
 		throw new ReviewTargetError(
 			"manifest_directory_mismatch",
 			"Manifest context_dir and output_dir must exactly match --review-context-dir and --review-output-dir.",
@@ -396,8 +390,8 @@ async function runHeadless(
 	const termination = startReviewPrintTermination({ deadlineMs: Date.parse(manifest.deadline), abort: () => {} })
 	const report = reporter(ctx, false, pi)
 	try {
+		matchDirectories(manifest, dirs)
 		const prepared = await deps.prepareManifest(manifest, termination.signal)
-		matchDirectories(prepared, dirs)
 		const tools = new Set(pi.getAllTools().map((tool) => tool.name))
 		for (const required of ["submit_finding", "submit_summary", "submit_reply"]) {
 			if (!tools.has(required))

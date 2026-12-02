@@ -1,7 +1,8 @@
 import { readFile, realpath } from "node:fs/promises"
 import { isAbsolute, join, resolve } from "node:path"
+import { checkReviewDirectory } from "../review-submit/directory-safety.js"
 import { localAnchors, selectAnchors } from "../review-targets/anchors.js"
-import { writeReviewDiff } from "../review-targets/diff.js"
+import { reviewDiffLimitations, writeReviewDiff } from "../review-targets/diff.js"
 import { GitCommandError, gitText, repositoryRoot, resolveCommit } from "../review-targets/git.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import { ReviewTargetError } from "../review-targets/types.js"
@@ -205,13 +206,21 @@ export async function prepareReviewManifestTarget(
 		)
 	}
 
+	const checked = await checkReviewDirectory(manifest.context_dir, { isDefault: false, create: false })
+	if (checked.kind !== "ready") {
+		throw new ReviewTargetError(
+			"unsafe_context_dir",
+			`Review context directory ${manifest.context_dir} is ${checked.kind}${checked.kind === "unsafe" ? `: ${checked.reason}` : "."}`,
+		)
+	}
+	const contextDir = checked.path
 	const [local, diff] = await Promise.all([
 		localAnchors(root, manifest.base_sha, manifest.head_sha, signal),
-		writeReviewDiff(root, manifest.context_dir, manifest.base_sha, manifest.head_sha, signal),
+		writeReviewDiff(root, contextDir, manifest.base_sha, manifest.head_sha, signal),
 	])
 	let provider: unknown
 	try {
-		provider = JSON.parse(await readFile(join(manifest.context_dir, "commentable-lines.json"), "utf8"))
+		provider = JSON.parse(await readFile(join(contextDir, "commentable-lines.json"), "utf8"))
 	} catch {
 		provider = undefined
 	}
@@ -233,15 +242,17 @@ export async function prepareReviewManifestTarget(
 			files: local.files,
 			anchorSource: anchors.source,
 			checkoutPath: root,
-			contextDir: manifest.context_dir,
-			commentableLinesPath: join(manifest.context_dir, "commentable-lines.json"),
+			contextDir,
+			commentableLinesPath: join(contextDir, "commentable-lines.json"),
 			diff,
-			limitations: anchors.limitations,
+			limitations: [...anchors.limitations, ...reviewDiffLimitations(diff)],
 		},
 		cleanup: async () => {},
 	}
 	// Durable panel identity and a later manifest must use the same canonical
 	// repository path even when the supplied absolute path traverses a symlink.
+	// Keep context_dir in its original spelling for exact CLI-flag matching; the
+	// target uses the checked canonical path and resume identity compares realpaths.
 	return { manifest: { ...manifest, checkout_path: root }, target, deadlineMs }
 }
 

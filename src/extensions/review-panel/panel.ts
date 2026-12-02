@@ -1128,7 +1128,31 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 	const store = await ReviewPanelStateStore.load(outputDir, (state) => options.onProgress?.(progressFor(state, phase)))
 	await assertReviewPanelIdentity(store.state, options.expected)
 	// Always regenerate on recovery so a missing or stale context file cannot reach resumed agents.
-	const target = await materializeReviewDiff(resumeTarget(store.state.scope), options.signal)
+	// The diff is optional on this path: durable findings and the fallback must survive checkout loss.
+	const persistedTarget = resumeTarget(store.state.scope)
+	let target = persistedTarget
+	try {
+		target = await materializeReviewDiff(persistedTarget, options.signal)
+	} catch (error) {
+		if (options.signal?.aborted) throw error
+		target = {
+			...persistedTarget,
+			scope: {
+				...persistedTarget.scope,
+				diff: undefined,
+				limitations: [
+					...persistedTarget.scope.limitations.filter(
+						(item) => item.code !== "diff_reduced_context" && item.code !== "diff_unavailable",
+					),
+					{
+						code: "diff_unavailable",
+						message:
+							"The pinned diff could not be regenerated during recovery; remaining review context is still usable.",
+					},
+				],
+			},
+		}
+	}
 	const orchestration = await ReviewOrchestrationStore.recover(outputDir, {
 		execute: options.execute === true,
 		lensesStarted: store.state.lenses.some((lens) => lens.status !== "queued"),
@@ -1148,17 +1172,7 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 	})
 	await recoverReviewWorktrees({ rootDir: options.rootDir, olderThanMs: 0, signal: options.signal })
 	const usage = new ReviewPanelUsageBuffer(options.onChildUsage, options.parentToolCallId, options.onUsageDropped)
-	const runner = await makeRunner({
-		ctx: options.ctx,
-		pi: options.pi,
-		target,
-		outputDir,
-		concurrency: 1,
-		execute: options.execute,
-		rootDir: options.rootDir,
-		signal: options.signal,
-		spawnAgent: options.spawnAgent,
-	})
+	let runner: ReviewRunner | undefined
 	try {
 		const finalReusable =
 			(store.state.reconciliation.status === "reconciled" && store.state.reconciliation.semantic !== undefined) ||
@@ -1171,6 +1185,17 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 				environmentGaps: options.environmentGaps,
 			})
 		} else {
+			runner = await makeRunner({
+				ctx: options.ctx,
+				pi: options.pi,
+				target,
+				outputDir,
+				concurrency: 1,
+				execute: options.execute,
+				rootDir: options.rootDir,
+				signal: options.signal,
+				spawnAgent: options.spawnAgent,
+			})
 			const worktree = await runner.worktrees.getWorktree("orchestrator", { kind: "orchestrator", revision: "head" })
 			await orchestration.updateOrchestration((state) => {
 				state.orchestrator.worktreePath = worktree.path
@@ -1213,7 +1238,7 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 	} finally {
 		try {
 			await store.close()
-			await cleanupWithDeadline(runner, deadline, options.signal, options.cancellationGraceMs)
+			if (runner) await cleanupWithDeadline(runner, deadline, options.signal, options.cancellationGraceMs)
 		} finally {
 			try {
 				await usage.flush({ deadline, exitMarginMs: CLEANUP_EXIT_MARGIN_MS })
