@@ -33,9 +33,7 @@ function successfulLaunch<TChildProcess>(): TChildProcess {
 }
 
 function redactUrlQueries(text: string): string {
-	return text.replace(/https?:\/\/[^\s\u001b"'`]+/gi, (uri) =>
-		uri.replace(/([?&][^&=\s]+)=[^&\s\u001b"'`]+/g, "$1=<redacted>"),
-	)
+	return text.replace(/https?:\/\/[^\s"'`]+/gi, (uri) => uri.replace(/([?&][^&=\s]+)=[^&\s"'`]+/g, "$1=<redacted>"))
 }
 
 async function verifyNativeLauncherArtifact(artifact: string, browser: string, output: string): Promise<void> {
