@@ -48,7 +48,7 @@ async function verifyNativeLauncherArtifact(artifact: string, browser: string, o
 			await openUrl({ exec: async () => { throw new Error("unexpected pi.exec") } }, process.env.TEST_LAUNCHER_URL, process.env.TEST_LAUNCHER_BROWSER, controller.signal)
 		} catch (error) {
 			const result = crossSpawn.sync(process.env.TEST_LAUNCHER_BROWSER, [process.env.TEST_LAUNCHER_URL], { encoding: "utf8", timeout: 10_000 })
-			throw new Error(error.message + "\n" + JSON.stringify({ status: result.status, stdout: result.stdout, stderr: result.stderr, error: result.error?.message }))
+			throw new Error(error.message + "\\n" + JSON.stringify({ status: result.status, stdout: result.stdout, stderr: result.stderr, error: result.error?.message }))
 		} finally {
 			clearTimeout(keepAlive)
 		}
