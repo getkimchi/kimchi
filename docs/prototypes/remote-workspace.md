@@ -49,6 +49,19 @@ cd workspace-improvements && pnpm run prototype:remote-workspace
 
 That alias is equivalent to `pnpm run dev -- --remote`. For normal Local/Remote startup without the direct browser shortcut, use `pnpm run dev` instead.
 
+## Try it in 2 minutes
+
+1. **Try a new session:** Clone and build as above, then run `./dist/bin/kimchi --plan=true`.
+   - Choose **On this computer** for a local session or **In a Remote Workspace** for the prototype flow.
+   - If you choose Remote, either select an existing workspace or choose **+ Create new Remote Workspace**.
+   - Creation asks for a template, then a workspace name (the current folder name is prefilled).
+   - When Kimchi opens, look for the cloud antenna and **`☁ REMOTE` below the logo**, with usage tips on the right.
+2. **Browse ongoing sessions:** Run `./dist/bin/kimchi --remote --plan=true`.
+   - **←/→**: switch workspace tabs; **All** shows every session.
+   - **↑/↓**: select a session; **Enter**: resume it.
+   - **`r`**: refresh the illustrative uncommitted `+N −N` values (not a branch-wide diff).
+3. **Preview the remote YOLO warning:** In a selected workspace, press **Shift+Tab twice** to enter YOLO. Read the isolated-workspace warning, then press **Shift+Tab twice more** to return to Plan mode.
+
 ## Scope
 
 - No real workspace API or credentials are required to view the illustrative browser.
