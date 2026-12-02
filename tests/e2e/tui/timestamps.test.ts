@@ -122,6 +122,8 @@ test("/timestamps redraws the current transcript and persists without restart", 
 		terminal,
 		{
 			artifactName: "timestamps-slash-command",
+			// Keep local time distinct from UTC so each slash-command wait observes its own redraw.
+			env: { TZ: "Europe/Kyiv" },
 			responses: [{ stream: ["First plain response."] }, { stream: ["Second plain response."] }],
 		},
 		async (fixture, trace) => {
