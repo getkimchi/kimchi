@@ -354,6 +354,28 @@ describe("pre-swap binary checks run mid-session", () => {
 		await expect(smokeTestBinary(script("ok", "exit 0"))).resolves.toBeUndefined()
 	})
 
+	it("smokeTestBinary runs --version and then the parser self-check", async () => {
+		const log = join(dir, "smoke.log")
+		await smokeTestBinary(script("logged", `echo "$@" >> "${log}"`))
+		expect(readFileSync(log, "utf-8")).toBe("--version\nversion --self-check\n")
+	})
+
+	it("smokeTestBinary rejects a binary whose parser self-check fails", async () => {
+		const binary = script(
+			"broken-parser",
+			'if [ "$1" = version ]; then echo "Kimchi could not load the bash parser" >&2; exit 1; fi',
+		)
+		await expect(smokeTestBinary(binary)).rejects.toThrow(
+			"new binary failed the self-check: Kimchi could not load the bash parser",
+		)
+	})
+
+	// An older release prints its version and ignores --self-check, so a
+	// downgrade still installs.
+	it("smokeTestBinary accepts an older binary that ignores the self-check flag", async () => {
+		await expect(smokeTestBinary(script("older", 'echo "kimchi 0.1.0"'))).resolves.toBeUndefined()
+	})
+
 	it("smokeTestBinary keeps the event loop running while the binary runs", async () => {
 		let ticks = 0
 		const timer = setInterval(() => {

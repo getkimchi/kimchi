@@ -13,14 +13,14 @@ export const MAX_NESTING_DEPTH = 4
 // stay far below this, and deeper input would overflow the call stack.
 export const MAX_TREE_DEPTH = 256
 
+export const BASH_PARSER_REINSTALL_HINT = "Reinstall kimchi, or report this bug if it persists."
+
 export class BashParserInitError extends Error {
 	constructor(
 		public readonly file: string,
 		reason: string,
 	) {
-		super(
-			`Kimchi could not load the bash parser (${file}): ${reason}. Reinstall kimchi, or report this bug if it persists.`,
-		)
+		super(`Kimchi could not load the bash parser (${file}): ${reason}. ${BASH_PARSER_REINSTALL_HINT}`)
 		this.name = "BashParserInitError"
 	}
 }

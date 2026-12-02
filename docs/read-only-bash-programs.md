@@ -118,3 +118,5 @@ In a compound command, read-only parts are auto-allowed only when the whole comm
 The bash parser is a WASM module. Startup starts loading it and does not wait for it. The first agent run and the first `!` command wait until it is ready. A parse before the parser is ready is treated as unparseable, so it fails closed: no auto-allow, and hard blocks and deny rules over-match.
 
 If loading fails, startup still works. Each agent run stops with an error notice, and each `!` command fails with exit code 1. Both show the same message, which names the file and asks the user to reinstall kimchi. In print mode the message goes to stderr.
+
+`kimchi version --self-check` loads the parser and parses a simple command. It exits with code 1 and prints the same message if that fails. The updater runs it on a downloaded binary before it replaces the installed one, and the release and canary workflows run it on every built binary. Older releases ignore the flag, so a downgrade still installs.
