@@ -1,0 +1,155 @@
+# Repeats the flaky suites and uploads every run before flaky-triage reads
+# TestOps. Each iteration expands to 4 unit + 1 ACP E2E + 6 TUI E2E jobs.
+name: flaky-soak
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      iterations:
+        description: "Iterations per suite (1-10)"
+        type: string
+        required: false
+        default: "5"
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+
+# Register on PR branches for dispatch, but do not run without the label.
+concurrency:
+  group: flaky-soak-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  iterations:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'flaky-soak')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      list: ${{ steps.iterations.outputs.list }}
+    steps:
+      - id: iterations
+        env:
+          ITERATIONS: ${{ inputs.iterations || '5' }}
+        run: |
+          if ! [[ "$ITERATIONS" =~ ^([1-9]|10)$ ]]; then
+            echo "iterations must be an integer from 1 through 10, got: $ITERATIONS" >&2
+            exit 1
+          fi
+          echo "list=$(jq -nc --argjson n "$ITERATIONS" '[range(1; $n + 1)]')" >> "$GITHUB_OUTPUT"
+
+  # Keep in sync with the build job in ci.yml.
+  build:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'flaky-soak')
+    needs: iterations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          bun: "true"
+          go: "true"
+
+      - name: Build proxy-helper
+        run: make copy-for-dev # Builds it and copies it to bin/, where kimchi finds it
+        working-directory: tools/proxy-helper
+
+      - name: Test proxy-helper
+        run: make test
+        working-directory: tools/proxy-helper
+
+      # The lint job typechecks the same tree.
+      - name: Build binary
+        run: pnpm run build:binary
+        env:
+          KIMCHI_SKIP_TYPECHECK: "1"
+
+      # Kept for 3 days so "Re-run failed jobs" still works the next day.
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: kimchi-build
+          path: |
+            dist/**
+            bin/proxy-helper
+          retention-days: 3
+          compression-level: 1
+
+  unit:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'flaky-soak')
+    needs: iterations
+    uses: ./.github/workflows/_test-suite.yml
+    secrets:
+      ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
+    strategy:
+      fail-fast: false
+      matrix:
+        iteration: ${{ fromJSON(needs.iterations.outputs.list) }}
+    with:
+      name: unit-${{ matrix.iteration }}
+      shards: "[1, 2, 3, 4]"
+      search-tools: true
+      playwright: true
+      command: pnpm run test --shard="$SHARD_INDEX/$SHARD_TOTAL"
+      allure-launch: Vitest
+      allure-upload: true
+      allure-kind: ${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && 'nightly' || 'experiment' }}
+      iteration: "${{ matrix.iteration }}"
+
+  acp-e2e:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'flaky-soak')
+    needs: [iterations, build]
+    uses: ./.github/workflows/_test-suite.yml
+    secrets:
+      ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
+    strategy:
+      fail-fast: false
+      matrix:
+        iteration: ${{ fromJSON(needs.iterations.outputs.list) }}
+    with:
+      name: acp-e2e-${{ matrix.iteration }}
+      timeout-minutes: 15
+      use-build: true
+      search-tools: true
+      command: pnpm run test:e2e:acp:ci
+      allure-launch: ACP E2E
+      allure-upload: true
+      allure-kind: ${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && 'nightly' || 'experiment' }}
+      iteration: "${{ matrix.iteration }}"
+      failure-artifacts: |
+        *.acp-e2e.log
+        **/acp-traces/**
+
+  tui-e2e:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'flaky-soak')
+    needs: [iterations, build]
+    uses: ./.github/workflows/_test-suite.yml
+    secrets:
+      ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
+    strategy:
+      fail-fast: false
+      matrix:
+        iteration: ${{ fromJSON(needs.iterations.outputs.list) }}
+    with:
+      name: tui-e2e-${{ matrix.iteration }}
+      # Shards are balanced by tests/e2e/tui/timings.json to about 7 minutes each.
+      shards: "[1, 2, 3, 4, 5, 6]"
+      timeout-minutes: 15
+      use-build: true
+      search-tools: true
+      allure-launch: TUI E2E
+      allure-upload: true
+      allure-kind: ${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && 'nightly' || 'experiment' }}
+      iteration: "${{ matrix.iteration }}"
+      bubblewrap: true
+      # The timings file feeds pnpm run test:e2e:tui:timings (docs/ci.md).
+      command: KIMCHI_TUI_TIMINGS_OUT="$PWD/tui-e2e-timings.json" pnpm run test:e2e:tui:ci --shard "$SHARD_INDEX/$SHARD_TOTAL"
+      report-artifacts: tui-e2e-timings.json
+      always-artifacts: true
+      failure-artifacts: |
+        *.tui-e2e.log
+        **/tui-traces/**

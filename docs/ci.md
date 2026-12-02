@@ -46,6 +46,17 @@ A suite result in the merge queue blocks nothing. The queue merges once
 `master-checks` passes, so an `acp-e2e` failure there shows only in the
 Actions tab.
 
+## Nightly flaky soak
+
+`flaky-soak.yml` runs at 03:17 UTC, before `flaky-triage.yml`, and uploads every
+iteration of the unit, ACP E2E, and TUI E2E suites to TestOps with the
+`nightly` kind. A manual dispatch accepts 1–10 iterations (default 5); runs
+outside master and pull requests use the `experiment` kind instead.
+
+Pull requests do nothing unless they carry the `flaky-soak` label. Add that
+label to exercise the workflow on a PR branch without polluting nightly flake
+rates.
+
 ## Where to change what
 
 `ci.yml` says what runs and when. How a suite runs lives next to the suite,
