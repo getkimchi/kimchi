@@ -11,7 +11,7 @@ export type { ReviewChecksPresentation } from "../review-panel/checks.js"
 export { formatReviewChecks, reviewChecksPresentation }
 
 import type { ReviewFindingRecord, ReviewPanelResult, ReviewPresentationPaths } from "../review-panel/types.js"
-import { computeReviewVerdict, type ReviewVerdict, type ReviewVerdictKind } from "../review-panel/verdict.js"
+import { computeReviewVerdict, type ReviewVerdict } from "../review-panel/verdict.js"
 import { friendlyRef, sanitizeReviewDisplayText } from "../review-targets/provider-url.js"
 import type { ResolvedReviewScope } from "../review-targets/types.js"
 import type { ResolvedReviewTrust } from "./trust.js"
@@ -87,15 +87,19 @@ function countByPriority(findings: readonly ReviewFindingRecord[], priority: Pri
 	return findings.filter((finding) => finding.priority === priority).length
 }
 
-function summaryLine(details: ReviewResultDetails): string {
+function findingLabel(details: ReviewResultDetails): string {
 	const total = details.findings.length
-	const findingLabel = total === 0 ? "no findings" : `${total} finding${total === 1 ? "" : "s"}`
+	return total === 0 ? "no findings" : `${total} finding${total === 1 ? "" : "s"}`
+}
+
+function summaryLine(details: ReviewResultDetails): string {
+	const finding = findingLabel(details)
 	if (details.coverage.status === "partial" || details.coverage.unfinished_lenses.length > 0) {
 		return details.coverage.submitted_lenses === 0
-			? `✖ Review could not be completed · ${findingLabel}`
-			: `▲ ${details.coverage.submitted_lenses} of ${details.coverage.selected_lenses} reviewers finished · ${findingLabel}`
+			? `✖ Review could not be completed · ${finding}`
+			: `▲ ${details.coverage.submitted_lenses} of ${details.coverage.selected_lenses} reviewers finished · ${finding}`
 	}
-	return `✔ Review done · ${findingLabel}`
+	return `✔ Review done · ${finding}`
 }
 
 // Finding categories are semantic evidence labels, not priority severities.
@@ -523,32 +527,22 @@ function renderResultText(
 		}
 	}
 
-	const complete = details.coverage.status !== "partial" && details.coverage.unfinished_lenses.length === 0
-	const statusStyle = (status: string, text: string) => {
-		if (!theme) return text
-		const normalized = status.toLowerCase().replace(/[.)]+$/, "")
-		if (normalized === "complete" || normalized === "full") return theme.fg("success", text)
-		if (normalized === "partial") return theme.fg("warning", text)
-		return theme.fg("error", text)
-	}
-	const headlineStyle = (text: string) => {
-		if (complete) return bold(text)
-		const status =
-			details.coverage.submitted_lenses === 0
-				? "could not be completed"
-				: `${details.coverage.submitted_lenses} of ${details.coverage.selected_lenses} reviewers finished`
-		const start = text.indexOf(status)
-		if (start < 0) return bold(text)
-		return `${bold(text.slice(0, start))}${bold(statusStyle(status, status))}${bold(text.slice(start + status.length))}`
-	}
+	const complete =
+		details.coverage.status !== "partial" &&
+		details.coverage.unfinished_lenses.length === 0 &&
+		details.coverage.submitted_lenses === details.coverage.selected_lenses &&
+		details.coverage.failed_lenses === 0 &&
+		details.coverage.cancelled_lenses === 0 &&
+		details.timeLimitReached !== true
 	const summary = presentReviewSummary(details.reviewSummary)
 	const verdict = resultVerdict(details, summary)
-	const verdictKindStyle = (kind: ReviewVerdictKind, text: string) => {
-		if (!theme) return text
-		if (kind === "blocking") return theme.fg("error", text)
-		if (kind === "worth-fixing") return theme.fg("warning", text)
-		if (kind === "minor") return theme.fg("accent", text)
-		return theme.fg("success", text)
+	const verdictTone =
+		verdict.kind === "blocking" ? "error" : verdict.kind === "none" && complete ? "success" : "warning"
+	const headlineStyle = (text: string) => {
+		const style = (part: string) => bold(theme?.fg(verdictTone, part) ?? part)
+		const count = findingLabel(details)
+		const start = text.lastIndexOf(count)
+		return start < 0 ? style(text) : `${style(text.slice(0, start))}${style(count)}`
 	}
 	const labelWidth = 10
 	const pushLabelled = (
@@ -569,13 +563,13 @@ function renderResultText(
 	const refs = refsLabel(details)
 	const mergedHeadline = `${headline} · ${refs}`
 	if (visibleWidth(mergedHeadline) <= contentWidth) {
-		push(mergedHeadline, { style: () => `${headlineStyle(headline)} ${dim(`· ${refs}`)}` })
+		push(mergedHeadline, { style: () => `${headlineStyle(headline)} ${dim("·")} ${refs}` })
 	} else {
 		push(headline, { style: headlineStyle })
-		push(refs, { indent: 2, style: dim })
+		push(refs, { indent: 2 })
 	}
 	blank()
-	pushLabelled("Verdict:", verdict.text, () => verdictKindStyle(verdict.kind, verdict.text))
+	pushLabelled("Verdict:", verdict.text, () => theme?.fg(verdictTone, verdict.text) ?? verdict.text)
 	if (details.reviewed) pushLabelled("Reviewed:", details.reviewed)
 	const checks = reviewChecksPresentation(
 		details.suiteOutcome ?? summarySuiteOutcome(summary),
@@ -584,8 +578,9 @@ function renderResultText(
 		details.timeLimitReached,
 	)
 	pushLabelled("Checks:", checks.text, (text) => {
-		const stateText =
-			checks.tone === "muted" ? dim(text) : checks.tone === "warning" ? (theme?.fg("warning", text) ?? text) : text
+		let stateText = text
+		if (checks.tone === "muted") stateText = theme?.fg("muted", text) ?? text
+		else if (checks.tone !== "normal") stateText = theme?.fg(checks.tone, text) ?? text
 		const incomplete = checks.incompleteCoverage ? ` · ${checks.incompleteCoverage}` : ""
 		return `${stateText}${incomplete ? (theme?.fg("warning", incomplete) ?? incomplete) : ""}`
 	})

@@ -153,6 +153,159 @@ function round8LongFindingDetails(): ReviewResultDetails {
 	})
 }
 
+describe("review result colour semantics", () => {
+	const completeCoverage = details().coverage
+	const cases = [
+		{
+			name: "complete with no findings and tests run",
+			source: details({ suiteOutcome: { status: "full", note: "Passed." } }),
+			headline: "✔ Review done · no findings",
+			verdict: "No issues found",
+			checks: "Relevant tests ran",
+			headlineTone: "success",
+			checksTone: "success",
+		},
+		{
+			name: "complete with worth-fixing findings",
+			source: details({
+				findings: [finding("src/p2.ts", 2, "P2")],
+				suiteOutcome: { status: "full", note: "Passed." },
+			}),
+			headline: "✔ Review done · 1 finding",
+			verdict: "Issues worth fixing found",
+			checks: "Relevant tests ran",
+			headlineTone: "warning",
+			checksTone: "success",
+		},
+		{
+			name: "complete with only minor findings",
+			source: details({
+				findings: [finding("src/p3.ts", 3, "P3")],
+				suiteOutcome: { status: "full", note: "Passed." },
+			}),
+			headline: "✔ Review done · 1 finding",
+			verdict: "Only minor issues found",
+			checks: "Relevant tests ran",
+			headlineTone: "warning",
+			checksTone: "success",
+		},
+		{
+			name: "complete with a blocking finding",
+			source: details({
+				findings: [finding("src/p1.ts", 1, "P1")],
+				suiteOutcome: { status: "full", note: "Passed." },
+			}),
+			headline: "✔ Review done · 1 finding",
+			verdict: "Blocking issues found",
+			checks: "Relevant tests ran",
+			headlineTone: "error",
+			checksTone: "success",
+		},
+		{
+			name: "complete with relevant test failure and no findings",
+			source: details({
+				suiteOutcome: { status: "full", note: "Focused checks failed.", relevant_failures: true },
+			}),
+			headline: "✔ Review done · no findings",
+			verdict: "Blocking issues found",
+			checks: "Relevant tests ran",
+			headlineTone: "error",
+			checksTone: "error",
+		},
+		{
+			name: "partial checks with relevant test failure",
+			source: details({
+				suiteOutcome: { status: "partial", note: "Some focused checks failed.", relevant_failures: true },
+			}),
+			headline: "✔ Review done · no findings",
+			verdict: "Blocking issues found",
+			checks: "Some relevant tests didn't run: Some focused checks failed.",
+			headlineTone: "error",
+			checksTone: "error",
+		},
+		{
+			name: "partial with no findings",
+			source: details({
+				coverage: { ...completeCoverage, status: "partial", submitted_lenses: 1, unfinished_lenses: ["spec"] },
+				suiteOutcome: { status: "full", note: "Passed." },
+			}),
+			headline: "▲ 1 of 2 reviewers finished · no findings",
+			verdict: "No issues found",
+			checks: "Relevant tests ran",
+			headlineTone: "warning",
+			checksTone: "success",
+		},
+		{
+			name: "could not be completed with no findings and tests not run",
+			source: details({
+				coverage: { ...completeCoverage, status: "partial", submitted_lenses: 0, unfinished_lenses: ["spec"] },
+				suiteOutcome: { status: "not_run", note: "No command ran." },
+			}),
+			headline: "✖ Review could not be completed · no findings",
+			verdict: "No issues found",
+			checks: "Relevant tests didn't run: No command ran.",
+			headlineTone: "warning",
+			checksTone: "warning",
+		},
+		{
+			name: "time limit with otherwise complete coverage",
+			source: details({
+				timeLimitReached: true,
+				suiteOutcome: { status: "full", note: "Passed." },
+			}),
+			headline: "✔ Review done · no findings",
+			verdict: "No issues found",
+			checks: "Relevant tests ran",
+			headlineTone: "warning",
+			checksTone: "success",
+		},
+		{
+			name: "failed reviewer in otherwise complete coverage",
+			source: details({
+				coverage: { ...completeCoverage, submitted_lenses: 1, failed_lenses: 1 },
+				suiteOutcome: { status: "full", note: "Passed." },
+			}),
+			headline: "✔ Review done · no findings",
+			verdict: "No issues found",
+			checks: "Relevant tests ran",
+			headlineTone: "warning",
+			checksTone: "success",
+		},
+		{
+			name: "static review",
+			source: details({ staticReview: true, suiteOutcome: { status: "not_run", note: "Static." } }),
+			headline: "✔ Review done · no findings",
+			verdict: "No issues found",
+			checks: "Code not run (static review)",
+			headlineTone: "success",
+			checksTone: "muted",
+		},
+	] as const
+
+	it.each(cases)("$name", ({ source, headline, verdict, checks, headlineTone, checksTone }) => {
+		const output = renderReviewResultLines(source, testTheme, 160, false).join("\n")
+		const count = headline.endsWith("no findings") ? "no findings" : "1 finding"
+		const countStart = headline.lastIndexOf(count)
+		expect(countStart).toBeGreaterThan(0)
+		expect(output).toContain(testTheme.bold(testTheme.fg(headlineTone, headline.slice(0, countStart))))
+		expect(output).toContain(testTheme.bold(testTheme.fg(headlineTone, count)))
+		expect(output).toContain(testTheme.fg(headlineTone, verdict))
+		expect(output).toContain(testTheme.fg(checksTone, checks))
+	})
+
+	it("keeps no-colour text byte-identical to the ANSI-stripped themed rendering", () => {
+		const source = details({
+			coverage: { ...completeCoverage, status: "partial", submitted_lenses: 0, unfinished_lenses: ["spec"] },
+			suiteOutcome: { status: "not_run", note: "No command ran." },
+		})
+		const plain = renderReviewResultLines(source, undefined, 100, false, 1)
+		const themed = renderReviewResultLines(source, testTheme, 100, false, 1)
+		expect(plain.every((line) => !line.includes("\u001b"))).toBe(true)
+		expect(plain.join("\n")).toBe(themed.map(stripTerminalSequences).join("\n"))
+		expect(buildReviewResultMarkdown(source, false)).not.toContain("\u001b")
+	})
+})
+
 describe("Round 8 display behavior", () => {
 	it.each([
 		["full", "complete", "Relevant tests ran"],
@@ -171,14 +324,20 @@ describe("Round 8 display behavior", () => {
 		).toBe(expected)
 	})
 
-	it("wraps refs under a narrow header without truncating finding counts", () => {
-		const rows = renderReviewResultLines(round6Details(), testTheme, 60, false, 1).map(stripTerminalSequences)
+	it("wraps refs under a narrow header without truncating finding counts or dimming the target", () => {
+		const target = "fix/cancel-stops-work → origin/master @ 0dbb6f9"
+		const narrowRows = renderReviewResultLines(round6Details(), testTheme, 60, false, 1)
+		const rows = narrowRows.map(stripTerminalSequences)
 		expect(rows[0]).toContain("✔ Review done · 11 findings")
 		expect(rows[0]).not.toContain("fix/cancel-stops-work")
-		expect(rows[1]).toContain("fix/cancel-stops-work → origin/master @ 0dbb6f9")
+		expect(rows[1]).toContain(target)
+		expect(narrowRows[1]).toBe(`   ${target} `)
 
-		const wide = renderReviewResultLines(round6Details(), testTheme, 160, false, 1).map(stripTerminalSequences)
-		expect(wide[0]).toContain("✔ Review done · 11 findings · fix/cancel-stops-work → origin/master @ 0dbb6f9")
+		const wideRows = renderReviewResultLines(round6Details(), testTheme, 160, false, 1)
+		const wide = wideRows.map(stripTerminalSequences)
+		expect(wide[0]).toContain(`✔ Review done · 11 findings · ${target}`)
+		expect(wideRows[0]).toContain(testTheme.fg("dim", "·"))
+		expect(wideRows[0]).not.toContain(testTheme.fg("dim", `· ${target}`))
 	})
 
 	it("uses a fixed semantic category-color mapping", () => {
@@ -518,7 +677,7 @@ describe("review result terminal presentation", () => {
 		expect(stripTerminalSequences(partialOutput).replace(/\s+/g, " ")).toContain(
 			"1 of 2 reviewers finished; some areas may not have been checked.",
 		)
-		expect(partialOutput).toContain(testTheme.bold(testTheme.fg("error", "1 of 2 reviewers finished")))
+		expect(partialOutput).toContain(testTheme.bold(testTheme.fg("warning", "▲ 1 of 2 reviewers finished · ")))
 		expect(partialOutput).not.toContain("not fully verified")
 
 		const staticOutput = renderReviewResultLines(details({ staticReview: true }), testTheme, 100, false, 1).join("\n")

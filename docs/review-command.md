@@ -253,7 +253,16 @@ worktree cleanup; ACP and print lifecycle ordering are unchanged.
 
 Completion publishes one transcript message whose headline includes the finding
 count, refs, and available short pinned head SHA. Refs wrap onto a separate
-indented line at narrow widths, never dropping the count. Findings are grouped
+indented line at narrow widths, never dropping the count, and use the normal
+text colour in both layouts; only the separate separator dot is dim. The
+running scope header likewise renders the target, base, and short SHA in
+normal-colour bold text. The headline, its
+finding count, and Verdict share a completion-aware theme tone: success green
+only for a completed no-issues review, warning yellow for worth-fixing/minor
+verdicts and any incomplete review (including time limits or failed/unfinished
+reviewers), and error red for blocking findings or change-related relevant-test
+failure. The existing complete/partial/error glyphs and all plain text remain
+unchanged. Findings are grouped
 under counted, severity-colored priority headings (`Critical`, `Blocking`,
 `Worth fixing`, or `Minor`). A deterministic Verdict is **Blocking issues
 found** for any P0/P1 or explicitly attributed scoped/change-related test
@@ -272,10 +281,14 @@ deadline/cutoff time-limit state rather than ordinary cancellation.
 
 The collapsed block aligns optional reader-facing Reviewed text and Checks with
 Verdict; older/fallback sessions omit Reviewed. Checks says `Relevant tests
-ran`, `Some relevant tests didn't run: <reason>`, or `Relevant tests didn't
-run: <reason>` with warning color, and `Code not run (static review)` muted. A
+ran` in success green, uses error red for change-related relevant-test failure,
+and uses warning yellow for `Some relevant tests didn't run: <reason>` or
+`Relevant tests didn't run: <reason>` without such a failure. `Code not run
+(static review)` is muted because static mode is a choice, not a failure. A
 warning describes the time limit, failed reviewers, or partial reviewer
-coverage; complete coverage adds no reviewer-finished text. Reasons are capped
+coverage; complete coverage adds no reviewer-finished text. These colours use
+only the TUI theme; NO_COLOR and Markdown preserve the same text without ANSI
+styling. Reasons are capped
 at roughly 60 columns using the backtick-safe sentence logic. No failure count
 is inferred from free text. **Ctrl+O**
 appends the full process account, relevant-test note, and environment gaps.

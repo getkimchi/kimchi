@@ -7,7 +7,7 @@ const CHECK_REASON_DISPLAY_WIDTH = 60
 
 export interface ReviewChecksPresentation {
 	text: string
-	tone: "normal" | "warning" | "muted"
+	tone: "normal" | "warning" | "muted" | "success" | "error"
 	incompleteCoverage?: string
 }
 
@@ -40,6 +40,7 @@ export function reviewChecksPresentation(
 		: coverage.failed_lenses > 0
 			? `${coverage.failed_lenses} of ${coverage.selected_lenses} reviewers failed; some areas may not have been checked.`
 			: `${coverage.submitted_lenses} of ${coverage.selected_lenses} reviewers finished; some areas may not have been checked.`
+	const relevantTestsFailed = !staticReview && outcome?.status !== "not_run" && outcome?.relevant_failures === true
 	return {
 		text:
 			checks.status === "static"
@@ -49,7 +50,14 @@ export function reviewChecksPresentation(
 					: checks.status === "partial"
 						? `Some relevant tests didn't run: ${displayReason}`
 						: `Relevant tests didn't run: ${displayReason}`,
-		tone: checks.status === "static" ? "muted" : checks.status === "ran" ? "normal" : "warning",
+		tone:
+			checks.status === "static"
+				? "muted"
+				: relevantTestsFailed
+					? "error"
+					: checks.status === "ran"
+						? "success"
+						: "warning",
 		...(incomplete && incompleteCoverage ? { incompleteCoverage } : {}),
 	}
 }

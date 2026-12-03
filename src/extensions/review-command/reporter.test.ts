@@ -281,9 +281,8 @@ describe("orchestrated TUI review progress", () => {
 		scopedTarget.scope.kind = kind
 		const report = reporter(ctx, true, api)
 		report.scope(scopedTarget)
-		expect(stripTerminalSequences(widgetRows(ctx, 120)[0] ?? "")).toBe(
-			`Reviewing  feature  →  main · ${HEAD_SHA.slice(0, 7)}`,
-		)
+		const expected = `Reviewing  feature  →  main · ${HEAD_SHA.slice(0, 7)}`
+		expect(widgetRows(ctx, 120)[0]).toBe(testTheme.bold(expected))
 	})
 
 	it("omits the head qualifier when no pinned SHA is available", () => {
