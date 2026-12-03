@@ -370,6 +370,25 @@ worker. Quitting the process aborts all local agents. In all cases remote
 agents are only detached locally — their work on the worker continues and is
 resumable; explicitly stopping a remote agent still cancels its remote turn.
 
+In the TUI, Esc ends the turn but never stops a background agent by itself.
+If local background agents (or background Bash commands) are still running,
+Esc asks whether to stop them. **Keep running** is the default, and Esc in the
+dialog keeps them running. **Stop all** (or `2`) aborts every local background
+agent the dialog listed, queued or running, as a user stop: the completion notice is still
+recorded, but it does not start a new parent turn. An agent counts as stopped
+only once its run has ended. Stop all waits up to 5 seconds for all stopped
+runs together, and shows `Stopping background work…` when the wait is longer
+than half a second. An agent that has not ended by then is reported as
+`1 agent is still stopping.`; its abort has already fired, so it is not offered
+again. The stop applies to the attempt the dialog listed: if the agent is
+resumed while the dialog is open, the new attempt keeps running, and its
+completion wakes the model as usual. Cloud agents are not
+listed and keep running. A queued cloud agent also stays queued and starts
+later. Internal system agents (such as the Ferment grader) are not listed or
+stopped either. Ctrl+X still stops the most recent background agent. It is not a user
+stop, so its completion starts a new parent turn, as before.
+See [bash-commands.md](bash-commands.md#stopping-background-commands).
+
 Remote runs belong to their originating session. Resuming that session reattaches
 to work still running on the worker, or restores a saved result and its completion
 menu. Finished output is persisted as `remote_run:state` with `completionPending`

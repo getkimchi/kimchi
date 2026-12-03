@@ -93,7 +93,9 @@ export default createWorkflow({ name: "bundled-smoke" }).then(greet).commit()
 		)
 	})
 
-	it("keeps the parent's skill and context opt-outs in a background step", { timeout: TEST_TIMEOUT_MS }, async () => {
+	it("passes explicit skills to a background step while excluding ambient skills and context", {
+		timeout: TEST_TIMEOUT_MS,
+	}, async () => {
 		await createFixture(
 			async ({ workflowsDir, rpc }) => {
 				writeFileSync(
@@ -113,10 +115,12 @@ export default createWorkflow({ name: "child-resources" }).then(step).commit()
 					"the workflow child's model request",
 					rpc.getError,
 				)
-				expect(JSON.stringify(request.body)).not.toContain("workflow-parent-context-marker")
-				expect(JSON.stringify(request.body)).not.toContain("workflow-parent-skill-marker")
+				const body = JSON.stringify(request.body)
+				expect(body).toContain("Explicit workflow child test skill")
+				expect(body).not.toContain("workflow-parent-context-marker")
+				expect(body).not.toContain("workflow-parent-skill-marker")
 			},
-			{ workflowsEnabled: true, resourceFlags: ["--no-skills", "--no-context-files"] },
+			{ workflowsEnabled: true, isolatedResources: true },
 		)
 	})
 
@@ -130,7 +134,7 @@ export default createWorkflow({ name: "child-resources" }).then(step).commit()
 
 async function createFixture(
 	run: (fixture: WorkflowFixture) => Promise<void>,
-	options: { readonly workflowsEnabled?: boolean; readonly resourceFlags?: string[] } = {},
+	options: { readonly workflowsEnabled?: boolean; readonly isolatedResources?: boolean } = {},
 ): Promise<void> {
 	const { workflowsEnabled } = options
 	const home = mkdtempSync(join(tmpdir(), "kimchi-workflows-smoke-home-"))
@@ -140,7 +144,15 @@ async function createFixture(
 	const workflowsDir = join(workDir, ".kimchi", "workflows")
 	mkdirSync(agentDir, { recursive: true })
 	mkdirSync(workflowsDir, { recursive: true })
-	if (options.resourceFlags) {
+	const resourceFlags: string[] = []
+	if (options.isolatedResources) {
+		const declaredSkill = join(workDir, "declared-workflow-skill")
+		mkdirSync(declaredSkill)
+		writeFileSync(
+			join(declaredSkill, "SKILL.md"),
+			"---\nname: declared-workflow-skill\ndescription: Explicit workflow child test skill\n---\nBody.",
+		)
+		resourceFlags.push("--no-skills", "--no-context-files", "--skill", declaredSkill)
 		writeFileSync(join(agentDir, "AGENTS.md"), "workflow-parent-context-marker")
 		const skill = join(agentDir, "skills", "workflow-parent-skill-marker")
 		mkdirSync(skill, { recursive: true })
@@ -203,7 +215,7 @@ async function createFixture(
 	vi.stubEnv("KIMCHI_WORKFLOWS_PACKAGE_DIR", undefined)
 	let rpc: RpcProcess | undefined
 	try {
-		rpc = await startRpc(workDir, options.resourceFlags)
+		rpc = await startRpc(workDir, resourceFlags)
 		await run({ workflowsDir, rpc })
 	} finally {
 		await rpc?.stop()

@@ -25,6 +25,7 @@ import bashControlExtension from "../bash-background/bash-control-extension.js"
 import { createBashControlToolDefinition } from "../bash-background/bash-control-tool.js"
 import { bashBackgroundExtension, createBashBackgroundSessionState } from "../bash-background/index.js"
 import { writeReviewAgentMetric } from "../review-panel/output.js"
+import { STATIC_REVIEW_EXECUTION_GAP_PROMPT } from "../review-panel/prompts.js"
 import {
 	createReconciliationSubmissionExtension,
 	REVIEW_RECONCILIATION_TOOL,
@@ -104,6 +105,10 @@ export interface ReviewRunnerOptions {
 	/** Change-level trust has already been resolved by the command coordinator.
 	 * Static is the safe default for direct library callers. */
 	execute?: boolean
+	/** Review-only implicit executing mode. Explicit modes remain live-inherited. */
+	permissionMode?: "auto" | "default"
+	/** Review-scoped user consent; enforced semantically by the ordinary classifier. */
+	allowInstall?: boolean
 	signal?: AbortSignal
 	/** Test/integration seam; production uses the real agent runner. */
 	spawnAgent?: ReviewAgentSpawner
@@ -123,7 +128,10 @@ const REVIEW_WRAP_UP_MAX_TURNS = 5
 const REVIEW_SUBMISSION_TOOL_NAMES = ["submit_finding", "submit_summary", "submit_reply"] as const
 const REVIEW_WRAP_UP_TOOL_NAMES = ["submit_finding", "submit_summary"] as const
 const STATIC_REVIEW_TOOL_NAMES = ["read", "grep", "find"] as const
-const REVIEW_WRAP_UP_PROMPT = `You reached your review turn limit before final submission. Submit verified findings now: call submit_finding once for each verified finding not already submitted in this session, without further investigation. Then call submit_summary as your final action, including any environment gaps. If there are no unsubmitted verified findings, submit only the summary. Do not read files, run commands, edit files, or perform more review work.`
+
+function reviewWrapUpPrompt(execute: boolean): string {
+	return `You reached your review turn limit before final submission. Submit verified findings now: call submit_finding once for each verified finding not already submitted in this session, without further investigation. Then call submit_summary as your final action, ${execute ? "including any environment gaps." : `including only genuine static-review environment gaps. ${STATIC_REVIEW_EXECUTION_GAP_PROMPT}`} If there are no unsubmitted verified findings, submit only the summary. Do not read files, run commands, edit files, or perform more review work.`
+}
 
 const defaultSpawner: ReviewAgentSpawner = ({ ctx, type, prompt, options }) => runAgent(ctx, type, prompt, options)
 
@@ -355,6 +363,15 @@ export class ReviewRunner {
 		}
 		await options.onSessionPrepared?.({ sessionId, sessionFile, sessionDir })
 		const execute = this.options.execute === true
+		const permissionMode: RunOptions["permissionMode"] = this.options.permissionMode
+			? { mode: this.options.permissionMode, source: "runtime", initiatedBy: "system" }
+			: undefined
+		const userApprovals =
+			execute && this.options.allowInstall === true
+				? [
+						`The user explicitly approved dependency installation for this review when the command runs from the assigned review worktree at ${worktree.path} or a subdirectory. Ordinary cache and toolchain writes required by that installation are covered; unrelated operations and independent risks are not approved.`,
+					]
+				: undefined
 		const writerContext = {
 			writer: options.id,
 			writerLimit: options.id === "final" ? DEFAULT_WRITER_LIMIT : (this.options.writerLimit ?? DEFAULT_WRITER_LIMIT),
@@ -377,6 +394,8 @@ export class ReviewRunner {
 			...(sessionFile ? { sessionFile, sessionDir } : {}),
 			pi: this.options.pi,
 			cwd: worktree.path,
+			...(permissionMode ? { permissionMode } : {}),
+			...(userApprovals ? { userApprovals } : {}),
 			signal,
 			isolated: true,
 			inheritContext: false,
@@ -442,7 +461,7 @@ export class ReviewRunner {
 				!signal?.aborted &&
 				!acceptedSummary
 			) {
-				const wrapUp = await (this.options.resumeAgent ?? resumeAgent)(result.session, REVIEW_WRAP_UP_PROMPT, {
+				const wrapUp = await (this.options.resumeAgent ?? resumeAgent)(result.session, reviewWrapUpPrompt(execute), {
 					signal,
 					activeToolNames: REVIEW_WRAP_UP_TOOL_NAMES,
 					maxTurns: REVIEW_WRAP_UP_MAX_TURNS,

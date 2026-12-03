@@ -24,6 +24,7 @@ function makeHandler(run: CommandFn) {
 			endpoint: process.env.KIMCHI_REMOTE_ENDPOINT,
 			cwd: ctx.cwd,
 			signal: ctx.signal,
+			mode: ctx.mode,
 			ui: ctx.ui,
 			sessionFile: ctx.sessionManager.getSessionFile(),
 			getContextUsage: () => ctx.getContextUsage(),

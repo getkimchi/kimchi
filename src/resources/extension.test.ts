@@ -73,6 +73,20 @@ describe("resourcesExtension", () => {
 			expect(storeMocks.setResourceOverride).not.toHaveBeenCalled()
 		})
 
+		it("disable on the retired id notifies with a rename hint and writes nothing", async () => {
+			const { api, commands } = makeMockPi()
+			const ctx = makeUIContext()
+			resourcesExtension(api)
+
+			await commands.get("resources")?.handler("disable extensions.ferment-v2", ctx)
+
+			expect(ctx.ui.notify).toHaveBeenCalledWith(
+				"extensions.ferment-v2 was renamed to extensions.ferment. Use: /resources disable extensions.ferment",
+				"warning",
+			)
+			expect(storeMocks.setResourceOverride).not.toHaveBeenCalled()
+		})
+
 		it("still toggles resources the org policy does not lock", async () => {
 			const { api, commands } = makeMockPi()
 			const ctx = makeUIContext()

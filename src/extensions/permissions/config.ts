@@ -23,6 +23,8 @@ export interface LoadedConfig {
 	allowBySource: { user: string[]; project: string[]; local: string[]; cli: string[] }
 	denyBySource: { user: string[]; project: string[]; local: string[]; cli: string[] }
 	paths: { user?: string; project?: string; local?: string; cliOverride?: string }
+	/** Whether the effective defaultMode was explicitly present in its winning config file. */
+	defaultModeConfigured?: boolean
 }
 
 export interface LoadConfigOptions {
@@ -39,6 +41,7 @@ function readConfigFile(path: string): {
 	data: PermissionsConfig | null
 	/** Preserve omission so a sparse higher-priority file does not erase an inherited budget. */
 	classifierMaxTotalMs?: number
+	defaultModeConfigured?: boolean
 	error?: string
 } {
 	if (!existsSync(path)) return { data: null }
@@ -51,6 +54,7 @@ function readConfigFile(path: string): {
 		}
 		return {
 			classifierMaxTotalMs: validated.data.classifierMaxTotalMs,
+			defaultModeConfigured: validated.data.defaultMode !== undefined,
 			data: {
 				defaultMode: validated.data.defaultMode ?? DEFAULT_CONFIG.defaultMode,
 				allow: validated.data.allow ?? [],
@@ -104,8 +108,17 @@ export function loadConfig(options: LoadConfigOptions): { loaded: LoadedConfig; 
 		}
 	}
 
+	const defaultModeConfigured = cliRead.data
+		? cliRead.defaultModeConfigured
+		: localRead.data
+			? localRead.defaultModeConfigured
+			: projectRead.data
+				? projectRead.defaultModeConfigured
+				: userRead.defaultModeConfigured
+
 	const loaded: LoadedConfig = {
 		config: effective,
+		defaultModeConfigured: defaultModeConfigured === true,
 		allowBySource: {
 			user: userRead.data?.allow ?? [],
 			project: projectRead.data?.allow ?? [],

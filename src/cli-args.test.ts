@@ -3,12 +3,13 @@ import { tmpdir } from "node:os"
 import { join, relative } from "node:path"
 import { parseArgs as parsePiArgs } from "@earendil-works/pi-coding-agent"
 import ts from "typescript"
-import { describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
 	applyDebugPromptsOptOut,
 	CACHEABLE_OPTION_NAMES,
 	CLI_OPTIONS,
 	dropRetiredMultiModelArg,
+	fermentLegacyFlagError,
 	getCliModeArg,
 	getParsedCliArgs,
 	hasFermentOneshotArg,
@@ -27,8 +28,11 @@ import {
 	stripAdditionalSkillsPathsArg,
 	stripExperimentalFeaturesArg,
 } from "./cli-args.js"
+import { FERMENT_LEGACY_RESOURCE_ID } from "./extensions/ferment/resource-id.js"
 import { DANGEROUS_BYPASS_FLAG } from "./extensions/permissions/constants.js"
 import { normalizeAtFileArgs } from "./fs-paths.js"
+import { resetOrgPolicyForTests } from "./org-policy.js"
+import { setOrgPolicyForTests } from "./org-policy.test-utils.js"
 
 describe("value-flag parsing", () => {
 	// Short aliases must consume their value too, or the token after them is
@@ -370,6 +374,18 @@ describe("hasFermentOneshotArg (Chunk 7 gate composition)", () => {
 	it("returns false when the suffix appears inside an unrelated flag", () => {
 		expect(hasFermentOneshotArg(["--foo-ferment-oneshot=true"])).toBe(false)
 	})
+
+	it("returns false when the flag appears after a bare --", () => {
+		expect(hasFermentOneshotArg(["--", "--ferment-oneshot"])).toBe(false)
+	})
+
+	it("returns false when the flag is a separated value of a string option", () => {
+		expect(hasFermentOneshotArg(["--system-prompt", "--ferment-oneshot"])).toBe(false)
+	})
+
+	it("returns true when the flag follows a string option's consumed value", () => {
+		expect(hasFermentOneshotArg(["-t", "read", "--ferment-oneshot"])).toBe(true)
+	})
 })
 
 describe("stripExperimentalFeaturesArg", () => {
@@ -664,6 +680,12 @@ describe("cacheable option coverage", () => {
 describe("hidden catalog options", () => {
 	it("parses hidden --debug-prompts as a boolean", () => {
 		expect(parseCliArgs(["--debug-prompts"]).options["debug-prompts"]).toBe(true)
+	})
+
+	it("parses and hides --allow-install like --trust-change", () => {
+		expect(parseCliArgs(["--allow-install"]).options["allow-install"]).toBe(true)
+		expect(CLI_OPTIONS["allow-install"].hidden).toBe(true)
+		expect(CLI_OPTIONS["trust-change"].hidden).toBe(true)
 	})
 })
 
@@ -987,5 +1009,206 @@ describe("applyDebugPromptsOptOut", () => {
 		const env = debugEnv()
 		applyDebugPromptsOptOut(args, env)
 		expect(env).toEqual(debugEnv())
+	})
+})
+
+describe("fermentLegacyFlagError", () => {
+	let agentDir: string
+
+	it("help text marks the flags as legacy", () => {
+		expect(CLI_OPTIONS["ferment-oneshot"].description).toMatch(/^Legacy Ferment only: /)
+		expect(CLI_OPTIONS["init-git"].description).toMatch(/^Legacy Ferment only: /)
+	})
+
+	beforeEach(() => {
+		// Isolate the resource settings path so a developer's real settings.json
+		// can never flip the default-off legacy resource on.
+		agentDir = mkdtempSync(join(tmpdir(), "cli-args-legacy-"))
+		// stubEnv records the values from the isolated-home setup, so
+		// unstubAllEnvs puts them back for any later test in this file.
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", agentDir)
+		vi.stubEnv("KIMCHI_ENABLE_RESOURCES", undefined)
+		resetOrgPolicyForTests()
+	})
+
+	afterEach(() => {
+		resetOrgPolicyForTests()
+		vi.unstubAllEnvs()
+		rmSync(agentDir, { recursive: true, force: true })
+	})
+
+	it("reports the exact --ferment-oneshot error when legacy is off", () => {
+		expect(fermentLegacyFlagError(["--ferment-oneshot"])).toBe(
+			`--ferment-oneshot needs the legacy Ferment, which is off. Turn it on with: kimchi resources enable ${FERMENT_LEGACY_RESOURCE_ID}\nOr remove --ferment-oneshot from the command.`,
+		)
+	})
+
+	it("names --init-git in its own error when legacy is off", () => {
+		expect(fermentLegacyFlagError(["--init-git"])).toBe(
+			`--init-git needs the legacy Ferment, which is off. Turn it on with: kimchi resources enable ${FERMENT_LEGACY_RESOURCE_ID}\nOr remove --init-git from the command.`,
+		)
+	})
+
+	it("catches the bare ferment-oneshot=true kwarg form (via hasFermentOneshotArg)", () => {
+		expect(fermentLegacyFlagError(["ferment-oneshot=true"])).toContain("--ferment-oneshot needs the legacy Ferment")
+	})
+
+	it("returns undefined when no V1-only flag is present", () => {
+		expect(fermentLegacyFlagError(["-p", "hello"])).toBeUndefined()
+	})
+
+	it.each([
+		["--ferment-oneshot"],
+		["--ferment-oneshot=true"],
+		["--ferment-oneshot=false"],
+		["--ferment-oneshot=0"],
+		["--ferment-oneshot="],
+		["--ferment-oneshot", "false"],
+	])("catches %j with legacy off, since upstream would reject it as unknown", (...flagArgs) => {
+		expect(fermentLegacyFlagError(["-p", ...flagArgs, "x"])).toBe(
+			`--ferment-oneshot needs the legacy Ferment, which is off. Turn it on with: kimchi resources enable ${FERMENT_LEGACY_RESOURCE_ID}\nOr remove --ferment-oneshot from the command.`,
+		)
+	})
+
+	it.each([
+		["--init-git"],
+		["--init-git=true"],
+		["--init-git=false"],
+		["--init-git=0"],
+		["--init-git="],
+		["--init-git", "false"],
+	])("catches %j with legacy off, since upstream would reject it as unknown", (...flagArgs) => {
+		expect(fermentLegacyFlagError(["-p", ...flagArgs, "x"])).toBe(
+			`--init-git needs the legacy Ferment, which is off. Turn it on with: kimchi resources enable ${FERMENT_LEGACY_RESOURCE_ID}\nOr remove --init-git from the command.`,
+		)
+	})
+
+	it("catches =false values under an org FORCE_OFF too", async () => {
+		await setOrgPolicyForTests({ resources: { [FERMENT_LEGACY_RESOURCE_ID]: "FORCE_OFF" } })
+		expect(fermentLegacyFlagError(["--init-git=false"])).toContain("--init-git needs the legacy Ferment")
+		expect(fermentLegacyFlagError(["--ferment-oneshot=false"])).toContain("--ferment-oneshot needs the legacy Ferment")
+	})
+
+	it("does not match flags that only share a prefix", () => {
+		expect(fermentLegacyFlagError(["--init-gitx"])).toBeUndefined()
+		expect(fermentLegacyFlagError(["--ferment-oneshotx=true"])).toBeUndefined()
+		expect(fermentLegacyFlagError(["--foo-init-git=false"])).toBeUndefined()
+	})
+
+	it.each([
+		["--ferment-oneshot"],
+		["--ferment-oneshot=true"],
+		["--ferment-oneshot=false"],
+		["--init-git"],
+		["--init-git=true"],
+		["--init-git=false"],
+		["--init-git", "false"],
+	])("returns undefined for %j when legacy is on", (...flagArgs) => {
+		process.env.KIMCHI_ENABLE_RESOURCES = FERMENT_LEGACY_RESOURCE_ID
+		expect(fermentLegacyFlagError(["-p", ...flagArgs, "x"])).toBeUndefined()
+	})
+
+	it("returns undefined when legacy is enabled via env", () => {
+		process.env.KIMCHI_ENABLE_RESOURCES = FERMENT_LEGACY_RESOURCE_ID
+		expect(fermentLegacyFlagError(["--ferment-oneshot"])).toBeUndefined()
+	})
+
+	it("says the organization turned legacy off, without a resources enable hint, under FORCE_OFF", async () => {
+		await setOrgPolicyForTests({ resources: { [FERMENT_LEGACY_RESOURCE_ID]: "FORCE_OFF" } })
+		expect(fermentLegacyFlagError(["--ferment-oneshot"])).toBe(
+			`--ferment-oneshot needs the legacy Ferment, which your organization turned off (${FERMENT_LEGACY_RESOURCE_ID} is locked off). Ask your organization admin to change the policy.\nOr remove --ferment-oneshot from the command.`,
+		)
+		expect(fermentLegacyFlagError(["--init-git"])).toBe(
+			`--init-git needs the legacy Ferment, which your organization turned off (${FERMENT_LEGACY_RESOURCE_ID} is locked off). Ask your organization admin to change the policy.\nOr remove --init-git from the command.`,
+		)
+		expect(fermentLegacyFlagError(["--ferment-oneshot"])).not.toContain("resources enable")
+	})
+
+	it("FORCE_OFF beats a local env enable and still reports the org lock", async () => {
+		process.env.KIMCHI_ENABLE_RESOURCES = FERMENT_LEGACY_RESOURCE_ID
+		await setOrgPolicyForTests({ resources: { [FERMENT_LEGACY_RESOURCE_ID]: "FORCE_OFF" } })
+		expect(fermentLegacyFlagError(["--ferment-oneshot"])).toContain("your organization turned off")
+	})
+
+	it("keeps the ordinary enable hint under a soft org OFF the user can override", async () => {
+		await setOrgPolicyForTests({ resources: { [FERMENT_LEGACY_RESOURCE_ID]: "OFF" } })
+		expect(fermentLegacyFlagError(["--ferment-oneshot"])).toBe(
+			`--ferment-oneshot needs the legacy Ferment, which is off. Turn it on with: kimchi resources enable ${FERMENT_LEGACY_RESOURCE_ID}\nOr remove --ferment-oneshot from the command.`,
+		)
+	})
+
+	it("returns undefined when no V1-only flag is present even under FORCE_OFF", async () => {
+		await setOrgPolicyForTests({ resources: { [FERMENT_LEGACY_RESOURCE_ID]: "FORCE_OFF" } })
+		expect(fermentLegacyFlagError(["-p", "hello"])).toBeUndefined()
+	})
+
+	it("names the organization and extensions.ferment when legacy inherits its FORCE_OFF", async () => {
+		process.env.KIMCHI_ENABLE_RESOURCES = FERMENT_LEGACY_RESOURCE_ID
+		await setOrgPolicyForTests({ resources: { "extensions.ferment": "FORCE_OFF" } })
+		expect(fermentLegacyFlagError(["--ferment-oneshot"])).toBe(
+			"--ferment-oneshot needs the legacy Ferment, which your organization turned off (extensions.ferment is locked off). Ask your organization admin to change the policy.\nOr remove --ferment-oneshot from the command.",
+		)
+		expect(fermentLegacyFlagError(["--init-git"])).toBe(
+			"--init-git needs the legacy Ferment, which your organization turned off (extensions.ferment is locked off). Ask your organization admin to change the policy.\nOr remove --init-git from the command.",
+		)
+	})
+
+	it("returns undefined when legacy FORCE_ON overrides an extensions.ferment FORCE_OFF", async () => {
+		await setOrgPolicyForTests({
+			resources: { "extensions.ferment": "FORCE_OFF", [FERMENT_LEGACY_RESOURCE_ID]: "FORCE_ON" },
+		})
+		expect(fermentLegacyFlagError(["--ferment-oneshot"])).toBeUndefined()
+	})
+
+	it("returns undefined when org policy FORCE_ON locks legacy on", async () => {
+		await setOrgPolicyForTests({ resources: { [FERMENT_LEGACY_RESOURCE_ID]: "FORCE_ON" } })
+		expect(fermentLegacyFlagError(["--ferment-oneshot"])).toBeUndefined()
+	})
+
+	it.each([
+		[["--print", "--", "--init-git"]],
+		[["--print", "--system-prompt", "--init-git", "hello"]],
+		[["--print", "--", "--ferment-oneshot"]],
+		[["--print", "--", "ferment-oneshot=true"]],
+		[["-t", "--init-git", "hi"]],
+	] as [string[]][])("returns undefined when flag is not in an option position: %j", (args) => {
+		expect(fermentLegacyFlagError(args)).toBeUndefined()
+	})
+
+	// Known limit: the gate does not know that --exclude-tools takes a value, so
+	// a legacy flag as its value is still caught. The gate goes away with V1.
+	it("still errors for a legacy flag given as the --exclude-tools value", () => {
+		expect(fermentLegacyFlagError(["--print", "--exclude-tools", "--init-git", "hi"])).toContain(
+			"--init-git needs the legacy Ferment",
+		)
+	})
+
+	it("reads the legacy setting only when a V1-only flag is present", async () => {
+		vi.resetModules()
+		const isFermentLegacyEnabled = vi.fn(() => false)
+		vi.doMock("./extensions/ferment/resource.js", async (importOriginal) => ({
+			...(await importOriginal<Record<string, unknown>>()),
+			isFermentLegacyEnabled,
+		}))
+		try {
+			const fresh = await import("./cli-args.js")
+			expect(fresh.fermentLegacyFlagError(["--print", "hello"])).toBeUndefined()
+			expect(fresh.fermentLegacyFlagError(["--print", "--", "--init-git"])).toBeUndefined()
+			expect(isFermentLegacyEnabled).not.toHaveBeenCalled()
+
+			expect(fresh.fermentLegacyFlagError(["--init-git"])).toContain("--init-git needs the legacy Ferment")
+			expect(isFermentLegacyEnabled).toHaveBeenCalledTimes(1)
+		} finally {
+			vi.doUnmock("./extensions/ferment/resource.js")
+			vi.resetModules()
+		}
+	})
+
+	it("still errors when equals form is used (equals consumes no next token): --system-prompt=x --init-git", () => {
+		expect(fermentLegacyFlagError(["--system-prompt=x", "--init-git"])).toContain("--init-git needs the legacy Ferment")
+	})
+
+	it("still errors when flag is in option position before a bare --", () => {
+		expect(fermentLegacyFlagError(["--init-git", "--", "text"])).toContain("--init-git needs the legacy Ferment")
 	})
 })

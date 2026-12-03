@@ -120,6 +120,8 @@ export type PermissionDecisionSourceDetail =
 	| "session_rule"
 	| "questionnaire_promotion"
 	| "classifier"
+	/** A classifier accept backed by a scoped, previously granted user approval. */
+	| "user_approval"
 	| "classifier_no_ui"
 	| "no_ui"
 	| "allow_once"

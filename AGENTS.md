@@ -47,12 +47,13 @@ Behavior and contracts documented per topic — read the linked doc when working
 - [docs/event-bus.md](docs/event-bus.md) — global UI event bus channels
 - [docs/pii-redaction-policy.md](docs/pii-redaction-policy.md) — redaction categories/entities, local and org-managed policy, custom regex entities
 - [docs/extensions/dap.md](docs/extensions/dap.md) — DAP debugger integration
-- [docs/ferment.md](docs/ferment.md) · [docs/ferment-v2.md](docs/ferment-v2.md) · [docs/ferment-storage-schema.md](docs/ferment-storage-schema.md) — autonomous project execution: concept, runtime, storage
+- [docs/ferment.md](docs/ferment.md) — legacy Ferment V1 (`/ferment-legacy`, off by default, to be removed): concept, runtime · [docs/ferment-v2.md](docs/ferment-v2.md) — current `/ferment` (Ferment V2) runtime · [docs/ferment-storage-schema.md](docs/ferment-storage-schema.md) — V1 storage schema
 - [docs/hooks.md](docs/hooks.md) — lifecycle hooks (lint:fix, session-end, compaction timeout guard, work tracking)
 - [docs/mcp-e2e-testing.md](docs/mcp-e2e-testing.md) — MCP end-to-end testing approach (live creds, real preconditions)
 - [docs/memory-extension.md](docs/memory-extension.md) · [docs/memory-residency.md](docs/memory-residency.md) — memory: LLM-extraction pipeline, disk-backed residency and display budget
 - [docs/model-routing.md](docs/model-routing.md) — auto model routing
 - [docs/permission-classifier.md](docs/permission-classifier.md) — what happens when the permission classifier fails: fail-closed policy, outage copy, circuit breaker
+- [docs/read-only-bash-programs.md](docs/read-only-bash-programs.md) — which bash programs run without a prompt, their per-tool flag rules, and how to add one
 - [docs/pii-redaction-tokens.md](docs/pii-redaction-tokens.md) — reversible redaction tokens (`redaction.renderMode: "tokens"`), vault lifetime, surface guarantee matrix
 - [docs/pr-cost-reporting.md](docs/pr-cost-reporting.md) — PR cost reporting and its accuracy checks ([docs/work-attribution-accuracy.md](docs/work-attribution-accuracy.md))
 - [docs/project-trust.md](docs/project-trust.md) — project-trust permission master switch and the `.kimchi/` folder contract
@@ -70,6 +71,7 @@ Behavior and contracts documented per topic — read the linked doc when working
 - [docs/subagents/](docs/subagents/) — built-in subagent personae (code-reviewer, research-assistant, test-writer)
 - [docs/teleport.md](docs/teleport.md) — teleporting sessions to remote sandboxes
 - [docs/tui-wheel-scroll.md](docs/tui-wheel-scroll.md) — TUI wheel-scroll speed tuning
+- [docs/web-fetch-egress.md](docs/web-fetch-egress.md) — web_fetch network policy: blocked address classes, `webFetch.allowPrivateNetworks` opt-in, DNS pinning, browser proxy, upstream proxy and `NO_PROXY`
 - [docs/windows/](docs/windows/) — Windows platform notes
 - [docs/work-attribution.md](docs/work-attribution.md) — proxying agent work to authored PRs (`--work`)
 

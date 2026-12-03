@@ -9,6 +9,8 @@ const runner = await ReviewRunner.create({
   ctx, pi, target, outputDir,
   concurrency: 2,
   execute: true, // command coordinator already resolved change trust
+  permissionMode: "auto", // optional implicit mode for review workers only
+  allowInstall: true, // optional review-scoped installation consent
   signal,
 })
 
@@ -22,7 +24,7 @@ runner.cancelActiveReviewers(reason)
 await runner.cleanup()
 ```
 
-`prepareOrchestration` creates the pinned head checkouts before setup begins. Each `ReviewWorktree` also exposes an agent-owned `scratchDir` beside its checkout. `spawnReviewer` uses the existing bounded lease pool. Orchestrator and follow-up worktrees are separate and do not consume lens leases; follow-ups select pinned `head` or `base`. Worktree creation/removal is serialized per repository. There is no verifier spawn method.
+`prepareOrchestration` creates the pinned head checkouts before setup begins. Each `ReviewWorktree` also exposes an agent-owned `scratchDir` beside its checkout. `spawnReviewer` uses the existing bounded lease pool. Orchestrator and follow-up worktrees are separate and do not consume lens leases; the panel scheduler nevertheless places follow-ups in the same effective reviewer slot budget as lenses. Follow-ups select pinned `head` or `base`. Worktree creation/removal is serialized per repository. There is no verifier spawn method.
 
 `ReviewAgentResult` includes the ordinary `RunResult`, writer/worktree, optional structured reconciliation, session identity, and per-attempt metric. Metrics distinguish `lens`, `orchestrator`, and `follow-up`; a resumed orchestrator creates another attempt artifact against the same persisted session. `firstSubmittedAt` records the first accepted submission, not a rejected attempt. An accepted terminal reconciliation is a successful outcome: the deliberate trailing abort does not become its stop reason or error.
 
@@ -30,16 +32,16 @@ await runner.cleanup()
 
 `execute` selects only the tool profile. It never approves commands, disables rules, or selects a special environment. Omitting it defaults to static/read-only.
 
-Every executing child receives the normal persona tools and standard worker permission gate: inherited session mode, allow/deny/hard-block rules, danger behavior, classifier, and parent prompt queue. Review project instructions, hooks, settings, skills, and extensions are not loaded from the reviewed head. All children use `inheritContext: false` and isolated project configuration.
+Every executing child receives the normal persona tools and standard worker permission gate: allow/deny/hard-block rules, danger behavior, classifier, and parent prompt queue. Explicit user modes remain inherited. An optional `permissionMode` instead fixes an implicit auto/default choice in that worker gate only, without changing or persisting the invoking session's mode. Optional `allowInstall` gives that gate a host-owned, worktree-scoped installation approval fact; the ordinary classifier must explicitly recognize the covered operation, and every independent check still applies. Without it, the permission path is unchanged. Review project instructions, hooks, settings, skills, and extensions are not loaded from the reviewed head. All children use `inheritContext: false` and isolated project configuration.
 
 - Lenses and follow-ups get ordinary Bash at their worktree cwd through `createCommandProcessLifecycleOperations(createLocalBashOperations(), { processGroup: "owned" })`.
 - The orchestrator gets the existing `bash-background` and `bash_control` extensions with the same lifecycle-wrapped backend. Session shutdown kills any commands it leaves running.
-- No child gets review-specific custom command tools, pre-approved setup/tests, an isolated HOME/cache map, an offline wrapper, or a coordinator-executed command.
+- No child gets review-specific custom command tools, pre-approved builds/tests, an isolated HOME/cache map, an offline wrapper, or a coordinator-executed command. Install consent is semantic classifier context, not command matching or a blanket setup/test approval.
 - Static children get `read`, `grep`, and `find` plus coordinator submission/panel tools. Bash and write/edit tools are absent. A static trust decision applies to orchestrator, all lenses, and all follow-ups.
 
 Coordinator-owned finding/summary/reply/reconciliation submissions and orchestrator panel tools register as read-only providers so Plan can write review output without running repository code.
 
-Lens prompts deliver the orchestrator's own setup note, authorize reading/executing explicitly named shared artifacts, identify orchestrator-owned integration verification, and name the lens's scratch directory. They prohibit duplicating integration builds/full selfchecks and running the full build/test suite. They permit focused tests, reproductions, and comparison controls, request reproduction steps, require preserving every test/validation command's real exit status, and ask for environment gaps instead of competing dependency repair. Follow-ups receive the same exit-status and scratch guidance plus a setup note when one exists for their worktree. Agents do not clean their scratch directories themselves; coordinator cleanup owns that lifecycle.
+Lens and follow-up prompts deliver the coordinator's current structured shared setup (`artifacts`, `paths`, and working `commands`) automatically, authorize reading/executing explicitly named shared artifacts, and name each agent's scratch directory. Lens prompts also include the orchestrator's own setup note and identify orchestrator-owned integration verification. They prohibit duplicating integration builds/full selfchecks and running the full build/test suite. They permit focused tests, reproductions, and comparison controls, request reproduction steps, require preserving every test/validation command's real exit status, and ask for environment gaps instead of competing dependency repair. Follow-ups receive the same exit-status and scratch guidance plus a setup note when one exists for their worktree. Agents do not clean their scratch directories themselves; coordinator cleanup owns that lifecycle.
 
 ## Sessions and submissions
 

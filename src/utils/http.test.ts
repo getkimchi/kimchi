@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { boundedResponse, computeRetryDelayMs, fetchWithRetry } from "./http.js"
+import { boundedResponse, computeRetryDelayMs, fetchWithRetry, parseRetryAfterHeader } from "./http.js"
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -312,6 +312,22 @@ describe("fetchWithRetry", () => {
 
 		expect(response.status).toBe(status)
 		expect(fetchImpl).toHaveBeenCalledTimes(1)
+	})
+})
+
+describe("parseRetryAfterHeader", () => {
+	it("parseRetryAfterHeader parses seconds and HTTP dates", () => {
+		vi.useFakeTimers()
+		try {
+			vi.setSystemTime(new Date("2026-12-01T00:00:00Z"))
+			expect(parseRetryAfterHeader("2")).toBe(2_000)
+			expect(parseRetryAfterHeader("0")).toBe(0)
+			expect(parseRetryAfterHeader("2026-12-01T00:00:05Z")).toBe(5_000)
+			expect(parseRetryAfterHeader("not-a-date")).toBeNull()
+			expect(parseRetryAfterHeader(null)).toBeNull()
+		} finally {
+			vi.useRealTimers()
+		}
 	})
 })
 

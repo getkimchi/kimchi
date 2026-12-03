@@ -118,6 +118,14 @@ for (const file of kimchiThemeFiles) {
 if (!isDev) {
 	cpSync(join(projectRoot, "package.json"), join(projectRoot, "dist", "share", "kimchi", "package.json"))
 
+	// Built dist JS loads these files through distWasmPath in bash-parser.ts.
+	// The compiled binary uses embedded copies instead.
+	const requireFrom = createRequire(join(projectRoot, "package.json"))
+	const treeSitterDest = join(projectRoot, "dist", "share", "kimchi", "tree-sitter")
+	mkdirSync(treeSitterDest, { recursive: true })
+	cpSync(requireFrom.resolve("web-tree-sitter/web-tree-sitter.wasm"), join(treeSitterDest, "web-tree-sitter.wasm"))
+	cpSync(requireFrom.resolve("tree-sitter-bash/tree-sitter-bash.wasm"), join(treeSitterDest, "tree-sitter-bash.wasm"))
+
 	// Stage bundled skills (resources/skills) so the central skill-root
 	// resolver finds them via resolveAuxiliaryFilesDir in the compiled binary.
 	const bundledSkillsSrc = join(projectRoot, "resources", "skills")

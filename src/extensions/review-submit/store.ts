@@ -22,6 +22,7 @@ export const REVIEW_FINDING_TYPES = [
 	"convention",
 	"test-gap",
 	"docs",
+	"design",
 ] as const
 export const FINDING_TEXT_LIMITS = {
 	title: 80,

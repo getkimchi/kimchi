@@ -18,6 +18,7 @@ import {
 	type ReviewPanelPhase,
 	type ReviewPanelProgress,
 	type ReviewPanelRunState,
+	type RunReviewPanelOptions,
 } from "./types.js"
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -41,6 +42,12 @@ function assertState(value: unknown): asserts value is ReviewPanelRunState {
 	}
 	for (const field of ["contextDir", "outputDir"] as const) {
 		if (typeof value[field] !== "string" || !value[field]) throw new Error(`Review panel state has no ${field}.`)
+	}
+	if (value.permissionMode !== undefined && value.permissionMode !== "auto" && value.permissionMode !== "default") {
+		throw new Error("Review panel state has an invalid permissionMode.")
+	}
+	if (value.allowInstall !== undefined && typeof value.allowInstall !== "boolean") {
+		throw new Error("Review panel state has an invalid allowInstall flag.")
 	}
 	if (!object(value.panel) || !Array.isArray(value.lenses) || !Array.isArray(value.candidates)) {
 		throw new Error("Review panel state has no panel configuration, lenses, or candidates.")
@@ -184,12 +191,15 @@ export function createInitialPanelState(
 	selection: ResolvedReviewPanel,
 	args: ReviewPanelArguments,
 	outputDir: string,
+	execution: Pick<RunReviewPanelOptions, "execute" | "permissionMode" | "allowInstall"> = {},
 ): ReviewPanelRunState {
 	return {
 		schema_version: REVIEW_PANEL_STATE_VERSION,
 		scope: structuredClone(target.scope),
 		contextDir: target.scope.contextDir,
 		outputDir: resolve(outputDir),
+		...(execution.permissionMode ? { permissionMode: execution.permissionMode } : {}),
+		allowInstall: execution.execute === true && execution.allowInstall === true,
 		panel: {
 			lenses: [...args.lenses],
 			all: args.all,

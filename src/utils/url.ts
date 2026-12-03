@@ -7,3 +7,11 @@ export function plainURL(value: unknown, protocols: readonly string[] = ["https:
 	} catch {}
 	return undefined
 }
+
+/** Lowercase host without IPv6 brackets or a trailing dot, so equal hosts compare equal. */
+export function normalizeHost(host: string): string {
+	return host
+		.toLowerCase()
+		.replace(/\.$/, "")
+		.replace(/^\[|\]$/g, "")
+}

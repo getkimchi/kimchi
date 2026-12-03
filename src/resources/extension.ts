@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { getResourceDefinition, getResourceDefinitions } from "./definitions.js"
+import { getRetiredResourceReplacement, retiredResourceMessage } from "./retired.js"
 import { isResourceEnabled, isResourceLocked, orgLockMessage, setResourceOverride } from "./store.js"
 import type { ResourceKind } from "./types.js"
 import { createResourceManager } from "./ui.js"
@@ -37,6 +38,7 @@ async function handleResourcesCommand(args: string, ctx: ExtensionContext): Prom
 			ctx.ui.notify(`usage: /resources ${sub} <resource-id>`, "warning")
 			return
 		}
+		if (refuseRetired(id, `${sub} `, "", ctx)) return
 		if (refuseOrgLocked(id, ctx)) return
 		const enabled = sub === "enable"
 		setResourceOverride(id, enabled)
@@ -48,6 +50,7 @@ async function handleResourcesCommand(args: string, ctx: ExtensionContext): Prom
 			ctx.ui.notify("usage: /resources set <resource-id> on|off", "warning")
 			return
 		}
+		if (refuseRetired(id, "set ", ` ${value}`, ctx)) return
 		if (refuseOrgLocked(id, ctx)) return
 		const enabled = value === "on" || value === "true" || value === "1"
 		setResourceOverride(id, enabled)
@@ -77,6 +80,15 @@ function showResourceStatus(ctx: ExtensionContext): void {
 		return `${status}  ${resource.id}${lock}  ${resource.description}`
 	})
 	ctx.ui.notify(lines.join("\n"), "info")
+}
+
+/** Warn and refuse when the resource id has been retired; names the replacement. */
+function refuseRetired(id: string, subPrefix: string, suffix: string, ctx: ExtensionContext): boolean {
+	const replacement = getRetiredResourceReplacement(id)
+	if (replacement === undefined) return false
+	const retry = `Use: /resources ${subPrefix}${replacement}${suffix}`
+	ctx.ui.notify(retiredResourceMessage(id, replacement, retry), "warning")
+	return true
 }
 
 /** Warn and refuse when the resource is locked by the organization policy. */

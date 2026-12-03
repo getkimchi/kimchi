@@ -7,7 +7,7 @@ export interface FermentV2PlanExecution {
 	readonly planPath?: string
 }
 
-export type FermentV2PlanExecutorResult = "started" | "kept-existing"
+export type FermentV2PlanExecutorResult = "started" | "kept-existing" | "tools-unavailable"
 export type FermentV2PlanExecutor = (
 	execution: FermentV2PlanExecution,
 	ctx: ExtensionContext,

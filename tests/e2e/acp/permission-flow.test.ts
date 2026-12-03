@@ -1,6 +1,6 @@
 // ACP integration: tool-call permission flows routed through the ACP prompter.
 //
-// Both scenarios below drive `requestPermission` via the ACP prompter and
+// The scenarios below drive bash through the ACP permission layer and
 // assert on the resulting wire shape. They share enough scaffolding (full
 // capabilities, scripted bash tool calls, permission request assertions) that
 // keeping them in one file is simpler than two near-identical setups.
@@ -9,7 +9,8 @@
 //   1. Compound bash collapses to a single permission card in rpc mode
 //      (handleCompoundConfirm's single-card branch — TUI uses per-subcommand
 //      pickers; ACP cannot).
-//   2. Rejecting a permission opens an elicitation dialog to collect free-text
+//   2. Read-only substitution executes without a permission request.
+//   3. Rejecting a permission opens an elicitation dialog to collect free-text
 //      feedback, which surfaces in the agent's tool result as a blocked reason
 //      (acp-prompter's deny branch → uiContext.input → unstable_createElicitation).
 //
@@ -18,6 +19,8 @@
 //   - src/modes/acp/acp-prompter.ts (deny branch + uiContext.input)
 //   - src/modes/acp/acp-ui-context.ts (input → unstable_createElicitation)
 
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
 import type { ClientCapabilities } from "@agentclientprotocol/sdk/unstable"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { ADVERTISED_CAPABILITIES } from "../../../src/modes/acp/capabilities.js"
@@ -102,6 +105,59 @@ describe("ACP integration — permission flow", () => {
 			const choiceKinds = compoundRequests[0].options.map((o) => o.kind)
 			expect(choiceKinds, "permission card options").toEqual(
 				expect.arrayContaining(["allow_once", "allow_always", "reject_once"]),
+			)
+		})
+	})
+
+	describe("read-only command substitution", () => {
+		let fixture: AcpFixture
+
+		beforeEach(async () => {
+			fixture = await startAcpFixture({
+				artifactName: "permission-flow-read-only-substitution",
+				responses: [
+					{
+						toolCalls: [
+							{
+								function: {
+									name: "bash",
+									arguments: JSON.stringify({ command: 'cat "$(pwd)/f"' }),
+								},
+							},
+						],
+					},
+					{ stream: ["done"] },
+				],
+				seedHome: (_homeDir, workDir) => {
+					writeFileSync(join(workDir, "f"), "read-only substitution output\n")
+				},
+			})
+		}, STARTUP_TIMEOUT_MS)
+
+		afterEach(async () => {
+			await fixture.stop()
+		})
+
+		it("runs a read-only substitution without a permission request", async () => {
+			const sessionId = await newSession(fixture, fixture.workDir)
+			const result = await prompt(fixture, sessionId, "Read f with the requested bash command")
+
+			expect(result.stopReason, "read-only substitution turn stop reason").toBe("end_turn")
+			expect(fixture.client.permissionRequests, "read-only substitution needs no permission").toEqual([])
+
+			const completed = fixture.client.sessionUpdates.find(
+				(u) =>
+					u.sessionId === sessionId && u.update.sessionUpdate === "tool_call_update" && u.update.status === "completed",
+			)
+			expect(completed, "read-only substitution bash call completed").toBeDefined()
+			expect(completed?.update).toEqual(
+				expect.objectContaining({
+					rawOutput: expect.objectContaining({
+						details: expect.objectContaining({
+							display: expect.objectContaining({ output: "read-only substitution output\n", exitCode: 0 }),
+						}),
+					}),
+				}),
 			)
 		})
 	})

@@ -28,6 +28,7 @@ import type {
 } from "@earendil-works/pi-coding-agent"
 import { resolveBashProcessLimitSeconds } from "../../cli-args.js"
 import { SHELLS_STATUS_KEY } from "../../components/status-line.js"
+import { type BackgroundProcessItem, registerBackgroundWorkProvider } from "../../shared/background-work.js"
 import {
 	BASH_BACKGROUND_SETTLE_MESSAGE_TYPE,
 	type BashBackgroundSettleData,
@@ -37,7 +38,13 @@ import { readE2eSeam } from "../e2e-seam.js"
 import { createBackgroundBashToolDefinition } from "./bash-background-tool.js"
 import { BASH_CONTROL_TOOL_NAME } from "./bash-control-tool.js"
 import { CommandsPanel } from "./commands-panel.js"
-import { createProcessRegistry, DEFAULT_BASH_PROCESS_LIMIT_SECONDS } from "./process-registry.js"
+import {
+	createProcessRegistry,
+	DEFAULT_BASH_PROCESS_LIMIT_SECONDS,
+	type ProcessDisplaySnapshot,
+	type ProcessRegistry,
+	USER_STOP_REASON,
+} from "./process-registry.js"
 import { createReviewCoordinator } from "./review-coordinator.js"
 import { bashSessionKindFromContext } from "./session-policy.js"
 import { type BashSessionState, getSessionState, setSessionState } from "./session-registry.js"
@@ -74,6 +81,15 @@ export interface BashBackgroundExtensionOptions {
 	state?: BashSessionState
 }
 
+function processItem(snapshot: ProcessDisplaySnapshot): BackgroundProcessItem {
+	return { kind: "process", id: snapshot.handle, label: snapshot.description || snapshot.command }
+}
+
+// The dialog needs no output, so skip reading each command's output tail.
+function runningSnapshots(registry: ProcessRegistry): ProcessDisplaySnapshot[] {
+	return registry.listDisplaySnapshots(0).filter((snapshot) => snapshot.state === "running")
+}
+
 /**
  * Create a background-bash extension. Registers the background `bash` tool
  * on `session_start` (carrying the bash-tool-guard steering description so
@@ -86,6 +102,7 @@ export function bashBackgroundExtension(pi: ExtensionAPI, options: BashBackgroun
 	// repeated start could misread an earlier cohort's still-running
 	// process as an unsettled handoff; cleared on session_shutdown.
 	const liveHandlesBySession = new Map<string, Set<string>>()
+	const unregisterBackgroundWorkBySession = new Map<string, () => void>()
 	pi.registerCommand("processes", {
 		description: "Inspect this session's managed Bash commands and live output",
 		async handler(_args, ctx) {
@@ -150,6 +167,30 @@ export function bashBackgroundExtension(pi: ExtensionAPI, options: BashBackgroun
 		state.cwd = sessionCtx.cwd
 		const registry = state.registry
 		setSessionState(sessionId, state)
+		unregisterBackgroundWorkBySession.get(sessionId)?.()
+		unregisterBackgroundWorkBySession.set(
+			sessionId,
+			registerBackgroundWorkProvider(sessionId, "process", {
+				list: () => runningSnapshots(registry).map(processItem),
+				stop: async (ids) => {
+					const wanted = new Set(ids)
+					const running = runningSnapshots(registry).filter((snapshot) => wanted.has(snapshot.handle))
+					// One failed kill must not hide the commands that did stop.
+					const results = await Promise.allSettled(
+						running.map((snapshot) => registry.kill(snapshot.handle, USER_STOP_REASON)),
+					)
+					const stopped = running
+						.filter((snapshot, index) => {
+							const result = results[index]
+							if (result.status === "fulfilled") return true
+							console.error("bash-background: could not stop", snapshot.handle, result.reason)
+							return false
+						})
+						.map((snapshot) => snapshot.handle)
+					return { stopped, stillStopping: [] }
+				},
+			}),
+		)
 
 		// Footer indicator: publish the running-command count while any run,
 		// cleared at zero (the footer hides the segment then). Reset first so a
@@ -189,6 +230,10 @@ export function bashBackgroundExtension(pi: ExtensionAPI, options: BashBackgroun
 		panel?.close()
 		panel = undefined
 		const sessionId = ctx.sessionManager.getSessionId()
+		// Same point as the unpublish below: a user stop must not reach a
+		// registry that is being drained.
+		unregisterBackgroundWorkBySession.get(sessionId)?.()
+		unregisterBackgroundWorkBySession.delete(sessionId)
 		const state = getSessionState(sessionId)
 		if (state) {
 			// Unpublish BEFORE draining: shutdown() kills pending processes,

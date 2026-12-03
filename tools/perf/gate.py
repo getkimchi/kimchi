@@ -52,6 +52,24 @@ WORK = 1.25
 IDLE_WORK = 1.35
 IDLE_READS = 1.25  # pass-phase shifts whole passes in/out of the window:
                    # measured same-SHA spread 8.4% (x3), vs 0.03% for session bytes
+# Nightly perf-gate.yml runs pass no --reps, so they use this value, and the
+# ratchet requires exactly this many reps per scenario.
+NIGHTLY_REPS = 2
+
+# Per-metric minimum ratchet step (fraction of budget). Read by the ratchet
+# post-processor. A metric absent from the table never ratchets. Steps derive
+# from measured run-to-run ranges.
+RATCHET_STEP = {
+    "session": {"instr": 0.03, "disk_w_mb": 0.02, "peak_mem_mb": 0.05},
+    "resume": {"peak_mem_mb": 0.05},
+    "idle": {"instr": 0.05, "read_mb": 0.05, "stuck_instr": 0.03, "stuck_read_mb": 0.02},
+}
+# Why a RATIO metric outside RATCHET_STEP is kept, shown to ratchet PR readers.
+# Work moves between resume load and turn in a bimodal jump while their sum
+# stays stable, so neither half has a stable floor.
+RATCHET_EXCLUDED = {
+    "resume": {"load_instr": "boundary jump", "turn_instr": "boundary jump"},
+}
 # Budget modes: ("ratio", h) → ceil(median × h); ("add", a) → max reps + a,
 # for exact discrete counters where ratio-on-small-integers is meaningless;
 # ("abs", c) → constant c regardless of calibration, for coarse detectors
@@ -162,6 +180,16 @@ def budget_limit(sc, m, v):
     if mode == ADD:
         return max(v) + param
     return param  # ABS: constant detector, independent of observation
+
+
+def aggregate(mode, values):
+    """One run's value for a metric across its reps."""
+    return statistics.median(values) if mode == RATIO else max(values)
+
+
+def dump_budgets(budgets):
+    """budgets.json text; one serializer so ratchet diffs touch only limits."""
+    return json.dumps(budgets, indent=1) + "\n"
 
 
 def tier_mismatch(recs, expected):
@@ -417,7 +445,7 @@ def compare(scenario, metrics, budgets):
             rows.append((scenario, m, None, None, None, "FAIL (metric never measured)"))
             failures.append((scenario, m, None, None, None))
             continue
-        measured = statistics.median(values) if mode == RATIO else max(values)
+        measured = aggregate(mode, values)
         # Flat/non-object budget values (malformed file, hand edit) fail
         # closed as "no budget" instead of crashing with AttributeError.
         spec = budgets.get(scenario, {}).get(m)
@@ -556,7 +584,7 @@ def main():
     ap.add_argument("--binary", default=os.path.join(os.path.dirname(HERE), "..", "dist", "bin", "kimchi"))
     ap.add_argument("--budgets", default=DEFAULT_BUDGETS)
     ap.add_argument("--out", default=None, help="runs directory (default: <temp>/kimchi-perf-gate; must be outside any kimchi project)")
-    ap.add_argument("--reps", type=int, default=2)
+    ap.add_argument("--reps", type=int, default=NIGHTLY_REPS)
     ap.add_argument("--scenarios", default="cold,session,resume,idle")
     ap.add_argument("--idle", type=float, default=90.0)  # whole 30s pass periods
     ap.add_argument("--stuck", type=float, default=60.0,
@@ -679,9 +707,8 @@ def main():
             budgets[sc] = {m: {"limit": budget_limit(sc, m, v),
                                "budget_note": EXTRACTORS[sc][m][2]}
                           for m, v in metrics.items()}
-        with open(args.budgets, "w") as f:
-            json.dump(budgets, f, indent=1)
-            f.write("\n")
+        with open(args.budgets, "w", encoding="utf-8") as f:
+            f.write(dump_budgets(budgets))
         print(f"[gate] calibrated budgets written to {args.budgets}")
         return
 

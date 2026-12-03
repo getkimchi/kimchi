@@ -1130,7 +1130,20 @@ export class AgentManager {
 			this.queue = this.queue.filter((q) => q.id !== id)
 			record.status = "stopped"
 			record.completedAt = Date.now()
-			this.onQueuedAbort?.(record)
+			// No run will settle for this record, so report it here. Otherwise its
+			// completion notice is lost and a join group waits on it forever.
+			// onComplete already publishes the terminal lifecycle event, so
+			// onQueuedAbort is only the fallback.
+			// The record is already stopped and dequeued, so a failed report must not
+			// turn into a failed stop for the caller (Stop all).
+			try {
+				if (!this.disposed && this.onComplete) this.onComplete(record)
+				else this.onQueuedAbort?.(record)
+			} catch (err) {
+				console.warn(
+					`[agent-manager] completion report for stopped agent ${id} failed: ${err instanceof Error ? err.message : err}`,
+				)
+			}
 			return true
 		}
 
@@ -1596,6 +1609,16 @@ export class AgentManager {
 			if (record.isBackground === true && !record.remote && isActiveStatus(record.status)) count++
 		}
 		return count
+	}
+
+	/** Resolves when the record's current run or resume has settled. abort() marks a
+	 *  record stopped at once, but its runner may still be ending. The promises are
+	 *  read now, because the run's finally clears record.promise. Never rejects. */
+	whenSettled(id: string): Promise<void> {
+		const record = this.agents.get(id)
+		if (!record) return Promise.resolve()
+		const pending = [record.promise, this.activeResumePromises.get(record)].filter(Boolean)
+		return Promise.allSettled(pending).then(() => {})
 	}
 
 	async waitForAll(options?: { skipRemote?: boolean }): Promise<void> {

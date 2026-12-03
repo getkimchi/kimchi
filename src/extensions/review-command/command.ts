@@ -29,11 +29,12 @@ import { acquireReviewOperation, type ReviewOperation, registerPendingReview } f
 import { headlessEnvironmentGaps } from "./environment-gaps.js"
 import {
 	loadPreparedReviewManifest,
-	type PreparedReviewManifest,
 	prepareReviewManifestTarget,
 	REVIEW_MANIFEST_FILENAME,
+	type ReviewManifest,
 	readReviewManifest,
 } from "./manifest.js"
+import { reviewPermissionModeRequest, selectExecutingReviewPermissionMode } from "./permission-mode.js"
 import { createLocalReviewRunDirectory, reviewOwnedDirectories } from "./run-directory.js"
 import {
 	configureReviewPrintStream,
@@ -43,7 +44,13 @@ import {
 	flushReviewPrintEvents,
 	startReviewPrintTermination,
 } from "./stream.js"
-import { announceReviewTrust, isPlanReview, type ResolvedReviewTrust, resolveReviewTrust } from "./trust.js"
+import {
+	announceReviewNotice,
+	announceReviewTrust,
+	isPlanReview,
+	type ResolvedReviewTrust,
+	resolveReviewTrust,
+} from "./trust.js"
 
 const STALE_REVIEW_AGE_MS = 24 * 60 * 60 * 1000
 
@@ -329,14 +336,8 @@ function assertHeadlessProtocol(): void {
 	}
 }
 
-function matchDirectories(
-	prepared: PreparedReviewManifest,
-	directories: ReturnType<typeof resolveReviewDirectories>,
-): void {
-	if (
-		directories.contextDir !== prepared.manifest.context_dir ||
-		directories.outputDir !== prepared.manifest.output_dir
-	) {
+function matchDirectories(manifest: ReviewManifest, directories: ReturnType<typeof resolveReviewDirectories>): void {
+	if (directories.contextDir !== manifest.context_dir || directories.outputDir !== manifest.output_dir) {
 		throw new ReviewTargetError(
 			"manifest_directory_mismatch",
 			"Manifest context_dir and output_dir must exactly match --review-context-dir and --review-output-dir.",
@@ -355,6 +356,7 @@ async function writeTrustArtifact(
 		basis: trust.basis,
 		invocation: trust.invocation,
 		projectTrusted: trust.projectTrusted,
+		installAllowed: trust.installAllowed,
 		targetKind: trust.target.kind,
 		repositoryRelation: trust.target.kind === "provider" ? trust.target.repositoryRelation : "same",
 		pinned: structuredClone(target.scope.pinned),
@@ -396,8 +398,8 @@ async function runHeadless(
 	const termination = startReviewPrintTermination({ deadlineMs: Date.parse(manifest.deadline), abort: () => {} })
 	const report = reporter(ctx, false, pi)
 	try {
+		matchDirectories(manifest, dirs)
 		const prepared = await deps.prepareManifest(manifest, termination.signal)
-		matchDirectories(prepared, dirs)
 		const tools = new Set(pi.getAllTools().map((tool) => tool.name))
 		for (const required of ["submit_finding", "submit_summary", "submit_reply"]) {
 			if (!tools.has(required))
@@ -505,22 +507,57 @@ async function runLocal(
 			signal: pending.signal,
 		})
 		const invocation = isPrintModeEnabled() ? "plain-headless" : "interactive"
+		const cliOptions = getParsedCliArgs().options
+		const trustChange = cliOptions["trust-change"] === true
+		const allowInstall = cliOptions["allow-install"] === true
+		const modeRequest = reviewPermissionModeRequest(ctx)
+		const explicitPlan = modeRequest.explicit && modeRequest.current.mode === "plan"
 		// The selector owns Escape/Ctrl+C. Keep pending cancellation active for
 		// target resolution, then transfer input back after the trust decision.
 		pending.releaseInput()
-		const trust = await resolveReviewTrust(
+		let trust = await resolveReviewTrust(
 			ctx,
 			{
 				invocation,
 				target: { kind: "local" },
 				projectTrusted: ctx.isProjectTrusted(),
-				planMode: isPlanReview(ctx),
-				trustChange: getParsedCliArgs().options["trust-change"] === true,
+				planMode: explicitPlan,
+				trustChange,
+				allowInstall,
 			},
 			`${target.scope.kind} ${target.scope.pinned.baseSha}..${target.scope.pinned.headSha}`,
 		)
+		let reviewPermissionMode: "auto" | "default" | undefined
+		let reviewModeNotice: string | undefined
+		if (trust.execution === "execute") {
+			const mode = selectExecutingReviewPermissionMode(modeRequest)
+			if (mode.kind === "error") {
+				await target.cleanup().catch(() => {})
+				throw new ReviewTargetError("permission_mode_required", mode.message)
+			}
+			if (mode.kind === "static") {
+				trust = { ...trust, execution: "static", basis: mode.basis, installAllowed: false }
+			} else if (mode.kind === "override") {
+				reviewPermissionMode = mode.mode
+				reviewModeNotice = mode.notice
+			} else if (mode.kind === "inherit" && modeRequest.current.mode === "yolo") {
+				// Explicit yolo already bypasses per-command approval for reviewer workers.
+				trust = { ...trust, installAllowed: true }
+			}
+		}
 		pending.captureInput()
 		announceReviewTrust(ctx, trust, isPrintModeEnabled())
+		if (trustChange && explicitPlan) {
+			announceReviewNotice(
+				ctx,
+				"--trust-change was ignored because plan mode was explicitly requested.",
+				isPrintModeEnabled(),
+			)
+		}
+		if (allowInstall && trust.execution === "static") {
+			announceReviewNotice(ctx, "--allow-install was ignored because this is a static review.", isPrintModeEnabled())
+		}
+		if (reviewModeNotice) announceReviewNotice(ctx, reviewModeNotice, isPrintModeEnabled())
 		if (trust.execution === "cancelled") {
 			await target.cleanup().catch(() => {})
 			return
@@ -546,6 +583,8 @@ async function runLocal(
 				outputDir: run.runDir,
 				...request.panel,
 				execute: trust.execution === "execute",
+				...(reviewPermissionMode ? { permissionMode: reviewPermissionMode } : {}),
+				allowInstall: trust.installAllowed,
 				signal: operation.signal,
 				submitGraceMs: 1_000,
 				onProgress: report.progress,
