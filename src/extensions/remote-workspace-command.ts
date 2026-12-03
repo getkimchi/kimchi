@@ -19,9 +19,11 @@ import {
 	onRemoteWorkspacePresentationChange,
 	type RemoteWorkspacePresentation,
 	readRemoteWorkspacePresentation,
+	type StartupChoice,
 	setEnvironmentSwitchOpen,
 	setRemoteWorkspacePresentation,
 	takeRemoteWorkspaceAnnouncement,
+	takeStartupChoice,
 } from "./remote-workspace-prototype-context.js"
 import { rememberLastWorkspace, saveStartLocation } from "./remote-workspace-prototype-preferences.js"
 
@@ -182,6 +184,39 @@ export async function switchEnvironment(
 	ctx.ui.notify(describeRemoteStart(target), "info")
 }
 
+const LOCAL_CHOICE = "On this computer: local tools, fine-grained approvals"
+const REMOTE_CHOICE = "In a Remote Workspace: an isolated cloud VM that keeps working when you close your laptop"
+const REMOTE_CHOICE_NO_WORKSPACE =
+	"In a Remote Workspace: you don't have one yet, we'll take you to the console to create it"
+
+/**
+ * The startup question, asked inside Kimchi once the session exists (not in a prompt before it).
+ * `ask`: Local or Remote, remembered for next time. `remote`: Remote was already chosen but there is no
+ * usable workspace yet, so go straight to choosing or creating one. Backing out leaves the session local.
+ */
+export async function askWhereToRun(
+	ctx: ExtensionContext,
+	pending: StartupChoice,
+	deps: RemoteCommandDependencies = DEFAULT_DEPS,
+): Promise<void> {
+	if (hasUserMessage(ctx) || readRemoteWorkspacePresentation()) return
+
+	if (pending === "ask") {
+		const remoteChoice = existingWorkspaces().length === 0 ? REMOTE_CHOICE_NO_WORKSPACE : REMOTE_CHOICE
+		const choice = await ctx.ui.select(
+			"Where should this session run?\nKimchi remembers your choice. Change it in /settings, or press ctrl+e until you send a message.",
+			[LOCAL_CHOICE, remoteChoice],
+		)
+		if (choice === undefined) return
+		if (choice === LOCAL_CHOICE) {
+			saveStartLocation("local")
+			return
+		}
+		saveStartLocation("remote")
+	}
+	await switchEnvironment(ctx, deps)
+}
+
 /** TUI-only prototype command; the ACP surface has no equivalent yet. */
 export default function remoteWorkspaceCommandExtension(pi: ExtensionAPI): void {
 	if (IS_ACP_MODE) return
@@ -211,11 +246,20 @@ export default function remoteWorkspaceCommandExtension(pi: ExtensionAPI): void 
 		})
 	}
 
-	pi.on("session_start", (_event, ctx) => {
+	pi.on("session_start", (event, ctx) => {
 		setEnvironmentSwitchOpen(!hasUserMessage(ctx))
 		listen(ctx)
 		const started = takeRemoteWorkspaceAnnouncement()
 		if (started) ctx.ui.notify(describeRemoteStart(started), "info")
+
+		// A pending startup choice is asked here, inside the TUI. Not awaited: the session keeps starting
+		// underneath the dialog, like the other first-run prompts.
+		const pending = takeStartupChoice()
+		if (pending && event.reason === "startup" && ctx.hasUI) {
+			void askWhereToRun(ctx, pending).catch((err: unknown) => {
+				ctx.ui.notify(`Could not ask where to run: ${err instanceof Error ? err.message : String(err)}`, "error")
+			})
+		}
 	})
 	pi.on("input", () => {
 		setEnvironmentSwitchOpen(false)

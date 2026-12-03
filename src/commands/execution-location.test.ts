@@ -5,11 +5,13 @@ import {
 	clearRemoteWorkspacePresentation,
 	readRemoteWorkspaceBrowserRequested,
 	readRemoteWorkspacePresentation,
+	takeStartupChoice,
 } from "../extensions/remote-workspace-prototype-context.js"
 import { DEFAULT_WORKSPACE_PREFERENCES } from "../extensions/remote-workspace-prototype-preferences.js"
 import {
 	LOCATION_OPTIONS,
 	locationOptionsFor,
+	PRE_SESSION_PROMPTS,
 	runExecutionLocationPrototype,
 	shouldShowExecutionLocationPrompt,
 } from "./execution-location.js"
@@ -198,5 +200,81 @@ describe("execution location startup prompt", () => {
 		await runExecutionLocationPrototype(context, { chooseLocation })
 		expect(chooseLocation).not.toHaveBeenCalled()
 		expect(readRemoteWorkspaceBrowserRequested()).toBe(false)
+	})
+
+	describe("asking inside the Kimchi TUI instead of before it", () => {
+		const deferred = { ...PRE_SESSION_PROMPTS, deferToTui: true }
+		beforeEach(() => takeStartupChoice())
+
+		it("asks nothing at startup when no start location was chosen: it records that the TUI should ask", async () => {
+			const chooseLocation = vi.fn()
+			const explainChoice = vi.fn()
+			const code = await runExecutionLocationPrototype(context, { ...deferred, chooseLocation, explainChoice })
+			expect(code).toBeUndefined()
+			expect(chooseLocation).not.toHaveBeenCalled()
+			expect(explainChoice).not.toHaveBeenCalled()
+			expect(takeStartupChoice()).toBe("ask")
+			expect(readRemoteWorkspacePresentation()).toBeUndefined()
+		})
+
+		it("is one-shot: only the first session of the process is asked", async () => {
+			await runExecutionLocationPrototype(context, deferred)
+			expect(takeStartupChoice()).toBe("ask")
+			expect(takeStartupChoice()).toBeUndefined()
+		})
+
+		it("goes straight to choosing a workspace in the TUI when Remote was chosen but none is usable", async () => {
+			const { runStartRemoteWorkspace } = await import("./start-remote-workspace.js")
+			vi.mocked(runStartRemoteWorkspace).mockClear()
+			await runExecutionLocationPrototype(
+				{ ...context, preferences: { startLocation: "remote" } },
+				{ ...deferred, chooseLocation: vi.fn() },
+			)
+			expect(takeStartupChoice()).toBe("remote")
+			expect(runStartRemoteWorkspace).not.toHaveBeenCalled()
+		})
+
+		it("does not ask when a Local default is saved", async () => {
+			await runExecutionLocationPrototype({ ...context, preferences: { startLocation: "local" } }, deferred)
+			expect(takeStartupChoice()).toBeUndefined()
+		})
+
+		it("does not ask when Remote with a usable workspace is saved: it starts there directly", async () => {
+			await runExecutionLocationPrototype(
+				{
+					...context,
+					preferences: {
+						startLocation: "remote",
+						defaultWorkspace: { workspaceName: "storefront-redesign", templateName: "team-frontend", pinned: true },
+					},
+				},
+				deferred,
+			)
+			expect(takeStartupChoice()).toBeUndefined()
+			expect(readRemoteWorkspacePresentation()).toMatchObject({ workspaceName: "storefront-redesign" })
+		})
+
+		it("leaves --local and --remote alone", async () => {
+			populateCliArgs(["--local"])
+			await runExecutionLocationPrototype(context, deferred)
+			expect(takeStartupChoice()).toBeUndefined()
+			populateCliArgs(["--remote"])
+			await runExecutionLocationPrototype(context, deferred)
+			expect(takeStartupChoice()).toBeUndefined()
+			expect(readRemoteWorkspaceBrowserRequested()).toBe(true)
+		})
+
+		it("clears a stale pending choice from an earlier run", async () => {
+			await runExecutionLocationPrototype(context, deferred)
+			await runExecutionLocationPrototype({ ...context, preferences: { startLocation: "local" } }, deferred)
+			expect(takeStartupChoice()).toBeUndefined()
+		})
+
+		it("still asks before the TUI when the pre-session prompts are used (the scripted --flows walkthroughs)", async () => {
+			const chooseLocation = vi.fn(async () => "local" as const)
+			await runExecutionLocationPrototype(context, { ...PRE_SESSION_PROMPTS, chooseLocation, explainChoice: vi.fn() })
+			expect(chooseLocation).toHaveBeenCalledOnce()
+			expect(takeStartupChoice()).toBeUndefined()
+		})
 	})
 })
