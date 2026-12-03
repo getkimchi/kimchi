@@ -3,7 +3,8 @@ import { existsSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, relative, resolve } from "node:path"
 import type { RetrySettings } from "@earendil-works/pi-coding-agent"
-import { writeJson } from "./config/json.js"
+import type { ReportingConsentSnapshot } from "@getkimchi/kimchi-bridge/reconcile"
+import { readJson, writeJson } from "./config/json.js"
 import { isProjectScopeAllowed } from "./project-scope-trust.js"
 import {
 	DEFAULT_REGION,
@@ -1077,9 +1078,9 @@ export function getAgentConfigDir(): string {
 function updateConfigFile(
 	configPath: string,
 	update: (raw: Record<string, unknown>) => void,
-	options?: { createIfMissing?: boolean },
+	options?: { createIfMissing?: boolean; strictJson?: boolean },
 ): void {
-	const raw = readConfigObject(configPath)
+	const raw = options?.strictJson ? readJson(configPath) : readConfigObject(configPath)
 	if (!raw && options?.createIfMissing === false) return
 	const next = raw ?? {}
 	update(next)
@@ -1354,6 +1355,313 @@ export function writeTelemetryEnabled(enabled: boolean, configPath?: string): vo
 		t.enabled = enabled
 		raw.telemetry = t
 	})
+}
+
+/** The user's PR-cost reporting choice, owned by the global config.json. */
+export type PrReportingConsent = "on" | "off" | "follow-telemetry"
+
+export interface PrReportingSync {
+	protocol: 1
+	state: "synchronized" | "pending" | "conflict"
+	config: PrReportingConsent
+	legacy: PrReportingConsent | null
+	legacyVersion: number | null
+}
+
+export interface PrReportingPreferences {
+	consent: PrReportingConsent | undefined
+	sync: PrReportingSync | undefined
+	invalidSync: boolean
+}
+
+function isConsent(value: unknown): value is PrReportingConsent {
+	return value === "on" || value === "off" || value === "follow-telemetry"
+}
+
+function isSyncState(value: unknown): value is PrReportingSync["state"] {
+	return value === "synchronized" || value === "pending" || value === "conflict"
+}
+
+function parseSync(value: unknown): PrReportingSync | undefined {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
+	const candidate = value as Record<string, unknown>
+	const { state, config, legacy, legacyVersion } = candidate
+	if (
+		candidate.protocol !== 1 ||
+		!isSyncState(state) ||
+		!isConsent(config) ||
+		(legacy !== null && !isConsent(legacy)) ||
+		(legacyVersion !== null &&
+			(typeof legacyVersion !== "number" || !Number.isSafeInteger(legacyVersion) || legacyVersion < 0)) ||
+		(legacy === null) !== (legacyVersion === null) ||
+		(state === "synchronized" && (legacy === null || legacyVersion === null))
+	) {
+		return undefined
+	}
+	return {
+		protocol: 1,
+		state,
+		config,
+		legacy,
+		legacyVersion: typeof legacyVersion === "number" ? legacyVersion : null,
+	}
+}
+
+interface ConflictFallbackEntry {
+	token: symbol
+	sync: PrReportingSync | undefined
+}
+
+const conflictFallbacks = new Map<string, ConflictFallbackEntry>()
+
+function conflictKey(path: string, config: PrReportingConsent): string {
+	return `${resolve(path)}\0${config}`
+}
+
+function clearConflictFallback(path: string, config: PrReportingConsent): void {
+	conflictFallbacks.delete(conflictKey(path, config))
+}
+
+/** Error text safe for logs: JSON parse messages can quote a window of the key-bearing config. */
+export function configErrorMessage(error: unknown): string {
+	return error instanceof SyntaxError ? "malformed JSON" : error instanceof Error ? error.message : String(error)
+}
+
+/** Read the user choice and its synchronization metadata without altering either. */
+export function readPrReportingPreferences(configPath?: string): PrReportingPreferences {
+	const path = configPath ?? KIMCHI_CONFIG_PATH
+	let raw: Record<string, unknown>
+	try {
+		raw = readJson(path)
+	} catch (error) {
+		console.error(`kimchi: could not read PR reporting consent from ${path}: ${configErrorMessage(error)}`)
+		return { consent: undefined, sync: undefined, invalidSync: true }
+	}
+	if (!isConsent(raw.prReporting) && raw.prReporting !== undefined) {
+		console.error(`kimchi: invalid prReporting value in ${path}; treating PR reporting as off`)
+	}
+	const candidate = raw.prReportingSync
+	const sync = candidate === undefined ? undefined : parseSync(candidate)
+	if (candidate !== undefined && !sync) {
+		console.error(`kimchi: invalid prReportingSync metadata in ${path}; treating PR reporting as off`)
+	}
+	return {
+		consent: isConsent(raw.prReporting) ? raw.prReporting : undefined,
+		sync,
+		invalidSync: (raw.prReporting !== undefined && !isConsent(raw.prReporting)) || (candidate !== undefined && !sync),
+	}
+}
+
+function sameSync(left: PrReportingSync | undefined, right: PrReportingSync | undefined): boolean {
+	if (left === right) return true
+	if (!left || !right) return false
+	return (
+		left.protocol === right.protocol &&
+		left.state === right.state &&
+		left.config === right.config &&
+		left.legacy === right.legacy &&
+		left.legacyVersion === right.legacyVersion
+	)
+}
+
+function hasActiveConflictFallback(path: string, preferences: PrReportingPreferences): boolean {
+	if (!preferences.consent) return false
+	const key = conflictKey(path, preferences.consent)
+	const fallback = conflictFallbacks.get(key)
+	if (!fallback) return false
+	const sync = preferences.sync
+	if (
+		sync &&
+		sync.config === preferences.consent &&
+		!sameSync(sync, fallback.sync) &&
+		(sync.state === "pending" || (sync.state === "synchronized" && sync.legacy === sync.config))
+	) {
+		conflictFallbacks.delete(key)
+		return false
+	}
+	return true
+}
+
+function readLegacyReportingConsent(agentDir: string): PrReportingConsent | undefined {
+	const path = join(agentDir, "pr-cost-reporting", "state.json")
+	try {
+		const parsed: unknown = JSON.parse(readFileSync(path, "utf8"))
+		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined
+		const state = parsed as Record<string, unknown>
+		if (state.followsTelemetry) return "follow-telemetry"
+		return typeof state.enabled === "boolean" ? (state.enabled ? "on" : "off") : undefined
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return "follow-telemetry"
+		console.error(
+			`kimchi: could not read legacy reporting consent from ${path}: ${error instanceof Error ? error.message : String(error)}`,
+		)
+		return undefined
+	}
+}
+
+/** Stored persisted conflicts and failed conflict writes both fail closed. */
+export function readPrReportingConsent(configPath?: string, agentDir?: string): PrReportingConsent | undefined {
+	const path = configPath ?? KIMCHI_CONFIG_PATH
+	const preferences = readPrReportingPreferences(path)
+	if (preferences.invalidSync || preferences.sync?.state === "conflict") return "off"
+	if (hasActiveConflictFallback(path, preferences)) return "off"
+	if (agentDir) {
+		const legacy = readLegacyReportingConsent(agentDir)
+		const sync = preferences.sync
+		if (legacy === undefined || sync?.state === "pending") return "off"
+		if (preferences.consent && preferences.consent !== legacy) return "off"
+		if (sync && (sync.state !== "synchronized" || sync.config !== preferences.consent || sync.legacy !== legacy))
+			return "off"
+	}
+	return preferences.consent
+}
+
+/** Whether stored inputs or an unpersisted conflict require an explicit choice. */
+export function hasPrReportingConflict(configPath?: string): boolean {
+	const path = configPath ?? KIMCHI_CONFIG_PATH
+	const preferences = readPrReportingPreferences(path)
+	return preferences.sync?.state === "conflict" || hasActiveConflictFallback(path, preferences)
+}
+
+/** Seed a legacy default without replacing an existing user choice. */
+export function initializePrReportingConsent(
+	value: PrReportingConsent,
+	configPath?: string,
+	snapshot?: ReportingConsentSnapshot,
+): void {
+	const path = configPath ?? KIMCHI_CONFIG_PATH
+	updateConfigFile(
+		path,
+		(raw) => {
+			if (raw.prReporting !== undefined) return
+			raw.prReporting = value
+			if (snapshot) {
+				raw.prReportingSync = {
+					protocol: 1,
+					state: "synchronized",
+					config: value,
+					legacy: snapshot.choice,
+					legacyVersion: snapshot.legacyVersion,
+				} satisfies PrReportingSync
+			}
+		},
+		{ strictJson: true },
+	)
+	clearConflictFallback(path, value)
+}
+
+/** Persist an explicit choice and the observed legacy snapshot before its queue write. */
+export function writePrReportingConsent(
+	value: PrReportingConsent,
+	configPath?: string,
+	snapshot?: ReportingConsentSnapshot,
+): void {
+	const path = configPath ?? KIMCHI_CONFIG_PATH
+	updateConfigFile(
+		path,
+		(raw) => {
+			raw.prReporting = value
+			raw.prReportingSync = {
+				protocol: 1,
+				state: "pending",
+				config: value,
+				legacy: snapshot?.choice ?? null,
+				legacyVersion: snapshot?.legacyVersion ?? null,
+			} satisfies PrReportingSync
+		},
+		{ strictJson: true },
+	)
+	clearConflictFallback(path, value)
+}
+
+/** Record only a completed synchronized pair, while config still owns that choice. */
+export function writePrReportingSynchronized(
+	value: PrReportingConsent,
+	snapshot: ReportingConsentSnapshot,
+	configPath?: string,
+): void {
+	const path = configPath ?? KIMCHI_CONFIG_PATH
+	updateConfigFile(
+		path,
+		(raw) => {
+			if (raw.prReporting !== value) throw new Error("PR reporting consent changed during synchronization")
+			raw.prReportingSync = {
+				protocol: 1,
+				state: "synchronized",
+				config: value,
+				legacy: snapshot.choice,
+				legacyVersion: snapshot.legacyVersion,
+			} satisfies PrReportingSync
+		},
+		{ strictJson: true },
+	)
+	clearConflictFallback(path, value)
+}
+
+/** Adopt a changed legacy preference only while config still has its expected prior value. */
+export function adoptPrReportingConsent(
+	value: PrReportingConsent,
+	expected: PrReportingConsent,
+	snapshot: ReportingConsentSnapshot,
+	configPath?: string,
+): void {
+	const path = configPath ?? KIMCHI_CONFIG_PATH
+	updateConfigFile(
+		path,
+		(raw) => {
+			if (raw.prReporting !== expected) throw new Error("PR reporting consent changed during synchronization")
+			raw.prReporting = value
+			raw.prReportingSync = {
+				protocol: 1,
+				state: "synchronized",
+				config: value,
+				legacy: snapshot.choice,
+				legacyVersion: snapshot.legacyVersion,
+			} satisfies PrReportingSync
+		},
+		{ strictJson: true },
+	)
+	clearConflictFallback(path, value)
+}
+
+/** Preserve conflicting inputs while making effective consent explicitly off. */
+export function writePrReportingConflict(
+	value: PrReportingConsent,
+	snapshot: ReportingConsentSnapshot | null,
+	configPath?: string,
+): void {
+	const path = configPath ?? KIMCHI_CONFIG_PATH
+	const key = conflictKey(path, value)
+	const previous = conflictFallbacks.get(key)
+	try {
+		updateConfigFile(
+			path,
+			(raw) => {
+				raw.prReportingSync = {
+					protocol: 1,
+					state: "conflict",
+					config: value,
+					legacy: snapshot?.choice ?? null,
+					legacyVersion: snapshot?.legacyVersion ?? null,
+				} satisfies PrReportingSync
+			},
+			{ strictJson: true },
+		)
+		if (conflictFallbacks.get(key)?.token === previous?.token) conflictFallbacks.delete(key)
+	} catch (error) {
+		conflictFallbacks.set(key, {
+			token: previous?.token ?? Symbol("pr-reporting-conflict"),
+			sync: readPrReportingPreferences(path).sync,
+		})
+		console.error(
+			`kimchi: could not persist a PR-reporting conflict; blocking uploads for this config path: ${configErrorMessage(error)}`,
+		)
+	}
+}
+
+/** Only test fixtures may clear the shared fallback map. */
+export function __resetPrReportingConflictFallbacksForTest(): void {
+	conflictFallbacks.clear()
 }
 
 function writeTuiConfigValue(

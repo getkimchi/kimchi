@@ -214,6 +214,7 @@ vi.mock("./project-trust.js", () => ({
 
 import { lookupMcpCall } from "../../shared/mcp-call-lookup.js"
 import { debugToolSurface } from "../../shared/planning/tool-profile-manager.js"
+import { installKimchiHostPorts } from "../work-attribution/host-ports.js"
 import { describeMcpCall, type McpCallCatalog } from "./call-facts.js"
 import mcpAdapterExtension, { createKimchiMcpAdapterExtension } from "./index.js"
 import { migrateLegacyOAuthCredentials } from "./oauth-migration.js"
@@ -720,6 +721,8 @@ describe("upstream MCP adapter facade", () => {
 		const cwd = join(root, "repo")
 		const agentDir = join(root, "agent")
 		vi.stubEnv("PI_CODING_AGENT_DIR", agentDir)
+		// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+		installKimchiHostPorts()
 		const git = (...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim()
 		mkdirSync(cwd)
 		git("init", "-q")

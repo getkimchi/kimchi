@@ -9,6 +9,7 @@ import { createContext } from "../__mocks__/context.js"
 import { appendWorkRecord } from "../work-attribution.js"
 import { findWorkContinuation } from "./continuation.js"
 import { type FileTransition, readAttributedFileState, readRepositoryTransitions } from "./file-transitions.js"
+import { installKimchiHostPorts } from "./host-ports.js"
 import { flushWorkSummaries } from "./summary.js"
 
 vi.mock("node:fs", async (original) => {
@@ -23,6 +24,8 @@ let transitions: FileTransition[]
 beforeEach(() => {
 	cwd = realpathSync(mkdtempSync(join(tmpdir(), "kimchi-owned-reference-")))
 	vi.stubEnv("PI_CODING_AGENT_DIR", join(cwd, "agent"))
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 	mkdirSync(join(cwd, "docs"))
 	mkdirSync(join(cwd, "other"))
 	transitions = []
@@ -108,5 +111,5 @@ it("resolves only the plan records that name a deleted plan", async () => {
 	await flushWorkSummaries()
 	vi.mocked(realpathSync).mockClear()
 	expect(await owned(`Implement ${join(cwd, ".kimchi/plans/deleted.md")}`)).toBe(true)
-	expect(realpathSync).toHaveBeenCalledOnce()
+	expect(realpathSync).toHaveBeenCalledTimes(2)
 })

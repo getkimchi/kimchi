@@ -1,24 +1,68 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionContext, SessionStartEvent } from "@earendil-works/pi-coding-agent"
+import {
+	readReportingConsentSnapshot as barrelReadReportingConsentSnapshot,
+	readReportingState as barrelReadReportingState,
+	setReportingConsent as barrelSetReportingConsent,
+	queueSnapshots,
+	type ReportingConsentSnapshot,
+	type ReportingState,
+	readReportingState,
+	setReportingEnabled,
+} from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import {
+	__resetPrReportingConflictFallbacksForTest,
+	readPrReportingConsent,
+	readPrReportingPreferences,
+	writePrReportingConsent,
+} from "../../config.js"
 import { INFRA_BREAKER_THRESHOLD_ENV } from "../../upstream-retry-patch.js"
 import { createCommandContext, createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { installKimchiHostPorts } from "../work-attribution/host-ports.js"
 import * as supervisor from "../work-attribution/reconcile-supervisor.js"
 import { WORK_CHANGED_EVENT, WORK_STATE_REQUEST_EVENT, type WorkStateRequest } from "../work-attribution.js"
 import { CI_VARIABLES } from "./automation.js"
 import reportingExtension from "./index.js"
-import * as queue from "./queue.js"
-import { queueSnapshots, readReportingState, setReportingEnabled } from "./queue.js"
-import { reconcileReporting } from "./worker.js"
+
+// The extension reads reporting state through the bridge barrel; its queue reads host
+// config through HostPorts, so bind Kimchi's in-process host outside a supervisor pass.
+installKimchiHostPorts()
+// Wrap the state read so the blocked-read test can gate it without touching the queue.
+vi.mock("@getkimchi/kimchi-bridge/reconcile", async (original) => {
+	const actual = await original<typeof import("@getkimchi/kimchi-bridge/reconcile")>()
+	return {
+		...actual,
+		readReportingConsentSnapshot: vi.fn(actual.readReportingConsentSnapshot),
+		readReportingState: vi.fn(actual.readReportingState),
+		setReportingConsent: vi.fn(actual.setReportingConsent),
+	}
+})
+
+const consentMigrationProbe = vi.hoisted(() => ({
+	reads: 0,
+	duringSecondRead: undefined as (() => void) | undefined,
+}))
+vi.mock("../../config.js", async (original) => {
+	const actual = await original<typeof import("../../config.js")>()
+	return {
+		...actual,
+		readPrReportingPreferences: (configPath?: string) => {
+			const value = actual.readPrReportingPreferences(configPath)
+			if (consentMigrationProbe.reads === 0) consentMigrationProbe.duringSecondRead?.()
+			consentMigrationProbe.reads += 1
+			return value
+		},
+	}
+})
 
 vi.mock("../work-attribution/reconcile-supervisor.js", () => ({
 	subscribeReportingReconciliation: vi.fn(),
 	requestWorkReconciliation: vi.fn(),
 }))
-vi.mock("./worker.js", () => ({ reconcileReporting: vi.fn() }))
 const mode = vi.hoisted(() => ({ acp: false }))
 vi.mock("../../modes/acp/state.js", () => ({
 	get IS_ACP_MODE() {
@@ -29,14 +73,22 @@ let directory: string
 beforeEach(() => {
 	directory = mkdtempSync(join(tmpdir(), "kimchi-reporting-extension-"))
 	vi.stubEnv("PI_CODING_AGENT_DIR", directory)
+	// The isolated home is shared by the whole file; start each test unmigrated.
+	const configPath = join(homedir(), ".config", "kimchi", "config.json")
+	mkdirSync(join(homedir(), ".config", "kimchi"), { recursive: true })
+	writeFileSync(configPath, "{}")
+	__resetPrReportingConflictFallbacksForTest()
 	vi.stubEnv("KIMCHI_TELEMETRY_ENABLED", "true")
 	// CI runners set these; each test opts into automation explicitly.
 	for (const name of [...CI_VARIABLES, "KIMCHI_PR_COST_REPORTING", INFRA_BREAKER_THRESHOLD_ENV]) vi.stubEnv(name, "")
 	vi.mocked(supervisor.subscribeReportingReconciliation).mockReturnValue(async () => {})
 })
 afterEach(() => {
+	consentMigrationProbe.reads = 0
+	consentMigrationProbe.duringSecondRead = undefined
 	vi.clearAllMocks()
 	vi.unstubAllEnvs()
+	__resetPrReportingConflictFallbacksForTest()
 	rmSync(directory, { recursive: true, force: true })
 })
 /** An extension API whose work tracking reports `current()` as the tracked main session. */
@@ -102,11 +154,11 @@ describe("optional PR reporting", () => {
 		const api = trackedApi(() => ctx)
 		reportingExtension(api.api)
 		await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
-		let release!: (value: queue.ReportingState) => void
-		const blocked = new Promise<queue.ReportingState>((resolve) => {
+		let release!: (value: ReportingState) => void
+		const blocked = new Promise<ReportingState>((resolve) => {
 			release = resolve
 		})
-		const read = vi.spyOn(queue, "readReportingState").mockReturnValueOnce(blocked)
+		const read = vi.mocked(barrelReadReportingState).mockReturnValueOnce(blocked)
 		let finished = false
 		const dispatched = Promise.resolve(api.getHandler("agent_end")({}, ctx)).then(() => {
 			finished = true
@@ -134,6 +186,80 @@ describe("optional PR reporting", () => {
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
 		expect(api.getAppendedEntries("pr-cost-reporting-notice")).toEqual([])
 		if (choice !== "explicit-on") expect(supervisor.requestWorkReconciliation).not.toHaveBeenCalled()
+		await api.getHandler("session_shutdown")({}, ctx)
+	})
+	it("warns about a stored conflict at each new startup", async () => {
+		await setReportingEnabled(directory, false)
+		writePrReportingConsent("on")
+		for (let startup = 0; startup < 2; startup++) {
+			const ctx = createContext()
+			const api = trackedApi(() => ctx)
+			reportingExtension(api.api)
+			await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
+			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("consent choices conflict"), "warning")
+			await api.getHandler("session_shutdown")({}, ctx)
+		}
+	})
+	it("retries a failed consent migration with an explicit session-start result", async () => {
+		const reader = vi.mocked(barrelReadReportingConsentSnapshot).mockRejectedValueOnce(new Error("queue locked"))
+		const ctx = createContext()
+		const api = trackedApi(() => ctx)
+		reportingExtension(api.api)
+		await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
+		expect(readPrReportingPreferences().sync).toBeUndefined()
+		await api.getHandler("session_shutdown")({}, ctx)
+		await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
+		expect(reader).toHaveBeenCalledTimes(2)
+		expect(readPrReportingPreferences().sync?.state).toBe("synchronized")
+		await api.getHandler("session_shutdown")({}, ctx)
+	})
+	it("shows the recovery instruction when a command encounters a conflict", async () => {
+		await setReportingEnabled(directory, false)
+		const snapshot = await barrelReadReportingConsentSnapshot(directory)
+		const reader = vi.mocked(barrelReadReportingConsentSnapshot)
+		reader.mockResolvedValueOnce(snapshot).mockResolvedValueOnce({ ...snapshot, choice: "off" })
+		try {
+			const api = createExtensionApi()
+			reportingExtension(api.api)
+			const ctx = createCommandContext()
+			await api.getRegisteredCommand("pr-reporting").handler("on", ctx)
+			expect(readPrReportingPreferences().sync?.state).toBe("conflict")
+			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("consent choices conflict"), "warning")
+		} finally {
+			reader.mockRestore()
+		}
+	})
+	it("explains an in-memory conflict in the status command", async () => {
+		await setReportingEnabled(directory, false)
+		const configDirectory = join(homedir(), ".config", "kimchi")
+		writeFileSync(join(configDirectory, "config.json"), '{"prReporting":"on"}')
+		const ctx = createContext()
+		const api = trackedApi(() => ctx)
+		reportingExtension(api.api)
+		chmodSync(configDirectory, 0o500)
+		try {
+			await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
+			const commandCtx = createCommandContext()
+			vi.mocked(commandCtx.ui.notify).mockClear()
+			await api.getRegisteredCommand("pr-reporting").handler("status", commandCtx)
+			expect(readPrReportingConsent()).toBe("off")
+			expect(commandCtx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("consent choices conflict"), "warning")
+		} finally {
+			chmodSync(configDirectory, 0o700)
+		}
+		await api.getHandler("session_shutdown")({}, ctx)
+	})
+	it("does not schedule delivery while a config-off conflict retains a legacy opt-in", async () => {
+		await setReportingEnabled(directory, true)
+		const configPath = join(homedir(), ".config", "kimchi", "config.json")
+		writeFileSync(configPath, '{"prReporting":"off"}')
+		const ctx = createContext()
+		const api = trackedApi(() => ctx)
+		reportingExtension(api.api)
+		await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
+		await api.getHandler("agent_end")({}, ctx)
+		expect(readPrReportingConsent()).toBe("off")
+		expect(supervisor.requestWorkReconciliation).not.toHaveBeenCalled()
 		await api.getHandler("session_shutdown")({}, ctx)
 	})
 	it("cancels the old account context before switching to another project session", async () => {
@@ -196,9 +322,10 @@ describe("optional PR reporting", () => {
 		const subscriptions = vi.mocked(supervisor.subscribeReportingReconciliation).mock.calls
 		expect(subscriptions).toHaveLength(deliver ? 1 : 0)
 		if (deliver) {
-			const signal = new AbortController().signal
-			await subscriptions[0][0](directory, signal, () => {})
-			expect(reconcileReporting).toHaveBeenCalledWith(directory, ctx.cwd, signal, expect.any(Function))
+			// The extension registers its session cwd with the supervisor; the
+			// bridge pass runs reconcileReporting with that cwd (asserted by the
+			// supervisor and bridge pass suites).
+			expect(subscriptions[0][0]()).toBe(ctx.cwd)
 		}
 		const commandCtx = { ...createCommandContext(), mode }
 		await api.getRegisteredCommand("pr-reporting").handler("status", commandCtx)
@@ -288,6 +415,150 @@ describe("optional PR reporting", () => {
 			])
 		} finally {
 			mode.acp = false
+		}
+	})
+})
+
+describe("config-owned PR reporting consent", () => {
+	it("writes the config choice before the legacy state write", async () => {
+		await setReportingEnabled(directory, true)
+		vi.mocked(barrelSetReportingConsent).mockRejectedValueOnce(new Error("queue locked"))
+		const api = createExtensionApi()
+		reportingExtension(api.api)
+		const commandCtx = createCommandContext()
+		await api.getRegisteredCommand("pr-reporting").handler("off", commandCtx)
+		expect(commandCtx.ui.notify).toHaveBeenCalledWith(
+			"PR reporting state could not be saved or read. Existing reports were retained.",
+			"warning",
+		)
+		// The failed mirror retains its earlier raw opt-in; live effective consent is still off.
+		expect(readPrReportingConsent()).toBe("off")
+		expect((await readReportingState(directory)).enabled).toBe(false)
+		expect(JSON.parse(readFileSync(join(directory, "pr-cost-reporting", "state.json"), "utf8")).enabled).toBe(true)
+	})
+
+	it("shows the legacy state before any choice and the config value after one", async () => {
+		const api = createExtensionApi()
+		reportingExtension(api.api)
+		const command = api.getRegisteredCommand("pr-reporting")
+		// No session_start ran: the config key is absent, so the legacy state is the source.
+		const legacyCtx = createCommandContext()
+		await command.handler("status", legacyCtx)
+		expect(legacyCtx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Enabled (SaaS default)"), "info")
+		await command.handler("off", createCommandContext())
+		const configCtx = createCommandContext()
+		await command.handler("status", configCtx)
+		expect(configCtx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Disabled (from config)"), "info")
+	})
+
+	it("seeds a telemetry-following queue from the legacy state on session start", async () => {
+		const ctx = createContext()
+		const api = trackedApi(() => ctx)
+		reportingExtension(api.api)
+		await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
+		expect(readPrReportingConsent()).toBe("follow-telemetry")
+	})
+
+	it("keeps a telemetry-following queue following when telemetry is currently off", async () => {
+		// A default queue reads {enabled:false, followsTelemetry:true} while telemetry is
+		// off; the inherited policy must not become an explicit opt-out.
+		vi.stubEnv("KIMCHI_TELEMETRY_ENABLED", "false")
+		const ctx = createContext()
+		const api = trackedApi(() => ctx)
+		reportingExtension(api.api)
+		await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
+		expect(readPrReportingConsent()).toBe("follow-telemetry")
+		// Turning telemetry back on restores the inherited reporting behavior.
+		vi.stubEnv("KIMCHI_TELEMETRY_ENABLED", "true")
+		expect((await readReportingState(directory)).enabled).toBe(true)
+		await api.getHandler("session_shutdown")({}, ctx)
+	})
+
+	it("seeds an explicit legacy opt-out as off", async () => {
+		await setReportingEnabled(directory, false)
+		const ctx = createContext()
+		const api = trackedApi(() => ctx)
+		reportingExtension(api.api)
+		await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
+		expect(readPrReportingConsent()).toBe("off")
+	})
+
+	it("seeds an explicit legacy opt-in as on", async () => {
+		await setReportingEnabled(directory, true)
+		const ctx = createContext()
+		const api = trackedApi(() => ctx)
+		reportingExtension(api.api)
+		await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
+		expect(readPrReportingConsent()).toBe("on")
+	})
+
+	it("preserves an explicit choice made during migration's last consent check", async () => {
+		await setReportingEnabled(directory, true)
+		const snapshot = await barrelReadReportingConsentSnapshot(directory)
+		vi.mocked(barrelReadReportingConsentSnapshot).mockClear()
+		let release!: (value: ReportingConsentSnapshot) => void
+		const blocked = new Promise<ReportingConsentSnapshot>((resolve) => {
+			release = resolve
+		})
+		const read = vi.mocked(barrelReadReportingConsentSnapshot).mockReturnValueOnce(blocked)
+		consentMigrationProbe.reads = 0
+		const ctx = createContext()
+		const api = trackedApi(() => ctx)
+		reportingExtension(api.api)
+		const starting = api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
+		await vi.waitFor(() => expect(read).toHaveBeenCalledOnce())
+		// Let the raw snapshot resolve, then let another actor's config write land
+		// before the following preference read establishes the inferred value.
+		consentMigrationProbe.duringSecondRead = () => writePrReportingConsent("off")
+		release(snapshot)
+		await starting
+		expect(readPrReportingConsent()).toBe("off")
+		await api.getHandler("session_shutdown")({}, ctx)
+		read.mockRestore()
+	})
+
+	it("does not reseed when the config already owns the choice", async () => {
+		writePrReportingConsent("on")
+		const ctx = createContext()
+		const api = trackedApi(() => ctx)
+		reportingExtension(api.api)
+		await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
+		expect(readPrReportingConsent()).toBe("on")
+	})
+
+	it("does not throw on an unreadable legacy state and leaves the key absent", async () => {
+		await setReportingEnabled(directory, true)
+		writeFileSync(join(directory, "pr-cost-reporting", "state.json"), "{broken")
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		const ctx = createContext()
+		const api = trackedApi(() => ctx)
+		reportingExtension(api.api)
+		await expect(
+			api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx),
+		).resolves.toBeUndefined()
+		expect(readPrReportingConsent()).toBeUndefined()
+		expect(error).toHaveBeenCalled()
+		error.mockRestore()
+	})
+
+	it("does not reject session start when the consent write fails and leaves the key absent", async () => {
+		const ctx = createContext()
+		const api = trackedApi(() => ctx)
+		reportingExtension(api.api)
+		const configDir = join(homedir(), ".config", "kimchi")
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		// A read-only config directory makes the seed write fail like a real EACCES.
+		chmodSync(configDir, 0o500)
+		try {
+			await expect(
+				api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx),
+			).resolves.toBeUndefined()
+			expect(readPrReportingConsent()).toBeUndefined()
+			expect(error).toHaveBeenCalled()
+		} finally {
+			chmodSync(configDir, 0o755)
+			error.mockRestore()
+			await api.getHandler("session_shutdown")({}, ctx)
 		}
 	})
 })
