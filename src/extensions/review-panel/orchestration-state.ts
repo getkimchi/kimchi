@@ -35,6 +35,8 @@ type ReviewSuiteOutcomeStatus = (typeof REVIEW_SUITE_OUTCOME_STATUSES)[number]
 export interface ReviewSuiteOutcome {
 	status: ReviewSuiteOutcomeStatus
 	note: string
+	/** Structured change/scoped-area test failure; absent in older submissions. */
+	relevant_failures?: boolean
 }
 
 export interface ReviewEncounteredEnvironmentGap extends EnvironmentGap {
@@ -57,7 +59,9 @@ export interface ReviewAgentSessionState {
 const REVIEW_FOLLOW_UP_REVISIONS = ["head", "base"] as const
 type ReviewFollowUpRevision = (typeof REVIEW_FOLLOW_UP_REVISIONS)[number]
 
-export interface ReviewFollowUpState extends ReviewAgentSessionState {
+export interface ReviewFollowUpState extends Omit<ReviewAgentSessionState, "status"> {
+	/** Queued work belongs to the slot queue; pending older resumes may say running. */
+	status: ReviewAgentSessionStatus | "queued"
 	prompt: string
 	revision: ReviewFollowUpRevision
 }
@@ -75,6 +79,8 @@ export interface ReviewOrchestrationState {
 	/** Optional for compatibility with state written before shared setup. */
 	shared?: ReviewSharedSetup
 	suiteOutcome: ReviewSuiteOutcome
+	/** True when a deadline reserve/cutoff cancelled unfinished lenses. */
+	timeLimitReached?: boolean
 	unresolvedQuestions: string[]
 	/** Optional for compatibility with state written before gap resolution reporting. */
 	resolvedEnvironmentGaps?: string[]
@@ -101,11 +107,11 @@ function parseReviewStateJson(contents: string, path: string): unknown {
 	}
 }
 
-function validAgentSession(value: unknown): value is ReviewAgentSessionState {
+function validAgentSession(value: unknown, allowQueued = false): value is ReviewAgentSessionState {
 	if (!object(value)) return false
 	return (
 		typeof value.id === "string" &&
-		isOneOf(REVIEW_AGENT_SESSION_STATUSES, value.status) &&
+		(isOneOf(REVIEW_AGENT_SESSION_STATUSES, value.status) || (allowQueued && value.status === "queued")) &&
 		typeof value.worktreePath === "string" &&
 		(value.sessionId === undefined || typeof value.sessionId === "string") &&
 		(value.sessionFile === undefined || typeof value.sessionFile === "string") &&
@@ -119,7 +125,7 @@ function validSharedSetup(value: unknown): value is ReviewSharedSetup {
 
 function validFollowUp(value: unknown): value is ReviewFollowUpState {
 	return (
-		validAgentSession(value) &&
+		validAgentSession(value, true) &&
 		"prompt" in value &&
 		typeof value.prompt === "string" &&
 		"revision" in value &&

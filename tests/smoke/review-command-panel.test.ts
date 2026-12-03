@@ -329,7 +329,7 @@ it("reports unfinished lenses as partial without a timeout notice", { timeout: 4
 		expectPanelStartup(result)
 		const summary = JSON.parse(readFileSync(join(f.directories.outputDir, "summary", "final.json"), "utf8"))
 		expect(summary.coverage).toMatchObject({ status: "partial", unfinished_lenses: ["spec"], final_finding_count: 0 })
-		expect(summary.body).toContain("Coverage: partial. Unfinished lenses: spec")
+		expect(summary.body).toContain("Coverage: partial. Unfinished reviewers: spec")
 		expect(summary.body).not.toMatch(/time.limit|timed out|deadline/i)
 	} finally {
 		await cleanup(f.tempRoot, f.fake)

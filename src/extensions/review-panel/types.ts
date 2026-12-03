@@ -75,7 +75,9 @@ export interface SemanticReconciliation {
 	threads: ReconciliationThread[]
 	orchestration?: {
 		summary: string
-		suite_outcome: { status: "full" | "partial" | "not_run"; note: string }
+		/** Optional 1–2 sentence reader-facing account of areas reviewed and checks executed. */
+		reviewed?: string
+		suite_outcome: { status: "full" | "partial" | "not_run"; note: string; relevant_failures?: boolean }
 		unresolved_questions: string[]
 		/** Stable writer-local environment gap IDs resolved by orchestrator verification. */
 		resolved_environment_gaps?: string[]
@@ -139,6 +141,32 @@ export interface ReviewPanelProgress {
 	reconciliation: Pick<ReviewReconciliationState, "status" | "reason">
 }
 
+export interface ReviewFollowUpProgress {
+	id: string
+	status: "queued" | "running" | "submitted" | "failed" | "cancelled"
+	candidateCount: number
+}
+
+export type ReviewOrchestratorActivity =
+	| "reading files"
+	| "running commands"
+	| "starting follow-up"
+	| "follow-up running"
+	| "waiting for reviewers"
+	| "submitting findings"
+	| "checking findings"
+	| "reviewing findings"
+
+/** TUI-only orchestration detail. It is deliberately separate from onProgress
+ * so existing ACP notification timing and payloads remain unchanged. */
+export interface ReviewOrchestrationProgress {
+	phase: ReviewPanelPhase | "finalizing"
+	followUps: ReviewFollowUpProgress[]
+	fallback: boolean
+	/** Latest bounded orchestrator activity hint, derived from existing tool events. */
+	activity?: ReviewOrchestratorActivity
+}
+
 export interface ReviewPanelChildUsage {
 	writer: string
 	provider: string
@@ -171,6 +199,9 @@ export interface RunReviewPanelOptions extends ReviewPanelSelectionInput {
 	deadline?: number
 	signal?: AbortSignal
 	onProgress?: (progress: ReviewPanelProgress) => void
+	onOrchestrationProgress?: (progress: ReviewOrchestrationProgress) => void
+	/** TUI publication hook: called with the completed result before store/worktree cleanup. */
+	onResultReady?: (result: ReviewPanelResult) => void
 	/** Buffered per child/provider/model; the supplied signal aborts on delivery timeout and closure. */
 	onChildUsage?: (usage: ReviewPanelChildUsage, signal: AbortSignal) => void | Promise<void>
 	/** Deltas not delivered by the final deadline margin; a pending callback is never awaited past it. */
@@ -210,6 +241,7 @@ export interface WrapUpReviewPanelOptions {
 	deadline?: number
 	signal?: AbortSignal
 	onProgress?: (progress: ReviewPanelProgress) => void
+	onOrchestrationProgress?: (progress: ReviewOrchestrationProgress) => void
 	onChildUsage?: (usage: ReviewPanelChildUsage, signal: AbortSignal) => void | Promise<void>
 	onUsageDropped?: (dropped: ReviewPanelDroppedUsage) => void
 	parentToolCallId?: string
@@ -222,6 +254,13 @@ export interface WrapUpReviewPanelOptions {
 	finalWriteHeadroomMs?: number
 }
 
+/** Runtime-only path identities for transcript redaction. Never persisted as final report fields. */
+export interface ReviewPresentationPaths {
+	checkoutPaths: string[]
+	scratchPaths: string[]
+	reviewRoot?: string
+}
+
 export interface ReviewPanelResult {
 	state: ReviewPanelRunState
 	progress: ReviewPanelProgress
@@ -230,6 +269,7 @@ export interface ReviewPanelResult {
 	findingsPath: string
 	summaryPath: string
 	repliesPath?: string
+	reviewPaths?: ReviewPresentationPaths
 }
 
 export type { ReviewCoverage, ReviewFindingRecord, ReviewPanelArguments, ReviewPanelSelectionInput }

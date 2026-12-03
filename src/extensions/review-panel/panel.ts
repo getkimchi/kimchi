@@ -1,7 +1,7 @@
 import { lstat, readFile, stat } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { raceWithTimeout } from "../../shared/race-with-timeout.js"
-import { runAgent } from "../agents/manager/agent-runner.js"
+import { runAgent, type ToolActivity } from "../agents/manager/agent-runner.js"
 import { getSessionState } from "../bash-background/session-registry.js"
 import {
 	type ReviewAgentResult,
@@ -60,6 +60,8 @@ import { ReconciliationInvocationError, validateSemanticReconciliation } from ".
 import { readReviewResources } from "./resources.js"
 import { assertReviewPanelIdentity, createInitialPanelState, progressFor, ReviewPanelStateStore } from "./state.js"
 import type {
+	ReviewOrchestrationProgress,
+	ReviewOrchestratorActivity,
 	ReviewPanelModelOptions,
 	ReviewPanelPhase,
 	ReviewPanelResult,
@@ -189,6 +191,27 @@ export function reviewSetupCutoff(
 /** Zero is the agent runner's unlimited wall-clock duration; turn limits still apply. */
 export function reviewAgentMaxDuration(deadline: number | undefined, headroomMs: number, now = Date.now()): number {
 	return deadline === undefined ? 0 : Math.max(1, Math.floor((deadline - headroomMs - now) / 1000))
+}
+
+function orchestratorActivity(toolName: string): ReviewOrchestratorActivity {
+	switch (toolName.toLowerCase()) {
+		case "read":
+		case "grep":
+		case "find":
+			return "reading files"
+		case "bash":
+		case "bash_control":
+			return "running commands"
+		case "start_follow_up":
+			return "starting follow-up"
+		case "wait_for_results":
+		case "wait_for_lenses":
+			return "waiting for reviewers"
+		case "submit_reconciliation":
+			return "submitting findings"
+		default:
+			return "checking findings"
+	}
 }
 
 function setupNotePrompt(note: ReviewSetupNote | undefined, execute: boolean): string {
@@ -402,7 +425,7 @@ async function rescanAllWriters(store: ReviewPanelStateStore, outputDir: string)
 async function finalizeWithWriterRescan(
 	store: ReviewPanelStateStore,
 	outputDir: string,
-	options: Pick<FinalizeReviewPanelOptions, "hasVerifier" | "reconcile" | "environmentGaps">,
+	options: Pick<FinalizeReviewPanelOptions, "hasVerifier" | "reconcile" | "environmentGaps" | "worktreeRoot">,
 ): Promise<ReviewPanelResult> {
 	for (let attempt = 0; attempt < 4; attempt += 1) {
 		const inputDigest = candidateInputDigest(store.state.candidates)
@@ -427,6 +450,7 @@ async function finalizeWithWriterRescan(
 		contextDir: store.state.contextDir,
 		hasVerifier: false,
 		environmentGaps: options.environmentGaps,
+		worktreeRoot: options.worktreeRoot,
 	})
 }
 
@@ -449,6 +473,7 @@ interface OrchestrationDriverOptions {
 	cancellationGraceMs?: number
 	setPhase(phase: ReviewPanelPhase): void
 	onProgress?: RunReviewPanelOptions["onProgress"]
+	onOrchestrationProgress?: RunReviewPanelOptions["onOrchestrationProgress"]
 	resume?: boolean
 }
 
@@ -480,11 +505,39 @@ class OrchestrationDriver {
 	private readonly completionWaiters = new Set<() => void>()
 	private orchestratorSessionId: string | undefined
 	private nextFollowUpId = 1
+	private progressPhase: ReviewOrchestrationProgress["phase"] = "setup"
+	private progressFallback = false
+	private activity: ReviewOrchestratorActivity | undefined
+	private activityToolCallId: string | undefined
 
 	constructor(private readonly options: OrchestrationDriverOptions) {
 		this.nextFollowUpId = this.options.orchestration.orchestrationState.followUps.length + 1
 		this.reserveTriggered = new Promise<void>((resolveReserve) => {
 			this.notifyReserve = resolveReserve
+		})
+	}
+
+	private reportOrchestration(phase: ReviewOrchestrationProgress["phase"], fallback = false): void {
+		this.progressPhase = phase
+		this.progressFallback = fallback
+		if (phase === "finalizing" || phase === "complete") {
+			this.activity = undefined
+			this.activityToolCallId = undefined
+		}
+		const followUpRunning =
+			this.activity === "starting follow-up" &&
+			this.options.orchestration.orchestrationState.followUps.some((followUp) => followUp.status === "running")
+		const activity = followUpRunning ? "follow-up running" : this.activity
+		this.options.onOrchestrationProgress?.({
+			phase,
+			fallback,
+			...(activity ? { activity } : {}),
+			followUps: this.options.orchestration.orchestrationState.followUps.map((followUp) => ({
+				id: followUp.id,
+				status: followUp.status,
+				candidateCount: this.options.store.state.candidates.filter((candidate) => candidate.lens === followUp.id)
+					.length,
+			})),
 		})
 	}
 
@@ -534,7 +587,10 @@ class OrchestrationDriver {
 		this.options.setPhase("reconciling")
 		this.options.onProgress?.(progressFor(this.options.store.state, "reconciling"))
 		const failed = orchestrator.error
+		this.reportOrchestration("reconciling", failed !== undefined)
+		this.reportOrchestration("finalizing", failed !== undefined)
 		const result = await finalizeWithWriterRescan(this.options.store, this.options.outputDir, {
+			worktreeRoot: this.options.runner.worktrees.runDir,
 			hasVerifier: !failed && orchestrator.result?.reconciliation !== undefined,
 			reconcile: async () => {
 				if (failed || !orchestrator.result?.reconciliation) {
@@ -546,6 +602,38 @@ class OrchestrationDriver {
 		})
 		await this.options.orchestration.idle()
 		return result
+	}
+
+	complete(result: ReviewPanelResult): void {
+		this.reportOrchestration("complete", result.progress.reconciliation.status === "fallback")
+	}
+
+	private updateActivity(activity: ToolActivity): void {
+		if (activity.status === "pending" || activity.status === "in_progress") {
+			this.activityToolCallId = activity.toolCallId
+			this.activity = orchestratorActivity(activity.toolName)
+		} else {
+			if (
+				(this.activityToolCallId !== undefined || activity.toolCallId !== undefined) &&
+				this.activityToolCallId !== activity.toolCallId
+			) {
+				return
+			}
+			this.activityToolCallId = undefined
+			this.activity = "reviewing findings"
+		}
+		const allLensWorkTerminal =
+			this.options.store.state.lenses.length > 0 &&
+			this.options.store.state.lenses.every((lens) => lens.status !== "queued" && lens.status !== "running")
+		if (
+			this.progressPhase !== "setup" &&
+			(this.options.orchestration.orchestrationState.followUps.length > 0 ||
+				allLensWorkTerminal ||
+				this.progressPhase === "reconciling" ||
+				this.progressPhase === "reserve")
+		) {
+			this.reportOrchestration(this.progressPhase, this.progressFallback)
+		}
 	}
 
 	private readonly abort = () => void this.beginReserve()
@@ -785,6 +873,7 @@ class OrchestrationDriver {
 				if (shared) state.shared = shared
 			})
 			this.options.setPhase("reviewing")
+			this.reportOrchestration("reviewing")
 			return { started: false, resumed: true, cutoff_fired: this.options.orchestration.setupState.cutoffFired }
 		}
 		if (this.options.orchestration.orchestrationState.lensesStarted) {
@@ -820,6 +909,7 @@ class OrchestrationDriver {
 			state.shared = shared ?? { artifacts: [], paths: [], commands: [] }
 		})
 		this.options.setPhase("reviewing")
+		this.reportOrchestration("reviewing")
 		this.startLensWorkers()
 		return { started: true, cutoff_fired: this.options.orchestration.setupState.cutoffFired }
 	}
@@ -840,6 +930,7 @@ class OrchestrationDriver {
 				current.phase = "lenses"
 			})
 			this.options.setPhase("reviewing")
+			this.reportOrchestration("reviewing")
 			this.startLensWorkers()
 		} catch (error) {
 			await this.options.orchestration.updateOrchestration((state) => {
@@ -858,7 +949,10 @@ class OrchestrationDriver {
 			)
 			.map((lens) => lens.id)
 		const followUps = this.options.orchestration.orchestrationState.followUps
-			.filter((followUp) => followUp.status === "running" || !this.publishedResults.has(followUp.id))
+			.filter(
+				(followUp) =>
+					followUp.status === "queued" || followUp.status === "running" || !this.publishedResults.has(followUp.id),
+			)
 			.map((followUp) => followUp.id)
 		return [...lenses, ...followUps]
 	}
@@ -913,7 +1007,7 @@ class OrchestrationDriver {
 		await this.options.orchestration.updateOrchestration((current) => {
 			current.phase = "follow-ups"
 			if (shared) current.shared = shared
-			current.followUps.push({ id, prompt, revision, status: "running", worktreePath: "" })
+			current.followUps.push({ id, prompt, revision, status: "queued", worktreePath: "" })
 		})
 		if (this.reserveStarted) {
 			const error = "The review reserve began before this follow-up could be queued."
@@ -934,7 +1028,16 @@ class OrchestrationDriver {
 		}
 		this.slotQueue.push({ kind: "follow-up", id, prompt, revision, shared: effectiveShared })
 		this.pumpSlots()
+		this.activity = "starting follow-up"
+		this.reportOrchestration("reviewing")
 		return { accepted: true, status: "queued", id, revision }
+	}
+
+	private async markFollowUpRunning(id: string): Promise<void> {
+		await this.options.orchestration.updateOrchestration((current) => {
+			const followUp = current.followUps.find((entry) => entry.id === id)
+			if (followUp?.status === "queued") followUp.status = "running"
+		})
 	}
 
 	private async runFollowUp(
@@ -948,6 +1051,7 @@ class OrchestrationDriver {
 		if (this.reserveStarted) failure = new Error("The reconciliation reserve began before this follow-up launched.")
 		else {
 			try {
+				await this.markFollowUpRunning(id)
 				const worktree = await this.options.runner.worktrees.getWorktree(id, { kind: "follow-up", revision })
 				await this.options.orchestration.updateOrchestration((current) => {
 					const followUp = current.followUps.find((entry) => entry.id === id)
@@ -1014,10 +1118,12 @@ class OrchestrationDriver {
 				followUp.sessionFile = result?.sessionFile ?? followUp.sessionFile
 			}
 		})
+		this.reportOrchestration(this.reserveStarted ? "reconciling" : "reviewing", this.reserveStarted)
 		this.publish(await this.saveReport(id, revision, status, result, error))
 	}
 
 	private async validateSubmission(value: SemanticReconciliation): Promise<void> {
+		this.reportOrchestration("reconciling")
 		const orchestration = value.orchestration
 		if (!orchestration)
 			throw new Error("The orchestrator must report orchestration summary, suite_outcome, and unresolved_questions.")
@@ -1087,9 +1193,17 @@ class OrchestrationDriver {
 					})
 				},
 				agent: {
-					...childAgentOptions(this.options.agent, "orchestrator", this.options.usage, undefined, (session) => {
-						this.orchestratorSessionId = session.sessionId
-					}),
+					...childAgentOptions(
+						this.options.agent,
+						"orchestrator",
+						this.options.usage,
+						(activity) => {
+							this.updateActivity(activity)
+						},
+						(session) => {
+							this.orchestratorSessionId = session.sessionId
+						},
+					),
 					...(this.options.resume && orchestrator.sessionFile ? { sessionFile: orchestrator.sessionFile } : {}),
 					maxDuration: reviewAgentMaxDuration(this.options.deadline, this.options.headroomMs),
 				},
@@ -1137,9 +1251,26 @@ class OrchestrationDriver {
 		this.completionWaiters.clear()
 		this.options.setPhase("reserve")
 		this.reservePromise = (async () => {
+			const { deadline, headroomMs } = this.options
+			const reserveAt =
+				deadline === undefined
+					? undefined
+					: deadline - (this.options.reconciliationReserveMs ?? DEFAULT_RECONCILIATION_RESERVE_MS)
+			const finalWriteCutoff = deadline === undefined ? undefined : deadline - headroomMs
+			const deadlineReached =
+				(reserveAt !== undefined && Date.now() >= reserveAt) ||
+				(finalWriteCutoff !== undefined && Date.now() >= finalWriteCutoff)
+			if (
+				deadlineReached &&
+				this.options.store.state.lenses.some((lens) => lens.status === "queued" || lens.status === "running")
+			) {
+				await this.options.orchestration.updateOrchestration((current) => {
+					current.timeLimitReached = true
+				})
+			}
 			await this.options.orchestration.updateOrchestration((state) => {
 				for (const followUp of state.followUps) {
-					if (queuedFollowUps.has(followUp.id) && followUp.status === "running") {
+					if (queuedFollowUps.has(followUp.id) && (followUp.status === "queued" || followUp.status === "running")) {
 						followUp.status = "cancelled"
 						followUp.error = "The reconciliation reserve began before this follow-up launched."
 					}
@@ -1266,7 +1397,7 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 				resolvedEnvironmentGaps: [],
 			},
 		})
-		const result = await new OrchestrationDriver({
+		const driver = new OrchestrationDriver({
 			target,
 			runner,
 			store,
@@ -1287,9 +1418,13 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 				phase = next
 			},
 			onProgress: options.onProgress,
-		}).run()
+			onOrchestrationProgress: options.onOrchestrationProgress,
+		})
+		const result = await driver.run()
 		await usage.flush()
+		driver.complete(result)
 		options.onProgress?.(result.progress)
+		options.onResultReady?.(result)
 		return result
 	} finally {
 		try {
@@ -1363,7 +1498,9 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 		}
 	})
 	await orchestration.updateOrchestration((state) => {
-		for (const followUp of state.followUps) if (followUp.status === "running") followUp.status = "cancelled"
+		for (const followUp of state.followUps) {
+			if (followUp.status === "queued" || followUp.status === "running") followUp.status = "cancelled"
+		}
 	})
 	await recoverReviewWorktrees({ rootDir: options.rootDir, olderThanMs: 0, signal: options.signal })
 	const usage = new ReviewPanelUsageBuffer(options.onChildUsage, options.parentToolCallId, options.onUsageDropped)
@@ -1376,8 +1513,10 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 			(store.state.reconciliation.status === "fallback" &&
 				store.state.reconciliation.reason !== AWAITING_RECONCILIATION)
 		let result: ReviewPanelResult
+		let driver: OrchestrationDriver | undefined
 		if (finalReusable) {
 			result = await finalizeWithWriterRescan(store, outputDir, {
+				worktreeRoot: runner?.worktrees.runDir,
 				hasVerifier: false,
 				environmentGaps: options.environmentGaps,
 			})
@@ -1410,7 +1549,7 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 					note: state.worktrees.find((old) => old.worktree === entry.id)?.note ?? "Previous setup did not finish.",
 				}))
 			})
-			result = await new OrchestrationDriver({
+			driver = new OrchestrationDriver({
 				target,
 				runner,
 				store,
@@ -1429,10 +1568,13 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 					phase = next
 				},
 				onProgress: options.onProgress,
+				onOrchestrationProgress: options.onOrchestrationProgress,
 				resume: true,
-			}).run()
+			})
+			result = await driver.run()
 		}
 		await usage.flush()
+		driver?.complete(result)
 		options.onProgress?.(result.progress)
 		return result
 	} finally {

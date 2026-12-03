@@ -49,6 +49,7 @@ function dependencies(
 		resolveTarget: vi.fn(async () => ({
 			scope: {
 				kind: "working-tree",
+				refs: { head: "working-tree", resolvedBase: "HEAD" },
 				checkoutPath: root,
 				files: { changed: 1 },
 				pinned: { baseSha: "a", headSha: "b" },
@@ -103,11 +104,15 @@ describe("local review print mode", () => {
 
 		expect(process.exitCode).not.toBe(1)
 		expect(log).toHaveBeenCalledWith(
-			`Review complete: 0 final findings.\nStatic review: no repository code was run.\nComplete review coverage.\nReport: ${summaryPath}`,
+			`Review complete: 0 final findings.\nStatic review: no repository code was run.\nComplete reviewer coverage.\nReport: ${summaryPath}`,
 		)
 		expect(error).toHaveBeenCalledExactlyOnceWith(
 			"Static review: the project is not trusted, so no repository code will be run. Pass --trust-change to allow builds and tests.",
 		)
+		expect(log).toHaveBeenCalledTimes(1)
+		expect(ctx.ui.setWidget).not.toHaveBeenCalled()
+		expect(ctx.ui.setWorkingIndicator).not.toHaveBeenCalled()
+		expect(ctx.ui.setWorkingMessage).not.toHaveBeenCalled()
 		expect(existsSync(join(root, ".kimchi", "review-output", "active-review.json"))).toBe(false)
 		expect(deps.runPanel).toHaveBeenCalledWith(expect.objectContaining({ execute: false, allowInstall: false }))
 		expect(ctx.ui.select).not.toHaveBeenCalled()
@@ -391,7 +396,7 @@ describe("local review command trust notices", () => {
 		const summaryPath = join(root, "report.json")
 		const ctx = createCommandContext()
 		ctx.cwd = root
-		const { api } = createExtensionApi()
+		const { api, sendMessage } = createExtensionApi()
 		setPermissionMode(ctx.sessionManager.getSessionId(), { mode: "plan", initiatedBy: "user", source: "runtime" }, true)
 		const events: string[] = []
 		const message =
@@ -414,9 +419,9 @@ describe("local review command trust notices", () => {
 		)
 
 		expect(events).toEqual(["notice", "panel"])
-		expect(ctx.ui.notify).toHaveBeenCalledWith(message, "info")
+		expect(ctx.ui.notify).toHaveBeenCalledWith(message, "warning")
 		expect(deps.runPanel).toHaveBeenCalledWith(expect.objectContaining({ execute: false }))
-		expect(vi.mocked(ctx.ui.notify).mock.calls.at(-1)?.[0]).toContain("Static review: no repository code was run.")
+		expect(String(sendMessage.mock.calls.at(-1)?.[0].content)).toContain("Static review: no repository code was run.")
 	})
 
 	it("announces when execution and install flags are ignored for an explicit plan", async () => {

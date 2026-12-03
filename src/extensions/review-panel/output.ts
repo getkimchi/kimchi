@@ -20,7 +20,8 @@ import {
 	validateStoredReviewFinding,
 } from "../review-submit/store.js"
 import { REVIEW_LENSES } from "./lenses.js"
-import type { ReviewPanelCandidate } from "./types.js"
+import { replaceReviewPaths } from "./path-placeholders.js"
+import type { ReviewPanelCandidate, ReviewPresentationPaths } from "./types.js"
 
 export function reviewPanelPaths(outputDir: string) {
 	return {
@@ -179,6 +180,28 @@ export async function createEmptyFinalCheckpoint(path: string): Promise<void> {
 
 export async function writeFinalFindings(path: string, records: readonly ReviewFindingRecord[]): Promise<void> {
 	await atomicWriteReviewFile(path, serializeFinalFindings(records))
+}
+
+/** Only the outward final-finding file is mapped; raw candidate/state objects are unchanged. */
+export function presentFinalFindings(
+	records: readonly ReviewFindingRecord[],
+	paths: ReviewPresentationPaths | undefined,
+): ReviewFindingRecord[] {
+	return records.map((record) => ({
+		...record,
+		title: replaceReviewPaths(record.title, paths),
+		description: replaceReviewPaths(record.description, paths),
+		explanation: replaceReviewPaths(record.explanation, paths),
+		suggestion: replaceReviewPaths(record.suggestion, paths),
+	}))
+}
+
+export async function writePresentedFinalFindings(
+	path: string,
+	records: readonly ReviewFindingRecord[],
+	paths: ReviewPresentationPaths | undefined,
+): Promise<void> {
+	await writeFinalFindings(path, presentFinalFindings(records, paths))
 }
 
 function findingFields(record: ReviewFindingRecord): FindingInput {

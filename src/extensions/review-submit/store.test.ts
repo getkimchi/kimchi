@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { runSubmissionProcess } from "./process-test-utils.js"
-import { REPLY_SCHEMA_VERSION, submitFinding, submitReply, submitSummary } from "./store.js"
+import { REPLY_SCHEMA_VERSION, type SummaryInput, submitFinding, submitReply, submitSummary } from "./store.js"
 
 const NOW = () => new Date("2026-11-17T12:00:00Z")
 
@@ -20,6 +20,40 @@ describe("review submit store", () => {
 		await mkdir(join(homeDir, "review-context"), { recursive: true })
 	})
 	afterEach(() => rmSync(homeDir, { recursive: true, force: true }))
+
+	it("accepts optional coordination fields and validates their shapes", async () => {
+		const input = {
+			body: "Fixture body remains unchanged.",
+			reviewed: "Examined the changed cancellation logic and ran focused checks.",
+			checks: { status: "partial" as const, reason: "The focused check could not start." },
+			relevant_tests_failed: false,
+			completion: { reviewers_total: 4, reviewers_finished: 2, reviewers_failed: 1, time_limit_reached: true },
+		}
+		const context = { ...paths(homeDir), writer: "final", now: NOW }
+		expect(await submitSummary(input, context)).toMatchObject({ accepted: true })
+		const written = JSON.parse(
+			readFileSync(join(homeDir, "review-output", "summary", "final.json"), "utf8"),
+		) as typeof input
+		expect(written).toMatchObject(input)
+	})
+
+	it.each([
+		[{ reviewed: "x".repeat(351) }, "reviewed"],
+		[{ checks: { status: "complete" } }, "checks.status"],
+		[{ relevant_tests_failed: "yes" }, "relevant_tests_failed"],
+		[
+			{ completion: { reviewers_total: 1, reviewers_finished: 1, reviewers_failed: 1, time_limit_reached: false } },
+			"completion",
+		],
+		[
+			{ completion: { reviewers_total: 1, reviewers_finished: 1, reviewers_failed: 0, time_limit_reached: "yes" } },
+			"completion.time_limit_reached",
+		],
+	])("rejects an invalid optional coordination field %j", async (bad, field) => {
+		const input = { body: "Fixture body.", ...bad } as SummaryInput
+		const result = await submitSummary(input, { ...paths(homeDir), writer: "final", now: NOW })
+		expect(result).toMatchObject({ accepted: false, reason: "invalid_field", field })
+	})
 
 	it("rejects every reply with a clear reason when thread context is absent", async () => {
 		const result = await submitReply(

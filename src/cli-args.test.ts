@@ -23,6 +23,7 @@ import {
 	normalizeResumeIdArgs,
 	parseCliArgs,
 	populateCliArgs,
+	printReviewRequiredError,
 	resolveAdditionalSkillPaths,
 	resolveBashProcessLimitSeconds,
 	stripAdditionalSkillsPathsArg,
@@ -72,6 +73,40 @@ describe("Pi resource switches", () => {
 		const { options } = parseCliArgs(["-p", "hi", "--skill", "./one"])
 		expect(options["no-context-files"]).toBeUndefined()
 		expect(options["no-skills"]).toBeUndefined()
+	})
+})
+
+describe("print review startup", () => {
+	it.each([
+		["text", ["-p", "/review branch feature --base main"]],
+		["JSON", ["-p", "--mode", "json", "/review --bogus"]],
+	])("requires --review for a %s print prompt without changing it", (_mode, args) => {
+		populateCliArgs(args)
+		expect(printReviewRequiredError(args)).toBe(
+			"Print-mode /review requires --review. Pass --review to enable review mode and its output protocol.",
+		)
+		expect(getParsedCliArgs().options.review).toBeUndefined()
+		expect(args).not.toContain("--review=true")
+		populateCliArgs([])
+	})
+
+	it("does not require review mode for other prompts or interactive use", () => {
+		for (const args of [["-p", "review this code"], ["/review --bogus"]]) {
+			populateCliArgs(args)
+			expect(printReviewRequiredError(args)).toBeUndefined()
+			expect(getParsedCliArgs().options.review).toBeUndefined()
+		}
+		populateCliArgs([])
+	})
+
+	it("requires enabling a disabled or unspecified review mode", () => {
+		for (const flag of ["--review=false", "--review"]) {
+			const args = ["-p", flag, "/review --bogus"]
+			populateCliArgs(args)
+			if (flag === "--review=false") expect(printReviewRequiredError(args)).toContain("requires --review")
+			else expect(printReviewRequiredError(args)).toBeUndefined()
+		}
+		populateCliArgs([])
 	})
 })
 
