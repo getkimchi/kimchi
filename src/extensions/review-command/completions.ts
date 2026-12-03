@@ -44,8 +44,8 @@ function matchingOptionValue(items: AutocompleteItem[], prefix: string, current:
 function grammarArgs(tokens: readonly string[]): readonly string[] {
 	const current = tokens.at(-1) ?? ""
 	const previous = tokens.at(-2) ?? ""
-	if (previous === "--lens" || previous === "--concurrency") return tokens.slice(0, -2)
-	if (/^--(?:lens|concurrency)(?:=|$)/.test(current)) return tokens.slice(0, -1)
+	if (previous === "--lens" || previous === "--concurrency" || previous === "--context") return tokens.slice(0, -2)
+	if (/^--(?:lens|concurrency|context)(?:=|$)/.test(current)) return tokens.slice(0, -1)
 	return tokens
 }
 
@@ -62,6 +62,7 @@ export async function reviewArgumentCompletions(prefix: string, root: string): P
 		return null
 	}
 	const branchItems = () => branches(prefix, current, root)
+	if (current.startsWith("--context=") || previous === "--context") return null
 	if (current.startsWith("--base=")) {
 		return allowsReviewTargetOption(grammar.kind, "--base")
 			? matchingOptionValue(await branchItems(), prefix, current)

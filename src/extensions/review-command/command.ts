@@ -16,6 +16,7 @@ import {
 import { writeReviewJson } from "../review-panel/output.js"
 import { recoverReviewWorktrees } from "../review-runner/index.js"
 import { resolveReviewDirectories } from "../review-submit/paths.js"
+import { materializeLocalIntentContext } from "../review-targets/change-context.js"
 import {
 	type BareReviewRequest,
 	cleanupStaleReviewSnapshots,
@@ -439,7 +440,14 @@ export async function selectBareTarget(
 		if (!picked) return {}
 		const selected = ordered[labels.indexOf(picked)]
 		if (selected?.kind === "working-tree") {
-			return { request: { kind: "working-tree", fetch: request.fetch, panel: request.panel } }
+			return {
+				request: {
+					kind: "working-tree",
+					fetch: request.fetch,
+					contextFiles: request.contextFiles,
+					panel: request.panel,
+				},
+			}
 		}
 		const branchRef = await ctx.ui.input("Branch ref to review", "feature or origin/feature", { signal })
 		signal?.throwIfAborted()
@@ -455,6 +463,7 @@ export async function selectBareTarget(
 				base: baseRef?.trim() || branch.baseSuggestion?.ref,
 				includeWorkingTree: false,
 				fetch: request.fetch,
+				contextFiles: request.contextFiles,
 				panel: request.panel,
 			},
 		}
@@ -528,6 +537,9 @@ async function runHeadless(
 	emitReviewSystemMessage(ctx, pi)
 	assertHeadlessProtocol()
 	const wrapUp = args[0] === "wrap-up"
+	if (wrapUp && args.slice(1).some((arg) => arg === "--context" || arg.startsWith("--context="))) {
+		throw invalid("--context cannot be used with /review wrap-up; the resumed host context is unchanged.")
+	}
 	if (wrapUp && (args.length !== 1 || !resumed)) {
 		throw invalid("/review wrap-up requires a resumed review session and takes no arguments.")
 	}
@@ -580,6 +592,9 @@ async function runHeadless(
 			return
 		}
 		const targetRequest = deps.parseTarget(parsedManifest?.panelArgs ?? [])
+		if (targetRequest.contextFiles?.length) {
+			throw invalid("--context cannot be combined with --manifest; the host owns intent.md in manifest mode.")
+		}
 		if (targetRequest.kind !== "bare") throw invalid("--manifest composes only with lens and concurrency options.")
 		const selection = deps.resolvePanel(targetRequest.panel)
 		report.selection(selection)
@@ -683,6 +698,12 @@ async function runLocal(
 			onBaseSelected: (suggestion) => surfaceNotice(ctx, `Using base ${friendlyRef(suggestion.ref)}.`),
 			onWarning: (message) => surfaceNotice(ctx, message, true),
 		})
+		try {
+			await materializeLocalIntentContext(target.scope, ctx.cwd, request.contextFiles)
+		} catch (error) {
+			await target.cleanup().catch(() => {})
+			throw error
+		}
 		deferredSweep ||= request.kind === "pull-request" && target.repositoryRelation === "unknown"
 		const invocation = isPrintModeEnabled() ? "plain-headless" : "interactive"
 		const cliOptions = getParsedCliArgs().options

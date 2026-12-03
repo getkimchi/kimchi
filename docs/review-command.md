@@ -15,11 +15,13 @@ and does not require the experimental flag. All `--review*` switches,
 parse normally.
 
 ```text
-/review working-tree [panel options] [--fetch]
-/review <branch> [--base <ref>] [--prefer local|remote] [panel options] [--fetch]
-/review branch <ref> [--base <ref>] [--prefer local|remote] [--include-working-tree] [panel options] [--fetch]
-/review <GitHub PR or GitLab MR URL> [--base <ref>] [panel options] [--fetch]
+/review working-tree [panel options] [--fetch] [--context <file>]...
+/review <branch> [--base <ref>] [--prefer local|remote] [panel options] [--fetch] [--context <file>]...
+/review branch <ref> [--base <ref>] [--prefer local|remote] [--include-working-tree] [panel options] [--fetch] [--context <file>]...
+/review <GitHub PR or GitLab MR URL> [--base <ref>] [panel options] [--fetch] [--context <file>]...
 ```
+
+Repeatable `--context <file>` and `--context=<file>` options supplement provider intent with up to 20 explicitly selected regular files. Input order and duplicate basenames are preserved. Files are read relative to the session cwd (deliberate symlinks are followed), with 64 KiB per-file and 256 KiB combined UTF-8-safe limits and explicit truncation markers. Every requested basename remains a heading under `UNTRUSTED user-supplied context`; absolute source paths and NUL/malformed UTF-8 are never copied into `intent.md`. Read failures stop before trust prompts, run creation, or agents. Bare picker selections retain the ordered files. `--context` is rejected with `--manifest` because the host owns `intent.md`, and with `wrap-up` because resumed host context is unchanged.
 
 A bare branch uses a local or remote-tracking branch directly. An unknown bare
 name is fetched once with a narrow head-to-tracking refspec. Different local
@@ -414,7 +416,7 @@ sessions in the parent session's directory and link back to that parent. They
 are not saved when the parent uses `--no-session`.
 
 `--lens`, repeated `--lens`, `--all`, and `--concurrency` compose with
-`--manifest`; local target options do not. Manifest directories must exactly
+`--manifest`; local target options and `--context` do not. Manifest directories must exactly
 match the context/output flag directories and the writer must be `final`. Fresh
 runs persist a caller-owned manifest trust decision. The staged submit tools
 must already appear in the initial system message. The coordinator launches no
