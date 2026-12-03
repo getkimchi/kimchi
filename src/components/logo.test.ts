@@ -1,6 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent"
 import { visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { RST_FG } from "../ansi.js"
 import {
 	clearRemoteWorkspacePresentation,
 	setEnvironmentSwitchOpen,
@@ -134,6 +135,12 @@ describe("LogoHeader", () => {
 		setEnvironmentSwitchOpen(false)
 		expect(text()).toContain("Type /remote to start and manage Remote sessions.")
 		setEnvironmentSwitchOpen(true)
+	})
+
+	it("highlights only the /remote command with the accent color", () => {
+		const rendered = new LogoHeader(createMockTheme()).render(180).join("\n")
+		expect(rendered).toContain(`\x1b[36m/remote${RST_FG}`)
+		expect(rendered).not.toContain(`\x1b[36m/remote to start and manage${RST_FG}`)
 	})
 
 	it("offers the way back to local from a remote header", () => {
