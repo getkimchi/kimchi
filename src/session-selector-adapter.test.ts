@@ -494,8 +494,10 @@ describe("resume explorer using the upstream selector", () => {
 			component.handleInput("\x1b[6~")
 			const rendered = text(component, 80)
 			expect(rendered).toContain("Search names")
-			expect(rendered).toContain("Session:       3")
-			expect(rendered).toContain("4/20 sessions")
+			expect(rendered).toContain("[ Local ]")
+			// The tab bar takes one of the 21 rows, so two sessions fit and a page is two sessions.
+			expect(rendered).toContain("Session:       2")
+			expect(rendered).toContain("3/20 sessions")
 		} finally {
 			process.stdout.rows = rows
 		}
@@ -574,21 +576,31 @@ describe("resume explorer using the upstream selector", () => {
 		})
 		afterEach(() => restore())
 
-		it("shows both tabs on the title row, Local active", async () => {
+		it("puts the tabs directly under the search field, Local active", async () => {
 			const { component } = await picker([session("a")])
-			const title = text(component).split("\n")[1] ?? ""
-			expect(title).toContain("Resume session")
-			expect(title).toContain("[ Local ]")
-			expect(title).toContain("Remote")
-			expect(title).not.toContain("[ Remote ]")
+			const rows = text(component).split("\n")
+			const searchAt = rows.findIndex((row) => row.startsWith(">"))
+			expect(searchAt).toBeGreaterThan(0)
+			const tabs = rows[searchAt + 1] ?? ""
+			expect(tabs).toContain("[ Local ]")
+			expect(tabs).toContain("Remote")
+			expect(tabs).not.toContain("[ Remote ]")
+			// not on the title row any more
+			expect(rows[1]).toContain("Resume session")
+			expect(rows[1]).not.toContain("[ Local ]")
 		})
 
-		it("costs no extra row, so existing layouts are unchanged", async () => {
+		it("keeps the tab bar on the same row in both tabs, so it does not jump when switching", async () => {
 			const { component } = await picker([session("a")])
-			const before = component.render(120).length
+			const rowOfTabs = () =>
+				text(component)
+					.split("\n")
+					.findIndex((row) => /\[ (Local|Remote) \]/.test(row))
+			const local = rowOfTabs()
 			component.handleInput(RIGHT)
+			expect(rowOfTabs()).toBe(local)
 			component.handleInput(LEFT)
-			expect(component.render(120).length).toBe(before)
+			expect(rowOfTabs()).toBe(local)
 		})
 
 		it("right switches to Remote, which lists the remote sessions grouped by workspace", async () => {
@@ -672,6 +684,71 @@ describe("resume explorer using the upstream selector", () => {
 			expect(text(component)).toContain("No remote sessions yet")
 			expect(text(component)).toContain("create one in the console")
 			expect(() => component.handleInput(DOWN)).not.toThrow()
+		})
+
+		it("keeps the Remote tab inside the same row budget as the Local tab at 80 by 24", async () => {
+			const rows = process.stdout.rows
+			process.stdout.rows = 24
+			try {
+				const { component } = await picker([session("a")])
+				component.handleInput(RIGHT)
+				expect(component.render(80).length).toBeLessThanOrEqual(21)
+			} finally {
+				process.stdout.rows = rows
+			}
+		})
+
+		it("scrolls the Remote list with the selection when the terminal is short, never losing the selected row", async () => {
+			const rows = process.stdout.rows
+			process.stdout.rows = 24
+			try {
+				const { component } = await picker([session("a")])
+				component.handleInput(RIGHT)
+				const seen = new Set<string>()
+				for (let step = 0; step < 5; step++) {
+					const out = text(component, 80)
+					// the selected row (marked ›) is always on screen, and the footer is never cut off
+					expect(out).toMatch(/›\s+\[(RUNNING|WAITING|COMPLETED|DISCONNECTED)\]/)
+					expect(out).toContain("remote sessions")
+					expect(out).toContain("cancel")
+					expect(component.render(80).length).toBeLessThanOrEqual(21)
+					for (const name of [
+						"Fix flaky checkout tests",
+						"Investigate bundle size",
+						"Read dependency audit",
+						"Retry webhook delivery",
+						"Explore billing schema",
+					]) {
+						if (out.includes(name)) seen.add(name)
+					}
+					component.handleInput(DOWN)
+				}
+				// walking the whole list reveals every session even though they cannot all fit at once
+				expect(seen.size).toBe(5)
+			} finally {
+				process.stdout.rows = rows
+			}
+		})
+
+		it("shows the whole Remote list on a tall terminal", async () => {
+			const rows = process.stdout.rows
+			process.stdout.rows = 60
+			try {
+				const { component } = await picker([session("a")])
+				component.handleInput(RIGHT)
+				const out = text(component, 100)
+				for (const name of [
+					"Fix flaky checkout tests",
+					"Investigate bundle size",
+					"Read dependency audit",
+					"Retry webhook delivery",
+					"Explore billing schema",
+				]) {
+					expect(out).toContain(name)
+				}
+			} finally {
+				process.stdout.rows = rows
+			}
 		})
 
 		it("fits an 80 by 24 terminal in the Remote tab too", async () => {
