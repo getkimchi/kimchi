@@ -110,10 +110,22 @@ These safe forms deliberately prompt. Do not weaken a deny rule to remove the pr
 - kubectl `--kubeconfig` is refused as a literal flag. Any expansion in a kubectl segment (parameter, brace, or a leading or bracket glob) is refused too, because it could build that flag. kubectl `config` allows only `view`, `get-contexts`, `get-clusters`, `get-users` and `current-context`, and bare `kubectl config` prompts. `kubectl config view --raw` is allowed: it prints credentials but writes nothing. npm and pnpm refuse `audit fix` and `audit --fix`. Other subcommand-table programs such as `gh` have no flag checks and are not covered.
 - `kubectl cluster-info dump --output-directory=DIR` and the global `--cache-dir=DIR` flag can write files and are still allowed.
 - `--output` (and its abbreviations) is refused on every git subcommand, not only diff and log.
+- A command with CRLF line endings always prompts, because an unquoted `\r` is not a word break in bash.
+- Wrappers such as `time`, `env` and `nice` are not unwrapped for hard blocks and deny rules. This is the same as before the bash model existed.
+
+These shapes fail closed today. They prompt even when they look safe, and are follow-ups:
+
+- A pipeline with a redirect on a non-final stage, or after `&&`: `cd x && pnpm test 2>&1 | tail`.
+- `! cmd`.
+- `export A=1`.
+- Several assignments with no command: `x=1 y=2`.
+- Arithmetic expansion: `$((1 + 2))`.
 
 ## Shell syntax
 
 A newline splits commands like `;`. A `#` inside a word is text, not a comment, so `echo x#; rm -rf src` still checks `rm`. Heredoc bodies are not split into commands. A `KEY=value;` segment with no command is still checked against the unsafe env list.
+
+The bash model must hold every word that bash runs. That includes words after a redirect (`rm >/dev/null -rf /etc` runs `rm -rf /etc`) and the commands after a heredoc marker (`cat <<EOF && rm -rf /etc`). A shape the parser cannot model fails closed: the command prompts, and hard blocks and deny rules still apply through the raw-text fallback. Examples are `time ( ... )`, an unquoted `\r`, and a `$` at the end of a line.
 
 In a compound command, read-only parts are auto-allowed only when the whole command has no hidden effects: unsafe env assignments (including a bare `KEY=value;` part) or expansions for programs with rules. Otherwise those parts prompt like any other part. Parts allowed by a rule stay allowed.
 

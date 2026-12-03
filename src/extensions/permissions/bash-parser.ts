@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs"
 import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
-import { Language, type Node, Parser } from "web-tree-sitter"
+import { Language, type Node, Parser, type TreeCursor } from "web-tree-sitter"
 import { isPackagedBinaryExecPath } from "../../update/packaged-binary.js"
 import type { Assignment, Draft, ParsedBash, Redirect, Stage, Statement } from "./bash-model.js"
 import { cookWord, emptyWord, merge } from "./bash-words.js"
@@ -218,9 +218,92 @@ const NAMED_NODE_ALLOWLIST = new Set([
 ])
 
 const REDIRECT_OPERATORS = new Set([">", ">>", "<", "&>", "&>>", ">|", "<>", "<&", ">&", "<<", "<<-", "<<<"])
+// The grammar lexes `>&-` as one token. Words after it are argv, not a target.
+const CLOSE_FD_OPERATORS = new Set([">&-", "<&-"])
+const REDIRECT_CHILD_NODES = new Set(["file_redirect", "heredoc_redirect", "herestring_redirect"])
 
-function hasOnlyAllowedNodes(root: Node): boolean {
-	return !someNode(root, (node) => node.isNamed && !NAMED_NODE_ALLOWLIST.has(node.type))
+// The model and the argv split must agree on whether `>&-` took a target.
+function redirectOperator(node: Node): { node: Node; closesFd: boolean } | null {
+	const operator = node.children.find(
+		(child) => !child.isNamed && (REDIRECT_OPERATORS.has(child.type) || CLOSE_FD_OPERATORS.has(child.type)),
+	)
+	return operator ? { node: operator, closesFd: CLOSE_FD_OPERATORS.has(operator.type) } : null
+}
+
+// A heredoc line can go on after the delimiter with `&&`, `||` or `|` and the
+// next command. The grammar keeps that inside the heredoc node.
+type Tail = { op: "&&" | "||" | "|"; node: Node; start: number }
+
+const STATEMENT_TYPES = [
+	"command",
+	"redirected_statement",
+	"list",
+	"pipeline",
+	"variable_assignment",
+	"comment",
+	...COMPLEX_NODES,
+]
+const REDIRECT_TYPES = [...REDIRECT_CHILD_NODES]
+const WORD_TYPES = [...COOKABLE_WORD_NODE_TYPES, "number"]
+const FILE_REDIRECT_OPERATORS = [">", ">>", "<", "&>", "&>>", ">|", "<&", ">&", ...CLOSE_FD_OPERATORS]
+
+// The converter reads these parents child by child, so a child it does not
+// know would drop out of the model. Each entry is `field:type`, with an empty
+// field when the grammar sets none and anonymous types in JSON quotes.
+const CHILD_SCHEMA: Record<string, ReadonlySet<string>> = {
+	program: schema([["", [...STATEMENT_TYPES, ";", "&"]]]),
+	command_substitution: schema([["", [...STATEMENT_TYPES, ";", "&", "$(", ")", "`"]]]),
+	process_substitution: schema([["", [...STATEMENT_TYPES, ";", "&", "<(", ")"]]]),
+	list: schema([["", [...STATEMENT_TYPES, "&&", "||"]]]),
+	pipeline: schema([["", [...STATEMENT_TYPES, "|", "|&"]]]),
+	redirected_statement: schema([
+		["body", STATEMENT_TYPES],
+		["redirect", REDIRECT_TYPES],
+		["", ["herestring_redirect"]],
+	]),
+	command: schema([
+		["name", ["command_name"]],
+		["argument", [...WORD_TYPES, "$"]],
+		["redirect", REDIRECT_TYPES],
+		["", ["variable_assignment"]],
+	]),
+	command_name: schema([["", WORD_TYPES]]),
+	variable_assignment: schema([
+		["name", ["variable_name"]],
+		["value", WORD_TYPES],
+		["", ["="]],
+	]),
+	file_redirect: schema([
+		["descriptor", ["file_descriptor"]],
+		["destination", WORD_TYPES],
+		["", FILE_REDIRECT_OPERATORS],
+	]),
+	heredoc_redirect: schema([
+		["descriptor", ["file_descriptor"]],
+		["", ["<<", "<<-", "heredoc_start", "heredoc_body", "heredoc_end", "pipeline", "comment"]],
+		["argument", WORD_TYPES],
+		["redirect", REDIRECT_TYPES],
+		["operator", ["&&", "||"]],
+		["right", STATEMENT_TYPES],
+	]),
+	herestring_redirect: schema([
+		["descriptor", ["file_descriptor"]],
+		["", ["<<<", ...WORD_TYPES]],
+	]),
+}
+
+// Every type outside the named allowlist here is an anonymous token.
+function schema(entries: [field: string, types: string[]][]): ReadonlySet<string> {
+	const keys = new Set<string>()
+	for (const [field, types] of entries) {
+		for (const type of types) keys.add(`${field}:${NAMED_NODE_ALLOWLIST.has(type) ? type : JSON.stringify(type)}`)
+	}
+	return keys
+}
+
+function childKey(cursor: TreeCursor): string {
+	const type = cursor.nodeIsNamed ? cursor.nodeType : JSON.stringify(cursor.nodeType)
+	return `${cursor.currentFieldName ?? ""}:${type}`
 }
 
 const WORD_LIKE_NODES = new Set([...COOKABLE_WORD_NODE_TYPES, "number", "command_name", "variable_assignment"])
@@ -236,41 +319,58 @@ const WORD_PART_PARENTS = new Set([
 	"arithmetic_expansion",
 	"heredoc_body",
 ])
+// The converter takes the text of these nodes from the source as one piece.
+const OPAQUE_PARENTS = new Set(["word", "raw_string", "ansi_c_string", "heredoc_start", "heredoc_end", "comment"])
+// The cooker reads the text around these children as part of the same word,
+// but a gap between two children would be a blank that bash splits on.
+const TOUCHING_PARENTS = new Set(["simple_expansion", "concatenation", "number"])
 
-// This grammar release ends a word at a backslash escape right after a quote:
-// `'r'\m` becomes `'r'` and `\m`, but bash runs `rm`. The same split moves
-// an assignment value into the command name and cuts a redirect target. Two
-// word nodes that touch outside a word are such a split, so the parse fails
-// closed and the raw-text fallback checks the command.
-function hasSplitWord(root: Node): boolean {
+// The grammar skips a lone `\r` and some other bytes as blanks, but bash
+// keeps them in a word. Text that no node holds is never in the model.
+const BLANK_GAP = /^(?:[ \t\n]|\\\n)*$/
+
+function isBlankGap(source: string, from: number, to: number, parentType: string): boolean {
+	// A number keeps its base prefix, as in `10#$(x)`, outside any child.
+	if (to <= from || WORD_PART_PARENTS.has(parentType) || OPAQUE_PARENTS.has(parentType) || parentType === "number") {
+		return true
+	}
+	return BLANK_GAP.test(source.slice(from, to))
+}
+
+// One walk over the tree after the grammar reported no error. It fails closed
+// on any shape where the model could differ from what bash runs, so the
+// raw-text fallback checks the command instead.
+function checkTree(root: Node, source: string): boolean {
 	// A cursor walk reads only types and offsets. Node objects are too slow
 	// for a 64 KiB command.
 	const cursor = root.walk()
-	const parents: string[] = []
+	const parents: { type: string; end: number }[] = []
 	try {
+		if (!isBlankGap(source, 0, root.startIndex, "")) return false
 		while (true) {
+			if (!checkNode(cursor, source, parents.at(-1)?.type)) return false
 			const type = cursor.nodeType
+			const start = cursor.startIndex
 			const end = cursor.endIndex
 			if (cursor.gotoFirstChild()) {
-				parents.push(type)
+				parents.push({ type, end })
+				if (!isBlankGap(source, start, cursor.startIndex, type)) return false
 				continue
 			}
 			let previousType = type
 			let previousEnd = end
 			while (true) {
+				const parent = parents.at(-1)?.type ?? ""
 				if (cursor.gotoNextSibling()) {
-					if (
-						previousEnd === cursor.startIndex &&
-						WORD_LIKE_NODES.has(cursor.nodeType) &&
-						(WORD_LIKE_NODES.has(previousType) || REDIRECT_NODES.has(previousType)) &&
-						!WORD_PART_PARENTS.has(parents.at(-1) ?? "")
-					) {
-						return true
-					}
+					if (!isBlankGap(source, previousEnd, cursor.startIndex, parent)) return false
+					// Parts of one word that do not touch are two words in bash.
+					if (TOUCHING_PARENTS.has(parent) && previousEnd !== cursor.startIndex) return false
+					if (isSplitWord(previousType, previousEnd, cursor, parent)) return false
 					break
 				}
-				if (!cursor.gotoParent()) return false
-				parents.pop()
+				if (!cursor.gotoParent()) return isBlankGap(source, previousEnd, source.length, "")
+				const closed = parents.pop()
+				if (closed && !isBlankGap(source, previousEnd, closed.end, closed.type)) return false
 				previousType = cursor.nodeType
 				previousEnd = cursor.endIndex
 			}
@@ -278,6 +378,50 @@ function hasSplitWord(root: Node): boolean {
 	} finally {
 		cursor.delete()
 	}
+}
+
+function checkNode(cursor: TreeCursor, source: string, parent: string | undefined): boolean {
+	if (parent !== undefined) {
+		const known = CHILD_SCHEMA[parent]
+		if (known) {
+			// A child outside the schema is a child the converter never reads.
+			if (!known.has(childKey(cursor))) return false
+		} else if (cursor.nodeIsNamed && !NAMED_NODE_ALLOWLIST.has(cursor.nodeType)) return false
+	}
+	const type = cursor.nodeType
+	const start = cursor.startIndex
+	const end = cursor.endIndex
+	// The grammar takes `-o2` in `sort -o2>f` as a descriptor, but bash
+	// passes `-o2` to the command and redirects stdout.
+	if (type === "file_descriptor" && cursor.nodeIsNamed) return /^\d+$/.test(source.slice(start, end))
+	if (cursor.nodeIsNamed || WORD_PART_PARENTS.has(parent ?? "")) return true
+	// The scanner can put a leading `-o` into the `$` of `-o$"x"`. The
+	// converter cooks that token from the source, so the prefix is kept.
+	if (type === "$") return BARE_DOLLAR_TEXT.test(source.slice(start, end))
+	if (end - start === type.length && source.startsWith(type, start)) return true
+	// A token can swallow the text before it, as `-delete<<` does for `<<`.
+	// Only blanks may come first, as in the ` \`` of `"$d \`e\`"`.
+	return (
+		end - start > type.length &&
+		source.startsWith(type, end - type.length) &&
+		BLANK_GAP.test(source.slice(start, end - type.length))
+	)
+}
+
+const BARE_DOLLAR_TEXT = /^(?:-\p{L}*)?\$$/u
+
+// This grammar release ends a word at a backslash escape right after a quote:
+// `'r'\m` becomes `'r'` and `\m`, but bash runs `rm`. The same split moves
+// an assignment value into the command name and cuts a redirect target. Two
+// word nodes that touch outside a word are such a split, so the parse fails
+// closed and the raw-text fallback checks the command.
+function isSplitWord(previousType: string, previousEnd: number, cursor: TreeCursor, parent: string): boolean {
+	return (
+		previousEnd === cursor.startIndex &&
+		WORD_LIKE_NODES.has(cursor.nodeType) &&
+		(WORD_LIKE_NODES.has(previousType) || REDIRECT_NODES.has(previousType)) &&
+		!WORD_PART_PARENTS.has(parent)
+	)
 }
 
 function convertBashTree(root: Node, source: string): ParsedBash | null {
@@ -292,19 +436,65 @@ function convertBashTree(root: Node, source: string): ParsedBash | null {
 		return value ? { name: name.text, value } : null
 	}
 
-	const appendRedirects = (node: Node, stage: Draft<Stage> | undefined): boolean => {
-		for (const redirectNode of node.childrenForFieldName("redirect")) {
-			const redirect = convertRedirect(redirectNode)
-			if (!redirect || !stage) return false
-			stage.redirects.push(redirect)
+	const extraWords = (node: Node): Node[] => {
+		if (node.type === "heredoc_redirect") return node.childrenForFieldName("argument")
+		if (node.type !== "file_redirect") return []
+		return node.childrenForFieldName("destination").slice(redirectOperator(node)?.closesFd ? 0 : 1)
+	}
+
+	// The grammar puts the words after a redirect target or a heredoc marker
+	// into the redirect node, but bash passes them to the command as argv. Only
+	// a top level statement can take a tail, so other callers pass no `tails`.
+	const appendRedirect = (node: Node, stage: Draft<Stage>, tails?: Tail[]): boolean => {
+		const redirect = convertRedirect(node)
+		if (!redirect) return false
+		stage.redirects.push(redirect)
+		const extra = extraWords(node)
+		if (extra.length > 0) {
+			if (stage.kind !== "command") return false
+			for (const wordNode of extra) {
+				const word = cook(wordNode)
+				if (!word) return false
+				stage.words.push(word)
+			}
 		}
+		if (node.type !== "heredoc_redirect") return true
+		for (const nested of node.childrenForFieldName("redirect")) {
+			if (!appendRedirect(nested, stage)) return false
+		}
+		const tail = heredocTail(node)
+		if (!tail) return true
+		if (!tails) return false
+		tails.push(tail)
+		return true
+	}
+
+	const heredocTail = (node: Node): Tail | null => {
+		const operator = node.childForFieldName("operator")
+		const right = node.childForFieldName("right")
+		if (operator && right && (operator.type === "&&" || operator.type === "||")) {
+			return { op: operator.type, node: right, start: operator.startIndex }
+		}
+		const pipe = node.namedChildren.find((child) => child.type === "pipeline")
+		return pipe ? { op: "|", node: pipe, start: pipe.startIndex } : null
+	}
+
+	const appendRedirects = (node: Node, stage: Draft<Stage> | undefined, tails?: Tail[]): boolean => {
+		const body = node.childForFieldName("body")
+		for (const child of node.namedChildren) {
+			if (!REDIRECT_CHILD_NODES.has(child.type) || (body && child.id === body.id)) continue
+			if (!stage || !appendRedirect(child, stage, tails)) return false
+		}
+		if (stage?.kind === "command") stage.words.sort((a, b) => (a.start ?? 0) - (b.start ?? 0))
 		return true
 	}
 
 	const convertRedirect = (node: Node): Draft<Redirect> | null => {
-		const operatorNode = node.children.find((child) => !child.isNamed && REDIRECT_OPERATORS.has(child.type))
-		let op = operatorNode?.type
-		if (!op || !operatorNode) return null
+		const operator = redirectOperator(node)
+		if (!operator) return null
+		const { node: operatorNode, closesFd } = operator
+		let op = operatorNode.type
+		if (closesFd) op = op.slice(0, 2)
 		if (source.slice(operatorNode.startIndex, operatorNode.startIndex + 2) === "<>") op = "<>"
 		const named = node.namedChildren
 		const fd = named.find(
@@ -326,9 +516,15 @@ function convertBashTree(root: Node, source: string): ParsedBash | null {
 			return targetNode && !target ? null : { ...base, target }
 		}
 		if (node.type !== "file_redirect") return null
-		const targetNode = node.childForFieldName("destination")
-		const fdClose = (op === ">&" || op === "<&") && source.slice(operatorNode.endIndex).trimStart().startsWith("-")
-		const target = fdClose ? { ...emptyWord(), text: "-" } : targetNode ? cook(targetNode) : null
+		const targetNode = closesFd ? null : node.childForFieldName("destination")
+		const fdClose =
+			closesFd || ((op === ">&" || op === "<&") && source.slice(operatorNode.endIndex).trimStart().startsWith("-"))
+		// The placeholder word `0` in the tree is the `-` here, so it keeps that offset.
+		const target = fdClose
+			? { ...emptyWord(), text: "-", start: targetNode?.startIndex }
+			: targetNode
+				? cook(targetNode)
+				: null
 		if (targetNode && !target) return null
 		const redirect: Draft<Redirect> = { ...base, target }
 		if (!fdClose && (op === ">&" || op === "<&") && targetNode?.type === "number" && /^\d+$/.test(targetNode.text)) {
@@ -409,9 +605,17 @@ function convertBashTree(root: Node, source: string): ParsedBash | null {
 			}
 			return parent?.type !== "redirected_statement" || parent.childForFieldName("body")?.id !== statement.id
 		})
+		const claimed = new Set<number>()
 		for (const statementNode of statements) {
 			const statement = convertStatement(statementNode, "")
 			if (!statement) return null
+			const owners = listRedirectOwners(statementNode)
+			for (const owner of owners) {
+				if (!appendRedirects(owner, statement.stages.at(-1))) return null
+				claimed.add(owner.id)
+			}
+			const outer = owners.at(-1)
+			if (outer) statement.source = source.slice(statementNode.startIndex, outer.endIndex).trimEnd()
 			if (statement.stages.length === 1) {
 				inner.statements.push(statement)
 				continue
@@ -424,29 +628,56 @@ function convertBashTree(root: Node, source: string): ParsedBash | null {
 				const stageNode = stageNodes[index]
 				const source =
 					index === stageNodes.length - 1
-						? sourceText(statementNode).slice(stageNode.startIndex - statementNode.startIndex)
+						? statement.source.slice(stageNode.startIndex - statementNode.startIndex)
 						: sourceText(stageNode)
 				inner.statements.push({ stages: [stage], source, next: "" })
 			})
 		}
+		// A list that ends with an assignment has no command to take its redirects.
+		const lists = node.descendantsOfType("redirected_statement")
+		if (lists.some((list) => list.childForFieldName("body")?.type === "list" && !claimed.has(list.id))) return null
 		return { kind: "complex", node: node.type, inner, source: sourceText(node), redirects: [] }
 	}
 
-	const convertStage = (node: Node): Draft<Stage> | null => {
+	// Inside a compound command the grammar hangs the redirects of a list's last
+	// command, and the words after them, on the whole list. Bash gives them to
+	// that last command. Returns the redirected lists, innermost first.
+	const listRedirectOwners = (statementNode: Node): Node[] => {
+		const owners: Node[] = []
+		let node = statementNode
+		let parent = node.parent
+		while (parent) {
+			if (parent.type === "list" || parent.type === "pipeline") {
+				const last = parent.namedChildren.filter((child) => child.type !== "comment").at(-1)
+				if (last?.id !== node.id) break
+			} else if (
+				parent.type === "redirected_statement" &&
+				node.type === "list" &&
+				parent.childForFieldName("body")?.id === node.id
+			) {
+				owners.push(parent)
+			} else break
+			node = parent
+			parent = node.parent
+		}
+		return owners
+	}
+
+	const convertStage = (node: Node, tails?: Tail[]): Draft<Stage> | null => {
 		if (node.type === "command") return convertCommand(node)
 		if (COMPLEX_NODES.has(node.type)) return convertComplex(node)
 		if (node.type !== "redirected_statement") return null
 		const body = node.childForFieldName("body")
 		if (!body) return null
 		const stage = convertStage(body)
-		return stage && appendRedirects(node, stage) ? stage : null
+		return stage && appendRedirects(node, stage, tails) ? stage : null
 	}
 
-	const convertStatementStages = (node: Node): Draft<Stage>[] | null => {
+	const convertStatementStages = (node: Node, tails?: Tail[]): Draft<Stage>[] | null => {
 		const body = node.type === "redirected_statement" ? node.childForFieldName("body") : null
 		if (body?.type === "pipeline") {
 			const stages = convertStatementStages(body)
-			return stages && appendRedirects(node, stages.at(-1)) ? stages : null
+			return stages && appendRedirects(node, stages.at(-1), tails) ? stages : null
 		}
 		if (node.type === "pipeline") {
 			const stages: Draft<Stage>[] = []
@@ -458,14 +689,25 @@ function convertBashTree(root: Node, source: string): ParsedBash | null {
 			}
 			return stages
 		}
-		const stage = convertStage(node)
+		const stage = convertStage(node, tails)
 		return stage ? [stage] : null
 	}
 
-	const convertStatement = (node: Node, next: string): Draft<Statement> | null => {
-		const stages = convertStatementStages(node)
+	const convertStatement = (node: Node, next: string, tails?: Tail[]): Draft<Statement> | null => {
+		const stages = convertStatementStages(node, tails)
 		if (!stages) return null
-		return { stages, source: sourceText(node), next }
+		return { stages, source: source.slice(node.startIndex, tails?.[0]?.start ?? node.endIndex).trimEnd(), next }
+	}
+
+	// The last statement of a list starts at the list's last leaf.
+	const lastLeafStart = (node: Node): number => {
+		let leaf = node
+		while (true) {
+			const body = leaf.type === "redirected_statement" ? leaf.childForFieldName("body") : null
+			const last = leaf.type === "list" ? leaf.namedChildren.filter((child) => child.type !== "comment").at(-1) : body
+			if (!last || (leaf.type !== "list" && last.type !== "list")) return leaf.startIndex
+			leaf = last
+		}
 	}
 
 	const convertContainer = (container: Node): Draft<ParsedBash> | null => {
@@ -473,15 +715,20 @@ function convertBashTree(root: Node, source: string): ParsedBash | null {
 
 		const convertLeaf = (node: Node, next: string): boolean => {
 			const body = node.type === "redirected_statement" ? node.childForFieldName("body") : null
+			const tails: Tail[] = []
 			if (body?.type === "list") {
 				const inner = convertContainer(body)
 				const last = inner?.statements.at(-1)
-				if (!inner || !last || !appendRedirects(node, last.stages.at(-1))) return false
+				const ownerStart = lastLeafStart(body)
+				// When the list ends with an assignment, `last` is an earlier command
+				// and the redirects are not its own.
+				if (!inner || !last || !source.startsWith(last.source, ownerStart)) return false
+				if (!appendRedirects(node, last.stages.at(-1), tails)) return false
 				last.next = next
-				last.source += source.slice(body.endIndex, node.endIndex)
+				last.source += source.slice(body.endIndex, tails[0]?.start ?? node.endIndex).trimEnd()
 				parsed.assignments.push(...inner.assignments)
 				parsed.statements.push(...inner.statements)
-				return true
+				return convertTails(tails, next, ownerStart)
 			}
 			if (node.type === "variable_assignment") {
 				const assignment = convertAssignment(node)
@@ -489,9 +736,32 @@ function convertBashTree(root: Node, source: string): ParsedBash | null {
 				parsed.assignments.push(assignment)
 				return true
 			}
-			const statement = convertStatement(node, next)
+			const statement = convertStatement(node, next, tails)
 			if (!statement) return false
 			parsed.statements.push(statement)
+			return convertTails(tails, next, node.startIndex)
+		}
+
+		// The owner of the heredoc is the last statement pushed, and it starts at
+		// `ownerStart`. Every statement source is one slice from its node's start.
+		const convertTails = (tails: Tail[], next: string, ownerStart: number): boolean => {
+			if (tails.length === 0) return true
+			const owner = parsed.statements.at(-1)
+			const [tail] = tails
+			if (tails.length > 1 || !owner || !tail) return false
+			if (tail.op !== "|") {
+				owner.next = tail.op
+				return convertNode(tail.node, next)
+			}
+			const piped = tail.node.namedChildren.filter((child) => child.type !== "comment")
+			const count = parsed.statements.length
+			if (piped.length !== 1 || !convertNode(piped[0], next)) return false
+			const [first] = parsed.statements.splice(count, 1)
+			// An assignment converts to no statement, so `first` would be a later one.
+			if (!first || !source.startsWith(first.source, piped[0].startIndex)) return false
+			owner.stages.push(...first.stages)
+			owner.source = source.slice(ownerStart, piped[0].startIndex + first.source.length)
+			owner.next = first.next
 			return true
 		}
 
@@ -550,9 +820,19 @@ function convertBashTree(root: Node, source: string): ParsedBash | null {
 	return convertContainer(root)
 }
 
+// Sticky, so a scan does not copy the rest of the command for every dash.
+// Bash joins a backslash-newline, so the redirect may follow one.
+const REDIRECT_AFTER_DASH = /(?:[ \t]|\\\n)*(?:\d*<<(?!<)|\d+[<>])/y
+
+function startsRedirect(command: string, index: number): boolean {
+	REDIRECT_AFTER_DASH.lastIndex = index
+	return REDIRECT_AFTER_DASH.test(command)
+}
+
 // This grammar release misses Bash's `<>` and treats an fd-close target as
 // missing. Same-length placeholders keep offsets; conversion restores both.
-function normalizeReadWriteRedirects(command: string): string {
+// Exported for the invariant test, which must read the tree that parseBash reads.
+export function normalizeReadWriteRedirects(command: string): string {
 	let quote: "'" | '"' | "ansi-c" | undefined
 	let normalized = ""
 	const heredocs: { delimiter: string; stripTabs: boolean }[] = []
@@ -604,6 +884,14 @@ function normalizeReadWriteRedirects(command: string): string {
 		} else if (char === "<" && command[i + 1] === ">") {
 			normalized += "< "
 			i++
+		} else if (
+			char === "-" &&
+			(i === 0 || command[i - 1] === " " || command[i - 1] === "\t") &&
+			startsRedirect(command, i + 1)
+		) {
+			// tree-sitter-bash 0.25.1 drops a lone `-` before a heredoc or a numbered
+			// redirect, with no error. Conversion reads the original source.
+			normalized += "_"
 		} else if (char === "-" && command[i - 1] === "&" && (command[i - 2] === ">" || command[i - 2] === "<")) {
 			normalized += "0"
 		} else normalized += char
@@ -641,8 +929,9 @@ function deepFreeze<T>(value: T): T {
 
 function parseBashUncached(command: string): ParsedBash | null {
 	if (command.includes("\u0000")) return null
-	return withBashTree(normalizeReadWriteRedirects(command), (root) => {
-		if (!hasOnlyAllowedNodes(root) || hasSplitWord(root)) return null
+	const normalized = normalizeReadWriteRedirects(command)
+	return withBashTree(normalized, (root) => {
+		if (!checkTree(root, normalized)) return null
 		return convertBashTree(root, command)
 	})
 }

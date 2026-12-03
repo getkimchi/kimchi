@@ -545,6 +545,10 @@ function decodeAnsiCQuotes(command: string): string {
 	return command.replace(/\$'((?:[^'\\]|\\[\s\S])*)'/g, (_quote, content: string) => decodeAnsiC(content).text)
 }
 
+// The parser refuses `x+=1` and `x[1]=a`, so this fallback must still skip
+// them to reach the program.
+const LOOSE_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/
+
 // Kimchi refuses some syntax that bash runs, so a failed parse must not hide
 // commands from deny rules and hard blocks. This split over-matches on purpose:
 // each fragment is checked as if it were a command.
@@ -558,10 +562,7 @@ function looseCommandTokens(command: string): string[][] {
 				.split(/\s+/)
 				.filter((token) => token.length > 0)
 			let start = 0
-			while (
-				start < tokens.length &&
-				(LOOSE_KEYWORDS.has(tokens[start]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[start]))
-			) {
+			while (start < tokens.length && (LOOSE_KEYWORDS.has(tokens[start]) || LOOSE_ASSIGNMENT.test(tokens[start]))) {
 				start++
 			}
 			const rest = tokens.slice(start)

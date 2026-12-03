@@ -37,6 +37,15 @@ describe("parseRule", () => {
 	})
 })
 
+describe("matchBashRule with a bare dash before a heredoc (LLM-4829 review)", () => {
+	it.each([
+		["git commit:*", "git commit -F - <<EOF\nmsg\nEOF"],
+		["python3:*", "python3 - <<'EOF'\nprint(1)\nEOF"],
+	])("allow %s still matches %j", (rule, command) => {
+		expect(matchBashRule(rule, command)).toBe(true)
+	})
+})
+
 describe("matchBashRule", () => {
 	it("exact match", () => {
 		expect(matchBashRule("git status", "git status")).toBe(true)

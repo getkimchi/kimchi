@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { evaluateRules, matchBashRule } from "./rules.js"
 import {
 	bashSegmentForms,
 	classifyTool,
@@ -14,6 +15,7 @@ import {
 	splitLeadingEnv,
 	stripTrailingOutputFilters,
 } from "./taxonomy.js"
+import type { Rule } from "./types.js"
 
 describe("classifyTool", () => {
 	it("classifies built-ins", () => {
@@ -1999,4 +2001,123 @@ describe("nested command no-match and hidden-effect controls", () => {
 		expect(hasHiddenShellEffects('echo "$(PATH=$(pwd))"')).toBe(true)
 		expect(hasHiddenShellEffects("echo `PATH=$(pwd)`")).toBe(true)
 	})
+})
+
+describe("redirect and heredoc word drops (LLM-4829 review)", () => {
+	it("checks the command inside a base-prefixed number", () => {
+		expect(isReadOnlyBashCommand("ls 10#$(touch PWN)")).toBe(false)
+		expect(isHardBlockedBash("echo 10#$(rm -rf /etc)")).toBe(true)
+	})
+
+	it("checks a base-prefixed number after a flag and keeps a harmless one read-only", () => {
+		expect(isReadOnlyBashCommand("head -n 10#$(touch x) f")).toBe(false)
+		expect(isReadOnlyBashCommand("ls 10#$(pwd)")).toBe(true)
+	})
+
+	it.each([
+		"git >/dev/null push --force",
+		"sort 2>/dev/null -o y x",
+		"sort <x -o y",
+		"find . 2>/dev/null -delete",
+		"yq 2>/dev/null -i '.a=1' f",
+		"uniq <a - b",
+		"fd 2>/dev/null -x touch p",
+		"rg 2>/dev/null --pre sh foo",
+		"cat <(sort a 2>/dev/null -o y x)",
+	])("does not auto-allow %j", (command) => {
+		expect(isReadOnlyBashCommand(command)).toBe(false)
+	})
+
+	it.each([
+		"rg -n foo 2>/dev/null",
+		"rg foo 2>/dev/null -n",
+		"grep -rn foo 2>/dev/null --include=*.ts .",
+	])("still auto-allows %j", (command) => expect(isReadOnlyBashCommand(command)).toBe(true))
+
+	it.each([
+		"rm >/dev/null -rf /etc",
+		"rm 2>&1 -rf /etc",
+		"rm &>/dev/null -rf /etc",
+		"dd <x of=/dev/disk0",
+		"dd 2>/dev/null of=/dev/disk0",
+		'while read l; do :; done <<< "$(rm -rf /etc)"',
+		"rm >&- -rf /etc",
+		"rm <&- -rf /etc",
+		"{ true && rm >/dev/null -rf /etc; }",
+		"( ls && rm 2>&1 -rf /etc )",
+		"if true; then a | b && rm >&2 -rf /etc; fi",
+	])("hard-blocks %j", (command) => {
+		expect(isHardBlockedBash(command)).toBe(true)
+	})
+
+	it.each([
+		"cat <<EOF && rm -rf /etc\nm\nEOF",
+		"cat <<EOF || rm -rf /etc\nm\nEOF",
+		"cat <<EOF | sudo tee x\nm\nEOF",
+		"rm <<EOF -rf /etc\nm\nEOF",
+		"cat <<A <<B && rm -rf /etc\na\nA\nb\nB",
+		'echo "$(cat <<EOF && rm -rf /etc\nm\nEOF\n)"',
+		"{ cat <<EOF && rm -rf /etc; }\nm\nEOF",
+		"(cat <<EOF && rm -rf /etc\nm\nEOF\n)",
+		"a | cat <<EOF && rm -rf /etc\nm\nEOF",
+		"a && cat <<EOF | sudo tee x\nm\nEOF",
+		"a && X=1 <<EOF && rm -rf /etc\nm\nEOF",
+		"a && X=1 <<EOF | sudo tee x\nm\nEOF",
+	])("hard-blocks the heredoc tail in %j", (command) => {
+		expect(isHardBlockedBash(command)).toBe(true)
+	})
+
+	it("lets deny win over allow for a heredoc commit followed by push", () => {
+		const rules: Rule[] = [
+			{ toolName: "bash", content: "git commit:*", behavior: "allow", source: "user" },
+			{ toolName: "bash", content: "git push:*", behavior: "deny", source: "user" },
+		]
+		for (const command of [
+			"git commit -F msg.txt <<EOF && git push --force\nmsg\nEOF",
+			"git commit -F - <<EOF && git push --force\nmsg\nEOF",
+		]) {
+			expect(evaluateRules(rules, "bash", { command }).decision).toBe("deny")
+		}
+	})
+
+	it.each([
+		"cat <<EOF\nsudo rm -rf /etc &\nEOF",
+		"cat > notes.md <<'EOF'\nrun sudo later\nEOF",
+	])("does not hard-block words inside a heredoc body in %j", (command) =>
+		expect(isHardBlockedBash(command)).toBe(false))
+
+	it("exposes the subcommand after a redirect to deny rules", () => {
+		expect(bashSegmentForms("git >/dev/null push --force")).toContain("git push --force")
+		expect(matchBashRule("git push:*", "git >/dev/null push --force", "deny")).toBe(true)
+	})
+})
+
+describe("bash shapes the parser cannot model (LLM-4829 review)", () => {
+	it.each([
+		String.raw`sort -t \  -o out in`,
+		"cat < $\nrm -rf /etc",
+		"cat >/dev/null $\nrm -rf /etc",
+		"sort -o2>/dev/null a",
+		"sort -oout2<in",
+		"ls >/dev/null\r",
+	])("does not auto-allow %j", (command) => expect(isReadOnlyBashCommand(command)).toBe(false))
+
+	it.each(["cat < $\nrm -rf /etc", "x=$\nrm -rf /etc"])("hard-blocks %j", (command) =>
+		expect(isHardBlockedBash(command)).toBe(true))
+
+	it("matches a deny rule for the command inside time (...)", () => {
+		expect(matchBashRule("rm:*", "time (rm -rf /tmp/x)", "deny")).toBe(true)
+	})
+
+	it.each([
+		"x+=1 rm -rf /etc",
+		"x[1]=a rm -rf /etc",
+	])("hard-blocks the command after an append or array assignment in %j", (command) =>
+		expect(isHardBlockedBash(command)).toBe(true))
+
+	it.each([
+		"x+=1 rm -rf /tmp/a",
+		"PATH+=:/x rm -rf /tmp/a",
+	])("matches a deny rule for the command after an append assignment in %j", (command) =>
+		expect(matchBashRule("rm:*", command, "deny")).toBe(true))
 })

@@ -261,7 +261,6 @@ function cook(node: Node, convertBody: ConvertBody, text: NodeText): Draft<Word>
 	const raw = text(node)
 	switch (node.type) {
 		case "word":
-		case "number":
 			return cookUnquoted(raw)
 		case "raw_string": {
 			const word = emptyWord()
@@ -275,17 +274,21 @@ function cook(node: Node, convertBody: ConvertBody, text: NodeText): Draft<Word>
 			return cookUnquoted(raw)
 		case "string":
 		case "translated_string":
+		case "number":
 		case "concatenation": {
+			// A number such as `10#$(cmd)` holds a substitution that bash runs.
+			if (node.type === "number" && node.namedChildCount === 0) return cookUnquoted(raw)
+			const unquoted = node.type === "concatenation" || node.type === "number"
 			const word = emptyWord()
-			word.quoted = node.type !== "concatenation"
+			word.quoted = !unquoted
 			Object.assign(word, scanWordFlags(raw))
 			if (node.type === "string" && node.namedChildCount === 0) {
 				word.text = cookStringContent(raw.slice(1, -1))
 				return word
 			}
-			let contentCursor = node.type === "concatenation" ? 0 : 1
+			let contentCursor = unquoted ? 0 : 1
 			for (const child of node.namedChildren) {
-				if (node.type === "string" || node.type === "concatenation") {
+				if (node.type === "string" || unquoted) {
 					const childStart = child.startIndex - node.startIndex
 					const gap = raw.slice(contentCursor, childStart)
 					if (node.type === "string") word.text += cookStringContent(gap)
@@ -300,7 +303,7 @@ function cook(node: Node, convertBody: ConvertBody, text: NodeText): Draft<Word>
 				merge(word, part)
 			}
 			if (node.type === "string") word.text += cookStringContent(raw.slice(contentCursor, -1))
-			else if (node.type === "concatenation") merge(word, cookUnquoted(raw.slice(contentCursor)))
+			else if (unquoted) merge(word, cookUnquoted(raw.slice(contentCursor)))
 			return word
 		}
 		case "string_content": {

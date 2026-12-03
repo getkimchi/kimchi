@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { packagedBinaryName } from "../../update/packaged-binary.js"
 import type { ParsedBash, Redirect, Stage } from "./bash-model.js"
 import { MAX_COMMAND_LENGTH, MAX_TREE_DEPTH, parseBash, withBashTree } from "./bash-parser.js"
+import { bashSegmentForms } from "./taxonomy.js"
 
 // About 130 ms locally, but up to 350 ms on shared CI runners with parallel
 // workers. The budget catches super-linear blowup, which takes seconds.
@@ -456,6 +457,11 @@ describe("parseBash model", () => {
 		expect(last).toMatchObject({ kind: "command", redirects: [{ op: "<>", target: { text: "io" } }] })
 	})
 
+	it("gives the close-fd target the offset of its dash", () => {
+		expectRedirect("rm >&- -rf /etc", { op: ">&", target: expect.objectContaining({ text: "-", start: 5 }) })
+		expectRedirect("ls 2<&-", { op: "<&", target: expect.objectContaining({ text: "-", start: 6 }) })
+	})
+
 	it("does not treat # inside a word as a comment", () => {
 		expectRedirect("echo a#'b' 2>&-", { op: ">&", target: expect.objectContaining({ text: "-" }) })
 	})
@@ -470,9 +476,10 @@ describe("parseBash model", () => {
 		expect(parseBash("echo `echo \\`date\\``")).toBeNull()
 	})
 
-	it("does not throw for CRLF", () => {
+	it("fails closed on CRLF but keeps every command for deny and hard block", () => {
 		expect(() => parseBash("cat f\r\nrm x")).not.toThrow()
-		expect(requireParsed("cat f\r\nrm x").statements.map((statement) => statement.source)).toEqual(["cat f", "rm x"])
+		expect(parseBash("cat f\r\nrm x")).toBeNull()
+		expect(bashSegmentForms("cat f\r\nrm x")).toContain("rm x")
 	})
 
 	it("does not throw for NUL", () => {
@@ -557,6 +564,16 @@ describe("parseBash model", () => {
 			`parseBash large input: ${command.length} UTF-16 code units, ${parsed?.statements.length} statements, ${elapsed.toFixed(1)} ms`,
 		)
 		expect(parsed?.statements.length).toBeGreaterThan(6000)
+		expect(elapsed).toBeLessThan(LARGE_INPUT_BUDGET_MS)
+	})
+
+	it("parses many lone dashes within the large-input budget", () => {
+		const command = `echo${" -".repeat(30000)}`
+		const start = performance.now()
+		const parsed = parseBash(command)
+		const elapsed = performance.now() - start
+		console.log(`parseBash lone dashes: ${command.length} UTF-16 code units, ${elapsed.toFixed(1)} ms`)
+		expect(parsed).not.toBeNull()
 		expect(elapsed).toBeLessThan(LARGE_INPUT_BUDGET_MS)
 	})
 })
@@ -673,5 +690,253 @@ describe("parseBash cache", () => {
 		const reparsed = parseBash("echo evicted")
 		expect(reparsed).not.toBe(evicted)
 		expect(reparsed).toEqual(evicted)
+	})
+})
+
+describe("parseBash redirect words (LLM-4829 review)", () => {
+	it.each([
+		["sort a 2>/dev/null -o y x", ["sort", "a", "-o", "y", "x"]],
+		["git >/dev/null push --force", ["git", "push", "--force"]],
+		["ls >a -l >b -a", ["ls", "-l", "-a"]],
+		["echo >f a b", ["echo", "a", "b"]],
+		["cat >&- x", ["cat", "x"]],
+		["grep -rn foo 2>/dev/null --include=*.ts .", ["grep", "-rn", "foo", "--include=*.ts", "."]],
+	])("keeps the words after a redirect in %j", (command, words) => {
+		expect(requireCommand(command).words.map((word) => word.text)).toEqual(words)
+	})
+
+	it("keeps every redirect and its target", () => {
+		expect(requireCommand("ls >a -l >b -a").redirects.map((r) => r.target?.text)).toEqual(["a", "b"])
+		expectRedirect("sort a 2>/dev/null -o y x", { op: ">", fd: "2" })
+	})
+
+	it("refuses words after a redirect of a compound command", () => {
+		expect(parseBash("{ x; } >/dev/null y")).toBeNull()
+	})
+
+	it("reads a herestring that has no redirect field", () => {
+		const stage = requireParsed('while read l; do :; done <<< "$(rm -rf /etc)"').statements[0].stages[0]
+		expect(stage.redirects.map((r) => r.op)).toEqual(["<<<"])
+		expect(stage.redirects[0].target?.nested).toHaveLength(1)
+	})
+})
+
+describe("parseBash heredoc lines (LLM-4829 review)", () => {
+	const statements = (command: string) =>
+		requireParsed(command).statements.map((s) => ({
+			words: s.stages.map((g) => (g.kind === "command" ? g.words.map((w) => w.text).join(" ") : g.node)),
+			next: s.next,
+		}))
+
+	it.each([
+		[
+			"cat <<EOF && rm -rf /etc\nm\nEOF",
+			[
+				{ words: ["cat"], next: "&&" },
+				{ words: ["rm -rf /etc"], next: "" },
+			],
+		],
+		[
+			"cat <<EOF || echo no\nm\nEOF",
+			[
+				{ words: ["cat"], next: "||" },
+				{ words: ["echo no"], next: "" },
+			],
+		],
+		["cat <<EOF | sh -x\nm\nEOF", [{ words: ["cat", "sh -x"], next: "" }]],
+		[
+			"cat <<EOF | grep a && rm x\nm\nEOF",
+			[
+				{ words: ["cat", "grep a"], next: "&&" },
+				{ words: ["rm x"], next: "" },
+			],
+		],
+		["cat <<EOF a b\nm\nEOF", [{ words: ["cat a b"], next: "" }]],
+		["rm <<EOF -rf /etc\nm\nEOF", [{ words: ["rm -rf /etc"], next: "" }]],
+		// The grammar hangs the heredoc on the whole pipeline, so the tail follows it.
+		[
+			"a | cat <<EOF && rm x\nm\nEOF",
+			[
+				{ words: ["a", "cat"], next: "&&" },
+				{ words: ["rm x"], next: "" },
+			],
+		],
+		["cat <<EOF | a | b\nm\nEOF", [{ words: ["cat", "a", "b"], next: "" }]],
+		[
+			"cat <<EOF && rm x\nm\nEOF\nls",
+			[
+				{ words: ["cat"], next: "&&" },
+				{ words: ["rm x"], next: "\n" },
+				{ words: ["ls"], next: "" },
+			],
+		],
+	])("models %j as bash runs it", (command, expected) => {
+		expect(statements(command)).toEqual(expected)
+	})
+
+	it("keeps a redirect after the heredoc marker", () => {
+		const stage = requireCommand("cat <<'EOF' > out.md\nm\nEOF")
+		expect(stage.redirects.map((r) => [r.op, r.target?.text])).toEqual([
+			["<<", "m\n"],
+			[">", "out.md"],
+		])
+	})
+
+	it("ends the owner's source before the tail", () => {
+		expect(requireParsed("cat <<EOF && rm x\nm\nEOF").statements.map((s) => s.source)).toEqual(["cat <<EOF", "rm x"])
+	})
+
+	it("joins the owner's source with the piped command", () => {
+		expect(requireParsed("cat <<EOF | grep a && rm x\nm\nEOF").statements.map((s) => s.source)).toEqual([
+			"cat <<EOF | grep a",
+			"rm x",
+		])
+	})
+
+	it("pipes the heredoc owner at the end of a redirected list", () => {
+		const parsed = requireParsed("a && cat <<EOF | b\nm\nEOF")
+		expect(statements("a && cat <<EOF | b\nm\nEOF").map((s) => s.words)).toEqual([["a"], ["cat", "b"]])
+		expect(parsed.statements.map((s) => s.source)).toEqual(["a", "cat <<EOF | b"])
+	})
+
+	// The grammar reports an error for the first three, so the raw-text fallback
+	// checks them. A compound command's inner statements take no tail.
+	it.each([
+		"cat <<A <<B && rm x\na\nA\nb\nB",
+		"{ cat <<EOF && rm x; }\nm\nEOF",
+		"cat <<EOF && a; b\nm\nEOF",
+		"x | (cat <<EOF && rm x\nm\nEOF\n)",
+		"cat <<EOF | X=1 && rm x\nm\nEOF",
+		"a && X=1 <<EOF | b\nm\nEOF",
+		"a | sh && X=1 <<EOF | b\nm\nEOF",
+		"a && X=1 <<EOF && rm x\nm\nEOF",
+		"a && X=1 <<EOF\nm\nEOF",
+		"X=1 <<EOF && rm x\nm\nEOF",
+	])("refuses a heredoc tail it cannot place in %j", (command) => expect(parseBash(command)).toBeNull())
+})
+
+describe("parseBash bare dash (LLM-4829 review)", () => {
+	it.each([
+		["git commit -F - <<EOF\nm\nEOF", ["git", "commit", "-F", "-"]],
+		["python3 - <<'E'\nprint(1)\nE", ["python3", "-"]],
+		["kubectl apply -f - <<EOF\na: 1\nEOF", ["kubectl", "apply", "-f", "-"]],
+		["python3 - 2>&1", ["python3", "-"]],
+		["echo - 2<<EOF\nm\nEOF", ["echo", "-"]],
+		["cat - <<<x", ["cat", "-"]],
+		["cat - >o", ["cat", "-"]],
+		["cmd -- <<E\nm\nE", ["cmd", "--"]],
+		['echo "-" 2>&1', ["echo", "-"]],
+		["echo a- <<EOF\nm\nEOF", ["echo", "a-"]],
+		['echo "- <<EOF"', ["echo", "- <<EOF"]],
+		["git commit -F - \\\n2>&1", ["git", "commit", "-F", "-"]],
+		["cat - \\\n<<EOF\nm\nEOF", ["cat", "-"]],
+	])("keeps the dash in %j", (command, words) => {
+		expect(requireCommand(command).words.map((word) => word.text)).toEqual(words)
+	})
+
+	it("fails closed on a dash and a heredoc joined by a continuation", () => {
+		expect(parseBash("cat -\\\n<<EOF\nm\nEOF")).toBeNull()
+	})
+
+	it("leaves a dash in a comment or a heredoc body unchanged", () => {
+		expect(requireParsed("ls # - <<EOF").statements[0].source).toBe("ls")
+		expect(requireCommand("cat <<EOF\n- <<X\nEOF").redirects[0].target?.text).toBe("- <<X\n")
+	})
+})
+
+describe("parseBash number substitutions (LLM-4829 review)", () => {
+	it("checks the command inside 10#$(...)", () => {
+		const word = requireCommand("echo 10#$(rm -rf /etc)").words[1]
+		expect(word.unknown).toBe(true)
+		expect(word.nested).toHaveLength(1)
+	})
+
+	it("marks 10#${x} unknown", () => {
+		expect(requireCommand("echo 10#${x}").words[1].unknown).toBe(true)
+	})
+
+	it.each([
+		["head -n 10 f", "10"],
+		["echo 16#ff", "16#ff"],
+	])("keeps the plain number in %j", (command, text) => {
+		const word = requireCommand(command).words.find((w) => w.text === text)
+		expect(word?.unknown).toBe(false)
+	})
+})
+
+describe("parseBash refuses what it cannot model (LLM-4829 review)", () => {
+	it.each([
+		"time (rm -rf /tmp/x)",
+		"echo (touch x)",
+		String.raw`sort -t \  -o out in`,
+		"cat < $\nrm -rf /etc",
+		"x=$\nrm -rf /etc",
+		"cat >/dev/null $\nrm -rf /etc",
+		"sort -o2>/dev/null a",
+		"sort -oout2<in",
+		"echo -<<EOF\nm\nEOF",
+		"find . -delete<<EOF\nm\nEOF",
+		"echo a\rb",
+		"ls >/dev/null\r",
+		"ls \\",
+	])("refuses %j", (command) => {
+		expect(parseBash(command)).toBeNull()
+	})
+
+	it.each([
+		"printf 'a\\r\\n'",
+		"printf 'a\r\n'",
+		"cat <<'EOF'\na\r\nb\r\nEOF",
+		'echo "a\rb"',
+	])("still parses a carriage return inside quotes or a heredoc body in %j", (command) =>
+		expect(parseBash(command)).not.toBeNull())
+
+	it.each([
+		// The grammar puts the blank before the backtick into the token.
+		'echo "$d `e`"',
+		"cat <<EOF # c\nm\nEOF",
+	])("still parses %j", (command) => expect(parseBash(command)).not.toBeNull())
+
+	it("refuses an append assignment", () => {
+		// The converter reads `x+=1` as `x=1`, which is not what bash runs.
+		expect(parseBash("x+=1 ls")).toBeNull()
+	})
+})
+
+describe("parseBash list redirects inside a compound command (LLM-4829 review)", () => {
+	// Inside a compound command, the grammar hangs the redirect of a list's
+	// last command, and the words after it, on the whole list.
+	const lastInnerCommand = (command: string): Extract<Stage, { kind: "command" }> => {
+		const stage = requireParsed(command).statements[0].stages[0]
+		if (stage.kind !== "complex") throw new Error(`expected a compound command: ${command}`)
+		const last = stage.inner.statements.at(-1)?.stages.at(-1)
+		if (last?.kind !== "command") throw new Error(`expected an inner command: ${command}`)
+		return last
+	}
+
+	it.each([
+		["{ true && rm >/dev/null -rf /etc; }", ["rm", "-rf", "/etc"]],
+		["( ls && git 2>/dev/null push --force )", ["git", "push", "--force"]],
+		["if c; then a && b >f x; fi", ["b", "x"]],
+		["while a; do b && c > f x y; done", ["c", "x", "y"]],
+		["{ a | b && c >f x; }", ["c", "x"]],
+		["{ a && b | c >f x; }", ["c", "x"]],
+	])("gives the last command its words in %j", (command, words) => {
+		expect(lastInnerCommand(command).words.map((word) => word.text)).toEqual(words)
+	})
+
+	it.each([
+		["{ a && b >f; }", ">", "f"],
+		["{ a; b && c 2>/dev/null; }", ">", "/dev/null"],
+		["if c; then a && cat >/etc/x; fi", ">", "/etc/x"],
+	])("gives the last command the redirect in %j", (command, op, target) => {
+		expect(lastInnerCommand(command).redirects.map((r) => [r.op, r.target?.text])).toEqual([[op, target]])
+	})
+
+	it.each([
+		"{ a && ( b ) >f x; }",
+		"{ a && { b; } >f; }",
+	])("refuses a list redirect that no plain command takes in %j", (command) => {
+		expect(parseBash(command)).toBeNull()
 	})
 })
