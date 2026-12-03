@@ -87,6 +87,7 @@
 		"chokidar": "^5.0.0",
 		"diff": "^9.0.0",
 		"docx": "9.13.0",
+		"ipaddr.js": "2.5.0",
 		"jszip": "^3.10.2",
 		"marked": "^18.1.0",
 		"mem0ai": "3.1.8",
@@ -107,6 +108,7 @@
 		"unpdf": "^1.9.1",
 		"uuid": "^14.0.0",
 		"wcwidth": "^1.0.1",
+		"web-tree-sitter": "0.27.2",
 		"yaml": "^2.8.4",
 		"yauzl": "^3.4.0",
 		"zod": "^4.6.6"
@@ -140,6 +142,7 @@
 		"node-pty": "^1.1.0",
 		"playwright": "1.59.1",
 		"supports-color": "^10.2.2",
+		"tree-sitter-bash": "0.25.1",
 		"tsx": "^4.21.0",
 		"turndown": "^7.2.4",
 		"typescript": "^5.9.3",

@@ -48,6 +48,7 @@ export default defineConfig({
 			"./tests/setup/isolated-home.ts",
 			"./tests/setup/work-ledger.ts",
 			"./tests/setup/event-loop-jitter.ts",
+			"./tests/setup/bash-parser.ts",
 		],
 		// Once per run, before any file: the resources postinstall generates (tests/setup/generated-resources.ts).
 		globalSetup: ["./tests/setup/generated-resources.ts"],

@@ -14,9 +14,14 @@
 // This file is only compiled into the binary; the `with { type: "file" }` loader
 // attribute is a Bun build feature, not valid for Node-run sources.
 import quickjsWasmPath from "quickjs-wasi/quickjs.wasm" with { type: "file" }
+import treeSitterBashWasmPath from "tree-sitter-bash/tree-sitter-bash.wasm" with { type: "file" }
+import treeSitterWasmPath from "web-tree-sitter/web-tree-sitter.wasm" with { type: "file" }
 import { MCP_KEYRING_HELPER_COMMAND } from "./extensions/mcp/keyring-recovery.js"
 
+// Embed the tree-sitter runtime and bash grammar for the same reason as QuickJS.
 process.env.KIMCHI_QUICKJS_WASM_PATH = quickjsWasmPath
+process.env.KIMCHI_TREE_SITTER_WASM_PATH = treeSitterWasmPath
+process.env.KIMCHI_TREE_SITTER_BASH_WASM_PATH = treeSitterBashWasmPath
 
 async function main(): Promise<void> {
 	if (process.argv.length === 3 && process.argv[2] === MCP_KEYRING_HELPER_COMMAND) {

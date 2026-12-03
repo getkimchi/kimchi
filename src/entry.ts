@@ -13,7 +13,7 @@ import { pickPackageDirForBinary, resolveValidatedAuxiliaryFilesDir } from "./au
 import { installProxyAgent } from "./http/proxy.js"
 import { installPasteInterceptor } from "./paste-interceptor.js"
 import { isProxyMode, runProxy } from "./ssh-proxy.js"
-import { isPackagedBinaryExecPath } from "./update/paths.js"
+import { isPackagedBinaryExecPath } from "./update/packaged-binary.js"
 
 // Must happen before installPasteInterceptor / installProxyAgent touch stdin/stdout.
 // SSH ProxyCommand wires stdin/stdout as a raw binary pipe — any bytes written

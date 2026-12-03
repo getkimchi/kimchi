@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util"
 import { parseArgs as parsePiArgs } from "@earendil-works/pi-coding-agent"
 import { type CliMode, getCliModeArg, PROTOCOL_MODES } from "./cli-modes.js"
+import { fermentLegacyOffMessage, isFermentLegacyEnabled } from "./extensions/ferment/resource.js"
 
 // Re-export the shared leaf-module helpers so existing callers can keep
 // importing them from cli-args.ts without touching their import paths.
@@ -84,11 +85,11 @@ export const CLI_OPTIONS: Record<string, CliOptionDef> = {
 	},
 	"ferment-oneshot": {
 		type: "boolean",
-		description: "Bootstrap the initial prompt as an automated one-shot ferment.",
+		description: "Legacy Ferment only: bootstrap the initial prompt as an automated one-shot ferment.",
 	},
 	"init-git": {
 		type: "boolean",
-		description: "When the ferment cwd is not a git repo, run `git init` instead of skipping.",
+		description: "Legacy Ferment only: when the ferment cwd is not a git repo, run `git init` instead of skipping.",
 	},
 	provider: {
 		type: "string",
@@ -207,6 +208,11 @@ export const CLI_OPTIONS: Record<string, CliOptionDef> = {
 		description: "Permit repository code for a plain headless /review target",
 		hidden: true,
 	},
+	"allow-install": {
+		type: "boolean",
+		description: "Approve dependency installation for an executing /review target",
+		hidden: true,
+	},
 	"review-writer": {
 		type: "string",
 		description: "Writer ID for submitted review records (default: final)",
@@ -300,6 +306,7 @@ export interface SessionCliArgs {
 		"no-approve"?: boolean
 		review?: boolean
 		"trust-change"?: boolean
+		"allow-install"?: boolean
 		"review-writer"?: string
 		"review-writer-limit"?: string
 		"review-context-dir"?: string
@@ -405,6 +412,7 @@ export const CACHEABLE_OPTION_NAMES = [
 	"no-approve",
 	"review",
 	"trust-change",
+	"allow-install",
 	"review-writer",
 	"review-writer-limit",
 	"review-context-dir",
@@ -526,9 +534,55 @@ export function isExperimentalFeaturesArg(args: string[]): boolean {
 
 /** True when argv requests a ferment one-shot `--ferment-oneshot[=true]` or the
  * bare kwarg form. A headless one-shot planner still needs the ferment suite,
- * so suppression must compose. */
+ * so suppression must compose. Tokens after a bare `--` or in a value position
+ * of a string option are prompt text, not flags, and are not checked. */
 export function hasFermentOneshotArg(args: readonly string[]): boolean {
-	return args.some((a) => a === "--ferment-oneshot" || a === "--ferment-oneshot=true" || a === "ferment-oneshot=true")
+	return optionPositionTokens(args).some(
+		(a) => a === "--ferment-oneshot" || a === "--ferment-oneshot=true" || a === "ferment-oneshot=true",
+	)
+}
+
+/** Error text for a V1-only flag used while the legacy Ferment is off. Returns
+ * `undefined` when legacy is on (including an org FORCE_ON lock) or when no
+ * V1-only flag is present, so callers can gate without re-checking the flags. */
+export function fermentLegacyFlagError(args: readonly string[]): string | undefined {
+	const flag =
+		mentionsFlag(args, "--ferment-oneshot") || hasFermentOneshotArg(args)
+			? "--ferment-oneshot"
+			: mentionsFlag(args, "--init-git")
+				? "--init-git"
+				: undefined
+	if (flag === undefined) return undefined
+	if (isFermentLegacyEnabled()) return undefined
+	return `${fermentLegacyOffMessage(flag)}\nOr remove ${flag} from the command.`
+}
+
+/** True for `--flag` and any `--flag=<value>`. With legacy off the flag is not
+ * registered, so upstream rejects every value (even `=false`) as an unknown
+ * option. The gate must catch them all to show its own message instead. Only
+ * option-position tokens are scanned; values and post-`--` tokens are prompt
+ * text. */
+function mentionsFlag(args: readonly string[], flag: string): boolean {
+	return optionPositionTokens(args).some((a) => a === flag || a.startsWith(`${flag}=`))
+}
+
+/** Returns the tokens that occupy option positions: those before the first bare
+ * `--` and not in the value slot of a value-taking option. Uses the same rules
+ * as scanAdditionalSkillsPathsArgs: VALUE_FLAG_TOKENS (long and short forms)
+ * consume the next token as their value. */
+function optionPositionTokens(args: readonly string[]): string[] {
+	const result: string[] = []
+	let inValuePosition = false
+	for (const arg of args) {
+		if (inValuePosition) {
+			inValuePosition = false
+			continue
+		}
+		if (arg === "--") break
+		result.push(arg)
+		inValuePosition = VALUE_FLAG_TOKENS.has(arg)
+	}
+	return result
 }
 
 export function stripExperimentalFeaturesArg(args: string[]): string[] {

@@ -72,6 +72,7 @@ import type { AgentRecord } from "../personas/types.js"
 import type { PersistedGitWorkflow, RemoteRunState } from "../remote-run-persistence.js"
 import { AgentManager, buildAgentOutcome } from "./agent-manager.js"
 import { resumeAgent, runAgent } from "./agent-runner.js"
+import { GroupJoinManager } from "./group-join.js"
 import {
 	attachRemoteAgent,
 	continueRemoteAgent,
@@ -162,7 +163,7 @@ describe("AgentManager", () => {
 		await record?.promise
 	})
 
-	it("notifies queued aborts without routing them through run completion", () => {
+	it("reports a stopped queued agent through onComplete and abortAll through onQueuedAbort", () => {
 		const onQueuedAbort = vi.fn()
 		const onComplete = vi.fn()
 		manager = new AgentManager(onComplete, 0, undefined, undefined, undefined, undefined, onQueuedAbort)
@@ -171,13 +172,98 @@ describe("AgentManager", () => {
 			isBackground: true,
 		})
 		expect(manager.abort(first)).toBe(true)
-		expect(onQueuedAbort).toHaveBeenCalledWith(expect.objectContaining({ id: first, status: "stopped" }))
-		expect(onComplete).not.toHaveBeenCalled()
+		expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({ id: first, status: "stopped" }))
+		expect(onQueuedAbort).not.toHaveBeenCalled()
 
-		manager.spawn(fakePi(), fakeCtx(), "Explore", "second", { description: "second", isBackground: true })
+		const second = manager.spawn(fakePi(), fakeCtx(), "Explore", "second", {
+			description: "second",
+			isBackground: true,
+		})
 		expect(manager.abortAll()).toBe(1)
-		expect(onQueuedAbort).toHaveBeenCalledTimes(2)
-		expect(onComplete).not.toHaveBeenCalled()
+		expect(onQueuedAbort).toHaveBeenCalledTimes(1)
+		expect(onQueuedAbort).toHaveBeenCalledWith(expect.objectContaining({ id: second, status: "stopped" }))
+		expect(onComplete).toHaveBeenCalledTimes(1)
+	})
+
+	it("falls back to onQueuedAbort for a stopped queued agent when there is no onComplete", () => {
+		const onQueuedAbort = vi.fn()
+		manager = new AgentManager(undefined, 0, undefined, undefined, undefined, undefined, onQueuedAbort)
+		const id = manager.spawn(fakePi(), fakeCtx(), "Explore", "first", { description: "first", isBackground: true })
+		expect(manager.abort(id)).toBe(true)
+		expect(onQueuedAbort).toHaveBeenCalledWith(expect.objectContaining({ id, status: "stopped" }))
+	})
+
+	describe("abort with a failing completion report", () => {
+		// clearAllMocks in the outer afterEach does not undo spyOn, so restore the console spies here.
+		afterEach(() => {
+			vi.restoreAllMocks()
+		})
+
+		const spawnQueued = (name: string, extra: Record<string, unknown> = {}) =>
+			(manager as AgentManager).spawn(fakePi(), fakeCtx(), "Explore", name, {
+				description: name,
+				isBackground: true,
+				...extra,
+			})
+
+		it("abort still stops a queued agent and returns true when onComplete throws", () => {
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+			const onComplete = vi.fn(() => {
+				throw new Error("transcript disk full")
+			})
+			manager = new AgentManager(onComplete, 0)
+			const id = spawnQueued("first")
+			expect(manager.abort(id)).toBe(true)
+			expect(manager.getRecord(id)?.status).toBe("stopped")
+			expect(onComplete).toHaveBeenCalledTimes(1)
+			expect(String(warn.mock.calls[0])).toContain("transcript disk full")
+		})
+
+		it("abort still stops a queued agent when onQueuedAbort throws", () => {
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+			const onQueuedAbort = vi.fn(() => {
+				throw new Error("queued abort boom")
+			})
+			manager = new AgentManager(undefined, 0, undefined, undefined, undefined, undefined, onQueuedAbort)
+			const id = spawnQueued("first")
+			expect(manager.abort(id)).toBe(true)
+			expect(manager.getRecord(id)?.status).toBe("stopped")
+			expect(String(warn.mock.calls[0])).toContain("queued abort boom")
+		})
+
+		it("a throwing onComplete does not block the next queued abort", () => {
+			vi.spyOn(console, "warn").mockImplementation(() => {})
+			const onComplete = vi.fn(() => {
+				throw new Error("transcript disk full")
+			})
+			manager = new AgentManager(onComplete, 0)
+			const first = spawnQueued("first")
+			const second = spawnQueued("second")
+			expect(manager.abort(first)).toBe(true)
+			expect(manager.abort(second)).toBe(true)
+			expect(manager.getRecord(first)?.status).toBe("stopped")
+			expect(manager.getRecord(second)?.status).toBe("stopped")
+			expect(onComplete).toHaveBeenCalledTimes(2)
+			expect(manager.listAgents().some((r) => r.status === "queued")).toBe(false)
+		})
+
+		it("spawn with an already aborted signal stops the run without a completion report", () => {
+			vi.spyOn(console, "warn").mockImplementation(() => {})
+			const onComplete = vi.fn(() => {
+				throw new Error("transcript disk full")
+			})
+			manager = new AgentManager(onComplete, 1)
+			// Never settles: the settle-time report is a separate path from abort().
+			mockRunAgent.mockReturnValueOnce(new Promise(() => {}))
+			const controller = new AbortController()
+			controller.abort()
+			let id = ""
+			expect(() => {
+				id = spawnQueued("x", { signal: controller.signal })
+			}).not.toThrow()
+			expect(manager.getRecord(id)?.status).toBe("stopped")
+			expect(onComplete).not.toHaveBeenCalled()
+		})
 	})
 
 	it("marks a run as aborted when runAgent reports an abort", async () => {
@@ -1051,6 +1137,78 @@ describe("AgentManager", () => {
 		}
 	})
 
+	it("whenSettled resolves after an aborted run settles", async () => {
+		const run = deferred<Awaited<ReturnType<typeof runAgent>>>()
+		// The run ignores the abort signal until the test releases it.
+		mockRunAgent.mockImplementationOnce(() => run.promise)
+		manager = new AgentManager()
+		const id = manager.spawn(fakePi(), fakeCtx(), "Explore", "inspect", { description: "inspect", isBackground: true })
+
+		expect(manager.abort(id)).toBe(true)
+		const settled = manager.whenSettled(id)
+		await expectStillPending(settled)
+
+		run.resolve({
+			responseText: "late",
+			session: { dispose: vi.fn() } as unknown as AgentSession,
+			aborted: true,
+			steered: false,
+		})
+		await settled
+		expect(manager.getRecord(id)?.promise).toBeUndefined()
+	})
+
+	it("whenSettled waits for an active resume", async () => {
+		const session = { dispose: vi.fn() } as unknown as AgentSession
+		mockRunAgent.mockResolvedValueOnce({ responseText: "checkpoint", session, aborted: false, steered: false })
+		const resumeResult = deferred<Awaited<ReturnType<typeof resumeAgent>>>()
+		mockResumeAgent.mockImplementationOnce(() => resumeResult.promise)
+		manager = new AgentManager()
+		const record = await manager.spawnAndWait(fakePi(), fakeCtx(), "Explore", "inspect", { description: "inspect" })
+
+		const resume = manager.resume(record.id, "continue")
+		await vi.waitFor(() => expect(mockResumeAgent).toHaveBeenCalledTimes(1))
+		manager.abort(record.id)
+		const settled = manager.whenSettled(record.id)
+		await expectStillPending(settled)
+
+		// A rejected resume still counts as settled: whenSettled never rejects.
+		resumeResult.reject(new Error("resume failed"))
+		await expect(settled).resolves.toBeUndefined()
+		await resume
+	})
+
+	it("whenSettled resolves at once for queued and unknown ids", async () => {
+		const run = deferred<Awaited<ReturnType<typeof runAgent>>>()
+		mockRunAgent.mockImplementationOnce(() => run.promise)
+		manager = new AgentManager(undefined, 1)
+		const running = manager.spawn(fakePi(), fakeCtx(), "Explore", "one", { description: "one", isBackground: true })
+		const queued = manager.spawn(fakePi(), fakeCtx(), "Explore", "two", { description: "two", isBackground: true })
+		expect(manager.getRecord(queued)?.status).toBe("queued")
+
+		let queuedSettled = false
+		let unknownSettled = false
+		void manager.whenSettled(queued).then(() => {
+			queuedSettled = true
+		})
+		void manager.whenSettled("no-such-agent").then(() => {
+			unknownSettled = true
+		})
+		await Promise.resolve()
+		await Promise.resolve()
+		expect({ queuedSettled, unknownSettled }).toEqual({ queuedSettled: true, unknownSettled: true })
+
+		manager.abort(queued)
+		manager.abort(running)
+		run.resolve({
+			responseText: "done",
+			session: { dispose: vi.fn() } as unknown as AgentSession,
+			aborted: true,
+			steered: false,
+		})
+		await manager.whenSettled(running)
+	})
+
 	it("clears registered runner inactivity cleanup during dispose as a hard fallback", () => {
 		const runnerCleanup = vi.fn()
 		mockRunAgent.mockImplementationOnce((_ctx, _type, _prompt, options) => {
@@ -1111,6 +1269,71 @@ async function expectStillPending(promise: Promise<unknown>): Promise<void> {
 	await Promise.resolve()
 	expect(settled).toBe(false)
 }
+
+describe("AgentManager abort of queued work", () => {
+	afterEach(() => {
+		vi.clearAllMocks()
+	})
+
+	const runUntilAborted = () =>
+		mockRunAgent.mockImplementation(async (_ctx, _type, _prompt, options) => {
+			const signal = options?.signal
+			if (!signal) throw new Error("expected abort signal")
+			await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }))
+			return {
+				responseText: "stopped",
+				session: { dispose: vi.fn() } as unknown as AgentSession,
+				aborted: false,
+				steered: false,
+			}
+		})
+
+	it("reports completion once for a stopped queued agent", async () => {
+		runUntilAborted()
+		const onComplete = vi.fn()
+		const manager = new AgentManager(onComplete, 1)
+		try {
+			const running = manager.spawn(fakePi(), fakeCtx(), "Explore", "one", { description: "one", isBackground: true })
+			const queued = manager.spawn(fakePi(), fakeCtx(), "Explore", "two", { description: "two", isBackground: true })
+			expect(manager.getRecord(queued)?.status).toBe("queued")
+
+			expect(manager.abort(queued)).toBe(true)
+			expect(onComplete).toHaveBeenCalledTimes(1)
+			expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({ id: queued, status: "stopped" }))
+
+			// Freeing the slot must not start the stopped record or report it again.
+			manager.abort(running)
+			await vi.waitFor(() => expect(onComplete).toHaveBeenCalledTimes(2))
+			expect(mockRunAgent).toHaveBeenCalledTimes(1)
+			expect(onComplete.mock.calls.map(([r]) => r.id)).toEqual([queued, running])
+		} finally {
+			manager.dispose()
+		}
+	})
+
+	it("closes a smart-join group with a full notice when its queued member is stopped", async () => {
+		runUntilAborted()
+		const deliver = vi.fn()
+		const groupJoin = new GroupJoinManager(deliver, 30_000)
+		const manager = new AgentManager((record) => groupJoin.onAgentComplete(record), 2)
+		try {
+			const ids = ["a", "b", "c"].map((d) =>
+				manager.spawn(fakePi(), fakeCtx(), "Explore", d, { description: d, isBackground: true }),
+			)
+			expect(manager.getRecord(ids[2])?.status).toBe("queued")
+			groupJoin.registerGroup("batch-1", ids)
+
+			for (const id of ids) manager.abort(id)
+
+			await vi.waitFor(() => expect(deliver).toHaveBeenCalledTimes(1))
+			const [records, partial] = deliver.mock.calls[0]
+			expect(partial).toBe(false)
+			expect(records.map((r: AgentRecord) => r.id).sort()).toEqual([...ids].sort())
+		} finally {
+			manager.dispose()
+		}
+	})
+})
 
 describe("AgentManager detachToBackground", () => {
 	it("returns true and marks agent as background when detachResolver is set", () => {

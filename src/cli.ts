@@ -8,9 +8,11 @@ import { fileURLToPath } from "node:url"
 import { AgentSession, type ExtensionAPI, parseArgs as parsePiArgs } from "@earendil-works/pi-coding-agent"
 import piWorkflowsExtension from "@kimchi-dev/kimchi-workflows/extension"
 import { resolveAuxiliaryFilesDir } from "./auxiliary-files/resolver.js"
+import { startBashParserInit } from "./bash-parser-startup.js"
 import {
 	applyDebugPromptsOptOut,
 	dropRetiredMultiModelArg,
+	fermentLegacyFlagError,
 	getCliModeArg,
 	getParsedCliArgs,
 	hasFermentOneshotArg,
@@ -107,7 +109,7 @@ import documentIntakeExtension from "./extensions/documents/intake.js"
 import { setExperimentalFeaturesEnabled } from "./extensions/experimental.js"
 import explorationGuardExtension from "./extensions/exploration-guard.js"
 import feedbackExtension from "./extensions/feedback/index.js"
-import fermentExtension from "./extensions/ferment/index.js"
+import { selectFermentLegacyExtension } from "./extensions/ferment/legacy-select.js"
 import { FERMENT_V2_RESOURCE_ID } from "./extensions/ferment-v2/constants.js"
 import fermentV2Extension from "./extensions/ferment-v2/index.js"
 import helpExtension from "./extensions/help.js"
@@ -122,6 +124,7 @@ import {
 	default as interactiveErrorSurfaceExtension,
 } from "./extensions/interactive-error-surface.js"
 import { applyInteractiveModelSessionPatch } from "./extensions/interactive-model-session.js"
+import { applyInteractiveUserBashPatch } from "./extensions/interactive-user-bash.js"
 import { applyInteractiveWorkingIndicatorPatch } from "./extensions/interactive-working-indicator.js"
 import kimchiHooksAdapter from "./extensions/kimchi-hooks/index.js"
 import kimchiMinimalTintsExtension from "./extensions/kimchi-minimal-tints.js"
@@ -237,6 +240,7 @@ import { enabledExtensionFactories, type ManagedExtensionFactory } from "./resou
 import resourceToolBlockerExtension from "./resources/tool-blocker.js"
 import { classifyRunOutcome } from "./run-outcome.js"
 import { observeAgentSessionPrompts } from "./run-outcome-prompt-patch.js"
+import { startSessionLaunch } from "./session-launch.js"
 import { runSetupWizard, shouldRunSetupWizard } from "./setup-wizard.js"
 import { setAvailableModels } from "./startup-context.js"
 import { applyTelemetryPolicy } from "./telemetry-policy.js"
@@ -266,6 +270,7 @@ applyInteractiveErrorSurfacePatch()
 // component instance is constructed.
 applyRefusalNoticeRenderingPatch()
 applyInteractiveModelSessionPatch()
+applyInteractiveUserBashPatch()
 // Arm the working spinner at prompt acceptance instead of first turn_start,
 // so slow before_agent_start hooks (the memory digest's bounded first-turn
 // wait) show the regular spinner rather than a parked screen. Must run before
@@ -526,11 +531,23 @@ async function cliMain(): Promise<void> {
 			const { main } = await import("@earendil-works/pi-coding-agent")
 			await main(originalArgs, { extensionFactories: [] })
 		} else {
+			const sessionLaunch = startSessionLaunch(startBashParserInit)
 			const experimentalFeatures = isExperimentalFeaturesArg(originalArgs)
 			// Publish to the module-level flag so extensions (daemon tools,
 			// steering text) can gate on it — the CLI arg is stripped from the
 			// args that reach main(), so pi.getFlag can't discover it.
 			setExperimentalFeaturesEnabled(experimentalFeatures)
+			// Gate V1-only entry points (--ferment-oneshot, --init-git) when the
+			// legacy Ferment resource is off. Org policy is already loaded above
+			// (initOrgPolicy), so a FORCE_ON lock lifts the gate. Use exitCode and
+			// return, not process.exit(), like the doc-cli route. A hard exit can
+			// cut off output before stdio has flushed, and this path prints an error.
+			const legacyFlagError = fermentLegacyFlagError(originalArgs)
+			if (legacyFlagError !== undefined) {
+				console.error(legacyFlagError)
+				process.exitCode = 2
+				return
+			}
 			installAutoModelAdapters()
 			// Publish the print-mode gate the
 			// same way so interactive-only (questionnaire) and ferment-mode-only
@@ -1039,9 +1056,9 @@ async function cliMain(): Promise<void> {
 				...(IS_ACP_MODE ? [] : mcpAdapterExtensions),
 				ideAdapterExtension,
 				// Ferment must see raw input before prompt enrichment rewrites print-mode text.
-				...enabledExtensionFactories([
-					{ id: "extensions.ferment", factory: fermentExtension },
-				] satisfies ManagedExtensionFactory[]),
+				// Same gate as the flags. Later entry points (plan option, tips) also
+				// check that this factory ran, through isFermentLegacyLoadedAndEnabled().
+				selectFermentLegacyExtension(),
 				questionnaireExtension,
 				// Backend-routed virtual models (`auto`, `auto-beta`, …) learn + display
 				// the concrete pick, re-sync capabilities, and (main session) install the
@@ -1162,10 +1179,11 @@ async function cliMain(): Promise<void> {
 				imagePayloadBudgetExtension,
 			]
 
+			const sessionFactories = sessionLaunch.withBashParserGate(extensionFactories)
 			if (IS_ACP_MODE) {
 				const { runAcpMode } = await import("./modes/acp/server.js")
 				await runAcpMode({
-					extensionFactories,
+					extensionFactories: sessionFactories,
 					agentDir,
 					// Process-scoped skill roots from --additional-skill-paths. Only the
 					// ACP mode consumes them; the existing --skill behavior stays on
@@ -1192,7 +1210,7 @@ async function cliMain(): Promise<void> {
 				// prepended additional-skill-roots inline extension instead (never
 				// rewritten to --skill).
 				const { main } = await import("@earendil-works/pi-coding-agent")
-				await main(stripAdditionalSkillsPathsArg(piArgs), { extensionFactories })
+				await main(stripAdditionalSkillsPathsArg(piArgs), { extensionFactories: sessionFactories })
 			}
 			applyPostMainInfrastructureExitPolicy(
 				infrastructureErrorTracker.getFailure(),

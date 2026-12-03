@@ -1,4 +1,4 @@
-import { basename, extname, resolve } from "node:path"
+import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path"
 import { Type } from "@earendil-works/pi-ai"
 import type { ExtensionAPI, ExtensionContext, InlineExtension, ToolCallEvent } from "@earendil-works/pi-coding-agent"
 import { isKeyRelease, matchesKey } from "@earendil-works/pi-tui"
@@ -55,6 +55,7 @@ import {
 } from "../ferment/elevation-gate.js"
 import { appendRefEntry } from "../ferment/nudge.js"
 import { CLOUD_DECISION_OPTION, EXECUTE_LOCAL_DECISION_OPTION } from "../ferment/plan-review.js"
+import { fermentLegacyNotLoadedMessage, isFermentLegacyLoadedAndEnabled } from "../ferment/resource.js"
 import { defaultFermentRuntime } from "../ferment/runtime.js"
 import { safeSendMessage } from "../ferment/safe-send.js"
 import {
@@ -70,6 +71,7 @@ import { isFermentToolName, isUserFacingFermentToolName } from "../ferment/tool-
 import { setActiveFermentAndApplyProfile } from "../ferment/tool-scope.js"
 import { FERMENT_V2_RESOURCE_ID, FERMENT_V2_TOOL_NAMES } from "../ferment-v2/constants.js"
 import { buildApprovedPlanObjective, getFermentV2PlanExecutor } from "../ferment-v2/plan-executor.js"
+import { isFermentPermitted } from "../ferment-v2/session-policy.js"
 import { createBlockedDialogActivity, withBlocked } from "../herdr-events.js"
 import { isIdeConnected } from "../ide-adapter/index.js"
 import { decideAutoMcpCall } from "../mcp/auto-policy.js"
@@ -114,8 +116,11 @@ import {
 import { createEscalatedTerminalInteraction, type EscalatedPromptResult } from "./escalated-interaction.js"
 import { flagModeFromOptions, resolveMode } from "./mode.js"
 import {
+	clearInitialPermissionMode,
 	getPermissionMode,
+	type InitialPermissionModeRegistration,
 	persistPermissionModeIfChanged,
+	recordInitialPermissionMode,
 	resolveInitialPermissionModeDetailed,
 	setPermissionMode,
 } from "./mode-controller.js"
@@ -132,6 +137,7 @@ import {
 } from "./parent-surface-registry.js"
 import { PERMISSION_EVENTS, type PermissionDecision } from "./permissions-events.js"
 import {
+	clampMode,
 	getAllowedModes,
 	hasExecutableMode,
 	hasOrgPolicyRestrictions,
@@ -162,10 +168,12 @@ import { evaluateRules, parseRules, stringifyRule } from "./rules.js"
 import { SessionMemory } from "./session-memory.js"
 import { canPromptThroughSession, resolveSessionPermissionPrompter } from "./session-prompter-registry.js"
 import {
+	hasHiddenShellEffects,
 	isCompoundCommand,
 	isHardBlockedBash,
 	isReadOnlyBashCommand,
 	isReadOnlyTool,
+	parseCommandSegments,
 	splitCompoundCommand,
 } from "./taxonomy.js"
 import { emitOutcomeDecision, emitToolDecision, ruleSourceDetail } from "./tool-decision-emitter.js"
@@ -205,6 +213,12 @@ const PLAN_MODE_TOOL_SET = new Set(getToolsForProfile("planning-adhoc").map((too
  */
 const PLAN_MODE_MCP_NOTE =
 	"\n\nPlan mode is active: the `mcp` gateway is restricted to read-only operations (status, search, describe, server instructions, and read-only-qualified tool calls). All non-read-only `mcp__*` server tools are hidden while plan mode is on; read-only `mcp__*` tools remain available. Install/auth actions, explicit reconnects, and write-capable gateway calls are blocked. Hidden tools and mutating operations work again after the user leaves plan mode. If the user's request needs a mutating MCP operation, say it is unavailable in plan mode instead of reporting a connection or login problem."
+
+export const FERMENT_ENABLED_AFTER_START_NOTICE =
+	"Ferment was turned on after kimchi started, so this plan runs without Ferment. Restart kimchi to use Ferment."
+
+export const FERMENT_TOOLS_UNAVAILABLE_NOTICE =
+	"Ferment needs its Ferment and Todo tools, which are turned off in this session. Running the plan without Ferment."
 
 // Tools that auto-approve in headless/auto modes without LLM classification.
 // `agent`/`get_subagent_result`/`steer_subagent` are the agents-extension
@@ -279,6 +293,38 @@ function canPrompt(ctx: ExtensionContext, worker = false): boolean {
 	return ctx.hasUI
 }
 
+/** Shared classifier fast path; consent-based acceptance has separate guards. */
+function canClassifierSafeVerdictSkipPrompt(mode: PermissionMode, promptAvailable: boolean): boolean {
+	return mode === "auto" || !promptAvailable
+}
+
+function isWithinWorkerCwd(cwd: string, candidate: string): boolean {
+	const remainder = relative(cwd, candidate)
+	return remainder === "" || (!isAbsolute(remainder) && remainder !== ".." && !remainder.startsWith(`..${sep}`))
+}
+
+/**
+ * Consent can remove a prompt only for a simple shell call whose explicit paths
+ * stay in the worker cwd. Anything harder to prove keeps the ordinary prompt or
+ * headless block; this is defense-in-depth, not a shell sandbox.
+ */
+function hasDeterministicUserApprovalScope(toolName: string, input: Record<string, unknown>, cwd: string): boolean {
+	if (toolName !== "bash" || typeof input.command !== "string") return false
+	if (input.cwd !== undefined && (typeof input.cwd !== "string" || !isWithinWorkerCwd(cwd, resolve(cwd, input.cwd)))) {
+		return false
+	}
+	const segments = parseCommandSegments(input.command)
+	if (segments.length !== 1) return false
+	const segment = segments[0]
+	if (!segment || segment.tokens.length === 0 || segment.env.length > 0 || segment.ops.length > 0) return false
+	if (["cd", "pushd", "popd"].includes(segment.tokens[0] ?? "")) return false
+	return segment.tokens.every((token) => {
+		const value = token.startsWith("--") && token.includes("=") ? token.slice(token.indexOf("=") + 1) : token
+		if (value.startsWith("~") || value.split(/[\\/]/).includes("..")) return false
+		return !isAbsolute(value) || isWithinWorkerCwd(cwd, resolve(value))
+	})
+}
+
 function resolvePrompter(ctx: ExtensionContext, worker = false): ToolPermissionPrompter | undefined {
 	const sessionPrompter = resolveSessionPermissionPrompter(ctx)
 	if (sessionPrompter) return sessionPrompter
@@ -327,6 +373,10 @@ export interface WorkerPermissionsOptions extends PermissionsExtensionOptions {
 	 * that they never prompt. Defaults to asking.
 	 */
 	askParent?: boolean
+	/** Fixed mode for this worker only; parent mode changes and session persistence are untouched. */
+	modeOverride?: PermissionModeState
+	/** Trusted-host facts about explicit user approvals and their scope, supplied to the classifier. */
+	userApprovals?: readonly string[]
 }
 
 type GateOptions = ({ role: "main" } & PermissionsExtensionOptions) | ({ role: "worker" } & WorkerPermissionsOptions)
@@ -364,6 +414,12 @@ function isRegisteredReviewResultSubmission(pi: ExtensionAPI, toolName: string):
 
 function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	const isWorker = options.role === "worker"
+	const configuredModeOverride = options.role === "worker" ? options.modeOverride : undefined
+	// Every worker-mode entry point applies org policy, including exported factory callers.
+	const modeOverride = configuredModeOverride
+		? { ...configuredModeOverride, mode: clampMode(configuredModeOverride.mode) }
+		: undefined
+	const userApprovals = options.role === "worker" ? options.userApprovals : undefined
 	if (!isWorker) {
 		pi.registerFlag("plan", {
 			description: "Start in plan mode (read-only exploration).",
@@ -533,6 +589,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	let loaded: LoadedConfig = EMPTY_LOADED_CONFIG
 	let configRules: Rule[] = []
 	let currentCtx: ExtensionContext | undefined
+	let initialPermissionModeRegistration: InitialPermissionModeRegistration | undefined
 	// The bundled skills dir the binary ships — the dir the doc-cli route loads
 	// its staged CLI bundles from. Resolved per session; process-constant in
 	// practice. The doc-cli allow itself needs no anchor (the binary resolves
@@ -604,7 +661,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	 */
 	function getRuntimePermissionMode(): PermissionModeState {
 		if (isWorker) {
-			return workerMode ?? resolveMode({ env: permissionsEnvFlag, config: loaded.config.defaultMode })
+			return modeOverride ?? workerMode ?? resolveMode({ env: permissionsEnvFlag, config: loaded.config.defaultMode })
 		}
 		const runtimeMode = currentCtx && getPermissionMode(currentCtx.sessionManager.getSessionId())
 		return resolveMode({
@@ -645,7 +702,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		if (options.role !== "worker") return
 		const source = getPermissionPolicySource(options.parentSessionId)
 		if (source) {
-			workerMode = source.getMode()
+			workerMode = modeOverride ?? source.getMode()
 			workerRules = source.getRules()
 			loaded = source.getConfig()
 			workerDangerBypass = source.isDangerBypass()
@@ -658,7 +715,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		session.addMany(parseRules(loaded.allowBySource.cli, "allow", "cli"))
 		session.addMany(parseRules(loaded.denyBySource.cli, "deny", "cli"))
 		workerRules = [...configRules, ...builtinRules]
-		workerMode = resolveInitialPermissionModeDetailed(ctx.sessionManager, permissionsEnvFlag, undefined, loaded).state
+		workerMode =
+			modeOverride ??
+			resolveInitialPermissionModeDetailed(ctx.sessionManager, permissionsEnvFlag, undefined, loaded).state
 		workerDangerBypass = isInSandboxCluster()
 	}
 
@@ -994,14 +1053,20 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		// the approved plan is now executing — pre-approval planning todos must
 		// not be reported as plan progress.
 		pi.events.emit(PERMISSION_EVENTS.PLAN_APPROVED, { planPath })
-		if (isResourceEnabled(FERMENT_V2_RESOURCE_ID)) {
-			const executor = getFermentV2PlanExecutor(pi)
-			if (!executor) {
-				ctx.ui.notify("Could not start the approved plan automatically.", "error")
-				return
-			}
+		// The setting is read live, so a V2 enable after startup finds no
+		// executor. V2 loads only at startup, so fall through to the plain path
+		// instead of dropping the approved plan. An ACP client that did not opt
+		// into Ferment also takes the plain path, without the restart notice.
+		const fermentEnabled = isFermentPermitted() && isResourceEnabled(FERMENT_V2_RESOURCE_ID)
+		const executor = fermentEnabled ? getFermentV2PlanExecutor(pi) : undefined
+		if (fermentEnabled && !executor) {
+			// Without this the user expects a Ferment run and gets a plain one
+			// with no reason given.
+			notifyUser(ctx, FERMENT_ENABLED_AFTER_START_NOTICE, "info")
+		}
+		if (executor) {
 			try {
-				await executor(
+				const result = await executor(
 					{
 						objective: buildApprovedPlanObjective(planPath, planText),
 						title: approvedPlanTitle(planText, planPath, planSlug),
@@ -1010,10 +1075,12 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					},
 					ctx,
 				)
+				if (result !== "tools-unavailable") return
+				notifyUser(ctx, FERMENT_TOOLS_UNAVAILABLE_NOTICE, "info")
 			} catch {
-				ctx.ui.notify("Could not start the approved plan automatically.", "error")
+				notifyUser(ctx, "Could not start the approved plan automatically.", "error")
+				return
 			}
-			return
 		}
 		// Send the approved plan as the execution trigger. No compaction needed —
 		// the plan text is already in context from the planning conversation.
@@ -1086,6 +1153,11 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		cliMode = flagModeFromOptions(getParsedCliArgs().options)
 
 		const initial = resolveInitialPermissionModeDetailed(ctx.sessionManager, permissionsEnvFlag, cliMode, loaded)
+		if (initialPermissionModeRegistration) {
+			clearInitialPermissionMode(initialPermissionModeRegistration.sessionId, initialPermissionModeRegistration)
+		}
+		const sessionId = ctx.sessionManager.getSessionId()
+		initialPermissionModeRegistration = recordInitialPermissionMode(sessionId, initial)
 		const current = initial.state
 		if (initial.requested !== current.mode) {
 			// The org policy silently downgraded the requested startup mode (CLI
@@ -1145,7 +1217,6 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			else console.error(message)
 		}
 
-		const sessionId = ctx.sessionManager.getSessionId()
 		unregisterMainPolicy?.()
 		unregisterMainPolicy = registerPermissionPolicySource(sessionId, {
 			getMode: getRuntimePermissionMode,
@@ -1328,6 +1399,10 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		parentSurface = undefined
 		parentSurfaceSessionId = undefined
 		dialogActivity?.dispose()
+		if (initialPermissionModeRegistration) {
+			clearInitialPermissionMode(initialPermissionModeRegistration.sessionId, initialPermissionModeRegistration)
+			initialPermissionModeRegistration = undefined
+		}
 		currentCtx = undefined
 		appliedPermissionMode = undefined
 		applyingPermissionMode = false
@@ -1553,7 +1628,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				})
 
 				const DECLINE = "Rework the plan"
-				const START_AS_FERMENT = "Start as ferment"
+				const START_AS_FERMENT = "Start as ferment (legacy)"
 
 				const options: string[] = []
 				// Org policy: a plan-only policy leaves no mode an approved plan can
@@ -1571,7 +1646,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				}
 				options.push(DECLINE)
 				// Org policy: without an executable mode, ferment cannot run — hide it.
-				if (isFermentRunnable()) options.push(START_AS_FERMENT)
+				// Legacy must also be loaded, not only on: a mid-session enable
+				// leaves no V1 tools or scheduler to run the ferment.
+				if (isFermentRunnable() && isFermentLegacyLoadedAndEnabled()) options.push(START_AS_FERMENT)
 
 				void withBlocked(pi.events, "Plan complete", () =>
 					withWorkingHidden(ctx, () =>
@@ -1740,6 +1817,21 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				}
 				await executeLocally()
 			} else if (payload.decision === "start_ferment") {
+				// Legacy-off gate: V1 "Start as ferment" is inert unless the legacy
+				// Ferment was loaded at startup and is still on. The review is already
+				// consumed, so no menu is left: tell the user to ask the agent to submit
+				// the plan again and choose Execute, and release the slug so the next submission starts a fresh review.
+				// Plan mode stays on, like "rework", so the user can resubmit.
+				if (!isFermentLegacyLoadedAndEnabled()) {
+					activePlanSlug = undefined
+					notifyUser(
+						ctx,
+						`${fermentLegacyNotLoadedMessage("Start as ferment")}\nFor now, ask the agent to submit the plan again and choose Execute.`,
+						"warning",
+					)
+					notifyPlanReviewClosed(ctx.sessionManager.getSessionId())
+					return
+				}
 				// Converted into a ferment — same release as the execute path.
 				activePlanSlug = undefined
 				// ── Tool-swap contract ────────────────────────────────────────────────
@@ -1810,7 +1902,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						if (pi.events) emitFermentCreated(pi.events, draft)
 						appendRefEntry(pi, draft.id)
 						ctx.ui?.notify?.(
-							`Saved draft ferment "${draft.name}". The plan didn't include a "## Chunks" section, so it wasn't auto-scoped. Use /ferment list to resume and scope it interactively.`,
+							`Saved draft ferment "${draft.name}". The plan didn't include a "## Chunks" section, so it wasn't auto-scoped. Use /ferment-legacy list to resume and scope it interactively.`,
 						)
 						// A blocked release already warned and closed the review — done.
 						if (getRuntimePermissionMode().mode === "plan" && !releaseFromPlanForApproval(ctx)) return
@@ -2227,7 +2319,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				}
 
 				// Auto mode + non-promptable default mode (headless/subagents) both go
-				// through the classifier; prompts without a frontend fail closed.
+				// through the classifier; prompts without a frontend fail closed. With
+				// explicit host-supplied approvals, default mode also asks the classifier
+				// whether one of those approvals covers the call before prompting again.
 				const promptAvailable = canPrompt(ctx, isWorker)
 				// The hidden document-skill CLI route (`kimchi doc-cli pdf …`) is
 				// first-party: the binary resolves and loads the staged bundle, the
@@ -2240,13 +2334,14 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					const command = typeof input.command === "string" ? input.command : ""
 					if (
 						isDocCliCommand(command) &&
-						(mode === "auto" || !promptAvailable || (mode === "default" && isReadOnlyDocCliCommand(command)))
+						(canClassifierSafeVerdictSkipPrompt(mode, promptAvailable) ||
+							(mode === "default" && isReadOnlyDocCliCommand(command)))
 					) {
 						emitToolDecision(pi, event, mode, "accept", "bundled_skill_cli")
 						return undefined
 					}
 				}
-				if (mode === "auto" || !promptAvailable) {
+				if (canClassifierSafeVerdictSkipPrompt(mode, promptAvailable) || (userApprovals?.length ?? 0) > 0) {
 					const { candidates, missingRefs } = resolveClassifierCandidates(ctx.modelRegistry)
 					const {
 						result: verdict,
@@ -2256,7 +2351,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					} = await classifyToolCallViaBreaker(
 						candidates,
 						ctx.modelRegistry,
-						{ toolName, input, cwd: ctx.cwd },
+						{ toolName, input, cwd: ctx.cwd, ...(userApprovals?.length ? { userApprovals } : {}) },
 						{
 							context: ctx,
 							timeoutMs: loaded.config.classifierTimeoutMs,
@@ -2355,8 +2450,16 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						if (promptAbortedByModeChange(settledOutcome)) continue // mode changed, re-evaluate
 						return settledOutcome
 					}
-					if (verdict.verdict === "safe") {
-						emitToolDecision(pi, event, mode, "accept", "classifier")
+					const consentRequested = (userApprovals?.length ?? 0) > 0 && verdict.userApproved === true
+					const consentAccepted =
+						verdict.verdict === "safe" &&
+						consentRequested &&
+						hasDeterministicUserApprovalScope(toolName, input, ctx.cwd)
+					if (
+						verdict.verdict === "safe" &&
+						(consentAccepted || (!consentRequested && canClassifierSafeVerdictSkipPrompt(mode, promptAvailable)))
+					) {
+						emitToolDecision(pi, event, mode, "accept", consentAccepted ? "user_approval" : "classifier")
 						return undefined
 					}
 					if (!promptAvailable) {
@@ -2633,11 +2736,20 @@ async function handleConfirm(
 	}
 }
 
+/**
+ * Split parts lose env and expansions from other parts, so the read-only
+ * shortcut is trusted only when the whole command hides nothing.
+ */
+function isReadOnlyCompoundPart(hidden: boolean, subcommand: string): boolean {
+	return !hidden && isReadOnlyBashCommand(subcommand)
+}
+
 export async function handleCompoundConfirm(
 	event: ToolCallEvent,
 	opts: ConfirmOptions & { subcommands: string[] },
 ): Promise<{ block: true; reason: string } | "aborted" | undefined> {
 	const { controller: abort, cleanup } = createConfirmAbort(opts, event.toolCallId)
+	const originalCommand = "command" in event.input ? String(event.input.command) : ""
 	try {
 		const prompter = resolvePrompter(opts.ctx, opts.worker)
 		if (!prompter) {
@@ -2697,7 +2809,7 @@ export async function handleCompoundConfirm(
 				() =>
 					promptForCompoundApproval({
 						toolName: event.toolName,
-						command: "command" in event.input ? String(event.input.command) : "",
+						command: originalCommand,
 						ctx: opts.ctx,
 						signal: abort.signal,
 					}),
@@ -2727,6 +2839,9 @@ export async function handleCompoundConfirm(
 
 			if (outcome.kind === "pick-per-subcommand") {
 				// For each subcommand, evaluate rules and prompt if needed.
+				// Rebuilt parts lost env assignments and expansions, so a part can look
+				// read-only alone while the original command hides effects.
+				const hidden = hasHiddenShellEffects(originalCommand)
 				for (const subcommand of opts.subcommands) {
 					// Re-evaluate rules first (user may have added rules during the prompt).
 					// Rules win over the read-only skip, same precedence as the main gate:
@@ -2754,7 +2869,7 @@ export async function handleCompoundConfirm(
 					}
 					// Read-only segments, including cd/pushd/popd, need no approval
 					// or remembered rule, just as in standalone calls.
-					if (isReadOnlyBashCommand(subcommand)) {
+					if (isReadOnlyCompoundPart(hidden, subcommand)) {
 						emitToolDecision(opts.pi, subEvent, opts.permissionMode, "accept", "readonly")
 						continue
 					}
@@ -2993,6 +3108,9 @@ export function checkCompoundCommand(command: string, rules: Rule[]): CompoundCh
 	}
 
 	// Check each subcommand — track if all are allowed or any denied
+	// Split parts lose env and expansions from other parts, so trust the
+	// per-part read-only shortcut only when the whole command hides nothing.
+	const hidden = hasHiddenShellEffects(command)
 	let allAllowed = true
 	for (const subcommand of subcommands) {
 		// Check for hard-blocked programs in subcommand
@@ -3016,7 +3134,7 @@ export function checkCompoundCommand(command: string, rules: Rule[]): CompoundCh
 		// Rules were evaluated first, so an explicit deny on a read-only program
 		// still wins. This includes cd/pushd/popd; command rules do not scope
 		// approval to the directory where a command runs.
-		if (isReadOnlyBashCommand(subcommand)) continue
+		if (isReadOnlyCompoundPart(hidden, subcommand)) continue
 		allAllowed = false
 	}
 

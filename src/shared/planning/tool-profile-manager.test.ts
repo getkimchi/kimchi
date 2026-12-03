@@ -4,6 +4,7 @@ import { createMiniEventBus } from "../../extensions/__mocks__/mini-event-bus.js
 import { createToolVisibility } from "../../extensions/prompt-construction/tool-visibility.js"
 import { getToolsForProfile } from "./tool-catalog.js"
 import {
+	activateRegisteredTools,
 	apply,
 	applyCooperativeTweak,
 	clearCurrentProfile,
@@ -794,5 +795,69 @@ describe("tool-surface debug logging", () => {
 			delete process.env.KIMCHI_DEBUG_TOOL_SURFACE
 			debugSpy.mockRestore()
 		}
+	})
+})
+
+describe("activateRegisteredTools", () => {
+	const tools = (...names: string[]) => names.map((name) => ({ name }))
+
+	it("activates registered tools that a restored session lacks", () => {
+		const pi = makeMockPi({ allTools: tools("read", "update_ferment_v2"), activeTools: ["read"] })
+		activateRegisteredTools(pi, ["update_ferment_v2"])
+		expect(pi.getActiveTools()).toEqual(["read", "update_ferment_v2"])
+	})
+
+	it("does nothing and reads no registry when every tool is already active", () => {
+		const pi = makeMockPi({ allTools: tools("read", "update_ferment_v2"), activeTools: ["read", "update_ferment_v2"] })
+		activateRegisteredTools(pi, ["update_ferment_v2"])
+		expect(pi.setActiveTools).not.toHaveBeenCalled()
+		expect(pi.getAllTools).not.toHaveBeenCalled()
+	})
+
+	// --tools / --exclude-tools keep a tool from registering.
+	it("skips tools that are not registered", () => {
+		const pi = makeMockPi({ allTools: tools("read"), activeTools: ["read"] })
+		activateRegisteredTools(pi, ["update_ferment_v2"])
+		expect(pi.setActiveTools).not.toHaveBeenCalled()
+		expect(pi.getActiveTools()).toEqual(["read"])
+	})
+
+	it("does not widen a restrictive profile such as plan mode", () => {
+		const pi = makeMockPi({ allTools: tools("read", "update_ferment_v2"), activeTools: ["read"] })
+		apply("planning-adhoc", "adhoc", pi)
+		const planSurface = [...pi.getActiveTools()]
+		vi.mocked(pi.setActiveTools).mockClear()
+
+		activateRegisteredTools(pi, ["update_ferment_v2"])
+
+		expect(pi.setActiveTools).not.toHaveBeenCalled()
+		expect(pi.getActiveTools()).toEqual(planSurface)
+	})
+
+	it("activates under the idle profile", () => {
+		const pi = makeMockPi({ allTools: tools("read", "update_ferment_v2"), activeTools: ["read"] })
+		apply("idle", "adhoc", pi)
+		activateRegisteredTools(pi, ["update_ferment_v2"])
+		expect(pi.getActiveTools()).toContain("update_ferment_v2")
+	})
+
+	it("does not re-surface a tool another extension votes to hide", () => {
+		const pi = makeMockPi({ allTools: tools("read", "update_ferment_v2"), activeTools: ["read", "update_ferment_v2"] })
+		createToolVisibility(pi).disable(["update_ferment_v2"])
+		vi.mocked(pi.setActiveTools).mockClear()
+
+		activateRegisteredTools(pi, ["update_ferment_v2"])
+
+		expect(pi.setActiveTools).not.toHaveBeenCalled()
+		expect(pi.getActiveTools()).not.toContain("update_ferment_v2")
+	})
+
+	it("activates only the missing names and keeps the order of the active set", () => {
+		const pi = makeMockPi({
+			allTools: tools("read", "get_ferment_v2", "update_ferment_v2"),
+			activeTools: ["read", "get_ferment_v2"],
+		})
+		activateRegisteredTools(pi, ["get_ferment_v2", "update_ferment_v2"])
+		expect(pi.setActiveTools).toHaveBeenCalledWith(["read", "get_ferment_v2", "update_ferment_v2"])
 	})
 })

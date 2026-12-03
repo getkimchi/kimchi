@@ -41,14 +41,17 @@ function isRetryableResponse(response: Response): boolean {
 	return RETRYABLE_STATUSES.has(response.status)
 }
 
-export function parseRetryAfterMs(response: Response): number | null {
-	const header = response.headers.get("retry-after")
-	if (!header) return null
-	const seconds = Number(header)
+export function parseRetryAfterHeader(value: string | null): number | null {
+	if (!value) return null
+	const seconds = Number(value)
 	if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000
-	const dateMs = Date.parse(header)
+	const dateMs = Date.parse(value)
 	if (!Number.isNaN(dateMs)) return Math.max(dateMs - Date.now(), 0)
 	return null
+}
+
+export function parseRetryAfterMs(response: Response): number | null {
+	return parseRetryAfterHeader(response.headers.get("retry-after"))
 }
 
 function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {

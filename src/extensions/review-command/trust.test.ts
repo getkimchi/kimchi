@@ -60,16 +60,63 @@ describe("review change-trust decision table", () => {
 		).toEqual({ action: "ask", basis: "project-untrusted" })
 	})
 
-	it.each(localTargets)("keeps plain headless $name static without --trust-change", ({ target }) => {
-		for (const projectTrusted of [true, false]) {
-			expect(decideReviewTrust(input({ invocation: "plain-headless", target, projectTrusted }))).toEqual({
-				action: "static",
-				basis: "plain-headless-default",
-			})
-		}
+	it.each([
+		{ name: "working tree", target: { kind: "local" }, action: "execute", basis: "trusted-local" },
+		{ name: "local branch", target: { kind: "local" }, action: "execute", basis: "trusted-local" },
+		{
+			name: "same-repository provider change",
+			target: { kind: "provider", repositoryRelation: "same" },
+			action: "execute",
+			basis: "same-repository",
+		},
+		{
+			name: "fork provider change",
+			target: { kind: "provider", repositoryRelation: "fork" },
+			action: "static",
+			basis: "fork",
+		},
+		{
+			name: "unknown-provenance provider change",
+			target: { kind: "provider", repositoryRelation: "unknown" },
+			action: "static",
+			basis: "unknown-provenance",
+		},
+	] as const)("handles a trusted plain-headless $name without --trust-change", (expected) => {
+		expect(decideReviewTrust(input({ invocation: "plain-headless", target: expected.target }))).toEqual({
+			action: expected.action,
+			basis: expected.basis,
+		})
 	})
 
-	it.each(localTargets)("executes plain headless $name with --trust-change", ({ target }) => {
+	it.each([
+		"same",
+		"fork",
+		"unknown",
+	] as const)("keeps an untrusted plain-headless provider %s target static without --trust-change", (repositoryRelation) => {
+		expect(
+			decideReviewTrust(
+				input({
+					invocation: "plain-headless",
+					projectTrusted: false,
+					target: { kind: "provider", repositoryRelation },
+				}),
+			),
+		).toEqual({ action: "static", basis: "project-untrusted" })
+	})
+
+	it("keeps an untrusted plain-headless local target static without --trust-change", () => {
+		expect(decideReviewTrust(input({ invocation: "plain-headless", projectTrusted: false }))).toEqual({
+			action: "static",
+			basis: "project-untrusted",
+		})
+	})
+
+	it.each([
+		{ kind: "local" },
+		{ kind: "provider", repositoryRelation: "same" },
+		{ kind: "provider", repositoryRelation: "fork" },
+		{ kind: "provider", repositoryRelation: "unknown" },
+	] as const)("executes plain headless $kind with --trust-change", (target) => {
 		for (const projectTrusted of [true, false]) {
 			expect(
 				decideReviewTrust(input({ invocation: "plain-headless", target, projectTrusted, trustChange: true })),
@@ -91,7 +138,6 @@ describe("review change-trust decision table", () => {
 
 	it.each([
 		{ invocation: "interactive", trustChange: false },
-		{ invocation: "plain-headless", trustChange: true },
 		{ invocation: "manifest", trustChange: false },
 	] as const)("keeps Plan static for $invocation regardless of assertions", (invocation) => {
 		for (const projectTrusted of [true, false]) {
@@ -99,6 +145,23 @@ describe("review change-trust decision table", () => {
 				action: "static",
 				basis: "plan",
 			})
+		}
+	})
+
+	it.each([
+		{ name: "local", target: { kind: "local" } },
+		{ name: "same repository", target: { kind: "provider", repositoryRelation: "same" } },
+		{ name: "fork", target: { kind: "provider", repositoryRelation: "fork" } },
+		{ name: "unknown provenance", target: { kind: "provider", repositoryRelation: "unknown" } },
+	] as const)("keeps plain-headless Plan static for $name", ({ target }) => {
+		for (const projectTrusted of [true, false]) {
+			for (const trustChange of [false, true]) {
+				expect(
+					decideReviewTrust(
+						input({ invocation: "plain-headless", target, projectTrusted, trustChange, planMode: true }),
+					),
+				).toEqual({ action: "static", basis: "plan" })
+			}
 		}
 	})
 })
@@ -112,27 +175,69 @@ describe("interactive review trust resolution", () => {
 		await expect(resolveReviewTrust(ctx, request, "local working tree")).resolves.toMatchObject({
 			execution: "execute",
 			basis: "prompt-approved",
+			installAllowed: false,
 		})
 		expect(ctx.ui.select).toHaveBeenCalledOnce()
 		const [title, choices] = vi.mocked(ctx.ui.select).mock.calls[0] ?? []
 		expect(title).toBe(reviewTrustPrompt(request, "local working tree"))
 		expect(title).toContain("This project is not trusted. Run repository code in this exact change?")
 		expect(title).toContain("Standard session permission modes, allow/deny rules, hard blocks, and parent prompts")
-		expect(choices).toEqual([...REVIEW_TRUST_CHOICES])
+		expect(choices).toEqual([
+			"Run code for this change",
+			"Run code and install dependencies",
+			"Review without running code",
+			"Cancel",
+		])
 		expect(choices).not.toContain(expect.stringMatching(/always/i))
+	})
+
+	it("grants install consent only for the run-and-install choice", async () => {
+		const ctx = createCommandContext()
+		ctx.ui.select = vi.fn(async () => REVIEW_TRUST_CHOICES[1])
+
+		await expect(resolveReviewTrust(ctx, input({ projectTrusted: false }), "local branch")).resolves.toMatchObject({
+			execution: "execute",
+			basis: "prompt-approved",
+			installAllowed: true,
+		})
+	})
+
+	it("uses --allow-install for implied execution without adding a prompt", async () => {
+		const ctx = createCommandContext()
+		ctx.ui.select = vi.fn()
+		const trusted = input({ allowInstall: true })
+
+		await expect(resolveReviewTrust(ctx, trusted, "local branch")).resolves.toMatchObject({
+			execution: "execute",
+			basis: "trusted-local",
+			installAllowed: true,
+		})
+		expect(ctx.ui.select).not.toHaveBeenCalled()
+	})
+
+	it("drops install consent for a static implied decision", async () => {
+		const ctx = createCommandContext()
+		await expect(
+			resolveReviewTrust(
+				ctx,
+				input({ projectTrusted: false, invocation: "plain-headless", allowInstall: true }),
+				"local",
+			),
+		).resolves.toMatchObject({ execution: "static", installAllowed: false })
 	})
 
 	it("stays static only for the explicit no-code choice", async () => {
 		const ctx = createCommandContext()
-		ctx.ui.select = vi.fn(async () => REVIEW_TRUST_CHOICES[1])
+		ctx.ui.select = vi.fn(async () => REVIEW_TRUST_CHOICES[2])
 		await expect(resolveReviewTrust(ctx, input({ projectTrusted: false }), "local branch")).resolves.toMatchObject({
 			execution: "static",
 			basis: "prompt-declined",
+			installAllowed: false,
 		})
 	})
 
 	it.each([
-		REVIEW_TRUST_CHOICES[2],
+		REVIEW_TRUST_CHOICES[3],
 		undefined,
 	])("cancels instead of reviewing after prompt result %s", async (choice) => {
 		const ctx = createCommandContext()
@@ -189,10 +294,6 @@ describe("static review notices", () => {
 				"Plan mode is on, so this is a static review: reviewers read the code but won't run builds, tests or reproductions. Leave plan mode to run them.",
 		},
 		{
-			basis: "plain-headless-default",
-			message: "Static review: no repository code will be run. Pass --trust-change to allow builds and tests.",
-		},
-		{
 			basis: "prompt-unavailable",
 			message:
 				"Static review: the trust prompt could not be shown, so no repository code will be run. Retry in an interactive session to allow builds and tests.",
@@ -216,13 +317,13 @@ describe("static review notices", () => {
 			ctx,
 			{
 				execution: "static",
-				basis: "plain-headless-default",
+				basis: "project-untrusted",
 			},
 			true,
 		)
 
 		expect(error).toHaveBeenCalledExactlyOnceWith(
-			"Static review: no repository code will be run. Pass --trust-change to allow builds and tests.",
+			"Static review: the project is not trusted, so no repository code will be run. Pass --trust-change to allow builds and tests.",
 		)
 		expect(log).not.toHaveBeenCalled()
 	})

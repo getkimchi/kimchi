@@ -21,6 +21,26 @@ read/edit/write preference (use the dedicated tools instead of
 Quoted or escaped ampersands (`echo "A & B"`) and file-descriptor
 redirections (`2>&1`, `>&2`) are not flagged.
 
+## Parser fallbacks
+
+The guard reads commands through the same tree-sitter model as the
+permission checks. For some shapes the model returns a placeholder
+segment with no tokens, for example a subshell `( … )`, a redirect around
+a `{ …; }` group, or a command the parser refuses. Two regex fallbacks
+keep the old guard behaviour for these shapes:
+
+- **`nohup`**: when a segment has no tokens, `nohup` outside quotes
+  counts as backgrounding when it starts the command or follows
+  whitespace, `;`, `&` or `|`. `(nohup x)` is not caught.
+- **Write redirect**: when a segment is a subshell placeholder or has a
+  heredoc, the first line is scanned for `>`, `>>`, `&>` or `&>>` outside
+  quotes. A target other than `/dev/null`, `/dev/stdout` or `/dev/stderr`
+  is classified as `write`. This is classification only and does not
+  steer.
+
+A standalone `&` inside a subshell placeholder also counts as
+backgrounding, so `(sleep 1 &)` is still caught.
+
 ## What it no longer catches (intentional)
 
 The read / edit / write categories (`cat <file>`, `sed -i`, `echo > file`,

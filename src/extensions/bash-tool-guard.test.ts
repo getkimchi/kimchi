@@ -157,6 +157,21 @@ describe("classifyBashCommand — write patterns", () => {
 		expect(classifyBashCommand("cat <<EOF > src/foo.ts\nhi\nEOF")?.category).toBe("write")
 	})
 
+	it.each([
+		"cat <<EOF>|f\nx\nEOF",
+		"cat <<EOF 2>|f\nx\nEOF",
+		"cat <<-EOF>|f\nx\nEOF",
+		"(ls > /tmp/out)",
+		"(ls >/tmp/out)",
+		"(ls >| /tmp/out)",
+	])("flags clobber or subshell file write: %j", (command) => {
+		expect(classifyBashCommand(command)?.category).toBe("write")
+	})
+
+	it.each(["(ls > /dev/null)", "(ls 2>/dev/null)"])("does not flag subshell stream redirect: %j", (command) => {
+		expect(classifyBashCommand(command)).toBeNull()
+	})
+
 	it("does not flag `echo '...' > /dev/null` (stream target)", () => {
 		expect(classifyBashCommand("echo 'progress' > /dev/null")).toBeNull()
 	})
@@ -167,6 +182,10 @@ describe("classifyBashCommand — write patterns", () => {
 
 	it("does not flag `echo 'log' > /dev/stderr`", () => {
 		expect(classifyBashCommand("echo 'log' > /dev/stderr")).toBeNull()
+	})
+
+	it.each(["/dev/null", "/dev/stderr"])("does not flag a quoted complex redirect to %s", (target) => {
+		expect(classifyBashCommand(`(echo hi) > "${target}"`)).toBeNull()
 	})
 
 	it("write wins over read when both present (`echo x > cat-target`)", () => {
@@ -297,6 +316,15 @@ describe("classifyBashCommand — backgrounding patterns", () => {
 
 	it("does not flag nohup inside quoted strings", () => {
 		expect(classifyBashCommand('echo "do not use nohup for this"')).toBeNull()
+		expect(classifyBashCommand('(echo " nohup ")')).toBeNull()
+	})
+
+	it("does not flag quoted redirect text inside a complex command", () => {
+		expect(classifyBashCommand('(echo " > not-a-write")')).toBeNull()
+	})
+
+	it("flags a quoted write target outside a complex command", () => {
+		expect(classifyBashCommand('(echo hi) > "out file"')?.category).toBe("write")
 	})
 
 	it("does not flag disown inside quoted strings", () => {
@@ -886,5 +914,63 @@ describe("bashToolGuardExtension — stat-gated settings reads", () => {
 		)
 		runToolCall()
 		expect(settingsReads.count).toBe(2)
+	})
+})
+
+describe("classifyBashCommand: comments in fallback checks", () => {
+	it("ignores redirect text inside a comment", () => {
+		expect(classifyBashCommand("(echo x) # > /tmp/f")).toBeNull()
+	})
+
+	it("ignores nohup text inside a comment", () => {
+		expect(classifyBashCommand("(sleep 5) # nohup this")).toBeNull()
+	})
+
+	it("still detects a real redirect before a comment", () => {
+		expect(classifyBashCommand("(echo x > /tmp/f) # note")?.category).toBe("write")
+	})
+
+	it("treats a hash inside a word as normal text", () => {
+		expect(classifyBashCommand("(echo a#b > /tmp/f)")?.category).toBe("write")
+	})
+
+	it("treats a quoted hash as normal text", () => {
+		expect(classifyBashCommand('(echo "#" > /tmp/f)')?.category).toBe("write")
+	})
+
+	// The mask must stop at the newline, or later lines would be hidden too.
+	it("ends a comment at the newline and still checks the next line", () => {
+		expect(classifyBashCommand("(sleep 5) # note\n(true; nohup sleep 5)")?.category).toBe("background")
+	})
+
+	it("detects a write on the line after a comment", () => {
+		expect(classifyBashCommand("(true) # note > /dev/null\nls > /tmp/out")?.category).toBe("write")
+	})
+
+	it.each([
+		"(echo x) # &",
+		"(echo x # &\necho y)",
+		"(echo x) # a & b",
+	])("ignores a background operator inside the comment in %j", (command) => {
+		expect(classifyBashCommand(command)).toBeNull()
+	})
+
+	it.each([
+		"(sleep 2 &)",
+		"(echo x) # note\n(sleep 2 &)",
+		"(sleep 2 & # note\n)",
+	])("still detects a real background operator in %j", (command) => {
+		expect(classifyBashCommand(command)?.category).toBe("background")
+	})
+
+	it.each([
+		"(echo '&')",
+		'(echo "a & b")',
+		"(echo a \\& b)",
+		"(ls 2>&1)",
+		"(ls &> /dev/null)",
+		"(true && ls)",
+	])("does not treat a quoted, escaped or redirect ampersand as background in %j", (command) => {
+		expect(classifyBashCommand(command)?.category).not.toBe("background")
 	})
 })

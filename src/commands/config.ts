@@ -3,12 +3,15 @@ import {
 	loadConfig,
 	normalizeLanguageSetting,
 	normalizeTuiTimezone,
+	projectConfigHasWebFetchAllowPrivateNetworks,
 	readTelemetryConfig,
+	readWebFetchAllowPrivateNetworksSetting,
 	writeLanguage,
 	writeTelemetryEnabled,
 	writeTuiTimestamps,
 	writeTuiTimezone,
 	writeTuiWheelScrollLines,
+	writeWebFetchAllowPrivateNetworks,
 } from "../config.js"
 import { sendPreSessionEvent } from "../extensions/telemetry/pre-session.js"
 import { isRegionId, REGION_ENV, REGIONS, selectableRegions } from "../regions.js"
@@ -34,6 +37,10 @@ interface WritableKeyDef<T = number | string | boolean> {
 	warnIfShadowed?: (value: T) => string | undefined
 	/** Optional success line; default `<key> = <value> (written to global config)`. */
 	formatWritten?: (key: string, value: T) => string
+	/** Optional display sourced outside the merged config. */
+	readDisplay?: () => string
+	/** Optional warning printed to stderr after `get`, for state the display line cannot show. */
+	warnOnGet?: () => string | undefined
 	describeValue: string
 	defaultDisplay: string
 }
@@ -70,6 +77,25 @@ const WRITABLE_KEYS: Record<string, WritableKeyDef> = {
 		describeValue: '"local", "UTC", or a valid IANA timezone such as "Europe/Kyiv"',
 		defaultDisplay: "local (system timezone)",
 	}),
+	"webFetch.allowPrivateNetworks": defineKey<boolean>({
+		parse: parseSwitch,
+		write: (enabled) => writeWebFetchAllowPrivateNetworks(enabled),
+		formatWritten: (key, enabled) =>
+			enabled
+				? `${key} = on (written to global config). web_fetch can now reach loopback and private network addresses. Link-local and cloud metadata addresses stay blocked.`
+				: `${key} = off (written to global config)`,
+		readDisplay: () => {
+			const setting = readWebFetchAllowPrivateNetworksSetting()
+			if (setting === undefined) return "off (default)"
+			return `${setting ? "on" : "off"} (from global config)`
+		},
+		warnOnGet: () =>
+			ignoredProjectWebFetchWarning(" Use `kimchi config set webFetch.allowPrivateNetworks <on|off>` instead."),
+		// The user just ran `config set`, so do not suggest it again.
+		warnIfShadowed: () => ignoredProjectWebFetchWarning(""),
+		describeValue: 'a switch such as "on" or "off"',
+		defaultDisplay: "off (default)",
+	}),
 	language: defineKey<string>({
 		// normalizeLanguageSetting maps "auto" (any case) to LANGUAGE_AUTO.
 		parse: (raw) => normalizeLanguageSetting(raw) ?? null,
@@ -91,6 +117,13 @@ const WRITABLE_KEYS: Record<string, WritableKeyDef> = {
 		describeValue: 'a language name or code such as "ko", "Korean" or "fr", or "auto" to mirror the user',
 		defaultDisplay: "unset (replies in the language you write in)",
 	}),
+}
+
+// A project config must not lower the web_fetch policy, so the key is read
+// only from the global config. Without this note a project value looks broken.
+function ignoredProjectWebFetchWarning(suffix: string): string | undefined {
+	if (!projectConfigHasWebFetchAllowPrivateNetworks(process.cwd())) return undefined
+	return `warning: this project's .kimchi/config.json sets webFetch.allowPrivateNetworks, which is ignored. Only the global config is read, so a project cannot change this setting.${suffix}`
 }
 
 /**
@@ -256,6 +289,12 @@ function handleGet(args: string[]): number {
 		console.error(`kimchi config get: unknown or read-only key "${key}"`)
 		printWritableKeys()
 		return 2
+	}
+	if (def.readDisplay) {
+		console.log(`${key}: ${def.readDisplay()}`)
+		const warning = def.warnOnGet?.()
+		if (warning) console.error(warning)
+		return 0
 	}
 	// Dot-walk the merged config — project config (trusted) wins over global.
 	let current: unknown = loadConfig()

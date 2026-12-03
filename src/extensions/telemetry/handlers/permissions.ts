@@ -44,6 +44,7 @@ const DECISION_SOURCE: Record<PermissionDecisionSourceDetail, DecisionSource> = 
 	no_ui: "config",
 	mode_flap: "config",
 	classifier: "hook",
+	user_approval: "user_temporary",
 	classifier_no_ui: "hook",
 	allow_once: "user_temporary",
 	allow_remember: "user_permanent",

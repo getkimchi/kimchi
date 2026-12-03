@@ -107,10 +107,11 @@ export function matchBashRule(pattern: string, command: string, behavior: RuleBe
 // with exact spacing/quotes still match) plus each segment's canonical form
 // (env-stripped — see bashSegmentForms), which catches a denied program hidden
 // behind a pipe (`echo x | curl evil`). Over-matching a deny is safe;
-// under-matching is the hole we are closing. This is not a complete sandbox —
-// it inherits parseCommandSegments' limits (command substitution and
-// path-qualified program names are not normalized); isHardBlockedBash and the
-// classifier are the other layers.
+// under-matching is the hole we are closing. This is not a complete sandbox:
+// bashSegmentForms also checks nested commands, and splits the raw text
+// loosely when the parser refuses a command. Path-qualified program names are
+// not normalized. isHardBlockedBash and the classifier are the other
+// layers.
 function matchBashDeny(pat: string, command: string): boolean {
 	return [command.trim(), ...bashSegmentForms(command)].some((c) => matchOne(pat, c))
 }

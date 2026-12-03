@@ -126,9 +126,9 @@ describe("suggestBashCommandScopes", () => {
 		expect(scopes.map((s) => s.content)).toEqual([])
 	})
 
-	it("keeps substitution unscopeable even with a filter tail", () => {
+	it("needs no remembered scope for read-only substitution with a filter tail", () => {
 		const { scopes, scopeable } = suggestBashCommandScopes("cat $(ls) | tail")
-		expect(scopeable).toBe(false)
+		expect(scopeable).toBe(true)
 		expect(scopes).toEqual([])
 	})
 

@@ -469,6 +469,29 @@ export function reapplyCurrentProfile(pi: ExtensionAPI): boolean {
 	return true
 }
 
+/**
+ * Activate registered tools the session lacks. A session restored from its
+ * transcript keeps the tools it was saved with, so tools of an extension that
+ * was off then stay inactive, unlike in a new session. Only outside a
+ * restrictive profile, and never a tool another extension votes to hide.
+ * Names that are not registered (filtered by `--tools` / `--exclude-tools`)
+ * are skipped.
+ */
+export function activateRegisteredTools(pi: ExtensionAPI, names: readonly string[]): void {
+	const active = pi.getActiveTools()
+	const inactive = names.filter((name) => !active.includes(name))
+	// The common case: everything is active, so skip the registry and profile lookups.
+	if (inactive.length === 0) return
+	const profile = getCurrentProfile(pi)
+	if (profile !== undefined && profile !== "idle") return
+	const registered = new Set(pi.getAllTools().map((tool) => tool.name))
+	const disabled = getDisabledToolNames(pi)
+	const missing = inactive.filter((name) => registered.has(name) && !disabled.has(name))
+	if (missing.length === 0) return
+	debugToolSurface(() => `[tool-surface] activate registered added=[${missing.join(",")}]`)
+	pi.setActiveTools([...active, ...missing])
+}
+
 /** Return the active snapshot profile for extension-level policy checks. */
 export function getCurrentProfile(pi: ExtensionAPI): ToolProfile | undefined {
 	return lastProfileByScope.get(getToolSessionScope(pi))
