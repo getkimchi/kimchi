@@ -122,8 +122,14 @@ async function readIntentSection(sourceDir: string, path: string): Promise<Inten
 		} catch {
 			throw new Error(`Review context file ${path} is not valid UTF-8.`)
 		}
-		const text = truncateReviewContext(sanitizeReviewContextText(contents), REVIEW_CONTEXT_FILE_BYTES)
-		return { heading, contents: text.text }
+		const sanitized = sanitizeReviewContextText(contents)
+		const marker = `${REVIEW_CONTEXT_TRUNCATION_MARKER}\n`
+		return {
+			heading,
+			contents: clipped
+				? `${utf8ContextPrefix(sanitized, REVIEW_CONTEXT_FILE_BYTES - Buffer.byteLength(marker))}${marker}`
+				: sanitized,
+		}
 	} finally {
 		await handle.close()
 	}
@@ -252,17 +258,16 @@ export async function discoverBranchReview(
 	}
 	const parsed = parseProviderReviewUrl(pull.url)
 	if (!parsed) return { note: "Branch PR discovery returned an unsupported PR/MR URL." }
-	return {
-		match: {
-			request: parsed,
-			metadata: {
-				title: sanitizeReviewDisplayText(
-					pull.title ?? `${parsed.provider === "github" ? "PR" : "MR"} ${parsed.number}`,
-				),
-				description: result?.description ?? "",
-			},
-		},
+	const metadata = {
+		title: sanitizeReviewDisplayText(pull.title ?? `${parsed.provider === "github" ? "PR" : "MR"} ${parsed.number}`),
+		description: result?.description ?? "",
 	}
+	try {
+		formatPullRequestContext(metadata)
+	} catch {
+		return { note: "Branch PR discovery ignored malformed PR/MR context." }
+	}
+	return { match: { request: parsed, metadata } }
 }
 
 export function noteChangeContext(scope: ResolvedReviewScope, note: string): void {

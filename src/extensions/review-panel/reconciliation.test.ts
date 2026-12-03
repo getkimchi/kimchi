@@ -2157,6 +2157,7 @@ describe("review panel reconciliation and fallback", () => {
 			title: "Authorization bypass",
 		},
 		{ type: "bug" as const, harm: "Unrequested user data loss crosses the integrity boundary", title: "Data deletion" },
+		{ type: "bug" as const, harm: "", title: "Data loss without a boundary marker" },
 	])("never demotes P1 security or data-loss findings: $title", async ({ type, harm, title }) => {
 		const source = candidate("spec", 1, { type, title, priority: "P1" })
 		const outside = scopedFinding(source, "non_goal", {

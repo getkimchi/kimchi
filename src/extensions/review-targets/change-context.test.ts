@@ -129,6 +129,16 @@ describe("review change context", () => {
 		expect(REVIEW_CONTEXT_FILE_BYTES).toBe(64 * 1024)
 	})
 
+	it("marks a single per-file clip even at a partial multibyte boundary", async () => {
+		writeFileSync(join(sandbox, "one.md"), `0${"🙂".repeat(40_000)}`)
+		const result = await writeLocalIntentContext(sandbox, sandbox, ["one.md"])
+		expect(result.truncated).toBe(true)
+		const contents = readFileSync(join(sandbox, "intent.md"), "utf8")
+		expect(contents).toContain(REVIEW_CONTEXT_TRUNCATION_MARKER)
+		expect(contents).not.toContain("�")
+		expect(Buffer.byteLength(contents.split("## one.md\n\n")[1])).toBeLessThanOrEqual(REVIEW_CONTEXT_FILE_BYTES)
+	})
+
 	it("rejects directories, NUL, and invalid UTF-8 intent inputs", async () => {
 		await expect(writeLocalIntentContext(sandbox, sandbox, ["."])).rejects.toThrow(/regular file/)
 		writeFileSync(join(sandbox, "nul.md"), "bad\0text")
@@ -158,5 +168,14 @@ describe("review change context", () => {
 		const moved = await discoverBranchReview(sandbox, "feature", ["origin"], "a".repeat(40))
 		expect(moved.match).toBeUndefined()
 		expect(moved.note).toMatch(/head no longer equals/)
+
+		vi.mocked(lookupBranchPullRequest).mockResolvedValue({
+			branch: "feature",
+			pullRequest: pull("a".repeat(40)),
+			description: "invalid\0description",
+		})
+		const malformed = await discoverBranchReview(sandbox, "feature", ["origin"], "a".repeat(40))
+		expect(malformed.match).toBeUndefined()
+		expect(malformed.note).toMatch(/malformed/)
 	})
 })
