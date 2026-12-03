@@ -921,8 +921,10 @@ function isCommandStageReadOnly(stage: CommandStage, depth: number): boolean {
 	if (!programWord || programWord.unknown) return false
 	const program = programWord.text
 	const words = stage.words.slice(1)
+	// The argv bash passes to the program. Segment tokens also hold redirect
+	// words, so `git <log push` would read as `git log push` there.
+	const args = words.map((word) => word.text)
 	const segment = commandStageSegment(stage)
-	const tokens = segment.tokens
 	const spec = getProgramSpec(program)
 	const expansionSegment = spec?.acceptUnknown
 		? { ...segment, expansion: { ...segment.expansion, param: false } }
@@ -937,7 +939,7 @@ function isCommandStageReadOnly(stage: CommandStage, depth: number): boolean {
 
 	// Version/help queries are read-only for known programs (see
 	// isVersionQuery): exact names only, `-v` only where it means version.
-	if (words.length > 0 && isVersionQuery(program, tokens.slice(1))) return true
+	if (args.length > 0 && isVersionQuery(program, args)) return true
 
 	// Restricted programs are checked before the subcommand map: their
 	// handlers encode per-subcommand rules the map cannot express (git falls
@@ -945,13 +947,13 @@ function isCommandStageReadOnly(stage: CommandStage, depth: number): boolean {
 	// use Object.hasOwn so prototype keys (`toString`, `constructor`) never
 	// match a table.
 	const restrictedCheck = Object.hasOwn(RESTRICTED_PROGRAMS, program) ? RESTRICTED_PROGRAMS[program] : undefined
-	if (restrictedCheck) return restrictedCheck(tokens.slice(1))
+	if (restrictedCheck) return restrictedCheck(args)
 
 	if (spec) return evaluateWords(spec, words)
 
 	const allowedSubs = Object.hasOwn(READ_ONLY_SUBCOMMANDS, program) ? READ_ONLY_SUBCOMMANDS[program] : undefined
 	if (allowedSubs) {
-		const sub = tokens[1]
+		const sub = args[0]
 		if (sub === undefined) return false
 
 		// Legacy Set<string>: any sub-sub-command allowed once the parent
@@ -969,7 +971,7 @@ function isCommandStageReadOnly(stage: CommandStage, depth: number): boolean {
 		if (allowedActions === undefined) return false
 		if (allowedActions === "*") return true
 
-		const action = tokens[2]
+		const action = args[1]
 		return action !== undefined && allowedActions.includes(action)
 	}
 

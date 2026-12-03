@@ -125,7 +125,7 @@ These shapes fail closed today. They prompt even when they look safe, and are fo
 
 A newline splits commands like `;`. A `#` inside a word is text, not a comment, so `echo x#; rm -rf src` still checks `rm`. Heredoc bodies are not split into commands. A `KEY=value;` segment with no command is still checked against the unsafe env list.
 
-The bash model must hold every word that bash runs. That includes words after a redirect (`rm >/dev/null -rf /etc` runs `rm -rf /etc`) and the commands after a heredoc marker (`cat <<EOF && rm -rf /etc`). A shape the parser cannot model fails closed: the command prompts, and hard blocks and deny rules still apply through the raw-text fallback. Examples are `time ( ... )`, an unquoted `\r`, and a `$` at the end of a line.
+The bash model must hold every word that bash runs. That includes words after a redirect (`rm >/dev/null -rf /etc` runs `rm -rf /etc`) and the commands after a heredoc marker (`cat <<EOF && rm -rf /etc`). The read-only check must not see a word that the program does not get. A redirect target is not an argument, so `git <log push --force` runs `git push --force` and prompts. A shape the parser cannot model fails closed: the command prompts, and hard blocks and deny rules still apply through the raw-text fallback. Examples are `time ( ... )`, an unquoted `\r`, and a `$` at the end of a line.
 
 In a compound command, read-only parts are auto-allowed only when the whole command has no hidden effects: unsafe env assignments (including a bare `KEY=value;` part) or expansions for programs with rules. Otherwise those parts prompt like any other part. Parts allowed by a rule stay allowed.
 

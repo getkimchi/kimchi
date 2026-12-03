@@ -2092,6 +2092,70 @@ describe("redirect and heredoc word drops (LLM-4829 review)", () => {
 	})
 })
 
+// Bash does not pass redirect words to the program. If the read-only check
+// reads them as arguments, `git <log push --force` looks like `git log`.
+describe("redirect words are not program arguments (LLM-4829 review)", () => {
+	it.each([
+		"git <log push --force",
+		"git stash <list",
+		"git fetch <--dry-run",
+		"kubectl <logs delete namespace prod",
+		"kubectl config <view set-context x",
+		"docker <logs run --privileged evil",
+		"npm <list install x",
+		"pip <show install evil",
+		"cargo <tree install evil",
+		"gh pr <view merge 1",
+	])("does not auto-allow %j", (command) => {
+		expect(isReadOnlyBashCommand(command)).toBe(false)
+	})
+
+	const commands: [string, boolean][] = [
+		["git log --oneline", true],
+		["git stash list", true],
+		["git fetch --dry-run", true],
+		["kubectl get pods", true],
+		["kubectl config view", true],
+		["gh pr view 1", true],
+		["npm list", true],
+		["docker ps", true],
+		["node --version", true],
+		["sort -k2 f", true],
+		["rg -n foo", true],
+		["git push --force", false],
+		["git stash", false],
+		["kubectl delete namespace prod", false],
+		["kubectl config set-context x", false],
+		["gh pr merge 1", false],
+		["npm install x", false],
+		["docker run evil", false],
+		["sort -o out in", false],
+	]
+
+	it.each(commands)("classifies %j as read-only: %s", (command, expected) => {
+		expect(isReadOnlyBashCommand(command)).toBe(expected)
+	})
+
+	it.each(commands)("gives %j the same result with a redirect in any position", (command, expected) => {
+		const words = command.split(" ")
+		for (const redirect of ["<f", "2>/dev/null", "2>&1"]) {
+			for (let i = 0; i <= words.length; i++) {
+				const variant = [...words.slice(0, i), redirect, ...words.slice(i)].join(" ")
+				expect(isReadOnlyBashCommand(variant), variant).toBe(expected)
+			}
+		}
+	})
+
+	it("reads the subcommand after a redirect", () => {
+		expect(isReadOnlyBashCommand("gh 2>/dev/null pr view 1")).toBe(true)
+	})
+
+	it("does not read an unknown word as a version flag", () => {
+		expect(isReadOnlyBashCommand("python3 --version$X")).toBe(false)
+		expect(isReadOnlyBashCommand('node "--version$X"')).toBe(false)
+	})
+})
+
 describe("bash shapes the parser cannot model (LLM-4829 review)", () => {
 	it.each([
 		String.raw`sort -t \  -o out in`,

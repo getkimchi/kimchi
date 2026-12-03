@@ -52,4 +52,20 @@ describe("yq value options", () => {
 	it.each(["yq -f process -i '.a=1' f", "yq -I 2 -i '.a=1' f"])("rejects %s", (command) => {
 		expect(isReadOnlyBashCommand(command)).toBe(false)
 	})
+
+	it("allows a front-matter mode and an expression file", () => {
+		expect(isReadOnlyBashCommand("yq --front-matter extract '.a' f.md")).toBe(true)
+		expect(isReadOnlyBashCommand("yq --from-file expr.yq f.yaml")).toBe(true)
+	})
+
+	// The Python yq passes -f to jq and still reads -i after it.
+	it.each([
+		"yq -y -f -i filter.jq f.yaml",
+		"yq -y -f -i <(echo .a) f.yaml",
+		"yq --from-file -i f.jq f.yaml",
+		"yq --from-file -Pi f.jq f.yaml",
+		"yq -f --in-place f.jq f.yaml",
+	])("rejects %s", (command) => {
+		expect(isReadOnlyBashCommand(command)).toBe(false)
+	})
 })
