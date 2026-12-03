@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { note } from "@clack/prompts"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { stubStartFolder } from "../extensions/__mocks__/folder.js"
 import { ACCOUNT_PATH_ENV, type AccountWorkspaces } from "../extensions/remote-workspace-prototype-account.js"
 import {
 	clearRemoteWorkspacePresentation,
@@ -55,6 +56,7 @@ describe("start a remote session", () => {
 				workspaceName: "billing-webhooks",
 				templateName: "team-backend",
 				startsInHome: true,
+				homeReason: "not-git",
 			})
 		})
 
@@ -116,53 +118,112 @@ describe("start a remote session", () => {
 			return dir
 		}
 
-		it("git + origin: asks which branch of that repo to start from and carries it", async () => {
-			// The current branch comes first, then the rest alphabetically: main, dev. Choose the second one.
-			const chooseBranch = vi.fn(async (branches: string[]) => branches[1] as string)
+		/** Answer the start questions in order, recording what was asked. */
+		function answers(...picks: Array<string | undefined | symbol>) {
+			const asked: Array<{ title: string; labels: string[] }> = []
+			const chooseStartOption = vi.fn(async (title: string, labels: string[]) => {
+				asked.push({ title, labels })
+				const next = picks.shift()
+				return (typeof next === "string" ? (labels.find((label) => label.startsWith(next)) ?? next) : next) as
+					| string
+					| symbol
+			})
+			return { asked, chooseStartOption }
+		}
+
+		it("git + origin: asks the branch, then worktree or main checkout, and carries both", async () => {
+			const { asked, chooseStartOption } = answers("dev", "Create a worktree")
 			await runStartRemoteWorkspacePrototype(folder("repo-with-origin"), {
 				chooseWorkspace: async () => 0,
-				chooseBranch,
+				chooseStartOption,
 			})
-			expect(chooseBranch).toHaveBeenCalledWith(["main", "dev"], "main")
-			expect(readRemoteWorkspacePresentation()?.branch).toBe("dev")
+			expect(asked).toHaveLength(2)
+			expect(asked[0]?.title).toContain("Which branch")
+			expect(asked[0]?.labels).toEqual(["main (current)", "dev"])
+			expect(asked[1]?.title).toContain("How should dev be set up?")
+			expect(asked[1]?.labels).toEqual(["Use the main checkout", "Create a worktree for this branch"])
+			expect(readRemoteWorkspacePresentation()).toMatchObject({ branch: "dev", worktree: true, repoFolder: "shop" })
 			expect(readRemoteWorkspacePresentation()?.startsInHome).toBeUndefined()
 		})
 
-		it("git + origin: does not save the branch as part of the remembered default", async () => {
+		it("git + origin: main checkout means no worktree", async () => {
+			const { chooseStartOption } = answers("main", "Use the main checkout")
 			await runStartRemoteWorkspacePrototype(folder("repo-with-origin"), {
 				chooseWorkspace: async () => 0,
-				chooseBranch: async (branches) => branches[0] as string,
+				chooseStartOption,
 			})
-			expect(readWorkspacePreferences().defaultWorkspace).not.toHaveProperty("branch")
+			expect(readRemoteWorkspacePresentation()).toMatchObject({ branch: "main", repoFolder: "shop" })
+			expect(readRemoteWorkspacePresentation()).not.toHaveProperty("worktree")
 		})
 
-		it("git + origin: cancels without starting a session when the branch prompt is cancelled", async () => {
-			const code = await runStartRemoteWorkspacePrototype(folder("repo-with-origin"), {
+		it("git + origin: does not save the branch or worktree choice as part of the remembered default", async () => {
+			const { chooseStartOption } = answers("dev", "Create a worktree")
+			await runStartRemoteWorkspacePrototype(folder("repo-with-origin"), {
 				chooseWorkspace: async () => 0,
-				chooseBranch: async () => Symbol("cancel"),
+				chooseStartOption,
 			})
-			expect(code).toBe(130)
-			expect(readRemoteWorkspacePresentation()).toBeUndefined()
+			const saved = readWorkspacePreferences().defaultWorkspace
+			expect(saved).not.toHaveProperty("branch")
+			expect(saved).not.toHaveProperty("worktree")
 		})
 
-		it("not a git folder: no branch question, nothing copied, starts in the workspace home with a message", async () => {
-			const chooseBranch = vi.fn()
-			await runStartRemoteWorkspacePrototype(folder("plain"), { chooseWorkspace: async () => 0, chooseBranch })
-			expect(chooseBranch).not.toHaveBeenCalled()
+		it("git + origin: backing out of either question starts nothing", async () => {
+			for (const picks of [[Symbol("cancel")], ["dev", Symbol("cancel")]] as Array<Array<string | symbol>>) {
+				clearRemoteWorkspacePresentation()
+				const { chooseStartOption } = answers(...picks)
+				const code = await runStartRemoteWorkspacePrototype(folder("repo-with-origin"), {
+					chooseWorkspace: async () => 0,
+					chooseStartOption,
+				})
+				expect(code).toBe(130)
+				expect(readRemoteWorkspacePresentation()).toBeUndefined()
+			}
+		})
+
+		it("not a git folder: no questions, a clear message, and the session starts in the workspace home", async () => {
+			const { chooseStartOption } = answers()
+			await runStartRemoteWorkspacePrototype(folder("plain"), { chooseWorkspace: async () => 0, chooseStartOption })
+			expect(chooseStartOption).not.toHaveBeenCalled()
 			expect(readRemoteWorkspacePresentation()).toMatchObject({ startsInHome: true })
 			expect(readRemoteWorkspacePresentation()).not.toHaveProperty("branch")
 			expect(vi.mocked(note)).toHaveBeenCalledWith(
 				expect.stringContaining("isn't a git folder"),
 				"Starting in the workspace's home folder",
 			)
+			expect(vi.mocked(note)).toHaveBeenCalledWith(expect.stringContaining("home folder (~)"), expect.any(String))
 		})
 
 		it("git without an origin: treated the same, and the message says it has no remote", async () => {
-			const chooseBranch = vi.fn()
-			await runStartRemoteWorkspacePrototype(folder("repo-no-origin"), { chooseWorkspace: async () => 0, chooseBranch })
-			expect(chooseBranch).not.toHaveBeenCalled()
+			const { chooseStartOption } = answers()
+			await runStartRemoteWorkspacePrototype(folder("repo-no-origin"), {
+				chooseWorkspace: async () => 0,
+				chooseStartOption,
+			})
+			expect(chooseStartOption).not.toHaveBeenCalled()
 			expect(readRemoteWorkspacePresentation()).toMatchObject({ startsInHome: true })
 			expect(vi.mocked(note)).toHaveBeenCalledWith(expect.stringContaining("no remote (origin)"), expect.any(String))
+		})
+
+		describe("the Remote-starts-in setting set to the home folder", () => {
+			let restore = () => {}
+			beforeEach(() => {
+				restore = stubStartFolder("home")
+			})
+			afterEach(() => restore())
+
+			it("starts in the home folder even inside a git repo with an origin, asking nothing", async () => {
+				const { chooseStartOption } = answers()
+				await runStartRemoteWorkspacePrototype(folder("repo-with-origin"), {
+					chooseWorkspace: async () => 0,
+					chooseStartOption,
+				})
+				expect(chooseStartOption).not.toHaveBeenCalled()
+				expect(readRemoteWorkspacePresentation()).toMatchObject({ startsInHome: true })
+				expect(vi.mocked(note)).toHaveBeenCalledWith(
+					expect.stringContaining("set to start in the workspace's home folder"),
+					expect.any(String),
+				)
+			})
 		})
 	})
 
@@ -174,7 +235,7 @@ describe("start a remote session", () => {
 
 		it("uses the one workspace without a chooser, then asks for the branch", async () => {
 			const chooseWorkspace = vi.fn(async () => 1)
-			const chooseBranch = vi.fn(async (branches: string[]) => branches[0] as string)
+			const chooseStartOption = vi.fn(async (_title: string, labels: string[]) => labels[0] as string)
 			const dir = mkdtempSync(join(tmpdir(), "folder-one-"))
 			execFileSync("git", ["-C", dir, "init", "-q", "-b", "main"], { stdio: "ignore" })
 			execFileSync(
@@ -185,10 +246,10 @@ describe("start a remote session", () => {
 			execFileSync("git", ["-C", dir, "remote", "add", "origin", "https://github.com/acme/shop.git"], {
 				stdio: "ignore",
 			})
-			await runStartRemoteWorkspacePrototype(dir, { chooseWorkspace, chooseBranch })
+			await runStartRemoteWorkspacePrototype(dir, { chooseWorkspace, chooseStartOption })
 			rmSync(dir, { recursive: true, force: true })
 			expect(chooseWorkspace).not.toHaveBeenCalled()
-			expect(chooseBranch).toHaveBeenCalledOnce()
+			expect(chooseStartOption).toHaveBeenCalledTimes(2)
 			expect(readRemoteWorkspacePresentation()).toMatchObject({
 				workspaceName: SINGLE_WORKSPACE.workspaceName,
 				templateName: SINGLE_WORKSPACE.templateName,

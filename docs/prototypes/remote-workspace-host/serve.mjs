@@ -7,7 +7,8 @@
 //   - a REAL bash shell in a PTY, served by ttyd (xterm.js in the browser) with `kimchi` on PATH;
 //   - a sandbox preferences file that this shell's kimchi reads/writes (KIMCHI_REMOTE_PROTOTYPE_PREFS)
 //     a mock-account file saying whether the user has any Remote Workspace yet (KIMCHI_REMOTE_PROTOTYPE_ACCOUNT),
-//     and a mock-folder file saying whether the current folder is a git repo (KIMCHI_REMOTE_PROTOTYPE_FOLDER),
+//     a mock-folder file saying whether the current folder is a git repo (KIMCHI_REMOTE_PROTOTYPE_FOLDER),
+//     and a start-folder file choosing project folder or workspace home (KIMCHI_REMOTE_PROTOTYPE_STARTFOLDER),
 //     so your real ~/.config/kimchi preferences are never touched;
 //   - the sidebar page, which edits that same file through /api/preferences (live, both directions).
 //
@@ -40,6 +41,7 @@ chmodSync(sandbox, 0o700)
 const prefsFile = join(sandbox, "preferences.json")
 const accountFile = join(sandbox, "account.json")
 const folderFile = join(sandbox, "folder.json")
+const startFolderFile = join(sandbox, "startfolder.json")
 const socketPath = join(sandbox, "term.sock")
 const binDir = join(sandbox, "bin")
 mkdirSync(binDir)
@@ -124,6 +126,22 @@ function writeFolder(next) {
 }
 writeFolder({ folder: "git" })
 
+// ---- where a Remote session starts: the project folder (cd'd in) or the workspace home (KIMCHI_REMOTE_PROTOTYPE_STARTFOLDER) ----
+function readStartFolder() {
+	try {
+		return { startFolder: JSON.parse(readFileSync(startFolderFile, "utf8")).startFolder === "home" ? "home" : "project" }
+	} catch {
+		return { startFolder: "project" }
+	}
+}
+function writeStartFolder(next) {
+	const clean = { startFolder: next?.startFolder === "home" ? "home" : "project" }
+	writeFileSync(`${startFolderFile}.tmp`, `${JSON.stringify(clean)}\n`, { mode: 0o600 })
+	renameSync(`${startFolderFile}.tmp`, startFolderFile)
+	return clean
+}
+writeStartFolder({ startFolder: "project" })
+
 // ---- the terminal: a real shell behind ttyd on a private Unix socket ----
 const ttyd = spawn(
 	"ttyd",
@@ -144,7 +162,7 @@ const ttyd = spawn(
 	],
 	{
 		stdio: ["ignore", "ignore", "inherit"],
-		env: { ...process.env, KIMCHI_REMOTE_PROTOTYPE_PREFS: prefsFile, KIMCHI_REMOTE_PROTOTYPE_ACCOUNT: accountFile, KIMCHI_REMOTE_PROTOTYPE_FOLDER: folderFile },
+		env: { ...process.env, KIMCHI_REMOTE_PROTOTYPE_PREFS: prefsFile, KIMCHI_REMOTE_PROTOTYPE_ACCOUNT: accountFile, KIMCHI_REMOTE_PROTOTYPE_FOLDER: folderFile, KIMCHI_REMOTE_PROTOTYPE_STARTFOLDER: startFolderFile },
 	},
 )
 ttyd.on("error", (error) => {
@@ -189,6 +207,7 @@ const server = createServer(async (request, response) => {
 		"/api/preferences": [readPreferences, writePreferences],
 		"/api/account": [readAccount, writeAccount],
 		"/api/folder": [readFolder, writeFolder],
+		"/api/startfolder": [readStartFolder, writeStartFolder],
 	}[path]
 	if (resource) {
 		const [read, write] = resource

@@ -50,6 +50,12 @@
 		<label class="opt"><input type="radio" name="accountWorkspaces" value="many"><span>Several workspaces</span><small>Asks which one to use.</small></label>
 	</fieldset>
 
+	<fieldset id="startfolder">
+		<legend>Remote starts in</legend>
+		<label class="opt"><input type="radio" name="startFolder" value="project"><span>Project folder</span><small>cd'd into the repo, branch and worktree asked.</small></label>
+		<label class="opt"><input type="radio" name="startFolder" value="home"><span>Home folder</span><small>Always the workspace's home, nothing copied.</small></label>
+	</fieldset>
+
 	<fieldset id="folder">
 		<legend>Current folder</legend>
 		<label class="opt"><input type="radio" name="folder" value="git"><span>Git folder</span><small>Clones the repo, asks which branch.</small></label>
@@ -79,12 +85,16 @@
 	let state = { startLocation: "ask", defaultWorkspace: undefined };
 	let account = { workspaces: "one" };
 	let folder = { folder: "git" };
+	let startFolder = { startFolder: "project" };
 	let saving = false;
 
 	function render() {
 		for (const input of document.querySelectorAll('input[name="startLocation"]')) input.checked = input.value === state.startLocation;
 		for (const input of document.querySelectorAll('input[name="accountWorkspaces"]')) input.checked = input.value === account.workspaces;
 		for (const input of document.querySelectorAll('input[name="folder"]')) input.checked = input.value === folder.folder;
+		for (const input of document.querySelectorAll('input[name="startFolder"]')) input.checked = input.value === startFolder.startFolder;
+		// The git/not-git choice only matters when Remote starts in the project folder.
+		for (const input of document.querySelectorAll('input[name="folder"]')) input.disabled = startFolder.startFolder === "home";
 	}
 
 	async function save(next) {
@@ -124,6 +134,19 @@
 		}
 		render();
 	});
+	document.getElementById("startfolder").addEventListener("change", async (event) => {
+		try {
+			startFolder = await (await fetch("/api/startfolder", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ startFolder: event.target.value }),
+			})).json();
+			statusEl.textContent = startFolder.startFolder === "home" ? "Remote sessions start in the home folder." : "Remote sessions start in the project folder.";
+		} catch {
+			statusEl.textContent = "Could not save. Is the host server still running?";
+		}
+		render();
+	});
 	document.getElementById("folder").addEventListener("change", async (event) => {
 		try {
 			folder = await (await fetch("/api/folder", {
@@ -151,6 +174,7 @@
 			}
 		} catch {}
 	}
+	fetch("/api/startfolder", { cache: "no-store" }).then((r) => r.json()).then((next) => { startFolder = next; render(); }).catch(() => {});
 	fetch("/api/folder", { cache: "no-store" }).then((r) => r.json()).then((next) => { folder = next; render(); }).catch(() => {});
 	fetch("/api/account", { cache: "no-store" }).then((r) => r.json()).then((next) => { account = next; render(); }).catch(() => {});
 	poll().then(render);

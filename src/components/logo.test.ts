@@ -221,6 +221,27 @@ describe("LogoHeader", () => {
 		expect(rightText).not.toContain("Press ctrl+e")
 	})
 
+	describe("remote header folder line", () => {
+		const rows = () => new LogoHeader(createMockTheme()).render(140).slice(1, -1).map(stripAnsi).join("\n")
+		const base = { workspaceName: "storefront-redesign", templateName: "team-frontend" }
+
+		it("shows the project folder on the workspace when a repo is cloned (main checkout)", () => {
+			setRemoteWorkspacePresentation({ ...base, repoFolder: "shop", branch: "main" })
+			expect(rows()).toContain("v1.0.0-test · ~/shop")
+		})
+
+		it("shows the worktree folder, named after the repo and branch, when a worktree was created", () => {
+			setRemoteWorkspacePresentation({ ...base, repoFolder: "shop", branch: "feature/checkout", worktree: true })
+			expect(rows()).toContain("v1.0.0-test · ~/shop-feature-checkout")
+		})
+
+		it("shows the home folder when nothing was cloned", () => {
+			setRemoteWorkspacePresentation({ ...base, startsInHome: true })
+			expect(rows()).toContain("v1.0.0-test · ~")
+			expect(rows()).not.toContain("~/")
+		})
+	})
+
 	describe("remote header line order", () => {
 		function infoRows(): string[] {
 			const header = new LogoHeader(createMockTheme())
@@ -234,7 +255,7 @@ describe("LogoHeader", () => {
 			setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
 			const rows = infoRows()
 			expect(rowIndex(rows, "REMOTE · storefront-redesign")).toBeGreaterThanOrEqual(0)
-			expect(rowIndex(rows, "REMOTE · storefront-redesign")).toBeLessThan(rowIndex(rows, "v1.0.0-test · /sandbox"))
+			expect(rowIndex(rows, "REMOTE · storefront-redesign")).toBeLessThan(rowIndex(rows, "v1.0.0-test · ~"))
 		})
 
 		it("shows the branch the session started from below the directory", () => {
@@ -245,7 +266,7 @@ describe("LogoHeader", () => {
 				branch: "feature/checkout",
 			})
 			const rows = infoRows()
-			expect(rowIndex(rows, "feature/checkout")).toBeGreaterThan(rowIndex(rows, "v1.0.0-test · /sandbox"))
+			expect(rowIndex(rows, "feature/checkout")).toBeGreaterThan(rowIndex(rows, "v1.0.0-test · ~"))
 			const text = new LogoHeader(createMockTheme()).render(120).map(stripAnsi).join(" ")
 			expect(text).not.toContain("some-local-branch")
 		})
@@ -268,6 +289,7 @@ describe("LogoHeader", () => {
 			const rows = infoRows()
 			expect(rows.join(" ")).toContain("v1.0.0-test · ~")
 			expect(rows.join(" ")).not.toContain("/sandbox")
+			expect(rows.join(" ")).not.toContain("~/")
 			const text = new LogoHeader(createMockTheme()).render(120).map(stripAnsi).join(" ")
 			expect(text).not.toContain("some-local-branch")
 		})
@@ -307,7 +329,9 @@ describe("LogoHeader", () => {
 		const header = new LogoHeader(theme)
 		const text = header.render(120).map(stripAnsi).join(" ")
 
-		expect(text).toContain("v1.0.0-test · /sandbox")
+		// a remote session with no repo folder (no branch picked) shows the workspace home
+		expect(text).toContain("v1.0.0-test · ~")
+		expect(text).not.toContain("/sandbox")
 		expect(text).toContain("REMOTE · storefront-redesign")
 		expect(text).not.toContain("template: team-frontend")
 		expect(text).not.toContain("workspace-improvements")

@@ -1,5 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent"
 import { RST_FG } from "../ansi.js"
+import { startFolderLabel } from "../commands/remote-start-decision.js"
 import { displayBranch, readRemoteWorkspacePresentation } from "../extensions/remote-workspace-prototype-context.js"
 import { getFolder, getGitBranch, getVersion } from "../utils.js"
 
@@ -73,7 +74,7 @@ export function buildInfoLines(
 	const dim = theme.getFgAnsi("dim")
 	const branchColor = theme.getFgAnsi("mdLink")
 	const workspace = readRemoteWorkspacePresentation()
-	let folder = workspace ? (workspace.startsInHome ? "~" : "/sandbox") : getFolder()
+	let folder = workspace ? startFolderLabel(workspace) : getFolder()
 	if (folderMaxWidth !== undefined && folder.length > folderMaxWidth) {
 		folder = truncatePath(folder, folderMaxWidth)
 	}
