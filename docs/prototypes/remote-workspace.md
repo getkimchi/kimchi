@@ -110,20 +110,20 @@ The sidebar's **Who is using Kimchi** switch picks the persona:
   > You don't have a workspace yet.
   > Go to the console, create a workspace, then come back here.
 
-  and opens the console's workspaces page. Kimchi then exits; no session starts. Switch the sidebar to *Has default workspace* to simulate returning from the console: the next `kimchi` skips the Local/Remote question (Remote was already chosen) and goes straight to picking a workspace.
+  then asks whether to open the console's workspaces page in your browser. Nothing opens unless you say yes. Either way Kimchi then exits, because there is nothing to start without a workspace. Switch the sidebar to *Has default workspace* to simulate returning from the console: the next `kimchi` skips the Local/Remote question (Remote was already chosen) and goes straight to picking a workspace.
 
 ### Console handoff
 
-Every "create a workspace" path opens the console's **Remote Workspaces** page (it lists workspaces and has **New workspace**), at `<console>/remote-sessions`. The base follows the configured region, so EU users land on `app.eu.kimchi.dev`, and `KIMCHI_WEB_APP_URL` still overrides it.
+Every "create a workspace" path **asks first**, then opens the console's **Remote Workspaces** page (it lists workspaces and has **New workspace**), at `<console>/remote-sessions`. The base follows the configured region, so EU users land on `app.eu.kimchi.dev`, and `KIMCHI_WEB_APP_URL` still overrides it.
 
-> The `/remote-sessions` path is inferred, not confirmed: the docs describe the page ("Remote Workspaces", formerly "Remote Sessions") without giving its route, and the harness's own web-IDE link uses `/remote-sessions/<workspaceId>/ide`. The console is a single-page app, so a request cannot confirm a route without signing in. If the real route differs, change `WORKSPACES_PAGE_PATH` in `src/commands/new-workspace.ts`.
+> The `/remote-sessions` path is inferred, not confirmed: the docs describe the page ("Remote Workspaces", formerly "Remote Sessions") without giving its route, and the harness's own web-IDE link uses `/remote-sessions/<workspaceId>/ide`. The console is a single-page app, so a request cannot confirm a route without signing in. If the real route differs, change `WORKSPACES_PAGE_PATH` in `src/commands/new-workspace.ts`. Creation has its own constant, `CREATE_WORKSPACE_PATH`, currently the same page, because the docs describe creation as the **New workspace** button on that page and mention no separate route.
 
 ### `/remote`: start a Remote session from a local one
 
 The local empty-state header promotes it ("Type /remote to start one…"). Inside any local session, type `/remote`:
 
 - **Has default workspace:** a selector lists them plus **+ Create new Remote Workspace**. Picking one starts a fresh session whose header reads `REMOTE · <workspace>`, and remembers that workspace and Remote as your defaults.
-- **No workspace yet:** "You don't have a workspace yet. Go to the console, create a workspace, then come back here.", with **Open the console** or **Not now**. Opening the console explains to come back and run `/remote`.
+- **No workspace yet:** "You don't have a workspace yet. Go to the console, create a workspace, then come back here.", with **Open the console** or **Not now**. It asks "Create your workspace in the console?" and only opens the browser on **Open the console in my browser**; then it explains to come back and run `/remote`.
 - **+ Create new Remote Workspace** from the list takes the same console handoff.
 
 Prototype limits: no VM is created and nothing is transferred; the "remote session" is a new session carrying the Remote presentation, and it says so. `/remote` is TUI-only for now (not registered in ACP).

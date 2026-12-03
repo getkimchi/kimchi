@@ -8,7 +8,14 @@ import {
 	clearRemoteWorkspacePresentation,
 	readRemoteWorkspacePresentation,
 } from "../extensions/remote-workspace-prototype-context.js"
-import { NO_WORKSPACE_MESSAGE, newWorkspaceConsoleUrl, runNewWorkspacePrototype } from "./new-workspace.js"
+import {
+	CREATE_WORKSPACE_PATH,
+	NO_WORKSPACE_MESSAGE,
+	newWorkspaceConsoleUrl,
+	runNewWorkspacePrototype,
+	WORKSPACES_PAGE_PATH,
+	workspacesPageUrl,
+} from "./new-workspace.js"
 
 vi.mock("@clack/prompts", async (importOriginal) => ({
 	...(await importOriginal()),
@@ -23,12 +30,32 @@ describe("workspace configuration in the console", () => {
 		vi.mocked(note).mockClear()
 	})
 
-	it("opens the console's workspaces page rather than reproducing workspace setup in the CLI", async () => {
+	it("opens the console only after the user confirms, rather than reproducing workspace setup in the CLI", async () => {
 		const openConsole = vi.fn(async () => undefined)
-		const code = await runNewWorkspacePrototype("/repo/project", { openConsole })
+		const confirmOpen = vi.fn(async () => true)
+		const code = await runNewWorkspacePrototype("/repo/project", { openConsole, confirmOpen })
+		expect(confirmOpen).toHaveBeenCalledWith("https://app.kimchi.dev/remote-sessions")
 		expect(openConsole).toHaveBeenCalledWith("https://app.kimchi.dev/remote-sessions")
 		expect(code).toBe(130)
 		expect(readRemoteWorkspacePresentation()).toBeUndefined()
+	})
+
+	it("never opens the browser when the user declines, and still starts no session", async () => {
+		const openConsole = vi.fn(async () => undefined)
+		const code = await runNewWorkspacePrototype("/repo/project", { openConsole, confirmOpen: async () => false })
+		expect(openConsole).not.toHaveBeenCalled()
+		expect(code).toBe(130)
+		expect(readRemoteWorkspacePresentation()).toBeUndefined()
+	})
+
+	it("points creation at its own constant, currently the workspaces page", () => {
+		expect(CREATE_WORKSPACE_PATH).toBe(WORKSPACES_PAGE_PATH)
+		expect(newWorkspaceConsoleUrl("https://console.example.com")).toBe(
+			`https://console.example.com/${CREATE_WORKSPACE_PATH}`,
+		)
+		expect(workspacesPageUrl("https://console.example.com/")).toBe(
+			`https://console.example.com/${WORKSPACES_PAGE_PATH}`,
+		)
 	})
 
 	it("follows the configured console, e.g. the EU region", () => {
@@ -41,7 +68,10 @@ describe("workspace configuration in the console", () => {
 	})
 
 	it("tells someone who has workspaces to create or configure one, then return and choose it", async () => {
-		await runNewWorkspacePrototype("/repo/project", { openConsole: vi.fn(async () => undefined) })
+		await runNewWorkspacePrototype("/repo/project", {
+			openConsole: vi.fn(async () => undefined),
+			confirmOpen: async () => true,
+		})
 		expect(vi.mocked(note).mock.calls[0]?.[0]).toContain("start Kimchi again and choose it")
 	})
 
@@ -59,7 +89,7 @@ describe("workspace configuration in the console", () => {
 
 		it("says so plainly: no workspace yet, go to the console, create one, come back", async () => {
 			const openConsole = vi.fn(async () => undefined)
-			await runNewWorkspacePrototype("/repo/project", { openConsole })
+			await runNewWorkspacePrototype("/repo/project", { openConsole, confirmOpen: async () => true })
 			const [message, title] = vi.mocked(note).mock.calls[0] ?? []
 			expect(NO_WORKSPACE_MESSAGE).toBe(
 				"You don't have a workspace yet.\nGo to the console, create a workspace, then come back here.",

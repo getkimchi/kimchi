@@ -13,15 +13,19 @@ export interface RemoteCommandDependencies {
 	openConsole(url: string): Promise<unknown>
 }
 
+const OPEN_IN_BROWSER = "Open the console in my browser"
+
 const CREATE_OPTION = "+ Create new Remote Workspace"
-const OPEN_CONSOLE = "Open the console"
 const NOT_NOW = "Not now"
 
+/** Always asks first: nothing opens a browser without an explicit choice. */
 async function handOffToConsole(ctx: ExtensionCommandContext, deps: RemoteCommandDependencies): Promise<void> {
 	const url = newWorkspaceConsoleUrl()
+	const choice = await ctx.ui.select(`Create your workspace in the console?\n${url}`, [OPEN_IN_BROWSER, NOT_NOW])
+	if (choice !== OPEN_IN_BROWSER) return
 	await deps.openConsole(url)
 	ctx.ui.notify(
-		`Opened the console's workspaces page: ${url}\nCreate your workspace there, then come back and run /remote to start a session in it.`,
+		`Opened the console: ${url}\nCreate your workspace there, then come back and run /remote to start a session in it.`,
 		"info",
 	)
 }
@@ -39,8 +43,8 @@ export async function runRemoteCommand(
 	const workspaces = existingWorkspaces()
 
 	if (workspaces.length === 0) {
-		const choice = await ctx.ui.select(NO_WORKSPACE_MESSAGE.replace("\n", " "), [OPEN_CONSOLE, NOT_NOW])
-		if (choice === OPEN_CONSOLE) await handOffToConsole(ctx, deps)
+		ctx.ui.notify(NO_WORKSPACE_MESSAGE.replace("\n", " "), "info")
+		await handOffToConsole(ctx, deps)
 		return
 	}
 
