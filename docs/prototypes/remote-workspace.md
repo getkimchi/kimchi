@@ -61,7 +61,12 @@ cd workspace-improvements && ./dist/bin/kimchi --remote --plan=true
 
 ### Remote YOLO warning
 
-In a selected Remote Workspace, press Shift+Tab to cycle Plan → Auto → YOLO. The warning is specific to the remote runtime.
+Press Shift+Tab to cycle the permission modes. The YOLO warning in the status line depends on where the session runs:
+
+- **Remote session:** "All permission checks disabled, good thing you're in an isolated remote workspace".
+- **Local session:** "WARNING: all permission checks disabled. /remote to run the agent in an isolated remote workspace."
+
+The local line is deliberately **passive**: it only names `/remote` as the way out. Shift+Tab passes through YOLO on its way around the modes, so a dialog or prompt here would fire on people who are just cycling past it. It is one short line with nothing to dismiss.
 
 A standalone binary is not necessary for source development:
 
