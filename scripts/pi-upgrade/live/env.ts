@@ -48,12 +48,15 @@ export function createLiveEnv(
 	return { home, agentDir, project, memoryFile, ticketSecret: opts.ticketSecret, model: opts.model ?? DEFAULT_MODEL }
 }
 
+const INHERITED_ENV_KEYS = ["PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM", "TMPDIR", "SHELL"] as const
+
 export function childEnv(env: LiveEnv): NodeJS.ProcessEnv {
-	const apiKey = process.env.KIMCHI_API_KEY ?? process.env.API_KEY
+	const inherited: NodeJS.ProcessEnv = {}
+	for (const key of INHERITED_ENV_KEYS) if (process.env[key] !== undefined) inherited[key] = process.env[key]
 	return {
-		...process.env,
+		...inherited,
 		HOME: env.home,
-		KIMCHI_API_KEY: apiKey,
+		KIMCHI_API_KEY: process.env.KIMCHI_API_KEY || process.env.API_KEY,
 		KIMCHI_NO_UPDATE_CHECK: "1",
 		KIMCHI_TELEMETRY_ENABLED: "false",
 		KIMCHI_MCP_E2E_KEYRING_DIR: join(env.home, "mcp-keyring"),
@@ -102,6 +105,7 @@ export async function startHttpServers(
 		children.push(child)
 	}
 	start("everything_v2", process.execPath, [installed.nodeEntry["everything-sdk2"], "streamableHttp"], {
+		HOST: "127.0.0.1",
 		PORT: String(HTTP_PORTS.everything_v2),
 	})
 	start("tickets_py2", installed.python["2.3.0"], [TICKET_SERVER, "streamable-http", String(HTTP_PORTS.tickets_py2)], {

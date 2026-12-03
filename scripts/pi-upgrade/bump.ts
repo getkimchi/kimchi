@@ -15,6 +15,7 @@
 import { execFileSync, spawnSync } from "node:child_process"
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
+import { parse } from "yaml"
 
 /** Pi packages pinned in lockstep. `patched` ones carry a patches/ file. */
 export const PI_PACKAGES = [
@@ -53,14 +54,16 @@ export interface BumpResult {
 	clean: boolean
 }
 
-function sh(cmd: string, args: string[], cwd: string, input?: string): { ok: boolean; out: string } {
+function sh(cmd: string, args: string[], cwd: string, input?: string): { ok: boolean; stdout: string } {
 	const r = spawnSync(cmd, args, {
 		cwd,
 		input,
 		encoding: "utf8",
+		maxBuffer: 64 * 1024 * 1024,
 		env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(cwd) },
 	})
-	return { ok: r.status === 0, out: `${r.stdout ?? ""}${r.stderr ?? ""}` }
+	if (r.error) throw new Error(`failed to run ${cmd}: ${r.error.message}`, { cause: r.error })
+	return { ok: r.status === 0, stdout: r.stdout ?? "" }
 }
 
 /** `npm pack` + extract into `<cacheDir>/<pkg>@<version>/package` (cached). */
@@ -167,7 +170,7 @@ export function rebasePatch(opts: {
 		"git",
 		["diff", "--cached", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"],
 		workDir,
-	).out
+	).stdout
 	return {
 		rebase: {
 			pkg: opts.pkg,
@@ -181,10 +184,41 @@ export function rebasePatch(opts: {
 	}
 }
 
-/** Rewrites version pins in package.json and the patchedDependencies map in pnpm-workspace.yaml. */
+type ManifestPackage = Record<string, Record<string, string> | undefined>
+type WorkspaceManifest = { patchedDependencies?: Record<string, string> }
+const DEPENDENCY_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]
+
+function assertManifestBaseline(repoRoot: string, baseline: string): void {
+	const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as ManifestPackage
+	const pinDrift: string[] = []
+	for (const section of DEPENDENCY_SECTIONS) {
+		for (const { name } of PI_PACKAGES) {
+			const version = pkg[section]?.[name]
+			if (version !== undefined && version !== baseline) pinDrift.push(`${section}.${name}@${version}`)
+		}
+	}
+	if (pinDrift.length > 0)
+		throw new Error(`package.json pins do not match baseline ${baseline}: ${pinDrift.join(", ")}`)
+
+	const ws = parse(readFileSync(join(repoRoot, "pnpm-workspace.yaml"), "utf8")) as WorkspaceManifest
+	const patches = ws.patchedDependencies ?? {}
+	const wsDrift: string[] = []
+	for (const { name, patched } of PI_PACKAGES) {
+		if (!patched) continue
+		for (const key of Object.keys(patches))
+			if (key.startsWith(`${name}@`) && key !== `${name}@${baseline}`) wsDrift.push(key)
+	}
+	if (wsDrift.length > 0)
+		throw new Error(`patchedDependencies pins do not match baseline ${baseline}: ${wsDrift.join(", ")}`)
+}
+
+/** Rewrites version pins, validates the parsed result, then commits both manifests to disk. */
 export function bumpManifests(repoRoot: string, baseline: string, target: string): BumpResult["packageJson"] {
+	assertManifestBaseline(repoRoot, baseline)
 	const pkgPath = join(repoRoot, "package.json")
 	let pkgText = readFileSync(pkgPath, "utf8")
+	const originalPkg = JSON.parse(pkgText) as ManifestPackage
+
 	const changes: BumpResult["packageJson"] = {}
 	for (const { name } of PI_PACKAGES) {
 		const re = new RegExp(`("${name.replace("/", "\\/")}"\\s*:\\s*")${baseline.replace(/\./g, "\\.")}"`, "g")
@@ -193,9 +227,18 @@ export function bumpManifests(repoRoot: string, baseline: string, target: string
 			changes[name] = { from: baseline, to: target }
 		}
 	}
-	writeFileSync(pkgPath, pkgText)
+	const rewrittenPkg = JSON.parse(pkgText) as ManifestPackage
+	for (const section of DEPENDENCY_SECTIONS) {
+		for (const { name } of PI_PACKAGES) {
+			if (originalPkg[section]?.[name] !== undefined && rewrittenPkg[section]?.[name] !== target)
+				throw new Error(`package.json did not move ${section}.${name} from ${baseline} to ${target}`)
+		}
+	}
+
 	const wsPath = join(repoRoot, "pnpm-workspace.yaml")
 	let ws = readFileSync(wsPath, "utf8")
+	const originalWs = parse(ws) as WorkspaceManifest
+	const originalPatches = originalWs.patchedDependencies ?? {}
 	for (const { name, patched } of PI_PACKAGES) {
 		if (!patched) continue
 		ws = ws.replace(
@@ -203,6 +246,23 @@ export function bumpManifests(repoRoot: string, baseline: string, target: string
 			`"${name}@${target}": patches/${patchFileName(name, target)}`,
 		)
 	}
+
+	const rewrittenPatches = (parse(ws) as WorkspaceManifest).patchedDependencies ?? {}
+	const patchProblems: string[] = []
+	for (const key of Object.keys(originalPatches)) {
+		const entry = PI_PACKAGES.find(({ name, patched }) => patched && key === `${name}@${baseline}`)
+		if (!entry) continue
+		const targetKey = `${entry.name}@${target}`
+		const targetRef = `patches/${patchFileName(entry.name, target)}`
+		if (rewrittenPatches[targetKey] !== targetRef) {
+			patchProblems.push(`patchedDependencies did not move ${key} to ${targetKey}`)
+		} else if (!existsSync(join(repoRoot, targetRef))) {
+			patchProblems.push(`${targetRef} does not exist`)
+		}
+	}
+	if (patchProblems.length > 0) throw new Error(patchProblems.join("; "))
+
+	writeFileSync(pkgPath, pkgText)
 	writeFileSync(wsPath, ws)
 	return changes
 }
@@ -220,7 +280,7 @@ export function regeneratePatch(workDir: string, patchPath: string): { files: nu
 		"git",
 		["diff", "--cached", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"],
 		workDir,
-	).out
+	).stdout
 	writeFileSync(patchPath, `${header}${diff}`)
 	return { files: splitPatch(diff).sections.length }
 }
@@ -235,7 +295,13 @@ export function readPinnedPi(repoRoot: string): string {
 export function runBump(opts: { repoRoot: string; target: string; outDir: string; cacheDir: string }): BumpResult {
 	const baseline = readPinnedPi(opts.repoRoot)
 	if (baseline === opts.target) throw new Error(`already on ${opts.target}`)
-	const patches: PatchRebase[] = []
+	assertManifestBaseline(opts.repoRoot, baseline)
+	const pending: {
+		rebase: Omit<PatchRebase, "written">
+		oldPath: string
+		newPath: string
+		newPatch: string
+	}[] = []
 	for (const { name, patched } of PI_PACKAGES) {
 		if (!patched) continue
 		const oldPath = join(opts.repoRoot, "patches", patchFileName(name, baseline))
@@ -250,24 +316,37 @@ export function runBump(opts: { repoRoot: string; target: string; outDir: string
 			pristineDir: pristine,
 			workDir,
 		})
-		const newPath = join(opts.repoRoot, "patches", patchFileName(name, opts.target))
-		let written: string | null = null
-		if (newPatch) {
-			writeFileSync(newPath, newPatch)
-			written = relative(opts.repoRoot, newPath)
-		}
-		rmSync(oldPath)
-		patches.push({ ...rebase, written })
+		pending.push({
+			rebase,
+			oldPath,
+			newPath: join(opts.repoRoot, "patches", patchFileName(name, opts.target)),
+			newPatch,
+		})
 	}
-	const packageJson = bumpManifests(opts.repoRoot, baseline, opts.target)
+	const patches = pending.map(({ rebase, newPath, newPatch }) => ({
+		...rebase,
+		written: newPatch ? relative(opts.repoRoot, newPath) : null,
+	}))
 	const result: BumpResult = {
 		baseline,
 		target: opts.target,
-		packageJson,
+		packageJson: {},
 		patches,
-		clean: patches.every((p) => p.conflicts === 0),
+		clean: patches.every((p) => p.conflicts === 0 && p.written !== null),
 	}
 	mkdirSync(opts.outDir, { recursive: true })
+	const empty = pending.filter((p) => !p.newPatch)
+	if (empty.length > 0) {
+		writeFileSync(join(opts.outDir, "bump.json"), JSON.stringify(result, null, 2))
+		throw new Error(
+			`no patch content generated for ${empty.map((p) => p.rebase.pkg).join(", ")}; patches and manifests left unchanged`,
+		)
+	}
+	for (const p of pending) {
+		writeFileSync(p.newPath, p.newPatch)
+		rmSync(p.oldPath)
+	}
+	result.packageJson = bumpManifests(opts.repoRoot, baseline, opts.target)
 	writeFileSync(join(opts.outDir, "bump.json"), JSON.stringify(result, null, 2))
 	return result
 }

@@ -1,5 +1,9 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
 import { describe, expect, it } from "vitest"
-import { missingSuites, staleReasons } from "./evidence.ts"
+import type { BumpResult } from "./bump.ts"
+import { missingSuites, renderEvidence, staleReasons } from "./evidence.ts"
 import type { SourceStamp } from "./source.ts"
 import { FULL_SUITES, type SuiteName, type SuiteResult, type VerifyResult } from "./verify.ts"
 
@@ -71,5 +75,68 @@ describe("missingSuites", () => {
 			"e2e-mcp",
 		])
 		expect(missingSuites(group("candidate", ...FULL_SUITES.map((s) => result(s))))).toEqual([])
+	})
+})
+
+function patchEvidence(opts: { target?: boolean; leftover?: ".rej" | ".missing.patch" } = {}): {
+	outDir: string
+	repoRoot: string
+} {
+	const repoRoot = mkdtempSync(join(tmpdir(), "evidence-repo-"))
+	const outDir = mkdtempSync(join(tmpdir(), "evidence-out-"))
+	const written = "patches/@earendil-works__pi-coding-agent@1.6.0.patch"
+	if (opts.target !== false) {
+		mkdirSync(dirname(join(repoRoot, written)), { recursive: true })
+		writeFileSync(join(repoRoot, written), "target patch\n")
+	}
+	const workDir = join(outDir, "rebase", "@earendil-works__pi-coding-agent")
+	mkdirSync(workDir, { recursive: true })
+	if (opts.leftover) writeFileSync(join(workDir, `dist-a.js${opts.leftover}`), "unresolved\n")
+	const bump: BumpResult = {
+		baseline: "1.3.0",
+		target: "1.6.0",
+		packageJson: {},
+		patches: [
+			{
+				pkg: "@earendil-works/pi-coding-agent",
+				from: "1.3.0",
+				to: "1.6.0",
+				files: [],
+				written,
+				conflicts: 1,
+				workDir,
+			},
+		],
+		clean: false,
+	}
+	writeFileSync(join(outDir, "bump.json"), JSON.stringify(bump))
+	return { outDir, repoRoot }
+}
+
+describe("patch rebase evidence gate", () => {
+	it("fails while conflict rejection files remain", () => {
+		const { outDir, repoRoot } = patchEvidence({ leftover: ".rej" })
+		const { markdown, pass } = renderEvidence(outDir, repoRoot)
+		expect(pass).toBe(false)
+		expect(markdown).toContain("| Patches rebased | ❌ |")
+		expect(markdown).not.toContain("conflicting hunk(s) resolved by hand")
+	})
+
+	it("fails while missing-file patch fragments remain", () => {
+		const { outDir, repoRoot } = patchEvidence({ leftover: ".missing.patch" })
+		expect(renderEvidence(outDir, repoRoot).markdown).toContain("| Patches rebased | ❌ |")
+	})
+
+	it("fails when the recorded target patch is absent", () => {
+		const { outDir, repoRoot } = patchEvidence({ target: false })
+		expect(renderEvidence(outDir, repoRoot).markdown).toContain("| Patches rebased | ❌ |")
+	})
+
+	it("passes when the target exists and no rejection artifacts remain", () => {
+		const { outDir, repoRoot } = patchEvidence()
+		const { markdown, pass } = renderEvidence(outDir, repoRoot)
+		expect(pass).toBe(true)
+		expect(markdown).toContain("| Patches rebased | ✅ |")
+		expect(markdown).toContain("no rejection files remain")
 	})
 })

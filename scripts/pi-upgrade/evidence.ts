@@ -111,6 +111,26 @@ export const MANUAL_CHECKS: ManualCheck[] = [
 	{ area: "ferment / ferment-v2 one short run", why: "long-running orchestration, not in the live matrix" },
 ]
 
+function rejectionFiles(dir: string): string[] {
+	if (!existsSync(dir)) return []
+	return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+		const path = join(dir, entry.name)
+		if (entry.isDirectory()) return rejectionFiles(path)
+		return entry.name.endsWith(".rej") || entry.name.endsWith(".missing.patch") ? [path] : []
+	})
+}
+
+function patchRebaseProblems(bump: BumpResult, repoRoot: string): string[] {
+	return bump.patches.flatMap((p) => {
+		const problems: string[] = []
+		if (!p.written) problems.push(`${p.pkg}: target patch not written`)
+		else if (!existsSync(join(repoRoot, p.written))) problems.push(`${p.pkg}: ${p.written} missing`)
+		if (!existsSync(p.workDir)) problems.push(`${p.pkg}: rebase work dir missing`)
+		else problems.push(...rejectionFiles(p.workDir).map((path) => `${p.pkg}: ${path}`))
+		return problems
+	})
+}
+
 export function renderEvidence(outDir: string, repoRoot: string): { markdown: string; pass: boolean } {
 	const out: string[] = []
 	const bump = readOpt<BumpResult>(join(outDir, "bump.json"))
@@ -133,6 +153,10 @@ export function renderEvidence(outDir: string, repoRoot: string): { markdown: st
 			)
 		: []
 	const behind = ranAnything ? commitsBehindMaster(repoRoot) : 0
+	const rebaseProblems = bump ? patchRebaseProblems(bump, repoRoot) : []
+	const patchesResolved = bump !== null && rebaseProblems.length === 0
+	const rebaseFiles = bump?.patches.reduce((n, p) => n + p.files.length, 0) ?? 0
+	const rebaseConflicts = bump?.patches.reduce((n, p) => n + p.conflicts, 0) ?? 0
 	const gates: [string, boolean | null, string][] = [
 		[
 			"Upstream surface classified",
@@ -146,9 +170,11 @@ export function renderEvidence(outDir: string, repoRoot: string): { markdown: st
 		],
 		[
 			"Patches rebased",
-			bump ? true : null,
+			bump ? patchesResolved : null,
 			bump
-				? `${bump.patches.reduce((n, p) => n + p.files.length, 0)} files; ${bump.patches.reduce((n, p) => n + p.conflicts, 0)} conflicting hunk(s) resolved by hand`
+				? patchesResolved
+					? `${rebaseFiles} files; ${rebaseConflicts} initially conflicting hunk(s); no rejection files remain`
+					: `${rebaseFiles} files; unresolved: ${rebaseProblems.slice(0, 3).join(", ")}${rebaseProblems.length > 3 ? ", …" : ""}`
 				: "not run",
 		],
 		[
@@ -238,7 +264,9 @@ export function renderEvidence(outDir: string, repoRoot: string): { markdown: st
 		)
 		if (hand.length > 0) {
 			out.push("")
-			out.push(`Hand-resolved: ${hand.join(", ")} — decisions in \`patches/CHANGELOG.md\`.`)
+			out.push(
+				`${patchesResolved ? "Hand-resolved" : "Requires hand-resolution"}: ${hand.join(", ")} — decisions in \`patches/CHANGELOG.md\`.`,
+			)
 		}
 		out.push("")
 	}
@@ -258,7 +286,7 @@ export function renderEvidence(outDir: string, repoRoot: string): { markdown: st
 	}
 
 	if (live) {
-		out.push(renderLive(live).replace(/^### /m, "### "))
+		out.push(renderLive(live))
 		out.push("")
 	}
 

@@ -9,7 +9,7 @@
  * session resume), all. Output: <out>/live.json and <out>/live.md.
  */
 import { execFileSync } from "node:child_process"
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
@@ -27,7 +27,7 @@ export interface LiveReport {
 	startedAt: string
 	finishedAt?: string
 	model: string
-	release: { binary: string; version: string }
+	release: { binary: string; version: string; archiveSha256?: string }
 	candidate: { binary: string; version: string }
 	/** The checkout the run was started from; absent in older reports. */
 	source?: SourceStamp
@@ -37,23 +37,32 @@ export interface LiveReport {
 	gate?: { pass: boolean; reasons: string[] }
 }
 
-/** Downloads a release binary (`latest` or a tag like `v1.37.5`) into the cache dir. */
-export function resolveRelease(spec: string, cacheDir: string): string {
-	if (existsSync(spec)) return resolve(spec)
-	const tag = spec === "latest" ? "latest" : spec.startsWith("v") ? spec : `v${spec}`
+function latestReleaseTag(): string {
+	const body = execFileSync(
+		"curl",
+		["-fsSL", "-H", "Accept: application/vnd.github+json", `https://api.github.com/repos/${REPO}/releases/latest`],
+		{ encoding: "utf8" },
+	)
+	const parsed = JSON.parse(body) as { tag_name?: unknown }
+	if (typeof parsed.tag_name !== "string" || !parsed.tag_name) throw new Error("latest release has no tag_name")
+	return parsed.tag_name
+}
+
+/** Downloads a release binary and records its archive digest; remote releases are cached by tag. */
+export function resolveRelease(spec: string, cacheDir: string): { binary: string; archiveSha256?: string } {
+	if (existsSync(spec)) return { binary: resolve(spec) }
+	const tag = spec === "latest" ? latestReleaseTag() : spec.startsWith("v") ? spec : `v${spec}`
 	const dir = join(cacheDir, `release-${tag}`)
 	const bin = join(dir, "bin", "kimchi")
-	if (existsSync(bin)) return bin
-	mkdirSync(dir, { recursive: true })
-	const url =
-		tag === "latest"
-			? `https://github.com/${REPO}/releases/latest/download/kimchi_linux_amd64.tar.gz`
-			: `https://github.com/${REPO}/releases/download/${tag}/kimchi_linux_amd64.tar.gz`
 	const tgz = join(dir, "kimchi.tar.gz")
-	execFileSync("curl", ["-fsSL", "-o", tgz, url], { stdio: "inherit" })
-	execFileSync("tar", ["-xzf", tgz, "-C", dir], { stdio: "inherit" })
+	mkdirSync(dir, { recursive: true })
+	const url = `https://github.com/${REPO}/releases/download/${tag}/kimchi_linux_amd64.tar.gz`
+	if (!existsSync(bin) || !existsSync(tgz)) {
+		execFileSync("curl", ["-fsSL", "-o", tgz, url], { stdio: "inherit" })
+		execFileSync("tar", ["-xzf", tgz, "-C", dir], { stdio: "inherit" })
+	}
 	if (!existsSync(bin)) throw new Error(`release archive ${url} did not contain bin/kimchi`)
-	return bin
+	return { binary: bin, archiveSha256: createHash("sha256").update(readFileSync(tgz)).digest("hex") }
 }
 
 function binaryVersion(bin: string): string {
@@ -128,7 +137,7 @@ async function main(): Promise<void> {
 			: {
 					startedAt: new Date().toISOString(),
 					model: values.model,
-					release: { binary: release, version: binaryVersion(release) },
+					release: { ...release, version: binaryVersion(release.binary) },
 					candidate: { binary: candidate, version: binaryVersion(candidate) },
 					source: stampSource(process.cwd()),
 				}
@@ -142,14 +151,14 @@ async function main(): Promise<void> {
 		if (step === "probe" || step === "all") {
 			const rEnv = createLiveEnv(join(outDir, "probe", "release"), installed, { ticketSecret })
 			const cEnv = createLiveEnv(join(outDir, "probe", "candidate"), installed, { ticketSecret })
-			const r = await probeMatrix(release, rEnv)
+			const r = await probeMatrix(release.binary, rEnv)
 			const c = await probeMatrix(candidate, cEnv)
 			report.probe = { release: r, candidate: c, comparison: compareProbes(r, c) }
 			save()
 		}
 		if (step === "ab" || step === "all") {
 			const { runs, verdicts } = await runAb({
-				release,
+				release: release.binary,
 				candidate,
 				outDir,
 				installed,
@@ -171,7 +180,7 @@ async function main(): Promise<void> {
 		}
 		if (step === "continuity" || step === "all") {
 			report.continuity = await runContinuity({
-				release,
+				release: release.binary,
 				candidate,
 				outDir,
 				installed,

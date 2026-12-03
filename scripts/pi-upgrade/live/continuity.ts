@@ -32,7 +32,16 @@ export interface ContinuityCheck {
 }
 
 export interface ConfigSnapshot {
-	[file: string]: { sha: string; content: string } | null
+	[file: string]: { sha: string; keys: Record<string, string> } | null
+}
+
+export interface ConfigDiff {
+	file: string
+	beforeSha?: string | null
+	afterSha?: string | null
+	addedKeys?: string[]
+	removedKeys?: string[]
+	changedKeys?: string[]
 }
 
 export interface ContinuityResult {
@@ -40,7 +49,7 @@ export interface ContinuityResult {
 	checks: ContinuityCheck[]
 	sessionFile: string | null
 	builds: string[]
-	configDiff: { file: string; before: string | null; after: string | null }[]
+	configDiff: ConfigDiff[]
 	steps: { step: string; exitCode: number | null; durationMs: number; usage: { input: number; output: number } }[]
 }
 
@@ -52,28 +61,68 @@ const CONFIG_FILES = [
 	".config/kimchi/harness/models.json",
 ]
 
-function snapshot(env: LiveEnv): ConfigSnapshot {
-	const out: ConfigSnapshot = {}
-	for (const rel of CONFIG_FILES) {
-		const p = join(env.home, rel)
-		if (!existsSync(p)) {
-			out[rel] = null
-			continue
+function fingerprintKeys(value: unknown, prefix = "", out: Record<string, string> = {}): Record<string, string> {
+	const entries =
+		value !== null && typeof value === "object"
+			? Array.isArray(value)
+				? value.map((item, index) => [String(index), item] as const)
+				: Object.entries(value)
+			: []
+	if (entries.length > 0) {
+		// Non-empty containers get a structural marker, but no hash: their leaves name the real changes.
+		if (prefix) out[prefix] = ""
+		for (const [key, item] of entries) {
+			const path = Array.isArray(value) ? `${prefix}[${key}]` : prefix ? `${prefix}.${key}` : key
+			fingerprintKeys(item, path, out)
 		}
-		let content = readFileSync(p, "utf8")
-		// Never copy credentials into the evidence; their presence and hash are enough.
-		if (rel.endsWith("auth.json")) content = "<redacted>"
-		out[rel] = { sha: createHash("sha256").update(readFileSync(p)).digest("hex").slice(0, 16), content }
+	} else if (prefix) {
+		out[prefix] = createHash("sha256")
+			.update(JSON.stringify(value) ?? String(value))
+			.digest("hex")
+			.slice(0, 16)
 	}
 	return out
 }
 
-function diffSnapshots(before: ConfigSnapshot, after: ConfigSnapshot): ContinuityResult["configDiff"] {
-	return CONFIG_FILES.filter((f) => before[f]?.sha !== after[f]?.sha).map((file) => ({
-		file,
-		before: before[file]?.content ?? null,
-		after: after[file]?.content ?? null,
-	}))
+export function snapshot(home: string): ConfigSnapshot {
+	const out: ConfigSnapshot = {}
+	for (const rel of CONFIG_FILES) {
+		const p = join(home, rel)
+		if (!existsSync(p)) {
+			out[rel] = null
+			continue
+		}
+		const bytes = readFileSync(p)
+		let keys: Record<string, string>
+		try {
+			keys = fingerprintKeys(JSON.parse(bytes.toString("utf8")))
+		} catch {
+			keys = { "<invalid-json>": "" }
+		}
+		out[rel] = { sha: createHash("sha256").update(bytes).digest("hex").slice(0, 16), keys }
+	}
+	return out
+}
+
+export function diffSnapshots(before: ConfigSnapshot, after: ConfigSnapshot): ContinuityResult["configDiff"] {
+	return CONFIG_FILES.filter((f) => before[f]?.sha !== after[f]?.sha).map((file) => {
+		const oldKeys = before[file]?.keys ?? {}
+		const newKeys = after[file]?.keys ?? {}
+		return {
+			file,
+			beforeSha: before[file]?.sha ?? null,
+			afterSha: after[file]?.sha ?? null,
+			addedKeys: Object.keys(newKeys)
+				.filter((key) => !(key in oldKeys))
+				.sort(),
+			removedKeys: Object.keys(oldKeys)
+				.filter((key) => !(key in newKeys))
+				.sort(),
+			changedKeys: Object.keys(newKeys)
+				.filter((key) => key in oldKeys && newKeys[key] !== oldKeys[key])
+				.sort(),
+		}
+	})
 }
 
 function read(env: LiveEnv, rel: string): string {
@@ -100,7 +149,7 @@ export async function runContinuity(opts: {
 		checks.push({ step, name, pass, gating, detail })
 
 	// ── Step 1: released build starts the session ─────────────────────────────
-	const s0 = snapshot(env)
+	const s0 = snapshot(env.home)
 	const r1 = await runPrint(
 		opts.release,
 		env,
@@ -114,7 +163,7 @@ export async function runContinuity(opts: {
 	writeFileSync(join(root, "step1.stdout.txt"), r1.stdout + r1.stderr)
 	const files1 = sessionFiles(env)
 	const sessionFile = files1.at(-1) ?? null
-	const s1 = snapshot(env)
+	const s1 = snapshot(env.home)
 	add("release-start", "release run exits 0", r1.exitCode === 0, `exit ${r1.exitCode}`)
 	add("release-start", "release wrote exactly one session file", files1.length === 1, `${files1.length} files`)
 	if (!sessionFile) {
@@ -145,7 +194,7 @@ export async function runContinuity(opts: {
 	)
 	writeFileSync(join(root, "step2.stdout.txt"), r2.stdout + r2.stderr)
 	const files2 = sessionFiles(env)
-	const s2 = snapshot(env)
+	const s2 = snapshot(env.home)
 	const d2 = digestSession(sessionFile, lines1)
 	const dAll = digestSession(sessionFile)
 	steps.push({ step: "candidate-resume", exitCode: r2.exitCode, durationMs: r2.durationMs, usage: d2.usage })
@@ -191,7 +240,8 @@ export async function runContinuity(opts: {
 		d2.assistantErrors.length === 0,
 		d2.assistantErrors.join(" | "),
 	)
-	const settings = s2[".config/kimchi/harness/settings.json"]?.content ?? ""
+	const settingsPath = join(env.home, ".config/kimchi/harness/settings.json")
+	const settings = existsSync(settingsPath) ? readFileSync(settingsPath, "utf8") : ""
 	add("candidate-resume", "built-in MCP stays disabled (-builtin:mcp)", settings.includes("-builtin:mcp"))
 
 	// The same session in the candidate's interactive TUI: renders the release-written
