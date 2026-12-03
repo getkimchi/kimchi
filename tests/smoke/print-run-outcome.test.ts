@@ -162,15 +162,15 @@ function denyWriteThenScript(final: FakeResponseScript, times = 1): FakeResponse
 	]
 }
 
-function createTodosThenScript(final: FakeResponseScript): FakeResponseScript[] {
+function todosThenScript(final: FakeResponseScript): FakeResponseScript[] {
 	return [
 		{
 			toolCalls: [
 				{
-					id: "call_create_todos",
+					id: "call_todos",
 					type: "function",
 					function: {
-						name: "create_todos",
+						name: "todos",
 						arguments: JSON.stringify({ todos: [{ content: "Verify the answer", status: "pending" }] }),
 					},
 				},
@@ -195,7 +195,7 @@ function prepareAbortAfterPartialAnswer(workDir: string, homeDir: string): void 
 		`export default function abortAfterPartialAnswer(pi) {
   let todosCreated = false
   pi.on("tool_result", (event) => {
-    if (event.toolName === "create_todos") todosCreated = true
+    if (event.toolName === "todos") todosCreated = true
   })
   pi.on("message_update", (_event, ctx) => {
     if (todosCreated) ctx.abort()
@@ -404,7 +404,7 @@ describe("non-interactive run outcome guard (compiled binary)", () => {
 		async (mode, modeArgs) => {
 			const { result } = await runKimchi({
 				args: ["--print", ...modeArgs, ...MODEL_ARGS, "track work and answer"],
-				responses: createTodosThenScript({ stream: ["ANSWER AFTER TODO STATE"] }),
+				responses: todosThenScript({ stream: ["ANSWER AFTER TODO STATE"] }),
 			})
 
 			expect(result.timedOut, result.failure).toBe(false)
@@ -427,13 +427,13 @@ describe("non-interactive run outcome guard (compiled binary)", () => {
 			const tempRoot = mkdtempSync(join(tmpdir(), "kimchi-print-clear-resume-"))
 			const fake = await startFakeOpenAiServer({
 				responses: [
-					...createTodosThenScript({ stream: ["PENDING STATE ANSWER"] }),
+					...todosThenScript({ stream: ["PENDING STATE ANSWER"] }),
 					{
 						toolCalls: [
 							{
-								id: "call_clear_todos",
+								id: "call_todos_clear",
 								type: "function",
-								function: { name: "clear_todos", arguments: "{}" },
+								function: { name: "todos", arguments: JSON.stringify({ todos: [] }) },
 							},
 						],
 					},
@@ -598,7 +598,7 @@ describe("non-interactive run outcome guard (compiled binary)", () => {
 		const fact = "RECALL DURING ACTIVE TURN"
 		const { result, requests } = await runKimchi({
 			args: ["--print", ...MODEL_ARGS, "use memory while answering"],
-			responses: createTodosThenScript({ stream: ["ANSWER WITH ACTIVE RECALL"] }),
+			responses: todosThenScript({ stream: ["ANSWER WITH ACTIVE RECALL"] }),
 			prepare: prepareRecallProbe("immediate", fact),
 		})
 
@@ -638,7 +638,7 @@ describe("non-interactive run outcome guard (compiled binary)", () => {
 		it.each(PRINT_MODES)(`${scenario.name} after todo changes exits 1 in %s mode`, TIMEOUT, async (mode, modeArgs) => {
 			const { result } = await runKimchi({
 				args: ["--print", ...modeArgs, ...MODEL_ARGS, "track work and answer"],
-				responses: createTodosThenScript(scenario.response),
+				responses: todosThenScript(scenario.response),
 			})
 
 			expect(result.timedOut, result.failure).toBe(false)
@@ -656,7 +656,7 @@ describe("non-interactive run outcome guard (compiled binary)", () => {
 	it.each(PRINT_MODES)("aborted answer after todo changes exits 1 in %s mode", TIMEOUT, async (mode, modeArgs) => {
 		const { result } = await runKimchi({
 			args: ["--print", ...modeArgs, ...MODEL_ARGS, "track work and answer"],
-			responses: createTodosThenScript({ stream: ["ABORT DURING ANSWER"] }),
+			responses: todosThenScript({ stream: ["ABORT DURING ANSWER"] }),
 			prepare: prepareAbortAfterPartialAnswer,
 		})
 
