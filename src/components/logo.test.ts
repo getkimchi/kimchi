@@ -18,9 +18,7 @@ vi.mock("../utils.js", () => ({
 }))
 
 const { LogoHeader } = await import("./logo.js")
-const { buildCompactLogoLines, buildLogoLines, buildRemoteLabelLines, CLOUD_ART, REMOTE_ICON } = await import(
-	"./logo-art.js"
-)
+const { buildCompactLogoLines, buildLogoLines } = await import("./logo-art.js")
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape stripping in test assertions
 const ANSI_ESCAPE = /\x1b\[[\d;]*m/g
@@ -300,7 +298,6 @@ describe("LogoHeader", () => {
 
 		expect(text).toContain("v1.0.0-test · /sandbox")
 		expect(text).toContain("REMOTE · storefront-redesign")
-		expect(text).toContain(CLOUD_ART[1])
 		expect(text).not.toContain("template: team-frontend")
 		expect(text).not.toContain("workspace-improvements")
 		expect(text).toContain("Using this workspace:")
@@ -312,77 +309,26 @@ describe("LogoHeader", () => {
 		expect(text).not.toContain("Connected to Remote Workspace")
 	})
 
-	describe("cloud icon next to the REMOTE label", () => {
-		const remote = () =>
-			setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
-		const rowsOf = (width: number) => new LogoHeader(createMockTheme()).render(width).map(stripAnsi)
-
-		it("draws a three-row cloud with REMOTE on its middle row, to the right of the cloud", () => {
-			remote()
-			const rows = rowsOf(140)
-			const cloudRows = CLOUD_ART.map((art) => rows.findIndex((row) => row.includes(art.trim())))
-			expect(cloudRows.every((index) => index >= 0)).toBe(true)
-			// consecutive rows, and REMOTE shares the middle one: vertically centred on the cloud
-			expect(cloudRows[1]).toBe(cloudRows[0] + 1)
-			expect(cloudRows[2]).toBe(cloudRows[1] + 1)
-			const remoteRow = rows.findIndex((row) => row.includes("REMOTE · storefront-redesign"))
-			expect(remoteRow).toBe(cloudRows[1])
-			expect(rows[remoteRow]).toMatch(/▄███████▄ {2}REMOTE · storefront-redesign/)
-		})
-
-		it("lines the three cloud rows up in the rendered header", () => {
-			remote()
-			const rows = rowsOf(140)
-			// Each art row's first drawn character sits at (row start + its own indent), so the cloud is
-			// aligned exactly when the row-start column is the same for all three rows.
-			const startColumn = (art: string) => {
-				const row = rows.find((r) => r.includes(art.trim())) ?? ""
-				return row.indexOf(art.trim()) - (art.length - art.trimStart().length)
-			}
-			const columns = new Set(CLOUD_ART.map(startColumn))
-			expect(columns.size).toBe(1)
-		})
-
-		it("has equal-width rows, so each centred line stays aligned", () => {
-			const lines = buildRemoteLabelLines("REMOTE · storefront-redesign", "")
-			expect(lines).toHaveLength(CLOUD_ART.length)
-			const widths = new Set(lines.map((line) => visibleWidth(line)))
-			expect(widths.size).toBe(1)
-		})
-
-		it("falls back to the small one-column glyph when there is no room for the block cloud", () => {
-			const lines = buildRemoteLabelLines("REMOTE · storefront-redesign", "", 20)
-			expect(lines).toHaveLength(1)
-			expect(stripAnsi(lines[0] ?? "")).toBe(`${REMOTE_ICON} REMOTE · storefront-redesign`)
-			expect(visibleWidth(REMOTE_ICON)).toBe(1)
-			expect(REMOTE_ICON).not.toBe("\u2601\uFE0F")
-		})
-
-		it("keeps every header line within the width, wide or narrow", () => {
-			remote()
-			for (const width of [140, 120, 100, 80, 60, 45]) {
-				for (const line of new LogoHeader(createMockTheme()).render(width)) {
-					expect(visibleWidth(line)).toBeLessThanOrEqual(width)
-				}
-			}
-		})
-
-		it("appears only on the remote header, never the local one", () => {
-			const text = rowsOf(140).join("\n")
+	it("has no cloud next to the REMOTE label, only the plain text line", () => {
+		setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+		for (const width of [140, 120, 80, 60, 45]) {
+			const text = new LogoHeader(createMockTheme()).render(width).map(stripAnsi).join("\n")
 			expect(text).not.toContain("☁")
-			expect(text).not.toContain(CLOUD_ART[1])
-		})
+			expect(text).not.toMatch(/[▄▀█]{5,}\s+REMOTE/)
+		}
+		const rows = new LogoHeader(createMockTheme()).render(140).map(stripAnsi)
+		expect(rows.find((row) => row.includes("REMOTE · storefront-redesign"))).toMatch(
+			/│\s+REMOTE · storefront-redesign\s+│/,
+		)
+	})
 
-		it("also shows when the session started in the workspace home folder", () => {
-			setRemoteWorkspacePresentation({
-				workspaceName: "storefront-redesign",
-				templateName: "team-frontend",
-				startsInHome: true,
-			})
-			const text = rowsOf(140).join("\n")
-			expect(text).toContain("REMOTE · storefront-redesign")
-			expect(text).toContain(CLOUD_ART[1])
-		})
+	it("keeps every Remote header line within the width, wide or narrow", () => {
+		setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+		for (const width of [140, 120, 100, 80, 60, 45]) {
+			for (const line of new LogoHeader(createMockTheme()).render(width)) {
+				expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+			}
+		}
 	})
 
 	it("does not add the cloud antenna anywhere to the logo, including remote", () => {
