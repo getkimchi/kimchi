@@ -43,6 +43,27 @@ export function getEnvironmentApiKey(): string | undefined {
 	return startupApiKey || process.env.KIMCHI_API_KEY || undefined
 }
 
+/**
+ * Forget the API key captured into this process at startup — the value taken
+ * from `--api-key`/`KIMCHI_API_KEY` by captureApiKeyFromEnvironment().
+ *
+ * This is local, in-process detachment only:
+ * - It does not delete the saved login from config.json (see clearApiKey
+ *   for that) and does not persist the captured key anywhere.
+ * - It does not centrally revoke the key on any server: the key may be
+ *   user-managed and shared across devices, and there is no authorized
+ *   revocation API for it.
+ * - The user's parent shell environment is not modified — the environment
+ *   variable was already stripped from this process at capture time.
+ *
+ * A later process restart (or fresh capture) with an explicitly supplied key
+ * intentionally authenticates again; explicit re-authentication is a user
+ * action, not something logout is expected to prevent.
+ */
+export function forgetRuntimeApiKey(): void {
+	startupApiKey = undefined
+}
+
 export type ApiKeySource = "environment" | "config"
 
 export function getApiKeySource(): ApiKeySource {

@@ -25,6 +25,14 @@ export type SessionTurnTarget = {
 	 */
 	skillCommands: ReadonlyMap<string, AcpSkillInfo>
 	/**
+	 * Rejects through the credential-stale auth-required error when a
+	 * credential mutation completed after this session was stamped (e.g. a
+	 * logout whose refresh sweep failed). Handlers that submit model work must
+	 * invoke it synchronously immediately before submission: it performs no
+	 * awaits, so no re-validation gap can open between the check and the work.
+	 */
+	assertCredentialsFresh: () => void
+	/**
 	 * Called after a steer whose text was rewritten by a command expansion
 	 * (e.g. `/skill:<name>`) was successfully queued. Registers the
 	 * original→rewritten pair so the queue echo and cancel-drain paths can

@@ -15,8 +15,39 @@ import {
 } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
+import type { OAuthCredentials } from "@earendil-works/pi-ai/oauth"
 import { lock } from "proper-lockfile"
 import { isKimchiProvider, KIMCHI_PROVIDER_ID } from "./kimchi-provider.js"
+
+/**
+ * Fixed, secret-free error for an auth.json document that is not a JSON
+ * object: a parse failure (truncated/garbage content) or a null, array,
+ * string, number, or boolean top-level value. Malformed stores must fail
+ * closed — spreading such a primitive (`{ ...null }`) would silently produce
+ * an empty store and mask the corruption behind a successful write.
+ */
+export const AUTH_STORE_MALFORMED_MESSAGE = "Kimchi auth store is malformed"
+
+/**
+ * Parse auth.json and validate it is a non-null, non-array object before any
+ * enumeration or spread. Shared by every auth read/write path in this module
+ * so malformed primitives can never fan out into credentials or survive a
+ * rewrite as a silent empty store. Throws a fixed
+ * `Kimchi auth store is malformed` Error (no file content, paths, or raw
+ * parse text) and never mutates the file.
+ */
+function readAuthStoreOrThrow(authPath: string): Record<string, unknown> {
+	let parsed: unknown
+	try {
+		parsed = JSON.parse(readFileSync(authPath, "utf-8"))
+	} catch {
+		throw new Error(AUTH_STORE_MALFORMED_MESSAGE)
+	}
+	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+		throw new Error(AUTH_STORE_MALFORMED_MESSAGE)
+	}
+	return parsed as Record<string, unknown>
+}
 
 /**
  * chmod only when the mode is wrong. An unconditional chmod bumps auth.json's
@@ -72,6 +103,42 @@ function isExpectedCanonical(current: unknown, expected: Record<string, unknown>
 }
 
 /**
+ * Collect the distinct saved Kimchi OAuth credentials in auth.json for
+ * best-effort refresh-token revocation at logout.
+ *
+ * Read-only: reuses the auth-file reader/lock conventions and the Kimchi
+ * fan-out provider matching used by clearPiAuth/syncPiAuth, but never clears
+ * or rewrites the file. Returns only OAuth records with a non-empty string
+ * `refresh`; API-key records and non-Kimchi providers are excluded. Fan-out
+ * entries share one refresh token, so they are deduplicated by that
+ * in-memory string and the first full credential is retained so its
+ * regional/token-flow extras stay available. Returned token material is
+ * never logged, hashed, or persisted by this function.
+ */
+export async function collectDistinctKimchiOAuthCredentials(authPath: string): Promise<OAuthCredentials[]> {
+	if (!existsSync(authPath)) return []
+	const release = await lock(authPath, { realpath: false, retries: 10 })
+	try {
+		const credentials = readAuthStoreOrThrow(authPath)
+		const collected: OAuthCredentials[] = []
+		const seenRefreshTokens = new Set<string>()
+		for (const [providerId, credential] of Object.entries(credentials)) {
+			if (!isKimchiProvider(providerId)) continue
+			if (typeof credential !== "object" || credential === null) continue
+			if ((credential as { type?: unknown }).type !== "oauth") continue
+			const refresh = (credential as { refresh?: unknown }).refresh
+			if (typeof refresh !== "string" || refresh.trim() === "") continue
+			if (seenRefreshTokens.has(refresh)) continue
+			seenRefreshTokens.add(refresh)
+			collected.push(credential as OAuthCredentials)
+		}
+		return collected
+	} finally {
+		await release()
+	}
+}
+
+/**
  * Fan an OAuth credential out to every Kimchi-managed provider in models.json
  * (kimchi-dev + kimchi-dev/* sub-providers), mirroring how syncPiAuth fans out
  * API keys: sub-providers resolve auth per provider id, so each needs an
@@ -103,7 +170,7 @@ export async function syncOAuthCredentialToKimchiProviders(
 	const release = await lock(authPath, { realpath: false, retries: 10 })
 	try {
 		const authExists = existsSync(authPath)
-		const credentials = authExists ? (JSON.parse(readFileSync(authPath, "utf-8")) as Record<string, unknown>) : {}
+		const credentials = authExists ? readAuthStoreOrThrow(authPath) : {}
 		// Guarded callers (auth status) pass the post-refresh canonical snapshot
 		// they expect to still own the store. Inside this same critical section,
 		// a missing or different canonical means a newer login or a logout owns
@@ -149,7 +216,7 @@ export async function syncPiAuth(authPath: string, modelsPath: string, apiKey: s
 		const authExists = existsSync(authPath)
 		if (!apiKey && !authExists) return
 
-		const credentials = authExists ? (JSON.parse(readFileSync(authPath, "utf-8")) as Record<string, unknown>) : {}
+		const credentials = authExists ? readAuthStoreOrThrow(authPath) : {}
 		const nextCredentials = { ...credentials }
 		for (const providerId of Object.keys(nextCredentials)) {
 			if (isKimchiProvider(providerId)) delete nextCredentials[providerId]

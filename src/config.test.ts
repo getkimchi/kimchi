@@ -4,6 +4,7 @@ import { dirname, join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
 	buildSkillPathOptions,
+	captureApiKeyFromEnvironment,
 	checkConfigFilePermissions,
 	clearApiKey,
 	ensureBuiltinCodemodeDisabled,
@@ -11,9 +12,11 @@ import {
 	ensureHideThinkingBlockDefault,
 	ensureQuietStartupDefault,
 	firstRunSettingsDefaults,
+	forgetRuntimeApiKey,
 	getApiKeyMismatchWarning,
 	getApiKeySource,
 	getConfiguredLegacyMcpKeys,
+	getEnvironmentApiKey,
 	loadConfig,
 	MAX_LANGUAGE_SETTING_LENGTH,
 	normalizeLanguageSetting,
@@ -1358,6 +1361,101 @@ describe("clearApiKey", () => {
 
 	it("is a no-op when the file does not exist", () => {
 		expect(() => clearApiKey(join(tempDir, "missing.json"))).not.toThrow()
+	})
+})
+
+describe("forgetRuntimeApiKey", () => {
+	let tempDir: string
+	let configPath: string
+
+	// startupApiKey is module-level state shared with every other test in this
+	// file: a key left captured would leak into unrelated loadConfig/telemetry
+	// assertions. Forget it before and after every case so a failing cleanup in
+	// one test cannot pollute the next.
+	beforeEach(() => {
+		forgetRuntimeApiKey()
+		tempDir = mkdtempSync(join(tmpdir(), "kimchi-test-"))
+		configPath = join(tempDir, "config.json")
+	})
+
+	afterEach(() => {
+		forgetRuntimeApiKey()
+		// Set directly (not via vi.stubEnv) in some cases below; capture
+		// normally strips it, but a failing mid-test assertion would leave it
+		// behind for unrelated tests.
+		delete process.env.KIMCHI_API_KEY
+		rmSync(tempDir, { recursive: true, force: true })
+	})
+
+	it("forgets a startup-captured environment key without deleting the saved login", () => {
+		writeFileSync(configPath, JSON.stringify({ apiKey: "saved-key", region: "us" }))
+		process.env.KIMCHI_API_KEY = "startup-key"
+		expect(captureApiKeyFromEnvironment()).toBe("startup-key")
+		expect(getEnvironmentApiKey()).toBe("startup-key")
+		expect(getApiKeySource()).toBe("environment")
+		expect(loadConfig({ configPath }).apiKey).toBe("startup-key")
+
+		forgetRuntimeApiKey()
+
+		expect(getEnvironmentApiKey()).toBeUndefined()
+		expect(getApiKeySource()).toBe("config")
+		// The captured key must not win over later config resolution: the
+		// saved login takes over again.
+		expect(loadConfig({ configPath }).apiKey).toBe("saved-key")
+		// Detach-only semantics: the config file still holds its apiKey (and
+		// every other field) — deleting it is clearApiKey's job, not this one.
+		expect(readApiKeyFromConfigFile(configPath)).toBe("saved-key")
+		const raw = JSON.parse(readFileSync(configPath, "utf-8"))
+		expect(raw.apiKey).toBe("saved-key")
+		expect(raw.region).toBe("us")
+	})
+
+	it("leaves the parent shell environment untouched", () => {
+		process.env.KIMCHI_API_KEY = "startup-key"
+		expect(captureApiKeyFromEnvironment()).toBe("startup-key")
+		// Capture strips the variable from this process; forgetting must not
+		// introduce any new environment state (no re-export, no other vars).
+		expect(process.env.KIMCHI_API_KEY).toBeUndefined()
+
+		forgetRuntimeApiKey()
+
+		expect(process.env.KIMCHI_API_KEY).toBeUndefined()
+		expect(getEnvironmentApiKey()).toBeUndefined()
+	})
+
+	it("does not let the captured key win over later config resolution", () => {
+		writeFileSync(configPath, JSON.stringify({ apiKey: "saved-key" }))
+		process.env.KIMCHI_API_KEY = "startup-key"
+		captureApiKeyFromEnvironment()
+		forgetRuntimeApiKey()
+
+		const cfg = loadConfig({ configPath })
+		expect(cfg.apiKey).toBe("saved-key")
+		expect(getApiKeyMismatchWarning("saved-key")).toBeUndefined()
+		expect(readTelemetryConfig(configPath).headers.Authorization).toBe("Bearer saved-key")
+	})
+
+	it("intentionally reauthenticates when a key is supplied again after forgetting", () => {
+		process.env.KIMCHI_API_KEY = "first-key"
+		expect(captureApiKeyFromEnvironment()).toBe("first-key")
+		forgetRuntimeApiKey()
+		expect(getEnvironmentApiKey()).toBeUndefined()
+
+		// Restart-with-explicit-key semantics: a later explicit --api-key /
+		// KIMCHI_API_KEY run must be able to authenticate again.
+		process.env.KIMCHI_API_KEY = "second-key"
+		expect(captureApiKeyFromEnvironment()).toBe("second-key")
+		expect(getEnvironmentApiKey()).toBe("second-key")
+		expect(getApiKeySource()).toBe("environment")
+	})
+
+	it("is a safe no-op when nothing was captured", () => {
+		writeFileSync(configPath, JSON.stringify({ apiKey: "saved-key" }))
+		expect(getEnvironmentApiKey()).toBeUndefined()
+		forgetRuntimeApiKey()
+		expect(getEnvironmentApiKey()).toBeUndefined()
+		expect(getApiKeySource()).toBe("config")
+		expect(loadConfig({ configPath }).apiKey).toBe("saved-key")
 	})
 })
 

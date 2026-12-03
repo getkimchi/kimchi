@@ -1,8 +1,14 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import {
+	AUTH_STORE_MALFORMED_MESSAGE,
+	clearPiAuth,
+	collectDistinctKimchiOAuthCredentials,
+	syncOAuthCredentialToKimchiProviders,
+} from "./pi-auth.js"
 
 /**
  * Regression tests for the "Auth-storage lock-free reads" hunk in
@@ -55,6 +61,216 @@ async function createRegistry(authPath: string, modelsPath: string): Promise<Mod
 }
 
 const PARTIAL = '{ "kimchi-dev": { "type": "api_key", "key": "sto'
+
+function seedOAuthDir(credentials: Record<string, unknown>): { authPath: string; before: string } {
+	const dir = mkdtempSync(join(tmpdir(), "kimchi-pi-auth-collect-"))
+	tempDirs.push(dir)
+	const authPath = join(dir, "auth.json")
+	const before = `${JSON.stringify(credentials, null, 2)}\n`
+	writeFileSync(authPath, before, { mode: 0o600 })
+	return { authPath, before }
+}
+
+/** Seed a raw (possibly malformed) auth.json document and return its path
+ * plus the exact bytes, so tests can assert the file is preserved. */
+function seedRawAuthDir(content: string): { authPath: string; content: string } {
+	const dir = mkdtempSync(join(tmpdir(), "kimchi-pi-auth-malformed-"))
+	tempDirs.push(dir)
+	const authPath = join(dir, "auth.json")
+	writeFileSync(authPath, content, { mode: 0o600 })
+	return { authPath, content }
+}
+
+/** Malformed top-level store shapes: parse failures and every non-object
+ * JSON primitive. All tokens/keys below are fake test data. */
+const MALFORMED_STORE_CONTENTS: Array<[string, string]> = [
+	["null document", "null"],
+	["array document", '[{ "kimchi-dev": { "type": "oauth" } }]'],
+	["string document", '"not an auth store"'],
+	["number document", "42"],
+	["boolean document", "false"],
+	["truncated JSON", '{ "kimchi-dev": { "type": "oauth", "key": "sto'],
+]
+
+describe("collectDistinctKimchiOAuthCredentials (logout revocation input)", () => {
+	// All tokens below are fake test data; never real credentials.
+
+	it("deduplicates fan-out entries that share one refresh token, retaining the first full credential", async () => {
+		const first = {
+			type: "oauth",
+			access: "fake-access-token-first",
+			refresh: "fake-refresh-token-shared",
+			expires: 1893456000000,
+			region: "eu",
+			tokenUrl: "https://example.eu.auth0.com/oauth/token",
+			clientId: "fake-client-id",
+			useIdToken: false,
+		}
+		const { authPath, before } = seedOAuthDir({
+			"kimchi-dev": first,
+			"kimchi-dev/anthropic": { ...first, access: "fake-access-token-second" },
+			"kimchi-experimental": { ...first, access: "fake-access-token-third" },
+		})
+
+		const collected = await collectDistinctKimchiOAuthCredentials(authPath)
+
+		expect(collected).toHaveLength(1)
+		// The first fan-out entry is retained so its regional/token-flow extras stay available.
+		expect(collected[0]).toEqual(first)
+		// Read-only: the file is untouched.
+		expect(readFileSync(authPath, "utf-8")).toBe(before)
+	})
+
+	it("keeps multiple genuinely distinct refresh credentials distinct", async () => {
+		const a = {
+			type: "oauth",
+			access: "fake-access-token-a",
+			refresh: "fake-refresh-token-a",
+			expires: 1893456000000,
+			region: "us",
+			tokenUrl: "https://example.us.auth0.com/oauth/token",
+			clientId: "fake-client-id",
+		}
+		const b = {
+			type: "oauth",
+			access: "fake-access-token-b",
+			refresh: "fake-refresh-token-b",
+			expires: 1893456000001,
+			region: "eu",
+			tokenUrl: "https://example.eu.auth0.com/oauth/token",
+			clientId: "fake-client-id",
+		}
+		const { authPath } = seedOAuthDir({
+			"kimchi-dev": a,
+			"kimchi-dev/anthropic": b,
+		})
+
+		const collected = await collectDistinctKimchiOAuthCredentials(authPath)
+
+		expect(collected).toEqual([a, b])
+	})
+
+	it("excludes API-key-only and empty/no-refresh OAuth records while leaving them untouched", async () => {
+		const noToken = {
+			type: "oauth",
+			access: "fake-access-token",
+			refresh: "",
+			expires: 1893456000000,
+		}
+		const whitespaceOnly = {
+			type: "oauth",
+			access: "fake-access-token",
+			refresh: "   ",
+			expires: 1893456000000,
+		}
+		const { authPath, before } = seedOAuthDir({
+			"kimchi-dev": { type: "api_key", key: "fake-api-key" },
+			"kimchi-dev/anthropic": noToken,
+			"kimchi-experimental": whitespaceOnly,
+		})
+
+		await expect(collectDistinctKimchiOAuthCredentials(authPath)).resolves.toEqual([])
+		expect(readFileSync(authPath, "utf-8")).toBe(before)
+	})
+
+	it("excludes non-Kimchi providers (including the ChatGPT codex block) and preserves them", async () => {
+		const kimchi = {
+			type: "oauth",
+			access: "fake-access-token-kimchi",
+			refresh: "fake-refresh-token-kimchi",
+			expires: 1893456000000,
+		}
+		const codex = {
+			type: "oauth",
+			access: "fake-access-token-codex",
+			refresh: "fake-refresh-token-codex",
+			expires: 1893456000000,
+		}
+		const { authPath, before } = seedOAuthDir({
+			github: { type: "api_key", key: "fake-github-key" },
+			"openai-codex": codex,
+			"kimchi-dev/openai-codex": codex,
+			"kimchi-dev": kimchi,
+		})
+
+		const collected = await collectDistinctKimchiOAuthCredentials(authPath)
+
+		expect(collected).toEqual([kimchi])
+		expect(readFileSync(authPath, "utf-8")).toBe(before)
+	})
+
+	it("resolves empty for a missing auth.json without creating one", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "kimchi-pi-auth-collect-missing-"))
+		tempDirs.push(dir)
+		await expect(collectDistinctKimchiOAuthCredentials(join(dir, "auth.json"))).resolves.toEqual([])
+		expect(existsSync(join(dir, "auth.json"))).toBe(false)
+	})
+})
+
+describe("malformed auth store shapes fail closed (no primitive spreading)", () => {
+	it.each(
+		MALFORMED_STORE_CONTENTS,
+	)("the collector rejects a %s before enumeration and preserves the file", async (_description, content) => {
+		const { authPath } = seedRawAuthDir(content)
+
+		await expect(collectDistinctKimchiOAuthCredentials(authPath)).rejects.toThrow(AUTH_STORE_MALFORMED_MESSAGE)
+		// No mutation before a valid read: the malformed bytes survive.
+		expect(readFileSync(authPath, "utf-8")).toBe(content)
+	})
+
+	it.each(
+		MALFORMED_STORE_CONTENTS,
+	)("clearPiAuth rejects a %s instead of silently rewriting it to {}", async (_description, content) => {
+		const { authPath } = seedRawAuthDir(content)
+
+		// Previously `{ ...null }` (and the other primitives) spread to an
+		// empty store and the malformed file was replaced by a valid rewrite.
+		await expect(clearPiAuth(authPath)).rejects.toThrow(AUTH_STORE_MALFORMED_MESSAGE)
+		expect(readFileSync(authPath, "utf-8")).toBe(content)
+	})
+
+	it.each(
+		MALFORMED_STORE_CONTENTS,
+	)("syncOAuthCredentialToKimchiProviders rejects a %s without writing", async (_description, content) => {
+		const { authPath } = seedRawAuthDir(content)
+		const modelsPath = join(dirname(authPath), "models.json")
+		writeFileSync(
+			modelsPath,
+			JSON.stringify({
+				providers: {
+					"kimchi-dev": {
+						baseUrl: "https://example.invalid/openai/v1",
+						api: "openai-completions",
+						models: [],
+					},
+				},
+			}),
+		)
+
+		await expect(
+			syncOAuthCredentialToKimchiProviders(authPath, modelsPath, {
+				type: "oauth",
+				access: "fake-access",
+				refresh: "fake-refresh",
+				expires: 1893456000000,
+			}),
+		).rejects.toThrow(AUTH_STORE_MALFORMED_MESSAGE)
+		expect(readFileSync(authPath, "utf-8")).toBe(content)
+	})
+
+	it("valid stores keep their behavior: clearPiAuth still clears Kimchi entries and preserves non-Kimchi ones", async () => {
+		const { authPath } = seedOAuthDir({
+			"kimchi-dev": { type: "oauth", access: "fake-access", refresh: "fake-refresh", expires: 1893456000000 },
+			"kimchi-dev/anthropic": { type: "api_key", key: "fake-key" },
+			anthropic: { type: "api_key", key: "fake-keep-key" },
+		})
+
+		await expect(clearPiAuth(authPath)).resolves.toBeUndefined()
+
+		const after = JSON.parse(readFileSync(authPath, "utf-8")) as Record<string, unknown>
+		expect(Object.keys(after)).toEqual(["anthropic"])
+	})
+})
 
 describe("AuthStorage reads after external auth.json mutation (pi patch regression)", () => {
 	it("resolves the stored credential after another process rewrites auth.json", async () => {
