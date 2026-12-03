@@ -19,6 +19,7 @@ import { registerAgents } from "../agents/personas/agent-types.js"
 import { DEFAULT_CONFIG } from "../permissions/constants.js"
 import { registerPermissionPolicySource } from "../permissions/policy-source-registry.js"
 import { reviewWorktreeScratchDir } from "../review-runner/index.js"
+import type { ReviewFindingPriority } from "../review-submit/store.js"
 import { parseReviewTargetArgs } from "../review-targets/parser.js"
 import { resolveReviewTarget } from "../review-targets/resolve.js"
 import type { ExplicitReviewRequest, ResolvedReviewTarget } from "../review-targets/types.js"
@@ -199,7 +200,7 @@ function panelFinding(description: string, suggestion = "Add the missing guard a
 		description,
 		explanation: `Static inspection of the pinned value.ts change supports this finding: ${description}`,
 		suggestion,
-		priority: "P2" as const,
+		priority: "P2" as ReviewFindingPriority,
 		type: "bug" as const,
 	}
 }
@@ -243,9 +244,15 @@ function candidatesFromContext(context: TranscriptContext): CandidateFinding[] {
 	return [...candidates.values()]
 }
 
+type ReconciliationSuite = {
+	status: "full" | "partial" | "not_run"
+	note: string
+	relevant_failures?: boolean
+}
+
 function reconciliationArguments(
 	candidates: CandidateFinding[],
-	suite = { status: "not_run", note: "No relevant test command was needed in this fixture." },
+	suite: ReconciliationSuite = { status: "not_run", note: "No relevant test command was needed in this fixture." },
 	resolvedEnvironmentGaps?: string[],
 ) {
 	return {
@@ -261,6 +268,12 @@ function reconciliationArguments(
 			priority: candidate.priority,
 			type: candidate.type,
 			candidate_ids: [candidate.id],
+			triage: {
+				origin: "introduced",
+				origin_evidence: "The pinned base does not contain the changed code path.",
+				trigger: "normal_use",
+				trigger_note: "An ordinary caller reaches this on every affected operation.",
+			},
 		})),
 		decisions: candidates.map((candidate) => ({
 			candidate_id: candidate.id,
@@ -269,6 +282,8 @@ function reconciliationArguments(
 			reason: "The scripted orchestrator checked this candidate and retained it independently.",
 		})),
 		threads: [],
+		pre_existing: [] as Array<{ title: string; path: string; note: string }>,
+		edge_cases_considered: [] as string[],
 		orchestration: {
 			summary: "The orchestrator checked setup notes, findings, environment gaps, and available test evidence.",
 			reviewed: "Examined the changed parser and execution paths, then ran typechecking and focused regression tests.",
@@ -298,7 +313,7 @@ function setupNotes(staticReview = false, failed = false) {
 interface Automation {
 	failedSetup?: boolean
 	beforeFinal?: (call: ScriptCall, candidates: CandidateFinding[]) => ScriptTurn | undefined
-	suite?: { status: string; note: string }
+	suite?: ReconciliationSuite
 }
 
 function nextOrchestratorStep(call: ScriptCall, automation: Automation = {}): ScriptTurn {
@@ -618,6 +633,71 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			expect(messages).toContain("diff.patch")
 			expect(messages).toContain("offset and limit")
 		}
+	})
+
+	it("publishes a mixed triage submission with enforced findings and summary sections", async () => {
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: (_call, candidates) => {
+					const output = reconciliationArguments(candidates)
+					const finding = (id: string) => {
+						const value = output.findings.find((entry) => entry.candidate_ids[0] === id)
+						if (!value) throw new Error(`Missing scripted candidate ${id}.`)
+						return value
+					}
+					finding("standards-1").priority = "P1"
+					finding("standards-1").triage = {
+						origin: "introduced",
+						origin_evidence: "The pinned base lacks the changed branch.",
+						trigger: "contrived",
+						trigger_note: "Only an artificial cancellation sequence reaches this path.",
+					}
+					finding("operational-1").triage = {
+						origin: "pre_existing",
+						origin_evidence: "The pinned base contains the same incorrect branch.",
+						trigger: "normal_use",
+						trigger_note: "An ordinary operator reaches this during each affected run.",
+					}
+					finding("adversarial-1").priority = "P1"
+					finding("adversarial-1").triage = {
+						origin: "pre_existing",
+						origin_evidence: "The pinned base contains the same security-sensitive branch.",
+						trigger: "normal_use",
+						trigger_note: "Every normal invocation reaches the existing failure.",
+					}
+					output.pre_existing = [
+						{ title: "Existing parser limit", path: "legacy.ts", note: "Legacy oversized records can be rejected." },
+					]
+					output.edge_cases_considered = ["A synthetic double cancellation was checked and not raised."]
+					return { toolCalls: [{ name: "submit_reconciliation", arguments: output }] }
+				},
+			})
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target()))
+
+		expect(result.state.reconciliation.status).toBe("reconciled")
+		expect(result.findings.map((finding) => [finding.derived_from, finding.priority])).toEqual([
+			[["adversarial-1"], "P1"],
+			[["spec-1"], "P2"],
+			[["standards-1"], "P3"],
+		])
+		expect(result.findings[0].explanation.startsWith("Pre-existing: ")).toBe(true)
+		expect(result.findings[2].explanation).toContain("Trigger: contrived")
+		expect(result.summary.body.startsWith("Verdict: Blocking issues found\n")).toBe(true)
+		expect(result.summary.coverage).toMatchObject({
+			candidate_count: 4,
+			final_finding_count: 3,
+			findings_by_priority: { P0: 0, P1: 1, P2: 1, P3: 1, P4: 0 },
+		})
+		expect(result.summary.body).not.toContain('["operational-1"]')
+		expect(result.summary.body).toContain("Pre-existing issues:\n- Existing parser limit — legacy.ts —")
+		expect(result.summary.body).toContain("- Scripted review finding — value.ts:2 —")
+		expect(result.summary.body).toContain("Base check: The pinned base contains the same incorrect branch.")
+		expect(result.summary.body.split("Edge cases considered: ")).toHaveLength(2)
+		expect(result.summary.body).toContain("A synthetic double cancellation was checked and not raised.")
+		for (const finding of result.findings) expect(finding).not.toHaveProperty("triage")
 	})
 
 	it("tells the orchestrator and lenses when dependency installation is allowed", async () => {

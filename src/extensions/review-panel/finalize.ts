@@ -40,6 +40,7 @@ import { sameFilesystemPath } from "./paths.js"
 import {
 	parseSemanticReconciliation,
 	ReconciliationInvocationError,
+	reconciliationSummaryTriage,
 	type ValidatedReconciliation,
 	validateSemanticReconciliation,
 } from "./reconciliation.js"
@@ -322,6 +323,20 @@ function boundSummaryBody(prefix: string, footer?: string): string {
 	return `${utf8Prefix(retained, footerBudget)}${SUMMARY_TRUNCATION_NOTICE}`
 }
 
+function triageSummaryParts(store: ReviewPanelStateStore): string[] {
+	const reconciliation = store.state.reconciliation
+	const triage = reconciliationSummaryTriage(
+		reconciliation.status === "reconciled" ? reconciliation.semantic : undefined,
+	)
+	const parts: string[] = []
+	if (triage.preExisting.length > 0) {
+		parts.push("Pre-existing issues:")
+		for (const item of triage.preExisting) parts.push(`- ${item.title} — ${item.path} — ${item.note}`)
+	}
+	if (triage.edgeCases.length > 0) parts.push(`Edge cases considered: ${triage.edgeCases.join("; ")}`)
+	return parts
+}
+
 async function summaryBody(
 	store: ReviewPanelStateStore,
 	finalFindings: readonly ReviewFindingRecord[],
@@ -352,7 +367,12 @@ async function summaryBody(
 		coverage,
 	})
 	if (!setup || !orchestration) {
-		return boundSummaryBody(replaceReviewPaths([`Verdict: ${verdict.text}`, base].join("\n"), presentationPaths))
+		return boundSummaryBody(
+			replaceReviewPaths(
+				[`Verdict: ${verdict.text}`, base, ...triageSummaryParts(store)].join("\n"),
+				presentationPaths,
+			),
+		)
 	}
 	const parts = [`Verdict: ${verdict.text}`]
 	const semanticOrchestration = store.state.reconciliation.semantic?.orchestration
@@ -363,6 +383,7 @@ async function summaryBody(
 	if (store.state.reconciliation.status === "reconciled" && semanticOrchestration?.summary) {
 		parts.push(`Orchestrator: ${semanticOrchestration.summary}`)
 	}
+	parts.push(...triageSummaryParts(store))
 	if (!orchestration.execute) {
 		parts.push(
 			"Static read-only review: no code was run. Execution was unavailable by design; per-lens execution gaps are not expected.",
@@ -557,11 +578,16 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 	) {
 		try {
 			const cached = store.state.reconciliation.semantic
-			validated = await validateSemanticReconciliation(cached, candidates, {
-				writer: "final",
-				contextDir,
-				outputDir,
-			})
+			validated = await validateSemanticReconciliation(
+				cached,
+				candidates,
+				{
+					writer: "final",
+					contextDir,
+					outputDir,
+				},
+				{ allowLegacyMissingTriage: true },
+			)
 			replyBatch = await prepareReplyBatch(outputDir, cached.threads, presentationPaths)
 		} catch (error) {
 			validated = undefined

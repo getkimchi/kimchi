@@ -2,6 +2,7 @@ import {
 	DEFAULT_WRITER_LIMIT,
 	normalizeFindingInput,
 	REPLY_LIMIT,
+	type ReviewFindingPriority,
 	type ReviewFindingRecord,
 	type ReviewSubmitContext,
 	validateReviewFindingInput,
@@ -9,9 +10,12 @@ import {
 } from "../review-submit/store.js"
 import { buildReconciledCheckpoint, orderedCandidates, serializeFinalFindings } from "./output.js"
 import {
+	RECONCILIATION_TRIAGE_LIMITS,
 	REVIEW_RECONCILIATION_VERSION,
 	type ReconciliationDecision,
 	type ReconciliationFinding,
+	type ReconciliationFindingTriage,
+	type ReconciliationPreExisting,
 	type ReconciliationThread,
 	type ReviewPanelCandidate,
 	type SemanticReconciliation,
@@ -59,6 +63,83 @@ function requireKeys(value: Record<string, unknown>, keys: readonly string[], la
 	}
 }
 
+function boundedLine(value: unknown, label: string, maxBytes: number): string {
+	const text = requireString(value, label).trim()
+	if (!text || /[\r\n]/.test(text)) throw new Error(`${label} must be one non-empty line without NUL.`)
+	if (Buffer.byteLength(text, "utf8") > maxBytes) throw new Error(`${label} exceeds ${maxBytes} UTF-8 bytes.`)
+	return text
+}
+
+function parseTriage(value: unknown, label: string): ReconciliationFindingTriage {
+	const raw = requireObject(value, label)
+	requireKeys(raw, ["origin", "origin_evidence", "trigger", "trigger_note"], label)
+	if (raw.origin !== "introduced" && raw.origin !== "pre_existing" && raw.origin !== "unknown") {
+		throw new Error(`${label}.origin is unsupported.`)
+	}
+	if (raw.trigger !== "normal_use" && raw.trigger !== "attacker_controlled" && raw.trigger !== "contrived") {
+		throw new Error(`${label}.trigger is unsupported.`)
+	}
+	return {
+		origin: raw.origin,
+		origin_evidence: boundedLine(
+			raw.origin_evidence,
+			`${label}.origin_evidence`,
+			RECONCILIATION_TRIAGE_LIMITS.originEvidenceBytes,
+		),
+		trigger: raw.trigger,
+		trigger_note: boundedLine(raw.trigger_note, `${label}.trigger_note`, RECONCILIATION_TRIAGE_LIMITS.triggerNoteBytes),
+	}
+}
+
+const TRIAGE_REQUIRED_PRIORITIES = new Set<ReviewFindingPriority>(["P0", "P1", "P2"])
+const PRE_EXISTING_SUMMARY_PRIORITIES = new Set<ReviewFindingPriority>(["P2", "P3", "P4"])
+
+function triageExplanation(finding: ResolvedReconciliationFinding): string {
+	const triage = finding.triage
+	if (!triage) return finding.explanation
+	const prefix =
+		triage.origin === "pre_existing" && !finding.explanation.startsWith("Pre-existing: ") ? "Pre-existing: " : ""
+	const origin = triage.origin === "pre_existing" ? "pre-existing" : triage.origin
+	const trigger = triage.trigger === "attacker_controlled" ? "attacker-controlled" : triage.trigger.replaceAll("_", " ")
+	return `${prefix}${finding.explanation}\nOrigin: ${origin} — ${triage.origin_evidence}\nTrigger: ${trigger} — ${triage.trigger_note}`
+}
+
+function compactSummaryNote(value: string): string {
+	const singleLine = value.replace(/\s*\r?\n\s*/g, " ").trim()
+	const characters = [...singleLine]
+	return characters.length <= RECONCILIATION_TRIAGE_LIMITS.summaryTextBytes
+		? singleLine
+		: `${characters.slice(0, RECONCILIATION_TRIAGE_LIMITS.summaryTextBytes - 1).join("")}…`
+}
+
+export interface ReconciliationSummaryTriage {
+	preExisting: ReconciliationPreExisting[]
+	edgeCases: string[]
+}
+
+/** Derive body-only public sections without extending review-summary/v1. */
+export function reconciliationSummaryTriage(semantic: SemanticReconciliation | undefined): ReconciliationSummaryTriage {
+	const preExisting = new Map<string, ReconciliationPreExisting>()
+	const add = (item: ReconciliationPreExisting) => {
+		const key = JSON.stringify([item.title, item.path])
+		if (!preExisting.has(key)) preExisting.set(key, item)
+	}
+	for (const item of semantic?.pre_existing ?? []) add(item)
+	for (const finding of semantic?.findings ?? []) {
+		if (finding.triage?.origin !== "pre_existing" || !PRE_EXISTING_SUMMARY_PRIORITIES.has(finding.priority)) continue
+		add({
+			title: finding.title,
+			path: `${finding.path ?? ""}:${finding.line ?? ""}`,
+			note: compactSummaryNote(`${finding.description ?? ""} Base check: ${finding.triage.origin_evidence}`),
+		})
+	}
+	return {
+		// The optional input arrays are bounded; automatic entries retain every moved finding.
+		preExisting: [...preExisting.values()],
+		edgeCases: [...new Set(semantic?.edge_cases_considered ?? [])].slice(0, RECONCILIATION_TRIAGE_LIMITS.summaryItems),
+	}
+}
+
 export function parseSemanticReconciliation(responseText: string): unknown {
 	// One complete Markdown fence is transport formatting. Explanatory prose,
 	// additional fences, or a second JSON value still select the deterministic fallback.
@@ -78,15 +159,52 @@ export async function validateSemanticReconciliation(
 	value: unknown,
 	candidates: readonly ReviewPanelCandidate[],
 	context: ReviewSubmitContext,
+	options: { allowLegacyMissingTriage?: boolean } = {},
 ): Promise<ValidatedReconciliation> {
 	const root = requireObject(value, "Reconciliation")
-	requireKeys(root, ["schema_version", "findings", "decisions", "threads", "orchestration"], "Reconciliation")
+	requireKeys(
+		root,
+		["schema_version", "findings", "decisions", "threads", "pre_existing", "edge_cases_considered", "orchestration"],
+		"Reconciliation",
+	)
 	if (root.schema_version !== REVIEW_RECONCILIATION_VERSION) {
 		throw new Error(`Reconciliation must use ${REVIEW_RECONCILIATION_VERSION}.`)
 	}
 	const rawFindings = requireArray(root.findings, "Reconciliation findings")
 	const rawDecisions = requireArray(root.decisions, "Reconciliation decisions")
 	const rawThreads = requireArray(root.threads, "Reconciliation threads")
+	const rawPreExisting = requireArray(root.pre_existing ?? [], "Reconciliation pre_existing")
+	if (rawPreExisting.length > RECONCILIATION_TRIAGE_LIMITS.summaryItems) {
+		throw new Error(`Reconciliation pre_existing exceeds ${RECONCILIATION_TRIAGE_LIMITS.summaryItems} items.`)
+	}
+	const preExisting = rawPreExisting.map((value, index) => {
+		const raw = requireObject(value, `Reconciliation pre_existing[${index}]`)
+		requireKeys(raw, ["title", "path", "note"], `Reconciliation pre_existing[${index}]`)
+		return {
+			title: boundedLine(
+				raw.title,
+				`Reconciliation pre_existing[${index}].title`,
+				RECONCILIATION_TRIAGE_LIMITS.summaryTextBytes,
+			),
+			path: boundedLine(
+				raw.path,
+				`Reconciliation pre_existing[${index}].path`,
+				RECONCILIATION_TRIAGE_LIMITS.summaryPathBytes,
+			),
+			note: boundedLine(
+				raw.note,
+				`Reconciliation pre_existing[${index}].note`,
+				RECONCILIATION_TRIAGE_LIMITS.summaryTextBytes,
+			),
+		}
+	})
+	const rawEdgeCases = requireArray(root.edge_cases_considered ?? [], "Reconciliation edge_cases_considered")
+	if (rawEdgeCases.length > RECONCILIATION_TRIAGE_LIMITS.summaryItems) {
+		throw new Error(`Reconciliation edge_cases_considered exceeds ${RECONCILIATION_TRIAGE_LIMITS.summaryItems} items.`)
+	}
+	const edgeCases = rawEdgeCases.map((value, index) =>
+		boundedLine(value, `Reconciliation edge_cases_considered[${index}]`, RECONCILIATION_TRIAGE_LIMITS.summaryTextBytes),
+	)
 	if (rawFindings.length > DEFAULT_WRITER_LIMIT) throw new Error("Reconciliation exceeds the 50-finding limit.")
 	if (rawDecisions.length !== candidates.length) {
 		throw new Error(`Reconciliation must account for all ${candidates.length} candidates exactly once.`)
@@ -192,6 +310,7 @@ export async function validateSemanticReconciliation(
 				"type",
 				"candidate_ids",
 				"correction_reason",
+				"triage",
 			],
 			`findings[${index}]`,
 		)
@@ -218,6 +337,7 @@ export async function validateSemanticReconciliation(
 			}
 			return candidate
 		})
+		const triage = raw.triage === undefined ? undefined : parseTriage(raw.triage, `findings[${index}].triage`)
 		const correctionReason =
 			raw.correction_reason === undefined
 				? undefined
@@ -247,11 +367,17 @@ export async function validateSemanticReconciliation(
 		}
 		const invalid = await validateReviewFindingInput(input, context)
 		if (invalid) throw new Error(`Finding ${id} failed field or anchor validation: ${invalid.message}`)
+		if (!triage && TRIAGE_REQUIRED_PRIORITIES.has(input.priority) && !options.allowLegacyMissingTriage) {
+			throw new Error(
+				`Finding ${id} at ${input.priority} requires triage with origin, origin_evidence, trigger, and trigger_note; correct the submission and retry.`,
+			)
+		}
 		const finding: ResolvedReconciliationFinding = {
 			id,
 			...normalizeFindingInput(input),
 			candidate_ids: candidateIds,
 			...(correctionReason === undefined ? {} : { correction_reason: correctionReason }),
+			...(triage === undefined ? {} : { triage }),
 		}
 		const correctedFields = BODY_FIELDS.filter((field) => finding[field] !== copySource.finding[field])
 		if (candidateIds.length === 1 && correctedFields.length > 0 && correctionReason === undefined) {
@@ -345,11 +471,47 @@ export async function validateSemanticReconciliation(
 		findings: semanticFindings,
 		decisions: [...decisions.values()],
 		threads,
+		...(root.pre_existing === undefined ? {} : { pre_existing: preExisting }),
+		...(root.edge_cases_considered === undefined ? {} : { edge_cases_considered: edgeCases }),
 		...(orchestration ? { orchestration } : {}),
 	}
-	const packed = buildReconciledCheckpoint(groups)
+	const publishedGroups: typeof groups = []
+	for (const group of groups) {
+		const triage = group.finding.triage
+		if (triage?.origin === "pre_existing" && PRE_EXISTING_SUMMARY_PRIORITIES.has(group.finding.priority)) {
+			continue
+		}
+		if (!triage) {
+			publishedGroups.push(group)
+			continue
+		}
+		const finding = {
+			...group.finding,
+			priority:
+				triage.trigger === "contrived" && TRIAGE_REQUIRED_PRIORITIES.has(group.finding.priority)
+					? ("P3" as const)
+					: group.finding.priority,
+			explanation: triageExplanation(group.finding),
+		}
+		const invalid = await validateReviewFindingInput(
+			{
+				path: finding.path,
+				line: finding.line,
+				title: finding.title,
+				description: finding.description,
+				explanation: finding.explanation,
+				suggestion: finding.suggestion,
+				priority: finding.priority,
+				type: finding.type,
+			},
+			context,
+		)
+		if (invalid) throw new Error(`Finding ${finding.id} triage presentation failed validation: ${invalid.message}`)
+		publishedGroups.push({ candidates: group.candidates, finding })
+	}
+	const packed = buildReconciledCheckpoint(publishedGroups)
 	const findings = packed.records
-	if (findings.length !== groups.length) {
+	if (findings.length !== publishedGroups.length) {
 		throw new Error("Reconciled findings exceed the shared 1 MiB output limit.")
 	}
 	// Serialize once here as a size/schema guard; the coordinator performs the

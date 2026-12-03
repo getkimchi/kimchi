@@ -279,7 +279,11 @@ describe("review prompts", () => {
 		const pacing = "Pace heavy background checks using the resource figures above"
 
 		expect(executing).toContain(pacing)
+		expect(executing).toContain("git show <base>:<path>")
 		expect(staticReview).not.toContain(pacing)
+		expect(staticReview).not.toContain("git show <base>:<path>")
+		expect(staticReview).toContain("read-only base-revision follow-up")
+		expect(staticReview).not.toContain("probe in your own worktree")
 		expect(staticReview).not.toContain("Never call a failure pre-existing without observing that same failure on base")
 	})
 

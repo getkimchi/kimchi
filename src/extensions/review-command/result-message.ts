@@ -197,6 +197,8 @@ interface DisplayEnvironmentGap {
 interface ReviewSummaryPresentation {
 	prose: string[]
 	gaps: DisplayEnvironmentGap[]
+	preExisting: string[]
+	edgeCasesConsidered?: string
 	relevantTests?: string
 }
 
@@ -229,11 +231,30 @@ function mergeEnvironmentGap(gaps: Map<string, DisplayEnvironmentGap>, input: Di
 function presentReviewSummary(body: string | undefined): ReviewSummaryPresentation {
 	const prose: string[] = []
 	const gaps = new Map<string, DisplayEnvironmentGap>()
+	const preExisting: string[] = []
+	let edgeCasesConsidered: string | undefined
 	let relevantTests: string | undefined
 	let readingGapBullets = false
+	let readingPreExisting = false
 	for (const line of remainderOfReviewSummary(body ?? "").split(/\r?\n/)) {
 		const trimmed = line.trim()
 		if (!trimmed) continue
+		if (trimmed === "Pre-existing issues:") {
+			readingPreExisting = true
+			readingGapBullets = false
+			continue
+		}
+		if (readingPreExisting && /^[•*-]\s+/.test(trimmed)) {
+			preExisting.push(trimmed.replace(/^[•*-]\s+/, ""))
+			continue
+		}
+		readingPreExisting = false
+		const edgeCases = /^Edge cases considered:\s*(.*)$/.exec(trimmed)
+		if (edgeCases?.[1]) {
+			edgeCasesConsidered = edgeCases[1]
+			readingGapBullets = false
+			continue
+		}
 		if (trimmed === "Environment gaps:") {
 			readingGapBullets = true
 			continue
@@ -257,7 +278,13 @@ function presentReviewSummary(body: string | undefined): ReviewSummaryPresentati
 			prose.push(trimmed)
 		}
 	}
-	return { prose, gaps: [...gaps.values()], ...(relevantTests ? { relevantTests } : {}) }
+	return {
+		prose,
+		gaps: [...gaps.values()],
+		preExisting,
+		...(edgeCasesConsidered ? { edgeCasesConsidered } : {}),
+		...(relevantTests ? { relevantTests } : {}),
+	}
 }
 
 function environmentGapSource(gap: DisplayEnvironmentGap): string {
@@ -336,6 +363,14 @@ export function buildReviewResultMarkdown(details: ReviewResultDetails, expanded
 				blocks.push(`   **Fix**\n\n     ${findingMarkdownParagraphs(details, finding.suggestion)}`)
 			}
 		}
+	}
+
+	if (summary.preExisting.length > 0) {
+		blocks.push("### Pre-existing issues")
+		for (const item of summary.preExisting) blocks.push(`- ${markdownText(item)}`)
+	}
+	if (summary.edgeCasesConsidered) {
+		blocks.push(`**Edge cases considered:** ${markdownText(summary.edgeCasesConsidered)}`)
 	}
 
 	if (expanded) {
@@ -649,6 +684,18 @@ function renderResultText(
 				pushProse(findingDisplayText(details, finding.suggestion), { indent: bodyIndent + 2 })
 			}
 		}
+	}
+
+	if (summary.preExisting.length > 0) {
+		blank()
+		push("Pre-existing issues", { style: bold })
+		for (const item of summary.preExisting) {
+			push(`• ${item}`, { continuationIndent: 2, maxLines: 1 })
+		}
+	}
+	if (summary.edgeCasesConsidered) {
+		blank()
+		push(`Edge cases considered: ${summary.edgeCasesConsidered}`, { maxLines: 1, style: dim })
 	}
 
 	if (expanded) {

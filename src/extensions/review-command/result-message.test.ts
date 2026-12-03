@@ -505,6 +505,32 @@ describe("review Markdown structure", () => {
 		expect(markdown).not.toContain("## ✔ Review done")
 	})
 
+	it("shows non-empty triage sections compactly and omits them when absent", () => {
+		const source = details({
+			reviewSummary:
+				"Coverage: complete. All 2 selected lenses submitted; 0 final findings from 1 accepted candidate. Priority counts: none.\nOrchestrator: checked the pinned base and realistic triggers.\nPre-existing issues:\n- Existing parser limit — src/parser.ts:12 — Legacy inputs can be rejected.\nEdge cases considered: Synthetic double cancellation checked; no proportional fix recommended.\nRelevant tests: full. Focused tests passed.",
+			suiteOutcome: { status: "full", note: "Focused tests passed." },
+		})
+		for (const expanded of [false, true]) {
+			const markdown = buildReviewResultMarkdown(source, expanded)
+			expect(markdown).toContain("### Pre-existing issues")
+			expect(markdown).toContain("- Existing parser limit — src/parser.ts:12 — Legacy inputs can be rejected.")
+			expect(markdown).toContain("**Edge cases considered:** Synthetic double cancellation checked")
+			expect(markdown).toContain("**Verdict:** No issues found")
+		}
+		const terminal = stripTerminalSequences(renderReviewResultLines(source, testTheme, 120, false).join("\n"))
+		expect(terminal).toContain("Pre-existing issues")
+		expect(terminal).toContain("• Existing parser limit — src/parser.ts:12 — Legacy inputs can be rejected.")
+		expect(terminal).toContain("Edge cases considered: Synthetic double cancellation checked")
+
+		const without = details()
+		expect(buildReviewResultMarkdown(without, false)).not.toContain("Pre-existing issues")
+		expect(buildReviewResultMarkdown(without, true)).not.toContain("Edge cases considered")
+		expect(stripTerminalSequences(renderReviewResultLines(without, testTheme, 120, true).join("\n"))).not.toContain(
+			"Pre-existing issues",
+		)
+	})
+
 	it("states static execution once in the expanded review account", () => {
 		const source = buildReviewResultMarkdown(details({ staticReview: true }), true)
 		expect(source.split("Static review: no repository code was run.")).toHaveLength(2)

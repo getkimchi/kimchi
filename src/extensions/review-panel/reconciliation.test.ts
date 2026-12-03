@@ -96,7 +96,7 @@ function reconciledFinding(
 	source: ReviewPanelCandidate,
 	overrides: Partial<ReconciliationFinding> = {},
 ): ReconciliationFinding {
-	return {
+	const finding: ReconciliationFinding = {
 		id: `${source.id}-reconciled`,
 		path: source.finding.path,
 		line: source.finding.line,
@@ -109,6 +109,15 @@ function reconciledFinding(
 		candidate_ids: [source.id],
 		...overrides,
 	}
+	if (["P0", "P1", "P2"].includes(finding.priority) && finding.triage === undefined) {
+		finding.triage = {
+			origin: "introduced",
+			origin_evidence: "The pinned base lacks the changed path.",
+			trigger: "normal_use",
+			trigger_note: "Ordinary callers reach this on every affected operation.",
+		}
+	}
+	return finding
 }
 
 function semantic(
@@ -251,6 +260,238 @@ describe("review panel reconciliation and fallback", () => {
 		return ReviewPanelStateStore.create(state, stateOutputDir)
 	}
 
+	function triage(overrides: Partial<NonNullable<ReconciliationFinding["triage"]>> = {}) {
+		return {
+			origin: "introduced" as const,
+			origin_evidence: "The pinned base does not contain this path.",
+			trigger: "normal_use" as const,
+			trigger_note: "An ordinary user reaches this on every affected request.",
+			...overrides,
+		}
+	}
+
+	it("caps a contrived P2 trigger at P3 and records why", async () => {
+		const source = candidate("spec", 1)
+		const output = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({ trigger: "contrived", trigger_note: "Only a synthetic sequence reaches it." }),
+				}),
+			],
+			[source],
+		)
+		const validated = await validateSemanticReconciliation(output, [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings).toHaveLength(1)
+		expect(validated.findings[0].priority).toBe("P3")
+		expect(validated.findings[0].explanation).toContain("Origin: introduced")
+		expect(validated.findings[0].explanation).toContain("Trigger: contrived — Only a synthetic sequence")
+	})
+
+	it("keeps an attacker-controlled P2 finding without capping it", async () => {
+		const source = candidate("spec", 1)
+		const output = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({
+						trigger: "attacker_controlled",
+						trigger_note: "A crafted repository file reaches the parser whenever a contributor opens it.",
+					}),
+				}),
+			],
+			[source],
+		)
+		const validated = await validateSemanticReconciliation(output, [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings[0].priority).toBe("P2")
+		expect(validated.findings[0].explanation).toContain("Trigger: attacker-controlled")
+	})
+
+	it("keeps an unknown-origin P2 finding with the stated base-check limitation", async () => {
+		const source = candidate("spec", 1)
+		const output = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({
+						origin: "unknown",
+						origin_evidence: "The pinned base object is unavailable in this recovered checkout.",
+					}),
+				}),
+			],
+			[source],
+		)
+		const validated = await validateSemanticReconciliation(output, [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings[0].priority).toBe("P2")
+		expect(validated.findings[0].explanation).toContain("Origin: unknown — The pinned base object is unavailable")
+	})
+
+	it("moves pre-existing P2 findings to summary-only sections outside counts and verdict", async () => {
+		const source = candidate("spec", 1)
+		const output = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({ origin: "pre_existing", origin_evidence: "The same branch exists in the pinned base." }),
+				}),
+			],
+			[source],
+		)
+		output.pre_existing = [
+			{ title: "Older parser limit", path: "legacy.ts", note: "Large legacy inputs can still fail." },
+		]
+		output.edge_cases_considered = ["A manually interrupted retry was checked and accepted as a known limit."]
+		const store = await makeStore([source])
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => output,
+		})
+		expect(result.findings).toEqual([])
+		expect(result.summary.coverage).toMatchObject({
+			final_finding_count: 0,
+			findings_by_priority: { P0: 0, P1: 0, P2: 0, P3: 0, P4: 0 },
+		})
+		expect(result.summary.body.startsWith("Verdict: No issues found\n")).toBe(true)
+		expect(result.summary.body).toContain("Pre-existing issues:")
+		expect(result.summary.body).toContain(
+			"- Concrete defect — stack.ts:10 — A concrete defect with an observed consequence.",
+		)
+		expect(result.summary.body).toContain("Base check: The same branch exists in the pinned base.")
+		expect(result.summary.body).toContain("- Older parser limit — legacy.ts — Large legacy inputs can still fail.")
+		expect(result.summary.body).toContain(
+			"Edge cases considered: A manually interrupted retry was checked and accepted as a known limit.",
+		)
+		const published = JSON.parse(readFileSync(result.summaryPath, "utf8")) as Record<string, unknown>
+		expect(published).not.toHaveProperty("pre_existing")
+		expect(published).not.toHaveProperty("edge_cases_considered")
+		expect(Object.keys(published).sort()).toMatchSnapshot("review-summary/v1 keys")
+	})
+
+	it("keeps a pre-existing P1 with the required prefix and unchanged finding keys", async () => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const output = semantic([reconciledFinding(source, { triage: triage({ origin: "pre_existing" }) })], [source])
+		const store = await makeStore([source])
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => output,
+		})
+		expect(result.findings).toHaveLength(1)
+		expect(result.findings[0].priority).toBe("P1")
+		expect(result.findings[0].explanation.startsWith("Pre-existing: ")).toBe(true)
+		expect(result.findings[0].explanation).toContain("Origin: pre-existing")
+		expect(result.summary.body).not.toContain("Pre-existing issues:")
+		expect(result.summary.body).not.toContain("Edge cases considered:")
+		expect(result.findings[0]).not.toHaveProperty("triage")
+		expect(Object.keys(result.findings[0]).sort()).toMatchSnapshot("review-finding/v1 keys")
+	})
+
+	it("rejects missing P2 triage and returns a retryable validation error", async () => {
+		const source = candidate("spec", 1)
+		const missing = reconciledFinding(source)
+		Reflect.deleteProperty(missing, "triage")
+		const invalid = semantic([missing], [source])
+		await expect(
+			validateSemanticReconciliation(invalid, [source], { writer: "final", contextDir, outputDir }),
+		).rejects.toThrow(/P2 requires triage.*retry/)
+
+		let calls = 0
+		const store = await makeStore([source])
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async (validationErrors) => {
+				calls += 1
+				if (calls === 1) return invalid
+				expect(validationErrors).toContain("requires triage")
+				return semantic([reconciledFinding(source)], [source])
+			},
+		})
+		expect(calls).toBe(2)
+		expect(result.state.reconciliation.status).toBe("reconciled")
+	})
+
+	it("accepts older cached P2 records without triage only through the legacy recovery option", async () => {
+		const source = candidate("spec", 1)
+		const legacy = reconciledFinding(source)
+		Reflect.deleteProperty(legacy, "triage")
+		const validated = await validateSemanticReconciliation(
+			semantic([legacy], [source]),
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{ allowLegacyMissingTriage: true },
+		)
+		expect(validated.findings[0].priority).toBe("P2")
+		expect(validated.findings[0].explanation).toBe(source.finding.explanation)
+	})
+
+	it("requires no triage for P3 or P4 findings", async () => {
+		const candidates = [candidate("spec", 1, { priority: "P3" }), candidate("standards", 1, { priority: "P4" })]
+		const findings = candidates.map((source) => reconciledFinding(source))
+		expect(findings.every((finding) => finding.triage === undefined)).toBe(true)
+		const validated = await validateSemanticReconciliation(semantic(findings, candidates), candidates, {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings.map((finding) => finding.priority)).toEqual(["P3", "P4"])
+	})
+
+	it("enforces count and text bounds for triage summary arrays", async () => {
+		const tooManyPreExisting = semantic([], [])
+		tooManyPreExisting.pre_existing = Array.from({ length: 21 }, (_, index) => ({
+			title: `Old issue ${index}`,
+			path: "old.ts",
+			note: "Known limit.",
+		}))
+		await expect(
+			validateSemanticReconciliation(tooManyPreExisting, [], { writer: "final", contextDir, outputDir }),
+		).rejects.toThrow("pre_existing exceeds 20 items")
+
+		const tooManyEdgeCases = semantic([], [])
+		tooManyEdgeCases.edge_cases_considered = Array.from({ length: 21 }, (_, index) => `Checked case ${index}.`)
+		await expect(
+			validateSemanticReconciliation(tooManyEdgeCases, [], { writer: "final", contextDir, outputDir }),
+		).rejects.toThrow("edge_cases_considered exceeds 20 items")
+
+		const longNote = semantic([], [])
+		longNote.pre_existing = [{ title: "Old issue", path: "old.ts", note: "x".repeat(501) }]
+		await expect(
+			validateSemanticReconciliation(longNote, [], { writer: "final", contextDir, outputDir }),
+		).rejects.toThrow("note exceeds 500 UTF-8 bytes")
+	})
+
+	it("enforces origin evidence and trigger note bounds", async () => {
+		const source = candidate("spec", 1)
+		for (const field of ["origin_evidence", "trigger_note"] as const) {
+			const finding = reconciledFinding(source, {
+				triage: triage({ [field]: "x".repeat(field === "origin_evidence" ? 2001 : 1001) }),
+			})
+			await expect(
+				validateSemanticReconciliation(semantic([finding], [source]), [source], {
+					writer: "final",
+					contextDir,
+					outputDir,
+				}),
+			).rejects.toThrow(field)
+		}
+	})
+
 	it("uses Review not completed in summary only when no reviewer finished without findings", async () => {
 		const store = await makeStore([])
 		await store.update((state) => {
@@ -341,7 +582,8 @@ describe("review panel reconciliation and fallback", () => {
 		expect(written[0]).toMatchObject({
 			title: "Failure in <checkout>",
 			description: "Run <scratch>/probe",
-			explanation: "Output in ~/fixture-report",
+			explanation:
+				"Output in ~/fixture-report\nOrigin: introduced — The pinned base lacks the changed path.\nTrigger: normal use — Ordinary callers reach this on every affected operation.",
 			suggestion: "Apply <review>/patch",
 		})
 		expect(result.summary.body).toContain("Reviewed <checkout> and <review>; report in ~/fixture-report.")
@@ -919,6 +1161,7 @@ describe("review panel reconciliation and fallback", () => {
 		expect(validated.semantic.findings[0]).toMatchObject(synthesized)
 		expect(validated.findings[0]).toMatchObject({
 			...synthesized,
+			explanation: expect.stringContaining(synthesized.explanation),
 			path: candidates[0].finding.path,
 			line: candidates[0].finding.line,
 			derived_from: candidates.map((entry) => entry.id),
@@ -978,6 +1221,7 @@ describe("review panel reconciliation and fallback", () => {
 		})
 		expect(validated.findings[0]).toMatchObject({
 			...corrected,
+			explanation: expect.stringContaining(corrected.explanation),
 			path: source.finding.path,
 			line: source.finding.line,
 			derived_from: [source.id],
@@ -1013,7 +1257,7 @@ describe("review panel reconciliation and fallback", () => {
 		})
 		expect(validated.findings[0]).toMatchObject({
 			description: source.finding.description,
-			explanation: source.finding.explanation,
+			explanation: expect.stringContaining(source.finding.explanation),
 			suggestion: source.finding.suggestion,
 			derived_from: [source.id],
 		})
@@ -1046,7 +1290,7 @@ describe("review panel reconciliation and fallback", () => {
 		expect(validated.findings[0]).toMatchObject({
 			title: "Normalized title",
 			description: source.finding.description,
-			explanation: source.finding.explanation,
+			explanation: expect.stringContaining(source.finding.explanation),
 			suggestion: source.finding.suggestion,
 		})
 	})

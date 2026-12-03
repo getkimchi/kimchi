@@ -303,7 +303,11 @@ between findings. Long explanations split only at sentence boundaries outside
 backtick spans. Inline code uses accent text without backticks in the TUI and
 moves complete short spans to the next line when needed; the Markdown mirror
 retains backticks. Semantic category colors and the priority colors are
-independently defined; finding paths remain accent.
+independently defined; finding paths remain accent. Non-empty `Pre-existing
+issues` and `Edge cases considered` sections from the coordinator's summary body
+also appear compactly in collapsed and expanded TUI/Markdown results. They are
+omitted when empty, and pre-existing-only entries do not contribute to finding
+counts or Verdict.
 
 The shared exact coordinator/home path alias replaces `<checkout>`, `<scratch>`,
 `<review>`, and `~` in finding description/explanation/suggestion display and in

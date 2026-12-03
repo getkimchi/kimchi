@@ -15,6 +15,14 @@ export const REVIEW_PANEL_STATE_VERSION = "review-panel/v1"
 export const REVIEW_RECONCILIATION_REQUEST_VERSION = "review-reconciliation-request/v1"
 export const REVIEW_RECONCILIATION_VERSION = "review-reconciliation/v1"
 
+export const RECONCILIATION_TRIAGE_LIMITS = {
+	originEvidenceBytes: 2000,
+	triggerNoteBytes: 1000,
+	summaryItems: 20,
+	summaryPathBytes: 512,
+	summaryTextBytes: 500,
+} as const
+
 export type ReviewLensStatus = "queued" | "running" | "submitted" | "failed" | "cancelled"
 export type ReviewPanelPhase = "setup" | "reviewing" | "reserve" | "reconciling" | "complete"
 
@@ -43,6 +51,19 @@ export interface ReconciliationDecision {
 	reason: string
 }
 
+export interface ReconciliationFindingTriage {
+	origin: "introduced" | "pre_existing" | "unknown"
+	origin_evidence: string
+	trigger: "normal_use" | "attacker_controlled" | "contrived"
+	trigger_note: string
+}
+
+export interface ReconciliationPreExisting {
+	title: string
+	path: string
+	note: string
+}
+
 export interface ReconciliationFinding
 	extends Omit<FindingInput, "derived_from" | "path" | "line" | "description" | "explanation" | "suggestion" | "type"> {
 	id: string
@@ -55,6 +76,8 @@ export interface ReconciliationFinding
 	type?: FindingInput["type"]
 	/** Evidence-based rationale required for retained single-candidate body corrections. */
 	correction_reason?: string
+	/** Required for P0–P2 submissions; optional for lower priorities and legacy cached records. */
+	triage?: ReconciliationFindingTriage
 }
 
 export interface ReconciliationThread {
@@ -73,6 +96,10 @@ export interface SemanticReconciliation {
 	findings: ReconciliationFinding[]
 	decisions: ReconciliationDecision[]
 	threads: ReconciliationThread[]
+	/** Additional base issues excluded from findings and verdict. */
+	pre_existing?: ReconciliationPreExisting[]
+	/** Bounded one-line notes for checked but deliberately unactioned rare cases. */
+	edge_cases_considered?: string[]
 	orchestration?: {
 		summary: string
 		/** Optional 1–2 sentence reader-facing account of areas reviewed and checks executed. */
