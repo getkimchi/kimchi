@@ -10,7 +10,7 @@ const MODELS = [
 ]
 // Exact estimates can shift by tens of tokens with persisted session metadata.
 // Test overflow recovery, not an incidental token count.
-const OVERAGE_PROMPT = /Context is [\d,]+ tokens over small's safe limit \([\d,]+ current vs 95,000 safe\)/
+const OVERAGE_PROMPT = /Context is [\d,]{2,} tokens over small's safe limit \([\d,]{2,} current vs 95,000 safe\)/
 
 function requestModel(body: unknown): string | undefined {
 	return body && typeof body === "object" && "model" in body && typeof body.model === "string" ? body.model : undefined

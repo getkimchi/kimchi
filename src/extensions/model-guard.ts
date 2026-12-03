@@ -185,6 +185,19 @@ export function getImageDataHash(imageData: string): string {
 	return `img_${createHash("sha256").update(imageData).digest("hex")}`
 }
 
+const imageHashCache = new WeakMap<ImageContent, string>()
+
+/** Hash an image block, memoized per ImageContent object. Message arrays keep
+ *  stable block references between context events, so a multi-MB payload is
+ *  hashed once per session rather than on every LLM call. */
+export function getImageDataHashForImage(image: ImageContent): string {
+	const cached = imageHashCache.get(image)
+	if (cached) return cached
+	const hash = getImageDataHash(image.data)
+	imageHashCache.set(image, hash)
+	return hash
+}
+
 /**
  * Returns the latest context messages reference.
  * Used by the /strip-images command to process images.
@@ -392,7 +405,7 @@ function getImageHashes(messages: ContextEvent["messages"]): Set<string> {
 		if (typeof content === "string") continue
 		if (Array.isArray(content)) {
 			for (const block of content) {
-				if (block.type === "image") hashes.add(getImageDataHash((block as ImageContent).data))
+				if (block.type === "image") hashes.add(getImageDataHashForImage(block as ImageContent))
 			}
 		}
 	}
@@ -423,7 +436,7 @@ export function stripImages(messages: ContextEvent["messages"]): ContextEvent["m
 		const stripped = content.map((block) => {
 			if (block.type !== "image") return block
 			const img = block as ImageContent
-			const hash = getImageDataHash(img.data)
+			const hash = getImageDataHashForImage(img)
 			const description = imageDescriptions.get(hash)
 			const text: string = description
 				? `[Image description: ${description}]`

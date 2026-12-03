@@ -30,10 +30,22 @@ export async function withSuppressedModelSelectGuard<T>(fn: () => Promise<T>): P
 /** Recursion guard — true while our own revert is in progress. */
 let isRevertingModel = false
 
+/** Per-session switch generation. A newer model_select in the same session
+ *  supersedes older async recovery; refreshes from other producers (context
+ *  events, compaction, other sessions) do not. */
+const switchGenerations = new Map<string, number>()
+
+function beginSwitch(sessionId: string): number {
+	const generation = (switchGenerations.get(sessionId) ?? 0) + 1
+	switchGenerations.set(sessionId, generation)
+	return generation
+}
+
 /** Resets module state between tests. */
 export function __resetModelSwitchStateForTest(): void {
 	suppressModelSelectGuard = false
 	isRevertingModel = false
+	switchGenerations.clear()
 }
 
 /**
@@ -185,15 +197,19 @@ export default function modelSwitchExtension(
 
 		const previousModel = event.previousModel
 		const sessionId = ctx.sessionManager.getSessionId()
+		const generation = beginSwitch(sessionId)
+		const stale = () => switchGenerations.get(sessionId) !== generation
 		const effectiveTarget = resolveEffectiveModel(event.model, sessionId) ?? event.model
-		const refreshed = await refreshLatestMessagesFromSession(ctx)
+		let refreshed = await refreshLatestMessagesFromSession(ctx)
 		let reverted = false
 
 		const revertToPrevious = async (): Promise<boolean> => {
 			if (reverted) return true
+			if (stale()) return false
 			isRevertingModel = true
 			try {
 				reverted = await pi.setModel(previousModel)
+				if (stale()) return false
 				if (!reverted) {
 					ctx.ui.notify(
 						`Could not restore ${refFromModel(previousModel)}. ${refFromModel(event.model)} remains active; check the model configuration and retry.`,
@@ -206,10 +222,21 @@ export default function modelSwitchExtension(
 			}
 		}
 
+		if (refreshed.status === "superseded" && !stale()) {
+			// A non-switch refresh (context event, compaction, another session)
+			// won the race. Re-read the newest context and validate against it.
+			refreshed = await refreshLatestMessagesFromSession(ctx)
+		}
+		if (refreshed.status === "superseded") {
+			// A newer switch in this session owns the outcome. If a non-switch
+			// refresh is still racing, fall back to the conservative revert.
+			if (stale()) return
+			if (await revertToPrevious()) {
+				ctx.ui.notify("Could not load the latest session context; the previous model remains active.", "error")
+			}
+			return
+		}
 		if (refreshed.status !== "ok") {
-			// A newer switch superseded this one and owns the outcome. Reverting
-			// here could restore a model the newer switch already replaced.
-			if (refreshed.status === "superseded") return
 			if (await revertToPrevious()) {
 				ctx.ui.notify("Could not load the latest session context; the previous model remains active.", "error")
 			}
@@ -220,7 +247,9 @@ export default function modelSwitchExtension(
 			sessionHasImages() && !effectiveTarget.input.includes("image") && previousModel.input.includes("image")
 
 		const switchToValidatedTarget = async (): Promise<boolean> => {
+			if (stale()) return false
 			const ok = await withSuppressedModelSelectGuard(() => pi.setModel(event.model))
+			if (stale()) return false
 			if (!ok) ctx.ui.notify("Could not activate the requested model; the previous model remains active.", "error")
 			return ok
 		}
@@ -239,12 +268,14 @@ export default function modelSwitchExtension(
 			const choice = await ctx.ui.select(`Session contains images but ${event.model.id} does not support vision`, [
 				stripAndSwitch,
 			])
+			if (stale()) return
 			if (choice !== stripAndSwitch) {
 				ctx.ui.notify("Model switch cancelled; the previous model remains active.", "info")
 				return
 			}
 
 			const result = await stripSessionImages(ctx)
+			if (stale()) return
 			if (result.status !== "stripped") {
 				notifyStripSessionImagesResult(ctx, result)
 				ctx.ui.notify("Model switch cancelled; the previous model remains active.", "info")
@@ -279,12 +310,14 @@ export default function modelSwitchExtension(
 				`Context is ${excess.toLocaleString()} tokens over ${event.model.id}'s safe limit (${tokens.toLocaleString()} current vs ${limit.toLocaleString()} safe)`,
 				ctx.mode === "tui" ? [compactAndSwitch, startNewSession] : [compactAndSwitch],
 			)
+			if (stale()) return
 
 			if (choice === compactAndSwitch) {
 				try {
 					await new Promise<void>((resolve, reject) => {
 						ctx.compact({ force: true, onComplete: () => resolve(), onError: reject })
 					})
+					if (stale()) return
 				} catch (error) {
 					console.error("[model-switch] compaction before model switch failed:", error)
 					ctx.ui.notify("Compaction failed; the previous model remains active.", "error")
@@ -292,6 +325,7 @@ export default function modelSwitchExtension(
 				}
 
 				const postCompaction = await refreshLatestMessagesFromSession(ctx, { preserveStripped: true })
+				if (stale()) return
 				if (postCompaction.status !== "ok") {
 					ctx.ui.notify("Could not load the compacted context; the previous model remains active.", "error")
 					return
@@ -313,6 +347,7 @@ export default function modelSwitchExtension(
 			}
 
 			if (choice === startNewSession) {
+				if (stale()) return
 				if (!(await startNewSessionWithModel(ctx.sessionManager, event.model))) {
 					ctx.ui.notify("Could not start a new session; the previous model remains active.", "error")
 				}

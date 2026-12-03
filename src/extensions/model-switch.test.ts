@@ -1119,6 +1119,7 @@ describe("modelSwitchExtension", () => {
 				status: "stripped",
 				modelId: "kimi-k2.6",
 				processedCount: 1,
+				skippedCount: 0,
 				errors: [],
 			})
 		})
@@ -1165,7 +1166,9 @@ describe("modelSwitchExtension", () => {
 			expect(setModel).not.toHaveBeenCalled()
 		})
 
-		it("abandons a superseded switch without reverting the model", async () => {
+		it("validates against the newest context when a non-switch refresh supersedes the read", async () => {
+			__resetModelSwitchStateForTest()
+			__resetImagesDetectedForTest()
 			const { pi, trigger, setModel } = createHarnessWithTrigger()
 			modelSwitchExtension(pi)
 			let resolveFirst!: (entries: SessionEntry[]) => void
@@ -1177,8 +1180,8 @@ describe("modelSwitchExtension", () => {
 							resolveFirst = resolve
 						}),
 				)
-				.mockImplementationOnce(async () => [])
-			const ctx = createContext({})
+				.mockImplementation(async () => [])
+			const ctx = createContext({ tokens: 150_000 })
 			Object.assign(ctx.sessionManager, { getBranch })
 			const pending = trigger(
 				"model_select",
@@ -1191,9 +1194,55 @@ describe("modelSwitchExtension", () => {
 				ctx,
 			)
 			await vi.waitFor(() => expect(getBranch).toHaveBeenCalledOnce())
-			const second = refreshLatestMessagesFromSession(ctx)
+			const otherRefresh = refreshLatestMessagesFromSession(ctx)
 			resolveFirst([])
-			await Promise.all([pending, second])
+			await Promise.all([pending, otherRefresh])
+
+			// The oversized target is rejected and the previous model restored,
+			// rather than silently leaving the invalid switch active.
+			expect(setModel).toHaveBeenCalledWith(expect.objectContaining({ id: "kimi-k2.6" }))
+		})
+
+		it("abandons an older switch when a newer switch starts", async () => {
+			__resetModelSwitchStateForTest()
+			__resetImagesDetectedForTest()
+			const { pi, trigger, setModel } = createHarnessWithTrigger()
+			modelSwitchExtension(pi)
+			let resolveFirst!: (entries: SessionEntry[]) => void
+			const getBranch = vi
+				.fn()
+				.mockImplementationOnce(
+					() =>
+						new Promise<SessionEntry[]>((resolve) => {
+							resolveFirst = resolve
+						}),
+				)
+				.mockImplementation(async () => [])
+			const ctx = createContext({ tokens: 10_000 })
+			Object.assign(ctx.sessionManager, { getBranch })
+			const first = trigger(
+				"model_select",
+				{
+					type: "model_select",
+					model: { id: "minimax-m2.7", provider: "kimchi-dev", input: ["text"], contextWindow: 100_000 },
+					previousModel: { id: "kimi-k2.6", provider: "kimchi-dev", input: ["text", "image"] },
+					source: "set",
+				},
+				ctx,
+			)
+			await vi.waitFor(() => expect(getBranch).toHaveBeenCalledOnce())
+			const second = trigger(
+				"model_select",
+				{
+					type: "model_select",
+					model: { id: "kimi-k2.6", provider: "kimchi-dev", input: ["text", "image"], contextWindow: 200_000 },
+					previousModel: { id: "minimax-m2.7", provider: "kimchi-dev", input: ["text"] },
+					source: "set",
+				},
+				ctx,
+			)
+			resolveFirst([])
+			await Promise.all([first, second])
 
 			expect(setModel).not.toHaveBeenCalled()
 		})

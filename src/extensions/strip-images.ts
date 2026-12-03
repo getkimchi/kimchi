@@ -4,7 +4,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { isAutoRoutedModel } from "./auto-model/constants.js"
 import { getEffectiveModel } from "./auto-model/state.js"
 import {
-	getImageDataHash,
+	getImageDataHashForImage,
 	type getLatestMessages,
 	hasImages,
 	markImagesAsStripped,
@@ -18,7 +18,15 @@ import { getWorkId, pinWorkContext, recordProviderRequest, warnWorkAttribution }
 
 const IMAGE_DESCRIPTION_PROMPT = "Describe this image concisely. Include key visual details, text, layout."
 const IMAGE_CAPTION_TIMEOUT_MS = 45_000
-const IMAGE_CAPTION_BUDGET_MS = 45_000
+// One stalled image must not consume the whole pass; the per-image timeout
+// still bounds each request, and the first timeout ends the loop.
+const IMAGE_CAPTION_BUDGET_MS = 2 * IMAGE_CAPTION_TIMEOUT_MS
+
+/** AbortSignal.timeout rejects with TimeoutError; some providers surface
+ *  AbortError for the same deadline. */
+function isCaptionTimeoutError(error: unknown): boolean {
+	return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
+}
 
 function collectImages(messages: ReturnType<typeof getLatestMessages>): Map<string, ImageContent> {
 	const images = new Map<string, ImageContent>()
@@ -32,7 +40,7 @@ function collectImages(messages: ReturnType<typeof getLatestMessages>): Map<stri
 		for (const block of content) {
 			if (block.type === "image") {
 				const img = block as ImageContent
-				const hash = getImageDataHash(img.data)
+				const hash = getImageDataHashForImage(img)
 				if (!images.has(hash)) images.set(hash, img)
 			}
 		}
@@ -58,7 +66,7 @@ export type StripSessionImagesResult =
 	| { status: "refresh-failed"; reason: "superseded" | "error" }
 	| { status: "no-vision-model" }
 	| { status: "missing-auth"; modelId: string }
-	| { status: "stripped"; modelId: string; processedCount: number; errors: string[] }
+	| { status: "stripped"; modelId: string; processedCount: number; skippedCount: number; errors: string[] }
 
 export async function stripSessionImages(ctx: ExtensionContext): Promise<StripSessionImagesResult> {
 	const refreshed = await refreshLatestMessagesFromSession(ctx)
@@ -133,6 +141,10 @@ export async function stripSessionImages(ctx: ExtensionContext): Promise<StripSe
 			)
 
 			if (!refreshedSessionIsCurrent(refreshed)) return { status: "refresh-failed", reason: "superseded" }
+			if (response.stopReason === "aborted") {
+				errors.push("Image captioning was aborted before all images were described.")
+				break
+			}
 
 			const description = (response.content as TextContent[])
 				.filter((c): c is TextContent => c.type === "text")
@@ -147,21 +159,26 @@ export async function stripSessionImages(ctx: ExtensionContext): Promise<StripSe
 		} catch (err) {
 			console.error(`[strip-images] image description failed with ${visionModel.id}:`, err)
 			errors.push(err instanceof Error ? err.message : String(err))
-			if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) break
+			if (isCaptionTimeoutError(err)) break
 		}
 	}
 
 	if (!refreshedSessionIsCurrent(refreshed)) return { status: "refresh-failed", reason: "superseded" }
 	markImagesAsStripped()
-	return { status: "stripped", modelId: visionModel.id, processedCount, errors }
+	const skippedCount = Math.max(0, images.size - processedCount)
+	return { status: "stripped", modelId: visionModel.id, processedCount, skippedCount, errors }
 }
 
 export function formatStrippedImagesOutcome(result: Extract<StripSessionImagesResult, { status: "stripped" }>): string {
+	const skipped =
+		result.skippedCount > 0
+			? ` ${result.skippedCount} image${result.skippedCount > 1 ? "s were" : " was"} kept as placeholders without descriptions; restart the session to retry.`
+			: ""
 	if (result.processedCount === 0) {
 		const detail = result.errors.length > 0 ? ` Error: ${result.errors[0]}` : ""
-		return `Images stripped without descriptions due to processing errors.${detail}`
+		return `Images stripped without descriptions due to processing errors.${detail}${skipped}`
 	}
-	return `Stripped ${result.processedCount} image${result.processedCount > 1 ? "s" : ""} with AI descriptions`
+	return `Stripped ${result.processedCount} image${result.processedCount > 1 ? "s" : ""} with AI descriptions${skipped}`
 }
 
 export function notifyStripSessionImagesResult(ctx: ExtensionContext, result: StripSessionImagesResult): void {
