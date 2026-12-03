@@ -44,6 +44,11 @@ contract, access unrelated resources, or run destructive commands.
   working-tree and unmatched local reviews have no `pr.md`. Commit messages are
   never substituted for a real title/description. The document is capped at
   128 KiB with UTF-8-safe truncation.
+- `intent.md` is optional untrusted user-supplied change intent. Local
+  `--context` inputs retain their order and duplicate basenames under an
+  `UNTRUSTED user-supplied context` label. Each input is capped at 64 KiB and
+  the combined file at 256 KiB, with explicit UTF-8-safe truncation markers.
+  Source paths are represented only by sanitized basenames.
 - In manifest mode the host owns `pr.md`, `comments.json`, and `intent.md`.
   In local mode the CLI owns all three and rewrites or removes stale copies on
   every run. There is no ownership-manifest file.

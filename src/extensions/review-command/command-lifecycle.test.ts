@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
@@ -393,6 +393,43 @@ describe("review command widget lifecycle", () => {
 		await pending
 		expect(ctx.ui.setWidget).toHaveBeenLastCalledWith("review-panel", undefined, { placement: "aboveEditor" })
 		expect(ctx.ui.notify).toHaveBeenCalledWith("Review failed: Review interrupted by the user.", "error")
+	})
+
+	it("materializes local context before starting the panel", async () => {
+		const ctx = context()
+		const { api } = createExtensionApi()
+		writeFileSync(join(ctx.cwd, "intent.txt"), "Known limit: legacy behavior is unchanged.")
+		const resolved = target(ctx.cwd)
+		resolved.scope.contextDir = join(ctx.cwd, "context")
+		mkdirSync(resolved.scope.contextDir)
+		const deps = dependencies(
+			vi.fn(async () => {
+				throw new Error("stop after context setup")
+			}),
+		)
+		deps.resolveTarget = vi.fn(async () => resolved)
+
+		await runReviewCommand("working-tree --context intent.txt", ctx, api, { dependencies: deps })
+
+		expect(readFileSync(join(resolved.scope.contextDir, "intent.md"), "utf8")).toBe(
+			"UNTRUSTED user-supplied context\n\n## intent.txt\n\nKnown limit: legacy behavior is unchanged.\n",
+		)
+		expect(resolved.scope.changeContext).toMatchObject({ sources: ["context-files"], files: { intent: "written" } })
+		expect(deps.runPanel).toHaveBeenCalledOnce()
+	})
+
+	it("cleans up the target without starting a panel when a context file cannot be read", async () => {
+		const ctx = context()
+		const { api } = createExtensionApi()
+		const resolved = target(ctx.cwd)
+		resolved.scope.contextDir = ctx.cwd
+		const deps = dependencies(vi.fn())
+		deps.resolveTarget = vi.fn(async () => resolved)
+
+		await runReviewCommand("working-tree --context missing.md", ctx, api, { dependencies: deps })
+
+		expect(deps.runPanel).not.toHaveBeenCalled()
+		expect(resolved.cleanup).toHaveBeenCalledOnce()
 	})
 
 	it("reports command errors even when no UI notification channel exists", async () => {

@@ -5,11 +5,11 @@ import type { PreparedProviderReview } from "./provider.js"
 export type ReviewPanelParseResult = ReviewPanelArguments
 
 export const REVIEW_TARGET_SYNTAX = [
-	"/review working-tree [--fetch]",
-	"/review <branch> [--base <ref>] [--prefer local|remote] [--fetch]",
-	"/review branch <ref> [--base <ref>] [--prefer local|remote] [--fetch]",
-	"/review branch <ref> [--base <ref>] --include-working-tree [--fetch]",
-	"/review <GitHub pull-request or GitLab merge-request URL> [--base <ref>] [--fetch]",
+	"/review working-tree [--fetch] [--context <file>]...",
+	"/review <branch> [--base <ref>] [--prefer local|remote] [--fetch] [--context <file>]...",
+	"/review branch <ref> [--base <ref>] [--prefer local|remote] [--fetch] [--context <file>]...",
+	"/review branch <ref> [--base <ref>] --include-working-tree [--fetch] [--context <file>]...",
+	"/review <GitHub pull-request or GitLab merge-request URL> [--base <ref>] [--fetch] [--context <file>]...",
 ] as const
 
 export interface BareReviewRequest {

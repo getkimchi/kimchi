@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -8,9 +8,12 @@ import {
 	clearLocalChangeContext,
 	discoverBranchReview,
 	formatPullRequestContext,
+	REVIEW_CONTEXT_FILE_BYTES,
 	REVIEW_CONTEXT_TRUNCATION_MARKER,
+	REVIEW_INTENT_CONTEXT_BYTES,
 	REVIEW_PULL_REQUEST_CONTEXT_BYTES,
 	truncateReviewContext,
+	writeLocalIntentContext,
 } from "./change-context.js"
 
 vi.mock("../pull-request-status/branch-status.js", () => ({ lookupBranchPullRequest: vi.fn() }))
@@ -82,6 +85,56 @@ describe("review change context", () => {
 		for (const name of ["pr.md", "comments.json", "intent.md"]) {
 			expect(() => readFileSync(join(sandbox, name))).toThrow(/ENOENT/)
 		}
+	})
+
+	it("writes ordered, duplicate intent basenames without absolute source paths", async () => {
+		mkdirSync(join(sandbox, "a"))
+		mkdirSync(join(sandbox, "b"))
+		writeFileSync(join(sandbox, "a", "intent.md"), "first")
+		writeFileSync(join(sandbox, "b", "intent.md"), "second")
+		symlinkSync(join(sandbox, "a", "intent.md"), join(sandbox, "linked.txt"))
+		const output = join(sandbox, "output")
+		mkdirSync(output)
+		await expect(
+			writeLocalIntentContext(output, sandbox, ["a/intent.md", "b/intent.md", "linked.txt"]),
+		).resolves.toEqual({
+			written: true,
+			truncated: false,
+		})
+		const contents = readFileSync(join(output, "intent.md"), "utf8")
+		expect(contents).toBe(
+			"UNTRUSTED user-supplied context\n\n## intent.md\n\nfirst\n## intent.md\n\nsecond\n## linked.txt\n\nfirst\n",
+		)
+		expect(contents).not.toContain(sandbox)
+	})
+
+	it("bounds each intent file and the combined document while retaining every heading", async () => {
+		const output = join(sandbox, "output")
+		mkdirSync(output)
+		for (let index = 0; index < 5; index += 1) {
+			writeFileSync(join(sandbox, `intent-${index}.md`), `${index}${"🙂".repeat(40_000)}`)
+		}
+		const result = await writeLocalIntentContext(
+			output,
+			sandbox,
+			Array.from({ length: 5 }, (_, index) => `intent-${index}.md`),
+		)
+		expect(result.truncated).toBe(true)
+		const contents = readFileSync(join(output, "intent.md"), "utf8")
+		expect(Buffer.byteLength(contents)).toBeLessThanOrEqual(REVIEW_INTENT_CONTEXT_BYTES)
+		expect(Buffer.byteLength(contents)).toBeGreaterThan(REVIEW_INTENT_CONTEXT_BYTES - 32)
+		expect(contents).not.toContain("�")
+		for (let index = 0; index < 5; index += 1) expect(contents).toContain(`## intent-${index}.md`)
+		expect(contents.endsWith(`${REVIEW_CONTEXT_TRUNCATION_MARKER}\n`)).toBe(true)
+		expect(REVIEW_CONTEXT_FILE_BYTES).toBe(64 * 1024)
+	})
+
+	it("rejects directories, NUL, and invalid UTF-8 intent inputs", async () => {
+		await expect(writeLocalIntentContext(sandbox, sandbox, ["."])).rejects.toThrow(/regular file/)
+		writeFileSync(join(sandbox, "nul.md"), "bad\0text")
+		await expect(writeLocalIntentContext(sandbox, sandbox, ["nul.md"])).rejects.toThrow(/NUL|invalid UTF-8/)
+		writeFileSync(join(sandbox, "invalid.md"), Buffer.from([0xff]))
+		await expect(writeLocalIntentContext(sandbox, sandbox, ["invalid.md"])).rejects.toThrow(/valid UTF-8/)
 	})
 
 	it("discovers an explicit branch only when its open PR head equals the pinned tip", async () => {
