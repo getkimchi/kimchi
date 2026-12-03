@@ -3,11 +3,21 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createCommandContext } from "./__mocks__/context.js"
-import { runRemoteCommand } from "./remote-workspace-command.js"
+import { createExtensionApi } from "./__mocks__/extension-api.js"
+import remoteWorkspaceCommandExtension, {
+	describeRemoteStart,
+	hasUserMessage,
+	runRemoteCommand,
+	SWITCH_ENVIRONMENT_SHORTCUT,
+	switchEnvironment,
+} from "./remote-workspace-command.js"
 import { ACCOUNT_PATH_ENV } from "./remote-workspace-prototype-account.js"
 import {
 	clearRemoteWorkspacePresentation,
+	isEnvironmentSwitchOpen,
 	readRemoteWorkspacePresentation,
+	setEnvironmentSwitchOpen,
+	setRemoteWorkspacePresentation,
 } from "./remote-workspace-prototype-context.js"
 import { readWorkspacePreferences } from "./remote-workspace-prototype-preferences.js"
 
@@ -51,14 +61,17 @@ describe("/remote command", () => {
 			expect(openConsole).not.toHaveBeenCalled()
 		})
 
-		it("announces the new session from the replacement context, not the stale one", async () => {
+		it("lets the new session announce itself exactly once, including the branch", async () => {
 			const { ctx, openConsole } = setup((options) => options[0])
 			await runRemoteCommand(ctx, { openConsole })
-			const { withSession } = vi.mocked(ctx.newSession).mock.calls[0][0] ?? {}
+			const api = createExtensionApi()
+			remoteWorkspaceCommandExtension(api.api)
 			const next = createCommandContext()
-			await withSession?.(next as never)
+			await api.emit("session_start", { type: "session_start", reason: "new" }, next)
 			expect(next.ui.notify).toHaveBeenCalledWith(expect.stringContaining("no VM was created"), "info")
-			expect(ctx.ui.notify).not.toHaveBeenCalled()
+			next.ui.notify = vi.fn()
+			await api.emit("session_start", { type: "session_start", reason: "new" }, next)
+			expect(next.ui.notify).not.toHaveBeenCalled()
 		})
 
 		it("asks before opening the console, then hands off when the user agrees", async () => {
@@ -128,6 +141,124 @@ describe("/remote command", () => {
 			const { ctx, openConsole } = setup("Not now")
 			await runRemoteCommand(ctx, { openConsole })
 			expect(openConsole).not.toHaveBeenCalled()
+		})
+	})
+})
+
+describe("ctrl+e environment switch", () => {
+	const user = { type: "message", message: { role: "user" } }
+	function sessionWith(entries: unknown[]) {
+		const ctx = createCommandContext()
+		ctx.sessionManager.getEntries = vi.fn(() => entries) as never
+		return ctx
+	}
+	beforeEach(() => {
+		clearRemoteWorkspacePresentation()
+		setEnvironmentSwitchOpen(true)
+	})
+
+	it("claims ctrl+e through raw input, not registerShortcut, so no built-in conflict notice appears", async () => {
+		const api = createExtensionApi()
+		remoteWorkspaceCommandExtension(api.api)
+		expect(api.getRegisteredCommand("remote")).toBeDefined()
+		expect(api.registerShortcut).not.toHaveBeenCalled()
+		expect(SWITCH_ENVIRONMENT_SHORTCUT).toBe("ctrl+e")
+	})
+
+	it("closes when the first message is sent", async () => {
+		const api = createExtensionApi()
+		remoteWorkspaceCommandExtension(api.api)
+		expect(isEnvironmentSwitchOpen()).toBe(true)
+		await api.emit("input", { type: "input", text: "hello", source: "interactive" }, createCommandContext())
+		expect(isEnvironmentSwitchOpen()).toBe(false)
+	})
+
+	it("reopens for a fresh session and stays closed for a resumed conversation", async () => {
+		const api = createExtensionApi()
+		remoteWorkspaceCommandExtension(api.api)
+		await api.emit("session_start", { type: "session_start", reason: "resume" }, sessionWith([user]))
+		expect(isEnvironmentSwitchOpen()).toBe(false)
+		await api.emit("session_start", { type: "session_start", reason: "new" }, sessionWith([]))
+		expect(isEnvironmentSwitchOpen()).toBe(true)
+	})
+
+	it("refuses once a user message exists and changes nothing", async () => {
+		const ctx = sessionWith([user])
+		await switchEnvironment(ctx, { openConsole: vi.fn(async () => {}) })
+		expect(hasUserMessage(ctx)).toBe(true)
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("environment is fixed"), "warning")
+		expect(ctx.ui.select).not.toHaveBeenCalled()
+		expect(readRemoteWorkspacePresentation()).toBeUndefined()
+		expect(isEnvironmentSwitchOpen()).toBe(false)
+	})
+
+	it("ignores assistant messages: only the user's first message locks it", () => {
+		expect(hasUserMessage(sessionWith([{ type: "message", message: { role: "assistant" } }]))).toBe(false)
+	})
+
+	it("switches local -> remote in place: picks workspace and branch, no new session, announces once", async () => {
+		const ctx = sessionWith([])
+		vi.mocked(ctx.ui.select).mockImplementation(async (_title, options) => options[0])
+		await switchEnvironment(ctx, { openConsole: vi.fn(async () => {}) })
+		expect(readRemoteWorkspacePresentation()).toMatchObject({ workspaceName: "storefront-redesign" })
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("no VM was created"), "info")
+		expect(vi.mocked(ctx.ui.notify).mock.calls.filter(([m]) => String(m).includes("started in"))).toHaveLength(1)
+		expect(readWorkspacePreferences().startLocation).toBe("remote")
+	})
+
+	it("switches remote -> local without any prompt", async () => {
+		setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+		const ctx = sessionWith([])
+		await switchEnvironment(ctx, { openConsole: vi.fn(async () => {}) })
+		expect(readRemoteWorkspacePresentation()).toBeUndefined()
+		expect(ctx.ui.select).not.toHaveBeenCalled()
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Switched to Local"), "info")
+	})
+
+	it("does not switch when the user backs out of the workspace chooser", async () => {
+		const ctx = sessionWith([])
+		vi.mocked(ctx.ui.select).mockResolvedValue(undefined)
+		await switchEnvironment(ctx, { openConsole: vi.fn(async () => {}) })
+		expect(readRemoteWorkspacePresentation()).toBeUndefined()
+	})
+
+	it("describes the start with and without a branch", () => {
+		expect(describeRemoteStart({ workspaceName: "w", templateName: "t", branch: "main" })).toContain("on branch main")
+		expect(describeRemoteStart({ workspaceName: "w", templateName: "t" })).not.toContain("branch")
+	})
+
+	describe("raw ctrl+e handling", () => {
+		const CTRL_E = "\x05"
+		function startSession(entries: unknown[]) {
+			const api = createExtensionApi()
+			remoteWorkspaceCommandExtension(api.api)
+			const ctx = sessionWith(entries)
+			let handler: ((data: string) => { consume?: boolean } | undefined) | undefined
+			ctx.ui.onTerminalInput = vi.fn((fn) => {
+				handler = fn as never
+				return () => {}
+			}) as never
+			return { api, ctx, press: (data: string) => handler?.(data) }
+		}
+
+		it("consumes ctrl+e while switching is allowed, and lets every other key through", async () => {
+			const { api, ctx, press } = startSession([])
+			await api.emit("session_start", { type: "session_start", reason: "new" }, ctx)
+			expect(press("a")).toBeUndefined()
+			expect(press(CTRL_E)).toEqual({ consume: true })
+		})
+
+		it("hands ctrl+e back to the editor once a message has been sent", async () => {
+			const { api, ctx, press } = startSession([])
+			await api.emit("session_start", { type: "session_start", reason: "new" }, ctx)
+			await api.emit("input", { type: "input", text: "hi", source: "interactive" }, ctx)
+			expect(press(CTRL_E)).toBeUndefined()
+		})
+
+		it("does not claim ctrl+e in a resumed conversation", async () => {
+			const { api, ctx, press } = startSession([user])
+			await api.emit("session_start", { type: "session_start", reason: "resume" }, ctx)
+			expect(press(CTRL_E)).toBeUndefined()
 		})
 	})
 })

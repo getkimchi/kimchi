@@ -46,7 +46,8 @@
 	<fieldset id="account">
 		<legend>Who is using Kimchi</legend>
 		<label class="opt"><input type="radio" name="accountWorkspaces" value="some"><span>Has default workspace</span><small>Starting Remote lets me reuse one.</small></label>
-		<label class="opt"><input type="radio" name="accountWorkspaces" value="none"><span>No workspace yet</span><small>Choosing Remote says "you don't have a workspace yet" and offers to open the console's workspaces page (it asks first). Switch to "Has default workspace" to simulate coming back.</small></label>
+		<label class="opt"><input type="radio" name="accountWorkspaces" value="none"><span>No workspace yet</span><small>Choosing Remote says "you don't have a workspace yet" and offers to open the console's workspaces page (it asks first).</small></label>
+		<label class="opt"><input type="radio" name="accountWorkspaces" value="created"><span>Just created one in the console</span><small>Back from the console with a single new workspace: Kimchi uses it, then asks which branch to start from.</small></label>
 	</fieldset>
 
 	<fieldset>
@@ -58,7 +59,7 @@
 		<p><code>kimchi</code> start a new session with the saved defaults</p>
 		<p><code>kimchi --remote</code> browse ongoing sessions</p>
 		<p><code>kimchi --local</code> start locally once, keeping the saved default</p>
-		<p><code>/remote</code> inside a local session: start a Remote Workspace session</p>
+		<p><code>/remote</code> or <code>ctrl+e</code> inside a local session: switch to Remote. <code>ctrl+e</code> only works before the first message.</p>
 	</div>
 	<p class="status" id="status" role="status"></p>
 </aside>
@@ -109,7 +110,7 @@
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({ workspaces: event.target.value }),
 			})).json();
-			statusEl.textContent = account.workspaces === "none" ? "Account now has no workspaces." : "Account now has workspaces.";
+			statusEl.textContent = ({ none: "Account now has no workspaces.", created: "Account now has one just-created workspace.", some: "Account now has workspaces." })[account.workspaces];
 		} catch {
 			statusEl.textContent = "Could not save. Is the host server still running?";
 		}

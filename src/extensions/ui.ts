@@ -26,7 +26,13 @@ import { isBareExitAlias } from "./exit-utils.js"
 import { formatDuration } from "./format.js"
 import { isUserBashRunning } from "./interactive-user-bash.js"
 import { sessionHasImages } from "./model-guard.js"
+<<<<<<< HEAD
 import { isReviewTerminalInputActive } from "./review-command/active-runs.js"
+=======
+import { getMultiModelEnabled, setMultiModelEnabled } from "./multi-model.js"
+import { getOrchestratorModelRef } from "./orchestration/model-roles.js"
+import { onRemoteWorkspacePresentationChange } from "./remote-workspace-prototype-context.js"
+>>>>>>> 5792bd0 (feat(prototype): first-time workspace creation flow, branch picker, and ctrl+e environment switch)
 import { isRawInputCaptureActive } from "./shared-input.js"
 import {
 	isSessionModeOnboardingStatusLineSuppressed,
@@ -447,6 +453,8 @@ export default function uiExtension(pi: ExtensionAPI) {
 		ctx.ui.setHeader((tui, theme) => {
 			headerTui = tui
 			branchPoller.start(() => tui.requestRender())
+			// ctrl+e changes the environment in place; the header reads it on every render.
+			const unsubscribeEnvironment = onRemoteWorkspacePresentationChange(() => tui.requestRender())
 			const logo = new LogoHeader(theme, {
 				getBranch: () => branchPoller.getBranch(),
 				getRightColumnNotice: getCommunityTierHeaderNotice,
@@ -455,6 +463,7 @@ export default function uiExtension(pi: ExtensionAPI) {
 				render: (w) => logo.render(w),
 				invalidate: () => logo.invalidate(),
 				dispose: () => {
+					unsubscribeEnvironment()
 					if (headerTui === tui) headerTui = null
 					branchPoller.stop()
 				},

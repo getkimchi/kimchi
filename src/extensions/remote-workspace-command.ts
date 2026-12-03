@@ -1,11 +1,19 @@
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent"
+import { Key, matchesKey } from "@earendil-works/pi-tui"
 import open from "open"
+import { branchFromLabel, branchLabel, listLocalBranches } from "../commands/git-branches.js"
 import { NO_WORKSPACE_MESSAGE, newWorkspaceConsoleUrl } from "../commands/new-workspace.js"
 import { existingWorkspaces } from "../commands/start-remote-workspace.js"
 import { IS_ACP_MODE } from "../modes/acp/state.js"
+import { accountWorkspaces } from "./remote-workspace-prototype-account.js"
 import {
 	clearRemoteWorkspacePresentation,
+	isEnvironmentSwitchOpen,
+	type RemoteWorkspacePresentation,
+	readRemoteWorkspacePresentation,
+	setEnvironmentSwitchOpen,
 	setRemoteWorkspacePresentation,
+	takeRemoteWorkspaceAnnouncement,
 } from "./remote-workspace-prototype-context.js"
 import { rememberLastWorkspace, saveStartLocation } from "./remote-workspace-prototype-preferences.js"
 
@@ -13,73 +21,183 @@ export interface RemoteCommandDependencies {
 	openConsole(url: string): Promise<unknown>
 }
 
-const OPEN_IN_BROWSER = "Open the console in my browser"
+/** ctrl+e: change environment. The editor's own "end of line" is also ctrl+e (the end key still works). */
+export const SWITCH_ENVIRONMENT_SHORTCUT = "ctrl+e"
 
 const CREATE_OPTION = "+ Create new Remote Workspace"
+const OPEN_IN_BROWSER = "Open the console in my browser"
 const NOT_NOW = "Not now"
 
+const DEFAULT_DEPS: RemoteCommandDependencies = { openConsole: (url) => open(url) }
+
 /** Always asks first: nothing opens a browser without an explicit choice. */
-async function handOffToConsole(ctx: ExtensionCommandContext, deps: RemoteCommandDependencies): Promise<void> {
+async function handOffToConsole(ctx: ExtensionContext, deps: RemoteCommandDependencies): Promise<void> {
 	const url = newWorkspaceConsoleUrl()
 	const choice = await ctx.ui.select(`Create your workspace in the console?\n${url}`, [OPEN_IN_BROWSER, NOT_NOW])
 	if (choice !== OPEN_IN_BROWSER) return
 	await deps.openConsole(url)
 	ctx.ui.notify(
-		`Opened the console: ${url}\nCreate your workspace there, then come back and run /remote to start a session in it.`,
+		`Opened the console: ${url}\nCreate your workspace there, then come back and run /remote (or ctrl+e) to start a session in it.`,
 		"info",
 	)
 }
 
+/** Which local branch to start from. Skipped when the folder has none. */
+async function chooseBranch(ctx: ExtensionContext): Promise<{ branch?: string; cancelled: boolean }> {
+	const { branches, current } = listLocalBranches(ctx.cwd)
+	if (branches.length === 0) return { cancelled: false }
+	const picked = await ctx.ui.select(
+		"Which branch should this Remote session start from?",
+		branches.map((branch) => branchLabel(branch, current)),
+	)
+	if (picked === undefined) return { cancelled: true }
+	return { branch: branchFromLabel(picked), cancelled: false }
+}
+
 /**
- * `/remote`: start a Remote Workspace session from a local one.
- * Has workspaces -> choose one (or create). None yet -> console setup.
- * Prototype only: the "remote session" is a fresh session carrying the Remote
- * presentation; no VM is created and nothing is transferred.
+ * Shared by `/remote` and ctrl+e. No workspace -> console (confirmed first). One just-created
+ * workspace -> used directly. Otherwise pick one. Then pick a branch from the folder, if any.
+ * Returns undefined when nothing should start.
  */
-export async function runRemoteCommand(
-	ctx: ExtensionCommandContext,
-	deps: RemoteCommandDependencies = { openConsole: (url) => open(url) },
-): Promise<void> {
+async function chooseRemoteTarget(
+	ctx: ExtensionContext,
+	deps: RemoteCommandDependencies,
+): Promise<RemoteWorkspacePresentation | undefined> {
 	const workspaces = existingWorkspaces()
 
 	if (workspaces.length === 0) {
 		ctx.ui.notify(NO_WORKSPACE_MESSAGE.replace("\n", " "), "info")
 		await handOffToConsole(ctx, deps)
-		return
+		return undefined
 	}
 
-	const labels = workspaces.map(
-		(workspace) => `${workspace.workspaceName} · ${workspace.status} · template: ${workspace.templateName}`,
-	)
-	const choice = await ctx.ui.select("Where should this Remote Workspace session run?", [...labels, CREATE_OPTION])
-	if (choice === undefined) return
-	if (choice === CREATE_OPTION) {
-		await handOffToConsole(ctx, deps)
-		return
+	let workspace: (typeof workspaces)[number] | undefined
+	if (accountWorkspaces() === "created") {
+		workspace = workspaces[0]
+		ctx.ui.notify(`Found your new workspace: ${workspace?.workspaceName}.`, "info")
+	} else {
+		const labels = workspaces.map((item) => `${item.workspaceName} · ${item.status} · template: ${item.templateName}`)
+		const choice = await ctx.ui.select("Where should this Remote Workspace session run?", [...labels, CREATE_OPTION])
+		if (choice === undefined) return undefined
+		if (choice === CREATE_OPTION) {
+			await handOffToConsole(ctx, deps)
+			return undefined
+		}
+		workspace = workspaces[labels.indexOf(choice)]
 	}
-	const workspace = workspaces[labels.indexOf(choice)]
-	if (!workspace) return
+	if (!workspace) return undefined
 
-	const target = { workspaceName: workspace.workspaceName, templateName: workspace.templateName }
-	setRemoteWorkspacePresentation(target)
+	const target: RemoteWorkspacePresentation = {
+		workspaceName: workspace.workspaceName,
+		templateName: workspace.templateName,
+	}
+	const { branch, cancelled } = await chooseBranch(ctx)
+	if (cancelled) return undefined
+	return branch ? { ...target, branch } : target
+}
+
+function remember(target: RemoteWorkspacePresentation): void {
 	saveStartLocation("remote")
-	rememberLastWorkspace(target)
-	const result = await ctx.newSession({
-		withSession: async (next) => {
-			next.ui.notify(
-				`Remote Workspace session started in ${target.workspaceName}. (Prototype: no VM was created.)`,
-				"info",
-			)
-		},
-	})
+	// The branch is per-session and must not leak into the saved default.
+	rememberLastWorkspace({ workspaceName: target.workspaceName, templateName: target.templateName })
+}
+
+export function describeRemoteStart(target: RemoteWorkspacePresentation): string {
+	const branch = target.branch ? ` on branch ${target.branch}` : ""
+	return `Remote Workspace session started in ${target.workspaceName}${branch}. (Prototype: no VM was created.)`
+}
+
+/**
+ * `/remote`: start a Remote Workspace session from a local one, as a fresh session.
+ * Prototype only: the "remote session" carries the Remote presentation; no VM is created.
+ */
+export async function runRemoteCommand(
+	ctx: ExtensionCommandContext,
+	deps: RemoteCommandDependencies = DEFAULT_DEPS,
+): Promise<void> {
+	const target = await chooseRemoteTarget(ctx, deps)
+	if (!target) return
+
+	// The new session's session_start announces it, once.
+	setRemoteWorkspacePresentation(target)
+	remember(target)
+	const result = await ctx.newSession()
 	if (result.cancelled) clearRemoteWorkspacePresentation()
+}
+
+/** True once the user has sent a message: from then on the environment is fixed for the session. */
+export function hasUserMessage(ctx: ExtensionContext): boolean {
+	return ctx.sessionManager.getEntries().some((entry) => entry.type === "message" && entry.message.role === "user")
+}
+
+/**
+ * ctrl+e: switch this session between Local and Remote in place. Only before the first message,
+ * because after it the conversation (and any local changes) belong to the environment it ran in.
+ */
+export async function switchEnvironment(
+	ctx: ExtensionContext,
+	deps: RemoteCommandDependencies = DEFAULT_DEPS,
+): Promise<void> {
+	if (hasUserMessage(ctx)) {
+		setEnvironmentSwitchOpen(false)
+		ctx.ui.notify(
+			"This session already has messages, so its environment is fixed. Start a new session to use a different one.",
+			"warning",
+		)
+		return
+	}
+
+	if (readRemoteWorkspacePresentation()) {
+		clearRemoteWorkspacePresentation()
+		ctx.ui.notify("Switched to Local. This session now runs on this computer.", "info")
+		return
+	}
+
+	const target = await chooseRemoteTarget(ctx, deps)
+	if (!target) return
+	setRemoteWorkspacePresentation(target, false)
+	remember(target)
+	ctx.ui.notify(describeRemoteStart(target), "info")
 }
 
 /** TUI-only prototype command; the ACP surface has no equivalent yet. */
 export default function remoteWorkspaceCommandExtension(pi: ExtensionAPI): void {
 	if (IS_ACP_MODE) return
+
 	pi.registerCommand("remote", {
 		description: "Start a Remote Workspace session: choose a workspace, or set one up in the console",
 		handler: async (_args, ctx) => runRemoteCommand(ctx),
 	})
+
+	// ctrl+e is NOT registered with registerShortcut: it is the editor's built-in "end of line", and a
+	// static registration prints an "Extension shortcut conflict" notice at every launch. Listening to raw
+	// input claims the key only while switching is allowed; once a message is sent (or the session is a
+	// resumed conversation) the key passes through untouched and goes back to moving the cursor.
+	let unsubscribe: (() => void) | undefined
+	const stopListening = () => {
+		unsubscribe?.()
+		unsubscribe = undefined
+	}
+	const listen = (ctx: ExtensionContext) => {
+		stopListening()
+		unsubscribe = ctx.ui.onTerminalInput((data: string) => {
+			if (!isEnvironmentSwitchOpen() || !matchesKey(data, Key.ctrl("e"))) return undefined
+			void switchEnvironment(ctx).catch((err: unknown) => {
+				ctx.ui.notify(`Could not switch environment: ${err instanceof Error ? err.message : String(err)}`, "error")
+			})
+			return { consume: true }
+		})
+	}
+
+	pi.on("session_start", (_event, ctx) => {
+		setEnvironmentSwitchOpen(!hasUserMessage(ctx))
+		listen(ctx)
+		const started = takeRemoteWorkspaceAnnouncement()
+		if (started) ctx.ui.notify(describeRemoteStart(started), "info")
+	})
+	pi.on("input", () => {
+		setEnvironmentSwitchOpen(false)
+		return { action: "continue" }
+	})
+	pi.on("session_shutdown", () => stopListening())
 }

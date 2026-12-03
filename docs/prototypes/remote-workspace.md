@@ -100,7 +100,7 @@ It is live in both directions. Change a default and the next `kimchi` honours it
 
 Safety: the shell uses a **sandbox preferences file** (`KIMCHI_REMOTE_PROTOTYPE_PREFS`), so your real `~/.config/kimchi` is untouched. Because it is a full shell, `ttyd` listens only on a private Unix socket and is reached through the page's own origin; foreign `Origin`/`Host` requests are rejected. Only `127.0.0.1:7680` is open. Stop it with Ctrl+C.
 
-### Two first-run personas
+### First-run personas
 
 The sidebar's **Who is using Kimchi** switch picks the persona:
 
@@ -110,7 +110,22 @@ The sidebar's **Who is using Kimchi** switch picks the persona:
   > You don't have a workspace yet.
   > Go to the console, create a workspace, then come back here.
 
-  then asks whether to open the console's workspaces page in your browser. Nothing opens unless you say yes. Either way Kimchi then exits, because there is nothing to start without a workspace. Switch the sidebar to *Has default workspace* to simulate returning from the console: the next `kimchi` skips the Local/Remote question (Remote was already chosen) and goes straight to picking a workspace.
+  then asks whether to open the console's workspaces page in your browser. Nothing opens unless you say yes. Either way Kimchi then exits, because there is nothing to start without a workspace.
+- **Just created one in the console:** simulates the return. Kimchi welcomes you back, uses the one new workspace without a chooser, then **asks which branch to start from**.
+
+Returning from the console skips the Local/Remote question (Remote was already chosen).
+
+### Choosing a branch
+
+After the workspace is settled, Kimchi lists the **local git branches in the current folder**, the checked-out one first, and starts the Remote session from the one you pick. It is skipped when the folder is not a git repo or has no branches. The branch is announced in the session ("…started in <workspace> on branch <branch>") and is **not** saved as a default: it is chosen per session.
+
+### Switching environment with ctrl+e
+
+The local header's tip reads **Kimchi special:** "Run Kimchi in a secure, isolated remote workspace. The agent keeps working even when your laptop is closed.", with "Press ctrl+e to switch this session to Remote, or type /remote."
+
+- **ctrl+e** switches the *current* session between Local and Remote in place (no new session): Local to Remote runs the same workspace and branch choice as above; Remote to Local switches back with no prompt. The header repaints immediately.
+- It only works **before the first message is sent**. After that the key goes back to the editor (end of line), the header drops the hint, and nothing changes. A resumed conversation counts as already started.
+- ctrl+e is also the editor's "end of line", which the End key still does. It is claimed through raw input only while switching is allowed, so there is no "shortcut conflict" notice at startup.
 
 ### Console handoff
 
@@ -122,7 +137,7 @@ Every "create a workspace" path **asks first**, then opens the console's **Remot
 
 The local empty-state header promotes it ("Type /remote to start one…"). Inside any local session, type `/remote`:
 
-- **Has default workspace:** a selector lists them plus **+ Create new Remote Workspace**. Picking one starts a fresh session whose header reads `REMOTE · <workspace>`, and remembers that workspace and Remote as your defaults.
+- **Has default workspace:** a selector lists them plus **+ Create new Remote Workspace**. Picking one asks for a branch (if the folder has any) and starts a fresh session whose header reads `REMOTE · <workspace>`, and remembers that workspace and Remote as your defaults.
 - **No workspace yet:** "You don't have a workspace yet. Go to the console, create a workspace, then come back here.", with **Open the console** or **Not now**. It asks "Create your workspace in the console?" and only opens the browser on **Open the console in my browser**; then it explains to come back and run `/remote`.
 - **+ Create new Remote Workspace** from the list takes the same console handoff.
 

@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
-import { accountHasWorkspaces } from "./remote-workspace-prototype-account.js"
+import { accountHasWorkspaces, accountWorkspaces } from "./remote-workspace-prototype-account.js"
 
 describe("prototype account state", () => {
 	const dirs: string[] = []
@@ -26,5 +26,11 @@ describe("prototype account state", () => {
 
 	it("reports a new user with no workspaces", () => {
 		expect(accountHasWorkspaces(file(JSON.stringify({ workspaces: "none" })))).toBe(false)
+	})
+
+	it("recognises a user who just created their first workspace in the console", () => {
+		const path = file(JSON.stringify({ workspaces: "created" }))
+		expect(accountWorkspaces(path)).toBe("created")
+		expect(accountHasWorkspaces(path)).toBe(true)
 	})
 })
