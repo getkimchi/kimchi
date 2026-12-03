@@ -257,12 +257,13 @@ version is valid and skips the already-pinned bump.
 One hidden JSON marker in its body stores the last target, report content hash, and whether the job
 closed it. There is no state comment. Unchanged reports do nothing; changed content edits the body;
 a moved target also adds one comment. A person's close suppresses that target until a later one.
-No newer settled release leaves a still-settling issue alone; an up-to-date pin closes the open
-issue. A corrupt marker means unknown state: repair the existing body, never create a second issue.
+While a newer release settles, an issue for another target stays open; an issue whose recorded
+target is now the pinned baseline closes. An up-to-date pin also closes the open issue. A corrupt
+marker means unknown state: repair the existing body, never create a second issue.
 Explicit-target reports are summary-only and cannot publish.
 
 Upstream strings are neutralised so they cannot terminate the marker, mention users, or auto-link
-issues/PRs. Bodies over GitHub's 65,536-character limit drop whole table rows and record how many
+issues, PRs, or commits. Bodies over GitHub's 65,536-character limit drop whole table rows and record how many
 are omitted; the marker always survives.
 
 `.github/workflows/pi-upgrade.yml` runs this daily. The scheduled event publishes with only

@@ -26,8 +26,16 @@ export function planPublish(input: PublishInput): PublishAction {
 	const hash = contentHash(input.markdown)
 
 	if (!report.target) {
-		if (report.behind.versions > 0) return { kind: "noop", reason: "newer Pi release is still settling" }
-		if (issue?.state !== "open") return { kind: "noop", reason: "up to date and no open rolling issue" }
+		if (report.behind.versions > 0 && previous?.target !== report.baseline)
+			return { kind: "noop", reason: "newer Pi release is still settling" }
+		if (issue?.state !== "open")
+			return {
+				kind: "noop",
+				reason:
+					report.behind.versions > 0
+						? "issue for the pinned baseline is already closed; a newer release is still settling"
+						: "up to date and no open rolling issue",
+			}
 		return {
 			kind: "close",
 			number: issue.number,
@@ -88,13 +96,36 @@ export function executePublish(action: Exclude<PublishAction, { kind: "noop" }>,
 	}
 }
 
+function isObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null
+}
+
+function isReportFile(report: unknown): report is ReportFile {
+	if (!isObject(report) || !isObject(report.behind)) return false
+	const behind = report.behind
+	return (
+		report.v === 1 &&
+		typeof report.generatedAt === "string" &&
+		typeof report.baseline === "string" &&
+		(report.target === null || typeof report.target === "string") &&
+		Array.isArray(report.chain) &&
+		report.chain.every((version) => typeof version === "string") &&
+		typeof report.publishable === "boolean" &&
+		typeof behind.versions === "number" &&
+		typeof behind.days === "number" &&
+		typeof behind.lines === "number" &&
+		typeof behind.latest === "string"
+	)
+}
+
 export function runPublish(opts: {
 	outDir: string
 	apply: boolean
 	find?: () => IssueSnapshot | null
 	execute?: (action: Exclude<PublishAction, { kind: "noop" }>) => string
 }): { action: PublishAction; result: string } {
-	const report = JSON.parse(readFileSync(join(opts.outDir, "report.json"), "utf8")) as ReportFile
+	const report: unknown = JSON.parse(readFileSync(join(opts.outDir, "report.json"), "utf8"))
+	if (!isReportFile(report)) throw new Error("report.json is not a valid v1 readiness report")
 	const markdown = readFileSync(join(opts.outDir, "report.md"), "utf8").trimEnd()
 	const action = planPublish({ report, markdown, issue: (opts.find ?? findIssue)() })
 	if (action.kind === "noop") return { action, result: `no issue change (${action.reason})` }

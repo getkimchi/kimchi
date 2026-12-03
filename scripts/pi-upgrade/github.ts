@@ -22,19 +22,26 @@ interface ListedIssue {
 	state: string
 	title: string
 	body: string
-	author: { login: string }
+	author: { login?: string; is_bot?: boolean } | null
+}
+
+function isGithubActionsAuthor(author: ListedIssue["author"]): boolean {
+	if (!author) return false
+	// Some real gh responses omit the app slug. Trust that form only with GitHub's bot metadata.
+	if (author.is_bot === true && author.login === "app/") return true
+	return author.login?.replace(/^app\//, "").replace(/\[bot\]$/, "") === "github-actions"
 }
 
 export function parseIssueList(stdout: string): IssueSnapshot | null {
 	const issues = JSON.parse(stdout) as ListedIssue[]
-	const issue = issues.find((candidate) => candidate.author.login === ISSUE_AUTHOR)
+	const issue = issues.find((candidate) => isGithubActionsAuthor(candidate.author))
 	if (!issue) return null
 	return {
 		number: issue.number,
 		state: issue.state.toLowerCase() === "open" ? "open" : "closed",
 		title: issue.title,
 		body: issue.body,
-		author: issue.author.login,
+		author: ISSUE_AUTHOR,
 	}
 }
 

@@ -12,6 +12,7 @@ import {
 	runSurfaceGate,
 	type SurfaceGateResult,
 } from "./gates.ts"
+import { sanitizeUpstreamText } from "./sanitize.ts"
 import { behind, type NpmTimes, selectTarget, versionsBetween } from "./versions.ts"
 
 export interface Settlement {
@@ -47,22 +48,6 @@ export interface ReportDependencies {
 	dryRun: (opts: { repoRoot: string; target: string; cacheDir: string }) => BumpResult
 }
 
-/** Neutralises GitHub control syntax in npm-provided text while keeping it readable. */
-export function sanitizeUpstreamText(text: string): string {
-	// Preserve the safe decimal character references emitted by `cell` on the second pass.
-	return text
-		.replaceAll("<!--", "<\u200b!--")
-		.replaceAll("-->", "-\u200b->")
-		.replace(/\b([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)/g, "$1#\u200b$2")
-		.replace(/(https?:\/\/[^\s/]+\/[^\s/]+\/[^\s/]+\/)(issues|pull)\/(\d+)/gi, "$1$2\u200b/$3")
-		.replace(/(^|[^\w/@])@([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:\/[A-Za-z0-9_.-]+)?)\b/g, "$1@\u200b$2")
-		.replace(
-			/(&#(?:46|58|91|92|93|124);)|(^|[^\w])#(\d+)/g,
-			(_match, entity: string | undefined, prefix: string | undefined, digits: string | undefined) =>
-				entity ?? `${prefix}#\u200b${digits}`,
-		)
-}
-
 function settle(repoRoot: string, explicitTarget: string | undefined, now: Date): Settlement {
 	if (explicitTarget && !/^\d+\.\d+\.\d+$/.test(explicitTarget))
 		throw new Error(`target must be a stable x.y.z version, got ${JSON.stringify(explicitTarget)}`)
@@ -87,7 +72,7 @@ const defaultDependencies: ReportDependencies = {
 function cell(value: unknown): string {
 	// Entities keep upstream text readable without letting Markdown, raw HTML, or URL auto-linking
 	// reinterpret it. Unlike backslash escaping, this is independent of upstream backslash runs.
-	return sanitizeUpstreamText(String(value ?? ""))
+	return String(value ?? "")
 		.replaceAll("&", "&amp;")
 		.replaceAll("\\", "&#92;")
 		.replaceAll("[", "&#91;")
@@ -106,6 +91,10 @@ function row(...values: unknown[]): string {
 
 /** Renders only the gate JSON's classifications; it does not recompute any gate. */
 export function renderReport(report: ReportFile): string {
+	return sanitizeUpstreamText(renderRawReport(report))
+}
+
+function renderRawReport(report: ReportFile): string {
 	const out: string[] = ["## Pi upgrade daily report", ""]
 	out.push(`**Pinned:** ${report.baseline}  `, `**Latest:** ${report.behind.latest}  `)
 	out.push(`**Target:** ${report.target ?? "none — no settled release"}`)
@@ -191,6 +180,8 @@ export function runReport(
 	opts: { repoRoot: string; outDir: string; cacheDir: string; target?: string; now?: Date },
 	dependencies: ReportDependencies = defaultDependencies,
 ): RenderedReport {
+	mkdirSync(opts.outDir, { recursive: true })
+	for (const file of ["report.json", "report.md"]) rmSync(join(opts.outDir, file), { force: true })
 	const now = opts.now ?? new Date()
 	const settled = dependencies.settle(opts.repoRoot, opts.target, now)
 	const base: ReportFile = {
@@ -211,7 +202,6 @@ export function runReport(
 			base.bump = dependencies.dryRun({ repoRoot: opts.repoRoot, target, cacheDir: opts.cacheDir })
 	}
 	const report = { ...base, markdown: renderReport(base) }
-	mkdirSync(opts.outDir, { recursive: true })
 	writeFileSync(join(opts.outDir, "report.md"), `${report.markdown}\n`)
 	const { markdown: _, ...json } = report
 	writeFileSync(join(opts.outDir, "report.json"), JSON.stringify(json, null, 2))

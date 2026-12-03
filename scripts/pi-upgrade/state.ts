@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto"
-import { sanitizeUpstreamText } from "./report.ts"
 
 /** GitHub's issue-body limit in JavaScript string characters. */
 export const GITHUB_ISSUE_BODY_LIMIT = 65_536
@@ -63,7 +62,7 @@ export function renderIssueBody(markdown: string, state: IssueState, limit = GIT
 	const marker = serializeIssueState(state)
 	const build = (text: string, omitted: number) =>
 		`${text}\n\n${omitted > 0 ? `_${omitted} report row(s) omitted to fit the issue-body limit._\n\n` : ""}${marker}`
-	const lines = sanitizeUpstreamText(markdown).trimEnd().split("\n")
+	const lines = markdown.trimEnd().split("\n")
 	const rows = tableDataRows(lines)
 	let omitted = 0
 	while (true) {

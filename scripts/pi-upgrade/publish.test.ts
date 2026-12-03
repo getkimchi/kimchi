@@ -124,6 +124,35 @@ describe("planPublish", () => {
 		).toBe("noop")
 	})
 
+	it("closes an issue for the adopted baseline while a newer release still settles", () => {
+		const action = planPublish({
+			report: { ...REPORT, target: null, chain: [] },
+			markdown: "ADOPTED",
+			issue: issue("open", "1.0.0"),
+		})
+
+		expect(action).toMatchObject({ kind: "close", number: 7 })
+		if (action.kind !== "close") throw new Error(action.kind)
+		expect(parseIssueState(action.body)).toEqual({
+			target: "1.0.0",
+			contentHash: contentHash("ADOPTED"),
+			closedByJob: true,
+		})
+	})
+
+	it("reports why a person-closed baseline issue stays closed during settling", () => {
+		expect(
+			planPublish({
+				report: { ...REPORT, target: null, chain: [] },
+				markdown: "SETTLING",
+				issue: issue("closed", "1.0.0"),
+			}),
+		).toEqual({
+			kind: "noop",
+			reason: "issue for the pinned baseline is already closed; a newer release is still settling",
+		})
+	})
+
 	it("never publishes an explicit-target summary report", () => {
 		expect(planPublish({ report: { ...REPORT, publishable: false }, markdown: MARKDOWN, issue: null }).kind).toBe(
 			"noop",
@@ -301,12 +330,17 @@ describe("publish failure recovery", () => {
 	})
 })
 
+function publishFixture(report: unknown): string {
+	const outDir = mkdtempSync(join(tmpdir(), "pi-upgrade-publish-dry-run-"))
+	onTestFinished(() => rmSync(outDir, { recursive: true, force: true }))
+	writeFileSync(join(outDir, "report.json"), JSON.stringify(report))
+	writeFileSync(join(outDir, "report.md"), MARKDOWN)
+	return outDir
+}
+
 describe("runPublish dry-run", () => {
 	it("prints the planned action without invoking the execution layer", () => {
-		const outDir = mkdtempSync(join(tmpdir(), "pi-upgrade-publish-dry-run-"))
-		onTestFinished(() => rmSync(outDir, { recursive: true, force: true }))
-		writeFileSync(join(outDir, "report.json"), JSON.stringify(REPORT))
-		writeFileSync(join(outDir, "report.md"), MARKDOWN)
+		const outDir = publishFixture(REPORT)
 		let executions = 0
 		const result = runPublish({
 			outDir,
@@ -321,5 +355,42 @@ describe("runPublish dry-run", () => {
 		expect(result.action.kind).toBe("create")
 		expect(result.result).toBe("dry run: would create")
 		expect(executions).toBe(0)
+	})
+})
+
+describe("runPublish failures", () => {
+	it("rejects an unsupported report schema before querying GitHub", () => {
+		const outDir = publishFixture({ ...REPORT, v: 2 })
+		let finds = 0
+
+		expect(() =>
+			runPublish({
+				outDir,
+				apply: false,
+				find: () => {
+					finds++
+					return null
+				},
+			}),
+		).toThrow("report.json is not a valid v1 readiness report")
+		expect(finds).toBe(0)
+	})
+
+	it("rejects a report missing required publication fields before querying GitHub", () => {
+		const { baseline: _, ...withoutBaseline } = REPORT
+		const outDir = publishFixture(withoutBaseline)
+		let finds = 0
+
+		expect(() =>
+			runPublish({
+				outDir,
+				apply: false,
+				find: () => {
+					finds++
+					return null
+				},
+			}),
+		).toThrow("report.json is not a valid v1 readiness report")
+		expect(finds).toBe(0)
 	})
 })

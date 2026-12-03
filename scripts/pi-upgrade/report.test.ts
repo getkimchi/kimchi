@@ -299,6 +299,25 @@ describe("runReport failures", () => {
 			),
 		).toThrow("npm registry unreachable")
 	})
+
+	it("removes stale publish artifacts when report generation fails", () => {
+		const outDir = reportDir()
+		writeFileSync(join(outDir, "report.json"), "stale json")
+		writeFileSync(join(outDir, "report.md"), "stale markdown")
+
+		expect(() =>
+			runReport(
+				{ repoRoot: "/repo", outDir, cacheDir: "/cache" },
+				dependencies({
+					settle: () => {
+						throw new Error("npm registry unreachable")
+					},
+				}),
+			),
+		).toThrow("npm registry unreachable")
+		expect(existsSync(join(outDir, "report.json"))).toBe(false)
+		expect(existsSync(join(outDir, "report.md"))).toBe(false)
+	})
 })
 
 describe("dryRunBump", () => {

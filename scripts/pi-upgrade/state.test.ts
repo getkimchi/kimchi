@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { sanitizeUpstreamText } from "./report.ts"
+import { sanitizeUpstreamText } from "./sanitize.ts"
 import {
 	GITHUB_ISSUE_BODY_LIMIT,
 	type IssueState,
@@ -53,6 +53,9 @@ describe("upstream text sanitization", () => {
 		["see #93;", /#93;/],
 		["see #124;", /#124;/],
 		["see owner/repo#456", /owner\/repo#456/],
+		["see GH-789", /GH-789/],
+		["see owner/repo@deadbeef", /owner\/repo@deadbeef/],
+		["see 0123456789abcdef0123456789abcdef01234567", /0123456789abcdef0123456789abcdef01234567/],
 		["https://github.com/owner/repo/issues/789", /github\.com\/owner\/repo\/issues\/789/],
 	])("neutralises GitHub control syntax in %s", (input, forbidden) => {
 		const sanitized = sanitizeUpstreamText(input)
@@ -64,6 +67,10 @@ describe("upstream text sanitization", () => {
 		const input = "prefix &#46; &#58; &#91; &#92; &#93; &#124; suffix"
 
 		expect(sanitizeUpstreamText(input)).toBe(input)
+	})
+
+	it("preserves long decimal numbers without hexadecimal letters", () => {
+		expect(sanitizeUpstreamText("downloaded 1234567 times")).toBe("downloaded 1234567 times")
 	})
 })
 
