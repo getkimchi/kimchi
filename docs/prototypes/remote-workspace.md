@@ -151,6 +151,17 @@ The route is `WORKSPACES_PAGE_PATH` in `src/commands/new-workspace.ts`. Creation
 
 While the session is remote, the terminal **window or tab title** gets a cloud in front: `☁️ kimchi - <folder>` (with the session name when there is one). It drops away when you switch back to local. This is the title bar of the terminal window (on macOS the Terminal/iTerm title), not the header inside the TUI, which deliberately has no cloud.
 
+**Check it natively** (the browser host can't show it, because its tab is the browser's): run the prototype in your own terminal app with
+
+```sh
+pnpm run build:binary                              # once, and after code changes
+docs/prototypes/remote-workspace-host/native.sh remote   # starts in a Remote session: cloud in the title
+docs/prototypes/remote-workspace-host/native.sh local    # starts local; press ctrl+e to flip and watch the title
+docs/prototypes/remote-workspace-host/native.sh ask      # shows the Local/Remote question first
+```
+
+The script uses throwaway settings in a temp folder that is deleted on exit, so your real saved defaults are untouched.
+
 Upstream rewrites the title on its own (startup, renames, session switches), so the harness wraps the method that builds it (`src/extensions/remote-window-title.ts`) and each repaint carries the cloud. Session names are stripped of control characters before they reach the title. Whether the emoji is drawn as a picture depends on the terminal app; some show it as a plain glyph.
 
 ### `/remote`: start a Remote session from a local one

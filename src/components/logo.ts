@@ -127,7 +127,9 @@ export class LogoHeader implements Component {
 			? switchHint
 				? "Press ctrl+e to switch back to local."
 				: ""
-			: `${switchHint ? "Press ctrl+e to switch this session to Remote, or type /remote. " : "Type /remote to start a Remote session. "}Templates set up the tools, compute size, and network access.`
+			: switchHint
+				? "Press ctrl+e to switch this session to Remote, or type /remote."
+				: "Type /remote to start a Remote session."
 
 		const labelWrap = wrapTextWithAnsi(labelLine, rightColWidth)
 		const wrap1 = wrapTextWithAnsi(tip1Text, rightColWidth)

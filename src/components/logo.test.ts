@@ -102,7 +102,8 @@ describe("LogoHeader", () => {
 		expect(tip).toContain("even if you close your laptop.")
 		expect(rightText).toContain("ctrl+e")
 		expect(rightText).toContain("/remote")
-		expect(rightText).toContain("network access")
+		expect(rightText).not.toContain("network access")
+		expect(rightText).not.toContain("Templates set up")
 
 		// Contains a horizontal rule in the right column
 		const hrRow = lines.slice(1, -1).find((l) => {
