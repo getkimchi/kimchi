@@ -10,16 +10,15 @@ export interface NewWorkspacePromptDependencies {
 }
 
 /**
- * Console route of the Remote Workspaces page: it lists the user's workspaces and has "New workspace".
- * Inferred from the docs (the page was formerly labelled "Remote Sessions") and the harness's own
- * IDE deep link (`/remote-sessions/<workspaceId>/ide`); not verified against a signed-in console.
+ * Console route of the workspaces page: it lists the user's workspaces and has "New workspace".
+ * Confirmed by the product owner (https://app.kimchi.dev/workspaces). Not to be confused with the web IDE
+ * deep link, which lives under `/remote-sessions/<workspaceId>/ide` and is built elsewhere.
  */
-export const WORKSPACES_PAGE_PATH = "remote-sessions"
+export const WORKSPACES_PAGE_PATH = "workspaces"
 
 /**
- * Where the user starts creating a workspace. The docs describe creation as the "New workspace"
- * button on the Remote Workspaces page and mention no separate route, so this is the same page.
- * Kept as its own constant so it can point at a dedicated creation route if the console has one.
+ * Where the user starts creating a workspace: the "New workspace" button on the workspaces page.
+ * Kept as its own constant so it can point at a dedicated creation route if the console adds one.
  */
 export const CREATE_WORKSPACE_PATH = WORKSPACES_PAGE_PATH
 

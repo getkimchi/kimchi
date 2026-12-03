@@ -138,9 +138,9 @@ The local header's tip reads **Kimchi special:** "Run Kimchi in a secure, isolat
 
 ### Console handoff
 
-Every "create a workspace" path **asks first**, then opens the console's **Remote Workspaces** page (it lists workspaces and has **New workspace**), at `<console>/remote-sessions`. The base follows the configured region, so EU users land on `app.eu.kimchi.dev`, and `KIMCHI_WEB_APP_URL` still overrides it.
+Every "create a workspace" path **asks first**, then opens the console's **Workspaces** page (it lists workspaces and has **New workspace**) at `<console>/workspaces`, i.e. https://app.kimchi.dev/workspaces. The base follows the configured region, so EU users land on `app.eu.kimchi.dev`, and `KIMCHI_WEB_APP_URL` still overrides it.
 
-> The `/remote-sessions` path is inferred, not confirmed: the docs describe the page ("Remote Workspaces", formerly "Remote Sessions") without giving its route, and the harness's own web-IDE link uses `/remote-sessions/<workspaceId>/ide`. The console is a single-page app, so a request cannot confirm a route without signing in. If the real route differs, change `WORKSPACES_PAGE_PATH` in `src/commands/new-workspace.ts`. Creation has its own constant, `CREATE_WORKSPACE_PATH`, currently the same page, because the docs describe creation as the **New workspace** button on that page and mention no separate route.
+The route is `WORKSPACES_PAGE_PATH` in `src/commands/new-workspace.ts`. Creation has its own constant, `CREATE_WORKSPACE_PATH`, currently the same page, in case the console later gets a dedicated creation route. This is not the web IDE link (`/remote-sessions/<workspaceId>/ide`), which belongs to a different feature and is untouched.
 
 ### `/remote`: start a Remote session from a local one
 
@@ -159,7 +159,7 @@ For scripted walkthroughs without a shell, `kimchi --flows` and `kimchi --flow=<
 1. **Try a new session:** Clone and build as above, then run `./dist/bin/kimchi --plan=true`.
    - Choose **On this computer** for a local session or **In a Remote Workspace** for the prototype flow.
    - If you choose Remote, either select an existing workspace or choose **+ Create new Remote Workspace**.
-   - Choosing **+ Create new Remote Workspace** opens the console’s `/remote-sessions` UI. Finish the workspace/template setup there, then run `kimchi` again and select the completed workspace instead of repeating the creation flow.
+   - Choosing **+ Create new Remote Workspace** opens the console’s `/workspaces` page. Finish the workspace/template setup there, then run `kimchi` again and select the completed workspace instead of repeating the creation flow.
    - When Kimchi opens, look for **`REMOTE` below the logo**, with usage tips on the right.
 2. **Browse ongoing sessions:** Run `./dist/bin/kimchi --remote --plan=true`.
    - **←/→**: switch workspace tabs; **All** shows every session.
