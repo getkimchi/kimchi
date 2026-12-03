@@ -26,8 +26,6 @@ export interface SideChatRecord {
 	sessionId: string
 	/** Main-session leaf the side chat branched from. */
 	branchLeafId: string | null
-	/** Started with `/btw new`: no main-session messages inherited. */
-	fresh?: boolean
 	startedAt: number
 	updatedAt: number
 	title: string
@@ -108,7 +106,6 @@ export function titleFrom(text: string): string {
 export function historyLabel(record: SideChatRecord): string {
 	const when = new Date(record.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
 	const { questions } = record
-	const fresh = record.fresh ? " · fresh" : ""
 	const outcome = record.outcome === "sent" ? " · sent to main" : ""
-	return `${when}  ${record.title}  (${questions} question${questions === 1 ? "" : "s"}${fresh}${outcome})`
+	return `${when}  ${record.title}  (${questions} question${questions === 1 ? "" : "s"}${outcome})`
 }

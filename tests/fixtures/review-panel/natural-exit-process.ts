@@ -99,8 +99,7 @@ async function main(): Promise<void> {
 			outputDir,
 			lenses: ["spec"],
 			rootDir: join(sandbox, "worktrees"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
+			execute: true,
 			...(abortBlockedUsage
 				? {
 						// Preserve the phase ratios at 16x so even cold one-CPU

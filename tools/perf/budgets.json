@@ -13,6 +13,12 @@
   "runner_arch": "ARM64",
   "counter": "cgroup-instructions"
  },
+ "cold": {
+  "keylat_max_ms": {
+   "limit": 1000.0,
+   "budget_note": "maximum terminal echo latency through the first cold-ledger reconciliation pass; isolated event-loop blocker detector"
+  }
+ },
  "session": {
   "instr": {
    "limit": 21735347634,
@@ -67,8 +73,8 @@
    "budget_note": "reads with a stuck queue and no due retries"
   },
   "pids_peak": {
-   "limit": 18,
-   "budget_note": "peak helper concurrency (git pollers, tar+gzip archiver)"
+   "limit": 21,
+   "budget_note": "idle tree-sitter WASM compile threads plus peak helper concurrency (git pollers, tar+gzip archiver)"
   },
   "keylat_p95_ms": {
    "limit": 100.0,

@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import {
@@ -7,11 +7,17 @@ import {
 	FINDING_SCHEMA_VERSION,
 	FINDING_TEXT_LIMITS,
 	MAX_OUTPUT_FILE_BYTES,
+	MAX_SUMMARY_BODY_BYTES,
 	type ReviewFindingRecord,
 } from "../review-submit/store.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import { checkpointReviewPanelFallback, finalizeReviewPanel } from "./finalize.js"
 import { type ReviewLensId, resolveReviewPanel } from "./lenses.js"
+import {
+	REVIEW_ORCHESTRATION_STATE_VERSION,
+	REVIEW_SETUP_STATE_VERSION,
+	ReviewOrchestrationStore,
+} from "./orchestration-state.js"
 import {
 	buildFallbackCheckpoint,
 	buildFinalFallback,
@@ -155,6 +161,60 @@ describe("review panel reconciliation and fallback", () => {
 
 	afterEach(() => rmSync(sandbox, { recursive: true, force: true }))
 
+	it("accepts optional reader-facing reviewed text within its tight bounds", async () => {
+		const base = semantic([], [])
+		const output: SemanticReconciliation = {
+			...base,
+			orchestration: {
+				summary: "Checked the changed execution paths.",
+				reviewed: "Examined parser and verifier changes, then ran typechecking and focused tests.",
+				suite_outcome: { status: "full", note: "Focused checks completed." },
+				unresolved_questions: [],
+			},
+		}
+		const validated = await validateSemanticReconciliation(output, [], { writer: "final", contextDir, outputDir })
+		expect(validated.semantic.orchestration?.reviewed).toBe(
+			"Examined parser and verifier changes, then ran typechecking and focused tests.",
+		)
+	})
+
+	it("accepts a structured suite failure boolean and rejects non-boolean values", async () => {
+		const output: SemanticReconciliation = {
+			...semantic([], []),
+			orchestration: {
+				summary: "Checked the changed execution paths.",
+				suite_outcome: { status: "full", note: "Scoped checks failed.", relevant_failures: true },
+				unresolved_questions: [],
+			},
+		}
+		const validated = await validateSemanticReconciliation(output, [], { writer: "final", contextDir, outputDir })
+		expect(validated.semantic.orchestration?.suite_outcome.relevant_failures).toBe(true)
+		const invalid = structuredClone(output) as { orchestration: { suite_outcome: { relevant_failures: unknown } } }
+		invalid.orchestration.suite_outcome.relevant_failures = "yes"
+		await expect(
+			validateSemanticReconciliation(invalid, [], { writer: "final", contextDir, outputDir }),
+		).rejects.toThrow("Reconciliation relevant_failures must be boolean.")
+	})
+
+	it.each([
+		["multiple paragraphs", "Examined source.\nRan tests."],
+		["over 350 bytes", "x".repeat(351)],
+		["blank text", "   "],
+	])("rejects reviewed text with %s", async (_name, reviewed) => {
+		const output: SemanticReconciliation = {
+			...semantic([], []),
+			orchestration: {
+				summary: "Checked the changed execution paths.",
+				reviewed,
+				suite_outcome: { status: "full", note: "Focused checks completed." },
+				unresolved_questions: [],
+			},
+		}
+		await expect(
+			validateSemanticReconciliation(output, [], { writer: "final", contextDir, outputDir }),
+		).rejects.toThrow("reviewed")
+	})
+
 	it("accepts one surrounding markdown fence but rejects prose and a second JSON value", () => {
 		const json = '{"schema_version":"review-reconciliation/v1","findings":[],"decisions":[],"threads":[]}'
 		expect(parseSemanticReconciliation(`\`\`\`json\n${json}\n\`\`\``)).toEqual(JSON.parse(json))
@@ -173,14 +233,13 @@ describe("review panel reconciliation and fallback", () => {
 		candidates: ReviewPanelCandidate[],
 		stateOutputDir = outputDir,
 	): Promise<ReviewPanelStateStore> {
-		const lenses = [...new Set(candidates.map((entry) => entry.lens))]
+		const lenses = [...new Set(candidates.map((entry) => entry.lens as ReviewLensId))]
 		const selected = lenses.length > 0 ? lenses : (["spec"] as ReviewLensId[])
 		const selection = resolveReviewPanel({ lenses: selected })
 		const state = createInitialPanelState(
 			target(contextDir),
 			selection,
 			{ lenses: selected, all: false, concurrency: 2 },
-			[],
 			stateOutputDir,
 		)
 		state.candidates = candidates
@@ -191,6 +250,133 @@ describe("review panel reconciliation and fallback", () => {
 		state.coverage = coverageFor(state, [])
 		return ReviewPanelStateStore.create(state, stateOutputDir)
 	}
+
+	it("uses Review not completed in summary only when no reviewer finished without findings", async () => {
+		const store = await makeStore([])
+		await store.update((state) => {
+			for (const lens of state.lenses) lens.status = "failed"
+		})
+		const result = await finalizeReviewPanel({ store, outputDir, contextDir, hasVerifier: false })
+		expect(result.summary.coverage?.submitted_lenses).toBe(0)
+		expect(result.summary.body.startsWith("Verdict: Review not completed\n")).toBe(true)
+		expect(result.summary.body).not.toContain("Verdict: No issues found")
+
+		const findingsOutput = join(sandbox, "zero-submitted-with-findings-output")
+		const withFindings = await makeStore([candidate("spec", 1)], findingsOutput)
+		await withFindings.update((state) => {
+			for (const lens of state.lenses) lens.status = "failed"
+		})
+		const findingResult = await finalizeReviewPanel({
+			store: withFindings,
+			outputDir: findingsOutput,
+			contextDir,
+			hasVerifier: false,
+		})
+		expect(findingResult.summary.coverage?.submitted_lenses).toBe(0)
+		expect(findingResult.summary.body.startsWith("Verdict: Issues worth fixing found\n")).toBe(true)
+	})
+
+	it("redacts exact paths only in outward artifacts and preserves raw candidate state", async () => {
+		const checkout = "/fixture/agents/checkout"
+		const scratch = "/fixture/agents/scratch"
+		const reviewRoot = "/fixture/review"
+		const homeReport = join(homedir(), "fixture-report")
+		const checkNote = `${scratch}/probe ${"a".repeat(400)}`
+		const source = candidate("spec", 1, {
+			title: `Failure in ${checkout}`,
+			description: `Run ${scratch}/probe`,
+			explanation: `Output in ${homeReport}`,
+			suggestion: `Apply ${reviewRoot}/patch`,
+		})
+		const store = await makeStore([source])
+		await ReviewOrchestrationStore.create(outputDir, {
+			setup: {
+				schema_version: REVIEW_SETUP_STATE_VERSION,
+				startedAt: 0,
+				cutoffFired: false,
+				worktrees: [{ worktree: "orchestrator", path: checkout, status: "ready", note: "Ready." }],
+			},
+			orchestration: {
+				schema_version: REVIEW_ORCHESTRATION_STATE_VERSION,
+				phase: "complete",
+				execute: true,
+				lensesStarted: true,
+				orchestrator: { id: "orchestrator", status: "submitted", worktreePath: checkout },
+				followUps: [],
+				suiteOutcome: { status: "partial", note: checkNote },
+				unresolvedQuestions: [],
+				resolvedEnvironmentGaps: [],
+			},
+		})
+		writeFileSync(
+			join(contextDir, "comments.json"),
+			JSON.stringify({
+				schema_version: "review-comments/v1",
+				threads: [{ thread_id: "new-history", is_ours: false, mentions_bot: true }],
+			}),
+		)
+		const output = semantic(
+			[reconciledFinding(source)],
+			[source],
+			[{ thread_id: "new-history", body: `Reply at ${scratch}/reply`, action: "none" }],
+		)
+		output.orchestration = {
+			summary: `Reviewed ${checkout} and ${reviewRoot}; report in ${homeReport}.`,
+			reviewed: `Examined ${checkout}, then ran ${scratch}/probe.`,
+			suite_outcome: { status: "partial", note: checkNote },
+			unresolved_questions: [],
+		}
+
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => output,
+			worktreeRoot: reviewRoot,
+		})
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		const written = await readFinalFindings(reviewPanelPaths(outputDir).findingsPath)
+		expect(written).toHaveLength(1)
+		expect(written[0]).toMatchObject({
+			title: "Failure in <checkout>",
+			description: "Run <scratch>/probe",
+			explanation: "Output in ~/fixture-report",
+			suggestion: "Apply <review>/patch",
+		})
+		expect(result.summary.body).toContain("Reviewed <checkout> and <review>; report in ~/fixture-report.")
+		expect(result.summary.body).toContain("Relevant tests: partial. <scratch>/probe")
+		const expectedCheckReason = `${"<scratch>/probe ".padEnd(297, "a")}…`
+		expect(result.summary.checks).toEqual({ status: "partial", reason: expectedCheckReason })
+		expect(Buffer.byteLength(result.summary.checks?.reason ?? "", "utf8")).toBe(300)
+		expect(result.summary.reviewed).toBe("Examined <checkout>, then ran <scratch>/probe.")
+		const replies = JSON.parse(readFileSync(reviewPanelPaths(outputDir).repliesPath, "utf8").trim()) as { body: string }
+		expect(replies.body).toBe("Reply at <scratch>/reply")
+		await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => output,
+			worktreeRoot: reviewRoot,
+		})
+		expect(readFileSync(reviewPanelPaths(outputDir).repliesPath, "utf8").trim().split("\n")).toHaveLength(1)
+		expect(result.reviewPaths).toMatchObject({
+			checkoutPaths: [checkout],
+			scratchPaths: [scratch],
+			reviewRoot,
+		})
+		expect(result.state.candidates[0].finding).toMatchObject({
+			title: source.finding.title,
+			description: source.finding.description,
+			explanation: source.finding.explanation,
+			suggestion: source.finding.suggestion,
+		})
+		expect(result.state.reconciliation.semantic?.orchestration?.summary).toBe(
+			`Reviewed ${checkout} and ${reviewRoot}; report in ${homeReport}.`,
+		)
+		expect(result.state.reconciliation.semantic?.threads[0]?.body).toBe(`Reply at ${scratch}/reply`)
+	})
 
 	const malformedCandidates: Array<{ name: string; mutate: (candidate: ReviewPanelCandidate) => void }> = [
 		{
@@ -656,12 +842,101 @@ describe("review panel reconciliation and fallback", () => {
 		])
 	})
 
-	it("rejects reconciliation rewrites outside title and priority", async () => {
+	it("fills omitted preserved fields from the first candidate listed in candidate_ids", async () => {
+		const candidates = [
+			candidate("spec", 1, { description: "The spec lens wording." }),
+			candidate("standards", 1, {
+				line: 11,
+				description: "The standards lens wording.",
+				explanation: "The standards lens explanation.",
+				suggestion: "The standards lens suggestion.",
+				type: "convention",
+			}),
+		]
+		const finding = reconciledFinding(candidates[0], {
+			title: "Merged finding",
+			priority: "P1",
+			candidate_ids: [candidates[1].id, candidates[0].id],
+		})
+		for (const field of ["path", "line", "description", "explanation", "suggestion", "type"] as const) {
+			delete finding[field]
+		}
+		const validated = await validateSemanticReconciliation(semantic([finding], candidates), candidates, {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.semantic.findings[0]).toMatchObject({
+			path: candidates[1].finding.path,
+			line: 11,
+			title: "Merged finding",
+			description: "The standards lens wording.",
+			explanation: "The standards lens explanation.",
+			suggestion: "The standards lens suggestion.",
+			priority: "P1",
+			type: "convention",
+			candidate_ids: [candidates[1].id, candidates[0].id],
+		})
+		expect(validated.findings[0]).toMatchObject({
+			line: 11,
+			description: "The standards lens wording.",
+			type: "convention",
+		})
+	})
+
+	it("synthesizes merged text while retaining source anchors and normal validation", async () => {
+		const candidates = [
+			candidate("spec", 1, {
+				description: "The first lens observed the user impact.",
+				explanation: "The first lens reproduced a 1200ms failure.",
+				suggestion: "Use the median of per-repetition maxima.",
+			}),
+			candidate("standards", 1, {
+				description: "The second lens observed the same impact.",
+				explanation: "The second lens confirmed the timing evidence independently.",
+				suggestion: "Exclude transient setup from the measurement.",
+			}),
+		]
+		const synthesized = {
+			description: "Combined candidate evidence shows that users can exceed the intended timeout.",
+			explanation: "Both candidates observed the same defect; one contributed a concrete 1200ms dry-run.",
+			suggestion: "Use the median of per-repetition maxima, or exclude transient setup from the measurement.",
+		}
+		const output = semantic(
+			[
+				reconciledFinding(candidates[0], {
+					...synthesized,
+					candidate_ids: candidates.map((entry) => entry.id),
+				}),
+			],
+			candidates,
+		)
+		const validated = await validateSemanticReconciliation(output, candidates, {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.semantic.findings[0]).toMatchObject(synthesized)
+		expect(validated.findings[0]).toMatchObject({
+			...synthesized,
+			path: candidates[0].finding.path,
+			line: candidates[0].finding.line,
+			derived_from: candidates.map((entry) => entry.id),
+		})
+
+		const invalid = structuredClone(output)
+		invalid.findings[0].description = "x".repeat(FINDING_TEXT_LIMITS.description + 1)
+		await expect(
+			validateSemanticReconciliation(invalid, candidates, { writer: "final", contextDir, outputDir }),
+		).rejects.toThrow("failed field or anchor validation")
+	})
+
+	it("rejects merged rewrites of preserved non-text fields with candidate details", async () => {
 		const candidates = [candidate("spec", 1), candidate("standards", 1)]
 		const output = semantic(
 			[
 				reconciledFinding(candidates[0], {
-					description: "A consolidated description invented by the reconciler.",
+					type: "convention",
 					candidate_ids: candidates.map((entry) => entry.id),
 				}),
 			],
@@ -669,7 +944,79 @@ describe("review panel reconciliation and fallback", () => {
 		)
 		await expect(
 			validateSemanticReconciliation(output, candidates, { writer: "final", contextDir, outputDir }),
-		).rejects.toThrow("may rewrite only title and priority")
+		).rejects.toThrow(
+			/candidate spec-1 first mismatch type: expected .*actual .*candidate standards-1 first mismatch type: expected .*actual/,
+		)
+	})
+
+	it("accepts a reasoned single-candidate body correction without changing anchors or provenance", async () => {
+		const source = candidate("spec", 1)
+		const corrected = {
+			description: "The guard rejects valid requests before reaching the changed parser.",
+			explanation: "Orchestrator execution reproduced the rejection and located the inconsistent guard.",
+			suggestion: "Move the guard after parsing and add a focused valid-input regression test.",
+		}
+		const output = semantic(
+			[
+				reconciledFinding(source, {
+					...corrected,
+					correction_reason:
+						"The lens did not run its proposed check; orchestrator verification supplied the missing evidence.",
+				}),
+			],
+			[source],
+		)
+		const validated = await validateSemanticReconciliation(output, [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.semantic.findings[0]).toMatchObject({
+			...corrected,
+			correction_reason:
+				"The lens did not run its proposed check; orchestrator verification supplied the missing evidence.",
+		})
+		expect(validated.findings[0]).toMatchObject({
+			...corrected,
+			path: source.finding.path,
+			line: source.finding.line,
+			derived_from: [source.id],
+		})
+		expect(validated.findings[0]).not.toHaveProperty("correction_reason")
+
+		const moved = structuredClone(output)
+		moved.findings[0].line = source.finding.line + 1
+		await expect(
+			validateSemanticReconciliation(moved, [source], { writer: "final", contextDir, outputDir }),
+		).rejects.toThrow("first mismatch line")
+	})
+
+	it("rejects a single-candidate body correction without correction_reason", async () => {
+		const source = candidate("spec", 1)
+		const output = semantic(
+			[reconciledFinding(source, { description: "A substantive correction of the source description." })],
+			[source],
+		)
+		await expect(
+			validateSemanticReconciliation(output, [source], { writer: "final", contextDir, outputDir }),
+		).rejects.toThrow("requires a short correction_reason")
+	})
+
+	it("retains an unchanged single-candidate copy without correction_reason", async () => {
+		const source = candidate("spec", 1)
+		const output = semantic([reconciledFinding(source)], [source])
+		expect(output.findings[0].correction_reason).toBeUndefined()
+		const validated = await validateSemanticReconciliation(output, [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings[0]).toMatchObject({
+			description: source.finding.description,
+			explanation: source.finding.explanation,
+			suggestion: source.finding.suggestion,
+			derived_from: [source.id],
+		})
 	})
 
 	it("normalizes preserved reconciliation fields before comparing and publishing them", async () => {
@@ -702,12 +1049,6 @@ describe("review panel reconciliation and fallback", () => {
 			explanation: source.finding.explanation,
 			suggestion: source.finding.suggestion,
 		})
-
-		const rewritten = structuredClone(output)
-		rewritten.findings[0].description = "A substantive rewrite of the preserved description."
-		await expect(
-			validateSemanticReconciliation(rewritten, [source], { writer: "final", contextDir, outputDir }),
-		).rejects.toThrow("may rewrite only title and priority")
 	})
 
 	it.each([
@@ -1001,6 +1342,248 @@ describe("review panel reconciliation and fallback", () => {
 		expect(existsSync(reviewPanelPaths(outputDir).repliesPath)).toBe(false)
 		expect(readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")).toBe("")
 		expect(existsSync(reviewPanelPaths(outputDir).summaryPath)).toBe(true)
+	})
+
+	it("publishes an orchestration summary for a clean review without candidates or threads", async () => {
+		const store = await makeStore([])
+		const suiteOutcome = { status: "not_run" as const, note: "No relevant tests were needed." }
+		await ReviewOrchestrationStore.create(outputDir, {
+			setup: {
+				schema_version: REVIEW_SETUP_STATE_VERSION,
+				startedAt: 0,
+				cutoffFired: false,
+				worktrees: [{ worktree: "spec", path: "/fixture/spec", status: "ready", note: "Ready." }],
+			},
+			orchestration: {
+				schema_version: REVIEW_ORCHESTRATION_STATE_VERSION,
+				phase: "submitting",
+				execute: true,
+				lensesStarted: true,
+				orchestrator: { id: "orchestrator", status: "submitted", worktreePath: "/fixture/orchestrator" },
+				followUps: [],
+				suiteOutcome,
+				unresolvedQuestions: [],
+				resolvedEnvironmentGaps: [],
+			},
+		})
+		let reconcileCalls = 0
+
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => {
+				reconcileCalls += 1
+				return {
+					...semantic([], []),
+					orchestration: {
+						summary: "The orchestrator found no actionable findings.",
+						suite_outcome: suiteOutcome,
+						unresolved_questions: [],
+					},
+				}
+			},
+		})
+
+		expect(reconcileCalls).toBe(1)
+		expect(result.state.reconciliation.status).toBe("reconciled")
+		expect(result.findings).toEqual([])
+		expect(result.summary.body).toContain("Orchestrator: The orchestrator found no actionable findings.")
+	})
+
+	it("normalizes invalid gap fields and NUL sidecar text before final submission", async () => {
+		const store = await makeStore([])
+		mkdirSync(join(outputDir, "summary"), { recursive: true })
+		writeFileSync(
+			join(outputDir, "summary", "spec.json"),
+			JSON.stringify({
+				schema_version: "review-summary/v1",
+				writer: "spec",
+				created_at: "2026-11-24T12:00:00Z",
+				body: "The lens completed.",
+				environment_gaps: [],
+			}),
+		)
+		await ReviewOrchestrationStore.create(outputDir, {
+			setup: {
+				schema_version: REVIEW_SETUP_STATE_VERSION,
+				startedAt: 0,
+				cutoffFired: false,
+				worktrees: [{ worktree: "spec", path: "/fixture/spec", status: "failed", note: "setup\0failure" }],
+			},
+			orchestration: {
+				schema_version: REVIEW_ORCHESTRATION_STATE_VERSION,
+				phase: "complete",
+				execute: true,
+				lensesStarted: true,
+				orchestrator: { id: "orchestrator", status: "submitted", worktreePath: "/fixture/orchestrator" },
+				followUps: [],
+				suiteOutcome: { status: "partial", note: "suite\0note" },
+				unresolvedQuestions: ["question\0?"],
+				resolvedEnvironmentGaps: [],
+			},
+		})
+
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: false,
+			environmentGaps: [
+				{ kind: "", name: "oversized", note: "x".repeat(2049) },
+				{ kind: "bad\0kind", name: "bad\0name", note: "bad\0note" },
+			],
+		})
+
+		expect(result.summary.environment_gaps).toHaveLength(2)
+		expect(result.summary.environment_gaps).toContainEqual({
+			kind: "unknown",
+			name: "oversized",
+			note: `${"x".repeat(2045)}…`,
+		})
+		expect(result.summary.environment_gaps).toContainEqual({
+			kind: "bad�kind",
+			name: "bad�name",
+			note: "bad�note",
+		})
+		expect(result.summary.body).not.toContain("\0")
+		expect(result.summary.body).toContain("Setup failures: spec: setup�failure")
+		expect(result.summary.body).toContain("Relevant tests: partial. suite�note")
+		expect(result.summary.body).toContain("Unresolved questions: question�?")
+	})
+
+	it.each([14, 50])("preserves accountability with %i maximum-sized gaps", async (gapCount) => {
+		const store = await makeStore([])
+		const gaps = Array.from({ length: gapCount }, (_, index) => ({
+			kind: "k".repeat(64),
+			name: `${String(index).padStart(2, "0")}${"n".repeat(510)}`,
+			note: "x".repeat(2048),
+		}))
+		mkdirSync(join(outputDir, "summary"), { recursive: true })
+		writeFileSync(
+			join(outputDir, "summary", "spec.json"),
+			JSON.stringify({
+				schema_version: "review-summary/v1",
+				writer: "spec",
+				created_at: "2026-11-24T12:00:00Z",
+				body: "The lens could not finish all environment checks.",
+				environment_gaps: gaps,
+			}),
+		)
+		await ReviewOrchestrationStore.create(outputDir, {
+			setup: {
+				schema_version: REVIEW_SETUP_STATE_VERSION,
+				startedAt: 0,
+				cutoffFired: false,
+				worktrees: [{ worktree: "spec", path: "/fixture/spec", status: "ready", note: "Ready." }],
+			},
+			orchestration: {
+				schema_version: REVIEW_ORCHESTRATION_STATE_VERSION,
+				phase: "complete",
+				execute: true,
+				lensesStarted: true,
+				orchestrator: { id: "orchestrator", status: "submitted", worktreePath: "/fixture/orchestrator" },
+				followUps: [],
+				suiteOutcome: { status: "partial", note: "Environment checks were incomplete." },
+				unresolvedQuestions: ["Which environment credentials are required?"],
+				resolvedEnvironmentGaps: [],
+			},
+		})
+
+		const result = await finalizeReviewPanel({ store, outputDir, contextDir, hasVerifier: false })
+
+		expect(Buffer.byteLength(result.summary.body, "utf8")).toBeLessThanOrEqual(MAX_SUMMARY_BODY_BYTES)
+		expect(result.summary.body).toContain("Coverage: complete.")
+		expect(result.summary.body).toContain("Relevant tests: partial. Environment checks were incomplete.")
+		expect(result.summary.body).toContain("Unresolved questions: Which environment credentials are required?")
+		expect(result.summary.environment_gaps).toEqual(gaps)
+		expect(result.summary.coverage).toMatchObject({ status: "complete", final_finding_count: 0 })
+		const coverage = JSON.parse(readFileSync(reviewPanelPaths(outputDir).coveragePath, "utf8")) as {
+			environment_gaps: unknown[]
+			environment_gaps_encountered: unknown[]
+		}
+		expect(coverage.environment_gaps).toEqual(gaps)
+		expect(coverage.environment_gaps_encountered).toHaveLength(gapCount)
+		if (gapCount === 14) {
+			// Fourteen full entries fit without omission; fifty exercise compaction and omission.
+			expect(result.summary.body).not.toContain("more (see structured environment_gaps)")
+			expect(result.summary.body).toContain("spec:14")
+		} else {
+			expect(result.summary.body).toContain("more (see structured environment_gaps)")
+		}
+	})
+
+	it("preserves valid UTF-8 and the footer at the hard summary cap", async () => {
+		const store = await makeStore([])
+		await ReviewOrchestrationStore.create(outputDir, {
+			setup: {
+				schema_version: REVIEW_SETUP_STATE_VERSION,
+				startedAt: 0,
+				cutoffFired: false,
+				worktrees: [
+					{
+						worktree: "spec",
+						path: "/fixture/spec",
+						status: "failed",
+						note: "🍎".repeat(MAX_SUMMARY_BODY_BYTES / 4 + 1),
+					},
+				],
+			},
+			orchestration: {
+				schema_version: REVIEW_ORCHESTRATION_STATE_VERSION,
+				phase: "complete",
+				execute: true,
+				lensesStarted: true,
+				orchestrator: { id: "orchestrator", status: "submitted", worktreePath: "/fixture/orchestrator" },
+				followUps: [],
+				suiteOutcome: { status: "partial", note: "Environment checks were incomplete." },
+				unresolvedQuestions: ["Which environment credentials are required?"],
+				resolvedEnvironmentGaps: [],
+			},
+		})
+
+		const result = await finalizeReviewPanel({ store, outputDir, contextDir, hasVerifier: false })
+		const footer =
+			"Relevant tests: partial. Environment checks were incomplete.\n" +
+			"Unresolved questions: Which environment credentials are required?"
+
+		expect(Buffer.byteLength(result.summary.body, "utf8")).toBeLessThanOrEqual(MAX_SUMMARY_BODY_BYTES)
+		expect(Buffer.from(result.summary.body, "utf8").toString("utf8")).toBe(result.summary.body)
+		expect(result.summary.body.endsWith(footer)).toBe(true)
+	})
+
+	it("marks truncation when the accountability footer itself exceeds the cap", async () => {
+		const store = await makeStore([])
+		await ReviewOrchestrationStore.create(outputDir, {
+			setup: {
+				schema_version: REVIEW_SETUP_STATE_VERSION,
+				startedAt: 0,
+				cutoffFired: false,
+				worktrees: [{ worktree: "spec", path: "/fixture/spec", status: "ready", note: "Ready." }],
+			},
+			orchestration: {
+				schema_version: REVIEW_ORCHESTRATION_STATE_VERSION,
+				phase: "complete",
+				execute: true,
+				lensesStarted: true,
+				orchestrator: { id: "orchestrator", status: "submitted", worktreePath: "/fixture/orchestrator" },
+				followUps: [],
+				suiteOutcome: { status: "not_run", note: "N".repeat(MAX_SUMMARY_BODY_BYTES + 4096) },
+				unresolvedQuestions: ["Which environment credentials are required?"],
+				resolvedEnvironmentGaps: [],
+			},
+		})
+
+		const result = await finalizeReviewPanel({ store, outputDir, contextDir, hasVerifier: false })
+		const truncationNotice = "[Summary truncated; complete environment gaps are preserved in structured artifacts.]"
+
+		expect(Buffer.byteLength(result.summary.body, "utf8")).toBeLessThanOrEqual(MAX_SUMMARY_BODY_BYTES)
+		expect(Buffer.from(result.summary.body, "utf8").toString("utf8")).toBe(result.summary.body)
+		expect(result.summary.body.startsWith("Relevant tests: not_run. ")).toBe(true)
+		expect(result.summary.body.endsWith(truncationNotice)).toBe(true)
+		expect(result.summary.body).not.toContain("Coverage:")
+		expect(result.summary.body).not.toContain("Unresolved questions:")
 	})
 
 	it("validates fixed and equivalent replies and preserves every final artifact byte on wrap-up", async () => {

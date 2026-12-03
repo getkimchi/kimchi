@@ -8,20 +8,27 @@ labeling and welcome messages, and the release workflows.
 ## What blocks a merge
 
 The "Master" ruleset requires one check: `master-checks`. It is a small gate
-job that passes only when every job in its `needs` list passed:
+job that passes only when every job in its `needs` list passed, apart from the
+conditional skip described below:
 
 | Job | What it runs |
 |---|---|
+| `changes` | change detection for path-filtered suites |
 | `lint` | `pnpm run check` (biome and typecheck) |
 | `unit` | unit tests in 4 shards (`vitest --shard`) |
 | `build` | proxy-helper tests, then the binary, uploaded as the `kimchi-build` artifact |
 | `smoke` | script tests and smoke tests against the built binary |
+| `windows-mcp-batch-launcher` | the real `.cmd` browser-launcher regression test on Windows |
 
 To make another job block merges, add it to `needs` of `master-checks`. Do
 not change the ruleset: the gate keeps the same name.
 
 The gate uses `if: always()`. Without it, a failed job makes the gate
 "skipped", and GitHub treats a skipped required check as passing.
+The Windows launcher job runs when `changes` detects an MCP-affecting PR. Only
+that job may report "skipped" to the gate on other PRs; `changes` itself must
+succeed so a filtering failure cannot bypass the test. Merge queue and manual
+runs do not filter the Windows job.
 
 ## Advisory suites
 
@@ -41,6 +48,21 @@ The `changes` job decides which suites a PR needs. The rules are in
 three e2e suites. In the merge queue and in manual runs the `changes` job
 does not filter, but `tui-e2e` and `mcp-conformance` still skip the merge
 queue.
+
+The perf gate also runs every night on master at 02:43 UTC. Its run
+artifacts feed the weekly budget ratchet described in
+[tools/perf/README.md](../tools/perf/README.md).
+
+A weekly workflow, `perf-ratchet.yml`, runs Mondays at 06:17 UTC. It
+lowers perf budgets from the last 7 days of nightly runs and opens a PR
+labeled `perf-ratchet` from `perf/budget-ratchet`. The stale bot skips
+that label. On a week that lowers nothing, the ratchet closes its open
+PR with a comment that says why. See the Ratchet section of
+[tools/perf/README.md](../tools/perf/README.md#ratchet).
+
+GitHub sends the failure email for a scheduled run to the person who last
+changed its `cron` line. When master is over budget, that person gets an
+email every night until master is fixed.
 
 A suite result in the merge queue blocks nothing. The queue merges once
 `master-checks` passes, so an `acp-e2e` failure there shows only in the

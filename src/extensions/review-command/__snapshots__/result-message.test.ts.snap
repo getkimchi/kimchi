@@ -1,0 +1,558 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`Round 6 result snapshots > renders a P3-only result with minor verdict semantics 1`] = `
+" ✔ Review done · 1 finding · fix/cancel-stops-work → origin/master @ 0dbb6f9
+
+ Verdict:  Only minor issues found
+ Reviewed: Examined the changed comment and call sites, then ran focused tests.
+ Checks:   Relevant tests ran
+
+ P3 · Minor · 1
+ 1. P3 finding title
+    bug · src/minor.ts:7
+    The comment does not quite match the behavior.
+
+ Report: summary/final.json
+
+ ctrl+o for full details"
+`;
+
+exports[`Round 6 result snapshots > renders a long expanded finding with safe paths and inline commands at width 160 1`] = `
+" ✔ Review done · 1 finding · fix/cancel-stops-work → origin/master @ 0dbb6f9
+
+ Verdict:  Blocking issues found
+ Reviewed: Examined command cancellation and status writes, then ran focused reproduction and typechecking.
+ Checks:   Some relevant tests didn't run: Scoped cancellation tests passed; other integration fixture…
+
+ P1 · Blocking · 1
+ 1. Esc interrupts the controller before final status is stored
+    security · src/commands/cancel.ts:91
+
+    Esc can leave the old Bash UI showing a running tool state.
+
+    Explanation
+      The cleanup path must reject Esc while child processes are being reaped. Run
+      cd <checkout> && <scratch>/run.sh <review>/report.txt ~/.cache/cancel-case/result.json to reproduce the blocking race. The focused check failed twice
+      against this revision because cleanup can interrupt the controller before its status is stored. A separate base comparison passes, so the returned
+      failure is not pre-existing.
+
+      The implementation needs to preserve the cancellation deadline while allowing the owning command to update the final result record before exit. Otherwise
+      a later task update can revive stale status and confuse the next Bash controller operation.
+
+    Fix
+      Preserve the final status write inside the cancellation boundary; rerun <scratch>/run.sh before merging.
+
+ How it was reviewed
+   Compared the command controller and cleanup paths against the base, then validated a focused cancellation reproduction.
+
+ Tests run
+   partial. Scoped cancellation tests passed; other integration fixtures were not run.
+
+ Report: summary/final.json
+
+ ctrl+o to collapse details"
+`;
+
+exports[`Round 6 result snapshots > renders the 11-finding collapsed result at width 60 1`] = `
+" ✔ Review done · 11 findings
+   fix/cancel-stops-work → origin/master @ 0dbb6f9
+
+ Verdict:  Blocking issues found
+ Reviewed: Examined migration, persistence, and
+           verifier changes across the pinned diff. Ran
+           typechecking and focused regression tests.
+ Checks:   Relevant tests ran
+
+ P1 · Blocking · 3
+ 1. Area 1 needs a regression guard
+    bug · src/area-1.ts:10
+    The changed area 1 loses its required guard.
+
+ 2. Area 2 needs a regression guard
+    bug · src/area-2.ts:11
+    The changed area 2 loses its required guard.
+
+ 3. Area 3 needs a regression guard
+    bug · src/area-3.ts:12
+    The changed area 3 loses its required guard.
+
+ P2 · Worth fixing · 5
+ 4. Area 4 needs a regression guard
+    bug · src/area-4.ts:13
+    The changed area 4 loses its required guard.
+
+ 5. Area 5 needs a regression guard
+    bug · src/area-5.ts:14
+    The changed area 5 loses its required guard.
+
+ 6. Area 6 needs a regression guard
+    bug · src/area-6.ts:15
+    The changed area 6 loses its required guard.
+
+ 7. Area 7 needs a regression guard
+    bug · src/area-7.ts:16
+    The changed area 7 loses its required guard.
+
+ 8. Area 8 needs a regression guard
+    bug · src/area-8.ts:17
+    The changed area 8 loses its required guard.
+
+ P3 · Minor · 2
+ 9. Area 10 needs a regression guard
+    bug · src/area-10.ts:19
+    The changed area 10 loses its required guard.
+
+ 10. Area 9 needs a regression guard
+     bug · src/area-9.ts:18
+     The changed area 9 loses its required guard.
+
+ P4 · Minor · 1
+ 11. Area 11 needs a regression guard
+     bug · src/area-11.ts:20
+     The changed area 11 loses its required guard.
+
+ Report: summary/final.json
+
+ ctrl+o for full details"
+`;
+
+exports[`Round 6 result snapshots > renders the 11-finding collapsed result at width 100 1`] = `
+" ✔ Review done · 11 findings · fix/cancel-stops-work → origin/master @ 0dbb6f9
+
+ Verdict:  Blocking issues found
+ Reviewed: Examined migration, persistence, and verifier changes across the pinned diff.
+           Ran typechecking and focused regression tests.
+ Checks:   Relevant tests ran
+
+ P1 · Blocking · 3
+ 1. Area 1 needs a regression guard
+    bug · src/area-1.ts:10
+    The changed area 1 loses its required guard.
+
+ 2. Area 2 needs a regression guard
+    bug · src/area-2.ts:11
+    The changed area 2 loses its required guard.
+
+ 3. Area 3 needs a regression guard
+    bug · src/area-3.ts:12
+    The changed area 3 loses its required guard.
+
+ P2 · Worth fixing · 5
+ 4. Area 4 needs a regression guard
+    bug · src/area-4.ts:13
+    The changed area 4 loses its required guard.
+
+ 5. Area 5 needs a regression guard
+    bug · src/area-5.ts:14
+    The changed area 5 loses its required guard.
+
+ 6. Area 6 needs a regression guard
+    bug · src/area-6.ts:15
+    The changed area 6 loses its required guard.
+
+ 7. Area 7 needs a regression guard
+    bug · src/area-7.ts:16
+    The changed area 7 loses its required guard.
+
+ 8. Area 8 needs a regression guard
+    bug · src/area-8.ts:17
+    The changed area 8 loses its required guard.
+
+ P3 · Minor · 2
+ 9. Area 10 needs a regression guard
+    bug · src/area-10.ts:19
+    The changed area 10 loses its required guard.
+
+ 10. Area 9 needs a regression guard
+     bug · src/area-9.ts:18
+     The changed area 9 loses its required guard.
+
+ P4 · Minor · 1
+ 11. Area 11 needs a regression guard
+     bug · src/area-11.ts:20
+     The changed area 11 loses its required guard.
+
+ Report: summary/final.json
+
+ ctrl+o for full details"
+`;
+
+exports[`Round 6 result snapshots > renders the 11-finding collapsed result at width 160 1`] = `
+" ✔ Review done · 11 findings · fix/cancel-stops-work → origin/master @ 0dbb6f9
+
+ Verdict:  Blocking issues found
+ Reviewed: Examined migration, persistence, and verifier changes across the pinned diff. Ran typechecking and focused regression tests.
+ Checks:   Relevant tests ran
+
+ P1 · Blocking · 3
+ 1. Area 1 needs a regression guard
+    bug · src/area-1.ts:10
+    The changed area 1 loses its required guard.
+
+ 2. Area 2 needs a regression guard
+    bug · src/area-2.ts:11
+    The changed area 2 loses its required guard.
+
+ 3. Area 3 needs a regression guard
+    bug · src/area-3.ts:12
+    The changed area 3 loses its required guard.
+
+ P2 · Worth fixing · 5
+ 4. Area 4 needs a regression guard
+    bug · src/area-4.ts:13
+    The changed area 4 loses its required guard.
+
+ 5. Area 5 needs a regression guard
+    bug · src/area-5.ts:14
+    The changed area 5 loses its required guard.
+
+ 6. Area 6 needs a regression guard
+    bug · src/area-6.ts:15
+    The changed area 6 loses its required guard.
+
+ 7. Area 7 needs a regression guard
+    bug · src/area-7.ts:16
+    The changed area 7 loses its required guard.
+
+ 8. Area 8 needs a regression guard
+    bug · src/area-8.ts:17
+    The changed area 8 loses its required guard.
+
+ P3 · Minor · 2
+ 9. Area 10 needs a regression guard
+    bug · src/area-10.ts:19
+    The changed area 10 loses its required guard.
+
+ 10. Area 9 needs a regression guard
+     bug · src/area-9.ts:18
+     The changed area 9 loses its required guard.
+
+ P4 · Minor · 1
+ 11. Area 11 needs a regression guard
+     bug · src/area-11.ts:20
+     The changed area 11 loses its required guard.
+
+ Report: summary/final.json
+
+ ctrl+o for full details"
+`;
+
+exports[`Round 6 result snapshots > renders the 11-finding expanded result at width 60 1`] = `
+" ✔ Review done · 11 findings
+   fix/cancel-stops-work → origin/master @ 0dbb6f9
+
+ Verdict:  Blocking issues found
+ Reviewed: Examined migration, persistence, and
+           verifier changes across the pinned diff. Ran
+           typechecking and focused regression tests.
+ Checks:   Relevant tests ran
+
+ P1 · Blocking · 3
+ 1. Area 1 needs a regression guard
+    bug · src/area-1.ts:10
+
+    The changed area 1 loses its required guard.
+
+    ───────────────────────────────────────────────────────
+
+ 2. Area 2 needs a regression guard
+    bug · src/area-2.ts:11
+
+    The changed area 2 loses its required guard.
+
+    ───────────────────────────────────────────────────────
+
+ 3. Area 3 needs a regression guard
+    bug · src/area-3.ts:12
+
+    The changed area 3 loses its required guard.
+
+    ───────────────────────────────────────────────────────
+
+ P2 · Worth fixing · 5
+ 4. Area 4 needs a regression guard
+    bug · src/area-4.ts:13
+
+    The changed area 4 loses its required guard.
+
+    ───────────────────────────────────────────────────────
+
+ 5. Area 5 needs a regression guard
+    bug · src/area-5.ts:14
+
+    The changed area 5 loses its required guard.
+
+    ───────────────────────────────────────────────────────
+
+ 6. Area 6 needs a regression guard
+    bug · src/area-6.ts:15
+
+    The changed area 6 loses its required guard.
+
+    ───────────────────────────────────────────────────────
+
+ 7. Area 7 needs a regression guard
+    bug · src/area-7.ts:16
+
+    The changed area 7 loses its required guard.
+
+    ───────────────────────────────────────────────────────
+
+ 8. Area 8 needs a regression guard
+    bug · src/area-8.ts:17
+
+    The changed area 8 loses its required guard.
+
+    ───────────────────────────────────────────────────────
+
+ P3 · Minor · 2
+ 9. Area 10 needs a regression guard
+    bug · src/area-10.ts:19
+
+    The changed area 10 loses its required guard.
+
+     ──────────────────────────────────────────────────────
+
+ 10. Area 9 needs a regression guard
+     bug · src/area-9.ts:18
+
+     The changed area 9 loses its required guard.
+
+     ──────────────────────────────────────────────────────
+
+ P4 · Minor · 1
+ 11. Area 11 needs a regression guard
+     bug · src/area-11.ts:20
+
+     The changed area 11 loses its required guard.
+
+ How it was reviewed
+   Reviewed setup notes and every changed execution path,
+   checked supporting source evidence, and reconciled the
+   final findings without duplicating equivalent reports.
+
+ Tests run
+   full. \`pnpm run check\` completed; focused regression
+   commands were inspected, with one environment-limited
+   fixture skipped.
+
+ Environment gaps
+   1 gap resolved by the orchestrator
+ • nightly
+   missing tool · follow-up-1
+   Provider token unavailable.
+
+ Report: summary/final.json
+
+ ctrl+o to collapse details"
+`;
+
+exports[`Round 6 result snapshots > renders the 11-finding expanded result at width 100 1`] = `
+" ✔ Review done · 11 findings · fix/cancel-stops-work → origin/master @ 0dbb6f9
+
+ Verdict:  Blocking issues found
+ Reviewed: Examined migration, persistence, and verifier changes across the pinned diff.
+           Ran typechecking and focused regression tests.
+ Checks:   Relevant tests ran
+
+ P1 · Blocking · 3
+ 1. Area 1 needs a regression guard
+    bug · src/area-1.ts:10
+
+    The changed area 1 loses its required guard.
+
+    ───────────────────────────────────────────────────────────────────────────────────────────────
+
+ 2. Area 2 needs a regression guard
+    bug · src/area-2.ts:11
+
+    The changed area 2 loses its required guard.
+
+    ───────────────────────────────────────────────────────────────────────────────────────────────
+
+ 3. Area 3 needs a regression guard
+    bug · src/area-3.ts:12
+
+    The changed area 3 loses its required guard.
+
+    ───────────────────────────────────────────────────────────────────────────────────────────────
+
+ P2 · Worth fixing · 5
+ 4. Area 4 needs a regression guard
+    bug · src/area-4.ts:13
+
+    The changed area 4 loses its required guard.
+
+    ───────────────────────────────────────────────────────────────────────────────────────────────
+
+ 5. Area 5 needs a regression guard
+    bug · src/area-5.ts:14
+
+    The changed area 5 loses its required guard.
+
+    ───────────────────────────────────────────────────────────────────────────────────────────────
+
+ 6. Area 6 needs a regression guard
+    bug · src/area-6.ts:15
+
+    The changed area 6 loses its required guard.
+
+    ───────────────────────────────────────────────────────────────────────────────────────────────
+
+ 7. Area 7 needs a regression guard
+    bug · src/area-7.ts:16
+
+    The changed area 7 loses its required guard.
+
+    ───────────────────────────────────────────────────────────────────────────────────────────────
+
+ 8. Area 8 needs a regression guard
+    bug · src/area-8.ts:17
+
+    The changed area 8 loses its required guard.
+
+    ───────────────────────────────────────────────────────────────────────────────────────────────
+
+ P3 · Minor · 2
+ 9. Area 10 needs a regression guard
+    bug · src/area-10.ts:19
+
+    The changed area 10 loses its required guard.
+
+     ──────────────────────────────────────────────────────────────────────────────────────────────
+
+ 10. Area 9 needs a regression guard
+     bug · src/area-9.ts:18
+
+     The changed area 9 loses its required guard.
+
+     ──────────────────────────────────────────────────────────────────────────────────────────────
+
+ P4 · Minor · 1
+ 11. Area 11 needs a regression guard
+     bug · src/area-11.ts:20
+
+     The changed area 11 loses its required guard.
+
+ How it was reviewed
+   Reviewed setup notes and every changed execution path, checked supporting source evidence, and
+   reconciled the final findings without duplicating equivalent reports.
+
+ Tests run
+   full. \`pnpm run check\` completed; focused regression commands were inspected, with one
+   environment-limited fixture skipped.
+
+ Environment gaps
+   1 gap resolved by the orchestrator
+ • nightly
+   missing tool · follow-up-1
+   Provider token unavailable.
+
+ Report: summary/final.json
+
+ ctrl+o to collapse details"
+`;
+
+exports[`Round 6 result snapshots > renders the 11-finding expanded result at width 160 1`] = `
+" ✔ Review done · 11 findings · fix/cancel-stops-work → origin/master @ 0dbb6f9
+
+ Verdict:  Blocking issues found
+ Reviewed: Examined migration, persistence, and verifier changes across the pinned diff. Ran typechecking and focused regression tests.
+ Checks:   Relevant tests ran
+
+ P1 · Blocking · 3
+ 1. Area 1 needs a regression guard
+    bug · src/area-1.ts:10
+
+    The changed area 1 loses its required guard.
+
+    ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+ 2. Area 2 needs a regression guard
+    bug · src/area-2.ts:11
+
+    The changed area 2 loses its required guard.
+
+    ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+ 3. Area 3 needs a regression guard
+    bug · src/area-3.ts:12
+
+    The changed area 3 loses its required guard.
+
+    ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+ P2 · Worth fixing · 5
+ 4. Area 4 needs a regression guard
+    bug · src/area-4.ts:13
+
+    The changed area 4 loses its required guard.
+
+    ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+ 5. Area 5 needs a regression guard
+    bug · src/area-5.ts:14
+
+    The changed area 5 loses its required guard.
+
+    ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+ 6. Area 6 needs a regression guard
+    bug · src/area-6.ts:15
+
+    The changed area 6 loses its required guard.
+
+    ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+ 7. Area 7 needs a regression guard
+    bug · src/area-7.ts:16
+
+    The changed area 7 loses its required guard.
+
+    ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+ 8. Area 8 needs a regression guard
+    bug · src/area-8.ts:17
+
+    The changed area 8 loses its required guard.
+
+    ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+ P3 · Minor · 2
+ 9. Area 10 needs a regression guard
+    bug · src/area-10.ts:19
+
+    The changed area 10 loses its required guard.
+
+     ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+ 10. Area 9 needs a regression guard
+     bug · src/area-9.ts:18
+
+     The changed area 9 loses its required guard.
+
+     ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+ P4 · Minor · 1
+ 11. Area 11 needs a regression guard
+     bug · src/area-11.ts:20
+
+     The changed area 11 loses its required guard.
+
+ How it was reviewed
+   Reviewed setup notes and every changed execution path, checked supporting source evidence, and reconciled the final findings without duplicating equivalent
+   reports.
+
+ Tests run
+   full. \`pnpm run check\` completed; focused regression commands were inspected, with one environment-limited fixture skipped.
+
+ Environment gaps
+   1 gap resolved by the orchestrator
+ • nightly
+   missing tool · follow-up-1
+   Provider token unavailable.
+
+ Report: summary/final.json
+
+ ctrl+o to collapse details"
+`;

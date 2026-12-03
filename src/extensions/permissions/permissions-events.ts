@@ -122,6 +122,8 @@ export type PermissionDecisionSourceDetail =
 	/** Decided by another session's agent or user (session messages), not by this session's user. */
 	| "another_session"
 	| "classifier"
+	/** A classifier accept backed by a scoped, previously granted user approval. */
+	| "user_approval"
 	| "classifier_no_ui"
 	| "no_ui"
 	| "allow_once"

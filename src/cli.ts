@@ -8,9 +8,11 @@ import { fileURLToPath } from "node:url"
 import { AgentSession, type ExtensionAPI, parseArgs as parsePiArgs } from "@earendil-works/pi-coding-agent"
 import piWorkflowsExtension from "@kimchi-dev/kimchi-workflows/extension"
 import { resolveAuxiliaryFilesDir } from "./auxiliary-files/resolver.js"
+import { startBashParserInit } from "./bash-parser-startup.js"
 import {
 	applyDebugPromptsOptOut,
 	dropRetiredMultiModelArg,
+	fermentLegacyFlagError,
 	getCliModeArg,
 	getParsedCliArgs,
 	hasFermentOneshotArg,
@@ -22,7 +24,9 @@ import {
 	normalizeBooleanFlagArgs,
 	normalizeResumeIdArgs,
 	populateCliArgs,
+	printReviewRequiredError,
 	resolveAdditionalSkillPaths,
+	type SessionResourceFlags,
 	stripAdditionalSkillsPathsArg,
 	stripExperimentalFeaturesArg,
 } from "./cli-args.js"
@@ -45,7 +49,9 @@ import "./uncaught-epipe-patch.js"
 import "./paste-to-editor-patch.js"
 import { applyPiTelemetryPatch } from "./pi-telemetry-patch.js"
 import "./session-selector-adapter.js"
-import { resolveGatewayCredentials } from "./auth/gateway-credentials.js"
+import { defaultAgentDir } from "./agent-dir.js"
+import { installAgentDirCredentials } from "./auth/agent-dir-credentials.js"
+import { loginAuthPath, resolveGatewayCredentials } from "./auth/gateway-credentials.js"
 import {
 	captureApiKeyFromEnvironment,
 	DEFAULT_SKILL_PATHS,
@@ -106,7 +112,7 @@ import documentIntakeExtension from "./extensions/documents/intake.js"
 import { setExperimentalFeaturesEnabled } from "./extensions/experimental.js"
 import explorationGuardExtension from "./extensions/exploration-guard.js"
 import feedbackExtension from "./extensions/feedback/index.js"
-import fermentExtension from "./extensions/ferment/index.js"
+import { selectFermentLegacyExtension } from "./extensions/ferment/legacy-select.js"
 import { FERMENT_V2_RESOURCE_ID } from "./extensions/ferment-v2/constants.js"
 import fermentV2Extension from "./extensions/ferment-v2/index.js"
 import helpExtension from "./extensions/help.js"
@@ -121,6 +127,7 @@ import {
 	default as interactiveErrorSurfaceExtension,
 } from "./extensions/interactive-error-surface.js"
 import { applyInteractiveModelSessionPatch } from "./extensions/interactive-model-session.js"
+import { applyInteractiveUserBashPatch } from "./extensions/interactive-user-bash.js"
 import { applyInteractiveWorkingIndicatorPatch } from "./extensions/interactive-working-indicator.js"
 import kimchiHooksAdapter from "./extensions/kimchi-hooks/index.js"
 import kimchiMinimalTintsExtension from "./extensions/kimchi-minimal-tints.js"
@@ -236,6 +243,7 @@ import { enabledExtensionFactories, type ManagedExtensionFactory } from "./resou
 import resourceToolBlockerExtension from "./resources/tool-blocker.js"
 import { classifyRunOutcome } from "./run-outcome.js"
 import { observeAgentSessionPrompts } from "./run-outcome-prompt-patch.js"
+import { startSessionLaunch } from "./session-launch.js"
 import { runSetupWizard, shouldRunSetupWizard } from "./setup-wizard.js"
 import { setAvailableModels } from "./startup-context.js"
 import { applyTelemetryPolicy } from "./telemetry-policy.js"
@@ -265,6 +273,7 @@ applyInteractiveErrorSurfacePatch()
 // component instance is constructed.
 applyRefusalNoticeRenderingPatch()
 applyInteractiveModelSessionPatch()
+applyInteractiveUserBashPatch()
 // Arm the working spinner at prompt acceptance instead of first turn_start,
 // so slow before_agent_start hooks (the memory digest's bounded first-turn
 // wait) show the regular spinner rather than a parked screen. Must run before
@@ -303,6 +312,7 @@ const originalArgs = process.argv.slice(2)
 // (and --minify) reject TLA in bundled modules, so the remaining bootstrap
 // runs inside an explicit async main.
 async function cliMain(): Promise<void> {
+	installAgentDirCredentials()
 	// The memory capture worker runs as a detached child of an exiting session.
 	// In compiled binaries process.execPath is the kimchi binary itself, so the
 	// worker is routed as a subcommand here (capture.ts takes the bun-script
@@ -509,7 +519,7 @@ async function cliMain(): Promise<void> {
 		const cliTrustOptions = getParsedCliArgs().options
 		const cliTrustOverride =
 			cliTrustOptions["no-approve"] === true ? false : cliTrustOptions.approve === true ? true : undefined
-		const preMainAgentDir = process.env.KIMCHI_CODING_AGENT_DIR ?? resolve(homedir(), ".config", "kimchi", "harness")
+		const preMainAgentDir = process.env.KIMCHI_CODING_AGENT_DIR ?? defaultAgentDir()
 		setProjectScopeTrusted(
 			process.cwd(),
 			resolvePreMainProjectTrustWithOverrides(process.cwd(), preMainAgentDir, cliTrustOverride),
@@ -525,11 +535,23 @@ async function cliMain(): Promise<void> {
 			const { main } = await import("@earendil-works/pi-coding-agent")
 			await main(originalArgs, { extensionFactories: [] })
 		} else {
+			const sessionLaunch = startSessionLaunch(startBashParserInit)
 			const experimentalFeatures = isExperimentalFeaturesArg(originalArgs)
 			// Publish to the module-level flag so extensions (daemon tools,
 			// steering text) can gate on it — the CLI arg is stripped from the
 			// args that reach main(), so pi.getFlag can't discover it.
 			setExperimentalFeaturesEnabled(experimentalFeatures)
+			// Gate V1-only entry points (--ferment-oneshot, --init-git) when the
+			// legacy Ferment resource is off. Org policy is already loaded above
+			// (initOrgPolicy), so a FORCE_ON lock lifts the gate. Use exitCode and
+			// return, not process.exit(), like the doc-cli route. A hard exit can
+			// cut off output before stdio has flushed, and this path prints an error.
+			const legacyFlagError = fermentLegacyFlagError(originalArgs)
+			if (legacyFlagError !== undefined) {
+				console.error(legacyFlagError)
+				process.exitCode = 2
+				return
+			}
 			installAutoModelAdapters()
 			// Publish the print-mode gate the
 			// same way so interactive-only (questionnaire) and ferment-mode-only
@@ -640,8 +662,17 @@ async function cliMain(): Promise<void> {
 			// SSO login keeps its credential in auth.json (type: "oauth"), not in
 			// config.json. Catalog discovery resolves that credential through the
 			// provider's OAuth config so an expiring token is persisted before use.
+			// The login is read from the home harness when agentDir's auth.json
+			// holds no Kimchi credential; the API-key fan-out below still writes agentDir's.
 			const authJsonPath = resolve(agentDir, "auth.json")
-			const gatewayCredentials = resolveGatewayCredentials({ apiKey: currentApiKey ?? "" }, { authPath: authJsonPath })
+			const loginAuthJsonPath = loginAuthPath(agentDir)
+			const gatewayCredentials = resolveGatewayCredentials(
+				{ apiKey: currentApiKey ?? "" },
+				{ authPath: loginAuthJsonPath },
+			)
+			// A key stored only in auth.json must drive discovery and reach the
+			// sync below, which otherwise deletes it as stale.
+			if (!currentApiKey && gatewayCredentials.source === "api-key") currentApiKey = gatewayCredentials.token
 			const oauthAccessToken = gatewayCredentials.source === "oauth" ? gatewayCredentials.token : undefined
 			const oauthOrganizationId = gatewayCredentials.source === "oauth" ? gatewayCredentials.organizationId : undefined
 			const rejectedEnvironmentKeyMessage =
@@ -664,8 +695,8 @@ async function cliMain(): Promise<void> {
 						...(oauthAccessToken
 							? {
 									refreshOAuth: {
-										authPath: authJsonPath,
-										installOAuth: (runtime) => installKimchiOAuth(runtime, authJsonPath),
+										authPath: loginAuthJsonPath,
+										installOAuth: (runtime) => installKimchiOAuth(runtime, loginAuthJsonPath),
 									},
 								}
 							: {}),
@@ -820,10 +851,20 @@ async function cliMain(): Promise<void> {
 				console.error(`Error: @file path must be a file, not a directory: ${atFileArgs.directoryArgs[0]}`)
 				process.exit(1)
 			}
-			const rawArgs = atFileArgs.args
+			// Workflow steps spawn a new Kimchi process with fresh argv and the parent's environment.
+			const rawArgs = [
+				...(process.env.KIMCHI_INHERIT_NO_SKILLS === "1" ? ["--no-skills"] : []),
+				...(process.env.KIMCHI_INHERIT_NO_CONTEXT_FILES === "1" ? ["--no-context-files"] : []),
+				...atFileArgs.args,
+			]
 
 			// Parse Kimchi-local CLI flags once before upstream pi-mono sees them.
 			populateCliArgs(rawArgs)
+			const reviewRequiredError = printReviewRequiredError(rawArgs)
+			if (reviewRequiredError) throw new Error(reviewRequiredError)
+			const resourceOptions = getParsedCliArgs().options
+			if (resourceOptions["no-skills"]) process.env.KIMCHI_INHERIT_NO_SKILLS = "1"
+			if (resourceOptions["no-context-files"]) process.env.KIMCHI_INHERIT_NO_CONTEXT_FILES = "1"
 			// Couple the background-bash pair BEFORE pi parses the args: a
 			// `--tools` allowlist that admits `bash` also admits `bash_control`,
 			// exactly as the two extensions are registered together below. Without
@@ -939,7 +980,7 @@ async function cliMain(): Promise<void> {
 			// main() has no additionalSkillPaths parameter); ACP consumes them
 			// directly through RunAcpOptions, so it must not load this factory too.
 			const additionalSkillRoots = resolveAdditionalSkillPaths()
-			const extensionFactories = [
+			const extensionFactories = (resources: SessionResourceFlags = {}) => [
 				// --additional-skill-paths roots, non-ACP only, and FIRST among
 				// skill-contributing factories: upstream's loader appends extension
 				// contributions after settings/native additionalSkillPaths, with
@@ -958,7 +999,9 @@ async function cliMain(): Promise<void> {
 				// Registers `codemode` with kimchi's selection rule. The settings
 				// bootstrap disables pi's replaceable built-in so TUI/print do not
 				// emit a conflict warning; ACP loads no pi built-ins at all.
-				createGuidedCodemodeExtension(),
+				...enabledExtensionFactories([
+					{ id: "extensions.codemode", factory: createGuidedCodemodeExtension() },
+				] satisfies ManagedExtensionFactory[]),
 				autoUpdateSettingsExtension,
 				startupUpdateExtension,
 				backgroundUpdateExtension,
@@ -966,12 +1009,18 @@ async function cliMain(): Promise<void> {
 				sessionNameExtension(),
 				shutdownMarkerExtension,
 				buildInfoExtension,
-				// skill_view must always be present: the skills catalog in the system
-				// prompt directs the model to load skills through it. skill_manage
-				// (the write side) stays disabled — #235 turned it off because its
-				// autonomous skill-authoring guidance proved noisy in practice;
-				// re-enable only deliberately via registerSkillManageTool.
-				(pi: ExtensionAPI) => skillsManagerExtension(pi, { registerSkillManageTool: false }),
+				// skill_manage (the write side) stays disabled: its autonomous
+				// skill-authoring guidance proved noisy (#235); re-enable only
+				// deliberately via registerSkillManageTool. Without skill_view (resource
+				// off or --no-skills) the skills catalog tells the model to read SKILL.md.
+				...enabledExtensionFactories([
+					{
+						id: "extensions.skills-manager",
+						factory: (pi: ExtensionAPI) => {
+							if (!resources.noSkills) skillsManagerExtension(pi, { registerSkillManageTool: false })
+						},
+					},
+				] satisfies ManagedExtensionFactory[]),
 				artifactRecorderExtension,
 				// APA activates these process-scoped review tools with --review.
 				// Loading them through the normal inline extension list puts all three
@@ -989,10 +1038,15 @@ async function cliMain(): Promise<void> {
 				shellProfileMigrationExtension,
 				// session_start handlers are awaited in order; warn after the migration dialog closes.
 				createApiKeyWarningExtension(apiKeyWarning),
-				loopGuardExtension,
-				explorationGuardExtension,
 				...enabledExtensionFactories([
-					{ id: "extensions.agents-rules", factory: agentsRulesExtension },
+					{ id: "extensions.loop-guard", factory: loopGuardExtension },
+					{ id: "extensions.exploration-guard", factory: explorationGuardExtension },
+					{
+						id: "extensions.agents-rules",
+						factory: (pi) => {
+							if (!resources.noContextFiles) agentsRulesExtension(pi)
+						},
+					},
 					{ id: "extensions.lsp", factory: lspExtension },
 					{ id: "extensions.dap", factory: dapExtension },
 				] satisfies ManagedExtensionFactory[]),
@@ -1012,13 +1066,19 @@ async function cliMain(): Promise<void> {
 				// Deliberate last resort for services that must outlive the session —
 				// session_shutdown intentionally kills nothing here.
 				// EXPERIMENTAL: gated behind --enable-experimental-features.
-				...(experimentalFeatures ? [daemonExtension] : []),
+				...(experimentalFeatures
+					? enabledExtensionFactories([
+							{ id: "extensions.daemon", factory: daemonExtension },
+						] satisfies ManagedExtensionFactory[])
+					: []),
 				// Re-wires user bash hooks (`applyEnabledBashHooks`) for `tool_call`
 				// and `user_bash` events. Must run before bashToolGuardExtension so
 				// hooks see the original command and any rewrite/block propagates.
 				bashHooksAdapterExtension,
 				bashToolGuardExtension,
-				bashTimeoutGuidanceExtension,
+				...enabledExtensionFactories([
+					{ id: "extensions.bash-timeout-guidance", factory: bashTimeoutGuidanceExtension },
+				] satisfies ManagedExtensionFactory[]),
 				// steer:aborted — emits when the user Esc-aborts the turn immediately
 				// following a harness steer (the "user vetoed the nudge" signal).
 				steerAbortTrackerExtension,
@@ -1030,21 +1090,30 @@ async function cliMain(): Promise<void> {
 				powershellGateExtension,
 				hiddenToolGuidanceExtension,
 				...(IS_ACP_MODE ? [] : mcpAdapterExtensions),
-				ideAdapterExtension,
-				// Ferment must see raw input before prompt enrichment rewrites print-mode text.
 				...enabledExtensionFactories([
-					{ id: "extensions.ferment", factory: fermentExtension },
+					{ id: "extensions.ide-adapter", factory: ideAdapterExtension },
 				] satisfies ManagedExtensionFactory[]),
-				questionnaireExtension,
+				// Ferment must see raw input before prompt enrichment rewrites print-mode text.
+				// Same gate as the flags. Later entry points (plan option, tips) also
+				// check that this factory ran, through isFermentLegacyLoadedAndEnabled().
+				selectFermentLegacyExtension(),
+				...enabledExtensionFactories([
+					{ id: "extensions.questionnaire", factory: questionnaireExtension },
+				] satisfies ManagedExtensionFactory[]),
 				// Backend-routed virtual models (`auto`, `auto-beta`, …) learn + display
 				// the concrete pick, re-sync capabilities, and (main session) install the
 				// catalog-driven Auto default.
 				autoModelRoutingExtension,
 				responseRecoveryExtension,
 				...enabledExtensionFactories([
-					{ id: "extensions.claude-code-skills", factory: (pi) => claudeCodeSkillsExtension(pi, configuredSkillPaths) },
+					{
+						id: "extensions.claude-code-skills",
+						factory: (pi) => {
+							if (!resources.noSkills) claudeCodeSkillsExtension(pi, configuredSkillPaths)
+						},
+					},
 				] satisfies ManagedExtensionFactory[]),
-				promptEnrichmentExtension(configuredSkillPaths),
+				promptEnrichmentExtension(configuredSkillPaths, resources),
 				...enabledExtensionFactories([
 					{ id: "extensions.claude-code-hook-adapter", factory: claudeCodeHooksAdapter },
 				] satisfies ManagedExtensionFactory[]),
@@ -1057,7 +1126,9 @@ async function cliMain(): Promise<void> {
 				permissionsExtension,
 				resourcesExtension,
 				resourceToolBlockerExtension,
-				behavioursExtension,
+				...enabledExtensionFactories([
+					{ id: "extensions.behaviours", factory: behavioursExtension },
+				] satisfies ManagedExtensionFactory[]),
 				promptSummaryExtension,
 				// Named so startup diagnostics read `<inline:feedback>` rather than a
 				// positional `<inline:N>` that shifts whenever the list above changes.
@@ -1075,7 +1146,7 @@ async function cliMain(): Promise<void> {
 				sessionModeOnboarding,
 				tipsExtension(),
 				...enabledExtensionFactories([
-					{ id: "extensions.agents", factory: agentsExtension },
+					{ id: "extensions.agents", factory: (pi) => agentsExtension(pi, resources) },
 					{ id: "extensions.workflows", factory: piWorkflowsExtension },
 				] satisfies ManagedExtensionFactory[]),
 				...enabledExtensionFactories([
@@ -1089,8 +1160,10 @@ async function cliMain(): Promise<void> {
 				bugReportDestinationExtension,
 				tagsExtension,
 				teleportExtension,
-				remoteRunExtension,
-				prWatchExtension,
+				...enabledExtensionFactories([
+					{ id: "extensions.remote-run", factory: remoteRunExtension },
+					{ id: "extensions.pr-watch", factory: prWatchExtension },
+				] satisfies ManagedExtensionFactory[]),
 				telemetryExtension(telemetryConfig),
 				sessionMetadataExtension(),
 				surveysExtension(),
@@ -1155,28 +1228,27 @@ async function cliMain(): Promise<void> {
 				imagePayloadBudgetExtension,
 			]
 
+			const sessionFactories = (resources?: SessionResourceFlags) =>
+				sessionLaunch.withBashParserGate(extensionFactories(resources))
 			if (IS_ACP_MODE) {
 				const { runAcpMode } = await import("./modes/acp/server.js")
+				const parsedPiArgs = parsePiArgs(stripAdditionalSkillsPathsArg(piArgs))
 				await runAcpMode({
-					extensionFactories,
+					extensionFactories: sessionFactories,
 					agentDir,
-					// Process-scoped skill roots from --additional-skill-paths. Only the
-					// ACP mode consumes them; the existing --skill behavior stays on
-					// upstream pi and is deliberately not forwarded here.
-					additionalSkillPaths: getParsedCliArgs().options["additional-skill-paths"],
 					...(mcpAdapterExtensions.length > 0
 						? {
 								mcpExtensionFactory: createKimchiMcpAdapterExtension,
 								mcpProbe: new UpstreamMcpProbe(),
 							}
 						: {}),
-					// Same strip as the non-ACP branch: --additional-skill-paths is a
-					// Kimchi-local flag, so even this appendSystemPrompt-only parse must
-					// not feed the raw token to upstream pi (lenient today, strict
-					// tomorrow). Stripping first leaves pi parsing only flags it knows,
-					// preserves every other option value, and never converts the roots
-					// to --skill.
-					appendSystemPrompt: parsePiArgs(stripAdditionalSkillsPathsArg(piArgs)).appendSystemPrompt,
+					appendSystemPrompt: parsedPiArgs.appendSystemPrompt,
+					systemPrompt: parsedPiArgs.systemPrompt,
+					noSkills: parsedPiArgs.noSkills,
+					noContextFiles: parsedPiArgs.noContextFiles,
+					// Pi's --skill paths are relative to launch cwd. Kimchi's additional roots are relative to each session.
+					explicitSkillPaths: parsedPiArgs.skills?.map((path) => resolve(path)),
+					additionalSkillPaths: additionalSkillRoots,
 				})
 			} else {
 				// Delegate to pi-mono's CLI main function, injecting the kimchi extension.
@@ -1185,7 +1257,7 @@ async function cliMain(): Promise<void> {
 				// prepended additional-skill-roots inline extension instead (never
 				// rewritten to --skill).
 				const { main } = await import("@earendil-works/pi-coding-agent")
-				await main(stripAdditionalSkillsPathsArg(piArgs), { extensionFactories })
+				await main(stripAdditionalSkillsPathsArg(piArgs), { extensionFactories: sessionFactories() })
 			}
 			applyPostMainInfrastructureExitPolicy(
 				infrastructureErrorTracker.getFailure(),

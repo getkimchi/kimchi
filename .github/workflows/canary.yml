@@ -218,6 +218,14 @@ jobs:
             echo "$out" | grep -q "usage: $cli.mjs" || { echo "$cli.mjs did not print usage"; exit 1; }
           done
 
+      # The updater runs the same check on a downloaded binary before it installs it.
+      - name: Verify the bash parser self-check
+        shell: bash
+        run: |
+          BIN="./dist/bin/kimchi"
+          [ -f "$BIN" ] || BIN="./dist/bin/kimchi.exe"
+          "$BIN" version --self-check
+
       - name: Verify binary architecture
         if: ${{ matrix.os != 'windows' }}
         run: |

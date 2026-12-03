@@ -33,7 +33,15 @@ const validFinding = {
 	type: "bug" as const,
 }
 
-const REVIEW_FLAG_NAMES = ["review", "review-writer", "review-writer-limit", "review-context-dir", "review-output-dir"]
+const REVIEW_FLAG_NAMES = [
+	"review",
+	"trust-change",
+	"allow-install",
+	"review-writer",
+	"review-writer-limit",
+	"review-context-dir",
+	"review-output-dir",
+]
 
 describe("reviewSubmitExtension", () => {
 	const temporaryDirectories: string[] = []
@@ -68,11 +76,13 @@ describe("reviewSubmitExtension", () => {
 		expect(readdirSync(projectDir)).toEqual([])
 	})
 
-	it("registers all three tools and all five flags when --review is set", () => {
+	it("registers all three tools and all seven flags when --review is set", () => {
 		const harness = activeHarness()
 		expect(harness.getActiveToolNames()).toEqual(["submit_finding", "submit_summary", "submit_reply"])
 		expect(vi.mocked(harness.api.registerFlag).mock.calls.map(([name]) => name)).toEqual(REVIEW_FLAG_NAMES)
 		expect(vi.mocked(harness.api.registerFlag).mock.calls.map(([, options]) => options.type)).toEqual([
+			"boolean",
+			"boolean",
 			"boolean",
 			"string",
 			"string",

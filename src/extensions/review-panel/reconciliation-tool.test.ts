@@ -5,6 +5,29 @@ import { createReconciliationSubmissionExtension, REVIEW_RECONCILIATION_TOOL } f
 import { REVIEW_RECONCILIATION_VERSION, type SemanticReconciliation } from "./types.js"
 
 describe("submit_reconciliation", () => {
+	it("describes reasoned single-candidate corrections and coordinator-owned counts", () => {
+		const harness = createExtensionApi()
+		createReconciliationSubmissionExtension({})(harness.api)
+		const tool = harness.getRegisteredTool(REVIEW_RECONCILIATION_TOOL)
+		expect(tool.description).toContain(
+			"retained single-candidate finding may also correct those body fields with a short correction_reason",
+		)
+		expect(tool.description).toContain(
+			"Do not state finding counts or per-priority counts in orchestration.summary; the coordinator computes and prepends them.",
+		)
+		expect(tool.parameters).toMatchObject({
+			properties: {
+				findings: {
+					items: {
+						properties: {
+							correction_reason: { minLength: 1, maxLength: 2048 },
+						},
+					},
+				},
+			},
+		})
+	})
+
 	it("captures schema-shaped structured input without writing an artifact", async () => {
 		const bridge: { value?: SemanticReconciliation } = {}
 		const harness = createExtensionApi()
@@ -18,7 +41,8 @@ describe("submit_reconciliation", () => {
 			threads: [],
 		}
 		const controller = new AbortController()
-		await tool.execute("call-1", value, controller.signal, undefined, createToolContext())
+		const result = await tool.execute("call-1", value, controller.signal, undefined, createToolContext())
+		expect(result.details).toMatchObject({ accepted: true, schema_version: REVIEW_RECONCILIATION_VERSION })
 		expect(bridge.value).toEqual(value)
 	})
 })

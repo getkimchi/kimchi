@@ -1,8 +1,9 @@
-import type { AgentContext, ClientCapabilities, SessionNotification } from "@agentclientprotocol/sdk/unstable"
+import type { ClientCapabilities, SessionNotification } from "@agentclientprotocol/sdk/unstable"
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { asSession } from "./__mocks__/fake-agent-session.js"
 import { RecordingFakeAgentSession as ProjectionFakeSession } from "./__mocks__/recording-agent-session.js"
+import { createRecordingConnection } from "./__mocks__/recording-connection.js"
 import { KimchiAcpAgent } from "./server.js"
 import {
 	absoluteSubagentCwd,
@@ -18,22 +19,6 @@ import {
 import { buildToolCall } from "./tool-calls/utils.js"
 
 const nativeSessions = new Map<string, ReturnType<typeof asSession>>()
-
-function recordingConnection(): { conn: AgentContext; updates: SessionNotification[]; extensions: unknown[] } {
-	const updates: SessionNotification[] = []
-	const extensions: unknown[] = []
-	return {
-		conn: {
-			notify: vi.fn(async (method: string, params: unknown) => {
-				if (method === "session/update") updates.push(params as SessionNotification)
-				else extensions.push({ method, params })
-			}),
-			request: vi.fn(),
-		} as unknown as AgentContext,
-		updates,
-		extensions,
-	}
-}
 
 function setCapabilities(agent: KimchiAcpAgent, capabilities: ClientCapabilities | undefined): void {
 	Reflect.set(agent, "clientCapabilities", capabilities)
@@ -65,7 +50,7 @@ async function createRoot(
 }> {
 	const root = new ProjectionFakeSession(id, "/workspace/root")
 	const roots = next ? [root, next] : [root]
-	const { conn, updates, extensions } = recordingConnection()
+	const { conn, updates, extNotifications: extensions } = createRecordingConnection()
 	const agent = new KimchiAcpAgent(conn, {
 		extensionFactories: [],
 		agentDir: "/tmp/acp-subagent-tests",
@@ -367,7 +352,7 @@ describe("subagent registry and child projection", () => {
 
 	it("keeps two roots and interleaved child streams isolated", async () => {
 		const roots = [new ProjectionFakeSession("root-a"), new ProjectionFakeSession("root-b")]
-		const { conn, updates } = recordingConnection()
+		const { conn, updates } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/acp-subagent-tests",
@@ -765,7 +750,7 @@ describe("subagent cancellation", () => {
 		const parentId = "failed-parent"
 		const parent = new ProjectionFakeSession(parentId)
 		const child = new ProjectionFakeSession("queued-child")
-		const { conn, updates } = recordingConnection()
+		const { conn, updates } = createRecordingConnection()
 		let failLoad = true
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
@@ -883,7 +868,7 @@ describe("subagent cancellation", () => {
 
 	it("stops all children on parent close only for the closing root", async () => {
 		const roots = [new ProjectionFakeSession("root-a"), new ProjectionFakeSession("root-b")]
-		const { conn } = recordingConnection()
+		const { conn } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/acp-subagent-tests",

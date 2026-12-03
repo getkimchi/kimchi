@@ -1,7 +1,7 @@
 import type { ResolvedReviewScope, ResolvedReviewTarget } from "../review-targets/types.js"
 
 export type ReviewRevision = "base" | "head"
-export type ReviewCheckoutKind = "reviewer" | "checks" | "verifier"
+export type ReviewCheckoutKind = "reviewer" | "orchestrator" | "follow-up"
 
 export interface ReviewWorktreeOptions {
 	/** Stage 2's resolved target. Its snapshot ref is released only after pool cleanup. */
@@ -10,7 +10,7 @@ export interface ReviewWorktreeOptions {
 	rootDir?: string
 	/** Stage 1 output directory; worktrees and scratch state must remain outside it. */
 	outputDir: string
-	/** Maximum concurrently leased reviewers. Check execution has its own queue. */
+	/** Maximum concurrently leased reviewers. */
 	concurrency?: number
 	signal?: AbortSignal
 	/** @internal Crash-point hook used by the real-process recovery fixture. */
@@ -25,16 +25,11 @@ export interface ReviewWorktree {
 	kind: ReviewCheckoutKind
 	revision: ReviewRevision
 	path: string
-	pinnedSha: string
+	/** Agent-owned temporary files; removed with this worktree's private directory. */
 	scratchDir: string
-	buildDir: string
-	cacheDir: string
-	homeDir: string
-	/** Canonical per-worktree Git admin path captured at trusted creation. Boundaries
-	 * omit this exception when it is absent or fails canonical ownership checks. */
+	pinnedSha: string
+	/** Canonical per-worktree Git admin path captured at trusted creation. */
 	readonly gitAdminDir?: string
-	/** Per-process cache and temporary-directory settings shared by child commands. */
-	env: Record<string, string>
 }
 
 export interface ReviewWorktreeLease {

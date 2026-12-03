@@ -32,26 +32,37 @@ Every candidate and final record contains:
 - `explanation`: required, 1..2000 Unicode code points after trimming. Reasoning and evidence, including relevant code paths. State what was run (commands, probes, tests) and the observed results, or state that the finding comes from reading code.
 - `suggestion`: required, 1..500 Unicode code points after trimming. The concrete fix.
 - `priority`: required, one of `P0`, `P1`, `P2`, `P3`, `P4`.
-- `type`: required, one of `bug`, `security`, `reliability`, `performance`, `convention`, `test-gap`, `docs`.
+- `type`: required, one of `bug`, `security`, `reliability`, `performance`, `convention`, `test-gap`, `docs`, `design`.
 - `derived_from`: optional array of at most 50 prior or merged finding IDs; each ID is non-empty and at most 256 UTF-8 bytes.
 
-Priority means:
+Priority means likely impact under the conditions that actually trigger it, not worst-case impact:
 
 | Value | Meaning | Short example |
 | --- | --- | --- |
 | `P0` | An outage, security hole, or data loss that can happen in production. | A request can delete another tenant's data. |
 | `P1` | A main feature is broken, or a likely bug is on the main path. | The normal export command rejects valid input. |
 | `P2` | A minor feature is broken, or an edge-case bug exists. | Only an empty optional filename is mishandled. |
-| `P3` | Affects a few users, or is a real maintainability risk. | A rare locale fails, or duplicated validation invites drift. |
-| `P4` | Negligible impact; conventions, style, or docs. | A guide names a retired option. |
+| `P3` | Affects a few users, or puts a critical path at risk through missing tests or drift-prone maintenance. | A security check or data-integrity path lacks regression coverage. |
+| `P4` | Negligible impact; minor/edge-path test or maintenance risk, cosmetic duplication, conventions, style, or docs. | An edge-path helper has cosmetic duplication, or a guide names a retired option. |
 
-Text lengths are measured in Unicode code points after trimming; UTF-8 bytes are not substituted. The stored fields are trimmed. Over-limit input is rejected with the field, maximum, and actual length so the caller can rewrite it; the tools never truncate silently. Unknown fields, including the removed `severity` and finding-level `evidence`, are rejected. Stored submission reads and final serialization validate schema, matching writer/sequence/ID, timestamps, and all semantic fields.
+Test-gap and maintainability findings are P3 when they put security checks, data integrity, or the main user flow at risk, and P4 for minor/edge paths or cosmetic duplication. They are never above P3 without a demonstrated concrete bug, which becomes a bug finding. Claims about call behavior require checking the callee's real definition and citing its file:line in the explanation. Deliberate-behavior findings must identify the intent and its source, demonstrate concrete impact, propose an intent-preserving alternative, and use `design`; intent alone does not lower priority, but solely "looks unintended" arguments are dropped or P4 when no concrete impact remains.
 
-Interim candidate checkpoints preserve submitted priorities. Only final wrap-up publication, including reused or recovered fallback, applies caps in code: `convention` and `docs` become `P4`, and `test-gap` becomes at most `P3`. No `priority_capped_from` metadata is emitted. Final ranking and coverage use capped priorities and remapped contiguous final IDs. Reconciliation may change only `title` and `priority`; all other semantic fields must exactly match one best-supported source candidate.
+Text lengths are measured in Unicode code points after trimming; UTF-8 bytes are not substituted. The stored fields are trimmed. Over-limit input is rejected with the field, maximum, and actual length so the caller can rewrite it. Description, explanation, and suggestion rejections request a fresh rewrite toward their drafting targets (200, 1600, and 400 code points respectively), not incremental trimming. A rejection's `errors` list aggregates all invalid finding text fields with their individual messages, limits, and actual lengths. The tools never truncate silently. Unknown fields, including the removed `severity` and finding-level `evidence`, are rejected. Stored submission reads and final serialization validate schema, matching writer/sequence/ID, timestamps, and all semantic fields.
+
+Interim candidate checkpoints preserve submitted priorities. Only final wrap-up publication, including reused or recovered fallback, applies caps in code: `convention` and `docs` become `P4`, and `test-gap` becomes at most `P3`. No `priority_capped_from` metadata is emitted. Final ranking and coverage use capped priorities and remapped contiguous final IDs. Reconciliation may change `title` and `priority`; omitted fields copy from the first listed candidate. Multi-candidate merged findings may additionally supply synthesized `description`, `explanation`, and `suggestion` text, subject to normal validation. Other semantic fields must exactly match one best-supported source candidate.
 
 ## `review-summary/v1`
 
 `<review-output>/summary/final.json` remains the review summary. Its optional structured `coverage` includes lens completion counts, candidate and final finding counts, `provenance_truncated_count`, and `findings_by_priority`, an object with nonnegative `P0` through `P4` counts whose sum equals `final_finding_count`. The panel summary body includes the same capped-priority counts.
+
+The following optional fields coexist with `body`, which stays as its own backward-compatible fallback rather than duplicating or replacing producer prose:
+
+- `reviewed`: 1–2 reader-facing sentences, maximum 350 UTF-8 bytes.
+- `checks`: an object with `status` (`ran`, `partial`, `not_run`, `static`) and optional `reason`. `ran` means every chosen scoped relevant command completed (pass or fail), `partial` means some chosen checks could not complete, `not_run` means execution was available but no checks ran, and `static` means repository code was not allowed to run. The CLI uses the same helper and clipped backtick-safe reason text for the same value.
+- `relevant_tests_failed`: boolean from the orchestrator's structured `suite_outcome.relevant_failures`, not from failure prose. Missing old submissions default to false.
+- `completion`: `reviewers_total`, `reviewers_finished`, `reviewers_failed`, and `time_limit_reached`. Reviewers are lenses. Counts reuse existing coverage; the deadline flag is set only when deadline reserve/setup cutoff is reached with unfinished reviewers, not for ordinary user cancellation.
+
+If present, `checks.status`, `relevant_tests_failed`, and `completion.time_limit_reached` must be booleans or the required enum values as appropriate; completion counts are nonnegative and may not exceed `reviewers_total`. Validator unknown fields remain rejected. Older readers ignore these optional fields, and older records without them remain valid. The shared v1 fixture includes each of these fields while retaining its original body.
 
 ## `review-comments/v1`
 

@@ -1,9 +1,10 @@
-import { randomUUID } from "node:crypto"
-import { open, rename, rm } from "node:fs/promises"
-import { basename, dirname, join, resolve } from "node:path"
+import { rm } from "node:fs/promises"
+import { resolve } from "node:path"
 import { checkReviewDirectory } from "../review-submit/directory-safety.js"
 import { resolveReviewDirectories } from "../review-submit/paths.js"
 import { localAnchors, selectAnchors } from "./anchors.js"
+import { writeReviewContextFile } from "./context-files.js"
+import { reviewDiffLimitations, writeReviewDiff } from "./diff.js"
 import {
 	errorMessage,
 	gitBytes,
@@ -16,7 +17,9 @@ import {
 	withReviewTargetFetchAuthorization,
 } from "./git.js"
 import { assertNoConversionDrivers } from "./preflight.js"
-import { resolveTargetRevision } from "./refs.js"
+import { prepareProviderReview } from "./provider.js"
+import { sanitizeReviewDisplayText } from "./provider-url.js"
+import { resolveBranchTargetRevision, resolveTargetRevision } from "./refs.js"
 import { deleteSnapshotRef, freezeWorkingTree, inspectWorkingTree, removeStaleSnapshots } from "./snapshot.js"
 import type {
 	BranchReviewRequest,
@@ -140,7 +143,7 @@ async function remoteDefaultBase(
 	return suggestions.length === 1 ? suggestions[0] : undefined
 }
 
-async function suggestBase(
+async function providerOrRemoteDefaultBase(
 	root: string,
 	options: ReviewInvocationOptions,
 	remote: string | undefined,
@@ -150,6 +153,39 @@ async function suggestBase(
 		(await pullRequestBase(root, options.pullRequestTargetBranch, configuredRemotes, remote, options.signal)) ??
 		(await remoteDefaultBase(root, remote, configuredRemotes, options.signal))
 	)
+}
+
+async function fallbackBases(
+	root: string,
+	remote: string | undefined,
+	signal?: AbortSignal,
+): Promise<ReviewBaseSuggestion[]> {
+	const candidates: Array<{ suggestion: ReviewBaseSuggestion; sha: string }> = []
+	const add = async (suggestion: ReviewBaseSuggestion) => {
+		const sha = await optionalCommit(root, suggestion.ref, signal)
+		if (sha && !candidates.some((candidate) => candidate.sha === sha)) candidates.push({ suggestion, sha })
+	}
+	if (remote) {
+		for (const branch of ["main", "master"]) {
+			await add({ ref: `refs/remotes/${remote}/${branch}`, source: "remote-default", remote })
+		}
+	}
+	for (const branch of ["main", "master"]) {
+		await add({ ref: `refs/heads/${branch}`, source: "remote-default", remote })
+	}
+	return candidates.map((candidate) => candidate.suggestion)
+}
+
+async function suggestBase(
+	root: string,
+	options: ReviewInvocationOptions,
+	remote: string | undefined,
+	configuredRemotes: string[],
+): Promise<ReviewBaseSuggestion | undefined> {
+	const primary = await providerOrRemoteDefaultBase(root, options, remote, configuredRemotes)
+	if (primary) return primary
+	const fallbacks = await fallbackBases(root, remote, options.signal)
+	return fallbacks.length === 1 ? fallbacks[0] : undefined
 }
 
 /** Return picker data only; selecting and rendering a choice belongs to the surface adapter. */
@@ -217,20 +253,46 @@ async function mergeBase(root: string, baseSha: string, tipSha: string, signal?:
 }
 
 async function writeAnchorMap(contextDir: string, contents: unknown): Promise<string> {
-	const destination = join(contextDir, "commentable-lines.json")
-	const temporary = join(dirname(destination), `.${basename(destination)}.${process.pid}.${randomUUID()}.tmp`)
-	let handle: Awaited<ReturnType<typeof open>> | undefined
+	return writeReviewContextFile(contextDir, "commentable-lines.json", `${JSON.stringify(contents, null, 2)}\n`)
+}
+
+const REMOTE_BASE_FETCH_TIMEOUT_MS = 60_000
+
+async function refreshRemoteBase(
+	root: string,
+	ref: string | undefined,
+	baseSha: string,
+	fallbackRemote: string | undefined,
+	configuredRemotes: string[],
+	options: ResolveReviewTargetOptions,
+): Promise<void> {
+	if (!ref?.startsWith("refs/remotes/")) return
+	const remote = remoteFromRef(ref, configuredRemotes) ?? fallbackRemote
+	if (!remote) return
+	let branch = ref.slice(`refs/remotes/${remote}/`.length)
+	if (branch === "HEAD")
+		branch = (await symbolicRef(root, ref, options.signal))?.slice(`refs/remotes/${remote}/`.length) ?? branch
+	if (!branch || branch === "HEAD") return
+	const targetRef = `refs/remotes/${remote}/${branch}`
+	const timeout = AbortSignal.timeout(REMOTE_BASE_FETCH_TIMEOUT_MS)
+	const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
 	try {
-		handle = await open(temporary, "wx", 0o600)
-		await handle.writeFile(`${JSON.stringify(contents, null, 2)}\n`, "utf8")
-		await handle.sync()
-		await handle.close()
-		handle = undefined
-		await rename(temporary, destination)
-		return destination
-	} finally {
-		await handle?.close().catch(() => {})
-		await rm(temporary, { force: true }).catch(() => {})
+		await gitText(
+			root,
+			["fetch", "--no-tags", "--no-recurse-submodules", remote, `+refs/heads/${branch}:${targetRef}`],
+			{
+				signal,
+				lazyFetch: true,
+			},
+		)
+	} catch (error) {
+		if (options.signal?.aborted) throw error
+		const commitDate = await gitText(root, ["show", "-s", "--format=%cI", baseSha], {
+			signal: options.signal,
+		}).catch(() => "an unknown date")
+		options.onWarning?.(
+			`Could not refresh base ${targetRef}; using the local ref from ${commitDate}, which may be stale.`,
+		)
 	}
 }
 
@@ -238,10 +300,24 @@ async function comparison(
 	root: string,
 	request: BranchReviewRequest,
 	options: ResolveReviewTargetOptions,
-): Promise<{ baseRef: string; baseSha: string; tipSha: string; source: ResolvedReviewScope["baseSource"] }> {
+): Promise<{
+	baseRef: string
+	baseDisplayRef?: string
+	baseSha: string
+	tipSha: string
+	source: ResolvedReviewScope["baseSource"]
+}> {
 	const remote = await selectedRemote(root, options, [request.branch, request.base])
 	if (request.fetch) await fetchRemote(root, remote.name, options.signal)
-	const tipSha = (await resolveTargetRevision(root, request.branch, "branch", options.signal)).commitSha
+	const tip = await resolveBranchTargetRevision(root, request.branch, {
+		remote: remote.name,
+		configuredRemotes: remote.configured,
+		prefer: request.prefer,
+		interactions: options.interactions,
+		autoFetch: !request.fetch,
+		signal: options.signal,
+	})
+	const tipSha = tip.commitSha
 	if (request.includeWorkingTree) {
 		const checkoutHead = await resolveCommit(root, "HEAD", options.signal)
 		if (checkoutHead !== tipSha) {
@@ -251,20 +327,57 @@ async function comparison(
 			)
 		}
 	}
+	let baseRef = request.base
 	let baseSuggestion: ReviewBaseSuggestion | undefined
-	if (request.base === undefined) baseSuggestion = await suggestBase(root, options, remote.name, remote.configured)
-	if (!request.base && !baseSuggestion) {
-		throw new ReviewTargetError(
-			"base_required",
-			"No PR/MR target branch or unique remote default branch is available. Supply --base <ref> explicitly.",
-		)
+	if (baseRef === undefined) {
+		baseSuggestion = await providerOrRemoteDefaultBase(root, options, remote.name, remote.configured)
+		if (!baseSuggestion) {
+			const candidates = await fallbackBases(root, remote.name, options.signal)
+			let selected: string | undefined
+			if (options.interactions?.chooseBase) {
+				selected = await options.interactions.chooseBase({ branch: request.branch, candidates })
+				if (!selected) {
+					throw new ReviewTargetError("selection_cancelled", "Review base selection was cancelled.")
+				}
+			} else if (candidates.length === 1) {
+				selected = candidates[0].ref
+				options.onBaseSelected?.(candidates[0])
+			} else {
+				throw new ReviewTargetError(
+					"base_required",
+					candidates.length
+						? `More than one default base is available: ${candidates.map((candidate) => candidate.ref).join(", ")}. Choose one with --base <ref>.`
+						: "No remote HEAD, remote main/master, or local main/master base is available. Supply --base <ref> explicitly.",
+				)
+			}
+			baseSuggestion = candidates.find((candidate) => candidate.ref === selected)
+			baseRef = selected
+		} else {
+			baseRef = baseSuggestion.ref
+		}
 	}
-	const baseRef = request.base ?? baseSuggestion?.ref
 	if (!baseRef) throw new ReviewTargetError("base_required", "Supply --base <ref> explicitly.")
 	const baseRevision = await resolveTargetRevision(root, baseRef, "base", options.signal)
+	const baseDisplayRef =
+		baseSuggestion?.resolvedRef ??
+		(baseRevision.ref.startsWith("refs/remotes/") && baseRevision.ref.endsWith("/HEAD")
+			? await symbolicRef(root, baseRevision.ref, options.signal)
+			: undefined)
+	if (!options.providerBaseRefreshed) {
+		await refreshRemoteBase(
+			root,
+			baseDisplayRef ?? baseRevision.ref,
+			baseRevision.commitSha,
+			remote.name,
+			remote.configured,
+			options,
+		)
+	}
+	const refreshedBaseRevision = await resolveTargetRevision(root, baseRevision.ref, "base", options.signal)
 	return {
-		baseRef: baseRevision.ref,
-		baseSha: await mergeBase(root, baseRevision.commitSha, tipSha, options.signal),
+		baseRef: refreshedBaseRevision.ref,
+		baseDisplayRef,
+		baseSha: await mergeBase(root, refreshedBaseRevision.commitSha, tipSha, options.signal),
 		tipSha,
 		source: request.base !== undefined ? "explicit" : (baseSuggestion?.source ?? "explicit"),
 	}
@@ -275,15 +388,77 @@ export async function resolveReviewTarget(
 	request: ExplicitReviewRequest,
 	options: ResolveReviewTargetOptions,
 ): Promise<ResolvedReviewTarget> {
+	if (request.kind === "pull-request") {
+		const prepared = await prepareProviderReview(request, options)
+		try {
+			await options.beforeProviderResolution?.(prepared)
+			const target = await withReviewTargetFetchAuthorization(
+				true,
+				() =>
+					resolveReviewTarget(
+						{
+							kind: "branch",
+							branch: prepared.headRef,
+							base: prepared.explicitBaseRef ?? request.base,
+							includeWorkingTree: false,
+							fetch: request.fetch,
+							panel: request.panel,
+						},
+						{
+							...options,
+							root: prepared.root,
+							remote: prepared.remote,
+							pullRequestTargetBranch: prepared.baseRefName,
+							providerBaseRefreshed: request.base === undefined,
+						},
+					),
+				prepared.gitOptions,
+			)
+			target.repositoryRelation = prepared.repositoryRelation
+			target.scope.refs.branch = sanitizeReviewDisplayText(prepared.headRefName)
+			target.scope.refs.head = target.scope.refs.branch
+			target.scope.pullRequest = {
+				provider: request.provider,
+				url: prepared.metadata.url,
+				number: request.number,
+				title: sanitizeReviewDisplayText(prepared.metadata.title),
+				reportedHeadSha: prepared.metadata.headRefOid,
+				headMoved: prepared.headSha !== prepared.metadata.headRefOid,
+			}
+			if (target.scope.pullRequest.headMoved) {
+				options.onWarning?.(
+					`The ${request.provider === "github" ? "PR" : "MR"} moved while it was fetched; reviewing ${prepared.headSha.slice(0, 7)} instead of reported head ${prepared.metadata.headRefOid.slice(0, 7)}.`,
+				)
+			}
+			const cleanupTarget = target.cleanup
+			let cleanupPromise: Promise<void> | undefined
+			target.cleanup = () => {
+				cleanupPromise ??= (async () => {
+					try {
+						await cleanupTarget()
+					} finally {
+						await prepared.cleanup()
+					}
+				})()
+				return cleanupPromise
+			}
+			return target
+		} catch (error) {
+			await prepared.cleanup().catch(() => {})
+			throw error
+		}
+	}
 	return withReviewTargetFetchAuthorization(request.fetch, async () => {
 		const root = await repositoryRoot(options.root, options.signal)
 		let baseRef = "HEAD"
+		let baseDisplayRef: string | undefined
 		let baseSha: string
 		let tipSha: string
 		let baseSource: ResolvedReviewScope["baseSource"] = "head"
 		if (request.kind === "branch") {
 			const selected = await comparison(root, request, options)
 			baseRef = selected.baseRef
+			baseDisplayRef = selected.baseDisplayRef
 			baseSha = selected.baseSha
 			tipSha = selected.tipSha
 			baseSource = selected.source
@@ -328,10 +503,23 @@ export async function resolveReviewTarget(
 					`Review context directory ${directories.contextDir} is ${checked.kind}${checked.kind === "unsafe" ? `: ${checked.reason}` : "."}`,
 				)
 			}
-			const local = await localAnchors(root, baseSha, snapshot.headSha, options.signal)
+			const [local, diff] = await Promise.all([
+				localAnchors(root, baseSha, snapshot.headSha, options.signal),
+				writeReviewDiff(root, checked.path, baseSha, snapshot.headSha, options.signal),
+			])
 			const selection = selectAnchors(local.map, options.providerAnchorMap, snapshot.dirty, baseSha, snapshot.headSha)
 			const commentableLinesPath = await writeAnchorMap(checked.path, selection.map)
-			const cleanup = async () => snapshot.cleanup()
+			const cleanup = async () => {
+				if (snapshot.dirty) {
+					try {
+						await rm(diff.path, { force: true })
+					} finally {
+						await snapshot.cleanup()
+					}
+				} else {
+					await snapshot.cleanup()
+				}
+			}
 			const scope: ResolvedReviewScope = {
 				kind: request.kind,
 				refs: {
@@ -354,9 +542,10 @@ export async function resolveReviewTarget(
 				checkoutPath: root,
 				contextDir: checked.path,
 				commentableLinesPath,
-				limitations: selection.limitations,
+				diff,
+				limitations: [...selection.limitations, ...reviewDiffLimitations(diff)],
 			}
-			return { scope, cleanup }
+			return { scope, ...(baseDisplayRef ? { baseDisplayRef } : {}), cleanup }
 		} catch (error) {
 			await snapshot.cleanup().catch(() => {})
 			if (error instanceof ReviewTargetError) throw error

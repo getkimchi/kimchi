@@ -20,9 +20,15 @@
  * coordinator owns per-command handoff deadlines and bounded cohort
  * waits. Both are torn down on `session_shutdown`.
  */
-import type { ExtensionAPI, SessionShutdownEvent, SessionStartEvent } from "@earendil-works/pi-coding-agent"
+import type {
+	BashOperations,
+	ExtensionAPI,
+	SessionShutdownEvent,
+	SessionStartEvent,
+} from "@earendil-works/pi-coding-agent"
 import { resolveBashProcessLimitSeconds } from "../../cli-args.js"
 import { SHELLS_STATUS_KEY } from "../../components/status-line.js"
+import { type BackgroundProcessItem, registerBackgroundWorkProvider } from "../../shared/background-work.js"
 import {
 	BASH_BACKGROUND_SETTLE_MESSAGE_TYPE,
 	type BashBackgroundSettleData,
@@ -32,10 +38,16 @@ import { readE2eSeam } from "../e2e-seam.js"
 import { createBackgroundBashToolDefinition } from "./bash-background-tool.js"
 import { BASH_CONTROL_TOOL_NAME } from "./bash-control-tool.js"
 import { CommandsPanel } from "./commands-panel.js"
-import { createProcessRegistry, DEFAULT_BASH_PROCESS_LIMIT_SECONDS } from "./process-registry.js"
+import {
+	createProcessRegistry,
+	DEFAULT_BASH_PROCESS_LIMIT_SECONDS,
+	type ProcessDisplaySnapshot,
+	type ProcessRegistry,
+	USER_STOP_REASON,
+} from "./process-registry.js"
 import { createReviewCoordinator } from "./review-coordinator.js"
 import { bashSessionKindFromContext } from "./session-policy.js"
-import { getSessionState, setSessionState } from "./session-registry.js"
+import { type BashSessionState, getSessionState, setSessionState } from "./session-registry.js"
 import { createTerminalDelivery } from "./terminal-delivery.js"
 import { findUnsettledHandoffs } from "./unsettled-handoffs.js"
 
@@ -50,18 +62,47 @@ function e2eHandoffSeconds(): number | undefined {
 	return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
 }
 
+export function createBashBackgroundSessionState(cwd: string): BashSessionState {
+	const registry = createProcessRegistry()
+	return {
+		registry,
+		coordinator: createReviewCoordinator({ registry, handoffSeconds: e2eHandoffSeconds() }),
+		delivery: createTerminalDelivery(),
+		limitSeconds: resolveBashProcessLimitSeconds() ?? DEFAULT_BASH_PROCESS_LIMIT_SECONDS,
+		sessionKind: "unattended",
+		cwd,
+	}
+}
+
+/** Optional process-backend/state override for hosts that already own generic
+ * command lifecycle instrumentation and eagerly registered cwd-bound tools. */
+export interface BashBackgroundExtensionOptions {
+	operations?: BashOperations
+	state?: BashSessionState
+}
+
+function processItem(snapshot: ProcessDisplaySnapshot): BackgroundProcessItem {
+	return { kind: "process", id: snapshot.handle, label: snapshot.description || snapshot.command }
+}
+
+// The dialog needs no output, so skip reading each command's output tail.
+function runningSnapshots(registry: ProcessRegistry): ProcessDisplaySnapshot[] {
+	return registry.listDisplaySnapshots(0).filter((snapshot) => snapshot.state === "running")
+}
+
 /**
  * Create a background-bash extension. Registers the background `bash` tool
  * on `session_start` (carrying the bash-tool-guard steering description so
  * the two compose) and tears down the cohort on `session_shutdown`.
  */
-export function bashBackgroundExtension(pi: ExtensionAPI): void {
+export function bashBackgroundExtension(pi: ExtensionAPI, options: BashBackgroundExtensionOptions = {}): void {
 	let panel: CommandsPanel | undefined
 	// Handles seen in any cohort of a session during this process's life.
 	// Every session_start installs a fresh registry, so without the set a
 	// repeated start could misread an earlier cohort's still-running
 	// process as an unsettled handoff; cleared on session_shutdown.
 	const liveHandlesBySession = new Map<string, Set<string>>()
+	const unregisterBackgroundWorkBySession = new Map<string, () => void>()
 	pi.registerCommand("processes", {
 		description: "Inspect this session's managed Bash commands and live output",
 		async handler(_args, ctx) {
@@ -119,19 +160,37 @@ export function bashBackgroundExtension(pi: ExtensionAPI): void {
 			}
 			pi.appendEntry(BASH_BACKGROUND_SETTLE_MESSAGE_TYPE, settle)
 		}
-		// Fresh state per session so handles from a previous session can't
-		// be reused, and so a resumed/forked session gets a clean process
-		// table and lifecycle coordination (per-command handoffs + bounded
-		// waits — no recurring clock).
-		const registry = createProcessRegistry()
-		const limitSeconds = resolveBashProcessLimitSeconds() ?? DEFAULT_BASH_PROCESS_LIMIT_SECONDS
-		const coordinator = createReviewCoordinator({ registry, handoffSeconds: e2eHandoffSeconds() })
-		const delivery = createTerminalDelivery()
-		// Resolved once per session and stored as required state so the
-		// control tool (wait release) and the completion guard share it.
-		const sessionKind = bashSessionKindFromContext(sessionCtx)
-		const state = { registry, coordinator, delivery, limitSeconds, sessionKind, cwd: sessionCtx.cwd }
+		// Fresh state per session unless an eagerly registered host already
+		// created the state shared by its custom Bash and bash_control tools.
+		const state = options.state ?? createBashBackgroundSessionState(sessionCtx.cwd)
+		state.sessionKind = bashSessionKindFromContext(sessionCtx)
+		state.cwd = sessionCtx.cwd
+		const registry = state.registry
 		setSessionState(sessionId, state)
+		unregisterBackgroundWorkBySession.get(sessionId)?.()
+		unregisterBackgroundWorkBySession.set(
+			sessionId,
+			registerBackgroundWorkProvider(sessionId, "process", {
+				list: () => runningSnapshots(registry).map(processItem),
+				stop: async (ids) => {
+					const wanted = new Set(ids)
+					const running = runningSnapshots(registry).filter((snapshot) => wanted.has(snapshot.handle))
+					// One failed kill must not hide the commands that did stop.
+					const results = await Promise.allSettled(
+						running.map((snapshot) => registry.kill(snapshot.handle, USER_STOP_REASON)),
+					)
+					const stopped = running
+						.filter((snapshot, index) => {
+							const result = results[index]
+							if (result.status === "fulfilled") return true
+							console.error("bash-background: could not stop", snapshot.handle, result.reason)
+							return false
+						})
+						.map((snapshot) => snapshot.handle)
+					return { stopped, stillStopping: [] }
+				},
+			}),
+		)
 
 		// Footer indicator: publish the running-command count while any run,
 		// cleared at zero (the footer hides the segment then). Reset first so a
@@ -147,6 +206,7 @@ export function bashBackgroundExtension(pi: ExtensionAPI): void {
 		// though our registration wins the tool-name slot.
 		const tool = createBackgroundBashToolDefinition(sessionCtx.cwd, {
 			state,
+			...(options.operations ? { operations: options.operations } : {}),
 			// Live availability of the companion tool: a session whose tool set
 			// drops bash_control (an allowlist the CLI coupling could not extend,
 			// an explicit --exclude-tools, or a plan-mode tool-profile snapshot)
@@ -170,6 +230,10 @@ export function bashBackgroundExtension(pi: ExtensionAPI): void {
 		panel?.close()
 		panel = undefined
 		const sessionId = ctx.sessionManager.getSessionId()
+		// Same point as the unpublish below: a user stop must not reach a
+		// registry that is being drained.
+		unregisterBackgroundWorkBySession.get(sessionId)?.()
+		unregisterBackgroundWorkBySession.delete(sessionId)
 		const state = getSessionState(sessionId)
 		if (state) {
 			// Unpublish BEFORE draining: shutdown() kills pending processes,

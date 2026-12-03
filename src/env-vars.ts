@@ -135,6 +135,10 @@ export const IGNORED_ENV_VARS: string[] = [
 	// set by kimchi for child processes, hooks, and pi-mono
 	"KIMCHI_ORGANIZATION_ID",
 	"KIMCHI_ORIGINAL_PI_CODING_AGENT_DIR",
+	// the agent dir Kimchi derived from HOME, so children can tell it from an explicit one
+	"KIMCHI_CODING_AGENT_DIR_DERIVED",
+	"KIMCHI_INHERIT_NO_SKILLS",
+	"KIMCHI_INHERIT_NO_CONTEXT_FILES",
 	"KIMCHI_DISABLE_BUILTIN_PROVIDERS",
 	"KIMCHI_OAUTH_TEMPLATE_DIR",
 	"KIMCHI_PARENT_SESSION_ID",
@@ -143,10 +147,8 @@ export const IGNORED_ENV_VARS: string[] = [
 	"KIMCHI_HOOK_EVENT",
 	"KIMCHI_TOOL_NAME",
 	"KIMCHI_TOOL_INPUT_COMMAND",
-	// private paths for commands in isolated reviewer worktrees
-	"KIMCHI_REVIEW_WORKTREE",
-	"KIMCHI_REVIEW_SCRATCH_DIR",
-	"KIMCHI_REVIEW_PROCESS_TREE",
+	// internal per-command marker set on spawned commands so cleanup can identify owned descendants
+	"KIMCHI_COMMAND_OWNER",
 	// opt-in timing windows for real-process review smoke tests
 	"KIMCHI_REVIEW_TEST_TIMING",
 	"KIMCHI_REVIEW_TEST_SUBMIT_GRACE_MS",
@@ -163,6 +165,8 @@ export const IGNORED_ENV_VARS: string[] = [
 	// internal binary / install plumbing
 	"KIMCHI_PROXY_HELPER",
 	"KIMCHI_QUICKJS_WASM_PATH",
+	"KIMCHI_TREE_SITTER_WASM_PATH",
+	"KIMCHI_TREE_SITTER_BASH_WASM_PATH",
 	"KIMCHI_BRIDGE_BIN_DIR",
 	"KIMCHI_BRIDGE_PREFIX",
 	"KIMCHI_LSP_IDLE_EVICT_MS",

@@ -1,96 +1,369 @@
 # `/review`, manifests, and headless panel protocol
 
 `src/extensions/review-command/` connects the target resolver, reviewer runner,
-and panel coordinator to TUI, ACP, and print JSON sessions. All three entry
-points use the same stage 2–4 workflow. Interactive `/review` is experimental:
-launch with `--enable-experimental-features` to register it in the TUI and ACP
-command lists and completions. Without that opt-in, it is an ordinary unknown
-command. The TUI offers Working tree and Branch using stage 2's preselection and
-base suggestions when enabled; bare ACP input returns the explicit target
-syntax because protocol clients have no required review-target picker.
+and panel coordinator to TUI, ACP, and print sessions. All three entry points use
+the same target, trust, and panel workflow. Interactive `/review` is
+experimental: launch with `--enable-experimental-features` to register it in the
+TUI and ACP command lists and completions. Without that opt-in, it is an ordinary
+unknown command. The TUI offers Working tree and Branch using the target
+resolver's preselection and base suggestions; bare ACP input returns explicit
+syntax because protocol clients have no required target picker.
 
-The platform's `kimchi -p --review ... '/review --manifest ...'` path is always
-registered and does not require the experimental flag. All `--review*` switches
-are hidden from `--help` but continue to parse normally.
+The `kimchi -p --review ... '/review --manifest ...'` path is always registered
+and does not require the experimental flag. All `--review*` switches,
+`--trust-change`, and `--allow-install` are hidden from `--help` but continue to
+parse normally.
 
 ```text
-/review working-tree [--lens <id>] [--all] [--concurrency <n>] [--fetch]
-/review branch <ref> --base <ref> [--include-working-tree] [panel options] [--fetch]
+/review working-tree [panel options] [--fetch]
+/review <branch> [--base <ref>] [--prefer local|remote] [panel options] [--fetch]
+/review branch <ref> [--base <ref>] [--prefer local|remote] [--include-working-tree] [panel options] [--fetch]
+/review <GitHub PR or GitLab MR URL> [--base <ref>] [panel options] [--fetch]
 ```
 
-The adapter shows the immutable base/head, selected lenses and policy reasons,
-effective slot count, per-lens progress, final findings, and complete or partial
-coverage. Each rendered finding shows its priority label and title beside the
-path and line. Structured result artifacts retain the complete fields and
-capped-priority counts. Report and contract artifacts use `.kimchi/review-context` and
-`.kimchi/review-output` by default, outside reviewer worktrees. Startup sweeps
-reclaim private snapshot refs and worktree runs older than 24 hours; normal
-cleanup uses the owning runner's finalization path.
+A bare branch uses a local or remote-tracking branch directly. An unknown bare
+name is fetched once with a narrow head-to-tracking refspec. Different local
+and remote tips show ahead/behind counts in the TUI; ACP and print sessions must
+disambiguate them with `--prefer local` or `--prefer remote`. Local branch heads
+are not fetched merely because they have a configured remote.
+
+After a remote-tracking base is selected—whether explicit, inferred from remote
+HEAD/main/master, or chosen interactively—the resolver fetches only that branch,
+with the run's cancellation signal and a 60-second bound. After a successful
+refresh, the tracking ref is resolved again before computing the merge base, so
+a stale pre-fetch SHA cannot survive into the pinned comparison. A failed
+refresh continues with the existing local ref and emits one warning containing
+its commit date so staleness is explicit. Local bases are not fetched, and
+working-tree comparisons keep their usual HEAD base.
+
+GitHub PR URLs and GitLab MR URLs, including nested groups and self-hosted
+GitLab, may be used inside or outside a checkout. Completions use the same target
+grammar and keep the complete command text when an option or branch is selected.
+
+PR/MR metadata comes from `gh` or `glab`. A missing CLI or unusable
+authentication falls back to the unauthenticated public provider API with a
+30-second deadline across all requests. Self-hosted providers, including
+private-network hosts, are supported directly. Metadata redirects are followed
+manually, with at most three hops only when scheme, host, and port match; other
+redirects are rejected. Other CLI failures
+remain explicit. Query strings and fragments are removed before a URL is used
+or persisted; URLs containing userinfo are rejected. Provider titles and branch
+names are stripped of control sequences. Each head is fetched into a unique private ref pinned to
+its fetched SHA; a move from the metadata-reported SHA produces a warning. The
+provider target branch is refreshed whenever it supplies the implicit base.
+
+When the current checkout has no matching remote, resolution uses a cached bare
+clone under `~/.kimchi/review-repos/<host>/<path>.git`. `proper-lockfile`
+serializes cache access with stale takeover and bounded waits; compromise
+cancels the review. Clones are staged and renamed atomically, invalid caches
+are recoverable, and abandoned staging directories are collected under the
+lock. Each cached resolution owns a temporary checkout and cleans it with its
+private head ref. Cancellation signals cover metadata, clone/fetch, cache-lock
+wait, target resolution, and every interactive choice.
+
+## Change trust and ordinary execution
+
+Change trust selects whether repository code may run. It is not a permission
+bypass: every executing lens, orchestrator, follow-up, and focused command uses
+the standard worker gate, allow/deny rules, hard blocks, classifier, danger
+setting, and parent prompt queue. Mode inheritance and review-scoped overrides
+are described below.
+
+- A working tree or local branch in a trusted project executes without an
+  additional change prompt.
+- An untrusted project asks once per review, before worktree/reviewer setup. Its
+  choices are **Run code for this change**, **Run code and install dependencies**,
+  **Review without running code**, and **Cancel**. There is no remembered
+  “always” exception.
+- Choosing **Review without running code** produces a static/read-only review.
+  **Cancel** and Escape stop the command without starting a review. Lacking a
+  usable prompt surface or a prompt failure falls back to a static review.
+- An explicitly requested mode always wins. Explicit Plan produces a static
+  read-only review, and `--trust-change` then gets a one-line ignored-option
+  notice. A mode that exists only because organization policy downgraded another
+  request is not explicit.
+- With no explicit mode and an executing trust decision, reviewer workers get a
+  review-scoped `auto` mode when allowed, otherwise `default`; implicit selection
+  never chooses `yolo`. The invoking session's mode and persisted entries are not
+  changed. If only `yolo` can execute, the command fails before any reviewer
+  starts and asks for `--yolo` explicitly or a static review. If no executing
+  mode is allowed, the review becomes static with a notice. Manifest runs keep
+  their current Plan handling and caller-owned execution boundary.
+- The local decision is bound to the resolved base/head identity.
+
+When Plan, policy, or an unsafe plain-headless trust decision selects a static
+review, the command announces the reason and how to enable execution once before
+reviewers start. `--allow-install` on a static decision similarly gets one
+ignored-option notice. An unavailable or failed trust prompt also announces that
+the review is static because the prompt could not be shown. Choosing **Review
+without running code** adds no duplicate startup notice. Interactive and ACP
+sessions use an info notification; print mode writes static notices to stderr so
+stdout and JSON output are unchanged. A cancelled TUI or ACP selection shows
+`Review cancelled.`
+and creates no run directory, reviewer sessions, or model turns; a real ACP
+`session/cancel` still resolves the original prompt with `stopReason: "cancelled"`.
+Print sessions do not show a trust prompt or cancellation notice. TUI/ACP result
+text and print-mode text summaries also state when no repository code was run,
+without changing `summary/final.json`.
+
+Repository identity determines provider-target trust:
+
+- A PR/MR executes without an additional prompt only when provider metadata
+  positively confirms that its head belongs to the current repository. A
+  matching Git remote alone is not enough: provider PR/MR refs can contain a
+  contributor's fork head.
+- GitHub uses `isCrossRepository` and repository owner/name when available;
+  GitLab compares source and target project IDs. A fork asks to run code. Public
+  API data without positive repository identity, missing or conflicting fields,
+  and any other doubt use `unknown` provenance and also ask.
+- A target materialized from a cached clone of another repository is external
+  (`unknown` provenance). Bare branch targets on the current project's remote
+  are not PR heads and retain the existing local-branch trust behavior.
+- Fork and unknown prompts offer **Run code for this change**, **Review without
+  running code**, or **Cancel**. Plain headless remains static unless
+  `--trust-change`; Plan remains static.
+
+The prompt identifies the exact sanitized URL and pinned head SHA. An untrusted
+project asks, “This project is not trusted. Run repository code in this exact
+change?” A fork asks, “This contribution comes from a fork. Run repository code
+while reviewing this exact change?” An external or indeterminate target asks,
+“This target is outside the current project. Run repository code while
+reviewing this exact change?” The provider-supplied PR/MR title is not part of
+the consent decision text, so its prose cannot steer the execution choice.
+
+It warns that repository code may run with normal network, user caches,
+toolchains, and environment access, and that dependency installation requires
+explicit consent. **Run code and install dependencies** grants review-scoped
+consent. **Run code for this change** does not. Trusted local or same-repository
+execution is implied without a prompt, so it grants installation consent only
+when `--allow-install` was supplied; the command deliberately adds no second
+prompt for this implied-trust case.
+
+With consent, the review worker supplies a scoped approval fact to the ordinary
+classifier: dependency installation from that reviewer's assigned worktree and
+its ordinary cache/toolchain effects are already user-approved. The classifier
+must identify the semantic operation and its scope; there is no command-name or
+package-manager matching. Whenever a classifier verdict relies on consent,
+including in auto mode, a deterministic backstop also requires a single shell
+command without directory changes, substitutions, redirections, leading
+environment assignments, or explicit paths outside the reviewer's worktree.
+Consent-backed calls that fail this check retain the ordinary prompt or
+headless block. Safe verdicts that do not rely on consent keep the ordinary
+mode behavior. Deny rules, hard blocks, independent risks, and out-of-scope
+effects still apply. Without consent, classification, prompts, and
+fail-closed headless behavior are unchanged. Static reviews never carry consent.
+Orchestrator, lens, and follow-up prompts state `dependency installation:
+allowed` or `dependency installation: not allowed`. An explicitly chosen yolo
+mode counts as installation consent for an executing review without
+`--allow-install` or the interactive install choice, because it already
+bypasses install approval. Auto/default modes still require one of those
+choices, and static reviews never carry consent.
+
+Static orchestrator, lenses, and follow-ups get only `read`, `grep`, `find`, and
+coordinator panel/submission tools—no Bash, write/edit, or other command tools.
+Executing lenses use focused tests/reproductions rather than a full build or
+full test suite and record exact commands and results. One orchestrator sets up
+worktrees, reviews findings, and may run relevant tests as ordinary background
+Bash. Its asynchronous follow-ups share the lens slot budget and return through
+`wait_for_results`; see [review-orchestrator.md](review-orchestrator.md).
+
+Static prompts state that execution is unavailable by design rather than being
+an environment gap. Lenses, follow-ups, and the orchestrator therefore report no
+gap merely because shell/Git commands, tests, or reproductions are unavailable;
+they report failures of available static read, grep, or find work, including
+unreadable files. The final summary separately states once that no
+code was run and that per-lens execution gaps are not expected. Submitted gaps
+are preserved normally, without free-text filtering.
+
+All static and executing roles also receive `review-context/diff.patch` for the
+same pinned base/head comparison, with its byte size and line count. This is
+normally a full `git diff --function-context` artifact, including
+removed/replaced lines and Git's binary-file reports. If only that expanded
+form exceeds the Git output cap, a complete default-context patch is used and
+the reduced-context limitation is recorded. Prompts direct agents to read
+large patches in `offset`/`limit` slices. Fresh local and manifest targets both
+write the patch before agents start, and wrap-up attempts to regenerate it from
+durable pinned identities without blocking recovery when that is impossible.
+
+Fresh local runs write `state/trust.json` with the execution decision, basis,
+project/provenance classification, invocation kind, pinned identity, and
+`installAllowed`. It contains no author profile or tokens.
+
+### Plain headless versus manifest runs
+
+A print-mode positional `/review` prompt without `--review` fails during
+startup with exit code 1 and a message requiring that flag, before any model or
+review work starts. Other unknown slash commands are unchanged.
+
+Plain headless `/review` without a manifest cannot prompt and is static by
+default. The process-level `--trust-change` flag explicitly enables ordinary
+execution for that one resolved target:
+
+```sh
+kimchi -p --review --trust-change '/review working-tree --lens spec'
+```
+
+The flag does not assert a sandbox, disable permissions or rules, or override an
+explicit Plan. With no explicit permission mode, the review-scoped auto/default
+selection and notice described above apply. An operation that needs an
+unavailable approval remains blocked.
+
+Execution consent does not implicitly include installation consent, even for a
+trusted target. Add `--allow-install` to grant it for that executing review:
+
+```sh
+kimchi -p --review --allow-install '/review working-tree --lens spec'
+```
+
+On a static decision the install flag has no effect and produces a one-line
+notice. No additional prompt is introduced for implied trust. Like
+`--trust-change`, this is a process-level option: if an interactive process runs
+multiple `/review` commands, the flag applies to each of them. These parsed flags
+are not written to session logs or replayed by resuming in a new process;
+interactively selected install consent still belongs only to its one review.
+
+A `review-manifest/v1` run is different: its caller supplies the outer execution
+boundary and owns change trust. It executes with ordinary subagent tools and no
+Kimchi change-trust prompt or project gate. The schema has no execution/trust
+fields and is unchanged. Standard headless permissions still apply, and Plan
+still selects static review. Manifest runs do not add a review-scoped mode
+override or `--allow-install` approval channel; their ordinary permission
+behavior is unchanged.
+
+## Interactive presentation
+
+On submission, the TUI immediately mounts an animated one-line startup indicator in the review widget's existing loader. It progresses through **Starting review…**, **Resolving target…**, provider **Fetching PR…**/**Fetching MR…**, **Pinning changes…** when capturing a dirty tree, and **Preparing review…**. Target/base and trust prompts temporarily unmount it and stop its timer; a cancelled trust decision leaves it stopped throughout cleanup. The pinned scope panel atomically replaces it, and completion, errors, and cancellation stop and remove it without removing the visible error. ACP and print sessions emit no startup animation frames.
+
+The TUI shows a branch-to-base header with the pinned head's short SHA when
+available, and at most 13 progress rows: **Setup**, **Review** with selected
+reviewers only, **Verify** with queued and actively running follow-ups plus its
+current checking or test activity, and **Report**. Every follow-up has its own
+row, with no summary row, and follow-ups never change Review's counts; Review
+and Verify can run concurrently. Verify starts with the first follow-up or when
+all reviewers are terminal, whichever comes first, so post-review checking is
+not a silent waiting gap. Running rows share the existing spinner without
+elapsed time labels.
+
+Completed empty reviewer rows say “no issues”; other issue counts are shown only when
+nonzero. Checkout paths, selection reasons, and diagnostic text stay out of the
+widget. Startup tips are hidden while it is mounted, and it is removed on every
+exit path. Report remains active through final artifact writing. The TUI
+publishes the completed transcript message before best-effort store and
+worktree cleanup; ACP and print lifecycle ordering are unchanged.
+
+Completion publishes one transcript message whose headline includes the finding
+count, refs, and available short pinned head SHA. Refs wrap onto a separate
+indented line at narrow widths, never dropping the count, and use the normal
+text colour in both layouts; only the separate separator dot is dim. The
+running scope header likewise renders the target, base, and short SHA in
+normal-colour bold text. The headline status prefix is independent of the
+findings: fully completed reviews are success green, partial or otherwise
+incomplete reviews with submitted reviewers are warning yellow, and zero
+submitted reviewers are error red. The findings count and Verdict separately
+share their result tone: success green for no issues, warning yellow for
+worth-fixing/minor findings or incomplete no-finding results, and error red for
+blocking findings, change-related relevant-test failure, or an empty review
+with no submitted reviewers. The existing complete/partial/error glyphs remain
+unchanged. Findings are grouped
+under counted, severity-colored priority headings (`Critical`, `Blocking`,
+`Worth fixing`, or `Minor`). A deterministic Verdict is **Blocking issues
+found** for any P0/P1 or explicitly attributed scoped/change-related test
+failure, **Issues worth fixing found** for P2, **Only minor issues found** for
+P3/P4 only, and **No issues found** otherwise, with no verification qualifier.
+The only completion-wording exception is partial/unfinished coverage with zero
+submitted reviewers and no findings: Verdict is **Review not completed** there,
+including in Markdown and the summary body. If findings remain, their severity
+still determines Verdict. Notes marked pre-existing or not shown to be related
+do not prove a change failure. `full` means every scoped relevant command chosen completed, whether
+passed or failed; `partial` means some chosen checks could not complete due to
+timeout, missing tool, or environment. Deliberately not running the full
+repository suite is not partial by itself. The same shared helper writes optional
+`reviewed`, `checks`, `relevant_tests_failed`, and `completion` fields to
+`summary/final.json`; it does not infer failure from note text, and the
+verdict uses only the structured `suite_outcome.relevant_failures` boolean
+(default false for older submissions). `completion` reuses coverage, with
+deadline/cutoff time-limit state rather than ordinary cancellation.
+
+The collapsed block aligns optional reader-facing Reviewed text and Checks with
+Verdict; older/fallback sessions omit Reviewed. Checks says `Relevant tests
+ran` in success green, uses error red for change-related relevant-test failure,
+and uses warning yellow for `Some relevant tests didn't run: <reason>` or
+`Relevant tests didn't run: <reason>` without such a failure. `Code not run
+(static review)` is muted because static mode is a choice, not a failure. A
+warning describes the time limit, failed reviewers, or partial reviewer
+coverage; complete coverage adds no reviewer-finished text. These colours use
+only the TUI theme; NO_COLOR and Markdown preserve the same text without ANSI
+styling. Reasons are capped
+at roughly 60 columns using the backtick-safe sentence logic. No failure count
+is inferred from free text. **Ctrl+O**
+appends the full process account, relevant-test note, and environment gaps.
+Expanded findings separate metadata from the description, add standalone bold
+Explanation and Fix labels with indented paragraphs, and place dim rules
+between findings. Long explanations split only at sentence boundaries outside
+backtick spans. Inline code uses accent text without backticks in the TUI and
+moves complete short spans to the next line when needed; the Markdown mirror
+retains backticks. Semantic category colors and the priority colors are
+independently defined; finding paths remain accent.
+
+The shared exact coordinator/home path alias replaces `<checkout>`, `<scratch>`,
+`<review>`, and `~` in finding description/explanation/suggestion display and in
+outward `findings/final.jsonl`, `summary/final.json`, and reply bodies for TUI
+and manifest/headless consumers. The longest known prefix wins; raw per-agent
+candidates, `panel.json`, semantic state, and checkpoints retain their original
+text for debugging. Unresolved gaps render individually (at
+most five) and resolved gaps collapse to a count. All labels and wrapped lines
+reserve their prefixes and output padding.
+
+ACP keeps the existing notification and string-widget sequence; print JSON and
+`summary/final.json` keep their existing schemas and structured fields. The
+posted summary body prepends the same deterministic Verdict and validated
+Reviewed text, when present, before its existing coverage and process details.
+
+## Run directories, cancellation, and Plan
+
+ACP reports immutable base/head, selected lenses, effective slot count,
+per-lens progress, final findings, and complete or partial coverage. Structured
+artifacts use `.kimchi/review-context` and `.kimchi/review-output` by default,
+outside reviewer worktrees. Startup sweeps reclaim private snapshot refs and
+worktree runs older than 24 hours; normal cleanup uses the owning runner's
+finalization path.
 
 Fresh local runs are isolated in `.kimchi/review-output/runs/<timestamp>-<uuid>/`,
-with the concrete run directory shown in the report. The persistent lock provides
-mutual exclusion per output root; within one process, reviews are additionally
-exclusive per checkout. A lock records the owner hostname and process
-start identity (`/proc/<pid>/stat` on Linux, `ps lstart` elsewhere). It is
-reclaimed only on the same host when the PID is dead or that identity differs.
-Foreign-host locks and locks whose identity cannot be established are preserved
-with a diagnostic naming the file and explicit manual-removal guidance. Command
-completion resolves only after the persistent lock is released. Durable local
-runs and their artifacts are **not** automatically deleted. Both the output root
-and `runs/` use stage 1's directory safety validation before any creation;
-symlinked output roots and `runs/` components are rejected, and subsequent paths
-use their canonical locations. The effective context/output directories are excluded exactly from
-working-tree discovery when they are inside the checkout, so generated manifests,
-findings, summaries, run state, and lock files cannot appear as changes in a later
-review. Kimchi never treats lookalike sibling directories as owned state.
+with the concrete run directory shown in the report. The persistent lock
+provides mutual exclusion per output root; within one process, reviews are also
+exclusive per checkout. A lock records owner hostname and process start identity
+(`/proc/<pid>/stat` on Linux, `ps lstart` elsewhere). It is reclaimed only on
+the same host when the PID is dead or that identity differs. Foreign-host locks
+and locks whose identity cannot be established are preserved with a diagnostic
+and manual-removal guidance. Durable local runs are **not** automatically
+deleted. Output roots and `runs/` use directory safety validation; symlinked
+components are rejected and subsequent paths use canonical locations. Effective
+context/output directories are excluded exactly from working-tree discovery so
+generated artifacts cannot appear as changes in a later review.
 
-Escape and Ctrl+C cancel a TUI review. ACP `session/cancel` and session shutdown
-use the same active controller. Its signal reaches every reviewer, verifier,
-shared check, and focused command. Cancellation stops queued launches, grants a
+Deferred private snapshot/worktree maintenance is best-effort: its failure
+emits one warning and continues the fully resolved review, while an actual cache
+ownership compromise still cancels. Escape and Ctrl+C cancel a TUI review,
+including target resolution and prompts. ACP `session/cancel` and session
+shutdown use the same pending/active controller. Cancellation stops queued
+launches, grants a
 one-second submission window and bounded cleanup, finalizes saved candidates as
-partial coverage, removes owned worktrees and the snapshot ref, and only then
-returns. ACP releases the prompt with `stopReason: "cancelled"`; TUI displays the
-partial result before returning control.
+partial coverage, removes owned worktrees and the snapshot ref, and then
+returns. Generic command lifecycle ownership cleans up descendants. ACP releases
+the prompt with `stopReason: "cancelled"`; TUI displays the partial result.
 
-Plan/read-only sessions retain full in-context review capability. The three
-submit tools and `submit_reconciliation` write coordinator-owned output (or returns
-structured results) and are accepted specially by the worker permission gate;
-they do not create or modify worktree source files or run scripts. `run_review_*`,
-`bash`, and ordinary `write`/`edit` remain denied in Plan mode. In particular,
-Plan does not suppress findings or summaries behind ordinary approval prompts.
-
-## Trusted settings
-
-An optional `review` object in Pi's merged, trust-gated user or project settings
-configures the panel. No file in the reviewed tree is read as policy. The
-smallest shape is:
-
-```json
-{
-  "review": {
-    "requiredLenses": [
-      { "id": "security", "reason": "Required for authentication changes." }
-    ],
-    "checks": [
-      { "id": "test", "kind": "test", "command": "pnpm test" }
-    ]
-  }
-}
-```
-
-`requiredLenses` IDs must be registered lenses and reasons must be trimmed,
-non-empty, and NUL-free. Checks require `id`, `kind` (`build`, `test`, or `other`), and `command`.
-Optional fields are `cwd` (default `.`), `builds` (default `false`), `toolchain`
-(default `unspecified`), and `dependencies` (default `[]`). IDs, commands,
-working directories, and dependency paths are trimmed, non-empty, and NUL-free.
-IDs are unique and contain only letters, digits, underscores, and hyphens. These are trusted
-routine commands; reviewers request them by ID and share saved evidence.
+Plan/read-only sessions retain finding, summary, reply, and reconciliation
+submission through the ordinary session-scoped read-only provider registry.
+These tools write only coordinator-owned output or return structured results;
+they do not modify worktree source or run scripts. Ordinary Bash/write/edit are
+not available to a static reviewer, and the worker gate continues to reject
+unapproved writes and commands even if called directly.
 
 ## `review-manifest/v1`
 
-The platform's headless reviewer writes
-`review-context/manifest.json`; Kimchi only reads it. Every manifest contains
-exactly these fields, with no grace, lens, or concurrency extras:
+The headless caller writes `review-context/manifest.json`; Kimchi only reads it.
+Every manifest contains exactly these fields, with no grace, lens, concurrency,
+or trust extras:
 
 - `schema_version`: exactly `review-manifest/v1`.
 - `base_sha`, `head_sha`: full lowercase 40- or 64-hex commit IDs.
@@ -98,62 +371,61 @@ exactly these fields, with no grace, lens, or concurrency extras:
 - `deadline`: an absolute UTC RFC 3339 timestamp ending in `Z`, with a real
   calendar date and time. Numeric offsets and local-time forms are invalid.
 
-Missing or additional fields, wrong types or schema, invalid deadlines, and
-subdirectory checkout paths are rejected. Kimchi canonicalizes the checkout
-root, resolves both commit IDs in that checkout, and verifies `base_sha` is the
-checkout merge base of `head_sha`. The anchor map must identify the same
-comparison to be used as provider evidence; otherwise the normalized target
-uses local anchors and records the standard limitation. The shared v1 fixture
-contains a manifest matching its provider SHAs plus normative `child_usage` and
-startup examples.
+Missing/additional fields, wrong types/schema, invalid deadlines, and
+subdirectory checkout paths are rejected. Kimchi canonicalizes the checkout,
+resolves both commit IDs, and verifies `base_sha` is its merge base of
+`head_sha`. Before reading provider anchors or writing `diff.patch`, Kimchi
+also validates `context_dir` with the shared directory-safety rules, rejects a
+symlink leaf or non-directory, and uses the checked canonical path. The anchor
+map must identify the same comparison to be used as provider evidence;
+otherwise the normalized target uses local anchors and records the standard
+limitation.
 
 ## Print JSON invocation
 
-The explicit panel entry uses the existing flags and positional input:
+The explicit manifest entry uses the existing flags and positional input:
 
 ```sh
 kimchi -p --mode json --review --review-writer final \
-  --review-context-dir /home/sandbox/review-context \
-  --review-output-dir /home/sandbox/review-output \
-  '/review --manifest /home/sandbox/review-context/manifest.json'
+  --review-context-dir <absolute-context-dir> \
+  --review-output-dir <absolute-output-dir> \
+  '/review --manifest <absolute-manifest-path>'
 ```
 
-Reviewer and reconciler sessions are saved like other subagent sessions in the
-parent session's directory and link back to that parent. They are not saved when
-the parent uses `--no-session`.
+Lens, orchestrator, and follow-up sessions are saved like other subagent
+sessions in the parent session's directory and link back to that parent. They
+are not saved when the parent uses `--no-session`.
 
 `--lens`, repeated `--lens`, `--all`, and `--concurrency` compose with
 `--manifest`; local target options do not. Manifest directories must exactly
-match the context/output flag directories and the writer must be `final`.
-Manifest startup explicitly passes `executionPolicy: { mode: "headless" }`.
-The staged submit tools must already appear in the initial system message.
-The coordinator launches no top-level model turn: the stream begins with the
-session header and initial system message, then emits only applicable extension
-events and final `agent_settled`. Worktree creation and manifest validation are
-never reported as `tool_execution_*` events. Child assistant messages stay in
-child sessions, not the top-level stream. The protocol input is persisted
-synchronously through SessionManager's user-message boundary so the root
-session remains recoverable after a hard kill, but this write is not itself a
-model turn or a JSON event.
+match the context/output flag directories and the writer must be `final`. Fresh
+runs persist a caller-owned manifest trust decision. The staged submit tools
+must already appear in the initial system message. The coordinator launches no
+top-level model turn: the stream begins with the session header and initial
+system message, then emits only applicable extension events and final
+`agent_settled`. Worktree creation and manifest validation are not reported as
+`tool_execution_*` events. Child assistant messages stay in child sessions. The
+protocol input is persisted synchronously through SessionManager's user-message
+boundary so the root session remains recoverable after a hard kill; this is not
+a model turn or JSON event.
 
 A resumed invocation is:
 
 ```sh
 kimchi -p --mode json --session <id> --review --review-writer final \
-  --review-context-dir /home/sandbox/review-context \
-  --review-output-dir /home/sandbox/review-output \
+  --review-context-dir <absolute-context-dir> \
+  --review-output-dir <absolute-output-dir> \
   '/review wrap-up'
 ```
 
 Wrap-up is accepted only after a `resume` session start. The new manifest must
 match the saved panel's base/head, canonical checkout, context, and output
-identity. Its new deadline supersedes the saved deadline. No reviewer is
-restarted. Saved candidates and routine-check evidence are reused, a missing
-summary is recovered, and repeated finalization preserves final IDs and counts.
-
-Fresh panel startup validates the manifest before the stage 4 coordinator
-atomically creates an empty `findings/final.jsonl`; only then can any reviewer
-launch. Existing interrupted checkpoints are not truncated during wrap-up.
+identity. Its new deadline supersedes the saved deadline. The persisted
+orchestrator resumes with durable candidates; unfinished lenses and background
+commands are not implicitly restarted. A missing summary is recovered, and
+repeated finalization preserves final IDs and counts. Fresh startup validates
+the manifest before atomically creating an empty `findings/final.jsonl`;
+existing interrupted checkpoints are not truncated during wrap-up.
 
 ## `child_usage`
 
@@ -171,38 +443,32 @@ as:
 }
 ```
 
-Events are delta usage aggregated per child writer and **actual** provider/model
-pair. Reconciliation uses the same mechanism with writer `reconciliation`.
-Normal flushes occur at reconciliation reserve, finalization, and cleanup;
-TERM also triggers reserve/final flushes. Stage 4's subscription and flushed
-ledgers prevent double counting. A callback at the deadline that cannot be
-synchronously enqueued is dropped and reported rather than awaited.
+Events are delta usage aggregated per child writer and actual provider/model.
+The final orchestrator uses writer `orchestrator`. Normal flushes occur at reserve,
+finalization, and cleanup; TERM also triggers reserve/final flushes. Subscriptions
+and flushed ledgers prevent double counting. A callback at the deadline that
+cannot be synchronously enqueued is dropped and reported rather than awaited.
 
-## TERM, process groups, and resource limits
+## TERM and execution environment
 
-The platform sends TERM at the manifest deadline and KILL 60 seconds later.
-Only an active print review replaces upstream's immediate TERM disposal. It
-aborts the coordinator, continues forwarding submit/usage events, finalizes
+The headless caller sends TERM at the manifest deadline and KILL 60 seconds
+later. Only an active print review replaces upstream's immediate TERM disposal.
+It aborts the coordinator, continues forwarding submit/usage events, finalizes
 from durable candidates, emits `agent_settled`, and returns through the normal
-print host with exit code 143. Review-session `agent_settled` records always
-keep `aborted: false`, including after TERM; exit code 143 is the TERM indicator.
-The last-resort exit watchdog fires at deadline + 60 s − 3 s, after flushing
-extension output; production grace is fixed at 60
-seconds. Other print sessions retain upstream TERM behavior exactly. Aborted
-runner cleanup is capped by the earlier of the manifest deadline and one
-post-abort settlement second. Message-boundary session persistence and atomic
-review artifacts remain available for `--session` recovery after a hard kill.
+print host with exit code 143. Review-session `agent_settled` records keep
+`aborted: false`; exit code 143 is the TERM indicator. The last-resort watchdog
+fires at deadline + 60 s − 3 s after flushing extension output. Other print
+sessions retain upstream TERM behavior. Aborted cleanup is capped by the earlier
+of the manifest deadline and one post-abort settlement second.
 
-All panel child commands share one process-scoped execution slot per headless
-output root. This covers focused checks, shared routine checks, and reviewer
-Bash calls, so a second command waits or consumes saved evidence while file
-reads remain independent. Commands inherit Kimchi's process group; no review
-runner uses `setsid` or detached spawning. TERM therefore reaches reviewers and
-their commands, and the platform's later KILL stops remaining in-flight work.
-
-When the sandbox supplies `GOTOOLCHAIN=local`, `CARGO_NET_OFFLINE=true`, or
-`GOPROXY`, the coordinator merges the blocked toolchain downloads, uncached
-registry fetches, and constrained module retrieval into structured
-`environment_gaps` alongside reviewer reports. It never copies proxy values or
-credentials. These sandbox failures are coverage evidence, not declined local approvals. Kimchi
-does not add local offline settings or prompts in explicitly headless mode.
+Lens, follow-up, and orchestrator commands are ordinary subagent Bash
+processes with generic descendant lifecycle cleanup. Background commands left
+by the orchestrator are stopped at final submission or session shutdown. There
+is no review-owned offline/proxy/package-manager
+rewriting, network wrapper, or serialized command queue. Commands inherit the
+invoking environment, user caches, toolchains, and network. When the supplied
+headless environment contains values such as `GOTOOLCHAIN=local`,
+`CARGO_NET_OFFLINE=true`, or `GOPROXY`, resulting capability gaps may be merged
+into structured `environment_gaps`; those values are observations, not Kimchi
+environment modifications, and proxy values or credentials are never copied
+into evidence.
