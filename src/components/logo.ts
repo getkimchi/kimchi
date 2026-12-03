@@ -129,8 +129,8 @@ export class LogoHeader implements Component {
 		const secondaryText = workspace
 			? REMOTE_INSTALL_HINT
 			: switchHint
-				? "Press ctrl+e to switch this session to Remote, or type /remote."
-				: "Type /remote to start a Remote session."
+				? "Press ctrl+e to switch this session to Remote. Type /remote to start and manage Remote sessions."
+				: "Type /remote to start and manage Remote sessions."
 
 		const labelWrap = labelLine ? wrapTextWithAnsi(labelLine, rightColWidth) : []
 		const wrap1 = wrapTextWithAnsi(tip1Text, rightColWidth)

@@ -119,7 +119,7 @@ Safety: the shell uses a **sandbox preferences file** (`KIMCHI_REMOTE_PROTOTYPE_
 
 The expected user has **exactly one workspace**, so the flow never makes them choose it. The sidebar's **Who is using Kimchi** switch picks the persona:
 
-- **One workspace** (the default): choosing Remote just uses it. Startup says "Using your workspace: storefront-redesign." and goes straight to the branch question. `ctrl+e` and `/remote` do the same, so there is no workspace chooser anywhere in the flow, and `/settings` shows only **New sessions start in**.
+- **One workspace** (the default): a new Remote start uses it without a workspace chooser. Startup says "Using your workspace: storefront-redesign." and goes straight to the branch question; `ctrl+e` does the same. `/remote` instead opens the ongoing-session browser, and `/settings` shows only **New sessions start in**.
 - **No workspace yet:** the Remote option warns "You don't have a workspace yet. We'll take you to the console to create one, then you come back here." Choosing it shows:
 
   > You don't have a workspace yet.
@@ -141,7 +141,7 @@ Nothing is ever copied from your computer. The prototype option **Remote starts 
 
 The start is explained in the session's announcement, for example "Remote Workspace session started in storefront-redesign in an empty folder (~/sandbox/kimchi-studio/notes). This isn't a git folder, so nothing is copied from your computer." (A git folder without a remote starts in the home folder and says "has no remote (origin)"; the setting says "Remote sessions are set to start in the home folder".) A session shows one status line at a time, so the reason is part of the announcement instead of a separate notice that it would replace.
 
-This one rule is used on **every** way into Remote: startup with Remote remembered, the question asked inside Kimchi, `/remote`, and `ctrl+e`. Inside Kimchi these choices are one compact tabbed questionnaire: **Workspace** (only with several), **Branch**, and **Folder** (*Main project folder* or *Separate folder for this branch*). Escape cancels it without starting anything; branch and worktree are never saved as defaults.
+This one rule is used when starting a **new** remote session: startup with Remote remembered, the question asked inside Kimchi, `ctrl+e`, or the pre-session startup flow. Inside Kimchi these choices are one compact tabbed questionnaire: **Workspace** (only when starting with several), **Branch**, and **Worktree** ("Create a worktree" or "Use the main checkout"). Escape cancels it without starting anything; branch and worktree are never saved as defaults.
 
 The header reflects the start. The REMOTE line is followed by the version and the folder the session is in: `~/shop` (main checkout), `~/shop-feature-checkout` (worktree), `~/sandbox/kimchi-studio/<folder>` (an empty-folder start from a non-git folder) or `~` (home), with the branch below when a repo was cloned. There is deliberately no cloud icon next to the label, and a test keeps it that way. The folder test is the same one the real clone path applies (git repo plus origin), so the prototype never promises more than it can do. The branch and worktree choice is per session and is **not** saved as a default.
 
@@ -160,7 +160,7 @@ The tab bar takes the row under the search field and sits in the same place in b
 
 ### Switching environment with ctrl+e
 
-The local header's tip reads **Remote workspaces:** "Run Kimchi in an isolated, secure virtual machine where the agent can continue working even if you close your laptop.", with "Press ctrl+e to switch this session to Remote, or type /remote."
+The local header's tip reads **Remote workspaces:** "Run Kimchi in an isolated, secure virtual machine where the agent can continue working even if you close your laptop." Under the rule it always says "Type /remote to start and manage Remote sessions." Before the first message it is preceded by "Press ctrl+e to switch this session to Remote."; the shortcut still works before the first message.
 
 In a Remote session the top-right tip starts directly with "Agent is running in a remote workspace. It keeps going when you close your computer. Use /remote to see all ongoing sessions or create new ones." — there is no "Using this remote workspace" heading. Under the rule is always "In case any tools or dependencies are missing, just ask Kimchi to install them." "Press ctrl+e to switch back to Local." is pinned to the **last row inside the container**, after the install hint, and disappears entirely after the first message.
 
@@ -195,13 +195,12 @@ The script uses throwaway settings in a temp folder that is deleted on exit, so 
 
 Upstream rewrites the title on its own (startup, renames, session switches), so the harness wraps the method that builds it (`src/extensions/remote-window-title.ts`) and each repaint carries the cloud. Session names are stripped of control characters before they reach the title. Whether the emoji is drawn as a picture depends on the terminal app; some show it as a plain glyph.
 
-### `/remote`: start a Remote session from a local one
+### `/remote`: manage ongoing sessions
 
-The local empty-state header promotes it ("Type /remote to start one…"). Inside any local session, type `/remote`:
+The local header says "Type /remote to start and manage Remote sessions." `/remote` opens the **same `RemoteWorkspaceBrowser` component** as the pre-session `--remote` flow: All and per-workspace tabs, sessions with branch and uncommitted changes, arrow navigation, refresh, and pinning a workspace as the default. It does **not** ask the branch/worktree questionnaire: that is only for a new Remote start through `ctrl+e` or remembered startup.
 
-- **One workspace:** it is used directly ("Using your workspace: …"). **Several:** a selector lists them plus **+ Create new Remote Workspace**. Either way it asks for a branch (if the folder has any) and starts a fresh session whose header reads `REMOTE · <workspace>`, and remembers that workspace and Remote as your defaults.
-- **No workspace yet:** "You don't have a workspace yet. Go to the console, create a workspace, then come back here.", with **Open the console** or **Not now**. It asks "Create your workspace in the console?" and only opens the browser on **Open the console in my browser**; then it explains to come back and run `/remote`.
-- **+ Create new Remote Workspace** from the list takes the same console handoff.
+- **No workspace yet:** "You don't have a workspace yet. Go to the console, create a workspace, then come back here.", with **Open the console** or **Not now**. Nothing opens without confirmation.
+- **Escape:** closes the browser without starting anything.
 
 Prototype limits: no VM is created and nothing is transferred; the "remote session" is a new session carrying the Remote presentation, and it says so. `/remote` is TUI-only for now (not registered in ACP).
 

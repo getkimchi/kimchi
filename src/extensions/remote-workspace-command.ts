@@ -7,6 +7,7 @@ import { existingWorkspaces } from "../commands/start-remote-workspace.js"
 import { IS_ACP_MODE } from "../modes/acp/state.js"
 import { askRemoteSetup, CREATE_WORKSPACE_CHOICE } from "./remote-start-questionnaire.js"
 import { remoteWindowTitle } from "./remote-window-title.js"
+import { browseRemoteSessions } from "./remote-workspace-browser.js"
 import {
 	clearRemoteWorkspacePresentation,
 	displayBranch,
@@ -107,14 +108,20 @@ export function describeRemoteStart(target: RemoteWorkspacePresentation): string
 }
 
 /**
- * `/remote`: start a Remote Workspace session from a local one, as a fresh session.
- * Prototype only: the "remote session" carries the Remote presentation; no VM is created.
+ * `/remote`: browse ongoing Remote sessions and pick one. Prototype only: picking starts a fresh session in
+ * that workspace because there is no real remote session to reattach. Branch/worktree questions are for new
+ * starts through ctrl+e or remembered startup, not for this session-management dialog.
  */
 export async function runRemoteCommand(
 	ctx: ExtensionCommandContext,
 	deps: RemoteCommandDependencies = DEFAULT_DEPS,
 ): Promise<void> {
-	const target = await chooseRemoteTarget(ctx, deps)
+	if (existingWorkspaces().length === 0) {
+		ctx.ui.notify(NO_WORKSPACE_MESSAGE.replace("\n", " "), "info")
+		await handOffToConsole(ctx, deps)
+		return
+	}
+	const target = await browseRemoteSessions(ctx)
 	if (!target) return
 
 	// The new session's session_start announces it, once.

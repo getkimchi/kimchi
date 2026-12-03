@@ -7,8 +7,8 @@ import { startFolder } from "./remote-workspace-prototype-folder.js"
 import { repoBasename } from "./teleport/provisioning/paths.js"
 
 export const CREATE_WORKSPACE_CHOICE = "new-workspace"
-export const MAIN_PROJECT_FOLDER = "Main project folder"
-export const SEPARATE_PROJECT_FOLDER = "Separate folder for this branch"
+export const CREATE_WORKTREE = "yes"
+export const USE_MAIN_CHECKOUT = "no"
 
 /** Questions and their chosen values, kept inspectable in tests without driving raw terminal keys. */
 export function remoteSetupQuestions(
@@ -57,17 +57,17 @@ export function remoteSetupQuestions(
 				required: true,
 			},
 			{
-				id: "folder",
-				label: "Folder",
-				prompt: "Where should Kimchi work?",
+				id: "worktree",
+				label: "Worktree",
+				prompt: "Create a worktree for this branch?",
 				type: "single",
 				options: [
-					{ id: MAIN_PROJECT_FOLDER, label: MAIN_PROJECT_FOLDER, description: `Use ~/${repoFolder}.` },
 					{
-						id: SEPARATE_PROJECT_FOLDER,
-						label: SEPARATE_PROJECT_FOLDER,
-						description: "Create a worktree; leave the main checkout alone.",
+						id: CREATE_WORKTREE,
+						label: "Create a worktree",
+						description: "A separate checkout; leave the main checkout alone.",
 					},
+					{ id: USE_MAIN_CHECKOUT, label: "Use the main checkout", description: `Work in ~/${repoFolder}.` },
 				],
 				allowOther: false,
 				required: true,
@@ -84,13 +84,13 @@ export function remoteSetupQuestions(
 					workspace = { workspaceName: picked.workspaceName, templateName: picked.templateName }
 				}
 				const branch = plan.branches.find((name) => name === answers.get("branch"))
-				const folder = answers.get("folder")
-				if (!branch || (folder !== MAIN_PROJECT_FOLDER && folder !== SEPARATE_PROJECT_FOLDER)) return undefined
+				const worktree = answers.get("worktree")
+				if (!branch || (worktree !== CREATE_WORKTREE && worktree !== USE_MAIN_CHECKOUT)) return undefined
 				return {
 					...workspace,
 					branch,
 					repoFolder,
-					...(folder === SEPARATE_PROJECT_FOLDER ? { worktree: true } : {}),
+					...(worktree === CREATE_WORKTREE ? { worktree: true } : {}),
 				}
 			},
 		}

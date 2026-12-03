@@ -1,4 +1,5 @@
 import { emitKeypressEvents } from "node:readline"
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { type Component, isKeyRelease, Key, matchesKey, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import {
 	type RemoteWorkspacePresentation,
@@ -204,6 +205,13 @@ export class RemoteWorkspaceBrowser implements Component {
 			}
 		}
 	}
+}
+
+/** `/remote` uses the very same browser as the pre-session `--remote` flow. */
+export function browseRemoteSessions(ctx: ExtensionContext): Promise<RemoteWorkspacePresentation | undefined> {
+	return ctx.ui.custom<RemoteWorkspacePresentation | undefined>(
+		(tui, theme, _kb, done) => new RemoteWorkspaceBrowser(theme, tui, done),
+	)
 }
 
 interface KeyEvent {
