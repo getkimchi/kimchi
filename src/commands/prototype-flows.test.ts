@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { populateCliArgs } from "../cli-args.js"
+import { stubAccount } from "../extensions/__mocks__/account.js"
 import {
 	clearRemoteWorkspaceBrowserRequested,
 	clearRemoteWorkspacePresentation,
@@ -24,6 +25,14 @@ vi.mock("@clack/prompts", () => ({
 	isCancel: (value: unknown) => value === "cancel",
 }))
 vi.mock("./new-workspace.js", () => ({ runNewWorkspace: vi.fn(async () => 130) }))
+
+// Choosing between workspaces only happens with several, so the walkthroughs below run as that user.
+// The one-workspace user (the expected case) is covered at the end of the file.
+let restoreAccount = () => {}
+beforeEach(() => {
+	restoreAccount = stubAccount("many")
+})
+afterEach(() => restoreAccount())
 
 function scenario(id: string): FlowScenario {
 	const found = FLOW_SCENARIOS.find((candidate) => candidate.id === id)
@@ -154,5 +163,28 @@ describe("direct flow launch (--flow=<id>)", () => {
 
 	it("rejects an unknown flow id", async () => {
 		expect(await runFlowById("nope", "/repo", async () => {}, vi.fn())).toBe(2)
+	})
+})
+
+describe("a user with a single workspace", () => {
+	beforeEach(() => {
+		restoreAccount()
+		restoreAccount = stubAccount("one")
+		prompts.answers = []
+		clearRemoteWorkspacePresentation()
+		clearRemoteWorkspaceBrowserRequested()
+		populateCliArgs([])
+	})
+
+	it("goes from the Local/Remote question straight to their workspace, with no workspace chooser", async () => {
+		prompts.answers = ["remote"]
+		const outcome = await runScenario(scenario("first-time"), "/nonexistent-folder", async () => {})
+		expect(outcome).toMatchObject({ kind: "remote", workspace: { workspaceName: "storefront-redesign" } })
+		expect(prompts.answers).toEqual([])
+	})
+
+	it("uses the workspace directly when the remembered one has gone, instead of listing choices", async () => {
+		const outcome = await runScenario(scenario("missing-default"), "/nonexistent-folder", async () => {})
+		expect(outcome).toMatchObject({ kind: "remote", workspace: { workspaceName: "storefront-redesign" } })
 	})
 })

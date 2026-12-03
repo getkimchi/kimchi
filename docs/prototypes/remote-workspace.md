@@ -91,7 +91,7 @@ Open <http://localhost:7680/>. The right side is a **real shell** (bash in a PTY
 The left sidebar shows and edits the saved defaults:
 
 - **Start new sessions:** Not chosen yet (first run) / On this computer / In a Remote Workspace.
-- **Who is using Kimchi:** has a default workspace / no workspace yet.
+- **Who is using Kimchi:** one workspace / no workspace yet / several workspaces.
 - **Reset to first run.**
 
 The sidebar does not choose a workspace. That happens in Kimchi, as it would for a real user, and the sidebar just reflects it.
@@ -100,20 +100,18 @@ It is live in both directions. Change a default and the next `kimchi` honours it
 
 Safety: the shell uses a **sandbox preferences file** (`KIMCHI_REMOTE_PROTOTYPE_PREFS`), so your real `~/.config/kimchi` is untouched. Because it is a full shell, `ttyd` listens only on a private Unix socket and is reached through the page's own origin; foreign `Origin`/`Host` requests are rejected. Only `127.0.0.1:7680` is open. Stop it with Ctrl+C.
 
-### First-run personas
+### Designed for one workspace
 
-The sidebar's **Who is using Kimchi** switch picks the persona:
+The expected user has **exactly one workspace**, so the flow never makes them choose it. The sidebar's **Who is using Kimchi** switch picks the persona:
 
-- **Has default workspace:** choosing Remote lists their workspaces (plus **+ Create new Remote Workspace**).
-- **No workspace yet:** the Remote option itself warns "You don't have a workspace yet. We'll take you to the console to create one, then you come back here." Choosing it shows:
+- **One workspace** (the default): choosing Remote just uses it. Startup says "Using your workspace: storefront-redesign." and goes straight to the branch question. `ctrl+e` and `/remote` do the same, so there is no workspace chooser anywhere in the flow, and `/settings` shows only **New sessions start in**.
+- **No workspace yet:** the Remote option warns "You don't have a workspace yet. We'll take you to the console to create one, then you come back here." Choosing it shows:
 
   > You don't have a workspace yet.
   > Go to the console, create a workspace, then come back here.
 
-  then asks whether to open the console's workspaces page in your browser. Nothing opens unless you say yes. Either way Kimchi then exits, because there is nothing to start without a workspace.
-- **Just created one in the console:** simulates the return. Kimchi welcomes you back, uses the one new workspace without a chooser, then **asks which branch to start from**.
-
-Returning from the console skips the Local/Remote question (Remote was already chosen).
+  then asks whether to open the console's workspaces page in your browser. Nothing opens unless you say yes. Either way Kimchi then exits, because there is nothing to start without a workspace. To simulate coming back, switch the sidebar to **One workspace**: the next `kimchi` skips the Local/Remote question (Remote was already chosen), uses the new workspace, and asks which branch.
+- **Several workspaces:** the only case where Kimchi asks which workspace to use (plus **+ Create new Remote Workspace**), and the only one where `/settings` shows **Default remote workspace**.
 
 ### Choosing a branch
 
@@ -124,7 +122,7 @@ After the workspace is settled, Kimchi lists the **local git branches in the cur
 `/settings` has two new rows at the top:
 
 - **New sessions start in:** **Local**, **Remote**, or **Ask** (first-run behaviour: explain Local vs Remote and ask).
-- **Default remote workspace:** the workspace Remote sessions start in, or **Ask each time**.
+- **Default remote workspace:** the workspace Remote sessions start in, or **Ask each time**. Shown only when the account has **two or more** workspaces; with one, that workspace is simply the default.
 
 Press Enter/Space on a row to cycle its values; it saves immediately and the next `kimchi` honours it. These are the same saved defaults the host sidebar shows. The start location is only a **starting point**: whichever you pick, `ctrl+e` still switches the session before the first message.
 
@@ -148,7 +146,7 @@ Every "create a workspace" path **asks first**, then opens the console's **Remot
 
 The local empty-state header promotes it ("Type /remote to start one…"). Inside any local session, type `/remote`:
 
-- **Has default workspace:** a selector lists them plus **+ Create new Remote Workspace**. Picking one asks for a branch (if the folder has any) and starts a fresh session whose header reads `REMOTE · <workspace>`, and remembers that workspace and Remote as your defaults.
+- **One workspace:** it is used directly ("Using your workspace: …"). **Several:** a selector lists them plus **+ Create new Remote Workspace**. Either way it asks for a branch (if the folder has any) and starts a fresh session whose header reads `REMOTE · <workspace>`, and remembers that workspace and Remote as your defaults.
 - **No workspace yet:** "You don't have a workspace yet. Go to the console, create a workspace, then come back here.", with **Open the console** or **Not now**. It asks "Create your workspace in the console?" and only opens the browser on **Open the console in my browser**; then it explains to come back and run `/remote`.
 - **+ Create new Remote Workspace** from the list takes the same console handoff.
 

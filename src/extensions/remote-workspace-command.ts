@@ -3,9 +3,8 @@ import { Key, matchesKey } from "@earendil-works/pi-tui"
 import open from "open"
 import { branchFromLabel, branchLabel, listLocalBranches } from "../commands/git-branches.js"
 import { NO_WORKSPACE_MESSAGE, newWorkspaceConsoleUrl } from "../commands/new-workspace.js"
-import { existingWorkspaces } from "../commands/start-remote-workspace.js"
+import { existingWorkspaces, soleWorkspace } from "../commands/start-remote-workspace.js"
 import { IS_ACP_MODE } from "../modes/acp/state.js"
-import { accountWorkspaces } from "./remote-workspace-prototype-account.js"
 import {
 	clearRemoteWorkspacePresentation,
 	isEnvironmentSwitchOpen,
@@ -55,8 +54,8 @@ async function chooseBranch(ctx: ExtensionContext): Promise<{ branch?: string; c
 }
 
 /**
- * Shared by `/remote` and ctrl+e. No workspace -> console (confirmed first). One just-created
- * workspace -> used directly. Otherwise pick one. Then pick a branch from the folder, if any.
+ * Shared by `/remote` and ctrl+e. No workspace -> console (confirmed first). Exactly one workspace -> used
+ * directly, no chooser. Several -> pick one. Then pick a branch from the folder, if any.
  * Returns undefined when nothing should start.
  */
 async function chooseRemoteTarget(
@@ -71,10 +70,9 @@ async function chooseRemoteTarget(
 		return undefined
 	}
 
-	let workspace: (typeof workspaces)[number] | undefined
-	if (accountWorkspaces() === "created") {
-		workspace = workspaces[0]
-		ctx.ui.notify(`Found your new workspace: ${workspace?.workspaceName}.`, "info")
+	let workspace: (typeof workspaces)[number] | undefined = soleWorkspace()
+	if (workspace) {
+		ctx.ui.notify(`Using your workspace: ${workspace.workspaceName}.`, "info")
 	} else {
 		const labels = workspaces.map((item) => `${item.workspaceName} · ${item.status} · template: ${item.templateName}`)
 		const choice = await ctx.ui.select("Where should this Remote Workspace session run?", [...labels, CREATE_OPTION])
