@@ -135,6 +135,8 @@ For the demo, a branch this repo calls `master` is **shown as `main`** in the pi
 
 The local header's tip reads **Kimchi special:** "Run Kimchi in a secure, isolated remote workspace. The agent keeps working even when your laptop is closed.", with "Press ctrl+e to switch this session to Remote, or type /remote."
 
+In a Remote session the top-right tip reads **Using this remote workspace:** "Agent is running in a remote workspace. It keeps going when you close your computer. Use /remote to see all ongoing sessions or create new ones." Below the rule it adds "Press ctrl+e to switch back to local." only while switching is still possible; after the first message that line and the rule are dropped. The earlier "inspect ongoing sessions, branch state, and uncommitted changes" paragraph is gone.
+
 - **ctrl+e** switches the *current* session between Local and Remote in place (no new session): Local to Remote runs the same workspace and folder rule as above; Remote to Local switches back with no prompt. The header repaints immediately.
 - It only works **before the first message is sent**. After that the key goes back to the editor (end of line), the header drops the hint, and nothing changes. A resumed conversation counts as already started.
 - ctrl+e is also the editor's "end of line", which the End key still does. It is claimed through raw input only while switching is allowed, so there is no "shortcut conflict" notice at startup.
