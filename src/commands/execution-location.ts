@@ -134,8 +134,14 @@ export async function runExecutionLocationPrototype(
 			return alternative.runStartRemoteWorkspace(context.cwd)
 		}
 		clearRemoteWorkspaceBrowserRequested()
-		setRemoteWorkspacePresentation(preferences.defaultWorkspace)
-		return undefined
+		if (defer) {
+			// Already remote, so the header says so at once; what it starts from is decided inside Kimchi.
+			setRemoteWorkspacePresentation(preferences.defaultWorkspace, false)
+			setStartupChoice("start")
+			return undefined
+		}
+		const { startInRememberedWorkspace } = await import("./start-remote-workspace.js")
+		return startInRememberedWorkspace(context.cwd, preferences.defaultWorkspace)
 	}
 
 	// Nothing chosen yet: start local and ask inside the TUI.

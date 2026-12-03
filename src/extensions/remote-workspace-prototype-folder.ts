@@ -27,3 +27,24 @@ export function mockFolder(filePath = process.env[FOLDER_PATH_ENV]): MockFolder 
 		return undefined
 	}
 }
+
+/** Browser host page: file the sidebar uses to choose where a Remote session starts. */
+export const START_FOLDER_PATH_ENV = "KIMCHI_REMOTE_PROTOTYPE_STARTFOLDER"
+
+/**
+ * - `project`: start in the project's folder on the workspace (a git repo is cloned and cd'd into).
+ * - `home`: start in the workspace's home folder, whatever the local folder is.
+ */
+export type StartFolder = "project" | "home"
+
+/** Prototype-only setting. Defaults to `project`, the behaviour that needs the git questions. */
+export function startFolder(filePath = process.env[START_FOLDER_PATH_ENV]): StartFolder {
+	if (!filePath || !existsSync(filePath)) return "project"
+	try {
+		const data: unknown = JSON.parse(readFileSync(filePath, "utf8"))
+		const value = data && typeof data === "object" ? (data as { startFolder?: unknown }).startFolder : undefined
+		return value === "home" ? "home" : "project"
+	} catch {
+		return "project"
+	}
+}

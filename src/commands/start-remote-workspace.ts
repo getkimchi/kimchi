@@ -5,8 +5,8 @@ import {
 	setRemoteWorkspacePresentation,
 } from "../extensions/remote-workspace-prototype-context.js"
 import { rememberLastWorkspace, saveStartLocation } from "../extensions/remote-workspace-prototype-preferences.js"
-import { branchLabel, homeFolderMessage, planRemoteFolder } from "./git-branches.js"
 import { runNewWorkspace } from "./new-workspace.js"
+import { decideRemoteStart } from "./remote-start-decision.js"
 
 /** The expected case: the user has exactly one workspace, and every flow just uses it. */
 export const SINGLE_WORKSPACE = {
@@ -38,18 +38,15 @@ export function soleWorkspace(): MockWorkspace | undefined {
 
 export interface StartRemoteWorkspacePromptDependencies {
 	chooseWorkspace(): Promise<number | "new" | symbol>
-	/** Pick which local branch the Remote session starts from. Only asked when the folder has branches. */
-	chooseBranch?(branches: string[], current: string | undefined): Promise<string | symbol>
+	/** Pick one of the labelled options (branch, then worktree or main checkout). Only asked for a git folder. */
+	chooseStartOption?(title: string, labels: string[]): Promise<string | symbol>
 }
 
-async function chooseBranch(branches: string[], current: string | undefined): Promise<string | symbol> {
+async function chooseStartOption(title: string, labels: string[]): Promise<string | symbol> {
 	return select<string>({
-		message: "Which branch should this Remote session start from?",
-		options: branches.map((branch) => ({
-			value: branch,
-			label: branchLabel(branch, current),
-		})),
-		initialValue: current ?? branches[0],
+		message: title,
+		options: labels.map((label) => ({ value: label, label })),
+		initialValue: labels[0],
 	})
 }
 
@@ -99,26 +96,41 @@ export async function runStartRemoteWorkspacePrototype(
 	if (!workspace) return 130
 
 	const target = { workspaceName: workspace.workspaceName, templateName: workspace.templateName }
-	const plan = planRemoteFolder(cwd)
-	let presentation: RemoteWorkspacePresentation
-	if (plan.kind === "repo") {
-		// Git + origin: that repository is cloned on the workspace; the user picks the branch to start on.
-		presentation = target
-		if (plan.branches.length > 0) {
-			const picked = await (deps.chooseBranch ?? chooseBranch)(plan.branches, plan.current)
-			if (isCancel(picked) || typeof picked !== "string") return 130
-			presentation = { ...target, branch: picked }
-		}
-	} else {
-		// Anything else: nothing is copied, and the session starts in the workspace's home folder.
-		note(homeFolderMessage(plan.reason), "Starting in the workspace's home folder")
-		presentation = { ...target, startsInHome: true }
-	}
+	const start = await decideRemoteStart(cwd, {
+		say: (message, title) => note(message, title),
+		pick: async (title, labels) => {
+			const picked = await (deps.chooseStartOption ?? chooseStartOption)(title, labels)
+			return isCancel(picked) || typeof picked !== "string" ? undefined : picked
+		},
+	})
+	if (!start) return 130
+	const presentation: RemoteWorkspacePresentation = { ...target, ...start }
 
 	setRemoteWorkspacePresentation(presentation)
 	saveStartLocation("remote")
 	// Remember only the workspace: the branch is chosen per session and must not leak into the saved default.
 	rememberLastWorkspace(target)
+	return undefined
+}
+
+/** Remote and a workspace are remembered: apply the folder rule with pre-session prompts (the scripted flows). */
+export async function startInRememberedWorkspace(
+	cwd: string,
+	workspace: { workspaceName: string; templateName: string },
+): Promise<number | undefined> {
+	const start = await decideRemoteStart(cwd, {
+		say: (message, title) => note(message, title),
+		pick: async (title, labels) => {
+			const picked = await chooseStartOption(title, labels)
+			return isCancel(picked) || typeof picked !== "string" ? undefined : picked
+		},
+	})
+	if (!start) return 130
+	setRemoteWorkspacePresentation({
+		workspaceName: workspace.workspaceName,
+		templateName: workspace.templateName,
+		...start,
+	})
 	return undefined
 }
 

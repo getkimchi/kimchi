@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { stubAccount } from "./__mocks__/account.js"
 import { createCommandContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
+import { stubStartFolder } from "./__mocks__/folder.js"
 import remoteWorkspaceCommandExtension, {
 	askWhereToRun,
 	describeRemoteStart,
@@ -18,6 +19,7 @@ import { ACCOUNT_PATH_ENV } from "./remote-workspace-prototype-account.js"
 import {
 	clearRemoteWorkspacePresentation,
 	isEnvironmentSwitchOpen,
+	type RemoteWorkspacePresentation,
 	readRemoteWorkspacePresentation,
 	setEnvironmentSwitchOpen,
 	setRemoteWorkspacePresentation,
@@ -118,6 +120,7 @@ describe("/remote command", () => {
 				workspaceName: "billing-webhooks",
 				templateName: "team-backend",
 				startsInHome: true,
+				homeReason: "not-git",
 			})
 			expect(readWorkspacePreferences()).toMatchObject({
 				startLocation: "remote",
@@ -218,15 +221,18 @@ describe("what a Remote session starts from, decided by the folder (/remote)", (
 	})
 	afterEach(() => restore())
 
-	it("git + origin: offers that repo's branches and starts on the chosen one", async () => {
+	it("git + origin: asks that repo's branch, then worktree or main checkout, and starts on the answers", async () => {
 		const { ctx, openConsole } = setup(
-			(options) => options.find((o) => o.startsWith("dev")),
+			(options) => options.find((o) => o.startsWith("dev") || o.startsWith("Use the main checkout")),
 			folderOfKind("repo-with-origin"),
 		)
 		await runRemoteCommand(ctx, { openConsole })
+		const titles = vi.mocked(ctx.ui.select).mock.calls.map(([title]) => String(title))
 		const branchPrompt = vi.mocked(ctx.ui.select).mock.calls.find(([title]) => String(title).includes("Which branch"))
 		expect(branchPrompt?.[1]).toEqual(["main (current)", "dev"])
-		expect(readRemoteWorkspacePresentation()).toMatchObject({ branch: "dev" })
+		expect(titles.some((title) => title.includes("How should dev be set up?"))).toBe(true)
+		expect(readRemoteWorkspacePresentation()).toMatchObject({ branch: "dev", repoFolder: "shop" })
+		expect(readRemoteWorkspacePresentation()).not.toHaveProperty("worktree")
 		expect(readRemoteWorkspacePresentation()?.startsInHome).toBeUndefined()
 	})
 
@@ -234,8 +240,14 @@ describe("what a Remote session starts from, decided by the folder (/remote)", (
 		const { ctx, openConsole } = setup(undefined, folderOfKind("plain"))
 		await runRemoteCommand(ctx, { openConsole })
 		expect(vi.mocked(ctx.ui.select)).not.toHaveBeenCalled()
-		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("isn't a git folder"), "info")
-		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Nothing from your computer is copied"), "info")
+		// A session shows one status line at a time, so the reason is part of the new session's announcement
+		// (emitted from session_start), never a separate notice that the announcement would replace.
+		const announcement = describeRemoteStart(readRemoteWorkspacePresentation() as RemoteWorkspacePresentation)
+		expect(announcement).toContain("home folder (~)")
+		expect(announcement).toContain("isn't a git folder")
+		expect(announcement.toLowerCase()).toContain("nothing is copied")
+		const notices = vi.mocked(ctx.ui.notify).mock.calls.map(([message]) => String(message))
+		expect(notices.some((message) => message.includes("isn't a git folder"))).toBe(false)
 		expect(readRemoteWorkspacePresentation()).toMatchObject({ startsInHome: true })
 		expect(readRemoteWorkspacePresentation()).not.toHaveProperty("branch")
 	})
@@ -243,7 +255,9 @@ describe("what a Remote session starts from, decided by the folder (/remote)", (
 	it("git without an origin: same as not-git, and the message says it has no remote", async () => {
 		const { ctx, openConsole } = setup(undefined, folderOfKind("repo-no-origin"))
 		await runRemoteCommand(ctx, { openConsole })
-		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("no remote (origin)"), "info")
+		expect(describeRemoteStart(readRemoteWorkspacePresentation() as RemoteWorkspacePresentation)).toContain(
+			"no remote (origin)",
+		)
 		expect(readRemoteWorkspacePresentation()).toMatchObject({ startsInHome: true })
 	})
 
@@ -351,6 +365,20 @@ describe("ctrl+e environment switch", () => {
 	it("announces a master branch as main, but stores the real name", () => {
 		expect(describeRemoteStart({ workspaceName: "w", templateName: "t", branch: "master" })).toContain("on branch main")
 		expect(describeRemoteStart({ workspaceName: "w", templateName: "t", branch: "master" })).not.toContain("master")
+	})
+
+	it("never doubles a full stop: the home-folder reason already ends in one", () => {
+		for (const homeReason of ["not-git", "no-origin", "setting", undefined] as const) {
+			const text = describeRemoteStart({ workspaceName: "w", templateName: "t", startsInHome: true, homeReason })
+			expect(text).not.toContain("..")
+			expect(text.endsWith("(Prototype: no VM was created.)")).toBe(true)
+		}
+		expect(describeRemoteStart({ workspaceName: "w", templateName: "t", repoFolder: "shop", branch: "main" })).toBe(
+			"Remote Workspace session started in w on branch main in ~/shop. (Prototype: no VM was created.)",
+		)
+		expect(
+			describeRemoteStart({ workspaceName: "w", templateName: "t", repoFolder: "shop", branch: "dev", worktree: true }),
+		).toContain("on branch dev in a new worktree (~/shop-dev).")
 	})
 
 	it("describes the start with and without a branch", () => {
@@ -520,6 +548,55 @@ describe("asking where to run, inside the TUI", () => {
 		it("asks nothing when no choice is pending", async () => {
 			setStartupChoice(undefined)
 			expect(vi.mocked((await start("startup")).ui.select)).not.toHaveBeenCalled()
+		})
+	})
+
+	describe("a remembered Remote workspace (pending start decision)", () => {
+		const remembered = { workspaceName: "storefront-redesign", templateName: "team-frontend" }
+
+		it("git + origin: asks the branch and worktree, then announces where the session starts", async () => {
+			setRemoteWorkspacePresentation(remembered, false)
+			const ctx = sessionWith()
+			ctx.cwd = folderOfKind("repo-with-origin")
+			vi.mocked(ctx.ui.select)
+				.mockImplementationOnce(async (_title, options) => options.find((o) => o.startsWith("dev")))
+				.mockImplementationOnce(async (_title, options) => options.find((o) => o.startsWith("Create a worktree")))
+			await askWhereToRun(ctx, "start")
+			expect(readRemoteWorkspacePresentation()).toMatchObject({ branch: "dev", worktree: true, repoFolder: "shop" })
+			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("worktree (~/shop-dev)"), "info")
+		})
+
+		it("not a git folder: says it starts in the home folder, no questions", async () => {
+			setRemoteWorkspacePresentation(remembered, false)
+			const ctx = sessionWith()
+			ctx.cwd = folderOfKind("plain")
+			await askWhereToRun(ctx, "start")
+			expect(ctx.ui.select).not.toHaveBeenCalled()
+			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("isn't a git folder"), "info")
+			expect(readRemoteWorkspacePresentation()).toMatchObject({ startsInHome: true })
+		})
+
+		it("backing out of the branch question leaves the session local", async () => {
+			setRemoteWorkspacePresentation(remembered, false)
+			const ctx = sessionWith()
+			ctx.cwd = folderOfKind("repo-with-origin")
+			vi.mocked(ctx.ui.select).mockResolvedValue(undefined)
+			await askWhereToRun(ctx, "start")
+			expect(readRemoteWorkspacePresentation()).toBeUndefined()
+		})
+
+		it("the home-folder setting skips the questions even inside a git repo", async () => {
+			const restoreStart = stubStartFolder("home")
+			try {
+				setRemoteWorkspacePresentation(remembered, false)
+				const ctx = sessionWith()
+				ctx.cwd = folderOfKind("repo-with-origin")
+				await askWhereToRun(ctx, "start")
+				expect(ctx.ui.select).not.toHaveBeenCalled()
+				expect(readRemoteWorkspacePresentation()).toMatchObject({ startsInHome: true })
+			} finally {
+				restoreStart()
+			}
 		})
 	})
 })

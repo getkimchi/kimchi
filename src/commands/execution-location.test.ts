@@ -239,7 +239,7 @@ describe("execution location startup prompt", () => {
 			expect(takeStartupChoice()).toBeUndefined()
 		})
 
-		it("does not ask when Remote with a usable workspace is saved: it starts there directly", async () => {
+		it("Remote with a usable workspace saved: already remote, only what it starts from is left to decide", async () => {
 			await runExecutionLocationPrototype(
 				{
 					...context,
@@ -250,8 +250,29 @@ describe("execution location startup prompt", () => {
 				},
 				deferred,
 			)
-			expect(takeStartupChoice()).toBeUndefined()
+			expect(takeStartupChoice()).toBe("start")
+			// the header already says Remote, without waiting for the TUI
 			expect(readRemoteWorkspacePresentation()).toMatchObject({ workspaceName: "storefront-redesign" })
+		})
+
+		it("the scripted flows apply the folder rule before the TUI for a remembered Remote workspace", async () => {
+			await runExecutionLocationPrototype(
+				{
+					...context,
+					cwd: "/nonexistent-folder",
+					preferences: {
+						startLocation: "remote",
+						defaultWorkspace: { workspaceName: "storefront-redesign", templateName: "team-frontend", pinned: true },
+					},
+				},
+				{ ...PRE_SESSION_PROMPTS, chooseLocation: vi.fn() },
+			)
+			expect(takeStartupChoice()).toBeUndefined()
+			// "/nonexistent-folder" is not a git folder, so the rule puts the session in the workspace home
+			expect(readRemoteWorkspacePresentation()).toMatchObject({
+				workspaceName: "storefront-redesign",
+				startsInHome: true,
+			})
 		})
 
 		it("leaves --local and --remote alone", async () => {

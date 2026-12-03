@@ -19,6 +19,7 @@ describe("browser host page", () => {
 		expect(server).toContain("--check-origin")
 		expect(server).toContain("KIMCHI_REMOTE_PROTOTYPE_ACCOUNT")
 		expect(server).toContain("KIMCHI_REMOTE_PROTOTYPE_FOLDER")
+		expect(server).toContain("KIMCHI_REMOTE_PROTOTYPE_STARTFOLDER")
 	})
 
 	it("has a Current folder toggle with a git and a not-git option", () => {
@@ -27,5 +28,13 @@ describe("browser host page", () => {
 		expect(html).toContain('name="folder" value="git"')
 		expect(html).toContain('name="folder" value="not-git"')
 		expect(readFileSync(resolve(host, "serve.mjs"), "utf8")).toContain('"/api/folder"')
+	})
+
+	it("has a Remote starts in toggle with a project and a home option, and an API for it", () => {
+		const html = readFileSync(resolve(host, "index.html"), "utf8")
+		expect(html).toContain('id="startfolder"')
+		expect(html).toContain('name="startFolder" value="project"')
+		expect(html).toContain('name="startFolder" value="home"')
+		expect(readFileSync(resolve(host, "serve.mjs"), "utf8")).toContain('"/api/startfolder"')
 	})
 })

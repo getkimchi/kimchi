@@ -100,6 +100,7 @@ The left sidebar shows and edits the saved defaults:
 
 - **Start new sessions:** Not chosen yet / On this computer / In a Remote Workspace.
 - **Who is using Kimchi:** one workspace / no workspace yet / several workspaces.
+- **Remote starts in:** **Project folder** (the git rule above) / **Home folder** (always the workspace home, nothing asked). The Current folder option below only matters for the project folder.
 - **Current folder:** **Git folder** / **Not a git folder**. This pretends what kind of folder Kimchi was started in, so you can show both cases without changing directory. **Git folder** (the default) behaves as a repo with an `origin`: Remote asks which branch to start from, using the folder's real branches, or sample ones (`main`, `feature/checkout`) when the real folder has none. **Not a git folder** starts in the workspace home with the message. It only applies inside this browser host; plain `kimchi` always uses the real folder.
 - **Clear saved defaults.**
 
@@ -124,20 +125,21 @@ The expected user has **exactly one workspace**, so the flow never makes them ch
 
 ### What the Remote session starts from
 
-Nothing is ever copied from your computer. The current folder decides the start:
+Nothing is ever copied from your computer. The prototype option **Remote starts in** and the current folder decide the start:
 
-| Folder | What happens |
+| Setting / folder | What happens |
 | --- | --- |
-| **Git folder with an `origin` remote** | That repository is cloned on the workspace. Kimchi lists the folder's **local branches** (checked-out one first) and starts the session on the one you pick. |
-| **Anything else** (not a git folder, or a git folder with no `origin`) | Nothing is cloned or copied. Kimchi says so plainly, skips the branch question, and the session starts in the workspace's **home folder** (`~`). |
+| **Project folder** + git folder with an `origin` | That repository is cloned on the workspace and the session starts in it. Kimchi asks **which branch**, then **how to set it up**: *Use the main checkout* (`~/shop`) or *Create a worktree for this branch* (`~/shop-<branch>`, a separate folder, so other work in `~/shop` is not disturbed). |
+| **Project folder** + anything else (not a git folder, or a git folder with no `origin`) | Nothing is cloned or copied. Kimchi says so and the session starts in the workspace's **home folder** (`~`). No questions. |
+| **Home folder** | Always the workspace's home folder, whatever the local folder is. No questions. |
 
-For a non-git folder the message reads: "This isn't a git folder, so there's no repository to bring to the workspace. Nothing from your computer is copied. The session will start in the workspace's home folder (~)." A git folder without a remote gets the same message with "has no remote (origin)" as the reason. The same rule applies at startup, with `/remote`, and with `ctrl+e`.
+The home-folder start is explained in the session's announcement, for example "Remote Workspace session started in storefront-redesign in its home folder (~). This isn't a git folder, so nothing is copied from your computer." (A git folder without a remote says "has no remote (origin)"; the setting says "Remote sessions are set to start in the home folder".) A session shows one status line at a time, so the reason is part of the announcement instead of a separate notice that it would replace.
 
-The header reflects it: the plain label `REMOTE · <workspace>`, then the version and path, then the branch. A cloned repo shows `vdev · /sandbox` with the branch below; the home-folder start shows `vdev · ~` and no branch line. There is deliberately no cloud icon next to the label (a text glyph is too small to read as a cloud and a block-art one was too big), and a test keeps it that way.
+This one rule is used on **every** way into Remote: startup with Remote remembered, the question asked inside Kimchi, `/remote`, and `ctrl+e`. For a remembered Remote workspace the header already says Remote at once, and the branch and worktree questions follow inside Kimchi. Backing out of either question leaves the session on this computer.
 
-The test used is the same one the real clone path applies (git repo plus origin), so the prototype never promises more than it can do. The branch is announced in the session and is **not** saved as a default: it is chosen per session.
+The header reflects the start. The REMOTE line is followed by the version and the folder the session is in: `~/shop` (main checkout), `~/shop-feature-checkout` (worktree) or `~` (home), with the branch below when a repo was cloned. There is deliberately no cloud icon next to the label, and a test keeps it that way. The folder test is the same one the real clone path applies (git repo plus origin), so the prototype never promises more than it can do. The branch and worktree choice is per session and is **not** saved as a default.
 
-For the demo, a branch this repo calls `master` is **shown as `main`** in the picker, the header and the announcement. This is display only: git is untouched, and picking "main" still resolves to the real `master`. The local header keeps showing the real checked-out branch. Change `displayBranch` in `src/extensions/remote-workspace-prototype-context.ts` to alter or remove it.
+For the demo, a branch this repo calls `master` is **shown as `main`** (the worktree folder uses the shown name too, so the header and the announcement agree). This is display only: git is untouched, and picking "main" still resolves to the real `master`. The local header keeps showing the real checked-out branch. Change `displayBranch` in `src/extensions/remote-workspace-prototype-context.ts` to alter or remove it.
 
 ### Switching environment with ctrl+e
 
