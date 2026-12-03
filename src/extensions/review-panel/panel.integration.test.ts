@@ -936,6 +936,8 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(result.findings).toHaveLength(1)
 		expect((await readReviewSetupState(outputDir))?.cutoffFired).toBe(true)
 		expect(result.summary.body).toContain("Setup did not finish before the cutoff")
+		expect(result.summary.coverage?.status).toBe("complete")
+		expect(result.summary.completion?.time_limit_reached).toBe(false)
 	})
 
 	it("preserves design findings through submission, reconciliation, and final publication", async () => {

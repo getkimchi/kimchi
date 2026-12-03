@@ -926,9 +926,6 @@ class OrchestrationDriver {
 			const state = this.orchestratorSessionId ? getSessionState(this.orchestratorSessionId) : undefined
 			if (state) await state.registry.shutdown()
 			await this.options.orchestration.updateOrchestration((current) => {
-				if (this.options.store.state.lenses.some((lens) => lens.status === "queued" || lens.status === "running")) {
-					current.timeLimitReached = true
-				}
 				current.lensesStarted = true
 				current.phase = "lenses"
 			})
