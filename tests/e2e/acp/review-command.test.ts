@@ -62,14 +62,14 @@ describe("ACP review command", () => {
 			partial: false,
 			finding: true,
 			finalText: "Review complete: 1 final finding.",
-			coverage: "Complete review coverage.",
+			coverage: "Complete reviewer coverage.",
 		},
 		{
 			name: "partial with unfinished lens",
 			partial: true,
 			finding: false,
 			finalText: "Review partial: 0 final findings.",
-			coverage: "unfinished lenses: spec",
+			coverage: "unfinished reviewers: spec",
 		},
 	] as const) {
 		it(
@@ -192,7 +192,8 @@ describe("ACP review command", () => {
 				process.env.PATH = previousPath
 			}
 			const sessionId = await newSession(fixture, fixture.workDir)
-			fixture.client.answerNextPermissionWith({ outcome: { outcome: "selected", optionId: "choice-1" } })
+			// The install-consent choice sits between execute and static review.
+			fixture.client.answerNextPermissionWith({ outcome: { outcome: "selected", optionId: "choice-2" } })
 			const response = await prompt(fixture, sessionId, `/review ${PROVIDER_URL}`)
 			expect(response.stopReason).not.toBe("ERROR")
 			expect(response.stopReason).not.toBe("TIMEOUT")
@@ -200,12 +201,21 @@ describe("ACP review command", () => {
 			expect(fixture.client.permissionRequests).toHaveLength(1)
 			expect(fixture.client.permissionRequests[0].toolCall.toolCallId).toMatch(/^pi-ui-select-/)
 			expect(fixture.client.permissionRequests[0].toolCall.title).toContain("This contribution comes from a fork")
+			expect(fixture.client.permissionRequests[0].options[2]).toMatchObject({
+				optionId: "choice-2",
+				name: "Review without running code",
+			})
 			expect(JSON.stringify(fixture.client.extNotifications)).toContain("Static review: no repository code was run.")
 			const [run] = readdirSync(join(fixture.workDir, ".kimchi", "review-output", "runs"))
 			const trust = JSON.parse(
 				readFileSync(join(fixture.workDir, ".kimchi", "review-output", "runs", run, "state", "trust.json"), "utf8"),
 			)
-			expect(trust).toMatchObject({ execution: "static", basis: "prompt-declined", repositoryRelation: "fork" })
+			expect(trust).toMatchObject({
+				execution: "static",
+				basis: "prompt-declined",
+				repositoryRelation: "fork",
+				installAllowed: false,
+			})
 		},
 		STARTUP_TIMEOUT_MS + 60_000,
 	)
@@ -458,9 +468,9 @@ describe("ACP review command", () => {
 				const { client } = fixture
 				await waitFor(
 					() => JSON.stringify(client.extNotifications),
-					(notifications) => notifications.includes("unfinished lenses: spec"),
+					(notifications) => notifications.includes("unfinished reviewers: spec"),
 				)
-				expect(JSON.stringify(client.extNotifications)).toContain("unfinished lenses: spec")
+				expect(JSON.stringify(client.extNotifications)).toContain("unfinished reviewers: spec")
 				expect(git(fixture.workDir, "for-each-ref", "--format=%(refname)", "refs/kimchi/review/snapshots/")).toBe("")
 				expect(git(fixture.workDir, "worktree", "list", "--porcelain")).not.toContain("kimchi-review-worktrees")
 			} finally {

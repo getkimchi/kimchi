@@ -30,8 +30,8 @@ for (const scenario of [
 	{
 		name: "partial with unfinished lens",
 		partial: true,
-		finalText: "✖ Review failed · no findings",
-		coverage: "Partial coverage: spec did not finish.",
+		finalText: "✖ Review could not be completed · no findings",
+		coverage: "1 of 1 reviewers failed",
 	},
 ] as const) {
 	test(`review command reports a ${scenario.name} run`, async ({ terminal }) => {
@@ -51,7 +51,10 @@ for (const scenario of [
 				})
 				terminal.keyPress(Key.Enter)
 				await waitForText(terminal, scenario.finalText, { full: true })
-				if (scenario.coverage) await waitForText(terminal, scenario.coverage, { full: true })
+				if (scenario.coverage) {
+					await waitForText(terminal, scenario.coverage, { full: true })
+					await waitForText(terminal, "some areas may not have been checked.", { full: true })
+				}
 				expect(viewText(terminal)).not.toContain("Review complete:")
 				expect(viewText(terminal)).not.toContain("Effective concurrency:")
 			},
@@ -72,16 +75,15 @@ test("review command publishes final findings to the transcript", async ({ termi
 			},
 			responses: reviewResponseScripts({ finding: true, critical: true }),
 		},
-		async () => {
+		async (fixture) => {
 			terminal.submit("/review working-tree --lens spec --concurrency 1")
 			await waitForText(terminal, "This project is not trusted. Run repository code in this exact change?", {
 				full: true,
 			})
 			terminal.keyPress(Key.Enter)
-			await waitForText(terminal, "✔ Review done · 2 findings (1 P0, 1 P1)", {
-				full: true,
-			})
-			await waitForText(terminal, "Fixture orchestration complete.", { full: true })
+			await waitForText(terminal, "✔ Review done · 2 findings", { full: true })
+			await waitForText(terminal, "P0 · Critical · 1", { full: true })
+			await waitForText(terminal, "P1 · Blocking · 1", { full: true })
 			await waitForText(terminal, "Additional exported flag bypasses authorization", { full: true })
 			await waitForText(terminal, "New export changes behavior without a guard", { full: true })
 			await waitForText(terminal, "security · value.ts:2", { full: true })
@@ -94,10 +96,17 @@ test("review command publishes final findings to the transcript", async ({ termi
 			const headlineIndex = resultText.indexOf("✔ Review done")
 			expect(headlineIndex).toBeGreaterThan(0)
 			expect(resultText[headlineIndex - 1]).toBe(" ")
-			expect(resultText).toContain("Coverage: complete. All 1 selected lenses submitted.")
 			expect(resultText).not.toContain("accepted candidate")
 			expect(resultText).not.toContain("Priority counts:")
 			expect(resultText).not.toContain("(widget truncated)")
+			terminal.keyPress("o", { ctrl: true })
+			await waitForText(terminal, "Fixture orchestration complete.", { full: true })
+			const runsRoot = join(fixture.workDir, ".kimchi", "review-output", "runs")
+			const [run] = readdirSync(runsRoot)
+			const summary = JSON.parse(readFileSync(join(runsRoot, run ?? "", "summary", "final.json"), "utf8"))
+			if (!summary.body.includes("Coverage: complete. All 1 selected reviewers submitted")) {
+				throw new Error(`Missing complete reviewer coverage in the persisted summary body: ${summary.body}`)
+			}
 		},
 	)
 })
@@ -129,8 +138,8 @@ test("declining change trust stays static without executing Bash", async ({ term
 			terminal.keyDown()
 			terminal.keyDown()
 			terminal.keyPress(Key.Enter)
-			await waitForText(terminal, "✖ Review failed · no findings", { full: true })
-			await waitForText(terminal, "Partial coverage: spec did not finish.", { full: true })
+			await waitForText(terminal, "✖ Review could not be completed · no findings", { full: true })
+			await waitForText(terminal, "1 of 1 reviewers failed; some areas may not have been checked.", { full: true })
 			expect(existsSync(marker)).toBe(false)
 			const runsRoot = join(fixture.workDir, ".kimchi", "review-output", "runs")
 			const [run] = readdirSync(runsRoot)
@@ -192,8 +201,9 @@ for (const cancellationKey of ["Escape", "Ctrl+C"] as const) {
 					trace.step("review progress visible without a preceding tip")
 					if (cancellationKey === "Escape") terminal.keyPress(Key.Escape)
 					else terminal.keyCtrlC()
-					await waitForText(terminal, "✖ Review failed · no findings", { timeoutMs: 20_000 })
-					await waitForText(terminal, "Partial coverage: spec did not finish.")
+					await waitForText(terminal, "✖ Review could not be completed · no findings", { timeoutMs: 20_000 })
+					await waitForText(terminal, "0 of 1")
+					await waitForText(terminal, "reviewers finished; some areas may not have been checked.")
 					await new Promise((resolvePromise) => setTimeout(resolvePromise, 2_100))
 					expect(existsSync(requiredInterruption().survived)).toBe(false)
 					if (pid === undefined || grandchildPid === undefined) throw new Error("Missing reviewer command PID")
