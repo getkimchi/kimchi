@@ -744,9 +744,10 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		const { ctx } = await scriptedContext(script)
 		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
 
-		const setupFailureLine = result.summary.body.split("\n").find((line) => line.startsWith("Setup failures:"))
-		expect(setupFailureLine).toContain("spec: Private fixture credentials are unavailable.")
-		expect(setupFailureLine).not.toContain("orchestrator:")
+		const setupUnavailableLine = result.summary.body.split("\n").find((line) => line.startsWith("Setup unavailable:"))
+		expect(setupUnavailableLine).toContain("spec: Private fixture credentials are unavailable.")
+		expect(setupUnavailableLine).not.toContain("orchestrator:")
+		expect(result.summary.body).not.toContain("Setup failures:")
 		expect(result.summary.body).not.toContain("Setup status unknown")
 		const coverage = JSON.parse(readFileSync(reviewPanelPaths(outputDir).coveragePath, "utf8")) as {
 			setup_failures: Array<{ worktree: string }>
@@ -1054,10 +1055,12 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		})
 	})
 
-	it("preserves recipe outcomes across crash wrap-up without replaying finished setup", async () => {
+	it("preserves recipe outcomes across crash wrap-up and prepares a new follow-up before launch", async () => {
 		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
 		let resume = false
 		let redeclared = false
+		let followUpRequested = false
+		let followUpSetupAtLaunch: string | undefined
 		const eventsPath = join(sandbox, "resumed-setup-events")
 		const command = `node -e "require('fs').appendFileSync(${javascriptString(eventsPath)}, process.cwd() + '\\n')"`
 		const script: PanelScript = (call) => {
@@ -1069,6 +1072,22 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 						{ name: "start_lenses", arguments: { notes: [], setup: { unavailable: "Fresh declaration ignored." } } },
 					],
 				}
+			}
+			if (resume) {
+				return nextOrchestratorStep(call, {
+					beforeFinal: () => {
+						if (followUpRequested) return undefined
+						followUpRequested = true
+						return {
+							toolCalls: [
+								{
+									name: "start_follow_up",
+									arguments: { prompt: "FOLLOW_UP_TEST 1\nVerify setup after resume.", revision: "head" },
+								},
+							],
+						}
+					},
+				})
 			}
 			if (call.turn === 1) return { toolCalls: [{ name: "bash", arguments: { command } }] }
 			if (call.turn === 2)
@@ -1094,6 +1113,14 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			outputDir,
 			rootDir: join(sandbox, "resume-setup-worktrees"),
 			execute: true,
+			spawnAgent: async ({ ctx: parent, type, prompt, options }) => {
+				if (options.description === "Review writer follow-up-1") {
+					followUpSetupAtLaunch = (await readReviewSetupState(outputDir))?.worktrees.find(
+						(entry) => entry.worktree === "follow-up-1",
+					)?.status
+				}
+				return runAgent(parent, type, prompt, options)
+			},
 		})
 
 		const after = await readReviewSetupState(outputDir)
@@ -1101,7 +1128,11 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(after?.worktrees.find((entry) => entry.worktree === "spec")).toEqual(
 			before?.worktrees.find((entry) => entry.worktree === "spec"),
 		)
-		expect(readFileSync(eventsPath, "utf8")).toBe(executionsBeforeResume)
+		expect(after?.worktrees.find((entry) => entry.worktree === "follow-up-1")?.status).toBe("prepared")
+		expect(followUpSetupAtLaunch).toBe("prepared")
+		const executionsAfterResume = readFileSync(eventsPath, "utf8")
+		expect(executionsAfterResume.startsWith(executionsBeforeResume)).toBe(true)
+		expect(executionsAfterResume.trim().split("\n")).toHaveLength(3)
 		const finalOrchestrator = requests.filter((request) => request.agent === "orchestrator").at(-1)
 		if (!finalOrchestrator) throw new Error("The resumed orchestrator did not run.")
 		expect(toolJson(finalOrchestrator.context, "start_lenses").at(-1)).toMatchObject({
@@ -1109,6 +1140,36 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			resumed: true,
 			setup_ignored: true,
 		})
+	})
+
+	it("rejects setup declarations in static reviews before launching lenses", async () => {
+		let rejection: unknown
+		let setupAfterRejection: unknown
+		let lensesStartedAfterRejection: boolean | undefined
+		const script: PanelScript = async (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) {
+				return {
+					toolCalls: [
+						{ name: "start_lenses", arguments: { notes: [], setup: { not_needed: "Unexpected static setup." } } },
+					],
+				}
+			}
+			if (call.turn === 2) {
+				rejection = toolJson(call.context, "start_lenses").at(-1)
+				setupAfterRejection = (await readReviewSetupState(outputDir))?.setup
+				lensesStartedAfterRejection = (await readReviewOrchestrationState(outputDir))?.lensesStarted
+				return nextOrchestratorStep({ ...call, turn: 1 })
+			}
+			return nextOrchestratorStep(call)
+		}
+		const { ctx } = await scriptedContext(script, { plan: true })
+		const result = await runReviewPanel(runOptions(ctx, await target(), { execute: false, lenses: ["spec"] }))
+
+		expect(rejection).toMatchObject({ started: false, error: expect.stringContaining("Static reviews") })
+		expect(setupAfterRejection).toBeUndefined()
+		expect(lensesStartedAfterRejection).toBe(false)
+		expect(result.state.reconciliation.status).toBe("reconciled")
 	})
 
 	it("keeps the complete static review and its follow-up read-only without execution gaps", async () => {

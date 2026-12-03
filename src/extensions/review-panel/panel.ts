@@ -1003,6 +1003,12 @@ class OrchestrationDriver {
 		shared: ReviewSharedSetup | undefined,
 		setup: ReviewSetupDeclaration | undefined,
 	): Promise<unknown> {
+		if (!this.options.execute && setup) {
+			return {
+				started: false,
+				error: "Static reviews do not accept a setup declaration; omit setup and retry start_lenses.",
+			}
+		}
 		if (this.options.resume) {
 			await this.options.orchestration.updateOrchestration((state) => {
 				state.lensesStarted = true

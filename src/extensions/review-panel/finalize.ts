@@ -369,10 +369,16 @@ async function summaryBody(
 		)
 	}
 	const lensSetup = setup.worktrees.filter((entry) => entry.worktree !== "orchestrator")
-	const setupFailures = reviewSetupFailures(lensSetup)
+	const setupFailures = reviewSetupFailures(lensSetup).filter((entry) => entry.status !== "unavailable")
 	if (setupFailures.length) {
 		parts.push(
 			`Setup failures: ${setupFailures.map((entry) => `${entry.worktree}: ${entry.reason ?? entry.note}`).join("; ")}`,
+		)
+	}
+	const setupUnavailable = lensSetup.filter((entry) => entry.status === "unavailable")
+	if (setupUnavailable.length) {
+		parts.push(
+			`Setup unavailable: ${setupUnavailable.map((entry) => `${entry.worktree}: ${entry.reason ?? entry.note}`).join("; ")}`,
 		)
 	}
 	const setupStatusUnknown = lensSetup.filter((entry) => entry.status === "not_reported")

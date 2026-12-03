@@ -102,6 +102,27 @@ describe("review orchestration durable state", () => {
 		expect(store.orchestrationState).toEqual(orchestration)
 	})
 
+	it.each([
+		{
+			name: "an absolute recipe cwd",
+			declaration: { kind: "recipe", commands: [{ command: "probe", cwd: "/outside" }] },
+		},
+		{
+			name: "an escaping recipe cwd",
+			declaration: { kind: "recipe", commands: [{ command: "probe", cwd: "../outside" }] },
+		},
+		{
+			name: "a non-normalized recipe cwd",
+			declaration: { kind: "recipe", commands: [{ command: "probe", cwd: "packages/app/" }] },
+		},
+		{ name: "an empty reason", declaration: { kind: "unavailable", reason: "" } },
+	])("rejects persisted setup with $name", async ({ declaration }) => {
+		const paths = reviewPanelPaths(outputDir)
+		write(paths.setupPath, { ...setup, setup: declaration })
+
+		await expect(readReviewSetupState(outputDir)).rejects.toThrow(paths.setupPath)
+	})
+
 	it("round-trips structured shared setup while keeping it optional for old state", async () => {
 		const paths = reviewPanelPaths(outputDir)
 		const withShared = {

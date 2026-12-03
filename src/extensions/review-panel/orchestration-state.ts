@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises"
-import type { ReviewSetupDeclaration } from "../review-runner/setup.js"
+import { isNormalizedReviewSetupCwd, type ReviewSetupDeclaration } from "../review-runner/setup.js"
 import type { EnvironmentGap, ReviewCoverage } from "../review-submit/store.js"
 import { reviewPanelPaths, writeReviewJson } from "./output.js"
 
@@ -143,12 +143,21 @@ function validSharedSetup(value: unknown): value is ReviewSharedSetup {
 
 function validSetupDeclaration(value: unknown): value is ReviewSetupDeclaration {
 	if (!object(value) || typeof value.kind !== "string") return false
-	if (value.kind === "not_needed" || value.kind === "unavailable") return typeof value.reason === "string"
+	if (value.kind === "not_needed" || value.kind === "unavailable") {
+		return typeof value.reason === "string" && value.reason.length > 0 && value.reason.length <= 2000
+	}
 	return (
 		value.kind === "recipe" &&
 		Array.isArray(value.commands) &&
+		value.commands.length >= 1 &&
+		value.commands.length <= 20 &&
 		value.commands.every(
-			(command) => object(command) && typeof command.command === "string" && typeof command.cwd === "string",
+			(command) =>
+				object(command) &&
+				typeof command.command === "string" &&
+				command.command.length > 0 &&
+				command.command.length <= 16_000 &&
+				isNormalizedReviewSetupCwd(command.cwd),
 		)
 	)
 }

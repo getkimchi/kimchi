@@ -59,6 +59,18 @@ export function normalizeReviewSetupCwd(cwd: string | undefined): string {
 	return normalized || "."
 }
 
+/** Validate the normalized, worktree-relative cwd persisted by the verified write path. */
+export function isNormalizedReviewSetupCwd(cwd: unknown): cwd is string {
+	return (
+		typeof cwd === "string" &&
+		cwd.length > 0 &&
+		cwd.length <= 4096 &&
+		!isAbsolute(cwd) &&
+		normalizeReviewSetupCwd(cwd) === cwd &&
+		!cwd.split(/[\\/]/).includes("..")
+	)
+}
+
 export function resolveReviewSetupCwd(worktree: Pick<ReviewWorktree, "path">, cwd = "."): string {
 	if (isAbsolute(cwd)) throw new Error("A setup recipe cwd is absolute; make it relative to the assigned worktree.")
 	const root = realpathSync(resolve(worktree.path))
