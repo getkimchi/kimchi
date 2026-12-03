@@ -1,11 +1,12 @@
 import type { Model } from "@earendil-works/pi-ai"
-import type { ExtensionAPI, ExtensionContext, ModelRegistry } from "@earendil-works/pi-coding-agent"
+import type { ExtensionAPI, ExtensionContext, ModelRegistry, SessionEntry } from "@earendil-works/pi-coding-agent"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { createContext } from "./__mocks__/context.js"
 import { clearAutoRoutingState, setAutoRoutingState } from "./auto-model/state.js"
 import createModelGuardExtension, {
 	__resetImagesDetectedForTest,
 	__setLatestMessagesForTest,
+	refreshLatestMessagesFromSession,
 	sessionHasImages,
 } from "./model-guard.js"
 import modelSwitchExtension, {
@@ -870,7 +871,7 @@ describe("modelSwitchExtension", () => {
 				// tokens: null in this window (Pi >= 0.84.1), so the guard falls back
 				// to the local estimate — which must reject the stale kept-tail
 				// baseline and resolve the real post-compaction size instead.
-				__setLatestMessagesForTest([
+				const postCompactionMessages = [
 					{
 						role: "compactionSummary" as const,
 						summary: "Summary of prior conversation.",
@@ -895,7 +896,34 @@ describe("modelSwitchExtension", () => {
 						timestamp: 900,
 					},
 					{ role: "user" as const, content: [{ type: "text" as const, text: "continue" }], timestamp: 0 as const },
-				])
+				]
+				__setLatestMessagesForTest(postCompactionMessages)
+
+				const postCompactionEntries: SessionEntry[] = [
+					{
+						type: "compaction",
+						id: "compaction-1",
+						parentId: null,
+						timestamp: new Date(1_000).toISOString(),
+						summary: "Summary of prior conversation.",
+						tokensBefore: COMPACTION_TRIGGER_TOKENS,
+						firstKeptEntryId: "stale-tail",
+					},
+					{
+						type: "message",
+						id: "stale-tail",
+						parentId: "compaction-1",
+						timestamp: new Date(900).toISOString(),
+						message: postCompactionMessages[1],
+					},
+					{
+						type: "message",
+						id: "user-continue",
+						parentId: "stale-tail",
+						timestamp: new Date(0).toISOString(),
+						message: postCompactionMessages[2],
+					},
+				]
 
 				// Self-contained mock — no dependency on createHarness/find/getAvailable
 				const setModel = vi.fn(async () => true)
@@ -918,6 +946,7 @@ describe("modelSwitchExtension", () => {
 					getContextUsage: () => ({ tokens: null }),
 					model: { id: "nemotron-3-ultra-fp4", provider: "kimchi-dev", input: ["text", "image"] },
 				})
+				Object.assign(ctx.sessionManager, { getBranch: () => postCompactionEntries })
 				const result = await registered.execute("test", { model: "kimchi-dev/kimi-k2.6" }, undefined, undefined, ctx)
 
 				// Should switch successfully — post-compaction content estimate (~15 tokens)
@@ -1133,6 +1162,39 @@ describe("modelSwitchExtension", () => {
 				},
 				createContext({ tokens: 10_000 }),
 			)
+			expect(setModel).not.toHaveBeenCalled()
+		})
+
+		it("abandons a superseded switch without reverting the model", async () => {
+			const { pi, trigger, setModel } = createHarnessWithTrigger()
+			modelSwitchExtension(pi)
+			let resolveFirst!: (entries: SessionEntry[]) => void
+			const getBranch = vi
+				.fn()
+				.mockImplementationOnce(
+					() =>
+						new Promise<SessionEntry[]>((resolve) => {
+							resolveFirst = resolve
+						}),
+				)
+				.mockImplementationOnce(async () => [])
+			const ctx = createContext({})
+			Object.assign(ctx.sessionManager, { getBranch })
+			const pending = trigger(
+				"model_select",
+				{
+					type: "model_select",
+					model: { id: "minimax-m2.7", provider: "kimchi-dev", input: ["text"], contextWindow: 100_000 },
+					previousModel: { id: "kimi-k2.6", provider: "kimchi-dev", input: ["text", "image"] },
+					source: "set",
+				},
+				ctx,
+			)
+			await vi.waitFor(() => expect(getBranch).toHaveBeenCalledOnce())
+			const second = refreshLatestMessagesFromSession(ctx)
+			resolveFirst([])
+			await Promise.all([pending, second])
+
 			expect(setModel).not.toHaveBeenCalled()
 		})
 

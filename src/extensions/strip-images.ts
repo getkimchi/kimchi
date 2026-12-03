@@ -17,6 +17,8 @@ import { createNativeUsageCapture } from "./work-attribution/native-usage.js"
 import { getWorkId, pinWorkContext, recordProviderRequest, warnWorkAttribution } from "./work-attribution.js"
 
 const IMAGE_DESCRIPTION_PROMPT = "Describe this image concisely. Include key visual details, text, layout."
+const IMAGE_CAPTION_TIMEOUT_MS = 45_000
+const IMAGE_CAPTION_BUDGET_MS = 45_000
 
 function collectImages(messages: ReturnType<typeof getLatestMessages>): Map<string, ImageContent> {
 	const images = new Map<string, ImageContent>()
@@ -81,10 +83,13 @@ export async function stripSessionImages(ctx: ExtensionContext): Promise<StripSe
 	ctx.ui.notify(`Analyzing images with ${visionModel.id}...`, "info")
 
 	const images = collectImages(refreshed.messages)
+	const deadline = Date.now() + IMAGE_CAPTION_BUDGET_MS
 	let processedCount = 0
 	const errors: string[] = []
 	for (const [hash, img] of images) {
 		if (!refreshedSessionIsCurrent(refreshed)) return { status: "refresh-failed", reason: "superseded" }
+		const remainingMs = deadline - Date.now()
+		if (remainingMs <= 0) break
 		const headers = { ...auth.headers }
 		let requestId: string | undefined
 		if (workId) {
@@ -121,7 +126,7 @@ export async function stripSessionImages(ctx: ExtensionContext): Promise<StripSe
 						apiKey: auth.apiKey,
 						onProviderStreamEvent: usage.onProviderStreamEvent,
 						headers,
-						signal: AbortSignal.timeout(45_000),
+						signal: AbortSignal.timeout(Math.min(IMAGE_CAPTION_TIMEOUT_MS, remainingMs)),
 						maxTokens: 200,
 					},
 				),
@@ -142,6 +147,7 @@ export async function stripSessionImages(ctx: ExtensionContext): Promise<StripSe
 		} catch (err) {
 			console.error(`[strip-images] image description failed with ${visionModel.id}:`, err)
 			errors.push(err instanceof Error ? err.message : String(err))
+			if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) break
 		}
 	}
 

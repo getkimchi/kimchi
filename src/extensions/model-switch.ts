@@ -207,6 +207,9 @@ export default function modelSwitchExtension(
 		}
 
 		if (refreshed.status !== "ok") {
+			// A newer switch superseded this one and owns the outcome. Reverting
+			// here could restore a model the newer switch already replaced.
+			if (refreshed.status === "superseded") return
 			if (await revertToPrevious()) {
 				ctx.ui.notify("Could not load the latest session context; the previous model remains active.", "error")
 			}

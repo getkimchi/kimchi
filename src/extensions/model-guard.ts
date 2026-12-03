@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import type { AssistantMessage, ImageContent, TextContent, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai"
 import {
 	buildSessionContext,
@@ -177,11 +178,11 @@ export function storeImageDescription(dataHash: string, description: string): vo
 }
 
 /**
- * Computes a hash from image data for consistent lookup.
- * Uses base64 data directly as the key (sufficient for our purposes).
+ * Computes a stable hash from the full image payload for consistent lookup.
+ * Hashing all bytes keeps same-size images with identical headers distinct.
  */
 export function getImageDataHash(imageData: string): string {
-	return `img_${imageData.slice(0, 32)}_${imageData.length}`
+	return `img_${createHash("sha256").update(imageData).digest("hex")}`
 }
 
 /**

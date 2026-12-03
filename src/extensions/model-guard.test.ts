@@ -16,6 +16,7 @@ import modelGuardExtension, {
 	__resetImagesDetectedForTest,
 	__setLatestMessagesForTest,
 	estimateTokens,
+	getImageDataHash,
 	getLatestMessages,
 	getLatestMessagesTimestamp,
 	hasImages,
@@ -1620,7 +1621,7 @@ describe("lazy session context refresh", () => {
 		expect(getLatestMessages()).toBe(current)
 	})
 
-	it("retries once after an intervening context event", async () => {
+	it("uses the intervening context event without re-reading the branch", async () => {
 		let resolveFirst!: (entries: SessionEntry[]) => void
 		const getBranch = vi
 			.fn()
@@ -2203,5 +2204,16 @@ describe("session_compact → model_select integration", () => {
 
 		expect(setModel).toHaveBeenCalledTimes(1)
 		expect(result.content[0].text).toContain("Switched to model kimchi-dev/minimax-m2.7")
+	})
+})
+
+describe("getImageDataHash", () => {
+	it("distinguishes same-length images with identical prefixes", () => {
+		const prefix = "A".repeat(32)
+		const first = `${prefix}${"B".repeat(64)}`
+		const second = `${prefix}${"C".repeat(64)}`
+
+		expect(first).toHaveLength(second.length)
+		expect(getImageDataHash(first)).not.toBe(getImageDataHash(second))
 	})
 })

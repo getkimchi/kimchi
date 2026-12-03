@@ -59,6 +59,7 @@ vi.mock("./model-guard.js", async () => {
 })
 
 import {
+	getImageDataHash,
 	getLatestMessages,
 	markImagesAsStripped,
 	refreshedSessionIsCurrent,
@@ -190,6 +191,28 @@ describe("strip-images extension", () => {
 			expect(result).toMatchObject({ status: "stripped", processedCount: 0, errors: ["caption failed"] })
 			expect(markImagesAsStripped).toHaveBeenCalledTimes(2) // beforeEach and completion
 			diagnostic.mockRestore()
+		})
+
+		it("stops captioning after the first timeout", async () => {
+			vi.mocked(getImageDataHash).mockImplementation((data) => `hash-${data}`)
+			vi.mocked(getLatestMessages).mockReturnValue([
+				{
+					role: "user",
+					content: [
+						{ type: "image", data: "first-image", mimeType: "image/png" },
+						{ type: "image", data: "second-image", mimeType: "image/png" },
+					],
+				},
+			] as never)
+			completeMock.mockRejectedValue(new DOMException("timed out", "TimeoutError"))
+			const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {})
+
+			const result = await stripSessionImages(createMockCtx() as never)
+
+			expect(completeMock).toHaveBeenCalledOnce()
+			expect(result).toMatchObject({ status: "stripped", processedCount: 0 })
+			diagnostic.mockRestore()
+			vi.mocked(getImageDataHash).mockReturnValue("test-hash")
 		})
 
 		it("requires a vision-capable model to process images", async () => {
