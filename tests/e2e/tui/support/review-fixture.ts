@@ -192,6 +192,7 @@ export function reviewOrchestratorResponseScripts(withFinding: boolean, withCrit
 					name: "start_lenses",
 					arguments: JSON.stringify({
 						notes: [],
+						change_brief: "Fixture change brief: preserve existing behavior.",
 						...(staticReview ? {} : { setup: { not_needed: "The smoke fixture needs no setup." } }),
 					}),
 				},
