@@ -91,8 +91,10 @@ Open <http://localhost:7680/>. The right side is a **real shell** (bash in a PTY
 The left sidebar shows and edits the saved defaults:
 
 - **Start new sessions:** Not chosen yet (first run) / On this computer / In a Remote Workspace.
-- **Default workspace:** `storefront-redesign`, `billing-webhooks`, or `legacy-sandbox` (which no longer exists, to try the fallback).
+- **Who is using Kimchi:** has a default workspace / no workspace yet.
 - **Reset to first run.**
+
+The sidebar does not choose a workspace. That happens in Kimchi, as it would for a real user, and the sidebar just reflects it.
 
 It is live in both directions. Change a default and the next `kimchi` honours it; choose Local/Remote or pin a workspace inside Kimchi and the sidebar updates within a second.
 
