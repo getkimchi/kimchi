@@ -60,9 +60,9 @@ describe("prototype flow scenarios", () => {
 		expect(await runScenario(scenario("returning-local"), "/repo", async () => {})).toEqual({ kind: "local" })
 	})
 
-	it("walks a first-time user from location choice to workspace choice", async () => {
+	it("walks a user who has not chosen a start location from the location choice to the workspace choice", async () => {
 		prompts.answers = ["remote", 1]
-		const outcome = await runScenario(scenario("first-time"), "/repo", async () => {})
+		const outcome = await runScenario(scenario("not-chosen"), "/repo", async () => {})
 		// The prototype runs from a folder that is not a git repo with an origin, so no repo is cloned.
 		expect(outcome).toMatchObject({
 			kind: "remote",
@@ -100,7 +100,7 @@ describe("prototype flow scenarios", () => {
 	it("never modifies the user's saved preferences", async () => {
 		const before = JSON.stringify(readWorkspacePreferences())
 		prompts.answers = ["remote", 0]
-		await runScenario(scenario("first-time"), "/repo", async () => {})
+		await runScenario(scenario("not-chosen"), "/repo", async () => {})
 		expect(JSON.stringify(readWorkspacePreferences())).toBe(before)
 	})
 
@@ -179,7 +179,7 @@ describe("a user with a single workspace", () => {
 
 	it("goes from the Local/Remote question straight to their workspace, with no workspace chooser", async () => {
 		prompts.answers = ["remote"]
-		const outcome = await runScenario(scenario("first-time"), "/nonexistent-folder", async () => {})
+		const outcome = await runScenario(scenario("not-chosen"), "/nonexistent-folder", async () => {})
 		expect(outcome).toMatchObject({ kind: "remote", workspace: { workspaceName: "storefront-redesign" } })
 		expect(prompts.answers).toEqual([])
 	})

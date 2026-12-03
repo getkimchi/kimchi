@@ -717,9 +717,9 @@ describe("experimental remote launcher flag", () => {
 	})
 
 	it("parses --flow=<id> and strips it before upstream sees the args", () => {
-		populateCliArgs(["--flow=first-time"])
-		expect(getParsedCliArgs().options.flow).toBe("first-time")
-		expect(stripRemotePrototypeArgs(["--plan=true", "--flow=first-time", "--flow", "browse", "--flows", "x"])).toEqual([
+		populateCliArgs(["--flow=not-chosen"])
+		expect(getParsedCliArgs().options.flow).toBe("not-chosen")
+		expect(stripRemotePrototypeArgs(["--plan=true", "--flow=not-chosen", "--flow", "browse", "--flows", "x"])).toEqual([
 			"--plan=true",
 			"x",
 		])

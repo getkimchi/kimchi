@@ -32,9 +32,9 @@ export interface FlowScenario {
 
 export const FLOW_SCENARIOS: FlowScenario[] = [
 	{
-		id: "first-time",
-		label: "First run: choose Local or Remote",
-		hint: "kimchi, no saved preferences",
+		id: "not-chosen",
+		label: "No start location chosen yet: choose Local or Remote",
+		hint: "kimchi, no saved start location",
 		preferences: { startLocation: "ask" },
 	},
 	{

@@ -29,9 +29,9 @@ cd workspace-improvements && ./dist/bin/kimchi --plan=true
 
 This also covers **Use an existing Remote Workspace** and **Create new Remote Workspace**. Creation opens the console; configuration does not happen in Kimchi’s TUI.
 
-### First-time setup
+### When no start location has been chosen
 
-With no saved preferences, startup shows **First-time setup** before the Local/Remote selector so new users can understand why a cloud VM is useful. Selecting Remote reuses an existing workspace, or opens the console for configuration. Once there’s a remembered target, startup skips this guide and goes directly to the selected workspace. If you need to start locally once, use `./dist/bin/kimchi --local`.
+With no saved start location, startup shows a short **Where sessions start** note and then the Local/Remote question. The state means only "not chosen yet": it says nothing about whether the user is new. Selecting Remote uses their workspace, or opens the console to create one. Once there is a remembered choice, startup skips the question and goes directly to it. If you need to start locally once, use `./dist/bin/kimchi --local`.
 
 ### Remembered defaults
 
@@ -69,7 +69,7 @@ Run `./dist/bin/kimchi --flows` to trigger every scenario from one menu, without
 
 | Flow | Equivalent real launch |
 | --- | --- |
-| First run: choose Local or Remote | `kimchi` with no saved preferences |
+| No start location chosen yet | `kimchi` with no saved start location |
 | Returning Remote user | `kimchi` with a remembered default workspace |
 | Returning Local user | `kimchi` with Local remembered |
 | Remote chosen: reuse a workspace or create one | the workspace step, including the console handoff |
@@ -90,9 +90,9 @@ Open <http://localhost:7680/>. The right side is a **real shell** (bash in a PTY
 
 The left sidebar shows and edits the saved defaults:
 
-- **Start new sessions:** Not chosen yet (first run) / On this computer / In a Remote Workspace.
+- **Start new sessions:** Not chosen yet / On this computer / In a Remote Workspace.
 - **Who is using Kimchi:** one workspace / no workspace yet / several workspaces.
-- **Reset to first run.**
+- **Clear saved defaults.**
 
 The sidebar does not choose a workspace. That happens in Kimchi, as it would for a real user, and the sidebar just reflects it.
 

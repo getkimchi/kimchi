@@ -56,13 +56,20 @@ describe("execution location startup prompt", () => {
 		expect(LOCATION_OPTIONS[1]?.hint).toContain("close your laptop")
 	})
 
-	it("warns a first-run user with no workspace before they choose Remote", () => {
+	it("warns a user with no workspace before they choose Remote", () => {
 		const withWorkspaces = locationOptionsFor(true).find((option) => option.value === "remote")
 		const none = locationOptionsFor(false).find((option) => option.value === "remote")
 		expect(withWorkspaces?.hint).toContain("isolated cloud VM")
 		expect(none?.hint).toContain("You don't have a workspace yet")
 		expect(none?.hint).toContain("console")
 		expect(locationOptionsFor(false).find((option) => option.value === "local")).toEqual(LOCATION_OPTIONS[0])
+	})
+
+	it("never calls the not-chosen-yet state a first session or first-time setup", async () => {
+		const { readFileSync } = await import("node:fs")
+		const source = readFileSync(new URL("./execution-location.ts", import.meta.url), "utf8")
+		expect(source).not.toMatch(/first[- ]time|first session|First-time setup/i)
+		expect(source).toContain("Where sessions start")
 	})
 
 	it("keeps a Local choice local and opens no remote browser", async () => {
@@ -73,12 +80,12 @@ describe("execution location startup prompt", () => {
 		expect(chooseLocation).toHaveBeenCalledWith(false)
 	})
 
-	it("shows first-time setup only when there is no remembered workspace", async () => {
-		const firstTimeSetup = vi.fn()
-		await runExecutionLocationPrototype(context, { chooseLocation: async () => "local", firstTimeSetup })
-		expect(firstTimeSetup).toHaveBeenCalledTimes(1)
+	it("explains the choice only while no start location has been chosen and no workspace is remembered", async () => {
+		const explainChoice = vi.fn()
+		await runExecutionLocationPrototype(context, { chooseLocation: async () => "local", explainChoice })
+		expect(explainChoice).toHaveBeenCalledTimes(1)
 
-		firstTimeSetup.mockClear()
+		explainChoice.mockClear()
 		await runExecutionLocationPrototype(
 			{
 				...context,
@@ -87,9 +94,9 @@ describe("execution location startup prompt", () => {
 					defaultWorkspace: { workspaceName: "storefront-redesign", templateName: "team-frontend", pinned: true },
 				},
 			},
-			{ chooseLocation: async () => "local", firstTimeSetup },
+			{ chooseLocation: async () => "local", explainChoice },
 		)
-		expect(firstTimeSetup).not.toHaveBeenCalled()
+		expect(explainChoice).not.toHaveBeenCalled()
 	})
 
 	it("starts a new workspace with template and name after a Remote choice", async () => {
@@ -158,7 +165,7 @@ describe("execution location startup prompt", () => {
 		const chooseLocation = vi.fn()
 		await runExecutionLocationPrototype(
 			{ ...context, preferences: { startLocation: "remote" } },
-			{ chooseLocation, firstTimeSetup: vi.fn() },
+			{ chooseLocation, explainChoice: vi.fn() },
 		)
 		expect(chooseLocation).not.toHaveBeenCalled()
 		expect(runStartRemoteWorkspace).toHaveBeenCalledWith(context.cwd)
