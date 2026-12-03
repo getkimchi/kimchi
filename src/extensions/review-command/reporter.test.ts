@@ -102,7 +102,7 @@ function progress(selected: ReturnType<typeof selection>, complete = false): Rev
 
 function result(
 	selected: ReturnType<typeof selection>,
-): Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath"> {
+): Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath" | "summary"> {
 	return {
 		progress: progress(selected, true),
 		findings: [
@@ -124,6 +124,14 @@ function result(
 			},
 		],
 		summaryPath: "/private/review/output/summary/final.json",
+		summary: {
+			schema_version: "review-summary/v1",
+			writer: "final",
+			created_at: "2026-11-25T12:00:00Z",
+			body: "Coverage: complete.",
+			environment_gaps: [],
+			coverage: progress(selected, true).coverage,
+		},
 	}
 }
 

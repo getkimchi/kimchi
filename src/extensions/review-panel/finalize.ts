@@ -68,7 +68,19 @@ async function fileExists(path: string): Promise<boolean> {
 	}
 }
 
-export function reconciliationRequest(state: ReviewPanelStateStore["state"], contextDir: string, comments?: unknown) {
+interface ReconciliationRequestContext {
+	prPath: string
+	intentPath: string
+	changeBrief?: string
+	contextHistoryDigest: string
+}
+
+export function reconciliationRequest(
+	state: ReviewPanelStateStore["state"],
+	contextDir: string,
+	comments?: unknown,
+	context?: ReconciliationRequestContext,
+) {
 	return {
 		schema_version: REVIEW_RECONCILIATION_REQUEST_VERSION,
 		scope: state.scope,
@@ -79,6 +91,14 @@ export function reconciliationRequest(state: ReviewPanelStateStore["state"], con
 			worktree_path: lens.worktreePath,
 		})),
 		comments_path: join(contextDir, "comments.json"),
+		...(context
+			? {
+					pr_path: context.prPath,
+					intent_path: context.intentPath,
+					...(context.changeBrief === undefined ? {} : { change_brief: context.changeBrief }),
+					context_history_digest: context.contextHistoryDigest,
+				}
+			: {}),
 		...(comments === undefined ? {} : { comments }),
 	}
 }
@@ -335,7 +355,17 @@ function triageSummaryParts(store: ReviewPanelStateStore): string[] {
 		reconciliation.status === "reconciled" ? reconciliation.semantic : undefined,
 		reconciliation.provenance,
 	).length
-	return reconciliationSummaryTriageLines(triage, publishedPreExisting)
+	const parts = reconciliationSummaryTriageLines(triage, publishedPreExisting)
+	const context = store.state.scope.changeContext
+	if (context?.pullRequestUrl) {
+		parts.push(
+			`Change intent: provider PR/MR ${context.pullRequestUrl}; prior history ${context.files.comments === "written" ? "included" : "unavailable"}.`,
+		)
+	} else if (context?.sources.includes("context-files")) parts.push("Change intent: user-supplied context files.")
+	else if (context?.files.pr === "host" || context?.files.intent === "host") {
+		parts.push("Change intent: host-supplied context.")
+	} else parts.push("Change intent: no PR/MR context; commit messages remain in Git.")
+	return parts
 }
 
 async function summaryBody(
@@ -523,6 +553,7 @@ async function publishValidatedReconciliation(
 	validated: ValidatedReconciliation,
 	replies: PreparedReplyBatch,
 	threadHistoryDigest: string | undefined,
+	contextHistoryDigest: string,
 	presentationPaths: ReviewPresentationPaths,
 ): Promise<ReviewFindingRecord[]> {
 	const published = capFinalReviewFindings({
@@ -543,6 +574,7 @@ async function publishValidatedReconciliation(
 			reason: "Semantic reconciliation validated and published.",
 			inputDigest: digest,
 			threadHistoryDigest,
+			contextHistoryDigest,
 			provenance: published.provenance,
 			provenanceTruncatedCount: published.provenanceTruncatedCount,
 			semantic: validated.semantic,
@@ -581,6 +613,29 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 	const sameInput = store.state.reconciliation.inputDigest === digest
 	const awaiting =
 		store.state.reconciliation.reason === AWAITING_RECONCILIATION || store.state.reconciliation.status === "pending"
+	const readOptionalText = async (path: string) => {
+		try {
+			return await readFile(path, "utf8")
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
+			throw error
+		}
+	}
+	const [orchestrationContext, prText, intentText] = await Promise.all([
+		readReviewOrchestrationState(outputDir),
+		readOptionalText(join(contextDir, "pr.md")),
+		readOptionalText(join(contextDir, "intent.md")),
+	])
+	const contextHistoryDigest = createHash("sha256")
+		.update(JSON.stringify([prText ?? null, intentText ?? null, orchestrationContext?.changeBrief ?? null]))
+		.digest("hex")
+	const sameContextHistory = store.state.reconciliation.contextHistoryDigest === contextHistoryDigest
+	const legacyUnscopedContext =
+		store.state.reconciliation.contextHistoryDigest === undefined &&
+		(store.state.reconciliation.semantic?.findings.every(
+			(finding) => finding.triage?.stated_scope === undefined || finding.triage.stated_scope === "within",
+		) ??
+			false)
 	const hasThreads = await fileExists(join(contextDir, "comments.json"))
 	const commentsText = hasThreads ? await readFile(join(contextDir, "comments.json"), "utf8") : undefined
 	const threadHistoryDigest =
@@ -591,7 +646,8 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 		store.state.reconciliation.status === "reconciled" &&
 		store.state.reconciliation.semantic &&
 		sameInput &&
-		sameThreadHistory
+		sameThreadHistory &&
+		(sameContextHistory || legacyUnscopedContext)
 	) {
 		try {
 			const cached = store.state.reconciliation.semantic
@@ -618,13 +674,20 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 					reason: `Cached semantic reconciliation failed validation; fallback retained: ${error instanceof Error ? error.message : String(error)}`,
 					inputDigest: digest,
 					threadHistoryDigest,
+					contextHistoryDigest,
 					provenance: packed.provenance,
 					provenanceTruncatedCount: packed.provenanceTruncatedCount,
 				}
 				state.coverage = coverageFor(state, findings)
 			})
 		}
-	} else if (store.state.reconciliation.status === "fallback" && sameInput && !awaiting && sameThreadHistory) {
+	} else if (
+		store.state.reconciliation.status === "fallback" &&
+		sameInput &&
+		!awaiting &&
+		sameThreadHistory &&
+		sameContextHistory
+	) {
 		// A failed or unavailable reconciliation for this exact input is final;
 		// repeated wrap-up calls reuse the fallback instead of changing IDs.
 	} else if (candidates.length === 0 && !hasThreads && (!options.hasVerifier || !options.reconcile)) {
@@ -634,6 +697,7 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 				reason: "No candidates or thread history require semantic reconciliation.",
 				inputDigest: digest,
 				threadHistoryDigest,
+				contextHistoryDigest,
 				provenance: {},
 				provenanceTruncatedCount: 0,
 			}
@@ -647,6 +711,7 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 				reason: "Semantic reconciliation was unavailable; the deterministic fallback is final.",
 				inputDigest: digest,
 				threadHistoryDigest,
+				contextHistoryDigest,
 				provenance: packed.provenance,
 				provenanceTruncatedCount: packed.provenanceTruncatedCount,
 			}
@@ -654,7 +719,15 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 	} else {
 		const requestPath = paths.reconciliationRequestPath
 		const comments = commentsText === undefined ? undefined : JSON.parse(commentsText)
-		await writeReviewJson(requestPath, reconciliationRequest(store.state, contextDir, comments))
+		await writeReviewJson(
+			requestPath,
+			reconciliationRequest(store.state, contextDir, comments, {
+				prPath: join(contextDir, "pr.md"),
+				intentPath: join(contextDir, "intent.md"),
+				changeBrief: orchestrationContext?.changeBrief,
+				contextHistoryDigest,
+			}),
+		)
 		const validate = async (response: unknown) => {
 			return validateSemanticReconciliation(
 				typeof response === "string" ? parseSemanticReconciliation(response) : response,
@@ -672,6 +745,7 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 					reason,
 					inputDigest: digest,
 					threadHistoryDigest,
+					contextHistoryDigest,
 					provenance: packed.provenance,
 					provenanceTruncatedCount: packed.provenanceTruncatedCount,
 				}
@@ -713,6 +787,7 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 			validated,
 			replyBatch,
 			threadHistoryDigest,
+			contextHistoryDigest,
 			presentationPaths,
 		)
 	} else {

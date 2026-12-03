@@ -118,7 +118,7 @@ const CRITICAL_FINDING = {
 } as const
 
 export function reviewResponseScripts(
-	options: { partial?: boolean; finding?: boolean; critical?: boolean } = {},
+	options: { partial?: boolean; finding?: boolean; critical?: boolean; outsideScope?: boolean } = {},
 ): FakeResponseScript[] {
 	const scripts = options.finding ? [] : lensResponse("spec", options.partial === true)
 	if (options.finding) {
@@ -171,10 +171,21 @@ export function reviewResponseScripts(
 			})
 		}
 	}
-	return [...scripts, ...reviewOrchestratorResponseScripts(options.finding === true, options.critical === true)]
+	return [
+		...scripts,
+		...reviewOrchestratorResponseScripts(
+			options.finding === true,
+			options.critical === true,
+			options.outsideScope === true,
+		),
+	]
 }
 
-export function reviewOrchestratorResponseScripts(withFinding: boolean, withCritical = false): FakeResponseScript[] {
+export function reviewOrchestratorResponseScripts(
+	withFinding: boolean,
+	withCritical = false,
+	outsideScope = false,
+): FakeResponseScript[] {
 	const matchesOrchestrator = (request: { body: unknown }) =>
 		requestText(request).includes("You are the review orchestrator")
 	const usage = { prompt_tokens: 17, completion_tokens: 3 }
@@ -220,7 +231,7 @@ export function reviewOrchestratorResponseScripts(withFinding: boolean, withCrit
 					id: "call_orchestrator_submit_reconciliation",
 					function: {
 						name: "submit_reconciliation",
-						arguments: JSON.stringify(reconciliation(withFinding, withCritical)),
+						arguments: JSON.stringify(reconciliation(withFinding, withCritical, outsideScope)),
 					},
 				},
 			],
@@ -229,7 +240,7 @@ export function reviewOrchestratorResponseScripts(withFinding: boolean, withCrit
 	]
 }
 
-function reconciliation(withFinding: boolean, withCritical = false): Record<string, unknown> {
+function reconciliation(withFinding: boolean, withCritical = false, outsideScope = false): Record<string, unknown> {
 	const orchestration = {
 		summary: "Fixture orchestration complete.",
 		suite_outcome: { status: "not_run", note: "No relevant fixture tests were requested." },
@@ -248,7 +259,18 @@ function reconciliation(withFinding: boolean, withCritical = false): Record<stri
 		safety_boundary: false,
 		safety_boundary_harm: "",
 	}
-	const warning = { id: "changed-export", ...FIXTURE_FINDING, candidate_ids: ["spec-1"], triage }
+	const warning = {
+		id: "changed-export",
+		...FIXTURE_FINDING,
+		candidate_ids: ["spec-1"],
+		triage: outsideScope
+			? {
+					...triage,
+					stated_scope: "non_goal",
+					stated_scope_evidence: "intent.md: intent.md — Legacy behavior is explicitly outside the review scope.",
+				}
+			: triage,
+	}
 	const warningDecision = {
 		candidate_id: "spec-1",
 		disposition: "retained",

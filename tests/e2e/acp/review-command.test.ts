@@ -485,4 +485,47 @@ describe("ACP review command", () => {
 		},
 		STARTUP_TIMEOUT_MS + 60_000,
 	)
+
+	it(
+		"materializes working-tree context and renders outside stated scope in ordinary notifications",
+		async () => {
+			fixture = await startAcpFixture({
+				artifactName: "acp-review-command-outside-stated-scope",
+				responses: reviewResponseScripts({ finding: true, outsideScope: true }),
+				seedHome: (_homeDir, workDir) => {
+					seedReviewRepository(workDir)
+					writeFileSync(
+						join(workDir, "intent.md"),
+						"# Intent\n\nLegacy behavior is explicitly outside the review scope.\n",
+					)
+				},
+				extraArgs: ENABLED_REVIEW_ARGS,
+			})
+			const sessionId = await newSession(fixture, fixture.workDir)
+			const response = await prompt(
+				fixture,
+				sessionId,
+				"/review working-tree --context intent.md --lens spec --concurrency 1",
+			)
+			expect(response.stopReason).not.toBe("ERROR")
+			expect(response.stopReason).not.toBe("TIMEOUT")
+			await waitFor(
+				() => JSON.stringify(fixture?.client.extNotifications ?? []),
+				(messages) =>
+					messages.includes("Review complete: 0 final findings.") && messages.includes("Outside stated scope:"),
+			)
+			expect(JSON.stringify(fixture.client.extNotifications)).not.toContain("P1 value.ts:2")
+			expect(readFileSync(join(fixture.workDir, ".kimchi", "review-context", "intent.md"), "utf8")).toContain(
+				"## intent.md",
+			)
+			const [run] = readdirSync(join(fixture.workDir, ".kimchi", "review-output", "runs"))
+			const summary = JSON.parse(
+				readFileSync(join(fixture.workDir, ".kimchi", "review-output", "runs", run, "summary", "final.json"), "utf8"),
+			)
+			expect(summary.schema_version).toBe("review-summary/v1")
+			expect(summary.body).toContain("Outside stated scope: New export changes behavior without a guard")
+			expect(summary).not.toHaveProperty("stated_scope")
+		},
+		STARTUP_TIMEOUT_MS + 60_000,
+	)
 })

@@ -111,6 +111,45 @@ test("review command publishes final findings to the transcript", async ({ termi
 	)
 })
 
+test("review context moves a stated non-goal out of findings and into the result summary", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "review-command-outside-stated-scope",
+			gitInit: true,
+			extraArgs: ["--yolo", "--no-approve", "--plan=false", "--enable-experimental-features"],
+			seedHome: (_homeDir, workDir) => {
+				seedReviewRepository(workDir)
+				writeFileSync(
+					join(workDir, "intent.md"),
+					"# Intent\n\nLegacy behavior is explicitly outside the review scope.\n",
+				)
+			},
+			responses: reviewResponseScripts({ finding: true, outsideScope: true }),
+		},
+		async (fixture) => {
+			terminal.submit("/review working-tree --context intent.md --lens spec --concurrency 1")
+			await waitForText(terminal, "This project is not trusted. Run repository code in this exact change?", {
+				full: true,
+			})
+			terminal.keyPress(Key.Enter)
+			await waitForText(terminal, "✔ Review done · no findings", { full: true })
+			await waitForText(terminal, "Outside stated scope", { full: true })
+			await waitForText(terminal, "Non-goal: Consumers of the changed export", { full: true })
+			expect(viewText(terminal)).not.toContain("P1 · Blocking")
+			terminal.keyPress("o", { ctrl: true })
+			await waitForText(terminal, "Outside stated scope", { full: true })
+			expect(viewText(terminal)).not.toContain("New export changes behavior without a guard\nbug")
+			const [run] = readdirSync(join(fixture.workDir, ".kimchi", "review-output", "runs"))
+			const summary = JSON.parse(
+				readFileSync(join(fixture.workDir, ".kimchi", "review-output", "runs", run, "summary", "final.json"), "utf8"),
+			)
+			expect(summary.coverage.final_finding_count).toBe(0)
+			expect(summary.body).toContain("Outside stated scope:")
+		},
+	)
+})
+
 test("declining change trust stays static without executing Bash", async ({ terminal }) => {
 	let marker = ""
 	let command = ""
