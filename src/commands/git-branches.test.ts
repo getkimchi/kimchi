@@ -4,7 +4,14 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { displayBranch } from "../extensions/remote-workspace-prototype-context.js"
-import { branchFromLabel, branchLabel, listLocalBranches } from "./git-branches.js"
+import {
+	branchFromLabel,
+	branchLabel,
+	homeFolderMessage,
+	listLocalBranches,
+	planRemoteFolder,
+	WORKSPACE_HOME_FOLDER,
+} from "./git-branches.js"
 
 describe("local branches seen in the folder", () => {
 	const dirs: string[] = []
@@ -76,6 +83,41 @@ describe("local branches seen in the folder", () => {
 			const dir = repo()
 			execFileSync("git", ["-C", dir, "branch", "-m", "main", "master"], { stdio: "ignore" })
 			expect(listLocalBranches(dir)).toEqual({ branches: ["master"], current: "master" })
+		})
+	})
+
+	describe("what a Remote session gets from the folder", () => {
+		it("clones the repo when it is a git folder with an origin, and offers its branches", () => {
+			const dir = repo()
+			execFileSync("git", ["-C", dir, "remote", "add", "origin", "https://github.com/acme/shop.git"], {
+				stdio: "ignore",
+			})
+			expect(planRemoteFolder(dir)).toEqual({
+				kind: "repo",
+				originUrl: "https://github.com/acme/shop.git",
+				branches: ["main"],
+				current: "main",
+			})
+		})
+
+		it("starts in the workspace home when the folder is not a git folder", () => {
+			const dir = mkdtempSync(join(tmpdir(), "plain-"))
+			dirs.push(dir)
+			expect(planRemoteFolder(dir)).toEqual({ kind: "home", reason: "not-git" })
+		})
+
+		it("starts in the workspace home when it is a git repo without an origin", () => {
+			expect(planRemoteFolder(repo())).toEqual({ kind: "home", reason: "no-origin" })
+		})
+
+		it("says plainly why, that nothing is copied, and where the session starts", () => {
+			const notGit = homeFolderMessage("not-git")
+			expect(notGit).toContain("isn't a git folder")
+			expect(notGit).toContain("Nothing from your computer is copied")
+			expect(notGit).toContain(`home folder (${WORKSPACE_HOME_FOLDER})`)
+			const noOrigin = homeFolderMessage("no-origin")
+			expect(noOrigin).toContain("no remote (origin)")
+			expect(noOrigin).toContain("Nothing from your computer is copied")
 		})
 	})
 })

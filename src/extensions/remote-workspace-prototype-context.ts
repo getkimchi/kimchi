@@ -2,8 +2,10 @@
 export interface RemoteWorkspacePresentation {
 	workspaceName: string
 	templateName: string
-	/** Local git branch the user picked to start the Remote session from. Announced in the session, not the header. */
+	/** Branch of the cloned repository the session starts on. Only set when a repo is cloned. */
 	branch?: string
+	/** True when nothing was cloned or copied: the session starts in the workspace's home folder. */
+	startsInHome?: boolean
 }
 
 /**

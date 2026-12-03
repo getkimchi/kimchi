@@ -1,8 +1,11 @@
 import { isCancel, note, select } from "@clack/prompts"
 import { accountWorkspaces } from "../extensions/remote-workspace-prototype-account.js"
-import { setRemoteWorkspacePresentation } from "../extensions/remote-workspace-prototype-context.js"
+import {
+	type RemoteWorkspacePresentation,
+	setRemoteWorkspacePresentation,
+} from "../extensions/remote-workspace-prototype-context.js"
 import { rememberLastWorkspace, saveStartLocation } from "../extensions/remote-workspace-prototype-preferences.js"
-import { branchLabel, listLocalBranches } from "./git-branches.js"
+import { branchLabel, homeFolderMessage, planRemoteFolder } from "./git-branches.js"
 import { runNewWorkspace } from "./new-workspace.js"
 
 /** The expected case: the user has exactly one workspace, and every flow just uses it. */
@@ -71,7 +74,8 @@ export function availableWorkspace(name: string): boolean {
 
 /**
  * Use the user's workspace (the only one, or chosen when there are several) or send them to the console to
- * create one, then (if the folder has git branches) ask which branch to start from, before main() starts a session.
+ * create one, then decide what the session starts from: a git folder with an origin gets that repo (the user picks
+ * the branch), anything else starts in the workspace's home folder with a clear message. Runs before main() starts a session.
  */
 export async function runStartRemoteWorkspacePrototype(
 	cwd: string,
@@ -95,15 +99,23 @@ export async function runStartRemoteWorkspacePrototype(
 	if (!workspace) return 130
 
 	const target = { workspaceName: workspace.workspaceName, templateName: workspace.templateName }
-	let branch: string | undefined
-	const { branches, current } = listLocalBranches(cwd)
-	if (branches.length > 0) {
-		const picked = await (deps.chooseBranch ?? chooseBranch)(branches, current)
-		if (isCancel(picked) || typeof picked !== "string") return 130
-		branch = picked
+	const plan = planRemoteFolder(cwd)
+	let presentation: RemoteWorkspacePresentation
+	if (plan.kind === "repo") {
+		// Git + origin: that repository is cloned on the workspace; the user picks the branch to start on.
+		presentation = target
+		if (plan.branches.length > 0) {
+			const picked = await (deps.chooseBranch ?? chooseBranch)(plan.branches, plan.current)
+			if (isCancel(picked) || typeof picked !== "string") return 130
+			presentation = { ...target, branch: picked }
+		}
+	} else {
+		// Anything else: nothing is copied, and the session starts in the workspace's home folder.
+		note(homeFolderMessage(plan.reason), "Starting in the workspace's home folder")
+		presentation = { ...target, startsInHome: true }
 	}
 
-	setRemoteWorkspacePresentation(branch ? { ...target, branch } : target)
+	setRemoteWorkspacePresentation(presentation)
 	saveStartLocation("remote")
 	// Remember only the workspace: the branch is chosen per session and must not leak into the saved default.
 	rememberLastWorkspace(target)

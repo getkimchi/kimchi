@@ -113,28 +113,26 @@ The expected user has **exactly one workspace**, so the flow never makes them ch
   then asks whether to open the console's workspaces page in your browser. Nothing opens unless you say yes. Either way Kimchi then exits, because there is nothing to start without a workspace. To simulate coming back, switch the sidebar to **One workspace**: the next `kimchi` skips the Local/Remote question (Remote was already chosen), uses the new workspace, and asks which branch.
 - **Several workspaces:** the only case where Kimchi asks which workspace to use (plus **+ Create new Remote Workspace**), and the only one where `/settings` shows **Default remote workspace**.
 
-### Choosing a branch
+### What the Remote session starts from
 
-After the workspace is settled, Kimchi lists the **local git branches in the current folder**, the checked-out one first, and starts the Remote session from the one you pick. It is skipped when the folder is not a git repo or has no branches. The branch is announced in the session ("…started in <workspace> on branch <branch>") and is **not** saved as a default: it is chosen per session.
+Nothing is ever copied from your computer. The current folder decides the start:
+
+| Folder | What happens |
+| --- | --- |
+| **Git folder with an `origin` remote** | That repository is cloned on the workspace. Kimchi lists the folder's **local branches** (checked-out one first) and starts the session on the one you pick. |
+| **Anything else** (not a git folder, or a git folder with no `origin`) | Nothing is cloned or copied. Kimchi says so plainly, skips the branch question, and the session starts in the workspace's **home folder** (`~`). |
+
+For a non-git folder the message reads: "This isn't a git folder, so there's no repository to bring to the workspace. Nothing from your computer is copied. The session will start in the workspace's home folder (~)." A git folder without a remote gets the same message with "has no remote (origin)" as the reason. The same rule applies at startup, with `/remote`, and with `ctrl+e`.
+
+The header reflects it: a cloned repo shows `vdev · /sandbox` with the branch below; the home-folder start shows `vdev · ~` and no branch line. The test used is the same one the real clone path applies (git repo plus origin), so the prototype never promises more than it can do. The branch is announced in the session and is **not** saved as a default: it is chosen per session.
 
 For the demo, a branch this repo calls `master` is **shown as `main`** in the picker, the header and the announcement. This is display only: git is untouched, and picking "main" still resolves to the real `master`. The local header keeps showing the real checked-out branch. Change `displayBranch` in `src/extensions/remote-workspace-prototype-context.ts` to alter or remove it.
-
-### Defaults in `/settings`
-
-`/settings` has two new rows at the top:
-
-- **New sessions start in:** **Local**, **Remote**, or **Ask** (first-run behaviour: explain Local vs Remote and ask).
-- **Default remote workspace:** the workspace Remote sessions start in, or **Ask each time**. Shown only when the account has **two or more** workspaces; with one, that workspace is simply the default.
-
-Press Enter/Space on a row to cycle its values; it saves immediately and the next `kimchi` honours it. These are the same saved defaults the host sidebar shows. The start location is only a **starting point**: whichever you pick, `ctrl+e` still switches the session before the first message.
-
-`/settings` is upstream's own selector with no extension hook for extra rows, so the harness wraps `InteractiveMode.showSelector` (`src/extensions/remote-settings.ts`). It adds the rows only when the selector being built is the settings one, and falls back to the stock `/settings` if upstream changes shape. There is no patch file.
 
 ### Switching environment with ctrl+e
 
 The local header's tip reads **Kimchi special:** "Run Kimchi in a secure, isolated remote workspace. The agent keeps working even when your laptop is closed.", with "Press ctrl+e to switch this session to Remote, or type /remote."
 
-- **ctrl+e** switches the *current* session between Local and Remote in place (no new session): Local to Remote runs the same workspace and branch choice as above; Remote to Local switches back with no prompt. The header repaints immediately.
+- **ctrl+e** switches the *current* session between Local and Remote in place (no new session): Local to Remote runs the same workspace and folder rule as above; Remote to Local switches back with no prompt. The header repaints immediately.
 - It only works **before the first message is sent**. After that the key goes back to the editor (end of line), the header drops the hint, and nothing changes. A resumed conversation counts as already started.
 - ctrl+e is also the editor's "end of line", which the End key still does. It is claimed through raw input only while switching is allowed, so there is no "shortcut conflict" notice at startup.
 

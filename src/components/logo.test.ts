@@ -247,6 +247,20 @@ describe("LogoHeader", () => {
 			expect(text).toContain("REMOTE · storefront-redesign")
 		})
 
+		it("shows the workspace home folder and no branch when the session did not clone a repo", () => {
+			getGitBranchMock.mockReturnValue("some-local-branch")
+			setRemoteWorkspacePresentation({
+				workspaceName: "storefront-redesign",
+				templateName: "team-frontend",
+				startsInHome: true,
+			})
+			const rows = infoRows()
+			expect(rows.join(" ")).toContain("v1.0.0-test · ~")
+			expect(rows.join(" ")).not.toContain("/sandbox")
+			const text = new LogoHeader(createMockTheme()).render(120).map(stripAnsi).join(" ")
+			expect(text).not.toContain("some-local-branch")
+		})
+
 		it("shows the Remote session's master branch as main", () => {
 			setRemoteWorkspacePresentation({
 				workspaceName: "storefront-redesign",
