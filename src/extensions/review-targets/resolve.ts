@@ -3,6 +3,12 @@ import { resolve } from "node:path"
 import { checkReviewDirectory } from "../review-submit/directory-safety.js"
 import { resolveReviewDirectories } from "../review-submit/paths.js"
 import { localAnchors, selectAnchors } from "./anchors.js"
+import {
+	clearLocalChangeContext,
+	discoverBranchReview,
+	emptyChangeContext,
+	writeLocalPullRequestContext,
+} from "./change-context.js"
 import { writeReviewContextFile } from "./context-files.js"
 import { reviewDiffLimitations, writeReviewDiff } from "./diff.js"
 import {
@@ -305,6 +311,8 @@ async function comparison(
 	baseDisplayRef?: string
 	baseSha: string
 	tipSha: string
+	tipRef: string
+	configuredRemotes: string[]
 	source: ResolvedReviewScope["baseSource"]
 }> {
 	const remote = await selectedRemote(root, options, [request.branch, request.base])
@@ -379,6 +387,8 @@ async function comparison(
 		baseDisplayRef,
 		baseSha: await mergeBase(root, refreshedBaseRevision.commitSha, tipSha, options.signal),
 		tipSha,
+		tipRef: tip.ref,
+		configuredRemotes: remote.configured,
 		source: request.base !== undefined ? "explicit" : (baseSuggestion?.source ?? "explicit"),
 	}
 }
@@ -425,6 +435,18 @@ export async function resolveReviewTarget(
 				reportedHeadSha: prepared.metadata.headRefOid,
 				headMoved: prepared.headSha !== prepared.metadata.headRefOid,
 			}
+			const changeContext = emptyChangeContext("local")
+			try {
+				const truncated = await writeLocalPullRequestContext(target.scope.contextDir, prepared.metadata)
+				changeContext.sources = ["provider"]
+				changeContext.pullRequestUrl = prepared.metadata.url
+				changeContext.files.pr = "written"
+				if (truncated) changeContext.note = "Provider PR/MR context was truncated."
+			} catch (error) {
+				await target.cleanup().catch(() => {})
+				throw error
+			}
+			target.scope.changeContext = changeContext
 			if (target.scope.pullRequest.headMoved) {
 				options.onWarning?.(
 					`The ${request.provider === "github" ? "PR" : "MR"} moved while it was fetched; reviewing ${prepared.headSha.slice(0, 7)} instead of reported head ${prepared.metadata.headRefOid.slice(0, 7)}.`,
@@ -455,6 +477,7 @@ export async function resolveReviewTarget(
 		let baseSha: string
 		let tipSha: string
 		let baseSource: ResolvedReviewScope["baseSource"] = "head"
+		let branchDiscovery: { ref: string; remotes: readonly string[]; tipSha: string } | undefined
 		if (request.kind === "branch") {
 			const selected = await comparison(root, request, options)
 			baseRef = selected.baseRef
@@ -462,6 +485,7 @@ export async function resolveReviewTarget(
 			baseSha = selected.baseSha
 			tipSha = selected.tipSha
 			baseSource = selected.source
+			branchDiscovery = { ref: selected.tipRef, remotes: selected.configuredRemotes, tipSha }
 		} else {
 			const remote = await selectedRemote(root, options)
 			if (request.fetch) await fetchRemote(root, remote.name, options.signal)
@@ -503,6 +527,7 @@ export async function resolveReviewTarget(
 					`Review context directory ${directories.contextDir} is ${checked.kind}${checked.kind === "unsafe" ? `: ${checked.reason}` : "."}`,
 				)
 			}
+			await clearLocalChangeContext(checked.path)
 			const [local, diff] = await Promise.all([
 				localAnchors(root, baseSha, snapshot.headSha, options.signal),
 				writeReviewDiff(root, checked.path, baseSha, snapshot.headSha, options.signal),
@@ -545,6 +570,27 @@ export async function resolveReviewTarget(
 				diff,
 				limitations: [...selection.limitations, ...reviewDiffLimitations(diff)],
 			}
+			const changeContext = emptyChangeContext("local")
+			if (branchDiscovery) {
+				const discovered = await discoverBranchReview(
+					root,
+					branchDiscovery.ref,
+					branchDiscovery.remotes,
+					branchDiscovery.tipSha,
+					options.signal,
+				)
+				if (discovered.match) {
+					const truncated = await writeLocalPullRequestContext(checked.path, discovered.match.metadata)
+					changeContext.sources = ["branch-provider"]
+					changeContext.pullRequestUrl = discovered.match.request.url
+					changeContext.files.pr = "written"
+					if (truncated) changeContext.note = "Provider PR/MR context was truncated."
+				} else {
+					changeContext.sources = ["none"]
+					changeContext.note = discovered.note
+				}
+			} else changeContext.sources = ["none"]
+			scope.changeContext = changeContext
 			return { scope, ...(baseDisplayRef ? { baseDisplayRef } : {}), cleanup }
 		} catch (error) {
 			await snapshot.cleanup().catch(() => {})
