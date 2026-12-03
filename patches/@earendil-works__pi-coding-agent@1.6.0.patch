@@ -478,7 +478,7 @@ index 01d4917..2eb7e1f 100644
              const currentData = this.parseStorageData(content);
              const revision = this.authPath ? getFileRevision(this.authPath) : undefined;
 diff --git a/dist/core/compaction/branch-summarization.js b/dist/core/compaction/branch-summarization.js
-index 3f98859ddbc6de3b6075c08557fe396a61d1814e..7fb97631c16463aaa5df962eeed3f872b7d4bff6 100644
+index 9952cf5caeebb5d26782b7f0368175ffa41ec31d..5b08763c1cd7876aec7412c83508d7a290de8890 100644
 --- a/dist/core/compaction/branch-summarization.js
 +++ b/dist/core/compaction/branch-summarization.js
 @@ -6,6 +6,7 @@
@@ -486,15 +486,15 @@ index 3f98859ddbc6de3b6075c08557fe396a61d1814e..7fb97631c16463aaa5df962eeed3f872
  import { contentText, normalizeContext } from "@earendil-works/pi-ai";
  import { convertToLlm, createBranchSummaryMessage, createCompactionSummaryMessage, createCustomMessage, } from "../messages.js";
 +import { SETTINGS_DEFAULTS } from "../settings-defaults.js";
+ import { projectContextEntry, } from "../session-manager.js";
  import { completeSummarization, estimateTokens, getSummarizationFailure } from "./compaction.js";
  import { computeFileLists, createFileOps, extractFileOpsFromMessage, formatFileOperations, SUMMARIZATION_SYSTEM_PROMPT, serializeConversation, } from "./utils.js";
- // ============================================================================
-@@ -185,10 +186,11 @@ Keep each section concise. Preserve exact file paths, function names, and error
+@@ -194,10 +195,11 @@ Keep each section concise. Preserve exact file paths, function names, and error
   * @param options - Generation options
   */
  export async function generateBranchSummary(entries, options) {
--    const { model, apiKey, headers, env, signal, customInstructions, replaceInstructions, reserveTokens = 16384, streamFn, retry, callbacks, } = options;
-+    const { model, apiKey, headers, env, signal, customInstructions, replaceInstructions, reserveTokens = SETTINGS_DEFAULTS.branchSummary.reserveTokens, streamFn, retry, callbacks, } = options;
+-    const { model, apiKey, headers, env, signal, thinkingLevel, customInstructions, replaceInstructions, reserveTokens = 16384, streamFn, retry, callbacks, } = options;
++    const { model, apiKey, headers, env, signal, thinkingLevel, customInstructions, replaceInstructions, reserveTokens = SETTINGS_DEFAULTS.branchSummary.reserveTokens, streamFn, retry, callbacks, } = options;
 +    const normalizedReserveTokens = Number.isFinite(reserveTokens) && reserveTokens > 0 ? reserveTokens : SETTINGS_DEFAULTS.branchSummary.reserveTokens;
      // Token budget = context window minus reserved space for prompt + response
      const contextWindow = model.contextWindow || 128000;
@@ -503,17 +503,18 @@ index 3f98859ddbc6de3b6075c08557fe396a61d1814e..7fb97631c16463aaa5df962eeed3f872
      const { messages, fileOps } = prepareBranchEntries(entries, tokenBudget);
      if (messages.length === 0) {
          return { summary: "No content to summarize" };
-@@ -216,7 +218,7 @@ export async function generateBranchSummary(entries, options) {
-             timestamp: Date.now(),
-         },
-     ];
--    const maxTokens = Math.min(4096, model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY);
-+    const maxTokens = Math.min(Math.max(1, Math.floor(0.8 * normalizedReserveTokens)), model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY);
-     // Call LLM for summarization. Prefer the session stream function so SDK
-     // request behavior (timeouts, retries, attribution headers) stays consistent
+@@ -230,7 +232,8 @@ export async function generateBranchSummary(entries, options) {
      // without running through agent state/events. Retried via completeSummarization
+     // so transient stream drops reuse the configured retry policy.
+     const context = normalizeContext({ systemPrompt: SUMMARIZATION_SYSTEM_PROMPT, messages: summarizationMessages });
+-    const requestOptions = { apiKey, headers, env, signal };
++    const maxTokens = Math.min(Math.max(1, Math.floor(0.8 * normalizedReserveTokens)), model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY);
++    const requestOptions = { apiKey, headers, env, signal, maxTokens };
+     if (model.reasoning && thinkingLevel && thinkingLevel !== "off") {
+         requestOptions.reasoning = thinkingLevel;
+     }
 diff --git a/dist/core/extensions/loader.js b/dist/core/extensions/loader.js
-index 6386294..be9fa7b 100644
+index 7178a02b17f447ea1a1b7e3a3451a5e01ebe545b..33bb9d05ed11595851ed4aa0fe2073d5db9eb573 100644
 --- a/dist/core/extensions/loader.js
 +++ b/dist/core/extensions/loader.js
 @@ -358,9 +358,9 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
