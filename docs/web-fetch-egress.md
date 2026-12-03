@@ -168,7 +168,9 @@ The socket goes to the address that was checked, so a second DNS answer
 cannot change the destination. For https, TLS runs over that socket with the
 original server name, so certificate checks do not change.
 
-A DNS failure is reported as a DNS error, not as a block.
+A DNS failure is reported as a DNS error, not as a block. The native HTTP
+client retries a temporary resolver failure (`EAI_AGAIN`) like a network
+error. It does not retry `ENOTFOUND`, because that answer is final.
 
 ### Redirects
 

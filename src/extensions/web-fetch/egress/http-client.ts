@@ -71,12 +71,7 @@ export async function httpGet(url: string, options: HttpGetOptions): Promise<Htt
 		try {
 			outcome = await executeAttempt(url, options, attempt <= maxRetries)
 		} catch (error) {
-			if (
-				error instanceof HttpClientError &&
-				error.kind === "network" &&
-				!(error.cause instanceof ProxyConfigError) &&
-				attempt <= maxRetries
-			) {
+			if (isRetryable(error) && attempt <= maxRetries) {
 				await waitForRetry(retryDelayMs(attempt), options.signal)
 				continue
 			}
@@ -328,6 +323,17 @@ function mapAttemptError(error: unknown, options: HttpGetOptions, timedOut: bool
 	const kind = isDNSError(error) ? "dns" : "network"
 	const message = error instanceof Error ? error.message : String(error)
 	return new HttpClientError(kind, message, { cause: error })
+}
+
+function isRetryable(error: unknown): boolean {
+	if (!(error instanceof HttpClientError)) return false
+	if (error.kind === "network") return !(error.cause instanceof ProxyConfigError)
+	// EAI_AGAIN is a temporary resolver failure. ENOTFOUND is a final answer, so retrying it only adds delay.
+	return error.kind === "dns" && errorCode(error.cause) === "EAI_AGAIN"
+}
+
+function errorCode(error: unknown): unknown {
+	return typeof error === "object" && error !== null && "code" in error ? error.code : undefined
 }
 
 function isDNSError(error: unknown): boolean {

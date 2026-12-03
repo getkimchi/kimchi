@@ -487,6 +487,91 @@ it("maps a DNS failure and does not retry", async () => {
 	expect(network.connectCalls).toHaveLength(0)
 })
 
+describe("temporary DNS failure (EAI_AGAIN)", () => {
+	function lookupFailingTimes(failures: number) {
+		let calls = 0
+		return {
+			get calls() {
+				return calls
+			},
+			lookup: async (hostname: string) => {
+				calls += 1
+				if (calls <= failures) {
+					throw Object.assign(new Error(`getaddrinfo EAI_AGAIN ${hostname}`), { code: "EAI_AGAIN" })
+				}
+				return network.lookup(hostname)
+			},
+		}
+	}
+
+	it("retries and then succeeds", async () => {
+		const resolver = lookupFailingTimes(1)
+
+		const result = await httpGet(
+			"http://public.test/",
+			options({ maxRetries: 1, dial: { lookup: resolver.lookup, connect: network.connect, proxyEnv: {} } }),
+		)
+
+		expect(result.body).toBe("ok")
+		expect(resolver.calls).toBe(2)
+		expect(publicServer.requests).toHaveLength(1)
+	})
+
+	it("uses the whole retry budget, then reports a DNS error", async () => {
+		const resolver = lookupFailingTimes(Number.POSITIVE_INFINITY)
+
+		const error = await expectHttpError(
+			httpGet(
+				"http://public.test/",
+				options({ maxRetries: 4, dial: { lookup: resolver.lookup, connect: network.connect, proxyEnv: {} } }),
+			),
+			"dns",
+		)
+
+		expect(error.cause).toMatchObject({ code: "EAI_AGAIN" })
+		expect(resolver.calls).toBe(5)
+		expect(network.connectCalls).toHaveLength(0)
+	})
+
+	it("does not retry when there is no retry budget", async () => {
+		const resolver = lookupFailingTimes(Number.POSITIVE_INFINITY)
+
+		await expectHttpError(
+			httpGet(
+				"http://public.test/",
+				options({ maxRetries: 0, dial: { lookup: resolver.lookup, connect: network.connect, proxyEnv: {} } }),
+			),
+			"dns",
+		)
+
+		expect(resolver.calls).toBe(1)
+	})
+
+	it("stops retrying when the caller cancels during the retry wait", async () => {
+		const resolver = lookupFailingTimes(Number.POSITIVE_INFINITY)
+		const controller = new AbortController()
+
+		const error = await expectHttpError(
+			httpGet(
+				"http://public.test/",
+				options({
+					maxRetries: 4,
+					signal: controller.signal,
+					retryDelayMs: () => {
+						controller.abort()
+						return 10_000
+					},
+					dial: { lookup: resolver.lookup, connect: network.connect, proxyEnv: {} },
+				}),
+			),
+			"cancelled",
+		)
+
+		expect(error.kind).toBe("cancelled")
+		expect(resolver.calls).toBe(1)
+	})
+})
+
 it("retries a network error and then succeeds", async () => {
 	let attempts = 0
 	publicHandler = (request, response) => {
