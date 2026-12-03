@@ -349,19 +349,20 @@ describe("Round 8 display behavior", () => {
 		).toBe(expected)
 	})
 
-	it("wraps refs under a narrow header without truncating finding counts or dimming the target", () => {
+	it("bolds the target and separators on wide and wrapped headlines without changing their colours", () => {
 		const target = "fix/cancel-stops-work → origin/master @ 0dbb6f9"
 		const narrowRows = renderReviewResultLines(round6Details(), testTheme, 60, false, 1)
 		const rows = narrowRows.map(stripTerminalSequences)
 		expect(rows[0]).toContain("✔ Review done · 11 findings")
 		expect(rows[0]).not.toContain("fix/cancel-stops-work")
 		expect(rows[1]).toContain(target)
-		expect(narrowRows[1]).toBe(`   ${target} `)
+		expect(narrowRows[1]).toBe(`   ${testTheme.bold(target)} `)
 
 		const wideRows = renderReviewResultLines(round6Details(), testTheme, 160, false, 1)
 		const wide = wideRows.map(stripTerminalSequences)
 		expect(wide[0]).toContain(`✔ Review done · 11 findings · ${target}`)
-		expect(wideRows[0]).toContain(testTheme.fg("dim", "·"))
+		expect(wideRows[0]).toContain(testTheme.bold(target))
+		expect(wideRows[0]).toContain(testTheme.bold(testTheme.fg("dim", "·")))
 		expect(wideRows[0]).not.toContain(testTheme.fg("dim", `· ${target}`))
 	})
 

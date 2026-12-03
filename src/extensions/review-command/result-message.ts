@@ -571,10 +571,10 @@ function renderResultText(
 	const refs = refsLabel(details)
 	const mergedHeadline = `${headline} · ${refs}`
 	if (visibleWidth(mergedHeadline) <= contentWidth) {
-		push(mergedHeadline, { style: () => `${headlineStyle(headline)} ${dim("·")} ${refs}` })
+		push(mergedHeadline, { style: () => `${headlineStyle(headline)} ${bold(dim("·"))} ${bold(refs)}` })
 	} else {
 		push(headline, { style: headlineStyle })
-		push(refs, { indent: 2 })
+		push(refs, { indent: 2, style: bold })
 	}
 	blank()
 	pushLabelled("Verdict:", verdict.text, () => theme?.fg(verdictTone, verdict.text) ?? verdict.text)
