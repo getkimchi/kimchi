@@ -1,19 +1,31 @@
 import { basename } from "node:path"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { InteractiveMode } from "@earendil-works/pi-coding-agent"
-import { readRemoteWorkspacePresentation } from "./remote-workspace-prototype-context.js"
+import { startFolderLabel } from "../commands/remote-start-decision.js"
+import { displayBranch, readRemoteWorkspacePresentation } from "./remote-workspace-prototype-context.js"
 
-/** Prefix shown in the terminal window/tab title while the session runs in a Remote Workspace. */
+/** The cloud shown in the terminal window/tab title while the session runs in a Remote Workspace. */
 export const REMOTE_TITLE_ICON = "\u2601\uFE0F"
 
 /**
- * The title upstream sets is `kimchi - <session name> - <folder>` (or just the folder without a name).
- * Rebuilt here so the cloud can be added or removed without waiting for upstream to repaint.
+ * Local: upstream's own title, `kimchi - <session name> - <folder>` (just the folder without a name).
+ *
+ * Remote: `kimchi - ☁️ Remote - <branch> - <directory>`, with the session name after Remote when there is one.
+ * The directory is where the session runs on the workspace (`~/shop`, `~/shop-feature`, or `~`), not the local
+ * folder, and the branch is left out when no repository was cloned. Rebuilt here so the title can change
+ * without waiting for upstream to repaint.
  */
 export function buildWindowTitle(sessionName: string | undefined, cwd: string): string {
-	const folder = basename(cwd)
-	const base = sessionName ? `kimchi - ${sessionName} - ${folder}` : `kimchi - ${folder}`
-	return readRemoteWorkspacePresentation() ? `${REMOTE_TITLE_ICON} ${base}` : base
+	const remote = readRemoteWorkspacePresentation()
+	if (!remote) {
+		const folder = basename(cwd)
+		return sessionName ? `kimchi - ${sessionName} - ${folder}` : `kimchi - ${folder}`
+	}
+	const parts = ["kimchi", `${REMOTE_TITLE_ICON} Remote`]
+	if (sessionName) parts.push(sessionName)
+	if (remote.branch) parts.push(displayBranch(remote.branch))
+	parts.push(startFolderLabel(remote))
+	return parts.join(" - ")
 }
 
 /** True for C0/C1 control characters, which in a terminal title could start an escape sequence. */
@@ -34,7 +46,7 @@ export function applyWindowTitle(ctx: ExtensionContext, sessionName: string | un
 }
 
 /**
- * Keep the macOS/terminal window title in step with the environment: a cloud prefix while remote.
+ * Keep the macOS/terminal window title in step with the environment: the cloud, branch and folder while remote.
  * Runs on session start and whenever the session name or the environment (ctrl+e, /remote) changes.
  */
 export function remoteWindowTitle(pi: ExtensionAPI, onChange: (listener: () => void) => () => void): void {

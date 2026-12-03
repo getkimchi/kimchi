@@ -170,7 +170,9 @@ The route is `WORKSPACES_PAGE_PATH` in `src/commands/new-workspace.ts`. Creation
 
 ### Cloud in the window title
 
-While the session is remote, the terminal **window or tab title** gets a cloud in front: `☁️ kimchi - <folder>` (with the session name when there is one). It drops away when you switch back to local. This is the title bar of the terminal window (on macOS the Terminal/iTerm title), not the header inside the TUI, which deliberately has no cloud.
+While the session is remote, the terminal **window or tab title** reads `kimchi - ☁️ Remote - <branch> - <directory>`, for example `kimchi - ☁️ Remote - main - ~/shop` or, for a worktree, `kimchi - ☁️ Remote - feature/checkout - ~/shop-feature-checkout`. The directory is where the session runs **on the workspace**, never your local folder, and the branch is left out when no repository was cloned (`kimchi - ☁️ Remote - ~`). A session name, when there is one, follows `Remote`. Local sessions keep upstream's `kimchi - <folder>`, and the title reverts when you switch back to local. This is the title bar of the terminal window (on macOS the Terminal/iTerm title), not the header inside the TUI, which deliberately has no cloud.
+
+The title appears with the home folder first and fills in the branch and directory once the branch and worktree questions are answered.
 
 **Check it natively** (the browser host can't show it, because its tab is the browser's): run the prototype in your own terminal app with
 
