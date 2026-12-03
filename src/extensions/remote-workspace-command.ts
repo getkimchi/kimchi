@@ -2,14 +2,10 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@e
 import { Key, matchesKey } from "@earendil-works/pi-tui"
 import open from "open"
 import { NO_WORKSPACE_MESSAGE, newWorkspaceConsoleUrl } from "../commands/new-workspace.js"
-import {
-	decideRemoteStart,
-	emptyFolderReason,
-	homeFolderReason,
-	startFolderLabel,
-} from "../commands/remote-start-decision.js"
-import { existingWorkspaces, soleWorkspace } from "../commands/start-remote-workspace.js"
+import { emptyFolderReason, homeFolderReason, startFolderLabel } from "../commands/remote-start-decision.js"
+import { existingWorkspaces } from "../commands/start-remote-workspace.js"
 import { IS_ACP_MODE } from "../modes/acp/state.js"
+import { askRemoteSetup, CREATE_WORKSPACE_CHOICE } from "./remote-start-questionnaire.js"
 import { remoteWindowTitle } from "./remote-window-title.js"
 import {
 	clearRemoteWorkspacePresentation,
@@ -33,7 +29,6 @@ export interface RemoteCommandDependencies {
 /** ctrl+e: change environment. The editor's own "end of line" is also ctrl+e (the end key still works). */
 export const SWITCH_ENVIRONMENT_SHORTCUT = "ctrl+e"
 
-const CREATE_OPTION = "+ Create new Remote Workspace"
 const OPEN_IN_BROWSER = "Open the console in my browser"
 const NOT_NOW = "Not now"
 
@@ -49,16 +44,6 @@ async function handOffToConsole(ctx: ExtensionContext, deps: RemoteCommandDepend
 		`Opened the console: ${url}\nCreate your workspace there, then come back and run /remote (or ctrl+e) to start a session in it.`,
 		"info",
 	)
-}
-
-/** The shared start decision, with this session's UI as the way to ask. */
-function decideStart(ctx: ExtensionContext) {
-	return decideRemoteStart(ctx.cwd, {
-		// No separate notice: a session shows one status line at a time, so the explanation for a home-folder
-		// start is part of the announcement (describeRemoteStart) and would only be overwritten here.
-		say: () => {},
-		pick: (title, labels) => ctx.ui.select(title, labels),
-	})
 }
 
 /**
@@ -79,28 +64,15 @@ async function chooseRemoteTarget(
 		return undefined
 	}
 
-	let workspace: (typeof workspaces)[number] | undefined = soleWorkspace()
-	if (workspace) {
-		ctx.ui.notify(`Using your workspace: ${workspace.workspaceName}.`, "info")
-	} else {
-		const labels = workspaces.map((item) => `${item.workspaceName} · ${item.status} · template: ${item.templateName}`)
-		const choice = await ctx.ui.select("Where should this Remote Workspace session run?", [...labels, CREATE_OPTION])
-		if (choice === undefined) return undefined
-		if (choice === CREATE_OPTION) {
-			await handOffToConsole(ctx, deps)
-			return undefined
-		}
-		workspace = workspaces[labels.indexOf(choice)]
+	if (workspaces.length === 1) {
+		ctx.ui.notify(`Using your workspace: ${workspaces[0].workspaceName}.`, "info")
 	}
-	if (!workspace) return undefined
-
-	const target: RemoteWorkspacePresentation = {
-		workspaceName: workspace.workspaceName,
-		templateName: workspace.templateName,
+	const target = await askRemoteSetup(ctx)
+	if (target === CREATE_WORKSPACE_CHOICE) {
+		await handOffToConsole(ctx, deps)
+		return undefined
 	}
-	const start = await decideStart(ctx)
-	if (!start) return undefined
-	return { ...target, ...start }
+	return target
 }
 
 function remember(target: RemoteWorkspacePresentation): void {
@@ -208,13 +180,14 @@ export async function askWhereToRun(
 	if (pending === "start") {
 		const current = readRemoteWorkspacePresentation()
 		if (!current) return
-		const start = await decideStart(ctx)
+		const start = await askRemoteSetup(ctx, current)
 		if (!start) {
 			// Backing out of the branch question leaves the session local, like Escape on the other questions.
 			clearRemoteWorkspacePresentation()
 			ctx.ui.notify("Staying on this computer. Press ctrl+e to try Remote again.", "info")
 			return
 		}
+		if (start === CREATE_WORKSPACE_CHOICE) return
 		const next: RemoteWorkspacePresentation = { ...current, ...start }
 		setRemoteWorkspacePresentation(next, false)
 		ctx.ui.notify(describeRemoteStart(next), "info")

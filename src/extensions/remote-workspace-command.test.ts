@@ -7,6 +7,7 @@ import { stubAccount } from "./__mocks__/account.js"
 import { createCommandContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import { stubStartFolder } from "./__mocks__/folder.js"
+import { remoteSetupQuestions } from "./remote-start-questionnaire.js"
 import remoteWorkspaceCommandExtension, {
 	askWhereToRun,
 	describeRemoteStart,
@@ -49,12 +50,30 @@ function folderOfKind(kind: "repo-with-origin" | "repo-no-origin" | "plain"): st
 	return dir
 }
 
+/** Answer every setup question with its first option unless the test picks another value. */
+function setupRemoteQuestionnaire(
+	ctx: ReturnType<typeof createCommandContext>,
+	values: Record<string, string> = {},
+	cancelled = false,
+): void {
+	const { questions } = remoteSetupQuestions(ctx.cwd)
+	vi.mocked(ctx.ui.custom).mockImplementation(async () => ({
+		questions,
+		answers: questions.map((question) => {
+			const value = values[question.id] ?? question.options[0].id
+			return { id: question.id, value, label: value, wasCustom: false }
+		}),
+		cancelled,
+	}))
+}
+
 function setup(answer: string | undefined | ((options: string[]) => string | undefined), cwd?: string) {
 	const ctx = createCommandContext()
 	if (cwd) (ctx as { cwd: string }).cwd = cwd
 	vi.mocked(ctx.ui.select).mockImplementation(async (_title, options) =>
 		typeof answer === "function" ? answer(options) : answer,
 	)
+	setupRemoteQuestionnaire(ctx)
 	const openConsole = vi.fn(async () => {})
 	return { ctx, openConsole }
 }
@@ -99,20 +118,22 @@ describe("/remote command", () => {
 		})
 		afterEach(() => restore())
 
-		it("lists existing workspaces plus a create option", async () => {
+		it("lists existing workspaces plus a create option in the setup questionnaire", async () => {
 			const { ctx, openConsole } = setup(undefined)
 			await runRemoteCommand(ctx, { openConsole })
-			const [title, options] = vi.mocked(ctx.ui.select).mock.calls[0]
-			expect(title).toBe("Where should this Remote Workspace session run?")
-			expect(options).toEqual([
-				expect.stringContaining("storefront-redesign"),
-				expect.stringContaining("billing-webhooks"),
-				"+ Create new Remote Workspace",
+			expect(ctx.ui.custom).toHaveBeenCalledOnce()
+			const { questions } = remoteSetupQuestions(ctx.cwd)
+			expect(questions.map((question) => question.label)).toEqual(["Workspace"])
+			expect(questions[0].options.map((option) => option.label)).toEqual([
+				"storefront-redesign",
+				"billing-webhooks",
+				"Create a new workspace",
 			])
 		})
 
 		it("starts a fresh session presented as the chosen workspace and remembers it", async () => {
-			const { ctx, openConsole } = setup((options) => options.find((option) => option.startsWith("billing-webhooks")))
+			const { ctx, openConsole } = setup(undefined)
+			setupRemoteQuestionnaire(ctx, { workspace: "billing-webhooks" })
 			await runRemoteCommand(ctx, { openConsole })
 			expect(ctx.newSession).toHaveBeenCalledOnce()
 			// The mock session's folder (/tmp) is not a git repo, so nothing is cloned: it starts in an empty folder.
@@ -142,29 +163,26 @@ describe("/remote command", () => {
 		})
 
 		it("asks before opening the console, then hands off when the user agrees", async () => {
-			const { ctx, openConsole } = setup((options) =>
-				options.includes("Open the console in my browser")
-					? "Open the console in my browser"
-					: "+ Create new Remote Workspace",
-			)
+			const { ctx, openConsole } = setup("Open the console in my browser")
+			setupRemoteQuestionnaire(ctx, { workspace: "new-workspace" })
 			await runRemoteCommand(ctx, { openConsole })
-			expect(vi.mocked(ctx.ui.select).mock.calls[1][0]).toContain("Create your workspace in the console?")
+			expect(vi.mocked(ctx.ui.select).mock.calls[0][0]).toContain("Create your workspace in the console?")
 			expect(openConsole).toHaveBeenCalledWith("https://app.kimchi.dev/workspaces")
 			expect(ctx.newSession).not.toHaveBeenCalled()
 			expect(readRemoteWorkspacePresentation()).toBeUndefined()
 		})
 
 		it("does not open the browser when the user says not now to the console", async () => {
-			const { ctx, openConsole } = setup((options) =>
-				options.includes("Not now") ? "Not now" : "+ Create new Remote Workspace",
-			)
+			const { ctx, openConsole } = setup("Not now")
+			setupRemoteQuestionnaire(ctx, { workspace: "new-workspace" })
 			await runRemoteCommand(ctx, { openConsole })
 			expect(openConsole).not.toHaveBeenCalled()
 			expect(ctx.newSession).not.toHaveBeenCalled()
 		})
 
-		it("does nothing when the selector is dismissed", async () => {
+		it("does nothing when the questionnaire is dismissed", async () => {
 			const { ctx, openConsole } = setup(undefined)
+			setupRemoteQuestionnaire(ctx, {}, true)
 			await runRemoteCommand(ctx, { openConsole })
 			expect(ctx.newSession).not.toHaveBeenCalled()
 			expect(openConsole).not.toHaveBeenCalled()
@@ -220,16 +238,15 @@ describe("what a Remote session starts from, decided by the folder (/remote)", (
 	})
 	afterEach(() => restore())
 
-	it("git + origin: asks that repo's branch, then worktree or main checkout, and starts on the answers", async () => {
-		const { ctx, openConsole } = setup(
-			(options) => options.find((o) => o.startsWith("dev") || o.startsWith("Use the main checkout")),
-			folderOfKind("repo-with-origin"),
-		)
+	it("git + origin: asks the branch and folder together and starts on the answers", async () => {
+		const { ctx, openConsole } = setup(undefined, folderOfKind("repo-with-origin"))
+		setupRemoteQuestionnaire(ctx, { branch: "dev" })
 		await runRemoteCommand(ctx, { openConsole })
-		const titles = vi.mocked(ctx.ui.select).mock.calls.map(([title]) => String(title))
-		const branchPrompt = vi.mocked(ctx.ui.select).mock.calls.find(([title]) => String(title).includes("Which branch"))
-		expect(branchPrompt?.[1]).toEqual(["main (current)", "dev"])
-		expect(titles.some((title) => title.includes("How should dev be set up?"))).toBe(true)
+		expect(ctx.ui.custom).toHaveBeenCalledOnce()
+		const { questions } = remoteSetupQuestions(ctx.cwd)
+		expect(questions.map((question) => question.label)).toEqual(["Branch", "Folder"])
+		expect(questions[0].options.map((option) => option.label)).toEqual(["main (current)", "dev"])
+		expect(questions[1].options.map((option) => option.label)).toContain("Main project folder")
 		expect(readRemoteWorkspacePresentation()).toMatchObject({ branch: "dev", repoFolder: "shop" })
 		expect(readRemoteWorkspacePresentation()).not.toHaveProperty("worktree")
 		expect(readRemoteWorkspacePresentation()?.startsInHome).toBeUndefined()
@@ -272,6 +289,7 @@ describe("ctrl+e environment switch", () => {
 	const user = { type: "message", message: { role: "user" } }
 	function sessionWith(entries: unknown[]) {
 		const ctx = createCommandContext()
+		setupRemoteQuestionnaire(ctx)
 		ctx.sessionManager.getEntries = vi.fn(() => entries) as never
 		return ctx
 	}
@@ -354,7 +372,7 @@ describe("ctrl+e environment switch", () => {
 		const restore = stubAccount("many")
 		try {
 			const ctx = sessionWith([])
-			vi.mocked(ctx.ui.select).mockResolvedValue(undefined)
+			setupRemoteQuestionnaire(ctx, {}, true)
 			await switchEnvironment(ctx, { openConsole: vi.fn(async () => {}) })
 			expect(readRemoteWorkspacePresentation()).toBeUndefined()
 		} finally {
@@ -564,9 +582,7 @@ describe("asking where to run, inside the TUI", () => {
 			setRemoteWorkspacePresentation(remembered, false)
 			const ctx = sessionWith()
 			ctx.cwd = folderOfKind("repo-with-origin")
-			vi.mocked(ctx.ui.select)
-				.mockImplementationOnce(async (_title, options) => options.find((o) => o.startsWith("dev")))
-				.mockImplementationOnce(async (_title, options) => options.find((o) => o.startsWith("Create a worktree")))
+			setupRemoteQuestionnaire(ctx, { branch: "dev", folder: "Separate folder for this branch" })
 			await askWhereToRun(ctx, "start")
 			expect(readRemoteWorkspacePresentation()).toMatchObject({ branch: "dev", worktree: true, repoFolder: "shop" })
 			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("worktree (~/shop-dev)"), "info")
@@ -590,7 +606,7 @@ describe("asking where to run, inside the TUI", () => {
 			setRemoteWorkspacePresentation(remembered, false)
 			const ctx = sessionWith()
 			ctx.cwd = folderOfKind("repo-with-origin")
-			vi.mocked(ctx.ui.select).mockResolvedValue(undefined)
+			setupRemoteQuestionnaire(ctx, {}, true)
 			await askWhereToRun(ctx, "start")
 			expect(readRemoteWorkspacePresentation()).toBeUndefined()
 		})

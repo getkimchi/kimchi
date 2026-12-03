@@ -121,19 +121,18 @@ export class LogoHeader implements Component {
 		const workspace = readRemoteWorkspacePresentation()
 		// The ctrl+e hint only shows while the environment can still be switched (before the first message).
 		const switchHint = isEnvironmentSwitchOpen()
-		const labelLine = workspace ? "Using this remote workspace:" : "Remote workspaces:"
+		const labelLine = workspace ? undefined : "Remote workspaces:"
 		const tip1Text = workspace
 			? "Agent is running in a remote workspace. It keeps going when you close your computer. Use /remote to see all ongoing sessions or create new ones."
 			: "Run Kimchi in an isolated, secure virtual machine where the agent can continue working even if you close your laptop."
-		// Second paragraph, under the rule. Remote: the way back to local while that is still possible, then
-		// what to do when something the work needs is not installed in the workspace.
+		// Under the rule: install guidance first. The temporary way back to Local is the last thing in the panel.
 		const secondaryText = workspace
-			? `${switchHint ? "Press ctrl+e to switch back to local. " : ""}${REMOTE_INSTALL_HINT}`
+			? REMOTE_INSTALL_HINT
 			: switchHint
 				? "Press ctrl+e to switch this session to Remote, or type /remote."
 				: "Type /remote to start a Remote session."
 
-		const labelWrap = wrapTextWithAnsi(labelLine, rightColWidth)
+		const labelWrap = labelLine ? wrapTextWithAnsi(labelLine, rightColWidth) : []
 		const wrap1 = wrapTextWithAnsi(tip1Text, rightColWidth)
 		const hrLine = accentOpen + "─".repeat(Math.max(0, rightColWidth)) + RST_FG
 		const secondary = this.getRightColumnNotice?.() ?? secondaryText
@@ -142,13 +141,20 @@ export class LogoHeader implements Component {
 			...wrap1,
 			...(secondary ? [hrLine, ...wrapTextWithAnsi(secondary, rightColWidth)] : []),
 		]
+		const switchLines =
+			workspace && switchHint ? wrapTextWithAnsi("Press ctrl+e to switch back to Local.", rightColWidth) : []
 
 		// Left column: generous vertical padding plus centered logo + info lines
 		const infoLineCount = infoLinesFitted.length
 		const unitHeight = logoHeight + midGap + infoLineCount
 		const minVerticalPad = 2
 		const leftContentHeight = unitHeight + 2 * minVerticalPad
-		const totalHeight = Math.max(rightLines.length, leftContentHeight)
+		const totalHeight = Math.max(rightLines.length + switchLines.length, leftContentHeight)
+		// Pin the temporary switch to Local to the panel's last content row; it disappears after the first message.
+		rightLines.push(
+			...Array(Math.max(0, totalHeight - rightLines.length - switchLines.length)).fill(""),
+			...switchLines,
+		)
 
 		const logoTop = Math.floor((totalHeight - unitHeight) / 2)
 		const infoRowStart = logoTop + logoHeight + midGap
