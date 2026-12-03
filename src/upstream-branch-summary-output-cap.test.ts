@@ -1,10 +1,7 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai"
+// Requires the pnpm patch in patches/ to be applied; the root export resolves to the patched dist.
+import { type GenerateBranchSummaryOptions, generateBranchSummary } from "@earendil-works/pi-coding-agent"
 import { describe, expect, it } from "vitest"
-// The package exports no compaction subpath; this deep import targets the pnpm-patched dist.
-import {
-	type GenerateBranchSummaryOptions,
-	generateBranchSummary,
-} from "../node_modules/@earendil-works/pi-coding-agent/dist/core/compaction/branch-summarization.js"
 
 const RESPONSE: AssistantMessage = {
 	role: "assistant",
@@ -50,8 +47,18 @@ describe("upstream branch-summary output cap", () => {
 			modelMaxTokens: 0,
 			expected: 20_000,
 		},
-		{ name: "keeps a zero reserve positive", reserveTokens: 0, modelMaxTokens: 131_072, expected: 1 },
-		{ name: "keeps a negative reserve positive", reserveTokens: -500, modelMaxTokens: 131_072, expected: 1 },
+		{
+			name: "normalizes a zero reserve to the default reserve",
+			reserveTokens: 0,
+			modelMaxTokens: 131_072,
+			expected: 13_107,
+		},
+		{
+			name: "normalizes a negative reserve to the default reserve",
+			reserveTokens: -500,
+			modelMaxTokens: 131_072,
+			expected: 13_107,
+		},
 		{
 			name: "normalizes NaN to the default reserve",
 			reserveTokens: Number.NaN,

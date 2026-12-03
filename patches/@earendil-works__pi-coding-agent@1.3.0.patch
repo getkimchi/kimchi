@@ -25,7 +25,7 @@
 #   Removal: delete the hunk when upstream ships equivalent output-cap behavior.
 # Changes:
 #   - Branch-summary output budget mirrors compaction's reserve-derived formula,
-#     with a floor of one for non-positive values and the default reserve for non-finite values.
+#     with the default reserve for non-positive and non-finite values.
 #   - Root-index re-exports of getQuickJSWasmPath/setEmbeddedQuickJSWasmPath
 #     (and getThemesDir) from dist/config, so a host's compiled binary entry
 #     can embed quickjs.wasm via a Bun file import and register it without a
@@ -494,7 +494,7 @@ index 3f98859ddbc6de3b6075c08557fe396a61d1814e..7fb97631c16463aaa5df962eeed3f872
  export async function generateBranchSummary(entries, options) {
 -    const { model, apiKey, headers, env, signal, customInstructions, replaceInstructions, reserveTokens = 16384, streamFn, retry, callbacks, } = options;
 +    const { model, apiKey, headers, env, signal, customInstructions, replaceInstructions, reserveTokens = SETTINGS_DEFAULTS.branchSummary.reserveTokens, streamFn, retry, callbacks, } = options;
-+    const normalizedReserveTokens = Number.isFinite(reserveTokens) ? reserveTokens : SETTINGS_DEFAULTS.branchSummary.reserveTokens;
++    const normalizedReserveTokens = Number.isFinite(reserveTokens) && reserveTokens > 0 ? reserveTokens : SETTINGS_DEFAULTS.branchSummary.reserveTokens;
      // Token budget = context window minus reserved space for prompt + response
      const contextWindow = model.contextWindow || 128000;
 -    const tokenBudget = contextWindow - reserveTokens;
