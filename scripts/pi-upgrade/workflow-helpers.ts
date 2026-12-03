@@ -122,6 +122,8 @@ export interface Draft {
 
 /** A draft as it lives in decisions.json: validated, and awaiting the person's approval. */
 export interface RecordedDraft extends Draft {
+	/** Git commit before this draft's agent ran; apply revalidates proof paths against this exact commit. */
+	proofHead: string
 	summary: string
 	valid: boolean
 	problem?: string
@@ -284,6 +286,7 @@ export function recordDrafts(
 			const problem = draftProblem(d, gates, target, repoRoot, proofHead)
 			merged.push({
 				...d,
+				proofHead,
 				summary: u.summary,
 				valid: !problem,
 				...(problem ? { problem } : {}),
@@ -329,7 +332,12 @@ export function applyDrafts(
 ): { surface: number; changelog: number; hooks: number } {
 	const invalid = drafts
 		.filter((d) => d.approved)
-		.map((d) => ({ draft: d, problem: draftProblem(d, gates, target, repoRoot) }))
+		.map((d) => ({
+			draft: d,
+			problem: d.proofHead
+				? draftProblem(d, gates, target, repoRoot, d.proofHead)
+				: "missing proofHead; delete decisions.json and resume to re-record",
+		}))
 		.filter((x) => x.problem)
 	if (invalid.length > 0)
 		throw new Error(

@@ -433,6 +433,67 @@ describe("pi-upgrade workflow", () => {
 		})
 	})
 
+	it("rejects an approved proof committed after record-drafts and before resume", async () => {
+		const drafts = validDrafts()
+		required(drafts.drafts[2]).provenBy = "src/post-record.test.ts"
+		const run1 = await createTestRun(workflow, {
+			steps: commandStubs(repo, () => gateResults({ decided: false })),
+			agents: { "draft-1": [reply(drafts)] } satisfies AgentScripts,
+		})
+		expect(run1.status).toBe("crashed")
+		expect(readDecisionsFile(repo).drafts[2]).toMatchObject({ valid: false })
+
+		writeFileSync(join(repo.repoRoot, "src", "post-record.test.ts"), "export {}\n")
+		execFileSync("git", ["add", "src/post-record.test.ts"], { cwd: repo.repoRoot })
+		execFileSync(
+			"git",
+			["-c", "user.name=person", "-c", "user.email=person@localhost", "commit", "-qm", "later proof"],
+			{ cwd: repo.repoRoot },
+		)
+		const file = readDecisionsFile(repo)
+		for (const draft of file.drafts) draft.approved = true
+		writeFileSync(decisionsPath(repo.outDir), `${JSON.stringify(file, null, "\t")}\n`)
+
+		const run2 = await run1.resume()
+
+		expect(run2.status).toBe("crashed")
+		expect(run2.path ?? "").toMatch(/apply-drafts$/)
+		expect(run2.error ?? "").toMatch(/post-record\.test\.ts.*git HEAD/)
+		for (const name of ["surface-policy.json", "changelog-policy.json", "hooks-policy.json"])
+			expect(read(join(repo.policyDir, name))).toBe("{}\n")
+	})
+
+	it("rejects a legacy approved draft without proofHead instead of using current HEAD", async () => {
+		const drafts = validDrafts()
+		required(drafts.drafts[2]).provenBy = "src/legacy-post-record.test.ts"
+		const run1 = await createTestRun(workflow, {
+			steps: commandStubs(repo, () => gateResults({ decided: false })),
+			agents: { "draft-1": [reply(drafts)] } satisfies AgentScripts,
+		})
+		expect(run1.status).toBe("crashed")
+
+		const file = readDecisionsFile(repo)
+		// Simulate decisions.json persisted by the pre-fix workflow, before proofHead was recorded.
+		Reflect.deleteProperty(required(file.drafts[2]), "proofHead")
+		for (const draft of file.drafts) draft.approved = true
+		writeFileSync(decisionsPath(repo.outDir), `${JSON.stringify(file, null, "\t")}\n`)
+		writeFileSync(join(repo.repoRoot, "src", "legacy-post-record.test.ts"), "export {}\n")
+		execFileSync("git", ["add", "src/legacy-post-record.test.ts"], { cwd: repo.repoRoot })
+		execFileSync(
+			"git",
+			["-c", "user.name=person", "-c", "user.email=person@localhost", "commit", "-qm", "later legacy proof"],
+			{ cwd: repo.repoRoot },
+		)
+
+		const run2 = await run1.resume()
+
+		expect(run2.status).toBe("crashed")
+		expect(run2.path ?? "").toMatch(/apply-drafts$/)
+		expect(run2.error ?? "").toMatch(/Container\.render.*missing proofHead/)
+		for (const name of ["surface-policy.json", "changelog-policy.json", "hooks-policy.json"])
+			expect(read(join(repo.policyDir, name))).toBe("{}\n")
+	})
+
 	it("keeps valid unapproved drafts for later passes instead of redrafting them", async () => {
 		let regateCalls = 0
 		const run1 = await createTestRun(workflow, {
@@ -819,6 +880,7 @@ describe("workflow helpers", () => {
 					decision: "ignore",
 					reason: "original surface reason",
 					since: TARGET,
+					proofHead: "fixture-head",
 					summary: SURFACE_ITEM.summary,
 					valid: true,
 					approved: false,
@@ -829,6 +891,7 @@ describe("workflow helpers", () => {
 					decision: "affects",
 					reason: "original invalid hooks reason",
 					since: TARGET,
+					proofHead: "fixture-head",
 					summary: HOOKS_ITEM.summary,
 					valid: false,
 					problem: "provenBy src/missing.test.ts does not exist",
@@ -863,6 +926,7 @@ describe("workflow helpers", () => {
 			drafts: [
 				{
 					...required(validHooksDraft().drafts[0]),
+					proofHead: "fixture-head",
 					summary: HOOKS_ITEM.summary,
 					valid: false,
 					problem: "stale validation result",
@@ -889,6 +953,7 @@ describe("workflow helpers", () => {
 					decision: "ignore",
 					reason: "r",
 					since: TARGET,
+					proofHead: "fixture-head",
 					summary: "",
 					valid: true,
 					approved: false,
