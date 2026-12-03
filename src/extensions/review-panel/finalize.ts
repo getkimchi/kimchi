@@ -117,8 +117,13 @@ function replyInput(thread: ReconciliationThread) {
 	}
 }
 
-function sameReply(record: ReviewReplyRecord, input: ReturnType<typeof replyInput>): boolean {
-	return Object.entries(input).every(([field, value]) => record[field as keyof ReviewReplyRecord] === value)
+function sameReply(
+	record: ReviewReplyRecord,
+	input: ReturnType<typeof replyInput>,
+	presentationPaths: ReviewPresentationPaths,
+): boolean {
+	const presentedInput = { ...input, body: replaceReviewPaths(input.body, presentationPaths) }
+	return Object.entries(presentedInput).every(([field, value]) => record[field as keyof ReviewReplyRecord] === value)
 }
 
 function serializeReplyBatch(records: readonly ReviewReplyRecord[]): string {
@@ -133,6 +138,7 @@ function serializeReplyBatch(records: readonly ReviewReplyRecord[]): string {
 async function prepareReplyBatch(
 	outputDir: string,
 	threads: readonly ReconciliationThread[],
+	presentationPaths: ReviewPresentationPaths,
 ): Promise<PreparedReplyBatch> {
 	const path = reviewPanelPaths(outputDir).repliesPath
 	const existing: ReviewReplyRecord[] = []
@@ -163,7 +169,7 @@ async function prepareReplyBatch(
 	const records = [...existing]
 	for (const thread of threads) {
 		const input = replyInput(thread)
-		if (records.some((record) => sameReply(record, input))) continue
+		if (records.some((record) => sameReply(record, input, presentationPaths))) continue
 		const seq = records.length + 1
 		records.push({
 			schema_version: REPLY_SCHEMA_VERSION,
@@ -547,7 +553,7 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 				contextDir,
 				outputDir,
 			})
-			replyBatch = await prepareReplyBatch(outputDir, cached.threads)
+			replyBatch = await prepareReplyBatch(outputDir, cached.threads, presentationPaths)
 		} catch (error) {
 			validated = undefined
 			replyBatch = undefined
@@ -635,7 +641,7 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 				}
 			}
 			// Aggregate count/size validation happens before semantic publication.
-			replyBatch = await prepareReplyBatch(outputDir, validated.semantic.threads)
+			replyBatch = await prepareReplyBatch(outputDir, validated.semantic.threads, presentationPaths)
 		} catch (error) {
 			validated = undefined
 			replyBatch = undefined

@@ -347,6 +347,15 @@ describe("review panel reconciliation and fallback", () => {
 		expect(result.summary.body).toContain(`Relevant tests: full. Scoped checks wrote <scratch>/probe.`)
 		const replies = JSON.parse(readFileSync(reviewPanelPaths(outputDir).repliesPath, "utf8").trim()) as { body: string }
 		expect(replies.body).toBe("Reply at <scratch>/reply")
+		await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => output,
+			worktreeRoot: reviewRoot,
+		})
+		expect(readFileSync(reviewPanelPaths(outputDir).repliesPath, "utf8").trim().split("\n")).toHaveLength(1)
 		expect(result.reviewPaths).toMatchObject({
 			checkoutPaths: [checkout],
 			scratchPaths: [scratch],
