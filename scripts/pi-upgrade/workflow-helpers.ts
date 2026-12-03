@@ -6,9 +6,10 @@
  * logic against temp directories.
  */
 import { spawnSync } from "node:child_process"
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { isUnresolvedLeftover, readPinnedPi } from "./bump.ts"
+import { type BumpResult, isUnresolvedLeftover, readPinnedPi } from "./bump.ts"
 import { type ChangelogEntry, decisionProblem } from "./changelog.ts"
 import { type ClassifiedHook, classifyHooks } from "./hooks.ts"
 import { type ClassifiedChange, classify, type Decision, type PolicyEntry, policyKey } from "./surface.ts"
@@ -130,8 +131,11 @@ export interface RecordedDraft extends Draft {
 /** The decisions.json contract: what the person reviews between a blocked run and its resume. */
 export interface DecisionsFile {
 	target: string
+	runId: string
 	generatedAt: string
 	drafts: RecordedDraft[]
+	/** Set when a new run kept prior draft text but revoked its approvals. */
+	approvalResetFromRunId?: string
 }
 
 export const DECISIONS_FILE = "decisions.json"
@@ -152,12 +156,38 @@ export function writeDecisions(path: string, file: DecisionsFile): void {
 const SURFACE_DECISIONS: readonly Decision[] = ["adopt", "disable", "defer", "ignore"]
 const TEXT_DECISIONS: readonly string[] = ["affects", "no-impact"]
 
+export function currentGitHead(repoRoot: string): string {
+	const r = spawnSync("git", ["rev-parse", "--verify", "HEAD"], { cwd: repoRoot, encoding: "utf8" })
+	if (r.status !== 0) throw new Error(`could not resolve git HEAD in ${repoRoot}`)
+	return r.stdout.trim()
+}
+
+/** An agent cannot create its own proof: the named test must predate the drafting agent. */
+function proofProblem(
+	reference: string | undefined,
+	field: string,
+	repoRoot: string,
+	head: string,
+): string | undefined {
+	const file = reference?.split("::")[0]
+	if (!file) return undefined
+	const r = spawnSync("git", ["cat-file", "-e", `${head}:${file}`], { cwd: repoRoot, stdio: "ignore" })
+	if (r.status !== 0)
+		return `${field} ${file} does not exist in git HEAD; proof tests must be committed before drafting`
+}
+
 /**
  * What is wrong with a draft; undefined when it would clear its gate. Deliberately reuses the
  * gates' own classifiers (classify / decisionProblem / classifyHooks), so a draft that passes here
  * is a draft the gate will accept once applied — the check can never drift from the gate.
  */
-export function draftProblem(draft: Draft, gates: GatesSnapshot, target: string, repoRoot: string): string | undefined {
+export function draftProblem(
+	draft: Draft,
+	gates: GatesSnapshot,
+	target: string,
+	repoRoot: string,
+	proofHead = "HEAD",
+): string | undefined {
 	if (draft.since !== target) return `since must be ${target}, not ${draft.since || "(none)"}`
 	if (!draft.reason?.trim()) return "decision without a reason"
 	switch (draft.gate) {
@@ -175,19 +205,21 @@ export function draftProblem(draft: Draft, gates: GatesSnapshot, target: string,
 				...(draft.enforcedBy ? { enforcedBy: draft.enforcedBy } : {}),
 				since: draft.since,
 			}
-			return classify([change], { [draft.key]: entry }, repoRoot, {
+			const problem = classify([change], { [draft.key]: entry }, repoRoot, {
 				from: gates.surface.from,
 				to: target,
 			})[0]?.problem
+			return problem ?? proofProblem(draft.enforcedBy, "enforcedBy", repoRoot, proofHead)
 		}
 		case "changelog": {
 			if (!TEXT_DECISIONS.includes(draft.decision)) return `decision must be one of ${TEXT_DECISIONS.join(", ")}`
 			if (!gates.changelog.entries.some((e) => e.id === draft.key)) return `no undecided changelog entry ${draft.key}`
-			return decisionProblem(
+			const problem = decisionProblem(
 				{ decision: draft.decision as "affects" | "no-impact", reason: draft.reason, provenBy: draft.provenBy },
 				"changelog-policy.json",
 				repoRoot,
 			)
+			return problem ?? proofProblem(draft.provenBy, "provenBy", repoRoot, proofHead)
 		}
 		case "hooks": {
 			if (!TEXT_DECISIONS.includes(draft.decision)) return `decision must be one of ${TEXT_DECISIONS.join(", ")}`
@@ -195,7 +227,7 @@ export function draftProblem(draft: Draft, gates: GatesSnapshot, target: string,
 			if (!found) return `no undecided patched member ${draft.key}`
 			// Same stale-`problem` strip as the surface arm: only a problem the DRAFT causes counts.
 			const { problem: _stale, ...hook } = found
-			return classifyHooks(
+			const problem = classifyHooks(
 				[hook],
 				{
 					[draft.key]: {
@@ -208,6 +240,7 @@ export function draftProblem(draft: Draft, gates: GatesSnapshot, target: string,
 				repoRoot,
 				{ from: gates.hooks.from, to: target },
 			)[0]?.problem
+			return problem ?? proofProblem(draft.provenBy, "provenBy", repoRoot, proofHead)
 		}
 	}
 }
@@ -224,12 +257,20 @@ export function recordDrafts(
 	gates: GatesSnapshot,
 	target: string,
 	repoRoot: string,
+	runId: string,
+	proofHead = "HEAD",
 	now = new Date(),
 ): DecisionsFile {
 	const fresh = new Map<string, Draft>(drafts.map((d) => [`${d.gate}:${d.key}`, d]))
+	const sameRun = existing?.runId === runId
 	const previous = new Map<string, RecordedDraft>(
-		(existing?.target === target ? existing.drafts : []).map((d) => [`${d.gate}:${d.key}`, d]),
+		(existing?.target === target ? existing.drafts : []).map((d): [string, RecordedDraft] => [
+			`${d.gate}:${d.key}`,
+			sameRun ? d : { ...d, approved: false },
+		]),
 	)
+	const approvalResetFromRunId =
+		!sameRun && existing?.drafts.some((d) => d.approved) ? (existing.runId ?? "a previous run") : undefined
 	const merged: RecordedDraft[] = []
 	for (const u of undecided) {
 		const key = `${u.gate}:${u.key}`
@@ -240,7 +281,7 @@ export function recordDrafts(
 		}
 		const d = fresh.get(key)
 		if (d) {
-			const problem = draftProblem(d, gates, target, repoRoot)
+			const problem = draftProblem(d, gates, target, repoRoot, proofHead)
 			merged.push({
 				...d,
 				summary: u.summary,
@@ -250,7 +291,13 @@ export function recordDrafts(
 			})
 		} else if (kept) merged.push(kept)
 	}
-	return { target, generatedAt: now.toISOString(), drafts: merged }
+	return {
+		target,
+		runId,
+		generatedAt: now.toISOString(),
+		drafts: merged,
+		...(approvalResetFromRunId ? { approvalResetFromRunId } : {}),
+	}
 }
 
 /** The undecided items that need a draft: those without a valid one in decisions.json. */
@@ -272,11 +319,25 @@ export function batchItems<T>(items: readonly T[], size: number): T[][] {
 	return batches
 }
 
-/** Write approved (and valid) drafts into the policy files, preserving every other entry. */
+/** Revalidate every approved draft, then write policy files; any bad draft prevents all writes. */
 export function applyDrafts(
 	drafts: readonly RecordedDraft[],
 	policyDir: string,
+	gates: GatesSnapshot,
+	target: string,
+	repoRoot: string,
 ): { surface: number; changelog: number; hooks: number } {
+	const invalid = drafts
+		.filter((d) => d.approved)
+		.map((d) => ({ draft: d, problem: draftProblem(d, gates, target, repoRoot) }))
+		.filter((x) => x.problem)
+	if (invalid.length > 0)
+		throw new Error(
+			[
+				"approved drafts failed validation at apply time:",
+				...invalid.map((x) => `  [${x.draft.gate}] ${x.draft.key}: ${x.problem}`),
+			].join("\n"),
+		)
 	const read = (name: string): Record<string, unknown> => {
 		const path = join(policyDir, name)
 		return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>) : {}
@@ -286,7 +347,7 @@ export function applyDrafts(
 	const hooksPolicy = read("hooks-policy.json")
 	const counts = { surface: 0, changelog: 0, hooks: 0 }
 	for (const d of drafts) {
-		if (!d.approved || !d.valid) continue
+		if (!d.approved) continue
 		if (d.gate === "surface") {
 			surfacePolicy[d.key] = {
 				decision: d.decision,
@@ -321,6 +382,49 @@ export function applyDrafts(
 	return counts
 }
 
+export interface ProtectedSnapshot {
+	/** Absolute file path → sha256, or null when the file did not exist before the agent. */
+	files: Record<string, string | null>
+	/** Roots to walk again after the agent so newly created files are detected too. */
+	directories: string[]
+}
+
+const fileHash = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex")
+
+/** Hash protected files before an agent; directory roots also reveal files it adds. */
+export function snapshotProtectedFiles(
+	files: readonly string[],
+	directories: readonly string[] = [],
+): ProtectedSnapshot {
+	const snapshot: ProtectedSnapshot = { files: {}, directories: [...directories] }
+	const add = (path: string): void => {
+		snapshot.files[path] = existsSync(path) ? fileHash(path) : null
+	}
+	const walk = (dir: string): void => {
+		if (!existsSync(dir)) return
+		for (const name of readdirSync(dir)) {
+			const path = join(dir, name)
+			if (statSync(path).isDirectory()) walk(path)
+			else add(path)
+		}
+	}
+	for (const path of files) add(path)
+	for (const dir of directories) walk(dir)
+	return snapshot
+}
+
+/** Fail with every changed path before an agent's edits can be consumed or overwritten. */
+export function assertProtectedFiles(snapshot: ProtectedSnapshot, agentName: string): void {
+	const current = snapshotProtectedFiles(Object.keys(snapshot.files), snapshot.directories)
+	const changed = [...new Set([...Object.keys(snapshot.files), ...Object.keys(current.files)])]
+		.filter((path) => snapshot.files[path] !== current.files[path])
+		.sort()
+	if (changed.length > 0)
+		throw new Error(
+			`${agentName} changed protected files; restore them before resuming:\n${changed.map((p) => `  ${p}`).join("\n")}`,
+		)
+}
+
 /**
  * Every unresolved leftover under <outDir>/rebase/, relative to it — `.rej` rejected hunks and
  * `.missing.patch` markers (a patched file the target Pi removed or moved). One shared definition
@@ -346,22 +450,35 @@ export interface BumpOutcome {
 	conflicts: number
 }
 
+function readBumpResult(outDir: string, target: string): BumpResult | undefined {
+	const path = join(outDir, "bump.json")
+	if (!existsSync(path)) return undefined
+	const result = JSON.parse(readFileSync(path, "utf8")) as BumpResult
+	if (result.target !== target)
+		throw new Error(`bump.json in ${outDir} reports target ${result.target}, not ${target} — wrong run dir?`)
+	return result
+}
+
 /**
  * A finished bump for this target, recorded by the bump command itself as <outDir>/bump.json.
  * Present means the pins moved and the rebase dirs were created — re-running bump would redo the
  * rebase and wipe any hand-resolved work in rebase/, so a resume must skip it instead.
  */
 export function recordedBump(outDir: string, target: string): BumpOutcome | undefined {
-	const path = join(outDir, "bump.json")
-	if (!existsSync(path)) return undefined
-	const r = JSON.parse(readFileSync(path, "utf8")) as {
-		target: string
-		patches?: { conflicts?: number }[]
-	}
-	if (r.target !== target)
-		throw new Error(`bump.json in ${outDir} reports target ${r.target}, not ${target} — wrong run dir?`)
-	const conflicts = (r.patches ?? []).reduce((n, p) => n + (p.conflicts ?? 0), 0)
+	const result = readBumpResult(outDir, target)
+	if (!result) return undefined
+	const conflicts = (result.patches ?? []).reduce((n, p) => n + (p.conflicts ?? 0), 0)
 	return { clean: conflicts === 0, conflicts }
+}
+
+/** File targets with rejected hunks, including a missing-target patch section. */
+export function bumpConflictedFiles(outDir: string, target: string): string[] {
+	const result = readBumpResult(outDir, target)
+	return (result?.patches ?? []).flatMap((p) =>
+		(p.files ?? [])
+			.filter((f) => f.rejectedHunks > 0)
+			.map((f) => `${p.pkg}: ${f.file} (${f.result}, ${f.rejectedHunks} rejected hunk(s))`),
+	)
 }
 
 /**
@@ -412,4 +529,18 @@ export function expectExit(label: string, r: CommandResult, ok: readonly number[
 	if (ok.includes(r.code)) return
 	const output = [r.stdout, r.stderr].filter(Boolean).join("\n")
 	throw new Error(`${label} failed with exit ${r.code}:\n${tail(output) || "(no output)"}`)
+}
+
+/** Run a result-producing command, never mistaking a stale report for the invocation just made. */
+export function runResultCommand(
+	cmd: string,
+	args: readonly string[],
+	opts: { cwd: string; label: string; resultPath: string; okExit: readonly number[] },
+): CommandResult {
+	rmSync(opts.resultPath, { force: true })
+	const r = runCommand(cmd, args, opts)
+	expectExit(opts.label, r, opts.okExit)
+	if (!existsSync(opts.resultPath))
+		throw new Error(`${opts.label} exited ${r.code} without writing a new ${opts.resultPath}`)
+	return r
 }

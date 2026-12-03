@@ -260,8 +260,10 @@ npm registry and PyPI, github.com release downloads, the model gateway, and `mcp
 `scripts/pi-upgrade/pi-upgrade.workflow.ts` runs the same documented flow as a kimchi workflow
 (`@kimchi-dev/kimchi-workflows`): every deterministic step calls the existing command above and
 adds no logic of its own; the only model calls are the two agent steps (drafting gate decisions,
-reworking patch conflicts), and their output is checked in code, never trusted. Run it with plain
-`-p` — with `--mode json` the command string goes to the model as text.
+reworking patch conflicts), and their output is checked in code, never trusted. Run it **headless**
+with plain `-p` — with `--mode json` the command string goes to the model as text. Its synchronous
+commands block the event loop, so do not run it from an interactive session. Run only one upgrade
+workflow per checkout at a time; concurrent runs would share pins, patches, gate output and drafts.
 
 ```bash
 PI_UPGRADE_TARGET=1.7.0 kimchi -p "/workflow run scripts/pi-upgrade/pi-upgrade.workflow.ts" \
@@ -277,11 +279,27 @@ waits for a person. Accept drafts by setting `"approved": true` on them in
 kimchi -p "/workflow resume <run-id>" --model kimchi-dev/glm-5.3
 ```
 
-Only approved (and code-checked) drafts are written to the policy files; the gates then re-run, and
-anything still undecided comes back as a new drafting round and blocks again — a draft you have
-not approved yet is kept exactly as you last saw it, never redrafted. To decide items
-manually instead, write them into the policy files, delete `decisions.json`, and resume — the gates
-pick the entries up. After `bump`, one rework loop drives the conflicts to zero: each round sends
+`decisions.json` records the run id. Resuming keeps that id and the approvals; starting another run
+against the same target directory keeps the draft text but resets every approval and says which
+run's approvals were reset, so they must be reviewed again. The approval listing also names
+undecided items that have no draft.
+
+Only approved drafts are written to the policy files, after revalidation against the current gate
+content rather than the stored `valid` flag; one bad approved draft fails the apply step before any
+policy file is written. The gates then re-run, and anything still undecided comes back as a new
+drafting round and blocks again — a draft you have not approved yet is kept exactly as you last saw
+it, never redrafted. To decide items manually instead, write them into the policy files, delete
+`decisions.json`, and resume — the gates pick the entries up.
+
+A proof test named by `enforcedBy` or `provenBy` must already exist in git HEAD before drafting;
+an agent cannot create a new untracked test to justify its own decision. Before drafting, the
+workflow snapshots `decisions.json`, the three policy files and `hooks-extra.json`; before rework
+it also snapshots `scripts/pi-upgrade/**`. If an agent changes one, the run fails and lists every
+changed file. The pre-agent snapshot is persisted in the step result, so resuming does not
+misattribute a person's later edits to the agent. These checks detect accidental edits; they do
+**not** contain a hostile agent, whose background permissions are not a security boundary.
+
+After `bump`, one rework loop drives the conflicts to zero: each round sends
 the agent the unresolved leftovers — rejected hunks (`.rej`) and `.missing.patch` markers, which
 hold a patch section whose target file the new Pi removed or moved (move the change to where the
 code now lives, or drop it with a recorded reason, then delete the marker) — and the tail of a
@@ -289,9 +307,17 @@ failing typecheck; the round then regenerates the patches, reinstalls, and typec
 **new** Pi, so a clean bump with a kimchi type error recovers instead of ending the run. A failing
 typecheck loops back to the agent; a failing regen or install fails the run. A finished bump is
 recorded in `bump.json` and never re-run — a re-run would wipe hand-resolved work in `rebase/`.
+The marker is honoured only while the pins equal its target; otherwise the run fails and names the
+marker to delete. The final message lists the conflicted files from `bump.json` for a person to
+check, because deleting a `.rej` or `.missing.patch` marker is not itself evidence of a correct
+resolution.
 
 `verify` accepts a failing suite (exit 1) and `live` accepts a failed live gate: evidence decides
-which failures are new. The workflow never runs the **master baseline** — put
+which failures are new. An uncaught exception in either command exits 2 instead. Each gate deletes
+its old result before running; `verify` deletes only `verify-candidate.json` (baseline files stay),
+and `live` deletes `live/live.json`. Exit 1 is accepted only when the command wrote the new result,
+so a crash cannot be mistaken for an ordinary gate failure by reusing stale JSON. The workflow
+never runs the **master baseline** — put
 `verify-baseline*.json` in the run dir yourself (same suites, `--label baseline`, from a master
 checkout of the merge base); without it every failing suite counts as new, and `verify` says so in
 its run log. The workflow never commits, pushes, or opens a PR; a failed evidence gate (or

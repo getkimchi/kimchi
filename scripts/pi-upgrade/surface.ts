@@ -238,6 +238,9 @@ export function classify(
 		const entry = policy[policyKey(c)]
 		if (c.kind === "removed") return { ...c, policy: entry }
 		if (!entry) return { ...c, problem: "no decision in surface-policy.json" }
+		if (!(["adopt", "disable", "defer", "ignore"] as const).includes(entry.decision))
+			return { ...c, policy: entry, problem: `unknown decision ${String(entry.decision)}` }
+		if (!entry.reason?.trim()) return { ...c, policy: entry, problem: "decision without a reason" }
 		const stale = staleDecision(c, entry, range)
 		if (stale) return { ...c, policy: entry, problem: stale }
 		if (entry.decision === "disable" || entry.decision === "ignore") {

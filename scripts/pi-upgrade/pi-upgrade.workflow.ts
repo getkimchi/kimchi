@@ -15,19 +15,25 @@ import { createAgentStep, createStep, createWorkflow } from "@kimchi-dev/kimchi-
 import { type Static, Type } from "typebox"
 import {
 	applyDrafts,
+	assertProtectedFiles,
 	baselineWarning,
 	batchItems,
+	bumpConflictedFiles,
 	countUnresolved,
+	currentGitHead,
 	decisionsPath,
 	expectExit,
 	type GatesSnapshot,
 	itemsNeedingDraft,
 	recordDrafts as mergeDrafts,
+	type ProtectedSnapshot,
 	parseGates,
 	pinnedFrom,
 	readDecisions,
 	recordedBump,
 	runCommand,
+	runResultCommand,
+	snapshotProtectedFiles,
 	writeDecisions,
 } from "./workflow-helpers.ts"
 
@@ -150,12 +156,18 @@ const DraftOut = Type.Object({
 	),
 })
 
+const ProtectedOut = Type.Object({
+	files: Type.Record(Type.String(), Type.Union([Type.String(), Type.Null()])),
+	directories: Type.Array(Type.String()),
+})
+
 const RecordedOut = Type.Object({
 	path: Type.String(),
 	written: Type.Number(),
 	valid: Type.Number(),
 	invalid: Type.Number(),
 	missing: Type.Number(),
+	resetApprovals: Type.Number(),
 })
 const ApproveOut = Type.Object({ approved: Type.Number(), pending: Type.Number() })
 const ApplyOut = Type.Object({
@@ -172,7 +184,11 @@ const ReworkOut = Type.Object({
 	/** The tail of a failing typecheck — it reaches the next round's agent through its prompt. */
 	typecheckTail: Type.String(),
 })
-const ReworkNeededOut = Type.Object({ unresolved: Type.Array(Type.String()), typecheckTail: Type.String() })
+const ReworkNeededOut = Type.Object({
+	unresolved: Type.Array(Type.String()),
+	typecheckTail: Type.String(),
+	protection: ProtectedOut,
+})
 const DoneOut = Type.Object({ done: Type.Boolean() })
 
 // --- step plumbing ----------------------------------------------------------------------------------------
@@ -254,11 +270,12 @@ const gateStep = (name: string, opts: { requirePass?: boolean } = {}) =>
 			const cfg = phase(ctx)
 			if (!cfg) return skippedGates()
 			for (const gate of ["surface", "changelog", "hooks"] as const) {
-				const r = runCommand(process.execPath, ["scripts/pi-upgrade/upgrade.ts", gate, "--target", cfg.target], {
+				runResultCommand(process.execPath, ["scripts/pi-upgrade/upgrade.ts", gate, "--target", cfg.target], {
 					cwd: cfg.repoRoot,
 					label: `${gate} gate`,
+					resultPath: join(cfg.outDir, `${gate}.json`),
+					okExit: [0, 1],
 				})
-				expectExit(`${gate} gate`, r, [0, 1])
 			}
 			const snapshot: GatesSnapshot = parseGates(cfg.outDir, cfg.target)
 			if (!snapshot.pass && snapshot.undecided.length === 0)
@@ -288,15 +305,22 @@ const draftRound = (id: "1" | "2", gateName: string) => {
 	const agentName = `draft-${id}`
 	const batches = createStep({
 		name: batchesName,
-		output: Type.Object({ batches: Type.Array(Batch) }),
+		output: Type.Object({ batches: Type.Array(Batch), protection: ProtectedOut, proofHead: Type.String() }),
 		run: ({ ctx }) => {
 			const cfg = phase(ctx)
-			if (!cfg) return { batches: [] }
+			if (!cfg) return { batches: [], protection: { files: {}, directories: [] }, proofHead: "" }
 			const g = ctx.getStepResult<GatesT>(gateName)
 			if (!g) throw new Error(`${gateName} step result missing`)
 			// A valid draft already waits for the person — do not draft it again.
 			const items = itemsNeedingDraft(g.undecided, readDecisions(decisionsPath(cfg.outDir)), cfg.target)
 			return {
+				proofHead: currentGitHead(cfg.repoRoot),
+				protection: snapshotProtectedFiles([
+					decisionsPath(cfg.outDir),
+					...["surface-policy.json", "changelog-policy.json", "hooks-policy.json", "hooks-extra.json"].map((name) =>
+						join(cfg.policyDir, name),
+					),
+				]),
 				batches: batchItems(items, BATCH_SIZE).map((items) => ({
 					target: cfg.target,
 					from: g.surface.from,
@@ -321,7 +345,7 @@ const draftRound = (id: "1" | "2", gateName: string) => {
 				"",
 				"For each item in this batch, draft the decision its policy file needs:",
 				"- surface (key `category:id`): decision one of adopt | disable | defer | ignore;",
-				"  disable also needs enforcedBy — a path to an EXISTING test that proves the feature stays off.",
+				"  disable and ignore need enforcedBy — an EXISTING test proving the feature stays off or unreachable.",
 				"- changelog (key `<version>:<hash>`): decision one of affects | no-impact;",
 				"  affects also needs provenBy — a path to an EXISTING test that exercises the changed behaviour.",
 				"- hooks (key `Class.member`): decision one of affects | no-impact, same provenBy rule.",
@@ -354,19 +378,31 @@ const draftRound = (id: "1" | "2", gateName: string) => {
 		name: `record-drafts-${id}`,
 		input: Type.Array(DraftOut),
 		output: RecordedOut,
-		run: ({ input, ctx }) => {
+		run: ({ input, ctx, logger }) => {
 			const cfg = phase(ctx)
-			if (!cfg) return { path: "", written: 0, valid: 0, invalid: 0, missing: 0 }
+			if (!cfg) return { path: "", written: 0, valid: 0, invalid: 0, missing: 0, resetApprovals: 0 }
 			const g = ctx.getStepResult<GatesT>(gateName)
 			if (!g) throw new Error(`${gateName} step result missing`)
+			const beforeDrafts = ctx.getStepResult<{ protection: ProtectedSnapshot; proofHead: string }>(batchesName)
+			if (!beforeDrafts) throw new Error(`${batchesName} protection snapshot missing`)
+			assertProtectedFiles(beforeDrafts.protection, `${agentName} agent`)
+			const previous = readDecisions(decisionsPath(cfg.outDir))
+			const resetApprovals =
+				previous?.runId !== ctx.runId ? (previous?.drafts.filter((d) => d.approved).length ?? 0) : 0
 			const file = mergeDrafts(
-				readDecisions(decisionsPath(cfg.outDir)),
+				previous,
 				input.flatMap((b) => b.drafts),
 				g.undecided,
 				g,
 				cfg.target,
 				cfg.repoRoot,
+				ctx.runId,
+				beforeDrafts.proofHead,
 			)
+			if (file.approvalResetFromRunId)
+				logger.warn(
+					`reset ${resetApprovals} approval(s) from ${file.approvalResetFromRunId}: this is run ${ctx.runId}; review and approve the kept drafts again`,
+				)
 			const path = decisionsPath(cfg.outDir)
 			writeDecisions(path, file)
 			const covered = new Set(file.drafts.filter((d) => d.valid).map((d) => `${d.gate}:${d.key}`))
@@ -376,6 +412,7 @@ const draftRound = (id: "1" | "2", gateName: string) => {
 				valid: file.drafts.filter((d) => d.valid).length,
 				invalid: file.drafts.filter((d) => !d.valid).length,
 				missing: g.undecided.filter((u) => !covered.has(`${u.gate}:${u.key}`)).length,
+				resetApprovals,
 			}
 		},
 	})
@@ -408,21 +445,30 @@ const approveStep = (name: string, gateName: string) =>
 			if (!g) throw new Error(`${gateName} step result missing`)
 			if (g.undecided.length === 0) return { approved: 0, pending: 0 }
 			const file = readDecisions(decisionsPath(cfg.outDir))
-			const drafts = file?.target === cfg.target ? file.drafts : []
-			const approved = drafts.filter((d) => d.approved && d.valid)
-			if (drafts.length > 0 && approved.length === 0) {
-				const listing = drafts
-					.map((d) =>
-						[
+			// Deleting decisions.json is the documented manual-policy escape hatch: proceed to re-gate.
+			if (!file) return { approved: 0, pending: g.undecided.length }
+			const drafts = file.target === cfg.target && file.runId === ctx.runId ? file.drafts : []
+			const approved = drafts.filter((d) => d.approved)
+			if (approved.length === 0) {
+				const listing = g.undecided
+					.map((u) => {
+						const d = drafts.find((draft) => draft.gate === u.gate && draft.key === u.key)
+						if (!d) return `  [${u.gate}] ${u.key} — no draft\n      ${u.summary}`
+						return [
 							`  [${d.gate}] ${d.key} → ${d.decision}${d.valid ? "" : `  (INVALID: ${d.problem})`}`,
 							`      ${d.summary}`,
 							`      reason: ${d.reason}`,
-						].join("\n"),
-					)
+						].join("\n")
+					})
 					.join("\n")
 				throw new Error(
 					[
 						`Approve the drafted gate decisions for Pi ${cfg.target}:`,
+						...(file?.approvalResetFromRunId
+							? [
+									`Approvals from run ${file.approvalResetFromRunId} were reset for run ${ctx.runId}; review the kept drafts again.`,
+								]
+							: []),
 						listing,
 						"",
 						`Edit ${decisionsPath(cfg.outDir)}: set "approved": true on the drafts you accept, then resume:`,
@@ -437,17 +483,21 @@ const approveStep = (name: string, gateName: string) =>
 		},
 	})
 
-/** Only approved (and code-checked) drafts reach the policy files; every other entry is preserved. */
-const applyStep = (name: string) =>
+/** Only approved drafts reach policy files, and only after fresh validation against current gates. */
+const applyStep = (name: string, gateName: string) =>
 	createStep({
 		name,
 		output: ApplyOut,
 		run: ({ ctx }) => {
 			const cfg = phase(ctx)
 			if (!cfg) return { applied: 0, surface: 0, changelog: 0, hooks: 0 }
+			const g = ctx.getStepResult<GatesT>(gateName)
+			if (!g) throw new Error(`${gateName} step result missing`)
 			const file = readDecisions(decisionsPath(cfg.outDir))
-			const approved = (file?.target === cfg.target ? file.drafts : []).filter((d) => d.approved && d.valid)
-			const counts = applyDrafts(approved, cfg.policyDir)
+			const approved = (file?.target === cfg.target && file.runId === ctx.runId ? file.drafts : []).filter(
+				(d) => d.approved,
+			)
+			const counts = applyDrafts(approved, cfg.policyDir, g, cfg.target, cfg.repoRoot)
 			return { applied: counts.surface + counts.changelog + counts.hooks, ...counts }
 		},
 	})
@@ -462,6 +512,11 @@ const bump = createStep({
 		// work in rebase/, so a resume must skip it instead.
 		const done = recordedBump(cfg.outDir, cfg.target)
 		if (done) {
+			const pinned = pinnedFrom(cfg.repoRoot)
+			if (pinned !== cfg.target)
+				throw new Error(
+					`${cfg.outDir}/bump.json claims a bump to ${cfg.target}, but pins are ${pinned}; delete that marker file before resuming so the bump can be rebuilt`,
+				)
 			logger.info(
 				`bump to ${cfg.target} already done (${done.conflicts} conflicting hunk(s), ${cfg.outDir}/bump.json); not re-running`,
 			)
@@ -490,9 +545,21 @@ const reworkNeeded = createStep({
 	output: ReworkNeededOut,
 	run: ({ ctx }) => {
 		const cfg = phase(ctx)
-		if (!cfg) return { unresolved: [], typecheckTail: "" }
+		if (!cfg) return { unresolved: [], typecheckTail: "", protection: { files: {}, directories: [] } }
 		const tail = ctx.getStepResult<Static<typeof ReworkOut>>("rework-recheck")?.typecheckTail ?? ""
-		return { unresolved: countUnresolved(cfg.outDir), typecheckTail: tail }
+		return {
+			unresolved: countUnresolved(cfg.outDir),
+			typecheckTail: tail,
+			protection: snapshotProtectedFiles(
+				[
+					decisionsPath(cfg.outDir),
+					...["surface-policy.json", "changelog-policy.json", "hooks-policy.json", "hooks-extra.json"].map((name) =>
+						join(cfg.policyDir, name),
+					),
+				],
+				[join(cfg.repoRoot, "scripts", "pi-upgrade")],
+			),
+		}
 	},
 })
 
@@ -551,6 +618,9 @@ const reworkRecheck = createStep({
 	run: ({ ctx, logger }) => {
 		const cfg = phase(ctx)
 		if (!cfg) return { clean: true, unresolved: [], typecheckOk: true, typecheckTail: "" }
+		const protection = ctx.getStepResult<Static<typeof ReworkNeededOut>>("rework-needed")?.protection
+		if (!protection) throw new Error("rework-needed protection snapshot missing")
+		assertProtectedFiles(protection, "rework agent")
 		const unresolved = countUnresolved(cfg.outDir)
 		if (unresolved.length > 0) {
 			logger.error(`rework round not clean: ${unresolved.length} leftover(s) (${unresolved.join(", ")})`)
@@ -577,7 +647,12 @@ const reworkRecheck = createStep({
 /** One command, one step, nothing added (see docs/pi-upgrade.md for what each does). */
 const commandStep = (
 	name: string,
-	build: (cfg: SettledT & { target: string }) => { cmd: string; args: readonly string[]; okExit?: readonly number[] },
+	build: (cfg: SettledT & { target: string }) => {
+		cmd: string
+		args: readonly string[]
+		okExit?: readonly number[]
+		resultPath?: string
+	},
 	opts: {
 		before?: (cfg: SettledT & { target: string }, logger: { warn: (message: string) => void }) => void
 	} = {},
@@ -589,9 +664,13 @@ const commandStep = (
 			const cfg = phase(ctx)
 			if (!cfg) return { done: true }
 			opts.before?.(cfg, logger)
-			const { cmd, args, okExit } = build(cfg)
-			const r = runCommand(cmd, args, { cwd: cfg.repoRoot, label: name })
-			expectExit(name, r, okExit ?? [0])
+			const { cmd, args, okExit, resultPath } = build(cfg)
+			if (resultPath) {
+				runResultCommand(cmd, args, { cwd: cfg.repoRoot, label: name, resultPath, okExit: okExit ?? [0] })
+			} else {
+				const r = runCommand(cmd, args, { cwd: cfg.repoRoot, label: name })
+				expectExit(name, r, okExit ?? [0])
+			}
 			return { done: true }
 		},
 	})
@@ -612,6 +691,7 @@ const verify = commandStep(
 			cfg.target,
 		],
 		okExit: [0, 1],
+		resultPath: join(cfg.outDir, "verify-candidate.json"),
 	}),
 	{
 		// The workflow never runs the master baseline; without it in the run dir, say so.
@@ -636,6 +716,7 @@ const live = commandStep("live", (cfg) => ({
 		`${cfg.outDir}/live`,
 	],
 	okExit: [0, 1],
+	resultPath: join(cfg.outDir, "live", "live.json"),
 }))
 
 const lock = commandStep("lock", () => ({ cmd: process.execPath, args: ["scripts/pi-upgrade/upgrade.ts", "lock"] }))
@@ -649,11 +730,19 @@ const finish = createStep({
 	output: Type.Object({ message: Type.String() }),
 	run: ({ ctx }) => {
 		const s = ctx.getStepResult<SettledT>("settle")
-		return {
-			message: s?.target
-				? `Pi upgrade to ${s.target} complete: evidence at ${join(s.outDir, "evidence.md")}`
-				: `nothing to do: no Pi version is ready to move to (pinned ${s?.from ?? "?"}; set PI_UPGRADE_TARGET to force one)`,
-		}
+		if (!s?.target)
+			return {
+				message: `nothing to do: no Pi version is ready to move to (pinned ${s?.from ?? "?"}; set PI_UPGRADE_TARGET to force one)`,
+			}
+		const lines = [`Pi upgrade to ${s.target} complete: evidence at ${join(s.outDir, "evidence.md")}`]
+		const conflicted = bumpConflictedFiles(s.outDir, s.target)
+		if (conflicted.length > 0)
+			lines.push(
+				"",
+				`Review these conflicted files recorded in ${join(s.outDir, "bump.json")}: deleting a conflict marker only removes the marker, so a person must check the resolution:`,
+				...conflicted.map((file) => `  ${file}`),
+			)
+		return { message: lines.join("\n") }
 	},
 })
 
@@ -674,7 +763,7 @@ const draftDecisions = draftRound("1", "gates")
 const redraftArm = draftRound("2", "regate")
 	.withForeach(createWorkflow({ name: "redraft" }))
 	.then(approveStep("approve-2", "regate"))
-	.then(applyStep("apply-2"))
+	.then(applyStep("apply-2", "regate"))
 	.then(gateStep("regate-2", { requirePass: true }))
 	.commit()
 
@@ -683,7 +772,7 @@ const allDecidedArm = createWorkflow({ name: "all-decided-arm" })
 	.commit()
 
 const closeDecisions = createWorkflow({ name: "close-decisions" })
-	.then(applyStep("apply-drafts"))
+	.then(applyStep("apply-drafts", "gates"))
 	.then(gateStep("regate"))
 	.branch(
 		[
