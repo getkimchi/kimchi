@@ -161,6 +161,18 @@ describe("review orchestration durable state", () => {
 		await expect(readReviewOrchestrationState(outputDir)).rejects.toThrow("invalid phase, execution, or agent metadata")
 	})
 
+	it("round-trips a bounded change brief while keeping legacy state loadable", async () => {
+		const paths = reviewPanelPaths(outputDir)
+		const withBrief = { ...orchestration, changeBrief: "Source pr.md: preserve valid exports." }
+		write(paths.setupPath, setup)
+		write(paths.orchestrationPath, withBrief)
+		await expect(readReviewOrchestrationState(outputDir)).resolves.toEqual(withBrief)
+		write(paths.orchestrationPath, { ...orchestration, changeBrief: "🙂".repeat(3000) })
+		await expect(readReviewOrchestrationState(outputDir)).rejects.toThrow("invalid phase, execution, or agent metadata")
+		write(paths.orchestrationPath, orchestration)
+		await expect(readReviewOrchestrationState(outputDir)).resolves.toEqual(orchestration)
+	})
+
 	it("round-trips valid head and base follow-ups", async () => {
 		const paths = reviewPanelPaths(outputDir)
 		const withFollowUps = {
