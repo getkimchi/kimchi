@@ -24,6 +24,7 @@ import {
 } from "./git.js"
 import { assertNoConversionDrivers } from "./preflight.js"
 import { prepareProviderReview } from "./provider.js"
+import { writeLocalProviderHistory } from "./provider-history.js"
 import { sanitizeReviewDisplayText } from "./provider-url.js"
 import { resolveBranchTargetRevision, resolveTargetRevision } from "./refs.js"
 import { deleteSnapshotRef, freezeWorkingTree, inspectWorkingTree, removeStaleSnapshots } from "./snapshot.js"
@@ -447,6 +448,12 @@ export async function resolveReviewTarget(
 				throw error
 			}
 			target.scope.changeContext = changeContext
+			try {
+				await writeLocalProviderHistory(target.scope, request, options.signal)
+			} catch (error) {
+				await target.cleanup().catch(() => {})
+				throw error
+			}
 			if (target.scope.pullRequest.headMoved) {
 				options.onWarning?.(
 					`The ${request.provider === "github" ? "PR" : "MR"} moved while it was fetched; reviewing ${prepared.headSha.slice(0, 7)} instead of reported head ${prepared.metadata.headRefOid.slice(0, 7)}.`,
@@ -571,6 +578,7 @@ export async function resolveReviewTarget(
 				limitations: [...selection.limitations, ...reviewDiffLimitations(diff)],
 			}
 			const changeContext = emptyChangeContext("local")
+			scope.changeContext = changeContext
 			if (branchDiscovery) {
 				const discovered = await discoverBranchReview(
 					root,
@@ -585,12 +593,12 @@ export async function resolveReviewTarget(
 					changeContext.pullRequestUrl = discovered.match.request.url
 					changeContext.files.pr = "written"
 					if (truncated) changeContext.note = "Provider PR/MR context was truncated."
+					await writeLocalProviderHistory(scope, discovered.match.request, options.signal)
 				} else {
 					changeContext.sources = ["none"]
 					changeContext.note = discovered.note
 				}
 			} else changeContext.sources = ["none"]
-			scope.changeContext = changeContext
 			return { scope, ...(baseDisplayRef ? { baseDisplayRef } : {}), cleanup }
 		} catch (error) {
 			await snapshot.cleanup().catch(() => {})

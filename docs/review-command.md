@@ -54,7 +54,7 @@ names are stripped of control sequences. Each head is fetched into a unique priv
 its fetched SHA; a move from the metadata-reported SHA produces a warning. The
 provider target branch is refreshed whenever it supplies the implicit base. Metadata also carries the real PR/MR description into the bounded, untrusted `pr.md` context. A named branch target reuses pull-request-status discovery to find one open PR/MR on the selected remote; its head must exactly equal the pinned branch tip before its context is used. This best-effort match does not alter provider provenance, trust, or `scope.pullRequest`. Other local, range, commit, working-tree, and unmatched-branch reviews do not synthesize `pr.md` from commit messages.
 
-Local runs own and regenerate or remove `pr.md`, `comments.json`, and `intent.md` in their context directory on every run. Manifest runs leave those host-owned inputs unchanged; no ownership manifest is used.
+Local runs own and regenerate or remove `pr.md`, `comments.json`, and `intent.md` in their context directory on every run. Manifest runs leave those host-owned inputs unchanged; no ownership manifest is used. Explicit PR/MR targets and exact-head branch-discovered PR/MRs use the same host-scoped provider client for best-effort prior review threads, discussion replies, and top-level review bodies. Locally fetched history is bounded `review-comments/v1` read-only evidence with both reply-scope booleans false; failures omit it without failing the review.
 
 When the current checkout has no matching remote, resolution uses a cached bare
 clone under `~/.kimchi/review-repos/<host>/<path>.git`. `proper-lockfile`
