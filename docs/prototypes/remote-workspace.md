@@ -149,14 +149,14 @@ For the demo, a branch this repo calls `master` is **shown as `main`** (the work
 
 ### `/resume`: Local and Remote tabs
 
-`/resume` has two tabs directly under its search field, `[ Local ]  Remote`, switched with the **left and right arrows**:
+`/resume` has two tabs on its title row, immediately left of the current-folder scope: `Resume session · [ Local ]  Remote · Current folder`, switched with the **left and right arrows**:
 
 - **Local** is the normal session list, unchanged. While you have typed a search query the arrows stay with the search box (moving the cursor), so editing a query is unaffected; clear the query to switch tabs.
 - **Remote** lists the account's remote sessions grouped by workspace, with a status badge, branch and uncommitted-change counts (the same mock data as the `--remote` session browser). Up/down move through them, **Enter** starts a Remote session on that session's workspace, and Escape cancels. Typing is ignored there. With no workspace yet it shows "No remote sessions yet…" and points to the console.
 
 Prototype limit: Enter on a remote session does **not** reattach to it, because there is no real remote session to attach to. It closes `/resume` and starts a fresh session presented as that workspace (and branch), and remembers the workspace as your Remote default. A `/resume` opened outside the TUI (`kimchi --resume`) shows the tab but says to open `/resume` inside Kimchi, since it has no session to start from.
 
-The tab bar takes the row under the search field and sits in the same place in both tabs, so it does not jump when switching. The Remote tab keeps that row even though its list is not searchable (`> Search works in the Local tab`). Costs of that row: the Local list shows one fewer session on short terminals (two at 80×24), and the Remote list scrolls with the selection instead of overflowing it. Both are covered by the 80×24 tests.
+The tabs stay on the same title row when switching, so they do not jump or take a row from the search/list area. The Remote tab has no inert search row. Its list scrolls with the selection on short terminals, keeping the selected session and footer visible. Both tabs' row budgets are covered by the small-terminal tests.
 
 ### Switching environment with ctrl+e
 
