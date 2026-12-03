@@ -106,7 +106,7 @@ export class LogoHeader implements Component {
 		const versionPrefixWidth = 1 + versionStr.length + 3 // "v" + version + " · "
 		const folderMaxWidth = Math.max(4, span - versionPrefixWidth)
 
-		const infoLines = buildInfoLines(theme, { folderMaxWidth, getBranch: this.getBranch })
+		const infoLines = buildInfoLines(theme, { folderMaxWidth, maxWidth: span, getBranch: this.getBranch })
 
 		// Truncate each info line so it never exceeds the left column width.
 		const infoLinesFitted = infoLines.map((line) => {
