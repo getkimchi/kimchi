@@ -19,6 +19,8 @@ import {
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui"
+import { type EnvironmentTab, EnvironmentTabs, TAB_LABELS } from "./extensions/resume-environment-tabs.js"
+import { resumeRemoteHostFor, startRemoteSessionOnWorkspace } from "./extensions/resume-remote-start.js"
 import { getSessionRoles, type SessionRoleInfo } from "./session-visibility.js"
 
 // Pi 0.85.1 exposes the selector but not its presentation state. Keep this private
@@ -43,6 +45,7 @@ interface SessionListState extends Component {
 	handleInput(data: string): void
 }
 interface SelectorState extends Pick<SessionSelectorComponent, "children" | "render"> {
+	requestRender(): void
 	currentSessionsLoader: ConstructorParameters<typeof SessionSelectorComponent>[0]
 	allSessionsLoader: ConstructorParameters<typeof SessionSelectorComponent>[1]
 	sessionList: SessionListState
@@ -139,6 +142,65 @@ function preview(session: SessionInfo, query: string, width: number): string {
 	if (start > 0 && /[\uDC00-\uDFFF]/.test(text[start])) start--
 	const excerpt = (start ? "…" : "") + sliceByColumn(text.slice(start), 0, width * 3, true)
 	return excerpt || "(no conversation text)"
+}
+
+/** The two tabs, the active one highlighted. Lives on the title row, so it costs no extra line. */
+function renderTabBar(tabs: EnvironmentTabs, canSwitch: boolean): string {
+	const label = (tab: EnvironmentTab) =>
+		tabs.tab === tab
+			? colors.selectedText(bold(`[ ${TAB_LABELS[tab]} ]`))
+			: colors.description(`  ${TAB_LABELS[tab]}  `)
+	return `${label("local")}${label("remote")}${colors.description(canSwitch ? " ← →" : "")}`
+}
+
+const STATUS_BADGE: Record<string, string> = {
+	running: "[RUNNING]",
+	waiting: "[WAITING]",
+	disconnected: "[DISCONNECTED]",
+	completed: "[COMPLETED]",
+}
+
+/** The Remote tab body: the account's remote sessions, grouped by workspace, read-only apart from resuming. */
+function renderRemoteTab(tabs: EnvironmentTabs, width: number, canStart: boolean): string[] {
+	const sessions = tabs.remoteSessions
+	if (sessions.length === 0) {
+		return wrapTextWithAnsi(
+			colors.noMatch(
+				"No remote sessions yet. You don't have a Remote Workspace, so create one in the console, then come back here.",
+			),
+			width,
+		).map((line) => truncateToWidth(line, width))
+	}
+	const lines: string[] = []
+	let group = ""
+	for (const [index, session] of sessions.entries()) {
+		if (session.workspaceName !== group) {
+			group = session.workspaceName
+			if (lines.length) lines.push("")
+			lines.push(bold(`${group} · ${session.templateName}`))
+		}
+		const selected = index === tabs.selected
+		const meta = [
+			session.branch ?? "—",
+			session.changes === "clean"
+				? "clean"
+				: session.changes === "unknown" || !session.changes
+					? "—"
+					: `+${session.changes.added} −${session.changes.removed}`,
+		].join(" · ")
+		let row = `${selected ? "› " : "  "}${STATUS_BADGE[session.status] ?? ""} ${session.name}`
+		row = truncateToWidth(row, width)
+		if (selected) row = `\x1b[7m${colors.selectedText(bold(cell(stripTerminalSequences(row), width)))}\x1b[27m`
+		lines.push(row, colors.description(truncateToWidth(`      ${meta}`, width)))
+	}
+	lines.push(
+		"",
+		colors.description(`${tabs.selected + 1}/${sessions.length} remote sessions`),
+		canStart
+			? `${keyHint("tui.select.confirm", "start a Remote session here")} · ${keyHint("tui.select.cancel", "cancel")}`
+			: `${colors.description("Open /resume inside Kimchi to start a Remote session")} · ${keyHint("tui.select.cancel", "cancel")}`,
+	)
+	return lines.map((line) => truncateToWidth(line, width))
 }
 
 function renderSessions(
@@ -284,6 +346,7 @@ prototype.buildBaseLayout = function (content, options) {
 			return role !== undefined && role.kind !== "subagent"
 		}
 		let showInternal = true
+		const tabs = new EnvironmentTabs()
 		for (const key of ["currentSessionsLoader", "allSessionsLoader"] as const) {
 			const loader = this[key].bind(this)
 			this[key] = async (onProgress) => {
@@ -335,6 +398,30 @@ prototype.buildBaseLayout = function (content, options) {
 		}
 		const handleInput = list.handleInput.bind(list)
 		list.handleInput = (data) => {
+			if (!list.confirmingDeletePath) {
+				// Left/right switch Local and Remote. In the Local tab they stay with the search box while it has
+				// text, so editing a query is unaffected.
+				if (tabs.handleSwitchKey(data, tabs.tab === "remote" || !list.searchInput.getValue())) {
+					this.requestRender()
+					return
+				}
+				if (tabs.tab === "remote") {
+					const remoteKeys = getKeybindings()
+					if (tabs.handleRemoteNavigation(data)) {
+						this.requestRender()
+						return
+					}
+					if (remoteKeys.matches(data, "tui.select.confirm")) {
+						const session = tabs.selectedRemoteSession()
+						const host = resumeRemoteHostFor(this)
+						if (session && host) void startRemoteSessionOnWorkspace(session, host)
+						return
+					}
+					// Cancel and quit keep working; everything else is ignored, so typing never edits the hidden search.
+					if (remoteKeys.matches(data, "tui.select.cancel") || matchesKey(data, "ctrl+c")) handleInput(data)
+					return
+				}
+			}
 			if (matchesKey(data, "ctrl+e") && !list.confirmingDeletePath) {
 				const selected = list.filteredSessions[list.selectedIndex]?.session
 				showInternal = !showInternal
@@ -376,12 +463,16 @@ prototype.buildBaseLayout = function (content, options) {
 					: list.sortMode === "threaded"
 						? "Threads"
 						: "Last active"
-			const scope = this.header.scope === "current" ? "Current folder" : "All folders"
+			const scope =
+				tabs.tab === "remote" ? "Remote workspaces" : this.header.scope === "current" ? "Current folder" : "All folders"
 			const progress = this.header.loadProgress
 			const loading = this.header.loading ? ` · Loading${progress ? ` ${progress.loaded}/${progress.total}` : "…"}` : ""
 			const named = list.nameFilter === "named" ? " · Named only" : ""
 			const hints = renderHeader(width).slice(1)
-			if (!list.confirmingDeletePath && !this.header.statusMessage) {
+			if (tabs.tab === "remote") {
+				hints[0] = truncateToWidth(colors.description("← → switch between Local and Remote"), width)
+				hints[1] = ""
+			} else if (!list.confirmingDeletePath && !this.header.statusMessage) {
 				const sortHint = list.searchInput.getValue().trim()
 					? ` · ${keyHint("app.session.toggleSort", `sort: ${list.sortMode === "recent" ? "best match" : "last active"}`)}`
 					: ""
@@ -394,14 +485,19 @@ prototype.buildBaseLayout = function (content, options) {
 					width,
 				)
 			}
-			return [
-				truncateToWidth(colors.selectedText(bold(`Resume session · ${scope} · ${sort}${named}${loading}`)), width),
-				...hints,
-			]
+			const canSwitch = tabs.tab === "remote" || !list.searchInput.getValue()
+			const tabBar = renderTabBar(tabs, canSwitch)
+			const title = colors.selectedText(
+				bold(`Resume session · ${scope}${tabs.tab === "remote" ? "" : ` · ${sort}${named}${loading}`}`),
+			)
+			return [truncateToWidth(`${title}   ${tabBar}`, width), ...hints]
 		}
 		list.render = (width) => {
 			// Leave room for the 18 panel rows and up to three harness footer rows.
 			list.maxVisible = Math.max(1, Math.min(10, (process.stdout.rows || 40) - 21))
+			if (tabs.tab === "remote") {
+				return renderRemoteTab(tabs, width, resumeRemoteHostFor(this) !== undefined)
+			}
 			const hiddenCount = showInternal ? 0 : list.allSessions.filter((session) => isInternal(session)).length
 			return renderSessions(list, width, this.header.loading, hiddenCount, sessionRoles)
 		}

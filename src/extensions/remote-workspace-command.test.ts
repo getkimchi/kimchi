@@ -367,6 +367,12 @@ describe("ctrl+e environment switch", () => {
 		expect(describeRemoteStart({ workspaceName: "w", templateName: "t", branch: "master" })).not.toContain("master")
 	})
 
+	it("does not claim a folder for a branch whose project folder is unknown (a resumed remote session)", () => {
+		expect(describeRemoteStart({ workspaceName: "w", templateName: "t", branch: "fix/x" })).toBe(
+			"Remote Workspace session started in w on branch fix/x. (Prototype: no VM was created.)",
+		)
+	})
+
 	it("never doubles a full stop: the home-folder reason already ends in one", () => {
 		for (const homeReason of ["not-git", "no-origin", "setting", undefined] as const) {
 			const text = describeRemoteStart({ workspaceName: "w", templateName: "t", startsInHome: true, homeReason })

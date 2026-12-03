@@ -155,6 +155,7 @@ import {
 	readRemoteWorkspaceBrowserRequested,
 } from "./extensions/remote-workspace-prototype-context.js"
 import requestTimingExtension from "./extensions/request-timing.js"
+import { applyResumeRemotePatch } from "./extensions/resume-remote-start.js"
 import reviewWriteGuardExtension from "./extensions/review-write-guard.js"
 import sessionMemoryStatsExtension from "./extensions/session-memory-stats.js"
 import sessionMetadataExtension from "./extensions/session-metadata/index.js"
@@ -254,6 +255,8 @@ applyInteractiveErrorSurfacePatch()
 applyRemoteSettingsPatch()
 // Keeps the cloud in the terminal window title while remote, across upstream's own title repaints.
 applyRemoteWindowTitlePatch()
+// /resume Remote tab: lets the selector start a new session presented as a remote workspace.
+applyResumeRemotePatch()
 // Carve AssistantMessageComponent's rendering for refused turns: print the
 // notice as warning-colored plain text instead of markdown. Must run before any
 // component instance is constructed.

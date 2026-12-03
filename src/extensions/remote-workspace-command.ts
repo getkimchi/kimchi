@@ -115,7 +115,12 @@ export function describeRemoteStart(target: RemoteWorkspacePresentation): string
 	let where = ""
 	if (target.branch) {
 		const branch = displayBranch(target.branch)
-		where = target.worktree ? ` on branch ${branch} in a new worktree (${folder})` : ` on branch ${branch} in ${folder}`
+		// Without a known project folder (a resumed remote session) the folder is not claimed.
+		if (!target.repoFolder) where = ` on branch ${branch}`
+		else
+			where = target.worktree
+				? ` on branch ${branch} in a new worktree (${folder})`
+				: ` on branch ${branch} in ${folder}`
 	} else if (target.repoFolder) where = ` in ${folder}`
 	return `${head}${where}. ${prototype}`
 }

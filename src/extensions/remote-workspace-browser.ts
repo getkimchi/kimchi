@@ -5,61 +5,15 @@ import {
 	setRemoteWorkspacePresentation,
 } from "./remote-workspace-prototype-context.js"
 import { pinWorkspace } from "./remote-workspace-prototype-preferences.js"
+import { MOCK_REMOTE_SESSIONS, type MockRemoteSession } from "./remote-workspace-prototype-sessions.js"
 
 export interface WorkspaceBrowserTheme {
 	fg(color: string, text: string): string
 	bold(text: string): string
 }
 
-/** Experimental metadata. Production must collect branch/diff per worktree on refresh. */
-interface WorkspaceSession extends RemoteWorkspacePresentation {
-	name: string
-	status: "running" | "waiting" | "disconnected" | "completed"
-	branch?: string
-	changes?: { added: number; removed: number } | "clean" | "unknown"
-}
-
-const SESSIONS: WorkspaceSession[] = [
-	{
-		workspaceName: "storefront-redesign",
-		templateName: "team-frontend",
-		name: "Fix flaky checkout tests",
-		status: "running",
-		branch: "fix/checkout-tests",
-		changes: { added: 187, removed: 32 },
-	},
-	{
-		workspaceName: "storefront-redesign",
-		templateName: "team-frontend",
-		name: "Investigate bundle size",
-		status: "waiting",
-		branch: "main",
-		changes: "clean",
-	},
-	{
-		workspaceName: "storefront-redesign",
-		templateName: "team-frontend",
-		name: "Read dependency audit",
-		status: "completed",
-		changes: "unknown",
-	},
-	{
-		workspaceName: "billing-webhooks",
-		templateName: "team-backend",
-		name: "Retry webhook delivery",
-		status: "disconnected",
-		branch: "fix/webhook-retry",
-		changes: { added: 42, removed: 18 },
-	},
-	{
-		workspaceName: "billing-webhooks",
-		templateName: "team-backend",
-		name: "Explore billing schema",
-		status: "running",
-		branch: "main",
-		changes: "clean",
-	},
-]
+type WorkspaceSession = MockRemoteSession
+const SESSIONS = MOCK_REMOTE_SESSIONS
 
 export class RemoteWorkspaceBrowser implements Component {
 	private tab = 0
