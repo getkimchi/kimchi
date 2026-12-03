@@ -236,14 +236,11 @@ function renderSessions(
 	loading: boolean,
 	hiddenCount: number,
 	sessionRoles: WeakMap<SessionInfo, SessionRoleInfo>,
-	tabBar: string,
 ): string[] {
 	const query = list.searchInput.getValue()
 	const { pattern, error } = searchPattern(query)
 	const lines = [
 		...list.searchInput.render(width),
-		// Directly under the search field, and in the same place in both tabs.
-		tabBar,
 		colors.description('Search names, messages, folders or IDs · "phrase" exact · re:regex'),
 	]
 	if (loading) {
@@ -515,29 +512,23 @@ prototype.buildBaseLayout = function (content, options) {
 					width,
 				)
 			}
+			const tabBar = renderTabBar(tabs, tabs.tab === "remote" || !list.searchInput.getValue())
+			// Tabs sit at the left of the current-folder scope, not in a row of their own below the search field.
 			const title = colors.selectedText(
-				bold(`Resume session · ${scope}${tabs.tab === "remote" ? "" : ` · ${sort}${named}${loading}`}`),
+				bold(`Resume session · ${tabBar} · ${scope}${tabs.tab === "remote" ? "" : ` · ${sort}${named}${loading}`}`),
 			)
 			return [truncateToWidth(title, width), ...hints]
 		}
 		list.render = (width) => {
-			// Leave room for the 19 panel rows (the tab bar is one of them) and up to three harness footer rows.
-			list.maxVisible = Math.max(1, Math.min(10, (process.stdout.rows || 40) - 22))
-			const tabBar = renderTabBar(tabs, tabs.tab === "remote" || !list.searchInput.getValue())
-			// Rows left for the Remote body: 3 harness footer rows, then the panel's own border, title, two hint rows,
-			// the search row, the tab bar and the closing border.
-			const remoteRoom = Math.max(5, (process.stdout.rows || 40) - 3 - 7)
+			// Leave room for the 18 panel rows and up to three harness footer rows.
+			list.maxVisible = Math.max(1, Math.min(10, (process.stdout.rows || 40) - 21))
+			// Rows left for the Remote body: harness footer, border, title, two hint rows, closing border.
+			const remoteRoom = Math.max(5, (process.stdout.rows || 40) - 3 - 5)
 			if (tabs.tab === "remote") {
-				// The search box belongs to the Local list; keep its row so the tabs stay where they are.
-				const inert = colors.description("> Search works in the Local tab")
-				return [
-					inert,
-					tabBar,
-					...renderRemoteTab(tabs, width, resumeRemoteHostFor(this) !== undefined, remoteRoom),
-				].map((line) => truncateToWidth(line, width))
+				return renderRemoteTab(tabs, width, resumeRemoteHostFor(this) !== undefined, remoteRoom)
 			}
 			const hiddenCount = showInternal ? 0 : list.allSessions.filter((session) => isInternal(session)).length
-			return renderSessions(list, width, this.header.loading, hiddenCount, sessionRoles, tabBar)
+			return renderSessions(list, width, this.header.loading, hiddenCount, sessionRoles)
 		}
 	}
 	buildBaseLayout.call(this, content, options)

@@ -330,7 +330,7 @@ describe("resume explorer using the upstream selector", () => {
 		const parent = session("parent", { modified: new Date("2026-01-01T08:00:00Z") })
 		const { component } = await picker([child, parent], { currentPath: child.path })
 		const tree = text(component)
-		expect(tree).toContain("Resume session · Current folder · Threads")
+		expect(tree).toContain("Resume session · [ Local ]  Remote   ← → · Current folder · Threads")
 		expect(tree).toContain("[current] Session child")
 		expect(tree.indexOf("Session parent")).toBeLessThan(tree.indexOf("Session child"))
 		component.handleInput("\x1b[B")
@@ -495,9 +495,8 @@ describe("resume explorer using the upstream selector", () => {
 			const rendered = text(component, 80)
 			expect(rendered).toContain("Search names")
 			expect(rendered).toContain("[ Local ]")
-			// The tab bar takes one of the 21 rows, so two sessions fit and a page is two sessions.
-			expect(rendered).toContain("Session:       2")
-			expect(rendered).toContain("3/20 sessions")
+			expect(rendered).toContain("Session:       3")
+			expect(rendered).toContain("4/20 sessions")
 		} finally {
 			process.stdout.rows = rows
 		}
@@ -576,18 +575,16 @@ describe("resume explorer using the upstream selector", () => {
 		})
 		afterEach(() => restore())
 
-		it("puts the tabs directly under the search field, Local active", async () => {
+		it("puts the tabs on the title row, immediately left of Current folder", async () => {
 			const { component } = await picker([session("a")])
 			const rows = text(component).split("\n")
+			const title = rows.find((row) => row.includes("Resume session")) ?? ""
+			expect(title).toContain("[ Local ]")
+			expect(title).toContain("Remote")
+			expect(title).not.toContain("[ Remote ]")
+			expect(title.indexOf("[ Local ]")).toBeLessThan(title.indexOf("Current folder"))
 			const searchAt = rows.findIndex((row) => row.startsWith(">"))
-			expect(searchAt).toBeGreaterThan(0)
-			const tabs = rows[searchAt + 1] ?? ""
-			expect(tabs).toContain("[ Local ]")
-			expect(tabs).toContain("Remote")
-			expect(tabs).not.toContain("[ Remote ]")
-			// not on the title row any more
-			expect(rows[1]).toContain("Resume session")
-			expect(rows[1]).not.toContain("[ Local ]")
+			expect(rows[searchAt + 1]).toContain("Search names, messages")
 		})
 
 		it("keeps the tab bar on the same row in both tabs, so it does not jump when switching", async () => {
@@ -613,6 +610,7 @@ describe("resume explorer using the upstream selector", () => {
 			expect(out).toContain("[RUNNING]")
 			expect(out).toContain("billing-webhooks · team-backend")
 			expect(out).not.toContain("Session a")
+			expect(out).not.toContain("Search works in the Local tab")
 		})
 
 		it("left switches back to Local and its sessions", async () => {
@@ -700,7 +698,7 @@ describe("resume explorer using the upstream selector", () => {
 
 		it("scrolls the Remote list with the selection when the terminal is short, never losing the selected row", async () => {
 			const rows = process.stdout.rows
-			process.stdout.rows = 24
+			process.stdout.rows = 18
 			try {
 				const { component } = await picker([session("a")])
 				component.handleInput(RIGHT)
@@ -711,7 +709,7 @@ describe("resume explorer using the upstream selector", () => {
 					expect(out).toMatch(/›\s+\[(RUNNING|WAITING|COMPLETED|DISCONNECTED)\]/)
 					expect(out).toContain("remote sessions")
 					expect(out).toContain("cancel")
-					expect(component.render(80).length).toBeLessThanOrEqual(21)
+					expect(component.render(80).length).toBeLessThanOrEqual(15)
 					for (const name of [
 						"Fix flaky checkout tests",
 						"Investigate bundle size",
