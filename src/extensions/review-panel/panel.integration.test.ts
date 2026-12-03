@@ -1077,6 +1077,69 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		})
 	})
 
+	it("cancels an active follow-up when reserve interrupts its setup replay", async () => {
+		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
+		const eventsPath = join(sandbox, "reserve-follow-up-setup-events")
+		const command = `node -e "require('fs').appendFileSync(${javascriptString(eventsPath)}, process.cwd() + '\\n'); if (process.cwd().includes('follow-up-1')) setTimeout(() => {}, 10000)"`
+		const controller = new AbortController()
+		let followUpRequested = false
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return { toolCalls: [{ name: "bash", arguments: { command } }] }
+			if (call.turn === 2)
+				return {
+					toolCalls: [{ name: "start_lenses", arguments: { notes: [], setup: { recipe: [{ command }] } } }],
+				}
+			return nextOrchestratorStep(call, {
+				beforeFinal: () => {
+					if (followUpRequested) return undefined
+					followUpRequested = true
+					return {
+						toolCalls: [
+							{
+								name: "start_follow_up",
+								arguments: { prompt: "FOLLOW_UP_TEST 1\nVerify setup cancellation.", revision: "head" },
+							},
+						],
+					}
+				},
+			})
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		const running = runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				concurrency: 1,
+				signal: controller.signal,
+			}),
+		)
+		let replayObserved = false
+		const abortBy = Date.now() + 10_000
+		while (!replayObserved && Date.now() < abortBy) {
+			replayObserved =
+				existsSync(eventsPath) &&
+				readFileSync(eventsPath, "utf8")
+					.split("\n")
+					.some((line) => line.includes("follow-up-1"))
+			if (!replayObserved) await waitForDelay(20)
+		}
+		controller.abort(new Error("Exercise follow-up setup reserve."))
+		await running
+
+		expect(replayObserved).toBe(true)
+		const followUp = (await readReviewOrchestrationState(outputDir))?.followUps.find(
+			(entry) => entry.id === "follow-up-1",
+		)
+		expect(followUp).toMatchObject({
+			status: "cancelled",
+			error: "The reconciliation reserve began before this follow-up launched.",
+		})
+		expect(requests.some((request) => request.agent === "follow-up-1")).toBe(false)
+		expect(
+			(await readReviewSetupState(outputDir))?.worktrees.find((entry) => entry.worktree === "follow-up-1"),
+		).toMatchObject({ status: "failed", reason: "Review setup was aborted." })
+	})
+
 	it("preserves recipe outcomes across crash wrap-up and prepares a new follow-up before launch", async () => {
 		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
 		let resume = false
