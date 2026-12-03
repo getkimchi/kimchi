@@ -23,7 +23,9 @@ jobs:
     # Pinned: ubuntu-latest is rolling to 26.04 (github/runner-images), and the
     # pinned Playwright 1.59.1 only supports up to 24.04. Unpin on Playwright >= 1.61.
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # Passing runs take 8-10 minutes because the unit suite is not sharded here.
+    # A 10-minute limit often cancelled the first attempt of a release.
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v4
