@@ -38,22 +38,22 @@
 
 	<fieldset id="location">
 		<legend>Start new sessions</legend>
-		<label class="opt"><input type="radio" name="startLocation" value="ask"><span>Not chosen yet</span><small>Kimchi asks where to start: Local or Remote.</small></label>
-		<label class="opt"><input type="radio" name="startLocation" value="local"><span>On this computer</span><small>Local is my default. Starts straight away.</small></label>
-		<label class="opt"><input type="radio" name="startLocation" value="remote"><span>In a Remote Workspace</span><small>Remote is my default. Starts in my remembered workspace, or asks which one.</small></label>
+		<label class="opt"><input type="radio" name="startLocation" value="ask"><span>Not chosen yet</span><small>Asks: Local or Remote?</small></label>
+		<label class="opt"><input type="radio" name="startLocation" value="local"><span>On this computer</span><small>Starts locally, no question.</small></label>
+		<label class="opt"><input type="radio" name="startLocation" value="remote"><span>In a Remote Workspace</span><small>Starts in the remembered workspace.</small></label>
 	</fieldset>
 
 	<fieldset id="account">
 		<legend>Who is using Kimchi</legend>
-		<label class="opt"><input type="radio" name="accountWorkspaces" value="one"><span>One workspace</span><small>The expected case. Choosing Remote just uses it: no chooser anywhere, then Kimchi asks which branch to start from. Also what "back from creating one in the console" looks like.</small></label>
-		<label class="opt"><input type="radio" name="accountWorkspaces" value="none"><span>No workspace yet</span><small>Choosing Remote says "you don't have a workspace yet" and offers to open the console's workspaces page (it asks first).</small></label>
-		<label class="opt"><input type="radio" name="accountWorkspaces" value="many"><span>Several workspaces</span><small>The only case where Kimchi asks which workspace to use, and where /settings shows a default-workspace row.</small></label>
+		<label class="opt"><input type="radio" name="accountWorkspaces" value="one"><span>One workspace</span><small>Used automatically, no chooser.</small></label>
+		<label class="opt"><input type="radio" name="accountWorkspaces" value="none"><span>No workspace yet</span><small>Sends them to the console to create one.</small></label>
+		<label class="opt"><input type="radio" name="accountWorkspaces" value="many"><span>Several workspaces</span><small>Asks which one to use.</small></label>
 	</fieldset>
 
 	<fieldset id="folder">
 		<legend>Current folder</legend>
-		<label class="opt"><input type="radio" name="folder" value="git"><span>Git folder</span><small>With an origin remote. Remote starts from that repo, and Kimchi asks which branch.</small></label>
-		<label class="opt"><input type="radio" name="folder" value="not-git"><span>Not a git folder</span><small>Nothing is copied. Kimchi says so and starts in the workspace's home folder.</small></label>
+		<label class="opt"><input type="radio" name="folder" value="git"><span>Git folder</span><small>Clones the repo, asks which branch.</small></label>
+		<label class="opt"><input type="radio" name="folder" value="not-git"><span>Not a git folder</span><small>Nothing copied, starts in the home folder.</small></label>
 	</fieldset>
 
 	<fieldset>
