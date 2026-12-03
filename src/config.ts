@@ -1422,6 +1422,11 @@ function clearConflictFallback(path: string, config: PrReportingConsent): void {
 	conflictFallbacks.delete(conflictKey(path, config))
 }
 
+/** Error text safe for logs: JSON parse messages can quote a window of the key-bearing config. */
+export function configErrorMessage(error: unknown): string {
+	return error instanceof SyntaxError ? "malformed JSON" : error instanceof Error ? error.message : String(error)
+}
+
 /** Read the user choice and its synchronization metadata without altering either. */
 export function readPrReportingPreferences(configPath?: string): PrReportingPreferences {
 	const path = configPath ?? KIMCHI_CONFIG_PATH
@@ -1429,9 +1434,7 @@ export function readPrReportingPreferences(configPath?: string): PrReportingPref
 	try {
 		raw = readJson(path)
 	} catch (error) {
-		console.error(
-			`kimchi: could not read PR reporting consent from ${path}: ${error instanceof Error ? error.message : String(error)}`,
-		)
+		console.error(`kimchi: could not read PR reporting consent from ${path}: ${configErrorMessage(error)}`)
 		return { consent: undefined, sync: undefined, invalidSync: true }
 	}
 	if (!isConsent(raw.prReporting) && raw.prReporting !== undefined) {
@@ -1651,7 +1654,7 @@ export function writePrReportingConflict(
 			sync: readPrReportingPreferences(path).sync,
 		})
 		console.error(
-			`kimchi: could not persist a PR-reporting conflict; blocking uploads for this config path: ${error instanceof Error ? error.message : String(error)}`,
+			`kimchi: could not persist a PR-reporting conflict; blocking uploads for this config path: ${configErrorMessage(error)}`,
 		)
 	}
 }

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Collection, Row } from "@getkimchi/kimchi-bridge/ledger"
 import { readWorkHead } from "@getkimchi/kimchi-bridge/ledger"
+import { storedPullRequests } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { saveWorkSummary } from "../__mocks__/work-summary.js"
 import { buildWorkBrowser, readWorkBrowser, type SavedWork } from "./browser.js"
@@ -161,6 +162,12 @@ describe("work browser rows", () => {
 		const browser = await readWorkBrowser(agentDir, { workId: current, lines: [] }, NOW)
 		expect(browser.rows.map((row) => row.workId)).toEqual([current, recent])
 		expect(fs.readFileSync(join(agentDir, "work", recent, "work.json"), "utf8")).toBe("legacy bytes")
+	})
+
+	it("documents why pre-reduction browsers cannot read a reduced head", () => {
+		// The old browser validates the legacy array with this helper. A reduced head
+		// stores null there, so the old reader shows no PR instead of failing closed.
+		expect(storedPullRequests(null)).toEqual([])
 	})
 
 	it("labels a reduced projection instead of presenting its PR subset as complete", async () => {

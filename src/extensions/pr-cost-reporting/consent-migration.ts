@@ -5,6 +5,7 @@ import {
 } from "@getkimchi/kimchi-bridge/reconcile"
 import {
 	adoptPrReportingConsent,
+	configErrorMessage,
 	initializePrReportingConsent,
 	type PrReportingConsent,
 	type PrReportingSync,
@@ -29,6 +30,17 @@ export interface ConsentDecision {
 }
 
 export type ConsentMigrationOutcome = "synchronized" | "unchanged" | "blocked" | "conflict" | "error"
+
+/** Apply a config choice unless the legacy revision advanced, which makes its provenance ambiguous. */
+function applyConfigDecision(
+	config: PrReportingConsent,
+	sync: PrReportingSync,
+	legacy: ReportingConsentSnapshot,
+): ConsentDecision {
+	return legacy.legacyVersion > (sync.legacyVersion ?? -1)
+		? { action: "conflict", choice: config }
+		: { action: "apply-config", choice: config }
+}
 
 /** Classify which side changed without inferring a winner from ambiguous provenance. */
 export function decidePrReportingSync(input: {
@@ -58,7 +70,7 @@ export function decidePrReportingSync(input: {
 		if (config !== sync.config) {
 			if (legacy.choice === config) return { action: "synchronize", choice: config }
 			return legacy.choice === sync.legacy
-				? { action: "apply-config", choice: config }
+				? applyConfigDecision(config, sync, legacy)
 				: { action: "conflict", choice: config }
 		}
 		if (legacy.choice === config) return { action: "synchronize", choice: config }
@@ -70,9 +82,7 @@ export function decidePrReportingSync(input: {
 		if (legacy.choice === sync.legacy) {
 			// state.version also advances for routine queue writes, so an advanced version with the
 			// recorded value is ambiguous: it may hide an interleaved consent round-trip. Fail closed.
-			return legacy.legacyVersion > sync.legacyVersion
-				? { action: "conflict", choice: config }
-				: { action: "apply-config", choice: config }
+			return applyConfigDecision(config, sync, legacy)
 		}
 		if (legacy.legacyVersion > sync.legacyVersion) {
 			return { action: "adopt-legacy", choice: legacy.choice, expectedConfig: sync.config }
@@ -80,7 +90,9 @@ export function decidePrReportingSync(input: {
 		return { action: "conflict", choice: config }
 	}
 	if (config === legacy.choice) return { action: "synchronize", choice: config }
-	if (config !== sync.config && legacy.choice === sync.legacy) return { action: "apply-config", choice: config }
+	if (config !== sync.config && legacy.choice === sync.legacy) {
+		return applyConfigDecision(config, sync, legacy)
+	}
 	if (config === sync.config && legacy.choice !== sync.legacy && legacy.legacyVersion > (sync.legacyVersion ?? -1)) {
 		return { action: "adopt-legacy", choice: legacy.choice, expectedConfig: sync.config }
 	}
@@ -157,9 +169,7 @@ export async function reconcilePrReportingConsent(
 		console.error("kimchi: legacy reporting version moved backward during reconciliation")
 		return "error"
 	} catch (error) {
-		console.error(
-			`kimchi: could not reconcile PR reporting consent: ${error instanceof Error ? error.message : String(error)}`,
-		)
+		console.error(`kimchi: could not reconcile PR reporting consent: ${configErrorMessage(error)}`)
 		return "error"
 	}
 }
@@ -174,9 +184,7 @@ export async function choosePrReportingConsent(
 	try {
 		before = await readReportingConsentSnapshot(agentDir)
 	} catch (error) {
-		console.error(
-			`kimchi: could not read legacy reporting consent before a command: ${error instanceof Error ? error.message : String(error)}`,
-		)
+		console.error(`kimchi: could not read legacy reporting consent before a command: ${configErrorMessage(error)}`)
 	}
 	try {
 		writePrReportingConsent(choice, configPath, before)
@@ -187,9 +195,7 @@ export async function choosePrReportingConsent(
 		await applyPrReportingChoice(agentDir, choice, configPath, before.legacyVersion)
 		return "synchronized"
 	} catch (error) {
-		console.error(
-			`kimchi: could not apply PR reporting choice: ${error instanceof Error ? error.message : String(error)}`,
-		)
+		console.error(`kimchi: could not apply PR reporting choice: ${configErrorMessage(error)}`)
 		return "error"
 	}
 }

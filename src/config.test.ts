@@ -43,6 +43,7 @@ import {
 	writeGitToken,
 	writeHideTips,
 	writeLanguage,
+	writePrReportingConflict,
 	writePrReportingConsent,
 	writeSessionModeWizardSeenAt,
 	writeStudioOnboardingSeenAt,
@@ -2156,6 +2157,17 @@ describe("PR reporting consent", () => {
 		const error = vi.spyOn(console, "error").mockImplementation(() => {})
 		expect(readPrReportingConsent(configPath)).toBe("off")
 		expect(error).toHaveBeenCalledOnce()
+	})
+
+	it("does not log API-key fragments from malformed config", () => {
+		writeFileSync(configPath, '{"apiKey":"sk-secret-12345","x":}')
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		expect(readPrReportingConsent(configPath)).toBe("off")
+		writePrReportingConflict("off", null, configPath)
+		const output = error.mock.calls.flat().join("\n")
+		expect(output).toContain("malformed JSON")
+		expect(output).not.toContain("sk-secret-12345")
+		expect(output).not.toContain("2345")
 	})
 
 	it("fails toward off and logs when the stored value is invalid", () => {

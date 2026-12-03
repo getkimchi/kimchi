@@ -155,6 +155,26 @@ describe("revisioned consent decisions", () => {
 		).toBe("conflict")
 	})
 
+	it("fails closed when a newer config choice meets an advanced legacy revision", () => {
+		const input = {
+			config: "follow-telemetry" as PrReportingConsent,
+			sync: sync("pending", "on", "off", 2),
+			invalidSync: false,
+		}
+		expect(decidePrReportingSync({ ...input, legacy: { choice: "off", legacyVersion: 2 } }).action).toBe("apply-config")
+		expect(decidePrReportingSync({ ...input, legacy: { choice: "off", legacyVersion: 5 } }).action).toBe("conflict")
+	})
+
+	it("fails closed when a synchronized record's config was superseded and legacy advanced", () => {
+		const input = {
+			config: "follow-telemetry" as PrReportingConsent,
+			sync: sync("synchronized", "on", "off", 2),
+			invalidSync: false,
+		}
+		expect(decidePrReportingSync({ ...input, legacy: { choice: "off", legacyVersion: 2 } }).action).toBe("apply-config")
+		expect(decidePrReportingSync({ ...input, legacy: { choice: "off", legacyVersion: 5 } }).action).toBe("conflict")
+	})
+
 	it("does not apply an older pending intent after both sides changed differently", () => {
 		expect(
 			decidePrReportingSync({
@@ -184,6 +204,16 @@ describe("real queue and config reconciliation", () => {
 			config: "on",
 			legacy: "off",
 		})
+	})
+
+	it("does not log API-key fragments from a malformed config", async () => {
+		writeFileSync(configPath, '{"apiKey":"sk-secret-12345","x":}')
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		await expect(choosePrReportingConsent(agentDir, "on", configPath)).resolves.toBe("error")
+		const output = error.mock.calls.flat().join("\n")
+		expect(output).toContain("malformed JSON")
+		expect(output).not.toContain("sk-secret-12345")
+		expect(output).not.toContain("2345")
 	})
 
 	it("preserves malformed config during startup reconciliation and explicit commands", async () => {
