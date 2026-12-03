@@ -204,8 +204,8 @@ export function createQuestionForm(
 				if (q?.type === "multi") {
 					const checked = toggled.has(i)
 					const box = checked ? "[x]" : "[ ]"
-					const prefix = selected ? theme.fg("accent", "> ") : "  "
-					const color = selected ? "accent" : "text"
+					const prefix = selected ? theme.fg("text", "> ") : "  "
+					const color = "text"
 					if (isOther) {
 						const labelText = customText ?? opt.label
 						const suffix = state.inputMode && q.id === state.inputQuestionId ? " ✎" : customText ? " ✎" : ""
@@ -214,10 +214,10 @@ export function createQuestionForm(
 						add(`${prefix}${theme.fg(color, `${box} ${i + 1}. ${opt.label}`)}`)
 					}
 				} else {
-					const prefix = selected ? theme.fg("accent", "> ") : "  "
-					const color = selected ? "accent" : "text"
+					const prefix = selected ? theme.fg("text", "> ") : "  "
+					const color = "text"
 					if (isOther && state.inputMode) {
-						add(`${prefix}${theme.fg("accent", `${i + 1}. ${opt.label} ✎`)}`)
+						add(`${prefix}${theme.fg(color, `${i + 1}. ${opt.label} ✎`)}`)
 					} else {
 						add(`${prefix}${theme.fg(color, `${i + 1}. ${opt.label}`)}`)
 					}
