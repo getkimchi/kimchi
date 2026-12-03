@@ -566,6 +566,24 @@ class NightChecks(unittest.TestCase):
             self.assertIn("history rewrite", str(ctx.exception))
             self.assertNotIn("too shallow", str(ctx.exception))
 
+    def test_git_is_current_git_log_fails(self):
+        """A failing git log raises RatchetError with git's own error text."""
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(_ratchet.RatchetError) as ctx:
+                _ratchet.git_is_current(tmp, "tools/perf/budgets.json")
+            self.assertIn("git log exited", str(ctx.exception))
+            self.assertIn("not a git repository", str(ctx.exception))
+            self.assertNotIn("is the file tracked", str(ctx.exception))
+
+    def test_git_is_current_untracked_file(self):
+        """git log with no commit for the file raises RatchetError naming the file."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, _sha_a, _sha_c = _setup_git_repo(tmp)
+            with self.assertRaises(_ratchet.RatchetError) as ctx:
+                _ratchet.git_is_current(repo, "tools/perf/missing.json")
+            self.assertIn("'tools/perf/missing.json'", str(ctx.exception))
+            self.assertIn("is the file tracked", str(ctx.exception))
+
 
     # --- Check 2a: rep completeness ---
 

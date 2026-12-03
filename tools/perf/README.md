@@ -164,8 +164,8 @@ a `perf-gate-runs` artifact with `session.jsonl`, `resume.jsonl` and
 `idle.jsonl`. The ratchet reads these artifacts.
 
 `perf-ratchet.yml` runs Mondays at 06:17 UTC. It reads the scheduled
-master runs created in the exact 7 days before it starts (a full UTC
-timestamp, not midnight, so an eighth night cannot slip in). When a
+master runs created in the exact 7 days before it starts. The window
+uses a full UTC timestamp, not midnight. When a
 budget can drop, it opens or updates the PR `perf/budget-ratchet` with
 label `perf-ratchet`. When the week is skipped or nothing can drop, it
 closes an open ratchet PR from an earlier week, deletes its branch and
@@ -190,10 +190,13 @@ and wait for a new green run. The PR body says the same.
 The PR title and the history line name the ISO week of the day before
 the run. For the Monday run, that is the week the nights come from.
 
-GitHub can start a scheduled run late. A night that has not finished
-when the Monday job starts has no artifact yet. It counts as invalid,
-and it is outside the next week's window too. With 5 of 7 nights
-needed, one late night alone does not skip the week.
+GitHub can start a scheduled run late. A night that started but has
+not finished when the Monday job starts has no artifact yet. It counts
+as invalid, and it is outside the next week's window too. With 5 of 7
+nights needed, one late night alone does not skip the week. A night
+that starts after the Monday job, more than about 3.5 hours late, is
+not in this week's window. It is in the next week's window, so that
+week reads 8 nights.
 
 The rule:
 

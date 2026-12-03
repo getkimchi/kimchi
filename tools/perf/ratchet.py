@@ -368,6 +368,8 @@ def git_is_current(
         capture_output=True,
         encoding="utf-8",
     )
+    if result.returncode != 0:
+        raise RatchetError(f"git log exited {result.returncode} in {repo_root!r}: {result.stderr.strip()}")
     budgets_sha = result.stdout.strip()
     if not budgets_sha:
         raise RatchetError(
