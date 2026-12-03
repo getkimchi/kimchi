@@ -3,6 +3,7 @@ import { visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
 	clearRemoteWorkspacePresentation,
+	setEnvironmentSwitchOpen,
 	setRemoteWorkspacePresentation,
 } from "../extensions/remote-workspace-prototype-context.js"
 
@@ -88,11 +89,11 @@ describe("LogoHeader", () => {
 
 		// Contains right column content
 		const rightText = lines.slice(1, -1).map(stripAnsi).join(" ")
-		expect(rightText).toContain("Remote Workspaces:")
-		expect(rightText).toContain("isolated cloud workspaces")
-		expect(rightText).toContain("close your laptop")
+		expect(rightText).toContain("Kimchi special:")
+		expect(rightText).toContain("secure, isolated remote workspace")
+		expect(rightText).toContain("laptop is closed")
+		expect(rightText).toContain("ctrl+e")
 		expect(rightText).toContain("/remote")
-		expect(rightText).toContain("team template")
 		expect(rightText).toContain("network access")
 
 		// Contains a horizontal rule in the right column
@@ -108,6 +109,29 @@ describe("LogoHeader", () => {
 		}
 	})
 
+	it("offers ctrl+e only while the environment can still be switched", () => {
+		const theme = createMockTheme()
+		const text = (): string => new LogoHeader(theme).render(140).slice(1, -1).map(stripAnsi).join(" ")
+		setEnvironmentSwitchOpen(true)
+		expect(text()).toContain("Press ctrl+e to switch this session to Remote")
+		setEnvironmentSwitchOpen(false)
+		expect(text()).not.toContain("ctrl+e")
+		expect(text()).toContain("Type /remote to start a Remote session")
+		setEnvironmentSwitchOpen(true)
+	})
+
+	it("offers the way back to local from a remote header", () => {
+		const theme = createMockTheme()
+		setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+		setEnvironmentSwitchOpen(true)
+		const open = new LogoHeader(theme).render(140).slice(1, -1).map(stripAnsi).join(" ")
+		expect(open).toContain("Press ctrl+e to switch back to local")
+		setEnvironmentSwitchOpen(false)
+		const closed = new LogoHeader(theme).render(140).slice(1, -1).map(stripAnsi).join(" ")
+		expect(closed).not.toContain("ctrl+e")
+		setEnvironmentSwitchOpen(true)
+	})
+
 	it("wraps right column text at width 60", () => {
 		const theme = createMockTheme()
 		const header = new LogoHeader(theme)
@@ -121,9 +145,9 @@ describe("LogoHeader", () => {
 		expect(lines.length).toBeGreaterThan(8)
 
 		const rightText = lines.slice(1, -1).map(stripAnsi).join(" ")
-		expect(rightText).toContain("Remote")
-		expect(rightText).toContain("Workspaces")
-		expect(rightText).toContain("template")
+		expect(rightText).toContain("Kimchi")
+		expect(rightText).toContain("special")
+		expect(rightText).toContain("ctrl+e")
 
 		for (const line of lines) {
 			expect(visibleWidth(line)).toBeLessThanOrEqual(60)
@@ -141,9 +165,9 @@ describe("LogoHeader", () => {
 
 		// Right column content wraps aggressively but remains present.
 		const rightChars = stripAnsi(lines.slice(1, -1).join(""))
-		expect(rightChars).toMatch(/R/i)
+		expect(rightChars).toMatch(/K/i)
 		expect(rightChars).toMatch(/w\s*o\s*r\s*k/i)
-		expect(rightChars).toMatch(/t\s*e\s*a\s*m/i)
+		expect(rightChars).toMatch(/c\s*t\s*r\s*l/i)
 		const contentRows = lines.slice(1, -1)
 		const rowsWithRightContent = contentRows.filter((l) => {
 			const stripped = stripAnsi(l)
@@ -176,14 +200,14 @@ describe("LogoHeader", () => {
 		const lines = header.render(120)
 		const rightText = lines.slice(1, -1).map(stripAnsi).join(" ")
 
-		expect(rightText).toContain("Remote Workspaces:")
-		expect(rightText).toContain("isolated cloud workspaces")
+		expect(rightText).toContain("Kimchi special:")
+		expect(rightText).toContain("isolated remote workspace")
 		expect(rightText).toContain("You are using the Community tier")
 		expect(rightText).toContain("bring your own")
 		expect(rightText).toContain("inference to the harness")
 		expect(rightText).toContain("upgrade")
 		expect(rightText).toContain("to Coder.")
-		expect(rightText).not.toContain("Use a team template")
+		expect(rightText).not.toContain("Press ctrl+e")
 	})
 
 	it("shows only the remote workspace label and path below the logo with usage tips on the right", () => {

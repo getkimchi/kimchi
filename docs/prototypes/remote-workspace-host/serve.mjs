@@ -91,13 +91,14 @@ writePreferences({ startLocation: "ask" })
 // ---- mock account: does this user already have a Remote Workspace? (read by kimchi via KIMCHI_REMOTE_PROTOTYPE_ACCOUNT) ----
 function readAccount() {
 	try {
-		return { workspaces: JSON.parse(readFileSync(accountFile, "utf8")).workspaces === "none" ? "none" : "some" }
+		const value = JSON.parse(readFileSync(accountFile, "utf8")).workspaces
+		return { workspaces: value === "none" || value === "created" ? value : "some" }
 	} catch {
 		return { workspaces: "some" }
 	}
 }
 function writeAccount(next) {
-	const clean = { workspaces: next?.workspaces === "none" ? "none" : "some" }
+	const clean = { workspaces: next?.workspaces === "none" || next?.workspaces === "created" ? next.workspaces : "some" }
 	writeFileSync(`${accountFile}.tmp`, `${JSON.stringify(clean)}\n`, { mode: 0o600 })
 	renameSync(`${accountFile}.tmp`, accountFile)
 	return clean

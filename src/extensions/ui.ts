@@ -29,6 +29,7 @@ import { formatDuration } from "./format.js"
 import { sessionHasImages } from "./model-guard.js"
 import { getMultiModelEnabled, setMultiModelEnabled } from "./multi-model.js"
 import { getOrchestratorModelRef } from "./orchestration/model-roles.js"
+import { onRemoteWorkspacePresentationChange } from "./remote-workspace-prototype-context.js"
 import { isRawInputCaptureActive } from "./shared-input.js"
 import {
 	isSessionModeOnboardingStatusLineSuppressed,
@@ -415,6 +416,8 @@ export default function uiExtension(pi: ExtensionAPI) {
 		ctx.ui.setHeader((tui, theme) => {
 			headerTui = tui
 			branchPoller.start(() => tui.requestRender())
+			// ctrl+e changes the environment in place; the header reads it on every render.
+			const unsubscribeEnvironment = onRemoteWorkspacePresentationChange(() => tui.requestRender())
 			const logo = new LogoHeader(theme, {
 				getBranch: () => branchPoller.getBranch(),
 				getRightColumnNotice: getCommunityTierHeaderNotice,
@@ -423,6 +426,7 @@ export default function uiExtension(pi: ExtensionAPI) {
 				render: (w) => logo.render(w),
 				invalidate: () => logo.invalidate(),
 				dispose: () => {
+					unsubscribeEnvironment()
 					if (headerTui === tui) headerTui = null
 					branchPoller.stop()
 				},

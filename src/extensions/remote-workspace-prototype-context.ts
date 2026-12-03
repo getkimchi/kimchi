@@ -2,20 +2,68 @@
 export interface RemoteWorkspacePresentation {
 	workspaceName: string
 	templateName: string
+	/** Local git branch the user picked to start the Remote session from. Announced in the session, not the header. */
+	branch?: string
 }
 
 let presentation: RemoteWorkspacePresentation | undefined
+let announcementPending = false
+const listeners = new Set<() => void>()
+
+function notifyChanged(): void {
+	for (const listener of listeners) listener()
+}
 
 export function readRemoteWorkspacePresentation(): RemoteWorkspacePresentation | undefined {
 	return presentation
 }
 
-export function setRemoteWorkspacePresentation(next: RemoteWorkspacePresentation): void {
+/** `announce: false` for callers that tell the user themselves (the in-place ctrl+e switch). */
+export function setRemoteWorkspacePresentation(next: RemoteWorkspacePresentation, announce = true): void {
 	presentation = next
+	announcementPending = announce
+	notifyChanged()
 }
 
 export function clearRemoteWorkspacePresentation(): void {
 	presentation = undefined
+	announcementPending = false
+	notifyChanged()
+}
+
+/**
+ * Re-render hook: the header reads the presentation on every render, so switching environment in
+ * place (ctrl+e) only needs a repaint. Returns an unsubscribe function.
+ */
+export function onRemoteWorkspacePresentationChange(listener: () => void): () => void {
+	listeners.add(listener)
+	return () => listeners.delete(listener)
+}
+
+/**
+ * One-shot: returns the Remote presentation the first time it is asked for after it was set, so the
+ * session that starts in it can announce itself exactly once (later session replacements stay quiet).
+ */
+export function takeRemoteWorkspaceAnnouncement(): RemoteWorkspacePresentation | undefined {
+	if (!announcementPending) return undefined
+	announcementPending = false
+	return presentation
+}
+
+let environmentSwitchOpen = true
+
+/**
+ * Whether ctrl+e may still change the environment: true until the first message is sent. The header
+ * reads this to show or hide its hint; the shortcut itself re-checks the session entries.
+ */
+export function isEnvironmentSwitchOpen(): boolean {
+	return environmentSwitchOpen
+}
+
+export function setEnvironmentSwitchOpen(open: boolean): void {
+	if (environmentSwitchOpen === open) return
+	environmentSwitchOpen = open
+	notifyChanged()
 }
 
 let remoteBrowserRequested = false

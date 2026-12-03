@@ -2,7 +2,10 @@ import type { Theme } from "@earendil-works/pi-coding-agent"
 import type { Component } from "@earendil-works/pi-tui"
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import { RST_FG } from "../ansi.js"
-import { readRemoteWorkspacePresentation } from "../extensions/remote-workspace-prototype-context.js"
+import {
+	isEnvironmentSwitchOpen,
+	readRemoteWorkspacePresentation,
+} from "../extensions/remote-workspace-prototype-context.js"
 import { getVersion } from "../utils.js"
 import { buildCompactLogoLines, buildInfoLines, buildLogoLines } from "./logo-art.js"
 
@@ -113,13 +116,15 @@ export class LogoHeader implements Component {
 
 		// Right column content (static text — no dynamic tip mechanism exists yet)
 		const workspace = readRemoteWorkspacePresentation()
-		const labelLine = workspace ? "Using this workspace:" : "Remote Workspaces:"
+		// The ctrl+e hint only shows while the environment can still be switched (before the first message).
+		const switchHint = isEnvironmentSwitchOpen()
+		const labelLine = workspace ? "Using this workspace:" : "Kimchi special:"
 		const tip1Text = workspace
 			? "Run builds, tests, and agents in this cloud VM while your laptop is closed."
-			: "Run agents in parallel in isolated cloud workspaces — they keep working when you close your laptop."
+			: "Run Kimchi in a secure, isolated remote workspace. The agent keeps working even when your laptop is closed."
 		const secondaryText = workspace
-			? "Inspect ongoing sessions, branch state, and uncommitted changes in this cloud VM, without using your laptop's compute."
-			: "Type /remote to start one, using a team template for dependencies, setup, workspace size, and network access."
+			? `Inspect ongoing sessions, branch state, and uncommitted changes in this cloud VM, without using your laptop's compute.${switchHint ? " Press ctrl+e to switch back to local." : ""}`
+			: `${switchHint ? "Press ctrl+e to switch this session to Remote, or type /remote. " : "Type /remote to start a Remote session. "}Templates set up the tools, compute size, and network access.`
 
 		const labelWrap = wrapTextWithAnsi(labelLine, rightColWidth)
 		const wrap1 = wrapTextWithAnsi(tip1Text, rightColWidth)

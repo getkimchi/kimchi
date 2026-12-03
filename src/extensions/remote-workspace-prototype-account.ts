@@ -1,19 +1,31 @@
 import { existsSync, readFileSync } from "node:fs"
 
-/** Browser host page: file the sidebar uses to flip the mock account between "has workspaces" and "none yet". */
+/** Browser host page: file the sidebar uses to flip the mock account between its three states. */
 export const ACCOUNT_PATH_ENV = "KIMCHI_REMOTE_PROTOTYPE_ACCOUNT"
 
 /**
- * Prototype-only stand-in for "does this user already have a Remote Workspace?".
- * Production asks the cloud API; here the answer is in-memory mock data that
- * defaults to "yes" unless the host page says otherwise.
+ * - `some`: the user already has workspaces to reuse.
+ * - `none`: new to Remote Workspaces; creating one is the next step.
+ * - `created`: came back from the console having created exactly one workspace.
  */
-export function accountHasWorkspaces(filePath = process.env[ACCOUNT_PATH_ENV]): boolean {
-	if (!filePath || !existsSync(filePath)) return true
+export type AccountWorkspaces = "some" | "none" | "created"
+
+/**
+ * Prototype-only stand-in for "which Remote Workspaces does this user have?".
+ * Production asks the cloud API; here the answer is in-memory mock data that
+ * defaults to "some" unless the host page says otherwise.
+ */
+export function accountWorkspaces(filePath = process.env[ACCOUNT_PATH_ENV]): AccountWorkspaces {
+	if (!filePath || !existsSync(filePath)) return "some"
 	try {
 		const data: unknown = JSON.parse(readFileSync(filePath, "utf8"))
-		return !(data && typeof data === "object" && (data as { workspaces?: unknown }).workspaces === "none")
+		const value = data && typeof data === "object" ? (data as { workspaces?: unknown }).workspaces : undefined
+		return value === "none" || value === "created" ? value : "some"
 	} catch {
-		return true
+		return "some"
 	}
+}
+
+export function accountHasWorkspaces(filePath = process.env[ACCOUNT_PATH_ENV]): boolean {
+	return accountWorkspaces(filePath) !== "none"
 }

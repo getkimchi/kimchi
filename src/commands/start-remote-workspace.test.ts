@@ -7,9 +7,15 @@ import {
 	clearRemoteWorkspacePresentation,
 	readRemoteWorkspacePresentation,
 } from "../extensions/remote-workspace-prototype-context.js"
+import { readWorkspacePreferences } from "../extensions/remote-workspace-prototype-preferences.js"
 import { runNewWorkspace } from "./new-workspace.js"
-import { runStartRemoteWorkspacePrototype } from "./start-remote-workspace.js"
+import { JUST_CREATED_WORKSPACE, runStartRemoteWorkspacePrototype } from "./start-remote-workspace.js"
 
+vi.mock("@clack/prompts", async (importOriginal) => ({
+	...(await importOriginal()),
+	isCancel: (value: unknown) => typeof value === "symbol",
+	note: vi.fn(),
+}))
 vi.mock("./new-workspace.js", () => ({ runNewWorkspace: vi.fn(async () => undefined) }))
 
 describe("start a remote session", () => {
@@ -55,6 +61,66 @@ describe("start a remote session", () => {
 			expect(chooseWorkspace).not.toHaveBeenCalled()
 			expect(runNewWorkspace).toHaveBeenCalledWith("/repo/project")
 			expect(readRemoteWorkspacePresentation()).toBeUndefined()
+		})
+	})
+
+	describe("choosing a branch from the folder", () => {
+		const cwd = process.cwd()
+		it("asks which local branch to start from and carries it on the presentation", async () => {
+			const chooseBranch = vi.fn(async (branches: string[]) => branches[branches.length - 1] as string)
+			await runStartRemoteWorkspacePrototype(cwd, { chooseWorkspace: async () => 0, chooseBranch })
+			expect(chooseBranch).toHaveBeenCalledOnce()
+			expect(readRemoteWorkspacePresentation()?.branch).toBeTruthy()
+		})
+
+		it("does not save the branch as part of the remembered default", async () => {
+			await runStartRemoteWorkspacePrototype(cwd, {
+				chooseWorkspace: async () => 0,
+				chooseBranch: async (branches) => branches[0] as string,
+			})
+			expect(readWorkspacePreferences().defaultWorkspace).not.toHaveProperty("branch")
+		})
+
+		it("cancels without starting a session when the branch prompt is cancelled", async () => {
+			const code = await runStartRemoteWorkspacePrototype(cwd, {
+				chooseWorkspace: async () => 0,
+				chooseBranch: async () => Symbol("cancel"),
+			})
+			expect(code).toBe(130)
+			expect(readRemoteWorkspacePresentation()).toBeUndefined()
+		})
+
+		it("skips the branch prompt when the folder has no git branches", async () => {
+			const chooseBranch = vi.fn()
+			await runStartRemoteWorkspacePrototype("/nonexistent-folder", { chooseWorkspace: async () => 0, chooseBranch })
+			expect(chooseBranch).not.toHaveBeenCalled()
+			expect(readRemoteWorkspacePresentation()).toMatchObject({ workspaceName: "storefront-redesign" })
+			expect(readRemoteWorkspacePresentation()).not.toHaveProperty("branch")
+		})
+	})
+
+	describe("returning from the console with one new workspace", () => {
+		let dir: string
+		beforeEach(() => {
+			dir = mkdtempSync(join(tmpdir(), "account-"))
+			writeFileSync(join(dir, "account.json"), JSON.stringify({ workspaces: "created" }))
+			vi.stubEnv(ACCOUNT_PATH_ENV, join(dir, "account.json"))
+		})
+		afterEach(() => {
+			vi.unstubAllEnvs()
+			rmSync(dir, { recursive: true, force: true })
+		})
+
+		it("uses that workspace without a chooser, then asks for the branch", async () => {
+			const chooseWorkspace = vi.fn(async () => 0)
+			const chooseBranch = vi.fn(async (branches: string[]) => branches[0] as string)
+			await runStartRemoteWorkspacePrototype(process.cwd(), { chooseWorkspace, chooseBranch })
+			expect(chooseWorkspace).not.toHaveBeenCalled()
+			expect(chooseBranch).toHaveBeenCalledOnce()
+			expect(readRemoteWorkspacePresentation()).toMatchObject({
+				workspaceName: JUST_CREATED_WORKSPACE.workspaceName,
+				templateName: JUST_CREATED_WORKSPACE.templateName,
+			})
 		})
 	})
 })
