@@ -830,7 +830,30 @@ describe("PR/MR provider resolution", { timeout: 30_000 }, () => {
 		expect(fetchMock).not.toHaveBeenCalled()
 	})
 
-	it("matches GitHub local remotes without case-sensitive project comparisons", async () => {
+	it.each([
+		["an ssh remote with a port", "ssh://git@gitlab.example.test:2222/group/repository.git"],
+		["a mixed-case project path", "https://gitlab.example.test/Group/Repository.git"],
+	])("reuses the local GitLab checkout for %s", async (_label, gitlabRemote) => {
+		git(source, "update-ref", "refs/merge-requests/7/head", head)
+		git(source, "remote", "set-url", "origin", gitlabRemote)
+		for (const from of [gitlabRemote, "https://gitlab.example.test/group/repository.git"]) {
+			git(source, "config", "--global", "--add", `url.file://${source}.insteadOf`, from)
+		}
+		writeProviderCli("glab", gitlabCliMetadata())
+		const target = await resolveReviewTarget(gitlabRequest(), {
+			root: source,
+			contextDir: join(sandbox, "gitlab-remote-context"),
+			cacheRoot: join(sandbox, "cache"),
+		})
+		try {
+			expect(target.scope.checkoutPath).toBe(realpathSync(source))
+			expect(target.repositoryRelation).toBe("same")
+		} finally {
+			await target.cleanup()
+		}
+	})
+
+	it("reuses the local GitHub checkout for a mixed-case repository path", async () => {
 		const mixedCaseRemote = "https://github.com/Owner/Repository.git"
 		git(source, "remote", "set-url", "origin", mixedCaseRemote)
 		git(source, "config", "--global", "--add", `url.file://${source}.insteadOf`, mixedCaseRemote)

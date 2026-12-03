@@ -360,7 +360,8 @@ function normalizedRemote(value: string): { host: string; project: string } | un
 			return { host, project: value.slice(separator + 1).replace(/^\/+|\.git$/g, "") }
 		}
 		const url = new URL(value)
-		return { host: url.host.toLowerCase(), project: decodeURIComponent(url.pathname).replace(/^\/+|\.git$/g, "") }
+		const host = url.protocol === "ssh:" ? url.hostname : url.host
+		return { host: host.toLowerCase(), project: decodeURIComponent(url.pathname).replace(/^\/+|\.git$/g, "") }
 	} catch {
 		return undefined
 	}
@@ -389,11 +390,7 @@ async function matchingLocalRemote(
 			continue
 		}
 		const normalized = normalizedRemote(url.trim())
-		const projectMatches =
-			normalized &&
-			(request.provider === "github"
-				? normalized.project.toLowerCase() === request.project.toLowerCase()
-				: normalized.project === request.project)
+		const projectMatches = normalized && normalized.project.toLowerCase() === request.project.toLowerCase()
 		if (normalized?.host.toLowerCase() === request.host.toLowerCase() && projectMatches) return remote
 	}
 	return undefined
