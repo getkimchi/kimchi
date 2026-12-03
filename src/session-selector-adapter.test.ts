@@ -8,9 +8,11 @@ import {
 	SessionSelectorComponent,
 } from "@earendil-works/pi-coding-agent"
 import { setKeybindings, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui"
-import { beforeAll, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import "./session-selector-adapter.js"
+import { stubAccount } from "./extensions/__mocks__/account.js"
 import { prepareAgentSessionFile } from "./extensions/agents/manager/session-file.js"
+import { registerResumeRemoteHost } from "./extensions/resume-remote-start.js"
 
 function session(id: string, overrides: Partial<SessionInfo> = {}): SessionInfo {
 	return {
@@ -562,5 +564,128 @@ describe("resume explorer using the upstream selector", () => {
 		expect(text(component, 60)).toContain("/my-project")
 		expect(text(component, 60)).toContain("/my-session.jsonl")
 		expect(component.render(60).every((line) => visibleWidth(line) <= 60)).toBe(true)
+	})
+
+	describe("Local and Remote tabs", () => {
+		const LEFT = "\x1b[D"
+		const RIGHT = "\x1b[C"
+		const DOWN = "\x1b[B"
+		let restore = () => {}
+		beforeEach(() => {
+			restore = stubAccount("many")
+		})
+		afterEach(() => restore())
+
+		it("shows both tabs on the title row, Local active", async () => {
+			const { component } = await picker([session("a")])
+			const title = text(component).split("\n")[1] ?? ""
+			expect(title).toContain("Resume session")
+			expect(title).toContain("[ Local ]")
+			expect(title).toContain("Remote")
+			expect(title).not.toContain("[ Remote ]")
+		})
+
+		it("costs no extra row, so existing layouts are unchanged", async () => {
+			const { component } = await picker([session("a")])
+			const before = component.render(120).length
+			component.handleInput(RIGHT)
+			component.handleInput(LEFT)
+			expect(component.render(120).length).toBe(before)
+		})
+
+		it("right switches to Remote, which lists the remote sessions grouped by workspace", async () => {
+			const { component } = await picker([session("a")])
+			component.handleInput(RIGHT)
+			const out = text(component)
+			expect(out).toContain("[ Remote ]")
+			expect(out).toContain("storefront-redesign · team-frontend")
+			expect(out).toContain("Fix flaky checkout tests")
+			expect(out).toContain("[RUNNING]")
+			expect(out).toContain("billing-webhooks · team-backend")
+			expect(out).not.toContain("Session a")
+		})
+
+		it("left switches back to Local and its sessions", async () => {
+			const { component } = await picker([session("a")])
+			component.handleInput(RIGHT)
+			component.handleInput(LEFT)
+			const out = text(component)
+			expect(out).toContain("[ Local ]")
+			expect(out).toContain("Session a")
+			expect(out).not.toContain("Fix flaky checkout tests")
+		})
+
+		it("keeps the arrows for the search box while a query is typed in the Local tab", async () => {
+			const { component } = await picker([session("a"), session("b")])
+			component.handleInput("a")
+			component.handleInput(RIGHT)
+			expect(text(component)).toContain("[ Local ]")
+			expect(text(component)).not.toContain("[ Remote ]")
+		})
+
+		it("moves through the remote sessions with up and down, one row at a time", async () => {
+			const { component } = await picker([session("a")])
+			component.handleInput(RIGHT)
+			expect(text(component)).toContain("1/5 remote sessions")
+			component.handleInput(DOWN)
+			expect(text(component)).toContain("2/5 remote sessions")
+		})
+
+		it("ignores typing in the Remote tab, so the hidden search is not edited", async () => {
+			const { component } = await picker([session("a")])
+			component.handleInput(RIGHT)
+			component.handleInput("z")
+			component.handleInput(LEFT)
+			expect(text(component)).not.toContain("z")
+			expect(text(component)).toContain("Session a")
+		})
+
+		it("escape still cancels from the Remote tab", async () => {
+			const { component, cancel } = await picker([session("a")])
+			component.handleInput(RIGHT)
+			component.handleInput("\x1b")
+			expect(cancel).toHaveBeenCalledOnce()
+		})
+
+		it("enter on a remote session starts a Remote session on its workspace through the host", async () => {
+			const { component } = await picker([session("a")])
+			const done = vi.fn()
+			const newSession = vi.fn(async () => {})
+			registerResumeRemoteHost(component, { done, newSession })
+			component.handleInput(RIGHT)
+			component.handleInput("\r")
+			await vi.waitFor(() => expect(newSession).toHaveBeenCalledOnce())
+			expect(done).toHaveBeenCalledOnce()
+		})
+
+		it("enter does nothing when the selector has no host (opened by --resume, outside the TUI)", async () => {
+			const { component, select } = await picker([session("a")])
+			component.handleInput(RIGHT)
+			expect(text(component)).toContain("Open /resume inside Kimchi to start a Remote session")
+			component.handleInput("\r")
+			expect(select).not.toHaveBeenCalled()
+		})
+
+		it("shows an empty state, not a list, when the account has no workspace", async () => {
+			restore()
+			restore = stubAccount("none")
+			const { component } = await picker([session("a")])
+			component.handleInput(RIGHT)
+			expect(text(component)).toContain("No remote sessions yet")
+			expect(text(component)).toContain("create one in the console")
+			expect(() => component.handleInput(DOWN)).not.toThrow()
+		})
+
+		it("fits an 80 by 24 terminal in the Remote tab too", async () => {
+			const rows = process.stdout.rows
+			process.stdout.rows = 24
+			try {
+				const { component } = await picker([session("a")])
+				component.handleInput(RIGHT)
+				for (const line of component.render(80)) expect(visibleWidth(line)).toBeLessThanOrEqual(80)
+			} finally {
+				process.stdout.rows = rows
+			}
+		})
 	})
 })

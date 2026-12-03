@@ -141,6 +141,17 @@ The header reflects the start. The REMOTE line is followed by the version and th
 
 For the demo, a branch this repo calls `master` is **shown as `main`** (the worktree folder uses the shown name too, so the header and the announcement agree). This is display only: git is untouched, and picking "main" still resolves to the real `master`. The local header keeps showing the real checked-out branch. Change `displayBranch` in `src/extensions/remote-workspace-prototype-context.ts` to alter or remove it.
 
+### `/resume`: Local and Remote tabs
+
+`/resume` has two tabs on its title row, `[ Local ]  Remote`, switched with the **left and right arrows**:
+
+- **Local** is the normal session list, unchanged. While you have typed a search query the arrows stay with the search box (moving the cursor), so editing a query is unaffected; clear the query to switch tabs.
+- **Remote** lists the account's remote sessions grouped by workspace, with a status badge, branch and uncommitted-change counts (the same mock data as the `--remote` session browser). Up/down move through them, **Enter** starts a Remote session on that session's workspace, and Escape cancels. Typing is ignored there. With no workspace yet it shows "No remote sessions yet…" and points to the console.
+
+Prototype limit: Enter on a remote session does **not** reattach to it, because there is no real remote session to attach to. It closes `/resume` and starts a fresh session presented as that workspace (and branch), and remembers the workspace as your Remote default. A `/resume` opened outside the TUI (`kimchi --resume`) shows the tab but says to open `/resume` inside Kimchi, since it has no session to start from.
+
+The tab bar costs no extra row, so the existing selector layout (including the 80×24 fit) is unchanged.
+
 ### Switching environment with ctrl+e
 
 The local header's tip reads **Remote workspaces:** "Run Kimchi in an isolated, secure virtual machine where the agent can continue working even if you close your laptop.", with "Press ctrl+e to switch this session to Remote, or type /remote."
