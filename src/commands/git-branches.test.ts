@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
+import { stubFolder } from "../extensions/__mocks__/folder.js"
 import { displayBranch } from "../extensions/remote-workspace-prototype-context.js"
 import {
 	branchFromLabel,
@@ -108,6 +109,38 @@ describe("local branches seen in the folder", () => {
 
 		it("starts in the workspace home when it is a git repo without an origin", () => {
 			expect(planRemoteFolder(repo())).toEqual({ kind: "home", reason: "no-origin" })
+		})
+
+		describe("when the demo host pretends what the folder is", () => {
+			let restore = () => {}
+			afterEach(() => restore())
+
+			it("not-git: starts in the home folder even inside a real git repo with an origin", () => {
+				const dir = repo()
+				execFileSync("git", ["-C", dir, "remote", "add", "origin", "https://github.com/acme/shop.git"], {
+					stdio: "ignore",
+				})
+				restore = stubFolder("not-git")
+				expect(planRemoteFolder(dir)).toEqual({ kind: "home", reason: "not-git" })
+			})
+
+			it("git: offers a repo even in a plain folder, using sample branches since it has none", () => {
+				const dir = mkdtempSync(join(tmpdir(), "plain-"))
+				dirs.push(dir)
+				restore = stubFolder("git")
+				expect(planRemoteFolder(dir)).toMatchObject({
+					kind: "repo",
+					branches: ["main", "feature/checkout"],
+					current: "main",
+				})
+			})
+
+			it("git: prefers the folder's real branches when it has them", () => {
+				const dir = repo()
+				execFileSync("git", ["-C", dir, "branch", "dev"], { stdio: "ignore" })
+				restore = stubFolder("git")
+				expect(planRemoteFolder(dir)).toMatchObject({ kind: "repo", branches: ["main", "dev"], current: "main" })
+			})
 		})
 
 		it("says plainly why, that nothing is copied, and where the session starts", () => {

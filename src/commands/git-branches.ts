@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { displayBranch } from "../extensions/remote-workspace-prototype-context.js"
+import { MOCK_GIT_BRANCHES, MOCK_GIT_ORIGIN, mockFolder } from "../extensions/remote-workspace-prototype-folder.js"
 import { getGitRemoteUrl, isGitRepo } from "../extensions/teleport/preflight/git.js"
 
 export interface LocalBranches {
@@ -45,6 +46,14 @@ export type RemoteFolderPlan =
 
 /** Same test the real clone path applies (isGitRepo + origin), so the prototype never promises more than it can do. */
 export function planRemoteFolder(cwd: string): RemoteFolderPlan {
+	// The demo host can pretend the folder is, or is not, a git repo (see remote-workspace-prototype-folder.ts).
+	const pretend = mockFolder()
+	if (pretend === "not-git") return { kind: "home", reason: "not-git" }
+	if (pretend === "git") {
+		const real = listLocalBranches(cwd)
+		const branches = real.branches.length > 0 ? real.branches : [...MOCK_GIT_BRANCHES]
+		return { kind: "repo", originUrl: MOCK_GIT_ORIGIN, branches, current: real.current ?? branches[0] }
+	}
 	if (!isGitRepo(cwd)) return { kind: "home", reason: "not-git" }
 	const originUrl = getGitRemoteUrl(cwd)
 	if (!originUrl) return { kind: "home", reason: "no-origin" }
