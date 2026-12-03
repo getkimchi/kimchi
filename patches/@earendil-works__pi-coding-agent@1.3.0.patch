@@ -20,7 +20,13 @@
 #   Upstream PR plan: submit native-first loading with virtual modules to earendil-works/pi.
 #   Removal: when upstream ships equivalent native-first loading or Babel is
 #   not required for packaged extensions and no longer installs the trigger.
+# Branch-summary output cap: upstream issue submission pending; upstream PR plan:
+#   submit the reserve-derived budget and input-normalization coverage to earendil-works/pi.
+#   Removal: delete the hunk when upstream ships equivalent output-cap behavior.
 # Changes:
+#   - Branch-summary output budget mirrors compaction's 0.8x reserve formula,
+#     and normalizes non-positive/non-finite reserves to the default (the
+#     compaction path does not normalize these).
 #   - Root-index re-exports of getQuickJSWasmPath/setEmbeddedQuickJSWasmPath
 #     (and getThemesDir) from dist/config, so a host's compiled binary entry
 #     can embed quickjs.wasm via a Bun file import and register it without a
@@ -471,6 +477,41 @@ index 021c379011448cdf5a656294864b4f2f23dd7c13..551a1acecf7882bd0a226685b8606c77
          return this.storage.withLockAsync(async (content) => {
              const currentData = this.parseStorageData(content);
              const revision = this.authPath ? getFileRevision(this.authPath) : undefined;
+diff --git a/dist/core/compaction/branch-summarization.js b/dist/core/compaction/branch-summarization.js
+index 3f98859ddbc6de3b6075c08557fe396a61d1814e..7fb97631c16463aaa5df962eeed3f872b7d4bff6 100644
+--- a/dist/core/compaction/branch-summarization.js
++++ b/dist/core/compaction/branch-summarization.js
+@@ -6,6 +6,7 @@
+  */
+ import { contentText, normalizeContext } from "@earendil-works/pi-ai";
+ import { convertToLlm, createBranchSummaryMessage, createCompactionSummaryMessage, createCustomMessage, } from "../messages.js";
++import { SETTINGS_DEFAULTS } from "../settings-defaults.js";
+ import { completeSummarization, estimateTokens, getSummarizationFailure } from "./compaction.js";
+ import { computeFileLists, createFileOps, extractFileOpsFromMessage, formatFileOperations, SUMMARIZATION_SYSTEM_PROMPT, serializeConversation, } from "./utils.js";
+ // ============================================================================
+@@ -185,10 +186,11 @@ Keep each section concise. Preserve exact file paths, function names, and error
+  * @param options - Generation options
+  */
+ export async function generateBranchSummary(entries, options) {
+-    const { model, apiKey, headers, env, signal, customInstructions, replaceInstructions, reserveTokens = 16384, streamFn, retry, callbacks, } = options;
++    const { model, apiKey, headers, env, signal, customInstructions, replaceInstructions, reserveTokens = SETTINGS_DEFAULTS.branchSummary.reserveTokens, streamFn, retry, callbacks, } = options;
++    const normalizedReserveTokens = Number.isFinite(reserveTokens) && reserveTokens > 0 ? reserveTokens : SETTINGS_DEFAULTS.branchSummary.reserveTokens;
+     // Token budget = context window minus reserved space for prompt + response
+     const contextWindow = model.contextWindow || 128000;
+-    const tokenBudget = contextWindow - reserveTokens;
++    const tokenBudget = contextWindow - normalizedReserveTokens;
+     const { messages, fileOps } = prepareBranchEntries(entries, tokenBudget);
+     if (messages.length === 0) {
+         return { summary: "No content to summarize" };
+@@ -216,7 +218,7 @@ export async function generateBranchSummary(entries, options) {
+             timestamp: Date.now(),
+         },
+     ];
+-    const maxTokens = Math.min(4096, model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY);
++    const maxTokens = Math.min(Math.max(1, Math.floor(0.8 * normalizedReserveTokens)), model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY);
+     // Call LLM for summarization. Prefer the session stream function so SDK
+     // request behavior (timeouts, retries, attribution headers) stays consistent
+     // without running through agent state/events. Retried via completeSummarization
 diff --git a/dist/core/extensions/loader.js b/dist/core/extensions/loader.js
 index f9292e82120e4afbc3702b11d684867ae0ff7033..d44374d5d5847597086b6b592d663aa26ce87a09 100644
 --- a/dist/core/extensions/loader.js
