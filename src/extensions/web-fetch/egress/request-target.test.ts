@@ -33,19 +33,33 @@ describe("requestTarget", () => {
 		})
 	})
 
-	it("uses absolute form and the proxy headers with a forward proxy", () => {
+	it("uses a numeric absolute-form authority, original Host, and the proxy headers", () => {
 		const headers = { "Proxy-Authorization": "Basic dXNlcjpwYXNz" }
-		expect(requestTarget(new URL("http://example.test:8080/path?q=1"), { forwardProxy: { headers } })).toEqual({
-			path: "http://example.test:8080/path?q=1",
+		expect(
+			requestTarget(new URL("http://example.test:8080/path?q=1"), {
+				forwardProxy: { headers, originHost: "93.184.215.14" },
+			}),
+		).toEqual({
+			path: "http://93.184.215.14:8080/path?q=1",
 			host: "example.test:8080",
 			proxyHeaders: headers,
 		})
 	})
 
+	it("brackets a numeric IPv6 authority without changing the logical Host", () => {
+		const target = requestTarget(new URL("http://example.test:8080/a"), {
+			forwardProxy: { headers: {}, originHost: "2606:4700::1111" },
+		})
+		expect(target.path).toBe("http://[2606:4700::1111]:8080/a")
+		expect(target.host).toBe("example.test:8080")
+	})
+
 	it("leaves the default port out of Host and the absolute-form target", () => {
-		const target = requestTarget(new URL("http://example.test:80/"), { forwardProxy: { headers: {} } })
+		const target = requestTarget(new URL("http://example.test:80/"), {
+			forwardProxy: { headers: {}, originHost: "93.184.215.14" },
+		})
 		expect(target.host).toBe("example.test")
-		expect(target.path).toBe("http://example.test/")
+		expect(target.path).toBe("http://93.184.215.14/")
 		expect(requestTarget(new URL("https://example.test:443/"), {}).host).toBe("example.test")
 	})
 

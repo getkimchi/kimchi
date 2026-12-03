@@ -43,7 +43,7 @@ export interface HttpGetResult {
 	contentType: string
 	body: string
 	finalURL: string
-	/** Hosts an upstream proxy resolved without a local address check, in hop order. Absent when none. */
+	/** Kept for result compatibility. Absent: upstream proxying fails closed when local DNS fails. */
 	uncheckedHosts?: string[]
 }
 
@@ -100,15 +100,13 @@ async function executeAttempt(
 	}, options.timeoutMs)
 
 	try {
-		const uncheckedHosts = new Set<string>()
-		const { response, finalURL } = await fetchFollowingRedirects(url, options, controller.signal, uncheckedHosts)
+		const { response, finalURL } = await fetchFollowingRedirects(url, options, controller.signal)
 		if (isRetryableStatus(response.statusCode ?? 0) && canRetryStatus) {
 			const retryAfterMs = parseRetryAfterHeader(header(response.headers["retry-after"]))
 			response.destroy()
 			return { type: "retry", retryAfterMs }
 		}
 		const result = await readResponse(response, finalURL, options)
-		if (uncheckedHosts.size > 0) result.uncheckedHosts = [...uncheckedHosts]
 		return { type: "success", result }
 	} catch (error) {
 		throw mapAttemptError(error, options, timedOut)
@@ -122,7 +120,6 @@ async function fetchFollowingRedirects(
 	url: string,
 	options: HttpGetOptions,
 	signal: AbortSignal,
-	uncheckedHosts: Set<string>,
 ): Promise<{ response: http.IncomingMessage; finalURL: URL }> {
 	let currentURL: URL
 	try {
@@ -134,7 +131,7 @@ async function fetchFollowingRedirects(
 	let headers = { ...options.headers }
 
 	for (let redirects = 0; ; ) {
-		const response = await requestOnce(currentURL, options, headers, signal, redirects > 0, uncheckedHosts)
+		const response = await requestOnce(currentURL, options, headers, signal, redirects > 0)
 		const location = response.headers.location
 		if (![301, 302, 303, 307, 308].includes(response.statusCode ?? 0) || location === undefined) {
 			return { response, finalURL: currentURL }
@@ -149,6 +146,9 @@ async function fetchFollowingRedirects(
 			throw new HttpClientError("redirect", `Invalid redirect URL: ${location}`, { cause: error })
 		}
 		assertHTTP(nextURL)
+		if (currentURL.protocol === "https:" && nextURL.protocol === "http:") {
+			throw new HttpClientError("redirect", `Refusing HTTPS to HTTP redirect: ${currentURL.href} -> ${nextURL.href}`)
+		}
 		if (nextURL.origin !== currentURL.origin) {
 			headers = Object.fromEntries(
 				Object.entries(headers).filter(([name]) => {
@@ -168,7 +168,6 @@ async function requestOnce(
 	headers: Record<string, string>,
 	signal: AbortSignal,
 	redirect: boolean,
-	uncheckedHosts: Set<string>,
 ): Promise<http.IncomingMessage> {
 	const secure = url.protocol === "https:"
 	const { host, port } = hostPort(url)
@@ -181,8 +180,6 @@ async function requestOnce(
 		}
 		throw error
 	}
-	if (dialed.addressUnchecked) uncheckedHosts.add(host)
-
 	const rawSocket = dialed.socket
 	let socket: net.Socket = rawSocket
 	try {
