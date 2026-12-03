@@ -5,7 +5,14 @@ import { homedir, tmpdir } from "node:os"
 import { dirname, join, basename as pathBasename } from "node:path"
 import { promisify } from "node:util"
 import { type LockOptions, lock } from "proper-lockfile"
-import { errorMessage, gitText, optionalCommit, repositoryRoot } from "./git.js"
+import {
+	errorMessage,
+	type GitRunOptions,
+	gitText,
+	optionalCommit,
+	repositoryRoot,
+	withReviewTargetFetchAuthorization,
+} from "./git.js"
 import {
 	parseProviderReviewUrl,
 	reviewRepositoryCachePath,
@@ -27,6 +34,8 @@ export interface ProviderReviewMetadata {
 	url: string
 	title: string
 	repositoryRelation: "same" | "fork" | "unknown"
+	/** True when the provider CLI, not the anonymous API fallback, returned this metadata. */
+	viaProviderCli?: true
 }
 
 export interface PreparedProviderReview {
@@ -40,6 +49,8 @@ export interface PreparedProviderReview {
 	explicitBaseRef?: string
 	headSha: string
 	metadata: ProviderReviewMetadata
+	/** Host-scoped credentials for any later lazy object fetch in this cached resolution. */
+	gitOptions?: Pick<GitRunOptions, "config" | "env">
 	cleanup: () => Promise<void>
 }
 
@@ -201,6 +212,7 @@ async function githubMetadata(request: ProviderReviewRequest, signal?: AbortSign
 			url: canonicalMetadataUrl(value.url, request),
 			title: sanitizeReviewDisplayText(requiredString(value, "title")),
 			repositoryRelation: githubCliRepositoryRelation(value, request),
+			viaProviderCli: true,
 		}
 	} catch (error) {
 		if (!missingCli(error) && !unusableCliAuthentication(error)) {
@@ -267,6 +279,7 @@ async function gitlabMetadata(request: ProviderReviewRequest, signal?: AbortSign
 			url: canonicalMetadataUrl(value.web_url, request),
 			title: sanitizeReviewDisplayText(requiredString(value, "title")),
 			repositoryRelation: gitlabRepositoryRelation(value),
+			viaProviderCli: true,
 		}
 	} catch (error) {
 		if (!missingCli(error) && !unusableCliAuthentication(error)) {
@@ -295,6 +308,48 @@ export function providerReviewMetadata(
 	signal?: AbortSignal,
 ): Promise<ProviderReviewMetadata> {
 	return request.provider === "github" ? githubMetadata(request, signal) : gitlabMetadata(request, signal)
+}
+
+/** Select provider-CLI git credentials only after CLI metadata succeeds for this exact host.
+ * Both helper config values are process-local `git -c` arguments; credentials never enter argv or a stored remote URL.
+ * @internal Test seam for host scoping and the real Git credential-helper contract. */
+export async function providerCacheGitOptions(
+	request: ProviderReviewRequest,
+	metadata: ProviderReviewMetadata,
+	signal?: AbortSignal,
+): Promise<Pick<GitRunOptions, "config" | "env">> {
+	if (!metadata.viaProviderCli) return {}
+	const cli = request.provider === "github" ? "gh" : "glab"
+	const host = request.host.toLowerCase()
+	if (cli === "glab" && configuredGitlabEnvironmentHost() !== host) return {}
+	const env = cli === "glab" ? gitlabCliEnvironment(request) : process.env
+	try {
+		await execFileAsync(cli, ["auth", "status", "--hostname", host], {
+			timeout: PROVIDER_TIMEOUT_MS,
+			maxBuffer: 1024 * 1024,
+			encoding: "utf8",
+			signal,
+			env,
+		})
+	} catch {
+		return {}
+	}
+	const helper = `credential.https://${host}.helper`
+	return {
+		config: [`${helper}=`, `${helper}=!${cli} auth git-credential`],
+		...(cli === "glab" ? { env } : {}),
+	}
+}
+
+function providerGitAuthenticationFailed(error: unknown): boolean {
+	return /could not read password|authentication failed|authentication required|access denied|permission denied|invalid credentials|login required|not logged in|unauthorized|could not authenticate|returned error:\s*40[13]/i.test(
+		errorMessage(error),
+	)
+}
+
+function providerGitAuthenticationGuidance(request: ProviderReviewRequest, error: unknown): string {
+	if (!providerGitAuthenticationFailed(error)) return ""
+	return ` Git authentication failed. Run /review from a checkout of this repository to use its configured remote, or authenticate ${request.provider} for ${sanitizeReviewDisplayText(request.host)}.`
 }
 
 function normalizedRemote(value: string): { host: string; project: string } | undefined {
@@ -567,6 +622,7 @@ async function cloneIntoCacheAtomically(
 	request: ProviderReviewRequest,
 	options: ResolveReviewTargetOptions,
 	cachePath: string,
+	gitOptions: Pick<GitRunOptions, "config" | "env">,
 ): Promise<void> {
 	const suffix = `${process.pid}-${randomUUID()}`
 	const stagingPath = `${cachePath}.clone-${suffix}`
@@ -575,6 +631,7 @@ async function cloneIntoCacheAtomically(
 	let installed = false
 	try {
 		await gitText(options.root, ["clone", "--bare", "--filter=blob:none", publicCloneUrl(request), stagingPath], {
+			...gitOptions,
 			signal: options.signal,
 			lazyFetch: true,
 			timeout: options.providerNetworkTimeoutMs ?? PROVIDER_GIT_TIMEOUT_MS,
@@ -590,7 +647,7 @@ async function cloneIntoCacheAtomically(
 		if (backedUp && !installed) await rename(backupPath, cachePath).catch(() => {})
 		throw new ReviewTargetError(
 			"repository_cache_clone",
-			`Could not clone the public review repository ${sanitizeReviewDisplayText(`${request.host}/${request.project}`)} into the Kimchi cache: ${sanitizeReviewDisplayText(errorMessage(error))}`,
+			`Could not clone the review repository ${sanitizeReviewDisplayText(`${request.host}/${request.project}`)} into the Kimchi cache: ${sanitizeReviewDisplayText(errorMessage(error))}${providerGitAuthenticationGuidance(request, error)}`,
 		)
 	} finally {
 		await rm(stagingPath, { recursive: true, force: true }).catch(() => {})
@@ -601,12 +658,15 @@ async function cloneIntoCacheAtomically(
 interface ReviewRepositoryLease {
 	root: string
 	release: () => Promise<void>
+	gitOptions: Pick<GitRunOptions, "config" | "env">
 }
 
 async function cachedBareRepository(
 	request: ProviderReviewRequest,
 	options: ResolveReviewTargetOptions,
+	metadata: ProviderReviewMetadata,
 ): Promise<ReviewRepositoryLease> {
+	const gitOptions = await providerCacheGitOptions(request, metadata, options.signal)
 	const cacheRoot = options.cacheRoot ?? join(homedir(), ".kimchi", "review-repos")
 	const cachePath = reviewRepositoryCachePath(request, cacheRoot)
 	const release = await acquireReviewRepositoryLock(cachePath, {
@@ -621,23 +681,24 @@ async function cachedBareRepository(
 					cachePath,
 					["fetch", "--prune", "--no-tags", "--no-recurse-submodules", "origin", "+refs/heads/*:refs/remotes/origin/*"],
 					{
+						...gitOptions,
 						signal: options.signal,
 						lazyFetch: true,
 						timeout: options.providerNetworkTimeoutMs ?? PROVIDER_GIT_TIMEOUT_MS,
 					},
 				)
 				await pruneStaleProviderWorktrees(cachePath, options.signal)
-				return { root: cachePath, release }
+				return { root: cachePath, release, gitOptions }
 			} catch (error) {
 				throw new ReviewTargetError(
 					"repository_cache_fetch",
-					`Could not update the cached review repository for ${sanitizeReviewDisplayText(`${request.host}/${request.project}`)}: ${sanitizeReviewDisplayText(errorMessage(error))}`,
+					`Could not update the cached review repository for ${sanitizeReviewDisplayText(`${request.host}/${request.project}`)}: ${sanitizeReviewDisplayText(errorMessage(error))}${providerGitAuthenticationGuidance(request, error)}`,
 				)
 			}
 		}
-		await cloneIntoCacheAtomically(request, options, cachePath)
+		await cloneIntoCacheAtomically(request, options, cachePath, gitOptions)
 		await pruneStaleProviderWorktrees(cachePath, options.signal)
-		return { root: cachePath, release }
+		return { root: cachePath, release, gitOptions }
 	} catch (error) {
 		await release()
 		options.signal?.throwIfAborted()
@@ -670,7 +731,7 @@ export async function fetchProviderHead(
 		if (error instanceof ReviewTargetError) throw error
 		throw new ReviewTargetError(
 			"provider_head_fetch",
-			`Could not fetch ${request.provider === "github" ? "pull request" : "merge request"} ${request.number} for ${request.host}/${request.project}.`,
+			`Could not fetch ${request.provider === "github" ? "pull request" : "merge request"} ${request.number} for ${request.host}/${request.project}: ${sanitizeReviewDisplayText(errorMessage(error))}${providerGitAuthenticationGuidance(request, error)}`,
 		)
 	}
 }
@@ -697,10 +758,10 @@ async function ensureProviderBase(
 			],
 			{ signal, lazyFetch: true },
 		)
-	} catch {
+	} catch (error) {
 		throw new ReviewTargetError(
 			"provider_base_fetch",
-			`Could not fetch the provider target branch ${baseRefName} for ${request.host}/${request.project}.`,
+			`Could not fetch the provider target branch ${baseRefName} for ${request.host}/${request.project}: ${sanitizeReviewDisplayText(errorMessage(error))}${providerGitAuthenticationGuidance(request, error)}`,
 		)
 	}
 }
@@ -732,12 +793,12 @@ export async function prepareProviderReview(
 		? await matchingLocalRemote(localRoot, request, options.remote, options.signal)
 		: undefined
 	const cached = !localRoot || !localRemote
-	const cache = cached ? await cachedBareRepository(request, options) : undefined
+	const cache = cached ? await cachedBareRepository(request, options, metadata) : undefined
 	const root = cache?.root ?? localRoot
 	const remote = cached ? "origin" : localRemote
 	if (!root || !remote) throw new ReviewTargetError("provider_repository", "Could not select a provider repository.")
 	const headRef = privateHeadRef(request)
-	let headSha: string | undefined
+	let headSha = ""
 	let explicitBaseRef: string | undefined
 	let worktreePath: string | undefined
 	let worktreeParent: string | undefined
@@ -761,30 +822,36 @@ export async function prepareProviderReview(
 		return cleanupPromise
 	}
 	try {
-		headSha = await fetchProviderHead(root, remote, request, headRef, options.signal)
-		await ensureProviderBase(root, remote, metadata.baseRefName, request, options.signal)
-		if (cached && request.base && !request.base.startsWith("refs/") && !OBJECT_ID.test(request.base)) {
-			const candidate =
-				request.base === remote || request.base.startsWith(`${remote}/`)
-					? `refs/remotes/${request.base}`
-					: `refs/remotes/${remote}/${request.base}`
-			if (await optionalCommit(root, candidate, options.signal)) explicitBaseRef = candidate
-		}
-		if (cached) {
-			worktreeParent = await mkdtemp(join(tmpdir(), "kimchi-review-provider-"))
-			worktreePath = join(worktreeParent, "checkout")
-			try {
-				await gitText(root, ["worktree", "add", "--detach", worktreePath, headSha], {
-					signal: options.signal,
-					lazyFetch: true,
-				})
-			} catch (error) {
-				throw new ReviewTargetError(
-					"provider_checkout",
-					`Could not create the provider review checkout: ${errorMessage(error)}`,
-				)
-			}
-		}
+		await withReviewTargetFetchAuthorization(
+			true,
+			async () => {
+				headSha = await fetchProviderHead(root, remote, request, headRef, options.signal)
+				await ensureProviderBase(root, remote, metadata.baseRefName, request, options.signal)
+				if (cached && request.base && !request.base.startsWith("refs/") && !OBJECT_ID.test(request.base)) {
+					const candidate =
+						request.base === remote || request.base.startsWith(`${remote}/`)
+							? `refs/remotes/${request.base}`
+							: `refs/remotes/${remote}/${request.base}`
+					if (await optionalCommit(root, candidate, options.signal)) explicitBaseRef = candidate
+				}
+				if (cached) {
+					worktreeParent = await mkdtemp(join(tmpdir(), "kimchi-review-provider-"))
+					worktreePath = join(worktreeParent, "checkout")
+					try {
+						await gitText(root, ["worktree", "add", "--detach", worktreePath, headSha], {
+							signal: options.signal,
+							lazyFetch: true,
+						})
+					} catch (error) {
+						throw new ReviewTargetError(
+							"provider_checkout",
+							`Could not create the provider review checkout: ${errorMessage(error)}`,
+						)
+					}
+				}
+			},
+			cache?.gitOptions,
+		)
 	} catch (error) {
 		await cleanup().catch(() => {})
 		throw error
@@ -799,6 +866,7 @@ export async function prepareProviderReview(
 		...(explicitBaseRef ? { explicitBaseRef } : {}),
 		headSha,
 		metadata,
+		...(cache ? { gitOptions: cache.gitOptions } : {}),
 		cleanup,
 	}
 }

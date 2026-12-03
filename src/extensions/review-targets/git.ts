@@ -8,15 +8,27 @@ import { ReviewTargetError } from "./types.js"
 const MAX_GIT_OUTPUT_BYTES = 64 * 1024 * 1024
 const GIT_TIMEOUT_MS = 120_000
 export const OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
-const resolutionFetchAuthorization = new AsyncLocalStorage<boolean>()
+interface ReviewFetchAuthorization {
+	authorized: boolean
+	config?: readonly string[]
+	env?: NodeJS.ProcessEnv
+}
 
-/** Keep network authorization local to one resolution, including its concurrent object reads. */
-export function withReviewTargetFetchAuthorization<T>(authorized: boolean, operation: () => T): T {
-	return resolutionFetchAuthorization.run(authorized, operation)
+const resolutionFetchAuthorization = new AsyncLocalStorage<ReviewFetchAuthorization>()
+
+/** Keep network authorization and provider-scoped credentials local to one resolution. */
+export function withReviewTargetFetchAuthorization<T>(
+	authorized: boolean,
+	operation: () => T,
+	authentication: Pick<GitRunOptions, "config" | "env"> = {},
+): T {
+	const inherited = resolutionFetchAuthorization.getStore()
+	if (authentication.config === undefined && authentication.env === undefined && inherited) return operation()
+	return resolutionFetchAuthorization.run({ authorized, ...authentication }, operation)
 }
 
 function lazyFetchAllowed(explicit: boolean | undefined): boolean {
-	return explicit ?? resolutionFetchAuthorization.getStore() ?? false
+	return explicit ?? resolutionFetchAuthorization.getStore()?.authorized ?? false
 }
 
 type GitProcessError = Error & { code?: number | string; killed?: boolean }
@@ -30,11 +42,13 @@ interface RawGitResult {
 
 export interface GitRunOptions {
 	input?: Buffer | string
-	env?: Record<string, string>
+	env?: NodeJS.ProcessEnv
 	signal?: AbortSignal
 	allowFailure?: boolean
 	/** Per-command timeout override in milliseconds. */
 	timeout?: number
+	/** Additional `git -c` key/value pairs; values are never written to repository config. */
+	config?: readonly string[]
 	/** Per-command override; resolution-scoped authorization normally supplies this. */
 	lazyFetch?: boolean
 }
@@ -188,6 +202,7 @@ export async function gitBytes(cwd: string, args: readonly string[], options: Gi
 		delete env[key]
 	if (!lazyFetchAllowed(options.lazyFetch)) env.GIT_NO_LAZY_FETCH = "1"
 	else env.GIT_NO_LAZY_FETCH = undefined
+	Object.assign(env, resolutionFetchAuthorization.getStore()?.env)
 	Object.assign(env, options.env)
 
 	const hooksDir = await mkdtemp(join(tmpdir(), "kimchi-review-no-hooks-"))
@@ -208,7 +223,20 @@ export async function gitBytes(cwd: string, args: readonly string[], options: Gi
 			if (!options.allowFailure) throw gitResultError(args, result, options.lazyFetch)
 			return result
 		}
-		const raw = await runRaw(cwd, args, env, hooksDir, filterOverrides(filters.stdout), options)
+		const raw = await runRaw(
+			cwd,
+			args,
+			env,
+			hooksDir,
+			[
+				...[...(resolutionFetchAuthorization.getStore()?.config ?? []), ...(options.config ?? [])].flatMap((value) => [
+					"-c",
+					value,
+				]),
+				...filterOverrides(filters.stdout),
+			],
+			options,
+		)
 		const result = finished(raw)
 		if (raw.failure && !options.allowFailure) throw gitResultError(args, result, options.lazyFetch)
 		return result

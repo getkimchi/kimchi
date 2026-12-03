@@ -15,8 +15,9 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { gitText } from "./git.js"
 import { parseReviewTargetArgs } from "./parser.js"
-import { fetchProviderHead, providerReviewMetadata } from "./provider.js"
+import { fetchProviderHead, providerCacheGitOptions, providerReviewMetadata } from "./provider.js"
 import { reviewRepositoryCachePath } from "./provider-url.js"
 import { resolveReviewTarget } from "./resolve.js"
 import type { ProviderReviewRequest } from "./types.js"
@@ -690,6 +691,128 @@ describe("PR/MR provider resolution", { timeout: 30_000 }, () => {
 		await expect(providerReviewMetadata(gitlabRequest())).resolves.toMatchObject({ title: "Friendly merge request" })
 		expect(readFileSync(capture, "utf8")).toBe("obviously-fake-token")
 		expect(fetchMock).not.toHaveBeenCalled()
+	})
+
+	it("uses anonymous cache access without CLI metadata or usable host authentication", async () => {
+		stubPublicJson({
+			head: { ref: "feature", sha: head, repo: { full_name: "owner/repository" } },
+			base: { ref: "main" },
+			html_url: url,
+			title: "Public pull request",
+		})
+		const publicMetadata = await providerReviewMetadata(request())
+		await expect(providerCacheGitOptions(request(), publicMetadata)).resolves.toEqual({})
+
+		writeProviderCli("gh", githubCliMetadata())
+		const gh = join(sandbox, "bin", "gh")
+		writeFileSync(
+			gh,
+			`#!/bin/sh\nif [ "$1" = "auth" ]; then exit 1; fi\nprintf '%s\\n' '${JSON.stringify(githubCliMetadata())}'\n`,
+		)
+		chmodSync(gh, 0o755)
+		const cliMetadata = await providerReviewMetadata(request())
+		await expect(providerCacheGitOptions(request(), cliMetadata)).resolves.toEqual({})
+	})
+
+	it("executes a real Git credential helper without putting credentials in argv or the cache URL", async () => {
+		const helperLog = join(sandbox, "credential-helper.log")
+		const gh = join(sandbox, "bin", "gh")
+		const metadata = JSON.stringify(githubCliMetadata())
+		writeFileSync(
+			gh,
+			[
+				"#!/bin/sh",
+				'case "$*" in',
+				" *git-credential*)",
+				' printf \'%s\\n\' "$*" >> "$HELPER_LOG"',
+				" printf 'username=oauth2\\npassword=fixture-only-token\\n'",
+				" exit 0",
+				" ;;",
+				"esac",
+				`printf '%s\\n' '${metadata}'`,
+				"",
+			].join("\n"),
+		)
+		chmodSync(gh, 0o755)
+		const cliMetadata = await providerReviewMetadata(request())
+		const options = await providerCacheGitOptions(request(), cliMetadata)
+		expect(JSON.stringify(options)).not.toContain("fixture-only-token")
+		const result = await gitText(sandbox, ["credential", "fill"], {
+			config: options.config,
+			env: { HELPER_LOG: helperLog },
+			input: "protocol=https\nhost=github.com\n\n",
+		})
+		expect(result).toContain("username=oauth2")
+		expect(result).toContain("password=fixture-only-token")
+		expect(readFileSync(helperLog, "utf8")).toContain("auth git-credential")
+
+		const outside = join(sandbox, "outside-helper-remote")
+		mkdirSync(outside)
+		const cacheRoot = join(sandbox, "credential-cache")
+		const target = await resolveReviewTarget(request(), {
+			root: outside,
+			contextDir: join(sandbox, "credential-cache-context"),
+			cacheRoot,
+		})
+		expect(git(reviewRepositoryCachePath(request(), cacheRoot), "config", "--get", "remote.origin.url")).toBe(remote)
+		expect(remote).not.toContain("fixture-only-token")
+		await target.cleanup()
+	})
+
+	it("suggests an authenticated CLI or local checkout after a cache authentication failure", async () => {
+		const outside = join(sandbox, "outside-auth-failure")
+		mkdirSync(outside)
+		const wrapper = join(sandbox, "bin", "git")
+		writeFileSync(
+			wrapper,
+			`#!/bin/sh\ncase "$*" in\n *clone*) printf "fatal: could not read Password for 'https://oauth2@github.com': terminal prompts disabled\\n" >&2; exit 128;;\nesac\nexec "${realGit}" "$@"\n`,
+		)
+		chmodSync(wrapper, 0o755)
+		const outcome = await resolveReviewTarget(request(), {
+			root: outside,
+			contextDir: join(sandbox, "auth-failure-context"),
+			cacheRoot: join(sandbox, "auth-failure-cache"),
+		}).catch((error: unknown) => error)
+		expect(outcome).toMatchObject({ code: "repository_cache_clone" })
+		const message = outcome instanceof Error ? outcome.message : String(outcome)
+		expect(message).toContain("Git authentication failed")
+		expect(message).toContain("Run /review from a checkout of this repository")
+		expect(message).toContain("authenticate github for github.com")
+		expect(message).not.toContain("public review repository")
+	})
+
+	it("uses gh git-credential only for the CLI-authenticated GitHub host", async () => {
+		const current = request()
+		const metadata = await providerReviewMetadata(current)
+		expect(metadata.viaProviderCli).toBe(true)
+		await expect(providerCacheGitOptions(current, metadata)).resolves.toEqual({
+			config: ["credential.https://github.com.helper=", "credential.https://github.com.helper=!gh auth git-credential"],
+		})
+	})
+
+	it("uses glab git-credential with the configured host's sanitized environment", async () => {
+		vi.stubEnv("GITLAB_HOST", "gitlab.example.test")
+		vi.stubEnv("GITLAB_TOKEN", "obviously-fake-token")
+		writeProviderCli("glab", gitlabCliMetadata())
+		const current = gitlabRequest()
+		const metadata = await providerReviewMetadata(current)
+		const options = await providerCacheGitOptions(current, metadata)
+		expect(options.config).toEqual([
+			"credential.https://gitlab.example.test.helper=",
+			"credential.https://gitlab.example.test.helper=!glab auth git-credential",
+		])
+		expect(options.env?.GITLAB_HOST).toBe("gitlab.example.test")
+		expect(options.env?.GIT_TERMINAL_PROMPT).toBe("0")
+	})
+
+	it("gives a pasted different GitLab host no CLI credentials", async () => {
+		vi.stubEnv("GITLAB_HOST", "gitlab.com")
+		vi.stubEnv("GITLAB_TOKEN", "obviously-fake-token")
+		writeProviderCli("glab", gitlabCliMetadata())
+		const current = gitlabRequest()
+		const metadata = await providerReviewMetadata(current)
+		expect(metadata.viaProviderCli).toBe(true)
+		await expect(providerCacheGitOptions(current, metadata)).resolves.toEqual({})
 	})
 
 	it("does not mistake a pull-request number in the command line for an authentication failure", async () => {

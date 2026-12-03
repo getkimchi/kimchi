@@ -392,24 +392,27 @@ export async function resolveReviewTarget(
 		const prepared = await prepareProviderReview(request, options)
 		try {
 			await options.beforeProviderResolution?.(prepared)
-			const target = await withReviewTargetFetchAuthorization(true, () =>
-				resolveReviewTarget(
-					{
-						kind: "branch",
-						branch: prepared.headRef,
-						base: prepared.explicitBaseRef ?? request.base,
-						includeWorkingTree: false,
-						fetch: request.fetch,
-						panel: request.panel,
-					},
-					{
-						...options,
-						root: prepared.root,
-						remote: prepared.remote,
-						pullRequestTargetBranch: prepared.baseRefName,
-						providerBaseRefreshed: request.base === undefined,
-					},
-				),
+			const target = await withReviewTargetFetchAuthorization(
+				true,
+				() =>
+					resolveReviewTarget(
+						{
+							kind: "branch",
+							branch: prepared.headRef,
+							base: prepared.explicitBaseRef ?? request.base,
+							includeWorkingTree: false,
+							fetch: request.fetch,
+							panel: request.panel,
+						},
+						{
+							...options,
+							root: prepared.root,
+							remote: prepared.remote,
+							pullRequestTargetBranch: prepared.baseRefName,
+							providerBaseRefreshed: request.base === undefined,
+						},
+					),
+				prepared.gitOptions,
 			)
 			target.repositoryRelation = prepared.repositoryRelation
 			target.scope.refs.branch = sanitizeReviewDisplayText(prepared.headRefName)
