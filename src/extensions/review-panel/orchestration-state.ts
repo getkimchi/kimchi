@@ -107,11 +107,11 @@ function parseReviewStateJson(contents: string, path: string): unknown {
 	}
 }
 
-function validAgentSession(value: unknown): value is ReviewAgentSessionState {
+function validAgentSession(value: unknown, allowQueued = false): value is ReviewAgentSessionState {
 	if (!object(value)) return false
 	return (
 		typeof value.id === "string" &&
-		isOneOf(REVIEW_AGENT_SESSION_STATUSES, value.status) &&
+		(isOneOf(REVIEW_AGENT_SESSION_STATUSES, value.status) || (allowQueued && value.status === "queued")) &&
 		typeof value.worktreePath === "string" &&
 		(value.sessionId === undefined || typeof value.sessionId === "string") &&
 		(value.sessionFile === undefined || typeof value.sessionFile === "string") &&
@@ -125,7 +125,7 @@ function validSharedSetup(value: unknown): value is ReviewSharedSetup {
 
 function validFollowUp(value: unknown): value is ReviewFollowUpState {
 	return (
-		validAgentSession(value) &&
+		validAgentSession(value, true) &&
 		"prompt" in value &&
 		typeof value.prompt === "string" &&
 		"revision" in value &&

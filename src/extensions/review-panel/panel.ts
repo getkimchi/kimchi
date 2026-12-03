@@ -1012,6 +1012,23 @@ class OrchestrationDriver {
 			if (shared) current.shared = shared
 			current.followUps.push({ id, prompt, revision, status: "queued", worktreePath: "" })
 		})
+		if (this.reserveStarted) {
+			const error = "The review reserve began before this follow-up could be queued."
+			await this.options.orchestration.updateOrchestration((current) => {
+				const followUp = current.followUps.find((entry) => entry.id === id)
+				if (followUp) {
+					followUp.status = "cancelled"
+					followUp.error = error
+				}
+			})
+			this.publish(await this.saveReport(id, revision, "cancelled", undefined, error))
+			return {
+				accepted: false,
+				status: "rejected",
+				id,
+				error: "The review reserve has begun; no new follow-up may start.",
+			}
+		}
 		this.slotQueue.push({ kind: "follow-up", id, prompt, revision, shared: effectiveShared })
 		this.pumpSlots()
 		this.activity = "starting follow-up"
@@ -1484,7 +1501,9 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 		}
 	})
 	await orchestration.updateOrchestration((state) => {
-		for (const followUp of state.followUps) if (followUp.status === "running") followUp.status = "cancelled"
+		for (const followUp of state.followUps) {
+			if (followUp.status === "queued" || followUp.status === "running") followUp.status = "cancelled"
+		}
 	})
 	await recoverReviewWorktrees({ rootDir: options.rootDir, olderThanMs: 0, signal: options.signal })
 	const usage = new ReviewPanelUsageBuffer(options.onChildUsage, options.parentToolCallId, options.onUsageDropped)

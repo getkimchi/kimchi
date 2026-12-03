@@ -143,6 +143,28 @@ describe("review orchestration durable state", () => {
 		await expect(readReviewOrchestrationState(outputDir)).resolves.toEqual(withFollowUps)
 	})
 
+	it("reads back a follow-up that is still queued (crash while it waits for a slot)", async () => {
+		const store = await ReviewOrchestrationStore.create(outputDir, { setup, orchestration })
+		// Same write as panel.ts startFollowUp.
+		await store.updateOrchestration((state) => {
+			state.phase = "follow-ups"
+			state.followUps.push({
+				id: "follow-up-1",
+				prompt: "Check X",
+				revision: "head",
+				status: "queued",
+				worktreePath: "",
+			})
+		})
+
+		await expect(readReviewOrchestrationState(outputDir)).resolves.toMatchObject({
+			followUps: [{ id: "follow-up-1", status: "queued" }],
+		})
+		await expect(
+			ReviewOrchestrationStore.recover(outputDir, { execute: true, lensesStarted: true }),
+		).resolves.toBeDefined()
+	})
+
 	it.each([
 		{
 			name: "missing prompt",

@@ -1704,7 +1704,10 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")).toBe(before)
 	})
 
-	it("restores a placeholder result when a persisted follow-up report is missing", async () => {
+	it.each([
+		"running",
+		"queued",
+	] as const)("restores a placeholder result when a persisted %s follow-up report is missing", async (persistedStatus) => {
 		let startFollowUp = true
 		let resuming = false
 		let resumeWaitRequested = false
@@ -1742,7 +1745,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		await store.close()
 		const orchestration = await readReviewOrchestrationState(outputDir)
 		if (!orchestration?.followUps[0]) throw new Error("The follow-up state was not persisted.")
-		orchestration.followUps[0].status = "running"
+		orchestration.followUps[0].status = persistedStatus
 		writeFileSync(reviewPanelPaths(outputDir).orchestrationPath, JSON.stringify(orchestration))
 		const requestCount = requests.length
 
@@ -1769,6 +1772,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(waits.at(-1)).toMatchObject({ done: true, pending: [] })
 		expect(resumed.findings).toHaveLength(2)
 		expect(resumed.state.reconciliation.status, resumed.state.reconciliation.reason).toBe("reconciled")
+		expect((await readReviewOrchestrationState(outputDir))?.followUps[0]?.status).toBe("cancelled")
 	})
 
 	it("restores review-scoped install consent and permission mode during crash wrap-up", async () => {
