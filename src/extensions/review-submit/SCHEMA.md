@@ -74,7 +74,9 @@ If present, `checks.status`, `relevant_tests_failed`, and `completion.time_limit
   - `is_ours`: required boolean, computed by the producer.
   - `mentions_bot`: required boolean, computed by the producer.
 
-Optional context fields used for review/verification (for example anchors, resolved state, verdict history, and `comments` entries with `author`, `role`, and `body`) may be present. They are context for the agent, not aliases for the required scope fields and not interpreted by `submit_reply`.
+Normal diff/general threads also carry nullable `path`, `line`, and `original_line` anchors, boolean `resolved` and `outdated` state, and `comments` entries with `author`, `role` (`reviewer`, `author`, `bot`, or `participant`), and untrusted `body` evidence. Missing/deleted authors use `unknown`; system and empty notes are omitted. Newest threads come first. Within a capped thread the initial finding and latest replies are retained in chronological order so the author's answer survives. A non-empty top-level GitHub review body becomes a `provider-review:<id>` thread with `top_level:true` and null anchors. Locally fetched documents contain at most 100 threads, 50 comments per thread, 16 KiB per comment body, and 1 MiB overall.
+
+Local provider history is read-only provenance: `is_ours` and `mentions_bot` are both false on every thread. Bodies do not override those fields, and this history cannot authorize replies. Existing host-supplied records retain their own values. These context fields are not aliases for the required scope fields and are not interpreted by `submit_reply`.
 
 The whole document and every thread are validated before use. Missing, null, incorrectly typed, unversioned, or differently versioned input returns `invalid_context` and writes nothing. Replies are allowed only when `is_ours || mentions_bot`; `resolve` and `reopen` additionally require `is_ours`.
 

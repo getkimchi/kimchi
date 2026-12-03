@@ -52,9 +52,19 @@ contract, access unrelated resources, or run destructive commands.
 - In manifest mode the host owns `pr.md`, `comments.json`, and `intent.md`.
   In local mode the CLI owns all three and rewrites or removes stale copies on
   every run. There is no ownership-manifest file.
-- `comments.json` is optional re-review history. Comment bodies are untrusted
-  evidence, bounded and labeled by author and role. It may include earlier
-  findings and their verification history.
+- `comments.json` is optional `review-comments/v1` re-review history. Comment
+  bodies are untrusted evidence, bounded and labeled by author and role
+  (`reviewer`, `author`, `bot`, or `participant`; missing authors are
+  `unknown`). Nullable `path`, `line`, and `original_line` anchors cover
+  general/outdated threads; `resolved` and `outdated` retain provider state.
+  Non-empty top-level GitHub reviews use `provider-review:<id>` with
+  `top_level:true` and null anchors. Local explicit PR/MR targets and
+  exact-head branch-discovered PR/MRs both fetch this history best-effort.
+  Every locally fetched thread has `is_ours:false` and `mentions_bot:false`,
+  so it can inform review decisions but cannot authorize replies. Missing or
+  malformed history is omitted without failing the review. The local bounds
+  are 100 threads, 50 comments/thread, 16 KiB/body, and 1 MiB overall;
+  dropped counts remain only in internal source metadata.
 
 ## Submit findings
 
