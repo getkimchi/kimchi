@@ -119,6 +119,17 @@ Returning from the console skips the Local/Remote question (Remote was already c
 
 After the workspace is settled, Kimchi lists the **local git branches in the current folder**, the checked-out one first, and starts the Remote session from the one you pick. It is skipped when the folder is not a git repo or has no branches. The branch is announced in the session ("…started in <workspace> on branch <branch>") and is **not** saved as a default: it is chosen per session.
 
+### Defaults in `/settings`
+
+`/settings` has two new rows at the top:
+
+- **New sessions start in:** **Local**, **Remote**, or **Ask** (first-run behaviour: explain Local vs Remote and ask).
+- **Default remote workspace:** the workspace Remote sessions start in, or **Ask each time**.
+
+Press Enter/Space on a row to cycle its values; it saves immediately and the next `kimchi` honours it. These are the same saved defaults the host sidebar shows. The start location is only a **starting point**: whichever you pick, `ctrl+e` still switches the session before the first message.
+
+`/settings` is upstream's own selector with no extension hook for extra rows, so the harness wraps `InteractiveMode.showSelector` (`src/extensions/remote-settings.ts`). It adds the rows only when the selector being built is the settings one, and falls back to the stock `/settings` if upstream changes shape. There is no patch file.
+
 ### Switching environment with ctrl+e
 
 The local header's tip reads **Kimchi special:** "Run Kimchi in a secure, isolated remote workspace. The agent keeps working even when your laptop is closed.", with "Press ctrl+e to switch this session to Remote, or type /remote."

@@ -174,6 +174,7 @@ import questionnaireExtension from "./extensions/questionnaire/index.js"
 import rateLimitNoticeExtension from "./extensions/rate-limit-notice.js"
 import refusedTurnsExtension, { applyRefusalNoticeRenderingPatch } from "./extensions/refused-turns.js"
 import remoteRunExtension from "./extensions/remote-run/index.js"
+import { applyRemoteSettingsPatch } from "./extensions/remote-settings.js"
 import remoteWorkspaceCommandExtension from "./extensions/remote-workspace-command.js"
 import {
 	clearRemoteWorkspaceBrowserRequested,
@@ -279,6 +280,8 @@ installPiNativeCompatibilityShim()
 // suppressed / sanitized before reaching the terminal. Must run before any
 // InteractiveMode instance is constructed.
 applyInteractiveErrorSurfacePatch()
+// Adds the Remote start-location / default-workspace rows to /settings (no extension hook upstream).
+applyRemoteSettingsPatch()
 // Carve AssistantMessageComponent's rendering for refused turns: print the
 // notice as warning-colored plain text instead of markdown. Must run before any
 // component instance is constructed.
