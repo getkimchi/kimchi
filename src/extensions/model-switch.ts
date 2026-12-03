@@ -248,6 +248,11 @@ export default function modelSwitchExtension(
 		if (pendingMutation) {
 			await pendingMutation
 			if (switchGenerations.get(sessionId) !== generation) return
+			// Upstream activated this switch's model before emitting the event,
+			// but the in-flight internal mutation we waited for may have
+			// overwritten it. Re-assert our target before validating.
+			if (!(await runInternalModelMutation(sessionId, event.model, () => pi.setModel(event.model)))) return
+			if (switchGenerations.get(sessionId) !== generation) return
 		}
 		const stale = () => switchGenerations.get(sessionId) !== generation
 		const previousModel = event.previousModel

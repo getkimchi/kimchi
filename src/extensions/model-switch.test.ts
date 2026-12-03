@@ -1252,16 +1252,30 @@ describe("modelSwitchExtension", () => {
 			__resetImagesDetectedForTest()
 			clearAutoRoutingState("test-session")
 			const { pi, trigger } = createHarnessWithTrigger()
+			const previousModel = { id: "kimi-k2.6", provider: "kimchi-dev", input: ["text", "image"] }
+			const gptModel = {
+				id: "gpt-5.6-sol",
+				provider: "kimchi-dev/openai",
+				input: ["text", "image"],
+				contextWindow: 1_050_000,
+			}
+			let activeModel = previousModel
 			let resolveRevert!: (value: boolean) => void
 			const setModel = vi
 				.fn()
 				.mockImplementationOnce(
 					() =>
 						new Promise<boolean>((resolve) => {
-							resolveRevert = resolve
+							resolveRevert = () => {
+								activeModel = previousModel
+								resolve(true)
+							}
 						}),
 				)
-				.mockImplementation(async () => true)
+				.mockImplementation(async (model: typeof gptModel) => {
+					activeModel = model
+					return true
+				})
 			Object.assign(pi, { setModel })
 			modelSwitchExtension(pi)
 			const firstCtx = createContext({ tokens: 150_000 })
@@ -1271,23 +1285,20 @@ describe("modelSwitchExtension", () => {
 				{
 					type: "model_select",
 					model: { id: "minimax-m2.7", provider: "kimchi-dev", input: ["text"], contextWindow: 100_000 },
-					previousModel: { id: "kimi-k2.6", provider: "kimchi-dev", input: ["text", "image"] },
+					previousModel,
 					source: "set",
 				},
 				firstCtx,
 			)
 			await vi.waitFor(() => expect(setModel).toHaveBeenCalledOnce())
 
+			// Upstream activates the new model before emitting model_select.
+			activeModel = gptModel
 			const second = trigger(
 				"model_select",
 				{
 					type: "model_select",
-					model: {
-						id: "gpt-5.6-sol",
-						provider: "kimchi-dev/openai",
-						input: ["text", "image"],
-						contextWindow: 1_050_000,
-					},
+					model: gptModel,
 					previousModel: { id: "minimax-m2.7", provider: "kimchi-dev", input: ["text"] },
 					source: "set",
 				},
@@ -1297,7 +1308,8 @@ describe("modelSwitchExtension", () => {
 			resolveRevert(true)
 			await Promise.all([first, second])
 
-			expect(setModel).toHaveBeenCalledTimes(1)
+			expect(setModel).toHaveBeenCalledTimes(2)
+			expect(activeModel.id).toBe("gpt-5.6-sol")
 			expect(firstCtx.ui.select).not.toHaveBeenCalled()
 		})
 
