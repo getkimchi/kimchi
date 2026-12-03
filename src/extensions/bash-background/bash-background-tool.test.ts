@@ -95,6 +95,30 @@ describe("createBackgroundBashToolDefinition — shape", () => {
 		await resultPromise
 	})
 
+	it.each([
+		{ execution: "background", controlAvailable: true },
+		{ execution: "blocking", controlAvailable: false },
+	])("rejects a cwd without the host resolver before $execution execution", async ({ controlAvailable }) => {
+		const state = makeState(5)
+		const ops = createFakeOps()
+		const tool = createBackgroundBashToolDefinition("/test/root", {
+			operations: ops,
+			state,
+			controlToolAvailable: () => controlAvailable,
+		})
+
+		await expect(
+			tool.execute(
+				"call-cwd-rejected",
+				{ command: "pwd", cwd: "packages/app" } as never,
+				undefined,
+				undefined,
+				createToolContext({ cwd: "/test/root" }),
+			),
+		).rejects.toThrow("A cwd parameter is not enabled for this Bash tool.")
+		expect(ops.started).toHaveLength(0)
+	})
+
 	it("base description stays timeout-free; the production description is composed by bashBackgroundExtension", () => {
 		const state = makeState(1)
 		const tool = makeTool(createFakeOps(), state)
