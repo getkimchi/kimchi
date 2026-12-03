@@ -41,7 +41,7 @@ const triage = Type.Object(
 		safety_boundary_harm: Type.String({
 			maxLength: RECONCILIATION_TRIAGE_LIMITS.safetyBoundaryHarmBytes,
 			description:
-				"One non-empty line required with deliberate=true and safety_boundary=true, naming the concrete boundary and harm beyond the change's intended behavior; otherwise empty.",
+				"One non-empty line required with deliberate=true and safety_boundary=true, and for every P0/P1 finding with type=security whether deliberate or not, naming the concrete boundary and reachable harm; otherwise empty. For deliberate behavior, the harm must be beyond the change's intended behavior.",
 		}),
 	},
 	{

@@ -165,6 +165,15 @@ function parseTriage(value: unknown, label: string, allowLegacy: boolean): Recon
 const TRIAGE_REQUIRED_PRIORITIES = new Set<ReviewFindingPriority>(["P0", "P1", "P2"])
 const PRE_EXISTING_SUMMARY_PRIORITIES = new Set<ReviewFindingPriority>(["P2", "P3", "P4"])
 
+function requiresSafetyBoundaryHarm(
+	finding: Pick<ResolvedReconciliationFinding, "priority" | "type" | "triage">,
+): boolean {
+	const triage = finding.triage
+	const deliberateSafetyBoundary = triage?.deliberate === true && triage.safety_boundary
+	const highPrioritySecurity = (finding.priority === "P0" || finding.priority === "P1") && finding.type === "security"
+	return deliberateSafetyBoundary || highPrioritySecurity
+}
+
 function triageExplanation(finding: ResolvedReconciliationFinding): string {
 	const triage = finding.triage
 	if (!triage) return finding.explanation
@@ -175,7 +184,7 @@ function triageExplanation(finding: ResolvedReconciliationFinding): string {
 	const deliberate = triage.deliberate
 		? `\nDeliberate: ${triage.safety_boundary ? "safety boundary — " : ""}${triage.deliberate_evidence}`
 		: ""
-	const safetyHarm = triage.deliberate && triage.safety_boundary ? `\nSafety harm: ${triage.safety_boundary_harm}` : ""
+	const safetyHarm = requiresSafetyBoundaryHarm(finding) ? `\nSafety harm: ${triage.safety_boundary_harm}` : ""
 	return `${prefix}${finding.explanation}\nOrigin: ${origin} — ${triage.origin_evidence}\nTrigger: ${trigger} — ${triage.trigger_note}${deliberate}${safetyHarm}`
 }
 
@@ -498,6 +507,11 @@ export async function validateSemanticReconciliation(
 			candidate_ids: candidateIds,
 			...(correctionReason === undefined ? {} : { correction_reason: correctionReason }),
 			...(triage === undefined ? {} : { triage }),
+		}
+		if (finding.triage && requiresSafetyBoundaryHarm(finding) && !finding.triage.safety_boundary_harm) {
+			throw new Error(
+				`Finding ${id} is a ${finding.priority} security finding and requires triage.safety_boundary_harm to name the concrete boundary and reachable harm in one non-empty line; correct the submission and retry.`,
+			)
 		}
 		const correctedFields = BODY_FIELDS.filter((field) => finding[field] !== copySource.finding[field])
 		if (candidateIds.length === 1 && correctedFields.length > 0 && correctionReason === undefined) {

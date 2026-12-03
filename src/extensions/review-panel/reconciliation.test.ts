@@ -487,6 +487,80 @@ describe("review panel reconciliation and fallback", () => {
 		expect(validated.findings[0]).not.toHaveProperty("safety_boundary_harm")
 	})
 
+	it("keeps a non-deliberate P1 security finding with reachable harm and shows the harm line", async () => {
+		const source = candidate("spec", 1, { priority: "P1", type: "security" })
+		const harm = "Authorization: the bypass exposes protected tenant data to an unauthorized caller."
+		const output = semantic([reconciledFinding(source, { triage: triage({ safety_boundary_harm: harm }) })], [source])
+		const validated = await validateSemanticReconciliation(output, [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings[0]).toMatchObject({ priority: "P1", type: "security" })
+		expect(validated.findings[0].explanation).toContain(`Safety harm: ${harm}`)
+		expect(validated.findings[0].explanation).not.toContain("Deliberate:")
+		expect(validated.findings[0]).not.toHaveProperty("triage")
+		expect(validated.findings[0]).not.toHaveProperty("safety_boundary_harm")
+	})
+
+	it("rejects missing reachable harm for a non-deliberate P1 security finding and retries", async () => {
+		const source = candidate("spec", 1, { priority: "P1", type: "security" })
+		const harm = "Permission control: the bypass permits an unauthorized write to protected state."
+		const invalid = semantic([reconciledFinding(source)], [source])
+		await expect(
+			validateSemanticReconciliation(invalid, [source], { writer: "final", contextDir, outputDir }),
+		).rejects.toThrow(/P1 security finding.*safety_boundary_harm/)
+
+		let calls = 0
+		const store = await makeStore([source])
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async (validationErrors) => {
+				calls += 1
+				if (calls === 1) return invalid
+				expect(validationErrors).toContain("safety_boundary_harm")
+				return semantic([reconciledFinding(source, { triage: triage({ safety_boundary_harm: harm }) })], [source])
+			},
+		})
+		expect(calls).toBe(2)
+		expect(result.state.reconciliation.status).toBe("reconciled")
+		expect(result.findings[0]).toMatchObject({ priority: "P1", type: "security" })
+		expect(result.findings[0].explanation).toContain(`Safety harm: ${harm}`)
+	})
+
+	it("rejects multiline reachable harm for a P1 security finding", async () => {
+		const source = candidate("spec", 1, { priority: "P1", type: "security" })
+		const output = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({ safety_boundary_harm: "Authorization bypass.\nProtected data is exposed." }),
+				}),
+			],
+			[source],
+		)
+		await expect(
+			validateSemanticReconciliation(output, [source], { writer: "final", contextDir, outputDir }),
+		).rejects.toThrow("safety_boundary_harm must be one line")
+	})
+
+	it.each([
+		{ priority: "P2", type: "security" },
+		{ priority: "P1", type: "bug" },
+	] as const)("accepts a $priority $type finding without reachable harm", async ({ priority, type }) => {
+		const source = candidate("spec", 1, { priority, type })
+		const output = semantic([reconciledFinding(source)], [source])
+		const validated = await validateSemanticReconciliation(output, [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings[0]).toMatchObject({ priority, type })
+		expect(validated.findings[0].explanation).not.toContain("Safety harm:")
+	})
+
 	it("rejects missing safety harm with a retryable coordinator validation error", async () => {
 		const source = candidate("spec", 1, { priority: "P1", type: "security" })
 		const invalid = semantic(
@@ -971,6 +1045,9 @@ describe("review panel reconciliation and fallback", () => {
 			candidates.map((entry, index) => reconciledFinding(entry, { id: `distinct-${index}` })),
 			candidates,
 		)
+		output.findings[1].triage = triage({
+			safety_boundary_harm: "Data confidentiality: the same line exposes a secret to an unauthorized reader.",
+		})
 		const validated = await validateSemanticReconciliation(output, candidates, {
 			writer: "final",
 			contextDir,

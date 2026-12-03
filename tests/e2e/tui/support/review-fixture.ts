@@ -258,7 +258,12 @@ function reconciliation(withFinding: boolean, withCritical = false): Record<stri
 		id: "critical-export",
 		...CRITICAL_FINDING,
 		candidate_ids: ["spec-2"],
-		triage: { ...triage, trigger_note: "Every unauthenticated caller reaches the privileged path." },
+		triage: {
+			...triage,
+			trigger_note: "Every unauthenticated caller reaches the privileged path.",
+			safety_boundary_harm:
+				"Authorization: an unauthenticated caller can enter the privileged path and access protected data.",
+		},
 	}
 	const criticalDecision = {
 		candidate_id: "spec-2",

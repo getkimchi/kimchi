@@ -33,7 +33,12 @@ describe("submit_reconciliation", () => {
 									"safety_boundary_harm",
 								],
 								properties: {
-									safety_boundary_harm: { maxLength: 2000 },
+									safety_boundary_harm: {
+										maxLength: 2000,
+										description: expect.stringContaining(
+											"every P0/P1 finding with type=security whether deliberate or not",
+										),
+									},
 								},
 							},
 						},

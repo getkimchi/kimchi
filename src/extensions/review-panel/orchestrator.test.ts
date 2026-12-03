@@ -332,6 +332,18 @@ describe("review prompts", () => {
 		}
 	})
 
+	it("rates security findings by reachable harm rather than a bypassed control alone", () => {
+		const prompt = buildReviewOrchestratorPrompt({ target, execute: false, worktrees: [] })
+		for (const expected of [
+			"rate priority by the harm actually reachable through the gap, not by the fact that a control was bypassed",
+			"only to actions that would have been allowed anyway, or only to resource use",
+			"data loss or corruption, secret or data exposure, code execution the user did not approve, or a write the permission control was meant to stop",
+			"Every P0/P1 security finding, whether deliberate or not, requires safety_boundary_harm",
+		]) {
+			expect(prompt).toContain(expected)
+		}
+	})
+
 	it("puts dependency, environment, and finding-evidence rules in lens and follow-up prompts", () => {
 		const worktree = { path: "/fixture/spec", scratchDir: "/fixture/spec-scratch" }
 		const setupNote = {
