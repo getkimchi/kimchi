@@ -155,6 +155,108 @@ Linux arm64 runner label, and `budgets.json` records the calibration
 context (arch, commit, runner, counter tier). A different runner class
 needs its own budget set; the macOS backend is for local runs only.
 
+## Ratchet
+
+Budgets only go down, and a weekly workflow proposes the change.
+
+The perf gate runs every night on master at 02:43 UTC. Each run uploads
+a `perf-gate-runs` artifact with `session.jsonl`, `resume.jsonl` and
+`idle.jsonl`. The ratchet reads these artifacts.
+
+`perf-ratchet.yml` runs Mondays at 06:17 UTC. It reads the scheduled
+master runs created in the exact 7 days before it starts. The window
+uses a full UTC timestamp, not midnight. When a
+budget can drop, it opens or updates the PR `perf/budget-ratchet` with
+label `perf-ratchet`. When the week is skipped or nothing can drop, it
+closes an open ratchet PR from an earlier week, deletes its branch and
+leaves a comment with the week, the status and the reason. Those
+numbers are no longer proven, for example because `budgets.json`
+changed and reset the window. The next week that can lower a budget
+opens a fresh PR.
+
+To run it by hand, start it from master. On any other branch the job
+fails at once. The nights always come from master, so on another branch
+the budgets commit would not match any night.
+
+A PR opened with `GITHUB_TOKEN` does not start CI by itself. A second
+job, `start-ci`, starts `ci.yml` and `perf-gate.yml` on the branch. Only
+that job may write to Actions, and it runs no third-party action.
+
+The merge queue does not run the perf gate, so it does not check the new
+limits. Merge the ratchet PR only when the `Perf gate` run on its branch
+is green. If master changed since that run, update the branch from master
+and wait for a new green run. The PR body says the same.
+
+The PR title and the history line name the ISO week of the day before
+the run. For the Monday run, that is the week the nights come from.
+
+GitHub can start a scheduled run late. A night that started but has
+not finished when the Monday job starts has no artifact yet. It counts
+as invalid, and it is outside the next week's window too. With 5 of 7
+nights needed, one late night alone does not skip the week. A night
+that starts after the Monday job, more than about 3.5 hours late, is
+not in this week's window. It is in the next week's window, so that
+week reads 8 nights.
+
+The rule:
+
+- A night counts only if it is valid. A valid night:
+  - ran on the same CPU architecture and counter tier as the budgets
+    calibration, and on the same CPU model as most other nights;
+  - was measured on a commit that includes the latest `budgets.json`
+    change;
+  - has every rep of every scenario, all `ok`, with unique rep IDs;
+  - has a positive, finite value for every ratcheted metric in every rep.
+
+  The run result itself is not checked. A night from a failed or
+  cancelled run counts when its records meet these rules. A value over
+  budget can only raise the week max. A failed scenario shows up as a
+  failed or missing rep, and that night does not count.
+- The CPU model of "most other nights" is counted among nights that
+  pass the scenario, rep, value, counter tier and arch rules. On a tie,
+  the earliest night wins.
+- With fewer than 5 valid nights, the week is skipped.
+- New limit = ceil(week max x headroom). Week max is the highest
+  nightly median.
+- The limit is lowered only if the new value is at least one step
+  lower. Limits never rise.
+
+Never ratcheted:
+
+- `session.think_instr`, `session.submit_echo_max_ms`, `idle.keylat_p95_ms`: fixed detectors, keyed to regression size and not to machine noise.
+- `idle.pids_peak`: an exact discrete count.
+- `resume.load_instr`, `resume.turn_instr`: work moves between them in jumps while their sum stays stable.
+
+To change a step, edit `RATCHET_STEP` in `gate.py` and the same values
+in `StepTableChecks.test_exact_values` in `ratchet_checks.py`. Then run
+`python3 tools/perf/ratchet_checks.py`. The test holds a copy of the
+table on purpose, so a step cannot change by accident. A metric absent
+from that table never ratchets. To give the PR reader a reason for an
+excluded metric, add it to `RATCHET_EXCLUDED` next to it.
+
+To run it locally on downloaded artifacts (`<dir>/<run_id>/<scenario>.jsonl`
+plus an index JSON list of `run_id`, `head_sha`, `created_at`, `url`):
+
+```sh
+python3 tools/perf/ratchet.py --artifacts <dir> --index <index.json> \
+  --budgets <copy-of-budgets.json> --history <tmp>/history.jsonl \
+  --pr-body <tmp>/body.md --summary <tmp>/summary.md \
+  --today 2026-12-07 --repo-root .
+```
+
+One-time setup:
+
+- An org admin must enable "Allow GitHub Actions to create and approve
+  pull requests" (Settings, Actions, General). Without it, the "Open or
+  update PR" step fails. Check its log, or open the PR by hand from
+  `perf/budget-ratchet`.
+- The `perf-ratchet` label must exist. The stale step closes only a PR
+  with this label, and the stale bot skips it.
+
+The perf gate runs `ratchet_checks.py` on PRs, but not on the nightly
+run, so a broken test does not cost a measurement. The weekly job runs
+it again before it reads the nights.
+
 ## Fixtures
 
 `fixtures.py` generates everything deterministically (seeded UUIDs, fixed
