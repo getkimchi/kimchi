@@ -699,7 +699,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(result.findings[0].explanation.startsWith("Pre-existing: ")).toBe(true)
 		expect(result.findings[2]).toMatchObject({ type: "design", priority: "P3" })
 		expect(result.findings[2].explanation).toContain("Deliberate: The change description explicitly documents")
-		expect(result.summary.body.startsWith("Verdict: Issues worth fixing found\n")).toBe(true)
+		expect(result.summary.body.startsWith("Verdict: Issues worth fixing found (1 pre-existing)\n")).toBe(true)
 		expect(result.summary.relevant_tests_failed).toBe(false)
 		expect(result.summary.body).toContain(
 			"Pre-existing excluded from verdict: 1 published finding; 2 summary-only issues.",

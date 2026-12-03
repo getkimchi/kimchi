@@ -58,5 +58,12 @@ export function computeReviewVerdict(input: ReviewVerdictInput): ReviewVerdict {
 				: kind === "minor"
 					? "Only minor issues found"
 					: "No issues found"
-	return { kind, text: base }
+	const preExistingCount = preExisting.size
+	const text =
+		preExistingCount === 0
+			? base
+			: findings.length === 0
+				? `No issues introduced by this change (${preExistingCount} pre-existing)`
+				: `${base} (${preExistingCount} pre-existing)`
+	return { kind, text }
 }

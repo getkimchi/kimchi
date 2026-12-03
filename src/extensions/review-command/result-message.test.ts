@@ -167,6 +167,20 @@ describe("review result colour semantics", () => {
 			checksTone: "success",
 		},
 		{
+			name: "complete with only a published pre-existing finding",
+			source: details({
+				findings: [finding("src/p1.ts", 1, "P1")],
+				preExistingFindingIds: ["P1-src/p1.ts-1"],
+				suiteOutcome: { status: "full", note: "Passed." },
+			}),
+			headline: "✔ Review done · 1 finding",
+			verdict: "No issues introduced by this change (1 pre-existing)",
+			checks: "Relevant tests ran",
+			statusTone: "success",
+			verdictTone: "success",
+			checksTone: "success",
+		},
+		{
 			name: "complete with worth-fixing findings",
 			source: details({
 				findings: [finding("src/p2.ts", 2, "P2")],
@@ -485,6 +499,30 @@ describe("review Markdown structure", () => {
 		}
 		expect(source).toContain("Report: `summary/final.json`")
 		expect(source).toContain("_ctrl+o for full details_")
+	})
+
+	it("names published pre-existing findings in Markdown and terminal verdicts", () => {
+		const preExisting = finding("src/existing.ts", 1, "P1")
+		const introduced = finding("src/introduced.ts", 2, "P2")
+		const cases = [
+			{
+				source: details({ findings: [preExisting], preExistingFindingIds: [preExisting.id] }),
+				verdict: "No issues introduced by this change (1 pre-existing)",
+			},
+			{
+				source: details({
+					findings: [preExisting, introduced],
+					preExistingFindingIds: [preExisting.id],
+				}),
+				verdict: "Issues worth fixing found (1 pre-existing)",
+			},
+		]
+		for (const { source, verdict } of cases) {
+			expect(buildReviewResultMarkdown(source, false)).toContain(`**Verdict:** ${verdict}`)
+			expect(stripTerminalSequences(renderReviewResultLines(source, testTheme, 120, false).join("\n"))).toContain(
+				verdict,
+			)
+		}
 	})
 
 	it("keeps incomplete and failed headline variants with partial-coverage notes", () => {

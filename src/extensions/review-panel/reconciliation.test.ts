@@ -558,7 +558,7 @@ describe("review panel reconciliation and fallback", () => {
 		expect(result.findings[0].priority).toBe("P1")
 		expect(result.findings[0].explanation.startsWith("Pre-existing: ")).toBe(true)
 		expect(result.findings[0].explanation).toContain("Origin: pre-existing")
-		expect(result.summary.body.startsWith("Verdict: No issues found\n")).toBe(true)
+		expect(result.summary.body.startsWith("Verdict: No issues introduced by this change (1 pre-existing)\n")).toBe(true)
 		expect(result.summary.body).toContain(
 			"Pre-existing excluded from verdict: 1 published finding; 0 summary-only issues.",
 		)
