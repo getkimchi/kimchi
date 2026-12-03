@@ -45,9 +45,13 @@ describe("review orchestration durable state", () => {
 		writeFileSync(path, JSON.stringify(value))
 	}
 
+	it("versions coordinator-owned setup state explicitly", () => {
+		expect(REVIEW_SETUP_STATE_VERSION).toBe("review-setup/v2")
+	})
+
 	it("rejects an unsupported setup schema version with its path", async () => {
 		const path = reviewPanelPaths(outputDir).setupPath
-		write(path, { ...setup, schema_version: "review-setup/v2" })
+		write(path, { ...setup, schema_version: "review-setup/v3" })
 
 		await expect(readReviewSetupState(outputDir)).rejects.toThrow(path)
 		await expect(readReviewSetupState(outputDir)).rejects.toThrow(REVIEW_SETUP_STATE_VERSION)
@@ -89,13 +93,54 @@ describe("review orchestration durable state", () => {
 
 	it("loads existing v1 sidecars with optional fields omitted", async () => {
 		const paths = reviewPanelPaths(outputDir)
-		write(paths.setupPath, setup)
+		write(paths.setupPath, { ...setup, schema_version: "review-setup/v1" })
 		write(paths.orchestrationPath, orchestration)
 
 		const store = await ReviewOrchestrationStore.load(outputDir)
 
-		expect(store.setupState).toEqual(setup)
+		expect(store.setupState).toEqual({ ...setup, schema_version: "review-setup/v1" })
 		expect(store.orchestrationState).toEqual(orchestration)
+	})
+
+	it.each([
+		"review-setup/v1",
+		"review-setup/v2",
+	] as const)("loads persisted %s state with an already-normalized recipe cwd", async (schema_version) => {
+		const persisted = {
+			...setup,
+			schema_version,
+			setup: {
+				kind: "recipe",
+				commands: [
+					{ command: "probe-root", cwd: "." },
+					{ command: "probe-nested", cwd: "packages/app" },
+				],
+			},
+		}
+		write(reviewPanelPaths(outputDir).setupPath, persisted)
+
+		await expect(readReviewSetupState(outputDir)).resolves.toEqual(persisted)
+	})
+
+	it.each([
+		{
+			name: "an absolute recipe cwd",
+			declaration: { kind: "recipe", commands: [{ command: "probe", cwd: "/outside" }] },
+		},
+		{
+			name: "an escaping recipe cwd",
+			declaration: { kind: "recipe", commands: [{ command: "probe", cwd: "../outside" }] },
+		},
+		{
+			name: "a non-normalized recipe cwd",
+			declaration: { kind: "recipe", commands: [{ command: "probe", cwd: "packages/app/" }] },
+		},
+		{ name: "an empty reason", declaration: { kind: "unavailable", reason: "" } },
+	])("rejects persisted setup with $name", async ({ declaration }) => {
+		const paths = reviewPanelPaths(outputDir)
+		write(paths.setupPath, { ...setup, setup: declaration })
+
+		await expect(readReviewSetupState(outputDir)).rejects.toThrow(paths.setupPath)
 	})
 
 	it("round-trips structured shared setup while keeping it optional for old state", async () => {
