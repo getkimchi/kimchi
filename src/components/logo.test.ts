@@ -89,9 +89,17 @@ describe("LogoHeader", () => {
 
 		// Contains right column content
 		const rightText = lines.slice(1, -1).map(stripAnsi).join(" ")
-		expect(rightText).toContain("Kimchi special:")
-		expect(rightText).toContain("secure, isolated remote workspace")
-		expect(rightText).toContain("laptop is closed")
+		expect(rightText).toContain("Remote workspaces:")
+		expect(rightText).not.toContain("Kimchi special")
+		// the sentence wraps inside the column, so check its words rather than one unbroken string
+		const tip = lines
+			.slice(1, -1)
+			.map(stripAnsi)
+			.map((row) => row.split("│").slice(-2, -1)[0] ?? "")
+			.join(" ")
+			.replace(/\s+/g, " ")
+		expect(tip).toContain("Run Kimchi in an isolated, secure virtual machine where the agent can continue working")
+		expect(tip).toContain("even if you close your laptop.")
 		expect(rightText).toContain("ctrl+e")
 		expect(rightText).toContain("/remote")
 		expect(rightText).toContain("network access")
@@ -145,8 +153,9 @@ describe("LogoHeader", () => {
 		expect(lines.length).toBeGreaterThan(8)
 
 		const rightText = lines.slice(1, -1).map(stripAnsi).join(" ")
-		expect(rightText).toContain("Kimchi")
-		expect(rightText).toContain("special")
+		expect(rightText).toContain("Remote")
+		expect(rightText).toContain("workspaces")
+		expect(rightText).toContain("virtual")
 		expect(rightText).toContain("ctrl+e")
 
 		for (const line of lines) {
@@ -200,8 +209,8 @@ describe("LogoHeader", () => {
 		const lines = header.render(120)
 		const rightText = lines.slice(1, -1).map(stripAnsi).join(" ")
 
-		expect(rightText).toContain("Kimchi special:")
-		expect(rightText).toContain("isolated remote workspace")
+		expect(rightText).toContain("Remote workspaces:")
+		expect(rightText).toContain("isolated, secure virtual machine")
 		expect(rightText).toContain("You are using the Community tier")
 		expect(rightText).toContain("bring your own")
 		expect(rightText).toContain("inference to the harness")
@@ -357,7 +366,7 @@ describe("LogoHeader", () => {
 		})
 
 		it("does not change the local header's tip", () => {
-			expect(text()).toContain("Kimchi special:")
+			expect(text()).toContain("Remote workspaces:")
 			expect(text()).not.toContain("Using this remote workspace:")
 		})
 	})

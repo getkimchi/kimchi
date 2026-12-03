@@ -118,10 +118,10 @@ export class LogoHeader implements Component {
 		const workspace = readRemoteWorkspacePresentation()
 		// The ctrl+e hint only shows while the environment can still be switched (before the first message).
 		const switchHint = isEnvironmentSwitchOpen()
-		const labelLine = workspace ? "Using this remote workspace:" : "Kimchi special:"
+		const labelLine = workspace ? "Using this remote workspace:" : "Remote workspaces:"
 		const tip1Text = workspace
 			? "Agent is running in a remote workspace. It keeps going when you close your computer. Use /remote to see all ongoing sessions or create new ones."
-			: "Run Kimchi in a secure, isolated remote workspace. The agent keeps working even when your laptop is closed."
+			: "Run Kimchi in an isolated, secure virtual machine where the agent can continue working even if you close your laptop."
 		// Second paragraph, under the rule. Remote: only the way back to local, and only while that is still possible.
 		const secondaryText = workspace
 			? switchHint
