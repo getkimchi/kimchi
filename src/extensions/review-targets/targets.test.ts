@@ -330,7 +330,9 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 			["branch", true],
 		])
 		expect(choices.choices[1]).toMatchObject({ requiresExplicitBase: false })
-		expect(choices.syntax).toContain("/review branch <ref> [--base <ref>] --include-working-tree [--fetch]")
+		expect(choices.syntax).toContain(
+			"/review branch <ref> [--base <ref>] --include-working-tree [--fetch] [--context <file>]...",
+		)
 
 		write(repo, "ignored.txt", "ignored\n")
 		choices = await getReviewTargetChoices({ kind: "bare", fetch: false }, { root: repo })

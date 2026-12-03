@@ -783,8 +783,8 @@ export async function validateSemanticReconciliation(
 			)
 			const securityOrDataLoss =
 				group.finding.type === "security" ||
-				(triage?.safety_boundary === true &&
-					/security|permission|data[\s_-]*(?:loss|corruption|integrity)/i.test(safetyEvidence))
+				/data[\s_-]*(?:loss|corruption|integrity)/i.test(safetyEvidence) ||
+				(triage?.safety_boundary === true && /security|permission/i.test(safetyEvidence))
 			if (highPriority && securityOrDataLoss) {
 				throw new Error(
 					`Finding ${group.finding.id} is P0/P1 security or data-loss and cannot be demoted outside stated scope; correct the submission.`,
