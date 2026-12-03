@@ -15,6 +15,7 @@
 
 import { RequestError } from "@agentclientprotocol/sdk/unstable"
 import { getResourceDefinition, getResourceDefinitions } from "../../../resources/definitions.js"
+import { getRetiredResourceReplacement, retiredResourceMessage } from "../../../resources/retired.js"
 import {
 	getResourceOverride,
 	getResourcePolicy,
@@ -112,6 +113,13 @@ function resolveSetResourceParams(params: Record<string, unknown>): { id: string
 	const enabled = params.enabled
 	if (typeof enabled !== "boolean") {
 		throw RequestError.invalidParams(undefined, "enabled is required and must be a boolean")
+	}
+	const replacement = getRetiredResourceReplacement(id)
+	if (replacement !== undefined) {
+		throw RequestError.invalidParams(
+			undefined,
+			retiredResourceMessage(id, replacement, `Use resourceId ${replacement}.`),
+		)
 	}
 	if (!getResourceDefinition(id)) {
 		throw RequestError.invalidParams(undefined, `unknown resourceId ${id} — see list_resources`)

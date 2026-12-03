@@ -124,6 +124,7 @@ import { resolveMarkerForDisplay } from "../../extensions/display-budget.js"
 import { readE2eSeam } from "../../extensions/e2e-seam.js"
 import { getRawErrorMessage } from "../../extensions/error-preservation.js"
 import { clearRatingWindow } from "../../extensions/feedback/rating-window.js"
+import { setFermentPermitted } from "../../extensions/ferment-v2/session-policy.js"
 import { installKimchiOAuth } from "../../extensions/login/flow.js"
 import { convertAcpMcpServers } from "../../extensions/mcp/acp-config.js"
 import type { KimchiMcpAdapterExtensionOptions } from "../../extensions/mcp/index.js"
@@ -195,6 +196,7 @@ import {
 import { availableModelRefs, findModelByRef, refFromModel, splitModelRef } from "../../shared/model-ref.js"
 import { subscribePlanReviewClosed } from "../../shared/planning/plan-review-bus.js"
 import { takePendingRunReason } from "../../shared/run-reason-registry.js"
+import { discardPendingSession, markSessionPending, markSessionReady } from "../../shared/session-ready.js"
 import { thinkingLevelDescription, thinkingLevelName } from "../../thinking-levels.js"
 import { clampToSelection, thinkingSelection } from "../../thinking-selection.js"
 import { getVersion } from "../../utils.js"
@@ -207,8 +209,10 @@ import {
 	ADVERTISED_CAPABILITIES,
 	AVAILABLE_EXT_METHODS,
 	BACKGROUND_RUNS_CAPABILITY,
+	FERMENT_CAPABILITY,
 	getClientOptedIntoArtifacts,
 	getClientOptedIntoBackgroundRuns,
+	getClientOptedIntoFerment,
 	getClientOptedIntoMcpOAuthTurn,
 	getClientOptedIntoModelThinking,
 	getClientOptedIntoPRMonitoring,
@@ -657,6 +661,7 @@ export class KimchiAcpAgent {
 		setBackgroundRunsPermitted(getClientOptedIntoBackgroundRuns(request.clientCapabilities))
 		setPRMonitoringPermitted(getClientOptedIntoPRMonitoring(request.clientCapabilities))
 		setSessionMessagesPermitted(getClientOptedIntoSessionMessages(request.clientCapabilities))
+		setFermentPermitted(getClientOptedIntoFerment(request.clientCapabilities))
 
 		const modelRuntime = await createSsoAwareModelRuntime(this.agentDir)
 		const modelRegistry = new ModelRegistry(modelRuntime)
@@ -739,6 +744,7 @@ export class KimchiAcpAgent {
 					[MCP_OAUTH_TURN_CAPABILITY]: true,
 					[PR_MONITORING_CAPABILITY]: true,
 					[SESSION_MESSAGES_CAPABILITY]: true,
+					[FERMENT_CAPABILITY]: true,
 					[MODEL_THINKING_CAPABILITY]: MODEL_THINKING_VERSION,
 					// Cast AI SSO login via the stepwise `_kimchi.dev/sso_*` ext
 					// methods. Clients gate their SSO UI on this flag.
@@ -990,6 +996,8 @@ export class KimchiAcpAgent {
 		// attach of the same id may own the prompter registry by then.
 		let ownPrompter: ReturnType<typeof createAcpPermissionPrompter> | undefined
 		let ownFlagController: SessionPermissionFlagController | undefined
+		// Set once this call marks the session pending, so a throw before that leaves another call's mark alone.
+		let markedPending = false
 		try {
 			const initialMode = this.getInitialPermissionMode(session)
 			assertSessionHasModel(session)
@@ -1040,6 +1048,9 @@ export class KimchiAcpAgent {
 			)
 			registerAcpPrompter(sessionId, ownPrompter)
 			record.ownPrompter = ownPrompter
+			// session_start runs inside the binding; see src/shared/session-ready.ts.
+			markSessionPending(sessionId)
+			markedPending = true
 			await this.bindAcpExtensions(session, uiContext)
 
 			// Populate skill commands only after binding: extensions contribute
@@ -1068,11 +1079,13 @@ export class KimchiAcpAgent {
 			// first message_start only re-publishes when the router's pick has
 			// actually changed the label.
 			record.lastModelOptionName = autoOptionName(configOptions)
+			markSessionReady(sessionId)
 			return {
 				sessionId,
 				configOptions,
 			}
 		} catch (err) {
+			if (markedPending) discardPendingSession(session.sessionId)
 			// Only when registration actually ran — an `undefined` expected
 			// value means UNCONDITIONAL delete, which could evict a concurrent
 			// same-id session's registry slots (e.g. loading a corrupted
@@ -1565,6 +1578,8 @@ export class KimchiAcpAgent {
 		const sessionId = session.sessionId
 		let ownPrompter: ReturnType<typeof createAcpPermissionPrompter> | undefined
 		let ownFlagController: SessionPermissionFlagController | undefined
+		// Set once this call marks the session pending, so a throw before that leaves another call's mark alone.
+		let markedPending = false
 		try {
 			// Defensive: pi reads the sessionId from the JSONL header, not the
 			// filename, so a corrupted / hand-edited session whose header id
@@ -1622,6 +1637,9 @@ export class KimchiAcpAgent {
 			)
 			registerAcpPrompter(sessionId, ownPrompter)
 			record.ownPrompter = ownPrompter
+			// session_start runs inside the binding; see src/shared/session-ready.ts.
+			markSessionPending(sessionId)
+			markedPending = true
 			await this.bindAcpExtensions(session, uiContext)
 
 			// Same post-binding skill population as newSession (see there).
@@ -1658,10 +1676,14 @@ export class KimchiAcpAgent {
 			// Same seeding as newSession (see there) — a resumed Auto session
 			// hydrates its pick before this point, so the label is already final.
 			record.lastModelOptionName = autoOptionName(configOptions)
+			// After the replay, so a turn queued at session_start follows the
+			// transcript and gets its run start and end.
+			markSessionReady(sessionId)
 			return {
 				configOptions,
 			}
 		} catch (err) {
+			if (markedPending) discardPendingSession(sessionId)
 			if (ownPrompter) unregisterAcpPrompter(sessionId, ownPrompter)
 			if (ownFlagController && unregisterSessionPermissionFlagController(sessionId, ownFlagController)) {
 				clearPermissionModeEnv(sessionId)

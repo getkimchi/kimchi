@@ -1,4 +1,5 @@
 import { getResourceDefinitions } from "../resources/definitions.js"
+import { getRetiredResourceReplacement, retiredResourceMessage } from "../resources/retired.js"
 import {
 	isResourceEnabled,
 	isResourceLocked,
@@ -18,6 +19,7 @@ export async function runResources(args: string[]): Promise<number> {
 		case "enable":
 		case "disable":
 			if (!id) return usage(2)
+			if (refuseRetired(id, `${sub} `)) return 2
 			if (refuseOrgLocked(id)) return 1
 			setResourceOverride(id, sub === "enable")
 			console.log(`${id}: ${sub === "enable" ? "enabled" : "disabled"}`)
@@ -27,6 +29,7 @@ export async function runResources(args: string[]): Promise<number> {
 			{
 				const enabled = parseSwitch(value)
 				if (enabled === null) return usage(2)
+				if (refuseRetired(id, `set `, ` ${value}`)) return 2
 				if (refuseOrgLocked(id)) return 1
 				setResourceOverride(id, enabled)
 				console.log(`${id}: ${enabled ? "enabled" : "disabled"}`)
@@ -53,6 +56,15 @@ function printResources(): void {
 		const lock = isResourceLocked(resource.id) ? " [org-locked]" : ""
 		console.log(`${status}  ${resource.id}${lock}  ${resource.description}`)
 	}
+}
+
+/** Print a rename hint for retired resource ids; the caller exits with code 2. */
+function refuseRetired(id: string, subPrefix: string, suffix = ""): boolean {
+	const replacement = getRetiredResourceReplacement(id)
+	if (replacement === undefined) return false
+	const retry = `Run: kimchi resources ${subPrefix}${replacement}${suffix}`
+	console.error(retiredResourceMessage(id, replacement, retry))
+	return true
 }
 
 /** Print a clear refusal for org-locked resources; the caller exits nonzero. */
