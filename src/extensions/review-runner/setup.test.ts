@@ -57,6 +57,7 @@ describe("review setup replay", () => {
 	})
 
 	afterEach(() => {
+		vi.useRealTimers()
 		vi.restoreAllMocks()
 		rmSync(sandbox, { recursive: true, force: true })
 	})
@@ -129,23 +130,89 @@ describe("review setup replay", () => {
 	})
 
 	it("bounds each command by remaining deadline/headroom and times out with a retry", async () => {
+		vi.useFakeTimers()
+		vi.setSystemTime(10_000)
+		let markFirstExecStarted!: () => void
+		let markSecondExecStarted!: () => void
+		const firstExecStarted = new Promise<void>((resolve) => {
+			markFirstExecStarted = resolve
+		})
+		const secondExecStarted = new Promise<void>((resolve) => {
+			markSecondExecStarted = resolve
+		})
+		let execCount = 0
+		const exec = vi.fn(
+			async (_command: string, _cwd: string, options: { signal?: AbortSignal; onData: (data: Buffer) => void }) => {
+				execCount += 1
+				if (execCount === 1) markFirstExecStarted()
+				if (execCount === 2) markSecondExecStarted()
+				await new Promise<void>((resolve) => options.signal?.addEventListener("abort", () => resolve(), { once: true }))
+				return { exitCode: null }
+			},
+		)
+		const deadline = Date.now() + DEFAULT_REVIEW_SETUP_COMMAND_TIMEOUT_MS + 7_000
+
+		const resultPromise = replayReviewSetupRecipe(worktree, [{ command: "slow-install", cwd: "." }], {
+			deadline,
+			headroomMs: 2_000,
+			operations: { exec },
+		})
+		await firstExecStarted
+		await vi.advanceTimersByTimeAsync(DEFAULT_REVIEW_SETUP_COMMAND_TIMEOUT_MS)
+		await secondExecStarted
+		await vi.advanceTimersByTimeAsync(5_000)
+		const result = await resultPromise
+
+		expect(exec).toHaveBeenCalledTimes(2)
+		for (const [, , options] of exec.mock.calls) expect(options.signal?.aborted).toBe(true)
+		expect(result.status).toBe("failed")
+		expect(result.reason).toContain("timed out after 5000 ms")
+	})
+
+	it("does not start a command when the deadline was already reached during setup logging", async () => {
+		vi.useFakeTimers()
+		vi.setSystemTime(10_000)
+		let markFirstWriteStarted!: () => void
+		let releaseFirstWrite!: () => void
+		const firstWriteStarted = new Promise<void>((resolve) => {
+			markFirstWriteStarted = resolve
+		})
+		const firstWrite = new Promise<void>((resolve) => {
+			releaseFirstWrite = resolve
+		})
+		let writeCount = 0
+		const fakeLog = {
+			write: vi.fn(async (_data: string | Uint8Array) => {
+				writeCount += 1
+				if (writeCount === 1) {
+					markFirstWriteStarted()
+					await firstWrite
+				}
+			}),
+			close: vi.fn(async () => {}),
+		}
 		const exec = vi.fn(
 			async (_command: string, _cwd: string, options: { signal?: AbortSignal; onData: (data: Buffer) => void }) => {
 				await new Promise<void>((resolve) => options.signal?.addEventListener("abort", () => resolve(), { once: true }))
 				return { exitCode: null }
 			},
 		)
-		const deadline = Date.now() + 25
 
-		const result = await replayReviewSetupRecipe(worktree, [{ command: "slow-install", cwd: "." }], {
-			deadline,
+		const resultPromise = replayReviewSetupRecipe(worktree, [{ command: "slow-install", cwd: "." }], {
+			deadline: Date.now() - 1,
 			headroomMs: 0,
 			operations: { exec },
+			createLog: async () => fakeLog,
 		})
+		await firstWriteStarted
+		await vi.advanceTimersByTimeAsync(2)
+		releaseFirstWrite()
+		const result = await resultPromise
 
-		expect(exec).toHaveBeenCalledTimes(2)
+		expect(exec).not.toHaveBeenCalled()
 		expect(result.status).toBe("failed")
-		expect(result.reason).toContain("timed out")
+		expect(result.reason).toContain("timed out before starting")
+		expect(fakeLog.write.mock.calls.map(([data]) => String(data)).join("")).not.toContain("[retrying recipe once]")
 	})
 
 	it("rejects a recipe cwd that resolves through a symlink outside the worktree", async () => {

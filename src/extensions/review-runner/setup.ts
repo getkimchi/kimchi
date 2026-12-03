@@ -90,6 +90,10 @@ export function reviewSetupCommandTimeoutMs(
 	return Math.max(1, Math.min(DEFAULT_REVIEW_SETUP_COMMAND_TIMEOUT_MS, remaining))
 }
 
+function reviewSetupDeadlineReached(deadline: number | undefined, headroomMs: number, now: number): boolean {
+	return deadline !== undefined && deadline - headroomMs <= now
+}
+
 export function reviewSetupLogPath(worktree: Pick<ReviewWorktree, "scratchDir">): string {
 	return join(worktree.scratchDir, "setup.log")
 }
@@ -163,17 +167,22 @@ export async function replayReviewSetupRecipe(
 		for (let attempt = 1; attempt <= 2; attempt++) {
 			let failure: string | undefined
 			for (const [index, command] of commands.entries()) {
+				await log.write(
+					`\n[attempt ${attempt}; command ${index + 1}/${commands.length}; cwd ${command.cwd}]\n$ ${command.command}\n`,
+				)
 				if (options.signal?.aborted) {
 					failure = "Review setup was aborted before the recipe finished."
 					break
 				}
-				const timeoutMs = reviewSetupCommandTimeoutMs(options.deadline, options.headroomMs, now())
+				const nowMs = now()
+				if (reviewSetupDeadlineReached(options.deadline, options.headroomMs, nowMs)) {
+					failure = `Command ${index + 1} timed out before starting because the replay deadline was reached.`
+					break
+				}
+				const timeoutMs = reviewSetupCommandTimeoutMs(options.deadline, options.headroomMs, nowMs)
 				const timeout = new AbortController()
 				const timer = setTimeout(() => timeout.abort(new Error("Review setup command timed out.")), timeoutMs)
 				const signal = options.signal ? AbortSignal.any([options.signal, timeout.signal]) : timeout.signal
-				await log.write(
-					`\n[attempt ${attempt}; command ${index + 1}/${commands.length}; cwd ${command.cwd}]\n$ ${command.command}\n`,
-				)
 				let result: { exitCode: number | null } = { exitCode: null }
 				try {
 					result = await operations.exec(command.command, resolveReviewSetupCwd(worktree, command.cwd), {
@@ -220,6 +229,13 @@ export async function replayReviewSetupRecipe(
 				return { status: "failed", reason: failure, logPath }
 			}
 			if (attempt === 2) return { status: "failed", reason: `${failure} Retry also failed.`, logPath }
+			if (reviewSetupDeadlineReached(options.deadline, options.headroomMs, now())) {
+				return {
+					status: "failed",
+					reason: `${failure} Retry was not started because the replay deadline was reached.`,
+					logPath,
+				}
+			}
 			await log.write(`\n[retrying recipe once]\n`)
 		}
 		throw new Error("Unreachable review setup replay state.")
