@@ -92,6 +92,7 @@ The left sidebar shows and edits the saved defaults:
 
 - **Start new sessions:** Not chosen yet / On this computer / In a Remote Workspace.
 - **Who is using Kimchi:** one workspace / no workspace yet / several workspaces.
+- **Current folder:** **Git folder** / **Not a git folder**. This pretends what kind of folder Kimchi was started in, so you can show both cases without changing directory. **Git folder** (the default) behaves as a repo with an `origin`: Remote asks which branch to start from, using the folder's real branches, or sample ones (`main`, `feature/checkout`) when the real folder has none. **Not a git folder** starts in the workspace home with the message. It only applies inside this browser host; plain `kimchi` always uses the real folder.
 - **Clear saved defaults.**
 
 The sidebar does not choose a workspace. That happens in Kimchi, as it would for a real user, and the sidebar just reflects it.

@@ -50,6 +50,12 @@
 		<label class="opt"><input type="radio" name="accountWorkspaces" value="many"><span>Several workspaces</span><small>The only case where Kimchi asks which workspace to use, and where /settings shows a default-workspace row.</small></label>
 	</fieldset>
 
+	<fieldset id="folder">
+		<legend>Current folder</legend>
+		<label class="opt"><input type="radio" name="folder" value="git"><span>Git folder</span><small>With an origin remote. Remote starts from that repo, and Kimchi asks which branch.</small></label>
+		<label class="opt"><input type="radio" name="folder" value="not-git"><span>Not a git folder</span><small>Nothing is copied. Kimchi says so and starts in the workspace's home folder.</small></label>
+	</fieldset>
+
 	<fieldset>
 		<button id="reset" type="button">Clear saved defaults</button>
 	</fieldset>
@@ -72,11 +78,13 @@
 	const statusEl = document.getElementById("status");
 	let state = { startLocation: "ask", defaultWorkspace: undefined };
 	let account = { workspaces: "one" };
+	let folder = { folder: "git" };
 	let saving = false;
 
 	function render() {
 		for (const input of document.querySelectorAll('input[name="startLocation"]')) input.checked = input.value === state.startLocation;
 		for (const input of document.querySelectorAll('input[name="accountWorkspaces"]')) input.checked = input.value === account.workspaces;
+		for (const input of document.querySelectorAll('input[name="folder"]')) input.checked = input.value === folder.folder;
 	}
 
 	async function save(next) {
@@ -116,6 +124,19 @@
 		}
 		render();
 	});
+	document.getElementById("folder").addEventListener("change", async (event) => {
+		try {
+			folder = await (await fetch("/api/folder", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ folder: event.target.value }),
+			})).json();
+			statusEl.textContent = folder.folder === "git" ? "Pretending the folder is a git repo." : "Pretending the folder is not a git repo.";
+		} catch {
+			statusEl.textContent = "Could not save. Is the host server still running?";
+		}
+		render();
+	});
 	document.getElementById("reset").addEventListener("click", () => save({ startLocation: "ask", defaultWorkspace: undefined }));
 
 	// Live view: Kimchi in the terminal writes this same file when you choose Local/Remote or a workspace.
@@ -130,6 +151,7 @@
 			}
 		} catch {}
 	}
+	fetch("/api/folder", { cache: "no-store" }).then((r) => r.json()).then((next) => { folder = next; render(); }).catch(() => {});
 	fetch("/api/account", { cache: "no-store" }).then((r) => r.json()).then((next) => { account = next; render(); }).catch(() => {});
 	poll().then(render);
 	setInterval(poll, 1000);
