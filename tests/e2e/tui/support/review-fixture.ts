@@ -180,20 +180,28 @@ export function reviewOrchestratorResponseScripts(withFinding: boolean, withCrit
 	const usage = { prompt_tokens: 17, completion_tokens: 3 }
 	const hasDone = (request: { body: unknown }) =>
 		requestText(request).includes('"done":true') || requestText(request).includes('done\\":true')
-	return [
-		{
-			match: (request) => matchesOrchestrator(request) && !requestText(request).includes('"role":"tool"'),
-			toolCalls: [
-				{
-					id: "call_orchestrator_start_lenses",
-					function: {
-						name: "start_lenses",
-						arguments: JSON.stringify({ notes: [], setup: { not_needed: "The smoke fixture needs no setup." } }),
-					},
+	const startLensesResponse = (staticReview: boolean): FakeResponseScript => ({
+		match: (request) =>
+			matchesOrchestrator(request) &&
+			!requestText(request).includes('"role":"tool"') &&
+			requestText(request).includes("static/read-only review selected") === staticReview,
+		toolCalls: [
+			{
+				id: "call_orchestrator_start_lenses",
+				function: {
+					name: "start_lenses",
+					arguments: JSON.stringify({
+						notes: [],
+						...(staticReview ? {} : { setup: { not_needed: "The smoke fixture needs no setup." } }),
+					}),
 				},
-			],
-			usage,
-		},
+			},
+		],
+		usage,
+	})
+	return [
+		startLensesResponse(true),
+		startLensesResponse(false),
 		{
 			match: (request) => matchesOrchestrator(request) && !hasDone(request),
 			toolCalls: [

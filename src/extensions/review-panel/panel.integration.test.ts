@@ -1945,6 +1945,20 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		)
 	})
 
+	it("still runs static lenses when the orchestrator stops before start_lenses", async () => {
+		const script: PanelScript = (call) =>
+			call.agent === "orchestrator" ? { text: "I answer in prose and stop." } : defaultScript(call)
+		const { ctx, requests } = await scriptedContext(script, { plan: true })
+		const result = await runReviewPanel(runOptions(ctx, await target(), { execute: false, lenses: ["spec"] }))
+
+		expect(requests.some((request) => request.agent === "spec")).toBe(true)
+		expect(result.findings).toHaveLength(1)
+		expect(result.state.reconciliation.status).toBe("fallback")
+		expect((await readReviewSetupState(outputDir))?.worktrees.find((entry) => entry.worktree === "spec")).toMatchObject(
+			{ status: "static", note: expect.stringContaining("before setup") },
+		)
+	})
+
 	it("honours abort while lenses finish after an orchestrator failure", async () => {
 		const controller = new AbortController()
 		const script: PanelScript = (call) => {

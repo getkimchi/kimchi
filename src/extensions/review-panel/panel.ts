@@ -611,10 +611,12 @@ class OrchestrationDriver {
 								: "Static read-only review; the orchestrator stopped before setup was reported.",
 						})),
 						undefined,
-						{
-							kind: "unavailable",
-							reason: "The orchestrator stopped before declaring setup; worktrees were not prepared.",
-						},
+						this.options.execute
+							? {
+									kind: "unavailable",
+									reason: "The orchestrator stopped before declaring setup; worktrees were not prepared.",
+								}
+							: undefined,
 					)
 				}
 				await Promise.race([this.waitForReviewerIdle(), this.reserveTriggered])
