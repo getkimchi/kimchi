@@ -119,14 +119,20 @@ describe("LogoHeader", () => {
 		}
 	})
 
-	it("offers ctrl+e only while the environment can still be switched", () => {
+	it("always points a local session to /remote for starting and managing Remote sessions", () => {
 		const theme = createMockTheme()
-		const text = (): string => new LogoHeader(theme).render(140).slice(1, -1).map(stripAnsi).join(" ")
+		const text = (): string =>
+			new LogoHeader(theme)
+				.render(140)
+				.map(stripAnsi)
+				.map((row) => row.split("│").slice(-2, -1)[0] ?? "")
+				.join(" ")
+				.replace(/\s+/g, " ")
 		setEnvironmentSwitchOpen(true)
-		expect(text()).toContain("Press ctrl+e to switch this session to Remote")
+		expect(text()).toContain("Type /remote to start and manage Remote sessions.")
+		expect(text()).toContain("Press ctrl+e to switch this session to Remote.")
 		setEnvironmentSwitchOpen(false)
-		expect(text()).not.toContain("ctrl+e")
-		expect(text()).toContain("Type /remote to start a Remote session")
+		expect(text()).toContain("Type /remote to start and manage Remote sessions.")
 		setEnvironmentSwitchOpen(true)
 	})
 
