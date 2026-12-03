@@ -117,6 +117,8 @@ The expected user has **exactly one workspace**, so the flow never makes them ch
 
 After the workspace is settled, Kimchi lists the **local git branches in the current folder**, the checked-out one first, and starts the Remote session from the one you pick. It is skipped when the folder is not a git repo or has no branches. The branch is announced in the session ("…started in <workspace> on branch <branch>") and is **not** saved as a default: it is chosen per session.
 
+For the demo, a branch this repo calls `master` is **shown as `main`** in the picker, the header and the announcement. This is display only: git is untouched, and picking "main" still resolves to the real `master`. The local header keeps showing the real checked-out branch. Change `displayBranch` in `src/extensions/remote-workspace-prototype-context.ts` to alter or remove it.
+
 ### Defaults in `/settings`
 
 `/settings` has two new rows at the top:
