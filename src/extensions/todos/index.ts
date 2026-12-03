@@ -256,7 +256,7 @@ function reconciliationInstruction(revision: number): string {
  *  repeated steer messages. */
 function checkinBlockReason(pending: readonly CheckinPending[], sessionId: string, revision: number): string {
 	return [
-		`${TODO_CHECKIN_BLOCK_PREFIX}${revision}). ${reconciliationInstruction(revision)} Finish the reconciliation tool round first; do not batch reconciliation in parallel with work tools. Every non-todo tool is gated — submitting a plan included: reconcile or confirm the list first, then proceed. Blocked work calls are NOT executed and are never replayed — after reconciling or confirming, re-issue them (or their updated equivalents) yourself.`,
+		`${TODO_CHECKIN_BLOCK_PREFIX}${revision}). ${reconciliationInstruction(revision)} Finish the reconciliation tool round first; do not batch reconciliation in parallel with work tools. Review handoffs and smaller work calls are still gated — submitting a plan included: reconcile or confirm the list first, then proceed. Blocked work calls are NOT executed and are never replayed — after reconciling or confirming, re-issue them (or their updated equivalents) yourself.`,
 		...checkinListBlocks(
 			pending.map((check) => check.scope),
 			sessionId,
@@ -670,8 +670,12 @@ export default function todosExtension(pi: ExtensionAPI): void {
 
 		const pending = getPendingCheckins(sessionId)
 		if (pending.length === 0) return { block: false }
-		if (!isAcpSessionHost() && isExpensiveDeferrableCall(event)) {
+		if (
+			!isAcpSessionHost() &&
+			!event.parentToolCallId &&
+			isExpensiveDeferrableCall(event) &&
 			deferCheckinForToolCall(sessionId, event.toolCallId)
+		) {
 			return { block: false }
 		}
 		// Record the blocked call so transcript renderers can anchor the
@@ -688,12 +692,14 @@ export default function todosExtension(pi: ExtensionAPI): void {
 		const pending = getPendingCheckins(sessionId)
 		if (pending.length === 0 || !isCheckinEnforcementAvailable(pi)) return
 		return {
+			// Prepend the reminder so a bash result's terminal status line stays
+			// last; telemetry classifies the final non-empty line.
 			content: [
-				...event.content,
 				{
 					type: "text" as const,
-					text: `\n\n${deferredCheckinReminder(pending, sessionId, getInputRevision(sessionId))}`,
+					text: `${deferredCheckinReminder(pending, sessionId, getInputRevision(sessionId))}\n\n`,
 				},
+				...event.content,
 			],
 			structuredContent: event.structuredContent,
 		}

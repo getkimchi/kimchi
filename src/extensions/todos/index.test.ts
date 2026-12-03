@@ -2090,9 +2090,9 @@ describe("check-in gate expensive tool calls", () => {
 		const result = await harness.fire("tool_result", resultFor(call), ctx)
 		expect(result).toMatchObject({ structuredContent: { original: true } })
 		const content = (result as { content: Array<{ text: string }> }).content
-		expect(content[0]?.text).toBe("original result")
-		expect(content[1]?.text).toContain("This expensive tool call was admitted")
-		expect(content[1]?.text).toContain("input revision 1")
+		expect(content[0]?.text).toContain("This expensive tool call was admitted")
+		expect(content[0]?.text).toContain("input revision 1")
+		expect(content[1]?.text).toBe("original result")
 		expect(getPendingCheckins("session")).toHaveLength(1)
 
 		// Duplicate delivery cannot append the same reminder again.
@@ -2179,26 +2179,32 @@ describe("check-in gate expensive tool calls", () => {
 		}
 	})
 
-	it("interleaves sibling calls and concurrent sessions without consuming each other's reminders", async () => {
+	it("allows one deferral per session and keeps sibling sessions independent", async () => {
 		const a = await pendingGate("a")
 		const b = await pendingGate("b")
 		const calls = [expensiveCall("a-1"), expensiveCall("a-2"), expensiveCall("b-1")]
-		for (const call of calls) {
-			const target = call.toolCallId.startsWith("a-") ? a : b
-			expect(await target.harness.fire("tool_call", call, target.ctx)).toEqual({ block: false })
-		}
+		expect(await a.harness.fire("tool_call", calls[0], a.ctx)).toEqual({ block: false })
+		// One deferral per pending check: the second large call stays gated.
+		expect(await a.harness.fire("tool_call", calls[1], a.ctx)).toMatchObject({ block: true })
+		expect(await b.harness.fire("tool_call", calls[2], b.ctx)).toEqual({ block: false })
 
 		expect(JSON.stringify(await b.harness.fire("tool_result", resultFor(calls[2]), b.ctx))).toContain(
 			"This expensive tool call was admitted",
 		)
 		expect(await b.harness.fire("tool_result", resultFor(calls[2]), b.ctx)).toBeUndefined()
-		for (const call of calls.slice(0, 2)) {
-			expect(JSON.stringify(await a.harness.fire("tool_result", resultFor(call), a.ctx))).toContain(
-				"This expensive tool call was admitted",
-			)
-		}
+		expect(JSON.stringify(await a.harness.fire("tool_result", resultFor(calls[0]), a.ctx))).toContain(
+			"This expensive tool call was admitted",
+		)
+		expect(await a.harness.fire("tool_result", resultFor(calls[1]), a.ctx)).toBeUndefined()
 		expect(getPendingCheckins("a")).toHaveLength(1)
 		expect(getPendingCheckins("b")).toHaveLength(1)
+	})
+
+	it("does not defer nested tool calls", async () => {
+		const { harness, ctx } = await pendingGate("session")
+		const call = { ...expensiveCall("nested"), parentToolCallId: "parent" }
+		expect(await harness.fire("tool_call", call, ctx)).toMatchObject({ block: true })
+		expect(await harness.fire("tool_result", resultFor(call), ctx)).toBeUndefined()
 	})
 })
 

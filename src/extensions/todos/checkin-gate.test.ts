@@ -247,20 +247,26 @@ describe("gate-blocked tool call registry", () => {
 		expect(isGateBlockedToolCall("call-2")).toBe(true)
 	})
 
-	it("consumes expensive-call reminders once and clears them with their owning session", () => {
-		deferCheckinForToolCall("s1", "call-1")
-		deferCheckinForToolCall("s1", "call-2")
-		deferCheckinForToolCall("s2", "call-1")
+	it("allows one expensive-call reminder per pending check and clears it with the owning session", () => {
+		expect(deferCheckinForToolCall("s1", "call-1")).toBe(true)
+		expect(deferCheckinForToolCall("s1", "call-2")).toBe(false)
+		expect(deferCheckinForToolCall("s2", "call-1")).toBe(true)
 
 		expect(consumeCheckinDeferral("s1", "call-1")).toBe(true)
 		expect(consumeCheckinDeferral("s1", "call-1")).toBe(false)
+		expect(consumeCheckinDeferral("s1", "call-2")).toBe(false)
 		expect(consumeCheckinDeferral("s2", "call-1")).toBe(true)
 
 		handleCheckinReplay("s1")
-		expect(consumeCheckinDeferral("s1", "call-2")).toBe(false)
+		expect(consumeCheckinDeferral("s1", "call-1")).toBe(false)
 
-		deferCheckinForToolCall("s1", "call-3")
-		deferCheckinForToolCall("s2", "call-3")
+		// A new pending-check opening restores the one-deferral budget.
+		markCheckinPending([GLOBAL_TODO_SCOPE], "s1", 1)
+		reconcileCheckinScope(GLOBAL_TODO_SCOPE, "s1", 1, "confirm")
+		markCheckinPending([GLOBAL_TODO_SCOPE], "s2", 1)
+		reconcileCheckinScope(GLOBAL_TODO_SCOPE, "s2", 1, "confirm")
+		expect(deferCheckinForToolCall("s1", "call-3")).toBe(true)
+		expect(deferCheckinForToolCall("s2", "call-3")).toBe(true)
 		disposeCheckinGateSession("s1")
 		expect(consumeCheckinDeferral("s1", "call-3")).toBe(false)
 		expect(consumeCheckinDeferral("s2", "call-3")).toBe(true)

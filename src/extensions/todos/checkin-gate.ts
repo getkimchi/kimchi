@@ -83,6 +83,8 @@ interface SessionGateState {
 	/** Expensive calls admitted while a check remains pending. Each marker is
 	 * consumed by that call's tool_result so its reminder is delivered once. */
 	deferredToolCalls: Set<string>
+	/** Whether this pending-check opening already used its one deferral. */
+	deferralUsed: boolean
 	/** One-line descriptions of work calls blocked while checks were
 	 *  pending, drained into the re-issue reminder when the gate closes
 	 *  (all checks resolved). Kept separate from blockedToolCalls: that set
@@ -106,6 +108,7 @@ function sessionState(sessionId: string): SessionGateState {
 			enforcementActive: true,
 			blockedToolCalls: new Set(),
 			deferredToolCalls: new Set(),
+			deferralUsed: false,
 			blockedWork: [],
 		}
 		gateStates.set(sessionId, state)
@@ -158,6 +161,8 @@ export function markCheckinPending(
 ): void {
 	if (scopes.length === 0) return
 	const state = sessionState(sessionId)
+	// A new opening starts with its one deferral available again.
+	if (state.pendingByScope.size === 0) state.deferralUsed = false
 	let changed = false
 	for (const scope of scopes) {
 		const scopeKey = getTodoScopeKey(scope)
@@ -229,6 +234,7 @@ export function reconcileCheckinScope(
 		// The write-epoch flag resets with the epoch: a reconciled list may
 		// escalate again in a later epoch if it is neglected again.
 		state.stalenessOpenedEpochs.delete(scopeKey)
+		if (state.pendingByScope.size === 0) state.deferralUsed = false
 	}
 	if (closed || method === "confirm") {
 		notify(sessionId, { kind: "reconciled", scope, method, closed })
@@ -260,6 +266,7 @@ export function dropIrrelevantPending(sessionId: string, relevant: readonly Todo
 			changed = true
 		}
 	}
+	if (state.pendingByScope.size === 0) state.deferralUsed = false
 	if (changed) notify(sessionId, { kind: "pending" })
 }
 
@@ -351,9 +358,14 @@ export function recordStalenessOpening(sessionId: string, inputRevision: number)
 
 // ── Gate-blocked and deferred tool call registries ──────────────────────────
 
-/** Admit a generated expensive call without losing the still-pending check. */
-export function deferCheckinForToolCall(sessionId: string, toolCallId: string): void {
-	sessionState(sessionId).deferredToolCalls.add(toolCallId)
+/** Admit a generated expensive call without losing the still-pending check.
+ *  Returns false when this pending-check opening already used its one deferral. */
+export function deferCheckinForToolCall(sessionId: string, toolCallId: string): boolean {
+	const state = sessionState(sessionId)
+	if (state.deferralUsed) return false
+	state.deferralUsed = true
+	state.deferredToolCalls.add(toolCallId)
+	return true
 }
 
 /** Consume the result-time reminder for an expensive admitted call. */
