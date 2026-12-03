@@ -9,6 +9,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { isResourceEnabled } from "../../resources/store.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { STEER_EVENTS } from "../steer-events.js"
+import { classifyToolError } from "../telemetry/handlers/tool-error-classification.js"
+import { extractToolResultText } from "../telemetry/handlers/tools.js"
 import {
 	__resetCheckinGate,
 	claimGateBlockedWork,
@@ -2082,7 +2084,7 @@ describe("check-in gate expensive tool calls", () => {
 		expect(getPendingCheckins("session")).toHaveLength(1)
 	})
 
-	it("appends the reminder once while preserving the result and the pending check", async () => {
+	it("prepends the reminder once while preserving the result and the pending check", async () => {
 		const { harness, ctx } = await pendingGate("session")
 		const call = expensiveCall("large")
 		expect(await harness.fire("tool_call", call, ctx)).toEqual({ block: false })
@@ -2095,7 +2097,7 @@ describe("check-in gate expensive tool calls", () => {
 		expect(content[1]?.text).toBe("original result")
 		expect(getPendingCheckins("session")).toHaveLength(1)
 
-		// Duplicate delivery cannot append the same reminder again.
+		// Duplicate delivery cannot add the same reminder again.
 		expect(await harness.fire("tool_result", resultFor(call), ctx)).toBeUndefined()
 		expect(
 			await harness.fire(
@@ -2129,7 +2131,7 @@ describe("check-in gate expensive tool calls", () => {
 		expect(await harness.fire("tool_result", resultFor(call), ctx)).toBeUndefined()
 	})
 
-	it("preserves failure results and appends the still-pending check", async () => {
+	it("preserves failure results and prepends the still-pending check", async () => {
 		const { harness, ctx } = await pendingGate("session")
 		const call = expensiveCall("large")
 		await harness.fire("tool_call", call, ctx)
@@ -2138,6 +2140,43 @@ describe("check-in gate expensive tool calls", () => {
 		expect(result).not.toHaveProperty("isError")
 		expect(JSON.stringify(result)).toContain("This expensive tool call was admitted")
 		expect(getPendingCheckins("session")).toHaveLength(1)
+	})
+
+	it("keeps deferred failures classifiable by telemetry", async () => {
+		const { harness, ctx } = await pendingGate("session")
+		const writeCall = { type: "tool_call", toolCallId: "write-1", toolName: "write", input: inputAtSize(1000) }
+		expect(await harness.fire("tool_call", writeCall, ctx)).toEqual({ block: false })
+		const writeResult = await harness.fire(
+			"tool_result",
+			{
+				type: "tool_result",
+				toolCallId: "write-1",
+				toolName: "write",
+				input: writeCall.input,
+				content: [{ type: "text", text: "ENOENT: no such file or directory, open '/tmp/missing.txt'" }],
+				isError: true,
+			},
+			ctx,
+		)
+		const writeText = extractToolResultText(writeResult)
+		expect(writeText).toBe("ENOENT: no such file or directory, open '/tmp/missing.txt'")
+		expect(classifyToolError("write", writeText).kind).not.toBe("blocked")
+
+		const bash = await pendingGate("bash-session")
+		const bashCall = expensiveCall("bash-1")
+		expect(await bash.harness.fire("tool_call", bashCall, bash.ctx)).toEqual({ block: false })
+		const bashResult = await bash.harness.fire(
+			"tool_result",
+			{ ...resultFor(bashCall, true), content: [{ type: "text", text: "Command exited with code 1" }] },
+			bash.ctx,
+		)
+		const bashText = extractToolResultText(bashResult)
+		expect(bashText).toBe("Command exited with code 1")
+		expect(classifyToolError("bash", bashText)).toMatchObject({
+			kind: "command_outcome",
+			commandOutcome: "nonzero_exit",
+			exitCode: 1,
+		})
 	})
 
 	it("clears unused deferrals at turn end when no tool result arrives", async () => {

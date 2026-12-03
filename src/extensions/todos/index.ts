@@ -251,12 +251,25 @@ function reconciliationInstruction(revision: number): string {
 	return `Reconcile the todo list with the user's latest direction and the work already done before further work tools: add newly requested work, remove obsolete items, revise statuses — or, if a list is still accurate, confirm it with confirm_todos, passing its complete current id+status set and inputRevision ${revision}.`
 }
 
+// ACP clients keep the legacy block copy: deferral is a non-ACP exemption, so
+// their failed-call text must stay byte-identical (docs/acp-compat.md rule 1).
+const LEGACY_CHECKIN_BLOCK_GATE =
+	"Every non-todo tool is gated — submitting a plan included: reconcile or confirm the list first, then proceed."
+
 /** Block reason for work tools admitted while a check is pending. Carries
  *  the current instructions on every blocked call — without queuing
  *  repeated steer messages. */
-function checkinBlockReason(pending: readonly CheckinPending[], sessionId: string, revision: number): string {
+function checkinBlockReason(
+	pending: readonly CheckinPending[],
+	sessionId: string,
+	revision: number,
+	legacyAcpCopy: boolean,
+): string {
+	const gateSentence = legacyAcpCopy
+		? LEGACY_CHECKIN_BLOCK_GATE
+		: "Further work calls may be gated — submitting a plan included: reconcile or confirm the list first, then proceed."
 	return [
-		`${TODO_CHECKIN_BLOCK_PREFIX}${revision}). ${reconciliationInstruction(revision)} Finish the reconciliation tool round first; do not batch reconciliation in parallel with work tools. Review handoffs and smaller work calls are still gated — submitting a plan included: reconcile or confirm the list first, then proceed. Blocked work calls are NOT executed and are never replayed — after reconciling or confirming, re-issue them (or their updated equivalents) yourself.`,
+		`${TODO_CHECKIN_BLOCK_PREFIX}${revision}). ${reconciliationInstruction(revision)} Finish the reconciliation tool round first; do not batch reconciliation in parallel with work tools. ${gateSentence} Blocked work calls are NOT executed and are never replayed — after reconciling or confirming, re-issue them (or their updated equivalents) yourself.`,
 		...checkinListBlocks(
 			pending.map((check) => check.scope),
 			sessionId,
@@ -670,8 +683,9 @@ export default function todosExtension(pi: ExtensionAPI): void {
 
 		const pending = getPendingCheckins(sessionId)
 		if (pending.length === 0) return { block: false }
+		const acpHost = isAcpSessionHost()
 		if (
-			!isAcpSessionHost() &&
+			!acpHost &&
 			!event.parentToolCallId &&
 			isExpensiveDeferrableCall(event) &&
 			deferCheckinForToolCall(sessionId, event.toolCallId)
@@ -683,7 +697,7 @@ export default function todosExtension(pi: ExtensionAPI): void {
 		// its one-line summary so the closing surface can remind the model to
 		// re-issue it — the gate never replays blocked calls itself.
 		recordGateBlockedToolCall(sessionId, event.toolCallId, describeWorkToolCall(event))
-		return { block: true, reason: checkinBlockReason(pending, sessionId, revision) }
+		return { block: true, reason: checkinBlockReason(pending, sessionId, revision, acpHost) }
 	})
 
 	pi.on("tool_result", (event, ctx) => {

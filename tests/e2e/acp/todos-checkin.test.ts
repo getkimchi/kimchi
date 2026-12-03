@@ -409,6 +409,7 @@ describe("ACP integration — staleness escalation", () => {
 
 const EXPENSIVE_CONTENT = "expensive write payload\n".repeat(50)
 const DEFERRED_REMINDER = "This expensive tool call was admitted"
+const LEGACY_GATE_COPY = "Every non-todo tool is gated"
 
 function expensiveWriteResponses() {
 	return [
@@ -505,11 +506,13 @@ describe("ACP integration — legacy large-write check-in behavior", () => {
 			const calls = expensiveWriteCallIds(fixture, sessionId)
 			expect(calls).toHaveLength(2)
 			expect(terminalRawOutput(fixture, sessionId, calls[0], "failed")).toContain("Todo check-in pending")
+			expect(terminalRawOutput(fixture, sessionId, calls[0], "failed")).toContain(LEGACY_GATE_COPY)
 			expect(terminalRawOutput(fixture, sessionId, calls[1])).toContain("Successfully wrote")
 			expect(terminalRawOutput(fixture, sessionId, calls[1])).not.toContain(DEFERRED_REMINDER)
 
 			const replay = await replaySince(fixture, sessionId, fixture.client.sessionUpdates.length)
 			expect(replay).toContain("Todo check-in pending")
+			expect(replay).toContain(LEGACY_GATE_COPY)
 			expect(replay).toContain("Successfully wrote")
 			expect(replay).not.toContain(DEFERRED_REMINDER)
 		} finally {

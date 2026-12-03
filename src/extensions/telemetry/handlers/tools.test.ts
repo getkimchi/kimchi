@@ -5,6 +5,7 @@ import { createContext } from "../../__mocks__/context.js"
 import { _resetSharedAccumulators, TelemetryContext } from "../session-context.js"
 import {
 	CODEMODE_TRUNCATION_WARNING,
+	extractToolResultText,
 	handleToolExecutionEnd,
 	handleToolExecutionStart,
 	resultSizeChars,
@@ -13,6 +14,27 @@ import {
 vi.mock("../../../api/me.js", () => ({
 	getMe: vi.fn().mockResolvedValue({ id: "test-user", email: "test@example.com" }),
 }))
+
+describe("extractToolResultText", () => {
+	it("drops a leading check-in deferral reminder before classification", () => {
+		const result = {
+			content: [
+				{
+					type: "text",
+					text: "⏸ Todo check-in pending (input revision 1). This expensive tool call was admitted so its generated arguments would not be discarded.",
+				},
+				{ type: "text", text: "ENOENT: no such file or directory, open '/tmp/missing.txt'" },
+			],
+		}
+
+		expect(extractToolResultText(result)).toBe("ENOENT: no such file or directory, open '/tmp/missing.txt'")
+	})
+
+	it("keeps a lone gate block as the tool output", () => {
+		const block = "⏸ Todo check-in pending (input revision 1). Reconcile the todo list"
+		expect(extractToolResultText({ content: [{ type: "text", text: block }] })).toBe(block)
+	})
+})
 
 function makeConfig(overrides: Partial<TelemetryConfig> = {}): TelemetryConfig {
 	return {
