@@ -4,6 +4,7 @@ import { authenticateWorkspace } from "../../../sandbox/cloud/auth.js"
 import { RemoteAuthError, type WorkspaceCredentials } from "../../../sandbox/cloud/types.js"
 import { getGitRemoteHost } from "../../../sandbox/git-credentials.js"
 import { WorkerClient } from "../../../sandbox/worker/client.js"
+import { getSideChatHost, missingHarnessMembers } from "../../side-chat/harness.js"
 import { SANDBOX_USER } from "../provisioning/constants.js"
 import { provisionGitCredential } from "../provisioning/git-provision.js"
 import { buildProxyCommand } from "../provisioning/proxy-command.js"
@@ -20,6 +21,7 @@ export interface RunTerminalInternals {
 }
 
 const USAGE_HINT = "Usage: /terminal <workspace>"
+const INTERACTIVE_ONLY = "/terminal needs the interactive terminal."
 
 export async function runTerminal(
 	rawArgs: string,
@@ -33,6 +35,23 @@ export async function runTerminal(
 		refuse(ctx, USAGE_HINT)
 	}
 	const rawRef = tokens[0]
+
+	// ssh needs the real TTY, which only the interactive TUI can hand over.
+	if (ctx.mode !== "tui") {
+		refuse(ctx, INTERACTIVE_ONLY)
+	}
+	const tui = getSideChatHost()?.ui
+	if (!tui) {
+		// The TUI comes from the side-chat harness, so an incompatible pi hides a live TUI.
+		const missing = missingHarnessMembers()
+		if (missing.length > 0) {
+			refuse(
+				ctx,
+				`/terminal cannot reach the Kimchi screen in this build (missing ${missing.join(", ")}). Update kimchi.`,
+			)
+		}
+		refuse(ctx, INTERACTIVE_ONLY)
+	}
 
 	if (!ctx.credentials.token) {
 		refuse(ctx, "No credentials configured. Run `kimchi` and sign in (API key or SSO).")
@@ -89,7 +108,13 @@ export async function runTerminal(
 	info(ctx, `Connecting to ${workspaceId.slice(0, 8)}…`)
 	let code = 0
 	try {
-		code = await runChild({ cmd: "ssh", args: sshArgs, env, signal: ctx.signal })
+		code = await runChild({
+			cmd: "ssh",
+			args: sshArgs,
+			env,
+			signal: ctx.signal,
+			tui,
+		})
 	} catch (err) {
 		refuse(ctx, `Failed to launch ssh: ${err instanceof Error ? err.message : String(err)}`)
 	}
