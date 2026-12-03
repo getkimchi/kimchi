@@ -1,0 +1,90 @@
+import { basename } from "node:path"
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
+import { InteractiveMode } from "@earendil-works/pi-coding-agent"
+import { readRemoteWorkspacePresentation } from "./remote-workspace-prototype-context.js"
+
+/** Prefix shown in the terminal window/tab title while the session runs in a Remote Workspace. */
+export const REMOTE_TITLE_ICON = "\u2601\uFE0F"
+
+/**
+ * The title upstream sets is `kimchi - <session name> - <folder>` (or just the folder without a name).
+ * Rebuilt here so the cloud can be added or removed without waiting for upstream to repaint.
+ */
+export function buildWindowTitle(sessionName: string | undefined, cwd: string): string {
+	const folder = basename(cwd)
+	const base = sessionName ? `kimchi - ${sessionName} - ${folder}` : `kimchi - ${folder}`
+	return readRemoteWorkspacePresentation() ? `${REMOTE_TITLE_ICON} ${base}` : base
+}
+
+/** True for C0/C1 control characters, which in a terminal title could start an escape sequence. */
+function isControlCharacter(char: string): boolean {
+	const code = char.codePointAt(0) ?? 0
+	return code <= 0x1f || (code >= 0x7f && code <= 0x9f)
+}
+
+/** A session name must not be able to inject terminal escape sequences through the title. */
+export function sanitizeTitle(text: string): string {
+	return Array.from(text, (char) => (isControlCharacter(char) ? " " : char)).join("")
+}
+
+export function applyWindowTitle(ctx: ExtensionContext, sessionName: string | undefined): void {
+	if (!ctx.hasUI) return
+	// Same folder source as upstream's own title (the session manager's cwd).
+	ctx.ui.setTitle(sanitizeTitle(buildWindowTitle(sessionName, ctx.sessionManager.getCwd())))
+}
+
+/**
+ * Keep the macOS/terminal window title in step with the environment: a cloud prefix while remote.
+ * Runs on session start and whenever the session name or the environment (ctrl+e, /remote) changes.
+ */
+export function remoteWindowTitle(pi: ExtensionAPI, onChange: (listener: () => void) => () => void): void {
+	let latest: ExtensionContext | undefined
+	let unsubscribe: (() => void) | undefined
+	const refresh = () => {
+		if (latest) applyWindowTitle(latest, latest.sessionManager.getSessionName())
+	}
+	pi.on("session_start", (_event, ctx) => {
+		latest = ctx
+		unsubscribe?.()
+		unsubscribe = onChange(refresh)
+		refresh()
+	})
+	pi.on("session_info_changed", (event) => {
+		if (latest) applyWindowTitle(latest, event.name)
+	})
+	pi.on("session_shutdown", () => {
+		unsubscribe?.()
+		unsubscribe = undefined
+		latest = undefined
+	})
+}
+
+/**
+ * Upstream rewrites the terminal title on its own (startup, renames, session switches, reloads), and its
+ * title has no cloud, so a title set from an extension is overwritten moments later. Wrap the method that
+ * builds it instead, so every repaint carries the cloud while the session is remote. Same
+ * prototype-mutation approach as remote-settings.ts. Anything unexpected falls back to upstream's title.
+ */
+export function applyRemoteWindowTitlePatch(): void {
+	// biome-ignore lint/suspicious/noExplicitAny: private upstream prototype mutation
+	const proto = InteractiveMode.prototype as any
+	if (proto.__kimchiRemoteTitlePatched || typeof proto.updateTerminalTitle !== "function") return
+	proto.__kimchiRemoteTitlePatched = true
+
+	const original = proto.updateTerminalTitle
+	proto.updateTerminalTitle = function patchedUpdateTerminalTitle(this: {
+		sessionManager: { getCwd(): string; getSessionName(): string | undefined }
+		ui: { terminal: { setTitle(title: string): void } }
+	}): void {
+		if (!readRemoteWorkspacePresentation()) {
+			original.call(this)
+			return
+		}
+		try {
+			const title = buildWindowTitle(this.sessionManager.getSessionName(), this.sessionManager.getCwd())
+			this.ui.terminal.setTitle(sanitizeTitle(title))
+		} catch {
+			original.call(this)
+		}
+	}
+}

@@ -26,13 +26,8 @@ import { isBareExitAlias } from "./exit-utils.js"
 import { formatDuration } from "./format.js"
 import { isUserBashRunning } from "./interactive-user-bash.js"
 import { sessionHasImages } from "./model-guard.js"
-<<<<<<< HEAD
 import { isReviewTerminalInputActive } from "./review-command/active-runs.js"
-=======
-import { getMultiModelEnabled, setMultiModelEnabled } from "./multi-model.js"
-import { getOrchestratorModelRef } from "./orchestration/model-roles.js"
 import { onRemoteWorkspacePresentationChange } from "./remote-workspace-prototype-context.js"
->>>>>>> 5792bd0 (feat(prototype): first-time workspace creation flow, branch picker, and ctrl+e environment switch)
 import { isRawInputCaptureActive } from "./shared-input.js"
 import {
 	isSessionModeOnboardingStatusLineSuppressed,
