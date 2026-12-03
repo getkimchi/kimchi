@@ -40,6 +40,7 @@ import { sameFilesystemPath } from "./paths.js"
 import {
 	parseSemanticReconciliation,
 	ReconciliationInvocationError,
+	reconciliationPreExistingFindingIds,
 	reconciliationSummaryTriage,
 	type ValidatedReconciliation,
 	validateSemanticReconciliation,
@@ -51,7 +52,7 @@ import {
 	type ReviewPanelResult,
 	type ReviewPresentationPaths,
 } from "./types.js"
-import { computeReviewVerdict } from "./verdict.js"
+import { computeReviewVerdict, hasFailingCommittedTests } from "./verdict.js"
 
 const AWAITING_RECONCILIATION = "Deterministic fallback checkpoint; semantic reconciliation is pending."
 
@@ -328,7 +329,16 @@ function triageSummaryParts(store: ReviewPanelStateStore): string[] {
 	const triage = reconciliationSummaryTriage(
 		reconciliation.status === "reconciled" ? reconciliation.semantic : undefined,
 	)
+	const publishedPreExisting = reconciliationPreExistingFindingIds(
+		reconciliation.status === "reconciled" ? reconciliation.semantic : undefined,
+		reconciliation.provenance,
+	).length
 	const parts: string[] = []
+	if (publishedPreExisting + triage.preExisting.length > 0) {
+		const published = `${publishedPreExisting} published finding${publishedPreExisting === 1 ? "" : "s"}`
+		const summaryOnly = `${triage.preExisting.length} summary-only issue${triage.preExisting.length === 1 ? "" : "s"}`
+		parts.push(`Pre-existing excluded from verdict: ${published}; ${summaryOnly}.`)
+	}
 	if (triage.preExisting.length > 0) {
 		parts.push("Pre-existing issues:")
 		for (const item of triage.preExisting) parts.push(`- ${item.title} — ${item.path} — ${item.note}`)
@@ -361,6 +371,10 @@ async function summaryBody(
 	])
 	const verdict = computeReviewVerdict({
 		findings: finalFindings,
+		preExistingFindingIds: reconciliationPreExistingFindingIds(
+			store.state.reconciliation.status === "reconciled" ? store.state.reconciliation.semantic : undefined,
+			store.state.reconciliation.provenance,
+		),
 		suiteOutcome: orchestration?.suiteOutcome,
 		staticReview: orchestration?.execute === false,
 		unresolvedEnvironmentGapCount: environmentGaps.unresolved.length,
@@ -423,6 +437,9 @@ async function summaryBody(
 		}
 	}
 	const footer = [`Relevant tests: ${orchestration.suiteOutcome.status}. ${orchestration.suiteOutcome.note}`]
+	if (hasFailingCommittedTests(orchestration.suiteOutcome)) {
+		footer.push(`Failing committed tests/commands: ${orchestration.suiteOutcome.failing_commands?.join(" | ")}`)
+	}
 	if (orchestration.unresolvedQuestions.length) {
 		footer.push(`Unresolved questions: ${orchestration.unresolvedQuestions.join(" | ")}`)
 	}
@@ -740,7 +757,7 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 		coverage,
 		...(reviewed ? { reviewed: replaceReviewPaths(reviewed, presentationPaths) } : {}),
 		...(checks ? { checks } : {}),
-		relevant_tests_failed: orchestration?.suiteOutcome.relevant_failures === true,
+		relevant_tests_failed: orchestration?.execute !== false && hasFailingCommittedTests(orchestration?.suiteOutcome),
 		completion: completionForCoverage(coverage, timeLimitReached),
 	}
 	let summary: ReviewSummaryRecord | undefined

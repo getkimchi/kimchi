@@ -248,6 +248,7 @@ type ReconciliationSuite = {
 	status: "full" | "partial" | "not_run"
 	note: string
 	relevant_failures?: boolean
+	failing_commands?: string[]
 }
 
 function reconciliationArguments(
@@ -271,8 +272,11 @@ function reconciliationArguments(
 			triage: {
 				origin: "introduced",
 				origin_evidence: "The pinned base does not contain the changed code path.",
-				trigger: "normal_use",
+				trigger: "occasional",
 				trigger_note: "An ordinary caller reaches this on every affected operation.",
+				deliberate: false,
+				deliberate_evidence: "",
+				safety_boundary: false,
 			},
 		})),
 		decisions: candidates.map((candidate) => ({
@@ -646,25 +650,34 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 						if (!value) throw new Error(`Missing scripted candidate ${id}.`)
 						return value
 					}
-					finding("standards-1").priority = "P1"
+					finding("standards-1").priority = "P2"
 					finding("standards-1").triage = {
 						origin: "introduced",
 						origin_evidence: "The pinned base lacks the changed branch.",
-						trigger: "contrived",
-						trigger_note: "Only an artificial cancellation sequence reaches this path.",
+						trigger: "occasional",
+						trigger_note: "A realistic subset of normal cancellations reaches this path.",
+						deliberate: true,
+						deliberate_evidence: "The change description explicitly documents best-effort cancellation.",
+						safety_boundary: false,
 					}
 					finding("operational-1").triage = {
 						origin: "pre_existing",
 						origin_evidence: "The pinned base contains the same incorrect branch.",
-						trigger: "normal_use",
+						trigger: "occasional",
 						trigger_note: "An ordinary operator reaches this during each affected run.",
+						deliberate: false,
+						deliberate_evidence: "",
+						safety_boundary: false,
 					}
 					finding("adversarial-1").priority = "P1"
 					finding("adversarial-1").triage = {
 						origin: "pre_existing",
 						origin_evidence: "The pinned base contains the same security-sensitive branch.",
-						trigger: "normal_use",
+						trigger: "occasional",
 						trigger_note: "Every normal invocation reaches the existing failure.",
+						deliberate: false,
+						deliberate_evidence: "",
+						safety_boundary: false,
 					}
 					output.pre_existing = [
 						{ title: "Existing parser limit", path: "legacy.ts", note: "Legacy oversized records can be rejected." },
@@ -684,8 +697,13 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			[["standards-1"], "P3"],
 		])
 		expect(result.findings[0].explanation.startsWith("Pre-existing: ")).toBe(true)
-		expect(result.findings[2].explanation).toContain("Trigger: contrived")
-		expect(result.summary.body.startsWith("Verdict: Blocking issues found\n")).toBe(true)
+		expect(result.findings[2]).toMatchObject({ type: "design", priority: "P3" })
+		expect(result.findings[2].explanation).toContain("Deliberate: The change description explicitly documents")
+		expect(result.summary.body.startsWith("Verdict: Issues worth fixing found\n")).toBe(true)
+		expect(result.summary.relevant_tests_failed).toBe(false)
+		expect(result.summary.body).toContain(
+			"Pre-existing excluded from verdict: 1 published finding; 2 summary-only issues.",
+		)
 		expect(result.summary.coverage).toMatchObject({
 			candidate_count: 4,
 			final_finding_count: 3,

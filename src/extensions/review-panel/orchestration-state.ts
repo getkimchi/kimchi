@@ -55,6 +55,8 @@ export interface ReviewSuiteOutcome {
 	note: string
 	/** Structured change/scoped-area test failure; absent in older submissions. */
 	relevant_failures?: boolean
+	/** Existing or change-added committed tests/commands that failed because of the change. */
+	failing_commands?: string[]
 }
 
 export interface ReviewEncounteredEnvironmentGap extends EnvironmentGap {
@@ -224,7 +226,9 @@ function assertOrchestrationState(value: unknown, path: string): asserts value i
 	if (
 		!object(value.suiteOutcome) ||
 		!isOneOf(REVIEW_SUITE_OUTCOME_STATUSES, value.suiteOutcome.status) ||
-		typeof value.suiteOutcome.note !== "string"
+		typeof value.suiteOutcome.note !== "string" ||
+		(value.suiteOutcome.relevant_failures !== undefined && typeof value.suiteOutcome.relevant_failures !== "boolean") ||
+		(value.suiteOutcome.failing_commands !== undefined && !stringArray(value.suiteOutcome.failing_commands))
 	) {
 		throw new Error(`Review orchestration state ${path} has an invalid suite outcome.`)
 	}

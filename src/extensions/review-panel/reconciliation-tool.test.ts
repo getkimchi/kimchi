@@ -22,7 +22,15 @@ describe("submit_reconciliation", () => {
 						properties: {
 							correction_reason: { minLength: 1, maxLength: 2048 },
 							triage: {
-								required: ["origin", "origin_evidence", "trigger", "trigger_note"],
+								required: [
+									"origin",
+									"origin_evidence",
+									"trigger",
+									"trigger_note",
+									"deliberate",
+									"deliberate_evidence",
+									"safety_boundary",
+								],
 							},
 						},
 					},

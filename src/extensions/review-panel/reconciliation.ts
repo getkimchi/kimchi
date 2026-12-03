@@ -70,14 +70,55 @@ function boundedLine(value: unknown, label: string, maxBytes: number): string {
 	return text
 }
 
-function parseTriage(value: unknown, label: string): ReconciliationFindingTriage {
+function optionalBoundedLine(value: unknown, label: string, maxBytes: number): string {
+	const text = requireString(value, label, true).trim()
+	if (/[\r\n]/.test(text)) throw new Error(`${label} must be one line without NUL.`)
+	if (Buffer.byteLength(text, "utf8") > maxBytes) throw new Error(`${label} exceeds ${maxBytes} UTF-8 bytes.`)
+	return text
+}
+
+function parseTriage(value: unknown, label: string, allowLegacy: boolean): ReconciliationFindingTriage {
 	const raw = requireObject(value, label)
-	requireKeys(raw, ["origin", "origin_evidence", "trigger", "trigger_note"], label)
+	requireKeys(
+		raw,
+		["origin", "origin_evidence", "trigger", "trigger_note", "deliberate", "deliberate_evidence", "safety_boundary"],
+		label,
+	)
 	if (raw.origin !== "introduced" && raw.origin !== "pre_existing" && raw.origin !== "unknown") {
 		throw new Error(`${label}.origin is unsupported.`)
 	}
-	if (raw.trigger !== "normal_use" && raw.trigger !== "attacker_controlled" && raw.trigger !== "contrived") {
+	const trigger = allowLegacy && raw.trigger === "normal_use" ? "occasional" : raw.trigger
+	if (
+		trigger !== "common" &&
+		trigger !== "occasional" &&
+		trigger !== "rare" &&
+		trigger !== "contrived" &&
+		trigger !== "attacker_controlled"
+	) {
 		throw new Error(`${label}.trigger is unsupported.`)
+	}
+	if (
+		!allowLegacy &&
+		(raw.deliberate === undefined || raw.deliberate_evidence === undefined || raw.safety_boundary === undefined)
+	) {
+		throw new Error(`${label} requires deliberate, deliberate_evidence, and safety_boundary.`)
+	}
+	if (raw.deliberate !== undefined && typeof raw.deliberate !== "boolean") {
+		throw new Error(`${label}.deliberate must be boolean.`)
+	}
+	if (raw.safety_boundary !== undefined && typeof raw.safety_boundary !== "boolean") {
+		throw new Error(`${label}.safety_boundary must be boolean.`)
+	}
+	const deliberateEvidence =
+		raw.deliberate_evidence === undefined
+			? ""
+			: optionalBoundedLine(
+					raw.deliberate_evidence,
+					`${label}.deliberate_evidence`,
+					RECONCILIATION_TRIAGE_LIMITS.deliberateEvidenceBytes,
+				)
+	if (raw.deliberate === true && !deliberateEvidence && !allowLegacy) {
+		throw new Error(`${label}.deliberate_evidence is required for deliberate behavior.`)
 	}
 	return {
 		origin: raw.origin,
@@ -86,8 +127,12 @@ function parseTriage(value: unknown, label: string): ReconciliationFindingTriage
 			`${label}.origin_evidence`,
 			RECONCILIATION_TRIAGE_LIMITS.originEvidenceBytes,
 		),
-		trigger: raw.trigger,
+		trigger,
 		trigger_note: boundedLine(raw.trigger_note, `${label}.trigger_note`, RECONCILIATION_TRIAGE_LIMITS.triggerNoteBytes),
+		// A cached intent claim without evidence cannot lower severity during recovery.
+		deliberate: raw.deliberate === true && deliberateEvidence.length > 0,
+		deliberate_evidence: deliberateEvidence,
+		safety_boundary: raw.safety_boundary === true,
 	}
 }
 
@@ -101,7 +146,10 @@ function triageExplanation(finding: ResolvedReconciliationFinding): string {
 		triage.origin === "pre_existing" && !finding.explanation.startsWith("Pre-existing: ") ? "Pre-existing: " : ""
 	const origin = triage.origin === "pre_existing" ? "pre-existing" : triage.origin
 	const trigger = triage.trigger === "attacker_controlled" ? "attacker-controlled" : triage.trigger.replaceAll("_", " ")
-	return `${prefix}${finding.explanation}\nOrigin: ${origin} — ${triage.origin_evidence}\nTrigger: ${trigger} — ${triage.trigger_note}`
+	const deliberate = triage.deliberate
+		? `\nDeliberate: ${triage.safety_boundary ? "safety boundary — " : ""}${triage.deliberate_evidence}`
+		: ""
+	return `${prefix}${finding.explanation}\nOrigin: ${origin} — ${triage.origin_evidence}\nTrigger: ${trigger} — ${triage.trigger_note}${deliberate}`
 }
 
 function compactSummaryNote(value: string): string {
@@ -138,6 +186,23 @@ export function reconciliationSummaryTriage(semantic: SemanticReconciliation | u
 		preExisting: [...preExisting.values()],
 		edgeCases: [...new Set(semantic?.edge_cases_considered ?? [])].slice(0, RECONCILIATION_TRIAGE_LIMITS.summaryItems),
 	}
+}
+
+/** Resolve pre-existing semantic candidates to their final ranked record IDs. */
+export function reconciliationPreExistingFindingIds(
+	semantic: SemanticReconciliation | undefined,
+	provenance: Readonly<Record<string, readonly string[]>> | undefined,
+): string[] {
+	const sourceIds = new Set(
+		(semantic?.findings ?? [])
+			.filter((finding) => finding.triage?.origin === "pre_existing")
+			.flatMap((finding) => finding.candidate_ids),
+	)
+	if (sourceIds.size === 0) return []
+	return Object.entries(provenance ?? {})
+		.filter(([, candidates]) => candidates.some((id) => sourceIds.has(id)))
+		.map(([id]) => id)
+		.sort()
 }
 
 export function parseSemanticReconciliation(responseText: string): unknown {
@@ -219,12 +284,36 @@ export async function validateSemanticReconciliation(
 			"Reconciliation orchestration",
 		)
 		const suite = requireObject(raw.suite_outcome, "Reconciliation suite_outcome")
-		requireKeys(suite, ["status", "note", "relevant_failures"], "Reconciliation suite_outcome")
+		requireKeys(suite, ["status", "note", "relevant_failures", "failing_commands"], "Reconciliation suite_outcome")
 		if (suite.status !== "full" && suite.status !== "partial" && suite.status !== "not_run") {
 			throw new Error("Reconciliation suite_outcome has an unsupported status.")
 		}
 		if (suite.relevant_failures !== undefined && typeof suite.relevant_failures !== "boolean") {
 			throw new Error("Reconciliation relevant_failures must be boolean.")
+		}
+		const rawFailingCommands = requireArray(suite.failing_commands ?? [], "Reconciliation failing_commands")
+		if (rawFailingCommands.length > RECONCILIATION_TRIAGE_LIMITS.failingCommands) {
+			throw new Error(`Reconciliation failing_commands exceeds ${RECONCILIATION_TRIAGE_LIMITS.failingCommands} items.`)
+		}
+		const failingCommands = rawFailingCommands.map((command, index) =>
+			boundedLine(
+				command,
+				`Reconciliation failing_commands[${index}]`,
+				RECONCILIATION_TRIAGE_LIMITS.failingCommandBytes,
+			),
+		)
+		let relevantFailures = suite.relevant_failures
+		if (suite.relevant_failures === true && failingCommands.length === 0) {
+			if (!options.allowLegacyMissingTriage) {
+				throw new Error(
+					"Reconciliation relevant_failures requires non-empty failing_commands naming committed tests or commands that failed because of this change; reviewer-authored probes do not qualify.",
+				)
+			}
+			// Older cached flags have no command evidence and cannot make the verdict blocking.
+			relevantFailures = false
+		}
+		if (suite.relevant_failures !== true && failingCommands.length > 0) {
+			throw new Error("Reconciliation failing_commands requires relevant_failures: true.")
 		}
 		const questions = requireArray(raw.unresolved_questions, "Reconciliation unresolved_questions")
 		if (questions.length > 50) throw new Error("Reconciliation has too many unresolved questions.")
@@ -253,7 +342,8 @@ export async function validateSemanticReconciliation(
 			suite_outcome: {
 				status: suite.status,
 				note: requireString(suite.note, "Reconciliation suite note"),
-				...(suite.relevant_failures === undefined ? {} : { relevant_failures: suite.relevant_failures }),
+				...(relevantFailures === undefined ? {} : { relevant_failures: relevantFailures }),
+				...(suite.failing_commands === undefined ? {} : { failing_commands: failingCommands }),
 			},
 			unresolved_questions: questions.map((question, index) =>
 				requireString(question, `Reconciliation unresolved_questions[${index}]`),
@@ -337,7 +427,10 @@ export async function validateSemanticReconciliation(
 			}
 			return candidate
 		})
-		const triage = raw.triage === undefined ? undefined : parseTriage(raw.triage, `findings[${index}].triage`)
+		const triage =
+			raw.triage === undefined
+				? undefined
+				: parseTriage(raw.triage, `findings[${index}].triage`, options.allowLegacyMissingTriage === true)
 		const correctionReason =
 			raw.correction_reason === undefined
 				? undefined
@@ -485,12 +578,17 @@ export async function validateSemanticReconciliation(
 			publishedGroups.push(group)
 			continue
 		}
+		const cappedForTrigger =
+			(triage.trigger === "rare" || triage.trigger === "contrived") &&
+			TRIAGE_REQUIRED_PRIORITIES.has(group.finding.priority)
+		const deliberateDesign = triage.deliberate && !triage.safety_boundary
 		const finding = {
 			...group.finding,
 			priority:
-				triage.trigger === "contrived" && TRIAGE_REQUIRED_PRIORITIES.has(group.finding.priority)
+				cappedForTrigger || (deliberateDesign && TRIAGE_REQUIRED_PRIORITIES.has(group.finding.priority))
 					? ("P3" as const)
 					: group.finding.priority,
+			type: deliberateDesign ? ("design" as const) : group.finding.type,
 			explanation: triageExplanation(group.finding),
 		}
 		const invalid = await validateReviewFindingInput(

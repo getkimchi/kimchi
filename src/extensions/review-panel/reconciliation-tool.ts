@@ -27,12 +27,22 @@ const triage = Type.Object(
 	{
 		origin: Type.Union([Type.Literal("introduced"), Type.Literal("pre_existing"), Type.Literal("unknown")]),
 		origin_evidence: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.originEvidenceBytes }),
-		trigger: Type.Union([Type.Literal("normal_use"), Type.Literal("attacker_controlled"), Type.Literal("contrived")]),
+		trigger: Type.Union([
+			Type.Literal("common"),
+			Type.Literal("occasional"),
+			Type.Literal("rare"),
+			Type.Literal("contrived"),
+			Type.Literal("attacker_controlled"),
+		]),
 		trigger_note: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.triggerNoteBytes }),
+		deliberate: Type.Boolean(),
+		deliberate_evidence: Type.String({ maxLength: RECONCILIATION_TRIAGE_LIMITS.deliberateEvidenceBytes }),
+		safety_boundary: Type.Boolean(),
 	},
 	{
 		additionalProperties: false,
-		description: "Required for P0-P2. P3/P4 skip the base-origin check; contrived triggers publish at P3.",
+		description:
+			"Required for P0-P2. P3/P4 skip the base-origin check; rare/contrived triggers and non-safety deliberate design questions publish at P3.",
 	},
 )
 
@@ -134,6 +144,16 @@ export function createReconciliationSubmissionExtension(
 									status: Type.Union([Type.Literal("full"), Type.Literal("partial"), Type.Literal("not_run")]),
 									note: Type.String({ minLength: 1, maxLength: 4000 }),
 									relevant_failures: Type.Optional(Type.Boolean()),
+									failing_commands: Type.Optional(
+										Type.Array(
+											Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.failingCommandBytes }),
+											{
+												maxItems: RECONCILIATION_TRIAGE_LIMITS.failingCommands,
+												description:
+													"Committed test paths/commands that failed because of this change; required and non-empty when relevant_failures is true. Reviewer-authored probes never qualify.",
+											},
+										),
+									),
 								}),
 								unresolved_questions: Type.Array(Type.String({ minLength: 1, maxLength: 2000 }), {
 									maxItems: 50,

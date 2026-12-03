@@ -17,7 +17,10 @@ export const REVIEW_RECONCILIATION_VERSION = "review-reconciliation/v1"
 
 export const RECONCILIATION_TRIAGE_LIMITS = {
 	originEvidenceBytes: 2000,
+	deliberateEvidenceBytes: 2000,
 	triggerNoteBytes: 1000,
+	failingCommands: 50,
+	failingCommandBytes: 2000,
 	summaryItems: 20,
 	summaryPathBytes: 512,
 	summaryTextBytes: 500,
@@ -54,8 +57,11 @@ export interface ReconciliationDecision {
 export interface ReconciliationFindingTriage {
 	origin: "introduced" | "pre_existing" | "unknown"
 	origin_evidence: string
-	trigger: "normal_use" | "attacker_controlled" | "contrived"
+	trigger: "common" | "occasional" | "rare" | "contrived" | "attacker_controlled"
 	trigger_note: string
+	deliberate: boolean
+	deliberate_evidence: string
+	safety_boundary: boolean
 }
 
 export interface ReconciliationPreExisting {
@@ -104,7 +110,12 @@ export interface SemanticReconciliation {
 		summary: string
 		/** Optional 1–2 sentence reader-facing account of areas reviewed and checks executed. */
 		reviewed?: string
-		suite_outcome: { status: "full" | "partial" | "not_run"; note: string; relevant_failures?: boolean }
+		suite_outcome: {
+			status: "full" | "partial" | "not_run"
+			note: string
+			relevant_failures?: boolean
+			failing_commands?: string[]
+		}
 		unresolved_questions: string[]
 		/** Stable writer-local environment gap IDs resolved by orchestrator verification. */
 		resolved_environment_gaps?: string[]

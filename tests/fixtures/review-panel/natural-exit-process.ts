@@ -169,8 +169,11 @@ async function main(): Promise<void> {
 								triage: {
 									origin: "introduced",
 									origin_evidence: "The pinned base lacks the changed path.",
-									trigger: "normal_use",
+									trigger: "occasional",
 									trigger_note: "Every ordinary call reaches the changed path.",
+									deliberate: false,
+									deliberate_evidence: "",
+									safety_boundary: false,
 								},
 							},
 						],

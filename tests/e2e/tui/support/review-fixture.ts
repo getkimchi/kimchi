@@ -240,8 +240,11 @@ function reconciliation(withFinding: boolean, withCritical = false): Record<stri
 	const triage = {
 		origin: "introduced",
 		origin_evidence: "The pinned base lacks the changed export.",
-		trigger: "normal_use",
+		trigger: "occasional",
 		trigger_note: "Every consumer of the changed export reaches this behavior.",
+		deliberate: false,
+		deliberate_evidence: "",
+		safety_boundary: false,
 	}
 	const warning = { id: "changed-export", ...FIXTURE_FINDING, candidate_ids: ["spec-1"], triage }
 	const warningDecision = {

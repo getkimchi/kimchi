@@ -58,8 +58,10 @@ describe("review orchestrator tools", () => {
 		expect(prompt).toContain("builds, typechecks, tests, or reproductions actually executed")
 		expect(prompt).toContain('use "partial" only when some of those chosen checks could not complete')
 		expect(prompt).toContain("including the reason for any full-suite run")
+		expect(prompt).toContain("Set relevant_failures true only when this change's own committed tests")
+		expect(prompt).toContain("include non-empty failing_commands")
 		expect(prompt).toContain(
-			"Set relevant_failures true exactly when scoped or changed-area tests failed because of this change",
+			"reviewer- or orchestrator-authored probes are evidence for findings, never relevant test failures",
 		)
 	})
 
@@ -305,9 +307,9 @@ describe("review prompts", () => {
 			"Never rate them above P3 unless a concrete bug is demonstrated",
 			"Convention findings always publish as P4; for P3 critical-path maintainability findings, use reliability (or design when questioning intentional behavior).",
 			"bug, security, reliability, performance, convention, test-gap, docs, or design",
-			"name the intent and where it is stated",
-			"propose an alternative that preserves the intent; use type design",
-			"Intent does not lower priority by itself",
+			"treat the finding as a design question capped at P3 and use type design",
+			"propose an alternative that preserves the intent",
+			"security property, permission control, or data loss/corruption; record safety_boundary: true instead",
 		]) {
 			expect(prompt).toContain(expected)
 		}

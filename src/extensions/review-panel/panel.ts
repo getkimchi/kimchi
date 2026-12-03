@@ -1339,7 +1339,7 @@ class OrchestrationDriver {
 		}
 		await this.ingestTail
 		await rescanAllWriters(this.options.store, this.options.outputDir)
-		await validateSemanticReconciliation(value, this.options.store.state.candidates, {
+		const validated = await validateSemanticReconciliation(value, this.options.store.state.candidates, {
 			writer: "final",
 			contextDir: this.options.store.state.contextDir,
 			outputDir: this.options.outputDir,
@@ -1352,7 +1352,7 @@ class OrchestrationDriver {
 		)
 		await this.options.orchestration.updateOrchestration((state) => {
 			state.phase = "submitting"
-			state.suiteOutcome = orchestration.suite_outcome
+			state.suiteOutcome = validated.semantic.orchestration?.suite_outcome ?? orchestration.suite_outcome
 			state.unresolvedQuestions = orchestration.unresolved_questions
 			state.resolvedEnvironmentGaps = orchestration.resolved_environment_gaps ?? []
 		})

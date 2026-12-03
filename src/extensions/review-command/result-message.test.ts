@@ -208,7 +208,12 @@ describe("review result colour semantics", () => {
 		{
 			name: "complete with relevant test failure and no findings",
 			source: details({
-				suiteOutcome: { status: "full", note: "Focused checks failed.", relevant_failures: true },
+				suiteOutcome: {
+					status: "full",
+					note: "Focused checks failed.",
+					relevant_failures: true,
+					failing_commands: ["pnpm exec vitest run src/commit.test.ts"],
+				},
 			}),
 			headline: "✔ Review done · no findings",
 			verdict: "Blocking issues found",
@@ -220,7 +225,12 @@ describe("review result colour semantics", () => {
 		{
 			name: "partial checks with relevant test failure",
 			source: details({
-				suiteOutcome: { status: "partial", note: "Some focused checks failed.", relevant_failures: true },
+				suiteOutcome: {
+					status: "partial",
+					note: "Some focused checks failed.",
+					relevant_failures: true,
+					failing_commands: ["pnpm exec vitest run src/commit.test.ts"],
+				},
 			}),
 			headline: "✔ Review done · no findings",
 			verdict: "Blocking issues found",

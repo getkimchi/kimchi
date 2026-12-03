@@ -17,6 +17,7 @@ import {
 	REVIEW_ORCHESTRATION_STATE_VERSION,
 	REVIEW_SETUP_STATE_VERSION,
 	ReviewOrchestrationStore,
+	type ReviewSuiteOutcome,
 } from "./orchestration-state.js"
 import {
 	buildFallbackCheckpoint,
@@ -113,8 +114,11 @@ function reconciledFinding(
 		finding.triage = {
 			origin: "introduced",
 			origin_evidence: "The pinned base lacks the changed path.",
-			trigger: "normal_use",
+			trigger: "occasional",
 			trigger_note: "Ordinary callers reach this on every affected operation.",
+			deliberate: false,
+			deliberate_evidence: "",
+			safety_boundary: false,
 		}
 	}
 	return finding
@@ -192,7 +196,12 @@ describe("review panel reconciliation and fallback", () => {
 			...semantic([], []),
 			orchestration: {
 				summary: "Checked the changed execution paths.",
-				suite_outcome: { status: "full", note: "Scoped checks failed.", relevant_failures: true },
+				suite_outcome: {
+					status: "full",
+					note: "Scoped checks failed.",
+					relevant_failures: true,
+					failing_commands: ["pnpm exec vitest run src/commit.test.ts"],
+				},
 				unresolved_questions: [],
 			},
 		}
@@ -203,6 +212,95 @@ describe("review panel reconciliation and fallback", () => {
 		await expect(
 			validateSemanticReconciliation(invalid, [], { writer: "final", contextDir, outputDir }),
 		).rejects.toThrow("Reconciliation relevant_failures must be boolean.")
+	})
+
+	it("rejects relevant failures without commands and ignores that legacy cached flag", async () => {
+		const output: SemanticReconciliation = {
+			...semantic([], []),
+			orchestration: {
+				summary: "A reviewer-authored probe failed.",
+				suite_outcome: { status: "full", note: "A reviewer-authored probe failed.", relevant_failures: true },
+				unresolved_questions: [],
+			},
+		}
+		await expect(
+			validateSemanticReconciliation(output, [], { writer: "final", contextDir, outputDir }),
+		).rejects.toThrow("requires non-empty failing_commands")
+		const cached = await validateSemanticReconciliation(
+			output,
+			[],
+			{ writer: "final", contextDir, outputDir },
+			{ allowLegacyMissingTriage: true },
+		)
+		expect(cached.semantic.orchestration?.suite_outcome.relevant_failures).toBe(false)
+	})
+
+	it("keeps probe-only relevant_tests_failed false and uses the finding-derived verdict", async () => {
+		const source = candidate("spec", 1)
+		const output: SemanticReconciliation = {
+			...semantic([reconciledFinding(source)], [source]),
+			orchestration: {
+				summary: "The reviewer-authored probe established the finding evidence.",
+				suite_outcome: { status: "full", note: "A reviewer-authored probe failed.", relevant_failures: true },
+				unresolved_questions: [],
+			},
+		}
+		const probeOutcome = output.orchestration?.suite_outcome
+		if (!probeOutcome) throw new Error("Expected a probe suite outcome.")
+		await saveSuiteOutcome(probeOutcome)
+		const store = await makeStore([source])
+		let calls = 0
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async (validationErrors) => {
+				calls += 1
+				if (calls > 1) {
+					expect(validationErrors).toContain("failing_commands")
+					probeOutcome.relevant_failures = false
+				}
+				return output
+			},
+		})
+		expect(calls).toBe(2)
+		expect(result.state.reconciliation.status).toBe("reconciled")
+		expect(result.findings[0].priority).toBe("P2")
+		expect(result.summary.relevant_tests_failed).toBe(false)
+		expect(result.summary.body.startsWith("Verdict: Issues worth fixing found\n")).toBe(true)
+		expect(result.summary.body).not.toContain("Failing committed tests/commands:")
+	})
+
+	it("names failing committed commands in the body and uses them for a blocking verdict", async () => {
+		const failingCommands = ["pnpm exec vitest run src/commit.test.ts"]
+		const output: SemanticReconciliation = {
+			...semantic([], []),
+			orchestration: {
+				summary: "The change's committed regression test failed.",
+				suite_outcome: {
+					status: "full",
+					note: "The committed regression test failed because of the change.",
+					relevant_failures: true,
+					failing_commands: failingCommands,
+				},
+				unresolved_questions: [],
+			},
+		}
+		const committedOutcome = output.orchestration?.suite_outcome
+		if (!committedOutcome) throw new Error("Expected a committed test outcome.")
+		await saveSuiteOutcome(committedOutcome)
+		const store = await makeStore([])
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => output,
+		})
+		expect(result.summary.relevant_tests_failed).toBe(true)
+		expect(result.summary.body.startsWith("Verdict: Blocking issues found\n")).toBe(true)
+		expect(result.summary.body).toContain(`Failing committed tests/commands: ${failingCommands[0]}`)
 	})
 
 	it.each([
@@ -260,12 +358,37 @@ describe("review panel reconciliation and fallback", () => {
 		return ReviewPanelStateStore.create(state, stateOutputDir)
 	}
 
+	async function saveSuiteOutcome(suiteOutcome: ReviewSuiteOutcome): Promise<void> {
+		await ReviewOrchestrationStore.create(outputDir, {
+			setup: {
+				schema_version: REVIEW_SETUP_STATE_VERSION,
+				startedAt: 0,
+				cutoffFired: false,
+				worktrees: [],
+			},
+			orchestration: {
+				schema_version: REVIEW_ORCHESTRATION_STATE_VERSION,
+				phase: "submitting",
+				execute: true,
+				lensesStarted: true,
+				orchestrator: { id: "orchestrator", status: "submitted", worktreePath: "/fixture/orchestrator" },
+				followUps: [],
+				suiteOutcome,
+				unresolvedQuestions: [],
+				resolvedEnvironmentGaps: [],
+			},
+		})
+	}
+
 	function triage(overrides: Partial<NonNullable<ReconciliationFinding["triage"]>> = {}) {
 		return {
 			origin: "introduced" as const,
 			origin_evidence: "The pinned base does not contain this path.",
-			trigger: "normal_use" as const,
+			trigger: "occasional" as const,
 			trigger_note: "An ordinary user reaches this on every affected request.",
+			deliberate: false,
+			deliberate_evidence: "",
+			safety_boundary: false,
 			...overrides,
 		}
 	}
@@ -291,14 +414,33 @@ describe("review panel reconciliation and fallback", () => {
 		expect(validated.findings[0].explanation).toContain("Trigger: contrived — Only a synthetic sequence")
 	})
 
-	it("keeps an attacker-controlled P2 finding without capping it", async () => {
+	it.each([
+		{ trigger: "rare", priority: "P2", expected: "P3" },
+		{ trigger: "occasional", priority: "P2", expected: "P2" },
+		{ trigger: "attacker_controlled", priority: "P1", expected: "P1" },
+	] as const)("publishes a $trigger $priority finding as $expected", async ({ trigger, priority, expected }) => {
+		const source = candidate("spec", 1, { priority })
+		const output = semantic([reconciledFinding(source, { triage: triage({ trigger }) })], [source])
+		const validated = await validateSemanticReconciliation(output, [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings[0].priority).toBe(expected)
+		expect(validated.findings[0].explanation).toContain(
+			`Trigger: ${trigger === "attacker_controlled" ? "attacker-controlled" : trigger}`,
+		)
+	})
+
+	it("caps a deliberate non-safety P2 finding at P3 and forces design", async () => {
 		const source = candidate("spec", 1)
 		const output = semantic(
 			[
 				reconciledFinding(source, {
 					triage: triage({
-						trigger: "attacker_controlled",
-						trigger_note: "A crafted repository file reaches the parser whenever a contributor opens it.",
+						deliberate: true,
+						deliberate_evidence: "The change description explicitly documents this limit.",
+						safety_boundary: false,
 					}),
 				}),
 			],
@@ -309,8 +451,31 @@ describe("review panel reconciliation and fallback", () => {
 			contextDir,
 			outputDir,
 		})
-		expect(validated.findings[0].priority).toBe("P2")
-		expect(validated.findings[0].explanation).toContain("Trigger: attacker-controlled")
+		expect(validated.findings[0]).toMatchObject({ priority: "P3", type: "design" })
+		expect(validated.findings[0].explanation).toContain("Deliberate: The change description explicitly documents")
+	})
+
+	it("keeps a deliberate safety-boundary P1 finding without capping it", async () => {
+		const source = candidate("spec", 1, { priority: "P1", type: "security" })
+		const output = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({
+						deliberate: true,
+						deliberate_evidence: "The changed permission model intentionally narrows authorization.",
+						safety_boundary: true,
+					}),
+				}),
+			],
+			[source],
+		)
+		const validated = await validateSemanticReconciliation(output, [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings[0]).toMatchObject({ priority: "P1", type: "security" })
+		expect(validated.findings[0].explanation).toContain("Deliberate: safety boundary —")
 	})
 
 	it("keeps an unknown-origin P2 finding with the stated base-check limitation", async () => {
@@ -393,6 +558,10 @@ describe("review panel reconciliation and fallback", () => {
 		expect(result.findings[0].priority).toBe("P1")
 		expect(result.findings[0].explanation.startsWith("Pre-existing: ")).toBe(true)
 		expect(result.findings[0].explanation).toContain("Origin: pre-existing")
+		expect(result.summary.body.startsWith("Verdict: No issues found\n")).toBe(true)
+		expect(result.summary.body).toContain(
+			"Pre-existing excluded from verdict: 1 published finding; 0 summary-only issues.",
+		)
 		expect(result.summary.body).not.toContain("Pre-existing issues:")
 		expect(result.summary.body).not.toContain("Edge cases considered:")
 		expect(result.findings[0]).not.toHaveProperty("triage")
@@ -438,6 +607,25 @@ describe("review panel reconciliation and fallback", () => {
 		)
 		expect(validated.findings[0].priority).toBe("P2")
 		expect(validated.findings[0].explanation).toBe(source.finding.explanation)
+	})
+
+	it("maps legacy normal_use to occasional only during cached recovery", async () => {
+		const source = candidate("spec", 1)
+		const output = semantic([reconciledFinding(source)], [source])
+		const legacyTriage = output.findings[0]?.triage
+		if (!legacyTriage) throw new Error("Expected legacy triage.")
+		Reflect.set(legacyTriage, "trigger", "normal_use")
+		await expect(
+			validateSemanticReconciliation(output, [source], { writer: "final", contextDir, outputDir }),
+		).rejects.toThrow("trigger is unsupported")
+		const validated = await validateSemanticReconciliation(
+			output,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{ allowLegacyMissingTriage: true },
+		)
+		expect(validated.semantic.findings[0].triage?.trigger).toBe("occasional")
+		expect(validated.findings[0].explanation).toContain("Trigger: occasional")
 	})
 
 	it("requires no triage for P3 or P4 findings", async () => {
@@ -583,7 +771,7 @@ describe("review panel reconciliation and fallback", () => {
 			title: "Failure in <checkout>",
 			description: "Run <scratch>/probe",
 			explanation:
-				"Output in ~/fixture-report\nOrigin: introduced — The pinned base lacks the changed path.\nTrigger: normal use — Ordinary callers reach this on every affected operation.",
+				"Output in ~/fixture-report\nOrigin: introduced — The pinned base lacks the changed path.\nTrigger: occasional — Ordinary callers reach this on every affected operation.",
 			suggestion: "Apply <review>/patch",
 		})
 		expect(result.summary.body).toContain("Reviewed <checkout> and <review>; report in ~/fixture-report.")

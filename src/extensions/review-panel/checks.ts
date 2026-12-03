@@ -1,6 +1,7 @@
 import type { ReviewCoverage, ReviewSummaryChecks, ReviewSummaryCompletion } from "../review-submit/store.js"
 import { compactExcerpt, compactPlainExcerpt } from "./excerpt.js"
 import type { ReviewSuiteOutcome } from "./orchestration-state.js"
+import { hasFailingCommittedTests } from "./verdict.js"
 
 const CHECK_REASON_MAX_BYTES = 300
 const CHECK_REASON_DISPLAY_WIDTH = 60
@@ -40,7 +41,7 @@ export function reviewChecksPresentation(
 		: coverage.failed_lenses > 0
 			? `${coverage.failed_lenses} of ${coverage.selected_lenses} reviewers failed; some areas may not have been checked.`
 			: `${coverage.submitted_lenses} of ${coverage.selected_lenses} reviewers finished; some areas may not have been checked.`
-	const relevantTestsFailed = !staticReview && outcome?.status !== "not_run" && outcome?.relevant_failures === true
+	const relevantTestsFailed = !staticReview && hasFailingCommittedTests(outcome)
 	return {
 		text:
 			checks.status === "static"

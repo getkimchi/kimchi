@@ -19,6 +19,24 @@ describe("computeReviewVerdict", () => {
 		expect(verdict).not.toHaveProperty("qualifier")
 	})
 
+	it("ignores a pre-existing P1 finding when computing the verdict", () => {
+		expect(
+			computeReviewVerdict({
+				findings: [{ id: "final-1", priority: "P1" }],
+				preExistingFindingIds: ["final-1"],
+			}),
+		).toEqual({ kind: "none", text: "No issues found" })
+	})
+
+	it("ignores relevant_failures without a named failing committed command", () => {
+		expect(
+			computeReviewVerdict({
+				findings: [{ priority: "P2" }],
+				suiteOutcome: { ...suite("full", "A reviewer-authored probe failed."), relevant_failures: true },
+			}),
+		).toEqual({ kind: "worth-fixing", text: "Issues worth fixing found" })
+	})
+
 	it("counts only minor findings when no higher priority exists", () => {
 		expect(computeReviewVerdict({ findings: [{ priority: "P3" }, { priority: "P4" }] }).text).toBe(
 			"Only minor issues found",
@@ -51,7 +69,11 @@ describe("computeReviewVerdict", () => {
 		expect(
 			computeReviewVerdict({
 				findings: [],
-				suiteOutcome: { ...suite("full", "Focused checks failed."), relevant_failures: true },
+				suiteOutcome: {
+					...suite("full", "Focused checks failed."),
+					relevant_failures: true,
+					failing_commands: ["pnpm exec vitest run src/commit.test.ts"],
+				},
 			}).text,
 		).toBe("Blocking issues found")
 	})
@@ -113,7 +135,11 @@ describe("computeReviewVerdict", () => {
 		expect(
 			computeReviewVerdict({
 				findings: [],
-				suiteOutcome: { ...suite("full", "Changed-area tests failed."), relevant_failures: true },
+				suiteOutcome: {
+					...suite("full", "Changed-area tests failed."),
+					relevant_failures: true,
+					failing_commands: ["pnpm test -- --runTestsByPath src/commit.test.ts"],
+				},
 			}),
 		).toMatchObject({ kind: "blocking", text: "Blocking issues found" })
 	})

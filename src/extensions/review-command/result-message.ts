@@ -6,6 +6,7 @@ import { formatReviewChecks, reviewChecksPresentation } from "../review-panel/ch
 import { compactExcerpt, sentenceParts } from "../review-panel/excerpt.js"
 import type { ReviewSuiteOutcome } from "../review-panel/orchestration-state.js"
 import { replaceReviewPaths } from "../review-panel/path-placeholders.js"
+import { reconciliationPreExistingFindingIds } from "../review-panel/reconciliation.js"
 
 export type { ReviewChecksPresentation } from "../review-panel/checks.js"
 export { formatReviewChecks, reviewChecksPresentation }
@@ -28,6 +29,7 @@ export interface ReviewResultDetails {
 	reviewSummary?: string
 	reviewed?: string
 	suiteOutcome?: ReviewSuiteOutcome
+	preExistingFindingIds?: readonly string[]
 	timeLimitReached?: boolean
 	unresolvedEnvironmentGapCount?: number
 	staticReview?: boolean
@@ -45,7 +47,12 @@ export function reviewResultDetails(
 	execution: ResolvedReviewTrust["execution"] = "execute",
 	cwd?: string,
 ): ReviewResultDetails {
-	const orchestration = result.state?.reconciliation.semantic?.orchestration
+	const reconciliation = result.state?.reconciliation
+	const orchestration = reconciliation?.semantic?.orchestration
+	const preExistingFindingIds = reconciliationPreExistingFindingIds(
+		reconciliation?.status === "reconciled" ? reconciliation.semantic : undefined,
+		reconciliation?.provenance,
+	)
 	return {
 		branch: friendlyRef(scope.refs.head),
 		base: friendlyRef(baseDisplayRef ?? scope.refs.resolvedBase),
@@ -56,6 +63,7 @@ export function reviewResultDetails(
 		reviewSummary: result.summary?.body,
 		...(orchestration?.reviewed ? { reviewed: orchestration.reviewed } : {}),
 		...(orchestration?.suite_outcome ? { suiteOutcome: orchestration.suite_outcome } : {}),
+		...(preExistingFindingIds.length > 0 ? { preExistingFindingIds } : {}),
 		...(result.summary?.environment_gaps
 			? { unresolvedEnvironmentGapCount: result.summary.environment_gaps.length }
 			: {}),
@@ -311,6 +319,7 @@ function resultVerdict(details: ReviewResultDetails, summary: ReviewSummaryPrese
 	const unresolved = details.unresolvedEnvironmentGapCount ?? summary.gaps.filter((gap) => gap.unresolved).length
 	return computeReviewVerdict({
 		findings: details.findings,
+		preExistingFindingIds: details.preExistingFindingIds,
 		suiteOutcome: details.suiteOutcome ?? summarySuiteOutcome(summary),
 		staticReview: details.staticReview,
 		unresolvedEnvironmentGapCount: unresolved,
