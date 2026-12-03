@@ -300,10 +300,20 @@ describe("LogoHeader", () => {
 		expect(text).toContain("REMOTE · storefront-redesign")
 		expect(text).not.toContain("template: team-frontend")
 		expect(text).not.toContain("workspace-improvements")
-		expect(text).toContain("Using this workspace:")
-		expect(text).toContain("Run builds, tests, and agents in this cloud VM")
-		expect(text).toContain("Inspect ongoing sessions, branch state, and uncommitted")
-		expect(text).toContain("changes in this cloud VM")
+		// The tip wraps inside its column, so compare the words with the box edges and line breaks removed.
+		const tip = header
+			.render(120)
+			.map(stripAnsi)
+			.map((row) => row.split("│").slice(-2, -1)[0] ?? "")
+			.join(" ")
+			.replace(/\s+/g, " ")
+		expect(tip).toContain("Using this remote workspace:")
+		expect(tip).toContain("Agent is running in a remote workspace.")
+		expect(tip).toContain("It keeps going when you close your computer.")
+		expect(tip).toContain("Use /remote to see all ongoing sessions or create new ones.")
+		expect(text).not.toContain("Inspect ongoing sessions")
+		expect(text).not.toContain("uncommitted changes")
+		expect(text).not.toContain("Run builds, tests, and agents in this cloud VM")
 		expect(text).not.toContain("Reconnect over SSH")
 		expect(text).not.toContain("open the Web IDE")
 		expect(text).not.toContain("Connected to Remote Workspace")
@@ -320,6 +330,36 @@ describe("LogoHeader", () => {
 		expect(rows.find((row) => row.includes("REMOTE · storefront-redesign"))).toMatch(
 			/│\s+REMOTE · storefront-redesign\s+│/,
 		)
+	})
+
+	describe("Remote header tip (top right)", () => {
+		const remote = () =>
+			setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+		const text = (width = 140) => new LogoHeader(createMockTheme()).render(width).map(stripAnsi).join(" ")
+
+		it("shows the way back to local while the environment can still be switched", () => {
+			remote()
+			setEnvironmentSwitchOpen(true)
+			expect(text()).toContain("Press ctrl+e to switch back to local.")
+		})
+
+		it("drops the ctrl+e line, and the rule above it, once the first message is sent", () => {
+			remote()
+			setEnvironmentSwitchOpen(false)
+			const rows = new LogoHeader(createMockTheme()).render(140).map(stripAnsi)
+			expect(rows.join(" ")).not.toContain("ctrl+e")
+			// the rule only separates the tip from a second paragraph, so none is drawn without one
+			expect(rows.some((row) => /─{10,}/.test(row.replace(/^[┌└│]|[┐┘│]$/g, "").trim()) && row.includes("│"))).toBe(
+				false,
+			)
+			expect(rows.join(" ")).toContain("Use /remote to see all ongoing sessions or create new ones.")
+			setEnvironmentSwitchOpen(true)
+		})
+
+		it("does not change the local header's tip", () => {
+			expect(text()).toContain("Kimchi special:")
+			expect(text()).not.toContain("Using this remote workspace:")
+		})
 	})
 
 	it("keeps every Remote header line within the width, wide or narrow", () => {

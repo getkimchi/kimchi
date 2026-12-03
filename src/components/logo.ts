@@ -118,19 +118,27 @@ export class LogoHeader implements Component {
 		const workspace = readRemoteWorkspacePresentation()
 		// The ctrl+e hint only shows while the environment can still be switched (before the first message).
 		const switchHint = isEnvironmentSwitchOpen()
-		const labelLine = workspace ? "Using this workspace:" : "Kimchi special:"
+		const labelLine = workspace ? "Using this remote workspace:" : "Kimchi special:"
 		const tip1Text = workspace
-			? "Run builds, tests, and agents in this cloud VM while your laptop is closed."
+			? "Agent is running in a remote workspace. It keeps going when you close your computer. Use /remote to see all ongoing sessions or create new ones."
 			: "Run Kimchi in a secure, isolated remote workspace. The agent keeps working even when your laptop is closed."
+		// Second paragraph, under the rule. Remote: only the way back to local, and only while that is still possible.
 		const secondaryText = workspace
-			? `Inspect ongoing sessions, branch state, and uncommitted changes in this cloud VM, without using your laptop's compute.${switchHint ? " Press ctrl+e to switch back to local." : ""}`
+			? switchHint
+				? "Press ctrl+e to switch back to local."
+				: ""
 			: `${switchHint ? "Press ctrl+e to switch this session to Remote, or type /remote. " : "Type /remote to start a Remote session. "}Templates set up the tools, compute size, and network access.`
 
 		const labelWrap = wrapTextWithAnsi(labelLine, rightColWidth)
 		const wrap1 = wrapTextWithAnsi(tip1Text, rightColWidth)
 		const hrLine = accentOpen + "─".repeat(Math.max(0, rightColWidth)) + RST_FG
-		const notice = this.getRightColumnNotice?.()
-		const rightLines = [...labelWrap, ...wrap1, hrLine, ...wrapTextWithAnsi(notice ?? secondaryText, rightColWidth)]
+		const secondary = this.getRightColumnNotice?.() ?? secondaryText
+		// No second paragraph (a Remote session whose environment is already fixed) means no rule either.
+		const rightLines = [
+			...labelWrap,
+			...wrap1,
+			...(secondary ? [hrLine, ...wrapTextWithAnsi(secondary, rightColWidth)] : []),
+		]
 
 		// Left column: generous vertical padding plus centered logo + info lines
 		const infoLineCount = infoLinesFitted.length
