@@ -24,8 +24,9 @@
 #   submit the reserve-derived budget and input-normalization coverage to earendil-works/pi.
 #   Removal: delete the hunk when upstream ships equivalent output-cap behavior.
 # Changes:
-#   - Branch-summary output budget mirrors compaction's reserve-derived formula,
-#     with the default reserve for non-positive and non-finite values.
+#   - Branch-summary output budget mirrors compaction's 0.8x reserve formula,
+#     and normalizes non-positive/non-finite reserves to the default (the
+#     compaction path does not normalize these).
 #   - Root-index re-exports of getQuickJSWasmPath/setEmbeddedQuickJSWasmPath
 #     (and getThemesDir) from dist/config, so a host's compiled binary entry
 #     can embed quickjs.wasm via a Bun file import and register it without a

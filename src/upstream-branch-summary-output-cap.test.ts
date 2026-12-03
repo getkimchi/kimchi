@@ -108,6 +108,8 @@ describe("upstream branch-summary output cap", () => {
 	})
 
 	it.each([
+		{ name: "zero", reserveTokens: 0 },
+		{ name: "negative", reserveTokens: -500 },
 		{ name: "NaN", reserveTokens: Number.NaN },
 		{ name: "positive infinity", reserveTokens: Infinity },
 		{ name: "negative infinity", reserveTokens: -Infinity },
