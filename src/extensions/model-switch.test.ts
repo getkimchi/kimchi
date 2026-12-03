@@ -1247,6 +1247,60 @@ describe("modelSwitchExtension", () => {
 			expect(setModel).not.toHaveBeenCalled()
 		})
 
+		it("lets a newer switch supersede an in-flight revert", async () => {
+			__resetModelSwitchStateForTest()
+			__resetImagesDetectedForTest()
+			clearAutoRoutingState("test-session")
+			const { pi, trigger } = createHarnessWithTrigger()
+			let resolveRevert!: (value: boolean) => void
+			const setModel = vi
+				.fn()
+				.mockImplementationOnce(
+					() =>
+						new Promise<boolean>((resolve) => {
+							resolveRevert = resolve
+						}),
+				)
+				.mockImplementation(async () => true)
+			Object.assign(pi, { setModel })
+			modelSwitchExtension(pi)
+			const firstCtx = createContext({ tokens: 150_000 })
+			clearAutoRoutingState(firstCtx.sessionManager.getSessionId())
+			const first = trigger(
+				"model_select",
+				{
+					type: "model_select",
+					model: { id: "minimax-m2.7", provider: "kimchi-dev", input: ["text"], contextWindow: 100_000 },
+					previousModel: { id: "kimi-k2.6", provider: "kimchi-dev", input: ["text", "image"] },
+					source: "set",
+				},
+				firstCtx,
+			)
+			await vi.waitFor(() => expect(setModel).toHaveBeenCalledOnce())
+
+			const second = trigger(
+				"model_select",
+				{
+					type: "model_select",
+					model: {
+						id: "gpt-5.6-sol",
+						provider: "kimchi-dev/openai",
+						input: ["text", "image"],
+						contextWindow: 1_050_000,
+					},
+					previousModel: { id: "minimax-m2.7", provider: "kimchi-dev", input: ["text"] },
+					source: "set",
+				},
+				createContext({ tokens: 10_000 }),
+			)
+			clearAutoRoutingState("test-session")
+			resolveRevert(true)
+			await Promise.all([first, second])
+
+			expect(setModel).toHaveBeenCalledTimes(1)
+			expect(firstCtx.ui.select).not.toHaveBeenCalled()
+		})
+
 		it("skips when source is restore", async () => {
 			const { pi, trigger } = createHarnessWithTrigger()
 			modelSwitchExtension(pi)
