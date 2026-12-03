@@ -6,6 +6,7 @@ import {
 	clearRemoteWorkspacePresentation,
 	setRemoteWorkspaceBrowserRequested,
 	setRemoteWorkspacePresentation,
+	setStartupChoice,
 } from "../extensions/remote-workspace-prototype-context.js"
 import {
 	readWorkspacePreferences,
@@ -27,6 +28,11 @@ export interface ExecutionLocationPromptDependencies {
 	chooseLocation(remoteByDefault: boolean): Promise<"local" | "remote" | symbol>
 	/** Shown before the Local/Remote question, only while no start location has been chosen. */
 	explainChoice?: () => void
+	/**
+	 * Ask the question inside the Kimchi TUI (once the session exists) instead of in a prompt before it.
+	 * Startup then only records that a choice is pending. Off for the scripted --flows walkthroughs.
+	 */
+	deferToTui?: boolean
 }
 
 function isResumeArg(arg: string): boolean {
@@ -80,6 +86,7 @@ async function chooseLocation(remoteByDefault: boolean): Promise<"local" | "remo
 }
 
 const DEFAULT_DEPENDENCIES: ExecutionLocationPromptDependencies = {
+	deferToTui: true,
 	chooseLocation,
 	explainChoice: () =>
 		note(
@@ -87,6 +94,9 @@ const DEFAULT_DEPENDENCIES: ExecutionLocationPromptDependencies = {
 			"Where sessions start",
 		),
 }
+
+/** The old behaviour: ask before the TUI starts. Used by the scripted --flows walkthroughs. */
+export const PRE_SESSION_PROMPTS: ExecutionLocationPromptDependencies = { ...DEFAULT_DEPENDENCIES, deferToTui: false }
 
 /** Runs before main() creates an agent session, without any cloud mutation. */
 export async function runExecutionLocationPrototype(
@@ -98,6 +108,7 @@ export async function runExecutionLocationPrototype(
 	const requestedRemote = getParsedCliArgs().options.remote
 	clearRemoteWorkspacePresentation()
 	clearRemoteWorkspaceBrowserRequested()
+	setStartupChoice(undefined)
 	// --local is a one-shot override; it must not discard the user's Remote preference.
 	if (requestedRemote === false || getParsedCliArgs().options.local === true) return undefined
 	// --remote always opens the independent session browser.
@@ -107,17 +118,29 @@ export async function runExecutionLocationPrototype(
 	}
 
 	const preferences = context.preferences ?? readWorkspacePreferences()
-	if (preferences.startLocation === "ask" && !preferences.defaultWorkspace) deps.explainChoice?.()
+	const defer = deps.deferToTui === true
+	if (!defer && preferences.startLocation === "ask" && !preferences.defaultWorkspace) deps.explainChoice?.()
 	if (preferences.startLocation === "local") return undefined
 	if (preferences.startLocation === "remote") {
 		// Remote was chosen before but no workspace is remembered (e.g. the user went to the console to
 		// create one and is back): skip the Local/Remote question and go to choosing/creating a workspace.
 		if (!preferences.defaultWorkspace || !availableWorkspace(preferences.defaultWorkspace.workspaceName)) {
+			// Inside the TUI: start local and go straight to choosing a workspace there.
+			if (defer) {
+				setStartupChoice("remote")
+				return undefined
+			}
 			const alternative = await import("./start-remote-workspace.js")
 			return alternative.runStartRemoteWorkspace(context.cwd)
 		}
 		clearRemoteWorkspaceBrowserRequested()
 		setRemoteWorkspacePresentation(preferences.defaultWorkspace)
+		return undefined
+	}
+
+	// Nothing chosen yet: start local and ask inside the TUI.
+	if (defer) {
+		setStartupChoice("ask")
 		return undefined
 	}
 

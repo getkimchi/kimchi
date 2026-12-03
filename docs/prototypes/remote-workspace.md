@@ -31,7 +31,15 @@ This also covers **Use an existing Remote Workspace** and **Create new Remote Wo
 
 ### When no start location has been chosen
 
-With no saved start location, startup shows a short **Where sessions start** note and then the Local/Remote question. The state means only "not chosen yet": it says nothing about whether the user is new. Selecting Remote uses their workspace, or opens the console to create one. Once there is a remembered choice, startup skips the question and goes directly to it. If you need to start locally once, use `./dist/bin/kimchi --local`.
+The question is asked **inside Kimchi**, not in a prompt before it. The session starts, shows its header, and the editor area becomes a short question: "Where should this session run? Kimchi remembers your choice. Change it in /settings, or press ctrl+e until you send a message." with **On this computer** and **In a Remote Workspace**.
+
+- **On this computer** saves Local and carries on.
+- **In a Remote Workspace** saves Remote and switches this session in place (the same step `ctrl+e` runs): one workspace is used directly, then the folder rule below decides the start. With no workspace yet, the option says so and the confirm-before-opening-the-console step follows.
+- **Escape** leaves the session local and saves nothing, so the question comes back next time.
+
+The state means only "not chosen yet": it says nothing about whether the user is new. Once there is a remembered choice, startup skips the question entirely. If Remote was chosen but no usable workspace is remembered, startup goes straight to choosing one, inside Kimchi too. The question is asked once per process, on the first session only; `/new`, resume, fork and reload never re-ask, and it never appears after a message has been sent. `--local` and `--remote` bypass it as before. To start locally once, use `./dist/bin/kimchi --local`.
+
+The scripted `--flows` / `--flow=<id>` walkthroughs still ask before the TUI, because they run each scenario on its own without a session.
 
 ### Remembered defaults
 

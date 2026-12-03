@@ -7,6 +7,7 @@ import { stubAccount } from "./__mocks__/account.js"
 import { createCommandContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import remoteWorkspaceCommandExtension, {
+	askWhereToRun,
 	describeRemoteStart,
 	hasUserMessage,
 	runRemoteCommand,
@@ -20,8 +21,9 @@ import {
 	readRemoteWorkspacePresentation,
 	setEnvironmentSwitchOpen,
 	setRemoteWorkspacePresentation,
+	setStartupChoice,
 } from "./remote-workspace-prototype-context.js"
-import { readWorkspacePreferences } from "./remote-workspace-prototype-preferences.js"
+import { PREFERENCES_PATH_ENV, readWorkspacePreferences } from "./remote-workspace-prototype-preferences.js"
 
 const madeFolders: string[] = []
 afterEach(() => {
@@ -388,6 +390,136 @@ describe("ctrl+e environment switch", () => {
 			const { api, ctx, press } = startSession([user])
 			await api.emit("session_start", { type: "session_start", reason: "resume" }, ctx)
 			expect(press(CTRL_E)).toBeUndefined()
+		})
+	})
+})
+
+describe("asking where to run, inside the TUI", () => {
+	const LOCAL = "On this computer: local tools, fine-grained approvals"
+	const sessionWith = (entries: unknown[] = []) => {
+		const ctx = createCommandContext()
+		ctx.sessionManager.getEntries = vi.fn(() => entries) as never
+		return ctx
+	}
+	let restore = () => {}
+	let prefsDir = ""
+	beforeEach(() => {
+		clearRemoteWorkspacePresentation()
+		setEnvironmentSwitchOpen(true)
+		restore = stubAccount("one")
+		// A fresh preferences file per test, so one test's saved choice cannot leak into the next.
+		prefsDir = mkdtempSync(join(tmpdir(), "ask-prefs-"))
+		writeFileSync(join(prefsDir, "prefs.json"), JSON.stringify({ startLocation: "ask" }))
+		vi.stubEnv(PREFERENCES_PATH_ENV, join(prefsDir, "prefs.json"))
+	})
+	afterEach(() => {
+		restore()
+		rmSync(prefsDir, { recursive: true, force: true })
+	})
+
+	it("offers Local and Remote, explaining the choice is remembered and can be changed later", async () => {
+		const ctx = sessionWith()
+		vi.mocked(ctx.ui.select).mockResolvedValue(undefined)
+		await askWhereToRun(ctx, "ask")
+		const [title, options] = vi.mocked(ctx.ui.select).mock.calls[0] ?? []
+		expect(title).toContain("Where should this session run?")
+		expect(title).toContain("/settings")
+		expect(title).toContain("ctrl+e")
+		expect(options).toHaveLength(2)
+		expect(options?.[0]).toContain("On this computer")
+		expect(options?.[1]).toContain("In a Remote Workspace")
+	})
+
+	it("Local: remembers it and keeps the session local", async () => {
+		const ctx = sessionWith()
+		vi.mocked(ctx.ui.select).mockResolvedValue(LOCAL)
+		await askWhereToRun(ctx, "ask")
+		expect(readWorkspacePreferences().startLocation).toBe("local")
+		expect(readRemoteWorkspacePresentation()).toBeUndefined()
+	})
+
+	it("Remote with one workspace: remembers it and switches this session in place, no chooser", async () => {
+		const ctx = sessionWith()
+		vi.mocked(ctx.ui.select).mockImplementation(async (_title, options) => options[1])
+		await askWhereToRun(ctx, "ask")
+		expect(readWorkspacePreferences().startLocation).toBe("remote")
+		expect(readRemoteWorkspacePresentation()).toMatchObject({ workspaceName: "storefront-redesign" })
+		expect(ctx.newSession).not.toHaveBeenCalled()
+	})
+
+	it("tells a user with no workspace that Remote means creating one in the console", async () => {
+		const noneRestore = stubAccount("none")
+		try {
+			const ctx = sessionWith()
+			vi.mocked(ctx.ui.select).mockResolvedValue(undefined)
+			await askWhereToRun(ctx, "ask")
+			expect(vi.mocked(ctx.ui.select).mock.calls[0]?.[1]?.[1]).toContain("you don't have one yet")
+		} finally {
+			noneRestore()
+		}
+	})
+
+	it("backing out changes nothing and saves nothing", async () => {
+		const ctx = sessionWith()
+		vi.mocked(ctx.ui.select).mockResolvedValue(undefined)
+		await askWhereToRun(ctx, "ask")
+		expect(readWorkspacePreferences().startLocation).toBe("ask")
+		expect(readRemoteWorkspacePresentation()).toBeUndefined()
+	})
+
+	it("remote pending: skips the Local/Remote question and goes straight to the workspace step", async () => {
+		const ctx = sessionWith()
+		await askWhereToRun(ctx, "remote")
+		const titles = vi.mocked(ctx.ui.select).mock.calls.map(([title]) => String(title))
+		expect(titles.some((title) => title.includes("Where should this session run?"))).toBe(false)
+		expect(readRemoteWorkspacePresentation()).toMatchObject({ workspaceName: "storefront-redesign" })
+	})
+
+	it("never asks once a message has been sent", async () => {
+		const ctx = sessionWith([{ type: "message", message: { role: "user" } }])
+		await askWhereToRun(ctx, "ask")
+		expect(ctx.ui.select).not.toHaveBeenCalled()
+	})
+
+	it("never asks a session that is already remote", async () => {
+		setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+		const ctx = sessionWith()
+		await askWhereToRun(ctx, "ask")
+		expect(ctx.ui.select).not.toHaveBeenCalled()
+	})
+
+	describe("wired to session start", () => {
+		const start = async (reason: string) => {
+			const api = createExtensionApi()
+			remoteWorkspaceCommandExtension(api.api)
+			const ctx = sessionWith()
+			vi.mocked(ctx.ui.select).mockResolvedValue(undefined)
+			await api.emit("session_start", { type: "session_start", reason }, ctx)
+			await new Promise((resolve) => setTimeout(resolve, 0))
+			return ctx
+		}
+
+		it("asks when the process starts with a pending choice", async () => {
+			setStartupChoice("ask")
+			expect(vi.mocked((await start("startup")).ui.select)).toHaveBeenCalledOnce()
+		})
+
+		it("asks only once: a later session in the same process is not asked again", async () => {
+			setStartupChoice("ask")
+			await start("startup")
+			expect(vi.mocked((await start("new")).ui.select)).not.toHaveBeenCalled()
+		})
+
+		it("does not ask on resume, new or reload", async () => {
+			for (const reason of ["resume", "new", "reload", "fork"]) {
+				setStartupChoice("ask")
+				expect(vi.mocked((await start(reason)).ui.select)).not.toHaveBeenCalled()
+			}
+		})
+
+		it("asks nothing when no choice is pending", async () => {
+			setStartupChoice(undefined)
+			expect(vi.mocked((await start("startup")).ui.select)).not.toHaveBeenCalled()
 		})
 	})
 })

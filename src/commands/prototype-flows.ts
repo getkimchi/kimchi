@@ -15,7 +15,7 @@ import {
 	updateWorkspacePreferences,
 	type WorkspacePreferences,
 } from "../extensions/remote-workspace-prototype-preferences.js"
-import { runExecutionLocationPrototype } from "./execution-location.js"
+import { PRE_SESSION_PROMPTS, runExecutionLocationPrototype } from "./execution-location.js"
 import { runStartRemoteWorkspace } from "./start-remote-workspace.js"
 
 export interface FlowScenario {
@@ -120,13 +120,16 @@ export async function runScenario(
 		} else {
 			const code = scenario.workspaceStep
 				? await runStartRemoteWorkspace(cwd)
-				: await runExecutionLocationPrototype({
-						cwd,
-						args: [],
-						io: { stdinIsTTY: true, stdoutIsTTY: true },
-						nonInteractiveMode: false,
-						preferences,
-					})
+				: await runExecutionLocationPrototype(
+						{
+							cwd,
+							args: [],
+							io: { stdinIsTTY: true, stdoutIsTTY: true },
+							nonInteractiveMode: false,
+							preferences,
+						},
+						PRE_SESSION_PROMPTS,
+					)
 			if (code !== undefined) return { kind: "stopped", code }
 		}
 		if (readRemoteWorkspaceBrowserRequested()) {

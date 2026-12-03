@@ -77,6 +77,26 @@ export function setEnvironmentSwitchOpen(open: boolean): void {
 	notifyChanged()
 }
 
+/**
+ * A startup choice that has not been made yet and is asked inside the TUI, not before it:
+ * - `ask`: no start location was ever chosen, so ask Local or Remote.
+ * - `remote`: Remote was chosen but there is no usable workspace yet, so go straight to choosing one.
+ */
+export type StartupChoice = "ask" | "remote"
+
+let startupChoice: StartupChoice | undefined
+
+export function setStartupChoice(choice: StartupChoice | undefined): void {
+	startupChoice = choice
+}
+
+/** One-shot: the first session of the process takes it; later sessions (/new, resume, reload) never re-ask. */
+export function takeStartupChoice(): StartupChoice | undefined {
+	const choice = startupChoice
+	startupChoice = undefined
+	return choice
+}
+
 let remoteBrowserRequested = false
 
 export function setRemoteWorkspaceBrowserRequested(requested: boolean): void {
