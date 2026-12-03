@@ -6,8 +6,10 @@ habit instead of a quarterly fire drill.
 
 The tooling lives in `scripts/pi-upgrade/` (`pnpm pi-upgrade …`, `pnpm pi-upgrade:live …`).
 `pnpm pi-upgrade settle` prints the version to move to: the newest one that went two days without
-another release, so a fix release right after a version moves the target to the fix. Starting a
-session from it automatically is a separate stage; this document starts with the target in hand.
+another release, so a fix release right after a version moves the target to the fix. A later fix
+still inside its own quiet window leaves the preceding settled version eligible; any selected
+version may receive a patch later. Starting a session from it automatically is a separate stage;
+this document starts with the target in hand.
 
 ## Why upgrades break
 
@@ -116,7 +118,10 @@ whatever Pi does underneath: the 1.6 `/resume` crash was a render hook. `hooks` 
 members out of `src/` with the TypeScript parser and compares each one's source and declared type,
 inherited members included, between the locked and the target version of the unpatched packages.
 A changed or missing member needs an entry in `hooks-policy.json`, keyed `Class.member`, with the
-changelog gate's decisions and `since` set to this target.
+changelog gate's decisions and `since` set to this target. Comparison ignores comments and layout
+but is otherwise deliberately textual: a parameter-only rename is reported as `changed` and needs
+a human decision rather than being normalized away. A class absent from the pinned package is
+reported as an `unknown` hook problem instead of aborting the gate.
 
 A prototype the scan cannot follow (a table, a function in another file) fails the gate until its
 members are listed in `hooks-extra.json`; an entry that is no longer needed fails too.

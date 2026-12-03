@@ -50,8 +50,20 @@ function parseSuites(v: string | undefined): SuiteName[] {
 	return list
 }
 
-async function main(): Promise<void> {
+function queryNpmTimes(): NpmTimes {
+	const pkg = "@earendil-works/pi-coding-agent"
+	try {
+		const output = execFileSync("npm", ["view", pkg, "time", "--json"], { encoding: "utf8", timeout: 30_000 })
+		return JSON.parse(output) as NpmTimes
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : String(error)
+		throw new Error(`settle: query npm time for ${pkg}: ${reason}`, { cause: error })
+	}
+}
+
+export async function main(args = process.argv.slice(2)): Promise<void> {
 	const { values, positionals } = parseArgs({
+		args,
 		allowPositionals: true,
 		options: {
 			repo: { type: "string" },
@@ -73,9 +85,7 @@ async function main(): Promise<void> {
 	switch (step) {
 		case "settle": {
 			const from = readPinnedPi(repoRoot)
-			const times = JSON.parse(
-				execFileSync("npm", ["view", "@earendil-works/pi-coding-agent", "time", "--json"], { encoding: "utf8" }),
-			) as NpmTimes
+			const times = queryNpmTimes()
 			const now = new Date()
 			console.log(
 				JSON.stringify({ from, ...selectTarget(times, from, now), behind: behind(times, from, now) }, null, 2),

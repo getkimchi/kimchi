@@ -33,6 +33,18 @@ describe("selectTarget", () => {
 		})
 	})
 
+	it("can pick a settled version while a later fix is still in its quiet window", () => {
+		const t = {
+			"1.0.0": "2026-10-01T00:00:00Z",
+			"1.1.0": "2026-10-05T00:00:00Z",
+			"1.1.1": "2026-10-08T00:00:00Z",
+		}
+		expect(selectTarget(t, "1.0.0", new Date("2026-10-09T00:00:00Z"))).toEqual({
+			target: "1.1.0",
+			chain: ["1.1.0"],
+		})
+	})
+
 	it("skips a version followed by a quick fix release", () => {
 		const t = {
 			"1.0.0": "2026-10-01T00:00:00Z",
