@@ -14,7 +14,7 @@ describe("GENERAL_TIPS", () => {
 
 		expect(messages).toContain("Press `shift+tab` to change permissions mode.")
 		expect(messages).toContain("Run `/theme` to change colors.")
-		expect(messages).toContain("Auto picks a model per request; use `/model` to pin one for the session.")
+		expect(messages).toContain("Auto picks a model for your session; use `/model` to change it.")
 		expect(messages).toContain("Use `/agents` to manage agents or see running agent sessions.")
 		expect(messages).toContain("Use `/processes` to inspect running Bash scripts and output.")
 		expect(messages).toContain("Tag requests in Analytics: `/tags add key:value` (e.g. project:myapp).")
