@@ -61,6 +61,8 @@ export function planPublish(input: PublishInput): PublishAction {
 
 /** Thin `gh` execution layer; pure decisions and fake-run tests cover every mutation shape. */
 export function executePublish(action: Exclude<PublishAction, { kind: "noop" }>, run: GhRunner = gh): string {
+	// Keep the old marker until prior steps succeed so every failure remains retryable. If GitHub
+	// accepted a comment but `gh` reported failure, the retry may repeat that comment once.
 	switch (action.kind) {
 		case "create": {
 			run(["label", "create", ISSUE_LABEL, "--description", "Pi upgrade readiness", "--color", "5319e7", "--force"])
@@ -71,13 +73,13 @@ export function executePublish(action: Exclude<PublishAction, { kind: "noop" }>,
 			return `created ${url}`
 		}
 		case "update":
-			run(["issue", "edit", String(action.number), "--title", action.title, "--body-file", "-"], action.body)
 			if (action.comment) run(["issue", "comment", String(action.number), "--body-file", "-"], action.comment)
+			run(["issue", "edit", String(action.number), "--title", action.title, "--body-file", "-"], action.body)
 			return `updated #${action.number}`
 		case "reopen":
-			run(["issue", "edit", String(action.number), "--title", action.title, "--body-file", "-"], action.body)
-			run(["issue", "reopen", String(action.number)])
 			if (action.comment) run(["issue", "comment", String(action.number), "--body-file", "-"], action.comment)
+			run(["issue", "reopen", String(action.number)])
+			run(["issue", "edit", String(action.number), "--title", action.title, "--body-file", "-"], action.body)
 			return `reopened #${action.number}`
 		case "close":
 			run(["issue", "edit", String(action.number), "--body-file", "-"], action.body)

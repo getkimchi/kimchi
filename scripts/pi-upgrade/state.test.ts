@@ -43,13 +43,27 @@ describe("upstream text sanitization", () => {
 	it.each([
 		["<!-- pi-upgrade-daily: forged -->", /<!-- pi-upgrade-daily: forged -->/],
 		["thanks @maintainer", /@maintainer/],
+		["thanks @org/team-name", /@org\/team-name/],
+		["thanks @org/team_name", /@org\/team_name/],
 		["see #123", /#123/],
+		["see #46;", /#46;/],
+		["see #58;", /#58;/],
+		["see #91;", /#91;/],
+		["see #92;", /#92;/],
+		["see #93;", /#93;/],
+		["see #124;", /#124;/],
 		["see owner/repo#456", /owner\/repo#456/],
 		["https://github.com/owner/repo/issues/789", /github\.com\/owner\/repo\/issues\/789/],
 	])("neutralises GitHub control syntax in %s", (input, forbidden) => {
 		const sanitized = sanitizeUpstreamText(input)
 		expect(sanitized).not.toMatch(forbidden)
 		expect(sanitized.replaceAll("\u200b", "")).toBe(input)
+	})
+
+	it("preserves complete decimal character references emitted by table cells", () => {
+		const input = "prefix &#46; &#58; &#91; &#92; &#93; &#124; suffix"
+
+		expect(sanitizeUpstreamText(input)).toBe(input)
 	})
 })
 

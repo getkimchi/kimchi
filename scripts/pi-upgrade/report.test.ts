@@ -1,10 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, relative } from "node:path"
+import { parse } from "marked"
 import { describe, expect, it, onTestFinished } from "vitest"
 import { type BumpResult, patchFileName } from "./bump.ts"
 import type { ChangelogGateResult, HooksGateResult, SurfaceGateResult } from "./gates.ts"
 import { dryRunBump, type ReportDependencies, runReport } from "./report.ts"
+import { renderIssueBody } from "./state.ts"
 
 function write(path: string, text: string) {
 	mkdirSync(join(path, ".."), { recursive: true })
@@ -96,6 +98,101 @@ function reportDir() {
 	onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
 	return dir
 }
+
+async function renderedChangelogHtml(text: string): Promise<string> {
+	const report = runReport(
+		{ repoRoot: "/repo", outDir: reportDir(), cacheDir: "/cache" },
+		dependencies({
+			changelog: () => ({
+				...changelog,
+				entries: [
+					{
+						id: "1.1.0:deadbeef",
+						version: "1.1.0",
+						section: "Breaking Changes",
+						text,
+						problem: "no decision in changelog-policy.json",
+					},
+				],
+			}),
+		}),
+	)
+	const issueBody = renderIssueBody(report.markdown, {
+		target: report.target,
+		contentHash: "fixture",
+		closedByJob: false,
+	})
+	return await parse(issueBody)
+}
+
+async function renderedChangelogRow(text: string): Promise<string> {
+	const html = await renderedChangelogHtml(text)
+	const row = html.match(/<tr>[\s\S]*?<\/tr>/g)?.find((row) => row.includes("<td>1.1.0</td>"))
+	expect(row).toBeDefined()
+	return row ?? ""
+}
+
+describe("rendered upstream table cells", () => {
+	it.each([
+		["unescaped", "cell | injected | extra |"],
+		["one backslash", String.raw`one \| injected | extra |`],
+		["two backslashes", String.raw`two \\| injected | extra |`],
+		["three backslashes", String.raw`three \\\| injected | extra |`],
+	])("keeps pipes with %s inside the changelog cell", async (_name, text) => {
+		const row = await renderedChangelogRow(text)
+
+		expect(row.match(/<td>/g)).toHaveLength(3)
+		expect(row).toContain("| injected | extra |")
+		expect(row).not.toContain("&amp;#")
+		expect(row).toContain("no decision in changelog-policy.json")
+	})
+
+	it.each([
+		["relative issue", "[issue](/owner/repo/issues/123)", "[issue]"],
+		["relative PR", "[PR](/owner/repo/pull/456)", "[PR]"],
+		["protocol-relative issue", "[issue](//github.com/owner/repo/issues/123)", "[issue]"],
+		["protocol-relative PR", "[PR](//github.com/owner/repo/pull/456)", "[PR]"],
+		["absolute issue", "[issue](https://github.com/owner/repo/issues/123)", "[issue]"],
+		["absolute PR", "[PR](https://github.com/owner/repo/pull/456)", "[PR]"],
+		["bare absolute issue", "https://github.com/owner/repo/issues/123", "https://github.com/owner/repo/issues"],
+		["www issue", "www.github.com/owner/repo/issues/123", "www.github.com/owner/repo/issues"],
+		["www PR", "www.github.com/owner/repo/pull/456", "www.github.com/owner/repo/pull"],
+		["HTML issue anchor", '<a href="/owner/repo/issues/123">issue</a>', "&lt;a href="],
+		["HTML PR anchor", '<a href="//github.com/owner/repo/pull/456">PR</a>', "&lt;a href="],
+	])("renders a %s as text rather than a link", async (_name, text, visible) => {
+		const row = await renderedChangelogRow(text)
+
+		expect(row).not.toMatch(/<a[\s>]/)
+		expect(row).toContain(visible)
+		expect(row).not.toContain("&amp;#")
+		expect(row).toContain("no decision in changelog-policy.json")
+	})
+
+	it.each([
+		"&#x40;maintainer",
+		"&#x40;org/team-name",
+		"&#X40;org/team-name",
+		"&#x23;123",
+		"https&#x3a;//github.com/owner/repo/issues/123",
+		"https&#X3A;//github.com/owner/repo/pull/456",
+	])("does not decode upstream character references into GitHub syntax: %s", async (text) => {
+		const row = await renderedChangelogRow(text)
+
+		expect(row).toContain(text.replaceAll("&", "&amp;"))
+		expect(row).not.toMatch(/<a[\s>]/)
+	})
+
+	it("keeps bare CR, CRLF, and LF inside one table row in the published body", async () => {
+		const html = await renderedChangelogHtml("alpha\r| injected | extra |\r\nomega\nlast")
+		const rows = html
+			.match(/<tr>[\s\S]*?<\/tr>/g)
+			?.filter((row) => row.includes("alpha") || row.includes("omega") || row.includes("no decision in changelog"))
+
+		expect(rows).toHaveLength(1)
+		expect(rows?.[0]).toContain("alpha | injected | extra | omega last")
+		expect(rows?.[0]?.match(/<td>/g)).toHaveLength(3)
+	})
+})
 
 describe("runReport", () => {
 	it("writes deterministic gate and patch results as a readiness report", () => {

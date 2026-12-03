@@ -142,14 +142,14 @@ describe("executePublish", () => {
 		})
 
 		expect(calls.map((call) => call.args.slice(0, 2))).toEqual([
-			["issue", "edit"],
 			["issue", "comment"],
+			["issue", "edit"],
 		])
-		expect(calls[0]?.input).toBe(action.body)
-		expect(calls[1]?.input).toBe("Target moved 1.0.1 → 1.1.0.")
+		expect(calls[0]?.input).toBe("Target moved 1.0.1 → 1.1.0.")
+		expect(calls[1]?.input).toBe(action.body)
 	})
 
-	it("writes recovered state before reopening a job-closed issue", () => {
+	it("reopens a job-closed issue before writing recovered state", () => {
 		const action = planPublish({ report: REPORT, markdown: "NEW", issue: jobClosed() })
 		if (action.kind !== "reopen") throw new Error(action.kind)
 		const commands: string[] = []
@@ -157,7 +157,7 @@ describe("executePublish", () => {
 			commands.push(args.slice(0, 2).join(" "))
 			return ""
 		})
-		expect(commands).toEqual(["issue edit", "issue reopen"])
+		expect(commands).toEqual(["issue reopen", "issue edit"])
 	})
 
 	it("persists closedByJob state before closing the issue", () => {
@@ -170,6 +170,134 @@ describe("executePublish", () => {
 			return ""
 		})
 		expect(commands).toEqual(["issue edit", "issue close"])
+	})
+})
+
+type ExecutableAction = Exclude<ReturnType<typeof planPublish>, { kind: "noop" }>
+
+function runFakeGh(action: ExecutableAction, initialIssue: IssueSnapshot | null, failCall = 0) {
+	let current = initialIssue ? { ...initialIssue } : null
+	const comments: string[] = []
+	let calls = 0
+	try {
+		executePublish(action, (args, input) => {
+			calls++
+			if (calls === failCall) throw new Error(`injected gh failure ${failCall}`)
+			const [scope, operation] = args
+			if (scope !== "issue") return ""
+			switch (operation) {
+				case "create":
+					current = {
+						number: 7,
+						state: "open",
+						title: action.kind === "create" ? action.title : "",
+						author: "github-actions[bot]",
+						body: input ?? "",
+					}
+					return "https://example.test/issues/7"
+				case "edit":
+					if (!current) throw new Error("cannot edit a missing issue")
+					current.body = input ?? ""
+					if ("title" in action) current.title = action.title
+					break
+				case "reopen":
+				case "close":
+					if (!current) throw new Error(`cannot ${operation} a missing issue`)
+					current.state = operation === "close" ? "closed" : "open"
+					break
+				case "comment":
+					if (input !== undefined) comments.push(input)
+					break
+			}
+			return ""
+		})
+	} catch (error) {
+		const expectedFailure =
+			failCall > 0 && error instanceof Error && error.message === `injected gh failure ${failCall}`
+		if (!expectedFailure) throw error
+	}
+	return { issue: current, comments }
+}
+
+function expectRecoveryAfterFailedCall(opts: {
+	report: ReportFile
+	markdown: string
+	initialIssue: IssueSnapshot | null
+	failCall: number
+	comment?: string
+}) {
+	const first = planPublish({ report: opts.report, markdown: opts.markdown, issue: opts.initialIssue })
+	if (first.kind === "noop") throw new Error("failure matrix requires an executable first action")
+	const failed = runFakeGh(first, opts.initialIssue, opts.failCall)
+	const retry = planPublish({ report: opts.report, markdown: opts.markdown, issue: failed.issue })
+
+	expect(retry.kind, `retry after gh call ${opts.failCall} failed`).not.toBe("noop")
+	if (retry.kind === "noop") throw new Error(retry.reason)
+	const recovered = runFakeGh(retry, failed.issue)
+	if (!recovered.issue) throw new Error("recovery did not leave an issue")
+	const finalIssue: IssueSnapshot = recovered.issue
+	const comments = [...failed.comments, ...recovered.comments]
+	if (opts.comment) expect(comments).toContain(opts.comment)
+
+	const expectedState = {
+		target: opts.report.target ?? parseIssueState(opts.initialIssue?.body)?.target ?? null,
+		contentHash: contentHash(opts.markdown),
+		closedByJob: opts.report.target === null,
+	}
+	expect(parseIssueState(finalIssue.body)).toEqual(expectedState)
+	expect(finalIssue.state).toBe(opts.report.target === null ? "closed" : "open")
+	expect(planPublish({ report: opts.report, markdown: opts.markdown, issue: finalIssue }).kind).toBe("noop")
+}
+
+describe("publish failure recovery", () => {
+	const upToDate: ReportFile = {
+		...REPORT,
+		target: null,
+		chain: [],
+		behind: { versions: 0, days: 0, lines: 0, latest: "1.0.0" },
+	}
+	const movedComment = "Target moved 1.0.1 → 1.1.0."
+
+	it.each([1, 2])("retries create after gh call %i fails", (failCall) => {
+		expectRecoveryAfterFailedCall({ report: REPORT, markdown: "NEW", initialIssue: null, failCall })
+	})
+
+	it.each([1, 2])("retries a target-moving update after gh call %i fails", (failCall) => {
+		expectRecoveryAfterFailedCall({
+			report: REPORT,
+			markdown: "NEW",
+			initialIssue: issue("open", "1.0.1"),
+			failCall,
+			comment: movedComment,
+		})
+	})
+
+	it("retries an ordinary update after its body edit fails", () => {
+		expectRecoveryAfterFailedCall({ report: REPORT, markdown: "NEW", initialIssue: issue("open"), failCall: 1 })
+	})
+
+	it.each([1, 2, 3])("retries a person-closed target move after gh call %i fails", (failCall) => {
+		expectRecoveryAfterFailedCall({
+			report: REPORT,
+			markdown: "NEW",
+			initialIssue: issue("closed", "1.0.1"),
+			failCall,
+			comment: movedComment,
+		})
+	})
+
+	it.each([1, 2, 3])("retries reopening a job-closed issue after gh call %i fails", (failCall) => {
+		expectRecoveryAfterFailedCall({
+			report: { ...REPORT, target: "1.2.0" },
+			markdown: "NEW",
+			initialIssue: jobClosed(),
+			failCall,
+			comment: "Target moved 1.1.0 → 1.2.0.",
+		})
+	})
+
+	it.each([1, 2])("retries close after gh call %i fails", (failCall) => {
+		expectRecoveryAfterFailedCall({ report: upToDate, markdown: "CURRENT", initialIssue: issue("open"), failCall })
 	})
 })
 

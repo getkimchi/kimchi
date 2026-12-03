@@ -49,13 +49,18 @@ export interface ReportDependencies {
 
 /** Neutralises GitHub control syntax in npm-provided text while keeping it readable. */
 export function sanitizeUpstreamText(text: string): string {
+	// Preserve the safe decimal character references emitted by `cell` on the second pass.
 	return text
 		.replaceAll("<!--", "<\u200b!--")
 		.replaceAll("-->", "-\u200b->")
 		.replace(/\b([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)/g, "$1#\u200b$2")
 		.replace(/(https?:\/\/[^\s/]+\/[^\s/]+\/[^\s/]+\/)(issues|pull)\/(\d+)/gi, "$1$2\u200b/$3")
-		.replace(/(^|[^\w/@])@([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)\b(?![\w-]*\/)/g, "$1@\u200b$2")
-		.replace(/(^|[^\w])#(\d+)/g, "$1#\u200b$2")
+		.replace(/(^|[^\w/@])@([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:\/[A-Za-z0-9_.-]+)?)\b/g, "$1@\u200b$2")
+		.replace(
+			/(&#(?:46|58|91|92|93|124);)|(^|[^\w])#(\d+)/g,
+			(_match, entity: string | undefined, prefix: string | undefined, digits: string | undefined) =>
+				entity ?? `${prefix}#\u200b${digits}`,
+		)
 }
 
 function settle(repoRoot: string, explicitTarget: string | undefined, now: Date): Settlement {
@@ -80,9 +85,19 @@ const defaultDependencies: ReportDependencies = {
 }
 
 function cell(value: unknown): string {
+	// Entities keep upstream text readable without letting Markdown, raw HTML, or URL auto-linking
+	// reinterpret it. Unlike backslash escaping, this is independent of upstream backslash runs.
 	return sanitizeUpstreamText(String(value ?? ""))
-		.replaceAll("|", "\\|")
-		.replace(/\s*\n\s*/g, " ")
+		.replaceAll("&", "&amp;")
+		.replaceAll("\\", "&#92;")
+		.replaceAll("[", "&#91;")
+		.replaceAll("]", "&#93;")
+		.replaceAll("<", "&lt;")
+		.replaceAll(">", "&gt;")
+		.replace(/\bhttps?:/gi, (scheme) => `${scheme.slice(0, -1)}&#58;`)
+		.replace(/\bwww\./gi, (prefix) => `${prefix.slice(0, -1)}&#46;`)
+		.replaceAll("|", "&#124;")
+		.replace(/\s*(?:\r\n?|\n)\s*/g, " ")
 }
 
 function row(...values: unknown[]): string {
