@@ -11,10 +11,12 @@ import {
 import { NO_WORKSPACE_MESSAGE, newWorkspaceConsoleUrl } from "../commands/new-workspace.js"
 import { existingWorkspaces, soleWorkspace } from "../commands/start-remote-workspace.js"
 import { IS_ACP_MODE } from "../modes/acp/state.js"
+import { remoteWindowTitle } from "./remote-window-title.js"
 import {
 	clearRemoteWorkspacePresentation,
 	displayBranch,
 	isEnvironmentSwitchOpen,
+	onRemoteWorkspacePresentationChange,
 	type RemoteWorkspacePresentation,
 	readRemoteWorkspacePresentation,
 	setEnvironmentSwitchOpen,
@@ -220,4 +222,7 @@ export default function remoteWorkspaceCommandExtension(pi: ExtensionAPI): void 
 		return { action: "continue" }
 	})
 	pi.on("session_shutdown", () => stopListening())
+
+	// Cloud in the window/tab title while this session is remote.
+	remoteWindowTitle(pi, onRemoteWorkspacePresentationChange)
 }

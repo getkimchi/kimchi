@@ -147,6 +147,12 @@ Every "create a workspace" path **asks first**, then opens the console's **Works
 
 The route is `WORKSPACES_PAGE_PATH` in `src/commands/new-workspace.ts`. Creation has its own constant, `CREATE_WORKSPACE_PATH`, currently the same page, in case the console later gets a dedicated creation route. This is not the web IDE link (`/remote-sessions/<workspaceId>/ide`), which belongs to a different feature and is untouched.
 
+### Cloud in the window title
+
+While the session is remote, the terminal **window or tab title** gets a cloud in front: `☁️ kimchi - <folder>` (with the session name when there is one). It drops away when you switch back to local. This is the title bar of the terminal window (on macOS the Terminal/iTerm title), not the header inside the TUI, which deliberately has no cloud.
+
+Upstream rewrites the title on its own (startup, renames, session switches), so the harness wraps the method that builds it (`src/extensions/remote-window-title.ts`) and each repaint carries the cloud. Session names are stripped of control characters before they reach the title. Whether the emoji is drawn as a picture depends on the terminal app; some show it as a plain glyph.
+
 ### `/remote`: start a Remote session from a local one
 
 The local empty-state header promotes it ("Type /remote to start one…"). Inside any local session, type `/remote`:

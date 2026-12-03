@@ -148,6 +148,7 @@ import rateLimitNoticeExtension from "./extensions/rate-limit-notice.js"
 import refusedTurnsExtension, { applyRefusalNoticeRenderingPatch } from "./extensions/refused-turns.js"
 import remoteRunExtension from "./extensions/remote-run/index.js"
 import { applyRemoteSettingsPatch } from "./extensions/remote-settings.js"
+import { applyRemoteWindowTitlePatch } from "./extensions/remote-window-title.js"
 import remoteWorkspaceCommandExtension from "./extensions/remote-workspace-command.js"
 import {
 	clearRemoteWorkspaceBrowserRequested,
@@ -251,6 +252,8 @@ installPiNativeCompatibilityShim()
 applyInteractiveErrorSurfacePatch()
 // Adds the Remote start-location / default-workspace rows to /settings (no extension hook upstream).
 applyRemoteSettingsPatch()
+// Keeps the cloud in the terminal window title while remote, across upstream's own title repaints.
+applyRemoteWindowTitlePatch()
 // Carve AssistantMessageComponent's rendering for refused turns: print the
 // notice as warning-colored plain text instead of markdown. Must run before any
 // component instance is constructed.
