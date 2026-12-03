@@ -494,6 +494,7 @@ describe("ACP review command", () => {
 				responses: reviewResponseScripts({ finding: true, outsideScope: true }),
 				seedHome: (_homeDir, workDir) => {
 					seedReviewRepository(workDir)
+					writeFileSync(join(workDir, REVIEW_VALUE_FILE), "export const value = 1\nexport const changed = false\n")
 					writeFileSync(
 						join(workDir, "intent.md"),
 						"# Intent\n\nLegacy behavior is explicitly outside the review scope.\n",
