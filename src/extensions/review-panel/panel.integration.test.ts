@@ -901,6 +901,28 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		)
 	})
 
+	it("accepts a recipe whose cwd starts with ./", async () => {
+		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
+		const command = `node -e "process.exit(0)"`
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return { toolCalls: [{ name: "bash", arguments: { command: "mkdir -p packages/app" } }] }
+			if (call.turn === 2) return { toolCalls: [{ name: "bash", arguments: { command, cwd: "./packages/app" } }] }
+			if (call.turn === 3) {
+				const recipe = [
+					{ command: "mkdir -p packages/app", cwd: "." },
+					{ command, cwd: "./packages/app" },
+				]
+				return { toolCalls: [{ name: "start_lenses", arguments: { notes: [], setup: { recipe } } }] }
+			}
+			return nextOrchestratorStep(call)
+		}
+		const { ctx } = await scriptedContext(script)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const spec = (await readReviewSetupState(outputDir))?.worktrees.find((entry) => entry.worktree === "spec")
+		expect(spec?.status, spec?.reason).toBe("prepared")
+	})
+
 	it("marks a twice-failed replay failed and launches that lens read-only", async () => {
 		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
 		const command = `node -e "process.exit(process.cwd().includes('orchestrator-head-') ? 0 : 1)"`

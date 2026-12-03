@@ -103,6 +103,26 @@ describe("review orchestration durable state", () => {
 	})
 
 	it.each([
+		"review-setup/v1",
+		"review-setup/v2",
+	] as const)("loads persisted %s state with an already-normalized recipe cwd", async (schema_version) => {
+		const persisted = {
+			...setup,
+			schema_version,
+			setup: {
+				kind: "recipe",
+				commands: [
+					{ command: "probe-root", cwd: "." },
+					{ command: "probe-nested", cwd: "packages/app" },
+				],
+			},
+		}
+		write(reviewPanelPaths(outputDir).setupPath, persisted)
+
+		await expect(readReviewSetupState(outputDir)).resolves.toEqual(persisted)
+	})
+
+	it.each([
 		{
 			name: "an absolute recipe cwd",
 			declaration: { kind: "recipe", commands: [{ command: "probe", cwd: "/outside" }] },

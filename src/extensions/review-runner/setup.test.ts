@@ -15,11 +15,29 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { DEFAULT_BASH_PROCESS_LIMIT_SECONDS } from "../bash-background/process-registry.js"
 import {
 	DEFAULT_REVIEW_SETUP_COMMAND_TIMEOUT_MS,
+	isNormalizedReviewSetupCwd,
+	normalizeReviewSetupCwd,
 	replayReviewSetupRecipe,
 	reviewSetupCommandTimeoutMs,
 	reviewSetupLogPath,
 } from "./setup.js"
 import type { ReviewWorktree } from "./types.js"
+
+describe("review setup cwd normalization", () => {
+	it.each([
+		{ cwd: "./packages/app", expected: "packages/app" },
+		{ cwd: "packages//app/", expected: "packages/app" },
+		{ cwd: ".", expected: "." },
+		{ cwd: "./", expected: "." },
+		{ cwd: undefined, expected: "." },
+	])("normalizes $cwd to $expected", ({ cwd, expected }) => {
+		expect(normalizeReviewSetupCwd(cwd)).toBe(expected)
+	})
+
+	it.each(["..", "/outside"])("rejects non-normalized or unsafe cwd %s", (cwd) => {
+		expect(isNormalizedReviewSetupCwd(cwd)).toBe(false)
+	})
+})
 
 describe("review setup replay", () => {
 	let sandbox: string

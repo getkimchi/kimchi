@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs"
 import { mkdir, open } from "node:fs/promises"
-import { isAbsolute, join, relative, resolve } from "node:path"
+import { isAbsolute, join, normalize, relative, resolve } from "node:path"
 import type { BashOperations } from "@earendil-works/pi-coding-agent"
 import { createLocalBashOperations } from "@earendil-works/pi-coding-agent"
 import { createCommandProcessLifecycleOperations } from "../../shared/command-process-lifecycle.js"
@@ -55,8 +55,7 @@ export function createReviewCommandOperations(
 }
 
 export function normalizeReviewSetupCwd(cwd: string | undefined): string {
-	const normalized = (cwd || ".").replace(/[\\/]+$/, "")
-	return normalized || "."
+	return normalize(cwd || ".").replace(/[\\/]+$/, "") || "."
 }
 
 /** Validate the normalized, worktree-relative cwd persisted by the verified write path. */
