@@ -38,6 +38,11 @@ const triage = Type.Object(
 		deliberate: Type.Boolean(),
 		deliberate_evidence: Type.String({ maxLength: RECONCILIATION_TRIAGE_LIMITS.deliberateEvidenceBytes }),
 		safety_boundary: Type.Boolean(),
+		safety_boundary_harm: Type.String({
+			maxLength: RECONCILIATION_TRIAGE_LIMITS.safetyBoundaryHarmBytes,
+			description:
+				"One non-empty line required with deliberate=true and safety_boundary=true, naming the concrete boundary and harm beyond the change's intended behavior; otherwise empty.",
+		}),
 	},
 	{
 		additionalProperties: false,

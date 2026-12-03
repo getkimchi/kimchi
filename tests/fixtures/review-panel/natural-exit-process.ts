@@ -174,6 +174,7 @@ async function main(): Promise<void> {
 									deliberate: false,
 									deliberate_evidence: "",
 									safety_boundary: false,
+									safety_boundary_harm: "",
 								},
 							},
 						],

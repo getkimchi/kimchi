@@ -245,6 +245,7 @@ function reconciliation(withFinding: boolean, withCritical = false): Record<stri
 		deliberate: false,
 		deliberate_evidence: "",
 		safety_boundary: false,
+		safety_boundary_harm: "",
 	}
 	const warning = { id: "changed-export", ...FIXTURE_FINDING, candidate_ids: ["spec-1"], triage }
 	const warningDecision = {

@@ -81,7 +81,16 @@ function parseTriage(value: unknown, label: string, allowLegacy: boolean): Recon
 	const raw = requireObject(value, label)
 	requireKeys(
 		raw,
-		["origin", "origin_evidence", "trigger", "trigger_note", "deliberate", "deliberate_evidence", "safety_boundary"],
+		[
+			"origin",
+			"origin_evidence",
+			"trigger",
+			"trigger_note",
+			"deliberate",
+			"deliberate_evidence",
+			"safety_boundary",
+			"safety_boundary_harm",
+		],
 		label,
 	)
 	if (raw.origin !== "introduced" && raw.origin !== "pre_existing" && raw.origin !== "unknown") {
@@ -99,9 +108,12 @@ function parseTriage(value: unknown, label: string, allowLegacy: boolean): Recon
 	}
 	if (
 		!allowLegacy &&
-		(raw.deliberate === undefined || raw.deliberate_evidence === undefined || raw.safety_boundary === undefined)
+		(raw.deliberate === undefined ||
+			raw.deliberate_evidence === undefined ||
+			raw.safety_boundary === undefined ||
+			raw.safety_boundary_harm === undefined)
 	) {
-		throw new Error(`${label} requires deliberate, deliberate_evidence, and safety_boundary.`)
+		throw new Error(`${label} requires deliberate, deliberate_evidence, safety_boundary, and safety_boundary_harm.`)
 	}
 	if (raw.deliberate !== undefined && typeof raw.deliberate !== "boolean") {
 		throw new Error(`${label}.deliberate must be boolean.`)
@@ -120,6 +132,19 @@ function parseTriage(value: unknown, label: string, allowLegacy: boolean): Recon
 	if (raw.deliberate === true && !deliberateEvidence && !allowLegacy) {
 		throw new Error(`${label}.deliberate_evidence is required for deliberate behavior.`)
 	}
+	const safetyBoundaryHarm =
+		raw.safety_boundary_harm === undefined
+			? ""
+			: optionalBoundedLine(
+					raw.safety_boundary_harm,
+					`${label}.safety_boundary_harm`,
+					RECONCILIATION_TRIAGE_LIMITS.safetyBoundaryHarmBytes,
+				)
+	if (raw.deliberate === true && raw.safety_boundary === true && !safetyBoundaryHarm) {
+		throw new Error(
+			`${label}.safety_boundary_harm must name the concrete boundary and harm beyond the intended behavior; correct the submission and retry.`,
+		)
+	}
 	return {
 		origin: raw.origin,
 		origin_evidence: boundedLine(
@@ -133,6 +158,7 @@ function parseTriage(value: unknown, label: string, allowLegacy: boolean): Recon
 		deliberate: raw.deliberate === true && deliberateEvidence.length > 0,
 		deliberate_evidence: deliberateEvidence,
 		safety_boundary: raw.safety_boundary === true,
+		safety_boundary_harm: safetyBoundaryHarm,
 	}
 }
 
@@ -149,7 +175,8 @@ function triageExplanation(finding: ResolvedReconciliationFinding): string {
 	const deliberate = triage.deliberate
 		? `\nDeliberate: ${triage.safety_boundary ? "safety boundary — " : ""}${triage.deliberate_evidence}`
 		: ""
-	return `${prefix}${finding.explanation}\nOrigin: ${origin} — ${triage.origin_evidence}\nTrigger: ${trigger} — ${triage.trigger_note}${deliberate}`
+	const safetyHarm = triage.deliberate && triage.safety_boundary ? `\nSafety harm: ${triage.safety_boundary_harm}` : ""
+	return `${prefix}${finding.explanation}\nOrigin: ${origin} — ${triage.origin_evidence}\nTrigger: ${trigger} — ${triage.trigger_note}${deliberate}${safetyHarm}`
 }
 
 function compactSummaryNote(value: string): string {

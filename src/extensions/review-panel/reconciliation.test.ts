@@ -119,6 +119,7 @@ function reconciledFinding(
 			deliberate: false,
 			deliberate_evidence: "",
 			safety_boundary: false,
+			safety_boundary_harm: "",
 		}
 	}
 	return finding
@@ -389,6 +390,7 @@ describe("review panel reconciliation and fallback", () => {
 			deliberate: false,
 			deliberate_evidence: "",
 			safety_boundary: false,
+			safety_boundary_harm: "",
 			...overrides,
 		}
 	}
@@ -464,6 +466,8 @@ describe("review panel reconciliation and fallback", () => {
 						deliberate: true,
 						deliberate_evidence: "The changed permission model intentionally narrows authorization.",
 						safety_boundary: true,
+						safety_boundary_harm:
+							"Permission control: the new path bypasses the user approval prompt and permits unattended deletion.",
 					}),
 				}),
 			],
@@ -476,6 +480,62 @@ describe("review panel reconciliation and fallback", () => {
 		})
 		expect(validated.findings[0]).toMatchObject({ priority: "P1", type: "security" })
 		expect(validated.findings[0].explanation).toContain("Deliberate: safety boundary —")
+		expect(validated.findings[0].explanation).toContain(
+			"Safety harm: Permission control: the new path bypasses the user approval prompt and permits unattended deletion.",
+		)
+		expect(validated.findings[0]).not.toHaveProperty("triage")
+		expect(validated.findings[0]).not.toHaveProperty("safety_boundary_harm")
+	})
+
+	it("rejects missing safety harm with a retryable coordinator validation error", async () => {
+		const source = candidate("spec", 1, { priority: "P1", type: "security" })
+		const invalid = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({
+						deliberate: true,
+						deliberate_evidence: "The changed permission model intentionally narrows authorization.",
+						safety_boundary: true,
+					}),
+				}),
+			],
+			[source],
+		)
+		Reflect.deleteProperty(invalid.findings[0].triage ?? {}, "safety_boundary_harm")
+		await expect(
+			validateSemanticReconciliation(invalid, [source], { writer: "final", contextDir, outputDir }),
+		).rejects.toThrow("safety_boundary_harm")
+
+		let calls = 0
+		const store = await makeStore([source])
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async (validationErrors) => {
+				calls += 1
+				if (calls === 1) return invalid
+				expect(validationErrors).toContain("safety_boundary_harm")
+				return semantic(
+					[
+						reconciledFinding(source, {
+							triage: triage({
+								deliberate: true,
+								deliberate_evidence: "The changed permission model intentionally narrows authorization.",
+								safety_boundary: true,
+								safety_boundary_harm:
+									"Permission control: the new path bypasses the user approval prompt and permits unattended deletion.",
+							}),
+						}),
+					],
+					[source],
+				)
+			},
+		})
+		expect(calls).toBe(2)
+		expect(result.state.reconciliation.status).toBe("reconciled")
+		expect(result.findings[0].priority).toBe("P1")
 	})
 
 	it("keeps an unknown-origin P2 finding with the stated base-check limitation", async () => {

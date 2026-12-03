@@ -277,6 +277,7 @@ function reconciliationArguments(
 				deliberate: false,
 				deliberate_evidence: "",
 				safety_boundary: false,
+				safety_boundary_harm: "",
 			},
 		})),
 		decisions: candidates.map((candidate) => ({
@@ -659,6 +660,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 						deliberate: true,
 						deliberate_evidence: "The change description explicitly documents best-effort cancellation.",
 						safety_boundary: false,
+						safety_boundary_harm: "",
 					}
 					finding("operational-1").triage = {
 						origin: "pre_existing",
@@ -668,6 +670,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 						deliberate: false,
 						deliberate_evidence: "",
 						safety_boundary: false,
+						safety_boundary_harm: "",
 					}
 					finding("adversarial-1").priority = "P1"
 					finding("adversarial-1").triage = {
@@ -678,6 +681,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 						deliberate: false,
 						deliberate_evidence: "",
 						safety_boundary: false,
+						safety_boundary_harm: "",
 					}
 					output.pre_existing = [
 						{ title: "Existing parser limit", path: "legacy.ts", note: "Legacy oversized records can be rejected." },

@@ -18,6 +18,7 @@ export const REVIEW_RECONCILIATION_VERSION = "review-reconciliation/v1"
 export const RECONCILIATION_TRIAGE_LIMITS = {
 	originEvidenceBytes: 2000,
 	deliberateEvidenceBytes: 2000,
+	safetyBoundaryHarmBytes: 2000,
 	triggerNoteBytes: 1000,
 	failingCommands: 50,
 	failingCommandBytes: 2000,
@@ -62,6 +63,7 @@ export interface ReconciliationFindingTriage {
 	deliberate: boolean
 	deliberate_evidence: string
 	safety_boundary: boolean
+	safety_boundary_harm: string
 }
 
 export interface ReconciliationPreExisting {

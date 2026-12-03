@@ -30,7 +30,11 @@ describe("submit_reconciliation", () => {
 									"deliberate",
 									"deliberate_evidence",
 									"safety_boundary",
+									"safety_boundary_harm",
 								],
+								properties: {
+									safety_boundary_harm: { maxLength: 2000 },
+								},
 							},
 						},
 					},

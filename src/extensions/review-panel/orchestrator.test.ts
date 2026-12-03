@@ -316,6 +316,22 @@ describe("review prompts", () => {
 		expect(prompt).not.toContain("duplicated validation invites future drift")
 	})
 
+	it("grounds trigger frequency and requires concrete safety harm", () => {
+		const prompt = buildReviewOrchestratorPrompt({ target, execute: false, worktrees: [] })
+		for (const expected of [
+			"every run of the changed feature or every install via the documented install path",
+			"users of an optional but supported mode",
+			"an optional feature plus specific timing, concurrency between clients, a provider outage plus a specific state, or an unusual configuration value",
+			"contrived: crafted input nobody sends in normal use",
+			"Before rating common or occasional, check that the precondition exists in practice: the distribution channel, mode, configuration or caller is actually shipped and used, not only possible.",
+			"The change's stated purpose cannot itself count as crossing a boundary",
+			"A crossing needs harm beyond the intended behavior, such as data loss the user did not ask for or bypassing a permission prompt.",
+			"safety_boundary_harm: a one-line statement naming the concrete boundary (which security property, permission control, or data) and the harm that crosses it",
+		]) {
+			expect(prompt).toContain(expected)
+		}
+	})
+
 	it("puts dependency, environment, and finding-evidence rules in lens and follow-up prompts", () => {
 		const worktree = { path: "/fixture/spec", scratchDir: "/fixture/spec-scratch" }
 		const setupNote = {
