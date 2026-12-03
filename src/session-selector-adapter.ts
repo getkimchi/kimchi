@@ -161,7 +161,11 @@ const STATUS_BADGE: Record<string, string> = {
 }
 
 /** The Remote tab body: the account's remote sessions, grouped by workspace, read-only apart from resuming. */
-function renderRemoteTab(tabs: EnvironmentTabs, width: number, canStart: boolean): string[] {
+/**
+ * The Remote tab body. `maxLines` is the room the panel has for it (the Local list is bounded the same way),
+ * so a long list scrolls with the selection instead of pushing the footer off a small terminal.
+ */
+function renderRemoteTab(tabs: EnvironmentTabs, width: number, canStart: boolean, maxLines: number): string[] {
 	const sessions = tabs.remoteSessions
 	if (sessions.length === 0) {
 		return wrapTextWithAnsi(
@@ -171,13 +175,13 @@ function renderRemoteTab(tabs: EnvironmentTabs, width: number, canStart: boolean
 			width,
 		).map((line) => truncateLineToWidth(line, width))
 	}
-	const lines: string[] = []
+	// Items are whole entries (a workspace heading, or a session with its detail line) so a window never cuts one.
+	const items: { lines: string[]; session?: number }[] = []
 	let group = ""
 	for (const [index, session] of sessions.entries()) {
 		if (session.workspaceName !== group) {
 			group = session.workspaceName
-			if (lines.length) lines.push("")
-			lines.push(bold(`${group} · ${session.templateName}`))
+			items.push({ lines: [bold(`${group} · ${session.templateName}`)] })
 		}
 		const selected = index === tabs.selected
 		const meta = [
@@ -191,8 +195,31 @@ function renderRemoteTab(tabs: EnvironmentTabs, width: number, canStart: boolean
 		let row = `${selected ? "› " : "  "}${STATUS_BADGE[session.status] ?? ""} ${session.name}`
 		row = truncateLineToWidth(row, width)
 		if (selected) row = `\x1b[7m${colors.selectedText(bold(cell(stripTerminalSequences(row), width)))}\x1b[27m`
-		lines.push(row, colors.description(truncateLineToWidth(`      ${meta}`, width)))
+		items.push({ lines: [row, colors.description(truncateLineToWidth(`      ${meta}`, width))], session: index })
 	}
+
+	const footerLines = 3 // blank, counter, key hints
+	const room = Math.max(2, maxLines - footerLines)
+	const selectedAt = Math.max(
+		0,
+		items.findIndex((item) => item.session === tabs.selected),
+	)
+	// Grow a window of whole items around the selected one, up to `room` lines.
+	let start = selectedAt
+	let end = selectedAt + 1
+	let used = items[selectedAt]?.lines.length ?? 0
+	for (;;) {
+		const before = items[start - 1]
+		const after = items[end]
+		if (before && used + before.lines.length <= room) {
+			start -= 1
+			used += before.lines.length
+		} else if (after && used + after.lines.length <= room) {
+			used += after.lines.length
+			end += 1
+		} else break
+	}
+	const lines = items.slice(start, end).flatMap((item) => item.lines)
 	lines.push(
 		"",
 		colors.description(`${tabs.selected + 1}/${sessions.length} remote sessions`),
@@ -209,11 +236,14 @@ function renderSessions(
 	loading: boolean,
 	hiddenCount: number,
 	sessionRoles: WeakMap<SessionInfo, SessionRoleInfo>,
+	tabBar: string,
 ): string[] {
 	const query = list.searchInput.getValue()
 	const { pattern, error } = searchPattern(query)
 	const lines = [
 		...list.searchInput.render(width),
+		// Directly under the search field, and in the same place in both tabs.
+		tabBar,
 		colors.description('Search names, messages, folders or IDs · "phrase" exact · re:regex'),
 	]
 	if (loading) {
@@ -485,21 +515,29 @@ prototype.buildBaseLayout = function (content, options) {
 					width,
 				)
 			}
-			const canSwitch = tabs.tab === "remote" || !list.searchInput.getValue()
-			const tabBar = renderTabBar(tabs, canSwitch)
 			const title = colors.selectedText(
 				bold(`Resume session · ${scope}${tabs.tab === "remote" ? "" : ` · ${sort}${named}${loading}`}`),
 			)
-			return [truncateLineToWidth(`${title}   ${tabBar}`, width), ...hints]
+			return [truncateLineToWidth(title, width), ...hints]
 		}
 		list.render = (width) => {
-			// Leave room for the 18 panel rows and up to three harness footer rows.
-			list.maxVisible = Math.max(1, Math.min(10, (process.stdout.rows || 40) - 21))
+			// Leave room for the 19 panel rows (the tab bar is one of them) and up to three harness footer rows.
+			list.maxVisible = Math.max(1, Math.min(10, (process.stdout.rows || 40) - 22))
+			const tabBar = renderTabBar(tabs, tabs.tab === "remote" || !list.searchInput.getValue())
+			// Rows left for the Remote body: 3 harness footer rows, then the panel's own border, title, two hint rows,
+			// the search row, the tab bar and the closing border.
+			const remoteRoom = Math.max(5, (process.stdout.rows || 40) - 3 - 7)
 			if (tabs.tab === "remote") {
-				return renderRemoteTab(tabs, width, resumeRemoteHostFor(this) !== undefined)
+				// The search box belongs to the Local list; keep its row so the tabs stay where they are.
+				const inert = colors.description("> Search works in the Local tab")
+				return [
+					inert,
+					tabBar,
+					...renderRemoteTab(tabs, width, resumeRemoteHostFor(this) !== undefined, remoteRoom),
+				].map((line) => truncateLineToWidth(line, width))
 			}
 			const hiddenCount = showInternal ? 0 : list.allSessions.filter((session) => isInternal(session)).length
-			return renderSessions(list, width, this.header.loading, hiddenCount, sessionRoles)
+			return renderSessions(list, width, this.header.loading, hiddenCount, sessionRoles, tabBar)
 		}
 	}
 	buildBaseLayout.call(this, content, options)
