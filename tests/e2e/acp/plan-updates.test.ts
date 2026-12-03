@@ -88,7 +88,16 @@ function fermentLifecycleResponses() {
 		// step list (its unfinished title anchor) before further work tools
 		// are admitted — marking the anchor is the natural reconciliation when
 		// completing the step. Auto-scopes to the active step list.
-		toolCallResponse("mark_todo", { id: 1, status: "completed" }),
+		toolCallResponse("todos", {
+			todos: [
+				{
+					id: 1,
+					content: `[Step 1] ${STEP_DESCRIPTION}`,
+					status: "completed",
+					activeForm: STEP_DESCRIPTION,
+				},
+			],
+		}),
 		toolCallResponse("complete_ferment_step", {
 			...ids,
 			step_id: STEP_ID,
