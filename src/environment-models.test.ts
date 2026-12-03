@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { ModelRegistry, ModelRuntime, type ProviderConfig } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { defaultAgentDir } from "./agent-dir.js"
-import { discoverEnvironmentModels, withEnvironmentModels } from "./environment-models.js"
+import { discoverEnvironmentModels, removeKimchiRuntimeApiKeys, withEnvironmentModels } from "./environment-models.js"
 import { AUTO_MODEL_DESCRIPTION, AUTO_MODEL_PROVIDER } from "./extensions/auto-model/constants.js"
 import { syncKimchiAuth } from "./extensions/login/flow.js"
 import {
@@ -170,8 +170,8 @@ it("recovers the environment catalog on refresh after transient discovery failur
 	})
 	vi.stubGlobal("fetch", fetchMock)
 	vi.spyOn(console, "warn").mockImplementation(() => {})
-	const discover = () => discoverEnvironmentModels(modelsPath, "environment-key", { experimental: false })
-	const initial = await discover()
+	const discover = (apiKey: string) => discoverEnvironmentModels(modelsPath, apiKey, { experimental: false })
+	const initial = await discover("environment-key")
 	const runtime = await withEnvironmentModels(
 		ModelRuntime.create.bind(ModelRuntime),
 		"environment-key",
@@ -339,4 +339,126 @@ it("explicit login saves the new config credential while retaining the environme
 	)
 	expect(JSON.parse(readFileSync(authPath, "utf-8"))["kimchi-dev"]).toBeUndefined()
 	expect((await runtime.getAuth("kimchi-dev"))?.auth.apiKey).toBe("environment-key")
+})
+
+describe("runtime API-key detachment at logout", () => {
+	it("removes environment and explicit Kimchi overlays while preserving non-Kimchi auth", async () => {
+		const providers = providersFor("detached-model")
+		providers.custom = { ...providers["kimchi-dev"], apiKey: "custom-key" }
+		const runtime = await withEnvironmentModels(
+			ModelRuntime.create.bind(ModelRuntime),
+			"environment-key",
+			providers,
+		)({ authPath, modelsPath })
+		expect((await runtime.getAuth("kimchi-dev"))?.auth.apiKey).toBe("environment-key")
+		// An explicit runtime override (a session-scoped --api-key) wins over the
+		// environment overlay — and must not survive logout either.
+		await runtime.setRuntimeApiKey("kimchi-dev", "explicit-key")
+		expect((await runtime.getAuth("kimchi-dev"))?.auth.apiKey).toBe("explicit-key")
+		await removeKimchiRuntimeApiKeys(runtime)
+		await expect(runtime.getAuth("kimchi-dev")).rejects.toThrow(/API key auth failed/)
+		expect(runtime.getProviderAuthStatus("kimchi-dev")).toMatchObject({ configured: false })
+		// Non-Kimchi provider auth is untouched by the detachment sweep.
+		expect((await runtime.getAuth("custom"))?.auth.apiKey).toBe("custom-key")
+	})
+
+	it("cannot re-seed a detached overlay on later online or offline refresh", async () => {
+		let liveKey: string | undefined = "environment-key"
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (url: string | URL | Request) =>
+				Response.json(String(url).includes("/metadata") ? { models: [metadata] } : { models: [] }),
+			),
+		)
+		const discover = (apiKey: string) => discoverEnvironmentModels(modelsPath, apiKey, { experimental: false })
+		const initial = await discover("environment-key")
+		const runtime = await withEnvironmentModels(
+			ModelRuntime.create.bind(ModelRuntime),
+			"environment-key",
+			initial.providers,
+			discover,
+			() => liveKey,
+		)({ authPath, modelsPath })
+		expect((await runtime.getAuth("kimchi-dev"))?.auth.apiKey).toBe("environment-key")
+		// Logout: the live key is forgotten (forgetRuntimeApiKey) and the
+		// runtime's Kimchi overlays are detached.
+		liveKey = undefined
+		await removeKimchiRuntimeApiKeys(runtime)
+		await expect(runtime.getAuth("kimchi-dev")).rejects.toThrow(/API key auth failed/)
+		// A later ONLINE refresh re-runs discovery but must not rehydrate.
+		await runtime.refresh()
+		await expect(runtime.getAuth("kimchi-dev")).rejects.toThrow(/API key auth failed/)
+		// Nor a later offline refresh.
+		await runtime.refresh({ allowNetwork: false })
+		await expect(runtime.getAuth("kimchi-dev")).rejects.toThrow(/API key auth failed/)
+		expect(runtime.getProviderAuthStatus("kimchi-dev")).toMatchObject({ configured: false })
+	})
+
+	it("does not seed a key at creation when the live value is already absent", async () => {
+		const runtime = await withEnvironmentModels(
+			ModelRuntime.create.bind(ModelRuntime),
+			"environment-key",
+			providersFor("never-model"),
+			undefined,
+			() => undefined,
+		)({ authPath, modelsPath })
+		await expect(runtime.getAuth("kimchi-dev")).rejects.toThrow(/API key auth failed/)
+		expect(runtime.getProviderAuthStatus("kimchi-dev")).toMatchObject({ configured: false })
+	})
+
+	it("pending recovery never authenticates with the forgotten key, and recovers with a later live key", async () => {
+		let liveKey: string | undefined = "environment-key"
+		let serviceAvailable = false
+		const fetchMock = vi.fn(async (url: string | URL | Request, _init?: RequestInit) => {
+			if (!String(url).includes("/metadata")) return Response.json({ models: [] })
+			return serviceAvailable
+				? Response.json({ models: [metadata] })
+				: new Response("Unavailable", { status: 503, headers: { "Retry-After": "0" } })
+		})
+		vi.stubGlobal("fetch", fetchMock)
+		vi.spyOn(console, "warn").mockImplementation(() => {})
+		const discover = (apiKey: string) => discoverEnvironmentModels(modelsPath, apiKey, { experimental: false })
+		// Startup discovery fails transiently: recovery stays pending and the
+		// session runs on the degraded catalog.
+		const initial = await discover("environment-key")
+		expect(initial.refreshed).toBe(false)
+		const runtime = await withEnvironmentModels(
+			ModelRuntime.create.bind(ModelRuntime),
+			"environment-key",
+			initial.providers,
+			discover,
+			() => liveKey,
+		)({ authPath, modelsPath })
+		const registry = new ModelRegistry(runtime)
+		expect(registry.getAll().filter((model) => model.id !== "auto")).toEqual([])
+		// Logout: the live key is forgotten and the Kimchi overlays detach.
+		liveKey = undefined
+		await removeKimchiRuntimeApiKeys(runtime)
+		await expect(runtime.getAuth("kimchi-dev")).rejects.toThrow(/API key auth failed/)
+		serviceAvailable = true
+		const callsBeforeLogout = fetchMock.mock.calls.length
+		const metadataBeforeLogout = fetchMock.mock.calls.filter(([url]) => String(url).includes("/metadata")).length
+		// A later ONLINE refresh with pending recovery must not retry discovery
+		// with the forgotten startup key — no authenticated metadata request at
+		// all (ideally no recovery fetch), and the underlying refresh stays safe.
+		await runtime.refresh()
+		expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/metadata"))).toHaveLength(metadataBeforeLogout)
+		expect(JSON.stringify(fetchMock.mock.calls.slice(callsBeforeLogout))).not.toContain("environment-key")
+		// Recovery is still pending, not consumed by the unauthenticated refresh.
+		expect(registry.getAll().filter((model) => model.id !== "auto")).toEqual([])
+		await expect(runtime.getAuth("kimchi-dev")).rejects.toThrow(/API key auth failed/)
+		// A later intentional re-authentication supplies a fresh live key; that
+		// key — not the stale startup key — drives the recovered discovery.
+		liveKey = "new-key"
+		await registry.refresh()
+		expect(registry.getAvailable().map((model) => model.id)).toContain("environment-model")
+		expect((await runtime.getAuth("kimchi-dev"))?.auth.apiKey).toBe("new-key")
+		const postLogoutMetadata = fetchMock.mock.calls
+			.filter(([url]) => String(url).includes("/metadata"))
+			.slice(metadataBeforeLogout)
+		expect(postLogoutMetadata.length).toBeGreaterThan(0)
+		for (const [, init] of postLogoutMetadata) {
+			expect(init).toMatchObject({ headers: { Authorization: "Bearer new-key" } })
+		}
+	})
 })

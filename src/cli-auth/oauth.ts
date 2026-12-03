@@ -32,7 +32,12 @@ export { generateOAuthState }
  */
 export const LOGIN_CANCELLED_MESSAGE = "Login cancelled"
 
-import { clearPendingOAuthRegion, type KimchiOAuthConfig, resolveOAuthLoginConfig } from "../oauth-config.js"
+import {
+	clearPendingOAuthRegion,
+	isTrustedKimchiTokenUrl,
+	type KimchiOAuthConfig,
+	resolveOAuthLoginConfig,
+} from "../oauth-config.js"
 import type { RegionId } from "../regions.js"
 
 type ProviderConfigInput = Parameters<ExtensionAPI["registerProvider"]>[1]
@@ -703,6 +708,89 @@ export async function refreshKimchiOauth(credential: OAuthCredentials, signal: A
 /** The bearer string requests send — what `credentialFromTokenResponse` selected. */
 export function kimchiOauthApiKey(credential: OAuthCredentials): string {
 	return credential.access
+}
+
+// ---------------------------------------------------------------------------
+// Revocation (logout)
+// ---------------------------------------------------------------------------
+
+/** Fixed, secret-free rejection for a saved token endpoint that is not a
+ * trusted revocation origin (see `isTrustedKimchiTokenUrl`): the message
+ * never interpolates the URL, and no network request is made. */
+const UNTRUSTED_REVOCATION_ENDPOINT_MESSAGE =
+	"The saved Kimchi sign-in endpoint is not trusted for refresh-token revocation — sign in again"
+
+/**
+ * Revoke a stored Kimchi refresh token at the Auth0 `/oauth/revoke` endpoint.
+ *
+ * Native public-client semantics (tokenEndpointAuthMethod=none): the request
+ * carries exactly `client_id` and `token`, never a client secret, and Auth0
+ * answers an empty 200 on success — the response body is never read or parsed
+ * (which is why this does not reuse the JSON-only `postTokenRequest`).
+ *
+ * - A missing/whitespace-only refresh token is a no-op: API-key-only logout
+ *   must not call the provider.
+ * - The endpoint derives from the credential's own saved token URL via
+ *   `new URL("/oauth/revoke", config.tokenUrl)`, preserving the trusted
+ *   regional/self-hosted boundary; there is no separate revoke-URL setting and
+ *   tokens are never sent to a fabricated fallback URL.
+ * - Before the fetch, the saved token URL must pass `isTrustedKimchiTokenUrl`
+ *   (regional HTTPS origins or the explicitly configured development
+ *   override): an untrusted endpoint is rejected with a fixed message and
+ *   zero network traffic.
+ * - The request sets `redirect: "error"`, so a 307/308 revocation response
+ *   can never forward the token body to a second origin; the redirect
+ *   rejection maps to the fixed sanitized transport error below.
+ * - 15-second timeout, composable with an optional caller signal.
+ * - Errors are fixed-category and sanitized: no credential, request body,
+ *   response body, or raw transport message ever enters a thrown message.
+ */
+export async function revokeKimchiRefreshToken(credential: OAuthCredentials, signal?: AbortSignal): Promise<void> {
+	const refresh = credential.refresh
+	if (typeof refresh !== "string" || refresh.trim().length === 0) return
+
+	// Throws the existing re-login guidance error when extras are incomplete —
+	// never falls back to a guessed endpoint.
+	const config = configFromCredential(credential)
+	// Egress control: a saved tokenUrl alone is not a trust anchor. Reject
+	// before any fetch so tampered/lookalike/insecure endpoints receive zero
+	// bytes — including the token itself.
+	if (!isTrustedKimchiTokenUrl(config.tokenUrl)) {
+		throw new OAuthTokenError(UNTRUSTED_REVOCATION_ENDPOINT_MESSAGE)
+	}
+	const revokeUrl = new URL("/oauth/revoke", config.tokenUrl)
+
+	const timeout = AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS)
+	const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+
+	let response: Response
+	try {
+		response = await fetch(revokeUrl, {
+			method: "POST",
+			headers: { "content-type": "application/x-www-form-urlencoded" },
+			body: new URLSearchParams({ client_id: config.clientId, token: refresh }).toString(),
+			// Revocation only: a 307/308 must fail the request instead of
+			// forwarding the token body to a second origin.
+			redirect: "error",
+			signal: requestSignal,
+		})
+	} catch (error) {
+		if (signal?.aborted) {
+			throw new OAuthTokenError("Kimchi logout was aborted before the refresh token could be revoked")
+		}
+		if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+			throw new OAuthTokenError(`Revoking the Kimchi refresh token timed out after ${TOKEN_REQUEST_TIMEOUT_MS / 1000}s`)
+		}
+		throw new OAuthTokenError("Revoking the Kimchi refresh token failed")
+	}
+
+	if (!response.ok) {
+		// Only the numeric status is surfaced — the body is deliberately never
+		// read, so no provider response text can leak into the message.
+		throw new OAuthTokenError(`Revoking the Kimchi refresh token failed (HTTP ${response.status})`, {
+			status: response.status,
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------

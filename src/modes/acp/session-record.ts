@@ -58,6 +58,16 @@ export type SessionRecord = {
 	// its cwd private, but the ACP server needs it to resolve relative tool
 	// paths (pre-write reads for per-turn diffs).
 	cwd: string
+	/**
+	 * Credential epoch this session's runtime auth snapshot belongs to.
+	 * Captured at newSession/loadSession time. A credential mutation (browser
+	 * login, settled-SSO login — later, logout) that completes without
+	 * successfully refreshing this session's ModelRuntime leaves the stamp
+	 * stale, so the prompt preflight rejects the session through the
+	 * auth-required path instead of submitting provider work with a
+	 * pre-mutation credential snapshot.
+	 */
+	credentialEpoch: number
 	turn?: TurnContext
 	/**
 	 * Bookkeeping for an UNSOLICITED run — an agent run no prompt owns (a
@@ -227,6 +237,7 @@ export function createProjectionSessionRecord(
 		thinkingLevelByModel: new Map(),
 		unsubscribe: () => {},
 		cwd,
+		credentialEpoch: 0,
 		childToolIdHistory,
 		nextBlockId: 0,
 		contentIndexToBlockId: new Map(),

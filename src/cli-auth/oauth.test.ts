@@ -14,6 +14,7 @@ import {
 	loginWithKimchiOauth,
 	OAuthTokenError,
 	refreshKimchiOauth,
+	revokeKimchiRefreshToken,
 } from "./oauth.js"
 
 // ---------------------------------------------------------------------------
@@ -189,6 +190,7 @@ beforeEach(async () => {
 afterEach(async () => {
 	vi.restoreAllMocks()
 	vi.unstubAllEnvs()
+	vi.unstubAllGlobals()
 	await mock.close()
 })
 
@@ -978,5 +980,372 @@ describe("selected bearer expiry on issuance (login + refresh)", () => {
 		)
 		expect(refreshed.access).toBe("id-2")
 		expect(refreshed.expires).toBe(FAKE_NOW + 3600_000 - EXPIRY_MARGIN_MS)
+	})
+})
+
+// ---------------------------------------------------------------------------
+// revokeKimchiRefreshToken (logout revocation)
+// ---------------------------------------------------------------------------
+
+/** A stored-credential shape matching a real saved Kimchi SSO credential
+ * (fake token material only — these tests never touch live Auth0). */
+function storedRevokeCredential(tokenUrl: string) {
+	return {
+		type: "oauth" as const,
+		access: "id-1",
+		refresh: "rt-1",
+		expires: Date.now() - 1000,
+		region: "us" as const,
+		tokenUrl,
+		clientId: "test-client",
+		useIdToken: true,
+		idToken: "id-1",
+		accessToken: "at-1",
+		orgId: "org-default",
+		orgName: "Default Org",
+	}
+}
+
+interface Auth0Emulator {
+	url: string
+	/** Tokens accepted through POST /oauth/revoke. */
+	revoked: Set<string>
+	requests: Array<{ method: string; path: string; params: URLSearchParams }>
+	close(): Promise<void>
+}
+
+/**
+ * Controlled in-memory Auth0 EMULATOR bound to loopback only — boundary
+ * evidence, NOT live Auth0 proof. `/oauth/revoke` records the token and
+ * answers Auth0's documented empty 200; `/oauth/token` then rejects refresh
+ * grants for revoked tokens as `invalid_grant`, mirroring the documented
+ * native-client contract (form-encoded `client_id` + `token`, no secret).
+ */
+function startAuth0Emulator(): Promise<Auth0Emulator> {
+	return new Promise<Auth0Emulator>((resolve, reject) => {
+		const revoked = new Set<string>()
+		const requests: Auth0Emulator["requests"] = []
+		const server = createServer((req, res) => {
+			let body = ""
+			req.setEncoding("utf-8")
+			req.on("data", (chunk) => {
+				body += chunk
+			})
+			req.on("end", () => {
+				const params = new URLSearchParams(body)
+				const path = req.url?.split("?")[0] ?? ""
+				requests.push({ method: req.method ?? "", path, params })
+				if (req.method === "POST" && path === "/oauth/revoke") {
+					const token = params.get("token")
+					if (token) revoked.add(token)
+					res.writeHead(200).end() // Auth0 answers an empty 200
+					return
+				}
+				if (req.method === "POST" && path === "/oauth/token") {
+					const refreshToken = params.get("refresh_token")
+					if (refreshToken && revoked.has(refreshToken)) {
+						res.writeHead(400, { "content-type": "application/json" })
+						res.end(JSON.stringify({ error: "invalid_grant", error_description: "Token has been revoked" }))
+						return
+					}
+					res.writeHead(200, { "content-type": "application/json" })
+					res.end(
+						JSON.stringify({
+							access_token: "at-e",
+							id_token: "id-e",
+							refresh_token: "rt-e",
+							expires_in: 3600,
+						}),
+					)
+					return
+				}
+				res.writeHead(404).end()
+			})
+			req.on("error", reject)
+		})
+		server.on("error", reject)
+		server.listen(0, "127.0.0.1", () => {
+			const { port } = server.address() as AddressInfo
+			resolve({
+				url: `http://127.0.0.1:${port}`,
+				revoked,
+				requests,
+				close: () =>
+					new Promise<void>((done) => {
+						server.closeAllConnections?.()
+						server.close(() => done())
+					}),
+			})
+		})
+	})
+}
+
+describe("revokeKimchiRefreshToken", () => {
+	it("POSTs exactly client_id and token (no secret) to /oauth/revoke with the two-field form body", async () => {
+		const emulator = await startAuth0Emulator()
+		try {
+			// The emulator is a plain-HTTP loopback endpoint: production trust for
+			// it comes only from the explicit development override — never weakened.
+			vi.stubEnv("KIMCHI_OAUTH_TOKEN_URL", `${emulator.url}/oauth/token`)
+			await expect(
+				revokeKimchiRefreshToken(storedRevokeCredential(`${emulator.url}/oauth/token`)),
+			).resolves.toBeUndefined()
+			expect(emulator.requests).toEqual([
+				{
+					method: "POST",
+					path: "/oauth/revoke",
+					params: new URLSearchParams({ client_id: "test-client", token: "rt-1" }),
+				},
+			])
+			// Exactly the two documented fields — no client_secret, no audience,
+			// no grant_type in the body.
+			expect([...emulator.requests[0].params.keys()].sort()).toEqual(["client_id", "token"])
+		} finally {
+			await emulator.close()
+		}
+	})
+
+	it("derives the /oauth/revoke origin from the saved regional token URL (US and EU)", async () => {
+		const calls: Array<{ url: string; method: string; body: URLSearchParams }> = []
+		vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+			calls.push({
+				url: String(input),
+				method: init?.method ?? "",
+				body: new URLSearchParams(String(init?.body)),
+			})
+			return new Response(null, { status: 200 })
+		})
+		await revokeKimchiRefreshToken(storedRevokeCredential("https://login.kimchi.dev/oauth/token"))
+		await revokeKimchiRefreshToken(storedRevokeCredential("https://login.eu.kimchi.dev/oauth/token"))
+		expect(calls.map((call) => call.url)).toEqual([
+			"https://login.kimchi.dev/oauth/revoke",
+			"https://login.eu.kimchi.dev/oauth/revoke",
+		])
+		for (const call of calls) {
+			expect(call.method).toBe("POST")
+			expect([...call.body.keys()].sort()).toEqual(["client_id", "token"])
+			expect(call.body.get("client_id")).toBe("test-client")
+			expect(call.body.get("token")).toBe("rt-1")
+		}
+	})
+
+	it("performs no provider call when the credential has no usable refresh token", async () => {
+		const fetchMock = vi.fn(async () => new Response(null, { status: 200 }))
+		vi.stubGlobal("fetch", fetchMock)
+		for (const refresh of ["", "   \t "]) {
+			await expect(revokeKimchiRefreshToken({ ...storedRevokeCredential(mock.url), refresh })).resolves.toBeUndefined()
+		}
+		expect(fetchMock).not.toHaveBeenCalled()
+	})
+
+	it("fails closed with re-login guidance (and no request) when stored extras are incomplete", async () => {
+		const fetchMock = vi.fn(async () => new Response(null, { status: 200 }))
+		vi.stubGlobal("fetch", fetchMock)
+		const credential = { type: "oauth" as const, access: "id-1", refresh: "rt-1", expires: 0 }
+		await expect(revokeKimchiRefreshToken(credential)).rejects.toThrow(/sign in again/)
+		expect(fetchMock).not.toHaveBeenCalled()
+	})
+
+	it("surfaces a fixed sanitized error on timeout (no token, no raw transport text)", async () => {
+		vi.stubEnv("KIMCHI_OAUTH_TOKEN_URL", `${mock.url}/token`)
+		const timeoutError = new Error("The operation was aborted due to timeout rt-1 leaked")
+		timeoutError.name = "TimeoutError"
+		const fetchMock = vi.fn(async () => {
+			throw timeoutError
+		})
+		vi.stubGlobal("fetch", fetchMock)
+		const error = await revokeKimchiRefreshToken(storedRevokeCredential(mock.url)).catch((err: unknown) => err)
+		expect(error).toBeInstanceOf(OAuthTokenError)
+		expect((error as OAuthTokenError).message).toBe("Revoking the Kimchi refresh token timed out after 15s")
+	})
+
+	it("surfaces a fixed sanitized error on transport failure (no token, no raw transport text)", async () => {
+		vi.stubEnv("KIMCHI_OAUTH_TOKEN_URL", `${mock.url}/token`)
+		const fetchMock = vi.fn(async () => {
+			throw new Error("fetch failed: ECONNREFUSED 127.0.0.1:443 (token rt-1)")
+		})
+		vi.stubGlobal("fetch", fetchMock)
+		const error = await revokeKimchiRefreshToken(storedRevokeCredential(mock.url)).catch((err: unknown) => err)
+		expect(error).toBeInstanceOf(OAuthTokenError)
+		expect((error as OAuthTokenError).message).toBe("Revoking the Kimchi refresh token failed")
+	})
+
+	it("surfaces a fixed sanitized error on HTTP failure (status only, no response body)", async () => {
+		// A provider-side failure whose body embeds a secret-looking string:
+		// the sanitized message must carry only the numeric status.
+		vi.stubEnv("KIMCHI_OAUTH_TOKEN_URL", `${mock.url}/token`)
+		const fetchMock = vi.fn(
+			async () =>
+				new Response("token rt-1 could not be revoked: server-secret-xyz", {
+					status: 503,
+					headers: { "content-type": "text/plain" },
+				}),
+		)
+		vi.stubGlobal("fetch", fetchMock)
+		const error = await revokeKimchiRefreshToken(storedRevokeCredential(mock.url)).catch((err: unknown) => err)
+		expect(error).toBeInstanceOf(OAuthTokenError)
+		expect((error as OAuthTokenError).message).toBe("Revoking the Kimchi refresh token failed (HTTP 503)")
+		expect((error as OAuthTokenError).status).toBe(503)
+	})
+
+	it("surfaces a fixed sanitized error when the caller aborts the revocation", async () => {
+		vi.stubEnv("KIMCHI_OAUTH_TOKEN_URL", `${mock.url}/token`)
+		const controller = new AbortController()
+		controller.abort()
+		const fetchMock = vi.fn(async () => {
+			throw new Error("this operation was aborted (token rt-1)")
+		})
+		vi.stubGlobal("fetch", fetchMock)
+		const error = await revokeKimchiRefreshToken(storedRevokeCredential(mock.url), controller.signal).catch(
+			(err: unknown) => err,
+		)
+		expect(error).toBeInstanceOf(OAuthTokenError)
+		expect((error as OAuthTokenError).message).toBe(
+			"Kimchi logout was aborted before the refresh token could be revoked",
+		)
+	})
+
+	it("rejects an untrusted saved token endpoint before any network request (fixed error, zero fetch)", async () => {
+		const fetchMock = vi.fn(async () => new Response(null, { status: 200 }))
+		vi.stubGlobal("fetch", fetchMock)
+		// No KIMCHI_OAUTH_TOKEN_URL override is set: a development endpoint is
+		// untrusted in its absence, and regional trust is exact-origin only.
+		const untrusted = [
+			"https://login.kimchi.dev.evil.com/oauth/token",
+			"https://evil-login.kimchi.dev/oauth/token",
+			"http://login.kimchi.dev/oauth/token",
+			"https://login.kimchi.dev:8443/oauth/token",
+			"https://user@login.kimchi.dev/oauth/token",
+			"http://127.0.0.1:9876/oauth/token",
+			"https://sso.selfhosted.example/oauth/token",
+			"ftp://login.kimchi.dev/oauth/token",
+			"not a url",
+		]
+		for (const tokenUrl of untrusted) {
+			const error = await revokeKimchiRefreshToken(storedRevokeCredential(tokenUrl)).catch((err: unknown) => err)
+			expect(error, tokenUrl).toBeInstanceOf(OAuthTokenError)
+			expect((error as OAuthTokenError).message).toBe(
+				"The saved Kimchi sign-in endpoint is not trusted for refresh-token revocation — sign in again",
+			)
+		}
+		expect(fetchMock).not.toHaveBeenCalled()
+	})
+
+	it("rejects a loopback endpoint whose port differs from the explicit override (exact origin)", async () => {
+		vi.stubEnv("KIMCHI_OAUTH_TOKEN_URL", "http://127.0.0.1:9876/oauth/token")
+		const fetchMock = vi.fn(async () => new Response(null, { status: 200 }))
+		vi.stubGlobal("fetch", fetchMock)
+		const error = await revokeKimchiRefreshToken(storedRevokeCredential("http://127.0.0.1:9877/oauth/token")).catch(
+			(err: unknown) => err,
+		)
+		expect(error).toBeInstanceOf(OAuthTokenError)
+		expect((error as OAuthTokenError).message).toBe(
+			"The saved Kimchi sign-in endpoint is not trusted for refresh-token revocation — sign in again",
+		)
+		expect(fetchMock).not.toHaveBeenCalled()
+	})
+
+	it('sends the revocation request with redirect: "error" — token requests never do', async () => {
+		const inits: Array<RequestInit | undefined> = []
+		vi.stubGlobal("fetch", async (_input: RequestInfo | URL, init?: RequestInit) => {
+			inits.push(init)
+			return new Response(
+				JSON.stringify({ access_token: "at-2", id_token: "id-2", refresh_token: "rt-2", expires_in: 3600 }),
+				{
+					status: 200,
+					headers: { "content-type": "application/json" },
+				},
+			)
+		})
+
+		await revokeKimchiRefreshToken(storedRevokeCredential("https://login.kimchi.dev/oauth/token"))
+		expect(inits).toHaveLength(1)
+		expect(inits[0]?.redirect).toBe("error")
+
+		// The token endpoint (login/refresh) keeps the default redirect mode —
+		// only the revocation request forbids redirects.
+		inits.length = 0
+		await refreshKimchiOauth(
+			storedRevokeCredential("https://login.kimchi.dev/oauth/token"),
+			new AbortController().signal,
+		)
+		expect(inits).toHaveLength(1)
+		expect(inits[0]?.redirect).toBeUndefined()
+	})
+
+	it("rejects a 307/308 revocation redirect without following: zero second-emulator requests, no disclosure", async () => {
+		// Second emulator (the redirect target): must never receive a request.
+		// Its body carries secret-looking marker text so the test would catch any
+		// forwarded request body or read response content.
+		const secondRequests: string[] = []
+		const second = createServer((req, res) => {
+			secondRequests.push(req.url ?? "")
+			res.writeHead(200, { "content-type": "text/plain" })
+			res.end("redirect-target-secret-marker-xyz token rt-1")
+		})
+		const secondUrl = await new Promise<string>((resolveListen) =>
+			second.listen(0, "127.0.0.1", () => resolveListen(`http://127.0.0.1:${(second.address() as AddressInfo).port}`)),
+		)
+		try {
+			for (const status of [307, 308] as const) {
+				const first = createServer((_req, res) => {
+					res.writeHead(status, { location: `${secondUrl}/oauth/revoke` })
+					res.end()
+				})
+				const firstUrl = await new Promise<string>((resolveListen) =>
+					first.listen(0, "127.0.0.1", () =>
+						resolveListen(`http://127.0.0.1:${(first.address() as AddressInfo).port}`),
+					),
+				)
+				try {
+					// Explicit development override makes the redirecting emulator a
+					// trusted origin; the redirect target itself is not.
+					vi.stubEnv("KIMCHI_OAUTH_TOKEN_URL", `${firstUrl}/oauth/token`)
+					const error = await revokeKimchiRefreshToken(storedRevokeCredential(`${firstUrl}/oauth/token`)).catch(
+						(err: unknown) => err,
+					)
+					expect(error).toBeInstanceOf(OAuthTokenError)
+					// Fixed sanitized transport error: no redirect following, so no
+					// token body was forwarded and no target content was read.
+					expect((error as OAuthTokenError).message).toBe("Revoking the Kimchi refresh token failed")
+					expect((error as OAuthTokenError).message).not.toContain("rt-1")
+					expect((error as OAuthTokenError).message).not.toContain("redirect-target-secret-marker-xyz")
+				} finally {
+					await new Promise<void>((resolveClose) => {
+						first.closeAllConnections?.()
+						first.close(() => resolveClose())
+					})
+				}
+			}
+			expect(secondRequests).toEqual([])
+		} finally {
+			await new Promise<void>((resolveClose) => {
+				second.closeAllConnections?.()
+				second.close(() => resolveClose())
+			})
+		}
+	})
+
+	it("EMULATOR BOUNDARY EVIDENCE (not live Auth0): after revocation, a refresh with the same token is rejected as invalid_grant", async () => {
+		const emulator = await startAuth0Emulator()
+		try {
+			vi.stubEnv("KIMCHI_OAUTH_TOKEN_URL", `${emulator.url}/oauth/token`)
+			const credential = storedRevokeCredential(`${emulator.url}/oauth/token`)
+			// Sanity: the fake token still refreshes before revocation.
+			const before = await refreshKimchiOauth(credential, new AbortController().signal)
+			expect(before.refresh).toBe("rt-e")
+
+			await revokeKimchiRefreshToken(credential)
+			expect(emulator.revoked).toEqual(new Set(["rt-1"]))
+
+			// The emulator now rejects the revoked token exactly like the
+			// documented Auth0 behavior — a local negative control, not proof of
+			// the live tenant's configuration.
+			const error = await refreshKimchiOauth(credential, new AbortController().signal).catch((err: unknown) => err)
+			expect(isInvalidGrantError(error)).toBe(true)
+			expect((error as OAuthTokenError).code).toBe("invalid_grant")
+		} finally {
+			await emulator.close()
+		}
 	})
 })

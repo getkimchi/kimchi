@@ -14,7 +14,9 @@ import {
 	OAuthSelectorComponent,
 } from "@earendil-works/pi-coding-agent"
 import { Spacer, Text } from "@earendil-works/pi-tui"
-import { clearApiKey, endpointsForRegion, loadConfig } from "./config.js"
+import { performKimchiLogout } from "./auth/logout.js"
+import { endpointsForRegion, loadConfig } from "./config.js"
+import { removeKimchiRuntimeApiKeys } from "./environment-models.js"
 import { refreshBillingStatusFromConfig } from "./extensions/billing/status.js"
 import { filterCodexSubscription } from "./extensions/login/codex-gateway.js"
 import {
@@ -22,6 +24,7 @@ import {
 	createLoginChoiceSelector,
 	createRegionSelector,
 	formatBrowserLoginMessage,
+	getKimchiAuthPath,
 	performKimchiApiKeyLogin,
 	performKimchiBrowserLogin,
 	prePopulateSubscriptionModels,
@@ -545,11 +548,34 @@ async function showLogoutSelector(im: InteractiveMode): Promise<void> {
 
 				try {
 					if (isKimchiProvider(providerOption.id)) {
-						clearApiKey()
-						await syncKimchiAuth(asLoginRegistry(modeLike.session.modelRuntime), "")
+						// Shared logout coordinator (also used by ACP): captures the saved
+						// OAuth refresh tokens before mutation, detaches local/process
+						// credentials, revokes the tokens at the identity provider, and
+						// reports the outcome honestly. An unconfirmed revocation is not a
+						// local failure: cleanup succeeded, only the provider could not
+						// confirm the revocation, so it is reported as a warning.
+						// The login store is resolved once and reused for runtime sync:
+						// after the local clear a fresh loginAuthPath lookup could fall
+						// back to the default harness store and clear that instead.
+						// The runtime's Kimchi API-key overlays are removed and awaited
+						// before the registry sync: a surviving overlay would keep
+						// authenticating after logout and fail the sync below.
+						const logoutAuthPath = getKimchiAuthPath()
+						const result = await performKimchiLogout({
+							authPath: logoutAuthPath,
+							invalidateRuntime: async () => {
+								await removeKimchiRuntimeApiKeys(modeLike.session.modelRuntime)
+								await syncKimchiAuth(asLoginRegistry(modeLike.session.modelRuntime), "", logoutAuthPath)
+							},
+						})
 						void refreshBillingStatusFromConfig({ mode: "forced" })
 						await modeLike.updateAvailableProviderCount?.()
 						modeLike.showStatus?.("Logged out of Kimchi")
+						if (result.revocation.status === "unconfirmed") {
+							modeLike.showStatus?.(
+								"Signed out locally; the identity provider could not confirm refresh-token revocation.",
+							)
+						}
 						return
 					}
 

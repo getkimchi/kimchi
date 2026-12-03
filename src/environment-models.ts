@@ -1,6 +1,6 @@
 import { InMemoryModelsStore } from "@earendil-works/pi-ai"
 import { ModelRuntime, type ProviderConfig } from "@earendil-works/pi-coding-agent"
-import { resolveEndpoints } from "./config.js"
+import { getEnvironmentApiKey, resolveEndpoints } from "./config.js"
 import { isKimchiProvider } from "./kimchi-provider.js"
 import {
 	buildModelsConfig,
@@ -57,36 +57,93 @@ export async function discoverEnvironmentModels(
 }
 
 /**
+ * Remove every Kimchi API-key overlay the runtime currently holds, so a
+ * logout cannot leave a live in-process credential behind.
+ *
+ * Only provider ids `isKimchiProvider` accepts are touched — non-Kimchi
+ * providers (including the ChatGPT-subscription Codex block) keep their own
+ * credentials. Removals run sequentially and are awaited; a rejected
+ * `removeRuntimeApiKey` (e.g. `CredentialSynchronizationError`) propagates so
+ * the caller stamps the session stale instead of reporting a clean logout.
+ */
+export async function removeKimchiRuntimeApiKeys(runtime: ModelRuntime): Promise<void> {
+	for (const provider of runtime.getProviders()) {
+		if (isKimchiProvider(provider.id)) {
+			await runtime.removeRuntimeApiKey(provider.id)
+		}
+	}
+}
+
+/**
  * Decorate Pi's runtime factory because upstream main() owns TUI runtime creation.
  * ACP and SDK sessions use the same factory. Provider overlays and runtime keys
  * survive registry refreshes without changing shared models.json or auth.json.
+ *
+ * `resolveApiKey` returns the live environment key (`installEnvironmentModels`
+ * supplies `getEnvironmentApiKey`). It is consulted at every overlay site —
+ * initial seed, rediscovery, and refresh — so an absent key (forgotten by
+ * `forgetRuntimeApiKey` at logout) is never re-seeded. Overlays this wrapper
+ * seeded are removed again when the live value turns absent; overlays owned by
+ * another caller (an explicit `setRuntimeApiKey`) are left alone.
+ *
+ * `rediscover` receives the live key at invocation time, so pending recovery
+ * authenticates only with a key that is still live. When the live key is
+ * absent (post-logout) recovery is skipped entirely — the wrapper never sends
+ * the originally captured startup key — but it stays pending for a later
+ * intentional re-authentication that supplies a fresh key.
  */
 export function withEnvironmentModels(
 	create: typeof ModelRuntime.create,
 	apiKey: string,
 	providers: Record<string, ProviderConfig>,
-	rediscover?: () => ReturnType<typeof discoverEnvironmentModels>,
+	rediscover?: (apiKey: string) => ReturnType<typeof discoverEnvironmentModels>,
+	resolveApiKey?: () => string | undefined,
 ): typeof ModelRuntime.create {
+	// Live environment key: `installEnvironmentModels` supplies
+	// `getEnvironmentApiKey`, so after `forgetRuntimeApiKey` (logout) the
+	// wrapper can never re-seed an overlay. The default keeps the initial key
+	// for direct callers that pass no resolver.
+	const resolveLiveKey = () => (resolveApiKey ? resolveApiKey() : apiKey)
 	return async (options = {}) => {
 		const runtime = await create({ ...options, modelsStore: new InMemoryModelsStore(), refreshOnCreate: false })
 		let activeProviders = providers
 		let recover = rediscover
 		const hiddenProviders = new Set<string>()
+		// Provider ids whose API-key overlay this wrapper seeded. Only these are
+		// removed when the live key turns absent — an overlay another caller set
+		// explicitly is left alone.
+		const ownedKeyProviders = new Set<string>()
+		const syncRuntimeKey = async (providerId: string, signal?: AbortSignal): Promise<void> => {
+			const liveKey = resolveLiveKey()
+			if (liveKey) {
+				await runtime.setRuntimeApiKey(providerId, liveKey, { signal })
+				ownedKeyProviders.add(providerId)
+			} else if (ownedKeyProviders.delete(providerId)) {
+				await runtime.removeRuntimeApiKey(providerId, { signal })
+			}
+		}
 		const refresh = runtime.refresh.bind(runtime)
 		runtime.refresh = async (refreshOptions) => {
 			// Login and reload may recover a failed startup discovery. Registration
 			// itself triggers offline refreshes, which must not retry discovery.
+			// Recovery authenticates with the live key at invocation time: after
+			// logout (live key absent) it is skipped — never retried with the
+			// startup key the closure originally captured — and stays pending
+			// for a later explicit re-authentication.
 			if (recover && (refreshOptions?.allowNetwork ?? options.allowModelNetwork ?? true)) {
-				const discovered = await recover()
-				if (discovered.refreshed) {
-					activeProviders = discovered.providers
-					for (const providerId of Object.keys(activeProviders).filter(isKimchiProvider)) {
-						await runtime.setRuntimeApiKey(providerId, apiKey, { signal: refreshOptions?.signal })
+				const liveKey = resolveLiveKey()
+				if (liveKey) {
+					const discovered = await recover(liveKey)
+					if (discovered.refreshed) {
+						activeProviders = discovered.providers
+						for (const providerId of Object.keys(activeProviders).filter(isKimchiProvider)) {
+							await syncRuntimeKey(providerId, refreshOptions?.signal)
+						}
+						for (const [providerId, config] of Object.entries(activeProviders)) {
+							runtime.registerProvider(providerId, config)
+						}
+						recover = undefined
 					}
-					for (const [providerId, config] of Object.entries(activeProviders)) {
-						runtime.registerProvider(providerId, config)
-					}
-					recover = undefined
 				}
 			}
 			const result = await refresh(refreshOptions)
@@ -96,7 +153,7 @@ export function withEnvironmentModels(
 				if (isKimchiProvider(provider.id) && !activeProviders[provider.id] && !hiddenProviders.has(provider.id)) {
 					hiddenProviders.add(provider.id)
 					runtime.registerProvider(provider.id, { models: [] })
-					await runtime.setRuntimeApiKey(provider.id, apiKey, { signal: refreshOptions?.signal })
+					await syncRuntimeKey(provider.id, refreshOptions?.signal)
 				}
 			}
 			return result
@@ -110,7 +167,7 @@ export function withEnvironmentModels(
 		])
 		// Seed auth before provider registration starts availability refreshes.
 		for (const providerId of kimchiProviderIds) {
-			await runtime.setRuntimeApiKey(providerId, apiKey, { signal: options.signal })
+			await syncRuntimeKey(providerId, options.signal)
 		}
 		for (const [providerId, config] of Object.entries(providers)) {
 			runtime.registerProvider(providerId, config)
@@ -123,7 +180,13 @@ export function withEnvironmentModels(
 export function installEnvironmentModels(
 	apiKey: string,
 	providers: Record<string, ProviderConfig>,
-	rediscover?: () => ReturnType<typeof discoverEnvironmentModels>,
+	rediscover?: (apiKey: string) => ReturnType<typeof discoverEnvironmentModels>,
 ): void {
-	ModelRuntime.create = withEnvironmentModels(ModelRuntime.create.bind(ModelRuntime), apiKey, providers, rediscover)
+	ModelRuntime.create = withEnvironmentModels(
+		ModelRuntime.create.bind(ModelRuntime),
+		apiKey,
+		providers,
+		rediscover,
+		getEnvironmentApiKey,
+	)
 }
