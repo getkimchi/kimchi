@@ -43,14 +43,24 @@ export interface GitResult {
 	failure?: GitProcessError
 }
 
+function sanitizeGitStderr(stderr: string): string {
+	const progress = /^(?:remote:\s+)?[A-Za-z][A-Za-z ]*:\s*\d{1,3}%\s+\(\d+\/\d+\)/
+	return stderr
+		.split(/[\r\n]/)
+		.map((line) => line.trim())
+		.filter((line) => line && !progress.test(line))
+		.join("\n")
+}
+
 export class GitCommandError extends Error {
 	constructor(
 		readonly args: readonly string[],
 		readonly exitCode: number | undefined,
 		readonly stderr: string,
-		options?: { cause?: unknown },
+		options?: { cause?: unknown; detail?: string },
 	) {
-		super(`git ${args.join(" ")} failed${stderr.trim() ? `: ${stderr.trim()}` : ""}`, options)
+		const detail = sanitizeGitStderr(options?.detail ?? stderr)
+		super(`git ${args.join(" ")} failed${detail ? `: ${detail}` : ""}`, { cause: options?.cause })
 	}
 }
 
@@ -66,14 +76,15 @@ function exitCode(failure: GitProcessError | undefined): number {
 
 /** Turn a failed result back into the error that permissive callers must not mistake for absence. */
 export function gitResultError(args: readonly string[], result: GitResult, lazyFetch?: boolean): Error {
-	const detail = result.stderr.trim() || result.failure?.message || "unknown Git failure"
+	const detail =
+		sanitizeGitStderr(result.stderr) || sanitizeGitStderr(result.failure?.message ?? "") || "unknown Git failure"
 	if (!lazyFetchAllowed(lazyFetch) && missingObjectOutput(detail)) {
 		return new ReviewTargetError(
 			"missing_object",
 			`${detail}. An object is unavailable locally and lazy fetching is disabled. Make the promisor reachable and retry with --fetch.`,
 		)
 	}
-	return new GitCommandError(args, exitCode(result.failure), detail, { cause: result.failure })
+	return new GitCommandError(args, exitCode(result.failure), result.stderr, { cause: result.failure, detail })
 }
 
 function finished(raw: RawGitResult): GitResult {
@@ -137,6 +148,8 @@ function filterOverrides(output: Buffer): string[] {
 			`filter.${driver}.smudge=`,
 			"-c",
 			`filter.${driver}.process=`,
+			"-c",
+			`filter.${driver}.required=false`,
 		])
 }
 

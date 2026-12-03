@@ -39,44 +39,47 @@ function readCgroupMembership(path: string): CgroupMembership {
 	return membership
 }
 
-function nestedCgroupFile(cgroupDir: string, relative: string | undefined, filename: string): string | undefined {
-	if (!relative) return undefined
+function nestedCgroupFiles(cgroupDir: string, relative: string | undefined, filename: string): string[] {
+	if (!relative) return []
 	const parts = relative.split("/").filter(Boolean)
-	if (parts.length === 0 || parts.some((part) => part === "." || part === "..")) return undefined
-	return join(cgroupDir, ...parts, filename)
+	if (parts.length === 0 || parts.some((part) => part === "." || part === "..")) return []
+	return parts.map((_, index) => join(cgroupDir, ...parts.slice(0, index + 1), filename))
 }
 
 function readCgroupMemory(paths: readonly string[]): number | undefined {
+	let minimum: number | undefined
 	for (const path of paths) {
 		try {
 			const value = readFileSync(path, "utf8").trim()
-			if (value === "max") return undefined
+			if (value === "max") continue
 			const bytes = Number(value)
 			// v1 reports PAGE_COUNTER_MAX rather than "max" when unlimited.
-			if (bytes >= 2 ** 60) return undefined
-			if (Number.isFinite(bytes) && bytes > 0) return bytes
+			if (bytes >= 2 ** 60) continue
+			if (Number.isFinite(bytes) && bytes > 0) minimum = Math.min(minimum ?? bytes, bytes)
 		} catch {
 			// Try the next direct/nested representation.
 		}
 	}
-	return undefined
+	return minimum
 }
 
 function readCgroupCpus(paths: readonly string[]): number | undefined {
+	let minimum: number | undefined
 	for (const path of paths) {
 		try {
 			const [quotaValue, periodValue] = readFileSync(path, "utf8").trim().split(/\s+/)
-			if (quotaValue === "max") return undefined
+			if (quotaValue === "max") continue
 			const quota = Number(quotaValue)
 			const period = Number(periodValue)
 			if (Number.isFinite(quota) && quota > 0 && Number.isFinite(period) && period > 0) {
-				return Math.max(1, Math.ceil(quota / period))
+				const cpus = Math.max(1, Math.ceil(quota / period))
+				minimum = Math.min(minimum ?? cpus, cpus)
 			}
 		} catch {
 			// Try the nested representation when a cgroup namespace is absent.
 		}
 	}
-	return undefined
+	return minimum
 }
 
 export function readReviewResources(
@@ -84,17 +87,17 @@ export function readReviewResources(
 	selfCgroupFile = "/proc/self/cgroup",
 ): ReviewResources {
 	const membership = readCgroupMembership(selfCgroupFile)
-	const v2Memory = nestedCgroupFile(cgroupDir, membership.v2Path, "memory.max")
-	const v1Memory = nestedCgroupFile(cgroupDir, membership.v1MemoryPath, join("memory", "memory.limit_in_bytes"))
-	const v2Cpu = nestedCgroupFile(cgroupDir, membership.v2Path, "cpu.max")
+	const v2Memory = nestedCgroupFiles(cgroupDir, membership.v2Path, "memory.max")
+	const v1Memory = nestedCgroupFiles(join(cgroupDir, "memory"), membership.v1MemoryPath, "memory.limit_in_bytes")
+	const v2Cpu = nestedCgroupFiles(cgroupDir, membership.v2Path, "cpu.max")
 	const memoryLimit = readCgroupMemory([
 		join(cgroupDir, "memory.max"),
-		...(v2Memory ? [v2Memory] : []),
+		...v2Memory,
 		join(cgroupDir, "memory", "memory.limit_in_bytes"),
-		...(v1Memory ? [v1Memory] : []),
+		...v1Memory,
 	])
 	return {
-		cpus: readCgroupCpus([join(cgroupDir, "cpu.max"), ...(v2Cpu ? [v2Cpu] : [])]) ?? availableParallelism(),
+		cpus: readCgroupCpus([join(cgroupDir, "cpu.max"), ...v2Cpu]) ?? availableParallelism(),
 		memoryBytes: Math.min(memoryLimit ?? totalmem(), totalmem()),
 	}
 }

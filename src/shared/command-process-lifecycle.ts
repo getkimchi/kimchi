@@ -352,12 +352,15 @@ function ownedEntries(
 		return Number.isFinite(startedAt) ? Math.floor(startedAt / 1_000) * 1_000 : undefined
 	}
 	const root = rootPid === undefined ? undefined : live.get(rootPid)
+	const knownRoot = rootPid === undefined ? undefined : known.get(rootPid)
 	const rootStartedAt = root ? startSecond(root) : undefined
+	const rootIdentityChanged = root !== undefined && knownRoot !== undefined && !sameIdentity(knownRoot, root)
 	const rootAccepted =
-		rootPid === undefined ||
-		known.has(rootPid) ||
-		rootNotBeforeMs === undefined ||
-		(rootStartedAt !== undefined && rootStartedAt >= rootNotBeforeMs)
+		!rootIdentityChanged &&
+		(rootPid === undefined ||
+			knownRoot !== undefined ||
+			rootNotBeforeMs === undefined ||
+			(rootStartedAt !== undefined && rootStartedAt >= rootNotBeforeMs))
 	if (rootPid !== undefined && rootGroupOwned && (rootAccepted || root === undefined)) {
 		for (const entry of live.values()) {
 			if (entry.pgid !== rootPid) continue

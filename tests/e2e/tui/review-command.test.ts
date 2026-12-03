@@ -111,6 +111,8 @@ test("declining change trust stays static without executing Bash", async ({ term
 			await waitForText(terminal, "This project is not trusted. Run repository code in this exact change?", {
 				full: true,
 			})
+			// Move past both executing choices to "Review without running code".
+			terminal.keyDown()
 			terminal.keyDown()
 			terminal.keyPress(Key.Enter)
 			await waitForText(terminal, "Review partial: 0 final findings.", { full: true })

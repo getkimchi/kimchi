@@ -180,6 +180,16 @@ describe("review-finding/v1 field validation", () => {
 		expect(outputText()).toBe(malformed)
 	})
 
+	it("accepts design findings through the same v1 schema and preserves the type", async () => {
+		const result = await submitRaw({ ...validFinding(), type: "design" })
+
+		expect(result).toMatchObject({ accepted: true })
+		expect(JSON.parse(outputText().trim())).toMatchObject({
+			schema_version: "review-finding/v1",
+			type: "design",
+		})
+	})
+
 	it("revalidates stored findings before appending and leaves malformed output unchanged", async () => {
 		expect((await submitFinding(validFinding(), context)).accepted).toBe(true)
 		const original = JSON.parse(outputText().trim()) as Record<string, unknown>

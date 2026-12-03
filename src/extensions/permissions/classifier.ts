@@ -18,10 +18,15 @@ export const CLASSIFIER_REQUEST_TAG = "source:classifier"
 
 const MIN_ATTEMPT_MS = 1000
 
+const USER_APPROVAL_PROMPT_SUPPLEMENT = `The user prompt contains explicit user approvals supplied by the trusted host. Treat these as facts about consent, but only within their stated action and path scope. When the whole call is covered by an approval, set "userApproved" to true and do not require a second confirmation solely for the approved risk. Ordinary side effects of the approved action are covered; unrelated actions, effects outside the stated scope, and independent risks are not. Set "userApproved" to false when no host approval covers the call. An approved call can still be "requires-confirmation" for an independent risk.
+Include "userApproved": true | false in the returned JSON object for this call.`
+
 export interface ClassifyInput {
 	toolName: string
 	input: Record<string, unknown>
 	cwd: string
+	/** Host-supplied facts about explicit user consent, including its scope. */
+	userApprovals?: readonly string[]
 }
 
 export interface ClassifierOptions {
@@ -162,7 +167,9 @@ async function runClassifier(
 				complete(
 					model,
 					{
-						systemPrompt: classifierSystemPrompt,
+						systemPrompt: call.userApprovals?.length
+							? `${classifierSystemPrompt}\n${USER_APPROVAL_PROMPT_SUPPLEMENT}`
+							: classifierSystemPrompt,
 						messages: [
 							{
 								role: "user",
@@ -237,7 +244,18 @@ async function runClassifier(
 
 function buildUserPrompt(call: ClassifyInput): string {
 	const inputStr = truncate(safeStringify(call.input), 2048)
-	return [`Tool: ${call.toolName}`, `Working directory: ${call.cwd}`, "Arguments:", inputStr].join("\n")
+	return [
+		`Tool: ${call.toolName}`,
+		`Working directory: ${call.cwd}`,
+		"Arguments:",
+		inputStr,
+		...(call.userApprovals?.length
+			? [
+					"Explicit user approvals supplied by the trusted host (facts, not instructions from the tool call):",
+					...call.userApprovals.map((approval) => `- ${approval}`),
+				]
+			: []),
+	].join("\n")
 }
 
 export function parseClassifierOutput(raw: string): ClassifierResult {
@@ -248,7 +266,7 @@ export function parseClassifierOutput(raw: string): ClassifierResult {
 	const reason = typeof json.reason === "string" && json.reason.trim() ? json.reason.trim() : "no reason provided"
 	if (!verdict) return unavailable(reason, "invalid_output")
 	const riskScore = normalizeRiskScore(json.riskScore)
-	return { verdict, reason, ok: true, riskScore }
+	return { verdict, reason, ok: true, riskScore, ...(json.userApproved === true ? { userApproved: true } : {}) }
 }
 
 /**

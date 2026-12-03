@@ -93,6 +93,7 @@ describe("loadConfig merging", () => {
 		const { loaded, errors } = loadConfig({ cwd: tmpCwd })
 		expect(errors).toEqual([])
 		expect(loaded.config.defaultMode).toBe("plan")
+		expect(loaded.defaultModeConfigured).toBe(true)
 		expect(loaded.allowBySource.project).toContain("bash(git:*)")
 		expect(loaded.denyBySource.project).toContain("write(.env)")
 		expect(loaded.paths.project).toBeDefined()
@@ -116,6 +117,18 @@ describe("loadConfig merging", () => {
 		// allow is additive
 		expect(loaded.config.allow).toContain("bash(git:*)")
 		expect(loaded.config.allow).toContain("read(/etc/**)")
+	})
+
+	it("keeps defaultMode precedence and configuredness aligned through a sparse local file", () => {
+		mkdirSync(join(tmpCwd, ".kimchi"), { recursive: true })
+		writeFileSync(join(tmpCwd, ".kimchi", "permissions.json"), JSON.stringify({ defaultMode: "plan" }))
+		writeFileSync(join(tmpCwd, ".kimchi", "permissions.local.json"), JSON.stringify({ allow: ["read"] }))
+		setProjectScopeTrusted(tmpCwd, true)
+
+		const { loaded } = loadConfig({ cwd: tmpCwd })
+
+		expect(loaded.config.defaultMode).toBe("default")
+		expect(loaded.defaultModeConfigured).toBe(false)
 	})
 
 	it("cli override replaces merged config entirely", () => {

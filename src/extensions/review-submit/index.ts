@@ -50,6 +50,10 @@ export default function reviewSubmitExtension(pi: ExtensionAPI, binding?: Review
 			description: "Permit repository code for a plain headless /review target",
 			type: "boolean",
 		})
+		pi.registerFlag("allow-install", {
+			description: "Approve dependency installation for an executing /review target",
+			type: "boolean",
+		})
 		pi.registerFlag("review-writer", {
 			description: "Writer ID for submitted review records (default: final)",
 			type: "string",

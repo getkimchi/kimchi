@@ -208,6 +208,11 @@ export const CLI_OPTIONS: Record<string, CliOptionDef> = {
 		description: "Permit repository code for a plain headless /review target",
 		hidden: true,
 	},
+	"allow-install": {
+		type: "boolean",
+		description: "Approve dependency installation for an executing /review target",
+		hidden: true,
+	},
 	"review-writer": {
 		type: "string",
 		description: "Writer ID for submitted review records (default: final)",
@@ -301,6 +306,7 @@ export interface SessionCliArgs {
 		"no-approve"?: boolean
 		review?: boolean
 		"trust-change"?: boolean
+		"allow-install"?: boolean
 		"review-writer"?: string
 		"review-writer-limit"?: string
 		"review-context-dir"?: string
@@ -406,6 +412,7 @@ export const CACHEABLE_OPTION_NAMES = [
 	"no-approve",
 	"review",
 	"trust-change",
+	"allow-install",
 	"review-writer",
 	"review-writer-limit",
 	"review-context-dir",

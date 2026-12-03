@@ -163,8 +163,8 @@ export function reviewOrchestratorResponseScripts(withFinding: boolean): FakeRes
 			match: (request) => matchesOrchestrator(request) && !hasDone(request),
 			toolCalls: [
 				{
-					id: "call_orchestrator_wait_for_lenses",
-					function: { name: "wait_for_lenses", arguments: JSON.stringify({ timeout_seconds: 1 }) },
+					id: "call_orchestrator_wait_for_results",
+					function: { name: "wait_for_results", arguments: JSON.stringify({ timeout_seconds: 1 }) },
 				},
 			],
 			usage,

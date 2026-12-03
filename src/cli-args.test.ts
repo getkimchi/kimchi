@@ -660,6 +660,12 @@ describe("hidden catalog options", () => {
 	it("parses hidden --debug-prompts as a boolean", () => {
 		expect(parseCliArgs(["--debug-prompts"]).options["debug-prompts"]).toBe(true)
 	})
+
+	it("parses and hides --allow-install like --trust-change", () => {
+		expect(parseCliArgs(["--allow-install"]).options["allow-install"]).toBe(true)
+		expect(CLI_OPTIONS["allow-install"].hidden).toBe(true)
+		expect(CLI_OPTIONS["trust-change"].hidden).toBe(true)
+	})
 })
 
 const SRC_ROOT = join(import.meta.dirname, ".")

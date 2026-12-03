@@ -32,18 +32,20 @@ Every candidate and final record contains:
 - `explanation`: required, 1..2000 Unicode code points after trimming. Reasoning and evidence, including relevant code paths. State what was run (commands, probes, tests) and the observed results, or state that the finding comes from reading code.
 - `suggestion`: required, 1..500 Unicode code points after trimming. The concrete fix.
 - `priority`: required, one of `P0`, `P1`, `P2`, `P3`, `P4`.
-- `type`: required, one of `bug`, `security`, `reliability`, `performance`, `convention`, `test-gap`, `docs`.
+- `type`: required, one of `bug`, `security`, `reliability`, `performance`, `convention`, `test-gap`, `docs`, `design`.
 - `derived_from`: optional array of at most 50 prior or merged finding IDs; each ID is non-empty and at most 256 UTF-8 bytes.
 
-Priority means:
+Priority means likely impact under the conditions that actually trigger it, not worst-case impact:
 
 | Value | Meaning | Short example |
 | --- | --- | --- |
 | `P0` | An outage, security hole, or data loss that can happen in production. | A request can delete another tenant's data. |
 | `P1` | A main feature is broken, or a likely bug is on the main path. | The normal export command rejects valid input. |
 | `P2` | A minor feature is broken, or an edge-case bug exists. | Only an empty optional filename is mishandled. |
-| `P3` | Affects a few users, or is a real maintainability risk. | A rare locale fails, or duplicated validation invites drift. |
-| `P4` | Negligible impact; conventions, style, or docs. | A guide names a retired option. |
+| `P3` | Affects a few users, or puts a critical path at risk through missing tests or drift-prone maintenance. | A security check or data-integrity path lacks regression coverage. |
+| `P4` | Negligible impact; minor/edge-path test or maintenance risk, cosmetic duplication, conventions, style, or docs. | An edge-path helper has cosmetic duplication, or a guide names a retired option. |
+
+Test-gap and maintainability findings are P3 when they put security checks, data integrity, or the main user flow at risk, and P4 for minor/edge paths or cosmetic duplication. They are never above P3 without a demonstrated concrete bug, which becomes a bug finding. Claims about call behavior require checking the callee's real definition and citing its file:line in the explanation. Deliberate-behavior findings must identify the intent and its source, demonstrate concrete impact, propose an intent-preserving alternative, and use `design`; intent alone does not lower priority, but solely "looks unintended" arguments are dropped or P4 when no concrete impact remains.
 
 Text lengths are measured in Unicode code points after trimming; UTF-8 bytes are not substituted. The stored fields are trimmed. Over-limit input is rejected with the field, maximum, and actual length so the caller can rewrite it. Description, explanation, and suggestion rejections request a fresh rewrite toward their drafting targets (200, 1600, and 400 code points respectively), not incremental trimming. A rejection's `errors` list aggregates all invalid finding text fields with their individual messages, limits, and actual lengths. The tools never truncate silently. Unknown fields, including the removed `severity` and finding-level `evidence`, are rejected. Stored submission reads and final serialization validate schema, matching writer/sequence/ID, timestamps, and all semantic fields.
 

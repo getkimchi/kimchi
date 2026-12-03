@@ -109,7 +109,18 @@ export interface ReviewLimitation {
 		| "provider_anchor_map_mismatch"
 		| "provider_anchor_map_rejected"
 		| "provider_anchor_map_not_applicable"
+		| "diff_reduced_context"
+		| "diff_unavailable"
 	message: string
+}
+
+export interface ReviewDiffContext {
+	path: string
+	byteSize: number
+	lineCount: number
+	/** Optional while loading state saved before diff formats and digests were introduced. */
+	format?: "function-context" | "default"
+	sha256?: string
 }
 
 export interface ResolvedReviewScope {
@@ -141,12 +152,14 @@ export interface ResolvedReviewScope {
 	checkoutPath: string
 	contextDir: string
 	commentableLinesPath: string
+	/** Optional while loading state saved before pinned diff artifacts were introduced. */
+	diff?: ReviewDiffContext
 	limitations: ReviewLimitation[]
 }
 
 export interface ResolvedReviewTarget {
 	scope: ResolvedReviewScope
-	/** Delete only this resolution's private snapshot ref, if one was needed. */
+	/** Delete the private snapshot ref and any patch containing uncommitted content. */
 	cleanup: () => Promise<void>
 }
 

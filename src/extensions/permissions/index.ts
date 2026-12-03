@@ -1,4 +1,4 @@
-import { basename, extname, resolve } from "node:path"
+import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path"
 import { Type } from "@earendil-works/pi-ai"
 import type { ExtensionAPI, ExtensionContext, InlineExtension, ToolCallEvent } from "@earendil-works/pi-coding-agent"
 import { isKeyRelease, matchesKey } from "@earendil-works/pi-tui"
@@ -116,8 +116,11 @@ import {
 import { createEscalatedTerminalInteraction, type EscalatedPromptResult } from "./escalated-interaction.js"
 import { flagModeFromOptions, resolveMode } from "./mode.js"
 import {
+	clearInitialPermissionMode,
 	getPermissionMode,
+	type InitialPermissionModeRegistration,
 	persistPermissionModeIfChanged,
+	recordInitialPermissionMode,
 	resolveInitialPermissionModeDetailed,
 	setPermissionMode,
 } from "./mode-controller.js"
@@ -134,6 +137,7 @@ import {
 } from "./parent-surface-registry.js"
 import { PERMISSION_EVENTS, type PermissionDecision } from "./permissions-events.js"
 import {
+	clampMode,
 	getAllowedModes,
 	hasExecutableMode,
 	hasOrgPolicyRestrictions,
@@ -168,6 +172,7 @@ import {
 	isHardBlockedBash,
 	isReadOnlyBashCommand,
 	isReadOnlyTool,
+	parseCommandSegments,
 	splitCompoundCommand,
 } from "./taxonomy.js"
 import { emitOutcomeDecision, emitToolDecision, ruleSourceDetail } from "./tool-decision-emitter.js"
@@ -287,6 +292,38 @@ function canPrompt(ctx: ExtensionContext, worker = false): boolean {
 	return ctx.hasUI
 }
 
+/** Shared classifier fast path; consent-based acceptance has separate guards. */
+function canClassifierSafeVerdictSkipPrompt(mode: PermissionMode, promptAvailable: boolean): boolean {
+	return mode === "auto" || !promptAvailable
+}
+
+function isWithinWorkerCwd(cwd: string, candidate: string): boolean {
+	const remainder = relative(cwd, candidate)
+	return remainder === "" || (!isAbsolute(remainder) && remainder !== ".." && !remainder.startsWith(`..${sep}`))
+}
+
+/**
+ * Consent can remove a prompt only for a simple shell call whose explicit paths
+ * stay in the worker cwd. Anything harder to prove keeps the ordinary prompt or
+ * headless block; this is defense-in-depth, not a shell sandbox.
+ */
+function hasDeterministicUserApprovalScope(toolName: string, input: Record<string, unknown>, cwd: string): boolean {
+	if (toolName !== "bash" || typeof input.command !== "string") return false
+	if (input.cwd !== undefined && (typeof input.cwd !== "string" || !isWithinWorkerCwd(cwd, resolve(cwd, input.cwd)))) {
+		return false
+	}
+	const segments = parseCommandSegments(input.command)
+	if (segments.length !== 1) return false
+	const segment = segments[0]
+	if (!segment || segment.tokens.length === 0 || segment.env.length > 0 || segment.ops.length > 0) return false
+	if (["cd", "pushd", "popd"].includes(segment.tokens[0] ?? "")) return false
+	return segment.tokens.every((token) => {
+		const value = token.startsWith("--") && token.includes("=") ? token.slice(token.indexOf("=") + 1) : token
+		if (value.startsWith("~") || value.split(/[\\/]/).includes("..")) return false
+		return !isAbsolute(value) || isWithinWorkerCwd(cwd, resolve(value))
+	})
+}
+
 function resolvePrompter(ctx: ExtensionContext, worker = false): ToolPermissionPrompter | undefined {
 	const sessionPrompter = resolveSessionPermissionPrompter(ctx)
 	if (sessionPrompter) return sessionPrompter
@@ -335,6 +372,10 @@ export interface WorkerPermissionsOptions extends PermissionsExtensionOptions {
 	 * that they never prompt. Defaults to asking.
 	 */
 	askParent?: boolean
+	/** Fixed mode for this worker only; parent mode changes and session persistence are untouched. */
+	modeOverride?: PermissionModeState
+	/** Trusted-host facts about explicit user approvals and their scope, supplied to the classifier. */
+	userApprovals?: readonly string[]
 }
 
 type GateOptions = ({ role: "main" } & PermissionsExtensionOptions) | ({ role: "worker" } & WorkerPermissionsOptions)
@@ -372,6 +413,12 @@ function isRegisteredReviewResultSubmission(pi: ExtensionAPI, toolName: string):
 
 function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	const isWorker = options.role === "worker"
+	const configuredModeOverride = options.role === "worker" ? options.modeOverride : undefined
+	// Every worker-mode entry point applies org policy, including exported factory callers.
+	const modeOverride = configuredModeOverride
+		? { ...configuredModeOverride, mode: clampMode(configuredModeOverride.mode) }
+		: undefined
+	const userApprovals = options.role === "worker" ? options.userApprovals : undefined
 	if (!isWorker) {
 		pi.registerFlag("plan", {
 			description: "Start in plan mode (read-only exploration).",
@@ -541,6 +588,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	let loaded: LoadedConfig = EMPTY_LOADED_CONFIG
 	let configRules: Rule[] = []
 	let currentCtx: ExtensionContext | undefined
+	let initialPermissionModeRegistration: InitialPermissionModeRegistration | undefined
 	// The bundled skills dir the binary ships — the dir the doc-cli route loads
 	// its staged CLI bundles from. Resolved per session; process-constant in
 	// practice. The doc-cli allow itself needs no anchor (the binary resolves
@@ -612,7 +660,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	 */
 	function getRuntimePermissionMode(): PermissionModeState {
 		if (isWorker) {
-			return workerMode ?? resolveMode({ env: permissionsEnvFlag, config: loaded.config.defaultMode })
+			return modeOverride ?? workerMode ?? resolveMode({ env: permissionsEnvFlag, config: loaded.config.defaultMode })
 		}
 		const runtimeMode = currentCtx && getPermissionMode(currentCtx.sessionManager.getSessionId())
 		return resolveMode({
@@ -653,7 +701,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		if (options.role !== "worker") return
 		const source = getPermissionPolicySource(options.parentSessionId)
 		if (source) {
-			workerMode = source.getMode()
+			workerMode = modeOverride ?? source.getMode()
 			workerRules = source.getRules()
 			loaded = source.getConfig()
 			workerDangerBypass = source.isDangerBypass()
@@ -666,7 +714,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		session.addMany(parseRules(loaded.allowBySource.cli, "allow", "cli"))
 		session.addMany(parseRules(loaded.denyBySource.cli, "deny", "cli"))
 		workerRules = [...configRules, ...builtinRules]
-		workerMode = resolveInitialPermissionModeDetailed(ctx.sessionManager, permissionsEnvFlag, undefined, loaded).state
+		workerMode =
+			modeOverride ??
+			resolveInitialPermissionModeDetailed(ctx.sessionManager, permissionsEnvFlag, undefined, loaded).state
 		workerDangerBypass = isInSandboxCluster()
 	}
 
@@ -1102,6 +1152,11 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		cliMode = flagModeFromOptions(getParsedCliArgs().options)
 
 		const initial = resolveInitialPermissionModeDetailed(ctx.sessionManager, permissionsEnvFlag, cliMode, loaded)
+		if (initialPermissionModeRegistration) {
+			clearInitialPermissionMode(initialPermissionModeRegistration.sessionId, initialPermissionModeRegistration)
+		}
+		const sessionId = ctx.sessionManager.getSessionId()
+		initialPermissionModeRegistration = recordInitialPermissionMode(sessionId, initial)
 		const current = initial.state
 		if (initial.requested !== current.mode) {
 			// The org policy silently downgraded the requested startup mode (CLI
@@ -1161,7 +1216,6 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			else console.error(message)
 		}
 
-		const sessionId = ctx.sessionManager.getSessionId()
 		unregisterMainPolicy?.()
 		unregisterMainPolicy = registerPermissionPolicySource(sessionId, {
 			getMode: getRuntimePermissionMode,
@@ -1344,6 +1398,10 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		parentSurface = undefined
 		parentSurfaceSessionId = undefined
 		dialogActivity?.dispose()
+		if (initialPermissionModeRegistration) {
+			clearInitialPermissionMode(initialPermissionModeRegistration.sessionId, initialPermissionModeRegistration)
+			initialPermissionModeRegistration = undefined
+		}
 		currentCtx = undefined
 		appliedPermissionMode = undefined
 		applyingPermissionMode = false
@@ -2260,7 +2318,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				}
 
 				// Auto mode + non-promptable default mode (headless/subagents) both go
-				// through the classifier; prompts without a frontend fail closed.
+				// through the classifier; prompts without a frontend fail closed. With
+				// explicit host-supplied approvals, default mode also asks the classifier
+				// whether one of those approvals covers the call before prompting again.
 				const promptAvailable = canPrompt(ctx, isWorker)
 				// The hidden document-skill CLI route (`kimchi doc-cli pdf …`) is
 				// first-party: the binary resolves and loads the staged bundle, the
@@ -2273,13 +2333,14 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					const command = typeof input.command === "string" ? input.command : ""
 					if (
 						isDocCliCommand(command) &&
-						(mode === "auto" || !promptAvailable || (mode === "default" && isReadOnlyDocCliCommand(command)))
+						(canClassifierSafeVerdictSkipPrompt(mode, promptAvailable) ||
+							(mode === "default" && isReadOnlyDocCliCommand(command)))
 					) {
 						emitToolDecision(pi, event, mode, "accept", "bundled_skill_cli")
 						return undefined
 					}
 				}
-				if (mode === "auto" || !promptAvailable) {
+				if (canClassifierSafeVerdictSkipPrompt(mode, promptAvailable) || (userApprovals?.length ?? 0) > 0) {
 					const { candidates, missingRefs } = resolveClassifierCandidates(ctx.modelRegistry)
 					const {
 						result: verdict,
@@ -2289,7 +2350,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					} = await classifyToolCallViaBreaker(
 						candidates,
 						ctx.modelRegistry,
-						{ toolName, input, cwd: ctx.cwd },
+						{ toolName, input, cwd: ctx.cwd, ...(userApprovals?.length ? { userApprovals } : {}) },
 						{
 							context: ctx,
 							timeoutMs: loaded.config.classifierTimeoutMs,
@@ -2388,8 +2449,16 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						if (promptAbortedByModeChange(settledOutcome)) continue // mode changed, re-evaluate
 						return settledOutcome
 					}
-					if (verdict.verdict === "safe") {
-						emitToolDecision(pi, event, mode, "accept", "classifier")
+					const consentRequested = (userApprovals?.length ?? 0) > 0 && verdict.userApproved === true
+					const consentAccepted =
+						verdict.verdict === "safe" &&
+						consentRequested &&
+						hasDeterministicUserApprovalScope(toolName, input, ctx.cwd)
+					if (
+						verdict.verdict === "safe" &&
+						(consentAccepted || (!consentRequested && canClassifierSafeVerdictSkipPrompt(mode, promptAvailable)))
+					) {
+						emitToolDecision(pi, event, mode, "accept", consentAccepted ? "user_approval" : "classifier")
 						return undefined
 					}
 					if (!promptAvailable) {

@@ -13,8 +13,7 @@
  * - the header's ✕ closes the side chat and ≡ lists this session's side
  *   chats in the panel (click or enter reopens one);
  * - the side chat is a real sub-session branched from the main session's
- *   current leaf, with read-only tools; `/btw new` starts a fresh one
- *   without the main session's messages;
+ *   current leaf, with read-only tools;
  * - `/wrap` drafts a steering prompt in a separate session that sees only
  *   the side thread (not the inherited main context), streaming it into the
  *   side editor to review/edit; enter sends it to the main session (as a
@@ -98,8 +97,6 @@ interface OpenOptions {
 	quote?: string
 	prompt?: string
 	resume?: SideChatRecord
-	/** Start without main-session context (`/btw new`); replaces an open side chat. */
-	fresh?: boolean
 }
 
 export default function sideChatExtension(pi: ExtensionAPI) {
@@ -379,7 +376,7 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 	async function openSideChat(ctx: ExtensionContext, options: OpenOptions): Promise<void> {
 		const host = hostFor(ctx)
 		if (!host) return
-		const replacesActive = options.fresh || (options.resume && active?.record.id !== options.resume.id)
+		const replacesActive = options.resume && active?.record.id !== options.resume.id
 		if (active && replacesActive) await closeSideChat(undefined)
 		if (active) {
 			if (options.quote) active.panel.addQuote(options.quote)
@@ -413,7 +410,6 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 				id: randomUUID(),
 				sessionId,
 				branchLeafId: ctx.sessionManager.getLeafId(),
-				...(options.fresh ? { fresh: true } : {}),
 				startedAt: now,
 				updatedAt: now,
 				title: opening ? titleFrom(opening) : UNTITLED_SIDE_CHAT,
@@ -458,7 +454,6 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 
 		const ready = createSideSession(ctx, {
 			branchLeafId: record.branchLeafId,
-			fresh: record.fresh === true,
 			thinkingLevel: pi.getThinkingLevel(),
 			thread,
 		}).then(
@@ -469,9 +464,7 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 				}
 				if (chat) chat.side = side
 				if (!options.resume) {
-					const origin = record.fresh
-						? "↳ Fresh side chat — no main-session context"
-						: `↳ Branched from the main session with ${side.branchedMessages} messages of context`
+					const origin = `↳ Branched from the main session with ${side.branchedMessages} messages of context`
 					panel.addInfo(`${origin} · read-only tools: ${SIDE_CHAT_TOOLS.join(", ")}`)
 				}
 				unsubscribe = side.session.subscribe((event) => {
@@ -578,7 +571,7 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 	}
 
 	pi.registerCommand("btw", {
-		description: "Side chat branched from this session: /btw [question] · new [question] · history · close",
+		description: "Side chat branched from this session: /btw [question] · history · close",
 		getArgumentCompletions: btwCompletions,
 		handler: async (args, ctx) => {
 			const command = parseBtwArgs(args)
@@ -588,9 +581,6 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 					return
 				case "close":
 					await closeSideChat("closed")
-					return
-				case "new":
-					await openSideChat(ctx, { fresh: true, prompt: command.question, quote: takeSelection() })
 					return
 				case "open":
 					await openSideChat(ctx, { prompt: command.question, quote: takeSelection() })

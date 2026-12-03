@@ -108,7 +108,8 @@ export function createReconciliationSubmissionExtension(
 								resolved_environment_gaps: Type.Optional(
 									Type.Array(Type.String({ minLength: 1, maxLength: 160 }), {
 										maxItems: 50,
-										description: "Stable gap IDs from wait_for_lenses resolved by the orchestrator's own verification.",
+										description:
+											"Stable gap IDs from wait_for_results resolved by the orchestrator's own verification.",
 									}),
 								),
 							},

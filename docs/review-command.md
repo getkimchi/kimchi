@@ -10,8 +10,9 @@ resolver's preselection and base suggestions; bare ACP input returns explicit
 syntax because protocol clients have no required target picker.
 
 The `kimchi -p --review ... '/review --manifest ...'` path is always registered
-and does not require the experimental flag. All `--review*` switches and
-`--trust-change` are hidden from `--help` but continue to parse normally.
+and does not require the experimental flag. All `--review*` switches,
+`--trust-change`, and `--allow-install` are hidden from `--help` but continue to
+parse normally.
 
 ```text
 /review working-tree [--lens <id>] [--all] [--concurrency <n>] [--fetch]
@@ -22,28 +23,41 @@ and does not require the experimental flag. All `--review*` switches and
 
 Change trust selects whether repository code may run. It is not a permission
 bypass: every executing lens, orchestrator, follow-up, and focused command uses
-the standard worker gate and inherits the session's mode, allow/deny rules, hard
-blocks, classifier, danger setting, and parent prompt queue.
+the standard worker gate, allow/deny rules, hard blocks, classifier, danger
+setting, and parent prompt queue. Mode inheritance and review-scoped overrides
+are described below.
 
 - A working tree or local branch in a trusted project executes without an
   additional change prompt.
 - An untrusted project asks once per review, before worktree/reviewer setup. Its
-  choices are **Run code for this change**, **Review without running code**, and
-  **Cancel**. There is no remembered “always” exception.
+  choices are **Run code for this change**, **Run code and install dependencies**,
+  **Review without running code**, and **Cancel**. There is no remembered
+  “always” exception.
 - Choosing **Review without running code** produces a static/read-only review.
   **Cancel** and Escape stop the command without starting a review. Lacking a
   usable prompt surface or a prompt failure falls back to a static review.
-- Plan always produces a static/read-only review, regardless of project trust,
-  `--trust-change`, or a manifest.
+- An explicitly requested mode always wins. Explicit Plan produces a static
+  read-only review, and `--trust-change` then gets a one-line ignored-option
+  notice. A mode that exists only because organization policy downgraded another
+  request is not explicit.
+- With no explicit mode and an executing trust decision, reviewer workers get a
+  review-scoped `auto` mode when allowed, otherwise `default`; implicit selection
+  never chooses `yolo`. The invoking session's mode and persisted entries are not
+  changed. If only `yolo` can execute, the command fails before any reviewer
+  starts and asks for `--yolo` explicitly or a static review. If no executing
+  mode is allowed, the review becomes static with a notice. Manifest runs keep
+  their current Plan handling and caller-owned execution boundary.
 - The local decision is bound to the resolved base/head identity.
 
-When Plan or the plain-headless default selects a static review, the command
-announces the reason and how to enable execution once before reviewers start.
-An unavailable or failed trust prompt also announces that the review is static
-because the prompt could not be shown. Choosing **Review without running code**
-adds no duplicate startup notice. Interactive and ACP sessions use an info
-notification; print mode writes static notices to stderr so stdout and JSON
-output are unchanged. A cancelled TUI or ACP selection shows `Review cancelled.`
+When Plan, policy, or an unsafe plain-headless trust decision selects a static
+review, the command announces the reason and how to enable execution once before
+reviewers start. `--allow-install` on a static decision similarly gets one
+ignored-option notice. An unavailable or failed trust prompt also announces that
+the review is static because the prompt could not be shown. Choosing **Review
+without running code** adds no duplicate startup notice. Interactive and ACP
+sessions use an info notification; print mode writes static notices to stderr so
+stdout and JSON output are unchanged. A cancelled TUI or ACP selection shows
+`Review cancelled.`
 and creates no run directory, reviewer sessions, or model turns; a real ACP
 `session/cancel` still resolves the original prompt with `stopReason: "cancelled"`.
 Print sessions do not show a trust prompt or cancellation notice. TUI/ACP result text and print-mode text
@@ -53,9 +67,10 @@ summaries also state when no repository code was run, without changing
 Provider PR/MR URL targets are **not supported yet**. Their
 `ReviewRepositoryRelation` (`same | fork | unknown`) type and pure trust
 decision table are only a future-resolver seam in this phase. When URL targets
-land, trusted same-repository targets will execute, fork/unknown provenance
-will ask, and trust will bind to fetched-head metadata. No provider resolution,
-provider calls, or author identity checks run today.
+land, trusted same-repository targets will execute interactively and in plain
+headless mode, fork/unknown provenance will ask interactively and stay static
+headlessly, and trust will bind to fetched-head metadata. No provider
+resolution, provider calls, or author identity checks run today.
 
 The prompt identifies the exact change and its trusted/untrusted project, then
 uses the applicable question:
@@ -67,38 +82,109 @@ uses the applicable question:
 - Unknown: “The source repository cannot be determined. Run repository code
   while reviewing this exact change?”
 
-It warns that repository code may be installed and run with normal network,
-user caches, toolchains, and environment access. Static orchestrator, lenses,
-and follow-ups get only `read`, `grep`, `find`, and coordinator panel/submission
-tools—no Bash, write/edit, or other command tools. Executing lenses use focused
-tests/reproductions rather than a full build or full test suite and record exact
-commands and results. One orchestrator sets up worktrees, reviews findings, and
-may run relevant tests as ordinary background Bash; see
-[review-orchestrator.md](review-orchestrator.md).
+It warns that repository code may run with normal network, user caches,
+toolchains, and environment access, and that dependency installation requires
+explicit consent. **Run code and install dependencies** grants review-scoped
+consent. **Run code for this change** does not. Trusted local or same-repository
+execution is implied without a prompt, so it grants installation consent only
+when `--allow-install` was supplied; the command deliberately adds no second
+prompt for this implied-trust case.
+
+With consent, the review worker supplies a scoped approval fact to the ordinary
+classifier: dependency installation from that reviewer's assigned worktree and
+its ordinary cache/toolchain effects are already user-approved. The classifier
+must identify the semantic operation and its scope; there is no command-name or
+package-manager matching. Whenever a classifier verdict relies on consent,
+including in auto mode, a deterministic backstop also requires a single shell
+command without directory changes, substitutions, redirections, leading
+environment assignments, or explicit paths outside the reviewer's worktree.
+Consent-backed calls that fail this check retain the ordinary prompt or
+headless block. Safe verdicts that do not rely on consent keep the ordinary
+mode behavior. Deny rules, hard blocks, independent risks, and out-of-scope
+effects still apply. Without consent, classification, prompts, and
+fail-closed headless behavior are unchanged. Static reviews never carry consent.
+Orchestrator, lens, and follow-up prompts state `dependency installation:
+allowed` or `dependency installation: not allowed`. An explicitly chosen yolo
+mode counts as installation consent for an executing review without
+`--allow-install` or the interactive install choice, because it already
+bypasses install approval. Auto/default modes still require one of those
+choices, and static reviews never carry consent.
+
+Static orchestrator, lenses, and follow-ups get only `read`, `grep`, `find`, and
+coordinator panel/submission tools—no Bash, write/edit, or other command tools.
+Executing lenses use focused tests/reproductions rather than a full build or
+full test suite and record exact commands and results. One orchestrator sets up
+worktrees, reviews findings, and may run relevant tests as ordinary background
+Bash. Its asynchronous follow-ups share the lens slot budget and return through
+`wait_for_results`; see [review-orchestrator.md](review-orchestrator.md).
+
+Static prompts state that execution is unavailable by design rather than being
+an environment gap. Lenses, follow-ups, and the orchestrator therefore report no
+gap merely because shell/Git commands, tests, or reproductions are unavailable;
+they report failures of available static read, grep, or find work, including
+unreadable files. The final summary separately states once that no
+code was run and that per-lens execution gaps are not expected. Submitted gaps
+are preserved normally, without free-text filtering.
+
+All static and executing roles also receive `review-context/diff.patch` for the
+same pinned base/head comparison, with its byte size and line count. This is
+normally a full `git diff --function-context` artifact, including
+removed/replaced lines and Git's binary-file reports. If only that expanded
+form exceeds the Git output cap, a complete default-context patch is used and
+the reduced-context limitation is recorded. Prompts direct agents to read
+large patches in `offset`/`limit` slices. Fresh local and manifest targets both
+write the patch before agents start, and wrap-up attempts to regenerate it from
+durable pinned identities without blocking recovery when that is impossible.
 
 Fresh local runs write `state/trust.json` with the execution decision, basis,
-project/provenance classification, invocation kind, and pinned identity. It
-contains no author profile or tokens.
+project/provenance classification, invocation kind, pinned identity, and
+`installAllowed`. It contains no author profile or tokens.
 
 ### Plain headless versus manifest runs
 
-Plain headless `/review` without a manifest cannot prompt and is static by
-default. The process-level `--trust-change` flag explicitly enables ordinary
-execution for that one resolved target:
+Plain headless `/review` without a manifest cannot prompt, so it applies the
+same implied-trust rules as interactive execution and fails safe where
+interactive would ask. A trusted local target (or a future trusted
+same-repository provider target) executes directly:
+
+```sh
+kimchi -p --review '/review working-tree --lens spec'
+```
+
+An untrusted project or fork/unknown provider provenance remains static unless
+the process-level `--trust-change` flag explicitly enables ordinary execution
+for that one resolved target:
 
 ```sh
 kimchi -p --review --trust-change '/review working-tree --lens spec'
 ```
 
-The flag does not assert a sandbox, change worker permissions, disable rules,
-or override Plan. An operation that needs an unavailable default-mode approval
-remains blocked.
+The flag does not assert a sandbox, disable permissions or rules, or override an
+explicit Plan. With no explicit permission mode, the review-scoped auto/default
+selection and notice described above apply. An operation that needs an
+unavailable approval remains blocked.
+
+Execution consent does not implicitly include installation consent, even for a
+trusted target. Add `--allow-install` to grant it for that executing review:
+
+```sh
+kimchi -p --review --allow-install '/review working-tree --lens spec'
+```
+
+On a static decision the install flag has no effect and produces a one-line
+notice. No additional prompt is introduced for implied trust. Like
+`--trust-change`, this is a process-level option: if an interactive process runs
+multiple `/review` commands, the flag applies to each of them. These parsed flags
+are not written to session logs or replayed by resuming in a new process;
+interactively selected install consent still belongs only to its one review.
 
 A `review-manifest/v1` run is different: its caller supplies the outer execution
 boundary and owns change trust. It executes with ordinary subagent tools and no
 Kimchi change-trust prompt or project gate. The schema has no execution/trust
 fields and is unchanged. Standard headless permissions still apply, and Plan
-still selects static review.
+still selects static review. Manifest runs do not add a review-scoped mode
+override or `--allow-install` approval channel; their ordinary permission
+behavior is unchanged.
 
 ## Run directories, cancellation, and Plan
 
@@ -151,9 +237,12 @@ or trust extras:
 Missing/additional fields, wrong types/schema, invalid deadlines, and
 subdirectory checkout paths are rejected. Kimchi canonicalizes the checkout,
 resolves both commit IDs, and verifies `base_sha` is its merge base of
-`head_sha`. The anchor map must identify the same comparison to be used as
-provider evidence; otherwise the normalized target uses local anchors and
-records the standard limitation.
+`head_sha`. Before reading provider anchors or writing `diff.patch`, Kimchi
+also validates `context_dir` with the shared directory-safety rules, rejects a
+symlink leaf or non-directory, and uses the checked canonical path. The anchor
+map must identify the same comparison to be used as provider evidence;
+otherwise the normalized target uses local anchors and records the standard
+limitation.
 
 ## Print JSON invocation
 
