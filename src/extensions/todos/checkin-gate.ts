@@ -90,10 +90,14 @@ interface SessionGateState {
 	 * consumed by that call's tool_result so its reminder is delivered once. */
 	deferredToolCalls: Set<string>
 	/** Whether this pending-check opening already used its one deferral.
-	 *  Set by deferCheckinForToolCall; cleared when the pending set empties
-	 *  (reconcile/drop/new opening) or when turn_end reclaims an undelivered
-	 *  marker. Never read while pendingByScope is non-empty except by the
-	 *  admission gate itself. */
+	 *  Transition table:
+	 *  - set: deferCheckinForToolCall (admission gate, pending non-empty)
+	 *  - cleared: reconcileCheckinScope (last scope closes),
+	 *    dropIrrelevantPending (last relevant scope drops),
+	 *    markCheckinPending (0->N opening), and clearCheckinDeferrals
+	 *    (turn_end reclaims an undelivered marker).
+	 *  One deferral per opening is deliberate; unlike the staleness budget it
+	 *  does not reset when a newer input revision updates the same check. */
 	deferralUsed: boolean
 	/** One-line descriptions of work calls blocked while checks were
 	 *  pending, drained into the re-issue reminder when the gate closes
