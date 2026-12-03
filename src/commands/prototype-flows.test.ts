@@ -66,7 +66,7 @@ describe("prototype flow scenarios", () => {
 		// The prototype runs from a folder that is not a git repo with an origin, so no repo is cloned.
 		expect(outcome).toMatchObject({
 			kind: "remote",
-			workspace: { workspaceName: "billing-webhooks", templateName: "team-backend", startsInHome: true },
+			workspace: { workspaceName: "billing-webhooks", templateName: "team-backend", emptyFolder: "repo" },
 		})
 	})
 

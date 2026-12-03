@@ -4,6 +4,8 @@ import { repoBasename } from "../extensions/teleport/provisioning/paths.js"
 import {
 	branchFromLabel,
 	branchLabel,
+	emptyFolderLabel,
+	emptyFolderMessage,
 	homeFolderMessage,
 	planRemoteFolder,
 	WORKSPACE_HOME_FOLDER,
@@ -14,8 +16,10 @@ export type CheckoutMode = "main" | "worktree"
 
 /** What the session starts in, decided once from the folder and the start-folder setting. */
 export interface RemoteStart {
+	/** Not a git folder: the session starts in an empty folder named after the local one. */
+	emptyFolder?: string
 	startsInHome?: boolean
-	homeReason?: "not-git" | "no-origin" | "setting"
+	homeReason?: "no-origin" | "setting"
 	branch?: string
 	repoFolder?: string
 	worktree?: boolean
@@ -38,10 +42,8 @@ const NEW_WORKTREE = "Create a worktree for this branch"
  * One line explaining a home-folder start, for the session's announcement. A session shows one status line
  * at a time (a second one replaces the first), so the reason has to be part of the announcement itself.
  */
-export function homeFolderReason(reason: "not-git" | "no-origin" | "setting" | undefined): string {
+export function homeFolderReason(reason: "no-origin" | "setting" | undefined): string {
 	switch (reason) {
-		case "not-git":
-			return "This isn't a git folder, so nothing is copied from your computer."
 		case "no-origin":
 			return "This git folder has no remote (origin), so nothing is copied from your computer."
 		case "setting":
@@ -49,6 +51,11 @@ export function homeFolderReason(reason: "not-git" | "no-origin" | "setting" | u
 		default:
 			return "Nothing is copied from your computer."
 	}
+}
+
+/** One line explaining an empty-folder start, for the session's announcement (same one-line rule). */
+export function emptyFolderReason(): string {
+	return "This isn't a git folder, so nothing is copied from your computer."
 }
 
 /**
@@ -62,8 +69,10 @@ export function worktreeFolder(repoFolder: string, branch: string): string {
 		.replace(/^-+|-+$/g, "")}`
 }
 
-/** What the header shows as the session's folder: the home folder, or the project folder under it. */
+/** What the header shows as the session's folder: the home folder, the empty folder a non-git
+ * folder starts in, or the project folder under it. */
 export function startFolderLabel(start: RemoteStart): string {
+	if (start.emptyFolder) return emptyFolderLabel(start.emptyFolder)
 	if (start.startsInHome || !start.repoFolder) return WORKSPACE_HOME_FOLDER
 	const folder = start.worktree && start.branch ? worktreeFolder(start.repoFolder, start.branch) : start.repoFolder
 	return `${WORKSPACE_HOME_FOLDER}/${folder}`
@@ -73,7 +82,8 @@ export function startFolderLabel(start: RemoteStart): string {
  * The rule, in one place, for every way into a Remote session:
  * - "home" start-folder setting: the workspace's home folder, no questions.
  * - git folder with an origin: clone that repo, ask the branch, then worktree or main checkout.
- * - anything else (not git, or git without an origin): nothing is copied; say so; start in the home folder.
+ * - not a git folder: nothing is copied; say so; start in an empty folder named after the local folder.
+ * - git folder without an origin: nothing is copied; say so; start in the home folder.
  * Returns undefined when the user backs out of a question, so nothing starts.
  */
 export async function decideRemoteStart(cwd: string, ask: RemoteStartQuestions): Promise<RemoteStart | undefined> {
@@ -83,8 +93,12 @@ export async function decideRemoteStart(cwd: string, ask: RemoteStartQuestions):
 	}
 
 	const plan = planRemoteFolder(cwd)
+	if (plan.kind === "empty") {
+		ask.say(emptyFolderMessage(plan.folder), "Starting in an empty folder")
+		return { emptyFolder: plan.folder }
+	}
 	if (plan.kind === "home") {
-		ask.say(homeFolderMessage(plan.reason), "Starting in the workspace's home folder")
+		ask.say(homeFolderMessage(), "Starting in the workspace's home folder")
 		return { startsInHome: true, homeReason: plan.reason }
 	}
 

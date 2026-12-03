@@ -11,9 +11,9 @@ export const REMOTE_TITLE_ICON = "\u2601\uFE0F"
  * Local: upstream's own title, `kimchi - <session name> - <folder>` (just the folder without a name).
  *
  * Remote: `kimchi - ☁️ Remote - <branch> - <directory>`, with the session name after Remote when there is one.
- * The directory is where the session runs on the workspace (`~/shop`, `~/shop-feature`, or `~`), not the local
- * folder, and the branch is left out when no repository was cloned. Rebuilt here so the title can change
- * without waiting for upstream to repaint.
+ * The directory is where the session runs on the workspace (`~/shop`, `~/shop-feature`, `~`, or the empty
+ * `~/sandbox/kimchi-studio/<folder>` of a start from a non-git folder), not the local folder, and the branch
+ * is left out when no repository was cloned. Rebuilt here so the title can change without waiting for upstream to repaint.
  */
 export function buildWindowTitle(sessionName: string | undefined, cwd: string): string {
 	const remote = readRemoteWorkspacePresentation()

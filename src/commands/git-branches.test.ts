@@ -1,13 +1,14 @@
 import { execFileSync } from "node:child_process"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { stubFolder } from "../extensions/__mocks__/folder.js"
 import { displayBranch } from "../extensions/remote-workspace-prototype-context.js"
 import {
 	branchFromLabel,
 	branchLabel,
+	emptyFolderMessage,
 	homeFolderMessage,
 	listLocalBranches,
 	planRemoteFolder,
@@ -101,10 +102,10 @@ describe("local branches seen in the folder", () => {
 			})
 		})
 
-		it("starts in the workspace home when the folder is not a git folder", () => {
+		it("starts in an empty folder named after it when the folder is not a git folder", () => {
 			const dir = mkdtempSync(join(tmpdir(), "plain-"))
 			dirs.push(dir)
-			expect(planRemoteFolder(dir)).toEqual({ kind: "home", reason: "not-git" })
+			expect(planRemoteFolder(dir)).toEqual({ kind: "empty", folder: basename(dir) })
 		})
 
 		it("starts in the workspace home when it is a git repo without an origin", () => {
@@ -115,13 +116,13 @@ describe("local branches seen in the folder", () => {
 			let restore = () => {}
 			afterEach(() => restore())
 
-			it("not-git: starts in the home folder even inside a real git repo with an origin", () => {
+			it("not-git: starts in an empty folder even inside a real git repo with an origin", () => {
 				const dir = repo()
 				execFileSync("git", ["-C", dir, "remote", "add", "origin", "https://github.com/acme/shop.git"], {
 					stdio: "ignore",
 				})
 				restore = stubFolder("not-git")
-				expect(planRemoteFolder(dir)).toEqual({ kind: "home", reason: "not-git" })
+				expect(planRemoteFolder(dir)).toEqual({ kind: "empty", folder: basename(dir) })
 			})
 
 			it("git: offers a repo even in a plain folder, using sample branches since it has none", () => {
@@ -144,13 +145,17 @@ describe("local branches seen in the folder", () => {
 		})
 
 		it("says plainly why, that nothing is copied, and where the session starts", () => {
-			const notGit = homeFolderMessage("not-git")
-			expect(notGit).toContain("isn't a git folder")
-			expect(notGit).toContain("Nothing from your computer is copied")
-			expect(notGit).toContain(`home folder (${WORKSPACE_HOME_FOLDER})`)
-			const noOrigin = homeFolderMessage("no-origin")
+			const noOrigin = homeFolderMessage()
 			expect(noOrigin).toContain("no remote (origin)")
 			expect(noOrigin).toContain("Nothing from your computer is copied")
+			expect(noOrigin).toContain(`home folder (${WORKSPACE_HOME_FOLDER})`)
+		})
+
+		it("the not-a-git-folder message names the empty folder after the local one", () => {
+			const message = emptyFolderMessage("notes")
+			expect(message).toContain("isn't a git folder")
+			expect(message).toContain("Nothing from your computer is copied")
+			expect(message).toContain("empty folder (~/sandbox/kimchi-studio/notes)")
 		})
 	})
 })

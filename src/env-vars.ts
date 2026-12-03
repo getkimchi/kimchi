@@ -165,6 +165,11 @@ export const IGNORED_ENV_VARS: string[] = [
 	"KIMCHI_WEB_APP_URL",
 	// sentinel set by the container orchestrator, not by users
 	"KIMCHI_SANDBOX",
+	// remote-workspace UX prototype: mock-account/folder/prefs plumbing for the demo host and flows
+	"KIMCHI_REMOTE_PROTOTYPE_PREFS",
+	"KIMCHI_REMOTE_PROTOTYPE_ACCOUNT",
+	"KIMCHI_REMOTE_PROTOTYPE_FOLDER",
+	"KIMCHI_REMOTE_PROTOTYPE_STARTFOLDER",
 	// debugging (set by kimchi itself when prompt debugging starts)
 	"KIMCHI_DEBUG_PROMPTS",
 	// internal binary / install plumbing

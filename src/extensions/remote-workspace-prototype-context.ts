@@ -4,10 +4,12 @@ export interface RemoteWorkspacePresentation {
 	templateName: string
 	/** Branch of the cloned repository the session starts on. Only set when a repo is cloned. */
 	branch?: string
+	/** Not a git folder: the session starts in an empty folder named after the local one. */
+	emptyFolder?: string
 	/** True when the session starts in the workspace's home folder (nothing cloned or copied). */
 	startsInHome?: boolean
 	/** Why it starts in the home folder, so the announcement can explain it in the one status line it gets. */
-	homeReason?: "not-git" | "no-origin" | "setting"
+	homeReason?: "no-origin" | "setting"
 	/** The cloned project's folder name on the workspace, e.g. "shop". Set when a repo is cloned. */
 	repoFolder?: string
 	/** A git worktree was created for the branch, instead of using the main checkout. */

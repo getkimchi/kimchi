@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { stubFolder, stubStartFolder } from "../extensions/__mocks__/folder.js"
 import {
 	decideRemoteStart,
+	emptyFolderReason,
 	HOME_MODE_MESSAGE,
 	homeFolderReason,
 	type RemoteStartQuestions,
@@ -41,14 +42,18 @@ describe("what a Remote session starts in", () => {
 		return { questions: { say, pick } satisfies RemoteStartQuestions, say, pick }
 	}
 
-	describe("the reason a session starts in the home folder", () => {
-		it("explains each case in one line, saying nothing is copied", () => {
-			expect(homeFolderReason("not-git")).toContain("isn't a git folder")
+	describe("the reason a session starts where it does", () => {
+		it("explains each home-folder case in one line, saying nothing is copied", () => {
 			expect(homeFolderReason("no-origin")).toContain("no remote (origin)")
 			expect(homeFolderReason("setting")).toContain("set to start in the home folder")
-			for (const reason of ["not-git", "no-origin", "setting", undefined] as const) {
+			for (const reason of ["no-origin", "setting", undefined] as const) {
 				expect(homeFolderReason(reason).toLowerCase()).toContain("nothing is copied")
 			}
+		})
+
+		it("the empty-folder start has its own one-line reason", () => {
+			expect(emptyFolderReason()).toContain("isn't a git folder")
+			expect(emptyFolderReason().toLowerCase()).toContain("nothing is copied")
 		})
 	})
 
@@ -63,9 +68,10 @@ describe("what a Remote session starts in", () => {
 			expect(startFolderLabel({ repoFolder: "shop", branch: "master", worktree: true })).toBe("~/shop-main")
 		})
 
-		it("labels the home, main-checkout and worktree starts", () => {
+		it("labels the home, empty, main-checkout and worktree starts", () => {
 			expect(startFolderLabel({ startsInHome: true })).toBe("~")
 			expect(startFolderLabel({})).toBe("~")
+			expect(startFolderLabel({ emptyFolder: "notes" })).toBe("~/sandbox/kimchi-studio/notes")
 			expect(startFolderLabel({ repoFolder: "shop", branch: "main" })).toBe("~/shop")
 			expect(startFolderLabel({ repoFolder: "shop", branch: "feature/checkout", worktree: true })).toBe(
 				"~/shop-feature-checkout",
@@ -93,17 +99,20 @@ describe("what a Remote session starts in", () => {
 		})
 	})
 
-	describe("anything else starts in the workspace home with a clear message", () => {
-		it("not a git folder", async () => {
+	describe("a folder with nothing to clone", () => {
+		it("not a git folder: starts in an empty folder named after it, with a clear message", async () => {
 			const dir = mkdtempSync(join(tmpdir(), "plain-"))
 			dirs.push(dir)
 			const { questions, say, pick } = ask()
-			expect(await decideRemoteStart(dir, questions)).toEqual({ startsInHome: true, homeReason: "not-git" })
+			expect(await decideRemoteStart(dir, questions)).toEqual({ emptyFolder: basename(dir) })
 			expect(pick).not.toHaveBeenCalled()
-			expect(say).toHaveBeenCalledWith(expect.stringContaining("isn't a git folder"), expect.any(String))
+			expect(say).toHaveBeenCalledWith(
+				expect.stringContaining(`empty folder (~/sandbox/kimchi-studio/${basename(dir)})`),
+				"Starting in an empty folder",
+			)
 		})
 
-		it("git folder without an origin", async () => {
+		it("git folder without an origin: starts in the home folder", async () => {
 			const { questions, say } = ask()
 			expect(await decideRemoteStart(repo(false), questions)).toEqual({ startsInHome: true, homeReason: "no-origin" })
 			expect(say).toHaveBeenCalledWith(expect.stringContaining("no remote (origin)"), expect.any(String))

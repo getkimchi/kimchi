@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { note } from "@clack/prompts"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { stubStartFolder } from "../extensions/__mocks__/folder.js"
@@ -51,12 +51,11 @@ describe("start a remote session", () => {
 	asAccount("many", () => {
 		it("lets the user choose an existing workspace instead of creating a new one", async () => {
 			await runStartRemoteWorkspacePrototype("/repo/project", { chooseWorkspace: async () => 1 })
-			// "/repo/project" does not exist, so there is no repo to clone: the session starts in the workspace home.
+			// "/repo/project" does not exist, so there is no repo to clone: the session starts in an empty folder.
 			expect(readRemoteWorkspacePresentation()).toEqual({
 				workspaceName: "billing-webhooks",
 				templateName: "team-backend",
-				startsInHome: true,
-				homeReason: "not-git",
+				emptyFolder: "project",
 			})
 		})
 
@@ -180,20 +179,24 @@ describe("start a remote session", () => {
 			}
 		})
 
-		it("not a git folder: no questions, a clear message, and the session starts in the workspace home", async () => {
+		it("not a git folder: no questions, a clear message, and the session starts in an empty folder", async () => {
 			const { chooseStartOption } = answers()
-			await runStartRemoteWorkspacePrototype(folder("plain"), { chooseWorkspace: async () => 0, chooseStartOption })
+			const dir = folder("plain")
+			await runStartRemoteWorkspacePrototype(dir, { chooseWorkspace: async () => 0, chooseStartOption })
 			expect(chooseStartOption).not.toHaveBeenCalled()
-			expect(readRemoteWorkspacePresentation()).toMatchObject({ startsInHome: true })
+			expect(readRemoteWorkspacePresentation()).toMatchObject({ emptyFolder: basename(dir) })
 			expect(readRemoteWorkspacePresentation()).not.toHaveProperty("branch")
 			expect(vi.mocked(note)).toHaveBeenCalledWith(
 				expect.stringContaining("isn't a git folder"),
-				"Starting in the workspace's home folder",
+				"Starting in an empty folder",
 			)
-			expect(vi.mocked(note)).toHaveBeenCalledWith(expect.stringContaining("home folder (~)"), expect.any(String))
+			expect(vi.mocked(note)).toHaveBeenCalledWith(
+				expect.stringContaining(`empty folder (~/sandbox/kimchi-studio/${basename(dir)})`),
+				expect.any(String),
+			)
 		})
 
-		it("git without an origin: treated the same, and the message says it has no remote", async () => {
+		it("git without an origin: starts in the home folder, and the message says it has no remote", async () => {
 			const { chooseStartOption } = answers()
 			await runStartRemoteWorkspacePrototype(folder("repo-no-origin"), {
 				chooseWorkspace: async () => 0,

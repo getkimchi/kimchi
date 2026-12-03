@@ -2,7 +2,12 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@e
 import { Key, matchesKey } from "@earendil-works/pi-tui"
 import open from "open"
 import { NO_WORKSPACE_MESSAGE, newWorkspaceConsoleUrl } from "../commands/new-workspace.js"
-import { decideRemoteStart, homeFolderReason, startFolderLabel } from "../commands/remote-start-decision.js"
+import {
+	decideRemoteStart,
+	emptyFolderReason,
+	homeFolderReason,
+	startFolderLabel,
+} from "../commands/remote-start-decision.js"
 import { existingWorkspaces, soleWorkspace } from "../commands/start-remote-workspace.js"
 import { IS_ACP_MODE } from "../modes/acp/state.js"
 import { remoteWindowTitle } from "./remote-window-title.js"
@@ -108,6 +113,10 @@ export function describeRemoteStart(target: RemoteWorkspacePresentation): string
 	const folder = startFolderLabel(target)
 	const prototype = "(Prototype: no VM was created.)"
 	const head = `Remote Workspace session started in ${target.workspaceName}`
+	if (target.emptyFolder) {
+		// The reason ends in a full stop already, so it follows the folder directly.
+		return `${head} in an empty folder (${folder}). ${emptyFolderReason()} ${prototype}`
+	}
 	if (target.startsInHome) {
 		// The reason ends in a full stop already, so it follows the folder directly.
 		return `${head} in its home folder (${folder}). ${homeFolderReason(target.homeReason)} ${prototype}`
