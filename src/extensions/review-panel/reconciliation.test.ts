@@ -251,6 +251,31 @@ describe("review panel reconciliation and fallback", () => {
 		return ReviewPanelStateStore.create(state, stateOutputDir)
 	}
 
+	it("uses Review not completed in summary only when no reviewer finished without findings", async () => {
+		const store = await makeStore([])
+		await store.update((state) => {
+			for (const lens of state.lenses) lens.status = "failed"
+		})
+		const result = await finalizeReviewPanel({ store, outputDir, contextDir, hasVerifier: false })
+		expect(result.summary.coverage?.submitted_lenses).toBe(0)
+		expect(result.summary.body.startsWith("Verdict: Review not completed\n")).toBe(true)
+		expect(result.summary.body).not.toContain("Verdict: No issues found")
+
+		const findingsOutput = join(sandbox, "zero-submitted-with-findings-output")
+		const withFindings = await makeStore([candidate("spec", 1)], findingsOutput)
+		await withFindings.update((state) => {
+			for (const lens of state.lenses) lens.status = "failed"
+		})
+		const findingResult = await finalizeReviewPanel({
+			store: withFindings,
+			outputDir: findingsOutput,
+			contextDir,
+			hasVerifier: false,
+		})
+		expect(findingResult.summary.coverage?.submitted_lenses).toBe(0)
+		expect(findingResult.summary.body.startsWith("Verdict: Issues worth fixing found\n")).toBe(true)
+	})
+
 	it("redacts exact paths only in outward artifacts and preserves raw candidate state", async () => {
 		const checkout = "/fixture/agents/checkout"
 		const scratch = "/fixture/agents/scratch"

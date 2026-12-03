@@ -32,6 +32,21 @@ describe("computeReviewVerdict", () => {
 		})
 	})
 
+	it("uses Review not completed only when no reviewer finished and no findings remain", () => {
+		const coverage = { status: "partial" as const, unfinished_lenses: ["spec"], submitted_lenses: 0 }
+		expect(computeReviewVerdict({ findings: [], coverage })).toEqual({
+			kind: "not-completed",
+			text: "Review not completed",
+		})
+		expect(computeReviewVerdict({ findings: [{ priority: "P2" }], coverage })).toEqual({
+			kind: "worth-fixing",
+			text: "Issues worth fixing found",
+		})
+		expect(
+			computeReviewVerdict({ findings: [], coverage: { ...coverage, status: "complete", unfinished_lenses: [] } }),
+		).toEqual({ kind: "none", text: "No issues found" })
+	})
+
 	it("treats explicitly change-attributed relevant-test failure as blocking", () => {
 		expect(
 			computeReviewVerdict({

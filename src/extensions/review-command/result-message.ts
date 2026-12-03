@@ -287,6 +287,7 @@ function resultVerdict(details: ReviewResultDetails, summary: ReviewSummaryPrese
 		suiteOutcome: details.suiteOutcome ?? summarySuiteOutcome(summary),
 		staticReview: details.staticReview,
 		unresolvedEnvironmentGapCount: unresolved,
+		coverage: details.coverage,
 	})
 }
 
@@ -537,12 +538,19 @@ function renderResultText(
 	const summary = presentReviewSummary(details.reviewSummary)
 	const verdict = resultVerdict(details, summary)
 	const verdictTone =
-		verdict.kind === "blocking" ? "error" : verdict.kind === "none" && complete ? "success" : "warning"
+		verdict.kind === "blocking" || verdict.kind === "not-completed"
+			? "error"
+			: verdict.kind === "none" && complete
+				? "success"
+				: "warning"
+	const statusTone = complete ? "success" : details.coverage.submitted_lenses === 0 ? "error" : "warning"
 	const headlineStyle = (text: string) => {
-		const style = (part: string) => bold(theme?.fg(verdictTone, part) ?? part)
+		const style = (part: string, tone: "success" | "warning" | "error") => bold(theme?.fg(tone, part) ?? part)
 		const count = findingLabel(details)
 		const start = text.lastIndexOf(count)
-		return start < 0 ? style(text) : `${style(text.slice(0, start))}${style(count)}`
+		return start < 0
+			? style(text, statusTone)
+			: `${style(text.slice(0, start), statusTone)}${style(count, verdictTone)}`
 	}
 	const labelWidth = 10
 	const pushLabelled = (

@@ -162,7 +162,8 @@ describe("review result colour semantics", () => {
 			headline: "✔ Review done · no findings",
 			verdict: "No issues found",
 			checks: "Relevant tests ran",
-			headlineTone: "success",
+			statusTone: "success",
+			verdictTone: "success",
 			checksTone: "success",
 		},
 		{
@@ -174,7 +175,8 @@ describe("review result colour semantics", () => {
 			headline: "✔ Review done · 1 finding",
 			verdict: "Issues worth fixing found",
 			checks: "Relevant tests ran",
-			headlineTone: "warning",
+			statusTone: "success",
+			verdictTone: "warning",
 			checksTone: "success",
 		},
 		{
@@ -186,7 +188,8 @@ describe("review result colour semantics", () => {
 			headline: "✔ Review done · 1 finding",
 			verdict: "Only minor issues found",
 			checks: "Relevant tests ran",
-			headlineTone: "warning",
+			statusTone: "success",
+			verdictTone: "warning",
 			checksTone: "success",
 		},
 		{
@@ -198,7 +201,8 @@ describe("review result colour semantics", () => {
 			headline: "✔ Review done · 1 finding",
 			verdict: "Blocking issues found",
 			checks: "Relevant tests ran",
-			headlineTone: "error",
+			statusTone: "success",
+			verdictTone: "error",
 			checksTone: "success",
 		},
 		{
@@ -209,7 +213,8 @@ describe("review result colour semantics", () => {
 			headline: "✔ Review done · no findings",
 			verdict: "Blocking issues found",
 			checks: "Relevant tests ran",
-			headlineTone: "error",
+			statusTone: "success",
+			verdictTone: "error",
 			checksTone: "error",
 		},
 		{
@@ -220,7 +225,8 @@ describe("review result colour semantics", () => {
 			headline: "✔ Review done · no findings",
 			verdict: "Blocking issues found",
 			checks: "Some relevant tests didn't run: Some focused checks failed.",
-			headlineTone: "error",
+			statusTone: "success",
+			verdictTone: "error",
 			checksTone: "error",
 		},
 		{
@@ -232,7 +238,22 @@ describe("review result colour semantics", () => {
 			headline: "▲ 1 of 2 reviewers finished · no findings",
 			verdict: "No issues found",
 			checks: "Relevant tests ran",
-			headlineTone: "warning",
+			statusTone: "warning",
+			verdictTone: "warning",
+			checksTone: "success",
+		},
+		{
+			name: "partial with a blocking finding",
+			source: details({
+				coverage: { ...completeCoverage, status: "partial", submitted_lenses: 1, unfinished_lenses: ["spec"] },
+				findings: [finding("src/p1.ts", 1, "P1")],
+				suiteOutcome: { status: "full", note: "Passed." },
+			}),
+			headline: "▲ 1 of 2 reviewers finished · 1 finding",
+			verdict: "Blocking issues found",
+			checks: "Relevant tests ran",
+			statusTone: "warning",
+			verdictTone: "error",
 			checksTone: "success",
 		},
 		{
@@ -242,9 +263,10 @@ describe("review result colour semantics", () => {
 				suiteOutcome: { status: "not_run", note: "No command ran." },
 			}),
 			headline: "✖ Review could not be completed · no findings",
-			verdict: "No issues found",
+			verdict: "Review not completed",
 			checks: "Relevant tests didn't run: No command ran.",
-			headlineTone: "warning",
+			statusTone: "error",
+			verdictTone: "error",
 			checksTone: "warning",
 		},
 		{
@@ -256,7 +278,8 @@ describe("review result colour semantics", () => {
 			headline: "✔ Review done · no findings",
 			verdict: "No issues found",
 			checks: "Relevant tests ran",
-			headlineTone: "warning",
+			statusTone: "warning",
+			verdictTone: "warning",
 			checksTone: "success",
 		},
 		{
@@ -268,7 +291,8 @@ describe("review result colour semantics", () => {
 			headline: "✔ Review done · no findings",
 			verdict: "No issues found",
 			checks: "Relevant tests ran",
-			headlineTone: "warning",
+			statusTone: "warning",
+			verdictTone: "warning",
 			checksTone: "success",
 		},
 		{
@@ -277,19 +301,20 @@ describe("review result colour semantics", () => {
 			headline: "✔ Review done · no findings",
 			verdict: "No issues found",
 			checks: "Code not run (static review)",
-			headlineTone: "success",
+			statusTone: "success",
+			verdictTone: "success",
 			checksTone: "muted",
 		},
 	] as const
 
-	it.each(cases)("$name", ({ source, headline, verdict, checks, headlineTone, checksTone }) => {
+	it.each(cases)("$name", ({ source, headline, verdict, checks, statusTone, verdictTone, checksTone }) => {
 		const output = renderReviewResultLines(source, testTheme, 160, false).join("\n")
 		const count = headline.endsWith("no findings") ? "no findings" : "1 finding"
 		const countStart = headline.lastIndexOf(count)
 		expect(countStart).toBeGreaterThan(0)
-		expect(output).toContain(testTheme.bold(testTheme.fg(headlineTone, headline.slice(0, countStart))))
-		expect(output).toContain(testTheme.bold(testTheme.fg(headlineTone, count)))
-		expect(output).toContain(testTheme.fg(headlineTone, verdict))
+		expect(output).toContain(testTheme.bold(testTheme.fg(statusTone, headline.slice(0, countStart))))
+		expect(output).toContain(testTheme.bold(testTheme.fg(verdictTone, count)))
+		expect(output).toContain(testTheme.fg(verdictTone, verdict))
 		expect(output).toContain(testTheme.fg(checksTone, checks))
 	})
 
@@ -464,6 +489,13 @@ describe("review Markdown structure", () => {
 		})
 		const markdown = buildReviewResultMarkdown(failed, false)
 		expect(markdown).toContain("## ✖ Review could not be completed · no findings")
+		expect(markdown).toContain("**Verdict:** Review not completed")
+		expect(markdown).not.toContain("**Verdict:** No issues found")
+		const failedWithFinding = details({
+			coverage: failed.coverage,
+			findings: [finding("src/p3.ts", 3, "P3")],
+		})
+		expect(buildReviewResultMarkdown(failedWithFinding, false)).toContain("**Verdict:** Only minor issues found")
 		expect(markdown).toContain(
 			"**Checks:** Relevant tests didn't run: No focused checks were selected · 0 of 2 reviewers finished; some areas may not have been checked.",
 		)

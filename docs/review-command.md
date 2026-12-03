@@ -256,20 +256,25 @@ count, refs, and available short pinned head SHA. Refs wrap onto a separate
 indented line at narrow widths, never dropping the count, and use the normal
 text colour in both layouts; only the separate separator dot is dim. The
 running scope header likewise renders the target, base, and short SHA in
-normal-colour bold text. The headline, its
-finding count, and Verdict share a completion-aware theme tone: success green
-only for a completed no-issues review, warning yellow for worth-fixing/minor
-verdicts and any incomplete review (including time limits or failed/unfinished
-reviewers), and error red for blocking findings or change-related relevant-test
-failure. The existing complete/partial/error glyphs and all plain text remain
+normal-colour bold text. The headline status prefix is independent of the
+findings: fully completed reviews are success green, partial or otherwise
+incomplete reviews with submitted reviewers are warning yellow, and zero
+submitted reviewers are error red. The findings count and Verdict separately
+share their result tone: success green for no issues, warning yellow for
+worth-fixing/minor findings or incomplete no-finding results, and error red for
+blocking findings, change-related relevant-test failure, or an empty review
+with no submitted reviewers. The existing complete/partial/error glyphs remain
 unchanged. Findings are grouped
 under counted, severity-colored priority headings (`Critical`, `Blocking`,
 `Worth fixing`, or `Minor`). A deterministic Verdict is **Blocking issues
 found** for any P0/P1 or explicitly attributed scoped/change-related test
 failure, **Issues worth fixing found** for P2, **Only minor issues found** for
 P3/P4 only, and **No issues found** otherwise, with no verification qualifier.
-Notes marked pre-existing or not shown to be related do not prove a change
-failure. `full` means every scoped relevant command chosen completed, whether
+The only completion-wording exception is partial/unfinished coverage with zero
+submitted reviewers and no findings: Verdict is **Review not completed** there,
+including in Markdown and the summary body. If findings remain, their severity
+still determines Verdict. Notes marked pre-existing or not shown to be related
+do not prove a change failure. `full` means every scoped relevant command chosen completed, whether
 passed or failed; `partial` means some chosen checks could not complete due to
 timeout, missing tool, or environment. Deliberately not running the full
 repository suite is not partial by itself. The same shared helper writes optional

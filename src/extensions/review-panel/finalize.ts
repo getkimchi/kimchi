@@ -342,6 +342,7 @@ async function summaryBody(
 		suiteOutcome: orchestration?.suiteOutcome,
 		staticReview: orchestration?.execute === false,
 		unresolvedEnvironmentGapCount: environmentGaps.unresolved.length,
+		coverage,
 	})
 	if (!setup || !orchestration) {
 		return boundSummaryBody(replaceReviewPaths([`Verdict: ${verdict.text}`, base].join("\n"), presentationPaths))
