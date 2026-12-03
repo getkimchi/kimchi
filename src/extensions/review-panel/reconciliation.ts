@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises"
+import { join } from "node:path"
 import {
 	capReviewFindingPriority,
 	DEFAULT_WRITER_LIMIT,
@@ -92,6 +94,8 @@ function parseTriage(value: unknown, label: string, allowLegacy: boolean): Recon
 			"deliberate_evidence",
 			"safety_boundary",
 			"safety_boundary_harm",
+			"stated_scope",
+			"stated_scope_evidence",
 		],
 		label,
 	)
@@ -147,6 +151,42 @@ function parseTriage(value: unknown, label: string, allowLegacy: boolean): Recon
 			`${label}.safety_boundary_harm must name the concrete boundary and harm beyond the intended behavior; correct the submission and retry.`,
 		)
 	}
+	if (
+		raw.stated_scope !== undefined &&
+		raw.stated_scope !== "within" &&
+		raw.stated_scope !== "non_goal" &&
+		raw.stated_scope !== "known_limit" &&
+		raw.stated_scope !== "done_when"
+	) {
+		throw new Error(`${label}.stated_scope is unsupported.`)
+	}
+	const statedScopeEvidence =
+		raw.stated_scope_evidence === undefined
+			? ""
+			: optionalBoundedLine(
+					raw.stated_scope_evidence,
+					`${label}.stated_scope_evidence`,
+					RECONCILIATION_TRIAGE_LIMITS.statedScopeEvidenceCharacters,
+				)
+	if (raw.stated_scope_evidence !== undefined && raw.stated_scope === undefined) {
+		throw new Error(`${label}.stated_scope is required with stated_scope_evidence.`)
+	}
+	if (raw.stated_scope !== undefined && raw.stated_scope !== "within" && !statedScopeEvidence) {
+		throw new Error(`${label}.stated_scope_evidence is required for ${raw.stated_scope}.`)
+	}
+	if (
+		(raw.stated_scope === "non_goal" || raw.stated_scope === "known_limit") &&
+		!/^(?:pr\.md:\s*(?:Title|Description)|intent\.md:\s*\S)/.test(statedScopeEvidence)
+	) {
+		throw new Error(
+			`${label}.stated_scope_evidence must cite an actual pr.md Description or intent.md section, not inferred brief text.`,
+		)
+	}
+	if (raw.origin === "pre_existing" && raw.stated_scope !== undefined && raw.stated_scope !== "within") {
+		throw new Error(
+			`${label} cannot combine pre_existing origin with stated scope ${raw.stated_scope}; choose one classification.`,
+		)
+	}
 	return {
 		origin: raw.origin,
 		origin_evidence: boundedLine(
@@ -165,6 +205,9 @@ function parseTriage(value: unknown, label: string, allowLegacy: boolean): Recon
 		deliberate_evidence: deliberateEvidence,
 		safety_boundary: raw.safety_boundary === true,
 		safety_boundary_harm: safetyBoundaryHarm,
+		...(raw.stated_scope === undefined
+			? {}
+			: { stated_scope: raw.stated_scope, stated_scope_evidence: statedScopeEvidence }),
 	}
 }
 
@@ -196,6 +239,27 @@ function triagePresentation(finding: Pick<ResolvedReconciliationFinding, "priori
 	return { priority: capReviewFindingPriority(priority, type), type }
 }
 
+async function validateOutsideScopeEvidence(contextDir: string, evidence: string): Promise<void> {
+	const match = /^(pr\.md|intent\.md):\s*([^—\r\n]+?)\s+—\s+(.+)$/.exec(evidence)
+	if (!match) throw new Error("stated_scope_evidence must quote a named pr.md or intent.md section.")
+	const [, filename, rawSection, quote] = match
+	const section = rawSection.trim()
+	if (filename === "pr.md" && section !== "Description") {
+		throw new Error("pr.md scope evidence must cite its Description section.")
+	}
+	let source: string
+	try {
+		source = await readFile(join(contextDir, filename), "utf8")
+	} catch {
+		throw new Error(`${filename} scope evidence is unavailable; outside-scope demotion requires the actual source.`)
+	}
+	const sections = source.split(/(?:^|\r?\n)## /)
+	const sectionText = sections.find((value) => value.startsWith(`${section}\n`) || value.startsWith(`${section}\r\n`))
+	if (!sectionText?.includes(quote)) {
+		throw new Error(`stated_scope_evidence quote was not found in ${filename} section ${section}.`)
+	}
+}
+
 function triageExplanation(finding: ResolvedReconciliationFinding): string {
 	const triage = finding.triage
 	if (!triage) return finding.explanation
@@ -220,18 +284,34 @@ function compactSummaryNote(value: string): string {
 
 export interface ReconciliationSummaryTriage {
 	preExisting: ReconciliationPreExisting[]
+	outsideScope: ReconciliationPreExisting[]
 	edgeCases: string[]
 }
 
 /** Derive body-only public sections without extending review-summary/v1. */
 export function reconciliationSummaryTriage(semantic: SemanticReconciliation | undefined): ReconciliationSummaryTriage {
 	const preExisting = new Map<string, ReconciliationPreExisting>()
+	const outsideScope = new Map<string, ReconciliationPreExisting>()
 	const add = (item: ReconciliationPreExisting) => {
 		const key = JSON.stringify([item.title, item.path])
 		if (!preExisting.has(key)) preExisting.set(key, item)
 	}
 	for (const item of semantic?.pre_existing ?? []) add(item)
 	for (const finding of semantic?.findings ?? []) {
+		const scope = finding.triage?.stated_scope
+		if (scope === "non_goal" || scope === "known_limit") {
+			const key = JSON.stringify([finding.title, finding.path, finding.line])
+			if (!outsideScope.has(key)) {
+				outsideScope.set(key, {
+					title: finding.title,
+					path: `${finding.path ?? ""}:${finding.line ?? ""}`,
+					note: compactSummaryNote(
+						`${scope === "known_limit" ? "Known limit" : "Non-goal"}: ${finding.description ?? ""} Evidence: ${finding.triage?.stated_scope_evidence ?? ""}`,
+					),
+				})
+			}
+			continue
+		}
 		if (finding.triage?.origin !== "pre_existing" || finding.type === undefined) continue
 		const { priority } = triagePresentation({
 			priority: finding.priority,
@@ -248,6 +328,7 @@ export function reconciliationSummaryTriage(semantic: SemanticReconciliation | u
 	return {
 		// The optional input arrays are bounded; automatic entries retain every moved finding.
 		preExisting: [...preExisting.values()],
+		outsideScope: [...outsideScope.values()],
 		edgeCases: [...new Set(semantic?.edge_cases_considered ?? [])].slice(0, RECONCILIATION_TRIAGE_LIMITS.summaryItems),
 	}
 }
@@ -266,6 +347,9 @@ export function reconciliationSummaryTriageLines(
 	if (triage.preExisting.length > 0) {
 		parts.push("Pre-existing issues:")
 		for (const item of triage.preExisting) parts.push(`- ${item.title} — ${item.path} — ${item.note}`)
+	}
+	for (const item of triage.outsideScope) {
+		parts.push(`Outside stated scope: ${item.title} — ${item.path} — ${item.note}`)
 	}
 	if (triage.edgeCases.length > 0) parts.push(`Edge cases considered: ${triage.edgeCases.join("; ")}`)
 	return parts
@@ -560,6 +644,9 @@ export async function validateSemanticReconciliation(
 		}
 		const invalid = await validateReviewFindingInput(input, context)
 		if (invalid) throw new Error(`Finding ${id} failed field or anchor validation: ${invalid.message}`)
+		if (triage?.stated_scope === "non_goal" || triage?.stated_scope === "known_limit") {
+			await validateOutsideScopeEvidence(context.contextDir, triage.stated_scope_evidence ?? "")
+		}
 		if (!triage && TRIAGE_REQUIRED_PRIORITIES.has(input.priority) && !options.allowLegacyMissingTriage) {
 			throw new Error(
 				`Finding ${id} at ${input.priority} requires triage with origin, origin_evidence, trigger, and trigger_note; correct the submission and retry.`,
@@ -688,6 +775,23 @@ export async function validateSemanticReconciliation(
 	const publishedGroups: typeof groups = []
 	for (const group of groups) {
 		const triage = group.finding.triage
+		const outsideScope = triage?.stated_scope === "non_goal" || triage?.stated_scope === "known_limit"
+		if (outsideScope) {
+			const highPriority = group.finding.priority === "P0" || group.finding.priority === "P1"
+			const safetyEvidence = [group.finding.title, group.finding.description, triage?.safety_boundary_harm ?? ""].join(
+				" ",
+			)
+			const securityOrDataLoss =
+				group.finding.type === "security" ||
+				(triage?.safety_boundary === true &&
+					/security|permission|data[\s_-]*(?:loss|corruption|integrity)/i.test(safetyEvidence))
+			if (highPriority && securityOrDataLoss) {
+				throw new Error(
+					`Finding ${group.finding.id} is P0/P1 security or data-loss and cannot be demoted outside stated scope; correct the submission.`,
+				)
+			}
+			continue
+		}
 		if (!triage) {
 			publishedGroups.push(group)
 			continue

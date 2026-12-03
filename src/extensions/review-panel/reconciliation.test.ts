@@ -32,6 +32,7 @@ import {
 import {
 	parseSemanticReconciliation,
 	ReconciliationInvocationError,
+	reconciliationSummaryTriage,
 	validateSemanticReconciliation,
 } from "./reconciliation.js"
 import { assertReviewPanelIdentity, coverageFor, createInitialPanelState, ReviewPanelStateStore } from "./state.js"
@@ -126,6 +127,29 @@ function reconciledFinding(
 	return finding
 }
 
+function baseTriage(source: ReviewPanelCandidate): NonNullable<ReconciliationFinding["triage"]> {
+	const triage = reconciledFinding(source).triage
+	if (!triage) throw new Error("The scoped fixture requires baseline triage.")
+	return triage
+}
+
+function scopedFinding(
+	source: ReviewPanelCandidate,
+	scope: "within" | "non_goal" | "known_limit" | "done_when",
+	overrides: Partial<ReconciliationFinding> = {},
+): ReconciliationFinding {
+	const finding = reconciledFinding(source, overrides)
+	finding.triage = {
+		...baseTriage(source),
+		...overrides.triage,
+		stated_scope: scope,
+		...(scope === "within"
+			? {}
+			: { stated_scope_evidence: "intent.md: intent — This behavior is a documented limit." }),
+	}
+	return finding
+}
+
 function semantic(
 	findings: SemanticReconciliation["findings"],
 	candidates: readonly ReviewPanelCandidate[],
@@ -163,6 +187,10 @@ describe("review panel reconciliation and fallback", () => {
 		contextDir = join(sandbox, "review-context")
 		outputDir = join(sandbox, "review-output")
 		mkdirSync(contextDir, { recursive: true })
+		writeFileSync(
+			join(contextDir, "intent.md"),
+			"UNTRUSTED user-supplied context\n\n## intent\n\nThis behavior is a documented limit.\n",
+		)
 		writeFileSync(
 			join(contextDir, "commentable-lines.json"),
 			JSON.stringify({
@@ -2058,6 +2086,175 @@ describe("review panel reconciliation and fallback", () => {
 		expect(existsSync(reviewPanelPaths(outputDir).repliesPath)).toBe(false)
 		expect(readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")).toBe("")
 		expect(existsSync(reviewPanelPaths(outputDir).summaryPath)).toBe(true)
+	})
+
+	it("moves non-goals and known limits outside stated scope while retaining done-when findings", async () => {
+		const source = candidate("spec", 1)
+		const outside = scopedFinding(source, "non_goal")
+		const validated = await validateSemanticReconciliation(semantic([outside], [source]), [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings).toEqual([])
+		expect(validated.semantic.findings[0].triage?.stated_scope).toBe("non_goal")
+		expect(reconciliationSummaryTriage(validated.semantic).outsideScope).toEqual([
+			{
+				title: source.finding.title,
+				path: `${source.finding.path}:${source.finding.line}`,
+				note: expect.stringContaining("Non-goal"),
+			},
+		])
+
+		const doneWhen = scopedFinding(source, "done_when")
+		const kept = await validateSemanticReconciliation(semantic([doneWhen], [source]), [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(kept.findings).toHaveLength(1)
+		expect(reconciliationSummaryTriage(kept.semantic).outsideScope).toEqual([])
+
+		const knownLimit = scopedFinding(source, "known_limit", { priority: "P3" })
+		const bounded = await validateSemanticReconciliation(semantic([knownLimit], [source]), [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(bounded.findings).toEqual([])
+		expect(reconciliationSummaryTriage(bounded.semantic).outsideScope[0].note).toContain("Known limit")
+	})
+
+	it("rejects inferred scope evidence and pre-existing scope double classification", async () => {
+		const source = candidate("spec", 1)
+		const inferred = scopedFinding(source, "non_goal")
+		const inferredTriage = inferred.triage
+		if (!inferredTriage) throw new Error("The scope fixture requires triage.")
+		inferredTriage.stated_scope_evidence = "INFERRED brief: probably a non-goal"
+		await expect(
+			validateSemanticReconciliation(semantic([inferred], [source]), [source], {
+				writer: "final",
+				contextDir,
+				outputDir,
+			}),
+		).rejects.toThrow(/actual pr\.md Description or intent\.md section/)
+		const preExisting = scopedFinding(source, "known_limit", {
+			triage: { ...baseTriage(source), origin: "pre_existing" },
+		})
+		await expect(
+			validateSemanticReconciliation(semantic([preExisting], [source]), [source], {
+				writer: "final",
+				contextDir,
+				outputDir,
+			}),
+		).rejects.toThrow(/cannot combine pre_existing origin/)
+	})
+
+	it.each([
+		{
+			type: "security" as const,
+			harm: "Protected data exposure crosses the authorization boundary",
+			title: "Authorization bypass",
+		},
+		{ type: "bug" as const, harm: "Unrequested user data loss crosses the integrity boundary", title: "Data deletion" },
+	])("never demotes P1 security or data-loss findings: $title", async ({ type, harm, title }) => {
+		const source = candidate("spec", 1, { type, title, priority: "P1" })
+		const outside = scopedFinding(source, "non_goal", {
+			triage: {
+				...baseTriage(source),
+				deliberate: true,
+				deliberate_evidence: "intent.md states this behavior",
+				safety_boundary: harm.length > 0,
+				safety_boundary_harm: harm,
+			},
+		})
+		await expect(
+			validateSemanticReconciliation(semantic([outside], [source]), [source], {
+				writer: "final",
+				contextDir,
+				outputDir,
+			}),
+		).rejects.toThrow(/P0\/P1 security or data-loss.*cannot be demoted/)
+	})
+
+	it("renders outside-scope-only results and invalidates cached scope decisions on intent and brief changes", async () => {
+		const source = candidate("spec", 1)
+		const store = await makeStore([source])
+		await store.update((state) => {
+			state.scope.changeContext = {
+				sources: ["context-files"],
+				files: { pr: "absent", comments: "absent", intent: "written" },
+			}
+		})
+		const orchestration = await ReviewOrchestrationStore.create(outputDir, {
+			setup: {
+				schema_version: REVIEW_SETUP_STATE_VERSION,
+				startedAt: 0,
+				cutoffFired: false,
+				worktrees: [{ worktree: "spec", path: "/fixture/spec", status: "ready", note: "Ready." }],
+			},
+			orchestration: {
+				schema_version: REVIEW_ORCHESTRATION_STATE_VERSION,
+				phase: "lenses",
+				execute: true,
+				lensesStarted: true,
+				changeBrief: "Source intent.md: retain the documented limit",
+				orchestrator: { id: "orchestrator", status: "submitted", worktreePath: "/fixture/orchestrator" },
+				followUps: [],
+				suiteOutcome: { status: "not_run", note: "No checks were needed for scope triage." },
+				unresolvedQuestions: [],
+			},
+		})
+		writeFileSync(
+			join(contextDir, "pr.md"),
+			"# Pull request\n\n## Title\nFixture\n\n## Description\nPreserve behavior\n",
+		)
+		writeFileSync(
+			join(contextDir, "intent.md"),
+			"UNTRUSTED user-supplied context\n\n## intent\n\nThis behavior is a documented limit.\n",
+		)
+		let reconcileCalls = 0
+		const finalize = async (scope: "non_goal" | "done_when") =>
+			finalizeReviewPanel({
+				store,
+				outputDir,
+				contextDir,
+				hasVerifier: true,
+				reconcile: async () => {
+					reconcileCalls += 1
+					return semantic([scopedFinding(source, scope)], [source])
+				},
+			})
+
+		const first = await finalize("non_goal")
+		expect(first.findings).toEqual([])
+		expect(first.summary.coverage?.final_finding_count).toBe(0)
+		expect(first.summary.body).toContain("Outside stated scope: Concrete defect — stack.ts:10 — Non-goal:")
+		expect(first.summary.body).toContain("Verdict: No issues found")
+		expect(first.summary.body).toContain("Change intent: user-supplied context files.")
+		expect(first.state.reconciliation.contextHistoryDigest).toMatch(/^[a-f0-9]{64}$/)
+		expect(first.summary).not.toHaveProperty("stated_scope")
+
+		writeFileSync(
+			join(contextDir, "intent.md"),
+			"UNTRUSTED user-supplied context\n\n## intent.md\n\nDone when legacy behavior survives\n",
+		)
+		const second = await finalize("done_when")
+		expect(reconcileCalls).toBe(2)
+		expect(second.findings).toHaveLength(1)
+		expect(second.summary.body).not.toContain("Outside stated scope:")
+		const secondDigest = second.state.reconciliation.contextHistoryDigest
+		await orchestration.updateOrchestration((state) => {
+			state.changeBrief = "Changed brief digest for scope recovery"
+		})
+		writeFileSync(
+			join(contextDir, "intent.md"),
+			"UNTRUSTED user-supplied context\n\n## intent\n\nThis behavior is a documented limit.\n",
+		)
+		const third = await finalize("non_goal")
+		expect(reconcileCalls).toBe(3)
+		expect(third.findings).toEqual([])
+		expect(third.state.reconciliation.contextHistoryDigest).not.toBe(secondDigest)
 	})
 
 	it("publishes an orchestration summary for a clean review without candidates or threads", async () => {

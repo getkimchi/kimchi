@@ -169,7 +169,8 @@ function nonTuiWidgetLine(value: string): string {
 }
 
 function reviewResultSummary(
-	result: Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath">,
+	result: Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath"> &
+		Partial<Pick<ReviewPanelResult, "summary">>,
 	execution: ResolvedReviewTrust["execution"] = "execute",
 ): string[] {
 	const coverage = result.progress.coverage
@@ -179,6 +180,7 @@ function reviewResultSummary(
 		coverage.unfinished_lenses.length
 			? `Reviewer coverage deferred; unfinished reviewers: ${coverage.unfinished_lenses.join(", ")}.`
 			: "Complete reviewer coverage.",
+		...(result.summary?.body ?? "").split(/\r?\n/).filter((line) => line.startsWith("Outside stated scope: ")),
 	]
 }
 

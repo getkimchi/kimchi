@@ -41,6 +41,7 @@ describe("submit_reconciliation", () => {
 											"every P0/P1 finding with type=security whether deliberate or not",
 										),
 									},
+									stated_scope_evidence: { maxLength: 2000 },
 								},
 							},
 						},
