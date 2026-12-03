@@ -92,18 +92,18 @@ writePreferences({ startLocation: "ask" })
 function readAccount() {
 	try {
 		const value = JSON.parse(readFileSync(accountFile, "utf8")).workspaces
-		return { workspaces: value === "none" || value === "created" ? value : "some" }
+		return { workspaces: value === "none" || value === "many" ? value : "one" }
 	} catch {
-		return { workspaces: "some" }
+		return { workspaces: "one" }
 	}
 }
 function writeAccount(next) {
-	const clean = { workspaces: next?.workspaces === "none" || next?.workspaces === "created" ? next.workspaces : "some" }
+	const clean = { workspaces: next?.workspaces === "none" || next?.workspaces === "many" ? next.workspaces : "one" }
 	writeFileSync(`${accountFile}.tmp`, `${JSON.stringify(clean)}\n`, { mode: 0o600 })
 	renameSync(`${accountFile}.tmp`, accountFile)
 	return clean
 }
-writeAccount({ workspaces: "some" })
+writeAccount({ workspaces: "one" })
 
 // ---- the terminal: a real shell behind ttyd on a private Unix socket ----
 const ttyd = spawn(

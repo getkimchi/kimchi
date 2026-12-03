@@ -17,20 +17,23 @@ describe("prototype account state", () => {
 		return path
 	}
 
-	it("assumes the user has workspaces unless told otherwise", () => {
+	it("assumes exactly one workspace unless told otherwise", () => {
+		expect(accountWorkspaces(undefined)).toBe("one")
+		expect(accountWorkspaces("/nonexistent/account.json")).toBe("one")
+		expect(accountWorkspaces(file("not json"))).toBe("one")
+		expect(accountWorkspaces(file(JSON.stringify({ workspaces: "one" })))).toBe("one")
 		expect(accountHasWorkspaces(undefined)).toBe(true)
-		expect(accountHasWorkspaces("/nonexistent/account.json")).toBe(true)
-		expect(accountHasWorkspaces(file("not json"))).toBe(true)
-		expect(accountHasWorkspaces(file(JSON.stringify({ workspaces: "some" })))).toBe(true)
 	})
 
-	it("reports a new user with no workspaces", () => {
+	it("reports several workspaces, and a new user with none", () => {
+		expect(accountWorkspaces(file(JSON.stringify({ workspaces: "many" })))).toBe("many")
+		expect(accountWorkspaces(file(JSON.stringify({ workspaces: "none" })))).toBe("none")
 		expect(accountHasWorkspaces(file(JSON.stringify({ workspaces: "none" })))).toBe(false)
+		expect(accountHasWorkspaces(file(JSON.stringify({ workspaces: "many" })))).toBe(true)
 	})
 
-	it("recognises a user who just created their first workspace in the console", () => {
-		const path = file(JSON.stringify({ workspaces: "created" }))
-		expect(accountWorkspaces(path)).toBe("created")
-		expect(accountHasWorkspaces(path)).toBe(true)
+	it("still reads state files written by the earlier prototype", () => {
+		expect(accountWorkspaces(file(JSON.stringify({ workspaces: "some" })))).toBe("many")
+		expect(accountWorkspaces(file(JSON.stringify({ workspaces: "created" })))).toBe("one")
 	})
 })

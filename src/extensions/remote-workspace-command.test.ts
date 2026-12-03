@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { stubAccount } from "./__mocks__/account.js"
 import { createCommandContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import remoteWorkspaceCommandExtension, {
@@ -33,7 +34,43 @@ function setup(answer: string | undefined | ((options: string[]) => string | und
 describe("/remote command", () => {
 	beforeEach(() => clearRemoteWorkspacePresentation())
 
-	describe("when the user already has workspaces", () => {
+	describe("when the user has one workspace (the expected case)", () => {
+		let restore = () => {}
+		beforeEach(() => {
+			restore = stubAccount("one")
+		})
+		afterEach(() => restore())
+
+		it("uses it without a chooser and says so", async () => {
+			const { ctx, openConsole } = setup(undefined)
+			await runRemoteCommand(ctx, { openConsole })
+			expect(ctx.ui.select).not.toHaveBeenCalled()
+			expect(ctx.ui.notify).toHaveBeenCalledWith("Using your workspace: storefront-redesign.", "info")
+			expect(ctx.newSession).toHaveBeenCalledOnce()
+			expect(readRemoteWorkspacePresentation()).toMatchObject({
+				workspaceName: "storefront-redesign",
+				templateName: "team-frontend",
+			})
+			expect(readWorkspacePreferences()).toMatchObject({
+				startLocation: "remote",
+				defaultWorkspace: { workspaceName: "storefront-redesign" },
+			})
+		})
+
+		it("never offers to create another workspace", async () => {
+			const { ctx, openConsole } = setup(undefined)
+			await runRemoteCommand(ctx, { openConsole })
+			expect(openConsole).not.toHaveBeenCalled()
+		})
+	})
+
+	describe("when the user has several workspaces", () => {
+		let restore = () => {}
+		beforeEach(() => {
+			restore = stubAccount("many")
+		})
+		afterEach(() => restore())
+
 		it("lists existing workspaces plus a create option", async () => {
 			const { ctx, openConsole } = setup(undefined)
 			await runRemoteCommand(ctx, { openConsole })
@@ -215,11 +252,28 @@ describe("ctrl+e environment switch", () => {
 		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Switched to Local"), "info")
 	})
 
-	it("does not switch when the user backs out of the workspace chooser", async () => {
-		const ctx = sessionWith([])
-		vi.mocked(ctx.ui.select).mockResolvedValue(undefined)
-		await switchEnvironment(ctx, { openConsole: vi.fn(async () => {}) })
-		expect(readRemoteWorkspacePresentation()).toBeUndefined()
+	it("switches with one workspace without any prompt about it", async () => {
+		const restore = stubAccount("one")
+		try {
+			const ctx = sessionWith([])
+			await switchEnvironment(ctx, { openConsole: vi.fn(async () => {}) })
+			expect(ctx.ui.select).not.toHaveBeenCalled()
+			expect(readRemoteWorkspacePresentation()).toMatchObject({ workspaceName: "storefront-redesign" })
+		} finally {
+			restore()
+		}
+	})
+
+	it("does not switch when the user backs out of the workspace chooser (several workspaces)", async () => {
+		const restore = stubAccount("many")
+		try {
+			const ctx = sessionWith([])
+			vi.mocked(ctx.ui.select).mockResolvedValue(undefined)
+			await switchEnvironment(ctx, { openConsole: vi.fn(async () => {}) })
+			expect(readRemoteWorkspacePresentation()).toBeUndefined()
+		} finally {
+			restore()
+		}
 	})
 
 	it("describes the start with and without a branch", () => {

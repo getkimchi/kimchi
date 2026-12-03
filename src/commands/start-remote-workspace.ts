@@ -5,25 +5,32 @@ import { rememberLastWorkspace, saveStartLocation } from "../extensions/remote-w
 import { branchLabel, listLocalBranches } from "./git-branches.js"
 import { runNewWorkspace } from "./new-workspace.js"
 
+/** The expected case: the user has exactly one workspace, and every flow just uses it. */
+export const SINGLE_WORKSPACE = {
+	workspaceName: "storefront-redesign",
+	templateName: "team-frontend",
+	status: "active",
+} as const
+
+/** Only for the `many` persona, where choosing between workspaces is a real question. */
 export const EXISTING_WORKSPACES = [
-	{ workspaceName: "storefront-redesign", templateName: "team-frontend", status: "active" },
+	SINGLE_WORKSPACE,
 	{ workspaceName: "billing-webhooks", templateName: "team-backend", status: "suspended · resumes when opened" },
 ] as const
 
-/** The one workspace of a user who just came back from creating their first one in the console. */
-export const JUST_CREATED_WORKSPACE = {
-	workspaceName: "my-first-workspace",
-	templateName: "starter",
-	status: "active · just created",
-} as const
-
-type MockWorkspace = (typeof EXISTING_WORKSPACES)[number] | typeof JUST_CREATED_WORKSPACE
+type MockWorkspace = (typeof EXISTING_WORKSPACES)[number]
 
 /** Workspaces the (mock) account currently has; empty when the user is new to Remote Workspaces. */
 export function existingWorkspaces(): readonly MockWorkspace[] {
 	const state = accountWorkspaces()
 	if (state === "none") return []
-	return state === "created" ? [JUST_CREATED_WORKSPACE] : EXISTING_WORKSPACES
+	return state === "one" ? [SINGLE_WORKSPACE] : EXISTING_WORKSPACES
+}
+
+/** The workspace to use without asking, when there is exactly one. */
+export function soleWorkspace(): MockWorkspace | undefined {
+	const workspaces = existingWorkspaces()
+	return workspaces.length === 1 ? workspaces[0] : undefined
 }
 
 export interface StartRemoteWorkspacePromptDependencies {
@@ -63,8 +70,8 @@ export function availableWorkspace(name: string): boolean {
 }
 
 /**
- * Reuse an existing workspace or send the user to the console to create one, then (if the folder has
- * git branches) ask which branch to start from, before main() starts a session.
+ * Use the user's workspace (the only one, or chosen when there are several) or send them to the console to
+ * create one, then (if the folder has git branches) ask which branch to start from, before main() starts a session.
  */
 export async function runStartRemoteWorkspacePrototype(
 	cwd: string,
@@ -74,11 +81,10 @@ export async function runStartRemoteWorkspacePrototype(
 	// New to Remote Workspaces: nothing to reuse, so go straight to console setup.
 	if (workspaces.length === 0) return runNewWorkspace(cwd)
 
-	let workspace: MockWorkspace | undefined
-	if (accountWorkspaces() === "created") {
-		// Back from the console with exactly one new workspace: no list to choose from.
-		workspace = workspaces[0]
-		note(`Found your new workspace: ${workspace?.workspaceName}.`, "Welcome back")
+	let workspace: MockWorkspace | undefined = soleWorkspace()
+	if (workspace) {
+		// One workspace: nothing to choose, so say which one is being used and move on.
+		note(`Using your workspace: ${workspace.workspaceName}.`, "Remote Workspace")
 	} else {
 		const selection = await deps.chooseWorkspace()
 		if (isCancel(selection)) return 130

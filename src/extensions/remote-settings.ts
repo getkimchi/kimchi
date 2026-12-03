@@ -24,10 +24,14 @@ function startLocationFromLabel(label: string): WorkspaceStartLocation | undefin
 	)
 }
 
-/** The two /settings rows, built from the saved preferences and the (mock) workspace list. */
+/**
+ * The /settings rows. "New sessions start in" is always there. "Default remote workspace" only appears
+ * when there is a real choice (two or more workspaces): with one, it is simply the default.
+ */
 export function buildRemoteSettingItems(): SettingItem[] {
 	const preferences = readWorkspacePreferences()
-	return [
+	const workspaces = existingWorkspaces()
+	const items: SettingItem[] = [
 		{
 			id: START_LOCATION_SETTING_ID,
 			label: "New sessions start in",
@@ -36,14 +40,17 @@ export function buildRemoteSettingItems(): SettingItem[] {
 			currentValue: START_LOCATION_LABELS[preferences.startLocation],
 			values: Object.values(START_LOCATION_LABELS),
 		},
-		{
+	]
+	if (workspaces.length > 1) {
+		items.push({
 			id: DEFAULT_WORKSPACE_SETTING_ID,
 			label: "Default remote workspace",
 			description: "The workspace Remote sessions start in. Ask each time lets you choose when you start.",
 			currentValue: preferences.defaultWorkspace?.workspaceName ?? ASK_EACH_TIME,
-			values: [...existingWorkspaces().map((workspace) => workspace.workspaceName), ASK_EACH_TIME],
-		},
-	]
+			values: [...workspaces.map((workspace) => workspace.workspaceName), ASK_EACH_TIME],
+		})
+	}
+	return items
 }
 
 /** Persist a change to one of the two rows. Returns false for any other id so the caller can forward it. */

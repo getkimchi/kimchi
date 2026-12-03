@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { InteractiveMode, SettingsSelectorComponent } from "@earendil-works/pi-coding-agent"
 import { type SettingItem, SettingsList, type SettingsListTheme } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { stubAccount } from "./__mocks__/account.js"
 import {
 	addRemoteSettings,
 	applyRemoteSettingChange,
@@ -12,7 +13,6 @@ import {
 	DEFAULT_WORKSPACE_SETTING_ID,
 	START_LOCATION_SETTING_ID,
 } from "./remote-settings.js"
-import { ACCOUNT_PATH_ENV } from "./remote-workspace-prototype-account.js"
 import { PREFERENCES_PATH_ENV, readWorkspacePreferences } from "./remote-workspace-prototype-preferences.js"
 
 const plainTheme: SettingsListTheme = {
@@ -28,14 +28,16 @@ const DOWN = "\x1b[B"
 
 describe("remote settings rows", () => {
 	let dir: string
+	let restoreAccount = () => {}
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "remote-settings-"))
 		writeFileSync(join(dir, "prefs.json"), JSON.stringify({ startLocation: "ask" }))
 		vi.stubEnv(PREFERENCES_PATH_ENV, join(dir, "prefs.json"))
-		vi.stubEnv(ACCOUNT_PATH_ENV, join(dir, "account.json"))
+		// The workspace row only exists when there is a choice to make, so most tests run as a user with several.
+		restoreAccount = stubAccount("many")
 	})
 	afterEach(() => {
-		vi.unstubAllEnvs()
+		restoreAccount()
 		rmSync(dir, { recursive: true, force: true })
 	})
 
@@ -70,11 +72,16 @@ describe("remote settings rows", () => {
 		expect(location?.description).toContain("first message")
 	})
 
-	it("only offers workspaces the account actually has", () => {
-		writeFileSync(join(dir, "account.json"), JSON.stringify({ workspaces: "none" }))
-		expect(buildRemoteSettingItems()[1]?.values).toEqual(["Ask each time"])
-		writeFileSync(join(dir, "account.json"), JSON.stringify({ workspaces: "created" }))
-		expect(buildRemoteSettingItems()[1]?.values).toEqual(["my-first-workspace", "Ask each time"])
+	it("only shows the default-workspace row when there is a real choice (two or more workspaces)", () => {
+		const idsFor = (state: "none" | "one" | "many") => {
+			restoreAccount()
+			restoreAccount = stubAccount(state)
+			return buildRemoteSettingItems().map((item) => item.id)
+		}
+		expect(idsFor("many")).toEqual([START_LOCATION_SETTING_ID, DEFAULT_WORKSPACE_SETTING_ID])
+		// One workspace is simply the default, and with none there is nothing to choose.
+		expect(idsFor("one")).toEqual([START_LOCATION_SETTING_ID])
+		expect(idsFor("none")).toEqual([START_LOCATION_SETTING_ID])
 	})
 
 	describe("saving changes", () => {

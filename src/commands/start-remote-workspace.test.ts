@@ -2,14 +2,20 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { ACCOUNT_PATH_ENV } from "../extensions/remote-workspace-prototype-account.js"
+import { ACCOUNT_PATH_ENV, type AccountWorkspaces } from "../extensions/remote-workspace-prototype-account.js"
 import {
 	clearRemoteWorkspacePresentation,
 	readRemoteWorkspacePresentation,
 } from "../extensions/remote-workspace-prototype-context.js"
 import { readWorkspacePreferences } from "../extensions/remote-workspace-prototype-preferences.js"
 import { runNewWorkspace } from "./new-workspace.js"
-import { JUST_CREATED_WORKSPACE, runStartRemoteWorkspacePrototype } from "./start-remote-workspace.js"
+import {
+	EXISTING_WORKSPACES,
+	existingWorkspaces,
+	runStartRemoteWorkspacePrototype,
+	SINGLE_WORKSPACE,
+	soleWorkspace,
+} from "./start-remote-workspace.js"
 
 vi.mock("@clack/prompts", async (importOriginal) => ({
 	...(await importOriginal()),
@@ -18,28 +24,48 @@ vi.mock("@clack/prompts", async (importOriginal) => ({
 }))
 vi.mock("./new-workspace.js", () => ({ runNewWorkspace: vi.fn(async () => undefined) }))
 
+/** Run a block of tests as an account in the given state. */
+function asAccount(state: AccountWorkspaces, body: () => void): void {
+	describe(`account with ${state} workspace(s)`, () => {
+		let dir: string
+		beforeEach(() => {
+			dir = mkdtempSync(join(tmpdir(), "account-"))
+			writeFileSync(join(dir, "account.json"), JSON.stringify({ workspaces: state }))
+			vi.stubEnv(ACCOUNT_PATH_ENV, join(dir, "account.json"))
+			vi.mocked(runNewWorkspace).mockClear()
+		})
+		afterEach(() => {
+			vi.unstubAllEnvs()
+			rmSync(dir, { recursive: true, force: true })
+		})
+		body()
+	})
+}
+
 describe("start a remote session", () => {
 	beforeEach(() => clearRemoteWorkspacePresentation())
 
-	it("lets the user choose an existing workspace instead of creating a new one", async () => {
-		await runStartRemoteWorkspacePrototype("/repo/project", { chooseWorkspace: async () => 1 })
-		expect(readRemoteWorkspacePresentation()).toEqual({
-			workspaceName: "billing-webhooks",
-			templateName: "team-backend",
+	asAccount("many", () => {
+		it("lets the user choose an existing workspace instead of creating a new one", async () => {
+			await runStartRemoteWorkspacePrototype("/repo/project", { chooseWorkspace: async () => 1 })
+			expect(readRemoteWorkspacePresentation()).toEqual({
+				workspaceName: "billing-webhooks",
+				templateName: "team-backend",
+			})
 		})
-	})
 
-	it("only asks for a template and name when creating a new workspace", async () => {
-		await runStartRemoteWorkspacePrototype("/repo/project", { chooseWorkspace: async () => "new" })
-		expect(runNewWorkspace).toHaveBeenCalledWith("/repo/project")
-	})
-
-	it("cancels before selecting a workspace", async () => {
-		const code = await runStartRemoteWorkspacePrototype("/repo/project", {
-			chooseWorkspace: async () => Symbol("cancel"),
+		it("only asks for a template and name when creating a new workspace", async () => {
+			await runStartRemoteWorkspacePrototype("/repo/project", { chooseWorkspace: async () => "new" })
+			expect(runNewWorkspace).toHaveBeenCalledWith("/repo/project")
 		})
-		expect(code).toBe(130)
-		expect(readRemoteWorkspacePresentation()).toBeUndefined()
+
+		it("cancels before selecting a workspace", async () => {
+			const code = await runStartRemoteWorkspacePrototype("/repo/project", {
+				chooseWorkspace: async () => Symbol("cancel"),
+			})
+			expect(code).toBe(130)
+			expect(readRemoteWorkspacePresentation()).toBeUndefined()
+		})
 	})
 
 	describe("when the account has no workspaces yet", () => {
@@ -99,28 +125,42 @@ describe("start a remote session", () => {
 		})
 	})
 
-	describe("returning from the console with one new workspace", () => {
-		let dir: string
-		beforeEach(() => {
-			dir = mkdtempSync(join(tmpdir(), "account-"))
-			writeFileSync(join(dir, "account.json"), JSON.stringify({ workspaces: "created" }))
-			vi.stubEnv(ACCOUNT_PATH_ENV, join(dir, "account.json"))
-		})
-		afterEach(() => {
-			vi.unstubAllEnvs()
-			rmSync(dir, { recursive: true, force: true })
+	asAccount("one", () => {
+		it("is the default, expected case", () => {
+			expect(existingWorkspaces()).toEqual([SINGLE_WORKSPACE])
+			expect(soleWorkspace()).toEqual(SINGLE_WORKSPACE)
 		})
 
-		it("uses that workspace without a chooser, then asks for the branch", async () => {
-			const chooseWorkspace = vi.fn(async () => 0)
+		it("uses the one workspace without a chooser, then asks for the branch", async () => {
+			const chooseWorkspace = vi.fn(async () => 1)
 			const chooseBranch = vi.fn(async (branches: string[]) => branches[0] as string)
 			await runStartRemoteWorkspacePrototype(process.cwd(), { chooseWorkspace, chooseBranch })
 			expect(chooseWorkspace).not.toHaveBeenCalled()
 			expect(chooseBranch).toHaveBeenCalledOnce()
 			expect(readRemoteWorkspacePresentation()).toMatchObject({
-				workspaceName: JUST_CREATED_WORKSPACE.workspaceName,
-				templateName: JUST_CREATED_WORKSPACE.templateName,
+				workspaceName: SINGLE_WORKSPACE.workspaceName,
+				templateName: SINGLE_WORKSPACE.templateName,
 			})
+		})
+
+		it("works the same when coming back from creating that workspace in the console", async () => {
+			const chooseWorkspace = vi.fn(async () => 0)
+			await runStartRemoteWorkspacePrototype("/nonexistent-folder", { chooseWorkspace })
+			expect(chooseWorkspace).not.toHaveBeenCalled()
+			expect(readWorkspacePreferences()).toMatchObject({
+				startLocation: "remote",
+				defaultWorkspace: { workspaceName: SINGLE_WORKSPACE.workspaceName },
+			})
+		})
+	})
+
+	asAccount("many", () => {
+		it("only asks which workspace when there really are several", async () => {
+			expect(existingWorkspaces()).toEqual(EXISTING_WORKSPACES)
+			expect(soleWorkspace()).toBeUndefined()
+			const chooseWorkspace = vi.fn(async () => 0)
+			await runStartRemoteWorkspacePrototype("/nonexistent-folder", { chooseWorkspace })
+			expect(chooseWorkspace).toHaveBeenCalledOnce()
 		})
 	})
 })

@@ -47,7 +47,7 @@ export function newWorkspaceConsoleUrl(webAppUrl: string = resolveEndpoints().we
 /**
  * Workspace/template configuration stays in the console. Returning 130 means no
  * new harness session is started while configuration is pending; on the next
- * normal startup the reuse selector offers the completed workspace as its target.
+ * normal startup the new workspace is used directly (or offered, if the user now has several).
  */
 export async function runNewWorkspacePrototype(
 	_cwd: string,
