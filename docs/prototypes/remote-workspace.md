@@ -102,13 +102,13 @@ Safety: the shell uses a **sandbox preferences file** (`KIMCHI_REMOTE_PROTOTYPE_
 
 The sidebar's **Who is using Kimchi** switch picks the persona:
 
-- **Has a workspace:** choosing Remote lists their workspaces (plus **+ Create new Remote Workspace**).
+- **Has default workspace:** choosing Remote lists their workspaces (plus **+ Create new Remote Workspace**).
 - **No workspace yet:** the Remote option itself warns "You don't have a workspace yet. We'll take you to the console to create one, then you come back here." Choosing it shows:
 
   > You don't have a workspace yet.
   > Go to the console, create a workspace, then come back here.
 
-  and opens the console's workspaces page. Kimchi then exits; no session starts. Switch the sidebar to *Has a workspace* to simulate returning from the console: the next `kimchi` skips the Local/Remote question (Remote was already chosen) and goes straight to picking a workspace.
+  and opens the console's workspaces page. Kimchi then exits; no session starts. Switch the sidebar to *Has default workspace* to simulate returning from the console: the next `kimchi` skips the Local/Remote question (Remote was already chosen) and goes straight to picking a workspace.
 
 ### Console handoff
 
@@ -120,7 +120,7 @@ Every "create a workspace" path opens the console's **Remote Workspaces** page (
 
 The local empty-state header promotes it ("Type /remote to start one…"). Inside any local session, type `/remote`:
 
-- **Has a workspace:** a selector lists them plus **+ Create new Remote Workspace**. Picking one starts a fresh session whose header reads `REMOTE · <workspace>`, and remembers that workspace and Remote as your defaults.
+- **Has default workspace:** a selector lists them plus **+ Create new Remote Workspace**. Picking one starts a fresh session whose header reads `REMOTE · <workspace>`, and remembers that workspace and Remote as your defaults.
 - **No workspace yet:** "You don't have a workspace yet. Go to the console, create a workspace, then come back here.", with **Open the console** or **Not now**. Opening the console explains to come back and run `/remote`.
 - **+ Create new Remote Workspace** from the list takes the same console handoff.
 
