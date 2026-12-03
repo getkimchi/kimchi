@@ -281,6 +281,7 @@ describe("review panel reconciliation and fallback", () => {
 		const scratch = "/fixture/agents/scratch"
 		const reviewRoot = "/fixture/review"
 		const homeReport = join(homedir(), "fixture-report")
+		const checkNote = `${scratch}/probe ${"a".repeat(400)}`
 		const source = candidate("spec", 1, {
 			title: `Failure in ${checkout}`,
 			description: `Run ${scratch}/probe`,
@@ -302,7 +303,7 @@ describe("review panel reconciliation and fallback", () => {
 				lensesStarted: true,
 				orchestrator: { id: "orchestrator", status: "submitted", worktreePath: checkout },
 				followUps: [],
-				suiteOutcome: { status: "full", note: `Scoped checks wrote ${scratch}/probe.` },
+				suiteOutcome: { status: "partial", note: checkNote },
 				unresolvedQuestions: [],
 				resolvedEnvironmentGaps: [],
 			},
@@ -322,7 +323,7 @@ describe("review panel reconciliation and fallback", () => {
 		output.orchestration = {
 			summary: `Reviewed ${checkout} and ${reviewRoot}; report in ${homeReport}.`,
 			reviewed: `Examined ${checkout}, then ran ${scratch}/probe.`,
-			suite_outcome: { status: "full", note: `Scoped checks wrote ${scratch}/probe.` },
+			suite_outcome: { status: "partial", note: checkNote },
 			unresolved_questions: [],
 		}
 
@@ -344,7 +345,11 @@ describe("review panel reconciliation and fallback", () => {
 			suggestion: "Apply <review>/patch",
 		})
 		expect(result.summary.body).toContain("Reviewed <checkout> and <review>; report in ~/fixture-report.")
-		expect(result.summary.body).toContain(`Relevant tests: full. Scoped checks wrote <scratch>/probe.`)
+		expect(result.summary.body).toContain("Relevant tests: partial. <scratch>/probe")
+		const expectedCheckReason = `${"<scratch>/probe ".padEnd(297, "a")}…`
+		expect(result.summary.checks).toEqual({ status: "partial", reason: expectedCheckReason })
+		expect(Buffer.byteLength(result.summary.checks?.reason ?? "", "utf8")).toBe(300)
+		expect(result.summary.reviewed).toBe("Examined <checkout>, then ran <scratch>/probe.")
 		const replies = JSON.parse(readFileSync(reviewPanelPaths(outputDir).repliesPath, "utf8").trim()) as { body: string }
 		expect(replies.body).toBe("Reply at <scratch>/reply")
 		await finalizeReviewPanel({

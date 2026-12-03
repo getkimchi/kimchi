@@ -690,12 +690,21 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 			: undefined
 	const timeLimitReached =
 		orchestration?.timeLimitReached === true || (setup?.cutoffFired === true && coverage.unfinished_lenses.length > 0)
+	const checks = orchestration
+		? reviewChecksForOutcome(
+				{
+					...orchestration.suiteOutcome,
+					note: replaceReviewPaths(orchestration.suiteOutcome.note, presentationPaths),
+				},
+				!orchestration.execute,
+			)
+		: undefined
 	const input = {
 		body: await summaryBody(store, findings, environmentGaps, presentationPaths),
 		environment_gaps: environmentGaps.unresolved,
 		coverage,
-		...(reviewed ? { reviewed } : {}),
-		...(orchestration ? { checks: reviewChecksForOutcome(orchestration.suiteOutcome, !orchestration.execute) } : {}),
+		...(reviewed ? { reviewed: replaceReviewPaths(reviewed, presentationPaths) } : {}),
+		...(checks ? { checks } : {}),
 		relevant_tests_failed: orchestration?.suiteOutcome.relevant_failures === true,
 		completion: completionForCoverage(coverage, timeLimitReached),
 	}
