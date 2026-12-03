@@ -363,14 +363,16 @@ async function comparison(
 		(baseRevision.ref.startsWith("refs/remotes/") && baseRevision.ref.endsWith("/HEAD")
 			? await symbolicRef(root, baseRevision.ref, options.signal)
 			: undefined)
-	await refreshRemoteBase(
-		root,
-		baseDisplayRef ?? baseRevision.ref,
-		baseRevision.commitSha,
-		remote.name,
-		remote.configured,
-		options,
-	)
+	if (!options.providerBaseRefreshed) {
+		await refreshRemoteBase(
+			root,
+			baseDisplayRef ?? baseRevision.ref,
+			baseRevision.commitSha,
+			remote.name,
+			remote.configured,
+			options,
+		)
+	}
 	const refreshedBaseRevision = await resolveTargetRevision(root, baseRevision.ref, "base", options.signal)
 	return {
 		baseRef: refreshedBaseRevision.ref,
@@ -405,6 +407,7 @@ export async function resolveReviewTarget(
 						root: prepared.root,
 						remote: prepared.remote,
 						pullRequestTargetBranch: prepared.baseRefName,
+						providerBaseRefreshed: request.base === undefined,
 					},
 				),
 			)

@@ -221,6 +221,45 @@ describe("PR/MR provider resolution", { timeout: 30_000 }, () => {
 		await target.cleanup()
 	})
 
+	it("fetches the provider base once for implicit and explicit base selections", async () => {
+		const fetchLog = join(sandbox, "fetch.log")
+		writeFileSync(fetchLog, "")
+		vi.stubEnv("GIT_FETCH_LOG", fetchLog)
+		vi.stubEnv("REAL_GIT", realGit)
+		const wrapper = join(sandbox, "bin", "git")
+		writeFileSync(
+			wrapper,
+			[
+				"#!/bin/sh",
+				'case "$*" in *fetch*) printf \'%s\\n\' "$*" >> "$GIT_FETCH_LOG";; esac',
+				'exec "$REAL_GIT" "$@"',
+				"",
+			].join("\n"),
+		)
+		chmodSync(wrapper, 0o755)
+		const baseFetches = () =>
+			readFileSync(fetchLog, "utf8")
+				.split("\n")
+				.filter((line) => line.includes("+refs/heads/main:refs/remotes/origin/main"))
+
+		const implicit = await resolveReviewTarget(request(), {
+			root: source,
+			contextDir: join(sandbox, "single-implicit-base-context"),
+		})
+		expect(implicit.scope.pinned.baseSha).toBe(base)
+		await implicit.cleanup()
+		expect(baseFetches()).toHaveLength(1)
+
+		writeFileSync(fetchLog, "")
+		const explicit = await resolveReviewTarget(
+			{ ...request(), base: "origin/main" },
+			{ root: source, contextDir: join(sandbox, "single-explicit-base-context") },
+		)
+		expect(explicit.scope.pinned.baseSha).toBe(base)
+		await explicit.cleanup()
+		expect(baseFetches()).toHaveLength(1)
+	})
+
 	it("refreshes implicit local and cached target branches, including --fetch, and cleans old siblings", async () => {
 		const advanceTarget = async () => {
 			git(source, "checkout", "main")

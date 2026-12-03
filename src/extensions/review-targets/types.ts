@@ -127,6 +127,8 @@ export interface ResolveReviewTargetOptions extends ReviewInvocationOptions {
 	onCacheCompromised?: (error: Error) => void
 	/** Provider-owned commentable-lines/v1 data for exactly this base/head comparison. */
 	providerAnchorMap?: unknown
+	/** @internal Provider preparation already refreshed this invocation's implicit base. */
+	providerBaseRefreshed?: boolean
 	/** @internal Test-only cancellation injection before the checkout HEAD is resolved. */
 	beforeHeadResolution?: () => void | Promise<void>
 	/** @internal Test-only synchronization after the immutable provider head is fetched. */

@@ -48,7 +48,9 @@ import { reviewPermissionModeRequest, selectExecutingReviewPermissionMode } from
 import {
 	mountReviewProgressComponent,
 	type ReviewProgressModel,
+	showReviewStartupIndicator,
 	stopReviewProgressAnimation,
+	withReviewStartupHidden,
 } from "./progress-widget.js"
 import {
 	REVIEW_RESULT_CUSTOM_TYPE,
@@ -374,8 +376,8 @@ export function reviewTargetInteractions(
 ): ReviewTargetInteractions | undefined {
 	if (!ctx.hasUI || ctx.mode !== "tui" || isPrintModeEnabled()) return undefined
 	return {
-		chooseBranchRevision: (choice) => chooseDivergedBranch(ctx, choice, signal),
-		chooseBase: (choice) => chooseReviewBase(ctx, choice, signal),
+		chooseBranchRevision: (choice) => withReviewStartupHidden(ctx, () => chooseDivergedBranch(ctx, choice, signal)),
+		chooseBase: (choice) => withReviewStartupHidden(ctx, () => chooseReviewBase(ctx, choice, signal)),
 	}
 }
 
@@ -426,35 +428,37 @@ export async function selectBareTarget(
 					: "\nNo unique base was resolved; --base is required for a branch review."),
 		}
 	}
-	const ordered = [...choices.choices].sort((left, right) => Number(right.preselected) - Number(left.preselected))
-	const labels = ordered.map(
-		(choice) =>
-			`${choice.kind === "working-tree" ? "Working tree" : "Branch"}${choice.preselected ? " (default)" : ""}`,
-	)
-	const picked = await ctx.ui.select("Review target", labels, { signal })
-	signal?.throwIfAborted()
-	if (!picked) return {}
-	const selected = ordered[labels.indexOf(picked)]
-	if (selected?.kind === "working-tree") {
-		return { request: { kind: "working-tree", fetch: request.fetch, panel: request.panel } }
-	}
-	const branchRef = await ctx.ui.input("Branch ref to review", "feature or origin/feature", { signal })
-	signal?.throwIfAborted()
-	if (!branchRef?.trim()) return {}
-	const baseRef = await ctx.ui.input("Base ref", branch.baseSuggestion?.ref ?? "--base is required", { signal })
-	signal?.throwIfAborted()
-	if (baseRef === undefined) return {}
-	if (!baseRef.trim() && !branch.baseSuggestion?.ref) return {}
-	return {
-		request: {
-			kind: "branch",
-			branch: branchRef.trim(),
-			base: baseRef?.trim() || branch.baseSuggestion?.ref,
-			includeWorkingTree: false,
-			fetch: request.fetch,
-			panel: request.panel,
-		},
-	}
+	return withReviewStartupHidden(ctx, async () => {
+		const ordered = [...choices.choices].sort((left, right) => Number(right.preselected) - Number(left.preselected))
+		const labels = ordered.map(
+			(choice) =>
+				`${choice.kind === "working-tree" ? "Working tree" : "Branch"}${choice.preselected ? " (default)" : ""}`,
+		)
+		const picked = await ctx.ui.select("Review target", labels, { signal })
+		signal?.throwIfAborted()
+		if (!picked) return {}
+		const selected = ordered[labels.indexOf(picked)]
+		if (selected?.kind === "working-tree") {
+			return { request: { kind: "working-tree", fetch: request.fetch, panel: request.panel } }
+		}
+		const branchRef = await ctx.ui.input("Branch ref to review", "feature or origin/feature", { signal })
+		signal?.throwIfAborted()
+		if (!branchRef?.trim()) return {}
+		const baseRef = await ctx.ui.input("Base ref", branch.baseSuggestion?.ref ?? "--base is required", { signal })
+		signal?.throwIfAborted()
+		if (baseRef === undefined) return {}
+		if (!baseRef.trim() && !branch.baseSuggestion?.ref) return {}
+		return {
+			request: {
+				kind: "branch",
+				branch: branchRef.trim(),
+				base: baseRef?.trim() || branch.baseSuggestion?.ref,
+				includeWorkingTree: false,
+				fetch: request.fetch,
+				panel: request.panel,
+			},
+		}
+	})
 }
 
 function manifestSyntax(args: string[]): { path: string; panelArgs: string[] } | undefined {
@@ -637,6 +641,7 @@ async function runLocal(
 		}
 		let request: ExplicitReviewRequest
 		if (parsed.kind === "bare") {
+			showReviewStartupIndicator(ctx, "Resolving target…")
 			const selected = await selectBareTarget(parsed, ctx, deps, pending.signal)
 			if (selected.message) {
 				if (isPrintModeEnabled()) throw invalid(selected.message)
@@ -652,12 +657,20 @@ async function runLocal(
 		// picker is gone and before target snapshots or lock acquisition.
 		pending.captureInput()
 		const directories = cliDirectories(ctx)
+		showReviewStartupIndicator(
+			ctx,
+			request.kind === "pull-request"
+				? `Fetching ${request.provider === "github" ? "PR" : "MR"}…`
+				: "Resolving target…",
+		)
 		const target = await deps.resolveTarget(request, {
 			root: ctx.cwd,
 			contextDir: directories.contextDir,
 			excludedDirectories: reviewOwnedDirectories(directories),
 			interactions: reviewTargetInteractions(ctx, pending.signal),
 			signal: pending.signal,
+			beforeProviderResolution: () => showReviewStartupIndicator(ctx, "Resolving target…"),
+			beforeSnapshotCommit: () => showReviewStartupIndicator(ctx, "Pinning changes…"),
 			onCacheCompromised: (error) => {
 				void cancelActiveReview(ctx.sessionManager.getSessionId(), error.message).catch((cancelError: unknown) => {
 					notify(
@@ -680,23 +693,28 @@ async function runLocal(
 		// The selector owns Escape/Ctrl+C. Keep pending cancellation active for
 		// target resolution, then transfer input back after the trust decision.
 		pending.releaseInput()
-		let trust = await resolveReviewTrust(
+		let trust = await withReviewStartupHidden(
 			ctx,
-			{
-				invocation,
-				target:
-					request.kind === "pull-request"
-						? { kind: "provider", repositoryRelation: target.repositoryRelation ?? "unknown" }
-						: { kind: "local" },
-				projectTrusted: ctx.isProjectTrusted(),
-				planMode: explicitPlan,
-				trustChange,
-				allowInstall,
-			},
-			target.scope.pullRequest
-				? `${target.scope.pullRequest.url} ${target.scope.pinned.headSha}`
-				: `${target.scope.kind} ${target.scope.pinned.baseSha}..${target.scope.pinned.headSha}`,
-			pending.signal,
+			() =>
+				resolveReviewTrust(
+					ctx,
+					{
+						invocation,
+						target:
+							request.kind === "pull-request"
+								? { kind: "provider", repositoryRelation: target.repositoryRelation ?? "unknown" }
+								: { kind: "local" },
+						projectTrusted: ctx.isProjectTrusted(),
+						planMode: explicitPlan,
+						trustChange,
+						allowInstall,
+					},
+					target.scope.pullRequest
+						? `${target.scope.pullRequest.url} ${target.scope.pinned.headSha}`
+						: `${target.scope.kind} ${target.scope.pinned.baseSha}..${target.scope.pinned.headSha}`,
+					pending.signal,
+				),
+			(result) => result.execution !== "cancelled",
 		)
 		let reviewPermissionMode: "auto" | "default" | undefined
 		let reviewModeNotice: string | undefined
@@ -733,6 +751,7 @@ async function runLocal(
 			await target.cleanup().catch(() => {})
 			return
 		}
+		showReviewStartupIndicator(ctx, "Preparing review…")
 		const report = reporter(ctx, !isPrintModeEnabled(), pi, trust.execution)
 		let operation: ReviewOperation | undefined
 		try {
@@ -805,6 +824,9 @@ export async function runReviewCommand(
 	options: { resumed?: boolean; allowLocal?: boolean; dependencies?: Partial<ReviewCommandDependencies> } = {},
 ): Promise<void> {
 	const deps = { ...dependencies, ...options.dependencies }
+	if (ctx.hasUI && ctx.mode === "tui" && !isPrintModeEnabled()) {
+		showReviewStartupIndicator(ctx, "Starting review…")
+	}
 	try {
 		const args = tokenize(rawArgs)
 		const headless = ["wrap-up", "--manifest"].includes(args[0] ?? "") || Boolean(args[0]?.startsWith("--manifest="))

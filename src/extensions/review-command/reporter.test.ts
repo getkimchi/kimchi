@@ -13,7 +13,7 @@ import type {
 import { FINDING_SCHEMA_VERSION } from "../review-submit/store.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import { reporter } from "./command.js"
-import { isReviewWidgetMounted, stopReviewProgressAnimation } from "./progress-widget.js"
+import { isReviewWidgetMounted, showReviewStartupIndicator, stopReviewProgressAnimation } from "./progress-widget.js"
 import { REVIEW_RESULT_CUSTOM_TYPE } from "./result-message.js"
 
 const BASE_SHA = "a".repeat(40)
@@ -151,6 +151,20 @@ function expectWidgetBudget(ctx: ReturnType<typeof createCommandContext>, width:
 }
 
 describe("orchestrated TUI review progress", () => {
+	it("animates startup feedback and updates its current step", () => {
+		vi.useFakeTimers()
+		const ctx = commandContext()
+		showReviewStartupIndicator(ctx, "Starting review…")
+		expect(stripTerminalSequences(widgetRows(ctx, 120).join("\n"))).toContain("⠋ Starting review…")
+		vi.advanceTimersByTime(80)
+		expect(stripTerminalSequences(widgetRows(ctx, 120).join("\n"))).toContain("⠙ Starting review…")
+		showReviewStartupIndicator(ctx, "Resolving target…")
+		expect(stripTerminalSequences(widgetRows(ctx, 120).join("\n"))).toContain("⠙ Resolving target…")
+		stopReviewProgressAnimation(ctx)
+		expect(vi.getTimerCount()).toBe(0)
+		expect(isReviewWidgetMounted(ctx)).toBe(false)
+	})
+
 	it("moves Setup, Review, Verify, and Report through their lifecycle", () => {
 		vi.useFakeTimers()
 		const ctx = commandContext()

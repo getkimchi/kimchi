@@ -232,6 +232,8 @@ behavior is unchanged.
 
 ## Interactive presentation
 
+On submission, the TUI immediately mounts an animated one-line startup indicator in the review widget's existing loader. It progresses through **Starting review…**, **Resolving target…**, provider **Fetching PR…**/**Fetching MR…**, **Pinning changes…** when capturing a dirty tree, and **Preparing review…**. Target/base and trust prompts temporarily unmount it and stop its timer; a cancelled trust decision leaves it stopped throughout cleanup. The pinned scope panel atomically replaces it, and completion, errors, and cancellation stop and remove it without removing the visible error. ACP and print sessions emit no startup animation frames.
+
 The TUI shows a branch-to-base header with the pinned head's short SHA when
 available, and at most 13 progress rows: **Setup**, **Review** with selected
 reviewers only, **Verify** with queued and actively running follow-ups plus its

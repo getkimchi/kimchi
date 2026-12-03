@@ -109,6 +109,10 @@ describe("local review print mode", () => {
 		expect(error).toHaveBeenCalledExactlyOnceWith(
 			"Static review: the project is not trusted, so no repository code will be run. Pass --trust-change to allow builds and tests.",
 		)
+		expect(log).toHaveBeenCalledTimes(1)
+		expect(ctx.ui.setWidget).not.toHaveBeenCalled()
+		expect(ctx.ui.setWorkingIndicator).not.toHaveBeenCalled()
+		expect(ctx.ui.setWorkingMessage).not.toHaveBeenCalled()
 		expect(existsSync(join(root, ".kimchi", "review-output", "active-review.json"))).toBe(false)
 		expect(deps.runPanel).toHaveBeenCalledWith(expect.objectContaining({ execute: false, allowInstall: false }))
 		expect(ctx.ui.select).not.toHaveBeenCalled()

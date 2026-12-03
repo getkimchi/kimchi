@@ -2,9 +2,11 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
+import type { TUI } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { createCommandContext, sendTerminalInput } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { testTheme } from "../__mocks__/theme.js"
 import { withPrintGate } from "../print-mode.js"
 import { resolveReviewPanel } from "../review-panel/lenses.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
@@ -12,11 +14,16 @@ import { ReviewTargetError } from "../review-targets/types.js"
 import { activeReviewForTest } from "./active-runs.js"
 import type { ReviewCommandDependencies } from "./command.js"
 import { runReviewCommand } from "./command.js"
+import { isReviewWidgetMounted, stopReviewProgressAnimation } from "./progress-widget.js"
 import { REVIEW_TRUST_CHOICES } from "./trust.js"
 
 const temporaryDirectories: string[] = []
+const contexts = new Set<ReturnType<typeof createCommandContext>>()
 
 afterEach(() => {
+	for (const ctx of contexts) stopReviewProgressAnimation(ctx)
+	contexts.clear()
+	vi.useRealTimers()
 	for (const path of temporaryDirectories.splice(0)) rmSync(path, { recursive: true, force: true })
 })
 
@@ -59,7 +66,17 @@ function context() {
 	temporaryDirectories.push(root)
 	const ctx = createCommandContext()
 	ctx.cwd = root
+	contexts.add(ctx)
 	return ctx
+}
+
+function widgetRows(ctx: ReturnType<typeof createCommandContext>): string[] {
+	const content = vi.mocked(ctx.ui.setWidget).mock.calls.at(-1)?.[1]
+	if (typeof content !== "function") return []
+	return (content as unknown as (tui: TUI, theme: typeof testTheme) => { render(width: number): string[] })(
+		{ requestRender: vi.fn() } as unknown as TUI,
+		testTheme,
+	).render(120)
 }
 
 type DialogOptions = Parameters<ExtensionCommandContext["ui"]["select"]>[2]
@@ -113,6 +130,8 @@ async function assertPromptEscapeSettles(kind: "divergence" | "confirmation" | "
 	const pending = runReviewCommand("branch feature", ctx, api, { dependencies: deps })
 	const dialog = kind === "input" ? ctx.ui.input : ctx.ui.select
 	await vi.waitFor(() => expect(dialog).toHaveBeenCalledTimes(1))
+	expect(widgetRows(ctx)).toEqual([])
+	expect(isReviewWidgetMounted(ctx)).toBe(false)
 	sendTerminalInput(ctx, "\u001b")
 	await pending
 	expect(deps.runPanel).not.toHaveBeenCalled()
@@ -122,6 +141,95 @@ async function assertPromptEscapeSettles(kind: "divergence" | "confirmation" | "
 }
 
 describe("review command widget lifecycle", () => {
+	it("shows startup feedback before target resolution settles", async () => {
+		const ctx = context()
+		const { api } = createExtensionApi()
+		const runPanel = vi.fn(async () => {
+			const panel = widgetRows(ctx).join("\n")
+			expect(panel).toContain("Reviewing  working-tree")
+			expect(panel).toContain("preparing worktrees")
+			expect(panel).not.toContain("Pinning changes…")
+			return {
+				progress: { coverage: { status: "complete", unfinished_lenses: [] } },
+				findings: [],
+				summaryPath: "/private/review/summary/final.json",
+			}
+		}) as unknown as ReviewCommandDependencies["runPanel"]
+		const deps = dependencies(runPanel, ctx.cwd)
+		let finishResolution!: (resolved: ResolvedReviewTarget) => void
+		let beforeSnapshot: (() => void | Promise<void>) | undefined
+		deps.resolveTarget = vi.fn(
+			(_request, options) =>
+				new Promise<ResolvedReviewTarget>((resolve) => {
+					beforeSnapshot = options.beforeSnapshotCommit
+					finishResolution = resolve
+				}),
+		)
+		const pending = runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps })
+		expect(widgetRows(ctx).join("\n")).toContain("Starting review…")
+		await vi.waitFor(() => expect(deps.resolveTarget).toHaveBeenCalledTimes(1))
+		try {
+			expect(widgetRows(ctx).join("\n")).toContain("Resolving target…")
+			await beforeSnapshot?.()
+			expect(widgetRows(ctx).join("\n")).toContain("Pinning changes…")
+		} finally {
+			finishResolution(target(ctx.cwd))
+			await pending
+		}
+		expect(widgetRows(ctx)).toEqual([])
+		expect(isReviewWidgetMounted(ctx)).toBe(false)
+	})
+
+	it("hides the startup indicator for trust and keeps it hidden during cancelled cleanup", async () => {
+		const ctx = context()
+		ctx.isProjectTrusted = vi.fn(() => false)
+		const { api } = createExtensionApi()
+		const runPanel = vi.fn()
+		const deps = dependencies(runPanel, ctx.cwd)
+		const resolved = target(ctx.cwd)
+		let finishCleanup!: () => void
+		resolved.cleanup = vi.fn(
+			() =>
+				new Promise<void>((resolve) => {
+					finishCleanup = resolve
+				}),
+		)
+		deps.resolveTarget = vi.fn(async () => resolved)
+		let answerTrust!: (choice: string) => void
+		ctx.ui.select = vi.fn(
+			() =>
+				new Promise<string>((resolve) => {
+					answerTrust = resolve
+				}),
+		)
+
+		const pending = runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps })
+		await vi.waitFor(() => expect(ctx.ui.select).toHaveBeenCalledTimes(1))
+		expect(widgetRows(ctx)).toEqual([])
+		expect(isReviewWidgetMounted(ctx)).toBe(false)
+		answerTrust(REVIEW_TRUST_CHOICES[3])
+		await vi.waitFor(() => expect(resolved.cleanup).toHaveBeenCalledTimes(1))
+		expect(widgetRows(ctx)).toEqual([])
+		expect(isReviewWidgetMounted(ctx)).toBe(false)
+		finishCleanup()
+		await pending
+		expect(runPanel).not.toHaveBeenCalled()
+		expect(ctx.ui.notify).toHaveBeenCalledWith("Review cancelled.", "info")
+	})
+
+	it("clears startup feedback on a target-resolution error and preserves the error", async () => {
+		const ctx = context()
+		const { api } = createExtensionApi()
+		const deps = dependencies(vi.fn(), ctx.cwd)
+		deps.resolveTarget = vi.fn(async () => {
+			throw new Error("resolution exploded")
+		})
+		await runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps })
+		expect(widgetRows(ctx)).toEqual([])
+		expect(isReviewWidgetMounted(ctx)).toBe(false)
+		expect(ctx.ui.notify).toHaveBeenCalledWith("Review failed: resolution exploded", "error")
+	})
+
 	it("clears the widget after a thrown panel failure", async () => {
 		const ctx = context()
 		const { api } = createExtensionApi()
@@ -216,7 +324,10 @@ describe("review command widget lifecycle", () => {
 		expect(cleanSnapshots.mock.calls.map(([options]) => options.root)).toEqual([ctx.cwd, cacheCheckout])
 	})
 
-	it("cancels pending target resolution with the operation signal", async () => {
+	it.each([
+		["Escape", "\u001b"],
+		["Ctrl+C", "\u0003"],
+	] as const)("clears startup feedback after %s cancels pending target resolution", async (_name, input) => {
 		const ctx = context()
 		const { api } = createExtensionApi()
 		const deps = dependencies(vi.fn())
@@ -227,9 +338,11 @@ describe("review command widget lifecycle", () => {
 		})
 		const pending = runReviewCommand("working-tree", ctx, api, { dependencies: deps })
 		await vi.waitFor(() => expect(deps.resolveTarget).toHaveBeenCalledTimes(1))
-		sendTerminalInput(ctx, "")
+		sendTerminalInput(ctx, input)
 		await pending
 		expect(deps.runPanel).not.toHaveBeenCalled()
+		expect(widgetRows(ctx)).toEqual([])
+		expect(isReviewWidgetMounted(ctx)).toBe(false)
 		expect(activeReviewForTest(ctx.sessionManager.getSessionId())).toBeUndefined()
 	})
 

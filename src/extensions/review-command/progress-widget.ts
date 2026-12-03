@@ -22,6 +22,7 @@ class ReviewActivityLoader extends Loader {
 }
 
 const activities = new Map<string, ReviewActivityLoader>()
+const startupMessages = new Map<string, string>()
 const visibilityListeners = new Map<string, Set<() => void>>()
 
 function reviewContextKey(ctx: ExtensionContext): string {
@@ -47,7 +48,7 @@ function notifyReviewWidgetVisibility(ctx: ExtensionContext): void {
 	for (const listener of visibilityListeners.get(reviewContextKey(ctx)) ?? []) listener()
 }
 
-export function stopReviewProgressAnimation(ctx: ExtensionContext): void {
+function stopReviewActivity(ctx: ExtensionContext): void {
 	const key = reviewContextKey(ctx)
 	const loader = activities.get(key)
 	if (!loader) return
@@ -56,12 +57,12 @@ export function stopReviewProgressAnimation(ctx: ExtensionContext): void {
 	notifyReviewWidgetVisibility(ctx)
 }
 
-export function mountReviewProgressComponent(
-	ctx: ExtensionContext,
-	ui: TUI,
-	theme: Theme,
-	model: () => ReviewProgressModel,
-) {
+export function stopReviewProgressAnimation(ctx: ExtensionContext): void {
+	startupMessages.delete(reviewContextKey(ctx))
+	stopReviewActivity(ctx)
+}
+
+function reviewActivity(ctx: ExtensionContext, ui: TUI): ReviewActivityLoader {
 	const key = reviewContextKey(ctx)
 	let loader = activities.get(key)
 	if (!loader) {
@@ -74,7 +75,53 @@ export function mountReviewProgressComponent(
 		activities.set(key, loader)
 		notifyReviewWidgetVisibility(ctx)
 	}
-	return createReviewProgressComponent(theme, model, () => loader?.frame() ?? "◐")
+	return loader
+}
+
+export function showReviewStartupIndicator(ctx: ExtensionContext, message: string): void {
+	if (!ctx.hasUI || ctx.mode !== "tui") return
+	const key = reviewContextKey(ctx)
+	startupMessages.set(key, message)
+	ctx.ui.setWidget(
+		"review-panel",
+		(ui, theme) => {
+			const loader = reviewActivity(ctx, ui)
+			return {
+				render(width: number): string[] {
+					const text = `${loader.frame()} ${startupMessages.get(key) ?? message}`
+					return [theme.fg("warning", truncateToWidth(text, Math.max(1, width), "…"))]
+				},
+				invalidate(): void {},
+			}
+		},
+		{ placement: "aboveEditor" },
+	)
+}
+
+/** Keep prompts unobstructed. A cancelled decision can opt out of restarting the animation. */
+export async function withReviewStartupHidden<T>(
+	ctx: ExtensionContext,
+	operation: () => Promise<T>,
+	shouldResume: (result: T) => boolean = () => true,
+): Promise<T> {
+	const key = reviewContextKey(ctx)
+	if (!startupMessages.has(key)) return operation()
+	stopReviewActivity(ctx)
+	ctx.ui.setWidget("review-panel", undefined, { placement: "aboveEditor" })
+	const result = await operation()
+	const message = startupMessages.get(key)
+	if (message && shouldResume(result)) showReviewStartupIndicator(ctx, message)
+	return result
+}
+
+export function mountReviewProgressComponent(
+	ctx: ExtensionContext,
+	ui: TUI,
+	theme: Theme,
+	model: () => ReviewProgressModel,
+) {
+	const loader = reviewActivity(ctx, ui)
+	return createReviewProgressComponent(theme, model, () => loader.frame())
 }
 
 function issueCount(count: number, status: WorkStatus): string {
