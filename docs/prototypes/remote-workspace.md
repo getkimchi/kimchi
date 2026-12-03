@@ -103,7 +103,7 @@ Open <http://localhost:7680/>. The right side is a **real shell** (bash in a PTY
 
 The left sidebar shows and edits the saved defaults:
 
-- **Start new sessions:** Not chosen yet / On this computer / In a Remote Workspace.
+- **Local or remote as default?:** Not chosen yet / Local / Remote.
 - **Who is using Kimchi:** one workspace / no workspace yet / several workspaces.
 - **Remote starts in:** **Project folder** (the git rule above) / **Home folder** (always the workspace home, nothing asked). The Current folder option below only matters for the project folder.
 - **Current folder:** **Git folder** / **Not a git folder**. This pretends what kind of folder Kimchi was started in, so you can show both cases without changing directory. **Git folder** (the default) behaves as a repo with an `origin`: Remote asks which branch to start from, using the folder's real branches, or sample ones (`main`, `feature/checkout`) when the real folder has none. **Not a git folder** starts in the workspace home with the message. It only applies inside this browser host; plain `kimchi` always uses the real folder.

@@ -6,6 +6,14 @@ import { EXISTING_WORKSPACES } from "./start-remote-workspace.js"
 const host = resolve(__dirname, "../../docs/prototypes/remote-workspace-host")
 
 describe("browser host page", () => {
+	it("labels the first control Local or remote as default with not-chosen-yet, Local and Remote", () => {
+		const html = readFileSync(resolve(host, "index.html"), "utf8")
+		expect(html).toContain("<legend>Local or remote as default?</legend>")
+		expect(html).toContain('name="startLocation" value="ask"><span>Not chosen yet</span>')
+		expect(html).toContain('name="startLocation" value="local"><span>Local</span>')
+		expect(html).toContain('name="startLocation" value="remote"><span>Remote</span>')
+	})
+
 	it("does not let the sidebar pick a workspace: Kimchi owns that choice", () => {
 		const html = readFileSync(resolve(host, "index.html"), "utf8")
 		for (const workspace of EXISTING_WORKSPACES) expect(html).not.toContain(workspace.workspaceName)
