@@ -10,14 +10,16 @@
 import { existsSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest"
 import { createFakeOps } from "./__mocks__/fake-bash-ops.js"
 import {
 	createProcessRegistry,
 	elapsedSecondsSince,
 	INLINE_OUTPUT_MAX_BYTES,
 	INLINE_OUTPUT_MAX_LINES,
+	type KillReason,
 	OutputRingBuffer,
+	type ProcessRegistry,
 	SAFETY_LIMIT_REASON,
 	summarizeCommand,
 	type TailSnapshot,
@@ -553,6 +555,11 @@ describe("createProcessRegistry — kill", () => {
 		const entry = registry.getEntry(handle)
 		expect(entry?.state).toBe("stopped")
 		expect(entry?.reason).toBe("stop")
+	})
+
+	it("accepts only the known kill reasons", () => {
+		expectTypeOf<Parameters<ProcessRegistry["kill"]>[1]>().toEqualTypeOf<KillReason | undefined>()
+		expectTypeOf<KillReason>().toEqualTypeOf<"stop" | "aborted" | "timeout" | "safety-limit" | "user-stop">()
 	})
 
 	it("kill on an unknown handle is a no-op", async () => {
