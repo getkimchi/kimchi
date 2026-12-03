@@ -126,11 +126,12 @@ export class LogoHeader implements Component {
 			? "Agent is running in a remote workspace. It keeps going when you close your computer. Use /remote to see all ongoing sessions or create new ones."
 			: "Run Kimchi in an isolated, secure virtual machine where the agent can continue working even if you close your laptop."
 		// Under the rule: install guidance first. The temporary way back to Local is the last thing in the panel.
+		const remoteCommand = `${accentOpen}/remote${RST_FG}`
 		const secondaryText = workspace
 			? REMOTE_INSTALL_HINT
 			: switchHint
-				? "Press ctrl+e to switch this session to Remote. Type /remote to start and manage Remote sessions."
-				: "Type /remote to start and manage Remote sessions."
+				? `Press ctrl+e to switch this session to Remote. Type ${remoteCommand} to start and manage Remote sessions.`
+				: `Type ${remoteCommand} to start and manage Remote sessions.`
 
 		const labelWrap = labelLine ? wrapTextWithAnsi(labelLine, rightColWidth) : []
 		const wrap1 = wrapTextWithAnsi(tip1Text, rightColWidth)
