@@ -263,14 +263,16 @@ describe("gate-blocked tool call registry", () => {
 		handleCheckinReplay("s1")
 		expect(consumeCheckinDeferral("s1", "call-1")).toBe(false)
 
-		// Closing the check restores the budget for the next opening.
+		// Closing the check restores the budget before any new opening.
 		markCheckinPending([GLOBAL_TODO_SCOPE], "s1", 1)
 		expect(deferCheckinForToolCall("s1", "call-3")).toBe(true)
 		reconcileCheckinScope(GLOBAL_TODO_SCOPE, "s1", 1, "confirm")
-		markCheckinPending([GLOBAL_TODO_SCOPE], "s1", 2)
 		expect(deferCheckinForToolCall("s1", "call-4")).toBe(true)
+		// A new opening also starts with a fresh budget.
+		markCheckinPending([GLOBAL_TODO_SCOPE], "s1", 2)
+		expect(deferCheckinForToolCall("s1", "call-5")).toBe(true)
 		disposeCheckinGateSession("s1")
-		expect(consumeCheckinDeferral("s1", "call-4")).toBe(false)
+		expect(consumeCheckinDeferral("s1", "call-5")).toBe(false)
 		expect(consumeCheckinDeferral("s2", "call-1")).toBe(false)
 	})
 
@@ -287,8 +289,9 @@ describe("gate-blocked tool call registry", () => {
 		expect(deferCheckinForToolCall("s1", "call-1")).toBe(true)
 
 		dropIrrelevantPending("s1", [])
-		markCheckinPending([GLOBAL_TODO_SCOPE], "s1", 2)
 		expect(deferCheckinForToolCall("s1", "call-2")).toBe(true)
+		markCheckinPending([GLOBAL_TODO_SCOPE], "s1", 2)
+		expect(deferCheckinForToolCall("s1", "call-3")).toBe(true)
 	})
 
 	it("replay clears the registry with the rest of the volatile gate state", () => {
