@@ -34,8 +34,8 @@ describe("workspace configuration in the console", () => {
 		const openConsole = vi.fn(async () => undefined)
 		const confirmOpen = vi.fn(async () => true)
 		const code = await runNewWorkspacePrototype("/repo/project", { openConsole, confirmOpen })
-		expect(confirmOpen).toHaveBeenCalledWith("https://app.kimchi.dev/remote-sessions")
-		expect(openConsole).toHaveBeenCalledWith("https://app.kimchi.dev/remote-sessions")
+		expect(confirmOpen).toHaveBeenCalledWith("https://app.kimchi.dev/workspaces")
+		expect(openConsole).toHaveBeenCalledWith("https://app.kimchi.dev/workspaces")
 		expect(code).toBe(130)
 		expect(readRemoteWorkspacePresentation()).toBeUndefined()
 	})
@@ -60,11 +60,11 @@ describe("workspace configuration in the console", () => {
 
 	it("follows the configured console, e.g. the EU region", () => {
 		vi.stubEnv("KIMCHI_WEB_APP_URL", "https://app.eu.kimchi.dev")
-		expect(newWorkspaceConsoleUrl()).toBe("https://app.eu.kimchi.dev/remote-sessions")
+		expect(newWorkspaceConsoleUrl()).toBe("https://app.eu.kimchi.dev/workspaces")
 	})
 
 	it("tolerates a trailing slash on the console base", () => {
-		expect(newWorkspaceConsoleUrl("https://console.example.com/")).toBe("https://console.example.com/remote-sessions")
+		expect(newWorkspaceConsoleUrl("https://console.example.com/")).toBe("https://console.example.com/workspaces")
 	})
 
 	it("tells someone who has workspaces to create or configure one, then return and choose it", async () => {
@@ -95,7 +95,7 @@ describe("workspace configuration in the console", () => {
 				"You don't have a workspace yet.\nGo to the console, create a workspace, then come back here.",
 			)
 			expect(message).toContain(NO_WORKSPACE_MESSAGE)
-			expect(message).toContain("https://app.kimchi.dev/remote-sessions")
+			expect(message).toContain("https://app.kimchi.dev/workspaces")
 			expect(title).toBe("No workspace yet")
 			expect(openConsole).toHaveBeenCalledOnce()
 		})
