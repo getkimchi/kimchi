@@ -73,7 +73,7 @@ export function buildInfoLines(
 	const dim = theme.getFgAnsi("dim")
 	const branchColor = theme.getFgAnsi("mdLink")
 	const workspace = readRemoteWorkspacePresentation()
-	let folder = workspace ? "/sandbox" : getFolder()
+	let folder = workspace ? (workspace.startsInHome ? "~" : "/sandbox") : getFolder()
 	if (folderMaxWidth !== undefined && folder.length > folderMaxWidth) {
 		folder = truncatePath(folder, folderMaxWidth)
 	}

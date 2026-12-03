@@ -63,9 +63,10 @@ describe("prototype flow scenarios", () => {
 	it("walks a first-time user from location choice to workspace choice", async () => {
 		prompts.answers = ["remote", 1]
 		const outcome = await runScenario(scenario("first-time"), "/repo", async () => {})
-		expect(outcome).toEqual({
+		// The prototype runs from a folder that is not a git repo with an origin, so no repo is cloned.
+		expect(outcome).toMatchObject({
 			kind: "remote",
-			workspace: { workspaceName: "billing-webhooks", templateName: "team-backend" },
+			workspace: { workspaceName: "billing-webhooks", templateName: "team-backend", startsInHome: true },
 		})
 	})
 

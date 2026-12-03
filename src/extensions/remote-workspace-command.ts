@@ -1,7 +1,13 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { Key, matchesKey } from "@earendil-works/pi-tui"
 import open from "open"
-import { branchFromLabel, branchLabel, listLocalBranches } from "../commands/git-branches.js"
+import {
+	branchFromLabel,
+	branchLabel,
+	homeFolderMessage,
+	planRemoteFolder,
+	WORKSPACE_HOME_FOLDER,
+} from "../commands/git-branches.js"
 import { NO_WORKSPACE_MESSAGE, newWorkspaceConsoleUrl } from "../commands/new-workspace.js"
 import { existingWorkspaces, soleWorkspace } from "../commands/start-remote-workspace.js"
 import { IS_ACP_MODE } from "../modes/acp/state.js"
@@ -42,22 +48,32 @@ async function handOffToConsole(ctx: ExtensionContext, deps: RemoteCommandDepend
 	)
 }
 
-/** Which local branch to start from. Skipped when the folder has none. */
-async function chooseBranch(ctx: ExtensionContext): Promise<{ branch?: string; cancelled: boolean }> {
-	const { branches, current } = listLocalBranches(ctx.cwd)
-	if (branches.length === 0) return { cancelled: false }
+/**
+ * What the session starts from. A git folder with an origin gets that repo (pick the branch); anything else
+ * starts in the workspace's home folder, said plainly. `cancelled` when the user backs out of the branch picker.
+ */
+async function chooseStart(
+	ctx: ExtensionContext,
+): Promise<{ branch?: string; startsInHome?: boolean; cancelled: boolean }> {
+	const plan = planRemoteFolder(ctx.cwd)
+	if (plan.kind === "home") {
+		ctx.ui.notify(homeFolderMessage(plan.reason), "info")
+		return { startsInHome: true, cancelled: false }
+	}
+	if (plan.branches.length === 0) return { cancelled: false }
 	const picked = await ctx.ui.select(
 		"Which branch should this Remote session start from?",
-		branches.map((branch) => branchLabel(branch, current)),
+		plan.branches.map((branch) => branchLabel(branch, plan.current)),
 	)
 	if (picked === undefined) return { cancelled: true }
-	const branch = branchFromLabel(picked, branches, current)
+	const branch = branchFromLabel(picked, plan.branches, plan.current)
 	return branch ? { branch, cancelled: false } : { cancelled: true }
 }
 
 /**
  * Shared by `/remote` and ctrl+e. No workspace -> console (confirmed first). Exactly one workspace -> used
- * directly, no chooser. Several -> pick one. Then pick a branch from the folder, if any.
+ * directly, no chooser. Several -> pick one. Then the folder decides the start: git + origin -> pick a branch of
+ * that repo; anything else -> the workspace's home folder.
  * Returns undefined when nothing should start.
  */
 async function chooseRemoteTarget(
@@ -91,9 +107,9 @@ async function chooseRemoteTarget(
 		workspaceName: workspace.workspaceName,
 		templateName: workspace.templateName,
 	}
-	const { branch, cancelled } = await chooseBranch(ctx)
+	const { branch, startsInHome, cancelled } = await chooseStart(ctx)
 	if (cancelled) return undefined
-	return branch ? { ...target, branch } : target
+	return { ...target, ...(branch ? { branch } : {}), ...(startsInHome ? { startsInHome } : {}) }
 }
 
 function remember(target: RemoteWorkspacePresentation): void {
@@ -103,8 +119,12 @@ function remember(target: RemoteWorkspacePresentation): void {
 }
 
 export function describeRemoteStart(target: RemoteWorkspacePresentation): string {
-	const branch = target.branch ? ` on branch ${displayBranch(target.branch)}` : ""
-	return `Remote Workspace session started in ${target.workspaceName}${branch}. (Prototype: no VM was created.)`
+	const where = target.startsInHome
+		? ` in its home folder (${WORKSPACE_HOME_FOLDER})`
+		: target.branch
+			? ` on branch ${displayBranch(target.branch)}`
+			: ""
+	return `Remote Workspace session started in ${target.workspaceName}${where}. (Prototype: no VM was created.)`
 }
 
 /**

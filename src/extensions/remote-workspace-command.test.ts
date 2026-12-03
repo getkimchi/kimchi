@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -22,8 +23,31 @@ import {
 } from "./remote-workspace-prototype-context.js"
 import { readWorkspacePreferences } from "./remote-workspace-prototype-preferences.js"
 
-function setup(answer: string | undefined | ((options: string[]) => string | undefined)) {
+const madeFolders: string[] = []
+afterEach(() => {
+	for (const dir of madeFolders.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+/** A real folder of the given kind: a git repo with an origin, a git repo without one, or a plain folder. */
+function folderOfKind(kind: "repo-with-origin" | "repo-no-origin" | "plain"): string {
+	const dir = mkdtempSync(join(tmpdir(), `cmd-folder-${kind}-`))
+	madeFolders.push(dir)
+	if (kind === "plain") return dir
+	const run = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { stdio: "ignore" })
+	run("init", "-q", "-b", "main")
+	run("config", "user.email", "t@example.com")
+	run("config", "user.name", "T")
+	writeFileSync(join(dir, "a.txt"), "a")
+	run("add", "a.txt")
+	run("commit", "-q", "-m", "init")
+	run("branch", "dev")
+	if (kind === "repo-with-origin") run("remote", "add", "origin", "https://github.com/acme/shop.git")
+	return dir
+}
+
+function setup(answer: string | undefined | ((options: string[]) => string | undefined), cwd?: string) {
 	const ctx = createCommandContext()
+	if (cwd) (ctx as { cwd: string }).cwd = cwd
 	vi.mocked(ctx.ui.select).mockImplementation(async (_title, options) =>
 		typeof answer === "function" ? answer(options) : answer,
 	)
@@ -87,9 +111,11 @@ describe("/remote command", () => {
 			const { ctx, openConsole } = setup((options) => options.find((option) => option.startsWith("billing-webhooks")))
 			await runRemoteCommand(ctx, { openConsole })
 			expect(ctx.newSession).toHaveBeenCalledOnce()
+			// The mock session's folder (/tmp) is not a git repo, so nothing is cloned: it starts in the workspace home.
 			expect(readRemoteWorkspacePresentation()).toEqual({
 				workspaceName: "billing-webhooks",
 				templateName: "team-backend",
+				startsInHome: true,
 			})
 			expect(readWorkspacePreferences()).toMatchObject({
 				startLocation: "remote",
@@ -179,6 +205,50 @@ describe("/remote command", () => {
 			await runRemoteCommand(ctx, { openConsole })
 			expect(openConsole).not.toHaveBeenCalled()
 		})
+	})
+})
+
+describe("what a Remote session starts from, decided by the folder (/remote)", () => {
+	let restore = () => {}
+	beforeEach(() => {
+		clearRemoteWorkspacePresentation()
+		restore = stubAccount("one")
+	})
+	afterEach(() => restore())
+
+	it("git + origin: offers that repo's branches and starts on the chosen one", async () => {
+		const { ctx, openConsole } = setup(
+			(options) => options.find((o) => o.startsWith("dev")),
+			folderOfKind("repo-with-origin"),
+		)
+		await runRemoteCommand(ctx, { openConsole })
+		const branchPrompt = vi.mocked(ctx.ui.select).mock.calls.find(([title]) => String(title).includes("Which branch"))
+		expect(branchPrompt?.[1]).toEqual(["main (current)", "dev"])
+		expect(readRemoteWorkspacePresentation()).toMatchObject({ branch: "dev" })
+		expect(readRemoteWorkspacePresentation()?.startsInHome).toBeUndefined()
+	})
+
+	it("not a git folder: no branch question, a clear message, and the session starts in the workspace home", async () => {
+		const { ctx, openConsole } = setup(undefined, folderOfKind("plain"))
+		await runRemoteCommand(ctx, { openConsole })
+		expect(vi.mocked(ctx.ui.select)).not.toHaveBeenCalled()
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("isn't a git folder"), "info")
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Nothing from your computer is copied"), "info")
+		expect(readRemoteWorkspacePresentation()).toMatchObject({ startsInHome: true })
+		expect(readRemoteWorkspacePresentation()).not.toHaveProperty("branch")
+	})
+
+	it("git without an origin: same as not-git, and the message says it has no remote", async () => {
+		const { ctx, openConsole } = setup(undefined, folderOfKind("repo-no-origin"))
+		await runRemoteCommand(ctx, { openConsole })
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("no remote (origin)"), "info")
+		expect(readRemoteWorkspacePresentation()).toMatchObject({ startsInHome: true })
+	})
+
+	it("announces the home-folder start, not a branch", () => {
+		const text = describeRemoteStart({ workspaceName: "w", templateName: "t", startsInHome: true })
+		expect(text).toContain("home folder (~)")
+		expect(text).not.toContain("branch")
 	})
 })
 

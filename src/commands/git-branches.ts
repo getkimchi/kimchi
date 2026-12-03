@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { displayBranch } from "../extensions/remote-workspace-prototype-context.js"
+import { getGitRemoteUrl, isGitRepo } from "../extensions/teleport/preflight/git.js"
 
 export interface LocalBranches {
 	/** Local branches, current one first, the rest alphabetical. Empty outside a git repo. */
@@ -30,6 +31,37 @@ export function listLocalBranches(cwd: string): LocalBranches {
 	} catch {
 		return { branches: [], current: undefined }
 	}
+}
+
+/**
+ * What a Remote session gets from the current folder. Nothing is ever copied from the laptop:
+ * - `repo`: a git repo with an `origin` remote. That repository is cloned on the workspace.
+ * - `home`: anything else (not a git folder, or a repo without an origin). Nothing is cloned or copied;
+ *   the session starts in the workspace's home folder.
+ */
+export type RemoteFolderPlan =
+	| { kind: "repo"; originUrl: string; branches: string[]; current: string | undefined }
+	| { kind: "home"; reason: "not-git" | "no-origin" }
+
+/** Same test the real clone path applies (isGitRepo + origin), so the prototype never promises more than it can do. */
+export function planRemoteFolder(cwd: string): RemoteFolderPlan {
+	if (!isGitRepo(cwd)) return { kind: "home", reason: "not-git" }
+	const originUrl = getGitRemoteUrl(cwd)
+	if (!originUrl) return { kind: "home", reason: "no-origin" }
+	const { branches, current } = listLocalBranches(cwd)
+	return { kind: "repo", originUrl, branches, current }
+}
+
+/** Where a Remote session starts when there is no repo to clone. Shown to the user and used in the header. */
+export const WORKSPACE_HOME_FOLDER = "~"
+
+/** The clear message for the home-folder case. Names the reason, so it never reads like an error. */
+export function homeFolderMessage(reason: "not-git" | "no-origin"): string {
+	const why =
+		reason === "not-git"
+			? "This isn't a git folder, so there's no repository to bring to the workspace."
+			: "This git folder has no remote (origin), so there's no repository to bring to the workspace."
+	return `${why} Nothing from your computer is copied. The session will start in the workspace's home folder (${WORKSPACE_HOME_FOLDER}).`
 }
 
 /** Label for a branch in a picker; marks the checked-out one. */
