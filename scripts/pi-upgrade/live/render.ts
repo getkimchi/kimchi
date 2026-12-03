@@ -63,12 +63,12 @@ export function renderLive(r: LiveReport): string {
 			for (const d of c.configDiff) {
 				out.push(`**${d.file}**`)
 				out.push("")
-				out.push("```diff")
-				const before = (d.before ?? "<absent>").split("\n")
-				const after = (d.after ?? "<absent>").split("\n")
-				for (const l of before) if (!after.includes(l)) out.push(`- ${l}`)
-				for (const l of after) if (!before.includes(l)) out.push(`+ ${l}`)
-				out.push("```")
+				out.push(`SHA-256 (truncated): \`${d.beforeSha ?? "not recorded"}\` → \`${d.afterSha ?? "not recorded"}\``)
+				if (d.addedKeys?.length) out.push(`Added keys: ${d.addedKeys.map((key) => `\`${key}\``).join(", ")}`)
+				if (d.removedKeys?.length) out.push(`Removed keys: ${d.removedKeys.map((key) => `\`${key}\``).join(", ")}`)
+				if (d.changedKeys?.length) out.push(`Changed keys: ${d.changedKeys.map((key) => `\`${key}\``).join(", ")}`)
+				if (!d.addedKeys?.length && !d.removedKeys?.length && !d.changedKeys?.length)
+					out.push("No decoded key-level changes.")
 				out.push("")
 			}
 			out.push("</details>")
