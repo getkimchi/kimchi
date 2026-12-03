@@ -25,7 +25,8 @@ export interface ExecutionLocationContext {
 
 export interface ExecutionLocationPromptDependencies {
 	chooseLocation(remoteByDefault: boolean): Promise<"local" | "remote" | symbol>
-	firstTimeSetup?: () => void
+	/** Shown before the Local/Remote question, only while no start location has been chosen. */
+	explainChoice?: () => void
 }
 
 function isResumeArg(arg: string): boolean {
@@ -54,8 +55,8 @@ export const LOCATION_OPTIONS = [
 ] as const
 
 /**
- * First-run personas: someone who already has a workspace picks Remote and reuses it; someone
- * with none yet is told up front that Remote starts with creating one in the console.
+ * Someone who already has a workspace picks Remote and reuses it; someone with none yet is told up
+ * front that Remote starts with creating one in the console.
  */
 export function locationOptionsFor(
 	hasWorkspaces: boolean,
@@ -80,10 +81,10 @@ async function chooseLocation(remoteByDefault: boolean): Promise<"local" | "remo
 
 const DEFAULT_DEPENDENCIES: ExecutionLocationPromptDependencies = {
 	chooseLocation,
-	firstTimeSetup: () =>
+	explainChoice: () =>
 		note(
-			"This is your first session. Kimchi will remember your location and workspace as defaults. pin another workspace later from the session browser if you need to switch.",
-			"First-time setup",
+			"Kimchi remembers where you start new sessions, and your workspace, so you aren't asked again. You can change both in /settings, and switch a session with ctrl+e until you send its first message.",
+			"Where sessions start",
 		),
 }
 
@@ -106,7 +107,7 @@ export async function runExecutionLocationPrototype(
 	}
 
 	const preferences = context.preferences ?? readWorkspacePreferences()
-	if (preferences.startLocation === "ask" && !preferences.defaultWorkspace) deps.firstTimeSetup?.()
+	if (preferences.startLocation === "ask" && !preferences.defaultWorkspace) deps.explainChoice?.()
 	if (preferences.startLocation === "local") return undefined
 	if (preferences.startLocation === "remote") {
 		// Remote was chosen before but no workspace is remembered (e.g. the user went to the console to
