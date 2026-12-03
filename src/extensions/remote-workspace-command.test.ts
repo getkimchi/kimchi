@@ -61,12 +61,26 @@ describe("/remote command", () => {
 			expect(ctx.ui.notify).not.toHaveBeenCalled()
 		})
 
-		it("hands off to the console when the user wants a new workspace", async () => {
-			const { ctx, openConsole } = setup("+ Create new Remote Workspace")
+		it("asks before opening the console, then hands off when the user agrees", async () => {
+			const { ctx, openConsole } = setup((options) =>
+				options.includes("Open the console in my browser")
+					? "Open the console in my browser"
+					: "+ Create new Remote Workspace",
+			)
 			await runRemoteCommand(ctx, { openConsole })
+			expect(vi.mocked(ctx.ui.select).mock.calls[1][0]).toContain("Create your workspace in the console?")
 			expect(openConsole).toHaveBeenCalledWith("https://app.kimchi.dev/remote-sessions")
 			expect(ctx.newSession).not.toHaveBeenCalled()
 			expect(readRemoteWorkspacePresentation()).toBeUndefined()
+		})
+
+		it("does not open the browser when the user says not now to the console", async () => {
+			const { ctx, openConsole } = setup((options) =>
+				options.includes("Not now") ? "Not now" : "+ Create new Remote Workspace",
+			)
+			await runRemoteCommand(ctx, { openConsole })
+			expect(openConsole).not.toHaveBeenCalled()
+			expect(ctx.newSession).not.toHaveBeenCalled()
 		})
 
 		it("does nothing when the selector is dismissed", async () => {
@@ -97,11 +111,13 @@ describe("/remote command", () => {
 		})
 
 		it("explains there is nothing to reuse and offers console setup", async () => {
-			const { ctx, openConsole } = setup("Open the console")
+			const { ctx, openConsole } = setup("Open the console in my browser")
 			await runRemoteCommand(ctx, { openConsole })
-			expect(vi.mocked(ctx.ui.select).mock.calls[0][0]).toBe(
+			expect(ctx.ui.notify).toHaveBeenCalledWith(
 				"You don't have a workspace yet. Go to the console, create a workspace, then come back here.",
+				"info",
 			)
+			expect(vi.mocked(ctx.ui.select).mock.calls[0][0]).toContain("Create your workspace in the console?")
 			expect(openConsole).toHaveBeenCalledOnce()
 			expect(openConsole).toHaveBeenCalledWith("https://app.kimchi.dev/remote-sessions")
 			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("run /remote"), "info")

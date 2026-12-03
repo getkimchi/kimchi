@@ -1,10 +1,12 @@
-import { note } from "@clack/prompts"
+import { confirm, isCancel, note } from "@clack/prompts"
 import open from "open"
 import { resolveEndpoints } from "../config.js"
 import { accountHasWorkspaces } from "../extensions/remote-workspace-prototype-account.js"
 
 export interface NewWorkspacePromptDependencies {
 	openConsole(url: string): Promise<unknown>
+	/** Ask before leaving the terminal. Resolves true only on an explicit yes. */
+	confirmOpen?(url: string): Promise<boolean>
 }
 
 /**
@@ -14,17 +16,32 @@ export interface NewWorkspacePromptDependencies {
  */
 export const WORKSPACES_PAGE_PATH = "remote-sessions"
 
+/**
+ * Where the user starts creating a workspace. The docs describe creation as the "New workspace"
+ * button on the Remote Workspaces page and mention no separate route, so this is the same page.
+ * Kept as its own constant so it can point at a dedicated creation route if the console has one.
+ */
+export const CREATE_WORKSPACE_PATH = WORKSPACES_PAGE_PATH
+
 /** Shown to a user who has no Remote Workspace at all. */
 export const NO_WORKSPACE_MESSAGE =
 	"You don't have a workspace yet.\nGo to the console, create a workspace, then come back here."
 
+function consoleUrl(path: string, webAppUrl: string): string {
+	return `${webAppUrl.replace(/\/+$/, "")}/${path}`
+}
+
 /**
- * Send users to the console's workspaces page. The base is region- and env-aware (EU console,
+ * The console's workspaces page. The base is region- and env-aware (EU console,
  * self-hosted, KIMCHI_WEB_APP_URL), the same resolution the web IDE links use.
  */
+export function workspacesPageUrl(webAppUrl: string = resolveEndpoints().webAppUrl): string {
+	return consoleUrl(WORKSPACES_PAGE_PATH, webAppUrl)
+}
+
+/** Where to send someone who needs to create a workspace. */
 export function newWorkspaceConsoleUrl(webAppUrl: string = resolveEndpoints().webAppUrl): string {
-	const base = webAppUrl.replace(/\/+$/, "")
-	return `${base}/${WORKSPACES_PAGE_PATH}`
+	return consoleUrl(CREATE_WORKSPACE_PATH, webAppUrl)
 }
 
 /**
@@ -48,12 +65,21 @@ export async function runNewWorkspacePrototype(
 			"No workspace yet",
 		)
 	}
+	// Never open a browser unasked. Declining still ends here: there is nothing to start without a workspace.
+	if (deps.confirmOpen && !(await deps.confirmOpen(url))) return 130
 	await deps.openConsole(url)
 	return 130
 }
 
 const DEFAULT_DEPENDENCIES: NewWorkspacePromptDependencies = {
 	openConsole: async (url) => open(url),
+	confirmOpen: async (url) => {
+		const answer = await confirm({
+			message: `Open the console in your browser to create a workspace?\n${url}`,
+			initialValue: true,
+		})
+		return !isCancel(answer) && answer
+	},
 }
 
 export function runNewWorkspace(cwd: string): Promise<number | undefined> {
