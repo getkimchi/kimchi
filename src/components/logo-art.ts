@@ -65,6 +65,9 @@ export function buildCompactLogoLines(theme: Theme): string[] {
 	return [`${G}${PEPPER_ROWS[0]}${RST_FG}`, ...PEPPER_ROWS.slice(1).map((pepper) => `${L}${pepper}${RST_FG}`)]
 }
 
+/** Cloud glyph shown left of the REMOTE label. Single column wide in terminals; never the emoji form. */
+export const REMOTE_ICON = "\u2601"
+
 export function buildInfoLines(
 	theme: Theme,
 	{ folderMaxWidth, getBranch }: { folderMaxWidth?: number; getBranch?(): string | undefined } = {},
@@ -91,7 +94,9 @@ export function buildInfoLines(
 	const vdot = ` ${dim}·${RST_FG} `
 	const lines: string[] = []
 	if (workspace) {
-		lines.push(`${branchColor}REMOTE · ${workspace.workspaceName}${RST_FG}`)
+		// A cloud to the left of the label marks the session as remote. "☁" is a single-column glyph (not the
+		// double-width emoji), so it cannot push the line past the column the header lays out.
+		lines.push(`${branchColor}${REMOTE_ICON} REMOTE · ${workspace.workspaceName}${RST_FG}`)
 	}
 	lines.push(`${dim}v${cachedVersion}${RST_FG}${vdot}${dim}${folder}${RST_FG}`)
 	if (branch) {

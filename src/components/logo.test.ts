@@ -18,7 +18,7 @@ vi.mock("../utils.js", () => ({
 }))
 
 const { LogoHeader } = await import("./logo.js")
-const { buildCompactLogoLines, buildLogoLines } = await import("./logo-art.js")
+const { buildCompactLogoLines, buildLogoLines, REMOTE_ICON } = await import("./logo-art.js")
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape stripping in test assertions
 const ANSI_ESCAPE = /\x1b\[[\d;]*m/g
@@ -297,8 +297,7 @@ describe("LogoHeader", () => {
 		const text = header.render(120).map(stripAnsi).join(" ")
 
 		expect(text).toContain("v1.0.0-test · /sandbox")
-		expect(text).toContain("REMOTE · storefront-redesign")
-		expect(text).not.toContain("☁")
+		expect(text).toContain("☁ REMOTE · storefront-redesign")
 		expect(text).not.toContain("template: team-frontend")
 		expect(text).not.toContain("workspace-improvements")
 		expect(text).toContain("Using this workspace:")
@@ -308,6 +307,46 @@ describe("LogoHeader", () => {
 		expect(text).not.toContain("Reconnect over SSH")
 		expect(text).not.toContain("open the Web IDE")
 		expect(text).not.toContain("Connected to Remote Workspace")
+	})
+
+	describe("cloud icon next to the REMOTE label", () => {
+		const remote = () =>
+			setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+
+		it("sits immediately to the left of the REMOTE text", () => {
+			remote()
+			const text = new LogoHeader(createMockTheme()).render(120).map(stripAnsi).join("\n")
+			expect(text).toMatch(/☁ REMOTE · storefront-redesign/)
+		})
+
+		it("is one terminal column wide, so it cannot widen the header", () => {
+			expect(visibleWidth(REMOTE_ICON)).toBe(1)
+			expect(REMOTE_ICON).not.toBe("\u2601\uFE0F")
+		})
+
+		it("keeps every header line within the width, wide or narrow", () => {
+			remote()
+			for (const width of [120, 80, 60, 45]) {
+				for (const line of new LogoHeader(createMockTheme()).render(width)) {
+					expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+				}
+			}
+		})
+
+		it("appears only on the remote header, never the local one", () => {
+			const text = new LogoHeader(createMockTheme()).render(120).map(stripAnsi).join("\n")
+			expect(text).not.toContain("☁")
+		})
+
+		it("also shows when the session started in the workspace home folder", () => {
+			setRemoteWorkspacePresentation({
+				workspaceName: "storefront-redesign",
+				templateName: "team-frontend",
+				startsInHome: true,
+			})
+			const text = new LogoHeader(createMockTheme()).render(120).map(stripAnsi).join("\n")
+			expect(text).toContain("☁ REMOTE · storefront-redesign")
+		})
 	})
 
 	it("does not add the cloud antenna anywhere to the logo, including remote", () => {
