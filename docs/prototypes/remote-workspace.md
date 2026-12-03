@@ -133,7 +133,7 @@ For the demo, a branch this repo calls `master` is **shown as `main`** in the pi
 
 ### Switching environment with ctrl+e
 
-The local header's tip reads **Kimchi special:** "Run Kimchi in a secure, isolated remote workspace. The agent keeps working even when your laptop is closed.", with "Press ctrl+e to switch this session to Remote, or type /remote."
+The local header's tip reads **Remote workspaces:** "Run Kimchi in an isolated, secure virtual machine where the agent can continue working even if you close your laptop.", with "Press ctrl+e to switch this session to Remote, or type /remote."
 
 In a Remote session the top-right tip reads **Using this remote workspace:** "Agent is running in a remote workspace. It keeps going when you close your computer. Use /remote to see all ongoing sessions or create new ones." Below the rule it adds "Press ctrl+e to switch back to local." only while switching is still possible; after the first message that line and the rule are dropped. The earlier "inspect ongoing sessions, branch state, and uncommitted changes" paragraph is gone.
 
