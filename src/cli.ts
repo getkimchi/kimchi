@@ -12,7 +12,6 @@ import { startBashParserInit } from "./bash-parser-startup.js"
 import {
 	applyDebugPromptsOptOut,
 	dropRetiredMultiModelArg,
-	fermentLegacyFlagError,
 	getCliModeArg,
 	getParsedCliArgs,
 	hasFermentOneshotArg,
@@ -112,7 +111,7 @@ import documentIntakeExtension from "./extensions/documents/intake.js"
 import { setExperimentalFeaturesEnabled } from "./extensions/experimental.js"
 import explorationGuardExtension from "./extensions/exploration-guard.js"
 import feedbackExtension from "./extensions/feedback/index.js"
-import { selectFermentLegacyExtension } from "./extensions/ferment/legacy-select.js"
+import fermentExtension from "./extensions/ferment/index.js"
 import { FERMENT_V2_RESOURCE_ID } from "./extensions/ferment-v2/constants.js"
 import fermentV2Extension from "./extensions/ferment-v2/index.js"
 import helpExtension from "./extensions/help.js"
@@ -541,17 +540,6 @@ async function cliMain(): Promise<void> {
 			// steering text) can gate on it — the CLI arg is stripped from the
 			// args that reach main(), so pi.getFlag can't discover it.
 			setExperimentalFeaturesEnabled(experimentalFeatures)
-			// Gate V1-only entry points (--ferment-oneshot, --init-git) when the
-			// legacy Ferment resource is off. Org policy is already loaded above
-			// (initOrgPolicy), so a FORCE_ON lock lifts the gate. Use exitCode and
-			// return, not process.exit(), like the doc-cli route. A hard exit can
-			// cut off output before stdio has flushed, and this path prints an error.
-			const legacyFlagError = fermentLegacyFlagError(originalArgs)
-			if (legacyFlagError !== undefined) {
-				console.error(legacyFlagError)
-				process.exitCode = 2
-				return
-			}
 			installAutoModelAdapters()
 			// Publish the print-mode gate the
 			// same way so interactive-only (questionnaire) and ferment-mode-only
@@ -1094,9 +1082,9 @@ async function cliMain(): Promise<void> {
 					{ id: "extensions.ide-adapter", factory: ideAdapterExtension },
 				] satisfies ManagedExtensionFactory[]),
 				// Ferment must see raw input before prompt enrichment rewrites print-mode text.
-				// Same gate as the flags. Later entry points (plan option, tips) also
-				// check that this factory ran, through isFermentLegacyLoadedAndEnabled().
-				selectFermentLegacyExtension(),
+				...enabledExtensionFactories([
+					{ id: "extensions.ferment", factory: fermentExtension },
+				] satisfies ManagedExtensionFactory[]),
 				...enabledExtensionFactories([
 					{ id: "extensions.questionnaire", factory: questionnaireExtension },
 				] satisfies ManagedExtensionFactory[]),

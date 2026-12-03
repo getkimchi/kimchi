@@ -3,13 +3,10 @@ import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent"
 import { type Component, visibleWidth } from "@earendil-works/pi-tui"
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest"
-import { resetResourceOverride, setResourceOverride } from "../resources/store.js"
+import { describe, expect, it, onTestFinished, vi } from "vitest"
 import { createCommandContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import { withExperimentalFeatures } from "./experimental.js"
-import { markFermentLegacyLoaded, resetFermentLegacyLoadedForTests } from "./ferment/resource.js"
-import { FERMENT_LEGACY_RESOURCE_ID } from "./ferment/resource-id.js"
 import helpExtension from "./help.js"
 import { SLASH_COMMANDS } from "./slash-commands.js"
 
@@ -146,6 +143,7 @@ describe("help — slash command list", () => {
 		"plugins",
 		"ssh-config",
 		"remote-run",
+		"ferment-v2",
 		// feature-gated: the command only exists when extensions.memory is enabled
 		"memory",
 		// matched by the constant scan but not slash commands
@@ -247,44 +245,5 @@ describe("help — slash command list", () => {
 			expect(text).toContain(`/${name}`)
 		}
 		expect(text).not.toContain("/multi-model")
-	})
-})
-
-describe("help — /ferment-legacy visibility", () => {
-	afterEach(() => {
-		resetFermentLegacyLoadedForTests()
-		resetResourceOverride(FERMENT_LEGACY_RESOURCE_ID)
-	})
-
-	async function helpText(): Promise<string> {
-		const handler = registerHelp()
-		const ctx = { ...createCommandContext(), mode: "print" as const }
-		await handler("", ctx)
-		const text = vi.mocked(ctx.ui.notify).mock.calls[0]?.[0]
-		expect(text).toContain("/help")
-		return text as string
-	}
-
-	it("hides /ferment-legacy by default", async () => {
-		expect(await helpText()).not.toContain("/ferment-legacy")
-	})
-
-	// Turning legacy on takes effect after a restart, so the command is not there yet.
-	it("hides /ferment-legacy when legacy is turned on but not loaded", async () => {
-		setResourceOverride(FERMENT_LEGACY_RESOURCE_ID, true)
-		expect(await helpText()).not.toContain("/ferment-legacy")
-	})
-
-	it("lists /ferment-legacy when legacy is loaded and on", async () => {
-		setResourceOverride(FERMENT_LEGACY_RESOURCE_ID, true)
-		markFermentLegacyLoaded()
-		expect(await helpText()).toMatch(/\/ferment-legacy\s+Legacy Ferment \(V1\)/)
-	})
-
-	it("hides /ferment-legacy after it is turned off mid-session", async () => {
-		setResourceOverride(FERMENT_LEGACY_RESOURCE_ID, true)
-		markFermentLegacyLoaded()
-		setResourceOverride(FERMENT_LEGACY_RESOURCE_ID, false)
-		expect(await helpText()).not.toContain("/ferment-legacy")
 	})
 })
