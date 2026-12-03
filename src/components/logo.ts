@@ -50,6 +50,9 @@ export function computeHeaderLayout(width: number, logoWidth: number): HeaderLay
 	return { span, rightColWidth }
 }
 
+/** Bottom paragraph of the Remote tip: the workspace may lack a tool, and the agent can install it. */
+export const REMOTE_INSTALL_HINT = "In case any tools or dependencies are missing, just ask Kimchi to install them."
+
 export class LogoHeader implements Component {
 	private readonly theme: Theme
 	private readonly getBranch?: () => string | undefined
@@ -122,11 +125,10 @@ export class LogoHeader implements Component {
 		const tip1Text = workspace
 			? "Agent is running in a remote workspace. It keeps going when you close your computer. Use /remote to see all ongoing sessions or create new ones."
 			: "Run Kimchi in an isolated, secure virtual machine where the agent can continue working even if you close your laptop."
-		// Second paragraph, under the rule. Remote: only the way back to local, and only while that is still possible.
+		// Second paragraph, under the rule. Remote: the way back to local while that is still possible, then
+		// what to do when something the work needs is not installed in the workspace.
 		const secondaryText = workspace
-			? switchHint
-				? "Press ctrl+e to switch back to local."
-				: ""
+			? `${switchHint ? "Press ctrl+e to switch back to local. " : ""}${REMOTE_INSTALL_HINT}`
 			: switchHint
 				? "Press ctrl+e to switch this session to Remote, or type /remote."
 				: "Type /remote to start a Remote session."
@@ -135,7 +137,6 @@ export class LogoHeader implements Component {
 		const wrap1 = wrapTextWithAnsi(tip1Text, rightColWidth)
 		const hrLine = accentOpen + "─".repeat(Math.max(0, rightColWidth)) + RST_FG
 		const secondary = this.getRightColumnNotice?.() ?? secondaryText
-		// No second paragraph (a Remote session whose environment is already fixed) means no rule either.
 		const rightLines = [
 			...labelWrap,
 			...wrap1,

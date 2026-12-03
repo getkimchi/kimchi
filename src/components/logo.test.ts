@@ -19,6 +19,7 @@ vi.mock("../utils.js", () => ({
 
 const { LogoHeader } = await import("./logo.js")
 const { buildCompactLogoLines, buildLogoLines } = await import("./logo-art.js")
+const { REMOTE_INSTALL_HINT } = await import("./logo.js")
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape stripping in test assertions
 const ANSI_ESCAPE = /\x1b\[[\d;]*m/g
@@ -353,17 +354,42 @@ describe("LogoHeader", () => {
 			expect(text()).toContain("Press ctrl+e to switch back to local.")
 		})
 
-		it("drops the ctrl+e line, and the rule above it, once the first message is sent", () => {
+		it("shows the install hint under the rule, after the ctrl+e line while that is still possible", () => {
+			remote()
+			setEnvironmentSwitchOpen(true)
+			const lines = new LogoHeader(createMockTheme()).render(150).map(stripAnsi)
+			const rows = lines.map((row) => row.split("│").slice(-2, -1)[0] ?? "")
+			const ruleAt = rows.findIndex((row) => /─{10,}/.test(row))
+			expect(ruleAt).toBeGreaterThan(0)
+			const below = rows
+				.slice(ruleAt + 1)
+				.join(" ")
+				.replace(/\s+/g, " ")
+			expect(below).toContain("Press ctrl+e to switch back to local.")
+			expect(below).toContain(REMOTE_INSTALL_HINT)
+			expect(below.indexOf("ctrl+e")).toBeLessThan(below.indexOf("In case any tools"))
+			const above = rows.slice(0, ruleAt).join(" ")
+			expect(above).not.toContain("In case any tools")
+		})
+
+		it("keeps the rule and the install hint after the first message, dropping only the ctrl+e line", () => {
 			remote()
 			setEnvironmentSwitchOpen(false)
-			const rows = new LogoHeader(createMockTheme()).render(140).map(stripAnsi)
-			expect(rows.join(" ")).not.toContain("ctrl+e")
-			// the rule only separates the tip from a second paragraph, so none is drawn without one
-			expect(rows.some((row) => /─{10,}/.test(row.replace(/^[┌└│]|[┐┘│]$/g, "").trim()) && row.includes("│"))).toBe(
-				false,
-			)
-			expect(rows.join(" ")).toContain("Use /remote to see all ongoing sessions or create new ones.")
+			const lines = new LogoHeader(createMockTheme()).render(150).map(stripAnsi)
+			const rows = lines.map((row) => row.split("│").slice(-2, -1)[0] ?? "")
+			const ruleAt = rows.findIndex((row) => /─{10,}/.test(row))
+			expect(ruleAt).toBeGreaterThan(0)
+			const below = rows
+				.slice(ruleAt + 1)
+				.join(" ")
+				.replace(/\s+/g, " ")
+			expect(below).toContain(REMOTE_INSTALL_HINT)
+			expect(lines.join(" ")).not.toContain("ctrl+e")
 			setEnvironmentSwitchOpen(true)
+		})
+
+		it("keeps the install hint out of the local header", () => {
+			expect(text()).not.toContain("In case any tools")
 		})
 
 		it("does not change the local header's tip", () => {
