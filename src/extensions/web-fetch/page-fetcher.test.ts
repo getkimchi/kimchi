@@ -770,6 +770,9 @@ describe("fetchPage — Playwright path", () => {
 		["no trailing slash", "https://private.example"],
 		["upper-case host", "https://PRIVATE.example/"],
 		["default port", "https://private.example:443/"],
+		// Chromium leaves the fragment out of request URLs.
+		["fragment", "https://private.example/#section"],
+		["empty fragment", "https://private.example/#"],
 	])("Playwright path: a blocked URL with %s is not reported as a redirect", async (_, requestedURL) => {
 		mockPage({
 			gotoError: new Error("net::ERR_TUNNEL_CONNECTION_FAILED"),
@@ -782,6 +785,24 @@ describe("fetchPage — Playwright path", () => {
 		expect(error).toBeInstanceOf(FetchError)
 		expect((error as FetchError).category).toBe("blocked")
 		expect((error as FetchError).message).toBe(`Blocked: "private.example" (private network).\n${OPT_IN_HINT}`)
+	})
+
+	it("Playwright path: a redirect from a URL with a fragment is still reported as a redirect", async () => {
+		mockPage({
+			gotoError: new Error("net::ERR_TUNNEL_CONNECTION_FAILED"),
+			requests: [{ url: "https://private.example/next" }],
+			blocks: [PRIVATE_EXAMPLE_BLOCK],
+		})
+
+		const error = await fetchPage("https://private.example/start#section", { policy: PUBLIC_ONLY }).catch(
+			(err: unknown) => err,
+		)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect((error as FetchError).category).toBe("blocked")
+		expect((error as FetchError).message).toBe(
+			`redirect to "https://private.example/next" blocked: "private.example" (private network).\n${OPT_IN_HINT}`,
+		)
 	})
 
 	it("Playwright path: the navigation block is found among many other blocked hosts on the page", async () => {

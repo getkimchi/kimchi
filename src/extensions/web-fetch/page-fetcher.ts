@@ -346,10 +346,9 @@ function navigationEgressError(
 	const block = pooledPage.blockFor(host)
 	if (block) {
 		return new FetchError(
-			// Chromium reports canonical URLs, so the requested URL is compared in the same form.
 			formatBlockedMessage(
 				block,
-				navigationURL === new URL(initialURL).href ? undefined : { redirectURL: navigationURL },
+				navigationURL === requestURL(initialURL) ? undefined : { redirectURL: navigationURL },
 			),
 			"blocked",
 		)
@@ -357,6 +356,13 @@ function navigationEgressError(
 	const proxyError = pooledPage.proxyErrorFor(host)
 	if (proxyError) return new FetchError(proxyError, "network")
 	return undefined
+}
+
+/** Chromium reports request URLs in canonical form and without the fragment. */
+function requestURL(url: string): string {
+	const parsed = new URL(url)
+	parsed.hash = ""
+	return parsed.href
 }
 
 function isHTTPURL(url: string): boolean {
