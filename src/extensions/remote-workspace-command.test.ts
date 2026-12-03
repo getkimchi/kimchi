@@ -276,6 +276,11 @@ describe("ctrl+e environment switch", () => {
 		}
 	})
 
+	it("announces a master branch as main, but stores the real name", () => {
+		expect(describeRemoteStart({ workspaceName: "w", templateName: "t", branch: "master" })).toContain("on branch main")
+		expect(describeRemoteStart({ workspaceName: "w", templateName: "t", branch: "master" })).not.toContain("master")
+	})
+
 	it("describes the start with and without a branch", () => {
 		expect(describeRemoteStart({ workspaceName: "w", templateName: "t", branch: "main" })).toContain("on branch main")
 		expect(describeRemoteStart({ workspaceName: "w", templateName: "t" })).not.toContain("branch")

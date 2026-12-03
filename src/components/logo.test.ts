@@ -247,6 +247,23 @@ describe("LogoHeader", () => {
 			expect(text).toContain("REMOTE · storefront-redesign")
 		})
 
+		it("shows the Remote session's master branch as main", () => {
+			setRemoteWorkspacePresentation({
+				workspaceName: "storefront-redesign",
+				templateName: "team-frontend",
+				branch: "master",
+			})
+			const text = new LogoHeader(createMockTheme()).render(120).map(stripAnsi).join(" ")
+			expect(text).not.toContain("master")
+			expect(text).toMatch(/\bmain\b/)
+		})
+
+		it("leaves the local header's branch exactly as git reports it", () => {
+			getGitBranchMock.mockReturnValue("master")
+			const text = new LogoHeader(createMockTheme()).render(120).map(stripAnsi).join(" ")
+			expect(text).toContain("master")
+		})
+
 		it("keeps the local header as version and folder, then branch", () => {
 			getFolderMock.mockReturnValue("/Users/someone/project")
 			getGitBranchMock.mockReturnValue("main")

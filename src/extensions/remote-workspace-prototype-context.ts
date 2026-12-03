@@ -6,6 +6,15 @@ export interface RemoteWorkspacePresentation {
 	branch?: string
 }
 
+/**
+ * Prototype presentation only: show a repo's default branch as "main", whatever it is really called here.
+ * Git is never changed. Every real use of a branch name (and the value a picker returns) stays the real
+ * name; only Remote-session text the user reads goes through this.
+ */
+export function displayBranch(name: string): string {
+	return name === "master" ? "main" : name
+}
+
 let presentation: RemoteWorkspacePresentation | undefined
 let announcementPending = false
 const listeners = new Set<() => void>()

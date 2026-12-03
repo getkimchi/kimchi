@@ -1,6 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent"
 import { RST_FG } from "../ansi.js"
-import { readRemoteWorkspacePresentation } from "../extensions/remote-workspace-prototype-context.js"
+import { displayBranch, readRemoteWorkspacePresentation } from "../extensions/remote-workspace-prototype-context.js"
 import { getFolder, getGitBranch, getVersion } from "../utils.js"
 
 let cachedVersion: string | undefined
@@ -79,7 +79,15 @@ export function buildInfoLines(
 	}
 	// Remote: the label leads, then version and sandbox path, then the branch this session started from
 	// (picked at startup). Local: version and folder, then the checked-out branch.
-	const branch = workspace ? workspace.branch : getBranch ? getBranch() : getGitBranch()
+	// The "main" display name applies to the Remote session's branch only. The local header shows the real
+	// checkout, which must stay exactly what git reports.
+	const branch = workspace
+		? workspace.branch === undefined
+			? undefined
+			: displayBranch(workspace.branch)
+		: getBranch
+			? getBranch()
+			: getGitBranch()
 	const vdot = ` ${dim}·${RST_FG} `
 	const lines: string[] = []
 	if (workspace) {

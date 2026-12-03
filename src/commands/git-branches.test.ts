@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
+import { displayBranch } from "../extensions/remote-workspace-prototype-context.js"
 import { branchFromLabel, branchLabel, listLocalBranches } from "./git-branches.js"
 
 describe("local branches seen in the folder", () => {
@@ -43,10 +44,38 @@ describe("local branches seen in the folder", () => {
 		expect(result.branches).toEqual(["main"])
 	})
 
-	it("round-trips the picker label", () => {
+	it("round-trips the picker label back to the real branch name", () => {
+		const branches = ["main", "dev"]
 		expect(branchLabel("main", "main")).toBe("main (current)")
 		expect(branchLabel("dev", "main")).toBe("dev")
-		expect(branchFromLabel("main (current)")).toBe("main")
-		expect(branchFromLabel("dev")).toBe("dev")
+		expect(branchFromLabel("main (current)", branches, "main")).toBe("main")
+		expect(branchFromLabel("dev", branches, "main")).toBe("dev")
+		expect(branchFromLabel("nope", branches, "main")).toBeUndefined()
+	})
+
+	describe("showing master as main (display only)", () => {
+		it("renames only the default branch's displayed name", () => {
+			expect(displayBranch("master")).toBe("main")
+			expect(displayBranch("main")).toBe("main")
+			expect(displayBranch("master-backup")).toBe("master-backup")
+			expect(displayBranch("feature/master")).toBe("feature/master")
+		})
+
+		it("labels master as main, keeping the current marker", () => {
+			expect(branchLabel("master", "master")).toBe("main (current)")
+			expect(branchLabel("master", "dev")).toBe("main")
+		})
+
+		it("still returns the REAL name when the user picks the displayed one", () => {
+			const branches = ["dev", "master"]
+			expect(branchFromLabel("main", branches, "dev")).toBe("master")
+			expect(branchFromLabel("main (current)", ["master", "dev"], "master")).toBe("master")
+		})
+
+		it("never changes what git reports", () => {
+			const dir = repo()
+			execFileSync("git", ["-C", dir, "branch", "-m", "main", "master"], { stdio: "ignore" })
+			expect(listLocalBranches(dir)).toEqual({ branches: ["master"], current: "master" })
+		})
 	})
 })

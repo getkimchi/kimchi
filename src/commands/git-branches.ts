@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process"
+import { displayBranch } from "../extensions/remote-workspace-prototype-context.js"
 
 export interface LocalBranches {
 	/** Local branches, current one first, the rest alphabetical. Empty outside a git repo. */
@@ -33,10 +34,14 @@ export function listLocalBranches(cwd: string): LocalBranches {
 
 /** Label for a branch in a picker; marks the checked-out one. */
 export function branchLabel(name: string, current: string | undefined): string {
-	return name === current ? `${name} (current)` : name
+	const shown = displayBranch(name)
+	return name === current ? `${shown} (current)` : shown
 }
 
-/** Inverse of {@link branchLabel}, for pickers that return the label string. */
-export function branchFromLabel(label: string): string {
-	return label.replace(/ \(current\)$/, "")
+/**
+ * Pick the real branch behind the label a picker returned. Labels are display text, so go back to the
+ * list of real names instead of parsing the label.
+ */
+export function branchFromLabel(label: string, branches: string[], current: string | undefined): string | undefined {
+	return branches.find((branch) => branchLabel(branch, current) === label)
 }

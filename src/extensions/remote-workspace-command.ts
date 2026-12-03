@@ -7,6 +7,7 @@ import { existingWorkspaces, soleWorkspace } from "../commands/start-remote-work
 import { IS_ACP_MODE } from "../modes/acp/state.js"
 import {
 	clearRemoteWorkspacePresentation,
+	displayBranch,
 	isEnvironmentSwitchOpen,
 	type RemoteWorkspacePresentation,
 	readRemoteWorkspacePresentation,
@@ -50,7 +51,8 @@ async function chooseBranch(ctx: ExtensionContext): Promise<{ branch?: string; c
 		branches.map((branch) => branchLabel(branch, current)),
 	)
 	if (picked === undefined) return { cancelled: true }
-	return { branch: branchFromLabel(picked), cancelled: false }
+	const branch = branchFromLabel(picked, branches, current)
+	return branch ? { branch, cancelled: false } : { cancelled: true }
 }
 
 /**
@@ -101,7 +103,7 @@ function remember(target: RemoteWorkspacePresentation): void {
 }
 
 export function describeRemoteStart(target: RemoteWorkspacePresentation): string {
-	const branch = target.branch ? ` on branch ${target.branch}` : ""
+	const branch = target.branch ? ` on branch ${displayBranch(target.branch)}` : ""
 	return `Remote Workspace session started in ${target.workspaceName}${branch}. (Prototype: no VM was created.)`
 }
 
