@@ -268,10 +268,10 @@ describe("execution location startup prompt", () => {
 				{ ...PRE_SESSION_PROMPTS, chooseLocation: vi.fn() },
 			)
 			expect(takeStartupChoice()).toBeUndefined()
-			// "/nonexistent-folder" is not a git folder, so the rule puts the session in the workspace home
+			// "/nonexistent-folder" is not a git folder, so the rule starts the session in an empty folder
 			expect(readRemoteWorkspacePresentation()).toMatchObject({
 				workspaceName: "storefront-redesign",
-				startsInHome: true,
+				emptyFolder: "nonexistent-folder",
 			})
 		})
 

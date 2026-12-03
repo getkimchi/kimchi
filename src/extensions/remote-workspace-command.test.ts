@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { stubAccount } from "./__mocks__/account.js"
 import { createCommandContext } from "./__mocks__/context.js"
@@ -115,12 +115,11 @@ describe("/remote command", () => {
 			const { ctx, openConsole } = setup((options) => options.find((option) => option.startsWith("billing-webhooks")))
 			await runRemoteCommand(ctx, { openConsole })
 			expect(ctx.newSession).toHaveBeenCalledOnce()
-			// The mock session's folder (/tmp) is not a git repo, so nothing is cloned: it starts in the workspace home.
+			// The mock session's folder (/tmp) is not a git repo, so nothing is cloned: it starts in an empty folder.
 			expect(readRemoteWorkspacePresentation()).toEqual({
 				workspaceName: "billing-webhooks",
 				templateName: "team-backend",
-				startsInHome: true,
-				homeReason: "not-git",
+				emptyFolder: "tmp",
 			})
 			expect(readWorkspacePreferences()).toMatchObject({
 				startLocation: "remote",
@@ -236,23 +235,24 @@ describe("what a Remote session starts from, decided by the folder (/remote)", (
 		expect(readRemoteWorkspacePresentation()?.startsInHome).toBeUndefined()
 	})
 
-	it("not a git folder: no branch question, a clear message, and the session starts in the workspace home", async () => {
-		const { ctx, openConsole } = setup(undefined, folderOfKind("plain"))
+	it("not a git folder: no branch question, a clear message, and the session starts in an empty folder", async () => {
+		const dir = folderOfKind("plain")
+		const { ctx, openConsole } = setup(undefined, dir)
 		await runRemoteCommand(ctx, { openConsole })
 		expect(vi.mocked(ctx.ui.select)).not.toHaveBeenCalled()
 		// A session shows one status line at a time, so the reason is part of the new session's announcement
 		// (emitted from session_start), never a separate notice that the announcement would replace.
 		const announcement = describeRemoteStart(readRemoteWorkspacePresentation() as RemoteWorkspacePresentation)
-		expect(announcement).toContain("home folder (~)")
+		expect(announcement).toContain(`empty folder (~/sandbox/kimchi-studio/${basename(dir)})`)
 		expect(announcement).toContain("isn't a git folder")
 		expect(announcement.toLowerCase()).toContain("nothing is copied")
 		const notices = vi.mocked(ctx.ui.notify).mock.calls.map(([message]) => String(message))
 		expect(notices.some((message) => message.includes("isn't a git folder"))).toBe(false)
-		expect(readRemoteWorkspacePresentation()).toMatchObject({ startsInHome: true })
+		expect(readRemoteWorkspacePresentation()).toMatchObject({ emptyFolder: basename(dir) })
 		expect(readRemoteWorkspacePresentation()).not.toHaveProperty("branch")
 	})
 
-	it("git without an origin: same as not-git, and the message says it has no remote", async () => {
+	it("git without an origin: starts in the home folder, and the message says it has no remote", async () => {
 		const { ctx, openConsole } = setup(undefined, folderOfKind("repo-no-origin"))
 		await runRemoteCommand(ctx, { openConsole })
 		expect(describeRemoteStart(readRemoteWorkspacePresentation() as RemoteWorkspacePresentation)).toContain(
@@ -374,7 +374,7 @@ describe("ctrl+e environment switch", () => {
 	})
 
 	it("never doubles a full stop: the home-folder reason already ends in one", () => {
-		for (const homeReason of ["not-git", "no-origin", "setting", undefined] as const) {
+		for (const homeReason of ["no-origin", "setting", undefined] as const) {
 			const text = describeRemoteStart({ workspaceName: "w", templateName: "t", startsInHome: true, homeReason })
 			expect(text).not.toContain("..")
 			expect(text.endsWith("(Prototype: no VM was created.)")).toBe(true)
@@ -572,14 +572,18 @@ describe("asking where to run, inside the TUI", () => {
 			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("worktree (~/shop-dev)"), "info")
 		})
 
-		it("not a git folder: says it starts in the home folder, no questions", async () => {
+		it("not a git folder: says it starts in an empty folder, no questions", async () => {
 			setRemoteWorkspacePresentation(remembered, false)
 			const ctx = sessionWith()
 			ctx.cwd = folderOfKind("plain")
 			await askWhereToRun(ctx, "start")
 			expect(ctx.ui.select).not.toHaveBeenCalled()
 			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("isn't a git folder"), "info")
-			expect(readRemoteWorkspacePresentation()).toMatchObject({ startsInHome: true })
+			expect(ctx.ui.notify).toHaveBeenCalledWith(
+				expect.stringContaining("empty folder (~/sandbox/kimchi-studio/"),
+				"info",
+			)
+			expect(readRemoteWorkspacePresentation()).toMatchObject({ emptyFolder: expect.any(String) })
 		})
 
 		it("backing out of the branch question leaves the session local", async () => {

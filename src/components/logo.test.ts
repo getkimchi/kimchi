@@ -240,6 +240,11 @@ describe("LogoHeader", () => {
 			expect(rows()).toContain("v1.0.0-test · ~")
 			expect(rows()).not.toContain("~/")
 		})
+
+		it("shows the empty folder, named after the local one, when the folder was not a git repo", () => {
+			setRemoteWorkspacePresentation({ ...base, emptyFolder: "notes" })
+			expect(rows()).toContain("v1.0.0-test · ~/sandbox/kimchi-studio/notes")
+		})
 	})
 
 	describe("remote header line order", () => {

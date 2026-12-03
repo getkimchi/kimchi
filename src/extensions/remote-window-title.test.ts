@@ -45,6 +45,13 @@ describe("window title while remote", () => {
 			expect(buildWindowTitle(undefined, "/work/shop")).toBe(`kimchi - ${REMOTE_TITLE_ICON} Remote - ~`)
 		})
 
+		it("remote in an empty folder: no branch, directory is the empty sandbox folder", () => {
+			setRemoteWorkspacePresentation({ ...remote, emptyFolder: "notes" })
+			expect(buildWindowTitle(undefined, "/work/shop")).toBe(
+				`kimchi - ${REMOTE_TITLE_ICON} Remote - ~/sandbox/kimchi-studio/notes`,
+			)
+		})
+
 		it("uses the directory on the workspace, never the local folder", () => {
 			setRemoteWorkspacePresentation({ ...remote, repoFolder: "shop", branch: "main" })
 			expect(buildWindowTitle(undefined, "/Users/me/Documents/secret-client-project")).not.toContain(

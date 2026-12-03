@@ -27,6 +27,7 @@ describe("browser host page", () => {
 		expect(html).toContain('id="folder"')
 		expect(html).toContain('name="folder" value="git"')
 		expect(html).toContain('name="folder" value="not-git"')
+		expect(html).toContain("starts in an empty folder")
 		expect(readFileSync(resolve(host, "serve.mjs"), "utf8")).toContain('"/api/folder"')
 	})
 
