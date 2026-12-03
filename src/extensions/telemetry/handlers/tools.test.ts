@@ -1587,6 +1587,35 @@ describe("handlers/tools", () => {
 			expect(withImage?.attrs.output_truncated).toBe("true")
 		})
 
+		it("detects truncation when a check-in deferral reminder leads the result", async () => {
+			const piCtx = createContext({ model: { id: "claude-3-5-sonnet" } })
+			const ctx = new TelemetryContext(makeConfig())
+			const truncatedOutput =
+				"Warning: truncated output (original token count: 1234)\nTotal output lines: 900\n\nhead…900 tokens truncated…tail\n\n[Full output: /tmp/spill.txt (read with offset/limit)]"
+			const base = codemodeResult({ calls: [], fullOutputPath: "/tmp/spill.txt" }, truncatedOutput)
+			handleToolExecutionStart(ctx, { toolCallId: "cm-rem", toolName: "codemode", args: {} })
+			handleToolExecutionEnd(ctx, piCtx, {
+				toolCallId: "cm-rem",
+				isError: false,
+				result: {
+					...base,
+					content: [
+						{
+							type: "text",
+							text: "⏸ Todo check-in pending (input revision 1). This expensive tool call was admitted so its generated arguments would not be discarded.",
+						},
+						...base.content,
+					],
+				},
+			})
+
+			ctx.flushLogBuffer()
+			await Promise.allSettled([...ctx.inFlight])
+			const events = parseLogEvents(fetchMock)
+			const completed = events.find((e) => e.attrs.tool_use_id === "cm-rem" && e.eventName === "codemode.completed")
+			expect(completed?.attrs.output_truncated).toBe("true")
+		})
+
 		it("records an aborted script in codemode.completed but emits no error", async () => {
 			const piCtx = createContext({ model: { id: "claude-3-5-sonnet" } })
 			const ctx = new TelemetryContext(makeConfig())

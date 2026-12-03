@@ -164,6 +164,7 @@ function isTruncatedCodemodeOutput(result: unknown): boolean {
 	let sawHeader = false
 	for (const block of blocks) {
 		if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string") continue
+		if (isCheckinDeferralReminder(block.text)) continue
 		if (!sawHeader && (block.text.startsWith("Script completed") || block.text.startsWith("Script failed"))) {
 			sawHeader = true
 			continue
