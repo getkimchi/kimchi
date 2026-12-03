@@ -1,0 +1,60 @@
+name: Pi upgrade daily
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Report on this Pi version in the job summary only
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: pi-upgrade-daily-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OUT_DIR: ${{ github.workspace }}/.kimchi/pi-upgrade/daily
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Enable pnpm
+        run: corepack enable
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22.19.0"
+          cache: pnpm
+
+      - name: Install deterministic tooling
+        run: pnpm install --frozen-lockfile --ignore-scripts
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+
+      - name: Write the readiness report and job summary
+        env:
+          PI_UPGRADE_TARGET: ${{ inputs.target }}
+        run: |
+          args=(report --out "$OUT_DIR")
+          if [[ -n "$PI_UPGRADE_TARGET" ]]; then
+            args+=(--target "$PI_UPGRADE_TARGET")
+          fi
+          pnpm pi-upgrade "${args[@]}"
+          cat "$OUT_DIR/report.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Update the rolling issue
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: pnpm pi-upgrade publish --out "$OUT_DIR" --apply
