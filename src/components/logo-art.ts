@@ -1,4 +1,5 @@
 import type { Theme } from "@earendil-works/pi-coding-agent"
+import { visibleWidth } from "@earendil-works/pi-tui"
 import { RST_FG } from "../ansi.js"
 import { displayBranch, readRemoteWorkspacePresentation } from "../extensions/remote-workspace-prototype-context.js"
 import { getFolder, getGitBranch, getVersion } from "../utils.js"
@@ -65,12 +66,40 @@ export function buildCompactLogoLines(theme: Theme): string[] {
 	return [`${G}${PEPPER_ROWS[0]}${RST_FG}`, ...PEPPER_ROWS.slice(1).map((pepper) => `${L}${pepper}${RST_FG}`)]
 }
 
-/** Cloud glyph shown left of the REMOTE label. Single column wide in terminals; never the emoji form. */
+/** Single-column cloud, used when there is no room for the block-art cloud. Never the double-width emoji form. */
 export const REMOTE_ICON = "\u2601"
+
+/**
+ * Block-art cloud for the Remote header, three rows tall like the pepper logo. The REMOTE label sits on the
+ * middle row, so the cloud is vertically centred on it. All rows are the same width.
+ */
+export const CLOUD_ART = ["  ▄██▄▄  ", "▄███████▄", " ▀▀▀▀▀▀▀ "] as const
+const CLOUD_GAP = "  "
+
+/**
+ * The "cloud + REMOTE label" block as equal-width rows. Each header line is centred on its own, so equal
+ * widths are what keep the cloud's rows lined up. Falls back to a single line with the small glyph when the
+ * block would not fit in `maxWidth`.
+ */
+export function buildRemoteLabelLines(label: string, color: string, maxWidth?: number): string[] {
+	const artWidth = visibleWidth(CLOUD_ART[0])
+	const blockWidth = artWidth + CLOUD_GAP.length + visibleWidth(label)
+	if (maxWidth !== undefined && blockWidth > maxWidth) return [`${color}${REMOTE_ICON} ${label}${RST_FG}`]
+	const middle = Math.floor(CLOUD_ART.length / 2)
+	return CLOUD_ART.map((row, index) => {
+		const text = index === middle ? `${CLOUD_GAP}${label}` : ""
+		const padding = " ".repeat(blockWidth - artWidth - visibleWidth(text))
+		return `${color}${row}${text}${padding}${RST_FG}`
+	})
+}
 
 export function buildInfoLines(
 	theme: Theme,
-	{ folderMaxWidth, getBranch }: { folderMaxWidth?: number; getBranch?(): string | undefined } = {},
+	{
+		folderMaxWidth,
+		maxWidth,
+		getBranch,
+	}: { folderMaxWidth?: number; maxWidth?: number; getBranch?(): string | undefined } = {},
 ): string[] {
 	if (!cachedVersion) cachedVersion = getVersion()
 	const dim = theme.getFgAnsi("dim")
@@ -94,9 +123,8 @@ export function buildInfoLines(
 	const vdot = ` ${dim}·${RST_FG} `
 	const lines: string[] = []
 	if (workspace) {
-		// A cloud to the left of the label marks the session as remote. "☁" is a single-column glyph (not the
-		// double-width emoji), so it cannot push the line past the column the header lays out.
-		lines.push(`${branchColor}${REMOTE_ICON} REMOTE · ${workspace.workspaceName}${RST_FG}`)
+		// A cloud to the left of the label marks the session as remote; the label sits on its middle row.
+		lines.push(...buildRemoteLabelLines(`REMOTE · ${workspace.workspaceName}`, branchColor, maxWidth))
 	}
 	lines.push(`${dim}v${cachedVersion}${RST_FG}${vdot}${dim}${folder}${RST_FG}`)
 	if (branch) {
