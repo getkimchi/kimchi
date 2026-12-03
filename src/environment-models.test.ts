@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ModelRegistry, ModelRuntime, type ProviderConfig } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { defaultAgentDir } from "./agent-dir.js"
 import { discoverEnvironmentModels, withEnvironmentModels } from "./environment-models.js"
 import { AUTO_MODEL_DESCRIPTION, AUTO_MODEL_PROVIDER } from "./extensions/auto-model/constants.js"
 import { syncKimchiAuth } from "./extensions/login/flow.js"
@@ -333,6 +334,9 @@ it("explicit login saves the new config credential while retaining the environme
 		providersFor("environment-model"),
 	)({ authPath, modelsPath })
 	await syncKimchiAuth(new ModelRegistry(runtime), "new-config-key")
-	expect(JSON.parse(readFileSync(authPath, "utf-8"))["kimchi-dev"].key).toBe("new-config-key")
+	expect(JSON.parse(readFileSync(join(defaultAgentDir(), "auth.json"), "utf-8"))["kimchi-dev"].key).toBe(
+		"new-config-key",
+	)
+	expect(JSON.parse(readFileSync(authPath, "utf-8"))["kimchi-dev"]).toBeUndefined()
 	expect((await runtime.getAuth("kimchi-dev"))?.auth.apiKey).toBe("environment-key")
 })

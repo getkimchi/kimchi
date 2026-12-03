@@ -172,6 +172,32 @@ when v2 stabilizes.)
     check as a smell: ideally Pi-side code shouldn't know whether it runs under ACP at
     all; mode branches are an escape hatch. Cite the reason in the diff when you add one.
 
+## Session prompts and resources
+
+Clients can supply a literal system prompt on `session/new`, `session/load`, `session/resume`, and `session/fork` when `initialize` advertises `sessionCapabilities.systemPrompt`. The native `append` mode adds text after the CLI and legacy metadata appends. The `override` mode replaces Kimchi's identity and default instructions. Tools, permissions, environment, context files and explicit skills keep their configured behavior. [ACP session setup](https://agentclientprotocol.com/protocol/v1/session-setup#system-prompt)
+
+```json
+{
+  "cwd": "/work/project",
+  "mcpServers": [],
+  "systemPrompt": {
+    "mode": "override",
+    "content": [{ "type": "text", "text": "Review changes for correctness." }]
+  },
+  "_meta": {
+    "kimchi.dev": {
+      "noSkills": true,
+      "noContextFiles": true,
+      "additionalSkillPaths": ["review-skills"]
+    }
+  }
+}
+```
+
+The two opt-outs apply to this session. A CLI opt-out applies to every session in the process. Additional paths resolve against the session's cwd, follow explicit CLI roots in discovery order and remain available with `noSkills`. Changes in these directories refresh the session's skill palette.
+
+An idle live session accepts a replacement prompt on reattach. Omitting it keeps the live prompt, and `null` restores the launch default. To change the skill roots or context opt-out of a live session, close it and supply the new metadata on load or resume. Send the desired options again on a fresh attachment or fork.
+
 ## Not covered here (and why)
 
 - **Client-side fixes.** Clients are outside this repo; their breakage taught the rule.

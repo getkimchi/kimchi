@@ -28,6 +28,7 @@ import {
 import { isKeyRelease, Key, matchesKey, Text } from "@earendil-works/pi-tui"
 import { Type } from "typebox"
 import { resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
+import type { SessionResourceFlags } from "../../cli-args.js"
 import { loadConfig } from "../../config.js"
 import { isToolExpanded, registerToolCall } from "../../expand-state.js"
 import { isProjectScopeAllowed } from "../../project-scope-trust.js"
@@ -1004,7 +1005,7 @@ function readAgentTaskRef(params: Record<string, unknown>): AgentTaskRef | undef
 	return undefined
 }
 
-export default function (pi: ExtensionAPI) {
+export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {}) {
 	pi.on("message_start", (event) => {
 		if (event.message.role === "user") budgetRetryBlock = undefined
 	})
@@ -1575,6 +1576,7 @@ export default function (pi: ExtensionAPI) {
 		(record) => {
 			emitSubagentEvent("subagents:failed", buildEventData(record))
 		},
+		resources,
 	)
 	activeManager = manager
 

@@ -4,6 +4,7 @@ import type { SessionNotification } from "@agentclientprotocol/sdk/unstable"
 import type { Api, Model } from "@earendil-works/pi-ai"
 import type { AgentSession, ExtensionAPI, ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent"
 import { resolveGatewayCredentials } from "../../../auth/gateway-credentials.js"
+import type { SessionResourceFlags } from "../../../cli-args.js"
 import { loadConfig } from "../../../config.js"
 import { resolveWorkspaceSpec } from "../../../sandbox/cloud/spec.js"
 import { loadWorkspaceFile } from "../../../sandbox/cloud/workspace-file.js"
@@ -237,6 +238,7 @@ export class AgentManager {
 		onSessionCreated?: OnAgentSessionCreated,
 		onSessionResumed?: OnAgentSessionResumed,
 		onQueuedAbort?: OnAgentComplete,
+		private readonly resources: SessionResourceFlags = {},
 	) {
 		this.onComplete = onComplete
 		this.onStart = onStart
@@ -372,6 +374,7 @@ export class AgentManager {
 		const runPromise = record.remote
 			? this._runRemote(record, prompt, options, ctx)
 			: runAgent(ctx, type, prompt, {
+					...this.resources,
 					pi,
 					model: options.model,
 					maxTurns: options.maxTurns,

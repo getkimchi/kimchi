@@ -23,6 +23,7 @@ import { join } from "node:path"
 import { emitKeypressEvents } from "node:readline"
 import { spinner } from "@clack/prompts"
 import { ModelRegistry, ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent"
+import { loginAuthPath } from "../auth/gateway-credentials.js"
 import { authenticateViaBrowser } from "../cli-auth/index.js"
 import { LOGIN_CANCELLED_MESSAGE, loginWithKimchiOauth } from "../cli-auth/oauth.js"
 import { endpointsForRegion, getApiKeyMismatchWarning, loadConfig, writeApiKey } from "../config.js"
@@ -213,7 +214,7 @@ async function runSsoMethod(): Promise<MethodResult> {
 		disarm()
 
 		const agentDir = requireAgentDir()
-		await syncOAuthCredentialToKimchiProviders(join(agentDir, "auth.json"), join(agentDir, "models.json"), {
+		await syncOAuthCredentialToKimchiProviders(loginAuthPath(agentDir), join(agentDir, "models.json"), {
 			...credential,
 		})
 		const host = await createCliLoginHost()
@@ -273,7 +274,7 @@ async function createCliLoginHost(signal?: AbortSignal): Promise<KimchiBrowserLo
 		// { oauth }) so an SSO credential activates the Kimchi providers on this
 		// standalone runtime — pi's auth resolution skips providers that do not
 		// declare auth.oauth.
-		installKimchiOAuth(runtime, join(agentDir, "auth.json"))
+		installKimchiOAuth(runtime, loginAuthPath(agentDir))
 		const settings = SettingsManager.create(process.cwd(), agentDir)
 		return {
 			modelRegistry: new ModelRegistry(runtime),

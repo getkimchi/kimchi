@@ -1,5 +1,7 @@
+import { join } from "node:path"
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { defaultAgentDir } from "../../agent-dir.js"
 import { prepareActivePromptKimchiCredential } from "../../auth/active-prompt-refresh.js"
 import {
 	rememberPreparedOAuthCredential,
@@ -138,7 +140,7 @@ describe("loginExtension", () => {
 		const { api, getHandler } = createExtensionApi()
 		loginExtension(api)
 		const ctx = createContext({ modelRegistry: { getAll: () => [] } })
-		const authPath = "/tmp/kimchi-login-extension-test/auth.json"
+		const authPath = join(defaultAgentDir(), "auth.json")
 		const credential = { access: "short-replacement", refresh: "short-grant", expires: 1 }
 		rememberPreparedOAuthCredential(authPath, credential, ctx.modelRegistry)
 		expect(shouldReusePreparedOAuthCredential(authPath, credential, ctx.modelRegistry)).toBe(true)
@@ -154,7 +156,7 @@ describe("loginExtension", () => {
 		const { api, getHandler } = createExtensionApi()
 		loginExtension(api)
 		const ctx = createContext({ modelRegistry: { getAll: () => [] } })
-		const authPath = "/tmp/kimchi-login-extension-test/auth.json"
+		const authPath = join(defaultAgentDir(), "auth.json")
 		const credential = { access: "short-replacement", refresh: "short-grant", expires: 1 }
 		rememberPreparedOAuthCredential(authPath, credential, ctx.modelRegistry)
 
