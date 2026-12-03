@@ -15,6 +15,7 @@ import {
 } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
+import { SELF_CHECK_FLAG } from "../commands/version.js"
 import { backupDir } from "./paths.js"
 
 /** Generous: a first run of a freshly signed binary can be slow on macOS. */
@@ -57,15 +58,23 @@ function runProcess(command: string, args: string[], timeoutMs: number): Promise
 }
 
 /**
- * Run `<newPath> --version` and assert it exits 0. Catches a corrupt
- * release before the rename swaps it into place. We swallow stdout but
- * surface the exit code so any post-mortem can see what went wrong.
+ * Run `<newPath> --version`, then `<newPath> version --self-check`, and assert
+ * both exit 0. Catches a corrupt release before the rename swaps it into
+ * place. `--version` returns before the bash parser loads, so only the second
+ * run proves that its embedded parser files work. We swallow stdout but
+ * surface the output of a failure so any post-mortem can see what went wrong.
  */
 export async function smokeTestBinary(newPath: string, timeoutMs = BINARY_CHECK_TIMEOUT_MS): Promise<void> {
-	const result = await runProcess(newPath, ["--version"], timeoutMs)
-	if (result.status !== 0) {
-		const detail = (result.stderr || result.stdout || result.error?.message || "").trim()
-		throw new Error(`new binary failed --version smoke test: ${detail || `exit ${result.status}`}`)
+	const checks = [
+		{ args: ["--version"], name: "--version smoke test" },
+		{ args: ["version", SELF_CHECK_FLAG], name: "self-check" },
+	]
+	for (const check of checks) {
+		const result = await runProcess(newPath, check.args, timeoutMs)
+		if (result.status !== 0) {
+			const detail = (result.stderr || result.stdout || result.error?.message || "").trim()
+			throw new Error(`new binary failed the ${check.name}: ${detail || `exit ${result.status}`}`)
+		}
 	}
 }
 

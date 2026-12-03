@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url"
 import { AgentSession, type ExtensionAPI, parseArgs as parsePiArgs } from "@earendil-works/pi-coding-agent"
 import piWorkflowsExtension from "@kimchi-dev/kimchi-workflows/extension"
 import { resolveAuxiliaryFilesDir } from "./auxiliary-files/resolver.js"
+import { startBashParserInit } from "./bash-parser-startup.js"
 import {
 	applyDebugPromptsOptOut,
 	dropRetiredMultiModelArg,
@@ -237,6 +238,7 @@ import { enabledExtensionFactories, type ManagedExtensionFactory } from "./resou
 import resourceToolBlockerExtension from "./resources/tool-blocker.js"
 import { classifyRunOutcome } from "./run-outcome.js"
 import { observeAgentSessionPrompts } from "./run-outcome-prompt-patch.js"
+import { startSessionLaunch } from "./session-launch.js"
 import { runSetupWizard, shouldRunSetupWizard } from "./setup-wizard.js"
 import { setAvailableModels } from "./startup-context.js"
 import { applyTelemetryPolicy } from "./telemetry-policy.js"
@@ -527,6 +529,7 @@ async function cliMain(): Promise<void> {
 			const { main } = await import("@earendil-works/pi-coding-agent")
 			await main(originalArgs, { extensionFactories: [] })
 		} else {
+			const sessionLaunch = startSessionLaunch(startBashParserInit)
 			const experimentalFeatures = isExperimentalFeaturesArg(originalArgs)
 			// Publish to the module-level flag so extensions (daemon tools,
 			// steering text) can gate on it — the CLI arg is stripped from the
@@ -1157,10 +1160,11 @@ async function cliMain(): Promise<void> {
 				imagePayloadBudgetExtension,
 			]
 
+			const sessionFactories = sessionLaunch.withBashParserGate(extensionFactories)
 			if (IS_ACP_MODE) {
 				const { runAcpMode } = await import("./modes/acp/server.js")
 				await runAcpMode({
-					extensionFactories,
+					extensionFactories: sessionFactories,
 					agentDir,
 					// Process-scoped skill roots from --additional-skill-paths. Only the
 					// ACP mode consumes them; the existing --skill behavior stays on
@@ -1187,7 +1191,7 @@ async function cliMain(): Promise<void> {
 				// prepended additional-skill-roots inline extension instead (never
 				// rewritten to --skill).
 				const { main } = await import("@earendil-works/pi-coding-agent")
-				await main(stripAdditionalSkillsPathsArg(piArgs), { extensionFactories })
+				await main(stripAdditionalSkillsPathsArg(piArgs), { extensionFactories: sessionFactories })
 			}
 			applyPostMainInfrastructureExitPolicy(
 				infrastructureErrorTracker.getFailure(),
