@@ -6,12 +6,11 @@ import { EXISTING_WORKSPACES } from "./start-remote-workspace.js"
 const host = resolve(__dirname, "../../docs/prototypes/remote-workspace-host")
 
 describe("browser host page", () => {
-	it("offers every workspace Kimchi knows about, plus one that no longer exists", () => {
+	it("does not let the sidebar pick a workspace: Kimchi owns that choice", () => {
 		const html = readFileSync(resolve(host, "index.html"), "utf8")
-		for (const workspace of EXISTING_WORKSPACES) {
-			expect(html).toContain(`workspaceName: "${workspace.workspaceName}", templateName: "${workspace.templateName}"`)
-		}
-		expect(html).toContain('workspaceName: "legacy-sandbox"')
+		for (const workspace of EXISTING_WORKSPACES) expect(html).not.toContain(workspace.workspaceName)
+		expect(html).not.toContain("legacy-sandbox")
+		expect(html).not.toContain('name="workspace"')
 	})
 
 	it("points the spawned shell's kimchi at a sandbox preferences file, never the real config", () => {

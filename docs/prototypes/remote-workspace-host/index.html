@@ -40,18 +40,13 @@
 		<legend>Start new sessions</legend>
 		<label class="opt"><input type="radio" name="startLocation" value="ask"><span>Not chosen yet</span><small>First run: Kimchi explains Local vs Remote and asks.</small></label>
 		<label class="opt"><input type="radio" name="startLocation" value="local"><span>On this computer</span><small>Local is my default. Starts straight away.</small></label>
-		<label class="opt"><input type="radio" name="startLocation" value="remote"><span>In a Remote Workspace</span><small>Remote is my default. Starts in the workspace below.</small></label>
+		<label class="opt"><input type="radio" name="startLocation" value="remote"><span>In a Remote Workspace</span><small>Remote is my default. Starts in my remembered workspace, or asks which one.</small></label>
 	</fieldset>
 
 	<fieldset id="account">
 		<legend>Who is using Kimchi</legend>
 		<label class="opt"><input type="radio" name="accountWorkspaces" value="some"><span>Has default workspace</span><small>Starting Remote lets me reuse one.</small></label>
 		<label class="opt"><input type="radio" name="accountWorkspaces" value="none"><span>No workspace yet</span><small>Choosing Remote says "you don't have a workspace yet" and opens the console's workspaces page. Switch to "Has default workspace" to simulate coming back.</small></label>
-	</fieldset>
-
-	<fieldset id="workspace">
-		<legend>Default workspace</legend>
-		<div id="workspaces"></div>
 	</fieldset>
 
 	<fieldset>
@@ -73,38 +68,14 @@
 </main>
 
 <script>
-	// "legacy-sandbox" is deliberately absent from Kimchi's workspace list: choosing it shows the
-	// "remembered workspace no longer exists" fallback.
-	const WORKSPACES = [
-		{ workspaceName: "storefront-redesign", templateName: "team-frontend", note: "active" },
-		{ workspaceName: "billing-webhooks", templateName: "team-backend", note: "suspended" },
-		{ workspaceName: "legacy-sandbox", templateName: "team-legacy", note: "deleted since you last used it" },
-	];
-	const workspacesEl = document.getElementById("workspaces");
 	const statusEl = document.getElementById("status");
 	let state = { startLocation: "ask", defaultWorkspace: undefined };
 	let account = { workspaces: "some" };
 	let saving = false;
 
-	for (const workspace of WORKSPACES) {
-		const label = document.createElement("label");
-		label.className = "opt";
-		label.innerHTML = '<input type="radio" name="workspace"><span></span><small></small>';
-		label.querySelector("input").value = workspace.workspaceName;
-		label.querySelector("span").textContent = workspace.workspaceName;
-		label.querySelector("small").textContent = `${workspace.templateName} · ${workspace.note}`;
-		workspacesEl.append(label);
-	}
-
 	function render() {
 		for (const input of document.querySelectorAll('input[name="startLocation"]')) input.checked = input.value === state.startLocation;
 		for (const input of document.querySelectorAll('input[name="accountWorkspaces"]')) input.checked = input.value === account.workspaces;
-		const selected = state.defaultWorkspace?.workspaceName;
-		for (const input of workspacesEl.querySelectorAll("input")) {
-			input.checked = input.value === selected;
-			input.disabled = state.startLocation !== "remote";
-		}
-		if (!selected && state.startLocation === "remote") statusEl.textContent = "No default workspace: Kimchi will ask where to run.";
 	}
 
 	async function save(next) {
@@ -128,18 +99,8 @@
 	}
 
 	document.getElementById("location").addEventListener("change", (event) => {
-		const startLocation = event.target.value;
-		let defaultWorkspace = state.defaultWorkspace;
-		// Remote needs somewhere to go; pick the first workspace rather than leaving it half-configured.
-		if (startLocation === "remote" && !defaultWorkspace) {
-			const { workspaceName, templateName } = WORKSPACES[0];
-			defaultWorkspace = { workspaceName, templateName, pinned: true };
-		}
-		save({ startLocation, defaultWorkspace });
-	});
-	workspacesEl.addEventListener("change", (event) => {
-		const { workspaceName, templateName } = WORKSPACES.find((workspace) => workspace.workspaceName === event.target.value);
-		save({ startLocation: "remote", defaultWorkspace: { workspaceName, templateName, pinned: true } });
+		// Keep any workspace Kimchi remembered itself; the sidebar never chooses one.
+		save({ startLocation: event.target.value, defaultWorkspace: state.defaultWorkspace });
 	});
 	document.getElementById("account").addEventListener("change", async (event) => {
 		try {
@@ -156,7 +117,7 @@
 	});
 	document.getElementById("reset").addEventListener("click", () => save({ startLocation: "ask", defaultWorkspace: undefined }));
 
-	// Live view: Kimchi in the terminal writes this same file when you choose Local/Remote or pin a workspace.
+	// Live view: Kimchi in the terminal writes this same file when you choose Local/Remote or a workspace.
 	async function poll() {
 		if (saving) return;
 		try {
