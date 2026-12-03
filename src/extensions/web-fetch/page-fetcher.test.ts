@@ -18,6 +18,7 @@ import { startCountingServer } from "./egress/__fixtures__/servers.js"
 import { type EgressBlock, EgressBlockedError, OPT_IN_HINT } from "./egress/errors.js"
 import { HttpClientError, type HttpGetResult, httpGet } from "./egress/http-client.js"
 import type { EgressPolicy } from "./egress/policy.js"
+import type { DialFailure } from "./egress/proxy.js"
 import { FetchError, fetchPage } from "./page-fetcher.js"
 
 const getBrowserMock = getBrowser as unknown as MockInstance
@@ -519,6 +520,8 @@ describe("fetchPage — Playwright path", () => {
 		blocks?: EgressBlock[]
 		/** Proxy config error messages keyed by normalized host. */
 		proxyErrors?: Record<string, string>
+		/** Dial failure kinds keyed by normalized host. */
+		dialFailures?: Record<string, DialFailure>
 		/** Hosts the proxy reached without a local address check. Cleared on close, like a released registration. */
 		uncheckedHosts?: string[]
 		onGoto?: () => void
@@ -596,11 +599,13 @@ describe("fetchPage — Playwright path", () => {
 		}
 		const blocks = overrides.blocks ?? []
 		const proxyErrors = overrides.proxyErrors ?? {}
+		const dialFailures = overrides.dialFailures ?? {}
 		let uncheckedHosts = overrides.uncheckedHosts ?? []
 		const pooledPage = {
 			page,
 			blockFor: vi.fn((host: string) => blocks.find((block) => normalizeHost(block.host) === normalizeHost(host))),
 			proxyErrorFor: vi.fn((host: string) => proxyErrors[normalizeHost(host)]),
+			dialFailureFor: vi.fn((host: string) => dialFailures[normalizeHost(host)]),
 			uncheckedHosts: vi.fn(() => [...uncheckedHosts]),
 			close: vi.fn().mockImplementation(async () => {
 				uncheckedHosts = []
@@ -918,6 +923,110 @@ describe("fetchPage — Playwright path", () => {
 		expect(error).toBeInstanceOf(FetchError)
 		expect((error as FetchError).category).toBe("http")
 		expect((error as FetchError).message).toBe('HTTP 502 Bad Gateway fetching "http://public.example/"')
+	})
+
+	describe("Playwright path: a dial failure in the guard", () => {
+		it.each([
+			["dns", 'DNS error: could not resolve hostname for "https://missing.example/docs"'],
+			["refused", 'Connection refused: "https://missing.example/docs"'],
+			["reset", 'Connection reset while fetching "https://missing.example/docs"'],
+		] as const)("a failed tunnel with a %s failure reads like the native path", async (failure, message) => {
+			mockPage({
+				gotoError: new Error("net::ERR_TUNNEL_CONNECTION_FAILED"),
+				requests: [{ url: "https://missing.example/docs" }],
+				dialFailures: { "missing.example": failure },
+			})
+
+			const error = await fetchPage("https://missing.example/docs", { policy: PUBLIC_ONLY }).catch(
+				(err: unknown) => err,
+			)
+
+			expect(error).toBeInstanceOf(FetchError)
+			expect((error as FetchError).category).toBe("network")
+			expect((error as FetchError).message).toBe(message)
+		})
+
+		it("a 502 from the guard is reported as the DNS failure, not as HTTP 502", async () => {
+			mockPage({
+				gotoResponse: { status: 502, statusText: "Bad Gateway" },
+				requests: [{ url: "http://missing.example/" }],
+				dialFailures: { "missing.example": "dns" },
+			})
+
+			const error = await fetchPage("http://missing.example/", { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+			expect(error).toBeInstanceOf(FetchError)
+			expect((error as FetchError).category).toBe("network")
+			expect((error as FetchError).message).toBe('DNS error: could not resolve hostname for "http://missing.example/"')
+		})
+
+		it("a failed redirect hop is reported for the requested URL, like the native path", async () => {
+			mockPage({
+				gotoError: new Error("net::ERR_TUNNEL_CONNECTION_FAILED"),
+				requests: [{ url: "https://public.example/start" }, { url: "https://missing.example/next" }],
+				dialFailures: { "missing.example": "dns" },
+			})
+
+			const error = await fetchPage("https://public.example/start", { policy: PUBLIC_ONLY }).catch(
+				(err: unknown) => err,
+			)
+
+			expect((error as FetchError).message).toBe(
+				'DNS error: could not resolve hostname for "https://public.example/start"',
+			)
+		})
+
+		it("a script navigation to a host that failed is reported", async () => {
+			mockPage({
+				requests: [
+					{ url: "https://public.example/", status: 200 },
+					{ url: "https://missing.example/next", afterLoad: true },
+				],
+				dialFailures: { "missing.example": "dns" },
+			})
+
+			const error = await fetchPage("https://public.example/", { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+			expect(error).toBeInstanceOf(FetchError)
+			expect((error as FetchError).message).toBe('DNS error: could not resolve hostname for "https://public.example/"')
+		})
+
+		it("a failure on a subresource host does not fail the page", async () => {
+			mockPage({
+				requests: [{ url: "https://public.example/", status: 200 }],
+				dialFailures: { "cdn.example": "dns" },
+			})
+
+			const result = await fetchPage("https://public.example/", { policy: PUBLIC_ONLY })
+
+			expect(result.statusCode).toBe(200)
+		})
+
+		it("a block on the same host takes precedence", async () => {
+			mockPage({
+				gotoError: new Error("net::ERR_TUNNEL_CONNECTION_FAILED"),
+				requests: [{ url: "https://private.example/" }],
+				blocks: [PRIVATE_EXAMPLE_BLOCK],
+				dialFailures: { "private.example": "dns" },
+			})
+
+			const error = await fetchPage("https://private.example/", { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+			expect((error as FetchError).category).toBe("blocked")
+		})
+
+		it("a proxy setting error on the same host takes precedence", async () => {
+			mockPage({
+				gotoError: new Error("net::ERR_TUNNEL_CONNECTION_FAILED"),
+				requests: [{ url: "https://public.example/" }],
+				proxyErrors: { "public.example": PROXY_ERROR_MSG },
+				dialFailures: { "public.example": "refused" },
+			})
+
+			const error = await fetchPage("https://public.example/", { policy: PUBLIC_ONLY }).catch((err: unknown) => err)
+
+			expect((error as FetchError).message).toBe(PROXY_ERROR_MSG)
+		})
 	})
 
 	it("Playwright path: a block takes precedence over a proxy error on the same host", async () => {

@@ -225,6 +225,17 @@ hosts are not recorded, but hosts already recorded still update. The
 navigation's own block comes first, so blocked subresources cannot push it
 out.
 
+A dial can also fail without a block: DNS finds no address, the connection
+is refused, or it is reset. Chromium then sees only a bare `502` or a failed
+tunnel, which would read like an error from the site. So the proxy records
+the kind of failure per host, with the same 256-host limit, and the page
+fetcher returns the same message as the HTTP path (`DNS error: …`,
+`Connection refused: …`, `Connection reset …`) for the requested URL. A
+later dial to the host that connects drops the record, so a `502` that the
+site itself sends stays an HTTP error. Other dial errors stay a `502`
+without a record. A block or a proxy setting error for the same host wins
+over a recorded failure.
+
 Page scripts can also move the main frame after the page loads, for example
 `location = "http://10.0.0.5/"`. After the network goes idle, the page
 fetcher looks at the last main-frame navigation that started after the

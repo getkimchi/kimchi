@@ -13,6 +13,7 @@ import { EgressProxyStartError, getBrowser, type PooledBrowser, type PooledPage 
 import { EgressBlockedError, formatBlockedMessage } from "./egress/errors.js"
 import { HttpClientError, type HttpGetResult, httpGet } from "./egress/http-client.js"
 import type { EgressPolicy } from "./egress/policy.js"
+import type { DialFailure } from "./egress/proxy.js"
 
 /** Maximum raw response size in bytes (5 MB). */
 const MAX_RESPONSE_BYTES = 5 * 1024 * 1024
@@ -311,13 +312,13 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 			)
 		}
 		if (message.includes("ERR_NAME_NOT_RESOLVED") || message.includes("ENOTFOUND") || message.includes("getaddrinfo")) {
-			throw new FetchError(`DNS error: could not resolve hostname for "${url}"`, "network")
+			throw transportError("dns", url)
 		}
 		if (message.includes("ERR_CONNECTION_REFUSED") || message.includes("ECONNREFUSED")) {
-			throw new FetchError(`Connection refused: "${url}"`, "network")
+			throw transportError("refused", url)
 		}
 		if (message.includes("ERR_CONNECTION_RESET") || message.includes("ECONNRESET")) {
-			throw new FetchError(`Connection reset while fetching "${url}"`, "network")
+			throw transportError("reset", url)
 		}
 		throw new FetchError(`Network error fetching "${url}": ${message}`, "network")
 	} finally {
@@ -355,6 +356,9 @@ function navigationEgressError(
 	}
 	const proxyError = pooledPage.proxyErrorFor(host)
 	if (proxyError) return new FetchError(proxyError, "network")
+	// The guard answers a failed dial with a bare 502 or a failed tunnel, which reads like the site's fault.
+	const dialFailure = pooledPage.dialFailureFor(host)
+	if (dialFailure) return transportError(dialFailure, initialURL)
 	return undefined
 }
 
@@ -436,16 +440,26 @@ function mapNativeError(err: unknown, url: string, timeoutSeconds: number): Fetc
 		case "redirect":
 			return new FetchError(err.message, "http")
 		case "dns":
-			return new FetchError(`DNS error: could not resolve hostname for "${url}"`, "network")
+			return transportError("dns", url)
 		case "network":
 			return networkError(url, err.message)
 	}
 }
 
 function networkError(url: string, message: string): FetchError {
-	if (message.includes("ECONNREFUSED")) return new FetchError(`Connection refused: "${url}"`, "network")
-	if (message.includes("ECONNRESET") || message.includes("EPIPE")) {
-		return new FetchError(`Connection reset while fetching "${url}"`, "network")
-	}
+	if (message.includes("ECONNREFUSED")) return transportError("refused", url)
+	if (message.includes("ECONNRESET") || message.includes("EPIPE")) return transportError("reset", url)
 	return new FetchError(`Network error fetching "${url}": ${message}`, "network")
+}
+
+/** One wording for both paths, so the model reads the same error with or without a browser. */
+function transportError(failure: DialFailure, url: string): FetchError {
+	switch (failure) {
+		case "dns":
+			return new FetchError(`DNS error: could not resolve hostname for "${url}"`, "network")
+		case "refused":
+			return new FetchError(`Connection refused: "${url}"`, "network")
+		case "reset":
+			return new FetchError(`Connection reset while fetching "${url}"`, "network")
+	}
 }

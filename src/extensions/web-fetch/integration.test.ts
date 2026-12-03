@@ -327,6 +327,59 @@ describe.skipIf(!hasPlaywrightBrowsers)("integration: Playwright egress guard", 
 		publicHandler = (_request, response) => response.end("ok")
 	})
 
+	describe("a dial failure in the guard reads like the native path, not like the site's error", () => {
+		const REFUSING_ADDRESS = "93.184.215.15"
+
+		beforeAll(async () => {
+			const closed = createServer()
+			const closedPort = await listenOnLoopback(closed)
+			await new Promise<void>((resolve) => closed.close(() => resolve()))
+			network.setRecords("refusing.test", [REFUSING_ADDRESS])
+			network.route(REFUSING_ADDRESS, 80, closedPort)
+			network.route(REFUSING_ADDRESS, 443, closedPort)
+		})
+
+		it.each([
+			["http", "http://missing.test/docs", 'DNS error: could not resolve hostname for "http://missing.test/docs"'],
+			["https", "https://missing.test/docs", 'DNS error: could not resolve hostname for "https://missing.test/docs"'],
+			["http", "http://refusing.test/docs", 'Connection refused: "http://refusing.test/docs"'],
+			["https", "https://refusing.test/docs", 'Connection refused: "https://refusing.test/docs"'],
+		])(
+			"%s: %s",
+			async (_, url, message) => {
+				const error = await fetchPage(url, {
+					policy: PUBLIC_ONLY,
+					timeoutSeconds: 15,
+					getBrowser: () => pool.getBrowser(),
+				}).catch((caught: unknown) => caught)
+
+				expect(error).toBeInstanceOf(FetchError)
+				if (!(error instanceof FetchError)) throw error
+				expect(error.category).toBe("network")
+				expect(error.message).toBe(message)
+			},
+			30_000,
+		)
+
+		it("a 502 from the site stays an HTTP 502", async () => {
+			publicHandler = (_request, response) => {
+				response.writeHead(502, { "Content-Type": "text/plain" })
+				response.end("upstream says 502")
+			}
+
+			const error = await fetchPage(`${publicBaseURL}/broken`, {
+				policy: PUBLIC_ONLY,
+				timeoutSeconds: 15,
+				getBrowser: () => pool.getBrowser(),
+			}).catch((caught: unknown) => caught)
+
+			expect(error).toBeInstanceOf(FetchError)
+			if (!(error instanceof FetchError)) throw error
+			expect(error.category).toBe("http")
+			expect(error.message).toBe(`HTTP 502 Bad Gateway fetching "${publicBaseURL}/broken"`)
+		}, 30_000)
+	})
+
 	afterAll(async () => {
 		await pool.shutdown()
 		await new Promise<void>((resolve, reject) => {

@@ -923,6 +923,146 @@ describe("User-Agent passthrough", () => {
 	})
 })
 
+describe("egress proxy dial failures", () => {
+	async function closedPort(): Promise<number> {
+		const server = net.createServer()
+		const port = await listenOnLoopback(server)
+		await new Promise<void>((resolve) => server.close(() => resolve()))
+		return port
+	}
+
+	async function proxyWithConnect(connect: () => net.Socket): Promise<EgressProxy> {
+		const p = await startEgressProxy({ dial: { lookup: network.lookup, connect, proxyEnv: {} } })
+		closers.push(() => p.stop())
+		return p
+	}
+
+	function socketFailingWith(code: string): net.Socket {
+		const socket = new net.Socket()
+		queueMicrotask(() => socket.destroy(Object.assign(new Error(`connect ${code}`), { code })))
+		return socket
+	}
+
+	it("records a DNS failure for an absolute-form request and answers 502", async () => {
+		const response = await proxyRequest("http://missing.test/")
+
+		expect(response.status).toBe(502)
+		expect(credentials.dialFailureFor("missing.test")).toBe("dns")
+	})
+
+	it("records a DNS failure for CONNECT and answers 502", async () => {
+		const tunnel = await openConnect("missing.test:443")
+		tunnel.socket.destroy()
+
+		expect(tunnel.status).toBe(502)
+		expect(credentials.dialFailureFor("missing.test")).toBe("dns")
+	})
+
+	it("looks up the failure with any letter case", async () => {
+		await proxyRequest("http://missing.test/")
+
+		expect(credentials.dialFailureFor("MISSING.test")).toBe("dns")
+	})
+
+	it("records a refused connection", async () => {
+		network.route(PUBLIC_ADDRESS, 80, await closedPort())
+
+		const response = await proxyRequest("http://public.test/")
+
+		expect(response.status).toBe(502)
+		expect(credentials.dialFailureFor("public.test")).toBe("refused")
+	})
+
+	it("records a reset during the dial", async () => {
+		const p = await proxyWithConnect(() => socketFailingWith("ECONNRESET"))
+		const reg = p.register(PUBLIC_ONLY)
+		const tunnel = await openConnectTo(p.port, "public.test:443", reg)
+		tunnel.socket.destroy()
+
+		expect(tunnel.status).toBe(502)
+		expect(reg.dialFailureFor("public.test")).toBe("reset")
+	})
+
+	it("records nothing for an error the native path does not name either", async () => {
+		const p = await proxyWithConnect(() => socketFailingWith("EHOSTUNREACH"))
+		const reg = p.register(PUBLIC_ONLY)
+		const tunnel = await openConnectTo(p.port, "public.test:443", reg)
+		tunnel.socket.destroy()
+
+		expect(tunnel.status).toBe(502)
+		expect(reg.dialFailureFor("public.test")).toBeUndefined()
+	})
+
+	it("records nothing when the site itself answers 502", async () => {
+		publicHandler = (_request, response) => {
+			response.writeHead(502)
+			response.end("from the site")
+		}
+
+		const response = await proxyRequest("http://public.test/")
+
+		expect(response).toEqual({ status: 502, body: "from the site" })
+		expect(credentials.dialFailureFor("public.test")).toBeUndefined()
+	})
+
+	it("records nothing for a blocked host", async () => {
+		const response = await proxyRequest(`http://127.0.0.1:${internalServer.port}/private`)
+
+		expect(response.status).toBe(403)
+		expect(credentials.dialFailureFor("127.0.0.1")).toBeUndefined()
+	})
+
+	it("forgets an absolute-form failure after a dial to the host connects", async () => {
+		await proxyRequest("http://late.test/")
+		expect(credentials.dialFailureFor("late.test")).toBe("dns")
+		network.setRecords("late.test", [PUBLIC_ADDRESS])
+
+		const response = await proxyRequest("http://late.test/")
+
+		expect(response.status).toBe(200)
+		expect(credentials.dialFailureFor("late.test")).toBeUndefined()
+	})
+
+	it("forgets a CONNECT failure after a tunnel to the host connects", async () => {
+		const failed = await openConnect("late.test:80")
+		failed.socket.destroy()
+		expect(credentials.dialFailureFor("late.test")).toBe("dns")
+		network.setRecords("late.test", [PUBLIC_ADDRESS])
+
+		const tunnel = await openConnect("late.test:80")
+		tunnel.socket.destroy()
+
+		expect(tunnel.status).toBe(200)
+		expect(credentials.dialFailureFor("late.test")).toBeUndefined()
+	})
+
+	it("release drops recorded dial failures", async () => {
+		await proxyRequest("http://missing.test/")
+
+		credentials.release()
+
+		expect(credentials.dialFailureFor("missing.test")).toBeUndefined()
+	})
+
+	it("another registration does not see the dial failure", async () => {
+		const other = proxy.register(PUBLIC_ONLY)
+
+		await proxyRequest("http://missing.test/")
+
+		expect(other.dialFailureFor("missing.test")).toBeUndefined()
+	})
+
+	it("at the limit of 256 hosts, ignores a new host and keeps the first failure", async () => {
+		for (let index = 0; index < 256; index += 1) await proxyRequest(`http://missing-${index}.test/`)
+
+		await proxyRequest("http://one-more.test/")
+
+		expect(credentials.dialFailureFor("missing-0.test")).toBe("dns")
+		expect(credentials.dialFailureFor("missing-255.test")).toBe("dns")
+		expect(credentials.dialFailureFor("one-more.test")).toBeUndefined()
+	})
+})
+
 describe("egress proxy with a broken upstream proxy setting", () => {
 	// These tests create their own proxies and do not use the outer proxy variable.
 	function requestViaProxy(
@@ -1253,6 +1393,22 @@ async function proxyRequest(
 		request.once("error", reject)
 		request.end()
 	})
+}
+
+async function openConnectTo(
+	port: number,
+	target: string,
+	registration: Pick<EgressProxyRegistration, "username" | "password">,
+): Promise<{ socket: net.Socket; status: number; headers: Record<string, string> }> {
+	const socket = net.connect({ host: "127.0.0.1", port })
+	await new Promise<void>((resolve, reject) => {
+		socket.once("connect", resolve)
+		socket.once("error", reject)
+	})
+	socket.write(
+		`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\nProxy-Authorization: ${authorizationFor(registration)}\r\n\r\n`,
+	)
+	return await readResponseHead(socket)
 }
 
 async function openConnect(

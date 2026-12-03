@@ -14,6 +14,9 @@ const BLOCKED_BODY = "Blocked by web_fetch network policy."
 /** A hostile page can ask for any number of unique blocked names, so the per-page map needs a limit. */
 const MAX_BLOCKS_PER_PAGE = 256
 
+/** Why the guard could not reach a host. The browser only sees a bare 502 or a failed tunnel. */
+export type DialFailure = "dns" | "refused" | "reset"
+
 interface EgressProxyOptions {
 	dial?: Pick<DialOptions, "lookup" | "connect" | "proxyEnv" | "proxyTls">
 }
@@ -26,6 +29,8 @@ export interface EgressProxyRegistration {
 	blockFor(host: string): EgressBlock | undefined
 	/** The proxy config error message for the host, until release(). Undefined when no error was recorded. */
 	proxyErrorFor(host: string): string | undefined
+	/** Why the last dial to the host failed, until release(). Undefined after a dial that connected. */
+	dialFailureFor(host: string): DialFailure | undefined
 	/** Hosts an upstream proxy resolved without a local address check, in first-seen order, until release(). */
 	uncheckedHosts(): string[]
 	release(): void
@@ -54,6 +59,8 @@ interface Registration {
 	readonly blocks: Map<string, EgressBlock>
 	/** ProxyConfigError messages keyed by normalized host, with the same capacity limit as blocks. */
 	readonly proxyErrors: Map<string, string>
+	/** Keyed by normalized host, with the same capacity limit as blocks. */
+	readonly dialFailures: Map<string, DialFailure>
 	/** Normalized hosts, with the same capacity limit as blocks. */
 	readonly uncheckedHosts: Set<string>
 }
@@ -104,6 +111,7 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 			abort: new AbortController(),
 			blocks: new Map(),
 			proxyErrors: new Map(),
+			dialFailures: new Map(),
 			uncheckedHosts: new Set(),
 		}
 		registrations.add(registration)
@@ -116,6 +124,9 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 			proxyErrorFor(host) {
 				return registration.proxyErrors.get(normalizeHost(host))
 			},
+			dialFailureFor(host) {
+				return registration.dialFailures.get(normalizeHost(host))
+			},
 			uncheckedHosts() {
 				return [...registration.uncheckedHosts]
 			},
@@ -124,6 +135,7 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 				registration.abort.abort()
 				registration.blocks.clear()
 				registration.proxyErrors.clear()
+				registration.dialFailures.clear()
 				registration.uncheckedHosts.clear()
 				// Traffic started before release would otherwise keep the policy alive.
 				for (const stream of registration.inFlight) stream.destroy()
@@ -166,10 +178,20 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 			const key = recordKey(registration, registration.proxyErrors, host)
 			if (key !== undefined) registration.proxyErrors.set(key, error.message)
 		}
+		const failure = dialFailureOf(error)
+		if (failure !== undefined) {
+			const key = recordKey(registration, registration.dialFailures, host)
+			if (key !== undefined) registration.dialFailures.set(key, failure)
+		}
 		if (!(error instanceof EgressBlockedError)) return false
 		const key = recordKey(registration, registration.blocks, error.block.host)
 		if (key !== undefined) registration.blocks.set(key, error.block)
 		return true
+	}
+
+	/** A later dial that connects makes an old failure stale, so a 502 from the site is reported as the site's. */
+	function recordDialSuccess(registration: Registration, host: string): void {
+		registration.dialFailures.delete(normalizeHost(host))
 	}
 
 	function recordUncheckedHost(registration: Registration, host: string): void {
@@ -241,6 +263,7 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 			client.destroy()
 			return
 		}
+		recordDialSuccess(registration, target.host)
 		if (dialed.addressUnchecked) recordUncheckedHost(registration, target.host)
 		upstream.once("error", () => client.destroy())
 		client.once("error", () => upstream.destroy())
@@ -306,6 +329,7 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 			response.destroy()
 			return
 		}
+		recordDialSuccess(registration, host)
 		if (dialed.addressUnchecked) recordUncheckedHost(registration, host)
 		registration.inFlight.add(response)
 		response.once("close", () => registration.inFlight.delete(response))
@@ -392,6 +416,16 @@ function safeEqual(actual: string, expected: string): boolean {
 	const actualBuffer = Buffer.from(actual)
 	const expectedBuffer = Buffer.from(expected)
 	return actualBuffer.length === expectedBuffer.length && timingSafeEqual(actualBuffer, expectedBuffer)
+}
+
+/** Maps the OS error codes that the native path also reports to a kind, so both paths say the same thing. */
+function dialFailureOf(error: unknown): DialFailure | undefined {
+	const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined
+	if (typeof code !== "string") return undefined
+	if (code === "ENOTFOUND" || code.startsWith("EAI_")) return "dns"
+	if (code === "ECONNREFUSED") return "refused"
+	if (code === "ECONNRESET" || code === "EPIPE") return "reset"
+	return undefined
 }
 
 function parseAuthority(authority: string): { host: string; port: number } | undefined {

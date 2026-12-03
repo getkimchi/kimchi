@@ -11,7 +11,7 @@
 import type { Browser, BrowserContext, LaunchOptions, Page } from "playwright"
 import type { EgressBlock } from "./egress/errors.js"
 import type { EgressPolicy } from "./egress/policy.js"
-import { type EgressProxy, startEgressProxy } from "./egress/proxy.js"
+import { type DialFailure, type EgressProxy, startEgressProxy } from "./egress/proxy.js"
 
 /** Default idle timeout (ms). */
 const DEFAULT_IDLE_TIMEOUT_MS = 60_000
@@ -27,6 +27,8 @@ export interface PooledPage {
 	blockFor(host: string): EgressBlock | undefined
 	/** A sanitized upstream proxy config error this page hit for the host. */
 	proxyErrorFor(host: string): string | undefined
+	/** Why this page's last dial to the host failed, when it failed. */
+	dialFailureFor(host: string): DialFailure | undefined
 	/** Hosts this page reached through an upstream proxy without a local address check. */
 	uncheckedHosts(): string[]
 	close(): Promise<void>
@@ -291,6 +293,7 @@ function createPooledBrowser(browser: Browser, proxy: EgressProxy, pages: PageTr
 					page,
 					blockFor: (host) => registration.blockFor(host),
 					proxyErrorFor: (host) => registration.proxyErrorFor(host),
+					dialFailureFor: (host) => registration.dialFailureFor(host),
 					uncheckedHosts: () => registration.uncheckedHosts(),
 					close() {
 						if (!closePromise) {

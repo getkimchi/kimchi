@@ -14,6 +14,7 @@ interface MockContext {
 interface MockRegistration extends EgressProxyRegistration {
 	blockFor: Mock
 	proxyErrorFor: Mock
+	dialFailureFor: Mock
 	release: Mock
 }
 
@@ -62,6 +63,7 @@ function makeProxy(port = 3128): MockProxy {
 				password: `password-${index}`,
 				blockFor: vi.fn(),
 				proxyErrorFor: vi.fn(),
+				dialFailureFor: vi.fn(),
 				uncheckedHosts: vi.fn().mockReturnValue([]),
 				release: vi.fn(),
 			}
@@ -434,6 +436,24 @@ describe("BrowserPool", () => {
 			expect(blocked.blockFor("public.test")).toBeUndefined()
 			expect(other.blockFor("internal.test")).toBeUndefined()
 			expect(otherEntry.registration.blockFor).toHaveBeenCalledWith("internal.test")
+		})
+
+		it("a page reports the dial failures of its own registration only", async () => {
+			mockBrowser.newContext.mockResolvedValueOnce(makeContext()).mockResolvedValueOnce(makeContext())
+			const browser = await pool.getBrowser()
+			if (!browser) throw new Error("expected a pooled browser")
+			const failed = await browser.newPage(PUBLIC_ONLY)
+			const other = await browser.newPage(PUBLIC_ONLY)
+			const [failedEntry, otherEntry] = mockProxy.registrations
+			if (!failedEntry || !otherEntry) throw new Error("expected two registrations")
+			failedEntry.registration.dialFailureFor.mockImplementation((host: string) =>
+				host === "missing.test" ? "dns" : undefined,
+			)
+
+			expect(failed.dialFailureFor("missing.test")).toBe("dns")
+			expect(failed.dialFailureFor("public.test")).toBeUndefined()
+			expect(other.dialFailureFor("missing.test")).toBeUndefined()
+			expect(otherEntry.registration.dialFailureFor).toHaveBeenCalledWith("missing.test")
 		})
 
 		it("releases the credentials when creating the context fails", async () => {
