@@ -64,6 +64,7 @@ import {
 	vaultForPaint,
 	vaultForSession,
 } from "./pii-redaction/vault.js"
+import { fetchErrorLine, uncheckedAddressLine } from "./web-fetch/fetch-error.js"
 
 /**
  * The shape of a redaction span the model can carry: an irreversible marker
@@ -4234,22 +4235,35 @@ function renderOpenAiToolResult(
 		return renderTaskListResult(lines, expanded, theme, ctx)
 	}
 
-	const statusText = ctx.isError
-		? theme.fg("error", lines[0])
+	// web_fetch reports failures as normal text so the model reads them, not as tool errors.
+	const fetchError = name === "web_fetch" ? fetchErrorLine(raw) : undefined
+	const failed = ctx.isError || fetchError !== undefined
+	const statusText = failed
+		? theme.fg("error", fetchError ?? lines[0])
 		: theme.fg("muted", `${lines.length} line${lines.length === 1 ? "" : "s"} returned`)
-	if (!expanded && !ctx.isError) {
-		return makeText(ctx.lastComponent, withBranch(`${statusText}${theme.fg("muted", " • ctrl+o to expand")}`, theme))
+	if (!expanded && fetchError !== undefined) {
+		const hint = lines.length > 1 ? theme.fg("muted", " • ctrl+o to expand") : ""
+		return makeText(ctx.lastComponent, withBranch(`${statusText}${hint}`, theme))
+	}
+	if (!expanded && !failed) {
+		// The fetch worked, but the user should see that an address was not checked without expanding.
+		const addressWarning = name === "web_fetch" ? uncheckedAddressLine(raw) : undefined
+		const warningLine = addressWarning === undefined ? "" : `\n${theme.fg("warning", addressWarning)}`
+		return makeText(
+			ctx.lastComponent,
+			withBranch(`${statusText}${theme.fg("muted", " • ctrl+o to expand")}${warningLine}`, theme),
+		)
 	}
 
-	if (!ctx.isError && lines.length === 1) {
+	if (!failed && lines.length === 1) {
 		return makeText(ctx.lastComponent, withBranch(formatOpenAiSuccessLine(name, lines[0], theme), theme))
 	}
 
 	const preview =
 		lines.length === 1
-			? theme.fg(ctx.isError ? "error" : "dim", lines[0])
+			? theme.fg(failed ? "error" : "dim", lines[0])
 			: buildPreviewText(
-					lines.map((line) => theme.fg(ctx.isError ? "error" : "dim", line || " ")),
+					lines.map((line) => theme.fg(failed ? "error" : "dim", line || " ")),
 					true,
 					theme,
 					previewLimit(),

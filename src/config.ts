@@ -1383,6 +1383,41 @@ export function writeTuiTimezone(timezone: string, configPath?: string): void {
 }
 
 /**
+ * The explicit global value, or undefined when the key is missing or not a
+ * boolean. `kimchi config get` needs this to tell "off" from "default".
+ */
+export function readWebFetchAllowPrivateNetworksSetting(configPath: string = KIMCHI_CONFIG_PATH): boolean | undefined {
+	const webFetch = readConfigObject(configPath)?.webFetch
+	if (!webFetch || typeof webFetch !== "object" || Array.isArray(webFetch)) return undefined
+	const value = (webFetch as Record<string, unknown>).allowPrivateNetworks
+	return typeof value === "boolean" ? value : undefined
+}
+
+/**
+ * True when the project .kimchi/config.json under `cwd` has the key, with any
+ * value. The key is never read from there, so `kimchi config` can say why a
+ * value set in the project has no effect.
+ */
+export function projectConfigHasWebFetchAllowPrivateNetworks(cwd: string): boolean {
+	const webFetch = readConfigObject(resolve(cwd, ".kimchi", "config.json"))?.webFetch
+	if (!webFetch || typeof webFetch !== "object" || Array.isArray(webFetch)) return false
+	return Object.hasOwn(webFetch, "allowPrivateNetworks")
+}
+
+export function readWebFetchAllowPrivateNetworks(configPath: string = KIMCHI_CONFIG_PATH): boolean {
+	return readWebFetchAllowPrivateNetworksSetting(configPath) === true
+}
+
+export function writeWebFetchAllowPrivateNetworks(enabled: boolean, configPath?: string): void {
+	updateConfigFile(configPath ?? KIMCHI_CONFIG_PATH, (raw) => {
+		const webFetch: Record<string, unknown> =
+			raw.webFetch && typeof raw.webFetch === "object" && !Array.isArray(raw.webFetch) ? { ...raw.webFetch } : {}
+		webFetch.allowPrivateNetworks = enabled
+		raw.webFetch = webFetch
+	})
+}
+
+/**
 
  * Pin (or, with `undefined`, unpin) the reply language in the global config.
  * The value must already be normalized (see normalizeLanguageSetting); the
