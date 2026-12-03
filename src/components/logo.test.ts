@@ -210,6 +210,53 @@ describe("LogoHeader", () => {
 		expect(rightText).not.toContain("Press ctrl+e")
 	})
 
+	describe("remote header line order", () => {
+		function infoRows(): string[] {
+			const header = new LogoHeader(createMockTheme())
+			const rows = header.render(120).slice(1, -1).map(stripAnsi)
+			return rows.filter((row) => /REMOTE ·|v1\.0\.0-test|feature\/checkout/.test(row))
+		}
+		const rowIndex = (rows: string[], needle: string) => rows.findIndex((row) => row.includes(needle))
+
+		it("puts the REMOTE line above the directory line", () => {
+			getFolderMock.mockReturnValue("/Users/someone/project")
+			setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+			const rows = infoRows()
+			expect(rowIndex(rows, "REMOTE · storefront-redesign")).toBeGreaterThanOrEqual(0)
+			expect(rowIndex(rows, "REMOTE · storefront-redesign")).toBeLessThan(rowIndex(rows, "v1.0.0-test · /sandbox"))
+		})
+
+		it("shows the branch the session started from below the directory", () => {
+			getGitBranchMock.mockReturnValue("some-local-branch")
+			setRemoteWorkspacePresentation({
+				workspaceName: "storefront-redesign",
+				templateName: "team-frontend",
+				branch: "feature/checkout",
+			})
+			const rows = infoRows()
+			expect(rowIndex(rows, "feature/checkout")).toBeGreaterThan(rowIndex(rows, "v1.0.0-test · /sandbox"))
+			const text = new LogoHeader(createMockTheme()).render(120).map(stripAnsi).join(" ")
+			expect(text).not.toContain("some-local-branch")
+		})
+
+		it("shows no branch line when none was picked, and never the local checkout's branch", () => {
+			getGitBranchMock.mockReturnValue("some-local-branch")
+			setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+			const text = new LogoHeader(createMockTheme()).render(120).map(stripAnsi).join(" ")
+			expect(text).not.toContain("some-local-branch")
+			expect(text).toContain("REMOTE · storefront-redesign")
+		})
+
+		it("keeps the local header as version and folder, then branch", () => {
+			getFolderMock.mockReturnValue("/Users/someone/project")
+			getGitBranchMock.mockReturnValue("main")
+			const header = new LogoHeader(createMockTheme())
+			const rows = header.render(120).slice(1, -1).map(stripAnsi)
+			expect(rowIndex(rows, "v1.0.0-test · /Users/someone/project")).toBeLessThan(rowIndex(rows, "main"))
+			expect(rows.join(" ")).not.toContain("REMOTE")
+		})
+	})
+
 	it("shows only the remote workspace label and path below the logo with usage tips on the right", () => {
 		getFolderMock.mockReturnValue("/Users/someone/Documents/vibe/workspace-improvements")
 		getGitBranchMock.mockReturnValue("workspace-improvements")

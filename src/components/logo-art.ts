@@ -77,12 +77,15 @@ export function buildInfoLines(
 	if (folderMaxWidth !== undefined && folder.length > folderMaxWidth) {
 		folder = truncatePath(folder, folderMaxWidth)
 	}
-	const branch = workspace ? undefined : getBranch ? getBranch() : getGitBranch()
+	// Remote: the label leads, then version and sandbox path, then the branch this session started from
+	// (picked at startup). Local: version and folder, then the checked-out branch.
+	const branch = workspace ? workspace.branch : getBranch ? getBranch() : getGitBranch()
 	const vdot = ` ${dim}·${RST_FG} `
-	const lines: string[] = [`${dim}v${cachedVersion}${RST_FG}${vdot}${dim}${folder}${RST_FG}`]
+	const lines: string[] = []
 	if (workspace) {
 		lines.push(`${branchColor}REMOTE · ${workspace.workspaceName}${RST_FG}`)
 	}
+	lines.push(`${dim}v${cachedVersion}${RST_FG}${vdot}${dim}${folder}${RST_FG}`)
 	if (branch) {
 		lines.push(`${branchColor}${branch}${RST_FG}`)
 	}
