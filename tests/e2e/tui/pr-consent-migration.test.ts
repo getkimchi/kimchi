@@ -24,8 +24,8 @@ test("pauses when mixed-version consent conflicts until the user chooses explici
 		},
 		async (fixture, trace) => {
 			terminal.submit("/pr-reporting status")
-			await waitForText(terminal, CONSENT_CONFLICT_WARNING)
-			expect(fullText(terminal)).toContain("PR reporting   Disabled")
+			await waitForText(terminal, "PR reporting   Disabled")
+			expect(fullText(terminal)).toContain(CONSENT_CONFLICT_WARNING)
 			trace.step("legacy off and stale config on lead to a visible, disabled conflict")
 			terminal.submit("/pr-reporting off")
 			await waitForText(terminal, "Pending uploads are paused")

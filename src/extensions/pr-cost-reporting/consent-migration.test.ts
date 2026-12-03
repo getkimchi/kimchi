@@ -133,7 +133,18 @@ describe("revisioned consent decisions", () => {
 		expect(reader).toHaveBeenCalledTimes(2)
 	})
 
-	it("retries a pending intent when a value-equal legacy revision may only be queue progress", () => {
+	it("retries a pending intent when the legacy revision is unchanged", () => {
+		expect(
+			decidePrReportingSync({
+				config: "on",
+				sync: sync("pending", "on", "off", 2),
+				legacy: { choice: "off", legacyVersion: 2 },
+				invalidSync: false,
+			}).action,
+		).toBe("apply-config")
+	})
+
+	it("treats an advanced value-equal legacy revision as a conflict", () => {
 		expect(
 			decidePrReportingSync({
 				config: "on",
@@ -141,7 +152,7 @@ describe("revisioned consent decisions", () => {
 				legacy: { choice: "off", legacyVersion: 5 },
 				invalidSync: false,
 			}).action,
-		).toBe("apply-config")
+		).toBe("conflict")
 	})
 
 	it("does not apply an older pending intent after both sides changed differently", () => {
@@ -157,6 +168,24 @@ describe("revisioned consent decisions", () => {
 })
 
 describe("real queue and config reconciliation", () => {
+	it("keeps reporting off when a legacy consent round-trip hides behind queue progress", async () => {
+		await setReportingEnabled(agentDir, false)
+		writePrReportingConsent("on", configPath, await readReportingConsentSnapshot(agentDir))
+		// Simulate an older build changing consent on and back off while the new build's
+		// pending mirror is interrupted. The final legacy choice matches the pending record,
+		// but the advanced revision makes the provenance ambiguous.
+		await setReportingEnabled(agentDir, true)
+		await setReportingEnabled(agentDir, false)
+
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("conflict")
+		expect(readPrReportingConsent(configPath, agentDir)).toBe("off")
+		expect(readPrReportingPreferences(configPath).sync).toMatchObject({
+			state: "conflict",
+			config: "on",
+			legacy: "off",
+		})
+	})
+
 	it("preserves malformed config during startup reconciliation and explicit commands", async () => {
 		const malformed = '{"apiKey":'
 		writeFileSync(configPath, malformed)

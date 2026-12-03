@@ -67,7 +67,13 @@ export function decidePrReportingSync(input: {
 				? { action: "apply-config", choice: config }
 				: { action: "conflict", choice: config }
 		}
-		if (legacy.choice === sync.legacy) return { action: "apply-config", choice: config }
+		if (legacy.choice === sync.legacy) {
+			// state.version also advances for routine queue writes, so an advanced version with the
+			// recorded value is ambiguous: it may hide an interleaved consent round-trip. Fail closed.
+			return legacy.legacyVersion > sync.legacyVersion
+				? { action: "conflict", choice: config }
+				: { action: "apply-config", choice: config }
+		}
 		if (legacy.legacyVersion > sync.legacyVersion) {
 			return { action: "adopt-legacy", choice: legacy.choice, expectedConfig: sync.config }
 		}
