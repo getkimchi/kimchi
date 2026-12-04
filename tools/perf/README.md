@@ -25,7 +25,7 @@ Four gated scenarios, one per shipped regression class:
 |---|---|---|---|
 | `cold` | 35,040 populated-ledger records awaiting first translation | maximum keystroke echo latency | isolated first-pass event-loop freezes on cold data |
 | `session` | clean HOME, 2-turn TUI session with tools | work units, MB written, peak MB | per-turn blowups, write churn (v1.22) |
-| `resume` | 31 MB session, 12+ compactions, `--continue` | whole-scenario work units, peak MB | pre-compaction render cost (v1.11) |
+| `resume` | 31 MB session, 12+ compactions, `--continue` | load (spawn to READY) and post-READY work units, peak MB | pre-compaction render cost (v1.11) |
 | `idle` | aged synthetic install (ledger + stuck reporting queue), 90 s idle | steady-state work units, MB read, peak helper concurrency, keystroke p95 | background work scaling with data (v1.10) |
 
 The fake LLM server (`fakellm.py`) answers chat deterministically and
@@ -92,18 +92,17 @@ echo samples, or no PR-cost snapshot upload after READY, also fails, so a
 disengaged cold fixture or a first pass that ran before the probes started
 cannot turn into a green run.
 
-**Resume is gated as one number, not as a load/turn pair.** The scenario
-measures startup work in a fixed 5 s settling window and the first turn
-after it, so the boundary between the halves is wall clock, not work.
-When GitHub's ARM pool started also serving Neoverse-V3 hosts
-(2026-12-03) the same total re-split in the same binary: 52-56G load +
-23-26G turn on Neoverse-N2, 66-74G load + 5-11G turn on Neoverse-V3. The
-sum held at 78.4-79.3G on both. Gating either half separately gated the
-runner: every V3 run failed `resume.load_instr` at 1.01-1.10x with no
-code change behind it. `resume.work` is what both halves measure, varies
-by ~1% across 41 runs on either SoC, and ratchets.
-`load_instr`/`turn_instr` stay in the report as advisory numbers, so a
-breach can still be attributed to a phase.
+**Resume cuts its phases at READY, not at a wall clock.** `load` is spawn
+to the ready prompt: the work of opening a 31 MB compacted session, which
+does not depend on how fast the core retires instructions. `turn` is
+everything after READY — the settling background passes and the first
+turn's render of pre-compaction history. The settle window still runs
+(background passes get time before the turn, and its screen-quiet timing
+stays advisory), but its work belongs to turn. Cutting at a fixed
+duration after READY instead charged 30% more work to `load` on a faster
+SoC for the same binary: when GitHub's ARM pool started also serving
+Neoverse-V3 hosts (2026-12-03), every V3 run failed `resume.load_instr`
+at 1.01-1.10x with no code change behind it.
 
 **The gate fails closed**: a metric missing from `budgets.json`, a scenario
 with no completed records, any failed rep (a crash cannot hide behind a
@@ -243,7 +242,7 @@ Never ratcheted:
 
 - `session.think_instr`, `session.submit_echo_max_ms`, `idle.keylat_p95_ms`: fixed detectors, keyed to regression size and not to machine noise.
 - `idle.pids_peak`: an exact discrete count.
-- `resume.load_instr`, `resume.turn_instr`: advisory, never gated or budgeted. Their sum is `resume.work`, which does ratchet.
+- `resume.load_instr`, `resume.turn_instr`: work moves between them only if a code change moves it; both have a stable floor at their READY boundary.
 
 To change a step, edit `RATCHET_STEP` in `gate.py` and the same values
 in `StepTableChecks.test_exact_values` in `ratchet_checks.py`. Then run

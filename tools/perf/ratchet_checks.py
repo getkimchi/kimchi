@@ -201,7 +201,7 @@ class StepTableChecks(unittest.TestCase):
         """Test that RATCHET_STEP has the exact required values."""
         self.assertEqual(gate.RATCHET_STEP, {
             "session": {"instr": 0.03, "disk_w_mb": 0.02, "peak_mem_mb": 0.05},
-            "resume": {"work": 0.03, "peak_mem_mb": 0.05},
+            "resume": {"peak_mem_mb": 0.05},
             "idle": {"instr": 0.05, "read_mb": 0.05, "stuck_instr": 0.03, "stuck_read_mb": 0.02},
         })
 
@@ -223,12 +223,6 @@ class StepTableChecks(unittest.TestCase):
         for sc, m in [("resume", "load_instr"), ("resume", "turn_instr"), ("idle", "pids_peak"),
                       ("idle", "keylat_p95_ms"), ("session", "think_instr"), ("session", "submit_echo_max_ms")]:
             self.assertNotIn(m, gate.RATCHET_STEP.get(sc, {}))
-
-    def test_resume_phases_are_advisory_only(self):
-        """The load/turn halves are reported but never gated or budgeted."""
-        self.assertEqual(sorted(gate.ADVISORY["resume"]), [
-            "home_mb", "load_instr", "ready_s", "turn_instr", "turn_s"])
-        self.assertEqual(sorted(gate.EXTRACTORS["resume"]), ["peak_mem_mb", "work"])
 
 
 # ---------------------------------------------------------------------------
@@ -759,7 +753,8 @@ class DecideChecks(unittest.TestCase):
             "submit_echo_max_ms": {"limit": 1000.0},
         },
         "resume": {
-            "work": {"limit": 2_000_000},
+            "load_instr": {"limit": 2_000_000},
+            "turn_instr": {"limit": 2_000_000},
             "peak_mem_mb": {"limit": 200.0},
         },
         "idle": {
@@ -925,6 +920,11 @@ class DecideChecks(unittest.TestCase):
             e = make_night(tmp, "r0", "s0")
             nights = self._load(tmp, [e])
             decisions = _ratchet.decide(nights, self._BUDGETS)
+            # RATIO but excluded from RATCHET_STEP for the load/turn boundary jump.
+            for m in ("load_instr", "turn_instr"):
+                d = self._get(decisions, "resume", m)
+                self.assertEqual(d.reason, "boundary jump")
+                self.assertEqual(d.new, d.current)
             # ADD mode.
             pp = self._get(decisions, "idle", "pids_peak")
             self.assertEqual(pp.reason, "discrete count")
@@ -1060,7 +1060,8 @@ _CALIBRATED = {
         "submit_echo_max_ms": {"limit": 1000.0},
     },
     "resume": {
-        "work": {"limit": 2_000_000},
+        "load_instr": {"limit": 2_000_000},
+        "turn_instr": {"limit": 2_000_000},
         "peak_mem_mb": {"limit": 200},
     },
     "idle": {
@@ -1215,7 +1216,7 @@ class OutputChecks(unittest.TestCase):
         self.assertIn("| session.disk_w_mb | 41 | 27 | \u221234% | 24.1 |", head)
         self.assertNotIn("| idle.pids_peak |", head)
         self.assertIn("| idle.pids_peak |", tail)
-        self.assertIn("| resume.work |", tail)
+        self.assertIn("| resume.load_instr | 2.00M | 1.00M | boundary jump |", tail)
         self.assertNotIn("step table", body)
         self.assertIn("6/6 nights valid \u00b7 master sha0abc..sha5abc \u00b7 cgroup-instructions", body)
         self.assertNotIn("\u2014", body)
@@ -1328,8 +1329,8 @@ class CliChecks(unittest.TestCase):
         self.assertEqual(len(row), 1)
         self.assertEqual(len(row[0].split("|")) - 2, 6)
         self.assertIn("| no room |", row[0])
-        self.assertIn("| resume.work |", text)
-        self.assertIn("| no room |", text)
+        self.assertIn("| resume.turn_instr |", text)
+        self.assertIn("| boundary jump |", text)
         self.assertIn("reason=no metric has room to drop this week\n", self._gh())
 
     def test_skipped_four_nights(self):

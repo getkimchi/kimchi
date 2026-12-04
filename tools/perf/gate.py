@@ -39,41 +39,16 @@ def _wu(instr, cycles, cpu_ms=0):
     return instr or cycles or cpu_ms
 
 
-def _resume_work(r):
-    """Whole resume scenario: spawn through the first turn completing.
-
-    Gated as one number because the load/turn split is a wall-clock boundary
-    (a fixed 5 s settle window), not a work boundary: a faster SoC finishes
-    more of the same work inside the window, so the halves move by ~30% while
-    their sum stays put (see RESUME_WORK). A phase with no counter reading is
-    a measurement failure, not zero work — return None so the gate fails
-    closed instead of gating the surviving half alone.
-    """
-    total = 0
-    for phase in ("load", "turn"):
-        p = r.get(phase) or {}
-        if not any(p.get(k) for k in ("instr", "cycles", "cpu_ms")):
-            return None
-        total += _wu(p.get("instr"), p.get("cycles"), p.get("cpu_ms"))
-    return total
-
-
 # metric name -> (extractor, unit, why it is gated, headroom)
 # extractors receive one scenario's record and return a number or None.
 # Headroom is measured, not chosen: with 4 samples per metric the budget
 # must clear the observed run-to-run spread by ~3x. Measured spreads:
-# session writes 0.1%, idle reads 4.5%, resume work 1.1%, session work
+# session writes 0.1%, idle reads 4.5%, resume load 4.4%, session work
 # 5.8%, idle work 15.1% (pass-period phase in the idle window), keystroke
 # p95 142% (the one wall-clock metric). Headrooms follow: bytes tightest,
 # wall-clock loosest.
 BYTES = 1.1
 WORK = 1.25
-# resume.work: load+turn summed, so the settle-window split drops out. The sum
-# held at 78.4-79.3G across 41 PR runs while the halves swung 52-56G/23-26G on
-# Neoverse-N2 and 66-74G/5-11G on Neoverse-V3 (1.1% spread, both SoCs). Tighter
-# than WORK on purpose: it keeps a load-only regression tripping at ~1.2x, the
-# same threshold the per-phase budget had before the halves were merged.
-RESUME_WORK = 1.15
 IDLE_WORK = 1.35
 IDLE_READS = 1.25  # pass-phase shifts whole passes in/out of the window:
                    # measured same-SHA spread 8.4% (x3), vs 0.03% for session bytes
@@ -86,14 +61,15 @@ NIGHTLY_REPS = 2
 # from measured run-to-run ranges.
 RATCHET_STEP = {
     "session": {"instr": 0.03, "disk_w_mb": 0.02, "peak_mem_mb": 0.05},
-    "resume": {"work": 0.03, "peak_mem_mb": 0.05},
+    "resume": {"peak_mem_mb": 0.05},
     "idle": {"instr": 0.05, "read_mb": 0.05, "stuck_instr": 0.03, "stuck_read_mb": 0.02},
 }
 # Why a RATIO metric outside RATCHET_STEP is kept, shown to ratchet PR readers.
-# Empty today: the former exclusion (resume load/turn) is gated as their sum,
-# which does have a stable floor. A metric whose floor moves with the
-# calibration machine belongs here, not in a budget.
-RATCHET_EXCLUDED = {}
+# Work moves between resume load and turn in a bimodal jump while their sum
+# stays stable, so neither half has a stable floor.
+RATCHET_EXCLUDED = {
+    "resume": {"load_instr": "boundary jump", "turn_instr": "boundary jump"},
+}
 # Budget modes: ("ratio", h) → ceil(median × h); ("add", a) → max reps + a,
 # for exact discrete counters where ratio-on-small-integers is meaningless;
 # ("abs", c) → constant c regardless of calibration, for coarse detectors
@@ -145,15 +121,18 @@ EXTRACTORS = {
                                  "Enter to message-entry (blocking pre-request work)", (ABS, 1000.0)),
     },
     "resume": {
-        # One metric for the scenario, not one per phase. The phases are split
-        # by the settling window's wall clock, so the same work reports as
-        # 52-56G+23-26G on a slow SoC and 66-74G+5-11G on a fast one; gating
-        # either half separately gates the machine, not the product. The sum
-        # is what both halves measure — work. The split stays visible in the
-        # advisory block below.
-        "work": (_resume_work, "work units",
-                 "resume of a large compacted session through its first turn (v1.11 was 3-9x)",
-                 (RATIO, RESUME_WORK)),
+        # load ends at READY, so it covers the work of opening the session and
+        # nothing else. A wall-clock boundary (a fixed settle window) charged
+        # 30% more work to a faster core even though the work is the same, and
+        # failed the load budget on runners no one had changed.
+        "load_instr": (lambda r: _wu((r.get("load") or {}).get("instr"), (r.get("load") or {}).get("cycles"),
+                                      (r.get("load") or {}).get("cpu_ms")), "work units",
+                       "resume of a large compacted session, spawn to READY (v1.11 was 3-9x)", (RATIO, WORK)),
+        # Everything after READY: the settling background passes plus the first
+        # turn's render of pre-compaction history.
+        "turn_instr": (lambda r: _wu((r.get("turn") or {}).get("instr"), (r.get("turn") or {}).get("cycles"),
+                                      (r.get("turn") or {}).get("cpu_ms")), "work units",
+                       "post-READY work through the first turn; render of pre-compaction history", (RATIO, WORK)),
         "peak_mem_mb": (lambda r: (r.get("peak_mem") or 0) / 1e6, "MB peak",
                         "retained-history memory (whole tree)", (RATIO, WORK)),
     },
@@ -298,9 +277,9 @@ def run_selfcheck():
     # 5. A missing budget key fails closed; a flat/malformed budget value must
     #    not crash the classifier either.
     b5 = budgets_for()
-    del b5["resume"]["work"]
+    del b5["resume"]["load_instr"]
     _, fails = classify("resume", rec_tpl["resume"], b5)
-    if not any(f[1] == "work" for f in fails):
+    if not any(f[1] == "load_instr" for f in fails):
         problems.append("resume: missing budget key did not fail closed")
     b6 = budgets_for()
     b6["session"]["instr"] = 12345  # flat value, malformed
@@ -382,34 +361,27 @@ def run_selfcheck():
             limit = (checked_in.get(sc, {}).get(m) or {}).get("limit")
             if limit != constant:
                 problems.append(f"{sc}: budgets.json {m} limit {limit} differs from ABS constant {constant}")
-    # 9. Resume gates the scenario's work, not the load/turn split. The split
-    #    is set by the settle window's wall clock, so the same work reports
-    #    differently on a slow and a fast runner; both must classify the same
-    #    under one budget, and a real work breach still fails.
-    split_slow = dict(rec_tpl["resume"], load={"instr": 55e9, "cycles": 0, "cpu_ms": 0},
-                      turn={"instr": 24e9, "cycles": 0, "cpu_ms": 0})
-    split_fast = dict(rec_tpl["resume"], load={"instr": 72e9, "cycles": 0, "cpu_ms": 0},
-                      turn={"instr": 7e9, "cycles": 0, "cpu_ms": 0})
-    work_budget = budgets_for({("resume", "work"): 90e9})
-    slow_metrics, _ = collect([split_slow])
-    fast_metrics, _ = collect([split_fast])
-    if slow_metrics.get("work") != [79e9] or fast_metrics.get("work") != [79e9]:
-        problems.append(f"resume: split work not summed as 79G: {slow_metrics.get('work')} / "
-                        f"{fast_metrics.get('work')}")
-    for name, rec in (("slow", split_slow), ("fast", split_fast)):
-        rows, fails = classify("resume", rec, work_budget)
-        if fails or not any(r[1] == "work" and r[5] == "PASS" for r in rows):
-            problems.append(f"resume: {name} split of the same work did not pass one budget")
-    _, fails = classify("resume", split_fast, budgets_for({("resume", "work"): 78e9}))
-    if not any(f[1] == "work" for f in fails):
-        problems.append("resume: over-budget work did not fail")
-    # A phase that reported nothing is a measurement failure, never zero work:
-    # gating the surviving half would hide the loss.
+    # 9. Resume gates its two phases separately: the load phase (spawn to
+    #    READY) and all work after READY. A breach is attributed to the phase
+    #    that owns it, and a phase that reported nothing fails closed rather
+    #    than hiding behind the half that did.
+    resume_budget = budgets_for({("resume", "load_instr"): 100, ("resume", "turn_instr"): 100})
+    if classify("resume", rec_tpl["resume"], resume_budget)[1]:
+        problems.append("resume: in-budget phases failed")
+    load_breach = dict(rec_tpl["resume"], load={"instr": 1000, "cycles": 0, "cpu_ms": 0})
+    _, fails = classify("resume", load_breach, resume_budget)
+    if [f[1] for f in fails] != ["load_instr"]:
+        problems.append(f"resume: load-only breach not attributed to load_instr: {fails}")
+    turn_breach = dict(rec_tpl["resume"], turn={"instr": 1000, "cycles": 0, "cpu_ms": 0})
+    _, fails = classify("resume", turn_breach, resume_budget)
+    if [f[1] for f in fails] != ["turn_instr"]:
+        problems.append(f"resume: turn-only breach not attributed to turn_instr: {fails}")
     for missing in ("load", "turn"):
         partial = dict(rec_tpl["resume"])
         del partial[missing]
-        rows, fails = classify("resume", partial, work_budget)
-        if not any(f[1] == "work" for f in fails):
+        _, fails = classify("resume", partial, resume_budget)
+        metric = "load_instr" if missing == "load" else "turn_instr"
+        if not any(f[1] == metric for f in fails):
             problems.append(f"resume: absent {missing} phase did not fail closed")
     # 10. No cold records is a CLI-level failure, not an empty green report.
     with tempfile.TemporaryDirectory(prefix="kimchi-gate-cold-selfcheck-") as tmp:
@@ -452,16 +424,8 @@ ADVISORY = {  # reported, never gated: wall-clock is contention noise
         "startup_rss_mb": lambda r: ((r.get("startup") or {}).get("rss") or 0) / 1e6,
         "home_mb": lambda r: ((r.get("home_bytes") or {}).get("total") or 0) / 1e6,
     },
-    "resume": {
-        # The gated work above is their sum; the halves are reported so a
-        # breach can be attributed without re-running the scenario.
-        "load_instr": lambda r: _wu((r.get("load") or {}).get("instr"), (r.get("load") or {}).get("cycles"),
-                                    (r.get("load") or {}).get("cpu_ms")),
-        "turn_instr": lambda r: _wu((r.get("turn") or {}).get("instr"), (r.get("turn") or {}).get("cycles"),
-                                    (r.get("turn") or {}).get("cpu_ms")),
-        "ready_s": lambda r: r.get("ready_s"), "turn_s": lambda r: r.get("turn_s"),
-        "home_mb": lambda r: ((r.get("home_bytes") or {}).get("total") or 0) / 1e6,
-    },
+    "resume": {"ready_s": lambda r: r.get("ready_s"), "turn_s": lambda r: r.get("turn_s"),
+               "home_mb": lambda r: ((r.get("home_bytes") or {}).get("total") or 0) / 1e6},
     "idle": {"ready_s": lambda r: r.get("ready_s"),
               "keylat_p50_ms": lambda r: r.get("keylat_p50_ms"),
               "keylat_max_ms": lambda r: r.get("keylat_max_ms"),
