@@ -7,6 +7,7 @@
 import { spawn } from "node:child_process"
 import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { formatParityOutcome, type ParityCaseResult, runParity } from "./parity.ts"
 import { type SourceStamp, stampSource } from "./source.ts"
 
 export const SUITES = {
@@ -26,13 +27,15 @@ export const SUITES = {
 	"e2e-mcp-acp": ["pnpm", ["run", "test:e2e:mcp:acp"]],
 } as const satisfies Record<string, readonly [string, readonly string[]]>
 
-export type SuiteName = keyof typeof SUITES
+export type SuiteName = keyof typeof SUITES | "parity"
+export const SUITE_NAMES: SuiteName[] = [...(Object.keys(SUITES) as (keyof typeof SUITES)[]), "parity"]
 
 /** Order matters: later suites need the binary built by `binary`. */
 export const DEFAULT_SUITES: SuiteName[] = [
 	"install",
 	"lint",
 	"typecheck",
+	"parity",
 	"unit",
 	"pi-upgrade",
 	"proxy-helper",
@@ -59,6 +62,9 @@ export interface SuiteResult {
 export interface VerifyResult {
 	label: string
 	results: SuiteResult[]
+	target?: string
+	/** Candidate and baseline outcomes produced in this one candidate-side run. */
+	parity?: ParityCaseResult[]
 }
 
 const ESC = String.fromCharCode(27)
@@ -100,7 +106,7 @@ export function parseFailingTests(log: string): string[] {
 	return [...failed].filter((name) => !passed.has(name)).slice(0, 200)
 }
 
-function runSuite(suite: SuiteName, repoRoot: string, logDir: string): Promise<SuiteResult> {
+function runSuite(suite: keyof typeof SUITES, repoRoot: string, logDir: string): Promise<SuiteResult> {
 	const [cmd, args] = SUITES[suite]
 	const log = join(logDir, `${suite}.log`)
 	const stream = createWriteStream(log)
@@ -133,29 +139,69 @@ function runSuite(suite: SuiteName, repoRoot: string, logDir: string): Promise<S
 	})
 }
 
+async function runParitySuite(
+	opts: { repoRoot: string; baselineRepoRoot?: string; target: string },
+	logDir: string,
+): Promise<{ result: SuiteResult; runs: ParityCaseResult[] }> {
+	const started = Date.now()
+	const { runs, problems } = await runParity(opts)
+	const lines = runs.flatMap((run) =>
+		run.results.flatMap((result) => [
+			`${run.case} / ${result.input}`,
+			`  baseline:  ${formatParityOutcome(result.baseline)}`,
+			`  candidate: ${formatParityOutcome(result.candidate)}`,
+		]),
+	)
+	lines.push(...problems.map((problem) => `FAIL: ${problem}`))
+	if (problems.length === 0) lines.push("PASS: parity cases executed against both package roots")
+	const log = join(logDir, "parity.log")
+	writeFileSync(log, `${lines.join("\n")}\n`)
+	return {
+		result: {
+			suite: "parity",
+			pass: problems.length === 0,
+			exitCode: problems.length === 0 ? 0 : 1,
+			durationMs: Date.now() - started,
+			log,
+			tail: lines.slice(-25).join("\n"),
+			failingTests: [],
+		},
+		runs,
+	}
+}
+
 export async function runVerify(opts: {
 	repoRoot: string
 	outDir: string
 	label: string
 	suites: SuiteName[]
+	target: string
+	/** Master checkout whose node_modules supplies the baseline; used by parity in the candidate run. */
+	baselineRepoRoot?: string
 	/** Keep running after a failed suite (except install/binary, which later suites need). */
 	keepGoing?: boolean
 }): Promise<VerifyResult> {
 	const logDir = join(opts.outDir, `verify-${opts.label}`)
 	mkdirSync(logDir, { recursive: true })
 	const results: SuiteResult[] = []
+	let parity: ParityCaseResult[] | undefined
 	// Before the first suite: what changes while they run makes the results stale.
 	const source = stampSource(opts.repoRoot)
 	for (const suite of opts.suites) {
 		console.error(`[verify:${opts.label}] ${suite} …`)
-		const r = await runSuite(suite, opts.repoRoot, logDir)
+		const r =
+			suite === "parity"
+				? await runParitySuite(opts, logDir)
+				: { result: await runSuite(suite, opts.repoRoot, logDir), runs: undefined }
+		if (r.runs) parity = r.runs
 		console.error(
-			`[verify:${opts.label}] ${suite}: ${r.pass ? "pass" : `FAIL (exit ${r.exitCode})`} in ${Math.round(r.durationMs / 1000)}s`,
+			`[verify:${opts.label}] ${suite}: ${r.result.pass ? "pass" : `FAIL (exit ${r.result.exitCode})`} in ${Math.round(r.result.durationMs / 1000)}s`,
 		)
-		results.push({ ...r, source })
-		if (!r.pass && (suite === "install" || suite === "proxy-helper" || suite === "binary" || !opts.keepGoing)) break
+		results.push({ ...r.result, source })
+		if (!r.result.pass && (suite === "install" || suite === "proxy-helper" || suite === "binary" || !opts.keepGoing))
+			break
 	}
-	const result = { label: opts.label, results }
+	const result: VerifyResult = { label: opts.label, results, target: opts.target, ...(parity ? { parity } : {}) }
 	writeFileSync(join(opts.outDir, `verify-${opts.label}.json`), JSON.stringify(result, null, 2))
 	return result
 }

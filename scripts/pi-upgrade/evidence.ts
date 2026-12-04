@@ -9,6 +9,8 @@ import type { BumpResult } from "./bump.ts"
 import type { ClassifiedEntry } from "./changelog.ts"
 import type { LiveReport } from "./live/cli.ts"
 import { renderLive } from "./live/render.ts"
+import { compareParity, formatParityOutcome, type ParityPolicy } from "./parity.ts"
+import { type ReviewRecord, reviewStatus } from "./review.ts"
 import { changedSince, commitsBehindMaster, type SourceStamp, stampSource } from "./source.ts"
 import type { ClassifiedChange } from "./surface.ts"
 import {
@@ -37,15 +39,25 @@ export function readVerifyGroup(outDir: string, label: string): VerifyResult | n
 		.sort((a, b) => (a === `verify-${label}.json` ? -1 : b === `verify-${label}.json` ? 1 : a.localeCompare(b)))
 	if (files.length === 0) return null
 	const bySuite = new Map<string, VerifyResult["results"][number]>()
+	const parity = new Map<string, NonNullable<VerifyResult["parity"]>[number]>()
+	let target: string | undefined
 	for (const f of files) {
-		for (const r of readVerify(join(outDir, f))?.results ?? []) {
+		const verified = readVerify(join(outDir, f))
+		target = verified?.target ?? target
+		for (const run of verified?.parity ?? []) parity.set(run.case, run)
+		for (const r of verified?.results ?? []) {
 			// Re-parse the log when it is still there, so every pass uses the current parser.
 			const failingTests =
 				!r.pass && existsSync(r.log) ? parseFailingTests(readFileSync(r.log, "utf8")) : r.failingTests
 			bySuite.set(r.suite, { ...r, failingTests })
 		}
 	}
-	return { label, results: [...bySuite.values()] }
+	return {
+		label,
+		results: [...bySuite.values()],
+		...(target ? { target } : {}),
+		...(parity.size > 0 ? { parity: [...parity.values()] } : {}),
+	}
 }
 
 /** Suites an upgrade needs that have no candidate result. */
@@ -143,16 +155,41 @@ export function renderEvidence(outDir: string, repoRoot: string): { markdown: st
 	const candidate = readVerifyGroup(outDir, "candidate")
 	const baseline = readVerifyGroup(outDir, "baseline")
 	const live = readOpt<LiveReport>(join(outDir, "live", "live.json"))
+	const review = readOpt<ReviewRecord>(join(outDir, "review.json"))
 
 	const verifyCmp = candidate ? compareVerify(candidate, baseline) : []
 	const missing = candidate ? missingSuites(candidate) : []
 	const ranAnything = candidate !== null || baseline !== null || live !== null
-	const stale = ranAnything
-		? staleReasons({ candidate, baseline, live: live ? live.source : null }, stampSource(repoRoot), (tested) =>
-				changedSince(repoRoot, tested),
-			)
-		: []
+	const current = ranAnything || review ? stampSource(repoRoot) : null
+	const changed = (tested: SourceStamp) => changedSince(repoRoot, tested)
+	const stale = current ? staleReasons({ candidate, baseline, live: live ? live.source : null }, current, changed) : []
 	const behind = ranAnything ? commitsBehindMaster(repoRoot) : 0
+	const finalReview = current
+		? reviewStatus(review, current, changed)
+		: { state: "not-reviewed" as const, detail: "not reviewed", pass: false }
+	const parityTarget = bump?.target ?? candidate?.target
+	const parityPolicy = readOpt<ParityPolicy>(join(repoRoot, "scripts/pi-upgrade/parity-policy.json")) ?? {
+		allowDifferences: [],
+	}
+	const parityDifferences =
+		candidate?.parity && parityTarget ? compareParity(candidate.parity, parityPolicy, parityTarget) : []
+	const unexplainedDifferences = parityDifferences.filter((difference) => !difference.intended)
+	const paritySuite = candidate?.results.find((result) => result.suite === "parity")
+	const parityPass = candidate
+		? paritySuite?.pass === true &&
+			candidate.parity !== undefined &&
+			parityTarget !== undefined &&
+			unexplainedDifferences.length === 0
+		: null
+	const parityDetail = !candidate
+		? "not run"
+		: !paritySuite
+			? "parity suite missing"
+			: !paritySuite.pass
+				? `parity suite failed: ${paritySuite.tail.replaceAll("\n", "<br>")}`
+				: !parityTarget
+					? "target version missing"
+					: `${candidate.parity?.length ?? 0} case(s); ${parityDifferences.length} difference(s); ${unexplainedDifferences.length} unexplained`
 	const rebaseProblems = bump ? patchRebaseProblems(bump, repoRoot) : []
 	const patchesResolved = bump !== null && rebaseProblems.length === 0
 	const rebaseFiles = bump?.patches.reduce((n, p) => n + p.files.length, 0) ?? 0
@@ -187,6 +224,7 @@ export function renderEvidence(outDir: string, repoRoot: string): { markdown: st
 					].join(", ")
 				: "not run",
 		],
+		["REWORKED behaviour parity", parityPass, parityDetail],
 		[
 			"Evidence matches the branch",
 			ranAnything ? stale.length === 0 : null,
@@ -212,6 +250,7 @@ export function renderEvidence(outDir: string, repoRoot: string): { markdown: st
 			live?.continuity ? live.continuity.pass : null,
 			live?.continuity ? `${live.continuity.checks.length} checks` : "not run",
 		],
+		["Final code review", finalReview.pass, finalReview.detail],
 	]
 	out.push(`## Pi upgrade evidence${bump ? `: ${bump.baseline} → ${bump.target}` : ""}`)
 	out.push("")
@@ -281,6 +320,24 @@ export function renderEvidence(outDir: string, repoRoot: string): { markdown: st
 			out.push(
 				`| ${c.suite}${dur ? ` (${Math.round(dur / 1000)}s)` : ""} | ${mark(c.candidate)} | ${mark(c.baseline)} | ${c.verdict} | ${c.newFailures.slice(0, 5).join("<br>")} |`,
 			)
+		}
+		out.push("")
+	}
+
+	if (candidate?.parity) {
+		out.push("### REWORKED behaviour parity")
+		out.push("")
+		if (parityDifferences.length === 0) {
+			out.push("No behaviour differences between the baseline and candidate package roots.")
+		} else {
+			out.push("| Case | Input | Baseline | Candidate | Decision | Why |")
+			out.push("| --- | --- | --- | --- | --- | --- |")
+			for (const difference of parityDifferences) {
+				const cell = (value: string) => value.replaceAll("|", "\\|").replaceAll("\n", "<br>")
+				out.push(
+					`| ${difference.case} | ${difference.input} | \`${cell(formatParityOutcome(difference.baseline))}\` | \`${cell(formatParityOutcome(difference.candidate))}\` | ${difference.intended ? "intended" : "**UNEXPLAINED**"} | ${difference.reason ?? ""} |`,
+				)
+			}
 		}
 		out.push("")
 	}

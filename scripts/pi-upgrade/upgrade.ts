@@ -8,6 +8,7 @@
  *   node scripts/pi-upgrade/upgrade.ts bump      --target 1.6.0     # pins + mechanical patch rebase
  *   node scripts/pi-upgrade/upgrade.ts regen     --target 1.6.0     # rebuild patches after hand-resolving .rej
  *   node scripts/pi-upgrade/upgrade.ts verify    [--suites a,b|full] [--label candidate|baseline]
+ *   node scripts/pi-upgrade/upgrade.ts review    --commit <sha>      # record the final whole-diff review
  *   node scripts/pi-upgrade/upgrade.ts lock                          # re-snapshot surface.lock.json
  *   node scripts/pi-upgrade/upgrade.ts evidence  --target 1.6.0     # aggregate → evidence.md
  *
@@ -20,8 +21,10 @@ import { parseArgs } from "node:util"
 import { PI_PACKAGES, patchFileName, readPinnedPi, regeneratePatch, runBump, unpackPackage } from "./bump.ts"
 import { type ChangelogPolicy, classifyChangelog, entriesToDecide, parseChangelog } from "./changelog.ts"
 import { renderEvidence } from "./evidence.ts"
+import { recordReview } from "./review.ts"
+import { stampSource } from "./source.ts"
 import { classify, diffSurface, inventory, type Surface, type SurfacePolicy } from "./surface.ts"
-import { DEFAULT_SUITES, FULL_SUITES, runVerify, SUITES, type SuiteName } from "./verify.ts"
+import { DEFAULT_SUITES, FULL_SUITES, runVerify, SUITE_NAMES, type SuiteName } from "./verify.ts"
 
 const HERE = import.meta.dirname
 export const LOCK_PATH = join(HERE, "surface.lock.json")
@@ -39,7 +42,7 @@ function parseSuites(v: string | undefined): SuiteName[] {
 	if (v === "full") return FULL_SUITES
 	const list = v.split(",").map((s) => s.trim()) as SuiteName[]
 	for (const s of list)
-		if (!(s in SUITES)) throw new Error(`unknown suite ${s} (known: ${Object.keys(SUITES).join(", ")})`)
+		if (!SUITE_NAMES.includes(s)) throw new Error(`unknown suite ${s} (known: ${SUITE_NAMES.join(", ")})`)
 	return list
 }
 
@@ -54,6 +57,8 @@ async function main(): Promise<void> {
 			suites: { type: "string" },
 			label: { type: "string", default: "candidate" },
 			"keep-going": { type: "boolean", default: true },
+			"baseline-repo": { type: "string" },
+			commit: { type: "string" },
 		},
 	})
 	const step = positionals[0]
@@ -151,9 +156,17 @@ async function main(): Promise<void> {
 				outDir,
 				label: values.label,
 				suites: parseSuites(values.suites),
+				target,
+				baselineRepoRoot: values["baseline-repo"] ? resolve(values["baseline-repo"]) : undefined,
 				keepGoing: values["keep-going"],
 			})
 			process.exitCode = r.results.every((x) => x.pass) ? 0 : 1
+			return
+		}
+		case "review": {
+			if (!values.commit) throw new Error("--commit is required (use the full HEAD SHA that was reviewed)")
+			const review = recordReview(outDir, values.commit, stampSource(repoRoot))
+			console.log(`final review recorded at ${review.reviewedCommit}`)
 			return
 		}
 		case "evidence": {
@@ -165,7 +178,7 @@ async function main(): Promise<void> {
 		}
 		default:
 			console.error(
-				"usage: node scripts/pi-upgrade/upgrade.ts <surface|changelog|lock|bump|regen|verify|evidence> [--target X.Y.Z] [--out dir]",
+				"usage: node scripts/pi-upgrade/upgrade.ts <surface|changelog|lock|bump|regen|verify|review|evidence> [--target X.Y.Z] [--out dir]",
 			)
 			process.exit(2)
 	}
