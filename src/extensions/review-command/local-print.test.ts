@@ -43,7 +43,7 @@ function dependencies(
 		findings: [],
 		summaryPath,
 		summary: reviewSummaryFixture(
-			"Coverage: complete.\nOutside stated scope: Legacy exporter — src/legacy.ts:1 — P1 security, deferred by the PR: Documented non-goal.",
+			"Coverage: complete.\nOutside stated scope: Legacy exporter — src/legacy.ts:1 — P1 bug, deferred by the PR: Documented non-goal.",
 		),
 	})),
 ): Partial<ReviewCommandDependencies> {
@@ -108,7 +108,7 @@ describe("local review print mode", () => {
 
 		expect(process.exitCode).not.toBe(1)
 		expect(log).toHaveBeenCalledWith(
-			`Review complete: 0 final findings.\nStatic review: no repository code was run.\nComplete reviewer coverage.\nOutside stated scope: Legacy exporter — src/legacy.ts:1 — P1 security, deferred by the PR: Documented non-goal.\nReport: ${summaryPath}`,
+			`Review complete: 0 final findings.\nStatic review: no repository code was run.\nComplete reviewer coverage.\nOutside stated scope: Legacy exporter — src/legacy.ts:1 — P1 bug, deferred by the PR: Documented non-goal.\nReport: ${summaryPath}`,
 		)
 		expect(error).toHaveBeenCalledExactlyOnceWith(
 			"Static review: the project is not trusted, so no repository code will be run. Pass --trust-change to allow builds and tests.",

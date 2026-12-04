@@ -12,6 +12,8 @@ export interface ReviewVerdictInput {
 	findings: ReadonlyArray<Pick<ReviewFindingRecord, "priority"> & { id?: ReviewFindingRecord["id"] }>
 	/** Published pre-existing finding IDs are visible but never contribute to the verdict. */
 	preExistingFindingIds?: readonly string[]
+	/** Published deferred finding IDs are visible but never contribute to the verdict. */
+	deferredFindingIds?: readonly string[]
 	suiteOutcome?: ReviewSuiteOutcome
 	staticReview?: boolean
 	coverage?: Pick<ReviewCoverage, "status" | "unfinished_lenses" | "submitted_lenses">
@@ -34,7 +36,10 @@ export function hasFailingCommittedTests(suiteOutcome: ReviewSuiteOutcome | unde
  * Only an empty, unfinished review with no submitted reviewers substitutes its status. */
 export function computeReviewVerdict(input: ReviewVerdictInput): ReviewVerdict {
 	const preExisting = new Set(input.preExistingFindingIds ?? [])
-	const findings = input.findings.filter((finding) => finding.id === undefined || !preExisting.has(finding.id))
+	const deferred = new Set((input.deferredFindingIds ?? []).filter((id) => !preExisting.has(id)))
+	const findings = input.findings.filter(
+		(finding) => finding.id === undefined || (!preExisting.has(finding.id) && !deferred.has(finding.id)),
+	)
 	if (
 		input.findings.length === 0 &&
 		input.coverage?.submitted_lenses === 0 &&
@@ -60,11 +65,17 @@ export function computeReviewVerdict(input: ReviewVerdictInput): ReviewVerdict {
 					? "Only minor issues found"
 					: "No issues found"
 	const preExistingCount = preExisting.size
-	const text =
-		preExistingCount === 0
-			? base
-			: kind === "none"
-				? `No issues introduced by this change (${preExistingCount} pre-existing)`
-				: `${base} (${preExistingCount} pre-existing)`
-	return { kind, text }
+	const deferredCount = deferred.size
+	const exclusions = [
+		...(preExistingCount > 0 ? [`${preExistingCount} pre-existing`] : []),
+		...(deferredCount > 0 ? [`${deferredCount} deferred`] : []),
+	]
+	const suffix = exclusions.length > 0 ? ` (${exclusions.join(", ")})` : ""
+	const emptyBase =
+		deferredCount > 0
+			? "Only deferred issues found"
+			: preExistingCount > 0
+				? "No issues introduced by this change"
+				: base
+	return { kind, text: `${kind === "none" ? emptyBase : base}${suffix}` }
 }

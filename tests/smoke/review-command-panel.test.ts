@@ -285,7 +285,7 @@ it("dispatches a zero-finding manifest panel with ordered events and ingestible 
 	}
 })
 
-it("preserves host intent and publishes outside-scope-only output with stable public schemas", {
+it("preserves host intent and publishes deferred safety output with stable public schemas", {
 	timeout: 45_000,
 }, async () => {
 	const f = await fixture({ scripts: reviewResponseScripts({ finding: true, outsideScope: true }) })
@@ -300,14 +300,22 @@ it("preserves host intent and publishes outside-scope-only output with stable pu
 		const sessionId = expectPanelStartup(result)
 		expect(readFileSync(join(f.directories.contextDir, "pr.md"), "utf8")).toBe(pr)
 		expect(readFileSync(join(f.directories.contextDir, "intent.md"), "utf8")).toBe(intent)
-		expect(readFileSync(join(f.directories.outputDir, "findings", "final.jsonl"), "utf8")).toBe("")
+		const finalFindings = readFileSync(join(f.directories.outputDir, "findings", "final.jsonl"), "utf8")
+		const [finding] = finalFindings
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line))
+		expect(finding).toMatchObject({ schema_version: "review-finding/v1", priority: "P1", type: "security" })
+		expect(
+			finding.explanation.startsWith("Deferred by the PR: The new export guard is deferred to the follow-up."),
+		).toBe(true)
+		expect(finding).not.toHaveProperty("triage")
+		expect(finding).not.toHaveProperty("deferred")
 		const summary = JSON.parse(readFileSync(join(f.directories.outputDir, "summary", "final.json"), "utf8"))
 		expect(summary.schema_version).toBe("review-summary/v1")
-		expect(summary.coverage.final_finding_count).toBe(0)
-		expect(summary.body).toContain(
-			"Outside stated scope: New export changes behavior without a guard — value.ts:2 — P1 security, deferred by the PR:",
-		)
-		expect(summary.body).toContain("Verdict: No issues found")
+		expect(summary.coverage.final_finding_count).toBe(1)
+		expect(summary.body).not.toContain("Outside stated scope:")
+		expect(summary.body).toContain("Verdict: Only deferred issues found (1 deferred)")
 		expect(summary).not.toHaveProperty("stated_scope")
 		expect(new Set(Object.keys(summary))).toEqual(
 			new Set([
@@ -325,6 +333,7 @@ it("preserves host intent and publishes outside-scope-only output with stable pu
 		const resumed = await runPrint(f.homeDir, "/review wrap-up", f.directories, { sessionId }).done
 		expectPanelStartup(resumed)
 		expect(JSON.parse(readFileSync(join(f.directories.outputDir, "summary", "final.json"), "utf8"))).toEqual(summary)
+		expect(readFileSync(join(f.directories.outputDir, "findings", "final.jsonl"), "utf8")).toBe(finalFindings)
 	} finally {
 		await cleanup(f.tempRoot, f.fake)
 	}

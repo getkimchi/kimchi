@@ -8,6 +8,7 @@ import type { ReviewSuiteOutcome } from "../review-panel/orchestration-state.js"
 import { replaceReviewPaths } from "../review-panel/path-placeholders.js"
 import {
 	type ReconciliationSummaryTriage,
+	reconciliationDeferredFindingIds,
 	reconciliationPreExistingFindingIds,
 	reconciliationSummaryTriage,
 	reconciliationSummaryTriageLines,
@@ -35,6 +36,7 @@ export interface ReviewResultDetails {
 	reviewed?: string
 	suiteOutcome?: ReviewSuiteOutcome
 	preExistingFindingIds?: readonly string[]
+	deferredFindingIds?: readonly string[]
 	summaryTriage?: ReconciliationSummaryTriage
 	timeLimitReached?: boolean
 	unresolvedEnvironmentGapCount?: number
@@ -57,6 +59,7 @@ export function reviewResultDetails(
 	const semantic = reconciliation?.semantic
 	const orchestration = semantic?.orchestration
 	const preExistingFindingIds = reconciliationPreExistingFindingIds(semantic, reconciliation?.provenance)
+	const deferredFindingIds = reconciliationDeferredFindingIds(semantic, reconciliation?.provenance)
 	return {
 		branch: friendlyRef(scope.refs.head),
 		base: friendlyRef(baseDisplayRef ?? scope.refs.resolvedBase),
@@ -68,6 +71,7 @@ export function reviewResultDetails(
 		...(orchestration?.reviewed ? { reviewed: orchestration.reviewed } : {}),
 		...(orchestration?.suite_outcome ? { suiteOutcome: orchestration.suite_outcome } : {}),
 		...(preExistingFindingIds.length > 0 ? { preExistingFindingIds } : {}),
+		...(deferredFindingIds.length > 0 ? { deferredFindingIds } : {}),
 		summaryTriage: reconciliationSummaryTriage(semantic),
 		...(result.summary.environment_gaps
 			? { unresolvedEnvironmentGapCount: result.summary.environment_gaps.length }
@@ -334,6 +338,7 @@ function resultVerdict(details: ReviewResultDetails, summary: ReviewSummaryPrese
 	return computeReviewVerdict({
 		findings: details.findings,
 		preExistingFindingIds: details.preExistingFindingIds,
+		deferredFindingIds: details.deferredFindingIds,
 		suiteOutcome: details.suiteOutcome ?? summarySuiteOutcome(summary),
 		staticReview: details.staticReview,
 		unresolvedEnvironmentGapCount: unresolved,

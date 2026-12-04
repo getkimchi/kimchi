@@ -96,6 +96,7 @@ function parseTriage(value: unknown, label: string, allowLegacy: boolean): Recon
 			"safety_boundary_harm",
 			"stated_scope",
 			"stated_scope_evidence",
+			"deferred",
 		],
 		label,
 	)
@@ -126,6 +127,9 @@ function parseTriage(value: unknown, label: string, allowLegacy: boolean): Recon
 	}
 	if (raw.safety_boundary !== undefined && typeof raw.safety_boundary !== "boolean") {
 		throw new Error(`${label}.safety_boundary must be boolean.`)
+	}
+	if (raw.deferred !== undefined && typeof raw.deferred !== "boolean") {
+		throw new Error(`${label}.deferred must be boolean.`)
 	}
 	const deliberateEvidence =
 		raw.deliberate_evidence === undefined
@@ -182,11 +186,6 @@ function parseTriage(value: unknown, label: string, allowLegacy: boolean): Recon
 			`${label}.stated_scope_evidence must cite an actual pr.md Description or intent.md section, not inferred brief text.`,
 		)
 	}
-	if (raw.origin === "pre_existing" && raw.stated_scope !== undefined && raw.stated_scope !== "within") {
-		throw new Error(
-			`${label} cannot combine pre_existing origin with stated scope ${raw.stated_scope}; choose one classification.`,
-		)
-	}
 	return {
 		origin: raw.origin,
 		origin_evidence: boundedLine(
@@ -208,6 +207,7 @@ function parseTriage(value: unknown, label: string, allowLegacy: boolean): Recon
 		...(raw.stated_scope === undefined
 			? {}
 			: { stated_scope: raw.stated_scope, stated_scope_evidence: statedScopeEvidence }),
+		...(raw.deferred === true ? { deferred: true } : {}),
 	}
 }
 
@@ -256,24 +256,30 @@ async function validateOutsideScopeEvidence(contextDir: string, evidence: string
 	return normalizeWhitespace(quote)
 }
 
-function requiresSpecificOutsideScopeEvidence(
-	finding: Pick<ResolvedReconciliationFinding, "priority" | "type" | "triage">,
-): boolean {
+function isDeferredScopeCandidate(finding: Pick<ResolvedReconciliationFinding, "type" | "triage">): boolean {
+	const triage = finding.triage
 	return (
-		TRIAGE_REQUIRED_PRIORITIES.has(finding.priority) &&
-		(finding.type === "security" || finding.triage?.safety_boundary === true)
+		triage?.origin !== "pre_existing" &&
+		(triage?.stated_scope === "non_goal" || triage?.stated_scope === "known_limit") &&
+		(finding.type === "security" || triage?.safety_boundary === true)
 	)
-}
-
-function isGenericScopeOnlyQuote(quote: string): boolean {
-	return /^(?:edge cases are out of scope|rare spellings go to follow-ups)[.!]?$/i.test(quote)
 }
 
 function triageExplanation(finding: ResolvedReconciliationFinding): string {
 	const triage = finding.triage
 	if (!triage) return finding.explanation
+	const scopeQuote = triage.deferred
+		? /^(?:pr\.md|intent\.md):\s*[^—\r\n]+?\s+—\s+(.+)$/
+				.exec(triage.stated_scope_evidence ?? "")?.[1]
+				?.replace(/\s+/g, " ")
+		: undefined
+	const deferredPrefix = scopeQuote ? `Deferred by the PR: ${scopeQuote}\n` : ""
 	const prefix =
-		triage.origin === "pre_existing" && !finding.explanation.startsWith("Pre-existing: ") ? "Pre-existing: " : ""
+		triage.origin === "pre_existing" && !finding.explanation.startsWith("Pre-existing: ")
+			? "Pre-existing: "
+			: deferredPrefix && !finding.explanation.startsWith(deferredPrefix)
+				? deferredPrefix
+				: ""
 	const origin = triage.origin === "pre_existing" ? "pre-existing" : triage.origin
 	const trigger = triage.trigger === "attacker_controlled" ? "attacker-controlled" : triage.trigger.replaceAll("_", " ")
 	const deliberate = triage.deliberate
@@ -308,16 +314,19 @@ export function reconciliationSummaryTriage(semantic: SemanticReconciliation | u
 	for (const item of semantic?.pre_existing ?? []) add(item)
 	for (const finding of semantic?.findings ?? []) {
 		const scope = finding.triage?.stated_scope
-		if (scope === "non_goal" || scope === "known_limit") {
-			const key = JSON.stringify([finding.title, finding.path, finding.line])
-			if (!outsideScope.has(key)) {
-				outsideScope.set(key, {
-					title: finding.title,
-					path: `${finding.path ?? ""}:${finding.line ?? ""}`,
-					note: compactSummaryNote(
-						`${finding.priority} ${finding.type}, deferred by the PR: ${scope === "known_limit" ? "Known limit" : "Non-goal"}: ${finding.description ?? ""} Evidence: ${finding.triage?.stated_scope_evidence ?? ""}`,
-					),
-				})
+		const preExisting = finding.triage?.origin === "pre_existing"
+		if ((scope === "non_goal" || scope === "known_limit") && !preExisting) {
+			if (!finding.triage?.deferred) {
+				const key = JSON.stringify([finding.title, finding.path, finding.line])
+				if (!outsideScope.has(key)) {
+					outsideScope.set(key, {
+						title: finding.title,
+						path: `${finding.path ?? ""}:${finding.line ?? ""}`,
+						note: compactSummaryNote(
+							`${finding.priority} ${finding.type}, deferred by the PR: ${scope === "known_limit" ? "Known limit" : "Non-goal"}: ${finding.description ?? ""} Evidence: ${finding.triage?.stated_scope_evidence ?? ""}`,
+						),
+					})
+				}
 			}
 			continue
 		}
@@ -364,21 +373,40 @@ export function reconciliationSummaryTriageLines(
 	return parts
 }
 
-/** Resolve pre-existing semantic candidates to their final ranked record IDs. */
-export function reconciliationPreExistingFindingIds(
-	semantic: SemanticReconciliation | undefined,
+function reconciliationFindingIds(
+	findings: SemanticReconciliation["findings"],
 	provenance: Readonly<Record<string, readonly string[]>> | undefined,
 ): string[] {
-	const sourceIds = new Set(
-		(semantic?.findings ?? [])
-			.filter((finding) => finding.triage?.origin === "pre_existing")
-			.flatMap((finding) => finding.candidate_ids),
-	)
+	const sourceIds = new Set(findings.flatMap((finding) => finding.candidate_ids))
 	if (sourceIds.size === 0) return []
 	return Object.entries(provenance ?? {})
 		.filter(([, candidates]) => candidates.some((id) => sourceIds.has(id)))
 		.map(([id]) => id)
 		.sort()
+}
+
+/** Resolve pre-existing semantic candidates to their final ranked record IDs. */
+export function reconciliationPreExistingFindingIds(
+	semantic: SemanticReconciliation | undefined,
+	provenance: Readonly<Record<string, readonly string[]>> | undefined,
+): string[] {
+	return reconciliationFindingIds(
+		(semantic?.findings ?? []).filter((finding) => finding.triage?.origin === "pre_existing"),
+		provenance,
+	)
+}
+
+/** Resolve deferred semantic candidates to their final ranked record IDs. */
+export function reconciliationDeferredFindingIds(
+	semantic: SemanticReconciliation | undefined,
+	provenance: Readonly<Record<string, readonly string[]>> | undefined,
+): string[] {
+	return reconciliationFindingIds(
+		(semantic?.findings ?? []).filter(
+			(finding) => finding.triage?.deferred === true && finding.triage.origin !== "pre_existing",
+		),
+		provenance,
+	)
 }
 
 export function parseSemanticReconciliation(responseText: string): unknown {
@@ -654,15 +682,11 @@ export async function validateSemanticReconciliation(
 		const invalid = await validateReviewFindingInput(input, context)
 		if (invalid) throw new Error(`Finding ${id} failed field or anchor validation: ${invalid.message}`)
 		if (triage?.stated_scope === "non_goal" || triage?.stated_scope === "known_limit") {
-			const quote = await validateOutsideScopeEvidence(context.contextDir, triage.stated_scope_evidence ?? "")
-			if (
-				requiresSpecificOutsideScopeEvidence({ priority: input.priority, type: input.type, triage }) &&
-				isGenericScopeOnlyQuote(quote)
-			) {
-				throw new Error(
-					`Finding ${id} stated_scope_evidence must name the specific gap; generic scope-only wording cannot demote a P0-P2 security, permission-control, or data-loss finding. Keep it as a finding at its real priority or supply specific evidence and retry.`,
-				)
-			}
+			await validateOutsideScopeEvidence(context.contextDir, triage.stated_scope_evidence ?? "")
+		}
+		if (triage) {
+			if (isDeferredScopeCandidate({ type: input.type, triage })) triage.deferred = true
+			else triage.deferred = undefined
 		}
 		if (!triage && TRIAGE_REQUIRED_PRIORITIES.has(input.priority) && !options.allowLegacyMissingTriage) {
 			throw new Error(
@@ -793,7 +817,7 @@ export async function validateSemanticReconciliation(
 	for (const group of groups) {
 		const triage = group.finding.triage
 		const outsideScope = triage?.stated_scope === "non_goal" || triage?.stated_scope === "known_limit"
-		if (outsideScope) continue
+		if (outsideScope && !triage?.deferred && triage?.origin !== "pre_existing") continue
 		if (!triage) {
 			publishedGroups.push(group)
 			continue

@@ -111,7 +111,7 @@ test("review command publishes final findings to the transcript", async ({ termi
 	)
 })
 
-test("review context moves a stated non-goal out of findings and into the result summary", async ({ terminal }) => {
+test("review context publishes a stated safety non-goal as a deferred finding", async ({ terminal }) => {
 	await runKimchiSession(
 		terminal,
 		{
@@ -131,21 +131,21 @@ test("review context moves a stated non-goal out of findings and into the result
 				full: true,
 			})
 			terminal.keyPress(Key.Enter)
-			await waitForText(terminal, "✔ Review done · no findings", { full: true })
-			await waitForText(terminal, "Outside stated scope", { full: true })
-			await waitForText(terminal, "P1 security", { full: true })
-			await waitForText(terminal, "Non-goal:", { full: true })
-			expect(viewText(terminal)).not.toContain("P1 · Blocking")
+			await waitForText(terminal, "✔ Review done · 1 finding", { full: true })
+			await waitForText(terminal, "Only deferred issues found (1 deferred)", { full: true })
+			await waitForText(terminal, "P1 · Blocking · 1", { full: true })
+			await waitForText(terminal, "New export changes behavior without a guard", { full: true })
+			expect(viewText(terminal)).not.toContain("Outside stated scope")
 			terminal.keyPress("o", { ctrl: true })
-			await waitForText(terminal, "Outside stated scope", { full: true })
-			expect(viewText(terminal)).not.toContain("New export changes behavior without a guard\nbug")
+			await waitForText(terminal, "Deferred by the PR:", { full: true })
+			expect(viewText(terminal)).not.toContain("Outside stated scope")
 			const [run] = readdirSync(join(fixture.workDir, ".kimchi", "review-output", "runs"))
 			const summary = JSON.parse(
 				readFileSync(join(fixture.workDir, ".kimchi", "review-output", "runs", run, "summary", "final.json"), "utf8"),
 			)
-			expect(summary.coverage.final_finding_count).toBe(0)
-			expect(summary.body).toContain("P1 security, deferred by the PR:")
-			expect(summary.body).toContain("Verdict: No issues found")
+			expect(summary.coverage.final_finding_count).toBe(1)
+			expect(summary.body).not.toContain("Outside stated scope:")
+			expect(summary.body).toContain("Verdict: Only deferred issues found (1 deferred)")
 		},
 	)
 })

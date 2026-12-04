@@ -704,14 +704,14 @@ describe("review Markdown structure", () => {
 	it("renders outside-stated-scope entries without creating a finding or ordinary prose section", () => {
 		const source = details({
 			reviewSummary:
-				"Coverage: complete. All 2 selected lenses submitted; 0 final findings from 1 accepted candidate. Priority counts: none.\nOutside stated scope: Legacy mode differs — src/legacy.ts:8 — P1 security, deferred by the PR: Non-goal described in intent.md.",
+				"Coverage: complete. All 2 selected lenses submitted; 0 final findings from 1 accepted candidate. Priority counts: none.\nOutside stated scope: Legacy mode differs — src/legacy.ts:8 — P1 bug, deferred by the PR: Non-goal described in intent.md.",
 			summaryTriage: {
 				preExisting: [],
 				outsideScope: [
 					{
 						title: "Legacy mode differs",
 						path: "src/legacy.ts:8",
-						note: "P1 security, deferred by the PR: Non-goal described in intent.md.",
+						note: "P1 bug, deferred by the PR: Non-goal described in intent.md.",
 					},
 				],
 				edgeCases: [],
@@ -721,14 +721,14 @@ describe("review Markdown structure", () => {
 			const markdown = buildReviewResultMarkdown(source, expanded)
 			expect(markdown).toContain("### Outside stated scope")
 			expect(markdown).toContain(
-				"- Legacy mode differs — src/legacy.ts:8 — P1 security, deferred by the PR: Non-goal described in intent.md.",
+				"- Legacy mode differs — src/legacy.ts:8 — P1 bug, deferred by the PR: Non-goal described in intent.md.",
 			)
 			expect(markdown).toContain("**Verdict:** No issues found")
 			expect(markdown).not.toContain("### How it was reviewed")
 			const terminal = renderReviewResultLines(source, testTheme, 120, expanded).join("\n")
 			expect(terminal).toContain("Outside stated scope")
 			expect(terminal).toContain("Legacy mode differs")
-			expect(terminal).toContain("P1 security, deferred by the PR:")
+			expect(terminal).toContain("P1 bug, deferred by the PR:")
 		}
 	})
 

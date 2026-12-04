@@ -42,6 +42,7 @@ import {
 	parseSemanticReconciliation,
 	preExistingPathExistsAtBase,
 	ReconciliationInvocationError,
+	reconciliationDeferredFindingIds,
 	reconciliationPreExistingFindingIds,
 	reconciliationSummaryTriage,
 	reconciliationSummaryTriageLines,
@@ -394,6 +395,10 @@ async function summaryBody(
 	const verdict = computeReviewVerdict({
 		findings: finalFindings,
 		preExistingFindingIds: reconciliationPreExistingFindingIds(
+			store.state.reconciliation.status === "reconciled" ? store.state.reconciliation.semantic : undefined,
+			store.state.reconciliation.provenance,
+		),
+		deferredFindingIds: reconciliationDeferredFindingIds(
 			store.state.reconciliation.status === "reconciled" ? store.state.reconciliation.semantic : undefined,
 			store.state.reconciliation.provenance,
 		),
