@@ -169,10 +169,10 @@ index e88fef3637b295d03261445908e10e08f5749c2a..24d24851ee5753776f16eb957a0f5805
  //# sourceMappingURL=oauth-page.js.map
 \ No newline at end of file
 diff --git a/dist/utils/validation.js b/dist/utils/validation.js
-index 493c9d808b7168af7441210590ee24171a20dc16..c73899beb04b31e38d890b261be1c3a1bb892f79 100644
+index 493c9d808b7168af7441210590ee24171a20dc16..c2b40eff5e49c4b386933e76a11f06a692838aec 100644
 --- a/dist/utils/validation.js
 +++ b/dist/utils/validation.js
-@@ -23,6 +23,134 @@ function formatValidationPath(pointer) {
+@@ -23,6 +23,140 @@ function formatValidationPath(pointer) {
          .map((segment) => segment.replace(/~1/g, "/").replace(/~0/g, "~"))
          .join(".");
  }
@@ -225,13 +225,19 @@ index 493c9d808b7168af7441210590ee24171a20dc16..c73899beb04b31e38d890b261be1c3a1
 +        value = decodeJsonEncoded(value, referenced, rootSchema, seen, path);
 +    const variants = schema.anyOf ?? schema.oneOf;
 +    if (Array.isArray(variants)) {
++        const variantValidators = variants.flatMap((variant) => variant && typeof variant === "object"
++            ? [{ variant, validator: getValidator(variantSchema(variant, rootSchema)) }]
++            : []);
++        // Match pi 1.3: preserve a value any variant already accepts before trying per-variant decoding.
++        for (const { validator } of variantValidators) {
++            if (validator.check(value))
++                return value;
++        }
 +        let decodingError;
-+        for (const variant of variants) {
-+            if (!variant || typeof variant !== "object")
-+                continue;
++        for (const { variant, validator } of variantValidators) {
 +            try {
 +                const candidate = decodeJsonEncoded(structuredClone(value), variant, rootSchema, new WeakMap(), path);
-+                const result = getValidator(variantSchema(variant, rootSchema)).parse(candidate);
++                const result = validator.parse(candidate);
 +                if (result.ok)
 +                    return result.value;
 +            }
@@ -307,7 +313,7 @@ index 493c9d808b7168af7441210590ee24171a20dc16..c73899beb04b31e38d890b261be1c3a1
  /**
   * Finds a tool by name and validates the tool call arguments against its JSON Schema
   * @param tools Array of tool definitions
-@@ -51,7 +179,16 @@ export function validateToolArguments(tool, toolCall) {
+@@ -51,7 +185,16 @@ export function validateToolArguments(tool, toolCall) {
          throw new Error(`Invalid arguments for tool "${toolCall.name}": ${toolCall.argumentsError}`);
      }
      // A copy, so tools that modify their arguments never modify the tool call in the transcript.

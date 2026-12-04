@@ -124,6 +124,20 @@ describe("JSON-encoded tool arguments", () => {
 		expect(validate(schema, { payload: encoded })).toEqual({ payload: encoded })
 	})
 
+	it.each([
+		"anyOf",
+		"oneOf",
+	] as const)("keeps an unchanged string when a later %s string variant accepts it", (keyword) => {
+		const schema = {
+			type: "object",
+			properties: {
+				payload: { [keyword]: [{ type: "array", items: { type: "number" } }, { type: "string" }] },
+			},
+		}
+
+		expect(validate(schema, { payload: "[1,2]" })).toEqual({ payload: "[1,2]" })
+	})
+
 	it("preserves ordinary pi-schema coercion for later union variants", () => {
 		const schema = {
 			type: "object",
