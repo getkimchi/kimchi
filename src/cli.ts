@@ -172,7 +172,7 @@ import refusedTurnsExtension, { applyRefusalNoticeRenderingPatch } from "./exten
 import remoteRunExtension from "./extensions/remote-run/index.js"
 import requestTimingExtension from "./extensions/request-timing.js"
 import { responseRecoveryExtension } from "./extensions/response-recovery.js"
-import reviewCommandExtension from "./extensions/review-command/index.js"
+import reviewCommandExtension from "./extensions/review-command/extension.js"
 import reviewSubmitExtension from "./extensions/review-submit/index.js"
 import { createRunOutcomeTracker } from "./extensions/run-outcome.js"
 import sessionMemoryStatsExtension from "./extensions/session-memory-stats.js"

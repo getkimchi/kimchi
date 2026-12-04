@@ -12,7 +12,7 @@ import {
 	reconciliationPreExistingFindingIds,
 	reconciliationSummaryTriage,
 	reconciliationSummaryTriageLines,
-} from "../review-panel/reconciliation.js"
+} from "../review-panel/reconciliation-presentation.js"
 
 export type { ReviewChecksPresentation } from "../review-panel/checks.js"
 export { formatReviewChecks, reviewChecksPresentation }

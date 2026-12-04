@@ -1777,6 +1777,13 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 				}
 			}
 			if (!released && toolJson(call.context, "start_follow_up").length === 1) {
+				// A published lens result can reach the orchestrator before its slot starts the next lens.
+				await vi.waitFor(
+					() => {
+						expect(running.has("standards")).toBe(true)
+					},
+					{ timeout: 5000 },
+				)
 				standardsRunningAtQueue = running.has("standards")
 				released = true
 				releaseStandards()
