@@ -153,14 +153,13 @@ function renderTabBar(tabs: EnvironmentTabs, canSwitch: boolean): string {
 	return `${label("local")}${label("remote")}${colors.description(canSwitch ? " ← →" : "")}`
 }
 
-const STATUS_BADGE: Record<string, string> = {
-	running: "[RUNNING]",
-	waiting: "[WAITING]",
-	disconnected: "[DISCONNECTED]",
-	completed: "[COMPLETED]",
+const STATUS_LABEL: Record<string, string> = {
+	running: "Running",
+	waiting: "Waiting",
+	disconnected: "Disconnected",
+	completed: "Completed",
 }
 
-/** The Remote tab body: the account's remote sessions, grouped by workspace, read-only apart from resuming. */
 /**
  * The Remote tab body. `maxLines` is the room the panel has for it (the Local list is bounded the same way),
  * so a long list scrolls with the selection instead of pushing the footer off a small terminal.
@@ -175,31 +174,43 @@ function renderRemoteTab(tabs: EnvironmentTabs, width: number, canStart: boolean
 			width,
 		).map((line) => truncateToWidth(line, width))
 	}
-	// Items are whole entries (a workspace heading, or a session with its detail line) so a window never cuts one.
+	// A fixed table, not stacked badge/branch paragraphs. At narrow widths optional columns disappear first.
+	const showStatus = width >= 40
+	const showDetails = width >= 64
+	const fixed = 2 + (showStatus ? 14 : 0) + (showDetails ? 14 : 0)
+	const remaining = Math.max(6, width - fixed)
+	const sessionWidth = Math.max(6, Math.floor(remaining * (showDetails ? 0.55 : 0.66)))
+	const branchWidth = Math.max(6, remaining - sessionWidth)
+	const columns = (name: string, status: string, branch: string, changes: string) =>
+		[
+			cell(name, sessionWidth),
+			...(showStatus ? [cell(status, 12)] : []),
+			...(showDetails ? [cell(branch, branchWidth), cell(changes, 10)] : []),
+		].join("  ")
 	const items: { lines: string[]; session?: number }[] = []
 	let group = ""
 	for (const [index, session] of sessions.entries()) {
 		if (session.workspaceName !== group) {
 			group = session.workspaceName
-			items.push({ lines: [bold(`${group} · ${session.templateName}`)] })
+			items.push({ lines: [bold(truncateToWidth(`${group} · ${session.templateName}`, width))] })
 		}
-		const selected = index === tabs.selected
-		const meta = [
-			session.branch ?? "—",
+		const changes =
 			session.changes === "clean"
 				? "clean"
 				: session.changes === "unknown" || !session.changes
 					? "—"
-					: `+${session.changes.added} −${session.changes.removed}`,
-		].join(" · ")
-		let row = `${selected ? "› " : "  "}${STATUS_BADGE[session.status] ?? ""} ${session.name}`
+					: `+${session.changes.added} −${session.changes.removed}`
+		let row = `  ${columns(session.name, STATUS_LABEL[session.status] ?? "—", session.branch ?? "—", changes)}`
 		row = truncateToWidth(row, width)
-		if (selected) row = `\x1b[7m${colors.selectedText(bold(cell(stripTerminalSequences(row), width)))}\x1b[27m`
-		items.push({ lines: [row, colors.description(truncateToWidth(`      ${meta}`, width))], session: index })
+		if (index === tabs.selected) {
+			row = truncateToWidth(`›${row.slice(1)}`, width)
+			row = `\x1b[7m${colors.selectedText(bold(cell(stripTerminalSequences(row), width)))}\x1b[27m`
+		}
+		items.push({ lines: [row], session: index })
 	}
 
 	const footerLines = 3 // blank, counter, key hints
-	const room = Math.max(2, maxLines - footerLines)
+	const room = Math.max(2, maxLines - footerLines - 1) // the persistent table header takes one row
 	const selectedAt = Math.max(
 		0,
 		items.findIndex((item) => item.session === tabs.selected),
@@ -219,7 +230,11 @@ function renderRemoteTab(tabs: EnvironmentTabs, width: number, canStart: boolean
 			end += 1
 		} else break
 	}
-	const lines = items.slice(start, end).flatMap((item) => item.lines)
+	// Keep the column headings even when the rows scroll.
+	const lines = [
+		colors.description(`  ${columns("SESSION", "STATUS", "BRANCH", "CHANGES")}`),
+		...items.slice(start, end).flatMap((item) => item.lines),
+	]
 	lines.push(
 		"",
 		colors.description(`${tabs.selected + 1}/${sessions.length} remote sessions`),

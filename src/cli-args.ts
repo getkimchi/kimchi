@@ -218,7 +218,7 @@ export const CLI_OPTIONS: Record<string, CliOptionDef> = {
 	},
 	remote: {
 		type: "boolean",
-		description: "Experimental: browse existing Remote Workspaces and sessions",
+		description: "Experimental: start a Remote Workspace session",
 	},
 	local: {
 		type: "boolean",

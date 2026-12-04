@@ -111,10 +111,11 @@ export async function runExecutionLocationPrototype(
 	setStartupChoice(undefined)
 	// --local is a one-shot override; it must not discard the user's Remote preference.
 	if (requestedRemote === false || getParsedCliArgs().options.local === true) return undefined
-	// --remote always opens the independent session browser.
+	// --remote starts a NEW session through the shared workspace/branch/worktree questionnaire.
+	// Ongoing sessions live in /resume, or the dedicated --flow=browse prototype scenario.
 	if (requestedRemote === true) {
-		setRemoteWorkspaceBrowserRequested(true)
-		return undefined
+		const { runStartRemoteWorkspace } = await import("./start-remote-workspace.js")
+		return runStartRemoteWorkspace(context.cwd)
 	}
 
 	const preferences = context.preferences ?? readWorkspacePreferences()
