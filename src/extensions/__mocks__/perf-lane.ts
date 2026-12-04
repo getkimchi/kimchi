@@ -13,6 +13,19 @@ export function attrsOf(record: LogRecord): Record<string, string> {
 	return out
 }
 
+/** The perf.window records among the sent records. */
+export function windowsOf(sent: LogRecord[]): LogRecord[] {
+	return sent.filter((r) => r.eventName === "perf.window")
+}
+
+export function runsOf(sent: LogRecord[]): LogRecord[] {
+	return sent.filter((r) => r.eventName === "perf.run")
+}
+
+export function loadsOf(sent: LogRecord[]): LogRecord[] {
+	return sent.filter((r) => r.eventName === "perf.load")
+}
+
 /** A telemetry config that passes the perf lane gate. */
 export function perfTestConfig(over: Partial<TelemetryConfig> = {}): TelemetryConfig {
 	return {
@@ -37,6 +50,10 @@ export function fakeLaneDeps(over: Partial<LaneDeps> = {}): { deps: LaneDeps; se
 		rss: () => 1000,
 		maxRssKb: () => 1,
 		readProcIo: () => undefined,
+		readProcStat: () => undefined,
+		statSize: () => {
+			throw Object.assign(new Error("x"), { code: "ENOENT" })
+		},
 		eld: { percentile: () => 0, max: 0, count: 0, reset: vi.fn() },
 		eldMonitor: { enable: vi.fn(), disable: vi.fn() },
 		send: vi.fn(async (records: LogRecord[]) => {
