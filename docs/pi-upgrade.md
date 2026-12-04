@@ -344,6 +344,10 @@ PI_UPGRADE_TARGET=1.7.0 PI_UPGRADE_BASELINE_REPO=../base \
 # or, without PI_UPGRADE_TARGET: the target comes from `settle`; none ready → "nothing to do"
 ```
 
+Deterministic commands run through `node` from `PATH`, never through the kimchi executable itself.
+Set `PI_UPGRADE_NODE` to use a different Node binary (for example, an absolute path). The workflow
+checks `<node> --version` once at startup and fails immediately unless it reports Node 22 or newer.
+
 `PI_UPGRADE_BASELINE_REPO` is the path to an existing master checkout with dependencies installed.
 It is required whenever a target is selected because the full verification suites include parity;
 the workflow fails during `settle`, before any gate or upgrade command, when it is missing. The

@@ -32,6 +32,7 @@ import {
 	pinnedFrom,
 	readDecisions,
 	recordedBump,
+	resolveNode,
 	runCommand,
 	runResultCommand,
 	snapshotProtectedFiles,
@@ -39,6 +40,8 @@ import {
 } from "./workflow-helpers.ts"
 
 const HERE = fileURLToPath(new URL(".", import.meta.url))
+// A compiled kimchi's current executable is kimchi itself, not a Node that can run these scripts.
+const NODE = resolveNode()
 const MODEL = "kimchi-dev/glm-5.3"
 /** One agent call drafts a batch; 6 items keeps a prompt and its review to a screen each. */
 const BATCH_SIZE = 6
@@ -256,7 +259,7 @@ const settle = createStep({
 				baselineRepo: baselineFor(input.target),
 			}
 		}
-		const r = runCommand(process.execPath, ["scripts/pi-upgrade/upgrade.ts", "settle"], {
+		const r = runCommand(NODE, ["scripts/pi-upgrade/upgrade.ts", "settle"], {
 			cwd: repoRoot,
 			label: "settle",
 		})
@@ -286,7 +289,7 @@ const gateStep = (name: string, opts: { requirePass?: boolean } = {}) =>
 			const cfg = phase(ctx)
 			if (!cfg) return skippedGates()
 			for (const gate of ["surface", "changelog", "hooks"] as const) {
-				runResultCommand(process.execPath, ["scripts/pi-upgrade/upgrade.ts", gate, "--target", cfg.target], {
+				runResultCommand(NODE, ["scripts/pi-upgrade/upgrade.ts", gate, "--target", cfg.target], {
 					cwd: cfg.repoRoot,
 					label: `${gate} gate`,
 					resultPath: join(cfg.outDir, `${gate}.json`),
@@ -545,7 +548,7 @@ const bump = createStep({
 					`The workflow cannot recover this on its own: restore pins and patches/ from git, then resume.`,
 				].join(" "),
 			)
-		const r = runCommand(process.execPath, ["scripts/pi-upgrade/upgrade.ts", "bump", "--target", cfg.target], {
+		const r = runCommand(NODE, ["scripts/pi-upgrade/upgrade.ts", "bump", "--target", cfg.target], {
 			cwd: cfg.repoRoot,
 			label: "bump",
 		})
@@ -645,7 +648,7 @@ const reworkRecheck = createStep({
 			logger.error(`rework round not clean: ${unresolved.length} leftover(s) (${unresolved.join(", ")})`)
 			return { clean: false, unresolved, typecheckOk: true, typecheckTail: "" }
 		}
-		const regen = runCommand(process.execPath, ["scripts/pi-upgrade/upgrade.ts", "regen", "--target", cfg.target], {
+		const regen = runCommand(NODE, ["scripts/pi-upgrade/upgrade.ts", "regen", "--target", cfg.target], {
 			cwd: cfg.repoRoot,
 			label: "regen",
 		})
@@ -698,7 +701,7 @@ const commandStep = (
 const verify = commandStep(
 	"verify",
 	(cfg) => ({
-		cmd: process.execPath,
+		cmd: NODE,
 		args: [
 			"scripts/pi-upgrade/upgrade.ts",
 			"verify",
@@ -725,7 +728,7 @@ const verify = commandStep(
 
 /** Exit 1 = a live gate failed (live.json holds the report) — evidence judges it, not this step. */
 const live = commandStep("live", (cfg) => ({
-	cmd: process.execPath,
+	cmd: NODE,
 	args: [
 		"scripts/pi-upgrade/live/cli.ts",
 		"all",
@@ -740,9 +743,9 @@ const live = commandStep("live", (cfg) => ({
 	resultPath: join(cfg.outDir, "live", "live.json"),
 }))
 
-const lock = commandStep("lock", () => ({ cmd: process.execPath, args: ["scripts/pi-upgrade/upgrade.ts", "lock"] }))
+const lock = commandStep("lock", () => ({ cmd: NODE, args: ["scripts/pi-upgrade/upgrade.ts", "lock"] }))
 const evidence = commandStep("evidence", (cfg) => ({
-	cmd: process.execPath,
+	cmd: NODE,
 	args: ["scripts/pi-upgrade/upgrade.ts", "evidence", "--target", cfg.target],
 }))
 

@@ -523,6 +523,27 @@ export interface CommandResult {
 	stderr: string
 }
 
+/** Resolve and validate the real Node used by every deterministic workflow command. */
+export function resolveNode(env: NodeJS.ProcessEnv = process.env): string {
+	const configured = env.PI_UPGRADE_NODE?.trim()
+	const cmd = configured || "node"
+	const source = configured ? `PI_UPGRADE_NODE (${cmd})` : "node from PATH"
+	const requirement = "The Pi upgrade workflow requires Node 22+; set PI_UPGRADE_NODE to a Node 22+ binary."
+	const r = spawnSync(cmd, ["--version"], { encoding: "utf8", env })
+	if (r.error) throw new Error(`${source} could not be run: ${r.error.message}. ${requirement}`)
+	const output = [r.stdout, r.stderr].filter(Boolean).join("\n").trim()
+	if (r.status !== 0)
+		throw new Error(
+			`${source} --version failed with exit ${r.status ?? "unknown"}: ${output || "(no output)"}. ${requirement}`,
+		)
+	const match = /^v(\d+)\./.exec(r.stdout.trim())
+	if (!match || Number(match[1]) < 22)
+		throw new Error(
+			`${source} is not Node 22+: \`${cmd} --version\` reported ${output || "(no output)"}. ${requirement}`,
+		)
+	return cmd
+}
+
 /** Run one of the existing pi-upgrade commands (never new logic beside it). */
 export function runCommand(cmd: string, args: readonly string[], opts: { cwd: string; label: string }): CommandResult {
 	const r = spawnSync(cmd, args, {
@@ -556,7 +577,11 @@ export function runResultCommand(
 	rmSync(opts.resultPath, { force: true })
 	const r = runCommand(cmd, args, opts)
 	expectExit(opts.label, r, opts.okExit)
-	if (!existsSync(opts.resultPath))
-		throw new Error(`${opts.label} exited ${r.code} without writing a new ${opts.resultPath}`)
+	if (!existsSync(opts.resultPath)) {
+		const output = [r.stdout, r.stderr].filter(Boolean).join("\n")
+		throw new Error(
+			`${opts.label} exited ${r.code} without writing a new ${opts.resultPath}:\n${tail(output) || "(no output)"}`,
+		)
+	}
 	return r
 }

@@ -172,7 +172,7 @@ describe("pi-upgrade workflow command wiring", () => {
 			if (cmd === "git") return undefined
 			commands.push({ args, cwd: options.cwd })
 			const gate = args[1]
-			if (cmd !== process.execPath || args[0] !== UPGRADE || !["surface", "changelog", "hooks"].includes(gate ?? ""))
+			if (cmd !== "node" || args[0] !== UPGRADE || !["surface", "changelog", "hooks"].includes(gate ?? ""))
 				throw new Error(`unexpected command: ${cmd} ${args.join(" ")}`)
 			writeFileSync(
 				join(repo.outDir, `${gate}.json`),
@@ -253,7 +253,7 @@ describe("pi-upgrade workflow command wiring", () => {
 		commandMock.handler = (cmd, args, options) => {
 			if (cmd === "git") return undefined
 			commands.push({ args, cwd: options.cwd })
-			if (cmd !== process.execPath) throw new Error(`unexpected command: ${cmd}`)
+			if (cmd !== "node") throw new Error(`unexpected command: ${cmd}`)
 			if (args[1] === "verify") {
 				expect(existsSync(verifyPath)).toBe(false)
 				writeFileSync(
