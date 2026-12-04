@@ -11,6 +11,7 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui"
 import { runNewWorkspace } from "../commands/new-workspace.js"
+import { runStartRemoteWorkspace } from "../commands/start-remote-workspace.js"
 import {
 	type RemoteWorkspacePresentation,
 	setRemoteWorkspacePresentation,
@@ -52,7 +53,11 @@ function sessionTableRow(width: number, values: Record<SessionTableColumn, strin
 const SESSIONS = MOCK_REMOTE_SESSIONS
 
 export const CREATE_NEW_WORKSPACE = "new-workspace"
-export type RemoteWorkspaceBrowserResult = RemoteWorkspacePresentation | typeof CREATE_NEW_WORKSPACE
+export const NEW_REMOTE_SESSION = "new-remote-session"
+export type RemoteWorkspaceBrowserResult =
+	| RemoteWorkspacePresentation
+	| typeof CREATE_NEW_WORKSPACE
+	| typeof NEW_REMOTE_SESSION
 
 export class RemoteWorkspaceBrowser implements Component {
 	private tab = 0
@@ -92,24 +97,28 @@ export class RemoteWorkspaceBrowser implements Component {
 	private dim(text: string): string {
 		return this.theme.fg("dim", text)
 	}
+	/** Semantic/status/control text: brighter than decorative chrome. */
+	private secondary(text: string): string {
+		return this.theme.fg("muted", text)
+	}
 	private refresh(): void {
 		this.refreshed = true
 		this.tui.requestRender()
 	}
 	private changesText(session: WorkspaceSession): string {
 		if (session.changes === "clean") return this.theme.fg("success", "clean")
-		if (session.changes === "unknown" || session.changes === undefined) return this.dim("—")
+		if (session.changes === "unknown" || session.changes === undefined) return this.secondary("—")
 		return `${this.theme.fg("success", `+${session.changes.added}`)} ${this.theme.fg("error", `−${session.changes.removed}`)}`
 	}
 	private branchText(session: WorkspaceSession): string {
-		return session.branch ? this.theme.fg("text", session.branch) : this.dim("—")
+		return session.branch ? this.theme.fg("text", session.branch) : this.secondary("—")
 	}
 	private renderTabs(): string[] {
 		return [
 			this.tabs
 				.map((label, index) => {
 					const text = index === this.tab ? `[ ${label} ]` : `  ${label}  `
-					return index === this.tab ? this.theme.fg("accent", text) : this.dim(text)
+					return index === this.tab ? this.theme.fg("accent", text) : this.secondary(text)
 				})
 				.join("  "),
 		]
@@ -121,9 +130,9 @@ export class RemoteWorkspaceBrowser implements Component {
 			case "waiting":
 				return this.theme.fg("warning", "Waiting")
 			case "disconnected":
-				return this.dim("Disconnected")
+				return this.secondary("Disconnected")
 			case "completed":
-				return this.dim("Completed")
+				return this.secondary("Completed")
 		}
 	}
 	private frame(content: string[], width: number): string[] {
@@ -167,6 +176,12 @@ export class RemoteWorkspaceBrowser implements Component {
 			}
 			if (groupIndex < groups.length - 1) lines.push("")
 		}
+		lines.push(
+			"",
+			this.selectedSession === this.visibleSessions.length
+				? this.theme.fg("accent", "> Start a new Remote session (n)")
+				: this.secondary("  + Start a new Remote session (n)"),
+		)
 		return lines
 	}
 	render(width: number): string[] {
@@ -175,24 +190,28 @@ export class RemoteWorkspaceBrowser implements Component {
 			? [
 					...this.renderTabs(),
 					this.theme.bold("New workspace"),
-					this.dim(
+					this.secondary(
 						"Create or configure workspaces and templates in the Kimchi console. Nothing opens without your confirmation.",
 					),
 					"",
-					this.dim("Enter continue · ←→ workspaces · Esc close"),
+					this.secondary("Enter continue · ←→ workspaces · Esc close"),
 				]
 			: [
-					this.dim(`${SESSIONS.length} sessions · ${this.workspaces.length} workspaces`),
+					this.secondary(`${SESSIONS.length} sessions · ${this.workspaces.length} workspaces`),
 					"",
 					...this.renderTabs(),
 					...(workspace ? [this.theme.bold(`${workspace.workspaceName} · ${workspace.templateName}`)] : []),
-					this.dim(
+					this.secondary(
 						`  ${sessionTableRow(width - 4, { session: "SESSION", status: "STATUS", branch: "BRANCH", changes: "CHANGES" })}`,
 					),
 					...this.renderSessions(width - 4),
 					"",
-					this.dim("↑↓ sessions · ←→ workspaces · Enter open · p make default"),
-					this.dim(this.refreshed ? "Refreshed now · r refresh · Esc close" : "r refresh · Esc close"),
+					this.secondary("↑↓ select · ←→ workspaces · Enter open · n new session"),
+					this.secondary(
+						this.refreshed
+							? "Refreshed now · r refresh · p make default · Esc close"
+							: "r refresh · p make default · Esc close",
+					),
 				]
 		return this.frame(content, width)
 	}
@@ -227,7 +246,7 @@ export class RemoteWorkspaceBrowser implements Component {
 			return
 		}
 		if (matchesKey(data, Key.down) || data === "j") {
-			this.selectedSession = Math.min(this.visibleSessions.length - 1, this.selectedSession + 1)
+			this.selectedSession = Math.min(this.visibleSessions.length, this.selectedSession + 1)
 			this.tui.requestRender()
 			return
 		}
@@ -235,9 +254,17 @@ export class RemoteWorkspaceBrowser implements Component {
 			this.refresh()
 			return
 		}
+		if (data === "n" && !this.creatingWorkspace) {
+			this.done(NEW_REMOTE_SESSION)
+			return
+		}
 		if (matchesKey(data, Key.enter)) {
 			if (this.creatingWorkspace) {
 				this.done(CREATE_NEW_WORKSPACE)
+				return
+			}
+			if (this.selectedSession === this.visibleSessions.length) {
+				this.done(NEW_REMOTE_SESSION)
 				return
 			}
 			const session = this.activeSession
@@ -330,6 +357,8 @@ export async function runRemoteWorkspaceBrowserBeforeSession(): Promise<void> {
 
 	if (selected === CREATE_NEW_WORKSPACE) {
 		await runNewWorkspace(process.cwd())
+	} else if (selected === NEW_REMOTE_SESSION) {
+		await runStartRemoteWorkspace(process.cwd())
 	} else if (selected) {
 		setRemoteWorkspacePresentation(selected)
 	}
