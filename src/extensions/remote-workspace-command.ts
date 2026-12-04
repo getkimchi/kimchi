@@ -5,7 +5,7 @@ import { NO_WORKSPACE_MESSAGE, newWorkspaceConsoleUrl } from "../commands/new-wo
 import { emptyFolderReason, homeFolderReason, startFolderLabel } from "../commands/remote-start-decision.js"
 import { existingWorkspaces } from "../commands/start-remote-workspace.js"
 import { IS_ACP_MODE } from "../modes/acp/state.js"
-import { askRemoteSetup, CREATE_WORKSPACE_CHOICE } from "./remote-start-questionnaire.js"
+import { askRemoteSetup, askStartLocation, CREATE_WORKSPACE_CHOICE } from "./remote-start-questionnaire.js"
 import { remoteWindowTitle } from "./remote-window-title.js"
 import { browseRemoteSessions, CREATE_NEW_WORKSPACE } from "./remote-workspace-browser.js"
 import {
@@ -169,11 +169,6 @@ export async function switchEnvironment(
 	remember(target)
 }
 
-const LOCAL_CHOICE = "On this computer: local tools, fine-grained approvals"
-const REMOTE_CHOICE = "In a Remote Workspace: an isolated cloud VM that keeps working when you close your laptop"
-const REMOTE_CHOICE_NO_WORKSPACE =
-	"In a Remote Workspace: you don't have one yet, we'll take you to the console to create it"
-
 /**
  * The startup question, asked inside Kimchi once the session exists (not in a prompt before it).
  * `ask`: Local or Remote, remembered for next time. `remote`: Remote was already chosen but there is no
@@ -206,13 +201,9 @@ export async function askWhereToRun(
 	if (readRemoteWorkspacePresentation()) return
 
 	if (pending === "ask") {
-		const remoteChoice = existingWorkspaces().length === 0 ? REMOTE_CHOICE_NO_WORKSPACE : REMOTE_CHOICE
-		const choice = await ctx.ui.select(
-			"Where should this session run?\nKimchi remembers your choice. Change it in /settings, or press ctrl+e until you send a message.",
-			[LOCAL_CHOICE, remoteChoice],
-		)
+		const choice = await askStartLocation(ctx)
 		if (choice === undefined) return
-		if (choice === LOCAL_CHOICE) {
+		if (choice === "local") {
 			saveStartLocation("local")
 			return
 		}

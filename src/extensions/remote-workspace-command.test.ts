@@ -7,7 +7,7 @@ import { stubAccount } from "./__mocks__/account.js"
 import { createCommandContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import { stubStartFolder } from "./__mocks__/folder.js"
-import { remoteSetupQuestions } from "./remote-start-questionnaire.js"
+import { remoteSetupQuestions, startLocationQuestion } from "./remote-start-questionnaire.js"
 import type { RemoteWorkspaceBrowser } from "./remote-workspace-browser.js"
 import remoteWorkspaceCommandExtension, {
 	askWhereToRun,
@@ -464,9 +464,16 @@ describe("ctrl+e environment switch", () => {
 })
 
 describe("asking where to run, inside the TUI", () => {
-	const LOCAL = "On this computer: local tools, fine-grained approvals"
+	function answerLocation(ctx: ReturnType<typeof createCommandContext>, choice?: "local" | "remote"): void {
+		vi.mocked(ctx.ui.custom).mockImplementation(async () => ({
+			questions: [],
+			answers: choice ? [{ id: "location", value: choice, label: choice, wasCustom: false, index: 1 }] : [],
+			cancelled: choice === undefined,
+		}))
+	}
 	const sessionWith = (entries: unknown[] = []) => {
 		const ctx = createCommandContext()
+		answerLocation(ctx, "local")
 		ctx.sessionManager.getEntries = vi.fn(() => entries) as never
 		return ctx
 	}
@@ -486,22 +493,19 @@ describe("asking where to run, inside the TUI", () => {
 		rmSync(prefsDir, { recursive: true, force: true })
 	})
 
-	it("offers Local and Remote, explaining the choice is remembered and can be changed later", async () => {
+	it("uses the shared questionnaire for Local and Remote", async () => {
 		const ctx = sessionWith()
-		vi.mocked(ctx.ui.select).mockResolvedValue(undefined)
 		await askWhereToRun(ctx, "ask")
-		const [title, options] = vi.mocked(ctx.ui.select).mock.calls[0] ?? []
-		expect(title).toContain("Where should this session run?")
-		expect(title).toContain("/settings")
-		expect(title).toContain("ctrl+e")
-		expect(options).toHaveLength(2)
-		expect(options?.[0]).toContain("On this computer")
-		expect(options?.[1]).toContain("In a Remote Workspace")
+		expect(ctx.ui.custom).toHaveBeenCalledOnce()
+		const question = startLocationQuestion(true)
+		expect(question.prompt).toBe("Local or remote?")
+		expect(question.options.map((option) => option.label)).toEqual(["Local", "Remote Workspace"])
+		expect(readWorkspacePreferences().startLocation).toBe("local")
 	})
 
 	it("Local: remembers it and keeps the session local", async () => {
 		const ctx = sessionWith()
-		vi.mocked(ctx.ui.select).mockResolvedValue(LOCAL)
+		answerLocation(ctx, "local")
 		await askWhereToRun(ctx, "ask")
 		expect(readWorkspacePreferences().startLocation).toBe("local")
 		expect(readRemoteWorkspacePresentation()).toBeUndefined()
@@ -509,7 +513,7 @@ describe("asking where to run, inside the TUI", () => {
 
 	it("Remote with one workspace: remembers it and switches this session in place, no chooser", async () => {
 		const ctx = sessionWith()
-		vi.mocked(ctx.ui.select).mockImplementation(async (_title, options) => options[1])
+		answerLocation(ctx, "remote")
 		await askWhereToRun(ctx, "ask")
 		expect(readWorkspacePreferences().startLocation).toBe("remote")
 		expect(readRemoteWorkspacePresentation()).toMatchObject({ workspaceName: "storefront-redesign" })
@@ -520,9 +524,9 @@ describe("asking where to run, inside the TUI", () => {
 		const noneRestore = stubAccount("none")
 		try {
 			const ctx = sessionWith()
-			vi.mocked(ctx.ui.select).mockResolvedValue(undefined)
+			answerLocation(ctx)
 			await askWhereToRun(ctx, "ask")
-			expect(vi.mocked(ctx.ui.select).mock.calls[0]?.[1]?.[1]).toContain("you don't have one yet")
+			expect(startLocationQuestion(false).options[1].description).toContain("You don't have a workspace yet")
 		} finally {
 			noneRestore()
 		}
@@ -530,7 +534,7 @@ describe("asking where to run, inside the TUI", () => {
 
 	it("backing out changes nothing and saves nothing", async () => {
 		const ctx = sessionWith()
-		vi.mocked(ctx.ui.select).mockResolvedValue(undefined)
+		answerLocation(ctx)
 		await askWhereToRun(ctx, "ask")
 		expect(readWorkspacePreferences().startLocation).toBe("ask")
 		expect(readRemoteWorkspacePresentation()).toBeUndefined()
@@ -539,8 +543,7 @@ describe("asking where to run, inside the TUI", () => {
 	it("remote pending: skips the Local/Remote question and goes straight to the workspace step", async () => {
 		const ctx = sessionWith()
 		await askWhereToRun(ctx, "remote")
-		const titles = vi.mocked(ctx.ui.select).mock.calls.map(([title]) => String(title))
-		expect(titles.some((title) => title.includes("Where should this session run?"))).toBe(false)
+		expect(ctx.ui.custom).not.toHaveBeenCalled()
 		expect(readRemoteWorkspacePresentation()).toMatchObject({ workspaceName: "storefront-redesign" })
 	})
 
@@ -570,25 +573,25 @@ describe("asking where to run, inside the TUI", () => {
 
 		it("asks when the process starts with a pending choice", async () => {
 			setStartupChoice("ask")
-			expect(vi.mocked((await start("startup")).ui.select)).toHaveBeenCalledOnce()
+			expect(vi.mocked((await start("startup")).ui.custom)).toHaveBeenCalledOnce()
 		})
 
 		it("asks only once: a later session in the same process is not asked again", async () => {
 			setStartupChoice("ask")
 			await start("startup")
-			expect(vi.mocked((await start("new")).ui.select)).not.toHaveBeenCalled()
+			expect(vi.mocked((await start("new")).ui.custom)).not.toHaveBeenCalled()
 		})
 
 		it("does not ask on resume, new or reload", async () => {
 			for (const reason of ["resume", "new", "reload", "fork"]) {
 				setStartupChoice("ask")
-				expect(vi.mocked((await start(reason)).ui.select)).not.toHaveBeenCalled()
+				expect(vi.mocked((await start(reason)).ui.custom)).not.toHaveBeenCalled()
 			}
 		})
 
 		it("asks nothing when no choice is pending", async () => {
 			setStartupChoice(undefined)
-			expect(vi.mocked((await start("startup")).ui.select)).not.toHaveBeenCalled()
+			expect(vi.mocked((await start("startup")).ui.custom)).not.toHaveBeenCalled()
 		})
 	})
 
