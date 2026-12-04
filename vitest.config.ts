@@ -53,6 +53,11 @@ export default defineConfig({
 		// Once per run, before any file: the resources postinstall generates (tests/setup/generated-resources.ts).
 		globalSetup: ["./tests/setup/generated-resources.ts"],
 		env: {
+			// Memory drain jitter (start + retry-round) adds real wall-clock waits of
+			// up to 5-10s; worker-level tests would hit their timeouts. Tests that
+			// exercise the delays set them explicitly.
+			KIMCHI_MEMORY_DRAIN_START_JITTER_MS: "0",
+			KIMCHI_MEMORY_RETRY_ROUND_DELAY_MS: "0",
 			// Pin locale so toLocaleString() produces consistent comma-separated
 			// numbers across developer machines and CI regardless of system locale.
 			LANG: "en_US.UTF-8",

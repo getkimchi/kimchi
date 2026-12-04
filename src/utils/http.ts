@@ -19,12 +19,29 @@ const BASE_DELAY_MS = 1_000
 const MAX_DELAY_MS = 60_000
 const BACKOFF_FACTOR = 2
 
+export interface RateLimitedInfo {
+	/** The 429 status (only 429 is reported; 5xx retries are not). */
+	status: number
+	/** The delay this client will sleep before retrying, jitter included. */
+	delayMs: number
+	/** Server-requested wait from Retry-After, or null when the header is absent. */
+	retryAfterMs: number | null
+}
+
 export interface FetchWithRetryOptions {
 	timeoutMs?: number
 	/** Retries after the initial attempt. */
 	retry?: { maxRetries?: number }
 	signal?: AbortSignal
 	fetchImpl?: typeof globalThis.fetch
+	/**
+	 * Opt-in: adds uniform jitter in [0, min(retryAfterMs, cap)) on top of a
+	 * Retry-After floor so clients given the same header do not wake together.
+	 * Unset keeps the legacy behaviour byte-for-byte.
+	 */
+	retryAfterJitterMs?: number
+	/** Opt-in: called on each 429 before the retry sleep, with the delay chosen. */
+	onRateLimited?: (info: RateLimitedInfo) => void
 }
 
 /**
@@ -104,7 +121,14 @@ export async function fetchWithRetry(
 
 			const retryAfterMs = parseRetryAfterMs(response)
 			const computedDelay = computeRetryDelayMs(attempt)
-			const delay = retryAfterMs !== null ? Math.max(computedDelay, retryAfterMs) : computedDelay
+			let delay = retryAfterMs !== null ? Math.max(computedDelay, retryAfterMs) : computedDelay
+			if (retryAfterMs !== null && options?.retryAfterJitterMs !== undefined && options.retryAfterJitterMs > 0) {
+				const spread = Math.min(retryAfterMs, options.retryAfterJitterMs)
+				delay += Math.random() * spread
+			}
+			if (response.status === 429) {
+				options?.onRateLimited?.({ status: 429, delayMs: delay, retryAfterMs })
+			}
 			await abortableDelay(delay, options?.signal)
 		} catch (error) {
 			clearTimeout(timer)

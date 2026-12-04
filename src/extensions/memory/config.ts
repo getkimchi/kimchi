@@ -64,7 +64,41 @@ export const MEMORY_FACT_MAX_CHARS = 2_000
  * capture (~24s/job) outrunning the drain budget. Override:
  * KIMCHI_MEMORY_DRAIN_CONCURRENCY.
  */
-export const MEMORY_DRAIN_CONCURRENCY = 6
+export const MEMORY_DRAIN_CONCURRENCY = 2
+
+/**
+ * Per-worker-process cap on model requests in flight (extraction, valuation,
+ * triage). Session-process gates are not bounded by this limiter. Override:
+ * KIMCHI_MEMORY_MAX_INFLIGHT.
+ */
+export const MEMORY_MAX_INFLIGHT = 2
+
+/**
+ * Total cooldown a drain may apply after 429s (per drain). Clips the shared
+ * pause so the drain's 480s inactivity watchdog is never stalled by waiting
+ * alone. Not env-tunable.
+ */
+export const MEMORY_DRAIN_COOLDOWN_CAP_MS = 120_000
+
+/** Upper bound of the random extra delay added to a 429 Retry-After floor. */
+export const MEMORY_RATE_LIMIT_JITTER_MS = 10_000
+
+/** Upper bound of the random wait before the window retry round. Override: KIMCHI_MEMORY_RETRY_ROUND_DELAY_MS (0 disables). */
+export const MEMORY_RETRY_ROUND_DELAY_MS = 10_000
+
+/** Upper bound of the random wait before a drain acquires the lock. Override: KIMCHI_MEMORY_DRAIN_START_JITTER_MS (0 disables). */
+export const MEMORY_DRAIN_START_JITTER_MS = 5_000
+
+/**
+ * Reads a non-negative numeric env var. Unset or non-numeric falls back.
+ * Zero is a valid value (used to disable a delay).
+ */
+export function readEnvMs(name: string, fallback: number): number {
+	const raw = process.env[name]
+	if (raw === undefined || raw.trim() === "") return fallback
+	const value = Number(raw)
+	return Number.isFinite(value) && value >= 0 ? value : fallback
+}
 
 /**
  * Per-job COMMIT parallelism inside a drain (phase C): jobs write disjoint
