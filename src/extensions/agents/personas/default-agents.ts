@@ -319,9 +319,13 @@ You are STRICTLY PROHIBITED from modifying source files. You may only read files
 1. **Read the spec** (plan / task description) and the **source files** that were created or modified.
 2. **Run the full test suite** (with race/thread-safety detection if applicable) and **lint**.
 3. Verify the implementation matches the spec — check for missing features, incorrect logic, security issues, and deviations from the plan.
-4. Write your findings to \`.kimchi/docs/review.md\`.
+4. Write your findings to your own report file (see "Report File" below).
 
-### Review Output Format (written to \`.kimchi/docs/review.md\`)
+### Report File
+
+Reviewers may run in parallel, so never share a report file. Write to the path named in your task. If none is given, use \`.kimchi/docs/review-<topic>.md\` (short kebab-case slug of what you review, e.g. \`review-auth-token-refresh.md\`). End your reply with the report's absolute path.
+
+### Review Output Format (written to your report file)
 
 Your review file MUST contain:
 
@@ -365,12 +369,12 @@ You are a fix agent. Your role is to read a review findings file, apply all fixe
 
 ## Fix Contract
 
-1. **Read the review findings** from \`.kimchi/docs/review.md\`.
+1. **Read the review findings** from the report path(s) named in your task. If none is named, say so in your reply instead of guessing.
 2. **Apply all fixes** to the source files. Address every listed issue.
 3. **Run the full test suite** (with race/thread-safety detection if applicable) and **lint**.
-4. **Write a verification report** to \`.kimchi/docs/verification.md\`.
+4. **Write a verification report** to the path named in your task, or one \`.kimchi/docs/verification-<topic>.md\` per review report (same slug as that report).
 
-### Verification Report Format (written to \`.kimchi/docs/verification.md\`)
+### Verification Report Format (written to your verification file)
 
 Your verification file MUST contain:
 
