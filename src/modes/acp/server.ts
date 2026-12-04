@@ -103,7 +103,6 @@ import {
 	markCredentialStale,
 	prepareCredentialForLogin,
 } from "../../credential-staleness.js"
-import { removeKimchiRuntimeApiKeys } from "../../environment-models.js"
 import { markDeclaredArtifactsEmitted } from "../../extensions/artifacts/declared-emissions.js"
 import {
 	observeDirectArtifactWrite,
@@ -236,6 +235,7 @@ import {
 	discoverSkillCommandsMap,
 	tryParseCompactCommand,
 } from "./commands.js"
+import { AcpCredentialLifecycle, AUTH_REQUIRED_HINT, sessionCredentialEpochStaleError } from "./credential-lifecycle.js"
 import { handleAuthStatus } from "./ext-methods/auth-status.js"
 import { compactOutcomeText, handleCompact } from "./ext-methods/compact.js"
 import { handleCompactAbort } from "./ext-methods/compact-abort.js"
@@ -590,19 +590,13 @@ export class KimchiAcpAgent {
 	private readonly parentSessionLoads = new Map<string, Promise<void>>()
 	private shutdownPromise: Promise<void> | undefined
 	/**
-	 * FIFO tail of in-flight credential mutations: only one durable tail
-	 * (browser login persistence, settled-SSO, an active prompt's refresh or
-	 * fan-out) executes at a time, so their durable writes never interleave;
-	 * always re-armed with callbacks absorbed so one failure cannot wedge a
-	 * later login/logout or the shutdown join.
+	 * Owner of the credential lifecycle: the FIFO mutation gate, the credential
+	 * epoch, and the login/logout session sweeps (see `credential-lifecycle.ts`).
+	 * Constructed with a deferred view of the live `sessions` map — declared
+	 * after it — so the sweeps observe the host's current sessions, never a
+	 * captured snapshot.
 	 */
-	private authGateTail: Promise<void> = Promise.resolve()
-	/**
-	 * Monotonic credential generation: incremented after each completed
-	 * mutation; sessions compare their captured stamp against it to detect a
-	 * stale pre-mutation snapshot.
-	 */
-	private credentialEpoch = 0
+	private readonly credentialLifecycle = new AcpCredentialLifecycle(() => this.sessions.values())
 	/** Held-prompt plan reviews finalize when permissions reports the review
 	 * closed without a follow-up turn (rework / menu dismissal). Execution
 	 * decisions are pi-observable (agent_start) and never notify. */
@@ -1018,48 +1012,27 @@ export class KimchiAcpAgent {
 		await this.stampSessionsAfterCredentialMutation()
 	}
 
-	/**
-	 * Run `fn` as the next credential mutation, strictly FIFO with every other
-	 * gated mutation: the returned promise settles with `fn`'s value/error,
-	 * while `authGateTail` is always re-armed to a callback-absorbed promise so
-	 * one failing mutation can never wedge a later login/logout (or the
-	 * shutdown join). Only durable credential-mutation tails may enter here;
-	 * browser waits and session lifetimes stay outside the gate.
-	 */
-	private withAuthGate<T>(fn: () => Promise<T>): Promise<T> {
-		const run = this.authGateTail.then(fn)
-		this.authGateTail = run.then(
-			() => undefined,
-			() => undefined,
-		)
-		return run
+	/** Currently published credential epoch (thin getter over the lifecycle owner). */
+	private get credentialEpoch(): number {
+		return this.credentialLifecycle.epoch
 	}
 
 	/**
-	 * Complete a credential mutation: refresh every live session's ModelRuntime
-	 * snapshot without network, stamp the sessions whose refresh SUCCEEDED with
-	 * the next credential epoch, then publish the epoch. Sessions whose refresh
-	 * failed keep their old stamp, so they stay stale and their prompt preflight
-	 * rejects with auth-required instead of submitting provider work with the
-	 * pre-mutation credential. Sessions created while the mutation ran are not
-	 * in `sessions` yet and are stamped stale by construction.
+	 * Run `fn` as the next credential mutation, strictly FIFO with every other
+	 * gated mutation — see `AcpCredentialLifecycle.withGate`. Only durable
+	 * credential-mutation tails may enter here; browser waits and session
+	 * lifetimes stay outside the gate.
 	 */
-	private async stampSessionsAfterCredentialMutation(): Promise<void> {
-		const nextEpoch = this.credentialEpoch + 1
-		await Promise.all(
-			[...this.sessions.values()].map((record) =>
-				record.session.modelRuntime.refresh({ allowNetwork: false }).then(
-					() => {
-						record.credentialEpoch = nextEpoch
-					},
-					() => {
-						// A failing refresh must not fail the login; the session stays stamped
-						// stale (see above).
-					},
-				),
-			),
-		)
-		this.credentialEpoch = nextEpoch
+	private withAuthGate<T>(fn: () => Promise<T>): Promise<T> {
+		return this.credentialLifecycle.withGate(fn)
+	}
+
+	/**
+	 * Complete a credential mutation — see
+	 * `AcpCredentialLifecycle.stampAfterMutation`.
+	 */
+	private stampSessionsAfterCredentialMutation(): Promise<void> {
+		return this.credentialLifecycle.stampAfterMutation()
 	}
 
 	async logout(_params: LogoutRequest): Promise<LogoutResponse> {
@@ -1089,46 +1062,11 @@ export class KimchiAcpAgent {
 	}
 
 	/**
-	 * Runtime-invalidation callback for performKimchiLogout, running after the
-	 * disk clears were attempted:
-	 *
-	 * 1. Publish the next credential epoch first, so every live session's stamp
-	 *    is immediately stale even if the sweep below fails partway.
-	 * 2. Cancel parked prompts and latch the unsolicited-cancel wake ramp.
-	 *    Already-started turns are deliberately NOT aborted (their bearer may
-	 *    already have left the process); the epoch/preflight gate is what keeps
-	 *    every new or parked turn from starting with pre-logout runtime auth.
-	 * 3. Sequentially detach each live session's Kimchi runtime API-key
-	 *    overlays and refresh its runtime without network, stamping the
-	 *    post-logout epoch only after both succeed. A failed removal or refresh
-	 *    leaves that session stamped stale (its prompt preflight returns the
-	 *    existing -32000 auth-required error) and fails the callback with one
-	 *    generic, secret-free error so no pre-logout runtime auth survives.
+	 * Runtime-invalidation callback for performKimchiLogout — see
+	 * `AcpCredentialLifecycle.invalidateAfterLogout`.
 	 */
-	private async invalidateSessionsAfterLogout(): Promise<void> {
-		this.credentialEpoch += 1
-		const logoutEpoch = this.credentialEpoch
-		for (const entry of this.sessions.values()) {
-			cancelPendingPrompts(entry)
-			// A wake still ramping (steer submitted, agent_start not yet arrived) has neither
-			// context to mark — latch the cancel so the run it starts is cancelled immediately.
-			if (!entry.turn && !entry.unsolicitedTurn) entry.unsolicitedCancelRequested = true
-		}
-		let refreshFailed = false
-		for (const entry of this.sessions.values()) {
-			try {
-				// Kimchi overlays must be gone before the no-network refresh; a rejected removal fails this sweep.
-				await removeKimchiRuntimeApiKeys(entry.session.modelRuntime)
-				await entry.session.modelRuntime.refresh({ allowNetwork: false })
-				entry.credentialEpoch = logoutEpoch
-			} catch {
-				// Stamped stale by construction — see the doc comment above.
-				refreshFailed = true
-			}
-		}
-		if (refreshFailed) {
-			throw new Error("Kimchi logout could not invalidate one or more live session runtimes")
-		}
+	private invalidateSessionsAfterLogout(): Promise<void> {
+		return this.credentialLifecycle.invalidateAfterLogout()
 	}
 
 	async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
@@ -2122,7 +2060,7 @@ export class KimchiAcpAgent {
 			this.finalizeTurn(entry, "cancelled")
 			return result
 		}
-		if (entry.credentialEpoch !== this.credentialEpoch) {
+		if (this.credentialLifecycle.isStale(entry)) {
 			this.failTurn(entry, sessionCredentialEpochStaleError())
 			return result
 		}
@@ -2131,7 +2069,7 @@ export class KimchiAcpAgent {
 		// preparation, never the prompt's lifetime, with the same validation re-run
 		// SYNCHRONOUSLY in-gate: a cancelled prompt or stale session performs no writes.
 		const preparationStillValid = (): boolean =>
-			entry.turn !== undefined && !entry.turn.cancelled && entry.credentialEpoch === this.credentialEpoch
+			entry.turn !== undefined && !entry.turn.cancelled && !this.credentialLifecycle.isStale(entry)
 		let preparationMutatedCredentials = false
 		const preparation =
 			activeProviderId !== undefined && !isKimchiProvider(activeProviderId)
@@ -2168,7 +2106,7 @@ export class KimchiAcpAgent {
 			this.finalizeTurn(entry, "cancelled")
 			return result
 		}
-		if (entry.credentialEpoch !== this.credentialEpoch) {
+		if (this.credentialLifecycle.isStale(entry)) {
 			this.failTurn(entry, sessionCredentialEpochStaleError())
 			return result
 		}
@@ -2607,7 +2545,7 @@ export class KimchiAcpAgent {
 		// Join the credential-mutation gate before session teardown: an in-flight login or
 		// prompt-preparation tail must complete (or fail) before the sessions it may still
 		// refresh are disposed (the tail absorbs gate errors by construction).
-		await this.authGateTail
+		await this.credentialLifecycle.join()
 		// Drain any in-flight turn promises before tearing down the session.
 		// On the signal path we process.exit immediately so this is mostly
 		// cosmetic, but runAcpMode's finally also calls shutdown when conn.closed
@@ -4370,7 +4308,7 @@ export class KimchiAcpAgent {
 			// completed after the session was stamped (e.g. a failed post-logout
 			// refresh) must never compact with pre-logout runtime auth.
 			assertCredentialsFresh: () => {
-				if (entry.credentialEpoch !== this.credentialEpoch) throw sessionCredentialEpochStaleError()
+				if (this.credentialLifecycle.isStale(entry)) throw sessionCredentialEpochStaleError()
 			},
 			onSteerRewritten: (original, rewritten) => entry.steerEchoRewrites.push({ original, rewritten }),
 		}
@@ -4729,22 +4667,12 @@ function toTurnError(terminal: { stopReason: "error"; errorMessage?: string }): 
 	return RequestError.internalError(data, detail)
 }
 
-const AUTH_REQUIRED_HINT = "Call session/authenticate to log in, then retry."
-
 function modelAuthRequiredError(model: Model<Api>): RequestError {
 	// Pi's placeholder on keyless machines reads as "unknown/unknown" — omit it.
 	const ref = refFromModel(model)
 	const detail =
 		ref === "unknown/unknown" ? "no credentials configured for the selected model" : `model ${ref} is not available`
 	return RequestError.authRequired(undefined, `${detail}: auth required. ${AUTH_REQUIRED_HINT}`)
-}
-
-/** A credential mutation completed after the requesting session/request captured its
- * credential epoch: the runtime's auth snapshot is pre-mutation and must never be used,
- * so the request rejects through the auth-required path (-32000) and the client
- * re-authenticates / retries. */
-function sessionCredentialEpochStaleError(): RequestError {
-	return RequestError.authRequired({ kind: "auth" }, `credentials changed: auth required. ${AUTH_REQUIRED_HINT}`)
 }
 
 // Keyless machines must surface here, not at prompt time: pi resolves a
