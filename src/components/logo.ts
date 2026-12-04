@@ -124,7 +124,7 @@ export class LogoHeader implements Component {
 		const labelLine = workspace ? undefined : "Remote workspaces:"
 		const tip1Text = workspace
 			? "Agent is running in a remote workspace. It keeps going when you close your computer. Use /remote to see all ongoing sessions or create new ones."
-			: "Run Kimchi in an isolated, secure virtual machine where the agent can continue working even if you close your laptop."
+			: "Run Kimchi in an isolated and secure virtual machine, the agent keeps working even if you close your laptop."
 		// Under the rule: primary guidance first. The temporary environment switch is the panel's last line.
 		const remoteCommand = `${accentOpen}/remote${RST_FG}`
 		const secondaryText = workspace ? REMOTE_INSTALL_HINT : `Type ${remoteCommand} to start and manage Remote sessions.`

@@ -93,15 +93,16 @@ describe("LogoHeader", () => {
 		const rightText = lines.slice(1, -1).map(stripAnsi).join(" ")
 		expect(rightText).toContain("Remote workspaces:")
 		expect(rightText).not.toContain("Kimchi special")
-		// the sentence wraps inside the column, so check its words rather than one unbroken string
+		// Strip the box edges too, so the whole request is checked after wrapping.
 		const tip = lines
 			.slice(1, -1)
 			.map(stripAnsi)
 			.map((row) => row.split("│").slice(-2, -1)[0] ?? "")
 			.join(" ")
 			.replace(/\s+/g, " ")
-		expect(tip).toContain("Run Kimchi in an isolated, secure virtual machine where the agent can continue working")
-		expect(tip).toContain("even if you close your laptop.")
+		expect(tip).toContain(
+			"Run Kimchi in an isolated and secure virtual machine, the agent keeps working even if you close your laptop.",
+		)
 		expect(rightText).toContain("ctrl+e")
 		expect(rightText).toContain("/remote")
 		expect(rightText).not.toContain("network access")
@@ -241,7 +242,7 @@ describe("LogoHeader", () => {
 		const rightText = lines.slice(1, -1).map(stripAnsi).join(" ")
 
 		expect(rightText).toContain("Remote workspaces:")
-		expect(rightText).toContain("isolated, secure virtual machine")
+		expect(rightText).toContain("isolated and secure virtual machine")
 		expect(rightText).toContain("You are using the Community tier")
 		expect(rightText).toContain("bring your own")
 		expect(rightText).toContain("inference to the harness")
