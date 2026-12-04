@@ -125,6 +125,46 @@ export interface RemoteSetupContext {
 	ui: Pick<ExtensionUIContext, "custom">
 }
 
+/** Local / Remote uses the same component as a new Remote session, but only the one question it needs. */
+export function startLocationQuestion(hasWorkspace: boolean): Question {
+	return {
+		id: "location",
+		label: "Location",
+		prompt: "Local or remote?",
+		type: "single",
+		options: [
+			{ id: "local", label: "Local", description: "Use tools and approvals on this computer." },
+			{
+				id: "remote",
+				label: "Remote Workspace",
+				description: hasWorkspace
+					? "An isolated cloud VM that keeps working when you close your laptop."
+					: "You don't have a workspace yet — create one in the console first.",
+			},
+		],
+		allowOther: false,
+		required: true,
+	}
+}
+
+export async function askStartLocation(ctx: RemoteSetupContext): Promise<"local" | "remote" | undefined> {
+	const result = await ctx.ui.custom<QuestionFormResult>((tui, theme, _kb, done) =>
+		createQuestionForm(
+			tui,
+			theme,
+			[startLocationQuestion(existingWorkspaces().length > 0)],
+			{
+				title: "Start a session",
+				description: "Your choice is remembered. Change it in /settings or with ctrl+e before the first message.",
+			},
+			done,
+		),
+	)
+	if (result.cancelled) return undefined
+	const choice = result.answers.find((answer) => answer.id === "location")?.value
+	return choice === "local" || choice === "remote" ? choice : undefined
+}
+
 /** One compact form, instead of separate dialogs for workspace, branch, and worktree. */
 export async function askRemoteSetup(
 	ctx: RemoteSetupContext,
