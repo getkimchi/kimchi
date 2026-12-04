@@ -13,7 +13,7 @@ export interface BranchPullRequest {
 }
 
 export interface BranchPullRequestLookupOptions {
-	/** Look up this source branch without reading or rechecking the checked-out branch. */
+	/** Look up this source branch instead of resolving its name from HEAD. */
 	branch: string
 	/** Callers identifying one review target reject ambiguous open matches. */
 	requireSingleOpen?: boolean
@@ -38,6 +38,7 @@ export async function lookupBranchPullRequest(
 	const deadline = Date.now() + PASS_BUDGET_MS
 	const branch = options?.branch ?? (await currentBranch(cwd, signal, deadline))
 	if (!branch) return undefined
+	const requireSingleOpen = options?.requireSingleOpen === true
 	let selected: { pullRequest: WorkPullRequest; description?: string } | undefined
 	let failure: unknown
 	try {
@@ -102,8 +103,8 @@ export async function lookupBranchPullRequest(
 				}
 			})
 			const open = pulls.filter((item) => item.pullRequest.state === "open")
-			selected = options?.requireSingleOpen && open.length !== 1 ? undefined : open[0]
-			if (!selected && pulls.length && !options) {
+			selected = requireSingleOpen && open.length !== 1 ? undefined : open[0]
+			if (!selected && pulls.length && !requireSingleOpen) {
 				// A branch name can be reused after its PR closes, even from that PR's head after a fast-forward merge.
 				// Show a closed or merged PR only if it closed after this local branch was created: the oldest reflog entry.
 				const history = await command(
@@ -118,13 +119,13 @@ export async function lookupBranchPullRequest(
 					(item) => Date.parse(item.pullRequest.closedAt ?? item.pullRequest.mergedAt ?? "") >= created,
 				)
 			}
-			if (!selected && invalid && !options?.requireSingleOpen) throw invalid
+			if (!selected && invalid && !requireSingleOpen) throw invalid
 		}
 	} catch (error) {
 		failure = error
 	}
 	// The checked-out branch can change while the status provider is responding.
-	if (!options && (await currentBranch(cwd, signal, Date.now() + 2000)) !== branch) return undefined
+	if (!requireSingleOpen && (await currentBranch(cwd, signal, Date.now() + 2000)) !== branch) return undefined
 	if (failure) throw failure
 	return {
 		branch,

@@ -180,9 +180,7 @@ function reviewResultSummary(
 		coverage.unfinished_lenses.length
 			? `Reviewer coverage deferred; unfinished reviewers: ${coverage.unfinished_lenses.join(", ")}.`
 			: "Complete reviewer coverage.",
-		...(result.findings.some((finding) => finding.deferred)
-			? summaryLines.filter((line) => line.startsWith("Verdict: "))
-			: []),
+		...summaryLines.filter((line) => line.startsWith("Verdict: ")),
 		...summaryLines.filter((line) => line.startsWith("Outside stated scope: ")),
 	]
 }
@@ -662,6 +660,7 @@ async function runLocal(
 		} catch (error) {
 			if (!deferredSweep || !(error instanceof ReviewTargetError) || error.code !== "not_a_worktree") throw error
 		}
+		const intentContext = await readLocalIntentContext(ctx.cwd, parsed.contextFiles ?? [])
 		let request: ExplicitReviewRequest
 		if (parsed.kind === "bare") {
 			showReviewStartupIndicator(ctx, "Resolving target…")
@@ -686,7 +685,6 @@ async function runLocal(
 				? `Fetching ${request.provider === "github" ? "PR" : "MR"}…`
 				: "Resolving target…",
 		)
-		const intentContext = await readLocalIntentContext(ctx.cwd, request.contextFiles ?? [])
 		const target = await deps.resolveTarget(request, {
 			root: ctx.cwd,
 			contextDir: directories.contextDir,

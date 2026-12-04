@@ -230,10 +230,25 @@ function parseTriage(value: unknown, label: string, allowLegacy: boolean): Recon
 	}
 }
 
+function scopeEvidenceAuthorText(filename: "pr.md" | "intent.md", source: string): string | undefined {
+	if (filename === "pr.md") {
+		const heading = /(?:^|\n)## Description\n/.exec(source)
+		return heading ? source.slice(heading.index + heading[0].length) : undefined
+	}
+	const withoutLabel = source.replace(/^UNTRUSTED user-supplied context\r?\n/, "")
+	return withoutLabel
+		.split(/\r?\n/)
+		.filter((line) => !line.startsWith("## "))
+		.join("\n")
+}
+
 async function validateOutsideScopeEvidence(contextDir: string, evidence: string): Promise<string> {
 	const match = /^(pr\.md|intent\.md):\s*[^—\r\n]+?\s+—\s+(.+)$/.exec(evidence)
 	if (!match) throw new Error("stated_scope_evidence must quote pr.md or intent.md.")
 	const [, filename, quote] = match
+	if (filename !== "pr.md" && filename !== "intent.md") {
+		throw new Error("stated_scope_evidence must quote pr.md or intent.md.")
+	}
 	let source: string
 	try {
 		source = await readFile(join(contextDir, filename), "utf8")
@@ -241,10 +256,15 @@ async function validateOutsideScopeEvidence(contextDir: string, evidence: string
 		throw new Error(`${filename} scope evidence is unavailable; outside-scope demotion requires the actual source.`)
 	}
 	const normalizeWhitespace = (value: string) => value.replace(/\s+/g, " ").trim()
-	if (!normalizeWhitespace(source).includes(normalizeWhitespace(quote))) {
-		throw new Error(`stated_scope_evidence quote was not found in ${filename}.`)
+	const normalizedQuote = normalizeWhitespace(quote)
+	if (normalizedQuote.split(" ").filter((word) => /\p{L}/u.test(word)).length < 3) {
+		throw new Error("stated_scope_evidence must contain at least three words with letters.")
 	}
-	return normalizeWhitespace(quote)
+	const authorText = scopeEvidenceAuthorText(filename, source)
+	if (authorText === undefined || !normalizeWhitespace(authorText).includes(normalizedQuote)) {
+		throw new Error(`stated_scope_evidence quote was not found in the author text of ${filename}.`)
+	}
+	return normalizedQuote
 }
 
 function isDeferredScopeCandidate(finding: Pick<ResolvedReconciliationFinding, "type" | "triage">): boolean {

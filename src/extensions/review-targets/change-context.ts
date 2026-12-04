@@ -1,9 +1,10 @@
-import { open, rm } from "node:fs/promises"
-import { basename, join, resolve } from "node:path"
+import { open, realpath, rm } from "node:fs/promises"
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { utf8Prefix } from "../../shared/utf8-prefix.js"
 import type { BranchPullRequest } from "../pull-request-status/branch-status.js"
 import { lookupBranchPullRequest } from "../pull-request-status/branch-status.js"
 import { writeReviewContextFile } from "./context-files.js"
+import { gitText } from "./git.js"
 import type { ProviderReviewMetadata } from "./provider.js"
 import { type ParsedProviderReviewUrl, parseProviderReviewUrl, sanitizeReviewDisplayText } from "./provider-url.js"
 import type { ResolvedReviewScope } from "./types.js"
@@ -88,10 +89,51 @@ interface IntentSection {
 	contents: string
 }
 
-async function readIntentSection(sourceDir: string, path: string): Promise<IntentSection> {
+function pathInside(root: string, path: string): boolean {
+	const remainder = relative(root, path)
+	return remainder === "" || (remainder !== ".." && !remainder.startsWith(`..${sep}`) && !isAbsolute(remainder))
+}
+
+async function reviewedRepositoryRoots(sourceDir: string): Promise<readonly string[]> {
+	try {
+		const root = await gitText(sourceDir, ["rev-parse", "--show-toplevel"])
+		if (!root) return []
+		return [...new Set([resolve(root), await realpath(root)])]
+	} catch {
+		// Context selections outside a worktree remain valid; target resolution validates the review itself.
+		return []
+	}
+}
+
+async function readIntentSection(
+	sourceDir: string,
+	path: string,
+	repositoryRoots: readonly string[],
+): Promise<IntentSection> {
 	const heading = utf8Prefix(sanitizeReviewDisplayText(basename(path)), 200)
 	if (!heading) throw new Error(`Review context file ${path} has no usable basename.`)
-	const handle = await open(resolve(sourceDir, path), "r")
+	const sourcePath = resolve(sourceDir)
+	const selectedPath = resolve(sourcePath, path)
+	let resolvedPath: string
+	try {
+		resolvedPath = await realpath(selectedPath)
+	} catch {
+		throw new Error(`Review context file ${path} is missing or unreadable.`)
+	}
+	const resolvedSourcePath = await realpath(sourcePath).catch(() => undefined)
+	const selectedAliases = [
+		selectedPath,
+		...(resolvedSourcePath ? [resolve(resolvedSourcePath, relative(sourcePath, selectedPath))] : []),
+	]
+	if (
+		selectedAliases.some((alias) => repositoryRoots.some((root) => pathInside(root, alias))) &&
+		!repositoryRoots.some((root) => pathInside(root, resolvedPath))
+	) {
+		throw new Error(`Review context file ${path} resolves outside the reviewed repository.`)
+	}
+	const handle = await open(resolvedPath, "r").catch(() => {
+		throw new Error(`Review context file ${path} is missing or unreadable.`)
+	})
 	try {
 		if (!(await handle.stat()).isFile()) throw new Error(`Review context file ${path} is not a regular file.`)
 		const bytes = Buffer.allocUnsafe(REVIEW_CONTEXT_FILE_BYTES + 1)
@@ -153,8 +195,9 @@ export async function readLocalIntentContext(sourceDir: string, paths: readonly 
 	if (paths.length > REVIEW_CONTEXT_FILE_COUNT) {
 		throw new Error(`At most ${REVIEW_CONTEXT_FILE_COUNT} review context files are accepted.`)
 	}
+	const repositoryRoots = await reviewedRepositoryRoots(sourceDir)
 	const sections: IntentSection[] = []
-	for (const path of paths) sections.push(await readIntentSection(sourceDir, path))
+	for (const path of paths) sections.push(await readIntentSection(sourceDir, path, repositoryRoots))
 	const contents = combineIntentSections(sections)
 	return {
 		written: true,
