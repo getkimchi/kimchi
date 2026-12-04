@@ -307,7 +307,7 @@ Each record has `session.id` = the **device ID** (as for pre-session events) and
 | `perf.duration_ms` | yes | Wall time of the window (monotonic clock). About 30 000, shorter for `exit`. |
 | `perf.cpu_ms` | yes | CPU time of this process (all threads, no child processes) |
 | `perf.reason` | yes | `interval` or `exit` |
-| `perf.window_index` | yes | 1 for the first window of the process, then +1 |
+| `perf.window_index` | yes | 1 for the first window of the process, then +1. A skipped window keeps its index, so a gap with no `perf.seq` gap means a window was skipped while it was being measured. |
 | `perf.idle` | yes | `true` only if no run or load was in progress at any moment of the window |
 | `perf.rss_max_bytes` | yes | Highest RSS seen: sampled every 5 s and at window end, combined with the growth of `maxRSS` |
 | `perf.read_bytes`, `perf.write_bytes` | Linux only | `rchar` / `wchar` delta from `/proc/self/io`. Absent on other OSes or when unreadable. |

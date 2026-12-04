@@ -90,6 +90,11 @@ export async function drain(): Promise<void> {
 // Public API
 // ---------------------------------------------------------------------------
 
+/** Shared send gate: pre-session events and the perf lane send only when an `Authorization` header is set. */
+export function hasTelemetryAuth(config: TelemetryConfig): boolean {
+	return Object.keys(config.headers).some((k) => k.toLowerCase() === "authorization")
+}
+
 /**
  * Send a pre-session telemetry event through the standard OTEL transport.
  *
@@ -97,10 +102,6 @@ export async function drain(): Promise<void> {
  * Errors are never thrown. The promise is tracked internally so `drain()`
  * can await it before process exit.
  */
-export function hasTelemetryAuth(config: TelemetryConfig): boolean {
-	return Object.keys(config.headers).some((k) => k.toLowerCase() === "authorization")
-}
-
 export function sendPreSessionEvent(
 	config: TelemetryConfig,
 	event: string,

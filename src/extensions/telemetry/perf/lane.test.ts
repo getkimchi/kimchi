@@ -283,7 +283,7 @@ describe("active lane windows", () => {
 		expect(attrsOf(sent[0])["perf.idle"]).toBe("false")
 	})
 
-	it("skips a window with a missing required key without burning a seq", async () => {
+	it("skips a window with a missing required key without burning a seq, but keeps its window_index", async () => {
 		const { deps, sent, s } = harness()
 		startPerfLane(config(), deps)
 		// a negative CPU delta makes the meter omit perf.cpu_ms, a required key
@@ -294,6 +294,7 @@ describe("active lane windows", () => {
 		await vi.advanceTimersByTimeAsync(30_000)
 		expect(sent).toHaveLength(1)
 		expect(attrsOf(sent[0])["perf.seq"]).toBe("1")
+		expect(attrsOf(sent[0])["perf.window_index"]).toBe("2")
 	})
 
 	it("sends session.parent_id for a subagent process with a parent id", async () => {
