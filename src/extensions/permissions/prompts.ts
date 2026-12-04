@@ -434,6 +434,30 @@ export function describeCall(toolName: string, input: Record<string, unknown>): 
 	}
 }
 
+/** A call's other fields as plain lines: "Description: …", "Timeout: 60 s" (bash counts its timeout in seconds). */
+export function fieldLines(fields: Record<string, unknown>): string[] {
+	return Object.entries(fields).map(([key, value]) => {
+		const shown =
+			key === "timeout" && typeof value === "number"
+				? `${value} s`
+				: typeof value === "string"
+					? value
+					: JSON.stringify(value)
+		return `${key.charAt(0).toUpperCase()}${key.slice(1)}: ${shown}`
+	})
+}
+
+/** Like describeCall, but complete, for someone who reviews the call without this session's screen. */
+export function describeCallInFull(toolName: string, input: Record<string, unknown>): string {
+	const lower = toolName.toLowerCase()
+	if (lower === "bash" && typeof input.command === "string") {
+		// The command reads best as itself; its description, timeout and anything else follow it, a line each.
+		const { command: _command, ...rest } = input
+		return [describeCall(toolName, input), ...fieldLines(rest)].join("\n")
+	}
+	return `${lower}(${JSON.stringify(input, null, 2)})`
+}
+
 /** Like describeCall, but applies shiki syntax highlighting when the tool/language is supported. */
 export async function describeCallHighlighted(toolName: string, input: Record<string, unknown>): Promise<string> {
 	const lower = toolName.toLowerCase()

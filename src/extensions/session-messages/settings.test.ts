@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
 import { expect, it, vi } from "vitest"
-import { choosePreference, updateSettings } from "./settings.js"
+import { choosePreference, readRequestSettings, updateSettings, waitMs } from "./settings.js"
 
 it("coordinates a first-use question across processes and respects an explicit choice during the dialog", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "kimchi-preference-"))
@@ -50,5 +50,27 @@ it("coordinates a first-use question across processes and respects an explicit c
 		} finally {
 			rmSync(dir, { recursive: true, force: true })
 		}
+	}
+})
+
+it("reads who answers a request's questions and approvals and how long they wait, falling back for anything unknown", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "kimchi-preference-"))
+	const path = join(dir, "session-messages.json")
+	try {
+		// Nothing saved yet: the agent decides questions, approvals stay here, and the wait is 2 minutes.
+		expect(readRequestSettings(path)).toEqual({ questions: "agent", approvals: "me", wait: "2" })
+		await updateSettings(path, { enabled: true, questions: "requester", approvals: "agent", wait: "never" })
+		expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+			enabled: true,
+			questions: "requester",
+			approvals: "agent",
+			wait: "never",
+		})
+		expect(readRequestSettings(path)).toEqual({ questions: "requester", approvals: "agent", wait: "never" })
+		writeFileSync(path, JSON.stringify({ questions: "everyone", approvals: 3, wait: "10", limit: 4 }))
+		expect(readRequestSettings(path)).toEqual({ questions: "agent", approvals: "me", wait: "2" })
+		expect([waitMs("1"), waitMs("2"), waitMs("5"), waitMs("never")]).toEqual([60_000, 120_000, 300_000, undefined])
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
 	}
 })

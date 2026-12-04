@@ -41,6 +41,7 @@ import {
 	runOutsideWorkerContext,
 } from "../agent-worker-context.js"
 import { WORKER_REPORT_TOOL_NAME } from "../agents/worker-report.js"
+import { resolveToolPath } from "../artifacts/paths.js"
 import { BASH_CONTROL_TOOL_NAME } from "../bash-background/bash-control-tool.js"
 import { readE2eSeam } from "../e2e-seam.js"
 import { createFerment } from "../ferment/create.js"
@@ -72,6 +73,7 @@ import { FERMENT_V2_RESOURCE_ID, FERMENT_V2_TOOL_NAMES } from "../ferment-v2/con
 import { buildApprovedPlanObjective, getFermentV2PlanExecutor } from "../ferment-v2/plan-executor.js"
 import { createBlockedDialogActivity, withBlocked } from "../herdr-events.js"
 import { isIdeConnected } from "../ide-adapter/index.js"
+import { isPathWithin } from "../lsp/utils.js"
 import { decideAutoMcpCall } from "../mcp/auto-policy.js"
 import { shouldSuppressFermentModeTools } from "../print-mode.js"
 import { createSystemPromptBlocks } from "../prompt-construction/index.js"
@@ -162,6 +164,7 @@ import {
 	terminalPrompter,
 	withWorkingHidden,
 } from "./prompts.js"
+import { routeApproval, routeQuestionnaire } from "./requester-registry.js"
 import { evaluateRules, parseRules, stringifyRule } from "./rules.js"
 import { SessionMemory } from "./session-memory.js"
 import { canPromptThroughSession, resolveSessionPermissionPrompter } from "./session-prompter-registry.js"
@@ -2016,15 +2019,6 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			}
 		})
 
-	/**
-	 * Every path a write/edit call names. The tools write to `path`;
-	 * `file_path` is an alias a call can carry next to it. A path check must
-	 * hold for all of them, so that a call carrying both is never judged on
-	 * the one that is not written.
-	 */
-	const writeEditTargetPaths = (input: Record<string, unknown>): string[] =>
-		[input.path, input.file_path].filter((value): value is string => typeof value === "string")
-
 	pi.on("tool_call", async (event, ctx) => {
 		try {
 			const result = await gateToolCall(event, ctx)
@@ -2257,12 +2251,15 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				// auto-promote the session to plan mode so the rest of the conversation
 				// runs under the right tool set instead of silently approving here.
 				if (!isWorker && toolName === "questionnaire" && mode === "default") {
-					changeMode(
-						ctx,
-						"default",
-						{ mode: "plan", initiatedBy: "user", source: "runtime" },
-						"questionnaire_promotion",
-					)
+					// A questionnaire held for another session, or asked on its behalf, is no sign this session wants to
+					// plan, so the session keeps its mode.
+					if (!routeQuestionnaire(ctx, event.toolCallId)?.forAnotherSession)
+						changeMode(
+							ctx,
+							"default",
+							{ mode: "plan", initiatedBy: "user", source: "runtime" },
+							"questionnaire_promotion",
+						)
 					emitToolDecision(pi, event, mode, "accept", "questionnaire_promotion")
 					return undefined
 				}
@@ -2590,6 +2587,8 @@ interface ConfirmOptions {
 	/** Prebuilt choices for the prompt (escalated prompts carry
 	 *  "for this subagent" remember labels). */
 	choices?: PermissionChoice[]
+	/** Part of a call another session was already asked about: this prompt asks here. */
+	askedElsewhere?: boolean
 }
 
 /**
@@ -2636,6 +2635,73 @@ function createConfirmAbort(
 	}
 }
 
+/**
+ * Every path a write/edit call names. The tools write to `path`;
+ * `file_path` is an alias a call can carry next to it. A path check must
+ * hold for all of them, so that a call carrying both is never judged on
+ * the one that is not written.
+ */
+const writeEditTargetPaths = (input: Record<string, unknown>): string[] =>
+	[input.path, input.file_path].filter((value): value is string => typeof value === "string")
+
+/**
+ * Whether another session's agent may decide this call, or only that session's user. The signals are the ones the
+ * gate already has: the classifier's risk score, and whether a write or edit stays in this session's folder. Each
+ * path is resolved as the write and edit tools resolve it (resolveToolPath mirrors pi's resolveToCwd: `~`, `@`,
+ * file URLs, relative paths) and compared as the lsp tools compare their workspace (isPathWithin). A shell command
+ * or any other tool can push, publish, delete or spend, so only a low classifier score lets its agent decide it.
+ */
+function needsPerson(toolName: string, input: Record<string, unknown>, cwd: string, riskScore?: RiskScore): boolean {
+	if (riskScore === "medium" || riskScore === "high") return true
+	const lower = toolName.toLowerCase()
+	if (lower === "write" || lower === "edit")
+		return writeEditTargetPaths(input).some((target) => !isPathWithin(resolveToolPath(target, cwd), cwd))
+	return riskScore !== "low"
+}
+
+/**
+ * Lets another session decide a prompt this session would show (session messages asks the session whose request
+ * this one works on). "ask-here" means no decision came, so the prompt shows here and nothing is allowed by
+ * silence; an aborted turn cancels the call without a bell or a prompt.
+ */
+async function decideElsewhere(
+	event: ToolCallEvent,
+	opts: ConfirmOptions,
+	input: Record<string, unknown>,
+	signal: AbortSignal,
+): Promise<{ block: true; reason: string } | "aborted" | undefined | "ask-here"> {
+	if (opts.askedElsewhere) return "ask-here"
+	const call = {
+		toolName: event.toolName,
+		input,
+		subtitle: opts.subtitle,
+		riskScore: opts.riskScore,
+		needsPerson: needsPerson(event.toolName, input, opts.ctx.cwd, opts.riskScore),
+	}
+	const routing = routeApproval(opts.ctx, call, signal)
+	const decision =
+		routing && (await withPermissionBlocked(opts.pi.events, `Permission: ${event.toolName}`, () => routing))
+	if (!decision) return "ask-here"
+	const outcome: ApprovalOutcome = { kind: decision.kind === "allow" ? "allow-once" : decision.kind }
+	opts.pi.events.emit(PERMISSION_EVENTS.AFTER_DECISION, {
+		toolCallId: event.toolCallId,
+		toolName: event.toolName,
+		decision: approvalOutcomeToDecision(outcome),
+	})
+	if (decision.kind === "aborted") {
+		emitOutcomeDecision(opts.pi, event, opts.permissionMode, "aborted")
+		return "aborted"
+	}
+	emitToolDecision(
+		opts.pi,
+		event,
+		opts.permissionMode,
+		decision.kind === "allow" ? "accept" : "reject",
+		"another_session",
+	)
+	return decision.kind === "allow" ? undefined : { block: true, reason: decision.reason }
+}
+
 async function handleConfirm(
 	event: ToolCallEvent,
 	opts: ConfirmOptions,
@@ -2653,6 +2719,8 @@ async function handleConfirm(
 		// on the worker's bus would reach nobody and double the bell when the
 		// worker does have a prompt surface of its own.
 		if (!opts.prompter) {
+			const routed = await decideElsewhere(event, opts, opts.input ?? event.input, abort.signal)
+			if (routed !== "ask-here") return routed
 			opts.pi.events.emit("notification", {
 				notification_type: "permission_prompt",
 				tool_name: event.toolName,
@@ -2723,6 +2791,8 @@ export async function handleCompoundConfirm(
 			emitToolDecision(opts.pi, event, opts.permissionMode, "reject", "no_ui")
 			return { block: true, reason: "No UI to confirm permission" }
 		}
+		const routed = await decideElsewhere(event, opts, event.input, abort.signal)
+		if (routed !== "ask-here") return routed
 
 		opts.pi.events.emit("notification", {
 			notification_type: "permission_prompt",
@@ -2841,7 +2911,8 @@ export async function handleCompoundConfirm(
 						continue
 					}
 
-					const result = await handleConfirm(subEvent, opts)
+					// The whole command already had its chance elsewhere: its parts ask here.
+					const result = await handleConfirm(subEvent, { ...opts, askedElsewhere: true })
 					if (result === "aborted") return "aborted"
 					if (result !== undefined) {
 						// Blocked
