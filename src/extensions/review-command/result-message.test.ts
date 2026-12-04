@@ -4,7 +4,11 @@ import { initTheme } from "@earendil-works/pi-coding-agent"
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui"
 import { beforeAll, describe, expect, it } from "vitest"
 import { testTheme } from "../__mocks__/theme.js"
+import { resolveReviewPanel } from "../review-panel/lenses.js"
+import { createInitialPanelState } from "../review-panel/state.js"
+import { REVIEW_RECONCILIATION_VERSION } from "../review-panel/types.js"
 import { FINDING_SCHEMA_VERSION, type ReviewFindingRecord } from "../review-submit/store.js"
+import type { ResolvedReviewScope } from "../review-targets/types.js"
 import type { ReviewResultDetails } from "./result-message.js"
 import {
 	buildReviewResultMarkdown,
@@ -12,6 +16,7 @@ import {
 	REVIEW_RESULT_CUSTOM_TYPE,
 	renderReviewResult,
 	renderReviewResultLines,
+	reviewResultDetails,
 	reviewResultRenderer,
 } from "./result-message.js"
 
@@ -63,6 +68,7 @@ function details(overrides: Partial<ReviewResultDetails> = {}): ReviewResultDeta
 		},
 		reviewSummary:
 			"Coverage: complete. All 2 selected lenses submitted; 2 final findings from 3 accepted candidates. Priority counts: P4=2.\nOrchestrator: reconciled the findings carefully.",
+		summaryTriage: { preExisting: [], edgeCases: [] },
 		summaryPath: "/tmp/review/summary/final.json",
 		cwd: "/tmp/review",
 		...overrides,
@@ -167,6 +173,20 @@ describe("review result colour semantics", () => {
 			checksTone: "success",
 		},
 		{
+			name: "complete with only a published pre-existing finding",
+			source: details({
+				findings: [finding("src/p1.ts", 1, "P1")],
+				preExistingFindingIds: ["P1-src/p1.ts-1"],
+				suiteOutcome: { status: "full", note: "Passed." },
+			}),
+			headline: "✔ Review done · 1 finding",
+			verdict: "No issues introduced by this change (1 pre-existing)",
+			checks: "Relevant tests ran",
+			statusTone: "success",
+			verdictTone: "success",
+			checksTone: "success",
+		},
+		{
 			name: "complete with worth-fixing findings",
 			source: details({
 				findings: [finding("src/p2.ts", 2, "P2")],
@@ -208,7 +228,12 @@ describe("review result colour semantics", () => {
 		{
 			name: "complete with relevant test failure and no findings",
 			source: details({
-				suiteOutcome: { status: "full", note: "Focused checks failed.", relevant_failures: true },
+				suiteOutcome: {
+					status: "full",
+					note: "Focused checks failed.",
+					relevant_failures: true,
+					failing_commands: ["pnpm exec vitest run src/commit.test.ts"],
+				},
 			}),
 			headline: "✔ Review done · no findings",
 			verdict: "Blocking issues found",
@@ -220,7 +245,12 @@ describe("review result colour semantics", () => {
 		{
 			name: "partial checks with relevant test failure",
 			source: details({
-				suiteOutcome: { status: "partial", note: "Some focused checks failed.", relevant_failures: true },
+				suiteOutcome: {
+					status: "partial",
+					note: "Some focused checks failed.",
+					relevant_failures: true,
+					failing_commands: ["pnpm exec vitest run src/commit.test.ts"],
+				},
 			}),
 			headline: "✔ Review done · no findings",
 			verdict: "Blocking issues found",
@@ -477,6 +507,43 @@ describe("review Markdown structure", () => {
 		expect(source).toContain("_ctrl+o for full details_")
 	})
 
+	it("names published pre-existing findings in Markdown and terminal verdicts", () => {
+		const preExisting = finding("src/existing.ts", 1, "P1")
+		const introduced = finding("src/introduced.ts", 2, "P2")
+		const cases = [
+			{
+				source: details({ findings: [preExisting], preExistingFindingIds: [preExisting.id] }),
+				verdict: "No issues introduced by this change (1 pre-existing)",
+			},
+			{
+				source: details({
+					findings: [preExisting, introduced],
+					preExistingFindingIds: [preExisting.id],
+				}),
+				verdict: "Issues worth fixing found (1 pre-existing)",
+			},
+			{
+				source: details({
+					findings: [preExisting],
+					preExistingFindingIds: [preExisting.id],
+					suiteOutcome: {
+						status: "full",
+						note: "The committed regression test failed.",
+						relevant_failures: true,
+						failing_commands: ["pnpm exec vitest run src/commit.test.ts"],
+					},
+				}),
+				verdict: "Blocking issues found (1 pre-existing)",
+			},
+		]
+		for (const { source, verdict } of cases) {
+			expect(buildReviewResultMarkdown(source, false)).toContain(`**Verdict:** ${verdict}`)
+			expect(stripTerminalSequences(renderReviewResultLines(source, testTheme, 120, false).join("\n"))).toContain(
+				verdict,
+			)
+		}
+	})
+
 	it("keeps incomplete and failed headline variants with partial-coverage notes", () => {
 		const partial = details({
 			coverage: { ...details().coverage, status: "partial", unfinished_lenses: ["spec"], submitted_lenses: 1 },
@@ -497,12 +564,134 @@ describe("review Markdown structure", () => {
 			findings: [finding("src/p3.ts", 3, "P3")],
 		})
 		expect(buildReviewResultMarkdown(failedWithFinding, false)).toContain("**Verdict:** Only minor issues found")
+		const preExisting = finding("src/existing.ts", 1, "P1")
+		const failedWithPreExisting = details({
+			coverage: failed.coverage,
+			findings: [preExisting],
+			preExistingFindingIds: [preExisting.id],
+		})
+		expect(buildReviewResultMarkdown(failedWithPreExisting, false)).toContain(
+			"**Verdict:** No issues introduced by this change (1 pre-existing)",
+		)
 		expect(markdown).toContain(
 			"**Checks:** Relevant tests didn't run: No focused checks were selected · 0 of 2 reviewers finished; some areas may not have been checked.",
 		)
 		expect(markdown).not.toContain("accepted candidate")
 		expect(markdown).not.toContain("Priority counts:")
 		expect(markdown).not.toContain("## ✔ Review done")
+	})
+
+	it("shows non-empty triage sections compactly and omits them when absent", () => {
+		const source = details({
+			reviewSummary:
+				"Coverage: complete. All 2 selected lenses submitted; 0 final findings from 1 accepted candidate. Priority counts: none.\nOrchestrator: checked the pinned base and realistic triggers.\nRelevant tests: full. Focused tests passed.",
+			summaryTriage: {
+				preExisting: [
+					{
+						title: "Existing parser limit",
+						path: "src/parser.ts:12",
+						note: "Legacy inputs can be rejected.",
+					},
+				],
+				edgeCases: ["Synthetic double cancellation checked; no proportional fix recommended."],
+			},
+			suiteOutcome: { status: "full", note: "Focused tests passed." },
+		})
+		for (const expanded of [false, true]) {
+			const markdown = buildReviewResultMarkdown(source, expanded)
+			expect(markdown).toContain("### Pre-existing issues")
+			expect(markdown).toContain("- Existing parser limit — src/parser.ts:12 — Legacy inputs can be rejected.")
+			expect(markdown).toContain("**Edge cases considered:** Synthetic double cancellation checked")
+			expect(markdown).toContain("**Verdict:** No issues found")
+		}
+		const terminal = stripTerminalSequences(renderReviewResultLines(source, testTheme, 120, false).join("\n"))
+		expect(terminal).toContain("Pre-existing issues")
+		expect(terminal).toContain("• Existing parser limit — src/parser.ts:12 — Legacy inputs can be rejected.")
+		expect(terminal).toContain("Edge cases considered: Synthetic double cancellation checked")
+
+		const without = details()
+		expect(buildReviewResultMarkdown(without, false)).not.toContain("Pre-existing issues")
+		expect(buildReviewResultMarkdown(without, true)).not.toContain("Edge cases considered")
+		expect(stripTerminalSequences(renderReviewResultLines(without, testTheme, 120, true).join("\n"))).not.toContain(
+			"Pre-existing issues",
+		)
+	})
+
+	it("preserves marker lines in orchestrator prose without promoting them into triage sections", () => {
+		const source = details({
+			reviewSummary:
+				"Coverage: complete. All 2 selected lenses submitted.\nOrchestrator: The analysis discussed these labels:\nPre-existing issues:\n- prose-only bullet\nEdge cases considered: prose-only note\nRelevant tests: full. Focused tests passed.",
+			suiteOutcome: { status: "full", note: "Focused tests passed." },
+		})
+		const collapsed = buildReviewResultMarkdown(source, false)
+		expect(collapsed).not.toContain("### Pre-existing issues")
+		expect(collapsed).not.toContain("**Edge cases considered:**")
+		expect(collapsed).not.toContain("prose-only bullet")
+		expect(collapsed).not.toContain("prose-only note")
+		const expanded = buildReviewResultMarkdown(source, true)
+		expect(expanded).not.toContain("### Pre-existing issues")
+		expect(expanded).not.toContain("**Edge cases considered:**")
+		expect(expanded).toContain("Pre-existing issues:")
+		expect(expanded).toContain("- prose-only bullet")
+		expect(expanded).toContain("Edge cases considered: prose-only note")
+	})
+
+	it("keeps cached semantic orchestration visible for a non-reconciled result", () => {
+		const scope: ResolvedReviewScope = {
+			kind: "branch",
+			refs: { branch: "feature", base: "main", resolvedBase: "main", head: "feature" },
+			includeWorkingTree: false,
+			baseSource: "explicit",
+			pinned: { baseSha: "a".repeat(40), headSha: "b".repeat(40), tipSha: "b".repeat(40) },
+			headKind: "commit",
+			dirty: false,
+			files: { changed: 0, anchorable: 0, unanchorable: 0 },
+			anchorSource: "local",
+			checkoutPath: "/fixture/repository",
+			contextDir: "/fixture/context",
+			commentableLinesPath: "/fixture/context/commentable-lines.json",
+			limitations: [],
+		}
+		const selection = resolveReviewPanel({ lenses: ["spec"], all: false, concurrency: 1 })
+		const state = createInitialPanelState(
+			{ scope, cleanup: async () => {} },
+			selection,
+			{ lenses: ["spec"], all: false, concurrency: 1 },
+			"/fixture/output",
+		)
+		const suiteOutcome = { status: "partial" as const, note: "The final cached check did not finish." }
+		state.reconciliation = {
+			status: "fallback",
+			reason: "Cached semantic orchestration remains available.",
+			provenance: {},
+			provenanceTruncatedCount: 0,
+			semantic: {
+				schema_version: REVIEW_RECONCILIATION_VERSION,
+				findings: [],
+				decisions: [],
+				threads: [],
+				orchestration: {
+					summary: "Cached process summary.",
+					reviewed: "Examined the cached parser review and its focused checks.",
+					suite_outcome: suiteOutcome,
+					unresolved_questions: [],
+				},
+			},
+		}
+		const result = reviewResultDetails(scope, {
+			state,
+			progress: {
+				phase: "complete",
+				lenses: [],
+				counts: { queued: 0, running: 0, submitted: 1, failed: 0, cancelled: 0, candidates: 0 },
+				coverage: details().coverage,
+				reconciliation: { status: state.reconciliation.status, reason: state.reconciliation.reason },
+			},
+			findings: [],
+			summaryPath: "/fixture/output/summary/final.json",
+		})
+		expect(result.reviewed).toBe("Examined the cached parser review and its focused checks.")
+		expect(result.suiteOutcome).toEqual(suiteOutcome)
 	})
 
 	it("states static execution once in the expanded review account", () => {

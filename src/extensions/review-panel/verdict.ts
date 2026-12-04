@@ -9,7 +9,9 @@ export interface ReviewVerdict {
 }
 
 export interface ReviewVerdictInput {
-	findings: ReadonlyArray<Pick<ReviewFindingRecord, "priority">>
+	findings: ReadonlyArray<Pick<ReviewFindingRecord, "priority"> & { id?: ReviewFindingRecord["id"] }>
+	/** Published pre-existing finding IDs are visible but never contribute to the verdict. */
+	preExistingFindingIds?: readonly string[]
 	suiteOutcome?: ReviewSuiteOutcome
 	staticReview?: boolean
 	coverage?: Pick<ReviewCoverage, "status" | "unfinished_lenses" | "submitted_lenses">
@@ -17,16 +19,22 @@ export interface ReviewVerdictInput {
 	unresolvedEnvironmentGapCount?: number
 }
 
-function hasChangeRelatedFailure(suiteOutcome: ReviewSuiteOutcome | undefined, staticReview: boolean): boolean {
-	// This flag is structured by the orchestrator. Old submissions without it
-	// deliberately do not infer test failure from note prose.
-	return !staticReview && suiteOutcome?.status !== "not_run" && suiteOutcome?.relevant_failures === true
+/** Static reviews never report execution failures; otherwise commands are required too. */
+export function hasFailingCommittedTests(suiteOutcome: ReviewSuiteOutcome | undefined, staticReview = false): boolean {
+	return (
+		!staticReview &&
+		suiteOutcome?.status !== "not_run" &&
+		suiteOutcome?.relevant_failures === true &&
+		suiteOutcome.failing_commands?.some((command) => command.trim().length > 0) === true
+	)
 }
 
 /** Deterministic reader verdict shared by interactive and posted summaries.
  * Finding severity and change-related relevant-test failures take precedence.
  * Only an empty, unfinished review with no submitted reviewers substitutes its status. */
 export function computeReviewVerdict(input: ReviewVerdictInput): ReviewVerdict {
+	const preExisting = new Set(input.preExistingFindingIds ?? [])
+	const findings = input.findings.filter((finding) => finding.id === undefined || !preExisting.has(finding.id))
 	if (
 		input.findings.length === 0 &&
 		input.coverage?.submitted_lenses === 0 &&
@@ -35,12 +43,12 @@ export function computeReviewVerdict(input: ReviewVerdictInput): ReviewVerdict {
 		return { kind: "not-completed", text: "Review not completed" }
 	}
 	const kind: ReviewVerdictKind =
-		input.findings.some((finding) => finding.priority === "P0" || finding.priority === "P1") ||
-		hasChangeRelatedFailure(input.suiteOutcome, input.staticReview === true)
+		findings.some((finding) => finding.priority === "P0" || finding.priority === "P1") ||
+		hasFailingCommittedTests(input.suiteOutcome, input.staticReview)
 			? "blocking"
-			: input.findings.some((finding) => finding.priority === "P2")
+			: findings.some((finding) => finding.priority === "P2")
 				? "worth-fixing"
-				: input.findings.length > 0
+				: findings.length > 0
 					? "minor"
 					: "none"
 	const base =
@@ -51,5 +59,12 @@ export function computeReviewVerdict(input: ReviewVerdictInput): ReviewVerdict {
 				: kind === "minor"
 					? "Only minor issues found"
 					: "No issues found"
-	return { kind, text: base }
+	const preExistingCount = preExisting.size
+	const text =
+		preExistingCount === 0
+			? base
+			: kind === "none"
+				? `No issues introduced by this change (${preExistingCount} pre-existing)`
+				: `${base} (${preExistingCount} pre-existing)`
+	return { kind, text }
 }

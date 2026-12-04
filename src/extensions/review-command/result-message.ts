@@ -6,6 +6,12 @@ import { formatReviewChecks, reviewChecksPresentation } from "../review-panel/ch
 import { compactExcerpt, sentenceParts } from "../review-panel/excerpt.js"
 import type { ReviewSuiteOutcome } from "../review-panel/orchestration-state.js"
 import { replaceReviewPaths } from "../review-panel/path-placeholders.js"
+import {
+	type ReconciliationSummaryTriage,
+	reconciliationPreExistingFindingIds,
+	reconciliationSummaryTriage,
+	reconciliationSummaryTriageLines,
+} from "../review-panel/reconciliation.js"
 
 export type { ReviewChecksPresentation } from "../review-panel/checks.js"
 export { formatReviewChecks, reviewChecksPresentation }
@@ -28,6 +34,8 @@ export interface ReviewResultDetails {
 	reviewSummary?: string
 	reviewed?: string
 	suiteOutcome?: ReviewSuiteOutcome
+	preExistingFindingIds?: readonly string[]
+	summaryTriage?: ReconciliationSummaryTriage
 	timeLimitReached?: boolean
 	unresolvedEnvironmentGapCount?: number
 	staticReview?: boolean
@@ -45,7 +53,10 @@ export function reviewResultDetails(
 	execution: ResolvedReviewTrust["execution"] = "execute",
 	cwd?: string,
 ): ReviewResultDetails {
-	const orchestration = result.state?.reconciliation.semantic?.orchestration
+	const reconciliation = result.state?.reconciliation
+	const semantic = reconciliation?.semantic
+	const orchestration = semantic?.orchestration
+	const preExistingFindingIds = reconciliationPreExistingFindingIds(semantic, reconciliation?.provenance)
 	return {
 		branch: friendlyRef(scope.refs.head),
 		base: friendlyRef(baseDisplayRef ?? scope.refs.resolvedBase),
@@ -56,6 +67,8 @@ export function reviewResultDetails(
 		reviewSummary: result.summary?.body,
 		...(orchestration?.reviewed ? { reviewed: orchestration.reviewed } : {}),
 		...(orchestration?.suite_outcome ? { suiteOutcome: orchestration.suite_outcome } : {}),
+		...(preExistingFindingIds.length > 0 ? { preExistingFindingIds } : {}),
+		summaryTriage: reconciliationSummaryTriage(semantic),
 		...(result.summary?.environment_gaps
 			? { unresolvedEnvironmentGapCount: result.summary.environment_gaps.length }
 			: {}),
@@ -197,6 +210,8 @@ interface DisplayEnvironmentGap {
 interface ReviewSummaryPresentation {
 	prose: string[]
 	gaps: DisplayEnvironmentGap[]
+	preExisting: string[]
+	edgeCasesConsidered?: string
 	relevantTests?: string
 }
 
@@ -225,13 +240,36 @@ function mergeEnvironmentGap(gaps: Map<string, DisplayEnvironmentGap>, input: Di
 	existing.unresolved ||= input.unresolved
 }
 
-/** Parse only the coordinator's fixed summary lines; full prose remains in the report. */
-function presentReviewSummary(body: string | undefined): ReviewSummaryPresentation {
+/** Remove the one exact block the coordinator appends after orchestrator prose. */
+function withoutCoordinatorTriageBlock(body: string, details: ReviewResultDetails): string {
+	const expected = reconciliationSummaryTriageLines(
+		details.summaryTriage ?? { preExisting: [], edgeCases: [] },
+		details.preExistingFindingIds?.length ?? 0,
+	).map((line) => findingDisplayText(details, line))
+	if (expected.length === 0) return body
+	const lines = body.split(/\r?\n/)
+	for (let start = lines.length - expected.length; start >= 0; start -= 1) {
+		if (expected.every((line, offset) => lines[start + offset] === line)) {
+			lines.splice(start, expected.length)
+			break
+		}
+	}
+	return lines.join("\n")
+}
+
+/** Parse fixed layout only. Structured reconciliation is the sole source for triage facts. */
+function presentReviewSummary(details: ReviewResultDetails): ReviewSummaryPresentation {
 	const prose: string[] = []
 	const gaps = new Map<string, DisplayEnvironmentGap>()
+	const preExisting = (details.summaryTriage?.preExisting ?? []).map((item) =>
+		findingDisplayText(details, `${item.title} — ${item.path} — ${item.note}`),
+	)
+	const edgeCases = details.summaryTriage?.edgeCases ?? []
+	const edgeCasesConsidered = edgeCases.length > 0 ? findingDisplayText(details, edgeCases.join("; ")) : undefined
 	let relevantTests: string | undefined
 	let readingGapBullets = false
-	for (const line of remainderOfReviewSummary(body ?? "").split(/\r?\n/)) {
+	const summaryBody = withoutCoordinatorTriageBlock(remainderOfReviewSummary(details.reviewSummary ?? ""), details)
+	for (const line of summaryBody.split(/\r?\n/)) {
 		const trimmed = line.trim()
 		if (!trimmed) continue
 		if (trimmed === "Environment gaps:") {
@@ -257,7 +295,13 @@ function presentReviewSummary(body: string | undefined): ReviewSummaryPresentati
 			prose.push(trimmed)
 		}
 	}
-	return { prose, gaps: [...gaps.values()], ...(relevantTests ? { relevantTests } : {}) }
+	return {
+		prose,
+		gaps: [...gaps.values()],
+		preExisting,
+		...(edgeCasesConsidered ? { edgeCasesConsidered } : {}),
+		...(relevantTests ? { relevantTests } : {}),
+	}
 }
 
 function environmentGapSource(gap: DisplayEnvironmentGap): string {
@@ -284,6 +328,7 @@ function resultVerdict(details: ReviewResultDetails, summary: ReviewSummaryPrese
 	const unresolved = details.unresolvedEnvironmentGapCount ?? summary.gaps.filter((gap) => gap.unresolved).length
 	return computeReviewVerdict({
 		findings: details.findings,
+		preExistingFindingIds: details.preExistingFindingIds,
 		suiteOutcome: details.suiteOutcome ?? summarySuiteOutcome(summary),
 		staticReview: details.staticReview,
 		unresolvedEnvironmentGapCount: unresolved,
@@ -302,7 +347,7 @@ function checksValue(details: ReviewResultDetails, summary: ReviewSummaryPresent
 
 /** Safe raw Markdown persisted with the TUI-only custom transcript message. */
 export function buildReviewResultMarkdown(details: ReviewResultDetails, expanded: boolean): string {
-	const summary = presentReviewSummary(details.reviewSummary)
+	const summary = presentReviewSummary(details)
 	const verdict = resultVerdict(details, summary)
 	const blocks = [
 		`## ${markdownText(summaryLine(details))} · ${markdownText(refsLabel(details))}`,
@@ -336,6 +381,14 @@ export function buildReviewResultMarkdown(details: ReviewResultDetails, expanded
 				blocks.push(`   **Fix**\n\n     ${findingMarkdownParagraphs(details, finding.suggestion)}`)
 			}
 		}
+	}
+
+	if (summary.preExisting.length > 0) {
+		blocks.push("### Pre-existing issues")
+		for (const item of summary.preExisting) blocks.push(`- ${markdownText(item)}`)
+	}
+	if (summary.edgeCasesConsidered) {
+		blocks.push(`**Edge cases considered:** ${markdownText(summary.edgeCasesConsidered)}`)
 	}
 
 	if (expanded) {
@@ -535,7 +588,7 @@ function renderResultText(
 		details.coverage.failed_lenses === 0 &&
 		details.coverage.cancelled_lenses === 0 &&
 		details.timeLimitReached !== true
-	const summary = presentReviewSummary(details.reviewSummary)
+	const summary = presentReviewSummary(details)
 	const verdict = resultVerdict(details, summary)
 	const verdictTone =
 		verdict.kind === "blocking" || verdict.kind === "not-completed"
@@ -649,6 +702,18 @@ function renderResultText(
 				pushProse(findingDisplayText(details, finding.suggestion), { indent: bodyIndent + 2 })
 			}
 		}
+	}
+
+	if (summary.preExisting.length > 0) {
+		blank()
+		push("Pre-existing issues", { style: bold })
+		for (const item of summary.preExisting) {
+			push(`• ${item}`, { continuationIndent: 2, maxLines: 1 })
+		}
+	}
+	if (summary.edgeCasesConsidered) {
+		blank()
+		push(`Edge cases considered: ${summary.edgeCasesConsidered}`, { maxLines: 1, style: dim })
 	}
 
 	if (expanded) {

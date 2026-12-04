@@ -39,7 +39,11 @@ import { replaceReviewPaths } from "./path-placeholders.js"
 import { sameFilesystemPath } from "./paths.js"
 import {
 	parseSemanticReconciliation,
+	preExistingPathExistsAtBase,
 	ReconciliationInvocationError,
+	reconciliationPreExistingFindingIds,
+	reconciliationSummaryTriage,
+	reconciliationSummaryTriageLines,
 	type ValidatedReconciliation,
 	validateSemanticReconciliation,
 } from "./reconciliation.js"
@@ -50,7 +54,7 @@ import {
 	type ReviewPanelResult,
 	type ReviewPresentationPaths,
 } from "./types.js"
-import { computeReviewVerdict } from "./verdict.js"
+import { computeReviewVerdict, hasFailingCommittedTests } from "./verdict.js"
 
 const AWAITING_RECONCILIATION = "Deterministic fallback checkpoint; semantic reconciliation is pending."
 
@@ -322,6 +326,18 @@ function boundSummaryBody(prefix: string, footer?: string): string {
 	return `${utf8Prefix(retained, footerBudget)}${SUMMARY_TRUNCATION_NOTICE}`
 }
 
+function triageSummaryParts(store: ReviewPanelStateStore): string[] {
+	const reconciliation = store.state.reconciliation
+	const triage = reconciliationSummaryTriage(
+		reconciliation.status === "reconciled" ? reconciliation.semantic : undefined,
+	)
+	const publishedPreExisting = reconciliationPreExistingFindingIds(
+		reconciliation.status === "reconciled" ? reconciliation.semantic : undefined,
+		reconciliation.provenance,
+	).length
+	return reconciliationSummaryTriageLines(triage, publishedPreExisting)
+}
+
 async function summaryBody(
 	store: ReviewPanelStateStore,
 	finalFindings: readonly ReviewFindingRecord[],
@@ -346,13 +362,22 @@ async function summaryBody(
 	])
 	const verdict = computeReviewVerdict({
 		findings: finalFindings,
+		preExistingFindingIds: reconciliationPreExistingFindingIds(
+			store.state.reconciliation.status === "reconciled" ? store.state.reconciliation.semantic : undefined,
+			store.state.reconciliation.provenance,
+		),
 		suiteOutcome: orchestration?.suiteOutcome,
 		staticReview: orchestration?.execute === false,
 		unresolvedEnvironmentGapCount: environmentGaps.unresolved.length,
 		coverage,
 	})
 	if (!setup || !orchestration) {
-		return boundSummaryBody(replaceReviewPaths([`Verdict: ${verdict.text}`, base].join("\n"), presentationPaths))
+		return boundSummaryBody(
+			replaceReviewPaths(
+				[`Verdict: ${verdict.text}`, base, ...triageSummaryParts(store)].join("\n"),
+				presentationPaths,
+			),
+		)
 	}
 	const parts = [`Verdict: ${verdict.text}`]
 	const semanticOrchestration = store.state.reconciliation.semantic?.orchestration
@@ -363,6 +388,7 @@ async function summaryBody(
 	if (store.state.reconciliation.status === "reconciled" && semanticOrchestration?.summary) {
 		parts.push(`Orchestrator: ${semanticOrchestration.summary}`)
 	}
+	parts.push(...triageSummaryParts(store))
 	if (!orchestration.execute) {
 		parts.push(
 			"Static read-only review: no code was run. Execution was unavailable by design; per-lens execution gaps are not expected.",
@@ -402,6 +428,9 @@ async function summaryBody(
 		}
 	}
 	const footer = [`Relevant tests: ${orchestration.suiteOutcome.status}. ${orchestration.suiteOutcome.note}`]
+	if (hasFailingCommittedTests(orchestration.suiteOutcome, !orchestration.execute)) {
+		footer.push(`Failing committed tests/commands: ${orchestration.suiteOutcome.failing_commands?.join(" | ")}`)
+	}
 	if (orchestration.unresolvedQuestions.length) {
 		footer.push(`Unresolved questions: ${orchestration.unresolvedQuestions.join(" | ")}`)
 	}
@@ -442,7 +471,10 @@ async function summaryBody(
 		if (omitted > 0) compactGapParts.push(`- …and ${omitted} more (see structured environment_gaps)`)
 		compactBody = withoutNul(compose(compactGapParts))
 	}
-	return boundSummaryBody(replaceReviewPaths(compactBody, presentationPaths), footer.join("\n"))
+	return boundSummaryBody(
+		replaceReviewPaths(compactBody, presentationPaths),
+		replaceReviewPaths(footer.join("\n"), presentationPaths),
+	)
 }
 
 export interface FinalizeReviewPanelOptions {
@@ -453,6 +485,8 @@ export interface FinalizeReviewPanelOptions {
 	worktreeRoot?: string
 	/** Initial result, or a repaired result after receiving validation errors. */
 	reconcile?: (validationErrors?: string) => Promise<unknown>
+	/** Test override; production checks each cited path at the pinned base with Git. */
+	preExistingPathExists?: (path: string) => Promise<boolean>
 	hasVerifier: boolean
 	/** Synchronize source writers immediately before replacing any final artifact. */
 	beforePublish?: () => Promise<void>
@@ -533,6 +567,10 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 	const presentationPaths = await finalizationPresentationPaths(outputDir, options.worktreeRoot)
 	const candidates = orderedCandidates(store.state.candidates)
 	const digest = candidateInputDigest(candidates)
+	const preExistingPathExists =
+		options.preExistingPathExists ??
+		((path: string) =>
+			preExistingPathExistsAtBase(store.state.scope.checkoutPath, store.state.scope.pinned.baseSha, path))
 	if (store.state.reconciliation.inputDigest !== digest || !(await fileExists(paths.findingsPath))) {
 		await checkpointReviewPanelFallback(store, paths.findingsPath, presentationPaths)
 	}
@@ -557,11 +595,16 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 	) {
 		try {
 			const cached = store.state.reconciliation.semantic
-			validated = await validateSemanticReconciliation(cached, candidates, {
-				writer: "final",
-				contextDir,
-				outputDir,
-			})
+			validated = await validateSemanticReconciliation(
+				cached,
+				candidates,
+				{
+					writer: "final",
+					contextDir,
+					outputDir,
+				},
+				{ allowLegacyMissingTriage: true, preExistingPathExists },
+			)
 			replyBatch = await prepareReplyBatch(outputDir, cached.threads, presentationPaths)
 		} catch (error) {
 			validated = undefined
@@ -617,6 +660,7 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 				typeof response === "string" ? parseSemanticReconciliation(response) : response,
 				candidates,
 				{ writer: "final", contextDir, outputDir },
+				{ preExistingPathExists },
 			)
 		}
 		const fallback = async (reason: string) => {
@@ -714,7 +758,7 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 		coverage,
 		...(reviewed ? { reviewed: replaceReviewPaths(reviewed, presentationPaths) } : {}),
 		...(checks ? { checks } : {}),
-		relevant_tests_failed: orchestration?.suiteOutcome.relevant_failures === true,
+		relevant_tests_failed: hasFailingCommittedTests(orchestration?.suiteOutcome, orchestration?.execute === false),
 		completion: completionForCoverage(coverage, timeLimitReached),
 	}
 	let summary: ReviewSummaryRecord | undefined

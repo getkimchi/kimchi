@@ -237,14 +237,34 @@ function reconciliation(withFinding: boolean, withCritical = false): Record<stri
 	if (!withFinding) {
 		return { schema_version: "review-reconciliation/v1", findings: [], decisions: [], threads: [], orchestration }
 	}
-	const warning = { id: "changed-export", ...FIXTURE_FINDING, candidate_ids: ["spec-1"] }
+	const triage = {
+		origin: "introduced",
+		origin_evidence: "The pinned base lacks the changed export.",
+		trigger: "occasional",
+		trigger_note: "Every consumer of the changed export reaches this behavior.",
+		deliberate: false,
+		deliberate_evidence: "",
+		safety_boundary: false,
+		safety_boundary_harm: "",
+	}
+	const warning = { id: "changed-export", ...FIXTURE_FINDING, candidate_ids: ["spec-1"], triage }
 	const warningDecision = {
 		candidate_id: "spec-1",
 		disposition: "retained",
 		finding: "changed-export",
 		reason: "Independent candidate in the deterministic fixture.",
 	}
-	const critical = { id: "critical-export", ...CRITICAL_FINDING, candidate_ids: ["spec-2"] }
+	const critical = {
+		id: "critical-export",
+		...CRITICAL_FINDING,
+		candidate_ids: ["spec-2"],
+		triage: {
+			...triage,
+			trigger_note: "Every unauthenticated caller reaches the privileged path.",
+			safety_boundary_harm:
+				"Authorization: an unauthenticated caller can enter the privileged path and access protected data.",
+		},
+	}
 	const criticalDecision = {
 		candidate_id: "spec-2",
 		disposition: "retained",

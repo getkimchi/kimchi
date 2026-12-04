@@ -3,7 +3,7 @@ import { Type } from "typebox"
 import { registerReadOnlyToolProvider } from "../../shared/planning/tool-profile-manager.js"
 import { REVIEW_RECONCILIATION_SUBMISSION_TOOL_NAME } from "../../shared/review-submissions.js"
 import { REVIEW_FINDING_PRIORITIES, REVIEW_FINDING_TYPES } from "../review-submit/store.js"
-import { REVIEW_RECONCILIATION_VERSION, type SemanticReconciliation } from "./types.js"
+import { RECONCILIATION_TRIAGE_LIMITS, REVIEW_RECONCILIATION_VERSION, type SemanticReconciliation } from "./types.js"
 
 export const REVIEW_RECONCILIATION_TOOL = REVIEW_RECONCILIATION_SUBMISSION_TOOL_NAME
 
@@ -23,6 +23,33 @@ const evidenceKind = Type.Union([
 	Type.Literal("new_test"),
 	Type.Literal("none"),
 ])
+const triage = Type.Object(
+	{
+		origin: Type.Union([Type.Literal("introduced"), Type.Literal("pre_existing"), Type.Literal("unknown")]),
+		origin_evidence: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.originEvidenceCharacters }),
+		trigger: Type.Union([
+			Type.Literal("common"),
+			Type.Literal("occasional"),
+			Type.Literal("rare"),
+			Type.Literal("contrived"),
+			Type.Literal("attacker_controlled"),
+		]),
+		trigger_note: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.triggerNoteCharacters }),
+		deliberate: Type.Boolean(),
+		deliberate_evidence: Type.String({ maxLength: RECONCILIATION_TRIAGE_LIMITS.deliberateEvidenceCharacters }),
+		safety_boundary: Type.Boolean(),
+		safety_boundary_harm: Type.String({
+			maxLength: RECONCILIATION_TRIAGE_LIMITS.safetyBoundaryHarmCharacters,
+			description:
+				"One non-empty line required with deliberate=true and safety_boundary=true, and for every P0/P1 finding with type=security whether deliberate or not, naming the concrete boundary and reachable harm; otherwise empty. For deliberate behavior, the harm must be beyond the change's intended behavior.",
+		}),
+	},
+	{
+		additionalProperties: false,
+		description:
+			"Required for P0-P2. P3/P4 skip the base-origin check; rare/contrived triggers and non-safety deliberate design questions publish at P3, except P0/P1 security findings with reachable harm retain severity and type.",
+	},
+)
 
 export interface ReconciliationSubmissionBridge {
 	value?: SemanticReconciliation
@@ -40,7 +67,7 @@ export function createReconciliationSubmissionExtension(
 			name: REVIEW_RECONCILIATION_TOOL,
 			label: "Submit Reconciliation Result",
 			description:
-				"Return the completed semantic reconciliation as structured fields. Omitted finding path, line, description, explanation, suggestion, and type copy from the first candidate. A merged finding may supply synthesized description, explanation, and suggestion fields. A retained single-candidate finding may also correct those body fields with a short correction_reason, required whenever any differs from its source candidate; candidate_ids and anchors stay unchanged, and normal validation applies. Do not state finding counts or per-priority counts in orchestration.summary; the coordinator computes and prepends them. Optionally list environment gap IDs resolved by orchestrator verification. Submit it when final instead of describing the result in prose; if validation returns an error, correct the same submission.",
+				"Return the completed semantic reconciliation as structured fields. Omitted finding path, line, description, explanation, suggestion, and type copy from the first candidate. A merged finding may supply synthesized description, explanation, and suggestion fields. A retained single-candidate finding may also correct those body fields with a short correction_reason, required whenever any differs from its source candidate; candidate_ids and anchors stay unchanged, and normal validation applies. Every P0-P2 finding requires triage with base-origin evidence and a realistic-trigger classification; the coordinator applies caps and pre-existing exclusions deterministically. Optionally supply bounded pre_existing summary items and edge_cases_considered notes. Do not state finding counts or per-priority counts in orchestration.summary; the coordinator computes and prepends them. Optionally list environment gap IDs resolved by orchestrator verification. Submit it when final instead of describing the result in prose; if validation returns an error, correct the same submission.",
 			parameters: Type.Object(
 				{
 					schema_version: Type.Literal(REVIEW_RECONCILIATION_VERSION),
@@ -65,6 +92,7 @@ export function createReconciliationSubmissionExtension(
 											"Short evidence-based rationale; required when a retained single-candidate finding rewrites description, explanation, or suggestion.",
 									}),
 								),
+								triage: Type.Optional(triage),
 							},
 							{ additionalProperties: false },
 						),
@@ -79,6 +107,24 @@ export function createReconciliationSubmissionExtension(
 							},
 							{ additionalProperties: false },
 						),
+					),
+					pre_existing: Type.Optional(
+						Type.Array(
+							Type.Object(
+								{
+									title: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.summaryTitleCharacters }),
+									path: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.summaryPathCharacters }),
+									note: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.summaryTextCharacters }),
+								},
+								{ additionalProperties: false },
+							),
+							{ maxItems: RECONCILIATION_TRIAGE_LIMITS.summaryItems },
+						),
+					),
+					edge_cases_considered: Type.Optional(
+						Type.Array(Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.summaryTextCharacters }), {
+							maxItems: RECONCILIATION_TRIAGE_LIMITS.summaryItems,
+						}),
 					),
 					threads: Type.Array(
 						Type.Object(
@@ -103,6 +149,16 @@ export function createReconciliationSubmissionExtension(
 									status: Type.Union([Type.Literal("full"), Type.Literal("partial"), Type.Literal("not_run")]),
 									note: Type.String({ minLength: 1, maxLength: 4000 }),
 									relevant_failures: Type.Optional(Type.Boolean()),
+									failing_commands: Type.Optional(
+										Type.Array(
+											Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.failingCommandCharacters }),
+											{
+												maxItems: RECONCILIATION_TRIAGE_LIMITS.failingCommands,
+												description:
+													"Committed test paths/commands that failed because of this change; required and non-empty when relevant_failures is true. Reviewer-authored probes never qualify.",
+											},
+										),
+									),
 								}),
 								unresolved_questions: Type.Array(Type.String({ minLength: 1, maxLength: 2000 }), {
 									maxItems: 50,

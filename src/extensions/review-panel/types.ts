@@ -15,6 +15,19 @@ export const REVIEW_PANEL_STATE_VERSION = "review-panel/v1"
 export const REVIEW_RECONCILIATION_REQUEST_VERSION = "review-reconciliation-request/v1"
 export const REVIEW_RECONCILIATION_VERSION = "review-reconciliation/v1"
 
+export const RECONCILIATION_TRIAGE_LIMITS = {
+	originEvidenceCharacters: 2000,
+	deliberateEvidenceCharacters: 2000,
+	safetyBoundaryHarmCharacters: 2000,
+	triggerNoteCharacters: 1000,
+	failingCommands: 50,
+	failingCommandCharacters: 2000,
+	summaryItems: 20,
+	summaryTitleCharacters: 80,
+	summaryPathCharacters: 512,
+	summaryTextCharacters: 500,
+} as const
+
 export type ReviewLensStatus = "queued" | "running" | "submitted" | "failed" | "cancelled"
 export type ReviewPanelPhase = "setup" | "reviewing" | "reserve" | "reconciling" | "complete"
 
@@ -43,6 +56,23 @@ export interface ReconciliationDecision {
 	reason: string
 }
 
+export interface ReconciliationFindingTriage {
+	origin: "introduced" | "pre_existing" | "unknown"
+	origin_evidence: string
+	trigger: "common" | "occasional" | "rare" | "contrived" | "attacker_controlled"
+	trigger_note: string
+	deliberate: boolean
+	deliberate_evidence: string
+	safety_boundary: boolean
+	safety_boundary_harm: string
+}
+
+export interface ReconciliationPreExisting {
+	title: string
+	path: string
+	note: string
+}
+
 export interface ReconciliationFinding
 	extends Omit<FindingInput, "derived_from" | "path" | "line" | "description" | "explanation" | "suggestion" | "type"> {
 	id: string
@@ -55,6 +85,8 @@ export interface ReconciliationFinding
 	type?: FindingInput["type"]
 	/** Evidence-based rationale required for retained single-candidate body corrections. */
 	correction_reason?: string
+	/** Required for P0–P2 submissions; optional for lower priorities and legacy cached records. */
+	triage?: ReconciliationFindingTriage
 }
 
 export interface ReconciliationThread {
@@ -73,11 +105,20 @@ export interface SemanticReconciliation {
 	findings: ReconciliationFinding[]
 	decisions: ReconciliationDecision[]
 	threads: ReconciliationThread[]
+	/** Additional base issues excluded from findings and verdict. */
+	pre_existing?: ReconciliationPreExisting[]
+	/** Bounded one-line notes for checked but deliberately unactioned rare cases. */
+	edge_cases_considered?: string[]
 	orchestration?: {
 		summary: string
 		/** Optional 1–2 sentence reader-facing account of areas reviewed and checks executed. */
 		reviewed?: string
-		suite_outcome: { status: "full" | "partial" | "not_run"; note: string; relevant_failures?: boolean }
+		suite_outcome: {
+			status: "full" | "partial" | "not_run"
+			note: string
+			relevant_failures?: boolean
+			failing_commands?: string[]
+		}
 		unresolved_questions: string[]
 		/** Stable writer-local environment gap IDs resolved by orchestrator verification. */
 		resolved_environment_gaps?: string[]

@@ -19,6 +19,51 @@ describe("computeReviewVerdict", () => {
 		expect(verdict).not.toHaveProperty("qualifier")
 	})
 
+	it("names a published pre-existing P1 finding without using it for severity", () => {
+		expect(
+			computeReviewVerdict({
+				findings: [{ id: "final-1", priority: "P1" }],
+				preExistingFindingIds: ["final-1"],
+			}),
+		).toEqual({ kind: "none", text: "No issues introduced by this change (1 pre-existing)" })
+	})
+
+	it("keeps a committed-test failure blocking when only pre-existing findings were published", () => {
+		expect(
+			computeReviewVerdict({
+				findings: [{ id: "final-1", priority: "P1" }],
+				preExistingFindingIds: ["final-1"],
+				suiteOutcome: {
+					...suite("full", "The committed regression test failed."),
+					relevant_failures: true,
+					failing_commands: ["pnpm exec vitest run src/commit.test.ts"],
+				},
+			}),
+		).toEqual({ kind: "blocking", text: "Blocking issues found (1 pre-existing)" })
+	})
+
+	it("appends the published pre-existing count to an introduced-findings verdict", () => {
+		expect(
+			computeReviewVerdict({
+				findings: [
+					{ id: "final-1", priority: "P2" },
+					{ id: "final-2", priority: "P1" },
+					{ id: "final-3", priority: "P3" },
+				],
+				preExistingFindingIds: ["final-2", "final-3"],
+			}),
+		).toEqual({ kind: "worth-fixing", text: "Issues worth fixing found (2 pre-existing)" })
+	})
+
+	it("ignores relevant_failures without a named failing committed command", () => {
+		expect(
+			computeReviewVerdict({
+				findings: [{ priority: "P2" }],
+				suiteOutcome: { ...suite("full", "A reviewer-authored probe failed."), relevant_failures: true },
+			}),
+		).toEqual({ kind: "worth-fixing", text: "Issues worth fixing found" })
+	})
+
 	it("counts only minor findings when no higher priority exists", () => {
 		expect(computeReviewVerdict({ findings: [{ priority: "P3" }, { priority: "P4" }] }).text).toBe(
 			"Only minor issues found",
@@ -43,6 +88,13 @@ describe("computeReviewVerdict", () => {
 			text: "Issues worth fixing found",
 		})
 		expect(
+			computeReviewVerdict({
+				findings: [{ id: "final-1", priority: "P1" }],
+				preExistingFindingIds: ["final-1"],
+				coverage,
+			}),
+		).toEqual({ kind: "none", text: "No issues introduced by this change (1 pre-existing)" })
+		expect(
 			computeReviewVerdict({ findings: [], coverage: { ...coverage, status: "complete", unfinished_lenses: [] } }),
 		).toEqual({ kind: "none", text: "No issues found" })
 	})
@@ -51,7 +103,11 @@ describe("computeReviewVerdict", () => {
 		expect(
 			computeReviewVerdict({
 				findings: [],
-				suiteOutcome: { ...suite("full", "Focused checks failed."), relevant_failures: true },
+				suiteOutcome: {
+					...suite("full", "Focused checks failed."),
+					relevant_failures: true,
+					failing_commands: ["pnpm exec vitest run src/commit.test.ts"],
+				},
 			}).text,
 		).toBe("Blocking issues found")
 	})
@@ -113,7 +169,11 @@ describe("computeReviewVerdict", () => {
 		expect(
 			computeReviewVerdict({
 				findings: [],
-				suiteOutcome: { ...suite("full", "Changed-area tests failed."), relevant_failures: true },
+				suiteOutcome: {
+					...suite("full", "Changed-area tests failed."),
+					relevant_failures: true,
+					failing_commands: ["pnpm test -- --runTestsByPath src/commit.test.ts"],
+				},
 			}),
 		).toMatchObject({ kind: "blocking", text: "Blocking issues found" })
 	})

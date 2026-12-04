@@ -267,9 +267,15 @@ with no submitted reviewers. The existing complete/partial/error glyphs remain
 unchanged. Findings are grouped
 under counted, severity-colored priority headings (`Critical`, `Blocking`,
 `Worth fixing`, or `Minor`). A deterministic Verdict is **Blocking issues
-found** for any P0/P1 or explicitly attributed scoped/change-related test
-failure, **Issues worth fixing found** for P2, **Only minor issues found** for
-P3/P4 only, and **No issues found** otherwise, with no verification qualifier.
+found** for any introduced P0/P1 or explicitly attributed failure of the
+change's own committed tests, **Issues worth fixing found** for introduced P2,
+**Only minor issues found** for P3/P4 only, and **No issues found** otherwise,
+with no verification qualifier. Visible pre-existing findings never contribute
+to Verdict. When at least one published finding is pre-existing, the applicable
+Verdict gains an **(N pre-existing)** suffix; if no introduced finding or
+attributed failure remains, the wording is **No issues introduced by this
+change (N pre-existing)** instead of **No issues found**. The summary body
+states how many published and summary-only pre-existing items were excluded.
 The only completion-wording exception is partial/unfinished coverage with zero
 submitted reviewers and no findings: Verdict is **Review not completed** there,
 including in Markdown and the summary body. If findings remain, their severity
@@ -280,9 +286,12 @@ timeout, missing tool, or environment. Deliberately not running the full
 repository suite is not partial by itself. The same shared helper writes optional
 `reviewed`, `checks`, `relevant_tests_failed`, and `completion` fields to
 `summary/final.json`; it does not infer failure from note text, and the
-verdict uses only the structured `suite_outcome.relevant_failures` boolean
-(default false for older submissions). `completion` reuses coverage, with
-deadline/cutoff time-limit state rather than ordinary cancellation.
+verdict requires both `suite_outcome.relevant_failures` and non-empty
+`failing_commands` identifying existing or change-added committed tests that
+failed because of the change. Reviewer-authored probe failures never qualify,
+produce no blocking verdict, and leave `relevant_tests_failed` false. Valid
+failing commands are named in the summary body. `completion` reuses coverage,
+with deadline/cutoff time-limit state rather than ordinary cancellation.
 
 The collapsed block aligns optional reader-facing Reviewed text and Checks with
 Verdict; older/fallback sessions omit Reviewed. Checks says `Relevant tests
@@ -303,7 +312,13 @@ between findings. Long explanations split only at sentence boundaries outside
 backtick spans. Inline code uses accent text without backticks in the TUI and
 moves complete short spans to the next line when needed; the Markdown mirror
 retains backticks. Semantic category colors and the priority colors are
-independently defined; finding paths remain accent.
+independently defined; finding paths remain accent. Non-empty `Pre-existing
+issues` and `Edge cases considered` sections derived from structured
+reconciliation (and also written to the summary body) appear compactly in
+collapsed and expanded TUI/Markdown results; prose marker lines are not
+reparsed as triage facts. They are
+omitted when empty. Summary-only pre-existing entries do not contribute to
+finding counts, and no pre-existing item contributes to Verdict.
 
 The shared exact coordinator/home path alias replaces `<checkout>`, `<scratch>`,
 `<review>`, and `~` in finding description/explanation/suggestion display and in

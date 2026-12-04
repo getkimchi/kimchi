@@ -58,8 +58,10 @@ describe("review orchestrator tools", () => {
 		expect(prompt).toContain("builds, typechecks, tests, or reproductions actually executed")
 		expect(prompt).toContain('use "partial" only when some of those chosen checks could not complete')
 		expect(prompt).toContain("including the reason for any full-suite run")
+		expect(prompt).toContain("Set relevant_failures true only when this change's own committed tests")
+		expect(prompt).toContain("include non-empty failing_commands")
 		expect(prompt).toContain(
-			"Set relevant_failures true exactly when scoped or changed-area tests failed because of this change",
+			"reviewer- or orchestrator-authored probes are evidence for findings, never relevant test failures",
 		)
 	})
 
@@ -279,7 +281,11 @@ describe("review prompts", () => {
 		const pacing = "Pace heavy background checks using the resource figures above"
 
 		expect(executing).toContain(pacing)
+		expect(executing).toContain("git show <base>:<path>")
 		expect(staticReview).not.toContain(pacing)
+		expect(staticReview).not.toContain("git show <base>:<path>")
+		expect(staticReview).toContain("read-only base-revision follow-up")
+		expect(staticReview).not.toContain("probe in your own worktree")
 		expect(staticReview).not.toContain("Never call a failure pre-existing without observing that same failure on base")
 	})
 
@@ -301,13 +307,43 @@ describe("review prompts", () => {
 			"Never rate them above P3 unless a concrete bug is demonstrated",
 			"Convention findings always publish as P4; for P3 critical-path maintainability findings, use reliability (or design when questioning intentional behavior).",
 			"bug, security, reliability, performance, convention, test-gap, docs, or design",
-			"name the intent and where it is stated",
-			"propose an alternative that preserves the intent; use type design",
-			"Intent does not lower priority by itself",
+			"treat the finding as a design question capped at P3 and use type design",
+			"propose an alternative that preserves the intent",
+			"security property, permission control, or data loss/corruption; record safety_boundary: true instead",
 		]) {
 			expect(prompt).toContain(expected)
 		}
 		expect(prompt).not.toContain("duplicated validation invites future drift")
+	})
+
+	it("grounds trigger frequency and requires concrete safety harm", () => {
+		const prompt = buildReviewOrchestratorPrompt({ target, execute: false, worktrees: [] })
+		for (const expected of [
+			"every run of the changed feature or every install via the documented install path",
+			"users of an optional but supported mode",
+			"an optional feature plus specific timing, concurrency between clients, a provider outage plus a specific state, or an unusual configuration value",
+			"contrived: crafted input nobody sends in normal use",
+			"Before rating common or occasional, check that the precondition exists in practice: the distribution channel, mode, configuration or caller is actually shipped and used, not only possible.",
+			"The change's stated purpose cannot itself count as crossing a boundary",
+			"A crossing needs harm beyond the intended behavior, such as data loss the user did not ask for or bypassing a permission prompt.",
+			"safety_boundary_harm: a one-line statement naming the concrete boundary (which security property, permission control, or data) and the harm that crosses it",
+			"triage {origin, origin_evidence, trigger, trigger_note, deliberate, deliberate_evidence, safety_boundary, safety_boundary_harm}",
+			"safety_boundary_harm is empty unless deliberate=true and safety_boundary=true, or the finding is P0/P1 security",
+		]) {
+			expect(prompt).toContain(expected)
+		}
+	})
+
+	it("rates security findings by reachable harm rather than a bypassed control alone", () => {
+		const prompt = buildReviewOrchestratorPrompt({ target, execute: false, worktrees: [] })
+		for (const expected of [
+			"rate priority by the harm actually reachable through the gap, not by the fact that a control was bypassed",
+			"only to actions that would have been allowed anyway, or only to resource use",
+			"data loss or corruption, secret or data exposure, code execution the user did not approve, or a write the permission control was meant to stop",
+			"Every P0/P1 security finding, whether deliberate or not, requires safety_boundary_harm",
+		]) {
+			expect(prompt).toContain(expected)
+		}
 	})
 
 	it("puts dependency, environment, and finding-evidence rules in lens and follow-up prompts", () => {
