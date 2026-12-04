@@ -221,6 +221,7 @@ import {
 	prepareProviderRequest,
 	recordProviderResponse,
 } from "./extensions/work-attribution.js"
+import workspaceActivityExtension from "./extensions/workspace-activity/index.js"
 import { normalizeAtFileArgs } from "./fs-paths.js"
 import { installGlobalFetchInstrumentation } from "./http/instrument-fetch.js"
 import {
@@ -1155,6 +1156,7 @@ async function cliMain(): Promise<void> {
 					{ id: "extensions.pr-watch", factory: prWatchExtension },
 				] satisfies ManagedExtensionFactory[]),
 				telemetryExtension(telemetryConfig),
+				workspaceActivityExtension(),
 				sessionMetadataExtension(),
 				surveysExtension(),
 				toolRenderingExtension,
