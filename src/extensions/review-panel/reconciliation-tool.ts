@@ -68,7 +68,7 @@ const triage = Type.Object(
 	{
 		additionalProperties: false,
 		description:
-			"Required for P0-P2. P3/P4 skip base-origin checks unless classifying scope. Rare/contrived triggers and non-safety deliberate design questions publish at P3, except P0/P1 security findings with reachable harm retain severity and type. Security, permission-control, and data-loss non-goals/known limits publish as deferred findings excluded from the verdict; other scope conflicts are summary-only. Done-when remains an ordinary finding, and pre-existing origin takes precedence over deferral.",
+			"Required for P0-P2. P3/P4 skip base-origin checks unless classifying scope. Rare/contrived triggers and non-safety deliberate design questions publish at P3, except deferred findings and P0/P1 security findings with reachable harm retain severity and type. Security, permission-control, and data-loss non-goals/known limits publish as deferred findings excluded from the verdict; other scope conflicts are summary-only. Done-when remains an ordinary finding, and pre-existing origin takes precedence over deferral.",
 	},
 )
 

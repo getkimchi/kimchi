@@ -132,6 +132,50 @@ describe("local review print mode", () => {
 		})
 	})
 
+	it("prints the existing non-blocking verdict when findings are deferred", async () => {
+		const root = sandbox()
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		ctx.isProjectTrusted = vi.fn(() => true)
+		const { api } = createExtensionApi()
+		const log = vi.spyOn(console, "log").mockImplementation(() => {})
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const summaryPath = join(root, "report.json")
+		const deps = dependencies(root, summaryPath)
+		deps.runPanel = vi.fn(async () => ({
+			progress: { coverage: { status: "complete", unfinished_lenses: [] } },
+			findings: [
+				{
+					schema_version: "review-finding/v1",
+					id: "final-1",
+					writer: "final",
+					seq: 1,
+					created_at: "2026-12-04T12:00:00Z",
+					path: "src/value.ts",
+					line: 2,
+					title: "The new export lacks a behavior guard",
+					description: "The new export changes behavior without a guard.",
+					explanation: "Deferred by the PR: The guard is follow-up work.",
+					suggestion: "Guard the changed behavior.",
+					priority: "P1",
+					type: "security",
+					deferred: true,
+				},
+			],
+			summaryPath,
+			summary: reviewSummaryFixture("Verdict: Only deferred issues found (1 deferred)\nCoverage: complete."),
+		})) as never
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+		)
+
+		expect(log).toHaveBeenCalledWith(
+			`Review complete: 1 final finding.\nComplete reviewer coverage.\nVerdict: Only deferred issues found (1 deferred)\nReport: ${summaryPath}`,
+		)
+	})
+
 	it("reads --context inputs before target resolution resets their directory", async () => {
 		const root = sandbox()
 		const contextDir = join(root, ".kimchi", "review-context")

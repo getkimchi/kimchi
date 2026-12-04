@@ -173,13 +173,17 @@ function reviewResultSummary(
 	execution: ResolvedReviewTrust["execution"] = "execute",
 ): string[] {
 	const coverage = result.progress.coverage
+	const summaryLines = result.summary.body.split(/\r?\n/)
 	return [
 		`Review ${coverage.status}: ${result.findings.length} final finding${result.findings.length === 1 ? "" : "s"}.`,
 		...(execution === "static" ? ["Static review: no repository code was run."] : []),
 		coverage.unfinished_lenses.length
 			? `Reviewer coverage deferred; unfinished reviewers: ${coverage.unfinished_lenses.join(", ")}.`
 			: "Complete reviewer coverage.",
-		...result.summary.body.split(/\r?\n/).filter((line) => line.startsWith("Outside stated scope: ")),
+		...(result.findings.some((finding) => finding.deferred)
+			? summaryLines.filter((line) => line.startsWith("Verdict: "))
+			: []),
+		...summaryLines.filter((line) => line.startsWith("Outside stated scope: ")),
 	]
 }
 
@@ -242,7 +246,10 @@ function nonTuiReporter(
 		result(result) {
 			if (!visible) return
 			const findings = result.findings.length
-				? result.findings.map((finding) => `${finding.priority} ${finding.path}:${finding.line} ${finding.title}`)
+				? result.findings.map(
+						(finding) =>
+							`${finding.priority} ${finding.path}:${finding.line} ${finding.title}${finding.deferred ? " [deferred]" : ""}`,
+					)
 				: ["No findings."]
 			const summary = reviewResultSummary(result, execution)
 			scopeLines = []

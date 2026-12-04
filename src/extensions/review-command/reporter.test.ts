@@ -453,4 +453,30 @@ describe("unchanged non-TUI review reporting", () => {
 		)
 		expect(sendMessage).not.toHaveBeenCalled()
 	})
+
+	it("marks deferred findings and exposes their non-blocking verdict in the existing result notification", () => {
+		const ctx = commandContext()
+		ctx.mode = "rpc"
+		const { api } = createExtensionApi()
+		const selected = selection({ lenses: ["spec"], concurrency: 1 })
+		const report = reporter(ctx, true, api)
+		const deferredResult = result(selected)
+		deferredResult.findings[0].deferred = true
+		deferredResult.summary.body = "Verdict: Only deferred issues found (1 deferred)\nCoverage: complete."
+		report.result(deferredResult)
+
+		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(
+			"Review complete: 1 final finding.\nComplete reviewer coverage.\nVerdict: Only deferred issues found (1 deferred)\nP2 src/value.ts:2 The new export lacks a behavior guard [deferred]\nReport: /private/review/output/summary/final.json",
+			"info",
+		)
+		expect(ctx.ui.setWidget).toHaveBeenLastCalledWith(
+			"review-panel",
+			[
+				"Review complete: 1 final finding.",
+				"Complete reviewer coverage.",
+				"Verdict: Only deferred issues found (1 deferred)",
+			],
+			{ placement: "aboveEditor" },
+		)
+	})
 })
