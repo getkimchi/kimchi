@@ -1,4 +1,4 @@
-import type { ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent"
+import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent"
 import { branchLabel, planRemoteFolder } from "../commands/git-branches.js"
 import { existingWorkspaces } from "../commands/start-remote-workspace.js"
 import { createQuestionForm, type Question, type QuestionFormResult } from "./questionnaire/index.js"
@@ -126,7 +126,7 @@ export interface RemoteSetupContext {
 }
 
 /** Local / Remote uses the same component as a new Remote session, but only the one question it needs. */
-export function startLocationQuestion(hasWorkspace: boolean): Question {
+export function startLocationQuestion(): Question {
 	return {
 		id: "location",
 		label: "Location",
@@ -137,9 +137,7 @@ export function startLocationQuestion(hasWorkspace: boolean): Question {
 			{
 				id: "remote",
 				label: "Remote Workspace",
-				description: hasWorkspace
-					? "An isolated cloud VM that keeps working when you close your laptop."
-					: "You don't have a workspace yet — create one in the console first.",
+				description: "An isolated cloud VM that keeps working when you close your laptop.",
 			},
 		],
 		allowOther: false,
@@ -152,7 +150,7 @@ export async function askStartLocation(ctx: RemoteSetupContext): Promise<"local"
 		createQuestionForm(
 			tui,
 			theme,
-			[startLocationQuestion(existingWorkspaces().length > 0)],
+			[startLocationQuestion()],
 			{
 				title: "Start a session",
 				description: "Your choice is remembered. Change it in /settings or with ctrl+e before the first message.",
