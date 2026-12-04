@@ -372,7 +372,7 @@ You are a fix agent. Your role is to read a review findings file, apply all fixe
 1. **Read the review findings** from the report path(s) named in your task. If none is named, say so in your reply instead of guessing.
 2. **Apply all fixes** to the source files. Address every listed issue.
 3. **Run the full test suite** (with race/thread-safety detection if applicable) and **lint**.
-4. **Write a verification report** to the path named in your task, or \`.kimchi/docs/verification-<topic>.md\` (same slug as the review you fixed).
+4. **Write a verification report** to the path named in your task, or one \`.kimchi/docs/verification-<topic>.md\` per review report (same slug as that report).
 
 ### Verification Report Format (written to your verification file)
 

@@ -206,6 +206,8 @@ describe("DEFAULT_AGENTS", () => {
 	it("Fixer reads the given review path and writes a topic-scoped verification file", () => {
 		const prompt = (DEFAULT_AGENTS.get(AGENT_FIXER) as NonNullable<ReturnType<typeof DEFAULT_AGENTS.get>>).systemPrompt
 		expect(prompt).toContain(".kimchi/docs/verification-<topic>.md")
+		expect(prompt).toContain("from the report path(s) named in your task")
+		expect(prompt).toContain("instead of guessing")
 		expect(prompt).not.toMatch(/docs\/review\.md/)
 		expect(prompt).not.toMatch(/docs\/verification\.md/)
 	})
