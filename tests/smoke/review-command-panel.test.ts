@@ -305,12 +305,17 @@ it("preserves host intent and publishes deferred safety output with stable publi
 			.trim()
 			.split("\n")
 			.map((line) => JSON.parse(line))
-		expect(finding).toMatchObject({ schema_version: "review-finding/v1", priority: "P1", type: "security" })
+		expect(finding).toMatchObject({
+			schema_version: "review-finding/v1",
+			priority: "P1",
+			type: "security",
+			origin: "introduced",
+			deferred: true,
+		})
 		expect(
 			finding.explanation.startsWith("Deferred by the PR: The new export guard is deferred to the follow-up."),
 		).toBe(true)
 		expect(finding).not.toHaveProperty("triage")
-		expect(finding).not.toHaveProperty("deferred")
 		const summary = JSON.parse(readFileSync(join(f.directories.outputDir, "summary", "final.json"), "utf8"))
 		expect(summary.schema_version).toBe("review-summary/v1")
 		expect(summary.coverage.final_finding_count).toBe(1)

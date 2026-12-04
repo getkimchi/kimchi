@@ -122,6 +122,12 @@ export default function reviewSubmitExtension(pi: ExtensionAPI, binding?: Review
 				suggestion: Type.String({ description: "The actionable fix, 1–500 Unicode code points after trimming" }),
 				priority: Type.Union(REVIEW_FINDING_PRIORITIES.map((value) => Type.Literal(value))),
 				type: Type.Union(REVIEW_FINDING_TYPES.map((value) => Type.Literal(value))),
+				origin: Type.Optional(
+					Type.Union([Type.Literal("introduced"), Type.Literal("pre_existing"), Type.Literal("unknown")]),
+				),
+				deferred: Type.Optional(
+					Type.Literal(true, { description: "Present only for a triaged deferred security or safety finding" }),
+				),
 				derived_from: Type.Optional(
 					Type.Array(Type.String(), {
 						maxItems: 50,
@@ -139,6 +145,16 @@ export default function reviewSubmitExtension(pi: ExtensionAPI, binding?: Review
 		},
 	})
 
+	const summaryTriageItem = Type.Object(
+		{
+			title: Type.String({ minLength: 1, maxLength: 80 }),
+			path: Type.String({ minLength: 1, maxLength: 512 }),
+			line: Type.Integer({ minimum: 1, maximum: 2_147_483_647 }),
+			note: Type.String({ minLength: 1, maxLength: 500 }),
+		},
+		{ additionalProperties: false },
+	)
+
 	pi.registerTool({
 		name: "submit_summary",
 		label: "Submit Review Summary",
@@ -152,6 +168,9 @@ export default function reviewSubmitExtension(pi: ExtensionAPI, binding?: Review
 				}),
 				score: Type.Optional(Type.Integer({ minimum: 0, maximum: 100 })),
 				estimated_effort_to_review: Type.Optional(Type.Integer({ minimum: 1, maximum: 5 })),
+				pre_existing: Type.Optional(Type.Array(summaryTriageItem, { maxItems: 20 })),
+				outside_scope: Type.Optional(Type.Array(summaryTriageItem, { maxItems: 20 })),
+				edge_cases: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { maxItems: 20 })),
 				environment_gaps: Type.Optional(
 					Type.Array(
 						Type.Object(

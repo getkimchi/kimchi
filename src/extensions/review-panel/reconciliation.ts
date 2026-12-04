@@ -74,6 +74,13 @@ function boundedLine(value: unknown, label: string, maxCharacters: number): stri
 	return text
 }
 
+function summaryLine(value: unknown, label: string): number {
+	if (!Number.isInteger(value) || (value as number) < 1 || (value as number) > 2_147_483_647) {
+		throw new Error(`${label} must be a positive signed 32-bit integer.`)
+	}
+	return value as number
+}
+
 function optionalBoundedLine(value: unknown, label: string, maxCharacters: number): string {
 	const text = requireString(value, label, true).trim()
 	if (/[\r\n]/.test(text)) throw new Error(`${label} must be one line without NUL.`)
@@ -303,12 +310,12 @@ export interface ReconciliationSummaryTriage {
 	edgeCases: string[]
 }
 
-/** Derive body-only public sections without extending review-summary/v1. */
+/** Derive public body sections and their separately filtered structured representation. */
 export function reconciliationSummaryTriage(semantic: SemanticReconciliation | undefined): ReconciliationSummaryTriage {
 	const preExisting = new Map<string, ReconciliationPreExisting>()
 	const outsideScope = new Map<string, ReconciliationPreExisting>()
 	const add = (item: ReconciliationPreExisting) => {
-		const key = JSON.stringify([item.title, item.path])
+		const key = JSON.stringify([item.title, item.path, item.line])
 		if (!preExisting.has(key)) preExisting.set(key, item)
 	}
 	for (const item of semantic?.pre_existing ?? []) add(item)
@@ -321,7 +328,8 @@ export function reconciliationSummaryTriage(semantic: SemanticReconciliation | u
 				if (!outsideScope.has(key)) {
 					outsideScope.set(key, {
 						title: finding.title,
-						path: `${finding.path ?? ""}:${finding.line ?? ""}`,
+						path: finding.path ?? "",
+						...(finding.line === undefined ? {} : { line: finding.line }),
 						note: compactSummaryNote(
 							`${finding.priority} ${finding.type}, deferred by the PR: ${scope === "known_limit" ? "Known limit" : "Non-goal"}: ${finding.description ?? ""} Evidence: ${finding.triage?.stated_scope_evidence ?? ""}`,
 						),
@@ -339,7 +347,8 @@ export function reconciliationSummaryTriage(semantic: SemanticReconciliation | u
 		if (!PRE_EXISTING_SUMMARY_PRIORITIES.has(priority)) continue
 		add({
 			title: finding.title,
-			path: `${finding.path ?? ""}:${finding.line ?? ""}`,
+			path: finding.path ?? "",
+			...(finding.line === undefined ? {} : { line: finding.line }),
 			note: compactSummaryNote(`${finding.description ?? ""} Base check: ${finding.triage.origin_evidence}`),
 		})
 	}
@@ -362,12 +371,14 @@ export function reconciliationSummaryTriageLines(
 		const summaryOnly = `${triage.preExisting.length} summary-only issue${triage.preExisting.length === 1 ? "" : "s"}`
 		parts.push(`Pre-existing excluded from verdict: ${published}; ${summaryOnly}.`)
 	}
+	const displayPath = (item: ReconciliationPreExisting) =>
+		item.line === undefined ? item.path : `${item.path}:${item.line}`
 	if (triage.preExisting.length > 0) {
 		parts.push("Pre-existing issues:")
-		for (const item of triage.preExisting) parts.push(`- ${item.title} — ${item.path} — ${item.note}`)
+		for (const item of triage.preExisting) parts.push(`- ${item.title} — ${displayPath(item)} — ${item.note}`)
 	}
 	for (const item of triage.outsideScope) {
-		parts.push(`Outside stated scope: ${item.title} — ${item.path} — ${item.note}`)
+		parts.push(`Outside stated scope: ${item.title} — ${displayPath(item)} — ${item.note}`)
 	}
 	if (triage.edgeCases.length > 0) parts.push(`Edge cases considered: ${triage.edgeCases.join("; ")}`)
 	return parts
@@ -461,7 +472,7 @@ export async function validateSemanticReconciliation(
 	}
 	const preExisting = rawPreExisting.map((value, index) => {
 		const raw = requireObject(value, `Reconciliation pre_existing[${index}]`)
-		requireKeys(raw, ["title", "path", "note"], `Reconciliation pre_existing[${index}]`)
+		requireKeys(raw, ["title", "path", "line", "note"], `Reconciliation pre_existing[${index}]`)
 		return {
 			title: boundedLine(
 				raw.title,
@@ -473,6 +484,7 @@ export async function validateSemanticReconciliation(
 				`Reconciliation pre_existing[${index}].path`,
 				RECONCILIATION_TRIAGE_LIMITS.summaryPathCharacters,
 			),
+			...(raw.line === undefined ? {} : { line: summaryLine(raw.line, `Reconciliation pre_existing[${index}].line`) }),
 			note: boundedLine(
 				raw.note,
 				`Reconciliation pre_existing[${index}].note`,
@@ -827,6 +839,8 @@ export async function validateSemanticReconciliation(
 		const finding = {
 			...group.finding,
 			...presentation,
+			origin: triage.origin,
+			...(triage.deferred === true && triage.origin !== "pre_existing" ? { deferred: true as const } : {}),
 			explanation: triageExplanation(group.finding),
 		}
 		const invalid = await validateReviewFindingInput(
@@ -839,6 +853,8 @@ export async function validateSemanticReconciliation(
 				suggestion: finding.suggestion,
 				priority: finding.priority,
 				type: finding.type,
+				origin: finding.origin,
+				...(finding.deferred === true ? { deferred: true } : {}),
 			},
 			context,
 		)

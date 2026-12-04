@@ -135,6 +135,7 @@ export function createReconciliationSubmissionExtension(
 								{
 									title: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.summaryTitleCharacters }),
 									path: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.summaryPathCharacters }),
+									line: Type.Optional(Type.Integer({ minimum: 1, maximum: 2_147_483_647 })),
 									note: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.summaryTextCharacters }),
 								},
 								{ additionalProperties: false },
