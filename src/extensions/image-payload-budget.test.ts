@@ -3,7 +3,7 @@ import { convertMessages } from "@earendil-works/pi-ai/api/google-shared"
 import { stream } from "@earendil-works/pi-ai/api/openai-responses"
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript"
 import { describe, expect, it, vi } from "vitest"
-import { createContext } from "./__mocks__/context.js"
+import { createContext, createLiveContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import imagePayloadBudgetExtension, {
 	DEFAULT_MAX_PROVIDER_PAYLOAD_BYTES,
@@ -141,20 +141,52 @@ describe("trimImagePayloadToBudget", () => {
 		expect(second.input.at(-1)?.content[1].type).toBe("input_image")
 	})
 
-	it("resets remembered evictions when rebuilt history already fits the hard cap", () => {
+	it("leaves fitting rebuilt history unchanged without clearing remembered evictions", () => {
 		const state = evictionState()
 		const history = responsesPayload([2048, 2048, 2048, 2048])
 		const maxBytes = bodyBytes(history) - 2000
 		const targetBytes = maxBytes - 3000
 		trimImagePayloadToBudget(structuredClone(history), maxBytes, targetBytes, state)
-		expect(state.evictedImageKeys.size).toBeGreaterThan(0)
+		const initialKeys = new Set(state.evictedImageKeys)
+		expect(initialKeys.size).toBeGreaterThan(0)
 		const shrunken = responsesPayload([2048])
 
 		cryptoCalls.hashes = 0
 		expect(trimImagePayloadToBudget(shrunken, maxBytes, targetBytes, state)).toBe(0)
 		expect(shrunken.input[0].content[1].type).toBe("input_image")
-		expect(state.evictedImageKeys.size).toBe(0)
+		expect(state.evictedImageKeys).toEqual(initialKeys)
 		expect(cryptoCalls.hashes).toBe(0)
+	})
+
+	it("does not clear main-history omissions for text-only auxiliary requests", () => {
+		const history = responsesPayload([2048, 2048, 2048, 2048])
+		const maxBytes = bodyBytes(history) - 2000
+		const targetBytes = maxBytes - 6000
+		const state = evictionState()
+		const first = structuredClone(history)
+		trimImagePayloadToBudget(first, maxBytes, targetBytes, state)
+		const initialKeys = new Set(state.evictedImageKeys)
+
+		const auxiliary = { messages: [{ role: "user", content: [{ type: "text", text: "summarize" }] }] }
+		expect(trimImagePayloadToBudget(auxiliary, maxBytes, targetBytes, state)).toBe(0)
+		expect(state.evictedImageKeys).toEqual(initialKeys)
+
+		const padding = Math.max(0, targetBytes - bodyBytes(first) + 200)
+		history.input.push({
+			role: "user",
+			content: [
+				{ type: "input_text", text: `slide 4${"x".repeat(padding)}` },
+				{ type: "input_image", detail: "auto", image_url: dataUrl(128) },
+			],
+		})
+		const second = structuredClone(history)
+		trimImagePayloadToBudget(second, maxBytes, targetBytes, state)
+
+		expect(bodyBytes(second)).toBeGreaterThan(targetBytes)
+		expect(bodyBytes(second)).toBeLessThanOrEqual(maxBytes)
+		expect(state.evictedImageKeys).toEqual(initialKeys)
+		expect(second.input.slice(0, first.input.length)).toEqual(first.input)
+		expect(second.input.at(-1)?.content[1].type).toBe("input_image")
 	})
 
 	it("reapplies last-resort eviction to a repeated single oversized image", () => {
@@ -246,7 +278,7 @@ describe("trimImagePayloadToBudget", () => {
 		const state = evictionState()
 		state.evictedImageKeys.add("stale")
 		expect(trimImagePayloadToBudget(payload, 1, undefined, state)).toBe(0)
-		expect(state.evictedImageKeys.size).toBe(0)
+		expect(state.evictedImageKeys.has("stale")).toBe(true)
 	})
 
 	it.each([
@@ -342,6 +374,19 @@ describe("imagePayloadBudgetExtension", () => {
 		expect(await handler({ payload: oversized }, ctx)).toBe(oversized)
 		expect(oversized.input[0].content[1]).toEqual({ type: "input_text", text: IMAGE_PAYLOAD_REMOVED_NOTE })
 		expect(await handler({ payload: withinBudget }, ctx)).toBeUndefined()
+	})
+
+	it("still trims an oversized request when its session context is stale", async () => {
+		const { api, getHandler } = createExtensionApi()
+		imagePayloadBudgetExtension(api)
+		const handler = getHandler("before_provider_request")
+		const payload = responsesPayload([18 * 1024 * 1024])
+		const { ctx, invalidate } = createLiveContext()
+		invalidate()
+
+		expect(await handler({ payload }, ctx)).toBe(payload)
+		expect(bodyBytes(payload)).toBeLessThanOrEqual(DEFAULT_MAX_PROVIDER_PAYLOAD_BYTES)
+		expect(payload.input[0].content[1]).toEqual({ type: "input_text", text: IMAGE_PAYLOAD_REMOVED_NOTE })
 	})
 
 	it("does not reuse remembered evictions across sessions", async () => {

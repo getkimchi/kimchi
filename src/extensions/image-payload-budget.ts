@@ -6,6 +6,7 @@
  */
 import { createHash } from "node:crypto"
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "@earendil-works/pi-coding-agent"
+import { isStaleCtxError } from "./stale-ctx.js"
 import { base64OfImageBlock } from "./undecodable-image-sanitizer.js"
 
 /** One MiB below the direct Kimchi gateway's 25 MiB nginx request limit. */
@@ -123,22 +124,13 @@ export function trimImagePayloadToBudget(
 	targetBytes = Math.min(DEFAULT_TARGET_PROVIDER_PAYLOAD_BYTES, maxBytes),
 	state: ImagePayloadBudgetState = { evictedImageKeys: new Set() },
 ): number {
-	if (!payload || typeof payload !== "object") {
-		state.evictedImageKeys.clear()
-		return 0
-	}
+	if (!payload || typeof payload !== "object") return 0
 	const locations: ImageLocation[] = []
 	collectImageLocations(payload, [], 0, locations)
-	if (locations.length === 0) {
-		state.evictedImageKeys.clear()
-		return 0
-	}
+	if (locations.length === 0) return 0
 
 	let bytes = Buffer.byteLength(JSON.stringify(payload))
-	if (bytes <= maxBytes) {
-		state.evictedImageKeys.clear()
-		return 0
-	}
+	if (bytes <= maxBytes) return 0
 
 	const occurrences = new Map<string, number>()
 	const images = locations.map((image) => {
@@ -181,15 +173,21 @@ const imagePayloadBudgetExtension: ExtensionFactory = (pi: ExtensionAPI) => {
 	const states = new WeakMap<object, ImagePayloadBudgetState>()
 	pi.on("before_provider_request", (event: unknown, ctx: ExtensionContext) => {
 		const payload = (event as Record<string, unknown> | null)?.payload
-		let state = states.get(ctx.sessionManager)
-		if (!state) {
-			state = { evictedImageKeys: new Set() }
-			states.set(ctx.sessionManager, state)
+		let state: ImagePayloadBudgetState | undefined
+		try {
+			state = states.get(ctx.sessionManager)
+			if (!state) {
+				state = { evictedImageKeys: new Set() }
+				states.set(ctx.sessionManager, state)
+			}
+		} catch (error) {
+			if (!isStaleCtxError(error)) throw error
+			console.debug("[image-payload-budget] session context is stale; trimming without replay state")
 		}
-		const previousKeyCount = state.evictedImageKeys.size
+		const previousKeyCount = state?.evictedImageKeys.size ?? 0
 		const removed = trimImagePayloadToBudget(payload, DEFAULT_MAX_PROVIDER_PAYLOAD_BYTES, undefined, state)
 		if (removed === 0) return
-		const evicted = state.evictedImageKeys.size - previousKeyCount
+		const evicted = state ? state.evictedImageKeys.size - previousKeyCount : removed
 		console.debug(
 			`[image-payload-budget] reapplied ${removed - evicted} previous omission(s), evicted ${evicted} image block(s)`,
 		)
