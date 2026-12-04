@@ -328,6 +328,105 @@ Environment needs: Node 22+, pnpm, Go (proxy-helper), Bun (binary), `uv` (Python
 npm registry and PyPI, github.com release downloads, the model gateway, and `mcp.deepwiki.com`
 (optional). A live run costs roughly 150–250k input tokens.
 
+## Run it as a workflow
+
+`scripts/pi-upgrade/pi-upgrade.workflow.ts` runs the same documented flow as a kimchi workflow
+(`@kimchi-dev/kimchi-workflows`): every deterministic step calls the existing command above and
+adds no logic of its own; the only model calls are the two agent steps (drafting gate decisions,
+reworking patch conflicts), and their output is checked in code, never trusted. Run it **headless**
+with plain `-p` — with `--mode json` the command string goes to the model as text. Its synchronous
+commands block the event loop, so do not run it from an interactive session. Run only one upgrade
+workflow per checkout at a time; concurrent runs would share pins, patches, gate output and drafts.
+
+```bash
+PI_UPGRADE_TARGET=1.7.0 PI_UPGRADE_BASELINE_REPO=../base \
+  kimchi -p "/workflow run scripts/pi-upgrade/pi-upgrade.workflow.ts" --model kimchi-dev/glm-5.3
+# or, without PI_UPGRADE_TARGET: the target comes from `settle`; none ready → "nothing to do"
+```
+
+Deterministic commands run through `node` from `PATH`, never through the kimchi executable itself.
+Set `PI_UPGRADE_NODE` to use a different Node binary (for example, an absolute path). The workflow
+checks `<node> --version` once at startup and fails immediately unless it reports Node 22 or newer.
+
+`PI_UPGRADE_BASELINE_REPO` is the path to an existing master checkout with dependencies installed.
+It is required whenever a target is selected because the full verification suites include parity;
+the workflow fails during `settle`, before any gate or upgrade command, when it is missing. The
+workflow passes this checkout to `verify --baseline-repo`; it does not create a worktree, install
+the baseline, or run the baseline suites itself.
+
+The run blocks at the `approve` step (crashed, resumable): it prints the drafted decisions and
+waits for a person. Accept drafts by setting `"approved": true` on them in
+`.kimchi/pi-upgrade/run-<target>/decisions.json`, then continue:
+
+```bash
+kimchi -p "/workflow resume <run-id>" --model kimchi-dev/glm-5.3
+```
+
+`decisions.json` records the run id. Resuming keeps that id and the approvals; starting another run
+against the same target directory keeps the draft text but resets every approval and says which
+run's approvals were reset, so they must be reviewed again. The approval listing also names
+undecided items that have no draft.
+
+Only approved drafts are written to the policy files, after revalidation against the current gate
+content rather than the stored `valid` flag; one bad approved draft fails the apply step before any
+policy file is written. The gates then re-run, and anything still undecided comes back as a new
+drafting round and blocks again — a draft you have not approved yet is kept exactly as you last saw
+it, never redrafted. To decide items manually instead, write them into the policy files, delete
+`decisions.json`, and resume — the gates pick the entries up.
+
+A proof test named by `enforcedBy` or `provenBy` must already exist in git HEAD before drafting;
+an agent cannot create a new untracked test to justify its own decision. Before drafting, the
+workflow snapshots `decisions.json`, the three policy files and `hooks-extra.json`; before rework
+it also snapshots `scripts/pi-upgrade/**`. If an agent changes one, the run fails and lists every
+changed file. The pre-agent snapshot is persisted in the step result, so resuming does not
+misattribute a person's later edits to the agent. These checks detect accidental edits; they do
+**not** contain a hostile agent, whose background permissions are not a security boundary.
+
+After `bump`, one rework loop drives the conflicts to zero: each round sends
+the agent the unresolved leftovers — rejected hunks (`.rej`) and `.missing.patch` markers, which
+hold a patch section whose target file the new Pi removed or moved (move the change to where the
+code now lives, or drop it with a recorded reason, then delete the marker) — and the tail of a
+failing typecheck; the round then regenerates the patches, reinstalls, and typechecks against the
+**new** Pi, so a clean bump with a kimchi type error recovers instead of ending the run. A failing
+typecheck loops back to the agent; a failing regen or install fails the run. A finished bump is
+recorded in `bump.json` and never re-run — a re-run would wipe hand-resolved work in `rebase/`.
+The marker is honoured only while the pins equal its target; otherwise the run fails and names the
+marker to delete. The final message lists the conflicted files from `bump.json` for a person to
+check, because deleting a `.rej` or `.missing.patch` marker is not itself evidence of a correct
+resolution. Every `REWORKED` entry must also carry `Parity: <case>` naming the case that proves
+its before/after behaviour, or `Parity: none — <reason>` with a credible exemption; the parity
+suite rejects missing annotations, unknown cases, and empty reasons.
+
+`verify` accepts a failing suite (exit 1) and `live` accepts a failed live gate: evidence decides
+which failures are new. An uncaught exception in either command exits 2 instead. Each gate deletes
+its old result before running; `verify` deletes only `verify-candidate.json` (baseline files stay),
+and `live` deletes `live/live.json`. Exit 1 is accepted only when the command wrote the new result,
+so a crash cannot be mistaken for an ordinary gate failure by reusing stale JSON. The workflow
+never runs the **master baseline** — put
+`verify-baseline*.json` in the run dir yourself (same suites, `--label baseline`, from a master
+checkout of the merge base); without it every failing suite counts as new, and `verify` says so in
+its run log. These baseline suite results are separate from the package root supplied through
+`PI_UPGRADE_BASELINE_REPO`, which parity uses for its before/after comparison.
+
+The workflow never runs the reviewer itself. After the first `evidence`, its final message leaves
+the closing review explicitly still to do: run the `reviewer` skill on the whole diff against master
+and resolve its findings, record the final HEAD with `pnpm pi-upgrade review --commit <sha>`, then
+run `pnpm pi-upgrade evidence --target <target>` again so the evidence includes that review. The
+workflow never commits, pushes, or opens a PR; a failed evidence gate (or any other failing step)
+ends the run as failed, resumable from the last completed step.
+
+Why approval is by file: a workflow questionnaire blocks a run, but a **headless process cannot
+answer it** — verified with real processes: a fresh `kimchi -p "/workflow resume <run-id>"` exits
+silently with the run still blocked; answers need an interactive session (TUI dialogs or RPC
+elicitation). Approval by file works either way. Crash-resume granularity is the root-level node,
+which is why `approve` is one: resuming re-runs only `approve`, never the gates or the drafting.
+
+Two limits of the current binaries: the workflow's agent steps with an `output` run as isolated
+background subprocesses and need the no-final-answer guard fix for a final `workflow_submit_result`
+(getkimchi/kimchi#1964) — without it every `draft-*` step fails with exit 3; and the `/workflow`
+loader type-checks the workflow's whole import graph with `noUncheckedIndexedAccess`, which is why
+the imported gate scripts satisfy it.
+
 ## Manual checks still required
 
 Not automated yet; the evidence lists them as a checklist:

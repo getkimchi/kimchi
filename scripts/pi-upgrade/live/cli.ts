@@ -201,6 +201,6 @@ async function main(): Promise<void> {
 if (import.meta.main ?? process.argv[1] === import.meta.filename) {
 	main().catch((err) => {
 		console.error(err instanceof Error ? (err.stack ?? err.message) : err)
-		process.exit(1)
+		process.exit(2)
 	})
 }

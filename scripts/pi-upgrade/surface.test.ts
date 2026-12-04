@@ -103,6 +103,29 @@ describe("surface inventory", () => {
 		])
 	})
 
+	it("rejects an unknown decision from a JSON policy", () => {
+		const repo = mkdtempSync(join(tmpdir(), "pi-repo-"))
+		const policy = JSON.parse(
+			JSON.stringify({ "slashCommand:share": { decision: "sometimes", reason: "r", since: "2.0.0" } }),
+		) as Parameters<typeof classify>[1]
+		const [change] = classify([{ category: "slashCommand", id: "share", kind: "added" }], policy, repo, {
+			from: "1.0.0",
+			to: "2.0.0",
+		})
+		expect(change.problem).toMatch(/unknown decision.*sometimes/)
+	})
+
+	it("rejects an empty decision reason", () => {
+		const repo = mkdtempSync(join(tmpdir(), "pi-repo-"))
+		const [change] = classify(
+			[{ category: "slashCommand", id: "share", kind: "added" }],
+			{ "slashCommand:share": { decision: "adopt", reason: "  ", since: "2.0.0" } },
+			repo,
+			{ from: "1.0.0", to: "2.0.0" },
+		)
+		expect(change.problem).toBe("decision without a reason")
+	})
+
 	it("flags an ignore decision without enforcedBy", () => {
 		const repo = mkdtempSync(join(tmpdir(), "pi-repo-"))
 		expect(classifyIgnore(repo).problem).toBe("ignored without enforcedBy test")

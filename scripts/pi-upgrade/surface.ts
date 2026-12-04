@@ -36,7 +36,7 @@ function read(path: string): string {
 }
 
 function matches(text: string, re: RegExp, group = 1): string[] {
-	return [...text.matchAll(re)].map((m) => m[group])
+	return [...text.matchAll(re)].map((m) => m[group]).filter((s): s is string => s !== undefined)
 }
 
 function walkJs(dir: string, skip: (rel: string) => boolean, rel = ""): string[] {
@@ -109,7 +109,10 @@ export function inventory(pkgDir: string, siblingDirs: string[] = []): Surface {
 
 	const subcommands = new Set<string>()
 	for (const m of mainJs.matchAll(/args\[0\] === "([a-z][a-z-]*)"(?: && args\[1\] === "([a-z][a-z-]*)")?/g)) {
-		subcommands.add(m[2] ? `${m[1]} ${m[2]}` : m[1])
+		const first = m[1]
+		const second = m[2]
+		if (!first) continue
+		subcommands.add(second ? `${first} ${second}` : first)
 	}
 
 	const env = new Set<string>()
@@ -235,6 +238,9 @@ export function classify(
 		const entry = policy[policyKey(c)]
 		if (c.kind === "removed") return { ...c, policy: entry }
 		if (!entry) return { ...c, problem: "no decision in surface-policy.json" }
+		if (!(["adopt", "disable", "defer", "ignore"] as const).includes(entry.decision))
+			return { ...c, policy: entry, problem: `unknown decision ${String(entry.decision)}` }
+		if (!entry.reason?.trim()) return { ...c, policy: entry, problem: "decision without a reason" }
 		const stale = staleDecision(c, entry, range)
 		if (stale) return { ...c, policy: entry, problem: stale }
 		if (entry.decision === "disable" || entry.decision === "ignore") {

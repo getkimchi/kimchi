@@ -114,7 +114,7 @@ function scanFile(file: string, text: string) {
 		const index = fn.parameters.indexOf(decl)
 		return (calls.get(decl.parent.name.text) ?? [])
 			.filter((c) => lookup(c.expression as ts.Identifier) === fn && c.arguments[index])
-			.map((c) => c.arguments[index])
+			.map((c) => c.arguments[index] as ts.Expression)
 	}
 
 	const classOf = (expr: ts.Expression, seen = new Set<ts.Node>()): PiClass | undefined => {
@@ -287,7 +287,13 @@ export function scanHooks(repoRoot: string, extra: HooksExtra): { hooks: Hook[];
 	return { hooks, problems }
 }
 
-export type HookStatus = "identical" | "changed" | "missing" | "unknown"
+export const HookStatus = {
+	Identical: "identical",
+	Changed: "changed",
+	Missing: "missing",
+	Unknown: "unknown",
+} as const
+export type HookStatus = (typeof HookStatus)[keyof typeof HookStatus]
 export type ComparedHook = Hook & { status: HookStatus; problem?: string }
 
 const printer = ts.createPrinter({ removeComments: true })
