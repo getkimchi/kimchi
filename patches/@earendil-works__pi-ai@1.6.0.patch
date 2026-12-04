@@ -2,7 +2,12 @@
 #
 # Tracking: none yet. No matching upstream issue exists; report these
 # changes to https://github.com/earendil-works/pi before the next upgrade.
+# Decode-walker rework: upstream tracking and removal criteria are unchanged.
 # Changes:
+#   - The decode pre-pass restores pi 1.3's composed-schema walking lost in
+#     pi 1.5: allOf, independently validated anyOf/oneOf clones (without
+#     decoding string-accepting variants), tuple items, additionalProperties,
+#     local $refs with cycle guards, and patternProperties.
 #   - decodeJsonEncoded() before pi-schema's parse(): decode JSON-encoded
 #     array/object tool arguments (and {} for an empty array) wherever the
 #     schema expects an array/object. pi-schema's coercion otherwise wraps
@@ -14,7 +19,7 @@
 # History: see patches/CHANGELOG.md.
 #
 diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
-index d68e67d..7d7b528 100644
+index 7ba85d53d8dffaef8bc761eca0ad3000037704fa..08aeec017bde8820759c5f7a816907b93e6ff652 100644
 --- a/dist/api/openai-completions.js
 +++ b/dist/api/openai-completions.js
 @@ -1159,7 +1159,7 @@ function parseChunkUsage(
@@ -30,7 +35,7 @@ diff --git a/dist/cli.js b/dist/cli.js
 old mode 100644
 new mode 100755
 diff --git a/dist/utils/oauth-page.js b/dist/utils/oauth-page.js
-index dd3794d..5fa2c54 100644
+index e88fef3637b295d03261445908e10e08f5749c2a..24d24851ee5753776f16eb957a0f5805ddd0ff97 100644
 --- a/dist/utils/oauth-page.js
 +++ b/dist/utils/oauth-page.js
 @@ -1,4 +1,4 @@
@@ -162,11 +167,12 @@ index dd3794d..5fa2c54 100644
      });
  }
  //# sourceMappingURL=oauth-page.js.map
+\ No newline at end of file
 diff --git a/dist/utils/validation.js b/dist/utils/validation.js
-index 621a0c1..486bc24 100644
+index 493c9d808b7168af7441210590ee24171a20dc16..26cdfc413be0cd1c4e88a74fadeb6ce20c8ef5a7 100644
 --- a/dist/utils/validation.js
 +++ b/dist/utils/validation.js
-@@ -23,6 +23,49 @@ function formatValidationPath(pointer) {
+@@ -23,6 +23,132 @@ function formatValidationPath(pointer) {
          .map((segment) => segment.replace(/~1/g, "/").replace(/~0/g, "~"))
          .join(".");
  }
@@ -174,41 +180,124 @@ index 621a0c1..486bc24 100644
 + * Kimchi: models (and ferment's nested tool args) often send arrays/objects JSON-encoded as strings,
 + * or `{}` for an empty array. pi-schema's coercion wraps such a string into a one-element array
 + * (`'["a"]'` -> `['["a"]']`) or rejects it, so decode them first wherever the schema expects an
-+ * array or object. Walks object properties and array items; leaves everything else to parse().
++ * array or object. Mirrors pi 1.3's walker through composed schemas, local refs and pattern
++ * properties; leaves everything else to parse().
 + */
 +function schemaTypes(schema) {
-+    if (!schema || typeof schema !== "object")
-+        return [];
 +    if (typeof schema.type === "string")
 +        return [schema.type];
-+    if (Array.isArray(schema.type))
-+        return schema.type;
-+    const variants = schema.anyOf ?? schema.oneOf;
-+    return Array.isArray(variants) ? variants.flatMap(schemaTypes) : [];
++    return Array.isArray(schema.type) ? schema.type : [];
 +}
-+function decodeJsonEncoded(value, schema) {
++function resolveLocalRef(ref, rootSchema) {
++    if (typeof ref !== "string" || !ref.startsWith("#/"))
++        return undefined;
++    let current = rootSchema;
++    for (const segment of ref.slice(2).split("/")) {
++        const key = segment.replace(/~1/g, "/").replace(/~0/g, "~");
++        if (!current || typeof current !== "object" || !Object.hasOwn(current, key))
++            return undefined;
++        current = current[key];
++    }
++    return current && typeof current === "object" ? current : undefined;
++}
++function variantSchema(variant, rootSchema) {
++    const schema = { ...variant };
++    for (const keyword of ["$schema", "$id", "$defs", "definitions"]) {
++        if (schema[keyword] === undefined && rootSchema[keyword] !== undefined)
++            schema[keyword] = rootSchema[keyword];
++    }
++    return schema;
++}
++function decodeJsonEncoded(value, schema, rootSchema = schema, seen = new WeakMap()) {
 +    if (!schema || typeof schema !== "object")
 +        return value;
++    if (typeof value === "object" && value !== null) {
++        const values = seen.get(schema);
++        if (values?.has(value))
++            return value;
++        if (values)
++            values.add(value);
++        else
++            seen.set(schema, new WeakSet([value]));
++    }
++    const referenced = resolveLocalRef(schema.$ref, rootSchema);
++    if (referenced)
++        value = decodeJsonEncoded(value, referenced, rootSchema, seen);
++    const variants = schema.anyOf ?? schema.oneOf;
++    if (Array.isArray(variants)) {
++        let decodingError;
++        for (const variant of variants) {
++            if (!variant || typeof variant !== "object")
++                continue;
++            try {
++                const candidate = decodeJsonEncoded(structuredClone(value), variant, rootSchema, new WeakMap());
++                const result = getValidator(variantSchema(variant, rootSchema)).parse(candidate);
++                if (result.ok)
++                    return result.value;
++            }
++            catch (error) {
++                decodingError ??= error;
++            }
++        }
++        if (decodingError)
++            throw decodingError;
++    }
++    if (Array.isArray(schema.allOf)) {
++        for (const part of schema.allOf)
++            value = decodeJsonEncoded(value, part, rootSchema, seen);
++    }
 +    const types = schemaTypes(schema);
 +    if (typeof value === "string" && !types.includes("string") && (types.includes("array") || types.includes("object"))) {
++        let parsed;
++        let isJson = true;
 +        try {
-+            const parsed = JSON.parse(value);
++            parsed = JSON.parse(value);
++        }
++        catch {
++            isJson = false;
++        }
++        if (isJson) {
 +            if ((Array.isArray(parsed) && types.includes("array")) ||
 +                (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) && types.includes("object")))
 +                value = parsed;
++            else {
++                const expected = types.filter((type) => type === "array" || type === "object").join(" or ");
++                throw new Error(`Validation failed: JSON-encoded argument must decode to ${expected}.`);
++            }
 +        }
-+        catch { }
 +    }
 +    if (types.includes("array") && !types.includes("object") && typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length === 0) {
 +        return [];
 +    }
-+    if (Array.isArray(value) && schema.items && typeof schema.items === "object") {
-+        return value.map((item) => decodeJsonEncoded(item, schema.items));
++    if (Array.isArray(value)) {
++        return value.map((item, index) => {
++            let itemSchema;
++            if (Array.isArray(schema.prefixItems) && index < schema.prefixItems.length)
++                itemSchema = schema.prefixItems[index];
++            else if (Array.isArray(schema.items))
++                itemSchema = schema.items[index] ?? schema.additionalItems;
++            else if (schema.items && typeof schema.items === "object")
++                itemSchema = schema.items;
++            return itemSchema ? decodeJsonEncoded(item, itemSchema, rootSchema, seen) : item;
++        });
 +    }
-+    if (typeof value === "object" && value !== null && !Array.isArray(value) && schema.properties) {
-+        for (const [key, prop] of Object.entries(schema.properties)) {
-+            if (key in value)
-+                value[key] = decodeJsonEncoded(value[key], prop);
++    if (typeof value === "object" && value !== null) {
++        for (const [key, item] of Object.entries(value)) {
++            let matched = false;
++            if (schema.properties && typeof schema.properties === "object" && Object.hasOwn(schema.properties, key)) {
++                value[key] = decodeJsonEncoded(item, schema.properties[key], rootSchema, seen);
++                matched = true;
++            }
++            if (schema.patternProperties && typeof schema.patternProperties === "object") {
++                for (const [pattern, patternSchema] of Object.entries(schema.patternProperties)) {
++                    if (new RegExp(pattern, "u").test(key)) {
++                        value[key] = decodeJsonEncoded(value[key], patternSchema, rootSchema, seen);
++                        matched = true;
++                    }
++                }
++            }
++            if (!matched && schema.additionalProperties && typeof schema.additionalProperties === "object")
++                value[key] = decodeJsonEncoded(value[key], schema.additionalProperties, rootSchema, seen);
 +        }
 +    }
 +    return value;
@@ -216,7 +305,7 @@ index 621a0c1..486bc24 100644
  /**
   * Finds a tool by name and validates the tool call arguments against its JSON Schema
   * @param tools Array of tool definitions
-@@ -51,7 +94,7 @@ export function validateToolArguments(tool, toolCall) {
+@@ -51,7 +177,7 @@ export function validateToolArguments(tool, toolCall) {
          throw new Error(`Invalid arguments for tool "${toolCall.name}": ${toolCall.argumentsError}`);
      }
      // A copy, so tools that modify their arguments never modify the tool call in the transcript.

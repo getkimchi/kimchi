@@ -45,7 +45,11 @@ Cross-cutting upstream changes the rebaser must know:
   `coerceWithJsonSchema` with a single pi-schema `parse()` (with `coerce: true`). Its
   coercion does not decode JSON strings: `'["a","b"]'` becomes `['["a","b"]']` (silently
   wrong) and a JSON-string object or `{}`-as-empty-array is rejected. The three old hunks
-  are replaced by one `decodeJsonEncoded()` pre-pass before `parse()`.
+  are replaced by one `decodeJsonEncoded()` pre-pass before `parse()`. The pre-pass restores
+  1.3's successful results from upstream's `coerceWithJsonSchema` walker: it walks properties,
+  ordinary/tuple items, `allOf`, `additionalProperties` and `patternProperties`, resolves local
+  `$defs`/`definitions` refs with a cycle guard, and validates independent `anyOf`/`oneOf`
+  clones so string-accepting variants stay strings. Decoding still runs on a `structuredClone`.
 - **DROPPED — conversion-error wrapping and the `TYPEBOX_KIND` guard drop.** Native: the
   1.6 error already lists per-path messages plus the received arguments, and there is no
   TypeBox guard left.
