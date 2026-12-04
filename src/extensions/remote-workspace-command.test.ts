@@ -180,14 +180,17 @@ describe("/remote command", () => {
 			expect(openConsole).not.toHaveBeenCalled()
 		})
 
-		it("lets the new session announce itself exactly once, including the branch", async () => {
+		it("starts the new session without a redundant Remote-start toast", async () => {
 			const { ctx, openConsole } = setup((options) => options[0])
 			await runRemoteCommand(ctx, { openConsole })
 			const api = createExtensionApi()
 			remoteWorkspaceCommandExtension(api.api)
 			const next = createCommandContext()
 			await api.emit("session_start", { type: "session_start", reason: "new" }, next)
-			expect(next.ui.notify).toHaveBeenCalledWith(expect.stringContaining("no VM was created"), "info")
+			expect(next.ui.notify).not.toHaveBeenCalledWith(
+				expect.stringContaining("Remote Workspace session started"),
+				"info",
+			)
 			next.ui.notify = vi.fn()
 			await api.emit("session_start", { type: "session_start", reason: "new" }, next)
 			expect(next.ui.notify).not.toHaveBeenCalled()
@@ -277,7 +280,7 @@ describe("what a new Remote session starts from (ctrl+e)", () => {
 		expect(announcement).toContain("isn't a git folder")
 		expect(announcement.toLowerCase()).toContain("nothing is copied")
 		const notices = vi.mocked(ctx.ui.notify).mock.calls.map(([message]) => String(message))
-		expect(notices.some((message) => message.includes("isn't a git folder"))).toBe(true)
+		expect(notices.some((message) => message.includes("isn't a git folder"))).toBe(false)
 		expect(readRemoteWorkspacePresentation()).toMatchObject({ emptyFolder: basename(dir) })
 		expect(readRemoteWorkspacePresentation()).not.toHaveProperty("branch")
 	})
@@ -355,8 +358,9 @@ describe("ctrl+e environment switch", () => {
 		vi.mocked(ctx.ui.select).mockImplementation(async (_title, options) => options[0])
 		await switchEnvironment(ctx, { openConsole: vi.fn(async () => {}) })
 		expect(readRemoteWorkspacePresentation()).toMatchObject({ workspaceName: "storefront-redesign" })
-		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("no VM was created"), "info")
-		expect(vi.mocked(ctx.ui.notify).mock.calls.filter(([m]) => String(m).includes("started in"))).toHaveLength(1)
+		expect(
+			vi.mocked(ctx.ui.notify).mock.calls.filter(([m]) => String(m).includes("Remote Workspace session started")),
+		).toHaveLength(0)
 		expect(readWorkspacePreferences().startLocation).toBe("remote")
 	})
 
@@ -598,7 +602,7 @@ describe("asking where to run, inside the TUI", () => {
 			setupRemoteQuestionnaire(ctx, { branch: "dev", worktree: "yes" })
 			await askWhereToRun(ctx, "start")
 			expect(readRemoteWorkspacePresentation()).toMatchObject({ branch: "dev", worktree: true, repoFolder: "shop" })
-			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("worktree (~/shop-dev)"), "info")
+			expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("worktree (~/shop-dev)"), "info")
 		})
 
 		it("not a git folder: says it starts in an empty folder, no questions", async () => {
@@ -607,9 +611,8 @@ describe("asking where to run, inside the TUI", () => {
 			ctx.cwd = folderOfKind("plain")
 			await askWhereToRun(ctx, "start")
 			expect(ctx.ui.select).not.toHaveBeenCalled()
-			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("isn't a git folder"), "info")
-			expect(ctx.ui.notify).toHaveBeenCalledWith(
-				expect.stringContaining("empty folder (~/sandbox/kimchi-studio/"),
+			expect(ctx.ui.notify).not.toHaveBeenCalledWith(
+				expect.stringContaining("Remote Workspace session started"),
 				"info",
 			)
 			expect(readRemoteWorkspacePresentation()).toMatchObject({ emptyFolder: expect.any(String) })

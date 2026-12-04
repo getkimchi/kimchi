@@ -154,6 +154,10 @@ import {
 	clearRemoteWorkspaceBrowserRequested,
 	readRemoteWorkspaceBrowserRequested,
 } from "./extensions/remote-workspace-prototype-context.js"
+import {
+	applyPrototypeQuietStartup,
+	isRemoteWorkspacePrototype,
+} from "./extensions/remote-workspace-prototype-quiet.js"
 import requestTimingExtension from "./extensions/request-timing.js"
 import { applyResumeRemotePatch } from "./extensions/resume-remote-start.js"
 import reviewWriteGuardExtension from "./extensions/review-write-guard.js"
@@ -255,6 +259,7 @@ applyInteractiveErrorSurfacePatch()
 applyRemoteSettingsPatch()
 // Keeps the cloud in the terminal window title while remote, across upstream's own title repaints.
 applyRemoteWindowTitlePatch()
+applyPrototypeQuietStartup()
 // /resume Remote tab: lets the selector start a new session presented as a remote workspace.
 applyResumeRemotePatch()
 // Carve AssistantMessageComponent's rendering for refused turns: print the
@@ -878,7 +883,7 @@ async function cliMain(): Promise<void> {
 
 			// Emit warnings for terminals that don't support modifier-aware Enter.
 			// Runs after the keyboard-capability probe so the result is available.
-			if (terminalStartupOutputAllowed) emitTerminalCompatWarning(agentDir)
+			if (terminalStartupOutputAllowed && !isRemoteWorkspacePrototype()) emitTerminalCompatWarning(agentDir)
 
 			// Compare contents and only write when they differ. Restarts in a second
 			// terminal must be byte-identical no-ops because pi runs `fs.watch` on the
