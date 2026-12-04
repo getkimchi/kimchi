@@ -213,12 +213,14 @@ import {
 	getClientOptedIntoArtifacts,
 	getClientOptedIntoBackgroundRuns,
 	getClientOptedIntoMcpOAuthTurn,
+	getClientOptedIntoMessageOrigins,
 	getClientOptedIntoModelThinking,
 	getClientOptedIntoPRMonitoring,
 	getClientOptedIntoSessionMessages,
 	getClientSupportsMethod,
 	kimchiDevMetaOf,
 	MCP_OAUTH_TURN_CAPABILITY,
+	MESSAGE_ORIGINS_CAPABILITY,
 	MODEL_THINKING_CAPABILITY,
 	MODEL_THINKING_VERSION,
 	PR_MONITORING_CAPABILITY,
@@ -256,6 +258,7 @@ import { handleSetSessionTitle } from "./ext-methods/set-session-title.js"
 import { SsoFlowManager, type SsoFlowManagerDeps, ssoError } from "./ext-methods/sso.js"
 import { handleSsoCredential, ssoCredentialError } from "./ext-methods/sso-credential.js"
 import { handleSteering } from "./ext-methods/steering.js"
+import { addHarnessMessageSource } from "./message-origin.js"
 import { type ModelAttribution, modelAttributionFrom, modelMetaFor, spreadModelMeta } from "./model-attribution.js"
 import {
 	buildModelThinkingMeta,
@@ -628,6 +631,7 @@ export class KimchiAcpAgent {
 		this.subagentReplayLoader = options.subagentReplayLoader ?? defaultSubagentReplayLoader(options)
 		this.subagentRegistry = new SubagentRegistry<SessionRecord>({
 			enabled: () => clientSupportsSubagents(this.clientCapabilities),
+			messageOrigins: () => getClientOptedIntoMessageOrigins(this.clientCapabilities),
 			send: (params) => this.send(params),
 			rootExists: (sessionId) => this.sessions.has(sessionId),
 			loadRecovered: async (association) => {
@@ -756,6 +760,7 @@ export class KimchiAcpAgent {
 					[MCP_OAUTH_TURN_CAPABILITY]: true,
 					[PR_MONITORING_CAPABILITY]: true,
 					[SESSION_MESSAGES_CAPABILITY]: true,
+					[MESSAGE_ORIGINS_CAPABILITY]: true,
 					[MODEL_THINKING_CAPABILITY]: MODEL_THINKING_VERSION,
 					// Cast AI SSO login via the stepwise `_kimchi.dev/sso_*` ext
 					// methods. Clients gate their SSO UI on this flag.
@@ -2848,7 +2853,12 @@ export class KimchiAcpAgent {
 			if (update.sessionUpdate !== "user_message_chunk" || update.content.type !== "text") continue
 			const prompt = takeSteerEchoOriginal(entry.steerEchoRewrites, update.content.text)
 			const event = { sessionId: entry.session.sessionId, prompt }
-			for (const message of subagentQueuePromptMessages(route.parentSessionId, event)) this.send(message)
+			for (const message of subagentQueuePromptMessages(
+				route.parentSessionId,
+				event,
+				getClientOptedIntoMessageOrigins(this.clientCapabilities),
+			))
+				this.send(message)
 		}
 	}
 
@@ -2864,7 +2874,13 @@ export class KimchiAcpAgent {
 		const existingRoute = this.subagentRegistry.getLive(event.sessionId)
 		if (event.phase === "resumed") {
 			if (existingRoute?.parentSessionId !== event.parentSessionId) return
-			for (const message of subagentPromptMessages(event.parentSessionId, event)) this.send(message)
+			for (const message of subagentPromptMessages(
+				event.parentSessionId,
+				event,
+				event.prompt,
+				getClientOptedIntoMessageOrigins(this.clientCapabilities),
+			))
+				this.send(message)
 			return
 		}
 		if (!parent) {
@@ -3719,6 +3735,15 @@ export class KimchiAcpAgent {
 	}
 
 	private send(params: SessionNotification): void {
+		// Cover root queue chunks and all user-message replay paths here.
+		// Directed subagent messages are marked by their builder.
+		if (params.update.sessionUpdate === "user_message_chunk" && params.update.content.type === "text") {
+			addHarnessMessageSource(
+				params.update,
+				params.update.content.text,
+				getClientOptedIntoMessageOrigins(this.clientCapabilities),
+			)
+		}
 		// Fire-and-forget is safe here because the ACP SDK chains every outbound
 		// message onto a shared writeQueue Promise (see @agentclientprotocol/sdk
 		// acp.js#sendMessage), so two consecutive sessionUpdate() calls are

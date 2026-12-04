@@ -54,6 +54,7 @@ export interface RecoveredProjection<T extends ChildProjectionRecord> {
 
 export interface SubagentRegistryDependencies<T extends ChildProjectionRecord> {
 	enabled(): boolean
+	messageOrigins(): boolean
 	send(notification: SessionNotification): void
 	rootExists(sessionId: string): boolean
 	loadRecovered(association: RecoveredSubagent): Promise<RecoveredProjection<T>>
@@ -185,12 +186,21 @@ export class SubagentRegistry<T extends ChildProjectionRecord> {
 		if (pending) {
 			child.state = undefined
 			child.pendingState = { state: "running" }
-			child.pendingPrompt = subagentReplayPromptMessages(event.parentSessionId, event)
+			child.pendingPrompt = subagentReplayPromptMessages(
+				event.parentSessionId,
+				event,
+				this.dependencies.messageOrigins(),
+			)
 		}
 		this.dependencies.send(announcement)
 		if (pending) return
 		child.configReporter.publishInitial(this.dependencies.send)
-		for (const message of subagentReplayPromptMessages(event.parentSessionId, event)) this.dependencies.send(message)
+		for (const message of subagentReplayPromptMessages(
+			event.parentSessionId,
+			event,
+			this.dependencies.messageOrigins(),
+		))
+			this.dependencies.send(message)
 	}
 
 	publishConfig(childId: string): void {
@@ -340,7 +350,11 @@ export class SubagentRegistry<T extends ChildProjectionRecord> {
 				if (!replayHistory) continue
 				const projection = this.dependencies.projectReplay(association, live.record.session)
 				try {
-					for (const message of subagentReplayPromptMessages(parentSessionId, association)) {
+					for (const message of subagentReplayPromptMessages(
+						parentSessionId,
+						association,
+						this.dependencies.messageOrigins(),
+					)) {
 						this.dependencies.send(message)
 					}
 					this.dependencies.replay(parentSessionId, association, projection, true)
@@ -363,7 +377,11 @@ export class SubagentRegistry<T extends ChildProjectionRecord> {
 				}
 				next.set(association.sessionId, { association: event, ...projection })
 				this.dependencies.send(replacedAnnouncement(parentSessionId, association.sessionId, undefined, event))
-				for (const message of subagentReplayPromptMessages(parentSessionId, association)) {
+				for (const message of subagentReplayPromptMessages(
+					parentSessionId,
+					association,
+					this.dependencies.messageOrigins(),
+				)) {
 					if (replayHistory && association.prompt.length > 0) this.dependencies.send(message)
 				}
 				this.dependencies.replay(parentSessionId, event, projection, replayHistory)

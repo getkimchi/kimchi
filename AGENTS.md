@@ -38,6 +38,7 @@ Behavior and contracts documented per topic — read the linked doc when working
 - [docs/acp-compat.md](docs/acp-compat.md) — ACP wire-compat rules for agent-side changes (default-invisible, schema-first, replay = fresh wire history); read before touching anything visible on the ACP wire: emissions, wakes, replay, artifacts, context, ext-methods
 - [docs/acp-compaction.md](docs/acp-compaction.md) — compaction wire contract: `_kimchi.dev/compact` ext methods, `agent_activity` lifecycle, post-compaction `usage_update` refresh
 - [docs/acp-model-attribution.md](docs/acp-model-attribution.md) — per-message model/provider attribution on ACP blocks
+- [docs/acp-message-origins.md](docs/acp-message-origins.md) — opt-in `messageSource: "harness"` metadata for live and replayed transcript messages
 - [docs/agents.md](docs/agents.md) — agent infrastructure (workers, subagents, ferment planning pipeline)
 - [docs/artifacts.md](docs/artifacts.md) — generated-file artifacts: declaring them from tools (`details.artifacts`), detection, emission and replay
 - [docs/auto-update.md](docs/auto-update.md) — background auto-update: ticks, gates, updater lock, update result, manual path
