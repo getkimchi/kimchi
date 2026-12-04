@@ -10,6 +10,7 @@ import {
 } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { PassThrough } from "node:stream"
 import { pathToFileURL } from "node:url"
 import type {
 	AgentContext,
@@ -39,7 +40,7 @@ import {
 	ProjectTrustStore,
 	type ResourceLoader,
 	type SessionEntry,
-	type SessionManager,
+	SessionManager,
 	type Skill,
 	type Theme,
 } from "@earendil-works/pi-coding-agent"
@@ -47,6 +48,7 @@ import * as chokidar from "chokidar"
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import { createContext } from "../../extensions/__mocks__/context.js"
 import { createExtensionApi } from "../../extensions/__mocks__/extension-api.js"
+import { fakeLaneDeps, perfTestConfig } from "../../extensions/__mocks__/perf-lane.js"
 import { releaseArtifactSnapshot, snapshotArtifactFiles } from "../../extensions/artifacts/detect.js"
 import {
 	ARTIFACTS_ENTRY_TYPE,
@@ -225,6 +227,8 @@ import {
 	tokenFor,
 	vaultForSession,
 } from "../../extensions/pii-redaction/vault.js"
+import { _resetPerfLaneForTests, getPerfLane, startPerfLane } from "../../extensions/telemetry/perf/lane.js"
+import type { LogRecord } from "../../extensions/telemetry/transport.js"
 import { applyWriteTodos, clearTodoStore } from "../../extensions/todos/store.js"
 import { __clearModelThinkingLevelsForTest, registerModelThinkingLevels, updateModelsConfig } from "../../models.js"
 import { syncOAuthCredentialToKimchiProviders } from "../../pi-auth.js"
@@ -236,6 +240,7 @@ import {
 } from "../../sandbox/worker/acp-protocol.js"
 import { notifyPlanReviewClosed } from "../../shared/planning/plan-review-bus.js"
 import { THINKING_LEVEL_DESCRIPTIONS } from "../../thinking-levels.js"
+import { asSession as asBaseSession, BaseFakeAgentSession, makeAcpConn } from "./__mocks__/fake-agent-session.js"
 import { createRecordingConnection } from "./__mocks__/recording-connection.js"
 import { AVAILABLE_EXT_METHODS, AVAILABLE_EXT_NOTIFICATIONS, CAPABILITIES_KEY } from "./capabilities.js"
 import { COMPACT_COMMAND_ENTRY_TYPE } from "./commands.js"
@@ -251,6 +256,7 @@ import {
 	fileChangeToDiffContent,
 	initializeHeadlessTheme,
 	KimchiAcpAgent,
+	runAcpMode,
 	toAcpSessionInfo,
 	userMessageText,
 } from "./server.js"
@@ -17758,5 +17764,252 @@ describe("KimchiAcpAgent background bash handoff", () => {
 		const parsed = parseToolCallId(laterCalls[0]?.toolCallId ?? "")
 		expect(parsed).not.toBeNull()
 		expect(parsed?.seq).toBeGreaterThan(7)
+	})
+})
+
+describe("perf lane load activity and exit", () => {
+	const LOAD_KEY_RE = /^load:acp:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+	const dirs: string[] = []
+	const agents: KimchiAcpAgent[] = []
+
+	function startLane(send: (records: LogRecord[]) => Promise<void> = async () => {}) {
+		startPerfLane(perfTestConfig(), fakeLaneDeps({ send, isAcpSessionHost: () => true }).deps)
+		const lane = getPerfLane()
+		expect(lane.active).toBe(true)
+		const added: string[] = []
+		const removed: string[] = []
+		const add = lane.registry.add.bind(lane.registry)
+		const remove = lane.registry.remove.bind(lane.registry)
+		vi.spyOn(lane.registry, "add").mockImplementation((key) => {
+			if (key.startsWith("load:")) added.push(key)
+			add(key)
+		})
+		vi.spyOn(lane.registry, "remove").mockImplementation((key) => {
+			if (key.startsWith("load:")) removed.push(key)
+			remove(key)
+		})
+		return { added, removed }
+	}
+
+	function tempDir(): string {
+		const dir = mkdtempSync(join(tmpdir(), "kimchi-acp-perf-"))
+		dirs.push(dir)
+		return dir
+	}
+
+	function makePerfAgent(options: Partial<ConstructorParameters<typeof KimchiAcpAgent>[1]> = {}) {
+		const agent = new KimchiAcpAgent(makeAcpConn(), {
+			extensionFactories: [],
+			agentDir: tempDir(),
+			sessionFactory: async () => asBaseSession(new BaseFakeAgentSession("perf-new")),
+			sessionLoader: async (params) => asBaseSession(new BaseFakeAgentSession(params.sessionId)),
+			...options,
+		})
+		agents.push(agent)
+		return agent
+	}
+
+	beforeEach(() => {
+		vi.stubEnv("KIMCHI_SUBAGENT", "")
+		vi.stubEnv("KIMCHI_PERF_TELEMETRY", undefined)
+	})
+
+	afterEach(async () => {
+		for (const agent of agents.splice(0)) await agent.shutdown().catch(() => {})
+		_resetPerfLaneForTests()
+		vi.restoreAllMocks()
+		vi.unstubAllEnvs()
+		for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+	})
+
+	it("newSession adds one load key and removes it on success", async () => {
+		const { added, removed } = startLane()
+		const agent = makePerfAgent()
+
+		await agent.newSession({ cwd: tempDir(), mcpServers: [] })
+
+		expect(added).toHaveLength(1)
+		expect(added[0]).toMatch(LOAD_KEY_RE)
+		expect(removed).toEqual(added)
+	})
+
+	it("newSession removes its load key when the session factory throws", async () => {
+		const { added, removed } = startLane()
+		const agent = makePerfAgent({
+			sessionFactory: async () => {
+				throw new Error("factory failed")
+			},
+		})
+
+		await expect(agent.newSession({ cwd: tempDir(), mcpServers: [] })).rejects.toThrow("factory failed")
+
+		expect(added).toHaveLength(1)
+		expect(removed).toEqual(added)
+	})
+
+	it("a fresh loadSession adds one load key and removes it", async () => {
+		const { added, removed } = startLane()
+		const agent = makePerfAgent()
+
+		await agent.loadSession({ sessionId: "perf-load", cwd: tempDir(), mcpServers: [] })
+
+		expect(added).toHaveLength(1)
+		expect(added[0]).toMatch(LOAD_KEY_RE)
+		expect(removed).toEqual(added)
+	})
+
+	it("a fresh loadSession removes its load key when the loader throws", async () => {
+		const { added, removed } = startLane()
+		const agent = makePerfAgent({
+			sessionLoader: async () => {
+				throw new Error("load failed")
+			},
+		})
+
+		await expect(agent.loadSession({ sessionId: "perf-load", cwd: tempDir(), mcpServers: [] })).rejects.toThrow(
+			"load failed",
+		)
+
+		expect(added).toHaveLength(1)
+		expect(removed).toEqual(added)
+	})
+
+	it("two concurrent loadSession calls for the same id add one load key", async () => {
+		const { added, removed } = startLane()
+		const agent = makePerfAgent()
+		const cwd = tempDir()
+
+		await Promise.all([
+			agent.loadSession({ sessionId: "perf-load", cwd, mcpServers: [] }),
+			agent.loadSession({ sessionId: "perf-load", cwd, mcpServers: [] }),
+		])
+
+		expect(added).toHaveLength(1)
+		expect(removed).toEqual(added)
+	})
+
+	it("re-attaching a live session adds no load key", async () => {
+		const agent = makePerfAgent()
+		const cwd = tempDir()
+		await agent.loadSession({ sessionId: "perf-load", cwd, mcpServers: [] })
+		const { added, removed } = startLane()
+
+		await agent.loadSession({ sessionId: "perf-load", cwd, mcpServers: [] })
+
+		expect(added).toEqual([])
+		expect(removed).toEqual([])
+	})
+
+	function savedForkSource(agentDir: string, cwd: string): void {
+		const manager = SessionManager.create(cwd, join(agentDir, "sessions", testEncodeCwdDir(cwd)), {
+			id: "perf-source",
+		})
+		manager.appendMessage({ role: "user", content: [{ type: "text", text: "source" }], timestamp: Date.now() })
+	}
+
+	it("forkSession owns exactly one load key across copy and load", async () => {
+		const agentDir = tempDir()
+		const cwd = join(agentDir, "project")
+		savedForkSource(agentDir, cwd)
+		const { added, removed } = startLane()
+		const agent = makePerfAgent({ agentDir })
+
+		const result = await agent.forkSession({ sessionId: "perf-source", cwd, mcpServers: [] })
+
+		expect(result.sessionId).not.toBe("perf-source")
+		expect(added).toHaveLength(1)
+		expect(added[0]).toMatch(LOAD_KEY_RE)
+		expect(removed).toEqual(added)
+	})
+
+	it("forkSession removes its load key when the load fails after the copy", async () => {
+		const agentDir = tempDir()
+		const cwd = join(agentDir, "project")
+		savedForkSource(agentDir, cwd)
+		const { added, removed } = startLane()
+		const agent = makePerfAgent({
+			agentDir,
+			sessionLoader: async () => {
+				throw new Error("activation failed")
+			},
+		})
+
+		await expect(agent.forkSession({ sessionId: "perf-source", cwd, mcpServers: [] })).rejects.toThrow(
+			"activation failed",
+		)
+
+		expect(added).toHaveLength(1)
+		expect(removed).toEqual(added)
+	})
+
+	describe("runAcpMode", () => {
+		const consoleMethods = ["log", "info", "warn", "debug"] as const
+
+		function harness() {
+			const saved = consoleMethods.map((name) => [name, console[name]] as const)
+			onTestFinished(() => {
+				for (const [name, fn] of saved) console[name] = fn
+			})
+			const stdin = new PassThrough()
+			vi.spyOn(process, "stdin", "get").mockReturnValue(stdin as unknown as typeof process.stdin)
+			vi.spyOn(process, "stdout", "get").mockReturnValue(new PassThrough() as unknown as typeof process.stdout)
+			const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as typeof process.exit)
+			const signalHandlers = new Map<string, (sig: NodeJS.Signals) => void>()
+			const realOn = process.on.bind(process)
+			vi.spyOn(process, "on").mockImplementation(((event: string, handler: (sig: NodeJS.Signals) => void) => {
+				if (event === "SIGTERM" || event === "SIGHUP" || event === "SIGINT") {
+					signalHandlers.set(event, handler)
+					return process
+				}
+				return realOn(event, handler)
+			}) as typeof process.on)
+			let releaseSend: () => void = () => {}
+			const sent: LogRecord[] = []
+			startLane(async (records) => {
+				sent.push(...records)
+				await new Promise<void>((resolve) => {
+					releaseSend = resolve
+				})
+			})
+			const run = runAcpMode({ extensionFactories: [], agentDir: tempDir() })
+			return { stdin, exit, signalHandlers, sent, run, release: () => releaseSend() }
+		}
+
+		function exitReason(record: LogRecord | undefined): unknown {
+			return record?.attributes.find((a) => a.key === "perf.reason")?.value
+		}
+
+		it("flushes the exit window before process.exit when the client closes the stream", async () => {
+			const h = harness()
+
+			h.stdin.end()
+			await waitFor(() => h.sent.length === 1, 3000)
+			await delay(20)
+			expect(exitReason(h.sent[0])).toEqual({ stringValue: "exit" })
+			expect(h.exit).not.toHaveBeenCalled()
+
+			h.release()
+			await h.run
+			expect(h.exit).toHaveBeenCalledWith(0)
+		})
+
+		it("flushes the exit window before process.exit on a signal", async () => {
+			const h = harness()
+			const onSignal = h.signalHandlers.get("SIGTERM")
+			expect(onSignal).toBeDefined()
+
+			onSignal?.("SIGTERM")
+			await waitFor(() => h.sent.length === 1, 3000)
+			await delay(20)
+			expect(exitReason(h.sent[0])).toEqual({ stringValue: "exit" })
+			expect(h.exit).not.toHaveBeenCalled()
+
+			h.release()
+			await waitFor(() => h.exit.mock.calls.length > 0)
+			expect(h.exit).toHaveBeenCalledWith(143)
+
+			h.stdin.end()
+			await h.run
+		})
 	})
 })

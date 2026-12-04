@@ -48,6 +48,7 @@ import requestTimingExtension from "../../request-timing.js"
 import { createResponseRecoveryExtension } from "../../response-recovery.js"
 import type { SkillTriggerHit } from "../../skills-manager/skill-triggers.js"
 import telemetryExtension from "../../telemetry/index.js"
+import { perfExtension } from "../../telemetry/perf/extension.js"
 import { COST_PER_PR_RESOURCE_ID } from "../../work-attribution/resource.js"
 import {
 	createWorkAttributionExtension,
@@ -1247,7 +1248,7 @@ export interface InlineExtensionFactoryDeps {
  * bash clamp deadline. Assembles the factories in the canonical order —
  * telemetry, work-attribution, request-timing, auto-model routing + prompt
  * rebuild, bash clamp/default-timeout, infrastructure breaker, DAP,
- * worker-report, MCP adapter.
+ * worker-report, MCP adapter, worker permission gate, perf.
  */
 export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps): InlineExtension[] {
 	// The subagent budget clamp must be wired with the deadline computed
@@ -1332,6 +1333,8 @@ export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps):
 	// The caller constructs this before loader initialization so a load failure
 	// cannot be swallowed into an unchecked child. Isolation never disables the gate.
 	extensionFactories.push({ name: WORKER_PERMISSIONS_EXTENSION_NAME, factory: deps.workerPermissionsExtension })
+	// Last, matching the main list. It adds no tools, so the gate still sees every tool provider.
+	extensionFactories.push(perfExtension)
 	return extensionFactories
 }
 

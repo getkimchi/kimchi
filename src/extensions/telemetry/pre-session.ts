@@ -37,6 +37,11 @@ export function _resetUserCache(): void {
 	userFetchPromise = undefined
 }
 
+/** Cached `/v1/me` id. Makes no network call. */
+export function getCachedUserAccountUuid(): string | undefined {
+	return cachedUserId
+}
+
 function ensureUserIdentity(apiKey: string): Promise<void> {
 	if (userFetched) return Promise.resolve()
 	if (userFetchPromise) return userFetchPromise
@@ -92,13 +97,16 @@ export async function drain(): Promise<void> {
  * Errors are never thrown. The promise is tracked internally so `drain()`
  * can await it before process exit.
  */
+export function hasTelemetryAuth(config: TelemetryConfig): boolean {
+	return Object.keys(config.headers).some((k) => k.toLowerCase() === "authorization")
+}
+
 export function sendPreSessionEvent(
 	config: TelemetryConfig,
 	event: string,
 	properties?: Record<string, string | number | boolean>,
 ): void {
-	const hasAuth = Object.keys(config.headers).some((k) => k.toLowerCase() === "authorization")
-	if (!config.enabled || !hasAuth) return
+	if (!config.enabled || !hasTelemetryAuth(config)) return
 
 	const p = doSend(config, event, properties)
 	track(p)
