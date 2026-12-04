@@ -1,10 +1,8 @@
 import { isCancel, note, select } from "@clack/prompts"
 import { getParsedCliArgs, hasPrintFlag } from "../cli-args.js"
-import { accountHasWorkspaces } from "../extensions/remote-workspace-prototype-account.js"
 import {
 	clearRemoteWorkspaceBrowserRequested,
 	clearRemoteWorkspacePresentation,
-	setRemoteWorkspaceBrowserRequested,
 	setRemoteWorkspacePresentation,
 	setStartupChoice,
 } from "../extensions/remote-workspace-prototype-context.js"
@@ -60,27 +58,15 @@ export const LOCATION_OPTIONS = [
 	},
 ] as const
 
-/**
- * Someone who already has a workspace picks Remote and reuses it; someone with none yet is told up
- * front that Remote starts with creating one in the console.
- */
-export function locationOptionsFor(
-	hasWorkspaces: boolean,
-): Array<{ value: "local" | "remote"; label: string; hint: string }> {
-	return LOCATION_OPTIONS.map((option) =>
-		option.value === "remote" && !hasWorkspaces
-			? {
-					...option,
-					hint: "You don't have a workspace yet. We'll take you to the console to create one, then you come back here.",
-				}
-			: { ...option },
-	)
+/** No-workspace guidance is only for the next step, after the user explicitly chooses Remote. */
+export function locationOptionsFor(): Array<{ value: "local" | "remote"; label: string; hint: string }> {
+	return LOCATION_OPTIONS.map((option) => ({ ...option }))
 }
 
 async function chooseLocation(remoteByDefault: boolean): Promise<"local" | "remote" | symbol> {
 	return select<"local" | "remote">({
 		message: "Where should this new Kimchi session run?",
-		options: locationOptionsFor(accountHasWorkspaces()),
+		options: locationOptionsFor(),
 		initialValue: remoteByDefault ? "remote" : "local",
 	})
 }

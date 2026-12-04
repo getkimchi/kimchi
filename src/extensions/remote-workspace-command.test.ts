@@ -497,7 +497,7 @@ describe("asking where to run, inside the TUI", () => {
 		const ctx = sessionWith()
 		await askWhereToRun(ctx, "ask")
 		expect(ctx.ui.custom).toHaveBeenCalledOnce()
-		const question = startLocationQuestion(true)
+		const question = startLocationQuestion()
 		expect(question.prompt).toBe("Local or remote?")
 		expect(question.options.map((option) => option.label)).toEqual(["Local", "Remote Workspace"])
 		expect(readWorkspacePreferences().startLocation).toBe("local")
@@ -524,9 +524,16 @@ describe("asking where to run, inside the TUI", () => {
 		const noneRestore = stubAccount("none")
 		try {
 			const ctx = sessionWith()
-			answerLocation(ctx)
-			await askWhereToRun(ctx, "ask")
-			expect(startLocationQuestion(false).options[1].description).toContain("You don't have a workspace yet")
+			answerLocation(ctx, "remote")
+			const openConsole = vi.fn(async () => {})
+			await askWhereToRun(ctx, "ask", { openConsole })
+			expect(startLocationQuestion().options[1].description).not.toContain("You don't have a workspace yet")
+			expect(ctx.ui.notify).toHaveBeenCalledWith(
+				"You don't have a workspace yet. Go to the console, create a workspace, then come back here.",
+				"info",
+			)
+			expect(vi.mocked(ctx.ui.select).mock.calls[0]?.[0]).toContain("Create your workspace in the console")
+			expect(openConsole).not.toHaveBeenCalled()
 		} finally {
 			noneRestore()
 		}

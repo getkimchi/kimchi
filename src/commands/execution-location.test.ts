@@ -58,13 +58,10 @@ describe("execution location startup prompt", () => {
 		expect(LOCATION_OPTIONS[1]?.hint).toContain("close your laptop")
 	})
 
-	it("warns a user with no workspace before they choose Remote", () => {
-		const withWorkspaces = locationOptionsFor(true).find((option) => option.value === "remote")
-		const none = locationOptionsFor(false).find((option) => option.value === "remote")
-		expect(withWorkspaces?.hint).toContain("isolated cloud VM")
-		expect(none?.hint).toContain("You don't have a workspace yet")
-		expect(none?.hint).toContain("console")
-		expect(locationOptionsFor(false).find((option) => option.value === "local")).toEqual(LOCATION_OPTIONS[0])
+	it("keeps no-workspace guidance out of the initial Local or Remote choice", () => {
+		const choices = locationOptionsFor()
+		for (const choice of choices) expect(choice.hint).not.toContain("You don't have a workspace yet")
+		expect(choices.find((option) => option.value === "local")).toEqual(LOCATION_OPTIONS[0])
 	})
 
 	it("never calls the not-chosen-yet state a first session or first-time setup", async () => {
