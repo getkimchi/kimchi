@@ -2128,7 +2128,7 @@ describe("review panel reconciliation and fallback", () => {
 		expect(reconciliationSummaryTriage(bounded.semantic).outsideScope[0].note).toContain("Known limit")
 	})
 
-	it("rejects inferred scope evidence and pre-existing scope double classification", async () => {
+	it("rejects inferred scope evidence", async () => {
 		const source = candidate("spec", 1)
 		const inferred = scopedFinding(source, "non_goal")
 		const inferredTriage = inferred.triage
@@ -2141,16 +2141,37 @@ describe("review panel reconciliation and fallback", () => {
 				outputDir,
 			}),
 		).rejects.toThrow(/actual pr\.md Description or intent\.md section/)
-		const preExisting = scopedFinding(source, "known_limit", {
-			triage: { ...baseTriage(source), origin: "pre_existing" },
+	})
+
+	it("gives pre-existing classification precedence over deferred scope", async () => {
+		const source = candidate("spec", 1, {
+			type: "security",
+			title: "Session-token requests bypass the permission check",
+			priority: "P1",
 		})
-		await expect(
-			validateSemanticReconciliation(semantic([preExisting], [source]), [source], {
-				writer: "final",
-				contextDir,
-				outputDir,
-			}),
-		).rejects.toThrow(/cannot combine pre_existing origin/)
+		const preExisting = scopedFinding(source, "known_limit", {
+			triage: {
+				...baseTriage(source),
+				origin: "pre_existing",
+				origin_evidence: "The pinned base contains the same permission check.",
+				safety_boundary: true,
+				safety_boundary_harm: "Callers can access another tenant's protected data",
+			},
+		})
+		const store = await makeStore([source])
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			preExistingPathExists: async () => true,
+			reconcile: async () => semantic([preExisting], [source]),
+		})
+		expect(result.findings).toHaveLength(1)
+		expect(result.findings[0].explanation.startsWith("Pre-existing: ")).toBe(true)
+		expect(result.state.reconciliation.semantic?.findings[0].triage?.deferred).toBeFalsy()
+		expect(reconciliationSummaryTriage(result.state.reconciliation.semantic).outsideScope).toEqual([])
+		expect(result.summary.body.startsWith("Verdict: No issues introduced by this change (1 pre-existing)\n")).toBe(true)
 	})
 
 	it("accepts whitespace-normalized scope quotes anywhere in the cited file", async () => {
@@ -2190,7 +2211,7 @@ describe("review panel reconciliation and fallback", () => {
 		{ priority: "P0" as const, type: "security" as const },
 		{ priority: "P1" as const, type: "bug" as const },
 		{ priority: "P1" as const, type: "design" as const },
-	])("defers $priority $type findings with evidence naming the specific gap", async ({ priority, type }) => {
+	])("publishes a deferred $priority $type safety finding outside the verdict", async ({ priority, type }) => {
 		const quote =
 			"The destination permission check is deferred to the follow-up because legacy clients cannot supply it yet."
 		writeFileSync(join(contextDir, "pr.md"), `## Follow-ups\n${quote}\n`)
@@ -2199,7 +2220,7 @@ describe("review panel reconciliation and fallback", () => {
 			title: "Destination writes bypass the permission check and destroy existing contents",
 			priority,
 		})
-		const outside = scopedFinding(source, "non_goal", {
+		const deferred = scopedFinding(source, "non_goal", {
 			triage: {
 				...baseTriage(source),
 				deliberate: true,
@@ -2209,42 +2230,66 @@ describe("review panel reconciliation and fallback", () => {
 				stated_scope_evidence: `pr.md: Follow-ups — ${quote}`,
 			},
 		})
+		const store = await makeStore([source])
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => semantic([deferred], [source]),
+		})
+		expect(result.findings).toHaveLength(1)
+		expect(result.findings[0]).toMatchObject({ priority, type })
+		expect(result.findings[0].explanation.startsWith(`Deferred by the PR: ${quote}`)).toBe(true)
+		expect(result.findings[0]).not.toHaveProperty("triage")
+		expect(result.findings[0]).not.toHaveProperty("deferred")
+		expect(result.summary).not.toHaveProperty("deferred")
+		expect(result.state.reconciliation.semantic?.findings[0].triage?.deferred).toBe(true)
+		expect(reconciliationSummaryTriage(result.state.reconciliation.semantic).outsideScope).toEqual([])
+		expect(result.summary.body.startsWith("Verdict: Only deferred issues found (1 deferred)\n")).toBe(true)
+	})
+
+	it("keeps a non-safety P1 scope conflict summary-only", async () => {
+		const source = candidate("spec", 1, { type: "bug", priority: "P1" })
+		const outside = scopedFinding(source, "non_goal")
 		const validated = await validateSemanticReconciliation(semantic([outside], [source]), [source], {
 			writer: "final",
 			contextDir,
 			outputDir,
 		})
 		expect(validated.findings).toEqual([])
-		const [entry] = reconciliationSummaryTriage(validated.semantic).outsideScope
-		expect(entry.note).toMatch(new RegExp(`^${priority} ${type}, deferred by the PR: Non-goal:`))
-		expect(entry.note).toContain(`Evidence: pr.md: Follow-ups — ${quote}`)
+		expect(validated.semantic.findings[0].triage?.deferred).toBeFalsy()
+		expect(reconciliationSummaryTriage(validated.semantic).outsideScope[0].note).toMatch(/^P1 bug, deferred by the PR:/)
 	})
 
 	it.each([
 		"Edge cases are out of scope.",
 		"Rare spellings go to follow-ups.",
-	])("rejects generic scope-only evidence for a P1 security finding: %s", async (quote) => {
-		writeFileSync(join(contextDir, "pr.md"), `## Follow-ups\n${quote}\n`)
+		"All remaining security and data-loss findings are follow-ups and do not block this merge.",
+	])("accepts general scope and merge-bar evidence for a deferred P1 security finding: %s", async (quote) => {
+		writeFileSync(join(contextDir, "pr.md"), `## Merge bar\n${quote}\n`)
 		const source = candidate("spec", 1, {
 			type: "security",
 			title: "Session-token requests bypass the permission check",
 			priority: "P1",
 		})
-		const outside = scopedFinding(source, "known_limit", {
+		const deferred = scopedFinding(source, "known_limit", {
 			triage: {
 				...baseTriage(source),
 				safety_boundary: true,
 				safety_boundary_harm: "Callers can access another tenant's protected data",
-				stated_scope_evidence: `pr.md: Follow-ups — ${quote}`,
+				stated_scope_evidence: `pr.md: Merge bar — ${quote}`,
 			},
 		})
-		await expect(
-			validateSemanticReconciliation(semantic([outside], [source]), [source], {
-				writer: "final",
-				contextDir,
-				outputDir,
-			}),
-		).rejects.toThrow(/stated_scope_evidence must name the specific gap/)
+		const validated = await validateSemanticReconciliation(semantic([deferred], [source]), [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings).toHaveLength(1)
+		expect(validated.findings[0].priority).toBe("P1")
+		expect(validated.findings[0].explanation.startsWith(`Deferred by the PR: ${quote}`)).toBe(true)
+		expect(validated.semantic.findings[0].triage?.deferred).toBe(true)
 	})
 
 	it("renders outside-scope-only results and invalidates cached scope decisions on intent and brief changes", async () => {

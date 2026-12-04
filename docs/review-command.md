@@ -274,12 +274,14 @@ under counted, severity-colored priority headings (`Critical`, `Blocking`,
 found** for any introduced P0/P1 or explicitly attributed failure of the
 change's own committed tests, **Issues worth fixing found** for introduced P2,
 **Only minor issues found** for P3/P4 only, and **No issues found** otherwise,
-with no verification qualifier. Visible pre-existing findings never contribute
-to Verdict. When at least one published finding is pre-existing, the applicable
-Verdict gains an **(N pre-existing)** suffix; if no introduced finding or
-attributed failure remains, the wording is **No issues introduced by this
-change (N pre-existing)** instead of **No issues found**. The summary body
-states how many published and summary-only pre-existing items were excluded.
+with no verification qualifier. Visible pre-existing and deferred findings
+never contribute to Verdict. The applicable Verdict gains an **(N pre-existing)**,
+**(M deferred)**, or **(N pre-existing, M deferred)** suffix for the published
+exclusions. If no counted finding or attributed failure remains, only
+pre-existing exclusions produce **No issues introduced by this change (N
+pre-existing)**, while any deferred exclusion produces **Only deferred issues
+found (…)** with the same suffix rules. The summary body states how many
+published and summary-only pre-existing items were excluded.
 The only completion-wording exception is partial/unfinished coverage with zero
 submitted reviewers and no findings: Verdict is **Review not completed** there,
 including in Markdown and the summary body. If findings remain, their severity

@@ -69,6 +69,8 @@ export interface ReconciliationFindingTriage {
 	/** Internal scope triage; absent in legacy submissions and never emitted in review-finding/v1. */
 	stated_scope?: "within" | "non_goal" | "known_limit" | "done_when"
 	stated_scope_evidence?: string
+	/** Coordinator-derived non-blocking publication marker; never emitted in review-finding/v1. */
+	deferred?: boolean
 }
 
 export interface ReconciliationPreExisting {

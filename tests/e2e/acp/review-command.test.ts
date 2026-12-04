@@ -487,7 +487,7 @@ describe("ACP review command", () => {
 	)
 
 	it(
-		"materializes working-tree context and renders outside stated scope in ordinary notifications",
+		"materializes working-tree context and publishes deferred safety findings through notifications and artifacts",
 		async () => {
 			fixture = await startAcpFixture({
 				artifactName: "acp-review-command-outside-stated-scope",
@@ -510,21 +510,33 @@ describe("ACP review command", () => {
 			await waitFor(
 				() => JSON.stringify(fixture?.client.extNotifications ?? []),
 				(messages) =>
-					messages.includes("Review complete: 0 final findings.") && messages.includes("Outside stated scope:"),
+					messages.includes("Review complete: 1 final finding.") &&
+					messages.includes("P1 value.ts:2 New export changes behavior without a guard"),
 			)
-			expect(JSON.stringify(fixture.client.extNotifications)).not.toContain("P1 value.ts:2")
+			expect(JSON.stringify(fixture.client.extNotifications)).toContain("P1 value.ts:2")
+			expect(JSON.stringify(fixture.client.extNotifications)).not.toContain("Outside stated scope:")
 			expect(readFileSync(join(fixture.workDir, ".kimchi", "review-context", "intent.md"), "utf8")).toContain(
 				"## intent.md",
 			)
 			const [run] = readdirSync(join(fixture.workDir, ".kimchi", "review-output", "runs"))
+			const finalFinding = JSON.parse(
+				readFileSync(
+					join(fixture.workDir, ".kimchi", "review-output", "runs", run, "findings", "final.jsonl"),
+					"utf8",
+				).trim(),
+			)
+			expect(
+				finalFinding.explanation.startsWith("Deferred by the PR: The new export guard is deferred to the follow-up."),
+			).toBe(true)
+			expect(finalFinding).not.toHaveProperty("deferred")
+			expect(finalFinding).not.toHaveProperty("triage")
 			const summary = JSON.parse(
 				readFileSync(join(fixture.workDir, ".kimchi", "review-output", "runs", run, "summary", "final.json"), "utf8"),
 			)
 			expect(summary.schema_version).toBe("review-summary/v1")
-			expect(summary.body).toContain(
-				"Outside stated scope: New export changes behavior without a guard — value.ts:2 — P1 security, deferred by the PR:",
-			)
-			expect(summary.body).toContain("Verdict: No issues found")
+			expect(summary.coverage.final_finding_count).toBe(1)
+			expect(summary.body).not.toContain("Outside stated scope:")
+			expect(summary.body).toContain("Verdict: Only deferred issues found (1 deferred)")
 			expect(summary).not.toHaveProperty("stated_scope")
 		},
 		STARTUP_TIMEOUT_MS + 60_000,
