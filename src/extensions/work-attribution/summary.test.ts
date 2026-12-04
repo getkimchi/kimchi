@@ -103,7 +103,9 @@ function native<T>(command: string, argument: unknown): T {
 	const output = execFileSync(
 		"bun",
 		[NATIVE_DRIVER, command, dir, typeof argument === "string" ? argument : JSON.stringify(argument)],
-		{ encoding: "utf8", timeout: 10000 },
+		// Native calls normally finish in under a second, but CI contention can
+		// delay Bun startup; use the same budget as the other load-sensitive tests.
+		{ encoding: "utf8", timeout: 30_000 },
 	)
 	return JSON.parse(output.trim().split("\n").at(-1) ?? "null")
 }
