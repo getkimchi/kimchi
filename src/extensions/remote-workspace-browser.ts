@@ -1,6 +1,15 @@
 import { emitKeypressEvents } from "node:readline"
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
-import { type Component, isKeyRelease, Key, matchesKey, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
+import {
+	type Component,
+	isKeyRelease,
+	Key,
+	matchesKey,
+	stripTerminalSequences,
+	truncateToWidth,
+	visibleWidth,
+	wrapTextWithAnsi,
+} from "@earendil-works/pi-tui"
 import { runNewWorkspace } from "../commands/new-workspace.js"
 import {
 	type RemoteWorkspacePresentation,
@@ -15,6 +24,31 @@ export interface WorkspaceBrowserTheme {
 }
 
 type WorkspaceSession = MockRemoteSession
+type SessionTableColumn = "session" | "status" | "branch" | "changes"
+
+/** Compact, fixed columns. Optional columns vanish before they become unreadably narrow. */
+function sessionTableCell(text: string, width: number): string {
+	const value = truncateToWidth(text, Math.max(1, width))
+	return value + " ".repeat(Math.max(0, width - visibleWidth(value)))
+}
+
+function sessionTableColumns(width: number): { status: boolean; details: boolean; session: number; branch: number } {
+	const status = width >= 40
+	const details = width >= 64
+	const remaining = Math.max(1, width - 2 - (status ? 14 : 0) - (details ? 14 : 0))
+	const session = Math.max(1, Math.floor(remaining * (details ? 0.55 : 0.66)))
+	return { status, details, session, branch: remaining - session }
+}
+
+function sessionTableRow(width: number, values: Record<SessionTableColumn, string>): string {
+	const columns = sessionTableColumns(width)
+	return [
+		sessionTableCell(values.session, columns.session),
+		...(columns.status ? [sessionTableCell(values.status, 12)] : []),
+		...(columns.details ? [sessionTableCell(values.branch, columns.branch), sessionTableCell(values.changes, 10)] : []),
+	].join("  ")
+}
+
 const SESSIONS = MOCK_REMOTE_SESSIONS
 
 export const CREATE_NEW_WORKSPACE = "new-workspace"
@@ -68,7 +102,7 @@ export class RemoteWorkspaceBrowser implements Component {
 		return `${this.theme.fg("success", `+${session.changes.added}`)} ${this.theme.fg("error", `−${session.changes.removed}`)}`
 	}
 	private branchText(session: WorkspaceSession): string {
-		return session.branch ?? this.dim("—")
+		return session.branch ? this.theme.fg("text", session.branch) : this.dim("—")
 	}
 	private renderTabs(): string[] {
 		return [
@@ -80,16 +114,16 @@ export class RemoteWorkspaceBrowser implements Component {
 				.join("  "),
 		]
 	}
-	private statusBadge(session: WorkspaceSession): string {
-		const label = `[${session.status.toUpperCase()}]`
+	private statusText(session: WorkspaceSession): string {
 		switch (session.status) {
 			case "running":
-				return this.theme.fg("success", label)
+				return this.theme.fg("success", "Running")
 			case "waiting":
-				return this.theme.fg("warning", label)
+				return this.theme.fg("warning", "Waiting")
 			case "disconnected":
+				return this.dim("Disconnected")
 			case "completed":
-				return this.dim(label)
+				return this.dim("Completed")
 		}
 	}
 	private frame(content: string[], width: number): string[] {
@@ -108,7 +142,7 @@ export class RemoteWorkspaceBrowser implements Component {
 		lines.push(this.dim(`╰${"─".repeat(Math.max(1, bodyWidth + 2))}╯`))
 		return lines
 	}
-	private renderSessions(): string[] {
+	private renderSessions(width: number): string[] {
 		const all = this.activeWorkspace === undefined
 		const groups = all
 			? this.workspaces.map((workspace) => ({
@@ -121,10 +155,15 @@ export class RemoteWorkspaceBrowser implements Component {
 			if (all && group.workspace) lines.push(this.theme.bold(group.workspace.workspaceName))
 			for (const session of group.sessions) {
 				const selected = this.visibleSessions.indexOf(session) === this.selectedSession
-				const title = `${selected ? ">" : " "} ${this.statusBadge(session)} ${session.name}`
-				lines.push(selected ? this.theme.fg("accent", title) : title)
-				// Same detail row for every session, including a clean checkout or unknown metadata.
-				lines.push(this.dim(`    ${this.branchText(session)} · ${this.changesText(session)}`))
+				const row = `${selected ? ">" : " "} ${sessionTableRow(width, {
+					session: session.name,
+					status: this.statusText(session),
+					branch: this.branchText(session),
+					changes: this.changesText(session),
+				})}`
+				lines.push(
+					selected ? `\x1b[7m${this.theme.bold(sessionTableCell(stripTerminalSequences(row), width))}\x1b[27m` : row,
+				)
 			}
 			if (groupIndex < groups.length - 1) lines.push("")
 		}
@@ -147,7 +186,10 @@ export class RemoteWorkspaceBrowser implements Component {
 					"",
 					...this.renderTabs(),
 					...(workspace ? [this.theme.bold(`${workspace.workspaceName} · ${workspace.templateName}`)] : []),
-					...this.renderSessions(),
+					this.dim(
+						`  ${sessionTableRow(width - 4, { session: "SESSION", status: "STATUS", branch: "BRANCH", changes: "CHANGES" })}`,
+					),
+					...this.renderSessions(width - 4),
 					"",
 					this.dim("↑↓ sessions · ←→ workspaces · Enter open · p make default"),
 					this.dim(this.refreshed ? "Refreshed now · r refresh · Esc close" : "r refresh · Esc close"),
