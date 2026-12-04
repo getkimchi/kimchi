@@ -22,8 +22,9 @@ export function versionsBetween(times: NpmTimes, from: string, to: string): stri
 
 /**
  * Newest version newer than `baseline` that was followed by `quietMs` without another release
- * (or, if it is the latest, has been out for `quietMs`). Fix releases shortly after a version
- * therefore move the target to the fix.
+ * (or, if it is the latest, has been out for `quietMs`). Fix releases within that quiet window
+ * move the target to the fix. A later fix still in its own quiet window leaves the preceding
+ * settled version eligible, so any selected version may receive a patch later.
  */
 export function selectTarget(
 	times: NpmTimes,

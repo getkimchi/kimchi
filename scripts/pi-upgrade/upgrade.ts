@@ -10,6 +10,7 @@
  *   node scripts/pi-upgrade/upgrade.ts bump      --target 1.6.0     # pins + mechanical patch rebase
  *   node scripts/pi-upgrade/upgrade.ts regen     --target 1.6.0     # rebuild patches after hand-resolving .rej
  *   node scripts/pi-upgrade/upgrade.ts verify    [--suites a,b|full] [--label candidate|baseline]
+ *   node scripts/pi-upgrade/upgrade.ts review    --commit <sha>      # record the final whole-diff review
  *   node scripts/pi-upgrade/upgrade.ts lock                          # re-snapshot surface.lock.json
  *   node scripts/pi-upgrade/upgrade.ts evidence  --target 1.6.0     # aggregate → evidence.md
  *
@@ -24,8 +25,10 @@ import { PI_PACKAGES, patchFileName, readPinnedPi, regeneratePatch, runBump, unp
 import { type ChangelogPolicy, classifyChangelog, entriesToDecide, parseChangelog } from "./changelog.ts"
 import { renderEvidence } from "./evidence.ts"
 import { classifyHooks, compareHooks, type HooksExtra, type HooksPolicy, scanHooks } from "./hooks.ts"
+import { recordReview } from "./review.ts"
+import { stampSource } from "./source.ts"
 import { classify, diffSurface, inventory, type Surface, type SurfacePolicy } from "./surface.ts"
-import { DEFAULT_SUITES, FULL_SUITES, runVerify, SUITES, type SuiteName } from "./verify.ts"
+import { DEFAULT_SUITES, FULL_SUITES, runVerify, SUITE_NAMES, type SuiteName } from "./verify.ts"
 import { behind, type NpmTimes, selectTarget } from "./versions.ts"
 
 const HERE = import.meta.dirname
@@ -46,12 +49,24 @@ function parseSuites(v: string | undefined): SuiteName[] {
 	if (v === "full") return FULL_SUITES
 	const list = v.split(",").map((s) => s.trim()) as SuiteName[]
 	for (const s of list)
-		if (!(s in SUITES)) throw new Error(`unknown suite ${s} (known: ${Object.keys(SUITES).join(", ")})`)
+		if (!SUITE_NAMES.includes(s)) throw new Error(`unknown suite ${s} (known: ${SUITE_NAMES.join(", ")})`)
 	return list
 }
 
-async function main(): Promise<void> {
+function queryNpmTimes(): NpmTimes {
+	const pkg = "@earendil-works/pi-coding-agent"
+	try {
+		const output = execFileSync("npm", ["view", pkg, "time", "--json"], { encoding: "utf8", timeout: 30_000 })
+		return JSON.parse(output) as NpmTimes
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : String(error)
+		throw new Error(`settle: query npm time for ${pkg}: ${reason}`, { cause: error })
+	}
+}
+
+export async function main(args = process.argv.slice(2)): Promise<void> {
 	const { values, positionals } = parseArgs({
+		args,
 		allowPositionals: true,
 		options: {
 			repo: { type: "string" },
@@ -61,6 +76,8 @@ async function main(): Promise<void> {
 			suites: { type: "string" },
 			label: { type: "string", default: "candidate" },
 			"keep-going": { type: "boolean", default: true },
+			"baseline-repo": { type: "string" },
+			commit: { type: "string" },
 		},
 	})
 	const step = positionals[0]
@@ -73,9 +90,7 @@ async function main(): Promise<void> {
 	switch (step) {
 		case "settle": {
 			const from = readPinnedPi(repoRoot)
-			const times = JSON.parse(
-				execFileSync("npm", ["view", "@earendil-works/pi-coding-agent", "time", "--json"], { encoding: "utf8" }),
-			) as NpmTimes
+			const times = queryNpmTimes()
 			const now = new Date()
 			console.log(
 				JSON.stringify({ from, ...selectTarget(times, from, now), behind: behind(times, from, now) }, null, 2),
@@ -203,9 +218,17 @@ async function main(): Promise<void> {
 				outDir,
 				label: values.label,
 				suites: parseSuites(values.suites),
+				target,
+				baselineRepoRoot: values["baseline-repo"] ? resolve(values["baseline-repo"]) : undefined,
 				keepGoing: values["keep-going"],
 			})
 			process.exitCode = r.results.every((x) => x.pass) ? 0 : 1
+			return
+		}
+		case "review": {
+			if (!values.commit) throw new Error("--commit is required (use the full HEAD SHA that was reviewed)")
+			const review = recordReview(outDir, values.commit, stampSource(repoRoot))
+			console.log(`final review recorded at ${review.reviewedCommit}`)
 			return
 		}
 		case "evidence": {
@@ -217,7 +240,7 @@ async function main(): Promise<void> {
 		}
 		default:
 			console.error(
-				"usage: node scripts/pi-upgrade/upgrade.ts <settle|surface|changelog|hooks|lock|bump|regen|verify|evidence> [--target X.Y.Z] [--out dir]",
+				"usage: node scripts/pi-upgrade/upgrade.ts <settle|surface|changelog|hooks|lock|bump|regen|verify|review|evidence> [--target X.Y.Z] [--out dir]",
 			)
 			process.exit(2)
 	}

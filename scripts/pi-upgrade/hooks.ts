@@ -26,6 +26,7 @@ interface PiClass {
 }
 
 const PI = /^(@earendil-works\/[^/]+)/
+const classKey = (pkg: string, className: string) => `${pkg}:${className}`
 
 function walkFiles(dir: string, keep: (name: string) => boolean, skipDir: (name: string) => boolean): string[] {
 	return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
@@ -63,7 +64,7 @@ function wrapped(n: ts.Node): ts.Node {
 	return n
 }
 
-type Declaration = ts.VariableDeclaration | ts.ParameterDeclaration | ts.FunctionDeclaration
+type Declaration = ts.VariableDeclaration | ts.ParameterDeclaration | ts.FunctionDeclaration | ts.BindingElement
 
 /** The nearest declaration of a name, walking out of the enclosing scopes. */
 function lookup(id: ts.Identifier): Declaration | undefined {
@@ -76,8 +77,12 @@ function lookup(id: ts.Identifier): Declaration | undefined {
 			for (const s of scope.statements) {
 				if (ts.isFunctionDeclaration(s) && s.name?.text === id.text) return s
 				if (!ts.isVariableStatement(s)) continue
-				const v = s.declarationList.declarations.find((d) => ts.isIdentifier(d.name) && d.name.text === id.text)
-				if (v) return v
+				for (const d of s.declarationList.declarations) {
+					if (ts.isIdentifier(d.name) && d.name.text === id.text) return d
+					if (!ts.isObjectBindingPattern(d.name)) continue
+					const binding = d.name.elements.find((e) => ts.isIdentifier(e.name) && e.name.text === id.text)
+					if (binding) return binding
+				}
 			}
 		}
 	}
@@ -137,6 +142,17 @@ function scanFile(file: string, text: string) {
 		return ts.isIdentifier(e) && !lookup(e) && !imports.has(e.text)
 	}
 
+	const prototypeOwner = (decl: ts.BindingElement): ts.Expression | undefined => {
+		const property = decl.propertyName ?? decl.name
+		const owner = decl.parent.parent
+		return ts.isIdentifier(property) &&
+			property.text === "prototype" &&
+			ts.isVariableDeclaration(owner) &&
+			owner.initializer
+			? owner.initializer
+			: undefined
+	}
+
 	/** Classes whose prototype an expression may be. */
 	const protosOf = (expr: ts.Expression, seen = new Set<ts.Node>()): PiClass[] => {
 		const e = unwrap(expr)
@@ -148,6 +164,11 @@ function scanFile(file: string, text: string) {
 		const decl = lookup(e)
 		if (!decl || seen.has(decl) || ts.isFunctionDeclaration(decl)) return []
 		seen.add(decl)
+		if (ts.isBindingElement(decl)) {
+			const owner = prototypeOwner(decl)
+			const c = owner ? classOf(owner) : undefined
+			return c ? [c] : []
+		}
 		const own = decl.initializer ? protosOf(decl.initializer, seen) : []
 		return [...own, ...passedTo(decl).flatMap((a) => protosOf(a, seen))]
 	}
@@ -155,33 +176,30 @@ function scanFile(file: string, text: string) {
 	const members: (PiClass & { member: string })[] = []
 	const unfollowed: { cls?: PiClass; expr: string; line: number }[] = []
 	const lineOf = (n: ts.Node) => source.getLineAndCharacterOfPosition(n.getStart()).line + 1
-	visit(source, (n) => {
-		if (
-			imports.size > 0 &&
-			ts.isPropertyAccessExpression(n) &&
-			n.name.text === "prototype" &&
-			!classOf(n.expression) &&
-			!notPi(n.expression)
-		)
-			unfollowed.push({ expr: n.getText(), line: lineOf(n) })
+
+	const collectMembers = (n: ts.Node): void => {
 		if (ts.isPropertyAccessExpression(n) && n.name.text !== "prototype") {
 			for (const c of protosOf(n.expression)) members.push({ ...c, member: n.name.text })
 		} else if (ts.isElementAccessExpression(n) && ts.isStringLiteral(n.argumentExpression)) {
 			for (const c of protosOf(n.expression)) members.push({ ...c, member: n.argumentExpression.text })
 		}
-		const isProto = ts.isPropertyAccessExpression(n) && n.name.text === "prototype"
-		const isVariable = ts.isIdentifier(n) && !ts.isPropertyAccessExpression(n.parent)
-		if (!isProto && !isVariable) return
+	}
+
+	/** Whether a prototype escapes into code whose member accesses this file cannot enumerate. */
+	const escapesPrototype = (n: ts.Node): boolean => {
 		const outer = wrapped(n)
 		const parent = outer.parent
+		const isVariable = ts.isIdentifier(n) && !ts.isPropertyAccessExpression(n.parent)
 		const argument = ts.isCallExpression(parent) && parent.expression !== outer
-		// A variable may be kept in a set or compared; only handing it to a function can hide members.
-		if (isVariable && !(argument && ts.isIdentifier(parent.expression))) return
-		const classes = protosOf(n as ts.Expression)
-		if (classes.length === 0) return
+		const definingCall =
+			argument &&
+			ts.isPropertyAccessExpression(parent.expression) &&
+			["assign", "defineProperty", "defineProperties"].includes(parent.expression.name.text)
+		// A variable may be kept in a set or compared; named functions and member definitions can hide members.
+		if (isVariable && !(argument && (ts.isIdentifier(parent.expression) || definingCall))) return false
 		if (argument && ts.isIdentifier(parent.expression)) {
 			const decl = lookup(parent.expression)
-			if (decl && ts.isFunctionDeclaration(decl)) return
+			if (decl && ts.isFunctionDeclaration(decl)) return false
 		} else if (
 			!argument &&
 			((ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) ||
@@ -192,8 +210,33 @@ function scanFile(file: string, text: string) {
 				ts.isIfStatement(parent) ||
 				ts.isTypeOfExpression(parent))
 		)
-			return
-		for (const cls of classes) unfollowed.push({ cls, expr: `${cls.className}.prototype`, line: lineOf(n) })
+			return false
+		return true
+	}
+
+	const collectUnfollowed = (n: ts.Node): void => {
+		if (imports.size > 0 && ts.isBindingElement(n)) {
+			const owner = prototypeOwner(n)
+			if (owner && !classOf(owner) && !notPi(owner)) unfollowed.push({ expr: n.name.getText(), line: lineOf(n) })
+		}
+		if (
+			imports.size > 0 &&
+			ts.isPropertyAccessExpression(n) &&
+			n.name.text === "prototype" &&
+			!classOf(n.expression) &&
+			!notPi(n.expression)
+		)
+			unfollowed.push({ expr: n.getText(), line: lineOf(n) })
+		const isProto = ts.isPropertyAccessExpression(n) && n.name.text === "prototype"
+		const isVariable = ts.isIdentifier(n) && !ts.isPropertyAccessExpression(n.parent)
+		if ((!isProto && !isVariable) || !escapesPrototype(n)) return
+		for (const cls of protosOf(n as ts.Expression))
+			unfollowed.push({ cls, expr: `${cls.className}.prototype`, line: lineOf(n) })
+	}
+
+	visit(source, (n) => {
+		collectMembers(n)
+		collectUnfollowed(n)
 	})
 	return { members, unfollowed }
 }
@@ -204,7 +247,7 @@ export function scanHooks(repoRoot: string, extra: HooksExtra): { hooks: Hook[];
 	const problems: string[] = []
 	const add = (file: string, c: PiClass, member: string) => {
 		if (/^_+kimchi/.test(member)) return
-		const key = `${c.className}.${member}`
+		const key = `${classKey(c.pkg, c.className)}.${member}`
 		const hook = found.get(key) ?? { pkg: c.pkg, className: c.className, member, files: [] }
 		if (!hook.files.includes(file)) hook.files.push(file)
 		found.set(key, hook)
@@ -217,7 +260,7 @@ export function scanHooks(repoRoot: string, extra: HooksExtra): { hooks: Hook[];
 	)
 	for (const path of paths.sort()) {
 		const text = readFileSync(path, "utf8")
-		if (!text.includes(".prototype") || !text.includes("@earendil-works/")) continue
+		if (!text.includes("prototype") || !text.includes("@earendil-works/")) continue
 		const file = relative(repoRoot, path)
 		const { members, unfollowed } = scanFile(file, text)
 		for (const m of members) add(file, m, m.member)
@@ -244,20 +287,21 @@ export function scanHooks(repoRoot: string, extra: HooksExtra): { hooks: Hook[];
 	return { hooks, problems }
 }
 
-export type HookStatus = "identical" | "changed" | "missing"
-export type ComparedHook = Hook & { status: HookStatus }
+export type HookStatus = "identical" | "changed" | "missing" | "unknown"
+export type ComparedHook = Hook & { status: HookStatus; problem?: string }
 
 const printer = ts.createPrinter({ removeComments: true })
 
 interface ClassSource {
 	members: Map<string, string[]>
-	parent?: string
+	parent?: PiClass
 }
 
-/** Class name → member sources (implementation and declared type) of unpacked packages. */
+/** Package/class name → member sources (implementation and declared type) of unpacked packages. */
 function indexClasses(pkgDirs: string[]): Map<string, ClassSource> {
 	const classes = new Map<string, ClassSource>()
 	for (const dir of pkgDirs) {
+		const { name: pkg } = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { name: string }
 		const paths = walkFiles(
 			join(dir, "dist"),
 			(name) => name.endsWith(".js") || name.endsWith(".d.ts"),
@@ -268,21 +312,39 @@ function indexClasses(pkgDirs: string[]): Map<string, ClassSource> {
 			if (!/\bclass\s/.test(text)) continue
 			const kind = path.endsWith(".js") ? ts.ScriptKind.JS : ts.ScriptKind.TS
 			const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, kind)
-			for (const s of source.statements) if (ts.isClassDeclaration(s) && s.name) indexClass(classes, s, source)
+			for (const s of source.statements) if (ts.isClassDeclaration(s) && s.name) indexClass(classes, pkg, s, source)
 		}
 	}
 	return classes
 }
 
-function indexClass(classes: Map<string, ClassSource>, node: ts.ClassDeclaration, source: ts.SourceFile): void {
-	const name = node.name?.text as string
+function indexClass(
+	classes: Map<string, ClassSource>,
+	pkg: string,
+	node: ts.ClassDeclaration,
+	source: ts.SourceFile,
+): void {
+	const name = classKey(pkg, node.name?.text as string)
 	const entry: ClassSource = classes.get(name) ?? { members: new Map() }
 	const add = (member: string, n: ts.Node) => {
 		const text = printer.printNode(ts.EmitHint.Unspecified, n, source).replace(/\s+/g, " ")
 		entry.members.set(member, [...(entry.members.get(member) ?? []), text])
 	}
 	const base = node.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression
-	if (base && ts.isIdentifier(base)) entry.parent = base.text
+	if (base && ts.isIdentifier(base)) {
+		entry.parent = { pkg, className: base.text }
+		for (const s of source.statements) {
+			if (!ts.isImportDeclaration(s) || !ts.isStringLiteral(s.moduleSpecifier)) continue
+			const importedPkg = PI.exec(s.moduleSpecifier.text)?.[1]
+			const named = s.importClause?.namedBindings
+			if (!importedPkg || !named || !ts.isNamedImports(named)) continue
+			const imported = named.elements.find((el) => el.name.text === base.text)
+			if (imported) {
+				entry.parent = { pkg: importedPkg, className: (imported.propertyName ?? imported.name).text }
+				break
+			}
+		}
+	}
 	for (const m of node.members) {
 		if (m.name) add(m.name.getText(source), m)
 		if (!ts.isConstructorDeclaration(m) || !m.body) continue
@@ -300,12 +362,21 @@ function indexClass(classes: Map<string, ClassSource>, node: ts.ClassDeclaration
 	classes.set(name, entry)
 }
 
-function memberSource(classes: Map<string, ClassSource>, className: string, member: string): string | undefined {
+function memberSource(
+	classes: Map<string, ClassSource>,
+	pkg: string,
+	className: string,
+	member: string,
+): string | undefined {
 	const seen = new Set<string>()
-	for (let name: string | undefined = className; name && !seen.has(name); name = classes.get(name)?.parent) {
-		seen.add(name)
-		const own = classes.get(name)?.members.get(member)
+	let current: PiClass | undefined = { pkg, className }
+	while (current) {
+		const key = classKey(current.pkg, current.className)
+		if (seen.has(key)) break
+		seen.add(key)
+		const own = classes.get(key)?.members.get(member)
 		if (own) return [...own].sort().join("\n")
+		current = classes.get(key)?.parent
 	}
 	return undefined
 }
@@ -314,10 +385,11 @@ function memberSource(classes: Map<string, ClassSource>, className: string, memb
 export function compareHooks(hooks: Hook[], pinnedDirs: string[], targetDirs: string[]): ComparedHook[] {
 	const pinned = indexClasses(pinnedDirs)
 	const target = indexClasses(targetDirs)
-	return hooks.flatMap((h) => {
-		if (!pinned.has(h.className)) throw new Error(`${h.className} is not a class in the pinned Pi packages`)
-		const before = memberSource(pinned, h.className, h.member)
-		const after = memberSource(target, h.className, h.member)
+	return hooks.flatMap((h): ComparedHook[] => {
+		if (!pinned.has(classKey(h.pkg, h.className)))
+			return [{ ...h, status: "unknown", problem: `${h.className} is not a class in the pinned Pi packages` }]
+		const before = memberSource(pinned, h.pkg, h.className, h.member)
+		const after = memberSource(target, h.pkg, h.className, h.member)
 		if (before === undefined && after === undefined) return []
 		const status: HookStatus = after === undefined ? "missing" : before === after ? "identical" : "changed"
 		return [{ ...h, status }]
@@ -335,7 +407,7 @@ export function classifyHooks(
 	range: { from: string; to: string },
 ): ClassifiedHook[] {
 	return hooks.map((h) => {
-		if (h.status === "identical") return h
+		if (h.status === "identical" || h.problem) return h
 		const d = policy[`${h.className}.${h.member}`]
 		const problem =
 			decisionProblem(d, "hooks-policy.json", repoRoot) ??

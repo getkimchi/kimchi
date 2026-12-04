@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { compareVerify, parseFailingTests, type SuiteResult } from "./verify.ts"
+import { compareVerify, parseFailingTests, runVerify, type SuiteResult } from "./verify.ts"
 
 const r = (suite: SuiteResult["suite"], pass: boolean, failingTests: string[] = []): SuiteResult => ({
 	suite,
@@ -63,7 +63,12 @@ describe("readVerifyGroup", () => {
 		const dir = mkdtempSync(join(tmpdir(), "verify-group-"))
 		writeFileSync(
 			join(dir, "verify-candidate.json"),
-			JSON.stringify({ label: "candidate", results: [r("unit", true)] }),
+			JSON.stringify({
+				label: "candidate",
+				target: "1.6.0",
+				results: [r("unit", true)],
+				parity: [{ case: "demo", results: [] }],
+			}),
 		)
 		writeFileSync(
 			join(dir, "verify-candidate-e2e.json"),
@@ -71,7 +76,50 @@ describe("readVerifyGroup", () => {
 		)
 		writeFileSync(join(dir, "verify-baseline.json"), JSON.stringify({ label: "baseline", results: [r("lint", true)] }))
 		expect(readVerifyGroup(dir, "candidate")?.results.map((x) => x.suite)).toEqual(["unit", "e2e-acp"])
+		expect(readVerifyGroup(dir, "candidate")?.parity).toEqual([{ case: "demo", results: [] }])
+		expect(readVerifyGroup(dir, "candidate")?.target).toBe("1.6.0")
 		expect(readVerifyGroup(dir, "baseline")?.results.map((x) => x.suite)).toEqual(["lint"])
 		expect(readVerifyGroup(dir, "nope")).toBeNull()
+	})
+})
+
+describe("runVerify parity suite", () => {
+	it("stores candidate and baseline outputs and a readable log in the verify run", async () => {
+		const { mkdtempSync, readFileSync } = await import("node:fs")
+		const { tmpdir } = await import("node:os")
+		const { join } = await import("node:path")
+		const repoRoot = process.cwd()
+		const outDir = mkdtempSync(join(tmpdir(), "verify-parity-"))
+		const verified = await runVerify({
+			repoRoot,
+			baselineRepoRoot: repoRoot,
+			outDir,
+			label: "candidate",
+			suites: ["parity"],
+			target: "1.3.0",
+		})
+		expect(verified.results).toHaveLength(1)
+		expect(verified.results[0]).toMatchObject({ suite: "parity", pass: true })
+		expect(verified.parity?.[0].case).toBe("validate-tool-arguments")
+		expect(verified.parity?.[0].results).toHaveLength(9)
+		expect(JSON.parse(readFileSync(join(outDir, "verify-candidate.json"), "utf8")).parity).toEqual(verified.parity)
+		expect(readFileSync(verified.results[0].log, "utf8")).toContain("validate-tool-arguments / plain-property")
+	})
+
+	it("fails the suite when no baseline package root is provided", async () => {
+		const { mkdtempSync, readFileSync } = await import("node:fs")
+		const { tmpdir } = await import("node:os")
+		const { join } = await import("node:path")
+		const repoRoot = process.cwd()
+		const outDir = mkdtempSync(join(tmpdir(), "verify-parity-missing-"))
+		const verified = await runVerify({
+			repoRoot,
+			outDir,
+			label: "candidate",
+			suites: ["parity"],
+			target: "1.3.0",
+		})
+		expect(verified.results[0]).toMatchObject({ suite: "parity", pass: false, exitCode: 1 })
+		expect(readFileSync(verified.results[0].log, "utf8")).toContain("requires --baseline-repo")
 	})
 })

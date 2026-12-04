@@ -73,6 +73,16 @@ function b() { const proto = Text.prototype as any; proto.render = 1 }
 		expect(names(hooks)).toEqual(["Container.addChild", "Text.render"])
 	})
 
+	it("follows a prototype obtained by destructuring a Pi class", () => {
+		const { hooks, problems } = scan(`
+import { Container } from "@earendil-works/pi-tui"
+const { prototype: proto } = Container
+proto.render = () => []
+`)
+		expect(problems).toEqual([])
+		expect(names(hooks)).toEqual(["Container.render"])
+	})
+
 	it("ignores classes that are not Pi's and kimchi's own markers", () => {
 		const { hooks, problems } = scan(`
 import { ServerResponse } from "node:http"
@@ -108,6 +118,28 @@ table.c.prototype.render = () => []
 		])
 	})
 
+	it("reports a destructured prototype whose class it cannot identify", () => {
+		const { problems } = scan(`
+import { Container } from "@earendil-works/pi-tui"
+const { prototype: proto } = getPiClass()
+proto.render = () => []
+`)
+		expect(problems).toEqual([
+			"src/a.ts:3 cannot tell which class proto belongs to; list its members in hooks-extra.json",
+		])
+	})
+
+	it("reports a prototype variable passed to a member-call function", () => {
+		const { problems } = scan(`
+import { Container } from "@earendil-works/pi-tui"
+const proto = Container.prototype as any
+Object.defineProperty(proto, "render", { value: () => [] })
+`)
+		expect(problems).toEqual([
+			"src/a.ts:4 Container.prototype is used in a way the scan cannot follow; list its members in hooks-extra.json",
+		])
+	})
+
 	it("accepts that prototype once its members are listed", () => {
 		const { hooks, problems } = scan(escaping, { "src/a.ts": { UserMessageComponent: ["render"] } })
 		expect(problems).toEqual([])
@@ -123,6 +155,7 @@ table.c.prototype.render = () => []
 
 const pkg = (over: Record<string, string> = {}) =>
 	files({
+		"package.json": JSON.stringify({ name: "p" }),
 		"dist/c.js": `
 export class Container { children = []; render(w) { return this.children } // note
   other() { return 1 } }
@@ -163,6 +196,50 @@ describe("compareHooks", () => {
 		])
 	})
 
+	it("reports a parameter-only rename for a human decision", () => {
+		const target = pkg({
+			"dist/c.js":
+				"export class Container { children = []; render(width) { return this.children } other() { return 1 } }",
+		})
+		expect(compare([hook("Container", "render")], target)).toEqual(["Container.render changed"])
+	})
+
+	it("keeps same-named classes from separate packages apart", () => {
+		const a = { ...hook("Container", "render"), pkg: "a" }
+		const b = { ...hook("Container", "render"), pkg: "b" }
+		const packageA = pkg({ "package.json": JSON.stringify({ name: "a" }) })
+		const packageB = pkg({ "package.json": JSON.stringify({ name: "b" }) })
+		const targetA = pkg({ "package.json": JSON.stringify({ name: "a" }) })
+		const targetB = pkg({
+			"package.json": JSON.stringify({ name: "b" }),
+			"dist/c.js": "export class Container { render(w) { return [] } other() { return 1 } }",
+		})
+
+		expect(compareHooks([a, b], [packageA, packageB], [targetA, targetB])).toMatchObject([
+			{ pkg: "a", status: "identical" },
+			{ pkg: "b", status: "changed" },
+		])
+	})
+
+	it("follows an inherited member into its declaring package", () => {
+		const widget = { ...hook("Widget", "render"), pkg: "@earendil-works/a" }
+		const widgetSource = `import { Base } from "@earendil-works/b"
+export class Widget extends Base { own() {} }`
+		const packageA = files({
+			"package.json": JSON.stringify({ name: "@earendil-works/a" }),
+			"dist/widget.js": widgetSource,
+		})
+		const packageB = (body: number) =>
+			files({
+				"package.json": JSON.stringify({ name: "@earendil-works/b" }),
+				"dist/base.js": `export class Base { render() { return ${body} } }`,
+			})
+
+		expect(compareHooks([widget], [packageA, packageB(1)], [packageA, packageB(2)])).toMatchObject([
+			{ pkg: "@earendil-works/a", status: "changed" },
+		])
+	})
+
 	it("reports removed members and classes, fields included, and leaves out members kimchi adds itself", () => {
 		const target = pkg({ "dist/s.js": "export class Tool { own() {} }" })
 		expect(
@@ -175,8 +252,14 @@ describe("compareHooks", () => {
 })
 
 describe("compareHooks problems", () => {
-	it("throws when the pinned package does not define a hooked class", () => {
-		expect(() => compare([hook("Nope", "x")], pkg())).toThrow("Nope is not a class in the pinned Pi packages")
+	it("reports a hooked class absent from the pinned package as a gate problem", () => {
+		expect(compareHooks([hook("Nope", "x")], [pkg()], [pkg()])).toEqual([
+			{
+				...hook("Nope", "x"),
+				status: "unknown",
+				problem: "Nope is not a class in the pinned Pi packages",
+			},
+		])
 	})
 })
 
