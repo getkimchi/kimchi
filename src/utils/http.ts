@@ -37,7 +37,9 @@ export interface FetchWithRetryOptions {
 	/**
 	 * Opt-in: adds uniform jitter in [0, min(retryAfterMs, cap)) on top of a
 	 * Retry-After floor so clients given the same header do not wake together.
-	 * Unset keeps the legacy behaviour byte-for-byte.
+	 * Applies only to responses that carry a Retry-After header; a 429 without
+	 * one keeps the plain computed backoff. Unset keeps the legacy behaviour
+	 * byte-for-byte.
 	 */
 	retryAfterJitterMs?: number
 	/** Opt-in: called on each 429 before the retry sleep, with the delay chosen. */

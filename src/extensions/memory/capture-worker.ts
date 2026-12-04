@@ -99,7 +99,7 @@ import {
 	PENDING_JOB_MAX_AGE_MS,
 	POISON_JOB_MAX_ATTEMPTS,
 	POISON_JOB_TTL_MS,
-	readEnvMs,
+	readEnvNumber,
 	SUPERSEDE_SEARCH_TOPK,
 	TRANSIENT_JOB_MAX_ATTEMPTS,
 	UNKNOWN_CAPTURE_SESSION_ID,
@@ -417,6 +417,27 @@ interface GatewayLlmOptions {
 	abortSignal?: AbortSignal
 }
 
+let memoryModelLimiter: ConcurrencyLimiter | undefined
+
+/** Per-worker-process limiter for memory model calls (see config.ts MEMORY_MAX_INFLIGHT). */
+export function getMemoryModelLimiter(): ConcurrencyLimiter {
+	memoryModelLimiter ??= createConcurrencyLimiter({
+		maxInFlight: Math.max(1, Math.floor(readEnvNumber("KIMCHI_MEMORY_MAX_INFLIGHT", MEMORY_MAX_INFLIGHT))),
+		maxPauseMs: MEMORY_DRAIN_COOLDOWN_CAP_MS,
+	})
+	return memoryModelLimiter
+}
+
+/** Runs one model request while holding a limiter slot; the slot covers the request's internal retries. */
+async function withModelSlot<T>(signal: AbortSignal | undefined, call: () => Promise<T>): Promise<T> {
+	const release = await getMemoryModelLimiter().acquire(signal)
+	try {
+		return await call()
+	} finally {
+		release()
+	}
+}
+
 /**
  * Deterministic extraction failure — the same call at temperature 0 will
  * fail the same way, so draining again is wasted tokens. Raised for
@@ -440,27 +461,6 @@ export class PoisonExtractionError extends Error {}
  * lock past any external abort point.
  * Non-retryable 4xx rejections throw immediately.
  */
-let memoryModelLimiter: ConcurrencyLimiter | undefined
-
-/** Per-worker-process limiter for memory model calls (see config.ts MEMORY_MAX_INFLIGHT). */
-export function getMemoryModelLimiter(): ConcurrencyLimiter {
-	memoryModelLimiter ??= createConcurrencyLimiter({
-		maxInFlight: Math.max(1, Math.floor(readEnvMs("KIMCHI_MEMORY_MAX_INFLIGHT", MEMORY_MAX_INFLIGHT))),
-		maxPauseMs: MEMORY_DRAIN_COOLDOWN_CAP_MS,
-	})
-	return memoryModelLimiter
-}
-
-/** Runs one model request while holding a limiter slot; the slot covers the request's internal retries. */
-async function withModelSlot<T>(signal: AbortSignal | undefined, call: () => Promise<T>): Promise<T> {
-	const release = await getMemoryModelLimiter().acquire(signal)
-	try {
-		return await call()
-	} finally {
-		release()
-	}
-}
-
 export async function chatJson(
 	options: GatewayLlmOptions,
 	system: string,
@@ -1387,7 +1387,7 @@ export async function runCaptureWorker(argv: string[], options: RunCaptureWorker
 	// entire run. Contention with a LIVE holder fails fast — the pending/
 	// queue is durable and this spawn's --job file was only the trigger, so
 	// this process exits 0 instead of parking a runtime on the poller.
-	await sleepMs(jitteredDelayMs(readEnvMs("KIMCHI_MEMORY_DRAIN_START_JITTER_MS", MEMORY_DRAIN_START_JITTER_MS)))
+	await sleepMs(jitteredDelayMs(readEnvNumber("KIMCHI_MEMORY_DRAIN_START_JITTER_MS", MEMORY_DRAIN_START_JITTER_MS)))
 	const release = await acquireCaptureLock(defaultMemoryDir())
 	if (release === null) {
 		console.log("[memory-capture] drain already running — deferring to the active drain")
@@ -1548,15 +1548,6 @@ type ExtractionOutcome =
 	| { ok: true; facts: TaggedFacts; paused?: true }
 	| { ok: false; kind: "poison" | "transient"; paused?: never }
 
-/**
- * Process every pending capture job, pipelined in three phases (see the
- * module header): A — sequential claim pass; B — parallel extraction; C —
- * sequential commit plus one batched supersede judge pass per store. A
- * failed job logs and the drain continues; its file remains for the next
- * spawn's retry. When `options.trace` carries a recorder, every phase
- * emits trace events (drain_start → job/api/phase → job_end → drain_end)
- * for the `kimchi memory dashboard` drill-down.
- */
 /** Uniform random delay in [0, maxMs); 0 or negative disables the delay. */
 export function jitteredDelayMs(maxMs: number, random: () => number = Math.random): number {
 	return maxMs > 0 ? random() * maxMs : 0
@@ -1566,6 +1557,15 @@ function sleepMs(ms: number): Promise<void> {
 	return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve()
 }
 
+/**
+ * Process every pending capture job, pipelined in three phases (see the
+ * module header): A — sequential claim pass; B — parallel extraction; C —
+ * sequential commit plus one batched supersede judge pass per store. A
+ * failed job logs and the drain continues; its file remains for the next
+ * spawn's retry. When `options.trace` carries a recorder, every phase
+ * emits trace events (drain_start → job/api/phase → job_end → drain_end)
+ * for the `kimchi memory dashboard` drill-down.
+ */
 async function drainPendingJobs(dbPath: string, options: RunCaptureWorkerOptions): Promise<number> {
 	getMemoryModelLimiter().resetPauseBudget()
 	// Drain-span instrumentation: the bench's only cost signal used to be
@@ -1836,7 +1836,7 @@ async function drainPendingJobs(dbPath: string, options: RunCaptureWorkerOptions
 		.filter((index) => index >= 0)
 	if (retryIndices.length > 0) {
 		console.error(`[memory-capture] retrying ${retryIndices.length} window extraction failure(s)`)
-		await sleepMs(jitteredDelayMs(readEnvMs("KIMCHI_MEMORY_RETRY_ROUND_DELAY_MS", MEMORY_RETRY_ROUND_DELAY_MS)))
+		await sleepMs(jitteredDelayMs(readEnvNumber("KIMCHI_MEMORY_RETRY_ROUND_DELAY_MS", MEMORY_RETRY_ROUND_DELAY_MS)))
 		const retried = await mapWithConcurrency(
 			retryIndices.map((index) => tasks[index] as ExtractionTask),
 			drainConcurrency,

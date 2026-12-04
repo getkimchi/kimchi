@@ -60,9 +60,11 @@ export const MEMORY_FACT_MAX_CHARS = 2_000
  * Parallel extraction calls across the whole drain (the pipelined worker's
  * phase B) — the LLM phase is the throughput bottleneck, so windows from
  * ALL pending jobs extract in one bounded-concurrency queue instead of
- * per-job chunks. The benchmark's dominant failure cause was serialized
- * capture (~24s/job) outrunning the drain budget. Override:
- * KIMCHI_MEMORY_DRAIN_CONCURRENCY.
+ * per-job chunks. Lowered from 6 to 2 after org-wide enablement overloaded
+ * the extraction model (429s and slowness); each drain now sends at most two
+ * windows at once. The benchmark had shown serialized capture (~24s/job)
+ * outrunning the drain budget at lower concurrency, so watch drain duration
+ * after rollout. Override: KIMCHI_MEMORY_DRAIN_CONCURRENCY (1 is strictest).
  */
 export const MEMORY_DRAIN_CONCURRENCY = 2
 
@@ -93,7 +95,7 @@ export const MEMORY_DRAIN_START_JITTER_MS = 5_000
  * Reads a non-negative numeric env var. Unset or non-numeric falls back.
  * Zero is a valid value (used to disable a delay).
  */
-export function readEnvMs(name: string, fallback: number): number {
+export function readEnvNumber(name: string, fallback: number): number {
 	const raw = process.env[name]
 	if (raw === undefined || raw.trim() === "") return fallback
 	const value = Number(raw)

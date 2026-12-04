@@ -87,14 +87,37 @@ describe("createConcurrencyLimiter", () => {
 	})
 
 	it("clips pauses to the per-window budget and resets it", () => {
-		const clock = 0
+		let clock = 0
 		const limiter = createConcurrencyLimiter({ maxInFlight: 1, maxPauseMs: 100, now: () => clock })
 		limiter.pause(80)
+		clock = 80
 		limiter.pause(80)
 		expect(limiter.stats().pausedMs).toBe(100)
 		limiter.resetPauseBudget()
+		clock = 200
 		limiter.pause(50)
 		expect(limiter.stats().pausedMs).toBe(150)
+	})
+
+	it("overlapping pauses do not stack; only the extension is charged", () => {
+		let clock = 0
+		const limiter = createConcurrencyLimiter({ maxInFlight: 1, maxPauseMs: 10_000, now: () => clock })
+		limiter.pause(3_000)
+		limiter.pause(3_000)
+		expect(limiter.stats().pausedMs).toBe(3_000)
+		clock = 1_000
+		limiter.pause(3_000)
+		// active pause ends at 3000; the new one ends at 4000, so only 1000 is added
+		expect(limiter.stats().pausedMs).toBe(4_000)
+	})
+
+	it("a pause that ends before the active one is a no-op", () => {
+		let clock = 0
+		const limiter = createConcurrencyLimiter({ maxInFlight: 1, maxPauseMs: 10_000, now: () => clock })
+		limiter.pause(5_000)
+		clock = 1_000
+		limiter.pause(2_000)
+		expect(limiter.stats().pausedMs).toBe(5_000)
 	})
 
 	it("ignores non-positive pauses and counts queued acquires", async () => {

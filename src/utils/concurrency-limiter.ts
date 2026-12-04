@@ -92,11 +92,15 @@ export function createConcurrencyLimiter(options: ConcurrencyLimiterOptions): Co
 			})
 		},
 		pause(durationMs: number): void {
-			const applied = Math.min(Math.max(durationMs, 0), pauseBudgetLeft)
+			const current = now()
+			// Overlapping pauses do not stack: only the extension beyond the active
+			// pause's end is new cooldown, and only that extension is charged.
+			const extension = Math.max(0, current + Math.max(durationMs, 0) - Math.max(pausedUntil, current))
+			const applied = Math.min(extension, pauseBudgetLeft)
 			if (applied <= 0) return
 			pauseBudgetLeft -= applied
 			counters.pausedMs += applied
-			pausedUntil = Math.max(pausedUntil, now()) + applied
+			pausedUntil = Math.max(pausedUntil, current) + applied
 			pump()
 		},
 		resetPauseBudget(): void {
