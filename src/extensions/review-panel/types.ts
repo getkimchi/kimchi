@@ -16,15 +16,16 @@ export const REVIEW_RECONCILIATION_REQUEST_VERSION = "review-reconciliation-requ
 export const REVIEW_RECONCILIATION_VERSION = "review-reconciliation/v1"
 
 export const RECONCILIATION_TRIAGE_LIMITS = {
-	originEvidenceBytes: 2000,
-	deliberateEvidenceBytes: 2000,
-	safetyBoundaryHarmBytes: 2000,
-	triggerNoteBytes: 1000,
+	originEvidenceCharacters: 2000,
+	deliberateEvidenceCharacters: 2000,
+	safetyBoundaryHarmCharacters: 2000,
+	triggerNoteCharacters: 1000,
 	failingCommands: 50,
-	failingCommandBytes: 2000,
+	failingCommandCharacters: 2000,
 	summaryItems: 20,
-	summaryPathBytes: 512,
-	summaryTextBytes: 500,
+	summaryTitleCharacters: 80,
+	summaryPathCharacters: 512,
+	summaryTextCharacters: 500,
 } as const
 
 export type ReviewLensStatus = "queued" | "running" | "submitted" | "failed" | "cancelled"

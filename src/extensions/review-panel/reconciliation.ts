@@ -1,4 +1,5 @@
 import {
+	capReviewFindingPriority,
 	DEFAULT_WRITER_LIMIT,
 	normalizeFindingInput,
 	REPLY_LIMIT,
@@ -63,17 +64,17 @@ function requireKeys(value: Record<string, unknown>, keys: readonly string[], la
 	}
 }
 
-function boundedLine(value: unknown, label: string, maxBytes: number): string {
+function boundedLine(value: unknown, label: string, maxCharacters: number): string {
 	const text = requireString(value, label).trim()
 	if (!text || /[\r\n]/.test(text)) throw new Error(`${label} must be one non-empty line without NUL.`)
-	if (Buffer.byteLength(text, "utf8") > maxBytes) throw new Error(`${label} exceeds ${maxBytes} UTF-8 bytes.`)
+	if ([...text].length > maxCharacters) throw new Error(`${label} exceeds ${maxCharacters} characters.`)
 	return text
 }
 
-function optionalBoundedLine(value: unknown, label: string, maxBytes: number): string {
+function optionalBoundedLine(value: unknown, label: string, maxCharacters: number): string {
 	const text = requireString(value, label, true).trim()
 	if (/[\r\n]/.test(text)) throw new Error(`${label} must be one line without NUL.`)
-	if (Buffer.byteLength(text, "utf8") > maxBytes) throw new Error(`${label} exceeds ${maxBytes} UTF-8 bytes.`)
+	if ([...text].length > maxCharacters) throw new Error(`${label} exceeds ${maxCharacters} characters.`)
 	return text
 }
 
@@ -127,7 +128,7 @@ function parseTriage(value: unknown, label: string, allowLegacy: boolean): Recon
 			: optionalBoundedLine(
 					raw.deliberate_evidence,
 					`${label}.deliberate_evidence`,
-					RECONCILIATION_TRIAGE_LIMITS.deliberateEvidenceBytes,
+					RECONCILIATION_TRIAGE_LIMITS.deliberateEvidenceCharacters,
 				)
 	if (raw.deliberate === true && !deliberateEvidence && !allowLegacy) {
 		throw new Error(`${label}.deliberate_evidence is required for deliberate behavior.`)
@@ -138,7 +139,7 @@ function parseTriage(value: unknown, label: string, allowLegacy: boolean): Recon
 			: optionalBoundedLine(
 					raw.safety_boundary_harm,
 					`${label}.safety_boundary_harm`,
-					RECONCILIATION_TRIAGE_LIMITS.safetyBoundaryHarmBytes,
+					RECONCILIATION_TRIAGE_LIMITS.safetyBoundaryHarmCharacters,
 				)
 	if (raw.deliberate === true && raw.safety_boundary === true && !safetyBoundaryHarm) {
 		throw new Error(
@@ -150,10 +151,14 @@ function parseTriage(value: unknown, label: string, allowLegacy: boolean): Recon
 		origin_evidence: boundedLine(
 			raw.origin_evidence,
 			`${label}.origin_evidence`,
-			RECONCILIATION_TRIAGE_LIMITS.originEvidenceBytes,
+			RECONCILIATION_TRIAGE_LIMITS.originEvidenceCharacters,
 		),
 		trigger,
-		trigger_note: boundedLine(raw.trigger_note, `${label}.trigger_note`, RECONCILIATION_TRIAGE_LIMITS.triggerNoteBytes),
+		trigger_note: boundedLine(
+			raw.trigger_note,
+			`${label}.trigger_note`,
+			RECONCILIATION_TRIAGE_LIMITS.triggerNoteCharacters,
+		),
 		// A cached intent claim without evidence cannot lower severity during recovery.
 		deliberate: raw.deliberate === true && deliberateEvidence.length > 0,
 		deliberate_evidence: deliberateEvidence,
@@ -165,13 +170,29 @@ function parseTriage(value: unknown, label: string, allowLegacy: boolean): Recon
 const TRIAGE_REQUIRED_PRIORITIES = new Set<ReviewFindingPriority>(["P0", "P1", "P2"])
 const PRE_EXISTING_SUMMARY_PRIORITIES = new Set<ReviewFindingPriority>(["P2", "P3", "P4"])
 
+function isHighPrioritySecurity(finding: Pick<ResolvedReconciliationFinding, "priority" | "type">): boolean {
+	return (finding.priority === "P0" || finding.priority === "P1") && finding.type === "security"
+}
+
 function requiresSafetyBoundaryHarm(
 	finding: Pick<ResolvedReconciliationFinding, "priority" | "type" | "triage">,
 ): boolean {
 	const triage = finding.triage
 	const deliberateSafetyBoundary = triage?.deliberate === true && triage.safety_boundary
-	const highPrioritySecurity = (finding.priority === "P0" || finding.priority === "P1") && finding.type === "security"
-	return deliberateSafetyBoundary || highPrioritySecurity
+	return deliberateSafetyBoundary || isHighPrioritySecurity(finding)
+}
+
+function triagePresentation(finding: Pick<ResolvedReconciliationFinding, "priority" | "type" | "triage">) {
+	const triage = finding.triage
+	const cappedForTrigger =
+		(triage?.trigger === "rare" || triage?.trigger === "contrived") && TRIAGE_REQUIRED_PRIORITIES.has(finding.priority)
+	const deliberateDesign = triage?.deliberate === true && !triage.safety_boundary && !isHighPrioritySecurity(finding)
+	const priority =
+		cappedForTrigger || (deliberateDesign && TRIAGE_REQUIRED_PRIORITIES.has(finding.priority))
+			? ("P3" as const)
+			: finding.priority
+	const type = deliberateDesign ? ("design" as const) : finding.type
+	return { priority: capReviewFindingPriority(priority, type), type }
 }
 
 function triageExplanation(finding: ResolvedReconciliationFinding): string {
@@ -191,9 +212,9 @@ function triageExplanation(finding: ResolvedReconciliationFinding): string {
 function compactSummaryNote(value: string): string {
 	const singleLine = value.replace(/\s*\r?\n\s*/g, " ").trim()
 	const characters = [...singleLine]
-	return characters.length <= RECONCILIATION_TRIAGE_LIMITS.summaryTextBytes
+	return characters.length <= RECONCILIATION_TRIAGE_LIMITS.summaryTextCharacters
 		? singleLine
-		: `${characters.slice(0, RECONCILIATION_TRIAGE_LIMITS.summaryTextBytes - 1).join("")}…`
+		: `${characters.slice(0, RECONCILIATION_TRIAGE_LIMITS.summaryTextCharacters - 1).join("")}…`
 }
 
 export interface ReconciliationSummaryTriage {
@@ -210,7 +231,13 @@ export function reconciliationSummaryTriage(semantic: SemanticReconciliation | u
 	}
 	for (const item of semantic?.pre_existing ?? []) add(item)
 	for (const finding of semantic?.findings ?? []) {
-		if (finding.triage?.origin !== "pre_existing" || !PRE_EXISTING_SUMMARY_PRIORITIES.has(finding.priority)) continue
+		if (finding.triage?.origin !== "pre_existing" || finding.type === undefined) continue
+		const { priority } = triagePresentation({
+			priority: finding.priority,
+			type: finding.type,
+			triage: finding.triage,
+		})
+		if (!PRE_EXISTING_SUMMARY_PRIORITIES.has(priority)) continue
 		add({
 			title: finding.title,
 			path: `${finding.path ?? ""}:${finding.line ?? ""}`,
@@ -285,17 +312,17 @@ export async function validateSemanticReconciliation(
 			title: boundedLine(
 				raw.title,
 				`Reconciliation pre_existing[${index}].title`,
-				RECONCILIATION_TRIAGE_LIMITS.summaryTextBytes,
+				RECONCILIATION_TRIAGE_LIMITS.summaryTitleCharacters,
 			),
 			path: boundedLine(
 				raw.path,
 				`Reconciliation pre_existing[${index}].path`,
-				RECONCILIATION_TRIAGE_LIMITS.summaryPathBytes,
+				RECONCILIATION_TRIAGE_LIMITS.summaryPathCharacters,
 			),
 			note: boundedLine(
 				raw.note,
 				`Reconciliation pre_existing[${index}].note`,
-				RECONCILIATION_TRIAGE_LIMITS.summaryTextBytes,
+				RECONCILIATION_TRIAGE_LIMITS.summaryTextCharacters,
 			),
 		}
 	})
@@ -304,7 +331,11 @@ export async function validateSemanticReconciliation(
 		throw new Error(`Reconciliation edge_cases_considered exceeds ${RECONCILIATION_TRIAGE_LIMITS.summaryItems} items.`)
 	}
 	const edgeCases = rawEdgeCases.map((value, index) =>
-		boundedLine(value, `Reconciliation edge_cases_considered[${index}]`, RECONCILIATION_TRIAGE_LIMITS.summaryTextBytes),
+		boundedLine(
+			value,
+			`Reconciliation edge_cases_considered[${index}]`,
+			RECONCILIATION_TRIAGE_LIMITS.summaryTextCharacters,
+		),
 	)
 	if (rawFindings.length > DEFAULT_WRITER_LIMIT) throw new Error("Reconciliation exceeds the 50-finding limit.")
 	if (rawDecisions.length !== candidates.length) {
@@ -335,7 +366,7 @@ export async function validateSemanticReconciliation(
 			boundedLine(
 				command,
 				`Reconciliation failing_commands[${index}]`,
-				RECONCILIATION_TRIAGE_LIMITS.failingCommandBytes,
+				RECONCILIATION_TRIAGE_LIMITS.failingCommandCharacters,
 			),
 		)
 		let relevantFailures = suite.relevant_failures
@@ -612,24 +643,15 @@ export async function validateSemanticReconciliation(
 	const publishedGroups: typeof groups = []
 	for (const group of groups) {
 		const triage = group.finding.triage
-		if (triage?.origin === "pre_existing" && PRE_EXISTING_SUMMARY_PRIORITIES.has(group.finding.priority)) {
-			continue
-		}
 		if (!triage) {
 			publishedGroups.push(group)
 			continue
 		}
-		const cappedForTrigger =
-			(triage.trigger === "rare" || triage.trigger === "contrived") &&
-			TRIAGE_REQUIRED_PRIORITIES.has(group.finding.priority)
-		const deliberateDesign = triage.deliberate && !triage.safety_boundary
+		const presentation = triagePresentation(group.finding)
+		if (triage.origin === "pre_existing" && PRE_EXISTING_SUMMARY_PRIORITIES.has(presentation.priority)) continue
 		const finding = {
 			...group.finding,
-			priority:
-				cappedForTrigger || (deliberateDesign && TRIAGE_REQUIRED_PRIORITIES.has(group.finding.priority))
-					? ("P3" as const)
-					: group.finding.priority,
-			type: deliberateDesign ? ("design" as const) : group.finding.type,
+			...presentation,
 			explanation: triageExplanation(group.finding),
 		}
 		const invalid = await validateReviewFindingInput(

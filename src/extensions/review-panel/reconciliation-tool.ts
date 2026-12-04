@@ -26,7 +26,7 @@ const evidenceKind = Type.Union([
 const triage = Type.Object(
 	{
 		origin: Type.Union([Type.Literal("introduced"), Type.Literal("pre_existing"), Type.Literal("unknown")]),
-		origin_evidence: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.originEvidenceBytes }),
+		origin_evidence: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.originEvidenceCharacters }),
 		trigger: Type.Union([
 			Type.Literal("common"),
 			Type.Literal("occasional"),
@@ -34,12 +34,12 @@ const triage = Type.Object(
 			Type.Literal("contrived"),
 			Type.Literal("attacker_controlled"),
 		]),
-		trigger_note: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.triggerNoteBytes }),
+		trigger_note: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.triggerNoteCharacters }),
 		deliberate: Type.Boolean(),
-		deliberate_evidence: Type.String({ maxLength: RECONCILIATION_TRIAGE_LIMITS.deliberateEvidenceBytes }),
+		deliberate_evidence: Type.String({ maxLength: RECONCILIATION_TRIAGE_LIMITS.deliberateEvidenceCharacters }),
 		safety_boundary: Type.Boolean(),
 		safety_boundary_harm: Type.String({
-			maxLength: RECONCILIATION_TRIAGE_LIMITS.safetyBoundaryHarmBytes,
+			maxLength: RECONCILIATION_TRIAGE_LIMITS.safetyBoundaryHarmCharacters,
 			description:
 				"One non-empty line required with deliberate=true and safety_boundary=true, and for every P0/P1 finding with type=security whether deliberate or not, naming the concrete boundary and reachable harm; otherwise empty. For deliberate behavior, the harm must be beyond the change's intended behavior.",
 		}),
@@ -47,7 +47,7 @@ const triage = Type.Object(
 	{
 		additionalProperties: false,
 		description:
-			"Required for P0-P2. P3/P4 skip the base-origin check; rare/contrived triggers and non-safety deliberate design questions publish at P3.",
+			"Required for P0-P2. P3/P4 skip the base-origin check; rare/contrived triggers and non-safety deliberate design questions publish at P3, except P0/P1 security findings with reachable harm retain severity and type.",
 	},
 )
 
@@ -112,9 +112,9 @@ export function createReconciliationSubmissionExtension(
 						Type.Array(
 							Type.Object(
 								{
-									title: Type.String({ minLength: 1, maxLength: 80 }),
-									path: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.summaryPathBytes }),
-									note: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.summaryTextBytes }),
+									title: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.summaryTitleCharacters }),
+									path: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.summaryPathCharacters }),
+									note: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.summaryTextCharacters }),
 								},
 								{ additionalProperties: false },
 							),
@@ -122,7 +122,7 @@ export function createReconciliationSubmissionExtension(
 						),
 					),
 					edge_cases_considered: Type.Optional(
-						Type.Array(Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.summaryTextBytes }), {
+						Type.Array(Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.summaryTextCharacters }), {
 							maxItems: RECONCILIATION_TRIAGE_LIMITS.summaryItems,
 						}),
 					),
@@ -151,7 +151,7 @@ export function createReconciliationSubmissionExtension(
 									relevant_failures: Type.Optional(Type.Boolean()),
 									failing_commands: Type.Optional(
 										Type.Array(
-											Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.failingCommandBytes }),
+											Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.failingCommandCharacters }),
 											{
 												maxItems: RECONCILIATION_TRIAGE_LIMITS.failingCommands,
 												description:

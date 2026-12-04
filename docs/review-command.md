@@ -310,8 +310,10 @@ backtick spans. Inline code uses accent text without backticks in the TUI and
 moves complete short spans to the next line when needed; the Markdown mirror
 retains backticks. Semantic category colors and the priority colors are
 independently defined; finding paths remain accent. Non-empty `Pre-existing
-issues` and `Edge cases considered` sections from the coordinator's summary body
-also appear compactly in collapsed and expanded TUI/Markdown results. They are
+issues` and `Edge cases considered` sections derived from structured
+reconciliation (and also written to the summary body) appear compactly in
+collapsed and expanded TUI/Markdown results; prose marker lines are not
+reparsed as triage facts. They are
 omitted when empty. Summary-only pre-existing entries do not contribute to
 finding counts, and no pre-existing item contributes to Verdict.
 

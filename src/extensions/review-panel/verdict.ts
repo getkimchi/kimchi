@@ -35,7 +35,7 @@ export function computeReviewVerdict(input: ReviewVerdictInput): ReviewVerdict {
 	const preExisting = new Set(input.preExistingFindingIds ?? [])
 	const findings = input.findings.filter((finding) => finding.id === undefined || !preExisting.has(finding.id))
 	if (
-		findings.length === 0 &&
+		input.findings.length === 0 &&
 		input.coverage?.submitted_lenses === 0 &&
 		(input.coverage.status === "partial" || input.coverage.unfinished_lenses.length > 0)
 	) {
@@ -62,7 +62,7 @@ export function computeReviewVerdict(input: ReviewVerdictInput): ReviewVerdict {
 	const text =
 		preExistingCount === 0
 			? base
-			: findings.length === 0
+			: kind === "none"
 				? `No issues introduced by this change (${preExistingCount} pre-existing)`
 				: `${base} (${preExistingCount} pre-existing)`
 	return { kind, text }

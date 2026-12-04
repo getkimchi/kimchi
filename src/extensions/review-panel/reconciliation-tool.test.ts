@@ -1,6 +1,8 @@
+import { Value } from "typebox/value"
 import { describe, expect, it } from "vitest"
 import { createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { validateSemanticReconciliation } from "./reconciliation.js"
 import { createReconciliationSubmissionExtension, REVIEW_RECONCILIATION_TOOL } from "./reconciliation-tool.js"
 import { REVIEW_RECONCILIATION_VERSION, type SemanticReconciliation } from "./types.js"
 
@@ -48,6 +50,37 @@ describe("submit_reconciliation", () => {
 				edge_cases_considered: { maxItems: 20 },
 			},
 		})
+	})
+
+	it.each([
+		{ name: "ASCII title at 80", title: "x".repeat(80), note: "Known limit.", expected: true },
+		{ name: "ASCII title above 80", title: "x".repeat(81), note: "Known limit.", expected: false },
+		{ name: "accented note at 500 characters", title: "Old issue", note: "é".repeat(500), expected: true },
+		{ name: "astral note at 500 characters", title: "Old issue", note: "😀".repeat(500), expected: true },
+		{ name: "astral note above 500 characters", title: "Old issue", note: "😀".repeat(501), expected: false },
+	])("uses the same schema and coordinator boundary for $name", async ({ title, note, expected }) => {
+		const harness = createExtensionApi()
+		createReconciliationSubmissionExtension({})(harness.api)
+		const tool = harness.getRegisteredTool(REVIEW_RECONCILIATION_TOOL)
+		const output: SemanticReconciliation = {
+			schema_version: REVIEW_RECONCILIATION_VERSION,
+			findings: [],
+			decisions: [],
+			threads: [],
+			pre_existing: [{ title, path: "old.ts", note }],
+		}
+		let coordinatorAccepted = true
+		try {
+			await validateSemanticReconciliation(output, [], {
+				writer: "final",
+				contextDir: "/fixture/context",
+				outputDir: "/fixture/output",
+			})
+		} catch {
+			coordinatorAccepted = false
+		}
+		expect(Value.Check(tool.parameters, output)).toBe(expected)
+		expect(coordinatorAccepted).toBe(expected)
 	})
 
 	it("captures schema-shaped structured input without writing an artifact", async () => {

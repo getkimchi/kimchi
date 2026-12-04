@@ -480,7 +480,10 @@ async function summaryBody(
 		if (omitted > 0) compactGapParts.push(`- …and ${omitted} more (see structured environment_gaps)`)
 		compactBody = withoutNul(compose(compactGapParts))
 	}
-	return boundSummaryBody(replaceReviewPaths(compactBody, presentationPaths), footer.join("\n"))
+	return boundSummaryBody(
+		replaceReviewPaths(compactBody, presentationPaths),
+		replaceReviewPaths(footer.join("\n"), presentationPaths),
+	)
 }
 
 export interface FinalizeReviewPanelOptions {

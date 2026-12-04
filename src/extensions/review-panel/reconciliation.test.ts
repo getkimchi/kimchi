@@ -503,6 +503,31 @@ describe("review panel reconciliation and fallback", () => {
 		expect(validated.findings[0]).not.toHaveProperty("safety_boundary_harm")
 	})
 
+	it("keeps reachable P1 security harm when deliberate behavior has no boundary flag", async () => {
+		const source = candidate("spec", 1, { priority: "P1", type: "security" })
+		const harm = "Authorization: the caller can read protected tenant data without approval."
+		const output = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({
+						deliberate: true,
+						deliberate_evidence: "The changed authorization behavior is described as intentional.",
+						safety_boundary: false,
+						safety_boundary_harm: harm,
+					}),
+				}),
+			],
+			[source],
+		)
+		const validated = await validateSemanticReconciliation(output, [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings[0]).toMatchObject({ priority: "P1", type: "security" })
+		expect(validated.findings[0].explanation).toContain(`Safety harm: ${harm}`)
+	})
+
 	it("rejects missing reachable harm for a non-deliberate P1 security finding and retries", async () => {
 		const source = candidate("spec", 1, { priority: "P1", type: "security" })
 		const harm = "Permission control: the bypass permits an unauthorized write to protected state."
@@ -677,6 +702,43 @@ describe("review panel reconciliation and fallback", () => {
 		expect(Object.keys(published).sort()).toMatchSnapshot("review-summary/v1 keys")
 	})
 
+	it.each([
+		{ name: "rare trigger", type: "bug" as const, overrides: { trigger: "rare" as const } },
+		{
+			name: "deliberate design",
+			type: "bug" as const,
+			overrides: { deliberate: true, deliberate_evidence: "The old behavior is documented as intentional." },
+		},
+		{ name: "documentation type", type: "docs" as const, overrides: {} },
+		{ name: "test-gap type", type: "test-gap" as const, overrides: {} },
+	])("moves a pre-existing P1 capped by $name to summary-only output", async ({ type, overrides }) => {
+		const source = candidate("spec", 1, { priority: "P1", type })
+		const output = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({ origin: "pre_existing", ...overrides }),
+				}),
+			],
+			[source],
+		)
+		const store = await makeStore([source])
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => output,
+		})
+		expect(result.findings).toEqual([])
+		expect(result.summary.body).toContain(
+			"Pre-existing excluded from verdict: 0 published findings; 1 summary-only issue.",
+		)
+		expect(result.summary.body).toContain(
+			"- Concrete defect — stack.ts:10 — A concrete defect with an observed consequence.",
+		)
+		expect(result.summary.coverage).toMatchObject({ final_finding_count: 0 })
+	})
+
 	it("keeps a pre-existing P1 with the required prefix and unchanged finding keys", async () => {
 		const source = candidate("spec", 1, { priority: "P1" })
 		const output = semantic([reconciledFinding(source, { triage: triage({ origin: "pre_existing" }) })], [source])
@@ -795,7 +857,7 @@ describe("review panel reconciliation and fallback", () => {
 		longNote.pre_existing = [{ title: "Old issue", path: "old.ts", note: "x".repeat(501) }]
 		await expect(
 			validateSemanticReconciliation(longNote, [], { writer: "final", contextDir, outputDir }),
-		).rejects.toThrow("note exceeds 500 UTF-8 bytes")
+		).rejects.toThrow("note exceeds 500 characters")
 	})
 
 	it("enforces origin evidence and trigger note bounds", async () => {
@@ -2120,6 +2182,62 @@ describe("review panel reconciliation and fallback", () => {
 		expect(Buffer.byteLength(result.summary.body, "utf8")).toBeLessThanOrEqual(MAX_SUMMARY_BODY_BYTES)
 		expect(Buffer.from(result.summary.body, "utf8").toString("utf8")).toBe(result.summary.body)
 		expect(result.summary.body.endsWith(footer)).toBe(true)
+	})
+
+	it("redacts failing-command paths before an oversized summary is truncated", async () => {
+		const checkout = "/fixture/agents/checkout"
+		const scratch = "/fixture/agents/scratch"
+		const reviewRoot = "/fixture/review"
+		const homeReport = join(homedir(), "fixture-test-results")
+		const failingCommand = `cd ${checkout} && ${scratch}/run-tests --output ${reviewRoot}/result --home ${homeReport}`
+		const store = await makeStore([])
+		await ReviewOrchestrationStore.create(outputDir, {
+			setup: {
+				schema_version: REVIEW_SETUP_STATE_VERSION,
+				startedAt: 0,
+				cutoffFired: false,
+				worktrees: [
+					{
+						worktree: "spec",
+						path: checkout,
+						status: "failed",
+						note: "x".repeat(MAX_SUMMARY_BODY_BYTES + 1),
+					},
+				],
+			},
+			orchestration: {
+				schema_version: REVIEW_ORCHESTRATION_STATE_VERSION,
+				phase: "complete",
+				execute: true,
+				lensesStarted: true,
+				orchestrator: { id: "orchestrator", status: "submitted", worktreePath: checkout },
+				followUps: [],
+				suiteOutcome: {
+					status: "full",
+					note: "The committed test failed because of this change.",
+					relevant_failures: true,
+					failing_commands: [failingCommand],
+				},
+				unresolvedQuestions: [],
+				resolvedEnvironmentGaps: [],
+			},
+		})
+
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: false,
+			worktreeRoot: reviewRoot,
+		})
+		const persisted = JSON.parse(readFileSync(result.summaryPath, "utf8")) as { body: string }
+		const redacted =
+			"Failing committed tests/commands: cd <checkout> && <scratch>/run-tests --output <review>/result --home ~/fixture-test-results"
+		for (const body of [result.summary.body, persisted.body]) {
+			expect(Buffer.byteLength(body, "utf8")).toBeLessThanOrEqual(MAX_SUMMARY_BODY_BYTES)
+			expect(body).toContain(redacted)
+			for (const rawPath of [checkout, scratch, reviewRoot, homeReport]) expect(body).not.toContain(rawPath)
+		}
 	})
 
 	it("marks truncation when the accountability footer itself exceeds the cap", async () => {

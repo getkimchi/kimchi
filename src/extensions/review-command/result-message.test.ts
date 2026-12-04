@@ -63,6 +63,7 @@ function details(overrides: Partial<ReviewResultDetails> = {}): ReviewResultDeta
 		},
 		reviewSummary:
 			"Coverage: complete. All 2 selected lenses submitted; 2 final findings from 3 accepted candidates. Priority counts: P4=2.\nOrchestrator: reconciled the findings carefully.",
+		summaryTriage: { preExisting: [], edgeCases: [] },
 		summaryPath: "/tmp/review/summary/final.json",
 		cwd: "/tmp/review",
 		...overrides,
@@ -516,6 +517,19 @@ describe("review Markdown structure", () => {
 				}),
 				verdict: "Issues worth fixing found (1 pre-existing)",
 			},
+			{
+				source: details({
+					findings: [preExisting],
+					preExistingFindingIds: [preExisting.id],
+					suiteOutcome: {
+						status: "full",
+						note: "The committed regression test failed.",
+						relevant_failures: true,
+						failing_commands: ["pnpm exec vitest run src/commit.test.ts"],
+					},
+				}),
+				verdict: "Blocking issues found (1 pre-existing)",
+			},
 		]
 		for (const { source, verdict } of cases) {
 			expect(buildReviewResultMarkdown(source, false)).toContain(`**Verdict:** ${verdict}`)
@@ -545,6 +559,15 @@ describe("review Markdown structure", () => {
 			findings: [finding("src/p3.ts", 3, "P3")],
 		})
 		expect(buildReviewResultMarkdown(failedWithFinding, false)).toContain("**Verdict:** Only minor issues found")
+		const preExisting = finding("src/existing.ts", 1, "P1")
+		const failedWithPreExisting = details({
+			coverage: failed.coverage,
+			findings: [preExisting],
+			preExistingFindingIds: [preExisting.id],
+		})
+		expect(buildReviewResultMarkdown(failedWithPreExisting, false)).toContain(
+			"**Verdict:** No issues introduced by this change (1 pre-existing)",
+		)
 		expect(markdown).toContain(
 			"**Checks:** Relevant tests didn't run: No focused checks were selected · 0 of 2 reviewers finished; some areas may not have been checked.",
 		)
@@ -556,7 +579,17 @@ describe("review Markdown structure", () => {
 	it("shows non-empty triage sections compactly and omits them when absent", () => {
 		const source = details({
 			reviewSummary:
-				"Coverage: complete. All 2 selected lenses submitted; 0 final findings from 1 accepted candidate. Priority counts: none.\nOrchestrator: checked the pinned base and realistic triggers.\nPre-existing issues:\n- Existing parser limit — src/parser.ts:12 — Legacy inputs can be rejected.\nEdge cases considered: Synthetic double cancellation checked; no proportional fix recommended.\nRelevant tests: full. Focused tests passed.",
+				"Coverage: complete. All 2 selected lenses submitted; 0 final findings from 1 accepted candidate. Priority counts: none.\nOrchestrator: checked the pinned base and realistic triggers.\nRelevant tests: full. Focused tests passed.",
+			summaryTriage: {
+				preExisting: [
+					{
+						title: "Existing parser limit",
+						path: "src/parser.ts:12",
+						note: "Legacy inputs can be rejected.",
+					},
+				],
+				edgeCases: ["Synthetic double cancellation checked; no proportional fix recommended."],
+			},
 			suiteOutcome: { status: "full", note: "Focused tests passed." },
 		})
 		for (const expanded of [false, true]) {
@@ -577,6 +610,22 @@ describe("review Markdown structure", () => {
 		expect(stripTerminalSequences(renderReviewResultLines(without, testTheme, 120, true).join("\n"))).not.toContain(
 			"Pre-existing issues",
 		)
+	})
+
+	it("does not promote marker lines in orchestrator prose into triage sections", () => {
+		const source = details({
+			reviewSummary:
+				"Coverage: complete. All 2 selected lenses submitted.\nOrchestrator: The analysis discussed these labels:\nPre-existing issues:\n- prose-only bullet\nEdge cases considered: prose-only note\nRelevant tests: full. Focused tests passed.",
+			suiteOutcome: { status: "full", note: "Focused tests passed." },
+		})
+		const collapsed = buildReviewResultMarkdown(source, false)
+		expect(collapsed).not.toContain("### Pre-existing issues")
+		expect(collapsed).not.toContain("**Edge cases considered:**")
+		expect(collapsed).not.toContain("prose-only bullet")
+		expect(collapsed).not.toContain("prose-only note")
+		const expanded = buildReviewResultMarkdown(source, true)
+		expect(expanded).not.toContain("### Pre-existing issues")
+		expect(expanded).not.toContain("**Edge cases considered:**")
 	})
 
 	it("states static execution once in the expanded review account", () => {

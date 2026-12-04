@@ -28,6 +28,20 @@ describe("computeReviewVerdict", () => {
 		).toEqual({ kind: "none", text: "No issues introduced by this change (1 pre-existing)" })
 	})
 
+	it("keeps a committed-test failure blocking when only pre-existing findings were published", () => {
+		expect(
+			computeReviewVerdict({
+				findings: [{ id: "final-1", priority: "P1" }],
+				preExistingFindingIds: ["final-1"],
+				suiteOutcome: {
+					...suite("full", "The committed regression test failed."),
+					relevant_failures: true,
+					failing_commands: ["pnpm exec vitest run src/commit.test.ts"],
+				},
+			}),
+		).toEqual({ kind: "blocking", text: "Blocking issues found (1 pre-existing)" })
+	})
+
 	it("appends the published pre-existing count to an introduced-findings verdict", () => {
 		expect(
 			computeReviewVerdict({
@@ -73,6 +87,13 @@ describe("computeReviewVerdict", () => {
 			kind: "worth-fixing",
 			text: "Issues worth fixing found",
 		})
+		expect(
+			computeReviewVerdict({
+				findings: [{ id: "final-1", priority: "P1" }],
+				preExistingFindingIds: ["final-1"],
+				coverage,
+			}),
+		).toEqual({ kind: "none", text: "No issues introduced by this change (1 pre-existing)" })
 		expect(
 			computeReviewVerdict({ findings: [], coverage: { ...coverage, status: "complete", unfinished_lenses: [] } }),
 		).toEqual({ kind: "none", text: "No issues found" })
