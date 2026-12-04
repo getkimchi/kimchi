@@ -163,7 +163,7 @@ The tabs stay on the same title row when switching, so they do not jump or take 
 
 ### Switching environment with ctrl+e
 
-The local header's tip reads **Remote workspaces:** "Run Kimchi in an isolated, secure virtual machine where the agent can continue working even if you close your laptop." Under the rule it always says "Type /remote to start and manage Remote sessions," with the command highlighted in orange. Before the first message, "Press ctrl+e to switch this session to Remote." is a separate CTA on the final row underneath it, matching the Remote panel's bottom-positioned switch back to Local; it disappears after the first message.
+The local header's tip reads **Remote workspaces:** "Run Kimchi in an isolated and secure virtual machine, the agent keeps working even if you close your laptop." Under the rule it always says "Type /remote to start and manage Remote sessions," with the command highlighted in orange. Before the first message, "Press ctrl+e to switch this session to Remote." is a separate CTA on the final row underneath it, matching the Remote panel's bottom-positioned switch back to Local; it disappears after the first message.
 
 In a Remote session the top-right tip starts directly with "Agent is running in a remote workspace. It keeps going when you close your computer. Use /remote to see all ongoing sessions or create new ones." — there is no "Using this remote workspace" heading. Under the rule is always "In case any tools or dependencies are missing, just ask Kimchi to install them." "Press ctrl+e to switch back to Local." is pinned to the **last row inside the container**, after the install hint, and disappears entirely after the first message.
 
