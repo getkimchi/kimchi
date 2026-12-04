@@ -143,6 +143,22 @@ describe("LogoHeader", () => {
 		expect(rendered).not.toContain(`\x1b[36m/remote to start and manage${RST_FG}`)
 	})
 
+	it("pins the local ctrl+e CTA below the /remote guidance and hides it after the first message", () => {
+		const theme = createMockTheme()
+		try {
+			setEnvironmentSwitchOpen(true)
+			const open = new LogoHeader(theme).render(150).map(stripAnsi).join("\n")
+			expect(open.split("\n").at(-2)).toContain("Press ctrl+e to switch this session to Remote.")
+			expect(open.indexOf("/remote")).toBeLessThan(open.indexOf("ctrl+e"))
+			setEnvironmentSwitchOpen(false)
+			const closed = new LogoHeader(theme).render(150).map(stripAnsi).join("\n")
+			expect(closed).not.toContain("ctrl+e")
+			expect(closed).toContain("Type /remote to start and manage Remote sessions.")
+		} finally {
+			setEnvironmentSwitchOpen(true)
+		}
+	})
+
 	it("offers the way back to local from a remote header", () => {
 		const theme = createMockTheme()
 		setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })

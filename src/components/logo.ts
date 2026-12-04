@@ -125,13 +125,9 @@ export class LogoHeader implements Component {
 		const tip1Text = workspace
 			? "Agent is running in a remote workspace. It keeps going when you close your computer. Use /remote to see all ongoing sessions or create new ones."
 			: "Run Kimchi in an isolated, secure virtual machine where the agent can continue working even if you close your laptop."
-		// Under the rule: install guidance first. The temporary way back to Local is the last thing in the panel.
+		// Under the rule: primary guidance first. The temporary environment switch is the panel's last line.
 		const remoteCommand = `${accentOpen}/remote${RST_FG}`
-		const secondaryText = workspace
-			? REMOTE_INSTALL_HINT
-			: switchHint
-				? `Press ctrl+e to switch this session to Remote. Type ${remoteCommand} to start and manage Remote sessions.`
-				: `Type ${remoteCommand} to start and manage Remote sessions.`
+		const secondaryText = workspace ? REMOTE_INSTALL_HINT : `Type ${remoteCommand} to start and manage Remote sessions.`
 
 		const labelWrap = labelLine ? wrapTextWithAnsi(labelLine, rightColWidth) : []
 		const wrap1 = wrapTextWithAnsi(tip1Text, rightColWidth)
@@ -143,7 +139,12 @@ export class LogoHeader implements Component {
 			...(secondary ? [hrLine, ...wrapTextWithAnsi(secondary, rightColWidth)] : []),
 		]
 		const switchLines =
-			workspace && switchHint ? wrapTextWithAnsi("Press ctrl+e to switch back to Local.", rightColWidth) : []
+			switchHint && !this.getRightColumnNotice?.()
+				? wrapTextWithAnsi(
+						workspace ? "Press ctrl+e to switch back to Local." : "Press ctrl+e to switch this session to Remote.",
+						rightColWidth,
+					)
+				: []
 
 		// Left column: generous vertical padding plus centered logo + info lines
 		const infoLineCount = infoLinesFitted.length
@@ -151,7 +152,8 @@ export class LogoHeader implements Component {
 		const minVerticalPad = 2
 		const leftContentHeight = unitHeight + 2 * minVerticalPad
 		const totalHeight = Math.max(rightLines.length + switchLines.length, leftContentHeight)
-		// Pin the temporary switch to Local to the panel's last content row; it disappears after the first message.
+		// An explicit notice replaces the guidance and its switch CTA, as it did when they were in one paragraph.
+		// Otherwise pin the temporary environment switch to the last content row for Local and Remote alike.
 		rightLines.push(
 			...Array(Math.max(0, totalHeight - rightLines.length - switchLines.length)).fill(""),
 			...switchLines,
