@@ -1,4 +1,4 @@
-import type { SessionNotification, ToolCallContent } from "@agentclientprotocol/sdk/unstable"
+import type { SessionNotification, SessionUpdate, ToolCallContent } from "@agentclientprotocol/sdk/unstable"
 import type { AssistantMessage } from "@earendil-works/pi-ai"
 import type { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent"
 import { ARTIFACTS_ENTRY_TYPE, type ArtifactsEntry } from "../../extensions/artifacts/recorder.js"
@@ -40,6 +40,15 @@ export interface TranscriptReplayHost {
 		exposeManualHandoff: boolean,
 	): Record<string, unknown> | undefined
 	clientOptedIntoMcpOAuthTurn(): boolean
+	/** Same capability-gated Agent presentation (`name`/`kind`) the live path applies. */
+	presentToolCall(toolName: string, update: SessionUpdate): SessionUpdate
+	/** Same native child-session link the live path appends to Agent content. */
+	agentContent(
+		sessionId: string,
+		toolName: string,
+		piToolCallId: string,
+		content: ToolCallContent[] | undefined,
+	): ToolCallContent[] | undefined
 	stripAnsi(text: string): string
 }
 
@@ -528,33 +537,46 @@ function replayAssistantBlocks(
 							? "failed"
 							: "completed"
 						: "failed"
+			// Replay = fresh wire history: Agent rows get the same presentation and
+			// session link a live turn produced, or a reload changes how they render.
 			host.send({
 				sessionId,
-				update: buildToolCall({
-					toolName: name,
-					toolCallId: acpToolCallId,
-					piToolCallId: tc.id,
-					status,
-					// Historical args stay as recorded: live-registry info
-					// here would name today's cohort as this old wait's targets.
-					// The recorded cohort (if any) comes back via _meta below.
-					rawInput: host.displayArgs(sessionId, name, args),
-					_meta: waitTargets.length > 0 ? { [BASH_CONTROL_WAIT_META_KEY]: { commands: waitTargets } } : undefined,
-					cwd: record?.cwd,
-				}),
+				update: host.presentToolCall(
+					name,
+					buildToolCall({
+						toolName: name,
+						toolCallId: acpToolCallId,
+						piToolCallId: tc.id,
+						status,
+						// Historical args stay as recorded: live-registry info
+						// here would name today's cohort as this old wait's targets.
+						// The recorded cohort (if any) comes back via _meta below.
+						rawInput: host.displayArgs(sessionId, name, args),
+						_meta: waitTargets.length > 0 ? { [BASH_CONTROL_WAIT_META_KEY]: { commands: waitTargets } } : undefined,
+						cwd: record?.cwd,
+					}),
+				),
 			})
 			host.send({
 				sessionId,
-				update: buildToolCallUpdate({
-					toolCallId: acpToolCallId,
-					piToolCallId: tc.id,
-					status,
-					content: host.displayContent(sessionId, finalResult ? host.toolResultContent(finalResult) : []),
-					rawOutput: host.displayOptionalRecord(
-						sessionId,
-						finalResult ? host.wireSafeToolResult(name, finalResult, host.clientOptedIntoMcpOAuthTurn()) : undefined,
-					),
-				}),
+				update: host.presentToolCall(
+					name,
+					buildToolCallUpdate({
+						toolCallId: acpToolCallId,
+						piToolCallId: tc.id,
+						status,
+						content: host.agentContent(
+							sessionId,
+							name,
+							upstreamId,
+							host.displayContent(sessionId, finalResult ? host.toolResultContent(finalResult) : []),
+						),
+						rawOutput: host.displayOptionalRecord(
+							sessionId,
+							finalResult ? host.wireSafeToolResult(name, finalResult, host.clientOptedIntoMcpOAuthTurn()) : undefined,
+						),
+					}),
+				),
 			})
 			// The branch may contain multiple toolCalls with the same upstream id
 			// (e.g., across a compaction boundary). Drop the mapping after replaying
