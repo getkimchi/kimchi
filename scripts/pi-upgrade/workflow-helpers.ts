@@ -89,7 +89,8 @@ export function parseGates(outDir: string, target: string): GatesSnapshot {
 				summary: `[${e.version}/${e.section}] ${clip(e.text)}`,
 			})),
 		...hooks.hooks
-			.filter((h) => h.problem)
+			// An unknown comparison is a gate problem, not a policy decision a draft can resolve.
+			.filter((h) => h.status !== "unknown" && h.problem)
 			.map((h) => ({
 				gate: "hooks" as const,
 				key: `${h.className}.${h.member}`,
@@ -99,7 +100,12 @@ export function parseGates(outDir: string, target: string): GatesSnapshot {
 	return {
 		pass: surface.pass && changelog.pass && hooks.pass,
 		undecided,
-		scanProblems: hooks.problems ?? [],
+		scanProblems: [
+			...(hooks.problems ?? []),
+			...hooks.hooks.flatMap((h) =>
+				h.status === "unknown" && h.problem ? [`unknown ${h.className}.${h.member}: ${h.problem}`] : [],
+			),
+		],
 		surface,
 		changelog,
 		hooks,
@@ -227,7 +233,9 @@ export function draftProblem(
 			if (!TEXT_DECISIONS.includes(draft.decision)) return `decision must be one of ${TEXT_DECISIONS.join(", ")}`
 			const found = gates.hooks.hooks.find((h) => `${h.className}.${h.member}` === draft.key)
 			if (!found) return `no undecided patched member ${draft.key}`
-			// Same stale-`problem` strip as the surface arm: only a problem the DRAFT causes counts.
+			// The hooks gate never lets a policy decision clear a comparison problem.
+			if (found.status === "unknown") return found.problem ?? "hook comparison status is unknown"
+			// Decision problems from the previous gate are stale; only the DRAFT's new problem counts.
 			const { problem: _stale, ...hook } = found
 			const problem = classifyHooks(
 				[hook],

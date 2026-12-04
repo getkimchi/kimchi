@@ -140,6 +140,7 @@ function stepStubs(repo: Repo, real: readonly RealCommandStep[] = []): StepOverr
 			outDir: repo.outDir,
 			repoRoot: repo.repoRoot,
 			policyDir: repo.policyDir,
+			baselineRepo: join(repo.base, "baseline"),
 		}),
 		...(real.includes("gates") ? {} : { gates: () => gateResults() }),
 		regate: () => gateResults(),
@@ -210,6 +211,37 @@ describe("pi-upgrade workflow command wiring", () => {
 		expect(run.stepOutput("gates")).toEqual(results)
 	})
 
+	it("rejects an unknown hook comparison before drafting or approval", async () => {
+		const results = gateResults()
+		const problem = "Container is not a class in the pinned Pi packages"
+		commandMock.handler = (cmd, args) => {
+			if (cmd === "git") return undefined
+			const gate = args[1] as "surface" | "changelog" | "hooks"
+			const result =
+				gate === "hooks"
+					? {
+							...results.hooks,
+							pass: false,
+							hooks: [{ ...results.hooks.hooks[0], status: "unknown", problem }],
+						}
+					: results[gate]
+			writeFileSync(join(repo.outDir, `${gate}.json`), JSON.stringify(result))
+			return { status: gate === "hooks" ? 1 : 0 }
+		}
+
+		const run = await createTestRun(workflow, {
+			steps: stepStubs(repo, ["gates"]),
+			agents: { "draft-1": [reply({ drafts: [] })] },
+		})
+
+		expect(run.status).toBe("crashed")
+		expect(run.path ?? "").toMatch(/gates$/)
+		expect(run.error ?? "").toContain("hooks scan problems")
+		expect(run.error ?? "").toContain(`unknown Container.render: ${problem}`)
+		expect(run.agent("draft-1").messages).toHaveLength(0)
+		expect(existsSync(join(repo.outDir, "decisions.json"))).toBe(false)
+	})
+
 	it.each([
 		0, 1,
 	])("runs real verify and live steps with exact arguments and accepts fresh exit-%i reports", async (status) => {
@@ -245,7 +277,18 @@ describe("pi-upgrade workflow command wiring", () => {
 		expect(run.stepOutput("live")).toEqual({ done: true })
 		expect(commands).toEqual([
 			{
-				args: [UPGRADE, "verify", "--suites", "full", "--label", "candidate", "--target", TARGET],
+				args: [
+					UPGRADE,
+					"verify",
+					"--suites",
+					"full",
+					"--label",
+					"candidate",
+					"--target",
+					TARGET,
+					"--baseline-repo",
+					join(repo.base, "baseline"),
+				],
 				cwd: repo.repoRoot,
 			},
 			{

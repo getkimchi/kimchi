@@ -25,6 +25,7 @@ import {
 	baselineWarning,
 	type DecisionsFile,
 	decisionsPath,
+	draftProblem,
 	type GatesSnapshot,
 	itemsNeedingDraft,
 	recordDrafts,
@@ -181,6 +182,7 @@ function commandStubs(
 			outDir: repo.outDir,
 			repoRoot: repo.repoRoot,
 			policyDir: repo.policyDir,
+			baselineRepo: join(dirname(repo.repoRoot), "baseline"),
 		}),
 		gates: () => gates(),
 		regate: () => regate(),
@@ -244,7 +246,14 @@ describe("pi-upgrade workflow", () => {
 		}
 		// Resume consumes the pre-agent snapshot, not a new hash of the now-written decisions file.
 		expect(persisted.protection.files[decisionsPath(repo.outDir)]).toBeNull()
-		expect(run2.output).toEqual({ message: expect.stringContaining("Pi upgrade to 1.7.0 complete") })
+		const message = (run2.output as { message: string }).message
+		expect(message).toContain("Pi upgrade to 1.7.0: evidence generated; final review is still to do")
+		const reviewAt = message.indexOf("reviewer")
+		const recordAt = message.indexOf("pnpm pi-upgrade review --commit <sha>")
+		const evidenceAt = message.indexOf("pnpm pi-upgrade evidence --target 1.7.0")
+		expect(reviewAt).toBeGreaterThanOrEqual(0)
+		expect(recordAt).toBeGreaterThan(reviewAt)
+		expect(evidenceAt).toBeGreaterThan(recordAt)
 		// Only approved drafts reach the policy files, in each file's own shape.
 		expect(JSON.parse(read(join(repo.policyDir, "surface-policy.json")))).toEqual({
 			"slashCommand:/new": {
@@ -297,7 +306,14 @@ describe("pi-upgrade workflow", () => {
 	it("ends with nothing to do when settle finds no target", async () => {
 		const run = await createTestRun(workflow, {
 			steps: {
-				settle: () => ({ target: null, from: FROM, outDir: "", repoRoot: repo.repoRoot, policyDir: repo.policyDir }),
+				settle: () => ({
+					target: null,
+					from: FROM,
+					outDir: "",
+					repoRoot: repo.repoRoot,
+					policyDir: repo.policyDir,
+					baselineRepo: null,
+				}),
 			},
 		})
 		expect(run.status).toBe("completed")
@@ -325,16 +341,80 @@ describe("pi-upgrade workflow", () => {
 							outDir: repo.outDir,
 							repoRoot: repo.repoRoot,
 							policyDir: repo.policyDir,
+							baselineRepo: (input as { baselineRepo: string }).baselineRepo,
 						}
 					},
 				},
 			})
-			expect(settleInput).toEqual({ source: "env", target: "9.9.9" })
+			expect(settleInput).toEqual({ source: "env", target: "9.9.9", baselineRepo: null })
 			expect(run.stepOutput("settle")).toMatchObject({ target: "9.9.9" })
 			expect(run.status).toBe("completed")
 		} finally {
 			if (previous === undefined) delete process.env.PI_UPGRADE_TARGET
 			else process.env.PI_UPGRADE_TARGET = previous
+		}
+	})
+
+	it("passes PI_UPGRADE_BASELINE_REPO through the resolved and settled config", async () => {
+		const previousTarget = process.env.PI_UPGRADE_TARGET
+		const previousBaseline = process.env.PI_UPGRADE_BASELINE_REPO
+		const baselineRepo = join(dirname(repo.repoRoot), "baseline")
+		process.env.PI_UPGRADE_TARGET = TARGET
+		process.env.PI_UPGRADE_BASELINE_REPO = baselineRepo
+		try {
+			let settleInput: unknown
+			const run = await createTestRun(workflow, {
+				steps: {
+					...commandStubs(repo, () => gateResults({ decided: true })),
+					settle: ({ input }) => {
+						settleInput = input
+						return {
+							target: TARGET,
+							from: FROM,
+							outDir: repo.outDir,
+							repoRoot: repo.repoRoot,
+							policyDir: repo.policyDir,
+							baselineRepo,
+						}
+					},
+				},
+			})
+
+			expect(settleInput).toEqual({ source: "env", target: TARGET, baselineRepo })
+			expect(run.status).toBe("completed")
+			expect(run.stepOutput("settle")).toMatchObject({ target: TARGET, baselineRepo })
+		} finally {
+			if (previousTarget === undefined) delete process.env.PI_UPGRADE_TARGET
+			else process.env.PI_UPGRADE_TARGET = previousTarget
+			if (previousBaseline === undefined) delete process.env.PI_UPGRADE_BASELINE_REPO
+			else process.env.PI_UPGRADE_BASELINE_REPO = previousBaseline
+		}
+	})
+
+	it("fails during setup before gates when full verification has no baseline package root", async () => {
+		const previousTarget = process.env.PI_UPGRADE_TARGET
+		const previousBaseline = process.env.PI_UPGRADE_BASELINE_REPO
+		process.env.PI_UPGRADE_TARGET = TARGET
+		delete process.env.PI_UPGRADE_BASELINE_REPO
+		writeFileSync(
+			join(repo.repoRoot, "package.json"),
+			JSON.stringify({ dependencies: { "@earendil-works/pi-coding-agent": FROM } }),
+		)
+		try {
+			const { settle: _settle, ...steps } = commandStubs(repo, () => gateResults({ decided: true }))
+			const run = await createTestRun(workflow, { steps })
+
+			expect(run.status).toBe("crashed")
+			expect(run.path ?? "").toMatch(/settle$/)
+			expect(run.error ?? "").toContain("PI_UPGRADE_BASELINE_REPO")
+			expect(run.error ?? "").toMatch(/full.*parity|parity.*full/i)
+			expect(stepRuns(run.events, "gates")).toBe(0)
+			expect(stepRuns(run.events, "verify")).toBe(0)
+		} finally {
+			if (previousTarget === undefined) delete process.env.PI_UPGRADE_TARGET
+			else process.env.PI_UPGRADE_TARGET = previousTarget
+			if (previousBaseline === undefined) delete process.env.PI_UPGRADE_BASELINE_REPO
+			else process.env.PI_UPGRADE_BASELINE_REPO = previousBaseline
 		}
 	})
 
@@ -677,6 +757,8 @@ describe("pi-upgrade workflow", () => {
 		})
 		expect(run.status).toBe("completed")
 		expect(run.agent("rework").messages).toHaveLength(1)
+		expect(run.agent("rework").messages[0]).toContain("Parity: <case>")
+		expect(run.agent("rework").messages[0]).toContain("Parity: none — <reason>")
 		expect(stepRuns(run.events, "evidence")).toBe(1)
 	})
 
@@ -867,6 +949,14 @@ function readDecisionsFile(r: { outDir: string }): DecisionsFile {
 
 describe("workflow helpers", () => {
 	const gates = () => gateResults({ decided: false }) as unknown as GatesSnapshot
+
+	it("rejects a draft for an unknown hook comparison instead of validating its policy decision", () => {
+		const unknownGates = gates()
+		const problem = "Container is not a class in the pinned Pi packages"
+		unknownGates.hooks.hooks = [{ ...required(unknownGates.hooks.hooks[0]), status: "unknown", problem }]
+
+		expect(draftProblem(required(validHooksDraft().drafts[0]), unknownGates, TARGET, repo.repoRoot)).toBe(problem)
+	})
 
 	it("keeps a valid existing draft verbatim and remakes only invalid or missing ones", () => {
 		const existing: DecisionsFile = {

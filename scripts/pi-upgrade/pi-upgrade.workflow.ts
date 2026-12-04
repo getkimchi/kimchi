@@ -6,13 +6,14 @@
  *
  * Run headless (plain `-p`; with `--mode json` the command string goes to the model as text):
  *
- *   PI_UPGRADE_TARGET=1.7.0 kimchi -p "/workflow run scripts/pi-upgrade/pi-upgrade.workflow.ts" \
- *     --model kimchi-dev/glm-5.3
+ *   PI_UPGRADE_TARGET=1.7.0 PI_UPGRADE_BASELINE_REPO=../base \
+ *     kimchi -p "/workflow run scripts/pi-upgrade/pi-upgrade.workflow.ts" --model kimchi-dev/glm-5.3
  */
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createAgentStep, createStep, createWorkflow } from "@kimchi-dev/kimchi-workflows"
 import { type Static, Type } from "typebox"
+import { HookStatus } from "./hooks.ts"
 import {
 	applyDrafts,
 	assertProtectedFiles,
@@ -55,6 +56,7 @@ const Undecided = Type.Object({
 const ResolvedTarget = Type.Object({
 	source: Type.Union([Type.Literal("env"), Type.Literal("settle")]),
 	target: Type.Union([Type.String(), Type.Null()]),
+	baselineRepo: Type.Union([Type.String(), Type.Null()]),
 })
 
 const Settled = Type.Object({
@@ -63,8 +65,10 @@ const Settled = Type.Object({
 	outDir: Type.String(),
 	repoRoot: Type.String(),
 	policyDir: Type.String(),
+	baselineRepo: Type.Union([Type.String(), Type.Null()]),
 })
 type SettledT = Static<typeof Settled>
+type ActiveSettled = SettledT & { target: string; baselineRepo: string }
 
 const SurfaceCategory = Type.Union([
 	Type.Literal("builtinExtension"),
@@ -79,7 +83,6 @@ const SurfaceCategory = Type.Union([
 	Type.Literal("keybinding"),
 ])
 const ChangeKind = Type.Union([Type.Literal("added"), Type.Literal("removed"), Type.Literal("changed")])
-const HookStatus = Type.Union([Type.Literal("identical"), Type.Literal("changed"), Type.Literal("missing")])
 
 const GatesOut = Type.Object({
 	pass: Type.Boolean(),
@@ -123,7 +126,7 @@ const GatesOut = Type.Object({
 				className: Type.String(),
 				member: Type.String(),
 				files: Type.Array(Type.String()),
-				status: HookStatus,
+				status: Type.Enum(HookStatus),
 				problem: Type.Optional(Type.String()),
 			}),
 		),
@@ -131,7 +134,7 @@ const GatesOut = Type.Object({
 		pass: Type.Boolean(),
 	}),
 })
-type GatesT = Static<typeof GatesOut>
+type GatesT = GatesSnapshot
 
 const Batch = Type.Object({
 	target: Type.String(),
@@ -196,9 +199,9 @@ const DoneOut = Type.Object({ done: Type.Boolean() })
 type Ctx = { getStepResult<T = unknown>(name: string): T | undefined }
 
 /** The settled config, or null when there is no target: every later phase then skips itself. */
-function phase(ctx: Ctx): (SettledT & { target: string }) | null {
+function phase(ctx: Ctx): ActiveSettled | null {
 	const cfg = ctx.getStepResult<SettledT>("settle")
-	return cfg?.target ? (cfg as SettledT & { target: string }) : null
+	return cfg?.target && cfg.baselineRepo ? (cfg as ActiveSettled) : null
 }
 
 /** A gates result for a run with nothing to do: decided, empty, skipped. */
@@ -222,7 +225,11 @@ const resolveTarget = createStep({
 	output: ResolvedTarget,
 	run: () => {
 		const target = process.env.PI_UPGRADE_TARGET?.trim()
-		return target ? { source: "env" as const, target } : { source: "settle" as const, target: null }
+		const baselineRepo = process.env.PI_UPGRADE_BASELINE_REPO?.trim() || null
+		return {
+			...(target ? { source: "env" as const, target } : { source: "settle" as const, target: null }),
+			baselineRepo,
+		}
 	},
 })
 
@@ -232,6 +239,13 @@ const settle = createStep({
 	output: Settled,
 	run: ({ input }) => {
 		const repoRoot = fileURLToPath(new URL("../..", import.meta.url))
+		const baselineFor = (target: string | null): string | null => {
+			if (target && !input.baselineRepo)
+				throw new Error(
+					"PI_UPGRADE_BASELINE_REPO is required: the full verify suites include parity, which needs a baseline package root. Set it to a master checkout with dependencies installed; the workflow does not create worktrees or run baseline suites.",
+				)
+			return input.baselineRepo
+		}
 		if (input.source === "env" && input.target) {
 			return {
 				target: input.target,
@@ -239,6 +253,7 @@ const settle = createStep({
 				outDir: join(repoRoot, ".kimchi/pi-upgrade", `run-${input.target}`),
 				repoRoot,
 				policyDir: HERE,
+				baselineRepo: baselineFor(input.target),
 			}
 		}
 		const r = runCommand(process.execPath, ["scripts/pi-upgrade/upgrade.ts", "settle"], {
@@ -253,6 +268,7 @@ const settle = createStep({
 			outDir: s.target ? join(repoRoot, ".kimchi/pi-upgrade", `run-${s.target}`) : "",
 			repoRoot,
 			policyDir: HERE,
+			baselineRepo: baselineFor(s.target),
 		}
 	},
 })
@@ -278,7 +294,7 @@ const gateStep = (name: string, opts: { requirePass?: boolean } = {}) =>
 				})
 			}
 			const snapshot: GatesSnapshot = parseGates(cfg.outDir, cfg.target)
-			if (!snapshot.pass && snapshot.undecided.length === 0)
+			if (snapshot.scanProblems.length > 0)
 				throw new Error(
 					`hooks scan problems — no draft can fix these; resolve them in hooks-extra.json or the source, then resume:\n  ${snapshot.scanProblems.join("\n  ")}`,
 				)
@@ -598,6 +614,9 @@ const rework = createAgentStep({
 		lines.push(
 			`Adjust kimchi code in ${cfg.repoRoot}/src when the patched API moved. Record every hunk as PORTED /`,
 			`REWORKED / DROPPED in ${cfg.repoRoot}/patches/CHANGELOG.md, following its existing format. See`,
+			"Every REWORKED entry must carry an indented `Parity: <case>` naming the parity case that",
+			"proves its before/after behaviour, or `Parity: none — <reason>` with a credible exemption.",
+			"The parity suite rejects missing annotations, unknown cases, and empty exemption reasons.",
 			"docs/pi-upgrade.md §2–4. Do NOT run regen, install, or typecheck yourself — the round after you",
 			"does that and loops back to you with what is left, up to a small number of rounds.",
 			UNTRUSTED,
@@ -647,14 +666,14 @@ const reworkRecheck = createStep({
 /** One command, one step, nothing added (see docs/pi-upgrade.md for what each does). */
 const commandStep = (
 	name: string,
-	build: (cfg: SettledT & { target: string }) => {
+	build: (cfg: ActiveSettled) => {
 		cmd: string
 		args: readonly string[]
 		okExit?: readonly number[]
 		resultPath?: string
 	},
 	opts: {
-		before?: (cfg: SettledT & { target: string }, logger: { warn: (message: string) => void }) => void
+		before?: (cfg: ActiveSettled, logger: { warn: (message: string) => void }) => void
 	} = {},
 ) =>
 	createStep({
@@ -689,6 +708,8 @@ const verify = commandStep(
 			"candidate",
 			"--target",
 			cfg.target,
+			"--baseline-repo",
+			cfg.baselineRepo,
 		],
 		okExit: [0, 1],
 		resultPath: join(cfg.outDir, "verify-candidate.json"),
@@ -734,7 +755,13 @@ const finish = createStep({
 			return {
 				message: `nothing to do: no Pi version is ready to move to (pinned ${s?.from ?? "?"}; set PI_UPGRADE_TARGET to force one)`,
 			}
-		const lines = [`Pi upgrade to ${s.target} complete: evidence at ${join(s.outDir, "evidence.md")}`]
+		const lines = [
+			`Pi upgrade to ${s.target}: evidence generated; final review is still to do (${join(s.outDir, "evidence.md")}).`,
+			"",
+			"1. Run the `reviewer` skill on the whole diff against master and resolve its findings.",
+			"2. Record the reviewed HEAD: `pnpm pi-upgrade review --commit <sha>`.",
+			`3. Generate evidence again: \`pnpm pi-upgrade evidence --target ${s.target}\`.`,
+		]
 		const conflicted = bumpConflictedFiles(s.outDir, s.target)
 		if (conflicted.length > 0)
 			lines.push(

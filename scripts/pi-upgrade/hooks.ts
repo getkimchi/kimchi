@@ -287,7 +287,13 @@ export function scanHooks(repoRoot: string, extra: HooksExtra): { hooks: Hook[];
 	return { hooks, problems }
 }
 
-export type HookStatus = "identical" | "changed" | "missing" | "unknown"
+export const HookStatus = {
+	Identical: "identical",
+	Changed: "changed",
+	Missing: "missing",
+	Unknown: "unknown",
+} as const
+export type HookStatus = (typeof HookStatus)[keyof typeof HookStatus]
 export type ComparedHook = Hook & { status: HookStatus; problem?: string }
 
 const printer = ts.createPrinter({ removeComments: true })

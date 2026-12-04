@@ -339,10 +339,16 @@ commands block the event loop, so do not run it from an interactive session. Run
 workflow per checkout at a time; concurrent runs would share pins, patches, gate output and drafts.
 
 ```bash
-PI_UPGRADE_TARGET=1.7.0 kimchi -p "/workflow run scripts/pi-upgrade/pi-upgrade.workflow.ts" \
-  --model kimchi-dev/glm-5.3
+PI_UPGRADE_TARGET=1.7.0 PI_UPGRADE_BASELINE_REPO=../base \
+  kimchi -p "/workflow run scripts/pi-upgrade/pi-upgrade.workflow.ts" --model kimchi-dev/glm-5.3
 # or, without PI_UPGRADE_TARGET: the target comes from `settle`; none ready → "nothing to do"
 ```
+
+`PI_UPGRADE_BASELINE_REPO` is the path to an existing master checkout with dependencies installed.
+It is required whenever a target is selected because the full verification suites include parity;
+the workflow fails during `settle`, before any gate or upgrade command, when it is missing. The
+workflow passes this checkout to `verify --baseline-repo`; it does not create a worktree, install
+the baseline, or run the baseline suites itself.
 
 The run blocks at the `approve` step (crashed, resumable): it prints the drafted decisions and
 waits for a person. Accept drafts by setting `"approved": true` on them in
@@ -383,7 +389,9 @@ recorded in `bump.json` and never re-run — a re-run would wipe hand-resolved w
 The marker is honoured only while the pins equal its target; otherwise the run fails and names the
 marker to delete. The final message lists the conflicted files from `bump.json` for a person to
 check, because deleting a `.rej` or `.missing.patch` marker is not itself evidence of a correct
-resolution.
+resolution. Every `REWORKED` entry must also carry `Parity: <case>` naming the case that proves
+its before/after behaviour, or `Parity: none — <reason>` with a credible exemption; the parity
+suite rejects missing annotations, unknown cases, and empty reasons.
 
 `verify` accepts a failing suite (exit 1) and `live` accepts a failed live gate: evidence decides
 which failures are new. An uncaught exception in either command exits 2 instead. Each gate deletes
@@ -393,8 +401,15 @@ so a crash cannot be mistaken for an ordinary gate failure by reusing stale JSON
 never runs the **master baseline** — put
 `verify-baseline*.json` in the run dir yourself (same suites, `--label baseline`, from a master
 checkout of the merge base); without it every failing suite counts as new, and `verify` says so in
-its run log. The workflow never commits, pushes, or opens a PR; a failed evidence gate (or
-any other failing step) ends the run as failed, resumable from the last completed step.
+its run log. These baseline suite results are separate from the package root supplied through
+`PI_UPGRADE_BASELINE_REPO`, which parity uses for its before/after comparison.
+
+The workflow never runs the reviewer itself. After the first `evidence`, its final message leaves
+the closing review explicitly still to do: run the `reviewer` skill on the whole diff against master
+and resolve its findings, record the final HEAD with `pnpm pi-upgrade review --commit <sha>`, then
+run `pnpm pi-upgrade evidence --target <target>` again so the evidence includes that review. The
+workflow never commits, pushes, or opens a PR; a failed evidence gate (or any other failing step)
+ends the run as failed, resumable from the last completed step.
 
 Why approval is by file: a workflow questionnaire blocks a run, but a **headless process cannot
 answer it** — verified with real processes: a fresh `kimchi -p "/workflow resume <run-id>"` exits
