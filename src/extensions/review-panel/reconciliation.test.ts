@@ -145,7 +145,10 @@ function scopedFinding(
 		stated_scope: scope,
 		...(scope === "within"
 			? {}
-			: { stated_scope_evidence: "intent.md: intent — This behavior is a documented limit." }),
+			: {
+					stated_scope_evidence:
+						overrides.triage?.stated_scope_evidence ?? "intent.md: intent — This behavior is a documented limit.",
+				}),
 	}
 	return finding
 }
@@ -2187,19 +2190,52 @@ describe("review panel reconciliation and fallback", () => {
 		{ priority: "P0" as const, type: "security" as const },
 		{ priority: "P1" as const, type: "bug" as const },
 		{ priority: "P1" as const, type: "design" as const },
-	])("never demotes $priority $type findings regardless of wording", async ({ priority, type }) => {
+	])("defers $priority $type findings with evidence naming the specific gap", async ({ priority, type }) => {
+		const quote =
+			"The destination permission check is deferred to the follow-up because legacy clients cannot supply it yet."
+		writeFileSync(join(contextDir, "pr.md"), `## Follow-ups\n${quote}\n`)
 		const source = candidate("spec", 1, {
 			type,
-			title: "A failed export destroys existing destination contents",
+			title: "Destination writes bypass the permission check and destroy existing contents",
 			priority,
 		})
 		const outside = scopedFinding(source, "non_goal", {
 			triage: {
 				...baseTriage(source),
 				deliberate: true,
-				deliberate_evidence: "intent.md states this behavior",
+				deliberate_evidence: "pr.md defers the destination permission check",
 				safety_boundary: true,
-				safety_boundary_harm: "Existing destination contents are destroyed",
+				safety_boundary_harm: "Unprotected destination writes can destroy existing data",
+				stated_scope_evidence: `pr.md: Follow-ups — ${quote}`,
+			},
+		})
+		const validated = await validateSemanticReconciliation(semantic([outside], [source]), [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings).toEqual([])
+		const [entry] = reconciliationSummaryTriage(validated.semantic).outsideScope
+		expect(entry.note).toMatch(new RegExp(`^${priority} ${type}, deferred by the PR: Non-goal:`))
+		expect(entry.note).toContain(`Evidence: pr.md: Follow-ups — ${quote}`)
+	})
+
+	it.each([
+		"Edge cases are out of scope.",
+		"Rare spellings go to follow-ups.",
+	])("rejects generic scope-only evidence for a P1 security finding: %s", async (quote) => {
+		writeFileSync(join(contextDir, "pr.md"), `## Follow-ups\n${quote}\n`)
+		const source = candidate("spec", 1, {
+			type: "security",
+			title: "Session-token requests bypass the permission check",
+			priority: "P1",
+		})
+		const outside = scopedFinding(source, "known_limit", {
+			triage: {
+				...baseTriage(source),
+				safety_boundary: true,
+				safety_boundary_harm: "Callers can access another tenant's protected data",
+				stated_scope_evidence: `pr.md: Follow-ups — ${quote}`,
 			},
 		})
 		await expect(
@@ -2208,7 +2244,7 @@ describe("review panel reconciliation and fallback", () => {
 				contextDir,
 				outputDir,
 			}),
-		).rejects.toThrow(/P0\/P1 finding.*cannot be demoted/)
+		).rejects.toThrow(/stated_scope_evidence must name the specific gap/)
 	})
 
 	it("renders outside-scope-only results and invalidates cached scope decisions on intent and brief changes", async () => {
@@ -2263,7 +2299,9 @@ describe("review panel reconciliation and fallback", () => {
 		const first = await finalize("non_goal")
 		expect(first.findings).toEqual([])
 		expect(first.summary.coverage?.final_finding_count).toBe(0)
-		expect(first.summary.body).toContain("Outside stated scope: Concrete defect — stack.ts:10 — Non-goal:")
+		expect(first.summary.body).toContain(
+			"Outside stated scope: Concrete defect — stack.ts:10 — P2 bug, deferred by the PR: Non-goal:",
+		)
 		expect(first.summary.body).toContain("Verdict: No issues found")
 		expect(first.summary.body).toContain("Change intent: user-supplied context files.")
 		expect(first.state.reconciliation.contextHistoryDigest).toMatch(/^[a-f0-9]{64}$/)

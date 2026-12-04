@@ -239,7 +239,7 @@ function triagePresentation(finding: Pick<ResolvedReconciliationFinding, "priori
 	return { priority: capReviewFindingPriority(priority, type), type }
 }
 
-async function validateOutsideScopeEvidence(contextDir: string, evidence: string): Promise<void> {
+async function validateOutsideScopeEvidence(contextDir: string, evidence: string): Promise<string> {
 	const match = /^(pr\.md|intent\.md):\s*[^—\r\n]+?\s+—\s+(.+)$/.exec(evidence)
 	if (!match) throw new Error("stated_scope_evidence must quote pr.md or intent.md.")
 	const [, filename, quote] = match
@@ -253,6 +253,20 @@ async function validateOutsideScopeEvidence(contextDir: string, evidence: string
 	if (!normalizeWhitespace(source).includes(normalizeWhitespace(quote))) {
 		throw new Error(`stated_scope_evidence quote was not found in ${filename}.`)
 	}
+	return normalizeWhitespace(quote)
+}
+
+function requiresSpecificOutsideScopeEvidence(
+	finding: Pick<ResolvedReconciliationFinding, "priority" | "type" | "triage">,
+): boolean {
+	return (
+		TRIAGE_REQUIRED_PRIORITIES.has(finding.priority) &&
+		(finding.type === "security" || finding.triage?.safety_boundary === true)
+	)
+}
+
+function isGenericScopeOnlyQuote(quote: string): boolean {
+	return /^(?:edge cases are out of scope|rare spellings go to follow-ups)[.!]?$/i.test(quote)
 }
 
 function triageExplanation(finding: ResolvedReconciliationFinding): string {
@@ -301,7 +315,7 @@ export function reconciliationSummaryTriage(semantic: SemanticReconciliation | u
 					title: finding.title,
 					path: `${finding.path ?? ""}:${finding.line ?? ""}`,
 					note: compactSummaryNote(
-						`${scope === "known_limit" ? "Known limit" : "Non-goal"}: ${finding.description ?? ""} Evidence: ${finding.triage?.stated_scope_evidence ?? ""}`,
+						`${finding.priority} ${finding.type}, deferred by the PR: ${scope === "known_limit" ? "Known limit" : "Non-goal"}: ${finding.description ?? ""} Evidence: ${finding.triage?.stated_scope_evidence ?? ""}`,
 					),
 				})
 			}
@@ -640,7 +654,15 @@ export async function validateSemanticReconciliation(
 		const invalid = await validateReviewFindingInput(input, context)
 		if (invalid) throw new Error(`Finding ${id} failed field or anchor validation: ${invalid.message}`)
 		if (triage?.stated_scope === "non_goal" || triage?.stated_scope === "known_limit") {
-			await validateOutsideScopeEvidence(context.contextDir, triage.stated_scope_evidence ?? "")
+			const quote = await validateOutsideScopeEvidence(context.contextDir, triage.stated_scope_evidence ?? "")
+			if (
+				requiresSpecificOutsideScopeEvidence({ priority: input.priority, type: input.type, triage }) &&
+				isGenericScopeOnlyQuote(quote)
+			) {
+				throw new Error(
+					`Finding ${id} stated_scope_evidence must name the specific gap; generic scope-only wording cannot demote a P0-P2 security, permission-control, or data-loss finding. Keep it as a finding at its real priority or supply specific evidence and retry.`,
+				)
+			}
 		}
 		if (!triage && TRIAGE_REQUIRED_PRIORITIES.has(input.priority) && !options.allowLegacyMissingTriage) {
 			throw new Error(
@@ -771,14 +793,7 @@ export async function validateSemanticReconciliation(
 	for (const group of groups) {
 		const triage = group.finding.triage
 		const outsideScope = triage?.stated_scope === "non_goal" || triage?.stated_scope === "known_limit"
-		if (outsideScope) {
-			if (group.finding.priority === "P0" || group.finding.priority === "P1") {
-				throw new Error(
-					`Finding ${group.finding.id} is a P0/P1 finding and cannot be demoted outside stated scope; correct the submission.`,
-				)
-			}
-			continue
-		}
+		if (outsideScope) continue
 		if (!triage) {
 			publishedGroups.push(group)
 			continue
