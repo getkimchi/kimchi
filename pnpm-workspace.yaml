@@ -41,7 +41,7 @@ overrides:
   brace-expansion@2: ^2.1.7
   undici@6: ^6.29.1
   undici@7: ^7.29.1
-  undici@8: ^8.12.2
+  undici@8: ^8.12.4
   vite: ^7.3.7
   # GHSA-82fw-gwwq-j7x9 + @vitest/mocker GHSA-qxg6-89mg-rqv8 (no 3.x backport exists)
   vitest: ^4.1.12
