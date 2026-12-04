@@ -4,7 +4,7 @@ A CI gate against resource regressions of the built binary. It failed to
 exist three times over: idle CPU scaling (v1.10), large-session resume cost
 (v1.11), tripled disk writes (v1.22) — all shipped unnoticed.
 
-Runs on Linux arm64 (one-SoC pool, exact hardware counters, and it measures
+Runs on Linux arm64 (GitHub's ARM pool, exact hardware counters, and it measures
 the linux-arm64 binary kimchi ships). The sampler keeps a macOS backend for
 local development runs; CI never uses it, because macOS VMs cannot report
 the counters the gate exists to measure.
@@ -25,7 +25,7 @@ Four gated scenarios, one per shipped regression class:
 |---|---|---|---|
 | `cold` | 35,040 populated-ledger records awaiting first translation | maximum keystroke echo latency | isolated first-pass event-loop freezes on cold data |
 | `session` | clean HOME, 2-turn TUI session with tools | work units, MB written, peak MB | per-turn blowups, write churn (v1.22) |
-| `resume` | 31 MB session, 12+ compactions, `--continue` | load/turn work units, peak MB | pre-compaction render cost (v1.11) |
+| `resume` | 31 MB session, 12+ compactions, `--continue` | load (spawn to READY) and post-READY work units, peak MB | pre-compaction render cost (v1.11) |
 | `idle` | aged synthetic install (ledger + stuck reporting queue), 90 s idle | steady-state work units, MB read, peak helper concurrency, keystroke p95 | background work scaling with data (v1.10) |
 
 The fake LLM server (`fakellm.py`) answers chat deterministically and
@@ -92,6 +92,20 @@ echo samples, or no PR-cost snapshot upload after READY, also fails, so a
 disengaged cold fixture or a first pass that ran before the probes started
 cannot turn into a green run.
 
+**Resume cuts its phases at READY, not at a wall clock.** `load` is spawn
+to the ready prompt: the work of opening a 31 MB compacted session, which
+does not depend on how fast the core retires instructions. `turn` is
+everything after READY — the settling background passes and the first
+turn's render of pre-compaction history. The settle window still runs
+(background passes get time before the turn, and its screen-quiet timing
+stays advisory), but its work belongs to turn. Cutting at a fixed
+duration after READY instead charged 30% more work to `load` on a faster
+SoC for the same binary: when GitHub's ARM pool started also serving
+Neoverse-V3 hosts (2026-12-03), every V3 run failed `resume.load_instr`
+at 1.01-1.10x with no code change behind it. With the READY boundary
+the two SoCs agree — `load` 6.95-7.17G and `turn` 71.7-72.1G on both —
+while READY lands at ~1.4 s on V3 and ~1.7 s on N2.
+
 **The gate fails closed**: a metric missing from `budgets.json`, a scenario
 with no completed records, any failed rep (a crash cannot hide behind a
 green median of the surviving reps), a zero-reading counter, a
@@ -152,8 +166,13 @@ reason in the commit message.
 
 Budgets are architecture- and runner-class-specific: the workflow pins the
 Linux arm64 runner label, and `budgets.json` records the calibration
-context (arch, commit, runner, counter tier). A different runner class
-needs its own budget set; the macOS backend is for local runs only.
+context (arch, commit, runner, counter tier). Every gated work metric
+measured within ~1% on both SoCs that pool serves (`resume.work`
+78.4-79.3G on Neoverse-N2 and Neoverse-V3), so one set covers both; a
+different runner class still needs its own. The ratchet is stricter by
+design and accepts only nights on the most common CPU model, so a
+minority-SoC night is skipped rather than mixed into the week. The macOS
+backend is for local runs only.
 
 ## Ratchet
 
@@ -225,7 +244,6 @@ Never ratcheted:
 
 - `session.think_instr`, `session.submit_echo_max_ms`, `idle.keylat_p95_ms`: fixed detectors, keyed to regression size and not to machine noise.
 - `idle.pids_peak`: an exact discrete count.
-- `resume.load_instr`, `resume.turn_instr`: work moves between them in jumps while their sum stays stable.
 
 To change a step, edit `RATCHET_STEP` in `gate.py` and the same values
 in `StepTableChecks.test_exact_values` in `ratchet_checks.py`. Then run
@@ -287,7 +305,7 @@ post-regression one (or, for the idle detector, a code-level fault):
 
 | detector | calibration | measured against | result |
 |---|---|---|---|
-| resume | v1.10.1 | v1.11.0 | FAIL: load 7.9x, turn 9.9x over budget |
+| resume | v1.10.1 | v1.11.0 | FAIL: load 7.9x and turn 9.9x over their per-phase budgets, so their sum was ~9x over |
 | session writes | v1.21.6 | v1.22.5 | FAIL: disk_w 1.08x over budget (1.53x over median) |
 | idle | master | master + reconcile tick 30s→10s | FAIL: instr 1.82x, reads 1.20x over budget |
 
