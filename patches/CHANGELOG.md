@@ -113,7 +113,7 @@ Cross-cutting upstream changes the rebaser must know:
 - **REVIEWED — reworded `edit` tool guidelines** (same intent; still curated out of
   kimchi's prompt). Snapshot updated.
 
-### Upstream surface decisions (scripts/pi-upgrade/surface-policy.json)
+### Upstream surface decisions
 
 `cacheWarming` default `streaming` → `idle` kept at `streaming` (seeded, user value wins);
 `pi auth login|logout` intercepted (`kimchi login`); `extensionChangelogVersions` adopted;

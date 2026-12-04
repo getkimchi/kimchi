@@ -29,8 +29,8 @@ describe("dispatchSubcommand", () => {
 		expect(logSpy).toHaveBeenCalled()
 	})
 
-	// Pi 1.6 added `pi auth login|logout`; kimchi intercepts it (surface-policy.json:
-	// cliSubcommand:auth login) so it never reaches Pi's provider-credential flow.
+	// Pi 1.6 added `pi auth login|logout`; kimchi intercepts it so provider
+	// credentials never bypass kimchi's own sign-in flow.
 	it.each([
 		["auth", "login"],
 		["auth", "logout"],

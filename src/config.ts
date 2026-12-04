@@ -202,7 +202,7 @@ export function ensureHideThinkingBlockDefault(settings: Record<string, unknown>
  * caches warm for up to 30 minutes between runs with extra (billed) refresh
  * requests. Adopting that is a product decision, not part of a version bump,
  * so kimchi seeds "streaming" when the key is absent; an explicit user value
- * (including "idle" or "off") is left alone. See scripts/pi-upgrade/surface-policy.json.
+ * (including "idle" or "off") is left alone.
  */
 export const CACHE_WARMING_DEFAULT = "streaming"
 export function ensureCacheWarmingDefault(settings: Record<string, unknown>): boolean {
