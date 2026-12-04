@@ -127,8 +127,8 @@ describe("remote settings rows", () => {
 
 		it("lists the Remote rows first, above the upstream ones", () => {
 			const text = list().settings.render(100).join("\n")
-			expect(text.indexOf("New sessions start in")).toBeGreaterThanOrEqual(0)
-			expect(text.indexOf("New sessions start in")).toBeLessThan(text.indexOf("Auto-compact"))
+			expect(text.indexOf("Default environment for new sessions")).toBeGreaterThanOrEqual(0)
+			expect(text.indexOf("Default environment for new sessions")).toBeLessThan(text.indexOf("Auto-compact"))
 			expect(text).toContain("Default remote workspace")
 		})
 
@@ -188,14 +188,14 @@ describe("remote settings rows", () => {
 			applyRemoteSettingsPatch()
 			const settings = new SettingsList(upstreamItems(), 10, plainTheme, vi.fn(), vi.fn())
 			proto.showSelector(() => ({ component: settingsSelectorWith(settings) }))
-			expect(settings.render(100).join("\n")).toContain("New sessions start in")
+			expect(settings.render(100).join("\n")).toContain("Default environment for new sessions")
 		})
 
 		it("leaves every other selector alone", () => {
 			applyRemoteSettingsPatch()
 			const settings = new SettingsList(upstreamItems(), 10, plainTheme, vi.fn(), vi.fn())
 			proto.showSelector(() => ({ component: settings }))
-			expect(settings.render(100).join("\n")).not.toContain("New sessions start in")
+			expect(settings.render(100).join("\n")).not.toContain("Default environment for new sessions")
 		})
 
 		it("never breaks /settings if the list cannot be extended", () => {

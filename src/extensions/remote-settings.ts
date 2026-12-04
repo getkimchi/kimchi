@@ -25,7 +25,7 @@ function startLocationFromLabel(label: string): WorkspaceStartLocation | undefin
 }
 
 /**
- * The /settings rows. "New sessions start in" is always there. "Default remote workspace" only appears
+ * The /settings rows. "Default environment for new sessions" is always there. "Default remote workspace" only appears
  * when there is a real choice (two or more workspaces): with one, it is simply the default.
  */
 export function buildRemoteSettingItems(): SettingItem[] {
@@ -34,7 +34,7 @@ export function buildRemoteSettingItems(): SettingItem[] {
 	const items: SettingItem[] = [
 		{
 			id: START_LOCATION_SETTING_ID,
-			label: "New sessions start in",
+			label: "Default environment for new sessions",
 			description:
 				"Local or Remote. This is only the starting point: in a session, ctrl+e switches it until you send the first message. Ask explains the choice at startup.",
 			currentValue: START_LOCATION_LABELS[preferences.startLocation],

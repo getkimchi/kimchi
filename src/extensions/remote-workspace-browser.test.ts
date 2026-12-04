@@ -62,6 +62,31 @@ describe("RemoteWorkspaceBrowser", () => {
 		expect(plainHeader.indexOf("CHANGES")).toBe(plainRow.indexOf("+187"))
 	})
 
+	it("offers a new Remote session with the n shortcut, separate from console workspace creation", () => {
+		const { panel, done } = setup()
+		expect(text(panel)).toContain("Start a new Remote session (n)")
+		panel.handleInput("n")
+		expect(done).toHaveBeenCalledWith("new-remote-session")
+	})
+
+	it("moves keyboard focus to Start a new Remote session and opens it with Enter", () => {
+		const { panel, done } = setup()
+		for (let index = 0; index < 5; index++) panel.handleInput("j")
+		expect(text(panel)).toContain("> Start a new Remote session (n)")
+		panel.handleInput("\r")
+		expect(done).toHaveBeenCalledWith("new-remote-session")
+	})
+
+	it("uses brighter muted text instead of dim for active statuses and controls", () => {
+		const fg = vi.fn((_color: string, text: string) => text)
+		const panel = new RemoteWorkspaceBrowser({ fg, bold: (text) => text }, { requestRender: vi.fn() }, vi.fn())
+		const rendered = panel.render(120).join("\n")
+		expect(rendered).toContain("SESSION")
+		expect(fg).toHaveBeenCalledWith("muted", "Disconnected")
+		expect(fg).toHaveBeenCalledWith("muted", "Completed")
+		expect(fg).toHaveBeenCalledWith("muted", "  + Start a new Remote session (n)")
+	})
+
 	it("filters sessions and template-name details by workspace tab", () => {
 		const { panel } = setup()
 		panel.handleInput("l")
@@ -120,8 +145,8 @@ describe("RemoteWorkspaceBrowser", () => {
 	it("keeps navigation, refresh, and Escape in one action area at the bottom", () => {
 		const { panel, tui, done } = setup()
 		const lines = panel.render(150)
-		expect(lines.at(-3)).toContain("↑↓ sessions · ←→ workspaces · Enter open · p make default")
-		expect(lines.at(-2)).toContain("r refresh · Esc close")
+		expect(lines.at(-3)).toContain("↑↓ select · ←→ workspaces · Enter open · n new session")
+		expect(lines.at(-2)).toContain("r refresh · p make default · Esc close")
 		panel.handleInput("r")
 		expect(tui.requestRender).toHaveBeenCalled()
 		done.mockClear()

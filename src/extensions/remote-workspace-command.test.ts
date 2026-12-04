@@ -130,6 +130,37 @@ describe("/remote command", () => {
 			})
 		})
 
+		it("starts a new Remote session from the browser through the existing questionnaire", async () => {
+			const { ctx, openConsole } = setup(undefined, folderOfKind("repo-with-origin"))
+			setupRemoteQuestionnaire(ctx, { branch: "dev", worktree: "yes" })
+			setupRemoteBrowser(ctx, ["n"])
+			const browse = vi.mocked(ctx.ui.custom).getMockImplementation()
+			let callIndex = 0
+			vi.mocked(ctx.ui.custom).mockImplementation(async (factory) => {
+				if (callIndex++ === 0) {
+					if (!browse) throw new Error("missing staged session-browser response")
+					return browse(factory)
+				}
+				const { questions } = remoteSetupQuestions(ctx.cwd)
+				return {
+					questions,
+					answers: [
+						{ id: "branch", value: "dev", label: "dev", wasCustom: false, index: 2 },
+						{ id: "worktree", value: "yes", label: "Create a worktree", wasCustom: false, index: 1 },
+					],
+					cancelled: false,
+				}
+			})
+			await runRemoteCommand(ctx, { openConsole })
+			expect(ctx.ui.custom).toHaveBeenCalledTimes(2)
+			expect(ctx.newSession).toHaveBeenCalledOnce()
+			expect(readRemoteWorkspacePresentation()).toMatchObject({
+				workspaceName: "storefront-redesign",
+				branch: "dev",
+				worktree: true,
+			})
+		})
+
 		it("never offers to create another workspace", async () => {
 			const { ctx, openConsole } = setup(undefined)
 			await runRemoteCommand(ctx, { openConsole })
