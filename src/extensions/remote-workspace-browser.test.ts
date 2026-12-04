@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Theme } from "@earendil-works/pi-coding-agent"
-import { visibleWidth } from "@earendil-works/pi-tui"
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { RemoteWorkspaceBrowser } from "./remote-workspace-browser.js"
 import { readWorkspacePreferences } from "./remote-workspace-prototype-preferences.js"
@@ -39,18 +39,27 @@ describe("RemoteWorkspaceBrowser", () => {
 		expect(rendered).toContain("fix/checkout-tests")
 		expect(rendered).toContain("+187")
 		expect(rendered).toContain("−32")
-		expect(rendered).toContain("main · clean")
+		expect(rendered).toMatch(/main\s+clean/)
 		expect(rendered).toContain("Remote sessions")
 		expect(rendered).toContain("+ New workspace")
 	})
 
-	it("makes the session name the primary field on All instead of the workspace", () => {
+	it("aligns Session, Status, Branch, and Changes on one line per session", () => {
 		const { panel } = setup()
-		const selectedRow = text(panel)
-			.split("\n")
-			.find((line) => line.includes("> [RUNNING]"))
-		expect(selectedRow).toContain("> [RUNNING] Fix flaky checkout tests")
-		expect(selectedRow).not.toContain("> storefront-redesign")
+		const rows = text(panel).split("\n")
+		const header = rows.find((row) => row.includes("SESSION")) ?? ""
+		const selectedRow = rows.find((line) => line.includes("Fix flaky checkout tests")) ?? ""
+		expect(selectedRow).toContain("> Fix flaky checkout tests")
+		expect(selectedRow).toContain("Running")
+		expect(selectedRow).toContain("fix/checkout-tests")
+		expect(selectedRow).toContain("+187 −32")
+		expect(selectedRow).not.toContain("storefront-redesign")
+		expect(rows.filter((row) => row.includes("Fix flaky checkout tests"))).toHaveLength(1)
+		const plainHeader = stripTerminalSequences(header)
+		const plainRow = stripTerminalSequences(selectedRow)
+		expect(plainHeader.indexOf("STATUS")).toBe(plainRow.indexOf("Running"))
+		expect(plainHeader.indexOf("BRANCH")).toBe(plainRow.indexOf("fix/checkout-tests"))
+		expect(plainHeader.indexOf("CHANGES")).toBe(plainRow.indexOf("+187"))
 	})
 
 	it("filters sessions and template-name details by workspace tab", () => {
@@ -75,7 +84,7 @@ describe("RemoteWorkspaceBrowser", () => {
 		panel.handleInput("j")
 		expect(text(panel)).toContain("Read dependency audit")
 		expect(text(panel)).not.toContain("checkout metadata")
-		expect(text(panel)).toContain("— · —")
+		expect(text(panel)).toMatch(/Read dependency audit.*—.*—/)
 	})
 
 	it("refreshes diff status only on demand", () => {
