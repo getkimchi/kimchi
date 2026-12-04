@@ -1,5 +1,5 @@
 import http from "node:http"
-import type net from "node:net"
+import net from "node:net"
 import type { DialResult } from "./dialer.js"
 
 /** The socket host (no IPv6 brackets) and port for an http: or https: URL. */
@@ -21,8 +21,15 @@ interface RequestTarget {
 export function requestTarget(url: URL, dialed: Pick<DialResult, "forwardProxy">): RequestTarget {
 	const path = `${url.pathname}${url.search}`
 	if (dialed.forwardProxy === undefined) return { path, host: url.host, proxyHeaders: {} }
-	// A forward proxy needs the absolute URL to know where to send the request.
-	return { path: `${url.protocol}//${url.host}${path}`, host: url.host, proxyHeaders: dialed.forwardProxy.headers }
+	// Bind the proxy to the checked address, but keep the logical URL host in Host and TLS.
+	const originHost = dialed.forwardProxy.originHost
+	const authorityHost = net.isIP(originHost) === 6 ? `[${originHost}]` : originHost
+	const authority = url.port === "" ? authorityHost : `${authorityHost}:${url.port}`
+	return {
+		path: `${url.protocol}//${authority}${path}`,
+		host: url.host,
+		proxyHeaders: dialed.forwardProxy.headers,
+	}
 }
 
 /** A fresh Agent pins the request to the checked socket without pooling or Node's own DNS lookup. */

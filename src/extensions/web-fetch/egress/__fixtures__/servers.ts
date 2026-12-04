@@ -7,8 +7,10 @@ import { TEST_TLS_CERT, TEST_TLS_KEY } from "./tls.js"
 export interface CountingServer {
 	port: number
 	requests: string[]
-	/** SNI names the TLS server saw, one per handshake. Always empty for plain HTTP. */
+	/** SNI names after completed TLS handshakes. Always empty for plain HTTP. */
 	servernames: Array<string | false | null>
+	/** SNI names from ClientHello, including handshakes rejected by the client. */
+	clientHelloServernames: string[]
 	connections: number
 	close(): Promise<void>
 }
@@ -19,11 +21,22 @@ export async function startCountingServer(
 ): Promise<CountingServer> {
 	const requests: string[] = []
 	const servernames: Array<string | false | null> = []
+	const clientHelloServernames: string[] = []
 	let connections = 0
 	const sockets = new Set<net.Socket>()
 	const requestHandler: http.RequestListener = handler ?? ((_request, response) => response.end("ok"))
 	const server = options?.tls
-		? https.createServer({ key: TEST_TLS_KEY, cert: TEST_TLS_CERT }, requestHandler)
+		? https.createServer(
+				{
+					key: TEST_TLS_KEY,
+					cert: TEST_TLS_CERT,
+					SNICallback(servername, callback) {
+						clientHelloServernames.push(servername)
+						callback(null, tls.createSecureContext({ key: TEST_TLS_KEY, cert: TEST_TLS_CERT }))
+					},
+				},
+				requestHandler,
+			)
 		: http.createServer(requestHandler)
 
 	server.on("request", (request) => {
@@ -42,6 +55,7 @@ export async function startCountingServer(
 		port,
 		requests,
 		servernames,
+		clientHelloServernames,
 		get connections() {
 			return connections
 		},

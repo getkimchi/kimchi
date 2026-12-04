@@ -413,7 +413,7 @@ describe("egress proxy blocks per registration", () => {
 		expect(navigation.status).toBe(403)
 		expect(credentials.blockFor("127.0.0.1")).toEqual(loopbackBlock)
 		expect(credentials.blockFor("10.0.0.70")?.host).toBe("10.0.0.70")
-	})
+	}, 20_000)
 
 	it("at the limit of 256 hosts, ignores a new host and keeps the first block", async () => {
 		const navigation = await proxyRequest(`http://127.0.0.1:${internalServer.port}/page`)
@@ -427,7 +427,7 @@ describe("egress proxy blocks per registration", () => {
 		expect(tunnel.status).toBe(403)
 		expect(credentials.blockFor("10.200.0.1")).toBeUndefined()
 		expect(credentials.blockFor("127.0.0.1")).toEqual(loopbackBlock)
-	})
+	}, 20_000)
 
 	it("at the limit of 256 hosts, still updates a host it already has", async () => {
 		network.setRecords("internal.test", (call) => (call === 1 ? ["127.0.0.1"] : ["10.250.0.1"]))
@@ -437,7 +437,7 @@ describe("egress proxy blocks per registration", () => {
 		await proxyRequest(`http://internal.test:${internalServer.port}/second`)
 
 		expect(credentials.blockFor("internal.test")).toMatchObject({ address: "10.250.0.1", reason: "private network" })
-	})
+	}, 20_000)
 
 	it("drops the blocks on release", async () => {
 		const registration = proxy.register(PUBLIC_ONLY)
@@ -758,7 +758,8 @@ describe("egress proxy behind an upstream proxy", () => {
 	beforeEach(async () => {
 		upstream = await startFakeUpstreamProxy()
 		closers.push(upstream.close)
-		upstream.route("public.test", publicServer.port)
+		upstream.route("public.test", internalServer.port)
+		upstream.route(PUBLIC_ADDRESS, publicServer.port)
 		await proxy.stop()
 		proxy = await startEgressProxy({
 			dial: {
@@ -787,11 +788,13 @@ describe("egress proxy behind an upstream proxy", () => {
 		expect(response.body).toBe("forwarded")
 		expect(upstream.connects).toEqual([])
 		expect(upstream.forwards).toHaveLength(1)
-		expect(upstream.forwards[0]?.target).toBe("http://public.test/hello?query=yes")
+		expect(upstream.forwards[0]?.target).toBe(`http://${PUBLIC_ADDRESS}/hello?query=yes`)
 		expect(upstream.forwards[0]?.headers.host).toBe("public.test")
 		// The upstream proxy gets its own credentials, never the browser's local ones.
 		expect(upstream.forwards[0]?.headers["proxy-authorization"]).toBe("Basic dXNlcjpwYXNz")
 		expect(publicServer.requests).toEqual(["GET /hello?query=yes"])
+		expect(internalServer.connections).toBe(0)
+		expect(internalServer.requests).toEqual([])
 		expect(received["proxy-authorization"]).toBeUndefined()
 	})
 
@@ -799,7 +802,7 @@ describe("egress proxy behind an upstream proxy", () => {
 		const response = await proxyRequest("http://public.test:8080/p")
 
 		expect(response.status).toBe(200)
-		expect(upstream.forwards[0]?.target).toBe("http://public.test:8080/p")
+		expect(upstream.forwards[0]?.target).toBe(`http://${PUBLIC_ADDRESS}:8080/p`)
 		expect(upstream.forwards[0]?.headers.host).toBe("public.test:8080")
 	})
 
@@ -812,62 +815,50 @@ describe("egress proxy behind an upstream proxy", () => {
 		expect(upstream.connections).toBe(0)
 	})
 
-	it("plain HTTP: records a host that only the upstream proxy could resolve", async () => {
-		upstream.route("corp.test", publicServer.port)
+	it("plain HTTP: fails closed when local DNS fails and never contacts the upstream or its hostname route", async () => {
+		upstream.route("corp.test", internalServer.port)
 
 		const response = await proxyRequest("http://corp.test/")
 
-		expect(response.status).toBe(200)
-		expect(credentials.uncheckedHosts()).toEqual(["corp.test"])
+		expect(response.status).toBe(502)
+		expect(credentials.dialFailureFor("corp.test")).toBe("dns")
+		expect(credentials.uncheckedHosts()).toEqual([])
+		expect(upstream.connections).toBe(0)
+		expect(upstream.forwards).toEqual([])
+		expect(internalServer.connections).toBe(0)
 	})
 
-	it("CONNECT: records a host that only the upstream proxy could resolve", async () => {
-		upstream.route("corp.test", publicServer.port)
+	it("CONNECT: fails closed when local DNS fails and never contacts the upstream or its hostname route", async () => {
+		upstream.route("corp.test", internalServer.port)
 
 		const tunnel = await openConnect("corp.test:443")
 		tunnel.socket.destroy()
 
-		expect(tunnel.status).toBe(200)
-		expect(credentials.uncheckedHosts()).toEqual(["corp.test"])
+		expect(tunnel.status).toBe(502)
+		expect(credentials.dialFailureFor("corp.test")).toBe("dns")
+		expect(credentials.uncheckedHosts()).toEqual([])
+		expect(upstream.connections).toBe(0)
+		expect(upstream.connects).toEqual([])
+		expect(internalServer.connections).toBe(0)
 	})
 
-	it("records no host when local DNS answered", async () => {
+	it("rejects mixed public and private answers without using the upstream's public route", async () => {
+		network.setRecords("mixed.test", [PUBLIC_ADDRESS, "10.0.0.5"])
+		upstream.route("mixed.test", internalServer.port)
+		upstream.route(PUBLIC_ADDRESS, publicServer.port)
+
+		const response = await proxyRequest("http://mixed.test/")
+
+		expect(response.status).toBe(403)
+		expect(upstream.connections).toBe(0)
+		expect(publicServer.connections).toBe(0)
+		expect(internalServer.connections).toBe(0)
+	})
+
+	it("does not mark successfully checked forwarding as unchecked", async () => {
 		await proxyRequest("http://public.test/")
 
 		expect(credentials.uncheckedHosts()).toEqual([])
-	})
-
-	it("records unchecked hosts only on the registration that made the request", async () => {
-		upstream.route("corp.test", publicServer.port)
-		const other = proxy.register(PUBLIC_ONLY)
-
-		await proxyRequest("http://corp.test/")
-
-		expect(other.uncheckedHosts()).toEqual([])
-		other.release()
-	})
-
-	it("at the limit of 256 unchecked hosts, ignores a new host and keeps the first ones", async () => {
-		for (let index = 0; index <= 256; index++) upstream.route(`h${index}.corp.test`, publicServer.port)
-		for (let index = 0; index < 256; index++) await proxyRequest(`http://h${index}.corp.test/`)
-
-		const response = await proxyRequest("http://h256.corp.test/")
-
-		expect(response.status).toBe(200)
-		const hosts = credentials.uncheckedHosts()
-		expect(hosts).toHaveLength(256)
-		expect(hosts[0]).toBe("h0.corp.test")
-		expect(hosts).not.toContain("h256.corp.test")
-	})
-
-	it("drops unchecked hosts on release", async () => {
-		upstream.route("corp.test", publicServer.port)
-		const registration = proxy.register(PUBLIC_ONLY)
-		await proxyRequest("http://corp.test/", {}, registration)
-
-		registration.release()
-
-		expect(registration.uncheckedHosts()).toEqual([])
 	})
 
 	it("still uses CONNECT upstream for a browser CONNECT", async () => {
@@ -875,8 +866,9 @@ describe("egress proxy behind an upstream proxy", () => {
 		tunnel.socket.destroy()
 
 		expect(tunnel.status).toBe(200)
-		expect(upstream.connects).toEqual(["public.test:443"])
+		expect(upstream.connects).toEqual([`${PUBLIC_ADDRESS}:443`])
 		expect(upstream.forwards).toEqual([])
+		expect(internalServer.connections).toBe(0)
 	})
 })
 
@@ -1060,7 +1052,7 @@ describe("egress proxy dial failures", () => {
 		expect(credentials.dialFailureFor("missing-0.test")).toBe("dns")
 		expect(credentials.dialFailureFor("missing-255.test")).toBe("dns")
 		expect(credentials.dialFailureFor("one-more.test")).toBeUndefined()
-	})
+	}, 20_000)
 })
 
 describe("egress proxy with a broken upstream proxy setting", () => {
@@ -1137,7 +1129,8 @@ describe("egress proxy with a broken upstream proxy setting", () => {
 	it("CONNECT: tunnels through an https:// upstream proxy", async () => {
 		const upstream = await startFakeUpstreamProxy({ tls: { key: TEST_TLS_KEY, cert: TEST_TLS_CERT } })
 		closers.push(upstream.close)
-		upstream.route("public.test", publicServer.port)
+		upstream.route("public.test", internalServer.port)
+		upstream.route(PUBLIC_ADDRESS, publicServer.port)
 		// The test certificate names public.test, so the upstream proxy uses that name.
 		network.route("public.test", 8443, upstream.port)
 		const p = await startEgressProxy({
@@ -1156,7 +1149,7 @@ describe("egress proxy with a broken upstream proxy setting", () => {
 			const response = await readSocket(tunnel.socket)
 
 			expect(response).toContain("ok")
-			expect(upstream.connects).toEqual(["public.test:443"])
+			expect(upstream.connects).toEqual([`${PUBLIC_ADDRESS}:443`])
 			expect(publicServer.requests).toEqual(["GET /through-tls-proxy"])
 		} finally {
 			await p.stop()
@@ -1166,7 +1159,8 @@ describe("egress proxy with a broken upstream proxy setting", () => {
 	it("plain HTTP: forwards an absolute-form request through an https:// upstream proxy", async () => {
 		const upstream = await startFakeUpstreamProxy({ tls: { key: TEST_TLS_KEY, cert: TEST_TLS_CERT } })
 		closers.push(upstream.close)
-		upstream.route("public.test", publicServer.port)
+		upstream.route("public.test", internalServer.port)
+		upstream.route(PUBLIC_ADDRESS, publicServer.port)
 		// The test certificate names public.test, so the upstream proxy uses that name.
 		network.route("public.test", 8443, upstream.port)
 		const p = await startEgressProxy({
@@ -1183,7 +1177,9 @@ describe("egress proxy with a broken upstream proxy setting", () => {
 
 			expect(response.status).toBe(200)
 			expect(response.body).toBe("ok")
-			expect(upstream.forwards).toEqual([expect.objectContaining({ target: "http://public.test/through-tls-proxy" })])
+			expect(upstream.forwards).toEqual([
+				expect.objectContaining({ target: `http://${PUBLIC_ADDRESS}/through-tls-proxy` }),
+			])
 			expect(upstream.forwards[0]?.headers["proxy-authorization"]).toBe("Basic dXNlcjpwYXNz")
 			expect(upstream.connects).toEqual([])
 			expect(publicServer.requests).toEqual(["GET /through-tls-proxy"])
