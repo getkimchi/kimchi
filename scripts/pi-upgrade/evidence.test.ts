@@ -5,6 +5,7 @@ import { dirname, join } from "node:path"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { BumpResult } from "./bump.ts"
 import { missingSuites, renderEvidence, staleReasons } from "./evidence.ts"
+import type { ParityCaseResult, ParityPolicy } from "./parity.ts"
 import { type SourceStamp, stampSource } from "./source.ts"
 import { FULL_SUITES, type SuiteName, type SuiteResult, type VerifyResult } from "./verify.ts"
 
@@ -91,7 +92,7 @@ const runDir = () => {
 }
 
 /** Writes every gate's file in a passing state; `without` drops files so that gate reads "not run". */
-function writeGreenRun(dir: string, without: string[] = []) {
+function writeGreenRun(dir: string, without: string[] = [], source: SourceStamp = green) {
 	const w = (file: string, value: unknown) => {
 		if (without.includes(file)) return
 		const path = join(dir, file)
@@ -104,14 +105,16 @@ function writeGreenRun(dir: string, without: string[] = []) {
 	w("hooks.json", { from: "1.0.0", to: "1.1.0", hooks: [], problems: [], pass: true })
 	w("verify-candidate.json", {
 		label: "candidate",
-		results: FULL_SUITES.map((suite) => ({ ...result(suite, green), exitCode: 0 })),
+		results: FULL_SUITES.map((suite) => ({ ...result(suite, source), exitCode: 0 })),
+		parity: equalParity,
 	})
+	w("review.json", { reviewedCommit: source.commit, source })
 	w("live/live.json", {
 		startedAt: "2026-01-01T00:00:00.000Z",
 		model: "test-model",
 		release: { binary: "release-bin", version: "1.0.0" },
 		candidate: { binary: "candidate-bin", version: "1.1.0" },
-		source: green,
+		source,
 		probe: {
 			release: [],
 			candidate: [],
@@ -250,5 +253,114 @@ describe("patch rebase evidence gate", () => {
 		const { markdown } = renderEvidence(outDir, repoRoot)
 		expect(markdown).toContain("| Patches rebased | ✅ |")
 		expect(markdown).toContain("no rejection files remain")
+	})
+})
+
+const equalParity: ParityCaseResult[] = [
+	{
+		case: "validator",
+		results: [
+			{
+				input: "nested",
+				candidate: { kind: "value", value: { items: [1, 2] } },
+				baseline: { kind: "value", value: { items: [1, 2] } },
+			},
+		],
+	},
+]
+
+function fullEvidence(
+	options: {
+		parity?: ParityCaseResult[]
+		policy?: ParityPolicy
+		review?: "missing" | "fresh" | "stale-commit"
+		editAfterReview?: boolean
+	} = {},
+) {
+	const repoRoot = mkdtempSync(join(tmpdir(), "evidence-git-"))
+	const outDir = mkdtempSync(join(tmpdir(), "evidence-full-out-"))
+	const git = (args: string[]) => execFileSync("git", args, { cwd: repoRoot, stdio: "ignore" })
+	git(["init", "--quiet"])
+	writeFileSync(join(repoRoot, "tracked.txt"), "clean\n")
+	const policy = options.policy ?? { allowDifferences: [] }
+	mkdirSync(join(repoRoot, "scripts/pi-upgrade"), { recursive: true })
+	writeFileSync(join(repoRoot, "scripts/pi-upgrade/parity-policy.json"), JSON.stringify(policy))
+	git(["add", "tracked.txt", "scripts/pi-upgrade/parity-policy.json"])
+	git(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--quiet", "-m", "fixture"])
+	git(["update-ref", "refs/remotes/origin/master", "HEAD"])
+	const source = stampSource(repoRoot)
+	writeGreenRun(outDir, ["verify-candidate.json", "review.json", "bump.json"], source)
+	writeFileSync(
+		join(outDir, "bump.json"),
+		JSON.stringify({ baseline: "1.3.0", target: "1.6.0", packageJson: {}, patches: [], clean: true }),
+	)
+	const candidate: VerifyResult = {
+		label: "candidate",
+		target: "1.6.0",
+		results: FULL_SUITES.map((suite) => result(suite, source)),
+		parity: options.parity ?? equalParity,
+	}
+	writeFileSync(join(outDir, "verify-candidate.json"), JSON.stringify(candidate))
+	if (options.review === "fresh") {
+		writeFileSync(join(outDir, "review.json"), JSON.stringify({ reviewedCommit: source.commit, source }))
+	} else if (options.review === "stale-commit") {
+		writeFileSync(join(outDir, "review.json"), JSON.stringify({ reviewedCommit: "d".repeat(40), source }))
+	}
+	if (options.editAfterReview) writeFileSync(join(repoRoot, "tracked.txt"), "edited after review\n")
+	return renderEvidence(outDir, repoRoot)
+}
+
+describe("parity and final review evidence", () => {
+	it("passes with equal parity outputs and a fresh review", () => {
+		const { markdown, pass } = fullEvidence({ review: "fresh" })
+		expect(pass).toBe(true)
+		expect(markdown).toContain("| REWORKED behaviour parity | ✅ |")
+		expect(markdown).toContain("No behaviour differences between the baseline and candidate package roots.")
+		expect(markdown).toMatch(/\| Final code review \| ✅ \| reviewed at [0-9a-f]{40} \|/)
+	})
+
+	it("fails and renders both values for an unexplained parity difference", () => {
+		const parity = structuredClone(equalParity)
+		parity[0].results[0].candidate = { kind: "value", value: { items: ["[1,2]"] } }
+		const { markdown, pass } = fullEvidence({ review: "fresh", parity })
+		expect(pass).toBe(false)
+		expect(markdown).toContain("| REWORKED behaviour parity | ❌ |")
+		expect(markdown).toContain("**UNEXPLAINED**")
+		expect(markdown).toContain('{"items":[1,2]}')
+		expect(markdown).toContain('{"items":["[1,2]"]}')
+	})
+
+	it("keeps an intended parity difference visible with its recorded reason", () => {
+		const parity = structuredClone(equalParity)
+		parity[0].results[0].candidate = { kind: "value", value: { items: ["[1,2]"] } }
+		const { markdown, pass } = fullEvidence({
+			review: "fresh",
+			parity,
+			policy: {
+				allowDifferences: [
+					{ target: "1.6.0", case: "validator", input: "nested", reason: "intentional contract change" },
+				],
+			},
+		})
+		expect(pass).toBe(true)
+		expect(markdown).toContain("| intended | intentional contract change |")
+	})
+
+	it("fails evidence when the final review was not recorded", () => {
+		const { markdown, pass } = fullEvidence()
+		expect(pass).toBe(false)
+		expect(markdown).toContain("| Final code review | ❌ | not reviewed |")
+	})
+
+	it("fails evidence when a later commit makes the review stale", () => {
+		const { markdown, pass } = fullEvidence({ review: "stale-commit" })
+		expect(pass).toBe(false)
+		expect(markdown).toContain("stale: reviewed at ddddddddd, HEAD is")
+	})
+
+	it("fails evidence when reviewed content changes without a new commit", () => {
+		const { markdown, pass } = fullEvidence({ review: "fresh", editAfterReview: true })
+		expect(pass).toBe(false)
+		expect(markdown).toContain("1 file(s) changed since (tracked.txt)")
 	})
 })
