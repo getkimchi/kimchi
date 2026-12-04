@@ -139,13 +139,15 @@ Nothing is ever copied from your computer. The prototype option **Remote starts 
 | **Project folder** + a git folder with no `origin` | Nothing is cloned or copied. Kimchi says so and the session starts in the workspace's **home folder** (`~`). No questions. |
 | **Home folder** | Always the workspace's home folder, whatever the local folder is. No questions. |
 
-The start is explained in the session's announcement, for example "Remote Workspace session started in storefront-redesign in an empty folder (~/sandbox/kimchi-studio/notes). This isn't a git folder, so nothing is copied from your computer." (A git folder without a remote starts in the home folder and says "has no remote (origin)"; the setting says "Remote sessions are set to start in the home folder".) A session shows one status line at a time, so the reason is part of the announcement instead of a separate notice that it would replace.
+There is no redundant "Remote Workspace session started…" toast. The header is the source of truth for where the session starts. Nothing is copied in any of the empty-folder or home-folder cases.
+
+While a prototype-specific environment is configured, incidental personal-skill diagnostics and tmux-key-protocol notices are suppressed by a guarded wrapper (`remote-workspace-prototype-quiet.ts`). Skill discovery and loading are unchanged, deliberate verbose diagnostics still work, and ordinary sessions outside the prototype keep their normal warnings.
 
 This one rule is used when starting a **new** remote session: startup with Remote remembered, the question asked inside Kimchi, `ctrl+e`, or the pre-session startup flow. Inside Kimchi these choices are one compact tabbed questionnaire: **Workspace** (only when starting with several), **Branch**, and **Worktree** ("Create a worktree" or "Use the main checkout"). Escape cancels it without starting anything; branch and worktree are never saved as defaults.
 
 The header reflects the start. The REMOTE line is followed by the version and the folder the session is in: `~/shop` (main checkout), `~/shop-feature-checkout` (worktree), `~/sandbox/kimchi-studio/<folder>` (an empty-folder start from a non-git folder) or `~` (home), with the branch below when a repo was cloned. There is deliberately no cloud icon next to the label, and a test keeps it that way. The folder test is the same one the real clone path applies (git repo plus origin), so the prototype never promises more than it can do. The branch and worktree choice is per session and is **not** saved as a default.
 
-For the demo, a branch this repo calls `master` is **shown as `main`** (the worktree folder uses the shown name too, so the header and the announcement agree). This is display only: git is untouched, and picking "main" still resolves to the real `master`. The local header keeps showing the real checked-out branch. Change `displayBranch` in `src/extensions/remote-workspace-prototype-context.ts` to alter or remove it.
+For the demo, a branch this repo calls `master` is **shown as `main`** (the worktree folder uses the shown name too, so the header and the worktree name agree). This is display only: git is untouched, and picking "main" still resolves to the real `master`. The local header keeps showing the real checked-out branch. Change `displayBranch` in `src/extensions/remote-workspace-prototype-context.ts` to alter or remove it.
 
 ### `/resume`: Local and Remote tabs
 
@@ -204,7 +206,7 @@ The last tab, **+ New workspace**, explains that setup happens in the console. E
 - **No workspace yet:** "You don't have a workspace yet. Go to the console, create a workspace, then come back here.", with **Open the console** or **Not now**. Nothing opens without confirmation.
 - **Escape:** closes the browser without starting anything.
 
-Prototype limits: no VM is created and nothing is transferred; the "remote session" is a new session carrying the Remote presentation, and it says so. `/remote` is TUI-only for now (not registered in ACP).
+Prototype limits: no VM is created and nothing is transferred; the "remote session" is a new session carrying the Remote presentation. `/remote` is TUI-only for now (not registered in ACP).
 
 For scripted walkthroughs without a shell, `kimchi --flows` and `kimchi --flow=<id>` still run each scenario on throwaway preferences.
 

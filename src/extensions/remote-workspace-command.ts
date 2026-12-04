@@ -18,7 +18,6 @@ import {
 	type StartupChoice,
 	setEnvironmentSwitchOpen,
 	setRemoteWorkspacePresentation,
-	takeRemoteWorkspaceAnnouncement,
 	takeStartupChoice,
 } from "./remote-workspace-prototype-context.js"
 import { rememberLastWorkspace, saveStartLocation } from "./remote-workspace-prototype-preferences.js"
@@ -131,6 +130,7 @@ export async function runRemoteCommand(
 	// The new session's session_start announces it, once.
 	setRemoteWorkspacePresentation(target)
 	remember(target)
+	// The header identifies the environment; do not post a second "Remote session started" notice.
 	const result = await ctx.newSession()
 	if (result.cancelled) clearRemoteWorkspacePresentation()
 }
@@ -167,7 +167,6 @@ export async function switchEnvironment(
 	if (!target) return
 	setRemoteWorkspacePresentation(target, false)
 	remember(target)
-	ctx.ui.notify(describeRemoteStart(target), "info")
 }
 
 const LOCAL_CHOICE = "On this computer: local tools, fine-grained approvals"
@@ -201,7 +200,6 @@ export async function askWhereToRun(
 		if (start === CREATE_WORKSPACE_CHOICE) return
 		const next: RemoteWorkspacePresentation = { ...current, ...start }
 		setRemoteWorkspacePresentation(next, false)
-		ctx.ui.notify(describeRemoteStart(next), "info")
 		return
 	}
 
@@ -255,8 +253,7 @@ export default function remoteWorkspaceCommandExtension(pi: ExtensionAPI): void 
 	pi.on("session_start", (event, ctx) => {
 		setEnvironmentSwitchOpen(!hasUserMessage(ctx))
 		listen(ctx)
-		const started = takeRemoteWorkspaceAnnouncement()
-		if (started) ctx.ui.notify(describeRemoteStart(started), "info")
+		// The Remote header is enough; no startup or user-skill-style "session started" toast.
 
 		// A pending startup choice is asked here, inside the TUI. Not awaited: the session keeps starting
 		// underneath the dialog, like the other first-run prompts.
