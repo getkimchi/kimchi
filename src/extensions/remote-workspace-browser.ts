@@ -1,6 +1,7 @@
 import { emitKeypressEvents } from "node:readline"
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { type Component, isKeyRelease, Key, matchesKey, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
+import { runNewWorkspace } from "../commands/new-workspace.js"
 import {
 	type RemoteWorkspacePresentation,
 	setRemoteWorkspacePresentation,
@@ -16,6 +17,9 @@ export interface WorkspaceBrowserTheme {
 type WorkspaceSession = MockRemoteSession
 const SESSIONS = MOCK_REMOTE_SESSIONS
 
+export const CREATE_NEW_WORKSPACE = "new-workspace"
+export type RemoteWorkspaceBrowserResult = RemoteWorkspacePresentation | typeof CREATE_NEW_WORKSPACE
+
 export class RemoteWorkspaceBrowser implements Component {
 	private tab = 0
 	private selectedSession = 0
@@ -24,7 +28,7 @@ export class RemoteWorkspaceBrowser implements Component {
 	constructor(
 		private readonly theme: WorkspaceBrowserTheme,
 		private readonly tui: { requestRender(): void },
-		private readonly done: (result: RemoteWorkspacePresentation | undefined) => void,
+		private readonly done: (result: RemoteWorkspaceBrowserResult | undefined) => void,
 		private readonly preferencesFilePath?: string,
 	) {}
 
@@ -36,10 +40,10 @@ export class RemoteWorkspaceBrowser implements Component {
 		}))
 	}
 	private get tabs(): string[] {
-		return [
-			`All (${SESSIONS.length})`,
-			...this.workspaces.map((workspace) => `${workspace.workspaceName} (${workspace.count})`),
-		]
+		return ["All", ...this.workspaces.map((workspace) => workspace.workspaceName), "+ New workspace"]
+	}
+	private get creatingWorkspace(): boolean {
+		return this.tab === this.tabs.length - 1
 	}
 	private get activeWorkspace(): { workspaceName: string; templateName: string } | undefined {
 		return this.tab === 0 ? undefined : this.workspaces[this.tab - 1]
@@ -91,7 +95,7 @@ export class RemoteWorkspaceBrowser implements Component {
 	private frame(content: string[], width: number): string[] {
 		const safeWidth = Math.max(1, width)
 		const bodyWidth = Math.max(1, safeWidth - 4)
-		const title = " Remote Workspaces "
+		const title = " Remote sessions "
 		const left = Math.max(0, Math.floor((bodyWidth - visibleWidth(title)) / 2))
 		const right = Math.max(0, bodyWidth - visibleWidth(title) - left)
 		const lines = [this.dim(`╭─${"─".repeat(left)}${title}${"─".repeat(right)}╮`)]
@@ -119,35 +123,35 @@ export class RemoteWorkspaceBrowser implements Component {
 				const selected = this.visibleSessions.indexOf(session) === this.selectedSession
 				const title = `${selected ? ">" : " "} ${this.statusBadge(session)} ${session.name}`
 				lines.push(selected ? this.theme.fg("accent", title) : title)
-				if (session.branch === undefined || session.changes === "unknown") {
-					lines.push(this.dim(`     ${this.branchText(session)} · ${this.changesText(session)}`))
-				} else if (!(session.branch === "main" && session.changes === "clean")) {
-					lines.push(this.dim(`     ${this.branchText(session)} · ${this.changesText(session)}`))
-				}
+				// Same detail row for every session, including a clean checkout or unknown metadata.
+				lines.push(this.dim(`    ${this.branchText(session)} · ${this.changesText(session)}`))
 			}
 			if (groupIndex < groups.length - 1) lines.push("")
-		}
-		const session = this.activeSession
-		if (session?.branch === undefined) {
-			lines.push(
-				"",
-				this.dim("Selected session has no checkout metadata. We show — rather than guessing a branch or clean state."),
-			)
 		}
 		return lines
 	}
 	render(width: number): string[] {
 		const workspace = this.activeWorkspace
-		const content = [
-			this.dim(`${SESSIONS.length} sessions · ${this.workspaces.length} workspaces`),
-			"",
-			...this.renderTabs(),
-			...(workspace ? [this.theme.bold(`${workspace.workspaceName} · ${workspace.templateName}`)] : []),
-			...this.renderSessions(),
-			"",
-			this.dim("←/→ workspace · ↑/↓ session · enter resume · p default"),
-			this.dim(this.refreshed ? "refreshed just now · esc close" : "r refresh · esc close"),
-		]
+		const content = this.creatingWorkspace
+			? [
+					...this.renderTabs(),
+					this.theme.bold("New workspace"),
+					this.dim(
+						"Create or configure workspaces and templates in the Kimchi console. Nothing opens without your confirmation.",
+					),
+					"",
+					this.dim("Enter continue · ←→ workspaces · Esc close"),
+				]
+			: [
+					this.dim(`${SESSIONS.length} sessions · ${this.workspaces.length} workspaces`),
+					"",
+					...this.renderTabs(),
+					...(workspace ? [this.theme.bold(`${workspace.workspaceName} · ${workspace.templateName}`)] : []),
+					...this.renderSessions(),
+					"",
+					this.dim("↑↓ sessions · ←→ workspaces · Enter open · p make default"),
+					this.dim(this.refreshed ? "Refreshed now · r refresh · Esc close" : "r refresh · Esc close"),
+				]
 		return this.frame(content, width)
 	}
 	invalidate(): void {}
@@ -190,11 +194,16 @@ export class RemoteWorkspaceBrowser implements Component {
 			return
 		}
 		if (matchesKey(data, Key.enter)) {
+			if (this.creatingWorkspace) {
+				this.done(CREATE_NEW_WORKSPACE)
+				return
+			}
 			const session = this.activeSession
 			if (session) this.done({ workspaceName: session.workspaceName, templateName: session.templateName })
 			return
 		}
 		if (data === "p") {
+			if (this.creatingWorkspace) return
 			const session = this.activeSession
 			if (session) {
 				pinWorkspace(
@@ -208,8 +217,8 @@ export class RemoteWorkspaceBrowser implements Component {
 }
 
 /** `/remote` uses the very same browser as the pre-session `--remote` flow. */
-export function browseRemoteSessions(ctx: ExtensionContext): Promise<RemoteWorkspacePresentation | undefined> {
-	return ctx.ui.custom<RemoteWorkspacePresentation | undefined>(
+export function browseRemoteSessions(ctx: ExtensionContext): Promise<RemoteWorkspaceBrowserResult | undefined> {
+	return ctx.ui.custom<RemoteWorkspaceBrowserResult | undefined>(
 		(tui, theme, _kb, done) => new RemoteWorkspaceBrowser(theme, tui, done),
 	)
 }
@@ -240,7 +249,7 @@ export async function runRemoteWorkspaceBrowserBeforeSession(): Promise<void> {
 	const input = process.stdin
 	const output = process.stdout
 	const wasRaw = input.isRaw
-	let selected: RemoteWorkspacePresentation | undefined
+	let selected: RemoteWorkspaceBrowserResult | undefined
 	let finished = false
 	let complete = () => {}
 	const completion = new Promise<void>((resolve) => {
@@ -277,5 +286,9 @@ export async function runRemoteWorkspaceBrowserBeforeSession(): Promise<void> {
 		output.write("\x1b[2J\x1b[H")
 	}
 
-	if (selected) setRemoteWorkspacePresentation(selected)
+	if (selected === CREATE_NEW_WORKSPACE) {
+		await runNewWorkspace(process.cwd())
+	} else if (selected) {
+		setRemoteWorkspacePresentation(selected)
+	}
 }

@@ -197,7 +197,9 @@ Upstream rewrites the title on its own (startup, renames, session switches), so 
 
 ### `/remote`: manage ongoing sessions
 
-The local header says "Type /remote to start and manage Remote sessions." `/remote` opens the **same `RemoteWorkspaceBrowser` component** as the pre-session `--remote` flow: All and per-workspace tabs, sessions with branch and uncommitted changes, arrow navigation, refresh, and pinning a workspace as the default. It does **not** ask the branch/worktree questionnaire: that is only for a new Remote start through `ctrl+e` or remembered startup.
+The local header says "Type /remote to start and manage Remote sessions." `/remote` opens the **same `RemoteWorkspaceBrowser` component** as the pre-session `--remote` flow. It is deliberately scannable: **Remote sessions**, All/workspace tabs with no repeated per-tab counts, and every session has a title/status row plus a branch/changes row (including `— · —` when unknown). **↑↓** chooses a session, **←→** changes workspace, **Enter open** selects it, **p make default** pins its workspace, **r refresh** updates it, and **Esc close** exits. Those actions sit together at the bottom rather than interrupting the list.
+
+The last tab, **+ New workspace**, explains that setup happens in the console. Enter runs the usual confirmed console handoff rather than starting a session. The browser does **not** ask the branch/worktree questionnaire: that is only for a new Remote start through `ctrl+e` or remembered startup.
 
 - **No workspace yet:** "You don't have a workspace yet. Go to the console, create a workspace, then come back here.", with **Open the console** or **Not now**. Nothing opens without confirmation.
 - **Escape:** closes the browser without starting anything.

@@ -118,7 +118,7 @@ describe("/remote command", () => {
 			const { ctx, openConsole, browser } = setup(undefined)
 			await runRemoteCommand(ctx, { openConsole })
 			expect(ctx.ui.select).not.toHaveBeenCalled()
-			expect(browser.panel?.render(120).join("\n")).toContain("Remote Workspaces")
+			expect(browser.panel?.render(120).join("\n")).toContain("Remote sessions")
 			expect(ctx.newSession).toHaveBeenCalledOnce()
 			expect(readRemoteWorkspacePresentation()).toMatchObject({
 				workspaceName: "storefront-redesign",
@@ -149,10 +149,19 @@ describe("/remote command", () => {
 			await runRemoteCommand(ctx, { openConsole })
 			expect(ctx.ui.custom).toHaveBeenCalledOnce()
 			const text = browser.panel?.render(120).join("\n")
-			expect(text).toContain("All (5)")
+			expect(text).toContain("[ All ]")
 			expect(text).toContain("Fix flaky checkout tests")
 			expect(text).toContain("Retry webhook delivery")
-			expect(text).not.toContain("Create a new workspace")
+			expect(text).toContain("+ New workspace")
+		})
+
+		it("New workspace uses the confirmed console handoff instead of starting a session", async () => {
+			const { ctx, openConsole } = setup("Open the console in my browser")
+			setupRemoteBrowser(ctx, ["l", "l", "l", "\r"])
+			await runRemoteCommand(ctx, { openConsole })
+			expect(openConsole).toHaveBeenCalledWith("https://app.kimchi.dev/workspaces")
+			expect(ctx.newSession).not.toHaveBeenCalled()
+			expect(readRemoteWorkspacePresentation()).toBeUndefined()
 		})
 
 		it("starts a fresh session presented as the chosen workspace and remembers it", async () => {
