@@ -56,6 +56,14 @@ export const STATIC_RESOURCE_DEFINITIONS: readonly ResourceDefinition[] = [
 		restartRequired: true,
 	},
 	{
+		id: "skills.factory-runs",
+		kind: "skills",
+		label: "Factory runs skill",
+		description: "Inspect runs and handle approvals on a configured factory MCP server.",
+		defaultEnabled: false,
+		restartRequired: true,
+	},
+	{
 		id: "hooks.bash",
 		kind: "hooks",
 		label: "Bash hooks",

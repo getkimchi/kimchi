@@ -14,7 +14,9 @@ import {
 	buildTriggerRegistry,
 	matchPrompt,
 	parseSkillTriggers,
+	requiresResource,
 } from "../../extensions/skills-manager/skill-triggers.js"
+import { getResourceDefinition } from "../../resources/definitions.js"
 import { validateSkill } from "./validate-skill.js"
 
 const SKILLS_ROOT = fileURLToPath(new URL("../../../resources/skills", import.meta.url))
@@ -41,6 +43,24 @@ describe("bundled resources/skills", () => {
 		const dirs = skillDirs()
 		expect(dirs).not.toContain("gh-cli")
 		expect(dirs).not.toContain("glab-cli")
+	})
+
+	it("keeps factory runs out of automatic prompt matching", () => {
+		const name = "factory-runs"
+		const content = readFileSync(join(SKILLS_ROOT, name, "SKILL.md"), "utf-8")
+		const registry = buildTriggerRegistry([{ name, content, origin: "bundled" }])
+		const rejects = [
+			"why does the widget factory run twice in the DI container?",
+			"the test factory runs before each spec",
+			"make the connection factory run lazily",
+			"our Abstract Factory runs on every request, refactor it",
+			"the factory approval flow in Spring is confusing",
+		]
+		for (const prompt of rejects) expect(matchPrompt(registry, prompt), prompt).toHaveLength(0)
+		expect(registry.has(name)).toBe(false)
+		const toggle = requiresResource(content)
+		expect(toggle).toBe("skills.factory-runs")
+		expect(getResourceDefinition(toggle ?? "")).toMatchObject({ defaultEnabled: false, restartRequired: true })
 	})
 
 	// Deterministic auto-load contract: document skills declare the

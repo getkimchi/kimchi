@@ -109,6 +109,14 @@ describe("help — rating shortcuts", () => {
 })
 
 describe("help — slash command list", () => {
+	it("lists /factories in terminal help only", async () => {
+		const panel = await mountHelpOverlay()
+		expect(panel.render(80).join("\n")).toContain("/factories")
+		const ctx = createCommandContext()
+		await registerHelp()("", { ...ctx, mode: "rpc" })
+		expect(vi.mocked(ctx.ui.notify).mock.calls[0][0]).not.toContain("/factories")
+	})
+
 	it("lists /review only when experimental features are enabled", async () => {
 		await withExperimentalFeatures(false, async () => {
 			const component = await mountHelpOverlay()

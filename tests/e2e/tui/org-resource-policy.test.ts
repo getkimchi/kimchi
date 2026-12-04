@@ -73,15 +73,18 @@ test("org-locked resources show as locked in /resources and a FORCE_OFF tool is 
 			expect(viewText(terminal)).toContain("org-locked)")
 			trace.step("locked rows visible")
 
-			// Selection starts on the first row; step down to tools.web_search
-			// (skills.pptx, skills.pdf, skills.docx, skills.xlsx, hooks.bash,
-			// then tools.web_search) and read its org-policy note.
-			terminal.keyDown()
-			terminal.keyDown()
-			terminal.keyDown()
-			terminal.keyDown()
-			terminal.keyDown()
-			await waitForText(terminal, "locked off", { timeoutMs: STREAM_TIMEOUT_MS })
+			const seenRows = new Set<string>()
+			for (;;) {
+				const selected = viewText(terminal)
+					.split("\n")
+					.find((line) => line.trimStart().startsWith("→ "))
+				if (selected?.includes("Tools / Web search")) break
+				if (!selected || seenRows.has(selected)) throw new Error("Could not select Web search in /resources")
+				seenRows.add(selected)
+				terminal.keyDown()
+				await waitForText(terminal, (screen) => !screen.includes(selected), { full: false })
+			}
+			await waitForText(terminal, "locked off", { full: false, timeoutMs: STREAM_TIMEOUT_MS })
 			trace.step("locked-off row selected, policy note visible")
 
 			// The toggle is inert: Enter/Space does not change the locked row's
