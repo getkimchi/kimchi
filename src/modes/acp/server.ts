@@ -5227,6 +5227,8 @@ export async function runAcpMode(options: RunAcpOptions): Promise<void> {
 		if (shuttingDown) return
 		shuttingDown = true
 		const code = sig === "SIGHUP" ? 129 : sig === "SIGINT" ? 130 : 143
+		// Start the perf exit send before shutdown so its 5 s deadline runs during shutdown, not after it.
+		getPerfLane().beginExit()
 		agentInstance
 			?.shutdown("signal")
 			.catch(() => {})
@@ -5248,6 +5250,9 @@ export async function runAcpMode(options: RunAcpOptions): Promise<void> {
 		exitCode = 1
 	} finally {
 		for (const s of signals) process.off(s, onSignal)
+		// Start the perf exit send now so it overlaps the shutdown wait below.
+		// Otherwise its 5 s deadline would start only after that wait.
+		getPerfLane().beginExit()
 		// A rejecting or hanging shutdown must not swallow process.exit — a
 		// stdio agent must leave after stdin closes. Mirror the signal
 		// path's .catch, bounded so a wedged dispose can't outlive the pipe.

@@ -1216,7 +1216,8 @@ async function cliMain(): Promise<void> {
 				rateLimitNoticeExtension,
 				// Keep last: the byte budget is measured after every other request transform.
 				imagePayloadBudgetExtension,
-				// Registers no request transform; must be last so load end includes other session_start work.
+				// Registers no request transform. Keep last: upstream stops at the first handler that
+				// cancels a session switch or fork, so a cancelled switch never sets the perf pending mark.
 				perfExtension,
 			]
 

@@ -18011,5 +18011,46 @@ describe("perf lane load activity and exit", () => {
 			h.stdin.end()
 			await h.run
 		})
+
+		// The exit send must start before shutdown, so its 5 s deadline overlaps the shutdown wait instead of adding to it.
+		function sentAtShutdown(h: ReturnType<typeof harness>): number[] {
+			const counts: number[] = []
+			vi.spyOn(KimchiAcpAgent.prototype, "shutdown").mockImplementation(async () => {
+				counts.push(h.sent.length)
+			})
+			return counts
+		}
+
+		it("starts the exit window send before shutdown when the client closes the stream", async () => {
+			const h = harness()
+			const counts = sentAtShutdown(h)
+
+			h.stdin.end()
+			await waitFor(() => counts.length > 0, 3000)
+			expect(counts).toEqual([1])
+			expect(exitReason(h.sent[0])).toEqual({ stringValue: "exit" })
+
+			h.release()
+			await h.run
+			expect(h.sent).toHaveLength(1)
+			expect(h.exit).toHaveBeenCalledWith(0)
+		})
+
+		it("starts the exit window send before shutdown on a signal", async () => {
+			const h = harness()
+			const counts = sentAtShutdown(h)
+
+			h.signalHandlers.get("SIGINT")?.("SIGINT")
+			expect(counts).toEqual([1])
+			expect(exitReason(h.sent[0])).toEqual({ stringValue: "exit" })
+
+			h.release()
+			await waitFor(() => h.exit.mock.calls.length > 0)
+			expect(h.exit).toHaveBeenCalledWith(130)
+
+			h.stdin.end()
+			await h.run
+			expect(h.sent).toHaveLength(1)
+		})
 	})
 })
