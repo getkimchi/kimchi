@@ -181,8 +181,13 @@ crashed is removed the next time anyone lists. Quitting removes the session's so
 Discovery also reports the messaging protocol version. Restart an older session with the
 current build before sending messages or registering a watch.
 
-Each connection carries one newline-delimited JSON request (`info`, `message`, or
-`watch`) and an acknowledgment. A watch keeps that connection open for one final
+Each connection carries one newline-delimited JSON request (`info`, `delegate`, `message`, or
+`watch`) and an acknowledgment. A session accepts approval requests only from peers it delegated
+work to, verified by a 36-character `delegation` token issued when sending the task and echoed on
+approval frames. An external orchestrator or spawn helper that delivers a worker's first task
+directly over the socket registers that delegation first with `{ "protocol": 2, "type": "delegate",
+"ref": "<worker-ref>" }` on the coordinator's socket, then includes the returned `delegation` token
+on the initial task frame sent to the worker. A watch keeps its connection open for one final
 outcome. Losing a live watch connection reports the peer's exit, including
 an abrupt process stop. Fresh connections cannot post notices. Each frame can contain
 up to 65,536 UTF-16 code units of JSON, excluding its newline. For longer messages,

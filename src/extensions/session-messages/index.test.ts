@@ -287,8 +287,8 @@ describe("session-messages", () => {
 			return { dir, a1, a2, a3 }
 		}
 		/**
-		 * a2 holds its first questionnaire for a1. The wait runs on a fake clock installed after every earlier send; a
-		 * test that sends during the wait keeps that clock on real time, so the transport's deadlines fire as they do live.
+		 * a2 holds its first questionnaire for a1. The wait runs on a fake clock installed before sending; a test
+		 * that also sends later during the wait keeps that clock advancing on real time for transport deadlines.
 		 */
 		async function hold(a2: Awaited<ReturnType<typeof startSession>>, sendsDuringWait = false) {
 			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: sendsDuringWait })
@@ -299,12 +299,22 @@ describe("session-messages", () => {
 			await hold(sessions.a2, sendsDuringWait)
 			return sessions
 		}
+		/** Holds a2's questionnaire and sends the questions to a1 so the answer wait timer starts. */
+		async function sendHeldQuestions(sendsDuringWait = false, settings?: Record<string, string>) {
+			const sessions = await threeSessions()
+			if (settings) choose(sessions.dir, settings)
+			await hold(sessions.a2, sendsDuringWait)
+			expect(
+				await sessions.a2.run("message_agent", { to: "a1 [000001]", message: "Which price for express?" }),
+			).toContain("Delivered to a1 [000001]")
+			return sessions
+		}
 		afterEach(() => {
 			vi.useRealTimers()
 		})
 
 		it("tells the agent once, after exactly 2 minutes without an answer, to ask its own user", async () => {
-			const { a2 } = await holdQuestions()
+			const { a2 } = await sendHeldQuestions()
 			vi.advanceTimersByTime(119_999)
 			expect(notices(a2)).toEqual([])
 			vi.advanceTimersByTime(1)
@@ -327,9 +337,7 @@ describe("session-messages", () => {
 		})
 
 		it("holds every questionnaire for the session that asked until the wait runs out, when the user chose that", async () => {
-			const { dir, a2 } = await threeSessions()
-			choose(dir, { questions: "requester", wait: "1" })
-			await hold(a2)
+			const { a2 } = await sendHeldQuestions(false, { questions: "requester", wait: "1" })
 			expect((await askQuestions(a2))?.reason).toEqual(expect.stringContaining("Asking again is held too until then."))
 			vi.advanceTimersByTime(59_999)
 			expect(notices(a2)).toEqual([])
@@ -350,9 +358,7 @@ describe("session-messages", () => {
 		})
 
 		it("waits 5 minutes when the user chose that", async () => {
-			const { dir, a2 } = await threeSessions()
-			choose(dir, { wait: "5" })
-			await hold(a2)
+			const { a2 } = await sendHeldQuestions(false, { wait: "5" })
 			vi.advanceTimersByTime(299_999)
 			expect(notices(a2)).toEqual([])
 			vi.advanceTimersByTime(1)
@@ -365,30 +371,28 @@ describe("session-messages", () => {
 		})
 
 		it("keeps waiting when the user chose never, while the agent's next questionnaire still asks here", async () => {
-			const { dir, a2 } = await threeSessions()
-			choose(dir, { wait: "never" })
-			await hold(a2)
+			const { a2 } = await sendHeldQuestions(false, { wait: "never" })
 			vi.advanceTimersByTime(60 * 60_000)
 			expect(notices(a2)).toEqual([])
 			expect(await askQuestions(a2)).toBeUndefined()
 		})
 
 		it("waits no more once the agent asks its own user", async () => {
-			const { a2 } = await holdQuestions()
+			const { a2 } = await sendHeldQuestions()
 			expect(await askQuestions(a2)).toBeUndefined()
 			vi.advanceTimersByTime(120_000)
 			expect(notices(a2)).toEqual([])
 		})
 
 		it("waits no more once its user writes", async () => {
-			const { a2 } = await holdQuestions()
+			const { a2 } = await sendHeldQuestions()
 			await a2.type("Use 12 euros.")
 			vi.advanceTimersByTime(120_000)
 			expect(notices(a2)).toEqual([])
 		})
 
 		it("waits no more once messages are turned off", async () => {
-			const { a2 } = await holdQuestions()
+			const { a2 } = await sendHeldQuestions()
 			await a2.harness.getRegisteredCommand("session-messages").handler("disable", a2.ctx as never)
 			vi.advanceTimersByTime(120_000)
 			expect(notices(a2)).toEqual([])
@@ -403,7 +407,7 @@ describe("session-messages", () => {
 		})
 
 		it("keeps waiting for the session that asked when another session sends new work", async () => {
-			const { a2, a3 } = await holdQuestions(true)
+			const { a2, a3 } = await sendHeldQuestions(true)
 			await a3.run("message_agent", { to: "a2", message: "Rename the shipping tab." })
 			vi.advanceTimersByTime(120_000)
 			expect(notices(a2)).toHaveLength(1)
@@ -415,6 +419,7 @@ describe("session-messages", () => {
 			const { a2, a3 } = await threeSessions()
 			await a2.run("message_agent", { to: "a3", message: "Run the tests." })
 			await hold(a2, true)
+			await a2.run("message_agent", { to: "a1 [000001]", message: "Which price for express?" })
 			await a3.run("message_agent", { to: "a2", message: "Tests pass." })
 			vi.advanceTimersByTime(120_000)
 			expect(notices(a2)).toHaveLength(1)
@@ -487,6 +492,55 @@ describe("session-messages", () => {
 			await a2.run("message_agent", { to: "a3", message: "Which price for express?" })
 			expect(await askQuestions(a3)).toBeUndefined()
 			expect((await askQuestions(a3))?.reason).toEqual(expect.stringContaining('a request from "a1 [000001]"'))
+		})
+
+		it("asks here for forwarded questions even while already waiting for an answer from its own requester", async () => {
+			const { dir, a1, a2, a3 } = await threeSessions()
+			choose(dir, { questions: "requester", wait: "1" })
+			await hold(a2, true)
+			await a2.run("message_agent", { to: "a1 [000001]", message: "Which price for express?" })
+			// a3 forwards its own held questions to a2 while a2 still waits for a1.
+			await a1.run("message_agent", { to: "a3", message: "Update the price list." })
+			expect((await askQuestions(a3))?.reason).toEqual(expect.stringContaining("Held, not failed"))
+			await a3.run("message_agent", { to: "a2", message: "Which currency for the price list?" })
+			// a2 opens locally once for a3's forwarded questions without cancelling its wait for a1.
+			expect(await askQuestions(a2)).toBeUndefined()
+			expect((await askQuestions(a2))?.reason).toEqual(expect.stringContaining('a request from "a1 [000001]"'))
+			vi.advanceTimersByTime(60_000)
+			expect(notices(a2)).toHaveLength(1)
+			expect(String(notices(a2)[0]?.[0]?.content)).toContain("got no reply within 1 minute")
+		})
+
+		it("does not start the answer wait timer until a question-bearing message is acknowledged", async () => {
+			const { dir, a2 } = await threeSessions()
+			choose(dir, { questions: "requester", wait: "1" })
+			await hold(a2)
+			// Turn ends without sending any question-bearing message: no timer fires.
+			await a2.harness.emit("turn_end", { type: "turn_end" }, a2.ctx)
+			vi.advanceTimersByTime(120_000)
+			expect(notices(a2)).toEqual([])
+			// A later turn sends the questions: now the wait timer starts and fires after 1 minute.
+			expect(await a2.run("message_agent", { to: "a1 [000001]", message: "Which price for express?" })).toContain(
+				"Delivered to a1 [000001]",
+			)
+			vi.advanceTimersByTime(59_999)
+			expect(notices(a2)).toEqual([])
+			vi.advanceTimersByTime(1)
+			expect(notices(a2)).toHaveLength(1)
+			expect(String(notices(a2)[0]?.[0]?.content)).toContain("got no reply within 1 minute")
+		})
+
+		it("drops an unsent held-question wait when the run settles, without marking later unrelated messages", async () => {
+			const { dir, a1, a2 } = await threeSessions()
+			const frames = await fakePeer(dir, "c", "00000c")
+			await a1.type("work with @a2 and @c on shipping")
+			await a1.run("message_agent", { to: "a2", message: "Include c on the shipping updates." })
+			await hold(a2, true)
+			await a2.harness.emit("agent_settled", { type: "agent_settled", aborted: true }, a2.ctx)
+			await a2.run("message_agent", { to: "c", message: "Unrelated update." })
+			expect(frames).toEqual([expect.not.objectContaining({ questions: true })])
+			vi.advanceTimersByTime(120_000)
+			expect(notices(a2)).toEqual([])
 		})
 	})
 
@@ -619,7 +673,9 @@ describe("session-messages", () => {
 			expect(command).toHaveLength(167)
 			const { decision } = decide(a2, push({ input: { command }, needsPerson: true }))
 			expect(await decision).toEqual({ kind: "allow" })
-			expect(vi.mocked(a1.ctx.ui.confirm).mock.calls[0]?.[1]).toBe(`Command: ${command}\nFolder: /work/a2`)
+			expect(vi.mocked(a1.ctx.ui.confirm).mock.calls[0]?.[1]).toBe(
+				`Command: ${command}\nFolder: /work/a2\nRisk: unrated`,
+			)
 		})
 
 		it("asks here about a command too long to show whole in the dialog, and asks nobody else", async () => {
@@ -675,8 +731,8 @@ describe("session-messages", () => {
 			expect(await decision).toEqual({ kind: "allow" })
 			expect(a1.ctx.ui.confirm).toHaveBeenCalledWith(
 				"Approve a tool call for a2 [000002]?",
-				// The facts a person decides on.
-				"Command: git push\nFolder: /work/a2",
+				// The facts a person decides on, including an explicit unrated risk when no score exists.
+				"Command: git push\nFolder: /work/a2\nRisk: unrated",
 				expect.objectContaining({ signal: expect.any(AbortSignal) }),
 			)
 			expect(
@@ -1002,6 +1058,173 @@ describe("session-messages", () => {
 				clearPermissionModeEnv(A1)
 			}
 		})
+
+		it("treats an unmatched message from a peer already messaged as new work and keeps approvals local", async () => {
+			const { a1, a2, a3 } = await working({ approvals: "requester" }, false)
+			await a1.type("delegate the shipping fix to @a2 and coordinate with @a3")
+			await a1.run("message_agent", { to: "a2", message: "Ship the shipping fix." })
+			await startTurn(a2)
+			// a2 (working on a1's request) asks a3 a question and consumes a3's matched reply.
+			expect(await a2.run("message_agent", { to: "a3", message: "Is the staging branch green?" })).toContain(
+				"Delivered to a3",
+			)
+			expect(await a3.run("message_agent", { to: "a2", message: "Yes, green." })).toContain("Delivered to a2")
+			// While a3 only answered, a2 still routes approvals to a1.
+			const stillA1 = decide(a2)
+			const code = await asked(a1)
+			await a1.run("message_agent", { to: "a2", message: `APPROVE ${code}` })
+			expect(await stillA1.decision).toEqual({ kind: "allow" })
+			// Now a3 sends an independent unmatched task (no reply token left): must trigger newWork / approvalsHere.
+			expect(await a3.run("message_agent", { to: "a2", message: "Also rename the checkout tab." })).toContain(
+				"Delivered to a2",
+			)
+			await startTurn(a2)
+			expect(decide(a2).decision).toBeUndefined()
+		})
+
+		it("aborts open incoming dialogs and settles the waiting origin when disabled at the destination", async () => {
+			const { a1, a2 } = await working({ approvals: "agent", wait: "never" })
+			let closed: AbortSignal | undefined
+			vi.mocked(a1.ctx.ui.confirm).mockImplementation(
+				(_title, _text, options) =>
+					new Promise<boolean>((resolve) => {
+						closed = options?.signal
+						options?.signal?.addEventListener("abort", () => resolve(false))
+					}),
+			)
+			const { decision } = decide(a2, push({ needsPerson: true }))
+			await vi.waitFor(() => expect(a1.ctx.ui.confirm).toHaveBeenCalled())
+			// Disable at the destination (a1), not the origin (a2).
+			await a1.harness.getRegisteredCommand("session-messages").handler("disable", a1.ctx as never)
+			expect(closed?.aborted).toBe(true)
+			expect(await decision).toBeUndefined()
+			expect(a2.ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("turned session messages off"), "warning")
+		})
+
+		it("rejects approval frames from linked teammates it never delegated work to", async () => {
+			const dir = tempDir()
+			const a1 = await startSession(dir, { id: A1, name: "a1" })
+			await startSession(dir, { id: A2, name: "a2" })
+			const a3 = await startSession(dir, { id: A3, name: "a3" })
+			// a3 links a1 and a2 as teammates; a1 never delegated work to a2.
+			await a3.type("coordinate @a1 and @a2 on shipping")
+			await a3.run("message_agent", { to: "a1", message: "Review the plan." })
+			await a3.run("message_agent", { to: "a2", message: "Stand by." })
+			// Human approval frame from unrelated teammate a2 is rejected without opening a dialog.
+			expect(
+				await ask(join(dir, "000001.sock"), {
+					type: "message",
+					from: "a2 [000002]",
+					ref: "000002",
+					mode: "default",
+					hops: 1,
+					text: "Command: git push\nFolder: /work/a2\nRisk: high",
+					approval: "0123456789ab",
+					human: true,
+				}),
+			).toEqual({ ok: false, error: "it approves calls only for sessions it delegated work to" })
+			// Agent approval frame with a forged delegation token is rejected too.
+			expect(
+				await ask(join(dir, "000001.sock"), {
+					type: "message",
+					from: "a2 [000002]",
+					ref: "000002",
+					mode: "default",
+					hops: 1,
+					text: "Approval needed: bash(git push)",
+					approval: "0123456789ac",
+					delegation: randomUUID(),
+				}),
+			).toEqual({ ok: false, error: "it approves calls only for sessions it delegated work to" })
+			expect(a1.ctx.ui.confirm).not.toHaveBeenCalled()
+		})
+
+		it("supports orchestrator direct first contact via delegate without message_agent or replyToken", async () => {
+			const dir = tempDir()
+			const a1 = await startSession(dir, { id: A1, name: "a1" })
+			const a2 = await startSession(dir, { id: A2, name: "a2" })
+			choose(dir, { approvals: "agent" })
+			// Spawn helper registers reciprocal delegation on the coordinator (a1) and sends first task directly to a2.
+			const registered = await ask(join(dir, "000001.sock"), { type: "delegate", ref: "000002" })
+			expect(registered).toEqual({ ok: true, delegation: expect.any(String) })
+			const delegation = registered.ok ? registered.delegation : undefined
+			expect(
+				await ask(join(dir, "000002.sock"), {
+					type: "message",
+					from: "a1 [000001]",
+					ref: "000001",
+					mode: "default",
+					hops: 0,
+					text: "Run the release push.",
+					delegation,
+				}),
+			).toEqual({ ok: true })
+			await startTurn(a2)
+			const { decision } = decide(a2, push({ needsPerson: true, riskScore: "medium" }))
+			expect(await decision).toEqual({ kind: "allow" })
+			expect(a1.ctx.ui.confirm).toHaveBeenCalledWith(
+				"Approve a tool call for a2 [000002]?",
+				"Command: git push\nFolder: /work/a2\nRisk: medium",
+				expect.objectContaining({ signal: expect.any(AbortSignal) }),
+			)
+		})
+
+		it("exempts human and real agent verdicts from the ordinary hop limit while still limiting ordinary messages", async () => {
+			const { dir, a1, a2 } = await working({ approvals: "agent", wait: "never" })
+			// Accumulate 8 ordinary hops with the limit off.
+			writeFileSync(
+				preferenceFile(dir),
+				JSON.stringify({ enabled: true, approvals: "agent", wait: "never", limit: "off" }),
+			)
+			for (let round = 0; round < 4; round++) {
+				await a1.run("message_agent", { to: "a2", message: `ping ${round}` })
+				await a2.run("message_agent", { to: "a1 [000001]", message: `pong ${round}` })
+			}
+			await startTurn(a2)
+			// Lower the limit to 1 mid-conversation.
+			writeFileSync(preferenceFile(dir), JSON.stringify({ enabled: true, approvals: "agent", wait: "never", limit: 1 }))
+			// Human approval verdict still delivers despite hops > limit.
+			const human = decide(a2, push({ needsPerson: true }))
+			expect(await human.decision).toEqual({ kind: "allow" })
+			// Agent verdict for a real incoming approval also delivers despite hops > limit.
+			writeFileSync(
+				preferenceFile(dir),
+				JSON.stringify({ enabled: true, approvals: "requester", wait: "never", limit: 1 }),
+			)
+			const agent = decide(a2)
+			const code = await asked(a1)
+			expect(await a1.run("message_agent", { to: "a2", message: `APPROVE ${code}` })).toContain("Delivered to a2")
+			expect(await agent.decision).toEqual({ kind: "allow" })
+			// Ordinary messages (even starting with a fake APPROVE code) remain blocked by the hop limit.
+			expect(await a1.run("message_agent", { to: "a2", message: "APPROVE 000000000000 fake" })).toContain(
+				"Not sent: 1 messages have passed",
+			)
+		})
+
+		it("notifies both sessions and settles the origin when human verdict delivery fails", async () => {
+			const { dir, a1, a2 } = await working({ approvals: "agent", wait: "never" })
+			let answer!: (approved: boolean) => void
+			vi.mocked(a1.ctx.ui.confirm).mockImplementation(
+				() =>
+					new Promise<boolean>((resolve) => {
+						answer = resolve
+					}),
+			)
+			const { decision } = decide(a2, push({ needsPerson: true }))
+			await vi.waitFor(() => expect(a1.ctx.ui.confirm).toHaveBeenCalled())
+			// Another process flips the profile preference off before the user answers: verdict must fail closed.
+			writeFileSync(preferenceFile(dir), JSON.stringify({ enabled: false, approvals: "agent", wait: "never" }))
+			answer(true)
+			expect(await decision).toBeUndefined()
+			expect(a1.ctx.ui.notify).toHaveBeenCalledWith(
+				expect.stringContaining("Could not send your approval decision to a2 [000002]"),
+				"warning",
+			)
+			expect(a2.ctx.ui.notify).toHaveBeenCalledWith(
+				expect.stringContaining("Could not deliver the approval decision"),
+				"warning",
+			)
+		})
 	})
 
 	it("changes who answers questions and approvals, and the wait, by name, and shows the values without a menu", async () => {
@@ -1137,16 +1360,17 @@ describe("session-messages", () => {
 		expect(takeQuestionnaireRoute(a2.ctx, "from-a-script")).toBeUndefined()
 	})
 
-	it("takes a worker's later message for no new request", async () => {
+	it("treats a worker's later unmatched message after its reply as new work", async () => {
 		const dir = tempDir()
 		const a1 = await startSession(dir, { id: A1, name: "a1" })
 		const a2 = await startSession(dir, { id: A2, name: "a2" })
 		await a1.type("ask @a2 to add express shipping")
 		await a1.run("message_agent", { to: "a2", message: "Add express shipping." })
 		await a2.run("message_agent", { to: "a1 [000001]", message: "Added." })
-		// No reply to anything now, but a1 sent a2 this work: a1's questions stay with a1's user.
-		await a2.run("message_agent", { to: "a1 [000001]", message: "Also updated the docs." })
 		expect(await askQuestions(a1)).toBeUndefined()
+		// Reply token is consumed: an unmatched message is independent new work, not an answer.
+		await a2.run("message_agent", { to: "a1 [000001]", message: "Also update the docs." })
+		expect((await askQuestions(a1))?.reason).toEqual(expect.stringContaining('a request from "a2 [000002]"'))
 	})
 
 	it("takes a user's tag for a new request, even from a session this one wrote to", async () => {
@@ -1164,6 +1388,7 @@ describe("session-messages", () => {
 		const dir = tempDir()
 		const a1 = await startSession(dir, { id: A1, name: "a1" })
 		let answered: Promise<unknown> = Promise.resolve()
+		let replyToken: string | undefined
 		const olderSession = net
 			.createServer((socket) =>
 				socket.once("data", (data) => {
@@ -1172,6 +1397,7 @@ describe("session-messages", () => {
 						const info = { protocol: 2, name: "a2", ref: "000002", cwd: "/work/a2", repository: "/work/a2" }
 						return socket.end(`${JSON.stringify({ ok: true, info: { ...info, state: "idle", startedAt: 0 } })}\n`)
 					}
+					replyToken = request.replyToken
 					// a1 closes this connection once it has read its user's answer.
 					answered = once(socket, "close")
 					socket.write(`${JSON.stringify({ ok: true, held: true })}\n`)
@@ -1186,7 +1412,7 @@ describe("session-messages", () => {
 			await answered
 			const update = net.createConnection(join(dir, "000001.sock"))
 			update.write(
-				`${JSON.stringify({ protocol: 2, type: "message", from: "a2 [000002]", ref: "000002", mode: "default", hops: 1, text: "Added." })}\n`,
+				`${JSON.stringify({ protocol: 2, type: "message", from: "a2 [000002]", ref: "000002", mode: "default", hops: 1, text: "Added.", inReplyTo: replyToken })}\n`,
 			)
 			expect(JSON.parse(String((await once(update, "data"))[0]))).toEqual({ ok: true })
 			update.destroy()

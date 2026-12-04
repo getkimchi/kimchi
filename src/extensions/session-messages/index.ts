@@ -308,7 +308,7 @@ function callParts(call: ForwardedCall): { target: string[]; fields: string[]; p
  */
 function dialogBody(cwd: string, call: ForwardedCall, wholeCallAt: string): string | undefined {
 	const { target, fields, payload } = callParts(call)
-	const facts = [...target, `Folder: ${cwd}`, ...(call.riskScore ? [`Risk: ${call.riskScore}`] : [])]
+	const facts = [...target, `Folder: ${cwd}`, `Risk: ${call.riskScore ?? "unrated"}`]
 	const rest = [...fields, ...(call.subtitle ? [call.subtitle] : []), ...payload]
 	if (rowsIn(facts) + rowsIn(rest) <= DIALOG_ROWS) return [...facts, ...rest].join("\n")
 	const pointer = (hidden: number) =>
@@ -540,24 +540,28 @@ export function createSessionMessagesExtension(
 		let hops = 0
 		/**
 		 * The session whose new request this one works on, until this session's user writes: its agent, or its user
-		 * through it, can answer this session's questions. `askHere` opens the next questionnaire here.
+		 * through it, can answer this session's questions. `askHere` opens the next questionnaire here. `delegation`
+		 * proves that session delegated this work, so approval requests echo it back.
 		 */
-		let requester: { address: string; ref: string; askHere: boolean } | undefined
-		/** Present while held questions wait for an answer; without a timer it waits until something ends it. */
-		let answerWait: { timer?: NodeJS.Timeout } | undefined
+		let requester: { address: string; ref: string; askHere: boolean; delegation?: string } | undefined
+		/**
+		 * Present while held questions are pending or waiting for an answer. The timeout starts only after a
+		 * question-bearing send is acknowledged (`sent: true`).
+		 */
+		let answerWait:
+			| { asking: NonNullable<typeof requester>; ms?: number; sent: boolean; timer?: NodeJS.Timeout }
+			| undefined
 		/** The reply token of the message that carries the held questions: a message answering it ends the wait. */
 		let questionsToken: string | undefined
 		/** Forwarded questions are for this session's user: its next questionnaire asks here, once. */
 		let askHereNext = false
-		/** Sessions this one sent messages to since its user wrote: what they send back is an answer, not new work. */
-		const sentTo = new Set<string>()
 		/**
 		 * Approvals waiting for another session, by the code their verdict names. Each settles once: with the decision,
 		 * with undefined so the prompt shows here, or aborted with the turn or the session.
 		 */
 		const approvals = new Map<
 			string,
-			{ ref: string; human: boolean; what: string; settle(decision?: RoutedApproval): void }
+			{ ref: string; human: boolean; what: string; settle(decision?: RoutedApproval, fromPeer?: boolean): void }
 		>()
 		/** The requester when the current turn started: a call made for earlier work is not that session's to approve. */
 		let turnRequester: typeof requester
@@ -571,7 +575,18 @@ export function createSessionMessagesExtension(
 		/** Of those, the ones the current turn took in; they are done when it ends. */
 		let takenThisTurn = 0
 		/** Open approval dialogs for other sessions' calls, by the asking session's ref and the call's code. */
-		const approvalDialogs = new Map<string, AbortController>()
+		const approvalDialogs = new Map<string, { ref: string; code: string; abort: AbortController }>()
+		/** Proof tokens for peers this session delegated work to (via send or `delegate`), keyed by worker ref. */
+		const delegated = new Map<string, string>()
+		const delegationFor = (ref: string) => {
+			const existing = delegated.get(ref)
+			if (existing) return existing
+			const token = randomUUID()
+			delegated.set(ref, token)
+			return token
+		}
+		/** Incoming agent-approval keys (`<ref> <code>`), so their verdict replies are exempt from the ordinary hop limit. */
+		const incomingApprovals = new Set<string>()
 		/** Removes what permissions sees of this session's requests; set while the session takes part. */
 		let releaseHooks: (() => void) | undefined
 		/** Inboxes waiting to hear once when this session's work ends or it exits. */
@@ -682,6 +697,22 @@ export function createSessionMessagesExtension(
 			questionsToken = undefined
 		}
 
+		/** Arms the wait timer once the question-bearing message has been acknowledged by a peer. */
+		function startAnswerTimer(wait: NonNullable<typeof answerWait>) {
+			wait.sent = true
+			if (wait.timer !== undefined || wait.ms === undefined) return
+			const { asking, ms } = wait
+			wait.timer = setTimeout(() => {
+				endAnswerWait()
+				asking.askHere = true
+				notify(
+					`Your questions about the request from ${asking.address} got no reply within ${minutes(ms)}. If you still need answers, ask your user here: call questionnaire again.`,
+					`No reply within ${minutes(ms)}`,
+					`If the agent still needs answers about the request from ${asking.address}, it asks you here.`,
+				)
+			}, ms).unref()
+		}
+
 		/**
 		 * Holds a questionnaire of another session's request and tells the agent where to send its questions: the user
 		 * may be watching that session and not this one. With "Agent decides" the next call asks here; with "Session
@@ -689,31 +720,19 @@ export function createSessionMessagesExtension(
 		 */
 		function holdQuestionnaire(ctx: ExtensionContext): HeldQuestionnaire | undefined {
 			if (!requester || !holdsNextQuestionnaire(ctx)) {
-				// This questionnaire asks here, so nothing waits for another session's answer any more.
-				askHereNext = false
-				endAnswerWait()
+				// A one-shot local questionnaire for another session's questions leaves any own wait running;
+				// asking here about this session's own request ends the wait.
+				if (askHereNext) askHereNext = false
+				else endAnswerWait()
 				return undefined
 			}
 			const asking = requester
 			const { questions, wait } = requestSettings()
 			if (questions === "agent") asking.askHere = true
-			// New questions: the next message carries them.
+			// New questions: the next message carries them; the timer starts once that send is acknowledged.
 			questionsToken = undefined
 			const ms = waitMs(wait)
-			answerWait ??= {
-				timer:
-					ms === undefined
-						? undefined
-						: setTimeout(() => {
-								endAnswerWait()
-								asking.askHere = true
-								notify(
-									`Your questions about the request from ${asking.address} got no reply within ${minutes(ms)}. If you still need answers, ask your user here: call questionnaire again.`,
-									`No reply within ${minutes(ms)}`,
-									`If the agent still needs answers about the request from ${asking.address}, it asks you here.`,
-								)
-							}, ms).unref(),
-			}
+			answerWait ??= { asking, ms, sent: false }
 			const approvalsHere = permissionMode(ctx) !== "yolo"
 			return { reason: holdReason(JSON.stringify(asking.address), questions, ms, approvalsHere), to: asking.address }
 		}
@@ -756,8 +775,9 @@ export function createSessionMessagesExtension(
 			const settings = requestSettings()
 			const asking = requester
 			const me = describe()
+			const delegation = asking?.delegation
 			const ours = () => requester === asking && asking === turnRequester && !approvalsHere && localInputs === 0
-			if (settings.approvals === "me" || !asking || !ours()) return undefined
+			if (settings.approvals === "me" || !asking || !delegation || !ours()) return undefined
 			if (!me || ctx.mode !== "tui" || readPreference() !== true) return undefined
 			return (async () => {
 				const target = await peerAt(asking.ref)
@@ -773,9 +793,13 @@ export function createSessionMessagesExtension(
 				let code = randomUUID().replaceAll("-", "").slice(0, 12)
 				while (approvals.has(code)) code = randomUUID().replaceAll("-", "").slice(0, 12)
 				const what = callPreview(call)
-				let settle: (decision?: RoutedApproval) => void = () => {}
+				let peerWithdrew = false
+				let settle: (decision?: RoutedApproval, fromPeer?: boolean) => void = () => {}
 				const decided = new Promise<RoutedApproval | undefined>((resolve) => {
-					settle = resolve
+					settle = (decision, fromPeer = false) => {
+						if (fromPeer) peerWithdrew = true
+						resolve(decision)
+					}
 				})
 				approvals.set(code, { ref: asking.ref, human, what, settle })
 				const ms = waitMs(settings.wait)
@@ -786,7 +810,7 @@ export function createSessionMessagesExtension(
 					const words =
 						dialog ?? `${disclosure(address(me), ctx.cwd, call)}\n${approvalInstructions(code, settings.approvals)}`
 					// Too long for a message, or not taken: the prompt shows here.
-					const sent = await send(target, words, ctx, hops, { code, human })
+					const sent = await send(target, words, ctx, hops, { approval: { code, human, delegation } })
 					if (!sent.details.delivered) return undefined
 					ctx.ui.notify(
 						`Asked ${address(target)} to approve ${what}. Write here to decide yourself, or press Esc to stop this call.`,
@@ -794,7 +818,8 @@ export function createSessionMessagesExtension(
 					)
 					const decision = await decided
 					// Only a verdict allows or denies; anything else ended here, so the other session stops asking.
-					if (decision?.kind !== "allow" && decision?.kind !== "deny") withdraw(target, code, me, ctx)
+					if (!peerWithdrew && decision?.kind !== "allow" && decision?.kind !== "deny")
+						withdrawToRef(target.ref, code, me, ctx)
 					return decision
 				} finally {
 					approvals.delete(code)
@@ -804,20 +829,29 @@ export function createSessionMessagesExtension(
 			})()
 		}
 
-		/** Tells the session an approval went to that it no longer needs answering, so an open dialog there closes. */
-		function withdraw(target: SessionInfo, code: string, me: SessionInfo, ctx: ExtensionContext) {
+		/** Tells the peer that an approval no longer needs answering (closes its dialog, or drops its wait back to local). */
+		function withdrawToRef(ref: string, code: string, me: SessionInfo, ctx: ExtensionContext, reason = "") {
 			// `me` as it was when the approval went out: on shutdown this session's own record is already gone.
 			const request: Request = {
 				type: "message",
 				from: address(me),
 				ref: me.ref,
 				mode: permissionMode(ctx),
-				text: "",
+				text: reason,
 				hops,
 				approval: code,
 				withdrawn: true,
 			}
-			void ask(join(dir, `${target.ref}.sock`), request).catch(() => {})
+			void ask(join(dir, `${ref}.sock`), request).catch(() => {})
+		}
+
+		/** Aborts every open incoming approval dialog and tells each origin session to fall back to its own prompt. */
+		function closeApprovalDialogs(ctx: ExtensionContext, reason?: string) {
+			const me = describe()
+			for (const dialog of [...approvalDialogs.values()]) {
+				dialog.abort.abort()
+				if (me) withdrawToRef(dialog.ref, dialog.code, me, ctx, reason)
+			}
 		}
 
 		/**
@@ -858,17 +892,38 @@ export function createSessionMessagesExtension(
 			const giveUp = new AbortController()
 			const timer = ms === undefined ? undefined : setTimeout(() => giveUp.abort(), ms).unref()
 			const key = `${ref} ${code}`
-			approvalDialogs.set(key, giveUp)
+			approvalDialogs.set(key, { ref, code, abort: giveUp })
+			const reportFailure = (why: string) => {
+				ctx.ui.notify(`Could not send your approval decision to ${from}: ${why}`, "warning")
+				const me = describe()
+				if (me) {
+					withdrawToRef(
+						ref,
+						code,
+						me,
+						ctx,
+						`Could not deliver the approval decision from ${address(me)}; decide this call here.`,
+					)
+				}
+			}
 			try {
 				const approved = await sessionPromptQueue(ctx.sessionManager).enqueue(
 					() => ctx.ui.confirm(`Approve a tool call for ${from}?`, text, { signal: giveUp.signal }),
 					giveUp.signal,
 				)
-				const target = giveUp.signal.aborted ? undefined : await peerAt(ref)
-				if (!target) return
-				await send(target, `${approved ? "APPROVE" : "DENY"} ${code}`, ctx, Math.max(1, hops))
-			} catch {
-				// The dialog never showed; the other session shows its own prompt when its wait ends.
+				if (giveUp.signal.aborted) return
+				const target = await peerAt(ref)
+				if (giveUp.signal.aborted) return
+				if (!target) {
+					reportFailure("it is no longer reachable.")
+					return
+				}
+				const sent = await send(target, `${approved ? "APPROVE" : "DENY"} ${code}`, ctx, Math.max(1, hops), {
+					verdict: true,
+				})
+				if (!sent.details.delivered && !giveUp.signal.aborted) reportFailure(sent.content[0].text)
+			} catch (err) {
+				if (!giveUp.signal.aborted) reportFailure(err instanceof Error ? err.message : "the dialog failed.")
 			} finally {
 				clearTimeout(timer)
 				approvalDialogs.delete(key)
@@ -922,13 +977,27 @@ export function createSessionMessagesExtension(
 			const reply = (value: Reply) => writeFrame(socket, value, true)
 			if (request.type === "info") return reply({ ok: true, info: describe(await branchOf(ctx.cwd)) })
 			if (request.type === "message" && request.withdrawn === true) {
-				// The asking session decided without this one: close its dialog here, if one is open. Before the on/off
-				// check, because turning messages off there turns them off here too, and this only closes a dialog.
-				const key = `${request.ref} ${request.approval}`
-				approvalDialogs.get(key)?.abort()
+				// Either end stopped waiting: close an open dialog here, or drop a waiting approval back to this session's
+				// user. Before the on/off check, because turning messages off in one session turns them off in both.
+				if (typeof request.approval === "string" && isRef(request.ref)) {
+					const key = `${request.ref} ${request.approval}`
+					approvalDialogs.get(key)?.abort.abort()
+					incomingApprovals.delete(key)
+					const pending = approvals.get(request.approval)
+					if (pending && pending.ref === request.ref) {
+						if (typeof request.text === "string" && request.text.length > 0)
+							ctx.ui.notify(truncate(request.text, 200), "warning")
+						pending.settle(undefined, true)
+					}
+				}
 				return reply({ ok: true })
 			}
 			if (readPreference() !== true) return reply({ ok: false, error: "it has session messages turned off" })
+			if (request.type === "delegate") {
+				if (!isRef(request.ref) || request.ref === self?.ref) return reply({ ok: false, error: "malformed request" })
+				links.add(request.ref)
+				return reply({ ok: true, delegation: delegationFor(request.ref) })
+			}
 			if (request.type === "watch") {
 				if (ctx.isIdle()) return reply({ ok: true, idle: true })
 				watchers.add(socket)
@@ -946,7 +1015,7 @@ export function createSessionMessagesExtension(
 				(request.approval !== undefined && (typeof request.approval !== "string" || request.approval.length !== 12)) ||
 				!Number.isSafeInteger(request.hops) ||
 				request.hops < 0 ||
-				[request.replyToken, request.inReplyTo].some(
+				[request.replyToken, request.inReplyTo, request.delegation].some(
 					(token) => token !== undefined && (typeof token !== "string" || token.length !== 36),
 				) ||
 				(request.team !== undefined &&
@@ -957,8 +1026,9 @@ export function createSessionMessagesExtension(
 			const byUser = request.hops === 0 && !request.approval && !request.questions
 			const mode = permissionMode(ctx)
 			const grant = request.inReplyTo ? grants.get(request.inReplyTo) : undefined
+			const matchedGrant = !byUser && request.inReplyTo !== undefined && grant?.ref === request.ref ? grant : undefined
 			const authorizedReply =
-				!byUser && grant?.ref === request.ref && grant?.mode === mode && request.mode === mode ? grant : undefined
+				matchedGrant && matchedGrant.mode === mode && request.mode === mode ? matchedGrant : undefined
 			// A current sender checks its own links first; this stops older builds, which send no team.
 			const linked =
 				(request.ref !== undefined && links.has(request.ref)) ||
@@ -967,7 +1037,14 @@ export function createSessionMessagesExtension(
 				return reply({ ok: false, error: "it takes messages only from sessions linked to it by a user's @tag" })
 			const from = authorizedReply?.from ?? request.from
 			// A verdict decides a call and is shown, not steered in; two calls may get the same words within seconds.
-			if (takeVerdict(request, from)) return reply({ ok: true })
+			if (takeVerdict(request, from)) {
+				if (matchedGrant && request.inReplyTo) grants.delete(request.inReplyTo)
+				return reply({ ok: true })
+			}
+			if (request.approval) {
+				if (!request.ref || !request.delegation || delegated.get(request.ref) !== request.delegation)
+					return reply({ ok: false, error: "it approves calls only for sessions it delegated work to" })
+			}
 			const sender = request.ref ?? from
 			const last = lastFrom.get(sender)
 			if (!byUser && last?.text === request.text && Date.now() - last.at < REPEAT_WINDOW_MS) {
@@ -982,26 +1059,36 @@ export function createSessionMessagesExtension(
 			}
 			const deliver = () => {
 				registerTools()
+				if (matchedGrant && request.inReplyTo) grants.delete(request.inReplyTo)
 				// Approvals leave the count alone, so a session can still report back after several of them.
 				if (!request.approval) hops = byUser ? 0 : Math.max(hops, request.hops, (authorizedReply?.hops ?? 0) + 1)
 				if (!byUser) lastFrom.set(sender, { text: request.text, at: Date.now() })
 				for (const ref of request.team ?? []) if (ref !== self?.ref) links.add(ref)
 				if (request.ref) links.add(request.ref)
 				if (request.ref && request.replyToken) replyTokens.set(request.ref, request.replyToken)
-				// A user's tag is always a new request; a reply, or any message from a session this one wrote to, is not.
-				const answers = !byUser && request.ref !== undefined && (grant?.ref === request.ref || sentTo.has(request.ref))
+				if (request.approval && request.ref) {
+					if (incomingApprovals.size >= 256) {
+						const oldest = incomingApprovals.values().next()
+						if (!oldest.done) incomingApprovals.delete(oldest.value)
+					}
+					incomingApprovals.add(`${request.ref} ${request.approval}`)
+				}
+				// Only a matching inReplyTo grant identifies an answer; an unmatched message is new work.
+				const answers = matchedGrant !== undefined
 				const newWork = !request.approval && !request.questions && !answers
 				if (newWork && requester && request.ref !== requester.ref) approvalsHere = true
-				if (request.approval || (request.questions && !answerWait)) {
+				if (request.approval || request.questions) {
 					// Another session's call or questions are for this session's user: its next questionnaire asks here.
 					askHereNext = true
 				} else if (answerWait) {
-					// Held questions wait for the answer to them, or for anything from the session that asked.
+					// Held questions wait for the answer to them, or (once sent) for anything from the session that asked.
 					const answered = questionsToken !== undefined && request.inReplyTo === questionsToken
-					if (answered || (request.ref && request.ref === requester?.ref)) endAnswerWait()
+					if (answered || (answerWait.sent && request.ref && request.ref === requester?.ref)) endAnswerWait()
 				} else if (newWork) {
 					// Its sender can answer this session's questions, unless it takes no replies.
-					requester = request.ref ? { address: from, ref: request.ref, askHere: false } : undefined
+					requester = request.ref
+						? { address: from, ref: request.ref, askHere: false, delegation: request.delegation }
+						: undefined
 				}
 				const hint = request.approval
 					? approvalHint
@@ -1021,8 +1108,7 @@ export function createSessionMessagesExtension(
 					{ deliverAs: "steer", triggerTurn: true },
 				)
 			}
-			if (authorizedReply && request.inReplyTo) {
-				grants.delete(request.inReplyTo)
+			if (authorizedReply) {
 				deliver()
 				return reply({ ok: true })
 			}
@@ -1035,15 +1121,16 @@ export function createSessionMessagesExtension(
 
 		/**
 		 * Writes to another session; 0 hops marks the user's own words. `approval` marks a request to decide one of
-		 * this session's calls, which a verdict naming its code answers.
+		 * this session's calls, which a verdict naming its code answers. `verdict` marks an answer to an approval.
 		 */
 		async function send(
 			target: SessionInfo,
 			words: string,
 			ctx: ExtensionContext,
 			hopCount: number,
-			approval?: { code: string; human: boolean },
+			sendOptions: { approval?: { code: string; human: boolean; delegation: string }; verdict?: boolean } = {},
 		) {
+			const { approval, verdict } = sendOptions
 			const to = address(target)
 			if (!links.has(target.ref))
 				return text(
@@ -1056,7 +1143,7 @@ export function createSessionMessagesExtension(
 					delivered: false,
 				})
 			const limit = readHopLimit(options.preferenceFile)
-			if (limit !== "off" && hopCount > limit) {
+			if (!approval && !verdict && limit !== "off" && hopCount > limit) {
 				return text(
 					`Not sent: ${limit} messages have passed between sessions since a user last wrote. Ask your user before sending more.`,
 					{ to, delivered: false },
@@ -1066,9 +1153,13 @@ export function createSessionMessagesExtension(
 			const mode = permissionMode(ctx)
 			const replyToken = me ? randomUUID() : undefined
 			// The first send after the hold carries the questions; claiming it before any await leaves concurrent sends unmarked.
-			const carriesQuestions = !approval && answerWait !== undefined && questionsToken === undefined
+			const carriesQuestions = !approval && !verdict && answerWait !== undefined && questionsToken === undefined
+			const waitFor = carriesQuestions ? answerWait : undefined
 			if (carriesQuestions) questionsToken = replyToken
 			const inReplyTo = hopCount > 0 ? replyTokens.get(target.ref) : undefined
+			const isDelegation = !approval && !carriesQuestions && !verdict && inReplyTo === undefined
+			const hadDelegation = delegated.has(target.ref)
+			const delegation = approval ? approval.delegation : isDelegation ? delegationFor(target.ref) : undefined
 			if (replyToken) {
 				// Only outstanding sends can authorize a reply. Bound memory even for peers that never answer.
 				if (grants.size >= 256) {
@@ -1087,24 +1178,28 @@ export function createSessionMessagesExtension(
 				hops: hopCount,
 				replyToken,
 				inReplyTo,
+				delegation,
 				questions: carriesQuestions || undefined,
 				approval: approval?.code,
 				human: approval?.human || undefined,
 				team: team && [target.ref, ...team.filter((ref) => ref !== target.ref).slice(1 - MAX_TEAM)],
 			}
+			const rollback = () => {
+				if (replyToken) grants.delete(replyToken)
+				if (isDelegation && !hadDelegation && delegated.get(target.ref) === delegation) delegated.delete(target.ref)
+				// The questions never arrived, so the agent's next message carries them.
+				if (carriesQuestions && questionsToken === replyToken) questionsToken = undefined
+			}
 			const reply = await ask(join(dir, `${target.ref}.sock`), request, {
 				sockets: outgoing,
 				complete: (outcome) => {
-					if (outcome !== "approved" && replyToken) grants.delete(replyToken)
-					// Approved by an older session's user, the message arrived: what that session sends back is no new work.
-					if (outcome === "approved") sentTo.add(target.ref)
+					if (outcome !== "approved") rollback()
+					else if (waitFor && answerWait === waitFor && questionsToken === replyToken) startAnswerTimer(waitFor)
 					showNotice(to, outcome, words)
 				},
 			}).catch((err: Error): Reply => ({ ok: false, error: err.message }))
 			if (!reply.ok) {
-				if (replyToken) grants.delete(replyToken)
-				// The questions never arrived, so the agent's next message carries them.
-				if (carriesQuestions && questionsToken === replyToken) questionsToken = undefined
+				rollback()
 				return text(`Not delivered to ${to}: ${reply.error}.`, { to, delivered: false })
 			}
 			if (inReplyTo && replyTokens.get(target.ref) === inReplyTo) replyTokens.delete(target.ref)
@@ -1115,7 +1210,7 @@ export function createSessionMessagesExtension(
 					{ to, delivered: false, held: true },
 				)
 
-			sentTo.add(target.ref)
+			if (waitFor && answerWait === waitFor && questionsToken === replyToken) startAnswerTimer(waitFor)
 			const when =
 				target.state === "idle"
 					? "it was idle, so it starts a turn now"
@@ -1297,7 +1392,6 @@ export function createSessionMessagesExtension(
 			requester = undefined
 			askHereNext = false
 			approvalsHere = false
-			sentTo.clear()
 			// The user is here: calls waiting for another session ask them instead.
 			settleApprovals()
 			if (!takesPart(ctx.mode) || tagWords(event.text).length === 0 || readPreference() === false) return undefined
@@ -1346,13 +1440,17 @@ export function createSessionMessagesExtension(
 			finishWatches()
 			// Nothing the user wrote can still be waiting, even input another extension handled before it got here.
 			localInputs = 0
+			// Questions held in this run were never sent before the run settled; drop the pending unsent state.
+			if (answerWait && !answerWait.sent) endAnswerWait()
 		})
 
-		pi.on("session_shutdown", () => {
+		pi.on("session_shutdown", (_event, ctx) => {
 			releaseHooks?.()
 			releaseHooks = undefined
 			// The session is going away, so its waiting calls are cancelled rather than asked about.
 			settleApprovals({ kind: "aborted" })
+			const me = describe()
+			closeApprovalDialogs(ctx, me ? `${address(me)} closed; decide this call here.` : undefined)
 			server?.close()
 			self = undefined
 			server = undefined
@@ -1366,6 +1464,8 @@ export function createSessionMessagesExtension(
 			grants.clear()
 			links.clear()
 			teams.clear()
+			delegated.clear()
+			incomingApprovals.clear()
 			replyTokens.clear()
 			lastFrom.clear()
 			hops = 0
@@ -1376,9 +1476,7 @@ export function createSessionMessagesExtension(
 			localInputs = 0
 			takenThisTurn = 0
 			questionnaireRoutes.clear()
-			sentTo.clear()
 			handOverTo = undefined
-			for (const dialog of approvalDialogs.values()) dialog.abort()
 		})
 
 		pi.registerCommand("session-messages", {
@@ -1464,6 +1562,9 @@ export function createSessionMessagesExtension(
 			if (preference !== true) {
 				endAnswerWait()
 				settleApprovals()
+				const me = describe()
+				closeApprovalDialogs(ctx, me ? `${address(me)} turned session messages off; decide this call here.` : undefined)
+				incomingApprovals.clear()
 			}
 			if (preference === true && takesPart(ctx.mode)) registerTools()
 			return preference
@@ -1549,7 +1650,12 @@ export function createSessionMessagesExtension(
 					if (readPreference() !== true) return text(DISABLED_NOTICE)
 					const target = resolveTarget(await listPeers(dir, self?.ref), params.to)
 					if (typeof target === "string") return text(target)
-					return send(target, params.message, ctx, hops + 1)
+					const { verdict, code } = readVerdict(params.message)
+					const verdictKey = verdict ? `${target.ref} ${code}` : undefined
+					const isVerdict = verdictKey !== undefined && incomingApprovals.has(verdictKey)
+					const result = await send(target, params.message, ctx, hops + 1, { verdict: isVerdict })
+					if (isVerdict && result.details.delivered) incomingApprovals.delete(verdictKey)
+					return result
 				},
 			})
 

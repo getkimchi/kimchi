@@ -109,18 +109,17 @@ describe("questionnaire held for another session", () => {
 			routeApproval: () => undefined,
 		})
 		const custom = vi.fn()
+		const ctx = createContext({
+			sessionManager: { getSessionId: () => "held-session" },
+			ui: { custom },
+		})
 		try {
 			const result = await tool.execute(
 				"call-1",
 				{ questions: [{ id: "ship", prompt: "Ship it?" }] },
 				undefined,
 				undefined,
-				{
-					hasUI: true,
-					ui: { custom },
-					sessionManager: { getSessionId: () => "held-session" },
-					mode: "tui",
-				},
+				ctx,
 			)
 			expect(result).toEqual({
 				content: [{ type: "text", text: "Held, not failed: send these to shop." }],

@@ -38,16 +38,21 @@ async function inboxIn(dir: string): Promise<string> {
 	}
 }
 
-/** One message from another session's agent, as it reaches the inbox; resolves with the receipt. */
-async function send(path: string, frame: Omit<Extract<Request, { type: "message" }>, "type" | "mode" | "hops">) {
+/** One frame sent to an inbox; resolves with its receipt. */
+async function request(path: string, frame: Record<string, unknown>) {
 	const socket = createConnection(path)
 	try {
 		const receipt = once(socket, "data")
-		socket.write(`${JSON.stringify({ protocol: 2, type: "message", mode: "default", hops: 1, ...frame })}\n`)
+		socket.write(`${JSON.stringify({ protocol: 2, ...frame })}\n`)
 		return JSON.parse(String((await receipt)[0]).split("\n")[0])
 	} finally {
 		socket.destroy()
 	}
+}
+
+/** One message from another session's agent, as it reaches the inbox; resolves with the receipt. */
+function send(path: string, frame: Omit<Extract<Request, { type: "message" }>, "type" | "mode" | "hops">) {
+	return request(path, { type: "message", mode: "default", hops: 1, ...frame })
 }
 
 test("takes peer messages without a dialog while a questionnaire is open, in arrival order", async ({ terminal }) => {
@@ -255,6 +260,8 @@ test.describe("approval dialog at 80x24", () => {
 						...Array.from({ length: 8 }, (_, line) => `shipping rate ${line + 1}`),
 						"The whole call, with 192 more lines, is in /home/someone/.kimchi/sessions/shop/session.jsonl.",
 					].join("\n")
+					const registered = await request(join(home.dir, inbox), { type: "delegate", ref: "0000bb" })
+					expect(registered).toEqual({ ok: true, delegation: expect.any(String) })
 					expect(
 						await send(join(home.dir, inbox), {
 							from: "shop [0000bb]",
@@ -262,6 +269,7 @@ test.describe("approval dialog at 80x24", () => {
 							text: body,
 							approval: "0123456789ab",
 							human: true,
+							delegation: registered.delegation,
 							team: [basename(inbox, ".sock")],
 						}),
 					).toEqual({ ok: true })

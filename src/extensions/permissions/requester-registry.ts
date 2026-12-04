@@ -49,22 +49,35 @@ export interface RequesterHooks {
 	): Promise<RoutedApproval | undefined> | undefined
 }
 
-/** Keyed by session ID like the permission mode these hooks protect. */
-const registered = new Map<string, RequesterHooks>()
+/** Keyed by session ID like the permission mode these hooks protect; registrations stack across reattaches. */
+const registered = new Map<string, RequesterHooks[]>()
 
-/** Returns the removal; removing a replaced registration leaves its successor in place. */
+function latest(sessionId: string): RequesterHooks | undefined {
+	const values = registered.get(sessionId)
+	return values?.[values.length - 1]
+}
+
+/** Returns the removal; registrations stack for session reattach so removing one leaves live siblings in place. */
 export function registerRequesterHooks(sessionId: string, hooks: RequesterHooks): () => void {
-	registered.set(sessionId, hooks)
+	const values = registered.get(sessionId) ?? []
+	values.push(hooks)
+	registered.set(sessionId, values)
+	let cleaned = false
 	return () => {
-		if (registered.get(sessionId) === hooks) registered.delete(sessionId)
+		if (cleaned) return
+		cleaned = true
+		const index = values.lastIndexOf(hooks)
+		if (index === -1) return
+		values.splice(index, 1)
+		if (values.length === 0) registered.delete(sessionId)
 	}
 }
 
 export const routeQuestionnaire = (ctx: ExtensionContext, toolCallId: string): QuestionnaireRoute | undefined =>
-	registered.get(ctx.sessionManager.getSessionId())?.routeQuestionnaire(ctx, toolCallId)
+	latest(ctx.sessionManager.getSessionId())?.routeQuestionnaire(ctx, toolCallId)
 
 export const takeQuestionnaireRoute = (ctx: ExtensionContext, toolCallId: string): QuestionnaireRoute | undefined =>
-	registered.get(ctx.sessionManager.getSessionId())?.takeQuestionnaireRoute(toolCallId)
+	latest(ctx.sessionManager.getSessionId())?.takeQuestionnaireRoute(toolCallId)
 
 export const routeApproval = (ctx: ExtensionContext, call: ForwardedCall, signal: AbortSignal) =>
-	registered.get(ctx.sessionManager.getSessionId())?.routeApproval(ctx, call, signal)
+	latest(ctx.sessionManager.getSessionId())?.routeApproval(ctx, call, signal)
