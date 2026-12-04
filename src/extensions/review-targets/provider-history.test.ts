@@ -194,6 +194,64 @@ describe("provider review history", () => {
 		).toBe(true)
 	})
 
+	it("preserves GitLab author roles and provider resolved/outdated fields", async () => {
+		vi.mocked(requestJSON).mockResolvedValue(graphqlResponse({ author: { username: "mr-author" } }))
+		vi.mocked(pages).mockResolvedValue([
+			{
+				id: "current-deleted-line",
+				notes: [
+					{
+						id: 1,
+						type: "DiffNote",
+						body: "Author explanation",
+						created_at: "2026-01-01T00:00:00.000Z",
+						resolved: false,
+						outdated: false,
+						author: { username: "mr-author", bot: false },
+						position: { old_path: "src/a.ts", new_path: "src/a.ts", old_line: 6, new_line: null },
+					},
+				],
+			},
+			{
+				id: "provider-outdated",
+				notes: [
+					{
+						id: 2,
+						type: "DiffNote",
+						body: "Reviewer finding",
+						created_at: "2026-01-02T00:00:00.000Z",
+						resolved: true,
+						outdated: true,
+						author: { username: "reviewer", bot: false },
+						position: { new_path: "src/a.ts", old_line: 8, new_line: 9 },
+					},
+				],
+			},
+		])
+		const result = await collectProviderHistory(gitlab)
+		const threads = JSON.parse(result.contents).threads
+		expect(threads).toEqual([
+			expect.objectContaining({
+				thread_id: "provider-outdated",
+				resolved: true,
+				outdated: true,
+				comments: [expect.objectContaining({ author: "reviewer", role: "reviewer" })],
+			}),
+			expect.objectContaining({
+				thread_id: "current-deleted-line",
+				resolved: false,
+				outdated: false,
+				comments: [expect.objectContaining({ author: "mr-author", role: "author" })],
+			}),
+		])
+		expect(requestJSON).toHaveBeenCalledWith(
+			expect.objectContaining({ provider: "gitlab" }),
+			expect.objectContaining({ pathname: "/api/v4/projects/group%2Frepository/merge_requests/7" }),
+			expect.any(AbortSignal),
+			expect.any(Number),
+		)
+	})
+
 	it("drops oldest threads to enforce the 1 MiB document bound", async () => {
 		const bodies = Array.from({ length: 50 }, () => "x".repeat(REVIEW_HISTORY_COMMENT_BYTES))
 		vi.mocked(requestJSON).mockResolvedValue(

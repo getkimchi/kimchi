@@ -1,5 +1,6 @@
 import { open, rm } from "node:fs/promises"
 import { basename, join, resolve } from "node:path"
+import { utf8Prefix } from "../../shared/utf8-prefix.js"
 import type { BranchPullRequest } from "../pull-request-status/branch-status.js"
 import { lookupBranchPullRequest } from "../pull-request-status/branch-status.js"
 import { writeReviewContextFile } from "./context-files.js"
@@ -54,18 +55,6 @@ export function sanitizeReviewContextText(value: string): string {
 	return value.replace(CONTEXT_ANSI_CSI, "").replace(CONTEXT_ANSI_OSC, "").replace(CONTEXT_TERMINAL_CONTROLS, "")
 }
 
-export function utf8ContextPrefix(value: string, byteLimit: number): string {
-	let bytes = 0
-	let end = 0
-	for (const character of value) {
-		const size = Buffer.byteLength(character, "utf8")
-		if (bytes + size > byteLimit) break
-		bytes += size
-		end += character.length
-	}
-	return value.slice(0, end)
-}
-
 export function truncateReviewContext(value: string, byteLimit: number): { text: string; truncated: boolean } {
 	if (Buffer.byteLength(value, "utf8") <= byteLimit) return { text: value, truncated: false }
 	const suffix = `${REVIEW_CONTEXT_TRUNCATION_MARKER}\n`
@@ -73,8 +62,8 @@ export function truncateReviewContext(value: string, byteLimit: number): { text:
 	return {
 		text:
 			Buffer.byteLength(suffix) > byteLimit
-				? utf8ContextPrefix(value, Math.max(0, byteLimit))
-				: `${utf8ContextPrefix(value, contentBytes)}${suffix}`,
+				? utf8Prefix(value, Math.max(0, byteLimit))
+				: `${utf8Prefix(value, contentBytes)}${suffix}`,
 		truncated: true,
 	}
 }
@@ -100,7 +89,7 @@ interface IntentSection {
 }
 
 async function readIntentSection(sourceDir: string, path: string): Promise<IntentSection> {
-	const heading = utf8ContextPrefix(sanitizeReviewDisplayText(basename(path)), 200)
+	const heading = utf8Prefix(sanitizeReviewDisplayText(basename(path)), 200)
 	if (!heading) throw new Error(`Review context file ${path} has no usable basename.`)
 	const handle = await open(resolve(sourceDir, path), "r")
 	try {
@@ -127,7 +116,7 @@ async function readIntentSection(sourceDir: string, path: string): Promise<Inten
 		return {
 			heading,
 			contents: clipped
-				? `${utf8ContextPrefix(sanitized, REVIEW_CONTEXT_FILE_BYTES - Buffer.byteLength(marker))}${marker}`
+				? `${utf8Prefix(sanitized, REVIEW_CONTEXT_FILE_BYTES - Buffer.byteLength(marker))}${marker}`
 				: sanitized,
 		}
 	} finally {
@@ -147,42 +136,41 @@ function combineIntentSections(sections: IntentSection[]): string {
 	let remaining = Math.max(0, REVIEW_INTENT_CONTEXT_BYTES - fixedBytes)
 	const clipped = sections.map((section, index) => {
 		const allowance = Math.floor(remaining / (sections.length - index))
-		const contents = utf8ContextPrefix(section.contents, allowance)
+		const contents = utf8Prefix(section.contents, allowance)
 		remaining -= Buffer.byteLength(contents)
 		return `## ${section.heading}\n\n${contents}\n`
 	})
 	return `${prefix}${clipped.join("")}${marker}`
 }
 
-/** Write ordered user-selected intent files; their absolute source paths never enter the artifact. */
-export async function writeLocalIntentContext(
-	contextDir: string,
-	sourceDir: string,
-	paths: readonly string[],
-): Promise<{ written: boolean; truncated: boolean }> {
+export type LocalIntentContext =
+	| { written: false; truncated: false }
+	| { written: true; truncated: boolean; contents: string }
+
+/** Read ordered user-selected intent files before local resolution resets its context directory. */
+export async function readLocalIntentContext(sourceDir: string, paths: readonly string[]): Promise<LocalIntentContext> {
 	if (paths.length === 0) return { written: false, truncated: false }
 	if (paths.length > REVIEW_CONTEXT_FILE_COUNT) {
 		throw new Error(`At most ${REVIEW_CONTEXT_FILE_COUNT} review context files are accepted.`)
 	}
 	const sections: IntentSection[] = []
 	for (const path of paths) sections.push(await readIntentSection(sourceDir, path))
-	const combined = combineIntentSections(sections)
-	await writeReviewContextFile(contextDir, "intent.md", combined)
+	const contents = combineIntentSections(sections)
 	return {
 		written: true,
+		contents,
 		truncated:
-			combined.includes(REVIEW_CONTEXT_TRUNCATION_MARKER) ||
+			contents.includes(REVIEW_CONTEXT_TRUNCATION_MARKER) ||
 			sections.some((section) => section.contents.includes(REVIEW_CONTEXT_TRUNCATION_MARKER)),
 	}
 }
 
 export async function materializeLocalIntentContext(
-	scope: ResolvedReviewScope,
-	sourceDir: string,
-	paths: readonly string[] = [],
+	scope: Pick<ResolvedReviewScope, "contextDir" | "changeContext">,
+	result: LocalIntentContext,
 ): Promise<void> {
-	const result = await writeLocalIntentContext(scope.contextDir, sourceDir, paths)
 	if (!result.written) return
+	await writeReviewContextFile(scope.contextDir, "intent.md", result.contents)
 	const context = scope.changeContext ?? emptyChangeContext("local")
 	context.sources = context.sources.filter((source) => source !== "none")
 	if (!context.sources.includes("context-files")) context.sources.push("context-files")
@@ -249,10 +237,10 @@ export async function discoverBranchReview(
 		})
 	} catch (error) {
 		if (signal?.aborted) throw error
-		return { note: "Branch PR discovery failed; no PR/MR context was used." }
+		return {}
 	}
 	const pull = result?.pullRequest
-	if (pull?.state !== "open") return { note: "Branch PR discovery found no unique open PR/MR." }
+	if (pull?.state !== "open") return {}
 	if (pull.headSha.toLowerCase() !== tipSha.toLowerCase()) {
 		return { note: "Branch PR discovery ignored a PR/MR whose head no longer equals the pinned tip." }
 	}
@@ -270,7 +258,7 @@ export async function discoverBranchReview(
 	return { match: { request: parsed, metadata } }
 }
 
-export function noteChangeContext(scope: ResolvedReviewScope, note: string): void {
+export function noteChangeContext(scope: Pick<ResolvedReviewScope, "changeContext">, note: string): void {
 	const context = scope.changeContext ?? emptyChangeContext("local")
 	context.note = context.note ? `${context.note} ${note}` : note
 	scope.changeContext = context

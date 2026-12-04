@@ -6,6 +6,7 @@ import type { TUI } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { createCommandContext, sendTerminalInput } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { reviewSummaryFixture } from "../__mocks__/review-summary.js"
 import { testTheme } from "../__mocks__/theme.js"
 import { withPrintGate } from "../print-mode.js"
 import { resolveReviewPanel } from "../review-panel/lenses.js"
@@ -153,6 +154,7 @@ describe("review command widget lifecycle", () => {
 				progress: { coverage: { status: "complete", unfinished_lenses: [] } },
 				findings: [],
 				summaryPath: "/private/review/summary/final.json",
+				summary: reviewSummaryFixture(),
 			}
 		}) as unknown as ReviewCommandDependencies["runPanel"]
 		const deps = dependencies(runPanel, ctx.cwd)
@@ -256,6 +258,7 @@ describe("review command widget lifecycle", () => {
 				progress: { coverage: { status: "complete", unfinished_lenses: [] } },
 				findings: [],
 				summaryPath: "/private/review/summary/final.json",
+				summary: reviewSummaryFixture(),
 			} as unknown as Awaited<ReturnType<ReviewCommandDependencies["runPanel"]>>
 			options.onOrchestrationProgress?.({ phase: "finalizing", followUps: [], fallback: false })
 			options.onResultReady?.(result)
@@ -283,6 +286,7 @@ describe("review command widget lifecycle", () => {
 			progress: { coverage: { status: "complete", unfinished_lenses: [] } },
 			findings: [],
 			summaryPath: "/private/review/summary/final.json",
+			summary: reviewSummaryFixture(),
 		})) as unknown as ReviewCommandDependencies["runPanel"]
 		const deps = dependencies(runPanel)
 		deps.resolveTarget = vi.fn(async () => resolved)
@@ -312,6 +316,7 @@ describe("review command widget lifecycle", () => {
 			progress: { coverage: { status: "complete", unfinished_lenses: [] } },
 			findings: [],
 			summaryPath: "/private/review/summary/final.json",
+			summary: reviewSummaryFixture(),
 		})) as unknown as ReviewCommandDependencies["runPanel"]
 		const deps = dependencies(runPanel)
 		deps.resolveTarget = vi.fn(async () => resolved)
@@ -418,18 +423,16 @@ describe("review command widget lifecycle", () => {
 		expect(deps.runPanel).toHaveBeenCalledOnce()
 	})
 
-	it("cleans up the target without starting a panel when a context file cannot be read", async () => {
+	it("stops before target resolution when a context file cannot be read", async () => {
 		const ctx = context()
 		const { api } = createExtensionApi()
-		const resolved = target(ctx.cwd)
-		resolved.scope.contextDir = ctx.cwd
 		const deps = dependencies(vi.fn())
-		deps.resolveTarget = vi.fn(async () => resolved)
+		deps.resolveTarget = vi.fn()
 
 		await runReviewCommand("working-tree --context missing.md", ctx, api, { dependencies: deps })
 
+		expect(deps.resolveTarget).not.toHaveBeenCalled()
 		expect(deps.runPanel).not.toHaveBeenCalled()
-		expect(resolved.cleanup).toHaveBeenCalledOnce()
 	})
 
 	it("reports command errors even when no UI notification channel exists", async () => {

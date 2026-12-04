@@ -4,6 +4,7 @@ import { initTheme } from "@earendil-works/pi-coding-agent"
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui"
 import { beforeAll, describe, expect, it } from "vitest"
 import { messageRenderOptions } from "../__mocks__/keybinding-hints.js"
+import { reviewSummaryFixture } from "../__mocks__/review-summary.js"
 import { testTheme } from "../__mocks__/theme.js"
 import { resolveReviewPanel } from "../review-panel/lenses.js"
 import { createInitialPanelState } from "../review-panel/state.js"
@@ -694,6 +695,7 @@ describe("review Markdown structure", () => {
 			},
 			findings: [],
 			summaryPath: "/fixture/output/summary/final.json",
+			summary: reviewSummaryFixture(),
 		})
 		expect(result.reviewed).toBe("Examined the cached parser review and its focused checks.")
 		expect(result.suiteOutcome).toEqual(suiteOutcome)
