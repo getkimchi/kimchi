@@ -308,6 +308,7 @@ export const TEST_SUITE_ENV_VARS: string[] = [
 	// fixture name used by the e2e-seam helper's own unit test
 	"KIMCHI_E2E_TEST_SEAM",
 	// consumed by dependencies, referenced only from our tests
+	"PI_CODEMODE_MAX_WORKERS",
 	"PI_MCP_ADAPTER_TEST_AUTH_STORE",
 	"PI_OFFLINE",
 	// oauth-rotation e2e unit-suite debug toggles (tests keep the events log /
