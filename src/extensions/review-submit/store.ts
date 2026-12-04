@@ -35,6 +35,12 @@ export const FINDING_DRAFT_TARGETS: Partial<Record<keyof typeof FINDING_TEXT_LIM
 	explanation: 1600,
 	suggestion: 400,
 }
+export const SUMMARY_TRIAGE_LIMITS = {
+	items: 20,
+	titleCodePoints: 80,
+	pathCodePoints: 512,
+	textCodePoints: 500,
+} as const
 
 const COMMENTABLE_LINES_SCHEMA_VERSION = "commentable-lines/v1"
 const COMMENTS_SCHEMA_VERSION = "review-comments/v1"
@@ -51,6 +57,8 @@ const FINDING_FIELDS = [
 	"suggestion",
 	"priority",
 	"type",
+	"origin",
+	"deferred",
 	"derived_from",
 ]
 const FINDING_RECORD_FIELDS = ["schema_version", "id", "writer", "seq", "created_at", ...FINDING_FIELDS]
@@ -63,6 +71,9 @@ const SUMMARY_FIELDS = [
 	"reviewed",
 	"checks",
 	"relevant_tests_failed",
+	"pre_existing",
+	"outside_scope",
+	"edge_cases",
 	"completion",
 ]
 const COVERAGE_FIELDS = [
@@ -86,6 +97,7 @@ const EVIDENCE_KINDS = new Set(["code_reference", "existing_test", "new_test", "
 
 export type ReviewFindingPriority = (typeof REVIEW_FINDING_PRIORITIES)[number]
 export type ReviewFindingType = (typeof REVIEW_FINDING_TYPES)[number]
+export type ReviewFindingOrigin = "introduced" | "pre_existing" | "unknown"
 export interface FindingInput {
 	path: string
 	line: number
@@ -95,6 +107,8 @@ export interface FindingInput {
 	suggestion: string
 	priority: ReviewFindingPriority
 	type: ReviewFindingType
+	origin?: ReviewFindingOrigin
+	deferred?: true
 	derived_from?: string[]
 }
 
@@ -140,6 +154,13 @@ export interface ReviewSummaryCompletion {
 	time_limit_reached: boolean
 }
 
+export interface ReviewSummaryFinding {
+	title: string
+	path: string
+	line: number
+	note: string
+}
+
 export interface SummaryInput {
 	body: string
 	score?: number
@@ -149,6 +170,9 @@ export interface SummaryInput {
 	reviewed?: string
 	checks?: ReviewSummaryChecks
 	relevant_tests_failed?: boolean
+	pre_existing?: ReviewSummaryFinding[]
+	outside_scope?: ReviewSummaryFinding[]
+	edge_cases?: string[]
 	completion?: ReviewSummaryCompletion
 }
 
@@ -164,6 +188,9 @@ export interface ReviewSummaryRecord {
 	reviewed?: string
 	checks?: ReviewSummaryChecks
 	relevant_tests_failed?: boolean
+	pre_existing?: ReviewSummaryFinding[]
+	outside_scope?: ReviewSummaryFinding[]
+	edge_cases?: string[]
 	completion?: ReviewSummaryCompletion
 }
 
@@ -285,6 +312,100 @@ function validateInteger(value: unknown, field: string, minimum: number, maximum
 		return invalidField(field, `${field} must be an integer ${range}.`)
 	}
 	return undefined
+}
+
+function normalizeSummaryTriageText(value: unknown, field: string, maximum: number): string | SubmitResult {
+	if (typeof value !== "string") {
+		return invalidField(field, `${field} must be a string of 1 to ${maximum} Unicode code points after trimming.`)
+	}
+	if (/[\p{Cc}\u2028\u2029]/u.test(value)) {
+		return invalidField(field, `${field} must be single-line text without control or line-separator characters.`)
+	}
+	const normalized = value.trim()
+	const length = [...normalized].length
+	if (length < 1 || length > maximum) {
+		return invalidField(
+			field,
+			`${field} must contain 1 to ${maximum} Unicode code points after trimming; actual length is ${length}.`,
+			maximum,
+		)
+	}
+	return normalized
+}
+
+function validateSummaryTriage(input: SummaryInput): {
+	values: Pick<SummaryInput, "pre_existing" | "outside_scope" | "edge_cases">
+	error?: SubmitResult
+} {
+	const values: Pick<SummaryInput, "pre_existing" | "outside_scope" | "edge_cases"> = {}
+	for (const field of ["pre_existing", "outside_scope"] as const) {
+		const items = input[field]
+		if (items === undefined) continue
+		if (!Array.isArray(items) || items.length > SUMMARY_TRIAGE_LIMITS.items) {
+			return {
+				values,
+				error: invalidField(
+					field,
+					`${field} accepts at most ${SUMMARY_TRIAGE_LIMITS.items} items.`,
+					SUMMARY_TRIAGE_LIMITS.items,
+				),
+			}
+		}
+		const normalizedItems: ReviewSummaryFinding[] = []
+		for (const [index, item] of items.entries()) {
+			if (!item || typeof item !== "object" || Array.isArray(item)) {
+				return { values, error: invalidField(`${field}[${index}]`, `${field}[${index}] must be an object.`) }
+			}
+			const unknown = validateFields(item as unknown as Record<string, unknown>, ["title", "path", "line", "note"])
+			if (unknown) return { values, error: unknown }
+			const title = normalizeSummaryTriageText(
+				item.title,
+				`${field}[${index}].title`,
+				SUMMARY_TRIAGE_LIMITS.titleCodePoints,
+			)
+			if (typeof title !== "string") return { values, error: title }
+			const path = normalizeSummaryTriageText(
+				item.path,
+				`${field}[${index}].path`,
+				SUMMARY_TRIAGE_LIMITS.pathCodePoints,
+			)
+			if (typeof path !== "string") return { values, error: path }
+			const note = normalizeSummaryTriageText(
+				item.note,
+				`${field}[${index}].note`,
+				SUMMARY_TRIAGE_LIMITS.textCodePoints,
+			)
+			if (typeof note !== "string") return { values, error: note }
+			const lineError = validateInteger(item.line, `${field}[${index}].line`, 1, MAX_CONSUMER_INT32)
+			if (lineError) return { values, error: lineError }
+			normalizedItems.push({ title, path, line: item.line, note })
+		}
+		if (normalizedItems.length > 0) values[field] = normalizedItems
+	}
+	if (input.edge_cases !== undefined) {
+		if (!Array.isArray(input.edge_cases) || input.edge_cases.length > SUMMARY_TRIAGE_LIMITS.items) {
+			return {
+				values,
+				error: invalidField(
+					"edge_cases",
+					`edge_cases accepts at most ${SUMMARY_TRIAGE_LIMITS.items} items.`,
+					SUMMARY_TRIAGE_LIMITS.items,
+				),
+			}
+		}
+		const edgeCases: string[] = []
+		for (const [index, edgeCase] of input.edge_cases.entries()) {
+			const normalized = normalizeSummaryTriageText(
+				edgeCase,
+				`edge_cases[${index}]`,
+				SUMMARY_TRIAGE_LIMITS.textCodePoints,
+			)
+			if (typeof normalized !== "string") return { values, error: normalized }
+			edgeCases.push(normalized)
+		}
+		if (edgeCases.length > 0) values.edge_cases = edgeCases
+	}
+	return { values }
 }
 
 function validateFindingText(value: unknown, field: keyof typeof FINDING_TEXT_LIMITS): SubmitResult | undefined {
@@ -744,6 +865,15 @@ function validateFindingValues(input: FindingInput): SubmitResult | undefined {
 	if (!FINDING_TYPES.has(input.type)) {
 		return invalidField("type", `type must be one of ${REVIEW_FINDING_TYPES.join(", ")}.`)
 	}
+	if (input.origin !== undefined && !["introduced", "pre_existing", "unknown"].includes(input.origin)) {
+		return invalidField("origin", "origin must be introduced, pre_existing, or unknown.")
+	}
+	if (input.deferred !== undefined && input.deferred !== true) {
+		return invalidField("deferred", "deferred must be true when present; omit it otherwise.")
+	}
+	if (input.origin === "pre_existing" && input.deferred === true) {
+		return invalidField("deferred", "pre_existing findings cannot also be deferred.")
+	}
 	if (input.derived_from !== undefined) {
 		if (!Array.isArray(input.derived_from) || input.derived_from.length > MAX_DERIVED_FROM_IDS) {
 			return invalidField(
@@ -860,6 +990,8 @@ export async function submitFinding(input: FindingInput, context: ReviewSubmitCo
 				suggestion: normalized.suggestion,
 				priority: normalized.priority,
 				type: normalized.type,
+				...(normalized.origin === undefined ? {} : { origin: normalized.origin }),
+				...(normalized.deferred === true ? { deferred: true } : {}),
 				...(normalized.derived_from === undefined ? {} : { derived_from: normalized.derived_from }),
 			}
 		},
@@ -876,6 +1008,8 @@ export async function submitSummary(input: SummaryInput, context: ReviewSubmitCo
 	if (bodyError) return bodyError
 	const coverageError = validateCoverage(input.coverage)
 	if (coverageError) return coverageError
+	const triage = validateSummaryTriage(input)
+	if (triage.error) return triage.error
 	if (input.reviewed !== undefined) {
 		const error = validateString(input.reviewed, "reviewed", 350)
 		if (error) return error
@@ -891,7 +1025,7 @@ export async function submitSummary(input: SummaryInput, context: ReviewSubmitCo
 			return invalidField("checks.status", "checks.status must be ran, partial, not_run, or static.")
 		}
 		if (input.checks.reason !== undefined) {
-			const error = validateString(input.checks.reason, "checks.reason", 4000)
+			const error = validateString(input.checks.reason, "checks.reason", 300)
 			if (error) return error
 		}
 	}
@@ -969,6 +1103,9 @@ export async function submitSummary(input: SummaryInput, context: ReviewSubmitCo
 			...(input.reviewed === undefined ? {} : { reviewed: input.reviewed }),
 			...(input.checks === undefined ? {} : { checks: input.checks }),
 			...(input.relevant_tests_failed === undefined ? {} : { relevant_tests_failed: input.relevant_tests_failed }),
+			...(triage.values.pre_existing === undefined ? {} : { pre_existing: triage.values.pre_existing }),
+			...(triage.values.outside_scope === undefined ? {} : { outside_scope: triage.values.outside_scope }),
+			...(triage.values.edge_cases === undefined ? {} : { edge_cases: triage.values.edge_cases }),
 			...(input.completion === undefined ? {} : { completion: input.completion }),
 		}
 		const contents = `${JSON.stringify(record, null, 2)}\n`

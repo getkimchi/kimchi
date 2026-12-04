@@ -528,7 +528,7 @@ describe("ACP review command", () => {
 			expect(
 				finalFinding.explanation.startsWith("Deferred by the PR: The new export guard is deferred to the follow-up."),
 			).toBe(true)
-			expect(finalFinding).not.toHaveProperty("deferred")
+			expect(finalFinding).toMatchObject({ origin: "introduced", deferred: true })
 			expect(finalFinding).not.toHaveProperty("triage")
 			const summary = JSON.parse(
 				readFileSync(join(fixture.workDir, ".kimchi", "review-output", "runs", run, "summary", "final.json"), "utf8"),

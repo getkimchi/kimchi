@@ -13,6 +13,8 @@ import {
 	type ReviewReplyRecord,
 	type ReviewSummaryRecord,
 	SUMMARY_SCHEMA_VERSION,
+	SUMMARY_TRIAGE_LIMITS,
+	type SummaryInput,
 	submitSummary,
 } from "../review-submit/store.js"
 import { completionForCoverage, reviewChecksForOutcome } from "./checks.js"
@@ -42,6 +44,7 @@ import {
 	parseSemanticReconciliation,
 	preExistingPathExistsAtBase,
 	ReconciliationInvocationError,
+	type ReconciliationSummaryTriage,
 	reconciliationDeferredFindingIds,
 	reconciliationPreExistingFindingIds,
 	reconciliationSummaryTriage,
@@ -346,6 +349,54 @@ function boundSummaryBody(prefix: string, footer?: string): string {
 	const retained = cleanFooter ?? cleanPrefix
 	const footerBudget = MAX_SUMMARY_BODY_BYTES - Buffer.byteLength(SUMMARY_TRUNCATION_NOTICE, "utf8")
 	return `${utf8Prefix(retained, footerBudget)}${SUMMARY_TRUNCATION_NOTICE}`
+}
+
+function presentSummaryTriageText(
+	value: string,
+	maximum: number,
+	presentationPaths: ReviewPresentationPaths,
+): string | undefined {
+	const text = replaceReviewPaths(value, presentationPaths).trim()
+	if (!text || [...text].length > maximum || /[\p{Cc}\u2028\u2029]/u.test(text)) return undefined
+	return text
+}
+
+function presentSummaryTriageItems(
+	items: ReconciliationSummaryTriage["preExisting"],
+	presentationPaths: ReviewPresentationPaths,
+) {
+	const presented = []
+	for (const item of items) {
+		if (item.line === undefined) continue
+		const title = presentSummaryTriageText(item.title, SUMMARY_TRIAGE_LIMITS.titleCodePoints, presentationPaths)
+		const path = presentSummaryTriageText(item.path, SUMMARY_TRIAGE_LIMITS.pathCodePoints, presentationPaths)
+		const note = presentSummaryTriageText(item.note, SUMMARY_TRIAGE_LIMITS.textCodePoints, presentationPaths)
+		if (title === undefined || path === undefined || note === undefined) continue
+		presented.push({ title, path, line: item.line, note })
+		if (presented.length === SUMMARY_TRIAGE_LIMITS.items) break
+	}
+	return presented
+}
+
+function publishedSummaryTriage(
+	store: ReviewPanelStateStore,
+	presentationPaths: ReviewPresentationPaths,
+): Pick<SummaryInput, "pre_existing" | "outside_scope" | "edge_cases"> {
+	const reconciliation = store.state.reconciliation
+	const triage = reconciliationSummaryTriage(
+		reconciliation.status === "reconciled" ? reconciliation.semantic : undefined,
+	)
+	const preExisting = presentSummaryTriageItems(triage.preExisting, presentationPaths)
+	const outsideScope = presentSummaryTriageItems(triage.outsideScope, presentationPaths)
+	const edgeCases = triage.edgeCases
+		.map((value) => presentSummaryTriageText(value, SUMMARY_TRIAGE_LIMITS.textCodePoints, presentationPaths))
+		.filter((value): value is string => value !== undefined)
+		.slice(0, SUMMARY_TRIAGE_LIMITS.items)
+	return {
+		...(preExisting.length === 0 ? {} : { pre_existing: preExisting }),
+		...(outsideScope.length === 0 ? {} : { outside_scope: outsideScope }),
+		...(edgeCases.length === 0 ? {} : { edge_cases: edgeCases }),
+	}
 }
 
 function triageSummaryParts(store: ReviewPanelStateStore): string[] {
@@ -835,6 +886,7 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 		: undefined
 	const input = {
 		body: await summaryBody(store, findings, environmentGaps, presentationPaths),
+		...publishedSummaryTriage(store, presentationPaths),
 		environment_gaps: environmentGaps.unresolved,
 		coverage,
 		...(reviewed ? { reviewed: replaceReviewPaths(reviewed, presentationPaths) } : {}),
@@ -854,6 +906,9 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 			existing.reviewed === input.reviewed &&
 			JSON.stringify(existing.checks) === JSON.stringify(input.checks) &&
 			existing.relevant_tests_failed === input.relevant_tests_failed &&
+			JSON.stringify(existing.pre_existing) === JSON.stringify(input.pre_existing) &&
+			JSON.stringify(existing.outside_scope) === JSON.stringify(input.outside_scope) &&
+			JSON.stringify(existing.edge_cases) === JSON.stringify(input.edge_cases) &&
 			JSON.stringify(existing.completion) === JSON.stringify(input.completion)
 		) {
 			summary = existing

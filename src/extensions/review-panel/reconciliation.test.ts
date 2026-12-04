@@ -712,6 +712,7 @@ describe("review panel reconciliation and fallback", () => {
 			outputDir,
 		})
 		expect(validated.findings[0].priority).toBe("P2")
+		expect(validated.findings[0].origin).toBe("unknown")
 		expect(validated.findings[0].explanation).toContain("Origin: unknown — The pinned base object is unavailable")
 	})
 
@@ -754,7 +755,16 @@ describe("review panel reconciliation and fallback", () => {
 			"Edge cases considered: A manually interrupted retry was checked and accepted as a known limit.",
 		)
 		const published = JSON.parse(readFileSync(result.summaryPath, "utf8")) as Record<string, unknown>
-		expect(published).not.toHaveProperty("pre_existing")
+		expect(published.pre_existing).toEqual([
+			{
+				title: "Concrete defect",
+				path: "stack.ts",
+				line: 10,
+				note: "A concrete defect with an observed consequence. Base check: The same branch exists in the pinned base.",
+			},
+		])
+		expect(published).not.toHaveProperty("outside_scope")
+		expect(published.edge_cases).toEqual(["A manually interrupted retry was checked and accepted as a known limit."])
 		expect(published).not.toHaveProperty("edge_cases_considered")
 		expect(Object.keys(published).sort()).toMatchSnapshot("review-summary/v1 keys")
 	})
@@ -854,7 +864,7 @@ describe("review panel reconciliation and fallback", () => {
 		expect(result.summary.body).toContain("Concrete defect — stack.ts:10")
 	})
 
-	it("keeps a pre-existing P1 with the required prefix and unchanged finding keys", async () => {
+	it("keeps a pre-existing P1 with its published origin and required prefix", async () => {
 		const source = candidate("spec", 1, { priority: "P1" })
 		const output = semantic([reconciledFinding(source, { triage: triage({ origin: "pre_existing" }) })], [source])
 		const store = await makeStore([source])
@@ -876,6 +886,8 @@ describe("review panel reconciliation and fallback", () => {
 		)
 		expect(result.summary.body).not.toContain("Pre-existing issues:")
 		expect(result.summary.body).not.toContain("Edge cases considered:")
+		expect(result.findings[0]).toMatchObject({ origin: "pre_existing" })
+		expect(result.findings[0]).not.toHaveProperty("deferred")
 		expect(result.findings[0]).not.toHaveProperty("triage")
 		expect(Object.keys(result.findings[0]).sort()).toMatchSnapshot("review-finding/v1 keys")
 	})
@@ -918,6 +930,8 @@ describe("review panel reconciliation and fallback", () => {
 			{ allowLegacyMissingTriage: true },
 		)
 		expect(validated.findings[0].priority).toBe("P2")
+		expect(validated.findings[0]).not.toHaveProperty("origin")
+		expect(validated.findings[0]).not.toHaveProperty("deferred")
 		expect(validated.findings[0].explanation).toBe(source.finding.explanation)
 	})
 
@@ -974,6 +988,54 @@ describe("review panel reconciliation and fallback", () => {
 		await expect(
 			validateSemanticReconciliation(longNote, [], { writer: "final", contextDir, outputDir }),
 		).rejects.toThrow("note exceeds 500 characters")
+	})
+
+	it("caps structured triage lists at 20 without shrinking body sections", async () => {
+		const candidates = Array.from({ length: 42 }, (_, index) =>
+			candidate("spec", index + 1, { title: `Concrete defect ${index + 1}` }),
+		)
+		const findings = candidates.map((source, index) =>
+			scopedFinding(source, index < 21 ? "non_goal" : "within", {
+				triage: {
+					...baseTriage(source),
+					...(index < 21 ? {} : { origin: "pre_existing" as const }),
+				},
+			}),
+		)
+		const store = await makeStore(candidates)
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			preExistingPathExists: async () => true,
+			reconcile: async () => semantic(findings, candidates),
+		})
+
+		expect(result.state.reconciliation.status).toBe("reconciled")
+		expect(result.summary.pre_existing).toHaveLength(20)
+		expect(result.summary.outside_scope).toHaveLength(20)
+		expect(result.summary.body.match(/Outside stated scope:/g)).toHaveLength(21)
+		expect(result.summary.body.match(/^- Concrete defect \d+ — stack\.ts:10/gm)).toHaveLength(21)
+	})
+
+	it("keeps a host-ineligible anchored summary item in the body only", async () => {
+		const output = semantic([], [])
+		output.pre_existing = [
+			{ title: "Existing\tparser limit", path: "legacy.ts", line: 14, note: "Large inputs can still fail." },
+		]
+		const store = await makeStore([])
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => output,
+		})
+
+		expect(result.state.reconciliation.status).toBe("reconciled")
+		expect(result.summary.body).toContain("Existing\tparser limit — legacy.ts:14 — Large inputs can still fail.")
+		expect(result.summary).not.toHaveProperty("pre_existing")
 	})
 
 	it("enforces origin evidence and trigger note bounds", async () => {
@@ -2104,7 +2166,8 @@ describe("review panel reconciliation and fallback", () => {
 		expect(reconciliationSummaryTriage(validated.semantic).outsideScope).toEqual([
 			{
 				title: source.finding.title,
-				path: `${source.finding.path}:${source.finding.line}`,
+				path: source.finding.path,
+				line: source.finding.line,
 				note: expect.stringContaining("Non-goal"),
 			},
 		])
@@ -2168,6 +2231,8 @@ describe("review panel reconciliation and fallback", () => {
 			reconcile: async () => semantic([preExisting], [source]),
 		})
 		expect(result.findings).toHaveLength(1)
+		expect(result.findings[0]).toMatchObject({ origin: "pre_existing" })
+		expect(result.findings[0]).not.toHaveProperty("deferred")
 		expect(result.findings[0].explanation.startsWith("Pre-existing: ")).toBe(true)
 		expect(result.state.reconciliation.semantic?.findings[0].triage?.deferred).toBeFalsy()
 		expect(reconciliationSummaryTriage(result.state.reconciliation.semantic).outsideScope).toEqual([])
@@ -2239,10 +2304,9 @@ describe("review panel reconciliation and fallback", () => {
 			reconcile: async () => semantic([deferred], [source]),
 		})
 		expect(result.findings).toHaveLength(1)
-		expect(result.findings[0]).toMatchObject({ priority, type })
+		expect(result.findings[0]).toMatchObject({ priority, type, origin: "introduced", deferred: true })
 		expect(result.findings[0].explanation.startsWith(`Deferred by the PR: ${quote}`)).toBe(true)
 		expect(result.findings[0]).not.toHaveProperty("triage")
-		expect(result.findings[0]).not.toHaveProperty("deferred")
 		expect(result.summary).not.toHaveProperty("deferred")
 		expect(result.state.reconciliation.semantic?.findings[0].triage?.deferred).toBe(true)
 		expect(reconciliationSummaryTriage(result.state.reconciliation.semantic).outsideScope).toEqual([])
@@ -2349,6 +2413,14 @@ describe("review panel reconciliation and fallback", () => {
 		)
 		expect(first.summary.body).toContain("Verdict: No issues found")
 		expect(first.summary.body).toContain("Change intent: user-supplied context files.")
+		expect(first.summary.outside_scope).toEqual([
+			{
+				title: "Concrete defect",
+				path: "stack.ts",
+				line: 10,
+				note: "P2 bug, deferred by the PR: Non-goal: A concrete defect with an observed consequence. Evidence: intent.md: intent — This behavior is a documented limit.",
+			},
+		])
 		expect(first.state.reconciliation.contextHistoryDigest).toMatch(/^[a-f0-9]{64}$/)
 		expect(first.summary).not.toHaveProperty("stated_scope")
 
@@ -2360,6 +2432,7 @@ describe("review panel reconciliation and fallback", () => {
 		expect(reconcileCalls).toBe(2)
 		expect(second.findings).toHaveLength(1)
 		expect(second.summary.body).not.toContain("Outside stated scope:")
+		expect(second.summary).not.toHaveProperty("outside_scope")
 		const secondDigest = second.state.reconciliation.contextHistoryDigest
 		await orchestration.updateOrchestration((state) => {
 			state.changeBrief = "Changed brief digest for scope recovery"

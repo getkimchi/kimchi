@@ -69,18 +69,23 @@ export interface ReconciliationFindingTriage {
 	/** Internal scope triage; absent in legacy submissions and never emitted in review-finding/v1. */
 	stated_scope?: "within" | "non_goal" | "known_limit" | "done_when"
 	stated_scope_evidence?: string
-	/** Coordinator-derived non-blocking publication marker; never emitted in review-finding/v1. */
+	/** Coordinator-derived non-blocking publication marker emitted as the optional deferred field. */
 	deferred?: boolean
 }
 
 export interface ReconciliationPreExisting {
 	title: string
 	path: string
+	/** Structured output requires a real anchor; unanchored items remain body-only. */
+	line?: number
 	note: string
 }
 
 export interface ReconciliationFinding
-	extends Omit<FindingInput, "derived_from" | "path" | "line" | "description" | "explanation" | "suggestion" | "type"> {
+	extends Omit<
+		FindingInput,
+		"derived_from" | "origin" | "deferred" | "path" | "line" | "description" | "explanation" | "suggestion" | "type"
+	> {
 	id: string
 	candidate_ids: string[]
 	path?: FindingInput["path"]

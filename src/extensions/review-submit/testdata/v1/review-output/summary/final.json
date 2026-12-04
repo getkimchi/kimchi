@@ -5,15 +5,34 @@
   "body": "One P1 finding was kept; P4 duplicate fixture findings fill the remaining storage slots.",
   "score": 82,
   "estimated_effort_to_review": 3,
-  "reviewed": "Reviewed scope validation and cancellation logic, then ran focused checks.",
+  "reviewed": "Reviewed the changed request path and its direct callers. Checked the associated test coverage.",
   "checks": {
     "status": "partial",
-    "reason": "The private fixture suite could not run in this sandbox."
+    "reason": "Only the targeted unit tests ran."
   },
   "relevant_tests_failed": false,
+  "pre_existing": [
+    {
+      "title": "Base revision already had stale cache handling",
+      "path": "cache/base.go",
+      "line": 14,
+      "note": "This path is unchanged by the proposed revision."
+    }
+  ],
+  "outside_scope": [
+    {
+      "title": "Adjacent documentation needs terminology cleanup",
+      "path": "docs/usage.md",
+      "line": 7,
+      "note": "Documentation cleanup was excluded from the requested review scope."
+    }
+  ],
+  "edge_cases": [
+    "Empty input, Unicode ü handling, and retry behavior were considered."
+  ],
   "completion": {
-    "reviewers_total": 1,
-    "reviewers_finished": 1,
+    "reviewers_total": 3,
+    "reviewers_finished": 3,
     "reviewers_failed": 0,
     "time_limit_reached": false
   },
