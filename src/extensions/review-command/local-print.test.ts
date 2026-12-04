@@ -176,6 +176,52 @@ describe("local review print mode", () => {
 		)
 	})
 
+	it.each([
+		{
+			name: "summary-only deferrals",
+			verdict: "Verdict: Only deferred issues found (1 deferred)",
+			outsideScope:
+				"Outside stated scope: Legacy exporter — src/legacy.ts:1 — P2 bug, deferred by the PR: Documented non-goal.",
+		},
+		{
+			name: "pre-existing exclusions",
+			verdict: "Verdict: No issues introduced by this change (1 pre-existing)",
+		},
+	])("prints the verdict for $name without public deferred findings", async ({ verdict, outsideScope }) => {
+		const root = sandbox()
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		ctx.isProjectTrusted = vi.fn(() => true)
+		const { api } = createExtensionApi()
+		const log = vi.spyOn(console, "log").mockImplementation(() => {})
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const summaryPath = join(root, "report.json")
+		const deps = dependencies(root, summaryPath)
+		deps.runPanel = vi.fn(async () => ({
+			progress: { coverage: { status: "complete", unfinished_lenses: [] } },
+			findings: [],
+			summaryPath,
+			summary: reviewSummaryFixture(
+				[verdict, "Coverage: complete.", ...(outsideScope ? [outsideScope] : [])].join("\n"),
+			),
+		})) as never
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+		)
+
+		expect(log).toHaveBeenCalledWith(
+			[
+				"Review complete: 0 final findings.",
+				"Complete reviewer coverage.",
+				verdict,
+				...(outsideScope ? [outsideScope] : []),
+				`Report: ${summaryPath}`,
+			].join("\n"),
+		)
+	})
+
 	it("reads --context inputs before target resolution resets their directory", async () => {
 		const root = sandbox()
 		const contextDir = join(root, ".kimchi", "review-context")

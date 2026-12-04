@@ -55,7 +55,7 @@ const triage = Type.Object(
 			Type.String({
 				maxLength: RECONCILIATION_TRIAGE_LIMITS.statedScopeEvidenceCharacters,
 				description:
-					"Direct pr.md or intent.md evidence required for non-goal, known-limit, and done-when classification; inferred brief text is invalid. Any explicit statement, including a general merge-bar rule, may support deferral when its quote occurs in the cited file.",
+					"Direct pr.md or intent.md evidence required for non-goal, known-limit, and done-when classification; inferred brief text is invalid. Any explicit statement, including a general merge-bar rule, may support deferral when its quote has at least three letter-bearing words and occurs only in author body text: after the pr.md Description heading or in intent.md bodies excluding host labels and per-file headings.",
 			}),
 		),
 		deferred: Type.Optional(

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -152,6 +153,36 @@ describe("review change context", () => {
 		await expect(writeLocalIntentContext(sandbox, sandbox, ["nul.md"])).rejects.toThrow(/NUL|invalid UTF-8/)
 		writeFileSync(join(sandbox, "invalid.md"), Buffer.from([0xff]))
 		await expect(writeLocalIntentContext(sandbox, sandbox, ["invalid.md"])).rejects.toThrow(/valid UTF-8/)
+	})
+
+	it("rejects an in-repository context selection whose symlink target escapes the worktree", async () => {
+		const repository = join(sandbox, "repository")
+		const outside = join(sandbox, "outside")
+		mkdirSync(repository)
+		mkdirSync(outside)
+		execFileSync("git", ["init", "--quiet", repository])
+		writeFileSync(join(outside, "secret.md"), "Repository-external secret")
+		symlinkSync(join(outside, "secret.md"), join(repository, "notes.md"))
+
+		await expect(readLocalIntentContext(repository, ["notes.md"])).rejects.toThrow(
+			"Review context file notes.md resolves outside the reviewed repository.",
+		)
+	})
+
+	it("follows a user-selected symlink outside the reviewed repository", async () => {
+		const repository = join(sandbox, "repository")
+		const outside = join(sandbox, "outside")
+		mkdirSync(repository)
+		mkdirSync(outside)
+		execFileSync("git", ["init", "--quiet", repository])
+		writeFileSync(join(outside, "actual.md"), "External user context stays readable.")
+		const selected = join(outside, "selected.md")
+		symlinkSync(join(outside, "actual.md"), selected)
+
+		const result = await readLocalIntentContext(repository, [selected])
+
+		expect(result).toMatchObject({ written: true, truncated: false })
+		if (result.written) expect(result.contents).toContain("External user context stays readable.")
 	})
 
 	it("skips ambiguous branch discovery without producing a note", async () => {

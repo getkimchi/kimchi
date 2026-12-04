@@ -423,7 +423,7 @@ describe("review command widget lifecycle", () => {
 		expect(deps.runPanel).toHaveBeenCalledOnce()
 	})
 
-	it("stops before target resolution when a context file cannot be read", async () => {
+	it("names a missing explicit context file before target resolution", async () => {
 		const ctx = context()
 		const { api } = createExtensionApi()
 		const deps = dependencies(vi.fn())
@@ -433,6 +433,28 @@ describe("review command widget lifecycle", () => {
 
 		expect(deps.resolveTarget).not.toHaveBeenCalled()
 		expect(deps.runPanel).not.toHaveBeenCalled()
+		expect(ctx.ui.notify).toHaveBeenCalledWith(
+			"Review failed: Review context file missing.md is missing or unreadable.",
+			"error",
+		)
+	})
+
+	it("reads a missing bare-review context file before the target picker", async () => {
+		const ctx = context()
+		const { api } = createExtensionApi()
+		const deps = dependencies(vi.fn())
+		deps.choices = vi.fn()
+
+		await runReviewCommand("--context missing.md", ctx, api, { dependencies: deps })
+
+		expect(deps.choices).not.toHaveBeenCalled()
+		expect(ctx.ui.select).not.toHaveBeenCalled()
+		expect(deps.resolveTarget).not.toHaveBeenCalled()
+		expect(deps.runPanel).not.toHaveBeenCalled()
+		expect(ctx.ui.notify).toHaveBeenCalledWith(
+			"Review failed: Review context file missing.md is missing or unreadable.",
+			"error",
+		)
 	})
 
 	it("reports command errors even when no UI notification channel exists", async () => {

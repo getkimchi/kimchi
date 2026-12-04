@@ -479,4 +479,38 @@ describe("unchanged non-TUI review reporting", () => {
 			{ placement: "aboveEditor" },
 		)
 	})
+
+	it.each([
+		{
+			name: "summary-only deferrals",
+			verdict: "Verdict: Only deferred issues found (1 deferred)",
+			outsideScope:
+				"Outside stated scope: Legacy exporter — src/legacy.ts:1 — P2 bug, deferred by the PR: Documented non-goal.",
+		},
+		{
+			name: "pre-existing exclusions",
+			verdict: "Verdict: No issues introduced by this change (1 pre-existing)",
+		},
+	])("includes the verdict for $name in the existing ACP result notification", ({ verdict, outsideScope }) => {
+		const ctx = commandContext()
+		ctx.mode = "rpc"
+		const { api } = createExtensionApi()
+		const selected = selection({ lenses: ["spec"], concurrency: 1 })
+		const report = reporter(ctx, true, api)
+		const excludedResult = result(selected)
+		excludedResult.findings = []
+		excludedResult.summary.body = [verdict, "Coverage: complete.", ...(outsideScope ? [outsideScope] : [])].join("\n")
+		report.result(excludedResult)
+
+		const summary = [
+			"Review complete: 0 final findings.",
+			"Complete reviewer coverage.",
+			verdict,
+			...(outsideScope ? [outsideScope] : []),
+		]
+		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(
+			[...summary, "No findings.", "Report: /private/review/output/summary/final.json"].join("\n"),
+			"info",
+		)
+	})
 })

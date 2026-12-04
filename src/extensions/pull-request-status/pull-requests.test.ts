@@ -786,6 +786,29 @@ describe("repository and branch selection", () => {
 		})
 	})
 
+	it("keeps the reflog status fallback for explicit branch options without single-open intent", async () => {
+		useProvider("github")
+		replies(() => [pull(7, { state: "closed", closed_at: "2026-10-02T12:00:00Z" })])
+		reflog(Date.parse("2026-10-01T12:00:00Z") / 1000)
+
+		await expect(
+			lookupBranchPullRequest(repository, new AbortController().signal, { branch: "feature" }),
+		).resolves.toMatchObject({ branch: "feature", pullRequest: { number: 7, state: "closed" } })
+		expect(cli.git.mock.calls.some(([args]) => args.includes("reflog"))).toBe(true)
+	})
+
+	it("checks the checked-out-branch race for explicit branch options without single-open intent", async () => {
+		useProvider("github")
+		replies(() => {
+			remote(undefined, "other")
+			return [pull()]
+		})
+
+		await expect(
+			lookupBranchPullRequest(repository, new AbortController().signal, { branch: "feature" }),
+		).resolves.toBeUndefined()
+	})
+
 	it.each(providers)("returns no unique-open match when no %s branch review is open", async (provider) => {
 		useProvider(provider)
 		replies(() => (provider === "github" ? [pull(7, { state: "closed" })] : [mr(7, { state: "closed" })]))
