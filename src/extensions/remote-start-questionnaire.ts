@@ -1,4 +1,4 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
+import type { ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent"
 import { branchLabel, planRemoteFolder } from "../commands/git-branches.js"
 import { existingWorkspaces } from "../commands/start-remote-workspace.js"
 import { createQuestionForm, type Question, type QuestionFormResult } from "./questionnaire/index.js"
@@ -119,9 +119,15 @@ export function remoteSetupQuestions(
 	}
 }
 
+/** The only parts of the extension context this prompt needs (also available before AgentSession starts). */
+export interface RemoteSetupContext {
+	cwd: string
+	ui: Pick<ExtensionUIContext, "custom">
+}
+
 /** One compact form, instead of separate dialogs for workspace, branch, and worktree. */
 export async function askRemoteSetup(
-	ctx: ExtensionContext,
+	ctx: RemoteSetupContext,
 	fixedWorkspace?: RemoteWorkspacePresentation,
 ): Promise<RemoteWorkspacePresentation | typeof CREATE_WORKSPACE_CHOICE | undefined> {
 	const { questions, finish } = remoteSetupQuestions(ctx.cwd, fixedWorkspace)

@@ -609,10 +609,27 @@ describe("resume explorer using the upstream selector", () => {
 			expect(out).toContain("[ Remote ]")
 			expect(out).toContain("storefront-redesign · team-frontend")
 			expect(out).toContain("Fix flaky checkout tests")
-			expect(out).toContain("[RUNNING]")
+			expect(out).toContain("Running")
 			expect(out).toContain("billing-webhooks · team-backend")
 			expect(out).not.toContain("Session a")
 			expect(out).not.toContain("Search works in the Local tab")
+		})
+
+		it("aligns a table of Session, Status, Branch and Changes, one line per session", async () => {
+			const { component } = await picker([session("a")])
+			component.handleInput(RIGHT)
+			const rows = text(component, 100).split("\n")
+			const header = rows.find((row) => row.includes("SESSION")) ?? ""
+			const running = rows.find((row) => row.includes("Fix flaky checkout tests")) ?? ""
+			expect(header).toContain("STATUS")
+			expect(header).toContain("BRANCH")
+			expect(header).toContain("CHANGES")
+			expect(running).toContain("Running")
+			expect(running).toContain("fix/checkout-tests")
+			expect(running).toContain("+187 −32")
+			expect(header.indexOf("STATUS")).toBe(running.indexOf("Running"))
+			expect(header.indexOf("BRANCH")).toBe(running.indexOf("fix/checkout-tests"))
+			expect(header.indexOf("CHANGES")).toBe(running.indexOf("+187"))
 		})
 
 		it("left switches back to Local and its sessions", async () => {
@@ -708,7 +725,7 @@ describe("resume explorer using the upstream selector", () => {
 				for (let step = 0; step < 5; step++) {
 					const out = text(component, 80)
 					// the selected row (marked ›) is always on screen, and the footer is never cut off
-					expect(out).toMatch(/›\s+\[(RUNNING|WAITING|COMPLETED|DISCONNECTED)\]/)
+					expect(out).toMatch(/›\s+.*(Running|Waiting|Completed|Disconnected)/)
 					expect(out).toContain("remote sessions")
 					expect(out).toContain("cancel")
 					expect(component.render(80).length).toBeLessThanOrEqual(15)

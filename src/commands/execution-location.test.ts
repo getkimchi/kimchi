@@ -186,12 +186,14 @@ describe("execution location startup prompt", () => {
 		expect(readRemoteWorkspaceBrowserRequested()).toBe(false)
 	})
 
-	it("goes straight to the remote session browser for --remote", async () => {
+	it("starts a new Remote session for --remote, not the ongoing-session browser", async () => {
 		populateCliArgs(["--remote"])
+		const { runStartRemoteWorkspace } = await import("./start-remote-workspace.js")
 		const chooseLocation = vi.fn()
 		await runExecutionLocationPrototype(context, { chooseLocation })
 		expect(chooseLocation).not.toHaveBeenCalled()
-		expect(readRemoteWorkspaceBrowserRequested()).toBe(true)
+		expect(runStartRemoteWorkspace).toHaveBeenCalledWith("/repo/project")
+		expect(readRemoteWorkspaceBrowserRequested()).toBe(false)
 	})
 
 	it("allows --remote=false to skip the experimental startup prompt", async () => {
@@ -275,14 +277,14 @@ describe("execution location startup prompt", () => {
 			})
 		})
 
-		it("leaves --local and --remote alone", async () => {
+		it("leaves --local alone and gives --remote its new-session questionnaire", async () => {
 			populateCliArgs(["--local"])
 			await runExecutionLocationPrototype(context, deferred)
 			expect(takeStartupChoice()).toBeUndefined()
 			populateCliArgs(["--remote"])
 			await runExecutionLocationPrototype(context, deferred)
 			expect(takeStartupChoice()).toBeUndefined()
-			expect(readRemoteWorkspaceBrowserRequested()).toBe(true)
+			expect(readRemoteWorkspaceBrowserRequested()).toBe(false)
 		})
 
 		it("clears a stale pending choice from an earlier run", async () => {

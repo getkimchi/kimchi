@@ -1,4 +1,5 @@
-import { isCancel, note, select } from "@clack/prompts"
+import { note } from "@clack/prompts"
+import { CREATE_WORKSPACE_CHOICE } from "../extensions/remote-start-questionnaire.js"
 import { accountWorkspaces } from "../extensions/remote-workspace-prototype-account.js"
 import {
 	type RemoteWorkspacePresentation,
@@ -6,7 +7,7 @@ import {
 } from "../extensions/remote-workspace-prototype-context.js"
 import { rememberLastWorkspace, saveStartLocation } from "../extensions/remote-workspace-prototype-preferences.js"
 import { runNewWorkspace } from "./new-workspace.js"
-import { decideRemoteStart } from "./remote-start-decision.js"
+import { askRemoteSetupBeforeSession } from "./remote-start-terminal-questionnaire.js"
 
 /** The expected case: the user has exactly one workspace, and every flow just uses it. */
 export const SINGLE_WORKSPACE = {
@@ -37,32 +38,8 @@ export function soleWorkspace(): MockWorkspace | undefined {
 }
 
 export interface StartRemoteWorkspacePromptDependencies {
-	chooseWorkspace(): Promise<number | "new" | symbol>
-	/** Pick one of the labelled options (branch, then worktree or main checkout). Only asked for a git folder. */
-	chooseStartOption?(title: string, labels: string[]): Promise<string | symbol>
-}
-
-async function chooseStartOption(title: string, labels: string[]): Promise<string | symbol> {
-	return select<string>({
-		message: title,
-		options: labels.map((label) => ({ value: label, label })),
-		initialValue: labels[0],
-	})
-}
-
-async function chooseWorkspace(): Promise<number | "new" | symbol> {
-	return select<number | "new">({
-		message: "Where should this new Remote Workspace session run?",
-		options: [
-			...existingWorkspaces().map((workspace, index) => ({
-				value: index,
-				label: workspace.workspaceName,
-				hint: `${workspace.status} · template: ${workspace.templateName}`,
-			})),
-			{ value: "new", label: "+ Create new Remote Workspace", hint: "Choose a base template and name it" },
-		],
-		initialValue: 0,
-	})
+	/** Inject the shared tabbed questionnaire in tests/flow hosts; defaults to the real terminal form. */
+	chooseSetup?: typeof askRemoteSetupBeforeSession
 }
 
 export function availableWorkspace(name: string): boolean {
@@ -82,58 +59,36 @@ export async function runStartRemoteWorkspacePrototype(
 	// New to Remote Workspaces: nothing to reuse, so go straight to console setup.
 	if (workspaces.length === 0) return runNewWorkspace(cwd)
 
-	let workspace: MockWorkspace | undefined = soleWorkspace()
-	if (workspace) {
+	const sole = soleWorkspace()
+	if (sole) {
 		// One workspace: nothing to choose, so say which one is being used and move on.
-		note(`Using your workspace: ${workspace.workspaceName}.`, "Remote Workspace")
-	} else {
-		const selection = await deps.chooseWorkspace()
-		if (isCancel(selection)) return 130
-		if (selection === "new") return runNewWorkspace(cwd)
-		if (typeof selection !== "number") return 130
-		workspace = workspaces[selection]
+		note(`Using your workspace: ${sole.workspaceName}.`, "Remote Workspace")
 	}
-	if (!workspace) return 130
-
-	const target = { workspaceName: workspace.workspaceName, templateName: workspace.templateName }
-	const start = await decideRemoteStart(cwd, {
-		say: (message, title) => note(message, title),
-		pick: async (title, labels) => {
-			const picked = await (deps.chooseStartOption ?? chooseStartOption)(title, labels)
-			return isCancel(picked) || typeof picked !== "string" ? undefined : picked
-		},
-	})
-	if (!start) return 130
-	const presentation: RemoteWorkspacePresentation = { ...target, ...start }
+	const presentation = await (deps.chooseSetup ?? askRemoteSetupBeforeSession)(cwd)
+	if (presentation === undefined) return 130
+	if (presentation === CREATE_WORKSPACE_CHOICE) return runNewWorkspace(cwd)
 
 	setRemoteWorkspacePresentation(presentation)
 	saveStartLocation("remote")
 	// Remember only the workspace: the branch is chosen per session and must not leak into the saved default.
-	rememberLastWorkspace(target)
+	rememberLastWorkspace({
+		workspaceName: presentation.workspaceName,
+		templateName: presentation.templateName,
+	})
 	return undefined
 }
 
-/** Remote and a workspace are remembered: apply the folder rule with pre-session prompts (the scripted flows). */
+/** Remote and a workspace are remembered: the same branch/worktree questionnaire, with that workspace fixed. */
 export async function startInRememberedWorkspace(
 	cwd: string,
 	workspace: { workspaceName: string; templateName: string },
 ): Promise<number | undefined> {
-	const start = await decideRemoteStart(cwd, {
-		say: (message, title) => note(message, title),
-		pick: async (title, labels) => {
-			const picked = await chooseStartOption(title, labels)
-			return isCancel(picked) || typeof picked !== "string" ? undefined : picked
-		},
-	})
-	if (!start) return 130
-	setRemoteWorkspacePresentation({
-		workspaceName: workspace.workspaceName,
-		templateName: workspace.templateName,
-		...start,
-	})
+	const presentation = await askRemoteSetupBeforeSession(cwd, workspace)
+	if (!presentation || presentation === CREATE_WORKSPACE_CHOICE) return 130
+	setRemoteWorkspacePresentation(presentation)
 	return undefined
 }
 
 export function runStartRemoteWorkspace(cwd: string): Promise<number | undefined> {
-	return runStartRemoteWorkspacePrototype(cwd, { chooseWorkspace })
+	return runStartRemoteWorkspacePrototype(cwd, {})
 }
