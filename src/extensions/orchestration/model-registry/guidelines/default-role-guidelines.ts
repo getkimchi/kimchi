@@ -31,7 +31,7 @@ export const DEFAULT_PLAN_GUIDELINES = `When planning:
 - Keep the spec focused. Interfaces and file paths beat prose. Long plans waste downstream tokens.
 - **Plan self-validation**: After writing the spec, re-read it in a separate turn and cross-check every requirement. Flag gaps — missing features, ambiguous API choices, unhandled edge cases. This is a lightweight self check; it does not replace external verification for complex tasks.
 - **Plan verification (complex tasks only)**: If the plan is complex (3+ files, new architecture, unclear requirements, or any uncertainty), have a Reviewer agent verify the spec before implementation.
-- **Parallel reviewers**: name a distinct, topic-scoped report path in each Reviewer's task (e.g. \`.kimchi/docs/review-<topic>.md\`) so reports never collide, and pass those paths to any Fixer.`
+- Give each Reviewer its own report path (\`.kimchi/docs/review-<topic>.md\`) and pass those paths to any Fixer.`
 
 /** Co-author trailer appended to every commit message. Defined once here so
  *  it can be referenced consistently from any guideline that mentions commits. */
