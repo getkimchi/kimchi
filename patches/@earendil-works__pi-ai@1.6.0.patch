@@ -5,12 +5,15 @@
 # Decode-walker rework: upstream tracking and removal criteria are unchanged.
 # Changes:
 #   - The decode pre-pass restores pi 1.3's composed-schema walking lost in
-#     pi 1.5: allOf, independently validated anyOf/oneOf clones (without
-#     decoding string-accepting variants), tuple items, additionalProperties,
-#     local $refs with cycle guards, and patternProperties.
+#     pi 1.5: allOf, independently validated anyOf/oneOf clones, tuple items,
+#     additionalProperties, local $refs with cycle guards, and patternProperties.
+#     Accepted variants, including true, continue through the current node's
+#     remaining composition and member walkers.
 #   - decodeJsonEncoded() before pi-schema's parse(): decode JSON-encoded
-#     array/object tool arguments (and {} for an empty array) wherever the
-#     schema expects an array/object. pi-schema's coercion otherwise wraps
+#     array/object tool arguments wherever the schema expects an array/object,
+#     inferring arrays from items/prefixItems and accepting {} as an empty array.
+#     Wrong-shape errors defer to full validation when another declared type or
+#     variant could accept the original string. pi-schema otherwise wraps
 #     '["a"]' into ['["a"]'] or rejects it (gate-validation.test.ts pins this).
 #   - Count LiteLLM cache_creation_tokens as cache writes.
 # Careful: validateToolArguments is a single parse() since pi 1.5; keep the
@@ -169,10 +172,10 @@ index e88fef3637b295d03261445908e10e08f5749c2a..24d24851ee5753776f16eb957a0f5805
  //# sourceMappingURL=oauth-page.js.map
 \ No newline at end of file
 diff --git a/dist/utils/validation.js b/dist/utils/validation.js
-index 493c9d808b7168af7441210590ee24171a20dc16..c2b40eff5e49c4b386933e76a11f06a692838aec 100644
+index 493c9d808b7168af7441210590ee24171a20dc16..347c5edea8bbc39a42f22767c104ac42b31ba332 100644
 --- a/dist/utils/validation.js
 +++ b/dist/utils/validation.js
-@@ -23,6 +23,140 @@ function formatValidationPath(pointer) {
+@@ -23,6 +23,146 @@ function formatValidationPath(pointer) {
          .map((segment) => segment.replace(/~1/g, "/").replace(/~0/g, "~"))
          .join(".");
  }
@@ -180,13 +183,16 @@ index 493c9d808b7168af7441210590ee24171a20dc16..c2b40eff5e49c4b386933e76a11f06a6
 + * Kimchi: models (and ferment's nested tool args) often send arrays/objects JSON-encoded as strings,
 + * or `{}` for an empty array. pi-schema's coercion wraps such a string into a one-element array
 + * (`'["a"]'` -> `['["a"]']`) or rejects it, so decode them first wherever the schema expects an
-+ * array or object. Mirrors pi 1.3's walker through composed schemas, local refs and pattern
-+ * properties; leaves everything else to parse().
++ * array or object, including implicit arrays declared by items/prefixItems. Mirrors pi 1.3's
++ * walker through composed schemas, local refs and pattern properties; leaves everything else
++ * to parse(), including original strings another declared type or boolean variant can accept.
 + */
 +function schemaTypes(schema) {
 +    if (typeof schema.type === "string")
 +        return [schema.type];
-+    return Array.isArray(schema.type) ? schema.type : [];
++    if (Array.isArray(schema.type))
++        return schema.type;
++    return schema.items !== undefined || schema.prefixItems !== undefined ? ["array"] : [];
 +}
 +function resolveLocalRef(ref, rootSchema) {
 +    if (typeof ref !== "string" || !ref.startsWith("#/"))
@@ -229,23 +235,25 @@ index 493c9d808b7168af7441210590ee24171a20dc16..c2b40eff5e49c4b386933e76a11f06a6
 +            ? [{ variant, validator: getValidator(variantSchema(variant, rootSchema)) }]
 +            : []);
 +        // Match pi 1.3: preserve a value any variant already accepts before trying per-variant decoding.
-+        for (const { validator } of variantValidators) {
-+            if (validator.check(value))
-+                return value;
-+        }
++        let accepted = variants.includes(true) || variantValidators.some(({ validator }) => validator.check(value));
 +        let decodingError;
-+        for (const { variant, validator } of variantValidators) {
-+            try {
-+                const candidate = decodeJsonEncoded(structuredClone(value), variant, rootSchema, new WeakMap(), path);
-+                const result = validator.parse(candidate);
-+                if (result.ok)
-+                    return result.value;
-+            }
-+            catch (error) {
-+                decodingError ??= error;
++        if (!accepted) {
++            for (const { variant, validator } of variantValidators) {
++                try {
++                    const candidate = decodeJsonEncoded(structuredClone(value), variant, rootSchema, new WeakMap(), path);
++                    const result = validator.parse(candidate);
++                    if (result.ok) {
++                        value = result.value;
++                        accepted = true;
++                        break;
++                    }
++                }
++                catch (error) {
++                    decodingError ??= error;
++                }
 +            }
 +        }
-+        if (decodingError)
++        if (!accepted && decodingError)
 +            throw decodingError;
 +    }
 +    if (Array.isArray(schema.allOf)) {
@@ -264,9 +272,10 @@ index 493c9d808b7168af7441210590ee24171a20dc16..c2b40eff5e49c4b386933e76a11f06a6
 +        }
 +        if (isJson) {
 +            if ((Array.isArray(parsed) && types.includes("array")) ||
-+                (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) && types.includes("object")))
++                (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) &&
++                    (types.includes("object") || (types.includes("array") && Object.keys(parsed).length === 0))))
 +                value = parsed;
-+            else {
++            else if (types.every((type) => type === "array" || type === "object")) {
 +                const expected = types.filter((type) => type === "array" || type === "object").join(" or ");
 +                const error = new Error(`JSON-encoded argument must decode to ${expected}.`);
 +                error.validationPath = path;
@@ -313,7 +322,7 @@ index 493c9d808b7168af7441210590ee24171a20dc16..c2b40eff5e49c4b386933e76a11f06a6
  /**
   * Finds a tool by name and validates the tool call arguments against its JSON Schema
   * @param tools Array of tool definitions
-@@ -51,7 +185,16 @@ export function validateToolArguments(tool, toolCall) {
+@@ -51,7 +191,16 @@ export function validateToolArguments(tool, toolCall) {
          throw new Error(`Invalid arguments for tool "${toolCall.name}": ${toolCall.argumentsError}`);
      }
      // A copy, so tools that modify their arguments never modify the tool call in the transcript.

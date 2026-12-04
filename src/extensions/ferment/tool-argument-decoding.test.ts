@@ -114,6 +114,47 @@ describe("JSON-encoded tool arguments", () => {
 		expect(validate(schema, args)).toEqual(expected)
 	})
 
+	it("decodes sibling properties after an anyOf variant accepts the object", () => {
+		const schema = {
+			type: "object",
+			properties: { kind: { type: "string" }, xs: arrayOfStrings },
+			anyOf: [{ required: ["kind"] }, { required: ["other"] }],
+		}
+
+		expect(validate(schema, { kind: "k", xs: '["a"]' })).toEqual({ kind: "k", xs: ["a"] })
+	})
+
+	it.each([
+		{
+			name: "items",
+			itemSchema: { items: { type: "string" } },
+			encoded: '["a"]',
+			expected: ["a"],
+		},
+		{
+			name: "prefixItems",
+			itemSchema: { prefixItems: [{ type: "string" }] },
+			encoded: '["a"]',
+			expected: ["a"],
+		},
+		{
+			name: "an empty object as an empty items array",
+			itemSchema: { items: { type: "string" } },
+			encoded: "{}",
+			expected: [],
+		},
+	])("decodes an implicit array schema with $name", ({ itemSchema, encoded, expected }) => {
+		const schema = { type: "object", properties: { xs: itemSchema } }
+
+		expect(validate(schema, { xs: encoded })).toEqual({ xs: expected })
+	})
+
+	it("keeps an original string when a boolean anyOf schema accepts it", () => {
+		const schema = { type: "object", properties: { xs: { anyOf: [true, arrayOfStrings] } } }
+
+		expect(validate(schema, { xs: "42" })).toEqual({ xs: "42" })
+	})
+
 	it("keeps a JSON-looking string when an anyOf variant accepts strings", () => {
 		const schema = {
 			type: "object",
@@ -176,6 +217,20 @@ describe("JSON-encoded tool arguments", () => {
 		},
 	])("$name", ({ schema, args }) => {
 		expect(() => validate(schema, args)).toThrow(/JSON-encoded argument must decode to array\./)
+	})
+
+	it("defers nullable wrong shapes to pi-schema validation", () => {
+		const schema = { type: "object", properties: { xs: { type: ["array", "null"], items: { type: "string" } } } }
+		let message: string | undefined
+
+		try {
+			validate(schema, { xs: "null" })
+		} catch (error: unknown) {
+			message = (error as Error).message
+		}
+
+		expect(message).toContain("- xs: expected array or null, got string")
+		expect(message).not.toContain("JSON-encoded argument must decode")
 	})
 
 	it("formats wrong-shape decoding errors with tool name, field path and received arguments", () => {

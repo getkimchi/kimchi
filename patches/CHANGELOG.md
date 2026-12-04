@@ -49,7 +49,13 @@ Cross-cutting upstream changes the rebaser must know:
   1.3's successful results from upstream's `coerceWithJsonSchema` walker: it walks properties,
   ordinary/tuple items, `allOf`, `additionalProperties` and `patternProperties`, resolves local
   `$defs`/`definitions` refs with a cycle guard, and validates independent `anyOf`/`oneOf`
-  clones so string-accepting variants stay strings. Decoding still runs on a `structuredClone`.
+  clones so string-accepting variants stay strings. Accepted variants continue through the
+  same node's remaining composition and member walkers, and boolean `true` preserves the
+  original value. `items`/`prefixItems` imply arrays even without `type`, including `{}` as an
+  empty array. Wrong shapes retain their path-rich error for plain arrays/objects but defer to
+  full validation when another declared type or variant could accept the original string;
+  nullable multi-type coercion therefore retains pi-schema's native result. Decoding still runs
+  on a `structuredClone`.
 - **DROPPED — conversion-error wrapping and the `TYPEBOX_KIND` guard drop.** Native: the
   1.6 error already lists per-path messages plus the received arguments, and there is no
   TypeBox guard left.
