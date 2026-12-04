@@ -176,7 +176,7 @@ function parseTriage(value: unknown, label: string, allowLegacy: boolean): Recon
 	}
 	if (
 		(raw.stated_scope === "non_goal" || raw.stated_scope === "known_limit") &&
-		!/^(?:pr\.md:\s*(?:Title|Description)|intent\.md:\s*\S)/.test(statedScopeEvidence)
+		!/^(?:pr\.md|intent\.md):\s*\S/.test(statedScopeEvidence)
 	) {
 		throw new Error(
 			`${label}.stated_scope_evidence must cite an actual pr.md Description or intent.md section, not inferred brief text.`,
@@ -240,23 +240,18 @@ function triagePresentation(finding: Pick<ResolvedReconciliationFinding, "priori
 }
 
 async function validateOutsideScopeEvidence(contextDir: string, evidence: string): Promise<void> {
-	const match = /^(pr\.md|intent\.md):\s*([^—\r\n]+?)\s+—\s+(.+)$/.exec(evidence)
-	if (!match) throw new Error("stated_scope_evidence must quote a named pr.md or intent.md section.")
-	const [, filename, rawSection, quote] = match
-	const section = rawSection.trim()
-	if (filename === "pr.md" && section !== "Description") {
-		throw new Error("pr.md scope evidence must cite its Description section.")
-	}
+	const match = /^(pr\.md|intent\.md):\s*[^—\r\n]+?\s+—\s+(.+)$/.exec(evidence)
+	if (!match) throw new Error("stated_scope_evidence must quote pr.md or intent.md.")
+	const [, filename, quote] = match
 	let source: string
 	try {
 		source = await readFile(join(contextDir, filename), "utf8")
 	} catch {
 		throw new Error(`${filename} scope evidence is unavailable; outside-scope demotion requires the actual source.`)
 	}
-	const sections = source.split(/(?:^|\r?\n)## /)
-	const sectionText = sections.find((value) => value.startsWith(`${section}\n`) || value.startsWith(`${section}\r\n`))
-	if (!sectionText?.includes(quote)) {
-		throw new Error(`stated_scope_evidence quote was not found in ${filename} section ${section}.`)
+	const normalizeWhitespace = (value: string) => value.replace(/\s+/g, " ").trim()
+	if (!normalizeWhitespace(source).includes(normalizeWhitespace(quote))) {
+		throw new Error(`stated_scope_evidence quote was not found in ${filename}.`)
 	}
 }
 
@@ -777,17 +772,9 @@ export async function validateSemanticReconciliation(
 		const triage = group.finding.triage
 		const outsideScope = triage?.stated_scope === "non_goal" || triage?.stated_scope === "known_limit"
 		if (outsideScope) {
-			const highPriority = group.finding.priority === "P0" || group.finding.priority === "P1"
-			const safetyEvidence = [group.finding.title, group.finding.description, triage?.safety_boundary_harm ?? ""].join(
-				" ",
-			)
-			const securityOrDataLoss =
-				group.finding.type === "security" ||
-				/data[\s_-]*(?:loss|corruption|integrity)/i.test(safetyEvidence) ||
-				(triage?.safety_boundary === true && /security|permission/i.test(safetyEvidence))
-			if (highPriority && securityOrDataLoss) {
+			if (group.finding.priority === "P0" || group.finding.priority === "P1") {
 				throw new Error(
-					`Finding ${group.finding.id} is P0/P1 security or data-loss and cannot be demoted outside stated scope; correct the submission.`,
+					`Finding ${group.finding.id} is a P0/P1 finding and cannot be demoted outside stated scope; correct the submission.`,
 				)
 			}
 			continue

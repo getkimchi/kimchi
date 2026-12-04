@@ -262,6 +262,7 @@ function reconciliation(withFinding: boolean, withCritical = false, outsideScope
 	const warning = {
 		id: "changed-export",
 		...FIXTURE_FINDING,
+		priority: outsideScope ? "P2" : FIXTURE_FINDING.priority,
 		candidate_ids: ["spec-1"],
 		triage: outsideScope
 			? {

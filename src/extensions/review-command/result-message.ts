@@ -43,8 +43,8 @@ export interface ReviewResultDetails {
 	cwd?: string
 }
 
-export type ReviewResultInput = Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath"> &
-	Partial<Pick<ReviewPanelResult, "summary" | "state" | "reviewPaths">>
+export type ReviewResultInput = Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath" | "summary"> &
+	Partial<Pick<ReviewPanelResult, "state" | "reviewPaths">>
 
 export function reviewResultDetails(
 	scope: ResolvedReviewScope,
@@ -64,15 +64,15 @@ export function reviewResultDetails(
 		findings: result.findings,
 		coverage: result.progress.coverage,
 		summaryPath: result.summaryPath,
-		reviewSummary: result.summary?.body,
+		reviewSummary: result.summary.body,
 		...(orchestration?.reviewed ? { reviewed: orchestration.reviewed } : {}),
 		...(orchestration?.suite_outcome ? { suiteOutcome: orchestration.suite_outcome } : {}),
 		...(preExistingFindingIds.length > 0 ? { preExistingFindingIds } : {}),
 		summaryTriage: reconciliationSummaryTriage(semantic),
-		...(result.summary?.environment_gaps
+		...(result.summary.environment_gaps
 			? { unresolvedEnvironmentGapCount: result.summary.environment_gaps.length }
 			: {}),
-		...(result.summary?.completion ? { timeLimitReached: result.summary.completion.time_limit_reached } : {}),
+		...(result.summary.completion ? { timeLimitReached: result.summary.completion.time_limit_reached } : {}),
 		staticReview: execution === "static",
 		...(result.reviewPaths ? { reviewPaths: result.reviewPaths } : {}),
 		...(cwd ? { cwd } : {}),

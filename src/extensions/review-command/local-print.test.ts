@@ -7,10 +7,11 @@ import { resetOrgPolicyForTests } from "../../org-policy.js"
 import { createCommandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { seedOrgPolicy } from "../__mocks__/org-policy.js"
+import { reviewSummaryFixture } from "../__mocks__/review-summary.js"
 import { clearPermissionModeEnv, setPermissionMode } from "../permissions/mode-controller.js"
 import { unregisterSessionPermissionFlagController } from "../permissions/mode-controller-registry.js"
 import { withPrintGate } from "../print-mode.js"
-import { runReviewCommand } from "./command.js"
+import { type ReviewCommandDependencies, runReviewCommand } from "./command.js"
 import type { PreparedReviewManifest, ReviewManifest } from "./manifest.js"
 
 vi.mock("../../api/org-settings.js", () => ({ fetchOrgPolicy: vi.fn() }))
@@ -41,8 +42,11 @@ function dependencies(
 		progress: { coverage: { status: "complete", unfinished_lenses: [] } },
 		findings: [],
 		summaryPath,
+		summary: reviewSummaryFixture(
+			"Coverage: complete.\nOutside stated scope: Legacy exporter — src/legacy.ts:1 — Documented non-goal.",
+		),
 	})),
-) {
+): Partial<ReviewCommandDependencies> {
 	return {
 		cleanSnapshots: async () => [],
 		recoverWorktrees: async () => [],
@@ -104,7 +108,7 @@ describe("local review print mode", () => {
 
 		expect(process.exitCode).not.toBe(1)
 		expect(log).toHaveBeenCalledWith(
-			`Review complete: 0 final findings.\nStatic review: no repository code was run.\nComplete reviewer coverage.\nReport: ${summaryPath}`,
+			`Review complete: 0 final findings.\nStatic review: no repository code was run.\nComplete reviewer coverage.\nOutside stated scope: Legacy exporter — src/legacy.ts:1 — Documented non-goal.\nReport: ${summaryPath}`,
 		)
 		expect(error).toHaveBeenCalledExactlyOnceWith(
 			"Static review: the project is not trusted, so no repository code will be run. Pass --trust-change to allow builds and tests.",
@@ -126,6 +130,44 @@ describe("local review print mode", () => {
 			execution: "static",
 			installAllowed: false,
 		})
+	})
+
+	it("reads --context inputs before target resolution resets their directory", async () => {
+		const root = sandbox()
+		const contextDir = join(root, ".kimchi", "review-context")
+		const input = join(contextDir, "intent.md")
+		mkdirSync(contextDir, { recursive: true })
+		writeFileSync(input, "Done when the original selected input survives cleanup.")
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		const { api } = createExtensionApi()
+		vi.spyOn(console, "log").mockImplementation(() => {})
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const deps = dependencies(root, join(root, "report.json"))
+		deps.resolveTarget = vi.fn(async () => {
+			rmSync(input)
+			return {
+				scope: {
+					kind: "working-tree",
+					refs: { head: "working-tree", resolvedBase: "HEAD" },
+					checkoutPath: root,
+					contextDir,
+					files: { changed: 1 },
+					pinned: { baseSha: "a", headSha: "b" },
+				},
+				cleanup: async () => {},
+			} as never
+		})
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand("working-tree --context .kimchi/review-context/intent.md --lens spec", ctx, api, {
+				dependencies: deps,
+			}),
+		)
+
+		expect(deps.runPanel).toHaveBeenCalledOnce()
+		expect(readFileSync(input, "utf8")).toContain("Done when the original selected input survives cleanup.")
 	})
 
 	it("executes a trusted plain-headless local review in scoped auto mode without install consent", async () => {
@@ -410,6 +452,7 @@ describe("local review command trust notices", () => {
 				progress: { coverage: { status: "complete", unfinished_lenses: [] } },
 				findings: [],
 				summaryPath,
+				summary: reviewSummaryFixture(),
 			}
 		})
 		const deps = dependencies(root, summaryPath, runPanel)

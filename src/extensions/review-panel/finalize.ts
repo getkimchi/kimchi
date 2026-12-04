@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { lstat, readFile, stat } from "node:fs/promises"
 import { join } from "node:path"
+import { utf8Prefix } from "../../shared/utf8-prefix.js"
 import { reviewWorktreeScratchDir } from "../review-runner/index.js"
 import {
 	type EnvironmentGap,
@@ -15,7 +16,7 @@ import {
 	submitSummary,
 } from "../review-submit/store.js"
 import { completionForCoverage, reviewChecksForOutcome } from "./checks.js"
-import { boundedText, utf8Prefix } from "./excerpt.js"
+import { boundedText } from "./excerpt.js"
 import {
 	type ReviewEncounteredEnvironmentGap,
 	readReviewOrchestrationState,

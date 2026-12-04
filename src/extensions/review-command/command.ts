@@ -16,7 +16,7 @@ import {
 import { writeReviewJson } from "../review-panel/output.js"
 import { recoverReviewWorktrees } from "../review-runner/index.js"
 import { resolveReviewDirectories } from "../review-submit/paths.js"
-import { materializeLocalIntentContext } from "../review-targets/change-context.js"
+import { materializeLocalIntentContext, readLocalIntentContext } from "../review-targets/change-context.js"
 import {
 	type BareReviewRequest,
 	cleanupStaleReviewSnapshots,
@@ -169,8 +169,7 @@ function nonTuiWidgetLine(value: string): string {
 }
 
 function reviewResultSummary(
-	result: Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath"> &
-		Partial<Pick<ReviewPanelResult, "summary">>,
+	result: Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath" | "summary">,
 	execution: ResolvedReviewTrust["execution"] = "execute",
 ): string[] {
 	const coverage = result.progress.coverage
@@ -180,7 +179,7 @@ function reviewResultSummary(
 		coverage.unfinished_lenses.length
 			? `Reviewer coverage deferred; unfinished reviewers: ${coverage.unfinished_lenses.join(", ")}.`
 			: "Complete reviewer coverage.",
-		...(result.summary?.body ?? "").split(/\r?\n/).filter((line) => line.startsWith("Outside stated scope: ")),
+		...result.summary.body.split(/\r?\n/).filter((line) => line.startsWith("Outside stated scope: ")),
 	]
 }
 
@@ -680,6 +679,7 @@ async function runLocal(
 				? `Fetching ${request.provider === "github" ? "PR" : "MR"}…`
 				: "Resolving target…",
 		)
+		const intentContext = await readLocalIntentContext(ctx.cwd, request.contextFiles ?? [])
 		const target = await deps.resolveTarget(request, {
 			root: ctx.cwd,
 			contextDir: directories.contextDir,
@@ -701,7 +701,7 @@ async function runLocal(
 			onWarning: (message) => surfaceNotice(ctx, message, true),
 		})
 		try {
-			await materializeLocalIntentContext(target.scope, ctx.cwd, request.contextFiles)
+			await materializeLocalIntentContext(target.scope, intentContext)
 		} catch (error) {
 			await target.cleanup().catch(() => {})
 			throw error

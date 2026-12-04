@@ -2150,23 +2150,56 @@ describe("review panel reconciliation and fallback", () => {
 		).rejects.toThrow(/cannot combine pre_existing origin/)
 	})
 
+	it("accepts whitespace-normalized scope quotes anywhere in the cited file", async () => {
+		const source = candidate("spec", 1)
+		writeFileSync(
+			join(contextDir, "pr.md"),
+			"# Pull request\n\n## Description\nPurpose.\n\n## Non-goals\nDo not change the legacy exporter.\n",
+		)
+		const pr = scopedFinding(source, "non_goal")
+		if (!pr.triage) throw new Error("The PR scope fixture requires triage.")
+		pr.triage.stated_scope_evidence = "pr.md: Non-goals — Do not change the legacy exporter."
+		await expect(
+			validateSemanticReconciliation(semantic([pr], [source]), [source], {
+				writer: "final",
+				contextDir,
+				outputDir,
+			}),
+		).resolves.toMatchObject({ findings: [] })
+
+		writeFileSync(
+			join(contextDir, "intent.md"),
+			"## intent.md\n\nFirst copy.\n## intent.md\n\nKeep the legacy\n\t exporter unchanged.\n",
+		)
+		const duplicate = scopedFinding(source, "known_limit")
+		if (!duplicate.triage) throw new Error("The duplicate scope fixture requires triage.")
+		duplicate.triage.stated_scope_evidence = "intent.md: intent.md — Keep the legacy exporter unchanged."
+		await expect(
+			validateSemanticReconciliation(semantic([duplicate], [source]), [source], {
+				writer: "final",
+				contextDir,
+				outputDir,
+			}),
+		).resolves.toMatchObject({ findings: [] })
+	})
+
 	it.each([
-		{
-			type: "security" as const,
-			harm: "Protected data exposure crosses the authorization boundary",
-			title: "Authorization bypass",
-		},
-		{ type: "bug" as const, harm: "Unrequested user data loss crosses the integrity boundary", title: "Data deletion" },
-		{ type: "bug" as const, harm: "", title: "Data loss without a boundary marker" },
-	])("never demotes P1 security or data-loss findings: $title", async ({ type, harm, title }) => {
-		const source = candidate("spec", 1, { type, title, priority: "P1" })
+		{ priority: "P0" as const, type: "security" as const },
+		{ priority: "P1" as const, type: "bug" as const },
+		{ priority: "P1" as const, type: "design" as const },
+	])("never demotes $priority $type findings regardless of wording", async ({ priority, type }) => {
+		const source = candidate("spec", 1, {
+			type,
+			title: "A failed export destroys existing destination contents",
+			priority,
+		})
 		const outside = scopedFinding(source, "non_goal", {
 			triage: {
 				...baseTriage(source),
 				deliberate: true,
 				deliberate_evidence: "intent.md states this behavior",
-				safety_boundary: harm.length > 0,
-				safety_boundary_harm: harm,
+				safety_boundary: true,
+				safety_boundary_harm: "Existing destination contents are destroyed",
 			},
 		})
 		await expect(
@@ -2175,7 +2208,7 @@ describe("review panel reconciliation and fallback", () => {
 				contextDir,
 				outputDir,
 			}),
-		).rejects.toThrow(/P0\/P1 security or data-loss.*cannot be demoted/)
+		).rejects.toThrow(/P0\/P1 finding.*cannot be demoted/)
 	})
 
 	it("renders outside-scope-only results and invalidates cached scope decisions on intent and brief changes", async () => {

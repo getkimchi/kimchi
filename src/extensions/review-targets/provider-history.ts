@@ -1,3 +1,4 @@
+import { utf8Prefix } from "../../shared/utf8-prefix.js"
 import { api, credential, githubGraphQL, pages, requestJSON } from "../pull-request-status/provider-api.js"
 import type { Repository } from "../pull-request-status/provider-records.js"
 import {
@@ -5,7 +6,6 @@ import {
 	noteChangeContext,
 	sanitizeReviewContextText,
 	truncateReviewContext,
-	utf8ContextPrefix,
 } from "./change-context.js"
 import { writeReviewContextFile } from "./context-files.js"
 import { sanitizeReviewDisplayText } from "./provider-url.js"
@@ -84,7 +84,7 @@ function body(value: unknown): string | undefined {
 
 function author(value: unknown): string {
 	const login = object(value) ? text(value.login || value.username) : ""
-	return login ? utf8ContextPrefix(sanitizeReviewDisplayText(login), 255) || "unknown" : "unknown"
+	return login ? utf8Prefix(sanitizeReviewDisplayText(login), 255) || "unknown" : "unknown"
 }
 
 function githubComment(value: unknown, pullAuthor: string, association?: unknown): HistoryComment | undefined {
@@ -133,7 +133,7 @@ function thread(
 ): HistoryThread | undefined {
 	if (!threadId || comments.length === 0) return undefined
 	return {
-		thread_id: utf8ContextPrefix(threadId, 256),
+		thread_id: utf8Prefix(threadId, 256),
 		path: typeof path === "string" && path ? path : null,
 		line: line(currentLine),
 		original_line: line(originalLine),
@@ -259,7 +259,7 @@ async function githubHistory(
 	throw new Error("GitHub review history exceeded its page bound.")
 }
 
-function gitlabComment(value: unknown): HistoryComment | undefined {
+function gitlabComment(value: unknown, pullAuthor: string): HistoryComment | undefined {
 	if (!object(value) || value.system === true) return undefined
 	const commentBody = body(value.body)
 	if (!commentBody) return undefined
@@ -267,7 +267,14 @@ function gitlabComment(value: unknown): HistoryComment | undefined {
 	const login = author(actor)
 	return {
 		author: login,
-		role: actor?.bot === true ? "bot" : login === "unknown" ? "participant" : "reviewer",
+		role:
+			actor?.bot === true
+				? "bot"
+				: login !== "unknown" && login === pullAuthor
+					? "author"
+					: login === "unknown"
+						? "participant"
+						: "reviewer",
 		body: commentBody,
 	}
 }
@@ -278,18 +285,17 @@ async function gitlabHistory(
 	signal: AbortSignal,
 	deadline: number,
 ): Promise<ProviderHistoryDocument> {
-	const discussions = await pages(
-		repository,
-		api(repository, `merge_requests/${request.number}/discussions?per_page=100`),
-		signal,
-		deadline,
-	)
+	const [mergeRequest, discussions] = await Promise.all([
+		requestJSON(repository, api(repository, `merge_requests/${request.number}`), signal, deadline),
+		pages(repository, api(repository, `merge_requests/${request.number}/discussions?per_page=100`), signal, deadline),
+	])
+	const pullAuthor = object(mergeRequest.value) ? author(mergeRequest.value.author) : "unknown"
 	const values: DatedThread[] = []
 	let droppedComments = 0
 	for (const discussion of rows(discussions)) {
 		const notes = rows(discussion.notes).filter((note) => note.system !== true)
 		const normalized = notes.flatMap((note) => {
-			const comment = gitlabComment(note)
+			const comment = gitlabComment(note, pullAuthor)
 			return comment
 				? [{ key: String(note.id ?? JSON.stringify(comment)), comment, createdAt: timestamp(note.created_at) }]
 				: []
@@ -304,7 +310,7 @@ async function gitlabHistory(
 			position.new_line,
 			position.old_line,
 			first.resolved === true,
-			first.outdated === true || (first.type === "DiffNote" && line(position.new_line) === null),
+			first.outdated === true,
 			capped.values.map((comment) => comment.comment),
 		)
 		if (normalizedThread)

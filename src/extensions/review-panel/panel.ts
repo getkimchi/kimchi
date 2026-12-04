@@ -1,6 +1,7 @@
 import { lstat, readFile, stat } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { raceWithTimeout } from "../../shared/race-with-timeout.js"
+import { utf8Prefix } from "../../shared/utf8-prefix.js"
 import { runAgent, type ToolActivity } from "../agents/manager/agent-runner.js"
 import { getSessionState } from "../bash-background/session-registry.js"
 import {
@@ -16,7 +17,6 @@ import {
 } from "../review-runner/index.js"
 import type { EnvironmentGap } from "../review-submit/store.js"
 import { MAX_OUTPUT_FILE_BYTES, SUMMARY_SCHEMA_VERSION } from "../review-submit/store.js"
-import { utf8ContextPrefix } from "../review-targets/change-context.js"
 import {
 	ensureReviewDiff,
 	materializeReviewDiff,
@@ -273,7 +273,7 @@ const GENERIC_DEGRADED_CHANGE_BRIEF =
 	"Fallback orchestration: the orchestrator did not produce a change brief. purpose unclear; infer intent from code, tests, docs, and available review context."
 
 function degradedChangeBrief(scope: ResolvedReviewScope): string {
-	return utf8ContextPrefix(
+	return utf8Prefix(
 		`Fallback orchestration: the orchestrator did not produce a change brief. purpose unclear. Read ${scope.contextDir}/pr.md first when present, then intent.md and comments.json, and perform the same source-attributed inference from code, tests, docs, comments, and entry points. This fallback is not an environment gap.`,
 		8192,
 	)
@@ -1037,28 +1037,30 @@ class OrchestrationDriver {
 				error: "Static reviews do not accept a setup declaration; omit setup and retry start_lenses.",
 			}
 		}
-		if (this.options.resume) {
+		if (this.options.resume || this.options.orchestration.orchestrationState.lensesStarted) {
 			await this.options.orchestration.updateOrchestration((state) => {
-				state.lensesStarted = true
-				state.phase = "lenses"
 				state.changeBrief ??= changeBrief
-				if (shared) state.shared = shared
+				if (this.options.resume) {
+					state.lensesStarted = true
+					state.phase = "lenses"
+					if (shared) state.shared = shared
+				}
 			})
-			this.options.setPhase("reviewing")
-			this.reportOrchestration("reviewing")
-			return {
-				started: false,
-				resumed: true,
-				cutoff_fired: this.options.orchestration.setupState.cutoffFired,
-				...(setup
-					? {
-							setup_ignored: true,
-							message: "Persisted setup remains authoritative after resume; the fresh declaration was ignored.",
-						}
-					: {}),
+			if (this.options.resume) {
+				this.options.setPhase("reviewing")
+				this.reportOrchestration("reviewing")
+				return {
+					started: false,
+					resumed: true,
+					cutoff_fired: this.options.orchestration.setupState.cutoffFired,
+					...(setup
+						? {
+								setup_ignored: true,
+								message: "Persisted setup remains authoritative after resume; the fresh declaration was ignored.",
+							}
+						: {}),
+				}
 			}
-		}
-		if (this.options.orchestration.orchestrationState.lensesStarted) {
 			return { started: false, already_started: true, cutoff_fired: this.options.orchestration.setupState.cutoffFired }
 		}
 		const worktrees = this.options.orchestration.setupState.worktrees
@@ -1149,7 +1151,6 @@ class OrchestrationDriver {
 			await this.options.orchestration.updateOrchestration((current) => {
 				current.lensesStarted = true
 				current.phase = "lenses"
-				current.changeBrief ??= degradedChangeBrief(this.options.target.scope)
 			})
 			this.options.setPhase("reviewing")
 			this.reportOrchestration("reviewing")
