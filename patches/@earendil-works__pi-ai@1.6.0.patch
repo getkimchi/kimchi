@@ -169,10 +169,10 @@ index e88fef3637b295d03261445908e10e08f5749c2a..24d24851ee5753776f16eb957a0f5805
  //# sourceMappingURL=oauth-page.js.map
 \ No newline at end of file
 diff --git a/dist/utils/validation.js b/dist/utils/validation.js
-index 493c9d808b7168af7441210590ee24171a20dc16..26cdfc413be0cd1c4e88a74fadeb6ce20c8ef5a7 100644
+index 493c9d808b7168af7441210590ee24171a20dc16..c73899beb04b31e38d890b261be1c3a1bb892f79 100644
 --- a/dist/utils/validation.js
 +++ b/dist/utils/validation.js
-@@ -23,6 +23,132 @@ function formatValidationPath(pointer) {
+@@ -23,6 +23,134 @@ function formatValidationPath(pointer) {
          .map((segment) => segment.replace(/~1/g, "/").replace(/~0/g, "~"))
          .join(".");
  }
@@ -208,7 +208,7 @@ index 493c9d808b7168af7441210590ee24171a20dc16..26cdfc413be0cd1c4e88a74fadeb6ce2
 +    }
 +    return schema;
 +}
-+function decodeJsonEncoded(value, schema, rootSchema = schema, seen = new WeakMap()) {
++function decodeJsonEncoded(value, schema, rootSchema = schema, seen = new WeakMap(), path = []) {
 +    if (!schema || typeof schema !== "object")
 +        return value;
 +    if (typeof value === "object" && value !== null) {
@@ -222,7 +222,7 @@ index 493c9d808b7168af7441210590ee24171a20dc16..26cdfc413be0cd1c4e88a74fadeb6ce2
 +    }
 +    const referenced = resolveLocalRef(schema.$ref, rootSchema);
 +    if (referenced)
-+        value = decodeJsonEncoded(value, referenced, rootSchema, seen);
++        value = decodeJsonEncoded(value, referenced, rootSchema, seen, path);
 +    const variants = schema.anyOf ?? schema.oneOf;
 +    if (Array.isArray(variants)) {
 +        let decodingError;
@@ -230,7 +230,7 @@ index 493c9d808b7168af7441210590ee24171a20dc16..26cdfc413be0cd1c4e88a74fadeb6ce2
 +            if (!variant || typeof variant !== "object")
 +                continue;
 +            try {
-+                const candidate = decodeJsonEncoded(structuredClone(value), variant, rootSchema, new WeakMap());
++                const candidate = decodeJsonEncoded(structuredClone(value), variant, rootSchema, new WeakMap(), path);
 +                const result = getValidator(variantSchema(variant, rootSchema)).parse(candidate);
 +                if (result.ok)
 +                    return result.value;
@@ -244,7 +244,7 @@ index 493c9d808b7168af7441210590ee24171a20dc16..26cdfc413be0cd1c4e88a74fadeb6ce2
 +    }
 +    if (Array.isArray(schema.allOf)) {
 +        for (const part of schema.allOf)
-+            value = decodeJsonEncoded(value, part, rootSchema, seen);
++            value = decodeJsonEncoded(value, part, rootSchema, seen, path);
 +    }
 +    const types = schemaTypes(schema);
 +    if (typeof value === "string" && !types.includes("string") && (types.includes("array") || types.includes("object"))) {
@@ -262,7 +262,9 @@ index 493c9d808b7168af7441210590ee24171a20dc16..26cdfc413be0cd1c4e88a74fadeb6ce2
 +                value = parsed;
 +            else {
 +                const expected = types.filter((type) => type === "array" || type === "object").join(" or ");
-+                throw new Error(`Validation failed: JSON-encoded argument must decode to ${expected}.`);
++                const error = new Error(`JSON-encoded argument must decode to ${expected}.`);
++                error.validationPath = path;
++                throw error;
 +            }
 +        }
 +    }
@@ -278,26 +280,26 @@ index 493c9d808b7168af7441210590ee24171a20dc16..26cdfc413be0cd1c4e88a74fadeb6ce2
 +                itemSchema = schema.items[index] ?? schema.additionalItems;
 +            else if (schema.items && typeof schema.items === "object")
 +                itemSchema = schema.items;
-+            return itemSchema ? decodeJsonEncoded(item, itemSchema, rootSchema, seen) : item;
++            return itemSchema ? decodeJsonEncoded(item, itemSchema, rootSchema, seen, [...path, index]) : item;
 +        });
 +    }
 +    if (typeof value === "object" && value !== null) {
 +        for (const [key, item] of Object.entries(value)) {
 +            let matched = false;
 +            if (schema.properties && typeof schema.properties === "object" && Object.hasOwn(schema.properties, key)) {
-+                value[key] = decodeJsonEncoded(item, schema.properties[key], rootSchema, seen);
++                value[key] = decodeJsonEncoded(item, schema.properties[key], rootSchema, seen, [...path, key]);
 +                matched = true;
 +            }
 +            if (schema.patternProperties && typeof schema.patternProperties === "object") {
 +                for (const [pattern, patternSchema] of Object.entries(schema.patternProperties)) {
 +                    if (new RegExp(pattern, "u").test(key)) {
-+                        value[key] = decodeJsonEncoded(value[key], patternSchema, rootSchema, seen);
++                        value[key] = decodeJsonEncoded(value[key], patternSchema, rootSchema, seen, [...path, key]);
 +                        matched = true;
 +                    }
 +                }
 +            }
 +            if (!matched && schema.additionalProperties && typeof schema.additionalProperties === "object")
-+                value[key] = decodeJsonEncoded(value[key], schema.additionalProperties, rootSchema, seen);
++                value[key] = decodeJsonEncoded(value[key], schema.additionalProperties, rootSchema, seen, [...path, key]);
 +        }
 +    }
 +    return value;
@@ -305,12 +307,21 @@ index 493c9d808b7168af7441210590ee24171a20dc16..26cdfc413be0cd1c4e88a74fadeb6ce2
  /**
   * Finds a tool by name and validates the tool call arguments against its JSON Schema
   * @param tools Array of tool definitions
-@@ -51,7 +177,7 @@ export function validateToolArguments(tool, toolCall) {
+@@ -51,7 +179,16 @@ export function validateToolArguments(tool, toolCall) {
          throw new Error(`Invalid arguments for tool "${toolCall.name}": ${toolCall.argumentsError}`);
      }
      // A copy, so tools that modify their arguments never modify the tool call in the transcript.
 -    const result = getValidator(tool.parameters).parse(structuredClone(toolCall.arguments));
-+    const result = getValidator(tool.parameters).parse(decodeJsonEncoded(structuredClone(toolCall.arguments), tool.parameters));
++    let result;
++    try {
++        result = getValidator(tool.parameters).parse(decodeJsonEncoded(structuredClone(toolCall.arguments), tool.parameters));
++    }
++    catch (error) {
++        if (!error || typeof error !== "object" || !Array.isArray(error.validationPath))
++            throw error;
++        const path = error.validationPath.length === 0 ? "" : `/${error.validationPath.map((segment) => String(segment).replace(/~/g, "~0").replace(/\//g, "~1")).join("/")}`;
++        result = { ok: false, errors: [{ path, message: error.message }] };
++    }
      if (result.ok) {
          return result.value;
      }

@@ -161,6 +161,30 @@ describe("JSON-encoded tool arguments", () => {
 			args: { payload: { xs: '{"wrong":true}' } },
 		},
 	])("$name", ({ schema, args }) => {
-		expect(() => validate(schema, args)).toThrow(/Validation failed: JSON-encoded argument/)
+		expect(() => validate(schema, args)).toThrow(/JSON-encoded argument must decode to array\./)
+	})
+
+	it("formats wrong-shape decoding errors with tool name, field path and received arguments", () => {
+		const schema = {
+			type: "object",
+			properties: { payload: { anyOf: [objectWithArray, { type: "null" }] } },
+		}
+		let message: string | undefined
+
+		try {
+			validate(schema, { payload: { xs: "42" } })
+		} catch (error: unknown) {
+			message = (error as Error).message
+		}
+
+		expect(message).toBe(`Validation failed for tool "decode-test":
+  - payload.xs: JSON-encoded argument must decode to array.
+
+Received arguments:
+{
+  "payload": {
+    "xs": "42"
+  }
+}`)
 	})
 })
