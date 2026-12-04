@@ -540,6 +540,9 @@ export class KimchiAcpAgent {
 		toolResultContent,
 		wireSafeToolResult,
 		clientOptedIntoMcpOAuthTurn: () => getClientOptedIntoMcpOAuthTurn(this.clientCapabilities),
+		presentToolCall: (toolName, update) => this.presentToolCall(toolName, update),
+		agentContent: (sessionId, toolName, piToolCallId, content) =>
+			this.agentContent(sessionId, toolName, piToolCallId, content),
 		stripAnsi,
 	}
 	private sessions = new Map<string, SessionRecord>()
@@ -1690,6 +1693,9 @@ export class KimchiAcpAgent {
 			// when the loadSession promise settles. No turn context is created, so a
 			// concurrent session/cancel during replay is a no-op — a turn must not
 			// be considered active during replay.
+			// Recover child associations first (as the attach path does) so replayed
+			// Agent rows can carry the same native session link a live turn did.
+			await this.subagentRegistry.replay(session, replayHistory)
 			if (replayHistory) this.replayTranscript(session)
 			this.scheduleAvailableCommandsUpdate(sessionId)
 			this.scheduleProjectTrustUpdate(sessionId)
@@ -1700,7 +1706,6 @@ export class KimchiAcpAgent {
 				initialMode.mode,
 				getClientOptedIntoModelThinking(this.clientCapabilities),
 			)
-			await this.subagentRegistry.replay(session, replayHistory)
 			// Same seeding as newSession (see there) — a resumed Auto session
 			// hydrates its pick before this point, so the label is already final.
 			record.lastModelOptionName = autoOptionName(configOptions)

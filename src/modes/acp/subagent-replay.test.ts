@@ -78,6 +78,52 @@ function toolTurn(): unknown[] {
 	]
 }
 
+/** Parent-side Agent call for `childId`, in the persisted shape the live run records. */
+function parentAgentTurn(childId: string): unknown[] {
+	const toolCallId = `provider-spawn-${childId}`
+	return [
+		{
+			type: "message",
+			message: {
+				role: "assistant",
+				content: [
+					{
+						type: "toolCall",
+						id: toolCallId,
+						name: "Agent",
+						arguments: { description: `Description for ${childId}`, prompt: "Delegated task" },
+					},
+				],
+			},
+		},
+		{
+			type: "message",
+			message: {
+				role: "toolResult",
+				toolCallId,
+				toolName: "Agent",
+				content: [{ type: "text", text: "child finished" }],
+				details: { agentId: `run-${childId}`, status: "completed" },
+				isError: false,
+				timestamp: 1,
+			},
+		},
+	]
+}
+
+function parentAgentRows(updates: SessionNotification[], parentId: string) {
+	const rows = updates.filter(
+		({ sessionId, update }) =>
+			sessionId === parentId && (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update"),
+	)
+	const call = rows.find(({ update }) => update.sessionUpdate === "tool_call")?.update
+	const result = rows.find(({ update }) => update.sessionUpdate === "tool_call_update")?.update
+	if (call?.sessionUpdate !== "tool_call" || result?.sessionUpdate !== "tool_call_update") {
+		throw new Error("Missing replayed parent Agent rows")
+	}
+	return { call, result }
+}
+
 function setModel(session: ReplayFakeSession, id: string): void {
 	const selected = { provider: "test", id, name: id, reasoning: true }
 	session.model = selected
@@ -462,6 +508,38 @@ describe("ACP parent-driven subagent replay", () => {
 		expect(updates.at(-1)?.update).toEqual({ sessionUpdate: "config_option_update", configOptions: [] })
 		expect(resources).toHaveBeenCalledOnce()
 		expect(dispose).toHaveBeenCalledOnce()
+	})
+
+	it("replays parent Agent rows with the live subagent presentation and native session link", async () => {
+		const root = new ReplayFakeSession("parent")
+		root.entries = [...parentAgentTurn("child"), association("parent", "child")]
+		const child = new ReplayFakeSession("child", "/workspace/child", "/sessions/parent.jsonl")
+		const { agent, updates } = harness(root, () => child)
+
+		await agent.loadSession({ sessionId: "parent", cwd: "/workspace", mcpServers: [] })
+		await flush()
+
+		const { call, result } = parentAgentRows(updates, "parent")
+		expect(call).toMatchObject({ name: "subagent", kind: "other", _meta: { piToolCallId: "provider-spawn-child" } })
+		expect(result).toMatchObject({ name: "subagent", kind: "other", status: "completed" })
+		expect(result.content?.at(-1)).toEqual({ type: "session", sessionId: "child" })
+		expect(result.content?.filter((item) => item.type === "session")).toHaveLength(1)
+	})
+
+	it("replays parent Agent rows unchanged for clients without subagent support", async () => {
+		const root = new ReplayFakeSession("parent")
+		root.entries = [...parentAgentTurn("child"), association("parent", "child")]
+		const child = new ReplayFakeSession("child", "/workspace/child", "/sessions/parent.jsonl")
+		const { agent, updates } = harness(root, () => child, {})
+
+		await agent.loadSession({ sessionId: "parent", cwd: "/workspace", mcpServers: [] })
+		await flush()
+
+		const { call, result } = parentAgentRows(updates, "parent")
+		expect(call.kind).toBe("think")
+		expect(call).not.toHaveProperty("name")
+		expect(result).not.toHaveProperty("name")
+		expect(result.content?.some((item) => item.type === "session")).toBe(false)
 	})
 
 	it("keeps cloned roots and capability-off connections isolated", async () => {
