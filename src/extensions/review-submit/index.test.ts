@@ -91,6 +91,33 @@ describe("reviewSubmitExtension", () => {
 		])
 	})
 
+	it("forwards optional finding and summary triage fields through the registered tools", async () => {
+		const harness = activeHarness()
+		const finding = await harness
+			.getRegisteredTool("submit_finding")
+			.execute(
+				"finding-triage",
+				{ ...validFinding, origin: "unknown" as const, deferred: true as const },
+				undefined,
+				undefined,
+				createToolContext({ cwd: projectDir }),
+			)
+		expect(finding.details).toMatchObject({ accepted: true })
+		const summaryInput = {
+			...validSummary,
+			pre_existing: [{ title: "Old issue", path: "old.ts", line: 1, note: "Known limit." }],
+			outside_scope: [{ title: "Other work", path: "other.ts", line: 2, note: "Excluded." }],
+			edge_cases: ["Empty input was checked."],
+		}
+		const summary = await harness
+			.getRegisteredTool("submit_summary")
+			.execute("summary-triage", summaryInput, undefined, undefined, createToolContext({ cwd: projectDir }))
+		expect(summary.details).toMatchObject({ accepted: true })
+		expect(
+			JSON.parse(readFileSync(join(projectDir, ".kimchi", "review-output", "summary", "final.json"), "utf8")),
+		).toMatchObject(summaryInput)
+	})
+
 	it("honors --review-writer and its limit", async () => {
 		const harness = activeHarness({ "review-writer": "reviewer-1", "review-writer-limit": "1" })
 		const first = await harness

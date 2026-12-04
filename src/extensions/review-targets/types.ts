@@ -1,25 +1,28 @@
 import type { ReviewPanelArguments } from "../review-panel/lenses.js"
+import type { ReviewChangeContext } from "./change-context.js"
 import type { PreparedProviderReview } from "./provider.js"
 
 export type ReviewPanelParseResult = ReviewPanelArguments
 
 export const REVIEW_TARGET_SYNTAX = [
-	"/review working-tree [--fetch]",
-	"/review <branch> [--base <ref>] [--prefer local|remote] [--fetch]",
-	"/review branch <ref> [--base <ref>] [--prefer local|remote] [--fetch]",
-	"/review branch <ref> [--base <ref>] --include-working-tree [--fetch]",
-	"/review <GitHub pull-request or GitLab merge-request URL> [--base <ref>] [--fetch]",
+	"/review working-tree [--fetch] [--context <file>]...",
+	"/review <branch> [--base <ref>] [--prefer local|remote] [--fetch] [--context <file>]...",
+	"/review branch <ref> [--base <ref>] [--prefer local|remote] [--fetch] [--context <file>]...",
+	"/review branch <ref> [--base <ref>] --include-working-tree [--fetch] [--context <file>]...",
+	"/review <GitHub pull-request or GitLab merge-request URL> [--base <ref>] [--fetch] [--context <file>]...",
 ] as const
 
 export interface BareReviewRequest {
 	kind: "bare"
 	fetch: boolean
+	contextFiles?: string[]
 	panel?: ReviewPanelArguments
 }
 
 export interface WorkingTreeReviewRequest {
 	kind: "working-tree"
 	fetch: boolean
+	contextFiles?: string[]
 	panel?: ReviewPanelArguments
 }
 
@@ -32,6 +35,7 @@ export interface BranchReviewRequest {
 	includeWorkingTree: boolean
 	fetch: boolean
 	prefer?: ReviewBranchPreference
+	contextFiles?: string[]
 	panel?: ReviewPanelArguments
 }
 
@@ -45,6 +49,7 @@ export interface ProviderReviewRequest {
 	number: number
 	base?: string
 	fetch: boolean
+	contextFiles?: string[]
 	panel?: ReviewPanelArguments
 }
 
@@ -207,6 +212,8 @@ export interface ResolvedReviewScope {
 	/** Optional while loading state saved before pinned diff artifacts were introduced. */
 	diff?: ReviewDiffContext
 	limitations: ReviewLimitation[]
+	/** Internal change-intent provenance; never part of public findings or summaries. */
+	changeContext?: ReviewChangeContext
 	/** Provider presentation metadata; comparison and artifact formats are otherwise unchanged. */
 	pullRequest?: {
 		provider: "github" | "gitlab"

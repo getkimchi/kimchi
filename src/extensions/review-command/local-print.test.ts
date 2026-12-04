@@ -7,10 +7,11 @@ import { resetOrgPolicyForTests } from "../../org-policy.js"
 import { createCommandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { seedOrgPolicy } from "../__mocks__/org-policy.js"
+import { reviewSummaryFixture } from "../__mocks__/review-summary.js"
 import { clearPermissionModeEnv, setPermissionMode } from "../permissions/mode-controller.js"
 import { unregisterSessionPermissionFlagController } from "../permissions/mode-controller-registry.js"
 import { withPrintGate } from "../print-mode.js"
-import { runReviewCommand } from "./command.js"
+import { type ReviewCommandDependencies, runReviewCommand } from "./command.js"
 import type { PreparedReviewManifest, ReviewManifest } from "./manifest.js"
 
 vi.mock("../../api/org-settings.js", () => ({ fetchOrgPolicy: vi.fn() }))
@@ -41,8 +42,11 @@ function dependencies(
 		progress: { coverage: { status: "complete", unfinished_lenses: [] } },
 		findings: [],
 		summaryPath,
+		summary: reviewSummaryFixture(
+			"Coverage: complete.\nOutside stated scope: Legacy exporter — src/legacy.ts:1 — P1 bug, deferred by the PR: Documented non-goal.",
+		),
 	})),
-) {
+): Partial<ReviewCommandDependencies> {
 	return {
 		cleanSnapshots: async () => [],
 		recoverWorktrees: async () => [],
@@ -104,7 +108,7 @@ describe("local review print mode", () => {
 
 		expect(process.exitCode).not.toBe(1)
 		expect(log).toHaveBeenCalledWith(
-			`Review complete: 0 final findings.\nStatic review: no repository code was run.\nComplete reviewer coverage.\nReport: ${summaryPath}`,
+			`Review complete: 0 final findings.\nStatic review: no repository code was run.\nComplete reviewer coverage.\nOutside stated scope: Legacy exporter — src/legacy.ts:1 — P1 bug, deferred by the PR: Documented non-goal.\nReport: ${summaryPath}`,
 		)
 		expect(error).toHaveBeenCalledExactlyOnceWith(
 			"Static review: the project is not trusted, so no repository code will be run. Pass --trust-change to allow builds and tests.",
@@ -126,6 +130,134 @@ describe("local review print mode", () => {
 			execution: "static",
 			installAllowed: false,
 		})
+	})
+
+	it("prints the existing non-blocking verdict when findings are deferred", async () => {
+		const root = sandbox()
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		ctx.isProjectTrusted = vi.fn(() => true)
+		const { api } = createExtensionApi()
+		const log = vi.spyOn(console, "log").mockImplementation(() => {})
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const summaryPath = join(root, "report.json")
+		const deps = dependencies(root, summaryPath)
+		deps.runPanel = vi.fn(async () => ({
+			progress: { coverage: { status: "complete", unfinished_lenses: [] } },
+			findings: [
+				{
+					schema_version: "review-finding/v1",
+					id: "final-1",
+					writer: "final",
+					seq: 1,
+					created_at: "2026-12-04T12:00:00Z",
+					path: "src/value.ts",
+					line: 2,
+					title: "The new export lacks a behavior guard",
+					description: "The new export changes behavior without a guard.",
+					explanation: "Deferred by the PR: The guard is follow-up work.",
+					suggestion: "Guard the changed behavior.",
+					priority: "P1",
+					type: "security",
+					deferred: true,
+				},
+			],
+			summaryPath,
+			summary: reviewSummaryFixture("Verdict: Only deferred issues found (1 deferred)\nCoverage: complete."),
+		})) as never
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+		)
+
+		expect(log).toHaveBeenCalledWith(
+			`Review complete: 1 final finding.\nComplete reviewer coverage.\nVerdict: Only deferred issues found (1 deferred)\nReport: ${summaryPath}`,
+		)
+	})
+
+	it.each([
+		{
+			name: "summary-only deferrals",
+			verdict: "Verdict: Only deferred issues found (1 deferred)",
+			outsideScope:
+				"Outside stated scope: Legacy exporter — src/legacy.ts:1 — P2 bug, deferred by the PR: Documented non-goal.",
+		},
+		{
+			name: "pre-existing exclusions",
+			verdict: "Verdict: No issues introduced by this change (1 pre-existing)",
+		},
+	])("prints the verdict for $name without public deferred findings", async ({ verdict, outsideScope }) => {
+		const root = sandbox()
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		ctx.isProjectTrusted = vi.fn(() => true)
+		const { api } = createExtensionApi()
+		const log = vi.spyOn(console, "log").mockImplementation(() => {})
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const summaryPath = join(root, "report.json")
+		const deps = dependencies(root, summaryPath)
+		deps.runPanel = vi.fn(async () => ({
+			progress: { coverage: { status: "complete", unfinished_lenses: [] } },
+			findings: [],
+			summaryPath,
+			summary: reviewSummaryFixture(
+				[verdict, "Coverage: complete.", ...(outsideScope ? [outsideScope] : [])].join("\n"),
+			),
+		})) as never
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+		)
+
+		expect(log).toHaveBeenCalledWith(
+			[
+				"Review complete: 0 final findings.",
+				"Complete reviewer coverage.",
+				verdict,
+				...(outsideScope ? [outsideScope] : []),
+				`Report: ${summaryPath}`,
+			].join("\n"),
+		)
+	})
+
+	it("reads --context inputs before target resolution resets their directory", async () => {
+		const root = sandbox()
+		const contextDir = join(root, ".kimchi", "review-context")
+		const input = join(contextDir, "intent.md")
+		mkdirSync(contextDir, { recursive: true })
+		writeFileSync(input, "Done when the original selected input survives cleanup.")
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		const { api } = createExtensionApi()
+		vi.spyOn(console, "log").mockImplementation(() => {})
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const deps = dependencies(root, join(root, "report.json"))
+		deps.resolveTarget = vi.fn(async () => {
+			rmSync(input)
+			return {
+				scope: {
+					kind: "working-tree",
+					refs: { head: "working-tree", resolvedBase: "HEAD" },
+					checkoutPath: root,
+					contextDir,
+					files: { changed: 1 },
+					pinned: { baseSha: "a", headSha: "b" },
+				},
+				cleanup: async () => {},
+			} as never
+		})
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand("working-tree --context .kimchi/review-context/intent.md --lens spec", ctx, api, {
+				dependencies: deps,
+			}),
+		)
+
+		expect(deps.runPanel).toHaveBeenCalledOnce()
+		expect(readFileSync(input, "utf8")).toContain("Done when the original selected input survives cleanup.")
 	})
 
 	it("executes a trusted plain-headless local review in scoped auto mode without install consent", async () => {
@@ -410,6 +542,7 @@ describe("local review command trust notices", () => {
 				progress: { coverage: { status: "complete", unfinished_lenses: [] } },
 				findings: [],
 				summaryPath,
+				summary: reviewSummaryFixture(),
 			}
 		})
 		const deps = dependencies(root, summaryPath, runPanel)

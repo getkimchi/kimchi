@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { mkdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -178,6 +178,39 @@ describe("review-finding/v1 field validation", () => {
 
 		expect(await submitFinding(validFinding(), context)).toMatchObject({ accepted: false, reason: "output_read" })
 		expect(outputText()).toBe(malformed)
+	})
+
+	it("stores each origin and emits only true deferral markers", async () => {
+		expect(await submitRaw({ ...validFinding(), origin: "introduced" })).toMatchObject({ accepted: true })
+		expect(await submitRaw({ ...validFinding(), origin: "unknown", deferred: true })).toMatchObject({ accepted: true })
+		expect(await submitRaw({ ...validFinding(), origin: "pre_existing" })).toMatchObject({ accepted: true })
+
+		const records = outputText()
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line))
+		expect(records[0]).toMatchObject({ origin: "introduced" })
+		expect(records[0]).not.toHaveProperty("deferred")
+		expect(records[1]).toMatchObject({ origin: "unknown", deferred: true })
+		expect(records[2]).toMatchObject({ origin: "pre_existing" })
+		expect(records[2]).not.toHaveProperty("deferred")
+	})
+
+	it.each([
+		[{ origin: "stale" }, "origin"],
+		[{ origin: "" }, "origin"],
+		[{ origin: null }, "origin"],
+		[{ deferred: false }, "deferred"],
+		[{ deferred: null }, "deferred"],
+		[{ deferred: "true" }, "deferred"],
+		[{ origin: "pre_existing", deferred: true }, "deferred"],
+	])("rejects invalid finding triage metadata %j", async (bad, field) => {
+		expect(await submitRaw({ ...validFinding(), ...bad })).toMatchObject({
+			accepted: false,
+			reason: "invalid_field",
+			field,
+		})
+		expect(existsSync(join(sandbox, "review-output", "findings", "final.jsonl"))).toBe(false)
 	})
 
 	it("accepts design findings through the same v1 schema and preserves the type", async () => {

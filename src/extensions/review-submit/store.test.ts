@@ -27,6 +27,9 @@ describe("review submit store", () => {
 			reviewed: "Examined the changed cancellation logic and ran focused checks.",
 			checks: { status: "partial" as const, reason: "The focused check could not start." },
 			relevant_tests_failed: false,
+			pre_existing: [{ title: "Existing parser limit", path: "legacy.ts", line: 14, note: "The base has this limit." }],
+			outside_scope: [{ title: "Adjacent cleanup", path: "docs/usage.md", line: 7, note: "Excluded by the request." }],
+			edge_cases: ["Empty input and retry behavior were considered."],
 			completion: { reviewers_total: 4, reviewers_finished: 2, reviewers_failed: 1, time_limit_reached: true },
 		}
 		const context = { ...paths(homeDir), writer: "final", now: NOW }
@@ -35,6 +38,90 @@ describe("review submit store", () => {
 			readFileSync(join(homeDir, "review-output", "summary", "final.json"), "utf8"),
 		) as typeof input
 		expect(written).toMatchObject(input)
+	})
+
+	it("omits each empty triage summary list", async () => {
+		const context = { ...paths(homeDir), writer: "final", now: NOW }
+		expect(
+			await submitSummary({ body: "Fixture body.", pre_existing: [], outside_scope: [], edge_cases: [] }, context),
+		).toMatchObject({ accepted: true })
+		const written = JSON.parse(readFileSync(join(homeDir, "review-output", "summary", "final.json"), "utf8"))
+		expect(written).not.toHaveProperty("pre_existing")
+		expect(written).not.toHaveProperty("outside_scope")
+		expect(written).not.toHaveProperty("edge_cases")
+	})
+
+	it("trims triage summary text and accepts exact Unicode and integer limits", async () => {
+		const item = {
+			title: `  ${"🙂".repeat(80)}  `,
+			path: `  ${"p".repeat(512)}  `,
+			line: 2_147_483_647,
+			note: `  ${"🙂".repeat(500)}  `,
+		}
+		const context = { ...paths(homeDir), writer: "final", now: NOW }
+		expect(
+			await submitSummary(
+				{ body: "Fixture body.", outside_scope: [item], edge_cases: [`  ${"🙂".repeat(500)}  `] },
+				context,
+			),
+		).toMatchObject({ accepted: true })
+		const written = JSON.parse(readFileSync(join(homeDir, "review-output", "summary", "final.json"), "utf8"))
+		expect(written.outside_scope).toEqual([
+			{
+				title: "🙂".repeat(80),
+				path: "p".repeat(512),
+				line: 2_147_483_647,
+				note: "🙂".repeat(500),
+			},
+		])
+		expect(written.edge_cases).toEqual(["🙂".repeat(500)])
+	})
+
+	it("accepts exactly 20 items in each triage summary list", async () => {
+		const item = { title: "Old issue", path: "old.ts", line: 1, note: "Known limit." }
+		const context = { ...paths(homeDir), writer: "final", now: NOW }
+		expect(
+			await submitSummary(
+				{
+					body: "Fixture body.",
+					pre_existing: Array.from({ length: 20 }, () => item),
+					outside_scope: Array.from({ length: 20 }, () => item),
+					edge_cases: Array.from({ length: 20 }, (_, index) => `Checked case ${index}.`),
+				},
+				context,
+			),
+		).toMatchObject({ accepted: true })
+	})
+
+	const validItem = { title: "Old issue", path: "old.ts", line: 1, note: "Known limit." }
+	it.each([
+		[{ pre_existing: Array.from({ length: 21 }, () => validItem) }, "pre_existing"],
+		[{ outside_scope: Array.from({ length: 21 }, () => validItem) }, "outside_scope"],
+		[{ edge_cases: Array.from({ length: 21 }, () => "Checked case.") }, "edge_cases"],
+		[{ pre_existing: [{ ...validItem, unexpected: true }] }, "unexpected"],
+		[{ pre_existing: [{ ...validItem, title: " " }] }, "pre_existing[0].title"],
+		[{ pre_existing: [{ ...validItem, title: "🙂".repeat(81) }] }, "pre_existing[0].title"],
+		[{ pre_existing: [{ ...validItem, path: "p".repeat(513) }] }, "pre_existing[0].path"],
+		[{ pre_existing: [{ ...validItem, note: "🙂".repeat(501) }] }, "pre_existing[0].note"],
+		[{ pre_existing: [{ ...validItem, note: "line\nbreak" }] }, "pre_existing[0].note"],
+		[{ pre_existing: [{ ...validItem, path: "tab\tseparated" }] }, "pre_existing[0].path"],
+		[{ outside_scope: [{ ...validItem, title: "separator\u2028line" }] }, "outside_scope[0].title"],
+		[{ outside_scope: [{ ...validItem, note: "nul\0character" }] }, "outside_scope[0].note"],
+		[{ pre_existing: [{ ...validItem, line: 0 }] }, "pre_existing[0].line"],
+		[{ pre_existing: [{ ...validItem, line: 1.5 }] }, "pre_existing[0].line"],
+		[{ pre_existing: [{ ...validItem, line: 2_147_483_648 }] }, "pre_existing[0].line"],
+		[{ pre_existing: [{ title: "No line", path: "old.ts", note: "Known limit." }] }, "pre_existing[0].line"],
+		[{ edge_cases: [" "] }, "edge_cases[0]"],
+		[{ edge_cases: ["🙂".repeat(501)] }, "edge_cases[0]"],
+		[{ edge_cases: ["separator\u2029line"] }, "edge_cases[0]"],
+		[{ edge_cases: ["control\u0085character"] }, "edge_cases[0]"],
+	])("rejects invalid triage summary data %j", async (bad, field) => {
+		const result = await submitSummary({ body: "Fixture body.", ...bad } as SummaryInput, {
+			...paths(homeDir),
+			writer: "final",
+			now: NOW,
+		})
+		expect(result).toMatchObject({ accepted: false, reason: "invalid_field", field })
 	})
 
 	it.each([

@@ -334,7 +334,7 @@ function packGroups(groups: FindingGroup[]): PackedReviewFindings {
 		].sort(compareText)
 		const derivedFrom = completeDerivedFrom.slice(0, MAX_DERIVED_FROM_IDS)
 		const seq = records.length + 1
-		const { path, line, title, description, explanation, suggestion, priority, type } = group.finding
+		const { path, line, title, description, explanation, suggestion, priority, type, origin, deferred } = group.finding
 		const record: ReviewFindingRecord = {
 			schema_version: FINDING_SCHEMA_VERSION,
 			id: `final-${seq}`,
@@ -349,6 +349,8 @@ function packGroups(groups: FindingGroup[]): PackedReviewFindings {
 			suggestion,
 			priority,
 			type,
+			...(origin === undefined ? {} : { origin }),
+			...(deferred === true ? { deferred: true } : {}),
 			derived_from: derivedFrom,
 		}
 		const next = [...records, record]

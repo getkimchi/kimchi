@@ -3,6 +3,7 @@ import { join } from "node:path"
 import { initTheme } from "@earendil-works/pi-coding-agent"
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui"
 import { beforeAll, describe, expect, it } from "vitest"
+import { reviewSummaryFixture } from "../__mocks__/review-summary.js"
 import { testTheme } from "../__mocks__/theme.js"
 import { resolveReviewPanel } from "../review-panel/lenses.js"
 import { createInitialPanelState } from "../review-panel/state.js"
@@ -68,7 +69,7 @@ function details(overrides: Partial<ReviewResultDetails> = {}): ReviewResultDeta
 		},
 		reviewSummary:
 			"Coverage: complete. All 2 selected lenses submitted; 2 final findings from 3 accepted candidates. Priority counts: P4=2.\nOrchestrator: reconciled the findings carefully.",
-		summaryTriage: { preExisting: [], edgeCases: [] },
+		summaryTriage: { preExisting: [], outsideScope: [], edgeCases: [] },
 		summaryPath: "/tmp/review/summary/final.json",
 		cwd: "/tmp/review",
 		...overrides,
@@ -593,6 +594,7 @@ describe("review Markdown structure", () => {
 						note: "Legacy inputs can be rejected.",
 					},
 				],
+				outsideScope: [],
 				edgeCases: ["Synthetic double cancellation checked; no proportional fix recommended."],
 			},
 			suiteOutcome: { status: "full", note: "Focused tests passed." },
@@ -620,16 +622,19 @@ describe("review Markdown structure", () => {
 	it("preserves marker lines in orchestrator prose without promoting them into triage sections", () => {
 		const source = details({
 			reviewSummary:
-				"Coverage: complete. All 2 selected lenses submitted.\nOrchestrator: The analysis discussed these labels:\nPre-existing issues:\n- prose-only bullet\nEdge cases considered: prose-only note\nRelevant tests: full. Focused tests passed.",
+				"Coverage: complete. All 2 selected lenses submitted.\nOrchestrator: The analysis discussed these labels:\nPre-existing issues:\n- prose-only bullet\nOutside stated scope: prose-only outside\nEdge cases considered: prose-only note\nRelevant tests: full. Focused tests passed.",
 			suiteOutcome: { status: "full", note: "Focused tests passed." },
 		})
 		const collapsed = buildReviewResultMarkdown(source, false)
 		expect(collapsed).not.toContain("### Pre-existing issues")
+		expect(collapsed).not.toContain("### Outside stated scope")
 		expect(collapsed).not.toContain("**Edge cases considered:**")
 		expect(collapsed).not.toContain("prose-only bullet")
+		expect(collapsed).not.toContain("prose-only outside")
 		expect(collapsed).not.toContain("prose-only note")
 		const expanded = buildReviewResultMarkdown(source, true)
 		expect(expanded).not.toContain("### Pre-existing issues")
+		expect(expanded).not.toContain("### Outside stated scope")
 		expect(expanded).not.toContain("**Edge cases considered:**")
 		expect(expanded).toContain("Pre-existing issues:")
 		expect(expanded).toContain("- prose-only bullet")
@@ -689,9 +694,41 @@ describe("review Markdown structure", () => {
 			},
 			findings: [],
 			summaryPath: "/fixture/output/summary/final.json",
+			summary: reviewSummaryFixture(),
 		})
 		expect(result.reviewed).toBe("Examined the cached parser review and its focused checks.")
 		expect(result.suiteOutcome).toEqual(suiteOutcome)
+	})
+
+	it("renders outside-stated-scope entries without creating a finding or ordinary prose section", () => {
+		const source = details({
+			reviewSummary:
+				"Coverage: complete. All 2 selected lenses submitted; 0 final findings from 1 accepted candidate. Priority counts: none.\nOutside stated scope: Legacy mode differs — src/legacy.ts:8 — P1 bug, deferred by the PR: Non-goal described in intent.md.",
+			summaryTriage: {
+				preExisting: [],
+				outsideScope: [
+					{
+						title: "Legacy mode differs",
+						path: "src/legacy.ts:8",
+						note: "P1 bug, deferred by the PR: Non-goal described in intent.md.",
+					},
+				],
+				edgeCases: [],
+			},
+		})
+		for (const expanded of [false, true]) {
+			const markdown = buildReviewResultMarkdown(source, expanded)
+			expect(markdown).toContain("### Outside stated scope")
+			expect(markdown).toContain(
+				"- Legacy mode differs — src/legacy.ts:8 — P1 bug, deferred by the PR: Non-goal described in intent.md.",
+			)
+			expect(markdown).toContain("**Verdict:** No issues found")
+			expect(markdown).not.toContain("### How it was reviewed")
+			const terminal = renderReviewResultLines(source, testTheme, 120, expanded).join("\n")
+			expect(terminal).toContain("Outside stated scope")
+			expect(terminal).toContain("Legacy mode differs")
+			expect(terminal).toContain("P1 bug, deferred by the PR:")
+		}
 	})
 
 	it("states static execution once in the expanded review account", () => {

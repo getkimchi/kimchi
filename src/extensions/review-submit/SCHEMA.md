@@ -33,6 +33,8 @@ Every candidate and final record contains:
 - `suggestion`: required, 1..500 Unicode code points after trimming. The concrete fix.
 - `priority`: required, one of `P0`, `P1`, `P2`, `P3`, `P4`.
 - `type`: required, one of `bug`, `security`, `reliability`, `performance`, `convention`, `test-gap`, `docs`, `design`.
+- `origin`: optional `introduced`, `pre_existing`, or `unknown` from reconciliation triage. Records without triage omit it; null and empty values are invalid.
+- `deferred`: optional literal `true` for a triaged deferred security, permission-control, or data-loss finding. Omit it otherwise; `false` and null are invalid, and `origin: pre_existing` takes precedence so the two are never emitted together.
 - `derived_from`: optional array of at most 50 prior or merged finding IDs; each ID is non-empty and at most 256 UTF-8 bytes.
 
 Priority means likely impact under the conditions that actually trigger it, not worst-case impact:
@@ -49,7 +51,7 @@ Test-gap and maintainability findings are P3 when they put security checks, data
 
 Text lengths are measured in Unicode code points after trimming; UTF-8 bytes are not substituted. The stored fields are trimmed. Over-limit input is rejected with the field, maximum, and actual length so the caller can rewrite it. Description, explanation, and suggestion rejections request a fresh rewrite toward their drafting targets (200, 1600, and 400 code points respectively), not incremental trimming. A rejection's `errors` list aggregates all invalid finding text fields with their individual messages, limits, and actual lengths. The tools never truncate silently. Unknown fields, including the removed `severity` and finding-level `evidence`, are rejected. Stored submission reads and final serialization validate schema, matching writer/sequence/ID, timestamps, and all semantic fields.
 
-Interim candidate checkpoints preserve submitted priorities. Only final wrap-up publication, including reused or recovered fallback, applies caps in code: `convention` and `docs` become `P4`, and `test-gap` becomes at most `P3`. No `priority_capped_from` metadata is emitted. Final ranking and coverage use capped priorities and remapped contiguous final IDs. Reconciliation may change `title` and `priority`; omitted fields copy from the first listed candidate. Multi-candidate merged findings may additionally supply synthesized `description`, `explanation`, and `suggestion` text, subject to normal validation. Other semantic fields must exactly match one best-supported source candidate.
+Interim candidate checkpoints preserve submitted priorities. Only final wrap-up publication, including reused or recovered fallback, applies caps in code: `convention` and `docs` become `P4`, and `test-gap` becomes at most `P3`. No `priority_capped_from` metadata is emitted. Final ranking and coverage use capped priorities and remapped contiguous final IDs. Reconciliation may change `title` and `priority`; omitted fields copy from the first listed candidate. Multi-candidate merged findings may additionally supply synthesized `description`, `explanation`, and `suggestion` text, subject to normal validation. Other semantic fields must exactly match one best-supported source candidate. The final writer copies `origin` and true `deferred` only from validated semantic triage; legacy-recovery and deterministic-fallback findings omit both.
 
 ## `review-summary/v1`
 
@@ -58,11 +60,13 @@ Interim candidate checkpoints preserve submitted priorities. Only final wrap-up 
 The following optional fields coexist with `body`, which stays as its own backward-compatible fallback rather than duplicating or replacing producer prose:
 
 - `reviewed`: 1–2 reader-facing sentences, maximum 350 UTF-8 bytes.
-- `checks`: an object with `status` (`ran`, `partial`, `not_run`, `static`) and optional `reason`. `ran` means every chosen scoped relevant command completed (pass or fail), `partial` means some chosen checks could not complete, `not_run` means execution was available but no checks ran, and `static` means repository code was not allowed to run. The CLI uses the same helper and clipped backtick-safe reason text for the same value.
+- `checks`: an object with `status` (`ran`, `partial`, `not_run`, `static`) and optional `reason` of at most 300 UTF-8 bytes. `ran` means every chosen scoped relevant command completed (pass or fail), `partial` means some chosen checks could not complete, `not_run` means execution was available but no checks ran, and `static` means repository code was not allowed to run. The CLI uses the same helper and clipped backtick-safe reason text for the same value.
 - `relevant_tests_failed`: boolean from the orchestrator's structured `suite_outcome.relevant_failures`, not from failure prose. Missing old submissions default to false.
+- `pre_existing` and `outside_scope`: arrays of at most 20 objects with required `title`, `path`, `line`, and `note` fields. Trimmed title, path, and note are respectively 1–80, 1–512, and 1–500 Unicode code points. Line is a positive signed 32-bit integer.
+- `edge_cases`: an array of at most 20 strings, each 1–500 Unicode code points after trimming.
 - `completion`: `reviewers_total`, `reviewers_finished`, `reviewers_failed`, and `time_limit_reached`. Reviewers are lenses. Counts reuse existing coverage; the deadline flag is set only when deadline reserve/setup cutoff is reached with unfinished reviewers, not for ordinary user cancellation.
 
-If present, `checks.status`, `relevant_tests_failed`, and `completion.time_limit_reached` must be booleans or the required enum values as appropriate; completion counts are nonnegative and may not exceed `reviewers_total`. Validator unknown fields remain rejected. Older readers ignore these optional fields, and older records without them remain valid. The shared v1 fixture includes each of these fields while retaining its original body.
+Triage-list text is a single line with no NUL, control, or line-separator characters. Empty lists are omitted. The panel leaves unanchored or otherwise host-ineligible items in the unchanged body sections instead of emitting invalid structured entries, and never truncates text beyond the existing derived-note bounds. If present, `checks.status`, `relevant_tests_failed`, and `completion.time_limit_reached` must be booleans or the required enum values as appropriate; completion counts are nonnegative and may not exceed `reviewers_total`. Validator unknown fields remain rejected. Older readers ignore these optional fields, and older records without them remain valid. The shared v1 fixture includes each of these fields while retaining its original body.
 
 ## `review-comments/v1`
 
@@ -74,7 +78,9 @@ If present, `checks.status`, `relevant_tests_failed`, and `completion.time_limit
   - `is_ours`: required boolean, computed by the producer.
   - `mentions_bot`: required boolean, computed by the producer.
 
-Optional context fields used for review/verification (for example anchors, resolved state, verdict history, and `comments` entries with `author`, `role`, and `body`) may be present. They are context for the agent, not aliases for the required scope fields and not interpreted by `submit_reply`.
+Normal diff/general threads also carry nullable `path`, `line`, and `original_line` anchors, boolean `resolved` and `outdated` state, and `comments` entries with `author`, `role` (`reviewer`, `author`, `bot`, or `participant`), and untrusted `body` evidence. Missing/deleted authors use `unknown`; system and empty notes are omitted. Newest threads come first. Within a capped thread the initial finding and latest replies are retained in chronological order so the author's answer survives. A non-empty top-level GitHub review body becomes a `provider-review:<id>` thread with `top_level:true` and null anchors. Locally fetched documents contain at most 100 threads, 50 comments per thread, 16 KiB per comment body, and 1 MiB overall.
+
+Local provider history is read-only provenance: `is_ours` and `mentions_bot` are both false on every thread. Bodies do not override those fields, and this history cannot authorize replies. Existing host-supplied records retain their own values. These context fields are not aliases for the required scope fields and are not interpreted by `submit_reply`.
 
 The whole document and every thread are validated before use. Missing, null, incorrectly typed, unversioned, or differently versioned input returns `invalid_context` and writes nothing. Replies are allowed only when `is_ours || mentions_bot`; `resolve` and `reopen` additionally require `is_ours`.
 
@@ -98,4 +104,4 @@ Fields:
 
 A writer file holds at most 30 replies. Counting, sequence assignment, and append happen under the writer lock and survive process restarts.
 
-The local tests include accepted in-scope replies, missing/invalid context, unknown and out-of-scope threads, forbidden actions, missing verification fields, exact artifact content, and a fresh process enforcing the 30-reply cap. Reply cases will join the shared finding/summary fixture when the consumer side supplies `comments.json` and expected reply artifacts.
+The local tests include accepted in-scope replies, missing/invalid context, unknown and out-of-scope threads, forbidden actions, missing verification fields, exact artifact content, and a fresh process enforcing the 30-reply cap. The shared fixture supplies `comments.json`; its contract replay exercises an accepted reply after comparing the expected finding and summary artifacts, while exact reply-output sequences remain covered by local process tests.

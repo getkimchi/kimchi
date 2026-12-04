@@ -26,6 +26,7 @@ export const RECONCILIATION_TRIAGE_LIMITS = {
 	summaryTitleCharacters: 80,
 	summaryPathCharacters: 512,
 	summaryTextCharacters: 500,
+	statedScopeEvidenceCharacters: 2000,
 } as const
 
 export type ReviewLensStatus = "queued" | "running" | "submitted" | "failed" | "cancelled"
@@ -65,16 +66,26 @@ export interface ReconciliationFindingTriage {
 	deliberate_evidence: string
 	safety_boundary: boolean
 	safety_boundary_harm: string
+	/** Internal scope triage; absent in legacy submissions and never emitted in review-finding/v1. */
+	stated_scope?: "within" | "non_goal" | "known_limit" | "done_when"
+	stated_scope_evidence?: string
+	/** Coordinator-derived non-blocking publication marker emitted as the optional deferred field. */
+	deferred?: boolean
 }
 
 export interface ReconciliationPreExisting {
 	title: string
 	path: string
+	/** Structured output requires a real anchor; unanchored items remain body-only. */
+	line?: number
 	note: string
 }
 
 export interface ReconciliationFinding
-	extends Omit<FindingInput, "derived_from" | "path" | "line" | "description" | "explanation" | "suggestion" | "type"> {
+	extends Omit<
+		FindingInput,
+		"derived_from" | "origin" | "deferred" | "path" | "line" | "description" | "explanation" | "suggestion" | "type"
+	> {
 	id: string
 	candidate_ids: string[]
 	path?: FindingInput["path"]
@@ -132,6 +143,8 @@ export interface ReviewReconciliationState {
 	inputDigest?: string
 	/** Digest of comments.json evaluated by this reconciliation, when present. */
 	threadHistoryDigest?: string
+	/** Digest of exact pr.md, intent.md, and the persisted brief used for scope decisions. */
+	contextHistoryDigest?: string
 	/** Complete source IDs per final finding; derived_from is capped only in the published file. */
 	provenance?: Record<string, string[]>
 	provenanceTruncatedCount?: number
