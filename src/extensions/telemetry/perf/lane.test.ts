@@ -1,7 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { attrsOf, fakeLaneDeps, PERF_TEST_DEVICE_ID, perfTestConfig } from "../../__mocks__/perf-lane.js"
+import {
+	attrsOf,
+	fakeLaneDeps,
+	loadsOf,
+	PERF_TEST_DEVICE_ID,
+	perfTestConfig,
+	runsOf,
+	windowsOf,
+} from "../../__mocks__/perf-lane.js"
 import type { LogRecord } from "../transport.js"
-import { _resetPerfLaneForTests, getPerfLane, type LaneDeps, shouldStartPerfLane, startPerfLane } from "./lane.js"
+import {
+	_resetPerfLaneForTests,
+	getPerfLane,
+	type LaneDeps,
+	type PerfLane,
+	reportedSource,
+	shouldStartPerfLane,
+	startPerfLane,
+} from "./lane.js"
 import { STARTUP_KEY } from "./registry.js"
 
 const histograms = vi.hoisted(
@@ -28,6 +44,8 @@ const DEVICE = PERF_TEST_DEVICE_ID
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 const config = perfTestConfig
+
+const END = () => ({ sessionId: "s1", sessionFile: undefined, entries: [] })
 
 interface Harness {
 	deps: LaneDeps
@@ -120,7 +138,7 @@ describe("inactive lane", () => {
 
 		lane.registry.add("run:x")
 		expect(lane.registry.takeWasBusy()).toBe(false)
-		lane.mainSessionStarted()
+		lane.mainSessionStarted(END)
 		lane.beginExit()
 		await lane.exitAndFlush()
 		await vi.advanceTimersByTimeAsync(60_000)
@@ -233,25 +251,26 @@ describe("active lane windows", () => {
 		const { deps, sent } = harness()
 		startPerfLane(config(), deps)
 		await vi.advanceTimersByTimeAsync(30_000)
-		getPerfLane().mainSessionStarted()
+		getPerfLane().mainSessionStarted(END)
 		await vi.advanceTimersByTimeAsync(30_000)
-		expect(attrsOf(sent[0])["perf.idle"]).toBe("false")
+		const windows = windowsOf(sent)
+		expect(attrsOf(windows[0])["perf.idle"]).toBe("false")
 		// startup key was present during part of window 2
-		expect(attrsOf(sent[1])["perf.idle"]).toBe("false")
+		expect(attrsOf(windows[1])["perf.idle"]).toBe("false")
 		await vi.advanceTimersByTimeAsync(30_000)
-		expect(attrsOf(sent[2])["perf.idle"]).toBe("true")
+		expect(attrsOf(windowsOf(sent)[2])["perf.idle"]).toBe("true")
 	})
 
 	it("mainSessionStarted removes the startup key so the next full window is idle", async () => {
 		const { deps, sent } = harness()
 		startPerfLane(config(), deps)
-		getPerfLane().mainSessionStarted()
-		getPerfLane().mainSessionStarted()
+		getPerfLane().mainSessionStarted(END)
+		getPerfLane().mainSessionStarted(END)
 		await vi.advanceTimersByTimeAsync(30_000)
 		// busy at start (startup key existed), so window 1 is not idle
-		expect(attrsOf(sent[0])["perf.idle"]).toBe("false")
+		expect(attrsOf(windowsOf(sent)[0])["perf.idle"]).toBe("false")
 		await vi.advanceTimersByTimeAsync(30_000)
-		expect(attrsOf(sent[1])["perf.idle"]).toBe("true")
+		expect(attrsOf(windowsOf(sent)[1])["perf.idle"]).toBe("true")
 	})
 
 	it("ACP: source is acp and the first window is idle", async () => {
@@ -380,7 +399,7 @@ describe("exit", () => {
 		startPerfLane(config(), deps)
 		const lane = getPerfLane()
 		lane.beginExit()
-		lane.mainSessionStarted()
+		lane.mainSessionStarted(END)
 		lane.registry.add("run:late")
 		expect(lane.registry.takeWasBusy()).toBe(false)
 		await lane.exitAndFlush()
@@ -504,7 +523,7 @@ describe("error containment", () => {
 		expect(lane.active).toBe(false)
 		expect(deps.setInterval).not.toHaveBeenCalled()
 		expect(deps.eldMonitor.disable).toHaveBeenCalled()
-		expect(() => lane.mainSessionStarted()).not.toThrow()
+		expect(() => lane.mainSessionStarted(END)).not.toThrow()
 		expect(() => lane.beginExit()).not.toThrow()
 		await expect(lane.exitAndFlush()).resolves.toBeUndefined()
 	})
@@ -581,5 +600,994 @@ describe("default meter deps", () => {
 		expect(histograms[0].disable).not.toHaveBeenCalled()
 		getPerfLane().beginExit()
 		expect(histograms[0].disable).toHaveBeenCalledTimes(1)
+	})
+})
+
+describe("perf.run", () => {
+	interface RunHarness extends Harness {
+		r: {
+			sys: number
+			rss: number
+			io: { rchar: number; wchar: number } | undefined
+			stat: { cutime: number; cstime: number } | undefined
+		}
+	}
+
+	function runHarness(): RunHarness {
+		const r: RunHarness["r"] = { sys: 0, rss: 1000, io: undefined, stat: undefined }
+		const h = harness({
+			cpuUsage: () => ({ user: h.s.cpuUs, system: r.sys }),
+			rss: () => r.rss,
+			readProcIo: () => r.io,
+			readProcStat: () => r.stat,
+		})
+		return { ...h, r }
+	}
+
+	function started(h: RunHarness) {
+		startPerfLane(config(), h.deps, { skipStartupLoad: true })
+		const lane = getPerfLane()
+		lane.mainSessionStarted(END)
+		return lane
+	}
+
+	it("openRun/closeRun sends one perf.run with the contract keys", () => {
+		const h = runHarness()
+		const lane = started(h)
+		const mark = lane.openRun("s1", undefined)
+		h.s.now += 1500.7
+		h.s.cpuUs += 2_000_000
+		h.r.sys += 500_000
+		h.r.rss = 4096
+		lane.closeRun(mark, { agentLoops: 1, aborted: false })
+
+		const runs = runsOf(h.sent)
+		expect(runs).toHaveLength(1)
+		const attrs = attrsOf(runs[0])
+		expect(Object.keys(attrs).sort()).toEqual(
+			[
+				"client",
+				"session.id",
+				"perf.process_id",
+				"perf.device_id",
+				"source",
+				"telemetry.os",
+				"telemetry.arch",
+				"telemetry.is_wsl",
+				"telemetry.cli_version",
+				"perf.duration_ms",
+				"perf.cpu_ms",
+				"perf.run_index",
+				"perf.agent_loops",
+				"perf.aborted",
+				"perf.overlapped",
+				"perf.rss_end_bytes",
+				"perf.seq",
+			].sort(),
+		)
+		expect(attrs["perf.duration_ms"]).toBe("1500")
+		expect(attrs["perf.cpu_ms"]).toBe("2500")
+		expect(attrs["perf.run_index"]).toBe("1")
+		expect(attrs["perf.agent_loops"]).toBe("1")
+		expect(attrs["perf.aborted"]).toBe("false")
+		expect(attrs["perf.overlapped"]).toBe("false")
+		expect(attrs["perf.rss_end_bytes"]).toBe("4096")
+		expect(attrs["perf.device_id"]).toBe(DEVICE)
+		expect(attrs["perf.seq"]).toBe("1")
+		expect(attrs["perf.reason"]).toBeUndefined()
+		expect(attrs["session.parent_id"]).toBeUndefined()
+		expect(attrs["perf.read_bytes"]).toBeUndefined()
+		expect(attrs["perf.write_bytes"]).toBeUndefined()
+		expect(attrs["perf.child_cpu_ms"]).toBeUndefined()
+		expect(attrs["session.id"]).toBe("s1")
+	})
+
+	it("a throwing optional reader at open does not lose the mark or the event", () => {
+		const h = runHarness()
+		const lane = started(h)
+		for (const key of ["io", "stat"] as const) {
+			Object.defineProperty(h.r, key, {
+				get() {
+					throw new Error(key)
+				},
+			})
+		}
+		const mark = lane.openRun("s1", undefined)
+		expect(mark).toBeDefined()
+		lane.closeRun(mark, { agentLoops: 1, aborted: false })
+
+		const runs = runsOf(h.sent)
+		expect(runs).toHaveLength(1)
+		expect(attrsOf(runs[0])["perf.run_index"]).toBe("1")
+	})
+
+	it("a throwing optional reader at end omits only its own fields", () => {
+		const h = runHarness()
+		h.r.io = { rchar: 10, wchar: 20 }
+		h.r.stat = { cutime: 1, cstime: 1 }
+		const lane = started(h)
+		const mark = lane.openRun("s1", "p1")
+		h.r.io = undefined
+		Object.defineProperty(h.r, "io", {
+			get() {
+				throw new Error("io")
+			},
+		})
+		h.r.stat = { cutime: 3, cstime: 2 }
+		h.s.now += 100
+		lane.closeRun(mark, { agentLoops: 1, aborted: false })
+
+		const attrs = attrsOf(runsOf(h.sent)[0])
+		expect(attrs["perf.read_bytes"]).toBeUndefined()
+		expect(attrs["perf.write_bytes"]).toBeUndefined()
+		expect(attrs["perf.child_cpu_ms"]).toBe("30")
+		expect(attrs["perf.duration_ms"]).toBe("100")
+		expect(attrs["session.parent_id"]).toBe("p1")
+	})
+
+	it("a throwing stat reader at end omits only child_cpu_ms", () => {
+		const h = runHarness()
+		h.r.io = { rchar: 10, wchar: 20 }
+		h.r.stat = { cutime: 1, cstime: 1 }
+		const lane = started(h)
+		const mark = lane.openRun("s1", undefined)
+		Object.defineProperty(h.r, "stat", {
+			get() {
+				throw new Error("stat")
+			},
+		})
+		h.r.io = { rchar: 15, wchar: 26 }
+		lane.closeRun(mark, { agentLoops: 1, aborted: false })
+
+		const attrs = attrsOf(runsOf(h.sent)[0])
+		expect(attrs["perf.child_cpu_ms"]).toBeUndefined()
+		expect(attrs["perf.read_bytes"]).toBe("5")
+		expect(attrs["perf.write_bytes"]).toBe("6")
+	})
+
+	it("run_index counts per session", () => {
+		const h = runHarness()
+		const lane = started(h)
+		for (const id of ["s1", "s1", "s2", "s1"]) {
+			h.s.now += 10
+			lane.closeRun(lane.openRun(id, undefined), { agentLoops: 1, aborted: false })
+		}
+		expect(runsOf(h.sent).map((r) => attrsOf(r)["perf.run_index"])).toEqual(["1", "2", "1", "3"])
+	})
+
+	describe("run_index state lifetime", () => {
+		const run = (lane: PerfLane, id = "s1") =>
+			lane.closeRun(lane.openRun(id, undefined), { agentLoops: 1, aborted: false })
+		const indexes = (h: RunHarness) => runsOf(h.sent).map((r) => attrsOf(r)["perf.run_index"])
+
+		it("the last owner's release forgets the state", () => {
+			const h = runHarness()
+			const lane = started(h)
+			lane.retainRunIndex("s1")
+			run(lane)
+			run(lane)
+			lane.releaseRunIndex("s1", false)
+			run(lane)
+			expect(indexes(h)).toEqual(["1", "2", "1"])
+		})
+
+		it("a release keeps the state while another owner of the same id is live", () => {
+			const h = runHarness()
+			const lane = started(h)
+			lane.retainRunIndex("s1")
+			run(lane)
+			lane.retainRunIndex("s1")
+			lane.releaseRunIndex("s1", false)
+			run(lane)
+			expect(indexes(h)).toEqual(["1", "2"])
+		})
+
+		it("a reload release keeps the state for the next owner", () => {
+			const h = runHarness()
+			const lane = started(h)
+			lane.retainRunIndex("s1")
+			run(lane)
+			lane.releaseRunIndex("s1", true)
+			lane.retainRunIndex("s1")
+			run(lane)
+			expect(indexes(h)).toEqual(["1", "2"])
+		})
+
+		it("a later release forgets state kept by a reload", () => {
+			const h = runHarness()
+			const lane = started(h)
+			lane.retainRunIndex("s1")
+			run(lane)
+			lane.releaseRunIndex("s1", true)
+			lane.retainRunIndex("s1")
+			lane.releaseRunIndex("s1", false)
+			run(lane)
+			expect(indexes(h)).toEqual(["1", "1"])
+		})
+
+		it("releasing an unknown id, or one already forgotten, does nothing", () => {
+			const h = runHarness()
+			const lane = started(h)
+			expect(() => lane.releaseRunIndex("nope", false)).not.toThrow()
+			lane.retainRunIndex("s1")
+			lane.releaseRunIndex("s1", false)
+			lane.releaseRunIndex("s1", false)
+			lane.retainRunIndex("s1")
+			run(lane)
+			lane.retainRunIndex("s1")
+			lane.releaseRunIndex("s1", false)
+			run(lane)
+			expect(indexes(h)).toEqual(["1", "2"])
+		})
+
+		it("only a retained id is released, other sessions keep counting", () => {
+			const h = runHarness()
+			const lane = started(h)
+			lane.retainRunIndex("s1")
+			lane.retainRunIndex("s2")
+			run(lane, "s1")
+			run(lane, "s2")
+			lane.releaseRunIndex("s1", false)
+			run(lane, "s2")
+			expect(indexes(h)).toEqual(["1", "1", "2"])
+		})
+
+		it("a load reset still applies to a retained session", () => {
+			const h = runHarness()
+			const lane = started(h)
+			lane.retainRunIndex("s1")
+			run(lane)
+			h.s.now += 10
+			const mark = lane.startLoad("load:x")
+			h.s.now += 10
+			lane.finishLoad(mark, "load", END)
+			lane.endLoad(mark)
+			run(lane)
+			expect(indexes(h)).toEqual(["1", "1"])
+		})
+
+		it("retain after beginExit and release after it do not throw", () => {
+			const h = runHarness()
+			const lane = started(h)
+			lane.retainRunIndex("s1")
+			lane.beginExit()
+			expect(() => lane.retainRunIndex("s2")).not.toThrow()
+			expect(() => lane.releaseRunIndex("s1", false)).not.toThrow()
+			expect(() => lane.releaseRunIndex("s2", false)).not.toThrow()
+		})
+	})
+
+	it.each([
+		[0, false],
+		[3, true],
+	])("agent_loops %i and aborted %s are sent as given", (agentLoops, aborted) => {
+		const h = runHarness()
+		const lane = started(h)
+		lane.closeRun(lane.openRun("s1", undefined), { agentLoops, aborted })
+		const attrs = attrsOf(runsOf(h.sent)[0])
+		expect(attrs["perf.agent_loops"]).toBe(String(agentLoops))
+		expect(attrs["perf.aborted"]).toBe(String(aborted))
+	})
+
+	it("Linux fields are deltas", () => {
+		const h = runHarness()
+		const lane = started(h)
+		h.r.io = { rchar: 100, wchar: 10 }
+		h.r.stat = { cutime: 5, cstime: 2 }
+		const mark = lane.openRun("s1", undefined)
+		h.s.now += 10
+		h.r.io = { rchar: 350, wchar: 40 }
+		h.r.stat = { cutime: 9, cstime: 4 }
+		lane.closeRun(mark, { agentLoops: 1, aborted: false })
+		const attrs = attrsOf(runsOf(h.sent)[0])
+		expect(attrs["perf.read_bytes"]).toBe("250")
+		expect(attrs["perf.write_bytes"]).toBe("30")
+		expect(attrs["perf.child_cpu_ms"]).toBe("60")
+	})
+
+	it("a missing end io or stat omits only those fields", () => {
+		const h = runHarness()
+		const lane = started(h)
+		h.r.io = { rchar: 100, wchar: 10 }
+		h.r.stat = { cutime: 5, cstime: 2 }
+		const mark = lane.openRun("s1", undefined)
+		h.s.now += 10
+		h.r.io = undefined
+		lane.closeRun(mark, { agentLoops: 1, aborted: false })
+		let attrs = attrsOf(runsOf(h.sent)[0])
+		expect(attrs["perf.read_bytes"]).toBeUndefined()
+		expect(attrs["perf.write_bytes"]).toBeUndefined()
+		expect(attrs["perf.child_cpu_ms"]).toBe("0")
+
+		h.r.io = { rchar: 1, wchar: 1 }
+		h.r.stat = { cutime: 5, cstime: 2 }
+		const mark2 = lane.openRun("s1", undefined)
+		h.r.stat = undefined
+		lane.closeRun(mark2, { agentLoops: 1, aborted: false })
+		attrs = attrsOf(runsOf(h.sent)[1])
+		expect(attrs["perf.child_cpu_ms"]).toBeUndefined()
+		expect(attrs["perf.read_bytes"]).toBe("0")
+	})
+
+	it("session.parent_id is sent only when passed", () => {
+		const h = runHarness()
+		const lane = started(h)
+		lane.closeRun(lane.openRun("s1", "p1"), { agentLoops: 1, aborted: false })
+		lane.closeRun(lane.openRun("s1", ""), { agentLoops: 1, aborted: false })
+		const [a, b] = runsOf(h.sent).map(attrsOf)
+		expect(a["session.parent_id"]).toBe("p1")
+		expect(b["session.parent_id"]).toBeUndefined()
+	})
+
+	it("overlapped is true when another key was present during the run", () => {
+		const h = runHarness()
+		const lane = started(h)
+		lane.registry.add("x")
+		const mark = lane.openRun("s1", undefined)
+		lane.registry.remove("x")
+		lane.closeRun(mark, { agentLoops: 1, aborted: false })
+		expect(attrsOf(runsOf(h.sent)[0])["perf.overlapped"]).toBe("true")
+	})
+
+	it("a negative duration skips the event without using a seq", async () => {
+		const h = runHarness()
+		const lane = started(h)
+		h.s.now = 1000
+		const mark = lane.openRun("s1", undefined)
+		h.s.now = 500
+		lane.closeRun(mark, { agentLoops: 1, aborted: false })
+		expect(runsOf(h.sent)).toHaveLength(0)
+
+		h.s.now = 30_000
+		await vi.advanceTimersByTimeAsync(30_000)
+		const windows = windowsOf(h.sent)
+		expect(windows).toHaveLength(1)
+		expect(attrsOf(windows[0])["perf.seq"]).toBe("1")
+	})
+
+	it("closeRun removes the run key even when the event is skipped", async () => {
+		const h = runHarness()
+		const lane = started(h)
+		h.s.now = 1000
+		const mark = lane.openRun("s1", undefined)
+		h.s.now = 500
+		lane.closeRun(mark, { agentLoops: 1, aborted: false })
+
+		h.s.now = 30_000
+		await vi.advanceTimersByTimeAsync(30_000)
+		h.s.now = 60_000
+		await vi.advanceTimersByTimeAsync(30_000)
+		const idle = windowsOf(h.sent).map((r) => attrsOf(r)["perf.idle"])
+		expect(idle).toEqual(["false", "true"])
+	})
+
+	it("cpu_ms floors the sum, not each part", () => {
+		const h = runHarness()
+		const lane = started(h)
+		const mark = lane.openRun("s1", undefined)
+		h.s.now += 10
+		h.s.cpuUs += 1_500
+		h.r.sys += 700
+		lane.closeRun(mark, { agentLoops: 1, aborted: false })
+		expect(attrsOf(runsOf(h.sent)[0])["perf.cpu_ms"]).toBe("2")
+	})
+
+	it("dropRun removes the key and sends nothing", async () => {
+		const h = runHarness()
+		const lane = started(h)
+		const mark = lane.openRun("s1", undefined)
+		lane.dropRun(mark)
+		expect(runsOf(h.sent)).toHaveLength(0)
+
+		h.s.now = 30_000
+		await vi.advanceTimersByTimeAsync(30_000)
+		h.s.now = 60_000
+		await vi.advanceTimersByTimeAsync(30_000)
+		expect(windowsOf(h.sent).map((r) => attrsOf(r)["perf.idle"])).toEqual(["false", "true"])
+	})
+
+	it("closeRun after beginExit sends nothing and does not throw", () => {
+		const h = runHarness()
+		const lane = started(h)
+		const mark = lane.openRun("s1", undefined)
+		lane.beginExit()
+		const before = h.sent.length
+		expect(() => lane.closeRun(mark, { agentLoops: 1, aborted: false })).not.toThrow()
+		expect(() => lane.dropRun(mark)).not.toThrow()
+		expect(h.sent).toHaveLength(before)
+		expect(h.sent.at(-1)?.eventName).toBe("perf.window")
+	})
+
+	it("openRun after beginExit returns undefined", () => {
+		const h = runHarness()
+		const lane = started(h)
+		lane.beginExit()
+		expect(lane.openRun("s1", undefined)).toBeUndefined()
+	})
+
+	it("inactive lane: openRun returns undefined, closeRun(undefined) and dropRun(undefined) are no-ops, readProcStat is never called", () => {
+		vi.stubEnv("KIMCHI_PERF_TELEMETRY", "0")
+		const readProcStat = vi.fn(() => undefined)
+		const h = harness({ readProcStat })
+		startPerfLane(config(), h.deps)
+		const lane = getPerfLane()
+		expect(lane.openRun("s1", undefined)).toBeUndefined()
+		expect(() => lane.closeRun(undefined, { agentLoops: 1, aborted: false })).not.toThrow()
+		expect(() => lane.dropRun(undefined)).not.toThrow()
+		expect(() => lane.retainRunIndex("s1")).not.toThrow()
+		expect(() => lane.releaseRunIndex("s1", false)).not.toThrow()
+		expect(readProcStat).not.toHaveBeenCalled()
+		expect(h.sent).toHaveLength(0)
+	})
+
+	it("closeRun and dropRun with undefined on an active lane are no-ops", () => {
+		const h = runHarness()
+		const lane = started(h)
+		lane.closeRun(undefined, { agentLoops: 1, aborted: false })
+		lane.dropRun(undefined)
+		expect(h.sent).toHaveLength(0)
+	})
+
+	it("a throwing dep in openRun returns undefined and leaves no key", async () => {
+		const h = runHarness()
+		let boom = false
+		h.deps.cpuUsage = () => {
+			if (boom) throw new Error("cpu")
+			return { user: 0, system: 0 }
+		}
+		const lane = started(h)
+		boom = true
+		expect(lane.openRun("s1", undefined)).toBeUndefined()
+		boom = false
+		h.s.now = 30_000
+		await vi.advanceTimersByTimeAsync(30_000)
+		h.s.now = 60_000
+		await vi.advanceTimersByTimeAsync(30_000)
+		expect(attrsOf(windowsOf(h.sent)[1])["perf.idle"]).toBe("true")
+	})
+})
+
+describe("perf.load", () => {
+	interface LoadHarness extends Harness {
+		r: { rss: number; sys: number; fail: string | undefined }
+		stat: ReturnType<typeof vi.fn>
+		procStat: ReturnType<typeof vi.fn>
+	}
+
+	function loadHarness(over: Partial<LaneDeps> = {}): LoadHarness {
+		const r: LoadHarness["r"] = { rss: 1000, sys: 0, fail: undefined }
+		const boom = (what: string) => {
+			if (r.fail === what) throw new Error(what)
+		}
+		const stat = vi.fn((_path: string): number => {
+			throw Object.assign(new Error("x"), { code: "ENOENT" })
+		})
+		const sent: LogRecord[] = []
+		const procStat = vi.fn(() => undefined)
+		const h = harness({
+			cpuUsage: () => {
+				boom("cpuUsage")
+				return { user: h.s.cpuUs, system: r.sys }
+			},
+			rss: () => {
+				boom("rss")
+				return r.rss
+			},
+			send: vi.fn((records: LogRecord[]) => {
+				boom("send")
+				sent.push(...records)
+				return Promise.resolve()
+			}),
+			statSize: stat,
+			readProcStat: procStat,
+			...over,
+		})
+		const full = { ...h, sent, r, stat, procStat }
+		clock = full
+		return full
+	}
+
+	function started(h: LoadHarness, opts: { skipStartupLoad?: boolean } = { skipStartupLoad: true }) {
+		startPerfLane(config(), h.deps, opts)
+		const lane = getPerfLane()
+		if (opts.skipStartupLoad) lane.mainSessionStarted(END)
+		return lane
+	}
+
+	const endOf =
+		(sessionId: string, sessionFile: string | undefined = undefined, entries: Array<{ type: string }> = []) =>
+		() => ({ sessionId, sessionFile, entries })
+	let clock: LoadHarness | undefined
+	// Time moves forward around each run, so a load that starts later is strictly after earlier runs.
+	const runOnce = (lane: ReturnType<typeof getPerfLane>, id: string) => {
+		if (clock) clock.s.now += 10
+		lane.closeRun(lane.openRun(id, undefined), { agentLoops: 1, aborted: false })
+		if (clock) clock.s.now += 10
+	}
+	const runIndexes = (sent: LogRecord[]) => runsOf(sent).map((r) => attrsOf(r)["perf.run_index"])
+
+	it("startLoad/finishLoad sends one perf.load with exactly the contract keys", () => {
+		const h = loadHarness({ readProcIo: () => ({ rchar: 1, wchar: 2 }) })
+		h.procStat.mockReturnValue({ cutime: 1, cstime: 1 })
+		h.stat.mockReturnValue(2048)
+		const lane = started(h)
+		h.procStat.mockClear()
+		h.s.now = 100
+		const mark = lane.startLoad("load:x")
+		h.s.now += 250.6
+		h.s.cpuUs += 3_000_000
+		h.r.rss = 4096
+		lane.finishLoad(mark, "load", endOf("s1", "/f.jsonl", [{ type: "message" }]))
+
+		const loads = loadsOf(h.sent)
+		expect(loads).toHaveLength(1)
+		expect(loads[0].eventName).toBe("perf.load")
+		const attrs = attrsOf(loads[0])
+		expect(Object.keys(attrs).sort()).toEqual(
+			[
+				"client",
+				"session.id",
+				"perf.process_id",
+				"perf.device_id",
+				"source",
+				"telemetry.os",
+				"telemetry.arch",
+				"telemetry.is_wsl",
+				"telemetry.cli_version",
+				"perf.reason",
+				"perf.resumed",
+				"perf.session_bytes",
+				"perf.rss_end_bytes",
+				"perf.overlapped",
+				"perf.duration_ms",
+				"perf.cpu_ms",
+				"perf.seq",
+			].sort(),
+		)
+		expect(attrs["perf.reason"]).toBe("load")
+		expect(attrs["perf.resumed"]).toBe("true")
+		expect(attrs["perf.session_bytes"]).toBe("2048")
+		expect(attrs["perf.rss_end_bytes"]).toBe("4096")
+		expect(attrs["perf.overlapped"]).toBe("false")
+		expect(attrs["perf.duration_ms"]).toBe("250")
+		expect(attrs["perf.cpu_ms"]).toBe("3000")
+		expect(attrs["session.id"]).toBe("s1")
+		expect(h.stat).toHaveBeenCalledWith("/f.jsonl")
+		expect(h.procStat).not.toHaveBeenCalled()
+	})
+
+	it("never sends session.parent_id, even when the lane has a window parent id", () => {
+		vi.stubEnv("KIMCHI_SUBAGENT", "1")
+		vi.stubEnv("KIMCHI_PARENT_SESSION_ID", "p1")
+		const h = loadHarness()
+		const lane = started(h)
+		lane.finishLoad(lane.startLoad("load:x"), "new", endOf("s1"))
+		expect("session.parent_id" in attrsOf(loadsOf(h.sent)[0])).toBe(false)
+	})
+
+	it("an end getter that throws sends nothing, does not reset and does not throw", () => {
+		const h = loadHarness()
+		const lane = started(h)
+		runOnce(lane, "s1")
+		runOnce(lane, "s1")
+		const mark = lane.startLoad("load:x")
+		expect(() =>
+			lane.finishLoad(mark, "load", () => {
+				throw new Error("end")
+			}),
+		).not.toThrow()
+		expect(loadsOf(h.sent)).toHaveLength(0)
+		lane.endLoad(mark)
+		runOnce(lane, "s1")
+		expect(runIndexes(h.sent)).toEqual(["1", "2", "3"])
+	})
+
+	it.each([
+		"rss",
+		"statSize",
+		"send",
+		"cpuUsage",
+	] as const)("a dep that throws inside finishLoad (%s) does not escape", (failing) => {
+		const h = loadHarness()
+		h.stat.mockReturnValue(1)
+		const lane = started(h)
+		const mark = lane.startLoad("load:x")
+		if (failing === "statSize") {
+			h.stat.mockImplementation(() => {
+				throw new Error("io")
+			})
+		} else {
+			h.r.fail = failing
+		}
+		expect(() => lane.finishLoad(mark, "load", endOf("s1", "/f"))).not.toThrow()
+		expect(() => lane.endLoad(mark)).not.toThrow()
+		expect(loadsOf(h.sent)).toHaveLength(0)
+	})
+
+	it("new session: resumed false, session_bytes 0", () => {
+		const h = loadHarness()
+		const lane = started(h)
+		lane.finishLoad(lane.startLoad("load:x"), "new", endOf("s2", undefined, [{ type: "model_change" }]))
+		const attrs = attrsOf(loadsOf(h.sent)[0])
+		expect(attrs["perf.reason"]).toBe("new")
+		expect(attrs["perf.resumed"]).toBe("false")
+		expect(attrs["perf.session_bytes"]).toBe("0")
+		expect(h.stat).not.toHaveBeenCalled()
+	})
+
+	it("finishLoad resets run_index for that session only", () => {
+		const h = loadHarness()
+		const lane = started(h)
+		runOnce(lane, "s1")
+		runOnce(lane, "s1")
+		runOnce(lane, "s2")
+		const mark = lane.startLoad("load:x")
+		lane.finishLoad(mark, "load", endOf("s1"))
+		lane.endLoad(mark)
+		runOnce(lane, "s1")
+		runOnce(lane, "s2")
+		expect(runsOf(h.sent).map((r) => `${attrsOf(r)["session.id"]}:${attrsOf(r)["perf.run_index"]}`)).toEqual([
+			"s1:1",
+			"s1:2",
+			"s2:1",
+			"s1:1",
+			"s2:2",
+		])
+	})
+
+	it("a stat error skips the event, uses no seq, and still resets run_index", async () => {
+		const h = loadHarness()
+		h.stat.mockImplementation(() => {
+			throw Object.assign(new Error("denied"), { code: "EACCES" })
+		})
+		const lane = started(h)
+		runOnce(lane, "s1")
+		const mark = lane.startLoad("load:x")
+		lane.finishLoad(mark, "load", endOf("s1", "/f"))
+		lane.endLoad(mark)
+		expect(loadsOf(h.sent)).toHaveLength(0)
+		runOnce(lane, "s1")
+		expect(runIndexes(h.sent)).toEqual(["1", "1"])
+		expect(runsOf(h.sent).map((r) => attrsOf(r)["perf.seq"])).toEqual(["1", "2"])
+	})
+
+	it("a negative duration skips the load without a seq", () => {
+		const h = loadHarness()
+		const lane = started(h)
+		h.s.now = 1000
+		const mark = lane.startLoad("load:x")
+		h.s.now = 500
+		lane.finishLoad(mark, "load", endOf("s1"))
+		expect(loadsOf(h.sent)).toHaveLength(0)
+		h.s.now = 2000
+		lane.finishLoad(lane.startLoad("load:y"), "load", endOf("s1"))
+		expect(attrsOf(loadsOf(h.sent)[0])["perf.seq"]).toBe("1")
+	})
+
+	it("finishLoad does not remove the key; endLoad does", async () => {
+		const h = loadHarness()
+		const lane = started(h)
+		const mark = lane.startLoad("load:x")
+		lane.finishLoad(mark, "load", endOf("s1"))
+		h.s.now = 30_000
+		await vi.advanceTimersByTimeAsync(30_000)
+		lane.registry.takeWasBusy()
+		// key still present: still busy
+		expect(lane.registry.takeWasBusy()).toBe(true)
+		lane.endLoad(mark)
+		lane.registry.takeWasBusy()
+		expect(lane.registry.takeWasBusy()).toBe(false)
+	})
+
+	it("trackLoad passes the mark, holds the key while fn runs and returns its value", async () => {
+		const h = loadHarness()
+		const lane = started(h)
+		lane.registry.takeWasBusy()
+		const result = await lane.trackLoad("load:x", async (mark) => {
+			expect(mark?.key).toBe("load:x")
+			lane.registry.takeWasBusy()
+			expect(lane.registry.takeWasBusy()).toBe(true)
+			return 42
+		})
+		expect(result).toBe(42)
+		lane.registry.takeWasBusy()
+		expect(lane.registry.takeWasBusy()).toBe(false)
+	})
+
+	it("trackLoad removes the key and rethrows when fn rejects", async () => {
+		const h = loadHarness()
+		const lane = started(h)
+		await expect(
+			lane.trackLoad("load:x", async () => {
+				throw new Error("boom")
+			}),
+		).rejects.toThrow("boom")
+		lane.registry.takeWasBusy()
+		expect(lane.registry.takeWasBusy()).toBe(false)
+	})
+
+	it("trackLoad after beginExit runs fn with an undefined mark", async () => {
+		const h = loadHarness()
+		const lane = started(h)
+		lane.beginExit()
+		const fn = vi.fn(async (mark: unknown) => mark)
+		await expect(lane.trackLoad("load:x", fn)).resolves.toBeUndefined()
+		expect(fn).toHaveBeenCalledTimes(1)
+	})
+
+	it("two loads at once are both overlapped", () => {
+		const h = loadHarness()
+		const lane = started(h)
+		const a = lane.startLoad("load:a")
+		const b = lane.startLoad("load:b")
+		lane.finishLoad(a, "load", endOf("s1"))
+		lane.finishLoad(b, "load", endOf("s2"))
+		expect(loadsOf(h.sent).map((r) => attrsOf(r)["perf.overlapped"])).toEqual(["true", "true"])
+	})
+
+	it("a run opened during a new load keeps run_index unique", () => {
+		const h = loadHarness()
+		const lane = started(h)
+		h.s.now = 10
+		const mark = lane.startLoad("load:x")
+		h.s.now = 20
+		const run = lane.openRun("s2", undefined)
+		h.s.now = 30
+		lane.finishLoad(mark, "new", endOf("s2"))
+		lane.endLoad(mark)
+		lane.closeRun(run, { agentLoops: 1, aborted: false })
+		runOnce(lane, "s2")
+		expect(runIndexes(h.sent)).toEqual(["1", "2"])
+		expect(attrsOf(loadsOf(h.sent)[0])["perf.overlapped"]).toBe("true")
+		expect(attrsOf(runsOf(h.sent)[0])["perf.overlapped"]).toBe("true")
+	})
+
+	it("a run opened during a reload of a session with history continues the count", () => {
+		const h = loadHarness()
+		const lane = started(h)
+		runOnce(lane, "s1")
+		h.s.now = 10
+		const mark = lane.startLoad("load:x")
+		h.s.now = 20
+		const run = lane.openRun("s1", undefined)
+		h.s.now = 30
+		lane.finishLoad(mark, "load", endOf("s1"))
+		lane.endLoad(mark)
+		lane.closeRun(run, { agentLoops: 1, aborted: false })
+		runOnce(lane, "s1")
+		expect(runIndexes(h.sent)).toEqual(["1", "2", "3"])
+	})
+
+	it("a run of another session during the load does not stop the reset", () => {
+		const h = loadHarness()
+		const lane = started(h)
+		runOnce(lane, "s1")
+		runOnce(lane, "s1")
+		h.s.now += 10
+		const mark = lane.startLoad("load:x")
+		h.s.now += 10
+		runOnce(lane, "s9")
+		h.s.now += 10
+		lane.finishLoad(mark, "load", endOf("s1"))
+		lane.endLoad(mark)
+		runOnce(lane, "s1")
+		expect(runIndexes(h.sent)).toEqual(["1", "2", "1", "1"])
+	})
+
+	it("a run of that session that opened before the load started does not stop the reset", () => {
+		const h = loadHarness()
+		const lane = started(h)
+		h.s.now = 5
+		const run = lane.openRun("s1", undefined)
+		h.s.now = 10
+		const mark = lane.startLoad("load:x")
+		h.s.now = 20
+		lane.finishLoad(mark, "load", endOf("s1"))
+		lane.endLoad(mark)
+		lane.closeRun(run, { agentLoops: 1, aborted: false })
+		runOnce(lane, "s1")
+		expect(runIndexes(h.sent)).toEqual(["1", "1"])
+	})
+
+	it("startup load: period from process start", () => {
+		const h = loadHarness()
+		h.s.now = 812.4
+		h.deps.cpuUsage = () => ({ user: 300_000, system: 100_000 })
+		startPerfLane(config(), h.deps)
+		getPerfLane().mainSessionStarted(endOf("s1", undefined, [{ type: "message" }]))
+		const loads = loadsOf(h.sent)
+		expect(loads).toHaveLength(1)
+		const attrs = attrsOf(loads[0])
+		expect(attrs["perf.reason"]).toBe("startup")
+		expect(attrs["perf.duration_ms"]).toBe("812")
+		expect(attrs["perf.cpu_ms"]).toBe("400")
+		expect(attrs["perf.resumed"]).toBe("true")
+	})
+
+	it("startup load is sent once", () => {
+		const h = loadHarness()
+		startPerfLane(config(), h.deps)
+		getPerfLane().mainSessionStarted(END)
+		getPerfLane().mainSessionStarted(END)
+		expect(loadsOf(h.sent)).toHaveLength(1)
+	})
+
+	it("an end getter that throws at startup sends nothing and still removes the key", async () => {
+		const h = loadHarness()
+		startPerfLane(config(), h.deps)
+		const lane = getPerfLane()
+		expect(() =>
+			lane.mainSessionStarted(() => {
+				throw new Error("end")
+			}),
+		).not.toThrow()
+		expect(loadsOf(h.sent)).toHaveLength(0)
+		lane.registry.takeWasBusy()
+		expect(lane.registry.takeWasBusy()).toBe(false)
+		lane.mainSessionStarted(END)
+		expect(loadsOf(h.sent)).toHaveLength(0)
+	})
+
+	it("skipStartupLoad: no startup event, key removed, run_index reset", () => {
+		const h = loadHarness()
+		startPerfLane(config(), h.deps, { skipStartupLoad: true })
+		const lane = getPerfLane()
+		lane.mainSessionStarted(endOf("s1"))
+		expect(loadsOf(h.sent)).toHaveLength(0)
+		runOnce(lane, "s1")
+		expect(runIndexes(h.sent)).toEqual(["1"])
+		lane.registry.takeWasBusy()
+		expect(lane.registry.takeWasBusy()).toBe(false)
+	})
+
+	it("skipStartupLoad does not reset when a run of that session opened during startup", () => {
+		const h = loadHarness()
+		startPerfLane(config(), h.deps, { skipStartupLoad: true })
+		const lane = getPerfLane()
+		h.s.now = 50
+		const run = lane.openRun("s1", undefined)
+		lane.mainSessionStarted(endOf("s1"))
+		lane.closeRun(run, { agentLoops: 1, aborted: false })
+		runOnce(lane, "s1")
+		expect(runIndexes(h.sent)).toEqual(["1", "2"])
+	})
+
+	it.each([
+		[true, {}, "acp"],
+		[false, { KIMCHI_SUBAGENT: "1", KIMCHI_PARENT_SOURCE: "acp" }, "acp"],
+		[false, { KIMCHI_SUBAGENT: "1" }, "cli"],
+		[false, { KIMCHI_PARENT_SOURCE: "acp" }, "cli"],
+		[false, { KIMCHI_SUBAGENT: "1", KIMCHI_PARENT_SOURCE: "ACP" }, "cli"],
+	] as const)("reportedSource(%s, %j) is %s", (acpHost, env, want) => {
+		expect(reportedSource(acpHost, env)).toBe(want)
+	})
+
+	it("an ACP child reports source acp but keeps CLI behavior", async () => {
+		vi.stubEnv("KIMCHI_SUBAGENT", "1")
+		vi.stubEnv("KIMCHI_PARENT_SOURCE", "acp")
+		const h = loadHarness({ isAcpSessionHost: () => false })
+		startPerfLane(config(), h.deps)
+		const lane = getPerfLane()
+		expect(lane.source).toBe("acp")
+		expect(lane.acpHost).toBe(false)
+		lane.mainSessionStarted(endOf("s1"))
+		const loads = loadsOf(h.sent)
+		expect(loads).toHaveLength(1)
+		expect(attrsOf(loads[0])["perf.reason"]).toBe("startup")
+		expect(attrsOf(loads[0]).source).toBe("acp")
+		expect("session.parent_id" in attrsOf(loads[0])).toBe(false)
+		await vi.advanceTimersByTimeAsync(30_000)
+		const w = windowsOf(h.sent)
+		expect(w.length).toBeGreaterThan(0)
+		expect(attrsOf(w[0]).source).toBe("acp")
+	})
+
+	it("ACP host lane: no startup key exists and no startup load is sent", () => {
+		const h = loadHarness({ isAcpSessionHost: () => true })
+		startPerfLane(config(), h.deps)
+		const lane = getPerfLane()
+		expect(lane.source).toBe("acp")
+		lane.registry.takeWasBusy()
+		expect(lane.registry.takeWasBusy()).toBe(false)
+	})
+
+	it("pending load: setPendingLoad then finishPendingLoad sends reason new with the period from the mark", () => {
+		const h = loadHarness()
+		const lane = started(h)
+		h.s.now = 1000
+		h.s.cpuUs = 1_000_000
+		lane.setPendingLoad("old")
+		expect(lane.registry.getPending()?.oldSessionId).toBe("old")
+		expect(lane.registry.getPending()?.mark).toMatchObject({ t: 1000, cpu: { user: 1_000_000, system: 0 } })
+		h.s.now = 1400
+		h.s.cpuUs = 1_200_000
+		lane.finishPendingLoad("new", endOf("s2"))
+		const loads = loadsOf(h.sent)
+		expect(loads).toHaveLength(1)
+		const attrs = attrsOf(loads[0])
+		expect(attrs["perf.reason"]).toBe("new")
+		expect(attrs["perf.duration_ms"]).toBe("400")
+		expect(attrs["perf.cpu_ms"]).toBe("200")
+		expect(attrs["perf.overlapped"]).toBe("false")
+		expect(lane.registry.getPending()).toBeUndefined()
+		lane.registry.takeWasBusy()
+		expect(lane.registry.takeWasBusy()).toBe(false)
+	})
+
+	it("finishPendingLoad without a pending mark sends nothing", () => {
+		const h = loadHarness()
+		const lane = started(h)
+		lane.finishPendingLoad("resume", endOf("s2"))
+		expect(loadsOf(h.sent)).toHaveLength(0)
+	})
+
+	it("finishPendingLoad clears the pending mark even when the end getter throws", () => {
+		const h = loadHarness()
+		const lane = started(h)
+		lane.setPendingLoad("old")
+		expect(() =>
+			lane.finishPendingLoad("fork", () => {
+				throw new Error("end")
+			}),
+		).not.toThrow()
+		expect(loadsOf(h.sent)).toHaveLength(0)
+		expect(lane.registry.getPending()).toBeUndefined()
+	})
+
+	it("the 10 min cap drops the pending mark without an event", async () => {
+		const h = loadHarness()
+		const lane = started(h)
+		lane.setPendingLoad("old")
+		h.s.now = 600_001
+		await vi.advanceTimersByTimeAsync(30_000)
+		expect(lane.registry.getPending()).toBeUndefined()
+		lane.finishPendingLoad("new", endOf("s2"))
+		expect(loadsOf(h.sent)).toHaveLength(0)
+	})
+
+	it("inactive lane: load methods are no-ops and nothing is read", async () => {
+		vi.stubEnv("KIMCHI_PERF_TELEMETRY", "0")
+		const h = loadHarness()
+		startPerfLane(config(), h.deps)
+		const lane = getPerfLane()
+		const end = vi.fn(END)
+		expect(lane.startLoad("load:x")).toBeUndefined()
+		expect(() => lane.finishLoad(undefined, "load", end)).not.toThrow()
+		expect(() => lane.endLoad(undefined)).not.toThrow()
+		await expect(lane.trackLoad("load:x", async (mark) => mark)).resolves.toBeUndefined()
+		expect(() => lane.setPendingLoad("s1")).not.toThrow()
+		expect(() => lane.finishPendingLoad("new", end)).not.toThrow()
+		expect(() => lane.mainSessionStarted(end)).not.toThrow()
+		expect(end).not.toHaveBeenCalled()
+		expect(h.procStat).not.toHaveBeenCalled()
+		expect(h.sent).toHaveLength(0)
+	})
+
+	it("stopped lane: load methods are no-ops", () => {
+		const h = loadHarness()
+		const lane = started(h)
+		const mark = lane.startLoad("load:x")
+		lane.beginExit()
+		const before = h.sent.length
+		const nowCalls = vi.fn(h.deps.nowMs)
+		h.deps.nowMs = nowCalls
+		const end = vi.fn(END)
+		expect(lane.startLoad("load:y")).toBeUndefined()
+		expect(() => lane.finishLoad(mark, "load", end)).not.toThrow()
+		expect(() => lane.endLoad(mark)).not.toThrow()
+		expect(() => lane.setPendingLoad("s1")).not.toThrow()
+		expect(() => lane.finishPendingLoad("new", end)).not.toThrow()
+		expect(end).not.toHaveBeenCalled()
+		expect(h.sent).toHaveLength(before)
+		expect(h.procStat).not.toHaveBeenCalled()
+	})
+
+	it("finishLoad with an undefined mark is a no-op on an active lane", () => {
+		const h = loadHarness()
+		const lane = started(h)
+		const end = vi.fn(END)
+		lane.finishLoad(undefined, "load", end)
+		expect(end).not.toHaveBeenCalled()
+		expect(h.sent).toHaveLength(0)
 	})
 })

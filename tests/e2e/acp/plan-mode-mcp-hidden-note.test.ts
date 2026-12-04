@@ -121,7 +121,11 @@ describe(
 			expect((await prompt(fixture, sessionId, "Read it again after resuming the plan session")).stopReason).toBe(
 				"end_turn",
 			)
-			requireRequestAdvertisingTool(fixture.fake.requests.slice(-1), "mcp")
+			// Telemetry posts share the fake server, so only chat requests count as "the last request".
+			const chatRequests = fixture.fake.requests.filter((candidate) =>
+				candidate.url.startsWith("/openai/v1/chat/completions"),
+			)
+			requireRequestAdvertisingTool(chatRequests.slice(-1), "mcp")
 			expect(toolResultText(fixture.fake.requests, resumedRead)).toContain("LLM-4358: Enable MCP access in plan mode")
 			expect(fixture.mcp.eventsOfType("tool_called").filter((event) => event.name === "getJiraIssue")).toHaveLength(2)
 		})

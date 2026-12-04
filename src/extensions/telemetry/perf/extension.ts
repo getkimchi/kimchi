@@ -1,37 +1,60 @@
-import { randomUUID } from "node:crypto"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
-import { isInProcessAgentWorker } from "../../agent-worker-context.js"
-import { getPerfLane, ownsCliMainSession } from "./lane.js"
+import { getAgentWorkerParentSessionId, isInProcessAgentWorker } from "../../agent-worker-context.js"
+import { getPerfLane, ownsCliMainSession, type PerfLane } from "./lane.js"
+import type { RunMark } from "./marks.js"
 
 /** Observes runs and non-ACP session switches for the perf lane. Registers no request transform. */
 export function perfExtension(pi: ExtensionAPI): void {
-	let runToken: string | undefined
+	let mark: RunMark | undefined
+	let loops = 0
+	// The session id whose run_index state this instance holds, released at session_shutdown.
+	let retained: string | undefined
 
-	const endRun = () => {
-		const lane = getPerfLane()
-		if (!lane.active || runToken === undefined) return
-		lane.registry.remove(runToken)
-		runToken = undefined
+	const retain = (lane: PerfLane, ctx: ExtensionContext): string => {
+		if (retained === undefined) {
+			retained = ctx.sessionManager.getSessionId()
+			lane.retainRunIndex(retained)
+		}
+		return retained
 	}
 
-	pi.on("agent_start", () => {
+	pi.on("agent_start", (_event, ctx) => {
 		const lane = getPerfLane()
-		if (!lane.active || runToken !== undefined) return
-		runToken = `run:${randomUUID()}`
-		lane.registry.add(runToken)
+		if (!lane.active || mark !== undefined) return
+		mark = lane.openRun(retain(lane, ctx), isInProcessAgentWorker() ? getAgentWorkerParentSessionId() : undefined)
+		loops = 0
 	})
 
-	pi.on("agent_settled", endRun)
+	pi.on("agent_end", () => {
+		if (mark !== undefined) loops += 1
+	})
 
-	pi.on("session_start", (event) => {
+	pi.on("agent_settled", (event) => {
+		if (mark === undefined) return
+		const closing = mark
+		mark = undefined
+		getPerfLane().closeRun(closing, { agentLoops: loops, aborted: event.aborted })
+	})
+
+	pi.on("session_start", (event, ctx) => {
 		const lane = getPerfLane()
-		// ACP root sessions also start with reason "startup", so the source check comes first.
-		if (!lane.active || !ownsCliMainSession(lane)) return
-		lane.mainSessionStarted()
-		const { reason } = event
-		if ((reason === "new" || reason === "resume" || reason === "fork") && lane.registry.getPending()) {
-			lane.registry.clearPending()
+		if (lane.active) {
+			try {
+				retain(lane, ctx)
+			} catch {
+				// Without the id this instance holds no state, so nothing is released later.
+			}
 		}
+		// ACP root sessions also start with reason "startup", so the acpHost check comes first.
+		if (!lane.active || !ownsCliMainSession(lane)) return
+		const end = () => ({
+			sessionId: ctx.sessionManager.getSessionId(),
+			sessionFile: ctx.sessionManager.getSessionFile(),
+			entries: ctx.sessionManager.getEntries(),
+		})
+		lane.mainSessionStarted(end)
+		const { reason } = event
+		if (reason === "new" || reason === "resume" || reason === "fork") lane.finishPendingLoad(reason, end)
 	})
 
 	pi.on("session_before_switch", (_event, ctx) => markPending(ctx))
@@ -47,8 +70,15 @@ export function perfExtension(pi: ExtensionAPI): void {
 	})
 
 	pi.on("session_shutdown", async (event) => {
-		endRun()
 		const lane = getPerfLane()
+		if (mark !== undefined) {
+			lane.dropRun(mark)
+			mark = undefined
+		}
+		if (retained !== undefined) {
+			lane.releaseRunIndex(retained, event.reason === "reload")
+			retained = undefined
+		}
 		if (!lane.active || event.reason !== "quit" || !ownsCliMainSession(lane)) return
 		lane.registry.clearPending()
 		// The telemetry extension already called beginExit, so this waits on the same deadline.
@@ -58,5 +88,5 @@ export function perfExtension(pi: ExtensionAPI): void {
 
 function markPending(ctx: ExtensionContext): void {
 	const lane = getPerfLane()
-	if (lane.active && ownsCliMainSession(lane)) lane.registry.setPending(ctx.sessionManager.getSessionId())
+	if (lane.active && ownsCliMainSession(lane)) lane.setPendingLoad(ctx.sessionManager.getSessionId())
 }

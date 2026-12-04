@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest"
+import type { StartMark } from "./marks.js"
 import { ActivityRegistry, PENDING_KEY } from "./registry.js"
+
+const MARK: StartMark = { key: PENDING_KEY, t: 5, cpu: { user: 1, system: 2 } }
 
 function make(start = 1_000) {
 	let now = start
@@ -43,17 +46,29 @@ describe("ActivityRegistry", () => {
 
 	it("keeps one pending key and the latest session id when set twice", () => {
 		const { reg } = make()
-		reg.setPending("s1")
-		reg.setPending("s2")
+		reg.setPending("s1", MARK)
+		reg.setPending("s2", MARK)
 		expect(reg.getPending()?.oldSessionId).toBe("s2")
 		reg.remove(PENDING_KEY)
 		expect(reg.takeWasBusy()).toBe(true)
 		expect(reg.takeWasBusy()).toBe(false)
 	})
 
+	it("stores the mark and gives a replaced pending mark a fresh overlapped flag", () => {
+		const { reg } = make()
+		reg.setPending("s1", MARK)
+		expect(reg.getPending()?.mark).toEqual(MARK)
+		reg.add("other")
+		expect(reg.isOverlapped(PENDING_KEY)).toBe(true)
+		reg.remove("other")
+		reg.setPending("s2", MARK)
+		expect(reg.isOverlapped(PENDING_KEY)).toBe(false)
+		expect(reg.getPending()?.oldSessionId).toBe("s2")
+	})
+
 	it("clears pending mark and its activity", () => {
 		const { reg } = make()
-		reg.setPending("s1")
+		reg.setPending("s1", MARK)
 		reg.clearPending()
 		expect(reg.getPending()).toBeUndefined()
 		reg.takeWasBusy()
@@ -62,7 +77,7 @@ describe("ActivityRegistry", () => {
 
 	it("expires pending only after the cap", () => {
 		const { reg, setNow } = make(1_000)
-		reg.setPending("s1")
+		reg.setPending("s1", MARK)
 		setNow(1_000 + 599_999)
 		reg.expirePending()
 		expect(reg.getPending()?.oldSessionId).toBe("s1")
@@ -74,42 +89,39 @@ describe("ActivityRegistry", () => {
 	})
 })
 
-describe("ActivityRegistry.track", () => {
-	it("holds a fresh prefixed key while fn runs and removes it after", async () => {
-		const { reg } = make()
-		let seen = ""
-		const result = await reg.track("load:test:", async (key) => {
-			seen = key
-			expect(reg.takeWasBusy()).toBe(true)
-			expect(reg.takeWasBusy()).toBe(true)
-			return 42
+describe("ActivityRegistry overlap", () => {
+	describe("isOverlapped", () => {
+		it("a key added alone is not overlapped", () => {
+			const { reg } = make()
+			reg.add("a")
+			expect(reg.isOverlapped("a")).toBe(false)
 		})
-		expect(result).toBe(42)
-		expect(seen).toMatch(/^load:test:[0-9a-f-]{36}$/)
-		expect(reg.takeWasBusy()).toBe(true)
-		expect(reg.takeWasBusy()).toBe(false)
-	})
 
-	it("removes the key when fn throws and rethrows the error", async () => {
-		const { reg } = make()
-		await expect(
-			reg.track("load:test:", async () => {
-				throw new Error("boom")
-			}),
-		).rejects.toThrow("boom")
-		reg.takeWasBusy()
-		expect(reg.takeWasBusy()).toBe(false)
-	})
+		it("a key added while another is present marks both", () => {
+			const { reg } = make()
+			reg.add("a")
+			reg.add("b")
+			expect(reg.isOverlapped("a")).toBe(true)
+			expect(reg.isOverlapped("b")).toBe(true)
+		})
 
-	it("uses a different key on each call", async () => {
-		const { reg } = make()
-		const keys: string[] = []
-		await reg.track("k:", async (key) => {
-			keys.push(key)
+		it("overlap stays after the other key is removed", () => {
+			const { reg } = make()
+			reg.add("a")
+			reg.add("b")
+			reg.remove("b")
+			expect(reg.isOverlapped("a")).toBe(true)
 		})
-		await reg.track("k:", async (key) => {
-			keys.push(key)
+
+		it("an absent key is not overlapped", () => {
+			expect(make().reg.isOverlapped("x")).toBe(false)
 		})
-		expect(keys[0]).not.toBe(keys[1])
+
+		it("adding the same key twice does not overlap it with itself", () => {
+			const { reg } = make()
+			reg.add("a")
+			reg.add("a")
+			expect(reg.isOverlapped("a")).toBe(false)
+		})
 	})
 })
