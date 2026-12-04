@@ -495,10 +495,7 @@ describe("ACP review command", () => {
 				seedHome: (_homeDir, workDir) => {
 					seedReviewRepository(workDir)
 					writeFileSync(join(workDir, REVIEW_VALUE_FILE), "export const value = 1\nexport const changed = false\n")
-					writeFileSync(
-						join(workDir, "intent.md"),
-						"# Intent\n\nLegacy behavior is explicitly outside the review scope.\n",
-					)
+					writeFileSync(join(workDir, "intent.md"), "# Intent\n\nThe new export guard is deferred to the follow-up.\n")
 				},
 				extraArgs: ENABLED_REVIEW_ARGS,
 			})
@@ -524,7 +521,10 @@ describe("ACP review command", () => {
 				readFileSync(join(fixture.workDir, ".kimchi", "review-output", "runs", run, "summary", "final.json"), "utf8"),
 			)
 			expect(summary.schema_version).toBe("review-summary/v1")
-			expect(summary.body).toContain("Outside stated scope: New export changes behavior without a guard")
+			expect(summary.body).toContain(
+				"Outside stated scope: New export changes behavior without a guard — value.ts:2 — P1 security, deferred by the PR:",
+			)
+			expect(summary.body).toContain("Verdict: No issues found")
 			expect(summary).not.toHaveProperty("stated_scope")
 		},
 		STARTUP_TIMEOUT_MS + 60_000,

@@ -132,7 +132,9 @@ export function reviewResponseScripts(
 						id: "call_spec_finding",
 						function: {
 							name: "submit_finding",
-							arguments: JSON.stringify(FIXTURE_FINDING),
+							arguments: JSON.stringify(
+								options.outsideScope ? { ...FIXTURE_FINDING, type: "security" } : FIXTURE_FINDING,
+							),
 						},
 					},
 				],
@@ -262,13 +264,15 @@ function reconciliation(withFinding: boolean, withCritical = false, outsideScope
 	const warning = {
 		id: "changed-export",
 		...FIXTURE_FINDING,
-		priority: outsideScope ? "P2" : FIXTURE_FINDING.priority,
+		type: outsideScope ? "security" : FIXTURE_FINDING.type,
 		candidate_ids: ["spec-1"],
 		triage: outsideScope
 			? {
 					...triage,
+					safety_boundary: true,
+					safety_boundary_harm: "The missing export guard allows unauthorized access to protected data.",
 					stated_scope: "non_goal",
-					stated_scope_evidence: "intent.md: intent.md — Legacy behavior is explicitly outside the review scope.",
+					stated_scope_evidence: "intent.md: intent.md — The new export guard is deferred to the follow-up.",
 				}
 			: triage,
 	}

@@ -386,6 +386,36 @@ describe("review prompts", () => {
 		}
 	})
 
+	it("keeps stated-scope conflicts as candidates with gap-specific evidence", () => {
+		const worktree = { path: "/fixture/spec", scratchDir: "/fixture/spec-scratch" }
+		const orchestrator = buildReviewOrchestratorPrompt({ target, execute: false, worktrees: [] })
+		const lens = reviewerPrompt(
+			target,
+			{ id: "spec", focus: "Spec and correctness." },
+			false,
+			false,
+			worktree,
+			undefined,
+			undefined,
+		)
+		for (const prompt of [orchestrator, lens]) {
+			for (const expected of [
+				"conflicts with a stated non-goal or known limit is still submitted",
+				'never skipped and never placed in "Edge cases considered"',
+				"stated_scope set to non_goal or known_limit",
+				"The evidence quote must name that specific gap",
+				"edge cases are out of scope",
+				"rare spellings go to follow-ups",
+				"stays a normal finding at its real priority",
+			]) {
+				expect(prompt).toContain(expected)
+			}
+		}
+		expect(orchestrator).toContain(
+			"A P0/P1 may move to Outside stated scope only with valid stated_scope evidence that names the specific gap; it is never dropped",
+		)
+	})
+
 	it("puts dependency, environment, and finding-evidence rules in lens and follow-up prompts", () => {
 		const worktree = { path: "/fixture/spec", scratchDir: "/fixture/spec-scratch" }
 		const setupNote = {

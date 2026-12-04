@@ -55,14 +55,14 @@ const triage = Type.Object(
 			Type.String({
 				maxLength: RECONCILIATION_TRIAGE_LIMITS.statedScopeEvidenceCharacters,
 				description:
-					"Direct pr.md Description or intent.md section evidence required for non-goal, known-limit, and done-when classification; inferred brief text is invalid.",
+					"Direct pr.md Description or intent.md section evidence required for non-goal, known-limit, and done-when classification; inferred brief text is invalid. For P0-P2 security, permission-control, or data-loss findings, the quote must name the specific gap rather than only give generic scope or follow-up policy.",
 			}),
 		),
 	},
 	{
 		additionalProperties: false,
 		description:
-			"Required for P0-P2. P3/P4 skip base-origin checks unless classifying scope. Rare/contrived triggers and non-safety deliberate design questions publish at P3, except P0/P1 security findings with reachable harm retain severity and type. Non-goals/known limits are summary-only outside stated scope; done-when remains a finding. P0/P1 security/data-loss and pre-existing findings cannot be demoted.",
+			"Required for P0-P2. P3/P4 skip base-origin checks unless classifying scope. Rare/contrived triggers and non-safety deliberate design questions publish at P3, except P0/P1 security findings with reachable harm retain severity and type. Non-goals/known limits are summary-only outside stated scope; done-when remains a finding. P0/P1 demotion requires valid gap-specific stated-scope evidence, and pre-existing findings cannot also receive scope demotion.",
 	},
 )
 

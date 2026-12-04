@@ -121,10 +121,7 @@ test("review context moves a stated non-goal out of findings and into the result
 			seedHome: (_homeDir, workDir) => {
 				seedReviewRepository(workDir)
 				writeFileSync(join(workDir, REVIEW_VALUE_FILE), "export const value = 1\nexport const changed = false\n")
-				writeFileSync(
-					join(workDir, "intent.md"),
-					"# Intent\n\nLegacy behavior is explicitly outside the review scope.\n",
-				)
+				writeFileSync(join(workDir, "intent.md"), "# Intent\n\nThe new export guard is deferred to the follow-up.\n")
 			},
 			responses: reviewResponseScripts({ finding: true, outsideScope: true }),
 		},
@@ -136,7 +133,8 @@ test("review context moves a stated non-goal out of findings and into the result
 			terminal.keyPress(Key.Enter)
 			await waitForText(terminal, "✔ Review done · no findings", { full: true })
 			await waitForText(terminal, "Outside stated scope", { full: true })
-			await waitForText(terminal, "Non-goal: Consumers of the changed export", { full: true })
+			await waitForText(terminal, "P1 security", { full: true })
+			await waitForText(terminal, "Non-goal:", { full: true })
 			expect(viewText(terminal)).not.toContain("P1 · Blocking")
 			terminal.keyPress("o", { ctrl: true })
 			await waitForText(terminal, "Outside stated scope", { full: true })
@@ -146,7 +144,8 @@ test("review context moves a stated non-goal out of findings and into the result
 				readFileSync(join(fixture.workDir, ".kimchi", "review-output", "runs", run, "summary", "final.json"), "utf8"),
 			)
 			expect(summary.coverage.final_finding_count).toBe(0)
-			expect(summary.body).toContain("Outside stated scope:")
+			expect(summary.body).toContain("P1 security, deferred by the PR:")
+			expect(summary.body).toContain("Verdict: No issues found")
 		},
 	)
 })
