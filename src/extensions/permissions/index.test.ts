@@ -1927,8 +1927,8 @@ describe("classifier outage escalation to the parent session", () => {
 	it("settles a chosen 'No' at once when another dialog takes the feedback box's place", async () => {
 		const { parent, parentCtx, worker, workerCtx } = await setupEscalation()
 		parentCtx.mode = "tui"
-		// "No" on the selector. The text box that follows is replaced by the
-		// question below and would never settle by itself.
+		// "No" on the selector. The text box that follows is covered by the
+		// question below.
 		parentCtx.ui.select = vi.fn(async (_title: string, choices: string[]) => choices.at(-1))
 		let boxAborted = false
 		parentCtx.ui.input = vi.fn(
@@ -1961,8 +1961,8 @@ describe("classifier outage escalation to the parent session", () => {
 		expect(await subagentCall).toMatchObject({ block: true, reason: "Declined by user" })
 		closeQuestion()
 		await question
-		// Nothing was sent to the text box: the question was on screen in its place.
-		expect(boxAborted).toBe(false)
+		// The covered text box was closed, so it cannot return after the question.
+		expect(boxAborted).toBe(true)
 	})
 
 	it("re-evaluates while a draft blocks the selector after a mode change to yolo", async () => {

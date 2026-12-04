@@ -50,6 +50,6 @@ export function resetTruncateToWidthCacheForTests(): void {
  * truncation instead of open-coding
  * `lines.map((line) => truncateToWidth(line, width))`.
  */
-export function truncateLinesToWidth(lines: string[], width: number): string[] {
+export function truncateLinesToWidth(lines: readonly string[], width: number): string[] {
 	return lines.map((line) => truncateLineToWidth(line, width))
 }

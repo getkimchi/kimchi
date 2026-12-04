@@ -3,6 +3,7 @@ import { join } from "node:path"
 import { initTheme } from "@earendil-works/pi-coding-agent"
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui"
 import { beforeAll, describe, expect, it } from "vitest"
+import { messageRenderOptions } from "../__mocks__/keybinding-hints.js"
 import { testTheme } from "../__mocks__/theme.js"
 import { resolveReviewPanel } from "../review-panel/lenses.js"
 import { createInitialPanelState } from "../review-panel/state.js"
@@ -1010,7 +1011,7 @@ describe("assistant-style Markdown rendering", () => {
 			details: source,
 			timestamp: 0,
 		}
-		const renderer = reviewResultRenderer(message, { expanded: true, outputPad: 1 }, testTheme)
+		const renderer = reviewResultRenderer(message, messageRenderOptions(true, 1), testTheme)
 		if (!renderer) throw new Error("Expected the review Markdown renderer")
 		const output = compactText(renderer.render(80).join(""))
 		for (const field of [
