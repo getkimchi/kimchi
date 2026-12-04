@@ -2313,6 +2313,135 @@ describe("review panel reconciliation and fallback", () => {
 		expect(result.summary.body.startsWith("Verdict: Only deferred issues found (1 deferred)\n")).toBe(true)
 	})
 
+	it.each([
+		150, 300,
+	])("bounds a %s-character deferral quote without repairing or publishing the raw finding", async (quoteLength) => {
+		const quote = "The permission check is deferred to a follow-up. ".repeat(10).slice(0, quoteLength)
+		writeFileSync(join(contextDir, "pr.md"), `## Follow-ups\n${quote}\n`)
+		const explanation = `Evidence ${"x".repeat(1_591)}`
+		const source = candidate("spec", 1, {
+			type: "security",
+			title: "Session-token requests bypass the permission check",
+			priority: "P1",
+			explanation,
+		})
+		const deferred = scopedFinding(source, "known_limit", {
+			triage: {
+				...baseTriage(source),
+				origin_evidence: "b".repeat(100),
+				trigger_note: "t".repeat(100),
+				safety_boundary_harm: "h".repeat(40),
+				stated_scope_evidence: `pr.md: Follow-ups — ${quote}`,
+			},
+		})
+		const store = await makeStore([source])
+		let reconcileCalls = 0
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => {
+				reconcileCalls += 1
+				return semantic([deferred], [source])
+			},
+		})
+		expect(reconcileCalls).toBe(1)
+		expect(result.state.reconciliation.status).toBe("reconciled")
+		expect(result.findings).toHaveLength(1)
+		expect(result.findings[0]).toMatchObject({ priority: "P1", type: "security", deferred: true })
+		expect(result.findings[0].explanation).toContain(explanation)
+		expect(result.findings[0].explanation.startsWith("Deferred by the PR: ")).toBe(true)
+		expect([...result.findings[0].explanation].length).toBeLessThanOrEqual(FINDING_TEXT_LIMITS.explanation)
+		expect(result.summary.body.startsWith("Verdict: Only deferred issues found (1 deferred)\n")).toBe(true)
+	})
+
+	it("ignores a model-forged deferred flag without valid stated-scope evidence", async () => {
+		const source = candidate("spec", 1, {
+			type: "security",
+			title: "Session-token requests bypass the permission check",
+			priority: "P1",
+		})
+		const forged = scopedFinding(source, "within", {
+			triage: {
+				...baseTriage(source),
+				safety_boundary_harm: "Callers can access another tenant's protected data",
+				deferred: true,
+			},
+		})
+		const store = await makeStore([source])
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => semantic([forged], [source]),
+		})
+		expect(result.state.reconciliation.status).toBe("reconciled")
+		expect(result.findings[0]).toMatchObject({ priority: "P1", type: "security" })
+		expect(result.findings[0]).not.toHaveProperty("deferred")
+		expect(result.state.reconciliation.semantic?.findings[0].triage?.deferred).toBeFalsy()
+		expect(result.summary.body.startsWith("Verdict: Blocking issues found\n")).toBe(true)
+	})
+
+	it("ignores a model-submitted deferred:false when validated scope evidence requires deferral", async () => {
+		const source = candidate("spec", 1, {
+			type: "security",
+			title: "Session-token requests bypass the permission check",
+			priority: "P1",
+		})
+		const forged = scopedFinding(source, "known_limit", {
+			triage: {
+				...baseTriage(source),
+				safety_boundary_harm: "Callers can access another tenant's protected data",
+				deferred: false,
+			},
+		})
+		const store = await makeStore([source])
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => semantic([forged], [source]),
+		})
+		expect(result.findings[0]).toMatchObject({ priority: "P1", type: "security", deferred: true })
+		expect(result.state.reconciliation.semantic?.findings[0].triage?.deferred).toBe(true)
+		expect(result.summary.body.startsWith("Verdict: Only deferred issues found (1 deferred)\n")).toBe(true)
+	})
+
+	it("preserves deliberate deferred P2 security priority and type through cached wrap-up", async () => {
+		const source = candidate("spec", 1, {
+			type: "security",
+			title: "Session-token requests bypass the permission check",
+			priority: "P2",
+		})
+		const deferred = scopedFinding(source, "known_limit", {
+			triage: {
+				...baseTriage(source),
+				trigger: "rare",
+				deliberate: true,
+				deliberate_evidence: "intent.md explicitly defers the permission check",
+				deferred: false,
+			},
+		})
+		const store = await makeStore([source])
+		const first = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => semantic([deferred], [source]),
+		})
+		expect(first.findings[0]).toMatchObject({ priority: "P2", type: "security", deferred: true })
+		expect(first.summary.body.startsWith("Verdict: Only deferred issues found (1 deferred)\n")).toBe(true)
+
+		const second = await finalizeReviewPanel({ store, outputDir, contextDir, hasVerifier: false })
+		expect(second.state.reconciliation.status).toBe("reconciled")
+		expect(second.findings[0]).toMatchObject({ priority: "P2", type: "security", deferred: true })
+		expect(second.summary.body.startsWith("Verdict: Only deferred issues found (1 deferred)\n")).toBe(true)
+	})
+
 	it("keeps a non-safety P1 scope conflict summary-only", async () => {
 		const source = candidate("spec", 1, { type: "bug", priority: "P1" })
 		const outside = scopedFinding(source, "non_goal")

@@ -511,7 +511,8 @@ describe("ACP review command", () => {
 				() => JSON.stringify(fixture?.client.extNotifications ?? []),
 				(messages) =>
 					messages.includes("Review complete: 1 final finding.") &&
-					messages.includes("P1 value.ts:2 New export changes behavior without a guard"),
+					messages.includes("P1 value.ts:2 New export changes behavior without a guard [deferred]") &&
+					messages.includes("Verdict: Only deferred issues found (1 deferred)"),
 			)
 			expect(JSON.stringify(fixture.client.extNotifications)).toContain("P1 value.ts:2")
 			expect(JSON.stringify(fixture.client.extNotifications)).not.toContain("Outside stated scope:")

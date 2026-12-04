@@ -3,6 +3,7 @@ import { join } from "node:path"
 import {
 	capReviewFindingPriority,
 	DEFAULT_WRITER_LIMIT,
+	FINDING_TEXT_LIMITS,
 	normalizeFindingInput,
 	REPLY_LIMIT,
 	type ReviewFindingPriority,
@@ -235,6 +236,10 @@ function requiresSafetyBoundaryHarm(
 
 function triagePresentation(finding: Pick<ResolvedReconciliationFinding, "priority" | "type" | "triage">) {
 	const triage = finding.triage
+	// Deferred findings are already excluded from the verdict; retain their real triage for follow-up.
+	if (triage?.deferred === true && finding.type !== undefined) {
+		return { priority: finding.priority, type: finding.type }
+	}
 	const cappedForTrigger =
 		(triage?.trigger === "rare" || triage?.trigger === "contrived") && TRIAGE_REQUIRED_PRIORITIES.has(finding.priority)
 	const deliberateDesign = triage?.deliberate === true && !triage.safety_boundary && !isHighPrioritySecurity(finding)
@@ -281,19 +286,35 @@ function triageExplanation(finding: ResolvedReconciliationFinding): string {
 				?.replace(/\s+/g, " ")
 		: undefined
 	const deferredPrefix = scopeQuote ? `Deferred by the PR: ${scopeQuote}\n` : ""
-	const prefix =
-		triage.origin === "pre_existing" && !finding.explanation.startsWith("Pre-existing: ")
-			? "Pre-existing: "
-			: deferredPrefix && !finding.explanation.startsWith(deferredPrefix)
-				? deferredPrefix
-				: ""
 	const origin = triage.origin === "pre_existing" ? "pre-existing" : triage.origin
 	const trigger = triage.trigger === "attacker_controlled" ? "attacker-controlled" : triage.trigger.replaceAll("_", " ")
 	const deliberate = triage.deliberate
 		? `\nDeliberate: ${triage.safety_boundary ? "safety boundary — " : ""}${triage.deliberate_evidence}`
 		: ""
 	const safetyHarm = requiresSafetyBoundaryHarm(finding) ? `\nSafety harm: ${triage.safety_boundary_harm}` : ""
-	return `${prefix}${finding.explanation}\nOrigin: ${origin} — ${triage.origin_evidence}\nTrigger: ${trigger} — ${triage.trigger_note}${deliberate}${safetyHarm}`
+	const body = `${finding.explanation}\nOrigin: ${origin} — ${triage.origin_evidence}\nTrigger: ${trigger} — ${triage.trigger_note}${deliberate}${safetyHarm}`
+	if (scopeQuote && !finding.explanation.startsWith(deferredPrefix)) {
+		const lead = "Deferred by the PR: "
+		const quote = [...scopeQuote]
+		const fixedLength = [...`${lead}\n${body}`].length
+		const quoteBudget = FINDING_TEXT_LIMITS.explanation - fixedLength
+		if (quote.length > quoteBudget && quoteBudget < 2) {
+			throw new Error(
+				`Finding ${finding.id} deferral needs ${2 - quoteBudget} more explanation code points for a bounded scope quote; shorten explanation or triage text and retry.`,
+			)
+		}
+		const boundedQuote =
+			quote.length <= quoteBudget
+				? scopeQuote
+				: `${quote
+						.slice(0, quoteBudget - 1)
+						.join("")
+						.trimEnd()}…`
+		return `${lead}${boundedQuote}\n${body}`
+	}
+	const prefix =
+		triage.origin === "pre_existing" && !finding.explanation.startsWith("Pre-existing: ") ? "Pre-existing: " : ""
+	return `${prefix}${body}`
 }
 
 function compactSummaryNote(value: string): string {
