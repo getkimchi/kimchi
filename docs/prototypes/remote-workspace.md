@@ -104,7 +104,7 @@ Open <http://localhost:7680/>. The right side is a **real shell** (bash in a PTY
 The left sidebar shows and edits the saved defaults:
 
 - **Local or remote as default?:** Not chosen yet / Local / Remote.
-- **Who is using Kimchi:** one workspace / no workspace yet / several workspaces.
+- **User has...:** one workspace / no workspace yet / several workspaces.
 - **Remote starts in:** **Project folder** (the git rule above) / **Home folder** (always the workspace home, nothing asked). The Current folder option below only matters for the project folder.
 - **Current folder:** **Git folder** / **Not a git folder**. This pretends what kind of folder Kimchi was started in, so you can show both cases without changing directory. **Git folder** (the default) behaves as a repo with an `origin`: Remote asks which branch to start from, using the folder's real branches, or sample ones (`main`, `feature/checkout`) when the real folder has none. **Not a git folder** starts in the workspace home with the message. It only applies inside this browser host; plain `kimchi` always uses the real folder.
 - **Clear saved defaults.**
@@ -117,7 +117,7 @@ Safety: the shell uses a **sandbox preferences file** (`KIMCHI_REMOTE_PROTOTYPE_
 
 ### Designed for one workspace
 
-The expected user has **exactly one workspace**, so the flow never makes them choose it. The sidebar's **Who is using Kimchi** switch picks the persona:
+The expected user has **exactly one workspace**, so the flow never makes them choose it. The sidebar's **User has...** switch picks the persona:
 
 - **One workspace** (the default): a new Remote start uses it without a workspace chooser. Startup says "Using your workspace: storefront-redesign." and goes straight to the branch question; `ctrl+e` does the same. `/remote` instead opens the ongoing-session browser, and `/settings` shows only **New sessions start in**.
 - **No workspace yet:** the Remote option warns "You don't have a workspace yet. We'll take you to the console to create one, then you come back here." Choosing it shows:
