@@ -6,6 +6,11 @@ import { EXISTING_WORKSPACES } from "./start-remote-workspace.js"
 const host = resolve(__dirname, "../../docs/prototypes/remote-workspace-host")
 
 describe("browser host page", () => {
+	it("labels the workspace-count control User has...", () => {
+		expect(readFileSync(resolve(host, "index.html"), "utf8")).toContain("<legend>User has...</legend>")
+	})
+
+
 	it("labels the first control Local or remote as default with not-chosen-yet, Local and Remote", () => {
 		const html = readFileSync(resolve(host, "index.html"), "utf8")
 		expect(html).toContain("<legend>Local or remote as default?</legend>")
