@@ -327,6 +327,8 @@ describe("review prompts", () => {
 			"The change's stated purpose cannot itself count as crossing a boundary",
 			"A crossing needs harm beyond the intended behavior, such as data loss the user did not ask for or bypassing a permission prompt.",
 			"safety_boundary_harm: a one-line statement naming the concrete boundary (which security property, permission control, or data) and the harm that crosses it",
+			"triage {origin, origin_evidence, trigger, trigger_note, deliberate, deliberate_evidence, safety_boundary, safety_boundary_harm}",
+			"safety_boundary_harm is empty unless deliberate=true and safety_boundary=true, or the finding is P0/P1 security",
 		]) {
 			expect(prompt).toContain(expected)
 		}

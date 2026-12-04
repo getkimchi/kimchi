@@ -39,9 +39,11 @@ import { replaceReviewPaths } from "./path-placeholders.js"
 import { sameFilesystemPath } from "./paths.js"
 import {
 	parseSemanticReconciliation,
+	preExistingPathExistsAtBase,
 	ReconciliationInvocationError,
 	reconciliationPreExistingFindingIds,
 	reconciliationSummaryTriage,
+	reconciliationSummaryTriageLines,
 	type ValidatedReconciliation,
 	validateSemanticReconciliation,
 } from "./reconciliation.js"
@@ -333,18 +335,7 @@ function triageSummaryParts(store: ReviewPanelStateStore): string[] {
 		reconciliation.status === "reconciled" ? reconciliation.semantic : undefined,
 		reconciliation.provenance,
 	).length
-	const parts: string[] = []
-	if (publishedPreExisting + triage.preExisting.length > 0) {
-		const published = `${publishedPreExisting} published finding${publishedPreExisting === 1 ? "" : "s"}`
-		const summaryOnly = `${triage.preExisting.length} summary-only issue${triage.preExisting.length === 1 ? "" : "s"}`
-		parts.push(`Pre-existing excluded from verdict: ${published}; ${summaryOnly}.`)
-	}
-	if (triage.preExisting.length > 0) {
-		parts.push("Pre-existing issues:")
-		for (const item of triage.preExisting) parts.push(`- ${item.title} — ${item.path} — ${item.note}`)
-	}
-	if (triage.edgeCases.length > 0) parts.push(`Edge cases considered: ${triage.edgeCases.join("; ")}`)
-	return parts
+	return reconciliationSummaryTriageLines(triage, publishedPreExisting)
 }
 
 async function summaryBody(
@@ -437,7 +428,7 @@ async function summaryBody(
 		}
 	}
 	const footer = [`Relevant tests: ${orchestration.suiteOutcome.status}. ${orchestration.suiteOutcome.note}`]
-	if (hasFailingCommittedTests(orchestration.suiteOutcome)) {
+	if (hasFailingCommittedTests(orchestration.suiteOutcome, !orchestration.execute)) {
 		footer.push(`Failing committed tests/commands: ${orchestration.suiteOutcome.failing_commands?.join(" | ")}`)
 	}
 	if (orchestration.unresolvedQuestions.length) {
@@ -494,6 +485,8 @@ export interface FinalizeReviewPanelOptions {
 	worktreeRoot?: string
 	/** Initial result, or a repaired result after receiving validation errors. */
 	reconcile?: (validationErrors?: string) => Promise<unknown>
+	/** Test override; production checks each cited path at the pinned base with Git. */
+	preExistingPathExists?: (path: string) => Promise<boolean>
 	hasVerifier: boolean
 	/** Synchronize source writers immediately before replacing any final artifact. */
 	beforePublish?: () => Promise<void>
@@ -574,6 +567,10 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 	const presentationPaths = await finalizationPresentationPaths(outputDir, options.worktreeRoot)
 	const candidates = orderedCandidates(store.state.candidates)
 	const digest = candidateInputDigest(candidates)
+	const preExistingPathExists =
+		options.preExistingPathExists ??
+		((path: string) =>
+			preExistingPathExistsAtBase(store.state.scope.checkoutPath, store.state.scope.pinned.baseSha, path))
 	if (store.state.reconciliation.inputDigest !== digest || !(await fileExists(paths.findingsPath))) {
 		await checkpointReviewPanelFallback(store, paths.findingsPath, presentationPaths)
 	}
@@ -606,7 +603,7 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 					contextDir,
 					outputDir,
 				},
-				{ allowLegacyMissingTriage: true },
+				{ allowLegacyMissingTriage: true, preExistingPathExists },
 			)
 			replyBatch = await prepareReplyBatch(outputDir, cached.threads, presentationPaths)
 		} catch (error) {
@@ -663,6 +660,7 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 				typeof response === "string" ? parseSemanticReconciliation(response) : response,
 				candidates,
 				{ writer: "final", contextDir, outputDir },
+				{ preExistingPathExists },
 			)
 		}
 		const fallback = async (reason: string) => {
@@ -760,7 +758,7 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 		coverage,
 		...(reviewed ? { reviewed: replaceReviewPaths(reviewed, presentationPaths) } : {}),
 		...(checks ? { checks } : {}),
-		relevant_tests_failed: orchestration?.execute !== false && hasFailingCommittedTests(orchestration?.suiteOutcome),
+		relevant_tests_failed: hasFailingCommittedTests(orchestration?.suiteOutcome, orchestration?.execute === false),
 		completion: completionForCoverage(coverage, timeLimitReached),
 	}
 	let summary: ReviewSummaryRecord | undefined

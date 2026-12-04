@@ -19,9 +19,10 @@ export interface ReviewVerdictInput {
 	unresolvedEnvironmentGapCount?: number
 }
 
-/** A flag alone is insufficient: committed failing commands are required too. */
-export function hasFailingCommittedTests(suiteOutcome: ReviewSuiteOutcome | undefined): boolean {
+/** Static reviews never report execution failures; otherwise commands are required too. */
+export function hasFailingCommittedTests(suiteOutcome: ReviewSuiteOutcome | undefined, staticReview = false): boolean {
 	return (
+		!staticReview &&
 		suiteOutcome?.status !== "not_run" &&
 		suiteOutcome?.relevant_failures === true &&
 		suiteOutcome.failing_commands?.some((command) => command.trim().length > 0) === true
@@ -43,7 +44,7 @@ export function computeReviewVerdict(input: ReviewVerdictInput): ReviewVerdict {
 	}
 	const kind: ReviewVerdictKind =
 		findings.some((finding) => finding.priority === "P0" || finding.priority === "P1") ||
-		(!input.staticReview && hasFailingCommittedTests(input.suiteOutcome))
+		hasFailingCommittedTests(input.suiteOutcome, input.staticReview)
 			? "blocking"
 			: findings.some((finding) => finding.priority === "P2")
 				? "worth-fixing"

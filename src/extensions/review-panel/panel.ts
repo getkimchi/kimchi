@@ -60,7 +60,11 @@ import {
 	writeReviewJson,
 } from "./output.js"
 import { reviewDiffContextPrompt, STATIC_REVIEW_EXECUTION_GAP_PROMPT } from "./prompts.js"
-import { ReconciliationInvocationError, validateSemanticReconciliation } from "./reconciliation.js"
+import {
+	preExistingPathExistsAtBase,
+	ReconciliationInvocationError,
+	validateSemanticReconciliation,
+} from "./reconciliation.js"
 import { readReviewResources } from "./resources.js"
 import { assertReviewPanelIdentity, createInitialPanelState, progressFor, ReviewPanelStateStore } from "./state.js"
 import type {
@@ -1339,11 +1343,19 @@ class OrchestrationDriver {
 		}
 		await this.ingestTail
 		await rescanAllWriters(this.options.store, this.options.outputDir)
-		const validated = await validateSemanticReconciliation(value, this.options.store.state.candidates, {
-			writer: "final",
-			contextDir: this.options.store.state.contextDir,
-			outputDir: this.options.outputDir,
-		})
+		const scope = this.options.store.state.scope
+		const validated = await validateSemanticReconciliation(
+			value,
+			this.options.store.state.candidates,
+			{
+				writer: "final",
+				contextDir: this.options.store.state.contextDir,
+				outputDir: this.options.outputDir,
+			},
+			{
+				preExistingPathExists: (path) => preExistingPathExistsAtBase(scope.checkoutPath, scope.pinned.baseSha, path),
+			},
+		)
 		await collectEnvironmentGaps(
 			this.options.store,
 			this.options.outputDir,

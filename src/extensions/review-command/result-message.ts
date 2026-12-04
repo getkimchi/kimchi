@@ -10,6 +10,7 @@ import {
 	type ReconciliationSummaryTriage,
 	reconciliationPreExistingFindingIds,
 	reconciliationSummaryTriage,
+	reconciliationSummaryTriageLines,
 } from "../review-panel/reconciliation.js"
 
 export type { ReviewChecksPresentation } from "../review-panel/checks.js"
@@ -53,7 +54,7 @@ export function reviewResultDetails(
 	cwd?: string,
 ): ReviewResultDetails {
 	const reconciliation = result.state?.reconciliation
-	const semantic = reconciliation?.status === "reconciled" ? reconciliation.semantic : undefined
+	const semantic = reconciliation?.semantic
 	const orchestration = semantic?.orchestration
 	const preExistingFindingIds = reconciliationPreExistingFindingIds(semantic, reconciliation?.provenance)
 	return {
@@ -239,6 +240,23 @@ function mergeEnvironmentGap(gaps: Map<string, DisplayEnvironmentGap>, input: Di
 	existing.unresolved ||= input.unresolved
 }
 
+/** Remove the one exact block the coordinator appends after orchestrator prose. */
+function withoutCoordinatorTriageBlock(body: string, details: ReviewResultDetails): string {
+	const expected = reconciliationSummaryTriageLines(
+		details.summaryTriage ?? { preExisting: [], edgeCases: [] },
+		details.preExistingFindingIds?.length ?? 0,
+	).map((line) => findingDisplayText(details, line))
+	if (expected.length === 0) return body
+	const lines = body.split(/\r?\n/)
+	for (let start = lines.length - expected.length; start >= 0; start -= 1) {
+		if (expected.every((line, offset) => lines[start + offset] === line)) {
+			lines.splice(start, expected.length)
+			break
+		}
+	}
+	return lines.join("\n")
+}
+
 /** Parse fixed layout only. Structured reconciliation is the sole source for triage facts. */
 function presentReviewSummary(details: ReviewResultDetails): ReviewSummaryPresentation {
 	const prose: string[] = []
@@ -250,24 +268,10 @@ function presentReviewSummary(details: ReviewResultDetails): ReviewSummaryPresen
 	const edgeCasesConsidered = edgeCases.length > 0 ? findingDisplayText(details, edgeCases.join("; ")) : undefined
 	let relevantTests: string | undefined
 	let readingGapBullets = false
-	let readingPreExisting = false
-	for (const line of remainderOfReviewSummary(details.reviewSummary ?? "").split(/\r?\n/)) {
+	const summaryBody = withoutCoordinatorTriageBlock(remainderOfReviewSummary(details.reviewSummary ?? ""), details)
+	for (const line of summaryBody.split(/\r?\n/)) {
 		const trimmed = line.trim()
 		if (!trimmed) continue
-		if (trimmed === "Pre-existing issues:") {
-			readingPreExisting = true
-			readingGapBullets = false
-			continue
-		}
-		if (readingPreExisting && /^[•*-]\s+/.test(trimmed)) {
-			// Skip the coordinator-rendered duplicate; only structured items are displayed.
-			continue
-		}
-		readingPreExisting = false
-		if (/^Edge cases considered:\s*.*$/.test(trimmed)) {
-			readingGapBullets = false
-			continue
-		}
 		if (trimmed === "Environment gaps:") {
 			readingGapBullets = true
 			continue

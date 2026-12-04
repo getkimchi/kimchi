@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
@@ -304,6 +305,30 @@ describe("review panel reconciliation and fallback", () => {
 		expect(result.summary.body).toContain(`Failing committed tests/commands: ${failingCommands[0]}`)
 	})
 
+	it("never emits the failing committed tests footer for a static review", async () => {
+		const failingCommands = ["pnpm exec vitest run src/commit.test.ts"]
+		const suiteOutcome: ReviewSuiteOutcome = {
+			status: "full",
+			note: "Static state carrying a stale failure flag.",
+			relevant_failures: true,
+			failing_commands: failingCommands,
+		}
+		await saveSuiteOutcome(suiteOutcome, false)
+		const output: SemanticReconciliation = {
+			...semantic([], []),
+			orchestration: { summary: "Static inspection only.", suite_outcome: suiteOutcome, unresolved_questions: [] },
+		}
+		const result = await finalizeReviewPanel({
+			store: await makeStore([]),
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => output,
+		})
+		expect(result.summary.relevant_tests_failed).toBe(false)
+		expect(result.summary.body).not.toContain("Failing committed tests/commands:")
+	})
+
 	it.each([
 		["multiple paragraphs", "Examined source.\nRan tests."],
 		["over 350 bytes", "x".repeat(351)],
@@ -359,7 +384,7 @@ describe("review panel reconciliation and fallback", () => {
 		return ReviewPanelStateStore.create(state, stateOutputDir)
 	}
 
-	async function saveSuiteOutcome(suiteOutcome: ReviewSuiteOutcome): Promise<void> {
+	async function saveSuiteOutcome(suiteOutcome: ReviewSuiteOutcome, execute = true): Promise<void> {
 		await ReviewOrchestrationStore.create(outputDir, {
 			setup: {
 				schema_version: REVIEW_SETUP_STATE_VERSION,
@@ -370,7 +395,7 @@ describe("review panel reconciliation and fallback", () => {
 			orchestration: {
 				schema_version: REVIEW_ORCHESTRATION_STATE_VERSION,
 				phase: "submitting",
-				execute: true,
+				execute,
 				lensesStarted: true,
 				orchestrator: { id: "orchestrator", status: "submitted", worktreePath: "/fixture/orchestrator" },
 				followUps: [],
@@ -679,6 +704,7 @@ describe("review panel reconciliation and fallback", () => {
 			outputDir,
 			contextDir,
 			hasVerifier: true,
+			preExistingPathExists: async () => true,
 			reconcile: async () => output,
 		})
 		expect(result.findings).toEqual([])
@@ -727,6 +753,7 @@ describe("review panel reconciliation and fallback", () => {
 			outputDir,
 			contextDir,
 			hasVerifier: true,
+			preExistingPathExists: async () => true,
 			reconcile: async () => output,
 		})
 		expect(result.findings).toEqual([])
@@ -739,6 +766,63 @@ describe("review panel reconciliation and fallback", () => {
 		expect(result.summary.coverage).toMatchObject({ final_finding_count: 0 })
 	})
 
+	it("rejects a pre-existing origin when its cited path is absent from the pinned base", async () => {
+		const repository = join(sandbox, "repository")
+		mkdirSync(repository, { recursive: true })
+		const git = (...args: string[]) =>
+			execFileSync("git", ["-C", repository, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
+		execFileSync("git", ["init", repository], { stdio: "ignore" })
+		git("config", "user.email", "review@example.invalid")
+		git("config", "user.name", "Review Fixture")
+		writeFileSync(join(repository, "stack.ts"), "export const existing = true\n")
+		git("add", "stack.ts")
+		git("commit", "-m", "base")
+		const baseSha = git("rev-parse", "HEAD").trim()
+
+		const existing = candidate("spec", 1)
+		const added = candidate("spec", 2, { path: "added.ts" })
+		writeFileSync(
+			join(contextDir, "commentable-lines.json"),
+			JSON.stringify({
+				schema_version: "commentable-lines/v1",
+				commit_sha: SHA_B,
+				merge_base_sha: SHA_A,
+				files: {
+					"stack.ts": { ranges: [{ start_line: 10, end_line: 50 }] },
+					"added.ts": { ranges: [{ start_line: 10, end_line: 50 }] },
+				},
+			}),
+		)
+		const preExisting = (source: ReviewPanelCandidate) =>
+			reconciledFinding(source, { triage: triage({ origin: "pre_existing" }) })
+		const store = await makeStore([existing, added])
+		await store.update((state) => {
+			state.scope.checkoutPath = repository
+			state.scope.pinned.baseSha = baseSha
+		})
+		let calls = 0
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async (validationErrors) => {
+				calls += 1
+				if (calls > 1) {
+					expect(validationErrors).toContain("added.ts")
+					expect(validationErrors).toContain("does not exist at the pinned base")
+					return semantic([preExisting(existing), reconciledFinding(added)], [existing, added])
+				}
+				return semantic([preExisting(existing), preExisting(added)], [existing, added])
+			},
+		})
+		expect(calls).toBe(2)
+		expect(result.state.reconciliation.status).toBe("reconciled")
+		expect(result.findings).toHaveLength(1)
+		expect(result.findings[0].path).toBe("added.ts")
+		expect(result.summary.body).toContain("Concrete defect — stack.ts:10")
+	})
+
 	it("keeps a pre-existing P1 with the required prefix and unchanged finding keys", async () => {
 		const source = candidate("spec", 1, { priority: "P1" })
 		const output = semantic([reconciledFinding(source, { triage: triage({ origin: "pre_existing" }) })], [source])
@@ -748,6 +832,7 @@ describe("review panel reconciliation and fallback", () => {
 			outputDir,
 			contextDir,
 			hasVerifier: true,
+			preExistingPathExists: async () => true,
 			reconcile: async () => output,
 		})
 		expect(result.findings).toHaveLength(1)

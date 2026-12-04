@@ -694,7 +694,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		const { ctx } = await scriptedContext(script)
 		const result = await runReviewPanel(runOptions(ctx, await target()))
 
-		expect(result.state.reconciliation.status).toBe("reconciled")
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
 		expect(result.findings.map((finding) => [finding.derived_from, finding.priority])).toEqual([
 			[["adversarial-1"], "P1"],
 			[["spec-1"], "P2"],

@@ -4,7 +4,11 @@ import { initTheme } from "@earendil-works/pi-coding-agent"
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui"
 import { beforeAll, describe, expect, it } from "vitest"
 import { testTheme } from "../__mocks__/theme.js"
+import { resolveReviewPanel } from "../review-panel/lenses.js"
+import { createInitialPanelState } from "../review-panel/state.js"
+import { REVIEW_RECONCILIATION_VERSION } from "../review-panel/types.js"
 import { FINDING_SCHEMA_VERSION, type ReviewFindingRecord } from "../review-submit/store.js"
+import type { ResolvedReviewScope } from "../review-targets/types.js"
 import type { ReviewResultDetails } from "./result-message.js"
 import {
 	buildReviewResultMarkdown,
@@ -12,6 +16,7 @@ import {
 	REVIEW_RESULT_CUSTOM_TYPE,
 	renderReviewResult,
 	renderReviewResultLines,
+	reviewResultDetails,
 	reviewResultRenderer,
 } from "./result-message.js"
 
@@ -612,7 +617,7 @@ describe("review Markdown structure", () => {
 		)
 	})
 
-	it("does not promote marker lines in orchestrator prose into triage sections", () => {
+	it("preserves marker lines in orchestrator prose without promoting them into triage sections", () => {
 		const source = details({
 			reviewSummary:
 				"Coverage: complete. All 2 selected lenses submitted.\nOrchestrator: The analysis discussed these labels:\nPre-existing issues:\n- prose-only bullet\nEdge cases considered: prose-only note\nRelevant tests: full. Focused tests passed.",
@@ -626,6 +631,67 @@ describe("review Markdown structure", () => {
 		const expanded = buildReviewResultMarkdown(source, true)
 		expect(expanded).not.toContain("### Pre-existing issues")
 		expect(expanded).not.toContain("**Edge cases considered:**")
+		expect(expanded).toContain("Pre-existing issues:")
+		expect(expanded).toContain("- prose-only bullet")
+		expect(expanded).toContain("Edge cases considered: prose-only note")
+	})
+
+	it("keeps cached semantic orchestration visible for a non-reconciled result", () => {
+		const scope: ResolvedReviewScope = {
+			kind: "branch",
+			refs: { branch: "feature", base: "main", resolvedBase: "main", head: "feature" },
+			includeWorkingTree: false,
+			baseSource: "explicit",
+			pinned: { baseSha: "a".repeat(40), headSha: "b".repeat(40), tipSha: "b".repeat(40) },
+			headKind: "commit",
+			dirty: false,
+			files: { changed: 0, anchorable: 0, unanchorable: 0 },
+			anchorSource: "local",
+			checkoutPath: "/fixture/repository",
+			contextDir: "/fixture/context",
+			commentableLinesPath: "/fixture/context/commentable-lines.json",
+			limitations: [],
+		}
+		const selection = resolveReviewPanel({ lenses: ["spec"], all: false, concurrency: 1 })
+		const state = createInitialPanelState(
+			{ scope, cleanup: async () => {} },
+			selection,
+			{ lenses: ["spec"], all: false, concurrency: 1 },
+			"/fixture/output",
+		)
+		const suiteOutcome = { status: "partial" as const, note: "The final cached check did not finish." }
+		state.reconciliation = {
+			status: "fallback",
+			reason: "Cached semantic orchestration remains available.",
+			provenance: {},
+			provenanceTruncatedCount: 0,
+			semantic: {
+				schema_version: REVIEW_RECONCILIATION_VERSION,
+				findings: [],
+				decisions: [],
+				threads: [],
+				orchestration: {
+					summary: "Cached process summary.",
+					reviewed: "Examined the cached parser review and its focused checks.",
+					suite_outcome: suiteOutcome,
+					unresolved_questions: [],
+				},
+			},
+		}
+		const result = reviewResultDetails(scope, {
+			state,
+			progress: {
+				phase: "complete",
+				lenses: [],
+				counts: { queued: 0, running: 0, submitted: 1, failed: 0, cancelled: 0, candidates: 0 },
+				coverage: details().coverage,
+				reconciliation: { status: state.reconciliation.status, reason: state.reconciliation.reason },
+			},
+			findings: [],
+			summaryPath: "/fixture/output/summary/final.json",
+		})
+		expect(result.reviewed).toBe("Examined the cached parser review and its focused checks.")
+		expect(result.suiteOutcome).toEqual(suiteOutcome)
 	})
 
 	it("states static execution once in the expanded review account", () => {

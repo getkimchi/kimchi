@@ -9,6 +9,7 @@ import {
 	validateReviewFindingInput,
 	validateReviewReplyInput,
 } from "../review-submit/store.js"
+import { gitBytes } from "../review-targets/git.js"
 import { buildReconciledCheckpoint, orderedCandidates, serializeFinalFindings } from "./output.js"
 import {
 	RECONCILIATION_TRIAGE_LIMITS,
@@ -251,6 +252,25 @@ export function reconciliationSummaryTriage(semantic: SemanticReconciliation | u
 	}
 }
 
+/** Format the coordinator-owned body block from structured triage only. */
+export function reconciliationSummaryTriageLines(
+	triage: ReconciliationSummaryTriage,
+	publishedPreExisting: number,
+): string[] {
+	const parts: string[] = []
+	if (publishedPreExisting + triage.preExisting.length > 0) {
+		const published = `${publishedPreExisting} published finding${publishedPreExisting === 1 ? "" : "s"}`
+		const summaryOnly = `${triage.preExisting.length} summary-only issue${triage.preExisting.length === 1 ? "" : "s"}`
+		parts.push(`Pre-existing excluded from verdict: ${published}; ${summaryOnly}.`)
+	}
+	if (triage.preExisting.length > 0) {
+		parts.push("Pre-existing issues:")
+		for (const item of triage.preExisting) parts.push(`- ${item.title} — ${item.path} — ${item.note}`)
+	}
+	if (triage.edgeCases.length > 0) parts.push(`Edge cases considered: ${triage.edgeCases.join("; ")}`)
+	return parts
+}
+
 /** Resolve pre-existing semantic candidates to their final ranked record IDs. */
 export function reconciliationPreExistingFindingIds(
 	semantic: SemanticReconciliation | undefined,
@@ -276,6 +296,16 @@ export function parseSemanticReconciliation(responseText: string): unknown {
 	return JSON.parse(fenced?.[1] ?? trimmed)
 }
 
+/** Verify a finding's cited path without reading or trusting origin_evidence prose. */
+export async function preExistingPathExistsAtBase(
+	checkoutPath: string,
+	baseSha: string,
+	path: string,
+): Promise<boolean> {
+	const result = await gitBytes(checkoutPath, ["cat-file", "-e", `${baseSha}:${path}`], { allowFailure: true })
+	return result.exitCode === 0
+}
+
 export interface ValidatedReconciliation {
 	semantic: SemanticReconciliation
 	findings: ReviewFindingRecord[]
@@ -287,7 +317,10 @@ export async function validateSemanticReconciliation(
 	value: unknown,
 	candidates: readonly ReviewPanelCandidate[],
 	context: ReviewSubmitContext,
-	options: { allowLegacyMissingTriage?: boolean } = {},
+	options: {
+		allowLegacyMissingTriage?: boolean
+		preExistingPathExists?: (path: string) => Promise<boolean>
+	} = {},
 ): Promise<ValidatedReconciliation> {
 	const root = requireObject(value, "Reconciliation")
 	requireKeys(
@@ -538,6 +571,18 @@ export async function validateSemanticReconciliation(
 			candidate_ids: candidateIds,
 			...(correctionReason === undefined ? {} : { correction_reason: correctionReason }),
 			...(triage === undefined ? {} : { triage }),
+		}
+		if (finding.triage?.origin === "pre_existing") {
+			if (!options.preExistingPathExists) {
+				throw new Error(
+					`Finding ${id} cannot use pre_existing without a pinned-base path check; correct the submission and retry.`,
+				)
+			}
+			if (!(await options.preExistingPathExists(finding.path))) {
+				throw new Error(
+					`Finding ${id} cites ${finding.path}, which does not exist at the pinned base; use introduced or unknown origin instead and retry.`,
+				)
+			}
 		}
 		if (finding.triage && requiresSafetyBoundaryHarm(finding) && !finding.triage.safety_boundary_harm) {
 			throw new Error(

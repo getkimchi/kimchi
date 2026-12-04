@@ -41,7 +41,7 @@ export function reviewChecksPresentation(
 		: coverage.failed_lenses > 0
 			? `${coverage.failed_lenses} of ${coverage.selected_lenses} reviewers failed; some areas may not have been checked.`
 			: `${coverage.submitted_lenses} of ${coverage.selected_lenses} reviewers finished; some areas may not have been checked.`
-	const relevantTestsFailed = !staticReview && hasFailingCommittedTests(outcome)
+	const relevantTestsFailed = hasFailingCommittedTests(outcome, staticReview)
 	return {
 		text:
 			checks.status === "static"
