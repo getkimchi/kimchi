@@ -7,6 +7,7 @@ import {
 	getRegisteredWorkerParentSession,
 	holdAgentWorkerInactivity,
 	isAgentWorker,
+	isInProcessAgentWorker,
 	registerWorkerParentSession,
 	runAsAgentWorker,
 	runOutsideWorkerContext,
@@ -18,6 +19,18 @@ import { isSubagent } from "./prompt-construction/prompt-enrichment.js"
 describe("agent worker context", () => {
 	afterEach(() => {
 		Reflect.deleteProperty(process.env, "KIMCHI_SUBAGENT")
+	})
+
+	it("isInProcessAgentWorker is true only inside runAsAgentWorker, not for the subprocess env flag", async () => {
+		expect(isInProcessAgentWorker()).toBe(false)
+		await runAsAgentWorker(async () => {
+			expect(isInProcessAgentWorker()).toBe(true)
+		})
+		expect(isInProcessAgentWorker()).toBe(false)
+
+		process.env.KIMCHI_SUBAGENT = "1"
+		expect(isAgentWorker()).toBe(true)
+		expect(isInProcessAgentWorker()).toBe(false)
 	})
 
 	it("marks async in-process Agent execution as worker mode without mutating env", async () => {

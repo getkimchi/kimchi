@@ -168,6 +168,7 @@ import { setPRMonitoringPermitted } from "../../extensions/pr-watch/session-poli
 import { isRefusal, refusalText } from "../../extensions/refused-turns.js"
 import { cancelActiveReview } from "../../extensions/review-command/active-runs.js"
 import { setSessionMessagesPermitted } from "../../extensions/session-messages/session-policy.js"
+import { getPerfLane } from "../../extensions/telemetry/perf/lane.js"
 import { modelSupportsImages } from "../../extensions/vision-support.js"
 import { configureHttpIdleTimeout } from "../../http/proxy.js"
 import { isKimchiProvider, KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
@@ -520,6 +521,7 @@ export type SetSessionModelResponse = Record<string, never>
 
 /** Wire name of the upstream-removed set-model method, kept for old clients. */
 const SET_MODEL_COMPAT_METHOD = "session/set_model"
+const PERF_LOAD_PREFIX = "load:acp:"
 
 interface ParentSessionLoadResult {
 	response: LoadSessionResponse
@@ -997,6 +999,10 @@ export class KimchiAcpAgent {
 	}
 
 	async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
+		return getPerfLane().registry.track(PERF_LOAD_PREFIX, () => this.newSessionTracked(params))
+	}
+
+	private async newSessionTracked(params: NewSessionRequest): Promise<NewSessionResponse> {
 		const { resources } = readAcpSessionSetup(params)
 		const session = await this.sessionFactory({
 			...params,
@@ -1396,6 +1402,10 @@ export class KimchiAcpAgent {
 	}
 
 	async forkSession(params: ForkSessionRequest): Promise<ForkSessionResponse> {
+		return getPerfLane().registry.track(PERF_LOAD_PREFIX, (perfLoadKey) => this.forkSessionTracked(params, perfLoadKey))
+	}
+
+	private async forkSessionTracked(params: ForkSessionRequest, perfLoadKey: string): Promise<ForkSessionResponse> {
 		readAcpSessionSetup(params)
 		if (params.cursorId != null) {
 			throw RequestError.invalidParams(
@@ -1490,7 +1500,7 @@ export class KimchiAcpAgent {
 		}
 		try {
 			sessionId = SessionManager.open(forkedPath, sessionDir, params.cwd).getSessionId()
-			const response = await this.loadSessionInternal({ ...setup, sessionId }, false)
+			const response = await this.loadSessionInternal({ ...setup, sessionId }, false, perfLoadKey)
 			return { sessionId, configOptions: response.configOptions }
 		} catch (err) {
 			// The new ID is private until a successful response. If activation did
@@ -1501,7 +1511,11 @@ export class KimchiAcpAgent {
 		}
 	}
 
-	private async loadSessionInternal(params: LoadSessionRequest, replayHistory: boolean): Promise<LoadSessionResponse> {
+	private async loadSessionInternal(
+		params: LoadSessionRequest,
+		replayHistory: boolean,
+		perfLoadKey?: string,
+	): Promise<LoadSessionResponse> {
 		const sessionId = params.sessionId
 		this.rejectSubagentMutation(sessionId)
 		const attached = this.sessions.has(sessionId)
@@ -1511,7 +1525,9 @@ export class KimchiAcpAgent {
 			const loading = this.loadingSessions.get(coalesceKey)
 			if (loading) return loading
 		}
-		const operation = this.serializeParentSessionLoad(sessionId, () => this.loadSessionOnce(params, replayHistory))
+		const operation = this.serializeParentSessionLoad(sessionId, () =>
+			this.loadSessionOnce(params, replayHistory, perfLoadKey),
+		)
 		if (attached) return operation
 		this.loadingSessions.set(coalesceKey, operation)
 		try {
@@ -1535,7 +1551,11 @@ export class KimchiAcpAgent {
 		return operation.then(({ response }) => response)
 	}
 
-	private async loadSessionOnce(params: LoadSessionRequest, replayHistory: boolean): Promise<ParentSessionLoadResult> {
+	private async loadSessionOnce(
+		params: LoadSessionRequest,
+		replayHistory: boolean,
+		perfLoadKey?: string,
+	): Promise<ParentSessionLoadResult> {
 		const sessionId = params.sessionId
 		const recovery = this.subagentRegistry.begin(sessionId)
 		try {
@@ -1587,7 +1607,7 @@ export class KimchiAcpAgent {
 				)
 				return { response: { configOptions }, publication: this.subagentRegistry.complete(sessionId, recovery) }
 			}
-			const response = await this.loadSessionFresh(params, replayHistory)
+			const response = await this.loadSessionFresh(params, replayHistory, perfLoadKey)
 			return { response, publication: this.subagentRegistry.complete(sessionId, recovery) }
 		} catch (error) {
 			this.pendingSubagentEvents.delete(sessionId)
@@ -1597,7 +1617,20 @@ export class KimchiAcpAgent {
 		}
 	}
 
-	private async loadSessionFresh(params: LoadSessionRequest, replayHistory: boolean): Promise<LoadSessionResponse> {
+	private async loadSessionFresh(
+		params: LoadSessionRequest,
+		replayHistory: boolean,
+		perfLoadKey?: string,
+	): Promise<LoadSessionResponse> {
+		// A fork already tracks its own key; only a plain load owns one here.
+		if (perfLoadKey) return this.loadSessionFreshTracked(params, replayHistory)
+		return getPerfLane().registry.track(PERF_LOAD_PREFIX, () => this.loadSessionFreshTracked(params, replayHistory))
+	}
+
+	private async loadSessionFreshTracked(
+		params: LoadSessionRequest,
+		replayHistory: boolean,
+	): Promise<LoadSessionResponse> {
 		// Atomic ownership transfer mirrors newSession but covers the full
 		// register → replay → respond path: a throw at any point after the
 		// loader hands back a live session must unwind registration AND dispose,
@@ -5199,10 +5232,15 @@ export async function runAcpMode(options: RunAcpOptions): Promise<void> {
 		if (shuttingDown) return
 		shuttingDown = true
 		const code = sig === "SIGHUP" ? 129 : sig === "SIGINT" ? 130 : 143
+		// Start the perf exit send before shutdown so its 5 s deadline runs during shutdown, not after it.
+		getPerfLane().beginExit()
 		agentInstance
 			?.shutdown("signal")
 			.catch(() => {})
-			.finally(() => process.exit(code))
+			.finally(async () => {
+				await getPerfLane().exitAndFlush()
+				process.exit(code)
+			})
 	}
 	for (const s of signals) process.on(s, onSignal)
 
@@ -5217,6 +5255,9 @@ export async function runAcpMode(options: RunAcpOptions): Promise<void> {
 		exitCode = 1
 	} finally {
 		for (const s of signals) process.off(s, onSignal)
+		// Start the perf exit send now so it overlaps the shutdown wait below.
+		// Otherwise its 5 s deadline would start only after that wait.
+		getPerfLane().beginExit()
 		// A rejecting or hanging shutdown must not swallow process.exit — a
 		// stdio agent must leave after stdin closes. Mirror the signal
 		// path's .catch, bounded so a wedged dispose can't outlive the pipe.
@@ -5224,6 +5265,7 @@ export async function runAcpMode(options: RunAcpOptions): Promise<void> {
 			agentInstance?.shutdown().catch(() => {}),
 			new Promise((resolve) => setTimeout(resolve, 1_000)),
 		])
+		await getPerfLane().exitAndFlush()
 		// The transport is closed and every session is disposed, but stray
 		// event-loop holders (extension timers, MCP clients, watchers) would
 		// otherwise keep us alive. A stdio agent must exit after stdin closes
