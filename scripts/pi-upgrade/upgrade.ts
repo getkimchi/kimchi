@@ -3,8 +3,10 @@
  * Pi upgrade executor: the steps a cloud session runs to move kimchi to a new Pi version and
  * prove it. See docs/pi-upgrade.md.
  *
+ *   node scripts/pi-upgrade/upgrade.ts settle                        # newest Pi version that is ready to move to
  *   node scripts/pi-upgrade/upgrade.ts surface   --target 1.6.0     # new upstream surface vs policy
  *   node scripts/pi-upgrade/upgrade.ts changelog --target 1.6.0     # announced behaviour changes vs policy
+ *   node scripts/pi-upgrade/upgrade.ts hooks     --target 1.6.0     # Pi members kimchi patches at runtime vs policy
  *   node scripts/pi-upgrade/upgrade.ts bump      --target 1.6.0     # pins + mechanical patch rebase
  *   node scripts/pi-upgrade/upgrade.ts regen     --target 1.6.0     # rebuild patches after hand-resolving .rej
  *   node scripts/pi-upgrade/upgrade.ts verify    [--suites a,b|full] [--label candidate|baseline]
@@ -15,21 +17,26 @@
  * Live checks (real model, MCP matrix, continuity) live in scripts/pi-upgrade/live/cli.ts.
  * Steps exchange JSON in --out (default .kimchi/pi-upgrade/run-<target>/).
  */
+import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { PI_PACKAGES, patchFileName, readPinnedPi, regeneratePatch, runBump, unpackPackage } from "./bump.ts"
 import { type ChangelogPolicy, classifyChangelog, entriesToDecide, parseChangelog } from "./changelog.ts"
 import { renderEvidence } from "./evidence.ts"
+import { classifyHooks, compareHooks, type HooksExtra, type HooksPolicy, scanHooks } from "./hooks.ts"
 import { recordReview } from "./review.ts"
 import { stampSource } from "./source.ts"
 import { classify, diffSurface, inventory, type Surface, type SurfacePolicy } from "./surface.ts"
 import { DEFAULT_SUITES, FULL_SUITES, runVerify, SUITE_NAMES, type SuiteName } from "./verify.ts"
+import { behind, type NpmTimes, selectTarget } from "./versions.ts"
 
 const HERE = import.meta.dirname
 export const LOCK_PATH = join(HERE, "surface.lock.json")
 export const POLICY_PATH = join(HERE, "surface-policy.json")
 export const CHANGELOG_POLICY_PATH = join(HERE, "changelog-policy.json")
+export const HOOKS_EXTRA_PATH = join(HERE, "hooks-extra.json")
+export const HOOKS_POLICY_PATH = join(HERE, "hooks-policy.json")
 /** Pi packages whose env reads count toward the surface (kimchi pins them, see bump.ts). */
 const SURFACE_SIBLINGS = ["@earendil-works/pi-ai", "@earendil-works/pi-tui"]
 
@@ -46,8 +53,20 @@ function parseSuites(v: string | undefined): SuiteName[] {
 	return list
 }
 
-async function main(): Promise<void> {
+function queryNpmTimes(): NpmTimes {
+	const pkg = "@earendil-works/pi-coding-agent"
+	try {
+		const output = execFileSync("npm", ["view", pkg, "time", "--json"], { encoding: "utf8", timeout: 30_000 })
+		return JSON.parse(output) as NpmTimes
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : String(error)
+		throw new Error(`settle: query npm time for ${pkg}: ${reason}`, { cause: error })
+	}
+}
+
+export async function main(args = process.argv.slice(2)): Promise<void> {
 	const { values, positionals } = parseArgs({
+		args,
 		allowPositionals: true,
 		options: {
 			repo: { type: "string" },
@@ -66,9 +85,18 @@ async function main(): Promise<void> {
 	const target = values.target ?? readPinnedPi(repoRoot)
 	const outDir = resolve(values.out ?? join(repoRoot, ".kimchi/pi-upgrade", `run-${target}`))
 	const cacheDir = resolve(values.cache ?? join(repoRoot, ".kimchi/pi-upgrade/cache/pkgs"))
-	mkdirSync(outDir, { recursive: true })
+	if (step !== "settle") mkdirSync(outDir, { recursive: true })
 
 	switch (step) {
+		case "settle": {
+			const from = readPinnedPi(repoRoot)
+			const times = queryNpmTimes()
+			const now = new Date()
+			console.log(
+				JSON.stringify({ from, ...selectTarget(times, from, now), behind: behind(times, from, now) }, null, 2),
+			)
+			return
+		}
 		case "surface": {
 			const lock = readJson<Surface>(LOCK_PATH)
 			const policy = readJson<SurfacePolicy>(POLICY_PATH)
@@ -113,6 +141,40 @@ async function main(): Promise<void> {
 				result.pass
 					? "changelog: every relevant entry has a decision"
 					: `changelog: ${problems.length} of ${entries.length} entries need a decision — add them to changelog-policy.json`,
+			)
+			process.exitCode = result.pass ? 0 : 1
+			return
+		}
+		case "hooks": {
+			const from = readJson<Surface>(LOCK_PATH).version
+			const scan = scanHooks(repoRoot, readJson<HooksExtra>(HOOKS_EXTRA_PATH))
+			const pkgs = [...new Set(scan.hooks.map((h) => h.pkg))]
+			const unpack = (version: string) => pkgs.map((name) => unpackPackage(name, version, cacheDir))
+			const hooks = classifyHooks(
+				compareHooks(scan.hooks, unpack(from), unpack(target)),
+				readJson<HooksPolicy>(HOOKS_POLICY_PATH),
+				repoRoot,
+				{ from, to: target },
+			)
+			const undecided = hooks.filter((h) => h.problem)
+			const result = {
+				from,
+				to: target,
+				hooks,
+				problems: scan.problems,
+				pass: !undecided.length && !scan.problems.length,
+			}
+			writeFileSync(join(outDir, "hooks.json"), JSON.stringify(result, null, 2))
+			for (const p of scan.problems) console.log(`✗ ${p}`)
+			for (const h of hooks)
+				if (h.status !== "identical")
+					console.log(
+						`${h.problem ? "✗" : "✓"} ${h.status} ${h.className}.${h.member} (${h.files.join(", ")})${h.problem ? `\n    ${h.problem}` : ""}`,
+					)
+			console.log(
+				result.pass
+					? `hooks: all ${hooks.length} patched members are unchanged or decided`
+					: `hooks: ${scan.problems.length} scan problem(s), ${undecided.length} of ${hooks.length} members need a decision — add them to hooks-policy.json`,
 			)
 			process.exitCode = result.pass ? 0 : 1
 			return
@@ -178,7 +240,7 @@ async function main(): Promise<void> {
 		}
 		default:
 			console.error(
-				"usage: node scripts/pi-upgrade/upgrade.ts <surface|changelog|lock|bump|regen|verify|review|evidence> [--target X.Y.Z] [--out dir]",
+				"usage: node scripts/pi-upgrade/upgrade.ts <settle|surface|changelog|hooks|lock|bump|regen|verify|review|evidence> [--target X.Y.Z] [--out dir]",
 			)
 			process.exit(2)
 	}

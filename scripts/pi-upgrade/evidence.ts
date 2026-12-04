@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { BumpResult } from "./bump.ts"
 import type { ClassifiedEntry } from "./changelog.ts"
+import type { ClassifiedHook } from "./hooks.ts"
 import type { LiveReport } from "./live/cli.ts"
 import { renderLive } from "./live/render.ts"
 import { compareParity, formatParityOutcome, type ParityPolicy } from "./parity.ts"
@@ -152,6 +153,10 @@ export function renderEvidence(outDir: string, repoRoot: string): { markdown: st
 	const changelog = readOpt<{ from: string; to: string; entries: ClassifiedEntry[]; pass: boolean }>(
 		join(outDir, "changelog.json"),
 	)
+	const hooks = readOpt<{ from: string; to: string; hooks: ClassifiedHook[]; problems: string[]; pass: boolean }>(
+		join(outDir, "hooks.json"),
+	)
+	const moved = hooks?.hooks.filter((h) => h.status !== "identical") ?? []
 	const candidate = readVerifyGroup(outDir, "candidate")
 	const baseline = readVerifyGroup(outDir, "baseline")
 	const live = readOpt<LiveReport>(join(outDir, "live", "live.json"))
@@ -204,6 +209,13 @@ export function renderEvidence(outDir: string, repoRoot: string): { markdown: st
 			"Pi changelog decided",
 			changelog ? changelog.pass : null,
 			changelog ? `${changelog.entries.length} entries ${changelog.from} → ${changelog.to}` : "not run",
+		],
+		[
+			"Patched Pi members decided",
+			hooks ? hooks.pass : null,
+			hooks
+				? `${moved.length} of ${hooks.hooks.length} changed ${hooks.from} → ${hooks.to}${hooks.problems.length > 0 ? `<br>${hooks.problems.join("<br>")}` : ""}`
+				: "not run",
 		],
 		[
 			"Patches rebased",
@@ -285,6 +297,18 @@ export function renderEvidence(outDir: string, repoRoot: string): { markdown: st
 		out.push("")
 	}
 
+	if (moved.length > 0) {
+		out.push("### Changed Pi members kimchi patches")
+		out.push("")
+		out.push("| Change | Member | Patched by | Decision | Why | Proven by |")
+		out.push("| --- | --- | --- | --- | --- | --- |")
+		for (const h of moved)
+			out.push(
+				`| ${h.status} | \`${h.className}.${h.member}\` | ${h.files.join("<br>")} | ${h.policy?.decision ?? "**UNDECIDED**"} | ${h.problem ?? h.policy?.reason ?? ""} | ${h.policy?.provenBy ? `\`${h.policy.provenBy}\`` : ""} |`,
+			)
+		out.push("")
+	}
+
 	if (bump) {
 		out.push("### Patch rebase")
 		out.push("")
@@ -358,5 +382,6 @@ export function renderEvidence(outDir: string, repoRoot: string): { markdown: st
 	out.push("")
 	for (const m of MANUAL_CHECKS) out.push(`- [ ] ${m.area} — ${m.why}`)
 	out.push("")
-	return { markdown: out.join("\n"), pass: gates.every(([, ok]) => ok !== false) }
+	// Only a gate that ran and is green passes the evidence; one that never ran (null) fails it.
+	return { markdown: out.join("\n"), pass: gates.every(([, ok]) => ok === true) }
 }

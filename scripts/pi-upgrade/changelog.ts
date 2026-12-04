@@ -86,13 +86,21 @@ export function classifyChangelog(
 ): ClassifiedEntry[] {
 	return entries.map((e) => {
 		const d = policy[e.id]
-		if (!d) return { ...e, problem: "no decision in changelog-policy.json" }
-		if (!d.reason?.trim()) return { ...e, policy: d, problem: "decision without a reason" }
-		if (d.decision === "affects") {
-			const file = d.provenBy?.split("::")[0]
-			if (!file) return { ...e, policy: d, problem: "affects kimchi but names no provenBy test" }
-			if (!existsSync(join(repoRoot, file))) return { ...e, policy: d, problem: `provenBy ${file} does not exist` }
-		}
-		return { ...e, policy: d }
+		const problem = decisionProblem(d, "changelog-policy.json", repoRoot)
+		return { ...e, ...(d ? { policy: d } : {}), ...(problem ? { problem } : {}) }
 	})
+}
+
+/** What is wrong with a decision; undefined when it is complete. */
+export function decisionProblem(
+	d: ChangelogDecision | undefined,
+	policyFile: string,
+	repoRoot: string,
+): string | undefined {
+	if (!d) return `no decision in ${policyFile}`
+	if (!d.reason?.trim()) return "decision without a reason"
+	if (d.decision !== "affects") return undefined
+	const file = d.provenBy?.split("::")[0]
+	if (!file) return "affects kimchi but names no provenBy test"
+	return existsSync(join(repoRoot, file)) ? undefined : `provenBy ${file} does not exist`
 }

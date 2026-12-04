@@ -5,9 +5,11 @@ upgrade PR can be merged with confidence and upgrades can become a continuous, m
 habit instead of a quarterly fire drill.
 
 The tooling lives in `scripts/pi-upgrade/` (`pnpm pi-upgrade …`, `pnpm pi-upgrade:live …`).
-Detection — noticing that a new Pi version is ready and starting a cloud session — is a separate
-stage (the daily trigger in getkimchi/kimchi#1550) and out of scope here: this document starts
-when a session already runs in a cloud environment with the target version in hand.
+`pnpm pi-upgrade settle` prints the version to move to: the newest one that went two days without
+another release, so a fix release right after a version moves the target to the fix. A later fix
+still inside its own quiet window leaves the preceding settled version eligible; any selected
+version may receive a patch later. Starting a session from it automatically is a separate stage;
+this document starts with the target in hand.
 
 ## Why upgrades break
 
@@ -30,6 +32,8 @@ flowchart TD
   T[target version] --> S[surface: diff Pi's user-visible surface vs surface.lock.json]
   T --> C[changelog: announced changes since the reviewed version]
   C -->|every entry decided| E
+  T --> H[hooks: Pi members kimchi patches at runtime, locked vs target]
+  H -->|every changed member decided| E
   T --> B[bump: move pins, rebase patches exact → fuzz]
   B -->|conflicts .rej| A[coding agent resolves hunks, ports kimchi code]
   A --> R[regen: rebuild patches from work dirs]
@@ -49,6 +53,7 @@ flowchart TD
 | --- | --- | --- | --- | --- |
 | 1 | Surface | `pnpm pi-upgrade surface --target X` | deterministic | every added/changed item has a decision in `surface-policy.json`; `disable` and `ignore` need an existing `enforcedBy` test |
 | 1b | Changelog | `pnpm pi-upgrade changelog --target X` | deterministic | every relevant entry has a decision in `changelog-policy.json`; `affects` needs an existing `provenBy` test |
+| 1c | Hooks | `pnpm pi-upgrade hooks --target X` | deterministic | every changed or missing member has a decision in `hooks-policy.json`; the scan can follow every prototype |
 | 2 | Bump | `pnpm pi-upgrade bump --target X` | deterministic | — (exit 3 = conflicts to resolve) |
 | 3 | Rework | coding agent (kimchi / Claude) in the cloud session | AI | typecheck clean; every REWORKED entry names a parity case or a reasoned exemption |
 | 4 | Regen | `pnpm pi-upgrade regen` | deterministic | refuses while `.rej` remain |
@@ -56,7 +61,7 @@ flowchart TD
 | 6 | Live | `pnpm pi-upgrade:live all --release latest --candidate dist/bin/kimchi` | real model + real MCP | no regression, continuity pass |
 | 7 | Lock | `pnpm pi-upgrade lock` | deterministic | — (reviewed surface moves to X) |
 | 8 | Final review | run the `reviewer` skill on the whole PR diff against master, then `pnpm pi-upgrade review --commit "$(git rev-parse HEAD)"` | AI + deterministic evidence | findings resolved; evidence says `reviewed at <commit>`, not missing or stale |
-| 9 | Evidence | `pnpm pi-upgrade evidence --target X` | deterministic | exits 1 when a gate fails, a full suite is missing, review is missing/stale, or results are stale (PR body) |
+| 9 | Evidence | `pnpm pi-upgrade evidence --target X` | deterministic | exits 1 when a gate fails or was not run, a full suite is missing, review is missing/stale, or results are stale (PR body) |
 
 Steps exchange JSON in `.kimchi/pi-upgrade/run-<target>/`, so any step can be re-run alone and a
 failed run keeps everything it produced.
@@ -109,6 +114,24 @@ extension API or the TUI. Each needs an entry in `changelog-policy.json`, keyed 
 | `no-impact` | kimchi does not depend on it | a reason |
 
 Run it before `lock`: the locked version is where the range starts.
+
+### 1c. Hooks gate
+
+kimchi patches methods of Pi's classes at runtime (`Container.prototype.render = …`). These compile
+whatever Pi does underneath: the 1.6 `/resume` crash was a render hook. `hooks` reads the patched
+members out of `src/` with the TypeScript parser and compares each one's source and declared type,
+inherited members included, between the locked and the target version of the unpatched packages.
+A changed or missing member needs an entry in `hooks-policy.json`, keyed `Class.member`, with the
+changelog gate's decisions and `since` set to this target. Comparison ignores comments and layout
+but is otherwise deliberately textual: a parameter-only rename is reported as `changed` and needs
+a human decision rather than being normalized away. A class absent from the pinned package is
+reported as an `unknown` hook problem instead of aborting the gate.
+
+A prototype the scan cannot follow (a table, a function in another file) fails the gate until its
+members are listed in `hooks-extra.json`; an entry that is no longer needed fails too.
+
+Not covered: private members reached through an instance (`session._retryAttempt`), and helpers
+the patched member calls. The suites remain the check for those.
 
 ### 2–4. Bump, rework, regen
 
