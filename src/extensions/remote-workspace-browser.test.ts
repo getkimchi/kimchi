@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Theme } from "@earendil-works/pi-coding-agent"
+import { visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { RemoteWorkspaceBrowser } from "./remote-workspace-browser.js"
 import { readWorkspacePreferences } from "./remote-workspace-prototype-preferences.js"
@@ -33,13 +34,14 @@ describe("RemoteWorkspaceBrowser", () => {
 	it("starts with every workspace on the All tab and displays branch/diff state", () => {
 		const { panel } = setup()
 		const rendered = text(panel)
-		expect(rendered).toContain("All (5)")
+		expect(rendered).toContain("[ All ]")
 		expect(rendered).toContain("Fix flaky checkout tests")
 		expect(rendered).toContain("fix/checkout-tests")
 		expect(rendered).toContain("+187")
 		expect(rendered).toContain("−32")
-		expect(rendered).not.toContain("main · clean")
-		expect(rendered).toContain("Remote Workspaces")
+		expect(rendered).toContain("main · clean")
+		expect(rendered).toContain("Remote sessions")
+		expect(rendered).toContain("+ New workspace")
 	})
 
 	it("makes the session name the primary field on All instead of the workspace", () => {
@@ -72,15 +74,15 @@ describe("RemoteWorkspaceBrowser", () => {
 		panel.handleInput("j")
 		panel.handleInput("j")
 		expect(text(panel)).toContain("Read dependency audit")
-		expect(text(panel)).toContain("no checkout metadata")
-		expect(text(panel)).toContain("—")
+		expect(text(panel)).not.toContain("checkout metadata")
+		expect(text(panel)).toContain("— · —")
 	})
 
 	it("refreshes diff status only on demand", () => {
 		const { panel, tui } = setup()
-		expect(text(panel)).not.toContain("refreshed just now")
+		expect(text(panel)).not.toContain("Refreshed now")
 		panel.handleInput("r")
-		expect(text(panel)).toContain("refreshed just now")
+		expect(text(panel)).toContain("Refreshed now")
 		expect(tui.requestRender).toHaveBeenCalled()
 	})
 
@@ -95,12 +97,31 @@ describe("RemoteWorkspaceBrowser", () => {
 		expect(done).toHaveBeenCalledWith({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
 	})
 
-	it("keeps session browsing free of workspace creation", () => {
+	it("offers New workspace as the last tab and keeps the console route behind an explicit action", () => {
 		const { panel, done } = setup()
-		panel.handleInput("c")
-		expect(text(panel)).not.toContain("Create a Remote Workspace")
+		expect(text(panel)).not.toContain("app.kimchi.dev/workspaces")
+		for (let index = 0; index < 3; index++) panel.handleInput("l")
+		expect(text(panel)).toContain("Create or configure workspaces and templates")
+		expect(text(panel)).toContain("Nothing opens without your confirmation")
 		expect(done).not.toHaveBeenCalled()
-		panel.handleInput("q")
+		panel.handleInput("\r")
+		expect(done).toHaveBeenCalledWith("new-workspace")
+	})
+
+	it("keeps navigation, refresh, and Escape in one action area at the bottom", () => {
+		const { panel, tui, done } = setup()
+		const lines = panel.render(150)
+		expect(lines.at(-3)).toContain("↑↓ sessions · ←→ workspaces · Enter open · p make default")
+		expect(lines.at(-2)).toContain("r refresh · Esc close")
+		panel.handleInput("r")
+		expect(tui.requestRender).toHaveBeenCalled()
+		done.mockClear()
+		panel.handleInput("\x1b")
 		expect(done).toHaveBeenCalledWith(undefined)
+	})
+
+	it.each([40, 60, 100])("keeps the simplified panel within %i columns", (width) => {
+		const { panel } = setup()
+		expect(panel.render(width).every((line) => visibleWidth(line) <= width)).toBe(true)
 	})
 })

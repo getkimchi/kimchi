@@ -7,7 +7,7 @@ import { existingWorkspaces } from "../commands/start-remote-workspace.js"
 import { IS_ACP_MODE } from "../modes/acp/state.js"
 import { askRemoteSetup, CREATE_WORKSPACE_CHOICE } from "./remote-start-questionnaire.js"
 import { remoteWindowTitle } from "./remote-window-title.js"
-import { browseRemoteSessions } from "./remote-workspace-browser.js"
+import { browseRemoteSessions, CREATE_NEW_WORKSPACE } from "./remote-workspace-browser.js"
 import {
 	clearRemoteWorkspacePresentation,
 	displayBranch,
@@ -122,6 +122,10 @@ export async function runRemoteCommand(
 		return
 	}
 	const target = await browseRemoteSessions(ctx)
+	if (target === CREATE_NEW_WORKSPACE) {
+		await handOffToConsole(ctx, deps)
+		return
+	}
 	if (!target) return
 
 	// The new session's session_start announces it, once.
