@@ -7,9 +7,11 @@ import {
 	AGENT_BUILDER,
 	AGENT_EXPLORE,
 	AGENT_FERMENT_VERIFIER,
+	AGENT_FIXER,
 	AGENT_GENERAL_PURPOSE,
 	AGENT_PLAN,
 	AGENT_RESEARCHER,
+	AGENT_REVIEWER,
 	type AgentConfig,
 } from "./types.js"
 
@@ -190,6 +192,22 @@ describe("DEFAULT_AGENTS", () => {
 			"Do not spend more than **2 consecutive turns** reading or verifying before making the first concrete edit",
 		)
 		expect(builder.systemPrompt).toContain("Do not re-read files merely to confirm what was provided")
+	})
+
+	it("Reviewer writes to a topic-scoped report file and never a shared review.md", () => {
+		const prompt = (DEFAULT_AGENTS.get(AGENT_REVIEWER) as NonNullable<ReturnType<typeof DEFAULT_AGENTS.get>>)
+			.systemPrompt
+		expect(prompt).toContain(".kimchi/docs/review-<topic>.md")
+		expect(prompt).toContain("never share a report file")
+		expect(prompt).toContain("Write to the path named in your task")
+		expect(prompt).not.toMatch(/docs\/review\.md/)
+	})
+
+	it("Fixer reads the given review path and writes a topic-scoped verification file", () => {
+		const prompt = (DEFAULT_AGENTS.get(AGENT_FIXER) as NonNullable<ReturnType<typeof DEFAULT_AGENTS.get>>).systemPrompt
+		expect(prompt).toContain(".kimchi/docs/verification-<topic>.md")
+		expect(prompt).not.toMatch(/docs\/review\.md/)
+		expect(prompt).not.toMatch(/docs\/verification\.md/)
 	})
 })
 
