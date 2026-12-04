@@ -189,6 +189,28 @@ describe("trimImagePayloadToBudget", () => {
 		expect(second.input.at(-1)?.content[1].type).toBe("input_image")
 	})
 
+	it("reconciles duplicate ordinals after an over-cap non-append-only rebuild", () => {
+		const history = responsesPayload([2048, 1024, 2048, 1024])
+		const original = structuredClone(history)
+		const state = evictionState()
+		const maxBytes = bodyBytes(history) - 4000
+
+		trimImagePayloadToBudget(history, maxBytes, maxBytes, state)
+		expect(history.input[0].content[1]).toEqual({ type: "input_text", text: IMAGE_PAYLOAD_REMOVED_NOTE })
+		expect(history.input[1].content[1]).toEqual({ type: "input_text", text: IMAGE_PAYLOAD_REMOVED_NOTE })
+		expect(history.input[2].content[1].type).toBe("input_image")
+
+		const rebuilt = { ...original, input: original.input.slice(1) }
+		expect(bodyBytes(rebuilt)).toBeGreaterThan(maxBytes)
+		const expected = structuredClone(rebuilt)
+		trimImagePayloadToBudget(expected, maxBytes, maxBytes, evictionState())
+
+		trimImagePayloadToBudget(rebuilt, maxBytes, maxBytes, state)
+
+		expect(bodyBytes(rebuilt)).toBeLessThanOrEqual(maxBytes)
+		expect(rebuilt).toEqual(expected)
+	})
+
 	it("reapplies last-resort eviction to a repeated single oversized image", () => {
 		const history = responsesPayload([4096])
 		const state = evictionState()
@@ -389,21 +411,74 @@ describe("imagePayloadBudgetExtension", () => {
 		expect(payload.input[0].content[1]).toEqual({ type: "input_text", text: IMAGE_PAYLOAD_REMOVED_NOTE })
 	})
 
+	it("retains omissions when the extension factory is rebound", async () => {
+		const ctx = createContext()
+		const original = responsesPayload([1024 * 1024, 2 * 1024 * 1024, 16 * 1024 * 1024])
+		const first = structuredClone(original)
+		const firstApi = createExtensionApi()
+		imagePayloadBudgetExtension(firstApi.api)
+		await firstApi.getHandler("before_provider_request")({ payload: first }, ctx)
+
+		const second = {
+			...original,
+			input: [...original.input, ...responsesPayload([64 * 1024]).input],
+		}
+		const secondApi = createExtensionApi()
+		imagePayloadBudgetExtension(secondApi.api)
+		await secondApi.getHandler("before_provider_request")({ payload: second }, ctx)
+
+		expect(second.input.slice(0, first.input.length)).toEqual(first.input)
+	})
+
+	it("reports new evictions accurately after duplicate reconciliation", async () => {
+		const ctx = createContext()
+		const debug = vi.spyOn(console, "debug").mockImplementation(() => {})
+		try {
+			const { api, getHandler } = createExtensionApi()
+			imagePayloadBudgetExtension(api)
+			const handler = getHandler("before_provider_request")
+			const original = responsesPayload([4 * 1024 * 1024, 2 * 1024 * 1024, 4 * 1024 * 1024, 16 * 1024 * 1024])
+
+			await handler({ payload: structuredClone(original) }, ctx)
+			debug.mockClear()
+			const rebuilt = { ...original, input: original.input.slice(1) }
+			expect(bodyBytes(rebuilt)).toBeGreaterThan(DEFAULT_MAX_PROVIDER_PAYLOAD_BYTES)
+			await handler({ payload: rebuilt }, ctx)
+
+			expect(debug).toHaveBeenCalledWith(
+				expect.stringContaining("reapplied 0 previous omission(s), evicted 2 image block(s)"),
+			)
+			for (const call of debug.mock.calls) {
+				expect(String(call[0])).not.toMatch(/-\d/)
+			}
+		} finally {
+			debug.mockRestore()
+		}
+	})
+
 	it("does not reuse remembered evictions across sessions", async () => {
 		const { api, getHandler } = createExtensionApi()
 		imagePayloadBudgetExtension(api)
 		const handler = getHandler("before_provider_request")
 		const imageBytes = 13 * 1024 * 1024
-		const oversized = responsesPayload([imageBytes, imageBytes])
-		const otherSessionPayload = responsesPayload([imageBytes])
+		const original = responsesPayload([imageBytes, imageBytes])
+		const first = structuredClone(original)
+		const otherSessionPayload = { ...original, input: [...original.input, ...responsesPayload([4096]).input] }
 
-		expect(bodyBytes(oversized)).toBeGreaterThan(DEFAULT_MAX_PROVIDER_PAYLOAD_BYTES)
-		expect(bodyBytes(otherSessionPayload)).toBeLessThanOrEqual(DEFAULT_MAX_PROVIDER_PAYLOAD_BYTES)
-		await handler({ payload: oversized }, createContext())
-		const result = await handler({ payload: otherSessionPayload }, createContext())
+		expect(bodyBytes(first)).toBeGreaterThan(DEFAULT_MAX_PROVIDER_PAYLOAD_BYTES)
+		expect(bodyBytes(otherSessionPayload)).toBeGreaterThan(DEFAULT_MAX_PROVIDER_PAYLOAD_BYTES)
+		await handler({ payload: first }, createContext())
+		const debug = vi.spyOn(console, "debug").mockImplementation(() => {})
+		try {
+			await handler({ payload: otherSessionPayload }, createContext())
 
-		expect(result).toBeUndefined()
-		expect(otherSessionPayload.input[0].content[1].type).toBe("input_image")
+			expect(debug).toHaveBeenCalledWith(
+				expect.stringMatching(/reapplied 0 previous omission\(s\), evicted [1-9]\d* image block\(s\)/),
+			)
+			expect(otherSessionPayload.input.at(-1)?.content[1].type).toBe("input_image")
+		} finally {
+			debug.mockRestore()
+		}
 	})
 })
 

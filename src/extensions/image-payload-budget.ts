@@ -16,6 +16,14 @@ export const IMAGE_PAYLOAD_REMOVED_NOTE = "[image omitted: retained image histor
 
 export type ImagePayloadBudgetState = {
 	evictedImageKeys: Set<string>
+	historyImageKeys?: readonly string[]
+	lastEvictedImageKeys?: Set<string>
+}
+
+const imagePayloadBudgetStates = new WeakMap<object, ImagePayloadBudgetState>()
+
+function hasPrefix(values: readonly string[], prefix: readonly string[]): boolean {
+	return prefix.every((value, index) => values[index] === value)
 }
 
 type ImageReplacementKind = "input_text" | "google-text" | "text"
@@ -124,6 +132,8 @@ export function trimImagePayloadToBudget(
 	targetBytes = Math.min(DEFAULT_TARGET_PROVIDER_PAYLOAD_BYTES, maxBytes),
 	state: ImagePayloadBudgetState = { evictedImageKeys: new Set() },
 ): number {
+	const newEvictions = new Set<string>()
+	state.lastEvictedImageKeys = newEvictions
 	if (!payload || typeof payload !== "object") return 0
 	const locations: ImageLocation[] = []
 	collectImageLocations(payload, [], 0, locations)
@@ -139,6 +149,11 @@ export function trimImagePayloadToBudget(
 		occurrences.set(digest, occurrence + 1)
 		return { image, evictionKey: `${digest}:${occurrence}` }
 	})
+	const currentHistoryKeys = images.map((image) => image.evictionKey)
+	const previousHistoryKeys = state.historyImageKeys
+	const appendOnly = previousHistoryKeys === undefined || hasPrefix(currentHistoryKeys, previousHistoryKeys)
+	if (!appendOnly) state.evictedImageKeys.clear()
+
 	let removed = 0
 	const omit = (entry: (typeof images)[number]) => {
 		const { image, evictionKey } = entry
@@ -150,15 +165,21 @@ export function trimImagePayloadToBudget(
 			bytes -= Buffer.byteLength(JSON.stringify(image.block)) - Buffer.byteLength(JSON.stringify(replacement))
 			replace(image, replacement)
 		}
+		if (!state.evictedImageKeys.has(evictionKey)) newEvictions.add(evictionKey)
 		state.evictedImageKeys.add(evictionKey)
 		removed++
 	}
 
 	const newest = images.at(-1)
-	for (const image of images) {
-		if (image !== newest && state.evictedImageKeys.has(image.evictionKey)) omit(image)
+	if (appendOnly) {
+		for (const image of images) {
+			if (image !== newest && state.evictedImageKeys.has(image.evictionKey)) omit(image)
+		}
 	}
-	if (bytes <= maxBytes) return removed
+	if (bytes <= maxBytes) {
+		state.historyImageKeys = currentHistoryKeys
+		return removed
+	}
 
 	for (const image of images) {
 		if (image === newest || state.evictedImageKeys.has(image.evictionKey)) continue
@@ -166,28 +187,27 @@ export function trimImagePayloadToBudget(
 		if (bytes <= targetBytes) break
 	}
 	if (newest && bytes > maxBytes) omit(newest)
+	state.historyImageKeys = currentHistoryKeys
 	return removed
 }
 
 const imagePayloadBudgetExtension: ExtensionFactory = (pi: ExtensionAPI) => {
-	const states = new WeakMap<object, ImagePayloadBudgetState>()
 	pi.on("before_provider_request", (event: unknown, ctx: ExtensionContext) => {
 		const payload = (event as Record<string, unknown> | null)?.payload
 		let state: ImagePayloadBudgetState | undefined
 		try {
-			state = states.get(ctx.sessionManager)
+			state = imagePayloadBudgetStates.get(ctx.sessionManager)
 			if (!state) {
 				state = { evictedImageKeys: new Set() }
-				states.set(ctx.sessionManager, state)
+				imagePayloadBudgetStates.set(ctx.sessionManager, state)
 			}
 		} catch (error) {
 			if (!isStaleCtxError(error)) throw error
 			console.debug("[image-payload-budget] session context is stale; trimming without replay state")
 		}
-		const previousKeyCount = state?.evictedImageKeys.size ?? 0
 		const removed = trimImagePayloadToBudget(payload, DEFAULT_MAX_PROVIDER_PAYLOAD_BYTES, undefined, state)
 		if (removed === 0) return
-		const evicted = state ? state.evictedImageKeys.size - previousKeyCount : removed
+		const evicted = state?.lastEvictedImageKeys?.size ?? removed
 		console.debug(
 			`[image-payload-budget] reapplied ${removed - evicted} previous omission(s), evicted ${evicted} image block(s)`,
 		)
