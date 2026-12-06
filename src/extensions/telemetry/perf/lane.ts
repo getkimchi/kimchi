@@ -414,7 +414,10 @@ class ActiveLane implements PerfLane {
 		return { key, t: this.deps.nowMs(), cpu: this.deps.cpuUsage() }
 	}
 
-	/** Skips the reset when a run of this session opened during the load: that run already took a run_index. */
+	/**
+	 * Skips the reset when a run of this session opened during the load: that run already took a run_index.
+	 * Equal timestamps also skip it because event order is ambiguous and uniqueness takes priority.
+	 */
 	private resetRunIndex(sessionId: string, mark: StartMark): void {
 		const count = this.runCounts.get(sessionId)
 		if (count && count.openedAt < mark.t) count.runs = 0
@@ -458,6 +461,7 @@ class ActiveLane implements PerfLane {
 			optional["perf.write_bytes"] = formatInt(io.wchar - mark.io.wchar)
 		}
 		if (mark.childTicks !== undefined && stat) {
+			// Linux child times are clock ticks. This assumes the common CLK_TCK value of 100.
 			optional["perf.child_cpu_ms"] = formatInt((stat.cutime + stat.cstime - mark.childTicks) * 10)
 		}
 		return this.buildRecord(

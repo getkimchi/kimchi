@@ -687,6 +687,39 @@ describe("perfExtension perf.load", () => {
 			expect(release).not.toHaveBeenCalled()
 		})
 
+		it("a throwing session id read at agent_start does not escape and a later run is recorded", async () => {
+			const sent: LogRecord[] = []
+			startPerfLane(
+				perfTestConfig(),
+				fakeLaneDeps({
+					isAcpSessionHost: () => true,
+					send: async (records) => {
+						sent.push(...records)
+					},
+				}).deps,
+			)
+			const harness = createExtensionApi()
+			perfExtension(harness.api)
+			let shouldThrow = true
+			const ctx = createContext({
+				sessionManager: {
+					getSessionId: () => {
+						if (shouldThrow) throw new Error("boom")
+						return "s1"
+					},
+				},
+			})
+
+			await expect(harness.emit("agent_start", {}, ctx)).resolves.toBeDefined()
+			await harness.emit("agent_settled", { aborted: false }, ctx)
+			expect(eventsOf(sent, "perf.run")).toHaveLength(0)
+
+			shouldThrow = false
+			await harness.emit("agent_start", {}, ctx)
+			await harness.emit("agent_settled", { aborted: false }, ctx)
+			expect(eventsOf(sent, "perf.run")).toHaveLength(1)
+		})
+
 		it("an inactive lane is never asked to retain or release", async () => {
 			const s = setup({ startLane: false })
 			const lane = getPerfLane()

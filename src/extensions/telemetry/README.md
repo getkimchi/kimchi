@@ -330,7 +330,7 @@ The perf extension observes runs in main sessions, ACP sessions and in-process s
 | `perf.aborted` | bool | yes | `agent_settled.aborted` |
 | `perf.overlapped` | bool | yes | See [run_index](#run_index-and-overlapped) |
 | `perf.rss_end_bytes` | integer | yes | RSS at `agent_settled` |
-| `perf.child_cpu_ms` | integer | Linux only | CPU time of child processes |
+| `perf.child_cpu_ms` | integer | Linux only | CPU time of child processes. Assumes `CLK_TCK == 100` |
 | `perf.read_bytes`, `perf.write_bytes` | integer | Linux only | `rchar` / `wchar` delta over the run |
 
 ### `perf.load`
@@ -368,7 +368,7 @@ A failed or cancelled non-ACP switch sends nothing. The pending load mark is dro
 
 ### `run_index` and `overlapped`
 
-`run_index` is kept in the lane, per session id. A load of a session id resets it to 0 when it completes, even if the load event was skipped. Each run open adds 1. `/reload` does not reset it. Sessions with no load (subagents) count from 1.
+`run_index` is kept in the lane, per session id. A load of a session id resets it to 0 when it completes, even if the load event was skipped. Each run open adds 1. `/reload` does not reset it. Sessions with no load (subagents) count from 1. Indexes can have gaps when a run is dropped at shutdown or its event is skipped, for example because its duration is negative.
 
 Each live session instance holds the counter of its session id from its first `session_start` or run until its `session_shutdown`. When the last instance of an id shuts down for a reason other than `reload`, the lane forgets the counter, so a long ACP process does not keep one per closed session. A failed duplicate attach of a live id in ACP does not reset the live session's counter.
 

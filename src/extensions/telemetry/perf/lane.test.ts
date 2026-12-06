@@ -1389,6 +1389,34 @@ describe("perf.load", () => {
 		expect(runIndexes(h.sent)).toEqual(["1", "1"])
 	})
 
+	it("a run opened at the load start timestamp keeps run_index unique", () => {
+		const h = loadHarness()
+		const lane = started(h)
+		h.s.now = 10
+		const mark = lane.startLoad("load:x")
+		const run = lane.openRun("s1", undefined)
+		lane.finishLoad(mark, "load", endOf("s1"))
+		lane.endLoad(mark)
+		h.s.now = 20
+		lane.closeRun(run, { agentLoops: 1, aborted: false })
+		h.s.now = 30
+		lane.closeRun(lane.openRun("s1", undefined), { agentLoops: 1, aborted: false })
+		expect(runIndexes(h.sent)).toEqual(["1", "2"])
+	})
+
+	it("an earlier run at the load start timestamp also suppresses the reset", () => {
+		const h = loadHarness()
+		const lane = started(h)
+		h.s.now = 10
+		lane.closeRun(lane.openRun("s1", undefined), { agentLoops: 1, aborted: false })
+		const mark = lane.startLoad("load:x")
+		lane.finishLoad(mark, "load", endOf("s1"))
+		lane.endLoad(mark)
+		h.s.now = 20
+		lane.closeRun(lane.openRun("s1", undefined), { agentLoops: 1, aborted: false })
+		expect(runIndexes(h.sent)).toEqual(["1", "2"])
+	})
+
 	it("startup load: period from process start", () => {
 		const h = loadHarness()
 		h.s.now = 812.4

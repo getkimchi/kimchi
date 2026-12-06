@@ -21,8 +21,12 @@ export function perfExtension(pi: ExtensionAPI): void {
 	pi.on("agent_start", (_event, ctx) => {
 		const lane = getPerfLane()
 		if (!lane.active || mark !== undefined) return
-		mark = lane.openRun(retain(lane, ctx), isInProcessAgentWorker() ? getAgentWorkerParentSessionId() : undefined)
-		loops = 0
+		try {
+			mark = lane.openRun(retain(lane, ctx), isInProcessAgentWorker() ? getAgentWorkerParentSessionId() : undefined)
+			loops = 0
+		} catch {
+			// Telemetry must not interrupt the agent lifecycle.
+		}
 	})
 
 	pi.on("agent_end", () => {
