@@ -245,7 +245,13 @@ function createNativeDuplicateMatcher(cwd: string): NativeDuplicateMatcher {
 			// only an exact valid name may cause a duplicate to be suppressed.
 			if (skill.name !== name) continue
 			if (dirname(skill.filePath) !== resolve(root.dir) && basename(skill.filePath) !== "SKILL.md") continue
-			if (!root.includeRootFiles && dirname(skill.filePath) === resolve(root.dir)) continue
+			if (
+				!root.includeRootFiles &&
+				dirname(skill.filePath) === resolve(root.dir) &&
+				basename(skill.filePath) !== "SKILL.md"
+			) {
+				continue
+			}
 			nativeFilesByName.set(name, [...(nativeFilesByName.get(name) ?? []), skill.filePath])
 		}
 	}

@@ -522,6 +522,14 @@ describe("Claude Code skill discovery", () => {
 			expect(getClaudeCodeSkillResourcePaths(cwd, { skipNativeDuplicates: true })).toEqual([])
 		})
 
+		it("dedupes a root-level SKILL.md in .agents, which is not a loose file exclusion", () => {
+			const cwd = seedProject()
+			writeSkill(join(dir, "home", ".agents", "skills", "SKILL.md"), stub)
+			writeSkill(join(dir, "home", ".claude", "skills", "rex", "SKILL.md"), stub)
+
+			expect(getClaudeCodeSkillResourcePaths(cwd, { skipNativeDuplicates: true })).toEqual([])
+		})
+
 		it("does not dedupe when pi's exact native name differs from the normalized Claude name", () => {
 			const cwd = seedProject()
 			writeSkill(join(dir, "home", ".agents", "skills", "rex", "SKILL.md"), stub.replace("name: rex", "name: Rex!"))
