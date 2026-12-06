@@ -23,6 +23,9 @@ interface ClaudeCodeSkillResourceOptions {
 	 * still see every Claude skill.
 	 */
 	skipNativeDuplicates?: boolean
+	/** Any pi skill-filter settings may disable a native candidate; fail open
+	 * instead of deduping against a possibly nonexistent native load. */
+	nativeSkillFilters?: boolean
 }
 
 /** Answers "is this skill already loaded natively with identical content?". */
@@ -74,7 +77,8 @@ export function getClaudeCodeSkillResourcePaths(
 	const dirs = discoverClaudeCodeSkillDirs(cwd)
 	if (dirs.length === 0) return []
 	const excludedSkillNames = new Set(options.excludeSkillNames ?? [])
-	const isNativeDuplicate = options.skipNativeDuplicates ? createNativeDuplicateMatcher(cwd) : undefined
+	const isNativeDuplicate =
+		options.skipNativeDuplicates && !options.nativeSkillFilters ? createNativeDuplicateMatcher(cwd) : undefined
 	const paths: string[] = []
 	for (const dir of dirs) {
 		paths.push(...materializeClaudeCodeSkillDir(dir, { excludeSkillNames: excludedSkillNames, isNativeDuplicate }))
@@ -100,7 +104,9 @@ export function getConfiguredSkillResourcePaths(
 	let isNativeDuplicate: NativeDuplicateMatcher | undefined
 	return expandedPaths.flatMap((path) => {
 		if (!isClaudeCodeSkillPath(path)) return [path]
-		if (options.skipNativeDuplicates) isNativeDuplicate ??= createNativeDuplicateMatcher(cwd)
+		if (options.skipNativeDuplicates && !options.nativeSkillFilters) {
+			isNativeDuplicate ??= createNativeDuplicateMatcher(cwd)
+		}
 		return materializeClaudeCodeSkillPath(path, { excludeSkillNames, isNativeDuplicate })
 	})
 }
@@ -190,11 +196,18 @@ function materializeClaudeCodeSkillDir(skillsDir: string, options: MaterializeOp
  * skills dir, ~/.agents/skills, and (when the project is trusted) every
  * ancestor .agents/skills up to the git root, mirroring pi's package manager.
  */
-function nativeSkillRoots(cwd: string): string[] {
+function nativeSkillRoots(cwd: string): Array<{ dir: string; includeRootFiles: boolean }> {
 	const home = homedir()
-	const roots = [resolveHarnessSkillsDir(home), join(home, ".agents", "skills")]
-	if (isProjectScopeAllowed(cwd)) roots.push(...ancestorAgentsSkillDirs(cwd))
-	return [...new Set(roots.map((root) => resolve(root)))]
+	// Pi treats harness loose root-level .md files as skills, but in .agents
+	// roots it accepts only nested .md files (not direct children).
+	const roots = [
+		{ dir: resolveHarnessSkillsDir(home), includeRootFiles: true },
+		{ dir: join(home, ".agents", "skills"), includeRootFiles: false },
+	]
+	if (isProjectScopeAllowed(cwd)) {
+		roots.push(...ancestorAgentsSkillDirs(cwd).map((dir) => ({ dir, includeRootFiles: false })))
+	}
+	return roots
 }
 
 function ancestorAgentsSkillDirs(startDir: string): string[] {
@@ -222,12 +235,17 @@ function createNativeDuplicateMatcher(cwd: string): NativeDuplicateMatcher {
 		// skill pi would not load can never suppress its Claude twin.
 		let result: ReturnType<typeof loadSkillsFromDir>
 		try {
-			result = loadSkillsFromDir({ dir: root, source: root })
+			result = loadSkillsFromDir({ dir: root.dir, source: root.dir })
 		} catch {
 			continue
 		}
 		for (const skill of result.skills) {
 			const name = normalizeSkillName(skill.name, basename(dirname(skill.filePath)))
+			// Pi collisions use the exact native name, not Kimchi-normalization:
+			// only an exact valid name may cause a duplicate to be suppressed.
+			if (skill.name !== name) continue
+			if (dirname(skill.filePath) !== resolve(root.dir) && basename(skill.filePath) !== "SKILL.md") continue
+			if (!root.includeRootFiles && dirname(skill.filePath) === resolve(root.dir)) continue
 			nativeFilesByName.set(name, [...(nativeFilesByName.get(name) ?? []), skill.filePath])
 		}
 	}

@@ -40,6 +40,7 @@ export default function claudeCodeSkillsExtension(pi: ExtensionAPI, getSkillPath
 			// same stub written to both ~/.agents/skills and ~/.claude/skills) must
 			// not surface as a collision.
 			skipNativeDuplicates: true,
+			nativeSkillFilters: (pi.getSettings?.().skills?.length ?? 0) > 0,
 			excludeSkillNames: [
 				...getConfiguredNativeSkillNames(event.cwd, getSkillPaths()),
 				// Bundled skills may shadow external skills by name while their own

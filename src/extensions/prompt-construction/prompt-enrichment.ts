@@ -738,6 +738,7 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 				// configured .claude paths are a second advertisement channel for the
 				// same tree, so the shadowing must gate this channel too.
 				skipNativeDuplicates: true,
+				nativeSkillFilters: (pi.getSettings?.().skills?.length ?? 0) > 0,
 				excludeSkillNames: collectBundledDisabledSkillNames().keys(),
 			})
 			const skillPaths = resolveSkillPathsForDiscovery(event.cwd, { extraPaths })
