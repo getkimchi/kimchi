@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { withExperimentalFeatures } from "../experimental.js"
-import reviewCommandExtension, { isReviewCommandEnabled } from "./index.js"
+import reviewCommandExtension, { isReviewCommandEnabled } from "./extension.js"
 
 describe("review command completions before session start", () => {
 	it("returns null instead of throwing before the invocation cwd is known", async () => {

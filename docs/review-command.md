@@ -15,11 +15,13 @@ and does not require the experimental flag. All `--review*` switches,
 parse normally.
 
 ```text
-/review working-tree [panel options] [--fetch]
-/review <branch> [--base <ref>] [--prefer local|remote] [panel options] [--fetch]
-/review branch <ref> [--base <ref>] [--prefer local|remote] [--include-working-tree] [panel options] [--fetch]
-/review <GitHub PR or GitLab MR URL> [--base <ref>] [panel options] [--fetch]
+/review working-tree [panel options] [--fetch] [--context <file>]...
+/review <branch> [--base <ref>] [--prefer local|remote] [panel options] [--fetch] [--context <file>]...
+/review branch <ref> [--base <ref>] [--prefer local|remote] [--include-working-tree] [panel options] [--fetch] [--context <file>]...
+/review <GitHub PR or GitLab MR URL> [--base <ref>] [panel options] [--fetch] [--context <file>]...
 ```
+
+Repeatable `--context <file>` and `--context=<file>` options supplement provider intent with up to 20 explicitly selected regular files. Input order and duplicate basenames are preserved. Files are read relative to the session cwd (deliberate symlinks are followed), with 64 KiB per-file and 256 KiB combined UTF-8-safe limits and explicit truncation markers. Every requested basename remains a heading under `UNTRUSTED user-supplied context`; absolute source paths and NUL/malformed UTF-8 are never copied into `intent.md`. All selected inputs are read before target resolution can reset the CLI-owned context directory, so selecting its canonical `intent.md` preserves those original bytes. Read failures stop before trust prompts, run creation, or agents. Bare picker selections retain the ordered files. `--context` is rejected with `--manifest` because the host owns `intent.md`, and with `wrap-up` because resumed host context is unchanged.
 
 A bare branch uses a local or remote-tracking branch directly. An unknown bare
 name is fetched once with a narrow head-to-tracking refspec. Different local
@@ -50,7 +52,9 @@ remain explicit. Query strings and fragments are removed before a URL is used
 or persisted; URLs containing userinfo are rejected. Provider titles and branch
 names are stripped of control sequences. Each head is fetched into a unique private ref pinned to
 its fetched SHA; a move from the metadata-reported SHA produces a warning. The
-provider target branch is refreshed whenever it supplies the implicit base.
+provider target branch is refreshed whenever it supplies the implicit base. Metadata also carries the real PR/MR description into the bounded, untrusted `pr.md` context. A named branch target reuses pull-request-status discovery and the repository identity that lookup already selects for the branch (its configured upstream first) to find one open PR/MR; an ambiguous lookup supplies no PR/MR context. Its head must exactly equal the pinned branch tip before its context is used. This best-effort match does not alter provider provenance, trust, or `scope.pullRequest`. Other local, range, commit, working-tree, and unmatched-branch reviews do not synthesize `pr.md` from commit messages.
+
+Local runs own and regenerate or remove `pr.md`, `comments.json`, and `intent.md` in their context directory on every run. Manifest runs leave those host-owned inputs unchanged; no ownership manifest is used. Explicit PR/MR targets and exact-head branch-discovered PR/MRs use the same host-scoped provider client for best-effort prior review threads, discussion replies, and top-level review bodies. Locally fetched history is bounded `review-comments/v1` read-only evidence with both reply-scope booleans false; failures omit it without failing the review.
 
 When the current checkout has no matching remote, resolution uses a cached bare
 clone under `~/.kimchi/review-repos/<host>/<path>.git`. `proper-lockfile`
@@ -270,12 +274,14 @@ under counted, severity-colored priority headings (`Critical`, `Blocking`,
 found** for any introduced P0/P1 or explicitly attributed failure of the
 change's own committed tests, **Issues worth fixing found** for introduced P2,
 **Only minor issues found** for P3/P4 only, and **No issues found** otherwise,
-with no verification qualifier. Visible pre-existing findings never contribute
-to Verdict. When at least one published finding is pre-existing, the applicable
-Verdict gains an **(N pre-existing)** suffix; if no introduced finding or
-attributed failure remains, the wording is **No issues introduced by this
-change (N pre-existing)** instead of **No issues found**. The summary body
-states how many published and summary-only pre-existing items were excluded.
+with no verification qualifier. Visible pre-existing and deferred findings
+never contribute to Verdict. The applicable Verdict gains an **(N pre-existing)**,
+**(M deferred)**, or **(N pre-existing, M deferred)** suffix for the published
+exclusions. If no counted finding or attributed failure remains, only
+pre-existing exclusions produce **No issues introduced by this change (N
+pre-existing)**, while any deferred exclusion produces **Only deferred issues
+found (…)** with the same suffix rules. The summary body states how many
+published and summary-only pre-existing items were excluded.
 The only completion-wording exception is partial/unfinished coverage with zero
 submitted reviewers and no findings: Verdict is **Review not completed** there,
 including in Markdown and the summary body. If findings remain, their severity
@@ -313,10 +319,10 @@ backtick spans. Inline code uses accent text without backticks in the TUI and
 moves complete short spans to the next line when needed; the Markdown mirror
 retains backticks. Semantic category colors and the priority colors are
 independently defined; finding paths remain accent. Non-empty `Pre-existing
-issues` and `Edge cases considered` sections derived from structured
-reconciliation (and also written to the summary body) appear compactly in
-collapsed and expanded TUI/Markdown results; prose marker lines are not
-reparsed as triage facts. They are
+issues`, `Outside stated scope`, and `Edge cases considered` sections derived
+from structured reconciliation (and also written to the summary body) appear
+compactly in collapsed and expanded TUI/Markdown results; prose marker lines
+are not reparsed as triage facts. They are
 omitted when empty. Summary-only pre-existing entries do not contribute to
 finding counts, and no pre-existing item contributes to Verdict.
 
@@ -412,7 +418,7 @@ sessions in the parent session's directory and link back to that parent. They
 are not saved when the parent uses `--no-session`.
 
 `--lens`, repeated `--lens`, `--all`, and `--concurrency` compose with
-`--manifest`; local target options do not. Manifest directories must exactly
+`--manifest`; local target options and `--context` do not. Manifest directories must exactly
 match the context/output flag directories and the writer must be `final`. Fresh
 runs persist a caller-owned manifest trust decision. The staged submit tools
 must already appear in the initial system message. The coordinator launches no

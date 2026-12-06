@@ -43,11 +43,32 @@ const triage = Type.Object(
 			description:
 				"One non-empty line required with deliberate=true and safety_boundary=true, and for every P0/P1 finding with type=security whether deliberate or not, naming the concrete boundary and reachable harm; otherwise empty. For deliberate behavior, the harm must be beyond the change's intended behavior.",
 		}),
+		stated_scope: Type.Optional(
+			Type.Union([
+				Type.Literal("within"),
+				Type.Literal("non_goal"),
+				Type.Literal("known_limit"),
+				Type.Literal("done_when"),
+			]),
+		),
+		stated_scope_evidence: Type.Optional(
+			Type.String({
+				maxLength: RECONCILIATION_TRIAGE_LIMITS.statedScopeEvidenceCharacters,
+				description:
+					"Direct pr.md or intent.md evidence required for non-goal, known-limit, and done-when classification; inferred brief text is invalid. Any explicit statement, including a general merge-bar rule, may support deferral when its quote has at least three letter-bearing words and occurs only in author body text: after the pr.md Description heading or in intent.md bodies excluding host labels and per-file headings.",
+			}),
+		),
+		deferred: Type.Optional(
+			Type.Boolean({
+				description:
+					"Coordinator-derived marker for a published security, permission-control, or data-loss finding excluded from the verdict. Pre-existing origin takes precedence; other scope conflicts remain summary-only.",
+			}),
+		),
 	},
 	{
 		additionalProperties: false,
 		description:
-			"Required for P0-P2. P3/P4 skip the base-origin check; rare/contrived triggers and non-safety deliberate design questions publish at P3, except P0/P1 security findings with reachable harm retain severity and type.",
+			"Required for P0-P2. P3/P4 skip base-origin checks unless classifying scope. Rare/contrived triggers and non-safety deliberate design questions publish at P3, except deferred findings and P0/P1 security findings with reachable harm retain severity and type. Security, permission-control, and data-loss non-goals/known limits publish as deferred findings excluded from the verdict; other scope conflicts are summary-only. Done-when remains an ordinary finding, and pre-existing origin takes precedence over deferral.",
 	},
 )
 
@@ -114,6 +135,7 @@ export function createReconciliationSubmissionExtension(
 								{
 									title: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.summaryTitleCharacters }),
 									path: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.summaryPathCharacters }),
+									line: Type.Optional(Type.Integer({ minimum: 1, maximum: 2_147_483_647 })),
 									note: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.summaryTextCharacters }),
 								},
 								{ additionalProperties: false },

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
@@ -6,6 +6,7 @@ import type { TUI } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { createCommandContext, sendTerminalInput } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { reviewSummaryFixture } from "../__mocks__/review-summary.js"
 import { testTheme } from "../__mocks__/theme.js"
 import { withPrintGate } from "../print-mode.js"
 import { resolveReviewPanel } from "../review-panel/lenses.js"
@@ -153,6 +154,7 @@ describe("review command widget lifecycle", () => {
 				progress: { coverage: { status: "complete", unfinished_lenses: [] } },
 				findings: [],
 				summaryPath: "/private/review/summary/final.json",
+				summary: reviewSummaryFixture(),
 			}
 		}) as unknown as ReviewCommandDependencies["runPanel"]
 		const deps = dependencies(runPanel, ctx.cwd)
@@ -256,6 +258,7 @@ describe("review command widget lifecycle", () => {
 				progress: { coverage: { status: "complete", unfinished_lenses: [] } },
 				findings: [],
 				summaryPath: "/private/review/summary/final.json",
+				summary: reviewSummaryFixture(),
 			} as unknown as Awaited<ReturnType<ReviewCommandDependencies["runPanel"]>>
 			options.onOrchestrationProgress?.({ phase: "finalizing", followUps: [], fallback: false })
 			options.onResultReady?.(result)
@@ -283,6 +286,7 @@ describe("review command widget lifecycle", () => {
 			progress: { coverage: { status: "complete", unfinished_lenses: [] } },
 			findings: [],
 			summaryPath: "/private/review/summary/final.json",
+			summary: reviewSummaryFixture(),
 		})) as unknown as ReviewCommandDependencies["runPanel"]
 		const deps = dependencies(runPanel)
 		deps.resolveTarget = vi.fn(async () => resolved)
@@ -312,6 +316,7 @@ describe("review command widget lifecycle", () => {
 			progress: { coverage: { status: "complete", unfinished_lenses: [] } },
 			findings: [],
 			summaryPath: "/private/review/summary/final.json",
+			summary: reviewSummaryFixture(),
 		})) as unknown as ReviewCommandDependencies["runPanel"]
 		const deps = dependencies(runPanel)
 		deps.resolveTarget = vi.fn(async () => resolved)
@@ -393,6 +398,63 @@ describe("review command widget lifecycle", () => {
 		await pending
 		expect(ctx.ui.setWidget).toHaveBeenLastCalledWith("review-panel", undefined, { placement: "aboveEditor" })
 		expect(ctx.ui.notify).toHaveBeenCalledWith("Review failed: Review interrupted by the user.", "error")
+	})
+
+	it("materializes local context before starting the panel", async () => {
+		const ctx = context()
+		const { api } = createExtensionApi()
+		writeFileSync(join(ctx.cwd, "intent.txt"), "Known limit: legacy behavior is unchanged.")
+		const resolved = target(ctx.cwd)
+		resolved.scope.contextDir = join(ctx.cwd, "context")
+		mkdirSync(resolved.scope.contextDir)
+		const deps = dependencies(
+			vi.fn(async () => {
+				throw new Error("stop after context setup")
+			}),
+		)
+		deps.resolveTarget = vi.fn(async () => resolved)
+
+		await runReviewCommand("working-tree --context intent.txt", ctx, api, { dependencies: deps })
+
+		expect(readFileSync(join(resolved.scope.contextDir, "intent.md"), "utf8")).toBe(
+			"UNTRUSTED user-supplied context\n\n## intent.txt\n\nKnown limit: legacy behavior is unchanged.\n",
+		)
+		expect(resolved.scope.changeContext).toMatchObject({ sources: ["context-files"], files: { intent: "written" } })
+		expect(deps.runPanel).toHaveBeenCalledOnce()
+	})
+
+	it("names a missing explicit context file before target resolution", async () => {
+		const ctx = context()
+		const { api } = createExtensionApi()
+		const deps = dependencies(vi.fn())
+		deps.resolveTarget = vi.fn()
+
+		await runReviewCommand("working-tree --context missing.md", ctx, api, { dependencies: deps })
+
+		expect(deps.resolveTarget).not.toHaveBeenCalled()
+		expect(deps.runPanel).not.toHaveBeenCalled()
+		expect(ctx.ui.notify).toHaveBeenCalledWith(
+			"Review failed: Review context file missing.md is missing or unreadable.",
+			"error",
+		)
+	})
+
+	it("reads a missing bare-review context file before the target picker", async () => {
+		const ctx = context()
+		const { api } = createExtensionApi()
+		const deps = dependencies(vi.fn())
+		deps.choices = vi.fn()
+
+		await runReviewCommand("--context missing.md", ctx, api, { dependencies: deps })
+
+		expect(deps.choices).not.toHaveBeenCalled()
+		expect(ctx.ui.select).not.toHaveBeenCalled()
+		expect(deps.resolveTarget).not.toHaveBeenCalled()
+		expect(deps.runPanel).not.toHaveBeenCalled()
+		expect(ctx.ui.notify).toHaveBeenCalledWith(
+			"Review failed: Review context file missing.md is missing or unreadable.",
+			"error",
+		)
 	})
 
 	it("reports command errors even when no UI notification channel exists", async () => {

@@ -98,6 +98,8 @@ export interface ReviewOrchestrationState {
 	followUps: ReviewFollowUpState[]
 	/** Optional for compatibility with state written before shared setup. */
 	shared?: ReviewSharedSetup
+	/** Optional for compatibility with state written before change briefs. */
+	changeBrief?: string
 	suiteOutcome: ReviewSuiteOutcome
 	/** True when a deadline reserve/cutoff cancelled unfinished lenses. */
 	timeLimitReached?: boolean
@@ -219,7 +221,11 @@ function assertOrchestrationState(value: unknown, path: string): asserts value i
 		!validAgentSession(value.orchestrator) ||
 		!Array.isArray(value.followUps) ||
 		!value.followUps.every(validFollowUp) ||
-		(value.shared !== undefined && !validSharedSetup(value.shared))
+		(value.shared !== undefined && !validSharedSetup(value.shared)) ||
+		(value.changeBrief !== undefined &&
+			(typeof value.changeBrief !== "string" ||
+				!value.changeBrief.trim() ||
+				Buffer.byteLength(value.changeBrief, "utf8") > 8192))
 	) {
 		throw new Error(`Review orchestration state ${path} has invalid phase, execution, or agent metadata.`)
 	}

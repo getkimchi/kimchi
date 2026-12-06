@@ -7,6 +7,7 @@ import { Key, matchesKey } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { createCommandContext, sendTerminalInput } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { reviewSummaryFixture } from "../__mocks__/review-summary.js"
 import { stripExpectedNodeWarnings } from "../review-submit/process-test-utils.js"
 import {
 	acquireReviewOperation,
@@ -446,6 +447,7 @@ describe("active local review runs", () => {
 			progress: { coverage: { status: "complete", unfinished_lenses: [] } },
 			findings: [],
 			summaryPath: "unused",
+			summary: reviewSummaryFixture(),
 		}))
 		const run = runReviewCommand("working-tree --lens spec", ctx, api, {
 			dependencies: {
@@ -490,6 +492,7 @@ describe("active local review runs", () => {
 			progress: { coverage: { status: "complete", unfinished_lenses: [] } },
 			findings: [],
 			summaryPath: "unused",
+			summary: reviewSummaryFixture(),
 		}))
 
 		await runReviewCommand("working-tree --lens spec", ctx, api, {

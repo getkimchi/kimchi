@@ -8,10 +8,11 @@ import type { ReviewSuiteOutcome } from "../review-panel/orchestration-state.js"
 import { replaceReviewPaths } from "../review-panel/path-placeholders.js"
 import {
 	type ReconciliationSummaryTriage,
+	reconciliationDeferredFindingIds,
 	reconciliationPreExistingFindingIds,
 	reconciliationSummaryTriage,
 	reconciliationSummaryTriageLines,
-} from "../review-panel/reconciliation.js"
+} from "../review-panel/reconciliation-presentation.js"
 
 export type { ReviewChecksPresentation } from "../review-panel/checks.js"
 export { formatReviewChecks, reviewChecksPresentation }
@@ -35,6 +36,7 @@ export interface ReviewResultDetails {
 	reviewed?: string
 	suiteOutcome?: ReviewSuiteOutcome
 	preExistingFindingIds?: readonly string[]
+	deferredFindingIds?: readonly string[]
 	summaryTriage?: ReconciliationSummaryTriage
 	timeLimitReached?: boolean
 	unresolvedEnvironmentGapCount?: number
@@ -43,8 +45,8 @@ export interface ReviewResultDetails {
 	cwd?: string
 }
 
-export type ReviewResultInput = Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath"> &
-	Partial<Pick<ReviewPanelResult, "summary" | "state" | "reviewPaths">>
+export type ReviewResultInput = Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath" | "summary"> &
+	Partial<Pick<ReviewPanelResult, "state" | "reviewPaths">>
 
 export function reviewResultDetails(
 	scope: ResolvedReviewScope,
@@ -57,6 +59,7 @@ export function reviewResultDetails(
 	const semantic = reconciliation?.semantic
 	const orchestration = semantic?.orchestration
 	const preExistingFindingIds = reconciliationPreExistingFindingIds(semantic, reconciliation?.provenance)
+	const deferredFindingIds = reconciliationDeferredFindingIds(semantic, reconciliation?.provenance)
 	return {
 		branch: friendlyRef(scope.refs.head),
 		base: friendlyRef(baseDisplayRef ?? scope.refs.resolvedBase),
@@ -64,15 +67,16 @@ export function reviewResultDetails(
 		findings: result.findings,
 		coverage: result.progress.coverage,
 		summaryPath: result.summaryPath,
-		reviewSummary: result.summary?.body,
+		reviewSummary: result.summary.body,
 		...(orchestration?.reviewed ? { reviewed: orchestration.reviewed } : {}),
 		...(orchestration?.suite_outcome ? { suiteOutcome: orchestration.suite_outcome } : {}),
 		...(preExistingFindingIds.length > 0 ? { preExistingFindingIds } : {}),
+		...(deferredFindingIds.length > 0 ? { deferredFindingIds } : {}),
 		summaryTriage: reconciliationSummaryTriage(semantic),
-		...(result.summary?.environment_gaps
+		...(result.summary.environment_gaps
 			? { unresolvedEnvironmentGapCount: result.summary.environment_gaps.length }
 			: {}),
-		...(result.summary?.completion ? { timeLimitReached: result.summary.completion.time_limit_reached } : {}),
+		...(result.summary.completion ? { timeLimitReached: result.summary.completion.time_limit_reached } : {}),
 		staticReview: execution === "static",
 		...(result.reviewPaths ? { reviewPaths: result.reviewPaths } : {}),
 		...(cwd ? { cwd } : {}),
@@ -211,6 +215,7 @@ interface ReviewSummaryPresentation {
 	prose: string[]
 	gaps: DisplayEnvironmentGap[]
 	preExisting: string[]
+	outsideScope: string[]
 	edgeCasesConsidered?: string
 	relevantTests?: string
 }
@@ -243,7 +248,7 @@ function mergeEnvironmentGap(gaps: Map<string, DisplayEnvironmentGap>, input: Di
 /** Remove the one exact block the coordinator appends after orchestrator prose. */
 function withoutCoordinatorTriageBlock(body: string, details: ReviewResultDetails): string {
 	const expected = reconciliationSummaryTriageLines(
-		details.summaryTriage ?? { preExisting: [], edgeCases: [] },
+		details.summaryTriage ?? { preExisting: [], outsideScope: [], edgeCases: [] },
 		details.preExistingFindingIds?.length ?? 0,
 	).map((line) => findingDisplayText(details, line))
 	if (expected.length === 0) return body
@@ -262,6 +267,9 @@ function presentReviewSummary(details: ReviewResultDetails): ReviewSummaryPresen
 	const prose: string[] = []
 	const gaps = new Map<string, DisplayEnvironmentGap>()
 	const preExisting = (details.summaryTriage?.preExisting ?? []).map((item) =>
+		findingDisplayText(details, `${item.title} — ${item.path} — ${item.note}`),
+	)
+	const outsideScope = (details.summaryTriage?.outsideScope ?? []).map((item) =>
 		findingDisplayText(details, `${item.title} — ${item.path} — ${item.note}`),
 	)
 	const edgeCases = details.summaryTriage?.edgeCases ?? []
@@ -299,6 +307,7 @@ function presentReviewSummary(details: ReviewResultDetails): ReviewSummaryPresen
 		prose,
 		gaps: [...gaps.values()],
 		preExisting,
+		outsideScope,
 		...(edgeCasesConsidered ? { edgeCasesConsidered } : {}),
 		...(relevantTests ? { relevantTests } : {}),
 	}
@@ -329,6 +338,7 @@ function resultVerdict(details: ReviewResultDetails, summary: ReviewSummaryPrese
 	return computeReviewVerdict({
 		findings: details.findings,
 		preExistingFindingIds: details.preExistingFindingIds,
+		deferredFindingIds: details.deferredFindingIds,
 		suiteOutcome: details.suiteOutcome ?? summarySuiteOutcome(summary),
 		staticReview: details.staticReview,
 		unresolvedEnvironmentGapCount: unresolved,
@@ -386,6 +396,10 @@ export function buildReviewResultMarkdown(details: ReviewResultDetails, expanded
 	if (summary.preExisting.length > 0) {
 		blocks.push("### Pre-existing issues")
 		for (const item of summary.preExisting) blocks.push(`- ${markdownText(item)}`)
+	}
+	if (summary.outsideScope.length > 0) {
+		blocks.push("### Outside stated scope")
+		for (const item of summary.outsideScope) blocks.push(`- ${markdownText(item)}`)
 	}
 	if (summary.edgeCasesConsidered) {
 		blocks.push(`**Edge cases considered:** ${markdownText(summary.edgeCasesConsidered)}`)
@@ -708,6 +722,13 @@ function renderResultText(
 		blank()
 		push("Pre-existing issues", { style: bold })
 		for (const item of summary.preExisting) {
+			push(`• ${item}`, { continuationIndent: 2, maxLines: 1 })
+		}
+	}
+	if (summary.outsideScope.length > 0) {
+		blank()
+		push("Outside stated scope", { style: bold })
+		for (const item of summary.outsideScope) {
 			push(`• ${item}`, { continuationIndent: 2, maxLines: 1 })
 		}
 	}

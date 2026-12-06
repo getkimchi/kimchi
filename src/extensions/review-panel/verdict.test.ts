@@ -55,6 +55,71 @@ describe("computeReviewVerdict", () => {
 		).toEqual({ kind: "worth-fixing", text: "Issues worth fixing found (2 pre-existing)" })
 	})
 
+	it.each([
+		{
+			name: "counted findings with deferred exclusions",
+			findings: [
+				{ id: "final-1", priority: "P1" },
+				{ id: "final-2", priority: "P1" },
+			],
+			preExistingFindingIds: [],
+			deferredFindingIds: ["final-2"],
+			expected: "Blocking issues found (1 deferred)",
+		},
+		{
+			name: "counted findings with both exclusion classes",
+			findings: [
+				{ id: "final-1", priority: "P3" },
+				{ id: "final-2", priority: "P1" },
+				{ id: "final-3", priority: "P1" },
+			],
+			preExistingFindingIds: ["final-2"],
+			deferredFindingIds: ["final-3"],
+			expected: "Only minor issues found (1 pre-existing, 1 deferred)",
+		},
+		{
+			name: "only deferred findings",
+			findings: [
+				{ id: "final-1", priority: "P1" },
+				{ id: "final-2", priority: "P0" },
+			],
+			preExistingFindingIds: [],
+			deferredFindingIds: ["final-1", "final-2"],
+			expected: "Only deferred issues found (2 deferred)",
+		},
+		{
+			name: "deferred and pre-existing findings with none counted",
+			findings: [
+				{ id: "final-1", priority: "P1" },
+				{ id: "final-2", priority: "P1" },
+			],
+			preExistingFindingIds: ["final-1"],
+			deferredFindingIds: ["final-2"],
+			expected: "Only deferred issues found (1 pre-existing, 1 deferred)",
+		},
+	] as const)("formats $name", ({ findings, preExistingFindingIds, deferredFindingIds, expected }) => {
+		expect(
+			computeReviewVerdict({
+				findings,
+				preExistingFindingIds,
+				deferredFindingIds,
+			}),
+		).toEqual({
+			kind: expected.startsWith("Blocking") ? "blocking" : expected.startsWith("Only minor") ? "minor" : "none",
+			text: expected,
+		})
+	})
+
+	it("gives pre-existing precedence when an ID is also marked deferred", () => {
+		expect(
+			computeReviewVerdict({
+				findings: [{ id: "final-1", priority: "P1" }],
+				preExistingFindingIds: ["final-1"],
+				deferredFindingIds: ["final-1"],
+			}),
+		).toEqual({ kind: "none", text: "No issues introduced by this change (1 pre-existing)" })
+	})
+
 	it("ignores relevant_failures without a named failing committed command", () => {
 		expect(
 			computeReviewVerdict({

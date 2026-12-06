@@ -34,6 +34,27 @@ describe("review target parser", () => {
 		})
 	})
 
+	it("accepts ordered repeatable context files around every target", () => {
+		expect(parseReviewTargetArgs(["--context", "one.md", "working-tree", "--context=two.md"])).toMatchObject({
+			kind: "working-tree",
+			contextFiles: ["one.md", "two.md"],
+		})
+		expect(parseReviewTargetArgs(["branch", "feature", "--context", "one.md", "--base", "main"])).toMatchObject({
+			kind: "branch",
+			branch: "feature",
+			base: "main",
+			contextFiles: ["one.md"],
+		})
+		expect(parseReviewTargetArgs(["--context=one.md", "https://github.com/owner/repository/pull/42"])).toMatchObject({
+			kind: "pull-request",
+			contextFiles: ["one.md"],
+		})
+		expect(parseReviewTargetArgs(["--context", "one.md"])).toMatchObject({
+			kind: "bare",
+			contextFiles: ["one.md"],
+		})
+	})
+
 	it("leaves the base for PR/MR or remote-default suggestion", () => {
 		expect(parseReviewTargetArgs(["branch", "feature"])).toMatchObject({ kind: "branch", base: undefined })
 	})
@@ -155,6 +176,10 @@ describe("review target parser", () => {
 		[["working-tree", "--concurrency", "1.5"], "positive integer"],
 		[["working-tree", "--concurrency", "many"], "positive integer"],
 		[["working-tree", "--lens"], "requires a value"],
+		[["working-tree", "--context"], "requires a file path"],
+		[["working-tree", "--context="], "requires a file path"],
+		[["working-tree", "--context", "--fetch"], "requires a file path"],
+		[["working-tree", ...Array.from({ length: 21 }, (_, index) => `--context=${index}.md`)], "at most 20 files"],
 	])("reports invalid invocation %#", (args, message) => {
 		expect(() => parseReviewTargetArgs(args)).toThrow(message)
 	})

@@ -102,7 +102,7 @@ function progress(selected: ReturnType<typeof selection>, complete = false): Rev
 
 function result(
 	selected: ReturnType<typeof selection>,
-): Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath"> {
+): Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath" | "summary"> {
 	return {
 		progress: progress(selected, true),
 		findings: [
@@ -124,6 +124,14 @@ function result(
 			},
 		],
 		summaryPath: "/private/review/output/summary/final.json",
+		summary: {
+			schema_version: "review-summary/v1",
+			writer: "final",
+			created_at: "2026-11-25T12:00:00Z",
+			body: "Coverage: complete.",
+			environment_gaps: [],
+			coverage: progress(selected, true).coverage,
+		},
 	}
 }
 
@@ -444,5 +452,65 @@ describe("unchanged non-TUI review reporting", () => {
 			{ placement: "aboveEditor" },
 		)
 		expect(sendMessage).not.toHaveBeenCalled()
+	})
+
+	it("marks deferred findings and exposes their non-blocking verdict in the existing result notification", () => {
+		const ctx = commandContext()
+		ctx.mode = "rpc"
+		const { api } = createExtensionApi()
+		const selected = selection({ lenses: ["spec"], concurrency: 1 })
+		const report = reporter(ctx, true, api)
+		const deferredResult = result(selected)
+		deferredResult.findings[0].deferred = true
+		deferredResult.summary.body = "Verdict: Only deferred issues found (1 deferred)\nCoverage: complete."
+		report.result(deferredResult)
+
+		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(
+			"Review complete: 1 final finding.\nComplete reviewer coverage.\nVerdict: Only deferred issues found (1 deferred)\nP2 src/value.ts:2 The new export lacks a behavior guard [deferred]\nReport: /private/review/output/summary/final.json",
+			"info",
+		)
+		expect(ctx.ui.setWidget).toHaveBeenLastCalledWith(
+			"review-panel",
+			[
+				"Review complete: 1 final finding.",
+				"Complete reviewer coverage.",
+				"Verdict: Only deferred issues found (1 deferred)",
+			],
+			{ placement: "aboveEditor" },
+		)
+	})
+
+	it.each([
+		{
+			name: "summary-only deferrals",
+			verdict: "Verdict: Only deferred issues found (1 deferred)",
+			outsideScope:
+				"Outside stated scope: Legacy exporter — src/legacy.ts:1 — P2 bug, deferred by the PR: Documented non-goal.",
+		},
+		{
+			name: "pre-existing exclusions",
+			verdict: "Verdict: No issues introduced by this change (1 pre-existing)",
+		},
+	])("includes the verdict for $name in the existing ACP result notification", ({ verdict, outsideScope }) => {
+		const ctx = commandContext()
+		ctx.mode = "rpc"
+		const { api } = createExtensionApi()
+		const selected = selection({ lenses: ["spec"], concurrency: 1 })
+		const report = reporter(ctx, true, api)
+		const excludedResult = result(selected)
+		excludedResult.findings = []
+		excludedResult.summary.body = [verdict, "Coverage: complete.", ...(outsideScope ? [outsideScope] : [])].join("\n")
+		report.result(excludedResult)
+
+		const summary = [
+			"Review complete: 0 final findings.",
+			"Complete reviewer coverage.",
+			verdict,
+			...(outsideScope ? [outsideScope] : []),
+		]
+		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(
+			[...summary, "No findings.", "Report: /private/review/output/summary/final.json"].join("\n"),
+			"info",
+		)
 	})
 })

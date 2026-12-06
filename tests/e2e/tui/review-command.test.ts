@@ -111,6 +111,45 @@ test("review command publishes final findings to the transcript", async ({ termi
 	)
 })
 
+test("review context publishes a stated safety non-goal as a deferred finding", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "review-command-outside-stated-scope",
+			gitInit: true,
+			extraArgs: ["--yolo", "--no-approve", "--plan=false", "--enable-experimental-features"],
+			seedHome: (_homeDir, workDir) => {
+				seedReviewRepository(workDir)
+				writeFileSync(join(workDir, REVIEW_VALUE_FILE), "export const value = 1\nexport const changed = false\n")
+				writeFileSync(join(workDir, "intent.md"), "# Intent\n\nThe new export guard is deferred to the follow-up.\n")
+			},
+			responses: reviewResponseScripts({ finding: true, outsideScope: true }),
+		},
+		async (fixture) => {
+			terminal.submit("/review working-tree --context intent.md --lens spec --concurrency 1")
+			await waitForText(terminal, "This project is not trusted. Run repository code in this exact change?", {
+				full: true,
+			})
+			terminal.keyPress(Key.Enter)
+			await waitForText(terminal, "✔ Review done · 1 finding", { full: true })
+			await waitForText(terminal, "Only deferred issues found (1 deferred)", { full: true })
+			await waitForText(terminal, "P1 · Blocking · 1", { full: true })
+			await waitForText(terminal, "New export changes behavior without a guard", { full: true })
+			expect(viewText(terminal)).not.toContain("Outside stated scope")
+			terminal.keyPress("o", { ctrl: true })
+			await waitForText(terminal, "Deferred by the PR:", { full: true })
+			expect(viewText(terminal)).not.toContain("Outside stated scope")
+			const [run] = readdirSync(join(fixture.workDir, ".kimchi", "review-output", "runs"))
+			const summary = JSON.parse(
+				readFileSync(join(fixture.workDir, ".kimchi", "review-output", "runs", run, "summary", "final.json"), "utf8"),
+			)
+			expect(summary.coverage.final_finding_count).toBe(1)
+			expect(summary.body).not.toContain("Outside stated scope:")
+			expect(summary.body).toContain("Verdict: Only deferred issues found (1 deferred)")
+		},
+	)
+})
+
 test("declining change trust stays static without executing Bash", async ({ terminal }) => {
 	let marker = ""
 	let command = ""

@@ -1,4 +1,5 @@
 import { truncateToWidth } from "@earendil-works/pi-tui"
+import { utf8Prefix } from "../../shared/utf8-prefix.js"
 import { sanitizeReviewDisplayText } from "../review-targets/provider-url.js"
 
 export function sentenceParts(value: string): string[] {
@@ -48,19 +49,6 @@ function hasOpenBacktickSpan(value: string): boolean {
 		index = end
 	}
 	return run !== 0
-}
-
-export function utf8Prefix(value: string, maxBytes: number): string {
-	if (maxBytes <= 0) return ""
-	let prefix = ""
-	let bytes = 0
-	for (const character of value) {
-		const size = Buffer.byteLength(character, "utf8")
-		if (bytes + size > maxBytes) break
-		prefix += character
-		bytes += size
-	}
-	return prefix
 }
 
 export function boundedText(value: string, maxBytes: number): string {
