@@ -3,6 +3,7 @@ import type { Dirent } from "node:fs"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path"
+import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent"
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml"
 import { z } from "zod"
 import { explicitAgentDir, HARNESS_SKILLS_REL } from "../../agent-dir.js"
@@ -70,10 +71,10 @@ export function getClaudeCodeSkillResourcePaths(
 	cwd = process.cwd(),
 	options: ClaudeCodeSkillResourceOptions = {},
 ): string[] {
-	const excludedSkillNames = new Set(options.excludeSkillNames ?? [])
-	const isNativeDuplicate = options.skipNativeDuplicates ? createNativeDuplicateMatcher(cwd) : undefined
 	const dirs = discoverClaudeCodeSkillDirs(cwd)
 	if (dirs.length === 0) return []
+	const excludedSkillNames = new Set(options.excludeSkillNames ?? [])
+	const isNativeDuplicate = options.skipNativeDuplicates ? createNativeDuplicateMatcher(cwd) : undefined
 	const paths: string[] = []
 	for (const dir of dirs) {
 		paths.push(...materializeClaudeCodeSkillDir(dir, { excludeSkillNames: excludedSkillNames, isNativeDuplicate }))
@@ -216,11 +217,18 @@ function ancestorAgentsSkillDirs(startDir: string): string[] {
 function createNativeDuplicateMatcher(cwd: string): NativeDuplicateMatcher {
 	const nativeDirsByName = new Map<string, string[]>()
 	for (const root of nativeSkillRoots(cwd)) {
-		for (const skillDir of walkSkillDirs(root)) {
-			// A skill with no usable description is invalid to pi and never loads,
-			// so it must never cause the Claude twin to be dropped.
-			if (!hasLoadableDescription(join(skillDir, "SKILL.md"))) continue
-			const name = readSkillName(skillDir)
+		// Use pi's own loader rather than walking ourselves: it rejects invalid
+		// frontmatter and honors node_modules/.gitignore/.ignore/.fdignore, so a
+		// skill pi would not load can never suppress its Claude twin.
+		let result: ReturnType<typeof loadSkillsFromDir>
+		try {
+			result = loadSkillsFromDir({ dir: root, source: root })
+		} catch {
+			continue
+		}
+		for (const skill of result.skills) {
+			const name = normalizeSkillName(skill.name, basename(dirname(skill.filePath)))
+			const skillDir = dirname(skill.filePath)
 			nativeDirsByName.set(name, [...(nativeDirsByName.get(name) ?? []), skillDir])
 		}
 	}
@@ -236,24 +244,6 @@ function createNativeDuplicateMatcher(cwd: string): NativeDuplicateMatcher {
 			return nativeFingerprints.get(nativeDir) === candidate
 		})
 	}
-}
-
-/** True when the SKILL.md has a frontmatter description that makes it valid to
- * pi. Unknown/loose forms return true (fail safe: only skip for certainty). */
-function hasLoadableDescription(skillFilePath: string): boolean {
-	let content: string
-	try {
-		content = readFileSync(skillFilePath, "utf-8")
-	} catch {
-		return false
-	}
-	const markdown = extractSkillMarkdown(content)
-	if (markdown === undefined) return false
-	const parsed = parseSkillFrontmatter(markdown.frontmatter)
-	if (parsed) return parsed.description !== undefined && parsed.description.trim().length > 0
-	// Loose frontmatter: treat an explicit empty description as missing.
-	const match = /^description:[ \t]*(.*)$/m.exec(markdown.frontmatter)
-	return match !== null && stripOuterQuotes(match[1].trim()).length > 0
 }
 
 /**

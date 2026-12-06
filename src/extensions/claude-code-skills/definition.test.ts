@@ -377,6 +377,28 @@ describe("Claude Code skill discovery", () => {
 			expect(getConfiguredSkillResourcePaths(cwd, [file])).toEqual([])
 		})
 
+		it("keeps the Claude twin when native frontmatter has a non-string description", () => {
+			const cwd = seedProject()
+			writeSkill(
+				join(dir, "home", ".agents", "skills", "rex", "SKILL.md"),
+				"---\nname: rex\ndescription: 123\n---\nRun rex.\n",
+			)
+			writeSkill(
+				join(dir, "home", ".claude", "skills", "rex", "SKILL.md"),
+				"---\nname: rex\ndescription: 123\n---\nRun rex.\n",
+			)
+
+			expect(getClaudeCodeSkillResourcePaths(cwd, { skipNativeDuplicates: true })).toHaveLength(1)
+		})
+
+		it("ignores native skills pi filters out (node_modules)", () => {
+			const cwd = seedProject()
+			writeSkill(join(dir, "home", ".agents", "skills", "node_modules", "pkg", "rex", "SKILL.md"), stub)
+			writeSkill(join(dir, "home", ".claude", "skills", "rex", "SKILL.md"), stub)
+
+			expect(getClaudeCodeSkillResourcePaths(cwd, { skipNativeDuplicates: true })).toHaveLength(1)
+		})
+
 		it("drops a duplicate in the harness skills root", () => {
 			const cwd = seedProject()
 			writeSkill(join(dir, "home", ".config", "kimchi", "harness", "skills", "rex", "SKILL.md"), stub)
