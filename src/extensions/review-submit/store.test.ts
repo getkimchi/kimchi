@@ -2,9 +2,17 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { mkdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { runSubmissionProcess } from "./process-test-utils.js"
-import { REPLY_SCHEMA_VERSION, type SummaryInput, submitFinding, submitReply, submitSummary } from "./store.js"
+import {
+	REPLY_SCHEMA_VERSION,
+	REVIEW_REPLY_ALLOWED_ACTIONS,
+	type SummaryInput,
+	submitFinding,
+	submitReply,
+	submitSummary,
+} from "./store.js"
 
 const NOW = () => new Date("2026-11-17T12:00:00Z")
 
@@ -285,6 +293,24 @@ describe("review submit store", () => {
 		return { ...paths(homeDir), writer: "final", now: NOW }
 	}
 
+	it("keeps the schema verdict/action table in sync with reply validation", () => {
+		const schema = readFileSync(fileURLToPath(new URL("./SCHEMA.md", import.meta.url)), "utf8")
+		const table = /\| Verdict \| Allowed actions \|\n\| --- \| --- \|\n((?:\| .+ \|\n)+)/.exec(schema)
+		if (!table) throw new Error("SCHEMA.md has no verdict/action table.")
+		const documented = Object.fromEntries(
+			table[1]
+				.trim()
+				.split("\n")
+				.map((line) => {
+					const row = /^\| `([^`]+)` \| ((?:`(?:resolve|reopen|none)`(?:, )?)+) \|$/.exec(line)
+					if (!row) throw new Error(`Invalid verdict/action table row: ${line}`)
+					return [row[1], row[2].split(", ").map((action) => action.slice(1, -1))]
+				}),
+		)
+
+		expect(documented).toEqual(REVIEW_REPLY_ALLOWED_ACTIONS)
+	})
+
 	it("accepts withdrawn with disproving evidence and resolves an open thread", async () => {
 		writeReplyThreads([{ thread_id: "spurious", is_ours: true, mentions_bot: false, resolved: false }])
 
@@ -411,6 +437,24 @@ describe("review submit store", () => {
 		expect(result).toMatchObject({ accepted: true, id: "final-1", seq: 1 })
 	})
 
+	it("treats null resolved state as open and accepts resolve", async () => {
+		writeReplyThreads([{ thread_id: "mine", is_ours: true, mentions_bot: false, resolved: null }])
+
+		const result = await submitReply(
+			{
+				thread_id: "mine",
+				body: "The finding is fixed at head.",
+				action: "resolve",
+				verdict: "fixed",
+				evidence_kind: "new_test",
+				evidence: "The regression test now passes.",
+			},
+			replyContext(),
+		)
+
+		expect(result).toMatchObject({ accepted: true, id: "final-1", seq: 1 })
+	})
+
 	it("rejects reopen on an open thread and resolve on a resolved thread", async () => {
 		writeReplyThreads([
 			{ thread_id: "open", is_ours: true, mentions_bot: false, resolved: false },
@@ -507,10 +551,6 @@ describe("review submit store", () => {
 		{
 			schema_version: "review-comments/v1",
 			threads: [{ thread_id: "mine", is_ours: true, mentions_bot: false, resolved: "yes" }],
-		},
-		{
-			schema_version: "review-comments/v1",
-			threads: [{ thread_id: "mine", is_ours: true, mentions_bot: false, resolved: null }],
 		},
 		{
 			schema_version: "review-comments/v1",

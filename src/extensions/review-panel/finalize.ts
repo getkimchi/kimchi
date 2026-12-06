@@ -625,10 +625,11 @@ async function publishValidatedReconciliation(
 		)
 		await atomicWriteReviewFile(reviewPanelPaths(outputDir).repliesPath, contents)
 	}
+	const reason = ["Semantic reconciliation validated and published.", ...(validated.replyRecoveryNotes ?? [])].join(" ")
 	await store.update((state) => {
 		state.reconciliation = {
 			status: "reconciled",
-			reason: "Semantic reconciliation validated and published.",
+			reason,
 			inputDigest: digest,
 			threadHistoryDigest,
 			contextHistoryDigest,

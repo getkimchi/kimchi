@@ -3032,6 +3032,180 @@ describe("review panel reconciliation and fallback", () => {
 		).rejects.toThrow(/not_fixed.*resolve/)
 	})
 
+	it("downgrades and records a cached resolve on an already-resolved thread", async () => {
+		writeFileSync(
+			join(contextDir, "comments.json"),
+			JSON.stringify({
+				schema_version: "review-comments/v1",
+				threads: [{ thread_id: "already-resolved", is_ours: true, mentions_bot: false, resolved: true }],
+			}),
+		)
+		const store = await makeStore([])
+		const output = semantic(
+			[],
+			[],
+			[
+				{
+					thread_id: "already-resolved",
+					body: "The finding is fixed at the current head.",
+					action: "none",
+					verdict: "fixed",
+					evidence_kind: "new_test",
+					evidence: "The regression test passes at the pinned head.",
+				},
+			],
+		)
+		await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => JSON.stringify(output),
+		})
+		await store.update((state) => {
+			const cachedThread = state.reconciliation.semantic?.threads[0]
+			if (!cachedThread) throw new Error("The cached reply fixture is missing.")
+			cachedThread.action = "resolve"
+		})
+		const repliesPath = reviewPanelPaths(outputDir).repliesPath
+		const cachedReply = JSON.parse(readFileSync(repliesPath, "utf8").trim())
+		cachedReply.action = "resolve"
+		writeFileSync(repliesPath, `${JSON.stringify(cachedReply)}\n`)
+
+		const resumed = await finalizeReviewPanel({ store, outputDir, contextDir, hasVerifier: false })
+
+		expect(resumed.state.reconciliation.status).toBe("reconciled")
+		expect(resumed.state.reconciliation.reason).toContain(
+			"Cached reply already-resolved action resolve was downgraded to none after strict validation rejected action.",
+		)
+		expect(resumed.state.reconciliation.semantic?.threads[0].action).toBe("none")
+		const replies = readFileSync(repliesPath, "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line))
+		expect(replies.at(-1)).toMatchObject({
+			thread_id: "already-resolved",
+			action: "none",
+			verdict: "fixed",
+		})
+	})
+
+	it("retains deterministic fallback for a cached non-action reply validation failure", async () => {
+		writeFileSync(
+			join(contextDir, "comments.json"),
+			JSON.stringify({
+				schema_version: "review-comments/v1",
+				threads: [{ thread_id: "foreign-thread", is_ours: false, mentions_bot: true, resolved: false }],
+			}),
+		)
+		const candidates = [candidate("spec", 1)]
+		const store = await makeStore(candidates)
+		const output = semantic([], candidates, [
+			{
+				thread_id: "foreign-thread",
+				body: "The author has addressed the question in this mention-only thread.",
+				action: "none",
+			},
+		])
+		await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => JSON.stringify(output),
+		})
+		await store.update((state) => {
+			const cachedThread = state.reconciliation.semantic?.threads[0]
+			if (!cachedThread) throw new Error("The cached reply fixture is missing.")
+			cachedThread.action = "resolve"
+		})
+
+		const resumed = await finalizeReviewPanel({ store, outputDir, contextDir, hasVerifier: false })
+
+		expect(resumed.state.reconciliation.status).toBe("fallback")
+		expect(resumed.state.reconciliation.reason).toContain("Only our own threads may be resolved or reopened")
+		expect(resumed.state.reconciliation.semantic).toBeUndefined()
+		expect(resumed.findings).toHaveLength(1)
+	})
+
+	it("never downgrades verdict/action mismatches on the fresh reconciliation path", async () => {
+		writeFileSync(
+			join(contextDir, "comments.json"),
+			JSON.stringify({
+				schema_version: "review-comments/v1",
+				threads: [{ thread_id: "fresh-open-thread", is_ours: true, mentions_bot: false, resolved: false }],
+			}),
+		)
+		const store = await makeStore([])
+		const output = semantic(
+			[],
+			[],
+			[
+				{
+					thread_id: "fresh-open-thread",
+					body: "The finding remains present at head.",
+					action: "resolve",
+					verdict: "not_fixed",
+					evidence_kind: "code_reference",
+					evidence: "The cited path still lacks the guard.",
+				},
+			],
+		)
+		let reconcileCalls = 0
+
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => {
+				reconcileCalls += 1
+				return JSON.stringify(output)
+			},
+		})
+
+		expect(reconcileCalls).toBe(2)
+		expect(result.state.reconciliation.status).toBe("fallback")
+		expect(result.state.reconciliation.reason).toContain("verdict not_fixed does not allow action resolve")
+		expect(existsSync(reviewPanelPaths(outputDir).repliesPath)).toBe(false)
+	})
+
+	it("recovers a cached verdict/action mismatch", async () => {
+		writeFileSync(
+			join(contextDir, "comments.json"),
+			JSON.stringify({
+				schema_version: "review-comments/v1",
+				threads: [{ thread_id: "cached-open-thread", is_ours: true, mentions_bot: false, resolved: false }],
+			}),
+		)
+		const output = semantic(
+			[],
+			[],
+			[
+				{
+					thread_id: "cached-open-thread",
+					body: "The finding remains present at head.",
+					action: "resolve",
+					verdict: "not_fixed",
+					evidence_kind: "code_reference",
+					evidence: "The cited path still lacks the guard.",
+				},
+			],
+		)
+
+		const validated = await validateSemanticReconciliation(
+			output,
+			[],
+			{ writer: "final", contextDir, outputDir },
+			{ allowLegacyReplyRecovery: true },
+		)
+
+		expect(validated.semantic.threads[0].action).toBe("none")
+		expect(validated.replyRecoveryNotes).toEqual([
+			"Cached reply cached-open-thread action resolve was downgraded to none after strict validation rejected action.",
+		])
+	})
+
 	it("downgrades a newly invalid cached reopen without republishing its equivalent candidate", async () => {
 		writeFileSync(
 			join(contextDir, "comments.json"),

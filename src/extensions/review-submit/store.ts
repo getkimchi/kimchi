@@ -33,7 +33,8 @@ export const REVIEW_REPLY_VERDICTS = [
 	"regressed",
 	"unverified",
 ] as const
-const REVIEW_REPLY_ALLOWED_ACTIONS: Record<string, readonly string[]> = {
+export type ReviewReplyAction = "resolve" | "reopen" | "none"
+export const REVIEW_REPLY_ALLOWED_ACTIONS: Record<ReviewReplyVerdict, readonly ReviewReplyAction[]> = {
 	fixed: ["resolve", "none"],
 	not_fixed: ["none", "reopen"],
 	partially_fixed: ["none", "reopen"],
@@ -300,6 +301,14 @@ function rejected(reason: string, message: string, details: Partial<SubmitResult
 
 function invalidField(field: string, message: string, limit?: number): SubmitResult {
 	return rejected("invalid_field", message, { field, ...(limit === undefined ? {} : { limit }) })
+}
+
+function isReviewReplyAction(value: string): value is ReviewReplyAction {
+	return ACTIONS.has(value)
+}
+
+function isReviewReplyVerdict(value: string): value is ReviewReplyVerdict {
+	return VERDICTS.has(value)
 }
 
 function utf8Length(value: string): number {
@@ -1181,6 +1190,7 @@ async function loadThreads(context: ReviewSubmitContext): Promise<{ threads?: Re
 		return invalidCommentsContext("schema_version", `expected ${COMMENTS_SCHEMA_VERSION}`)
 	}
 	if (!Array.isArray(document.threads)) return invalidCommentsContext("threads", "expected an array")
+	const threads: ReviewThread[] = []
 	for (const [index, thread] of document.threads.entries()) {
 		if (thread === null || typeof thread !== "object" || Array.isArray(thread)) {
 			return invalidCommentsContext(`threads[${index}]`, "expected an object")
@@ -1200,11 +1210,18 @@ async function loadThreads(context: ReviewSubmitContext): Promise<{ threads?: Re
 		if (typeof candidate.mentions_bot !== "boolean") {
 			return invalidCommentsContext(`threads[${index}].mentions_bot`, "expected a boolean")
 		}
-		if (candidate.resolved !== undefined && typeof candidate.resolved !== "boolean") {
-			return invalidCommentsContext(`threads[${index}].resolved`, "expected a boolean when present")
+		const resolved = candidate.resolved
+		if (resolved !== undefined && resolved !== null && typeof resolved !== "boolean") {
+			return invalidCommentsContext(`threads[${index}].resolved`, "expected a boolean or null when present")
 		}
+		threads.push({
+			thread_id: candidate.thread_id,
+			is_ours: candidate.is_ours,
+			mentions_bot: candidate.mentions_bot,
+			...(typeof resolved === "boolean" ? { resolved } : {}),
+		})
 	}
-	return { threads: document.threads as ReviewThread[] }
+	return { threads }
 }
 
 /** Validate reply fields, verdict support, and the producer-supplied thread
@@ -1223,8 +1240,10 @@ export async function validateReviewReplyInput(
 	if (threadError) return threadError
 	const bodyError = validateString(input.body, "body", 64 * 1024)
 	if (bodyError) return bodyError
-	if (!ACTIONS.has(input.action)) return invalidField("action", "action must be resolve, reopen, or none.")
-	if (input.verdict !== undefined && !VERDICTS.has(input.verdict)) {
+	const action = input.action
+	if (!isReviewReplyAction(action)) return invalidField("action", "action must be resolve, reopen, or none.")
+	const verdict = input.verdict
+	if (verdict !== undefined && !isReviewReplyVerdict(verdict)) {
 		return invalidField("verdict", "verdict is not a supported review verdict.")
 	}
 	if (input.evidence_kind !== undefined && !EVIDENCE_KINDS.has(input.evidence_kind)) {
@@ -1271,8 +1290,8 @@ export async function validateReviewReplyInput(
 			)
 		}
 	}
-	if (input.verdict !== undefined && !REVIEW_REPLY_ALLOWED_ACTIONS[input.verdict].includes(input.action)) {
-		return invalidField("action", `verdict ${input.verdict} does not allow action ${input.action}.`)
+	if (verdict !== undefined && !REVIEW_REPLY_ALLOWED_ACTIONS[verdict].includes(action)) {
+		return invalidField("action", `verdict ${verdict} does not allow action ${action}.`)
 	}
 	if (input.verdict === "withdrawn") {
 		if (input.evidence_kind === undefined || input.evidence_kind === "none") {
