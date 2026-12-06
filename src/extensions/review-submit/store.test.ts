@@ -333,6 +333,35 @@ describe("review submit store", () => {
 
 	it.each([
 		{
+			name: "an already-resolved own thread",
+			thread: { thread_id: "spurious", is_ours: true, mentions_bot: false, resolved: true },
+		},
+		{
+			name: "a mention-only thread",
+			thread: { thread_id: "spurious", is_ours: false, mentions_bot: true },
+		},
+	])("accepts withdrawn with action none on $name", async ({ thread }) => {
+		writeReplyThreads([thread])
+
+		const result = await submitReply(
+			{
+				thread_id: "spurious",
+				body: "The earlier finding is withdrawn because the cited call is unreachable.",
+				action: "none",
+				verdict: "withdrawn",
+				evidence_kind: "code_reference",
+				evidence: "The guard precedes the cited call at head, so the reported input cannot reach it.",
+			},
+			replyContext(),
+		)
+
+		expect(result).toMatchObject({ accepted: true, id: "final-1", seq: 1 })
+		const record = JSON.parse(readFileSync(join(homeDir, "review-output", "replies", "final.jsonl"), "utf8").trim())
+		expect(record).toMatchObject({ verdict: "withdrawn", action: "none", evidence_kind: "code_reference" })
+	})
+
+	it.each([
+		{
 			name: "evidence_kind none",
 			action: "resolve",
 			evidence_kind: "none",
@@ -372,7 +401,7 @@ describe("review submit store", () => {
 		expect(result.message).toContain("withdrawn")
 	})
 
-	it("applies withdrawn validation to mention-only replies", async () => {
+	it("requires disproving evidence for withdrawn on mention-only replies", async () => {
 		writeReplyThreads([{ thread_id: "mention", is_ours: false, mentions_bot: true }])
 
 		const result = await submitReply(
@@ -387,7 +416,7 @@ describe("review submit store", () => {
 			replyContext(),
 		)
 
-		expect(result).toMatchObject({ accepted: false, reason: "invalid_field", field: "action" })
+		expect(result).toMatchObject({ accepted: false, reason: "invalid_field", field: "evidence_kind" })
 		expect(existsSync(join(homeDir, "review-output"))).toBe(false)
 	})
 

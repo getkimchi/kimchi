@@ -71,6 +71,8 @@ describe("review orchestrator tools", () => {
 		expect(prompt).toContain("withdrawn")
 		expect(prompt).toContain("a spurious finding")
 		expect(prompt).toContain("one or two plain sentences")
+		expect(prompt).toContain("action `resolve` on our open thread")
+		expect(prompt).toContain("action `none` on our already-resolved thread or a mention-only thread")
 		expect(prompt).toContain("still-present finding uses action `none`")
 		expect(prompt).toContain("`reopen` is only for one marked resolved")
 		expect(prompt).toContain("`resolve` is only for a thread open in comments.json")

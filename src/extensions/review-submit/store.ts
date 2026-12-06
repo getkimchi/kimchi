@@ -39,7 +39,7 @@ export const REVIEW_REPLY_ALLOWED_ACTIONS: Record<ReviewReplyVerdict, readonly R
 	not_fixed: ["none", "reopen"],
 	partially_fixed: ["none", "reopen"],
 	no_longer_applicable: ["resolve", "none"],
-	withdrawn: ["resolve"],
+	withdrawn: ["resolve", "none"],
 	regressed: ["none", "reopen"],
 	unverified: ["none"],
 }
@@ -1294,6 +1294,12 @@ export async function validateReviewReplyInput(
 		return invalidField("action", `verdict ${verdict} does not allow action ${action}.`)
 	}
 	if (input.verdict === "withdrawn") {
+		if (ours && input.action === "none" && thread.resolved !== true) {
+			return invalidField(
+				"action",
+				"A withdrawn verdict on an open own thread requires action resolve; action none is only valid on an already-resolved own thread or a mention-only thread.",
+			)
+		}
 		if (input.evidence_kind === undefined || input.evidence_kind === "none") {
 			return invalidField(
 				"evidence_kind",

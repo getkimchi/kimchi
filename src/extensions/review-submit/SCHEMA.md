@@ -112,13 +112,13 @@ Actions must agree with the verdict:
 | `not_fixed` | `none`, `reopen` |
 | `partially_fixed` | `none`, `reopen` |
 | `no_longer_applicable` | `resolve`, `none` |
-| `withdrawn` | `resolve` |
+| `withdrawn` | `resolve`, `none` |
 | `regressed` | `none`, `reopen` |
 | `unverified` | `none` |
 
 The same verdict/action/evidence rules apply to optional verdicts on mention-only replies.
 
-A `withdrawn` reply requires action `resolve`, an `evidence_kind` other than `none`, and non-empty evidence identifying the probe, test, or code path that disproves the earlier finding. Its body plainly states that the earlier finding is withdrawn and why, in one or two sentences.
+A `withdrawn` reply uses action `resolve` on an open own thread and action `none` on an already-resolved own thread or a mention-only thread. It always requires an `evidence_kind` other than `none` and non-empty evidence identifying the probe, test, or code path that disproves the earlier finding. Its body plainly states that the earlier finding is withdrawn and why, in one or two sentences.
 
 For our threads, `resolve` is valid only when `resolved` is false, null, or absent, and `reopen` is valid only when `resolved` is true. A still-present finding on an open thread uses action `none`, not `reopen`. Reopening a resolved thread requires new evidence at the current head: an `evidence_kind` other than `none` and non-empty evidence such as a failing probe, test, or changed line. A thread we resolved as fixed or withdrawn must not be reopened on re-judgement alone.
 

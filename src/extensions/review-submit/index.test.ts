@@ -96,6 +96,7 @@ describe("reviewSubmitExtension", () => {
 		const harness = activeHarness()
 		const tool = harness.getRegisteredTool("submit_reply")
 
+		expect(tool.description).toContain("action none on an already-resolved own thread or a mention-only thread")
 		expect(
 			Value.Check(tool.parameters, {
 				thread_id: "spurious",
