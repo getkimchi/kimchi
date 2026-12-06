@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -350,6 +350,108 @@ describe("Claude Code skill discovery", () => {
 			writeSkill(join(dir, "home", ".claude", "skills", "rex", "SKILL.md"), stub)
 
 			expect(getConfiguredSkillResourcePaths(cwd, ["~/.claude/skills"])).toEqual([])
+		})
+
+		it("keeps the Claude skill when the native twin has no usable description (pi would not load it)", () => {
+			const cwd = seedProject()
+			// pi drops a description-less native skill; the Claude copy must not be
+			// suppressed too, or the skill disappears entirely.
+			writeSkill(
+				join(dir, "home", ".agents", "skills", "rex", "SKILL.md"),
+				"---\nname: rex\ndescription:\n---\nRun rex.\n",
+			)
+			writeSkill(
+				join(dir, "home", ".claude", "skills", "rex", "SKILL.md"),
+				"---\nname: rex\ndescription: Use the rex CLI.\n---\nRun rex.\n",
+			)
+
+			expect(getClaudeCodeSkillResourcePaths(cwd, { skipNativeDuplicates: true })).toHaveLength(1)
+		})
+
+		it("applies to a configured single .md skill file (shared fingerprint recipe)", () => {
+			const cwd = seedProject()
+			writeSkill(join(dir, "home", ".agents", "skills", "rex", "SKILL.md"), stub)
+			const file = join(dir, "home", ".claude", "skills", "rex", "SKILL.md")
+			writeSkill(file, stub)
+
+			expect(getConfiguredSkillResourcePaths(cwd, [file])).toEqual([])
+		})
+
+		it("drops a duplicate in the harness skills root", () => {
+			const cwd = seedProject()
+			writeSkill(join(dir, "home", ".config", "kimchi", "harness", "skills", "rex", "SKILL.md"), stub)
+			writeSkill(join(dir, "home", ".claude", "skills", "rex", "SKILL.md"), stub)
+
+			expect(getClaudeCodeSkillResourcePaths(cwd, { skipNativeDuplicates: true })).toEqual([])
+		})
+
+		it("collects ancestor .agents/skills up to the git root, not above it", () => {
+			mkdirSync(join(dir, "repo", ".git"), { recursive: true })
+			const cwd = join(dir, "repo", "packages", "app")
+			mkdirSync(join(cwd, ".claude"), { recursive: true })
+			setProjectScopeTrusted(cwd, true)
+			// Below the git root -> counts as native.
+			writeSkill(join(dir, "repo", ".agents", "skills", "rex", "SKILL.md"), stub)
+			// Above the git root -> must NOT be treated as a project native skill.
+			writeSkill(join(dir, ".agents", "skills", "above", "SKILL.md"), stub.replace("name: rex", "name: above"))
+			writeSkill(join(dir, "home", ".claude", "skills", "rex", "SKILL.md"), stub)
+			writeSkill(join(dir, "home", ".claude", "skills", "above", "SKILL.md"), stub.replace("name: rex", "name: above"))
+
+			const paths = getClaudeCodeSkillResourcePaths(cwd, { skipNativeDuplicates: true })
+			// rex dropped (below git root), above kept (outside the walk).
+			expect(paths).toHaveLength(1)
+			expect(readFileSync(join(paths[0], "SKILL.md"), "utf-8")).toContain("name: above")
+		})
+
+		it("does not let an untrusted project's native copy cause a drop", () => {
+			const cwd = seedProject()
+			writeSkill(join(cwd, ".agents", "skills", "rex", "SKILL.md"), stub)
+			writeSkill(join(dir, "home", ".claude", "skills", "rex", "SKILL.md"), stub)
+			setProjectScopeTrusted(cwd, false)
+
+			expect(getClaudeCodeSkillResourcePaths(cwd, { skipNativeDuplicates: true })).toHaveLength(1)
+		})
+
+		it("keeps a Claude skill whose folder contains a symlink (not comparable)", {
+			skip: process.platform === "win32",
+		}, () => {
+			const cwd = seedProject()
+			writeSkill(join(dir, "home", ".agents", "skills", "rex", "SKILL.md"), stub)
+			writeSkill(join(dir, "home", ".claude", "skills", "rex", "SKILL.md"), stub)
+			symlinkSync("SKILL.md", join(dir, "home", ".claude", "skills", "rex", "link.md"))
+
+			expect(getClaudeCodeSkillResourcePaths(cwd, { skipNativeDuplicates: true })).toHaveLength(1)
+		})
+
+		it("keeps a skill whose native folder exceeds the file-count cap (uncomparable, fail open)", () => {
+			const cwd = seedProject()
+			writeSkill(join(dir, "home", ".agents", "skills", "rex", "SKILL.md"), stub)
+			writeSkill(join(dir, "home", ".claude", "skills", "rex", "SKILL.md"), stub)
+			for (let i = 0; i <= 1000; i++) writeSkill(join(dir, "home", ".agents", "skills", "rex", `f${i}.txt`), "")
+
+			expect(getClaudeCodeSkillResourcePaths(cwd, { skipNativeDuplicates: true })).toHaveLength(1)
+		})
+
+		it("keeps skills that differ in semantic frontmatter (metadata is preserved by the sanitizer)", () => {
+			const cwd = seedProject()
+			writeSkill(
+				join(dir, "home", ".agents", "skills", "rex", "SKILL.md"),
+				stub.replace("---\nRun", "metadata:\n  rev: 1\n---\nRun"),
+			)
+			writeSkill(
+				join(dir, "home", ".claude", "skills", "rex", "SKILL.md"),
+				stub.replace("---\nRun", "metadata:\n  rev: 2\n---\nRun"),
+			)
+
+			expect(getClaudeCodeSkillResourcePaths(cwd, { skipNativeDuplicates: true })).toHaveLength(1)
+		})
+
+		it("does not build the native matcher when no configured path is a Claude path", () => {
+			const cwd = seedProject()
+			const nativeSkill = join(dir, "home", ".agents", "skills", "claude-only", "SKILL.md")
+			writeSkill(nativeSkill)
+
+			expect(getConfiguredSkillResourcePaths(cwd, [nativeSkill])).toEqual([nativeSkill])
 		})
 	})
 })

@@ -72,8 +72,10 @@ export function getClaudeCodeSkillResourcePaths(
 ): string[] {
 	const excludedSkillNames = new Set(options.excludeSkillNames ?? [])
 	const isNativeDuplicate = options.skipNativeDuplicates ? createNativeDuplicateMatcher(cwd) : undefined
+	const dirs = discoverClaudeCodeSkillDirs(cwd)
+	if (dirs.length === 0) return []
 	const paths: string[] = []
-	for (const dir of discoverClaudeCodeSkillDirs(cwd)) {
+	for (const dir of dirs) {
 		paths.push(...materializeClaudeCodeSkillDir(dir, { excludeSkillNames: excludedSkillNames, isNativeDuplicate }))
 	}
 	return paths
@@ -92,12 +94,14 @@ export function getConfiguredSkillResourcePaths(
 	const excludeSkillNames = new Set([...nativeSkillNames, ...(options.excludeSkillNames ?? [])])
 	// This channel only feeds discovery, so identical copies of natively loaded
 	// skills (e.g. ~/.claude/skills/<n> mirroring ~/.agents/skills/<n>) are dropped.
-	const isNativeDuplicate = createNativeDuplicateMatcher(cwd)
-	return expandedPaths.flatMap((path) =>
-		isClaudeCodeSkillPath(path)
-			? materializeClaudeCodeSkillPath(path, { excludeSkillNames, isNativeDuplicate })
-			: [path],
-	)
+	// Built on demand: walks every native root, wasted I/O when no configured
+	// path is a Claude skill path.
+	let isNativeDuplicate: NativeDuplicateMatcher | undefined
+	return expandedPaths.flatMap((path) => {
+		if (!isClaudeCodeSkillPath(path)) return [path]
+		isNativeDuplicate ??= createNativeDuplicateMatcher(cwd)
+		return materializeClaudeCodeSkillPath(path, { excludeSkillNames, isNativeDuplicate })
+	})
 }
 
 export function getConfiguredNativeSkillNames(cwd: string, configuredSkillPaths: string[]): string[] {
@@ -141,7 +145,7 @@ function materializeClaudeCodeSkillPath(path: string, options: MaterializeOption
 		if (
 			options.isNativeDuplicate?.(skillName, () => {
 				try {
-					return fingerprintEntries([["SKILL.md", sanitizeSkillMarkdown(readFileSync(path, "utf-8"), fallbackName)]])
+					return fingerprintEntries([["SKILL.md", fingerprintSkillMarkdown(readFileSync(path, "utf-8"), fallbackName)]])
 				} catch {
 					return undefined
 				}
@@ -213,23 +217,50 @@ function createNativeDuplicateMatcher(cwd: string): NativeDuplicateMatcher {
 	const nativeDirsByName = new Map<string, string[]>()
 	for (const root of nativeSkillRoots(cwd)) {
 		for (const skillDir of walkSkillDirs(root)) {
+			// A skill with no usable description is invalid to pi and never loads,
+			// so it must never cause the Claude twin to be dropped.
+			if (!hasLoadableDescription(join(skillDir, "SKILL.md"))) continue
 			const name = readSkillName(skillDir)
 			nativeDirsByName.set(name, [...(nativeDirsByName.get(name) ?? []), skillDir])
 		}
 	}
+	// A native dir can share a name with several Claude skills; hash it once.
+	const nativeFingerprints = new Map<string, string | undefined>()
 	return (name, fingerprint) => {
 		const nativeDirs = nativeDirsByName.get(name)
 		if (!nativeDirs) return false
 		const candidate = fingerprint()
 		if (candidate === undefined) return false
-		return nativeDirs.some((nativeDir) => fingerprintSkillDir(nativeDir) === candidate)
+		return nativeDirs.some((nativeDir) => {
+			if (!nativeFingerprints.has(nativeDir)) nativeFingerprints.set(nativeDir, fingerprintSkillDir(nativeDir))
+			return nativeFingerprints.get(nativeDir) === candidate
+		})
 	}
+}
+
+/** True when the SKILL.md has a frontmatter description that makes it valid to
+ * pi. Unknown/loose forms return true (fail safe: only skip for certainty). */
+function hasLoadableDescription(skillFilePath: string): boolean {
+	let content: string
+	try {
+		content = readFileSync(skillFilePath, "utf-8")
+	} catch {
+		return false
+	}
+	const markdown = extractSkillMarkdown(content)
+	if (markdown === undefined) return false
+	const parsed = parseSkillFrontmatter(markdown.frontmatter)
+	if (parsed) return parsed.description !== undefined && parsed.description.trim().length > 0
+	// Loose frontmatter: treat an explicit empty description as missing.
+	const match = /^description:[ \t]*(.*)$/m.exec(markdown.frontmatter)
+	return match !== null && stripOuterQuotes(match[1].trim()).length > 0
 }
 
 /**
  * Content fingerprint of a skill folder: every file's relative path and bytes,
- * with SKILL.md run through the same sanitizer the temp copy gets so formatting
- * the sanitizer normalizes cannot make identical skills look different. Returns
+ * with SKILL.md run through the same sanitizer the temp copy gets. This is a
+ * byte-level dedupe only: sanitizing removes formatting differences and (as a
+ * side effect) Claude-specific tool keys Kimchi never forwards to pi. Returns
  * undefined (never a duplicate) for anything that cannot be compared with
  * confidence: unreadable files, symlinks, or oversized folders.
  */
@@ -256,11 +287,12 @@ function collectFingerprintEntries(root: string, dir: string, entries: Array<[st
 		const relativePath = relative(root, fullPath).split(sep).join("/")
 		try {
 			const raw = readFileSync(fullPath)
-			const content =
+			entries.push([
+				relativePath,
 				relativePath === "SKILL.md"
-					? Buffer.from(sanitizeSkillMarkdown(raw.toString("utf-8"), basename(root)), "utf-8")
-					: raw
-			entries.push([relativePath, createHash("sha256").update(content).digest("hex")])
+					? fingerprintSkillMarkdown(raw.toString("utf-8"), basename(root))
+					: createHash("sha256").update(raw).digest("hex"),
+			])
 		} catch {
 			return false
 		}
@@ -274,6 +306,12 @@ function fingerprintEntries(entries: Array<[string, string]>): string {
 		digest.update(`${path}\0${fileDigest}\n`)
 	}
 	return digest.digest("hex")
+}
+
+/** One shared recipe for the SKILL.md entry of a fingerprint, used by both the
+ * directory path (collectFingerprintEntries) and the single-file path. */
+function fingerprintSkillMarkdown(content: string, fallbackName: string): string {
+	return createHash("sha256").update(sanitizeSkillMarkdown(content, fallbackName), "utf-8").digest("hex")
 }
 
 function expandConfiguredSkillPaths(paths: string[], cwd: string): string[] {
