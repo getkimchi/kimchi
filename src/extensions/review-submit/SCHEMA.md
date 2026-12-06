@@ -98,9 +98,15 @@ Fields:
 - `thread_id`: the validated existing thread ID.
 - `body`: non-empty string, maximum 64 KiB in UTF-8, no NUL.
 - `action`: `resolve`, `reopen`, or `none`.
-- `verdict`: optional for mention-only threads; required for our threads. One of `fixed`, `not_fixed`, `partially_fixed`, `no_longer_applicable`, `regressed`, or `unverified`.
+- `verdict`: optional for mention-only threads; required for our threads. One of `fixed`, `not_fixed`, `partially_fixed`, `no_longer_applicable`, `withdrawn`, `regressed`, or `unverified`.
 - `evidence_kind`: optional for mention-only threads; required for our threads. One of `code_reference`, `existing_test`, `new_test`, or `none`.
 - `evidence`: optional for mention-only threads; required (possibly empty) for our threads, maximum 16 KiB in UTF-8, no NUL.
+
+Use `fixed` when the change fixes the finding, `no_longer_applicable` when code changes make the claim inapplicable, and `withdrawn` when rechecking code that still contains the cited behaviour disproves the original claim (a spurious finding). Use `not_fixed` when the finding remains reproducible, `partially_fixed` when only part is fixed, `regressed` when a previously fixed problem has returned, and `unverified` when available evidence cannot decide.
+
+A `withdrawn` reply requires action `resolve`, an `evidence_kind` other than `none`, and non-empty evidence identifying the probe, test, or code path that disproves the earlier finding. Its body plainly states that the earlier finding is withdrawn and why, in one or two sentences.
+
+For our threads, `resolve` is valid only when `resolved` is false, and `reopen` is valid only when `resolved` is true. A still-present finding on an open thread uses action `none`, not `reopen`. Reopening a resolved thread requires new evidence at the current head: an `evidence_kind` other than `none` and non-empty evidence such as a failing probe, test, or changed line. A thread we resolved as fixed or withdrawn must not be reopened on re-judgement alone.
 
 A writer file holds at most 30 replies. Counting, sequence assignment, and append happen under the writer lock and survive process restarts.
 

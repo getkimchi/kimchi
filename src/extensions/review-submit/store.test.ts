@@ -274,6 +274,144 @@ describe("review submit store", () => {
 		expect(readRecords()).toEqual(expectedAll)
 	})
 
+	function writeReplyThreads(threads: Array<Record<string, unknown>>): void {
+		writeFileSync(
+			join(homeDir, "review-context", "comments.json"),
+			JSON.stringify({ schema_version: "review-comments/v1", threads }),
+		)
+	}
+
+	function replyContext() {
+		return { ...paths(homeDir), writer: "final", now: NOW }
+	}
+
+	it("accepts withdrawn with disproving evidence and resolves an open thread", async () => {
+		writeReplyThreads([{ thread_id: "spurious", is_ours: true, mentions_bot: false, resolved: false }])
+
+		const result = await submitReply(
+			{
+				thread_id: "spurious",
+				body: "The earlier finding is withdrawn. The cited guard already rejects the reported input.",
+				action: "resolve",
+				verdict: "withdrawn",
+				evidence_kind: "new_test",
+				evidence: "A focused probe at head confirms that the cited call is unreachable with that input.",
+			},
+			replyContext(),
+		)
+
+		expect(result).toMatchObject({ accepted: true, id: "final-1", seq: 1 })
+		const record = JSON.parse(readFileSync(join(homeDir, "review-output", "replies", "final.jsonl"), "utf8").trim())
+		expect(record).toMatchObject({ verdict: "withdrawn", action: "resolve", evidence_kind: "new_test" })
+	})
+
+	it.each([
+		{
+			name: "evidence_kind none",
+			action: "resolve",
+			evidence_kind: "none",
+			evidence: "The current code path disproves the claim.",
+			field: "evidence_kind",
+		},
+		{
+			name: "empty evidence",
+			action: "resolve",
+			evidence_kind: "code_reference",
+			evidence: "",
+			field: "evidence",
+		},
+		{
+			name: "an action other than resolve",
+			action: "none",
+			evidence_kind: "code_reference",
+			evidence: "The current code path disproves the claim.",
+			field: "action",
+		},
+	])("rejects withdrawn with $name", async ({ action, evidence_kind, evidence, field }) => {
+		writeReplyThreads([{ thread_id: "spurious", is_ours: true, mentions_bot: false, resolved: false }])
+
+		const result = await submitReply(
+			{
+				thread_id: "spurious",
+				body: "The earlier finding is withdrawn because the cited call is unreachable.",
+				action,
+				verdict: "withdrawn",
+				evidence_kind,
+				evidence,
+			},
+			replyContext(),
+		)
+
+		expect(result).toMatchObject({ accepted: false, reason: "invalid_field", field })
+		expect(result.message).toContain("withdrawn")
+	})
+
+	it("rejects reopen on an open thread and resolve on a resolved thread", async () => {
+		writeReplyThreads([
+			{ thread_id: "open", is_ours: true, mentions_bot: false, resolved: false },
+			{ thread_id: "resolved", is_ours: true, mentions_bot: false, resolved: true },
+		])
+
+		const reopen = await submitReply(
+			{
+				thread_id: "open",
+				body: "The finding remains present at head.",
+				action: "reopen",
+				verdict: "not_fixed",
+				evidence_kind: "code_reference",
+				evidence: "The cited branch still lacks the guard.",
+			},
+			replyContext(),
+		)
+		expect(reopen).toMatchObject({ accepted: false, reason: "invalid_field", field: "action" })
+		expect(reopen.message).toContain("reopen")
+		expect(reopen.message).toContain("resolved")
+
+		const resolve = await submitReply(
+			{
+				thread_id: "resolved",
+				body: "The finding is fixed at head.",
+				action: "resolve",
+				verdict: "fixed",
+				evidence_kind: "new_test",
+				evidence: "The regression test now passes.",
+			},
+			replyContext(),
+		)
+		expect(resolve).toMatchObject({ accepted: false, reason: "invalid_field", field: "action" })
+		expect(resolve.message).toContain("resolve")
+		expect(resolve.message).toContain("open")
+	})
+
+	it("requires new evidence to reopen a resolved thread and accepts a supported reopen", async () => {
+		writeReplyThreads([{ thread_id: "resolved", is_ours: true, mentions_bot: false, resolved: true }])
+		const base = {
+			thread_id: "resolved",
+			body: "A new head probe shows that the problem is present again.",
+			action: "reopen",
+			verdict: "not_fixed",
+		} as const
+
+		const withoutEvidence = await submitReply({ ...base, evidence_kind: "none", evidence: "" }, replyContext())
+		expect(withoutEvidence).toMatchObject({ accepted: false, reason: "invalid_field", field: "evidence_kind" })
+		expect(withoutEvidence.message).toContain("Reopening")
+		expect(withoutEvidence.message).toContain("new evidence")
+
+		const emptyEvidence = await submitReply({ ...base, evidence_kind: "code_reference", evidence: " " }, replyContext())
+		expect(emptyEvidence).toMatchObject({ accepted: false, reason: "invalid_field", field: "evidence" })
+		expect(emptyEvidence.message).toContain("Reopening")
+
+		const reopened = await submitReply(
+			{
+				...base,
+				evidence_kind: "new_test",
+				evidence: "A new probe fails at the current head on the changed line.",
+			},
+			replyContext(),
+		)
+		expect(reopened).toMatchObject({ accepted: true, id: "final-1", seq: 1 })
+	})
+
 	it.each([
 		null,
 		[],

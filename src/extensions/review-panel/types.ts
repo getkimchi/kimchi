@@ -6,6 +6,7 @@ import type {
 	FindingInput,
 	ReviewCoverage,
 	ReviewFindingRecord,
+	ReviewReplyVerdict,
 	ReviewSummaryRecord,
 } from "../review-submit/store.js"
 import type { ResolvedReviewScope, ResolvedReviewTarget } from "../review-targets/types.js"
@@ -104,7 +105,7 @@ export interface ReconciliationThread {
 	thread_id: string
 	body: string
 	action: "resolve" | "reopen" | "none"
-	verdict?: "fixed" | "not_fixed" | "partially_fixed" | "no_longer_applicable" | "regressed" | "unverified"
+	verdict?: ReviewReplyVerdict
 	evidence_kind?: "code_reference" | "existing_test" | "new_test" | "none"
 	evidence?: string
 	/** Current candidates equivalent to the earlier finding. They must be rejected in decisions. */
