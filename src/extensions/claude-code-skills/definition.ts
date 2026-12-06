@@ -26,7 +26,7 @@ interface ClaudeCodeSkillResourceOptions {
 }
 
 /** Answers "is this skill already loaded natively with identical content?". */
-type NativeDuplicateMatcher = (name: string, fingerprint: () => string | undefined) => boolean
+type NativeDuplicateMatcher = (name: string, getFingerprint: () => string | undefined) => boolean
 
 interface MaterializeOptions extends Pick<ClaudeCodeSkillResourceOptions, "excludeSkillNames"> {
 	isNativeDuplicate?: NativeDuplicateMatcher
@@ -100,7 +100,7 @@ export function getConfiguredSkillResourcePaths(
 	let isNativeDuplicate: NativeDuplicateMatcher | undefined
 	return expandedPaths.flatMap((path) => {
 		if (!isClaudeCodeSkillPath(path)) return [path]
-		isNativeDuplicate ??= createNativeDuplicateMatcher(cwd)
+		if (options.skipNativeDuplicates) isNativeDuplicate ??= createNativeDuplicateMatcher(cwd)
 		return materializeClaudeCodeSkillPath(path, { excludeSkillNames, isNativeDuplicate })
 	})
 }
@@ -215,7 +215,7 @@ function ancestorAgentsSkillDirs(startDir: string): string[] {
  * fingerprint contents lazily, only for names that actually clash.
  */
 function createNativeDuplicateMatcher(cwd: string): NativeDuplicateMatcher {
-	const nativeDirsByName = new Map<string, string[]>()
+	const nativeFilesByName = new Map<string, string[]>()
 	for (const root of nativeSkillRoots(cwd)) {
 		// Use pi's own loader rather than walking ourselves: it rejects invalid
 		// frontmatter and honors node_modules/.gitignore/.ignore/.fdignore, so a
@@ -228,22 +228,39 @@ function createNativeDuplicateMatcher(cwd: string): NativeDuplicateMatcher {
 		}
 		for (const skill of result.skills) {
 			const name = normalizeSkillName(skill.name, basename(dirname(skill.filePath)))
-			const skillDir = dirname(skill.filePath)
-			nativeDirsByName.set(name, [...(nativeDirsByName.get(name) ?? []), skillDir])
+			nativeFilesByName.set(name, [...(nativeFilesByName.get(name) ?? []), skill.filePath])
 		}
 	}
 	// A native dir can share a name with several Claude skills; hash it once.
 	const nativeFingerprints = new Map<string, string | undefined>()
-	return (name, fingerprint) => {
-		const nativeDirs = nativeDirsByName.get(name)
-		if (!nativeDirs) return false
-		const candidate = fingerprint()
-		if (candidate === undefined) return false
-		return nativeDirs.some((nativeDir) => {
-			if (!nativeFingerprints.has(nativeDir)) nativeFingerprints.set(nativeDir, fingerprintSkillDir(nativeDir))
-			return nativeFingerprints.get(nativeDir) === candidate
+	return (name, getFingerprint) => {
+		const nativeFiles = nativeFilesByName.get(name)
+		if (!nativeFiles) return false
+		const candidateFingerprint = getFingerprint()
+		if (candidateFingerprint === undefined) return false
+		return nativeFiles.some((nativeFile) => {
+			if (!nativeFingerprints.has(nativeFile))
+				nativeFingerprints.set(nativeFile, fingerprintNativeSkill(nativeFile, name))
+			return nativeFingerprints.get(nativeFile) === candidateFingerprint
 		})
 	}
+}
+
+/** Fingerprint a loaded native skill. Most skills are folders; pi also supports
+ * loose root-level .md skills, which must not have their entire root hashed. */
+function fingerprintNativeSkill(filePath: string, normalizedName: string): string | undefined {
+	if (basename(filePath) !== "SKILL.md") {
+		try {
+			// Match the Claude single-file recipe's synthetic SKILL.md entry and
+			// normalized name fallback (frontmatter otherwise pins the name anyway).
+			return fingerprintEntries([
+				["SKILL.md", fingerprintSkillMarkdown(readFileSync(filePath, "utf-8"), normalizedName)],
+			])
+		} catch {
+			return undefined
+		}
+	}
+	return fingerprintSkillDir(dirname(filePath))
 }
 
 /**

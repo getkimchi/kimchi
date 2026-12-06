@@ -349,7 +349,7 @@ describe("Claude Code skill discovery", () => {
 			writeSkill(join(dir, "home", ".agents", "skills", "rex", "SKILL.md"), stub)
 			writeSkill(join(dir, "home", ".claude", "skills", "rex", "SKILL.md"), stub)
 
-			expect(getConfiguredSkillResourcePaths(cwd, ["~/.claude/skills"])).toEqual([])
+			expect(getConfiguredSkillResourcePaths(cwd, ["~/.claude/skills"], { skipNativeDuplicates: true })).toEqual([])
 		})
 
 		it("keeps the Claude skill when the native twin has no usable description (pi would not load it)", () => {
@@ -374,7 +374,7 @@ describe("Claude Code skill discovery", () => {
 			const file = join(dir, "home", ".claude", "skills", "rex", "SKILL.md")
 			writeSkill(file, stub)
 
-			expect(getConfiguredSkillResourcePaths(cwd, [file])).toEqual([])
+			expect(getConfiguredSkillResourcePaths(cwd, [file], { skipNativeDuplicates: true })).toEqual([])
 		})
 
 		it("keeps the Claude twin when native frontmatter has a non-string description", () => {
@@ -468,7 +468,46 @@ describe("Claude Code skill discovery", () => {
 			expect(getClaudeCodeSkillResourcePaths(cwd, { skipNativeDuplicates: true })).toHaveLength(1)
 		})
 
-		it("does not build the native matcher when no configured path is a Claude path", () => {
+		it("honors the opt-in on configured Claude skill paths", () => {
+			const cwd = seedProject()
+			writeSkill(join(dir, "home", ".agents", "skills", "rex", "SKILL.md"), stub)
+			writeSkill(join(dir, "home", ".claude", "skills", "rex", "SKILL.md"), stub)
+
+			expect(getConfiguredSkillResourcePaths(cwd, ["~/.claude/skills"])).toHaveLength(1)
+			expect(getConfiguredSkillResourcePaths(cwd, ["~/.claude/skills"], { skipNativeDuplicates: false })).toHaveLength(
+				1,
+			)
+			expect(getConfiguredSkillResourcePaths(cwd, ["~/.claude/skills"], { skipNativeDuplicates: true })).toEqual([])
+		})
+
+		it("dedupes a loose root-level .md native skill instead of hashing its whole root", () => {
+			const cwd = seedProject()
+			const nativeFile = join(dir, "home", ".agents", "skills", "rex.md")
+			writeSkill(nativeFile, stub)
+			writeSkill(join(dir, "home", ".agents", "skills", "unrelated.md"), "A different root-level skill")
+			writeSkill(join(dir, "home", ".claude", "skills", "rex", "SKILL.md"), stub)
+
+			expect(getClaudeCodeSkillResourcePaths(cwd, { skipNativeDuplicates: true })).toEqual([])
+		})
+
+		it("does not call pi's native loader when no Claude skill dirs exist", async () => {
+			vi.resetModules()
+			const loadSkillsFromDir = vi.fn(() => ({ skills: [], diagnostics: [] }))
+			vi.doMock("@earendil-works/pi-coding-agent", () => ({ loadSkillsFromDir }))
+			try {
+				const module = await import("./definition.js")
+				const cwd = join(dir, "bare-project")
+				mkdirSync(cwd, { recursive: true })
+
+				expect(module.getClaudeCodeSkillResourcePaths(cwd, { skipNativeDuplicates: true })).toEqual([])
+				expect(loadSkillsFromDir).not.toHaveBeenCalled()
+			} finally {
+				vi.doUnmock("@earendil-works/pi-coding-agent")
+				vi.resetModules()
+			}
+		})
+
+		it("preserves non-Claude configured skills without native-dedupe work", () => {
 			const cwd = seedProject()
 			const nativeSkill = join(dir, "home", ".agents", "skills", "claude-only", "SKILL.md")
 			writeSkill(nativeSkill)

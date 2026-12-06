@@ -737,6 +737,7 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 				// resource toggle is enabled (documents → Anthropic office skills);
 				// configured .claude paths are a second advertisement channel for the
 				// same tree, so the shadowing must gate this channel too.
+				skipNativeDuplicates: true,
 				excludeSkillNames: collectBundledDisabledSkillNames().keys(),
 			})
 			const skillPaths = resolveSkillPathsForDiscovery(event.cwd, { extraPaths })
