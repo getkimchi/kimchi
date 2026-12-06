@@ -346,6 +346,71 @@ describe("review submit store", () => {
 		expect(result.message).toContain("withdrawn")
 	})
 
+	it("applies withdrawn validation to mention-only replies", async () => {
+		writeReplyThreads([{ thread_id: "mention", is_ours: false, mentions_bot: true }])
+
+		const result = await submitReply(
+			{
+				thread_id: "mention",
+				body: "The earlier finding is withdrawn because the cited call is unreachable.",
+				action: "none",
+				verdict: "withdrawn",
+				evidence_kind: "none",
+				evidence: "",
+			},
+			replyContext(),
+		)
+
+		expect(result).toMatchObject({ accepted: false, reason: "invalid_field", field: "action" })
+		expect(existsSync(join(homeDir, "review-output"))).toBe(false)
+	})
+
+	it.each([
+		{ verdict: "not_fixed", action: "resolve", resolved: false },
+		{ verdict: "partially_fixed", action: "resolve", resolved: false },
+		{ verdict: "regressed", action: "resolve", resolved: false },
+		{ verdict: "fixed", action: "reopen", resolved: true },
+		{ verdict: "no_longer_applicable", action: "reopen", resolved: true },
+		{ verdict: "withdrawn", action: "reopen", resolved: true },
+		{ verdict: "unverified", action: "resolve", resolved: false },
+		{ verdict: "unverified", action: "reopen", resolved: true },
+	] as const)("rejects $verdict with action $action", async ({ verdict, action, resolved }) => {
+		writeReplyThreads([{ thread_id: "mine", is_ours: true, mentions_bot: false, resolved }])
+
+		const result = await submitReply(
+			{
+				thread_id: "mine",
+				body: "The current head evidence determines this verdict.",
+				action,
+				verdict,
+				evidence_kind: "new_test",
+				evidence: "A focused probe at head supports this verdict.",
+			},
+			replyContext(),
+		)
+
+		expect(result).toMatchObject({ accepted: false, reason: "invalid_field", field: "action" })
+		expect(existsSync(join(homeDir, "review-output"))).toBe(false)
+	})
+
+	it("accepts an unverified verdict without changing thread state", async () => {
+		writeReplyThreads([{ thread_id: "mine", is_ours: true, mentions_bot: false, resolved: false }])
+
+		const result = await submitReply(
+			{
+				thread_id: "mine",
+				body: "The available evidence cannot decide whether the finding remains.",
+				action: "none",
+				verdict: "unverified",
+				evidence_kind: "none",
+				evidence: "",
+			},
+			replyContext(),
+		)
+
+		expect(result).toMatchObject({ accepted: true, id: "final-1", seq: 1 })
+	})
+
 	it("rejects reopen on an open thread and resolve on a resolved thread", async () => {
 		writeReplyThreads([
 			{ thread_id: "open", is_ours: true, mentions_bot: false, resolved: false },
@@ -438,6 +503,14 @@ describe("review submit store", () => {
 		{
 			schema_version: "review-comments/v1",
 			threads: [{ thread_id: "mine", is_ours: "true", mentions_bot: false }],
+		},
+		{
+			schema_version: "review-comments/v1",
+			threads: [{ thread_id: "mine", is_ours: true, mentions_bot: false, resolved: "yes" }],
+		},
+		{
+			schema_version: "review-comments/v1",
+			threads: [{ thread_id: "mine", is_ours: true, mentions_bot: false, resolved: null }],
 		},
 		{
 			schema_version: "review-comments/v1",

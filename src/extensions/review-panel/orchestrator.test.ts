@@ -75,6 +75,8 @@ describe("review orchestrator tools", () => {
 		expect(prompt).toContain("`reopen` is only for one marked resolved")
 		expect(prompt).toContain("`resolve` is only for a thread open in comments.json")
 		expect(prompt).toContain("not reopened on re-judgement alone")
+		expect(prompt).toContain("`unverified` uses action `none`")
+		expect(prompt).toContain("same verdict/action/evidence rules apply to optional verdicts")
 	})
 
 	it("states when dependency installation consent was not granted", () => {

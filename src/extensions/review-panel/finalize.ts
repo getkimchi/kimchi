@@ -716,9 +716,9 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 					contextDir,
 					outputDir,
 				},
-				{ allowLegacyMissingTriage: true, preExistingPathExists },
+				{ allowLegacyMissingTriage: true, allowLegacyReplyRecovery: true, preExistingPathExists },
 			)
-			replyBatch = await prepareReplyBatch(outputDir, cached.threads, presentationPaths)
+			replyBatch = await prepareReplyBatch(outputDir, validated.semantic.threads, presentationPaths)
 		} catch (error) {
 			validated = undefined
 			replyBatch = undefined

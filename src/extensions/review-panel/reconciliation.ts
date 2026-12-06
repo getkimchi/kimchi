@@ -347,6 +347,7 @@ export async function validateSemanticReconciliation(
 	context: ReviewSubmitContext,
 	options: {
 		allowLegacyMissingTriage?: boolean
+		allowLegacyReplyRecovery?: boolean
 		preExistingPathExists?: (path: string) => Promise<boolean>
 	} = {},
 ): Promise<ValidatedReconciliation> {
@@ -707,9 +708,16 @@ export async function validateSemanticReconciliation(
 			...(raw.evidence_kind === undefined ? {} : { evidence_kind: raw.evidence_kind }),
 			...(raw.evidence === undefined ? {} : { evidence: raw.evidence }),
 		} as ReconciliationThread
-		const invalid = await validateReviewReplyInput(reply, context)
+		let normalizedReply = reply
+		let invalid = await validateReviewReplyInput(normalizedReply, context)
+		if (invalid && options.allowLegacyReplyRecovery) {
+			// A previously accepted action may violate a rule added after this cache was written.
+			// Retry the cached reply as evidence-only while preserving every semantic decision.
+			normalizedReply = { ...reply, action: "none" }
+			invalid = await validateReviewReplyInput(normalizedReply, context)
+		}
 		if (invalid) throw new Error(`Thread ${threadId} is not an allowed reply: ${invalid.message}`)
-		threads.push({ ...reply, equivalent_candidate_ids: equivalent })
+		threads.push({ ...normalizedReply, equivalent_candidate_ids: equivalent })
 	}
 
 	const semantic: SemanticReconciliation = {

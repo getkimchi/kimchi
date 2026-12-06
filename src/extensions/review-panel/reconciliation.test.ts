@@ -3003,4 +3003,95 @@ describe("review panel reconciliation and fallback", () => {
 		expect(readFileSync(repliesPath, "utf8")).toBe(repliesBefore)
 		expect(readFileSync(repliesPath, "utf8")).toBe(replies)
 	})
+
+	it("enforces verdict and action compatibility during semantic validation", async () => {
+		writeFileSync(
+			join(contextDir, "comments.json"),
+			JSON.stringify({
+				schema_version: "review-comments/v1",
+				threads: [{ thread_id: "open-thread", is_ours: true, mentions_bot: false, resolved: false }],
+			}),
+		)
+		const output = semantic(
+			[],
+			[],
+			[
+				{
+					thread_id: "open-thread",
+					body: "The finding remains present at head.",
+					action: "resolve",
+					verdict: "not_fixed",
+					evidence_kind: "code_reference",
+					evidence: "The cited path still lacks the guard.",
+				},
+			],
+		)
+
+		await expect(
+			validateSemanticReconciliation(output, [], { writer: "final", contextDir, outputDir }),
+		).rejects.toThrow(/not_fixed.*resolve/)
+	})
+
+	it("downgrades a newly invalid cached reopen without republishing its equivalent candidate", async () => {
+		writeFileSync(
+			join(contextDir, "comments.json"),
+			JSON.stringify({
+				schema_version: "review-comments/v1",
+				threads: [{ thread_id: "legacy-open-thread", is_ours: true, mentions_bot: false, resolved: false }],
+			}),
+		)
+		const candidates = [candidate("spec", 1)]
+		const store = await makeStore(candidates)
+		const output = semantic([], candidates, [
+			{
+				thread_id: "legacy-open-thread",
+				body: "This candidate remains equivalent to the earlier finding.",
+				action: "none",
+				verdict: "not_fixed",
+				evidence_kind: "code_reference",
+				evidence: "The same path still lacks the guard at head.",
+				equivalent_candidate_ids: ["spec-1"],
+			},
+		])
+		const first = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => JSON.stringify(output),
+		})
+		expect(first.findings).toEqual([])
+
+		await store.update((state) => {
+			const cachedThread = state.reconciliation.semantic?.threads[0]
+			if (!cachedThread) throw new Error("The cached reply fixture is missing.")
+			cachedThread.action = "reopen"
+		})
+		const repliesPath = reviewPanelPaths(outputDir).repliesPath
+		const legacyReply = JSON.parse(readFileSync(repliesPath, "utf8").trim())
+		legacyReply.action = "reopen"
+		writeFileSync(repliesPath, `${JSON.stringify(legacyReply)}\n`)
+
+		const resumed = await finalizeReviewPanel({ store, outputDir, contextDir, hasVerifier: false })
+
+		expect(resumed.findings).toEqual([])
+		await expect(readFinalFindings(reviewPanelPaths(outputDir).findingsPath)).resolves.toEqual([])
+		expect(store.state.reconciliation.status).toBe("reconciled")
+		expect(store.state.reconciliation.semantic?.decisions).toEqual([
+			{
+				candidate_id: "spec-1",
+				disposition: "rejected",
+				reason: "Equivalent to an earlier finding or superseded by current code.",
+			},
+		])
+		expect(store.state.reconciliation.semantic?.threads[0]).toMatchObject({
+			action: "none",
+			equivalent_candidate_ids: ["spec-1"],
+		})
+		const replies = readFileSync(repliesPath, "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line))
+		expect(replies.at(-1)).toMatchObject({ action: "none", verdict: "not_fixed" })
+	})
 })

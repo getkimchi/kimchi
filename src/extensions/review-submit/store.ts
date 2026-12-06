@@ -33,6 +33,15 @@ export const REVIEW_REPLY_VERDICTS = [
 	"regressed",
 	"unverified",
 ] as const
+const REVIEW_REPLY_ALLOWED_ACTIONS: Record<string, readonly string[]> = {
+	fixed: ["resolve", "none"],
+	not_fixed: ["none", "reopen"],
+	partially_fixed: ["none", "reopen"],
+	no_longer_applicable: ["resolve", "none"],
+	withdrawn: ["resolve"],
+	regressed: ["none", "reopen"],
+	unverified: ["none"],
+}
 export const FINDING_TEXT_LIMITS = {
 	title: 80,
 	description: 250,
@@ -1191,6 +1200,9 @@ async function loadThreads(context: ReviewSubmitContext): Promise<{ threads?: Re
 		if (typeof candidate.mentions_bot !== "boolean") {
 			return invalidCommentsContext(`threads[${index}].mentions_bot`, "expected a boolean")
 		}
+		if (candidate.resolved !== undefined && typeof candidate.resolved !== "boolean") {
+			return invalidCommentsContext(`threads[${index}].resolved`, "expected a boolean when present")
+		}
 	}
 	return { threads: document.threads as ReviewThread[] }
 }
@@ -1258,26 +1270,25 @@ export async function validateReviewReplyInput(
 				"evidence is required for a thread on one of our findings; use an empty string when absent.",
 			)
 		}
-		if (input.verdict === "withdrawn") {
-			if (input.action !== "resolve") {
-				return invalidField(
-					"action",
-					"A withdrawn verdict requires action resolve because the earlier spurious finding is being withdrawn.",
-				)
-			}
-			if (input.evidence_kind === "none") {
-				return invalidField(
-					"evidence_kind",
-					"A withdrawn verdict requires evidence_kind other than none and non-empty evidence identifying the probe, test, or code path that disproves the earlier finding.",
-				)
-			}
-			if (input.evidence.trim().length === 0) {
-				return invalidField(
-					"evidence",
-					"A withdrawn verdict requires non-empty evidence identifying the probe, test, or code path that disproves the earlier finding.",
-				)
-			}
+	}
+	if (input.verdict !== undefined && !REVIEW_REPLY_ALLOWED_ACTIONS[input.verdict].includes(input.action)) {
+		return invalidField("action", `verdict ${input.verdict} does not allow action ${input.action}.`)
+	}
+	if (input.verdict === "withdrawn") {
+		if (input.evidence_kind === undefined || input.evidence_kind === "none") {
+			return invalidField(
+				"evidence_kind",
+				"A withdrawn verdict requires evidence_kind other than none and non-empty evidence identifying the probe, test, or code path that disproves the earlier finding.",
+			)
 		}
+		if (input.evidence === undefined || input.evidence.trim().length === 0) {
+			return invalidField(
+				"evidence",
+				"A withdrawn verdict requires non-empty evidence identifying the probe, test, or code path that disproves the earlier finding.",
+			)
+		}
+	}
+	if (ours) {
 		if (input.action === "resolve" && thread.resolved === true) {
 			return invalidField(
 				"action",
@@ -1297,7 +1308,7 @@ export async function validateReviewReplyInput(
 					"Reopening a resolved thread requires new evidence at the current head: evidence_kind must be other than none and evidence must be non-empty.",
 				)
 			}
-			if (input.evidence.trim().length === 0) {
+			if (input.evidence === undefined || input.evidence.trim().length === 0) {
 				return invalidField(
 					"evidence",
 					"Reopening a resolved thread requires new evidence at the current head; provide a failing probe, test, or changed line in evidence.",

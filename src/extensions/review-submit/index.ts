@@ -202,7 +202,7 @@ export default function reviewSubmitExtension(pi: ExtensionAPI, binding?: Review
 		name: "submit_reply",
 		label: "Submit Review Reply",
 		description:
-			"Validate and store a local reply to an existing thread from the configured review context directory (default: .kimchi/review-context under the current project). Replies are restricted to our own findings and threads marked as mentioning the bot. Only our threads can use resolve or reopen. Own-finding replies require verdict, evidence_kind, and evidence. A withdrawn verdict requires action resolve and non-empty disproving evidence with evidence_kind other than none. Resolve only an open thread; reopen only a resolved thread with new evidence at the current head. Missing thread context rejects every reply. Writes are local and atomic; nothing is posted.",
+			"Validate and store a local reply to an existing thread from the configured review context directory (default: .kimchi/review-context under the current project). Replies are restricted to our own findings and threads marked as mentioning the bot. Only our threads can use resolve or reopen. Own-finding replies require verdict, evidence_kind, and evidence. Still-present verdicts not_fixed, partially_fixed, and regressed never use resolve; fixed and no_longer_applicable never use reopen; unverified uses none. A withdrawn verdict requires action resolve and non-empty disproving evidence with evidence_kind other than none. Resolve only an open thread; reopen only a resolved thread with new evidence at the current head. Missing or malformed thread context rejects every reply. Writes are local and atomic; nothing is posted.",
 		promptSnippet: "Store a scoped local review-thread reply without posting it",
 		parameters: Type.Object(
 			{
