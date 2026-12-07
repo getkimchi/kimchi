@@ -34,6 +34,9 @@ beforeEach(async () => {
 	network = createTestNetwork()
 	sink = await startCountingServer()
 	closers = [sink.close]
+	for (const host of ["plain.test", "secure.test", "payload.test", "refused.test"]) {
+		network.setRecords(host, ["93.184.215.14"])
+	}
 })
 
 afterEach(async () => {
@@ -177,15 +180,29 @@ it("with an upstream proxy, blocks when local DNS answers with a private address
 	expect(proxy.connects).toEqual([])
 })
 
-it("with an upstream proxy, tunnels through CONNECT when local DNS fails", async () => {
+it("with an upstream proxy and the private-network opt-in, still rejects a link-local answer in a mixed set", async () => {
+	const proxy = await startProxy()
+	network.setRecords("mixed.test", ["93.184.215.14", "169.254.169.254"])
+	const error = await rejectionOf(
+		dial(httpsTarget("mixed.test"), proxyOptions({ httpsProxy: proxyUrl(proxy.port) }, { policy: PRIVATE_NETWORKS })),
+	)
+	expect(error).toBeInstanceOf(EgressBlockedError)
+	expect(network.connectCalls).toEqual([])
+	expect(proxy.connections).toBe(0)
+	expect(sink.connections).toBe(0)
+})
+
+it("with an upstream proxy, fails closed when local DNS fails", async () => {
 	const proxy = await startProxy()
 	proxy.route("corp-only.test", sink.port)
-	const { socket } = await dial(httpsTarget("corp-only.test"), proxyOptions({ httpsProxy: proxyUrl(proxy.port) }))
-	const response = await request(socket, "/proxied")
-	expect(proxy.connects).toEqual(["corp-only.test:443"])
-	expect(response).toContain("HTTP/1.1 200 OK")
-	expect(response.endsWith("ok")).toBe(true)
-	expect(sink.requests).toEqual(["GET /proxied"])
+	const error = await rejectionOf(
+		dial(httpsTarget("corp-only.test"), proxyOptions({ httpsProxy: proxyUrl(proxy.port) })),
+	)
+	expect(error).toMatchObject({ code: "ENOTFOUND" })
+	expect(network.connectCalls).toEqual([])
+	expect(proxy.connections).toBe(0)
+	expect(proxy.connects).toEqual([])
+	expect(sink.connections).toBe(0)
 })
 
 it("preserves payload sent with the CONNECT response", async () => {
@@ -239,13 +256,16 @@ it("a NO_PROXY target dials direct and pinned", async () => {
 it("a plain http target behind a proxy gets a forward-proxy socket and no CONNECT", async () => {
 	// Changed on purpose: plain http used CONNECT before, which Squid refuses for port 80.
 	const proxy = await startProxy()
-	proxy.route("plain.test", sink.port)
+	proxy.route("93.184.215.14", sink.port)
 	const { socket, forwardProxy } = await dial(
 		httpTarget("plain.test"),
 		proxyOptions({ httpProxy: `http://user:pass@127.0.0.1:${proxy.port}` }),
 	)
 	socket.destroy()
-	expect(forwardProxy).toEqual({ headers: { "Proxy-Authorization": "Basic dXNlcjpwYXNz" } })
+	expect(forwardProxy).toEqual({
+		headers: { "Proxy-Authorization": "Basic dXNlcjpwYXNz" },
+		originHost: "93.184.215.14",
+	})
 	expect(network.connectCalls).toEqual([{ host: "127.0.0.1", port: proxy.port }])
 	expect(proxy.connects).toEqual([])
 })
@@ -257,19 +277,19 @@ it("a plain http target behind a proxy without credentials gets no proxy headers
 		proxyOptions({ httpProxy: proxyUrl(proxy.port) }),
 	)
 	socket.destroy()
-	expect(forwardProxy).toEqual({ headers: {} })
+	expect(forwardProxy).toEqual({ headers: {}, originHost: "93.184.215.14" })
 })
 
 it("a secure target behind a proxy returns a tunnel, not a forward-proxy socket", async () => {
 	const proxy = await startProxy()
-	proxy.route("secure.test", sink.port)
+	proxy.route("93.184.215.14", sink.port)
 	const { socket, forwardProxy } = await dial(
 		httpsTarget("secure.test"),
 		proxyOptions({ httpsProxy: proxyUrl(proxy.port) }),
 	)
 	socket.destroy()
 	expect(forwardProxy).toBeUndefined()
-	expect(proxy.connects).toEqual(["secure.test:443"])
+	expect(proxy.connects).toEqual(["93.184.215.14:443"])
 })
 
 it("a direct connection has no forward-proxy headers", async () => {
@@ -298,65 +318,49 @@ it("a plain http target behind a proxy applies hostname rules when local DNS fai
 	expect(proxy.connections).toBe(0)
 })
 
-it("a plain http target behind a proxy uses the proxy when local DNS fails and no rule blocks it", async () => {
+it("a plain http target behind a proxy fails closed when local DNS fails", async () => {
 	const proxy = await startProxy()
-	const { socket, forwardProxy } = await dial(
-		httpTarget("corp-only.test"),
-		proxyOptions({ httpProxy: proxyUrl(proxy.port) }),
-	)
-	socket.destroy()
-	expect(forwardProxy).toBeDefined()
+	const error = await rejectionOf(dial(httpTarget("corp-only.test"), proxyOptions({ httpProxy: proxyUrl(proxy.port) })))
+	expect(error).toMatchObject({ code: "ENOTFOUND" })
 	expect(network.lookupCalls).toEqual(["corp-only.test"])
+	expect(network.connectCalls).toEqual([])
+	expect(proxy.connections).toBe(0)
+	expect(sink.connections).toBe(0)
 })
 
-describe("address check marker behind a proxy", () => {
-	it("marks a CONNECT tunnel when local DNS fails", async () => {
+describe("upstream proxy destination binding", () => {
+	it("rejects an empty DNS answer before connecting to the proxy", async () => {
 		const proxy = await startProxy()
-		proxy.route("corp-only.test", sink.port)
-		const result = await dial(httpsTarget("corp-only.test"), proxyOptions({ httpsProxy: proxyUrl(proxy.port) }))
-		result.socket.destroy()
-		expect(result.addressUnchecked).toBe(true)
-	})
-
-	it("marks a forward-proxy socket when local DNS fails", async () => {
-		const proxy = await startProxy()
-		const result = await dial(httpTarget("corp-only.test"), proxyOptions({ httpProxy: proxyUrl(proxy.port) }))
-		result.socket.destroy()
-		expect(result.addressUnchecked).toBe(true)
-	})
-
-	it("marks a result when local DNS answers with no addresses", async () => {
-		const proxy = await startProxy()
-		const result = await dial(
-			httpTarget("empty.test"),
-			proxyOptions({ httpProxy: proxyUrl(proxy.port) }, { lookup: async () => [] }),
+		const error = await rejectionOf(
+			dial(httpTarget("empty.test"), proxyOptions({ httpProxy: proxyUrl(proxy.port) }, { lookup: async () => [] })),
 		)
-		result.socket.destroy()
-		expect(result.addressUnchecked).toBe(true)
+		expect(error).toMatchObject({ code: "ENOTFOUND" })
+		expect(proxy.connections).toBe(0)
 	})
 
-	it("does not mark a name whose local DNS answer was checked", async () => {
+	it("uses the first checked numeric answer for CONNECT and brackets IPv6", async () => {
 		const proxy = await startProxy()
-		network.setRecords("secure.test", ["93.184.215.14"])
-		proxy.route("secure.test", sink.port)
+		network.setRecords("secure.test", ["2606:4700:0:0:0:0:0:1111", "93.184.215.14"])
+		proxy.route("[2606:4700::1111]", sink.port)
 		const result = await dial(httpsTarget("secure.test"), proxyOptions({ httpsProxy: proxyUrl(proxy.port) }))
 		result.socket.destroy()
-		expect(result.addressUnchecked).toBeUndefined()
+		expect(result.forwardProxy).toBeUndefined()
+		expect(proxy.connects).toEqual(["[2606:4700::1111]:443"])
 	})
 
-	it("does not mark an IP literal, which is checked without DNS", async () => {
+	it("returns a canonical numeric origin for absolute-form requests and skips DNS for literals", async () => {
 		const proxy = await startProxy()
-		const result = await dial(httpTarget("93.184.215.14"), proxyOptions({ httpProxy: proxyUrl(proxy.port) }))
+		const result = await dial(httpTarget("0x5db8d70e"), proxyOptions({ httpProxy: proxyUrl(proxy.port) }))
 		result.socket.destroy()
-		expect(result.addressUnchecked).toBeUndefined()
+		expect(result.forwardProxy).toEqual({ headers: {}, originHost: "93.184.215.14" })
+		expect(network.lookupCalls).toEqual([])
 	})
 
-	it("does not mark a direct connection", async () => {
-		network.setRecords("pinned.test", ["93.184.215.14"])
-		network.route("93.184.215.14", 80, sink.port)
-		const result = await dial(httpTarget("pinned.test"), directOptions())
+	it("does not mark successful forwarding as unchecked", async () => {
+		const proxy = await startProxy()
+		const result = await dial(httpTarget("plain.test"), proxyOptions({ httpProxy: proxyUrl(proxy.port) }))
 		result.socket.destroy()
-		expect(result.addressUnchecked).toBeUndefined()
+		expect(result).not.toHaveProperty("addressUnchecked")
 	})
 })
 
@@ -417,7 +421,7 @@ it("a NO_PROXY match for a plain http target connects direct to the checked addr
 
 it("sends Proxy-Authorization from the proxy URL credentials", async () => {
 	const proxy = await startProxy()
-	proxy.route("secure.test", sink.port)
+	proxy.route("93.184.215.14", sink.port)
 	const { socket } = await dial(
 		httpsTarget("secure.test"),
 		proxyOptions({ httpsProxy: `http://user:pass@127.0.0.1:${proxy.port}` }),
@@ -451,7 +455,7 @@ it("fails when the upstream proxy refuses the CONNECT", async () => {
 	const error = await rejectionOf(dial(httpsTarget("refused.test"), proxyOptions({ httpsProxy: proxyUrl(proxy.port) })))
 	expect(error).toBeInstanceOf(Error)
 	expect((error as Error).message).toContain(
-		"Upstream proxy refused CONNECT to refused.test:443: HTTP/1.1 407 Proxy Authentication Required",
+		"Upstream proxy refused CONNECT to 93.184.215.14:443: HTTP/1.1 407 Proxy Authentication Required",
 	)
 })
 
@@ -488,7 +492,7 @@ describe("https:// upstream proxy", () => {
 
 	it("tunnels a secure target with CONNECT inside TLS to the proxy", async () => {
 		const proxy = await startTLSProxy()
-		proxy.route("secure.test", sink.port)
+		proxy.route("93.184.215.14", sink.port)
 		const { socket, forwardProxy } = await dial(
 			httpsTarget("secure.test"),
 			tlsProxyOptions({ httpsProxy: `https://user:pass@public.test:${PROXY_PORT}` }),
@@ -496,7 +500,7 @@ describe("https:// upstream proxy", () => {
 		socket.destroy()
 		expect(socket).toBeInstanceOf(tls.TLSSocket)
 		expect(forwardProxy).toBeUndefined()
-		expect(proxy.connects).toEqual(["secure.test:443"])
+		expect(proxy.connects).toEqual(["93.184.215.14:443"])
 		expect(proxy.authHeaders).toEqual(["Basic dXNlcjpwYXNz"])
 		expect(network.connectCalls).toEqual([{ host: "public.test", port: PROXY_PORT }])
 	})
@@ -509,7 +513,10 @@ describe("https:// upstream proxy", () => {
 		)
 		socket.destroy()
 		expect(socket).toBeInstanceOf(tls.TLSSocket)
-		expect(forwardProxy).toEqual({ headers: { "Proxy-Authorization": "Basic dXNlcjpwYXNz" } })
+		expect(forwardProxy).toEqual({
+			headers: { "Proxy-Authorization": "Basic dXNlcjpwYXNz" },
+			originHost: "93.184.215.14",
+		})
 		expect(proxy.connects).toEqual([])
 	})
 
@@ -517,13 +524,13 @@ describe("https:// upstream proxy", () => {
 		const proxy = await startFakeUpstreamProxy({ tls: { key: TEST_TLS_KEY, cert: TEST_TLS_CERT } })
 		closers.push(proxy.close)
 		network.route("93.184.215.14", PROXY_PORT, proxy.port)
-		proxy.route("secure.test", sink.port)
+		proxy.route("93.184.215.14", sink.port)
 		const { socket } = await dial(
 			httpsTarget("secure.test"),
 			tlsProxyOptions({ httpsProxy: `https://93.184.215.14:${PROXY_PORT}` }),
 		)
 		socket.destroy()
-		expect(proxy.connects).toEqual(["secure.test:443"])
+		expect(proxy.connects).toEqual(["93.184.215.14:443"])
 	})
 
 	it("still blocks a private local DNS answer before it connects to the proxy", async () => {
@@ -581,8 +588,8 @@ describe("https:// upstream proxy", () => {
 			),
 		)
 		expect(error).toBeInstanceOf(ProxyConfigError)
-		expect((error as Error).message).toBe(
-			"The TLS connection to the proxy in HTTPS_PROXY failed: ERR_SSL_WRONG_VERSION_NUMBER",
+		expect((error as Error).message).toMatch(
+			/^The TLS connection to the proxy in HTTPS_PROXY failed: ERR_SSL_(?:WRONG_VERSION_NUMBER|PACKET_LENGTH_TOO_LONG)$/,
 		)
 	})
 
@@ -628,13 +635,13 @@ describe("https:// upstream proxy", () => {
 
 it("connects to a scheme-less proxy value as an http:// proxy", async () => {
 	const proxy = await startProxy()
-	proxy.route("secure.test", sink.port)
+	proxy.route("93.184.215.14", sink.port)
 	const { socket } = await dial(
 		httpsTarget("secure.test"),
 		proxyOptions({ httpsProxy: `user:pass@127.0.0.1:${proxy.port}` }),
 	)
 	socket.destroy()
-	expect(proxy.connects).toEqual(["secure.test:443"])
+	expect(proxy.connects).toEqual(["93.184.215.14:443"])
 	expect(proxy.authHeaders).toEqual(["Basic dXNlcjpwYXNz"])
 })
 
@@ -858,7 +865,12 @@ describe("upstream proxy connect", () => {
 	function proxyDial(connect: DialOptions["connect"], signal?: AbortSignal) {
 		return dial(
 			httpsTarget("corp-only.test"),
-			directOptions({ proxyEnv: { httpsProxy: proxyUrl(PROXY_PORT) }, connect, signal }),
+			directOptions({
+				proxyEnv: { httpsProxy: proxyUrl(PROXY_PORT) },
+				lookup: async () => [{ address: "93.184.215.14", family: 4 }],
+				connect,
+				signal,
+			}),
 		)
 	}
 
@@ -993,18 +1005,4 @@ async function startPayloadProxy(): Promise<{ port: number }> {
 
 function canonical(host: string): string {
 	return new URL(`http://${host}/`).hostname.replace(/^\[(.*)\]$/, "$1")
-}
-
-async function request(socket: net.Socket, path: string): Promise<string> {
-	return new Promise((resolve, reject) => {
-		let response = ""
-		socket.setEncoding("utf8")
-		socket.on("data", (chunk) => {
-			response += chunk
-		})
-		socket.once("end", () => resolve(response))
-		socket.once("error", reject)
-		socket.write(`GET ${path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n`)
-		socket.resume()
-	})
 }

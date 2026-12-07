@@ -8,7 +8,13 @@ import { writeWebFetchAllowPrivateNetworks } from "../../config.js"
 import * as browserPool from "./browser-pool.js"
 import { cacheClear, cacheSize } from "./cache.js"
 import { convertContent } from "./content-converter.js"
-import { type CountingServer, listenOnLoopback, startCountingServer } from "./egress/__fixtures__/servers.js"
+import {
+	type CountingServer,
+	type FakeUpstreamProxy,
+	listenOnLoopback,
+	startCountingServer,
+	startFakeUpstreamProxy,
+} from "./egress/__fixtures__/servers.js"
 import { createTestNetwork } from "./egress/__fixtures__/test-network.js"
 import { OPT_IN_HINT } from "./egress/errors.js"
 import { startEgressProxy } from "./egress/proxy.js"
@@ -738,6 +744,120 @@ describe.skipIf(!hasPlaywrightBrowsers)("integration: Playwright egress guard", 
 		} finally {
 			await brokenPool.shutdown()
 		}
+	}, 30_000)
+})
+
+describe.skipIf(!hasPlaywrightBrowsers)("integration: Chromium behind a divergent upstream proxy", () => {
+	const network = createTestNetwork()
+	let pool: browserPool.BrowserPool
+	let upstream: FakeUpstreamProxy
+	let publicServer: CountingServer
+	let internalServer: CountingServer
+	let publicHandler: RequestListener
+
+	beforeAll(async () => {
+		publicHandler = (_request, response) => {
+			response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+			response.end("<!DOCTYPE html><html><body><h1>Checked public route</h1></body></html>")
+		}
+		publicServer = await startCountingServer((request, response) => publicHandler(request, response))
+		internalServer = await startCountingServer()
+		upstream = await startFakeUpstreamProxy()
+		network.setRecords("public.test", [PUBLIC_ADDRESS])
+		upstream.route("public.test", internalServer.port)
+		upstream.route(PUBLIC_ADDRESS, publicServer.port)
+		pool = new browserPool.BrowserPool({
+			startProxy: () =>
+				startEgressProxy({
+					dial: {
+						lookup: network.lookup,
+						connect: network.connect,
+						proxyEnv: {
+							httpProxy: `http://127.0.0.1:${upstream.port}`,
+							httpsProxy: `http://127.0.0.1:${upstream.port}`,
+						},
+					},
+				}),
+		})
+	}, 30_000)
+
+	afterAll(async () => {
+		await pool.shutdown()
+		await upstream.close()
+		await internalServer.close()
+		await publicServer.close()
+	})
+
+	it("uses numeric absolute-form, preserves the original Host, and never connects to the hostname sink", async () => {
+		let receivedHost: string | undefined
+		publicHandler = (request, response) => {
+			receivedHost = request.headers.host
+			response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+			response.end("<!DOCTYPE html><html><body><h1>Checked public route</h1></body></html>")
+		}
+		const beforeInternalConnections = internalServer.connections
+
+		const result = await fetchPage(`http://public.test:${publicServer.port}/page?q=1`, {
+			policy: PUBLIC_ONLY,
+			getBrowser: () => pool.getBrowser(),
+		})
+
+		expect(result.body).toContain("Checked public route")
+		expect(receivedHost).toBe(`public.test:${publicServer.port}`)
+		expect(upstream.forwards.at(-1)?.target).toBe(`http://${PUBLIC_ADDRESS}:${publicServer.port}/page?q=1`)
+		expect(upstream.connects).toEqual([])
+		expect(internalServer.connections).toBe(beforeInternalConnections)
+		expect(internalServer.requests).toEqual([])
+	}, 30_000)
+
+	it("uses numeric CONNECT, preserves SNI, verifies the certificate, and never connects to the hostname sink", async () => {
+		const tlsServer = await startCountingServer(
+			(_request, response) => response.end("<!DOCTYPE html><html><body>secure</body></html>"),
+			{ tls: true },
+		)
+		upstream.route(PUBLIC_ADDRESS, tlsServer.port)
+		const beforeInternalConnections = internalServer.connections
+		try {
+			const error = await fetchPage(`https://public.test:${tlsServer.port}/secure`, {
+				policy: PUBLIC_ONLY,
+				getBrowser: () => pool.getBrowser(),
+			}).catch((caught: unknown) => caught)
+
+			expect(error).toBeInstanceOf(FetchError)
+			if (!(error instanceof FetchError)) throw error
+			expect(error.category).toBe("network")
+			expect(error.message).toContain("ERR_CERT_AUTHORITY_INVALID")
+			expect(upstream.connects).toContain(`${PUBLIC_ADDRESS}:${tlsServer.port}`)
+			expect(upstream.connects).not.toContain(`public.test:${tlsServer.port}`)
+			expect(tlsServer.clientHelloServernames).toEqual(["public.test"])
+			// Chromium must still reject the self-signed test certificate rather than ignoring verification.
+			expect(tlsServer.servernames).toEqual([])
+			expect(internalServer.connections).toBe(beforeInternalConnections)
+			expect(internalServer.requests).toEqual([])
+		} finally {
+			await tlsServer.close()
+		}
+	}, 30_000)
+
+	it("fails local DNS without any upstream or origin connection for absolute-form or CONNECT", async () => {
+		upstream.route("missing.test", internalServer.port)
+		const beforeUpstreamConnections = upstream.connections
+		const beforeInternalConnections = internalServer.connections
+
+		for (const scheme of ["http", "https"]) {
+			const error = await fetchPage(`${scheme}://missing.test:${publicServer.port}/missing`, {
+				policy: PUBLIC_ONLY,
+				getBrowser: () => pool.getBrowser(),
+			}).catch((caught: unknown) => caught)
+
+			expect(error).toBeInstanceOf(FetchError)
+			if (!(error instanceof FetchError)) throw error
+			expect(error.category).toBe("network")
+			expect(error.message).toContain("DNS error")
+		}
+		expect(upstream.connections).toBe(beforeUpstreamConnections)
+		expect(internalServer.connections).toBe(beforeInternalConnections)
+		expect(internalServer.requests).toEqual([])
 	}, 30_000)
 })
 

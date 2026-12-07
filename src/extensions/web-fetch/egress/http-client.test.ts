@@ -596,7 +596,8 @@ describe("upstream proxy", () => {
 	beforeEach(async () => {
 		proxy = await startFakeUpstreamProxy()
 		closers.push(proxy.close)
-		proxy.route("public.test", publicServer.port)
+		proxy.route("public.test", internalServer.port)
+		proxy.route(PUBLIC_ADDRESS, publicServer.port)
 	})
 
 	function viaProxy(proxyEnv: ProxyEnv, overrides: Partial<HttpGetOptions> = {}): HttpGetOptions {
@@ -619,21 +620,36 @@ describe("upstream proxy", () => {
 		expect(result.body).toBe("ok")
 		expect(proxy.connects).toEqual([])
 		expect(proxy.forwards).toHaveLength(1)
-		expect(proxy.forwards[0]?.target).toBe("http://public.test/proxied?x=1")
+		expect(proxy.forwards[0]?.target).toBe("http://93.184.215.14/proxied?x=1")
 		expect(proxy.forwards[0]?.headers.host).toBe("public.test")
 		expect(proxy.forwards[0]?.headers["proxy-authorization"]).toBe("Basic dXNlcjpwYXNz")
 		expect(proxy.forwards[0]?.headers["user-agent"]).toBe(`kimchi/${getVersion()}`)
 		expect(publicServer.requests).toEqual(["GET /proxied?x=1"])
+		expect(internalServer.connections).toBe(0)
+		expect(internalServer.requests).toEqual([])
 		expect(received?.["proxy-authorization"]).toBeUndefined()
 	})
 
-	it("reports a host that only the proxy could resolve", async () => {
-		proxy.route("corp.test", publicServer.port)
+	it.each([
+		"http",
+		"https",
+	])("fails closed for %s when local DNS fails without contacting either server", async (scheme) => {
+		proxy.route("corp.test", internalServer.port)
 
-		const result = await httpGet("http://corp.test/", viaProxy({ httpProxy: proxyUrl(proxy.port) }))
+		const error = await expectHttpError(
+			httpGet(
+				`${scheme}://corp.test/`,
+				viaProxy({ httpProxy: proxyUrl(proxy.port), httpsProxy: proxyUrl(proxy.port) }, { maxRetries: 2 }),
+			),
+			"dns",
+		)
 
-		expect(result.body).toBe("ok")
-		expect(result.uncheckedHosts).toEqual(["corp.test"])
+		expect(error.cause).toMatchObject({ code: "ENOTFOUND" })
+		expect(proxy.connections).toBe(0)
+		expect(proxy.forwards).toEqual([])
+		expect(proxy.connects).toEqual([])
+		expect(publicServer.connections).toBe(0)
+		expect(internalServer.connections).toBe(0)
 	})
 
 	it("reports no unchecked host when local DNS answered", async () => {
@@ -642,34 +658,42 @@ describe("upstream proxy", () => {
 		expect(result.uncheckedHosts).toBeUndefined()
 	})
 
-	it("reports an unchecked redirect hop once, even when the chain visits it twice", async () => {
-		proxy.route("corp.test", publicServer.port)
-		publicHandler = (request, response) => {
-			const next: Record<string, string> = {
-				"/": "http://corp.test/a",
-				"/a": "http://public.test/b",
-				"/b": "http://corp.test/c",
-			}
-			const location = next[request.url ?? ""]
-			if (location === undefined) {
-				response.end("done")
-				return
-			}
-			response.writeHead(302, { Location: location })
+	it("fails closed on a redirect hop whose local DNS fails", async () => {
+		proxy.route("corp.test", internalServer.port)
+		publicHandler = (_request, response) => {
+			response.writeHead(302, { Location: "http://corp.test/a" })
 			response.end()
 		}
 
-		const result = await httpGet("http://public.test/", viaProxy({ httpProxy: proxyUrl(proxy.port) }))
+		await expectHttpError(httpGet("http://public.test/", viaProxy({ httpProxy: proxyUrl(proxy.port) })), "dns")
 
-		expect(result.body).toBe("done")
-		expect(result.uncheckedHosts).toEqual(["corp.test"])
+		expect(proxy.forwards.map((request) => request.target)).toEqual([`http://${PUBLIC_ADDRESS}/`])
+		expect(publicServer.requests).toEqual(["GET /"])
+		expect(internalServer.connections).toBe(0)
+	})
+
+	it("does not fall back to the hostname when the checked numeric forwarding route fails", async () => {
+		const closed = net.createServer()
+		const closedPort = await listenOnLoopback(closed)
+		await new Promise<void>((resolve) => closed.close(() => resolve()))
+		proxy.route(PUBLIC_ADDRESS, closedPort)
+		proxy.route("public.test", internalServer.port)
+
+		await expectHttpError(
+			httpGet("http://public.test/no-fallback", viaProxy({ httpProxy: proxyUrl(proxy.port) })),
+			"network",
+		)
+
+		expect(proxy.forwards.map((request) => request.target)).toEqual([`http://${PUBLIC_ADDRESS}/no-fallback`])
+		expect(internalServer.connections).toBe(0)
+		expect(internalServer.requests).toEqual([])
 	})
 
 	it("keeps a non-default port in the absolute-form target and Host", async () => {
 		const result = await httpGet("http://public.test:8080/p", viaProxy({ httpProxy: proxyUrl(proxy.port) }))
 
 		expect(result.body).toBe("ok")
-		expect(proxy.forwards[0]?.target).toBe("http://public.test:8080/p")
+		expect(proxy.forwards[0]?.target).toBe("http://93.184.215.14:8080/p")
 		expect(proxy.forwards[0]?.headers.host).toBe("public.test:8080")
 		expect(proxy.forwards[0]?.headers["proxy-authorization"]).toBeUndefined()
 	})
@@ -684,7 +708,7 @@ describe("upstream proxy", () => {
 			{ tls: true },
 		)
 		closers.push(tlsServer.close)
-		proxy.route("public.test", tlsServer.port)
+		proxy.route(PUBLIC_ADDRESS, tlsServer.port)
 
 		const result = await httpGet(
 			"https://public.test/secure",
@@ -692,11 +716,13 @@ describe("upstream proxy", () => {
 		)
 
 		expect(result.body).toBe("secure")
-		expect(proxy.connects).toEqual(["public.test:443"])
+		expect(proxy.connects).toEqual([`${PUBLIC_ADDRESS}:443`])
 		expect(proxy.authHeaders).toEqual(["Basic dXNlcjpwYXNz"])
 		expect(proxy.forwards).toEqual([])
 		expect(received?.host).toBe("public.test")
 		expect(received?.["proxy-authorization"]).toBeUndefined()
+		expect(tlsServer.servernames).toEqual(["public.test"])
+		expect(internalServer.connections).toBe(0)
 	})
 
 	describe("over an https:// proxy URL", () => {
@@ -706,7 +732,8 @@ describe("upstream proxy", () => {
 		beforeEach(async () => {
 			tlsProxy = await startFakeUpstreamProxy({ tls: { key: TEST_TLS_KEY, cert: TEST_TLS_CERT } })
 			closers.push(tlsProxy.close)
-			tlsProxy.route("public.test", publicServer.port)
+			tlsProxy.route("public.test", internalServer.port)
+			tlsProxy.route(PUBLIC_ADDRESS, publicServer.port)
 			// The test certificate names public.test, so the proxy uses that name too.
 			network.route("public.test", TLS_PROXY_PORT, tlsProxy.port)
 		})
@@ -725,7 +752,7 @@ describe("upstream proxy", () => {
 			)
 
 			expect(result.body).toBe("ok")
-			expect(tlsProxy.forwards).toEqual([expect.objectContaining({ target: "http://public.test/plain" })])
+			expect(tlsProxy.forwards).toEqual([expect.objectContaining({ target: `http://${PUBLIC_ADDRESS}/plain` })])
 			expect(tlsProxy.forwards[0]?.headers["proxy-authorization"]).toBe("Basic dXNlcjpwYXNz")
 			expect(publicServer.requests).toEqual(["GET /plain"])
 		})
@@ -733,7 +760,7 @@ describe("upstream proxy", () => {
 		it("runs TLS to the target inside the CONNECT tunnel through TLS to the proxy", async () => {
 			const tlsServer = await startCountingServer((_request, response) => response.end("secure"), { tls: true })
 			closers.push(tlsServer.close)
-			tlsProxy.route("public.test", tlsServer.port)
+			tlsProxy.route(PUBLIC_ADDRESS, tlsServer.port)
 
 			const result = await httpGet(
 				"https://public.test/secure",
@@ -741,7 +768,7 @@ describe("upstream proxy", () => {
 			)
 
 			expect(result.body).toBe("secure")
-			expect(tlsProxy.connects).toEqual(["public.test:443"])
+			expect(tlsProxy.connects).toEqual([`${PUBLIC_ADDRESS}:443`])
 			expect(tlsServer.servernames).toEqual(["public.test"])
 		})
 
@@ -794,6 +821,18 @@ describe("upstream proxy", () => {
 		})
 	})
 
+	it("rejects mixed public and private answers without selecting the public subset", async () => {
+		network.setRecords("mixed.test", [PUBLIC_ADDRESS, "10.0.0.5"])
+		proxy.route(PUBLIC_ADDRESS, publicServer.port)
+
+		const error = await rejectionOf(httpGet("http://mixed.test/", viaProxy({ httpProxy: proxyUrl(proxy.port) })))
+
+		expect(error).toBeInstanceOf(EgressBlockedError)
+		expect(proxy.connections).toBe(0)
+		expect(publicServer.connections).toBe(0)
+		expect(internalServer.connections).toBe(0)
+	})
+
 	it("blocks a host whose local DNS answer is private; the proxy receives nothing", async () => {
 		network.setRecords("inward.test", ["10.0.0.5"])
 
@@ -814,7 +853,7 @@ describe("upstream proxy", () => {
 
 		expect(error).toBeInstanceOf(EgressBlockedError)
 		expect((error as EgressBlockedError).redirectURL).toBe(`http://127.0.0.1:${internalServer.port}/private`)
-		expect(proxy.forwards.map((request) => request.target)).toEqual(["http://public.test/"])
+		expect(proxy.forwards.map((request) => request.target)).toEqual([`http://${PUBLIC_ADDRESS}/`])
 		expect(proxy.connections).toBe(1)
 		expect(internalServer.connections).toBe(0)
 	})
@@ -835,7 +874,7 @@ describe("upstream proxy", () => {
 	})
 
 	it("drops Authorization and Cookie on a cross-origin hop but keeps Proxy-Authorization for the proxy", async () => {
-		proxy.route("other.test", publicServer.port)
+		proxy.route("other.test", internalServer.port)
 		network.setRecords("other.test", [PUBLIC_ADDRESS])
 		let received: http.IncomingHttpHeaders | undefined
 		publicHandler = (request, response) => {
@@ -856,7 +895,10 @@ describe("upstream proxy", () => {
 			),
 		)
 
-		expect(proxy.forwards.map((request) => request.target)).toEqual(["http://public.test/", "http://other.test/next"])
+		expect(proxy.forwards.map((request) => request.target)).toEqual([
+			`http://${PUBLIC_ADDRESS}/`,
+			`http://${PUBLIC_ADDRESS}/next`,
+		])
 		expect(proxy.forwards[0]?.headers.authorization).toBe("Bearer secret")
 		expect(proxy.forwards[1]?.headers.authorization).toBeUndefined()
 		expect(proxy.forwards[1]?.headers.cookie).toBeUndefined()
