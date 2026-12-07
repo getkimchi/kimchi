@@ -61,6 +61,7 @@ describe("buildBuiltinGatewayServer", () => {
 		// is a credential source for the keyless tests now.
 		agentDir = mkdtempSync(join(tmpdir(), "mcp-gateway-auth-"))
 		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", agentDir)
+		vi.stubEnv("KIMCHI_E2E_DISABLE_BUILTIN_GATEWAY", undefined)
 		regionsState.regions = {
 			us: { castApiUrl: "https://api.cast.ai" },
 			eu: { castApiUrl: "https://api.eu.cast.ai" },
@@ -72,6 +73,12 @@ describe("buildBuiltinGatewayServer", () => {
 	afterEach(() => {
 		vi.unstubAllEnvs()
 		rmSync(agentDir, { recursive: true, force: true })
+	})
+
+	it("stays disabled when the TUI e2e seam is active", () => {
+		configState.environmentKey = "test-key"
+		vi.stubEnv("KIMCHI_E2E_DISABLE_BUILTIN_GATEWAY", "1")
+		expect(buildBuiltinGatewayServer()).toBeUndefined()
 	})
 
 	it("exposes the resource id used by /resources", () => {

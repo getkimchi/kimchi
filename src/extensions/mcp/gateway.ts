@@ -1,6 +1,7 @@
 import type { McpConfig, ServerEntry } from "pi-mcp-adapter/types"
 import { gatewayAuthHeaders, resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
 import { getEnvironmentApiKey, readApiKeyFromConfigFile, resolveEndpoints } from "../../config.js"
+import { readE2eSeam } from "../../extensions/e2e-seam.js"
 import { KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
 import { REGIONS } from "../../regions.js"
 
@@ -90,13 +91,15 @@ export function getGatewayAddresses(): string[] {
 
 /**
  * The built-in gateway server, or undefined when it must not be registered:
- * resource disabled, no gateway credential (KIMCHI_API_KEY env, the saved
- * config.json key, or an SSO login's auth.json credential — the same
- * resolution the rest of the harness uses), or no gateway URL for this
- * deployment (self-hosted without a base URL). Silent skips are deliberate:
- * the gateway is optional, like any user-configured MCP server.
+ * no gateway credential (KIMCHI_API_KEY env, the saved config.json key, or an
+ * SSO login's auth.json credential — the same resolution the rest of the
+ * harness uses), or no gateway URL for this deployment (self-hosted without a
+ * base URL). Silent skips are deliberate: the gateway is optional, like any
+ * user-configured MCP server. TUI e2e runs that do not exercise the gateway
+ * disable it through a test-only seam so their fixture server stays isolated.
  */
 export function buildBuiltinGatewayServer(): BuiltInGatewayServer | undefined {
+	if (readE2eSeam("KIMCHI_E2E_DISABLE_BUILTIN_GATEWAY") === "1") return undefined
 	const url = gatewayUrlForCastApi(resolveEndpoints().castApiUrl)
 	if (url === undefined || !isSecureUrl(url)) return undefined
 	const credentials = resolveGatewayCredentials({ apiKey: getEnvironmentApiKey() ?? readApiKeyFromConfigFile() ?? "" })

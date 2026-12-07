@@ -20,8 +20,10 @@ test("lists gateway connectors with auth state and expands their tools", async (
 			responses: [],
 			account: { organizationId: "org-test" },
 			httpHandler: gatewayApiHandler,
-			seedHome: (homeDir) => {
+			builtinGateway: true,
+			seedHome: (homeDir, _workDir, fakeBaseUrl) => {
 				seedGatewayOAuth(homeDir)
+				seedSelfHostedGateway(homeDir, fakeBaseUrl)
 			},
 		},
 		async () => {
@@ -56,6 +58,7 @@ test("authenticates a gateway connector through the browser flow", async ({ term
 					loginStarts.push(body)
 				},
 			}),
+			builtinGateway: true,
 			seedHome: (homeDir, _workDir, fakeBaseUrl) => {
 				seedGatewayOAuth(homeDir)
 				seedSelfHostedGateway(homeDir, fakeBaseUrl)
