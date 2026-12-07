@@ -39,7 +39,7 @@ describe("printMergedHelp", () => {
 	it("documents the per-session --tui-mode override", async () => {
 		await printMergedHelp()
 		const output = logSpy.mock.calls.map((call) => String(call[0])).join("\n")
-		expect(output).toMatch(/--tui-mode <mode>\s+TUI mode for this session: fullscreen or regular/)
+		expect(output).toMatch(/--tui-mode <mode>\s+TUI mode for this session \(fullscreen or regular\)/)
 	})
 
 	it("includes boolean flags with short aliases", async () => {

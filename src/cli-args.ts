@@ -258,11 +258,9 @@ export const CLI_OPTIONS: Record<string, CliOptionDef> = {
 		description: "Additional skill root directories (repeatable)",
 		placeholder: "<path>",
 	},
-	// Parsed and applied by upstream pi (InteractiveMode `tuiMode` option); catalogued
-	// here for help text and so Kimchi's own parse consumes the value.
 	"tui-mode": {
 		type: "string",
-		description: "TUI mode for this session: fullscreen or regular",
+		description: "TUI mode for this session (fullscreen or regular)",
 		placeholder: "<mode>",
 	},
 	verbose: {
