@@ -4710,12 +4710,14 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				"kimchi.dev": {
 					modelId: "kimchi-dev/glm-5.3",
 					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 			{
 				"kimchi.dev": {
 					modelId: "anthropic/claude",
 					requestedModelId: "anthropic/claude",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 		])
@@ -4761,6 +4763,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 			"kimchi.dev": {
 				modelId: "kimchi-dev/glm-5.3",
 				requestedModelId: "kimchi-dev/auto",
+				sourceTimestamp: "1970-01-01T00:00:00.000Z",
 			},
 		})
 	})
@@ -14746,6 +14749,12 @@ describe("KimchiAcpAgent loadSession", () => {
 			.map((u) => (u.update as { content: { text: string } }).content.text)
 		expect(messageTexts).toEqual(["before ", " after"])
 		expect(thoughtTexts).toEqual(["inner", "raw thought"])
+		expect(updates.find((u) => u.update.sessionUpdate === "agent_thought_chunk")?.update._meta).toEqual({
+			"kimchi.dev": {
+				modelId: "anthropic/claude",
+				requestedModelId: "anthropic/claude",
+			},
+		})
 	})
 
 	it("treats a concurrent session/cancel during replay as a no-op (no turn active)", async () => {
@@ -17013,6 +17022,7 @@ describe("KimchiAcpAgent background bash handoff", () => {
 		title?: string
 		rawInput?: unknown
 		rawOutput?: { content?: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }
+		_meta?: Record<string, unknown>
 	}
 	const toolCalls = (): ToolCallWireUpdate[] =>
 		updates.filter((u) => u.update.sessionUpdate === "tool_call").map((u) => u.update as unknown as ToolCallWireUpdate)
@@ -17338,6 +17348,7 @@ describe("KimchiAcpAgent background bash handoff", () => {
 		expect(replayCalls[0]?.status).toBe("in_progress")
 		const replayUpdates = updatesFor(heldAcpId)
 		expect(replayUpdates[0]?.status).toBe("in_progress")
+		expect(replayUpdates[0]?._meta).toEqual({ piToolCallId: "tc-1" })
 		expect(replayUpdates.some(isTerminal)).toBe(false)
 
 		// The exit watcher still owns finality after the reload.
@@ -17402,11 +17413,15 @@ describe("KimchiAcpAgent background bash handoff", () => {
 		expect(replayed.some((u) => u.status === "in_progress")).toBe(false)
 		// The replayed outcome is the persisted settle: terminal details matching
 		// the terminal status, no in-flight handoff markers.
-		const details = replayed[replayed.length - 1]?.rawOutput?.details
+		const finalUpdate = replayed[replayed.length - 1]
+		const details = finalUpdate?.rawOutput?.details
 		expect(details?.handoff).toBeUndefined()
 		expect(details?.exited).toBe(true)
-
 		expect(details?.exitCode).toBe(0)
+		// The selected settle has no source ToolResultMessage time. It must not
+		// inherit the handoff's valid timestamp: 0, nor leak replay-local time.
+		expect(finalUpdate?._meta).toEqual({ piToolCallId: "tc-1" })
+		expect(finalUpdate?.rawOutput).not.toHaveProperty("resultCreatedAtMs")
 	})
 
 	// Regression for the wake-replay zombie row (settle→wake transcript):

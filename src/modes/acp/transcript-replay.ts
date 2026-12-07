@@ -8,6 +8,7 @@ import { BASH_BACKGROUND_SETTLE_MESSAGE_TYPE, isBashBackgroundSettleData } from 
 import { TurnArtifactBuffer } from "./artifact-links.js"
 import { COMPACT_COMMAND_ENTRY_TYPE, isCompactCommandEntryData } from "./commands.js"
 import { type ModelAttribution, modelAttributionFrom, modelMetaFor, spreadModelMeta } from "./model-attribution.js"
+import { composeReplayTimestampMeta, spreadReplayTimestampMeta } from "./replay-timestamps.js"
 import type { SessionRecord } from "./session-record.js"
 import { backgroundHandoffHandle, normalizeUnheldHandoffResult } from "./tool-calls/background.js"
 import {
@@ -95,6 +96,8 @@ type ReplayToolResult = {
 	// thinner payload on replay.
 	details?: unknown
 	toolName?: string
+	/** Historical ToolResultMessage.timestamp, excluded from rawOutput. */
+	resultCreatedAtMs?: unknown
 	/**
 	 * Settle facts only: the ACP id the settled call was announced under in
 	 * the live session. Replay re-binds it so a client that kept its live
@@ -168,6 +171,7 @@ function collectToolResults(entries: unknown[]): Map<string, ReplayToolResult[]>
 					content?: unknown
 					details?: unknown
 					isError?: unknown
+					timestamp?: unknown
 			  }
 			| undefined
 		if (m?.role !== "toolResult" || typeof m.toolCallId !== "string") continue
@@ -177,6 +181,7 @@ function collectToolResults(entries: unknown[]): Map<string, ReplayToolResult[]>
 			isError: m.isError === true,
 			details: m.details,
 			toolName: typeof m.toolName === "string" ? m.toolName : undefined,
+			resultCreatedAtMs: m.timestamp,
 		})
 		out.set(m.toolCallId, queued)
 	}
@@ -187,6 +192,15 @@ function collectToolResults(entries: unknown[]): Map<string, ReplayToolResult[]>
 function takeReplayToolResult(toolResults: Map<string, ReplayToolResult[]>, id: string): ReplayToolResult | undefined {
 	const queued = toolResults.get(id)
 	return queued && queued.length > 0 ? queued.shift() : undefined
+}
+
+function wireSafeReplayToolResult(
+	host: TranscriptReplayHost,
+	toolName: string,
+	result: ReplayToolResult,
+): Record<string, unknown> | undefined {
+	const { resultCreatedAtMs: _resultCreatedAtMs, ...wireResult } = result
+	return host.wireSafeToolResult(toolName, wireResult, host.clientOptedIntoMcpOAuthTurn())
 }
 
 /**
@@ -303,6 +317,7 @@ export function replayTranscript(
 				update: {
 					sessionUpdate: "user_message_chunk",
 					content: { type: "text", text: host.displayText(sessionId, text) },
+					...spreadReplayTimestampMeta(composeReplayTimestampMeta(undefined, "sourceTimestamp", msg.timestamp)),
 				},
 			})
 		} else if (msg.role === "assistant") {
@@ -314,6 +329,7 @@ export function replayTranscript(
 				settles,
 				record,
 				modelAttributionFrom(msg),
+				msg.timestamp,
 				host,
 			)
 			if (lastTextBlockId !== undefined) {
@@ -387,6 +403,7 @@ function replayAssistantBlocks(
 	settles: Map<string, ReplayToolResult[]>,
 	record: SessionRecord | undefined,
 	attribution: ModelAttribution,
+	sourceTimestamp: unknown,
 	host: TranscriptReplayHost,
 ): string | undefined {
 	if (!Array.isArray(content)) return
@@ -414,13 +431,14 @@ function replayAssistantBlocks(
 		const messageId = nextMessageId()
 		lastTextMessageId = messageId ?? lastTextMessageId
 		const modelMeta = modelMetaFor(record?.emittedModelMeta, messageId, attribution)
+		const sourceMeta = composeReplayTimestampMeta(modelMeta, "sourceTimestamp", sourceTimestamp)
 		host.send({
 			sessionId,
 			update: {
 				sessionUpdate: "agent_message_chunk",
 				content: { type: "text", text: host.displayText(sessionId, textBuffer) },
 				...(messageId !== undefined ? { messageId } : {}),
-				...spreadModelMeta(modelMeta),
+				...spreadReplayTimestampMeta(sourceMeta),
 			},
 		})
 		textBuffer = ""
@@ -537,6 +555,10 @@ function replayAssistantBlocks(
 							? "failed"
 							: "completed"
 						: "failed"
+			const resultMeta =
+				status === "completed" || status === "failed"
+					? composeReplayTimestampMeta(undefined, "resultCreatedAt", finalResult?.resultCreatedAtMs)
+					: undefined
 			// Replay = fresh wire history: Agent rows get the same presentation and
 			// session link a live turn produced, or a reload changes how they render.
 			host.send({
@@ -565,6 +587,7 @@ function replayAssistantBlocks(
 						toolCallId: acpToolCallId,
 						piToolCallId: tc.id,
 						status,
+						_meta: resultMeta,
 						content: host.agentContent(
 							sessionId,
 							name,
@@ -573,7 +596,7 @@ function replayAssistantBlocks(
 						),
 						rawOutput: host.displayOptionalRecord(
 							sessionId,
-							finalResult ? host.wireSafeToolResult(name, finalResult, host.clientOptedIntoMcpOAuthTurn()) : undefined,
+							finalResult ? wireSafeReplayToolResult(host, name, finalResult) : undefined,
 						),
 					}),
 				),
