@@ -79,9 +79,12 @@ describe("runEnv", () => {
 
 	it("never prints internal/dev variables", async () => {
 		await runEnv([])
-		const output = logs.join("\n")
+		// Check complete variable-name fields, not substrings: the internal
+		// KIMCHI_MEMORY marker must not accidentally hide the supported
+		// KIMCHI_MEMORY_CAPTURE entry whose name shares its prefix.
+		const printedNames = logs.map((line) => line.trimStart().split(/\s+/, 1)[0])
 		for (const name of [...IGNORED_ENV_VARS, ...TEST_SUITE_ENV_VARS]) {
-			expect(output, `${name} should stay hidden`).not.toContain(name)
+			expect(printedNames, `${name} should stay hidden`).not.toContain(name)
 		}
 	})
 
