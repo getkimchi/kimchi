@@ -278,7 +278,7 @@ describe("Ferment V2 extension", () => {
 	})
 
 	it("waits for a headless Ferment V2 turn before resolving the command", async () => {
-		const headlessHarness = createHarness({ hasUI: false })
+		const headlessHarness = createHarness({ hasUI: false, cwd })
 
 		let resolved = false
 		const command = headlessHarness.command("ship feature A").then(() => {
@@ -295,7 +295,7 @@ describe("Ferment V2 extension", () => {
 	})
 
 	it("keeps a blocked headless command pending until the accounted turn settles", async () => {
-		const headlessHarness = createHarness({ hasUI: false })
+		const headlessHarness = createHarness({ hasUI: false, cwd })
 		let resolved = false
 		const command = headlessHarness.command("ship feature A").then(() => {
 			resolved = true
@@ -327,7 +327,7 @@ describe("Ferment V2 extension", () => {
 	})
 
 	it("rejects Ferment V2 creation when required Ferment V2 or Todo tools are unavailable", async () => {
-		const headlessHarness = createHarness({ hasUI: false })
+		const headlessHarness = createHarness({ hasUI: false, cwd })
 		headlessHarness.setActiveTools([])
 
 		await headlessHarness.command("ship feature A")
@@ -764,7 +764,7 @@ describe("Ferment V2 extension", () => {
 	})
 
 	it("resolves a headless waiter when the Ferment V2 tools go away mid-evaluation", async () => {
-		const headless = createHarness({ hasUI: false })
+		const headless = createHarness({ hasUI: false, cwd })
 
 		let resolved = false
 		const command = headless.command("ship feature A").then(() => {
@@ -1697,7 +1697,7 @@ describe("Ferment V2 extension", () => {
 		harness.setBranch([...harness.branch, ...completedMetStateEntries(current)])
 		const capturedBranch = [...harness.branch]
 
-		const resumed = createHarness()
+		const resumed = createHarness({ cwd })
 		resumed.setSession("session-a", capturedBranch)
 		await resumed.fire("session_start", { type: "session_start", reason: "resume" })
 
@@ -1718,7 +1718,7 @@ describe("Ferment V2 extension", () => {
 		])
 		const capturedBranch = [...harness.branch]
 
-		const resumed = createHarness()
+		const resumed = createHarness({ cwd })
 		resumed.setSession("session-a", capturedBranch)
 		vi.useFakeTimers()
 		try {
@@ -1755,7 +1755,7 @@ describe("Ferment V2 extension", () => {
 		])
 		const capturedBranch = [...harness.branch]
 
-		const resumed = createHarness()
+		const resumed = createHarness({ cwd })
 		resumed.setSession("session-a", capturedBranch)
 		await resumed.fire("session_start", { type: "session_start", reason: "resume" })
 
@@ -1802,7 +1802,7 @@ describe("Ferment V2 extension", () => {
 				null,
 			),
 		])
-		const resumed = createHarness()
+		const resumed = createHarness({ cwd })
 		resumed.setSession("session-a", [...harness.branch])
 		await resumed.fire("session_start", { type: "session_start", reason: "resume" })
 
@@ -1866,7 +1866,7 @@ describe("Ferment V2 extension", () => {
 				null,
 			),
 		])
-		const resumed = createHarness()
+		const resumed = createHarness({ cwd })
 		resumed.setSession("session-a", [...harness.branch])
 		await resumed.fire("session_start", { type: "session_start", reason: "resume" })
 
@@ -1926,7 +1926,7 @@ describe("Ferment V2 extension", () => {
 				null,
 			),
 		])
-		const resumed = createHarness()
+		const resumed = createHarness({ cwd })
 		resumed.setSession("session-a", [...harness.branch])
 		await resumed.fire("session_start", { type: "session_start", reason: "resume" })
 
@@ -2110,7 +2110,7 @@ describe("Ferment V2 extension", () => {
 		expect(harness.currentFermentV2()).toMatchObject({ status: "paused", lastEvaluation: { verdict: "met" } })
 		const capturedBranch = [...harness.branch]
 
-		const resumed = createHarness()
+		const resumed = createHarness({ cwd })
 		resumed.setSession("session-a", capturedBranch)
 		await resumed.fire("session_start", { type: "session_start", reason: "resume" })
 
@@ -2699,7 +2699,7 @@ describe("Ferment V2 extension", () => {
 		await harness.command("ship it")
 		const capturedBranch = [...harness.branch]
 
-		const resumed = createHarness({ hasUI: false })
+		const resumed = createHarness({ hasUI: false, cwd })
 		resumed.setSession("session-a", capturedBranch)
 		await resumed.fire("session_start", { type: "session_start", reason: "resume" })
 
@@ -2711,7 +2711,7 @@ describe("Ferment V2 extension", () => {
 		await harness.command("ship it")
 		const capturedBranch = [...harness.branch]
 
-		const resumed = createHarness()
+		const resumed = createHarness({ cwd })
 		resumed.setSession("session-a", capturedBranch)
 		await resumed.fire("session_start", { type: "session_start", reason: "resume" })
 		expect(resumed.sendMessage).toHaveBeenCalledTimes(1)
@@ -2728,7 +2728,7 @@ describe("Ferment V2 extension", () => {
 		expect(harness.currentFermentV2()?.status).toBe("paused")
 		const capturedBranch = [...harness.branch]
 
-		const resumed = createHarness()
+		const resumed = createHarness({ cwd })
 		resumed.setSession("session-a", capturedBranch)
 		await resumed.fire("session_start", { type: "session_start", reason: "resume" })
 
@@ -2740,7 +2740,7 @@ describe("Ferment V2 extension", () => {
 		await harness.command("ship it")
 		const capturedBranch = [...harness.branch]
 
-		const resumed = createHarness()
+		const resumed = createHarness({ cwd })
 		resumed.setSession("session-a", capturedBranch)
 		resumed.setPending(true)
 		await resumed.fire("session_start", { type: "session_start", reason: "resume" })
@@ -2753,7 +2753,7 @@ describe("Ferment V2 extension", () => {
 		await harness.command("ship it")
 		const capturedBranch = [...harness.branch]
 
-		const resumed = createHarness()
+		const resumed = createHarness({ cwd })
 		resumed.setSession("session-a", capturedBranch)
 		resumed.setIdle(false)
 		await resumed.fire("session_start", { type: "session_start", reason: "resume" })
@@ -2766,7 +2766,7 @@ describe("Ferment V2 extension", () => {
 		await harness.command("ship it")
 		const capturedBranch = [...harness.branch]
 
-		const resumed = createHarness()
+		const resumed = createHarness({ cwd })
 		resumed.setSession("session-a", capturedBranch)
 
 		vi.useFakeTimers()
@@ -3410,7 +3410,7 @@ describe("Ferment V2 extension", () => {
 	})
 
 	it("does not require an invisible Todo list for evidenced headless completion", async () => {
-		const headless = createHarness({ hasUI: false })
+		const headless = createHarness({ hasUI: false, cwd })
 		const command = headless.command("ship it")
 		await vi.waitFor(() => expect(headless.sendMessage).toHaveBeenCalledOnce())
 		await headless.fire("turn_start", { type: "turn_start", turnIndex: 1, timestamp: Date.now() })
@@ -3423,7 +3423,7 @@ describe("Ferment V2 extension", () => {
 
 	it.each(["continue", "met"] as const)("queues resumed headless %s before agent_end returns", async (verdict) => {
 		await harness.command("ship it")
-		const headless = createHarness({ hasUI: false })
+		const headless = createHarness({ hasUI: false, cwd })
 		headless.setSession("session-a", [...harness.branch])
 		await headless.fire("session_start", { type: "session_start", reason: "resume" })
 		headless.setIdle(false)
@@ -3616,7 +3616,7 @@ describe("Ferment V2 extension", () => {
 	})
 
 	it("blocks a headless edit until the Ferment V2 reaches a terminal state", async () => {
-		const headless = createHarness({ hasUI: false })
+		const headless = createHarness({ hasUI: false, cwd })
 		const create = headless.command("ship it")
 		await vi.waitFor(() => expect(headless.sendMessage).toHaveBeenCalledOnce())
 
@@ -4113,7 +4113,7 @@ describe("Ferment V2 extension", () => {
 		expect(harness.currentFermentV2()).toMatchObject({ status: "active", unchangedContinuationTurns: 2 })
 
 		const capturedBranch = [...harness.branch]
-		const resumed = createHarness()
+		const resumed = createHarness({ cwd })
 		resumed.setSession("session-a", capturedBranch)
 		await resumed.fire("session_start", { type: "session_start", reason: "resume" })
 		resumed.sendMessage.mockClear()
@@ -4415,7 +4415,7 @@ describe("Ferment V2 extension", () => {
 	})
 
 	it("resolves a headless waiter when an agent-error continuation cannot be queued", async () => {
-		const headless = createHarness({ hasUI: false })
+		const headless = createHarness({ hasUI: false, cwd })
 		let resolved = false
 		const command = headless.command("keep going").then(() => {
 			resolved = true
@@ -4451,7 +4451,7 @@ describe("Ferment V2 extension", () => {
 		expect(evaluateFermentV2Mock).not.toHaveBeenCalled()
 
 		const capturedBranch = [...harness.branch]
-		const resumed = createHarness()
+		const resumed = createHarness({ cwd })
 		resumed.setSession("session-a", capturedBranch)
 		await resumed.fire("session_start", { type: "session_start", reason: "resume" })
 		resumed.sendMessage.mockClear()
@@ -4513,7 +4513,7 @@ describe("Ferment V2 extension", () => {
 		expect(harness.currentFermentV2()?.consecutiveErrorTurns).toBeUndefined()
 
 		const capturedBranch = [...harness.branch]
-		const resumed = createHarness()
+		const resumed = createHarness({ cwd })
 		resumed.setSession("session-a", capturedBranch)
 		await resumed.fire("session_start", { type: "session_start", reason: "resume" })
 		resumed.sendMessage.mockClear()
@@ -4557,7 +4557,7 @@ describe("Ferment V2 extension", () => {
 	})
 
 	it("keeps a budget-limited headless command pending until the agent settles", async () => {
-		const headless = createHarness({ hasUI: false })
+		const headless = createHarness({ hasUI: false, cwd })
 		let resolved = false
 		const command = headless.command("--tokens 100 keep going").then(() => {
 			resolved = true
@@ -4611,7 +4611,7 @@ describe("Ferment V2 extension", () => {
 		expect(harness.currentFermentV2()).toMatchObject({ status: "paused", tokenBudget: 100, tokensUsed: 100 })
 
 		const capturedBranch = [...harness.branch]
-		const headless = createHarness({ hasUI: false })
+		const headless = createHarness({ hasUI: false, cwd })
 		headless.setSession("session-a", capturedBranch)
 		await headless.fire("session_start", { type: "session_start", reason: "resume" })
 		expect(headless.sendMessage).not.toHaveBeenCalled()
@@ -4925,7 +4925,7 @@ describe("Ferment V2 extension", () => {
 			await harness.command("ship it")
 			const capturedBranch = [...harness.branch]
 
-			const resumed = createHarness()
+			const resumed = createHarness({ cwd })
 			resumed.setSession("session-a", capturedBranch)
 			resumed.setPendingMessagesError(new Error("This extension ctx is stale: session torn down"))
 
@@ -5014,7 +5014,7 @@ describe("Ferment V2 extension", () => {
 			const capturedBranch = [...harness.branch]
 
 			fermentV2SettingsMock.mockReturnValue({ ...DEFAULT_FERMENT_V2_SETTINGS, autoResume: false })
-			const resumed = createHarness()
+			const resumed = createHarness({ cwd })
 			resumed.setSession("session-a", capturedBranch)
 			await resumed.fire("session_start", { type: "session_start", reason: "resume" })
 
@@ -5042,7 +5042,7 @@ async function gitForTests(cwd: string, args: readonly string[]): Promise<string
 	return stdout
 }
 
-function createHarness(options: { hasUI?: boolean; cwd?: string } = {}) {
+function createHarness(options: { hasUI?: boolean; cwd: string }) {
 	const handlers = new Map<string, ExtensionHandler[]>()
 	const commands = new Map<string, CommandConfig>()
 	const tools = new Map<string, ToolConfig>()
@@ -5084,7 +5084,7 @@ function createHarness(options: { hasUI?: boolean; cwd?: string } = {}) {
 		getActiveTools: vi.fn(() => activeTools),
 	} as unknown as ExtensionAPI
 	const ctx = {
-		cwd: options.cwd ?? process.cwd(),
+		cwd: options.cwd,
 		hasUI: options.hasUI ?? true,
 		mode: "tui",
 		ui,
