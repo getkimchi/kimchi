@@ -41,7 +41,7 @@
 import { randomUUID } from "node:crypto"
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
-import { MEMORY_SAVED_STATUS_KEY, MEMORY_STATUS_KEY } from "../../components/status-line.js"
+import { MEMORY_SAVED_STATUS_KEY, MEMORY_STATUS_KEY } from "../../components/memory-status.js"
 import { loadConfig } from "../../config.js"
 import { submitTimingMark } from "../submit-timing.js"
 import {

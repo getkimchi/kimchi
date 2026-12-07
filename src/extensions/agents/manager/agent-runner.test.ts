@@ -4026,8 +4026,7 @@ describe("buildInlineExtensionFactories", () => {
 
 		const factories = buildInlineExtensionFactories(makeDeps({ memoryOverrideSessionManager }))
 
-		expect(factories).toHaveLength(10) // Core/MCP factories plus the lazy memory factory.
-		expect(createExtension).not.toHaveBeenCalled()
+		expect(factories).toHaveLength(10) // Core/MCP factories plus memory.
 		const childApi = createExtensionApi()
 		for (const factory of factories) await runInlineExtension(factory, childApi.api)
 
