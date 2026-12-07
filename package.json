@@ -95,7 +95,7 @@
 		"micromatch": "^4.0.8",
 		"natural": "link:shims/natural",
 		"open": "^10.2.0",
-		"pi-mcp-adapter": "git+https://github.com/josemonteiro/pi-mcp-adapter.git#15ac40c5bc93c55bee4b674aec002fb02ca7c09a",
+		"pi-mcp-adapter": "5.3.2",
 		"pptxgenjs": "4.0.1",
 		"proper-lockfile": "^4.1.2",
 		"quickjs-wasi": "3.6.2",
