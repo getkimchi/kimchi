@@ -209,6 +209,31 @@ describe.skipIf(!hasChromium)("integration: Chromium HTTPS downgrade guard", () 
 		await expectNoSinkContact()
 	}, 20_000)
 
+	it("blocks a script navigation after a top-level blob document with zero sink contact", async () => {
+		secureHandler = (_request, response) => {
+			response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+			const blobDocument = `<!DOCTYPE html><html><body>blob<script>
+				setTimeout(() => { location.href = ${JSON.stringify(`${sinkBaseURL}/blob-script`)}; }, 50);
+			</script></body></html>`
+			const serializedBlobDocument = JSON.stringify(blobDocument).replaceAll("<", "\\u003c")
+			response.end(`<!DOCTYPE html><html><body><script>
+				window.addEventListener("load", () => {
+					const blob = new Blob([${serializedBlobDocument}], { type: "text/html" });
+					location.href = URL.createObjectURL(blob);
+				});
+			</script></body></html>`)
+		}
+
+		const error = await fetchPage(`${secureBaseURL}/blob`, options()).catch((caught: unknown) => caught)
+
+		expect(error).toBeInstanceOf(FetchError)
+		if (!(error instanceof FetchError)) throw error
+		expect(error.category).toBe("http")
+		expect(error.message).toContain("Blocked HTTPS to HTTP navigation")
+		expect(error.message).toContain(`${sinkBaseURL}/blob-script`)
+		await expectNoSinkContact()
+	}, 20_000)
+
 	it("blocks an HTTPS subresource redirect to HTTP without failing the page or contacting the sink", async () => {
 		secureHandler = (request, response) => {
 			if (request.url === "/image") {

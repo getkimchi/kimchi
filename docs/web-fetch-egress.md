@@ -223,14 +223,15 @@ navigation or subresource before Chromium hands the target to the local
 proxy. This covers redirect chains, later script navigations and frames in
 the same page target. A rejected subresource does not fail the whole page.
 Explicit initial http navigation and https-to-https navigation remain
-allowed.
+allowed. If an initial HTTP page upgrades to HTTPS, a later script navigation
+back to HTTP is still blocked by that HTTPS provenance.
 
-Separate out-of-process iframe (`OOPIF`) and popup targets are a residual
-limitation: the page-session scheme guard does not attach to their internal
-requests. Their traffic still passes through the authenticated egress proxy
-and its destination-address policy, but full redirect-scheme provenance is
-not claimed for those separate targets. Closing a paused target is not a
-pre-network barrier and is not treated as a fix.
+Separate out-of-process iframe (`OOPIF`), popup and dedicated worker targets
+are a residual limitation: the page-session scheme guard does not attach to
+their internal requests. Their traffic still passes through the authenticated
+egress proxy and its destination-address policy, but full redirect-scheme
+provenance is not claimed for those separate targets. Closing a paused target
+is not a pre-network barrier and is not treated as a fix.
 
 Unit tests pin the launch and context options. If you remove one, a test
 fails.

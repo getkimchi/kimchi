@@ -127,7 +127,8 @@ export async function installHTTPSDowngradeGuard(
 	}
 
 	const rememberFrame = (frame: { id: string; url: string; parentId?: string }): void => {
-		frames.set(frame.id, { http: httpSource(frame.url), parentId: frame.parentId })
+		const previous = frames.get(frame.id)
+		frames.set(frame.id, { http: httpSource(frame.url) ?? previous?.http, parentId: frame.parentId })
 	}
 	const onFrameAttached = (event: { frameId: string; parentFrameId: string }): void => {
 		// Attachment carries IDs only. Until the child commits its own HTTP URL,

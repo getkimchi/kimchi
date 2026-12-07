@@ -202,6 +202,31 @@ describe("HTTPS downgrade guard frame sources", () => {
 		expect(guard.mainNavigationDowngrade()).toMatchObject({ fromURL: "https://public.example/rendered" })
 	})
 
+	it.each([
+		"about:blank",
+		"blob:https://public.example/document",
+		"data:text/html,opaque",
+	])("preserves HTTPS provenance across a non-HTTP frame commit (%s)", async (nonHTTPURL) => {
+		const { mock, guard } = await installedGuard()
+		mock.emit("Page.frameNavigated", { frame: { id: MAIN_FRAME, url: "https://public.example/rendered" } })
+		mock.emit("Page.frameNavigated", { frame: { id: MAIN_FRAME, url: nonHTTPURL } })
+
+		mock.emit(
+			"Fetch.requestPaused",
+			mock.paused({ requestId: "after-non-http", request: { url: "http://public.example/sink" } }),
+		)
+
+		expect(mock.commands("Fetch.failRequest")).toEqual([
+			["Fetch.failRequest", { requestId: "after-non-http", errorReason: "BlockedByClient" }],
+		])
+		expect(mock.commands("Fetch.continueRequest")).toEqual([])
+		expect(guard.mainNavigationDowngrade()).toEqual({
+			fromURL: "https://public.example/rendered",
+			toURL: "http://public.example/sink",
+			unverifiedPredecessor: undefined,
+		})
+	})
+
 	it("rejects an HTTPS redirect response before an HTTP subresource target request exists", async () => {
 		const { mock, guard } = await installedGuard()
 
