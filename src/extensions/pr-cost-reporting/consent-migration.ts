@@ -7,6 +7,7 @@ import {
 	adoptPrReportingConsent,
 	configErrorMessage,
 	initializePrReportingConsent,
+	inspectPrReportingConsent,
 	type PrReportingConsent,
 	type PrReportingSync,
 	readPrReportingPreferences,
@@ -40,6 +41,24 @@ function applyConfigDecision(
 	return legacy.legacyVersion > (sync.legacyVersion ?? -1)
 		? { action: "conflict", choice: config }
 		: { action: "apply-config", choice: config }
+}
+
+/**
+ * A legacy value that changed under an unchanged config choice is another build's explicit choice,
+ * unless it became "off". Routine queue writes store this build's own fail-closed answer as an
+ * explicit "off" (while a mirror write is pending, the config is unreadable or the two sides
+ * disagree), and nothing in state.json tells that from an older build's opt-out. Adopting it
+ * would silently replace the user's choice, so it pauses with a conflict instead; either way no
+ * upload happens until the user chooses again.
+ */
+function changedLegacyDecision(
+	config: PrReportingConsent,
+	sync: PrReportingSync,
+	legacy: ReportingConsentSnapshot,
+): ConsentDecision {
+	return legacy.choice === "off"
+		? { action: "conflict", choice: config }
+		: { action: "adopt-legacy", choice: legacy.choice, expectedConfig: sync.config }
 }
 
 /** Classify which side changed without inferring a winner from ambiguous provenance. */
@@ -84,9 +103,7 @@ export function decidePrReportingSync(input: {
 			// recorded value is ambiguous: it may hide an interleaved consent round-trip. Fail closed.
 			return applyConfigDecision(config, sync, legacy)
 		}
-		if (legacy.legacyVersion > sync.legacyVersion) {
-			return { action: "adopt-legacy", choice: legacy.choice, expectedConfig: sync.config }
-		}
+		if (legacy.legacyVersion > sync.legacyVersion) return changedLegacyDecision(config, sync, legacy)
 		return { action: "conflict", choice: config }
 	}
 	if (config === legacy.choice) return { action: "synchronize", choice: config }
@@ -94,9 +111,31 @@ export function decidePrReportingSync(input: {
 		return applyConfigDecision(config, sync, legacy)
 	}
 	if (config === sync.config && legacy.choice !== sync.legacy && legacy.legacyVersion > (sync.legacyVersion ?? -1)) {
-		return { action: "adopt-legacy", choice: legacy.choice, expectedConfig: sync.config }
+		return changedLegacyDecision(config, sync, legacy)
 	}
 	return { action: "conflict", choice: config }
+}
+
+/**
+ * Record a conflict and, once it is durably recorded, pause the legacy mirror as well. Older builds
+ * and the bundled plugins decide from state.json alone, so a mirror that still says "on" would keep
+ * them uploading while this build reports the choice as paused. Both inputs stay in the record. A
+ * conflict that could not be written (an unreadable config) blocks this process only and leaves the
+ * mirror as last synchronized.
+ */
+async function recordPrReportingConflict(
+	agentDir: string,
+	choice: PrReportingConsent,
+	legacy: ReportingConsentSnapshot,
+	configPath: string | undefined,
+): Promise<void> {
+	writePrReportingConflict(choice, legacy, configPath)
+	if (legacy.choice === "off" || readPrReportingPreferences(configPath).sync?.state !== "conflict") return
+	try {
+		await setReportingConsent(agentDir, "off")
+	} catch (error) {
+		console.error(`kimchi: could not pause the legacy reporting mirror: ${configErrorMessage(error)}`)
+	}
 }
 
 /** Apply a choice, treating an identical choice that landed meanwhile as fulfilled. */
@@ -117,7 +156,7 @@ async function applyPrReportingChoice(
 	const current = await readReportingConsentSnapshot(agentDir)
 	if (current.choice !== choice) {
 		// A concurrent change is not a synchronized root for this command.
-		writePrReportingConflict(choice, current, configPath)
+		await recordPrReportingConflict(agentDir, choice, current, configPath)
 		throw new Error("legacy reporting choice changed while applying consent")
 	}
 	writePrReportingSynchronized(choice, current, configPath)
@@ -140,7 +179,7 @@ export async function reconcilePrReportingConsent(
 			})
 			if (decision.action === "stale") {
 				if (attempt === 0) continue
-				writePrReportingConflict(decision.choice, legacy, configPath)
+				await recordPrReportingConflict(agentDir, decision.choice, legacy, configPath)
 				return "conflict"
 			}
 			switch (decision.action) {
@@ -162,7 +201,7 @@ export async function reconcilePrReportingConsent(
 				case "blocked":
 					return "blocked"
 				case "conflict":
-					writePrReportingConflict(decision.choice, legacy, configPath)
+					await recordPrReportingConflict(agentDir, decision.choice, legacy, configPath)
 					return "conflict"
 			}
 		}
@@ -172,6 +211,21 @@ export async function reconcilePrReportingConsent(
 		console.error(`kimchi: could not reconcile PR reporting consent: ${configErrorMessage(error)}`)
 		return "error"
 	}
+}
+
+/**
+ * Between starts, retry what a start would settle: a mirror write that did not land, or a choice
+ * another build made meanwhile. The other holds need the user or a readable config, and
+ * reconciling them here would only record a conflict over a state that may repair itself.
+ * Returns undefined when there was nothing to retry.
+ */
+export async function settlePrReportingConsent(
+	agentDir: string,
+	configPath?: string,
+): Promise<ConsentMigrationOutcome | undefined> {
+	const hold = inspectPrReportingConsent(configPath, agentDir).hold
+	if (hold !== "pending" && hold !== "mismatch") return undefined
+	return reconcilePrReportingConsent(agentDir, configPath)
 }
 
 /** An explicit on/off command records its pending intent before applying the mirror. */

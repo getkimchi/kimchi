@@ -1499,21 +1499,45 @@ function readLegacyReportingConsent(agentDir: string): PrReportingConsent | unde
 	}
 }
 
-/** Stored persisted conflicts and failed conflict writes both fail closed. */
-export function readPrReportingConsent(configPath?: string, agentDir?: string): PrReportingConsent | undefined {
+/**
+ * Why the live read answers "off" for a choice it cannot vouch for:
+ * - `unreadable`: config.json, its consent keys or the legacy state cannot be read or are invalid;
+ * - `conflict`: a recorded or unpersisted conflict waits for an explicit choice;
+ * - `pending`: an explicit choice has not reached the legacy mirror yet;
+ * - `mismatch`: the mirror and the synchronization record disagree, as after another build's choice.
+ */
+export type PrReportingConsentHold = "unreadable" | "conflict" | "pending" | "mismatch"
+
+/**
+ * The live upload-consent answer and, when it fails closed, the reason and the stored choice it
+ * stands in for. A held answer is this process's caution, not the user's choice: nothing may
+ * store it as one.
+ */
+export function inspectPrReportingConsent(
+	configPath?: string,
+	agentDir?: string,
+): { consent: PrReportingConsent | undefined; hold?: PrReportingConsentHold; stored?: PrReportingConsent } {
 	const path = configPath ?? KIMCHI_CONFIG_PATH
 	const preferences = readPrReportingPreferences(path)
-	if (preferences.invalidSync || preferences.sync?.state === "conflict") return "off"
-	if (hasActiveConflictFallback(path, preferences)) return "off"
+	const held = (hold: PrReportingConsentHold) => ({ consent: "off" as const, hold, stored: preferences.consent })
+	if (preferences.invalidSync) return held("unreadable")
+	if (preferences.sync?.state === "conflict") return held("conflict")
+	if (hasActiveConflictFallback(path, preferences)) return held("conflict")
 	if (agentDir) {
 		const legacy = readLegacyReportingConsent(agentDir)
 		const sync = preferences.sync
-		if (legacy === undefined || sync?.state === "pending") return "off"
-		if (preferences.consent && preferences.consent !== legacy) return "off"
+		if (legacy === undefined) return held("unreadable")
+		if (sync?.state === "pending") return held("pending")
+		if (preferences.consent && preferences.consent !== legacy) return held("mismatch")
 		if (sync && (sync.state !== "synchronized" || sync.config !== preferences.consent || sync.legacy !== legacy))
-			return "off"
+			return held("mismatch")
 	}
-	return preferences.consent
+	return { consent: preferences.consent, stored: preferences.consent }
+}
+
+/** Stored persisted conflicts and failed conflict writes both fail closed. */
+export function readPrReportingConsent(configPath?: string, agentDir?: string): PrReportingConsent | undefined {
+	return inspectPrReportingConsent(configPath, agentDir).consent
 }
 
 /** Whether stored inputs or an unpersisted conflict require an explicit choice. */

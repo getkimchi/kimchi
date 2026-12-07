@@ -302,6 +302,18 @@ describe("PR reporting consent row", () => {
 		).toContain("PR reporting   Disabled (from config)")
 	})
 
+	it("shows a saved choice that is not settled yet as paused", () => {
+		const paused = (hold: "pending" | "mismatch") =>
+			statusText(state([], { enabled: false }), undefined, now, [], {
+				value: "off",
+				telemetryEnabled: true,
+				paused: { stored: "on", hold },
+			}).text
+		expect(paused("pending")).toContain('PR reporting   Paused (saved choice "on" not applied yet)')
+		expect(paused("mismatch")).toContain("PR reporting   Paused (choice changed outside this")
+		for (const hold of ["pending", "mismatch"] as const) expect(paused(hold)).not.toContain("from config")
+	})
+
 	it("resolves a follow-telemetry choice to the effective telemetry state", () => {
 		expect(
 			statusText(state([]), undefined, now, [], { value: "follow-telemetry", telemetryEnabled: true }).text,

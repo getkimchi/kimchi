@@ -103,15 +103,15 @@ describe("revisioned consent decisions", () => {
 	})
 
 	it("re-reads a stale snapshot and preserves the newer synchronized mirror", async () => {
-		await setReportingEnabled(agentDir, true)
-		initializePrReportingConsent("on", configPath, await readReportingConsentSnapshot(agentDir))
 		await setReportingEnabled(agentDir, false)
+		initializePrReportingConsent("off", configPath, await readReportingConsentSnapshot(agentDir))
+		await setReportingEnabled(agentDir, true)
 		const reader = vi.spyOn(bridge, "readReportingConsentSnapshot").mockResolvedValueOnce({
-			choice: "on",
+			choice: "off",
 			legacyVersion: 0,
 		})
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("synchronized")
-		expect(readPrReportingConsent(configPath)).toBe("off")
+		expect(readPrReportingConsent(configPath)).toBe("on")
 		expect(reader).toHaveBeenCalledTimes(2)
 	})
 
@@ -173,6 +173,33 @@ describe("revisioned consent decisions", () => {
 		}
 		expect(decidePrReportingSync({ ...input, legacy: { choice: "off", legacyVersion: 2 } }).action).toBe("apply-config")
 		expect(decidePrReportingSync({ ...input, legacy: { choice: "off", legacyVersion: 5 } }).action).toBe("conflict")
+	})
+
+	it("adopts a changed legacy choice only when this build's own queue writes could not have made it", () => {
+		const changed = (state: "synchronized" | "pending", config: PrReportingConsent, legacy: PrReportingConsent) =>
+			decidePrReportingSync({
+				config,
+				sync: sync(state, config, "follow-telemetry", 2),
+				legacy: { choice: legacy, legacyVersion: 3 },
+				invalidSync: false,
+			})
+		// A routine queue write stores a fail-closed answer as an explicit off, never as an opt-in.
+		expect(changed("synchronized", "off", "on")).toEqual({
+			action: "adopt-legacy",
+			choice: "on",
+			expectedConfig: "off",
+		})
+		expect(changed("pending", "off", "on")).toEqual({ action: "adopt-legacy", choice: "on", expectedConfig: "off" })
+		expect(changed("synchronized", "on", "off")).toEqual({ action: "conflict", choice: "on" })
+		expect(changed("pending", "on", "off")).toEqual({ action: "conflict", choice: "on" })
+		expect(
+			decidePrReportingSync({
+				config: "follow-telemetry",
+				sync: sync("synchronized", "follow-telemetry", "follow-telemetry", 2),
+				legacy: { choice: "off", legacyVersion: 3 },
+				invalidSync: false,
+			}),
+		).toEqual({ action: "conflict", choice: "follow-telemetry" })
 	})
 
 	it("does not apply an older pending intent after both sides changed differently", () => {
@@ -251,17 +278,37 @@ describe("real queue and config reconciliation", () => {
 		expect(readPrReportingConsent(configPath, agentDir)).toBe("on")
 	})
 
-	it("reconciles a legacy opt-out after upgrading to K1 without dropping the input", async () => {
+	it("pauses on a legacy opt-out made after upgrading to K1 without dropping either input", async () => {
 		await setReportingEnabled(agentDir, true)
 		const original = await readReportingConsentSnapshot(agentDir)
 		initializePrReportingConsent("on", configPath, original)
+		// An older build's opt-out and this build's own fail-closed queue write leave the same state.json.
 		await setReportingEnabled(agentDir, false)
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("conflict")
+		expect(readPrReportingConsent(configPath, agentDir)).toBe("off")
+		expect(JSON.parse(readFileSync(configPath, "utf8")).prReporting).toBe("on")
+		expect(readPrReportingPreferences(configPath).sync).toMatchObject({
+			state: "conflict",
+			config: "on",
+			legacy: "off",
+			legacyVersion: original.legacyVersion + 1,
+		})
+		const before = readFileSync(configPath, "utf8")
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("blocked")
+		expect(readFileSync(configPath, "utf8")).toBe(before)
+	})
+
+	it("adopts a legacy opt-in made after upgrading to K1", async () => {
+		await setReportingEnabled(agentDir, false)
+		const original = await readReportingConsentSnapshot(agentDir)
+		initializePrReportingConsent("off", configPath, original)
+		await setReportingEnabled(agentDir, true)
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("synchronized")
-		expect(readPrReportingConsent(configPath)).toBe("off")
+		expect(readPrReportingConsent(configPath, agentDir)).toBe("on")
 		expect(readPrReportingPreferences(configPath).sync).toMatchObject({
 			state: "synchronized",
-			config: "off",
-			legacy: "off",
+			config: "on",
+			legacy: "on",
 			legacyVersion: original.legacyVersion + 1,
 		})
 		const before = readFileSync(configPath, "utf8")
@@ -295,6 +342,44 @@ describe("real queue and config reconciliation", () => {
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("synchronized")
 		expect(readPrReportingPreferences(configPath).sync?.state).toBe("synchronized")
 		expect(readPrReportingConsent(configPath)).toBe("on")
+	})
+
+	// Older builds and the bundled Claude Code and Codex plugins decide from state.json alone.
+	const rawLegacy = () => JSON.parse(readFileSync(join(agentDir, "pr-cost-reporting", "state.json"), "utf8"))
+
+	it("pauses the legacy mirror when it records a conflict, keeping the inputs in the record", async () => {
+		await setReportingEnabled(agentDir, true)
+		writeFileSync(configPath, '{"prReporting":"off"}\n')
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("conflict")
+		expect(rawLegacy()).toMatchObject({ enabled: false })
+		expect(rawLegacy().followsTelemetry).toBeUndefined()
+		expect(readPrReportingPreferences(configPath).sync).toMatchObject({
+			state: "conflict",
+			config: "off",
+			legacy: "on",
+		})
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("blocked")
+		await expect(choosePrReportingConsent(agentDir, "on", configPath)).resolves.toBe("synchronized")
+		expect(rawLegacy()).toMatchObject({ enabled: true })
+	})
+
+	it("creates a paused mirror when an opt-out has lost its state.json", async () => {
+		await expect(choosePrReportingConsent(agentDir, "off", configPath)).resolves.toBe("synchronized")
+		rmSync(join(agentDir, "pr-cost-reporting"), { recursive: true, force: true })
+		// A missing state.json reads as "follow telemetry" to everything that does not read config.json.
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("conflict")
+		expect(rawLegacy()).toMatchObject({ enabled: false })
+		expect(rawLegacy().followsTelemetry).toBeUndefined()
+	})
+
+	it("leaves the legacy mirror alone when the conflict could not be recorded", async () => {
+		await setReportingEnabled(agentDir, true)
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		writeFileSync(configPath, '{"prReporting":')
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("conflict")
+		expect(error).toHaveBeenCalled()
+		// An unreadable config is not a choice: the last synchronized mirror stands until it is repaired.
+		expect(rawLegacy()).toMatchObject({ enabled: true })
 	})
 
 	it("preserves raw on/off inputs during an unversioned conflict and remains blocked on restart", async () => {

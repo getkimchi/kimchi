@@ -10,6 +10,7 @@ import {
 	type ReportingConsentSnapshot,
 	type ReportingState,
 	readReportingState,
+	runReconciliationPass,
 	setReportingEnabled,
 } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -22,7 +23,7 @@ import {
 import { INFRA_BREAKER_THRESHOLD_ENV } from "../../upstream-retry-patch.js"
 import { createCommandContext, createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
-import { installKimchiHostPorts } from "../work-attribution/host-ports.js"
+import { installKimchiHostPorts, kimchiHostPorts } from "../work-attribution/host-ports.js"
 import * as supervisor from "../work-attribution/reconcile-supervisor.js"
 import { WORK_CHANGED_EVENT, WORK_STATE_REQUEST_EVENT, type WorkStateRequest } from "../work-attribution.js"
 import { CI_VARIABLES } from "./automation.js"
@@ -560,5 +561,143 @@ describe("config-owned PR reporting consent", () => {
 			error.mockRestore()
 			await api.getHandler("session_shutdown")({}, ctx)
 		}
+	})
+})
+
+describe("a reporting pass between the steps of a consent change", () => {
+	const configPath = () => join(homedir(), ".config", "kimchi", "config.json")
+	const rawLegacy = () => JSON.parse(readFileSync(join(directory, "pr-cost-reporting", "state.json"), "utf8"))
+
+	/** A real pass with only the reporting channel, holding its lease throughout. */
+	async function reportingPass(cwd: string | undefined): Promise<void> {
+		await runReconciliationPass({ reporting: cwd === undefined ? undefined : { cwd } }, kimchiHostPorts(), {
+			signal: new AbortController().signal,
+			assertLease: () => {},
+		})
+	}
+
+	/** One pass the way the supervisor builds it: reporting runs only when the session's getter yields a cwd. */
+	async function supervisedPass(): Promise<void> {
+		await reportingPass(vi.mocked(supervisor.subscribeReportingReconciliation).mock.calls.at(-1)?.[0]())
+	}
+
+	async function launch() {
+		const ctx = createContext()
+		const api = trackedApi(() => ctx)
+		reportingExtension(api.api)
+		await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
+		return {
+			ctx,
+			command: async (argument: string) => {
+				const commandCtx = createCommandContext()
+				await api.getRegisteredCommand("pr-reporting").handler(argument, commandCtx)
+				return commandCtx
+			},
+			/** The turn's background work is awaited by shutdown, not by the handler. */
+			turn: () => api.getHandler("agent_end")({}, ctx),
+			quit: () => api.getHandler("session_shutdown")({}, ctx),
+		}
+	}
+
+	it("keeps an on choice whose mirror write failed, through the passes that follow", async () => {
+		const session = await launch()
+		vi.mocked(barrelSetReportingConsent).mockRejectedValueOnce(new Error("queue locked"))
+		await session.command("on")
+		expect(readPrReportingPreferences().sync).toMatchObject({ state: "pending", config: "on" })
+		await supervisedPass()
+		await session.turn()
+		await session.quit()
+		await supervisedPass()
+
+		const next = await launch()
+		expect(readPrReportingPreferences()).toMatchObject({
+			consent: "on",
+			sync: { state: "synchronized", config: "on", legacy: "on" },
+		})
+		expect(readPrReportingConsent(undefined, directory)).toBe("on")
+		expect(next.ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("conflict"), "warning")
+		await next.quit()
+	})
+
+	it("adopts an opt-in another build made during the session instead of overwriting it", async () => {
+		await setReportingEnabled(directory, false)
+		const session = await launch()
+		expect(readPrReportingPreferences()).toMatchObject({ consent: "off", sync: { state: "synchronized" } })
+		// An older build writes only state.json.
+		await setReportingEnabled(directory, true)
+		await supervisedPass()
+		expect(rawLegacy().enabled).toBe(true)
+		await session.turn()
+		await session.quit()
+
+		const next = await launch()
+		expect(readPrReportingPreferences()).toMatchObject({
+			consent: "on",
+			sync: { state: "synchronized", config: "on", legacy: "on" },
+		})
+		await next.quit()
+	})
+
+	it("keeps the stored choice when config.json is unreadable while a pass runs", async () => {
+		const session = await launch()
+		await session.command("on")
+		const stored = readFileSync(configPath(), "utf8")
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		writeFileSync(configPath(), '{"prReporting":')
+		await supervisedPass()
+		await session.turn()
+		await session.quit()
+		writeFileSync(configPath(), stored)
+		error.mockRestore()
+
+		const next = await launch()
+		expect(readFileSync(configPath(), "utf8")).toBe(stored)
+		expect(readPrReportingConsent(undefined, directory)).toBe("on")
+		expect(rawLegacy().enabled).toBe(true)
+		expect(next.ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("conflict"), "warning")
+		await next.quit()
+	})
+
+	it("reports a choice whose mirror write is pending as paused, not as enabled", async () => {
+		const session = await launch()
+		vi.mocked(barrelSetReportingConsent).mockRejectedValueOnce(new Error("queue locked"))
+		await session.command("on")
+		expect(readPrReportingConsent(undefined, directory)).toBe("off")
+		const status = await session.command("status")
+		expect(status.ui.notify).toHaveBeenCalledWith(expect.stringContaining("PR reporting   Paused"), "info")
+		expect(status.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("Enabled"), expect.anything())
+		await session.quit()
+	})
+
+	it("retries an opt-out whose mirror write failed at the end of the next turn", async () => {
+		await setReportingEnabled(directory, true)
+		const session = await launch()
+		vi.mocked(barrelSetReportingConsent).mockRejectedValueOnce(new Error("queue locked"))
+		await session.command("off")
+		// Until the retry, everything that reads only state.json still sees the opt-in.
+		expect(rawLegacy().enabled).toBe(true)
+		await session.turn()
+		await session.quit()
+		expect(rawLegacy().enabled).toBe(false)
+		expect(readPrReportingPreferences()).toMatchObject({
+			consent: "off",
+			sync: { state: "synchronized", config: "off", legacy: "off" },
+		})
+	})
+
+	it("pauses with the conflict warning when a pass already in flight stored the fail-closed off", async () => {
+		const session = await launch()
+		vi.mocked(barrelSetReportingConsent).mockRejectedValueOnce(new Error("queue locked"))
+		await session.command("on")
+		// A pass that built its input before the command no longer consults the session.
+		await reportingPass(session.ctx.cwd)
+		expect(rawLegacy()).toMatchObject({ enabled: false })
+		await session.quit()
+
+		const next = await launch()
+		expect(readPrReportingPreferences()).toMatchObject({ consent: "on", sync: { state: "conflict", config: "on" } })
+		expect(readPrReportingConsent(undefined, directory)).toBe("off")
+		expect(next.ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("consent choices conflict"), "warning")
+		await next.quit()
 	})
 })

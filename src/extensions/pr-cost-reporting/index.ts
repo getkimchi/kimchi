@@ -7,7 +7,7 @@ import {
 	takeLimitNotices,
 	takeReportingNotice,
 } from "@getkimchi/kimchi-bridge/reconcile"
-import { hasPrReportingConflict, readPrReportingConsent } from "../../config.js"
+import { hasPrReportingConflict, inspectPrReportingConsent } from "../../config.js"
 import { IS_ACP_MODE } from "../../modes/acp/state.js"
 import { isTelemetryEnabled } from "../../telemetry-policy.js"
 import {
@@ -20,6 +20,7 @@ import {
 	type ConsentMigrationOutcome,
 	choosePrReportingConsent,
 	reconcilePrReportingConsent,
+	settlePrReportingConsent,
 } from "./consent-migration.js"
 import { limitNoticeTexts, statusText } from "./status.js"
 
@@ -34,6 +35,17 @@ const CONFLICT_WARNING =
 
 async function migrateReportingConsent(): Promise<ConsentMigrationOutcome> {
 	return reconcilePrReportingConsent(getAgentDir())
+}
+
+/**
+ * True while the live consent read answers "off" only because it cannot vouch for the stored
+ * choice. The library writes the answer it is given into state.json on every queue write, and a
+ * later start would read that "off" as a choice made elsewhere, so the session leaves the
+ * reporting channel out of a pass while this holds. The answer is "off" then, so no upload is
+ * skipped that would have run.
+ */
+function consentHeld(): boolean {
+	return inspectPrReportingConsent(undefined, getAgentDir()).hold !== undefined
 }
 
 export default function prCostReportingExtension(pi: ExtensionAPI): void {
@@ -91,7 +103,8 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 		// Sessions that never upload (CI, print or JSON mode, benchmarks) skip the pass; the next interactive
 		// session builds the same reports from the same journals.
 		if (request.tracking && request.current && !skipReason) {
-			stop ??= subscribeReportingReconciliation(() => context?.cwd)
+			// Read at every pass: a held consent skips the reporting channel for that pass only.
+			stop ??= subscribeReportingReconciliation(() => (consentHeld() ? undefined : context?.cwd))
 		} else if (stop) {
 			draining = Promise.all([draining, stop()]).then(() => {})
 			stop = undefined
@@ -113,10 +126,15 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 		if (stop && !IS_ACP_MODE) await reportingEnabled()
 	})
 
-	pi.on("agent_end", () => {
+	pi.on("agent_end", (_event, ctx) => {
 		// Disk reads must not hold turn completion or the dialogs waiting for idle.
 		draining = draining.then(async () => {
-			if (started && stop && (await reportingEnabled())) requestWorkReconciliation()
+			if (!started) return
+			// A choice that could not be settled at start or by its command is retried here, before
+			// the pass this turn requests.
+			if ((await settlePrReportingConsent(getAgentDir())) === "conflict" && ctx.hasUI)
+				ctx.ui.notify(CONFLICT_WARNING, "warning")
+			if (stop && (await reportingEnabled())) requestWorkReconciliation()
 		})
 	})
 
@@ -161,7 +179,8 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 					}
 				} else {
 					await consentMigration
-					const consent = readPrReportingConsent()
+					// The same read the upload path makes, so the status cannot say enabled while uploads are held.
+					const { consent, hold, stored } = inspectPrReportingConsent(undefined, getAgentDir())
 					if (hasPrReportingConflict()) ctx.ui.notify(CONFLICT_WARNING, "warning")
 					const status = statusText(
 						await readReportingState(getAgentDir()),
@@ -170,7 +189,11 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 						readOutboxStatus(getAgentDir()),
 						// The config key wins once it exists; before that the legacy state.json
 						// value is the only recorded choice.
-						consent && { value: consent, telemetryEnabled: isTelemetryEnabled() },
+						consent && {
+							value: consent,
+							telemetryEnabled: isTelemetryEnabled(),
+							paused: stored && (hold === "pending" || hold === "mismatch") ? { stored, hold } : undefined,
+						},
 					)
 					ctx.ui.notify(status.text, status.warning ? "warning" : "info")
 				}

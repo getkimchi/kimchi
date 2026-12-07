@@ -71,6 +71,11 @@ const wrap = (text: string, first: string) =>
 export interface ReportingConsentView {
 	value: PrReportingConsent
 	telemetryEnabled: boolean
+	/**
+	 * Set while uploads wait for the saved choice to be settled: `pending` when its write to the
+	 * legacy state has not landed, `mismatch` when that state was changed outside this session.
+	 */
+	paused?: { stored: PrReportingConsent; hold: "pending" | "mismatch" }
 }
 
 /**
@@ -140,11 +145,15 @@ export function statusText(
 				"PR reporting",
 				!consent
 					? `${state.enabled ? "Enabled" : "Disabled"} (${state.followsTelemetry ? "SaaS default" : "explicit choice"})`
-					: consent.value === "on"
-						? "Enabled (from config)"
-						: consent.value === "off"
-							? "Disabled (from config)"
-							: `${consent.telemetryEnabled ? "Enabled" : "Disabled"} (from config, follows telemetry)`,
+					: consent.paused
+						? consent.paused.hold === "pending"
+							? `Paused (saved choice "${consent.paused.stored}" not applied yet)`
+							: "Paused (choice changed outside this session)"
+						: consent.value === "on"
+							? "Enabled (from config)"
+							: consent.value === "off"
+								? "Disabled (from config)"
+								: `${consent.telemetryEnabled ? "Enabled" : "Disabled"} (from config, follows telemetry)`,
 			),
 			...(skipReason ? row("This session", "No uploads; local attribution continues", `Reason: ${skipReason}`) : []),
 			...row(
