@@ -262,7 +262,7 @@ export const CLI_OPTIONS: Record<string, CliOptionDef> = {
 	// here for help text and so Kimchi's own parse consumes the value.
 	"tui-mode": {
 		type: "string",
-		description: "TUI mode for this session: fullscreen or regular (overrides the saved setting, not persisted)",
+		description: "TUI mode for this session: fullscreen or regular",
 		placeholder: "<mode>",
 	},
 	verbose: {
