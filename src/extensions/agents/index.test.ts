@@ -1205,8 +1205,19 @@ describe("user abort suppresses the remote completion dropdown", () => {
 })
 
 describe("remote run session resume (persisted across kimchi restarts)", () => {
+	// These cases model a main session even when the harness itself runs in a
+	// worker environment with an inherited parent session ID.
+	const inheritedParentSessionId = process.env[PARENT_SESSION_ID_ENV_KEY]
 	beforeEach(() => {
 		vi.clearAllMocks()
+		Reflect.deleteProperty(process.env, PARENT_SESSION_ID_ENV_KEY)
+	})
+	afterEach(() => {
+		if (inheritedParentSessionId === undefined) {
+			Reflect.deleteProperty(process.env, PARENT_SESSION_ID_ENV_KEY)
+		} else {
+			process.env[PARENT_SESSION_ID_ENV_KEY] = inheritedParentSessionId
+		}
 	})
 
 	/** Fire every session_start handler the extension registered. */
@@ -2026,6 +2037,7 @@ describe("Agent foreground path under mid-run session invalidation", () => {
 					id,
 					type,
 					status: "running",
+					currentAttemptId: 0,
 					...options,
 					promise: run.promise,
 					lifetimeUsage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },

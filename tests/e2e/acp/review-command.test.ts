@@ -168,7 +168,10 @@ describe("ACP review command", () => {
 			const state = JSON.parse(
 				readFileSync(join(fixture.workDir, ".kimchi", "review-output", "runs", run, "state", "panel.json"), "utf8"),
 			)
-			expect(state.scope.refs.resolvedBase).toBe("refs/remotes/origin/main")
+			// The scope retains symbolic origin/HEAD; display resolves main separately.
+			// Verify the actual remote revision, not only its presentation name.
+			expect(state.scope.refs.resolvedBase).toBe("refs/remotes/origin/HEAD")
+			expect(state.scope.pinned.baseSha).toBe(git(fixture.workDir, "rev-parse", "refs/remotes/origin/main"))
 			expect(state.scope.refs.head).toBe("feature")
 		},
 		STARTUP_TIMEOUT_MS + 60_000,
