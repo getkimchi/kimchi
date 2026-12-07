@@ -701,3 +701,108 @@ describe("a reporting pass between the steps of a consent change", () => {
 		await next.quit()
 	})
 })
+
+describe("a session given another agent directory", () => {
+	const configPath = () => join(homedir(), ".config", "kimchi", "config.json")
+	const defaultDir = () => join(homedir(), ".config", "kimchi", "harness")
+	const storedChoice = async (agentDir: string) => (await barrelReadReportingConsentSnapshot(agentDir)).choice
+
+	/** The way entry.ts leaves the environment: a derived directory carries its marker, a chosen one does not. */
+	function useAgentDir(agentDir: string, derived: boolean): void {
+		vi.stubEnv("PI_CODING_AGENT_DIR", agentDir)
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", agentDir)
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR_DERIVED", derived ? agentDir : "")
+	}
+
+	async function launch() {
+		const ctx = createContext()
+		const api = trackedApi(() => ctx)
+		reportingExtension(api.api)
+		await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
+		return {
+			ctx,
+			command: async (argument: string) => {
+				const commandCtx = createCommandContext()
+				await api.getRegisteredCommand("pr-reporting").handler(argument, commandCtx)
+				return commandCtx
+			},
+			turn: () => api.getHandler("agent_end")({}, ctx),
+			quit: () => api.getHandler("session_shutdown")({}, ctx),
+		}
+	}
+
+	async function chooseInDefaultDirectory(choice: "on" | "off"): Promise<string> {
+		useAgentDir(defaultDir(), true)
+		const session = await launch()
+		await session.command(choice)
+		await session.quit()
+		expect(readPrReportingPreferences().sync).toMatchObject({ state: "synchronized", config: choice })
+		return readFileSync(configPath(), "utf8")
+	}
+
+	// The isolated home is shared by the whole file: each test starts with the directory a
+	// default session would have, and leaves none behind.
+	beforeEach(() => mkdirSync(defaultDir(), { recursive: true }))
+	afterEach(() => rmSync(defaultDir(), { recursive: true, force: true }))
+
+	it("does not judge the consent record by that directory's state", async () => {
+		const record = await chooseInDefaultDirectory("on")
+
+		useAgentDir(directory, false)
+		const other = await launch()
+		await other.turn()
+		await runReconciliationPass({ reporting: { cwd: directory } }, kimchiHostPorts(), {
+			signal: new AbortController().signal,
+			assertLease: () => {},
+		})
+		await other.quit()
+		expect(readFileSync(configPath(), "utf8")).toBe(record)
+		expect(kimchiHostPorts().reportingConsent?.()).toBe("on")
+		expect(other.ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("conflict"), "warning")
+
+		useAgentDir(defaultDir(), true)
+		const home = await launch()
+		expect(readPrReportingConsent(undefined, defaultDir())).toBe("on")
+		expect(home.ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("conflict"), "warning")
+		await home.quit()
+	})
+
+	it("applies a choice made there to the default directory's state", async () => {
+		await chooseInDefaultDirectory("on")
+
+		useAgentDir(directory, false)
+		const other = await launch()
+		await other.command("off")
+		await other.quit()
+		expect(readPrReportingPreferences()).toMatchObject({
+			consent: "off",
+			sync: { state: "synchronized", config: "off", legacy: "off" },
+		})
+		expect(await storedChoice(defaultDir())).toBe("off")
+		expect(kimchiHostPorts().reportingConsent?.()).toBe("off")
+	})
+
+	it("creates the default directory when only the other one has ever been used", async () => {
+		rmSync(defaultDir(), { recursive: true, force: true })
+		useAgentDir(directory, false)
+		const other = await launch()
+		await other.command("on")
+		await other.quit()
+		expect(readPrReportingPreferences()).toMatchObject({
+			consent: "on",
+			sync: { state: "synchronized", config: "on", legacy: "on" },
+		})
+		expect(await storedChoice(defaultDir())).toBe("on")
+		expect(kimchiHostPorts().reportingConsent?.()).toBe("on")
+	})
+
+	it("keeps using the session's own directory when it is the default one, however it was named", async () => {
+		await chooseInDefaultDirectory("on")
+		// Named explicitly, but the same directory.
+		useAgentDir(defaultDir(), false)
+		const session = await launch()
+		expect(kimchiHostPorts().reportingConsent?.()).toBe("on")
+		expect(session.ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("conflict"), "warning")
+		await session.quit()
+	})
+})

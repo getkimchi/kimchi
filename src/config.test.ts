@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { setReportingEnabled } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { defaultAgentDir, prReportingConsentAgentDir } from "./agent-dir.js"
 import { reconcilePrReportingConsent } from "./extensions/pr-cost-reporting/consent-migration.js"
 import { installKimchiHostPorts } from "./extensions/work-attribution/host-ports.js"
 
@@ -2309,5 +2310,33 @@ describe("PR reporting consent", () => {
 		const error = vi.spyOn(console, "error").mockImplementation(() => {})
 		expect(readPrReportingConsent(configPath)).toBe("off")
 		expect(error).toHaveBeenCalledOnce()
+	})
+})
+
+describe("prReportingConsentAgentDir", () => {
+	const defaultDir = () => defaultAgentDir()
+	afterEach(() => vi.unstubAllEnvs())
+
+	it("keeps the session's directory when none was chosen explicitly", () => {
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", "")
+		expect(prReportingConsentAgentDir("/session/dir")).toBe("/session/dir")
+	})
+
+	it("keeps the session's directory when Kimchi derived it from HOME", () => {
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", defaultDir())
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR_DERIVED", defaultDir())
+		expect(prReportingConsentAgentDir(defaultDir())).toBe(defaultDir())
+	})
+
+	it("keeps the session's directory when the default one was named explicitly", () => {
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", join(defaultDir(), "."))
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR_DERIVED", "")
+		expect(prReportingConsentAgentDir(defaultDir())).toBe(defaultDir())
+	})
+
+	it("answers the default directory for a session given another one", () => {
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", "/another/agent/dir")
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR_DERIVED", "")
+		expect(prReportingConsentAgentDir("/another/agent/dir")).toBe(defaultDir())
 	})
 })

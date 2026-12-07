@@ -1,6 +1,7 @@
 import { resolve } from "node:path"
 import { getAgentDir } from "@earendil-works/pi-coding-agent"
 import { type HostPorts, setDefaultHostPorts } from "@getkimchi/kimchi-bridge/reconcile"
+import { prReportingConsentAgentDir } from "../../agent-dir.js"
 import { resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
 import { loadConfig, readGitToken, readPrReportingConsent, resolveEndpoints } from "../../config.js"
 import { isResourceEnabled } from "../../resources/store.js"
@@ -68,7 +69,7 @@ export function kimchiHostPorts(): HostPorts {
 		endpoints: (cwd) => resolveEndpoints({ cwd }),
 		orgPolicy: () => ({ resourceEnabled: (id) => isResourceEnabled(id) }),
 		telemetryConsent: isTelemetryEnabled,
-		reportingConsent: () => readPrReportingConsent(undefined, resolve(getAgentDir())),
+		reportingConsent: () => readPrReportingConsent(undefined, prReportingConsentAgentDir(resolve(getAgentDir()))),
 		metric: trackPRCostMetric,
 		fetch: (input, init) => fetch(input, init),
 	}

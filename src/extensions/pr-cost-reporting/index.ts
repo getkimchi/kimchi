@@ -1,3 +1,4 @@
+import { mkdir } from "node:fs/promises"
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent"
 import { Text } from "@earendil-works/pi-tui"
 import { readOutboxStatus } from "@getkimchi/kimchi-bridge/ledger"
@@ -7,6 +8,7 @@ import {
 	takeLimitNotices,
 	takeReportingNotice,
 } from "@getkimchi/kimchi-bridge/reconcile"
+import { prReportingConsentAgentDir } from "../../agent-dir.js"
 import { hasPrReportingConflict, inspectPrReportingConsent } from "../../config.js"
 import { IS_ACP_MODE } from "../../modes/acp/state.js"
 import { isTelemetryEnabled } from "../../telemetry-policy.js"
@@ -33,8 +35,17 @@ const ARGUMENT_COMPLETIONS = [
 const CONFLICT_WARNING =
 	"Stored PR-reporting consent choices conflict. Reporting is paused. Run /pr-reporting on|off to choose explicitly."
 
+/** Where consent is reconciled: the default agent directory, whichever one the session runs in. */
+function consentAgentDir(): string {
+	return prReportingConsentAgentDir(getAgentDir())
+}
+
 async function migrateReportingConsent(): Promise<ConsentMigrationOutcome> {
-	return reconcilePrReportingConsent(getAgentDir())
+	const agentDir = consentAgentDir()
+	// A session given another agent directory can be the first to need the default one, and the
+	// legacy state cannot be read or written in a directory that does not exist.
+	if (agentDir !== getAgentDir()) await mkdir(agentDir, { recursive: true, mode: 0o700 }).catch(() => {})
+	return reconcilePrReportingConsent(agentDir)
 }
 
 /**
@@ -45,7 +56,7 @@ async function migrateReportingConsent(): Promise<ConsentMigrationOutcome> {
  * skipped that would have run.
  */
 function consentHeld(): boolean {
-	return inspectPrReportingConsent(undefined, getAgentDir()).hold !== undefined
+	return inspectPrReportingConsent(undefined, consentAgentDir()).hold !== undefined
 }
 
 export default function prCostReportingExtension(pi: ExtensionAPI): void {
@@ -132,7 +143,7 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 			if (!started) return
 			// A choice that could not be settled at start or by its command is retried here, before
 			// the pass this turn requests.
-			if ((await settlePrReportingConsent(getAgentDir())) === "conflict" && ctx.hasUI)
+			if ((await settlePrReportingConsent(consentAgentDir())) === "conflict" && ctx.hasUI)
 				ctx.ui.notify(CONFLICT_WARNING, "warning")
 			if (stop && (await reportingEnabled())) requestWorkReconciliation()
 		})
@@ -157,7 +168,7 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 			}
 			try {
 				if (command === "on" || command === "off") {
-					const result = await choosePrReportingConsent(getAgentDir(), command)
+					const result = await choosePrReportingConsent(consentAgentDir(), command)
 					if (result !== "synchronized") {
 						if (hasPrReportingConflict()) {
 							ctx.ui.notify(CONFLICT_WARNING, "warning")
@@ -180,7 +191,7 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 				} else {
 					await consentMigration
 					// The same read the upload path makes, so the status cannot say enabled while uploads are held.
-					const { consent, hold, stored } = inspectPrReportingConsent(undefined, getAgentDir())
+					const { consent, hold, stored } = inspectPrReportingConsent(undefined, consentAgentDir())
 					if (hasPrReportingConflict()) ctx.ui.notify(CONFLICT_WARNING, "warning")
 					const status = statusText(
 						await readReportingState(getAgentDir()),
