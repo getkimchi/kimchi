@@ -31,7 +31,10 @@ export interface EgressProxyRegistration {
 	proxyErrorFor(host: string): string | undefined
 	/** Why the last dial to the host failed, until release(). Undefined after a dial that connected. */
 	dialFailureFor(host: string): DialFailure | undefined
-	/** Kept for result compatibility. Always empty: local DNS failures are rejected before forwarding. */
+	/**
+	 * @deprecated Legacy result compatibility only; always empty because local DNS failures are
+	 * rejected before forwarding. Remove the compatibility pipeline in a follow-up.
+	 */
 	uncheckedHosts(): string[]
 	release(): void
 }

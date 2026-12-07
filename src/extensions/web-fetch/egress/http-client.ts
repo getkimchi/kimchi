@@ -43,7 +43,10 @@ export interface HttpGetResult {
 	contentType: string
 	body: string
 	finalURL: string
-	/** Kept for result compatibility. Absent: upstream proxying fails closed when local DNS fails. */
+	/**
+	 * @deprecated Legacy result compatibility only; new responses never set this because upstream
+	 * proxying fails closed when local DNS fails. Remove the compatibility pipeline in a follow-up.
+	 */
 	uncheckedHosts?: string[]
 }
 

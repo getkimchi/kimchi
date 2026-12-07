@@ -392,6 +392,11 @@ failed `web_fetch` result. Nothing changes between turns or on replay.
 - `page-fetcher.test.ts`, `execute-handler.test.ts` and
   `tool-rendering.test.ts`: block and proxy error messages, and the red
   error line in the TUI.
+- `fetch-error.test.ts`, `page-fetcher.test.ts`, `execute-handler.test.ts`
+  and `tool-rendering.test.ts` also retain legacy synthetic unchecked-host
+  warning fixtures for compatibility, and those tests still pass. New
+  production fetches never populate `uncheckedHosts`: local DNS failures and
+  non-canonical resolver answers are rejected before forwarding.
 - `integration.test.ts`: the browser path with a real Chromium, including
   subresources, script navigations, numeric upstream `CONNECT`/absolute-form
   forwarding with zero divergent-hostname sink connections, and

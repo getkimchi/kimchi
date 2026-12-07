@@ -630,6 +630,22 @@ describe("upstream proxy", () => {
 		expect(received?.["proxy-authorization"]).toBeUndefined()
 	})
 
+	it("forwards a native IPv6 target in absolute form without losing the original Host", async () => {
+		network.setRecords("public.test", ["2606:4700:0:0:0:0:0:1111"])
+		proxy.route("[2606:4700::1111]", publicServer.port)
+
+		const result = await httpGet("http://public.test/native-v6?x=1", viaProxy({ httpProxy: proxyUrl(proxy.port) }))
+
+		expect(result.body).toBe("ok")
+		expect(proxy.connects).toEqual([])
+		expect(proxy.forwards).toHaveLength(1)
+		expect(proxy.forwards[0]?.target).toBe("http://[2606:4700::1111]/native-v6?x=1")
+		expect(proxy.forwards[0]?.headers.host).toBe("public.test")
+		expect(publicServer.requests).toEqual(["GET /native-v6?x=1"])
+		expect(internalServer.connections).toBe(0)
+		expect(internalServer.requests).toEqual([])
+	})
+
 	it.each([
 		"http",
 		"https",

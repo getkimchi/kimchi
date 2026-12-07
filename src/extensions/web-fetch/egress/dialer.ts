@@ -332,7 +332,8 @@ function connectTunnel(
 
 function checkedAddresses(host: string, answers: Array<{ address: string }>, policy: EgressPolicy): string[] {
 	return answers.map(({ address }) => {
-		const canonical = (net.isIP(address) === 6 ? literalAddress(`[${address}]`) : literalAddress(address)) ?? address
+		const canonical = net.isIP(address) === 6 ? literalAddress(`[${address}]`) : literalAddress(address)
+		if (canonical === undefined) throw dnsNotFound(host)
 		const verdict = checkAddress(canonical, policy)
 		if (!verdict.allowed) {
 			throw new EgressBlockedError({ host, address: canonical, reason: verdict.reason, optInHelps: verdict.optInHelps })

@@ -356,6 +356,61 @@ describe("upstream proxy destination binding", () => {
 		expect(network.lookupCalls).toEqual([])
 	})
 
+	it.each([
+		"::ffff:0x08.0x08.0x08.0x08",
+		"::ffff:0177.0.0.1",
+		"::ffff:008.008.008.008",
+		"::ffff:0x7f.0.0.1",
+	])("fails closed for malformed mapped DNS answer %s before connecting anywhere", async (answer) => {
+		const proxy = await startProxy()
+		network.setRecords("mapped.test", [answer])
+		proxy.route("mapped.test", sink.port)
+
+		const error = await rejectionOf(dial(httpTarget("mapped.test"), proxyOptions({ httpProxy: proxyUrl(proxy.port) })))
+
+		expect(error).toMatchObject({ code: "ENOTFOUND" })
+		expect(error).not.toBeInstanceOf(EgressBlockedError)
+		expect(network.connectCalls).toEqual([])
+		expect(proxy.connections).toBe(0)
+		expect(proxy.forwards).toEqual([])
+		expect(sink.connections).toBe(0)
+	})
+
+	it.each([
+		{ answer: "::ffff:10.0.0.5", canonical: "::ffff:a00:5" },
+		{ answer: "::ffff:127.0.0.1", canonical: "::ffff:7f00:1" },
+		{ answer: "0:0:0:0:0:ffff:127.0.0.1", canonical: "::ffff:7f00:1" },
+	])("blocks valid private mapped DNS answer $answer using its canonical address", async ({ answer, canonical }) => {
+		const proxy = await startProxy()
+		network.setRecords("mapped.test", [answer])
+		proxy.route("mapped.test", sink.port)
+		proxy.route(`[${canonical}]`, sink.port)
+
+		const error = await rejectionOf(dial(httpTarget("mapped.test"), proxyOptions({ httpProxy: proxyUrl(proxy.port) })))
+
+		expect(error).toBeInstanceOf(EgressBlockedError)
+		expect((error as EgressBlockedError).block.address).toBe(canonical)
+		expect(network.connectCalls).toEqual([])
+		expect(proxy.connections).toBe(0)
+		expect(sink.connections).toBe(0)
+	})
+
+	it.each([
+		{ label: "unusual IPv4", answer: "0x5db8d70e", originHost: "93.184.215.14" },
+		{ label: "IPv4-mapped IPv6", answer: "::ffff:93.184.215.14", originHost: "::ffff:5db8:d70e" },
+	])("preserves a canonical numeric origin for a valid public $label DNS answer", async ({ answer, originHost }) => {
+		const proxy = await startProxy()
+		network.setRecords("mapped.test", [answer])
+
+		const result = await dial(httpTarget("mapped.test"), proxyOptions({ httpProxy: proxyUrl(proxy.port) }))
+		result.socket.destroy()
+
+		expect(result.forwardProxy).toEqual({ headers: {}, originHost })
+		expect(net.isIP(result.forwardProxy?.originHost ?? "")).not.toBe(0)
+		expect(network.connectCalls).toEqual([{ host: "127.0.0.1", port: proxy.port }])
+		expect(sink.connections).toBe(0)
+	})
+
 	it("does not mark successful forwarding as unchecked", async () => {
 		const proxy = await startProxy()
 		const result = await dial(httpTarget("plain.test"), proxyOptions({ httpProxy: proxyUrl(proxy.port) }))
