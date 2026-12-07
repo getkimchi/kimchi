@@ -6,17 +6,20 @@ type Theme = {
 	name: string
 	vars: Record<string, string>
 	colors: Record<string, string | number>
+	export?: Record<string, string>
 }
 
-const galaxy: Theme = galaxyJson
+const galaxy: Theme & { export: Record<string, string> } = galaxyJson
 const nightOwl: Theme = nightOwlJson
 
-function resolveColor(value: string | number): string {
-	if (typeof value !== "string") return ""
+function resolveColor(value: string | number, visited = new Set<string>()): string {
+	if (typeof value !== "string") throw new Error(`Unresolvable theme value: ${value}`)
 	if (/^#[0-9A-F]{6}$/i.test(value)) return value
+	if (visited.has(value)) throw new Error(`Circular theme variable reference: ${value}`)
 	const variable = galaxy.vars[value]
-	if (variable === undefined || variable === value) return ""
-	return resolveColor(variable)
+	if (variable === undefined) throw new Error(`Unresolvable theme value: ${value}`)
+	visited.add(value)
+	return resolveColor(variable, visited)
 }
 
 function relativeLuminance(hex: string): number {
@@ -104,9 +107,17 @@ describe("galaxy theme", () => {
 		expect(Object.keys(galaxy.colors).sort()).toEqual(Object.keys(nightOwl.colors).sort())
 	})
 
-	test("resolves every color through vars or directly to a six-digit hex value", () => {
-		for (const [token, value] of Object.entries(galaxy.colors)) {
-			expect(resolveColor(value), token).toMatch(/^#[0-9A-F]{6}$/i)
+	test("resolves every color and variable through vars or directly to a six-digit hex value", () => {
+		for (const [section, values] of Object.entries({ color: galaxy.colors, variable: galaxy.vars })) {
+			for (const [token, value] of Object.entries(values)) {
+				expect(resolveColor(value), `${section} ${token}`).toMatch(/^#[0-9A-F]{6}$/i)
+			}
+		}
+	})
+
+	test("defines every export color as a six-digit hex value", () => {
+		for (const [token, value] of Object.entries(galaxy.export)) {
+			expect(value, token).toMatch(/^#[0-9A-F]{6}$/i)
 		}
 	})
 
