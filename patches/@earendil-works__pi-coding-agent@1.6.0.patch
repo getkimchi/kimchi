@@ -260,7 +260,7 @@
 #     same capability probe. (Fixes memd1 after the 1.3 rebase.)
 
 diff --git a/dist/cli/args.js b/dist/cli/args.js
-index 2ec4f0b..047ab58 100644
+index 24b0d72282fd2ad4da53cb5b757ee8bdf0529f82..260fcea7ba3634d2531092f972c9009c602948d1 100644
 --- a/dist/cli/args.js
 +++ b/dist/cli/args.js
 @@ -409,6 +409,7 @@ ${chalk.bold("Examples:")}
@@ -272,7 +272,7 @@ index 2ec4f0b..047ab58 100644
    ANTHROPIC_API_KEY                - Anthropic Claude API key
    ANTHROPIC_OAUTH_TOKEN            - Anthropic OAuth token (alternative to API key)
 diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
-index ab73677..6a500cf 100644
+index 009632bb5679380e48ec2473c6128163d9cde7eb..d146cc69b406671dff11c7abd3ae1aaca9720cc1 100644
 --- a/dist/core/agent-session.js
 +++ b/dist/core/agent-session.js
 @@ -882,6 +882,23 @@ export class AgentSession {
@@ -431,7 +431,7 @@ index ab73677..6a500cf 100644
                      }
                      catch (error) {
 diff --git a/dist/core/auth-storage.js b/dist/core/auth-storage.js
-index 01d4917..2eb7e1f 100644
+index 597523b16f8b448b9c70b6d52b8377a88608d893..213d31834f2286aef1b36189e7bbe66baea02911 100644
 --- a/dist/core/auth-storage.js
 +++ b/dist/core/auth-storage.js
 @@ -328,6 +328,42 @@ export class AuthStorage {
@@ -542,7 +542,7 @@ index 7178a02b17f447ea1a1b7e3a3451a5e01ebe545b..33bb9d05ed11595851ed4aa0fe2073d5
              ? { virtualModules: await getVirtualModules(), tsconfigPaths: true }
              : { alias: getAliases() };
 diff --git a/dist/core/extensions/types.d.ts b/dist/core/extensions/types.d.ts
-index 654281c..64ff3b0 100644
+index f784e083e2644e0fb14fe023c94ec7c8605b819a..0290bb20fc0fd1a712ef4bfa68e50110201f7221 100644
 --- a/dist/core/extensions/types.d.ts
 +++ b/dist/core/extensions/types.d.ts
 @@ -213,6 +213,16 @@ export interface ExtensionUIContext {
@@ -601,7 +601,7 @@ index 654281c..64ff3b0 100644
  export type SetThinkingLevelHandler = (level: ThinkingLevel) => void;
  export type SetLabelHandler = (entryId: string, label: string | undefined) => void;
 diff --git a/dist/core/extensions/virtual-modules.js b/dist/core/extensions/virtual-modules.js
-index b492c3d..358d111 100644
+index b351302c5d31dffe4169e8af7c8a34c525b5c883..f774751a493efc0a56829c6d2b72890ca4f1dec8 100644
 --- a/dist/core/extensions/virtual-modules.js
 +++ b/dist/core/extensions/virtual-modules.js
 @@ -11,6 +11,21 @@ import * as bundledTypeboxValue from "typebox/value";
@@ -648,7 +648,7 @@ index b492c3d..358d111 100644
      "@mariozechner/pi-ai/oauth": bundledPiAiOauth,
      "@mariozechner/pi-ai/providers/all": bundledPiAiProviders,
 diff --git a/dist/core/model-resolver.js b/dist/core/model-resolver.js
-index 25b13fa..8b85761 100644
+index 3400c1597167db4ecd0b9f9d8717d9f283e7b726..98bc1b99823f6f2d20ea799444a5b81fb132fd71 100644
 --- a/dist/core/model-resolver.js
 +++ b/dist/core/model-resolver.js
 @@ -38,6 +38,7 @@ export const defaultModelPerProvider = {
@@ -675,7 +675,7 @@ index 25b13fa..8b85761 100644
      let named;
      if (split) {
 diff --git a/dist/core/model-runtime.js b/dist/core/model-runtime.js
-index 0ca7251..11582e2 100644
+index 112c95eea6c4717abf916176aba535c3644ec1ff..49db76aa87f6060d908cae39b3959251d48ab99e 100644
 --- a/dist/core/model-runtime.js
 +++ b/dist/core/model-runtime.js
 @@ -85,7 +85,10 @@ export class ModelRuntime {
@@ -691,7 +691,7 @@ index 0ca7251..11582e2 100644
                  return provider;
              // OpenRouter narrows the catalog to the models, limits and prices of the user's key.
 diff --git a/dist/core/project-trust.js b/dist/core/project-trust.js
-index b28ce5e..52978d9 100644
+index cb85af42b0625907552bbffd8340260ff2532fb5..61a1b94068552a143251887aa06cc587e8f572a6 100644
 --- a/dist/core/project-trust.js
 +++ b/dist/core/project-trust.js
 @@ -3,7 +3,10 @@ import { emitProjectTrustEvent } from "./extensions/runner.js";
@@ -707,7 +707,7 @@ index b28ce5e..52978d9 100644
  async function selectProjectTrustOption(cwd, ctx) {
      const options = getProjectTrustOptions(cwd, { includeSessionOnly: true });
 diff --git a/dist/core/resource-loader.js b/dist/core/resource-loader.js
-index 1c1a141..3349697 100644
+index 379db9e866d06e01505700b40edcad3e39fffaa7..5ae67e8c2939b2a3ef4a4333c2be5a7a713e7cbd 100644
 --- a/dist/core/resource-loader.js
 +++ b/dist/core/resource-loader.js
 @@ -604,9 +604,16 @@ export class DefaultResourceLoader {
@@ -768,7 +768,7 @@ index 1c1a141..3349697 100644
              }
          }
 diff --git a/dist/core/sdk.js b/dist/core/sdk.js
-index d5bf99a..092dd4e 100644
+index d616902a486cec4539bddb715e1cc788f8d38498..60eb261af9aca41ebe6e85fae6060a790b67a7cc 100644
 --- a/dist/core/sdk.js
 +++ b/dist/core/sdk.js
 @@ -141,6 +141,21 @@ export async function createAgentSession(options = {}) {
@@ -794,7 +794,7 @@ index d5bf99a..092dd4e 100644
      const toolListError = options.tools ? getToolListError(options.tools) : undefined;
      if (toolListError)
 diff --git a/dist/core/session-manager.js b/dist/core/session-manager.js
-index da630bb..d33c7ff 100644
+index 92cc26e10130f0b1f61344dd95d8ae4841438bcb..b47ad29793ef5e15c88cfe89d97655ef6e4bfd4c 100644
 --- a/dist/core/session-manager.js
 +++ b/dist/core/session-manager.js
 @@ -163,6 +163,86 @@ function getSessionContextSettings(path) {
@@ -1236,7 +1236,7 @@ index da630bb..d33c7ff 100644
              // Use the same rule as _persist(): write now if the branched path already
              // has a conversation, otherwise let _persist() create the file later.
 diff --git a/dist/core/tools/bash.js b/dist/core/tools/bash.js
-index 01407c4..88be785 100644
+index 60e7b06fee585cad635d91e924ad7c8b2766fa3e..1bb6601281e75aeff2b21f2d619c3b2d620b9de8 100644
 --- a/dist/core/tools/bash.js
 +++ b/dist/core/tools/bash.js
 @@ -93,9 +93,24 @@ export function createLocalShellOperations(shellName, resolveShellConfig) {
@@ -1300,7 +1300,7 @@ index 01407c4..88be785 100644
          },
      };
 diff --git a/dist/core/tools/renderers/edit.js b/dist/core/tools/renderers/edit.js
-index d45022b..d16cf2c 100644
+index a64a3d1da0d346cf6df32489c5f1346ad1e173b9..daadd5af284b006a02581899ab28f5fb1f41768e 100644
 --- a/dist/core/tools/renderers/edit.js
 +++ b/dist/core/tools/renderers/edit.js
 @@ -10,7 +10,7 @@ import { renderDiff } from "../../../modes/interactive/components/diff.js";
@@ -1332,7 +1332,7 @@ index d45022b..d16cf2c 100644
  function buildEditCallComponent(component, args, theme, cwd, outputPad) {
      component.setBgFn(getEditHeaderBg(component.preview, component.settledError, theme));
 diff --git a/dist/core/trust-manager.js b/dist/core/trust-manager.js
-index 7b54b49..a7d895e 100644
+index 3aef414c45801134350fbd83dfdd5dec537a2edf..0c506ff7971b6fbb6d875a847a70063713c0ebd6 100644
 --- a/dist/core/trust-manager.js
 +++ b/dist/core/trust-manager.js
 @@ -1,5 +1,5 @@
@@ -1383,7 +1383,7 @@ index 7b54b49..a7d895e 100644
  function normalizeCwd(cwd) {
      return canonicalizePath(resolvePath(cwd));
  }
-@@ -149,19 +181,38 @@ function withTrustFileLock(path, fn) {
+@@ -149,19 +183,38 @@ function withTrustFileLock(path, fn) {
  }
  /**
   * Returns true when cwd has project-local resources that must be gated by
@@ -1429,7 +1429,7 @@ index 7b54b49..a7d895e 100644
          const agentsSkillsDir = join(currentDir, ".agents", "skills");
          if (!pathsEqual(agentsSkillsDir, userAgentsSkillsDir) && existsSync(agentsSkillsDir)) {
 diff --git a/dist/index.d.ts b/dist/index.d.ts
-index 9501ec6..0c9efc9 100644
+index bb8acdb1b034f89e8fcb86a5933fa513d49a8ef3..ff589aa494c87c658c5dae854dd975a32a78f381 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
 @@ -1,5 +1,5 @@
@@ -1440,7 +1440,7 @@ index 9501ec6..0c9efc9 100644
  export { readStoredCredential } from "./core/auth-storage.ts";
  export type { CacheWarmingDecision, CacheWarmingStatus } from "./core/cache-warmer.ts";
 diff --git a/dist/index.js b/dist/index.js
-index 64863bb..c3b184b 100644
+index ab5cfccc3a90939e533b9118122189507a7af326..004f07bae5da2963f9379b41b449f08142a5b15e 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -1,7 +1,7 @@
@@ -1453,7 +1453,7 @@ index 64863bb..c3b184b 100644
  export { readStoredCredential } from "./core/auth-storage.js";
  // Compaction
 diff --git a/dist/modes/interactive/bug-report.js b/dist/modes/interactive/bug-report.js
-index c1e5ac6..43dc1ae 100644
+index 3918684c7c71d493d977745c8e86d5b7bcb843e1..6231c0eb01399ae1001f73e8c0fddb8e37173ac2 100644
 --- a/dist/modes/interactive/bug-report.js
 +++ b/dist/modes/interactive/bug-report.js
 @@ -10,7 +10,16 @@ import { ExtensionEditorComponent } from "./components/extension-editor.js";
@@ -1541,7 +1541,7 @@ index c1e5ac6..43dc1ae 100644
          const token = provider
              ? getAuthCredential(await context.session.modelRuntime.getAuth(RADIUS_PROVIDER_ID, { minOAuthValidityMs: 5 * 60_000 }))
 diff --git a/dist/modes/interactive/components/branch-summary-message.js b/dist/modes/interactive/components/branch-summary-message.js
-index 3747076..b3e813a 100644
+index 0cbe08181cd66ac3aaba82fd319e2262f603a324..c809c3808d7f604487a7571304a3b1eea6375b27 100644
 --- a/dist/modes/interactive/components/branch-summary-message.js
 +++ b/dist/modes/interactive/components/branch-summary-message.js
 @@ -14,7 +14,7 @@ export class BranchSummaryMessageComponent extends Box {
@@ -1554,7 +1554,7 @@ index 3747076..b3e813a 100644
          this.markdownTheme = markdownTheme;
          this.markdownTransformers = markdownTransformers;
 diff --git a/dist/modes/interactive/components/compaction-summary-message.js b/dist/modes/interactive/components/compaction-summary-message.js
-index e246d37..7ef3f7f 100644
+index 3902658984eca3d76a8e7d8d345b21ff12f13b11..be6017064860cbc98f604978da90125dd6f39eef 100644
 --- a/dist/modes/interactive/components/compaction-summary-message.js
 +++ b/dist/modes/interactive/components/compaction-summary-message.js
 @@ -14,7 +14,7 @@ export class CompactionSummaryMessageComponent extends Box {
@@ -1567,7 +1567,7 @@ index e246d37..7ef3f7f 100644
          this.markdownTheme = markdownTheme;
          this.markdownTransformers = markdownTransformers;
 diff --git a/dist/modes/interactive/components/custom-message.js b/dist/modes/interactive/components/custom-message.js
-index 14baa0d..987454a 100644
+index 1c120bdc65cde4edaf547fc8c9f11c1dcaec647b..7c766c48bf8df157309680d31e8f03b1ff4e6c98 100644
 --- a/dist/modes/interactive/components/custom-message.js
 +++ b/dist/modes/interactive/components/custom-message.js
 @@ -28,7 +28,7 @@ export class CustomMessageComponent extends Container {
@@ -1580,7 +1580,7 @@ index 14baa0d..987454a 100644
      }
      setExpanded(expanded) {
 diff --git a/dist/modes/interactive/components/extension-selector.js b/dist/modes/interactive/components/extension-selector.js
-index 786c35f..0168492 100644
+index 8a52dcee06b47756d3d35d59a1751e41520c5990..b120ce126bc9ae1b5b65396ccf5f70f9ecd213f4 100644
 --- a/dist/modes/interactive/components/extension-selector.js
 +++ b/dist/modes/interactive/components/extension-selector.js
 @@ -2,7 +2,7 @@
@@ -1610,7 +1610,7 @@ index 786c35f..0168492 100644
      dispose() {
          this.countdown?.dispose();
 diff --git a/dist/modes/interactive/components/mermaid.js b/dist/modes/interactive/components/mermaid.js
-index 68b14ad..ad865bf 100644
+index 8138770e92a25a2ccaa3655a2b23f272c567dcef..9c2324c29285af4fbc9fe5b8cdd2223ab9cce611 100644
 --- a/dist/modes/interactive/components/mermaid.js
 +++ b/dist/modes/interactive/components/mermaid.js
 @@ -56,6 +56,14 @@ export function createMermaidMarkdownTransformer(options) {
@@ -1629,10 +1629,10 @@ index 68b14ad..ad865bf 100644
              .lexer(markdown)
              .map((token) => {
 diff --git a/dist/modes/interactive/components/model-selector.js b/dist/modes/interactive/components/model-selector.js
-index 0282479..1c77a96 100644
+index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..a825455a0e54d047f865fa16a4737a87974f00a2 100644
 --- a/dist/modes/interactive/components/model-selector.js
 +++ b/dist/modes/interactive/components/model-selector.js
-@@ -89,7 +91,9 @@ export class ModelSelectorComponent extends Container {
+@@ -89,7 +89,9 @@ export class ModelSelectorComponent extends Container {
          this.addChild(new Spacer(1));
          // Hint
          if (this.onSelectAsDefaultCallback) {
@@ -1643,7 +1643,7 @@ index 0282479..1c77a96 100644
          }
          // Add bottom border
          this.addChild(new DynamicBorder());
-@@ -230,10 +232,22 @@ export class ModelSelectorComponent extends Container {
+@@ -230,10 +232,26 @@ export class ModelSelectorComponent extends Container {
      }
      filterModels(query, preferredModel) {
          if (query) {
@@ -1658,16 +1658,20 @@ index 0282479..1c77a96 100644
 +            // Removal: drop when upstream ships equivalent model-first filtering
 +            // (upstream issue/PR publication pending, as for this selector patch).
 +            const normalizedQuery = query.trim().toLowerCase();
-+            const exactProvider = this.activeModels.some((item) => item.provider.toLowerCase() === normalizedQuery);
-+            if (!query.includes("/") && !exactProvider) {
-+                const modelMatches = fuzzyFilter(this.activeModels, query, (item) => `${item.id} ${item.model.name ?? ""}`);
++            const queryTokens = normalizedQuery.split(/[\s/]+/).filter(Boolean);
++            const hasProviderPrefix = this.activeModels.some((item) => item.provider.toLowerCase() === queryTokens[0]);
++            if (!query.includes("/") && !hasProviderPrefix) {
++                const modelMatches = fuzzyFilter(this.activeModels, query, (item) => {
++                    const defaultText = this.isDefaultModel(item.model) ? " default" : "";
++                    return `${item.id} ${item.model.name ?? ""}${defaultText}`;
++                });
 +                if (modelMatches.length > 0)
 +                    filtered = modelMatches;
 +            }
              if (this.isDefaultSearch(query)) {
                  const defaultItems = this.activeModels.filter((item) => this.isDefaultModel(item.model));
                  const defaultKeys = new Set(defaultItems.map((item) => `${item.provider}\0${item.id}`));
-@@ -265,23 +296,35 @@ export class ModelSelectorComponent extends Container {
+@@ -265,23 +283,35 @@ export class ModelSelectorComponent extends Container {
          this.listContainer.clear();
          const startIndex = Math.max(0, Math.min(this.selectedIndex - Math.floor(MAX_VISIBLE / 2), this.filteredModels.length - MAX_VISIBLE));
          const endIndex = Math.min(startIndex + MAX_VISIBLE, this.filteredModels.length);
@@ -1721,7 +1725,7 @@ index 0282479..1c77a96 100644
          // Add scroll indicator if needed
          if (startIndex > 0 || endIndex < this.filteredModels.length) {
 diff --git a/dist/modes/interactive/components/settings-selector.js b/dist/modes/interactive/components/settings-selector.js
-index 67e8b60..8f0d713 100644
+index f7929f1dfb9dcdd1e80e71e1c4e6fc05578d8a49..1220678a5b098eb7b6b806a92d3253d9f2a48136 100644
 --- a/dist/modes/interactive/components/settings-selector.js
 +++ b/dist/modes/interactive/components/settings-selector.js
 @@ -350,13 +350,6 @@ export class SettingsSelectorComponent extends Container {
@@ -1764,7 +1768,7 @@ index 67e8b60..8f0d713 100644
                      const defaultProjectTrust = DEFAULT_PROJECT_TRUST_BY_LABEL.get(newValue);
                      if (defaultProjectTrust) {
 diff --git a/dist/modes/interactive/components/skill-invocation-message.js b/dist/modes/interactive/components/skill-invocation-message.js
-index 5ecfe62..6b397b9 100644
+index ba194b9645a1f54139f1727f167a278eecc77e65..c41ad1ea5b7abe9eade6c7c10b11e90326759480 100644
 --- a/dist/modes/interactive/components/skill-invocation-message.js
 +++ b/dist/modes/interactive/components/skill-invocation-message.js
 @@ -15,7 +15,7 @@ export class SkillInvocationMessageComponent extends Box {
@@ -1777,7 +1781,7 @@ index 5ecfe62..6b397b9 100644
          this.markdownTheme = markdownTheme;
          this.markdownTransformers = markdownTransformers;
 diff --git a/dist/modes/interactive/components/thinking-selector.d.ts b/dist/modes/interactive/components/thinking-selector.d.ts
-index 83959a8..fdeef57 100644
+index b4a337007b2258a1652e5a53ad7617da703e96bc..df4862f6b8a54caa3087017e685ff344d4a5843a 100644
 --- a/dist/modes/interactive/components/thinking-selector.d.ts
 +++ b/dist/modes/interactive/components/thinking-selector.d.ts
 @@ -1,5 +1,13 @@
@@ -1811,7 +1815,7 @@ index 83959a8..fdeef57 100644
      private applyFilter;
      handleInput(keyData: string): void;
 diff --git a/dist/modes/interactive/components/thinking-selector.js b/dist/modes/interactive/components/thinking-selector.js
-index 0fb4248..3a32e7c 100644
+index b6d2a97c99c087a23fc9ad1a8838f7953f4a33c2..dfff8a06b754ec6fde14ac5ba3d017cb4bb57efb 100644
 --- a/dist/modes/interactive/components/thinking-selector.js
 +++ b/dist/modes/interactive/components/thinking-selector.js
 @@ -16,13 +16,14 @@ const LEVEL_DESCRIPTIONS = {
@@ -1964,7 +1968,7 @@ index 0fb4248..3a32e7c 100644
          }
          // Cursor keys leave the query as it is and must not rebuild the list.
 diff --git a/dist/modes/interactive/components/tool-execution.js b/dist/modes/interactive/components/tool-execution.js
-index 8296492..8ff139b 100644
+index ec6a2f63b7478eb3025314fed81f22d7afee2250..1dfedb98f2e5732f7b77430f6a1f480807624471 100644
 --- a/dist/modes/interactive/components/tool-execution.js
 +++ b/dist/modes/interactive/components/tool-execution.js
 @@ -49,8 +49,8 @@ export class ToolExecutionComponent extends Container {
@@ -1993,7 +1997,7 @@ index 8296492..8ff139b 100644
          this.hideComponent = false;
          if (this.hasRendererDefinition()) {
 diff --git a/dist/modes/interactive/interactive-mode.js b/dist/modes/interactive/interactive-mode.js
-index 1724059..26432e1 100644
+index cbd936501adcf0663f06ab29c1e5466207350f64..d1d465971fe4136337f2e5ba1e52e537f5592f1a 100644
 --- a/dist/modes/interactive/interactive-mode.js
 +++ b/dist/modes/interactive/interactive-mode.js
 @@ -547,7 +547,11 @@ export class InteractiveMode {
@@ -2376,7 +2380,7 @@ index 1724059..26432e1 100644
              return { component: selector, focus: selector };
          });
      }
-@@ -4640,10 +4877,13 @@ export class InteractiveMode {
+@@ -4640,7 +4847,10 @@ export class InteractiveMode {
              };
              const defaultProvider = this.settingsManager.getDefaultProvider();
              const defaultModel = this.settingsManager.getDefaultModel();
@@ -2387,12 +2391,8 @@ index 1724059..26432e1 100644
 +            const selector = new ModelSelectorComponent(this.ui, this.session.model, this.session.modelRuntime, this.session.scopedModels, (model) => selectModel(model, true), () => {
                  done();
                  this.ui.requestRender();
--            }, initialSearchInput, (model) => selectModel(model, true), defaultProvider && defaultModel ? { provider: defaultProvider, id: defaultModel } : undefined);
-+            }, initialSearchInput, (model) => selectModel(model, true), defaultProvider && defaultModel ? { provider: defaultProvider, id: defaultModel } : undefined);
-             return { component: selector, focus: selector, dispose: () => selector.dispose() };
-         });
-     }
-@@ -5613,7 +5853,12 @@ export class InteractiveMode {
+             }, initialSearchInput, (model) => selectModel(model, true), defaultProvider && defaultModel ? { provider: defaultProvider, id: defaultModel } : undefined);
+@@ -5613,7 +5823,12 @@ export class InteractiveMode {
          const outputPath = this.getPathCommandArgument(text, "/export");
          try {
              if (outputPath?.endsWith(".jsonl")) {
@@ -2407,7 +2407,7 @@ index 1724059..26432e1 100644
              }
              else {
 diff --git a/dist/utils/zip.js b/dist/utils/zip.js
-index a70771b..2060102 100644
+index 3068af95e4a5b64bb5556ae316cb2021a696a06a..13fbaa87923e0735a8fb7f600c5cf0849fab6ad9 100644
 --- a/dist/utils/zip.js
 +++ b/dist/utils/zip.js
 @@ -1,4 +1,4 @@
