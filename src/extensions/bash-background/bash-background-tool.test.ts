@@ -17,7 +17,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { createToolContext } from "../__mocks__/context.js"
 import { createFakeOps, type FakeOps } from "./__mocks__/fake-bash-ops.js"
 import { createBackgroundBashToolDefinition } from "./bash-background-tool.js"
-import { createProcessRegistry } from "./process-registry.js"
+import { createProcessRegistry, USER_STOP_REASON } from "./process-registry.js"
 import { createReviewCoordinator } from "./review-coordinator.js"
 import type { BashSessionState } from "./session-registry.js"
 import { createTerminalDelivery } from "./terminal-delivery.js"
@@ -64,11 +64,59 @@ describe("createBackgroundBashToolDefinition — shape", () => {
 			required?: string[]
 		}
 		expect(schema.properties).toHaveProperty("command")
+		expect(schema.properties).not.toHaveProperty("cwd")
 		expect(schema.required).toEqual(["command"])
 		// Legacy timing inputs are retained for compatibility but carry no
 		// description that would teach the model to use them.
 		expect(schema.properties.timeout?.description).toBeUndefined()
 		expect(schema.properties.checkin_interval?.description).toBeUndefined()
+	})
+
+	it("adds and applies a cwd only through the host opt-in resolver", async () => {
+		const state = makeState(5)
+		const ops = createFakeOps()
+		const tool = createBackgroundBashToolDefinition("/test/root", {
+			operations: ops,
+			state,
+			resolveCwd: (cwd) => (cwd === undefined ? "/test/root" : `/test/root/${cwd}`),
+		})
+		expect(Value.Check(tool.parameters, { command: "pwd", cwd: "packages/app" })).toBe(true)
+
+		const resultPromise = tool.execute(
+			"call-cwd",
+			{ command: "pwd", cwd: "packages/app" } as never,
+			undefined,
+			undefined,
+			createToolContext({ cwd: "/test/root" }),
+		)
+		await Promise.resolve()
+		expect(ops.started[0]?.cwd).toBe("/test/root/packages/app")
+		await ops.exit(0)
+		await resultPromise
+	})
+
+	it.each([
+		{ execution: "background", controlAvailable: true },
+		{ execution: "blocking", controlAvailable: false },
+	])("rejects a cwd without the host resolver before $execution execution", async ({ controlAvailable }) => {
+		const state = makeState(5)
+		const ops = createFakeOps()
+		const tool = createBackgroundBashToolDefinition("/test/root", {
+			operations: ops,
+			state,
+			controlToolAvailable: () => controlAvailable,
+		})
+
+		await expect(
+			tool.execute(
+				"call-cwd-rejected",
+				{ command: "pwd", cwd: "packages/app" } as never,
+				undefined,
+				undefined,
+				createToolContext({ cwd: "/test/root" }),
+			),
+		).rejects.toThrow("A cwd parameter is not enabled for this Bash tool.")
+		expect(ops.started).toHaveLength(0)
 	})
 
 	it("base description stays timeout-free; the production description is composed by bashBackgroundExtension", () => {
@@ -307,6 +355,19 @@ describe("createBackgroundBashToolDefinition — handoff", () => {
 		expect(ops.aborted).toBe(true)
 		expect(state.coordinator.size).toBe(0)
 		expect(state.registry.size).toBe(0)
+	})
+
+	it("a user stop of a foreground command throws instead of looking like a clean exit", async () => {
+		vi.useFakeTimers()
+		const state = makeState(60)
+		const ops = createFakeOps()
+		const tool = makeTool(ops, state)
+		const execPromise = callExecute(tool, { command: "npm test" })
+		await Promise.resolve()
+		const assertion = expect(execPromise).rejects.toThrow("Command stopped by user")
+		const [snapshot] = state.registry.listDisplaySnapshots()
+		await state.registry.kill(snapshot.handle, USER_STOP_REASON)
+		await assertion
 	})
 
 	it("safety-limit kill before the handoff surfaces the distinct reason", async () => {

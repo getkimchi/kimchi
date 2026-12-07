@@ -249,7 +249,7 @@ describe("teleport progress — narrow terminals", () => {
 			expect(component).toBeDefined()
 
 			const expectFits = () => {
-				let lines: string[] = []
+				let lines: readonly string[] = []
 				expect(() => {
 					lines = component?.render(width) ?? []
 				}).not.toThrow()

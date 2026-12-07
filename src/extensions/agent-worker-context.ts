@@ -37,6 +37,11 @@ export function isAgentWorker(): boolean {
 	return workerContext.getStore() !== undefined || process.env.KIMCHI_SUBAGENT === "1"
 }
 
+/** True only inside an in-process worker; the subprocess env flag does not count. */
+export function isInProcessAgentWorker(): boolean {
+	return workerContext.getStore() !== undefined
+}
+
 export function runAsAgentWorker<T>(fn: () => Promise<T>, info: AgentWorkerInfo = {}): Promise<T> {
 	// Copy: the store is this run's own object, so later updates stay in the run.
 	return workerContext.run({ ...info }, fn)

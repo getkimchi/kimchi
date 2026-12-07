@@ -53,10 +53,15 @@ Behavior and contracts documented per topic — read the linked doc when working
 - [docs/memory-extension.md](docs/memory-extension.md) · [docs/memory-residency.md](docs/memory-residency.md) — memory: LLM-extraction pipeline, disk-backed residency and display budget
 - [docs/model-routing.md](docs/model-routing.md) — auto model routing
 - [docs/permission-classifier.md](docs/permission-classifier.md) — what happens when the permission classifier fails: fail-closed policy, outage copy, circuit breaker
+- [docs/read-only-bash-programs.md](docs/read-only-bash-programs.md) — which bash programs run without a prompt, their per-tool flag rules, and how to add one
 - [docs/pii-redaction-tokens.md](docs/pii-redaction-tokens.md) — reversible redaction tokens (`redaction.renderMode: "tokens"`), vault lifetime, surface guarantee matrix
 - [docs/pr-cost-reporting.md](docs/pr-cost-reporting.md) — PR cost reporting and its accuracy checks ([docs/work-attribution-accuracy.md](docs/work-attribution-accuracy.md))
 - [docs/project-trust.md](docs/project-trust.md) — project-trust permission master switch and the `.kimchi/` folder contract
 - [docs/response-language.md](docs/response-language.md) — reply-language rule and the `language` pin (`kimchi config set language`, `/language`)
+- [docs/review-command.md](docs/review-command.md) — `/review`, manifests, headless protocol, and TUI/ACP/print coordination
+- [docs/review-runner.md](docs/review-runner.md) — review worktrees and ordinary subagent execution
+- [docs/review-panel.md](docs/review-panel.md) — panel selection, candidate checkpoints, reconciliation, and wrap-up
+- [docs/review-orchestrator.md](docs/review-orchestrator.md) — continuous orchestrator lifecycle, setup, follow-ups, and recovery
 - [docs/review-targets.md](docs/review-targets.md) — local target parsing/resolution, working-tree snapshots, and commentable-line anchors
 - [docs/session-build-entry.md](docs/session-build-entry.md) — `kimchi_build` session entry: which harness build (version/commit/dirty) produced a session
 - [docs/session-messages.md](docs/session-messages.md) — `list_agents` / `message_agent` to subagents and other local TUI sessions: routing, socket folder, delivery, permission-mode approval
@@ -66,6 +71,7 @@ Behavior and contracts documented per topic — read the linked doc when working
 - [docs/subagents/](docs/subagents/) — built-in subagent personae (code-reviewer, research-assistant, test-writer)
 - [docs/teleport.md](docs/teleport.md) — teleporting sessions to remote sandboxes
 - [docs/tui-wheel-scroll.md](docs/tui-wheel-scroll.md) — TUI wheel-scroll speed tuning
+- [docs/web-fetch-egress.md](docs/web-fetch-egress.md) — web_fetch network policy: blocked address classes, `webFetch.allowPrivateNetworks` opt-in, DNS pinning, browser proxy, upstream proxy and `NO_PROXY`
 - [docs/windows/](docs/windows/) — Windows platform notes
 - [docs/work-attribution.md](docs/work-attribution.md) — proxying agent work to authored PRs (`--work`)
 

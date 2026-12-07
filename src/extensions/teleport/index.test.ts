@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { createCommandContext } from "../__mocks__/context.js"
 import { runRemoteSessions } from "./commands/remote-sessions.js"
+import { runTerminal } from "./commands/terminal.js"
 import teleportExtension from "./index.js"
 
 const { isInSandboxClusterMock, osTypeMock } = vi.hoisted(() => ({
@@ -33,6 +34,14 @@ vi.mock("./commands/ssh-config.js", () => ({ runSshConfig: vi.fn() }))
 
 function makePi() {
 	return { registerCommand: vi.fn() } as unknown as ExtensionAPI
+}
+
+function getHandler(pi: ExtensionAPI, name: string) {
+	const calls = (pi.registerCommand as ReturnType<typeof vi.fn>).mock.calls
+	const config = calls.find(([registered]) => registered === name)?.[1] as {
+		handler: (args: string, ctx: ReturnType<typeof createCommandContext>) => Promise<void>
+	}
+	return config.handler
 }
 
 describe("teleportExtension", () => {
@@ -92,12 +101,8 @@ describe("teleportExtension", () => {
 	it("passes the SSO organization from auth.json to the commands", async () => {
 		const pi = makePi()
 		teleportExtension(pi)
-		const calls = (pi.registerCommand as ReturnType<typeof vi.fn>).mock.calls
-		const remoteSessions = calls.find(([name]) => name === "remote-sessions")?.[1] as {
-			handler: (args: string, ctx: ReturnType<typeof createCommandContext>) => Promise<void>
-		}
 
-		await remoteSessions.handler("", createCommandContext())
+		await getHandler(pi, "remote-sessions")("", createCommandContext())
 
 		expect(runRemoteSessions).toHaveBeenCalledWith(
 			"",
@@ -105,5 +110,14 @@ describe("teleportExtension", () => {
 				credentials: expect.objectContaining({ token: "tok", organizationId: "org-a" }),
 			}),
 		)
+	})
+
+	it.each(["tui", "rpc"] as const)("passes the %s run mode to /terminal", async (mode) => {
+		const pi = makePi()
+		teleportExtension(pi)
+
+		await getHandler(pi, "terminal")("ws", { ...createCommandContext(), mode })
+
+		expect(runTerminal).toHaveBeenCalledWith("ws", expect.objectContaining({ mode }))
 	})
 })

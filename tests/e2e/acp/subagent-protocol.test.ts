@@ -341,6 +341,135 @@ describe("ACP integration — native subagent sessions", () => {
 		STARTUP_TIMEOUT_MS,
 	)
 
+	it(
+		"keeps an automatic budget reminder child-only and preserves an explicit resume projection",
+		async () => {
+			const task = "Complete two bounded inspection turns before reporting the queue fixture."
+			const title = "Bounded queue reminder"
+			const childResult = "QUEUE-ORIGINAL-RESULT"
+			const resumePrompt = "Continue only after the original bounded result."
+			const resumedResult = "QUEUE-RESUMED-RESULT"
+			const queueReminder = "You're at 50% of your turn budget."
+			const parentRequest = "Run the bounded child through its original task."
+			const resumeRequest = "Resume the bounded child with its returned agent ID."
+			let fixture: AcpFixture | undefined
+			try {
+				fixture = await startAcpFixture({
+					artifactName: "subagent-protocol-queue-reminder",
+					clientCapabilities: { subagents: {} },
+					responses: [
+						{
+							match: (request) => requestBody(request).includes(parentRequest),
+							toolCalls: [
+								{
+									id: "queue-parent-spawn",
+									function: {
+										name: "Agent",
+										arguments: JSON.stringify({
+											prompt: task,
+											description: title,
+											subagent_type: "general-purpose",
+											max_turns: 6,
+										}),
+									},
+								},
+							],
+						},
+						{
+							match: (request) => requestBody(request).includes(childResult),
+							stream: ["The original child completed."],
+						},
+						{
+							match: (request) => requestBody(request).includes(resumedResult),
+							stream: ["The explicit resume completed."],
+						},
+						{
+							match: (request) => {
+								const body = requestBody(request)
+								return body.includes(resumeRequest) && body.includes(childResult)
+							},
+							toolCalls: [
+								{
+									id: "queue-parent-resume",
+									function: {
+										name: "resume_subagent",
+										arguments: JSON.stringify({
+											agent_id: "__AGENT_ID__",
+											prompt: resumePrompt,
+											max_turns: 2,
+											max_duration: 60,
+										}),
+									},
+								},
+							],
+						},
+						{
+							forSubagent: true,
+							match: (request) => requestBody(request).includes(resumePrompt),
+							stream: [resumedResult],
+						},
+						{
+							forSubagent: true,
+							match: (request) => requestBody(request).includes(queueReminder),
+							stream: [childResult],
+						},
+						...["queue-read-1", "queue-read-2"].map((id, index) => ({
+							forSubagent: true,
+							toolCalls: [
+								{
+									id,
+									function: { name: "read", arguments: JSON.stringify({ path: "missing.txt", offset: index + 1 }) },
+								},
+							],
+						})),
+					],
+				})
+				const activeFixture = fixture
+				const parentId = await newSession(activeFixture, activeFixture.workDir)
+				expect((await prompt(activeFixture, parentId, parentRequest)).stopReason).toBe("end_turn")
+
+				const initialTask = findDirectedTask(activeFixture, parentId, task)
+				if (initialTask.entry.update.sessionUpdate !== "session_message") throw new Error("Missing initial task")
+				const initialMessageId = initialTask.entry.update.messageId
+				const childId = initialTask.childId
+				const parentMessages = activeFixture.client.sessionUpdates.filter(
+					({ sessionId, update }) => sessionId === parentId && update.sessionUpdate === "session_message",
+				)
+				expect(
+					parentMessages.filter(
+						({ update }) => update.sessionUpdate === "session_message" && update.messageId !== initialMessageId,
+					),
+					"an automatic queue reminder adds no parent-directed task projection",
+				).toEqual([])
+				const reminderChunks = activeFixture.client.sessionUpdates.filter(
+					({ sessionId, update }) =>
+						sessionId === childId &&
+						update.sessionUpdate === "session_message_chunk" &&
+						update.content.type === "text" &&
+						update.content.text.includes(queueReminder),
+				)
+				expect(reminderChunks, "the reminder remains exactly once in the child transcript").toHaveLength(1)
+
+				expect((await prompt(activeFixture, parentId, resumeRequest)).stopReason).toBe("end_turn")
+
+				const resumed = findDirectedTask(activeFixture, parentId, resumePrompt)
+				if (resumed.entry.update.sessionUpdate !== "session_message") throw new Error("Missing resumed task")
+				const resumedMessageId = resumed.entry.update.messageId
+				expect(resumed.childId).toBe(childId)
+				const resumedParentMessages = activeFixture.client.sessionUpdates.filter(
+					({ sessionId, update }) =>
+						sessionId === parentId &&
+						update.sessionUpdate === "session_message" &&
+						update.messageId === resumedMessageId,
+				)
+				expect(resumedParentMessages, "the real resume has exactly one parent-directed projection").toHaveLength(1)
+			} finally {
+				await fixture?.stop()
+			}
+		},
+		STARTUP_TIMEOUT_MS,
+	)
+
 	it.each(["session/load", "session/resume"] as const)(
 		"projects a new child after %s",
 		async (method) => {

@@ -16,6 +16,7 @@ import { isVerifierRequest, verifierCheck, verifierSubmit } from "../e2e/tui/sup
 const BINARY_PATH = resolve("dist/bin/kimchi")
 const PACKAGE_DIR = resolve("dist/share/kimchi")
 const PROCESS_EXIT_TIMEOUT_MS = 12_000
+const TERM_GRACE_MS = 2_000
 
 async function withFermentV2PrintFixture(
 	options: Parameters<typeof startFakeOpenAiServer>[0],
@@ -92,7 +93,7 @@ it("resumes a verifier that ended without submitting, completes headless, and de
 				sessionPath,
 				"/ferment-v2 Reply with exactly NO_TODO_DRAFT and no other characters.",
 			)
-			const failure = `timedOut=${result.timedOut} code=${result.code}\nstdout=${result.stdout}\nstderr=${result.stderr}`
+			const failure = describeFailure(result, sessionPath, fake)
 
 			expect(result.timedOut, failure).toBe(false)
 			expect(result.code, failure).toBe(0)
@@ -116,11 +117,11 @@ it("keeps --print alive across continue and exits only after Ferment V2 evaluate
 		{ responses: fermentV2Responses() },
 		async ({ fake, homeDir, workDir, sessionPath }) => {
 			const result = await runFermentV2Print(homeDir, workDir, sessionPath)
-			const fermentV2Runs = readFermentV2Journal(sessionPath)
-			const failure = `timedOut=${result.timedOut} code=${result.code} sessionExists=${existsSync(sessionPath)}\nstdout=${result.stdout}\nstderr=${result.stderr}`
+			const failure = describeFailure(result, sessionPath, fake)
 
 			expect(result.timedOut, failure).toBe(false)
 			expect(result.code, failure).toBe(0)
+			const fermentV2Runs = readFermentV2Journal(sessionPath)
 			expect(
 				fermentV2Runs.some((fermentV2) => fermentV2.lastEvaluation?.verdict === "continue"),
 				failure,
@@ -147,13 +148,13 @@ it("pauses --print and exits nonzero when final-answer delivery fails", {
 }, async () => {
 	await withFermentV2PrintFixture(
 		{ responses: fermentV2Responses({ streamError: "scripted final delivery failure" }) },
-		async ({ homeDir, workDir, sessionPath }) => {
+		async ({ fake, homeDir, workDir, sessionPath }) => {
 			const result = await runFermentV2Print(homeDir, workDir, sessionPath)
-			const fermentV2Runs = readFermentV2Journal(sessionPath)
-			const failure = `timedOut=${result.timedOut} code=${result.code} sessionExists=${existsSync(sessionPath)}\nstdout=${result.stdout}\nstderr=${result.stderr}`
+			const failure = describeFailure(result, sessionPath, fake)
 
 			expect(result.timedOut, failure).toBe(false)
 			expect(result.code, failure).toBe(1)
+			const fermentV2Runs = readFermentV2Journal(sessionPath)
 			expect(fermentV2Runs.at(-1), failure).toMatchObject({
 				status: "paused",
 				lastEvaluation: { verdict: "met" },
@@ -172,11 +173,11 @@ it("exits --print with code 0 when the verifier never submits a verdict, instead
 		{ responses: unparseableEvaluatorResponses() },
 		async ({ fake, homeDir, workDir, sessionPath }) => {
 			const result = await runFermentV2Print(homeDir, workDir, sessionPath)
-			const fermentV2Runs = readFermentV2Journal(sessionPath)
-			const failure = `timedOut=${result.timedOut} code=${result.code} sessionExists=${existsSync(sessionPath)}\nstdout=${result.stdout}\nstderr=${result.stderr}`
+			const failure = describeFailure(result, sessionPath, fake)
 
 			expect(result.timedOut, failure).toBe(false)
 			expect(result.code, failure).toBe(0)
+			const fermentV2Runs = readFermentV2Journal(sessionPath)
 			expect(fermentV2Runs.at(-1)?.status, failure).toBe("paused")
 			expect(fermentV2Runs.at(-1)?.lastEvaluation?.verdict, failure).toBe("unavailable")
 			expect(fermentV2Runs.at(-1)?.lastEvaluation?.reason, failure).toContain("ended without submitting a verdict")
@@ -200,11 +201,11 @@ it("answers a resumed --print prompt instead of crashing on the session_start re
 
 			const prompt = "Check on progress please."
 			const result = await runFermentV2Print(homeDir, workDir, sessionPath, prompt)
-			const fermentV2Runs = readFermentV2Journal(sessionPath)
-			const failure = `timedOut=${result.timedOut} code=${result.code} sessionExists=${existsSync(sessionPath)}\nstdout=${result.stdout}\nstderr=${result.stderr}`
+			const failure = describeFailure(result, sessionPath, fake)
 
 			expect(result.timedOut, failure).toBe(false)
 			expect(result.code, failure).toBe(0)
+			const fermentV2Runs = readFermentV2Journal(sessionPath)
 			expect(result.stderr, failure).not.toMatch(/Agent is already processing/)
 			expect(
 				fake.requests.some(
@@ -234,11 +235,11 @@ it("delivers an evaluated final answer after resuming an active --print session"
 			writeSeededActiveFermentV2Session(sessionPath, workDir, true)
 
 			const result = await runFermentV2Print(homeDir, workDir, sessionPath, "Continue the active objective.")
-			const fermentV2Runs = readFermentV2Journal(sessionPath)
-			const failure = `timedOut=${result.timedOut} code=${result.code}\nstdout=${result.stdout}\nstderr=${result.stderr}`
+			const failure = describeFailure(result, sessionPath, fake)
 
 			expect(result.timedOut, failure).toBe(false)
 			expect(result.code, failure).toBe(0)
+			const fermentV2Runs = readFermentV2Journal(sessionPath)
 			expect(result.stdout.trim(), failure).toBe("RESUMED_FINAL_AFTER_EVALUATION")
 			expect(`${result.stdout}\n${result.stderr}`, failure).not.toContain("This extension ctx is stale")
 			expect(fermentV2Runs.at(-1)?.status, failure).toBe("complete")
@@ -257,11 +258,11 @@ it("exits --print after update_ferment_v2 blocked persists final turn usage", { 
 		{ responses: blockedFermentV2Responses() },
 		async ({ fake, homeDir, workDir, sessionPath }) => {
 			const result = await runFermentV2Print(homeDir, workDir, sessionPath)
-			const fermentV2Runs = readFermentV2Journal(sessionPath)
-			const failure = `timedOut=${result.timedOut} code=${result.code} sessionExists=${existsSync(sessionPath)}\nstdout=${result.stdout}\nstderr=${result.stderr}`
+			const failure = describeFailure(result, sessionPath, fake)
 
 			expect(result.timedOut, failure).toBe(false)
 			expect(result.code, failure).toBe(0)
+			const fermentV2Runs = readFermentV2Journal(sessionPath)
 			expect(fermentV2Runs.at(-1)?.status, failure).toBe("blocked")
 			expect(fermentV2Runs.at(-1)?.tokensUsed, failure).toBe(10)
 			expect(fake.requests.filter((request) => request.url.startsWith("/openai/v1/chat/completions"))).toHaveLength(1)
@@ -297,11 +298,11 @@ it("exits --print cleanly after the Ferment V2 token budget is reached", { timeo
 				sessionPath,
 				"/ferment-v2 --tokens 10 implement feature A",
 			)
-			const fermentV2Runs = readFermentV2Journal(sessionPath)
-			const failure = `timedOut=${result.timedOut} code=${result.code} sessionExists=${existsSync(sessionPath)}\nstdout=${result.stdout}\nstderr=${result.stderr}`
+			const failure = describeFailure(result, sessionPath, fake)
 
 			expect(result.timedOut, failure).toBe(false)
 			expect(result.code, failure).toBe(0)
+			const fermentV2Runs = readFermentV2Journal(sessionPath)
 			expect(fermentV2Runs.at(-1), failure).toMatchObject({ status: "budget_limited", tokensUsed: 10 })
 			expect(result.stdout, failure).not.toContain("UNVERIFIED_POST_BUDGET_OUTPUT")
 			expect(readFileSync(sessionPath, "utf-8"), failure).not.toContain("UNVERIFIED_POST_BUDGET_OUTPUT")
@@ -310,6 +311,41 @@ it("exits --print cleanly after the Ferment V2 token budget is reached", { timeo
 			expect(`${result.stdout}\n${result.stderr}`, failure).not.toContain("Extension error")
 		},
 	)
+})
+
+it("describeFailure keeps timeout diagnostics when the journal has a truncated last line", () => {
+	const tempRoot = mkdtempSync(join(tmpdir(), "kimchi-ferment-v2-describe-failure-"))
+	try {
+		const sessionPath = join(tempRoot, "main.jsonl")
+		writeFileSync(sessionPath, '{"type":"session"}\n{"type":"custom","customType":"kimchi_ferment_v2_st')
+		const text = describeFailure(
+			{ code: null, stdout: "partial-out", stderr: "partial-err", timedOut: true, termExit: null },
+			sessionPath,
+			{ requests: [] },
+		)
+		expect(text).toContain("timedOut=true")
+		expect(text).toContain("termExit=none")
+		expect(text).toContain("lastJournal=<unreadable: ")
+		expect(text).toContain("chatRequests=0")
+		expect(text).toContain("stdout=partial-out")
+	} finally {
+		rmSync(tempRoot, { recursive: true, force: true })
+	}
+})
+
+const termExitCases: { termExit: TermExit | null; expected: string }[] = [
+	{ termExit: { code: 143, signal: null }, expected: "termExit=code=143" },
+	{ termExit: { code: null, signal: "SIGTERM" }, expected: "termExit=signal=SIGTERM" },
+	{ termExit: null, expected: "termExit=none" },
+]
+
+it.each(termExitCases)("describeFailure renders $expected", ({ termExit, expected }) => {
+	const text = describeFailure(
+		{ code: null, stdout: "", stderr: "", timedOut: true, termExit },
+		join(tmpdir(), "kimchi-ferment-v2-missing-session.jsonl"),
+		{ requests: [] },
+	)
+	expect(text.split("\n")[0]).toContain(` ${expected} `)
 })
 
 function resumedActiveFermentV2Responses() {
@@ -601,6 +637,52 @@ function writeKimchiConfig(homeDir: string, fakeBaseUrl: string, models = resolv
 	)
 }
 
+// A killed process can leave a truncated last line; the diagnostics must survive that.
+function describeLastJournalEntry(sessionPath: string): string {
+	try {
+		return JSON.stringify(readFermentV2Journal(sessionPath).at(-1))
+	} catch (error) {
+		return `<unreadable: ${error instanceof Error ? error.message : String(error)}>`
+	}
+}
+
+interface TermExit {
+	code: number | null
+	signal: NodeJS.Signals | null
+}
+
+interface PrintRunResult {
+	code: number | null
+	stdout: string
+	stderr: string
+	timedOut: boolean
+	termExit: TermExit | null
+}
+
+// How the process reacted to the timeout SIGTERM:
+// code=143: the print-mode handler ran and dispose finished, so the process was waiting on a promise.
+// signal=SIGTERM: no handler was left because print mode had ended, so an open handle kept the process alive.
+// none: the event loop was blocked, or dispose hung past the grace period.
+function formatTermExit(termExit: TermExit | null): string {
+	if (termExit?.code != null) return `code=${termExit.code}`
+	if (termExit?.signal) return `signal=${termExit.signal}`
+	return "none"
+}
+
+function describeFailure(
+	result: PrintRunResult,
+	sessionPath: string,
+	fake: Pick<FakeOpenAiServer, "requests">,
+): string {
+	const chatRequests = fake.requests.filter((request) => request.url.startsWith("/openai/v1/chat/completions"))
+	return [
+		`timedOut=${result.timedOut} code=${result.code} termExit=${formatTermExit(result.termExit)} sessionExists=${existsSync(sessionPath)}`,
+		`lastJournal=${describeLastJournalEntry(sessionPath)} chatRequests=${chatRequests.length}`,
+		`stdout=${result.stdout}`,
+		`stderr=${result.stderr}`,
+	].join("\n")
+}
+
 function runFermentV2Print(
 	homeDir: string,
 	workDir: string,
@@ -609,7 +691,7 @@ function runFermentV2Print(
 	permissionMode: "default" | "auto" | "yolo" = "yolo",
 	extraEnv: Record<string, string> = {},
 ) {
-	return new Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }>((resolvePromise) => {
+	return new Promise<PrintRunResult>((resolvePromise) => {
 		const child = spawn(
 			BINARY_PATH,
 			["--print", "--provider", "fake", "--model", DEFAULT_MODEL.slug, "--session", sessionPath],
@@ -629,16 +711,28 @@ function runFermentV2Print(
 		let stdout = ""
 		let stderr = ""
 		let timedOut = false
+		let termExit: TermExit | null = null
+		let killTimer: NodeJS.Timeout | undefined
+		let sentKill = false
 		child.stdout.setEncoding("utf-8").on("data", (chunk) => (stdout += chunk))
 		child.stderr.setEncoding("utf-8").on("data", (chunk) => (stderr += chunk))
 		child.stdin.end(prompt)
 		const timeout = setTimeout(() => {
 			timedOut = true
-			child.kill("SIGKILL")
+			child.kill("SIGTERM")
+			killTimer = setTimeout(() => {
+				sentKill = true
+				child.kill("SIGKILL")
+			}, TERM_GRACE_MS)
 		}, PROCESS_EXIT_TIMEOUT_MS)
-		child.once("exit", (code) => {
+		child.once("exit", (code, signal) => {
 			clearTimeout(timeout)
-			resolvePromise({ code, stdout, stderr, timedOut })
+			if (killTimer) {
+				clearTimeout(killTimer)
+				// Keep code and signal apart: they mean different things (see formatTermExit).
+				if (!sentKill) termExit = { code, signal }
+			}
+			resolvePromise({ code, stdout, stderr, timedOut, termExit })
 		})
 	})
 }

@@ -56,6 +56,7 @@ import {
 import { basename, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { GATEWAY_ORGANIZATION_HEADER, resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
+import { type ConcurrencyLimiter, createConcurrencyLimiter } from "../../utils/concurrency-limiter.js"
 import { fetchWithRetry, isRetryableStatus } from "../../utils/http.js"
 import { redactText } from "../pii-redaction/redactor.js"
 import {
@@ -84,15 +85,21 @@ import {
 	MEMORY_CAPTURE_WINDOW_CHARS,
 	MEMORY_DRAIN_COMMIT_CONCURRENCY,
 	MEMORY_DRAIN_CONCURRENCY,
+	MEMORY_DRAIN_COOLDOWN_CAP_MS,
 	MEMORY_DRAIN_HARD_TIMEOUT_MS,
 	MEMORY_DRAIN_INACTIVITY_MS,
 	MEMORY_DRAIN_JOB_BATCH,
+	MEMORY_DRAIN_START_JITTER_MS,
 	MEMORY_FACT_MAX_CHARS,
+	MEMORY_MAX_INFLIGHT,
+	MEMORY_RATE_LIMIT_JITTER_MS,
+	MEMORY_RETRY_ROUND_DELAY_MS,
 	MEMORY_SUPERSEDE_BATCH_FACTS,
 	MEMORY_USER_ID,
 	PENDING_JOB_MAX_AGE_MS,
 	POISON_JOB_MAX_ATTEMPTS,
 	POISON_JOB_TTL_MS,
+	readEnvNumber,
 	SUPERSEDE_SEARCH_TOPK,
 	TRANSIENT_JOB_MAX_ATTEMPTS,
 	UNKNOWN_CAPTURE_SESSION_ID,
@@ -410,6 +417,27 @@ interface GatewayLlmOptions {
 	abortSignal?: AbortSignal
 }
 
+let memoryModelLimiter: ConcurrencyLimiter | undefined
+
+/** Per-worker-process limiter for memory model calls (see config.ts MEMORY_MAX_INFLIGHT). */
+export function getMemoryModelLimiter(): ConcurrencyLimiter {
+	memoryModelLimiter ??= createConcurrencyLimiter({
+		maxInFlight: Math.max(1, Math.floor(readEnvNumber("KIMCHI_MEMORY_MAX_INFLIGHT", MEMORY_MAX_INFLIGHT))),
+		maxPauseMs: MEMORY_DRAIN_COOLDOWN_CAP_MS,
+	})
+	return memoryModelLimiter
+}
+
+/** Runs one model request while holding a limiter slot; the slot covers the request's internal retries. */
+async function withModelSlot<T>(signal: AbortSignal | undefined, call: () => Promise<T>): Promise<T> {
+	const release = await getMemoryModelLimiter().acquire(signal)
+	try {
+		return await call()
+	} finally {
+		release()
+	}
+}
+
 /**
  * Deterministic extraction failure — the same call at temperature 0 will
  * fail the same way, so draining again is wasted tokens. Raised for
@@ -465,37 +493,41 @@ export async function chatJson(
 			{ role: "user", content: user },
 		],
 	}
-	const response = await fetchWithRetry(
-		// Relative join (no leading slash) so the gateway's base path
-		// (https://llm.kimchi.dev/openai/v1) is preserved.
-		new URL("chat/completions", options.baseURL.endsWith("/") ? options.baseURL : `${options.baseURL}/`).toString(),
-		{
-			method: "POST",
-			headers: {
-				"content-type": "application/json",
-				authorization: `Bearer ${options.apiKey}`,
-				...(options.organizationId ? { [GATEWAY_ORGANIZATION_HEADER]: options.organizationId } : {}),
+	const response = await withModelSlot(options.abortSignal, () =>
+		fetchWithRetry(
+			// Relative join (no leading slash) so the gateway's base path
+			// (https://llm.kimchi.dev/openai/v1) is preserved.
+			new URL("chat/completions", options.baseURL.endsWith("/") ? options.baseURL : `${options.baseURL}/`).toString(),
+			{
+				method: "POST",
+				headers: {
+					"content-type": "application/json",
+					authorization: `Bearer ${options.apiKey}`,
+					...(options.organizationId ? { [GATEWAY_ORGANIZATION_HEADER]: options.organizationId } : {}),
+				},
+				body: JSON.stringify(requestBody),
 			},
-			body: JSON.stringify(requestBody),
-		},
-		{
-			fetchImpl: options.fetchImpl,
-			timeoutMs: 120_000,
-			retry: { maxRetries: maxAttempts - 1 },
-			signal: options.abortSignal,
-		},
-	).catch((err: unknown) => {
-		// Timeout / network failure after the retry budget — attempts were
-		// made but no usage came back; a failed row keeps the outage visible
-		// in the local ledger.
-		recordUsage({ kind, model: options.model, failed: true, durationMs: elapsedRequestMs(startedAt) })
-		options.onExchange?.({
-			request: { model: options.model, system, user },
-			error: err instanceof Error ? err.message : String(err),
-			...requestCancellationMetadata(err),
-		})
-		throw err
-	})
+			{
+				fetchImpl: options.fetchImpl,
+				timeoutMs: 120_000,
+				retry: { maxRetries: maxAttempts - 1 },
+				signal: options.abortSignal,
+				retryAfterJitterMs: MEMORY_RATE_LIMIT_JITTER_MS,
+				onRateLimited: ({ delayMs }) => getMemoryModelLimiter().pause(delayMs),
+			},
+		).catch((err: unknown) => {
+			// Timeout / network failure after the retry budget — attempts were
+			// made but no usage came back; a failed row keeps the outage visible
+			// in the local ledger.
+			recordUsage({ kind, model: options.model, failed: true, durationMs: elapsedRequestMs(startedAt) })
+			options.onExchange?.({
+				request: { model: options.model, system, user },
+				error: err instanceof Error ? err.message : String(err),
+				...requestCancellationMetadata(err),
+			})
+			throw err
+		}),
+	)
 	if (!response.ok) {
 		recordUsage({ kind, model: options.model, failed: true, durationMs: elapsedRequestMs(startedAt) })
 		options.onExchange?.({
@@ -1355,6 +1387,7 @@ export async function runCaptureWorker(argv: string[], options: RunCaptureWorker
 	// entire run. Contention with a LIVE holder fails fast — the pending/
 	// queue is durable and this spawn's --job file was only the trigger, so
 	// this process exits 0 instead of parking a runtime on the poller.
+	await sleepMs(jitteredDelayMs(readEnvNumber("KIMCHI_MEMORY_DRAIN_START_JITTER_MS", MEMORY_DRAIN_START_JITTER_MS)))
 	const release = await acquireCaptureLock(defaultMemoryDir())
 	if (release === null) {
 		console.log("[memory-capture] drain already running — deferring to the active drain")
@@ -1515,6 +1548,15 @@ type ExtractionOutcome =
 	| { ok: true; facts: TaggedFacts; paused?: true }
 	| { ok: false; kind: "poison" | "transient"; paused?: never }
 
+/** Uniform random delay in [0, maxMs); 0 or negative disables the delay. */
+export function jitteredDelayMs(maxMs: number, random: () => number = Math.random): number {
+	return maxMs > 0 ? random() * maxMs : 0
+}
+
+function sleepMs(ms: number): Promise<void> {
+	return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve()
+}
+
 /**
  * Process every pending capture job, pipelined in three phases (see the
  * module header): A — sequential claim pass; B — parallel extraction; C —
@@ -1525,6 +1567,7 @@ type ExtractionOutcome =
  * for the `kimchi memory dashboard` drill-down.
  */
 async function drainPendingJobs(dbPath: string, options: RunCaptureWorkerOptions): Promise<number> {
+	getMemoryModelLimiter().resetPauseBudget()
 	// Drain-span instrumentation: the bench's only cost signal used to be
 	// wall-clock between turns. These checkpoints print one summary line per
 	// drain so slow phases (triage/extraction/commit/supersede) are visible
@@ -1628,14 +1671,16 @@ async function drainPendingJobs(dbPath: string, options: RunCaptureWorkerOptions
 			// candidate against the conversation that produced it, so fabricated
 			// or contradicted facts score low instead of passing on plausibility.
 			const gateTraced = trace !== null && job !== undefined ? withGateApiHook(gate, "valuation", { job }, trace) : gate
-			const answers = await batchChoice(
-				gateTraced,
-				buildValuationState(existing, sources),
-				facts,
-				valuationQuestion,
-				undefined,
-				undefined,
-				"valuation",
+			const answers = await withModelSlot(gateTraced.abortSignal, () =>
+				batchChoice(
+					gateTraced,
+					buildValuationState(existing, sources),
+					facts,
+					valuationQuestion,
+					undefined,
+					undefined,
+					"valuation",
+				),
 			)
 			for (const [i, fact] of facts.entries()) {
 				const verdict = answers[i]
@@ -1730,7 +1775,9 @@ async function drainPendingJobs(dbPath: string, options: RunCaptureWorkerOptions
 			try {
 				const job = basename(task.plan.jobFile)
 				const gateTraced = trace ? withGateApiHook(gate, "triage", { job, window: task.index }, trace) : gate
-				const response = await decide(gateTraced, renderWindow(task.window), triageQuestions(), "triage")
+				const response = await withModelSlot(gate.abortSignal, () =>
+					decide(gateTraced, renderWindow(task.window), triageQuestions(), "triage"),
+				)
 				const verdict = triageVerdict(response.answers)
 				if (verdict.skip) {
 					trace?.emit({
@@ -1789,6 +1836,7 @@ async function drainPendingJobs(dbPath: string, options: RunCaptureWorkerOptions
 		.filter((index) => index >= 0)
 	if (retryIndices.length > 0) {
 		console.error(`[memory-capture] retrying ${retryIndices.length} window extraction failure(s)`)
+		await sleepMs(jitteredDelayMs(readEnvNumber("KIMCHI_MEMORY_RETRY_ROUND_DELAY_MS", MEMORY_RETRY_ROUND_DELAY_MS)))
 		const retried = await mapWithConcurrency(
 			retryIndices.map((index) => tasks[index] as ExtractionTask),
 			drainConcurrency,

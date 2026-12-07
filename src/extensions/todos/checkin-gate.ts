@@ -39,6 +39,12 @@ export const CHECKIN_STALENESS_OPENINGS_PER_REQUEST = 2
  *  single source of truth. */
 export const TODO_CHECKIN_BLOCK_PREFIX = "⏸ Todo check-in pending (input revision "
 
+/** True for the harness-owned reminder prepended to a deferred call's result.
+ *  Telemetry strips this block before classifying the tool's own output. */
+export function isCheckinDeferralReminder(text: string): boolean {
+	return text.startsWith(TODO_CHECKIN_BLOCK_PREFIX) && text.includes("This expensive tool call was admitted")
+}
+
 export type CheckinReason = "user_input" | "staleness" | "plan_submission"
 
 export interface CheckinPending {
@@ -80,6 +86,19 @@ interface SessionGateState {
 	 *  kept for the session (their transcript rows stay collapsed) and
 	 *  disposed with it. */
 	blockedToolCalls: Set<string>
+	/** Expensive calls admitted while a check remains pending. Each marker is
+	 * consumed by that call's tool_result so its reminder is delivered once. */
+	deferredToolCalls: Set<string>
+	/** Whether this pending-check opening already used its one deferral.
+	 *  Transition table:
+	 *  - set: deferCheckinForToolCall (admission gate, pending non-empty)
+	 *  - cleared: reconcileCheckinScope (last scope closes),
+	 *    dropIrrelevantPending (last relevant scope drops),
+	 *    markCheckinPending (0->N opening), and clearCheckinDeferrals
+	 *    (turn_end reclaims an undelivered marker).
+	 *  One deferral per opening is deliberate; unlike the staleness budget it
+	 *  does not reset when a newer input revision updates the same check. */
+	deferralUsed: boolean
 	/** One-line descriptions of work calls blocked while checks were
 	 *  pending, drained into the re-issue reminder when the gate closes
 	 *  (all checks resolved). Kept separate from blockedToolCalls: that set
@@ -92,6 +111,11 @@ interface SessionGateState {
 const gateStates = new Map<string, SessionGateState>()
 const gateListeners = new Set<(sessionId: string, change: CheckinGateChange) => void>()
 
+/** Reset the one-deferral budget whenever the pending set is empty. */
+function resetDeferralIfIdle(state: SessionGateState): void {
+	if (state.pendingByScope.size === 0) state.deferralUsed = false
+}
+
 function sessionState(sessionId: string): SessionGateState {
 	let state = gateStates.get(sessionId)
 	if (!state) {
@@ -102,6 +126,8 @@ function sessionState(sessionId: string): SessionGateState {
 			stalenessOpeningsRevision: 0,
 			enforcementActive: true,
 			blockedToolCalls: new Set(),
+			deferredToolCalls: new Set(),
+			deferralUsed: false,
 			blockedWork: [],
 		}
 		gateStates.set(sessionId, state)
@@ -154,6 +180,8 @@ export function markCheckinPending(
 ): void {
 	if (scopes.length === 0) return
 	const state = sessionState(sessionId)
+	// A new opening starts with its one deferral available again.
+	resetDeferralIfIdle(state)
 	let changed = false
 	for (const scope of scopes) {
 		const scopeKey = getTodoScopeKey(scope)
@@ -225,6 +253,7 @@ export function reconcileCheckinScope(
 		// The write-epoch flag resets with the epoch: a reconciled list may
 		// escalate again in a later epoch if it is neglected again.
 		state.stalenessOpenedEpochs.delete(scopeKey)
+		resetDeferralIfIdle(state)
 	}
 	if (closed || method === "confirm") {
 		notify(sessionId, { kind: "reconciled", scope, method, closed })
@@ -256,6 +285,7 @@ export function dropIrrelevantPending(sessionId: string, relevant: readonly Todo
 			changed = true
 		}
 	}
+	resetDeferralIfIdle(state)
 	if (changed) notify(sessionId, { kind: "pending" })
 }
 
@@ -345,7 +375,32 @@ export function recordStalenessOpening(sessionId: string, inputRevision: number)
 	state.stalenessOpenings += 1
 }
 
-// ── Gate-blocked tool call registry ──────────────────────────────────────────
+// ── Gate-blocked and deferred tool call registries ──────────────────────────
+
+/** Admit a generated expensive call without losing the still-pending check.
+ *  Returns false when this pending-check opening already used its one deferral. */
+export function deferCheckinForToolCall(sessionId: string, toolCallId: string): boolean {
+	const state = sessionState(sessionId)
+	if (state.deferralUsed) return false
+	state.deferralUsed = true
+	state.deferredToolCalls.add(toolCallId)
+	return true
+}
+
+/** Consume the result-time reminder for an expensive admitted call. */
+export function consumeCheckinDeferral(sessionId: string, toolCallId: string): boolean {
+	return gateStates.get(sessionId)?.deferredToolCalls.delete(toolCallId) ?? false
+}
+
+/** Reclaim markers whose calls did not produce a result before the turn ended.
+ *  An undelivered marker means the reminder never reached the model, so the
+ *  opening's one-deferral budget is restored with it. */
+export function clearCheckinDeferrals(sessionId: string): void {
+	const state = gateStates.get(sessionId)
+	if (!state || state.deferredToolCalls.size === 0) return
+	state.deferredToolCalls.clear()
+	state.deferralUsed = false
+}
 
 /** Record a tool call the gate blocked. Written only from the gate's
  *  tool_call hook — harness knowledge the transcript renderer can trust.

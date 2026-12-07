@@ -15,6 +15,114 @@ next rebaser must avoid. Keep patch headers to the three durable fields.
 
 ---
 
+## 1.6.0 — rebase from 1.3.0 (pi-schema validation, block-cached Markdown, readonly render)
+
+Rebased with `pnpm pi-upgrade bump` (mechanical: exact, then `patch --fuzz=3`) and the
+conflicting hunks resolved by hand. 133 hunks: 10 conflicted, the rest applied exactly or
+with context drift only. Evidence: the upgrade PR body (`pnpm pi-upgrade evidence`).
+
+Cross-cutting upstream changes the rebaser must know:
+
+- **`Component.render()` returns `readonly string[]`, and `Container` returns the same cached
+  array while its children are unchanged.** Mutating render output in place now corrupts
+  later frames. Typecheck found `src/components/input-panel.ts` (spliced `tui.render()`'s
+  array). The TUI e2e suite found the ones typecheck could not see — prototype hooks typed
+  through `any`: `patchUserMessageRender` prefixed the cached array in place, so a resumed
+  session rendered `❯  ❯ …` past the terminal width and **crashed the TUI**
+  (`mcp-stdio` "resumed plan-mode session"), and the assistant hook appended "Worked for"
+  twice. Both (and the side-chat focus chrome) now copy before decorating; regression tests
+  in `tool-rendering.test.ts`. Rule for the next rebase: grep `originalRender.call` /
+  `render.call` and never write into the returned array.
+- **pi-ai's main entry no longer re-exports TypeBox's `Type`, and its `StringEnum` returns a
+  pi-schema `Schema`** (TypeBox `Static` infers `unknown`). kimchi imports `Type` from
+  `typebox` and uses `src/shared/string-enum.ts` (mirror of Pi's extension-view helper).
+- **`provider-attribution.js` is gone**: attribution now rides `getClientIdentity()` →
+  pi-ai `getAttributionHeaders()`, still gated by `PI_TELEMETRY` (kimchi forces `0`).
+
+### `@earendil-works/pi-ai`
+
+- **REWORKED — JSON-encoded tool arguments.** pi 1.5 replaced TypeBox `Value.Convert` +
+  `coerceWithJsonSchema` with a single pi-schema `parse()` (with `coerce: true`). Its
+  coercion does not decode JSON strings: `'["a","b"]'` becomes `['["a","b"]']` (silently
+  wrong) and a JSON-string object or `{}`-as-empty-array is rejected. The three old hunks
+  are replaced by one `decodeJsonEncoded()` pre-pass before `parse()`. The pre-pass restores
+  1.3's successful results from upstream's `coerceWithJsonSchema` walker: it walks properties,
+  ordinary/tuple items, `allOf`, `additionalProperties` and `patternProperties`, resolves local
+  `$defs`/`definitions` refs with a cycle guard, and validates independent `anyOf`/`oneOf`
+  clones so string-accepting variants stay strings. Accepted variants continue through the
+  same node's remaining composition and member walkers, and boolean `true` preserves the
+  original value. `items`/`prefixItems` imply arrays even without `type`, including `{}` as an
+  empty array. Wrong shapes retain their path-rich error for plain arrays/objects but defer to
+  full validation when another declared type or variant could accept the original string;
+  nullable multi-type coercion therefore retains pi-schema's native result. Decoding still runs
+  on a `structuredClone`.
+- **DROPPED — conversion-error wrapping and the `TYPEBOX_KIND` guard drop.** Native: the
+  1.6 error already lists per-path messages plus the received arguments, and there is no
+  TypeBox guard left.
+- **REBASED (fuzz) — LiteLLM `cache_creation_tokens`** in `openai-completions.js`.
+
+### `@earendil-works/pi-tui`
+
+- **PORTED — Markdown stroke + soft-wrap glue onto `renderBlock()`.** 1.5 split `render()`
+  into a per-block cached `renderBlock()` (only the streaming block re-renders). The padded
+  /stroked line + `carrySoftWrapMark()` moved into `renderBlock()`; the paddingY rows stay in
+  `render()` (which now defines its own `leftMargin`). Marks are value-keyed, so reused
+  cached blocks keep their glue.
+- **REBASED (fuzz) — box.js stroke, utils.js glue tracking.**
+
+### `@earendil-works/pi-coding-agent`
+
+- **RE-TARGETED — Bun `Type2` Proxy.** Extensions' pi-ai module is now
+  `pi-ai-extension-view.js` (compat + TypeBox `Type` + a TypeBox `StringEnum`). The auto-
+  applied hunk still wrapped `bundledPiAiCompat`, which 1.6 no longer imports (a load-time
+  `ReferenceError`); the Proxy now wraps `bundledPiAiExtensionView`. Candidate for removal:
+  the view re-exports `Type` explicitly — verify the compiled binary without the Proxy.
+- **PORTED — bash `terminateGroup` pipe cleanup** (earendil-works/pi#10929, still open):
+  1.6 reshaped the timeout block (`exitedBeforeDeadlineAfterMs`); the kill now goes through
+  `terminateGroup()` again, keeping upstream's new bookkeeping.
+- **PORTED — model-selector table adapter.** `MAX_VISIBLE` is a module constant now and the
+  native list shows a distinct model name (#5916); the kimchi table path is unchanged and
+  the fallback list keeps upstream's name suffix.
+- **PORTED — collapsed skill diagnostics with upstream `[Skill warnings]` label.** Kimchi
+  retains its calm collapsed summary and expand behavior; the expanded block follows upstream's
+  `[Skill warnings]` rename instead of the former `[Skill conflicts]` override (pinned by the
+  `skill-conflicts-summary` TUI e2e).
+- **REBASED (fuzz) — loader, model-resolver, trust-manager, message components,
+  thinking-selector, tool-execution.**
+
+### `pi-mcp-adapter@5.3.2` (adapter itself not upgraded)
+
+- **NEW — readonly render signatures** for McpPanelView / McpSetupPanelView (+ overlay
+  wrappers) / CollapsibleText. Type-only; required because kimchi type-checks the adapter's
+  TS sources against pi-tui 1.6. Removal: adapter upgrade.
+
+### Behaviour changes caught by kimchi's tripwire tests
+
+- **DROPPED — export template tree-walker rewrite** (`scripts/export-template-fixes.js`).
+  Pi 1.6's export template walks the session tree iteratively itself (sortChildren,
+  mapNodes, markActive); the conformance tripwire saw 0/3 anchors. Replaced by a witness
+  (`src/utils/export-template-iterative.test.ts`) that fails if a recursive walker returns.
+- **ACCEPTED — `/resume` search no longer typo-matches message text.** Typo-tolerant
+  (scattered) matching now applies to session name and folder only; messages and ids
+  match exactly. kimchi delegates search to upstream; the adapter test now exercises a
+  name typo.
+- **WITNESS FLIPPED — sanitized overflow text.** pi-ai 1.6 added a LiteLLM overflow
+  pattern (`/context window exceeded/i`) that kimchi's sanitized display text matches, so
+  upstream now starts overflow recovery from it alone. kimchi's raw-error restore stays
+  (covers sanitized errors without that phrase, e.g. the HTML 413 case).
+- **REVIEWED — reworded `edit` tool guidelines** (same intent; still curated out of
+  kimchi's prompt). Snapshot updated.
+
+### Upstream surface decisions
+
+`cacheWarming` default `streaming` → `idle` kept at `streaming` (seeded, user value wins);
+`pi auth login|logout` intercepted (`kimchi login`); `extensionChangelogVersions` adopted;
+`selfUpdateCommand` / `PI_SELF_UPDATE_COMMAND` unreachable. `PI_CODEMODE_MAX_WORKERS` adopted as-is:
+default 2, pool shared by all sessions in the process, about 256 MB script heap limit per worker;
+no kimchi setting added.
+
+---
+
 ## 1.3.0 — rebase from 0.85.1 (transcript “worlds” redesign)
 
 The new core reworked the session subsystem: system messages now carry prompts and tool

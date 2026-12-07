@@ -1,11 +1,14 @@
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
 import { getParsedCliArgs } from "../../cli-args.js"
+import { registerReadOnlyToolProvider } from "../../shared/planning/tool-profile-manager.js"
+import { REVIEW_SUBMISSION_TOOL_NAMES } from "../../shared/review-submissions.js"
 import { resolveReviewDirectories } from "./paths.js"
 import {
 	DEFAULT_WRITER_LIMIT,
 	REVIEW_FINDING_PRIORITIES,
 	REVIEW_FINDING_TYPES,
+	REVIEW_REPLY_VERDICTS,
 	type ReviewSubmitContext,
 	type SubmitResult,
 	submitFinding,
@@ -28,6 +31,8 @@ function invalidWriterLimit(configuredLimit: string | undefined): SubmitResult |
 	return undefined
 }
 
+export const REVIEW_RESULT_SUBMISSION_TOOL_NAMES = REVIEW_SUBMISSION_TOOL_NAMES
+
 type ReviewInvocation =
 	| { context: ReviewSubmitContext; rejection?: never }
 	| { context?: never; rejection: SubmitResult }
@@ -40,6 +45,14 @@ export default function reviewSubmitExtension(pi: ExtensionAPI, binding?: Review
 	if (binding === undefined) {
 		pi.registerFlag("review", {
 			description: "Enable review mode and its submit tools",
+			type: "boolean",
+		})
+		pi.registerFlag("trust-change", {
+			description: "Permit repository code for a plain headless /review target",
+			type: "boolean",
+		})
+		pi.registerFlag("allow-install", {
+			description: "Approve dependency installation for an executing /review target",
 			type: "boolean",
 		})
 		pi.registerFlag("review-writer", {
@@ -68,6 +81,7 @@ export default function reviewSubmitExtension(pi: ExtensionAPI, binding?: Review
 		const value = pi.getFlag(name)
 		return typeof value === "string" ? value : undefined
 	}
+	registerReadOnlyToolProvider(pi, () => REVIEW_RESULT_SUBMISSION_TOOL_NAMES)
 	const contextFor = (cwd: string): ReviewInvocation => {
 		if (binding) return { context: binding }
 		const rejection = invalidWriterLimit(stringFlag("review-writer-limit"))
@@ -109,6 +123,12 @@ export default function reviewSubmitExtension(pi: ExtensionAPI, binding?: Review
 				suggestion: Type.String({ description: "The actionable fix, 1–500 Unicode code points after trimming" }),
 				priority: Type.Union(REVIEW_FINDING_PRIORITIES.map((value) => Type.Literal(value))),
 				type: Type.Union(REVIEW_FINDING_TYPES.map((value) => Type.Literal(value))),
+				origin: Type.Optional(
+					Type.Union([Type.Literal("introduced"), Type.Literal("pre_existing"), Type.Literal("unknown")]),
+				),
+				deferred: Type.Optional(
+					Type.Literal(true, { description: "Present only for a triaged deferred security or safety finding" }),
+				),
 				derived_from: Type.Optional(
 					Type.Array(Type.String(), {
 						maxItems: 50,
@@ -126,6 +146,16 @@ export default function reviewSubmitExtension(pi: ExtensionAPI, binding?: Review
 		},
 	})
 
+	const summaryTriageItem = Type.Object(
+		{
+			title: Type.String({ minLength: 1, maxLength: 80 }),
+			path: Type.String({ minLength: 1, maxLength: 512 }),
+			line: Type.Integer({ minimum: 1, maximum: 2_147_483_647 }),
+			note: Type.String({ minLength: 1, maxLength: 500 }),
+		},
+		{ additionalProperties: false },
+	)
+
 	pi.registerTool({
 		name: "submit_summary",
 		label: "Submit Review Summary",
@@ -139,6 +169,9 @@ export default function reviewSubmitExtension(pi: ExtensionAPI, binding?: Review
 				}),
 				score: Type.Optional(Type.Integer({ minimum: 0, maximum: 100 })),
 				estimated_effort_to_review: Type.Optional(Type.Integer({ minimum: 1, maximum: 5 })),
+				pre_existing: Type.Optional(Type.Array(summaryTriageItem, { maxItems: 20 })),
+				outside_scope: Type.Optional(Type.Array(summaryTriageItem, { maxItems: 20 })),
+				edge_cases: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { maxItems: 20 })),
 				environment_gaps: Type.Optional(
 					Type.Array(
 						Type.Object(
@@ -169,23 +202,14 @@ export default function reviewSubmitExtension(pi: ExtensionAPI, binding?: Review
 		name: "submit_reply",
 		label: "Submit Review Reply",
 		description:
-			"Validate and store a local reply to an existing thread from the configured review context directory (default: .kimchi/review-context under the current project). Replies are restricted to our own findings and threads marked as mentioning the bot. Only our threads can use resolve or reopen. Own-finding replies require verdict, evidence_kind, and evidence. Missing thread context rejects every reply. Writes are local and atomic; nothing is posted.",
+			"Validate and store a local reply to an existing thread from the configured review context directory (default: .kimchi/review-context under the current project). Replies are restricted to our own findings and threads marked as mentioning the bot. Only our threads can use resolve or reopen. Own-finding replies require verdict, evidence_kind, and evidence. Still-present verdicts not_fixed, partially_fixed, and regressed never use resolve; fixed and no_longer_applicable never use reopen; unverified uses none. A withdrawn verdict uses action resolve on an open own thread or action none on an already-resolved own thread or a mention-only thread, and always requires non-empty disproving evidence with evidence_kind other than none. Resolve only an open thread; reopen only a resolved thread with new evidence at the current head. Missing or malformed thread context rejects every reply. Writes are local and atomic; nothing is posted.",
 		promptSnippet: "Store a scoped local review-thread reply without posting it",
 		parameters: Type.Object(
 			{
 				thread_id: Type.String({ description: "Existing thread ID from comments.json" }),
 				body: Type.String({ description: "Reply body (maximum 64 KiB in UTF-8)" }),
 				action: Type.Union([Type.Literal("resolve"), Type.Literal("reopen"), Type.Literal("none")]),
-				verdict: Type.Optional(
-					Type.Union([
-						Type.Literal("fixed"),
-						Type.Literal("not_fixed"),
-						Type.Literal("partially_fixed"),
-						Type.Literal("no_longer_applicable"),
-						Type.Literal("regressed"),
-						Type.Literal("unverified"),
-					]),
-				),
+				verdict: Type.Optional(Type.Union(REVIEW_REPLY_VERDICTS.map((value) => Type.Literal(value)))),
 				evidence_kind: Type.Optional(
 					Type.Union([
 						Type.Literal("code_reference"),

@@ -13,7 +13,7 @@ session works in the same repository (worktrees of one repository count):
 
 ```text
 Ask your other session instead?
-“Checkout rounding” is open in this repository and may already know this work.
+“Checkout rounding [e50820]” is open in this repository and may already know this work.
 Yes lets your sessions message each other from now on. /session-messages changes it.
 ```
 
@@ -27,7 +27,7 @@ session; a no is remembered too, so Kimchi does not ask again. Change it any tim
 ```text
 /session-messages enable
 /session-messages disable
-/session-messages        # show the current choice
+/session-messages        # the settings menu in the TUI; elsewhere, the current settings
 ```
 
 Sessions that are already running pick up the change after their current turn. After a
@@ -38,15 +38,15 @@ no, `steer_subagent` and `resume_subagent` still reach your subagents.
 Ask in plain words, for example:
 
 ```text
-List the other Kimchi sessions, then ask the web-app session to run its tests and reply to me.
+Ask @web-app to run its tests and reply to me.
 ```
 
 The agent uses three tools:
 
 - `list_agents` shows this session's subagents first (ID, type, status, task, start time),
   then each other session as `name [ref]`, idle or busy, with its branch, folder, start time and
-  whether it works in the same repository. Work that such a session already owns goes to it
-  as a message; other work can still go to a new subagent.
+  whether it works in the same repository. Linked sessions, which the agent can message, are
+  listed apart from the others.
   A session's name is its session name (set with `/name` or picked after the first turn)
   or, before that, the folder name. The ref is the last six characters of the session id.
 - `message_agent` takes `to` and the text. `to` is a subagent ID, a session name or tag, or
@@ -66,16 +66,17 @@ src/
 ```
 
 - **Tags at the start** send the rest of the prompt straight to those sessions, as your own
-  words. For example, `@api use the v2 endpoint instead` asks the receiving user to approve
-  that text as an instruction. A busy session reads it when its current step ends. An idle
-  session starts a turn. Answers come back to the sending session.
+  words: `@api use the v2 endpoint instead` reaches the api session as your instruction, and
+  the sending session only shows it. A busy session reads it when its current step ends. An
+  idle session starts a turn. Answers come back to the sending session.
 - **Tags anywhere else** leave it to the agent: `ask @api and @web to agree on the endpoint
   shape`. It sends each session its part and tells them about each other, so they can work
   it out as a team.
 
-A tag names whom you mean, not everyone: ask for checks on "what the other sessions
-built" with one tag, and the agent still finds the untagged ones, in any repository. It
-reads their folders but leaves their files alone, and sends each one what it found.
+A tag links the tagged session, and the first message links back; sessions tagged in one
+prompt can message each other. A yes to the subagent question links the sessions it names.
+A session nobody linked takes no message from an agent; older builds reach it only through
+a leading tag.
 Names with spaces, quotes or backslashes use JSON quoting, as in `@"Checkout \"VAT\" fix"`.
 Two sessions with one name get their ref, as in `@"shop [e50820]"`. You can still type in either session.
 
@@ -100,34 +101,44 @@ session. Its user sees
 it when its current step ends; an idle one starts a turn. A reply finds the sender by its
 ref, so it arrives even after the sender's name has changed.
 
-Each session retains the highest hop count it has received since its user last wrote or
-approved a tagged instruction. After 8 hops, sending waits until one of those actions
-starts a new chain.
-`/session-messages limit 20` changes the number for every session of the profile. One
-count per session (not per conversation) keeps a loop among three sessions from slipping
-past it. A repeated agent message asks for approval only once while the original is
-pending. After delivery, the receiver refuses an exact repeat from the same sender for
-10 seconds. After a refusal the sender can retry. Tagged user instructions are exempt
-from the duplicate check.
+Each session keeps the highest hop count it has received since its user last wrote, there
+or through a tag. After 8 hops, sending waits until the user writes again. One count per
+session (not per conversation) stops a loop among three sessions too.
+`/session-messages limit 20` changes the number for every session of the profile;
+`limit off` removes it, so agents keep messaging each other until you write in a session
+or press Esc. The receiver refuses an exact repeat from the same sender for 10 seconds;
+tagged user instructions are exempt.
+
+### Settings
+
+These settings apply to every session of the profile. The middle three decide who answers a session while it
+works on another session's request.
+
+| Setting | Choices | Default | What it changes |
+| --- | --- | --- | --- |
+| Messages between sessions | On, Off | Not asked yet | Whether sessions can message each other. |
+| Questions from requests | Agent decides, Session that asked, Me | Agent decides | Agent decides: the first questionnaire is held, the agent sends its questions with `message_agent` to that session or to the one the request names, and its next questionnaire opens here. Session that asked: every questionnaire is held until the wait runs out. Me: nothing is held. |
+| Tool approvals | Me, Asking agent, its user for risky calls, Asking agent alone | Me | Who answers permission prompts. With the middle choice, the asking session's user decides risky calls in a dialog: shell commands and other tools unless the classifier rated them low risk, anything it rated medium or high, and writes outside this session's folder. Its agent decides the rest. |
+| Wait before asking here | 1 min, 2 min, 5 min, Never | 2 min | How long a question or approval sent away waits before you are asked here. Never waits until an answer or a message from you. |
+| Messages in a row | 4, 8, 16, 32, any number, No limit | 8 | Hops before sending waits for a user; with No limit, agents go on until you write or press Esc. Approvals do not count. |
+
+In the TUI, `/session-messages` opens these as a menu, and each change saves at once. Elsewhere it shows them,
+and `limit <number>|off`, `questions agent|requester|me`, `approvals me|agent|requester` or `wait 1|2|5|never` after it
+changes one.
+
+An approval sent away carries the whole call, the session's folder and the classifier's risk and reason. Only a
+reply from that session that starts with APPROVE or DENY and the approval's code decides it; every other reply is
+a normal message. Each decision shows here. Writing here, turning messages off or no answer in time shows the
+prompt here and closes the other session's dialog; Esc stops the call. Approvals go only to the session whose
+request the current turn works on, never for what you wrote, and ask here once a second session sends work, until
+you write. A session on an older Kimchi build is never asked. A forwarded answer approves nothing.
 
 ## Permission modes
 
-The receiving TUI asks before a new peer message enters its conversation. The dialog shows
-the sender's claimed name and permission mode, the local mode, and the text to approve,
-shortened to its start when long.
-A leading tag always requires approval in the receiving TUI, even when the sessions use
-the same mode. Accepting a tagged instruction restarts that session's hop count.
-
-Sending to a peer authorizes one agent reply from it. The sender gives that peer a
-one-use return token and checks it against the peer ref and its own permission mode.
-The reply can arrive directly when the mode the peer reports also matches. The model
-sees the reply as peer input. Only the receiving user can approve a user instruction.
-
-Approvals and interactive questionnaires share the terminal in arrival order. Finish
-the current question to see the next one. Each message expires five minutes after receipt,
-including time spent behind other dialogs. A refusal or timeout sends one notice back with an
-excerpt of the original message so the sender can identify it. Subagents continue
-to follow their parent session's permission policy.
+The one question is whether sessions may message each other. Once that is yes, a session
+takes every message from a linked session without asking, in any permission mode. What its
+agent then does follows that session's own mode: in default or auto mode it still asks
+before the tools it always asks about. Subagents follow their parent session's mode.
 
 ## Studio and other ACP clients
 
@@ -156,8 +167,9 @@ Without both flags nothing changes: no inbox, tools, tags or question. With them
   for the client's `@` list; put `tag` into the prompt. It returns no sessions after a no.
 - Tags work as in the TUI, except that the agent also passes on leading tags, so its reply
   shows in the client.
-- The client can initiate conversations and watch sessions. Incoming messages that need
-  approval are refused because the client has no approval dialog between turns.
+- The client can initiate conversations and watch sessions. It takes only the reply to
+  its own message, which arrives when both sessions run in the same permission mode;
+  other messages are refused.
 
 ## How it works
 
@@ -169,9 +181,14 @@ crashed is removed the next time anyone lists. Quitting removes the session's so
 Discovery also reports the messaging protocol version. Restart an older session with the
 current build before sending messages or registering a watch.
 
-Each connection carries one newline-delimited JSON request (`info`, `message`, or
-`watch`) and an acknowledgment. A watch or a held message keeps that connection open
-for one final outcome. Losing a live watch connection reports the peer's exit, including
+Each connection carries one newline-delimited JSON request (`info`, `delegate`, `message`, or
+`watch`) and an acknowledgment. A session accepts approval requests only from peers it delegated
+work to, verified by a 36-character `delegation` token issued when sending the task and echoed on
+approval frames. An external orchestrator or spawn helper that delivers a worker's first task
+directly over the socket registers that delegation first with `{ "protocol": 2, "type": "delegate",
+"ref": "<worker-ref>" }` on the coordinator's socket, then includes the returned `delegation` token
+on the initial task frame sent to the worker. A watch keeps its connection open for one final
+outcome. Losing a live watch connection reports the peer's exit, including
 an abrupt process stop. Fresh connections cannot post notices. Each frame can contain
 up to 65,536 UTF-16 code units of JSON, excluding its newline. For longer messages,
 send a file path.

@@ -1,8 +1,9 @@
-import type { AgentContext, ClientCapabilities, SessionNotification } from "@agentclientprotocol/sdk/unstable"
+import type { ClientCapabilities, SessionNotification } from "@agentclientprotocol/sdk/unstable"
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { asSession } from "./__mocks__/fake-agent-session.js"
 import { RecordingFakeAgentSession as ProjectionFakeSession } from "./__mocks__/recording-agent-session.js"
+import { createRecordingConnection } from "./__mocks__/recording-connection.js"
 import { KimchiAcpAgent } from "./server.js"
 import {
 	absoluteSubagentCwd,
@@ -18,22 +19,6 @@ import {
 import { buildToolCall } from "./tool-calls/utils.js"
 
 const nativeSessions = new Map<string, ReturnType<typeof asSession>>()
-
-function recordingConnection(): { conn: AgentContext; updates: SessionNotification[]; extensions: unknown[] } {
-	const updates: SessionNotification[] = []
-	const extensions: unknown[] = []
-	return {
-		conn: {
-			notify: vi.fn(async (method: string, params: unknown) => {
-				if (method === "session/update") updates.push(params as SessionNotification)
-				else extensions.push({ method, params })
-			}),
-			request: vi.fn(),
-		} as unknown as AgentContext,
-		updates,
-		extensions,
-	}
-}
 
 function setCapabilities(agent: KimchiAcpAgent, capabilities: ClientCapabilities | undefined): void {
 	Reflect.set(agent, "clientCapabilities", capabilities)
@@ -65,7 +50,7 @@ async function createRoot(
 }> {
 	const root = new ProjectionFakeSession(id, "/workspace/root")
 	const roots = next ? [root, next] : [root]
-	const { conn, updates, extensions } = recordingConnection()
+	const { conn, updates, extNotifications: extensions } = createRecordingConnection()
 	const agent = new KimchiAcpAgent(conn, {
 		extensionFactories: [],
 		agentDir: "/tmp/acp-subagent-tests",
@@ -272,35 +257,56 @@ describe("subagent registry and child projection", () => {
 		await expect(agent.prompt({ sessionId: "native-child", prompt: [] })).rejects.toThrow()
 	})
 
-	it("projects a consumed orchestrator steer as a session-directed message", async () => {
+	it.each([
+		{ queue: "steering", prompt: "Review the failed assertion" },
+		{ queue: "followUp", prompt: "Check the alternate fixture" },
+	] as const)("projects a consumed $queue entry only to the child without duplicating a queue snapshot", async ({
+		queue,
+		prompt,
+	}) => {
 		const { agent, updates } = await createRoot("parent")
 		agents.push(agent)
 		const child = new ProjectionFakeSession("native-child")
 		createChild(agent, childEvent("parent", child))
 		updates.length = 0
-		child.emit({ type: "queue_update", steering: ["Review the failed assertion"], followUp: [] } as AgentSessionEvent)
+		const queued = { type: "queue_update", steering: [], followUp: [], [queue]: [prompt] } as AgentSessionEvent
+		child.emit(queued)
+		child.emit(queued)
 		child.emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
 
-		expect(updates).toHaveLength(3)
+		expect(updates).toHaveLength(2)
+		expect(updates.every((entry) => entry.sessionId === "native-child")).toBe(true)
 		expect(updates.every((entry) => update(entry).sessionUpdate !== "user_message_chunk")).toBe(true)
-		const parentMessage = update(updates[0] as SessionNotification)
-		const childMessage = update(updates[1] as SessionNotification)
-		expect(parentMessage).toMatchObject({
+		expect(
+			updates.filter((entry) => entry.sessionId === "parent" && update(entry).sessionUpdate === "session_message"),
+		).toEqual([])
+		const childMessage = update(updates[0] as SessionNotification)
+		expect(childMessage).toMatchObject({
 			sessionUpdate: "session_message",
 			senderSessionId: "parent",
 			recipientSessionId: "native-child",
+			content: [],
 		})
-		expect(updates[1]?.sessionId).toBe("native-child")
-		expect(parentMessage.recipientMessageId).toBe(childMessage.messageId)
-		expect(childMessage.senderMessageId).toBe(parentMessage.messageId)
-		expect(reconstructMessageText(updates).get(String(childMessage.messageId))).toBe("Review the failed assertion")
+		expect(childMessage.messageId).toEqual(expect.any(String))
+		expect(childMessage).not.toHaveProperty("senderMessageId")
+		expect(updates[1]).toMatchObject({
+			sessionId: "native-child",
+			update: {
+				sessionUpdate: "session_message_chunk",
+				messageId: childMessage.messageId,
+				content: { type: "text", text: prompt },
+			},
+		})
+		expect(reconstructMessageText(updates).get(String(childMessage.messageId))).toBe(prompt)
 	})
 
-	it("projects a resumed prompt on the existing route without re-announcing", async () => {
+	it("keeps only a genuine resumption on the parent after queue projection", async () => {
 		const { agent, updates } = await createRoot("parent")
 		agents.push(agent)
 		const child = new ProjectionFakeSession("native-child")
 		createChild(agent, childEvent("parent", child))
+		child.emit({ type: "queue_update", steering: ["Budget reminder"], followUp: [] } as AgentSessionEvent)
+		child.emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
 		updates.length = 0
 
 		createChild(
@@ -346,7 +352,7 @@ describe("subagent registry and child projection", () => {
 
 	it("keeps two roots and interleaved child streams isolated", async () => {
 		const roots = [new ProjectionFakeSession("root-a"), new ProjectionFakeSession("root-b")]
-		const { conn, updates } = recordingConnection()
+		const { conn, updates } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/acp-subagent-tests",
@@ -744,7 +750,7 @@ describe("subagent cancellation", () => {
 		const parentId = "failed-parent"
 		const parent = new ProjectionFakeSession(parentId)
 		const child = new ProjectionFakeSession("queued-child")
-		const { conn, updates } = recordingConnection()
+		const { conn, updates } = createRecordingConnection()
 		let failLoad = true
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
@@ -862,7 +868,7 @@ describe("subagent cancellation", () => {
 
 	it("stops all children on parent close only for the closing root", async () => {
 		const roots = [new ProjectionFakeSession("root-a"), new ProjectionFakeSession("root-b")]
-		const { conn } = recordingConnection()
+		const { conn } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/acp-subagent-tests",

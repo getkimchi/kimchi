@@ -80,8 +80,8 @@ export async function waitForEscalatedInput(
 }
 
 /**
- * Treat a selector as withdrawn without aborting or hiding it. A later mode
- * change must not make that stale selector clear the new dialog's slot.
+ * Report once when another dialog needs the screen while this one is open.
+ * The caller closes its own dialog.
  */
 export function watchEscalatedDialog(
 	ctx: ExtensionContext,
@@ -246,8 +246,8 @@ export function createEscalatedTerminalInteraction(
 						watchEscalatedDialog(
 							ctx,
 							() => {
-								// Never forward later aborts into a selector or text box
-								// whose slot was already taken by another dialog.
+								// The prompt closes its displaced dialog itself; the request
+								// goes on and must not reach it any more.
 								detachParentAbort()
 								onWithdraw()
 							},
@@ -263,8 +263,8 @@ export function createEscalatedTerminalInteraction(
 					workingLeftHidden = false
 					return outcome
 				}
-				// A different dialog withdrew this selection. The old selector is
-				// left alone; the request waits again and a fresh one is opened.
+				// A different dialog withdrew this selection. The request waits again
+				// and a fresh selector is opened once the other dialog closes.
 				workingLeftHidden = true
 				return { kind: "deferred" }
 			} finally {

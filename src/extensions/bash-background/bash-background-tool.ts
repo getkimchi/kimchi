@@ -30,11 +30,13 @@ import { readE2eSeam } from "../e2e-seam.js"
 import { createWorkCommitTrackingOperations } from "../work-attribution/commits.js"
 import { createBashRenderers } from "./bash-display.js"
 import {
+	ABORTED_REASON,
 	createProcessRegistry,
 	DEFAULT_BASH_PROCESS_LIMIT_SECONDS,
 	elapsedSecondsSince,
 	type ProcessDisplaySnapshot,
 	type ProcessRegistry,
+	TIMEOUT_REASON,
 } from "./process-registry.js"
 import { createReviewCoordinator } from "./review-coordinator.js"
 import type { BashSessionState } from "./session-registry.js"
@@ -53,7 +55,8 @@ export interface BackgroundBashToolDetails extends BashToolDetails {
 	exitCode?: number | null
 	/** True when this result is the pre-exit background handoff (process still alive). */
 	handoff?: boolean
-	/** Reason the process stopped, if any ("stop" | "safety-limit" | "aborted" | …). */
+	/** Why the process stopped: a KillReason, or UNKNOWN_REASON for an unknown
+	 *  handle. A failed exec stores its error message. */
 	reason?: string | null
 	/** Whole seconds the process has run (from spawn). Omitted when no handle is known. */
 	elapsedSeconds?: number
@@ -69,7 +72,18 @@ const backgroundBashSchema = Type.Object({
 	checkin_interval: Type.Optional(Type.Number()),
 })
 
+const backgroundBashWithCwdSchema = Type.Intersect([
+	backgroundBashSchema,
+	Type.Object({
+		cwd: Type.Optional(
+			Type.String({ minLength: 1, description: "Working directory resolved and validated by the caller." }),
+		),
+	}),
+])
+
 export type BackgroundBashInput = Static<typeof backgroundBashSchema>
+
+type BackgroundBashWithCwdInput = Static<typeof backgroundBashWithCwdSchema>
 
 export interface CreateBackgroundBashToolOptions extends BashToolOptions {
 	/** State owned by the calling session; omission creates an isolated tool-owned registry. */
@@ -88,6 +102,8 @@ export interface CreateBackgroundBashToolOptions extends BashToolOptions {
 	 * (./index.ts) always wires the check against the live active tool set.
 	 */
 	controlToolAvailable?: () => boolean
+	/** Opt in to a model-visible cwd parameter. The host validates every value before spawn. */
+	resolveCwd?: (cwd: string | undefined) => string
 }
 
 /**
@@ -152,7 +168,7 @@ export function createBackgroundBashToolDefinition(
 
 	async function execute(
 		toolCallId: string,
-		params: BackgroundBashInput,
+		params: BackgroundBashWithCwdInput,
 		signal: AbortSignal | undefined,
 		onUpdate: Parameters<ToolDefinition["execute"]>[3] | undefined,
 		ctx: Parameters<ToolDefinition["execute"]>[4],
@@ -162,6 +178,10 @@ export function createBackgroundBashToolDefinition(
 	}> {
 		const { command } = params
 		const { registry, coordinator } = state
+		if (params.cwd !== undefined && !options?.resolveCwd) {
+			throw new Error("A cwd parameter is not enabled for this Bash tool.")
+		}
+		const commandCwd = options?.resolveCwd?.(params.cwd) ?? cwd
 
 		// Blocking fallback (see module docstring): without a callable
 		// bash_control, no command is ever backgrounded. When the option is
@@ -175,13 +195,13 @@ export function createBackgroundBashToolDefinition(
 			controlAvailable = false
 		}
 		if (!controlAvailable) {
-			return executeBlocking(toolCallId, params, signal, onUpdate, ctx)
+			return executeBlocking(toolCallId, params, commandCwd, signal, onUpdate, ctx)
 		}
 
 		const handle = registry.spawn(
 			options?.operations ?? createWorkCommitTrackingOperations(ctx, toolCallId, defaultLocalOps(options)),
 			command,
-			cwd,
+			commandCwd,
 			undefined,
 			{
 				limitSeconds: state.limitSeconds,
@@ -210,7 +230,7 @@ export function createBackgroundBashToolDefinition(
 		}
 
 		if (outcome === "aborted") {
-			await registry.kill(handle, "aborted")
+			await registry.kill(handle, ABORTED_REASON)
 			unsubscribe?.()
 			coordinator.handleRemoved(handle)
 			await registry.remove(handle).catch(() => {})
@@ -362,7 +382,8 @@ export function createBackgroundBashToolDefinition(
 	 */
 	async function executeBlocking(
 		toolCallId: string,
-		params: BackgroundBashInput,
+		params: BackgroundBashWithCwdInput,
+		commandCwd: string,
 		signal: AbortSignal | undefined,
 		onUpdate: Parameters<ToolDefinition["execute"]>[3] | undefined,
 		ctx: Parameters<ToolDefinition["execute"]>[4],
@@ -376,7 +397,7 @@ export function createBackgroundBashToolDefinition(
 		const handle = registry.spawn(
 			options?.operations ?? createWorkCommitTrackingOperations(ctx, toolCallId, defaultLocalOps(options)),
 			command,
-			cwd,
+			commandCwd,
 			undefined,
 			{
 				limitSeconds: state.limitSeconds,
@@ -399,7 +420,7 @@ export function createBackgroundBashToolDefinition(
 		try {
 			const outcome = await awaitExitOrTimeout(handle, timeoutSeconds, signal)
 			if (outcome === "aborted") {
-				await registry.kill(handle, "aborted")
+				await registry.kill(handle, ABORTED_REASON)
 				throw new Error("Command aborted")
 			}
 			if (outcome === "timeout") {
@@ -409,14 +430,14 @@ export function createBackgroundBashToolDefinition(
 				// would untrack it silently (no output capture, no guard
 				// visibility), so the entry stays registered and the harness
 				// safety limit / shutdown drain still bound it.
-				await registry.kill(handle, "timeout").catch(() => {})
+				await registry.kill(handle, TIMEOUT_REASON).catch(() => {})
 				if (registry.getEntry(handle)?.state === "running") {
 					throw new Error(`Command timed out after ${timeoutSeconds} seconds but could not be stopped`)
 				}
 				// The reason renders as `killed (timeout)` in the facts
 				// header; the error text carries the upstream timeout spelling so
 				// bash-timeout-guidance steers compose unchanged.
-				await registry.kill(handle, "timeout").catch(() => {})
+				await registry.kill(handle, TIMEOUT_REASON).catch(() => {})
 			}
 
 			const entry = registry.getEntry(handle)
@@ -485,6 +506,8 @@ export function createBackgroundBashToolDefinition(
 		}
 	}
 
+	// The optional resolver narrows the runtime schema without changing the
+	// long-standing public TypeScript return type for existing callers.
 	return {
 		name: "bash",
 		label: wrapped.label,
@@ -492,7 +515,7 @@ export function createBackgroundBashToolDefinition(
 		promptSnippet: wrapped.promptSnippet,
 		// Background execution bypasses upstream's PI_* env injection. Do not
 		// advertise those variables in codemode's nested-tool declaration.
-		parameters: backgroundBashSchema,
+		parameters: options?.resolveCwd ? backgroundBashWithCwdSchema : backgroundBashSchema,
 		renderShell: wrapped.renderShell,
 		prepareArguments: wrapped.prepareArguments as
 			| ToolDefinition<typeof backgroundBashSchema>["prepareArguments"]
@@ -500,7 +523,7 @@ export function createBackgroundBashToolDefinition(
 		executionMode: wrapped.executionMode,
 		execute: execute as ToolDefinition<typeof backgroundBashSchema, BackgroundBashToolDetails | undefined>["execute"],
 		...createBashRenderers(() => state.registry),
-	}
+	} as ToolDefinition<typeof backgroundBashSchema, BackgroundBashToolDetails | undefined>
 }
 
 function snapshotBodyFallback(text: string): string {

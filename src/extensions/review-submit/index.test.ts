@@ -10,6 +10,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { Value } from "typebox/value"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
@@ -33,7 +34,15 @@ const validFinding = {
 	type: "bug" as const,
 }
 
-const REVIEW_FLAG_NAMES = ["review", "review-writer", "review-writer-limit", "review-context-dir", "review-output-dir"]
+const REVIEW_FLAG_NAMES = [
+	"review",
+	"trust-change",
+	"allow-install",
+	"review-writer",
+	"review-writer-limit",
+	"review-context-dir",
+	"review-output-dir",
+]
 
 describe("reviewSubmitExtension", () => {
 	const temporaryDirectories: string[] = []
@@ -68,17 +77,73 @@ describe("reviewSubmitExtension", () => {
 		expect(readdirSync(projectDir)).toEqual([])
 	})
 
-	it("registers all three tools and all five flags when --review is set", () => {
+	it("registers all three tools and all seven flags when --review is set", () => {
 		const harness = activeHarness()
 		expect(harness.getActiveToolNames()).toEqual(["submit_finding", "submit_summary", "submit_reply"])
 		expect(vi.mocked(harness.api.registerFlag).mock.calls.map(([name]) => name)).toEqual(REVIEW_FLAG_NAMES)
 		expect(vi.mocked(harness.api.registerFlag).mock.calls.map(([, options]) => options.type)).toEqual([
+			"boolean",
+			"boolean",
 			"boolean",
 			"string",
 			"string",
 			"string",
 			"string",
 		])
+	})
+
+	it("exposes withdrawn in the submit_reply verdict schema", () => {
+		const harness = activeHarness()
+		const tool = harness.getRegisteredTool("submit_reply")
+
+		expect(tool.description).toContain("action none on an already-resolved own thread or a mention-only thread")
+		expect(
+			Value.Check(tool.parameters, {
+				thread_id: "spurious",
+				body: "The earlier finding is withdrawn because the guard already rejects this input.",
+				action: "resolve",
+				verdict: "withdrawn",
+				evidence_kind: "code_reference",
+				evidence: "The guard precedes the cited call at head.",
+			}),
+		).toBe(true)
+	})
+
+	it("documents withdrawn and state-aware reopening in the reply contract", () => {
+		const contract = readFileSync(new URL("./SCHEMA.md", import.meta.url), "utf8")
+
+		expect(contract).toContain("`withdrawn`")
+		expect(contract).toContain("a spurious finding")
+		expect(contract).toContain("`reopen` is valid only when `resolved` is true")
+		expect(contract).toContain("`resolve` is valid only when `resolved` is false")
+		expect(contract).toContain("not be reopened on re-judgement alone")
+	})
+
+	it("forwards optional finding and summary triage fields through the registered tools", async () => {
+		const harness = activeHarness()
+		const finding = await harness
+			.getRegisteredTool("submit_finding")
+			.execute(
+				"finding-triage",
+				{ ...validFinding, origin: "unknown" as const, deferred: true as const },
+				undefined,
+				undefined,
+				createToolContext({ cwd: projectDir }),
+			)
+		expect(finding.details).toMatchObject({ accepted: true })
+		const summaryInput = {
+			...validSummary,
+			pre_existing: [{ title: "Old issue", path: "old.ts", line: 1, note: "Known limit." }],
+			outside_scope: [{ title: "Other work", path: "other.ts", line: 2, note: "Excluded." }],
+			edge_cases: ["Empty input was checked."],
+		}
+		const summary = await harness
+			.getRegisteredTool("submit_summary")
+			.execute("summary-triage", summaryInput, undefined, undefined, createToolContext({ cwd: projectDir }))
+		expect(summary.details).toMatchObject({ accepted: true })
+		expect(
+			JSON.parse(readFileSync(join(projectDir, ".kimchi", "review-output", "summary", "final.json"), "utf8")),
+		).toMatchObject(summaryInput)
 	})
 
 	it("honors --review-writer and its limit", async () => {

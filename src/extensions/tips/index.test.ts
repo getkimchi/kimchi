@@ -1,7 +1,11 @@
-import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent"
+import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent"
 import type { TUI } from "@earendil-works/pi-tui"
 import { visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { createCommandContext } from "../__mocks__/context.js"
+import { testTheme } from "../__mocks__/theme.js"
+import { mountReviewProgressComponent, stopReviewProgressAnimation } from "../review-command/progress-widget.js"
+import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import tipsExtension, { setTipWidgetLocation, TIPS_WIDGET_KEY } from "./index.js"
 import { TipRegistry } from "./registry.js"
 
@@ -16,6 +20,7 @@ vi.mock("../../config.js", () => ({
 type Handler = (event: unknown, ctx: unknown) => unknown
 const harnesses: Array<{ shutdown: () => unknown }> = []
 const restoreLocations: Array<() => void> = []
+const reviewContexts = new Set<ExtensionContext>()
 
 function theme(): Theme {
 	return {
@@ -49,7 +54,7 @@ function createHarness(options: { hasUI: boolean }) {
 		}),
 		custom: vi.fn(),
 	}
-	const ctx = { hasUI: options.hasUI, ui, cwd: "/test" }
+	const ctx = { hasUI: options.hasUI, ui, cwd: "/test", sessionManager: { getSessionId: () => "test-session" } }
 	const commands = new Map<string, { description: string; handler: (args: string, ctx: unknown) => Promise<unknown> }>()
 	const api = {
 		on: vi.fn((event: string, handler: Handler) => {
@@ -88,6 +93,8 @@ beforeEach(() => {
 
 afterEach(() => {
 	for (const harness of harnesses.splice(0)) harness.shutdown()
+	for (const ctx of reviewContexts) stopReviewProgressAnimation(ctx)
+	reviewContexts.clear()
 	for (const restore of restoreLocations.splice(0).reverse()) restore()
 })
 
@@ -103,6 +110,26 @@ describe("tips extension", () => {
 		const lines = harness.component()?.render(32)
 		expect(lines).toHaveLength(1)
 		expect(visibleWidth(lines?.[0] ?? "")).toBeLessThanOrEqual(32)
+	})
+
+	it("hides the startup tip while review progress is mounted", () => {
+		const harness = createHarness({ hasUI: true })
+		harness.start()
+		harness.ui.setWidget.mockClear()
+		// The real extension runner creates a different context object for each handler.
+		const reviewCtx = createCommandContext()
+		reviewContexts.add(reviewCtx)
+		const model = () => ({ target: {} as ResolvedReviewTarget })
+
+		mountReviewProgressComponent(reviewCtx, harness.tui, testTheme, model)
+		expect(harness.ui.setWidget).toHaveBeenCalledWith(TIPS_WIDGET_KEY, undefined, {
+			placement: "aboveEditor",
+		})
+
+		stopReviewProgressAnimation(reviewCtx)
+		expect(harness.ui.setWidget).toHaveBeenLastCalledWith(TIPS_WIDGET_KEY, expect.any(Function), {
+			placement: "aboveEditor",
+		})
 	})
 
 	it("keeps the mounted widget visible and rerenders after turns while tips remain eligible", () => {
@@ -185,7 +212,7 @@ describe("tips extension", () => {
 			notify: vi.fn(),
 			custom: vi.fn(),
 		}
-		const ctx = { hasUI: true, ui, cwd: "/test" }
+		const ctx = { hasUI: true, ui, cwd: "/test", sessionManager: { getSessionId: () => "test-session" } }
 		const api = {
 			on: vi.fn((event: string, handler: Handler) => {
 				handlers.set(event, handler)

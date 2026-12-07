@@ -4,7 +4,7 @@ A CI gate against resource regressions of the built binary. It failed to
 exist three times over: idle CPU scaling (v1.10), large-session resume cost
 (v1.11), tripled disk writes (v1.22) — all shipped unnoticed.
 
-Runs on Linux arm64 (one-SoC pool, exact hardware counters, and it measures
+Runs on Linux arm64 (GitHub's ARM pool, exact hardware counters, and it measures
 the linux-arm64 binary kimchi ships). The sampler keeps a macOS backend for
 local development runs; CI never uses it, because macOS VMs cannot report
 the counters the gate exists to measure.
@@ -19,12 +19,13 @@ nondeterministically — the cgroup never misses. Wall clock is never gated,
 with the one deliberate exception of keystroke echo latency, gated as a
 coarse absolute detector (below).
 
-Three scenarios, one per shipped regression class:
+Four gated scenarios, one per shipped regression class:
 
 | scenario | fixture | gated metrics | catches |
 |---|---|---|---|
+| `cold` | 35,040 populated-ledger records awaiting first translation | maximum keystroke echo latency | isolated first-pass event-loop freezes on cold data |
 | `session` | clean HOME, 2-turn TUI session with tools | work units, MB written, peak MB | per-turn blowups, write churn (v1.22) |
-| `resume` | 31 MB session, 12+ compactions, `--continue` | load/turn work units, peak MB | pre-compaction render cost (v1.11) |
+| `resume` | 31 MB session, 12+ compactions, `--continue` | load (spawn to READY) and post-READY work units, peak MB | pre-compaction render cost (v1.11) |
 | `idle` | aged synthetic install (ledger + stuck reporting queue), 90 s idle | steady-state work units, MB read, peak helper concurrency, keystroke p95 | background work scaling with data (v1.10) |
 
 The fake LLM server (`fakellm.py`) answers chat deterministically and
@@ -78,7 +79,32 @@ not max — a VM pause can stall one probe; it cannot lift 95% of them).
 Normal p95 is ~4 ms and the historical regressions stalled every
 keystroke at 0.9–1.9 s, so the threshold sits 25x above noise and 9x
 below a real regression — pass/fail is decided by orders of magnitude,
-never scheduling jitter. p50/max stay advisory.
+never scheduling jitter. Idle p50/max stay advisory.
+
+The cold scenario targets the opposite shape: one isolated hold during the
+first reconciliation pass, which p95 would dilute. It probes continuously
+for 20 seconds after READY, including the normal five-second delayed first
+pass, and gates maximum echo at an absolute 1,000 ms. P50 and p95 remain
+advisory for this lane. A five-second echo timeout records a 5,000 ms
+lower-bound sample and fails the repetition. A process exit during the
+window fails the repetition and records its exit code and screen tail. No
+echo samples, or no PR-cost snapshot upload after READY, also fails, so a
+disengaged cold fixture or a first pass that ran before the probes started
+cannot turn into a green run.
+
+**Resume cuts its phases at READY, not at a wall clock.** `load` is spawn
+to the ready prompt: the work of opening a 31 MB compacted session, which
+does not depend on how fast the core retires instructions. `turn` is
+everything after READY — the settling background passes and the first
+turn's render of pre-compaction history. The settle window still runs
+(background passes get time before the turn, and its screen-quiet timing
+stays advisory), but its work belongs to turn. Cutting at a fixed
+duration after READY instead charged 30% more work to `load` on a faster
+SoC for the same binary: when GitHub's ARM pool started also serving
+Neoverse-V3 hosts (2026-12-03), every V3 run failed `resume.load_instr`
+at 1.01-1.10x with no code change behind it. With the READY boundary
+the two SoCs agree — `load` 6.95-7.17G and `turn` 71.7-72.1G on both —
+while READY lands at ~1.4 s on V3 and ~1.7 s on N2.
 
 **The gate fails closed**: a metric missing from `budgets.json`, a scenario
 with no completed records, any failed rep (a crash cannot hide behind a
@@ -105,7 +131,7 @@ Run the selfcheck whenever you touch `fixtures.py`, `fakellm.py`,
 `sampler.py` or `scenarios.py`: it regenerates every fixture twice and
 asserts byte-identical output, runs the product's own validators over the
 aged fixture (`tools/perf/validate-fixture.ts`, needs bun), smoke-runs all
-three scenarios, and asserts the aged reporting queue actually engaged
+four gated scenarios, and asserts the aged reporting queue actually engaged
 (its state file is rewritten when the 413-rejected pass applies backoff).
 The CI workflow runs it as its first step, before the timed scenarios.
 
@@ -140,8 +166,114 @@ reason in the commit message.
 
 Budgets are architecture- and runner-class-specific: the workflow pins the
 Linux arm64 runner label, and `budgets.json` records the calibration
-context (arch, commit, runner, counter tier). A different runner class
-needs its own budget set; the macOS backend is for local runs only.
+context (arch, commit, runner, counter tier). Every gated work metric
+measured within ~1% on both SoCs that pool serves (`resume.work`
+78.4-79.3G on Neoverse-N2 and Neoverse-V3), so one set covers both; a
+different runner class still needs its own. The ratchet is stricter by
+design and accepts only nights on the most common CPU model, so a
+minority-SoC night is skipped rather than mixed into the week. The macOS
+backend is for local runs only.
+
+## Ratchet
+
+Budgets only go down, and a weekly workflow proposes the change.
+
+The perf gate runs every night on master at 02:43 UTC. Each run uploads
+a `perf-gate-runs` artifact with `session.jsonl`, `resume.jsonl` and
+`idle.jsonl`. The ratchet reads these artifacts.
+
+`perf-ratchet.yml` runs Mondays at 06:17 UTC. It reads the scheduled
+master runs created in the exact 7 days before it starts. The window
+uses a full UTC timestamp, not midnight. When a
+budget can drop, it opens or updates the PR `perf/budget-ratchet` with
+label `perf-ratchet`. When the week is skipped or nothing can drop, it
+closes an open ratchet PR from an earlier week, deletes its branch and
+leaves a comment with the week, the status and the reason. Those
+numbers are no longer proven, for example because `budgets.json`
+changed and reset the window. The next week that can lower a budget
+opens a fresh PR.
+
+To run it by hand, start it from master. On any other branch the job
+fails at once. The nights always come from master, so on another branch
+the budgets commit would not match any night.
+
+A PR opened with `GITHUB_TOKEN` does not start CI by itself. A second
+job, `start-ci`, starts `ci.yml` and `perf-gate.yml` on the branch. Only
+that job may write to Actions, and it runs no third-party action.
+
+The merge queue does not run the perf gate, so it does not check the new
+limits. Merge the ratchet PR only when the `Perf gate` run on its branch
+is green. If master changed since that run, update the branch from master
+and wait for a new green run. The PR body says the same.
+
+The PR title and the history line name the ISO week of the day before
+the run. For the Monday run, that is the week the nights come from.
+
+GitHub can start a scheduled run late. A night that started but has
+not finished when the Monday job starts has no artifact yet. It counts
+as invalid, and it is outside the next week's window too. With 5 of 7
+nights needed, one late night alone does not skip the week. A night
+that starts after the Monday job, more than about 3.5 hours late, is
+not in this week's window. It is in the next week's window, so that
+week reads 8 nights.
+
+The rule:
+
+- A night counts only if it is valid. A valid night:
+  - ran on the same CPU architecture and counter tier as the budgets
+    calibration, and on the same CPU model as most other nights;
+  - was measured on a commit that includes the latest `budgets.json`
+    change;
+  - has every rep of every scenario, all `ok`, with unique rep IDs;
+  - has a positive, finite value for every ratcheted metric in every rep.
+
+  The run result itself is not checked. A night from a failed or
+  cancelled run counts when its records meet these rules. A value over
+  budget can only raise the week max. A failed scenario shows up as a
+  failed or missing rep, and that night does not count.
+- The CPU model of "most other nights" is counted among nights that
+  pass the scenario, rep, value, counter tier and arch rules. On a tie,
+  the earliest night wins.
+- With fewer than 5 valid nights, the week is skipped.
+- New limit = ceil(week max x headroom). Week max is the highest
+  nightly median.
+- The limit is lowered only if the new value is at least one step
+  lower. Limits never rise.
+
+Never ratcheted:
+
+- `session.think_instr`, `session.submit_echo_max_ms`, `idle.keylat_p95_ms`: fixed detectors, keyed to regression size and not to machine noise.
+- `idle.pids_peak`: an exact discrete count.
+
+To change a step, edit `RATCHET_STEP` in `gate.py` and the same values
+in `StepTableChecks.test_exact_values` in `ratchet_checks.py`. Then run
+`python3 tools/perf/ratchet_checks.py`. The test holds a copy of the
+table on purpose, so a step cannot change by accident. A metric absent
+from that table never ratchets. To give the PR reader a reason for an
+excluded metric, add it to `RATCHET_EXCLUDED` next to it.
+
+To run it locally on downloaded artifacts (`<dir>/<run_id>/<scenario>.jsonl`
+plus an index JSON list of `run_id`, `head_sha`, `created_at`, `url`):
+
+```sh
+python3 tools/perf/ratchet.py --artifacts <dir> --index <index.json> \
+  --budgets <copy-of-budgets.json> --history <tmp>/history.jsonl \
+  --pr-body <tmp>/body.md --summary <tmp>/summary.md \
+  --today 2026-12-07 --repo-root .
+```
+
+One-time setup:
+
+- An org admin must enable "Allow GitHub Actions to create and approve
+  pull requests" (Settings, Actions, General). Without it, the "Open or
+  update PR" step fails. Check its log, or open the PR by hand from
+  `perf/budget-ratchet`.
+- The `perf-ratchet` label must exist. The stale step closes only a PR
+  with this label, and the stale bot skips it.
+
+The perf gate runs `ratchet_checks.py` on PRs, but not on the nightly
+run, so a broken test does not cost a measurement. The weekly job runs
+it again before it reads the nights.
 
 ## Fixtures
 
@@ -153,6 +285,13 @@ CI scale (~18 MB ledger, ~1.4 MB reporting state). No real user data is
 copied; when the underlying schemas change
 (`src/extensions/pr-cost-reporting/ledger/schema.ts`, `queue.ts`
 `ReportingState`, `snapshot.ts` `SnapshotContent`), regenerate and review.
+
+The cold fixture uses the same generator at 35,040 records across eight
+repositories. Every record has a `pending_translation` marker: the new
+process has real-shaped captured history that has never had a first
+translation pass, rather than a large set of already-settled rows. Its
+selfcheck asserts both counts before launch. Idle homes retain the default
+zero markers.
 
 `SCHEMA_VERSION` in `fixtures.py` must track the store's: a mismatch makes
 kimchi refuse to open the ledger, which fails the gate loudly — update the
@@ -166,9 +305,38 @@ post-regression one (or, for the idle detector, a code-level fault):
 
 | detector | calibration | measured against | result |
 |---|---|---|---|
-| resume | v1.10.1 | v1.11.0 | FAIL: load 7.9x, turn 9.9x over budget |
+| resume | v1.10.1 | v1.11.0 | FAIL: load 7.9x, turn 9.9x over their then-current budgets (pre-READY boundary) |
 | session writes | v1.21.6 | v1.22.5 | FAIL: disk_w 1.08x over budget (1.53x over median) |
 | idle | master | master + reconcile tick 30s→10s | FAIL: instr 1.82x, reads 1.20x over budget |
+
+The resume figures are historical: they were measured before the READY
+boundary and have not been re-run against it.
+
+The cold detector used [backtest run
+46417307325](https://github.com/getkimchi/kimchi/actions/runs/46417307325)
+on 2026-11-30 with four repetitions per tree on four-core Neoverse-N2
+Linux ARM64 runners (`ubuntu24-arm64`, `cgroup-instructions`). Values below
+are the per-repetition ranges of `keylat_max_ms` from `cold.jsonl`.
+
+| tree | result | cold max echo range |
+|---|---|---|
+| `5f1262e2` (pre-#1769) | **FAIL**, gate 2.40x the 1,000 ms limit | 2,225.6-2,396.6 ms |
+| `9d16df90` (#1769 fix) | PASS | 457.2-515.7 ms |
+| `47ed46f5` current-a | PASS | 480.0-541.9 ms |
+| `47ed46f5` current-b | PASS | 523.8-559.0 ms |
+
+Every pre-fix rep stalled at 7.6-7.8 seconds after launch during the pending
+first translation. This is separate from the small post-READY sample seen
+in every build; that earlier sample remains below the 1,000 ms limit.
+
+The 1,000 ms limit sits about 1.8x above the highest healthy maximum (559.0 ms)
+and about 2.2x below the lowest pre-fix maximum (2,225.6 ms). The geometric
+midpoint of these two maxima is about 1,115 ms. The gate includes the samples
+right after READY on purpose. If the first pass ever runs earlier, because of a
+shorter delay or a faster startup, the gate must still measure it. A false
+failure needs one echo over one second, which is about twice the worst healthy
+sample. If the lane fails on CI without a regression, recalibrate with new
+data. Do not exclude samples.
 
 A clean run of the same gate passes at ratio 0.65-0.78.
 

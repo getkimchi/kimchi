@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
+import { getAgentDir } from "@earendil-works/pi-coding-agent"
 import { z } from "zod"
 import { isProjectScopeAllowed } from "../../project-scope-trust.js"
 import { DEFAULT_CONFIG, PERMISSION_MODES } from "./constants.js"
@@ -23,6 +23,8 @@ export interface LoadedConfig {
 	allowBySource: { user: string[]; project: string[]; local: string[]; cli: string[] }
 	denyBySource: { user: string[]; project: string[]; local: string[]; cli: string[] }
 	paths: { user?: string; project?: string; local?: string; cliOverride?: string }
+	/** Whether the effective defaultMode was explicitly present in its winning config file. */
+	defaultModeConfigured?: boolean
 }
 
 export interface LoadConfigOptions {
@@ -32,7 +34,6 @@ export interface LoadConfigOptions {
 	cliDeny?: string[]
 }
 
-const USER_CONFIG_PATH = resolve(homedir(), ".config", "kimchi", "harness", "permissions.json")
 const PROJECT_CONFIG_SUFFIX = join(".kimchi", "permissions.json")
 const LOCAL_CONFIG_SUFFIX = join(".kimchi", "permissions.local.json")
 
@@ -40,6 +41,7 @@ function readConfigFile(path: string): {
 	data: PermissionsConfig | null
 	/** Preserve omission so a sparse higher-priority file does not erase an inherited budget. */
 	classifierMaxTotalMs?: number
+	defaultModeConfigured?: boolean
 	error?: string
 } {
 	if (!existsSync(path)) return { data: null }
@@ -52,6 +54,7 @@ function readConfigFile(path: string): {
 		}
 		return {
 			classifierMaxTotalMs: validated.data.classifierMaxTotalMs,
+			defaultModeConfigured: validated.data.defaultMode !== undefined,
 			data: {
 				defaultMode: validated.data.defaultMode ?? DEFAULT_CONFIG.defaultMode,
 				allow: validated.data.allow ?? [],
@@ -68,7 +71,8 @@ function readConfigFile(path: string): {
 export function loadConfig(options: LoadConfigOptions): { loaded: LoadedConfig; errors: string[] } {
 	const errors: string[] = []
 
-	const userRead = readConfigFile(USER_CONFIG_PATH)
+	const userPath = userConfigPath()
+	const userRead = readConfigFile(userPath)
 	if (userRead.error) errors.push(userRead.error)
 
 	// Project and local files are gated on project trust: an untrusted repo's
@@ -104,8 +108,17 @@ export function loadConfig(options: LoadConfigOptions): { loaded: LoadedConfig; 
 		}
 	}
 
+	const defaultModeConfigured = cliRead.data
+		? cliRead.defaultModeConfigured
+		: localRead.data
+			? localRead.defaultModeConfigured
+			: projectRead.data
+				? projectRead.defaultModeConfigured
+				: userRead.defaultModeConfigured
+
 	const loaded: LoadedConfig = {
 		config: effective,
+		defaultModeConfigured: defaultModeConfigured === true,
 		allowBySource: {
 			user: userRead.data?.allow ?? [],
 			project: projectRead.data?.allow ?? [],
@@ -119,7 +132,7 @@ export function loadConfig(options: LoadConfigOptions): { loaded: LoadedConfig; 
 			cli: options.cliDeny ?? [],
 		},
 		paths: {
-			user: userRead.data ? USER_CONFIG_PATH : undefined,
+			user: userRead.data ? userPath : undefined,
 			project: projectRead.data ? projectPath : undefined,
 			local: localRead.data ? localPath : undefined,
 			cliOverride: cliRead.data && cliPath ? resolve(cliPath) : undefined,
@@ -130,7 +143,7 @@ export function loadConfig(options: LoadConfigOptions): { loaded: LoadedConfig; 
 }
 
 export function userConfigPath(): string {
-	return USER_CONFIG_PATH
+	return resolve(getAgentDir(), "permissions.json")
 }
 
 export function projectConfigPath(cwd: string): string {

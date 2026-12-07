@@ -28,9 +28,12 @@ import {
 import { isKeyRelease, Key, matchesKey, Text } from "@earendil-works/pi-tui"
 import { Type } from "typebox"
 import { resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
+import type { SessionResourceFlags } from "../../cli-args.js"
 import { loadConfig } from "../../config.js"
 import { isToolExpanded, registerToolCall } from "../../expand-state.js"
 import { isProjectScopeAllowed } from "../../project-scope-trust.js"
+import { type BackgroundAgentItem, registerBackgroundWorkProvider } from "../../shared/background-work.js"
+import { raceWithTimeout } from "../../shared/race-with-timeout.js"
 import { notifyUser } from "../../utils/notify-user.js"
 import { USER_INPUT_POLL_MS, watchQueuedUserInput } from "../../utils/queued-input-watch.js"
 import { createDeferredReveal } from "../deferred-reveal.js"
@@ -562,7 +565,7 @@ function formatTaskNotification(record: AgentRecord, resultMaxLen: number): stri
 
 	const note =
 		record.status === "stopped"
-			? "The user stopped this agent manually (Ctrl+X). Do not retry or reason about the stop — continue with other work or return control to the user."
+			? "The user stopped this agent manually. Do not retry or reason about the stop — continue with other work or return control to the user."
 			: null
 
 	return [
@@ -1039,7 +1042,7 @@ function readAgentTaskRef(params: Record<string, unknown>): AgentTaskRef | undef
 	return undefined
 }
 
-export default function (pi: ExtensionAPI) {
+export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {}) {
 	pi.on("message_start", (event) => {
 		if (event.message.role === "user") budgetRetryBlock = undefined
 	})
@@ -1152,6 +1155,9 @@ export default function (pi: ExtensionAPI) {
 		nudgeScheduler.cancel(key)
 	}
 
+	// A user stop silences only the attempt it ended, not a later resume.
+	const stoppedByUser = (record: AgentRecord) => record.userStoppedAttemptId === record.currentAttemptId
+
 	function emitIndividualNudge(record: AgentRecord) {
 		if (record.visibility === "system") return
 		if (record.resultConsumed) return
@@ -1167,7 +1173,7 @@ export default function (pi: ExtensionAPI) {
 					display: true,
 					details: buildNotificationDetails(record, 500, agentActivity.get(record.id)),
 				},
-				{ deliverAs: "followUp", triggerTurn: true },
+				{ deliverAs: "followUp", triggerTurn: !stoppedByUser(record) },
 			)
 		} catch (err) {
 			if (isStaleCtxError(err)) return
@@ -1220,7 +1226,7 @@ export default function (pi: ExtensionAPI) {
 						display: true,
 						details,
 					},
-					{ deliverAs: "followUp", triggerTurn: true },
+					{ deliverAs: "followUp", triggerTurn: !unconsumed.every(stoppedByUser) },
 				)
 			} catch (err) {
 				if (isStaleCtxError(err)) return
@@ -1751,6 +1757,7 @@ export default function (pi: ExtensionAPI) {
 		(record) => {
 			emitSubagentEvent("subagents:failed", buildEventData(record))
 		},
+		resources,
 	)
 	activeManager = manager
 
@@ -1793,12 +1800,82 @@ export default function (pi: ExtensionAPI) {
 		)
 	}
 
+	// Queued work plus active local background agents. Remote runs survive a
+	// user stop, even while queued: the session lives on and starts them later.
+	// countAbortableBackground() differs on purpose, because at shutdown a
+	// queued remote run dies with the process. System agents are internal work
+	// the user never sees, so they are not offered for a stop either.
+	const userStoppableAgents = () =>
+		manager
+			.listAgents()
+			.filter(
+				(r) =>
+					!r.remote &&
+					r.visibility !== "system" &&
+					(r.status === "queued" || (r.isBackground === true && isActiveStatus(r.status))),
+			)
+	// Per attempt, so a dialog opened before a resume cannot stop the new attempt.
+	// Opaque to the registry, and never parsed back.
+	const agentWorkId = (record: AgentRecord) => `${record.id}#${record.currentAttemptId}`
+	const agentItem = (record: AgentRecord): BackgroundAgentItem => ({
+		kind: "agent",
+		id: agentWorkId(record),
+		label: record.description,
+	})
+	// A user stop (Stop all) must not wake the model. The completion
+	// callback runs later and reads the mark, so it is set before the abort.
+	const abortAsUserStop = (record: AgentRecord): boolean => {
+		record.userStoppedAttemptId = record.currentAttemptId
+		let aborted = false
+		try {
+			aborted = manager.abort(record.id)
+		} finally {
+			// The agent still runs, so its later completion must be able to wake the model.
+			if (!aborted) record.userStoppedAttemptId = undefined
+		}
+		return aborted
+	}
+	let unregisterBackgroundWork: (() => void) | undefined
+	// An aborted runner can take a while to reach its finally block. Report the
+	// agent as stopped only once it has, but never wait longer than the bound.
+	const settlesInTime = (id: string): Promise<boolean> =>
+		raceWithTimeout(
+			manager.whenSettled(id).then(() => true),
+			SUBAGENT_SHUTDOWN_WAIT_MS,
+			false,
+		)
+
 	pi.on("session_start", async (_event, ctx) => {
 		messengers.set(manager, messageOwnSubagent)
 		// Rebind on fork/clone so adopted foreground work belongs to the new
 		// session manager, not the tool context that originally released it.
 		if (!canWakeForegroundCompletionAfterTurn(ctx)) registerForegroundJoinGate(ctx.sessionManager, foregroundJoinGate)
 		manager.clearCompleted()
+		unregisterBackgroundWork?.()
+		unregisterBackgroundWork = registerBackgroundWorkProvider(ctx.sessionManager.getSessionId(), "agent", {
+			list: () => userStoppableAgents().map(agentItem),
+			stop: async (ids) => {
+				const wanted = new Set(ids)
+				// Pairs the listed item id with the agent id to wait on.
+				const accepted: Array<{ itemId: string; agentId: string }> = []
+				for (const record of userStoppableAgents()) {
+					const itemId = agentWorkId(record)
+					if (!wanted.has(itemId)) continue
+					try {
+						if (abortAsUserStop(record)) accepted.push({ itemId, agentId: record.id })
+					} catch (err) {
+						console.warn(`[agents] could not stop background agent ${record.id}:`, err)
+					}
+				}
+				// Abort everything first, then wait for all runs together, so the
+				// whole stop takes at most one bound and not one bound per agent.
+				const settled = await Promise.all(accepted.map(({ agentId }) => settlesInTime(agentId)))
+				return {
+					stopped: accepted.filter((_, index) => settled[index]).map(({ itemId }) => itemId),
+					stillStopping: accepted.filter((_, index) => !settled[index]).map(({ itemId }) => itemId),
+				}
+			},
+		})
 		// Sessions can live in a different project than the process cwd (ACP,
 		// worktrees) — pick up that project's agents and settings.
 		reloadProjectAgentState(ctx.cwd)
@@ -2022,6 +2099,8 @@ export default function (pi: ExtensionAPI) {
 		const continuing = event.reason === "fork"
 		sessionShuttingDown = true
 		messengers.delete(manager)
+		unregisterBackgroundWork?.()
+		unregisterBackgroundWork = undefined
 		manager.detachRemoteRuns()
 		unsubCtrlB?.()
 		unsubCtrlB = undefined

@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, relative, resolve } from "node:path"
 import type { RetrySettings } from "@earendil-works/pi-coding-agent"
+import { defaultAgentDir, HARNESS_SKILLS_REL } from "./agent-dir.js"
 import { writeJson } from "./config/json.js"
 import { isProjectScopeAllowed } from "./project-scope-trust.js"
 import {
@@ -24,7 +25,6 @@ import {
 import { getVersion } from "./utils.js"
 
 const KIMCHI_CONFIG_PATH = resolve(homedir(), ".config", "kimchi", "config.json")
-const AGENT_CONFIG_DIR = resolve(homedir(), ".config", "kimchi", "harness")
 
 let startupApiKey: string | undefined
 
@@ -49,7 +49,7 @@ export function getApiKeySource(): ApiKeySource {
 	return getEnvironmentApiKey() ? "environment" : "config"
 }
 
-export const ALWAYS_SHOWN_SKILL_PATHS = [join(".config", "kimchi", "harness", "skills")]
+export const ALWAYS_SHOWN_SKILL_PATHS = [HARNESS_SKILLS_REL]
 
 export const OPTIONAL_SKILL_PATHS = [join(".pi", "agent", "skills"), join(".claude", "skills")]
 
@@ -193,6 +193,21 @@ export function firstRunSettingsDefaults(): Record<string, unknown> {
 export function ensureHideThinkingBlockDefault(settings: Record<string, unknown>): boolean {
 	if ("hideThinkingBlock" in settings) return false
 	settings.hideThinkingBlock = true
+	return true
+}
+
+/**
+ * Keep Pi's pre-1.6 prompt-cache warming behaviour. Pi 1.6 changed the
+ * `cacheWarming` default from "streaming" to "idle", which keeps eligible
+ * caches warm for up to 30 minutes between runs with extra (billed) refresh
+ * requests. Adopting that is a product decision, not part of a version bump,
+ * so kimchi seeds "streaming" when the key is absent; an explicit user value
+ * (including "idle" or "off") is left alone.
+ */
+export const CACHE_WARMING_DEFAULT = "streaming"
+export function ensureCacheWarmingDefault(settings: Record<string, unknown>): boolean {
+	if ("cacheWarming" in settings) return false
+	settings.cacheWarming = CACHE_WARMING_DEFAULT
 	return true
 }
 
@@ -833,7 +848,7 @@ export function loadConfig(options?: { configPath?: string; cwd?: string }): Kim
 
 	return {
 		apiKey: getEnvironmentApiKey() || extras.apiKey || "",
-		agentConfigDir: AGENT_CONFIG_DIR,
+		agentConfigDir: getAgentConfigDir(),
 		region,
 		selfHostedEndpoints,
 		llmEndpoint: envLlmBaseUrl ? openAiBaseUrl(gateway) : (extras.llmEndpoint ?? openAiBaseUrl(gateway)),
@@ -1071,7 +1086,7 @@ export function getApiKeyMismatchWarning(savedKey = getSavedApiKey()): string | 
 }
 
 export function getAgentConfigDir(): string {
-	return AGENT_CONFIG_DIR
+	return process.env.KIMCHI_CODING_AGENT_DIR || defaultAgentDir()
 }
 
 function updateConfigFile(
@@ -1380,6 +1395,41 @@ export function writeTuiTimestamps(enabled: boolean, configPath?: string): void 
 
 export function writeTuiTimezone(timezone: string, configPath?: string): void {
 	writeTuiConfigValue("timezone", timezone, configPath)
+}
+
+/**
+ * The explicit global value, or undefined when the key is missing or not a
+ * boolean. `kimchi config get` needs this to tell "off" from "default".
+ */
+export function readWebFetchAllowPrivateNetworksSetting(configPath: string = KIMCHI_CONFIG_PATH): boolean | undefined {
+	const webFetch = readConfigObject(configPath)?.webFetch
+	if (!webFetch || typeof webFetch !== "object" || Array.isArray(webFetch)) return undefined
+	const value = (webFetch as Record<string, unknown>).allowPrivateNetworks
+	return typeof value === "boolean" ? value : undefined
+}
+
+/**
+ * True when the project .kimchi/config.json under `cwd` has the key, with any
+ * value. The key is never read from there, so `kimchi config` can say why a
+ * value set in the project has no effect.
+ */
+export function projectConfigHasWebFetchAllowPrivateNetworks(cwd: string): boolean {
+	const webFetch = readConfigObject(resolve(cwd, ".kimchi", "config.json"))?.webFetch
+	if (!webFetch || typeof webFetch !== "object" || Array.isArray(webFetch)) return false
+	return Object.hasOwn(webFetch, "allowPrivateNetworks")
+}
+
+export function readWebFetchAllowPrivateNetworks(configPath: string = KIMCHI_CONFIG_PATH): boolean {
+	return readWebFetchAllowPrivateNetworksSetting(configPath) === true
+}
+
+export function writeWebFetchAllowPrivateNetworks(enabled: boolean, configPath?: string): void {
+	updateConfigFile(configPath ?? KIMCHI_CONFIG_PATH, (raw) => {
+		const webFetch: Record<string, unknown> =
+			raw.webFetch && typeof raw.webFetch === "object" && !Array.isArray(raw.webFetch) ? { ...raw.webFetch } : {}
+		webFetch.allowPrivateNetworks = enabled
+		raw.webFetch = webFetch
+	})
 }
 
 /**

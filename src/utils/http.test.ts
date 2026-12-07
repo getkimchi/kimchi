@@ -1,5 +1,75 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { boundedResponse, computeRetryDelayMs, fetchWithRetry } from "./http.js"
+import { boundedResponse, computeRetryDelayMs, fetchWithRetry, parseRetryAfterHeader } from "./http.js"
+
+describe("fetchWithRetry rate-limit options", () => {
+	afterEach(() => {
+		vi.useRealTimers()
+		vi.restoreAllMocks()
+	})
+
+	it("adds jitter on top of the Retry-After floor and reports the chosen delay on 429", async () => {
+		vi.useFakeTimers()
+		vi.spyOn(Math, "random").mockReturnValue(0.5)
+		const fetchImpl = vi
+			.fn()
+			.mockResolvedValueOnce(makeResponse(429, { "retry-after": "2" }))
+			.mockResolvedValueOnce(makeResponse(200))
+		const onRateLimited = vi.fn()
+
+		const pending = fetchWithRetry(
+			"http://example.test",
+			{},
+			{ fetchImpl, retry: { maxRetries: 1 }, retryAfterJitterMs: 10_000, onRateLimited },
+		)
+		await vi.advanceTimersByTimeAsync(10_000)
+		const response = await pending
+
+		expect(response.status).toBe(200)
+		// floor max(500, 2000) = 2000, plus 0.5 * min(2000, 10000) = 1000
+		expect(onRateLimited).toHaveBeenCalledWith({ status: 429, delayMs: 3000, retryAfterMs: 2000 })
+	})
+
+	it("reports the computed backoff when a 429 has no Retry-After header", async () => {
+		vi.useFakeTimers()
+		vi.spyOn(Math, "random").mockReturnValue(0.5)
+		const fetchImpl = vi.fn().mockResolvedValueOnce(makeResponse(429)).mockResolvedValueOnce(makeResponse(200))
+		const onRateLimited = vi.fn()
+
+		const pending = fetchWithRetry("http://example.test", {}, { fetchImpl, retry: { maxRetries: 1 }, onRateLimited })
+		await vi.advanceTimersByTimeAsync(1_000)
+		await pending
+
+		expect(onRateLimited).toHaveBeenCalledWith({ status: 429, delayMs: 500, retryAfterMs: null })
+	})
+
+	it("does not report 5xx retries to onRateLimited", async () => {
+		vi.useFakeTimers()
+		vi.spyOn(Math, "random").mockReturnValue(0.5)
+		const fetchImpl = vi.fn().mockResolvedValueOnce(makeResponse(503)).mockResolvedValueOnce(makeResponse(200))
+		const onRateLimited = vi.fn()
+
+		const pending = fetchWithRetry("http://example.test", {}, { fetchImpl, retry: { maxRetries: 1 }, onRateLimited })
+		await vi.advanceTimersByTimeAsync(1_000)
+		await pending
+
+		expect(onRateLimited).not.toHaveBeenCalled()
+	})
+
+	it("keeps the legacy Retry-After delay when jitter is not requested", async () => {
+		vi.useFakeTimers()
+		vi.spyOn(Math, "random").mockReturnValue(0.5)
+		const fetchImpl = vi
+			.fn()
+			.mockResolvedValueOnce(makeResponse(429, { "retry-after": "2" }))
+			.mockResolvedValueOnce(makeResponse(200))
+
+		const pending = fetchWithRetry("http://example.test", {}, { fetchImpl, retry: { maxRetries: 1 } })
+		await vi.advanceTimersByTimeAsync(2_000)
+		const response = await pending
+
+		expect(response.status).toBe(200)
+	})
+})
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -312,6 +382,22 @@ describe("fetchWithRetry", () => {
 
 		expect(response.status).toBe(status)
 		expect(fetchImpl).toHaveBeenCalledTimes(1)
+	})
+})
+
+describe("parseRetryAfterHeader", () => {
+	it("parseRetryAfterHeader parses seconds and HTTP dates", () => {
+		vi.useFakeTimers()
+		try {
+			vi.setSystemTime(new Date("2026-12-01T00:00:00Z"))
+			expect(parseRetryAfterHeader("2")).toBe(2_000)
+			expect(parseRetryAfterHeader("0")).toBe(0)
+			expect(parseRetryAfterHeader("2026-12-01T00:00:05Z")).toBe(5_000)
+			expect(parseRetryAfterHeader("not-a-date")).toBeNull()
+			expect(parseRetryAfterHeader(null)).toBeNull()
+		} finally {
+			vi.useRealTimers()
+		}
 	})
 })
 

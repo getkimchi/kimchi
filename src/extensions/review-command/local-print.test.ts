@@ -1,16 +1,29 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { populateCliArgs } from "../../cli-args.js"
+import { resetOrgPolicyForTests } from "../../org-policy.js"
 import { createCommandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { seedOrgPolicy } from "../__mocks__/org-policy.js"
+import { reviewSummaryFixture } from "../__mocks__/review-summary.js"
+import { clearPermissionModeEnv, setPermissionMode } from "../permissions/mode-controller.js"
+import { unregisterSessionPermissionFlagController } from "../permissions/mode-controller-registry.js"
 import { withPrintGate } from "../print-mode.js"
-import { runReviewCommand } from "./command.js"
+import { type ReviewCommandDependencies, runReviewCommand } from "./command.js"
+import type { PreparedReviewManifest, ReviewManifest } from "./manifest.js"
+
+vi.mock("../../api/org-settings.js", () => ({ fetchOrgPolicy: vi.fn() }))
 
 const temporaryDirectories: string[] = []
 const previousExitCode = process.exitCode
 
 afterEach(() => {
+	populateCliArgs([])
+	clearPermissionModeEnv("test-session")
+	unregisterSessionPermissionFlagController("test-session")
+	resetOrgPolicyForTests()
 	vi.restoreAllMocks()
 	process.exitCode = previousExitCode
 	for (const path of temporaryDirectories.splice(0)) rmSync(path, { recursive: true, force: true })
@@ -29,15 +42,18 @@ function dependencies(
 		progress: { coverage: { status: "complete", unfinished_lenses: [] } },
 		findings: [],
 		summaryPath,
+		summary: reviewSummaryFixture(
+			"Coverage: complete.\nOutside stated scope: Legacy exporter — src/legacy.ts:1 — P1 bug, deferred by the PR: Documented non-goal.",
+		),
 	})),
-) {
+): Partial<ReviewCommandDependencies> {
 	return {
 		cleanSnapshots: async () => [],
 		recoverWorktrees: async () => [],
-		readSettings: () => ({ requiredLenses: [], checkDefinitions: [] }) as never,
 		resolveTarget: vi.fn(async () => ({
 			scope: {
 				kind: "working-tree",
+				refs: { head: "working-tree", resolvedBase: "HEAD" },
 				checkoutPath: root,
 				files: { changed: 1 },
 				pinned: { baseSha: "a", headSha: "b" },
@@ -71,29 +87,376 @@ describe("local review print mode", () => {
 		expect(deps.runPanel).not.toHaveBeenCalled()
 	})
 
-	it("prints the result summary and report path after a successful local review", async () => {
+	it("keeps a plain headless review static and does not read removed settings", async () => {
 		const root = sandbox()
 		const ctx = createCommandContext()
 		ctx.cwd = root
 		ctx.hasUI = false
 		const { api } = createExtensionApi()
 		const log = vi.spyOn(console, "log").mockImplementation(() => {})
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
 		const summaryPath = join(root, "report.json")
+		const deps = dependencies(root, summaryPath)
+		api.getSettings = vi.fn(() => {
+			throw new Error("removed review settings must not be read")
+		})
+		ctx.isProjectTrusted = vi.fn(() => false)
 
 		await withPrintGate({ print: true }, () =>
-			runReviewCommand("working-tree --lens spec", ctx, api, {
-				dependencies: dependencies(root, summaryPath),
-			}),
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
 		)
 
 		expect(process.exitCode).not.toBe(1)
 		expect(log).toHaveBeenCalledWith(
-			`Review complete: 0 final findings.\nComplete review coverage.\nReport: ${summaryPath}`,
+			`Review complete: 0 final findings.\nStatic review: no repository code was run.\nComplete reviewer coverage.\nOutside stated scope: Legacy exporter — src/legacy.ts:1 — P1 bug, deferred by the PR: Documented non-goal.\nReport: ${summaryPath}`,
 		)
+		expect(error).toHaveBeenCalledExactlyOnceWith(
+			"Static review: the project is not trusted, so no repository code will be run. Pass --trust-change to allow builds and tests.",
+		)
+		expect(log).toHaveBeenCalledTimes(1)
+		expect(ctx.ui.setWidget).not.toHaveBeenCalled()
+		expect(ctx.ui.setWorkingIndicator).not.toHaveBeenCalled()
+		expect(ctx.ui.setWorkingMessage).not.toHaveBeenCalled()
 		expect(existsSync(join(root, ".kimchi", "review-output", "active-review.json"))).toBe(false)
+		expect(deps.runPanel).toHaveBeenCalledWith(expect.objectContaining({ execute: false, allowInstall: false }))
+		expect(ctx.ui.select).not.toHaveBeenCalled()
+		const [run] = readdirSync(join(root, ".kimchi", "review-output", "runs"))
+		const trust = JSON.parse(
+			readFileSync(join(root, ".kimchi", "review-output", "runs", run ?? "", "state", "trust.json"), "utf8"),
+		)
+		expect(trust).toMatchObject({
+			invocation: "plain-headless",
+			basis: "project-untrusted",
+			execution: "static",
+			installAllowed: false,
+		})
 	})
 
-	it("rejects local targets when only manifest and wrap-up are allowed", async () => {
+	it("prints the existing non-blocking verdict when findings are deferred", async () => {
+		const root = sandbox()
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		ctx.isProjectTrusted = vi.fn(() => true)
+		const { api } = createExtensionApi()
+		const log = vi.spyOn(console, "log").mockImplementation(() => {})
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const summaryPath = join(root, "report.json")
+		const deps = dependencies(root, summaryPath)
+		deps.runPanel = vi.fn(async () => ({
+			progress: { coverage: { status: "complete", unfinished_lenses: [] } },
+			findings: [
+				{
+					schema_version: "review-finding/v1",
+					id: "final-1",
+					writer: "final",
+					seq: 1,
+					created_at: "2026-12-04T12:00:00Z",
+					path: "src/value.ts",
+					line: 2,
+					title: "The new export lacks a behavior guard",
+					description: "The new export changes behavior without a guard.",
+					explanation: "Deferred by the PR: The guard is follow-up work.",
+					suggestion: "Guard the changed behavior.",
+					priority: "P1",
+					type: "security",
+					deferred: true,
+				},
+			],
+			summaryPath,
+			summary: reviewSummaryFixture("Verdict: Only deferred issues found (1 deferred)\nCoverage: complete."),
+		})) as never
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+		)
+
+		expect(log).toHaveBeenCalledWith(
+			`Review complete: 1 final finding.\nComplete reviewer coverage.\nVerdict: Only deferred issues found (1 deferred)\nReport: ${summaryPath}`,
+		)
+	})
+
+	it.each([
+		{
+			name: "summary-only deferrals",
+			verdict: "Verdict: Only deferred issues found (1 deferred)",
+			outsideScope:
+				"Outside stated scope: Legacy exporter — src/legacy.ts:1 — P2 bug, deferred by the PR: Documented non-goal.",
+		},
+		{
+			name: "pre-existing exclusions",
+			verdict: "Verdict: No issues introduced by this change (1 pre-existing)",
+		},
+	])("prints the verdict for $name without public deferred findings", async ({ verdict, outsideScope }) => {
+		const root = sandbox()
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		ctx.isProjectTrusted = vi.fn(() => true)
+		const { api } = createExtensionApi()
+		const log = vi.spyOn(console, "log").mockImplementation(() => {})
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const summaryPath = join(root, "report.json")
+		const deps = dependencies(root, summaryPath)
+		deps.runPanel = vi.fn(async () => ({
+			progress: { coverage: { status: "complete", unfinished_lenses: [] } },
+			findings: [],
+			summaryPath,
+			summary: reviewSummaryFixture(
+				[verdict, "Coverage: complete.", ...(outsideScope ? [outsideScope] : [])].join("\n"),
+			),
+		})) as never
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+		)
+
+		expect(log).toHaveBeenCalledWith(
+			[
+				"Review complete: 0 final findings.",
+				"Complete reviewer coverage.",
+				verdict,
+				...(outsideScope ? [outsideScope] : []),
+				`Report: ${summaryPath}`,
+			].join("\n"),
+		)
+	})
+
+	it("reads --context inputs before target resolution resets their directory", async () => {
+		const root = sandbox()
+		const contextDir = join(root, ".kimchi", "review-context")
+		const input = join(contextDir, "intent.md")
+		mkdirSync(contextDir, { recursive: true })
+		writeFileSync(input, "Done when the original selected input survives cleanup.")
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		const { api } = createExtensionApi()
+		vi.spyOn(console, "log").mockImplementation(() => {})
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const deps = dependencies(root, join(root, "report.json"))
+		deps.resolveTarget = vi.fn(async () => {
+			rmSync(input)
+			return {
+				scope: {
+					kind: "working-tree",
+					refs: { head: "working-tree", resolvedBase: "HEAD" },
+					checkoutPath: root,
+					contextDir,
+					files: { changed: 1 },
+					pinned: { baseSha: "a", headSha: "b" },
+				},
+				cleanup: async () => {},
+			} as never
+		})
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand("working-tree --context .kimchi/review-context/intent.md --lens spec", ctx, api, {
+				dependencies: deps,
+			}),
+		)
+
+		expect(deps.runPanel).toHaveBeenCalledOnce()
+		expect(readFileSync(input, "utf8")).toContain("Done when the original selected input survives cleanup.")
+	})
+
+	it("executes a trusted plain-headless local review in scoped auto mode without install consent", async () => {
+		const root = sandbox()
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		ctx.isProjectTrusted = vi.fn(() => true)
+		const { api } = createExtensionApi()
+		vi.spyOn(console, "log").mockImplementation(() => {})
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		const deps = dependencies(root, join(root, "report.json"))
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+		)
+
+		expect(error).toHaveBeenCalledExactlyOnceWith(
+			'Review runs in "auto" mode (no mode was set; execution was granted for this change).',
+		)
+		expect(deps.runPanel).toHaveBeenCalledWith(
+			expect.objectContaining({ execute: true, permissionMode: "auto", allowInstall: false }),
+		)
+		const [run] = readdirSync(join(root, ".kimchi", "review-output", "runs"))
+		const trust = JSON.parse(
+			readFileSync(join(root, ".kimchi", "review-output", "runs", run ?? "", "state", "trust.json"), "utf8"),
+		)
+		expect(trust).toMatchObject({ basis: "trusted-local", execution: "execute", installAllowed: false })
+	})
+
+	it.each([
+		"auto",
+		"default",
+	] as const)("does not grant dependency installation for an explicitly chosen %s mode without --allow-install", async (mode) => {
+		const root = sandbox()
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		ctx.isProjectTrusted = vi.fn(() => true)
+		setPermissionMode(ctx.sessionManager.getSessionId(), { mode, initiatedBy: "user", source: "runtime" }, true)
+		const { api } = createExtensionApi()
+		vi.spyOn(console, "log").mockImplementation(() => {})
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const deps = dependencies(root, join(root, "report.json"))
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+		)
+
+		expect(deps.runPanel).toHaveBeenCalledWith(expect.objectContaining({ execute: true, allowInstall: false }))
+		const [run] = readdirSync(join(root, ".kimchi", "review-output", "runs"))
+		const trust = JSON.parse(
+			readFileSync(join(root, ".kimchi", "review-output", "runs", run ?? "", "state", "trust.json"), "utf8"),
+		)
+		expect(trust).toMatchObject({ execution: "execute", installAllowed: false })
+	})
+
+	it("grants dependency installation for an explicitly chosen yolo mode without --allow-install", async () => {
+		const root = sandbox()
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		ctx.isProjectTrusted = vi.fn(() => true)
+		setPermissionMode(ctx.sessionManager.getSessionId(), { mode: "yolo", initiatedBy: "user", source: "runtime" }, true)
+		const { api } = createExtensionApi()
+		vi.spyOn(console, "log").mockImplementation(() => {})
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const deps = dependencies(root, join(root, "report.json"))
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+		)
+
+		expect(deps.runPanel).toHaveBeenCalledWith(expect.objectContaining({ execute: true, allowInstall: true }))
+		const [run] = readdirSync(join(root, ".kimchi", "review-output", "runs"))
+		const trust = JSON.parse(
+			readFileSync(join(root, ".kimchi", "review-output", "runs", run ?? "", "state", "trust.json"), "utf8"),
+		)
+		expect(trust).toMatchObject({ execution: "execute", installAllowed: true })
+	})
+
+	it("grants dependency installation with --allow-install when execution is already granted", async () => {
+		populateCliArgs(["--allow-install"])
+		const root = sandbox()
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		ctx.isProjectTrusted = vi.fn(() => true)
+		const { api } = createExtensionApi()
+		vi.spyOn(console, "log").mockImplementation(() => {})
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const deps = dependencies(root, join(root, "report.json"))
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+		)
+
+		expect(deps.runPanel).toHaveBeenCalledWith(expect.objectContaining({ execute: true, allowInstall: true }))
+		const [run] = readdirSync(join(root, ".kimchi", "review-output", "runs"))
+		const trust = JSON.parse(
+			readFileSync(join(root, ".kimchi", "review-output", "runs", run ?? "", "state", "trust.json"), "utf8"),
+		)
+		expect(trust).toMatchObject({ execution: "execute", installAllowed: true })
+	})
+
+	it("announces that --allow-install has no effect on a static decision", async () => {
+		populateCliArgs(["--allow-install"])
+		const root = sandbox()
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		ctx.isProjectTrusted = vi.fn(() => false)
+		const { api } = createExtensionApi()
+		vi.spyOn(console, "log").mockImplementation(() => {})
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		const deps = dependencies(root, join(root, "report.json"))
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+		)
+
+		expect(error).toHaveBeenCalledWith("--allow-install was ignored because this is a static review.")
+		expect(deps.runPanel).toHaveBeenCalledWith(expect.objectContaining({ execute: false, allowInstall: false }))
+	})
+
+	it("executes a plain headless review with --trust-change", async () => {
+		populateCliArgs(["--trust-change"])
+		const root = sandbox()
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		ctx.isProjectTrusted = vi.fn(() => false)
+		const { api } = createExtensionApi()
+		vi.spyOn(console, "log").mockImplementation(() => {})
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		const deps = dependencies(root, join(root, "report.json"))
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+		)
+
+		expect(deps.runPanel).toHaveBeenCalledWith(
+			expect.objectContaining({ execute: true, permissionMode: "auto", allowInstall: false }),
+		)
+		expect(error).toHaveBeenCalledExactlyOnceWith(
+			'Review runs in "auto" mode (no mode was set; execution was granted for this change).',
+		)
+		const [run] = readdirSync(join(root, ".kimchi", "review-output", "runs"))
+		const trust = JSON.parse(
+			readFileSync(join(root, ".kimchi", "review-output", "runs", run ?? "", "state", "trust.json"), "utf8"),
+		)
+		expect(trust).toMatchObject({ invocation: "plain-headless", basis: "trust-change", execution: "execute" })
+	})
+
+	it("fails before reviewers start when only yolo can execute implicitly", async () => {
+		await seedOrgPolicy({ plan: false, default: false, auto: false, yolo: true })
+		const root = sandbox()
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		ctx.isProjectTrusted = vi.fn(() => true)
+		const { api } = createExtensionApi()
+		vi.spyOn(console, "log").mockImplementation(() => {})
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		const deps = dependencies(root, join(root, "report.json"))
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+		)
+
+		expect(process.exitCode).toBe(1)
+		expect(error).toHaveBeenCalledWith(expect.stringContaining("Review error [permission_mode_required]:"))
+		expect(error).toHaveBeenCalledWith(expect.stringContaining("Pass --yolo explicitly"))
+		expect(deps.runPanel).not.toHaveBeenCalled()
+	})
+
+	it("falls back to a static review when policy allows no executing mode", async () => {
+		await seedOrgPolicy({ plan: true, default: false, auto: false, yolo: false })
+		const root = sandbox()
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		ctx.isProjectTrusted = vi.fn(() => true)
+		const { api } = createExtensionApi()
+		vi.spyOn(console, "log").mockImplementation(() => {})
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		const deps = dependencies(root, join(root, "report.json"))
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+		)
+
+		expect(error).toHaveBeenCalledExactlyOnceWith(
+			"Static review: organization policy allows no executing permission mode, so no repository code will be run.",
+		)
+		expect(deps.runPanel).toHaveBeenCalledWith(expect.objectContaining({ execute: false, allowInstall: false }))
+	})
+
+	it("rejects local targets when local reviews are disabled", async () => {
 		const root = sandbox()
 		const ctx = createCommandContext()
 		ctx.cwd = root
@@ -108,9 +471,111 @@ describe("local review print mode", () => {
 
 		expect(process.exitCode).toBe(1)
 		expect(error).toHaveBeenCalledWith(
-			"Review error [invalid_arguments]: Local /review targets require --enable-experimental-features; use --manifest or wrap-up.",
+			"Review error [invalid_arguments]: Local /review targets require experimental mode or --review print mode; use --manifest or wrap-up.",
 		)
 		expect(deps.resolveTarget).not.toHaveBeenCalled()
 		expect(deps.runPanel).not.toHaveBeenCalled()
+	})
+})
+
+describe("manifest review print mode", () => {
+	it("rejects mismatched manifest directories before preparation can write", async () => {
+		const root = sandbox()
+		const cliContext = join(root, "cli-context")
+		const manifestContext = join(root, "manifest-context")
+		const output = join(root, "output")
+		for (const directory of [cliContext, manifestContext, output]) mkdirSync(directory, { recursive: true })
+		const manifest: ReviewManifest = {
+			schema_version: "review-manifest/v1",
+			base_sha: "a".repeat(40),
+			head_sha: "b".repeat(40),
+			checkout_path: root,
+			context_dir: manifestContext,
+			output_dir: output,
+			deadline: new Date(Date.now() + 60_000).toISOString(),
+		}
+		const manifestPath = join(cliContext, "manifest.json")
+		writeFileSync(manifestPath, JSON.stringify(manifest))
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		Object.assign(ctx.sessionManager, { appendMessage: vi.fn() })
+		const { api } = createExtensionApi()
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		populateCliArgs(["--review", "--mode", "json", "--review-context-dir", cliContext, "--review-output-dir", output])
+		const prepareManifest = vi.fn(async (input: ReviewManifest) => {
+			writeFileSync(join(manifestContext, "diff.patch"), "unexpected write")
+			return {
+				manifest: input,
+				target: {} as PreparedReviewManifest["target"],
+				deadlineMs: Date.parse(input.deadline),
+			}
+		})
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand(`--manifest ${manifestPath}`, ctx, api, { dependencies: { prepareManifest } }),
+		)
+
+		expect(error).toHaveBeenCalledWith(expect.stringContaining("Review error [manifest_directory_mismatch]:"))
+		expect(prepareManifest).not.toHaveBeenCalled()
+		expect(existsSync(join(manifestContext, "diff.patch"))).toBe(false)
+	})
+})
+
+describe("local review command trust notices", () => {
+	it("emits the plan notice before the panel and labels the result static", async () => {
+		const root = sandbox()
+		const summaryPath = join(root, "report.json")
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		const { api, sendMessage } = createExtensionApi()
+		setPermissionMode(ctx.sessionManager.getSessionId(), { mode: "plan", initiatedBy: "user", source: "runtime" }, true)
+		const events: string[] = []
+		const message =
+			"Plan mode is on, so this is a static review: reviewers read the code but won't run builds, tests or reproductions. Leave plan mode to run them."
+		vi.mocked(ctx.ui.notify).mockImplementation((notice) => {
+			if (notice === message) events.push("notice")
+		})
+		const runPanel = vi.fn(async () => {
+			events.push("panel")
+			return {
+				progress: { coverage: { status: "complete", unfinished_lenses: [] } },
+				findings: [],
+				summaryPath,
+				summary: reviewSummaryFixture(),
+			}
+		})
+		const deps = dependencies(root, summaryPath, runPanel)
+
+		await withPrintGate({ print: false }, () =>
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+		)
+
+		expect(events).toEqual(["notice", "panel"])
+		expect(ctx.ui.notify).toHaveBeenCalledWith(message, "warning")
+		expect(deps.runPanel).toHaveBeenCalledWith(expect.objectContaining({ execute: false }))
+		expect(String(sendMessage.mock.calls.at(-1)?.[0].content)).toContain("Static review: no repository code was run.")
+	})
+
+	it("announces when execution and install flags are ignored for an explicit plan", async () => {
+		populateCliArgs(["--trust-change", "--allow-install"])
+		const root = sandbox()
+		const summaryPath = join(root, "report.json")
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		const { api } = createExtensionApi()
+		setPermissionMode(ctx.sessionManager.getSessionId(), { mode: "plan", initiatedBy: "user", source: "runtime" }, true)
+		const deps = dependencies(root, summaryPath)
+
+		await withPrintGate({ print: false }, () =>
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+		)
+
+		expect(ctx.ui.notify).toHaveBeenCalledWith(
+			"--trust-change was ignored because plan mode was explicitly requested.",
+			"info",
+		)
+		expect(ctx.ui.notify).toHaveBeenCalledWith("--allow-install was ignored because this is a static review.", "info")
+		expect(deps.runPanel).toHaveBeenCalledWith(expect.objectContaining({ execute: false, allowInstall: false }))
 	})
 })

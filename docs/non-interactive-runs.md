@@ -47,7 +47,7 @@ In text mode, stdout shows the text of the last message, as pi decides it. These
 - a whitespace-only final message,
 - a thinking-only final message,
 - a final message that only calls tools,
-- a final message that is not from the assistant,
+- a final message that is not from the assistant, except a successful `workflow_submit_result` tool result: it deliberately ends the agent loop with a tool result instead of assistant text, so it counts as the run's answer. A background workflow step that ends with a submitted result exits `0`; a failed submission is not an answer and still exits `3`,
 - a prompt that an extension or hook handled, so the agent never ran. For example, a `UserPromptSubmit` hook that blocks the prompt.
 
 A final message that ended with a model error, an abort, or truncation exits `1` in both text and JSON mode. The diagnostic goes to stderr, and the JSON event stream also carries the assistant stop reason.

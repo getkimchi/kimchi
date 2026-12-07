@@ -9,6 +9,7 @@ import type {
 	BashToolDetails,
 	ExtensionAPI,
 	GrepToolDetails,
+	KeybindingHints,
 	ReadToolDetails,
 	Theme,
 	ToolDefinition,
@@ -64,6 +65,7 @@ import {
 	vaultForPaint,
 	vaultForSession,
 } from "./pii-redaction/vault.js"
+import { fetchErrorLine, uncheckedAddressLine } from "./web-fetch/fetch-error.js"
 
 /**
  * The shape of a redaction span the model can carry: an irreversible marker
@@ -73,6 +75,7 @@ import {
  */
 const REDACTED_SPAN_RE = /\[REDACTED-[A-Z0-9_]+\]|\[[A-Z][A-Z0-9_]{0,40}_\d+\]/
 
+import { heldLine } from "./questionnaire/constants.js"
 import { isGateBlockedToolCall } from "./todos/checkin-gate.js"
 import { TODO_WRITE_TOOL_NAMES } from "./todos/session.js"
 import { createTrackedEditTool, createTrackedWriteTool } from "./work-attribution/file-transitions.js"
@@ -111,8 +114,11 @@ interface ThemeWithPrivate {
 	fgAnsi?: Map<string, string> | Record<string, string>
 }
 
-/** Context passed to tool renderers. This type is not exported from Pi. */
-export interface ToolRenderContext<TState = any, TArgs = any> {
+/**
+ * Context passed to tool renderers. Pi does not export this type (only its
+ * `KeybindingHints` base, added in 1.6), so the fields below mirror upstream.
+ */
+export interface ToolRenderContext<TState = any, TArgs = any> extends KeybindingHints {
 	/** Current tool call arguments. Shared across call/result renders for the same tool call. */
 	args: TArgs
 	/** Unique id for this tool execution. Stable across call/result renders for the same tool call. */
@@ -587,9 +593,10 @@ export function patchAssistantMessageRender(): void {
 			) {
 				return cached.lines
 			}
-			const lines: string[] = originalRender.call(this, width)
-			if (!Array.isArray(lines) || lines.length === 0) return lines
-			appendWorkedDurationWidget(lines, durationMs)
+			const rendered: readonly string[] = originalRender.call(this, width)
+			if (!Array.isArray(rendered) || rendered.length === 0) return rendered
+			// Copy: pi-tui ≥1.6 returns the Container's cached array (see patchUserMessageRender).
+			const lines = appendWorkedDurationWidget([...rendered], durationMs)
 			component[MESSAGE_RENDER_CACHE] = {
 				width,
 				style: renderStyleGeneration,
@@ -606,10 +613,9 @@ export function patchAssistantMessageRender(): void {
 			return lines
 		}
 		// Streaming (or pre-message): uncached, but still widget-decorated.
-		const lines: string[] = originalRender.call(this, width)
-		if (!Array.isArray(lines) || lines.length === 0) return lines
-		appendWorkedDurationWidget(lines, message?.[WORKED_DURATION_KEY])
-		return lines
+		const rendered: readonly string[] = originalRender.call(this, width)
+		if (!Array.isArray(rendered) || rendered.length === 0) return rendered
+		return appendWorkedDurationWidget([...rendered], message?.[WORKED_DURATION_KEY])
 	}
 	proto[ASSISTANT_MESSAGE_PATCH_FLAG] = true
 }
@@ -670,8 +676,11 @@ export function patchUserMessageRender(): void {
 		const prefixW = visibleWidth(prefix)
 		// Render content narrower so all lines fit when we prepend the indent.
 		const innerWidth = Math.max(1, width - prefixW)
-		const lines: string[] = originalRender.call(this, innerWidth)
-		if (!Array.isArray(lines) || lines.length === 0) return lines
+		const rendered: readonly string[] = originalRender.call(this, innerWidth)
+		if (!Array.isArray(rendered) || rendered.length === 0) return rendered
+		// pi-tui ≥1.6: Container.render() returns its cached array — prefixing it in
+		// place made the next uncached render prefix it again ("❯  ❯ …", over width).
+		const lines = [...rendered]
 		const indent = " ".repeat(prefixW)
 		const hasBg = typeof theme?.bg === "function"
 		for (let i = 0; i < lines.length; i++) {
@@ -4209,6 +4218,12 @@ function renderOpenAiToolResult(
 	}
 	clearBlinkTimer(ctx)
 
+	// A questionnaire another session answers needs nobody here: one quiet line, the full text stays for the model
+	// and for ctrl+o.
+	const heldFor = name === "questionnaire" ? (result.details as { heldFor?: unknown } | undefined)?.heldFor : undefined
+	if (typeof heldFor === "string" && !expanded)
+		return makeText(ctx.lastComponent, withBranch(theme.fg("muted", heldLine(heldFor)), theme))
+
 	const raw = getTextContent(result).trim()
 	const lines = raw ? raw.split("\n") : []
 	const patchFiles = Array.isArray(ctx.state?._openAiPatchFiles) ? ctx.state._openAiPatchFiles : []
@@ -4234,22 +4249,35 @@ function renderOpenAiToolResult(
 		return renderTaskListResult(lines, expanded, theme, ctx)
 	}
 
-	const statusText = ctx.isError
-		? theme.fg("error", lines[0])
+	// web_fetch reports failures as normal text so the model reads them, not as tool errors.
+	const fetchError = name === "web_fetch" ? fetchErrorLine(raw) : undefined
+	const failed = ctx.isError || fetchError !== undefined
+	const statusText = failed
+		? theme.fg("error", fetchError ?? lines[0])
 		: theme.fg("muted", `${lines.length} line${lines.length === 1 ? "" : "s"} returned`)
-	if (!expanded && !ctx.isError) {
-		return makeText(ctx.lastComponent, withBranch(`${statusText}${theme.fg("muted", " • ctrl+o to expand")}`, theme))
+	if (!expanded && fetchError !== undefined) {
+		const hint = lines.length > 1 ? theme.fg("muted", " • ctrl+o to expand") : ""
+		return makeText(ctx.lastComponent, withBranch(`${statusText}${hint}`, theme))
+	}
+	if (!expanded && !failed) {
+		// The fetch worked, but the user should see that an address was not checked without expanding.
+		const addressWarning = name === "web_fetch" ? uncheckedAddressLine(raw) : undefined
+		const warningLine = addressWarning === undefined ? "" : `\n${theme.fg("warning", addressWarning)}`
+		return makeText(
+			ctx.lastComponent,
+			withBranch(`${statusText}${theme.fg("muted", " • ctrl+o to expand")}${warningLine}`, theme),
+		)
 	}
 
-	if (!ctx.isError && lines.length === 1) {
+	if (!failed && lines.length === 1) {
 		return makeText(ctx.lastComponent, withBranch(formatOpenAiSuccessLine(name, lines[0], theme), theme))
 	}
 
 	const preview =
 		lines.length === 1
-			? theme.fg(ctx.isError ? "error" : "dim", lines[0])
+			? theme.fg(failed ? "error" : "dim", lines[0])
 			: buildPreviewText(
-					lines.map((line) => theme.fg(ctx.isError ? "error" : "dim", line || " ")),
+					lines.map((line) => theme.fg(failed ? "error" : "dim", line || " ")),
 					true,
 					theme,
 					previewLimit(),

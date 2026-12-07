@@ -1,5 +1,5 @@
-import { execFileSync, spawn } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -10,26 +10,25 @@ import {
 	type ToolCall,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai"
-import { type AgentSessionEventListener, ModelRuntime } from "@earendil-works/pi-coding-agent"
+import { type AgentSession, CURRENT_SESSION_VERSION, ModelRuntime } from "@earendil-works/pi-coding-agent"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
-import { raceWithTimeout } from "../../shared/race-with-timeout.js"
 import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
-import type { RunResult } from "../agents/manager/agent-runner.js"
+import { runAgent } from "../agents/manager/agent-runner.js"
 import { registerAgents } from "../agents/personas/agent-types.js"
 import { DEFAULT_CONFIG } from "../permissions/constants.js"
 import { registerPermissionPolicySource } from "../permissions/policy-source-registry.js"
-import { submitFinding, submitReply } from "../review-submit/store.js"
+import { reviewWorktreeScratchDir } from "../review-runner/index.js"
+import type { ReviewFindingPriority } from "../review-submit/store.js"
 import { parseReviewTargetArgs } from "../review-targets/parser.js"
 import { resolveReviewTarget } from "../review-targets/resolve.js"
 import type { ExplicitReviewRequest, ResolvedReviewTarget } from "../review-targets/types.js"
-import { reviewPanelPaths } from "./output.js"
+import { readReviewOrchestrationState, readReviewSetupState } from "./orchestration-state.js"
+import { readReviewAgentMetrics, reviewPanelPaths } from "./output.js"
 import { runReviewPanel, wrapUpReviewPanel } from "./panel.js"
 import { ReviewPanelStateStore } from "./state.js"
-import type { ReviewPanelDroppedUsage, ReviewPanelProgress, RunReviewPanelOptions } from "./types.js"
+import type { ReviewOrchestrationProgress, ReviewPanelProgress, RunReviewPanelOptions } from "./types.js"
 
-// Keep the real child loader/session/tool path; only machine-specific prompt
-// decoration and services irrelevant to this offline fixture are stubbed.
 vi.mock("../env.js", () => ({ detectEnv: vi.fn().mockResolvedValue({ os: "linux", shell: "bash" }) }))
 vi.mock("../agents/prompt/prompts.js", () => ({
 	buildAgentPrompt: vi.fn().mockReturnValue("System prompt text"),
@@ -62,10 +61,10 @@ vi.mock("../orchestration/model-registry/guidelines/guidelines-resolver.js", () 
 	buildRoleGuidelinesSection: vi.fn().mockReturnValue(""),
 }))
 vi.mock("../auto-model/index.js", () => ({ createAutoModelRoutingExtension: vi.fn(() => () => {}) }))
-
-// tsx/dependency startup is slow on loaded one-CPU runners. The budget is only
-// for spawning; natural exit is still asserted within 2s of the completion marker.
-const NATURAL_EXIT_STARTUP_BUDGET_MS = 30_000
+vi.mock("./resources.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./resources.js")>()),
+	readReviewResources: vi.fn().mockReturnValue({ cpus: 8, memoryBytes: 16 * 1024 ** 3 }),
+}))
 
 const model: Model<Api> = {
 	id: "panel-scripted",
@@ -84,26 +83,15 @@ interface ScriptTurn {
 	text?: string
 	toolCalls?: Array<{ name: string; arguments: ToolCall["arguments"] }>
 	delayMs?: number
+	omitStopReason?: boolean
 }
-
 interface ScriptCall {
 	agent: string
 	turn: number
 	context: TranscriptContext
 }
-
 type PanelScript = (call: ScriptCall) => ScriptTurn | Promise<ScriptTurn>
-
-function zeroUsage(): AssistantMessage["usage"] {
-	return {
-		input: 1,
-		output: 1,
-		cacheRead: 0,
-		cacheWrite: 0,
-		totalTokens: 2,
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-	}
-}
+type CandidateFinding = ReturnType<typeof panelFinding> & { id: string }
 
 function baseMessage(): AssistantMessage {
 	return {
@@ -112,7 +100,14 @@ function baseMessage(): AssistantMessage {
 		provider: model.provider,
 		model: model.id,
 		content: [],
-		usage: zeroUsage(),
+		usage: {
+			input: 1,
+			output: 1,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 2,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
 		stopReason: "stop",
 		timestamp: Date.now(),
 	}
@@ -126,15 +121,18 @@ function pushResponse(
 	const partial = baseMessage()
 	stream.push({ type: "start", partial })
 	if (aborted) {
-		const error = { ...partial, stopReason: "aborted", errorMessage: "script cancelled" } as AssistantMessage
-		stream.push({ type: "error", reason: "aborted", error })
+		stream.push({
+			type: "error",
+			reason: "aborted",
+			error: { ...partial, stopReason: "aborted", errorMessage: "script cancelled" } as AssistantMessage,
+		})
 		return
 	}
 	const content: AssistantMessage["content"] = []
 	let contentIndex = 0
-	if (turn.text !== undefined && turn.text.length > 0) {
+	if (turn.text) {
 		stream.push({ type: "text_start", contentIndex, partial })
-		const withText = { ...partial, content: [{ type: "text", text: turn.text }] } as AssistantMessage
+		const withText = { ...partial, content: [{ type: "text" as const, text: turn.text }] }
 		stream.push({ type: "text_delta", contentIndex, delta: turn.text, partial: withText })
 		stream.push({ type: "text_end", contentIndex, content: turn.text, partial: withText })
 		content.push({ type: "text", text: turn.text })
@@ -148,8 +146,7 @@ function pushResponse(
 			arguments: call.arguments,
 		}
 		stream.push({ type: "toolcall_start", contentIndex, partial })
-		const withCall = { ...partial, content: [toolCall] } as AssistantMessage
-		stream.push({ type: "toolcall_end", contentIndex, toolCall, partial: withCall })
+		stream.push({ type: "toolcall_end", contentIndex, toolCall, partial: { ...partial, content: [toolCall] } })
 		content.push(toolCall)
 		contentIndex += 1
 	}
@@ -158,6 +155,7 @@ function pushResponse(
 		content,
 		stopReason: (turn.toolCalls?.length ? "toolUse" : "stop") as AssistantMessage["stopReason"],
 	}
+	if (turn.omitStopReason) Reflect.deleteProperty(final, "stopReason")
 	stream.push({ type: "done", reason: turn.toolCalls?.length ? "toolUse" : "stop", message: final })
 }
 
@@ -167,15 +165,11 @@ function pushProviderError(stream: ReturnType<typeof createAssistantMessageEvent
 	stream.push({
 		type: "error",
 		reason: "error",
-		error: {
-			...partial,
-			stopReason: "error",
-			errorMessage: error instanceof Error ? error.message : String(error),
-		},
+		error: { ...partial, stopReason: "error", errorMessage: error instanceof Error ? error.message : String(error) },
 	})
 }
 
-function waitForDelay(milliseconds: number, signal: AbortSignal | undefined): Promise<void> {
+function waitForDelay(milliseconds: number, signal?: AbortSignal): Promise<void> {
 	if (signal?.aborted) return Promise.resolve()
 	return new Promise((resolve) => {
 		const timer = setTimeout(done, milliseconds)
@@ -190,15 +184,15 @@ function waitForDelay(milliseconds: number, signal: AbortSignal | undefined): Pr
 
 function agentName(context: TranscriptContext): string {
 	const serialized = JSON.stringify(context.messages)
-	if (serialized.includes("semantic review reconciler")) return "reconciliation"
+	if (serialized.includes("You are the review orchestrator")) return "orchestrator"
+	const followUp = /FOLLOW_UP_TEST ([1-3])/.exec(serialized)
+	if (followUp) return `follow-up-${followUp[1]}`
 	const match = /REVIEW_LENS (spec|standards|operational|adversarial|security)/.exec(serialized)
 	if (!match) throw new Error(`Scripted provider could not identify the child prompt: ${serialized.slice(0, 500)}`)
 	return match[1]
 }
 
-const SPEC_DESCRIPTION = "spec: revision head; command not needed; code inspection observed a concrete regression."
-
-function panelFinding(description: string, suggestion: string, priority: "P0" | "P2" = "P2") {
+function panelFinding(description: string, suggestion = "Add the missing guard and cover the changed path.") {
 	return {
 		path: "value.ts",
 		line: 2,
@@ -206,68 +200,174 @@ function panelFinding(description: string, suggestion: string, priority: "P0" | 
 		description,
 		explanation: `Static inspection of the pinned value.ts change supports this finding: ${description}`,
 		suggestion,
-		priority,
+		priority: "P2" as ReviewFindingPriority,
 		type: "bug" as const,
 	}
 }
 
-function retainedReconciliation(requestPath: string): ScriptTurn {
-	const request = JSON.parse(readFileSync(requestPath, "utf8")) as {
-		candidates: Array<{
-			id: string
-			finding: {
-				path: string
-				line: number
-				title: string
-				description: string
-				explanation: string
-				suggestion: string
-				priority: "P0" | "P1" | "P2" | "P3" | "P4"
-				type: "bug" | "security" | "reliability" | "performance" | "convention" | "test-gap" | "docs"
+function toolJson(context: TranscriptContext, name: string): unknown[] {
+	const values: unknown[] = []
+	for (const message of context.messages) {
+		if (message.role !== "toolResult" || message.toolName !== name) continue
+		for (const part of message.content) {
+			if (part.type !== "text") continue
+			try {
+				values.push(JSON.parse(part.text))
+			} catch {
+				// Tool validation failures are plain text and intentionally not JSON results.
 			}
-		}>
+		}
 	}
+	return values
+}
+
+function waitDone(context: TranscriptContext): boolean {
+	const waits = toolJson(context, "wait_for_results") as Array<{
+		done?: boolean
+		results?: Array<{ id?: string }>
+	}>
+	if (waits.at(-1)?.done !== true) return false
+	const completed = new Set(waits.flatMap((value) => (value.results ?? []).map((result) => result.id)))
+	return toolJson(context, "start_follow_up").every((value) => {
+		const acknowledgement = value as { accepted?: boolean; id?: string }
+		return acknowledgement.accepted !== true || completed.has(acknowledgement.id)
+	})
+}
+
+function candidatesFromContext(context: TranscriptContext): CandidateFinding[] {
+	const candidates = new Map<string, CandidateFinding>()
+	for (const value of toolJson(context, "wait_for_results")) {
+		const data = value as { results?: Array<{ candidates?: CandidateFinding[] }> }
+		for (const report of data.results ?? [])
+			for (const finding of report.candidates ?? []) candidates.set(finding.id, finding)
+	}
+	return [...candidates.values()]
+}
+
+type ReconciliationSuite = {
+	status: "full" | "partial" | "not_run"
+	note: string
+	relevant_failures?: boolean
+	failing_commands?: string[]
+}
+
+function reconciliationArguments(
+	candidates: CandidateFinding[],
+	suite: ReconciliationSuite = { status: "not_run", note: "No relevant test command was needed in this fixture." },
+	resolvedEnvironmentGaps?: string[],
+) {
 	return {
-		text: JSON.stringify({
-			schema_version: "review-reconciliation/v1",
-			findings: request.candidates.map((candidate) => ({
-				id: `finding-${candidate.id}`,
-				path: candidate.finding.path,
-				line: candidate.finding.line,
-				title: candidate.finding.title,
-				description: candidate.finding.description,
-				explanation: candidate.finding.explanation,
-				suggestion: candidate.finding.suggestion,
-				priority: candidate.finding.priority,
-				type: candidate.finding.type,
-				candidate_ids: [candidate.id],
-			})),
-			decisions: request.candidates.map((candidate) => ({
-				candidate_id: candidate.id,
-				disposition: "retained",
-				finding: `finding-${candidate.id}`,
-				reason: "Independent candidate in the scripted fixture.",
-			})),
-			threads: [],
-		}),
+		schema_version: "review-reconciliation/v1",
+		findings: candidates.map((candidate) => ({
+			id: `finding-${candidate.id}`,
+			path: candidate.path,
+			line: candidate.line,
+			title: candidate.title,
+			description: candidate.description,
+			explanation: candidate.explanation,
+			suggestion: candidate.suggestion,
+			priority: candidate.priority,
+			type: candidate.type,
+			candidate_ids: [candidate.id],
+			triage: {
+				origin: "introduced",
+				origin_evidence: "The pinned base does not contain the changed code path.",
+				trigger: "occasional",
+				trigger_note: "An ordinary caller reaches this on every affected operation.",
+				deliberate: false,
+				deliberate_evidence: "",
+				safety_boundary: false,
+				safety_boundary_harm: "",
+			},
+		})),
+		decisions: candidates.map((candidate) => ({
+			candidate_id: candidate.id,
+			disposition: "retained",
+			finding: `finding-${candidate.id}`,
+			reason: "The scripted orchestrator checked this candidate and retained it independently.",
+		})),
+		threads: [],
+		pre_existing: [] as Array<{ title: string; path: string; note: string }>,
+		edge_cases_considered: [] as string[],
+		orchestration: {
+			summary: "The orchestrator checked setup notes, findings, environment gaps, and available test evidence.",
+			reviewed: "Examined the changed parser and execution paths, then ran typechecking and focused regression tests.",
+			suite_outcome: suite,
+			unresolved_questions: [],
+			...(resolvedEnvironmentGaps === undefined ? {} : { resolved_environment_gaps: resolvedEnvironmentGaps }),
+		},
+	}
+}
+
+function javascriptString(value: string): string {
+	return `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`
+}
+
+const WORKTREE_IDS = ["orchestrator", "spec", "standards", "operational", "adversarial", "security"]
+function setupNotes(staticReview = false, failed = false) {
+	return WORKTREE_IDS.map((worktree) => ({
+		worktree,
+		note: staticReview
+			? "Static review only."
+			: failed && worktree === "spec"
+				? "Private fixture credentials are unavailable."
+				: "Minimal documented fixture setup is ready. Shared binary: /tmp/review-shared/kimchi; orchestrator owns its build and the full selfcheck.",
+	}))
+}
+
+interface Automation {
+	failedSetup?: boolean
+	beforeFinal?: (call: ScriptCall, candidates: CandidateFinding[]) => ScriptTurn | undefined
+	suite?: ReconciliationSuite
+}
+
+function nextOrchestratorStep(call: ScriptCall, automation: Automation = {}): ScriptTurn {
+	const messages = JSON.stringify(call.context.messages)
+	const staticReview = messages.includes("static/read-only review selected")
+	if (call.turn === 1)
+		return {
+			toolCalls: [
+				{
+					name: "start_lenses",
+					arguments: {
+						change_brief:
+							"Stated source: scripted fixture intent. Preserve the pinned export contract; no non-goals stated.",
+						notes: setupNotes(staticReview, automation.failedSetup).filter((note) =>
+							messages.includes(`- ${note.worktree}: `),
+						),
+						shared: {
+							artifacts: ["shared fixture artifact"],
+							paths: ["fixture/shared"],
+							commands: ["run the scoped fixture check"],
+						},
+						...(staticReview
+							? {}
+							: {
+									setup: automation.failedSetup
+										? { unavailable: "Private fixture credentials are unavailable." }
+										: { not_needed: "The fixture needs no dependency installation or build." },
+								}),
+					},
+				},
+			],
+		}
+	if (!waitDone(call.context)) return { toolCalls: [{ name: "wait_for_results", arguments: { timeout_seconds: 1 } }] }
+	const candidates = candidatesFromContext(call.context)
+	const extra = automation.beforeFinal?.(call, candidates)
+	if (extra) return extra
+	return {
+		toolCalls: [{ name: "submit_reconciliation", arguments: reconciliationArguments(candidates, automation.suite) }],
 	}
 }
 
 function defaultScript(call: ScriptCall): ScriptTurn {
-	if (call.agent === "reconciliation") {
-		const match = /Inspect (\S+), the pinned code/.exec(JSON.stringify(call.context.messages))
-		if (!match) throw new Error("Missing reconciliation request path in verifier prompt")
-		return retainedReconciliation(match[1])
-	}
+	if (call.agent === "orchestrator") return nextOrchestratorStep(call)
 	if (call.turn === 1) {
 		return {
 			toolCalls: [
 				{
 					name: "submit_finding",
-					arguments: panelFinding(
-						`${call.agent}: revision head; command not needed; code inspection observed a concrete regression.`,
-						"Add the missing guard and cover the changed path.",
-					),
+					arguments: panelFinding(`${call.agent}: static inspection observed a concrete regression.`),
 				},
 			],
 		}
@@ -277,100 +377,19 @@ function defaultScript(call: ScriptCall): ScriptTurn {
 			toolCalls: [
 				{
 					name: "submit_summary",
-					arguments: { body: `${call.agent} completed code inspection.`, environment_gaps: [] },
+					arguments: {
+						body: `${call.agent} completed best-effort code inspection.`,
+						environment_gaps:
+							call.agent === "spec"
+								? [{ kind: "dependency", name: "fixture-private", note: "Credentials unavailable." }]
+								: [],
+					},
 				},
 			],
 			delayMs: 20,
 		}
 	}
 	return { text: `${call.agent} complete` }
-}
-
-function reconciliationToolArguments(_requestPath: string, alias?: "action" | "decision") {
-	return {
-		schema_version: "review-reconciliation/v1",
-		findings: [
-			{
-				id: "changed-export",
-				...panelFinding(SPEC_DESCRIPTION, "Add the missing guard and cover the changed path."),
-				candidate_ids: ["spec-1"],
-			},
-		],
-		decisions: [
-			{
-				candidate_id: "spec-1",
-				...(alias ? { [alias]: "retained" } : { disposition: "retained" }),
-				finding: "changed-export",
-				reason: "Independent candidate in the scripted fixture.",
-			},
-		],
-		threads: [],
-	}
-}
-
-function deferred<T>() {
-	let resolve!: (value: T | PromiseLike<T>) => void
-	let reject!: (reason?: unknown) => void
-	const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-		resolve = resolvePromise
-		reject = rejectPromise
-	})
-	return { promise, resolve, reject }
-}
-
-function completedRunResult(stopReason: AssistantMessage["stopReason"] = "stop"): RunResult {
-	return {
-		responseText: "completed",
-		session: { messages: [{ role: "assistant", stopReason }] } as unknown as RunResult["session"],
-		aborted: false,
-		steered: false,
-	}
-}
-
-function validVerifierResponse(candidateId = "spec-1"): string {
-	return JSON.stringify({
-		schema_version: "review-reconciliation/v1",
-		findings: [
-			{
-				id: "late-semantic-finding",
-				...panelFinding(SPEC_DESCRIPTION, "Add the missing guard and cover the changed path."),
-				candidate_ids: [candidateId],
-			},
-		],
-		decisions: [
-			{
-				candidate_id: candidateId,
-				disposition: "retained",
-				finding: "late-semantic-finding",
-				reason: "Valid independent candidate.",
-			},
-		],
-		threads: [],
-	})
-}
-
-function createUsageSession() {
-	const listeners = new Set<AgentSessionEventListener>()
-	const session = {
-		messages: [{ role: "assistant", stopReason: "stop" }],
-		subscribe(listener: AgentSessionEventListener) {
-			listeners.add(listener)
-			return () => listeners.delete(listener)
-		},
-	} as unknown as RunResult["session"]
-	return {
-		session,
-		get listenerCount() {
-			return listeners.size
-		},
-		emit(input: number, output: number) {
-			const message: AssistantMessage = {
-				...baseMessage(),
-				usage: { ...zeroUsage(), input, output, totalTokens: input + output },
-			}
-			for (const listener of [...listeners]) listener({ type: "message_end", message })
-		},
-	}
 }
 
 function git(cwd: string, ...args: string[]): string {
@@ -381,22 +400,13 @@ function git(cwd: string, ...args: string[]): string {
 	}).trim()
 }
 
-describe("review panel with the real runner and scripted model", { timeout: 60_000 }, () => {
+describe("review orchestrator with real runner and scripted model", { timeout: 60_000 }, () => {
 	let sandbox: string
 	let repo: string
 	let outputDir: string
 	let contextDir: string
 	let savedAgentDir: string | undefined
 	let unregisterPolicy: (() => void) | undefined
-
-	/** Assert the publication contract from the files themselves: cleanup and
-	 * event-loop scheduling may let runReviewPanel return after the deadline. */
-	function expectFinalArtifactsBeforeDeadline(deadline: number): void {
-		const paths = reviewPanelPaths(outputDir)
-		for (const path of [paths.findingsPath, paths.summaryPath, paths.statePath]) {
-			expect(statSync(path).mtimeMs, `${path} must be published before the deadline`).toBeLessThan(deadline)
-		}
-	}
 
 	beforeAll(() => {
 		savedAgentDir = process.env.KIMCHI_CODING_AGENT_DIR
@@ -409,12 +419,13 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 	})
 
 	beforeEach(() => {
-		sandbox = mkdtempSync(join(tmpdir(), "review-panel-integration-"))
+		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "0.05")
+		sandbox = mkdtempSync(join(tmpdir(), "review-orchestrator-integration-"))
 		process.env.KIMCHI_CODING_AGENT_DIR = join(sandbox, "agent-home")
 		repo = join(sandbox, "repo")
 		outputDir = join(sandbox, "review-output")
 		contextDir = join(sandbox, "review-context")
-		execFileSync("mkdir", ["-p", repo])
+		mkdirSync(repo)
 		git(repo, "init", "--initial-branch=main")
 		git(repo, "config", "user.name", "Panel Test")
 		git(repo, "config", "user.email", "panel@localhost")
@@ -428,40 +439,38 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 
 	afterEach(() => {
 		vi.restoreAllMocks()
+		vi.unstubAllEnvs()
 		unregisterPolicy?.()
 		unregisterPolicy = undefined
 		rmSync(sandbox, { recursive: true, force: true })
 	})
 
 	async function target(): Promise<ResolvedReviewTarget> {
-		const base = git(repo, "rev-parse", "HEAD^")
-		return resolveReviewTarget(parseReviewTargetArgs(["branch", "main", "--base", base]) as ExplicitReviewRequest, {
-			root: repo,
-			contextDir,
-		})
+		return resolveReviewTarget(
+			parseReviewTargetArgs(["branch", "main", "--base", git(repo, "rev-parse", "HEAD^")]) as ExplicitReviewRequest,
+			{
+				root: repo,
+				contextDir,
+			},
+		)
 	}
 
-	async function scriptedContext(script: PanelScript, mode: "tui" | "plan" = "tui") {
-		const rounds = new Map<string, number>()
+	async function scriptedContext(script: PanelScript, options: { plan?: boolean; sessions?: boolean } = {}) {
 		const requests: ScriptCall[] = []
-		const streamSimple = (_model: Model<Api>, context: TranscriptContext, options?: { signal?: AbortSignal }) => {
+		const streamSimple = (_model: Model<Api>, context: TranscriptContext, streamOptions?: { signal?: AbortSignal }) => {
 			const agent = agentName(context)
-			const turn = (rounds.get(agent) ?? 0) + 1
-			rounds.set(agent, turn)
+			const turn = context.messages.filter((message) => message.role === "assistant").length + 1
 			const call = { agent, turn, context }
 			requests.push(call)
 			const stream = createAssistantMessageEventStream()
 			void (async () => {
 				const scripted = await script(call)
-				await waitForDelay(scripted.delayMs ?? 0, options?.signal)
-				pushResponse(stream, scripted, options?.signal?.aborted === true)
+				await waitForDelay(scripted.delayMs ?? 0, streamOptions?.signal)
+				pushResponse(stream, scripted, streamOptions?.signal?.aborted === true)
 			})().catch((error: unknown) => pushProviderError(stream, error))
 			return stream
 		}
-		const modelRuntime = await ModelRuntime.create({
-			authPath: join(sandbox, "auth.json"),
-			modelsPath: null,
-		})
+		const modelRuntime = await ModelRuntime.create({ authPath: join(sandbox, "auth.json"), modelsPath: null })
 		modelRuntime.registerProvider(model.provider, {
 			name: "Panel scripted provider",
 			baseUrl: model.baseUrl,
@@ -469,6 +478,15 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 			api: "openai-completions",
 			streamSimple,
 		})
+		const parentSessionDir = options.sessions ? join(sandbox, "parent-sessions") : undefined
+		const parentSessionFile = parentSessionDir ? join(parentSessionDir, "parent.jsonl") : undefined
+		if (parentSessionDir && parentSessionFile) {
+			mkdirSync(parentSessionDir)
+			writeFileSync(
+				parentSessionFile,
+				`${JSON.stringify({ type: "session", version: CURRENT_SESSION_VERSION, id: "panel-parent", timestamp: new Date().toISOString(), cwd: repo })}\n`,
+			)
+		}
 		const ctx = createContext({
 			cwd: repo,
 			model,
@@ -481,12 +499,12 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 			} as unknown as RunReviewPanelOptions["ctx"]["modelRegistry"],
 			sessionManager: {
 				getSessionId: vi.fn().mockReturnValue("panel-parent"),
-				getSessionDir: vi.fn().mockReturnValue(undefined),
-				getSessionFile: vi.fn().mockReturnValue(undefined),
+				getSessionDir: vi.fn().mockReturnValue(parentSessionDir),
+				getSessionFile: vi.fn().mockReturnValue(parentSessionFile),
 			},
 		})
 		unregisterPolicy = registerPermissionPolicySource("panel-parent", {
-			getMode: () => ({ mode: mode === "plan" ? "plan" : "yolo", initiatedBy: "user", source: "runtime" }),
+			getMode: () => ({ mode: options.plan ? "plan" : "yolo", initiatedBy: "user", source: "runtime" }),
 			getRules: () => [],
 			getConfig: () => ({
 				config: DEFAULT_CONFIG,
@@ -511,1042 +529,2139 @@ describe("review panel with the real runner and scripted model", { timeout: 60_0
 			target: resolvedTarget,
 			outputDir,
 			rootDir: join(sandbox, "worktrees"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
-			// A busy runner can leave a scripted reviewer idle for seconds.
-			agent: { maxTurns: 5, maxDuration: 30, inactivityTimeout: 30_000 },
+			execute: true,
+			agent: { maxTurns: 20, maxDuration: 30, inactivityTimeout: 30_000 },
 			...extra,
 		}
 	}
 
-	it("limits active reviewers to the explicit slot count and publishes candidate checkpoints", async () => {
+	it("runs one orchestrator and independent lenses through validated final submission", async () => {
 		const { ctx, requests } = await scriptedContext(defaultScript)
 		const progress: ReviewPanelProgress[] = []
-		const usageWriters = new Set<string>()
+		const activity: ReviewOrchestrationProgress[] = []
+		let finalizingAt = 0
+		let resultReadyAt = 0
+		let readyResult: Awaited<ReturnType<typeof runReviewPanel>> | undefined
 		const result = await runReviewPanel(
 			runOptions(ctx, await target(), {
-				concurrency: 2,
 				onProgress: (update) => progress.push(update),
-				onChildUsage: (usage) => {
-					usageWriters.add(usage.writer)
+				onOrchestrationProgress: (update) => {
+					activity.push(update)
+					if (update.phase === "finalizing" && finalizingAt === 0) finalizingAt = performance.now()
+				},
+				onResultReady: (ready) => {
+					readyResult = ready
+					resultReadyAt = performance.now()
 				},
 			}),
 		)
-		expect(progress.some((update) => update.phase === "reviewing" && update.counts.candidates > 0)).toBe(true)
-		const maximumRunning = Math.max(...progress.map((update) => update.counts.running))
-		expect(maximumRunning).toBe(2)
-		expect(
-			result.state.lenses.map((lens) => lens.status),
-			JSON.stringify(result.state.lenses.map((lens) => lens.error)),
-		).toEqual(["submitted", "submitted", "submitted", "submitted"])
-		expect(result.state.candidates.map((candidate) => candidate.id)).toEqual([
-			"spec-1",
-			"standards-1",
-			"operational-1",
-			"adversarial-1",
-		])
+		const returnedAt = performance.now()
+		expect(activity.map((update) => update.phase)).toEqual(
+			expect.arrayContaining(["reviewing", "reconciling", "finalizing", "complete"]),
+		)
+		expect(progress.map((update) => update.phase)).not.toContain("finalizing")
+		expect(activity.at(-1)).toMatchObject({ phase: "complete", fallback: false, followUps: [] })
+		expect(readyResult).toBe(result)
+		expect(resultReadyAt).toBeGreaterThanOrEqual(finalizingAt)
+		expect(returnedAt).toBeGreaterThanOrEqual(resultReadyAt)
 		expect(result.findings).toHaveLength(4)
-		expect(result.state.reconciliation.status).toBe("reconciled")
-		expect(result.summary.coverage).toMatchObject({ status: "complete", selected_lenses: 4, final_finding_count: 4 })
-		expect(
-			new Set(requests.filter((request) => request.agent !== "reconciliation").map((request) => request.agent)),
-		).toEqual(new Set(["spec", "standards", "operational", "adversarial"]))
-		expect(usageWriters).toEqual(new Set(["spec", "standards", "operational", "adversarial", "reconciliation"]))
-	})
-
-	it("wraps up with expected identity through symlink aliases", async () => {
-		const { ctx } = await scriptedContext(defaultScript)
-		const initial = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
-		const findingsBefore = readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")
-		const outputAlias = join(sandbox, "review-output-alias")
-		const contextAlias = join(sandbox, "review-context-alias")
-		const checkoutAlias = join(sandbox, "review-checkout-alias")
-		symlinkSync(outputDir, outputAlias, "dir")
-		symlinkSync(initial.state.contextDir, contextAlias, "dir")
-		symlinkSync(initial.state.scope.checkoutPath, checkoutAlias, "dir")
-
-		const wrapped = await wrapUpReviewPanel({
-			ctx,
-			pi: createExtensionApi().api,
-			outputDir: outputAlias,
-			expected: {
-				baseSha: initial.state.scope.pinned.baseSha,
-				headSha: initial.state.scope.pinned.headSha,
-				checkoutPath: checkoutAlias,
-				contextDir: contextAlias,
-				outputDir: outputAlias,
-			},
-			rootDir: join(sandbox, "alias-wrap-worktrees"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
+		expect(result.state.panel).toMatchObject({
+			requestedConcurrency: 4,
+			slotCount: 4,
+			concurrencyReason: expect.stringContaining("Resource default"),
 		})
-
-		expect(wrapped.findings).toEqual(initial.findings)
-		expect(wrapped.state.outputDir).toBe(initial.state.outputDir)
-		expect(wrapped.state.contextDir).toBe(initial.state.contextDir)
-		expect(wrapped.state.scope.checkoutPath).toBe(initial.state.scope.checkoutPath)
-		expect(readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")).toBe(findingsBefore)
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		expect(result.state.lenses.every((lens) => lens.status === "submitted")).toBe(true)
+		const setup = await readReviewSetupState(outputDir)
+		expect(setup?.worktrees.every((entry) => entry.status === "not_needed")).toBe(true)
+		expect(result.reviewPaths).toMatchObject({
+			checkoutPaths: setup?.worktrees.map((worktree) => worktree.path),
+			scratchPaths: setup?.worktrees.map((worktree) => reviewWorktreeScratchDir(worktree.path)),
+			reviewRoot: expect.stringContaining("worktrees"),
+		})
+		expect(result.summary.body).toContain("Relevant tests: not_run")
+		expect(
+			result.summary.body.startsWith(
+				"Verdict: Issues worth fixing found\nReviewed: Examined the changed parser and execution paths, then ran typechecking and focused regression tests.\nCoverage: complete.",
+			),
+		).toBe(true)
+		expect(result.summary.body).toContain(
+			"Environment gaps:\n- spec:1 dependency/fixture-private: Credentials unavailable. [unresolved]",
+		)
+		expect(result.summary.body).not.toContain("Environment gaps encountered by lenses:")
+		expect(result.summary.body).not.toContain("Unresolved environment gaps:")
+		expect(result.summary).toMatchObject({
+			reviewed: "Examined the changed parser and execution paths, then ran typechecking and focused regression tests.",
+			checks: { status: "not_run", reason: "No relevant test command was needed in this fixture." },
+			relevant_tests_failed: false,
+			completion: {
+				reviewers_total: 4,
+				reviewers_finished: 4,
+				reviewers_failed: 0,
+				time_limit_reached: false,
+			},
+		})
+		const metrics = await readReviewAgentMetrics(outputDir)
+		expect(metrics.filter((metric) => metric.role === "lens")).toHaveLength(4)
+		expect(metrics.filter((metric) => metric.role === "orchestrator")).toHaveLength(1)
+		expect(metrics.some((metric) => metric.writer === "reconciliation")).toBe(false)
+		const orchestratorMessages = JSON.stringify(
+			requests.find((request) => request.agent === "orchestrator")?.context.messages,
+		)
+		expect(orchestratorMessages).toContain("Write generated inputs and corpora as data files with the file-write tool")
+		expect(orchestratorMessages).toContain(
+			"Run reproductions one at a time with cwd inside your owned scratch directory",
+		)
+		expect(orchestratorMessages).toContain("include a short correction_reason")
+		expect(orchestratorMessages).toContain("dependency installation: not allowed")
+		expect(orchestratorMessages).toContain(
+			"The summary must not state finding counts or per-priority counts; the coordinator computes and prepends them.",
+		)
+		expect(orchestratorMessages).toContain("Pinned full git diff --function-context")
+		expect(orchestratorMessages).toContain("diff.patch")
+		expect(orchestratorMessages).toContain("offset and limit")
+		expect(result.state.scope.diff?.path).toBe(join(result.state.scope.contextDir, "diff.patch"))
+		for (const request of requests.filter((entry) => entry.agent !== "orchestrator")) {
+			const messages = JSON.stringify(request.context.messages)
+			expect(messages).not.toContain("You are the review orchestrator")
+			expect(messages).toContain(`Coordinator setup outcome for ${request.agent}: not_needed.`)
+			expect(messages).toContain("dependency installation: not allowed")
+			expect(messages).toContain("Shared binary: /tmp/review-shared/kimchi")
+			expect(messages).toContain("orchestrator owns its build and the full selfcheck")
+			expect(messages).toContain("shared fixture artifact")
+			expect(messages).toContain("fixture/shared")
+			expect(messages).toContain("run the scoped fixture check")
+			expect(messages).toContain("You may read and execute the named artifacts and paths")
+			expect(messages).toContain("Your owned scratch directory is ")
+			expect(messages).toContain("Preserve the real exit status of every test/validation command")
+			expect(messages).toContain("Write generated inputs and corpora as data files with the file-write tool")
+			expect(messages).toContain("never embed them in heredocs or pass them through eval, source, bash -c, or xargs")
+			expect(messages).toContain("Pinned full git diff --function-context")
+			expect(messages).toContain("diff.patch")
+			expect(messages).toContain("offset and limit")
+		}
 	})
 
-	it("allows Plan-mode result submissions while denying write and Bash tools", async () => {
-		const { ctx, requests } = await scriptedContext((call) => {
-			if (call.agent !== "reconciliation" && call.turn === 2) {
+	it("publishes a mixed triage submission with enforced findings and summary sections", async () => {
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: (_call, candidates) => {
+					const output = reconciliationArguments(candidates)
+					const finding = (id: string) => {
+						const value = output.findings.find((entry) => entry.candidate_ids[0] === id)
+						if (!value) throw new Error(`Missing scripted candidate ${id}.`)
+						return value
+					}
+					finding("standards-1").priority = "P2"
+					finding("standards-1").triage = {
+						origin: "introduced",
+						origin_evidence: "The pinned base lacks the changed branch.",
+						trigger: "occasional",
+						trigger_note: "A realistic subset of normal cancellations reaches this path.",
+						deliberate: true,
+						deliberate_evidence: "The change description explicitly documents best-effort cancellation.",
+						safety_boundary: false,
+						safety_boundary_harm: "",
+					}
+					finding("operational-1").triage = {
+						origin: "pre_existing",
+						origin_evidence: "The pinned base contains the same incorrect branch.",
+						trigger: "occasional",
+						trigger_note: "An ordinary operator reaches this during each affected run.",
+						deliberate: false,
+						deliberate_evidence: "",
+						safety_boundary: false,
+						safety_boundary_harm: "",
+					}
+					finding("adversarial-1").priority = "P1"
+					finding("adversarial-1").triage = {
+						origin: "pre_existing",
+						origin_evidence: "The pinned base contains the same security-sensitive branch.",
+						trigger: "occasional",
+						trigger_note: "Every normal invocation reaches the existing failure.",
+						deliberate: false,
+						deliberate_evidence: "",
+						safety_boundary: false,
+						safety_boundary_harm: "",
+					}
+					output.pre_existing = [
+						{ title: "Existing parser limit", path: "legacy.ts", note: "Legacy oversized records can be rejected." },
+					]
+					output.edge_cases_considered = ["A synthetic double cancellation was checked and not raised."]
+					return { toolCalls: [{ name: "submit_reconciliation", arguments: output }] }
+				},
+			})
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target()))
+
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		expect(result.findings.map((finding) => [finding.derived_from, finding.priority])).toEqual([
+			[["adversarial-1"], "P1"],
+			[["spec-1"], "P2"],
+			[["standards-1"], "P3"],
+		])
+		expect(result.findings[0].explanation.startsWith("Pre-existing: ")).toBe(true)
+		expect(result.findings[2]).toMatchObject({ type: "design", priority: "P3" })
+		expect(result.findings[2].explanation).toContain("Deliberate: The change description explicitly documents")
+		expect(result.summary.body.startsWith("Verdict: Issues worth fixing found (1 pre-existing)\n")).toBe(true)
+		expect(result.summary.relevant_tests_failed).toBe(false)
+		expect(result.summary.body).toContain(
+			"Pre-existing excluded from verdict: 1 published finding; 2 summary-only issues.",
+		)
+		expect(result.summary.coverage).toMatchObject({
+			candidate_count: 4,
+			final_finding_count: 3,
+			findings_by_priority: { P0: 0, P1: 1, P2: 1, P3: 1, P4: 0 },
+		})
+		expect(result.summary.body).not.toContain('["operational-1"]')
+		expect(result.summary.body).toContain("Pre-existing issues:\n- Existing parser limit — legacy.ts —")
+		expect(result.summary.body).toContain("- Scripted review finding — value.ts:2 —")
+		expect(result.summary.body).toContain("Base check: The pinned base contains the same incorrect branch.")
+		expect(result.summary.body.split("Edge cases considered: ")).toHaveLength(2)
+		expect(result.summary.body).toContain("A synthetic double cancellation was checked and not raised.")
+		for (const finding of result.findings) expect(finding).not.toHaveProperty("triage")
+	})
+
+	it("tells the orchestrator and lenses when dependency installation is allowed", async () => {
+		const { ctx, requests } = await scriptedContext(defaultScript)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"], allowInstall: true }))
+
+		expect(requests.map((request) => request.agent)).toEqual(expect.arrayContaining(["orchestrator", "spec"]))
+		for (const request of requests) {
+			const messages = JSON.stringify(request.context.messages)
+			expect(messages).toContain("dependency installation: allowed")
+			expect(messages).not.toContain("dependency installation: not allowed")
+		}
+	})
+
+	it("resets completed tool hints and ignores stale tool-call completions", async () => {
+		const { ctx } = await scriptedContext(defaultScript)
+		const activity: ReviewOrchestrationProgress[] = []
+		const hints: Array<ReviewOrchestrationProgress["activity"]> = []
+		let injected = false
+		await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				onOrchestrationProgress: (update) => activity.push(update),
+				spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+					if (options.description !== "Review writer orchestrator") return runAgent(parent, type, prompt, options)
+					const onToolActivity = options.onToolActivity
+					options.onToolActivity = (event) => {
+						onToolActivity?.(event)
+						if (injected || event.toolName !== "wait_for_results" || event.status !== "completed") return
+						injected = true
+						hints.push(activity.at(-1)?.activity)
+						onToolActivity?.({ toolName: "bash", toolCallId: "current-bash", status: "in_progress" })
+						hints.push(activity.at(-1)?.activity)
+						onToolActivity?.({ toolName: "wait_for_results", toolCallId: "stale-wait", status: "completed" })
+						hints.push(activity.at(-1)?.activity)
+						onToolActivity?.({ toolName: "bash", toolCallId: "current-bash", status: "completed" })
+						hints.push(activity.at(-1)?.activity)
+					}
+					return runAgent(parent, type, prompt, options)
+				},
+			}),
+		)
+
+		expect(injected).toBe(true)
+		expect(hints).toEqual(["reviewing findings", "running commands", "running commands", "reviewing findings"])
+	})
+
+	it("records deadline completion for unfinished reviewers", async () => {
+		const { ctx } = await scriptedContext(defaultScript)
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec", "standards"],
+				deadline: Date.now() - 1000,
+				reconciliationReserveMs: 0,
+				finalWriteHeadroomMs: 0,
+			}),
+		)
+		expect(result.summary).toMatchObject({
+			relevant_tests_failed: false,
+			completion: {
+				reviewers_total: 2,
+				reviewers_finished: 0,
+				reviewers_failed: 0,
+				time_limit_reached: true,
+			},
+		})
+	})
+
+	it("keeps lens provenance while excluding resolved environment gaps from unresolved output", async () => {
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: (_call, candidates) => ({
+					toolCalls: [
+						{
+							name: "submit_reconciliation",
+							arguments: reconciliationArguments(candidates, undefined, ["spec:1"]),
+						},
+					],
+				}),
+			})
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target()))
+
+		expect(result.summary.body).toContain("spec:1 dependency/fixture-private: Credentials unavailable. [resolved]")
+		expect(result.summary.body).not.toContain("Unresolved environment gaps:")
+		expect(result.summary.environment_gaps).toEqual([])
+		const coverage = JSON.parse(readFileSync(reviewPanelPaths(outputDir).coveragePath, "utf8")) as {
+			environment_gaps: unknown[]
+			environment_gaps_encountered: Array<{
+				sources: Array<{ id: string; writer: string }>
+				resolved: boolean
+			}>
+		}
+		expect(coverage.environment_gaps).toEqual([])
+		expect(coverage.environment_gaps_encountered).toEqual([
+			expect.objectContaining({
+				sources: [{ id: "spec:1", writer: "spec" }],
+				resolved: true,
+			}),
+		])
+	})
+
+	it("omits the orchestrator worktree from lens setup reporting", async () => {
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) {
+				const messages = JSON.stringify(call.context.messages)
+				const notes = setupNotes(false, true).filter(
+					(note) => note.worktree !== "orchestrator" && messages.includes(`- ${note.worktree}: `),
+				)
 				return {
 					toolCalls: [
-						{ name: "write", arguments: { path: "temporary.test.ts", content: "must not be written" } },
 						{
-							name: "bash",
+							name: "start_lenses",
 							arguments: {
-								command: 'node -e \'require("node:fs").writeFileSync("temporary-bash.test.ts", "blocked")\'',
+								notes,
+								change_brief: "purpose clear",
+								setup: { unavailable: "Private fixture credentials are unavailable." },
 							},
 						},
 					],
 				}
 			}
-			if (call.agent !== "reconciliation" && call.turn === 3) {
+			return nextOrchestratorStep(call)
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+
+		const setupUnavailableLine = result.summary.body.split("\n").find((line) => line.startsWith("Setup unavailable:"))
+		expect(setupUnavailableLine).toContain("spec: Private fixture credentials are unavailable.")
+		expect(setupUnavailableLine).not.toContain("orchestrator:")
+		expect(result.summary.body).not.toContain("Setup failures:")
+		expect(result.summary.body).not.toContain("Setup status unknown")
+		const coverage = JSON.parse(readFileSync(reviewPanelPaths(outputDir).coveragePath, "utf8")) as {
+			setup_failures: Array<{ worktree: string }>
+			setup_status_unknown: Array<{ worktree: string }>
+		}
+		expect(coverage.setup_failures.map((entry) => entry.worktree)).toEqual(["spec"])
+		expect(coverage.setup_status_unknown).toEqual([])
+	})
+
+	it("matches setup notes by checkout path with trailing slashes", async () => {
+		const script: PanelScript = async (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn !== 1) return nextOrchestratorStep(call)
+			const setup = await readReviewSetupState(outputDir)
+			if (!setup) throw new Error("Setup state was not initialized.")
+			return {
+				toolCalls: [
+					{
+						name: "start_lenses",
+						arguments: {
+							change_brief: "purpose clear",
+							notes: setup.worktrees.map((worktree) => ({
+								worktree: `${worktree.path}/`,
+								note: "Ready by checkout path.",
+							})),
+							setup: { not_needed: "The fixture needs no setup." },
+						},
+					},
+				],
+			}
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const setup = await readReviewSetupState(outputDir)
+		expect(setup?.worktrees).toHaveLength(2)
+		expect(
+			setup?.worktrees.every((entry) => entry.status === "not_needed" && entry.note === "Ready by checkout path."),
+		).toBe(true)
+		expect(result.state.lenses[0]?.status).toBe("submitted")
+	})
+
+	it("rejects unmatched setup notes and allows a same-session retry", async () => {
+		let rejection: unknown
+		let lensesStartedAfterRejection: boolean | undefined
+		const script: PanelScript = async (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) {
+				const messages = JSON.stringify(call.context.messages)
+				const notes = setupNotes().filter((note) => messages.includes(`- ${note.worktree}: `))
+				notes.push({ worktree: "missing-worktree", note: "Not a listed worktree." })
 				return {
 					toolCalls: [
-						{ name: "submit_summary", arguments: { body: "Plan submissions completed", environment_gaps: [] } },
+						{
+							name: "start_lenses",
+							arguments: {
+								notes,
+								change_brief: "purpose clear",
+								setup: { not_needed: "The fixture needs no setup." },
+							},
+						},
 					],
 				}
 			}
-			return defaultScript(call)
-		})
+			if (call.turn === 2) {
+				rejection = toolJson(call.context, "start_lenses").at(-1)
+				lensesStartedAfterRejection = (await readReviewOrchestrationState(outputDir))?.lensesStarted
+				return nextOrchestratorStep({ ...call, turn: 1 })
+			}
+			return nextOrchestratorStep(call)
+		}
+		const { ctx } = await scriptedContext(script)
 		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		expect(rejection).toMatchObject({
+			started: false,
+			unmatched_worktrees: ["missing-worktree"],
+			valid_worktree_ids: ["orchestrator", "spec"],
+		})
+		expect((rejection as { error: string }).error).toContain("missing-worktree")
+		expect(lensesStartedAfterRejection).toBe(false)
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
 		expect(result.state.lenses[0]?.status).toBe("submitted")
-		expect(result.summary?.coverage?.status).toBe("complete")
-		expect(result.findings).toHaveLength(1)
-		expect(JSON.stringify(requests)).toContain("temporary.test.ts")
-		expect(JSON.stringify(requests)).toContain("temporary-bash.test.ts")
-		expect(existsSync(join(repo, "temporary.test.ts"))).toBe(false)
-		expect(existsSync(join(repo, "temporary-bash.test.ts"))).toBe(false)
 	})
 
-	it("repairs disposition naming through submit_reconciliation and ends reconciled", async () => {
-		const calls: string[] = []
-		const { ctx, requests } = await scriptedContext((call) => {
-			if (call.agent === "reconciliation") {
-				const path = /Inspect (\S+), the pinned code/.exec(JSON.stringify(call.context.messages))?.[1]
-				expect(path).toBeDefined()
-				calls.push(JSON.stringify(call.context.messages))
-				if (calls.length === 1) {
-					return { text: JSON.stringify(reconciliationToolArguments(path ?? "", "decision")) }
-				}
-				if (calls.length === 2) {
-					return { toolCalls: [{ name: "submit_reconciliation", arguments: reconciliationToolArguments(path ?? "") }] }
-				}
-				return { text: "Reconciliation repair complete" }
-			}
-			return defaultScript(call)
+	it("rejects unexecuted and failed recipes until exact commands succeed, then prepares with a log", async () => {
+		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
+		const failedCommand = `node -e "process.exit(7)"`
+		const successfulCommand = `node -e "process.exit(0)"`
+		const start = (command: string): ScriptTurn => ({
+			toolCalls: [
+				{
+					name: "start_lenses",
+					arguments: { notes: [], change_brief: "purpose clear", setup: { recipe: [{ command }] } },
+				},
+			],
 		})
-		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"], agent: { model } }))
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return start(successfulCommand)
+			if (call.turn === 2) return { toolCalls: [{ name: "bash", arguments: { command: failedCommand } }] }
+			if (call.turn === 3) return start(failedCommand)
+			if (call.turn === 4) return { toolCalls: [{ name: "bash", arguments: { command: successfulCommand } }] }
+			if (call.turn === 5) return start(successfulCommand)
+			return nextOrchestratorStep(call)
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const finalOrchestrator = requests.filter((request) => request.agent === "orchestrator").at(-1)
+		if (!finalOrchestrator) throw new Error("The orchestrator did not run.")
+		const starts = toolJson(finalOrchestrator.context, "start_lenses") as Array<{
+			started?: boolean
+			error?: string
+			unverified_commands?: Array<{ command: string }>
+		}>
+		expect(starts).toHaveLength(3)
+		expect(starts.slice(0, 2).every((start) => start.started === false)).toBe(true)
+		expect(starts[0]?.unverified_commands?.[0]?.command).toBe(successfulCommand)
+		expect(starts[1]?.unverified_commands?.[0]?.command).toBe(failedCommand)
+		expect(starts[0]?.error).toContain("same relative cwd")
+		expect(starts[2]?.started, JSON.stringify(starts)).toBe(true)
 		expect(result.state.reconciliation.status).toBe("reconciled")
-		expect(requests.filter((request) => request.agent === "reconciliation")).toHaveLength(3)
-		expect(calls[calls.length - 1]).toContain("previous result failed strict validation")
-	})
-
-	it("retains fallback and both reasons when the repaired decision is invalid again", async () => {
-		let calls = 0
-		const { ctx, requests } = await scriptedContext((call) => {
-			if (call.agent === "reconciliation") {
-				calls += 1
-				const path = /Inspect (\S+), the pinned code/.exec(JSON.stringify(call.context.messages))?.[1]
-				if (calls === 1) return { text: JSON.stringify(reconciliationToolArguments(path ?? "", "decision")) }
-				if (calls === 2) {
-					return {
-						toolCalls: [
-							{ name: "submit_reconciliation", arguments: reconciliationToolArguments(path ?? "", "decision") },
-						],
-					}
-				}
-				return { text: "Invalid repair complete" }
-			}
-			return defaultScript(call)
+		const setup = await readReviewSetupState(outputDir)
+		expect(setup?.setup).toEqual({ kind: "recipe", commands: [{ command: successfulCommand, cwd: "." }] })
+		expect(setup?.worktrees.find((entry) => entry.worktree === "spec")).toMatchObject({
+			status: "prepared",
+			reason: "Coordinator replay succeeded on attempt 1.",
+			logPath: expect.stringContaining("setup.log"),
 		})
-		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"], agent: { model } }))
-		expect(result.state.reconciliation.status).toBe("fallback")
-		expect(result.state.reconciliation.reason).toContain("Initial reconciliation failed validation")
-		expect(result.state.reconciliation.reason).toContain("repair rejected or unavailable")
-		expect(result.state.reconciliation.reason).toContain("contains unsupported field decision")
-		expect(requests.filter((request) => request.agent === "reconciliation")).toHaveLength(3)
+		const lensPrompt = JSON.stringify(requests.find((request) => request.agent === "spec")?.context.messages)
+		expect(lensPrompt).toContain("Your worktree was prepared with:")
+		expect(lensPrompt).toContain("process.exit(0)")
 	})
 
-	it("does not attempt reconciliation repair outside its window", async () => {
-		let verifierCalls = 0
-		const { ctx } = await scriptedContext(defaultScript)
-		// Preserve the deliberate 100ms overrun at 4x without allowing CI
-		// setup to consume the verifier window before this call is created.
-		const deadline = Date.now() + 4_000
+	it("verifies and replays commands at a nested worktree-relative cwd", async () => {
+		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
+		const eventsPath = join(sandbox, "nested-cwd-events")
+		const makeDirectory = "mkdir -p packages/app"
+		const nestedCommand = `node -e "require('fs').appendFileSync(${javascriptString(eventsPath)}, process.cwd() + '\\n')"`
+		const commands = [
+			{ command: makeDirectory, cwd: "." },
+			{ command: nestedCommand, cwd: "packages/app" },
+		]
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return { toolCalls: [{ name: "bash", arguments: { command: makeDirectory } }] }
+			if (call.turn === 2)
+				return {
+					toolCalls: [{ name: "bash", arguments: { command: nestedCommand, cwd: "packages/app" } }],
+				}
+			if (call.turn === 3)
+				return {
+					toolCalls: [
+						{
+							name: "start_lenses",
+							arguments: { notes: [], change_brief: "purpose clear", setup: { recipe: commands } },
+						},
+					],
+				}
+			return nextOrchestratorStep(call)
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		const events = readFileSync(eventsPath, "utf8").trim().split("\n")
+		expect(events).toHaveLength(2)
+		expect(events.filter((cwd) => cwd.endsWith("packages/app"))).toHaveLength(2)
+		expect((await readReviewSetupState(outputDir))?.worktrees.find((entry) => entry.worktree === "spec")?.status).toBe(
+			"prepared",
+		)
+	})
+
+	it("accepts a recipe whose cwd starts with ./", async () => {
+		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
+		const command = `node -e "process.exit(0)"`
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return { toolCalls: [{ name: "bash", arguments: { command: "mkdir -p packages/app" } }] }
+			if (call.turn === 2) return { toolCalls: [{ name: "bash", arguments: { command, cwd: "./packages/app" } }] }
+			if (call.turn === 3) {
+				const recipe = [
+					{ command: "mkdir -p packages/app", cwd: "." },
+					{ command, cwd: "./packages/app" },
+				]
+				return {
+					toolCalls: [
+						{ name: "start_lenses", arguments: { notes: [], change_brief: "purpose clear", setup: { recipe } } },
+					],
+				}
+			}
+			return nextOrchestratorStep(call)
+		}
+		const { ctx } = await scriptedContext(script)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const spec = (await readReviewSetupState(outputDir))?.worktrees.find((entry) => entry.worktree === "spec")
+		expect(spec?.status, spec?.reason).toBe("prepared")
+	})
+
+	it("marks a twice-failed replay failed and launches that lens read-only", async () => {
+		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
+		const command = `node -e "process.exit(process.cwd().includes('orchestrator-head-') ? 0 : 1)"`
+		const profiles = new Map<string, { toolNames?: readonly string[]; prompt: string }>()
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return { toolCalls: [{ name: "bash", arguments: { command } }] }
+			if (call.turn === 2)
+				return {
+					toolCalls: [
+						{
+							name: "start_lenses",
+							arguments: { notes: [], change_brief: "purpose clear", setup: { recipe: [{ command }] } },
+						},
+					],
+				}
+			return nextOrchestratorStep(call)
+		}
+		const { ctx } = await scriptedContext(script)
 		const result = await runReviewPanel(
 			runOptions(ctx, await target(), {
 				lenses: ["spec"],
-				deadline,
-				finalWriteHeadroomMs: 0,
-				reconciliationReserveMs: 0,
-				submitGraceMs: 0,
-				cancellationGraceMs: 0,
-				spawnAgent: async ({ options }) => {
-					if (options.description === "Review writer reconciliation") {
-						verifierCalls += 1
-						await waitForDelay(4_400, options.signal)
-						return {
-							...completedRunResult(),
-							responseText: JSON.stringify({
-								schema_version: "review-reconciliation/v1",
-								findings: [],
-								decisions: [{ candidate_id: "spec-1", decision: "retained", finding: "bad", reason: "bad" }],
-								threads: [],
-							}),
-						}
-					}
-					await submitFinding(
-						panelFinding(
-							"A valid candidate forces reconciliation while repair remains impossible.",
-							"Preserve the deterministic fallback outside the repair window.",
-						),
-						{ writer: "spec", contextDir, outputDir },
-					)
-					return completedRunResult()
+				spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+					profiles.set(options.description?.replace("Review writer ", "") ?? "unknown", {
+						toolNames: options.toolNames,
+						prompt,
+					})
+					return runAgent(parent, type, prompt, options)
 				},
 			}),
 		)
-
-		expect(result.state.reconciliation.status).toBe("fallback")
-		expect(result.state.reconciliation.reason).toContain(
-			"Semantic verifier did not settle within the reconciliation window",
-		)
-		expect(verifierCalls).toBe(1)
+		expect(result.state.reconciliation.status).toBe("reconciled")
+		const setup = await readReviewSetupState(outputDir)
+		expect(setup?.worktrees.find((entry) => entry.worktree === "spec")?.status).toBe("failed")
+		expect(setup?.worktrees.find((entry) => entry.worktree === "spec")?.reason).toContain("Retry also failed")
+		expect(profiles.get("spec")?.toolNames).toEqual(["read", "grep", "find"])
+		expect(profiles.get("spec")?.prompt).toContain("This lens is read-only because its worktree could not be prepared")
+		expect(profiles.get("spec")?.prompt).toContain("Do not refile the already-recorded setup environment gap")
 	})
 
-	it("stops queued launches at reserve, cancels active reviewers after grace, and stabilizes two wrap-ups", async () => {
-		const controller = new AbortController()
+	it("uses the read-only profile for unavailable lens and follow-up worktrees", async () => {
+		const profiles = new Map<string, { toolNames?: readonly string[]; prompt: string }>()
+		let followUps = 0
 		const script: PanelScript = (call) => {
-			if (call.agent === "spec") return { delayMs: 60_000, text: "unreachable" }
-			if (call.agent === "standards") {
-				if (call.turn === 1) {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				failedSetup: true,
+				beforeFinal: () =>
+					followUps++ === 0
+						? {
+								toolCalls: [
+									{
+										name: "start_follow_up",
+										arguments: { prompt: "FOLLOW_UP_TEST 1\nInspect the unavailable environment.", revision: "head" },
+									},
+								],
+							}
+						: undefined,
+			})
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+					profiles.set(options.description?.replace("Review writer ", "") ?? "unknown", {
+						toolNames: options.toolNames,
+						prompt,
+					})
+					return runAgent(parent, type, prompt, options)
+				},
+			}),
+		)
+		expect(result.state.reconciliation.status).toBe("reconciled")
+		for (const writer of ["spec", "follow-up-1"]) {
+			expect(profiles.get(writer)?.toolNames).toEqual(["read", "grep", "find"])
+			expect(profiles.get(writer)?.prompt).toContain("Private fixture credentials are unavailable")
+			expect(profiles.get(writer)?.prompt).toContain("do not refile")
+		}
+		expect(
+			(await readReviewSetupState(outputDir))?.worktrees.find((entry) => entry.worktree === "follow-up-1")?.status,
+		).toBe("unavailable")
+	})
+
+	it("pipelines later worktree recipes while the first lenses run", async () => {
+		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
+		const eventsPath = join(sandbox, "pipelined-setup-events")
+		const command = `node -e "require('fs').appendFileSync(${javascriptString(eventsPath)}, process.cwd() + '\\n')"`
+		let operationalPreparedBeforeSpecFinished = false
+		const script: PanelScript = (call) => {
+			if (call.agent === "orchestrator") {
+				if (call.turn === 1) return { toolCalls: [{ name: "bash", arguments: { command } }] }
+				if (call.turn === 2)
 					return {
 						toolCalls: [
 							{
-								name: "submit_finding",
-								arguments: panelFinding(
-									"Revision head; code inspection observed the submitted reserve finding.",
-									"Retain this available finding during wrap-up.",
-									"P0",
-								),
+								name: "start_lenses",
+								arguments: { notes: [], change_brief: "purpose clear", setup: { recipe: [{ command }] } },
+							},
+						],
+					}
+				return nextOrchestratorStep(call)
+			}
+			const next = defaultScript(call)
+			if (call.agent === "spec" && call.turn === 1) return { ...next, delayMs: 150 }
+			if (call.agent === "spec" && call.turn === 2) {
+				operationalPreparedBeforeSpecFinished = readFileSync(eventsPath, "utf8")
+					.split("\n")
+					.some((line) => line.includes("operational"))
+			}
+			return next
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), { lenses: ["spec", "standards", "operational"], concurrency: 2 }),
+		)
+		expect(result.state.reconciliation.status).toBe("reconciled")
+		expect(operationalPreparedBeforeSpecFinished).toBe(true)
+		const setup = await readReviewSetupState(outputDir)
+		for (const writer of ["spec", "standards", "operational"]) {
+			expect(setup?.worktrees.find((entry) => entry.worktree === writer)?.status).toBe("prepared")
+		}
+	})
+
+	it("settles queued setup outcomes when reserve aborts an earlier replay", async () => {
+		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
+		const eventsPath = join(sandbox, "reserve-setup-events")
+		const command = `node -e "require('fs').appendFileSync(${javascriptString(eventsPath)}, process.cwd() + '\\n'); if (!process.cwd().includes('orchestrator-head-')) setTimeout(() => {}, 10000)"`
+		const controller = new AbortController()
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return { toolCalls: [{ name: "bash", arguments: { command } }] }
+			if (call.turn === 2)
+				return {
+					toolCalls: [
+						{
+							name: "start_lenses",
+							arguments: { notes: [], change_brief: "purpose clear", setup: { recipe: [{ command }] } },
+						},
+					],
+				}
+			return nextOrchestratorStep(call)
+		}
+		const { ctx } = await scriptedContext(script)
+		const running = runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec", "standards"],
+				concurrency: 1,
+				signal: controller.signal,
+			}),
+		)
+		const abortBy = Date.now() + 5_000
+		while (!existsSync(eventsPath) || readFileSync(eventsPath, "utf8").trim().split("\n").length < 2) {
+			if (Date.now() > abortBy) {
+				controller.abort(new Error("Fixture could not observe setup replay start."))
+				throw new Error("Timed out waiting for queued setup replay.")
+			}
+			await waitForDelay(20)
+		}
+		controller.abort(new Error("Exercise setup reserve."))
+		await running
+
+		const setup = await readReviewSetupState(outputDir)
+		expect(setup?.worktrees.find((entry) => entry.worktree === "standards")).toMatchObject({
+			status: "unavailable",
+			reason: "The reconciliation reserve began before setup replay started.",
+		})
+	})
+
+	it("cancels an active follow-up when reserve interrupts its setup replay", async () => {
+		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
+		const eventsPath = join(sandbox, "reserve-follow-up-setup-events")
+		const command = `node -e "require('fs').appendFileSync(${javascriptString(eventsPath)}, process.cwd() + '\\n'); if (process.cwd().includes('follow-up-1')) setTimeout(() => {}, 10000)"`
+		const controller = new AbortController()
+		let followUpRequested = false
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return { toolCalls: [{ name: "bash", arguments: { command } }] }
+			if (call.turn === 2)
+				return {
+					toolCalls: [
+						{
+							name: "start_lenses",
+							arguments: { notes: [], change_brief: "purpose clear", setup: { recipe: [{ command }] } },
+						},
+					],
+				}
+			return nextOrchestratorStep(call, {
+				beforeFinal: () => {
+					if (followUpRequested) return undefined
+					followUpRequested = true
+					return {
+						toolCalls: [
+							{
+								name: "start_follow_up",
+								arguments: { prompt: "FOLLOW_UP_TEST 1\nVerify setup cancellation.", revision: "head" },
+							},
+						],
+					}
+				},
+			})
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		const running = runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				concurrency: 1,
+				signal: controller.signal,
+			}),
+		)
+		let replayObserved = false
+		const abortBy = Date.now() + 10_000
+		while (!replayObserved && Date.now() < abortBy) {
+			replayObserved =
+				existsSync(eventsPath) &&
+				readFileSync(eventsPath, "utf8")
+					.split("\n")
+					.some((line) => line.includes("follow-up-1"))
+			if (!replayObserved) await waitForDelay(20)
+		}
+		controller.abort(new Error("Exercise follow-up setup reserve."))
+		await running
+
+		expect(replayObserved).toBe(true)
+		const followUp = (await readReviewOrchestrationState(outputDir))?.followUps.find(
+			(entry) => entry.id === "follow-up-1",
+		)
+		expect(followUp).toMatchObject({
+			status: "cancelled",
+			error: "The reconciliation reserve began before this follow-up launched.",
+		})
+		expect(requests.some((request) => request.agent === "follow-up-1")).toBe(false)
+		expect(
+			(await readReviewSetupState(outputDir))?.worktrees.find((entry) => entry.worktree === "follow-up-1"),
+		).toMatchObject({ status: "failed", reason: "Review setup was aborted." })
+	})
+
+	it("preserves recipe outcomes across crash wrap-up and prepares a new follow-up before launch", async () => {
+		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
+		let resume = false
+		let redeclared = false
+		let followUpRequested = false
+		let followUpSetupAtLaunch: string | undefined
+		const eventsPath = join(sandbox, "resumed-setup-events")
+		const command = `node -e "require('fs').appendFileSync(${javascriptString(eventsPath)}, process.cwd() + '\\n')"`
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (resume && !redeclared) {
+				redeclared = true
+				return {
+					toolCalls: [
+						{
+							name: "start_lenses",
+							arguments: {
+								notes: [],
+								change_brief: "Replacement fixture change brief.",
+								setup: { unavailable: "Fresh declaration ignored." },
+							},
+						},
+					],
+				}
+			}
+			if (resume) {
+				return nextOrchestratorStep(call, {
+					beforeFinal: () => {
+						if (followUpRequested) return undefined
+						followUpRequested = true
+						return {
+							toolCalls: [
+								{
+									name: "start_follow_up",
+									arguments: { prompt: "FOLLOW_UP_TEST 1\nVerify setup after resume.", revision: "head" },
+								},
+							],
+						}
+					},
+				})
+			}
+			if (call.turn === 1) return { toolCalls: [{ name: "bash", arguments: { command } }] }
+			if (call.turn === 2)
+				return {
+					toolCalls: [
+						{
+							name: "start_lenses",
+							arguments: {
+								notes: [],
+								change_brief: "Initial fixture change brief.",
+								setup: { recipe: [{ command }] },
+							},
+						},
+					],
+				}
+			return nextOrchestratorStep(call)
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const before = await readReviewSetupState(outputDir)
+		const briefBeforeResume = (await readReviewOrchestrationState(outputDir))?.changeBrief
+		const executionsBeforeResume = readFileSync(eventsPath, "utf8")
+		const store = await ReviewPanelStateStore.load(outputDir)
+		await store.update((state) => {
+			state.reconciliation = { status: "pending", reason: "Semantic reconciliation still needs the orchestrator." }
+		})
+		await store.close()
+
+		resume = true
+		await wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "resume-setup-worktrees"),
+			execute: true,
+			spawnAgent: async ({ ctx: parent, type, prompt, options }) => {
+				if (options.description === "Review writer follow-up-1") {
+					followUpSetupAtLaunch = (await readReviewSetupState(outputDir))?.worktrees.find(
+						(entry) => entry.worktree === "follow-up-1",
+					)?.status
+				}
+				return runAgent(parent, type, prompt, options)
+			},
+		})
+
+		const after = await readReviewSetupState(outputDir)
+		expect((await readReviewOrchestrationState(outputDir))?.changeBrief).toBe(briefBeforeResume)
+		expect(after?.setup).toEqual(before?.setup)
+		expect(after?.worktrees.find((entry) => entry.worktree === "spec")).toEqual(
+			before?.worktrees.find((entry) => entry.worktree === "spec"),
+		)
+		expect(after?.worktrees.find((entry) => entry.worktree === "follow-up-1")?.status).toBe("prepared")
+		expect(followUpSetupAtLaunch).toBe("prepared")
+		const executionsAfterResume = readFileSync(eventsPath, "utf8")
+		expect(executionsAfterResume.startsWith(executionsBeforeResume)).toBe(true)
+		expect(executionsAfterResume.trim().split("\n")).toHaveLength(3)
+		const finalOrchestrator = requests.filter((request) => request.agent === "orchestrator").at(-1)
+		if (!finalOrchestrator) throw new Error("The resumed orchestrator did not run.")
+		expect(toolJson(finalOrchestrator.context, "start_lenses").at(-1)).toMatchObject({
+			started: false,
+			resumed: true,
+			setup_ignored: true,
+		})
+	})
+
+	it("rejects setup declarations in static reviews before launching lenses", async () => {
+		let rejection: unknown
+		let setupAfterRejection: unknown
+		let lensesStartedAfterRejection: boolean | undefined
+		const script: PanelScript = async (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) {
+				return {
+					toolCalls: [
+						{
+							name: "start_lenses",
+							arguments: {
+								notes: [],
+								change_brief: "purpose clear",
+								setup: { not_needed: "Unexpected static setup." },
+							},
+						},
+					],
+				}
+			}
+			if (call.turn === 2) {
+				rejection = toolJson(call.context, "start_lenses").at(-1)
+				setupAfterRejection = (await readReviewSetupState(outputDir))?.setup
+				lensesStartedAfterRejection = (await readReviewOrchestrationState(outputDir))?.lensesStarted
+				return nextOrchestratorStep({ ...call, turn: 1 })
+			}
+			return nextOrchestratorStep(call)
+		}
+		const { ctx } = await scriptedContext(script, { plan: true })
+		const result = await runReviewPanel(runOptions(ctx, await target(), { execute: false, lenses: ["spec"] }))
+
+		expect(rejection).toMatchObject({ started: false, error: expect.stringContaining("Static reviews") })
+		expect(setupAfterRejection).toBeUndefined()
+		expect(lensesStartedAfterRejection).toBe(false)
+		expect(result.state.reconciliation.status).toBe("reconciled")
+	})
+
+	it("keeps the complete static review and its follow-up read-only without execution gaps", async () => {
+		let followUps = 0
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") {
+				if (call.turn === 2) {
+					return {
+						toolCalls: [
+							{
+								name: "submit_summary",
+								arguments: { body: `${call.agent} completed static inspection.`, environment_gaps: [] },
 							},
 						],
 					}
 				}
-				return { delayMs: 60_000, text: "unreachable" }
+				return defaultScript(call)
 			}
-			return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: () =>
+					followUps++ === 0
+						? {
+								toolCalls: [
+									{
+										name: "start_follow_up",
+										arguments: {
+											prompt: "FOLLOW_UP_TEST 1\nInspect the guard read-only; no setup is needed.",
+											revision: "head",
+										},
+									},
+								],
+							}
+						: undefined,
+			})
 		}
-		const { ctx, requests } = await scriptedContext(script)
-		let aborted = false
-		const result = await runReviewPanel(
-			runOptions(ctx, await target(), {
-				deadline: Date.now() + 10_000,
-				reconciliationReserveMs: 5000,
-				submitGraceMs: 25,
-				finalWriteHeadroomMs: 0,
-				signal: controller.signal,
-				onProgress: (update) => {
-					if (!aborted && update.counts.candidates > 0 && update.counts.running > 0) {
-						aborted = true
-						controller.abort()
-					}
-				},
-			}),
-		)
-		expect(result.state.candidates.map((candidate) => candidate.id)).toEqual(["standards-1"])
-		expect(result.findings).toHaveLength(1)
-		expect(result.state.coverage.status).toBe("partial")
-		expect(result.state.coverage.unfinished_lenses).toEqual(["spec", "standards", "operational", "adversarial"])
-		expect(result.state.lenses.filter((lens) => lens.status === "cancelled")).toHaveLength(4)
-		expect(
-			new Set(requests.filter((request) => request.agent !== "reconciliation").map((request) => request.agent)),
-		).toEqual(new Set(["spec", "standards"]))
-
-		const requestCountBeforeWrap = requests.length
-		const firstWrap = await wrapUpReviewPanel({
-			ctx,
-			pi: createExtensionApi().api,
-			outputDir,
-			expected: {
-				baseSha: result.state.scope.pinned.baseSha,
-				headSha: result.state.scope.pinned.headSha,
-				checkoutPath: result.state.scope.checkoutPath,
-				contextDir: result.state.contextDir,
-				outputDir: result.state.outputDir,
-			},
-			rootDir: join(sandbox, "wrap-worktrees-1"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
-		})
-		const firstBytes = readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")
-		const firstSummaryBytes = readFileSync(reviewPanelPaths(outputDir).summaryPath, "utf8")
-		const secondWrap = await wrapUpReviewPanel({
-			ctx,
-			pi: createExtensionApi().api,
-			outputDir,
-			rootDir: join(sandbox, "wrap-worktrees-2"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
-		})
-		expect(secondWrap.findings.map((finding) => finding.id)).toEqual(firstWrap.findings.map((finding) => finding.id))
-		expect(secondWrap.summary.coverage).toEqual(firstWrap.summary.coverage)
-		expect(readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")).toBe(firstBytes)
-		expect(readFileSync(reviewPanelPaths(outputDir).summaryPath, "utf8")).toBe(firstSummaryBytes)
-		expect(requests).toHaveLength(requestCountBeforeWrap)
-	})
-
-	it("one bad writer line still publishes other lenses and later wrap-ups", async () => {
-		const { ctx } = await scriptedContext(defaultScript)
-		const spawnAgent: RunReviewPanelOptions["spawnAgent"] = async (request) => {
-			const writer = request.options.description?.replace("Review writer ", "") ?? ""
-			await submitFinding(
-				{
-					path: "value.ts",
-					line: 2,
-					title: `${writer} finding`,
-					description: `${writer} finding`,
-					explanation: "Fixture-generated finding from static inspection.",
-					suggestion: "Address the fixture finding.",
-					priority: "P2",
-					type: "bug",
-				},
-				{ writer, contextDir, outputDir },
+		const { ctx, requests } = await scriptedContext(script, { plan: true })
+		const result = await runReviewPanel(runOptions(ctx, await target(), { execute: false, lenses: ["spec"] }))
+		expect(result.findings).toHaveLength(2)
+		const staticStatement =
+			"Static read-only review: no code was run. Execution was unavailable by design; per-lens execution gaps are not expected."
+		expect(result.summary.body.split(staticStatement)).toHaveLength(2)
+		expect(result.summary.body).not.toContain("Environment gaps encountered by lenses:")
+		expect(result.summary.environment_gaps).toEqual([])
+		expect((await readReviewSetupState(outputDir))?.worktrees.every((entry) => entry.status === "static")).toBe(true)
+		expect((await readReviewOrchestrationState(outputDir))?.followUps).toHaveLength(1)
+		for (const agent of ["orchestrator", "spec", "follow-up-1"]) {
+			const messages = JSON.stringify(
+				requests.find((request) => request.agent === agent && request.turn === 1)?.context.messages,
 			)
-			// Stands in for any corrupt record: a shell write, manual edit, or disk issue.
-			if (writer === "spec") {
-				writeFileSync(join(outputDir, "findings", "spec.jsonl"), "{not json}\n", { flag: "a" })
-			}
-			return completedRunResult()
-		}
-		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec", "standards"], spawnAgent }))
-		expect(result.summary.coverage?.status).toBe("partial")
-		expect(result.state.candidates.map((candidate) => candidate.id)).toEqual(["standards-1"])
-		expect(result.state.lenses.find((lens) => lens.id === "spec")).toMatchObject({
-			status: "failed",
-			error: expect.stringContaining(join(outputDir, "findings", "spec.jsonl")),
-		})
-		expect(existsSync(reviewPanelPaths(outputDir).summaryPath)).toBe(true)
-
-		const wrapped = await wrapUpReviewPanel({
-			ctx,
-			pi: createExtensionApi().api,
-			outputDir,
-			rootDir: join(sandbox, "bad-writer-wrap-worktrees"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
-		})
-		expect(wrapped.summary.coverage?.status).toBe("partial")
-	})
-
-	it("a symlinked reviewer summary is not a valid submission", async () => {
-		const { ctx } = await scriptedContext(defaultScript)
-		const spawnAgent: RunReviewPanelOptions["spawnAgent"] = async () => {
-			const outside = join(sandbox, "outside-summary.json")
-			writeFileSync(
-				outside,
-				JSON.stringify({
-					schema_version: "review-summary/v1",
-					writer: "spec",
-					body: "from outside",
-					environment_gaps: [],
-				}),
-			)
-			execFileSync("mkdir", ["-p", join(outputDir, "summary")])
-			symlinkSync(outside, join(outputDir, "summary", "spec.json"))
-			return completedRunResult()
-		}
-		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"], spawnAgent }))
-		expect(result.state.lenses[0].status).toBe("failed")
-	})
-
-	it("marks terminal provider errors as failed lenses with partial coverage", async () => {
-		const { ctx } = await scriptedContext(() => {
-			throw new Error("terminal scripted provider failure")
-		})
-		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
-		expect(result.state.lenses[0]).toMatchObject({ status: "failed", error: expect.stringContaining("provider") })
-		expect(result.state.coverage).toMatchObject({ status: "partial", failed_lenses: 1, unfinished_lenses: ["spec"] })
-		expect(result.summary.body).toContain("Coverage: partial")
-	})
-
-	it("marks a non-error reviewer with no accepted submission as failed", async () => {
-		const { ctx } = await scriptedContext(() => ({ text: "Inspection complete without tool submissions." }))
-		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
-		expect(result.state.lenses[0]).toMatchObject({ status: "failed", error: expect.stringContaining("no_submission") })
-		expect(result.state.coverage).toMatchObject({ status: "partial", failed_lenses: 1, unfinished_lenses: ["spec"] })
-	})
-
-	it.each([
-		{ name: "already past", offsetMs: -1000, headroomMs: 100 },
-		// Still inside the 2x headroom, but with time for final writes on CI.
-		{ name: "inside final-write headroom", offsetMs: 1_000, headroomMs: 2_000 },
-	])("finalizes without launching when the deadline is $name", async ({ offsetMs, headroomMs }) => {
-		const { ctx } = await scriptedContext(defaultScript)
-		let launches = 0
-		const resolvedTarget = await target()
-		const deadline = Date.now() + offsetMs
-		const resultPromise = runReviewPanel(
-			runOptions(ctx, resolvedTarget, {
-				deadline,
-				finalWriteHeadroomMs: headroomMs,
-				spawnAgent: async () => {
-					launches += 1
-					return completedRunResult()
-				},
-			}),
-		)
-		const result = await resultPromise
-		expect(launches).toBe(0)
-		expect(result.summary).toBeDefined()
-		expect(result.state.lenses.every((lens) => lens.status === "cancelled")).toBe(true)
-		expect(result.state.coverage.status).toBe("partial")
-		if (offsetMs > 0) expectFinalArtifactsBeforeDeadline(deadline)
-	})
-
-	it("finishes before a sub-two-minute deadline when reviewers ignore cancellation", async () => {
-		const { ctx } = await scriptedContext(defaultScript)
-		const pending = deferred<RunResult>()
-		const resolvedTarget = await target()
-		// Setup I/O runs inside this budget, so it needs room for a busy runner.
-		const budgetMs = 3_000
-		const deadline = Date.now() + budgetMs
-		const startedAt = Date.now()
-		const result = await runReviewPanel(
-			runOptions(ctx, resolvedTarget, {
-				lenses: ["spec"],
-				deadline,
-				finalWriteHeadroomMs: 1_000,
-				submitGraceMs: 200,
-				cancellationGraceMs: 200,
-				spawnAgent: () => pending.promise,
-			}),
-		)
-		const finishedAt = Date.now()
-		expectFinalArtifactsBeforeDeadline(deadline)
-		expect(finishedAt - startedAt).toBeLessThan(budgetMs)
-		expect(result.state.lenses[0]).toMatchObject({ status: "cancelled" })
-		expect(result.summary.body).toContain("Coverage: partial")
-		expect(existsSync(reviewPanelPaths(outputDir).summaryPath)).toBe(true)
-		pending.resolve(completedRunResult())
-		await waitForDelay(50, undefined)
-	})
-
-	it("closes publication before a late reviewer submits after return and deadline, then recovers on wrap-up", async () => {
-		const { ctx } = await scriptedContext(defaultScript)
-		const resolvedTarget = await target()
-		writeFileSync(
-			join(contextDir, "comments.json"),
-			JSON.stringify({
-				schema_version: "review-comments/v1",
-				threads: [{ thread_id: "existing-reply", is_ours: false, mentions_bot: true }],
-			}),
-		)
-		expect(
-			(
-				await submitReply(
-					{ thread_id: "existing-reply", body: "Existing reply artifact.", action: "none" },
-					{ writer: "final", contextDir, outputDir },
-				)
-			).accepted,
-		).toBe(true)
-		// Preserve the reply artifact without requiring an unnecessary initial
-		// verifier in the short reserve window.
-		rmSync(join(contextDir, "comments.json"))
-		const pending = deferred<RunResult>()
-		// Keep the cancellation and closure ratios at 4x without allowing CI
-		// startup and artifact I/O to consume the whole 100ms reserve window.
-		const deadline = Date.now() + 2_400
-		let progressEvents = 0
-		const result = await runReviewPanel(
-			runOptions(ctx, resolvedTarget, {
-				lenses: ["spec"],
-				deadline,
-				finalWriteHeadroomMs: 400,
-				submitGraceMs: 200,
-				cancellationGraceMs: 200,
-				onProgress: () => {
-					progressEvents += 1
-				},
-				spawnAgent: () => pending.promise,
-			}),
-		)
-		expect(result.state.candidates).toEqual([])
-		expectFinalArtifactsBeforeDeadline(deadline)
-		const paths = reviewPanelPaths(outputDir)
-		const artifacts = [paths.findingsPath, paths.summaryPath, paths.repliesPath, paths.statePath].map((path) => ({
-			path,
-			contents: readFileSync(path, "utf8"),
-			mtimeMs: statSync(path).mtimeMs,
-		}))
-		const finishedProgressEvents = progressEvents
-
-		await waitForDelay(Math.max(0, deadline - Date.now() + 25), undefined)
-		expect(Date.now()).toBeGreaterThan(deadline)
-		const late = await submitFinding(
-			panelFinding(
-				"Late reviewer submission after coordinator closure.",
-				"Recover this through the next wrap-up.",
-				"P0",
-			),
-			{ writer: "spec", contextDir, outputDir },
-		)
-		expect(late.accepted).toBe(true)
-		pending.resolve(completedRunResult())
-		await waitForDelay(100, undefined)
-
-		for (const artifact of artifacts) {
-			expect(readFileSync(artifact.path, "utf8"), artifact.path).toBe(artifact.contents)
-			expect(statSync(artifact.path).mtimeMs, artifact.path).toBe(artifact.mtimeMs)
-		}
-		expect(progressEvents).toBe(finishedProgressEvents)
-		expect(readFileSync(join(outputDir, "findings", "spec.jsonl"), "utf8")).toContain(
-			"Late reviewer submission after coordinator closure.",
-		)
-
-		const recovered = await wrapUpReviewPanel({
-			ctx,
-			pi: createExtensionApi().api,
-			outputDir,
-			rootDir: join(sandbox, "late-review-wrap-worktrees"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
-			deadline: Date.now() + 5000,
-		})
-		expect(recovered.state.candidates.map((candidate) => candidate.id)).toEqual(["spec-1"])
-		expect(recovered.findings).toHaveLength(1)
-		expect(recovered.findings[0]).toMatchObject({
-			id: "final-1",
-			priority: "P0",
-			description: "Late reviewer submission after coordinator closure.",
-		})
-		expect(recovered.summary.coverage?.candidate_count).toBe(1)
-	})
-
-	it("publishes fallback before D when a verifier observes abort but ignores it", async () => {
-		const { ctx } = await scriptedContext(defaultScript)
-		const resolvedTarget = await target()
-		const pendingVerifier = deferred<RunResult>()
-		const verifierUsage = createUsageSession()
-		const usageEvents: unknown[] = []
-		let abortObserved = false
-		let submitted = false
-		// Preserve the 8:1 deadline/headroom ratio while leaving enough time
-		// for runner and verifier startup on a loaded one-CPU CI runner.
-		const deadline = Date.now() + 4_000
-		const result = await runReviewPanel(
-			runOptions(ctx, resolvedTarget, {
-				lenses: ["spec"],
-				deadline,
-				finalWriteHeadroomMs: 500,
-				reconciliationReserveMs: 0,
-				submitGraceMs: 50,
-				cancellationGraceMs: 50,
-				onChildUsage: (usage) => {
-					usageEvents.push(usage)
-				},
-				spawnAgent: async ({ prompt, options }) => {
-					if (prompt.startsWith("REVIEW_LENS")) {
-						if (!submitted) {
-							submitted = true
-							expect(
-								(
-									await submitFinding(
-										panelFinding("Original fallback finding.", "Keep the deterministic fallback.", "P0"),
-										{ writer: "spec", contextDir, outputDir },
-									)
-								).accepted,
-							).toBe(true)
-						}
-						return completedRunResult()
-					}
-					options.onSessionCreated?.(verifierUsage.session)
-					abortObserved ||= options.signal?.aborted === true
-					options.signal?.addEventListener("abort", () => {
-						abortObserved = true
-					})
-					return pendingVerifier.promise
-				},
-			}),
-		)
-		expect(result.state.reconciliation.reason).toContain("did not settle within the reconciliation window")
-		expect(abortObserved).toBe(true)
-		expectFinalArtifactsBeforeDeadline(deadline)
-		expect(result.state.reconciliation.status).toBe("fallback")
-		expect(result.findings[0]).toMatchObject({ priority: "P0", description: "Original fallback finding." })
-		const paths = reviewPanelPaths(outputDir)
-		const artifacts = [paths.findingsPath, paths.summaryPath, paths.statePath].map((path) => readFileSync(path, "utf8"))
-		const usageCount = usageEvents.length
-		expect(verifierUsage.listenerCount).toBe(0)
-
-		await waitForDelay(Math.max(0, deadline - Date.now() + 25), undefined)
-		pendingVerifier.resolve({ ...completedRunResult(), responseText: validVerifierResponse() })
-		verifierUsage.emit(100, 200)
-		await waitForDelay(100, undefined)
-		expect([paths.findingsPath, paths.summaryPath, paths.statePath].map((path) => readFileSync(path, "utf8"))).toEqual(
-			artifacts,
-		)
-		expect(usageEvents).toHaveLength(usageCount)
-	})
-
-	it("rescans late writers at the publication boundary during wrap-up", async () => {
-		const { ctx } = await scriptedContext(defaultScript)
-		const resolvedTarget = await target()
-		const abandoned = deferred<RunResult>()
-		await runReviewPanel(
-			runOptions(ctx, resolvedTarget, {
-				lenses: ["spec"],
-				deadline: Date.now() + 500,
-				finalWriteHeadroomMs: 50,
-				reconciliationReserveMs: 0,
-				submitGraceMs: 50,
-				cancellationGraceMs: 50,
-				spawnAgent: () => abandoned.promise,
-			}),
-		)
-		writeFileSync(
-			join(contextDir, "comments.json"),
-			JSON.stringify({
-				schema_version: "review-comments/v1",
-				previous_revision: git(repo, "rev-parse", "HEAD^"),
-				threads: [],
-			}),
-		)
-		const verifierStarted = deferred<void>()
-		const firstVerifier = deferred<RunResult>()
-		let verifierCalls = 0
-		const wrapped = wrapUpReviewPanel({
-			ctx,
-			pi: createExtensionApi().api,
-			outputDir,
-			rootDir: join(sandbox, "overlap-wrap-worktrees"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
-			deadline: Date.now() + 10_000,
-			cancellationGraceMs: 25,
-			spawnAgent: async () => {
-				verifierCalls += 1
-				if (verifierCalls === 1) {
-					verifierStarted.resolve()
-					return firstVerifier.promise
-				}
-				return { ...completedRunResult(), responseText: validVerifierResponse() }
-			},
-		})
-		await verifierStarted.promise
-		expect(
-			(
-				await submitFinding(
-					panelFinding(
-						"Accepted after wrap-up's initial scan but before publication.",
-						"Include this in the same wrap-up.",
-						"P0",
-					),
-					{ writer: "spec", contextDir, outputDir },
-				)
-			).accepted,
-		).toBe(true)
-		firstVerifier.resolve({ ...completedRunResult(), responseText: validVerifierResponse() })
-		const result = await wrapped
-		expect(result.state.candidates.map((candidate) => candidate.id)).toEqual(["spec-1"])
-		expect(result.findings).toHaveLength(1)
-		expect(result.findings[0].derived_from).toEqual(["spec-1"])
-		expect(verifierCalls).toBeGreaterThanOrEqual(2)
-		abandoned.resolve(completedRunResult())
-	})
-
-	it.each([
-		{ name: "same spelling", alias: false },
-		{ name: "symlink alias", alias: true },
-	])("overlapping wrap-up cancels the running reviewer ($name)", async ({ alias }) => {
-		const { ctx } = await scriptedContext(defaultScript)
-		const started = deferred<AbortSignal | undefined>()
-		const runController = new AbortController()
-		const running = runReviewPanel(
-			runOptions(ctx, await target(), {
-				lenses: ["spec"],
-				signal: runController.signal,
-				submitGraceMs: 50,
-				cancellationGraceMs: 50,
-				spawnAgent: (request) => {
-					started.resolve(request.options.signal)
-					return new Promise<RunResult>((resolve) => {
-						request.options.signal?.addEventListener("abort", () => {
-							resolve({ ...completedRunResult(), aborted: true })
-						})
-					})
-				},
-			}),
-		)
-		const reviewerSignal = await started.promise
-		const outputAlias = join(sandbox, "review-output-alias")
-		symlinkSync(outputDir, outputAlias, "dir")
-		await wrapUpReviewPanel({
-			ctx,
-			pi: createExtensionApi().api,
-			outputDir: alias ? outputAlias : outputDir,
-			rootDir: join(sandbox, "overlap-worktrees"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
-			cancellationGraceMs: 50,
-		}).catch(() => {})
-		const cancelledByWrapUp = reviewerSignal?.aborted === true
-		runController.abort()
-		await running.catch(() => {})
-		expect(cancelledByWrapUp).toBe(true)
-	})
-
-	it("drains cleanup usage once, detaches subscriptions, and does not replay it on wrap-up", async () => {
-		const { ctx } = await scriptedContext(defaultScript)
-		const resolvedTarget = await target()
-		const pending = deferred<RunResult>()
-		const childUsage = createUsageSession()
-		const usageEvents: Array<{ writer: string; usage: { input: number; output: number } }> = []
-		await runReviewPanel(
-			runOptions(ctx, resolvedTarget, {
-				lenses: ["spec"],
-				// The reviewer must launch before the final-write cutoff, after setup I/O.
-				deadline: Date.now() + 3_000,
-				finalWriteHeadroomMs: 1_000,
-				reconciliationReserveMs: 0,
-				submitGraceMs: 50,
-				cancellationGraceMs: 50,
-				onChildUsage: (usage) => {
-					usageEvents.push(usage)
-				},
-				onProgress: (update) => {
-					if (update.phase === "complete") {
-						expect(childUsage.listenerCount).toBe(1)
-						childUsage.emit(40, 60)
-					}
-				},
-				spawnAgent: async ({ options }) => {
-					options.onSessionCreated?.(childUsage.session)
-					return pending.promise
-				},
-			}),
-		)
-		expect(childUsage.listenerCount).toBe(0)
-		expect(usageEvents).toEqual([
-			expect.objectContaining({
-				writer: "spec",
-				provider: model.provider,
-				model: model.id,
-				usage: { input: 40, output: 60, cacheRead: 0, cacheWrite: 0 },
-			}),
-		])
-		childUsage.emit(1, 2)
-		expect(usageEvents).toHaveLength(1)
-
-		await wrapUpReviewPanel({
-			ctx,
-			pi: createExtensionApi().api,
-			outputDir,
-			rootDir: join(sandbox, "usage-wrap-worktrees"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
-			onChildUsage: (usage) => {
-				usageEvents.push(usage)
-			},
-			cancellationGraceMs: 25,
-		})
-		expect(usageEvents).toHaveLength(1)
-		expect(usageEvents[0].usage).toMatchObject({ input: 40, output: 60 })
-		pending.resolve(completedRunResult())
-	})
-
-	it("exits naturally after a fast reconciliation when no timeout remains armed", async () => {
-		const harnessRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim()
-		const fixture = join(harnessRoot, "tests/fixtures/review-panel/natural-exit-process.ts")
-		const tsx = join(harnessRoot, "node_modules/tsx/dist/cli.mjs")
-		const child = spawn(process.execPath, [tsx, fixture], {
-			env: { ...process.env, KIMCHI_CODING_AGENT_DIR: join(sandbox, "child-agent-home") },
-			stdio: ["ignore", "pipe", "pipe"],
-		})
-		let stdout = ""
-		let stderr = ""
-		let completedAt: number | undefined
-		child.stdout.on("data", (data) => {
-			stdout += data.toString()
-			if (completedAt === undefined && stdout.includes('"outcome":"completion"')) completedAt = Date.now()
-		})
-		child.stderr.on("data", (data) => {
-			stderr += data.toString()
-		})
-		const settled = new Promise<{ kind: "exit"; code: number | null; closedAt: number }>((resolve, reject) => {
-			child.once("error", reject)
-			child.once("close", (code) => resolve({ kind: "exit", code, closedAt: Date.now() }))
-		})
-		const outcome = await raceWithTimeout(settled, NATURAL_EXIT_STARTUP_BUDGET_MS, { kind: "timeout" as const }, () => {
-			child.kill("SIGKILL")
-		})
-		expect(outcome, `stdout="${stdout}"\nstderr="${stderr}"`).toMatchObject({ kind: "exit", code: 0 })
-		expect(stdout).toContain('"outcome":"completion"')
-		expect(completedAt).toBeDefined()
-		if (outcome.kind !== "exit") throw new Error("Natural exit test timed out")
-		expect(outcome.closedAt - (completedAt ?? 0)).toBeLessThan(2000)
-	})
-
-	it("aborts a blocked usage callback through its signal and exits naturally", async () => {
-		const harnessRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim()
-		const fixture = join(harnessRoot, "tests/fixtures/review-panel/natural-exit-process.ts")
-		const tsx = join(harnessRoot, "node_modules/tsx/dist/cli.mjs")
-		const child = spawn(process.execPath, [tsx, fixture], {
-			env: {
-				...process.env,
-				KIMCHI_CODING_AGENT_DIR: join(sandbox, "child-agent-home"),
-				REVIEW_USAGE_ABORT: "1",
-			},
-			stdio: ["ignore", "pipe", "pipe"],
-		})
-		let stdout = ""
-		let stderr = ""
-		let completedAt: number | undefined
-		child.stdout.on("data", (data) => {
-			stdout += data.toString()
-			if (completedAt === undefined && stdout.includes('"outcome":"completion"')) completedAt = Date.now()
-		})
-		child.stderr.on("data", (data) => {
-			stderr += data.toString()
-		})
-		const settled = new Promise<{ kind: "exit"; code: number | null; closedAt: number }>((resolve, reject) => {
-			child.once("error", reject)
-			child.once("close", (code) => resolve({ kind: "exit", code, closedAt: Date.now() }))
-		})
-		const outcome = await raceWithTimeout(settled, NATURAL_EXIT_STARTUP_BUDGET_MS, { kind: "timeout" as const }, () => {
-			child.kill("SIGKILL")
-		})
-		expect(outcome, `stdout="${stdout}"\nstderr="${stderr}"`).toMatchObject({ kind: "exit", code: 0 })
-		expect(stdout).toContain('"outcome":"completion"')
-		expect(stdout).toContain('"usageAborted":true')
-		expect(completedAt).toBeDefined()
-		if (outcome.kind !== "exit") throw new Error("Usage-abort natural exit test timed out")
-		expect(outcome.closedAt - (completedAt ?? 0)).toBeLessThan(2000)
-	})
-
-	it("drops and diagnoses usage that cannot be delivered before the cleanup deadline", async () => {
-		const { ctx } = await scriptedContext(defaultScript)
-		const resolvedTarget = await target()
-		const pending = deferred<RunResult>()
-		const childUsage = createUsageSession()
-		const dropped: ReviewPanelDroppedUsage[] = []
-		let attempted = 0
-		// Scale every timing input together (4x) to preserve the expiry race
-		// without letting CI setup consume the full deadline before the callback.
-		const deadline = Date.now() + 2_400
-		await runReviewPanel(
-			runOptions(ctx, resolvedTarget, {
-				lenses: ["spec"],
-				deadline,
-				finalWriteHeadroomMs: 400,
-				// Enter reserve inside D so callback latency is isolated from expiry.
-				reconciliationReserveMs: 400,
-				submitGraceMs: 200,
-				cancellationGraceMs: 200,
-				onUsageDropped: (usage) => {
-					dropped.push(usage)
-				},
-				// Blocks until the flush cutoff, so the drop does not depend on how much budget is left.
-				onChildUsage: async (_usage, signal) => {
-					attempted += 1
-					await waitForDelay(60_000, signal)
-				},
-				onProgress: (update) => {
-					if (update.phase === "complete") {
-						childUsage.emit(40, 60)
-					}
-				},
-				spawnAgent: async ({ options }) => {
-					options.onSessionCreated?.(childUsage.session)
-					return pending.promise
-				},
-			}),
-		)
-		expectFinalArtifactsBeforeDeadline(deadline)
-		expect(attempted).toBe(1)
-		expect(dropped).toHaveLength(1)
-		expect(dropped[0]).toMatchObject({
-			writer: "spec",
-			reason: "deadline",
-			usage: { input: 40, output: 60, cacheRead: 0, cacheWrite: 0 },
-		})
-		expect(childUsage.listenerCount).toBe(0)
-		pending.resolve(completedRunResult())
-	})
-
-	it("rechecks reserve after a paused running-state write and never launches", async () => {
-		const { ctx } = await scriptedContext(defaultScript)
-		const writeStarted = deferred<void>()
-		const continueWrite = deferred<void>()
-		const controller = new AbortController()
-		let launches = 0
-		let paused = false
-		const original = ReviewPanelStateStore.prototype.update
-		const spy = vi.spyOn(ReviewPanelStateStore.prototype, "update").mockImplementation(function (
-			this: ReviewPanelStateStore,
-			mutator,
-		) {
-			if (!paused && this.state.lenses[0]?.status === "queued") {
-				paused = true
-				writeStarted.resolve()
-				return continueWrite.promise.then(() => original.call(this, mutator))
-			}
-			return original.call(this, mutator)
-		})
-		try {
-			const resolvedTarget = await target()
-			const run = runReviewPanel(
-				runOptions(ctx, resolvedTarget, {
-					lenses: ["spec"],
-					signal: controller.signal,
-					deadline: Date.now() + 1000,
-					finalWriteHeadroomMs: 100,
-					spawnAgent: async () => {
-						launches += 1
-						return completedRunResult()
-					},
-				}),
-			)
-			await writeStarted.promise
-			controller.abort()
-			continueWrite.resolve()
-			const result = await run
-			expect(launches).toBe(0)
-			expect(result.state.lenses[0]).toMatchObject({ status: "cancelled" })
-		} finally {
-			continueWrite.resolve()
-			spy.mockRestore()
+			expect(messages).toContain("Pinned full git diff --function-context")
+			expect(messages).toContain("diff.patch")
+			expect(messages).toContain("offset and limit")
+			expect(messages).toContain("Execution is unavailable by design")
+			expect(messages).toContain("no per-lens execution gaps are expected")
+			expect(messages).toContain("read, grep, or find failures are reportable environment gaps")
 		}
 	})
 
-	it("derives fixed and equivalent re-review decisions from real thread history", async () => {
-		const previousRevision = git(repo, "rev-parse", "HEAD^")
-		const resolvedTarget = await target()
-		writeFileSync(
-			join(contextDir, "comments.json"),
-			JSON.stringify({
-				schema_version: "review-comments/v1",
-				previous_revision: previousRevision,
-				threads: [
-					{ thread_id: "fixed-thread", is_ours: true, mentions_bot: false },
-					{ thread_id: "equivalent-thread", is_ours: true, mentions_bot: false },
-				],
-			}),
-		)
+	it("starts read-only lenses after unavailable setup and reaps an orchestrator background test", async () => {
+		const pidPath = join(sandbox, "background-test.pid")
 		const script: PanelScript = (call) => {
-			if (call.agent !== "reconciliation") return defaultScript(call)
-			const prompt = JSON.stringify(call.context.messages)
-			expect(prompt).toContain("Review the supplied thread history")
-			const match = /Inspect (\S+), the pinned code/.exec(prompt)
-			if (!match) throw new Error("Missing verifier request path")
-			const request = JSON.parse(readFileSync(match[1], "utf8")) as {
-				scope: { pinned: { baseSha: string } }
-				candidates: Array<{ id: string }>
-				comments: { previous_revision: string; threads: Array<{ thread_id: string }> }
-			}
-			expect(request.comments.previous_revision).toBe(previousRevision)
-			expect(request.scope.pinned.baseSha).toBe(previousRevision)
-			expect(request.comments.threads.map((thread) => thread.thread_id)).toEqual(["fixed-thread", "equivalent-thread"])
-			expect(request.candidates.map((candidate) => candidate.id)).toEqual(["spec-1"])
-			const fixedRecognized = request.comments.previous_revision === request.scope.pinned.baseSha
-			const equivalentRecognized = request.comments.threads.some((thread) => thread.thread_id === "equivalent-thread")
-			return {
-				text: JSON.stringify({
-					schema_version: "review-reconciliation/v1",
-					findings: [],
-					decisions: request.candidates.map((candidate) => ({
-						candidate_id: candidate.id,
-						disposition: "rejected",
-						reason: equivalentRecognized
-							? "The equivalent-thread in the supplied history covers this candidate."
-							: "No historical equivalent was recognized.",
-					})),
-					threads: [
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return nextOrchestratorStep(call, { failedSetup: true })
+			if (call.turn === 2)
+				return {
+					toolCalls: [
 						{
-							thread_id: "fixed-thread",
-							body: fixedRecognized ? "Fixed at the pinned head from previous revision evidence." : "Unverified.",
-							action: fixedRecognized ? "resolve" : "none",
-							verdict: fixedRecognized ? "fixed" : "unverified",
-							evidence_kind: "code_reference",
-							evidence: `Compared ${request.comments.previous_revision} with the pinned head.`,
-						},
-						{
-							thread_id: "equivalent-thread",
-							body: "The supplied history covers this candidate; do not post it twice.",
-							action: "none",
-							verdict: "not_fixed",
-							evidence_kind: "code_reference",
-							evidence: "The finding remains equivalent to the earlier thread.",
-							equivalent_candidate_ids: request.candidates.map((candidate) => candidate.id),
+							name: "bash",
+							arguments: {
+								command: `printf '%s' $$ > ${JSON.stringify(pidPath)}; exec sleep 30`,
+								description: "relevant fixture tests",
+							},
 						},
 					],
-				}),
-			}
-		}
-		const { ctx, requests } = await scriptedContext(script)
-		const result = await runReviewPanel(runOptions(ctx, resolvedTarget, { lenses: ["spec"] }))
-		expect(result.findings).toEqual([])
-		expect(result.state.reconciliation.status).toBe("reconciled")
-		const paths = reviewPanelPaths(outputDir)
-		const replies = readFileSync(paths.repliesPath, "utf8")
-		expect(replies).toContain("Fixed at the pinned head from previous revision evidence")
-		expect(replies).toContain("do not post it twice")
-		const artifacts = [paths.findingsPath, paths.summaryPath, paths.repliesPath].map((path) =>
-			readFileSync(path, "utf8"),
-		)
-		const providerCalls = requests.length
-		await wrapUpReviewPanel({
-			ctx,
-			pi: createExtensionApi().api,
-			outputDir,
-			rootDir: join(sandbox, "history-wrap-worktrees"),
-			checkDefinitions: [],
-			executionPolicy: { mode: "headless" },
-			deadline: Date.now() + 5000,
-		})
-		expect(
-			[paths.findingsPath, paths.summaryPath, paths.repliesPath].map((path) => readFileSync(path, "utf8")),
-		).toEqual(artifacts)
-		expect(requests).toHaveLength(providerCalls)
-	})
-
-	it("does not let any lens write a temporary test in a read-only session", async () => {
-		const observations: boolean[] = []
-		let worktree = ""
-		const script: PanelScript = (call) => {
-			if (call.turn === 1) {
-				return { toolCalls: [{ name: "write", arguments: { path: "focused.test.ts", content: "temporary test" } }] }
-			}
-			if (call.turn === 2) {
-				return {
-					toolCalls: [{ name: "submit_summary", arguments: { body: "Read-only inspection.", environment_gaps: [] } }],
 				}
-			}
-			return { text: "done" }
+			return nextOrchestratorStep(call, {
+				suite: { status: "partial", note: "The still-running fixture command was stopped by coordinator cleanup." },
+			})
 		}
-		const { ctx } = await scriptedContext(script, "plan")
+		const { ctx } = await scriptedContext(script, { sessions: true })
+		let activeTools: string[] = []
 		const result = await runReviewPanel(
 			runOptions(ctx, await target(), {
 				lenses: ["spec"],
 				agent: {
-					maxTurns: 5,
+					maxTurns: 20,
 					maxDuration: 30,
+					inactivityTimeout: 30_000,
 					onSessionCreated: (session) => {
-						worktree = session.sessionManager.getCwd()
+						if (session.getToolDefinition("start_lenses")) activeTools = session.getActiveToolNames()
 					},
-				},
-				onProgress: (update) => {
-					if (update.phase === "reconciling") observations.push(existsSync(join(worktree, "focused.test.ts")))
 				},
 			}),
 		)
-		expect(observations.length).toBeGreaterThan(0)
-		expect(observations.every((found) => !found)).toBe(true)
-		expect(result.findings).toEqual([])
-		expect(result.state.coverage.selected_lenses).toBe(1)
+		expect(activeTools).toContain("bash_control")
+		const sessionFile = (await readReviewOrchestrationState(outputDir))?.orchestrator.sessionFile
+		const bashResult = readFileSync(sessionFile ?? "", "utf8")
+			.split("\n")
+			.filter(Boolean)
+			.map(
+				(line) =>
+					JSON.parse(line) as {
+						message?: { role?: string; toolName?: string; details?: { handoff?: boolean; handle?: string } }
+					},
+			)
+			.find((entry) => entry.message?.role === "toolResult" && entry.message.toolName === "bash")
+		expect(bashResult?.message?.details).toMatchObject({ handoff: true })
+		expect(bashResult?.message?.details?.handle).toEqual(expect.any(String))
+		expect(result.state.lenses[0]?.status).toBe("submitted")
+		expect(result.summary.body).toContain("spec: Private fixture credentials are unavailable")
+		expect(result.summary.body).toContain("Relevant tests: partial")
+		expect((await readReviewSetupState(outputDir))?.worktrees.find((entry) => entry.worktree === "spec")?.status).toBe(
+			"unavailable",
+		)
+		const pid = Number(readFileSync(pidPath, "utf8"))
+		expect(pid).toBeGreaterThan(0)
+		expect(() => process.kill(pid, 0)).toThrow()
+	})
+
+	it("starts read-only lenses at setup cutoff and keeps a late brief for follow-ups and reconciliation", async () => {
+		let specProfile: { toolNames?: readonly string[]; prompt: string } | undefined
+		const brief = "Stated source: scripted fixture intent. Preserve the pinned export contract; no non-goals stated."
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1)
+				return { toolCalls: [{ name: "wait_for_results", arguments: { timeout_seconds: 1 } }], delayMs: 50 }
+			if (call.turn === 2) return nextOrchestratorStep({ ...call, turn: 1 })
+			return nextOrchestratorStep(call, {
+				beforeFinal: () =>
+					toolJson(call.context, "start_follow_up").length === 0
+						? {
+								toolCalls: [
+									{
+										name: "start_follow_up",
+										arguments: {
+											prompt: "FOLLOW_UP_TEST 1\nVerify the late brief reaches this follow-up.",
+											revision: "head",
+										},
+									},
+								],
+							}
+						: undefined,
+			})
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				deadline: Date.now() + 2000,
+				finalWriteHeadroomMs: 50,
+				reconciliationReserveMs: 0,
+				spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+					if (options.description === "Review writer spec") {
+						specProfile = { toolNames: options.toolNames, prompt }
+					}
+					return runAgent(parent, type, prompt, options)
+				},
+			}),
+		)
+		expect(result.findings).toHaveLength(2)
+		expect((await readReviewSetupState(outputDir))?.cutoffFired).toBe(true)
+		expect(result.summary.body).toContain("Setup did not finish before the cutoff")
+		expect(result.summary.coverage?.status).toBe("complete")
+		expect(result.summary.completion?.time_limit_reached).toBe(false)
+		expect((await readReviewOrchestrationState(outputDir))?.changeBrief).toBe(brief)
+		expect(specProfile?.prompt).toContain("purpose unclear")
+		expect(specProfile?.toolNames).toEqual(["read", "grep", "find"])
+		expect(specProfile?.prompt).toContain("This lens is read-only because its worktree could not be prepared")
+		const followUp = requests.find((request) => request.agent === "follow-up-1")
+		expect(JSON.stringify(followUp?.context.messages)).toContain(brief)
+		expect(JSON.stringify(followUp?.context.messages)).not.toContain("the orchestrator did not produce a change brief")
+		const request = JSON.parse(readFileSync(reviewPanelPaths(outputDir).reconciliationRequestPath, "utf8"))
+		expect(request.change_brief).toBe(brief)
+	})
+
+	it("preserves design findings through submission, reconciliation, and final publication", async () => {
+		const script: PanelScript = (call) => {
+			if (call.agent === "spec" && call.turn === 1) {
+				return {
+					toolCalls: [
+						{
+							name: "submit_finding",
+							arguments: {
+								...panelFinding("The documented tradeoff has a concrete impact on the main flow."),
+								type: "design",
+								priority: "P3",
+							},
+						},
+					],
+				}
+			}
+			return defaultScript(call)
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+
+		expect(result.findings).toHaveLength(1)
+		expect(result.findings[0]).toMatchObject({ type: "design", priority: "P3" })
+		expect(result.state.reconciliation.semantic?.findings[0]?.type).toBe("design")
+	})
+
+	it("starts follow-ups asynchronously, allows other tools, and returns updated shared setup and results", async () => {
+		let launchedAt = 0
+		let acknowledgementDelayMs: number | undefined
+		let acknowledgement: unknown
+		let readBeforeFollowUpResult = false
+		const script: PanelScript = (call) => {
+			if (call.agent.startsWith("follow-up")) {
+				const turn = defaultScript(call)
+				return call.turn === 1 ? { ...turn, delayMs: 3000 } : turn
+			}
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			const acknowledgements = toolJson(call.context, "start_follow_up")
+			const hasRead = call.context.messages.some(
+				(message) => message.role === "toolResult" && message.toolName === "read",
+			)
+			if (acknowledgements.length === 1 && !hasRead) {
+				acknowledgementDelayMs = Date.now() - launchedAt
+				acknowledgement = acknowledgements[0]
+				const waits = toolJson(call.context, "wait_for_results") as Array<{ results?: Array<{ id?: string }> }>
+				readBeforeFollowUpResult = waits.every(
+					(value) => !(value.results ?? []).some((result) => result.id === "follow-up-1"),
+				)
+				return { toolCalls: [{ name: "read", arguments: { path: "value.ts" } }] }
+			}
+			return nextOrchestratorStep(call, {
+				beforeFinal: () => {
+					if (launchedAt > 0) return undefined
+					launchedAt = Date.now()
+					return {
+						toolCalls: [
+							{
+								name: "start_follow_up",
+								arguments: {
+									prompt: "FOLLOW_UP_TEST 1\nVerify the focused finding.",
+									revision: "head",
+									shared: {
+										artifacts: ["updated follow-up artifact"],
+										paths: ["fixture/updated-shared"],
+										commands: ["run the updated follow-up check"],
+									},
+								},
+							},
+						],
+					}
+				},
+			})
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+
+		expect(acknowledgement).toMatchObject({ accepted: true, status: "queued", id: "follow-up-1" })
+		expect(acknowledgement).not.toHaveProperty("candidates")
+		expect(acknowledgementDelayMs).toBeLessThan(2000)
+		expect(readBeforeFollowUpResult).toBe(true)
+		expect(result.state.candidates.map((candidate) => candidate.id)).toEqual(["spec-1", "follow-up-1-1"])
+		const followUpMessages = JSON.stringify(
+			requests.find((request) => request.agent === "follow-up-1")?.context.messages,
+		)
+		expect(followUpMessages).toContain("updated follow-up artifact")
+		expect(followUpMessages).toContain("fixture/updated-shared")
+		expect(followUpMessages).toContain("run the updated follow-up check")
+		expect(followUpMessages).not.toContain("shared fixture artifact")
+		expect(followUpMessages).toContain("Stated source: scripted fixture intent")
+		const lensMessages = JSON.stringify(requests.find((request) => request.agent === "spec")?.context.messages)
+		expect(lensMessages).toContain("shared fixture artifact")
+		expect(lensMessages).not.toContain("updated follow-up artifact")
+		expect(lensMessages).toContain("Stated source: scripted fixture intent")
+		expect((await readReviewOrchestrationState(outputDir))?.changeBrief).toBe(
+			"Stated source: scripted fixture intent. Preserve the pinned export contract; no non-goals stated.",
+		)
+		const lastRequest = requests.at(-1)
+		const waits = lastRequest
+			? (toolJson(lastRequest.context, "wait_for_results") as Array<{ results?: Array<{ id?: string }> }>)
+			: []
+		expect(waits.flatMap((value) => value.results ?? []).some((report) => report.id === "follow-up-1")).toBe(true)
+	})
+
+	it.each([
+		{ outcome: "a terminal provider error", providerError: true, expectedError: "terminal provider error" },
+		{ outcome: "a missing stop reason", providerError: false, expectedError: "no final assistant stop reason" },
+	])("marks a follow-up failed after $outcome despite prior submissions", async ({ providerError, expectedError }) => {
+		let launched = false
+		const script: PanelScript = (call) => {
+			if (call.agent === "follow-up-1" && call.turn === 3) {
+				if (providerError) throw new Error("scripted terminal provider failure")
+				return { ...defaultScript(call), omitStopReason: true }
+			}
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: () => {
+					if (launched) return undefined
+					launched = true
+					return {
+						toolCalls: [
+							{
+								name: "start_follow_up",
+								arguments: { prompt: "FOLLOW_UP_TEST 1\nVerify the focused finding.", revision: "head" },
+							},
+						],
+					}
+				},
+			})
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+
+		expect(result.state.candidates.some((candidate) => candidate.lens === "follow-up-1")).toBe(true)
+		const followUp = (await readReviewOrchestrationState(outputDir))?.followUps.find(
+			(entry) => entry.id === "follow-up-1",
+		)
+		expect(followUp).toMatchObject({ id: "follow-up-1", status: "failed" })
+		expect(followUp?.error).toContain(expectedError)
+	})
+
+	it("queues a follow-up for a free slot from the lens budget", async () => {
+		const running = new Set<string>()
+		const starts: string[] = []
+		let maximumActive = 0
+		let standardsRunningAtQueue = false
+		let launched = false
+		let releaseStandards!: () => void
+		const standardsGate = new Promise<void>((resolve) => {
+			releaseStandards = resolve
+		})
+		let released = false
+		const script: PanelScript = async (call) => {
+			if (call.agent === "standards" && call.turn === 1) {
+				await standardsGate
+				return defaultScript(call)
+			}
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return nextOrchestratorStep(call)
+			const waits = toolJson(call.context, "wait_for_results") as Array<{ results?: Array<{ id?: string }> }>
+			const completed = new Set(waits.flatMap((value) => (value.results ?? []).map((result) => result.id)))
+			if (!launched && completed.has("spec")) {
+				launched = true
+				return {
+					toolCalls: [
+						{
+							name: "start_follow_up",
+							arguments: { prompt: "FOLLOW_UP_TEST 1\nVerify the newly reported finding.", revision: "head" },
+						},
+					],
+				}
+			}
+			if (!released && toolJson(call.context, "start_follow_up").length === 1) {
+				// A published lens result can reach the orchestrator before its slot starts the next lens.
+				await vi.waitFor(
+					() => {
+						expect(running.has("standards")).toBe(true)
+					},
+					{ timeout: 5000 },
+				)
+				standardsRunningAtQueue = running.has("standards")
+				released = true
+				releaseStandards()
+			}
+			if (!waitDone(call.context))
+				return { toolCalls: [{ name: "wait_for_results", arguments: { timeout_seconds: 1 } }] }
+			return {
+				toolCalls: [
+					{ name: "submit_reconciliation", arguments: reconciliationArguments(candidatesFromContext(call.context)) },
+				],
+			}
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec", "standards"],
+				concurrency: 1,
+				spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+					const writer = options.description?.replace("Review writer ", "") ?? "unknown"
+					if (writer !== "orchestrator") {
+						running.add(writer)
+						starts.push(writer)
+						maximumActive = Math.max(maximumActive, running.size)
+					}
+					return runAgent(parent, type, prompt, options).finally(() => running.delete(writer))
+				},
+			}),
+		)
+
+		expect(standardsRunningAtQueue).toBe(true)
+		expect(starts).toEqual(["spec", "standards", "follow-up-1"])
+		expect(maximumActive).toBe(1)
+		expect(result.state.candidates.map((candidate) => candidate.id)).toEqual(["spec-1", "standards-1", "follow-up-1-1"])
+	})
+
+	it("snapshots shared setup when each follow-up is queued", async () => {
+		let releaseSpec!: () => void
+		const specGate = new Promise<void>((resolve) => {
+			releaseSpec = resolve
+		})
+		let released = false
+		const script: PanelScript = async (call) => {
+			if (call.agent === "spec" && call.turn === 1) {
+				await specGate
+				return defaultScript(call)
+			}
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return nextOrchestratorStep(call)
+			const starts = toolJson(call.context, "start_follow_up")
+			if (starts.length < 2) {
+				const id = starts.length + 1
+				return {
+					toolCalls: [
+						{
+							name: "start_follow_up",
+							arguments: {
+								prompt: `FOLLOW_UP_TEST ${id}\nVerify the focused finding.`,
+								revision: "head",
+								shared: { artifacts: [`follow-up ${id} artifact`], paths: [], commands: [] },
+							},
+						},
+					],
+				}
+			}
+			if (!released) {
+				released = true
+				releaseSpec()
+			}
+			if (!waitDone(call.context))
+				return { toolCalls: [{ name: "wait_for_results", arguments: { timeout_seconds: 1 } }] }
+			return {
+				toolCalls: [
+					{ name: "submit_reconciliation", arguments: reconciliationArguments(candidatesFromContext(call.context)) },
+				],
+			}
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"], concurrency: 1 }))
+
+		const first = JSON.stringify(requests.find((request) => request.agent === "follow-up-1")?.context.messages)
+		const second = JSON.stringify(requests.find((request) => request.agent === "follow-up-2")?.context.messages)
+		expect(first).toContain("follow-up 1 artifact")
+		expect(first).not.toContain("follow-up 2 artifact")
+		expect(second).toContain("follow-up 2 artifact")
+	})
+
+	it("publishes a cancelled result for a queued follow-up when reserve begins", async () => {
+		const script: PanelScript = async (call) => {
+			if (call.agent === "spec" && call.turn === 1) return { ...defaultScript(call), delayMs: 1500 }
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return nextOrchestratorStep(call)
+			if (toolJson(call.context, "start_follow_up").length === 0) {
+				return {
+					toolCalls: [
+						{
+							name: "start_follow_up",
+							arguments: { prompt: "FOLLOW_UP_TEST 1\nVerify the queued finding.", revision: "head" },
+						},
+					],
+				}
+			}
+			if (waitDone(call.context)) {
+				return {
+					toolCalls: [
+						{
+							name: "submit_reconciliation",
+							arguments: reconciliationArguments(candidatesFromContext(call.context)),
+						},
+					],
+				}
+			}
+			if (toolJson(call.context, "wait_for_results").length >= 2)
+				return { text: "Queued follow-up remained pending at reserve." }
+			if (toolJson(call.context, "wait_for_results").length === 1) await waitForDelay(1200)
+			return { toolCalls: [{ name: "wait_for_results", arguments: { timeout_seconds: 1 } }] }
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				concurrency: 1,
+				deadline: Date.now() + 5000,
+				finalWriteHeadroomMs: 100,
+				reconciliationReserveMs: 4000,
+				submitGraceMs: 4000,
+				cancellationGraceMs: 100,
+			}),
+		)
+
+		const orchestrator = requests.filter((request) => request.agent === "orchestrator").at(-1)
+		const waits = orchestrator ? toolJson(orchestrator.context, "wait_for_results") : []
+		const reports = waits.flatMap(
+			(value) => (value as { results?: Array<{ id?: string; status?: string; report?: string }> }).results ?? [],
+		)
+		expect(reports).toContainEqual(expect.objectContaining({ id: "follow-up-1", status: "cancelled", report: "" }))
+		expect(waits.at(-1)).toMatchObject({ done: true, pending: [] })
+		expect(requests.some((request) => request.agent === "follow-up-1")).toBe(false)
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+	})
+
+	it("rejects a new follow-up after reserve without consuming the follow-up cap", async () => {
+		let acknowledgement: unknown
+		const script: PanelScript = async (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1 || !waitDone(call.context)) return nextOrchestratorStep(call)
+			const starts = toolJson(call.context, "start_follow_up")
+			if (starts.length === 0) {
+				await waitForDelay(1400)
+				return {
+					toolCalls: [
+						{
+							name: "start_follow_up",
+							arguments: { prompt: "FOLLOW_UP_TEST 1\nThis must be rejected at reserve.", revision: "head" },
+						},
+					],
+				}
+			}
+			acknowledgement = starts[0]
+			return {
+				toolCalls: [
+					{ name: "submit_reconciliation", arguments: reconciliationArguments(candidatesFromContext(call.context)) },
+				],
+			}
+		}
+		const { ctx } = await scriptedContext(script)
+		await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				deadline: Date.now() + 6000,
+				finalWriteHeadroomMs: 100,
+				reconciliationReserveMs: 5000,
+				submitGraceMs: 4000,
+				cancellationGraceMs: 100,
+			}),
+		)
+
+		expect(acknowledgement).toMatchObject({ accepted: false, status: "rejected" })
+		expect((acknowledgement as { error?: string }).error).toContain("reserve has begun")
+		expect((await readReviewOrchestrationState(outputDir))?.followUps).toEqual([])
+	})
+
+	it("gives the orchestrator, lens, and follow-up the remaining deadline", async () => {
+		let launchFollowUp = true
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: () => {
+					if (!launchFollowUp) return undefined
+					launchFollowUp = false
+					return {
+						toolCalls: [
+							{
+								name: "start_follow_up",
+								arguments: { prompt: "FOLLOW_UP_TEST 1\nReproduce the focused guard.", revision: "head" },
+							},
+						],
+					}
+				},
+			})
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		const durations: Array<{ description?: string; maxDuration?: number }> = []
+		await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				deadline: Date.now() + 10_000,
+				finalWriteHeadroomMs: 1000,
+				reconciliationReserveMs: 0,
+				spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+					durations.push({ description: options.description, maxDuration: options.maxDuration })
+					return runAgent(parent, type, prompt, options)
+				},
+			}),
+		)
+		expect(durations.map((entry) => entry.description)).toEqual([
+			"Review writer orchestrator",
+			"Review writer spec",
+			"Review writer follow-up-1",
+		])
+		for (const duration of durations) {
+			expect(duration.maxDuration).toBeGreaterThan(0)
+			expect(duration.maxDuration).toBeLessThanOrEqual(9)
+		}
+		for (const agent of ["orchestrator", "spec", "follow-up-1"]) {
+			const messages = JSON.stringify(
+				requests.find((request) => request.agent === agent && request.turn === 1)?.context.messages,
+			)
+			expect(messages).toContain("Pinned full git diff --function-context")
+			expect(messages).toContain("diff.patch")
+			expect(messages).toContain("offset and limit")
+		}
+	})
+
+	it("enforces three orchestrator-written follow-ups and ingests their candidates", async () => {
+		let attempts = 0
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: () => {
+					attempts += 1
+					return attempts <= 4
+						? {
+								toolCalls: [
+									{
+										name: "start_follow_up",
+										arguments: {
+											prompt: `FOLLOW_UP_TEST ${Math.min(attempts, 3)}\nSetup: no dependencies.\nCheck this precise guard and reproduce expected versus actual.`,
+											revision: attempts % 2 === 0 ? "base" : "head",
+										},
+									},
+								],
+							}
+						: undefined
+				},
+			})
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		const durations: Array<{ description?: string; maxDuration?: number }> = []
+		const activity: ReviewOrchestrationProgress[] = []
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				onOrchestrationProgress: (update) => activity.push(update),
+				spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+					durations.push({ description: options.description, maxDuration: options.maxDuration })
+					return runAgent(parent, type, prompt, options)
+				},
+			}),
+		)
+		expect(durations).toHaveLength(5)
+		expect(durations.every((entry) => entry.maxDuration === 0)).toBe(true)
+		// Three launches, one rejected fourth launch, then the final-submission callback.
+		expect(attempts).toBe(5)
+		const finalOrchestrator = requests.filter((request) => request.agent === "orchestrator").at(-1)
+		if (!finalOrchestrator) throw new Error("The orchestrator did not run.")
+		expect(
+			toolJson(finalOrchestrator.context, "start_follow_up").map((value) => {
+				const acknowledgement = value as { accepted?: boolean; status?: string; id?: string }
+				return { accepted: acknowledgement.accepted, status: acknowledgement.status, id: acknowledgement.id }
+			}),
+		).toEqual([
+			{ accepted: true, status: "queued", id: "follow-up-1" },
+			{ accepted: true, status: "queued", id: "follow-up-2" },
+			{ accepted: true, status: "queued", id: "follow-up-3" },
+			{ accepted: false, status: "rejected", id: undefined },
+		])
+		expect(
+			result.state.candidates
+				.filter((candidate) => candidate.lens.startsWith("follow-up-"))
+				.map((candidate) => candidate.id),
+		).toEqual(["follow-up-1-1", "follow-up-2-1", "follow-up-3-1"])
+		expect(result.findings).toHaveLength(4)
+		expect((await readReviewAgentMetrics(outputDir)).filter((metric) => metric.role === "follow-up")).toHaveLength(3)
+		const orchestration = await readReviewOrchestrationState(outputDir)
+		expect(orchestration?.orchestrator.sessionFile).toEqual(expect.any(String))
+		expect(orchestration?.followUps).toHaveLength(3)
+		expect(activity.at(-1)?.followUps).toEqual([
+			{ id: "follow-up-1", status: "submitted", candidateCount: 1 },
+			{ id: "follow-up-2", status: "submitted", candidateCount: 1 },
+			{ id: "follow-up-3", status: "submitted", candidateCount: 1 },
+		])
+		expect(
+			activity.some(
+				(update) =>
+					update.activity === "starting follow-up" && update.followUps.some((followUp) => followUp.status === "queued"),
+			),
+		).toBe(true)
+		for (const followUp of orchestration?.followUps ?? []) {
+			expect(followUp.sessionFile?.startsWith(join(outputDir, "state", "sessions"))).toBe(true)
+			expect(existsSync(followUp.sessionFile ?? "")).toBe(true)
+		}
+		const followUp = requests.find((request) => request.agent === "follow-up-2")
+		const followUpMessages = JSON.stringify(followUp?.context.messages)
+		expect(followUpMessages).toContain("Setup: no dependencies.")
+		expect(followUpMessages).toContain("Write generated inputs and corpora as data files with the file-write tool")
+		expect(followUpMessages).toContain("feed destructive or git-administrative strings as data; never execute them")
+	})
+
+	it("repairs an invalid final submission inside the same orchestrator session", async () => {
+		let invalid = true
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: (_call, candidates) => {
+					if (!invalid) return undefined
+					invalid = false
+					const value = reconciliationArguments(candidates)
+					const [first, ...rest] = value.decisions
+					const malformed = {
+						candidate_id: first.candidate_id,
+						finding: first.finding,
+						reason: first.reason,
+						action: "retained",
+					}
+					return {
+						toolCalls: [{ name: "submit_reconciliation", arguments: { ...value, decisions: [malformed, ...rest] } }],
+					}
+				},
+			})
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		expect((await readReviewAgentMetrics(outputDir)).filter((metric) => metric.role === "orchestrator")).toHaveLength(1)
+	})
+
+	it("still runs lenses when the orchestrator stops before start_lenses", async () => {
+		const script: PanelScript = (call) =>
+			call.agent === "orchestrator" ? { text: "I answer in prose and stop." } : defaultScript(call)
+		const { ctx, requests } = await scriptedContext(script)
+		const activity: ReviewOrchestrationProgress[] = []
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				onOrchestrationProgress: (update) => activity.push(update),
+			}),
+		)
+		expect(activity.map((update) => update.phase)).toEqual(
+			expect.arrayContaining(["reviewing", "reconciling", "finalizing", "complete"]),
+		)
+		expect(activity.at(-1)?.fallback).toBe(true)
+		expect(requests.filter((request) => request.agent !== "orchestrator").length).toBeGreaterThan(0)
+		for (const request of requests.filter((request) => request.agent !== "orchestrator")) {
+			const messages = JSON.stringify(request.context.messages)
+			expect(messages).toContain("the orchestrator did not produce a change brief")
+			expect(messages).toContain("purpose unclear")
+		}
+		expect((await readReviewOrchestrationState(outputDir))?.changeBrief).toContain("Fallback orchestration")
+		expect(result.findings).toHaveLength(1)
+		expect(result.state.reconciliation.status).toBe("fallback")
+		expect((await readReviewSetupState(outputDir))?.worktrees.find((entry) => entry.worktree === "spec")).toMatchObject(
+			{
+				status: "unavailable",
+				note: expect.stringContaining("before setup"),
+			},
+		)
+	})
+
+	it("still runs static lenses when the orchestrator stops before start_lenses", async () => {
+		const script: PanelScript = (call) =>
+			call.agent === "orchestrator" ? { text: "I answer in prose and stop." } : defaultScript(call)
+		const { ctx, requests } = await scriptedContext(script, { plan: true })
+		const result = await runReviewPanel(runOptions(ctx, await target(), { execute: false, lenses: ["spec"] }))
+
+		expect(requests.some((request) => request.agent === "spec")).toBe(true)
+		expect(result.findings).toHaveLength(1)
+		expect(result.state.reconciliation.status).toBe("fallback")
+		expect((await readReviewSetupState(outputDir))?.worktrees.find((entry) => entry.worktree === "spec")).toMatchObject(
+			{ status: "static", note: expect.stringContaining("before setup") },
+		)
+	})
+
+	it("honours abort while lenses finish after an orchestrator failure", async () => {
+		const controller = new AbortController()
+		const script: PanelScript = (call) => {
+			if (call.agent === "orchestrator")
+				return call.turn === 1 ? nextOrchestratorStep(call) : { text: "orchestrator gave up" }
+			const turn = defaultScript(call)
+			return call.turn === 1 ? { ...turn, delayMs: 4000 } : turn
+		}
+		const { ctx } = await scriptedContext(script)
+		const started = Date.now()
+		setTimeout(() => controller.abort(new Error("Escape")), 800)
+		await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				signal: controller.signal,
+				cancellationGraceMs: 200,
+				submitGraceMs: 200,
+			}),
+		)
+		expect(Date.now() - started).toBeLessThan(2500)
+	})
+
+	it("gives parallel start_follow_up calls distinct ids", async () => {
+		let launched = false
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: () => {
+					if (launched) return undefined
+					launched = true
+					return {
+						toolCalls: [
+							{ name: "start_follow_up", arguments: { prompt: "FOLLOW_UP_TEST 1\nCheck head.", revision: "head" } },
+							{ name: "start_follow_up", arguments: { prompt: "FOLLOW_UP_TEST 2\nCheck base.", revision: "base" } },
+						],
+					}
+				},
+			})
+		}
+		const { ctx } = await scriptedContext(script)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const followUps = (await readReviewOrchestrationState(outputDir))?.followUps ?? []
+		expect(new Set(followUps.map((followUp) => followUp.id)).size).toBe(followUps.length)
+		expect(followUps.every((followUp) => followUp.status !== "running")).toBe(true)
+	})
+
+	it("does not steer the orchestrator as stalled during a long follow-up", async () => {
+		let launched = false
+		const script: PanelScript = (call) => {
+			if (call.agent.startsWith("follow-up")) {
+				const turn = defaultScript(call)
+				return call.turn === 1 ? { ...turn, delayMs: 12_500 } : turn
+			}
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: () => {
+					if (launched) return undefined
+					launched = true
+					return {
+						toolCalls: [
+							{ name: "start_follow_up", arguments: { prompt: "FOLLOW_UP_TEST 1\nCheck head.", revision: "head" } },
+						],
+					}
+				},
+			})
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				agent: { maxTurns: 20, maxDuration: 60, inactivityTimeout: 1000 },
+			}),
+		)
+		const orchestrator = requests.filter((request) => request.agent === "orchestrator").at(-1)
+		const stallSteers = JSON.stringify(orchestrator?.context.messages).match(/appear to be stalled/g) ?? []
+		expect(stallSteers.length).toBe(0)
+	}, 60_000)
+
+	it("can wrap up a panel whose orchestration sidecars were never written", async () => {
+		const { ctx } = await scriptedContext(defaultScript)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const store = await ReviewPanelStateStore.load(outputDir)
+		await store.update((state) => {
+			state.reconciliation = {
+				status: "fallback",
+				reason: "Deterministic fallback checkpoint; semantic reconciliation is pending.",
+			}
+		})
+		await store.close()
+		rmSync(reviewPanelPaths(outputDir).setupPath)
+		rmSync(reviewPanelPaths(outputDir).orchestrationPath)
+		await expect(
+			wrapUpReviewPanel({
+				ctx,
+				pi: createExtensionApi().api,
+				outputDir,
+				rootDir: join(sandbox, "resume-worktrees"),
+				execute: true,
+			}),
+		).resolves.toBeDefined()
+	})
+
+	it("returns immediately with a start_lenses hint when no lens has started", async () => {
+		let waitStartedAt = 0
+		let waitReturnedAt = 0
+		let earlyResult: unknown
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) {
+				waitStartedAt = Date.now()
+				return { toolCalls: [{ name: "wait_for_results", arguments: { timeout_seconds: 2 } }] }
+			}
+			if (call.turn === 2) {
+				waitReturnedAt = Date.now()
+				earlyResult = toolJson(call.context, "wait_for_results").at(-1)
+				return nextOrchestratorStep({ ...call, turn: 1 })
+			}
+			return nextOrchestratorStep(call)
+		}
+		const { ctx } = await scriptedContext(script)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		expect(earlyResult).toMatchObject({ started: false, hint: expect.stringContaining("start_lenses") })
+		expect(waitReturnedAt - waitStartedAt).toBeLessThan(1000)
+	})
+
+	it("uses deterministic candidates when the orchestrator fails", async () => {
+		const script: PanelScript = (call) => {
+			if (call.agent === "orchestrator")
+				return call.turn === 1 ? nextOrchestratorStep(call) : { text: "orchestrator failed before reviewing findings" }
+			return defaultScript(call)
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		expect(result.state.reconciliation.status).toBe("fallback")
+		expect(result.findings).toHaveLength(1)
+		expect(result.state.candidates[0]?.id).toBe("spec-1")
+	})
+
+	it("resumes the persisted orchestrator session with durable candidates after a crash", async () => {
+		const { ctx, requests } = await scriptedContext(defaultScript)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const before = readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")
+		const diffPath = join(contextDir, "diff.patch")
+		const expectedDiff = readFileSync(diffPath, "utf8")
+		rmSync(diffPath)
+		const store = await ReviewPanelStateStore.load(outputDir)
+		await store.update((state) => {
+			state.scope.diff = undefined
+			state.reconciliation = {
+				status: "fallback",
+				reason: "Deterministic fallback checkpoint; semantic reconciliation is pending.",
+			}
+		})
+		await store.close()
+		const sessionFile = (await readReviewOrchestrationState(outputDir))?.orchestrator.sessionFile
+		const deletedLensPath = (await readReviewSetupState(outputDir))?.worktrees.find(
+			(entry) => entry.worktree === "spec",
+		)?.path
+		expect(sessionFile).toBeDefined()
+		expect(deletedLensPath).toBeDefined()
+		const requestCount = requests.length
+		const resumeDurations: Array<number | undefined> = []
+		let resumePrompt = ""
+		let resumePermissionMode: unknown
+		let resumeUserApprovals: unknown
+		const resumed = await wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "resume-worktrees"),
+			execute: true,
+			spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+				resumeDurations.push(options.maxDuration)
+				resumePrompt = prompt
+				resumePermissionMode = options.permissionMode
+				resumeUserApprovals = options.userApprovals
+				return runAgent(parent, type, prompt, options)
+			},
+		})
+		expect(resumed.findings).toHaveLength(1)
+		expect(resumed.state.scope.diff).toMatchObject({
+			path: join(resumed.state.scope.contextDir, "diff.patch"),
+			byteSize: Buffer.byteLength(expectedDiff),
+		})
+		expect(readFileSync(diffPath, "utf8")).toBe(expectedDiff)
+		expect(resumePrompt).toContain("diff.patch")
+		expect(resumePrompt).toContain("offset and limit")
+		expect(readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")).toBe(before)
+		expect(requests.length).toBeGreaterThan(requestCount)
+		const resume = requests.at(-1)
+		expect(resume?.agent).toBe("orchestrator")
+		expect(JSON.stringify(resume?.context.messages)).toContain("crash resume")
+		expect(JSON.stringify(resume?.context.messages)).toContain("1 candidates are durable")
+		expect(resumePrompt).not.toContain(deletedLensPath)
+		expect(resumePrompt).toContain("lens worktree paths in earlier messages were deleted")
+		const orchestration = await readReviewOrchestrationState(outputDir)
+		expect(orchestration?.orchestrator.sessionFile).toBe(sessionFile)
+		expect(resumeDurations).toEqual([0])
+		expect(resumePermissionMode).toBeUndefined()
+		expect(resumeUserApprovals).toBeUndefined()
+		expect((await readReviewAgentMetrics(outputDir)).filter((metric) => metric.role === "orchestrator")).toHaveLength(2)
+	})
+
+	it("preserves the first persisted brief when a resumed orchestrator supplies a replacement", async () => {
+		const original = "Stated source: scripted fixture intent. Preserve the pinned export contract; no non-goals stated."
+		let replacing = false
+		let replacementCalls = 0
+		const script: PanelScript = (call) => {
+			if (replacing && call.agent === "orchestrator" && replacementCalls === 0) {
+				replacementCalls += 1
+				return {
+					toolCalls: [
+						{
+							name: "start_lenses",
+							arguments: {
+								change_brief: "Replacement brief that must not replace the original intent.",
+								notes: setupNotes().filter((note) =>
+									JSON.stringify(call.context.messages).includes(`- ${note.worktree}: `),
+								),
+							},
+						},
+					],
+				}
+			}
+			return defaultScript(call)
+		}
+		const { ctx } = await scriptedContext(script)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const store = await ReviewPanelStateStore.load(outputDir)
+		await store.update((state) => {
+			state.reconciliation = {
+				status: "fallback",
+				reason: "Deterministic fallback checkpoint; semantic reconciliation is pending.",
+			}
+		})
+		await store.close()
+		replacing = true
+
+		await wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "resume-first-brief-worktrees"),
+			execute: true,
+		})
+
+		expect(replacementCalls).toBe(1)
+		expect((await readReviewOrchestrationState(outputDir))?.changeBrief).toBe(original)
+		const request = JSON.parse(readFileSync(reviewPanelPaths(outputDir).reconciliationRequestPath, "utf8"))
+		expect(request.change_brief).toBe(original)
+	})
+
+	it("converges durable results when crash recovery cannot regenerate the optional diff", async () => {
+		const { ctx } = await scriptedContext(defaultScript)
+		const initial = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		expect(initial.state.reconciliation.status).toBe("reconciled")
+		const before = readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")
+		rmSync(repo, { recursive: true, force: true })
+
+		const resumed = await wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "resume-worktrees"),
+			execute: true,
+		})
+
+		expect(resumed.findings).toHaveLength(1)
+		expect(resumed.state.scope.diff).toBeUndefined()
+		expect(resumed.state.scope.limitations).toContainEqual({
+			code: "diff_unavailable",
+			message: "The pinned diff could not be regenerated during recovery; remaining review context is still usable.",
+		})
+		expect(readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")).toBe(before)
+	})
+
+	it.each([
+		"running",
+		"queued",
+	] as const)("restores a placeholder result when a persisted %s follow-up report is missing", async (persistedStatus) => {
+		let startFollowUp = true
+		let resuming = false
+		let resumeWaitRequested = false
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (resuming && !resumeWaitRequested) {
+				resumeWaitRequested = true
+				return { toolCalls: [{ name: "wait_for_results", arguments: { timeout_seconds: 1 } }] }
+			}
+			return nextOrchestratorStep(call, {
+				beforeFinal: () => {
+					if (!startFollowUp) return undefined
+					startFollowUp = false
+					return {
+						toolCalls: [
+							{
+								name: "start_follow_up",
+								arguments: { prompt: "FOLLOW_UP_TEST 1\nVerify the persisted finding.", revision: "head" },
+							},
+						],
+					}
+				},
+			})
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		rmSync(join(reviewPanelPaths(outputDir).agentReportsDir, "follow-up-1.json"))
+		const store = await ReviewPanelStateStore.load(outputDir)
+		await store.update((state) => {
+			state.reconciliation = {
+				status: "fallback",
+				reason: "Deterministic fallback checkpoint; semantic reconciliation is pending.",
+			}
+		})
+		await store.close()
+		const orchestration = await readReviewOrchestrationState(outputDir)
+		if (!orchestration?.followUps[0]) throw new Error("The follow-up state was not persisted.")
+		orchestration.followUps[0].status = persistedStatus
+		writeFileSync(reviewPanelPaths(outputDir).orchestrationPath, JSON.stringify(orchestration))
+		const requestCount = requests.length
+
+		const resumed = await wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "resume-missing-report-worktrees"),
+			execute: true,
+			spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+				resuming = true
+				return runAgent(parent, type, prompt, options)
+			},
+		})
+
+		const waits = requests
+			.slice(requestCount)
+			.filter((request) => request.agent === "orchestrator")
+			.flatMap((request) => toolJson(request.context, "wait_for_results"))
+		const reports = waits.flatMap(
+			(value) => (value as { results?: Array<{ id?: string; status?: string; report?: string }> }).results ?? [],
+		)
+		expect(reports).toContainEqual(expect.objectContaining({ id: "follow-up-1", status: "cancelled", report: "" }))
+		expect(waits.at(-1)).toMatchObject({ done: true, pending: [] })
+		expect(resumed.findings).toHaveLength(2)
+		expect(resumed.state.reconciliation.status, resumed.state.reconciliation.reason).toBe("reconciled")
+		expect((await readReviewOrchestrationState(outputDir))?.followUps[0]?.status).toBe("cancelled")
+	})
+
+	it("restores review-scoped install consent and permission mode during crash wrap-up", async () => {
+		const { ctx } = await scriptedContext(defaultScript)
+		await runReviewPanel(
+			runOptions(ctx, await target(), { lenses: ["spec"], permissionMode: "default", allowInstall: true }),
+		)
+		const store = await ReviewPanelStateStore.load(outputDir)
+		await store.update((state) => {
+			state.reconciliation = {
+				status: "fallback",
+				reason: "Deterministic fallback checkpoint; semantic reconciliation is pending.",
+			}
+		})
+		await store.close()
+		let resumePermissionMode: unknown
+		let resumeUserApprovals: unknown
+		let resumePrompt = ""
+
+		await wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "resume-worktrees"),
+			execute: true,
+			spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+				resumePermissionMode = options.permissionMode
+				resumeUserApprovals = options.userApprovals
+				resumePrompt = prompt
+				return runAgent(parent, type, prompt, options)
+			},
+		})
+
+		expect(resumePermissionMode).toEqual({ mode: "default", source: "runtime", initiatedBy: "system" })
+		expect(resumeUserApprovals).toEqual([
+			expect.stringContaining("The user explicitly approved dependency installation for this review"),
+		])
+		expect(resumePrompt).toContain("dependency installation: allowed")
+		const persisted = JSON.parse(readFileSync(reviewPanelPaths(outputDir).statePath, "utf8"))
+		expect(persisted).toMatchObject({ permissionMode: "default", allowInstall: true })
+	})
+
+	it("resumes turn-limited lenses and follow-ups for submission-only wrap-up", async () => {
+		const wrapUpPrompt = "Submit verified findings now"
+		let startFollowUp = true
+		const sessions: AgentSession[] = []
+		const script: PanelScript = (call) => {
+			if (call.agent === "orchestrator") {
+				return nextOrchestratorStep(call, {
+					beforeFinal: () => {
+						if (!startFollowUp) return undefined
+						startFollowUp = false
+						return {
+							toolCalls: [
+								{
+									name: "start_follow_up",
+									arguments: {
+										prompt: "FOLLOW_UP_TEST 1\nConfirm the focused regression.",
+										revision: "head",
+									},
+								},
+							],
+						}
+					},
+				})
+			}
+			if (JSON.stringify(call.context.messages).includes(wrapUpPrompt)) {
+				if (toolJson(call.context, "submit_summary").length > 0) return { text: `${call.agent} wrap-up complete` }
+				if (toolJson(call.context, "submit_finding").length === 0) {
+					return {
+						toolCalls: [
+							{
+								name: "submit_finding",
+								arguments: panelFinding(`${call.agent}: verified before the turn limit and submitted during wrap-up.`),
+							},
+						],
+					}
+				}
+				return {
+					toolCalls: [
+						{
+							name: "submit_summary",
+							arguments: { body: `${call.agent} preserved its verified work.`, environment_gaps: [] },
+						},
+					],
+				}
+			}
+			return { toolCalls: [{ name: "read", arguments: { path: "value.ts" } }] }
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				agent: {
+					maxTurns: 20,
+					maxDuration: 30,
+					inactivityTimeout: 30_000,
+					onSessionCreated: (session) => sessions.push(session),
+				},
+				spawnAgent: ({ ctx: parent, type, prompt, options }) =>
+					runAgent(parent, type, prompt, {
+						...options,
+						maxTurns: options.description === "Review writer orchestrator" ? options.maxTurns : 1,
+					}),
+			}),
+		)
+
+		expect(result.state.candidates.map((candidate) => candidate.id)).toEqual(["spec-1", "follow-up-1-1"])
+		expect(result.findings).toHaveLength(2)
+		expect(result.state.lenses[0]?.status, result.state.lenses[0]?.error).toBe("submitted")
+		const followUp = (await readReviewOrchestrationState(outputDir))?.followUps[0]
+		expect(followUp?.status, followUp?.error).toBe("submitted")
+		const wrappedAgents = requests
+			.filter((request) => JSON.stringify(request.context.messages).includes(wrapUpPrompt))
+			.map((request) => request.agent)
+		expect(new Set(wrappedAgents)).toEqual(new Set(["spec", "follow-up-1"]))
+		expect(sessions).toHaveLength(3)
+		for (const session of sessions.slice(1)) {
+			expect(session.getActiveToolNames().sort()).toEqual(["submit_finding", "submit_summary"])
+		}
+	})
+
+	it("does not consume the local orchestrator time limit while waiting for lenses", async () => {
+		const script: PanelScript = (call) => {
+			const turn = defaultScript(call)
+			return call.agent === "spec" && call.turn === 1 ? { ...turn, delayMs: 2500 } : turn
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				agent: { maxDuration: 2, maxTurns: 20, inactivityTimeout: 30_000 },
+				spawnAgent: ({ ctx: parent, type, prompt, options }) =>
+					runAgent(parent, type, prompt, {
+						...options,
+						maxDuration: options.description === "Review writer orchestrator" ? 2 : 10,
+					}),
+			}),
+		)
+		expect(result.state.lenses[0]?.status).toBe("submitted")
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		expect(existsSync(reviewPanelPaths(outputDir).summaryPath)).toBe(true)
 	})
 })

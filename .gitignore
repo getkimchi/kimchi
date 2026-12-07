@@ -65,6 +65,8 @@ kimchi-session-*.html
 *.jsonl
 # Parser-test fixtures are source, not transcripts — keep them
 !benchmark/manual/fixtures/*.jsonl
+# The perf ratchet's audit log is source: its weekly PR commits it.
+!tools/perf/history.jsonl
 
 # Root-level test stubs only — src/__mocks__ is for vitest alias stubs and must be committed
 /__mocks__/

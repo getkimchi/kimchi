@@ -190,6 +190,11 @@ export interface AgentRecord {
 	joinMode?: JoinMode
 	/** Set when result was already consumed via get_subagent_result — suppresses completion notification. */
 	resultConsumed?: boolean
+	/**
+	 * The `currentAttemptId` that a user stop ended. A completion notice for that
+	 * attempt must not start a turn. A later attempt (resume) wakes the model again.
+	 */
+	userStoppedAttemptId?: number
 	/** Steering messages queued before the session was ready. */
 	pendingSteers?: string[]
 	/** Foreground Agent returned for queued input; completion still needs

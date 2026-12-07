@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import type { AssistantMessage, ImageContent, TextContent, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai"
 import {
 	buildSessionContext,
@@ -139,8 +140,15 @@ let latestMessages: ContextEvent["messages"] = []
 /** Timestamp of the last context event that updated latestMessages (ms since epoch). */
 let latestMessagesTimestamp = 0
 
+/** Invalidate an in-flight branch refresh whenever newer context is applied. */
+let latestMessagesRevision = 0
+let latestMessagesRefreshId = 0
+
 /** Map storing image descriptions keyed by data hash (for replacing images with descriptions). */
 const imageDescriptions = new Map<string, string>()
+
+/** Persist the images already accepted as descriptions/placeholders for this session. */
+const strippedImageHashes = new Set<string>()
 
 /**
  * Returns true if the most recent `context` event contained image blocks.
@@ -158,6 +166,7 @@ export function sessionHasImages(): boolean {
  */
 export function markImagesAsStripped(): void {
 	imagesStripped = true
+	for (const hash of getImageHashes(latestMessages)) strippedImageHashes.add(hash)
 }
 
 /**
@@ -169,11 +178,24 @@ export function storeImageDescription(dataHash: string, description: string): vo
 }
 
 /**
- * Computes a hash from image data for consistent lookup.
- * Uses base64 data directly as the key (sufficient for our purposes).
+ * Computes a stable hash from the full image payload for consistent lookup.
+ * Hashing all bytes keeps same-size images with identical headers distinct.
  */
 export function getImageDataHash(imageData: string): string {
-	return `img_${imageData.slice(0, 32)}_${imageData.length}`
+	return `img_${createHash("sha256").update(imageData).digest("hex")}`
+}
+
+const imageHashCache = new WeakMap<ImageContent, string>()
+
+/** Hash an image block, memoized per ImageContent object. Message arrays keep
+ *  stable block references between context events, so a multi-MB payload is
+ *  hashed once per session rather than on every LLM call. */
+export function getImageDataHashForImage(image: ImageContent): string {
+	const cached = imageHashCache.get(image)
+	if (cached) return cached
+	const hash = getImageDataHash(image.data)
+	imageHashCache.set(image, hash)
+	return hash
 }
 
 /**
@@ -192,12 +214,72 @@ export function getLatestMessagesTimestamp(): number {
 	return latestMessagesTimestamp
 }
 
+function applyLatestMessages(messages: ContextEvent["messages"], preserveStripped = false): void {
+	latestMessages = messages
+	latestMessagesTimestamp = Date.now()
+	latestMessagesRevision += 1
+	const currentlyHasImages = hasImages(messages)
+	if (!preserveStripped && imagesStripped && currentlyHasImages && hasUnstrippedImages(messages)) {
+		imagesStripped = false
+		imageDescriptions.clear()
+		strippedImageHashes.clear()
+	}
+	imagesDetected = currentlyHasImages
+	if (!currentlyHasImages) {
+		imagesStripped = false
+		imageDescriptions.clear()
+		strippedImageHashes.clear()
+	}
+}
+
+export type RefreshLatestMessagesResult =
+	| { status: "ok"; messages: ContextEvent["messages"]; generation: number; revision: number }
+	| { status: "superseded" }
+	| { status: "error"; error: unknown }
+
+/** Rebuild cached context on explicit demand without waiting for a model turn. */
+export async function refreshLatestMessagesFromSession(
+	ctx: ExtensionContext,
+	options: { preserveStripped?: boolean } = {},
+): Promise<RefreshLatestMessagesResult> {
+	const refreshId = ++latestMessagesRefreshId
+	const generation = sessionGeneration
+	const revision = latestMessagesRevision
+	try {
+		const branch = await Promise.resolve(ctx.sessionManager.getBranch())
+		const messages = buildSessionContext(branch).messages
+		if (
+			generation !== sessionGeneration ||
+			refreshId !== latestMessagesRefreshId ||
+			revision !== latestMessagesRevision
+		) {
+			await Promise.resolve()
+			if (generation === sessionGeneration && refreshId === latestMessagesRefreshId) {
+				return { status: "ok", messages: getLatestMessages(), generation, revision: latestMessagesRevision }
+			}
+			return { status: "superseded" }
+		}
+		applyLatestMessages(messages, options.preserveStripped)
+		return { status: "ok", messages, generation, revision: latestMessagesRevision }
+	} catch (error) {
+		console.warn("[model-guard] lazy session context refresh failed:", error)
+		return { status: "error", error }
+	}
+}
+
+/** Prevent stale async consumers from committing after a newer context or session. */
+export function refreshedSessionIsCurrent(refreshed: Extract<RefreshLatestMessagesResult, { status: "ok" }>): boolean {
+	return refreshed.generation === sessionGeneration && refreshed.revision === latestMessagesRevision
+}
+
 function resetSessionState(): void {
 	imagesDetected = false
 	imagesStripped = false
 	latestMessages = []
 	latestMessagesTimestamp = 0
+	latestMessagesRevision += 1
 	imageDescriptions.clear()
+	strippedImageHashes.clear()
 	sessionGeneration += 1
 	midTurnCompaction.inFlight = false
 	midTurnCompaction.awaitingValidation = false
@@ -315,19 +397,24 @@ export function hasImages(messages: ContextEvent["messages"]): boolean {
 	return false
 }
 
-function hasUndescribedImages(messages: ContextEvent["messages"]): boolean {
+function getImageHashes(messages: ContextEvent["messages"]): Set<string> {
+	const hashes = new Set<string>()
 	for (const msg of messages) {
 		if (!("content" in msg)) continue
 		const content = (msg as ContentMessage).content
 		if (typeof content === "string") continue
 		if (Array.isArray(content)) {
 			for (const block of content) {
-				if (block.type === "image") {
-					const hash = getImageDataHash((block as ImageContent).data)
-					if (!imageDescriptions.has(hash)) return true
-				}
+				if (block.type === "image") hashes.add(getImageDataHashForImage(block as ImageContent))
 			}
 		}
+	}
+	return hashes
+}
+
+function hasUnstrippedImages(messages: ContextEvent["messages"]): boolean {
+	for (const hash of getImageHashes(messages)) {
+		if (!strippedImageHashes.has(hash)) return true
 	}
 	return false
 }
@@ -349,7 +436,7 @@ export function stripImages(messages: ContextEvent["messages"]): ContextEvent["m
 		const stripped = content.map((block) => {
 			if (block.type !== "image") return block
 			const img = block as ImageContent
-			const hash = getImageDataHash(img.data)
+			const hash = getImageDataHashForImage(img)
 			const description = imageDescriptions.get(hash)
 			const text: string = description
 				? `[Image description: ${description}]`
@@ -430,30 +517,7 @@ export default function createModelGuardExtension(_pi: ExtensionAPI) {
 	// compaction does not replace AgentSession in the pinned upstream, so the
 	// ctx stays valid across it.
 	_pi.on("session_compact", async (_event, ctx: ExtensionContext) => {
-		// Refresh cached state so model-switch guards see post-compaction reality
-		// immediately, rather than waiting for the next context event (which only
-		// fires on the next LLM call). Without this, latestMessages still holds
-		// pre-compaction messages (inflated token count) and imagesDetected stays
-		// true even though the compaction summary is text-only.
-		try {
-			const branch = await Promise.resolve(ctx.sessionManager.getBranch())
-			const postCompactMessages = buildSessionContext(branch).messages
-			latestMessages = postCompactMessages
-			latestMessagesTimestamp = Date.now()
-			// Reset strip state only when no images survived compaction — Pi keeps a
-			// recent tail after the summary and images in it remain in the active
-			// context, so an unconditional reset would undo /strip-images for
-			// images that are still present.
-			imagesDetected = hasImages(postCompactMessages)
-			if (!imagesDetected) {
-				imagesStripped = false
-				imageDescriptions.clear()
-			}
-		} catch (err) {
-			// If we can't refresh (e.g. sessionManager not fully available),
-			// the next context event will correct the state.
-			console.warn("[model-guard] session_compact state refresh failed:", err)
-		}
+		await refreshLatestMessagesFromSession(ctx, { preserveStripped: true })
 	})
 
 	_pi.on("context", async (event, ctx: ExtensionContext) => {
@@ -462,18 +526,8 @@ export default function createModelGuardExtension(_pi: ExtensionAPI) {
 
 		const messages = event.messages
 
-		// Store reference to latest messages for /strip-images command
-		latestMessages = messages
-		latestMessagesTimestamp = Date.now()
-		// Always scan for images in the current context.
-		// If new images appear after a previous strip, reset the stripped flag
-		// so the guards re-engage for the fresh images.
-		const currentlyHasImages = hasImages(messages)
-		if (imagesStripped && currentlyHasImages && hasUndescribedImages(messages)) {
-			imagesStripped = false
-			imageDescriptions.clear()
-		}
-		imagesDetected = currentlyHasImages
+		// Store the raw messages so image descriptions remain available for stripping.
+		applyLatestMessages(messages)
 
 		let modified = false
 		let result = messages

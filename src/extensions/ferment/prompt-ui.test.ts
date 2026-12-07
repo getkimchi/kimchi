@@ -216,7 +216,7 @@ function renderLines(
 	_prompt: string,
 	width: number,
 	questionOverrides: Parameters<typeof singleQuestion>[0] = {},
-): string[] {
+): readonly string[] {
 	const tui = makeMockTui()
 	const theme = noopTheme()
 	const comp = createPromptFormComponent(

@@ -73,6 +73,7 @@ vi.mock(import("../../config/settings.js"), async (importOriginal) => {
 	}
 })
 
+import { entryRenderOptions } from "../__mocks__/keybinding-hints.js"
 import autoModelExtension, {
 	_resetAutoModelNoticeCache,
 	createAutoModelRoutingExtension,
@@ -558,7 +559,7 @@ describe("auto-model extension", () => {
 		const theme = { fg: (_name: string, value: string) => value } as never
 		const rendered = renderer(
 			routedEntry("auto-beta", "kimi-k3") as Parameters<typeof renderer>[0],
-			{ expanded: false },
+			entryRenderOptions(false),
 			theme,
 		)
 		expect(rendered?.render(120).join("\n").trimEnd()).toBe("auto-beta picked kimi-k3.")

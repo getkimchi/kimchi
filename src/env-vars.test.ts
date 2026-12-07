@@ -125,6 +125,38 @@ function stripComments(source: string): string {
 	return ts.createPrinter({ removeComments: true }).printFile(sourceFile)
 }
 
+/**
+ * Files with no enforced-prefix substring cannot contain a forward-scan match
+ * because every matcher path requires a full identifier starting with KIMCHI_,
+ * PI_, or CASTAI_ (the ENFORCED_PREFIX is case-sensitive and uppercase-only).
+ * The stale check also word-matches registry names without an enforced prefix
+ * (e.g. OLLAMA_HOST), so files mentioning any of those are retained too.
+ */
+const PREFIX_REFERENCE = /\b(?:KIMCHI|PI|CASTAI)_/
+const NON_PREFIXED_NAMES = [...ENV_VARS.map((v) => v.name), ...IGNORED_ENV_VARS, ...TEST_SUITE_ENV_VARS].filter(
+	(name) => !ENFORCED_PREFIX.test(name),
+)
+
+function mayReferenceEnvVar(source: string): boolean {
+	return PREFIX_REFERENCE.test(source) || NON_PREFIXED_NAMES.some((name) => new RegExp(`\\b${name}\\b`).test(source))
+}
+
+let _corpus: Map<string, string> | undefined
+
+/** Returns rel-path to comment-stripped source, only for files that can reference an enforced var. Memoized. */
+function strippedCorpus(): Map<string, string> {
+	if (_corpus) return _corpus
+	_corpus = new Map()
+	for (const [file, source] of readAllSources()) {
+		if (mayReferenceEnvVar(source)) _corpus.set(file, stripComments(source))
+	}
+	return _corpus
+}
+
+/**
+ * Accepts already-stripped source so callers can share one stripped corpus.
+ * The destructuring unit test passes a comment-free fake source directly.
+ */
 function collectReferencedEnvVars(sources: Map<string, string>): Map<string, string[]> {
 	const referenced = new Map<string, string[]>()
 	const addName = (name: string, file: string) => {
@@ -133,11 +165,7 @@ function collectReferencedEnvVars(sources: Map<string, string>): Map<string, str
 		if (!files.includes(file)) files.push(file)
 		referenced.set(name, files)
 	}
-	for (const [file, source] of sources) {
-		// Strip comments (as the stale check does) so prose like
-		// "// set process.env.KIMCHI_FOO to..." cannot trigger a spurious
-		// "unregistered" failure.
-		const code = stripComments(source)
+	for (const [file, code] of sources) {
 		const matches = [...code.matchAll(REFERENCE_RE)]
 		if (!LITERAL_EXEMPT_FILES.has(file)) matches.push(...code.matchAll(LITERAL_RE))
 		for (const match of matches) {
@@ -145,8 +173,8 @@ function collectReferencedEnvVars(sources: Map<string, string>): Map<string, str
 				addName(match[1], file)
 				continue
 			}
-			// Destructuring alternative (capture group 2): the whole braced list —
-			// capture each key individually. Handles renames (`A: alias`) and
+			// Destructuring alternative (capture group 2): the whole braced list.
+			// Capture each key individually. Handles renames (`A: alias`) and
 			// defaults (`A = "x"`); rest elements (`...env`) are skipped by the
 			// identifier check.
 			for (const part of (match[2] ?? "").split(",")) {
@@ -174,6 +202,14 @@ describe("comment stripping", () => {
 	})
 })
 
+describe("corpus pre-filter", () => {
+	it("retains sources that only reference a non-prefixed registry name", () => {
+		expect(NON_PREFIXED_NAMES).toContain("OLLAMA_HOST")
+		expect(mayReferenceEnvVar("const host = process.env.OLLAMA_HOST")).toBe(true)
+		expect(mayReferenceEnvVar("const host = process.env.UNRELATED_HOST")).toBe(false)
+	})
+})
+
 describe("env var registry", () => {
 	// Full-repository parsing and I/O varies on shared CI runners. Keep a
 	// generous but bounded timeout for that cold path rather than narrowing coverage.
@@ -181,7 +217,7 @@ describe("env var registry", () => {
 		const registered = allRegisteredNames()
 		const missing: string[] = []
 		const typos: string[] = []
-		for (const [name, files] of collectReferencedEnvVars(readAllSources())) {
+		for (const [name, files] of collectReferencedEnvVars(strippedCorpus())) {
 			if (!SCREAMING.test(name)) {
 				// Prefixed but not SCREAMING (e.g. KIMCHI_TEST_HARNESSs) — almost
 				// certainly a typo of a registered name; flag it explicitly.
@@ -223,12 +259,10 @@ describe("env var registry", () => {
 		// must be dropped from the registry. Comments never count — a var
 		// kept alive solely by prose is dead code. Matches word boundaries,
 		// so KIMCHI_PROXY cannot false-match KIMCHI_PROXY_HELPER.
-		// This case parses the full repository corpus twice; allow for parallel CI load.
-		const sources = readAllSources()
-		const nonTestCode = [...sources.entries()]
-			.filter(([file]) => !file.endsWith(".test.ts"))
-			.map(([, source]) => stripComments(source))
-		const allCode = [...sources.values()].map(stripComments)
+		// Uses the shared stripped corpus: no second strip, no second read.
+		const corpus = strippedCorpus()
+		const nonTestCode = [...corpus.entries()].filter(([file]) => !file.endsWith(".test.ts")).map(([, code]) => code)
+		const allCode = [...corpus.values()]
 
 		const isUsedIn = (codeCorpus: string[]) => (name: string) => {
 			const wordBoundary = new RegExp(`\\b${name}\\b`)

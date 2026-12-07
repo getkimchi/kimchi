@@ -9,11 +9,12 @@
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { resolve } from "node:path"
+import { applyAgentDirEnv } from "./agent-dir.js"
 import { pickPackageDirForBinary, resolveValidatedAuxiliaryFilesDir } from "./auxiliary-files/resolver.js"
 import { installProxyAgent } from "./http/proxy.js"
 import { installPasteInterceptor } from "./paste-interceptor.js"
 import { isProxyMode, runProxy } from "./ssh-proxy.js"
-import { isPackagedBinaryExecPath } from "./update/paths.js"
+import { isPackagedBinaryExecPath } from "./update/packaged-binary.js"
 
 // Must happen before installPasteInterceptor / installProxyAgent touch stdin/stdout.
 // SSH ProxyCommand wires stdin/stdout as a raw binary pipe — any bytes written
@@ -51,8 +52,7 @@ if (existsSync(oauthTemplateDir)) {
 }
 
 const inheritedPiAgentDir = process.env.PI_CODING_AGENT_DIR
-const agentDir = resolve(homedir(), ".config", "kimchi", "harness")
-process.env.KIMCHI_CODING_AGENT_DIR = agentDir
+const agentDir = applyAgentDirEnv()
 if (inheritedPiAgentDir && !process.env.KIMCHI_ORIGINAL_PI_CODING_AGENT_DIR) {
 	process.env.KIMCHI_ORIGINAL_PI_CODING_AGENT_DIR = inheritedPiAgentDir
 }

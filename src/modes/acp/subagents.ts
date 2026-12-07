@@ -228,43 +228,58 @@ export function subagentPromptMessages(
 	return directedSubagentPromptMessages(parentSessionId, event, `ksp.${randomUUID()}`, `ksc.${randomUUID()}`, prompt)
 }
 
+/** Queue deliveries have no outgoing parent view or corresponding message id. */
+export function subagentQueuePromptMessages(
+	parentSessionId: string,
+	event: Pick<SubagentSessionCreatedPayload, "sessionId" | "prompt">,
+): SessionNotification[] {
+	return directedSubagentPromptMessages(
+		parentSessionId,
+		event,
+		`ksp.${randomUUID()}`,
+		`ksc.${randomUUID()}`,
+		event.prompt,
+		false,
+	)
+}
+
 function directedSubagentPromptMessages(
 	parentSessionId: string,
 	event: Pick<SubagentSessionCreatedPayload, "sessionId" | "prompt">,
 	parentMessageId: string,
 	childMessageId: string,
 	prompt = event.prompt,
+	includeParentMessage = true,
 ): SessionNotification[] {
-	return [
-		{
-			sessionId: parentSessionId,
-			update: {
-				sessionUpdate: "session_message",
-				messageId: parentMessageId,
-				senderSessionId: parentSessionId,
-				recipientSessionId: event.sessionId,
-				recipientMessageId: childMessageId,
-				content: [{ type: "text", text: prompt }],
-			},
+	const parentMessage: SessionNotification = {
+		sessionId: parentSessionId,
+		update: {
+			sessionUpdate: "session_message",
+			messageId: parentMessageId,
+			senderSessionId: parentSessionId,
+			recipientSessionId: event.sessionId,
+			recipientMessageId: childMessageId,
+			content: [{ type: "text", text: prompt }],
 		},
-		{
-			sessionId: event.sessionId,
-			update: {
-				sessionUpdate: "session_message",
-				messageId: childMessageId,
-				senderSessionId: parentSessionId,
-				senderMessageId: parentMessageId,
-				recipientSessionId: event.sessionId,
-				content: [],
-			},
+	}
+	const childMessage: SessionNotification = {
+		sessionId: event.sessionId,
+		update: {
+			sessionUpdate: "session_message",
+			messageId: childMessageId,
+			senderSessionId: parentSessionId,
+			...(includeParentMessage ? { senderMessageId: parentMessageId } : {}),
+			recipientSessionId: event.sessionId,
+			content: [],
 		},
-		{
-			sessionId: event.sessionId,
-			update: {
-				sessionUpdate: "session_message_chunk",
-				messageId: childMessageId,
-				content: { type: "text", text: prompt },
-			},
+	}
+	const childChunk: SessionNotification = {
+		sessionId: event.sessionId,
+		update: {
+			sessionUpdate: "session_message_chunk",
+			messageId: childMessageId,
+			content: { type: "text", text: prompt },
 		},
-	]
+	}
+	return includeParentMessage ? [parentMessage, childMessage, childChunk] : [childMessage, childChunk]
 }

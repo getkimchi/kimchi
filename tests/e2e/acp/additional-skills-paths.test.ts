@@ -16,11 +16,17 @@ import { commandNames, newSession, waitFor } from "./support/scenarios.js"
 const WAIT_MS = 20_000
 const PRIVATE_SKILL = "e2e-private-skill"
 
+function writeSkill(root: string, name: string): void {
+	const dir = join(root, name)
+	mkdirSync(dir, { recursive: true })
+	writeFileSync(join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: Test skill ${name}\n---\nBody.\n`)
+}
+
 describe("ACP integration — raw --additional-skill-paths argv", () => {
 	let fixture: AcpFixture
 
 	afterEach(async () => {
-		await fixture.stop()
+		await fixture?.stop()
 	})
 
 	it(
@@ -29,13 +35,7 @@ describe("ACP integration — raw --additional-skill-paths argv", () => {
 			// Private root OUTSIDE the session workDir and homeDir: only the
 			// raw CLI flag can carry it into the agent process.
 			const privateSkills = mkdtempSync(join(tmpdir(), "kimchi-acp-private-skills-"))
-			const skillDir = join(privateSkills, PRIVATE_SKILL)
-			mkdirSync(skillDir, { recursive: true })
-			writeFileSync(
-				join(skillDir, "SKILL.md"),
-				`---\nname: ${PRIVATE_SKILL}\ndescription: E2E private additional-path skill\n---\nBody.\n`,
-				"utf-8",
-			)
+			writeSkill(privateSkills, PRIVATE_SKILL)
 
 			try {
 				// Startup itself is the first assertion: if the raw Kimchi-local
@@ -54,6 +54,37 @@ describe("ACP integration — raw --additional-skill-paths argv", () => {
 				expect(names, `private skill missing; palette: ${names.join(",")}`).toContain(`skill:${PRIVATE_SKILL}`)
 			} finally {
 				rmSync(privateSkills, { recursive: true, force: true })
+			}
+		},
+		STARTUP_TIMEOUT_MS + WAIT_MS,
+	)
+
+	it(
+		"loads both explicit skill roots from their own working directories with --no-skills",
+		async () => {
+			const launchDir = mkdtempSync(join(tmpdir(), "kimchi-acp-launch-"))
+			try {
+				writeSkill(join(launchDir, "explicit"), "launch-skill")
+				fixture = await startAcpFixture({
+					artifactName: "combined-skill-paths",
+					responses: [],
+					processCwd: launchDir,
+					extraArgs: ["--skill", "explicit", "--additional-skill-paths", "extra", "--no-skills"],
+					seedHome(homeDir, workDir) {
+						writeSkill(join(workDir, "extra"), "session-skill")
+						writeSkill(join(homeDir, ".config", "kimchi", "harness", "skills"), "default-skill")
+					},
+				})
+
+				const sessionId = await newSession(fixture, fixture.workDir)
+				const names = await waitFor(
+					() => commandNames(fixture, sessionId),
+					(cmds) => cmds.includes("skill:session-skill"),
+				)
+				expect(names).toContain("skill:launch-skill")
+				expect(names).not.toContain("skill:default-skill")
+			} finally {
+				rmSync(launchDir, { recursive: true, force: true })
 			}
 		},
 		STARTUP_TIMEOUT_MS + WAIT_MS,

@@ -293,6 +293,17 @@ function parseJsonLines(stdout: string): { type?: string }[] {
 		.map((line) => JSON.parse(line) as { type?: string })
 }
 
+function expectSessionAndStartupEntries(result: RunResult): void {
+	const events = parseJsonLines(result.stdout)
+	expect(events[0]?.type, result.failure).toBe("session")
+	// Pi 1.6 preserves extension session-start entries in JSON mode; they are
+	// not agent turns and must not mask the no-prompt failure asserted below.
+	expect(
+		events.slice(1).map((event) => event.type),
+		result.failure,
+	).toEqual(Array.from({ length: events.length - 1 }, () => "entry_appended"))
+}
+
 const TIMEOUT = { timeout: 45_000 }
 const PRINT_MODES = [
 	["text", []],
@@ -685,13 +696,11 @@ describe("non-interactive run outcome guard (compiled binary)", () => {
 		expectTextOutcomeEquivalence(result)
 	})
 
-	it("JSON print with no prompt exits 2 and emits only the header", TIMEOUT, async () => {
+	it("JSON print with no prompt exits 2 and emits the header and startup entries", TIMEOUT, async () => {
 		const { result } = await runKimchi({ args: ["--print", "--mode", "json", ...MODEL_ARGS] })
 		expect(result.timedOut, result.failure).toBe(false)
 		expect(result.code, result.failure).toBe(KIMCHI_NO_PROMPT_EXIT_CODE)
-		const lines = result.stdout.split("\n").filter((line) => line.trim().length > 0)
-		expect(lines, result.failure).toHaveLength(1)
-		expect(JSON.parse(lines[0] ?? "").type, result.failure).toBe("session")
+		expectSessionAndStartupEntries(result)
 		expect(result.stderr, result.failure).toContain(NO_PROMPT_MARKER)
 		expect(result.stderr, result.failure).toContain(
 			"Give each such flag its own value, or put the prompt before the flags.",
@@ -708,13 +717,11 @@ describe("non-interactive run outcome guard (compiled binary)", () => {
 		expectTextOutcomeEquivalence(result)
 	})
 
-	it("empty positional prompt exits 2 in JSON mode and emits only the header", TIMEOUT, async () => {
+	it("empty positional prompt exits 2 in JSON mode and emits the header and startup entries", TIMEOUT, async () => {
 		const { result } = await runKimchi({ args: ["--print", "--mode", "json", ...MODEL_ARGS, ""] })
 		expect(result.timedOut, result.failure).toBe(false)
 		expect(result.code, result.failure).toBe(KIMCHI_NO_PROMPT_EXIT_CODE)
-		const lines = result.stdout.split("\n").filter((line) => line.trim().length > 0)
-		expect(lines, result.failure).toHaveLength(1)
-		expect(JSON.parse(lines[0] ?? "").type, result.failure).toBe("session")
+		expectSessionAndStartupEntries(result)
 		expect(result.stderr, result.failure).toContain(NO_PROMPT_MARKER)
 		expect(result.stderr, result.failure).toContain("An empty prompt or an empty @file does not count as a prompt.")
 	})
@@ -732,16 +739,14 @@ describe("non-interactive run outcome guard (compiled binary)", () => {
 		expectTextOutcomeEquivalence(result)
 	})
 
-	it("empty at-file prompt exits 2 in JSON mode and emits only the header", TIMEOUT, async () => {
+	it("empty at-file prompt exits 2 in JSON mode and emits the header and startup entries", TIMEOUT, async () => {
 		const { result } = await runKimchi({
 			args: ["--print", "--mode", "json", ...MODEL_ARGS, "@empty.md"],
 			prepare: (workDir) => writeFileSync(join(workDir, "empty.md"), ""),
 		})
 		expect(result.timedOut, result.failure).toBe(false)
 		expect(result.code, result.failure).toBe(KIMCHI_NO_PROMPT_EXIT_CODE)
-		const lines = result.stdout.split("\n").filter((line) => line.trim().length > 0)
-		expect(lines, result.failure).toHaveLength(1)
-		expect(JSON.parse(lines[0] ?? "").type, result.failure).toBe("session")
+		expectSessionAndStartupEntries(result)
 		expect(result.stderr, result.failure).toContain(NO_PROMPT_MARKER)
 		expect(result.stderr, result.failure).toContain("An empty prompt or an empty @file does not count as a prompt.")
 	})

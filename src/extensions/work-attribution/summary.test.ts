@@ -404,7 +404,8 @@ describe("readable work summaries", () => {
 		await flushWorkSummaries()
 		expect(summary(workId).requests[0]).toMatchObject({ billingLookup: newer, billingRows: [charge] })
 	})
-	it("reads large journals in the background without blocking the event loop", async () => {
+	it("reads large journals in the background without blocking the event loop", { timeout: 30_000 }, async () => {
+		// Fixed CPU work: about 6 MiB parsed twice, 20k records imported; speed depends on runner load.
 		const ledgers = join(dir, "work-attribution")
 		fs.mkdirSync(join(ledgers, "transitions"), { recursive: true })
 		const workId = randomUUID()

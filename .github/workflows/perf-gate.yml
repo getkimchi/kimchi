@@ -16,6 +16,9 @@ on:
       - 'test-cases/**'
       - 'src/**/*.test.ts'
       - 'tests/**'
+  schedule:
+    # Nightly run on master; feeds the weekly budget ratchet.
+    - cron: '43 2 * * *'
   workflow_dispatch:
     inputs:
       calibrate:
@@ -27,18 +30,20 @@ permissions:
   contents: read
 
 concurrency:
-  # github.ref (not head_ref) so workflow_dispatch runs on master keep a stable
-  # group too; same-ref PR pushes cancel superseded runs.
-  group: perf-gate-${{ github.ref }}
-  cancel-in-progress: true
+  # Nightly runs keep their own stable group; PR pushes cancel superseded runs.
+  group: perf-gate-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
   perf-gate:
-    # Linux arm64: the pool is one SoC (Neoverse-N2), the VM exposes the
-    # hardware counters (after the sysctl below), and it measures the
-    # linux-arm64 binary kimchi ships. Budgets in tools/perf/budgets.json
-    # are calibrated per runner class and record their class in _meta;
-    # recalibrate via the calibrate dispatch when this label moves.
+    # Linux arm64: the pool serves two SoCs (Neoverse-N2 and Neoverse-V3),
+    # the VM exposes the hardware counters (after the sysctl below), and it
+    # measures the linux-arm64 binary kimchi ships. Every gated work metric
+    # agrees within ~1% across the two, so one budget set covers both; the
+    # resume scenario cuts its phases at READY for the same reason (see
+    # tools/perf/README.md). Budgets in tools/perf/budgets.json record their
+    # calibration context in _meta; recalibrate via the calibrate dispatch
+    # when this label moves.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
@@ -87,6 +92,12 @@ jobs:
         env:
           KIMCHI_PERF_REQUIRE_EXACT: "1"
 
+      - name: Ratchet checks
+        # A broken ratchet test must not cost a nightly measurement. The
+        # weekly ratchet job runs these checks before it reads the nights.
+        if: github.event_name != 'schedule'
+        run: python3 tools/perf/ratchet_checks.py
+
       - name: Gate classifier selfcheck
         # Contract-tests gate.py's fail-closed decision logic on synthetic
         # records — the gate has no other unit tests, so a classifier
@@ -102,6 +113,8 @@ jobs:
           if [ "$CALIBRATE" = "true" ]; then
             pnpm run perf:budgets --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION"
           else
+            # No --reps: the ratchet requires exactly gate.py's NIGHTLY_REPS
+            # reps per scenario on a nightly run.
             pnpm run perf:gate --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION"
           fi
 

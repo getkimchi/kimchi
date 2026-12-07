@@ -24,7 +24,7 @@ describe("parseSideChatCommand", () => {
 
 	it("leaves other lines as prompt text", () => {
 		expect(parseSideChatCommand("why the /wrap?")).toBeUndefined()
-		expect(parseSideChatCommand("/btw new")).toBeUndefined()
+		expect(parseSideChatCommand("/btw history")).toBeUndefined()
 	})
 })
 

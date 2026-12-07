@@ -131,7 +131,12 @@ All in `src/extensions/memory/config.ts`.
 | `DIGEST_SCORE_THRESHOLD` | 0.2 | a needle retrieved at 0.197 was dropped by the earlier 0.3 bar, while unrelated-query top scores measured 0.142–0.231 — 0.2 is the tightest cut that admits the confirmed miss. Re-measure with `pnpm run memory:measure` when retuning |
 | `DIGEST_MAX_FACTS` / `DIGEST_MAX_TOKENS` | 5 / 2,000 | digest cost bound |
 | `MEMORY_CAPTURE_WINDOW_CHARS` | 8,000 | extraction window budget — 2,000 measured too tight for reasoning-lane windows (1–2k aborted slices extracted zero); 8k carries full arcs |
-| `MEMORY_DRAIN_CONCURRENCY` / `MEMORY_SUPERSEDE_BATCH_FACTS` | 6 / 40 | drain-wide extraction parallelism; facts per batched supersede judge call (one chronological view per store across the drain) |
+| `MEMORY_DRAIN_CONCURRENCY` / `MEMORY_SUPERSEDE_BATCH_FACTS` | 2 / 40 | drain-wide extraction parallelism (`KIMCHI_MEMORY_DRAIN_CONCURRENCY`; 1 is the strictest); facts per batched supersede judge call (one chronological view per store across the drain) |
+| `MEMORY_MAX_INFLIGHT` | 2 (`KIMCHI_MEMORY_MAX_INFLIGHT`) | cap on model requests in flight per drain worker process (extraction, triage, valuation). Session-process gates (recall/triage in the main session) are NOT bounded by this limiter |
+| `MEMORY_RATE_LIMIT_JITTER_MS` | 10,000 | random extra delay added on top of a 429 `Retry-After` floor (uniform in [0, min(Retry-After, this))), so clients given the same header do not wake together |
+| `MEMORY_DRAIN_COOLDOWN_CAP_MS` | 120,000 | total cooldown a drain may apply after 429s (each 429 pauses new model requests for its delay). Clipped per drain so the 480s inactivity watchdog is never stalled by waiting alone |
+| `MEMORY_RETRY_ROUND_DELAY_MS` | 10,000 (`KIMCHI_MEMORY_RETRY_ROUND_DELAY_MS`; 0 disables) | uniform random wait before the window retry round |
+| `MEMORY_DRAIN_START_JITTER_MS` | 5,000 (`KIMCHI_MEMORY_DRAIN_START_JITTER_MS`; 0 disables) | uniform random wait before a drain acquires the capture lock, so session ends do not start drains in lockstep |
 | `SUPERSEDE_SEARCH_TOPK` | 8 | candidate search width per new fact for the supersede judge |
 | `MEMORY_CAPTURE_INCREMENTAL_MESSAGES` / `MEMORY_CAPTURE_JOB_MAX_MESSAGES` | 30 / 30 | mid-session increments spawn past the wiring-owned mark; every job — increments and shutdown tails alike — is bounded at 30 messages (10 measured under-threshold: mid-deliberation slices with no completed arc extract zero) |
 | `MEMORY_CAPTURE_ASSISTANT_MAX_CHARS` | 1,000 | an answer's key statement sits at its start — truncate, don't exclude |

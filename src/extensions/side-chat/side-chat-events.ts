@@ -17,7 +17,7 @@ export const SIDE_CHAT_EVENTS = {
 	WRAPPED: "side-chat:wrapped",
 } as const
 
-/** A side chat opened (`/btw` open / `/btw new`). */
+/** A side chat opened with `/btw`. */
 export interface SideChatStartedPayload {
 	/** The side chat was opened with a quoted transcript selection. */
 	quotedSelection: boolean

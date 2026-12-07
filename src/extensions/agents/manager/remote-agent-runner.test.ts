@@ -1063,6 +1063,8 @@ describe("runRemoteAgent", () => {
 			expect(result.recoveryNote).toContain("Recovery failed")
 			// The placeholder responseText still documents the unknown result.
 			expect(result.responseText).toContain("could not be recovered")
+			// Unknown outcomes retain their recovery source by default.
+			expect(deleteSession).not.toHaveBeenCalled()
 		})
 
 		it("throws 'result unknown' and does not delete when the session is unreachable", async () => {
@@ -1759,6 +1761,26 @@ describe("attachRemoteAgent", () => {
 		expect(mockInitialize).not.toHaveBeenCalled()
 		expect(mockPrompt).not.toHaveBeenCalled()
 		expect(deleteSession).toHaveBeenCalledOnce()
+	})
+
+	it("keeps the session by default when replay cannot recover the result", async () => {
+		vi.mocked(getSession).mockResolvedValue({
+			name: "s",
+			agentMode: "ACP",
+			yolo: true,
+			alive: true,
+			agentRunning: false,
+			clientConnected: false,
+			connectedThroughBridge: false,
+			finishedAt: new Date().toISOString(),
+		})
+		mockLoadReplay = []
+
+		const result = await attachRemoteAgent(makeAttachOptions())
+
+		expect(result.stopReason).toBe("recovery_failed")
+		expect(result.responseText).toContain("could not be recovered")
+		expect(deleteSession).not.toHaveBeenCalled()
 	})
 
 	it("throws when the session was reaped server-side (404) — result unknown", async () => {

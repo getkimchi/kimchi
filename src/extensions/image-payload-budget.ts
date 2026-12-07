@@ -4,12 +4,27 @@
  * Runs on the provider payload so it covers compaction side calls and both
  * interactive and ACP sessions without changing saved history.
  */
-import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent"
+import { createHash } from "node:crypto"
+import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "@earendil-works/pi-coding-agent"
+import { isStaleCtxError } from "./stale-ctx.js"
 import { base64OfImageBlock } from "./undecodable-image-sanitizer.js"
 
 /** One MiB below the direct Kimchi gateway's 25 MiB nginx request limit. */
 export const DEFAULT_MAX_PROVIDER_PAYLOAD_BYTES = 24 * 1024 * 1024
+export const DEFAULT_TARGET_PROVIDER_PAYLOAD_BYTES = 16 * 1024 * 1024
 export const IMAGE_PAYLOAD_REMOVED_NOTE = "[image omitted: retained image history exceeded the request size limit]"
+
+export type ImagePayloadBudgetState = {
+	evictedImageKeys: Set<string>
+	historyImageKeys?: readonly string[]
+	lastEvictedImageKeys?: Set<string>
+}
+
+const imagePayloadBudgetStates = new WeakMap<object, ImagePayloadBudgetState>()
+
+function hasPrefix(values: readonly string[], prefix: readonly string[]): boolean {
+	return prefix.every((value, index) => values[index] === value)
+}
 
 type ImageReplacementKind = "input_text" | "google-text" | "text"
 
@@ -18,21 +33,23 @@ type ImageLocation = {
 	key: string | number
 	block: Record<string, unknown>
 	replacementKind: ImageReplacementKind
+	base64: string
 	functionResponse?: Record<string, unknown>
 }
 
-function imageReplacementKind(block: Record<string, unknown>): ImageReplacementKind | null {
+function inspectImageBlock(block: Record<string, unknown>): Pick<ImageLocation, "replacementKind" | "base64"> | null {
 	if (block.type === "input_image" && typeof block.image_url === "string" && block.image_url.startsWith("data:")) {
-		return "input_text"
+		return { replacementKind: "input_text", base64: block.image_url.slice(block.image_url.indexOf(",") + 1) }
 	}
 	if (block.inlineData && typeof block.inlineData === "object") {
 		const data = (block.inlineData as Record<string, unknown>).data
-		if (typeof data === "string") return "google-text"
+		if (typeof data === "string") return { replacementKind: "google-text", base64: data }
 	}
 	if (block.type === "image_url" && typeof block.imageUrl === "string" && block.imageUrl.startsWith("data:")) {
-		return "text"
+		return { replacementKind: "text", base64: block.imageUrl.slice(block.imageUrl.indexOf(",") + 1) }
 	}
-	return base64OfImageBlock(block) !== null ? "text" : null
+	const base64 = base64OfImageBlock(block)
+	return base64 === null ? null : { replacementKind: "text", base64 }
 }
 
 function collectImageLocations(
@@ -54,9 +71,9 @@ function collectImageLocations(
 		block.functionResponse && typeof block.functionResponse === "object"
 			? (block.functionResponse as Record<string, unknown>)
 			: functionResponse
-	const replacementKind = imageReplacementKind(block)
-	if (replacementKind) {
-		out.push({ parent, key, block, replacementKind, functionResponse: containingFunctionResponse })
+	const image = inspectImageBlock(block)
+	if (image) {
+		out.push({ parent, key, block, ...image, functionResponse: containingFunctionResponse })
 		return
 	}
 	for (const [childKey, child] of Object.entries(block)) {
@@ -64,9 +81,23 @@ function collectImageLocations(
 	}
 }
 
+function removedNoteFor(image: ImageLocation): string {
+	const sourcePath =
+		typeof image.block.sourcePath === "string"
+			? image.block.sourcePath
+			: typeof image.block.source_path === "string"
+				? image.block.source_path
+				: undefined
+	const normalized = sourcePath?.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}[\]]/gu, " ").trim()
+	if (!normalized) return IMAGE_PAYLOAD_REMOVED_NOTE
+	const displayPath = normalized.length > 512 ? `${normalized.slice(0, 509)}...` : normalized
+	return `${IMAGE_PAYLOAD_REMOVED_NOTE.slice(0, -1)}; re-read source: ${displayPath}]`
+}
+
 function replacementFor(image: ImageLocation): Record<string, string> {
-	if (image.replacementKind === "google-text") return { text: IMAGE_PAYLOAD_REMOVED_NOTE }
-	return { type: image.replacementKind, text: IMAGE_PAYLOAD_REMOVED_NOTE }
+	const note = removedNoteFor(image)
+	if (image.replacementKind === "google-text") return { text: note }
+	return { type: image.replacementKind, text: note }
 }
 
 function replace(location: ImageLocation, replacement: Record<string, string>): void {
@@ -74,9 +105,11 @@ function replace(location: ImageLocation, replacement: Record<string, string>): 
 	else location.parent[String(location.key)] = replacement
 }
 
-function omitFunctionResponseImage(image: ImageLocation): void {
+function omitFunctionResponseImage(image: ImageLocation): boolean {
 	const functionResponse = image.functionResponse
-	if (!functionResponse || !Array.isArray(image.parent)) return
+	if (!functionResponse || !Array.isArray(image.parent)) return false
+	const index = image.parent.indexOf(image.block)
+	if (index === -1) return false
 	// Gemini FunctionResponsePart has no text variant. Preserve the omission in
 	// the surrounding tool result and remove the now-unrepresentable media part.
 	const response =
@@ -85,25 +118,46 @@ function omitFunctionResponseImage(image: ImageLocation): void {
 			: {}
 	const key = typeof response.error === "string" ? "error" : "output"
 	const previousText = typeof response[key] === "string" ? response[key] : ""
-	response[key] = previousText ? `${previousText}\n${IMAGE_PAYLOAD_REMOVED_NOTE}` : IMAGE_PAYLOAD_REMOVED_NOTE
+	const note = removedNoteFor(image)
+	response[key] = previousText ? `${previousText}\n${note}` : note
 	functionResponse.response = response
-	const index = image.parent.indexOf(image.block)
-	if (index !== -1) image.parent.splice(index, 1)
+	image.parent.splice(index, 1)
+	return true
 }
 
-/** Returns the number of oldest-first image blocks replaced to fit maxBytes. */
-export function trimImagePayloadToBudget(payload: unknown, maxBytes = DEFAULT_MAX_PROVIDER_PAYLOAD_BYTES): number {
+/** Returns the number of image blocks omitted from this provider payload. */
+export function trimImagePayloadToBudget(
+	payload: unknown,
+	maxBytes = DEFAULT_MAX_PROVIDER_PAYLOAD_BYTES,
+	targetBytes = Math.min(DEFAULT_TARGET_PROVIDER_PAYLOAD_BYTES, maxBytes),
+	state: ImagePayloadBudgetState = { evictedImageKeys: new Set() },
+): number {
+	const newEvictions = new Set<string>()
+	state.lastEvictedImageKeys = newEvictions
 	if (!payload || typeof payload !== "object") return 0
-	const images: ImageLocation[] = []
-	collectImageLocations(payload, [], 0, images)
-	if (images.length === 0) return 0
+	const locations: ImageLocation[] = []
+	collectImageLocations(payload, [], 0, locations)
+	if (locations.length === 0) return 0
 
 	let bytes = Buffer.byteLength(JSON.stringify(payload))
 	if (bytes <= maxBytes) return 0
+
+	const occurrences = new Map<string, number>()
+	const images = locations.map((image) => {
+		const digest = createHash("sha256").update(image.base64).digest("hex")
+		const occurrence = occurrences.get(digest) ?? 0
+		occurrences.set(digest, occurrence + 1)
+		return { image, evictionKey: `${digest}:${occurrence}` }
+	})
+	const currentHistoryKeys = images.map((image) => image.evictionKey)
+	const previousHistoryKeys = state.historyImageKeys
+	const appendOnly = previousHistoryKeys === undefined || hasPrefix(currentHistoryKeys, previousHistoryKeys)
+	if (!appendOnly) state.evictedImageKeys.clear()
+
 	let removed = 0
-	for (const image of images) {
-		if (image.functionResponse) {
-			omitFunctionResponseImage(image)
+	const omit = (entry: (typeof images)[number]) => {
+		const { image, evictionKey } = entry
+		if (image.functionResponse && omitFunctionResponseImage(image)) {
 			// Deleting a part also removes its separator and changes response text.
 			bytes = Buffer.byteLength(JSON.stringify(payload))
 		} else {
@@ -111,18 +165,52 @@ export function trimImagePayloadToBudget(payload: unknown, maxBytes = DEFAULT_MA
 			bytes -= Buffer.byteLength(JSON.stringify(image.block)) - Buffer.byteLength(JSON.stringify(replacement))
 			replace(image, replacement)
 		}
+		if (!state.evictedImageKeys.has(evictionKey)) newEvictions.add(evictionKey)
+		state.evictedImageKeys.add(evictionKey)
 		removed++
-		if (bytes <= maxBytes) break
 	}
+
+	const newest = images.at(-1)
+	if (appendOnly) {
+		for (const image of images) {
+			if (image !== newest && state.evictedImageKeys.has(image.evictionKey)) omit(image)
+		}
+	}
+	if (bytes <= maxBytes) {
+		state.historyImageKeys = currentHistoryKeys
+		return removed
+	}
+
+	for (const image of images) {
+		if (image === newest || state.evictedImageKeys.has(image.evictionKey)) continue
+		omit(image)
+		if (bytes <= targetBytes) break
+	}
+	if (newest && bytes > maxBytes) omit(newest)
+	state.historyImageKeys = currentHistoryKeys
 	return removed
 }
 
 const imagePayloadBudgetExtension: ExtensionFactory = (pi: ExtensionAPI) => {
-	pi.on("before_provider_request", (event: unknown) => {
+	pi.on("before_provider_request", (event: unknown, ctx: ExtensionContext) => {
 		const payload = (event as Record<string, unknown> | null)?.payload
-		const removed = trimImagePayloadToBudget(payload)
+		let state: ImagePayloadBudgetState | undefined
+		try {
+			state = imagePayloadBudgetStates.get(ctx.sessionManager)
+			if (!state) {
+				state = { evictedImageKeys: new Set() }
+				imagePayloadBudgetStates.set(ctx.sessionManager, state)
+			}
+		} catch (error) {
+			if (!isStaleCtxError(error)) throw error
+			console.debug("[image-payload-budget] session context is stale; trimming without replay state")
+		}
+		const removed = trimImagePayloadToBudget(payload, DEFAULT_MAX_PROVIDER_PAYLOAD_BYTES, undefined, state)
 		if (removed === 0) return
-		console.debug(`[image-payload-budget] omitted ${removed} old image block(s) to fit the request size limit`)
+		const evicted = state?.lastEvictedImageKeys?.size ?? removed
+		console.debug(
+			`[image-payload-budget] reapplied ${removed - evicted} previous omission(s), evicted ${evicted} image block(s)`,
+		)
 		return payload
 	})
 }

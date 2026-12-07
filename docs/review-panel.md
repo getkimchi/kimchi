@@ -1,9 +1,6 @@
 # Review panel, reconciliation, and wrap-up
 
-`src/extensions/review-panel/` owns panel selection, scheduling, durable run
-state, deterministic fallback output, semantic reconciliation, and idempotent
-wrap-up. It does not register a command or change print-mode/ACP/TUI behavior.
-It uses stage 2 targets and stage 3's real `ReviewRunner` for every child.
+`src/extensions/review-panel/` owns fixed lens selection, the continuous review orchestrator, durable candidate state, deterministic fallback, semantic reconciliation, and idempotent wrap-up. The detailed orchestration flow is in [review-orchestrator.md](review-orchestrator.md); execution and worktree ownership are in [review-runner.md](review-runner.md).
 
 ## Coordinator API
 
@@ -14,263 +11,66 @@ resolveReviewPanel(input?: ReviewPanelSelectionInput): ResolvedReviewPanel
 loadReviewPanelState(outputDir: string): Promise<ReviewPanelRunState>
 ```
 
-A surface adapter resolves a target first, parses the manifest deadline to an
-absolute epoch-millisecond timestamp, and calls the same fresh-panel path:
+Every surface resolves a pinned target and calls the same fresh-panel path. `execute` is the command coordinator's resolved change-trust decision, not a permission override. Optional `permissionMode` is an implicit auto/default override fixed to this panel's workers; explicit modes remain inherited and the parent session is unchanged. Optional `allowInstall` passes review-scoped dependency-install consent to the same workers, and every agent prompt records the resulting consent fact. Static execution always clears it. `deadline` is an absolute epoch-millisecond manifest deadline; local reviews omit it. Manifest callers omit both review-scoped options. `onProgress` uses the same coverage/reconciliation data in TUI and ACP, and `onChildUsage` differentially reports per-model usage. The optional `onOrchestrationProgress` callback is a separate TUI-only channel for follow-up status, finalizing, and fallback display; it adds no ACP events and does not change the `ReviewPanelProgress` schema. Buffered usage is flushed at reserve, completion, and cleanup, with a deadline signal for a callback that cannot finish.
 
-```ts
-const parsed = parseReviewTargetArgs(args)
-const target = await resolveReviewTarget(parsed as ExplicitReviewRequest, {
-  root: checkoutPath,
-  contextDir,
-})
-const result = await runReviewPanel({
-  ctx,
-  pi,
-  target,
-  outputDir,
-  ...parsed.panel,
-  requiredLenses, // trusted invoking-session policy, never reviewed-tree input
-  checkDefinitions,
-  deadline: Date.parse(manifest.deadline),
-  signal,
-  onProgress(update) {
-    // Render pinned scope from target.scope, lens reasons/status/counts,
-    // reconciliation state, and structured coverage in either UI surface.
-  },
-  onChildUsage(usage, signal) {
-    // Synchronous enqueue; no promise to cancel. signal is also provided for I/O callbacks.
-  },
-  parentToolCallId,
-})
-```
+`ReviewPanelResult` exposes panel state, progress, final findings, summary, and artifact paths. Finding count never implies complete coverage: every selected lens must have a non-error terminal result and a valid summary or accepted candidate.
 
-`ReviewPanelResult` exposes `state`, `progress`, final `findings`, `summary`,
-and final artifact paths. Stage 5 renders coverage from the result rather than
-inferring completeness from finding count. `onChildUsage` is buffered and
-flushed at reserve entry, completion, and once more after runner cleanup.
-Repeated differential flushes contain only deltas. `onChildUsage` receives
-`(usage, signal)` and must honour the signal on delivery timeout and closure so
-pending I/O, sockets, requests, or timers cannot retain the process. Stage 5's
-emitter is a synchronous stdout enqueue, so it has no asynchronous delivery to
-cancel. Other asynchronous output must finish inside `D - 100ms`. A delta that
-cannot be delivered by then is not awaited or replayed; the coordinator aborts
-its delivery signal. `onUsageDropped` receives its writer, actual
-provider/model, complete delta, and `reason: "deadline"`; the coordinator also
-logs a matching warning. Subscriptions are then detached; usage emitted by a
-late child after that final closure is not replayed by a later wrap-up. The
-child session is intentionally not transferred, so that post-detach traffic is
-a documented accounting loss. `onProgress` and `onUsageDropped` are synchronous;
-spawned agents already receive cancellation through their runner options.
+## Selection and orchestration
 
-For resumed wrap-up, stage 5 reloads no reviewers and supplies the **new**
-manifest's deadline. It verifies the rest of the identity explicitly:
+The default panel is `spec`, `standards`, `operational`, and `adversarial`; `--all` adds `security`. Repeated `--lens` values are deduplicated, and explicit lens selection cannot be combined with `--all`. Explicit `--concurrency` wins, with effective slots capped at the lens count. Without it, the local panel budgets 1 GiB per lens, independently of CPU count: `max(1, min(lens count, floor(memory GiB)))`. A 1 CPU / 2 GiB sandbox therefore gets two slots, while less than 1 GiB still gets one. Adequate memory runs the whole selected panel together. `panel.json` records the effective `slotCount` and a `concurrencyReason` explaining the explicit or resource-derived choice.
 
-```ts
-const result = await wrapUpReviewPanel({
-  ctx,
-  pi,
-  outputDir: manifest.output_dir,
-  expected: {
-    baseSha: manifest.base_sha,
-    headSha: manifest.head_sha,
-    checkoutPath: manifest.checkout_path,
-    contextDir: manifest.context_dir,
-    outputDir: manifest.output_dir,
-  },
-  checkDefinitions,
-  deadline: Date.parse(manifest.deadline),
-  onProgress,
-  onChildUsage,
-})
-```
+The coordinator pre-checks lens and orchestrator worktrees. One orchestrator prepares its own worktree and starts lenses with `start_lenses`, a required bounded source-attributed `change_brief`, a verified recipe/not-needed/unavailable declaration for executing reviews, and a structured shared setup. A recipe is accepted only for commands that already exited 0 at the same command text and normalized, realpath-validated relative cwd in the orchestrator worktree. The coordinator replays it directly into every lens/follow-up worktree, with sequential commands per worktree, one retry, timeout/abort handling, and logs in scratch. Preparation is pipelined with the existing FIFO slot queue: up to the slot count runs concurrently, later worktrees prepare while early lenses execute, and an agent waits only for its own outcome. Reserve settles queued preparation as unavailable and prevents post-reserve launches. Replay commands receive ignored/EOF stdin rather than interactive input. Only `prepared` and `not_needed` outcomes get Bash; unavailable, failed, cutoff, or otherwise unprepared worktrees get the static `read`/`grep`/`find` profile.
 
-A changed deadline is valid. Any other identity mismatch fails before verifier
-creation or response publication. Wrap-up rescans every reviewer writer because a
-kill can happen after its append but before the fallback checkpoint. Queued or
-running lenses become cancelled and no reviewer is launched. Within one
-process, a registry tracks live review children per output directory. Wrap-up
-cancels them and waits with the same bounded path as reserve. Final publication
-rescans every writer, so an accepted submission that arrived after the initial
-scan is included. Across processes, wrap-up assumes the previous process has
-exited or been killed (APA kills its process group before resuming). A
-submission after the final publication-boundary rescan is recovered by the next
-wrap-up.
+The same brief reaches every lens and follow-up independently of shared replacement and persists in `state/orchestration.json`. The first brief persisted by `start_lenses` is final: later calls and crash resumes preserve it, and a real brief arriving after setup cutoff or a deadline still reaches later follow-ups and reconciliation even though already-launched lenses keep their degraded prompt. Older state without it remains loadable and receives only a degraded `purpose unclear` fallback when a later agent needs it. The orchestrator consumes both lens and follow-up findings with `wait_for_results`, optionally runs relevant tests as background Bash, starts no more than three asynchronous `start_follow_up` agents, and makes the final reconciliation submission. Starting a follow-up returns an acknowledgement immediately; its result arrives through the wait tool. Lenses and follow-ups share one FIFO slot queue and the effective slot budget, while retaining bounded leases and progress states. `start_follow_up` may replace shared setup for later prompts, but never the brief. Lens and follow-up candidates enter the same intake and fallback checkpoints; lenses never inherit orchestrator context or each other's context.
 
-## Selection
+Before launching an agent, the coordinator ensures `review-context/diff.patch` exists for the exact pinned comparison and records its byte size, line count, format, and digest in the scope. Function context is preferred; a cap overflow retries with a complete default-context patch and records `diff_reduced_context`. Lens, follow-up, and orchestrator prompts—all in both static and executing modes—name the available patch and explain how to read large files in `offset`/`limit` slices. This exposes removed and replaced source lines as well as Git's binary-file reports, instead of limiting reviewers to head-side files.
 
-The default panel is `spec`, `standards`, `operational`, `adversarial`.
-`--lens` repeats and deduplicates, `--all` includes `security`, and their
-combination is invalid. Explicit concurrency must be a positive integer;
-effective slots are `min(requested, selected lens count)`. Required lenses carry
-their trusted policy reason in durable state and progress updates.
+See [review-orchestrator.md](review-orchestrator.md) for setup, cutoff, static behavior, background-command cleanup, crash resume, and state sidecars.
 
-A lens is `submitted` only after a non-error terminal assistant stop reason and
-completion evidence: a valid summary or at least one accepted candidate. A
-terminal provider error or a run with no accepted submission is `failed`, with
-`no_submission` in its durable error. Accepted candidates remain usable when a
-later provider call fails, but coverage stays partial.
+## Candidate checkpoints and ranking
 
-## Durable run state
+Reviewer files remain `findings/<writer>.jsonl`; follow-up writers are `follow-up-1` through `follow-up-3`. Every ingest validates writer, sequence, stable ID, fields, and anchors against the original `commentable-lines.json`. Reviewer-created lines or temporary tests cannot be anchors.
 
-Atomic `review-output/state/panel.json` uses `review-panel/v1`:
+`findings/final.jsonl` is created empty before agent launch and atomically replaced as candidates arrive. Interim checkpoints collapse only exact duplicates. Final publication ranks by capped priority, path, line, type, semantic text, and deterministic source tie-breakers; caps are `P4` for `convention`/`docs` and at most `P3` for `test-gap`. It assigns contiguous `final-<seq>` identities, enforces 50 findings/1 MiB, and keeps complete untruncated provenance in `panel.json` when emitted `derived_from` is capped to 50 IDs.
 
-- `scope`: the complete pinned stage 2 scope, including base/head/tip SHAs,
-  snapshot ref, checkout/context paths, and anchor-map path;
-- `contextDir`, `outputDir`: external artifact roots;
-- `panel`: CLI selection, resolved lens focus/writer/reasons, required lenses,
-  requested concurrency, and effective `slotCount`;
-- `lenses`: `queued | running | submitted | failed | cancelled`, candidate IDs,
-  error, worktree path, and completed command evidence;
-- `candidates`: stable source IDs and full original `review-finding/v1` records;
-- `reconciliation`: `pending | fallback | reconciled`, reason, candidate-input
-  SHA-256 digest, complete ordered provenance per final finding, truncated-source
-  count, and validated semantic output when applicable;
-- `coverage`: complete/partial, unfinished lenses, selected/submitted/failed/
-  cancelled lens counts, accepted candidate count, final finding count,
-  `findings_by_priority` (`P0` through `P4`, after caps), and
-  `provenance_truncated_count` for IDs emitted only in durable provenance.
+A later writer rescan at the publication boundary prevents an accepted late candidate from being lost. A bounded retry ends in deterministic fallback if candidate input keeps changing. Closed stores ignore late coordinator mutations.
 
-Every update is serialized and written to a mode-0600 temp file followed by
-rename. Stage 3's `routine-checks.json` remains the shared command evidence.
-`reconciliation-request.json` is the immutable verifier input for one digest.
+## Final orchestrator submission
 
-## Saved reviewer sessions
+The orchestrator uses the existing `submit_reconciliation` result tool. There is no separate verifier agent. Strict coordinator validation requires:
 
-Reviewer and reconciler sessions are saved like other subagent sessions in the
-parent session's directory, with a `parentSession` link and a
-`kimchi:subagent-session` role (`review:<writer>` or `review:reconciliation`).
-They are not saved when the parent uses `--no-session` or has not yet written its
-session file; no separate review-output session directory is created. The role
-marker and parent link make the children visible in the session picker. They are
-not attached to the parent's HTML export or ACP subagent recovery because review
-children are not launched through the Agent tool manager.
+- `review-reconciliation/v1`, exact supported keys, and no aliases;
+- exactly one reasoned `retained`, `merged`, or `rejected` decision per candidate, with `retained` reserved for single-candidate findings and every multi-candidate member `merged`;
+- bidirectional agreement between decisions and each finding's `candidate_ids`;
+- valid fields, anchors, priorities, types, and aggregate limits;
+- required `triage` on each P0–P2 finding: `{ origin, origin_evidence, trigger, trigger_note, deliberate, deliberate_evidence, safety_boundary, safety_boundary_harm }`, with origin `introduced`, `pre_existing`, or `unknown` and trigger `common`, `occasional`, `rare`, `contrived`, or `attacker_controlled`. P3/P4 need no triage. Deliberate behavior must name where the change states its purpose or documented limit. `common` examples are every run of the changed feature and every install via the documented install path; `occasional` includes users of an optional but supported mode; `rare` requires a compound condition or unusual configuration; `contrived` requires crafted input. Before rating `common` or `occasional`, the reviewer must verify that the distribution channel, mode, configuration, or caller is shipped and used, not merely possible. When `deliberate` and `safety_boundary` are both true, `safety_boundary_harm` must be a non-empty line naming the concrete security property, permission control, or data and the harm beyond the intended behavior; the change's stated purpose alone cannot establish a crossing. Every P0/P1 finding with type `security`, whether deliberate or not, also requires a non-empty, single-line `safety_boundary_harm` naming the concrete boundary and harm actually reachable through the gap. Optional top-level `pre_existing` items and `edge_cases_considered` notes have bounded counts and use the same Unicode code-point line limits in the tool schema and coordinator validation, including an 80-character `pre_existing.title`;
+- copy-from-first-candidate defaults for omitted fields; title and priority may be rewritten, and a multi-candidate merged finding may synthesize its `description`, `explanation`, and `suggestion` from all sources while other fields still match a source;
+- evidence-based corrections of those body fields on retained single-candidate findings, with a short `correction_reason` required whenever any differs from the source candidate; candidate IDs, path/line anchors, and other preserved fields remain unchanged, and normal field and anchor validation applies;
+- state-aware, verdict-compatible thread replies only, with equivalent current candidates rejected and linked: `resolve` requires an open thread, while `reopen` requires a resolved thread and new non-empty evidence at the current head with `evidence_kind` other than `none`; `not_fixed`, `partially_fixed`, and `regressed` never use `resolve`, while `fixed` and `no_longer_applicable` never use `reopen`; `unverified` uses action `none`. A `withdrawn` verdict uses action `resolve` on an open own thread or action `none` on an already-resolved own thread or a mention-only thread, and always requires non-empty disproving evidence with `evidence_kind` other than `none`;
+- for orchestrated runs, the `orchestration` summary, relevant-test outcome, unresolved questions, optional stable IDs of environment gaps resolved by orchestrator verification, and optional `reviewed`: one non-empty paragraph of at most 350 UTF-8 bytes with 1–2 reader-facing sentences about areas examined and checks actually executed. The field excludes process terminology, finding IDs, and finding counts by prompt contract; validation enforces only its shape and tight bounds.
 
-## Candidate and final checkpoints
+For prior-thread replies, `fixed` means the change fixed the finding, `no_longer_applicable` means code changes make the claim inapplicable, and `withdrawn` means rechecking code that still contains the cited behaviour disproves the original claim (a spurious finding). `not_fixed`, `partially_fixed`, `regressed`, and `unverified` respectively mean still reproducible, partly fixed, returned after a fix, and not decidable from available evidence. A withdrawn body plainly states that the earlier finding is withdrawn and why in one or two sentences. Optional verdicts on mention-only replies obey the same verdict/action/evidence rules. A thread we resolved as fixed or withdrawn is not reopened on re-judgement alone.
 
-Reviewer files remain `findings/<lens>.jsonl`. Every ingest revalidates writer,
-sequence, stable ID, all fields, and anchors against the original
-`commentable-lines.json`; a temporary test or other reviewer-created line cannot
-be anchored. New accepted candidates are persisted before a fallback write.
+The tool can validate inside the continuous session so a rejected submission can be corrected there. Finalization validates again before publication and performs no second agent launch for repair. Missing P0–P2 triage, non-empty `safety_boundary_harm` required by a deliberate safety-boundary claim or a P0/P1 security finding, missing `failing_commands` on `relevant_failures: true`, and reply verdict/action/evidence violations are retryable submission validation errors. The schema remains `review-reconciliation/v1`; recovery accepts older cached records without triage, maps legacy `normal_use` to `occasional`, and ignores legacy failure flags without command evidence, while fresh submissions always require the current fields. Cached recovery retries a newly invalid reply with action `none`, preserving its equivalent-candidate links and every other semantic decision; the corrected action replaces its cached final reply without consuming another reply slot. If that reply remains invalid, deterministic fallback still applies. Fresh submissions are never downgraded this way. An absent, invalid, cancelled, or expired result retains deterministic fallback and records why.
 
-`findings/final.jsonl` is created empty before reviewer launch. It is then
-atomically replaced as candidates arrive using only exact-duplicate collapsing.
-Provenance is emitted in `derived_from`. Interim checkpoints preserve the
-submitted priorities in their records, while structured coverage always counts
-their capped priorities. Only final wrap-up publication, including reused fallback
-and cached-reconciliation recovery, caps priorities in code: `convention` and
-`docs` become `P4`, while `test-gap` becomes at most `P3`. No cap metadata is
-added. Ranking uses the capped priority, path, line, type, title, description,
-explanation, suggestion, then semantic/source-ID tie-breaks before applying the
-finding cap. Rank assigns contiguous `seq` and deterministic
-`final-<seq>` IDs, replacing provisional ranks as new candidates arrive. The
-same finalized input produces the same bytes, including deterministic
-earliest-source `created_at`. Checkpoint packing enforces 50 findings, the
-Unicode code-point limits (80 title, 250 description, 2000 explanation, 500
-suggestion), 50 provenance IDs, and 1 MiB total output. Stored and final records
-are revalidated without truncation. When more
-than 50 sources support one finding, only the first 50 sorted IDs appear in
-`derived_from`; the complete list remains in durable panel state and the
-remainder is counted in structured coverage. One defect is never split just to
-work around provenance size.
+Security priority is based on harm actually reachable through the gap, not merely a bypassed control. A bypass whose effect is limited to otherwise allowed actions or resource use is not P0/P1 on that basis; P0/P1 requires reachable harm such as data loss or corruption, secret or data exposure, unapproved code execution, or a write the permission control was meant to stop.
 
-## Semantic reconciliation
+Before ranking and publication, the coordinator applies stated-scope classification ahead of other caps. Optional internal triage `stated_scope` values are `non_goal`, `known_limit`, and `done_when` (legacy/default `within`). Non-default classifications require direct one-line `stated_scope_evidence`; scope classification accepts `pr.md: <label> — <quote>` or `intent.md: <label> — <quote>` only when the whitespace-normalized quote has at least three words with letters and occurs in author text, never inferred brief text. For `pr.md`, author text is only the body after the fixed `## Description` heading; the header, untrusted warning, and `## Title` cannot supply evidence. For `intent.md`, only file bodies count after excluding the untrusted label and generated per-file headings. Punctuation-only and shorter quotes are rejected for repair. Labels are human-readable provenance rather than section selectors, so ordinary PR subheadings and duplicate context basenames are supported. Any explicit statement counts, including a general follow-up or merge-bar rule; the quote need not name the specific gap. A candidate that conflicts with a stated non-goal or known limit is still submitted and classified; it is never skipped or moved into `Edge cases considered`. A security, permission-control, or data-loss conflict publishes at its real priority with an explanation beginning `Deferred by the PR: <short quote>`. The coordinator derives internal `triage.deferred` provenance and excludes the finding from Verdict and score just like a pre-existing finding. Inline publication preserves an answerable thread when the host rebuilds its summary comment, and later answers return through `comments.json`. Other candidates with valid non-goal or known-limit evidence move to `Outside stated scope:` summary lines and remain excluded from public findings, counts, and Verdict; each note begins with its original priority and type, for example `P2 bug, deferred by the PR: <note>`. Done-when remains an ordinary finding and takes precedence over a conflicting limit. Pre-existing origin wins over deferral and follows the ordinary pre-existing publication and exclusion rules. Deliberate behavior documented only in code, docs, comments, or tests remains a P3 design finding. Deterministic fallback never guesses scope without semantic reconciliation.
 
-The verifier gets a fresh stage 3 verifier worktree plus the saved candidate,
-worktree, command, routine-check, and optional comments paths. Thread history,
-including the previous revision when supplied, is also embedded in the
-reconciliation request. It must submit a structured argument set through the
-dedicated `submit_reconciliation` tool, whose JSON schema matches
-`review-reconciliation/v1` with `findings`, `decisions`, and `threads`. The
-coordinator validates that schema and every field name exactly; unknown fields
-and aliases such as `action` or `decision` in place of `disposition` are not
-accepted. A validation failure gets one repair prompt carrying the validation
-errors, within the original verification window (`D − finalWriteHeadroomMs`).
-Operational verifier failures and expired windows get no repair attempt.
+After stated-scope classification, the coordinator deterministically caps rare and contrived P0–P2 findings at P3; attacker-controlled and deferred findings are not trigger-capped. Deliberate non-safety-boundary findings publish as P3 `design`; deferred findings retain their submitted priority and type, safety boundaries retain their severity, and P0/P1 `security` findings with explicit reachable harm always retain that priority and type even if the boundary flag is inconsistent. After all triage and type caps, pre-existing P2–P4 candidates move out of findings into the summary, so they do not affect finding counts or Verdict. Pre-existing findings whose final priority remains P0/P1 stay visible with an explanation beginning `Pre-existing: `. Every published pre-existing or deferred finding is excluded from Verdict through internal candidate provenance. Retained triage adds origin, trigger, deliberate evidence, and any concrete safety harm to the existing `explanation` field. The coordinator never adds triage or deferred fields to `review-finding/v1`, and does not add deferred fields to `review-summary/v1`.
 
-Code rejects the entire semantic result unless:
+A validated result publishes findings before replies and summary. The shared pure `computeReviewVerdict` helper determines the blocking/worth-fixing/minor/no-issues reader verdict from counted introduced final priorities and attributed failures of the change's own committed tests, without verification qualifiers; pre-existing and deferred findings are visible but uncounted. The applicable verdict gains an `(N pre-existing)`, `(M deferred)`, or `(N pre-existing, M deferred)` suffix when those exclusions are present. With no counted finding or attributed failure, only pre-existing exclusions produce **No issues introduced by this change (…)**, while any deferred exclusion produces **Only deferred issues found (…)**. The sole status exception is partial/unfinished coverage with zero submitted reviewers and no findings, which produces **Review not completed** instead of **No issues found**; finding-bearing zero-submitted reviews keep their normal finding- and committed-test-derived verdict. Pre-existing or unattributed failure notes do not make the verdict blocking. `full` means every scoped relevant command chosen completed, whether it passed or failed; `partial` means some selected checks could not complete because of timeout, missing tooling, or environment constraints. Deliberately choosing a relevant subset instead of the full repository suite is not partial by itself. `relevant_failures` is set only for existing or change-added committed tests that failed because of the change; reviewer- or orchestrator-authored probes never qualify and leave `relevant_tests_failed` false. Fresh true flags require non-empty `failing_commands` naming those committed paths/commands. The shared verdict and summary require both the flag and command evidence rather than parsing note prose. Valid commands appear in the summary body; older cached flags without commands are ignored. `summary/final.json` additionally carries optional `reviewed`, normalized `checks`, that `relevant_tests_failed` boolean, and `completion` (coverage-derived reviewers total/finished/failed plus a deadline/cutoff time-limit boolean). The CLI checks state and the written record use one shared derivation. `body` remains unchanged. The coordinator prepends that Verdict and optional validated `orchestration.reviewed` before the existing computed coverage and process text. `orchestration.summary` remains the process account for expanded display and must not state finding counts or per-priority counts. Older sessions and deterministic fallback omit Reviewed. A SHA-256 `contextHistoryDigest` of exact `pr.md`, `intent.md`, and the persisted brief sits beside the existing comments digest in internal reconciliation state. Scope-bearing requests also carry the source paths, brief, and digest internally, without changing public finding/summary key sets. For state with a context digest, changed intent, brief, or comments prevents cached/fallback semantic reuse. Legacy reconciled state written before context digests has no old context bytes to compare: an unscoped cached result can therefore be reused during wrap-up even if `pr.md`, `intent.md`, or the recovered brief was edited. This rare pre-digest compatibility case is a documented limit; run a fresh review instead of supplying changed intent to such a recovery. Identical candidate/thread/context input reuses cached semantic output and reply idempotency prevents duplicates. Overflow rejects the semantic result before state changes. A failed or unavailable result for an already-final input does not get retried merely because wrap-up is called again.
 
-- every candidate occurs exactly once as retained, merged, or rejected with a
-  reason, and decisions have exact bidirectional agreement with each finding's
-  `candidate_ids`;
-- group membership, fields, priorities, types, anchors, field/count/file limits
-  and schema keys are valid against the original snapshot;
-- reconciliation changes only `title` and `priority`; raw fields pass the same
-  validation as candidate submission before normalization, then `path`, `line`,
-  `description`, `explanation`, `suggestion`, and `type` match one
-  best-supported source candidate after the same input normalization;
-  substantive changes to those preserved fields are rejected;
-- equivalent re-review candidates are rejected and linked to their thread;
-- every thread passes stage 1's reply fields, supported verdicts, and producer-
-  supplied `is_ours`/`mentions_bot` scope validation.
+Runtime-only `reviewPaths` collects the exact orchestrator/lens/follow-up checkout paths, matching scratch paths, and worktree-pool root. The shared longest-first alias helper replaces those exact paths and the home directory in finding TUI/Markdown display and when serializing final outward findings/summary bodies/replies (finding title and prose fields, plus reply body and evidence). `findings/final.jsonl`, `summary/final.json` bodies, and reply files use placeholders for manifest runs too; raw candidates, checkpoint state, semantic reconciliation content, per-agent reports, and validation/digest inputs stay unchanged. Replacement only shortens the known long absolute paths and existing field-size validation remains in force.
 
-Distinct defects on the same line stay separate. Invalid, cancelled, or expired
-verification publishes the deterministic candidate fallback and records its
-reason. In particular, failed or unavailable re-reconciliation after thread
-history changes replaces any previous semantic findings with that fallback;
-rejections and merges based on the old history are never relabelled as fallback.
-Reply batches are deduplicated against existing records and prevalidated as one
-aggregate against the 30-reply and 1 MiB limits. Overflow rejects the semantic
-result before findings or semantic state change and retains fallback. The whole
-reply JSONL file is replaced atomically, so no partially appended batch exists.
+`summary/final.json` retains `review-summary/v1` and structured public coverage. Its body additionally records lens setup failures, unavailable setup, and unknown status (excluding the orchestrator worktree), environment gaps encountered by each lens, unresolved environment gaps, relevant-test outcome, and unresolved questions. Non-empty triage output appears only in the existing Markdown `body`: a compact `Pre-existing issues:` section with one title/path/reason line per item, one `Outside stated scope:` line per demoted non-goal/known-limit issue with direct evidence and a priority/type label such as `P1 security, deferred by the PR:` at the start of its note, a change-intent provenance/fallback line (including a PR/MR URL when selected), one `Edge cases considered: ...` line for checked rare cases deliberately not raised as findings, and a count of published versus summary-only pre-existing items excluded from Verdict. Priority counts may include visible pre-existing and deferred findings even though Verdict ignores them. Empty sections are omitted. Result components derive these triage sections from structured reconciliation rather than reparsing orchestrator prose. Resolved IDs retain their sources in the encountered history but are omitted from structured final `environment_gaps`. `state/coverage.json` carries the same orchestration detail plus `environment_gaps_encountered` entries with writer-local sources and resolution state. A static summary contains one coordinator-written statement that no code was run and that per-lens execution gaps are not expected. Static agents report only genuine read-only gaps, such as an unreadable file; the coordinator does not remove or reinterpret gaps by matching their free text.
 
-A validated semantic result replaces fallback findings before replies or the
-summary are written. Reconciliation for an identical input digest is cached, so
-repeat wrap-up cannot change IDs or invoke another verdict. Existing identical
-thread replies are not appended again. A deadline-forced fallback is final for
-that candidate input and its evaluated thread history. A later wrap-up with the
-same candidate input and unchanged thread history reuses that fallback instead
-of retrying the verifier: published IDs remain stable, non-exact duplicates stay
-unmerged, and no thread replies are produced for that input. Every fallback
-publication deterministically ranks and packs the saved candidates with capped
-priorities, rebuilding records and complete provenance together. Rerunning wrap-up
-after a crash between the findings and panel-state writes converges to a consistent result.
+The human-readable summary body is capped at 64 KiB. Over that limit, gap notes are compacted to 256 UTF-8 bytes, then the largest gap entries are omitted with a `see structured environment_gaps` marker; complete structured gap and coverage artifacts remain available. If further truncation is needed, a `Summary truncated` marker is included. The relevant-test and unresolved-question footer takes precedence over earlier body text and is path-redacted before truncation, but an oversized footer is also shortened and marked rather than losing the truncation signal.)
 
-`summary/final.json` remains `review-summary/v1` with optional structured
-`coverage`, including capped-priority counts, and is written last. When its logical content is unchanged, the
-coordinator preserves the existing file rather than refreshing `created_at`.
-Findings, summaries, and replies are therefore byte-stable across wrap-up.
-The coordinator merges its own structured environment gaps with reviewer
-reports before this comparison, so identical environment and durable inputs
-remain idempotent.
+## Reserve, cancellation, and wrap-up
 
-## Reserve timing
+The reconciliation reserve begins at `D - R` (normally 120 seconds) and all waits are bounded by `D - H` (normally five seconds before deadline). Every orchestrator, lens, and follow-up launch receives the whole seconds remaining to `D - H` (minimum one), recalculated at that launch. With no deadline, all these agents explicitly use unlimited wall-clock duration (`maxDuration: 0`) instead of the generic subagent default; their turn limits remain in force. Queued lens and follow-up launches stop immediately; active children of either kind get the configured submission grace followed by bounded cancellation settlement. No new follow-up is accepted after reserve begins. Finalization does not wait for a wedged child beyond final-write headroom.
 
-Given deadline `D`, reconciliation reserve begins at `D - min(120s, time left)`.
-Entry synchronously prevents queued launches and closes stage 3's check queue to
-new checks; launch has a second reserve check immediately before
-`spawnReviewer`. Active reviewers get up to 30 seconds to submit, followed by a
-bounded one-second post-cancellation settlement wait. Every wait is capped by
-`D - H`, where `H` is the supported, non-negative `finalWriteHeadroomMs`
-coordinator option (default 5000 ms). Stage 5 can tune it for workspace and
-filesystem performance. Its default follows a local 100-write benchmark of
-900,001-byte atomic files (5.07 ms median, 5.91 ms p95, 12.70 ms maximum),
-leaving substantial room for a complete artifact set on a slower workspace.
-Verifier execution receives a timeout ending at that same cutoff and is
-raced independently against settlement. A verifier that observes cancellation
-but remains pending produces fallback within the headroom; its eventual result
-and usage are ignored after closure. Every timer-based race in the panel, live
-child lease, cleanup, and stage 3 queue path uses a shared helper that clears
-its timer when either side wins, so completed local processes are not retained
-by abandoned timeouts.
+Wrap-up first cancels same-process abandoned children and rescans durable writers. The setup sidecar preserves the accepted recipe and every completed outcome, so wrap-up does not repeat finished setup and any new follow-up must still be prepared before it can execute. Queued/running lenses and follow-ups from the crashed process become cancelled. It attempts to regenerate `diff.patch` from the persisted base/head IDs; non-cancellation failure records `diff_unavailable` and leaves the patch absent without blocking recovery. When an agent must resume, wrap-up recovers old worktrees and resumes the persisted orchestrator session with candidates and current paths; unfinished lenses and background Bash are not implicitly restarted. Only resumed persisted sessions retain the old `wait_for_lenses` tool as a compatibility alias for `wait_for_results`. The v1 panel state carries any review-scoped `permissionMode` and normalized `allowInstall` decision from the original run, and wrap-up restores both. Older state without those fields, and manifest runs that deliberately created no such channel, keep inherited caller-owned behavior. When the parent has no persisted session, review transcripts live under `state/sessions/`, so headless runs retain the same resume capability. An already-final cached reconciliation or deterministic fallback is reused without another agent, runner creation, or access to the original checkout.
 
-If `D - H` has passed at panel start, no reviewer launches. If cancellation
-does not settle in time, running lenses become cancelled and finalization uses
-the last durable checkpoint instead of waiting for workers or cleanup. Runner
-cleanup itself is bounded by `D`; an aborted run also has a one-second
-settlement bound and uses whichever deadline is earlier. Retained stage 3
-manifests remain available for recovery. Without enough verifier time, fallback finalization still writes
-findings and coverage.
-
-Before either entry point returns, it closes coordinator-owned publication and
-drains queued state updates. Closed stores ignore subsequent writes. Late
-reviewers cannot ingest candidates, create checkpoints, change panel state,
-emit progress, or replace final artifacts; only their per-lens source writer
-files may change. Stage 3's check queue is closed before awaiting active
-agents: results settling before closure may persist within the bound, while no
-check result persists afterward. Cancellation and the check queue's wait share
-the runner's bounded cleanup. A subsequent `wrapUpReviewPanel` opens a new
-store and recovers saved lens submissions.
-
-A complete zero-finding result requires every selected lens to submit and
-finalization to succeed. Otherwise coverage is partial and lists every
-unfinished lens. No time-limit wording is emitted; the consumer owns that.
+Findings are replaced before the corresponding summary, and repeat wrap-up converges byte-stable output for identical logical content. Cleanup remains bounded by the earlier of deadline and cancellation grace. Generic command lifecycle ownership handles attributable descendants; retained worktree manifests support later recovery if cleanup cannot finish.

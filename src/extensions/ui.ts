@@ -1,10 +1,9 @@
 import { spawn } from "node:child_process"
 import { readFileSync } from "node:fs"
-import { homedir } from "node:os"
 import { join } from "node:path"
 import type { Api, Model } from "@earendil-works/pi-ai"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
-import { isEditToolResult, isWriteToolResult } from "@earendil-works/pi-coding-agent"
+import { getAgentDir, isEditToolResult, isWriteToolResult } from "@earendil-works/pi-coding-agent"
 import type { Component, TUI } from "@earendil-works/pi-tui"
 import { isKeyRelease, Key, matchesKey } from "@earendil-works/pi-tui"
 import { RST_FG, resolvedAccentFg } from "../ansi.js"
@@ -25,6 +24,7 @@ import { refreshGitBranch } from "../utils.js"
 import { getCommunityTierHeaderNotice, subscribeBillingStatus } from "./billing/status.js"
 import { isBareExitAlias } from "./exit-utils.js"
 import { formatDuration } from "./format.js"
+import { isUserBashRunning } from "./interactive-user-bash.js"
 import { sessionHasImages } from "./model-guard.js"
 import { isReviewTerminalInputActive } from "./review-command/active-runs.js"
 import { isRawInputCaptureActive } from "./shared-input.js"
@@ -34,6 +34,7 @@ import {
 	setSessionModeOnboardingStatusLineSuppressed,
 } from "./shared-status-line.js"
 import { createWorkingAnimator, type WorkingAnimator } from "./spinner.js"
+import { createStopBackgroundPrompt } from "./stop-background/prompt.js"
 import { createBranchPoller } from "./ui-branch-poll.js"
 
 export { requestSharedStatusLineRender, setSessionModeOnboardingStatusLineSuppressed } from "./shared-status-line.js"
@@ -99,7 +100,7 @@ export function findNextCompatibleModel(
 	return { model: undefined, skipped }
 }
 
-const HARNESS_SETTINGS_PATH = join(homedir(), ".config", "kimchi", "harness", "settings.json")
+const HARNESS_SETTINGS_PATH = join(getAgentDir(), "settings.json")
 
 function getEnabledModelIds(): Set<string> | null {
 	try {
@@ -237,7 +238,7 @@ class SuppressibleStatusLine implements Component {
 		this.inner.invalidate()
 	}
 
-	render(width: number): string[] {
+	render(width: number): readonly string[] {
 		return isSessionModeOnboardingStatusLineSuppressed() ? [] : this.inner.render(width)
 	}
 }
@@ -400,6 +401,7 @@ export default function uiExtension(pi: ExtensionAPI) {
 	let scriptPending = false
 	let scriptGeneration = 0
 	let currentCtx: ExtensionContext | null = null
+	const stopPrompt = createStopBackgroundPrompt(() => currentCtx, isUserBashRunning)
 	let sessionStartMs = 0
 	let turnStartMs = 0
 	let linesAdded = 0
@@ -507,6 +509,7 @@ export default function uiExtension(pi: ExtensionAPI) {
 					collapseAll()
 				}
 			})
+			editor.setAfterEscapeHandler((state) => stopPrompt.onEscape(state))
 			currentEditor = editor
 			if (pasteImageHandler) {
 				editor.onPasteImage = pasteImageHandler
@@ -622,6 +625,7 @@ export default function uiExtension(pi: ExtensionAPI) {
 		workedForMessageHolds.clear()
 		workingAnimator?.stop()
 		workingAnimator = undefined
+		stopPrompt.dispose()
 		currentCtx = null
 		branchPoller.stop()
 	})
@@ -718,6 +722,17 @@ export default function uiExtension(pi: ExtensionAPI) {
 				ctx.ui.setWorkingVisible(false)
 			}, 2500)
 		}
+	})
+	// Upstream is busy from the moment a run starts, but agent_start comes only
+	// after every before_agent_start handler. An Esc in that gap must be remembered.
+	pi.on("before_agent_start", () => {
+		stopPrompt.onRunStart()
+	})
+	pi.on("agent_start", () => {
+		stopPrompt.onRunStart()
+	})
+	pi.on("agent_settled", (_event, ctx) => {
+		stopPrompt.onRunSettled(ctx)
 	})
 	pi.on("agent_end", (_, ctx) => {
 		clearTimeout(workedForTimer)

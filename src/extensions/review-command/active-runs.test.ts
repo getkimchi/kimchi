@@ -7,6 +7,7 @@ import { Key, matchesKey } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { createCommandContext, sendTerminalInput } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { reviewSummaryFixture } from "../__mocks__/review-summary.js"
 import { stripExpectedNodeWarnings } from "../review-submit/process-test-utils.js"
 import {
 	acquireReviewOperation,
@@ -446,12 +447,12 @@ describe("active local review runs", () => {
 			progress: { coverage: { status: "complete", unfinished_lenses: [] } },
 			findings: [],
 			summaryPath: "unused",
+			summary: reviewSummaryFixture(),
 		}))
 		const run = runReviewCommand("working-tree --lens spec", ctx, api, {
 			dependencies: {
 				cleanSnapshots: async () => [],
 				recoverWorktrees: async () => [],
-				readSettings: () => ({ requiredLenses: [], checkDefinitions: [] }) as never,
 				resolveTarget: async (_request, options) => {
 					targetSignal = options.signal
 					await resolving
@@ -477,5 +478,45 @@ describe("active local review runs", () => {
 
 		expect(targetSignal?.aborted).toBe(true)
 		expect(runPanel).not.toHaveBeenCalled()
+	})
+
+	it("stops at trust cancellation without creating a review run", async () => {
+		const { root } = sandbox()
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.isProjectTrusted = vi.fn(() => false)
+		ctx.ui.select = vi.fn(async () => undefined)
+		const { api } = createExtensionApi()
+		const cleanup = vi.fn(async () => {})
+		const runPanel = vi.fn(async () => ({
+			progress: { coverage: { status: "complete", unfinished_lenses: [] } },
+			findings: [],
+			summaryPath: "unused",
+			summary: reviewSummaryFixture(),
+		}))
+
+		await runReviewCommand("working-tree --lens spec", ctx, api, {
+			dependencies: {
+				cleanSnapshots: async () => [],
+				recoverWorktrees: async () => [],
+				resolveTarget: async () =>
+					({
+						scope: {
+							kind: "working-tree",
+							checkoutPath: root,
+							files: { changed: 1 },
+							pinned: { baseSha: "a", headSha: "b" },
+						},
+						cleanup,
+					}) as never,
+				resolvePanel: () => ({ lenses: [], slotCount: 1 }) as never,
+				runPanel: runPanel as never,
+			},
+		})
+
+		expect(runPanel).not.toHaveBeenCalled()
+		expect(cleanup).toHaveBeenCalledOnce()
+		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith("Review cancelled.", "info")
+		expect(existsSync(join(root, ".kimchi", "review-output", "runs"))).toBe(false)
 	})
 })
