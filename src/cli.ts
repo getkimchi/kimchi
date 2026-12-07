@@ -813,6 +813,7 @@ async function cliMain(): Promise<void> {
 				"light.json",
 				"night-owl.json",
 				"nord.json",
+				"green.json",
 				"one-dark.json",
 				"monokai.json",
 				"catppuccin-macchiato.json",
