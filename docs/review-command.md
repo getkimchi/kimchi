@@ -231,8 +231,9 @@ boundary and owns change trust. It executes with ordinary subagent tools and no
 Kimchi change-trust prompt or project gate. The schema has no execution/trust
 fields and is unchanged. Standard headless permissions still apply, and Plan
 still selects static review. Manifest runs do not add a review-scoped mode
-override or `--allow-install` approval channel; their ordinary permission
-behavior is unchanged.
+override. `--allow-install` grants dependency-install consent for an executing
+manifest review; on a static decision it has no effect and produces the same
+ignored-option notice. Other ordinary permission behavior is unchanged.
 
 ## Interactive presentation
 

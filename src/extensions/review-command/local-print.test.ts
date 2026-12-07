@@ -479,6 +479,93 @@ describe("local review print mode", () => {
 })
 
 describe("manifest review print mode", () => {
+	async function runManifestReview(options: { allowInstall?: boolean; plan?: boolean } = {}) {
+		const root = sandbox()
+		const contextDir = join(root, "context")
+		const outputDir = join(root, "output")
+		for (const directory of [contextDir, outputDir]) mkdirSync(directory, { recursive: true })
+		const manifest: ReviewManifest = {
+			schema_version: "review-manifest/v1",
+			base_sha: "a".repeat(40),
+			head_sha: "b".repeat(40),
+			checkout_path: root,
+			context_dir: contextDir,
+			output_dir: outputDir,
+			deadline: new Date(Date.now() + 60_000).toISOString(),
+		}
+		const manifestPath = join(contextDir, "manifest.json")
+		writeFileSync(manifestPath, JSON.stringify(manifest))
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		ctx.mode = "print"
+		Object.assign(ctx.sessionManager, { appendMessage: vi.fn() })
+		if (options.plan) {
+			setPermissionMode(
+				ctx.sessionManager.getSessionId(),
+				{ mode: "plan", initiatedBy: "user", source: "runtime" },
+				true,
+			)
+		}
+		const { api } = createExtensionApi()
+		vi.mocked(api.getAllTools).mockReturnValue(
+			["submit_finding", "submit_summary", "submit_reply"].map((name) => ({ name })) as never,
+		)
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		const summaryPath = join(outputDir, "summary", "final.json")
+		const runPanel = vi.fn(async () => ({
+			progress: { coverage: { status: "complete", unfinished_lenses: [] } },
+			findings: [],
+			summaryPath,
+			summary: reviewSummaryFixture(),
+		}))
+		const deps = dependencies(root, summaryPath, runPanel)
+		deps.prepareManifest = vi.fn(async (input: ReviewManifest) => ({
+			manifest: input,
+			target: {
+				scope: {
+					pinned: { baseSha: input.base_sha, headSha: input.head_sha, tipSha: input.head_sha },
+				},
+			} as PreparedReviewManifest["target"],
+			deadlineMs: Date.parse(input.deadline),
+		}))
+		populateCliArgs([
+			"--review",
+			"--mode",
+			"json",
+			"--review-context-dir",
+			contextDir,
+			"--review-output-dir",
+			outputDir,
+			...(options.allowInstall ? ["--allow-install"] : []),
+		])
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand(`--manifest ${manifestPath}`, ctx, api, { dependencies: deps }),
+		)
+
+		const trust = JSON.parse(readFileSync(join(outputDir, "state", "trust.json"), "utf8"))
+		return { runPanel, trust, error }
+	}
+
+	it.each([
+		{ allowInstall: true, expected: true },
+		{ allowInstall: false, expected: false },
+	])("forwards install consent to an executing manifest review: $allowInstall", async ({ allowInstall, expected }) => {
+		const { runPanel, trust } = await runManifestReview({ allowInstall })
+
+		expect(runPanel).toHaveBeenCalledWith(expect.objectContaining({ execute: true, allowInstall: expected }))
+		expect(trust).toMatchObject({ invocation: "manifest", execution: "execute", installAllowed: expected })
+	})
+
+	it("ignores --allow-install for a manifest review in plan mode", async () => {
+		const { runPanel, trust, error } = await runManifestReview({ allowInstall: true, plan: true })
+
+		expect(runPanel).toHaveBeenCalledWith(expect.objectContaining({ execute: false, allowInstall: false }))
+		expect(trust).toMatchObject({ invocation: "manifest", execution: "static", basis: "plan", installAllowed: false })
+		expect(error).toHaveBeenCalledWith("--allow-install was ignored because this is a static review.")
+	})
+
 	it("rejects mismatched manifest directories before preparation can write", async () => {
 		const root = sandbox()
 		const cliContext = join(root, "cli-context")
