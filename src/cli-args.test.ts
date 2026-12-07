@@ -216,6 +216,7 @@ describe("isPreDispatchValueFlag", () => {
 		["--name"],
 		["-n"],
 		["--session-id"],
+		["--tui-mode"],
 	])("detects %s as consuming a value during pre-dispatch scans", (arg) => {
 		expect(isPreDispatchValueFlag(arg)).toBe(true)
 	})
@@ -683,6 +684,26 @@ describe("resolveAdditionalSkillPaths", () => {
 
 	it("accepts an explicit parsed argument", () => {
 		expect(resolveAdditionalSkillPaths(parseCliArgs(["--additional-skill-paths", "/tmp/x"]))).toEqual(["/tmp/x"])
+	})
+})
+
+describe("--tui-mode", () => {
+	it.each(["regular", "fullscreen"])("consumes %s as the flag value, not a prompt", (mode) => {
+		expect(parseCliArgs(["--tui-mode", mode, "fix tests"]).positionals).toEqual(["fix tests"])
+		expect(parseCliArgs([`--tui-mode=${mode}`, "fix tests"]).positionals).toEqual(["fix tests"])
+	})
+
+	it.each(["regular", "fullscreen"])("reaches pi's parser as a per-session %s override", (mode) => {
+		const parsed = parsePiArgs(["--tui-mode", mode, "fix tests"])
+		expect(parsed.tuiMode).toBe(mode)
+		expect(parsed.messages).toEqual(["fix tests"])
+		expect(parsed.diagnostics).toEqual([])
+	})
+
+	it("lets pi reject an invalid mode", () => {
+		expect(parsePiArgs(["--tui-mode", "tiny"]).diagnostics).toEqual([
+			{ type: "error", message: 'Invalid TUI mode "tiny". Valid values: regular, fullscreen' },
+		])
 	})
 })
 

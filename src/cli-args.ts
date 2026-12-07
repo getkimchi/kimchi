@@ -33,6 +33,7 @@ const PRE_DISPATCH_VALUE_FLAG_SHORTS: Record<string, string | undefined> = {
 	theme: undefined,
 	name: "n",
 	"session-id": undefined,
+	"tui-mode": undefined,
 }
 
 const PRE_DISPATCH_VALUE_FLAGS = new Set(
@@ -256,6 +257,11 @@ export const CLI_OPTIONS: Record<string, CliOptionDef> = {
 		multiple: true,
 		description: "Additional skill root directories (repeatable)",
 		placeholder: "<path>",
+	},
+	"tui-mode": {
+		type: "string",
+		description: "TUI mode for this session (fullscreen or regular)",
+		placeholder: "<mode>",
 	},
 	verbose: {
 		type: "boolean",
