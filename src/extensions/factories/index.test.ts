@@ -35,15 +35,18 @@ it("opens the inline menu, shows loading and cleans up after an unauthenticated 
 	}
 })
 
-it("does not start a terminal panel or read data in an RPC session", async () => {
+it("notifies and does not start a terminal panel or read data in an RPC session", async () => {
 	const pi = createExtensionApi()
 	const fetchMock = vi.fn<typeof globalThis.fetch>()
+	const ctx = { ...createCommandContext(), mode: "rpc" as const }
 	factoriesExtension(pi.api, {
 		fetch: fetchMock,
 		baseUrl: "https://api.example.test",
 		organizationId: "org-1",
 		getToken: async () => "tok-1",
 	})
-	await pi.getRegisteredCommand("factories").handler("", { ...createCommandContext(), mode: "rpc" })
+	await pi.getRegisteredCommand("factories").handler("", ctx)
+	expect(ctx.ui.notify).toHaveBeenCalledWith("/factories is only available in the interactive terminal.", "info")
+	expect(ctx.ui.custom).not.toHaveBeenCalled()
 	expect(fetchMock).not.toHaveBeenCalled()
 })

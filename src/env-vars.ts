@@ -154,6 +154,8 @@ export const IGNORED_ENV_VARS: string[] = [
 	// dev/staging endpoint overrides (same category as the OAuth overrides below)
 	"KIMCHI_REMOTE_ENDPOINT",
 	"KIMCHI_WEB_APP_URL",
+	"KIMCHI_FACTORY_API_URL",
+	"KIMCHI_FACTORY_ORG_ID",
 	// sentinel set by the container orchestrator, not by users
 	"KIMCHI_SANDBOX",
 	// debugging (set by kimchi itself when prompt debugging starts)

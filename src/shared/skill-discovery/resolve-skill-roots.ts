@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { dirname, isAbsolute, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -194,7 +194,9 @@ export function resolveSkillPathsForDiscovery(
 	const roots = resolveSkillRoots({
 		cwd,
 		homeDir: home,
-		bundledDir: options?.bundledDir,
+		// Discovery enumerates original per-skill directories below; skip
+		// materializing a filtered bundled temp dir only to discard it.
+		bundledDir: null,
 		configPaths: options?.configPaths ?? [],
 	})
 
@@ -217,26 +219,25 @@ export function resolveSkillPathsForDiscovery(
 		collectSkillNames(p, skillNamesFromStronger)
 	}
 
-	// Second pass: build the output path list.
+	// Second pass: build the output path list (weakest-first, matching resolveSkillRoots).
 	const paths: string[] = []
 	const seen = new Set<string>()
+
+	if (originalBundledDir) {
+		const normalizedBundled = resolve(originalBundledDir)
+		if (existsSync(normalizedBundled)) {
+			for (const skillDir of filterBundledSkills(normalizedBundled, skillNamesFromStronger)) {
+				seen.add(skillDir)
+				paths.push(skillDir)
+			}
+		}
+	}
 
 	for (const root of roots) {
 		if (root.kind === "harness") continue
 		const normalized = resolve(root.dir)
 		if (seen.has(normalized)) continue
 		if (!existsSync(normalized)) continue
-
-		if (root.kind === "bundled") {
-			if (!originalBundledDir) continue
-			// Other resolveSkillRoots consumers may need the cached gated view;
-			// discovery always enumerates the original per-skill directories.
-			for (const skillDir of filterBundledSkills(resolve(originalBundledDir), skillNamesFromStronger)) {
-				seen.add(skillDir)
-				paths.push(skillDir)
-			}
-			continue
-		}
 
 		seen.add(normalized)
 		paths.push(normalized)
@@ -254,10 +255,23 @@ export function resolveSkillPathsForDiscovery(
 	return paths
 }
 
+function isDirectoryEntry(
+	dir: string,
+	entry: { name: string; isDirectory(): boolean; isSymbolicLink(): boolean },
+): boolean {
+	if (entry.isDirectory()) return true
+	if (!entry.isSymbolicLink()) return false
+	try {
+		return statSync(join(dir, entry.name)).isDirectory()
+	} catch {
+		return false
+	}
+}
+
 function listSkillNames(dir: string): string[] {
 	try {
 		return readdirSync(dir, { withFileTypes: true })
-			.filter((e) => e.isDirectory())
+			.filter((e) => isDirectoryEntry(dir, e))
 			.map((e) => e.name)
 	} catch {
 		return []
@@ -342,14 +356,23 @@ function readDisablesSkillsNames(skillFilePath: string): string[] {
 	}
 }
 
-/** Materialize a filtered skill set for visibleBundledDir(), its only caller. */
-function copySkillsToTempDir(bundledDir: string, names: string[]): string {
+/** Materialize a filtered skill set for visibleBundledDir() via directory
+ *  symlinks/junctions so megabytes of bundled assets (PDF/office scripts, WASM)
+ *  are never copied to tmpdir on startup. Falls back to cpSync if symlinks are
+ *  unavailable on the host filesystem. */
+function linkSkillsToTempDir(bundledDir: string, names: string[]): string {
 	const tempDir = mkdtempSync(join(tmpdir(), "kimchi-bundled-skills-"))
 	process.once("exit", () => {
 		rmSync(tempDir, { recursive: true, force: true })
 	})
 	for (const name of names) {
-		cpSync(join(bundledDir, name), join(tempDir, name), { recursive: true })
+		const target = resolve(bundledDir, name)
+		const link = join(tempDir, name)
+		try {
+			symlinkSync(target, link, "junction")
+		} catch {
+			cpSync(target, link, { recursive: true })
+		}
 	}
 	return tempDir
 }
@@ -385,7 +408,7 @@ function visibleBundledDir(bundledDir: string): string | undefined {
 		if (oldDir !== undefined) rmSync(oldDir, { recursive: true, force: true })
 		visibleBundledDirCache.delete(oldKey)
 	}
-	const value = copySkillsToTempDir(bundledDir, visible)
+	const value = linkSkillsToTempDir(bundledDir, visible)
 	visibleBundledDirCache.set(key, value)
 	return value
 }
