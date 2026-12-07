@@ -111,7 +111,7 @@ test("theme selector selects galaxy and persists the setting", async ({ terminal
 		terminal.submit("")
 		await waitForText(terminal, PROMPT_READY, { timeoutMs: INPUT_TIMEOUT_MS })
 		trace.step("selection confirmed — prompt restored")
-		expect(terminal.getByText("Error")).not.toBeVisible()
+		await expect(terminal.getByText("Error")).not.toBeVisible()
 
 		const settings = JSON.parse(readFileSync(harnessSettingsPath(fixture.homeDir), "utf-8"))
 		expect(settings.theme).toBe("galaxy")
