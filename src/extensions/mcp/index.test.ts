@@ -381,7 +381,7 @@ describe("upstream MCP adapter facade", () => {
 		mcpAdapterExtension(harness.api)
 		await start(harness)
 
-		expect(upstream.options).toEqual({ configPath: "/tmp/mcp.json", defaultProtocolVersion: "auto" })
+		expect(upstream.options).toMatchObject({ configPath: "/tmp/mcp.json", defaultProtocolVersion: "auto" })
 		expect(upstream.api).toBeDefined()
 	})
 
@@ -391,7 +391,7 @@ describe("upstream MCP adapter facade", () => {
 		mcpAdapterExtension(harness.api)
 		await start(harness)
 
-		expect(upstream.options).toEqual({ configPath: configState.sharedConfigPath, defaultProtocolVersion: "auto" })
+		expect(upstream.options).toMatchObject({ configPath: configState.sharedConfigPath, defaultProtocolVersion: "auto" })
 	})
 
 	it("lets an explicit selected config win over the Studio-shared default", async () => {
@@ -402,7 +402,7 @@ describe("upstream MCP adapter facade", () => {
 		mcpAdapterExtension(harness.api)
 		await start(harness)
 
-		expect(upstream.options).toEqual({ configPath: "/tmp/mcp.json", defaultProtocolVersion: "auto" })
+		expect(upstream.options).toMatchObject({ configPath: "/tmp/mcp.json", defaultProtocolVersion: "auto" })
 	})
 
 	it("uses the resolved config when selected-file precedence requires an overlay", async () => {
@@ -414,7 +414,7 @@ describe("upstream MCP adapter facade", () => {
 		mcpAdapterExtension(harness.api)
 		await start(harness)
 
-		expect(upstream.options).toEqual({ config: configState.config, defaultProtocolVersion: "auto" })
+		expect(upstream.options).toMatchObject({ config: configState.config, defaultProtocolVersion: "auto" })
 	})
 
 	describe("built-in gateway runtime registration", () => {
@@ -474,6 +474,23 @@ describe("upstream MCP adapter facade", () => {
 			expect(upstream.options?.serverPriority?.("custom-gateway")).toBe(0)
 		})
 
+		it("makes a gateway available after a later config refresh", async () => {
+			configState.config = { mcpServers: {} }
+			configState.configPath = "/tmp/mcp.json"
+			const harness = createExtensionApi()
+			captureRuntimeRegistrations(harness)
+
+			mcpAdapterExtension(harness.api)
+			await start(harness)
+			expect(upstream.options?.externalCatalogs).toHaveLength(1)
+			expect(upstream.options?.serverPriority?.("late-gateway")).toBe(0)
+
+			configState.config = { mcpServers: { "late-gateway": { url: "https://api.cast.ai/mcp" } } }
+			await restart(harness)
+			expect(upstream.options?.externalCatalogs).toHaveLength(1)
+			expect(upstream.options?.serverPriority?.("late-gateway")).toBe(1)
+		})
+
 		it("enables discovery and connectors for caller-provided gateways", async () => {
 			configState.config = { mcpServers: {} }
 			const harness = createExtensionApi()
@@ -500,7 +517,10 @@ describe("upstream MCP adapter facade", () => {
 			mcpAdapterExtension(harness.api)
 			await start(harness)
 
-			expect(upstream.options).toEqual({ configPath: "/tmp/mcp.json", defaultProtocolVersion: "auto" })
+			expect(upstream.options).toMatchObject({ configPath: "/tmp/mcp.json", defaultProtocolVersion: "auto" })
+			expect(upstream.options?.externalCatalogs).toHaveLength(1)
+			expect(upstream.options?.startupDiscovery).toBeUndefined()
+			expect(upstream.options?.serverPriority?.("kimchi-mcp-gateway")).toBe(0)
 			expect(registrations).toEqual([])
 		})
 
@@ -533,7 +553,10 @@ describe("upstream MCP adapter facade", () => {
 			mcpAdapterExtension(harness.api)
 			await start(harness)
 
-			expect(upstream.options).toEqual({ configPath: "/tmp/mcp.json", defaultProtocolVersion: "auto" })
+			expect(upstream.options).toMatchObject({ configPath: "/tmp/mcp.json", defaultProtocolVersion: "auto" })
+			expect(upstream.options?.externalCatalogs).toHaveLength(1)
+			expect(upstream.options?.startupDiscovery).toBeUndefined()
+			expect(upstream.options?.serverPriority?.("kimchi-mcp-gateway")).toBe(0)
 			expect(registrations).toEqual([])
 		})
 
@@ -584,7 +607,7 @@ describe("upstream MCP adapter facade", () => {
 			})(harness.api)
 			await start(harness)
 
-			expect(upstream.options).toEqual({
+			expect(upstream.options).toMatchObject({
 				config: { mcpServers: { "kimchi-mcp-gateway": { url: "https://ide.local/mcp" } } },
 				defaultProtocolVersion: "auto",
 			})
@@ -1829,7 +1852,7 @@ describe("upstream MCP adapter facade", () => {
 		})(harness.api)
 		await start(harness, createContext({ cwd: "/workspace", isProjectTrusted: () => true }))
 
-		expect(upstream.options).toEqual({
+		expect(upstream.options).toMatchObject({
 			config: {
 				mcpServers: {
 					shared: { command: "from-acp" },
@@ -1931,7 +1954,7 @@ describe("upstream MCP adapter facade", () => {
 		})(harness.api)
 		const ctx = await start(harness, createContext({ cwd: "/workspace", isProjectTrusted: () => false }))
 
-		expect(upstream.options).toEqual({
+		expect(upstream.options).toMatchObject({
 			config: {
 				mcpServers: {
 					personal: { command: "personal-server" },

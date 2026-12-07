@@ -135,7 +135,13 @@ export async function runGatewayOAuth(
 	oauthAppId: string,
 	options: GatewayOAuthOptions = {},
 ): Promise<GatewayOAuthResult> {
-	const start = await startGatewayOAuthLogin(ctx, oauthAppId, options)
+	let start: GatewayOAuthStart
+	try {
+		start = await startGatewayOAuthLogin(ctx, oauthAppId, options)
+	} catch (error) {
+		if (options.signal?.aborted) return { ok: false, error: "cancelled" }
+		return { ok: false, error: error instanceof Error ? error.message : String(error) }
+	}
 	const openUrl = options.openUrl ?? (open as (url: string) => Promise<unknown>)
 	try {
 		await openUrl(start.authorizeUri)

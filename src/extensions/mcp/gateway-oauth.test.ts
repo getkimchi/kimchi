@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import type { GatewayConnectorContext } from "./gateway-connections.js"
 import {
 	disconnectGatewayOAuth,
@@ -115,6 +115,18 @@ describe("gateway OAuth", () => {
 			callerState: "CONNECTION_STATE_ERROR",
 			error: "The provider could not refresh this connection.",
 		})
+	})
+
+	it("returns login start failures through the normal result shape", async () => {
+		const fetchImpl = async (): Promise<Response> => json({ message: "gateway unavailable" }, 500)
+		const openUrl = vi.fn(async () => undefined)
+		const result = await runGatewayOAuth(ctx, "app-1", {
+			fetchImpl: fetchImpl as typeof globalThis.fetch,
+			openUrl,
+		})
+		expect(result.ok).toBe(false)
+		expect(result.error).toContain("gateway unavailable")
+		expect(openUrl).not.toHaveBeenCalled()
 	})
 
 	it("opens the browser and completes through the same credential", async () => {

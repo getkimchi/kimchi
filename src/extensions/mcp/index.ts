@@ -662,19 +662,14 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 			const gatewayServerNames = new Set(startupGatewayNames)
 			if (gateway !== undefined) gatewayServerNames.add(gateway.name)
 			activeGatewayServerNames = gatewayServerNames
-			const gatewayAvailable = gatewayServerNames.size > 0
 			const adapterOptions: McpAdapterOptions = {
-				...(gatewayAvailable
-					? {
-							externalCatalogs: [
-								createGatewayExternalCatalogProvider({
-									pi,
-									serverNames: () => [...activeGatewayServerNames],
-								}),
-							],
-							serverPriority: (serverName: string) => (activeGatewayServerNames.has(serverName) ? 1 : 0),
-						}
-					: {}),
+				externalCatalogs: [
+					createGatewayExternalCatalogProvider({
+						pi,
+						serverNames: () => [...activeGatewayServerNames],
+					}),
+				],
+				serverPriority: (serverName: string) => (activeGatewayServerNames.has(serverName) ? 1 : 0),
 				createSessionMetadataObserver: () => {
 					const generation = sessionGeneration
 					return (serverName: string, entry: ServerCacheEntry): void => {

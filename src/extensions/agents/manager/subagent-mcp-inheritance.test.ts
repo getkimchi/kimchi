@@ -150,7 +150,7 @@ describe("subagent MCP tool inheritance — real extension", () => {
 		// (the upstream loader discovers it as a global layer, so no programmatic
 		// config is passed). If the server config never loaded, the surface
 		// policy suppresses the proxy tool and the assertions below fail.
-		expect(upstream.options).toEqual({
+		expect(upstream.options).toMatchObject({
 			configPath: mcpConfigPath,
 			defaultProtocolVersion: "auto",
 			createSessionMetadataObserver: expect.any(Function),
