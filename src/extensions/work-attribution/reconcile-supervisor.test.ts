@@ -10,6 +10,7 @@ import {
 	requestWorkReconciliation,
 	resolveFirstTickDelayMs,
 	resolveReconciliationIntervalMs,
+	STOP_DRAIN_WAIT_MS,
 	subscribeCostReconciliation,
 	subscribeFileReconciliation,
 	subscribePullRequestReconciliation,
@@ -688,6 +689,68 @@ describe("shared file reconciliation", () => {
 			finish()
 		}
 	})
+
+	it("stops waiting for a cancelled pass after the drain bound and does not overlap it", async () => {
+		let finish!: () => void
+		const gate = new Promise<void>((resolve) => {
+			finish = resolve
+		})
+		let passSignal: AbortSignal | undefined
+		// A request already in flight that does not end with the abort.
+		passBody = async (_input, io) => {
+			passSignal = io.signal
+			await gate
+		}
+		const releases = trackPassReleases()
+		const stop = subscribe()
+		try {
+			await vi.waitFor(() => expect(passSignal).toBeDefined())
+			const started = performance.now()
+			await stop()
+			expect(performance.now() - started).toBeGreaterThanOrEqual(STOP_DRAIN_WAIT_MS - 50)
+			expect(passSignal?.aborted).toBe(true)
+			// The pass is still running and still holds the lease.
+			expect(releases()).toBe(0)
+			passBody = undefined
+			subscribe()
+			await vi.waitFor(() => expect(locks.lock).toHaveBeenCalledTimes(2))
+			await expect(vi.mocked(locks.lock).mock.results[1].value).rejects.toMatchObject({ code: "ELOCKED" })
+			expect(passInputs.length).toBe(1)
+			finish()
+			await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+			await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+			await vi.waitFor(() => expect(passInputs.length).toBe(2))
+		} finally {
+			finish()
+		}
+	}, 15_000)
+
+	it("stops waiting for a cancelled channel after the drain bound while the supervisor keeps running", async () => {
+		let finish!: () => void
+		const gate = new Promise<void>((resolve) => {
+			finish = resolve
+		})
+		let costSignal: AbortSignal | undefined
+		passBody = async (input) => {
+			if (input.costs && typeof input.costs === "object" && input.costs.signal) {
+				costSignal = input.costs.signal
+				await gate
+			}
+		}
+		const releases = trackPassReleases()
+		subscribe()
+		const stopCost = subscribeCostReconciliation()
+		try {
+			await vi.waitFor(() => expect(costSignal).toBeDefined())
+			const started = performance.now()
+			await stopCost()
+			expect(performance.now() - started).toBeGreaterThanOrEqual(STOP_DRAIN_WAIT_MS - 50)
+			expect(costSignal?.aborted).toBe(true)
+			expect(releases()).toBe(0)
+		} finally {
+			finish()
+		}
+	}, 15_000)
 
 	it("skips another process's lease without waiting and retries on the next interval", async () => {
 		const path = join(directory, "work-attribution")

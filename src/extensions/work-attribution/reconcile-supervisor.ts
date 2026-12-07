@@ -41,6 +41,27 @@ export function resolveFirstTickDelayMs(): number {
 	const value = raw !== undefined && raw.trim() !== "" ? Number(raw) : Number.NaN
 	return Number.isSafeInteger(value) && value >= 0 ? value : DEFAULT_FIRST_TICK_DELAY_MS
 }
+/**
+ * How long stop() waits for the work it cancelled. A pass runs every channel in
+ * one body and a request already in flight does not end with the abort, so an
+ * unbounded wait holds a quitting or switching session for as long as the
+ * slowest request. The pass was aborted before the wait and keeps the lease
+ * until it exits: it stops at its next check, and nothing can overlap it.
+ */
+export const STOP_DRAIN_WAIT_MS = 2000
+
+/** Waits for cancelled work to exit, for at most STOP_DRAIN_WAIT_MS. */
+async function drainedWithinBound(work: Promise<unknown> | undefined): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined
+	const expired = new Promise<void>((resolve) => {
+		timer = setTimeout(resolve, STOP_DRAIN_WAIT_MS)
+	})
+	try {
+		await Promise.race([work, expired])
+	} finally {
+		clearTimeout(timer)
+	}
+}
 type ChannelKind = "pull-requests" | "costs" | "reporting"
 /** Optional work with its own cancellation; unsubscribing waits only for that channel's pass. */
 interface Channel {
@@ -288,7 +309,7 @@ function subscribeReconciliation(subscriber: ReconciliationSubscriber): () => Pr
 				pending.push(channel.running)
 			}
 		if (current.subscribers.size) {
-			await Promise.all(pending)
+			await drainedWithinBound(Promise.all(pending))
 			return
 		}
 		clearInterval(current.timer)
@@ -297,7 +318,9 @@ function subscribeReconciliation(subscriber: ReconciliationSubscriber): () => Pr
 			current.firstTick = undefined
 		}
 		current.controller.abort()
-		await current.running
+		// A pass still running after the bound finishes on its own; a later subscriber starts a
+		// new supervisor, whose passes skip until this one releases the lease.
+		await drainedWithinBound(current.running)
 		if (supervisors.get(agentDir) === current) supervisors.delete(agentDir)
 	}
 }
