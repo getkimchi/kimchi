@@ -1709,7 +1709,7 @@ index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..94827878b6a9936bbb84a9866c449edb
          }
          // Add bottom border
          this.addChild(new DynamicBorder());
-@@ -230,10 +232,22 @@ export class ModelSelectorComponent extends Container {
+@@ -230,10 +232,26 @@ export class ModelSelectorComponent extends Container {
      }
      filterModels(query, preferredModel) {
          if (query) {
@@ -1724,16 +1724,20 @@ index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..94827878b6a9936bbb84a9866c449edb
 +            // Removal: drop when upstream ships equivalent model-first filtering
 +            // (upstream issue/PR publication pending, as for this selector patch).
 +            const normalizedQuery = query.trim().toLowerCase();
-+            const exactProvider = this.activeModels.some((item) => item.provider.toLowerCase() === normalizedQuery);
-+            if (!query.includes("/") && !exactProvider) {
-+                const modelMatches = fuzzyFilter(this.activeModels, query, (item) => `${item.id} ${item.model.name ?? ""}`);
++            const queryTokens = normalizedQuery.split(/[\s/]+/).filter(Boolean);
++            const hasProviderPrefix = this.activeModels.some((item) => item.provider.toLowerCase() === queryTokens[0]);
++            if (!query.includes("/") && !hasProviderPrefix) {
++                const modelMatches = fuzzyFilter(this.activeModels, query, (item) => {
++                    const defaultText = this.isDefaultModel(item.model) ? " default" : "";
++                    return `${item.id} ${item.model.name ?? ""}${defaultText}`;
++                });
 +                if (modelMatches.length > 0)
 +                    filtered = modelMatches;
 +            }
              if (this.isDefaultSearch(query)) {
                  const defaultItems = this.activeModels.filter((item) => this.isDefaultModel(item.model));
                  const defaultKeys = new Set(defaultItems.map((item) => `${item.provider}\0${item.id}`));
-@@ -265,23 +279,35 @@ export class ModelSelectorComponent extends Container {
+@@ -265,23 +283,35 @@ export class ModelSelectorComponent extends Container {
          this.listContainer.clear();
          const startIndex = Math.max(0, Math.min(this.selectedIndex - Math.floor(MAX_VISIBLE / 2), this.filteredModels.length - MAX_VISIBLE));
          const endIndex = Math.min(startIndex + MAX_VISIBLE, this.filteredModels.length);

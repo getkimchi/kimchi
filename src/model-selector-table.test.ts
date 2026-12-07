@@ -148,8 +148,8 @@ describe("/model selector capability table (installed patch)", () => {
 	})
 
 	it("prefers model matches over provider-only matches without breaking provider queries", () => {
-		const searchRows = (query: string, models?: Model<Api>[]) => {
-			const { component, renderPlain } = makeSelector({ models })
+		const searchRows = (query: string, models?: Model<Api>[], defaultModel?: { provider: string; id: string }) => {
+			const { component, renderPlain } = makeSelector({ models, defaultModel })
 			for (const key of query) component.handleInput(key)
 			return modelRows(renderPlain(120))
 		}
@@ -173,6 +173,19 @@ describe("/model selector capability table (installed patch)", () => {
 		const qualifiedRows = searchRows("kimchi-dev/glm")
 		expect(qualifiedRows).toHaveLength(1)
 		expect(qualifiedRows[0]).toContain("glm-5.3")
+
+		// Model-first filtering must retain the default model's searchable tag.
+		const geminiFlash = makeModel({ id: "gemini-2.5-flash", name: "Gemini Flash" })
+		const defaultRows = searchRows("fl", [KIMI, geminiFlash, GLM], { provider: GLM.provider, id: GLM.id })
+		expect(defaultRows).toHaveLength(2)
+		expect(defaultRows.some((row) => row.includes("gemini-2.5-flash"))).toBe(true)
+		expect(defaultRows.some((row) => row.includes("glm-5.3"))).toBe(true)
+
+		// Whitespace-qualified searches are equivalent to slash-qualified ones.
+		const spaceQualifiedRows = searchRows("anthropic claude", [CLAUDE, proxyClaude])
+		expect(spaceQualifiedRows).toHaveLength(2)
+		expect(spaceQualifiedRows.some((row) => row.includes("claude-sonnet-4-20250514"))).toBe(true)
+		expect(spaceQualifiedRows.some((row) => row.includes("anthropic/claude-sonnet-4-5"))).toBe(true)
 	})
 
 	it("humanizes context windows left-aligned (200k, 128k, 1M)", () => {
