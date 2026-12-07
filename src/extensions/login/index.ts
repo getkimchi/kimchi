@@ -2,6 +2,7 @@ import { join } from "node:path"
 import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { prepareActivePromptKimchiCredential } from "../../auth/active-prompt-refresh.js"
+import { loginAuthPath } from "../../auth/gateway-credentials.js"
 import { releasePreparedOAuthCredential } from "../../auth/short-lived-credential-handoff.js"
 import { loadConfig } from "../../config.js"
 import { isKimchiProvider, KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
@@ -25,7 +26,7 @@ export default function loginExtension(pi: ExtensionAPI): void {
 	// cached (gateway) models.json — without persisting a project-local endpoint into the global
 	// models.json. Only set when explicitly configured so the default gateway keeps flowing.
 	const { customLlmEndpoint } = loadConfig()
-	const authPath = join(agentDir, "auth.json")
+	const authPath = loginAuthPath(agentDir)
 	const kimchiOAuth = createKimchiProviderOAuth(authPath)
 	const sessionOAuthByRegistry = new WeakMap<object, typeof kimchiOAuth>()
 	const sessionOAuthFor = (owner: object) => {

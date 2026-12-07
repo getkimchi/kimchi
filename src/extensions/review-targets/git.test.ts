@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { GitCommandError, gitResultError, gitText } from "./git.js"
+import { GitCommandError, gitResultError, gitText, withReviewTargetFetchAuthorization } from "./git.js"
 
 function git(cwd: string, ...args: string[]): string {
 	return execFileSync("git", ["-C", cwd, ...args], {
@@ -54,6 +54,18 @@ describe("review target Git execution", () => {
 		await gitText(repo, ["worktree", "add", "--quiet", "--detach", checkout, "HEAD"])
 
 		expect(readFileSync(join(checkout, "data.dat"), "utf8")).toBe("original blob\n")
+	})
+
+	it("preserves scoped credentials through nested resolution wrappers", async () => {
+		const key = "credential.https://github.com.helper"
+		const result = await withReviewTargetFetchAuthorization(true, () =>
+			withReviewTargetFetchAuthorization(false, () =>
+				gitText(repo, ["config", "--get-all", key], {
+					config: [key, `${key}=!gh auth git-credential`],
+				}),
+			),
+		)
+		expect(result.split("\n")).toEqual(["", "!gh auth git-credential"])
 	})
 
 	it("omits carriage-return and percentage progress from Git errors", () => {

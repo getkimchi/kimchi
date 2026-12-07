@@ -16,6 +16,7 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent"
 import { COST_PER_PR_RESOURCE_ID } from "@getkimchi/kimchi-bridge/reconcile"
+import { getParsedCliArgs, type SessionResourceFlags } from "../../../cli-args.js"
 import { loadConfig } from "../../../config.js"
 import { isResourceEnabled } from "../../../resources/store.js"
 import { requireModelRuntime } from "../../../shared/model-runtime.js"
@@ -48,6 +49,7 @@ import requestTimingExtension from "../../request-timing.js"
 import { createResponseRecoveryExtension } from "../../response-recovery.js"
 import type { SkillTriggerHit } from "../../skills-manager/skill-triggers.js"
 import telemetryExtension from "../../telemetry/index.js"
+import { perfExtension } from "../../telemetry/perf/extension.js"
 import {
 	createWorkAttributionExtension,
 	getWorkId,
@@ -296,7 +298,7 @@ export interface ToolActivity {
  */
 export type InactivityMode = "any_event" | "model_only"
 
-export interface RunOptions {
+export interface RunOptions extends SessionResourceFlags {
 	/** ExtensionAPI instance — used for pi.exec() instead of execSync. */
 	pi: ExtensionAPI
 	model?: Model<Api>
@@ -569,13 +571,16 @@ async function runAgentInner(
 
 	const extensions = options.isolated ? false : config.extensions
 	const effectiveExtensions = options.workerReport && extensions === false ? [] : extensions
-	const skills = options.isolated ? false : config.skills
+	// A parent run with --no-skills hands its subagents no skills either.
+	const skills = options.isolated || options.noSkills || getParsedCliArgs().options["no-skills"] ? false : config.skills
 
 	const configurationCwd = options.isolateProjectConfiguration ? ctx.cwd : effectiveCwd
 	const pinnedLanguage = loadConfig({ cwd: configurationCwd }).language
 	const extras: PromptExtras = {
 		contextFiles:
-			agentConfig?.includeContextFiles && !options.isolated ? loadProjectContextFiles(effectiveCwd) : undefined,
+			agentConfig?.includeContextFiles && !options.isolated && !options.noContextFiles
+				? loadProjectContextFiles(effectiveCwd)
+				: undefined,
 		// "replace"-mode agents do not inherit the parent prompt, so the pinned
 		// language rule has to be carried explicitly; "append" mode inherits it.
 		languageBlock: pinnedLanguage === undefined ? undefined : pinnedLanguageSection(pinnedLanguage),
@@ -1243,7 +1248,7 @@ export interface InlineExtensionFactoryDeps {
  * bash clamp deadline. Assembles the factories in the canonical order —
  * telemetry, work-attribution, request-timing, auto-model routing + prompt
  * rebuild, bash clamp/default-timeout, infrastructure breaker, DAP,
- * worker-report, MCP adapter.
+ * worker-report, MCP adapter, worker permission gate, perf.
  */
 export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps): InlineExtension[] {
 	// The subagent budget clamp must be wired with the deadline computed
@@ -1328,6 +1333,8 @@ export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps):
 	// The caller constructs this before loader initialization so a load failure
 	// cannot be swallowed into an unchecked child. Isolation never disables the gate.
 	extensionFactories.push({ name: WORKER_PERMISSIONS_EXTENSION_NAME, factory: deps.workerPermissionsExtension })
+	// Last, matching the main list. It adds no tools, so the gate still sees every tool provider.
+	extensionFactories.push(perfExtension)
 	return extensionFactories
 }
 

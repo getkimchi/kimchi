@@ -10,7 +10,8 @@ export function mountInputPanel(
 	const editor = tui.getFocusedComponent()
 	const renderEditor = editor?.render
 	tui.render = (width) => {
-		const lines = render.call(tui, width)
+		// pi-tui ≥1.6 returns the TUI's cached array; overlaying in place would corrupt later frames.
+		const lines = [...render.call(tui, width)]
 		const marker = lines.findIndex((line) => line.includes(CURSOR_MARKER))
 		if (marker < 0) return lines
 		const menu = renderPanel(width)

@@ -4,6 +4,7 @@ import { homedir } from "node:os"
 import { join, relative, resolve } from "node:path"
 import type { RetrySettings } from "@earendil-works/pi-coding-agent"
 import type { ReportingConsentSnapshot } from "@getkimchi/kimchi-bridge/reconcile"
+import { defaultAgentDir, HARNESS_SKILLS_REL } from "./agent-dir.js"
 import { readJson, writeJson } from "./config/json.js"
 import { isProjectScopeAllowed } from "./project-scope-trust.js"
 import {
@@ -25,7 +26,6 @@ import {
 import { getVersion } from "./utils.js"
 
 const KIMCHI_CONFIG_PATH = resolve(homedir(), ".config", "kimchi", "config.json")
-const AGENT_CONFIG_DIR = resolve(homedir(), ".config", "kimchi", "harness")
 
 let startupApiKey: string | undefined
 
@@ -50,7 +50,7 @@ export function getApiKeySource(): ApiKeySource {
 	return getEnvironmentApiKey() ? "environment" : "config"
 }
 
-export const ALWAYS_SHOWN_SKILL_PATHS = [join(".config", "kimchi", "harness", "skills")]
+export const ALWAYS_SHOWN_SKILL_PATHS = [HARNESS_SKILLS_REL]
 
 export const OPTIONAL_SKILL_PATHS = [join(".pi", "agent", "skills"), join(".claude", "skills")]
 
@@ -194,6 +194,21 @@ export function firstRunSettingsDefaults(): Record<string, unknown> {
 export function ensureHideThinkingBlockDefault(settings: Record<string, unknown>): boolean {
 	if ("hideThinkingBlock" in settings) return false
 	settings.hideThinkingBlock = true
+	return true
+}
+
+/**
+ * Keep Pi's pre-1.6 prompt-cache warming behaviour. Pi 1.6 changed the
+ * `cacheWarming` default from "streaming" to "idle", which keeps eligible
+ * caches warm for up to 30 minutes between runs with extra (billed) refresh
+ * requests. Adopting that is a product decision, not part of a version bump,
+ * so kimchi seeds "streaming" when the key is absent; an explicit user value
+ * (including "idle" or "off") is left alone.
+ */
+export const CACHE_WARMING_DEFAULT = "streaming"
+export function ensureCacheWarmingDefault(settings: Record<string, unknown>): boolean {
+	if ("cacheWarming" in settings) return false
+	settings.cacheWarming = CACHE_WARMING_DEFAULT
 	return true
 }
 
@@ -834,7 +849,7 @@ export function loadConfig(options?: { configPath?: string; cwd?: string }): Kim
 
 	return {
 		apiKey: getEnvironmentApiKey() || extras.apiKey || "",
-		agentConfigDir: AGENT_CONFIG_DIR,
+		agentConfigDir: getAgentConfigDir(),
 		region,
 		selfHostedEndpoints,
 		llmEndpoint: envLlmBaseUrl ? openAiBaseUrl(gateway) : (extras.llmEndpoint ?? openAiBaseUrl(gateway)),
@@ -1072,7 +1087,7 @@ export function getApiKeyMismatchWarning(savedKey = getSavedApiKey()): string | 
 }
 
 export function getAgentConfigDir(): string {
-	return AGENT_CONFIG_DIR
+	return process.env.KIMCHI_CODING_AGENT_DIR || defaultAgentDir()
 }
 
 function updateConfigFile(

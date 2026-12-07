@@ -5,10 +5,10 @@
  * execute-handler.ts so it can be tested without pi-mono dependencies.
  */
 
-import { StringEnum } from "@earendil-works/pi-ai"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { Container, Spacer, Text } from "@earendil-works/pi-tui"
 import { Type } from "typebox"
+import { StringEnum } from "../../shared/string-enum.js"
 import { formatCount } from "../format.js"
 import { clearSpinner, type SpinnerState, spinnerFrame, tickSpinner } from "../spinner.js"
 import { shutdownBrowserPool } from "./browser-pool.js"

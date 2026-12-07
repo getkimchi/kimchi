@@ -261,14 +261,18 @@ export async function promptForApproval(opts: PromptOptions): Promise<ApprovalOu
 		onWithdraw = () => {
 			withdrawn = true
 			resolve(undefined)
+			// Pi stacks dialogs: a selector that only gave way would come back
+			// after the new dialog, with nobody left to read the answer.
+			// Aborting removes just this selector from the stack.
+			selectionAbort.abort()
 		}
 	})
 	const stopWatching = opts.onForeignDialog?.(onWithdraw, "selector")
 	let choice: string | undefined
 	try {
 		if (!withdrawn) {
-			// The race sits inside withWorkingHidden: a selector that lost its
-			// slot never settles, and must not keep the working animation paused.
+			// The race sits inside withWorkingHidden: a withdrawn selector must
+			// not keep the working animation paused.
 			choice = await withWorkingHidden(
 				ctx,
 				() => {
@@ -311,12 +315,10 @@ export async function promptForApproval(opts: PromptOptions): Promise<ApprovalOu
  * The optional text after "No". The decision is already made, so every way
  * out of the text box is a denial; only the text can be missing.
  *
- * A prompt that watches for other dialogs keeps watching here. A dialog that
- * takes the text box's place leaves its promise pending for good, and with
- * it the caller's place in the prompt queue. A later abort would then reach
- * the text box and clear whatever dialog is on screen in its place. So a
- * displaced text box settles at once, with no text, and no abort is
- * forwarded to it afterwards.
+ * A prompt that watches for other dialogs keeps watching here. Pi stacks
+ * dialogs: a text box that another dialog covers would come back after it,
+ * with nobody left to read the answer. So a displaced text box settles at
+ * once, with no text, and is closed.
  */
 async function askForFeedback(opts: PromptOptions): Promise<string | undefined> {
 	const { ctx } = opts
@@ -333,8 +335,8 @@ async function askForFeedback(opts: PromptOptions): Promise<string | undefined> 
 	const displacement = new Promise<undefined>((resolve) => {
 		onDisplaced = () => {
 			displaced = true
-			opts.signal?.removeEventListener("abort", forwardAbort)
 			resolve(undefined)
+			inputAbort.abort()
 		}
 	})
 	const stopWatching = opts.onForeignDialog(onDisplaced, "feedback")
@@ -432,6 +434,30 @@ export function describeCall(toolName: string, input: Record<string, unknown>): 
 	} catch {
 		return lower
 	}
+}
+
+/** A call's other fields as plain lines: "Description: …", "Timeout: 60 s" (bash counts its timeout in seconds). */
+export function fieldLines(fields: Record<string, unknown>): string[] {
+	return Object.entries(fields).map(([key, value]) => {
+		const shown =
+			key === "timeout" && typeof value === "number"
+				? `${value} s`
+				: typeof value === "string"
+					? value
+					: JSON.stringify(value)
+		return `${key.charAt(0).toUpperCase()}${key.slice(1)}: ${shown}`
+	})
+}
+
+/** Like describeCall, but complete, for someone who reviews the call without this session's screen. */
+export function describeCallInFull(toolName: string, input: Record<string, unknown>): string {
+	const lower = toolName.toLowerCase()
+	if (lower === "bash" && typeof input.command === "string") {
+		// The command reads best as itself; its description, timeout and anything else follow it, a line each.
+		const { command: _command, ...rest } = input
+		return [describeCall(toolName, input), ...fieldLines(rest)].join("\n")
+	}
+	return `${lower}(${JSON.stringify(input, null, 2)})`
 }
 
 /** Like describeCall, but applies shiki syntax highlighting when the tool/language is supported. */

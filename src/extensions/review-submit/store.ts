@@ -24,6 +24,25 @@ export const REVIEW_FINDING_TYPES = [
 	"docs",
 	"design",
 ] as const
+export const REVIEW_REPLY_VERDICTS = [
+	"fixed",
+	"not_fixed",
+	"partially_fixed",
+	"no_longer_applicable",
+	"withdrawn",
+	"regressed",
+	"unverified",
+] as const
+export type ReviewReplyAction = "resolve" | "reopen" | "none"
+export const REVIEW_REPLY_ALLOWED_ACTIONS: Record<ReviewReplyVerdict, readonly ReviewReplyAction[]> = {
+	fixed: ["resolve", "none"],
+	not_fixed: ["none", "reopen"],
+	partially_fixed: ["none", "reopen"],
+	no_longer_applicable: ["resolve", "none"],
+	withdrawn: ["resolve", "none"],
+	regressed: ["none", "reopen"],
+	unverified: ["none"],
+}
 export const FINDING_TEXT_LIMITS = {
 	title: 80,
 	description: 250,
@@ -35,6 +54,12 @@ export const FINDING_DRAFT_TARGETS: Partial<Record<keyof typeof FINDING_TEXT_LIM
 	explanation: 1600,
 	suggestion: 400,
 }
+export const SUMMARY_TRIAGE_LIMITS = {
+	items: 20,
+	titleCodePoints: 80,
+	pathCodePoints: 512,
+	textCodePoints: 500,
+} as const
 
 const COMMENTABLE_LINES_SCHEMA_VERSION = "commentable-lines/v1"
 const COMMENTS_SCHEMA_VERSION = "review-comments/v1"
@@ -51,10 +76,25 @@ const FINDING_FIELDS = [
 	"suggestion",
 	"priority",
 	"type",
+	"origin",
+	"deferred",
 	"derived_from",
 ]
 const FINDING_RECORD_FIELDS = ["schema_version", "id", "writer", "seq", "created_at", ...FINDING_FIELDS]
-const SUMMARY_FIELDS = ["body", "score", "estimated_effort_to_review", "environment_gaps", "coverage"]
+const SUMMARY_FIELDS = [
+	"body",
+	"score",
+	"estimated_effort_to_review",
+	"environment_gaps",
+	"coverage",
+	"reviewed",
+	"checks",
+	"relevant_tests_failed",
+	"pre_existing",
+	"outside_scope",
+	"edge_cases",
+	"completion",
+]
 const COVERAGE_FIELDS = [
 	"status",
 	"unfinished_lenses",
@@ -71,11 +111,13 @@ const REPLY_FIELDS = ["thread_id", "body", "action", "verdict", "evidence_kind",
 const PRIORITIES = new Set<string>(REVIEW_FINDING_PRIORITIES)
 const FINDING_TYPES = new Set<string>(REVIEW_FINDING_TYPES)
 const ACTIONS = new Set(["resolve", "reopen", "none"])
-const VERDICTS = new Set(["fixed", "not_fixed", "partially_fixed", "no_longer_applicable", "regressed", "unverified"])
+const VERDICTS = new Set<string>(REVIEW_REPLY_VERDICTS)
 const EVIDENCE_KINDS = new Set(["code_reference", "existing_test", "new_test", "none"])
 
 export type ReviewFindingPriority = (typeof REVIEW_FINDING_PRIORITIES)[number]
 export type ReviewFindingType = (typeof REVIEW_FINDING_TYPES)[number]
+export type ReviewFindingOrigin = "introduced" | "pre_existing" | "unknown"
+export type ReviewReplyVerdict = (typeof REVIEW_REPLY_VERDICTS)[number]
 export interface FindingInput {
 	path: string
 	line: number
@@ -85,6 +127,8 @@ export interface FindingInput {
 	suggestion: string
 	priority: ReviewFindingPriority
 	type: ReviewFindingType
+	origin?: ReviewFindingOrigin
+	deferred?: true
 	derived_from?: string[]
 }
 
@@ -118,12 +162,38 @@ export interface ReviewCoverage {
 	findings_by_priority: Record<ReviewFindingPriority, number>
 }
 
+export interface ReviewSummaryChecks {
+	status: "ran" | "partial" | "not_run" | "static"
+	reason?: string
+}
+
+export interface ReviewSummaryCompletion {
+	reviewers_total: number
+	reviewers_finished: number
+	reviewers_failed: number
+	time_limit_reached: boolean
+}
+
+export interface ReviewSummaryFinding {
+	title: string
+	path: string
+	line: number
+	note: string
+}
+
 export interface SummaryInput {
 	body: string
 	score?: number
 	estimated_effort_to_review?: number
 	environment_gaps?: EnvironmentGap[]
 	coverage?: ReviewCoverage
+	reviewed?: string
+	checks?: ReviewSummaryChecks
+	relevant_tests_failed?: boolean
+	pre_existing?: ReviewSummaryFinding[]
+	outside_scope?: ReviewSummaryFinding[]
+	edge_cases?: string[]
+	completion?: ReviewSummaryCompletion
 }
 
 export interface ReviewSummaryRecord {
@@ -135,6 +205,13 @@ export interface ReviewSummaryRecord {
 	estimated_effort_to_review?: number
 	environment_gaps: EnvironmentGap[]
 	coverage?: ReviewCoverage
+	reviewed?: string
+	checks?: ReviewSummaryChecks
+	relevant_tests_failed?: boolean
+	pre_existing?: ReviewSummaryFinding[]
+	outside_scope?: ReviewSummaryFinding[]
+	edge_cases?: string[]
+	completion?: ReviewSummaryCompletion
 }
 
 export interface ReplyInput {
@@ -211,6 +288,7 @@ interface ReviewThread {
 	thread_id: string
 	is_ours: boolean
 	mentions_bot: boolean
+	resolved?: boolean
 }
 
 function accepted(message: string, id?: string, seq?: number): SubmitResult {
@@ -223,6 +301,14 @@ function rejected(reason: string, message: string, details: Partial<SubmitResult
 
 function invalidField(field: string, message: string, limit?: number): SubmitResult {
 	return rejected("invalid_field", message, { field, ...(limit === undefined ? {} : { limit }) })
+}
+
+function isReviewReplyAction(value: string): value is ReviewReplyAction {
+	return ACTIONS.has(value)
+}
+
+function isReviewReplyVerdict(value: string): value is ReviewReplyVerdict {
+	return VERDICTS.has(value)
 }
 
 function utf8Length(value: string): number {
@@ -255,6 +341,100 @@ function validateInteger(value: unknown, field: string, minimum: number, maximum
 		return invalidField(field, `${field} must be an integer ${range}.`)
 	}
 	return undefined
+}
+
+function normalizeSummaryTriageText(value: unknown, field: string, maximum: number): string | SubmitResult {
+	if (typeof value !== "string") {
+		return invalidField(field, `${field} must be a string of 1 to ${maximum} Unicode code points after trimming.`)
+	}
+	if (/[\p{Cc}\u2028\u2029]/u.test(value)) {
+		return invalidField(field, `${field} must be single-line text without control or line-separator characters.`)
+	}
+	const normalized = value.trim()
+	const length = [...normalized].length
+	if (length < 1 || length > maximum) {
+		return invalidField(
+			field,
+			`${field} must contain 1 to ${maximum} Unicode code points after trimming; actual length is ${length}.`,
+			maximum,
+		)
+	}
+	return normalized
+}
+
+function validateSummaryTriage(input: SummaryInput): {
+	values: Pick<SummaryInput, "pre_existing" | "outside_scope" | "edge_cases">
+	error?: SubmitResult
+} {
+	const values: Pick<SummaryInput, "pre_existing" | "outside_scope" | "edge_cases"> = {}
+	for (const field of ["pre_existing", "outside_scope"] as const) {
+		const items = input[field]
+		if (items === undefined) continue
+		if (!Array.isArray(items) || items.length > SUMMARY_TRIAGE_LIMITS.items) {
+			return {
+				values,
+				error: invalidField(
+					field,
+					`${field} accepts at most ${SUMMARY_TRIAGE_LIMITS.items} items.`,
+					SUMMARY_TRIAGE_LIMITS.items,
+				),
+			}
+		}
+		const normalizedItems: ReviewSummaryFinding[] = []
+		for (const [index, item] of items.entries()) {
+			if (!item || typeof item !== "object" || Array.isArray(item)) {
+				return { values, error: invalidField(`${field}[${index}]`, `${field}[${index}] must be an object.`) }
+			}
+			const unknown = validateFields(item as unknown as Record<string, unknown>, ["title", "path", "line", "note"])
+			if (unknown) return { values, error: unknown }
+			const title = normalizeSummaryTriageText(
+				item.title,
+				`${field}[${index}].title`,
+				SUMMARY_TRIAGE_LIMITS.titleCodePoints,
+			)
+			if (typeof title !== "string") return { values, error: title }
+			const path = normalizeSummaryTriageText(
+				item.path,
+				`${field}[${index}].path`,
+				SUMMARY_TRIAGE_LIMITS.pathCodePoints,
+			)
+			if (typeof path !== "string") return { values, error: path }
+			const note = normalizeSummaryTriageText(
+				item.note,
+				`${field}[${index}].note`,
+				SUMMARY_TRIAGE_LIMITS.textCodePoints,
+			)
+			if (typeof note !== "string") return { values, error: note }
+			const lineError = validateInteger(item.line, `${field}[${index}].line`, 1, MAX_CONSUMER_INT32)
+			if (lineError) return { values, error: lineError }
+			normalizedItems.push({ title, path, line: item.line, note })
+		}
+		if (normalizedItems.length > 0) values[field] = normalizedItems
+	}
+	if (input.edge_cases !== undefined) {
+		if (!Array.isArray(input.edge_cases) || input.edge_cases.length > SUMMARY_TRIAGE_LIMITS.items) {
+			return {
+				values,
+				error: invalidField(
+					"edge_cases",
+					`edge_cases accepts at most ${SUMMARY_TRIAGE_LIMITS.items} items.`,
+					SUMMARY_TRIAGE_LIMITS.items,
+				),
+			}
+		}
+		const edgeCases: string[] = []
+		for (const [index, edgeCase] of input.edge_cases.entries()) {
+			const normalized = normalizeSummaryTriageText(
+				edgeCase,
+				`edge_cases[${index}]`,
+				SUMMARY_TRIAGE_LIMITS.textCodePoints,
+			)
+			if (typeof normalized !== "string") return { values, error: normalized }
+			edgeCases.push(normalized)
+		}
+		if (edgeCases.length > 0) values.edge_cases = edgeCases
+	}
+	return { values }
 }
 
 function validateFindingText(value: unknown, field: keyof typeof FINDING_TEXT_LIMITS): SubmitResult | undefined {
@@ -714,6 +894,15 @@ function validateFindingValues(input: FindingInput): SubmitResult | undefined {
 	if (!FINDING_TYPES.has(input.type)) {
 		return invalidField("type", `type must be one of ${REVIEW_FINDING_TYPES.join(", ")}.`)
 	}
+	if (input.origin !== undefined && !["introduced", "pre_existing", "unknown"].includes(input.origin)) {
+		return invalidField("origin", "origin must be introduced, pre_existing, or unknown.")
+	}
+	if (input.deferred !== undefined && input.deferred !== true) {
+		return invalidField("deferred", "deferred must be true when present; omit it otherwise.")
+	}
+	if (input.origin === "pre_existing" && input.deferred === true) {
+		return invalidField("deferred", "pre_existing findings cannot also be deferred.")
+	}
 	if (input.derived_from !== undefined) {
 		if (!Array.isArray(input.derived_from) || input.derived_from.length > MAX_DERIVED_FROM_IDS) {
 			return invalidField(
@@ -830,6 +1019,8 @@ export async function submitFinding(input: FindingInput, context: ReviewSubmitCo
 				suggestion: normalized.suggestion,
 				priority: normalized.priority,
 				type: normalized.type,
+				...(normalized.origin === undefined ? {} : { origin: normalized.origin }),
+				...(normalized.deferred === true ? { deferred: true } : {}),
 				...(normalized.derived_from === undefined ? {} : { derived_from: normalized.derived_from }),
 			}
 		},
@@ -846,6 +1037,53 @@ export async function submitSummary(input: SummaryInput, context: ReviewSubmitCo
 	if (bodyError) return bodyError
 	const coverageError = validateCoverage(input.coverage)
 	if (coverageError) return coverageError
+	const triage = validateSummaryTriage(input)
+	if (triage.error) return triage.error
+	if (input.reviewed !== undefined) {
+		const error = validateString(input.reviewed, "reviewed", 350)
+		if (error) return error
+		if (input.reviewed.trim().length === 0) return invalidField("reviewed", "reviewed must be non-empty.")
+	}
+	if (input.checks !== undefined) {
+		if (!input.checks || typeof input.checks !== "object" || Array.isArray(input.checks)) {
+			return invalidField("checks", "checks must be an object.")
+		}
+		const unknown = validateFields(input.checks as unknown as Record<string, unknown>, ["status", "reason"])
+		if (unknown) return unknown
+		if (!["ran", "partial", "not_run", "static"].includes(input.checks.status)) {
+			return invalidField("checks.status", "checks.status must be ran, partial, not_run, or static.")
+		}
+		if (input.checks.reason !== undefined) {
+			const error = validateString(input.checks.reason, "checks.reason", 300)
+			if (error) return error
+		}
+	}
+	if (input.relevant_tests_failed !== undefined && typeof input.relevant_tests_failed !== "boolean") {
+		return invalidField("relevant_tests_failed", "relevant_tests_failed must be boolean.")
+	}
+	if (input.completion !== undefined) {
+		const completion = input.completion
+		if (!completion || typeof completion !== "object" || Array.isArray(completion)) {
+			return invalidField("completion", "completion must be an object.")
+		}
+		const unknown = validateFields(completion as unknown as Record<string, unknown>, [
+			"reviewers_total",
+			"reviewers_finished",
+			"reviewers_failed",
+			"time_limit_reached",
+		])
+		if (unknown) return unknown
+		for (const field of ["reviewers_total", "reviewers_finished", "reviewers_failed"] as const) {
+			const error = validateInteger(completion[field], `completion.${field}`, 0)
+			if (error) return error
+		}
+		if (typeof completion.time_limit_reached !== "boolean") {
+			return invalidField("completion.time_limit_reached", "completion.time_limit_reached must be boolean.")
+		}
+		if (completion.reviewers_finished + completion.reviewers_failed > completion.reviewers_total) {
+			return invalidField("completion", "completion reviewers exceed reviewers_total.")
+		}
+	}
 	for (const [field, minimum, maximum] of [
 		["score", 0, 100],
 		["estimated_effort_to_review", 1, 5],
@@ -891,6 +1129,13 @@ export async function submitSummary(input: SummaryInput, context: ReviewSubmitCo
 				: { estimated_effort_to_review: input.estimated_effort_to_review }),
 			environment_gaps: gaps,
 			...(input.coverage === undefined ? {} : { coverage: input.coverage }),
+			...(input.reviewed === undefined ? {} : { reviewed: input.reviewed }),
+			...(input.checks === undefined ? {} : { checks: input.checks }),
+			...(input.relevant_tests_failed === undefined ? {} : { relevant_tests_failed: input.relevant_tests_failed }),
+			...(triage.values.pre_existing === undefined ? {} : { pre_existing: triage.values.pre_existing }),
+			...(triage.values.outside_scope === undefined ? {} : { outside_scope: triage.values.outside_scope }),
+			...(triage.values.edge_cases === undefined ? {} : { edge_cases: triage.values.edge_cases }),
+			...(input.completion === undefined ? {} : { completion: input.completion }),
 		}
 		const contents = `${JSON.stringify(record, null, 2)}\n`
 		if (utf8Length(contents) > MAX_OUTPUT_FILE_BYTES) {
@@ -945,6 +1190,7 @@ async function loadThreads(context: ReviewSubmitContext): Promise<{ threads?: Re
 		return invalidCommentsContext("schema_version", `expected ${COMMENTS_SCHEMA_VERSION}`)
 	}
 	if (!Array.isArray(document.threads)) return invalidCommentsContext("threads", "expected an array")
+	const threads: ReviewThread[] = []
 	for (const [index, thread] of document.threads.entries()) {
 		if (thread === null || typeof thread !== "object" || Array.isArray(thread)) {
 			return invalidCommentsContext(`threads[${index}]`, "expected an object")
@@ -964,8 +1210,18 @@ async function loadThreads(context: ReviewSubmitContext): Promise<{ threads?: Re
 		if (typeof candidate.mentions_bot !== "boolean") {
 			return invalidCommentsContext(`threads[${index}].mentions_bot`, "expected a boolean")
 		}
+		const resolved = candidate.resolved
+		if (resolved !== undefined && resolved !== null && typeof resolved !== "boolean") {
+			return invalidCommentsContext(`threads[${index}].resolved`, "expected a boolean or null when present")
+		}
+		threads.push({
+			thread_id: candidate.thread_id,
+			is_ours: candidate.is_ours,
+			mentions_bot: candidate.mentions_bot,
+			...(typeof resolved === "boolean" ? { resolved } : {}),
+		})
 	}
-	return { threads: document.threads as ReviewThread[] }
+	return { threads }
 }
 
 /** Validate reply fields, verdict support, and the producer-supplied thread
@@ -984,8 +1240,10 @@ export async function validateReviewReplyInput(
 	if (threadError) return threadError
 	const bodyError = validateString(input.body, "body", 64 * 1024)
 	if (bodyError) return bodyError
-	if (!ACTIONS.has(input.action)) return invalidField("action", "action must be resolve, reopen, or none.")
-	if (input.verdict !== undefined && !VERDICTS.has(input.verdict)) {
+	const action = input.action
+	if (!isReviewReplyAction(action)) return invalidField("action", "action must be resolve, reopen, or none.")
+	const verdict = input.verdict
+	if (verdict !== undefined && !isReviewReplyVerdict(verdict)) {
 		return invalidField("verdict", "verdict is not a supported review verdict.")
 	}
 	if (input.evidence_kind !== undefined && !EVIDENCE_KINDS.has(input.evidence_kind)) {
@@ -1030,6 +1288,57 @@ export async function validateReviewReplyInput(
 				"evidence",
 				"evidence is required for a thread on one of our findings; use an empty string when absent.",
 			)
+		}
+	}
+	if (verdict !== undefined && !REVIEW_REPLY_ALLOWED_ACTIONS[verdict].includes(action)) {
+		return invalidField("action", `verdict ${verdict} does not allow action ${action}.`)
+	}
+	if (input.verdict === "withdrawn") {
+		if (ours && input.action === "none" && thread.resolved !== true) {
+			return invalidField(
+				"action",
+				"A withdrawn verdict on an open own thread requires action resolve; action none is only valid on an already-resolved own thread or a mention-only thread.",
+			)
+		}
+		if (input.evidence_kind === undefined || input.evidence_kind === "none") {
+			return invalidField(
+				"evidence_kind",
+				"A withdrawn verdict requires evidence_kind other than none and non-empty evidence identifying the probe, test, or code path that disproves the earlier finding.",
+			)
+		}
+		if (input.evidence === undefined || input.evidence.trim().length === 0) {
+			return invalidField(
+				"evidence",
+				"A withdrawn verdict requires non-empty evidence identifying the probe, test, or code path that disproves the earlier finding.",
+			)
+		}
+	}
+	if (ours) {
+		if (input.action === "resolve" && thread.resolved === true) {
+			return invalidField(
+				"action",
+				`Thread ${thread.thread_id} is already resolved in comments.json; action resolve is only valid on an open thread.`,
+			)
+		}
+		if (input.action === "reopen" && thread.resolved !== true) {
+			return invalidField(
+				"action",
+				`Thread ${thread.thread_id} is open in comments.json; action reopen is only valid on a resolved thread. Use action none for a still-present finding on an open thread.`,
+			)
+		}
+		if (input.action === "reopen") {
+			if (input.evidence_kind === "none") {
+				return invalidField(
+					"evidence_kind",
+					"Reopening a resolved thread requires new evidence at the current head: evidence_kind must be other than none and evidence must be non-empty.",
+				)
+			}
+			if (input.evidence === undefined || input.evidence.trim().length === 0) {
+				return invalidField(
+					"evidence",
+					"Reopening a resolved thread requires new evidence at the current head; provide a failing probe, test, or changed line in evidence.",
+				)
+			}
 		}
 	}
 

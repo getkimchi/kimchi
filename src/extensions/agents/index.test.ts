@@ -262,6 +262,7 @@ import type { Component } from "@earendil-works/pi-tui"
 import { listBackgroundWork, stopBackgroundWork } from "../../shared/background-work.js"
 import { createContext, createLiveContext, createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { entryRenderOptions } from "../__mocks__/keybinding-hints.js"
 import { sessionHasImages } from "../model-guard.js"
 import { handleRemoteCompletion } from "../remote-run/post-completion.js"
 import agentsExtension from "./index.js"
@@ -820,7 +821,7 @@ describe("spawnFermentV2VerifierAgent", () => {
 		expect(type).toBe("Verifier")
 		expect(prompt).toBe("verify the work")
 		expect(options).toMatchObject({
-			description: "Ferment verifier",
+			description: "Ferment V2 verifier",
 			visibility: "system",
 			model: verifierModel,
 			cwd: ctx.cwd,
@@ -1104,7 +1105,7 @@ describe("user abort suppresses the remote completion dropdown", () => {
 		manager.onComplete(record)
 
 		expect(vi.mocked(handleRemoteCompletion)).not.toHaveBeenCalled()
-		expect(notify).toHaveBeenCalledWith(expect.stringContaining("/ferment-legacy resume"), "info")
+		expect(notify).toHaveBeenCalledWith(expect.stringContaining("/ferment resume"), "info")
 	})
 
 	it("still shows the dropdown when no abort happened", () => {
@@ -2715,7 +2716,7 @@ describe("unparseable agent files", () => {
 		pi: ReturnType<typeof makeMockPi>,
 		data: SkippedAgentFilesEntryData,
 		expanded = false,
-	): string[] | undefined => {
+	): readonly string[] | undefined => {
 		const registered = vi
 			.mocked(pi.registerEntryRenderer)
 			.mock.calls.find(([customType]) => customType === SKIPPED_AGENT_FILES_ENTRY)?.[1]
@@ -2731,7 +2732,7 @@ describe("unparseable agent files", () => {
 				customType: SKIPPED_AGENT_FILES_ENTRY,
 				data,
 			},
-			{ expanded },
+			entryRenderOptions(expanded),
 			theme,
 		)?.render(120)
 	}

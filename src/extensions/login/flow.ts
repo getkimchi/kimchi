@@ -12,6 +12,7 @@ import {
 	readStoredCredential,
 } from "@earendil-works/pi-coding-agent"
 import { type Component, Container, type TUI } from "@earendil-works/pi-tui"
+import { loginAuthPath } from "../../auth/gateway-credentials.js"
 import { shouldReusePreparedOAuthCredential } from "../../auth/short-lived-credential-handoff.js"
 import { authenticateViaBrowser } from "../../cli-auth/index.js"
 import { kimchiSsoExtensionOAuth, loginWithKimchiOauth } from "../../cli-auth/oauth.js"
@@ -61,7 +62,7 @@ let browserLoginLinkSeq = 0
 
 export function getKimchiAuthPath(): string {
 	const agentDir = process.env.KIMCHI_CODING_AGENT_DIR
-	return agentDir ? resolve(agentDir, "auth.json") : "auth.json"
+	return agentDir ? loginAuthPath(agentDir) : "auth.json"
 }
 
 export function formatKimchiLoginSuccessMessage(modelId?: string): string {
@@ -435,7 +436,7 @@ export async function syncKimchiAuth(modelRegistry: ModelRegistryLike, token: st
 		throw new Error("KIMCHI_CODING_AGENT_DIR is missing; Kimchi credentials cannot be synchronized")
 	}
 
-	await syncPiAuth(resolve(agentDir, "auth.json"), resolve(agentDir, "models.json"), token)
+	await syncPiAuth(loginAuthPath(agentDir), resolve(agentDir, "models.json"), token)
 	await modelRegistry.refresh()
 
 	if (!modelRegistry.getApiKeyForProvider) return
@@ -636,7 +637,7 @@ export async function completeKimchiSsoLogin(host: KimchiBrowserLoginHost): Prom
 		host.showError?.("KIMCHI_CODING_AGENT_DIR is missing; Kimchi credentials cannot be synchronized")
 		return false
 	}
-	const authPath = resolve(agentDir, "auth.json")
+	const authPath = loginAuthPath(agentDir)
 	const modelsPath = resolve(agentDir, "models.json")
 
 	const credential = readStoredCredential(KIMCHI_PROVIDER_ID, authPath)
@@ -924,7 +925,7 @@ export async function performKimchiSsoLoginWithExtensionUI(
 
 				const agentDir = process.env.KIMCHI_CODING_AGENT_DIR
 				if (!agentDir) throw new Error("KIMCHI_CODING_AGENT_DIR is missing; the credential cannot be saved")
-				await syncOAuthCredentialToKimchiProviders(resolve(agentDir, "auth.json"), resolve(agentDir, "models.json"), {
+				await syncOAuthCredentialToKimchiProviders(loginAuthPath(agentDir), resolve(agentDir, "models.json"), {
 					...credential,
 				})
 				const ok = await completeKimchiSsoLogin({

@@ -8,6 +8,7 @@ import type { AcpPlanTracker } from "./plans.js"
 import type { AcpSkillInfo } from "./skill-commands.js"
 import type { SteerEchoRewrite } from "./steering.js"
 import { SUBAGENT_TOOL_ID_ENTRY_TYPE, SubagentToolIdHistory } from "./subagent-tool-ids.js"
+import type { AcpResourceOptions } from "./system-prompt.js"
 import type { HeldBackgroundToolCall } from "./tool-calls/background.js"
 import type { TurnContext } from "./types.js"
 
@@ -40,6 +41,7 @@ export function cancelPendingPrompts(entry: SessionRecord): void {
 }
 
 export type SessionRecord = {
+	resourceOptions?: AcpResourceOptions
 	session: AgentSession
 	thinkingLevelByModel: Map<string, AgentSession["thinkingLevel"]>
 	unsubscribe: () => void

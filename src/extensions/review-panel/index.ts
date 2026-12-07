@@ -18,6 +18,7 @@ export { reviewAgentMetricPath, writeReviewAgentMetric } from "./output.js"
 export { runReviewPanel, wrapUpReviewPanel } from "./panel.js"
 export { assertReviewPanelIdentity, loadReviewPanelState } from "./state.js"
 export type {
+	ReviewOrchestrationProgress,
 	ReviewPanelChildUsage,
 	ReviewPanelIdentity,
 	ReviewPanelLensProgress,

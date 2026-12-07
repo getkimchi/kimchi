@@ -4,7 +4,9 @@ import { reviewOrchestratorResponseScripts } from "../e2e/tui/support/review-fix
 describe("review orchestrator response scripts", () => {
 	it("waits for lens and follow-up results with the currently registered tool", () => {
 		const scripts = reviewOrchestratorResponseScripts(false)
-		const waitCall = scripts[1]?.toolCalls?.[0]
+		const waitCall = scripts
+			.flatMap((script) => script.toolCalls ?? [])
+			.find((call) => call.function.name === "wait_for_results")
 
 		expect(waitCall).toMatchObject({
 			id: "call_orchestrator_wait_for_results",

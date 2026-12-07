@@ -6,6 +6,7 @@ import { getParsedCliArgs } from "../../cli-args.js"
 import { isPrintModeEnabled } from "../print-mode.js"
 import {
 	type ResolvedReviewPanel,
+	type ReviewOrchestrationProgress,
 	type ReviewPanelProgress,
 	type ReviewPanelResult,
 	resolveReviewPanel,
@@ -15,6 +16,7 @@ import {
 import { writeReviewJson } from "../review-panel/output.js"
 import { recoverReviewWorktrees } from "../review-runner/index.js"
 import { resolveReviewDirectories } from "../review-submit/paths.js"
+import { materializeLocalIntentContext, readLocalIntentContext } from "../review-targets/change-context.js"
 import {
 	type BareReviewRequest,
 	cleanupStaleReviewSnapshots,
@@ -22,10 +24,19 @@ import {
 	getReviewTargetChoices,
 	parseReviewTargetArgs,
 	type ResolvedReviewTarget,
+	type ReviewBaseSuggestion,
+	type ReviewBranchRevisionChoice,
+	type ReviewTargetInteractions,
 	resolveReviewTarget,
 } from "../review-targets/index.js"
+import { friendlyRef } from "../review-targets/provider-url.js"
 import { ReviewTargetError } from "../review-targets/types.js"
-import { acquireReviewOperation, type ReviewOperation, registerPendingReview } from "./active-runs.js"
+import {
+	acquireReviewOperation,
+	cancelActiveReview,
+	type ReviewOperation,
+	registerPendingReview,
+} from "./active-runs.js"
 import { headlessEnvironmentGaps } from "./environment-gaps.js"
 import {
 	loadPreparedReviewManifest,
@@ -35,6 +46,19 @@ import {
 	readReviewManifest,
 } from "./manifest.js"
 import { reviewPermissionModeRequest, selectExecutingReviewPermissionMode } from "./permission-mode.js"
+import {
+	mountReviewProgressComponent,
+	type ReviewProgressModel,
+	showReviewStartupIndicator,
+	stopReviewProgressAnimation,
+	withReviewStartupHidden,
+} from "./progress-widget.js"
+import {
+	REVIEW_RESULT_CUSTOM_TYPE,
+	type ReviewResultInput,
+	renderReviewResult,
+	reviewResultDetails,
+} from "./result-message.js"
 import { createLocalReviewRunDirectory, reviewOwnedDirectories } from "./run-directory.js"
 import {
 	configureReviewPrintStream,
@@ -123,68 +147,67 @@ interface Reporter {
 	scope: (target: ResolvedReviewTarget, runDirectory?: string) => void
 	selection: (selection: ResolvedReviewPanel) => void
 	progress: (progress: ReviewPanelProgress) => void
-	result: (result: Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath">) => void
+	orchestration: (progress: ReviewOrchestrationProgress) => void
+	result: (result: ReviewResultInput) => void
 	error: (error: unknown) => void
 }
 
-function notify(ctx: ExtensionCommandContext, message: string, severity: "info" | "error" = "info"): void {
+function notify(ctx: ExtensionCommandContext, message: string, severity: "info" | "warning" | "error" = "info"): void {
 	if (ctx.hasUI) ctx.ui.notify(message, severity)
 }
 
-// The widget API exposes no terminal width. Fifty-two columns plus Text's
-// padding stays on one row at the minimum sixty-column width we support here.
-function widgetLine(value: string): string {
+const REVIEW_WIDGET_OPTIONS = { placement: "aboveEditor" } as const
+
+function clearReviewWidget(ctx: ExtensionCommandContext): void {
+	stopReviewProgressAnimation(ctx)
+	if (ctx.hasUI && ctx.mode === "tui") ctx.ui.setWidget("review-panel", undefined, REVIEW_WIDGET_OPTIONS)
+}
+
+// Preserve the existing ACP string-array widget and notification sequence.
+function nonTuiWidgetLine(value: string): string {
 	return truncateToWidth(value, 52, "…")
 }
 
-function showDetails(ctx: ExtensionCommandContext, pi: ExtensionAPI, message: string): void {
-	if (ctx.mode === "tui") {
-		pi.sendMessage({ customType: "review-details", content: message, display: true })
-		return
-	}
-	notify(ctx, message)
-}
-
 function reviewResultSummary(
-	result: Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath">,
+	result: Pick<ReviewPanelResult, "progress" | "findings" | "summaryPath" | "summary">,
 	execution: ResolvedReviewTrust["execution"] = "execute",
 ): string[] {
 	const coverage = result.progress.coverage
+	const summaryLines = result.summary.body.split(/\r?\n/)
 	return [
 		`Review ${coverage.status}: ${result.findings.length} final finding${result.findings.length === 1 ? "" : "s"}.`,
 		...(execution === "static" ? ["Static review: no repository code was run."] : []),
 		coverage.unfinished_lenses.length
-			? `Partial coverage; unfinished lenses: ${coverage.unfinished_lenses.join(", ")}.`
-			: "Complete review coverage.",
+			? `Reviewer coverage deferred; unfinished reviewers: ${coverage.unfinished_lenses.join(", ")}.`
+			: "Complete reviewer coverage.",
+		...summaryLines.filter((line) => line.startsWith("Verdict: ")),
+		...summaryLines.filter((line) => line.startsWith("Outside stated scope: ")),
 	]
 }
 
-export function reporter(
+function nonTuiReporter(
 	ctx: ExtensionCommandContext,
 	visible: boolean,
-	pi: ExtensionAPI,
 	execution: ResolvedReviewTrust["execution"] = "execute",
 ): Reporter {
 	let scopeLines: string[] = []
 	let selectionLines: string[] = []
 	let progressLines: string[] = []
 	const paint = (resultLines: string[] = []) => {
-		if (visible) {
-			ctx.ui.setWidget(
-				"review-panel",
-				[...scopeLines, ...selectionLines, ...progressLines, ...resultLines].map(widgetLine),
-				{ placement: "aboveEditor" },
-			)
-		}
+		if (!visible) return
+		ctx.ui.setWidget(
+			"review-panel",
+			[...scopeLines, ...selectionLines, ...progressLines, ...resultLines].map(nonTuiWidgetLine),
+			REVIEW_WIDGET_OPTIONS,
+		)
 	}
 	return {
 		scope(target, runDirectory) {
 			if (!visible) return
 			const scope = target.scope
 			scopeLines = [`Review ${scope.kind}; ${scope.files.changed} changed files`]
-			showDetails(
+			notify(
 				ctx,
-				pi,
 				[
 					"Review scope pinned:",
 					`${scope.pinned.baseSha}..${scope.pinned.headSha}`,
@@ -196,12 +219,11 @@ export function reporter(
 		},
 		selection(selection) {
 			if (!visible) return
-			selectionLines = [`Lenses: ${selection.lenses.length}; concurrency ${selection.slotCount}`]
-			showDetails(
+			selectionLines = [`Reviewers: ${selection.lenses.length}; concurrency ${selection.slotCount}`]
+			notify(
 				ctx,
-				pi,
 				[
-					"Review lenses:",
+					"Reviewers:",
 					...selection.lenses.map((lens) => `${lens.id} (${lens.reasons.join("; ")})`),
 					`Effective concurrency: ${selection.slotCount}`,
 				].join("\n"),
@@ -218,13 +240,16 @@ export function reporter(
 			]
 			paint()
 		},
+		orchestration() {},
 		result(result) {
 			if (!visible) return
 			const findings = result.findings.length
-				? result.findings.map((finding) => `${finding.priority} ${finding.path}:${finding.line} ${finding.title}`)
+				? result.findings.map(
+						(finding) =>
+							`${finding.priority} ${finding.path}:${finding.line} ${finding.title}${finding.deferred ? " [deferred]" : ""}`,
+					)
 				: ["No findings."]
 			const summary = reviewResultSummary(result, execution)
-			// Keep complete findings in scrollback; the live widget shrinks to a summary.
 			scopeLines = []
 			selectionLines = []
 			progressLines = []
@@ -239,6 +264,133 @@ export function reporter(
 			notify(ctx, message, "error")
 		},
 	}
+}
+
+function tuiReporter(
+	ctx: ExtensionCommandContext,
+	visible: boolean,
+	pi: ExtensionAPI,
+	execution: ResolvedReviewTrust["execution"],
+): Reporter {
+	let target: ResolvedReviewTarget | undefined
+	let model: ReviewProgressModel | undefined
+	const showWidget = visible && ctx.hasUI
+	const paint = () => {
+		if (!showWidget || !model) return
+		ctx.ui.setWidget(
+			"review-panel",
+			(tui, theme) => mountReviewProgressComponent(ctx, tui, theme, () => model as ReviewProgressModel),
+			REVIEW_WIDGET_OPTIONS,
+		)
+	}
+	return {
+		scope(nextTarget) {
+			if (!visible) return
+			target = nextTarget
+			model = { target: nextTarget }
+			paint()
+		},
+		selection(selection) {
+			if (!visible || !model) return
+			model = { ...model, selection }
+			paint()
+		},
+		progress(progress) {
+			if (!visible || !model) return
+			model = { ...model, progress }
+			paint()
+		},
+		orchestration(progress) {
+			if (!visible || !model) return
+			model = { ...model, orchestration: progress }
+			paint()
+		},
+		result(result) {
+			if (!visible) return
+			clearReviewWidget(ctx)
+			if (!target) return
+			const details = reviewResultDetails(target.scope, result, target.baseDisplayRef, execution, ctx.cwd)
+			pi.sendMessage({
+				customType: REVIEW_RESULT_CUSTOM_TYPE,
+				content: renderReviewResult(details),
+				display: true,
+				details,
+			})
+		},
+		error(error) {
+			if (!visible) return
+			notify(ctx, `Review failed: ${error instanceof Error ? error.message : String(error)}`, "error")
+		},
+	}
+}
+
+export function reporter(
+	ctx: ExtensionCommandContext,
+	visible: boolean,
+	pi: ExtensionAPI,
+	execution: ResolvedReviewTrust["execution"] = "execute",
+): Reporter {
+	return ctx.mode === "tui" ? tuiReporter(ctx, visible, pi, execution) : nonTuiReporter(ctx, visible, execution)
+}
+
+async function chooseDivergedBranch(
+	ctx: ExtensionCommandContext,
+	choice: ReviewBranchRevisionChoice,
+	signal: AbortSignal,
+): Promise<"local" | "remote" | undefined> {
+	const counts = `${choice.local.ahead} ahead, ${choice.local.behind} behind`
+	const local = `Review local ${choice.branch} (${counts}; ${choice.local.sha.slice(0, 7)})`
+	const remote = `Review ${choice.remote}/${choice.branch} (${choice.remoteRevision.sha.slice(0, 7)})`
+	const picked = await ctx.ui.select(`Review local ${choice.branch} (${counts})?`, [local, remote], { signal })
+	signal.throwIfAborted()
+	return picked === local ? "local" : picked === remote ? "remote" : undefined
+}
+
+async function chooseReviewBase(
+	ctx: ExtensionCommandContext,
+	choice: { branch: string; candidates: ReviewBaseSuggestion[] },
+	signal: AbortSignal,
+): Promise<string | undefined> {
+	const chooseAnother = "Choose another base"
+	if (choice.candidates.length === 1) {
+		const candidate = choice.candidates[0]
+		const yes = `Yes, use ${friendlyRef(candidate.ref)}`
+		const picked = await ctx.ui.select(
+			`Review ${choice.branch} against ${friendlyRef(candidate.resolvedRef ?? candidate.ref)}?`,
+			[yes, chooseAnother],
+			{ signal },
+		)
+		signal.throwIfAborted()
+		if (picked === yes) return candidate.ref
+		if (picked !== chooseAnother) return undefined
+	}
+	const enterBase = "Enter another base"
+	const labels = [...choice.candidates.map((candidate) => friendlyRef(candidate.ref)), enterBase]
+	const picked = await ctx.ui.select(`Base for ${choice.branch}`, labels, { signal })
+	signal.throwIfAborted()
+	if (!picked) return undefined
+	if (picked !== enterBase) {
+		return choice.candidates.find((candidate) => friendlyRef(candidate.ref) === picked)?.ref
+	}
+	const enteredBase = await ctx.ui.input("Base ref", "main or origin/main", { signal })
+	signal.throwIfAborted()
+	return enteredBase?.trim() || undefined
+}
+
+export function reviewTargetInteractions(
+	ctx: ExtensionCommandContext,
+	signal: AbortSignal,
+): ReviewTargetInteractions | undefined {
+	if (!ctx.hasUI || ctx.mode !== "tui" || isPrintModeEnabled()) return undefined
+	return {
+		chooseBranchRevision: (choice) => withReviewStartupHidden(ctx, () => chooseDivergedBranch(ctx, choice, signal)),
+		chooseBase: (choice) => withReviewStartupHidden(ctx, () => chooseReviewBase(ctx, choice, signal)),
+	}
+}
+
+function surfaceNotice(ctx: ExtensionCommandContext, message: string, warning = false): void {
+	if (isPrintModeEnabled()) console.error(message)
+	else notify(ctx, message, warning ? "warning" : "info")
 }
 
 async function staleSweep(root: string, deps: ReviewCommandDependencies, signal?: AbortSignal): Promise<void> {
@@ -283,32 +435,45 @@ export async function selectBareTarget(
 					: "\nNo unique base was resolved; --base is required for a branch review."),
 		}
 	}
-	const ordered = [...choices.choices].sort((left, right) => Number(right.preselected) - Number(left.preselected))
-	const labels = ordered.map(
-		(choice) =>
-			`${choice.kind === "working-tree" ? "Working tree" : "Branch"}${choice.preselected ? " (default)" : ""}`,
-	)
-	const picked = await ctx.ui.select("Review target", labels)
-	if (!picked) return {}
-	const selected = ordered[labels.indexOf(picked)]
-	if (selected?.kind === "working-tree") {
-		return { request: { kind: "working-tree", fetch: request.fetch, panel: request.panel } }
-	}
-	const branchRef = await ctx.ui.input("Branch ref to review", "feature or origin/feature")
-	if (!branchRef?.trim()) return {}
-	const baseRef = await ctx.ui.input("Base ref", branch.baseSuggestion?.ref ?? "--base is required")
-	if (baseRef === undefined) return {}
-	if (!baseRef.trim() && !branch.baseSuggestion?.ref) return {}
-	return {
-		request: {
-			kind: "branch",
-			branch: branchRef.trim(),
-			base: baseRef?.trim() || branch.baseSuggestion?.ref,
-			includeWorkingTree: false,
-			fetch: request.fetch,
-			panel: request.panel,
-		},
-	}
+	return withReviewStartupHidden(ctx, async () => {
+		const ordered = [...choices.choices].sort((left, right) => Number(right.preselected) - Number(left.preselected))
+		const labels = ordered.map(
+			(choice) =>
+				`${choice.kind === "working-tree" ? "Working tree" : "Branch"}${choice.preselected ? " (default)" : ""}`,
+		)
+		const picked = await ctx.ui.select("Review target", labels, { signal })
+		signal?.throwIfAborted()
+		if (!picked) return {}
+		const selected = ordered[labels.indexOf(picked)]
+		if (selected?.kind === "working-tree") {
+			return {
+				request: {
+					kind: "working-tree",
+					fetch: request.fetch,
+					contextFiles: request.contextFiles,
+					panel: request.panel,
+				},
+			}
+		}
+		const branchRef = await ctx.ui.input("Branch ref to review", "feature or origin/feature", { signal })
+		signal?.throwIfAborted()
+		if (!branchRef?.trim()) return {}
+		const baseRef = await ctx.ui.input("Base ref", branch.baseSuggestion?.ref ?? "--base is required", { signal })
+		signal?.throwIfAborted()
+		if (baseRef === undefined) return {}
+		if (!baseRef.trim() && !branch.baseSuggestion?.ref) return {}
+		return {
+			request: {
+				kind: "branch",
+				branch: branchRef.trim(),
+				base: baseRef?.trim() || branch.baseSuggestion?.ref,
+				includeWorkingTree: false,
+				fetch: request.fetch,
+				contextFiles: request.contextFiles,
+				panel: request.panel,
+			},
+		}
+	})
 }
 
 function manifestSyntax(args: string[]): { path: string; panelArgs: string[] } | undefined {
@@ -378,6 +543,9 @@ async function runHeadless(
 	emitReviewSystemMessage(ctx, pi)
 	assertHeadlessProtocol()
 	const wrapUp = args[0] === "wrap-up"
+	if (wrapUp && args.slice(1).some((arg) => arg === "--context" || arg.startsWith("--context="))) {
+		throw invalid("--context cannot be used with /review wrap-up; the resumed host context is unchanged.")
+	}
 	if (wrapUp && (args.length !== 1 || !resumed)) {
 		throw invalid("/review wrap-up requires a resumed review session and takes no arguments.")
 	}
@@ -430,6 +598,9 @@ async function runHeadless(
 			return
 		}
 		const targetRequest = deps.parseTarget(parsedManifest?.panelArgs ?? [])
+		if (targetRequest.contextFiles?.length) {
+			throw invalid("--context cannot be combined with --manifest; the host owns intent.md in manifest mode.")
+		}
 		if (targetRequest.kind !== "bare") throw invalid("--manifest composes only with lens and concurrency options.")
 		const selection = deps.resolvePanel(targetRequest.panel)
 		report.selection(selection)
@@ -482,9 +653,17 @@ async function runLocal(
 	const pending = registerPendingReview(ctx)
 	if (parsed.kind !== "bare") pending.captureInput()
 	try {
-		await staleSweep(ctx.cwd, deps, pending.signal)
+		let deferredSweep = parsed.kind === "pull-request"
+		try {
+			await staleSweep(ctx.cwd, deps, pending.signal)
+			deferredSweep = false
+		} catch (error) {
+			if (!deferredSweep || !(error instanceof ReviewTargetError) || error.code !== "not_a_worktree") throw error
+		}
+		const intentContext = await readLocalIntentContext(ctx.cwd, parsed.contextFiles ?? [])
 		let request: ExplicitReviewRequest
 		if (parsed.kind === "bare") {
+			showReviewStartupIndicator(ctx, "Resolving target…")
 			const selected = await selectBareTarget(parsed, ctx, deps, pending.signal)
 			if (selected.message) {
 				if (isPrintModeEnabled()) throw invalid(selected.message)
@@ -500,12 +679,39 @@ async function runLocal(
 		// picker is gone and before target snapshots or lock acquisition.
 		pending.captureInput()
 		const directories = cliDirectories(ctx)
+		showReviewStartupIndicator(
+			ctx,
+			request.kind === "pull-request"
+				? `Fetching ${request.provider === "github" ? "PR" : "MR"}…`
+				: "Resolving target…",
+		)
 		const target = await deps.resolveTarget(request, {
 			root: ctx.cwd,
 			contextDir: directories.contextDir,
 			excludedDirectories: reviewOwnedDirectories(directories),
+			interactions: reviewTargetInteractions(ctx, pending.signal),
 			signal: pending.signal,
+			beforeProviderResolution: () => showReviewStartupIndicator(ctx, "Resolving target…"),
+			beforeSnapshotCommit: () => showReviewStartupIndicator(ctx, "Pinning changes…"),
+			onCacheCompromised: (error) => {
+				void cancelActiveReview(ctx.sessionManager.getSessionId(), error.message).catch((cancelError: unknown) => {
+					notify(
+						ctx,
+						`Review cancellation failed: ${cancelError instanceof Error ? cancelError.message : String(cancelError)}`,
+						"error",
+					)
+				})
+			},
+			onBaseSelected: (suggestion) => surfaceNotice(ctx, `Using base ${friendlyRef(suggestion.ref)}.`),
+			onWarning: (message) => surfaceNotice(ctx, message, true),
 		})
+		try {
+			await materializeLocalIntentContext(target.scope, intentContext)
+		} catch (error) {
+			await target.cleanup().catch(() => {})
+			throw error
+		}
+		deferredSweep ||= request.kind === "pull-request" && target.repositoryRelation === "unknown"
 		const invocation = isPrintModeEnabled() ? "plain-headless" : "interactive"
 		const cliOptions = getParsedCliArgs().options
 		const trustChange = cliOptions["trust-change"] === true
@@ -515,17 +721,28 @@ async function runLocal(
 		// The selector owns Escape/Ctrl+C. Keep pending cancellation active for
 		// target resolution, then transfer input back after the trust decision.
 		pending.releaseInput()
-		let trust = await resolveReviewTrust(
+		let trust = await withReviewStartupHidden(
 			ctx,
-			{
-				invocation,
-				target: { kind: "local" },
-				projectTrusted: ctx.isProjectTrusted(),
-				planMode: explicitPlan,
-				trustChange,
-				allowInstall,
-			},
-			`${target.scope.kind} ${target.scope.pinned.baseSha}..${target.scope.pinned.headSha}`,
+			() =>
+				resolveReviewTrust(
+					ctx,
+					{
+						invocation,
+						target:
+							request.kind === "pull-request"
+								? { kind: "provider", repositoryRelation: target.repositoryRelation ?? "unknown" }
+								: { kind: "local" },
+						projectTrusted: ctx.isProjectTrusted(),
+						planMode: explicitPlan,
+						trustChange,
+						allowInstall,
+					},
+					target.scope.pullRequest
+						? `${target.scope.pullRequest.url} ${target.scope.pinned.headSha}`
+						: `${target.scope.kind} ${target.scope.pinned.baseSha}..${target.scope.pinned.headSha}`,
+					pending.signal,
+				),
+			(result) => result.execution !== "cancelled",
 		)
 		let reviewPermissionMode: "auto" | "default" | undefined
 		let reviewModeNotice: string | undefined
@@ -562,6 +779,7 @@ async function runLocal(
 			await target.cleanup().catch(() => {})
 			return
 		}
+		showReviewStartupIndicator(ctx, "Preparing review…")
 		const report = reporter(ctx, !isPrintModeEnabled(), pi, trust.execution)
 		let operation: ReviewOperation | undefined
 		try {
@@ -573,9 +791,26 @@ async function runLocal(
 			// the key and the panel's distinct active controller never aborts.
 			pending.releaseInput()
 			operation.signal.throwIfAborted()
+			if (deferredSweep) {
+				try {
+					await staleSweep(target.scope.checkoutPath, deps, operation.signal)
+				} catch (error) {
+					surfaceNotice(
+						ctx,
+						`Repository maintenance failed; continuing review: ${error instanceof Error ? error.message : String(error)}`,
+						true,
+					)
+				}
+			}
 			report.scope(target, run.runDir)
 			const selection = deps.resolvePanel(request.panel)
 			report.selection(selection)
+			let resultPublished = false
+			const publishResult = (result: ReviewPanelResult) => {
+				if (resultPublished) return
+				resultPublished = true
+				report.result(result)
+			}
 			const result = await deps.runPanel({
 				ctx,
 				pi,
@@ -588,8 +823,10 @@ async function runLocal(
 				signal: operation.signal,
 				submitGraceMs: 1_000,
 				onProgress: report.progress,
+				onOrchestrationProgress: report.orchestration,
+				...(ctx.mode === "tui" && !isPrintModeEnabled() ? { onResultReady: publishResult } : {}),
 			})
-			report.result(result)
+			publishResult(result)
 			if (isPrintModeEnabled()) {
 				console.log([...reviewResultSummary(result, trust.execution), `Report: ${result.summaryPath}`].join("\n"))
 			}
@@ -615,6 +852,9 @@ export async function runReviewCommand(
 	options: { resumed?: boolean; allowLocal?: boolean; dependencies?: Partial<ReviewCommandDependencies> } = {},
 ): Promise<void> {
 	const deps = { ...dependencies, ...options.dependencies }
+	if (ctx.hasUI && ctx.mode === "tui" && !isPrintModeEnabled()) {
+		showReviewStartupIndicator(ctx, "Starting review…")
+	}
 	try {
 		const args = tokenize(rawArgs)
 		const headless = ["wrap-up", "--manifest"].includes(args[0] ?? "") || Boolean(args[0]?.startsWith("--manifest="))
@@ -625,7 +865,7 @@ export async function runReviewCommand(
 			)
 		} else await runLocal(args, ctx, pi, deps)
 	} catch (error) {
-		if (isPrintModeEnabled()) {
+		if (isPrintModeEnabled() || !ctx.hasUI || ctx.mode === "print" || ctx.mode === "json") {
 			printReviewError(error)
 			if (reviewCliEnabled() && jsonPrintEnabled()) {
 				emitReviewAgentSettled()
@@ -635,6 +875,8 @@ export async function runReviewCommand(
 		} else {
 			reporter(ctx, true, pi).error(error)
 		}
+	} finally {
+		clearReviewWidget(ctx)
 	}
 }
 

@@ -1,0 +1,2405 @@
+# Patch: Kimchi runtime and UI integrations for pi-coding-agent 1.6.0
+#
+# Tracking: optimistic-echo hunks: earendil-works/pi#9115 (upstream feature
+#   request for exactly this — submitted-message echo before pre-flight —
+#   closed NOT_PLANNED by upstream, so an upstream PR is unlikely to land and
+#   these hunks are expected to be long-lived; a kimchi-side tracking issue is
+#   pending). tools/bash.js bounded abort/timeout termination: earendil-works/pi#10929
+#   (upstream issue with a minimal reproduction of the never-settling abort and
+#   the proposed shared termination; an upstream PR submitting the equivalent
+#   source change and regression tests is planned against it). The /model
+#   selector and remaining runtime/UI hunks are still publication pending; no
+#   upstream issue or PR has been filed for those.
+# mermaid.js pre-check: the mermaid markdown transformer lexes the ENTIRE
+#   text on every Markdown cache-miss render (seconds of CPU on large
+#   transcripts). An upstream issue/PR carrying the cheap `includes`
+#   pre-check is planned; Removal: delete the hunk once upstream ships an
+#   equivalent early-exit (or a memoized lex) in the transformer.
+# Embedded extension loading: oven-sh/bun#41151 (deferred Error.prepareStackTrace
+#   wrappers break follow-redirects' captureStackTrace when jiti enables Babel).
+#   Upstream PR plan: submit native-first loading with virtual modules to earendil-works/pi.
+#   Removal: when upstream ships equivalent native-first loading or Babel is
+#   not required for packaged extensions and no longer installs the trigger.
+# Branch-summary output cap: upstream issue submission pending; upstream PR plan:
+#   submit the reserve-derived budget and input-normalization coverage to earendil-works/pi.
+#   Removal: delete the hunk when upstream ships equivalent output-cap behavior.
+# Changes:
+#   - Branch-summary output budget mirrors compaction's 0.8x reserve formula,
+#     and normalizes non-positive/non-finite reserves to the default (the
+#     compaction path does not normalize these).
+#   - Root-index re-exports of getQuickJSWasmPath/setEmbeddedQuickJSWasmPath
+#     (and getThemesDir) from dist/config, so a host's compiled binary entry
+#     can embed quickjs.wasm via a Bun file import and register it without a
+#     deep, exports-blocked dist import. Tracking: publication pending (same
+#     bucket as other pending hunks above).
+#   - Kimchi CLI/provider defaults, forced compaction (force=true
+#     keepRecentTokens=0 retry), model selection, extension UI helpers, and
+#     compact visuals. NOTE: the 0.85.1-era "extension-triggered prompt
+#     handling" hunk (mirroring before_agent_start for sendMessage
+#     triggerTurn runs) is DROPPED — upstream now fires
+#     before_agent_start for custom-message runs itself in _prepareRun.
+#     The matching before_agent_start systemPromptOverride preservation
+#     across resource reloads is also dropped: upstream's per-run
+#     _baseSystemPromptOptions no longer clobbers a run-scoped prompt.
+#   - Session-log durability for externalized tool results: the
+#     session manager persists the FULL tool-result content even when an
+#     extension replaced the in-memory message content with a compact lazy
+#     marker (`[kimchi-ext:tool]` JSON handle pointing at a disk-backed
+#     mirror). `_serializableEntry` resolves the original content from the
+#     marker's own file reference at serialization time, so the JSONL stays
+#     the complete, self-contained resume source while the live entry keeps
+#     the marker. Marker reads are path-confined: tool markers must point at
+#     this process's mirror (globalThis.__kimchiToolOutputFile, published by
+#     kimchi's store) and log markers at a live session file (bounded LRU
+#     registry, 16 files: closed sessions drop out of the window). Spoofed
+#     markers in tool output are never resolved. Tool markers restore the
+#     block-array shape. `_rewriteFile` restores marker entries from their
+#     own persisted line (mirror-free) and refreshes in-memory log-marker
+#     offsets to the rewritten layout. The most recently active session file
+#     is published as globalThis.__kimchiSessionFile for the kimchi-side
+#     mirror-loss hydration fallback. Removal: when pi exposes a
+#     content-persistence hook or lets extensions control persisted content.
+#   - Compaction-history display: SessionManager gains
+#     buildDisplayEntries() (full leaf path, pre-compaction entries kept) and
+#     the interactive mode renders it at the three transcript call sites
+#     (initial render, rebuild, post-compaction) via a capability probe, so
+#     the TUI keeps the complete history visible after compaction. The model
+#     context source (buildContextEntries) is untouched. Removal: when
+#     upstream exposes a display-entries hook.
+#   - Compaction-history residency: after a compaction commits,
+#     pre-cut message entries' in-memory content is evicted to compact
+#     `[kimchi-ext:log]` markers (offsets into the session JSONL); markers
+#     resolve transparently at the sessionEntryToContextMessages read seam
+#     with a bounded LRU, and the serializer keeps the log canonical on
+#     rewrites. Resumed sessions evict at open (_loadEntries) instead of
+#     loading the full history into memory. The session log remains the
+#     durable source of truth.
+#   - Auth-storage lock-free reads: reloadFromStorageAsync reads auth.json
+#     directly (atomic single writeFileSync) instead of taking the exclusive
+#     lock — avoids 30s startup stalls when an orphaned lock from a crashed
+#     process is held. Modify paths keep the lock.
+#   - Auth-storage reload unwrap (bug fix): readLatestData returned the raw
+#     resolution of reloadFromStorageAsync — which is the wrapper
+#     { result: data }, not the credential map. The first credential read
+#     after an external auth.json revision change (another kimchi process's
+#     syncPiAuth write or chmod) resolved to { result: ... }, so
+#     read(provider) returned undefined and request auth fell back to
+#     models.json's $KIMCHI_API_KEY — which kimchi strips from process.env
+#     at startup — producing "API key auth failed for provider kimchi-dev:
+#     Failed to resolve API key ... from environment variable: KIMCHI_API_KEY".
+#     Both readLatestData branches now unwrap .result before returning.
+#     Regression test: src/pi-auth-storage.test.ts (fails without this
+#     hunk). Removal: when upstream fixes readLatestData's unwrap — file an
+#     upstream issue for pi-coding-agent and link it here, then drop the hunk.
+  - Startup resource diagnostics: skill conflicts render as a single dim
+#     summary line ("[N skill conflicts] Some skills were found in multiple
+#     directories. <key> to see the full list.") that expands to the full
+#     collision listing via the shared app.tools.expand toggle, instead of a
+#     full warning-colored listing on every session start. Prompt conflicts
+#     keep upstream's rendering (rare, and genuinely actionable when they
+#     happen). Expanded detail lines are width-bound via
+#     TuiLayouts.truncateToWidth — skipped-skill paths (worktree sessions,
+#     deep roots) overflow narrow panes and pi-tui's renderer throws on
+#     over-wide lines, killing the process on ctrl+o. (Upstream candidate.)
+#   - Extension setModel accepts { persist } and threads it to AgentSession's
+#     ModelMutationOptions, restoring the persistence channel upstream made
+#     opt-in. setThinkingLevel is deliberately NOT threaded: no Kimchi caller
+#     needs a persisted thinking change, so the plumbing would have no
+#     caller. (Upstream candidate.)
+#   - /model selector renders a capability table: MODEL | PROVIDER | CONTEXT |
+#     VISION | DESCRIPTION columns, all left-aligned (content starts under its
+#     column name; the ✓/✗ VISION cell pads to the 6-wide header so
+#     DESCRIPTION content lines up). The DESCRIPTION column combines the
+#     endpoint-provided model description (registry:
+#     process.__kimchiModelDescriptions, populated by src/models.ts from
+#     /v1/models/metadata, persisted through models.json) with the
+#     "Default for new sessions." annotation, replacing the old `· default`
+#     badge. Layout width reads tui.terminal.columns (pi-tui's
+#     Terminal exposes `columns`, not `cols`); the last column is clipped,
+#     never padded, so the header cannot wrap onto a phantom blank line, and
+#     rows total exactly the terminal width. On narrow terminals the
+#     description column truncates first, then the provider column, the model
+#     id last. The shared renderer lives in src/model-selector-table.ts;
+#     removal criteria for this hunk are in the Removal note below.
+#   - /thinking selector is curated-aware: ThinkingSelectorComponent renders
+#     every canonical level, greying out (dim label) the ones not selectable
+#     for the current model; arrow navigation jumps over greyed-out levels
+#     so they are never selectable, confirm / save-as-default on them is
+#     ignored. Typing a selectable level's exact name selects it, even when
+#     descriptions match other levels. Models with nothing selectable still
+#     open the selector — every
+#     level greyed out, an actionable warning info line ("...press ESC to
+#     return"; the help line keeps the keybinding-accurate binding), the
+#     cycle hint hidden; /thinking <level> errors with the fuller
+#     explanation (provider default / no reasoning). Selectability is computed by kimchi
+#     (src/thinking-selection.ts: curated levels ∩ pi's map-supported set;
+#     uncurated models keep pi's set; curated-none / no-reasoning / empty
+#     intersection select nothing) and crosses the dist boundary through the
+#     process.__kimchiThinkingLevelAdvisor hook installed by src/cli.ts (the
+#     dist cannot import harness source — the same channel as
+#     __kimchiRenderModelTable). AgentSession.getAvailableThinkingLevels
+#     narrows to the curated set when non-empty (an empty result keeps pi's
+#     set so clamping/cycling keep their non-empty contract); setThinkingLevel
+#     applies the advisor clamp on EVERY assignment (model switches and RPC
+#     calls included — a pi-supported level must not slip past the curated
+#     clamp, and curated-none settles on "off"); cycleThinkingLevel returns
+#     undefined for nothing-selectable models (the existing non-reasoning
+#     contract). handleThinkingCommand and the
+#     /thinking argument completions consult the advisor directly so the
+#     typed path validates against the same set. Session creation
+#     (dist/core/sdk.js createAgentSession) applies the curated clamp too, so
+#     every mode — TUI, ACP, SDK — starts aligned instead of only the
+#     interactive CLI path. Level descriptions in /thinking and the /settings
+#     per-model thinking submenu come from the advisor, falling back to pi's
+#     text. Curated-none ("on" at the provider default) is
+#     also wire-aligned in src/models.ts: compat stamps keep reasoning_effort
+#     (openai-completions) and thinking parameters (anthropic / responses)
+#     off the request entirely, while the session clamps to "off" so no
+#     effort is derived anywhere. Without the advisor, every entry point
+#     keeps upstream behavior. Tests: src/thinking-selection.test.ts,
+#     src/models.test.ts, src/components/status-line.test.ts, tests/e2e/tui
+#     and tests/e2e/acp (selector rendering and first-request effort).
+#     Removal: when upstream gains per-model thinking-level curation
+#     (thinking_levels tri-state) or a provider-default request mode —
+#     file/link an upstream issue here, then drop the hunks. (Upstream
+#     candidate — publication pending, same bucket as the /model selector
+#     hunks.)
+#   - /settings omits the "Install telemetry" toggle: the settings item and
+#     its onEnableInstallTelemetryChange switch case are dropped from
+#     dist/modes/interactive/components/settings-selector.js. kimchi
+#     force-disables pi install telemetry (PI_TELEMETRY=0 +
+#     reportInstallTelemetry no-op, src/pi-telemetry-patch.ts), so the toggle
+#     is dead UI that could flip the persisted enableInstallTelemetry value
+#     without any effect. The interactive-mode callback wiring and the
+#     SettingsCallbacks type stay (unreferenced) to keep the hunk minimal.
+#   - exportToJsonl is awaited: src/cli.ts replaces the prototype with an async
+#     wrapper (trace IDs + awaited PII redaction, fail-closed). Upstream's method
+#     is sync, so this hunk looks redundant - it is not. Dropping it prints
+#     [object Promise] and returns before redaction completes.
+#   - tools/bash.js timeout pipe-cleanup lives in createLocalShellOperations, so
+#     it covers the PowerShell tool too (intentional).
+#   - tools/bash.js bounded termination in createLocalShellOperations, shared
+#     by abort AND timeout (covers the PowerShell tool too, intentionally):
+#     kill the command's process group, then destroy the local inherited
+#     stdout/stderr pipe ends after a 500 ms grace so a detached descendant
+#     that keeps writing through them cannot re-arm waitForChildProcess's
+#     idle timer forever (a cancelled execution would otherwise stay pending
+#     until the descendant's own exit). The cleanup timer is scheduled at most
+#     once when abort and timeout overlap, and cleared in finally on earlier
+#     settlement; abort/timeout error messages and precedence and the
+#     already-aborted handling are unchanged. Tracking: earendil-works/pi#10929.
+#   Two fixes for third-party npm extensions (e.g. plannotator):
+#   - Type2 ReferenceError: Bun's bundler renames Google GenAI's `Type` enum to
+#     `Type2` (collision with typebox's `Type`); the pi-ai compat module re-exports
+#     `Type` from typebox, but the bundled getter references the broken `Type2`
+#     binding. A Proxy overrides `.Type` with the typebox namespace directly.
+#     Only observable in the compiled binary. (This lives in
+#     dist/core/extensions/virtual-modules.js; it previously sat in loader.js,
+#     which now lazy-imports virtual-modules.js.)
+#   - Flag conflict crash: when an npm extension registers a flag that kimchi
+#     already provides (e.g. `--plan`), the conflict is downgraded from a hard
+#     error to a warning (file extensions load before inline factories and
+#     the first-registered definition wins; the flag value is shared).
+#     Warning entries must use the channel's `{ path, warning }` shape —
+#     main.js and the interactive-mode diagnostics both destructure `warning`,
+#     so a `message` key renders as literal "undefined" at startup. Conflicts
+#     where both registrations declare the same type and default are no-ops
+#     regardless of which one wins, and are dropped instead of reported.
+#   - NEW — bug-report kimchi destination seams (dist/modes/interactive/
+#     bug-report.js): two delegation hooks — __kimchiBugReportScrub (deep
+#     PII/secret scrub of the whole bundle before upload OR zip) and
+#     __kimchiBugReportDeliver (GitHub issue on getkimchi/kimchi instead of
+#     the Radius upload). Both are registered by src/extensions/bug-report.ts;
+#     when absent the built-in Earendil flow runs unchanged. Delivery-menu
+#     wording and the disclaimer reflect the kimchi destination when the hook
+#     is present. Removal criteria: upstream provides bundle-mutation and
+#     destination seams in the bug-report flow (or kimchi stops freighting
+#     /bug to its own tracker).
+#   - Context-overflow recovery: `_findPersistedMessageEntryId` falls
+#     back to a role+timestamp match when object identity misses (see
+#     patches/CHANGELOG.md). Removal: when upstream resolves recovery-omission
+#     targets without object identity.
+# Security (project trust): extends hasTrustRequiringProjectResources
+# (dist/core/trust-manager.js) with Kimchi's project-local .kimchi/ and .claude/
+# resources (config, permissions, hooks, skills, agents, memory, tags, plans,
+# ferments, MCP servers, pi-agent skills) so a cloned repo that ships them triggers the trust
+# prompt instead of being auto-trusted. The list is checked in cwd AND its
+# ancestors (matching the ancestor-walking skills/tags readers), stopping at the
+# user's home (a user resource) and the OS temp directory (not a project
+# tree — a stray .kimchi/.claude created there by any tool must not gate
+# unrelated temp-dir sessions). The trust prompt and the untrusted warning
+# (dist/core/project-trust.js, dist/modes/interactive/interactive-mode.js)
+# mention those resources and speak as Kimchi, not pi.
+# Careful: pasteToEditor is NOT patched here - src/paste-to-editor-patch.ts owns
+# Removal: remove the optimistic-echo hunks when the pinned Pi release renders
+#   a submitted user message before its before_agent_start hooks complete.
+#   Remove the selector adapter when the pinned Pi release provides equivalent rendering extensibility or native capability columns. Remove the tools/bash.js bounded-termination hunk when the pinned Pi release ships equivalent bounded abort cleanup (upstream: earendil-works/pi#10929); keep the Kimchi regression tests in src/extensions/bash-background/ after removal. Remove the /settings Install-telemetry-omission hunk when pi hides the toggle itself while install telemetry is force-disabled (or exposes a settings-item filter API). Remove other runtime/UI hunks when upstream provides equivalent APIs or Kimchi no longer needs the branded behavior. Remove trust hunks when Pi provides native trust-scan extensibility or Kimchi adopts Pi's config-directory layout. Keep trust resources synchronized with `TRUST_REQUIRING_PROJECT_RESOURCES` in `src/project-scope-trust.ts` until then.
+# History: patches/CHANGELOG.md.
+#
+#   - Bug-report zip archives created with mode 0600 (writeZipArchive +
+#     trailing chmod): plain writeFile under the process umask (0644) leaks
+#     transcripts/diagnostics to other local users; matches upstream's 1.0.x
+#     sensitive-file hardening. Tracking: publication pending, same bucket as
+#     other pending hunks.
+#   - Model-reference resolution: restore the canonical `${provider}/${id}`
+#     match in selectReference before splitProviderPrefix. Pi 1.3.0's resolver
+#     rewrite (earendil-works/pi#10913, fixing earendil-works/pi#10160) splits
+#     the reference at the FIRST '/', which breaks providers whose id itself
+#     contains '/' (Kimchi's 'kimchi-dev/anthropic', 'kimchi-dev/bedrock'):
+#     the first segment is a registered provider and matches nothing. 0.85.1
+#     resolved these through its canonical full-string pass. A single canonical
+#     match wins before any splitting, matching both 0.85.1 semantics and the
+#     PR's own promise ("provider/id still prefers the named provider's exact
+#     match"). Removal: when upstream supports multi-segment provider ids
+#     (longest-prefix or canonical pass) upstream.
+#   - Interactive-mode compaction redraw covers the 1.3 event-driven
+#     `entry_appended` compaction case in addition to `compaction_end`: pi
+#     1.3 introduced the streaming compaction event for the auto/threshold
+#     path, which still rendered via buildContextEntries() and so truncated
+#     pre-compaction history; it now prefers buildDisplayEntries() with the
+#     same capability probe. (Fixes memd1 after the 1.3 rebase.)
+
+diff --git a/dist/cli/args.js b/dist/cli/args.js
+index 2ec4f0b..047ab58 100644
+--- a/dist/cli/args.js
++++ b/dist/cli/args.js
+@@ -409,6 +409,7 @@ ${chalk.bold("Examples:")}
+   ${APP_NAME} --export session.jsonl output.html
+ 
+ ${chalk.bold("Environment Variables:")}
++  KIMCHI_API_KEY                   - Kimchi API key (auto-login when not already configured)
+   ANTHROPIC_AUTH_TOKEN             - Anthropic bearer auth token
+   ANTHROPIC_API_KEY                - Anthropic Claude API key
+   ANTHROPIC_OAUTH_TOKEN            - Anthropic OAuth token (alternative to API key)
+diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
+index ab73677..6a500cf 100644
+--- a/dist/core/agent-session.js
++++ b/dist/core/agent-session.js
+@@ -882,6 +882,23 @@ export class AgentSession {
+             if (entry.type === "message" && entry.message === message)
+                 return entry.id;
+         }
++        // Kimchi patch: entry-id identity can break when a message object is
++        // materialized through a copy (e.g. kimi-lazy-log marker resolution on
++        // read or synthetic run-failure messages), leaving the persisted entry
++        // unreachable. Fall back to a role+timestamp match against the branch
++        // so recovery omission (`_omitRecoveryAttempt`) can still target it.
++        if (message && typeof message === "object" && "role" in message &&
++            typeof message.role === "string" && "timestamp" in message &&
++            typeof message.timestamp === "number") {
++            for (const entry of [...this.sessionManager.getBranch()].reverse()) {
++                const entryMessage = entry.type === "message" && "message" in entry && entry.message;
++                if (entryMessage && entryMessage.role === message.role &&
++                    "timestamp" in entryMessage && entryMessage.timestamp === message.timestamp) {
++                    this._entryIdsByMessage.set(message, entry.id);
++                    return entry.id;
++                }
++            }
++        }
+         const messageIndex = this.agent.state.messages.indexOf(message);
+         if (messageIndex < 0)
+             return undefined;
+@@ -2217,8 +2234,24 @@ export class AgentSession {
+      * Persists the requested level to global defaults only when options.persist is true.
+      */
+     setThinkingLevel(level, options = {}) {
++        // kimchi: the advisor clamp runs on EVERY level assignment — curated
++        // models rank-clamp into the curated set, curated-none (and empty
++        // intersection) models settle on "off" so no explicit effort is
++        // derived. getAvailableThinkingLevels keeps pi's set for none-mode
++        // models (non-empty contract), so the includes() check below would
++        // otherwise let a pi-supported level through unclamped on model
++        // switches and RPC assignments.
++        const kimchiAdvisor = process.__kimchiThinkingLevelAdvisor;
++        let kimchiClamped;
++        if (typeof kimchiAdvisor === "function") {
++            try {
++                const kimchiInfo = kimchiAdvisor(this.model);
++                kimchiClamped = kimchiInfo && typeof kimchiInfo.clamp === "function" ? kimchiInfo.clamp(level) : null;
++            }
++            catch { }
++        }
+         const availableLevels = this.getAvailableThinkingLevels();
+-        const effectiveLevel = availableLevels.includes(level) ? level : this._clampThinkingLevel(level, availableLevels);
++        const effectiveLevel = kimchiClamped ?? (availableLevels.includes(level) ? level : this._clampThinkingLevel(level, availableLevels));
+         // Only persist if actually changing
+         const previousLevel = this.agent.state.thinkingLevel;
+         const isChanging = effectiveLevel !== previousLevel;
+@@ -2243,6 +2276,14 @@ export class AgentSession {
+     cycleThinkingLevel(options = {}) {
+         if (!this.supportsThinking())
+             return undefined;
++        // kimchi: nothing selectable (curated-none / empty intersection) — the
++        // same contract as a non-reasoning model: no cycle.
++        const kimchiAdvisor = process.__kimchiThinkingLevelAdvisor;
++        if (typeof kimchiAdvisor === "function") {
++            const kimchiInfo = kimchiAdvisor(this.model);
++            if (kimchiInfo && kimchiInfo.noneReason)
++                return undefined;
++        }
+         const levels = this.getAvailableThinkingLevels();
+         const currentIndex = levels.indexOf(this.thinkingLevel);
+         const nextIndex = (currentIndex + 1) % levels.length;
+@@ -2257,7 +2298,17 @@ export class AgentSession {
+     getAvailableThinkingLevels() {
+         if (!this.model)
+             return [...THINKING_LEVEL_OPTIONS];
+-        return getSupportedThinkingLevels(this.model);
++        const piLevels = getSupportedThinkingLevels(this.model);
++        // kimchi: curated levels narrow the set. An empty curated result
++        // (curated-none, no reasoning) keeps pi's set so clamping and cycling
++        // keep their non-empty contract — the selector greys out instead.
++        const kimchiAdvisor = process.__kimchiThinkingLevelAdvisor;
++        if (typeof kimchiAdvisor === "function") {
++            const kimchiInfo = kimchiAdvisor(this.model);
++            if (kimchiInfo && Array.isArray(kimchiInfo.selectable) && kimchiInfo.selectable.length > 0)
++                return kimchiInfo.selectable;
++        }
++        return piLevels;
+     }
+     /**
+      * Check if current model supports thinking/reasoning.
+@@ -2279,6 +2330,15 @@ export class AgentSession {
+         return this.settingsManager.getDefaultThinkingLevel() ?? this.thinkingLevel ?? DEFAULT_THINKING_LEVEL;
+     }
+     _clampThinkingLevel(level, _availableLevels) {
++        // kimchi: rank-nearest curated clamp; falls back to pi's map-based
++        // clamp when nothing is selectable or no advisor is installed.
++        const kimchiAdvisor = process.__kimchiThinkingLevelAdvisor;
++        if (typeof kimchiAdvisor === "function") {
++            const kimchiInfo = kimchiAdvisor(this.model);
++            const kimchiClamped = kimchiInfo && typeof kimchiInfo.clamp === "function" ? kimchiInfo.clamp(level) : null;
++            if (kimchiClamped)
++                return kimchiClamped;
++        }
+         return this.model ? clampThinkingLevel(this.model, level) : "off";
+     }
+     // =========================================================================
+@@ -2332,7 +2392,7 @@ export class AgentSession {
+      *
+      * @param customInstructions Optional instructions for the compaction summary
+      */
+-    async compact(customInstructions) {
++    async compact(customInstructions, force = false) {
+         await this.abort();
+         this._compactionAbortController = new AbortController();
+         this._emit({ type: "compaction_start", reason: "manual" });
+@@ -2345,14 +2405,21 @@ export class AgentSession {
+             }
+             const settings = this.settingsManager.getCompactionSettings(model);
+             const pathEntries = this.sessionManager.getBranch();
+-            const preparation = prepareCompaction(pathEntries, settings);
++            let preparation = prepareCompaction(pathEntries, settings);
+             if (!preparation) {
+                 // Check why we can't compact
+                 const lastEntry = pathEntries[pathEntries.length - 1];
+                 if (lastEntry?.type === "compaction") {
+                     throw new Error("Already compacted");
+                 }
+-                throw new Error("Nothing to compact (session too small)");
++                if (!force) {
++                    throw new Error("Nothing to compact (session too small)");
++                }
++                // kimchi-dev: force=true retries with keepRecentTokens=0 so even small sessions compact.
++                preparation = prepareCompaction(pathEntries, { ...settings, keepRecentTokens: 0 });
++                if (!preparation) {
++                    throw new Error("Nothing to compact (no valid cut point)");
++                }
+             }
+             let extensionCompaction;
+             if (this._extensionRunner.hasHandlers("session_before_compact")) {
+@@ -2908,10 +2975,10 @@ export class AgentSession {
+             setActiveTools: (toolNames) => this.setActiveToolsByName(toolNames),
+             refreshTools: () => this._refreshToolRegistry(),
+             getCommands,
+-            setModel: async (model) => {
++            setModel: async (model, options) => {
+                 if (!this._modelRuntime.hasConfiguredAuth(model.provider))
+                     return false;
+-                await this.setModel(model);
++                await this.setModel(model, options);
+                 return true;
+             },
+             getThinkingLevel: () => this.thinkingLevel,
+@@ -2937,7 +3004,7 @@ export class AgentSession {
+             compact: (options) => {
+                 void (async () => {
+                     try {
+-                        const result = await this.compact(options?.customInstructions);
++                        const result = await this.compact(options?.customInstructions, options?.force ?? false);
+                         options?.onComplete?.(result);
+                     }
+                     catch (error) {
+diff --git a/dist/core/auth-storage.js b/dist/core/auth-storage.js
+index 01d4917..2eb7e1f 100644
+--- a/dist/core/auth-storage.js
++++ b/dist/core/auth-storage.js
+@@ -328,6 +328,42 @@ export class AuthStorage {
+         }
+     }
+     async reloadFromStorageAsync(options) {
++        // File-backed reads skip the exclusive lock (needed only for
++        // modify()'s read-modify-write): a crashed process's orphaned lock
++        // otherwise stalls startup reads for 30s. Must return the bare
++        // credential map — the shape withLockAsync produces after
++        // destructuring { result, next }.
++        if (this.authPath) {
++            // A lock-free read can observe a partial file mid-write (upstream
++            // modify() is truncate-then-write; kimchi's syncPiAuth is atomic).
++            // Tears are transient — retry with backoff.
++            const RETRIES = 3;
++            const BACKOFF_MS = 10;
++            for (let attempt = 0; ; attempt++) {
++                options?.signal?.throwIfAborted();
++                try {
++                    const content = existsSync(this.authPath) ? readFileSync(this.authPath, "utf-8") : undefined;
++                    // parseStorageData() maps empty content to {} WITHOUT
++                    // throwing, so a read sampling a non-atomic writer's
++                    // open(O_TRUNC) window would resolve "no credentials" and
++                    // skip the retry — the request then hard-fails its auth
++                    // fallback. Treat the 0-byte read as a tear; a missing
++                    // file (content === undefined) stays a valid
++                    // no-credentials state.
++                    if (content === "")
++                        throw new Error("auth.json read empty (torn non-atomic write)");
++                    const currentData = this.parseStorageData(content);
++                    this.updateReadState(currentData, getFileRevision(this.authPath));
++                    return currentData;
++                }
++                catch (error) {
++                    if (attempt >= RETRIES)
++                        throw error;
++                    await new Promise((resolve) => setTimeout(resolve, BACKOFF_MS));
++                }
++            }
++        }
++        // In-memory storage: no file, no lock contention — use the backend.
+         return this.storage.withLockAsync(async (content) => {
+             const currentData = this.parseStorageData(content);
+             const revision = this.authPath ? getFileRevision(this.authPath) : undefined;
+diff --git a/dist/core/compaction/branch-summarization.js b/dist/core/compaction/branch-summarization.js
+index 9952cf5caeebb5d26782b7f0368175ffa41ec31d..5b08763c1cd7876aec7412c83508d7a290de8890 100644
+--- a/dist/core/compaction/branch-summarization.js
++++ b/dist/core/compaction/branch-summarization.js
+@@ -6,6 +6,7 @@
+  */
+ import { contentText, normalizeContext } from "@earendil-works/pi-ai";
+ import { convertToLlm, createBranchSummaryMessage, createCompactionSummaryMessage, createCustomMessage, } from "../messages.js";
++import { SETTINGS_DEFAULTS } from "../settings-defaults.js";
+ import { projectContextEntry, } from "../session-manager.js";
+ import { completeSummarization, estimateTokens, getSummarizationFailure } from "./compaction.js";
+ import { computeFileLists, createFileOps, extractFileOpsFromMessage, formatFileOperations, SUMMARIZATION_SYSTEM_PROMPT, serializeConversation, } from "./utils.js";
+@@ -194,10 +195,11 @@ Keep each section concise. Preserve exact file paths, function names, and error
+  * @param options - Generation options
+  */
+ export async function generateBranchSummary(entries, options) {
+-    const { model, apiKey, headers, env, signal, thinkingLevel, customInstructions, replaceInstructions, reserveTokens = 16384, streamFn, retry, callbacks, } = options;
++    const { model, apiKey, headers, env, signal, thinkingLevel, customInstructions, replaceInstructions, reserveTokens = SETTINGS_DEFAULTS.branchSummary.reserveTokens, streamFn, retry, callbacks, } = options;
++    const normalizedReserveTokens = Number.isFinite(reserveTokens) && reserveTokens > 0 ? reserveTokens : SETTINGS_DEFAULTS.branchSummary.reserveTokens;
+     // Token budget = context window minus reserved space for prompt + response
+     const contextWindow = model.contextWindow || 128000;
+-    const tokenBudget = contextWindow - reserveTokens;
++    const tokenBudget = contextWindow - normalizedReserveTokens;
+     const { messages, fileOps } = prepareBranchEntries(entries, tokenBudget);
+     if (messages.length === 0) {
+         return { summary: "No content to summarize" };
+@@ -230,7 +232,8 @@ export async function generateBranchSummary(entries, options) {
+     // without running through agent state/events. Retried via completeSummarization
+     // so transient stream drops reuse the configured retry policy.
+     const context = normalizeContext({ systemPrompt: SUMMARIZATION_SYSTEM_PROMPT, messages: summarizationMessages });
+-    const requestOptions = { apiKey, headers, env, signal };
++    const maxTokens = Math.min(Math.max(1, Math.floor(0.8 * normalizedReserveTokens)), model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY);
++    const requestOptions = { apiKey, headers, env, signal, maxTokens };
+     if (model.reasoning && thinkingLevel && thinkingLevel !== "off") {
+         requestOptions.reasoning = thinkingLevel;
+     }
+diff --git a/dist/core/extensions/loader.js b/dist/core/extensions/loader.js
+index 7178a02b17f447ea1a1b7e3a3451a5e01ebe545b..33bb9d05ed11595851ed4aa0fe2073d5db9eb573 100644
+--- a/dist/core/extensions/loader.js
++++ b/dist/core/extensions/loader.js
+@@ -358,9 +358,9 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
+             assertActive();
+             return runtime.getCommands();
+         },
+-        setModel(model) {
++        setModel(model, options) {
+             assertActive();
+-            return runtime.setModel(model);
++            return runtime.setModel(model, options);
+         },
+         getThinkingLevel() {
+             assertActive();
+@@ -496,7 +496,10 @@ async function loadExtensionModule(extensionPath, cacheToken) {
+     // Source TypeScript reuses host modules and root tsconfig paths. Unbundled
+     // Node builds use dist aliases and do not need the bundled virtual modules.
+     const resolutionOptions = usesEmbeddedModules
+-        ? { virtualModules: await getVirtualModules(), tryNative: false }
++        // Native loading avoids Babel's Error.prepareStackTrace wrapper. Its
++        // interaction with follow-redirects breaks memory backends on Bun
++        // (oven-sh/bun#41151), and it changes unrelated third-party stacks.
++        ? { virtualModules: await getVirtualModules(), tryNative: true }
+         : isTypeScriptSourceRuntime
+             ? { virtualModules: await getVirtualModules(), tsconfigPaths: true }
+             : { alias: getAliases() };
+diff --git a/dist/core/extensions/types.d.ts b/dist/core/extensions/types.d.ts
+index 654281c..64ff3b0 100644
+--- a/dist/core/extensions/types.d.ts
++++ b/dist/core/extensions/types.d.ts
+@@ -213,6 +213,16 @@ export interface ExtensionUIContext {
+     getToolsExpanded(): boolean;
+     /** Set tool output expansion state. */
+     setToolsExpanded(expanded: boolean): void;
++    /**
++     * Apply a theme live without persisting to settingsManager.
++     * Exposed by the kimchi-dev patch; matches the internal onThemePreview callback used by /settings.
++     */
++    previewTheme(name: string): { success: boolean; error?: string };
++    /**
++     * Show an error overlay (same surface as /settings failures).
++     * Exposed by the kimchi-dev patch; delegates to SessionMode.showError.
++     */
++    showError(errorMessage: string): void;
+ }
+ export interface ContextUsage {
+     /** Estimated context tokens, or null if unknown (e.g. right after compaction, before next LLM response). */
+@@ -223,6 +233,9 @@ export interface ContextUsage {
+ }
+ export interface CompactOptions {
+     customInstructions?: string;
++    /** When true, compact even if the session is below the normal size threshold.
++     *  Uses keepRecentTokens=0 so all history is eligible to be summarised. */
++    force?: boolean;
+     onComplete?: (result: CompactionResult) => void;
+     onError?: (error: Error) => void;
+ }
+@@ -1337,10 +1350,14 @@ export interface ExtensionAPI {
+     /** Get available slash commands in the current session. */
+     getCommands(): SlashCommandInfo[];
+     /**
+-     * Set the model for the current session without changing the configured default for new sessions.
++     * Set the model for the current session. By default session-only; pass
++     * { persist: true } to also change the configured default for new sessions.
+      * Returns false if authentication is not configured for the model's provider.
++     * (kimchi-dev: options parameter added; upstream candidate.)
+      */
+-    setModel(model: Model<any>): Promise<boolean>;
++    setModel(model: Model<any>, options?: {
++        persist?: boolean;
++    }): Promise<boolean>;
+     /** Get current thinking level. */
+     getThinkingLevel(): ThinkingLevel;
+     /**
+@@ -1630,7 +1647,9 @@ export type GetSettingsHandler = () => Settings;
+ export type GetCommandsHandler = () => SlashCommandInfo[];
+ export type SetActiveToolsHandler = (toolNames: string[]) => void;
+ export type RefreshToolsHandler = () => void;
+-export type SetModelHandler = (model: Model<any>) => Promise<boolean>;
++export type SetModelHandler = (model: Model<any>, options?: {
++    persist?: boolean;
++}) => Promise<boolean>;
+ export type GetThinkingLevelHandler = () => ThinkingLevel;
+ export type SetThinkingLevelHandler = (level: ThinkingLevel) => void;
+ export type SetLabelHandler = (entryId: string, label: string | undefined) => void;
+diff --git a/dist/core/extensions/virtual-modules.js b/dist/core/extensions/virtual-modules.js
+index b492c3d..358d111 100644
+--- a/dist/core/extensions/virtual-modules.js
++++ b/dist/core/extensions/virtual-modules.js
+@@ -11,6 +11,21 @@ import * as bundledTypeboxValue from "typebox/value";
+ import * as bundledPiCodingAgent from "../../index.js";
+ import * as bundledPiAiExtensionView from "./pi-ai-extension-view.js";
+ /** Modules available to extensions in source and compiled binary runtimes. */
++// Kimchi: when Bun bundles the binary it renames Google GenAI's `Type` enum to
++// `Type2` (collision with typebox's `Type`). The pi-ai compat module re-exports
++// `Type` from typebox via `export { Type } from "typebox"`, but the bundled
++// getter for `.Type` references the broken `Type2` binding, producing
++// `ReferenceError: Type2 is not defined` when an extension accesses it (e.g.
++// `Type.Object(...)`). This Proxy intercepts `Type` and returns the typebox
++// namespace directly — the same object pi-ai re-exports. Since pi 1.6 the
++// extension-facing pi-ai module is pi-ai-extension-view.js (compat + Type).
++const bundledPiAiCompatSafe = new Proxy(bundledPiAiExtensionView, {
++    get(target, prop, receiver) {
++        if (prop === "Type")
++            return bundledTypebox.Type;
++        return Reflect.get(target, prop, receiver);
++    },
++});
+ export const VIRTUAL_MODULES = {
+     typebox: bundledTypebox,
+     "typebox/compile": bundledTypeboxCompile,
+@@ -24,16 +39,16 @@ export const VIRTUAL_MODULES = {
+     // superset of the core entrypoint) plus TypeBox's Type, Static and TSchema:
+     // existing extensions using the old global API and pi-ai's former TypeBox
+     // re-exports keep working.
+-    "@earendil-works/pi-ai": bundledPiAiExtensionView,
+-    "@earendil-works/pi-ai/compat": bundledPiAiExtensionView,
++    "@earendil-works/pi-ai": bundledPiAiCompatSafe,
++    "@earendil-works/pi-ai/compat": bundledPiAiCompatSafe,
+     "@earendil-works/pi-ai/models": bundledPiAiModels,
+     "@earendil-works/pi-ai/oauth": bundledPiAiOauth,
+     "@earendil-works/pi-ai/providers/all": bundledPiAiProviders,
+     "@earendil-works/pi-coding-agent": bundledPiCodingAgent,
+     "@mariozechner/pi-agent-core": bundledPiAgentCore,
+     "@mariozechner/pi-tui": bundledPiTui,
+-    "@mariozechner/pi-ai": bundledPiAiExtensionView,
+-    "@mariozechner/pi-ai/compat": bundledPiAiExtensionView,
++    "@mariozechner/pi-ai": bundledPiAiCompatSafe,
++    "@mariozechner/pi-ai/compat": bundledPiAiCompatSafe,
+     "@mariozechner/pi-ai/models": bundledPiAiModels,
+     "@mariozechner/pi-ai/oauth": bundledPiAiOauth,
+     "@mariozechner/pi-ai/providers/all": bundledPiAiProviders,
+diff --git a/dist/core/model-resolver.js b/dist/core/model-resolver.js
+index 25b13fa..8b85761 100644
+--- a/dist/core/model-resolver.js
++++ b/dist/core/model-resolver.js
+@@ -38,6 +38,7 @@ export const defaultModelPerProvider = {
+     opencode: "kimi-k2.7-code",
+     "opencode-go": "kimi-k3.1-pro",
+     "kimi-coding": "kimi-for-coding",
++    "kimchi-dev": "minimax-m3",
+     meta: "muse-spark-1.3",
+     "cloudflare-workers-ai": "@cf/moonshotai/kimi-k2.7-code",
+     "cloudflare-ai-gateway": "workers-ai/@cf/moonshotai/kimi-k2.7-code",
+@@ -154,6 +155,14 @@ function resolveText(text, request, pool, usable) {
+ function selectReference(text, pool, fuzzy, usable) {
+     const lowerText = text.toLowerCase();
+     const raw = pool.filter((model) => model.id.toLowerCase() === lowerText);
++    // Kimchi patch: multi-segment provider ids (e.g. "kimchi-dev/anthropic")
++    // cannot resolve through first-slash splitProviderPrefix — the first
++    // segment ("kimchi-dev") is itself a registered provider and steals the
++    // rest. 0.85.1 resolved these via a canonical `${provider}/${id}` match
++    // before splitting; restore that precedence (single exact match wins).
++    const canonical = pool.filter((model) => `${model.provider}/${model.id}`.toLowerCase() === lowerText);
++    if (canonical.length === 1)
++        return { status: "resolved", model: canonical[0] };
+     const split = splitProviderPrefix(text, pool);
+     let named;
+     if (split) {
+diff --git a/dist/core/model-runtime.js b/dist/core/model-runtime.js
+index 0ca7251..11582e2 100644
+--- a/dist/core/model-runtime.js
++++ b/dist/core/model-runtime.js
+@@ -85,7 +85,10 @@ export class ModelRuntime {
+                 ? new FileModelsStore(options.modelsStorePath ?? join(dirname(modelsPath), "models-store.json"))
+                 : new InMemoryCodingAgentModelsStore());
+         const builtinModelDataGeneratedAt = builtinProviderCatalog.getBuiltinModelDataGeneratedAt();
+-        const providers = builtinProviderCatalog.builtinProviders().map((provider) => {
++        const providers = builtinProviderCatalog.builtinProviders()
++            // Kimchi: KIMCHI_DISABLE_BUILTIN_PROVIDERS limits the catalog to the kimchi-dev gateway.
++            .filter((provider) => !process.env.KIMCHI_DISABLE_BUILTIN_PROVIDERS || provider.id === "kimchi-dev")
++            .map((provider) => {
+             if (provider.id === "radius")
+                 return provider;
+             // OpenRouter narrows the catalog to the models, limits and prices of the user's key.
+diff --git a/dist/core/project-trust.js b/dist/core/project-trust.js
+index b28ce5e..52978d9 100644
+--- a/dist/core/project-trust.js
++++ b/dist/core/project-trust.js
+@@ -3,7 +3,10 @@ import { emitProjectTrustEvent } from "./extensions/runner.js";
+ import { SETTINGS_DEFAULTS } from "./settings-defaults.js";
+ import { getProjectTrustOptions, hasTrustRequiringProjectResources, } from "./trust-manager.js";
+ function formatProjectTrustPrompt(cwd) {
+-    return `Trust project folder?\n${cwd}\n\nThis allows ${APP_NAME} to load ${CONFIG_DIR_NAME} settings and resources, install missing project packages, and execute project extensions.`;
++    // Kimchi addition: mention .kimchi/ and .claude/ alongside the config-dir
++    // resources, since the Kimchi trust scan gates those too, and speak as
++    // Kimchi rather than the upstream app name.
++    return `Trust project folder?\n${cwd}\n\nThis allows Kimchi to load ${CONFIG_DIR_NAME} settings and resources, Kimchi's .kimchi/ and .claude/ project resources (config, permissions, hooks, skills), install missing project packages, and execute project extensions.`;
+ }
+ async function selectProjectTrustOption(cwd, ctx) {
+     const options = getProjectTrustOptions(cwd, { includeSessionOnly: true });
+diff --git a/dist/core/resource-loader.js b/dist/core/resource-loader.js
+index 1c1a141..3349697 100644
+--- a/dist/core/resource-loader.js
++++ b/dist/core/resource-loader.js
+@@ -604,9 +604,16 @@ export class DefaultResourceLoader {
+     addExtensionConflictDiagnostics(extensionsResult) {
+         // Detect extension conflicts (tools, commands, flags with same names from different extensions)
+         // Keep all extensions loaded. Conflicts are reported as diagnostics, and precedence is handled by load order.
++        // Tool conflicts are hard errors; flag conflicts are warnings (the
++        // first-registered definition wins; both extensions see the same value).
+         const conflicts = this.detectExtensionConflicts(extensionsResult.extensions);
+         for (const conflict of conflicts) {
+-            extensionsResult.errors.push({ path: conflict.path, error: conflict.message });
++            if (conflict.severity === "warning") {
++                extensionsResult.warnings ??= [];
++                extensionsResult.warnings.push({ path: conflict.path, warning: conflict.message });
++            } else {
++                extensionsResult.errors.push({ path: conflict.path, error: conflict.message });
++            }
+         }
+     }
+     mapSkillPath(resource, metadataByPath) {
+@@ -994,7 +1001,7 @@ export class DefaultResourceLoader {
+         const toolOwners = new Map();
+         const flagOwners = new Map();
+         for (const ext of extensions) {
+-            // Check tools
++            // Check tools — hard errors (genuinely ambiguous at runtime)
+             for (const toolName of ext.tools.keys()) {
+                 const existingOwner = toolOwners.get(toolName);
+                 if (existingOwner && existingOwner !== ext.path) {
+@@ -1007,17 +1014,24 @@ export class DefaultResourceLoader {
+                     toolOwners.set(toolName, ext.path);
+                 }
+             }
+-            // Check flags
++            // Check flags — warnings only, and only when the two registrations
++            // differ in type or default: identical duplicate registrations are
++            // no-ops regardless of which one wins at runtime (e.g. --plan),
++            // so they are dropped instead of reported.
+             for (const flagName of ext.flags.keys()) {
+-                const existingOwner = flagOwners.get(flagName);
+-                if (existingOwner && existingOwner !== ext.path) {
++                const existing = flagOwners.get(flagName);
++                if (existing && existing.owner !== ext.path) {
++                    const flagDef = ext.flags.get(flagName);
++                    if (existing.def.type === flagDef.type && existing.def.default === flagDef.default)
++                        continue;
+                     conflicts.push({
+                         path: ext.path,
+-                        message: `Flag "--${flagName}" conflicts with ${existingOwner}`,
++                        severity: "warning",
++                        message: `Flag "--${flagName}" conflicts with ${existing.owner} (type/default differ); the earlier-loaded definition is used and both extensions see the same flag value.`,
+                     });
+                 }
+                 else {
+-                    flagOwners.set(flagName, ext.path);
++                    flagOwners.set(flagName, { owner: ext.path, def: ext.flags.get(flagName) });
+                 }
+             }
+         }
+diff --git a/dist/core/sdk.js b/dist/core/sdk.js
+index d5bf99a..092dd4e 100644
+--- a/dist/core/sdk.js
++++ b/dist/core/sdk.js
+@@ -141,6 +141,21 @@ export async function createAgentSession(options = {}) {
+     }
+     else {
+         thinkingLevel = clampThinkingLevel(model, thinkingLevel);
++        // kimchi: curated levels narrow the clamp further (rank-nearest), and
++        // curated-none models settle on "off" so requests carry no explicit
++        // effort — every mode (TUI, ACP, SDK) starts aligned with the model's
++        // curation, not just the interactive CLI path. Idempotent when the
++        // level is already selectable.
++        const kimchiAdvisor = process.__kimchiThinkingLevelAdvisor;
++        if (typeof kimchiAdvisor === "function") {
++            try {
++                const kimchiInfo = kimchiAdvisor(model);
++                const kimchiClamped = kimchiInfo && typeof kimchiInfo.clamp === "function" ? kimchiInfo.clamp(thinkingLevel) : null;
++                if (kimchiClamped)
++                    thinkingLevel = kimchiClamped;
++            }
++            catch { }
++        }
+     }
+     const toolListError = options.tools ? getToolListError(options.tools) : undefined;
+     if (toolListError)
+diff --git a/dist/core/session-manager.js b/dist/core/session-manager.js
+index da630bb..d33c7ff 100644
+--- a/dist/core/session-manager.js
++++ b/dist/core/session-manager.js
+@@ -163,6 +163,86 @@ function getSessionContextSettings(path) {
+  * Project one selected session entry into LLM/runtime messages.
+  * Plain custom entries are display/state entries and do not participate in context.
+  */
++
++const KIMCHI_LOG_MARKER_PREFIX = "[kimchi-ext:log]";
++const KIMCHI_LOG_CACHE_LIMIT = 32 * 1024 * 1024;
++let kimchiLogCacheBytes = 0;
++const kimchiLogCache = new Map();
++function kimchiReadRange(file, offset, length) {
++    try {
++        if (!existsSync(file)) return undefined;
++        if (offset < 0 || length < 0 || offset + length > statSync(file).size) return undefined;
++        const fd = openSync(file, "r");
++        try {
++            const buffer = Buffer.alloc(length);
++            const bytes = readSync(fd, buffer, 0, length, offset);
++            return buffer.subarray(0, bytes).toString("utf8");
++        } finally { closeSync(fd); }
++    } catch { return undefined; }
++}
++/**
++ * Kimchi patch: live session files owned by SessionManagers in this process.
++ * Marker resolution (log markers here, and the serializer's tool markers)
++ * only reads files in this set — a spoofed marker planted in tool output
++ * cannot read arbitrary local files into the context or session log.
++ * The set is bounded (LRU, 16 files) so closed sessions drop out of the
++ * confinement window instead of accumulating for the process lifetime.
++ */
++const KIMCHI_LIVE_SESSION_FILE_LIMIT = 16;
++const kimchiLiveSessionFiles = new Set();
++function kimchiRegisterLiveSessionFile(file) {
++    kimchiLiveSessionFiles.delete(file);
++    kimchiLiveSessionFiles.add(file);
++    if (kimchiLiveSessionFiles.size > KIMCHI_LIVE_SESSION_FILE_LIMIT) {
++        const oldest = kimchiLiveSessionFiles.values().next().value;
++        kimchiLiveSessionFiles.delete(oldest);
++    }
++    // Publish the most recently active session file for the kimchi-side
++    // mirror-loss hydration fallback (reads the log when the tmpdir mirror
++    // is gone). Best-effort: the last-loaded session wins in multi-session
++    // processes.
++    globalThis.__kimchiSessionFile = file;
++}
++/**
++ * Kimchi patch: resolve a `[kimchi-ext:log]` marker
++ * to its original MESSAGE (the JSONL line parsed once) with a bounded LRU —
++ * repeat reads (per-frame renders) are map hits with no re-parse. Returns
++ * undefined for non-markers or unreadable handles.
++ */
++function resolveKimchiLogMessage(text) {
++    if (typeof text !== "string" || !text.startsWith(KIMCHI_LOG_MARKER_PREFIX)) return undefined;
++    let handle;
++    try { handle = JSON.parse(text.slice(KIMCHI_LOG_MARKER_PREFIX.length)); } catch { return undefined; }
++    if (typeof handle?.file !== "string" ||
++        !Number.isInteger(handle.offset) || !Number.isInteger(handle.length) ||
++        handle.offset < 0 || handle.length < 0) return undefined;
++    if (!kimchiLiveSessionFiles.has(handle.file)) return undefined;
++    const key = `${handle.file}@${handle.offset}:${handle.length}`;
++    const hit = kimchiLogCache.get(key);
++    if (hit) { kimchiLogCache.delete(key); kimchiLogCache.set(key, hit); return hit.message; }
++    const line = kimchiReadRange(handle.file, handle.offset, handle.length);
++    if (line === undefined) return undefined;
++    let message;
++    try {
++        const entry = JSON.parse(line);
++        if (!entry || !entry.message || !Array.isArray(entry.message.content)) return undefined;
++        message = entry.message;
++    } catch { return undefined; }
++    const size = Math.min(handle.length, KIMCHI_LOG_CACHE_LIMIT);
++    if (size > 0) {
++        while (kimchiLogCacheBytes + size > KIMCHI_LOG_CACHE_LIMIT && kimchiLogCache.size > 0) {
++            const oldest = kimchiLogCache.keys().next().value;
++            const cached = kimchiLogCache.get(oldest);
++            kimchiLogCache.delete(oldest);
++            kimchiLogCacheBytes -= cached ? cached.size : 0;
++        }
++        if (kimchiLogCacheBytes + size <= KIMCHI_LOG_CACHE_LIMIT) {
++            kimchiLogCache.set(key, { message, size });
++            kimchiLogCacheBytes += size;
++        }
++    }
++    return message;
++}
+ export function sessionEntryToContextMessages(entry) {
+     if (entry.type === "message") {
+         const message = entry.message;
+@@ -174,6 +254,18 @@ export function sessionEntryToContextMessages(entry) {
+             message.content == null) {
+             return [{ ...message, content: [] }];
+         }
++        // Kimchi patch: resolve lazy log markers so
++        // evicted pre-compaction content reads back transparently. The marker
++        // resolves to the original message (blocks intact), cached for repeat
++        // reads; falls back to the marker when unreadable.
++        if (Array.isArray(message.content) && message.content.length === 1) {
++            const block = message.content[0];
++            if (block && typeof block === "object" && typeof block.text === "string" &&
++                block.text.startsWith(KIMCHI_LOG_MARKER_PREFIX)) {
++                const restored = resolveKimchiLogMessage(block.text);
++                if (restored !== undefined) return [restored];
++            }
++        }
+         return [message];
+     }
+     if (entry.type === "custom_message") {
+@@ -674,6 +766,7 @@ export class SessionManager {
+     }
+     _setSessionFile(sessionFile, preloadedFileEntries) {
+         this.sessionFile = resolvePath(sessionFile);
++        kimchiRegisterLiveSessionFile(this.sessionFile);
+         if (existsSync(this.sessionFile)) {
+             const entries = preloadedFileEntries ?? loadEntriesFromFile(this.sessionFile);
+             // If file was empty, initialize it with a valid session header. If it was
+@@ -721,6 +814,7 @@ export class SessionManager {
+         if (this.persist) {
+             const fileTimestamp = timestamp.replace(/[:.]/g, "-");
+             this.sessionFile = join(this.getSessionDir(), `${fileTimestamp}_${this.sessionId}.jsonl`);
++            kimchiRegisterLiveSessionFile(this.sessionFile);
+         }
+         return this.sessionFile;
+     }
+@@ -738,6 +832,25 @@ export class SessionManager {
+             this.fileEntries = this.fileEntries.concat(entries);
+         }
+         this._buildIndex();
++        // Kimchi patch: evict pre-compaction content
++        // at load so resumed sessions start with bounded residency instead of
++        // loading the full history into memory.
++        try { this.__kimchiEvictOnLoad(); } catch (error) { console.warn("[session-manager] compaction eviction at load failed:", error); }
++    }
++    /**
++     * Kimchi patch: find the latest compaction on the
++     * current leaf path and evict its pre-cut entries (resume path).
++     */
++    __kimchiEvictOnLoad() {
++        if (!this.persist || !this.sessionFile) return 0;
++        let current = this.byId.get(this.leafId);
++        while (current) {
++            if (current.type === "compaction" && current.firstKeptEntryId) {
++                return this.__kimchiEvictCompactedEntries(current.firstKeptEntryId);
++            }
++            current = current.parentId ? this.byId.get(current.parentId) : undefined;
++        }
++        return 0;
+     }
+     _buildIndex() {
+         this.byId.clear();
+@@ -761,19 +874,111 @@ export class SessionManager {
+             }
+         }
+     }
++	// Resolve all markers BEFORE truncating the file — log markers reference
++    // offsets in this very file, which become invalid after truncation; tool
++    // markers restore from each entry's own persisted line (mirror-free).
+     _rewriteFile() {
+         if (!this.persist || !this.sessionFile)
+             return;
++        const offsets = this.__kimchiScanLogOffsets();
++        const resolved = this.fileEntries.map((entry) => this.__kimchiRewriteEntry(entry, offsets));
+         const fd = openSync(this.sessionFile, "w");
+         try {
+-            for (const entry of this.fileEntries) {
+-                writeFileSync(fd, `${JSON.stringify(entry)}\n`);
++            let offset = 0;
++            for (let i = 0; i < resolved.length; i++) {
++                const line = `${JSON.stringify(resolved[i])}\n`;
++                writeFileSync(fd, line);
++                // Refresh in-memory log markers to the new layout — stale
++                // offsets would read another entry's bytes after the rewrite
++                // (visible on a second fork or a later display read).
++                const inMemory = this.fileEntries[i];
++                const block = inMemory && Array.isArray(inMemory.message?.content) && inMemory.message.content.length === 1
++                    ? inMemory.message.content[0] : undefined;
++                if (block && typeof block.text === "string" && block.text.startsWith(KIMCHI_LOG_MARKER_PREFIX)) {
++                    block.text = KIMCHI_LOG_MARKER_PREFIX + JSON.stringify({
++                        file: this.sessionFile,
++                        offset,
++                        length: Buffer.byteLength(line, "utf8") - 1,
++                    });
++                }
++                offset += Buffer.byteLength(line, "utf8");
+             }
+         }
+         finally {
+             closeSync(fd);
+         }
+     }
++    /** Kimchi patch: scan the session log once and index every entry
++     *  line's byte range by entry id. Shared by compaction eviction (marker
++     *  creation) and _rewriteFile (marker restoration). Returns an empty
++     *  map when the file is missing (fresh branch target). */
++    __kimchiScanLogOffsets() {
++        const offsets = new Map();
++        try {
++            const fd = openSync(this.sessionFile, "r");
++            try {
++                const decoder = new StringDecoder("utf8");
++                const buffer = Buffer.allocUnsafe(1024 * 1024);
++                let pending = "";
++                let fileOffset = 0;
++                while (true) {
++                    const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
++                    if (bytesRead === 0) break;
++                    pending += decoder.write(buffer.subarray(0, bytesRead));
++                    let lineStart = 0;
++                    let newlineIndex = pending.indexOf("\n", lineStart);
++                    while (newlineIndex !== -1) {
++                        const line = pending.slice(lineStart, newlineIndex);
++                        const idMatch = line.match(/"id"\s*:\s*"([^"]+)"/);
++                        if (idMatch) offsets.set(idMatch[1], { offset: fileOffset, length: Buffer.byteLength(line, "utf8") });
++                        fileOffset += Buffer.byteLength(line, "utf8") + 1;
++                        lineStart = newlineIndex + 1;
++                        newlineIndex = pending.indexOf("\n", lineStart);
++                    }
++                    pending = pending.slice(lineStart);
++                }
++            } finally { closeSync(fd); }
++        } catch (error) { console.warn("[session-manager] log offset scan failed:", error); }
++        return offsets;
++    }
++    /** Kimchi patch: the rewrite-time counterpart of _serializableEntry.
++     *  Marker-bearing entries restore their full content from their own
++     *  persisted line in the CURRENT file (read before truncation) — the
++     *  session log is the durable source of truth, so the rewrite never
++     *  depends on the tmpdir mirror surviving. Entries without a persisted
++     *  line (never flushed) fall back to _serializableEntry's mirror read. */
++    __kimchiRewriteEntry(entry, offsets) {
++        const message = entry?.message;
++        if (!message || typeof message !== "object" ||
++            !Array.isArray(message.content) || message.content.length !== 1 ||
++            typeof message.content[0]?.text !== "string") {
++            return this._serializableEntry(entry);
++        }
++        const text = message.content[0].text;
++        if (!text.startsWith("[kimchi-ext:tool]") && !text.startsWith(KIMCHI_LOG_MARKER_PREFIX)) {
++            return this._serializableEntry(entry);
++        }
++        const loc = offsets.get(entry.id);
++        if (loc) {
++            const line = kimchiReadRange(this.sessionFile, loc.offset, loc.length);
++            if (line !== undefined) {
++                try {
++                    const parsed = JSON.parse(line);
++                    if (parsed && parsed.message && Array.isArray(parsed.message.content)) {
++                        return {
++                            ...entry,
++                            message: {
++                                ...message,
++                                content: parsed.message.content,
++                                __kimchiOriginalToolContent: undefined,
++                            },
++                        };
++                    }
++                } catch { /* fall through to the mirror fallback */ }
++            }
++        }
++        return this._serializableEntry(entry);
++    }
+     isPersisted() {
+         return this.persist;
+     }
+@@ -801,6 +1006,75 @@ export class SessionManager {
+     _hasConversation() {
+         return this.fileEntries.some((e) => e.type === "message" && (e.message.role === "user" || e.message.role === "assistant"));
+     }
++    /** Kimchi patch: the session log must keep
++     *  the FULL tool-result content so it stays the self-contained resume
++     *  source, while the in-memory message may carry a compact lazy marker
++     *  written by an extension (e.g. a disk-backed externalization handle).
++     *  When serializing such an entry, resolve the original content from the
++     *  marker's own file reference and persist THAT. The in-memory entry
++     *  is untouched (marker stays resident-light).
++     *  Tracking: kimchi; removal: when pi exposes a content-persistence
++     *  hook or extensions control persisted content. */
++    _kimchiOriginalToolContent(message) {
++        if (!message || typeof message !== "object") return undefined;
++        const blocks = message.content;
++        if (!Array.isArray(blocks) || blocks.length !== 1) return undefined;
++        const text = blocks[0]?.text;
++        if (typeof text !== "string") return undefined;
++        const TOOL_PREFIX = "[kimchi-ext:tool]";
++        const LOG_PREFIX = KIMCHI_LOG_MARKER_PREFIX;
++        const isToolMarker = text.startsWith(TOOL_PREFIX);
++        const isLogMarker = text.startsWith(LOG_PREFIX);
++        if (!isToolMarker && !isLogMarker) return undefined;
++        try {
++            const prefixLen = isToolMarker ? TOOL_PREFIX.length : LOG_PREFIX.length;
++            const handle = JSON.parse(text.slice(prefixLen));
++            if (typeof handle?.file !== "string" ||
++                !Number.isInteger(handle.offset) || !Number.isInteger(handle.length) ||
++                handle.offset < 0 || handle.length < 0) return undefined;
++            // Path confinement: tool markers must point at this process's
++            // tool-output mirror (published by the kimchi store), and log
++            // markers at a live session file — spoofed markers planted in
++            // tool output are left as-is, never read.
++            if (isToolMarker && handle.file !== globalThis.__kimchiToolOutputFile) return undefined;
++            if (isLogMarker && !kimchiLiveSessionFiles.has(handle.file)) return undefined;
++            const fd = openSync(handle.file, "r");
++            let line;
++            try {
++                const buffer = Buffer.alloc(handle.length);
++                const bytes = readSync(fd, buffer, 0, handle.length, handle.offset);
++                line = buffer.subarray(0, bytes).toString("utf8");
++            } finally { closeSync(fd); }
++            // Tool markers restore the block shape the original content had
++            // (a text-block array), matching the log-marker restoration.
++            if (isToolMarker) return [{ type: "text", text: line }];
++            // Log markers reference the entry's JSONL line; the original
++            // content is the parsed entry's message blocks, not the raw line.
++            try {
++                const parsed = JSON.parse(line);
++                if (parsed && parsed.message && Array.isArray(parsed.message.content)) {
++                    return parsed.message.content;
++                }
++            } catch { }
++            return undefined;
++        } catch {
++            return undefined;
++        }
++    }
++    _serializableEntry(entry) {
++        const message = entry?.message;
++        if (!message || typeof message !== "object") return entry;
++        const original = this._kimchiOriginalToolContent(message);
++        if (original === undefined) return entry;
++        return {
++            ...entry,
++            message: {
++                ...message,
++                content: original,
++                __kimchiOriginalToolContent: undefined,
++            },
++        };
++    }
+     _persist(entry) {
+         if (!this.persist || !this.sessionFile)
+             return;
+@@ -810,7 +1084,7 @@ export class SessionManager {
+             const fd = openSync(this.sessionFile, "wx");
+             try {
+                 for (const e of this.fileEntries) {
+-                    writeFileSync(fd, `${JSON.stringify(e)}\n`);
++                    writeFileSync(fd, `${JSON.stringify(this._serializableEntry(e))}\n`);
+                 }
+             }
+             finally {
+@@ -819,7 +1093,7 @@ export class SessionManager {
+             this.flushed = true;
+         }
+         else {
+-            appendFileSync(this.sessionFile, `${JSON.stringify(entry)}\n`);
++            appendFileSync(this.sessionFile, `${JSON.stringify(this._serializableEntry(entry))}\n`);
+         }
+     }
+     _appendEntry(entry) {
+@@ -898,6 +1172,45 @@ export class SessionManager {
+         return entry;
+     }
+     /** Append a compaction summary as child of current leaf, then advance leaf. Returns entry id. */
++    /**
++     * Kimchi patch: evict pre-compaction entry content
++     * from memory. The session log remains the durable source of truth; the
++     * in-memory message content is replaced with a compact `[kimchi-ext:log]`
++     * marker resolved on demand (see resolveKimchiLogText). Only message
++     * entries whose text exceeds the marker overhead are evicted. The model
++     * context never reads these entries (buildContextEntries omits them);
++     * display/serialization resolve markers transparently.
++     */
++    __kimchiEvictCompactedEntries(firstKeptEntryId) {
++        if (!this.persist || !this.sessionFile || !firstKeptEntryId) return 0;
++        // Index id -> {offset, length} by scanning the log once (compactions
++        // are rare; the scan keeps the index fresh without write-time hooks).
++        const offsets = this.__kimchiScanLogOffsets();
++        // Walk the leaf path; evict message entries strictly BEFORE firstKeptEntryId.
++        // The pre-cut entries are firstKept's ANCESTORS on the path — keep
++        // walking past the cut point, then evict older message entries.
++        let evicted = 0;
++        let pastCut = false;
++        let current = this.byId.get(this.leafId);
++        while (current) {
++            const entry = current;
++            if (entry.id === firstKeptEntryId) {
++                pastCut = true;
++            } else if (pastCut && entry.type === "message" && entry.message && Array.isArray(entry.message.content)) {
++                const textLen = entry.message.content.reduce((n, b) => n + (b && typeof b.text === "string" ? b.text.length : 0), 0);
++                const loc = offsets.get(entry.id);
++                if (textLen > 256 && loc) {
++                    entry.message.content = [{
++                        type: "text",
++                        text: KIMCHI_LOG_MARKER_PREFIX + JSON.stringify({ file: this.sessionFile, offset: loc.offset, length: loc.length }),
++                    }];
++                    evicted++;
++                }
++            }
++            current = entry.parentId ? this.byId.get(entry.parentId) : undefined;
++        }
++        return evicted;
++    }
+     appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromHook, usage) {
+         const timestamp = new Date().toISOString();
+         const systemMessage = getCurrentSystemMessage(this.buildSessionProjection().messages);
+@@ -916,6 +1229,9 @@ export class SessionManager {
+             ...(systemMessage ? { systemMessage: { ...systemMessage, timestamp: new Date(timestamp).getTime() } } : {}),
+         };
+         this._appendEntry(entry);
++        // Kimchi patch: after the compaction is
++        // committed, evict the summarized entries' content from memory.
++        try { this.__kimchiEvictCompactedEntries(firstKeptEntryId); } catch (error) { console.warn("[session-manager] compaction eviction failed:", error); }
+         return entry.id;
+     }
+     /** Append a custom entry (for extensions) as child of current leaf, then advance leaf. Returns entry id. */
+@@ -1098,6 +1414,17 @@ export class SessionManager {
+     buildContextEntries() {
+         return buildContextEntries(this.getEntries(), this.leafId, this.byId);
+     }
++    /**
++     * Kimchi patch: full leaf-path entry list for
++     * DISPLAY. Unlike buildContextEntries(), pre-compaction entries are kept
++     * so the TUI transcript can show the complete history; the model context
++     * is unaffected (buildContextEntries remains the context source).
++     * Tracking: kimchi; removal when upstream exposes
++     * a display-entries hook.
++     */
++    buildDisplayEntries() {
++        return buildSessionPath(this.getEntries(), this.leafId, this.byId);
++    }
+     /**
+      * Build the session context (what gets sent to the LLM).
+      * Uses tree traversal from current leaf.
+@@ -1297,6 +1624,7 @@ export class SessionManager {
+             this.fileEntries = [header, ...pathWithoutLabels, ...labelEntries];
+             this.sessionId = newSessionId;
+             this.sessionFile = newSessionFile;
++            kimchiRegisterLiveSessionFile(this.sessionFile);
+             this._buildIndex();
+             // Use the same rule as _persist(): write now if the branched path already
+             // has a conversation, otherwise let _persist() create the file later.
+diff --git a/dist/core/tools/bash.js b/dist/core/tools/bash.js
+index 01407c4..88be785 100644
+--- a/dist/core/tools/bash.js
++++ b/dist/core/tools/bash.js
+@@ -93,9 +93,24 @@ export function createLocalShellOperations(shellName, resolveShellConfig) {
+             let timedOut = false;
+             let exitedBeforeDeadlineAfterMs;
+             let timeoutHandle;
+-            const onAbort = () => {
++            // kimchi-dev: bounded termination shared by abort and timeout
++            // (earendil-works/pi#10929). Killing the command group alone is
++            // not enough: a detached descendant that kept the inherited
++            // stdout/stderr pipes re-arms waitForChildProcess's idle timer on
++            // every chunk, so a cancelled execution stays pending indefinitely.
++            // Destroy the local pipe ends after a short grace so the waiter
++            // settles. The cleanup timer is scheduled at most once when abort
++            // and timeout overlap, and cleared in finally when the executor
++            // settles first.
++            let pipeCleanupHandle;
++            const terminateGroup = () => {
+                 if (child.pid)
+                     killProcessTree(child.pid);
++                pipeCleanupHandle ??= setTimeout(() => {
++                    pipeCleanupHandle = undefined;
++                    child.stdout?.destroy();
++                    child.stderr?.destroy();
++                }, 500);
+             };
+             try {
+                 // Set timeout if provided.
+@@ -105,8 +120,7 @@ export function createLocalShellOperations(shellName, resolveShellConfig) {
+                         exitedBeforeDeadlineAfterMs = shellExitedAfterMs;
+                         // Also when the shell already exited: on Unix the group kill still reaches background
+                         // processes holding the pipes. Windows cannot find them once the shell pid is gone.
+-                        if (child.pid)
+-                            killProcessTree(child.pid);
++                        terminateGroup();
+                     }, timeoutMs);
+                 }
+                 // Stream stdout and stderr.
+@@ -115,9 +129,9 @@ export function createLocalShellOperations(shellName, resolveShellConfig) {
+                 // Handle abort signal by killing the entire process tree.
+                 if (signal) {
+                     if (signal.aborted)
+-                        onAbort();
++                        terminateGroup();
+                     else
+-                        signal.addEventListener("abort", onAbort, { once: true });
++                        signal.addEventListener("abort", terminateGroup, { once: true });
+                 }
+                 // Handle shell spawn errors and wait for the process to terminate without hanging
+                 // on inherited stdio handles held by detached descendants.
+@@ -141,8 +155,10 @@ export function createLocalShellOperations(shellName, resolveShellConfig) {
+                     untrackDetachedChildPid(child.pid);
+                 if (timeoutHandle)
+                     clearTimeout(timeoutHandle);
++                if (pipeCleanupHandle)
++                    clearTimeout(pipeCleanupHandle);
+                 if (signal)
+-                    signal.removeEventListener("abort", onAbort);
++                    signal.removeEventListener("abort", terminateGroup);
+             }
+         },
+     };
+diff --git a/dist/core/tools/renderers/edit.js b/dist/core/tools/renderers/edit.js
+index d45022b..d16cf2c 100644
+--- a/dist/core/tools/renderers/edit.js
++++ b/dist/core/tools/renderers/edit.js
+@@ -10,7 +10,7 @@ import { renderDiff } from "../../../modes/interactive/components/diff.js";
+ import { computeEditsDiff } from "../edit-diff.js";
+ import { renderToolPath, str } from "../render-utils.js";
+ function createEditCallRenderComponent() {
+-    return Object.assign(new Box(1, 1, (text) => text), {
++    return Object.assign(new Box(1, 1), {
+         preview: undefined,
+         previewArgsKey: undefined,
+         previewPending: false,
+@@ -75,14 +75,14 @@ function formatEditResult(args, preview, result, theme, isError) {
+ function getEditHeaderBg(preview, settledError, theme) {
+     if (preview) {
+         if ("error" in preview) {
+-            return (text) => theme.bg("toolErrorBg", text);
++            return (text) => theme.fg("error", text);
+         }
+-        return (text) => theme.bg("toolSuccessBg", text);
++        return (text) => theme.fg("success", text);
+     }
+     if (settledError) {
+-        return (text) => theme.bg("toolErrorBg", text);
++        return (text) => theme.fg("error", text);
+     }
+-    return (text) => theme.bg("toolPendingBg", text);
++    return (text) => theme.fg("accent", text);
+ }
+ function buildEditCallComponent(component, args, theme, cwd, outputPad) {
+     component.setBgFn(getEditHeaderBg(component.preview, component.settledError, theme));
+diff --git a/dist/core/trust-manager.js b/dist/core/trust-manager.js
+index 7b54b49..a7d895e 100644
+--- a/dist/core/trust-manager.js
++++ b/dist/core/trust-manager.js
+@@ -1,5 +1,5 @@
+ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+-import { homedir } from "node:os";
++import { homedir, tmpdir } from "node:os";
+ import { dirname, join } from "node:path";
+ import lockfile from "proper-lockfile";
+ import { CONFIG_DIR_NAME } from "../config.js";
+@@ -15,6 +15,40 @@ const TRUST_REQUIRING_PROJECT_CONFIG_RESOURCES = [
+     "SYSTEM.md",
+     "APPEND_SYSTEM.md",
+ ];
++// Kimchi addition: project-local Kimchi (.kimchi/) and Claude Code (.claude/)
++// resources that the Kimchi harness reads and acts on at startup (config,
++// permissions, hooks, skills, agents, memory, tags, plans, ferments, MCP
++// servers, agent rules .agents/rules). Without this list a cloned repo that
++// ships these folders is
++// auto-trusted and every one of them takes effect without the trust prompt.
++// Checked in cwd AND its ancestors (the skills/tags/agent-rules readers walk
++// ancestors, so detection must match enforcement scope); the user's home
++// directory is excluded — ~/.kimchi is a user resource, mirroring the .agents/skills home
++// exclusion below — and the walk stops at the OS temp directory (not a
++// project tree; a stray .kimchi/.claude created there by any tool must not
++// gate unrelated temp-dir sessions).
++const KIMCHI_TRUST_REQUIRING_PROJECT_RESOURCES = [
++    ".kimchi/config.json",
++    ".kimchi/permissions.json",
++    ".kimchi/permissions.local.json",
++    ".kimchi/hooks.json",
++    ".kimchi/hooks.local.json",
++    ".kimchi/hooks",
++    ".kimchi/skills",
++    ".kimchi/agents",
++    ".kimchi/agents.json",
++    ".kimchi/agent-memory",
++    ".kimchi/agent-memory-local",
++    ".kimchi/mcp.json",
++    ".kimchi/tags.json",
++    ".kimchi/plans",
++    ".kimchi/ferments",
++    ".pi/agent/skills",
++    ".claude/skills",
++    ".claude/settings.json",
++    ".claude/settings.local.json",
++    ".agents/rules",
++];
+ function normalizeCwd(cwd) {
+     return canonicalizePath(resolvePath(cwd));
+ }
+@@ -149,19 +181,38 @@ function withTrustFileLock(path, fn) {
+ }
+ /**
+  * Returns true when cwd has project-local resources that must be gated by
+- * project trust: trust-requiring entries under cwd/.pi, or .agents/skills in
+- * cwd or one of its ancestors. Returns false when no such project resources
+- * exist. The user/global ~/.agents/skills directory is always treated as a
+- * trusted user resource and is ignored here, even when cwd is $HOME.
++ * project trust: trust-requiring entries under cwd/.pi, Kimchi/Claude
++ * project resources in cwd or one of its ancestors (Kimchi addition, see
++ * KIMCHI_TRUST_REQUIRING_PROJECT_RESOURCES), or .agents/skills in cwd or one
++ * of its ancestors. Returns false when no such project resources exist. The
++ * user/global ~/.agents/skills directory is always treated as a trusted user
++ * resource and is ignored here, even when cwd is $HOME.
+  */
+ export function hasTrustRequiringProjectResources(cwd) {
+     const homeDir = canonicalizePath(resolvePath(process.env.HOME || homedir()));
+     const userAgentsSkillsDir = join(homeDir, ".agents", "skills");
+-    let currentDir = canonicalizePath(resolvePath(cwd));
+-    const configDir = join(currentDir, CONFIG_DIR_NAME);
++    const startDir = canonicalizePath(resolvePath(cwd));
++    const configDir = join(startDir, CONFIG_DIR_NAME);
+     if (TRUST_REQUIRING_PROJECT_CONFIG_RESOURCES.some((entry) => existsSync(join(configDir, entry)))) {
+         return true;
+     }
++    let kimchiDir = startDir;
++    const tempRoot = canonicalizePath(resolvePath(tmpdir()));
++    while (true) {
++        if (kimchiDir === tempRoot) {
++            break;
++        }
++        if (kimchiDir !== homeDir &&
++            KIMCHI_TRUST_REQUIRING_PROJECT_RESOURCES.some((entry) => existsSync(join(kimchiDir, entry)))) {
++            return true;
++        }
++        const parentDir = dirname(kimchiDir);
++        if (parentDir === kimchiDir) {
++            break;
++        }
++        kimchiDir = parentDir;
++    }
++    let currentDir = startDir;
+     while (true) {
+         const agentsSkillsDir = join(currentDir, ".agents", "skills");
+         if (!pathsEqual(agentsSkillsDir, userAgentsSkillsDir) && existsSync(agentsSkillsDir)) {
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index 9501ec6..0c9efc9 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -1,5 +1,5 @@
+ export { type Args, parseArgs } from "./cli/args.ts";
+-export { CONFIG_DIR_NAME, getAgentDir, getDocsPath, getExamplesPath, getPackageDir, getReadmePath, VERSION, } from "./config.ts";
++export { CONFIG_DIR_NAME, getAgentDir, getDocsPath, getExamplesPath, getPackageDir, getReadmePath, getQuickJSWasmPath, setEmbeddedQuickJSWasmPath, getThemesDir, VERSION, } from "./config.ts";
+ export { AgentSession, type AgentSessionConfig, type AgentSessionEvent, type AgentSessionEventListener, type ModelCycleResult, type ParsedSkillBlock, type PromptOptions, parseSkillBlock, type SessionStats, } from "./core/agent-session.ts";
+ export { readStoredCredential } from "./core/auth-storage.ts";
+ export type { CacheWarmingDecision, CacheWarmingStatus } from "./core/cache-warmer.ts";
+diff --git a/dist/index.js b/dist/index.js
+index 64863bb..c3b184b 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1,7 +1,7 @@
+ // Core session management
+ export { parseArgs } from "./cli/args.js";
+ // Config paths
+-export { CONFIG_DIR_NAME, getAgentDir, getDocsPath, getExamplesPath, getPackageDir, getReadmePath, VERSION, } from "./config.js";
++export { CONFIG_DIR_NAME, getAgentDir, getDocsPath, getExamplesPath, getPackageDir, getReadmePath, getQuickJSWasmPath, setEmbeddedQuickJSWasmPath, getThemesDir, VERSION, } from "./config.js";
+ export { AgentSession, parseSkillBlock, } from "./core/agent-session.js";
+ export { readStoredCredential } from "./core/auth-storage.js";
+ // Compaction
+diff --git a/dist/modes/interactive/bug-report.js b/dist/modes/interactive/bug-report.js
+index c1e5ac6..43dc1ae 100644
+--- a/dist/modes/interactive/bug-report.js
++++ b/dist/modes/interactive/bug-report.js
+@@ -10,7 +10,16 @@ import { ExtensionEditorComponent } from "./components/extension-editor.js";
+ import { ExtensionSelectorComponent } from "./components/extension-selector.js";
+ import { createShareTrailingEntries } from "./session-share.js";
+ import { theme } from "./theme/theme.js";
+-const DISCLAIMER = "This report goes to the Pi developers (Earendil) and is not shared publicly. It includes your pi version, operating system, the current model and provider configuration (without API keys), loaded extensions, settings, and provider error diagnostics from this session.";
++const EARENDIL_DISCLAIMER = "This report goes to the Pi developers (Earendil) and is not shared publicly. It includes your pi version, operating system, the current model and provider configuration (without API keys), loaded extensions, settings, and provider error diagnostics from this session.";
++// kimchi-dev: branding/destination text points at the kimchi tracker; the
++// destination itself is delegated through __kimchiBugReportDeliver (below).
++// The kimchi disclaimer only applies when the destination hook is registered
++// — without it the stock Earendil flow (and its truthful disclaimer) runs.
++const KIMCHI_DISCLAIMER = "This report is filed on the Kimchi GitHub issue tracker (getkimchi/kimchi). All session data — transcript, summary, diagnostics — is PII/secret-scrubbed before it leaves this machine. It includes your kimchi version, operating system, the current model and provider configuration (without API keys), loaded extensions, settings, and provider error diagnostics from this session.";
++// Resolve lazily: the kimchi destination hook is installed when the host's
++// extensions load, which happens after this module initializes.
++const kimchiDestinationActive = () => typeof globalThis.__kimchiBugReportDeliver === "function";
++const bugReportDisclaimer = () => (kimchiDestinationActive() ? KIMCHI_DISCLAIMER : EARENDIL_DISCLAIMER);
+ const TRANSCRIPT_NOTE = "The transcript contains your messages, model output, tool calls and their results, including file contents and command output read during this session.";
+ /** Run the `/bug` flow: consent, optional summary, then upload or export. */
+ export async function reportBug(context, initialHint) {
+@@ -46,6 +55,10 @@ export async function reportBug(context, initialHint) {
+     let bundle;
+     try {
+         bundle = buildBundle(context.session, options, summary);
++        // kimchi-dev hook seam: PII/secret scrub of the entire bundle before
++        // anything (upload OR zip) leaves the session.
++        if (typeof globalThis.__kimchiBugReportScrub === "function")
++            bundle = await globalThis.__kimchiBugReportScrub(bundle);
+     }
+     catch (error) {
+         context.showError(`Failed to build bug report: ${errorMessage(error)}`);
+@@ -64,7 +77,7 @@ export async function reportBug(context, initialHint) {
+     await exportZip(context, bundle);
+ }
+ async function promptForOptions(context, initialHint) {
+-    const hint = await input(context, "Report a bug", `${DISCLAIMER}\n\nWhat went wrong? (optional)`, initialHint);
++    const hint = await input(context, "Report a bug", `${bugReportDisclaimer()}\n\nWhat went wrong? (optional)`, initialHint);
+     if (hint === null)
+         return undefined;
+     const transcript = await choose(context, "Include the session transcript?", ["Yes, include the transcript", "No"], TRANSCRIPT_NOTE);
+@@ -80,14 +93,23 @@ async function promptForOptions(context, initialHint) {
+         includeSummary = summary !== "No";
+     }
+     const description = hint.trim();
+-    const delivery = await choose(context, "Bug report", ["Upload Report", "Export as Zip", "Cancel"], `Description: ${description || "none"}\nTranscript: ${includeSession ? "included" : "not included"}\nSummary: ${includeSummary ? `written by ${context.session.model?.name ?? "the current model"}` : "none"}\n\nUpload sends the report to ${new URL(getRadiusGatewayUrl()).host}. Export writes a zip archive to the current directory instead.`);
++    // kimchi-dev: destination menu wording reflects the kimchi destination
++    // hook (GitHub issue on getkimchi/kimchi) instead of the Radius upload.
++    const kimchiDelivery = typeof globalThis.__kimchiBugReportDeliver === "function";
++    const uploadLabel = kimchiDelivery ? "File on GitHub" : "Upload Report";
++    const uploadNote = kimchiDelivery
++        ? "Files the report on github.com/getkimchi/kimchi in your browser. When a transcript is included, the scrubbed report data is uploaded to a private GitHub gist linked from the issue (to your own GitHub account via `gh`); without a transcript, no upload happens."
++        : `Upload sends the report to ${new URL(getRadiusGatewayUrl()).host}.`;
++    const delivery = await choose(context, "Bug report", [uploadLabel, "Export as Zip", "Cancel"], `Description: ${description || "none"}\nTranscript: ${includeSession ? "included" : "not included"}\nSummary: ${includeSummary ? `written by ${context.session.model?.name ?? "the current model"}` : "none"}\n\n${uploadNote} Export writes a zip archive to the current directory instead.`);
+     if (!delivery || delivery === "Cancel")
+         return undefined;
+     return {
+         hint: description || undefined,
+         includeSession,
+         includeSummary,
+-        delivery: delivery === "Upload Report" ? "upload" : "zip",
++        // kimchi-dev: compare against the displayed label — with the custom
++        // destination hook the upload option reads "File on GitHub".
++        delivery: delivery === uploadLabel ? "upload" : "zip",
+     };
+ }
+ function buildBundle(session, options, summary) {
+@@ -118,6 +140,19 @@ function buildBundle(session, options, summary) {
+ async function upload(context, bundle) {
+     const loader = showLoader(context, "Uploading bug report...");
+     try {
++        // kimchi-dev destination seam: when the Kimchi destination hook is
++        // registered, deliver through it (GitHub issue on getkimchi/kimchi)
++        // instead of the built-in Radius upload.
++        const kimchiDeliver = typeof globalThis.__kimchiBugReportDeliver === "function" ? globalThis.__kimchiBugReportDeliver : undefined;
++        if (kimchiDeliver) {
++            const outcome = await kimchiDeliver(bundle);
++            restoreEditor(context, loader);
++            recordInSession(context.session, bundle, { delivery: "kimchi" });
++            if (outcome?.failure)
++                return outcome.failure;
++            context.showStatus(outcome?.message ?? "Bug report filed.");
++            return undefined;
++        }
+         const provider = context.session.modelRuntime.getProvider(RADIUS_PROVIDER_ID);
+         const token = provider
+             ? getAuthCredential(await context.session.modelRuntime.getAuth(RADIUS_PROVIDER_ID, { minOAuthValidityMs: 5 * 60_000 }))
+diff --git a/dist/modes/interactive/components/branch-summary-message.js b/dist/modes/interactive/components/branch-summary-message.js
+index 3747076..b3e813a 100644
+--- a/dist/modes/interactive/components/branch-summary-message.js
++++ b/dist/modes/interactive/components/branch-summary-message.js
+@@ -14,7 +14,7 @@ export class BranchSummaryMessageComponent extends Box {
+     messageId;
+     timestamp;
+     constructor(message, markdownTheme = getMarkdownTheme(), outputPad = 1, markdownTransformers = [], messageId, timestamp) {
+-        super(outputPad, 1, (t) => theme.bg("customMessageBg", t));
++        super(outputPad, 1, (t) => theme.fg("accent", t));
+         this.message = message;
+         this.markdownTheme = markdownTheme;
+         this.markdownTransformers = markdownTransformers;
+diff --git a/dist/modes/interactive/components/compaction-summary-message.js b/dist/modes/interactive/components/compaction-summary-message.js
+index e246d37..7ef3f7f 100644
+--- a/dist/modes/interactive/components/compaction-summary-message.js
++++ b/dist/modes/interactive/components/compaction-summary-message.js
+@@ -14,7 +14,7 @@ export class CompactionSummaryMessageComponent extends Box {
+     messageId;
+     timestamp;
+     constructor(message, markdownTheme = getMarkdownTheme(), outputPad = 1, markdownTransformers = [], messageId, timestamp) {
+-        super(outputPad, 1, (t) => theme.bg("customMessageBg", t));
++        super(outputPad, 1, (t) => theme.fg("accent", t));
+         this.message = message;
+         this.markdownTheme = markdownTheme;
+         this.markdownTransformers = markdownTransformers;
+diff --git a/dist/modes/interactive/components/custom-message.js b/dist/modes/interactive/components/custom-message.js
+index 14baa0d..987454a 100644
+--- a/dist/modes/interactive/components/custom-message.js
++++ b/dist/modes/interactive/components/custom-message.js
+@@ -28,7 +28,7 @@ export class CustomMessageComponent extends Container {
+         this.timestamp = timestamp;
+         this.addChild(new Spacer(1));
+         // Create box with purple background (used for default rendering)
+-        this.box = new Box(1, 1, (t) => theme.bg("customMessageBg", t));
++        this.box = new Box(1, 1, (t) => theme.fg("accent", t));
+         this.rebuild();
+     }
+     setExpanded(expanded) {
+diff --git a/dist/modes/interactive/components/extension-selector.js b/dist/modes/interactive/components/extension-selector.js
+index 786c35f..0168492 100644
+--- a/dist/modes/interactive/components/extension-selector.js
++++ b/dist/modes/interactive/components/extension-selector.js
+@@ -2,7 +2,7 @@
+  * Generic selector component for extensions.
+  * Displays a list of string options with keyboard navigation.
+  */
+-import { Container, getKeybindings, Spacer, Text } from "@earendil-works/pi-tui";
++import { Container, getKeybindings, matchesKey, Spacer, Text } from "@earendil-works/pi-tui";
+ import { theme } from "../theme/theme.js";
+ import { CountdownTimer } from "./countdown-timer.js";
+ import { DynamicBorder } from "./dynamic-border.js";
+@@ -87,6 +87,16 @@ export class ExtensionSelectorComponent extends Container {
+         else if (kb.matches(keyData, "tui.select.cancel")) {
+             this.onCancelCallback();
+         }
++        else {
++            for (let n = 1; n <= 9; n++) {
++                if (matchesKey(keyData, String(n))) {
++                    const selected = this.options[n - 1];
++                    if (selected)
++                        this.onSelectCallback(selected);
++                    break;
++                }
++            }
++        }
+     }
+     dispose() {
+         this.countdown?.dispose();
+diff --git a/dist/modes/interactive/components/mermaid.js b/dist/modes/interactive/components/mermaid.js
+index 68b14ad..ad865bf 100644
+--- a/dist/modes/interactive/components/mermaid.js
++++ b/dist/modes/interactive/components/mermaid.js
+@@ -56,6 +56,14 @@ export function createMermaidMarkdownTransformer(options) {
+             (context.isStreaming && mode !== "streaming")) {
+             return markdown;
+         }
++        // [kimchi] A full lexer pass over the whole text on every Markdown
++        // cache-miss render costs seconds of CPU on large transcripts when
++        // no mermaid block can exist. Skip the lex unless the word appears.
++        // Case-insensitive: isMermaid lowercases the fence info string, so
++        // a ```MERMAID fence must still reach the lexer to render.
++        if (!/mermaid/i.test(markdown)) {
++            return markdown;
++        }
+         return markdownParser
+             .lexer(markdown)
+             .map((token) => {
+diff --git a/dist/modes/interactive/components/model-selector.js b/dist/modes/interactive/components/model-selector.js
+index 0282479..1c77a96 100644
+--- a/dist/modes/interactive/components/model-selector.js
++++ b/dist/modes/interactive/components/model-selector.js
+@@ -89,7 +91,9 @@ export class ModelSelectorComponent extends Container {
+         this.addChild(new Spacer(1));
+         // Hint
+         if (this.onSelectAsDefaultCallback) {
+-            this.addChild(new Text(theme.fg("dim", `  ${keyDisplayText("tui.select.confirm")} to select · ${keyDisplayText("app.models.save")} to set as default · ${keyDisplayText("tui.select.cancel")} to cancel`), 0, 0));
++            // kimchi-dev: Enter already persists the selection (0.84.1 semantics),
++            // so there is no separate Ctrl+S set-as-default affordance to advertise.
++            this.addChild(new Text(theme.fg("dim", `  ${keyDisplayText("tui.select.confirm")} to select · ${keyDisplayText("tui.select.cancel")} to cancel`), 0, 0));
+         }
+         // Add bottom border
+         this.addChild(new DynamicBorder());
+@@ -265,23 +284,35 @@ export class ModelSelectorComponent extends Container {
+         this.listContainer.clear();
+         const startIndex = Math.max(0, Math.min(this.selectedIndex - Math.floor(MAX_VISIBLE / 2), this.filteredModels.length - MAX_VISIBLE));
+         const endIndex = Math.min(startIndex + MAX_VISIBLE, this.filteredModels.length);
+-        // Show visible slice of filtered models
+-        for (let i = startIndex; i < endIndex; i++) {
+-            const item = this.filteredModels[i];
+-            if (!item)
+-                continue;
+-            const isSelected = i === this.selectedIndex;
+-            const isCurrent = modelsAreEqual(this.currentModel, item.model);
+-            const isDefault = this.isDefaultModel(item.model);
+-            const defaultBadge = isDefault ? theme.fg("muted", " · default") : "";
+-            const cursor = isSelected ? theme.fg("accent", "→ ") : "  ";
+-            const currentMarker = isCurrent ? theme.fg("accent", "✓ ") : "  ";
+-            const modelText = isSelected ? theme.fg("accent", item.id) : item.id;
+-            const name = getDistinctModelName({ id: item.id, name: item.model.name });
+-            const nameText = name ? theme.fg("muted", ` (${name})`) : "";
+-            const providerBadge = theme.fg("muted", `[${item.provider}]`);
+-            const line = `${cursor}${currentMarker}${modelText}${nameText} ${providerBadge}${defaultBadge}`;
+-            this.listContainer.addChild(new Text(line, 0, 0));
++        // Kimchi owns the shared /model and vision-switch table renderer.
++        // Keep a native list fallback for SDK consumers without that adapter.
++        const descriptions = process.__kimchiModelDescriptions instanceof Map ? process.__kimchiModelDescriptions : undefined;
++        const rows = this.filteredModels.map((item, index) => ({
++            model: item.model,
++            id: item.id,
++            provider: item.provider,
++            selected: index === this.selectedIndex,
++            current: modelsAreEqual(this.currentModel, item.model),
++            description: descriptions?.get(`${item.model.provider}/${item.model.id}`) ?? "",
++            annotation: this.isDefaultModel(item.model) ? "Default for new sessions." : "",
++        }));
++        const renderTable = process.__kimchiRenderModelTable;
++        if (typeof renderTable === "function") {
++            const table = renderTable(rows, this.tui.terminal.columns, theme, true);
++            if (table.length > 0) this.listContainer.addChild(new Text(table[0], 0, 0));
++            for (const line of table.slice(startIndex + 1, endIndex + 1)) {
++                this.listContainer.addChild(new Text(line, 0, 0));
++            }
++        } else {
++            for (const row of rows.slice(startIndex, endIndex)) {
++                const cursor = row.selected ? theme.fg("accent", "→ ") : "  ";
++                const current = row.current ? theme.fg("accent", "✓ ") : "  ";
++                const name = getDistinctModelName({ id: row.id, name: row.model.name });
++                const nameText = name ? theme.fg("muted", ` (${name})`) : "";
++                const providerBadge = theme.fg("muted", `[${row.provider}]`);
++                const annotation = row.annotation ? theme.fg("muted", ` ${row.annotation}`) : "";
++                this.listContainer.addChild(new Text(`${cursor}${current}${row.id}${nameText} ${providerBadge}${annotation}`, 0, 0));
++            }
+         }
+         // Add scroll indicator if needed
+         if (startIndex > 0 || endIndex < this.filteredModels.length) {
+diff --git a/dist/modes/interactive/components/settings-selector.js b/dist/modes/interactive/components/settings-selector.js
+index 67e8b60..8f0d713 100644
+--- a/dist/modes/interactive/components/settings-selector.js
++++ b/dist/modes/interactive/components/settings-selector.js
+@@ -350,13 +350,6 @@ export class SettingsSelectorComponent extends Container {
+                 currentValue: String(config.quietStartup),
+                 values: ["true", "header", "false"],
+             },
+-            {
+-                id: "install-telemetry",
+-                label: "Install telemetry",
+-                description: "Send an anonymous version/update ping after changelog-detected updates",
+-                currentValue: config.enableInstallTelemetry ? "true" : "false",
+-                values: ["true", "false"],
+-            },
+             {
+                 id: "default-project-trust",
+                 label: "Default project trust",
+@@ -448,10 +441,13 @@ export class SettingsSelectorComponent extends Container {
+                                     return [];
+                                 const levels = (model.reasoning ? getSupportedThinkingLevels(model) : ["off"]);
+                                 const activeLevel = currentModelThinkingLevels[ctx.model];
++                                // kimchi: level descriptions come from the advisor when installed.
++                                const advisor = process.__kimchiThinkingLevelAdvisor;
++                                const kimchiLevels = typeof advisor === "function" ? advisor(model)?.levels : undefined;
+                                 const items = levels.map((level) => ({
+                                     value: level,
+                                     label: `${level === activeLevel ? "✓ " : "  "}${level}`,
+-                                    description: THINKING_DESCRIPTIONS[level],
++                                    description: kimchiLevels?.find((entry) => entry.level === level)?.description ?? THINKING_DESCRIPTIONS[level],
+                                 }));
+                                 if (currentModelThinkingLevels[ctx.model] !== undefined) {
+                                     items.push({
+@@ -689,9 +685,6 @@ export class SettingsSelectorComponent extends Container {
+                 case "quiet-startup":
+                     callbacks.onQuietStartupChange(newValue === "header" ? "header" : newValue === "true");
+                     break;
+-                case "install-telemetry":
+-                    callbacks.onEnableInstallTelemetryChange(newValue === "true");
+-                    break;
+                 case "default-project-trust": {
+                     const defaultProjectTrust = DEFAULT_PROJECT_TRUST_BY_LABEL.get(newValue);
+                     if (defaultProjectTrust) {
+diff --git a/dist/modes/interactive/components/skill-invocation-message.js b/dist/modes/interactive/components/skill-invocation-message.js
+index 5ecfe62..6b397b9 100644
+--- a/dist/modes/interactive/components/skill-invocation-message.js
++++ b/dist/modes/interactive/components/skill-invocation-message.js
+@@ -15,7 +15,7 @@ export class SkillInvocationMessageComponent extends Box {
+     messageId;
+     timestamp;
+     constructor(skillBlock, markdownTheme = getMarkdownTheme(), outputPad = 1, markdownTransformers = [], messageId, timestamp) {
+-        super(outputPad, 1, (t) => theme.bg("customMessageBg", t));
++        super(outputPad, 1, (t) => theme.fg("accent", t));
+         this.skillBlock = skillBlock;
+         this.markdownTheme = markdownTheme;
+         this.markdownTransformers = markdownTransformers;
+diff --git a/dist/modes/interactive/components/thinking-selector.d.ts b/dist/modes/interactive/components/thinking-selector.d.ts
+index 83959a8..fdeef57 100644
+--- a/dist/modes/interactive/components/thinking-selector.d.ts
++++ b/dist/modes/interactive/components/thinking-selector.d.ts
+@@ -1,5 +1,13 @@
+ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+ import { Container, type Focusable, SelectList } from "@earendil-works/pi-tui";
++/** kimchi: a selectable level row — disabled entries render greyed out and
++ *  cannot be confirmed; plain strings remain all-selectable. */
++export declare interface ThinkingSelectorItem {
++    value: ThinkingLevel;
++    disabled?: boolean;
++    /** kimchi: replaces the built-in level description. */
++    description?: string;
++}
+ /**
+  * Component that renders a thinking level selector with borders
+  */
+@@ -8,13 +16,14 @@ export declare class ThinkingSelectorComponent extends Container implements Focu
+     private selectList;
+     private selectListChildIndex;
+     private allItems;
++    private disabledValues;
+     private onSelect;
+     private onCancel;
+     private onSelectAsDefault?;
+     private _focused;
+     get focused(): boolean;
+     set focused(value: boolean);
+-    constructor(currentLevel: ThinkingLevel, availableLevels: ThinkingLevel[], onSelect: (level: ThinkingLevel) => void, onCancel: () => void, onSelectAsDefault?: (level: ThinkingLevel) => void, defaultThinkingLevel?: ThinkingLevel);
++    constructor(currentLevel: ThinkingLevel, items: Array<ThinkingSelectorItem | ThinkingLevel>, onSelect: (level: ThinkingLevel) => void, onCancel: () => void, onSelectAsDefault?: (level: ThinkingLevel) => void, defaultThinkingLevel?: ThinkingLevel, infoText?: string);
+     private buildSelectList;
+     private applyFilter;
+     handleInput(keyData: string): void;
+diff --git a/dist/modes/interactive/components/thinking-selector.js b/dist/modes/interactive/components/thinking-selector.js
+index 0fb4248..3a32e7c 100644
+--- a/dist/modes/interactive/components/thinking-selector.js
++++ b/dist/modes/interactive/components/thinking-selector.js
+@@ -16,13 +16,14 @@ const LEVEL_DESCRIPTIONS = {
+     max: "Maximum reasoning",
+ };
+ /**
+- * Component that renders a thinking level selector with borders
++ * Component that renders a thinking level selector with borders.
+  */
+ export class ThinkingSelectorComponent extends Container {
+     searchInput;
+     selectList;
+     selectListChildIndex;
+     allItems;
++    disabledValues;
+     onSelect;
+     onCancel;
+     onSelectAsDefault;
+@@ -34,22 +35,46 @@ export class ThinkingSelectorComponent extends Container {
+         this._focused = value;
+         this.searchInput.focused = value;
+     }
+-    constructor(currentLevel, availableLevels, onSelect, onCancel, onSelectAsDefault, defaultThinkingLevel) {
++    constructor(currentLevel, items, onSelect, onCancel, onSelectAsDefault, defaultThinkingLevel, infoText) {
+         super();
+         this.onSelect = onSelect;
+         this.onCancel = onCancel;
+         this.onSelectAsDefault = onSelectAsDefault;
+-        this.allItems = availableLevels.map((level) => ({
+-            value: level,
+-            label: `${level === currentLevel ? "✓ " : "  "}${level}`,
+-            description: level === defaultThinkingLevel ? `${LEVEL_DESCRIPTIONS[level]} · default` : LEVEL_DESCRIPTIONS[level],
+-        }));
++        // kimchi: items are { value, disabled? } — all canonical levels are
++        // shown, disabled ones greyed out and unselectable. Plain strings
++        // (no advisor installed) behave as before: all selectable.
++        const normalized = (items.length > 0 && typeof items[0] === "string"
++            ? items.map((level) => ({ value: level }))
++            : items);
++        this.disabledValues = new Set(normalized.filter((item) => item.disabled).map((item) => item.value));
++        this.allItems = normalized.map((item) => {
++            // With an infoText nothing is selectable, so no level is "current".
++            const isCurrent = !infoText && item.value === currentLevel;
++            const label = `${isCurrent ? "✓ " : "  "}${item.value}`;
++            const description = item.description ?? LEVEL_DESCRIPTIONS[item.value] ?? "";
++            return {
++                value: item.value,
++                // kimchi: the dimmed label is the only signal — no extra
++                // markers or suffixes.
++                label: item.disabled ? theme.fg("dim", label) : label,
++                description: item.value === defaultThinkingLevel ? `${description} · default` : description,
++            };
++        });
+         // Add top border
+         this.addChild(new DynamicBorder());
+         this.addChild(new Spacer(1));
+         this.addChild(new Text("Thinking Level", 0, 0));
+-        this.addChild(new Spacer(1));
+-        this.addChild(new Text(`${keyDisplayText("app.thinking.cycle")} cycles thinking levels in-session`, 0, 0));
++        // kimchi: model-level explanation when nothing is selectable (no
++        // reasoning, curated-none, or empty curation∩support). The cycle hint
++        // is misleading there — cycling no-ops.
++        if (infoText) {
++            this.addChild(new Spacer(1));
++            this.addChild(new Text(theme.fg("warning", infoText), 0, 0));
++        }
++        else {
++            this.addChild(new Spacer(1));
++            this.addChild(new Text(`${keyDisplayText("app.thinking.cycle")} cycles thinking levels in-session`, 0, 0));
++        }
+         this.addChild(new Spacer(1));
+         this.searchInput = new Input();
+         this.searchInput.onSubmit = () => this.selectList.handleInput("\r");
+@@ -59,8 +84,13 @@ export class ThinkingSelectorComponent extends Container {
+         this.selectList = this.buildSelectList(this.allItems, currentLevel);
+         this.selectListChildIndex = this.children.length;
+         this.addChild(this.selectList);
++        // kimchi: never start the cursor on a greyed-out level.
++        this.skipDisabledSelection(1);
+         this.addChild(new Spacer(1));
+-        this.addChild(new Text(theme.fg("dim", `  ${keyDisplayText("tui.select.confirm")} to select · ${keyDisplayText("app.thinking.save")} to set as default · ${keyDisplayText("tui.select.cancel")} to cancel`), 0, 0));
++        // kimchi: with nothing selectable, the only action is leaving.
++        this.addChild(new Text(theme.fg("dim", infoText
++            ? `  ${keyDisplayText("tui.select.cancel")} to return`
++            : `  ${keyDisplayText("tui.select.confirm")} to select · ${keyDisplayText("app.thinking.save")} to set as default · ${keyDisplayText("tui.select.cancel")} to cancel`), 0, 0));
+         // Add bottom border
+         this.addChild(new DynamicBorder());
+     }
+@@ -78,16 +108,40 @@ export class ThinkingSelectorComponent extends Container {
+         const filtered = query
+             ? fuzzyFilter(this.allItems, query, (item) => `${item.value} ${item.description ?? ""}`)
+             : this.allItems;
+-        const selectedValue = this.selectList.getSelectedItem()?.value;
++        // kimchi: typing a selectable level's exact name selects it, even when
++        // other levels also match the query.
++        const normalized = query.trim().toLowerCase();
++        const exact = filtered.find((item) => item.value === normalized && !this.disabledValues.has(item.value));
++        const selectedValue = exact?.value ?? this.selectList.getSelectedItem()?.value;
+         const newList = this.buildSelectList(filtered, selectedValue);
+         this.children[this.selectListChildIndex] = newList;
+         this.selectList = newList;
++        // kimchi: the rebuilt selection must not rest on a greyed-out level.
++        this.skipDisabledSelection(1);
++    }
++    // kimchi: advance the selection (wrapping) to the next selectable level
++    // in `direction`. A no-op when every level is greyed out — the info
++    // line covers that case.
++    skipDisabledSelection(direction) {
++        const items = this.selectList.filteredItems;
++        const count = items.length;
++        if (count === 0)
++            return;
++        let index = this.selectList.selectedIndex;
++        for (let i = 0; i < count; i++) {
++            const item = items[index];
++            if (item && !this.disabledValues.has(item.value))
++                break;
++            index = (index + direction + count) % count;
++        }
++        this.selectList.setSelectedIndex(index);
+     }
+     handleInput(keyData) {
+         const kb = getKeybindings();
+         if (kb.matches(keyData, "app.thinking.save") && this.onSelectAsDefault) {
+             const item = this.selectList.getSelectedItem();
+-            if (item)
++            // kimchi: "set as default" is ignored on greyed-out levels.
++            if (item && !this.disabledValues.has(item.value))
+                 this.onSelectAsDefault(item.value);
+             return;
+         }
+@@ -96,7 +150,19 @@ export class ThinkingSelectorComponent extends Container {
+             kb.matches(keyData, "tui.select.confirm") ||
+             kb.matches(keyData, "tui.select.cancel");
+         if (isNav) {
++            // kimchi: Enter on a greyed-out level is ignored (defense in
++            // depth — navigation already jumps over them).
++            if (kb.matches(keyData, "tui.select.confirm")) {
++                const item = this.selectList.getSelectedItem();
++                if (item && this.disabledValues.has(item.value))
++                    return;
++            }
+             this.selectList.handleInput(keyData);
++            // kimchi: arrow navigation jumps over greyed-out levels, so
++            // they are never selectable.
++            if (kb.matches(keyData, "tui.select.up") || kb.matches(keyData, "tui.select.down")) {
++                this.skipDisabledSelection(kb.matches(keyData, "tui.select.down") ? 1 : -1);
++            }
+             return;
+         }
+         // Cursor keys leave the query as it is and must not rebuild the list.
+diff --git a/dist/modes/interactive/components/tool-execution.js b/dist/modes/interactive/components/tool-execution.js
+index 8296492..8ff139b 100644
+--- a/dist/modes/interactive/components/tool-execution.js
++++ b/dist/modes/interactive/components/tool-execution.js
+@@ -49,8 +49,8 @@ export class ToolExecutionComponent extends Container {
+         // Always create all shell variants. contentBox is used for default renderer-based composition.
+         // selfRenderContainer is used when the tool renders its own framing.
+         // contentText is reserved for generic fallback rendering when no tool definition exists.
+-        this.contentBox = new Box(1, 1, (text) => theme.bg("toolPendingBg", text));
+-        this.contentText = new Text("", 1, 1, (text) => theme.bg("toolPendingBg", text));
++        this.contentBox = new Box(1, 1, (text) => theme.fg("accent", text));
++        this.contentText = new Text("", 1, 1, (text) => theme.fg("accent", text));
+         this.contentTextRegion = this.createResultRegion(this.contentText);
+         this.selfRenderContainer = new Container();
+         if (this.hasRendererDefinition()) {
+@@ -212,10 +212,10 @@ export class ToolExecutionComponent extends Container {
+     updateDisplay() {
+         this.argsPending = false;
+         const bgFn = this.isPartial
+-            ? (text) => theme.bg("toolPendingBg", text)
++            ? (text) => theme.fg("accent", text)
+             : this.result?.isError
+-                ? (text) => theme.bg("toolErrorBg", text)
+-                : (text) => theme.bg("toolSuccessBg", text);
++                ? (text) => theme.fg("error", text)
++                : (text) => theme.fg("success", text);
+         let hasContent = false;
+         this.hideComponent = false;
+         if (this.hasRendererDefinition()) {
+diff --git a/dist/modes/interactive/interactive-mode.js b/dist/modes/interactive/interactive-mode.js
+index 1724059..26432e1 100644
+--- a/dist/modes/interactive/interactive-mode.js
++++ b/dist/modes/interactive/interactive-mode.js
+@@ -547,7 +547,11 @@ export class InteractiveMode {
+         const thinkingCommand = slashCommands.find((command) => command.name === "thinking");
+         if (thinkingCommand) {
+             thinkingCommand.getArgumentCompletions = (prefix) => {
+-                return createFuzzyAutocompleteItems(this.session.getAvailableThinkingLevels(), prefix, (level) => level, (level) => ({
++                // kimchi: complete only levels selectable for the current model
++                // (curated-aware); fall back to pi's set when no advisor.
++                const info = this.__kimchiThinkingInfo();
++                const levels = info ? info.selectable : this.session.getAvailableThinkingLevels();
++                return createFuzzyAutocompleteItems(levels, prefix, (level) => level, (level) => ({
+                     value: level,
+                     label: level,
+                 }));
+@@ -978,7 +982,17 @@ export class InteractiveMode {
+         while (true) {
+             const userInput = await this.getUserInput();
+             try {
+-                await this.session.prompt(userInput);
++                await this.session.prompt(userInput, {
++                    // Kimchi patch: clear the optimistic echo when preflight
++                    // swallows the input (vision-gate cancel, blocking hook)
++                    // — no user entry will ever render to replace it, and for
++                    // secret-blocking hooks the blocked text must not stay on
++                    // screen.
++                    preflightResult: (result) => {
++                        if (result === "handled")
++                            this.clearOptimisticEcho();
++                    },
++                });
+             }
+             catch (error) {
+                 const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
+@@ -1572,8 +1586,64 @@ export class InteractiveMode {
+         if (showDiagnostics) {
+             const skillDiagnostics = skillsResult.diagnostics;
+             if (skillDiagnostics.length > 0) {
+-                const warningLines = () => this.formatDiagnostics(skillDiagnostics, sourceInfos);
+-                this.loadedResourcesContainer.addChild(new ThemedText(() => `${theme.fg("warning", "[Skill warnings]")}\n${warningLines()}`, 0, 0));
++                // Kimchi: collapsed by default — a single dim summary line
++                // instead of the full collision listing, so startup stays
++                // calm. The detail view is one keypress away via the shared
++                // expand toggle.
++                const warningLines = this.formatDiagnostics(skillDiagnostics, sourceInfos);
++                const collisionCount = skillDiagnostics.filter((d) => d.type === "collision" && d.collision).length;
++                const issueCount = skillDiagnostics.length - collisionCount;
++                let summaryText;
++                if (issueCount > 0) {
++                    // Issues first: the skill was not loaded at all and needs
++                    // user attention. Conflicts are informational (a winner is
++                    // selected and still loaded), so they trail as "also".
++                    summaryText = `[${issueCount} skill issue${issueCount === 1 ? "" : "s"}] Some skills were not loaded.` + (collisionCount > 0 ? ` Also: ${collisionCount} skill conflict${collisionCount === 1 ? "" : "s"} in multiple directories (a winner was loaded).` : "");
++                } else {
++                    summaryText = `[${collisionCount} skill conflict${collisionCount === 1 ? "" : "s"}] Some skills were found in multiple directories.`;
++                }
++                // Plain text row (no Box stroke), with a right-aligned dim
++                // expand hint like a collapsed tool row. A click toggles only
++                // this line; ctrl+o propagates via setExpanded().
++                class SkillConflictsLine {
++                    constructor(collapsedLeft, expandedLeft, details, expanded) {
++                        this.collapsedLeft = collapsedLeft;
++                        this.expandedLeft = expandedLeft;
++                        this.details = details;
++                        this.expanded = expanded;
++                    }
++                    headerLine(width) {
++                        const left = this.expanded ? this.expandedLeft : this.collapsedLeft;
++                        // Reserve the hint's width first so it stays visible
++                        // on narrow terminals — the summary text truncates.
++                        const hint = theme.fg("dim", `(${keyText("app.tools.expand")} to ${this.expanded ? "collapse" : "expand"})`);
++                        const hintW = visibleWidth(hint);
++                        const maxLeft = width - hintW - 2;
++                        if (maxLeft < 4)
++                            return TuiLayouts.truncateToWidth(left, width);
++                        const truncated = TuiLayouts.truncateToWidth(left, maxLeft);
++                        const pad = width - visibleWidth(truncated) - hintW;
++                        return truncated + " ".repeat(Math.max(0, pad)) + hint;
++                    }
++                    setExpanded(expanded) {
++                        this.expanded = expanded;
++                    }
++                    handleMouse(event) {
++                        if (event.type !== "click" || event.button !== "left")
++                            return undefined;
++                        this.setExpanded(!this.expanded);
++                        return { handled: true };
++                    }
++                    render(width) {
++                        const lines = [this.headerLine(width)];
++                        if (this.expanded)
++                            lines.push(...this.details.split("\n").map((line) => TuiLayouts.truncateToWidth(line, width)));
++                        return lines;
++                    }
++                    invalidate() {
++                    }
++                }
++                this.loadedResourcesContainer.addChild(new SkillConflictsLine(summaryText, "[Skill warnings]", warningLines, this.getStartupExpansionState()));
+                 this.loadedResourcesContainer.addChild(new Spacer(1));
+             }
+             const promptDiagnostics = promptsResult.diagnostics;
+@@ -2218,6 +2288,7 @@ export class InteractiveMode {
+             confirm: (title, message, opts) => this.showExtensionConfirm(title, message, opts),
+             input: (title, placeholder, opts) => this.showExtensionInput(title, placeholder, opts),
+             notify: (message, type) => this.showExtensionNotify(message, type),
++            showError: (errorMessage) => this.showError(errorMessage),
+             onTerminalInput: (handler) => this.addExtensionTerminalInputListener(handler),
+             setStatus: (key, text) => this.setExtensionStatus(key, text),
+             setWorkingMessage: (message) => {
+@@ -2263,6 +2334,16 @@ export class InteractiveMode {
+             },
+             getToolsExpanded: () => this.toolOutputExpanded,
+             setToolsExpanded: (expanded) => this.setToolsExpanded(expanded),
++            previewTheme: (themeName) => {
++                // Delegates to the same controller path as the internal
++                // onThemePreview callback used by /settings; preview() applies
++                // the theme live without persisting or touching auto-sync.
++                if (!getThemeByName(themeName)) {
++                    return { success: false, error: `Unknown theme: ${themeName}` };
++                }
++                this.themeController.preview(themeName);
++                return { success: true };
++            },
+         };
+     }
+     /**
+@@ -2565,6 +2646,10 @@ export class InteractiveMode {
+         // Set up handlers on defaultEditor - they use this.editor for text access
+         // so they work correctly regardless of which editor is active
+         this.defaultEditor.onEscape = () => {
++            // Kimchi patch: Esc bails out of a painted optimistic echo too —
++            // if the in-flight run is aborted before the real user entry
++            // renders, nothing else would remove it.
++            this.clearOptimisticEcho();
+             if (this.session.isStreaming) {
+                 this.restoreQueuedMessagesToEditor({ abort: true });
+             }
+@@ -2876,6 +2961,8 @@ export class InteractiveMode {
+             // Normal message submission
+             // First, move any pending bash components to chat
+             this.flushPendingBashComponents();
++            // Optimistic echo — see showOptimisticEcho below.
++            this.showOptimisticEcho(text);
+             if (this.onInputCallback) {
+                 this.onInputCallback(text);
+             }
+@@ -2940,14 +3027,24 @@ export class InteractiveMode {
+                     this.ui.requestRender();
+                 }
+                 else if (event.entry.type === "compaction") {
+-                    const entries = this.sessionManager.buildContextEntries();
+-                    if (entries[0]?.id !== event.entry.id)
++                    // Kimchi patch: render the full path so the
++                    // transcript keeps pre-compaction history (the display source keeps the
++                    // whole leaf path; the context source starts at the compaction entry).
++                    const displaySource = typeof this.sessionManager.buildDisplayEntries === "function"
++                        ? this.sessionManager.buildDisplayEntries()
++                        : undefined;
++                    const entries = displaySource ?? this.sessionManager.buildContextEntries();
++                    if (!displaySource && entries[0]?.id !== event.entry.id)
+                         break;
+                     this.chatContainer.clear();
+                     const branch = this.sessionManager.getBranch();
+                     const compactionIndex = branch.findIndex((entry) => entry.id === event.entry.id);
+                     const entriesAfterCompaction = new Set(branch.slice(compactionIndex + 1).map((entry) => entry.id));
+-                    const retainedEntries = entries.slice(1);
++                    // The display source includes the compaction entry itself (rendered
++                    // via the summary message below); the context source has it at index 0.
++                    const retainedEntries = displaySource
++                        ? entries.filter((entry) => entry.id !== event.entry.id)
++                        : entries.slice(1);
+                     this.renderSessionEntries(retainedEntries.filter((entry) => !entriesAfterCompaction.has(entry.id)));
+                     this.addMessageToChat(createCompactionSummaryMessage(event.entry.summary, event.entry.tokensBefore, event.entry.timestamp));
+                     if (event.entry.usage) {
+@@ -2979,6 +3076,11 @@ export class InteractiveMode {
+                     this.ui.requestRender();
+                 }
+                 else if (event.message.role === "user") {
++                    // Any real user entry render replaces the
++                    // optimistic echo — the session now owns the message,
++                    // expanded or rewritten text included. Identity-based
++                    // removal: only the echo's own components go.
++                    this.clearOptimisticEcho();
+                     this.addMessageToChat(event.message);
+                     this.updatePendingMessagesDisplay();
+                     this.ui.requestRender();
+@@ -3159,15 +3261,24 @@ export class InteractiveMode {
+                         throw new Error("Completed compaction is missing from the session context");
+                     }
+                     this.chatContainer.clear();
+-                    // The latest compaction is prepended for model context; append it below at its chronological position.
+-                    this.renderSessionEntries(entries.slice(1));
+-                    this.addMessageToChat(createCompactionSummaryMessage(event.result.summary, event.result.tokensBefore, new Date().toISOString()));
+-                    if (event.result.usage) {
+-                        this.addCompactionCostNotice({
+-                            type: "compaction_cost",
+-                            kind: "compaction",
+-                            usage: event.result.usage,
+-                        });
++                    // Kimchi patch: render the full path so the
++                    // transcript keeps pre-compaction history; the compaction entry itself
++                    // renders its summary at the chronological position. Falls back to
++                    // upstream behavior when the display source is absent.
++                    if (typeof this.sessionManager.buildDisplayEntries === "function") {
++                        this.renderSessionEntries(this.sessionManager.buildDisplayEntries());
++                    }
++                    else {
++                        // The latest compaction is prepended for model context; append it below at its chronological position.
++                        this.renderSessionEntries(entries.slice(1));
++                        this.addMessageToChat(createCompactionSummaryMessage(event.result.summary, event.result.tokensBefore, new Date().toISOString()));
++                        if (event.result.usage) {
++                            this.addCompactionCostNotice({
++                                type: "compaction_cost",
++                                kind: "compaction",
++                                usage: event.result.usage,
++                            });
++                        }
+                     }
+                     this.footer.invalidate();
+                 }
+@@ -3302,6 +3413,55 @@ export class InteractiveMode {
+         }
+         this.chatContainer.addChild(component);
+     }
++    // Optimistic echo: before_agent_start hooks (e.g. a memory
++    // digest with network calls) run before the session appends — and the
++    // transcript renders — the user's entry, so a normal submit could sit
++    // silent for their whole duration. Render the submitted text only after
++    // the window has visibly stalled (a fast submit reconciles before the
++    // delay fires and never shows the echo); the echo owns its components
++    // by IDENTITY (anything appended during the window survives), and
++    // clearOptimisticEcho() removes exactly those when the real entry
++    // renders, at the next submit, when preflight swallows the input
++    // (handled — vision-gate cancel, blocking hook), or on Esc. After a
++    // rebuild the components are orphans and indexOf -1 is a no-op.
++    // At most one optimistic echo exists at a time.
++    showOptimisticEcho(text) {
++        this.clearOptimisticEcho();
++        // Plain prompts only: commands (builtin or extension), skill blocks,
++        // and prompt templates are expanded or never append a user entry,
++        // so the echo could never reconcile.
++        if (text.startsWith("/"))
++            return;
++        const timer = setTimeout(() => {
++            if (!this.optimisticEcho || this.optimisticEcho.timer !== timer)
++                return;
++            const before = this.chatContainer.children.length;
++            this.addMessageToChat({ role: "user", content: [{ type: "text", text }], timestamp: Date.now() });
++            this.optimisticEcho.components = this.chatContainer.children.slice(before);
++            this.ui.requestRender();
++        }, 200);
++        if (timer.unref)
++            timer.unref();
++        this.optimisticEcho = { components: [], timer };
++    }
++    clearOptimisticEcho() {
++        if (!this.optimisticEcho)
++            return;
++        const { components, timer } = this.optimisticEcho;
++        this.optimisticEcho = undefined;
++        if (timer)
++            clearTimeout(timer);
++        for (const component of components) {
++            const index = this.chatContainer.children.indexOf(component);
++            if (index !== -1)
++                this.chatContainer.removeChild(component);
++        }
++        // The callers that reconcile via the real entry render right after
++        // — but the handled-preflight and Esc clears have no follow-up
++        // render of their own, and a stale frame would keep the swallowed
++        // text on screen.
++        this.ui.requestRender();
++    }
+     addMessageToChat(message, options) {
+         switch (message.role) {
+             case "bashExecution": {
+@@ -3582,7 +3742,9 @@ export class InteractiveMode {
+         this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", `${label}: ${reBilled}`), 1, 0));
+     }
+     renderInitialMessages() {
+-        const entries = this.sessionManager.buildContextEntries();
++        // Kimchi patch: full-path display source so the
++        // transcript shows pre-compaction history on resume.
++        const entries = this.sessionManager.buildDisplayEntries?.() ?? this.sessionManager.buildContextEntries();
+         this.renderSessionEntries(entries, {
+             updateFooter: true,
+             populateHistory: true,
+@@ -3603,7 +3765,7 @@ export class InteractiveMode {
+         if (this.chatContainer.children.length > 0) {
+             this.chatContainer.addChild(new Spacer(1));
+         }
+-        this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", `This project is not trusted. Project ${CONFIG_DIR_NAME} resources and packages are ignored. Use /trust to save a trust decision, then restart pi.`), 1, 0));
++        this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", `This project is not trusted. Project ${CONFIG_DIR_NAME}, .kimchi/ and .claude/ resources and packages are ignored. Use /trust to save a trust decision, then restart Kimchi.`), 1, 0));
+     }
+     async getUserInput() {
+         const queuedInput = this.pendingUserInputs.shift();
+@@ -3619,7 +3781,8 @@ export class InteractiveMode {
+     }
+     rebuildChatFromMessages() {
+         this.chatContainer.clear();
+-        this.renderSessionEntries(this.sessionManager.buildContextEntries());
++        // Kimchi patch: full-path display source.
++        this.renderSessionEntries(this.sessionManager.buildDisplayEntries?.() ?? this.sessionManager.buildContextEntries());
+     }
+     // =========================================================================
+     // Key handlers
+@@ -4449,16 +4612,53 @@ export class InteractiveMode {
+             return { component: selector, focus: selector.getSettingsList() };
+         });
+     }
++    // kimchi: curated-aware thinking-level selection. The advisor is
++    // installed by the kimchi CLI (process.__kimchiThinkingLevelAdvisor);
++    // a null return keeps upstream behavior everywhere it is consumed.
++    __kimchiThinkingInfo() {
++        const advisor = process.__kimchiThinkingLevelAdvisor;
++        if (typeof advisor !== "function")
++            return null;
++        try {
++            return advisor(this.session.model);
++        }
++        catch {
++            return null;
++        }
++    }
++    __kimchiThinkingNoneText(reason) {
++        if (reason === "no-reasoning")
++            return "This model does not support thinking — no levels to select.";
++        if (reason === "curated-none")
++            return "This model always reasons at the provider default — no thinking levels to select.";
++        return "No thinking levels are selectable for this model.";
++    }
++    // kimchi: the selector's info line is the actionable form — the escape
++    // affordance lives in the text (the help line below shows the
++    // keybinding-accurate binding).
++    __kimchiThinkingSelectorInfo(reason) {
++        if (reason === "no-reasoning")
++            return "This model does not support thinking, press ESC to return.";
++        return "This model does not support selecting thinking levels, press ESC to return.";
++    }
+     handleThinkingCommand(searchTerm) {
+-        const availableLevels = this.session.getAvailableThinkingLevels();
++        const info = this.__kimchiThinkingInfo();
+         if (!searchTerm) {
+             this.showThinkingSelector();
+             return;
+         }
++        if (info && info.noneReason) {
++            this.showError(`Thinking level not selectable: ${this.__kimchiThinkingNoneText(info.noneReason)}`);
++            return;
++        }
++        const availableLevels = info ? info.selectable : this.session.getAvailableThinkingLevels();
+         const normalized = searchTerm.trim().toLowerCase();
+         const level = availableLevels.find((candidate) => candidate.toLowerCase() === normalized);
+         if (!level) {
+-            this.showError(`Unknown thinking level "${searchTerm}". Available levels: ${availableLevels.join(", ")}.`);
++            const known = ["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(normalized);
++            this.showError(known
++                ? `Thinking level "${searchTerm}" is not available for this model. Available levels: ${availableLevels.join(", ")}.`
++                : `Unknown thinking level "${searchTerm}". Available levels: ${availableLevels.join(", ")}.`);
+             return;
+         }
+         this.selectThinkingLevel(level, false);
+@@ -4480,10 +4680,17 @@ export class InteractiveMode {
+                 this.selectThinkingLevel(level, persist);
+                 done();
+             };
+-            const selector = new ThinkingSelectorComponent(this.session.thinkingLevel ?? DEFAULT_THINKING_LEVEL, this.session.getAvailableThinkingLevels(), (level) => selectLevel(level, false), () => {
++            // kimchi: show every canonical level — the advisor flags the
++            // non-selectable ones (curated-aware) for grey-out; without an
++            // advisor the pi-available list stays all-selectable.
++            const info = this.__kimchiThinkingInfo();
++            const items = info
++                ? info.levels.map((entry) => ({ value: entry.level, disabled: !entry.selectable, description: entry.description }))
++                : this.session.getAvailableThinkingLevels().map((level) => ({ value: level }));
++            const selector = new ThinkingSelectorComponent(this.session.thinkingLevel ?? DEFAULT_THINKING_LEVEL, items, (level) => selectLevel(level, false), () => {
+                 done();
+                 this.ui.requestRender();
+-            }, (level) => selectLevel(level, true), this.settingsManager.getDefaultThinkingLevel() ?? DEFAULT_THINKING_LEVEL);
++            }, (level) => selectLevel(level, true), this.settingsManager.getDefaultThinkingLevel() ?? DEFAULT_THINKING_LEVEL, info && info.noneReason ? this.__kimchiThinkingSelectorInfo(info.noneReason) : undefined);
+             return { component: selector, focus: selector };
+         });
+     }
+@@ -4640,10 +4877,13 @@ export class InteractiveMode {
+             };
+             const defaultProvider = this.settingsManager.getDefaultProvider();
+             const defaultModel = this.settingsManager.getDefaultModel();
+-            const selector = new ModelSelectorComponent(this.ui, this.session.model, this.session.modelRuntime, this.session.scopedModels, (model) => selectModel(model, false), () => {
++            // kimchi-dev: plain select persists (0.84.1 semantics; upstream 0.85.1
++            // made plain select session-only) - user-initiated selection stays
++            // the default. Ctrl+S (onSelectAsDefault) also persists.
++            const selector = new ModelSelectorComponent(this.ui, this.session.model, this.session.modelRuntime, this.session.scopedModels, (model) => selectModel(model, true), () => {
+                 done();
+                 this.ui.requestRender();
+-            }, initialSearchInput, (model) => selectModel(model, true), defaultProvider && defaultModel ? { provider: defaultProvider, id: defaultModel } : undefined);
++            }, initialSearchInput, (model) => selectModel(model, true), defaultProvider && defaultModel ? { provider: defaultProvider, id: defaultModel } : undefined);
+             return { component: selector, focus: selector, dispose: () => selector.dispose() };
+         });
+     }
+@@ -5613,7 +5853,12 @@ export class InteractiveMode {
+         const outputPath = this.getPathCommandArgument(text, "/export");
+         try {
+             if (outputPath?.endsWith(".jsonl")) {
+-                const filePath = this.session.exportToJsonl(outputPath);
++                // kimchi-dev: await is REQUIRED. src/cli.ts monkey-patches
++                // AgentSession.prototype.exportToJsonl with an async wrapper that
++                // injects trace IDs and awaits PII redaction before returning the
++                // path; without this await /export prints [object Promise] and
++                // returns before redaction completes.
++                const filePath = await this.session.exportToJsonl(outputPath);
+                 this.showStatus(`Session exported to: ${filePath}`);
+             }
+             else {
+diff --git a/dist/utils/zip.js b/dist/utils/zip.js
+index a70771b..2060102 100644
+--- a/dist/utils/zip.js
++++ b/dist/utils/zip.js
+@@ -1,4 +1,4 @@
+-import { writeFile } from "node:fs/promises";
++import { chmod, writeFile } from "node:fs/promises";
+ import { crc32, deflateRawSync } from "node:zlib";
+ function dosDateTime(date) {
+     return {
+@@ -55,6 +55,9 @@ function createZipArchive(entries) {
+     return Buffer.concat([...files, centralDirectory, end]);
+ }
+ export function writeZipArchive(filePath, entries) {
+-    return writeFile(filePath, createZipArchive(entries));
++    // Bug-report archives can contain transcripts and diagnostics — create with
++    // owner-only permissions, matching upstream's 1.0.x sensitive-file hardening.
++    // Trailing chmod covers pre-existing files, whose mode writeFile leaves alone.
++    return writeFile(filePath, createZipArchive(entries), { mode: 0o600 }).then(() => chmod(filePath, 0o600));
+ }
+ //# sourceMappingURL=zip.js.map

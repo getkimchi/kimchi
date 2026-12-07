@@ -20,7 +20,8 @@ import {
 	validateStoredReviewFinding,
 } from "../review-submit/store.js"
 import { REVIEW_LENSES } from "./lenses.js"
-import type { ReviewPanelCandidate } from "./types.js"
+import { replaceReviewPaths } from "./path-placeholders.js"
+import type { ReviewPanelCandidate, ReviewPresentationPaths } from "./types.js"
 
 export function reviewPanelPaths(outputDir: string) {
 	return {
@@ -181,6 +182,28 @@ export async function writeFinalFindings(path: string, records: readonly ReviewF
 	await atomicWriteReviewFile(path, serializeFinalFindings(records))
 }
 
+/** Only the outward final-finding file is mapped; raw candidate/state objects are unchanged. */
+export function presentFinalFindings(
+	records: readonly ReviewFindingRecord[],
+	paths: ReviewPresentationPaths | undefined,
+): ReviewFindingRecord[] {
+	return records.map((record) => ({
+		...record,
+		title: replaceReviewPaths(record.title, paths),
+		description: replaceReviewPaths(record.description, paths),
+		explanation: replaceReviewPaths(record.explanation, paths),
+		suggestion: replaceReviewPaths(record.suggestion, paths),
+	}))
+}
+
+export async function writePresentedFinalFindings(
+	path: string,
+	records: readonly ReviewFindingRecord[],
+	paths: ReviewPresentationPaths | undefined,
+): Promise<void> {
+	await writeFinalFindings(path, presentFinalFindings(records, paths))
+}
+
 function findingFields(record: ReviewFindingRecord): FindingInput {
 	return {
 		path: record.path,
@@ -311,7 +334,7 @@ function packGroups(groups: FindingGroup[]): PackedReviewFindings {
 		].sort(compareText)
 		const derivedFrom = completeDerivedFrom.slice(0, MAX_DERIVED_FROM_IDS)
 		const seq = records.length + 1
-		const { path, line, title, description, explanation, suggestion, priority, type } = group.finding
+		const { path, line, title, description, explanation, suggestion, priority, type, origin, deferred } = group.finding
 		const record: ReviewFindingRecord = {
 			schema_version: FINDING_SCHEMA_VERSION,
 			id: `final-${seq}`,
@@ -326,6 +349,8 @@ function packGroups(groups: FindingGroup[]): PackedReviewFindings {
 			suggestion,
 			priority,
 			type,
+			...(origin === undefined ? {} : { origin }),
+			...(deferred === true ? { deferred: true } : {}),
 			derived_from: derivedFrom,
 		}
 		const next = [...records, record]

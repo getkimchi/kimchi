@@ -1,7 +1,11 @@
-import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent"
+import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent"
 import type { TUI } from "@earendil-works/pi-tui"
 import { visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { createCommandContext } from "../__mocks__/context.js"
+import { testTheme } from "../__mocks__/theme.js"
+import { mountReviewProgressComponent, stopReviewProgressAnimation } from "../review-command/progress-widget.js"
+import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import tipsExtension, { setTipWidgetLocation, TIPS_WIDGET_KEY } from "./index.js"
 import { TipRegistry } from "./registry.js"
 
@@ -13,30 +17,10 @@ vi.mock("../../config.js", () => ({
 	writeHideTips: (...args: unknown[]) => mockWriteHideTips(...args),
 }))
 
-// Control the legacy-Ferment gate for the /tips catalog tests. `on` is the
-// live setting and `loaded` is whether the V1 factory ran at startup.
-const legacyEnabledState = vi.hoisted(() => ({ on: false, loaded: true }))
-vi.mock("../ferment/resource.js", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("../ferment/resource.js")>()
-	return {
-		...actual,
-		isFermentLegacyEnabled: () => legacyEnabledState.on,
-		isFermentLegacyLoadedAndEnabled: () => legacyEnabledState.loaded && legacyEnabledState.on,
-	}
-})
-
-// Capture the catalog the /tips command hands to the panel, with each tip's source.
-const capturedCatalog = vi.hoisted(() => ({ tips: [] as Array<{ source?: string }> }))
-vi.mock("./tips-panel.js", () => ({
-	createTipsPanel: (tips: Array<{ source?: string }>) => {
-		capturedCatalog.tips = tips
-		return { render: () => [] }
-	},
-}))
-
 type Handler = (event: unknown, ctx: unknown) => unknown
 const harnesses: Array<{ shutdown: () => unknown }> = []
 const restoreLocations: Array<() => void> = []
+const reviewContexts = new Set<ExtensionContext>()
 
 function theme(): Theme {
 	return {
@@ -70,7 +54,7 @@ function createHarness(options: { hasUI: boolean }) {
 		}),
 		custom: vi.fn(),
 	}
-	const ctx = { hasUI: options.hasUI, ui, cwd: "/test" }
+	const ctx = { hasUI: options.hasUI, ui, cwd: "/test", sessionManager: { getSessionId: () => "test-session" } }
 	const commands = new Map<string, { description: string; handler: (args: string, ctx: unknown) => Promise<unknown> }>()
 	const api = {
 		on: vi.fn((event: string, handler: Handler) => {
@@ -109,6 +93,8 @@ beforeEach(() => {
 
 afterEach(() => {
 	for (const harness of harnesses.splice(0)) harness.shutdown()
+	for (const ctx of reviewContexts) stopReviewProgressAnimation(ctx)
+	reviewContexts.clear()
 	for (const restore of restoreLocations.splice(0).reverse()) restore()
 })
 
@@ -124,6 +110,26 @@ describe("tips extension", () => {
 		const lines = harness.component()?.render(32)
 		expect(lines).toHaveLength(1)
 		expect(visibleWidth(lines?.[0] ?? "")).toBeLessThanOrEqual(32)
+	})
+
+	it("hides the startup tip while review progress is mounted", () => {
+		const harness = createHarness({ hasUI: true })
+		harness.start()
+		harness.ui.setWidget.mockClear()
+		// The real extension runner creates a different context object for each handler.
+		const reviewCtx = createCommandContext()
+		reviewContexts.add(reviewCtx)
+		const model = () => ({ target: {} as ResolvedReviewTarget })
+
+		mountReviewProgressComponent(reviewCtx, harness.tui, testTheme, model)
+		expect(harness.ui.setWidget).toHaveBeenCalledWith(TIPS_WIDGET_KEY, undefined, {
+			placement: "aboveEditor",
+		})
+
+		stopReviewProgressAnimation(reviewCtx)
+		expect(harness.ui.setWidget).toHaveBeenLastCalledWith(TIPS_WIDGET_KEY, expect.any(Function), {
+			placement: "aboveEditor",
+		})
 	})
 
 	it("keeps the mounted widget visible and rerenders after turns while tips remain eligible", () => {
@@ -206,7 +212,7 @@ describe("tips extension", () => {
 			notify: vi.fn(),
 			custom: vi.fn(),
 		}
-		const ctx = { hasUI: true, ui, cwd: "/test" }
+		const ctx = { hasUI: true, ui, cwd: "/test", sessionManager: { getSessionId: () => "test-session" } }
 		const api = {
 			on: vi.fn((event: string, handler: Handler) => {
 				handlers.set(event, handler)
@@ -266,42 +272,6 @@ describe("tips extension", () => {
 			placement: "aboveEditor",
 		})
 		expect(component?.render(120).join("\n")).toContain("You ran out of credits.")
-	})
-
-	async function openCatalog(on: boolean, loaded = true): Promise<Array<{ source?: string }>> {
-		legacyEnabledState.on = on
-		legacyEnabledState.loaded = loaded
-		capturedCatalog.tips = []
-		const harness = createHarness({ hasUI: true })
-		harness.start()
-		// Drive the panel path so createTipsPanel receives the full catalog.
-		harness.ui.custom.mockImplementation(
-			async (build: (tui: unknown, th: unknown, kb: unknown, done: () => void) => unknown) =>
-				build(harness.tui, theme(), {}, () => {}),
-		)
-		await harness.commands.get("tips")?.handler("", harness.ctx)
-		return capturedCatalog.tips
-	}
-
-	it("omits kimchi.ferment catalog entries when legacy is off", async () => {
-		const tips = await openCatalog(false)
-		expect(tips.some((t) => t.source === "kimchi.ferment")).toBe(false)
-	})
-
-	it("includes kimchi.ferment catalog entries when legacy is on", async () => {
-		const tips = await openCatalog(true)
-		expect(tips.some((t) => t.source === "kimchi.ferment")).toBe(true)
-	})
-
-	// Regression: legacy enabled mid-session, after startup skipped the V1 factory.
-	it("omits kimchi.ferment catalog entries when legacy is on but V1 was not loaded", async () => {
-		const tips = await openCatalog(true, false)
-		expect(tips.some((t) => t.source === "kimchi.ferment")).toBe(false)
-	})
-
-	it("omits kimchi.ferment catalog entries when legacy was loaded but is now off", async () => {
-		const tips = await openCatalog(false, true)
-		expect(tips.some((t) => t.source === "kimchi.ferment")).toBe(false)
 	})
 
 	it("handles /tips disable command", async () => {

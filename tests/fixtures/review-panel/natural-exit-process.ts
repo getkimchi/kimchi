@@ -166,6 +166,16 @@ async function main(): Promise<void> {
 								priority: "P2",
 								type: "bug",
 								candidate_ids: ["spec-1"],
+								triage: {
+									origin: "introduced",
+									origin_evidence: "The pinned base lacks the changed path.",
+									trigger: "occasional",
+									trigger_note: "Every ordinary call reaches the changed path.",
+									deliberate: false,
+									deliberate_evidence: "",
+									safety_boundary: false,
+									safety_boundary_harm: "",
+								},
 							},
 						],
 						decisions: [

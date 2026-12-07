@@ -26,8 +26,6 @@ export const TUI_TEST_CONFIG = { shell: Shell.Bash, rows: 40, columns: 120 } as 
 /** Prompt shown once the TUI is ready for input. */
 export const PROMPT_READY = "ask anything or type / for commands"
 export const PROMPT_PREFIX = "❯ "
-/** Launch env that opts a session into the legacy Ferment (V1), which is off by default. */
-export const FERMENT_LEGACY_ENV = { KIMCHI_ENABLE_RESOURCES: "extensions.ferment-legacy" } as const
 
 // Env from run-tui-e2e.js, else derive from file location (stable regardless of cwd).
 export const REPO_ROOT = process.env.KIMCHI_REPO_ROOT
@@ -419,6 +417,8 @@ export function launchKimchi(
 		// linkage so the child's mode resolution can't inherit the harness's
 		// runtime permission mode via KIMCHI_PERMISSIONS_<parent-session>.
 		"KIMCHI_PARENT_SESSION_ID=",
+		// Drop the harness's agent dir so the child derives its own from HOME.
+		"KIMCHI_CODING_AGENT_DIR=",
 		"KIMCHI_PERMISSIONS=yolo",
 		// Disable startup network hooks (self-update probe) so the
 		// session boots without background HTTP or synchronous tar/exec

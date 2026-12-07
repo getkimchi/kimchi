@@ -276,13 +276,36 @@ describe("interactive review trust resolution", () => {
 		)
 	})
 
-	it("uses exact fork and unknown-provenance wording", () => {
-		expect(
-			reviewTrustPrompt(input({ target: { kind: "provider", repositoryRelation: "fork" } }), "Provider change"),
-		).toContain("This contribution comes from a fork. Run repository code while reviewing this exact change?")
-		expect(
-			reviewTrustPrompt(input({ target: { kind: "provider", repositoryRelation: "unknown" } }), "Provider change"),
-		).toContain("The source repository cannot be determined. Run repository code while reviewing this exact change?")
+	it("returns cancelled when the operation signal aborts the trust prompt", async () => {
+		const ctx = createCommandContext()
+		const controller = new AbortController()
+		ctx.ui.select = vi.fn(async (_title, _choices, options) => {
+			controller.abort(new Error("review cancelled"))
+			options?.signal?.throwIfAborted()
+			return undefined
+		})
+		await expect(
+			resolveReviewTrust(ctx, input({ projectTrusted: false }), "external branch", controller.signal),
+		).resolves.toMatchObject({ execution: "cancelled", basis: "prompt-cancelled" })
+	})
+
+	it("uses exact fork and external-provenance headers and wording", () => {
+		const fork = reviewTrustPrompt(
+			input({ target: { kind: "provider", repositoryRelation: "fork" } }),
+			"Provider change",
+		)
+		expect(fork.split("\n")[0]).toBe("Fork contribution: run code?")
+		expect(fork).toContain(
+			"This contribution comes from a fork. Run repository code while reviewing this exact change?",
+		)
+		const external = reviewTrustPrompt(
+			input({ target: { kind: "provider", repositoryRelation: "unknown" } }),
+			"Provider change",
+		)
+		expect(external.split("\n")[0]).toBe("Indeterminate provenance: run code?")
+		expect(external).toContain(
+			"This target is outside the current project. Run repository code while reviewing this exact change?",
+		)
 	})
 })
 
@@ -298,13 +321,13 @@ describe("static review notices", () => {
 			message:
 				"Static review: the trust prompt could not be shown, so no repository code will be run. Retry in an interactive session to allow builds and tests.",
 		},
-	] as const)("announces the $basis reason and remedy at info level", ({ basis, message }) => {
+	] as const)("announces the $basis reason and remedy at warning level", ({ basis, message }) => {
 		const ctx = createCommandContext()
 
 		announceReviewTrust(ctx, { execution: "static", basis }, false)
 
 		expect(ctx.ui.notify).toHaveBeenCalledOnce()
-		expect(ctx.ui.notify).toHaveBeenCalledWith(message, "info")
+		expect(ctx.ui.notify).toHaveBeenCalledWith(message, "warning")
 	})
 
 	it("writes print-mode notices to stderr without using the headless stdout fallback", () => {
@@ -328,16 +351,18 @@ describe("static review notices", () => {
 		expect(log).not.toHaveBeenCalled()
 	})
 
-	it("still reports an unavailable prompt through the non-print headless fallback", () => {
+	it("still reports an unavailable prompt through the non-print headless warning fallback", () => {
 		const ctx = createCommandContext()
 		ctx.hasUI = false
 		const log = vi.spyOn(console, "log").mockImplementation(() => {})
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
 
 		announceReviewTrust(ctx, { execution: "static", basis: "prompt-unavailable" }, false)
 
-		expect(log).toHaveBeenCalledExactlyOnceWith(
+		expect(warn).toHaveBeenCalledExactlyOnceWith(
 			"Static review: the trust prompt could not be shown, so no repository code will be run. Retry in an interactive session to allow builds and tests.",
 		)
+		expect(log).not.toHaveBeenCalled()
 	})
 
 	it.each([

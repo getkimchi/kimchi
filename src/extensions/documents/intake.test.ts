@@ -16,7 +16,7 @@ import documentIntakeExtension, {
 
 // The real upstream @file processor, loaded by file URL because the deep
 // path is outside the package's exports map (same pattern as
-// export-template-fixes.test.ts). Inputs built with it cannot drift from
+// export-template-iterative.test.ts). Inputs built with it cannot drift from
 // the block format this extension rewrites.
 const { processFileArguments } = (await import(
 	fileURLToPath(

@@ -34,8 +34,61 @@ describe("review target parser", () => {
 		})
 	})
 
+	it("accepts ordered repeatable context files around every target", () => {
+		expect(parseReviewTargetArgs(["--context", "one.md", "working-tree", "--context=two.md"])).toMatchObject({
+			kind: "working-tree",
+			contextFiles: ["one.md", "two.md"],
+		})
+		expect(parseReviewTargetArgs(["branch", "feature", "--context", "one.md", "--base", "main"])).toMatchObject({
+			kind: "branch",
+			branch: "feature",
+			base: "main",
+			contextFiles: ["one.md"],
+		})
+		expect(parseReviewTargetArgs(["--context=one.md", "https://github.com/owner/repository/pull/42"])).toMatchObject({
+			kind: "pull-request",
+			contextFiles: ["one.md"],
+		})
+		expect(parseReviewTargetArgs(["--context", "one.md"])).toMatchObject({
+			kind: "bare",
+			contextFiles: ["one.md"],
+		})
+	})
+
 	it("leaves the base for PR/MR or remote-default suggestion", () => {
 		expect(parseReviewTargetArgs(["branch", "feature"])).toMatchObject({ kind: "branch", base: undefined })
+	})
+
+	it("accepts bare branches, PR/MR URLs, and an explicit divergence preference", () => {
+		expect(parseReviewTargetArgs(["my-branch", "--prefer", "remote"])).toMatchObject({
+			kind: "branch",
+			branch: "my-branch",
+			prefer: "remote",
+		})
+		expect(parseReviewTargetArgs(["https://github.com/owner/repository/pull/42"])).toMatchObject({
+			kind: "pull-request",
+			provider: "github",
+			project: "owner/repository",
+			number: 42,
+		})
+		expect(
+			parseReviewTargetArgs(["https://gitlab.example.test/group/nested/repository/-/merge_requests/7"]),
+		).toMatchObject({
+			kind: "pull-request",
+			provider: "gitlab",
+			host: "gitlab.example.test",
+			project: "group/nested/repository",
+			number: 7,
+		})
+	})
+
+	it("supports the explicit branch form with --prefer", () => {
+		expect(parseReviewTargetArgs(["branch", "feature", "--prefer=local", "--base=main"])).toMatchObject({
+			kind: "branch",
+			branch: "feature",
+			prefer: "local",
+			base: "main",
+		})
 	})
 
 	it("selects the default panel and caps slots at the lens count", () => {
@@ -113,7 +166,9 @@ describe("review target parser", () => {
 		[["branch", "feature", "--base", "--fetch"], "requires a ref value"],
 		[["branch", "feature", "--base", "main", "--base", "other"], "more than once"],
 		[["branch", "feature", "extra"], "Unexpected positional argument"],
-		[["other"], "Unknown review target"],
+		[["https://github.com/owner/repository/issues/42"], "Invalid PR/MR URL"],
+		[["https://gitlab.example.test/group/project/merge_requests/4"], "Invalid PR/MR URL"],
+		[["feature", "--prefer", "elsewhere"], "--prefer must be local or remote"],
 		[["--base", "main"], "requires an explicit working-tree or branch target"],
 		[["working-tree", "--lens", "unknown"], "Unknown review lens"],
 		[["working-tree", "--lens", "spec", "--all"], "cannot be combined"],
@@ -121,6 +176,10 @@ describe("review target parser", () => {
 		[["working-tree", "--concurrency", "1.5"], "positive integer"],
 		[["working-tree", "--concurrency", "many"], "positive integer"],
 		[["working-tree", "--lens"], "requires a value"],
+		[["working-tree", "--context"], "requires a file path"],
+		[["working-tree", "--context="], "requires a file path"],
+		[["working-tree", "--context", "--fetch"], "requires a file path"],
+		[["working-tree", ...Array.from({ length: 21 }, (_, index) => `--context=${index}.md`)], "at most 20 files"],
 	])("reports invalid invocation %#", (args, message) => {
 		expect(() => parseReviewTargetArgs(args)).toThrow(message)
 	})

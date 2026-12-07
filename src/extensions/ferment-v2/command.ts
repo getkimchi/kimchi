@@ -1,6 +1,3 @@
-import { isAcpSessionHost } from "../../modes/acp/state.js"
-import { fermentLegacyNotLoadedMessage, isFermentLegacyLoadedAndEnabled } from "../ferment/resource.js"
-import { FERMENT_LEGACY_COMMAND_NAME } from "../ferment/resource-id.js"
 import { formatCount, formatDuration } from "../format.js"
 import { FERMENT_V2_COMMAND_NAME } from "./constants.js"
 import { deriveFermentV2Name } from "./name.js"
@@ -13,80 +10,16 @@ export type FermentV2Command =
 	| { action: "pause" }
 	| { action: "resume" }
 	| { action: "clear" }
-	| { action: "legacy-hint"; word: FermentLegacyWord }
 
 export const FERMENT_V2_COMMAND_COMPLETIONS = ["edit", "pause", "resume", "clear"] as const
-
-/**
- * Subcommand words of the legacy `/ferment-legacy` parser. Before V2 took the
- * `/ferment` name these were `/ferment <word>`, so V1 users still type them.
- * `pause` and `resume` are left out because V2 handles them itself.
- * Only a bare word gives the hint. Any text after it makes an objective.
- * Keep in sync with `parseFermentCommand` in ../ferment/command-parser.ts.
- */
-export const FERMENT_LEGACY_WORDS = [
-	"list",
-	"manual",
-	"auto",
-	"progress",
-	"exit",
-	"new",
-	"switch",
-	"delete",
-	"abandon",
-	"revise",
-	"export",
-	"one-shot",
-] as const
-
-type FermentLegacyWord = (typeof FERMENT_LEGACY_WORDS)[number]
-
-// These legacy words do nothing alone, so the hint shows the argument too.
-const FERMENT_LEGACY_WORD_USAGE: Partial<Record<FermentLegacyWord, string>> = {
-	switch: "switch <id-or-name>",
-	delete: "delete <id-or-name>",
-	revise: "revise goal|criteria|constraints",
-}
-
-function isFermentLegacyWord(word: string): word is FermentLegacyWord {
-	return (FERMENT_LEGACY_WORDS as readonly string[]).includes(word)
-}
-
-/**
- * Shown instead of starting a run when `/ferment <word>` is a bare legacy
- * word. A one-word objective like "list" is almost always a V1 habit, and a
- * run would start autonomous work on it.
- */
-export function formatFermentLegacyWordHint(word: FermentLegacyWord): string {
-	const legacyCommand = `/${FERMENT_LEGACY_COMMAND_NAME} ${FERMENT_LEGACY_WORD_USAGE[word] ?? word}`
-	// ACP never loads legacy Ferment, so pointing to /ferment-legacy there would lead nowhere.
-	const legacyAdvice = isAcpSessionHost()
-		? [
-				`/${FERMENT_V2_COMMAND_NAME} ${word} is a legacy Ferment command. Legacy Ferment is not available in this client.`,
-			]
-		: [
-				`/${FERMENT_V2_COMMAND_NAME} ${word} is a legacy Ferment command. Use ${legacyCommand}.`,
-				...(isFermentLegacyLoadedAndEnabled()
-					? []
-					: [fermentLegacyNotLoadedMessage(`/${FERMENT_LEGACY_COMMAND_NAME} ${word}`)]),
-			]
-	return [
-		...legacyAdvice,
-		...(word === "exit" || word === "abandon"
-			? [`To stop the current Ferment, use /${FERMENT_V2_COMMAND_NAME} pause or /${FERMENT_V2_COMMAND_NAME} clear.`]
-			: []),
-		`To start a Ferment with "${word}" as the objective, write a longer objective.`,
-	].join("\n")
-}
 
 export function formatFermentV2Status(fermentV2: SessionFermentV2 | undefined, evaluating = false): string | undefined {
 	if (!fermentV2) return undefined
 	const title = deriveFermentV2Name(fermentV2.objective, fermentV2.name ?? fermentV2.presentation?.title)
-	const label = fermentV2.presentation?.kind === "approved-plan" ? "Plan execution" : "Ferment"
+	const label = fermentV2.presentation?.kind === "approved-plan" ? "Plan execution" : "Ferment V2"
 	const state =
 		fermentV2.status === "active" ? (evaluating ? "checking" : "running") : fermentV2.status.replace("_", " ")
-	const hint =
-		fermentV2.status === "paused" || fermentV2.status === "blocked" ? ` · /${FERMENT_V2_COMMAND_NAME} resume` : ""
+	const hint = fermentV2.status === "paused" || fermentV2.status === "blocked" ? " · /ferment-v2 resume" : ""
 	return `◈ ${label}: ${state} · ${title}${hint}`
 }
 
@@ -95,7 +28,7 @@ export function formatFermentV2Status(fermentV2: SessionFermentV2 | undefined, e
  * warning that concurrent user edits may be reverted by the integrity guard.
  */
 export function formatFermentV2VerifyingStatus(model: string | undefined, elapsedMs: number): string {
-	return `◈ Ferment: verifying · ${model ?? "…"} · ${formatDuration(Math.max(0, elapsedMs))} · file edits may be reverted`
+	return `◈ Ferment V2: verifying · ${model ?? "…"} · ${formatDuration(Math.max(0, elapsedMs))} · file edits may be reverted`
 }
 
 export function parseFermentV2Command(args: string): FermentV2Command {
@@ -110,7 +43,6 @@ export function parseFermentV2Command(args: string): FermentV2Command {
 	if (action === "pause" && rest.length === 0) return { action: "pause" }
 	if (action === "resume" && rest.length === 0) return { action: "resume" }
 	if (action === "clear" && rest.length === 0) return { action: "clear" }
-	if (rest.length === 0 && isFermentLegacyWord(action)) return { action: "legacy-hint", word: action }
 	const parsed = parseTokenBudget(trimmed)
 	return parsed.tokenBudget === undefined
 		? { action: "set", objective: parsed.objective }
@@ -118,11 +50,11 @@ export function parseFermentV2Command(args: string): FermentV2Command {
 }
 
 export function formatFermentV2Summary(fermentV2: SessionFermentV2 | undefined, liveElapsedMs = 0): string {
-	if (!fermentV2) return `No Ferment is currently set.\nUse /${FERMENT_V2_COMMAND_NAME} <objective> to create one.`
+	if (!fermentV2) return `No Ferment V2 is currently set.\nUse /${FERMENT_V2_COMMAND_NAME} <objective> to create one.`
 	const evaluation = fermentV2.lastEvaluation
 	const approvedPlan = fermentV2.presentation?.kind === "approved-plan" ? fermentV2.presentation : undefined
 	const name = deriveFermentV2Name(fermentV2.objective, fermentV2.name ?? approvedPlan?.title)
-	const title = `${approvedPlan ? "Plan execution" : "Ferment"}: ${name}`
+	const title = `${approvedPlan ? "Plan execution" : "Ferment V2"}: ${name}`
 	return [
 		title,
 		`Status: ${fermentV2.status}`,

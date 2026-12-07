@@ -1,6 +1,8 @@
+import { join } from "node:path"
 import { initTheme, LoginDialogComponent, type Theme } from "@earendil-works/pi-coding-agent"
 import type { TUI } from "@earendil-works/pi-tui"
 import { afterEach, beforeAll, beforeEach, describe, expect, it, type Mock, vi } from "vitest"
+import { defaultAgentDir } from "../../agent-dir.js"
 import { REGIONS, type RegionId, regionEndpoints } from "../../regions.js"
 import { createContext } from "../__mocks__/context.js"
 import { createModel, createModelRegistry } from "../__mocks__/model-registry.js"
@@ -256,7 +258,7 @@ describe("startup auth gate", () => {
 
 		expect(await hasUsableAuth(ctx)).toBe(true)
 		expect(piAuthMock.syncPiAuth).toHaveBeenCalledWith(
-			"/tmp/kimchi-startup-auth-test/auth.json",
+			join(defaultAgentDir(), "auth.json"),
 			"/tmp/kimchi-startup-auth-test/models.json",
 			"rejected-key",
 		)
@@ -277,7 +279,7 @@ describe("startup auth gate", () => {
 		expect(authMock.authenticateViaBrowser).toHaveBeenCalledOnce()
 		expect(configMock.writeApiKey).toHaveBeenCalledWith("kimchi-token", undefined, { region: "us" })
 		expect(piAuthMock.syncPiAuth).toHaveBeenCalledWith(
-			"/tmp/kimchi-startup-auth-test/auth.json",
+			join(defaultAgentDir(), "auth.json"),
 			"/tmp/kimchi-startup-auth-test/models.json",
 			"kimchi-token",
 		)
@@ -516,7 +518,7 @@ describe("startup auth gate", () => {
 		await harness.start()
 
 		expect(piAuthMock.syncPiAuth).toHaveBeenCalledWith(
-			"/tmp/kimchi-startup-auth-test/auth.json",
+			join(defaultAgentDir(), "auth.json"),
 			"/tmp/kimchi-startup-auth-test/models.json",
 			"saved-config-token",
 		)

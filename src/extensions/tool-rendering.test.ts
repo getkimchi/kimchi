@@ -294,6 +294,33 @@ describe("settled-message render cache", () => {
 		}
 	})
 
+	// pi-tui ≥1.6: Container.render() returns its cached array. Kimchi's render hooks
+	// used to decorate that array in place, so any later kimchi-cache miss (resume,
+	// theme change) decorated it again: "❯  ❯ …" past the width (a TUI crash) and a
+	// duplicated "Worked for" line.
+	const dropKimchiRenderCache = (component: object) => {
+		for (const key of Object.getOwnPropertySymbols(component)) Reflect.deleteProperty(component, key)
+	}
+
+	it("never decorates a user message twice when kimchi's render cache misses", () => {
+		const component = new UserMessageComponent("resume me")
+		component.render(80)
+		dropKimchiRenderCache(component)
+		const lines = component.render(80)
+		expect(lines.join("\n").match(/❯/g)).toHaveLength(1)
+		for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(80)
+	})
+
+	it("never appends the worked-duration line twice when kimchi's render cache misses", () => {
+		const message = settledAssistantMessage()
+		;(message as unknown as Record<string, unknown>)._piClaudeStyleWorkedDurationMs = 65_000
+		const component = new AssistantMessageComponent(message)
+		component.render(80)
+		dropKimchiRenderCache(component)
+		const lines = component.render(80)
+		expect(lines.filter((l) => l.includes("Worked for 1m 5s"))).toHaveLength(1)
+	})
+
 	it("repeated renders of a user message skip the underlying render; width changes re-render", () => {
 		const component = new UserMessageComponent("check the render cache")
 		component.render(80)
@@ -1492,6 +1519,27 @@ describe("tool-rendering check-in gate collapse", () => {
 		// Best-effort invocation, our component returned.
 		expect(upstream).toHaveBeenCalledTimes(1)
 		expect(text).not.toContain("upstream")
+	})
+
+	it("renders a questionnaire held for another session as one quiet line, and the full text on ctrl+o", () => {
+		// biome-ignore lint/suspicious/noExplicitAny: invoking patched prototype method with a minimal `this`
+		const renderer = (ToolExecutionComponent.prototype as any).getResultRenderer.call({
+			toolName: "questionnaire",
+			builtInToolDefinition: undefined,
+			toolDefinition: { name: "questionnaire" },
+		})
+		const held = {
+			content: [{ type: "text", text: 'Held, not failed: you are working on a request from "shop [9968f9]".' }],
+			details: { heldFor: "shop [9968f9]" },
+		}
+		const shown = (expanded: boolean) =>
+			renderer(held as never, { expanded, isPartial: false } as never, plainTheme, createToolRenderContext())
+				.render(120)
+				.map((line: string) => stripSgr(line))
+				.join("\n")
+		expect(shown(false)).toContain("Questions go to shop [9968f9]")
+		expect(shown(false)).not.toContain("Held, not failed")
+		expect(shown(true)).toContain("Held, not failed")
 	})
 })
 

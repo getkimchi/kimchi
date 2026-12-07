@@ -1,0 +1,36 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`review panel reconciliation and fallback > keeps a pre-existing P1 with its published origin and required prefix > review-finding/v1 keys 1`] = `
+[
+  "created_at",
+  "derived_from",
+  "description",
+  "explanation",
+  "id",
+  "line",
+  "origin",
+  "path",
+  "priority",
+  "schema_version",
+  "seq",
+  "suggestion",
+  "title",
+  "type",
+  "writer",
+]
+`;
+
+exports[`review panel reconciliation and fallback > moves pre-existing P2 findings to summary-only sections outside counts and verdict > review-summary/v1 keys 1`] = `
+[
+  "body",
+  "completion",
+  "coverage",
+  "created_at",
+  "edge_cases",
+  "environment_gaps",
+  "pre_existing",
+  "relevant_tests_failed",
+  "schema_version",
+  "writer",
+]
+`;

@@ -16,6 +16,8 @@ export interface SessionInfo {
 	branch?: string
 	state: "idle" | "busy"
 	startedAt: number
+	/** It takes approval requests and answers them with a code; older sessions do not say so. */
+	approvals?: boolean
 }
 
 export const isRef = (value: unknown): value is string =>
@@ -31,12 +33,18 @@ function isInfo(value: unknown): value is SessionInfo {
 		typeof p.repository === "string" &&
 		(p.branch === undefined || typeof p.branch === "string") &&
 		(p.state === "idle" || p.state === "busy") &&
+		(p.approvals === undefined || typeof p.approvals === "boolean") &&
 		Number.isFinite(p.startedAt)
 	)
 }
 
 export type Request =
 	| { type: "info" | "watch" }
+	| {
+			/** Registers that this session delegated work to `ref` and returns the proof token the worker echoes on approvals. */
+			type: "delegate"
+			ref: string
+	  }
 	| {
 			type: "message"
 			from: string
@@ -46,11 +54,21 @@ export type Request =
 			hops: number
 			replyToken?: string
 			inReplyTo?: string
+			/** Proof that the delegator handed work to the worker; carried on the delegated task and echoed on approval requests. */
+			delegation?: string
+			/** Marks the message that carries a session's held questions: the receiver asks its own user about them. */
+			questions?: boolean
+			/** The code of a call the sender asks the receiver to decide; a verdict naming the code decides it. */
+			approval?: string
+			/** The call needs the receiver's user, in a dialog, not its agent. */
+			human?: boolean
+			/** With `approval`: the sender no longer waits for that code, so its open dialog closes. */
+			withdrawn?: boolean
 			/** Refs of the sessions the sender's user tagged together with the target, which the receiver links. */
 			team?: string[]
 	  }
 export type Reply =
-	| { ok: true; info?: SessionInfo; held?: boolean; idle?: boolean; watching?: boolean }
+	| { ok: true; info?: SessionInfo; held?: boolean; idle?: boolean; watching?: boolean; delegation?: string }
 	| { ok: false; error: string }
 export type Outcome = "idle" | "exited" | "approved" | "declined" | "expired" | "disconnected"
 
@@ -100,7 +118,8 @@ function parseReply(value: unknown): Reply {
 			(!("info" in value) || isInfo(value.info)) &&
 			(!("held" in value) || typeof value.held === "boolean") &&
 			(!("watching" in value) || typeof value.watching === "boolean") &&
-			(!("idle" in value) || typeof value.idle === "boolean")
+			(!("idle" in value) || typeof value.idle === "boolean") &&
+			(!("delegation" in value) || (typeof value.delegation === "string" && value.delegation.length === 36))
 		)
 			return value as Reply
 	}

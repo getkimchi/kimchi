@@ -260,6 +260,37 @@ describe("review runner writer and worktree isolation", () => {
 		expect(received?.userApprovals?.[0]).toContain(received?.cwd)
 	})
 
+	it("narrows execution and install consent per worktree setup outcome", async () => {
+		const target = await branchTarget(repo, join(sandbox, "review-context"))
+		let received: RunOptions | undefined
+		runner = await ReviewRunner.create({
+			ctx: createContext({ cwd: repo }),
+			pi: createExtensionApi().api,
+			target,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: true,
+			permissionMode: "auto",
+			allowInstall: true,
+			spawnAgent: async ({ options }): Promise<RunResult> => {
+				received = options
+				const child = createExtensionApi()
+				for (const extension of options.extensionFactories ?? []) {
+					if (typeof extension === "function") extension(child.api)
+					else extension.factory(child.api)
+				}
+				expect(child.api.getAllTools().map((tool) => tool.name)).not.toContain("bash")
+				return completedRun("read-only")
+			},
+		})
+
+		await runner.spawnReviewer({ id: "spec", prompt: "read-only", execute: false })
+
+		expect(received?.toolNames).toEqual(["read", "grep", "find"])
+		expect(received?.permissionMode).toBeUndefined()
+		expect(received?.userApprovals).toBeUndefined()
+	})
+
 	it("gives each review role an explicit turn cap", async () => {
 		const target = await branchTarget(repo, join(sandbox, "review-context"))
 		const received: RunOptions[] = []

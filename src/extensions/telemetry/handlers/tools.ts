@@ -1,6 +1,7 @@
 import type { CodemodeToolDetails, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { BASH_TIMEOUT_STATUS_PATTERN } from "../../agents/subagent-bash-clamp.js"
 import { FERMENT_V2_TOOL_NAMES } from "../../ferment-v2/constants.js"
+import { isCheckinDeferralReminder } from "../../todos/checkin-gate.js"
 import { TODO_TOOL_NAMES } from "../../todos/tool.js"
 import { accumulateToolUsage, handleBashCumulativeMetrics, handleEditCumulativeMetrics } from "../accumulator.js"
 import {
@@ -35,10 +36,12 @@ export function resultSizeChars(result: unknown): number {
 export function extractToolResultText(result: unknown): string {
 	if (!result || typeof result !== "object" || !Array.isArray((result as { content?: unknown }).content)) return ""
 	const blocks = (result as { content: Array<{ type: string; text?: string }> }).content
-	return blocks
-		.filter((c) => c.type === "text")
-		.map((c) => c.text ?? "")
-		.join("\n")
+	const textBlocks = blocks.filter((c) => c.type === "text").map((c) => c.text ?? "")
+	// A deferred call's result leads with the harness-owned check-in reminder.
+	// Drop it so classification sees the tool's own output; the reminder is
+	// model-facing context, not an error or a gate block.
+	if (textBlocks.length > 1 && isCheckinDeferralReminder(textBlocks[0])) textBlocks.shift()
+	return textBlocks.join("\n")
 }
 
 /** Emit the `tool_outcome` record for a classified non-failure result. Shared
@@ -161,6 +164,7 @@ function isTruncatedCodemodeOutput(result: unknown): boolean {
 	let sawHeader = false
 	for (const block of blocks) {
 		if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string") continue
+		if (isCheckinDeferralReminder(block.text)) continue
 		if (!sawHeader && (block.text.startsWith("Script completed") || block.text.startsWith("Script failed"))) {
 			sawHeader = true
 			continue

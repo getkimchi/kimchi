@@ -3,8 +3,8 @@ import { readHideTips, writeHideTips } from "../../config.js"
 import { AUTO_UPDATE_TIP } from "../auto-update/tips.js"
 import { subscribeBillingStatus } from "../billing/status.js"
 import { createBillingTipProvider } from "../billing/tips.js"
-import { isFermentLegacyLoadedAndEnabled } from "../ferment/resource.js"
 import { FERMENT_TIPS } from "../ferment/tips.js"
+import { isReviewWidgetMounted, subscribeReviewWidgetVisibility } from "../review-command/progress-widget.js"
 import { createGeneralTipProvider, GENERAL_TIPS } from "./general-tips.js"
 import { TipPresenter } from "./presenter.js"
 import { globalTipRegistry, type TipRegistry } from "./registry.js"
@@ -82,6 +82,7 @@ export default function tipsExtension(options: TipsExtensionOptions = {}): Exten
 		let unregisterBilling: (() => void) | undefined
 		let unregisterBillingStatus: (() => void) | undefined
 		let unregisterLocationChange: (() => void) | undefined
+		let unregisterReviewWidget: (() => void) | undefined
 		let activeCtx: ExtensionContext | undefined
 		let activeTui: { requestRender?(): void } | undefined
 		let widgetMounted = false
@@ -127,6 +128,10 @@ export default function tipsExtension(options: TipsExtensionOptions = {}): Exten
 		const updateWidget = (ctx: ExtensionContext) => {
 			if (!ctx.hasUI) return
 			activeCtx = ctx
+			if (isReviewWidgetMounted(ctx)) {
+				unmountWidget(ctx)
+				return
+			}
 			const currentTip = getCurrentVisibleTip()
 			const location = getEffectiveTipWidgetLocation(currentTip)
 			if (!location || !currentTip) {
@@ -144,6 +149,7 @@ export default function tipsExtension(options: TipsExtensionOptions = {}): Exten
 			unregisterBilling?.()
 			unregisterGeneral?.()
 			unregisterLocationChange?.()
+			unregisterReviewWidget?.()
 			unregisterBillingStatus?.()
 			unregisterBilling = registry.registerProvider(billingProvider)
 			unregisterGeneral = registry.registerProvider(generalProvider)
@@ -160,6 +166,9 @@ export default function tipsExtension(options: TipsExtensionOptions = {}): Exten
 				}
 			}
 			activeCtx = ctx
+			unregisterReviewWidget = subscribeReviewWidgetVisibility(ctx, () => {
+				if (activeCtx) updateWidget(activeCtx)
+			})
 
 			if (readHideTips()) {
 				updateTipWidgetLocation("hidden")
@@ -184,6 +193,8 @@ export default function tipsExtension(options: TipsExtensionOptions = {}): Exten
 			unregisterBillingStatus = undefined
 			unregisterLocationChange?.()
 			unregisterLocationChange = undefined
+			unregisterReviewWidget?.()
+			unregisterReviewWidget = undefined
 			onRemountRequest = undefined
 		})
 
@@ -232,10 +243,10 @@ export default function tipsExtension(options: TipsExtensionOptions = {}): Exten
 }
 
 /**
- * Collect the tips for the /tips panel: static definitions and registered
- * third-party providers. GENERAL_TIPS are always included. FERMENT_TIPS are
- * included only when the legacy Ferment loaded at startup and is still on,
- * because they name /ferment-legacy commands.
+ * Collect all known tips — both static definitions and dynamically registered
+ * third-party providers. Static tip arrays (GENERAL_TIPS, FERMENT_TIPS) are
+ * always included regardless of runtime state, so the /tips panel shows the
+ * full catalog.
  */
 function collectAllTips(registry: TipRegistry): TipCandidate[] {
 	const seen = new Set<string>()
@@ -247,13 +258,10 @@ function collectAllTips(registry: TipRegistry): TipCandidate[] {
 		all.push({ ...tip, source: "kimchi.general" })
 	}
 
-	// V1 tips name /ferment-legacy commands. Those commands exist only when
-	// legacy Ferment was on at startup, so a mid-session enable must not show them.
-	if (isFermentLegacyLoadedAndEnabled()) {
-		for (const tip of Object.values(FERMENT_TIPS)) {
-			seen.add(tip.id)
-			all.push({ ...tip, source: "kimchi.ferment" })
-		}
+	// Static ferment tips — all of them, regardless of ferment state
+	for (const tip of Object.values(FERMENT_TIPS)) {
+		seen.add(tip.id)
+		all.push({ ...tip, source: "kimchi.ferment" })
 	}
 
 	// Static auto-update tip — always shown in the catalog regardless of

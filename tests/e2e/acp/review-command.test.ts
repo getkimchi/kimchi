@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import type { FakeResponseScript } from "../tui/support/fake-openai-server.js"
@@ -18,6 +18,35 @@ import { type AcpFixture, STARTUP_TIMEOUT_MS, startAcpFixture } from "./support/
 import { commandNames, newSession, prompt, waitFor } from "./support/scenarios.js"
 
 const ENABLED_REVIEW_ARGS = ["--yolo", "--no-approve", "--enable-experimental-features"]
+const PROVIDER_URL = "https://github.com/owner/repository/pull/42"
+const PROVIDER_REMOTE = "https://github.com/owner/repository.git"
+
+function seedProviderCli(homeDir: string, workDir: string, crossRepository: boolean): void {
+	const bin = join(homeDir, "provider-bin")
+	mkdirSync(bin, { recursive: true })
+	const headSha = git(workDir, "rev-parse", "HEAD")
+	git(workDir, "update-ref", "refs/pull/42/head", headSha)
+	git(workDir, "remote", "add", "origin", PROVIDER_REMOTE)
+	git(workDir, "config", `url.file://${workDir}.insteadOf`, PROVIDER_REMOTE)
+	git(workDir, "config", "protocol.file.allow", "always")
+	writeFileSync(
+		join(bin, "gh"),
+		`#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({
+			headRefName: "feature",
+			headRefOid: headSha,
+			baseRefName: "main",
+			headRepository: {
+				name: "repository",
+				nameWithOwner: crossRepository ? "contributor/repository" : "owner/repository",
+			},
+			isCrossRepository: crossRepository,
+			url: PROVIDER_URL,
+			title: crossRepository ? "Fork PR from outside" : "Same repository PR",
+		})}'\n`,
+	)
+	chmodSync(join(bin, "gh"), 0o755)
+	process.env.PATH = `${bin}:${process.env.PATH ?? ""}`
+}
 
 describe("ACP review command", () => {
 	let fixture: AcpFixture | undefined
@@ -33,14 +62,14 @@ describe("ACP review command", () => {
 			partial: false,
 			finding: true,
 			finalText: "Review complete: 1 final finding.",
-			coverage: "Complete review coverage.",
+			coverage: "Complete reviewer coverage.",
 		},
 		{
 			name: "partial with unfinished lens",
 			partial: true,
 			finding: false,
 			finalText: "Review partial: 0 final findings.",
-			coverage: "unfinished lenses: spec",
+			coverage: "unfinished reviewers: spec",
 		},
 	] as const) {
 		it(
@@ -104,6 +133,91 @@ describe("ACP review command", () => {
 			expect(existsSync(join(fixture.workDir, ".kimchi", "review-output"))).toBe(false)
 		},
 		STARTUP_TIMEOUT_MS + 30_000,
+	)
+
+	it(
+		"uses the remote branch revision with --prefer remote",
+		async () => {
+			const previousPath = process.env.PATH
+			try {
+				fixture = await startAcpFixture({
+					artifactName: "acp-review-command-remote-branch-preference",
+					responses: reviewResponseScripts(),
+					seedHome: (_homeDir, workDir) => {
+						seedReviewRepository(workDir)
+						git(workDir, "checkout", "-b", "feature")
+						const remote = join(_homeDir, "upstream.git")
+						git(_homeDir, "init", "--bare", remote)
+						git(workDir, "remote", "add", "origin", remote)
+						git(workDir, "push", "--set-upstream", "origin", "main", "feature")
+						git(workDir, "checkout", "main")
+						git(workDir, "update-ref", "-d", "refs/heads/feature")
+						git(workDir, "fetch", "origin")
+					},
+					extraArgs: ENABLED_REVIEW_ARGS,
+				})
+			} finally {
+				process.env.PATH = previousPath
+			}
+			const sessionId = await newSession(fixture, fixture.workDir)
+			const response = await prompt(fixture, sessionId, "/review feature --prefer remote --lens spec")
+			expect(response.stopReason).not.toBe("ERROR")
+			expect(response.stopReason).not.toBe("TIMEOUT")
+			expect(fixture.client.elicitationRequests).toHaveLength(0)
+			const [run] = readdirSync(join(fixture.workDir, ".kimchi", "review-output", "runs"))
+			const state = JSON.parse(
+				readFileSync(join(fixture.workDir, ".kimchi", "review-output", "runs", run, "state", "panel.json"), "utf8"),
+			)
+			expect(state.scope.refs.resolvedBase).toBe("refs/remotes/origin/main")
+			expect(state.scope.refs.head).toBe("feature")
+		},
+		STARTUP_TIMEOUT_MS + 60_000,
+	)
+
+	it(
+		"offers the ACP fork trust prompt and permits a static review",
+		async () => {
+			const previousPath = process.env.PATH
+			try {
+				fixture = await startAcpFixture({
+					artifactName: "acp-review-command-fork-provider-trust",
+					responses: reviewResponseScripts(),
+					seedHome: (homeDir, workDir) => {
+						seedReviewRepository(workDir)
+						seedProviderCli(homeDir, workDir, true)
+					},
+					extraArgs: ENABLED_REVIEW_ARGS,
+				})
+			} finally {
+				process.env.PATH = previousPath
+			}
+			const sessionId = await newSession(fixture, fixture.workDir)
+			// The install-consent choice sits between execute and static review.
+			fixture.client.answerNextPermissionWith({ outcome: { outcome: "selected", optionId: "choice-2" } })
+			const response = await prompt(fixture, sessionId, `/review ${PROVIDER_URL}`)
+			expect(response.stopReason).not.toBe("ERROR")
+			expect(response.stopReason).not.toBe("TIMEOUT")
+			// ACP uses a permission fallback when form elicitation is not advertised.
+			expect(fixture.client.permissionRequests).toHaveLength(1)
+			expect(fixture.client.permissionRequests[0].toolCall.toolCallId).toMatch(/^pi-ui-select-/)
+			expect(fixture.client.permissionRequests[0].toolCall.title).toContain("This contribution comes from a fork")
+			expect(fixture.client.permissionRequests[0].options[2]).toMatchObject({
+				optionId: "choice-2",
+				name: "Review without running code",
+			})
+			expect(JSON.stringify(fixture.client.extNotifications)).toContain("Static review: no repository code was run.")
+			const [run] = readdirSync(join(fixture.workDir, ".kimchi", "review-output", "runs"))
+			const trust = JSON.parse(
+				readFileSync(join(fixture.workDir, ".kimchi", "review-output", "runs", run, "state", "trust.json"), "utf8"),
+			)
+			expect(trust).toMatchObject({
+				execution: "static",
+				basis: "prompt-declined",
+				repositoryRelation: "fork",
+				installAllowed: false,
+			})
+		},
+		STARTUP_TIMEOUT_MS + 60_000,
 	)
 
 	it(
@@ -354,9 +468,9 @@ describe("ACP review command", () => {
 				const { client } = fixture
 				await waitFor(
 					() => JSON.stringify(client.extNotifications),
-					(notifications) => notifications.includes("unfinished lenses: spec"),
+					(notifications) => notifications.includes("unfinished reviewers: spec"),
 				)
-				expect(JSON.stringify(client.extNotifications)).toContain("unfinished lenses: spec")
+				expect(JSON.stringify(client.extNotifications)).toContain("unfinished reviewers: spec")
 				expect(git(fixture.workDir, "for-each-ref", "--format=%(refname)", "refs/kimchi/review/snapshots/")).toBe("")
 				expect(git(fixture.workDir, "worktree", "list", "--porcelain")).not.toContain("kimchi-review-worktrees")
 			} finally {
@@ -368,6 +482,63 @@ describe("ACP review command", () => {
 					}
 				}
 			}
+		},
+		STARTUP_TIMEOUT_MS + 60_000,
+	)
+
+	it(
+		"materializes working-tree context and publishes deferred safety findings through notifications and artifacts",
+		async () => {
+			fixture = await startAcpFixture({
+				artifactName: "acp-review-command-outside-stated-scope",
+				responses: reviewResponseScripts({ finding: true, outsideScope: true }),
+				seedHome: (_homeDir, workDir) => {
+					seedReviewRepository(workDir)
+					writeFileSync(join(workDir, REVIEW_VALUE_FILE), "export const value = 1\nexport const changed = false\n")
+					writeFileSync(join(workDir, "intent.md"), "# Intent\n\nThe new export guard is deferred to the follow-up.\n")
+				},
+				extraArgs: ENABLED_REVIEW_ARGS,
+			})
+			const sessionId = await newSession(fixture, fixture.workDir)
+			const response = await prompt(
+				fixture,
+				sessionId,
+				"/review working-tree --context intent.md --lens spec --concurrency 1",
+			)
+			expect(response.stopReason).not.toBe("ERROR")
+			expect(response.stopReason).not.toBe("TIMEOUT")
+			await waitFor(
+				() => JSON.stringify(fixture?.client.extNotifications ?? []),
+				(messages) =>
+					messages.includes("Review complete: 1 final finding.") &&
+					messages.includes("P1 value.ts:2 New export changes behavior without a guard [deferred]") &&
+					messages.includes("Verdict: Only deferred issues found (1 deferred)"),
+			)
+			expect(JSON.stringify(fixture.client.extNotifications)).toContain("P1 value.ts:2")
+			expect(JSON.stringify(fixture.client.extNotifications)).not.toContain("Outside stated scope:")
+			expect(readFileSync(join(fixture.workDir, ".kimchi", "review-context", "intent.md"), "utf8")).toContain(
+				"## intent.md",
+			)
+			const [run] = readdirSync(join(fixture.workDir, ".kimchi", "review-output", "runs"))
+			const finalFinding = JSON.parse(
+				readFileSync(
+					join(fixture.workDir, ".kimchi", "review-output", "runs", run, "findings", "final.jsonl"),
+					"utf8",
+				).trim(),
+			)
+			expect(
+				finalFinding.explanation.startsWith("Deferred by the PR: The new export guard is deferred to the follow-up."),
+			).toBe(true)
+			expect(finalFinding).toMatchObject({ origin: "introduced", deferred: true })
+			expect(finalFinding).not.toHaveProperty("triage")
+			const summary = JSON.parse(
+				readFileSync(join(fixture.workDir, ".kimchi", "review-output", "runs", run, "summary", "final.json"), "utf8"),
+			)
+			expect(summary.schema_version).toBe("review-summary/v1")
+			expect(summary.coverage.final_finding_count).toBe(1)
+			expect(summary.body).not.toContain("Outside stated scope:")
+			expect(summary.body).toContain("Verdict: Only deferred issues found (1 deferred)")
+			expect(summary).not.toHaveProperty("stated_scope")
 		},
 		STARTUP_TIMEOUT_MS + 60_000,
 	)

@@ -28,6 +28,7 @@ import {
 import { isKeyRelease, Key, matchesKey, Text } from "@earendil-works/pi-tui"
 import { Type } from "typebox"
 import { resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
+import type { SessionResourceFlags } from "../../cli-args.js"
 import { loadConfig } from "../../config.js"
 import { isToolExpanded, registerToolCall } from "../../expand-state.js"
 import { isProjectScopeAllowed } from "../../project-scope-trust.js"
@@ -940,7 +941,7 @@ export async function spawnFermentV2VerifierAgent(
 	}
 
 	const record = await activeManager.spawnAndWait(pi, ctx, AGENT_FERMENT_VERIFIER, prompt, {
-		description: "Ferment verifier",
+		description: "Ferment V2 verifier",
 		visibility: "system",
 		model: opts.model,
 		cwd: opts.cwd,
@@ -1004,7 +1005,7 @@ function readAgentTaskRef(params: Record<string, unknown>): AgentTaskRef | undef
 	return undefined
 }
 
-export default function (pi: ExtensionAPI) {
+export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {}) {
 	pi.on("message_start", (event) => {
 		if (event.message.role === "user") budgetRetryBlock = undefined
 	})
@@ -1502,10 +1503,7 @@ export default function (pi: ExtensionAPI) {
 					} catch (err) {
 						if (!isStaleCtxError(err)) throw err
 					}
-					ui?.notify(
-						"Cloud agent finished after abort; ferment stays paused — /ferment-legacy resume to continue.",
-						"info",
-					)
+					ui?.notify("Cloud agent finished after abort; ferment stays paused — /ferment resume to continue.", "info")
 				}
 				agentActivity.delete(record.id)
 				widget.markFinished(record.id)
@@ -1575,6 +1573,7 @@ export default function (pi: ExtensionAPI) {
 		(record) => {
 			emitSubagentEvent("subagents:failed", buildEventData(record))
 		},
+		resources,
 	)
 	activeManager = manager
 

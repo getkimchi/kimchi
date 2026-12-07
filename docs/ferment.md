@@ -1,7 +1,5 @@
 # Ferment — Autonomous Project Execution
 
-> **Legacy notice.** This document describes Ferment V1. V1 is legacy under `extensions.ferment-legacy` and `/ferment-legacy`. It is off by default, and it will be removed. `/ferment` now runs Ferment V2. For V2, see [ferment-v2.md](ferment-v2.md). If your organization locks `extensions.ferment` off, the legacy Ferment is locked off too, unless the organization sets its own policy for `extensions.ferment-legacy`. Legacy Ferment does not load over ACP.
-
 Ferment is Kimchi's multi-session project mode. Give it a goal, it breaks the work into phases and steps, executes them using subagent workers, grades the results, and resumes automatically across sessions until the project is complete.
 
 ## The core idea
@@ -101,16 +99,16 @@ boundaries.
 
 Switch continuation policy at any time:
 ```
-/ferment-legacy manual
-/ferment-legacy auto
+/ferment manual
+/ferment auto
 ```
 
-Pause, resume, and exit are separate lifecycle controls. `/ferment-legacy pause`
+Pause, resume, and exit are separate lifecycle controls. `/ferment pause`
 persists the active ferment as `paused` while keeping Ferment mode attached.
-`/ferment-legacy resume` continues it using the current policy. `/ferment-legacy exit` leaves
+`/ferment resume` continues it using the current policy. `/ferment exit` leaves
 Ferment mode without deleting or abandoning the ferment; planned/running work is
 paused first, active Ferment UI/tools are cleared, and later resume requires
-choosing the ferment again from `/ferment-legacy list` or `/ferment-legacy switch`.
+choosing the ferment again from `/ferment list` or `/ferment switch`.
 
 ---
 
@@ -119,10 +117,10 @@ choosing the ferment again from `/ferment-legacy list` or `/ferment-legacy switc
 ### 1. Create a ferment
 
 ```
-/ferment-legacy new "Build Tetris"
+/ferment new "Build Tetris"
 ```
 
-Or type `/ferment-legacy` with no arguments for the same guided input prompt used by
+Or type `/ferment` with no arguments for the same guided input prompt used by
 the first-run session-mode wizard. Enter a rough goal; the agent turns it into
 scoping answers and a phase plan.
 
@@ -140,9 +138,9 @@ What happens next:
 Other creation forms:
 
 ```
-/ferment-legacy list                    # pick from existing ferments
-/ferment-legacy new "Build Tetris"      # start with a known name
-/ferment-legacy one-shot "task"         # automated one-shot run, no confirmations
+/ferment list                    # pick from existing ferments
+/ferment new "Build Tetris"      # start with a known name
+/ferment one-shot "task"         # automated one-shot run, no confirmations
 ```
 
 After you confirm the plan, the agent calls `scope_ferment` and the ferment
@@ -152,7 +150,7 @@ transitions to `planned`.
 
 In automated policy, the agent runs across phases autonomously:
 ```
-/ferment-legacy auto
+/ferment auto
 ```
 
 It activates phases, refines them into steps, spawns subagent workers for each step, grades the results, and moves to the next phase — no input needed until it's done.
@@ -187,24 +185,24 @@ The dashboard widget is always visible above the editor:
   ○  Scoring  0/3
 
 context: 14 turns
-/ferment-legacy progress · /ferment-legacy manual · /ferment-legacy auto · /ferment-legacy pause
+/ferment progress · /ferment manual · /ferment auto · /ferment pause
 ```
 
-Run `/ferment-legacy progress` for full phase/step navigation with grades and actions.
+Run `/ferment progress` for full phase/step navigation with grades and actions.
 
 ### 4. Pause and resume
 
 ```
-/ferment-legacy pause   ← pause the ferment lifecycle
-/ferment-legacy resume  ← resume the ferment lifecycle
-/ferment-legacy exit    ← leave Ferment mode without deleting the ferment
-/ferment-legacy manual  ← ask before moving to the next phase
-/ferment-legacy auto    ← keep going until done or blocked
+/ferment pause   ← pause the ferment lifecycle
+/ferment resume  ← resume the ferment lifecycle
+/ferment exit    ← leave Ferment mode without deleting the ferment
+/ferment manual  ← ask before moving to the next phase
+/ferment auto    ← keep going until done or blocked
 ```
 
-`/ferment-legacy pause` persists the ferment as `paused`. `/ferment-legacy resume` resumes
+`/ferment pause` persists the ferment as `paused`. `/ferment resume` resumes
 the lifecycle and continues according to the current continuation policy.
-`/ferment-legacy exit` clears the active Ferment from the current session. If the
+`/ferment exit` clears the active Ferment from the current session. If the
 ferment was `planned` or `running`, exit pauses it before detaching; drafts stay
 drafts, paused ferments stay paused, and completed or abandoned ferments are only
 detached. Exit does not change manual/automated continuation policy.
@@ -214,7 +212,7 @@ Sessions resume automatically. When you close and reopen Kimchi with an active f
 ### Example flow
 
 ```
-> /ferment-legacy
+> /ferment
 What would you like to ferment? Add Google OAuth login
 
 [agent drafts goal, criteria, constraints, assumptions, and 4 phases]
@@ -224,10 +222,10 @@ What would you like to ferment? Add Google OAuth login
 [agent runs phase 1 step 1, returns with a summary]
 [agent runs phase 1 step 2 ...]
 
-> /ferment-legacy pause
+> /ferment pause
 [you check something outside Kimchi]
 
-> /ferment-legacy resume
+> /ferment resume
 [agent picks up at the next step with full ferment context]
 ```
 
@@ -245,7 +243,7 @@ After every step and phase completes, an autonomous judge (Claude Opus 4.6) eval
 | D | Poor — objective barely met |
 | F | Failed — objective not met |
 
-Grades are shown in the dashboard widget, `/ferment-legacy progress` overlay, and injected back into the planner's context so later phases can learn from earlier ones.
+Grades are shown in the dashboard widget, `/ferment progress` overlay, and injected back into the planner's context so later phases can learn from earlier ones.
 
 ---
 
@@ -463,7 +461,7 @@ Ferment works fully without a TUI — useful for CI, scripts, and background run
 ### One-shot task
 
 ```
-/ferment-legacy one-shot "Add OpenAPI spec export to the REST API"
+/ferment one-shot "Add OpenAPI spec export to the REST API"
 ```
 
 Creates a ferment, scopes it automatically, and begins execution without requiring any interactive input.
@@ -497,22 +495,22 @@ The file is the authoritative source of truth. You can inspect it directly, back
 
 ## Commands reference
 
-| Command                           | Description                                                     |
-|-----------------------------------|-----------------------------------------------------------------|
-| `/ferment-legacy`                 | Interactive picker — create or switch                           |
-| `/ferment-legacy new "Name"`      | Create a new ferment                                            |
-| `/ferment-legacy list`            | List all ferments                                               |
-| `/ferment-legacy switch <id>`     | Switch active ferment by ID prefix or name                      |
-| `/ferment-legacy delete <id>`     | Delete a ferment permanently                                    |
-| `/ferment-legacy abandon`         | Abandon the active ferment (terminal — cannot resume)           |
-| `/ferment-legacy revise goal`     | Revise a scoping field                                          |
-| `/ferment-legacy one-shot "task"` | Create and auto-execute a single task ferment                   |
-| `/ferment-legacy progress`        | Open phase/step navigator overlay (toggle)                      |
-| `/ferment-legacy manual`          | Set manual continuation policy                                  |
-| `/ferment-legacy auto`            | Set automated continuation policy                               |
-| `/ferment-legacy pause`           | Pause the active ferment lifecycle                              |
-| `/ferment-legacy resume`          | Resume the active ferment lifecycle                             |
-| `/ferment-legacy exit`            | Leave Ferment mode without deleting the ferment                 |
+| Command | Description |
+|---------|-------------|
+| `/ferment` | Interactive picker — create or switch |
+| `/ferment new "Name"` | Create a new ferment |
+| `/ferment list` | List all ferments |
+| `/ferment switch <id>` | Switch active ferment by ID prefix or name |
+| `/ferment delete <id>` | Delete a ferment permanently |
+| `/ferment abandon` | Abandon the active ferment (terminal — cannot resume) |
+| `/ferment revise goal` | Revise a scoping field |
+| `/ferment one-shot "task"` | Create and auto-execute a single task ferment |
+| `/ferment progress` | Open phase/step navigator overlay (toggle) |
+| `/ferment manual` | Set manual continuation policy |
+| `/ferment auto` | Set automated continuation policy |
+| `/ferment pause` | Pause the active ferment lifecycle |
+| `/ferment resume` | Resume the active ferment lifecycle |
+| `/ferment exit` | Leave Ferment mode without deleting the ferment |
 
 ---
 

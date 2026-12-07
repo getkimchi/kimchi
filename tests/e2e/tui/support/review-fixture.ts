@@ -103,7 +103,23 @@ const FIXTURE_FINDING = {
 	type: "bug",
 } as const
 
-export function reviewResponseScripts(options: { partial?: boolean; finding?: boolean } = {}): FakeResponseScript[] {
+const CRITICAL_FINDING = {
+	path: REVIEW_VALUE_FILE,
+	line: 2,
+	title: "Additional exported flag bypasses authorization",
+	description:
+		"The additional exported flag creates a critical authorization bypass because every caller now enables the privileged path without checking the current principal or preserving the previous deny-by-default behavior.",
+	explanation:
+		"Static inspection of the head revision confirmed that every caller enables the privileged path without an authorization check.",
+	suggestion:
+		"Remove the unsafe export, restore deny-by-default authorization, and add a regression test proving an unauthenticated principal cannot enter the privileged path.",
+	priority: "P0",
+	type: "security",
+} as const
+
+export function reviewResponseScripts(
+	options: { partial?: boolean; finding?: boolean; critical?: boolean; outsideScope?: boolean } = {},
+): FakeResponseScript[] {
 	const scripts = options.finding ? [] : lensResponse("spec", options.partial === true)
 	if (options.finding) {
 		const usage = { prompt_tokens: 13, completion_tokens: 7 }
@@ -116,7 +132,9 @@ export function reviewResponseScripts(options: { partial?: boolean; finding?: bo
 						id: "call_spec_finding",
 						function: {
 							name: "submit_finding",
-							arguments: JSON.stringify(FIXTURE_FINDING),
+							arguments: JSON.stringify(
+								options.outsideScope ? { ...FIXTURE_FINDING, type: "security" } : FIXTURE_FINDING,
+							),
 						},
 					},
 				],
@@ -138,27 +156,66 @@ export function reviewResponseScripts(options: { partial?: boolean; finding?: bo
 			},
 			{ match: (request) => requestText(request).includes("REVIEW_LENS spec"), stream: ["Spec submitted."], usage },
 		)
+		if (options.critical) {
+			scripts.splice(1, 0, {
+				match: (request) =>
+					requestText(request).includes("REVIEW_LENS spec") && requestText(request).includes('"role":"tool"'),
+				toolCalls: [
+					{
+						id: "call_spec_critical",
+						function: {
+							name: "submit_finding",
+							arguments: JSON.stringify(CRITICAL_FINDING),
+						},
+					},
+				],
+				usage,
+			})
+		}
 	}
-	return [...scripts, ...reviewOrchestratorResponseScripts(options.finding === true)]
+	return [
+		...scripts,
+		...reviewOrchestratorResponseScripts(
+			options.finding === true,
+			options.critical === true,
+			options.outsideScope === true,
+		),
+	]
 }
 
-export function reviewOrchestratorResponseScripts(withFinding: boolean): FakeResponseScript[] {
+export function reviewOrchestratorResponseScripts(
+	withFinding: boolean,
+	withCritical = false,
+	outsideScope = false,
+): FakeResponseScript[] {
 	const matchesOrchestrator = (request: { body: unknown }) =>
 		requestText(request).includes("You are the review orchestrator")
 	const usage = { prompt_tokens: 17, completion_tokens: 3 }
 	const hasDone = (request: { body: unknown }) =>
 		requestText(request).includes('"done":true') || requestText(request).includes('done\\":true')
-	return [
-		{
-			match: (request) => matchesOrchestrator(request) && !requestText(request).includes('"role":"tool"'),
-			toolCalls: [
-				{
-					id: "call_orchestrator_start_lenses",
-					function: { name: "start_lenses", arguments: JSON.stringify({ notes: [] }) },
+	const startLensesResponse = (staticReview: boolean): FakeResponseScript => ({
+		match: (request) =>
+			matchesOrchestrator(request) &&
+			!requestText(request).includes('"role":"tool"') &&
+			requestText(request).includes("static/read-only review selected") === staticReview,
+		toolCalls: [
+			{
+				id: "call_orchestrator_start_lenses",
+				function: {
+					name: "start_lenses",
+					arguments: JSON.stringify({
+						notes: [],
+						change_brief: "Fixture change brief: preserve existing behavior.",
+						...(staticReview ? {} : { setup: { not_needed: "The smoke fixture needs no setup." } }),
+					}),
 				},
-			],
-			usage,
-		},
+			},
+		],
+		usage,
+	})
+	return [
+		startLensesResponse(true),
+		startLensesResponse(false),
 		{
 			match: (request) => matchesOrchestrator(request) && !hasDone(request),
 			toolCalls: [
@@ -174,7 +231,10 @@ export function reviewOrchestratorResponseScripts(withFinding: boolean): FakeRes
 			toolCalls: [
 				{
 					id: "call_orchestrator_submit_reconciliation",
-					function: { name: "submit_reconciliation", arguments: JSON.stringify(reconciliation(withFinding)) },
+					function: {
+						name: "submit_reconciliation",
+						arguments: JSON.stringify(reconciliation(withFinding, withCritical, outsideScope)),
+					},
 				},
 			],
 			usage,
@@ -182,43 +242,69 @@ export function reviewOrchestratorResponseScripts(withFinding: boolean): FakeRes
 	]
 }
 
-function reconciliation(withFinding: boolean): Record<string, unknown> {
+function reconciliation(withFinding: boolean, withCritical = false, outsideScope = false): Record<string, unknown> {
+	const orchestration = {
+		summary: "Fixture orchestration complete.",
+		suite_outcome: { status: "not_run", note: "No relevant fixture tests were requested." },
+		unresolved_questions: [],
+	}
 	if (!withFinding) {
-		return {
-			schema_version: "review-reconciliation/v1",
-			findings: [],
-			decisions: [],
-			threads: [],
-			orchestration: {
-				summary: "Fixture orchestration complete.",
-				suite_outcome: { status: "not_run", note: "No relevant fixture tests were requested." },
-				unresolved_questions: [],
-			},
-		}
+		return { schema_version: "review-reconciliation/v1", findings: [], decisions: [], threads: [], orchestration }
+	}
+	const triage = {
+		origin: "introduced",
+		origin_evidence: "The pinned base lacks the changed export.",
+		trigger: "occasional",
+		trigger_note: "Every consumer of the changed export reaches this behavior.",
+		deliberate: false,
+		deliberate_evidence: "",
+		safety_boundary: false,
+		safety_boundary_harm: "",
+	}
+	const warning = {
+		id: "changed-export",
+		...FIXTURE_FINDING,
+		type: outsideScope ? "security" : FIXTURE_FINDING.type,
+		candidate_ids: ["spec-1"],
+		triage: outsideScope
+			? {
+					...triage,
+					safety_boundary: true,
+					safety_boundary_harm: "The missing export guard allows unauthorized access to protected data.",
+					stated_scope: "non_goal",
+					stated_scope_evidence: "intent.md: intent.md — The new export guard is deferred to the follow-up.",
+				}
+			: triage,
+	}
+	const warningDecision = {
+		candidate_id: "spec-1",
+		disposition: "retained",
+		finding: "changed-export",
+		reason: "Independent candidate in the deterministic fixture.",
+	}
+	const critical = {
+		id: "critical-export",
+		...CRITICAL_FINDING,
+		candidate_ids: ["spec-2"],
+		triage: {
+			...triage,
+			trigger_note: "Every unauthenticated caller reaches the privileged path.",
+			safety_boundary_harm:
+				"Authorization: an unauthenticated caller can enter the privileged path and access protected data.",
+		},
+	}
+	const criticalDecision = {
+		candidate_id: "spec-2",
+		disposition: "retained",
+		finding: "critical-export",
+		reason: "Independent security candidate in the deterministic fixture.",
 	}
 	return {
 		schema_version: "review-reconciliation/v1",
-		findings: [
-			{
-				id: "changed-export",
-				...FIXTURE_FINDING,
-				candidate_ids: ["spec-1"],
-			},
-		],
-		decisions: [
-			{
-				candidate_id: "spec-1",
-				disposition: "retained",
-				finding: "changed-export",
-				reason: "Independent candidate in the deterministic fixture.",
-			},
-		],
+		findings: withCritical ? [critical, warning] : [warning],
+		decisions: withCritical ? [criticalDecision, warningDecision] : [warningDecision],
 		threads: [],
-		orchestration: {
-			summary: "Fixture orchestration complete.",
-			suite_outcome: { status: "not_run", note: "No relevant fixture tests were requested." },
-			unresolved_questions: [],
-		},
+		orchestration,
 	}
 }
 

@@ -2,12 +2,27 @@ import type { Message, Model } from "@earendil-works/pi-ai"
 import { convertMessages } from "@earendil-works/pi-ai/api/google-shared"
 import { stream } from "@earendil-works/pi-ai/api/openai-responses"
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
+import { createContext, createLiveContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import imagePayloadBudgetExtension, {
+	DEFAULT_MAX_PROVIDER_PAYLOAD_BYTES,
 	IMAGE_PAYLOAD_REMOVED_NOTE,
+	type ImagePayloadBudgetState,
 	trimImagePayloadToBudget,
 } from "./image-payload-budget.js"
+
+const cryptoCalls = vi.hoisted(() => ({ hashes: 0 }))
+vi.mock("node:crypto", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:crypto")>()
+	return {
+		...actual,
+		createHash: (...args: Parameters<typeof actual.createHash>) => {
+			cryptoCalls.hashes++
+			return actual.createHash(...args)
+		},
+	}
+})
 
 function bodyBytes(payload: unknown): number {
 	return Buffer.byteLength(JSON.stringify(payload))
@@ -31,33 +46,56 @@ function responsesPayload(decodedImageBytes: number[]) {
 	}
 }
 
+function evictionState(): ImagePayloadBudgetState {
+	return { evictedImageKeys: new Set() }
+}
+
 describe("trimImagePayloadToBudget", () => {
-	it("replaces only the oldest images needed to fit the exact serialized Responses payload", () => {
+	it("evicts an oldest-first batch to the target while preserving the newest image", () => {
 		const payload = responsesPayload([2048, 2048, 2048, 2048])
 		const originalBytes = bodyBytes(payload)
-		const budget = originalBytes - 2000
+		const maxBytes = originalBytes - 2000
+		const targetBytes = maxBytes - 3000
 
-		const removed = trimImagePayloadToBudget(payload, budget)
+		const removed = trimImagePayloadToBudget(payload, maxBytes, targetBytes)
 
-		expect(originalBytes).toBeGreaterThan(budget)
-		expect(removed).toBe(1)
-		expect(bodyBytes(payload)).toBeLessThanOrEqual(budget)
-		expect(payload.input[0].content).toEqual([
-			{ type: "input_text", text: "slide 0" },
-			{ type: "input_text", text: IMAGE_PAYLOAD_REMOVED_NOTE },
-		])
-		for (const message of payload.input.slice(1)) {
+		expect(originalBytes).toBeGreaterThan(maxBytes)
+		expect(removed).toBe(2)
+		expect(bodyBytes(payload)).toBeLessThanOrEqual(targetBytes)
+		for (const message of payload.input.slice(0, 2)) {
+			expect(message.content[1]).toEqual({ type: "input_text", text: IMAGE_PAYLOAD_REMOVED_NOTE })
+		}
+		for (const message of payload.input.slice(2)) {
 			expect(message.content[0]).toEqual({ type: "input_text", text: expect.stringMatching(/^slide /) })
 			expect(message.content[1].type).toBe("input_image")
 		}
+		expect(payload.input.at(-1)?.content[1].type).toBe("input_image")
 	})
 
-	it("does not mutate a payload already within budget", () => {
+	it("does not mutate a payload between the target and hard cap", () => {
 		const payload = responsesPayload([1024])
 		const original = structuredClone(payload)
+		const maxBytes = bodyBytes(payload)
 
-		expect(trimImagePayloadToBudget(payload, bodyBytes(payload))).toBe(0)
+		expect(trimImagePayloadToBudget(payload, maxBytes, maxBytes - 1000)).toBe(0)
 		expect(payload).toEqual(original)
+	})
+
+	it("skips hashing for an under-cap request with no eviction state", () => {
+		cryptoCalls.hashes = 0
+		expect(trimImagePayloadToBudget(responsesPayload([1024]))).toBe(0)
+		expect(cryptoCalls.hashes).toBe(0)
+
+		expect(trimImagePayloadToBudget(responsesPayload([4096]), 1000)).toBe(1)
+		expect(cryptoCalls.hashes).toBeGreaterThan(0)
+	})
+
+	it("preserves a single newest image between the target and hard cap", () => {
+		const payload = responsesPayload([2048])
+		const maxBytes = bodyBytes(payload)
+
+		expect(trimImagePayloadToBudget(payload, maxBytes, maxBytes - 2000)).toBe(0)
+		expect(payload.input[0].content[1].type).toBe("input_image")
 	})
 
 	it("removes even the newest image when one image alone exceeds the budget, preserving its text", () => {
@@ -71,6 +109,186 @@ describe("trimImagePayloadToBudget", () => {
 		])
 	})
 
+	it("reapplies the same evictions to fresh payloads without changing the existing prefix", () => {
+		const history = responsesPayload([2048, 2048, 2048, 2048])
+		const originalBytes = bodyBytes(history)
+		const maxBytes = originalBytes - 2000
+		const targetBytes = maxBytes - 6000
+		const state = evictionState()
+		const first = structuredClone(history)
+
+		trimImagePayloadToBudget(first, maxBytes, targetBytes, state)
+
+		expect(bodyBytes(first)).toBeLessThanOrEqual(targetBytes)
+		const initialKeys = new Set(state.evictedImageKeys)
+		expect(initialKeys.size).toBeGreaterThan(0)
+		const padding = Math.max(0, targetBytes - bodyBytes(first) + 200)
+		history.input.push({
+			role: "user",
+			content: [
+				{ type: "input_text", text: `slide 4${"x".repeat(padding)}` },
+				{ type: "input_image", detail: "auto", image_url: dataUrl(128) },
+			],
+		})
+		const second = structuredClone(history)
+
+		trimImagePayloadToBudget(second, maxBytes, targetBytes, state)
+
+		expect(bodyBytes(second)).toBeGreaterThan(targetBytes)
+		expect(bodyBytes(second)).toBeLessThanOrEqual(maxBytes)
+		expect(state.evictedImageKeys).toEqual(initialKeys)
+		expect(second.input.slice(0, first.input.length)).toEqual(first.input)
+		expect(second.input.at(-1)?.content[1].type).toBe("input_image")
+	})
+
+	it("leaves fitting rebuilt history unchanged without clearing remembered evictions", () => {
+		const state = evictionState()
+		const history = responsesPayload([2048, 2048, 2048, 2048])
+		const maxBytes = bodyBytes(history) - 2000
+		const targetBytes = maxBytes - 3000
+		trimImagePayloadToBudget(structuredClone(history), maxBytes, targetBytes, state)
+		const initialKeys = new Set(state.evictedImageKeys)
+		expect(initialKeys.size).toBeGreaterThan(0)
+		const shrunken = responsesPayload([2048])
+
+		cryptoCalls.hashes = 0
+		expect(trimImagePayloadToBudget(shrunken, maxBytes, targetBytes, state)).toBe(0)
+		expect(shrunken.input[0].content[1].type).toBe("input_image")
+		expect(state.evictedImageKeys).toEqual(initialKeys)
+		expect(cryptoCalls.hashes).toBe(0)
+	})
+
+	it("does not clear main-history omissions for text-only auxiliary requests", () => {
+		const history = responsesPayload([2048, 2048, 2048, 2048])
+		const maxBytes = bodyBytes(history) - 2000
+		const targetBytes = maxBytes - 6000
+		const state = evictionState()
+		const first = structuredClone(history)
+		trimImagePayloadToBudget(first, maxBytes, targetBytes, state)
+		const initialKeys = new Set(state.evictedImageKeys)
+
+		const auxiliary = { messages: [{ role: "user", content: [{ type: "text", text: "summarize" }] }] }
+		expect(trimImagePayloadToBudget(auxiliary, maxBytes, targetBytes, state)).toBe(0)
+		expect(state.evictedImageKeys).toEqual(initialKeys)
+
+		const padding = Math.max(0, targetBytes - bodyBytes(first) + 200)
+		history.input.push({
+			role: "user",
+			content: [
+				{ type: "input_text", text: `slide 4${"x".repeat(padding)}` },
+				{ type: "input_image", detail: "auto", image_url: dataUrl(128) },
+			],
+		})
+		const second = structuredClone(history)
+		trimImagePayloadToBudget(second, maxBytes, targetBytes, state)
+
+		expect(bodyBytes(second)).toBeGreaterThan(targetBytes)
+		expect(bodyBytes(second)).toBeLessThanOrEqual(maxBytes)
+		expect(state.evictedImageKeys).toEqual(initialKeys)
+		expect(second.input.slice(0, first.input.length)).toEqual(first.input)
+		expect(second.input.at(-1)?.content[1].type).toBe("input_image")
+	})
+
+	it("reconciles duplicate ordinals after an over-cap non-append-only rebuild", () => {
+		const history = responsesPayload([2048, 1024, 2048, 1024])
+		const original = structuredClone(history)
+		const state = evictionState()
+		const maxBytes = bodyBytes(history) - 4000
+
+		trimImagePayloadToBudget(history, maxBytes, maxBytes, state)
+		expect(history.input[0].content[1]).toEqual({ type: "input_text", text: IMAGE_PAYLOAD_REMOVED_NOTE })
+		expect(history.input[1].content[1]).toEqual({ type: "input_text", text: IMAGE_PAYLOAD_REMOVED_NOTE })
+		expect(history.input[2].content[1].type).toBe("input_image")
+
+		const rebuilt = { ...original, input: original.input.slice(1) }
+		expect(bodyBytes(rebuilt)).toBeGreaterThan(maxBytes)
+		const expected = structuredClone(rebuilt)
+		trimImagePayloadToBudget(expected, maxBytes, maxBytes, evictionState())
+
+		trimImagePayloadToBudget(rebuilt, maxBytes, maxBytes, state)
+
+		expect(bodyBytes(rebuilt)).toBeLessThanOrEqual(maxBytes)
+		expect(rebuilt).toEqual(expected)
+	})
+
+	it("reapplies last-resort eviction to a repeated single oversized image", () => {
+		const history = responsesPayload([4096])
+		const state = evictionState()
+		const first = structuredClone(history)
+		const second = structuredClone(history)
+
+		expect(trimImagePayloadToBudget(first, 1000, undefined, state)).toBe(1)
+		expect(trimImagePayloadToBudget(second, 1000, undefined, state)).toBe(1)
+		expect(first).toEqual(second)
+		expect(bodyBytes(second)).toBeLessThanOrEqual(1000)
+	})
+
+	it("is deterministic and idempotent for duplicate image bytes", () => {
+		const history = responsesPayload([2048, 2048, 2048, 2048])
+		const maxBytes = bodyBytes(history) - 2000
+		const targetBytes = maxBytes - 3000
+		const firstState = evictionState()
+		const secondState = evictionState()
+		const first = structuredClone(history)
+		const second = structuredClone(history)
+
+		trimImagePayloadToBudget(first, maxBytes, targetBytes, firstState)
+		trimImagePayloadToBudget(second, maxBytes, targetBytes, secondState)
+		const repeated = structuredClone(history)
+		trimImagePayloadToBudget(repeated, maxBytes, targetBytes, firstState)
+
+		expect(first).toEqual(second)
+		expect(repeated).toEqual(first)
+		expect(firstState.evictedImageKeys).toEqual(secondState.evictedImageKeys)
+		expect(first.input.at(-1)?.content[1].type).toBe("input_image")
+	})
+
+	it("keeps synchronous calls with shared session state deterministic", () => {
+		const history = responsesPayload([2048, 2048, 2048, 2048])
+		const maxBytes = bodyBytes(history) - 2000
+		const targetBytes = maxBytes - 3000
+		const state = evictionState()
+		const first = structuredClone(history)
+		const second = structuredClone(history)
+
+		trimImagePayloadToBudget(first, maxBytes, targetBytes, state)
+		trimImagePayloadToBudget(second, maxBytes, targetBytes, state)
+
+		expect(first).toEqual(second)
+		expect(first.input.at(-1)?.content[1].type).toBe("input_image")
+	})
+
+	it("uses a deterministic source-path placeholder when metadata is available", () => {
+		const payload = responsesPayload([4096])
+		Object.assign(payload.input[0].content[1], { sourcePath: "/tmp/latest ui.png" })
+
+		expect(trimImagePayloadToBudget(payload, 1000)).toBe(1)
+		expect(payload.input[0].content[1]).toEqual({
+			type: "input_text",
+			text: "[image omitted: retained image history exceeded the request size limit; re-read source: /tmp/latest ui.png]",
+		})
+	})
+
+	it("normalizes and bounds snake_case source paths", () => {
+		const payload = responsesPayload([4096])
+		Object.assign(payload.input[0].content[1], {
+			source_path: `/tmp/${"x".repeat(600)}]\n\u2028not-a-new-line`,
+		})
+
+		trimImagePayloadToBudget(payload, 1000)
+		const replacement = payload.input[0].content[1]
+		if (replacement.type !== "input_text" || typeof replacement.text !== "string") {
+			throw new Error("Expected an input_text replacement")
+		}
+		const text = replacement.text
+		expect(text).toContain("/tmp/")
+		expect(text).toContain("...]")
+		expect(text).not.toContain("\n")
+		expect(text).not.toContain("\u2028")
+		expect(text.slice(0, -1)).not.toContain("]")
+		expect(text.length).toBeLessThanOrEqual(IMAGE_PAYLOAD_REMOVED_NOTE.length + 550)
+	})
+
 	it("does not serialize payloads without embedded images", () => {
 		const payload = {
 			messages: [{ role: "user", content: [{ type: "text", text: "text-only request" }] }],
@@ -79,7 +297,10 @@ describe("trimImagePayloadToBudget", () => {
 			},
 		}
 
-		expect(trimImagePayloadToBudget(payload, 1)).toBe(0)
+		const state = evictionState()
+		state.evictedImageKeys.add("stale")
+		expect(trimImagePayloadToBudget(payload, 1, undefined, state)).toBe(0)
+		expect(state.evictedImageKeys.has("stale")).toBe(true)
 	})
 
 	it.each([
@@ -114,6 +335,20 @@ describe("trimImagePayloadToBudget", () => {
 })
 
 describe("Google request integration", () => {
+	it("uses text replacement for a nonstandard function-response image outside an array", () => {
+		const image = {
+			inlineData: { mimeType: "image/png", data: Buffer.alloc(4096, 1).toString("base64") },
+			functionResponse: { response: { output: "(see attached image)" } },
+		}
+		const payload = { content: { media: image } }
+		const state = evictionState()
+
+		expect(trimImagePayloadToBudget(payload, 1000, undefined, state)).toBe(1)
+		expect(payload.content.media).toEqual({ text: IMAGE_PAYLOAD_REMOVED_NOTE })
+		expect(bodyBytes(payload)).toBeLessThanOrEqual(1000)
+		expect(state.evictedImageKeys.size).toBe(1)
+	})
+
 	it("removes Gemini 3 function-response media without creating invalid text parts", () => {
 		const messages: Message[] = [
 			{
@@ -156,10 +391,94 @@ describe("imagePayloadBudgetExtension", () => {
 		const handler = getHandler("before_provider_request")
 		const oversized = responsesPayload([18 * 1024 * 1024])
 		const withinBudget = responsesPayload([16])
+		const ctx = createContext()
 
-		expect(await handler({ payload: oversized }, {} as never)).toBe(oversized)
+		expect(await handler({ payload: oversized }, ctx)).toBe(oversized)
 		expect(oversized.input[0].content[1]).toEqual({ type: "input_text", text: IMAGE_PAYLOAD_REMOVED_NOTE })
-		expect(await handler({ payload: withinBudget }, {} as never)).toBeUndefined()
+		expect(await handler({ payload: withinBudget }, ctx)).toBeUndefined()
+	})
+
+	it("still trims an oversized request when its session context is stale", async () => {
+		const { api, getHandler } = createExtensionApi()
+		imagePayloadBudgetExtension(api)
+		const handler = getHandler("before_provider_request")
+		const payload = responsesPayload([18 * 1024 * 1024])
+		const { ctx, invalidate } = createLiveContext()
+		invalidate()
+
+		expect(await handler({ payload }, ctx)).toBe(payload)
+		expect(bodyBytes(payload)).toBeLessThanOrEqual(DEFAULT_MAX_PROVIDER_PAYLOAD_BYTES)
+		expect(payload.input[0].content[1]).toEqual({ type: "input_text", text: IMAGE_PAYLOAD_REMOVED_NOTE })
+	})
+
+	it("retains omissions when the extension factory is rebound", async () => {
+		const ctx = createContext()
+		const original = responsesPayload([1024 * 1024, 2 * 1024 * 1024, 16 * 1024 * 1024])
+		const first = structuredClone(original)
+		const firstApi = createExtensionApi()
+		imagePayloadBudgetExtension(firstApi.api)
+		await firstApi.getHandler("before_provider_request")({ payload: first }, ctx)
+
+		const second = {
+			...original,
+			input: [...original.input, ...responsesPayload([64 * 1024]).input],
+		}
+		const secondApi = createExtensionApi()
+		imagePayloadBudgetExtension(secondApi.api)
+		await secondApi.getHandler("before_provider_request")({ payload: second }, ctx)
+
+		expect(second.input.slice(0, first.input.length)).toEqual(first.input)
+	})
+
+	it("reports new evictions accurately after duplicate reconciliation", async () => {
+		const ctx = createContext()
+		const debug = vi.spyOn(console, "debug").mockImplementation(() => {})
+		try {
+			const { api, getHandler } = createExtensionApi()
+			imagePayloadBudgetExtension(api)
+			const handler = getHandler("before_provider_request")
+			const original = responsesPayload([4 * 1024 * 1024, 2 * 1024 * 1024, 4 * 1024 * 1024, 16 * 1024 * 1024])
+
+			await handler({ payload: structuredClone(original) }, ctx)
+			debug.mockClear()
+			const rebuilt = { ...original, input: original.input.slice(1) }
+			expect(bodyBytes(rebuilt)).toBeGreaterThan(DEFAULT_MAX_PROVIDER_PAYLOAD_BYTES)
+			await handler({ payload: rebuilt }, ctx)
+
+			expect(debug).toHaveBeenCalledWith(
+				expect.stringContaining("reapplied 0 previous omission(s), evicted 2 image block(s)"),
+			)
+			for (const call of debug.mock.calls) {
+				expect(String(call[0])).not.toMatch(/-\d/)
+			}
+		} finally {
+			debug.mockRestore()
+		}
+	})
+
+	it("does not reuse remembered evictions across sessions", async () => {
+		const { api, getHandler } = createExtensionApi()
+		imagePayloadBudgetExtension(api)
+		const handler = getHandler("before_provider_request")
+		const imageBytes = 13 * 1024 * 1024
+		const original = responsesPayload([imageBytes, imageBytes])
+		const first = structuredClone(original)
+		const otherSessionPayload = { ...original, input: [...original.input, ...responsesPayload([4096]).input] }
+
+		expect(bodyBytes(first)).toBeGreaterThan(DEFAULT_MAX_PROVIDER_PAYLOAD_BYTES)
+		expect(bodyBytes(otherSessionPayload)).toBeGreaterThan(DEFAULT_MAX_PROVIDER_PAYLOAD_BYTES)
+		await handler({ payload: first }, createContext())
+		const debug = vi.spyOn(console, "debug").mockImplementation(() => {})
+		try {
+			await handler({ payload: otherSessionPayload }, createContext())
+
+			expect(debug).toHaveBeenCalledWith(
+				expect.stringMatching(/reapplied 0 previous omission\(s\), evicted [1-9]\d* image block\(s\)/),
+			)
+			expect(otherSessionPayload.input.at(-1)?.content[1].type).toBe("input_image")
+		} finally {
+			debug.mockRestore()
+		}
 	})
 })
 
