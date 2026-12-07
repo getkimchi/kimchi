@@ -633,6 +633,20 @@ describe("perfExtension perf.load", () => {
 			expect(runIndexes(s.sent)).toEqual(["1", "1"])
 		})
 
+		it("a resumed in-process worker releases its state at the resume's quit", async () => {
+			const s = setup()
+			await runAsAgentWorker(async () => {
+				await run(s, "w1")
+				await s.emit("session_shutdown", { reason: "quit" }, "w1")
+				await s.emit("session_start", { reason: "resume" }, "w1")
+				await run(s, "w1")
+				await s.emit("session_shutdown", { reason: "quit" }, "w1")
+				await s.emit("session_start", { reason: "resume" }, "w1")
+				await run(s, "w1")
+			})
+			expect(runIndexes(s.sent)).toEqual(["1", "1", "1"])
+		})
+
 		it.each([
 			["after its own session_start", true],
 			["without a session_start", false],
