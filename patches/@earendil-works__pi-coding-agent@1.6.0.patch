@@ -1643,7 +1643,31 @@ index 0282479..1c77a96 100644
          }
          // Add bottom border
          this.addChild(new DynamicBorder());
-@@ -265,23 +284,35 @@ export class ModelSelectorComponent extends Container {
+@@ -230,10 +232,22 @@ export class ModelSelectorComponent extends Container {
+     }
+     filterModels(query, preferredModel) {
+         if (query) {
+-            const filtered = fuzzyFilter(this.activeModels, query, (item) => {
++            let filtered = fuzzyFilter(this.activeModels, query, (item) => {
+                 const defaultText = this.isDefaultModel(item.model) ? " default" : "";
+                 return `${getModelSelectorSearchText({ id: item.id, provider: item.provider, name: item.model.name })}${defaultText}`;
+             });
++            // Kimchi: don't let a bare query match every row solely through its
++            // provider (e.g. "kimi" in "kimchi-dev"). Prefer model ID/name
++            // matches, but retain provider fallback and qualified-query ranking.
++            // Removal: drop when upstream ships equivalent model-first filtering
++            // (upstream issue/PR publication pending, as for this selector patch).
++            const normalizedQuery = query.trim().toLowerCase();
++            const exactProvider = this.activeModels.some((item) => item.provider.toLowerCase() === normalizedQuery);
++            if (!query.includes("/") && !exactProvider) {
++                const modelMatches = fuzzyFilter(this.activeModels, query, (item) => `${item.id} ${item.model.name ?? ""}`);
++                if (modelMatches.length > 0)
++                    filtered = modelMatches;
++            }
+             if (this.isDefaultSearch(query)) {
+                 const defaultItems = this.activeModels.filter((item) => this.isDefaultModel(item.model));
+                 const defaultKeys = new Set(defaultItems.map((item) => `${item.provider}\0${item.id}`));
+@@ -265,23 +296,35 @@ export class ModelSelectorComponent extends Container {
          this.listContainer.clear();
          const startIndex = Math.max(0, Math.min(this.selectedIndex - Math.floor(MAX_VISIBLE / 2), this.filteredModels.length - MAX_VISIBLE));
          const endIndex = Math.min(startIndex + MAX_VISIBLE, this.filteredModels.length);
