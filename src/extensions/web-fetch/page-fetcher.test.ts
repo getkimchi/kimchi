@@ -739,6 +739,35 @@ describe("fetchPage — Playwright path", () => {
 		expect(page.content).not.toHaveBeenCalled()
 	})
 
+	it("ends the networkidle wait as soon as the guard reports overflow", async () => {
+		const { page } = mockPage({})
+		page.waitForLoadState.mockImplementation(() => new Promise<void>(() => {}))
+		// The overflow arrives only after page.goto settled, during the networkidle wait.
+		const overflow = new Promise<void>((resolve) => {
+			setTimeout(() => {
+				downgradeGuardMock.tooLarge = true
+				resolve()
+			}, 50)
+		})
+		downgradeGuardMock.install.mockImplementation(async () => ({
+			mainNavigationDowngrade: () => undefined,
+			mainResponseTooLarge: () => downgradeGuardMock.tooLarge,
+			waitForMainResponseTooLarge: () => overflow,
+			close: downgradeGuardMock.close,
+		}))
+
+		const started = Date.now()
+		const error = await fetchPage("https://example.com/large", { policy: PUBLIC_ONLY, timeoutSeconds: 30 }).catch(
+			(caught: unknown) => caught,
+		)
+
+		expect((error as FetchError).category).toBe("too_large")
+		expect(Date.now() - started).toBeLessThan(5_000)
+		expect(page.waitForLoadState).toHaveBeenCalledWith("networkidle", expect.any(Object))
+		expect(page.content).not.toHaveBeenCalled()
+		expect(page.textContent).not.toHaveBeenCalled()
+	})
+
 	it("checks overflow before a non-HTML response.body call", async () => {
 		const { page, mockResponse } = mockPage({
 			tooLarge: true,
