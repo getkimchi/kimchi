@@ -14,6 +14,9 @@ beforeEach(() => {
 	oldHome = process.env.HOME
 	vi.stubEnv("HOME", join(dir, "home"))
 	vi.stubEnv("KIMCHI_CODING_AGENT_DIR", join(dir, "home", ".config", "kimchi", "harness"))
+	// Pi's SettingsManager also reads the legacy environment override from
+	// tests/setup/isolated-home.ts; keep it on this fixture's directory too.
+	vi.stubEnv("PI_CODING_AGENT_DIR", join(dir, "home", ".config", "kimchi", "harness"))
 	vi.stubEnv("KIMCHI_CODING_AGENT_DIR_DERIVED", "")
 })
 
@@ -40,36 +43,6 @@ describe("enabled native skill inventories", () => {
 		setProjectScopeTrusted(cwd, true)
 
 		const enabled = await loadEnabledNativeSkillPaths(cwd)
-
-		// DEBUG-NATIVES-CI: temporary one-off platform-difference diagnostic.
-		const settingsCreate = vi.spyOn(SettingsManager, "create")
-		try {
-			await loadEnabledNativeSkillPaths(cwd)
-			const call = settingsCreate.mock.calls[0]
-			const manager = settingsCreate.mock.results[0].value as SettingsManager
-			const inventory = await new DefaultPackageManager({
-				cwd: call[0],
-				agentDir: call[1] ?? getAgentDir(),
-				settingsManager: manager,
-			}).resolve(async () => "skip")
-			console.log(
-				"DEBUG-NATIVES-CI " +
-					JSON.stringify({
-						processPlatform: process.platform,
-						home: process.env.HOME,
-						envAgentDir: process.env.KIMCHI_CODING_AGENT_DIR,
-						resolvedAgentDir: getAgentDir(),
-						settingsCreateArgs: [...call.slice(0, 2), call[2]],
-						globalSettings: manager.getGlobalSettings(),
-						projectSettings: manager.getProjectSettings(),
-						isProjectTrusted: manager.isProjectTrusted(),
-						resolvedRex: inventory.skills.filter((entry) => entry.path.includes("rex")),
-					}),
-			)
-		} finally {
-			settingsCreate.mockRestore()
-		}
-
 		expect(enabled).not.toContain(skill)
 		expect(enabled).not.toContain(dirname(skill))
 
