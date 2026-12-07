@@ -1,5 +1,12 @@
 import { CAPABILITIES_KEY, type KimchiDevMeta } from "./capabilities.js"
 
+/**
+ * Kimchi's own-design, no-spec-track vendor fields. The v2 Session Resume Replay RFD
+ * (https://agentclientprotocol.com/rfds/v2/session-resume-replay) defines replay/resume
+ * ordering and chunks, and Metadata Patches
+ * (https://agentclientprotocol.com/rfds/v2/meta-patches) defines metadata updates;
+ * neither standardizes per-message or per-tool-result source timestamps.
+ */
 export type ReplayTimestampField = "sourceTimestamp" | "resultCreatedAt"
 export type ReplayTimestampMeta = Partial<Record<ReplayTimestampField, string>>
 
@@ -11,6 +18,21 @@ export function replayTimestampIso(value: unknown): string | undefined {
 }
 
 /** Add one sourced time while retaining existing vendor metadata such as model attribution. */
+export function composeReplayTimestampMeta<T extends object>(
+	existing: KimchiDevMeta<T>,
+	field: ReplayTimestampField,
+	value: unknown,
+): KimchiDevMeta<T & ReplayTimestampMeta>
+export function composeReplayTimestampMeta(
+	existing: undefined,
+	field: ReplayTimestampField,
+	value: unknown,
+): KimchiDevMeta<ReplayTimestampMeta> | undefined
+export function composeReplayTimestampMeta<T extends object>(
+	existing: KimchiDevMeta<T> | undefined,
+	field: ReplayTimestampField,
+	value: unknown,
+): KimchiDevMeta<Partial<T> & ReplayTimestampMeta> | undefined
 export function composeReplayTimestampMeta<T extends object>(
 	existing: KimchiDevMeta<T> | undefined,
 	field: ReplayTimestampField,

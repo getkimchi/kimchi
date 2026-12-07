@@ -70,14 +70,32 @@ There is no generic per-session or per-update timestamp.
 
 ## Compatibility
 
-`sourceTimestamp` and `resultCreatedAt` are Kimchi vendor extensions, not ACP
-standard fields and not a capability-gated behavior. A client that ignores
-unknown `_meta` sees the same typed updates, statuses, content, `rawInput` and
-`rawOutput`, identifiers, replay order, and turn behavior as before. A willing
-client may opt in simply by reading these fields; no initialize capability is
-required.
+`sourceTimestamp` and `resultCreatedAt` are Kimchi's own design, with no ACP
+spec track. The [v2 Session Resume Replay
+RFD](https://agentclientprotocol.com/rfds/v2/session-resume-replay) defines
+resume cursors, replay ordering, and chunk reconstruction. The [v2 Metadata
+Patches RFD](https://agentclientprotocol.com/rfds/v2/meta-patches) defines
+metadata update semantics. Neither RFD nor the checked ACP schemas defines
+standard per-message or per-tool-result source timestamp fields, so these
+values are not interoperable standardized wire data.
+
+Metadata Patches applies only to top-level `_meta` on the v2 upsert types it
+lists: `tool_call_update`, `terminal_update`, `user_message`, `agent_message`,
+`agent_thought`, `session_info_update`, `compaction_update`, `subagent_update`,
+and `session_message`. It does not apply to arbitrary chunks, notification
+params, content, or other nested objects. Under those upsert semantics, a
+non-null `kimchi.dev` value replaces the previous value for that top-level key
+as a whole; clients do not recursively merge its nested keys. Kimchi therefore
+intentionally composes model attribution and `sourceTimestamp` into one
+`kimchi.dev` object rather than dropping existing nested attribution keys.
+
+These fields are not capability-gated. A client that ignores unknown `_meta`
+sees the same typed updates, statuses, content, `rawInput` and `rawOutput`,
+identifiers, replay order, and turn behavior as before. A willing client may
+read these Kimchi-specific fields without an initialize capability.
 
 These are historical source-event times, not notification emission times and
-not session activity times. They do not replace or alter ACP `SessionInfo`
-`updatedAt` semantics, and their presence does not mean that work occurred at
-replay time.
+not session activity times. There is no generic timestamp for each
+notification or session update. The fields do not replace or alter ACP
+`SessionInfo` `updatedAt` semantics, and their presence does not mean that work
+occurred at replay time.

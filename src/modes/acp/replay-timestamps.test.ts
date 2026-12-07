@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest"
-import { kimchiDevMetaOf } from "./capabilities.js"
-import { composeReplayTimestampMeta, replayTimestampIso } from "./replay-timestamps.js"
+import { describe, expect, expectTypeOf, it } from "vitest"
+import { type KimchiDevMeta, kimchiDevMetaOf } from "./capabilities.js"
+import type { ModelAttribution } from "./model-attribution.js"
+import { composeReplayTimestampMeta, type ReplayTimestampMeta, replayTimestampIso } from "./replay-timestamps.js"
 
 describe("replayTimestampIso", () => {
 	it("serializes finite epoch milliseconds, including the epoch", () => {
@@ -25,6 +26,27 @@ describe("replayTimestampIso", () => {
 })
 
 describe("composeReplayTimestampMeta", () => {
+	it("preserves supplied attribution and makes union-only attribution optional", () => {
+		const attribution = kimchiDevMetaOf<ModelAttribution>({
+			modelId: "anthropic/claude",
+			requestedModelId: "anthropic/claude",
+		})
+		const supplied = composeReplayTimestampMeta(attribution, "sourceTimestamp", 0)
+		expectTypeOf(supplied).toEqualTypeOf<KimchiDevMeta<ModelAttribution & ReplayTimestampMeta>>()
+		expectTypeOf(supplied["kimchi.dev"].modelId).toEqualTypeOf<string>()
+
+		const missing = composeReplayTimestampMeta(undefined, "resultCreatedAt", 0)
+		expectTypeOf(missing).toEqualTypeOf<KimchiDevMeta<ReplayTimestampMeta> | undefined>()
+		expectTypeOf(missing?.["kimchi.dev"].resultCreatedAt).toEqualTypeOf<string | undefined>()
+
+		const maybeAttribution: KimchiDevMeta<ModelAttribution> | undefined = Math.random() > 0.5 ? attribution : undefined
+		const union = composeReplayTimestampMeta(maybeAttribution, "sourceTimestamp", 0)
+		expectTypeOf(union).toEqualTypeOf<KimchiDevMeta<Partial<ModelAttribution> & ReplayTimestampMeta> | undefined>()
+		if (union) {
+			expectTypeOf(union["kimchi.dev"].modelId).toEqualTypeOf<string | undefined>()
+		}
+	})
+
 	it("composes source time and model attribution in one vendor object", () => {
 		const attribution = kimchiDevMetaOf({
 			modelId: "kimchi-dev/glm-5.3",

@@ -17349,6 +17349,8 @@ describe("KimchiAcpAgent background bash handoff", () => {
 		const replayUpdates = updatesFor(heldAcpId)
 		expect(replayUpdates[0]?.status).toBe("in_progress")
 		expect(replayUpdates[0]?._meta).toEqual({ piToolCallId: "tc-1" })
+		expect(replayUpdates[0]?.rawOutput).toBeDefined()
+		expect(replayUpdates[0]?.rawOutput).not.toHaveProperty("resultCreatedAtMs")
 		expect(replayUpdates.some(isTerminal)).toBe(false)
 
 		// The exit watcher still owns finality after the reload.
