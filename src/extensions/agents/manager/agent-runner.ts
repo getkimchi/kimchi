@@ -1299,7 +1299,7 @@ export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps):
 					// The memory index pulls session-UI graph (status-line/editor).
 					// Keep that out of every runner's static imports until the eligible
 					// child loader actually evaluates its extension factories.
-					async (pi) => {
+					async (pi: ExtensionAPI) => {
 						const { createMemoryExtension } = await import("../../memory/index.js")
 						createMemoryExtension({ overrideSessionKey: deps.memoryOverrideSessionManager })(pi)
 					},
