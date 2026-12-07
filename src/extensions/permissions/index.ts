@@ -1,7 +1,7 @@
 import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path"
-import { Type } from "@earendil-works/pi-ai"
 import type { ExtensionAPI, ExtensionContext, InlineExtension, ToolCallEvent } from "@earendil-works/pi-coding-agent"
 import { isKeyRelease, matchesKey } from "@earendil-works/pi-tui"
+import { Type } from "typebox"
 import { RST_FG, resolvedSemanticFg } from "../../ansi.js"
 import { getParsedCliArgs } from "../../cli-args.js"
 import { FermentEventStore } from "../../ferment/event-store.js"
@@ -41,6 +41,7 @@ import {
 	runOutsideWorkerContext,
 } from "../agent-worker-context.js"
 import { WORKER_REPORT_TOOL_NAME } from "../agents/worker-report.js"
+import { resolveToolPath } from "../artifacts/paths.js"
 import { BASH_CONTROL_TOOL_NAME } from "../bash-background/bash-control-tool.js"
 import { readE2eSeam } from "../e2e-seam.js"
 import { createFerment } from "../ferment/create.js"
@@ -55,7 +56,6 @@ import {
 } from "../ferment/elevation-gate.js"
 import { appendRefEntry } from "../ferment/nudge.js"
 import { CLOUD_DECISION_OPTION, EXECUTE_LOCAL_DECISION_OPTION } from "../ferment/plan-review.js"
-import { fermentLegacyNotLoadedMessage, isFermentLegacyLoadedAndEnabled } from "../ferment/resource.js"
 import { defaultFermentRuntime } from "../ferment/runtime.js"
 import { safeSendMessage } from "../ferment/safe-send.js"
 import {
@@ -71,9 +71,9 @@ import { isFermentToolName, isUserFacingFermentToolName } from "../ferment/tool-
 import { setActiveFermentAndApplyProfile } from "../ferment/tool-scope.js"
 import { FERMENT_V2_RESOURCE_ID, FERMENT_V2_TOOL_NAMES } from "../ferment-v2/constants.js"
 import { buildApprovedPlanObjective, getFermentV2PlanExecutor } from "../ferment-v2/plan-executor.js"
-import { isFermentPermitted } from "../ferment-v2/session-policy.js"
 import { createBlockedDialogActivity, withBlocked } from "../herdr-events.js"
 import { isIdeConnected } from "../ide-adapter/index.js"
+import { isPathWithin } from "../lsp/utils.js"
 import { decideAutoMcpCall } from "../mcp/auto-policy.js"
 import { shouldSuppressFermentModeTools } from "../print-mode.js"
 import { createSystemPromptBlocks } from "../prompt-construction/index.js"
@@ -164,6 +164,7 @@ import {
 	terminalPrompter,
 	withWorkingHidden,
 } from "./prompts.js"
+import { routeApproval, routeQuestionnaire } from "./requester-registry.js"
 import { evaluateRules, parseRules, stringifyRule } from "./rules.js"
 import { SessionMemory } from "./session-memory.js"
 import { canPromptThroughSession, resolveSessionPermissionPrompter } from "./session-prompter-registry.js"
@@ -213,12 +214,6 @@ const PLAN_MODE_TOOL_SET = new Set(getToolsForProfile("planning-adhoc").map((too
  */
 const PLAN_MODE_MCP_NOTE =
 	"\n\nPlan mode is active: the `mcp` gateway is restricted to read-only operations (status, search, describe, server instructions, and read-only-qualified tool calls). All non-read-only `mcp__*` server tools are hidden while plan mode is on; read-only `mcp__*` tools remain available. Install/auth actions, explicit reconnects, and write-capable gateway calls are blocked. Hidden tools and mutating operations work again after the user leaves plan mode. If the user's request needs a mutating MCP operation, say it is unavailable in plan mode instead of reporting a connection or login problem."
-
-export const FERMENT_ENABLED_AFTER_START_NOTICE =
-	"Ferment was turned on after kimchi started, so this plan runs without Ferment. Restart kimchi to use Ferment."
-
-export const FERMENT_TOOLS_UNAVAILABLE_NOTICE =
-	"Ferment needs its Ferment and Todo tools, which are turned off in this session. Running the plan without Ferment."
 
 // Tools that auto-approve in headless/auto modes without LLM classification.
 // `agent`/`get_subagent_result`/`steer_subagent` are the agents-extension
@@ -1053,20 +1048,14 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		// the approved plan is now executing — pre-approval planning todos must
 		// not be reported as plan progress.
 		pi.events.emit(PERMISSION_EVENTS.PLAN_APPROVED, { planPath })
-		// The setting is read live, so a V2 enable after startup finds no
-		// executor. V2 loads only at startup, so fall through to the plain path
-		// instead of dropping the approved plan. An ACP client that did not opt
-		// into Ferment also takes the plain path, without the restart notice.
-		const fermentEnabled = isFermentPermitted() && isResourceEnabled(FERMENT_V2_RESOURCE_ID)
-		const executor = fermentEnabled ? getFermentV2PlanExecutor(pi) : undefined
-		if (fermentEnabled && !executor) {
-			// Without this the user expects a Ferment run and gets a plain one
-			// with no reason given.
-			notifyUser(ctx, FERMENT_ENABLED_AFTER_START_NOTICE, "info")
-		}
-		if (executor) {
+		if (isResourceEnabled(FERMENT_V2_RESOURCE_ID)) {
+			const executor = getFermentV2PlanExecutor(pi)
+			if (!executor) {
+				ctx.ui.notify("Could not start the approved plan automatically.", "error")
+				return
+			}
 			try {
-				const result = await executor(
+				await executor(
 					{
 						objective: buildApprovedPlanObjective(planPath, planText),
 						title: approvedPlanTitle(planText, planPath, planSlug),
@@ -1075,12 +1064,10 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					},
 					ctx,
 				)
-				if (result !== "tools-unavailable") return
-				notifyUser(ctx, FERMENT_TOOLS_UNAVAILABLE_NOTICE, "info")
 			} catch {
-				notifyUser(ctx, "Could not start the approved plan automatically.", "error")
-				return
+				ctx.ui.notify("Could not start the approved plan automatically.", "error")
 			}
+			return
 		}
 		// Send the approved plan as the execution trigger. No compaction needed —
 		// the plan text is already in context from the planning conversation.
@@ -1628,7 +1615,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				})
 
 				const DECLINE = "Rework the plan"
-				const START_AS_FERMENT = "Start as ferment (legacy)"
+				const START_AS_FERMENT = "Start as ferment"
 
 				const options: string[] = []
 				// Org policy: a plan-only policy leaves no mode an approved plan can
@@ -1646,9 +1633,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				}
 				options.push(DECLINE)
 				// Org policy: without an executable mode, ferment cannot run — hide it.
-				// Legacy must also be loaded, not only on: a mid-session enable
-				// leaves no V1 tools or scheduler to run the ferment.
-				if (isFermentRunnable() && isFermentLegacyLoadedAndEnabled()) options.push(START_AS_FERMENT)
+				if (isFermentRunnable()) options.push(START_AS_FERMENT)
 
 				void withBlocked(pi.events, "Plan complete", () =>
 					withWorkingHidden(ctx, () =>
@@ -1817,21 +1802,6 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				}
 				await executeLocally()
 			} else if (payload.decision === "start_ferment") {
-				// Legacy-off gate: V1 "Start as ferment" is inert unless the legacy
-				// Ferment was loaded at startup and is still on. The review is already
-				// consumed, so no menu is left: tell the user to ask the agent to submit
-				// the plan again and choose Execute, and release the slug so the next submission starts a fresh review.
-				// Plan mode stays on, like "rework", so the user can resubmit.
-				if (!isFermentLegacyLoadedAndEnabled()) {
-					activePlanSlug = undefined
-					notifyUser(
-						ctx,
-						`${fermentLegacyNotLoadedMessage("Start as ferment")}\nFor now, ask the agent to submit the plan again and choose Execute.`,
-						"warning",
-					)
-					notifyPlanReviewClosed(ctx.sessionManager.getSessionId())
-					return
-				}
 				// Converted into a ferment — same release as the execute path.
 				activePlanSlug = undefined
 				// ── Tool-swap contract ────────────────────────────────────────────────
@@ -1902,7 +1872,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						if (pi.events) emitFermentCreated(pi.events, draft)
 						appendRefEntry(pi, draft.id)
 						ctx.ui?.notify?.(
-							`Saved draft ferment "${draft.name}". The plan didn't include a "## Chunks" section, so it wasn't auto-scoped. Use /ferment-legacy list to resume and scope it interactively.`,
+							`Saved draft ferment "${draft.name}". The plan didn't include a "## Chunks" section, so it wasn't auto-scoped. Use /ferment list to resume and scope it interactively.`,
 						)
 						// A blocked release already warned and closed the review — done.
 						if (getRuntimePermissionMode().mode === "plan" && !releaseFromPlanForApproval(ctx)) return
@@ -2048,15 +2018,6 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				notifyPlanReviewClosed(ctx.sessionManager.getSessionId())
 			}
 		})
-
-	/**
-	 * Every path a write/edit call names. The tools write to `path`;
-	 * `file_path` is an alias a call can carry next to it. A path check must
-	 * hold for all of them, so that a call carrying both is never judged on
-	 * the one that is not written.
-	 */
-	const writeEditTargetPaths = (input: Record<string, unknown>): string[] =>
-		[input.path, input.file_path].filter((value): value is string => typeof value === "string")
 
 	pi.on("tool_call", async (event, ctx) => {
 		try {
@@ -2290,12 +2251,15 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				// auto-promote the session to plan mode so the rest of the conversation
 				// runs under the right tool set instead of silently approving here.
 				if (!isWorker && toolName === "questionnaire" && mode === "default") {
-					changeMode(
-						ctx,
-						"default",
-						{ mode: "plan", initiatedBy: "user", source: "runtime" },
-						"questionnaire_promotion",
-					)
+					// A questionnaire held for another session, or asked on its behalf, is no sign this session wants to
+					// plan, so the session keeps its mode.
+					if (!routeQuestionnaire(ctx, event.toolCallId)?.forAnotherSession)
+						changeMode(
+							ctx,
+							"default",
+							{ mode: "plan", initiatedBy: "user", source: "runtime" },
+							"questionnaire_promotion",
+						)
 					emitToolDecision(pi, event, mode, "accept", "questionnaire_promotion")
 					return undefined
 				}
@@ -2623,6 +2587,8 @@ interface ConfirmOptions {
 	/** Prebuilt choices for the prompt (escalated prompts carry
 	 *  "for this subagent" remember labels). */
 	choices?: PermissionChoice[]
+	/** Part of a call another session was already asked about: this prompt asks here. */
+	askedElsewhere?: boolean
 }
 
 /**
@@ -2669,6 +2635,73 @@ function createConfirmAbort(
 	}
 }
 
+/**
+ * Every path a write/edit call names. The tools write to `path`;
+ * `file_path` is an alias a call can carry next to it. A path check must
+ * hold for all of them, so that a call carrying both is never judged on
+ * the one that is not written.
+ */
+const writeEditTargetPaths = (input: Record<string, unknown>): string[] =>
+	[input.path, input.file_path].filter((value): value is string => typeof value === "string")
+
+/**
+ * Whether another session's agent may decide this call, or only that session's user. The signals are the ones the
+ * gate already has: the classifier's risk score, and whether a write or edit stays in this session's folder. Each
+ * path is resolved as the write and edit tools resolve it (resolveToolPath mirrors pi's resolveToCwd: `~`, `@`,
+ * file URLs, relative paths) and compared as the lsp tools compare their workspace (isPathWithin). A shell command
+ * or any other tool can push, publish, delete or spend, so only a low classifier score lets its agent decide it.
+ */
+function needsPerson(toolName: string, input: Record<string, unknown>, cwd: string, riskScore?: RiskScore): boolean {
+	if (riskScore === "medium" || riskScore === "high") return true
+	const lower = toolName.toLowerCase()
+	if (lower === "write" || lower === "edit")
+		return writeEditTargetPaths(input).some((target) => !isPathWithin(resolveToolPath(target, cwd), cwd))
+	return riskScore !== "low"
+}
+
+/**
+ * Lets another session decide a prompt this session would show (session messages asks the session whose request
+ * this one works on). "ask-here" means no decision came, so the prompt shows here and nothing is allowed by
+ * silence; an aborted turn cancels the call without a bell or a prompt.
+ */
+async function decideElsewhere(
+	event: ToolCallEvent,
+	opts: ConfirmOptions,
+	input: Record<string, unknown>,
+	signal: AbortSignal,
+): Promise<{ block: true; reason: string } | "aborted" | undefined | "ask-here"> {
+	if (opts.askedElsewhere) return "ask-here"
+	const call = {
+		toolName: event.toolName,
+		input,
+		subtitle: opts.subtitle,
+		riskScore: opts.riskScore,
+		needsPerson: needsPerson(event.toolName, input, opts.ctx.cwd, opts.riskScore),
+	}
+	const routing = routeApproval(opts.ctx, call, signal)
+	const decision =
+		routing && (await withPermissionBlocked(opts.pi.events, `Permission: ${event.toolName}`, () => routing))
+	if (!decision) return "ask-here"
+	const outcome: ApprovalOutcome = { kind: decision.kind === "allow" ? "allow-once" : decision.kind }
+	opts.pi.events.emit(PERMISSION_EVENTS.AFTER_DECISION, {
+		toolCallId: event.toolCallId,
+		toolName: event.toolName,
+		decision: approvalOutcomeToDecision(outcome),
+	})
+	if (decision.kind === "aborted") {
+		emitOutcomeDecision(opts.pi, event, opts.permissionMode, "aborted")
+		return "aborted"
+	}
+	emitToolDecision(
+		opts.pi,
+		event,
+		opts.permissionMode,
+		decision.kind === "allow" ? "accept" : "reject",
+		"another_session",
+	)
+	return decision.kind === "allow" ? undefined : { block: true, reason: decision.reason }
+}
+
 async function handleConfirm(
 	event: ToolCallEvent,
 	opts: ConfirmOptions,
@@ -2686,6 +2719,8 @@ async function handleConfirm(
 		// on the worker's bus would reach nobody and double the bell when the
 		// worker does have a prompt surface of its own.
 		if (!opts.prompter) {
+			const routed = await decideElsewhere(event, opts, opts.input ?? event.input, abort.signal)
+			if (routed !== "ask-here") return routed
 			opts.pi.events.emit("notification", {
 				notification_type: "permission_prompt",
 				tool_name: event.toolName,
@@ -2756,6 +2791,8 @@ export async function handleCompoundConfirm(
 			emitToolDecision(opts.pi, event, opts.permissionMode, "reject", "no_ui")
 			return { block: true, reason: "No UI to confirm permission" }
 		}
+		const routed = await decideElsewhere(event, opts, event.input, abort.signal)
+		if (routed !== "ask-here") return routed
 
 		opts.pi.events.emit("notification", {
 			notification_type: "permission_prompt",
@@ -2874,7 +2911,8 @@ export async function handleCompoundConfirm(
 						continue
 					}
 
-					const result = await handleConfirm(subEvent, opts)
+					// The whole command already had its chance elsewhere: its parts ask here.
+					const result = await handleConfirm(subEvent, { ...opts, askedElsewhere: true })
 					if (result === "aborted") return "aborted"
 					if (result !== undefined) {
 						// Blocked

@@ -12,7 +12,6 @@ import { startBashParserInit } from "./bash-parser-startup.js"
 import {
 	applyDebugPromptsOptOut,
 	dropRetiredMultiModelArg,
-	fermentLegacyFlagError,
 	getCliModeArg,
 	getParsedCliArgs,
 	hasFermentOneshotArg,
@@ -57,6 +56,7 @@ import {
 	DEFAULT_SKILL_PATHS,
 	ensureBuiltinCodemodeDisabled,
 	ensureBuiltinMcpDisabled,
+	ensureCacheWarmingDefault,
 	ensureHideThinkingBlockDefault,
 	ensureQuietStartupDefault,
 	firstRunSettingsDefaults,
@@ -112,7 +112,7 @@ import documentIntakeExtension from "./extensions/documents/intake.js"
 import { setExperimentalFeaturesEnabled } from "./extensions/experimental.js"
 import explorationGuardExtension from "./extensions/exploration-guard.js"
 import feedbackExtension from "./extensions/feedback/index.js"
-import { selectFermentLegacyExtension } from "./extensions/ferment/legacy-select.js"
+import fermentExtension from "./extensions/ferment/index.js"
 import { FERMENT_V2_RESOURCE_ID } from "./extensions/ferment-v2/constants.js"
 import fermentV2Extension from "./extensions/ferment-v2/index.js"
 import helpExtension from "./extensions/help.js"
@@ -173,7 +173,7 @@ import refusedTurnsExtension, { applyRefusalNoticeRenderingPatch } from "./exten
 import remoteRunExtension from "./extensions/remote-run/index.js"
 import requestTimingExtension from "./extensions/request-timing.js"
 import { responseRecoveryExtension } from "./extensions/response-recovery.js"
-import reviewCommandExtension from "./extensions/review-command/index.js"
+import reviewCommandExtension from "./extensions/review-command/extension.js"
 import reviewSubmitExtension from "./extensions/review-submit/index.js"
 import { createRunOutcomeTracker } from "./extensions/run-outcome.js"
 import sessionMemoryStatsExtension from "./extensions/session-memory-stats.js"
@@ -197,6 +197,8 @@ import surveysExtension from "./extensions/surveys/index.js"
 import tagsExtension from "./extensions/tags.js"
 import { buildConfigSnapshot } from "./extensions/telemetry/config-snapshot.js"
 import telemetryExtension from "./extensions/telemetry/index.js"
+import { perfExtension } from "./extensions/telemetry/perf/extension.js"
+import { startPerfLane } from "./extensions/telemetry/perf/lane.js"
 import { drain as drainPreSessionTelemetry, sendPreSessionEvent } from "./extensions/telemetry/pre-session.js"
 import teleportExtension from "./extensions/teleport/index.js"
 import terminalColorsExtension from "./extensions/terminal-colors.js"
@@ -541,17 +543,6 @@ async function cliMain(): Promise<void> {
 			// steering text) can gate on it — the CLI arg is stripped from the
 			// args that reach main(), so pi.getFlag can't discover it.
 			setExperimentalFeaturesEnabled(experimentalFeatures)
-			// Gate V1-only entry points (--ferment-oneshot, --init-git) when the
-			// legacy Ferment resource is off. Org policy is already loaded above
-			// (initOrgPolicy), so a FORCE_ON lock lifts the gate. Use exitCode and
-			// return, not process.exit(), like the doc-cli route. A hard exit can
-			// cut off output before stdio has flushed, and this path prints an error.
-			const legacyFlagError = fermentLegacyFlagError(originalArgs)
-			if (legacyFlagError !== undefined) {
-				console.error(legacyFlagError)
-				process.exitCode = 2
-				return
-			}
 			installAutoModelAdapters()
 			// Publish the print-mode gate the
 			// same way so interactive-only (questionnaire) and ferment-mode-only
@@ -792,6 +783,7 @@ async function cliMain(): Promise<void> {
 				if (ensureQuietStartupDefault(existing)) changed = true
 				if (ensureBuiltinMcpDisabled(existing)) changed = true
 				if (ensureBuiltinCodemodeDisabled(existing)) changed = true
+				if (ensureCacheWarmingDefault(existing)) changed = true
 				const upgraded = upgradeLegacyRetrySettings(existing.retry)
 				if (upgraded) {
 					existing.retry = upgraded
@@ -1097,9 +1089,9 @@ async function cliMain(): Promise<void> {
 					{ id: "extensions.ide-adapter", factory: ideAdapterExtension },
 				] satisfies ManagedExtensionFactory[]),
 				// Ferment must see raw input before prompt enrichment rewrites print-mode text.
-				// Same gate as the flags. Later entry points (plan option, tips) also
-				// check that this factory ran, through isFermentLegacyLoadedAndEnabled().
-				selectFermentLegacyExtension(),
+				...enabledExtensionFactories([
+					{ id: "extensions.ferment", factory: fermentExtension },
+				] satisfies ManagedExtensionFactory[]),
 				...enabledExtensionFactories([
 					{ id: "extensions.questionnaire", factory: questionnaireExtension },
 				] satisfies ManagedExtensionFactory[]),
@@ -1229,8 +1221,12 @@ async function cliMain(): Promise<void> {
 				rateLimitNoticeExtension,
 				// Keep last: the byte budget is measured after every other request transform.
 				imagePayloadBudgetExtension,
+				// Registers no request transform. Keep last: upstream stops at the first handler that
+				// cancels a session switch or fork, so a cancelled switch never sets the perf pending mark.
+				perfExtension,
 			]
 
+			startPerfLane(telemetryConfig)
 			const sessionFactories = (resources?: SessionResourceFlags) =>
 				sessionLaunch.withBashParserGate(extensionFactories(resources))
 			if (IS_ACP_MODE) {

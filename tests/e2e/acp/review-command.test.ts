@@ -485,4 +485,61 @@ describe("ACP review command", () => {
 		},
 		STARTUP_TIMEOUT_MS + 60_000,
 	)
+
+	it(
+		"materializes working-tree context and publishes deferred safety findings through notifications and artifacts",
+		async () => {
+			fixture = await startAcpFixture({
+				artifactName: "acp-review-command-outside-stated-scope",
+				responses: reviewResponseScripts({ finding: true, outsideScope: true }),
+				seedHome: (_homeDir, workDir) => {
+					seedReviewRepository(workDir)
+					writeFileSync(join(workDir, REVIEW_VALUE_FILE), "export const value = 1\nexport const changed = false\n")
+					writeFileSync(join(workDir, "intent.md"), "# Intent\n\nThe new export guard is deferred to the follow-up.\n")
+				},
+				extraArgs: ENABLED_REVIEW_ARGS,
+			})
+			const sessionId = await newSession(fixture, fixture.workDir)
+			const response = await prompt(
+				fixture,
+				sessionId,
+				"/review working-tree --context intent.md --lens spec --concurrency 1",
+			)
+			expect(response.stopReason).not.toBe("ERROR")
+			expect(response.stopReason).not.toBe("TIMEOUT")
+			await waitFor(
+				() => JSON.stringify(fixture?.client.extNotifications ?? []),
+				(messages) =>
+					messages.includes("Review complete: 1 final finding.") &&
+					messages.includes("P1 value.ts:2 New export changes behavior without a guard [deferred]") &&
+					messages.includes("Verdict: Only deferred issues found (1 deferred)"),
+			)
+			expect(JSON.stringify(fixture.client.extNotifications)).toContain("P1 value.ts:2")
+			expect(JSON.stringify(fixture.client.extNotifications)).not.toContain("Outside stated scope:")
+			expect(readFileSync(join(fixture.workDir, ".kimchi", "review-context", "intent.md"), "utf8")).toContain(
+				"## intent.md",
+			)
+			const [run] = readdirSync(join(fixture.workDir, ".kimchi", "review-output", "runs"))
+			const finalFinding = JSON.parse(
+				readFileSync(
+					join(fixture.workDir, ".kimchi", "review-output", "runs", run, "findings", "final.jsonl"),
+					"utf8",
+				).trim(),
+			)
+			expect(
+				finalFinding.explanation.startsWith("Deferred by the PR: The new export guard is deferred to the follow-up."),
+			).toBe(true)
+			expect(finalFinding).toMatchObject({ origin: "introduced", deferred: true })
+			expect(finalFinding).not.toHaveProperty("triage")
+			const summary = JSON.parse(
+				readFileSync(join(fixture.workDir, ".kimchi", "review-output", "runs", run, "summary", "final.json"), "utf8"),
+			)
+			expect(summary.schema_version).toBe("review-summary/v1")
+			expect(summary.coverage.final_finding_count).toBe(1)
+			expect(summary.body).not.toContain("Outside stated scope:")
+			expect(summary.body).toContain("Verdict: Only deferred issues found (1 deferred)")
+			expect(summary).not.toHaveProperty("stated_scope")
+		},
+		STARTUP_TIMEOUT_MS + 60_000,
+	)
 })

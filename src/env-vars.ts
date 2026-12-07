@@ -42,6 +42,10 @@ export const ENV_VARS: EnvVarDef[] = [
 			"Override telemetry (1/true to enable, 0/false to disable). On by default; an organization policy can enforce the effective state",
 	},
 	{
+		name: "KIMCHI_PERF_TELEMETRY",
+		description: "Set to 0/false to disable runtime performance telemetry only",
+	},
+	{
 		name: "KIMCHI_TAGS",
 		description: "Comma-separated `key:value` tags applied to every LLM request",
 	},
@@ -199,6 +203,9 @@ export const IGNORED_ENV_VARS: string[] = [
 	// memory pipeline tuning (src/extensions/memory)
 	"KIMCHI_MEMORY_DRAIN_CONCURRENCY",
 	"KIMCHI_MEMORY_DRAIN_COMMIT_CONCURRENCY",
+	"KIMCHI_MEMORY_MAX_INFLIGHT",
+	"KIMCHI_MEMORY_DRAIN_START_JITTER_MS",
+	"KIMCHI_MEMORY_RETRY_ROUND_DELAY_MS",
 	"KIMCHI_MEMORY_DRAIN_JOB_BATCH",
 	"KIMCHI_MEMORY_DRAIN_ONE_WAVE",
 	"KIMCHI_MEMORY_CAPTURE_INCREMENT",
@@ -308,6 +315,7 @@ export const TEST_SUITE_ENV_VARS: string[] = [
 	// fixture name used by the e2e-seam helper's own unit test
 	"KIMCHI_E2E_TEST_SEAM",
 	// consumed by dependencies, referenced only from our tests
+	"PI_CODEMODE_MAX_WORKERS",
 	"PI_MCP_ADAPTER_TEST_AUTH_STORE",
 	"PI_OFFLINE",
 	// oauth-rotation e2e unit-suite debug toggles (tests keep the events log /

@@ -765,6 +765,85 @@ describe("repository and branch selection", () => {
 		expect(result).toMatchObject({ branch: "feature", pullRequest: { provider, number: 7, state: "open" } })
 		expect(existsSync(agentDir)).toBe(false)
 	})
+	it.each(providers)("discovers exactly one open %s branch review and propagates its description", async (provider) => {
+		useProvider(provider)
+		const open = provider === "github" ? pull(7, { body: "Author intent" }) : mr(7, { description: "Author intent" })
+		const closed = provider === "github" ? pull(8, { state: "closed", body: "Old intent" }) : mr(8, { state: "closed" })
+		const merged =
+			provider === "github"
+				? pull(9, { state: "closed", merged_at: "2026-01-01T00:00:00Z" })
+				: mr(9, { state: "merged" })
+		replies(() => [merged, closed, open])
+		await expect(
+			lookupBranchPullRequest(repository, new AbortController().signal, {
+				branch: "feature",
+				requireSingleOpen: true,
+			}),
+		).resolves.toMatchObject({
+			branch: "feature",
+			pullRequest: { provider, number: 7, state: "open" },
+			description: "Author intent",
+		})
+	})
+
+	it("keeps the reflog status fallback for explicit branch options without single-open intent", async () => {
+		useProvider("github")
+		replies(() => [pull(7, { state: "closed", closed_at: "2026-10-02T12:00:00Z" })])
+		reflog(Date.parse("2026-10-01T12:00:00Z") / 1000)
+
+		await expect(
+			lookupBranchPullRequest(repository, new AbortController().signal, { branch: "feature" }),
+		).resolves.toMatchObject({ branch: "feature", pullRequest: { number: 7, state: "closed" } })
+		expect(cli.git.mock.calls.some(([args]) => args.includes("reflog"))).toBe(true)
+	})
+
+	it("checks the checked-out-branch race for explicit branch options without single-open intent", async () => {
+		useProvider("github")
+		replies(() => {
+			remote(undefined, "other")
+			return [pull()]
+		})
+
+		await expect(
+			lookupBranchPullRequest(repository, new AbortController().signal, { branch: "feature" }),
+		).resolves.toBeUndefined()
+	})
+
+	it.each(providers)("returns no unique-open match when no %s branch review is open", async (provider) => {
+		useProvider(provider)
+		replies(() => (provider === "github" ? [pull(7, { state: "closed" })] : [mr(7, { state: "closed" })]))
+		await expect(
+			lookupBranchPullRequest(repository, new AbortController().signal, {
+				branch: "feature",
+				requireSingleOpen: true,
+			}),
+		).resolves.toEqual({ branch: "feature", pullRequest: undefined })
+		expect(cli.git.mock.calls.filter(([args]) => args.includes("reflog"))).toEqual([])
+	})
+
+	it.each(providers)("rejects ambiguous open %s branch reviews without a reflog fallback", async (provider) => {
+		useProvider(provider)
+		replies(() => (provider === "github" ? [pull(7), pull(8)] : [mr(7), mr(8)]))
+		await expect(
+			lookupBranchPullRequest(repository, new AbortController().signal, {
+				branch: "feature",
+				requireSingleOpen: true,
+			}),
+		).resolves.toEqual({ branch: "feature", pullRequest: undefined })
+		expect(cli.git.mock.calls.filter(([args]) => args.includes("reflog"))).toEqual([])
+	})
+
+	it.each(providers)("normalizes a null %s branch description to empty context", async (provider) => {
+		useProvider(provider)
+		replies(() => (provider === "github" ? [pull(7, { body: null })] : [mr(7, { description: null })]))
+		await expect(
+			lookupBranchPullRequest(repository, new AbortController().signal, {
+				branch: "feature",
+				requireSingleOpen: true,
+			}),
+		).resolves.toMatchObject({ branch: "feature", description: "" })
+	})
+
 	describe.each(providers)("closed and merged %s branch PRs", (provider) => {
 		const other = "b".repeat(40)
 		// The local branch was created at this time; its PRs closed a day before or after.

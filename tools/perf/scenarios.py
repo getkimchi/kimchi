@@ -107,7 +107,7 @@ def child_env(home, base_url, tmpdir, binary=None):
         "LANG": "en_US.UTF-8",
         "TERM": "xterm-256color", "COLORTERM": "truecolor", "TMPDIR": tmpdir,
         "KIMCHI_PERMISSIONS": "yolo", "KIMCHI_NO_UPDATE_CHECK": "1", "KIMCHI_REMOTE_RUN": "0",
-        "KIMCHI_REMOTE_ENDPOINT": base_url, "KIMCHI_PARENT_SESSION_ID": "",
+        "KIMCHI_REMOTE_ENDPOINT": base_url, "KIMCHI_PARENT_SESSION_ID": "", "KIMCHI_PERF_TELEMETRY": "0",
     }
     if binary:
         # release trees carry share/kimchi next to bin/; older builds need it via PI_PACKAGE_DIR
@@ -1041,6 +1041,8 @@ def selfcheck(binary, session_mb=2, idle_s=20):
     failures = []
     home = None
     try:
+        if child_env("/h", "http://x", "/t").get("KIMCHI_PERF_TELEMETRY") != "0":
+            failures.append("child_env must set KIMCHI_PERF_TELEMETRY=0 so the gate never measures the perf lane")
         if os.environ.get("KIMCHI_PERF_REQUIRE_EXACT") == "1":
             probe = GateCgroup.create(f"perf-gate-selfcheck-{os.getpid()}")
             if probe is None:

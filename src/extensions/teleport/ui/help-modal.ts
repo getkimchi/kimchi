@@ -74,7 +74,7 @@ class TeleportHelpComponent extends Container {
 		this.addChild(new Text(this.theme.fg("dim", "Press Enter or Esc to continue"), 0, 0))
 	}
 
-	private withFrame(lines: string[], width: number): string[] {
+	private withFrame(lines: readonly string[], width: number): string[] {
 		const rule = this.theme.fg("borderMuted", "─".repeat(Math.max(0, width)))
 		const rail = this.theme.fg("muted", TeleportHelpComponent.rail)
 		return [rule, ...lines.map((line) => `${rail}${line}`), rule]

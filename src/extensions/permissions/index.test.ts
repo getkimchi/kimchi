@@ -31,14 +31,12 @@ import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { createMiniEventBus } from "../__mocks__/mini-event-bus.js"
 import { createModel, createModelRegistry } from "../__mocks__/model-registry.js"
-import { seedFullOrgPolicy, seedOrgPolicy } from "../__mocks__/org-policy.js"
+import { seedOrgPolicy } from "../__mocks__/org-policy.js"
 import { enterAgentPersonaEnv, isAgentWorker, runAsAgentWorker } from "../agent-worker-context.js"
 import { PARENT_SESSION_ID_ENV_KEY } from "../agents/manager/constants.js"
 import { BUILTIN_TOOL_NAMES } from "../agents/personas/agent-types.js"
 import { DEFAULT_AGENTS } from "../agents/personas/default-agents.js"
 import { CLOUD_DECISION_OPTION, EXECUTE_LOCAL_DECISION_OPTION } from "../ferment/plan-review.js"
-import { markFermentLegacyLoaded, resetFermentLegacyLoadedForTests } from "../ferment/resource.js"
-import { FERMENT_LEGACY_RESOURCE_ID } from "../ferment/resource-id.js"
 import { loadRuntimeState } from "../ferment/runtime-state-store.js"
 import { FERMENT_TOOLS } from "../ferment/tool-names.js"
 import { FERMENT_V2_RESOURCE_ID, FERMENT_V2_TOOL_NAMES } from "../ferment-v2/constants.js"
@@ -77,8 +75,6 @@ import permissionsExtension, {
 	checkCompoundCommand,
 	createPermissionsExtension,
 	createWorkerPermissionsExtension,
-	FERMENT_ENABLED_AFTER_START_NOTICE,
-	FERMENT_TOOLS_UNAVAILABLE_NOTICE,
 	getPermissionsExtensionOptions,
 	handleCompoundConfirm,
 	notifyFermentActive,
@@ -92,6 +88,7 @@ import { getParentSurface, registerParentSurface, unregisterParentSurface } from
 import { PERMISSION_EVENTS } from "./permissions-events.js"
 import { getPermissionPolicySource } from "./policy-source-registry.js"
 import type { PermissionRequest, ToolPermissionPrompter } from "./prompter.js"
+import { type RequesterHooks, registerRequesterHooks } from "./requester-registry.js"
 import { isReadOnlyTool } from "./taxonomy.js"
 
 vi.mock("../remote-run/runner.js", async (importOriginal) => {
@@ -158,13 +155,6 @@ vi.mock("../../resources/store.js", async (importOriginal) => {
 
 const isResourceEnabledMock = vi.mocked(isResourceEnabled)
 
-// Outside ACP Ferment is always permitted. Tests flip this to model an ACP
-// client that did not opt into Ferment.
-const fermentPermission = vi.hoisted(() => ({ permitted: true }))
-vi.mock("../ferment-v2/session-policy.js", () => ({
-	isFermentPermitted: () => fermentPermission.permitted,
-}))
-
 // Bundled skills root the permissions extension resolves at session start; the
 // write/edit deny over the doc-cli load path anchors on this dir. Tests set it
 // to a temp tree per case.
@@ -197,20 +187,12 @@ afterEach(async () => {
 })
 
 beforeEach(cleanPermissionEnv)
-beforeEach(() => {
-	fermentPermission.permitted = true
-})
 beforeEach(() => resetClassifierBreakerForTests())
 beforeEach(() => {
 	populateCliArgs([])
-	// Legacy Ferment on by default so V1 plan-review paths (menu + start_ferment)
-	// stay exercised; legacy-off tests override this mock in-body.
-	isResourceEnabledMock.mockImplementation((id) => id === COST_PER_PR_RESOURCE_ID || id === FERMENT_LEGACY_RESOURCE_ID)
-	// As if startup loaded the V1 factory; tests for a mid-session enable reset it.
-	markFermentLegacyLoaded()
+	isResourceEnabledMock.mockImplementation((id) => id === COST_PER_PR_RESOURCE_ID)
 })
 afterEach(() => populateCliArgs([]))
-afterEach(resetFermentLegacyLoadedForTests)
 afterEach(cleanPermissionEnv)
 afterEach(resetProjectScopeTrustForTests)
 
@@ -402,13 +384,6 @@ async function submitPlan(
 	await new Promise<void>((resolve) => setTimeout(resolve, 0))
 	return result
 }
-
-const START_FERMENT_LEGACY_OFF_NOTICE = `Start as ferment needs the legacy Ferment, which is off. Turn it on with: kimchi resources enable ${FERMENT_LEGACY_RESOURCE_ID}
-Then restart kimchi to load it.
-For now, ask the agent to submit the plan again and choose Execute.`
-
-const START_FERMENT_LEGACY_NOT_LOADED_NOTICE = `Start as ferment needs the legacy Ferment. It is on now, but it loads only when kimchi starts. Restart kimchi to use it.
-For now, ask the agent to submit the plan again and choose Execute.`
 
 describe("auto MCP read-only approval", () => {
 	const toolCall = (toolName: string, input: Record<string, unknown>, toolCallId = "tc-mcp") => ({
@@ -1952,8 +1927,8 @@ describe("classifier outage escalation to the parent session", () => {
 	it("settles a chosen 'No' at once when another dialog takes the feedback box's place", async () => {
 		const { parent, parentCtx, worker, workerCtx } = await setupEscalation()
 		parentCtx.mode = "tui"
-		// "No" on the selector. The text box that follows is replaced by the
-		// question below and would never settle by itself.
+		// "No" on the selector. The text box that follows is covered by the
+		// question below.
 		parentCtx.ui.select = vi.fn(async (_title: string, choices: string[]) => choices.at(-1))
 		let boxAborted = false
 		parentCtx.ui.input = vi.fn(
@@ -1986,8 +1961,8 @@ describe("classifier outage escalation to the parent session", () => {
 		expect(await subagentCall).toMatchObject({ block: true, reason: "Declined by user" })
 		closeQuestion()
 		await question
-		// Nothing was sent to the text box: the question was on screen in its place.
-		expect(boxAborted).toBe(false)
+		// The covered text box was closed, so it cannot return after the question.
+		expect(boxAborted).toBe(true)
 	})
 
 	it("re-evaluates while a draft blocks the selector after a mode change to yolo", async () => {
@@ -3256,193 +3231,11 @@ describe("plan mode assumption detection", () => {
 
 		expect(ctx.ui.select).toHaveBeenCalledWith(
 			"Plan complete. How would you like to proceed?",
-			[
-				"Execute the plan locally",
-				"Execute the plan in a remote workspace",
-				"Rework the plan",
-				"Start as ferment (legacy)",
-			],
+			["Execute the plan locally", "Execute the plan in a remote workspace", "Rework the plan", "Start as ferment"],
 			expect.anything(),
 		)
 		expect(harness.pi.sendMessage).not.toHaveBeenCalled()
 		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "plan", source: "flag", initiatedBy: "user" })
-	})
-
-	it("review menu hides Start as ferment when the legacy Ferment is off", async () => {
-		isResourceEnabledMock.mockImplementation((id) => id === COST_PER_PR_RESOURCE_ID)
-		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-		await harness.fire("session_start", {}, createMockContext([]))
-
-		const planText =
-			"# Plan\n\n## Goal\nAdd caching layer.\n\n## Chunks\n- Chunk 1\nImplement cache.\n\n## Verification\nRun tests."
-		const ctx = createMockContext(["Rework the plan"])
-		await submitPlan(harness, planText, ctx)
-
-		const options = vi.mocked(ctx.ui.select).mock.calls[0]?.[1] as string[]
-		expect(options).not.toContain("Start as ferment")
-		expect(options).not.toContain("Start as ferment (legacy)")
-	})
-
-	// Regression: legacy turned on in /resources after a start with it off.
-	// The setting says on, but V1 tools and scheduler were never registered.
-	it("review menu hides Start as ferment when legacy is on but V1 was not loaded at startup", async () => {
-		resetFermentLegacyLoadedForTests()
-		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-		await harness.fire("session_start", {}, createMockContext([]))
-
-		const planText =
-			"# Plan\n\n## Goal\nAdd caching layer.\n\n## Chunks\n- Chunk 1\nImplement cache.\n\n## Verification\nRun tests."
-		const ctx = createMockContext(["Rework the plan"])
-		await submitPlan(harness, planText, ctx)
-
-		expect(ctx.ui.select).toHaveBeenCalledWith(
-			"Plan complete. How would you like to proceed?",
-			["Execute the plan locally", "Execute the plan in a remote workspace", "Rework the plan"],
-			expect.anything(),
-		)
-	})
-
-	it("review menu hides Start as ferment when V1 was loaded but legacy was turned off later", async () => {
-		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-		await harness.fire("session_start", {}, createMockContext([]))
-		isResourceEnabledMock.mockImplementation((id) => id === COST_PER_PR_RESOURCE_ID)
-
-		const planText =
-			"# Plan\n\n## Goal\nAdd caching layer.\n\n## Chunks\n- Chunk 1\nImplement cache.\n\n## Verification\nRun tests."
-		const ctx = createMockContext(["Rework the plan"])
-		await submitPlan(harness, planText, ctx)
-
-		const options = vi.mocked(ctx.ui.select).mock.calls[0]?.[1] as string[]
-		expect(options).not.toContain("Start as ferment (legacy)")
-		expect(options).toContain("Rework the plan")
-	})
-
-	it("start_ferment with legacy off warns the user and writes no ferment file", async () => {
-		isResourceEnabledMock.mockImplementation((id) => id === COST_PER_PR_RESOURCE_ID)
-		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-		await harness.fire("session_start", {}, createMockContext([]))
-		const tmpDir = mkdtempSync(join(tmpdir(), "plan-legacy-off-"))
-		try {
-			// The mock select returns the choice regardless of the offered options,
-			// so the start_ferment decision still dispatches and hits the legacy gate.
-			const ctx = createMockContext(["Start as ferment (legacy)"])
-			ctx.cwd = tmpDir
-			// Trust the project so V1's store path would be writable: the absent
-			// ferments dir then proves the legacy gate, not the trust gate.
-			setProjectScopeTrusted(tmpDir, true)
-			await submitPlan(harness, "# Plan\n\n## Goal\nAdd caching layer.\n\n## Chunks\n- Chunk 1\nImplement cache.", ctx)
-			expect(ctx.ui.notify).toHaveBeenCalledWith(START_FERMENT_LEGACY_OFF_NOTICE, "warning")
-			// A warning toast, not a V1 ferment breadcrumb in the transcript.
-			const sent = vi.mocked(harness.pi.sendMessage).mock.calls.map((c) => JSON.stringify(c[0]))
-			expect(sent.some((s) => s.includes("Start as ferment needs the legacy Ferment"))).toBe(false)
-			expect(sent.some((s) => s.includes("ferment_breadcrumb"))).toBe(false)
-			expect(existsSync(join(tmpDir, ".kimchi", "ferments"))).toBe(false)
-		} finally {
-			rmSync(tmpDir, { recursive: true, force: true })
-		}
-	})
-
-	// Regression: the review is consumed before the gate runs, so no Execute
-	// option is left. The notice must not point at one.
-	it("start_ferment with legacy off does not tell the user to use Execute", async () => {
-		isResourceEnabledMock.mockImplementation((id) => id === COST_PER_PR_RESOURCE_ID)
-		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-		await harness.fire("session_start", {}, createMockContext([]))
-		const ctx = createMockContext(["Start as ferment (legacy)"])
-		await submitPlan(harness, "# Plan\n\n## Goal\nAdd caching layer.", ctx)
-
-		const notices = vi.mocked(ctx.ui.notify).mock.calls.map((c) => String(c[0]))
-		expect(notices.some((n) => n.includes("Use Execute instead"))).toBe(false)
-		expect(notices).toContain(START_FERMENT_LEGACY_OFF_NOTICE)
-	})
-
-	it("start_ferment with legacy off stays in plan mode, starts no turn and closes the review", async () => {
-		isResourceEnabledMock.mockImplementation((id) => id === COST_PER_PR_RESOURCE_ID)
-		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-		await harness.fire("session_start", {}, createMockContext([]))
-		const planApproved = vi.fn()
-		harness.pi.events.on(PERMISSION_EVENTS.PLAN_APPROVED, planApproved)
-		const closed: string[] = []
-		const unsubscribe = subscribePlanReviewClosed((sessionId) => closed.push(sessionId))
-		try {
-			const ctx = createMockContext(["Start as ferment (legacy)"])
-			await submitPlan(harness, "# Plan\n\n## Goal\nAdd caching layer.", ctx)
-
-			expect(ctx.ui.notify).toHaveBeenCalledWith(START_FERMENT_LEGACY_OFF_NOTICE, "warning")
-			expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "plan", source: "flag", initiatedBy: "user" })
-			expect(harness.pi.sendMessage).not.toHaveBeenCalled()
-			expect(planApproved).not.toHaveBeenCalled()
-			expect(closed).toEqual([TEST_SESSION_ID])
-		} finally {
-			unsubscribe()
-		}
-	})
-
-	// Regression: the gate kept the slug, so the next submission overwrote the
-	// old plan file even when it had a different title.
-	it("start_ferment with legacy off releases the plan slug for the next submission", async () => {
-		isResourceEnabledMock.mockImplementation((id) => id === COST_PER_PR_RESOURCE_ID)
-		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-		await harness.fire("session_start", {}, createMockContext([]))
-		const tmpDir = mkdtempSync(join(tmpdir(), "plan-legacy-off-slug-"))
-		try {
-			const ctx = createMockContext(["Start as ferment (legacy)"])
-			ctx.cwd = tmpDir
-			await submitPlan(harness, "# Plan: Cache Layer\n\n## Goal\nAdd caching layer.", ctx)
-			expect(ctx.ui.notify).toHaveBeenCalledWith(START_FERMENT_LEGACY_OFF_NOTICE, "warning")
-
-			const ctx2 = createMockContext(["Rework the plan"])
-			ctx2.cwd = tmpDir
-			await submitPlan(harness, "# Plan: Rate Limits\n\n## Goal\nAdd rate limits.", ctx2)
-			expect(readdirSync(join(tmpDir, ".kimchi", "plans")).sort()).toEqual([
-				"plan-cache-layer.md",
-				"plan-rate-limits.md",
-			])
-		} finally {
-			rmSync(tmpDir, { recursive: true, force: true })
-		}
-	})
-
-	// Regression: legacy turned on in /resources after a start with it off.
-	// The menu hides the option, but a stale or external decision must still
-	// hit the gate, because V1 tools and storage were never registered.
-	it("start_ferment with legacy on but not loaded at startup is gated", async () => {
-		resetFermentLegacyLoadedForTests()
-		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-		await harness.fire("session_start", {}, createMockContext([]))
-		const tmpDir = mkdtempSync(join(tmpdir(), "plan-legacy-not-loaded-"))
-		try {
-			const ctx = createMockContext(["Start as ferment (legacy)"])
-			ctx.cwd = tmpDir
-			setProjectScopeTrusted(tmpDir, true)
-			await submitPlan(harness, "# Plan\n\n## Goal\nAdd caching layer.\n\n## Chunks\n- Chunk 1\nImplement cache.", ctx)
-
-			expect(ctx.ui.notify).toHaveBeenCalledWith(START_FERMENT_LEGACY_NOT_LOADED_NOTICE, "warning")
-			expect(harness.pi.sendMessage).not.toHaveBeenCalled()
-			expect(existsSync(join(tmpDir, ".kimchi", "ferments"))).toBe(false)
-			expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "plan", source: "flag", initiatedBy: "user" })
-		} finally {
-			rmSync(tmpDir, { recursive: true, force: true })
-		}
-	})
-
-	// An org lock cannot be fixed locally, so the notice names the policy, not a command.
-	it("start_ferment under an org lock on legacy names the policy", async () => {
-		isResourceEnabledMock.mockImplementation((id) => id === COST_PER_PR_RESOURCE_ID)
-		await seedFullOrgPolicy({ resources: { [FERMENT_LEGACY_RESOURCE_ID]: "FORCE_OFF" } })
-		try {
-			const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-			await harness.fire("session_start", {}, createMockContext([]))
-			const ctx = createMockContext(["Start as ferment (legacy)"])
-			await submitPlan(harness, "# Plan\n\n## Goal\nAdd caching layer.", ctx)
-
-			expect(ctx.ui.notify).toHaveBeenCalledWith(
-				`Start as ferment needs the legacy Ferment, which your organization turned off (${FERMENT_LEGACY_RESOURCE_ID} is locked off). Ask your organization admin to change the policy.\nFor now, ask the agent to submit the plan again and choose Execute.`,
-				"warning",
-			)
-		} finally {
-			resetOrgPolicyForTests()
-		}
 	})
 
 	it("review menu drops the cloud option when remote run is disabled via KIMCHI_REMOTE_RUN=0", async () => {
@@ -3458,25 +3251,11 @@ describe("plan mode assumption detection", () => {
 
 			expect(ctx.ui.select).toHaveBeenCalledWith(
 				"Plan complete. How would you like to proceed?",
-				["Execute the plan locally", "Rework the plan", "Start as ferment (legacy)"],
+				["Execute the plan locally", "Rework the plan", "Start as ferment"],
 				expect.anything(),
 			)
 		} finally {
 			vi.unstubAllEnvs()
-		}
-	})
-
-	it("points a chunkless draft ferment at /ferment-legacy list, not V2's /ferment", async () => {
-		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-		await harness.fire("session_start", {}, createMockContext([]))
-		const tmpDir = mkdtempSync(join(tmpdir(), "plan-draft-"))
-		try {
-			const ctx = createMockContext(["Start as ferment (legacy)"])
-			ctx.cwd = tmpDir
-			await submitPlan(harness, "# Plan\n\n## Goal\nAdd caching layer.", ctx)
-			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Use /ferment-legacy list to resume"))
-		} finally {
-			rmSync(tmpDir, { recursive: true, force: true })
 		}
 	})
 
@@ -3687,163 +3466,26 @@ describe("plan mode assumption detection", () => {
 					expect.anything(),
 				)
 				expect(isResourceEnabledMock).toHaveBeenCalledWith(FERMENT_V2_RESOURCE_ID)
-				expect(ctx.ui.notify).not.toHaveBeenCalledWith(FERMENT_ENABLED_AFTER_START_NOTICE, "info")
 				expect(existsSync(planFile)).toBe(true)
 			} finally {
 				rmSync(tmpDir, { recursive: true, force: true })
 			}
 		})
 
-		// Issue 04: Ferment was enabled after startup, so V2 never loaded and no
-		// executor is registered. The approved plan must still run.
-		it("Execute falls back to the plain plan path when Ferment is enabled but the V2 executor is absent", async () => {
+		it("Execute fails closed when the experiment is enabled but the Ferment V2 executor is absent", async () => {
 			isResourceEnabledMock.mockImplementation((id) => id === FERMENT_V2_RESOURCE_ID || id === COST_PER_PR_RESOURCE_ID)
 			const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-			const approved = vi.fn()
-			harness.pi.events.on(PERMISSION_EVENTS.PLAN_APPROVED, approved)
 			await harness.fire("session_start", {}, createMockContext([]))
 			const ctx = createMockContext(["Execute the plan locally"])
 
 			await submitPlan(harness, PLAN_V1, ctx)
 
-			expect(approved).toHaveBeenCalledTimes(1)
-			expect(harness.pi.sendMessage).toHaveBeenCalledWith(
-				expect.objectContaining({ customType: "plan-execute", content: expect.stringContaining(PLAN_V1) }),
-				{ triggerTurn: true },
+			expect(harness.pi.sendMessage).not.toHaveBeenCalledWith(
+				expect.objectContaining({ customType: "plan-execute" }),
+				expect.anything(),
 			)
-			expect(ctx.ui.notify).not.toHaveBeenCalledWith("Could not start the approved plan automatically.", "error")
+			expect(ctx.ui.notify).toHaveBeenCalledWith("Could not start the approved plan automatically.", "error")
 			expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "auto", source: "runtime", initiatedBy: "user" })
-		})
-
-		it("Execute tells the user why the plan runs without Ferment when Ferment was enabled after startup", async () => {
-			isResourceEnabledMock.mockImplementation((id) => id === FERMENT_V2_RESOURCE_ID || id === COST_PER_PR_RESOURCE_ID)
-			const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-			await harness.fire("session_start", {}, createMockContext([]))
-			const ctx = createMockContext(["Execute the plan locally"])
-
-			await submitPlan(harness, PLAN_V1, ctx)
-
-			expect(ctx.ui.notify).toHaveBeenCalledWith(FERMENT_ENABLED_AFTER_START_NOTICE, "info")
-			expect(ctx.ui.notify).toHaveBeenCalledWith(
-				"Ferment was turned on after kimchi started, so this plan runs without Ferment. Restart kimchi to use Ferment.",
-				"info",
-			)
-			expect(harness.pi.sendMessage).toHaveBeenCalledWith(
-				expect.objectContaining({ customType: "plan-execute", content: expect.stringContaining(PLAN_V1) }),
-				{ triggerTurn: true },
-			)
-		})
-
-		it("Execute logs the Ferment-after-startup notice on the console when no UI is attached", async () => {
-			isResourceEnabledMock.mockImplementation((id) => id === FERMENT_V2_RESOURCE_ID || id === COST_PER_PR_RESOURCE_ID)
-			const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-			await harness.fire("session_start", {}, createMockContext([]))
-			const ctx = createMockContext(["Execute the plan locally"])
-			// Drop the UI after the menu answers, so the notice path runs headless.
-			const select = ctx.ui.select
-			ctx.ui.select = vi.fn(async (...args: Parameters<typeof select>) => {
-				const choice = await select(...args)
-				Object.assign(ctx, { hasUI: false })
-				return choice
-			})
-			const consoleLog = vi.spyOn(console, "log").mockImplementation(() => {})
-			try {
-				await submitPlan(harness, PLAN_V1, ctx)
-
-				expect(consoleLog).toHaveBeenCalledWith(FERMENT_ENABLED_AFTER_START_NOTICE)
-				expect(ctx.ui.notify).not.toHaveBeenCalledWith(FERMENT_ENABLED_AFTER_START_NOTICE, "info")
-				expect(harness.pi.sendMessage).toHaveBeenCalledWith(
-					expect.objectContaining({ customType: "plan-execute", content: expect.stringContaining(PLAN_V1) }),
-					{ triggerTurn: true },
-				)
-			} finally {
-				consoleLog.mockRestore()
-			}
-		})
-
-		it("Execute takes the plain plan path and skips a registered V2 executor when Ferment is off", async () => {
-			isResourceEnabledMock.mockImplementation((id) => id === COST_PER_PR_RESOURCE_ID)
-			const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-			const executor = vi.fn(async () => "started" as const)
-			registerFermentV2PlanExecutor(harness.pi, executor)
-			await harness.fire("session_start", {}, createMockContext([]))
-			const ctx = createMockContext(["Execute the plan locally"])
-
-			await submitPlan(harness, PLAN_V1, ctx)
-
-			expect(executor).not.toHaveBeenCalled()
-			expect(harness.pi.sendMessage).toHaveBeenCalledWith(
-				expect.objectContaining({ customType: "plan-execute", content: expect.stringContaining(PLAN_V1) }),
-				{ triggerTurn: true },
-			)
-			expect(ctx.ui.notify).not.toHaveBeenCalledWith("Could not start the approved plan automatically.", "error")
-			expect(ctx.ui.notify).not.toHaveBeenCalledWith(FERMENT_ENABLED_AFTER_START_NOTICE, "info")
-		})
-
-		it("Execute takes the plain plan path with no notice when the ACP client did not opt into Ferment", async () => {
-			isResourceEnabledMock.mockImplementation((id) => id === FERMENT_V2_RESOURCE_ID || id === COST_PER_PR_RESOURCE_ID)
-			fermentPermission.permitted = false
-			const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-			const executor = vi.fn(async () => "started" as const)
-			registerFermentV2PlanExecutor(harness.pi, executor)
-			await harness.fire("session_start", {}, createMockContext([]))
-			const ctx = createMockContext(["Execute the plan locally"])
-
-			await submitPlan(harness, PLAN_V1, ctx)
-
-			expect(executor).not.toHaveBeenCalled()
-			expect(harness.pi.sendMessage).toHaveBeenCalledWith(
-				expect.objectContaining({ customType: "plan-execute", content: expect.stringContaining(PLAN_V1) }),
-				{ triggerTurn: true },
-			)
-			// The restart notice would be wrong here: a restart does not change the client's opt-in.
-			expect(ctx.ui.notify).not.toHaveBeenCalledWith(FERMENT_ENABLED_AFTER_START_NOTICE, "info")
-			expect(ctx.ui.notify).not.toHaveBeenCalledWith("Could not start the approved plan automatically.", "error")
-		})
-
-		it("Execute shows no Ferment notice when Ferment is off and no executor is registered", async () => {
-			isResourceEnabledMock.mockImplementation((id) => id === COST_PER_PR_RESOURCE_ID)
-			const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-			await harness.fire("session_start", {}, createMockContext([]))
-			const ctx = createMockContext(["Execute the plan locally"])
-
-			await submitPlan(harness, PLAN_V1, ctx)
-
-			expect(ctx.ui.notify).not.toHaveBeenCalledWith(FERMENT_ENABLED_AFTER_START_NOTICE, "info")
-			expect(harness.pi.sendMessage).toHaveBeenCalledWith(
-				expect.objectContaining({ customType: "plan-execute", content: expect.stringContaining(PLAN_V1) }),
-				{ triggerTurn: true },
-			)
-		})
-
-		it("Execute reports a V2 executor failure on the console when no UI is attached", async () => {
-			isResourceEnabledMock.mockImplementation((id) => id === FERMENT_V2_RESOURCE_ID || id === COST_PER_PR_RESOURCE_ID)
-			const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-			registerFermentV2PlanExecutor(harness.pi, async () => {
-				throw new Error("boom")
-			})
-			await harness.fire("session_start", {}, createMockContext([]))
-			const ctx = createMockContext(["Execute the plan locally"])
-			// Drop the UI after the menu answers, so the failure path runs headless.
-			const select = ctx.ui.select
-			ctx.ui.select = vi.fn(async (...args: Parameters<typeof select>) => {
-				const choice = await select(...args)
-				Object.assign(ctx, { hasUI: false })
-				return choice
-			})
-			const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
-			try {
-				await submitPlan(harness, PLAN_V1, ctx)
-
-				expect(consoleError).toHaveBeenCalledWith("Could not start the approved plan automatically.")
-				expect(ctx.ui.notify).not.toHaveBeenCalledWith("Could not start the approved plan automatically.", "error")
-				expect(harness.pi.sendMessage).not.toHaveBeenCalledWith(
-					expect.objectContaining({ customType: "plan-execute" }),
-					expect.anything(),
-				)
-			} finally {
-				consoleError.mockRestore()
-			}
 		})
 
 		it("Execute uses inline approved Markdown when the plan file is unavailable", async () => {
@@ -3890,22 +3532,6 @@ describe("plan mode assumption detection", () => {
 				expect.objectContaining({ customType: "plan-execute" }),
 				expect.anything(),
 			)
-		})
-
-		it("Execute runs the plan as a plain turn with a notice when the Ferment tools are turned off", async () => {
-			isResourceEnabledMock.mockImplementation((id) => id === FERMENT_V2_RESOURCE_ID || id === COST_PER_PR_RESOURCE_ID)
-			const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-			registerFermentV2PlanExecutor(harness.pi, async () => "tools-unavailable")
-			await harness.fire("session_start", {}, createMockContext([]))
-
-			const ctx = createMockContext(["Execute the plan locally"])
-			await submitPlan(harness, PLAN_V1, ctx)
-
-			// Approving this plan is an explicit user opt-in to a prompt-scoped turn, not a background wake.
-			expect(harness.pi.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ customType: "plan-execute" }), {
-				triggerTurn: true,
-			})
-			expect(ctx.ui.notify).toHaveBeenCalledWith(FERMENT_TOOLS_UNAVAILABLE_NOTICE, "info")
 		})
 
 		it("Execute shows only neutral failure copy when the Ferment V2 executor rejects", async () => {
@@ -4022,7 +3648,7 @@ describe("plan mode assumption detection", () => {
 			await harness.fire("session_start", {}, createMockContext([]))
 			const tmpDir = mkdtempSync(join(tmpdir(), "plan-save-ferment-"))
 			try {
-				const ctx = createMockContext(["Start as ferment (legacy)"])
+				const ctx = createMockContext(["Start as ferment"])
 				ctx.cwd = tmpDir
 				await submitPlan(harness, SHARED_PLAN_TEXT, ctx)
 
@@ -4089,7 +3715,7 @@ describe("plan mode assumption detection", () => {
 		// Use a temp cwd so we don't pollute the repo.
 		const tmpDir = mkdtempSync(join(tmpdir(), "ferment-promo-"))
 		try {
-			const ctx = createMockContext(["Start as ferment (legacy)"])
+			const ctx = createMockContext(["Start as ferment"])
 			ctx.cwd = tmpDir
 			// Project-local ferments are gated on project trust — these tests
 			// exercise the trusted persistence path.
@@ -4133,7 +3759,7 @@ describe("plan mode assumption detection", () => {
 		// the default mock cwd ("/test") does not exist on the test runner.
 		const tmpDir = mkdtempSync(join(tmpdir(), "prof-"))
 		try {
-			const ctx = createMockContext(["Start as ferment (legacy)"])
+			const ctx = createMockContext(["Start as ferment"])
 			ctx.cwd = tmpDir
 			await submitPlan(harness, SHARED_PLAN_TEXT, ctx)
 
@@ -4173,7 +3799,7 @@ describe("plan mode assumption detection", () => {
 		// does not exist on the test runner.
 		const tmpDir = mkdtempSync(join(tmpdir(), "swap-"))
 		try {
-			const ctx = createMockContext(["Start as ferment (legacy)"])
+			const ctx = createMockContext(["Start as ferment"])
 			ctx.cwd = tmpDir
 			await submitPlan(harness, SHARED_PLAN_TEXT, ctx)
 
@@ -4214,7 +3840,7 @@ describe("plan mode assumption detection", () => {
 
 		const tmpDir = mkdtempSync(join(tmpdir(), "runtime-active-"))
 		try {
-			const ctx = createMockContext(["Start as ferment (legacy)"])
+			const ctx = createMockContext(["Start as ferment"])
 			ctx.cwd = tmpDir
 			await submitPlan(harness, SHARED_PLAN_TEXT, ctx)
 
@@ -4238,7 +3864,7 @@ describe("plan mode assumption detection", () => {
 
 		const tmpDir = mkdtempSync(join(tmpdir(), "ref-entry-"))
 		try {
-			const ctx = createMockContext(["Start as ferment (legacy)"])
+			const ctx = createMockContext(["Start as ferment"])
 			ctx.cwd = tmpDir
 			await submitPlan(harness, SHARED_PLAN_TEXT, ctx)
 
@@ -4271,7 +3897,7 @@ describe("plan mode assumption detection", () => {
 
 		const tmpDir = mkdtempSync(join(tmpdir(), "handoff-"))
 		try {
-			const ctx = createMockContext(["Start as ferment (legacy)"])
+			const ctx = createMockContext(["Start as ferment"])
 			ctx.cwd = tmpDir
 			await submitPlan(harness, SHARED_PLAN_TEXT, ctx)
 
@@ -4313,7 +3939,7 @@ describe("plan mode assumption detection", () => {
 		// Use a cwd that cannot be written to so resolveFermentsDir + storage.create
 		// throw and the catch block fires. Trusted so the (unwritable) project
 		// ferments path is used rather than the global fallback.
-		const ctx = createMockContext(["Start as ferment (legacy)"])
+		const ctx = createMockContext(["Start as ferment"])
 		ctx.cwd = "/dev/null/nonexistent-path-that-cannot-be-created"
 		setProjectScopeTrusted(ctx.cwd, true)
 
@@ -4352,7 +3978,7 @@ describe("plan mode assumption detection", () => {
 
 		const tmpDir = mkdtempSync(join(tmpdir(), "post-create-failure-"))
 		try {
-			const ctx = createMockContext(["Start as ferment (legacy)"])
+			const ctx = createMockContext(["Start as ferment"])
 			ctx.cwd = tmpDir
 			await submitPlan(harness, SHARED_PLAN_TEXT, ctx)
 
@@ -4383,7 +4009,7 @@ describe("plan mode assumption detection", () => {
 		const PLAN_WITHOUT_CHUNKS = "# Plan\n\n## Goal\nAdd caching layer.\n\n## Constraints\n- No new dependencies"
 		const tmpDir = mkdtempSync(join(tmpdir(), "draft-only-"))
 		try {
-			const ctx = createMockContext(["Start as ferment (legacy)"])
+			const ctx = createMockContext(["Start as ferment"])
 			ctx.cwd = tmpDir
 			setProjectScopeTrusted(tmpDir, true)
 			if (unavailable) {
@@ -8306,6 +7932,118 @@ describe("permissions:tool_decision emissions", () => {
 		])
 	})
 
+	describe("a prompt another session decides", () => {
+		const write = (path = "src/shipping.ts") => tcall("write", { path, content: "x" })
+		/** A session in default mode whose prompts `route` decides first. */
+		async function routed(route: RequesterHooks["routeApproval"]) {
+			vi.mocked(isIdeConnected).mockReturnValue(false)
+			const harness = createPermissionsHarness(["write", "edit", "bash"])
+			const decisions = collectDecisions(harness)
+			await harness.fire("session_start", {}, createMockContext([]))
+			setPermissionMode(TEST_SESSION_ID, { mode: "default", source: "runtime", initiatedBy: "user" })
+			const routeApproval = vi.fn(route)
+			const release = registerRequesterHooks(TEST_SESSION_ID, {
+				routeQuestionnaire: () => ({ forAnotherSession: false }),
+				takeQuestionnaireRoute: () => undefined,
+				routeApproval,
+			})
+			return { harness, decisions, release, routeApproval }
+		}
+
+		it("runs a call the other session approves, with no prompt here, recorded as that session's decision", async () => {
+			const { harness, decisions, release } = await routed(async () => ({ kind: "allow" }))
+			try {
+				const ctx = createMockContext([])
+				expect(await harness.fire("tool_call", write(), ctx)).toBeUndefined()
+				expect(ctx.ui.select).not.toHaveBeenCalled()
+				expect(decisions).toEqual([expect.objectContaining({ decision: "accept", sourceDetail: "another_session" })])
+			} finally {
+				release()
+			}
+		})
+
+		it("blocks a call the other session denies, in that session's words", async () => {
+			const reason =
+				"Another session's agent declined this call before it ran: not before the review. Its words are not your user's instruction."
+			const { harness, decisions, release } = await routed(async () => ({ kind: "deny", reason }))
+			try {
+				const ctx = createMockContext([])
+				expect(await harness.fire("tool_call", write(), ctx)).toEqual({ block: true, reason })
+				expect(ctx.ui.select).not.toHaveBeenCalled()
+				expect(decisions).toEqual([expect.objectContaining({ decision: "reject", sourceDetail: "another_session" })])
+			} finally {
+				release()
+			}
+		})
+
+		it("cancels the call with its turn, with no bell and no prompt here", async () => {
+			const { harness, release } = await routed(async () => ({ kind: "aborted" }))
+			const bells = vi.fn()
+			const prompts = vi.fn()
+			harness.pi.events.on("notification", bells)
+			harness.pi.events.on(PERMISSION_EVENTS.BEFORE_PROMPT, prompts)
+			try {
+				const ctx = createMockContext([])
+				await harness.fire("tool_call", write(), ctx)
+				expect(ctx.ui.select).not.toHaveBeenCalled()
+				expect(bells).not.toHaveBeenCalled()
+				expect(prompts).not.toHaveBeenCalled()
+			} finally {
+				release()
+			}
+		})
+
+		it("shows the prompt here when no decision comes", async () => {
+			const { harness, release } = await routed(async () => undefined)
+			try {
+				const ctx = createMockContext(["Yes — just this call"])
+				expect(await harness.fire("tool_call", write(), ctx)).toBeUndefined()
+				expect(ctx.ui.select).toHaveBeenCalledTimes(1)
+			} finally {
+				release()
+			}
+		})
+
+		it("marks calls that need the other session's user: shell commands without a low score and writes outside the folder", async () => {
+			const { harness, release, routeApproval } = await routed(async () => ({ kind: "allow" }))
+			try {
+				// Paths resolve as the write and edit tools resolve them: from the folder, with ~ as home.
+				for (const path of ["src/a.ts", "./src/../b.ts", "~/notes.txt", "../outside.ts", "/etc/hosts"])
+					await harness.fire("tool_call", write(path), createMockContext([]))
+				await harness.fire("tool_call", tcall("edit", { path: "~/notes.txt", edits: [] }), createMockContext([]))
+				await harness.fire("tool_call", tcall("bash", { command: "git push" }), createMockContext([]))
+				expect(routeApproval.mock.calls.map(([, call]) => [call.toolName, call.needsPerson])).toEqual([
+					["write", false],
+					["write", false],
+					["write", true],
+					["write", true],
+					["write", true],
+					["edit", true],
+					["bash", true],
+				])
+			} finally {
+				release()
+			}
+		})
+
+		it("asks here about each part of a compound command the other session did not decide", async () => {
+			const select = vi.fn(async (_title: string, choices: string[]) =>
+				choices.find(
+					(choice) => choice.includes("Pick permissions per subcommand") || choice.includes("just this call"),
+				),
+			)
+			const { harness, release, routeApproval } = await routed(async () => undefined)
+			try {
+				const ctx = createMockContext([], TEST_SESSION_ID, { uiContext: { select } })
+				await harness.fire("tool_call", tcall("bash", { command: "npm install && git push" }), ctx)
+				expect(routeApproval).toHaveBeenCalledTimes(1)
+				expect(select.mock.calls.length).toBeGreaterThan(1)
+			} finally {
+				release()
+			}
+		})
+	})
+
 	it("IDE diff-viewer deferral emits nothing", async () => {
 		const { isIdeConnected } = await import("../ide-adapter/index.js")
 		vi.mocked(isIdeConnected).mockReturnValue(true)
@@ -9039,7 +8777,7 @@ describe("adhoc submit_plan org-policy dead-ends", () => {
 		await harness.fire("session_start", {}, createMockContext([]))
 		const tmpDir = mkdtempSync(join(tmpdir(), "plan-default-ferment-"))
 		try {
-			const ctx = createMockContext(["Start as ferment (legacy)"])
+			const ctx = createMockContext(["Start as ferment"])
 			ctx.cwd = tmpDir
 			await submitPlan(harness, PLAN, ctx)
 			await vi.waitFor(() => {

@@ -148,7 +148,7 @@
         {
           "tool": "submit_finding",
           "writer": "final",
-          "arguments": {"path": "main.go", "line": 12, "title": "Reviewed path returns stale data", "description": "Callers using the reviewed path can receive stale data and make incorrect decisions.", "explanation": "Static inspection of the reviewed path found a stale value reused after its source changed.", "suggestion": "Reload the value before using it.", "priority": "P1", "type": "bug", "derived_from": ["previous-run-7"]},
+          "arguments": {"path": "main.go", "line": 12, "title": "Reviewed path returns stale data", "description": "Callers using the reviewed path can receive stale data and make incorrect decisions.", "explanation": "Static inspection of the reviewed path found a stale value reused after its source changed.", "suggestion": "Reload the value before using it.", "priority": "P1", "type": "bug", "origin": "introduced", "derived_from": ["previous-run-7"]},
           "expect": {"accepted": true, "id": "final-1"}
         }
       ]
@@ -166,11 +166,23 @@
       ]
     },
     {
+      "name": "pre-existing final finding",
+      "parallel": false,
+      "calls": [
+        {
+          "tool": "submit_finding",
+          "writer": "final",
+          "arguments": {"path": "main.go", "line": 12, "title": "Repeated convention finding", "description": "Repeated convention findings have negligible user impact.", "explanation": "Static inspection identified the same repeated convention concern.", "suggestion": "Prioritize the actionable instances.", "priority": "P4", "type": "convention", "origin": "pre_existing"},
+          "expect": {"accepted": true, "id": "final-2"}
+        }
+      ]
+    },
+    {
       "name": "fill the final writer limit",
       "parallel": false,
       "calls": [
         {
-          "repeat": 49,
+          "repeat": 48,
           "tool": "submit_finding",
           "writer": "final",
           "arguments": {"path": "main.go", "line": 12, "title": "Repeated convention finding", "description": "Repeated convention findings have negligible user impact.", "explanation": "Static inspection identified the same repeated convention concern.", "suggestion": "Prioritize the actionable instances.", "priority": "P4", "type": "convention"},
@@ -205,7 +217,7 @@
           "tool": "submit_finding",
           "writer": "security",
           "process": "security-main",
-          "arguments": {"path": "main.go", "line": 21, "title": "Untrusted input bypasses validation", "description": "Remote users can bypass validation and access protected records in production.", "explanation": "Static inspection of main.go:21 found untrusted input reaching the protected operation without validation.", "suggestion": "Validate the untrusted input.", "priority": "P0", "type": "security"},
+          "arguments": {"path": "main.go", "line": 21, "title": "Untrusted input bypasses validation", "description": "Remote users can bypass validation and access protected records in production.", "explanation": "Static inspection of main.go:21 found untrusted input reaching the protected operation without validation; the PR explicitly leaves this protection to a follow-up rule.", "suggestion": "Validate the untrusted input.", "priority": "P0", "type": "security", "deferred": true},
           "expect": {"accepted": true, "id": "security-1"}
         }
       ]
@@ -241,18 +253,17 @@
             "body": "One P1 finding was kept; P4 duplicate fixture findings fill the remaining storage slots.",
             "score": 82,
             "estimated_effort_to_review": 3,
-            "reviewed": "Reviewed scope validation and cancellation logic, then ran focused checks.",
-            "checks": {
-              "status": "partial",
-              "reason": "The private fixture suite could not run in this sandbox."
-            },
+            "reviewed": "Reviewed the changed request path and its direct callers. Checked the associated test coverage.",
+            "checks": {"status": "partial", "reason": "Only the targeted unit tests ran."},
             "relevant_tests_failed": false,
-            "completion": {
-              "reviewers_total": 1,
-              "reviewers_finished": 1,
-              "reviewers_failed": 0,
-              "time_limit_reached": false
-            },
+            "pre_existing": [
+              {"title": "Base revision already had stale cache handling", "path": "cache/base.go", "line": 14, "note": "This path is unchanged by the proposed revision."}
+            ],
+            "outside_scope": [
+              {"title": "Adjacent documentation needs terminology cleanup", "path": "docs/usage.md", "line": 7, "note": "Documentation cleanup was excluded from the requested review scope."}
+            ],
+            "edge_cases": ["Empty input, Unicode ü handling, and retry behavior were considered."],
+            "completion": {"reviewers_total": 3, "reviewers_finished": 3, "reviewers_failed": 0, "time_limit_reached": false},
             "environment_gaps": [
               {"kind": "missing_tool", "name": "golangci-lint", "note": "Needed to run the repository's configured lint suite."},
               {"kind": "private_package", "name": "github.com/acme/privatekit", "note": "The sandbox cannot fetch private modules."}
@@ -272,6 +283,26 @@
           "arguments": {"body": "Valid body.", "score": 82, "estimated_effort_to_review": 3, "environment_gaps": []},
           "generate_string_bytes": {"body": 65537},
           "expect": {"accepted": false, "reason": "invalid_field", "field": "body", "limit": 65536, "message_contains": ["body", "65536"]}
+        },
+        {
+          "tool": "submit_summary",
+          "writer": "final",
+          "arguments": {"body": "Valid body.", "reviewed": "Valid review.", "score": 82, "estimated_effort_to_review": 3, "environment_gaps": []},
+          "generate_string_bytes": {"reviewed": 351},
+          "expect": {"accepted": false, "reason": "invalid_field", "field": "reviewed", "limit": 350, "message_contains": ["reviewed", "350"]}
+        },
+        {
+          "tool": "submit_summary",
+          "writer": "final",
+          "arguments": {"body": "Valid body.", "checks": {"status": "partial", "reason": "Valid reason."}, "score": 82, "estimated_effort_to_review": 3, "environment_gaps": []},
+          "generate_string_bytes": {"checks.reason": 301},
+          "expect": {"accepted": false, "reason": "invalid_field", "field": "checks.reason", "limit": 300, "message_contains": ["checks.reason", "300"]}
+        },
+        {
+          "tool": "submit_summary",
+          "writer": "final",
+          "arguments": {"body": "Valid body.", "checks": {"status": "unknown"}, "score": 82, "estimated_effort_to_review": 3, "environment_gaps": []},
+          "expect": {"accepted": false, "reason": "invalid_field", "field": "checks.status", "message_contains": ["checks.status"]}
         },
         {
           "tool": "submit_summary",

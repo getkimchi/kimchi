@@ -127,7 +127,6 @@ import { resolveMarkerForDisplay } from "../../extensions/display-budget.js"
 import { readE2eSeam } from "../../extensions/e2e-seam.js"
 import { getRawErrorMessage } from "../../extensions/error-preservation.js"
 import { clearRatingWindow } from "../../extensions/feedback/rating-window.js"
-import { setFermentPermitted } from "../../extensions/ferment-v2/session-policy.js"
 import { installKimchiOAuth } from "../../extensions/login/flow.js"
 import { convertAcpMcpServers } from "../../extensions/mcp/acp-config.js"
 import type { KimchiMcpAdapterExtensionOptions } from "../../extensions/mcp/index.js"
@@ -170,6 +169,7 @@ import { setPRMonitoringPermitted } from "../../extensions/pr-watch/session-poli
 import { isRefusal, refusalText } from "../../extensions/refused-turns.js"
 import { cancelActiveReview } from "../../extensions/review-command/active-runs.js"
 import { setSessionMessagesPermitted } from "../../extensions/session-messages/session-policy.js"
+import { getPerfLane } from "../../extensions/telemetry/perf/lane.js"
 import { modelSupportsImages } from "../../extensions/vision-support.js"
 import { configureHttpIdleTimeout } from "../../http/proxy.js"
 import { isKimchiProvider, KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
@@ -199,7 +199,6 @@ import {
 import { availableModelRefs, findModelByRef, refFromModel, splitModelRef } from "../../shared/model-ref.js"
 import { subscribePlanReviewClosed } from "../../shared/planning/plan-review-bus.js"
 import { takePendingRunReason } from "../../shared/run-reason-registry.js"
-import { discardPendingSession, markSessionPending, markSessionReady } from "../../shared/session-ready.js"
 import { thinkingLevelDescription, thinkingLevelName } from "../../thinking-levels.js"
 import { clampToSelection, thinkingSelection } from "../../thinking-selection.js"
 import { getVersion } from "../../utils.js"
@@ -211,10 +210,8 @@ import {
 	ADVERTISED_CAPABILITIES,
 	AVAILABLE_EXT_METHODS,
 	BACKGROUND_RUNS_CAPABILITY,
-	FERMENT_CAPABILITY,
 	getClientOptedIntoArtifacts,
 	getClientOptedIntoBackgroundRuns,
-	getClientOptedIntoFerment,
 	getClientOptedIntoMcpOAuthTurn,
 	getClientOptedIntoModelThinking,
 	getClientOptedIntoPRMonitoring,
@@ -525,6 +522,7 @@ export type SetSessionModelResponse = Record<string, never>
 
 /** Wire name of the upstream-removed set-model method, kept for old clients. */
 const SET_MODEL_COMPAT_METHOD = "session/set_model"
+const PERF_LOAD_PREFIX = "load:acp:"
 
 interface ParentSessionLoadResult {
 	response: LoadSessionResponse
@@ -554,6 +552,9 @@ export class KimchiAcpAgent {
 		toolResultContent,
 		wireSafeToolResult,
 		clientOptedIntoMcpOAuthTurn: () => getClientOptedIntoMcpOAuthTurn(this.clientCapabilities),
+		presentToolCall: (toolName, update) => this.presentToolCall(toolName, update),
+		agentContent: (sessionId, toolName, piToolCallId, content) =>
+			this.agentContent(sessionId, toolName, piToolCallId, content),
 		stripAnsi,
 	}
 	private sessions = new Map<string, SessionRecord>()
@@ -696,7 +697,6 @@ export class KimchiAcpAgent {
 		setBackgroundRunsPermitted(getClientOptedIntoBackgroundRuns(request.clientCapabilities))
 		setPRMonitoringPermitted(getClientOptedIntoPRMonitoring(request.clientCapabilities))
 		setSessionMessagesPermitted(getClientOptedIntoSessionMessages(request.clientCapabilities))
-		setFermentPermitted(getClientOptedIntoFerment(request.clientCapabilities))
 
 		const modelRuntime = await createSsoAwareModelRuntime(this.agentDir)
 		const modelRegistry = new ModelRegistry(modelRuntime)
@@ -779,7 +779,6 @@ export class KimchiAcpAgent {
 					[MCP_OAUTH_TURN_CAPABILITY]: true,
 					[PR_MONITORING_CAPABILITY]: true,
 					[SESSION_MESSAGES_CAPABILITY]: true,
-					[FERMENT_CAPABILITY]: true,
 					[MODEL_THINKING_CAPABILITY]: MODEL_THINKING_VERSION,
 					// Cast AI SSO login via the stepwise `_kimchi.dev/sso_*` ext
 					// methods. Clients gate their SSO UI on this flag.
@@ -1070,6 +1069,10 @@ export class KimchiAcpAgent {
 	}
 
 	async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
+		return getPerfLane().registry.track(PERF_LOAD_PREFIX, () => this.newSessionTracked(params))
+	}
+
+	private async newSessionTracked(params: NewSessionRequest): Promise<NewSessionResponse> {
 		// Capture the credential epoch BEFORE creating the session: a mutation completing
 		// while the factory runs leaves the new runtime's snapshot pre-mutation, so the
 		// epoch check below rejects the session through the existing auth-required path
@@ -1084,8 +1087,6 @@ export class KimchiAcpAgent {
 		// attach of the same id may own the prompter registry by then.
 		let ownPrompter: ReturnType<typeof createAcpPermissionPrompter> | undefined
 		let ownFlagController: SessionPermissionFlagController | undefined
-		// Set once this call marks the session pending, so a throw before that leaves another call's mark alone.
-		let markedPending = false
 		try {
 			if (this.credentialEpoch !== credentialEpoch) {
 				// A credential mutation completed during creation: the runtime captured
@@ -1145,9 +1146,6 @@ export class KimchiAcpAgent {
 			)
 			registerAcpPrompter(sessionId, ownPrompter)
 			record.ownPrompter = ownPrompter
-			// session_start runs inside the binding; see src/shared/session-ready.ts.
-			markSessionPending(sessionId)
-			markedPending = true
 			await this.bindAcpExtensions(session, uiContext)
 
 			// Populate skill commands only after binding: extensions contribute
@@ -1177,13 +1175,11 @@ export class KimchiAcpAgent {
 			// first message_start only re-publishes when the router's pick has
 			// actually changed the label.
 			record.lastModelOptionName = autoOptionName(configOptions)
-			markSessionReady(sessionId)
 			return {
 				sessionId,
 				configOptions,
 			}
 		} catch (err) {
-			if (markedPending) discardPendingSession(session.sessionId)
 			// Only when registration actually ran — an `undefined` expected
 			// value means UNCONDITIONAL delete, which could evict a concurrent
 			// same-id session's registry slots (e.g. loading a corrupted
@@ -1490,6 +1486,10 @@ export class KimchiAcpAgent {
 	}
 
 	async forkSession(params: ForkSessionRequest): Promise<ForkSessionResponse> {
+		return getPerfLane().registry.track(PERF_LOAD_PREFIX, (perfLoadKey) => this.forkSessionTracked(params, perfLoadKey))
+	}
+
+	private async forkSessionTracked(params: ForkSessionRequest, perfLoadKey: string): Promise<ForkSessionResponse> {
 		readAcpSessionSetup(params)
 		if (params.cursorId != null) {
 			throw RequestError.invalidParams(
@@ -1584,7 +1584,7 @@ export class KimchiAcpAgent {
 		}
 		try {
 			sessionId = SessionManager.open(forkedPath, sessionDir, params.cwd).getSessionId()
-			const response = await this.loadSessionInternal({ ...setup, sessionId }, false)
+			const response = await this.loadSessionInternal({ ...setup, sessionId }, false, perfLoadKey)
 			return { sessionId, configOptions: response.configOptions }
 		} catch (err) {
 			// The new ID is private until a successful response. If activation did
@@ -1595,7 +1595,11 @@ export class KimchiAcpAgent {
 		}
 	}
 
-	private async loadSessionInternal(params: LoadSessionRequest, replayHistory: boolean): Promise<LoadSessionResponse> {
+	private async loadSessionInternal(
+		params: LoadSessionRequest,
+		replayHistory: boolean,
+		perfLoadKey?: string,
+	): Promise<LoadSessionResponse> {
 		const sessionId = params.sessionId
 		this.rejectSubagentMutation(sessionId)
 		const attached = this.sessions.has(sessionId)
@@ -1605,7 +1609,9 @@ export class KimchiAcpAgent {
 			const loading = this.loadingSessions.get(coalesceKey)
 			if (loading) return loading
 		}
-		const operation = this.serializeParentSessionLoad(sessionId, () => this.loadSessionOnce(params, replayHistory))
+		const operation = this.serializeParentSessionLoad(sessionId, () =>
+			this.loadSessionOnce(params, replayHistory, perfLoadKey),
+		)
 		if (attached) return operation
 		this.loadingSessions.set(coalesceKey, operation)
 		try {
@@ -1629,7 +1635,11 @@ export class KimchiAcpAgent {
 		return operation.then(({ response }) => response)
 	}
 
-	private async loadSessionOnce(params: LoadSessionRequest, replayHistory: boolean): Promise<ParentSessionLoadResult> {
+	private async loadSessionOnce(
+		params: LoadSessionRequest,
+		replayHistory: boolean,
+		perfLoadKey?: string,
+	): Promise<ParentSessionLoadResult> {
 		const sessionId = params.sessionId
 		const recovery = this.subagentRegistry.begin(sessionId)
 		try {
@@ -1681,7 +1691,7 @@ export class KimchiAcpAgent {
 				)
 				return { response: { configOptions }, publication: this.subagentRegistry.complete(sessionId, recovery) }
 			}
-			const response = await this.loadSessionFresh(params, replayHistory)
+			const response = await this.loadSessionFresh(params, replayHistory, perfLoadKey)
 			return { response, publication: this.subagentRegistry.complete(sessionId, recovery) }
 		} catch (error) {
 			this.pendingSubagentEvents.delete(sessionId)
@@ -1691,7 +1701,20 @@ export class KimchiAcpAgent {
 		}
 	}
 
-	private async loadSessionFresh(params: LoadSessionRequest, replayHistory: boolean): Promise<LoadSessionResponse> {
+	private async loadSessionFresh(
+		params: LoadSessionRequest,
+		replayHistory: boolean,
+		perfLoadKey?: string,
+	): Promise<LoadSessionResponse> {
+		// A fork already tracks its own key; only a plain load owns one here.
+		if (perfLoadKey) return this.loadSessionFreshTracked(params, replayHistory)
+		return getPerfLane().registry.track(PERF_LOAD_PREFIX, () => this.loadSessionFreshTracked(params, replayHistory))
+	}
+
+	private async loadSessionFreshTracked(
+		params: LoadSessionRequest,
+		replayHistory: boolean,
+	): Promise<LoadSessionResponse> {
 		// Captured before the loader runs, mirroring newSession. Loads stay presence-only
 		// (no auth-required gate on the load itself): a mutation completing while the loader
 		// ran leaves the runtime's snapshot pre-mutation, so it is refreshed without network
@@ -1728,8 +1751,6 @@ export class KimchiAcpAgent {
 		const sessionId = session.sessionId
 		let ownPrompter: ReturnType<typeof createAcpPermissionPrompter> | undefined
 		let ownFlagController: SessionPermissionFlagController | undefined
-		// Set once this call marks the session pending, so a throw before that leaves another call's mark alone.
-		let markedPending = false
 		try {
 			// Defensive: pi reads the sessionId from the JSONL header, not the
 			// filename, so a corrupted / hand-edited session whose header id
@@ -1788,9 +1809,6 @@ export class KimchiAcpAgent {
 			)
 			registerAcpPrompter(sessionId, ownPrompter)
 			record.ownPrompter = ownPrompter
-			// session_start runs inside the binding; see src/shared/session-ready.ts.
-			markSessionPending(sessionId)
-			markedPending = true
 			await this.bindAcpExtensions(session, uiContext)
 
 			// Same post-binding skill population as newSession (see there).
@@ -1814,6 +1832,9 @@ export class KimchiAcpAgent {
 			// when the loadSession promise settles. No turn context is created, so a
 			// concurrent session/cancel during replay is a no-op — a turn must not
 			// be considered active during replay.
+			// Recover child associations first (as the attach path does) so replayed
+			// Agent rows can carry the same native session link a live turn did.
+			await this.subagentRegistry.replay(session, replayHistory)
 			if (replayHistory) this.replayTranscript(session)
 			this.scheduleAvailableCommandsUpdate(sessionId)
 			this.scheduleProjectTrustUpdate(sessionId)
@@ -1824,18 +1845,13 @@ export class KimchiAcpAgent {
 				initialMode.mode,
 				getClientOptedIntoModelThinking(this.clientCapabilities),
 			)
-			await this.subagentRegistry.replay(session, replayHistory)
 			// Same seeding as newSession (see there) — a resumed Auto session
 			// hydrates its pick before this point, so the label is already final.
 			record.lastModelOptionName = autoOptionName(configOptions)
-			// After the replay, so a turn queued at session_start follows the
-			// transcript and gets its run start and end.
-			markSessionReady(sessionId)
 			return {
 				configOptions,
 			}
 		} catch (err) {
-			if (markedPending) discardPendingSession(sessionId)
 			if (ownPrompter) unregisterAcpPrompter(sessionId, ownPrompter)
 			if (ownFlagController && unregisterSessionPermissionFlagController(sessionId, ownFlagController)) {
 				clearPermissionModeEnv(sessionId)
@@ -5356,10 +5372,15 @@ export async function runAcpMode(options: RunAcpOptions): Promise<void> {
 		if (shuttingDown) return
 		shuttingDown = true
 		const code = sig === "SIGHUP" ? 129 : sig === "SIGINT" ? 130 : 143
+		// Start the perf exit send before shutdown so its 5 s deadline runs during shutdown, not after it.
+		getPerfLane().beginExit()
 		agentInstance
 			?.shutdown("signal")
 			.catch(() => {})
-			.finally(() => process.exit(code))
+			.finally(async () => {
+				await getPerfLane().exitAndFlush()
+				process.exit(code)
+			})
 	}
 	for (const s of signals) process.on(s, onSignal)
 
@@ -5374,6 +5395,9 @@ export async function runAcpMode(options: RunAcpOptions): Promise<void> {
 		exitCode = 1
 	} finally {
 		for (const s of signals) process.off(s, onSignal)
+		// Start the perf exit send now so it overlaps the shutdown wait below.
+		// Otherwise its 5 s deadline would start only after that wait.
+		getPerfLane().beginExit()
 		// A rejecting or hanging shutdown must not swallow process.exit — a
 		// stdio agent must leave after stdin closes. Mirror the signal
 		// path's .catch, bounded so a wedged dispose can't outlive the pipe.
@@ -5381,6 +5405,7 @@ export async function runAcpMode(options: RunAcpOptions): Promise<void> {
 			agentInstance?.shutdown().catch(() => {}),
 			new Promise((resolve) => setTimeout(resolve, 1_000)),
 		])
+		await getPerfLane().exitAndFlush()
 		// The transport is closed and every session is disposed, but stray
 		// event-loop holders (extension timers, MCP clients, watchers) would
 		// otherwise keep us alive. A stdio agent must exit after stdin closes

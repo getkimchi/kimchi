@@ -1,0 +1,62 @@
+{
+  "schema_version": "review-comments/v1",
+  "threads": [
+    {
+      "thread_id": "provider-review:99",
+      "path": null,
+      "line": null,
+      "original_line": null,
+      "resolved": false,
+      "outdated": false,
+      "comments": [
+        {
+          "author": "kimchi[bot]",
+          "role": "bot",
+          "body": "Top-level <review> & summary."
+        }
+      ],
+      "is_ours": true,
+      "mentions_bot": false,
+      "top_level": true
+    },
+    {
+      "thread_id": "discussion-2",
+      "path": null,
+      "line": null,
+      "original_line": null,
+      "resolved": false,
+      "outdated": false,
+      "comments": [
+        {
+          "author": "alice",
+          "role": "author",
+          "body": "General @everyone remains an ordinary thread."
+        }
+      ],
+      "is_ours": false,
+      "mentions_bot": false
+    },
+    {
+      "thread_id": "thread-1",
+      "path": "main.go",
+      "line": 12,
+      "original_line": 10,
+      "resolved": false,
+      "outdated": true,
+      "comments": [
+        {
+          "author": "kimchi[bot]",
+          "role": "bot",
+          "body": "Initial <finding> with stale cache handling."
+        },
+        {
+          "author": "alice",
+          "role": "author",
+          "body": "Fixed; @KimChi[Bot] verify ü handling."
+        }
+      ],
+      "is_ours": true,
+      "mentions_bot": true
+    }
+  ]
+}

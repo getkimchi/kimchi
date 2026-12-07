@@ -79,7 +79,7 @@ async function verifyNativeLauncherArtifact(artifact: string, browser: string, o
 
 function createBrowserApi() {
 	const { api } = createExtensionApi()
-	return { ...api, exec: vi.fn(async () => ({ code: 0, killed: false, stderr: "", stdout: "" })) }
+	return { ...api, exec: vi.fn(async () => ({ code: 0, killed: false, stderr: "", stdout: "", truncated: false })) }
 }
 
 describe("openUrl", () => {

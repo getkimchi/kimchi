@@ -33,6 +33,8 @@ export interface ProviderReviewMetadata {
 	baseRefName: string
 	url: string
 	title: string
+	/** Author-supplied Markdown; provider null bodies normalize to an empty string. */
+	description: string
 	repositoryRelation: "same" | "fork" | "unknown"
 	/** True when the provider CLI, not the anonymous API fallback, returned this metadata. */
 	viaProviderCli?: true
@@ -64,6 +66,15 @@ function requiredString(value: Record<string, unknown>, key: string): string {
 		throw new ReviewTargetError("provider_metadata", `Provider metadata has no usable ${key}.`)
 	}
 	return result
+}
+
+function optionalDescription(value: Record<string, unknown>, key: "body" | "description"): string {
+	const description = value[key]
+	if (description === null || description === undefined) return ""
+	if (typeof description !== "string") {
+		throw new ReviewTargetError("provider_metadata", `Provider metadata has an invalid ${key}.`)
+	}
+	return description
 }
 
 function validHead(value: string): string {
@@ -199,7 +210,7 @@ async function githubMetadata(request: ProviderReviewRequest, signal?: AbortSign
 				"view",
 				request.url,
 				"--json",
-				"headRefName,headRefOid,baseRefName,headRepository,isCrossRepository,url,title",
+				"headRefName,headRefOid,baseRefName,headRepository,isCrossRepository,url,title,body",
 			],
 			{ timeout: PROVIDER_TIMEOUT_MS, maxBuffer: 1024 * 1024, encoding: "utf8", signal },
 		)
@@ -211,6 +222,7 @@ async function githubMetadata(request: ProviderReviewRequest, signal?: AbortSign
 			baseRefName: requiredString(value, "baseRefName"),
 			url: canonicalMetadataUrl(value.url, request),
 			title: sanitizeReviewDisplayText(requiredString(value, "title")),
+			description: optionalDescription(value, "body"),
 			repositoryRelation: githubCliRepositoryRelation(value, request),
 			viaProviderCli: true,
 		}
@@ -233,6 +245,7 @@ async function githubMetadata(request: ProviderReviewRequest, signal?: AbortSign
 		baseRefName: requiredString(value.base, "ref"),
 		url: canonicalMetadataUrl(value.html_url, request),
 		title: sanitizeReviewDisplayText(requiredString(value, "title")),
+		description: optionalDescription(value, "body"),
 		repositoryRelation: githubPublicRepositoryRelation(value.head, request),
 	}
 }
@@ -278,6 +291,7 @@ async function gitlabMetadata(request: ProviderReviewRequest, signal?: AbortSign
 			baseRefName: requiredString(value, "target_branch"),
 			url: canonicalMetadataUrl(value.web_url, request),
 			title: sanitizeReviewDisplayText(requiredString(value, "title")),
+			description: optionalDescription(value, "description"),
 			repositoryRelation: gitlabRepositoryRelation(value),
 			viaProviderCli: true,
 		}
@@ -299,6 +313,7 @@ async function gitlabMetadata(request: ProviderReviewRequest, signal?: AbortSign
 		baseRefName: requiredString(value, "target_branch"),
 		url: canonicalMetadataUrl(value.web_url, request),
 		title: sanitizeReviewDisplayText(requiredString(value, "title")),
+		description: optionalDescription(value, "description"),
 		repositoryRelation: gitlabRepositoryRelation(value),
 	}
 }

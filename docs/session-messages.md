@@ -27,7 +27,7 @@ session; a no is remembered too, so Kimchi does not ask again. Change it any tim
 ```text
 /session-messages enable
 /session-messages disable
-/session-messages        # show the current choice
+/session-messages        # the settings menu in the TUI; elsewhere, the current settings
 ```
 
 Sessions that are already running pick up the change after their current turn. After a
@@ -101,12 +101,37 @@ session. Its user sees
 it when its current step ends; an idle one starts a turn. A reply finds the sender by its
 ref, so it arrives even after the sender's name has changed.
 
-Each session retains the highest hop count it has received since its user last wrote,
-there or through a tag. After 8 hops, sending waits until the user writes again.
-`/session-messages limit 20` changes the number for every session of the profile. One
-count per session (not per conversation) keeps a loop among three sessions from slipping
-past it. The receiver refuses an exact repeat from the same sender for 10 seconds; tagged
-user instructions are exempt.
+Each session keeps the highest hop count it has received since its user last wrote, there
+or through a tag. After 8 hops, sending waits until the user writes again. One count per
+session (not per conversation) stops a loop among three sessions too.
+`/session-messages limit 20` changes the number for every session of the profile;
+`limit off` removes it, so agents keep messaging each other until you write in a session
+or press Esc. The receiver refuses an exact repeat from the same sender for 10 seconds;
+tagged user instructions are exempt.
+
+### Settings
+
+These settings apply to every session of the profile. The middle three decide who answers a session while it
+works on another session's request.
+
+| Setting | Choices | Default | What it changes |
+| --- | --- | --- | --- |
+| Messages between sessions | On, Off | Not asked yet | Whether sessions can message each other. |
+| Questions from requests | Agent decides, Session that asked, Me | Agent decides | Agent decides: the first questionnaire is held, the agent sends its questions with `message_agent` to that session or to the one the request names, and its next questionnaire opens here. Session that asked: every questionnaire is held until the wait runs out. Me: nothing is held. |
+| Tool approvals | Me, Asking agent, its user for risky calls, Asking agent alone | Me | Who answers permission prompts. With the middle choice, the asking session's user decides risky calls in a dialog: shell commands and other tools unless the classifier rated them low risk, anything it rated medium or high, and writes outside this session's folder. Its agent decides the rest. |
+| Wait before asking here | 1 min, 2 min, 5 min, Never | 2 min | How long a question or approval sent away waits before you are asked here. Never waits until an answer or a message from you. |
+| Messages in a row | 4, 8, 16, 32, any number, No limit | 8 | Hops before sending waits for a user; with No limit, agents go on until you write or press Esc. Approvals do not count. |
+
+In the TUI, `/session-messages` opens these as a menu, and each change saves at once. Elsewhere it shows them,
+and `limit <number>|off`, `questions agent|requester|me`, `approvals me|agent|requester` or `wait 1|2|5|never` after it
+changes one.
+
+An approval sent away carries the whole call, the session's folder and the classifier's risk and reason. Only a
+reply from that session that starts with APPROVE or DENY and the approval's code decides it; every other reply is
+a normal message. Each decision shows here. Writing here, turning messages off or no answer in time shows the
+prompt here and closes the other session's dialog; Esc stops the call. Approvals go only to the session whose
+request the current turn works on, never for what you wrote, and ask here once a second session sends work, until
+you write. A session on an older Kimchi build is never asked. A forwarded answer approves nothing.
 
 ## Permission modes
 
@@ -156,8 +181,13 @@ crashed is removed the next time anyone lists. Quitting removes the session's so
 Discovery also reports the messaging protocol version. Restart an older session with the
 current build before sending messages or registering a watch.
 
-Each connection carries one newline-delimited JSON request (`info`, `message`, or
-`watch`) and an acknowledgment. A watch keeps that connection open for one final
+Each connection carries one newline-delimited JSON request (`info`, `delegate`, `message`, or
+`watch`) and an acknowledgment. A session accepts approval requests only from peers it delegated
+work to, verified by a 36-character `delegation` token issued when sending the task and echoed on
+approval frames. An external orchestrator or spawn helper that delivers a worker's first task
+directly over the socket registers that delegation first with `{ "protocol": 2, "type": "delegate",
+"ref": "<worker-ref>" }` on the coordinator's socket, then includes the returned `delegation` token
+on the initial task frame sent to the worker. A watch keeps its connection open for one final
 outcome. Losing a live watch connection reports the peer's exit, including
 an abrupt process stop. Fresh connections cannot post notices. Each frame can contain
 up to 65,536 UTF-16 code units of JSON, excluding its newline. For longer messages,

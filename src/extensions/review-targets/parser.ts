@@ -1,11 +1,12 @@
 import { assertReviewLensId, type ReviewLensId } from "../review-panel/lenses.js"
+import { REVIEW_CONTEXT_FILE_COUNT } from "./change-context.js"
 import { parseProviderReviewUrl } from "./provider-url.js"
 import type { ParsedReviewRequest, ReviewBranchPreference, ReviewPanelParseResult } from "./types.js"
 import { ReviewTargetError } from "./types.js"
 
 export type ReviewOptionTarget = "working-tree" | "branch" | "pull-request"
 
-const COMMON_REVIEW_OPTIONS = ["--fetch", "--lens", "--all", "--concurrency"] as const
+const COMMON_REVIEW_OPTIONS = ["--fetch", "--lens", "--all", "--concurrency", "--context"] as const
 const REVIEW_OPTIONS: Record<ReviewOptionTarget, readonly string[]> = {
 	"working-tree": COMMON_REVIEW_OPTIONS,
 	branch: [...COMMON_REVIEW_OPTIONS, "--base", "--prefer", "--include-working-tree"],
@@ -60,8 +61,10 @@ function optionValue(
 function extractPanelOptions(args: readonly string[]): {
 	targetArgs: string[]
 	panel: ReviewPanelParseResult
+	contextFiles: string[]
 } {
 	const targetArgs: string[] = []
+	const contextFiles: string[] = []
 	const lenses: ReviewLensId[] = []
 	let all = false
 	let concurrency: number | undefined
@@ -70,6 +73,15 @@ function extractPanelOptions(args: readonly string[]): {
 		const argument = args[index]
 		rejectTypographicDashOption(argument)
 		const option = argument.split("=", 1)[0]
+		if (option === "--context") {
+			const { value, nextIndex } = optionValue(args, index, "--context", "a file path")
+			if (contextFiles.length >= REVIEW_CONTEXT_FILE_COUNT) {
+				throw argumentError(`--context accepts at most ${REVIEW_CONTEXT_FILE_COUNT} files.`)
+			}
+			contextFiles.push(value)
+			index = nextIndex
+			continue
+		}
 		if (option === "--lens") {
 			const { value, nextIndex } = optionValue(args, index, "--lens")
 			const lens = assertReviewLensId(value)
@@ -99,7 +111,7 @@ function extractPanelOptions(args: readonly string[]): {
 		targetArgs.push(argument)
 	}
 	if (all && lenses.length > 0) throw argumentError("--lens cannot be combined with --all.")
-	return { targetArgs, panel: { lenses, all, concurrency } }
+	return { targetArgs, panel: { lenses, all, concurrency }, contextFiles }
 }
 
 export interface ReviewTargetGrammar {
@@ -221,6 +233,6 @@ function parseTargetOnlyArgs(args: readonly string[]): ParsedReviewRequest {
 
 /** Parse the tokens following /review. Shell tokenization and UI dispatch belong to the surface adapter. */
 export function parseReviewTargetArgs(args: readonly string[]): ParsedReviewRequest {
-	const { targetArgs, panel } = extractPanelOptions(args)
-	return { ...parseTargetOnlyArgs(targetArgs), panel }
+	const { targetArgs, panel, contextFiles } = extractPanelOptions(args)
+	return { ...parseTargetOnlyArgs(targetArgs), ...(contextFiles.length ? { contextFiles } : {}), panel }
 }

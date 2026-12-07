@@ -23,6 +23,7 @@ All data is **best-effort** — failures are silently swallowed and never block 
 | `transport.ts` | HTTP senders for OTLP Logs and OTLP Metrics |
 | `helpers.ts` | Language inference, line counting, attr builders |
 | `handlers/` | Event-specific logic (messages, tools, session) |
+| `perf/` | Per-process performance lane (`perf.window`), see [Performance Events](#performance-events-perf) |
 
 ## Common Attributes
 
@@ -281,6 +282,62 @@ Common attributes: `run_id`, `workflow_name`, `at` (producer ISO timestamp). Ste
 | `workflow.step.cancelled` | Blocked step abandoned after a sibling failed | — |
 
 > **Privacy:** payloads are content-free at the source (asserted by test in the producer): no step inputs/outputs, no questionnaire text or answers, no log text, no node paths or session keys. Error messages name schemas/fields/tools, never values, and arrive pre-truncated.
+
+## Performance Events (`perf.*`)
+
+The perf lane reports approximate runtime cost of the kimchi process: CPU, memory, I/O and event-loop delay. One singleton per process (`perf/lane.ts`) owns the timers, the activity registry and the sends. A small pi extension (`perf/extension.ts`) tells the lane when runs and session switches start and end. The ACP server reports its session loads and its exit to the lane directly.
+
+This change ships only `perf.window`. The `perf.run` (one record per agent run) and `perf.load` (one record per session load) events follow in a later change.
+
+### `perf.window`
+
+One OTLP log record for about 30 s of process activity. A repeating 30 s timer closes a window, and one more window closes at normal exit. A window covers the time from the end of the previous window (or from lane start, for the first one) to now. Window 1 starts at lane start, not at process start.
+
+Each record has `session.id` = the **device ID** (as for pre-session events) and `client = "pi"`, plus only these attributes. Every value is sent as a string.
+
+| Attribute | Required | Meaning |
+|-----------|----------|---------|
+| `perf.seq` | yes | 1, 2, 3, … one counter per process. A gap means a record was lost after it was built. |
+| `perf.process_id` | yes | Random UUID, created once per process |
+| `perf.device_id` | yes | The device ID (`ensureDeviceId()`) |
+| `source` | yes | `cli` or `acp`, decided once at lane start |
+| `telemetry.os`, `telemetry.arch`, `telemetry.is_wsl`, `telemetry.cli_version` | yes | From `getOsMetadata()` and `getDetectedVersion()`, read once at lane start |
+| `session.parent_id` | no | `KIMCHI_PARENT_SESSION_ID`, only in a child process started with `KIMCHI_SUBAGENT=1` |
+| `user.account_uuid` | no | From the cached startup `/v1/me` call. Can be absent in the first windows. The lane makes no extra call. |
+| `perf.duration_ms` | yes | Wall time of the window (monotonic clock). About 30 000, shorter for `exit`. |
+| `perf.cpu_ms` | yes | CPU time of this process (all threads, no child processes) |
+| `perf.reason` | yes | `interval` or `exit` |
+| `perf.window_index` | yes | 1 for the first window of the process, then +1. A skipped window keeps its index, so a gap with no `perf.seq` gap means a window was skipped while it was being measured. |
+| `perf.idle` | yes | `true` only if no run or load was in progress at any moment of the window |
+| `perf.rss_max_bytes` | yes | Highest RSS seen: sampled every 5 s and at window end, combined with the growth of `maxRSS` |
+| `perf.read_bytes`, `perf.write_bytes` | Linux only | `rchar` / `wchar` delta from `/proc/self/io`. Absent on other OSes or when unreadable. |
+| `perf.el_p50_ms`, `perf.el_p95_ms`, `perf.el_p99_ms`, `perf.el_max_ms` | see note | Event-loop delay in ms, 3 decimals. All four are present, or all four are absent (no samples). |
+
+Normalize by `perf.duration_ms` (for example CPU per second). Data is approximate and self-relative. It never gates a PR.
+
+### When the lane runs
+
+The lane is decided **once** at startup, in the main harness and ACP paths of `cli.ts`. It starts only when all of these are true:
+
+- usage reporting is on (the effective `telemetry.enabled`, including org policy and `KIMCHI_TELEMETRY_ENABLED`);
+- the logs endpoint is set and the telemetry headers have an `authorization` header;
+- `KIMCHI_PERF_TELEMETRY` is not exactly `0` or `false`. This turns off only the perf lane. Other telemetry is not changed.
+- the device ID is not empty.
+
+When the lane is off it does no work: no timers, no sampler, no event-loop monitor, no `/proc` reads. Kimchi subcommands and in-process subagents do not run the lane. A subagent child process (`KIMCHI_SUBAGENT=1`) runs its own lane and tags its records with `session.parent_id`. The perf gate (`tools/perf/scenarios.py`) sets `KIMCHI_PERF_TELEMETRY=0`.
+
+Records go to the logs endpoint through `sendLogBatch()` (its own retries). A batch holds only perf records. Nothing perf-related is ever shown to the user, and a failed measurement or send is skipped silently.
+
+**Exit.** In the TUI and other non-ACP modes, quitting the main session sends the `exit` window. Its send shares the 5 s telemetry drain deadline, so quit never waits more than 5 s for telemetry. In ACP mode, closing a session does not end the lane. The `exit` window is sent when the client closes stdin, or on SIGTERM / SIGHUP / SIGINT, with a 5 s cap. After exit the lane sends nothing more.
+
+### Known limits
+
+- **Not counted as activity.** Their work lands in windows that can say `idle = true`: manual `/compact` and `_kimchi.dev/compact`, `/tree` branch summaries, side-chat runs, ACP re-attach, and background tasks between runs.
+- **Pending session switch.** A failed or cancelled non-ACP session switch keeps its pending mark until the user's next prompt in the old session (or a 10 minute cap). Until then, windows report `idle = false`.
+- **Adaptive GC.** `src/extensions/adaptive-gc.ts` runs a full `Bun.gc(true)` (10 to 40 ms) about 120 s after the agent goes idle. An idle window can show a spike in `cpu_ms` and `el_max_ms`, and a drop in RSS.
+- **Bun event-loop semantics.** Event-loop values follow Bun (resolution 20 ms, idle p50 about 1 ms). Under Node the same code gives about 21 ms. The shipped binary is Bun.
+- **ACP login after startup.** An ACP process that had no API-key `authorization` header at startup (first login during the session, or SSO-only credentials) sends no perf events for its whole life. The existing telemetry behaves the same way.
+- **Sleep.** The timer can fire late after system sleep, and the monotonic clock may skip the sleep. Compare gaps between record times with `perf.duration_ms`.
 
 ## Cumulative Metrics (OTLP Sum)
 

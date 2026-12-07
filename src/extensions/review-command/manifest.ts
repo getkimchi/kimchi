@@ -246,6 +246,10 @@ export async function prepareReviewManifestTarget(
 			commentableLinesPath: join(contextDir, "commentable-lines.json"),
 			diff,
 			limitations: [...anchors.limitations, ...reviewDiffLimitations(diff)],
+			changeContext: {
+				sources: [],
+				files: { pr: "host", comments: "host", intent: "host" },
+			},
 		},
 		cleanup: async () => {},
 	}
