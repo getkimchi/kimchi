@@ -34,6 +34,7 @@ vi.mock("../../resources/store.js", () => ({
 
 import {
 	buildBuiltinGatewayServer,
+	configuredGatewayServerNames,
 	GATEWAY_SERVER_NAME,
 	getGatewayAddresses,
 	hasGatewayAddress,
@@ -77,9 +78,10 @@ describe("buildBuiltinGatewayServer", () => {
 		expect(KIMCHI_MCP_GATEWAY_RESOURCE_ID).toBe("plugins.kimchi-mcp-gateway")
 	})
 
-	it("returns undefined when the resource is disabled, even with a key and URL", () => {
+	it("builds whenever a credential and URL exist, regardless of the legacy resource toggle", () => {
 		configState.environmentKey = "castai_v1_key"
-		expect(buildBuiltinGatewayServer()).toBeUndefined()
+		resourceState.enabled = false
+		expect(buildBuiltinGatewayServer()).toBeDefined()
 	})
 
 	it("returns undefined when no API key is configured", () => {
@@ -206,6 +208,38 @@ describe("hasGatewayAddress", () => {
 
 	it("returns false for an empty config", () => {
 		expect(hasGatewayAddress({ mcpServers: {} }, addresses)).toBe(false)
+	})
+})
+
+describe("configuredGatewayServerNames", () => {
+	beforeEach(() => {
+		regionsState.regions = {
+			us: { castApiUrl: "https://api.cast.ai" },
+			eu: { castApiUrl: "https://api.eu.cast.ai" },
+			"self-hosted": { castApiUrl: "" },
+		}
+		configState.castApiUrl = "https://api.cast.ai"
+	})
+
+	it("returns configured gateway endpoints by name, including renamed entries", () => {
+		const config: McpConfig = {
+			mcpServers: {
+				"my-gateway": { url: "https://api.cast.ai/mcp" },
+				local: { url: "https://gateway.example.com/mcp" },
+				stdio: { command: "stdio-server" },
+			},
+		}
+		expect(configuredGatewayServerNames(config)).toEqual(["my-gateway"])
+	})
+
+	it("does not force discovery for a non-loopback plain-http gateway endpoint", () => {
+		configState.castApiUrl = "http://api.cast.ai"
+		expect(configuredGatewayServerNames(configWith("http://api.cast.ai/mcp"))).toEqual([])
+	})
+
+	it("allows loopback http for local development gateways", () => {
+		configState.castApiUrl = "http://127.0.0.1:8080"
+		expect(configuredGatewayServerNames(configWith("http://127.0.0.1:8080/mcp"))).toEqual(["server-0"])
 	})
 })
 

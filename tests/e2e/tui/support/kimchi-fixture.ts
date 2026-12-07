@@ -159,6 +159,8 @@ export interface CreateKimchiFixtureOptions {
 	initialModel?: string | false
 	creditsResponses?: unknown[]
 	budgetResponses?: unknown[]
+	/** Handle additional HTTP routes on the fake API server before built-in endpoints. */
+	httpHandler?: Parameters<typeof startFakeOpenAiServer>[0]["httpHandler"]
 	/** Org policy served by the fake platform endpoints (api-keys:verify +
 	 *  settings:resolve). Omit to leave them 404 (fail-open, no policy). */
 	policy?: FakeOrgPolicy

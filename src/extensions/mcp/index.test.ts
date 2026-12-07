@@ -150,6 +150,10 @@ vi.mock("./gateway.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./gateway.js")>()),
 	buildBuiltinGatewayServer: () => gatewayState.server,
 	getGatewayAddresses: () => gatewayState.addresses,
+	configuredGatewayServerNames: (config: McpConfig, addresses: readonly string[]) =>
+		Object.entries(config.mcpServers)
+			.filter(([, entry]) => typeof entry.url === "string" && addresses.includes(entry.url))
+			.map(([name]) => name),
 }))
 
 vi.mock("../../config.js", () => ({
@@ -446,13 +450,16 @@ describe("upstream MCP adapter facade", () => {
 			mcpAdapterExtension(harness.api)
 			await start(harness)
 
-			expect(upstream.options).toEqual({ configPath: "/tmp/mcp.json", defaultProtocolVersion: "auto" })
+			expect(upstream.options).toMatchObject({ configPath: "/tmp/mcp.json", defaultProtocolVersion: "auto" })
+			expect(upstream.options?.externalCatalogs).toHaveLength(1)
+			expect(upstream.options?.serverPriority?.("kimchi-mcp-gateway")).toBe(1)
+			expect(upstream.options?.serverPriority?.("docs")).toBe(0)
 			expect(registrations).toHaveLength(1)
 			expect(registrations[0]?.name).toBe("kimchi-mcp-gateway")
 			expect(registrations[0]?.definition).toEqual(gatewayServer.entry)
 		})
 
-		it("does not register the gateway when the resource is disabled", async () => {
+		it("does not register a gateway when none is available", async () => {
 			configState.config = { mcpServers: { docs: { url: "https://example.test/mcp" } } }
 			configState.configPath = "/tmp/mcp.json"
 			const harness = createExtensionApi()
@@ -477,7 +484,10 @@ describe("upstream MCP adapter facade", () => {
 			mcpAdapterExtension(harness.api)
 			await start(harness)
 
-			expect(upstream.options).toEqual({ configPath: "/tmp/mcp.json", defaultProtocolVersion: "auto" })
+			expect(upstream.options).toMatchObject({ configPath: "/tmp/mcp.json", defaultProtocolVersion: "auto" })
+			expect(upstream.options?.startupDiscovery).toEqual({ serverNames: ["manual"], timeoutMs: 10_000 })
+			expect(upstream.options?.externalCatalogs).toHaveLength(1)
+			expect(upstream.options?.serverPriority?.("manual")).toBe(1)
 			expect(registrations).toEqual([])
 		})
 
@@ -524,7 +534,9 @@ describe("upstream MCP adapter facade", () => {
 
 			// Untrusted projects load user config programmatically (pre-existing
 			// behavior); the gateway still registers through the runtime API.
-			expect(upstream.options).toEqual({ config: { mcpServers: {} }, defaultProtocolVersion: "auto" })
+			expect(upstream.options).toMatchObject({ config: { mcpServers: {} }, defaultProtocolVersion: "auto" })
+			expect(upstream.options?.externalCatalogs).toHaveLength(1)
+			expect(upstream.options?.serverPriority?.("kimchi-mcp-gateway")).toBe(1)
 			expect(registrations).toHaveLength(1)
 			expect(registrations[0]?.definition).toEqual(gatewayServer.entry)
 		})

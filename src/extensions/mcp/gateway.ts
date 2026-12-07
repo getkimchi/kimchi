@@ -3,7 +3,6 @@ import { gatewayAuthHeaders, resolveGatewayCredentials } from "../../auth/gatewa
 import { getEnvironmentApiKey, readApiKeyFromConfigFile, resolveEndpoints } from "../../config.js"
 import { KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
 import { REGIONS } from "../../regions.js"
-import { isResourceEnabled } from "../../resources/store.js"
 
 export const KIMCHI_MCP_GATEWAY_RESOURCE_ID = "plugins.kimchi-mcp-gateway"
 
@@ -35,7 +34,12 @@ function gatewayUrlForCastApi(castApiUrl: string): string | undefined {
  */
 function isSecureUrl(url: string): boolean {
 	try {
-		return new URL(url).protocol === "https:"
+		const parsed = new URL(url)
+		if (parsed.protocol === "https:") return true
+		// Loopback HTTP is safe for local development and test gateways: the
+		// credential never leaves the machine. Non-loopback HTTP stays blocked.
+		if (parsed.protocol !== "http:") return false
+		return parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "::1"
 	} catch {
 		// Expected for malformed bases from arbitrary config/env values.
 		return false
@@ -88,7 +92,6 @@ export function getGatewayAddresses(): string[] {
  * the gateway is optional, like any user-configured MCP server.
  */
 export function buildBuiltinGatewayServer(): BuiltInGatewayServer | undefined {
-	if (!isResourceEnabled(KIMCHI_MCP_GATEWAY_RESOURCE_ID)) return undefined
 	const url = gatewayUrlForCastApi(resolveEndpoints().castApiUrl)
 	if (url === undefined || !isSecureUrl(url)) return undefined
 	const credentials = resolveGatewayCredentials({ apiKey: getEnvironmentApiKey() ?? readApiKeyFromConfigFile() ?? "" })
@@ -127,4 +130,23 @@ export function hasGatewayAddress(config: McpConfig, addresses: readonly string[
 		if (normalized !== undefined && gatewayAddresses.has(normalized)) return true
 	}
 	return false
+}
+
+/**
+ * Names of configured servers that point at a gateway address. Only secure
+ * URLs qualify: a configured plain-http endpoint must not receive discovery
+ * traffic just because it reuses a gateway's host.
+ */
+export function configuredGatewayServerNames(
+	config: McpConfig,
+	addresses: readonly string[] = getGatewayAddresses(),
+): string[] {
+	const gatewayAddresses = new Set(addresses)
+	const names: string[] = []
+	for (const [name, entry] of Object.entries(config.mcpServers)) {
+		if (typeof entry.url !== "string" || !isSecureUrl(entry.url)) continue
+		const normalized = normalizeServerUrl(entry.url)
+		if (normalized !== undefined && gatewayAddresses.has(normalized)) names.push(name)
+	}
+	return names
 }

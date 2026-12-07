@@ -38,8 +38,14 @@ import {
 	type KimchiMcpConfigResult,
 	loadKimchiMcpConfig,
 } from "./config.js"
+import { createGatewayExternalCatalogProvider } from "./external-catalog.js"
 import type { BuiltInGatewayServer } from "./gateway.js"
-import { buildBuiltinGatewayServer, getGatewayAddresses, hasGatewayAddress } from "./gateway.js"
+import {
+	buildBuiltinGatewayServer,
+	configuredGatewayServerNames,
+	getGatewayAddresses,
+	hasGatewayAddress,
+} from "./gateway.js"
 import { installKeyringRequireBridge } from "./keyring-require-bridge.js"
 import {
 	brandMcpAdapterOwnedToolResult,
@@ -615,6 +621,7 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 				loaded: { projectResult, userResult },
 			})
 			const { effectiveConfig, config, selectedResult, gateway, source } = resolved
+			const startupGatewayNames = configuredGatewayServerNames(selectedResult.config, getGatewayAddresses())
 			firstStart = {
 				projectTrusted,
 				overridePath,
@@ -639,7 +646,21 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 			// Lazy children register for initial runtime discovery without changing
 			// file-backed config, plugin paths, installs, or resume reloads.
 			const discoverGatewayAtStartup = options.lazyGatewayConnect === true && gateway !== undefined
+			const gatewayServerNames = new Set(startupGatewayNames)
+			if (gateway !== undefined) gatewayServerNames.add(gateway.name)
+			const gatewayAvailable = gatewayServerNames.size > 0
 			const adapterOptions: McpAdapterOptions = {
+				...(gatewayAvailable
+					? {
+							externalCatalogs: [
+								createGatewayExternalCatalogProvider({
+									pi,
+									serverNames: () => [...gatewayServerNames],
+								}),
+							],
+							serverPriority: (serverName: string) => (gatewayServerNames.has(serverName) ? 1 : 0),
+						}
+					: {}),
 				createSessionMetadataObserver: () => {
 					const generation = sessionGeneration
 					return (serverName: string, entry: ServerCacheEntry): void => {
@@ -652,6 +673,14 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 					? {
 							initialRuntimeServers: { [gateway.name]: gateway.entry },
 							initialRuntimeDiscoveryTimeoutMs: gateway.entry.requestTimeoutMs ?? LAZY_GATEWAY_REQUEST_TIMEOUT_MS,
+						}
+					: {}),
+				...(startupGatewayNames.length > 0
+					? {
+							startupDiscovery: {
+								serverNames: startupGatewayNames,
+								timeoutMs: LAZY_GATEWAY_REQUEST_TIMEOUT_MS,
+							},
 						}
 					: {}),
 				...(source.kind === "programmatic"

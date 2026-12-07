@@ -6,6 +6,25 @@ import { join } from "node:path"
 import { createMcpAdapter } from "pi-mcp-adapter"
 import type { ServerEntry } from "pi-mcp-adapter/types"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+const gatewayTestState = vi.hoisted(() => ({ urls: new Set<string>() }))
+
+vi.mock("../../resources/store.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../../resources/store.js")>()),
+	isResourceEnabled: () => true,
+}))
+
+vi.mock("./gateway.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./gateway.js")>()
+	return {
+		...actual,
+		configuredGatewayServerNames: (config: { mcpServers: Record<string, { url?: string }> }) =>
+			Object.entries(config.mcpServers)
+				.filter(([, entry]) => typeof entry.url === "string" && gatewayTestState.urls.has(entry.url))
+				.map(([name]) => name),
+	}
+})
+
 import { createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { createKimchiMcpAdapterExtension } from "./index.js"
@@ -191,6 +210,7 @@ describe("built-in gateway discovery", () => {
 	let ctx: ReturnType<typeof createToolContext>
 
 	beforeEach(async () => {
+		gatewayTestState.urls.clear()
 		rootDir = mkdtempSync(join(tmpdir(), "kimchi-gateway-discovery-"))
 		vi.stubEnv("PI_CODING_AGENT_DIR", join(rootDir, "agent"))
 		vi.stubEnv("HOME", rootDir)
@@ -330,6 +350,24 @@ describe("built-in gateway discovery", () => {
 		host = createExtensionApi()
 		await startHost(true)
 		expect(await search()).toContain("atlassian_get_issue")
+	})
+
+	it("rediscovers a configured lazy gateway despite a valid but empty cached catalog", async () => {
+		await startHost()
+		expect(await search()).toContain("atlassian_get_issue")
+		const cachePath = join(rootDir, "agent", "mcp-cache.json")
+		const cache = JSON.parse(readFileSync(cachePath, "utf8"))
+		expect(cache.servers?.gateway?.tools?.length).toBeGreaterThan(0)
+		await host.emit("session_shutdown", { type: "session_shutdown" }, ctx)
+		cache.servers.gateway.tools = []
+		writeFileSync(cachePath, JSON.stringify(cache))
+		writeConfig({ mcpServers: { gateway: { url: fixture.url, headers: { Authorization: "Bearer fixture-secret" } } } })
+		gatewayTestState.urls.add(fixture.url)
+		host = createExtensionApi()
+		await startHost()
+		await host.emit("input", {}, ctx)
+		expect(await search()).toContain("atlassian_get_issue")
+		expect(fixture.counts["tools/list"]).toBe(2)
 	})
 
 	it("contains a deferred discovery timeout inside the first-input wait", async () => {
