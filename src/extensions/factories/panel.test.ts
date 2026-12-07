@@ -38,7 +38,13 @@ const stopped: Detail = {
 	pending_approval: undefined,
 	allowed_actions: [{ action: "restart" }],
 	need: "Review the stopped run.",
-	stop: { stage: "verify", attempt: 2, reason: "Stage failed.", explanation: "I stopped after the unit check failed." },
+	stop: {
+		stage: "verify",
+		attempt: 2,
+		result_enum: "FACTORY_STOP_RESULT_STAGE_FAILED",
+		reason: "Stage failed.",
+		explanation: "exit code 1: unit check failed",
+	},
 }
 
 function fixture(rows: Detail[] = [waiting, stopped]) {
@@ -380,7 +386,8 @@ it("loads a resting selection once and refreshes the cache on Ctrl+R", async () 
 	f.view.handleInput("j")
 	await vi.advanceTimersByTimeAsync(200)
 	expect(f.text()).toContain("verify (visit 2) · Stage failed.")
-	expect(f.text()).toContain("Author  “I stopped after the unit check failed.”")
+	expect(f.text()).toContain("Detail  exit code 1: unit check failed")
+	expect(f.text()).not.toContain("Author  “exit code 1: unit check failed”")
 	f.view.handleInput("k")
 	await vi.advanceTimersByTimeAsync(0)
 	f.view.handleInput("\x12")
@@ -645,4 +652,25 @@ it("keeps a row in place when a fresh detail reports a new status and successor"
 	expect(f.text()).toContain("Restarted as TASK-parent")
 	f.view.handleInput("j")
 	await vi.waitFor(() => expect(f.text()).toContain(`› ${waiting.task}`))
+})
+
+it("resets submitting when selection changes while a submission is in flight", async () => {
+	const f = fixture([waiting, stopped])
+	await f.view.refresh()
+	let finish!: (value: string) => void
+	f.answer.mockReturnValueOnce(
+		new Promise((resolve) => {
+			finish = resolve
+		}),
+	)
+	f.view.handleInput("a")
+	await vi.waitFor(() => expect(f.text()).toContain("n / Esc  Cancel"))
+	f.view.handleInput("y")
+	// Simulate an external refresh bumping selectionVersion before answer resolves.
+	const refreshed = f.view.refresh()
+	finish("Recorded approve.")
+	await refreshed
+	// Panel must not be wedged in submitting=true: navigation keys work again.
+	f.view.handleInput("j")
+	await vi.waitFor(() => expect(f.text()).toContain(`› ${stopped.task}`))
 })

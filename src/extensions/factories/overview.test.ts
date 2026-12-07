@@ -118,3 +118,12 @@ it("keeps the workflow visible before a first visit and identifies the reached t
 	expect(ended.join(" ")).not.toContain("Flow completed")
 	expect(runTable(testTheme, rows, 4, 74)[5]).toContain(testTheme.fg("error", "●"))
 })
+
+it("attributes stop explanations to Author only for human-authored stops", () => {
+	const rows = factoryRuns()
+	const humanDecline = stripVTControlCharacters(overview(testTheme, rows[2], 120).join("\n"))
+	expect(humanDecline).toContain("Author  “Please include the migration step.”")
+	const stageFailure = stripVTControlCharacters(overview(testTheme, rows[3], 120).join("\n"))
+	expect(stageFailure).toContain("Detail  The export still lacks a header.")
+	expect(stageFailure).not.toContain("Author")
+})

@@ -1,14 +1,15 @@
 import { expect, it, onTestFinished, vi } from "vitest"
-import { shortTime, visitLines, visitResult } from "./results.js"
+import { shortTime, type VisitResult, visitLines } from "./results.js"
 
-it("shows typed facts, including measured zeroes, without opening item text", () => {
-	const visit = visitResult.parse({
+it("shows typed facts, including measured zeroes and attempt summaries, without opening item text", () => {
+	const visit: VisitResult = {
 		stage: "team-Check",
 		state: "done",
 		attempt: 2,
 		tries: 3,
 		start_time: "09:00",
 		end_time: "09:05",
+		summary: "exit code 2: lint failed",
 		items: [
 			{
 				name: "Proposal",
@@ -16,7 +17,6 @@ it("shows typed facts, including measured zeroes, without opening item text", ()
 				can_open: true,
 				id: "proposal",
 				document: { steps: 0 },
-				preview: "Private opening",
 			},
 			{
 				name: "Patch",
@@ -35,9 +35,10 @@ it("shows typed facts, including measured zeroes, without opening item text", ()
 			{ name: "Publication", kind: "link", link: { request_number: 4, merge_status: "merged" } },
 			{ name: "Visit", kind: "unspecified", stage_state: "future-state", uri: "https://example.test/trace" },
 		],
-	})
+	}
 	const lines = visitLines(visit)
 	for (const text of [
+		"Summary  exit code 2: lint failed",
 		"Content ID  proposal",
 		"Steps  0",
 		"Previous commit  aaa",
@@ -59,7 +60,6 @@ it("shows typed facts, including measured zeroes, without opening item text", ()
 		expect(lines).toContain(text)
 	expect(lines.filter((line) => line.startsWith("Content ID"))).toEqual(["Content ID  proposal"])
 	expect(lines.join("\n")).not.toContain("closed-patch")
-	expect(lines.join("\n")).not.toContain("Private opening")
 	expect(lines.join("\n")).not.toContain("false")
 })
 

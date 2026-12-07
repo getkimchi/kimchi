@@ -1,214 +1,245 @@
+import { createServer } from "node:http"
+import type { AddressInfo } from "node:net"
 import { expect, Key, test } from "@microsoft/tui-test"
 import { viewText, waitForText } from "./support/assertions.js"
-import { PROMPT_READY, runMcpKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
-import { mcpToolResult } from "./support/mcp-fixture.js"
+import { PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 import { chatRequests } from "./support/wire-requests.js"
 
 test.use(TUI_TEST_CONFIG)
 
+interface RecordedFactoryRequest {
+	method: string
+	path: string
+	body?: unknown
+}
+
+async function startFakeFactoriesApi() {
+	const orgId = "00000000-0000-4000-8000-000000000001"
+	const waitingRun = {
+		id: "test-run",
+		factoryAlias: "testOrg",
+		pipeline: "ship",
+		currentStage: "Team_PR-watch",
+		status: "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL",
+		revision: "rev-1",
+		issue: { key: "TASK-7", summary: "Tighten the release checklist" },
+	}
+	const otherRun = {
+		id: "index-run",
+		factoryAlias: "testOrg",
+		pipeline: "index",
+		currentStage: "scan",
+		status: "FACTORY_RUN_STATUS_RUNNING",
+		revision: "rev-2",
+		issue: { key: "TASK-3", summary: "Build the navigation index" },
+	}
+
+	const calls: RecordedFactoryRequest[] = []
+	const server = createServer((req, res) => {
+		const chunks: Buffer[] = []
+		req.on("data", (chunk: Buffer) => chunks.push(chunk))
+		req.on("end", () => {
+			const url = new URL(req.url ?? "/", "http://127.0.0.1")
+			const rawBody = Buffer.concat(chunks).toString("utf-8")
+			const body = rawBody ? JSON.parse(rawBody) : undefined
+			calls.push({ method: req.method ?? "GET", path: `${url.pathname}${url.search}`, body })
+
+			const reply = (status: number, payload: unknown) => {
+				res.writeHead(status, { "Content-Type": "application/json" })
+				res.end(JSON.stringify(payload))
+			}
+
+			if (req.headers.authorization !== "Bearer fake") {
+				return reply(401, { message: "unauthenticated" })
+			}
+
+			if (req.method === "POST" && url.pathname === "/ai-optimizer/v1beta/api-keys:verify") {
+				return reply(200, { organizationId: orgId })
+			}
+
+			const prefix = `/application-automation/v1alpha/organizations/${orgId}`
+			if (req.method === "GET" && url.pathname === `${prefix}/factory-runs`) {
+				return reply(200, { items: [waitingRun, otherRun] })
+			}
+			if (req.method === "GET" && url.pathname === `${prefix}/factory-runs/${waitingRun.id}`) {
+				return reply(200, {
+					...waitingRun,
+					stageProgress: [
+						{ stage: "outline", state: "FACTORY_STAGE_STATE_DONE" },
+						{ stage: waitingRun.currentStage, state: "FACTORY_STAGE_STATE_WAITING_FOR_APPROVAL" },
+						{ stage: "publish", state: "FACTORY_STAGE_STATE_NOT_REACHED" },
+						{ stage: "handoff", state: "FACTORY_STAGE_STATE_NOT_REACHED" },
+					],
+					history: [{ kind: "KIND_APPROVAL_REQUESTED", stage: waitingRun.currentStage }],
+					stageAttempts: [
+						{ stage: "outline", attempt: 1, state: "FACTORY_STAGE_STATE_DONE" },
+						{
+							stage: waitingRun.currentStage,
+							attempt: 1,
+							state: "FACTORY_STAGE_STATE_WAITING_FOR_APPROVAL",
+							summary: "checks reported on head commit",
+						},
+					],
+					allowedActions: [
+						{ action: "FACTORY_RUN_ACTION_APPROVE" },
+						{ action: "FACTORY_RUN_ACTION_DECLINE", nextStage: "revise" },
+					],
+					pendingApproval: {
+						id: "test-visit",
+						stage: waitingRun.currentStage,
+						headSha: "a1b2c3d4",
+						checks: { complete: true, items: [{ name: "unit tests", state: "passed" }] },
+					},
+				})
+			}
+			if (req.method === "GET" && url.pathname === `${prefix}/factory-runs/${otherRun.id}`) {
+				return reply(200, {
+					...otherRun,
+					stageProgress: [{ stage: "scan", state: "FACTORY_STAGE_STATE_RUNNING" }],
+				})
+			}
+			if (req.method === "GET" && url.pathname === `${prefix}/factories/testOrg/pipelines/ship`) {
+				return reply(200, {
+					pipeline: "ship",
+					revision: "rev-1",
+					stages: [
+						{ name: "outline", kind: "agent" },
+						{ name: waitingRun.currentStage, kind: "approval" },
+						{ name: "publish", kind: "pullRequest" },
+						{ name: "handoff", kind: "terminal" },
+					],
+				})
+			}
+			if (req.method === "GET" && url.pathname === `${prefix}/factories/testOrg/pipelines/index`) {
+				return reply(200, {
+					pipeline: "index",
+					revision: "rev-2",
+					stages: [
+						{ name: "scan", kind: "agent" },
+						{ name: "upload", kind: "command" },
+					],
+				})
+			}
+			if (
+				req.method === "GET" &&
+				url.pathname === `${prefix}/factory-runs/${waitingRun.id}/stages/${waitingRun.currentStage}/attempts/1/result`
+			) {
+				return reply(200, {
+					tries: 1,
+					items: [
+						{
+							id: "1",
+							canOpen: true,
+							name: "Checks",
+							kind: "FACTORY_ARTIFACT_KIND_CHECKS",
+							checks: { passed: 0 },
+						},
+					],
+				})
+			}
+			if (req.method === "POST" && url.pathname === `${prefix}/factory-runs/${waitingRun.id}:answerApproval`) {
+				return reply(200, {
+					decision: "FACTORY_APPROVAL_DECISION_DECLINE",
+					answeredBy: "reviewer",
+					answerTime: "2030-01-02T03:04:05Z",
+					note: "fix tests",
+				})
+			}
+
+			reply(404, { message: `unexpected route ${req.method} ${url.pathname}` })
+		})
+	})
+
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+	const { port } = server.address() as AddressInfo
+	return {
+		baseUrl: `http://127.0.0.1:${port}`,
+		calls,
+		stop: () => new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
+	}
+}
+
 test("switch factory workflows in place, review an approval and confirm a decline with a note", async ({
 	terminal,
 }) => {
-	const run = {
-		id: "test-run",
-		task: "TASK-7",
-		factory: "testOrg",
-		flow: "ship",
-		stage: "Team_PR-watch",
-		status: "waiting-for-approval",
-		status_enum: "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL",
-	}
-	const other = {
-		...run,
-		id: "index-run",
-		task: "TASK-3",
-		flow: "index",
-		stage: "scan",
-		status: "running",
-		status_enum: "FACTORY_RUN_STATUS_RUNNING",
-	}
-	await runMcpKimchiSession(
-		terminal,
-		{
-			artifactName: "factories-panel",
-			responses: [],
-			mcp: {
-				serverName: "factory",
-				directTools: false,
-				lifecycle: "eager",
-				behavior: {
-					catalogTools: ["list_runs", "get_run", "get_step", "approve_run", "decline_run", "restart_run"].map(
-						(name) => ({
-							name,
-							inputSchema: { type: "object" },
-							annotations: { readOnlyHint: ["list_runs", "get_run", "get_step"].includes(name) },
-						}),
-					),
-					tools: [
-						mcpToolResult(
-							"list_runs",
-							{ content: [], structuredContent: { runs: [run, other] } },
-							{ sort_by: "status" },
-						),
-						mcpToolResult(
-							"get_run",
-							{
-								// The adapter truncates the text at 12 KiB and retains this structured result.
-								content: [{ type: "text", text: "Review the proposal. ".repeat(600) }],
-								structuredContent: {
-									...run,
-									need: "Review the proposal.",
-									work_stages: ["outline", run.stage, "publish"],
-									stage_progress: [
-										{ stage: "outline", state: "done", state_enum: "FACTORY_STAGE_STATE_DONE" },
-										{ stage: run.stage, state: run.status, state_enum: "FACTORY_STAGE_STATE_WAITING_FOR_APPROVAL" },
-										{ stage: "publish", state: "not-reached", state_enum: "FACTORY_STAGE_STATE_NOT_REACHED" },
-										{ stage: "handoff", state: "not-reached", state_enum: "FACTORY_STAGE_STATE_NOT_REACHED" },
-									],
-									history: [{ kind: "approval-requested", sentence: "Approval requested." }],
-									attempts: [
-										{ stage: "outline", attempt: 1, state: "done", state_enum: "FACTORY_STAGE_STATE_DONE" },
-										{
-											stage: run.stage,
-											attempt: 1,
-											state: run.status,
-											state_enum: "FACTORY_STAGE_STATE_WAITING_FOR_APPROVAL",
-										},
-									],
-									allowed_actions: [{ action: "approve" }, { action: "decline", next_stage: "revise" }],
-									pending_approval: {
-										id: "test-visit",
-										stage: run.stage,
-										head_sha: "a1b2c3d4",
-										checks: { complete: true, items: [{ name: "unit tests", state: "passed" }] },
-									},
-								},
-							},
-							{ run_id: run.id },
-						),
-						mcpToolResult(
-							"get_run",
-							{
-								content: [],
-								structuredContent: {
-									...other,
-									need: "",
-									allowed_actions: [],
-									work_stages: ["scan", "upload"],
-									stage_progress: [{ stage: "scan", state: "running" }],
-								},
-							},
-							{ run_id: other.id },
-						),
-						mcpToolResult(
-							"get_step",
-							{
-								content: [],
-								structuredContent: {
-									stage: run.stage,
-									attempt: 1,
-									state: "waiting-for-approval",
-									tries: 1,
-									items: [{ name: "Checks", kind: "checks", can_open: true, id: "1", checks: { passed: 0 } }],
-								},
-							},
-							{ run_id: run.id, stage: run.stage, attempt: 1 },
-						),
-						mcpToolResult(
-							"decline_run",
-							{
-								content: [],
-								structuredContent: {
-									run_id: run.id,
-									answer: {
-										decision: "decline",
-										answered_by: "reviewer",
-										answer_time: "2030-01-02T03:04:05Z",
-										note: "fix tests",
-									},
-								},
-							},
-							{ run_id: run.id, approval_id: "test-visit", note: "fix tests" },
-						),
-					],
+	const api = await startFakeFactoriesApi()
+	try {
+		await runKimchiSession(
+			terminal,
+			{
+				artifactName: "factories-panel",
+				responses: [],
+				env: {
+					KIMCHI_ENABLE_RESOURCES: "extensions.factories",
+					KIMCHI_FACTORY_API_URL: api.baseUrl,
 				},
 			},
-		},
-		async (fixture, trace) => {
-			await fixture.mcp.waitForEvent("tools_listed")
-			terminal.submit("/factories")
-			await fixture.mcp.waitForEvent("tool_called", { where: { name: "list_runs" } })
-			await fixture.mcp.waitForEvent("tool_called", { where: { name: "get_run" } })
-			await waitForText(terminal, "→  Full flow", { full: false })
-			terminal.keyRight()
-			await waitForText(terminal, "Current · Waiting for approval", { full: false })
-			expect(viewText(terminal)).toContain("1 of 3 completed")
-			expect(viewText(terminal)).toContain("◇ handoff")
-			terminal.keyPress("j")
-			await waitForText(terminal, "Current · Running", { full: false })
-			expect(viewText(terminal)).toContain("index  /  TASK-3")
-			expect(viewText(terminal)).toContain("upload")
-			expect(viewText(terminal)).not.toContain("Team_PR-watch")
-			terminal.keyPress("k")
-			await waitForText(terminal, "Current · Waiting for approval", { full: false })
-			terminal.keyLeft()
-			await waitForText(terminal, "[h] History", { full: false })
-			trace.step("full flow stays open across two run switches and returns to the selected run")
-			terminal.keyPress("h")
-			await waitForText(terminal, "Approval requested.", { full: false })
-			terminal.keyEscape()
-			await waitForText(terminal, "[c] Checks", { full: false })
-			terminal.keyPress("c")
-			await waitForText(terminal, "unit tests · passed", { full: false })
-			terminal.keyEscape()
-			await waitForText(terminal, "[v] Visits", { full: false })
-			terminal.keyPress("v")
-			await waitForText(terminal, "Passed  0", { full: false })
-			await waitForText(terminal, "Content ID  1", { full: false })
-			terminal.keyEscape()
-			await waitForText(terminal, "[a] Approve", { full: false })
-			terminal.keyPress("a")
-			await waitForText(terminal, "Approve TASK-7?")
-			await waitForText(terminal, "Commit  a1b2c3d4")
-			terminal.keyEscape()
-			await waitForText(terminal, "↑ ↓  Select", { full: false })
-			terminal.keyPress("y")
-			await waitForText(terminal, "[a] Approve", { full: false })
-			expect(fixture.mcp.eventsOfType("tool_called").map((e) => e.name)).toEqual([
-				"list_runs",
-				"get_run",
-				"get_run",
-				"get_run",
-				"get_step",
-				"get_run",
-			])
-			terminal.keyPress("d")
-			await waitForText(terminal, "Decline TASK-7?")
-			await waitForText(terminal, "unit tests · passed")
-			await waitForText(terminal, "Next stage  revise")
-			terminal.keyPress("e")
-			await waitForText(terminal, "Keep note", { full: false })
-			terminal.write("fix tests")
-			terminal.keyPress(Key.Enter)
-			await waitForText(terminal, "Note  fix tests", { full: false })
-			terminal.keyPress("y")
-			await waitForText(terminal, "Recorded decline by reviewer", { full: false })
-			await waitForText(terminal, "Note: fix tests", { full: false })
-			trace.step("the receipt identifies the recorded decision, reviewer, time and note")
-			terminal.keyPress("q")
-			await waitForText(terminal, PROMPT_READY, { full: false })
-			expect(fixture.mcp.eventsOfType("tool_called").map((e) => e.name)).toEqual([
-				"list_runs",
-				"get_run",
-				"get_run",
-				"get_run",
-				"get_step",
-				"get_run",
-				"get_run",
-				"decline_run",
-				"get_run",
-			])
-			expect(chatRequests(fixture)).toHaveLength(0)
-		},
-	)
+			async (fixture, trace) => {
+				terminal.submit("/factories")
+				await waitForText(terminal, "→  Full flow", { full: false })
+				terminal.keyRight()
+				await waitForText(terminal, "Current · Waiting for approval", { full: false })
+				expect(viewText(terminal)).toContain("1 of 3 completed")
+				expect(viewText(terminal)).toContain("◇ handoff")
+				terminal.keyPress("j")
+				await waitForText(terminal, "Current · Running", { full: false })
+				expect(viewText(terminal)).toContain("index  /  TASK-3")
+				expect(viewText(terminal)).toContain("upload")
+				expect(viewText(terminal)).not.toContain("Team_PR-watch")
+				terminal.keyPress("k")
+				await waitForText(terminal, "Current · Waiting for approval", { full: false })
+				terminal.keyLeft()
+				await waitForText(terminal, "[h] History", { full: false })
+				trace.step("full flow stays open across two run switches and returns to the selected run")
+				terminal.keyPress("h")
+				await waitForText(terminal, "Approval requested.", { full: false })
+				terminal.keyEscape()
+				await waitForText(terminal, "[c] Checks", { full: false })
+				terminal.keyPress("c")
+				await waitForText(terminal, "unit tests · passed", { full: false })
+				terminal.keyEscape()
+				await waitForText(terminal, "[v] Visits", { full: false })
+				terminal.keyPress("v")
+				await waitForText(terminal, "Summary  checks reported on head commit", { full: false })
+				await waitForText(terminal, "Passed  0", { full: false })
+				await waitForText(terminal, "Content ID  1", { full: false })
+				terminal.keyEscape()
+				await waitForText(terminal, "[a] Approve", { full: false })
+				terminal.keyPress("a")
+				await waitForText(terminal, "Approve TASK-7?")
+				await waitForText(terminal, "Commit  a1b2c3d4")
+				terminal.keyEscape()
+				await waitForText(terminal, "↑ ↓  Select", { full: false })
+				terminal.keyPress("y")
+				await waitForText(terminal, "[a] Approve", { full: false })
+				expect(api.calls.filter((c) => c.method === "POST" && c.path.includes(":answerApproval"))).toHaveLength(0)
+				terminal.keyPress("d")
+				await waitForText(terminal, "Decline TASK-7?")
+				await waitForText(terminal, "unit tests · passed")
+				await waitForText(terminal, "Next stage  revise")
+				terminal.keyPress("e")
+				await waitForText(terminal, "Keep note", { full: false })
+				terminal.write("fix tests")
+				terminal.keyPress(Key.Enter)
+				await waitForText(terminal, "Note  fix tests", { full: false })
+				terminal.keyPress("y")
+				await waitForText(terminal, "Recorded decline by reviewer", { full: false })
+				await waitForText(terminal, "Note: fix tests", { full: false })
+				trace.step("the receipt identifies the recorded decision, reviewer, time and note")
+				terminal.keyPress("q")
+				await waitForText(terminal, PROMPT_READY, { full: false })
+				const answerCalls = api.calls.filter((c) => c.method === "POST" && c.path.includes(":answerApproval"))
+				expect(answerCalls).toHaveLength(1)
+				expect(answerCalls[0]?.body).toEqual({
+					approvalId: "test-visit",
+					decision: "FACTORY_APPROVAL_DECISION_DECLINE",
+					note: "fix tests",
+				})
+				expect(api.calls.filter((c) => c.path === "/ai-optimizer/v1beta/api-keys:verify")).toHaveLength(1)
+				expect(chatRequests(fixture)).toHaveLength(0)
+			},
+		)
+	} finally {
+		await api.stop()
+	}
 })

@@ -1,7 +1,9 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { isKeyRelease, Key, matchesKey, visibleWidth } from "@earendil-works/pi-tui"
+import { isResourceEnabled } from "../resources/store.js"
 import { truncateLinesToWidth } from "../truncate-lines.js"
 import { isExperimentalFeaturesEnabled } from "./experimental.js"
+import { FACTORIES_RESOURCE_ID } from "./factories/index.js"
 import { getRatingHelpEntries } from "./feedback/rating-keys.js"
 import { SLASH_COMMANDS } from "./slash-commands.js"
 
@@ -25,7 +27,7 @@ function buildHelpRows(terminal: boolean): HelpRow[] {
 		{ kind: "heading", text: "Slash Commands" },
 		...Object.entries(SLASH_COMMANDS)
 			.filter(([key]) => key !== "review" || isExperimentalFeaturesEnabled())
-			.filter(([key]) => key !== "factories" || terminal)
+			.filter(([key]) => key !== "factories" || (terminal && isResourceEnabled(FACTORIES_RESOURCE_ID)))
 			.map(([key, { hint }]) => ({
 				kind: "entry" as const,
 				key: `/${key}`,

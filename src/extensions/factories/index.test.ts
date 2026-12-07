@@ -3,26 +3,17 @@ import { expect, it, vi } from "vitest"
 import { createCommandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { testTheme } from "../__mocks__/theme.js"
-import { setupMessage } from "./client.js"
+import { signInMessage } from "./client.js"
 import factoriesExtension from "./index.js"
 import { FactoriesPanel } from "./panel.js"
 
-it("asks for a restart when the MCP plugin is off", async () => {
-	const pi = createExtensionApi()
-	const ctx = createCommandContext()
-	factoriesExtension(pi.api)
-	await pi.getRegisteredCommand("factories").handler("", ctx)
-	expect(ctx.ui.notify).toHaveBeenCalledWith("Enable MCP apps in /resources and restart Kimchi.", "info")
-	expect(ctx.ui.custom).not.toHaveBeenCalled()
-})
-
-it("opens the inline menu, shows loading and cleans up after a missing-server error", async () => {
+it("opens the inline menu, shows loading and cleans up after an unauthenticated error", async () => {
 	const pi = createExtensionApi()
 	const ctx = createCommandContext()
 	const dispose = vi.spyOn(FactoriesPanel.prototype, "dispose")
-	let finish!: (value: undefined) => void
-	const call = vi.fn().mockReturnValue(
-		new Promise((resolve) => {
+	let finish!: (value: string | undefined) => void
+	const getToken = vi.fn().mockReturnValue(
+		new Promise<string | undefined>((resolve) => {
 			finish = resolve
 		}),
 	)
@@ -32,10 +23,10 @@ it("opens the inline menu, shows loading and cleans up after a missing-server er
 		const panel = await factory(screen, testTheme, getKeybindings() as Parameters<typeof factory>[2], vi.fn())
 		expect(panel.render(140).join("\n")).toContain("Reading factory runs")
 		finish(undefined)
-		await vi.waitFor(() => expect(panel.render(140).join("\n")).toContain(setupMessage))
+		await vi.waitFor(() => expect(panel.render(140).join("\n")).toContain(signInMessage))
 	})
 	try {
-		factoriesExtension(pi.api, call)
+		factoriesExtension(pi.api, { baseUrl: "https://api.example.test", organizationId: "org-1", getToken })
 		await pi.getRegisteredCommand("factories").handler("", ctx)
 		expect(ctx.ui.custom).toHaveBeenCalledWith(expect.any(Function))
 		expect(dispose).toHaveBeenCalledOnce()
@@ -46,8 +37,13 @@ it("opens the inline menu, shows loading and cleans up after a missing-server er
 
 it("does not start a terminal panel or read data in an RPC session", async () => {
 	const pi = createExtensionApi()
-	const call = vi.fn()
-	factoriesExtension(pi.api, call)
+	const fetchMock = vi.fn<typeof globalThis.fetch>()
+	factoriesExtension(pi.api, {
+		fetch: fetchMock,
+		baseUrl: "https://api.example.test",
+		organizationId: "org-1",
+		getToken: async () => "tok-1",
+	})
 	await pi.getRegisteredCommand("factories").handler("", { ...createCommandContext(), mode: "rpc" })
-	expect(call).not.toHaveBeenCalled()
+	expect(fetchMock).not.toHaveBeenCalled()
 })

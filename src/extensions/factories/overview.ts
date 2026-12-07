@@ -91,6 +91,18 @@ function twoLines(text: string, width: number) {
 	return lines.length > 2 ? [lines[0], truncateToWidth(lines.slice(1).join(" "), width, "…")] : lines
 }
 
+const AUTHORED_STOP_RESULTS = new Set([
+	"FACTORY_STOP_RESULT_DECLINED_BY_A_PERSON",
+	"FACTORY_STOP_RESULT_FLOW_ROUTED_TO_A_PERSON",
+])
+
+export function stopExplanationLine(stop: NonNullable<Detail["stop"]>): string | undefined {
+	if (!stop.explanation) return undefined
+	return stop.result_enum && AUTHORED_STOP_RESULTS.has(stop.result_enum)
+		? `Author  “${stop.explanation}”`
+		: `Detail  ${stop.explanation}`
+}
+
 export function evidence(theme: Theme, d: Detail) {
 	const p = d.pending_approval
 	const situation: string[] = []
@@ -100,7 +112,8 @@ export function evidence(theme: Theme, d: Detail) {
 			const s = d.stop
 			const origin = s.stage && `${s.stage}${s.attempt ? ` (visit ${s.attempt})` : ""} · `
 			situation.push(`${origin}${s.reason}`)
-			if (s.explanation) situation.push(`Author  “${s.explanation}”`)
+			const detail = stopExplanationLine(s)
+			if (detail) situation.push(detail)
 		} else if (d.need) situation.push(d.need)
 	}
 	const facts: string[] = []

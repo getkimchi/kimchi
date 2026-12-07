@@ -174,15 +174,16 @@ export class FactoriesPanel {
 		this.notice = ""
 		this.loading = action === "restart" ? "Requesting restart…" : "Sending answer…"
 		this.tui.requestRender()
-		let notice: string
+		let notice = ""
 		try {
 			notice = await this.client.answer(action, d, this.note)
 		} catch (error) {
 			notice = words(error)
+		} finally {
+			this.submitting = false
 		}
 		if (version !== this.selectionVersion) return
 		this.notice = notice
-		this.submitting = false
 		this.details.delete(d.id)
 		await this.select(this.selected)
 	}

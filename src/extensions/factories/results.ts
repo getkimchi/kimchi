@@ -1,57 +1,57 @@
-import { z } from "zod"
 import { safePanelText } from "../../components/input-panel.js"
 import { formatRelativeTime } from "../../components/relative-time.js"
 
-export const line = z.string().transform((value) => safePanelText(value).replaceAll("\n", " "))
-const count = z.number().int().optional()
-export const recordedAnswer = z.object({
-	decision: line,
-	answered_by: line.optional(),
-	answer_time: line.optional(),
-	note: line.optional(),
-})
-export const attempt = z.object({
-	stage: line,
-	attempt: z.number().int().positive(),
-	visit_index: z.number().int().positive().optional(),
-	visit_count: z.number().int().positive().optional(),
-	state: line,
-	state_enum: z.string().optional(),
-	answer: recordedAnswer.optional(),
-})
-const sha = line.optional()
-const item = z.object({
-	id: line.optional(),
-	can_open: z.boolean().optional(),
-	name: line,
-	kind: line,
-	produced_time: line.optional(),
-	uri: line.optional(),
-	document: z.object({ steps: count }).optional(),
-	commit: z
-		.object({ start_sha: sha, head_sha: sha, changed_files: count, paths_truncated: z.boolean().optional() })
-		.optional(),
-	checks: z
-		.object({
-			head_sha: sha,
-			exit_code: count,
-			complete: z.boolean().optional(),
-			total: count,
-			passed: count,
-			failed: count,
-		})
-		.optional(),
-	review: z.object({ verdict: line.optional(), findings: count }).optional(),
-	decision: recordedAnswer.extend({ head_sha: sha }).optional(),
-	link: z.object({ head_sha: sha, request_number: count, merge_status: line.optional() }).optional(),
-	stage_state: line.optional(),
-})
-export const visitResult = attempt.extend({
-	tries: z.number().int(),
-	start_time: line.optional(),
-	end_time: line.optional(),
-	items: z.array(item),
-})
+export function cleanLine(value: unknown): string {
+	return typeof value === "string" ? safePanelText(value).replaceAll("\n", " ") : ""
+}
+
+export interface RecordedAnswer {
+	decision: string
+	answered_by?: string
+	answer_time?: string
+	note?: string
+}
+
+export interface Attempt {
+	stage: string
+	attempt: number
+	visit_index?: number
+	visit_count?: number
+	state: string
+	state_enum?: string
+	start_time?: string
+	end_time?: string
+	summary?: string
+	answer?: RecordedAnswer
+}
+
+export interface VisitItem {
+	id?: string
+	can_open?: boolean
+	name: string
+	kind: string
+	produced_time?: string
+	uri?: string
+	document?: { steps?: number }
+	commit?: { start_sha?: string; head_sha?: string; changed_files?: number; paths_truncated?: boolean }
+	checks?: {
+		head_sha?: string
+		exit_code?: number
+		complete?: boolean
+		total?: number
+		passed?: number
+		failed?: number
+	}
+	review?: { verdict?: string; findings?: number }
+	decision?: RecordedAnswer & { head_sha?: string }
+	link?: { head_sha?: string; request_number?: number; merge_status?: string }
+	stage_state?: string
+}
+
+export interface VisitResult extends Attempt {
+	tries: number
+	items: VisitItem[]
+}
 
 export function shortId(id: string) {
 	return id.slice(0, 8)
@@ -61,7 +61,7 @@ export function shortTime(value: string) {
 	return formatRelativeTime(new Date(value))
 }
 
-export function answerAttribution(answer: z.infer<typeof recordedAnswer>) {
+export function answerAttribution(answer: RecordedAnswer) {
 	const lines: string[] = []
 	if (answer.answered_by) lines.push(`Answered by  ${answer.answered_by}`)
 	if (answer.answer_time) lines.push(`Answered at  ${shortTime(answer.answer_time)}`)
@@ -69,13 +69,14 @@ export function answerAttribution(answer: z.infer<typeof recordedAnswer>) {
 	return lines
 }
 
-export function visitLines(visit: z.infer<typeof visitResult>) {
+export function visitLines(visit: VisitResult) {
 	const lines = [
 		`Stage  ${visit.stage}     Status  ${visit.state}`,
 		`Visit  ${visit.attempt}${visit.tries >= visit.attempt ? ` of ${visit.tries}` : ""}`,
 	]
 	if (visit.start_time) lines.push(`Started  ${shortTime(visit.start_time)}`)
 	if (visit.end_time) lines.push(`Ended  ${shortTime(visit.end_time)}`)
+	if (visit.summary) lines.push(`Summary  ${visit.summary}`)
 	if (
 		visit.answer &&
 		visit.answer.decision !== "unspecified" &&

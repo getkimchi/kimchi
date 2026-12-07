@@ -2,7 +2,7 @@ import { stripVTControlCharacters } from "node:util"
 import { expect, it } from "vitest"
 import { factoryRuns } from "../__mocks__/factory-runs.js"
 import { testTheme } from "../__mocks__/theme.js"
-import { checkLines, confirmation } from "./views.js"
+import { checkLines, confirmation, historyLines } from "./views.js"
 
 it("shows the reviewed stage once and keeps wrapped check links indented", () => {
 	const [run] = factoryRuns()
@@ -26,4 +26,36 @@ it("shows the reviewed stage once and keeps wrapped check links indented", () =>
 	const screen = result.lines.map(stripVTControlCharacters)
 	expect(screen.filter((l) => l.includes(detail.stage))).toHaveLength(1)
 	expect(screen).toContain("Commit  abcdf012   ·   1 passed")
+})
+
+it("attributes history stop explanations neutrally for system failures and to Author for human stops", () => {
+	const [run] = factoryRuns()
+	const lines = historyLines({
+		...run,
+		history: [
+			{
+				kind: "run-finished",
+				sentence: "Run finished. Stage failed.",
+				stop: {
+					stage: "verify",
+					result_enum: "FACTORY_STOP_RESULT_STAGE_FAILED",
+					reason: "Stage failed.",
+					explanation: "exit code 2: push failed",
+				},
+			},
+			{
+				kind: "run-finished",
+				sentence: "Run finished. Declined by a person.",
+				stop: {
+					stage: "review",
+					result_enum: "FACTORY_STOP_RESULT_DECLINED_BY_A_PERSON",
+					reason: "Declined by a person.",
+					explanation: "Split this change.",
+				},
+			},
+		],
+	})
+	expect(lines).toContain("Detail  exit code 2: push failed")
+	expect(lines).not.toContain("Author  “exit code 2: push failed”")
+	expect(lines).toContain("Author  “Split this change.”")
 })

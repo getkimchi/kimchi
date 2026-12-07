@@ -55,6 +55,7 @@ export function factoryRuns(now = new Date()): Detail[] {
 	failed.stop = {
 		stage: "verify",
 		attempt: 2,
+		result_enum: "FACTORY_STOP_RESULT_STAGE_RAN_OUT_OF_TRIES",
 		reason: "Stage ran out of tries.",
 		explanation: "The export still lacks a header.",
 	}
@@ -92,6 +93,7 @@ export function factoryRuns(now = new Date()): Detail[] {
 	ended.stop = {
 		stage: work[3],
 		attempt: 1,
+		result_enum: "FACTORY_STOP_RESULT_DECLINED_BY_A_PERSON",
 		reason: "Declined by a person.",
 		explanation: "Please include the migration step.",
 	}

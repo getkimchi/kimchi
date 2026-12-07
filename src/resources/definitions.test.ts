@@ -123,6 +123,16 @@ describe("resource definitions", () => {
 		})
 	})
 
+	it("registers Factory runs as an opt-in experimental extension", () => {
+		expect(getResourceDefinitions().find((resource) => resource.id === "extensions.factories")).toMatchObject({
+			kind: "extensions",
+			experimental: true,
+			label: "Factory runs",
+			defaultEnabled: false,
+			restartRequired: true,
+		})
+	})
+
 	it('registers the side chat "Add to side chat" button as a default-off extension resource', () => {
 		const resource = getResourceDefinitions().find((candidate) => candidate.id === "extensions.side-chat-pill")
 		expect(resource).toMatchObject({

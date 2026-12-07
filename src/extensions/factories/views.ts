@@ -2,7 +2,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent"
 import { type Input, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import { safePanelText } from "../../components/input-panel.js"
 import type { Action, Detail } from "./client.js"
-import { evidence, statusCell } from "./overview.js"
+import { evidence, statusCell, stopExplanationLine } from "./overview.js"
 import { answerAttribution, shortId, shortTime } from "./results.js"
 
 export const actions = { approve: ["a", "Approve"], decline: ["d", "Decline"], restart: ["r", "Restart"] } as const
@@ -16,15 +16,16 @@ export function checkLines(theme: Theme, d: Detail, width: number) {
 	])
 }
 export function historyLines(d: Detail) {
-	return (d.history ?? [])
-		.slice(0, 5)
-		.flatMap((e) => [
+	return (d.history ?? []).slice(0, 5).flatMap((e) => {
+		const stopDetail = e.stop ? stopExplanationLine(e.stop) : undefined
+		return [
 			[e.occur_time && shortTime(e.occur_time), e.stage, e.sentence, e.head_sha && shortId(e.head_sha)]
 				.filter(Boolean)
 				.join("  ·  "),
 			...(e.answer ? answerAttribution(e.answer) : []),
-			...(e.stop?.explanation ? [`Author  “${e.stop.explanation}”`] : []),
-		])
+			...(stopDetail ? [stopDetail] : []),
+		]
+	})
 }
 export function confirmation(
 	theme: Theme,

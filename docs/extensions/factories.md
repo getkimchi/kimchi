@@ -2,13 +2,11 @@
 
 Open `/factories` to browse runs and answer a waiting run. The menu opens in the Kimchi terminal’s input area and keeps the conversation visible above it. Browsing runs uses no model turns.
 
-## Set up the server
+## Enable and sign in
 
-No factory MCP server is published yet. If you have a compatible stdio server, register it as `factory` under `mcpServers` in `~/.config/kimchi/harness/mcp.json`, using the command and arguments supplied with it. It must offer `list_runs`, `get_run`, `get_step`, `approve_run`, `decline_run` and `restart_run`.
+Enable **Factory runs** under **Experimental** in `/resources` (or set `KIMCHI_ENABLE_RESOURCES=extensions.factories`) and restart Kimchi.
 
-Set `directTools` to `false` to use the gateway without adding six tool schemas to each model turn. Set `lifecycle` to `"eager"` to start the server at session launch and discover its read-only tools for Plan mode.
-
-If **MCP apps** is off, enable it in `/resources` and restart Kimchi. If only the server configuration changed, run `/reload`. Open `/mcp` and expand `factory` to check the six tools.
+Sign in with `kimchi login` so `/factories` can call the factories API directly for your organization — no MCP server configuration is required for the terminal panel. Answering approvals or restarting runs requires an SSO login (`kimchi login`) with write permission in a factory-enabled organization.
 
 ## Browse the menu
 
@@ -28,7 +26,7 @@ In **Full flow**, **↑/↓** or **j/k** switches runs without closing the scree
 
 Long workflows open at the current stage. **PgUp/PgDn** scrolls through the rest. **Ctrl+R** refreshes the list and selected run. A failed list refresh keeps the previous list visible. **←** or **Esc** returns to **Runs** with the same run selected. A second **Esc** restores the prompt. Queued runs show their upcoming stages. When the server supplies only visits and the current stage, **Known stages** identifies the partial view.
 
-A stopped run shows the cause and any explanation from its author. **h** shows the five newest history entries, **c** opens individual checks and **v** opens a visit summary. **←/→** switches visits, **PgUp/PgDn** scrolls and **Esc** returns. An item with readable content shows a **Content ID**. Ask for that item to read an excerpt.
+A stopped run shows the cause and any recorded author note or sanitized failure detail. **h** shows the five newest history entries, **c** opens individual checks and **v** opens a visit summary (including any redacted stage failure summary). **←/→** switches visits, **PgUp/PgDn** scrolls and **Esc** returns. An item with readable content shows a **Content ID**. Ask for that item to read an excerpt.
 
 ![Full flow for TASK-5 with two completed stages and verify highlighted as failed.](../assets/factories/panel-failed.png)
 
@@ -40,8 +38,8 @@ The receipt shows the recorded decision, person, time and returned note, or the 
 
 ## How it works
 
-The session’s MCP gateway applies Plan mode, the server adapter’s configured approval and its output guard (the panel can use retained structured data when the model text is truncated), with project trust determining which server configuration the panel can use. Panel actions bypass Kimchi’s model tool-call pipeline, including deny rules, the permission prompt, the classifier, PreToolUse hooks and session tool-call recording.
+`/factories` reads runs and submits confirmed actions directly against your configured Kimchi platform API endpoint using your active session credentials (OAuth SSO with automatic token refresh, or API key for read-only inspection). It does not depend on MCP apps or model tool calls, and it works in every permission mode.
 
 ## Use the skill
 
-Enable **Factory runs skill** in `/resources` and restart Kimchi. The agent can select it by description, or you can invoke `/skill:factory-runs`. It covers investigating one recorded visit at a time and acting only on instructions from the person. Artifacts, plans, diffs and logs require an explicit request.
+Enable **Factory runs skill** in `/resources` and restart Kimchi to let the agent inspect or act on factory runs when a factory MCP server is connected in `~/.config/kimchi/harness/mcp.json` or through the Kimchi MCP gateway. The agent can select it by description, or you can invoke `/skill:factory-runs`. It covers investigating one recorded visit at a time and acting only on instructions from the person. Artifacts, plans, diffs and logs require an explicit request.
