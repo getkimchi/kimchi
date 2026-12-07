@@ -233,6 +233,30 @@ egress proxy and its destination-address policy, but full redirect-scheme
 provenance is not claimed for those separate targets. Closing a paused target
 is not a pre-network barrier and is not treated as a fix.
 
+### Response size
+
+The native client rejects a declared `Content-Length` above 5 MiB before
+reading the body, then counts bytes after gzip, deflate or Brotli decoding
+and destroys the response if the decoded total crosses the same limit.
+
+The browser's CDP guard applies that budget to each main-document network
+response. Response-stage `Fetch` interception rejects an oversized declared
+length before body delivery. For unknown-length, chunked and compressed
+responses, `Network.dataReceived.dataLength` counts decoded chunks as they
+arrive. Crossing the budget records a `too_large` result and stops loading
+before `response.body()`, `page.textContent()` or `page.content()` can return
+the document. This works for plain HTTP and for HTTPS inside an opaque
+`CONNECT` tunnel; TLS ciphertext and compressed wire length are not mistaken
+for decoded size. Each later main navigation gets a fresh budget, while
+subresources do not consume the main document's budget.
+
+CDP notifications can be coalesced, so a sender or socket may carry some
+additional data beyond the logical limit before the abort takes effect. The
+bound is enforced while the response streams, not as an exact wire-byte cut
+at 5 MiB. A small script can also generate a large DOM without a large
+network response; the existing final serialized HTML/text checks reject
+that output, but cannot prevent the browser from creating such a DOM first.
+
 Unit tests pin the launch and context options. If you remove one, a test
 fails.
 
@@ -411,8 +435,8 @@ failed `web_fetch` result. Nothing changes between turns or on replay.
 - `browser-pool.test.ts`: the pinned launch flags and context options, and
   the idle timer while pages are open.
 - `page-fetcher.test.ts`, `execute-handler.test.ts` and
-  `tool-rendering.test.ts`: block, proxy and downgrade error handling, and
-  the red error line in the TUI.
+  `tool-rendering.test.ts`: block, downgrade and response-size error
+  handling, extraction avoidance, and the red error line in the TUI.
 - `fetch-error.test.ts`, `page-fetcher.test.ts`, `execute-handler.test.ts`
   and `tool-rendering.test.ts` also retain legacy synthetic unchecked-host
   warning fixtures for compatibility, and those tests still pass. New
@@ -422,7 +446,11 @@ failed `web_fetch` result. Nothing changes between turns or on replay.
   `https-downgrade-guard.integration.test.ts`: protocol provenance and real
   Chromium single/multi-hop, script-navigation and subresource downgrade
   cases, with zero cleartext-sink DNS lookups, dials, sockets and requests.
-  Browser integration files skip when no Playwright browser is installed.
+- `browser-response-size.integration.test.ts`: real Chromium early declared-
+  length rejection, gradual chunked HTML, decoded HTTPS gzip, sender abort
+  before terminal chunks/trailers, and correctly-sized streaming/compressed
+  controls. Browser integration files skip when no Playwright browser is
+  installed.
 - `integration.test.ts`: the browser path with a real Chromium, including
   subresources, script navigations, numeric upstream `CONNECT`/absolute-form
   forwarding with zero divergent-hostname sink connections, and

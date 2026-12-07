@@ -23,6 +23,10 @@ export interface MainNavigationDowngrade {
 export interface HTTPSDowngradeGuard {
 	/** Recorded independently of the error text Chromium happens to produce. */
 	mainNavigationDowngrade(): MainNavigationDowngrade | undefined
+	/** Set before Chromium is asked to abort an oversized main-document response. */
+	mainResponseTooLarge(): boolean
+	/** Resolves immediately when the current page has an oversized main response. */
+	waitForMainResponseTooLarge(): Promise<void>
 	close(): Promise<void>
 }
 
@@ -37,6 +41,7 @@ export async function installHTTPSDowngradeGuard(
 	page: Page,
 	initialURL: string,
 	proxyCredentials: { username: string; password: string } | undefined,
+	maxResponseBytes: number,
 ): Promise<HTTPSDowngradeGuard> {
 	const session = await page.context().newCDPSession(page)
 	const requestSources = new Map<string, HTTPSource>()
@@ -44,7 +49,16 @@ export async function installHTTPSDowngradeGuard(
 	const proxyAuthAttempts = new Set<string>()
 	let mainFrameId: string | undefined
 	let mainDowngrade: MainNavigationDowngrade | undefined
+	let mainResponseExceeded = false
+	let notifyMainResponseTooLarge: () => void = () => {}
+	const mainResponseTooLarge = new Promise<void>((resolve) => {
+		notifyMainResponseTooLarge = resolve
+	})
+	let activeNetworkId: string | undefined
+	let activeDecodedBytes = 0
+	let ignoreActiveData = false
 	let fetchEnabled = false
+	let networkEnabled = false
 	let closed = false
 
 	const sourceForFrame = (frameId: string): HTTPSource | undefined => {
@@ -66,12 +80,43 @@ export async function installHTTPSDowngradeGuard(
 		mainDowngrade ??= downgrade
 	}
 
+	const recordMainResponseTooLarge = (): void => {
+		// Set the observable result before asking Chromium to stop. Page.stopLoading
+		// can make page.goto either resolve or reject, so callers must not infer the
+		// size failure from Chromium's navigation error.
+		if (mainResponseExceeded) return
+		mainResponseExceeded = true
+		notifyMainResponseTooLarge()
+	}
+
+	const beginMainNavigation = (networkId: string | undefined, redirect: boolean): void => {
+		if (redirect) {
+			// Chromium uses one Network request ID across a redirect chain. The next
+			// response is a new document body, not more bytes for the redirect body.
+			activeNetworkId ??= networkId
+		} else {
+			// A later script-initiated navigation gets a fresh decoded-byte budget.
+			activeNetworkId = networkId
+		}
+		activeDecodedBytes = 0
+		ignoreActiveData = false
+	}
+
+	const onDataReceived = (event: { requestId: string; dataLength: number }): void => {
+		if (closed || mainResponseExceeded || ignoreActiveData || event.requestId !== activeNetworkId) return
+		activeDecodedBytes += event.dataLength
+		if (activeDecodedBytes <= maxResponseBytes) return
+		recordMainResponseTooLarge()
+		void session.send("Page.stopLoading").catch(() => {})
+	}
+
 	const onRequestPaused = (event: {
 		requestId: string
 		request: { url: string }
 		frameId: string
 		resourceType: string
 		redirectedRequestId?: string
+		networkId?: string
 		responseStatusCode?: number
 		responseErrorReason?: string
 		responseHeaders?: Array<{ name: string; value: string }>
@@ -80,6 +125,13 @@ export async function installHTTPSDowngradeGuard(
 		if (event.responseStatusCode !== undefined || event.responseErrorReason !== undefined) {
 			const status = event.responseStatusCode ?? 0
 			const redirect = [301, 302, 303, 307, 308].includes(status)
+			if (isMainNavigation(event)) ignoreActiveData = redirect
+			const declaredLength = contentLength(event.responseHeaders)
+			if (isMainNavigation(event) && !redirect && declaredLength !== undefined && declaredLength > maxResponseBytes) {
+				recordMainResponseTooLarge()
+				failRequest(session, event.requestId)
+				return
+			}
 			const location = event.responseHeaders?.find((header) => header.name.toLowerCase() === "location")?.value
 			const source = httpSource(event.request.url)
 			let next: HTTPSource | undefined
@@ -98,6 +150,7 @@ export async function installHTTPSDowngradeGuard(
 			}
 			return
 		}
+		if (isMainNavigation(event)) beginMainNavigation(event.networkId, event.redirectedRequestId !== undefined)
 		const next = httpSource(event.request.url)
 		if (next) requestSources.set(event.requestId, next)
 
@@ -158,6 +211,7 @@ export async function installHTTPSDowngradeGuard(
 		void session.send("Fetch.continueWithAuth", { requestId: event.requestId, authChallengeResponse }).catch(() => {})
 	}
 
+	session.on("Network.dataReceived", onDataReceived)
 	session.on("Fetch.requestPaused", onRequestPaused)
 	session.on("Fetch.authRequired", onAuthRequired)
 	session.on("Page.frameAttached", onFrameAttached)
@@ -167,6 +221,7 @@ export async function installHTTPSDowngradeGuard(
 	const close = async (): Promise<void> => {
 		if (closed) return
 		closed = true
+		session.off("Network.dataReceived", onDataReceived)
 		session.off("Fetch.requestPaused", onRequestPaused)
 		session.off("Fetch.authRequired", onAuthRequired)
 		session.off("Page.frameAttached", onFrameAttached)
@@ -175,12 +230,16 @@ export async function installHTTPSDowngradeGuard(
 		requestSources.clear()
 		frames.clear()
 		proxyAuthAttempts.clear()
+		activeNetworkId = undefined
 		if (fetchEnabled) await session.send("Fetch.disable").catch(() => {})
+		if (networkEnabled) await session.send("Network.disable").catch(() => {})
 		await session.detach().catch(() => {})
 	}
 
 	try {
 		await session.send("Page.enable")
+		await session.send("Network.enable")
+		networkEnabled = true
 		await session.send("Fetch.enable", {
 			handleAuthRequests: true,
 			patterns: [
@@ -211,8 +270,17 @@ export async function installHTTPSDowngradeGuard(
 
 	return {
 		mainNavigationDowngrade: () => mainDowngrade,
+		mainResponseTooLarge: () => mainResponseExceeded,
+		waitForMainResponseTooLarge: () => mainResponseTooLarge,
 		close,
 	}
+}
+
+function contentLength(headers: Array<{ name: string; value: string }> | undefined): number | undefined {
+	const value = headers?.find((header) => header.name.toLowerCase() === "content-length")?.value.trim()
+	if (!value) return undefined
+	const length = Number(value)
+	return Number.isFinite(length) && length >= 0 ? length : undefined
 }
 
 function httpSource(url: string): HTTPSource | undefined {
