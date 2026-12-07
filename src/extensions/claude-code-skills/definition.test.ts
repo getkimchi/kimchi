@@ -480,20 +480,21 @@ describe("Claude Code skill discovery", () => {
 			expect(getConfiguredSkillResourcePaths(cwd, ["~/.claude/skills"], { skipNativeDuplicates: true })).toEqual([])
 		})
 
-		it("fails open when pi skill-filter settings could disable the native twin", () => {
+		it("preserves the Claude fallback for a disabled native twin, deduping only enabled candidates", () => {
 			const cwd = seedProject()
 			writeSkill(join(dir, "home", ".agents", "skills", "rex", "SKILL.md"), stub)
 			writeSkill(join(dir, "home", ".claude", "skills", "rex", "SKILL.md"), stub)
+			const disabledOptions = { skipNativeDuplicates: true, enabledNativeSkillPaths: [] }
 
-			expect(
-				getClaudeCodeSkillResourcePaths(cwd, { skipNativeDuplicates: true, nativeSkillFilters: true }),
-			).toHaveLength(1)
-			expect(
-				getConfiguredSkillResourcePaths(cwd, ["~/.claude/skills"], {
-					skipNativeDuplicates: true,
-					nativeSkillFilters: true,
-				}),
-			).toHaveLength(1)
+			expect(getClaudeCodeSkillResourcePaths(cwd, disabledOptions)).toHaveLength(1)
+			expect(getConfiguredSkillResourcePaths(cwd, ["~/.claude/skills"], disabledOptions)).toHaveLength(1)
+
+			const enabledOptions = {
+				skipNativeDuplicates: true,
+				enabledNativeSkillPaths: [join(dir, "home", ".agents", "skills", "rex")],
+			}
+			expect(getClaudeCodeSkillResourcePaths(cwd, enabledOptions)).toEqual([])
+			expect(getConfiguredSkillResourcePaths(cwd, ["~/.claude/skills"], enabledOptions)).toEqual([])
 		})
 
 		it("does not use a nested loose .md path pi loader cannot express consistently", () => {

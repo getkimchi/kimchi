@@ -44,6 +44,7 @@ import { isAgentWorker } from "../agent-worker-context.js"
 import { isAutoRoutedModel } from "../auto-model/constants.js"
 import { getEffectiveModel } from "../auto-model/state.js"
 import { getConfiguredSkillResourcePaths } from "../claude-code-skills/definition.js"
+import { loadEnabledNativeSkillPaths } from "../claude-code-skills/enabled-natives.js"
 import { bumpStallCounter, fireStepStallSteerIfStalled } from "../ferment/todo-sync.js"
 import {
 	ASSISTANT_OUTPUT_WITHHELD,
@@ -725,7 +726,7 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 		let cachedContextFiles: ContextFile[] | undefined
 		let cachedGitRemote: string | undefined | null = null
 
-		pi.on("resources_discover", (event) => {
+		pi.on("resources_discover", async (event) => {
 			// Contribute Kimchi-only skill sources to pi's resource inventory so
 			// every downstream surface (base prompt skills section, /skill:<name>,
 			// autocomplete, /resources) sees them. All discovery, filtering, and
@@ -738,7 +739,7 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 				// configured .claude paths are a second advertisement channel for the
 				// same tree, so the shadowing must gate this channel too.
 				skipNativeDuplicates: true,
-				nativeSkillFilters: (pi.getSettings?.().skills?.length ?? 0) > 0,
+				enabledNativeSkillPaths: await loadEnabledNativeSkillPaths(event.cwd),
 				excludeSkillNames: collectBundledDisabledSkillNames().keys(),
 			})
 			const skillPaths = resolveSkillPathsForDiscovery(event.cwd, { extraPaths })

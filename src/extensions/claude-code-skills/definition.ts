@@ -9,6 +9,7 @@ import { z } from "zod"
 import { explicitAgentDir, HARNESS_SKILLS_REL } from "../../agent-dir.js"
 import { isProjectScopeAllowed } from "../../project-scope-trust.js"
 import { resolveHarnessSkillsDir } from "../../shared/skill-discovery/resolve-skill-roots.js"
+import { canonicalSkillPath, isProjectSkillScopeTrusted } from "./enabled-natives.js"
 
 export const CLAUDE_CODE_SKILLS_RESOURCE_ID = "extensions.claude-code-skills"
 
@@ -23,9 +24,10 @@ interface ClaudeCodeSkillResourceOptions {
 	 * still see every Claude skill.
 	 */
 	skipNativeDuplicates?: boolean
-	/** Any pi skill-filter settings may disable a native candidate; fail open
-	 * instead of deduping against a possibly nonexistent native load. */
-	nativeSkillFilters?: boolean
+	/** Absolute paths pi reports as enabled. A disabled native twin must not
+	 * suppress the Claude fallback. Omitted only for synchronous/test callers;
+	 * production discovery resolves these from DefaultPackageManager. */
+	enabledNativeSkillPaths?: readonly string[]
 }
 
 /** Answers "is this skill already loaded natively with identical content?". */
@@ -56,7 +58,7 @@ export function discoverClaudeCodeSkillDirs(cwd = process.cwd()): string[] {
 	const dirs = [join(homeDir, ".claude", "skills")]
 	// The project's .claude/skills is gated on project trust: an untrusted
 	// repo must not contribute skills to the system prompt.
-	if (resolve(projectDir) !== resolve(homeDir) && isProjectScopeAllowed(cwd)) {
+	if (resolve(projectDir) !== resolve(homeDir) && isProjectSkillScopeTrusted(cwd)) {
 		dirs.push(join(projectDir, ".claude", "skills"))
 	}
 
@@ -77,8 +79,9 @@ export function getClaudeCodeSkillResourcePaths(
 	const dirs = discoverClaudeCodeSkillDirs(cwd)
 	if (dirs.length === 0) return []
 	const excludedSkillNames = new Set(options.excludeSkillNames ?? [])
-	const isNativeDuplicate =
-		options.skipNativeDuplicates && !options.nativeSkillFilters ? createNativeDuplicateMatcher(cwd) : undefined
+	const isNativeDuplicate = options.skipNativeDuplicates
+		? createNativeDuplicateMatcher(cwd, options.enabledNativeSkillPaths)
+		: undefined
 	const paths: string[] = []
 	for (const dir of dirs) {
 		paths.push(...materializeClaudeCodeSkillDir(dir, { excludeSkillNames: excludedSkillNames, isNativeDuplicate }))
@@ -104,8 +107,8 @@ export function getConfiguredSkillResourcePaths(
 	let isNativeDuplicate: NativeDuplicateMatcher | undefined
 	return expandedPaths.flatMap((path) => {
 		if (!isClaudeCodeSkillPath(path)) return [path]
-		if (options.skipNativeDuplicates && !options.nativeSkillFilters) {
-			isNativeDuplicate ??= createNativeDuplicateMatcher(cwd)
+		if (options.skipNativeDuplicates) {
+			isNativeDuplicate ??= createNativeDuplicateMatcher(cwd, options.enabledNativeSkillPaths)
 		}
 		return materializeClaudeCodeSkillPath(path, { excludeSkillNames, isNativeDuplicate })
 	})
@@ -204,7 +207,7 @@ function nativeSkillRoots(cwd: string): Array<{ dir: string; includeRootFiles: b
 		{ dir: resolveHarnessSkillsDir(home), includeRootFiles: true },
 		{ dir: join(home, ".agents", "skills"), includeRootFiles: false },
 	]
-	if (isProjectScopeAllowed(cwd)) {
+	if (isProjectSkillScopeTrusted(cwd)) {
 		roots.push(...ancestorAgentsSkillDirs(cwd).map((dir) => ({ dir, includeRootFiles: false })))
 	}
 	return roots
@@ -227,7 +230,12 @@ function ancestorAgentsSkillDirs(startDir: string): string[] {
  * Index native skills by name (cheap: reads only SKILL.md frontmatter) and
  * fingerprint contents lazily, only for names that actually clash.
  */
-function createNativeDuplicateMatcher(cwd: string): NativeDuplicateMatcher {
+function createNativeDuplicateMatcher(
+	cwd: string,
+	enabledNativeSkillPaths?: readonly string[],
+): NativeDuplicateMatcher {
+	const enabledPaths =
+		enabledNativeSkillPaths === undefined ? undefined : new Set(enabledNativeSkillPaths.map(canonicalSkillPath))
 	const nativeFilesByName = new Map<string, string[]>()
 	for (const root of nativeSkillRoots(cwd)) {
 		// Use pi's own loader rather than walking ourselves: it rejects invalid
@@ -249,6 +257,15 @@ function createNativeDuplicateMatcher(cwd: string): NativeDuplicateMatcher {
 				!root.includeRootFiles &&
 				dirname(skill.filePath) === resolve(root.dir) &&
 				basename(skill.filePath) !== "SKILL.md"
+			) {
+				continue
+			}
+			// A native twin which Pi disabled is not a fallback source and must
+			// never suppress its identical Claude Code copy.
+			if (
+				enabledPaths &&
+				!enabledPaths.has(canonicalSkillPath(skill.filePath)) &&
+				!enabledPaths.has(canonicalSkillPath(dirname(skill.filePath)))
 			) {
 				continue
 			}
