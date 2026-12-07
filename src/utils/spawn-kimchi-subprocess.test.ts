@@ -15,6 +15,7 @@ beforeEach(() => {
 	homeDir = mkdtempSync(join(tmpdir(), "kimchi-subprocess-auth-"))
 	vi.stubEnv("HOME", homeDir)
 	vi.stubEnv("KIMCHI_API_KEY", undefined)
+	vi.stubEnv("KIMCHI_MEMORY", "on")
 	vi.spyOn(process, "cwd").mockReturnValue(homeDir)
 	acpHost.value = false
 	vi.resetModules()
@@ -46,15 +47,23 @@ it.each([
 	captureApiKeyFromEnvironment()
 	expect(process.env.KIMCHI_API_KEY).toBeUndefined()
 	const { spawnKimchiSubprocess } = await import("./spawn-kimchi-subprocess.js")
-	spawnKimchiSubprocess({ args: ["--print", "review"], env: { KIMCHI_SESSION_REVIEW: "1" } })
+	spawnKimchiSubprocess({
+		args: ["--print", "review"],
+		env: { KIMCHI_SESSION_REVIEW: "1", KIMCHI_MEMORY: "on" },
+	})
 	expect(spawn).toHaveBeenCalledWith(
 		process.execPath,
 		["--print", "review"],
 		expect.objectContaining({
-			env: expect.objectContaining({ KIMCHI_API_KEY: environmentKey ?? savedKey, KIMCHI_SESSION_REVIEW: "1" }),
+			env: expect.objectContaining({
+				KIMCHI_API_KEY: environmentKey ?? savedKey,
+				KIMCHI_SESSION_REVIEW: "1",
+				KIMCHI_MEMORY: "off",
+			}),
 		}),
 	)
 	expect(process.env.KIMCHI_API_KEY).toBeUndefined()
+	expect(process.env.KIMCHI_MEMORY).toBe("on")
 	if (savedKey) expect(readFileSync(configPath, "utf-8")).toBe(originalConfig)
 	else expect(existsSync(configPath)).toBe(false)
 })
@@ -78,4 +87,13 @@ it("does not set it outside an ACP host", async () => {
 it("a child inherits KIMCHI_PARENT_SOURCE from its own env", async () => {
 	vi.stubEnv("KIMCHI_PARENT_SOURCE", "acp")
 	expect((await spawnedEnv())?.KIMCHI_PARENT_SOURCE).toBe("acp")
+})
+
+it("keeps the inherited parent source while forcing child memory off", async () => {
+	acpHost.value = true
+	vi.stubEnv("KIMCHI_MEMORY", "on")
+
+	expect((await spawnedEnv({ KIMCHI_MEMORY: "on" }))?.KIMCHI_MEMORY).toBe("off")
+	expect((await spawnedEnv())?.KIMCHI_PARENT_SOURCE).toBe("acp")
+	expect(process.env.KIMCHI_MEMORY).toBe("on")
 })

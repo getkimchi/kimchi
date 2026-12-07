@@ -79,9 +79,18 @@ describe("runEnv", () => {
 
 	it("never prints internal/dev variables", async () => {
 		await runEnv([])
-		const output = logs.join("\n")
+		// Compare complete variable-name fields with the public registry,
+		// not arbitrary substrings: the internal KIMCHI_MEMORY marker shares
+		// a prefix with the supported KIMCHI_MEMORY_CAPTURE entry.
+		const printedNames = logs.flatMap((line) => {
+			const match = /^ {2}([A-Z][A-Z0-9_]*) {2}/.exec(line)
+			return match?.[1] ? [match[1]] : []
+		})
+		expect(printedNames.sort()).toEqual(ENV_VARS.map((def) => def.name).sort())
+
+		// Keep the original invariant explicit for all internal/test names.
 		for (const name of [...IGNORED_ENV_VARS, ...TEST_SUITE_ENV_VARS]) {
-			expect(output, `${name} should stay hidden`).not.toContain(name)
+			expect(printedNames, `${name} should stay hidden`).not.toContain(name)
 		}
 	})
 

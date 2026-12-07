@@ -11,8 +11,8 @@
 set -euo pipefail
 
 # Bump both together. The pinned SHA-256 makes a re-uploaded release asset fail the build.
-VERSION=v0.1.0-rc.29
-SHA256=3a7c5e4919db5d1aef0307892780ddbf2cb1158fabb298fda761f241c88cd34b
+VERSION=v0.1.0-rc.30
+SHA256=c56465eb1ee38de4b445cd62f96f8105746773a0f5614838d2853b35c35b90c5
 ASSET=kimchi-bridge.tar.gz
 
 [ -n "$SHA256" ] || {
