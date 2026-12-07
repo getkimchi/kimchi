@@ -11,6 +11,7 @@ import { reviewSummaryFixture } from "../__mocks__/review-summary.js"
 import { clearPermissionModeEnv, setPermissionMode } from "../permissions/mode-controller.js"
 import { unregisterSessionPermissionFlagController } from "../permissions/mode-controller-registry.js"
 import { withPrintGate } from "../print-mode.js"
+import type { WrapUpReviewPanelOptions } from "../review-panel/index.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import { type ReviewCommandDependencies, runReviewCommand } from "./command.js"
 import type { ReviewManifest } from "./manifest.js"
@@ -506,7 +507,9 @@ describe("local review print mode", () => {
 })
 
 describe("manifest review print mode", () => {
-	async function runManifestReview(options: { allowInstall?: boolean; plan?: boolean } = {}) {
+	async function runManifestReview(
+		options: { allowInstall?: boolean; plan?: boolean; wrapUp?: boolean; restoredAllowInstall?: boolean } = {},
+	) {
 		const root = sandbox()
 		const contextDir = join(root, "context")
 		const outputDir = join(root, "output")
@@ -546,13 +549,17 @@ describe("manifest review print mode", () => {
 		}
 		const error = vi.spyOn(console, "error").mockImplementation(() => {})
 		const summaryPath = join(outputDir, "summary", "final.json")
-		const runPanel = vi.fn(async () => ({
+		const result = {
+			state: { allowInstall: options.restoredAllowInstall === true },
 			progress: { coverage: { status: "complete", unfinished_lenses: [] } },
 			findings: [],
 			summaryPath,
 			summary: reviewSummaryFixture(),
-		}))
+		}
+		const runPanel = vi.fn(async () => result)
+		const wrapUp = vi.fn(async (_options: WrapUpReviewPanelOptions) => result)
 		const deps = dependencies(root, summaryPath, runPanel)
+		deps.wrapUp = wrapUp as never
 		deps.prepareManifest = vi.fn(async (input: ReviewManifest) => ({
 			manifest: input,
 			target: manifestTarget(input),
@@ -570,11 +577,14 @@ describe("manifest review print mode", () => {
 		])
 
 		await withPrintGate({ print: true }, () =>
-			runReviewCommand(`--manifest ${manifestPath}`, ctx, api, { dependencies: deps }),
+			runReviewCommand(options.wrapUp ? "wrap-up" : `--manifest ${manifestPath}`, ctx, api, {
+				dependencies: deps,
+				resumed: options.wrapUp === true,
+			}),
 		)
 
-		const trust = JSON.parse(readFileSync(join(outputDir, "state", "trust.json"), "utf8"))
-		return { runPanel, trust, error }
+		const trust = options.wrapUp ? undefined : JSON.parse(readFileSync(join(outputDir, "state", "trust.json"), "utf8"))
+		return { runPanel, wrapUp, result, trust, error }
 	}
 
 	it.each([
@@ -593,6 +603,47 @@ describe("manifest review print mode", () => {
 		expect(runPanel).toHaveBeenCalledWith(expect.objectContaining({ execute: false, allowInstall: false }))
 		expect(trust).toMatchObject({ invocation: "manifest", execution: "static", basis: "plan", installAllowed: false })
 		expect(error).toHaveBeenCalledWith("--allow-install was ignored because this is a static review.")
+	})
+
+	const wrapUpInstallNotice = "--allow-install was ignored: install consent is fixed when the review panel starts."
+
+	it.each([
+		{ plan: false, restored: "executing" },
+		{ plan: true, restored: "static" },
+	])("keeps restored $restored install consent false and explains an ignored wrap-up flag", async ({ plan }) => {
+		const { wrapUp, result, error } = await runManifestReview({
+			allowInstall: true,
+			plan,
+			wrapUp: true,
+			restoredAllowInstall: false,
+		})
+
+		expect(wrapUp).toHaveBeenCalledWith(expect.objectContaining({ execute: !plan }))
+		expect(wrapUp.mock.calls[0]?.[0]).not.toHaveProperty("allowInstall")
+		expect(result.state.allowInstall).toBe(false)
+		expect(error).toHaveBeenCalledExactlyOnceWith(wrapUpInstallNotice)
+	})
+
+	it("keeps restored install consent true without a wrap-up notice", async () => {
+		const { wrapUp, result, error } = await runManifestReview({
+			allowInstall: true,
+			wrapUp: true,
+			restoredAllowInstall: true,
+		})
+
+		expect(wrapUp).toHaveBeenCalledWith(expect.objectContaining({ execute: true }))
+		expect(wrapUp.mock.calls[0]?.[0]).not.toHaveProperty("allowInstall")
+		expect(result.state.allowInstall).toBe(true)
+		expect(error).not.toHaveBeenCalledWith(wrapUpInstallNotice)
+	})
+
+	it("emits no wrap-up install-consent notice without the flag", async () => {
+		const { wrapUp, result, error } = await runManifestReview({ wrapUp: true, restoredAllowInstall: false })
+
+		expect(wrapUp).toHaveBeenCalledWith(expect.objectContaining({ execute: true }))
+		expect(wrapUp.mock.calls[0]?.[0]).not.toHaveProperty("allowInstall")
+		expect(result.state.allowInstall).toBe(false)
+		expect(error).not.toHaveBeenCalledWith(wrapUpInstallNotice)
 	})
 
 	it("rejects mismatched manifest directories before preparation can write", async () => {

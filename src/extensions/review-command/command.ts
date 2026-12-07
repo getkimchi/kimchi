@@ -594,6 +594,13 @@ async function runHeadless(
 				onProgress: report.progress,
 				onChildUsage: (usage) => emitReviewChildUsage(usage),
 			})
+			if (getParsedCliArgs().options["allow-install"] === true && result.state.allowInstall !== true) {
+				announceReviewNotice(
+					ctx,
+					"--allow-install was ignored: install consent is fixed when the review panel starts.",
+					true,
+				)
+			}
 			report.result(result)
 			return
 		}
