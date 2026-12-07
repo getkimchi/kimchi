@@ -265,7 +265,11 @@ describe("malformed auth store shapes fail closed (no primitive spreading)", () 
 			anthropic: { type: "api_key", key: "fake-keep-key" },
 		})
 
-		await expect(clearPiAuth(authPath)).resolves.toBeUndefined()
+		// The clear reports the OAuth credential it actually removed (the
+		// API-key sibling carries no refresh token and contributes nothing).
+		await expect(clearPiAuth(authPath)).resolves.toEqual([
+			{ type: "oauth", access: "fake-access", refresh: "fake-refresh", expires: 1893456000000 },
+		])
 
 		const after = JSON.parse(readFileSync(authPath, "utf-8")) as Record<string, unknown>
 		expect(Object.keys(after)).toEqual(["anthropic"])

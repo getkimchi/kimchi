@@ -1450,6 +1450,48 @@ describe("forgetRuntimeApiKey", () => {
 		expect(getApiKeySource()).toBe("environment")
 	})
 
+	it("detaches an uncaptured inherited environment key from this process", () => {
+		writeFileSync(configPath, JSON.stringify({ apiKey: "saved-key" }))
+		// Embedded/child-process shape: KIMCHI_API_KEY is present in
+		// process.env but captureApiKeyFromEnvironment() never ran, so only
+		// the live env variable holds the key.
+		process.env.KIMCHI_API_KEY = "inherited-key"
+		expect(getEnvironmentApiKey()).toBe("inherited-key")
+		expect(getApiKeySource()).toBe("environment")
+		expect(loadConfig({ configPath }).apiKey).toBe("inherited-key")
+		// loadConfig is the env-consuming wrapper: without the forget-time env
+		// deletion it would re-read the stale variable on every later call.
+		expect(loadConfig({ configPath }).apiKey).toBe("inherited-key")
+
+		forgetRuntimeApiKey()
+
+		expect(process.env.KIMCHI_API_KEY).toBeUndefined()
+		expect(Object.hasOwn(process.env, "KIMCHI_API_KEY")).toBe(false)
+		expect(getEnvironmentApiKey()).toBeUndefined()
+		expect(getApiKeySource()).toBe("config")
+		// The env-wrapper consumers no longer rehydrate the stale key: config
+		// resolution and telemetry both fall back to the saved login.
+		expect(loadConfig({ configPath }).apiKey).toBe("saved-key")
+		expect(readTelemetryConfig(configPath).headers.Authorization).toBe("Bearer saved-key")
+	})
+
+	it("still recaptures a newly supplied key after detaching an uncaptured one", () => {
+		writeFileSync(configPath, JSON.stringify({ apiKey: "saved-key" }))
+		process.env.KIMCHI_API_KEY = "inherited-key"
+		expect(getEnvironmentApiKey()).toBe("inherited-key")
+		forgetRuntimeApiKey()
+		expect(getEnvironmentApiKey()).toBeUndefined()
+
+		// Explicit re-authentication stays possible: a later run that supplies
+		// a key intentionally (restart with --api-key / KIMCHI_API_KEY) must be
+		// able to cache and use it again.
+		process.env.KIMCHI_API_KEY = "newly-supplied-key"
+		expect(captureApiKeyFromEnvironment()).toBe("newly-supplied-key")
+		expect(getEnvironmentApiKey()).toBe("newly-supplied-key")
+		expect(getApiKeySource()).toBe("environment")
+		expect(loadConfig({ configPath }).apiKey).toBe("newly-supplied-key")
+	})
+
 	it("is a safe no-op when nothing was captured", () => {
 		writeFileSync(configPath, JSON.stringify({ apiKey: "saved-key" }))
 		expect(getEnvironmentApiKey()).toBeUndefined()

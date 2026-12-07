@@ -49,7 +49,7 @@ vi.mock("../pi-auth.js", async (importOriginal) => {
 		}),
 		clearPiAuth: vi.fn(async (authPath: string) => {
 			events.push("clearPiAuth")
-			await actual.clearPiAuth(authPath)
+			return actual.clearPiAuth(authPath)
 		}),
 	}
 })
@@ -236,12 +236,89 @@ describe("performKimchiLogout", () => {
 		expect(Object.keys(after).sort()).toEqual(["kimchi-dev/openai-codex", "openai"])
 	})
 
+	it("revokes the union of the initial snapshot and the credentials the clear actually removed (A→B replacement)", async () => {
+		// Cross-process replacement race: another process swapped credential B
+		// in between this logout's initial snapshot and its locked clear, so the
+		// initial collection saw only A while the clear removed B. Both raw
+		// tokens must be revoked — exactly once each, initial order first.
+		const initial = fakeCredential("fake-refresh-a")
+		const replacement = fakeCredential("fake-refresh-b")
+		seedAuth({ "kimchi-dev": replacement })
+		collectMock.mockResolvedValueOnce([initial])
+
+		const result = await performKimchiLogout({ authPath, invalidateRuntime: makeInvalidateRuntime() })
+
+		expect(result).toEqual({ revocation: { status: "confirmed" } })
+		expect(events.slice(-2)).toEqual(["revoke:fake-refresh-a", "revoke:fake-refresh-b"])
+		expect(revokeMock).toHaveBeenCalledTimes(2)
+		expect(revokeMock.mock.calls.map(([credential]) => credential.refresh)).toEqual([
+			"fake-refresh-a",
+			"fake-refresh-b",
+		])
+	})
+
+	it("revokes a refresh token shared between the initial and removed sets exactly once", async () => {
+		// The replaced fan-out entry carries the same raw refresh string as the
+		// initially collected one (plus a genuinely distinct removal): the union
+		// deduplicates by raw string, so the shared token fires one revocation.
+		collectMock.mockResolvedValueOnce([fakeCredential("fake-refresh-shared")])
+		clearPiAuthMock.mockResolvedValueOnce([
+			{ ...fakeCredential("fake-refresh-shared"), access: "fake-access-replaced" },
+			fakeCredential("fake-refresh-distinct"),
+		])
+
+		const result = await performKimchiLogout({ authPath, invalidateRuntime: makeInvalidateRuntime() })
+
+		expect(result).toEqual({ revocation: { status: "confirmed" } })
+		expect(revokeMock).toHaveBeenCalledTimes(2)
+		expect(revokeMock.mock.calls.map(([credential]) => credential.refresh)).toEqual([
+			"fake-refresh-shared",
+			"fake-refresh-distinct",
+		])
+	})
+
+	it("revokes a token reported only by the removed set (removed-only path)", async () => {
+		// The initial snapshot saw nothing, but the locked clear removed a
+		// credential installed in between — the removed half of the union.
+		collectMock.mockResolvedValueOnce([])
+		clearPiAuthMock.mockResolvedValueOnce([fakeCredential("fake-refresh-removed-only")])
+
+		const result = await performKimchiLogout({ authPath, invalidateRuntime: makeInvalidateRuntime() })
+
+		expect(result).toEqual({ revocation: { status: "confirmed" } })
+		expect(revokeMock).toHaveBeenCalledTimes(1)
+		expect(revokeMock.mock.calls[0]?.[0].refresh).toBe("fake-refresh-removed-only")
+	})
+
+	it("does not revoke a credential that first appears only after the clear", async () => {
+		// The clear removes the initially collected token; a concurrent login
+		// then writes a fresh credential after the clear's lock was released.
+		// The post-clear write is a documented residual concern: it is neither
+		// collected nor reported as removed, so it must not be fabricated into a
+		// revocation target.
+		seedAuth({ "kimchi-dev": fakeCredential("fake-refresh-initial") })
+		clearPiAuthMock.mockImplementationOnce(async (_path: string) => {
+			// The locked clear removed the initial credential, then a login
+			// landed after the lock was released (post-clear write).
+			seedAuth({ "kimchi-dev": fakeCredential("fake-refresh-post-clear") })
+			return [fakeCredential("fake-refresh-initial")]
+		})
+
+		const result = await performKimchiLogout({ authPath, invalidateRuntime: makeInvalidateRuntime() })
+
+		expect(result).toEqual({ revocation: { status: "confirmed" } })
+		expect(revokeMock).toHaveBeenCalledTimes(1)
+		expect(revokeMock.mock.calls.map(([credential]) => credential.refresh)).toEqual(["fake-refresh-initial"])
+		// The post-clear credential is untouched: this logout never removed it.
+		expect(readAuth()["kimchi-dev"]).toEqual(fakeCredential("fake-refresh-post-clear"))
+	})
+
 	it("treats a malformed credential store as unconfirmed: no revocation, all local cleanup still runs", async () => {
 		writeFileSync(authPath, "{ not valid json", { mode: 0o600 })
 		const invalidateRuntime = makeInvalidateRuntime()
 		// A malformed store also breaks the real clearPiAuth read; stub that
 		// step so this test isolates the collection-failure classification.
-		clearPiAuthMock.mockResolvedValueOnce(undefined)
+		clearPiAuthMock.mockResolvedValueOnce([])
 
 		const result = await performKimchiLogout({ authPath, invalidateRuntime })
 
@@ -364,7 +441,7 @@ describe("performKimchiLogout", () => {
 		})
 		// The malformed store also breaks the real clearPiAuth read; stub that
 		// step so this test isolates the read-failure classification.
-		clearPiAuthMock.mockResolvedValueOnce(undefined)
+		clearPiAuthMock.mockResolvedValueOnce([])
 
 		const thrown = await performKimchiLogout({ authPath, invalidateRuntime: makeInvalidateRuntime() }).catch(
 			(error: unknown) => error,

@@ -54,7 +54,7 @@ export function hasStoredOAuthRefreshConfiguration(credential: StoredCredential 
 /** Exact upstream rejection emitted when an internally forced minimum is not
  * met by the refreshed token (pi-ai auth/resolve, resolveStoredOAuth).
  *
- * pi-ai and pi-coding-agent are exactly pinned to 1.3.0 and ModelsError
+ * pi-ai and pi-coding-agent are exactly pinned to 1.6.0 and ModelsError
  * carries only its coarse `code` — there is no stable subtype or flag that
  * distinguishes this rejection — so the exact message is the only available
  * discriminator. The active-prompt legacy tests exercise this real upstream
@@ -154,15 +154,22 @@ type RegisteredOAuthConfig = NonNullable<RegisterProviderConfig["oauth"]>
  * The canonical commit seam. ModelRuntime resolves OAuth refresh through the
  * credential store's serialized `modify`, calling the registered provider's
  * token exchange inside the store's read-modify-write callback and
- * persisting its result before the lock is released. Wrapping the OAuth
- * configuration registered through `installOAuth` lets a coordinated caller
- * refuse synchronously immediately before that atomic write — right after the
- * token exchange settled — without re-implementing any of upstream's refresh,
- * locking, or persistence logic: on refusal the wrapped exchange throws, so
- * the store's callback rejects and no write happens. Only the temporary
- * runtime created here is patched, and only the registrations installed
- * through `installOAuth` are wrapped; uncoordinated callers pass no hook and
- * keep the historical behavior.
+ * persisting its result before the lock is released. This
+ * `registerProvider` → `refreshToken` → `credentials.modify` seam was
+ * verified against Pi 1.6.0 (both pi-ai and pi-coding-agent are exactly
+ * pinned to that version) and is guarded by the real-upstream
+ * commit-refusal regression test: if a future upgrade moves the refresh
+ * write outside the store's serialized callback, that test fails instead of
+ * silently letting an unguarded commit through. No public upstream hook
+ * exists for refusing the commit, so wrapping the OAuth configuration
+ * registered through `installOAuth` is how a coordinated caller refuses
+ * synchronously immediately before that atomic write — right after the
+ * token exchange settled — without re-implementing any of upstream's
+ * refresh, locking, or persistence logic: on refusal the wrapped exchange
+ * throws, so the store's callback rejects and no write happens. Only the
+ * temporary runtime created here is patched, and only the registrations
+ * installed through `installOAuth` are wrapped; uncoordinated callers pass
+ * no hook and keep the historical behavior.
  */
 function installCanonicalCommitGuard(runtime: ModelRuntime, shouldCommit: () => boolean): void {
 	const register = runtime.registerProvider.bind(runtime)

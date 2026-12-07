@@ -85,9 +85,73 @@ function writeFileAtomicSync(path: string, content: string, mode: number): void 
 	}
 }
 
-/** Remove all Kimchi credentials from auth.json — kimchi-dev, kimchi-dev/*, kimchi-experimental. */
-export async function clearPiAuth(authPath: string): Promise<void> {
-	await syncPiAuth(authPath, "", "")
+/**
+ * Shared internal Kimchi OAuth credential collector: enumerates the entries
+ * of a parsed auth store and keeps only records that are (a) under a
+ * Kimchi-managed provider, (b) OAuth-typed, and (c) carrying a non-empty
+ * string refresh token, deduplicated by that raw refresh string (first entry
+ * wins) so fan-out duplicates collapse to one revocation target while the
+ * first full credential is retained for its regional/token-flow extras.
+ * Pure and stateless — the caller owns the lock/transaction, and the
+ * collected token material is never logged, hashed, or persisted here.
+ */
+function collectDistinctKimchiOAuthEntries(credentials: Record<string, unknown>): OAuthCredentials[] {
+	const collected: OAuthCredentials[] = []
+	const seenRefreshTokens = new Set<string>()
+	for (const [providerId, credential] of Object.entries(credentials)) {
+		if (!isKimchiProvider(providerId)) continue
+		if (typeof credential !== "object" || credential === null) continue
+		if ((credential as { type?: unknown }).type !== "oauth") continue
+		const refresh = (credential as { refresh?: unknown }).refresh
+		if (typeof refresh !== "string" || refresh.trim() === "") continue
+		if (seenRefreshTokens.has(refresh)) continue
+		seenRefreshTokens.add(refresh)
+		collected.push(credential as OAuthCredentials)
+	}
+	return collected
+}
+
+/**
+ * Remove all Kimchi credentials from auth.json — kimchi-dev, kimchi-dev/*,
+ * kimchi-experimental — inside one proper-lockfile/read/atomic-write
+ * transaction, and return the distinct Kimchi OAuth credentials actually
+ * removed by that clear (deduplicated by raw refresh string; `[]` for a
+ * missing, API-key-only, or Kimchi-free store). Non-Kimchi providers are
+ * preserved and a malformed store still fails closed with the fixed
+ * secret-free error.
+ *
+ * Because the collection and the removal happen under the same held lock,
+ * the return is exactly what this transaction deleted — so a caller can
+ * revoke tokens a concurrent login installed between its own earlier read
+ * and this clear. The guarantee is bounded to that window: a credential
+ * first written after this transaction releases its lock is not (and cannot
+ * be) reported here.
+ */
+export async function clearPiAuth(authPath: string): Promise<OAuthCredentials[]> {
+	mkdirSync(dirname(authPath), { recursive: true, mode: 0o700 })
+	const release = await lock(authPath, { realpath: false, retries: 10 })
+	try {
+		if (!existsSync(authPath)) return []
+		const credentials = readAuthStoreOrThrow(authPath)
+		// Collected under the same lock that performs the removal below, so
+		// the return is exactly the credentials this transaction deletes.
+		const removed = collectDistinctKimchiOAuthEntries(credentials)
+		const nextCredentials = { ...credentials }
+		let removedAny = false
+		for (const providerId of Object.keys(nextCredentials)) {
+			if (isKimchiProvider(providerId)) {
+				delete nextCredentials[providerId]
+				removedAny = true
+			}
+		}
+		if (removedAny) {
+			writeFileAtomicSync(authPath, `${JSON.stringify(nextCredentials, null, 2)}\n`, 0o600)
+		}
+		ensureAuthFileMode(authPath)
+		return removed
+	} finally {
+		await release()
+	}
 }
 
 /**
@@ -106,9 +170,9 @@ function isExpectedCanonical(current: unknown, expected: Record<string, unknown>
  * Collect the distinct saved Kimchi OAuth credentials in auth.json for
  * best-effort refresh-token revocation at logout.
  *
- * Read-only: reuses the auth-file reader/lock conventions and the Kimchi
- * fan-out provider matching used by clearPiAuth/syncPiAuth, but never clears
- * or rewrites the file. Returns only OAuth records with a non-empty string
+ * Read-only: reuses the auth-file reader/lock conventions and the internal
+ * Kimchi fan-out collector shared with clearPiAuth, but never clears or
+ * rewrites the file. Returns only OAuth records with a non-empty string
  * `refresh`; API-key records and non-Kimchi providers are excluded. Fan-out
  * entries share one refresh token, so they are deduplicated by that
  * in-memory string and the first full credential is retained so its
@@ -119,20 +183,7 @@ export async function collectDistinctKimchiOAuthCredentials(authPath: string): P
 	if (!existsSync(authPath)) return []
 	const release = await lock(authPath, { realpath: false, retries: 10 })
 	try {
-		const credentials = readAuthStoreOrThrow(authPath)
-		const collected: OAuthCredentials[] = []
-		const seenRefreshTokens = new Set<string>()
-		for (const [providerId, credential] of Object.entries(credentials)) {
-			if (!isKimchiProvider(providerId)) continue
-			if (typeof credential !== "object" || credential === null) continue
-			if ((credential as { type?: unknown }).type !== "oauth") continue
-			const refresh = (credential as { refresh?: unknown }).refresh
-			if (typeof refresh !== "string" || refresh.trim() === "") continue
-			if (seenRefreshTokens.has(refresh)) continue
-			seenRefreshTokens.add(refresh)
-			collected.push(credential as OAuthCredentials)
-		}
-		return collected
+		return collectDistinctKimchiOAuthEntries(readAuthStoreOrThrow(authPath))
 	} finally {
 		await release()
 	}

@@ -1317,7 +1317,7 @@ it("revokes the saved refresh token through the shared coordinator and reports a
 	// Hermetic coordinator coverage: the collector serves a fake credential and
 	// the auth-file clear is a no-op; the Auth0 primitive is the module mock.
 	vi.spyOn(piAuthModule, "collectDistinctKimchiOAuthCredentials").mockResolvedValue([credential])
-	vi.spyOn(piAuthModule, "clearPiAuth").mockResolvedValue(undefined)
+	vi.spyOn(piAuthModule, "clearPiAuth").mockResolvedValue([])
 
 	const registry = makeFakeModelRegistry()
 	const fakeIm = makeFakeInteractiveMode(registry)
@@ -1351,7 +1351,7 @@ it("revokes the saved refresh token through the shared coordinator and reports a
 it("reports an unconfirmed revocation as an uncertainty warning, not a local failure", async () => {
 	const credential = fakeOAuthCredential("fake-refresh-unconfirmed")
 	vi.spyOn(piAuthModule, "collectDistinctKimchiOAuthCredentials").mockResolvedValue([credential])
-	vi.spyOn(piAuthModule, "clearPiAuth").mockResolvedValue(undefined)
+	vi.spyOn(piAuthModule, "clearPiAuth").mockResolvedValue([])
 	// The provider could not confirm the revocation (e.g. timeout); local
 	// cleanup itself succeeded.
 	revokeSpy.mockRejectedValueOnce(new Error("fake auth0 unreachable"))
@@ -1430,7 +1430,7 @@ it("makes no Auth0 revocation call at all when only an API key was saved", async
 it("still attempts revocation and reports the local failure when runtime invalidation fails", async () => {
 	const credential = fakeOAuthCredential("fake-refresh-local-failure")
 	vi.spyOn(piAuthModule, "collectDistinctKimchiOAuthCredentials").mockResolvedValue([credential])
-	vi.spyOn(piAuthModule, "clearPiAuth").mockResolvedValue(undefined)
+	vi.spyOn(piAuthModule, "clearPiAuth").mockResolvedValue([])
 	// The runtime refresh rejects, so the coordinator's invalidateRuntime local
 	// step fails while every other cleanup step still runs.
 	const registry = makeFakeModelRegistry()
@@ -1474,7 +1474,7 @@ it("reports the combined local-failure and revocation-uncertainty message withou
 	// raw provider text that must never reach the user.
 	const credential = fakeOAuthCredential("fake-refresh-combined-failure")
 	vi.spyOn(piAuthModule, "collectDistinctKimchiOAuthCredentials").mockResolvedValue([credential])
-	vi.spyOn(piAuthModule, "clearPiAuth").mockResolvedValue(undefined)
+	vi.spyOn(piAuthModule, "clearPiAuth").mockResolvedValue([])
 	const registry = makeFakeModelRegistry()
 	registry.refresh.mockRejectedValue(new Error("registry refresh failed"))
 	revokeSpy.mockRejectedValueOnce(new Error("raw Auth0 500 Internal Server Error: fake-refresh-combined-failure"))

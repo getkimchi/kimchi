@@ -67,11 +67,13 @@ const REVOCATION_UNCONFIRMED_LABEL = "server-side revocation could not be confir
  *    mutation — the tokens must be captured while they still exist.
  * 2. Detach local and active-process credentials in order:
  *    `forgetRuntimeApiKey()`, `clearApiKey(configPath)`,
- *    `clearPiAuth(authPath)`, then `invalidateRuntime()`. Every step runs
+ *    `clearPiAuth(authPath)` (which returns the credentials it actually
+ *    removed under its lock), then `invalidateRuntime()`. Every step runs
  *    even if an earlier one fails; failures are collected, never skipped.
- * 3. Attempt every distinct refresh-token revocation sequentially, even if
- *    local cleanup or an earlier revocation failed. No saved refresh tokens
- *    means no provider call at all.
+ * 3. Attempt every distinct refresh-token revocation in the union of the
+ *    initial snapshot and the credentials the clear actually removed,
+ *    sequentially, even if local cleanup or an earlier revocation failed.
+ *    No saved refresh tokens means no provider call at all.
  * 4. After all cleanup and revocation attempts, throw one generic
  *    `AggregateError` covering the collected local/runtime failures so
  *    callers cannot report a successful local logout. Revocation failures
@@ -91,21 +93,29 @@ export async function performKimchiLogout(options: KimchiLogoutOptions): Promise
 	// token material after the auth file is cleared. A malformed/unreadable
 	// credential store is classified as unconfirmed rather than fabricated
 	// fallback revocation targets.
-	let credentials: OAuthCredentials[] = []
+	let initialCredentials: OAuthCredentials[] = []
 	let credentialReadFailed = false
 	try {
-		credentials = await collectDistinctKimchiOAuthCredentials(options.authPath)
+		initialCredentials = await collectDistinctKimchiOAuthCredentials(options.authPath)
 	} catch {
 		credentialReadFailed = true
 	}
 
 	// Step 2 — local detachment and runtime invalidation. All steps run; local
-	// errors are collected rather than skipping later cleanup.
+	// errors are collected rather than skipping later cleanup. The locked clear
+	// also reports the credentials it actually removed — the second half of the
+	// revocation union below.
+	let removedByClear: OAuthCredentials[] = []
 	const localFailures: KimchiLogoutLocalStep[] = []
 	const localSteps: { step: KimchiLogoutLocalStep; run: () => void | Promise<void> }[] = [
 		{ step: "forget_runtime_api_key", run: () => forgetRuntimeApiKey() },
 		{ step: "clear_config_api_key", run: () => clearApiKey(options.configPath) },
-		{ step: "clear_auth_file", run: () => clearPiAuth(options.authPath) },
+		{
+			step: "clear_auth_file",
+			run: async () => {
+				removedByClear = await clearPiAuth(options.authPath)
+			},
+		},
 		{ step: "invalidate_runtime", run: options.invalidateRuntime },
 	]
 	for (const { step, run } of localSteps) {
@@ -114,6 +124,25 @@ export async function performKimchiLogout(options: KimchiLogoutOptions): Promise
 		} catch {
 			localFailures.push(step)
 		}
+	}
+
+	// Union of the pre-mutation snapshot and the credentials actually removed
+	// by the locked clear, deduplicated by raw refresh string (first seen wins:
+	// initial order first, then genuinely newly removed entries). This closes
+	// the cross-process A→B replacement race — a login that swapped the store
+	// between the snapshot and the clear can no longer erase its token from
+	// revocation — without moving network revocation ahead of local cleanup.
+	// Bounded guarantee: a credential first written after that clear released
+	// its lock is deliberately not revoked, and a process crash between the
+	// local clear and the revocation below still loses the attempt; both
+	// residual concerns would need a separate durable revocation design and
+	// are not guaranteed by this transaction.
+	const credentials: OAuthCredentials[] = []
+	const seenRefreshTokens = new Set<string>()
+	for (const credential of [...initialCredentials, ...removedByClear]) {
+		if (seenRefreshTokens.has(credential.refresh)) continue
+		seenRefreshTokens.add(credential.refresh)
+		credentials.push(credential)
 	}
 
 	// Step 3 — sequential best-effort revocation of every distinct token,
