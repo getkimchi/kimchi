@@ -3939,14 +3939,16 @@ describe("buildInlineExtensionFactories", () => {
 		const createExtension = vi.mocked(createMemoryExtension)
 		createExtension.mockClear()
 		const memoryOverrideSessionManager = {} as InlineExtensionFactoryDeps["memoryOverrideSessionManager"]
-		const memoryExtension: InlineExtension = () => {}
-		vi.mocked(createMemoryExtension).mockReturnValue(memoryExtension)
 
-		buildInlineExtensionFactories(makeDeps({ memoryOverrideSessionManager }))
+		const factories = buildInlineExtensionFactories(makeDeps({ memoryOverrideSessionManager }))
+
+		expect(factories).toHaveLength(10) // Core/MCP factories plus the lazy memory factory.
+		expect(createExtension).not.toHaveBeenCalled()
+		const childApi = createExtensionApi()
+		for (const factory of factories) await runInlineExtension(factory, childApi.api)
 
 		expect(createExtension).toHaveBeenCalledOnce()
 		expect(createExtension).toHaveBeenCalledWith({ overrideSessionKey: memoryOverrideSessionManager })
-		expect(buildInlineExtensionFactories(makeDeps({ memoryOverrideSessionManager }))).toContain(memoryExtension)
 	})
 
 	it("does not load memory into hermetic or opted-out worker processes", () => {

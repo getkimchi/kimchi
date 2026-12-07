@@ -39,7 +39,6 @@ import infrastructureBreakerExtension from "../../infrastructure-breaker.js"
 import codexCorrelationExtension from "../../login/codex-correlation-extension.js"
 import { createKimchiMcpAdapterExtension } from "../../mcp/index.js"
 import { MEMORY_RESOURCE_ID } from "../../memory/config.js"
-import { createMemoryExtension } from "../../memory/index.js"
 import { memoryProcessEnabled } from "../../memory/session-eligibility.js"
 import { buildRoleGuidelinesSection } from "../../orchestration/model-registry/guidelines/guidelines-resolver.js"
 import { ModelRegistry } from "../../orchestration/model-registry/index.js"
@@ -1296,7 +1295,15 @@ export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps):
 		(Array.isArray(deps.effectiveExtensions) ? deps.effectiveExtensions.length > 0 : deps.effectiveExtensions) &&
 		memoryProcessEnabled() &&
 		isResourceEnabled(MEMORY_RESOURCE_ID)
-			? [createMemoryExtension({ overrideSessionKey: deps.memoryOverrideSessionManager })]
+			? [
+					// The memory index pulls session-UI graph (status-line/editor).
+					// Keep that out of every runner's static imports until the eligible
+					// child loader actually evaluates its extension factories.
+					async (pi) => {
+						const { createMemoryExtension } = await import("../../memory/index.js")
+						createMemoryExtension({ overrideSessionKey: deps.memoryOverrideSessionManager })(pi)
+					},
+				]
 			: []),
 		...(deps.costPerPrEnabled
 			? [createWorkAttributionExtension(deps.inheritedWorkId ?? null, deps.inheritedSegment)]
