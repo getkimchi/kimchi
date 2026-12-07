@@ -474,6 +474,23 @@ describe("upstream MCP adapter facade", () => {
 			expect(upstream.options?.serverPriority?.("custom-gateway")).toBe(0)
 		})
 
+		it("enables discovery and connectors for caller-provided gateways", async () => {
+			configState.config = { mcpServers: {} }
+			const harness = createExtensionApi()
+			captureRuntimeRegistrations(harness)
+
+			createKimchiMcpAdapterExtension({
+				callerServers: { "kimchi-mcp-gateway": { url: "https://api.cast.ai/mcp" } },
+			})(harness.api)
+			await start(harness)
+
+			expect(upstream.options?.externalCatalogs).toHaveLength(1)
+			expect(upstream.options?.startupDiscovery).toEqual({
+				serverNames: ["kimchi-mcp-gateway"],
+				timeoutMs: 10_000,
+			})
+		})
+
 		it("does not register a gateway when none is available", async () => {
 			configState.config = { mcpServers: { docs: { url: "https://example.test/mcp" } } }
 			configState.configPath = "/tmp/mcp.json"

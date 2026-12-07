@@ -91,6 +91,17 @@ describe("gateway external catalog provider", () => {
 		expect(mocks.loadConnectors).toHaveBeenCalledTimes(2)
 	})
 
+	it("surfaces OAuth status outages in the connector entries", async () => {
+		const provider = createGatewayExternalCatalogProvider()
+		mocks.loadConnectors.mockResolvedValue({
+			connectors: [connector()],
+			warning: "OAuth status unavailable: service unavailable",
+		})
+		await expect(provider.load()).resolves.toEqual([
+			expect.objectContaining({ errorMessage: "OAuth status unavailable: service unavailable" }),
+		])
+	})
+
 	it("authenticates the connector and refreshes every gateway server name", async () => {
 		mocks.runOAuth.mockResolvedValue({ ok: true, callerState: "CONNECTION_STATE_CONNECTED" })
 		const provider = createGatewayExternalCatalogProvider({

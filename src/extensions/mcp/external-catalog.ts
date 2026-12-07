@@ -80,14 +80,19 @@ function policyDetails(connector: GatewayConnector): string {
 	return parts.join(" · ")
 }
 
-export function toExternalCatalogEntry(connector: GatewayConnector): McpExternalCatalogEntry {
+export function toExternalCatalogEntry(
+	connector: GatewayConnector,
+	options: { errorMessage?: string } = {},
+): McpExternalCatalogEntry {
 	return {
 		id: connector.id,
 		name: connector.name,
 		...(connector.serverUri ? { description: connector.serverUri } : {}),
 		status: externalStatus(connector.authStatus),
 		statusLabel: statusLabel(connector.authStatus),
-		...(connector.toolsError ? { errorMessage: connector.toolsError } : {}),
+		...((options.errorMessage ?? connector.toolsError)
+			? { errorMessage: options.errorMessage ?? connector.toolsError }
+			: {}),
 		details: policyDetails(connector),
 		tools: externalTools(connector),
 		canAuthenticate: connector.authType === "oauthApp",
@@ -105,7 +110,7 @@ export function createGatewayExternalCatalogProvider(
 	let connectorsById = new Map<string, GatewayConnector>()
 	let connectorsKey: string | undefined
 	let loadInFlight: { key: string; promise: Promise<McpExternalCatalogEntry[]> } | undefined
-	let cachedEntries: { key: string; at: number; entries: McpExternalCatalogEntry[] } | undefined
+	let cachedEntries: { key: string; at: number; entries: McpExternalCatalogEntry[]; warning?: string } | undefined
 
 	const invalidateCache = () => {
 		cachedEntries = undefined
@@ -145,8 +150,10 @@ export function createGatewayExternalCatalogProvider(
 			const result = await loadGatewayConnectors(ctx, signal ? { signal } : {})
 			connectorsById = new Map(result.connectors.map((connector) => [connector.id, connector]))
 			connectorsKey = key
-			const entries = result.connectors.map(toExternalCatalogEntry)
-			cachedEntries = { key, at: Date.now(), entries }
+			const entries = result.connectors.map((connector) =>
+				toExternalCatalogEntry(connector, result.warning ? { errorMessage: result.warning } : undefined),
+			)
+			cachedEntries = { key, at: Date.now(), entries, warning: result.warning }
 			return entries
 		})().finally(() => {
 			if (loadInFlight?.promise === promise) loadInFlight = undefined

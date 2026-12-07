@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import fixture from "./__fixtures__/gateway-connector-contract.json" with { type: "json" }
 import { type GatewayConnectorContext, GatewayConnectorError, loadGatewayConnectors } from "./gateway-connections.js"
 
@@ -133,6 +133,18 @@ describe("loadGatewayConnectors", () => {
 		await expect(
 			loadGatewayConnectors(ctx, { signal: controller.signal, fetchImpl: fetchImpl as typeof globalThis.fetch }),
 		).rejects.toThrow()
+	})
+
+	it("bounds API-key organization verification retries and reuses the verified org briefly", async () => {
+		const ctx = await import("./gateway-connections.js").then((module) => module)
+		const credentials = await import("../../auth/gateway-credentials.js")
+		vi.spyOn(credentials, "resolveGatewayCredentials").mockReturnValue({ token: "api-key", source: "api-key" })
+		const organizations = await import("../../api/organizations.js")
+		const verify = vi.spyOn(organizations, "verifyApiKey").mockResolvedValue({ organizationId: "org-verified" })
+		await ctx.resolveGatewayConnectorContext()
+		await ctx.resolveGatewayConnectorContext()
+		expect(verify).toHaveBeenCalledTimes(1)
+		expect(verify.mock.calls[0]?.[1]).toMatchObject({ retry: { maxRetries: 2 } })
 	})
 
 	it("rejects oversized responses", async () => {

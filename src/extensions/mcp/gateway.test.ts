@@ -13,8 +13,6 @@ const configState = vi.hoisted(() => ({
 const regionsState = vi.hoisted(() => ({
 	regions: {} as Record<string, { castApiUrl: string }>,
 }))
-const resourceState = vi.hoisted(() => ({ enabled: false }))
-
 vi.mock("../../config.js", () => ({
 	getEnvironmentApiKey: () => configState.environmentKey,
 	readApiKeyFromConfigFile: () => configState.savedKey,
@@ -28,17 +26,12 @@ vi.mock("../../regions.js", () => ({
 	},
 }))
 
-vi.mock("../../resources/store.js", () => ({
-	isResourceEnabled: vi.fn(() => resourceState.enabled),
-}))
-
 import {
 	buildBuiltinGatewayServer,
 	configuredGatewayServerNames,
 	GATEWAY_SERVER_NAME,
 	getGatewayAddresses,
 	hasGatewayAddress,
-	KIMCHI_MCP_GATEWAY_RESOURCE_ID,
 	normalizeServerUrl,
 } from "./gateway.js"
 
@@ -67,7 +60,6 @@ describe("buildBuiltinGatewayServer", () => {
 			eu: { castApiUrl: "https://api.eu.cast.ai" },
 			"self-hosted": { castApiUrl: "" },
 		}
-		resourceState.enabled = false
 	})
 
 	afterEach(() => {
@@ -81,44 +73,34 @@ describe("buildBuiltinGatewayServer", () => {
 		expect(buildBuiltinGatewayServer()).toBeUndefined()
 	})
 
-	it("exposes the resource id used by /resources", () => {
-		expect(KIMCHI_MCP_GATEWAY_RESOURCE_ID).toBe("plugins.kimchi-mcp-gateway")
-	})
-
 	it("builds whenever a credential and URL exist, regardless of the legacy resource toggle", () => {
 		configState.environmentKey = "castai_v1_key"
-		resourceState.enabled = false
 		expect(buildBuiltinGatewayServer()).toBeDefined()
 	})
 
 	it("returns undefined when no API key is configured", () => {
-		resourceState.enabled = true
 		expect(buildBuiltinGatewayServer()).toBeUndefined()
 	})
 
 	it("returns undefined on self-hosted (empty castApiUrl)", () => {
-		resourceState.enabled = true
 		configState.savedKey = "castai_v1_key"
 		configState.castApiUrl = ""
 		expect(buildBuiltinGatewayServer()).toBeUndefined()
 	})
 
 	it("returns undefined for an http (non-https) base", () => {
-		resourceState.enabled = true
 		configState.savedKey = "castai_v1_key"
 		configState.castApiUrl = "http://api.cast.ai"
 		expect(buildBuiltinGatewayServer()).toBeUndefined()
 	})
 
 	it("returns undefined for a schemeless base", () => {
-		resourceState.enabled = true
 		configState.savedKey = "castai_v1_key"
 		configState.castApiUrl = "kimchi.internal/api"
 		expect(buildBuiltinGatewayServer()).toBeUndefined()
 	})
 
 	it("builds the region-derived URL and bearer header from the saved key", () => {
-		resourceState.enabled = true
 		configState.savedKey = "castai_v1_saved"
 		configState.castApiUrl = "https://api.eu.cast.ai"
 		expect(buildBuiltinGatewayServer()).toEqual({
@@ -132,7 +114,6 @@ describe("buildBuiltinGatewayServer", () => {
 	})
 
 	it("prefers the KIMCHI_API_KEY environment key over the saved key", () => {
-		resourceState.enabled = true
 		configState.environmentKey = "castai_v1_env"
 		configState.savedKey = "castai_v1_saved"
 		const built = buildBuiltinGatewayServer()
@@ -140,14 +121,12 @@ describe("buildBuiltinGatewayServer", () => {
 	})
 
 	it("normalizes trailing slashes on the Cast AI API base", () => {
-		resourceState.enabled = true
 		configState.savedKey = "castai_v1_key"
 		configState.castApiUrl = "https://api.cast.ai///"
 		expect(buildBuiltinGatewayServer()?.entry.url).toBe("https://api.cast.ai/mcp")
 	})
 
 	it("resolves SSO bearer tokens through the provider on every request instead of freezing them in the entry", () => {
-		resourceState.enabled = true
 		writeFileSync(
 			join(agentDir, "auth.json"),
 			JSON.stringify({ "kimchi-dev": { type: "oauth", access: "oauth-access", refresh: "r", orgId: "org-3" } }),

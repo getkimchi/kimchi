@@ -553,6 +553,7 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 		try {
 			const {
 				effectiveConfig,
+				config: mergedConfig,
 				source,
 				selectedResult,
 				gateway: resolvedGateway,
@@ -571,7 +572,9 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 			for (const warning of selectedResult.warnings) {
 				debugToolSurface(() => `[mcp] call lookup refresh warning: ${warning}`)
 			}
-			const nextGatewayNames = new Set(configuredGatewayServerNames(selectedResult.config, getGatewayAddresses()))
+			const nextGatewayNames = new Set(
+				configuredGatewayServerNames(options.callerServers ? effectiveConfig : mergedConfig, getGatewayAddresses()),
+			)
 			if (resolvedGateway !== undefined) nextGatewayNames.add(resolvedGateway.name)
 			activeGatewayServerNames = nextGatewayNames
 			store.setConfig(effectiveConfig)
@@ -631,7 +634,7 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 				loaded: { projectResult, userResult },
 			})
 			const { effectiveConfig, config, selectedResult, gateway, source } = resolved
-			const startupGatewayNames = configuredGatewayServerNames(selectedResult.config, getGatewayAddresses())
+			const startupGatewayNames = configuredGatewayServerNames(config, getGatewayAddresses())
 			firstStart = {
 				projectTrusted,
 				overridePath,

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { verifyApiKey } from "../../api/organizations.js"
 import { gatewayAuthHeaders, resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
 import { getEnvironmentApiKey, readApiKeyFromConfigFile, resolveEndpoints } from "../../config.js"
@@ -10,6 +11,9 @@ const MAX_PAGES = 50
 const REQUEST_TIMEOUT_MS = 10_000
 const MAX_RESPONSE_CHARS = 1_000_000
 const TOOL_FETCH_CONCURRENCY = 4
+const MAX_CONNECTOR_TOOLS = 20_000
+const ORG_CACHE_TTL_MS = 30_000
+let verifiedOrg: { tokenHash: string; organizationId: string; at: number } | undefined
 
 export type GatewayConnectorAuthStatus = "connected" | "disconnected" | "error" | "org-managed" | "unknown"
 
@@ -271,12 +275,32 @@ export async function resolveGatewayConnectorContext(
 		if (credentials.source !== "api-key") {
 			throw new Error("Your Kimchi login has no organization selected. Sign in again and choose an organization.")
 		}
-		const verified = await verifyApiKey(credentials.token, {
-			endpoint: endpoints.platformApiUrl,
-			fetch: options.fetchImpl,
-			signal: options.signal,
-		})
-		organizationId = verified.organizationId
+		const tokenHash = createHash("sha256").update(credentials.token).digest("hex")
+		if (verifiedOrg?.tokenHash === tokenHash && Date.now() - verifiedOrg.at < ORG_CACHE_TTL_MS) {
+			organizationId = verifiedOrg.organizationId
+		} else {
+			const verifyController = new AbortController()
+			const verifyTimer = setTimeout(
+				() => verifyController.abort(new Error("Gateway organization verification timed out")),
+				REQUEST_TIMEOUT_MS * 4,
+			)
+			const verifySignal = options.signal
+				? AbortSignal.any([options.signal, verifyController.signal])
+				: verifyController.signal
+			let verified: Awaited<ReturnType<typeof verifyApiKey>>
+			try {
+				verified = await verifyApiKey(credentials.token, {
+					endpoint: endpoints.platformApiUrl,
+					fetch: options.fetchImpl,
+					signal: verifySignal,
+					retry: { maxRetries: 2 },
+				})
+			} finally {
+				clearTimeout(verifyTimer)
+			}
+			organizationId = verified.organizationId
+			verifiedOrg = { tokenHash, organizationId, at: Date.now() }
+		}
 	}
 	return {
 		apiBaseUrl: endpoints.platformApiUrl.replace(/\/+$/, ""),
@@ -302,6 +326,8 @@ export async function loadGatewayConnectors(
 	])
 	options.signal?.throwIfAborted()
 	const appById = new Map(oauthAppsResult.apps.map((app) => [app.id, app]))
+	let remainingToolBudget = MAX_CONNECTOR_TOOLS
+	let truncationWarning: string | undefined
 	const connectors = await mapWithConcurrency(
 		connections,
 		TOOL_FETCH_CONCURRENCY,
@@ -310,12 +336,21 @@ export async function loadGatewayConnectors(
 			let tools: GatewayConnectorTool[] = []
 			let toolsError: string | undefined
 			try {
-				const body = await fetchJson(
-					ctx,
-					`${orgPath}/mcp-gateway-admin/connections/${encodeURIComponent(connection.id)}/tools`,
-					options,
-				)
-				tools = parseTools(body)
+				if (remainingToolBudget > 0) {
+					const body = await fetchJson(
+						ctx,
+						`${orgPath}/mcp-gateway-admin/connections/${encodeURIComponent(connection.id)}/tools`,
+						options,
+					)
+					tools = parseTools(body)
+					remainingToolBudget -= tools.length
+					if (remainingToolBudget < 0) {
+						tools = []
+						truncationWarning = `Connector tool metadata truncated after ${MAX_CONNECTOR_TOOLS} tools.`
+					}
+				} else {
+					truncationWarning ??= `Connector tool metadata truncated after ${MAX_CONNECTOR_TOOLS} tools.`
+				}
 			} catch (error) {
 				if (options.signal?.aborted) throw options.signal.reason
 				toolsError = errorMessage(error)
@@ -335,9 +370,10 @@ export async function loadGatewayConnectors(
 			}
 		},
 	)
+	const warning = [oauthAppsResult.warning, truncationWarning].filter(Boolean).join(" ") || undefined
 	return {
 		connectors,
-		...(oauthAppsResult.warning ? { warning: oauthAppsResult.warning } : {}),
+		...(warning ? { warning } : {}),
 	}
 }
 

@@ -5,8 +5,6 @@ import { readE2eSeam } from "../../extensions/e2e-seam.js"
 import { KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
 import { REGIONS } from "../../regions.js"
 
-export const KIMCHI_MCP_GATEWAY_RESOURCE_ID = "plugins.kimchi-mcp-gateway"
-
 /**
  * Server name for the injected entry. Cosmetic — conflict detection is by
  * address — but it keeps today's `kimchi_mcp_gateway` tool prefix and
