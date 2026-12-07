@@ -345,6 +345,9 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 			(upstreamResponse) => {
 				const headers = withoutHopByHopHeaders(upstreamResponse.headers)
 				response.writeHead(upstreamResponse.statusCode ?? 502, upstreamResponse.statusMessage, headers)
+				// Header-only upstream responses must still reach Chromium's response-stage
+				// guard immediately; pipe() alone waits for the first body chunk.
+				response.flushHeaders()
 				// pipe() does not forward source errors, and the client request does not emit
 				// error once a response exists. Destroy the client response so it does not
 				// hang half-open when the upstream body is cut short.

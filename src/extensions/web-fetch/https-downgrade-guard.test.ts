@@ -24,9 +24,11 @@ type MockEvent =
 	| { frameId: string }
 	| { frameId: string; parentFrameId: string }
 	| { requestId: string; authChallenge?: { source?: "Server" | "Proxy" } }
+	| { requestId: string; dataLength: number }
 type Listener = (event: MockEvent) => void
 
 const MAIN_FRAME = "main-frame"
+const MAX_BYTES = 1024
 
 function mockPage(initialFrameURL = "about:blank") {
 	const listeners = new Map<string, Set<Listener>>()
@@ -80,7 +82,7 @@ function mockPage(initialFrameURL = "about:blank") {
 
 async function installedGuard(initialURL = "https://public.example/start") {
 	const mock = mockPage()
-	const guard = await installHTTPSDowngradeGuard(mock.page, initialURL, undefined)
+	const guard = await installHTTPSDowngradeGuard(mock.page, initialURL, undefined, MAX_BYTES)
 	return { mock, guard }
 }
 
@@ -318,10 +320,15 @@ describe("HTTPS downgrade guard frame sources", () => {
 
 	it("provides credentials only to Proxy challenges and cancels a repeated challenge", async () => {
 		const mock = mockPage()
-		await installHTTPSDowngradeGuard(mock.page, "https://public.example/", {
-			username: "page-user",
-			password: "page-password",
-		})
+		await installHTTPSDowngradeGuard(
+			mock.page,
+			"https://public.example/",
+			{
+				username: "page-user",
+				password: "page-password",
+			},
+			MAX_BYTES,
+		)
 		const challenge = { requestId: "proxy-auth", authChallenge: { source: "Proxy" as const } }
 
 		mock.emit("Fetch.authRequired", challenge)
@@ -360,11 +367,161 @@ describe("HTTPS downgrade guard frame sources", () => {
 	})
 })
 
+describe("main-document decoded response limits", () => {
+	it("fails an oversized declared main-document length at response headers without continuing it", async () => {
+		const { mock, guard } = await installedGuard()
+
+		mock.emit(
+			"Fetch.requestPaused",
+			mock.paused({
+				requestId: "large-declared",
+				networkId: "network-large",
+				responseStatusCode: 200,
+				responseHeaders: [{ name: "Content-Length", value: String(MAX_BYTES + 1) }],
+			}),
+		)
+
+		expect(guard.mainResponseTooLarge()).toBe(true)
+		expect(mock.commands("Fetch.failRequest")).toEqual([
+			["Fetch.failRequest", { requestId: "large-declared", errorReason: "BlockedByClient" }],
+		])
+		expect(mock.commands("Fetch.continueRequest")).toEqual([])
+		expect(mock.commands("Page.stopLoading")).toEqual([])
+	})
+
+	it("continues a response declared exactly at the cap and ignores malformed lengths", async () => {
+		const { mock, guard } = await installedGuard()
+		for (const [requestId, value] of [
+			["at-cap", String(MAX_BYTES)],
+			["malformed", "not-a-number"],
+			["infinite", "Infinity"],
+		]) {
+			mock.emit(
+				"Fetch.requestPaused",
+				mock.paused({
+					requestId,
+					responseStatusCode: 200,
+					responseHeaders: [{ name: "content-length", value }],
+				}),
+			)
+		}
+
+		expect(guard.mainResponseTooLarge()).toBe(false)
+		expect(mock.commands("Fetch.continueRequest")).toHaveLength(3)
+		expect(mock.commands("Fetch.failRequest")).toEqual([])
+	})
+
+	it("does not apply the main-document declared-length cap to redirects, frames, or subresources", async () => {
+		const { mock, guard } = await installedGuard()
+		const events = [
+			mock.paused({
+				requestId: "redirect",
+				responseStatusCode: 302,
+				responseHeaders: [{ name: "Content-Length", value: String(MAX_BYTES + 1) }],
+			}),
+			mock.paused({
+				requestId: "frame",
+				frameId: "child-frame",
+				responseStatusCode: 200,
+				responseHeaders: [{ name: "Content-Length", value: String(MAX_BYTES + 1) }],
+			}),
+			mock.paused({
+				requestId: "script",
+				resourceType: "Script",
+				responseStatusCode: 200,
+				responseHeaders: [{ name: "Content-Length", value: String(MAX_BYTES + 1) }],
+			}),
+		]
+		for (const event of events) mock.emit("Fetch.requestPaused", event)
+
+		expect(guard.mainResponseTooLarge()).toBe(false)
+		expect(mock.commands("Fetch.continueRequest")).toHaveLength(3)
+		expect(mock.commands("Fetch.failRequest")).toEqual([])
+	})
+
+	it("sums decoded dataLength, records overflow before stopping, and stops only once", async () => {
+		const { mock, guard } = await installedGuard()
+		mock.emit("Fetch.requestPaused", mock.paused({ requestId: "fetch-main", networkId: "network-main" }))
+
+		mock.emit("Network.dataReceived", { requestId: "other-request", dataLength: MAX_BYTES * 2 })
+		mock.emit("Network.dataReceived", { requestId: "network-main", dataLength: MAX_BYTES - 10 })
+		expect(guard.mainResponseTooLarge()).toBe(false)
+		expect(mock.commands("Page.stopLoading")).toEqual([])
+
+		mock.emit("Network.dataReceived", { requestId: "network-main", dataLength: 11 })
+		expect(guard.mainResponseTooLarge()).toBe(true)
+		expect(mock.commands("Page.stopLoading")).toEqual([["Page.stopLoading"]])
+		mock.emit("Network.dataReceived", { requestId: "network-main", dataLength: MAX_BYTES })
+		expect(mock.commands("Page.stopLoading")).toHaveLength(1)
+	})
+
+	it("allows exactly the cap in decoded chunks", async () => {
+		const { mock, guard } = await installedGuard()
+		mock.emit("Fetch.requestPaused", mock.paused({ requestId: "fetch-main", networkId: "network-main" }))
+		mock.emit("Network.dataReceived", { requestId: "network-main", dataLength: MAX_BYTES / 2 })
+		mock.emit("Network.dataReceived", { requestId: "network-main", dataLength: MAX_BYTES / 2 })
+
+		expect(guard.mainResponseTooLarge()).toBe(false)
+		expect(mock.commands("Page.stopLoading")).toEqual([])
+	})
+
+	it("resets the decoded budget for each new main navigation but not for frames or subresources", async () => {
+		const { mock, guard } = await installedGuard()
+		mock.emit("Fetch.requestPaused", mock.paused({ requestId: "one", networkId: "network-one" }))
+		mock.emit("Network.dataReceived", { requestId: "network-one", dataLength: MAX_BYTES - 1 })
+		mock.emit("Fetch.requestPaused", mock.paused({ requestId: "two", networkId: "network-two" }))
+		mock.emit(
+			"Fetch.requestPaused",
+			mock.paused({ requestId: "child", frameId: "child-frame", networkId: "network-child" }),
+		)
+		mock.emit(
+			"Fetch.requestPaused",
+			mock.paused({ requestId: "script", resourceType: "Script", networkId: "network-script" }),
+		)
+		mock.emit("Network.dataReceived", { requestId: "network-child", dataLength: MAX_BYTES + 1 })
+		mock.emit("Network.dataReceived", { requestId: "network-script", dataLength: MAX_BYTES + 1 })
+		mock.emit("Network.dataReceived", { requestId: "network-two", dataLength: MAX_BYTES - 1 })
+
+		expect(guard.mainResponseTooLarge()).toBe(false)
+		mock.emit("Network.dataReceived", { requestId: "network-two", dataLength: 2 })
+		expect(guard.mainResponseTooLarge()).toBe(true)
+	})
+
+	it("keeps one Network ID through redirects while excluding redirect bodies from the next budget", async () => {
+		const { mock, guard } = await installedGuard()
+		mock.emit("Fetch.requestPaused", mock.paused({ requestId: "fetch-one", networkId: "network-chain" }))
+		mock.emit(
+			"Fetch.requestPaused",
+			mock.paused({
+				requestId: "fetch-one",
+				networkId: "network-chain",
+				responseStatusCode: 302,
+				responseHeaders: [{ name: "Location", value: "https://public.example/two" }],
+			}),
+		)
+		mock.emit("Network.dataReceived", { requestId: "network-chain", dataLength: MAX_BYTES + 1 })
+		mock.emit(
+			"Fetch.requestPaused",
+			mock.paused({
+				requestId: "fetch-two",
+				networkId: "network-chain",
+				request: { url: "https://public.example/two" },
+				redirectedRequestId: "fetch-one",
+			}),
+		)
+		mock.emit("Network.dataReceived", { requestId: "network-chain", dataLength: MAX_BYTES })
+
+		expect(guard.mainResponseTooLarge()).toBe(false)
+		expect(mock.commands("Page.stopLoading")).toEqual([])
+	})
+})
+
 describe("HTTPS downgrade guard lifecycle", () => {
 	it("enables request-stage interception before returning and tears down listeners and session", async () => {
 		const { mock, guard } = await installedGuard()
 
 		expect(mock.newCDPSession).toHaveBeenCalledOnce()
+		expect(mock.commands("Network.enable")).toEqual([["Network.enable"]])
 		expect(mock.commands("Fetch.enable")).toEqual([
 			[
 				"Fetch.enable",
@@ -383,11 +540,13 @@ describe("HTTPS downgrade guard lifecycle", () => {
 
 		expect(mock.listenerCount()).toBe(0)
 		expect(mock.commands("Fetch.disable")).toHaveLength(1)
+		expect(mock.commands("Network.disable")).toHaveLength(1)
 		expect(mock.session.detach).toHaveBeenCalledOnce()
 	})
 
 	it.each([
 		"Page.enable",
+		"Network.enable",
 		"Fetch.enable",
 		"Page.getFrameTree",
 	])("fails closed and detaches when %s setup fails", async (method) => {
@@ -400,9 +559,9 @@ describe("HTTPS downgrade guard lifecycle", () => {
 			return {}
 		})
 
-		await expect(installHTTPSDowngradeGuard(mock.page, "https://public.example/", undefined)).rejects.toThrow(
-			`${method} failed`,
-		)
+		await expect(
+			installHTTPSDowngradeGuard(mock.page, "https://public.example/", undefined, MAX_BYTES),
+		).rejects.toThrow(`${method} failed`)
 		expect(mock.listenerCount()).toBe(0)
 		expect(mock.session.detach).toHaveBeenCalledOnce()
 	})
@@ -411,7 +570,7 @@ describe("HTTPS downgrade guard lifecycle", () => {
 		const newCDPSession = vi.fn().mockRejectedValue(new Error("no CDP session"))
 		const page = { context: () => ({ newCDPSession }) } as unknown as Page
 
-		await expect(installHTTPSDowngradeGuard(page, "https://public.example/", undefined)).rejects.toThrow(
+		await expect(installHTTPSDowngradeGuard(page, "https://public.example/", undefined, MAX_BYTES)).rejects.toThrow(
 			"no CDP session",
 		)
 	})
