@@ -1,0 +1,393 @@
+import type { CDPSession, Page } from "playwright"
+import { describe, expect, it, vi } from "vitest"
+import { installHTTPSDowngradeGuard } from "./https-downgrade-guard.js"
+
+interface PausedEvent {
+	requestId: string
+	request: { url: string }
+	frameId: string
+	resourceType: string
+	redirectedRequestId?: string
+	networkId?: string
+	responseStatusCode?: number
+	responseErrorReason?: string
+	responseHeaders?: Array<{ name: string; value: string }>
+}
+
+interface FrameEvent {
+	frame: { id: string; url: string; parentId?: string }
+}
+
+type MockEvent =
+	| PausedEvent
+	| FrameEvent
+	| { frameId: string }
+	| { frameId: string; parentFrameId: string }
+	| { requestId: string; authChallenge?: { source?: "Server" | "Proxy" } }
+type Listener = (event: MockEvent) => void
+
+const MAIN_FRAME = "main-frame"
+
+function mockPage(initialFrameURL = "about:blank") {
+	const listeners = new Map<string, Set<Listener>>()
+	const send = vi.fn(async (method: string) => {
+		if (method === "Page.getFrameTree") {
+			return { frameTree: { frame: { id: MAIN_FRAME, url: initialFrameURL } } }
+		}
+		return {}
+	})
+	const session = {
+		on: vi.fn((event: string, listener: Listener) => {
+			const eventListeners = listeners.get(event) ?? new Set<Listener>()
+			eventListeners.add(listener)
+			listeners.set(event, eventListeners)
+			return session
+		}),
+		off: vi.fn((event: string, listener: Listener) => {
+			listeners.get(event)?.delete(listener)
+			return session
+		}),
+		send,
+		detach: vi.fn(async () => {}),
+	}
+	const newCDPSession = vi.fn(async () => session as unknown as CDPSession)
+	const page = { context: () => ({ newCDPSession }) } as unknown as Page
+
+	return {
+		page,
+		session,
+		newCDPSession,
+		emit(event: string, payload: MockEvent) {
+			for (const listener of listeners.get(event) ?? []) listener(payload)
+		},
+		paused(overrides: Partial<PausedEvent> = {}): PausedEvent {
+			return {
+				requestId: "fetch-1",
+				request: { url: "https://public.example/" },
+				frameId: MAIN_FRAME,
+				resourceType: "Document",
+				...overrides,
+			}
+		},
+		commands(method: string) {
+			return send.mock.calls.filter(([called]) => called === method)
+		},
+		listenerCount() {
+			return [...listeners.values()].reduce((count, eventListeners) => count + eventListeners.size, 0)
+		},
+	}
+}
+
+async function installedGuard(initialURL = "https://public.example/start") {
+	const mock = mockPage()
+	const guard = await installHTTPSDowngradeGuard(mock.page, initialURL, undefined)
+	return { mock, guard }
+}
+
+describe("HTTPS downgrade guard redirect provenance", () => {
+	it("fails a direct HTTPS to HTTP main redirect and records it independently of Chromium error text", async () => {
+		const { mock, guard } = await installedGuard()
+
+		mock.emit("Fetch.requestPaused", mock.paused({ requestId: "fetch-secure" }))
+		mock.emit(
+			"Fetch.requestPaused",
+			mock.paused({
+				requestId: "fetch-plain",
+				request: { url: "http://public.example/plain" },
+				redirectedRequestId: "fetch-secure",
+				networkId: "network-must-not-be-used",
+			}),
+		)
+
+		expect(mock.commands("Fetch.continueRequest")).toEqual([["Fetch.continueRequest", { requestId: "fetch-secure" }]])
+		expect(mock.commands("Fetch.failRequest")).toEqual([
+			["Fetch.failRequest", { requestId: "fetch-plain", errorReason: "BlockedByClient" }],
+		])
+		expect(guard.mainNavigationDowngrade()).toEqual({
+			fromURL: "https://public.example/",
+			toURL: "http://public.example/plain",
+			unverifiedPredecessor: undefined,
+		})
+	})
+
+	it("retains every predecessor through an HTTP to HTTPS to HTTPS to HTTP redirect chain", async () => {
+		const { mock, guard } = await installedGuard("http://public.example/start")
+		const hops = [
+			{ requestId: "fetch-http", url: "http://public.example/start", redirectedRequestId: undefined },
+			{ requestId: "fetch-one", url: "https://public.example/one", redirectedRequestId: "fetch-http" },
+			{ requestId: "fetch-two", url: "https://public.example/two", redirectedRequestId: "fetch-one" },
+			{ requestId: "fetch-sink", url: "http://public.example/sink", redirectedRequestId: "fetch-two" },
+		]
+
+		for (const hop of hops) {
+			mock.emit(
+				"Fetch.requestPaused",
+				mock.paused({
+					requestId: hop.requestId,
+					request: { url: hop.url },
+					redirectedRequestId: hop.redirectedRequestId,
+				}),
+			)
+		}
+
+		expect(mock.commands("Fetch.continueRequest")).toHaveLength(3)
+		expect(mock.commands("Fetch.failRequest")).toEqual([
+			["Fetch.failRequest", { requestId: "fetch-sink", errorReason: "BlockedByClient" }],
+		])
+		expect(guard.mainNavigationDowngrade()).toMatchObject({
+			fromURL: "https://public.example/two",
+			toURL: "http://public.example/sink",
+		})
+	})
+
+	it("fails closed for an HTTP redirect whose Fetch predecessor was not retained", async () => {
+		const { mock, guard } = await installedGuard()
+
+		mock.emit(
+			"Fetch.requestPaused",
+			mock.paused({
+				requestId: "fetch-orphan",
+				request: { url: "http://public.example/sink" },
+				redirectedRequestId: "missing-fetch-predecessor",
+			}),
+		)
+
+		expect(mock.commands("Fetch.continueRequest")).toEqual([])
+		expect(mock.commands("Fetch.failRequest")).toHaveLength(1)
+		expect(guard.mainNavigationDowngrade()).toMatchObject({
+			toURL: "http://public.example/sink",
+			unverifiedPredecessor: true,
+		})
+	})
+
+	it("allows HTTPS to HTTPS redirects and an explicit initial HTTP navigation", async () => {
+		const secure = await installedGuard()
+		secure.mock.emit("Fetch.requestPaused", secure.mock.paused({ requestId: "secure-one" }))
+		secure.mock.emit(
+			"Fetch.requestPaused",
+			secure.mock.paused({
+				requestId: "secure-two",
+				request: { url: "https://public.example/two" },
+				redirectedRequestId: "secure-one",
+			}),
+		)
+
+		const plain = await installedGuard("http://public.example/start")
+		plain.mock.emit(
+			"Fetch.requestPaused",
+			plain.mock.paused({ requestId: "initial-http", request: { url: "http://public.example/start" } }),
+		)
+
+		expect(secure.mock.commands("Fetch.continueRequest")).toHaveLength(2)
+		expect(secure.mock.commands("Fetch.failRequest")).toEqual([])
+		expect(secure.guard.mainNavigationDowngrade()).toBeUndefined()
+		expect(plain.mock.commands("Fetch.continueRequest")).toEqual([
+			["Fetch.continueRequest", { requestId: "initial-http" }],
+		])
+		expect(plain.mock.commands("Fetch.failRequest")).toEqual([])
+	})
+})
+
+describe("HTTPS downgrade guard frame sources", () => {
+	it("blocks a direct main-frame script navigation from the last committed HTTPS frame", async () => {
+		const { mock, guard } = await installedGuard()
+		mock.emit("Page.frameNavigated", { frame: { id: MAIN_FRAME, url: "https://public.example/rendered" } })
+
+		mock.emit(
+			"Fetch.requestPaused",
+			mock.paused({ requestId: "script-navigation", request: { url: "http://public.example/next" } }),
+		)
+
+		expect(mock.commands("Fetch.failRequest")).toHaveLength(1)
+		expect(guard.mainNavigationDowngrade()).toMatchObject({ fromURL: "https://public.example/rendered" })
+	})
+
+	it("rejects an HTTPS redirect response before an HTTP subresource target request exists", async () => {
+		const { mock, guard } = await installedGuard()
+
+		mock.emit(
+			"Fetch.requestPaused",
+			mock.paused({
+				requestId: "image-response",
+				resourceType: "Image",
+				responseStatusCode: 302,
+				responseHeaders: [{ name: "Location", value: "http://cdn.example/pixel" }],
+			}),
+		)
+
+		expect(mock.commands("Fetch.failRequest")).toEqual([
+			["Fetch.failRequest", { requestId: "image-response", errorReason: "BlockedByClient" }],
+		])
+		expect(mock.commands("Fetch.continueRequest")).toEqual([])
+		expect(guard.mainNavigationDowngrade()).toBeUndefined()
+	})
+
+	it("blocks an HTTPS subresource redirect without recording a main-navigation failure", async () => {
+		const { mock, guard } = await installedGuard()
+		mock.emit("Page.frameNavigated", { frame: { id: MAIN_FRAME, url: "https://public.example/rendered" } })
+		mock.emit(
+			"Fetch.requestPaused",
+			mock.paused({ requestId: "image-secure", resourceType: "Image", request: { url: "https://cdn.example/a" } }),
+		)
+		mock.emit(
+			"Fetch.requestPaused",
+			mock.paused({
+				requestId: "image-plain",
+				resourceType: "Image",
+				request: { url: "http://cdn.example/a" },
+				redirectedRequestId: "image-secure",
+			}),
+		)
+
+		expect(mock.commands("Fetch.failRequest")).toEqual([
+			["Fetch.failRequest", { requestId: "image-plain", errorReason: "BlockedByClient" }],
+		])
+		expect(guard.mainNavigationDowngrade()).toBeUndefined()
+	})
+
+	it("uses an attached frame's HTTPS parent for its first subresource and cleans up on detach", async () => {
+		const { mock, guard } = await installedGuard()
+		mock.emit("Page.frameAttached", { frameId: "child", parentFrameId: MAIN_FRAME })
+		mock.emit("Page.frameNavigated", { frame: { id: MAIN_FRAME, url: "https://public.example/" } })
+
+		mock.emit(
+			"Fetch.requestPaused",
+			mock.paused({
+				requestId: "child-image",
+				frameId: "child",
+				resourceType: "Image",
+				request: { url: "http://cdn.example/pixel" },
+			}),
+		)
+		expect(mock.commands("Fetch.failRequest")).toHaveLength(1)
+		expect(guard.mainNavigationDowngrade()).toBeUndefined()
+
+		mock.emit("Page.frameDetached", { frameId: "child" })
+		mock.emit("Page.frameNavigated", { frame: { id: MAIN_FRAME, url: "http://public.example/" } })
+		mock.emit("Page.frameAttached", { frameId: "child", parentFrameId: MAIN_FRAME })
+		mock.emit(
+			"Fetch.requestPaused",
+			mock.paused({
+				requestId: "new-child-image",
+				frameId: "child",
+				resourceType: "Image",
+				request: { url: "http://cdn.example/pixel" },
+			}),
+		)
+		expect(mock.commands("Fetch.continueRequest")).toEqual([
+			["Fetch.continueRequest", { requestId: "new-child-image" }],
+		])
+	})
+
+	it("continues authentication challenges with Chromium's default credentials behavior", async () => {
+		const { mock } = await installedGuard()
+
+		mock.emit("Fetch.authRequired", { requestId: "proxy-auth" })
+		mock.emit("Fetch.authRequired", { requestId: "server-auth", authChallenge: { source: "Server" } })
+
+		expect(mock.commands("Fetch.continueWithAuth")).toEqual([
+			["Fetch.continueWithAuth", { requestId: "proxy-auth", authChallengeResponse: { response: "Default" } }],
+			["Fetch.continueWithAuth", { requestId: "server-auth", authChallengeResponse: { response: "Default" } }],
+		])
+	})
+
+	it("provides credentials only to Proxy challenges and cancels a repeated challenge", async () => {
+		const mock = mockPage()
+		await installHTTPSDowngradeGuard(mock.page, "https://public.example/", {
+			username: "page-user",
+			password: "page-password",
+		})
+		const challenge = { requestId: "proxy-auth", authChallenge: { source: "Proxy" as const } }
+
+		mock.emit("Fetch.authRequired", challenge)
+		mock.emit("Fetch.authRequired", challenge)
+
+		expect(mock.commands("Fetch.continueWithAuth")).toEqual([
+			[
+				"Fetch.continueWithAuth",
+				{
+					requestId: "proxy-auth",
+					authChallengeResponse: {
+						response: "ProvideCredentials",
+						username: "page-user",
+						password: "page-password",
+					},
+				},
+			],
+			["Fetch.continueWithAuth", { requestId: "proxy-auth", authChallengeResponse: { response: "CancelAuth" } }],
+		])
+	})
+
+	it("continues every unrelated paused request exactly once", async () => {
+		const { mock } = await installedGuard()
+		const events = [
+			mock.paused({ requestId: "font", resourceType: "Font", request: { url: "https://cdn.example/font" } }),
+			mock.paused({ requestId: "data", resourceType: "Other", request: { url: "data:text/plain,hello" } }),
+			mock.paused({ requestId: "upgrade", request: { url: "https://public.example/next" } }),
+		]
+
+		for (const event of events) mock.emit("Fetch.requestPaused", event)
+
+		expect(mock.commands("Fetch.continueRequest")).toEqual(
+			events.map((event) => ["Fetch.continueRequest", { requestId: event.requestId }]),
+		)
+		expect(mock.commands("Fetch.failRequest")).toEqual([])
+	})
+})
+
+describe("HTTPS downgrade guard lifecycle", () => {
+	it("enables request-stage interception before returning and tears down listeners and session", async () => {
+		const { mock, guard } = await installedGuard()
+
+		expect(mock.newCDPSession).toHaveBeenCalledOnce()
+		expect(mock.commands("Fetch.enable")).toEqual([
+			[
+				"Fetch.enable",
+				{
+					handleAuthRequests: true,
+					patterns: [
+						{ urlPattern: "*", requestStage: "Request" },
+						{ urlPattern: "*", requestStage: "Response" },
+					],
+				},
+			],
+		])
+
+		await guard.close()
+		await guard.close()
+
+		expect(mock.listenerCount()).toBe(0)
+		expect(mock.commands("Fetch.disable")).toHaveLength(1)
+		expect(mock.session.detach).toHaveBeenCalledOnce()
+	})
+
+	it.each([
+		"Page.enable",
+		"Fetch.enable",
+		"Page.getFrameTree",
+	])("fails closed and detaches when %s setup fails", async (method) => {
+		const mock = mockPage()
+		mock.session.send.mockImplementation(async (called: string) => {
+			if (called === method) throw new Error(`${method} failed`)
+			if (called === "Page.getFrameTree") {
+				return { frameTree: { frame: { id: MAIN_FRAME, url: "about:blank" } } }
+			}
+			return {}
+		})
+
+		await expect(installHTTPSDowngradeGuard(mock.page, "https://public.example/", undefined)).rejects.toThrow(
+			`${method} failed`,
+		)
+		expect(mock.listenerCount()).toBe(0)
+		expect(mock.session.detach).toHaveBeenCalledOnce()
+	})
+
+	it("fails before a session exists if CDP attachment fails", async () => {
+		const newCDPSession = vi.fn().mockRejectedValue(new Error("no CDP session"))
+		const page = { context: () => ({ newCDPSession }) } as unknown as Page
+
+		await expect(installHTTPSDowngradeGuard(page, "https://public.example/", undefined)).rejects.toThrow(
+			"no CDP session",
+		)
+	})
+})

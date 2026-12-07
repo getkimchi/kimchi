@@ -1,6 +1,37 @@
 import type http from "node:http"
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest"
 
+interface MockMainDowngrade {
+	fromURL?: string
+	toURL: string
+	unverifiedPredecessor?: boolean
+}
+
+const downgradeGuardMock = vi.hoisted(() => ({
+	current: undefined as MockMainDowngrade | undefined,
+	setupError: undefined as unknown,
+	close: vi.fn(async () => {}),
+	install: vi.fn(),
+}))
+
+vi.mock("./https-downgrade-guard.js", () => ({
+	installHTTPSDowngradeGuard: downgradeGuardMock.install,
+}))
+
+beforeEach(() => {
+	downgradeGuardMock.current = undefined
+	downgradeGuardMock.setupError = undefined
+	downgradeGuardMock.close.mockClear()
+	downgradeGuardMock.install.mockReset()
+	downgradeGuardMock.install.mockImplementation(async () => {
+		if (downgradeGuardMock.setupError) throw downgradeGuardMock.setupError
+		return {
+			mainNavigationDowngrade: () => downgradeGuardMock.current,
+			close: downgradeGuardMock.close,
+		}
+	})
+})
+
 vi.mock("./egress/http-client.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./egress/http-client.js")>()),
 	httpGet: vi.fn(),
@@ -524,8 +555,13 @@ describe("fetchPage — Playwright path", () => {
 		dialFailures?: Record<string, DialFailure>
 		/** Hosts the proxy reached without a local address check. Cleared on close, like a released registration. */
 		uncheckedHosts?: string[]
+		downgrade?: MockMainDowngrade
+		downgradeAfterLoad?: MockMainDowngrade
+		downgradeGuardSetupError?: Error
 		onGoto?: () => void
 	}) {
+		downgradeGuardMock.current = overrides.downgrade
+		downgradeGuardMock.setupError = overrides.downgradeGuardSetupError
 		interface MockRequest {
 			url(): string
 			isNavigationRequest(): boolean
@@ -593,6 +629,7 @@ describe("fetchPage — Playwright path", () => {
 			textContent: vi.fn().mockResolvedValue(overrides.textContent ?? "Test"),
 			waitForLoadState: vi.fn().mockImplementation(async () => {
 				emitRequests(true)
+				if (overrides.downgradeAfterLoad) downgradeGuardMock.current = overrides.downgradeAfterLoad
 				if (overrides.urlAfterLoad !== undefined) currentURL = overrides.urlAfterLoad
 			}),
 			close: vi.fn().mockResolvedValue(undefined),
@@ -603,6 +640,7 @@ describe("fetchPage — Playwright path", () => {
 		let uncheckedHosts = overrides.uncheckedHosts ?? []
 		const pooledPage = {
 			page,
+			proxyCredentials: { username: "test", password: "test" },
 			blockFor: vi.fn((host: string) => blocks.find((block) => normalizeHost(block.host) === normalizeHost(host))),
 			proxyErrorFor: vi.fn((host: string) => proxyErrors[normalizeHost(host)]),
 			dialFailureFor: vi.fn((host: string) => dialFailures[normalizeHost(host)]),
@@ -632,6 +670,86 @@ describe("fetchPage — Playwright path", () => {
 		expect(result.isHTML).toBe(true)
 		expect(result.fallbackWarning).toBeUndefined()
 		expect(page.close).toHaveBeenCalled()
+		expect(downgradeGuardMock.close).toHaveBeenCalledOnce()
+	})
+
+	const MAIN_DOWNGRADE: MockMainDowngrade = {
+		fromURL: "https://public.example/start",
+		toURL: "http://public.example/plain",
+	}
+
+	it("maps a recorded main downgrade to an HTTP FetchError when page.goto rejects", async () => {
+		mockPage({ downgrade: MAIN_DOWNGRADE, gotoError: new Error("net::ERR_BLOCKED_BY_CLIENT") })
+
+		const error = await fetchPage("https://public.example/start", { policy: PUBLIC_ONLY }).catch(
+			(caught: unknown) => caught,
+		)
+
+		expect(error).toMatchObject({
+			category: "http",
+			message:
+				'Blocked HTTPS to HTTP navigation from "https://public.example/start" to "http://public.example/plain" while fetching "https://public.example/start"',
+		})
+	})
+
+	it("surfaces a recorded main downgrade even if page.goto returns a successful response", async () => {
+		const { page } = mockPage({ downgrade: MAIN_DOWNGRADE })
+
+		const error = await fetchPage("https://public.example/start", { policy: PUBLIC_ONLY }).catch(
+			(caught: unknown) => caught,
+		)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect((error as FetchError).category).toBe("http")
+		expect(page.content).not.toHaveBeenCalled()
+	})
+
+	it("surfaces a main downgrade recorded only during later script-navigation handling", async () => {
+		const { page } = mockPage({
+			requests: [
+				{ url: "https://public.example/start", status: 200 },
+				{ url: "http://public.example/plain", afterLoad: true },
+			],
+			downgradeAfterLoad: MAIN_DOWNGRADE,
+			urlAfterLoad: "chrome-error://chromewebdata/",
+		})
+
+		const error = await fetchPage("https://public.example/start", { policy: PUBLIC_ONLY }).catch(
+			(caught: unknown) => caught,
+		)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect((error as FetchError).category).toBe("http")
+		expect((error as FetchError).message).toContain("https://public.example/start")
+		expect(page.content).not.toHaveBeenCalled()
+	})
+
+	it("keeps an existing navigation block ahead of the downgrade error", async () => {
+		mockPage({
+			downgrade: MAIN_DOWNGRADE,
+			gotoError: new Error("net::ERR_FAILED"),
+			requests: [{ url: "https://private.example/" }],
+			blocks: [PRIVATE_EXAMPLE_BLOCK],
+		})
+
+		const error = await fetchPage("https://private.example/", { policy: PUBLIC_ONLY }).catch(
+			(caught: unknown) => caught,
+		)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect((error as FetchError).category).toBe("blocked")
+	})
+
+	it("fails closed before page.goto when guard setup fails", async () => {
+		const { page, pooledPage } = mockPage({ downgradeGuardSetupError: new Error("Fetch.enable failed") })
+
+		const error = await fetchPage("https://public.example/", { policy: PUBLIC_ONLY }).catch((caught: unknown) => caught)
+
+		expect(error).toBeInstanceOf(FetchError)
+		expect((error as FetchError).category).toBe("network")
+		expect((error as FetchError).message).toContain("Fetch.enable failed")
+		expect(page.goto).not.toHaveBeenCalled()
+		expect(pooledPage.close).toHaveBeenCalledOnce()
 	})
 
 	describe("hosts reached without an address check", () => {
