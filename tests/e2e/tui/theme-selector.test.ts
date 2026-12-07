@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs"
 import { expect, test } from "@microsoft/tui-test"
 import { INPUT_TIMEOUT_MS, waitForText } from "./support/assertions.js"
-import { PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import { harnessSettingsPath, PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 
 test.use(TUI_TEST_CONFIG)
 
@@ -90,4 +91,30 @@ test("theme selector enter confirms selection and returns to prompt", async ({ t
 			expect(terminal.getByText("Error")).not.toBeVisible()
 		},
 	)
+})
+
+test("theme selector selects galaxy and persists the setting", async ({ terminal }) => {
+	await runKimchiSession(terminal, { artifactName: "theme-selector-galaxy", responses: [] }, async (fixture, trace) => {
+		terminal.write("/theme")
+		await waitForText(terminal, "/theme", { timeoutMs: INPUT_TIMEOUT_MS })
+		trace.step("typed /theme")
+		terminal.submit("")
+		await waitForText(terminal, "Theme", { timeoutMs: INPUT_TIMEOUT_MS })
+		trace.step("theme selector open")
+
+		// Themes are alphabetical after the initially selected system theme:
+		// catppuccin-macchiato, dark, dracula, then galaxy.
+		for (let index = 0; index < 4; index++) terminal.keyDown()
+		await expect(terminal.getByText("galaxy")).toBeVisible()
+		trace.step("galaxy visible and selected")
+
+		terminal.submit("")
+		await waitForText(terminal, PROMPT_READY, { timeoutMs: INPUT_TIMEOUT_MS })
+		trace.step("selection confirmed — prompt restored")
+		expect(terminal.getByText("Error")).not.toBeVisible()
+
+		const settings = JSON.parse(readFileSync(harnessSettingsPath(fixture.homeDir), "utf-8"))
+		expect(settings.theme).toBe("galaxy")
+		trace.step("isolated settings persisted galaxy")
+	})
 })
