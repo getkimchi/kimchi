@@ -38,6 +38,9 @@ import { FERMENT_TOOL_NAMES } from "../../ferment/tool-names.js"
 import infrastructureBreakerExtension from "../../infrastructure-breaker.js"
 import codexCorrelationExtension from "../../login/codex-correlation-extension.js"
 import { createKimchiMcpAdapterExtension } from "../../mcp/index.js"
+import { MEMORY_RESOURCE_ID } from "../../memory/config.js"
+import { createMemoryExtension } from "../../memory/index.js"
+import { memoryProcessEnabled } from "../../memory/session-eligibility.js"
 import { buildRoleGuidelinesSection } from "../../orchestration/model-registry/guidelines/guidelines-resolver.js"
 import { ModelRegistry } from "../../orchestration/model-registry/index.js"
 import type { ModelRole } from "../../orchestration/model-registry/types.js"
@@ -721,6 +724,7 @@ ${skillLines}`
 		model,
 		toolNames,
 		workerReport: options.workerReport,
+		memoryOverrideSessionManager: ctx.sessionManager,
 		costPerPrEnabled: isResourceEnabled(COST_PER_PR_RESOURCE_ID),
 		mcpAppsEnabled: isResourceEnabled("plugins.mcp-apps"),
 		inheritedWorkId,
@@ -1231,6 +1235,8 @@ export interface InlineExtensionFactoryDeps {
 	 * allowlists without "mcp" (including the worker-report `[]` edge) skip it.
 	 */
 	effectiveExtensions: true | string[] | false
+	/** Parent's live memory toggle key. Per-worker transcript capture uses the child's own manager. */
+	memoryOverrideSessionManager?: ExtensionContext["sessionManager"]
 	/** Resolved working directory; handed to the MCP adapter for config discovery. */
 	effectiveCwd: string
 	/** Rebuilds the subagent system prompt for an active-tool list / routed model id. */
@@ -1286,6 +1292,12 @@ export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps):
 		: []
 	const extensionFactories: InlineExtension[] = [
 		telemetryExtension(readEffectiveTelemetryConfig()),
+		...(deps.memoryOverrideSessionManager &&
+		(Array.isArray(deps.effectiveExtensions) ? deps.effectiveExtensions.length > 0 : deps.effectiveExtensions) &&
+		memoryProcessEnabled() &&
+		isResourceEnabled(MEMORY_RESOURCE_ID)
+			? [createMemoryExtension({ overrideSessionKey: deps.memoryOverrideSessionManager })]
+			: []),
 		...(deps.costPerPrEnabled
 			? [createWorkAttributionExtension(deps.inheritedWorkId ?? null, deps.inheritedSegment)]
 			: []),

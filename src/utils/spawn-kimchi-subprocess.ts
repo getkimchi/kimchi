@@ -1,5 +1,6 @@
-// Spawn a kimchi subprocess for one-shot agent work. Handles dev (tsx) vs bun-binary vs node-binary invocation.
-// Currently the only consumer is curator review (src/extensions/curator/review.ts), but the deleted subagent.ts also had this logic — keep it shared so future consumers don't re-duplicate.
+// Spawn a kimchi subprocess for internal one-shot agent work, never for a real user session.
+// Handles dev (tsx) vs bun-binary vs node-binary invocation. Child memory is always off, even if
+// a caller passes KIMCHI_MEMORY itself; reads and capture stay inside eligible user-owned sessions.
 
 import { type ChildProcess, spawn } from "node:child_process"
 import { readFileSync } from "node:fs"
@@ -54,6 +55,7 @@ export function spawnKimchiSubprocess(opts: SpawnKimchiOptions): ChildProcess {
 		stdio: ["ignore", opts.stdout ?? "pipe", opts.stderr ?? "pipe"],
 		detached: opts.detached ?? false,
 		// Only trusted Kimchi children receive the key stripped from the tool environment.
-		env: { ...process.env, KIMCHI_API_KEY: loadConfig().apiKey, ...opts.env },
+		// Internal work never gets persistent memory, regardless of a child-env override.
+		env: { ...process.env, KIMCHI_API_KEY: loadConfig().apiKey, ...opts.env, KIMCHI_MEMORY: "off" },
 	})
 }

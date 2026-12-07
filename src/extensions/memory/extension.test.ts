@@ -44,6 +44,8 @@ vi.mock("./trace.js", async (importOriginal) => {
 vi.stubEnv("KIMCHI_MEMORY_DECISION_GATE", "off")
 
 beforeEach(() => {
+	vi.stubEnv("KIMCHI_MEMORY", undefined)
+	vi.stubEnv("KIMCHI_SUBAGENT", undefined)
 	vi.mocked(runAdminCommand).mockReset()
 	vi.mocked(adminListFacts).mockReset()
 	vi.mocked(adminSearchFacts).mockReset()
@@ -119,6 +121,23 @@ describe("memory extension", () => {
 		expect(api.on).toHaveBeenCalledWith("before_agent_start", expect.any(Function))
 		expect(api.on).toHaveBeenCalledWith("session_compact", expect.any(Function))
 		expect(getRegisteredTool("memory_search")).toBeDefined()
+	})
+
+	it("registers no memory behavior in a standalone internal subprocess", () => {
+		vi.stubEnv("KIMCHI_MEMORY", "off")
+		const { api } = createExtensionApi()
+		createMemoryExtension({ isEnabled: () => true, createSearcher: async () => hits() })(api)
+		expect(api.on).not.toHaveBeenCalled()
+		expect(vi.mocked(api.registerTool)).not.toHaveBeenCalled()
+		expect(vi.mocked(api.registerCommand)).not.toHaveBeenCalled()
+	})
+
+	it("keeps in-process workers eligible without banning their identity", () => {
+		vi.stubEnv("KIMCHI_SUBAGENT", "1")
+		const { api } = createExtensionApi()
+		createMemoryExtension({ isEnabled: () => true, createSearcher: async () => hits() })(api)
+		expect(api.on).toHaveBeenCalledWith("before_agent_start", expect.any(Function))
+		expect(vi.mocked(api.registerTool)).toHaveBeenCalled()
 	})
 
 	it("registers nothing when disabled", () => {
@@ -1107,6 +1126,32 @@ describe("memory extension", () => {
 		const back = await start(startEvent("turn 3"), ctx)
 		expect(back?.systemPrompt).toContain("flag fact")
 		expect(search).toHaveBeenCalledTimes(2)
+	})
+
+	it("a user's disable wins in a new worker runtime with a different session manager", async () => {
+		const parent = createContext()
+		const search = vi.fn(async () => [{ memory: "must not be recalled", score: 1 }])
+		const { start, getHandler } = await setup(
+			createMemoryExtension({
+				isEnabled: () => true,
+				createSearcher: async () => ({ search }),
+				overrideSessionKey: parent.sessionManager,
+				captureId: "worker-capture",
+			}),
+		)
+		const child = createContext()
+		expect(child.sessionManager).not.toBe(parent.sessionManager)
+		setSessionMemoryOverride(parent.sessionManager, false)
+
+		expect(await start(startEvent("worker starts after user disabled memory"), child)).toBeUndefined()
+		expect(search).not.toHaveBeenCalled()
+		const shutdown = getHandler<never, void>("session_shutdown")
+		expect(shutdown).toBeDefined()
+
+		setSessionMemoryOverride(parent.sessionManager, true)
+		const enabled = await start(startEvent("only an explicit user re-enable restores memory"), child)
+		expect(enabled?.systemPrompt).toContain("must not be recalled")
+		expect(search).toHaveBeenCalledTimes(1)
 	})
 
 	it("reports initial and toggle session state exactly once per transition", async () => {

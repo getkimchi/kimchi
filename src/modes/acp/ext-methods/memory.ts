@@ -38,6 +38,7 @@ import {
 } from "../../../extensions/memory/admin.js"
 import { MEMORY_RESOURCE_ID } from "../../../extensions/memory/config.js"
 import { isMemoryKind } from "../../../extensions/memory/metadata.js"
+import { memoryProcessEnabled } from "../../../extensions/memory/session-eligibility.js"
 import { getSessionMemoryOverride, setSessionMemoryOverride } from "../../../extensions/memory/session-toggle.js"
 import { isResourceEnabled } from "../../../resources/store.js"
 
@@ -121,7 +122,7 @@ export async function handleMemoryStatus(
 	return {
 		featureEnabled,
 		sessionOverride: override ?? null,
-		sessionActive: featureEnabled ? (override ?? true) : false,
+		sessionActive: featureEnabled && memoryProcessEnabled() ? (override ?? true) : false,
 		...overview,
 	}
 }
@@ -146,6 +147,9 @@ export function handleSetMemoryEnabled(
 	const enabled = params.enabled
 	if (typeof enabled !== "boolean") {
 		throw RequestError.invalidParams(undefined, "enabled is required and must be a boolean")
+	}
+	if (!memoryProcessEnabled()) {
+		throw RequestError.invalidParams(undefined, "persistent memory is disabled for this internal harness process")
 	}
 	if (!isResourceEnabled(MEMORY_RESOURCE_ID)) {
 		throw RequestError.invalidParams(

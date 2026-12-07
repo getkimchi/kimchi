@@ -4,6 +4,25 @@ Opt-in persistent memory for kimchi sessions (the `extensions.memory` resource, 
 
 Facts are stored locally; extraction and embedding run through the kimchi gateway — the same endpoint as the chat model (`llm.kimchi.dev/openai/v1`).
 
+### Session- and process-level opt-outs
+
+The persistent `extensions.memory` resource is only the first eligibility check. A user's /memory disable or ACP
+`set_memory_enabled` remains authoritative for that owning session until an explicit re-enable, including every
+eligible in-process Agent worker. Workers share the parent's live override but each captures its own transcript
+under its own capture-id and session attribution; they never share an in-memory capture mark with the parent.
+
+Programmatic user sessions are real sessions: TUI, direct headless CLI/print/RPC, ACP, and user-owned remote sessions
+are not excluded by transport, TTY, or `--no-session`. Autonomous turns inside those sessions, including `pr_watch`,
+keep the parent session's rules. Side chat and intentionally hermetic workers remain unchanged.
+
+A standalone internal harness subprocess (curator review, workflow background/isolated step, or another trusted
+internal launcher) sets `KIMCHI_MEMORY=off`. This is a process-level kill switch for recall, capture, and tools, not a
+per-session preference. It wins over resource settings, transient env enables, org FORCE_ON, /memory enable, and ACP
+`set_memory_enabled`; `memory_status` therefore reports `sessionActive: false`, and `set_memory_enabled(true)` rejects.
+`KIMCHI_MEMORY_CAPTURE=off` is the narrower user-session capture-only flag and still works independently. Worker
+identity alone does not opt out in-process subagents. Bridge gateway children carry the same opt-out as containment,
+but correctly execute the bridge runtime rather than starting an agent harness.
+
 ## Storage layout
 
 ```
