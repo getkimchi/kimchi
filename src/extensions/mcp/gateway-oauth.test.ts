@@ -103,7 +103,7 @@ describe("gateway OAuth", () => {
 		expect(cancelled).toEqual({ ok: false, error: "cancelled" })
 	})
 
-	it("reports a provider refresh error at the deadline", async () => {
+	it("reports a provider refresh error immediately", async () => {
 		const fetchImpl = async (): Promise<Response> => json({ callerState: "CONNECTION_STATE_ERROR" })
 		const result = await waitForGatewayOAuth(ctx, "app-1", {
 			fetchImpl: fetchImpl as typeof globalThis.fetch,

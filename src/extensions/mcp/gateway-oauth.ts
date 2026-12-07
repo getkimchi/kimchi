@@ -109,14 +109,14 @@ export async function waitForGatewayOAuth(
 			lastState = await getGatewayOAuthCallerState(ctx, oauthAppId, options)
 			lastError = undefined
 			if (lastState === "CONNECTION_STATE_CONNECTED") return { ok: true, callerState: lastState }
+			if (lastState === "CONNECTION_STATE_ERROR") {
+				return { ok: false, callerState: lastState, error: "The provider could not refresh this connection." }
+			}
 		} catch (error) {
 			if (options.signal?.aborted) return { ok: false, error: "cancelled" }
 			lastError = error instanceof Error ? error.message : String(error)
 		}
 		if (Date.now() >= deadline) {
-			if (lastState === "CONNECTION_STATE_ERROR") {
-				return { ok: false, callerState: lastState, error: "The provider could not refresh this connection." }
-			}
 			if (lastState === "CONNECTION_STATE_DISCONNECTED") {
 				return { ok: false, callerState: lastState, error: "The connection is still disconnected." }
 			}

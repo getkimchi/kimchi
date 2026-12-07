@@ -300,6 +300,7 @@ export async function loadGatewayConnectors(
 				warning: `OAuth status unavailable: ${errorMessage(error)}`,
 			})),
 	])
+	options.signal?.throwIfAborted()
 	const appById = new Map(oauthAppsResult.apps.map((app) => [app.id, app]))
 	const connectors = await mapWithConcurrency(
 		connections,
@@ -316,6 +317,7 @@ export async function loadGatewayConnectors(
 				)
 				tools = parseTools(body)
 			} catch (error) {
+				if (options.signal?.aborted) throw options.signal.reason
 				toolsError = errorMessage(error)
 			}
 			return {

@@ -118,6 +118,23 @@ describe("loadGatewayConnectors", () => {
 		expect(b.connectors[0]?.authStatus).toBe("disconnected")
 	})
 
+	it("rejects caller cancellation instead of caching partial tool failures", async () => {
+		const controller = new AbortController()
+		const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+			const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
+			if (url.pathname.endsWith("/tools")) {
+				init?.signal?.throwIfAborted()
+				controller.abort(new Error("cancelled"))
+				throw new Error("aborted")
+			}
+			if (url.pathname.endsWith("/oauth-apps")) return json({ items: [], nextPageCursor: "", totalCount: 0 })
+			return json({ items: [fixture.connections.items[0]], nextPageCursor: "", totalCount: 1 })
+		}
+		await expect(
+			loadGatewayConnectors(ctx, { signal: controller.signal, fetchImpl: fetchImpl as typeof globalThis.fetch }),
+		).rejects.toThrow()
+	})
+
 	it("rejects oversized responses", async () => {
 		const fetchImpl = async (): Promise<Response> =>
 			new Response("{}", { status: 200, headers: { "content-length": "2000000" } })
