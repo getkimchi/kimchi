@@ -110,7 +110,7 @@ export function createGatewayExternalCatalogProvider(
 	let connectorsById = new Map<string, GatewayConnector>()
 	let connectorsKey: string | undefined
 	let loadInFlight: { key: string; promise: Promise<McpExternalCatalogEntry[]> } | undefined
-	let cachedEntries: { key: string; at: number; entries: McpExternalCatalogEntry[]; warning?: string } | undefined
+	let cachedEntries: { key: string; at: number; entries: McpExternalCatalogEntry[] } | undefined
 
 	const invalidateCache = () => {
 		cachedEntries = undefined
@@ -153,7 +153,7 @@ export function createGatewayExternalCatalogProvider(
 			const entries = result.connectors.map((connector) =>
 				toExternalCatalogEntry(connector, result.warning ? { errorMessage: result.warning } : undefined),
 			)
-			cachedEntries = { key, at: Date.now(), entries, warning: result.warning }
+			cachedEntries = { key, at: Date.now(), entries }
 			return entries
 		})().finally(() => {
 			if (loadInFlight?.promise === promise) loadInFlight = undefined

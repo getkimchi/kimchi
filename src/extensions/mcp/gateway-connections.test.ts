@@ -147,6 +147,30 @@ describe("loadGatewayConnectors", () => {
 		expect(verify.mock.calls[0]?.[1]).toMatchObject({ retry: { maxRetries: 2 } })
 	})
 
+	it("caps aggregate connector metadata with a truncation warning", async () => {
+		const connections = Array.from({ length: 11 }, (_, index) => ({
+			id: `connection-${index}`,
+			name: `Connection ${index}`,
+			serverUri: "https://service.example.com/mcp",
+			auth: { basic: {} },
+		}))
+		const toolList = { tools: Array.from({ length: 1900 }, (_, index) => ({ name: `tool-${index}` })) }
+		let toolRequests = 0
+		const fetchImpl = async (input: RequestInfo | URL): Promise<Response> => {
+			const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
+			if (url.pathname.endsWith("/tools")) {
+				toolRequests++
+				return json(toolList)
+			}
+			if (url.pathname.endsWith("/oauth-apps")) return json({ items: [], nextPageCursor: "", totalCount: 0 })
+			return json({ items: connections, nextPageCursor: "", totalCount: connections.length })
+		}
+		const result = await loadGatewayConnectors(ctx, { fetchImpl: fetchImpl as typeof globalThis.fetch })
+		expect(toolRequests).toBe(11)
+		expect(result.warning).toContain("Connector tool metadata truncated after 20000 tools")
+		expect(result.connectors.at(-1)?.tools).toEqual([])
+	})
+
 	it("rejects oversized responses", async () => {
 		const fetchImpl = async (): Promise<Response> =>
 			new Response("{}", { status: 200, headers: { "content-length": "2000000" } })
