@@ -38,7 +38,7 @@ describe("review checks derivation", () => {
 	})
 
 	it("persists a complete normalized multi-sentence reason without an ellipsis", () => {
-		const note = "  The test command could not start.   Dependencies were unavailable.  No tests ran.  "
+		const note = "  The test command could not start.   Dependencies\u0001 were unavailable.  No tests ran.  "
 		const reason = reviewChecksForOutcome({ status: "partial", note }, false).reason
 
 		if (reason === undefined) throw new Error("Expected a checks reason.")
@@ -48,7 +48,7 @@ describe("review checks derivation", () => {
 	})
 
 	it("cuts reasons at 300 UTF-8 bytes on character boundaries", () => {
-		const note = `${"a".repeat(293)}🍎🍎. Tests could not run because dependencies were unavailable.`
+		const note = `\u0001${"a".repeat(293)}🍎🍎. Tests could not run because dependencies were unavailable.`
 		const reason = reviewChecksForOutcome({ status: "partial", note }, false).reason
 
 		if (reason === undefined) throw new Error("Expected a checks reason.")
