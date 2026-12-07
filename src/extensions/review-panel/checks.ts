@@ -1,5 +1,6 @@
 import type { ReviewCoverage, ReviewSummaryChecks, ReviewSummaryCompletion } from "../review-submit/store.js"
-import { compactExcerpt, compactPlainExcerpt } from "./excerpt.js"
+import { sanitizeReviewDisplayText } from "../review-targets/provider-url.js"
+import { boundedText, compactExcerpt } from "./excerpt.js"
 import type { ReviewSuiteOutcome } from "./orchestration-state.js"
 import { hasFailingCommittedTests } from "./verdict.js"
 
@@ -18,7 +19,7 @@ export function reviewChecksForOutcome(
 ): ReviewSummaryChecks {
 	if (staticReview) return { status: "static", reason: "Static review" }
 	const reason = outcome?.note
-		? compactPlainExcerpt(outcome.note, 1, CHECK_REASON_MAX_BYTES)
+		? boundedText(sanitizeReviewDisplayText(outcome.note), CHECK_REASON_MAX_BYTES)
 		: "No focused checks were selected"
 	return outcome?.status === "full"
 		? { status: "ran" }

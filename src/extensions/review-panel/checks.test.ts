@@ -37,27 +37,35 @@ describe("review checks derivation", () => {
 		expect(reviewChecksForOutcome(suite(status), false)).toEqual(expected)
 	})
 
-	it("persists a plain first-sentence reason within 300 UTF-8 bytes on character boundaries", () => {
-		const note = `${"pnpm install stalled;  ".repeat(10)}${"🍎".repeat(100)}. A second sentence must not be included.`
+	it("persists a complete normalized multi-sentence reason without an ellipsis", () => {
+		const note = "  The test command could not start.   Dependencies were unavailable.  No tests ran.  "
+		const reason = reviewChecksForOutcome({ status: "partial", note }, false).reason
+
+		if (reason === undefined) throw new Error("Expected a checks reason.")
+		expect(reason).toBe("The test command could not start. Dependencies were unavailable. No tests ran.")
+		expect(reason).not.toContain("…")
+		expect(Buffer.byteLength(reason, "utf8")).toBeLessThan(300)
+	})
+
+	it("cuts reasons at 300 UTF-8 bytes on character boundaries", () => {
+		const note = `${"a".repeat(293)}🍎🍎. Tests could not run because dependencies were unavailable.`
 		const reason = reviewChecksForOutcome({ status: "partial", note }, false).reason
 
 		if (reason === undefined) throw new Error("Expected a checks reason.")
 		// biome-ignore lint/suspicious/noControlCharactersInRegex: Persisted summaries must not contain terminal controls.
 		expect(reason).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/)
-		expect(Buffer.byteLength(reason, "utf8")).toBeLessThanOrEqual(300)
-		expect(Buffer.byteLength(reason, "utf8")).toBeGreaterThan(60)
-		expect(reason).toMatch(/\u{1F34E}+…$/u)
-		expect(reason).not.toContain("A second sentence")
+		expect(reason).toBe(`${"a".repeat(293)}🍎…`)
+		expect(Buffer.byteLength(reason, "utf8")).toBe(300)
+		expect(Buffer.from(reason, "utf8").toString("utf8")).toBe(reason)
 	})
 
-	it("keeps display truncation at 60 columns independently of the persisted reason", () => {
+	it("keeps first-sentence display truncation at 60 columns independently of the persisted reason", () => {
+		const note = `${"N".repeat(70)}. Tests could not run because dependencies were unavailable.`
 		const prefix = "Some relevant tests didn't run: "
-		const display = stripVTControlCharacters(
-			formatReviewChecks({ status: "partial", note: "N".repeat(400) }, coverage()),
-		)
+		const display = stripVTControlCharacters(formatReviewChecks({ status: "partial", note }, coverage()))
 
-		expect(display.startsWith(prefix)).toBe(true)
-		expect(display.slice(prefix.length)).toBe(`${"N".repeat(59)}…`)
+		expect(reviewChecksForOutcome({ status: "partial", note }, false)).toEqual({ status: "partial", reason: note })
+		expect(display).toBe(`${prefix}${"N".repeat(59)}…`)
 	})
 
 	it("uses static state when repository code cannot execute", () => {
