@@ -1560,6 +1560,9 @@ export async function resumeAgent(
 		collector.unsubscribe()
 		unsubEvents()
 		cleanupAbort()
+		// Pairs with the session_start above. Disposal emits nothing, so without this the
+		// restarted extensions keep their state (MCP connections, perf run_index) forever.
+		await session.extensionRunner?.emit({ type: "session_shutdown", reason: "quit" })
 	}
 
 	const reconciliationObservedUsage = { ...observedUsage }

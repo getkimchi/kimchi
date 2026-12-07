@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { loadConfig } from "../config.js"
 import { isBunBinary, isRunningUnderBun } from "../env.js"
+import { isAcpSessionHost } from "../modes/acp/state.js"
 
 function readablePath(path: string): boolean {
 	try {
@@ -56,6 +57,12 @@ export function spawnKimchiSubprocess(opts: SpawnKimchiOptions): ChildProcess {
 		detached: opts.detached ?? false,
 		// Only trusted Kimchi children receive the key stripped from the tool environment.
 		// Internal work never gets persistent memory, regardless of a child-env override.
-		env: { ...process.env, KIMCHI_API_KEY: loadConfig().apiKey, ...opts.env, KIMCHI_MEMORY: "off" },
+		env: {
+			...process.env,
+			KIMCHI_API_KEY: loadConfig().apiKey,
+			...(isAcpSessionHost() ? { KIMCHI_PARENT_SOURCE: "acp" } : {}),
+			...opts.env,
+			KIMCHI_MEMORY: "off",
+		},
 	})
 }
