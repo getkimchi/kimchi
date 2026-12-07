@@ -149,6 +149,9 @@ async function fetchFollowingRedirects(
 			throw new HttpClientError("redirect", `Invalid redirect URL: ${location}`, { cause: error })
 		}
 		assertHTTP(nextURL)
+		if (currentURL.protocol === "https:" && nextURL.protocol === "http:") {
+			throw new HttpClientError("redirect", `Refusing HTTPS to HTTP redirect: ${currentURL.href} -> ${nextURL.href}`)
+		}
 		if (nextURL.origin !== currentURL.origin) {
 			headers = Object.fromEntries(
 				Object.entries(headers).filter(([name]) => {

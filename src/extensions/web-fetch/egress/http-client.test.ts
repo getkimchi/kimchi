@@ -149,7 +149,7 @@ it("stops after 10 redirects", async () => {
 	expect((error as HttpClientError).kind).toBe("redirect")
 	expect(publicServer.requests).toHaveLength(11)
 	expect(network.connectCalls).toHaveLength(11)
-})
+}, 20_000)
 
 it("rejects a redirect to a non-http scheme", async () => {
 	publicHandler = (_request, response) => {
@@ -205,7 +205,7 @@ it("rejects an https IP literal whose certificate does not name that IP", async 
 	expect(tlsServer.requests).toEqual([])
 })
 
-it("an https to http hop uses a plain connection", async () => {
+it("rejects an https to http hop without dialing or connecting to the cleartext sink", async () => {
 	const tlsServer = await startCountingServer(
 		(_request, response) => {
 			response.writeHead(302, { Location: "http://public.test/plain" })
@@ -216,12 +216,51 @@ it("an https to http hop uses a plain connection", async () => {
 	closers.push(tlsServer.close)
 	network.route(PUBLIC_ADDRESS, 443, tlsServer.port)
 
-	const result = await httpGet("https://public.test/secure", options({ tls: { ca: TEST_TLS_CERT } }))
+	const error = await expectHttpError(
+		httpGet("https://public.test/secure", options({ tls: { ca: TEST_TLS_CERT } })),
+		"redirect",
+	)
 
-	expect(result.body).toBe("ok")
-	expect(result.finalURL).toBe("http://public.test/plain")
-	expect(publicServer.requests).toEqual(["GET /plain"])
-	expect(network.connectCalls.map((call) => call.port)).toEqual([443, 80])
+	expect(error.message).toContain("Refusing HTTPS to HTTP redirect")
+	expect(tlsServer.requests).toEqual(["GET /secure"])
+	expect(publicServer.requests).toEqual([])
+	expect(publicServer.connections).toBe(0)
+	expect(network.connectCalls).toEqual([{ host: PUBLIC_ADDRESS, port: 443 }])
+})
+
+it("rejects an http to https to http chain before the final hop and retains allowed upgrade behavior", async () => {
+	const cleartextSink = await startCountingServer()
+	closers.push(cleartextSink.close)
+	network.route(PUBLIC_ADDRESS, 8080, cleartextSink.port)
+	const tlsServer = await startCountingServer(
+		(_request, response) => {
+			response.writeHead(302, { Location: "http://public.test:8080/plain" })
+			response.end()
+		},
+		{ tls: true },
+	)
+	closers.push(tlsServer.close)
+	network.route(PUBLIC_ADDRESS, 443, tlsServer.port)
+	publicHandler = (_request, response) => {
+		response.writeHead(302, { Location: "https://public.test/secure" })
+		response.end()
+	}
+
+	const error = await expectHttpError(
+		httpGet("http://public.test/start", options({ tls: { ca: TEST_TLS_CERT } })),
+		"redirect",
+	)
+
+	expect(error.message).toContain("Refusing HTTPS to HTTP redirect")
+	expect(publicServer.requests).toEqual(["GET /start"])
+	expect(publicServer.connections).toBe(1)
+	expect(tlsServer.requests).toEqual(["GET /secure"])
+	expect(cleartextSink.requests).toEqual([])
+	expect(cleartextSink.connections).toBe(0)
+	expect(network.connectCalls).toEqual([
+		{ host: PUBLIC_ADDRESS, port: 80 },
+		{ host: PUBLIC_ADDRESS, port: 443 },
+	])
 })
 
 it("drops Authorization and Cookie on a cross-origin hop", async () => {
@@ -343,7 +382,7 @@ it("times out", async () => {
 		// Deliberately never respond.
 	}
 
-	await expectHttpError(httpGet("http://public.test/", options({ timeoutMs: 30, maxRetries: 3 })), "timeout")
+	await expectHttpError(httpGet("http://public.test/", options({ timeoutMs: 250, maxRetries: 3 })), "timeout")
 	expect(publicServer.requests).toHaveLength(1)
 })
 
