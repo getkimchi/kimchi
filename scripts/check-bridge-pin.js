@@ -8,7 +8,9 @@
  * The library pin is the `@getkimchi/kimchi-bridge` spec in package.json
  * (`github:getkimchi/kimchi-bridge#<full-sha>`); the bundled release is the
  * `VERSION` pin in scripts/bundle-bridge.sh. The check resolves the release
- * tag's commit with `git ls-remote` and compares.
+ * tag's commit with `git ls-remote` and compares. A bundle built from the pinned
+ * package has no tag: its label must name the pinned commit (`VERSION_COMMIT`),
+ * so a pin change cannot ship under the label of the previous one.
  *
  * Usage:
  *   node scripts/check-bridge-pin.js [--self-test]
@@ -39,6 +41,16 @@ export function parseBundledVersion(bundleScript) {
 	if (!match) return undefined
 	const version = match[1]
 	return version ? version : undefined
+}
+
+/**
+ * The commit the package-source label was assigned to. On a user's machine the updater reinstalls
+ * the plugins only when the label differs from the installed one, and the bundled installer copies
+ * a release only when no directory of that label exists, so a new commit under the previous label
+ * would never reach an installed plugin.
+ */
+export function parseVersionCommit(bundleScript) {
+	return bundleScript.match(/^VERSION_COMMIT=(\S+)$/m)?.[1]
 }
 
 /** Read how bundle-bridge.sh obtains its payload. Untagged development packages are built from
@@ -187,6 +199,14 @@ export async function evaluate({
 			reason: `development link, not pinned: @getkimchi/kimchi-bridge points at a local checkout (${pin.location}); pin the release commit for ${version} with github:getkimchi/kimchi-bridge#<full-sha>`,
 		}
 	if (parseBundleSource(bundleScript) === "package") {
+		const labelled = parseVersionCommit(bundleScript)
+		if (labelled !== pin.sha)
+			return {
+				ok: false,
+				reason: labelled
+					? `bundle label ${version} names bridge commit ${labelled} but package.json pins ${pin.sha}: give the new commit a new VERSION in scripts/bundle-bridge.sh and set VERSION_COMMIT to it (installed plugins update only when the label changes)`
+					: `scripts/bundle-bridge.sh has no VERSION_COMMIT for package label ${version}: set it to the pinned commit ${pin.sha}`,
+			}
 		const checked = await runCommitCheck(pin.sha)
 		if (checked.error) return { ok: false, reason: checked.error }
 		if (checked.sha !== pin.sha)
@@ -253,6 +273,7 @@ function fatal(message, code) {
 const BUNDLED = "VERSION=v0.1.0-rc.30\nSHA256=abc\n"
 const PIN_A = "0000000000000000000000000000000000000000"
 const PIN_B = "ffffffffffffffffffffffffffffffffffffffff"
+const PACKAGED = `SOURCE=package\nVERSION=v0.1.0-rc.0\nVERSION_COMMIT=${PIN_A}\n`
 
 async function runSelfTest() {
 	const fixtures = [
@@ -272,7 +293,7 @@ async function runSelfTest() {
 			name: "package source uses the library commit for the worker bundle too",
 			given: {
 				packageJsonSpec: `github:getkimchi/kimchi-bridge#${PIN_A}`,
-				bundleScript: "SOURCE=package\nVERSION=v0.1.0-rc.0\n",
+				bundleScript: PACKAGED,
 			},
 			lsRemote: () => {
 				throw new Error("package source must not resolve a release tag")
@@ -281,10 +302,28 @@ async function runSelfTest() {
 			expect: (r) => r.ok === true && r.reason.includes(PIN_A),
 		},
 		{
-			name: "an installed package tree mismatch fails closed",
+			name: "a new package commit under the previous label fails before any lookup",
+			given: { packageJsonSpec: `github:getkimchi/kimchi-bridge#${PIN_B}`, bundleScript: PACKAGED },
+			runCommitCheck: () => {
+				throw new Error("a stale label must fail without resolving the commit")
+			},
+			expect: (r) =>
+				r.ok === false && r.reason.includes("new VERSION") && r.reason.includes(PIN_A) && r.reason.includes(PIN_B),
+		},
+		{
+			name: "a package label that names no commit fails",
 			given: {
 				packageJsonSpec: `github:getkimchi/kimchi-bridge#${PIN_A}`,
 				bundleScript: "SOURCE=package\nVERSION=v0.1.0-rc.0\n",
+			},
+			runCommitCheck: (sha) => Promise.resolve({ sha }),
+			expect: (r) => r.ok === false && r.reason.includes("VERSION_COMMIT"),
+		},
+		{
+			name: "an installed package tree mismatch fails closed",
+			given: {
+				packageJsonSpec: `github:getkimchi/kimchi-bridge#${PIN_A}`,
+				bundleScript: PACKAGED,
 			},
 			runCommitCheck: (sha) => Promise.resolve({ sha }),
 			runTreeCheck: () =>
@@ -295,7 +334,7 @@ async function runSelfTest() {
 			name: "a nonexistent package commit fails closed",
 			given: {
 				packageJsonSpec: `github:getkimchi/kimchi-bridge#${PIN_A}`,
-				bundleScript: "SOURCE=package\nVERSION=v0.1.0-rc.0\n",
+				bundleScript: PACKAGED,
 			},
 			runCommitCheck: () => Promise.resolve({ sha: PIN_B }),
 			expect: (r) => r.ok === false && r.reason.includes("resolved as a different commit"),
@@ -304,7 +343,7 @@ async function runSelfTest() {
 			name: "package commit network failure fails closed",
 			given: {
 				packageJsonSpec: `github:getkimchi/kimchi-bridge#${PIN_A}`,
-				bundleScript: "SOURCE=package\nVERSION=v0.1.0-rc.0\n",
+				bundleScript: PACKAGED,
 			},
 			runCommitCheck: () => Promise.resolve({ error: "packagesource unreachable" }),
 			expect: (r) => r.ok === false && r.reason.includes("packagesource unreachable"),
@@ -313,7 +352,7 @@ async function runSelfTest() {
 			name: "package commit lookup timeout fails closed",
 			given: {
 				packageJsonSpec: `github:getkimchi/kimchi-bridge#${PIN_A}`,
-				bundleScript: "SOURCE=package\nVERSION=v0.1.0-rc.0\n",
+				bundleScript: PACKAGED,
 			},
 			runCommitCheck: (sha) =>
 				resolvePackageCommit(sha, {
