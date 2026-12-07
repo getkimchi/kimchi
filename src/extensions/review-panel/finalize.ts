@@ -147,13 +147,29 @@ function replyInput(thread: ReconciliationThread) {
 	}
 }
 
+function presentReply<T extends { body: string; evidence?: string }>(
+	reply: T,
+	presentationPaths: ReviewPresentationPaths,
+): T {
+	return {
+		...reply,
+		body: replaceReviewPaths(reply.body, presentationPaths),
+		...(reply.evidence === undefined ? {} : { evidence: replaceReviewPaths(reply.evidence, presentationPaths) }),
+	}
+}
+
 function sameReply(
 	record: ReviewReplyRecord,
 	input: ReturnType<typeof replyInput>,
 	presentationPaths: ReviewPresentationPaths,
+	ignoreAction = false,
 ): boolean {
-	const presentedInput = { ...input, body: replaceReviewPaths(input.body, presentationPaths) }
-	return Object.entries(presentedInput).every(([field, value]) => record[field as keyof ReviewReplyRecord] === value)
+	const presentedRecord = presentReply(record, presentationPaths)
+	const presentedInput = presentReply(input, presentationPaths)
+	return Object.entries(presentedInput).every(
+		([field, value]) =>
+			(ignoreAction && field === "action") || presentedRecord[field as keyof ReviewReplyRecord] === value,
+	)
 }
 
 function serializeReplyBatch(records: readonly ReviewReplyRecord[]): string {
@@ -169,6 +185,7 @@ async function prepareReplyBatch(
 	outputDir: string,
 	threads: readonly ReconciliationThread[],
 	presentationPaths: ReviewPresentationPaths,
+	replaceRecoveredActions = false,
 ): Promise<PreparedReplyBatch> {
 	const path = reviewPanelPaths(outputDir).repliesPath
 	const existing: ReviewReplyRecord[] = []
@@ -200,6 +217,15 @@ async function prepareReplyBatch(
 	for (const thread of threads) {
 		const input = replyInput(thread)
 		if (records.some((record) => sameReply(record, input, presentationPaths))) continue
+		if (replaceRecoveredActions) {
+			const previous = records.find(
+				(record) => record.thread_id === input.thread_id && sameReply(record, input, presentationPaths, true),
+			)
+			if (previous) {
+				previous.action = input.action
+				continue
+			}
+		}
 		const seq = records.length + 1
 		records.push({
 			schema_version: REPLY_SCHEMA_VERSION,
@@ -620,15 +646,14 @@ async function publishValidatedReconciliation(
 	})
 	await writePresentedFinalFindings(reviewPanelPaths(outputDir).findingsPath, published.records, presentationPaths)
 	if (replies.changed) {
-		const contents = serializeReplyBatch(
-			replies.records.map((record) => ({ ...record, body: replaceReviewPaths(record.body, presentationPaths) })),
-		)
+		const contents = serializeReplyBatch(replies.records.map((record) => presentReply(record, presentationPaths)))
 		await atomicWriteReviewFile(reviewPanelPaths(outputDir).repliesPath, contents)
 	}
+	const reason = ["Semantic reconciliation validated and published.", ...(validated.replyRecoveryNotes ?? [])].join(" ")
 	await store.update((state) => {
 		state.reconciliation = {
 			status: "reconciled",
-			reason: "Semantic reconciliation validated and published.",
+			reason,
 			inputDigest: digest,
 			threadHistoryDigest,
 			contextHistoryDigest,
@@ -716,9 +741,9 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 					contextDir,
 					outputDir,
 				},
-				{ allowLegacyMissingTriage: true, preExistingPathExists },
+				{ allowLegacyMissingTriage: true, allowLegacyReplyRecovery: true, preExistingPathExists },
 			)
-			replyBatch = await prepareReplyBatch(outputDir, cached.threads, presentationPaths)
+			replyBatch = await prepareReplyBatch(outputDir, validated.semantic.threads, presentationPaths, true)
 		} catch (error) {
 			validated = undefined
 			replyBatch = undefined

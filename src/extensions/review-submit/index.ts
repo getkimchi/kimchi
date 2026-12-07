@@ -8,6 +8,7 @@ import {
 	DEFAULT_WRITER_LIMIT,
 	REVIEW_FINDING_PRIORITIES,
 	REVIEW_FINDING_TYPES,
+	REVIEW_REPLY_VERDICTS,
 	type ReviewSubmitContext,
 	type SubmitResult,
 	submitFinding,
@@ -201,23 +202,14 @@ export default function reviewSubmitExtension(pi: ExtensionAPI, binding?: Review
 		name: "submit_reply",
 		label: "Submit Review Reply",
 		description:
-			"Validate and store a local reply to an existing thread from the configured review context directory (default: .kimchi/review-context under the current project). Replies are restricted to our own findings and threads marked as mentioning the bot. Only our threads can use resolve or reopen. Own-finding replies require verdict, evidence_kind, and evidence. Missing thread context rejects every reply. Writes are local and atomic; nothing is posted.",
+			"Validate and store a local reply to an existing thread from the configured review context directory (default: .kimchi/review-context under the current project). Replies are restricted to our own findings and threads marked as mentioning the bot. Only our threads can use resolve or reopen. Own-finding replies require verdict, evidence_kind, and evidence. Still-present verdicts not_fixed, partially_fixed, and regressed never use resolve; fixed and no_longer_applicable never use reopen; unverified uses none. A withdrawn verdict uses action resolve on an open own thread or action none on an already-resolved own thread or a mention-only thread, and always requires non-empty disproving evidence with evidence_kind other than none. Resolve only an open thread; reopen only a resolved thread with new evidence at the current head. Missing or malformed thread context rejects every reply. Writes are local and atomic; nothing is posted.",
 		promptSnippet: "Store a scoped local review-thread reply without posting it",
 		parameters: Type.Object(
 			{
 				thread_id: Type.String({ description: "Existing thread ID from comments.json" }),
 				body: Type.String({ description: "Reply body (maximum 64 KiB in UTF-8)" }),
 				action: Type.Union([Type.Literal("resolve"), Type.Literal("reopen"), Type.Literal("none")]),
-				verdict: Type.Optional(
-					Type.Union([
-						Type.Literal("fixed"),
-						Type.Literal("not_fixed"),
-						Type.Literal("partially_fixed"),
-						Type.Literal("no_longer_applicable"),
-						Type.Literal("regressed"),
-						Type.Literal("unverified"),
-					]),
-				),
+				verdict: Type.Optional(Type.Union(REVIEW_REPLY_VERDICTS.map((value) => Type.Literal(value)))),
 				evidence_kind: Type.Optional(
 					Type.Union([
 						Type.Literal("code_reference"),

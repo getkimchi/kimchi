@@ -24,6 +24,25 @@ export const REVIEW_FINDING_TYPES = [
 	"docs",
 	"design",
 ] as const
+export const REVIEW_REPLY_VERDICTS = [
+	"fixed",
+	"not_fixed",
+	"partially_fixed",
+	"no_longer_applicable",
+	"withdrawn",
+	"regressed",
+	"unverified",
+] as const
+export type ReviewReplyAction = "resolve" | "reopen" | "none"
+export const REVIEW_REPLY_ALLOWED_ACTIONS: Record<ReviewReplyVerdict, readonly ReviewReplyAction[]> = {
+	fixed: ["resolve", "none"],
+	not_fixed: ["none", "reopen"],
+	partially_fixed: ["none", "reopen"],
+	no_longer_applicable: ["resolve", "none"],
+	withdrawn: ["resolve", "none"],
+	regressed: ["none", "reopen"],
+	unverified: ["none"],
+}
 export const FINDING_TEXT_LIMITS = {
 	title: 80,
 	description: 250,
@@ -92,12 +111,13 @@ const REPLY_FIELDS = ["thread_id", "body", "action", "verdict", "evidence_kind",
 const PRIORITIES = new Set<string>(REVIEW_FINDING_PRIORITIES)
 const FINDING_TYPES = new Set<string>(REVIEW_FINDING_TYPES)
 const ACTIONS = new Set(["resolve", "reopen", "none"])
-const VERDICTS = new Set(["fixed", "not_fixed", "partially_fixed", "no_longer_applicable", "regressed", "unverified"])
+const VERDICTS = new Set<string>(REVIEW_REPLY_VERDICTS)
 const EVIDENCE_KINDS = new Set(["code_reference", "existing_test", "new_test", "none"])
 
 export type ReviewFindingPriority = (typeof REVIEW_FINDING_PRIORITIES)[number]
 export type ReviewFindingType = (typeof REVIEW_FINDING_TYPES)[number]
 export type ReviewFindingOrigin = "introduced" | "pre_existing" | "unknown"
+export type ReviewReplyVerdict = (typeof REVIEW_REPLY_VERDICTS)[number]
 export interface FindingInput {
 	path: string
 	line: number
@@ -268,6 +288,7 @@ interface ReviewThread {
 	thread_id: string
 	is_ours: boolean
 	mentions_bot: boolean
+	resolved?: boolean
 }
 
 function accepted(message: string, id?: string, seq?: number): SubmitResult {
@@ -280,6 +301,14 @@ function rejected(reason: string, message: string, details: Partial<SubmitResult
 
 function invalidField(field: string, message: string, limit?: number): SubmitResult {
 	return rejected("invalid_field", message, { field, ...(limit === undefined ? {} : { limit }) })
+}
+
+function isReviewReplyAction(value: string): value is ReviewReplyAction {
+	return ACTIONS.has(value)
+}
+
+function isReviewReplyVerdict(value: string): value is ReviewReplyVerdict {
+	return VERDICTS.has(value)
 }
 
 function utf8Length(value: string): number {
@@ -1161,6 +1190,7 @@ async function loadThreads(context: ReviewSubmitContext): Promise<{ threads?: Re
 		return invalidCommentsContext("schema_version", `expected ${COMMENTS_SCHEMA_VERSION}`)
 	}
 	if (!Array.isArray(document.threads)) return invalidCommentsContext("threads", "expected an array")
+	const threads: ReviewThread[] = []
 	for (const [index, thread] of document.threads.entries()) {
 		if (thread === null || typeof thread !== "object" || Array.isArray(thread)) {
 			return invalidCommentsContext(`threads[${index}]`, "expected an object")
@@ -1180,8 +1210,18 @@ async function loadThreads(context: ReviewSubmitContext): Promise<{ threads?: Re
 		if (typeof candidate.mentions_bot !== "boolean") {
 			return invalidCommentsContext(`threads[${index}].mentions_bot`, "expected a boolean")
 		}
+		const resolved = candidate.resolved
+		if (resolved !== undefined && resolved !== null && typeof resolved !== "boolean") {
+			return invalidCommentsContext(`threads[${index}].resolved`, "expected a boolean or null when present")
+		}
+		threads.push({
+			thread_id: candidate.thread_id,
+			is_ours: candidate.is_ours,
+			mentions_bot: candidate.mentions_bot,
+			...(typeof resolved === "boolean" ? { resolved } : {}),
+		})
 	}
-	return { threads: document.threads as ReviewThread[] }
+	return { threads }
 }
 
 /** Validate reply fields, verdict support, and the producer-supplied thread
@@ -1200,8 +1240,10 @@ export async function validateReviewReplyInput(
 	if (threadError) return threadError
 	const bodyError = validateString(input.body, "body", 64 * 1024)
 	if (bodyError) return bodyError
-	if (!ACTIONS.has(input.action)) return invalidField("action", "action must be resolve, reopen, or none.")
-	if (input.verdict !== undefined && !VERDICTS.has(input.verdict)) {
+	const action = input.action
+	if (!isReviewReplyAction(action)) return invalidField("action", "action must be resolve, reopen, or none.")
+	const verdict = input.verdict
+	if (verdict !== undefined && !isReviewReplyVerdict(verdict)) {
 		return invalidField("verdict", "verdict is not a supported review verdict.")
 	}
 	if (input.evidence_kind !== undefined && !EVIDENCE_KINDS.has(input.evidence_kind)) {
@@ -1246,6 +1288,57 @@ export async function validateReviewReplyInput(
 				"evidence",
 				"evidence is required for a thread on one of our findings; use an empty string when absent.",
 			)
+		}
+	}
+	if (verdict !== undefined && !REVIEW_REPLY_ALLOWED_ACTIONS[verdict].includes(action)) {
+		return invalidField("action", `verdict ${verdict} does not allow action ${action}.`)
+	}
+	if (input.verdict === "withdrawn") {
+		if (ours && input.action === "none" && thread.resolved !== true) {
+			return invalidField(
+				"action",
+				"A withdrawn verdict on an open own thread requires action resolve; action none is only valid on an already-resolved own thread or a mention-only thread.",
+			)
+		}
+		if (input.evidence_kind === undefined || input.evidence_kind === "none") {
+			return invalidField(
+				"evidence_kind",
+				"A withdrawn verdict requires evidence_kind other than none and non-empty evidence identifying the probe, test, or code path that disproves the earlier finding.",
+			)
+		}
+		if (input.evidence === undefined || input.evidence.trim().length === 0) {
+			return invalidField(
+				"evidence",
+				"A withdrawn verdict requires non-empty evidence identifying the probe, test, or code path that disproves the earlier finding.",
+			)
+		}
+	}
+	if (ours) {
+		if (input.action === "resolve" && thread.resolved === true) {
+			return invalidField(
+				"action",
+				`Thread ${thread.thread_id} is already resolved in comments.json; action resolve is only valid on an open thread.`,
+			)
+		}
+		if (input.action === "reopen" && thread.resolved !== true) {
+			return invalidField(
+				"action",
+				`Thread ${thread.thread_id} is open in comments.json; action reopen is only valid on a resolved thread. Use action none for a still-present finding on an open thread.`,
+			)
+		}
+		if (input.action === "reopen") {
+			if (input.evidence_kind === "none") {
+				return invalidField(
+					"evidence_kind",
+					"Reopening a resolved thread requires new evidence at the current head: evidence_kind must be other than none and evidence must be non-empty.",
+				)
+			}
+			if (input.evidence === undefined || input.evidence.trim().length === 0) {
+				return invalidField(
+					"evidence",
+					"Reopening a resolved thread requires new evidence at the current head; provide a failing probe, test, or changed line in evidence.",
+				)
+			}
 		}
 	}
 

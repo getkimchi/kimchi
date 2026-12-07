@@ -65,6 +65,22 @@ describe("review orchestrator tools", () => {
 		)
 	})
 
+	it("guides withdrawn verdicts and state-aware thread actions", () => {
+		const prompt = buildReviewOrchestratorPrompt({ target, execute: true, worktrees: [] })
+
+		expect(prompt).toContain("withdrawn")
+		expect(prompt).toContain("a spurious finding")
+		expect(prompt).toContain("one or two plain sentences")
+		expect(prompt).toContain("action `resolve` on our open thread")
+		expect(prompt).toContain("action `none` on our already-resolved thread or a mention-only thread")
+		expect(prompt).toContain("still-present finding uses action `none`")
+		expect(prompt).toContain("`reopen` is only for one marked resolved")
+		expect(prompt).toContain("`resolve` is only for a thread open in comments.json")
+		expect(prompt).toContain("not reopened on re-judgement alone")
+		expect(prompt).toContain("`unverified` uses action `none`")
+		expect(prompt).toContain("same verdict/action/evidence rules apply to optional verdicts")
+	})
+
 	it("states when dependency installation consent was not granted", () => {
 		const target = {
 			scope: { pinned: { baseSha: "base", headSha: "head" }, contextDir: "review-context" },
