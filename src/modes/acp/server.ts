@@ -168,7 +168,8 @@ import { setPRMonitoringPermitted } from "../../extensions/pr-watch/session-poli
 import { isRefusal, refusalText } from "../../extensions/refused-turns.js"
 import { cancelActiveReview } from "../../extensions/review-command/active-runs.js"
 import { setSessionMessagesPermitted } from "../../extensions/session-messages/session-policy.js"
-import { getPerfLane } from "../../extensions/telemetry/perf/lane.js"
+import { getPerfLane, type LoadEndSource } from "../../extensions/telemetry/perf/lane.js"
+import type { StartMark } from "../../extensions/telemetry/perf/marks.js"
 import { modelSupportsImages } from "../../extensions/vision-support.js"
 import { configureHttpIdleTimeout } from "../../http/proxy.js"
 import { isKimchiProvider, KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
@@ -522,6 +523,16 @@ export type SetSessionModelResponse = Record<string, never>
 /** Wire name of the upstream-removed set-model method, kept for old clients. */
 const SET_MODEL_COMPAT_METHOD = "session/set_model"
 const PERF_LOAD_PREFIX = "load:acp:"
+
+function loadEndOf(sessionId: string, session: AgentSession): LoadEndSource {
+	return () => ({ sessionId, sessionFile: session.sessionFile, entries: session.sessionManager.getEntries() })
+}
+
+/** Load-path context. The frame that started `mark` ends it; `reason` decides who owns it. */
+interface AcpPerfLoad {
+	reason: "load" | "resume" | "fork"
+	mark?: StartMark
+}
 
 interface ParentSessionLoadResult {
 	response: LoadSessionResponse
@@ -999,10 +1010,10 @@ export class KimchiAcpAgent {
 	}
 
 	async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
-		return getPerfLane().registry.track(PERF_LOAD_PREFIX, () => this.newSessionTracked(params))
+		return getPerfLane().trackLoad(PERF_LOAD_PREFIX + randomUUID(), (mark) => this.newSessionTracked(params, mark))
 	}
 
-	private async newSessionTracked(params: NewSessionRequest): Promise<NewSessionResponse> {
+	private async newSessionTracked(params: NewSessionRequest, mark: StartMark | undefined): Promise<NewSessionResponse> {
 		const { resources } = readAcpSessionSetup(params)
 		const session = await this.sessionFactory({
 			...params,
@@ -1091,6 +1102,9 @@ export class KimchiAcpAgent {
 			// first message_start only re-publishes when the router's pick has
 			// actually changed the label.
 			record.lastModelOptionName = autoOptionName(configOptions)
+			// Last sync step before the response: the load is measured right
+			// after setup, with no await before the client sees the result.
+			getPerfLane().finishLoad(mark, "new", loadEndOf(sessionId, session))
 			return {
 				sessionId,
 				configOptions,
@@ -1388,7 +1402,7 @@ export class KimchiAcpAgent {
 	}
 
 	async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
-		return this.loadSessionInternal(params, true)
+		return this.loadSessionInternal(params, true, { reason: "load" })
 	}
 
 	// session/resume (stable since the 1.9 schema line, advertised via
@@ -1398,14 +1412,17 @@ export class KimchiAcpAgent {
 	async resumeSession(params: ResumeSessionRequest): Promise<ResumeSessionResponse> {
 		// mcpServers is optional on resume (unlike load) — normalize before
 		// sharing the load pipeline.
-		return this.loadSessionInternal({ ...params, mcpServers: params.mcpServers ?? [] }, false)
+		return this.loadSessionInternal({ ...params, mcpServers: params.mcpServers ?? [] }, false, { reason: "resume" })
 	}
 
 	async forkSession(params: ForkSessionRequest): Promise<ForkSessionResponse> {
-		return getPerfLane().registry.track(PERF_LOAD_PREFIX, (perfLoadKey) => this.forkSessionTracked(params, perfLoadKey))
+		return getPerfLane().trackLoad(PERF_LOAD_PREFIX + randomUUID(), (mark) => this.forkSessionTracked(params, mark))
 	}
 
-	private async forkSessionTracked(params: ForkSessionRequest, perfLoadKey: string): Promise<ForkSessionResponse> {
+	private async forkSessionTracked(
+		params: ForkSessionRequest,
+		mark: StartMark | undefined,
+	): Promise<ForkSessionResponse> {
 		readAcpSessionSetup(params)
 		if (params.cursorId != null) {
 			throw RequestError.invalidParams(
@@ -1500,7 +1517,7 @@ export class KimchiAcpAgent {
 		}
 		try {
 			sessionId = SessionManager.open(forkedPath, sessionDir, params.cwd).getSessionId()
-			const response = await this.loadSessionInternal({ ...setup, sessionId }, false, perfLoadKey)
+			const response = await this.loadSessionInternal({ ...setup, sessionId }, false, { reason: "fork", mark })
 			return { sessionId, configOptions: response.configOptions }
 		} catch (err) {
 			// The new ID is private until a successful response. If activation did
@@ -1514,7 +1531,7 @@ export class KimchiAcpAgent {
 	private async loadSessionInternal(
 		params: LoadSessionRequest,
 		replayHistory: boolean,
-		perfLoadKey?: string,
+		perfLoad: AcpPerfLoad,
 	): Promise<LoadSessionResponse> {
 		const sessionId = params.sessionId
 		this.rejectSubagentMutation(sessionId)
@@ -1526,7 +1543,7 @@ export class KimchiAcpAgent {
 			if (loading) return loading
 		}
 		const operation = this.serializeParentSessionLoad(sessionId, () =>
-			this.loadSessionOnce(params, replayHistory, perfLoadKey),
+			this.loadSessionOnce(params, replayHistory, perfLoad),
 		)
 		if (attached) return operation
 		this.loadingSessions.set(coalesceKey, operation)
@@ -1554,7 +1571,7 @@ export class KimchiAcpAgent {
 	private async loadSessionOnce(
 		params: LoadSessionRequest,
 		replayHistory: boolean,
-		perfLoadKey?: string,
+		perfLoad: AcpPerfLoad,
 	): Promise<ParentSessionLoadResult> {
 		const sessionId = params.sessionId
 		const recovery = this.subagentRegistry.begin(sessionId)
@@ -1607,7 +1624,7 @@ export class KimchiAcpAgent {
 				)
 				return { response: { configOptions }, publication: this.subagentRegistry.complete(sessionId, recovery) }
 			}
-			const response = await this.loadSessionFresh(params, replayHistory, perfLoadKey)
+			const response = await this.loadSessionFresh(params, replayHistory, perfLoad)
 			return { response, publication: this.subagentRegistry.complete(sessionId, recovery) }
 		} catch (error) {
 			this.pendingSubagentEvents.delete(sessionId)
@@ -1620,16 +1637,19 @@ export class KimchiAcpAgent {
 	private async loadSessionFresh(
 		params: LoadSessionRequest,
 		replayHistory: boolean,
-		perfLoadKey?: string,
+		perfLoad: AcpPerfLoad,
 	): Promise<LoadSessionResponse> {
-		// A fork already tracks its own key; only a plain load owns one here.
-		if (perfLoadKey) return this.loadSessionFreshTracked(params, replayHistory)
-		return getPerfLane().registry.track(PERF_LOAD_PREFIX, () => this.loadSessionFreshTracked(params, replayHistory))
+		// A fork frame owns its mark, even when it is undefined.
+		if (perfLoad.reason === "fork") return this.loadSessionFreshTracked(params, replayHistory, perfLoad)
+		return getPerfLane().trackLoad(PERF_LOAD_PREFIX + randomUUID(), (mark) =>
+			this.loadSessionFreshTracked(params, replayHistory, { ...perfLoad, mark }),
+		)
 	}
 
 	private async loadSessionFreshTracked(
 		params: LoadSessionRequest,
 		replayHistory: boolean,
+		perfLoad: AcpPerfLoad,
 	): Promise<LoadSessionResponse> {
 		// Atomic ownership transfer mirrors newSession but covers the full
 		// register → replay → respond path: a throw at any point after the
@@ -1742,6 +1762,9 @@ export class KimchiAcpAgent {
 			// Same seeding as newSession (see there) — a resumed Auto session
 			// hydrates its pick before this point, so the label is already final.
 			record.lastModelOptionName = autoOptionName(configOptions)
+			// Last sync step, after replay: the load is measured before the
+			// response is written, with no await before the return.
+			getPerfLane().finishLoad(perfLoad.mark, perfLoad.reason, loadEndOf(sessionId, session))
 			return {
 				configOptions,
 			}

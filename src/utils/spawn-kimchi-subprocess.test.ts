@@ -5,6 +5,8 @@ import { join } from "node:path"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
 vi.mock("node:child_process", () => ({ spawn: vi.fn() }))
+const acpHost = vi.hoisted(() => ({ value: false }))
+vi.mock("../modes/acp/state.js", () => ({ isAcpSessionHost: () => acpHost.value }))
 vi.mock("../env.js", () => ({ isBunBinary: true, isRunningUnderBun: false }))
 
 let homeDir: string
@@ -14,6 +16,7 @@ beforeEach(() => {
 	vi.stubEnv("HOME", homeDir)
 	vi.stubEnv("KIMCHI_API_KEY", undefined)
 	vi.spyOn(process, "cwd").mockReturnValue(homeDir)
+	acpHost.value = false
 	vi.resetModules()
 	vi.mocked(spawn).mockClear()
 })
@@ -54,4 +57,25 @@ it.each([
 	expect(process.env.KIMCHI_API_KEY).toBeUndefined()
 	if (savedKey) expect(readFileSync(configPath, "utf-8")).toBe(originalConfig)
 	else expect(existsSync(configPath)).toBe(false)
+})
+
+async function spawnedEnv(env?: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv | undefined> {
+	const { spawnKimchiSubprocess } = await import("./spawn-kimchi-subprocess.js")
+	spawnKimchiSubprocess({ args: ["--print", "x"], env })
+	return (vi.mocked(spawn).mock.calls[0][2] as { env?: NodeJS.ProcessEnv }).env
+}
+
+it("sets KIMCHI_PARENT_SOURCE=acp in an ACP host", async () => {
+	acpHost.value = true
+	expect((await spawnedEnv())?.KIMCHI_PARENT_SOURCE).toBe("acp")
+})
+
+it("does not set it outside an ACP host", async () => {
+	vi.stubEnv("KIMCHI_PARENT_SOURCE", undefined)
+	expect((await spawnedEnv())?.KIMCHI_PARENT_SOURCE).toBeUndefined()
+})
+
+it("a child inherits KIMCHI_PARENT_SOURCE from its own env", async () => {
+	vi.stubEnv("KIMCHI_PARENT_SOURCE", "acp")
+	expect((await spawnedEnv())?.KIMCHI_PARENT_SOURCE).toBe("acp")
 })

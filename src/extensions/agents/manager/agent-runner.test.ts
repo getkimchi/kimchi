@@ -1759,6 +1759,88 @@ describe("runAgent — token_budget tool skip (R2)", () => {
 		expect(emitSpy).toHaveBeenCalledWith({ type: "session_start", reason: "resume" })
 	})
 
+	it("resumeAgent: emits session_shutdown after the prompt so restarted extensions release their state", async () => {
+		const lifecycle: string[] = []
+		const session = {
+			subscribe: vi.fn(() => () => {}),
+			abort: vi.fn(),
+			steer: vi.fn(),
+			messages: [],
+			extensionRunner: {
+				emit: vi.fn(async (event: { type: string; reason: string }) => lifecycle.push(`${event.type}:${event.reason}`)),
+			},
+			getSessionStats: vi.fn().mockReturnValue({
+				tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			}),
+			prompt: vi.fn(async () => lifecycle.push("prompt")),
+		}
+
+		await resumeAgent(session as unknown as AgentSession, "continue", {})
+
+		expect(lifecycle).toEqual(["session_start:resume", "prompt", "session_shutdown:quit"])
+	})
+
+	it("resumeAgent: emits session_shutdown when the prompt throws", async () => {
+		const emitSpy = vi.fn()
+		const session = {
+			subscribe: vi.fn(() => () => {}),
+			abort: vi.fn(),
+			steer: vi.fn(),
+			messages: [],
+			extensionRunner: { emit: emitSpy },
+			getSessionStats: vi.fn().mockReturnValue({
+				tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			}),
+			prompt: vi.fn().mockRejectedValue(new Error("provider down")),
+		}
+
+		await expect(resumeAgent(session as unknown as AgentSession, "continue", {})).rejects.toThrow("provider down")
+
+		expect(emitSpy).toHaveBeenLastCalledWith({ type: "session_shutdown", reason: "quit" })
+	})
+
+	it("resumeAgent: a second resume restarts and shuts down extensions again", async () => {
+		const lifecycle: string[] = []
+		const session = {
+			subscribe: vi.fn(() => () => {}),
+			abort: vi.fn(),
+			steer: vi.fn(),
+			messages: [],
+			extensionRunner: { emit: vi.fn(async (event: { type: string }) => lifecycle.push(event.type)) },
+			getSessionStats: vi.fn().mockReturnValue({
+				tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			}),
+			prompt: vi.fn().mockResolvedValue(undefined),
+		}
+
+		await resumeAgent(session as unknown as AgentSession, "first", {})
+		await resumeAgent(session as unknown as AgentSession, "second", {})
+
+		expect(lifecycle).toEqual(["session_start", "session_shutdown", "session_start", "session_shutdown"])
+	})
+
+	it("resumeAgent: does not emit session_shutdown when session_start fails", async () => {
+		const emitSpy = vi.fn(async (event: { type: string }) => {
+			if (event.type === "session_start") throw new Error("extension failed")
+		})
+		const session = {
+			subscribe: vi.fn(() => () => {}),
+			abort: vi.fn(),
+			steer: vi.fn(),
+			messages: [],
+			extensionRunner: { emit: emitSpy },
+			getSessionStats: vi.fn().mockReturnValue({
+				tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			}),
+			prompt: vi.fn().mockResolvedValue(undefined),
+		}
+
+		await expect(resumeAgent(session as unknown as AgentSession, "continue", {})).rejects.toThrow("extension failed")
+
+		expect(emitSpy).toHaveBeenCalledOnce()
+		expect(session.prompt).not.toHaveBeenCalled()
+	})
+
 	it("resumeAgent: applies an active-tool allowlist after extensions restart", async () => {
 		const lifecycle: string[] = []
 		const session = {
@@ -1766,7 +1848,7 @@ describe("runAgent — token_budget tool skip (R2)", () => {
 			abort: vi.fn(),
 			steer: vi.fn(),
 			messages: [],
-			extensionRunner: { emit: vi.fn(async () => lifecycle.push("session_start")) },
+			extensionRunner: { emit: vi.fn(async (event: { type: string }) => lifecycle.push(event.type)) },
 			setActiveToolsByName: vi.fn((names: string[]) => lifecycle.push(`tools:${names.join(",")}`)),
 			getSessionStats: vi.fn().mockReturnValue({
 				tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -1778,7 +1860,7 @@ describe("runAgent — token_budget tool skip (R2)", () => {
 			activeToolNames: ["submit_finding", "submit_summary"],
 		})
 
-		expect(lifecycle).toEqual(["session_start", "tools:submit_finding,submit_summary", "prompt"])
+		expect(lifecycle).toEqual(["session_start", "tools:submit_finding,submit_summary", "prompt", "session_shutdown"])
 	})
 
 	it("resumeAgent: restores the owning worker's host before its resume lifecycle", async () => {
@@ -1792,7 +1874,9 @@ describe("runAgent — token_budget tool skip (R2)", () => {
 			messages: [],
 			extensionRunner: {
 				setUIContext: (ui: unknown) => lifecycle.push(ui === uiContext ? "host-bound" : "unexpected-host"),
-				emit: vi.fn(async () => lifecycle.push("resume")),
+				emit: vi.fn(async (event: { type: string }) =>
+					lifecycle.push(event.type === "session_start" ? "resume" : event.type),
+				),
 			},
 			getSessionStats: vi.fn().mockReturnValue({
 				tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -1811,12 +1895,12 @@ describe("runAgent — token_budget tool skip (R2)", () => {
 					cleanup = release
 				},
 			})
-			expect(lifecycle).toEqual(["host-bound", "resume"])
+			expect(lifecycle).toEqual(["host-bound", "resume", "session_shutdown"])
 		} finally {
 			cleanup()
 			removeAdapter()
 		}
-		expect(lifecycle).toEqual(["host-bound", "resume", "cleanup"])
+		expect(lifecycle).toEqual(["host-bound", "resume", "session_shutdown", "cleanup"])
 	})
 })
 
