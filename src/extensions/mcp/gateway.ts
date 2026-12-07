@@ -32,14 +32,19 @@ function gatewayUrlForCastApi(castApiUrl: string): string | undefined {
  * schemeless base (possible via env overrides or self-hosted config) must
  * never receive the Bearer header.
  */
-function isSecureUrl(url: string): boolean {
+export function isSecureUrl(url: string): boolean {
 	try {
 		const parsed = new URL(url)
 		if (parsed.protocol === "https:") return true
 		// Loopback HTTP is safe for local development and test gateways: the
 		// credential never leaves the machine. Non-loopback HTTP stays blocked.
 		if (parsed.protocol !== "http:") return false
-		return parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "::1"
+		return (
+			parsed.hostname === "localhost" ||
+			parsed.hostname === "127.0.0.1" ||
+			parsed.hostname === "[::1]" ||
+			parsed.hostname === "::1"
+		)
 	} catch {
 		// Expected for malformed bases from arbitrary config/env values.
 		return false

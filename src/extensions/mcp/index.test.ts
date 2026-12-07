@@ -459,6 +459,21 @@ describe("upstream MCP adapter facade", () => {
 			expect(registrations[0]?.definition).toEqual(gatewayServer.entry)
 		})
 
+		it("recomputes gateway server priority on later session starts", async () => {
+			configState.config = { mcpServers: { "custom-gateway": { url: "https://api.cast.ai/mcp" } } }
+			configState.configPath = "/tmp/mcp.json"
+			const harness = createExtensionApi()
+			captureRuntimeRegistrations(harness)
+
+			mcpAdapterExtension(harness.api)
+			await start(harness)
+			expect(upstream.options?.serverPriority?.("custom-gateway")).toBe(1)
+
+			configState.config = { mcpServers: {} }
+			await restart(harness)
+			expect(upstream.options?.serverPriority?.("custom-gateway")).toBe(0)
+		})
+
 		it("does not register a gateway when none is available", async () => {
 			configState.config = { mcpServers: { docs: { url: "https://example.test/mcp" } } }
 			configState.configPath = "/tmp/mcp.json"

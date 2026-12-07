@@ -43,10 +43,23 @@ describe("toExternalCatalogEntry", () => {
 
 	it("surfaces unknown status and tool-list failures honestly", () => {
 		const entry = toExternalCatalogEntry(
-			connector({ authStatus: "unknown", toolsError: "NOT_CONNECTED: connect your account" }),
+			connector({ authType: "futureAuth", authStatus: "unknown", toolsError: "NOT_CONNECTED: connect your account" }),
 		)
 		expect(entry.status).toBe("unavailable")
 		expect(entry.statusLabel).toBe("unknown")
 		expect(entry.errorMessage).toContain("NOT_CONNECTED")
+	})
+
+	it("carries tool policy context into the external entry", () => {
+		const entry = toExternalCatalogEntry(
+			connector({
+				toolPolicy: "DEFAULT_TOOL_POLICY_READ_ONLY",
+				allowedToolNames: ["create_event"],
+				blockedToolNames: ["delete_event"],
+			}),
+		)
+		expect(entry.details).toContain("read-only tools")
+		expect(entry.details).toContain("allow: create_event")
+		expect(entry.details).toContain("block: delete_event")
 	})
 })

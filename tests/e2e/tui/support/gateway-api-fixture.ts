@@ -1,8 +1,8 @@
-import { readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, readFileSync, writeFileSync } from "node:fs"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { join } from "node:path"
 
-const CONNECTIONS = [
+export const CONNECTIONS = [
 	{
 		id: "conn-calendar",
 		organizationId: "org-test",
@@ -50,6 +50,7 @@ const TOOLS: Record<string, unknown> = {
 
 export interface GatewayApiFixtureOptions {
 	onLoginStart?: (body: { organizationId: string; id: string; redirectUri: string }) => void
+	connections?: typeof CONNECTIONS
 }
 
 export function createGatewayApiHandler(options: GatewayApiFixtureOptions = {}) {
@@ -57,6 +58,8 @@ export function createGatewayApiHandler(options: GatewayApiFixtureOptions = {}) 
 		["app-calendar", "CONNECTION_STATE_CONNECTED"],
 		["app-issues", "CONNECTION_STATE_UNSPECIFIED"],
 	])
+
+	const connections = options.connections ?? CONNECTIONS
 
 	return (req: IncomingMessage, res: ServerResponse, body: unknown): boolean => {
 		const url = new URL(req.url ?? "/", "http://fake")
@@ -93,12 +96,18 @@ export function createGatewayApiHandler(options: GatewayApiFixtureOptions = {}) 
 										},
 									],
 								}
-							: {}
+							: rpc.method === "tools/call"
+								? {
+										resultType: "complete",
+										content: [{ type: "text", text: "gateway echo" }],
+										isError: false,
+									}
+								: {}
 			send({ jsonrpc: "2.0", id: rpc.id ?? null, result })
 			return true
 		}
 		if (url.pathname.endsWith("/mcp-gateway-admin/connections")) {
-			send({ items: CONNECTIONS, nextPageCursor: "", totalCount: CONNECTIONS.length })
+			send({ items: connections, nextPageCursor: "", totalCount: connections.length })
 			return true
 		}
 		if (url.pathname.endsWith("/oauth-apps") && req.method === "GET") {
@@ -158,4 +167,12 @@ export function seedSelfHostedGateway(homeDir: string, fakeBaseUrl: string): voi
 	config.region = "self-hosted"
 	config.selfHostedEndpoints = { api: fakeBaseUrl, console: fakeBaseUrl, llm: fakeBaseUrl }
 	writeFileSync(configPath, JSON.stringify(config))
+}
+
+export function seedBrowserRecorder(homeDir: string): { scriptPath: string; urlFile: string } {
+	const scriptPath = join(homeDir, "browser.sh")
+	const urlFile = join(homeDir, "browser-url.txt")
+	writeFileSync(scriptPath, `#!/bin/sh\nprintf '%s' "$1" > ${JSON.stringify(urlFile)}\n`)
+	chmodSync(scriptPath, 0o755)
+	return { scriptPath, urlFile }
 }

@@ -352,6 +352,20 @@ describe("built-in gateway discovery", () => {
 		expect(await search()).toContain("atlassian_get_issue")
 	})
 
+	it("reuses a healthy configured gateway cache without another discovery", async () => {
+		writeConfig({ mcpServers: { gateway: { url: fixture.url } } })
+		gatewayTestState.urls.add(fixture.url)
+		await startHost()
+		await waitFor("tools/list")
+		expect(fixture.counts["tools/list"]).toBe(1)
+
+		await host.emit("session_shutdown", { type: "session_shutdown" }, ctx)
+		host = createExtensionApi()
+		await startHost()
+		await settle()
+		expect(fixture.counts["tools/list"]).toBe(1)
+	})
+
 	it("rediscovers a configured lazy gateway despite a valid but empty cached catalog", async () => {
 		await startHost()
 		expect(await search()).toContain("atlassian_get_issue")

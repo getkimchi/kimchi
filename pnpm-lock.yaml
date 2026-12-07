@@ -147,8 +147,8 @@ importers:
         specifier: ^10.2.0
         version: 10.2.0
       pi-mcp-adapter:
-        specifier: git+https://github.com/josemonteiro/pi-mcp-adapter.git#388d2ef7ef80aeef7b3b4a2eb6538a3e94c8abf3
-        version: https://codeload.github.com/josemonteiro/pi-mcp-adapter/tar.gz/388d2ef7ef80aeef7b3b4a2eb6538a3e94c8abf3(@earendil-works/pi-ai@1.6.0(patch_hash=1a14be8e5efafee3834ac9e21ee4a1de1ae53ff626b5d498d98342eada7b9ef7)(@aws-sdk/credential-provider-node@3.972.86)(@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7))(@earendil-works/pi-tui@1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960))(typebox@1.3.7)(zod@4.6.7)
+        specifier: git+https://github.com/josemonteiro/pi-mcp-adapter.git#15ac40c5bc93c55bee4b674aec002fb02ca7c09a
+        version: https://codeload.github.com/josemonteiro/pi-mcp-adapter/tar.gz/15ac40c5bc93c55bee4b674aec002fb02ca7c09a(@earendil-works/pi-ai@1.6.0(patch_hash=1a14be8e5efafee3834ac9e21ee4a1de1ae53ff626b5d498d98342eada7b9ef7)(@aws-sdk/credential-provider-node@3.972.86)(@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7))(@earendil-works/pi-tui@1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960))(typebox@1.3.7)(zod@4.6.7)
       pptxgenjs:
         specifier: 4.0.1
         version: 4.0.1
@@ -2921,9 +2921,9 @@ packages:
   pgpass@1.0.5:
     resolution: {integrity: sha512-FdW9r/jQZhSeohs1Z3sI1yxFQNFvMcnmfuj4WBMUTxOrAyLMaTcE1aAMBiTlbMNaXvBCQuVi0R7hd8udDSP7ug==}
 
-  pi-mcp-adapter@https://codeload.github.com/josemonteiro/pi-mcp-adapter/tar.gz/388d2ef7ef80aeef7b3b4a2eb6538a3e94c8abf3:
-    resolution: {tarball: https://codeload.github.com/josemonteiro/pi-mcp-adapter/tar.gz/388d2ef7ef80aeef7b3b4a2eb6538a3e94c8abf3}
-    version: 5.3.2-kimchi.7
+  pi-mcp-adapter@https://codeload.github.com/josemonteiro/pi-mcp-adapter/tar.gz/15ac40c5bc93c55bee4b674aec002fb02ca7c09a:
+    resolution: {tarball: https://codeload.github.com/josemonteiro/pi-mcp-adapter/tar.gz/15ac40c5bc93c55bee4b674aec002fb02ca7c09a}
+    version: 5.3.2-kimchi.13
     engines: {node: '>=20'}
     hasBin: true
     peerDependencies:
@@ -6129,7 +6129,7 @@ snapshots:
     dependencies:
       split2: 4.2.0
 
-  pi-mcp-adapter@https://codeload.github.com/josemonteiro/pi-mcp-adapter/tar.gz/388d2ef7ef80aeef7b3b4a2eb6538a3e94c8abf3(@earendil-works/pi-ai@1.6.0(patch_hash=1a14be8e5efafee3834ac9e21ee4a1de1ae53ff626b5d498d98342eada7b9ef7)(@aws-sdk/credential-provider-node@3.972.86)(@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7))(@earendil-works/pi-tui@1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960))(typebox@1.3.7)(zod@4.6.7):
+  pi-mcp-adapter@https://codeload.github.com/josemonteiro/pi-mcp-adapter/tar.gz/15ac40c5bc93c55bee4b674aec002fb02ca7c09a(@earendil-works/pi-ai@1.6.0(patch_hash=1a14be8e5efafee3834ac9e21ee4a1de1ae53ff626b5d498d98342eada7b9ef7)(@aws-sdk/credential-provider-node@3.972.86)(@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7))(@earendil-works/pi-tui@1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960))(typebox@1.3.7)(zod@4.6.7):
     dependencies:
       '@earendil-works/pi-tui': 1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960)
       '@modelcontextprotocol/client': 2.3.1(patch_hash=9a09dd3d3b9be84def0fadf0dd7057c8f499eb189fb3f3345bd3b09e441b928a)

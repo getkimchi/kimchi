@@ -11,7 +11,6 @@ const ctx: GatewayConnectorContext = {
 	apiBaseUrl: "https://api.example.com",
 	webAppUrl: "https://app.example.com",
 	organizationId: "org-test",
-	token: "test-token",
 	headers: { Authorization: "Bearer test-token" },
 }
 
@@ -54,6 +53,37 @@ describe("gateway OAuth", () => {
 		expect(calls).toBe(2)
 	})
 
+	it("keeps polling through a pre-existing disconnected state", async () => {
+		let calls = 0
+		const fetchImpl = async (): Promise<Response> => {
+			calls++
+			return json({ callerState: calls < 2 ? "CONNECTION_STATE_DISCONNECTED" : "CONNECTION_STATE_CONNECTED" })
+		}
+		const result = await waitForGatewayOAuth(ctx, "app-1", {
+			fetchImpl: fetchImpl as typeof globalThis.fetch,
+			pollIntervalMs: 1,
+			timeoutMs: 1_000,
+		})
+		expect(result).toEqual({ ok: true, callerState: "CONNECTION_STATE_CONNECTED" })
+		expect(calls).toBe(2)
+	})
+
+	it("keeps polling through transient API failures", async () => {
+		let calls = 0
+		const fetchImpl = async (): Promise<Response> => {
+			calls++
+			if (calls <= 3) return json({ message: "temporary" }, 500)
+			return json({ callerState: "CONNECTION_STATE_CONNECTED" })
+		}
+		const result = await waitForGatewayOAuth(ctx, "app-1", {
+			fetchImpl: fetchImpl as typeof globalThis.fetch,
+			pollIntervalMs: 1,
+			timeoutMs: 10_000,
+		})
+		expect(result).toEqual({ ok: true, callerState: "CONNECTION_STATE_CONNECTED" })
+		expect(calls).toBeGreaterThan(3)
+	})
+
 	it("times out and supports cancellation", async () => {
 		const fetchImpl = async (): Promise<Response> => json({ callerState: "CONNECTION_STATE_UNSPECIFIED" })
 		const timedOut = await waitForGatewayOAuth(ctx, "app-1", {
@@ -71,6 +101,20 @@ describe("gateway OAuth", () => {
 			signal: controller.signal,
 		})
 		expect(cancelled).toEqual({ ok: false, error: "cancelled" })
+	})
+
+	it("reports a provider refresh error at the deadline", async () => {
+		const fetchImpl = async (): Promise<Response> => json({ callerState: "CONNECTION_STATE_ERROR" })
+		const result = await waitForGatewayOAuth(ctx, "app-1", {
+			fetchImpl: fetchImpl as typeof globalThis.fetch,
+			pollIntervalMs: 1,
+			timeoutMs: 5,
+		})
+		expect(result).toEqual({
+			ok: false,
+			callerState: "CONNECTION_STATE_ERROR",
+			error: "The provider could not refresh this connection.",
+		})
 	})
 
 	it("opens the browser and completes through the same credential", async () => {

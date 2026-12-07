@@ -8,6 +8,16 @@ const mocks = vi.hoisted(() => ({
 	disconnectOAuth: vi.fn(),
 	refreshCatalog: vi.fn(),
 }))
+const authState = vi.hoisted(() => ({ token: "token-a", org: "org-test" }))
+
+vi.mock("../../auth/gateway-credentials.js", () => ({
+	resolveGatewayCredentials: () => ({ token: authState.token, source: "api-key" }),
+	gatewayAuthHeaders: ({ token }: { token: string }) => ({ Authorization: `Bearer ${token}` }),
+}))
+vi.mock("../../config.js", () => ({
+	getEnvironmentApiKey: () => undefined,
+	readApiKeyFromConfigFile: () => undefined,
+}))
 
 vi.mock("pi-mcp-adapter", () => ({ refreshMcpServerCatalog: mocks.refreshCatalog }))
 vi.mock("./gateway-connections.js", () => ({
@@ -25,7 +35,6 @@ const ctx: GatewayConnectorContext = {
 	apiBaseUrl: "https://api.example.com",
 	webAppUrl: "https://app.example.com",
 	organizationId: "org-test",
-	token: "token",
 	headers: {},
 }
 
@@ -48,8 +57,38 @@ function connector(overrides: Partial<GatewayConnector> = {}): GatewayConnector 
 describe("gateway external catalog provider", () => {
 	beforeEach(() => {
 		vi.clearAllMocks()
-		mocks.resolveContext.mockResolvedValue(ctx)
+		authState.token = "token-a"
+		authState.org = "org-test"
+		mocks.resolveContext.mockImplementation(async () => ({
+			...ctx,
+			organizationId: authState.org,
+			headers: { Authorization: `Bearer ${authState.token}` },
+		}))
 		mocks.loadConnectors.mockResolvedValue({ connectors: [connector()] })
+	})
+
+	it("shares one in-flight registry load and briefly caches the snapshot", async () => {
+		const provider = createGatewayExternalCatalogProvider()
+		await Promise.all([provider.load(), provider.load()])
+		expect(mocks.loadConnectors).toHaveBeenCalledTimes(1)
+		await provider.load()
+		expect(mocks.loadConnectors).toHaveBeenCalledTimes(1)
+	})
+
+	it("does not reuse cached connectors across credentials", async () => {
+		const provider = createGatewayExternalCatalogProvider()
+		await provider.load()
+		authState.token = "token-b"
+		await provider.load()
+		expect(mocks.loadConnectors).toHaveBeenCalledTimes(2)
+	})
+
+	it("does not share cached or in-flight connectors across organizations", async () => {
+		const provider = createGatewayExternalCatalogProvider()
+		await provider.load()
+		authState.org = "org-other"
+		await provider.load()
+		expect(mocks.loadConnectors).toHaveBeenCalledTimes(2)
 	})
 
 	it("authenticates the connector and refreshes every gateway server name", async () => {
@@ -59,20 +98,25 @@ describe("gateway external catalog provider", () => {
 			serverNames: () => ["kimchi-mcp-gateway", "custom-gateway"],
 		})
 
-		const entries = await provider.authenticate?.("conn-1")
+		const result = await provider.authenticate?.("conn-1")
 
-		expect(mocks.runOAuth).toHaveBeenCalledWith(ctx, "app-1", { openUrl: expect.any(Function) })
+		expect(mocks.runOAuth).toHaveBeenCalledWith(expect.objectContaining({ organizationId: "org-test" }), "app-1", {
+			openUrl: expect.any(Function),
+		})
 		expect(mocks.refreshCatalog).toHaveBeenCalledTimes(2)
 		expect(mocks.refreshCatalog).toHaveBeenNthCalledWith(1, { pi: {}, serverName: "kimchi-mcp-gateway" })
 		expect(mocks.refreshCatalog).toHaveBeenNthCalledWith(2, { pi: {}, serverName: "custom-gateway" })
-		expect(entries?.[0]?.status).toBe("connected")
+		expect(result?.ok).toBe(true)
+		expect(result?.entries?.[0]?.status).toBe("connected")
 	})
 
 	it("does not refresh when OAuth fails", async () => {
 		mocks.runOAuth.mockResolvedValue({ ok: false, error: "Timed out waiting for the browser sign-in." })
 		const provider = createGatewayExternalCatalogProvider({ pi: {} as never, serverNames: () => ["gateway"] })
 
-		await expect(provider.authenticate?.("conn-1")).rejects.toThrow("Timed out")
+		const result = await provider.authenticate?.("conn-1")
+		expect(result?.ok).toBe(false)
+		expect(result?.message).toContain("Timed out")
 		expect(mocks.refreshCatalog).not.toHaveBeenCalled()
 	})
 
@@ -82,7 +126,11 @@ describe("gateway external catalog provider", () => {
 
 		await provider.disconnect?.("conn-1")
 
-		expect(mocks.disconnectOAuth).toHaveBeenCalledWith(ctx, "app-1")
+		expect(mocks.disconnectOAuth).toHaveBeenCalledWith(
+			expect.objectContaining({ organizationId: "org-test" }),
+			"app-1",
+			{},
+		)
 		expect(mocks.refreshCatalog).toHaveBeenCalledWith({ pi: {}, serverName: "gateway" })
 	})
 })

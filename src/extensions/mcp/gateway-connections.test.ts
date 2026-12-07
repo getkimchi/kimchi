@@ -6,7 +6,6 @@ const ctx: GatewayConnectorContext = {
 	apiBaseUrl: "https://api.example.com",
 	webAppUrl: "https://app.example.com",
 	organizationId: "org-test",
-	token: "test-token",
 	headers: { Authorization: "Bearer test-token" },
 }
 
@@ -84,6 +83,39 @@ describe("loadGatewayConnectors", () => {
 		expect(result.warning).toContain("OAuth status unavailable")
 		expect(result.connectors.map((connector) => connector.authStatus)).toEqual(["unknown", "unknown", "org-managed"])
 		expect(result.connectors.every((connector) => connector.toolsError)).toBe(true)
+	})
+
+	it("keeps caller auth state isolated per credential", async () => {
+		const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+			const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
+			const auth = new Headers(init?.headers).get("authorization")
+			if (url.pathname.endsWith("/mcp-gateway-admin/connections")) {
+				return json({ items: [fixture.connections.items[0]], nextPageCursor: "", totalCount: 1 })
+			}
+			if (url.pathname.endsWith("/oauth-apps")) {
+				return json({
+					items: [
+						{
+							id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+							organizationId: "org-test",
+							name: "Calendar OAuth",
+							callerState: auth === "Bearer token-a" ? "CONNECTION_STATE_CONNECTED" : "CONNECTION_STATE_UNSPECIFIED",
+						},
+					],
+					nextPageCursor: "",
+					totalCount: 1,
+				})
+			}
+			return json({ tools: [] })
+		}
+		const contextA = { ...ctx, headers: { Authorization: "Bearer token-a" } }
+		const contextB = { ...ctx, headers: { Authorization: "Bearer token-b" } }
+		const [a, b] = await Promise.all([
+			loadGatewayConnectors(contextA, { fetchImpl: fetchImpl as typeof globalThis.fetch }),
+			loadGatewayConnectors(contextB, { fetchImpl: fetchImpl as typeof globalThis.fetch }),
+		])
+		expect(a.connectors[0]?.authStatus).toBe("connected")
+		expect(b.connectors[0]?.authStatus).toBe("disconnected")
 	})
 
 	it("rejects oversized responses", async () => {

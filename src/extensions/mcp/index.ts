@@ -486,6 +486,7 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 	installMcpOAuthCallbackBranding()
 	pi.registerFlag("mcp-config", { description: "Path to MCP config file", type: "string" })
 	let policy: McpToolSurfacePolicy | undefined
+	let activeGatewayServerNames = new Set<string>()
 	// The store owns the private catalogs: only the adapter's current authenticated session may authorize private reads.
 	let catalogStore: McpCallCatalogStore | undefined
 	let firstStart: FirstStartState | undefined
@@ -538,6 +539,7 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 		if (saved.source.kind === "programmatic") return
 		const failClosed = (reason: string): void => {
 			store.setConfig({ mcpServers: {} })
+			activeGatewayServerNames = new Set()
 			debugToolSurface(() => `[mcp] call lookup failed closed: ${reason}`)
 		}
 		if (cwd !== saved.cwd) {
@@ -549,7 +551,12 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 			return
 		}
 		try {
-			const { effectiveConfig, source, selectedResult } = resolveEffectiveMcpConfig({
+			const {
+				effectiveConfig,
+				source,
+				selectedResult,
+				gateway: resolvedGateway,
+			} = resolveEffectiveMcpConfig({
 				cwd: saved.cwd,
 				overridePath: saved.overridePath,
 				projectTrusted: saved.projectTrusted,
@@ -564,6 +571,9 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 			for (const warning of selectedResult.warnings) {
 				debugToolSurface(() => `[mcp] call lookup refresh warning: ${warning}`)
 			}
+			const nextGatewayNames = new Set(configuredGatewayServerNames(selectedResult.config, getGatewayAddresses()))
+			if (resolvedGateway !== undefined) nextGatewayNames.add(resolvedGateway.name)
+			activeGatewayServerNames = nextGatewayNames
 			store.setConfig(effectiveConfig)
 		} catch (error) {
 			failClosed(`config refresh failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -648,6 +658,7 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 			const discoverGatewayAtStartup = options.lazyGatewayConnect === true && gateway !== undefined
 			const gatewayServerNames = new Set(startupGatewayNames)
 			if (gateway !== undefined) gatewayServerNames.add(gateway.name)
+			activeGatewayServerNames = gatewayServerNames
 			const gatewayAvailable = gatewayServerNames.size > 0
 			const adapterOptions: McpAdapterOptions = {
 				...(gatewayAvailable
@@ -655,10 +666,10 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 							externalCatalogs: [
 								createGatewayExternalCatalogProvider({
 									pi,
-									serverNames: () => [...gatewayServerNames],
+									serverNames: () => [...activeGatewayServerNames],
 								}),
 							],
-							serverPriority: (serverName: string) => (gatewayServerNames.has(serverName) ? 1 : 0),
+							serverPriority: (serverName: string) => (activeGatewayServerNames.has(serverName) ? 1 : 0),
 						}
 					: {}),
 				createSessionMetadataObserver: () => {

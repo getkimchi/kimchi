@@ -240,6 +240,8 @@ describe("configuredGatewayServerNames", () => {
 	it("allows loopback http for local development gateways", () => {
 		configState.castApiUrl = "http://127.0.0.1:8080"
 		expect(configuredGatewayServerNames(configWith("http://127.0.0.1:8080/mcp"))).toEqual(["server-0"])
+		configState.castApiUrl = "http://[::1]:8080"
+		expect(configuredGatewayServerNames(configWith("http://[::1]:8080/mcp"))).toEqual(["server-0"])
 	})
 })
 

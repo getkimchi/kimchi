@@ -1,7 +1,9 @@
 import { verifyApiKey } from "../../api/organizations.js"
 import { gatewayAuthHeaders, resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
 import { getEnvironmentApiKey, readApiKeyFromConfigFile, resolveEndpoints } from "../../config.js"
-import { fetchWithRetry } from "../../utils/http.js"
+import { boundedResponse, fetchWithRetry } from "../../utils/http.js"
+import { mapWithConcurrency } from "../../utils/map-concurrency.js"
+import { isSecureUrl } from "./gateway.js"
 
 const PAGE_LIMIT = 100
 const MAX_PAGES = 50
@@ -35,7 +37,6 @@ export interface GatewayConnectorContext {
 	apiBaseUrl: string
 	webAppUrl: string
 	organizationId: string
-	token: string
 	headers: Record<string, string>
 }
 
@@ -108,30 +109,48 @@ async function fetchJson(
 	path: string,
 	options: { method?: string; body?: unknown; signal?: AbortSignal; fetchImpl?: typeof globalThis.fetch } = {},
 ): Promise<unknown> {
-	const response = await fetchWithRetry(
-		`${ctx.apiBaseUrl}${path}`,
-		{
-			method: options.method ?? "GET",
-			headers: {
-				...ctx.headers,
-				Accept: "application/json",
-				...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
-			},
-			...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
-		},
-		{
-			fetchImpl: options.fetchImpl,
-			signal: options.signal,
-			timeoutMs: REQUEST_TIMEOUT_MS,
-			retry: { maxRetries: 2 },
-		},
+	const bodyController = new AbortController()
+	const operationController = new AbortController()
+	const operationTimer = setTimeout(
+		() => operationController.abort(new Error("Gateway request timed out")),
+		REQUEST_TIMEOUT_MS * 4,
 	)
-	const body = await readJson(response)
-	if (!response.ok) {
-		const message = isRecord(body) && typeof body.message === "string" ? body.message : `HTTP ${response.status}`
-		throw new GatewayConnectorError(response.status, message)
+	const operationSignal = options.signal
+		? AbortSignal.any([options.signal, operationController.signal])
+		: operationController.signal
+	const bodySignal = AbortSignal.any([operationSignal, bodyController.signal])
+	let bodyTimer: ReturnType<typeof setTimeout> | undefined
+	try {
+		const response = await fetchWithRetry(
+			`${ctx.apiBaseUrl}${path}`,
+			{
+				method: options.method ?? "GET",
+				headers: {
+					...ctx.headers,
+					Accept: "application/json",
+					...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
+				},
+				...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+			},
+			{
+				fetchImpl: options.fetchImpl,
+				signal: operationSignal,
+				timeoutMs: REQUEST_TIMEOUT_MS,
+				retry: { maxRetries: 2 },
+			},
+		)
+		bodyTimer = setTimeout(() => bodyController.abort(new Error("Gateway response timed out")), REQUEST_TIMEOUT_MS)
+		const bounded = await boundedResponse(response, MAX_RESPONSE_CHARS, bodySignal, "Gateway response is too large")
+		const body = await readJson(bounded)
+		if (!response.ok) {
+			const message = isRecord(body) && typeof body.message === "string" ? body.message : `HTTP ${response.status}`
+			throw new GatewayConnectorError(response.status, message)
+		}
+		return body
+	} finally {
+		clearTimeout(operationTimer)
+		if (bodyTimer) clearTimeout(bodyTimer)
 	}
-	return body
 }
 
 function parseConnection(value: unknown): GatewayConnectionRecord | undefined {
@@ -168,10 +187,9 @@ async function listAllPages<T>(
 	const seenCursors = new Set<string>()
 	let cursor: string | undefined
 	for (let page = 0; page < MAX_PAGES; page++) {
-		const url = new URL(`${ctx.apiBaseUrl}${path}`)
-		url.searchParams.set("page.limit", String(PAGE_LIMIT))
-		if (cursor) url.searchParams.set("page.cursor", cursor)
-		const body = await fetchJson(ctx, `${url.pathname}${url.search}`, options)
+		const params = new URLSearchParams({ "page.limit": String(PAGE_LIMIT) })
+		if (cursor) params.set("page.cursor", cursor)
+		const body = await fetchJson(ctx, `${path}?${params.toString()}`, options)
 		if (!isRecord(body)) throw new GatewayConnectorError(200, "Gateway returned an invalid list response")
 		const rawItems = Array.isArray(body.items) ? body.items : []
 		for (const raw of rawItems) {
@@ -179,27 +197,17 @@ async function listAllPages<T>(
 			if (parsed) items.push(parsed)
 		}
 		const next = stringValue(body.nextPageCursor)
-		if (!next || seenCursors.has(next)) break
+		if (!next) break
+		if (seenCursors.has(next)) {
+			throw new GatewayConnectorError(200, "Gateway pagination cursor did not advance")
+		}
+		if (page === MAX_PAGES - 1) {
+			throw new GatewayConnectorError(200, "Gateway list exceeded the pagination limit")
+		}
 		seenCursors.add(next)
 		cursor = next
 	}
 	return items
-}
-
-async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-	const results = new Array<R>(items.length)
-	let next = 0
-	async function worker() {
-		while (true) {
-			const index = next++
-			if (index >= items.length) return
-			const item = items[index]
-			if (item === undefined) continue
-			results[index] = await fn(item)
-		}
-	}
-	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()))
-	return results
 }
 
 function authType(auth: Record<string, unknown>): { type: string; oauthAppId?: string } {
@@ -215,6 +223,7 @@ function authType(auth: Record<string, unknown>): { type: string; oauthAppId?: s
 }
 
 function authStatus(type: string, app: OAuthAppRecord | undefined): GatewayConnectorAuthStatus {
+	if (type === "unknown") return "unknown"
 	if (type !== "oauthApp") return "org-managed"
 	switch (app?.callerState) {
 		case "CONNECTION_STATE_CONNECTED":
@@ -254,8 +263,14 @@ export async function resolveGatewayConnectorContext(
 	})
 	if (!credentials.token) return undefined
 	const endpoints = resolveEndpoints()
+	if (!isSecureUrl(endpoints.platformApiUrl)) {
+		throw new Error("The gateway API endpoint must use HTTPS (loopback HTTP is allowed for local development).")
+	}
 	let organizationId = credentials.organizationId
 	if (!organizationId) {
+		if (credentials.source !== "api-key") {
+			throw new Error("Your Kimchi login has no organization selected. Sign in again and choose an organization.")
+		}
 		const verified = await verifyApiKey(credentials.token, {
 			endpoint: endpoints.platformApiUrl,
 			fetch: options.fetchImpl,
@@ -267,7 +282,6 @@ export async function resolveGatewayConnectorContext(
 		apiBaseUrl: endpoints.platformApiUrl.replace(/\/+$/, ""),
 		webAppUrl: endpoints.webAppUrl.replace(/\/+$/, ""),
 		organizationId,
-		token: credentials.token,
 		headers: gatewayAuthHeaders({ token: credentials.token, organizationId }),
 	}
 }
@@ -287,7 +301,7 @@ export async function loadGatewayConnectors(
 			})),
 	])
 	const appById = new Map(oauthAppsResult.apps.map((app) => [app.id, app]))
-	const connectors = await mapLimit(
+	const connectors = await mapWithConcurrency(
 		connections,
 		TOOL_FETCH_CONCURRENCY,
 		async (connection): Promise<GatewayConnector> => {

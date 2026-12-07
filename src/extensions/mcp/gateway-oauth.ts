@@ -60,8 +60,8 @@ function validateAuthorizeUri(value: unknown): string {
 	} catch {
 		throw new GatewayConnectorError(200, "OAuth start returned an invalid authorize URI")
 	}
-	if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-		throw new GatewayConnectorError(200, "OAuth start returned an unsupported authorize URI scheme")
+	if (parsed.protocol !== "https:") {
+		throw new GatewayConnectorError(200, "OAuth start returned a non-HTTPS authorize URI")
 	}
 	return value
 }
@@ -101,18 +101,32 @@ export async function waitForGatewayOAuth(
 	const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
 	const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
 	const deadline = Date.now() + timeoutMs
+	let lastState: string | undefined
+	let lastError: string | undefined
 	while (true) {
 		if (options.signal?.aborted) return { ok: false, error: "cancelled" }
-		const callerState = await getGatewayOAuthCallerState(ctx, oauthAppId, options)
-		if (callerState === "CONNECTION_STATE_CONNECTED") return { ok: true, callerState }
-		if (callerState === "CONNECTION_STATE_ERROR") {
-			return { ok: false, callerState, error: "The provider could not refresh this connection." }
+		try {
+			lastState = await getGatewayOAuthCallerState(ctx, oauthAppId, options)
+			lastError = undefined
+			if (lastState === "CONNECTION_STATE_CONNECTED") return { ok: true, callerState: lastState }
+		} catch (error) {
+			if (options.signal?.aborted) return { ok: false, error: "cancelled" }
+			lastError = error instanceof Error ? error.message : String(error)
 		}
-		if (callerState === "CONNECTION_STATE_DISCONNECTED") {
-			return { ok: false, callerState, error: "The connection is still disconnected." }
+		if (Date.now() >= deadline) {
+			if (lastState === "CONNECTION_STATE_ERROR") {
+				return { ok: false, callerState: lastState, error: "The provider could not refresh this connection." }
+			}
+			if (lastState === "CONNECTION_STATE_DISCONNECTED") {
+				return { ok: false, callerState: lastState, error: "The connection is still disconnected." }
+			}
+			return { ok: false, callerState: lastState, error: lastError ?? "Timed out waiting for the browser sign-in." }
 		}
-		if (Date.now() >= deadline) return { ok: false, callerState, error: "Timed out waiting for the browser sign-in." }
-		await sleep(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())), options.signal)
+		try {
+			await sleep(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())), options.signal)
+		} catch {
+			return { ok: false, error: "cancelled" }
+		}
 	}
 }
 
