@@ -63,9 +63,20 @@ async function viWaitFor(predicate: () => boolean, timeoutMs: number): Promise<v
 	}
 }
 
-async function serveGradualChunkedHTML(response: http.ServerResponse, state: SenderObservation): Promise<void> {
+// Once the cap is crossed, slow the sender so a loaded runner still has a wide
+// window to abort before the terminal chunk; the cap crossing itself stays fast.
+function senderDelayMs(state: SenderObservation): number {
+	return state.sentBodyBytes > MAX_RESPONSE_BYTES ? 100 : 10
+}
+
+async function serveGradualChunkedHTML(
+	response: http.ServerResponse,
+	state: SenderObservation,
+	status = 200,
+	extraHeaders: Record<string, string> = {},
+): Promise<void> {
 	observeSender(response, state)
-	response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+	response.writeHead(status, { "Content-Type": "text/html; charset=utf-8", ...extraHeaders })
 	response.flushHeaders()
 	response.write("<!DOCTYPE html><html><body>")
 	try {
@@ -73,7 +84,7 @@ async function serveGradualChunkedHTML(response: http.ServerResponse, state: Sen
 			const chunk = "x".repeat(Math.min(CHUNK_BYTES, PLANNED_BODY_BYTES - state.sentBodyBytes))
 			response.write(chunk)
 			state.sentBodyBytes += Buffer.byteLength(chunk)
-			await delay(10)
+			await delay(senderDelayMs(state))
 		}
 		if (!response.destroyed && !response.writableEnded) {
 			state.terminalChunkSent = true
@@ -94,7 +105,7 @@ async function serveGradualChunkedText(response: http.ServerResponse, state: Sen
 			const chunk = "y".repeat(Math.min(CHUNK_BYTES, PLANNED_BODY_BYTES - state.sentBodyBytes))
 			response.write(chunk)
 			state.sentBodyBytes += Buffer.byteLength(chunk)
-			await delay(10)
+			await delay(senderDelayMs(state))
 		}
 		if (!response.destroyed && !response.writableEnded) {
 			state.terminalChunkSent = true
@@ -273,7 +284,40 @@ describe.skipIf(!hasChromium)("integration: Chromium main-document decoded respo
 		expect(state.finished).toBe(false)
 		expect(state.terminalChunkSent).toBe(false)
 		expect(state.sentBodyBytes).toBeGreaterThan(MAX_RESPONSE_BYTES - 2 * CHUNK_BYTES)
-		expect(state.sentBodyBytes).toBeLessThan(MAX_RESPONSE_BYTES + 1024 * 1024)
+		expect(state.sentBodyBytes).toBeLessThan(PLANNED_BODY_BYTES)
+	}, 25_000)
+
+	it("counts the body of a redirect status without a Location header and aborts before its terminal chunk", async () => {
+		const state = observation()
+		plainHandler = (_request, response) => void serveGradualChunkedHTML(response, state, 302)
+
+		await expectTooLarge(`${plainBaseURL}/locationless-redirect`)
+		await waitForSenderClose(state)
+
+		expect(state.finished).toBe(false)
+		expect(state.terminalChunkSent).toBe(false)
+		expect(state.sentBodyBytes).toBeGreaterThan(MAX_RESPONSE_BYTES - 2 * CHUNK_BYTES)
+		expect(state.sentBodyBytes).toBeLessThan(PLANNED_BODY_BYTES)
+	}, 25_000)
+
+	it("fails a redirect status with a malformed Location as a network error without delivering its body", async () => {
+		// Chromium does not render this body: it fails the navigation with ERR_INVALID_REDIRECT.
+		const state = observation()
+		plainHandler = (_request, response) =>
+			void serveGradualChunkedHTML(response, state, 302, { Location: "http://[::1" })
+
+		const error = await fetchPage(`${plainBaseURL}/malformed-location-redirect`, options()).catch(
+			(caught: unknown) => caught,
+		)
+		await waitForSenderClose(state)
+
+		expect(error).toBeInstanceOf(FetchError)
+		if (!(error instanceof FetchError)) throw error
+		expect(error.category).toBe("network")
+		expect(error.message).toContain("ERR_INVALID_REDIRECT")
+		expect(state.finished).toBe(false)
+		expect(state.terminalChunkSent).toBe(false)
+		expect(state.sentBodyBytes).toBeLessThan(PLANNED_BODY_BYTES)
 	}, 25_000)
 
 	it("aborts gradual HTTPS gzip using decoded bytes before its terminal chunk, despite a tiny encoded body", async () => {
@@ -286,7 +330,7 @@ describe.skipIf(!hasChromium)("integration: Chromium main-document decoded respo
 		expect(state.finished).toBe(false)
 		expect(state.terminalChunkSent).toBe(false)
 		expect(state.sentBodyBytes).toBeGreaterThan(MAX_RESPONSE_BYTES - 2 * CHUNK_BYTES)
-		expect(state.sentBodyBytes).toBeLessThan(MAX_RESPONSE_BYTES + 1024 * 1024)
+		expect(state.sentBodyBytes).toBeLessThan(PLANNED_BODY_BYTES)
 		expect(state.encodedBodyBytes).toBeLessThan(128 * 1024)
 		expect(secureServer.servernames).toContain("public.test")
 	}, 30_000)
@@ -300,7 +344,7 @@ describe.skipIf(!hasChromium)("integration: Chromium main-document decoded respo
 
 		expect(state.finished).toBe(false)
 		expect(state.terminalChunkSent).toBe(false)
-		expect(state.sentBodyBytes).toBeLessThan(MAX_RESPONSE_BYTES + 1024 * 1024)
+		expect(state.sentBodyBytes).toBeLessThan(PLANNED_BODY_BYTES)
 	}, 25_000)
 
 	it("allows a correctly-sized response", async () => {

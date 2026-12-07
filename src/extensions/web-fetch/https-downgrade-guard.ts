@@ -125,14 +125,24 @@ export async function installHTTPSDowngradeGuard(
 		if (event.responseStatusCode !== undefined || event.responseErrorReason !== undefined) {
 			const status = event.responseStatusCode ?? 0
 			const redirect = [301, 302, 303, 307, 308].includes(status)
-			if (isMainNavigation(event)) ignoreActiveData = redirect
+			const location = event.responseHeaders?.find((header) => header.name.toLowerCase() === "location")?.value
+			// Chromium renders a redirect status with no Location as the final document
+			// and fails the navigation on a malformed or non-http(s) Location. Only a
+			// followable redirect is excluded from size accounting; counting the rest
+			// conservatively is the safe direction.
+			const followsRedirect = redirect && followsLocation(location, event.request.url)
+			if (isMainNavigation(event)) ignoreActiveData = followsRedirect
 			const declaredLength = contentLength(event.responseHeaders)
-			if (isMainNavigation(event) && !redirect && declaredLength !== undefined && declaredLength > maxResponseBytes) {
+			if (
+				isMainNavigation(event) &&
+				!followsRedirect &&
+				declaredLength !== undefined &&
+				declaredLength > maxResponseBytes
+			) {
 				recordMainResponseTooLarge()
 				failRequest(session, event.requestId)
 				return
 			}
-			const location = event.responseHeaders?.find((header) => header.name.toLowerCase() === "location")?.value
 			const source = httpSource(event.request.url)
 			let next: HTTPSource | undefined
 			if (location && redirect) {
@@ -150,7 +160,16 @@ export async function installHTTPSDowngradeGuard(
 			}
 			return
 		}
-		if (isMainNavigation(event)) beginMainNavigation(event.networkId, event.redirectedRequestId !== undefined)
+		if (isMainNavigation(event)) {
+			beginMainNavigation(event.networkId, event.redirectedRequestId !== undefined)
+			if (activeNetworkId === undefined) {
+				// Fetch.requestPaused.networkId is optional in CDP, and Network.dataReceived
+				// is only keyed by that Network request ID. Without it the decoded-byte
+				// budget could not be enforced, so fail closed instead of fetching unbounded.
+				failRequest(session, event.requestId)
+				return
+			}
+		}
 		const next = httpSource(event.request.url)
 		if (next) requestSources.set(event.requestId, next)
 
@@ -281,6 +300,16 @@ function contentLength(headers: Array<{ name: string; value: string }> | undefin
 	if (!value) return undefined
 	const length = Number(value)
 	return Number.isFinite(length) && length >= 0 ? length : undefined
+}
+
+function followsLocation(location: string | undefined, baseURL: string): boolean {
+	if (location === undefined || location.trim() === "") return false
+	try {
+		const { protocol } = new URL(location, baseURL)
+		return protocol === "http:" || protocol === "https:"
+	} catch {
+		return false
+	}
 }
 
 function httpSource(url: string): HTTPSource | undefined {

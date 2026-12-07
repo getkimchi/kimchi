@@ -260,9 +260,14 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 		}
 
 		// HTML content — wait for network to settle so JS can finish rendering.
-		await page.waitForLoadState("networkidle", { timeout: timeoutMs }).catch(() => {
-			// networkidle may not fire on very busy pages — proceed with what we have.
-		})
+		// A script-initiated navigation can overflow during this wait, so the guard's
+		// signal ends it early instead of delaying too_large until the timeout.
+		await Promise.race([
+			page.waitForLoadState("networkidle", { timeout: timeoutMs }).catch(() => {
+				// networkidle may not fire on very busy pages — proceed with what we have.
+			}),
+			downgradeGuard.waitForMainResponseTooLarge(),
+		])
 		assertMainResponseSize(downgradeGuard, url)
 
 		// Page script can move the main frame after load. Chromium then shows its own

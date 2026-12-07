@@ -68,6 +68,7 @@ function mockPage(initialFrameURL = "about:blank") {
 				request: { url: "https://public.example/" },
 				frameId: MAIN_FRAME,
 				resourceType: "Document",
+				networkId: "network-default",
 				...overrides,
 			}
 		},
@@ -417,7 +418,10 @@ describe("main-document decoded response limits", () => {
 			mock.paused({
 				requestId: "redirect",
 				responseStatusCode: 302,
-				responseHeaders: [{ name: "Content-Length", value: String(MAX_BYTES + 1) }],
+				responseHeaders: [
+					{ name: "Content-Length", value: String(MAX_BYTES + 1) },
+					{ name: "Location", value: "https://public.example/next" },
+				],
 			}),
 			mock.paused({
 				requestId: "frame",
@@ -437,6 +441,166 @@ describe("main-document decoded response limits", () => {
 		expect(guard.mainResponseTooLarge()).toBe(false)
 		expect(mock.commands("Fetch.continueRequest")).toHaveLength(3)
 		expect(mock.commands("Fetch.failRequest")).toEqual([])
+	})
+
+	it("rejects an oversized declared length on a redirect status without a Location header", async () => {
+		const { mock, guard } = await installedGuard()
+
+		for (const [requestId, headers] of [
+			["no-location", [{ name: "Content-Length", value: String(MAX_BYTES + 1) }]],
+			[
+				"blank-location",
+				[
+					{ name: "Content-Length", value: String(MAX_BYTES + 1) },
+					{ name: "Location", value: "  " },
+				],
+			],
+		] as const) {
+			mock.emit(
+				"Fetch.requestPaused",
+				mock.paused({
+					requestId,
+					networkId: `network-${requestId}`,
+					responseStatusCode: 302,
+					responseHeaders: [...headers],
+				}),
+			)
+			expect(guard.mainResponseTooLarge()).toBe(true)
+		}
+
+		expect(mock.commands("Fetch.failRequest")[0]).toEqual([
+			"Fetch.failRequest",
+			{ requestId: "no-location", errorReason: "BlockedByClient" },
+		])
+		expect(mock.commands("Fetch.continueRequest")).toEqual([])
+	})
+
+	it("counts body bytes of a redirect status without a Location header as the final document", async () => {
+		const { mock, guard } = await installedGuard()
+		mock.emit("Fetch.requestPaused", mock.paused({ requestId: "fetch-main", networkId: "network-main" }))
+		mock.emit(
+			"Fetch.requestPaused",
+			mock.paused({ requestId: "fetch-main", networkId: "network-main", responseStatusCode: 302 }),
+		)
+		expect(mock.commands("Fetch.continueRequest")).toHaveLength(2)
+
+		mock.emit("Network.dataReceived", { requestId: "network-main", dataLength: MAX_BYTES })
+		expect(guard.mainResponseTooLarge()).toBe(false)
+		mock.emit("Network.dataReceived", { requestId: "network-main", dataLength: 1 })
+
+		expect(guard.mainResponseTooLarge()).toBe(true)
+		expect(mock.commands("Page.stopLoading")).toEqual([["Page.stopLoading"]])
+	})
+
+	it("rejects an oversized declared length on a redirect status with an unparseable or non-http(s) Location", async () => {
+		for (const [index, value] of ["http://[::1", "ftp://public.example/file", "javascript:void(0)"].entries()) {
+			const { mock, guard } = await installedGuard()
+			mock.emit(
+				"Fetch.requestPaused",
+				mock.paused({
+					requestId: `bad-location-${index}`,
+					networkId: `network-${index}`,
+					responseStatusCode: 302,
+					responseHeaders: [
+						{ name: "Content-Length", value: String(MAX_BYTES + 1) },
+						{ name: "Location", value },
+					],
+				}),
+			)
+
+			expect(guard.mainResponseTooLarge()).toBe(true)
+			expect(mock.commands("Fetch.failRequest")).toEqual([
+				["Fetch.failRequest", { requestId: `bad-location-${index}`, errorReason: "BlockedByClient" }],
+			])
+			expect(mock.commands("Fetch.continueRequest")).toEqual([])
+		}
+	})
+
+	it("counts body bytes of a redirect status with a malformed Location as the final document", async () => {
+		const { mock, guard } = await installedGuard()
+		mock.emit("Fetch.requestPaused", mock.paused({ requestId: "fetch-main", networkId: "network-main" }))
+		mock.emit(
+			"Fetch.requestPaused",
+			mock.paused({
+				requestId: "fetch-main",
+				networkId: "network-main",
+				responseStatusCode: 302,
+				responseHeaders: [{ name: "Location", value: "http://[::1" }],
+			}),
+		)
+		expect(mock.commands("Fetch.continueRequest")).toHaveLength(2)
+
+		mock.emit("Network.dataReceived", { requestId: "network-main", dataLength: MAX_BYTES })
+		expect(guard.mainResponseTooLarge()).toBe(false)
+		mock.emit("Network.dataReceived", { requestId: "network-main", dataLength: 1 })
+
+		expect(guard.mainResponseTooLarge()).toBe(true)
+		expect(mock.commands("Page.stopLoading")).toEqual([["Page.stopLoading"]])
+	})
+
+	it("treats a valid relative Location as a followed redirect whose body is not counted", async () => {
+		const { mock, guard } = await installedGuard()
+		mock.emit("Fetch.requestPaused", mock.paused({ requestId: "fetch-main", networkId: "network-main" }))
+		mock.emit(
+			"Fetch.requestPaused",
+			mock.paused({
+				requestId: "fetch-main",
+				networkId: "network-main",
+				responseStatusCode: 302,
+				responseHeaders: [
+					{ name: "Content-Length", value: String(MAX_BYTES + 1) },
+					{ name: "Location", value: "/next" },
+				],
+			}),
+		)
+		mock.emit("Network.dataReceived", { requestId: "network-main", dataLength: MAX_BYTES + 1 })
+
+		expect(guard.mainResponseTooLarge()).toBe(false)
+		expect(mock.commands("Fetch.failRequest")).toEqual([])
+		expect(mock.commands("Page.stopLoading")).toEqual([])
+	})
+
+	it("still excludes the body and declared length of a real redirect with a Location header", async () => {
+		const { mock, guard } = await installedGuard()
+		mock.emit("Fetch.requestPaused", mock.paused({ requestId: "fetch-main", networkId: "network-main" }))
+		mock.emit(
+			"Fetch.requestPaused",
+			mock.paused({
+				requestId: "fetch-main",
+				networkId: "network-main",
+				responseStatusCode: 302,
+				responseHeaders: [
+					{ name: "Content-Length", value: String(MAX_BYTES + 1) },
+					{ name: "Location", value: "https://public.example/next" },
+				],
+			}),
+		)
+		mock.emit("Network.dataReceived", { requestId: "network-main", dataLength: MAX_BYTES + 1 })
+
+		expect(guard.mainResponseTooLarge()).toBe(false)
+		expect(mock.commands("Fetch.failRequest")).toEqual([])
+		expect(mock.commands("Page.stopLoading")).toEqual([])
+	})
+
+	it("keeps the chain Network ID when a redirected main request omits its own", async () => {
+		const { mock, guard } = await installedGuard()
+		mock.emit("Fetch.requestPaused", mock.paused({ requestId: "fetch-one", networkId: "network-chain" }))
+		mock.emit(
+			"Fetch.requestPaused",
+			mock.paused({
+				requestId: "fetch-two",
+				networkId: undefined,
+				redirectedRequestId: "fetch-one",
+			}),
+		)
+
+		expect(mock.commands("Fetch.failRequest")).toEqual([])
+		expect(mock.commands("Fetch.continueRequest")).toHaveLength(2)
+
+		mock.emit("Network.dataReceived", { requestId: "network-chain", dataLength: MAX_BYTES })
+		expect(guard.mainResponseTooLarge()).toBe(false)
+		mock.emit("Network.dataReceived", { requestId: "network-chain", dataLength: 1 })
+		expect(guard.mainResponseTooLarge()).toBe(true)
 	})
 
 	it("sums decoded dataLength, records overflow before stopping, and stops only once", async () => {
@@ -485,6 +649,25 @@ describe("main-document decoded response limits", () => {
 		expect(guard.mainResponseTooLarge()).toBe(false)
 		mock.emit("Network.dataReceived", { requestId: "network-two", dataLength: 2 })
 		expect(guard.mainResponseTooLarge()).toBe(true)
+	})
+
+	it("fails a main navigation closed when Fetch omits its Network ID, so the cap cannot be skipped", async () => {
+		const { mock, guard } = await installedGuard()
+		mock.emit("Fetch.requestPaused", mock.paused({ requestId: "no-network-id", networkId: undefined }))
+
+		expect(mock.commands("Fetch.failRequest")).toEqual([
+			["Fetch.failRequest", { requestId: "no-network-id", errorReason: "BlockedByClient" }],
+		])
+		expect(mock.commands("Fetch.continueRequest")).toEqual([])
+		expect(guard.mainNavigationDowngrade()).toBeUndefined()
+	})
+
+	it("does not require a Network ID for subresources", async () => {
+		const { mock } = await installedGuard()
+		mock.emit("Fetch.requestPaused", mock.paused({ requestId: "script", resourceType: "Script", networkId: undefined }))
+
+		expect(mock.commands("Fetch.continueRequest")).toEqual([["Fetch.continueRequest", { requestId: "script" }]])
+		expect(mock.commands("Fetch.failRequest")).toEqual([])
 	})
 
 	it("keeps one Network ID through redirects while excluding redirect bodies from the next budget", async () => {

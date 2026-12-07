@@ -241,14 +241,24 @@ and destroys the response if the decoded total crosses the same limit.
 
 The browser's CDP guard applies that budget to each main-document network
 response. Response-stage `Fetch` interception rejects an oversized declared
-length before body delivery. For unknown-length, chunked and compressed
-responses, `Network.dataReceived.dataLength` counts decoded chunks as they
-arrive. Crossing the budget records a `too_large` result and stops loading
+`Content-Length` before body delivery. As in the native client, that header
+is compared as-is, so a compressed response whose encoded length alone
+exceeds 5 MiB is rejected even if it would decode smaller (conservative at
+the boundary). A main-document request that lacks a Network request ID is
+failed closed, since decoded-byte accounting could not be keyed. For
+unknown-length, chunked and compressed responses,
+`Network.dataReceived.dataLength` counts decoded chunks as they arrive.
+Crossing the budget records a `too_large` result and stops loading
 before `response.body()`, `page.textContent()` or `page.content()` can return
 the document. This works for plain HTTP and for HTTPS inside an opaque
 `CONNECT` tunnel; TLS ciphertext and compressed wire length are not mistaken
 for decoded size. Each later main navigation gets a fresh budget, while
-subresources do not consume the main document's budget.
+subresources do not consume the main document's budget. A redirect status
+with no `Location` header is rendered by Chromium as the final document, so
+its body and declared length are counted like any other main document. A
+`Location` that is malformed or not http(s) makes Chromium fail the
+navigation (for example `net::ERR_INVALID_REDIRECT`); the guard still counts
+those bytes conservatively instead of excluding them.
 
 CDP notifications can be coalesced, so a sender or socket may carry some
 additional data beyond the logical limit before the abort takes effect. The
@@ -256,6 +266,9 @@ bound is enforced while the response streams, not as an exact wire-byte cut
 at 5 MiB. A small script can also generate a large DOM without a large
 network response; the existing final serialized HTML/text checks reject
 that output, but cannot prevent the browser from creating such a DOM first.
+A main document served from Chromium's cache emits no
+`Network.dataReceived`, so streaming enforcement does not apply there; the
+declared-length check and the final serialized HTML/text caps still do.
 
 Unit tests pin the launch and context options. If you remove one, a test
 fails.
