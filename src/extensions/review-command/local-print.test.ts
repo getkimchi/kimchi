@@ -11,8 +11,9 @@ import { reviewSummaryFixture } from "../__mocks__/review-summary.js"
 import { clearPermissionModeEnv, setPermissionMode } from "../permissions/mode-controller.js"
 import { unregisterSessionPermissionFlagController } from "../permissions/mode-controller-registry.js"
 import { withPrintGate } from "../print-mode.js"
+import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import { type ReviewCommandDependencies, runReviewCommand } from "./command.js"
-import type { PreparedReviewManifest, ReviewManifest } from "./manifest.js"
+import type { ReviewManifest } from "./manifest.js"
 
 vi.mock("../../api/org-settings.js", () => ({ fetchOrgPolicy: vi.fn() }))
 
@@ -33,6 +34,32 @@ function sandbox(): string {
 	const root = mkdtempSync(join(tmpdir(), "review-local-print-"))
 	temporaryDirectories.push(root)
 	return root
+}
+
+function manifestTarget(manifest: ReviewManifest): ResolvedReviewTarget {
+	return {
+		scope: {
+			kind: "branch",
+			refs: {
+				branch: manifest.head_sha,
+				base: manifest.base_sha,
+				resolvedBase: manifest.base_sha,
+				head: manifest.head_sha,
+			},
+			includeWorkingTree: false,
+			baseSource: "explicit",
+			pinned: { baseSha: manifest.base_sha, headSha: manifest.head_sha, tipSha: manifest.head_sha },
+			headKind: "commit",
+			dirty: false,
+			files: { changed: 0, anchorable: 0, unanchorable: 0 },
+			anchorSource: "local",
+			checkoutPath: manifest.checkout_path,
+			contextDir: manifest.context_dir,
+			commentableLinesPath: join(manifest.context_dir, "commentable-lines.json"),
+			limitations: [],
+		},
+		cleanup: async () => {},
+	}
 }
 
 function dependencies(
@@ -508,9 +535,15 @@ describe("manifest review print mode", () => {
 			)
 		}
 		const { api } = createExtensionApi()
-		vi.mocked(api.getAllTools).mockReturnValue(
-			["submit_finding", "submit_summary", "submit_reply"].map((name) => ({ name })) as never,
-		)
+		for (const name of ["submit_finding", "submit_summary", "submit_reply"]) {
+			api.registerTool({
+				name,
+				label: name,
+				description: name,
+				parameters: { type: "object", properties: {}, additionalProperties: false },
+				execute: async () => ({ content: [], details: {} }),
+			})
+		}
 		const error = vi.spyOn(console, "error").mockImplementation(() => {})
 		const summaryPath = join(outputDir, "summary", "final.json")
 		const runPanel = vi.fn(async () => ({
@@ -522,11 +555,7 @@ describe("manifest review print mode", () => {
 		const deps = dependencies(root, summaryPath, runPanel)
 		deps.prepareManifest = vi.fn(async (input: ReviewManifest) => ({
 			manifest: input,
-			target: {
-				scope: {
-					pinned: { baseSha: input.base_sha, headSha: input.head_sha, tipSha: input.head_sha },
-				},
-			} as PreparedReviewManifest["target"],
+			target: manifestTarget(input),
 			deadlineMs: Date.parse(input.deadline),
 		}))
 		populateCliArgs([
@@ -594,7 +623,7 @@ describe("manifest review print mode", () => {
 			writeFileSync(join(manifestContext, "diff.patch"), "unexpected write")
 			return {
 				manifest: input,
-				target: {} as PreparedReviewManifest["target"],
+				target: manifestTarget(input),
 				deadlineMs: Date.parse(input.deadline),
 			}
 		})
