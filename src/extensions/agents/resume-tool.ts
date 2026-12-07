@@ -19,7 +19,11 @@ export function registerResumeSubagentTool(pi: ExtensionAPI, manager: AgentManag
 					Type.Integer({ description: "Required fresh turn allowance for continuation.", minimum: 1 }),
 				),
 				max_duration: Type.Optional(
-					Type.Integer({ description: "Required wall-clock limit in seconds for continuation.", minimum: 1 }),
+					Type.Integer({
+						description:
+							"Duration limit for local continuation in seconds; streamed thinking pauses it until visible response text starts.",
+						minimum: 1,
+					}),
 				),
 				token_budget: Type.Optional(
 					Type.Integer({ description: "Maximum output tokens for this attempt.", minimum: 1024 }),

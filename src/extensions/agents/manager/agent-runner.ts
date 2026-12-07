@@ -336,7 +336,7 @@ export interface RunOptions extends SessionResourceFlags {
 	tokenBudget?: number
 	/** Inactivity timeout in milliseconds. After this period of no session events, the agent is steered; after another period, aborted. */
 	inactivityTimeout?: number
-	/** Maximum wall-clock duration in seconds. The agent is aborted when this limit is exceeded. */
+	/** Maximum active duration in seconds. Streamed reasoning pauses the clock until visible answer text starts. */
 	maxDuration?: number
 	/** Host-bound report capability. Present only for Ferment-linked workers. */
 	workerReport?: WorkerReportCapability
@@ -400,6 +400,23 @@ function collectResponseText(session: AgentSession) {
 		}
 	})
 	return { getText: () => text, unsubscribe }
+}
+
+/** Let streamed reasoning finish without consuming the deadline for presenting a response. */
+function trackReasoningTimeBudget(timeBudget: InteractiveTimeBudgetRef): (event: AgentSessionEvent) => void {
+	let releaseReasoningHold: (() => void) | undefined
+	let outputStarted = false
+	return (event) => {
+		if (event.type !== "message_update") return
+		if (event.assistantMessageEvent.type === "thinking_delta" && !outputStarted && !releaseReasoningHold) {
+			releaseReasoningHold = timeBudget.budget.pause()
+		}
+		if (event.assistantMessageEvent.type === "text_delta" && !outputStarted) {
+			outputStarted = true
+			releaseReasoningHold?.()
+			releaseReasoningHold = undefined
+		}
+	}
 }
 
 /**
@@ -980,8 +997,10 @@ ${skillLines}`
 	}
 
 	let currentMessageText = ""
+	const trackDuration = trackReasoningTimeBudget(timeBudget)
 	const unsubTurns = session.subscribe((event: AgentSessionEvent) => {
 		inactivity.track(event)
+		trackDuration(event)
 
 		if (event.type === "turn_end") {
 			turnCount++
@@ -1427,8 +1446,10 @@ export async function resumeAgent(
 	let abortReason: AgentAbortReason | undefined
 	let terminationToolCompleted = false
 
+	const trackDuration = trackReasoningTimeBudget(timeBudget)
 	const unsubEvents = session.subscribe((event: AgentSessionEvent) => {
 		resumeInactivity.track(event)
+		trackDuration(event)
 
 		if (event.type === "turn_end") {
 			turnCount++

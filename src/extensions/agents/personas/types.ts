@@ -128,7 +128,7 @@ export interface AgentConfig {
 	thinking?: ThinkingLevel
 	maxTurns?: number
 	tokenBudget?: number
-	/** Maximum wall-clock duration in seconds before the agent is aborted. */
+	/** Maximum duration in seconds; local runs pause this limit for streamed thinking until response text starts. */
 	maxDuration?: number
 	systemPrompt: string
 	promptMode: "replace" | "append"

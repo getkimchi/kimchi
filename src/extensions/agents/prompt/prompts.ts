@@ -15,9 +15,8 @@ import type { AgentConfig, EnvInfo } from "../personas/types.js"
 export interface BudgetInfo {
 	maxTurns?: number
 	tokenBudget?: number
-	/** Wall-clock time budget in seconds (max_duration). Communicated so the
-	 *  agent understands time-based limits before one fires — subagent bash
-	 *  calls are clamped to the remaining budget near the deadline. */
+	/** Active-time budget in seconds. Streamed thinking pauses it until visible
+	 *  response text starts; bash uses the same remaining budget for clamps. */
 	maxDurationSeconds?: number
 }
 
@@ -29,7 +28,7 @@ export interface PromptExtras {
 	skillListBlock?: string
 	/** Model-specific role guidelines resolved from the model registry. */
 	guidelinesBlock?: string
-	/** Turn, token, and wall-clock time budget limits for agent self-regulation. */
+	/** Turn, token, and active-time budget limits for agent self-regulation. */
 	budget?: BudgetInfo
 	/** Project context files (AGENTS.md, CLAUDE.md) to inject. */
 	contextFiles?: ContextFile[]
@@ -136,7 +135,9 @@ function buildBudgetBlock(budget?: BudgetInfo): string | undefined {
 	if (budget.maxTurns != null) lines.push(`- Turn limit: ${budget.maxTurns} turns`)
 	if (budget.tokenBudget != null) lines.push(`- Output token budget: ~${formatTokenBudget(budget.tokenBudget)}`)
 	if (budget.maxDurationSeconds != null && budget.maxDurationSeconds > 0)
-		lines.push(`- Time limit: ${budget.maxDurationSeconds}s (wall-clock)`)
+		lines.push(
+			`- Time limit: ${budget.maxDurationSeconds}s (active time; pauses while thinking streams until response text starts)`,
+		)
 	if (lines.length === 0) return undefined
 	return `<budget>
 You are operating under the following resource budget. Plan your work accordingly — prioritize the most important changes first and avoid unnecessary exploration.

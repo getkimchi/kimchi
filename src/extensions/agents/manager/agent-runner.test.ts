@@ -2367,6 +2367,54 @@ describe("runAgent — maxDuration enforcement", () => {
 		vi.clearAllMocks()
 	})
 
+	it("keeps a new run alive while thinking streams", async () => {
+		let emit: (event: SessionEvent) => void = () => {}
+		let resolvePrompt: (() => void) | undefined
+		const prompt = new Promise<void>((resolve) => {
+			resolvePrompt = resolve
+		})
+		const abortSpy = vi.fn(() => resolvePrompt?.())
+		const session = makeFakeSession({
+			abortSpy,
+			emitUsage: false,
+			promptAction: async (publish) => {
+				emit = publish
+				await prompt
+			},
+		})
+		mockCreateAgentSession.mockResolvedValue({
+			session: session as unknown as Awaited<ReturnType<typeof createAgentSession>>["session"],
+			extensionsResult: { extensions: [], tools: [] } as unknown as Awaited<
+				ReturnType<typeof createAgentSession>
+			>["extensionsResult"],
+		})
+
+		const resultPromise = runAgent(
+			ctx as unknown as Parameters<typeof runAgent>[0],
+			"General-Purpose",
+			"think carefully",
+			{ pi: pi as unknown as RunOptions["pi"], maxDuration: 60 },
+		)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(session.prompt).toHaveBeenCalledOnce()
+		for (let index = 0; index < 4; index++) {
+			emit({
+				type: "message_update",
+				assistantMessageEvent: { type: "thinking_delta", delta: "Still reasoning" },
+			})
+			await vi.advanceTimersByTimeAsync(30_000)
+		}
+		expect(abortSpy).not.toHaveBeenCalled()
+
+		emit({
+			type: "message_update",
+			assistantMessageEvent: { type: "text_delta", delta: "Final answer" },
+		})
+		resolvePrompt?.()
+		const result = await resultPromise
+		expect(result).toMatchObject({ responseText: "Final answer", aborted: false })
+	})
+
 	const cases: Record<
 		string,
 		{
@@ -3058,6 +3106,55 @@ describe("resumeAgent — maxDuration enforcement", () => {
 	afterEach(() => {
 		vi.useRealTimers()
 		vi.clearAllMocks()
+	})
+
+	it("keeps streaming thinking alive and gives visible output its own duration budget", async () => {
+		let emit: (event: SessionEvent) => void = () => {}
+		let resolvePrompt: (() => void) | undefined
+		const prompt = new Promise<void>((resolve) => {
+			resolvePrompt = resolve
+		})
+		const abortSpy = vi.fn(() => resolvePrompt?.())
+		const session = makeFakeSession({
+			abortSpy,
+			emitUsage: false,
+			promptAction: async (publish) => {
+				emit = publish
+				await prompt
+			},
+		})
+
+		const resultPromise = resumeAgent(session as unknown as AgentSession, "finish", { maxDuration: 60 })
+		await vi.advanceTimersByTimeAsync(0)
+		expect(session.prompt).toHaveBeenCalledOnce()
+		emit({
+			type: "message_update",
+			assistantMessageEvent: { type: "thinking_delta", delta: "Still reasoning" },
+		})
+		await vi.advanceTimersByTimeAsync(60_000)
+		emit({
+			type: "message_update",
+			assistantMessageEvent: { type: "thinking_delta", delta: "More reasoning" },
+		})
+		await vi.advanceTimersByTimeAsync(60_000)
+
+		expect(abortSpy).not.toHaveBeenCalled()
+
+		emit({
+			type: "message_update",
+			assistantMessageEvent: { type: "text_delta", delta: "Presenting the answer" },
+		})
+		emit({
+			type: "message_update",
+			assistantMessageEvent: { type: "thinking_delta", delta: "Checking the answer" },
+		})
+		await vi.advanceTimersByTimeAsync(59_999)
+		expect(abortSpy).not.toHaveBeenCalled()
+		await vi.advanceTimersByTimeAsync(2)
+
+		const result = await resultPromise
+		expect(abortSpy).toHaveBeenCalledOnce()
+		expect(result).toMatchObject({ aborted: true, abortReason: "max_duration" })
 	})
 
 	it("classifies submit_agent_report as success even after maxDuration fires", async () => {

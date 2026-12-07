@@ -396,12 +396,12 @@ describe("budget block in system prompt", () => {
 		expect(output).toContain("Output token budget: ~100k")
 	})
 
-	it("includes the wall-clock time limit when maxDurationSeconds is provided", () => {
+	it("includes the active-time limit when maxDurationSeconds is provided", () => {
 		const agent = getRequired(AGENT_GENERAL_PURPOSE)
 		const output = buildAgentPrompt(agent, FIXED_CWD, FIXED_ENV, PARENT_SYSTEM_PROMPT, {
 			budget: { maxTurns: 30, maxDurationSeconds: 900 },
 		})
-		expect(output).toContain("Time limit: 900s (wall-clock)")
+		expect(output).toContain("Time limit: 900s (active time; pauses while thinking streams until response text starts)")
 	})
 
 	it("includes the budget block with only the time limit set", () => {
@@ -410,7 +410,7 @@ describe("budget block in system prompt", () => {
 			budget: { maxDurationSeconds: 300 },
 		})
 		expect(output).toContain("<budget>")
-		expect(output).toContain("Time limit: 300s (wall-clock)")
+		expect(output).toContain("Time limit: 300s (active time; pauses while thinking streams until response text starts)")
 		expect(output).not.toContain("Turn limit")
 		expect(output).not.toContain("Output token budget")
 	})

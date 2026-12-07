@@ -2178,7 +2178,8 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 				),
 				max_duration: Type.Optional(
 					Type.Integer({
-						description: "Maximum wall-clock duration in seconds. The agent is aborted when this limit is exceeded.",
+						description:
+							"Maximum duration in seconds. For local agents, streaming thinking pauses this limit until visible response text starts.",
 						minimum: 1,
 					}),
 				),
