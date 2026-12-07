@@ -11,7 +11,8 @@ import { reviewSummaryFixture } from "../__mocks__/review-summary.js"
 import { clearPermissionModeEnv, setPermissionMode } from "../permissions/mode-controller.js"
 import { unregisterSessionPermissionFlagController } from "../permissions/mode-controller-registry.js"
 import { withPrintGate } from "../print-mode.js"
-import type { WrapUpReviewPanelOptions } from "../review-panel/index.js"
+import { type ReviewPanelResult, resolveReviewPanel, type WrapUpReviewPanelOptions } from "../review-panel/index.js"
+import { coverageFor, createInitialPanelState, progressFor } from "../review-panel/state.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import { type ReviewCommandDependencies, runReviewCommand } from "./command.js"
 import type { ReviewManifest } from "./manifest.js"
@@ -549,17 +550,29 @@ describe("manifest review print mode", () => {
 		}
 		const error = vi.spyOn(console, "error").mockImplementation(() => {})
 		const summaryPath = join(outputDir, "summary", "final.json")
-		const result = {
-			state: { allowInstall: options.restoredAllowInstall === true },
-			progress: { coverage: { status: "complete", unfinished_lenses: [] } },
+		const selection = resolveReviewPanel({ lenses: ["spec"] })
+		const state = createInitialPanelState(
+			manifestTarget(manifest),
+			selection,
+			{ lenses: ["spec"], all: false },
+			outputDir,
+		)
+		state.allowInstall = options.restoredAllowInstall === true
+		for (const lens of state.lenses) lens.status = "submitted"
+		state.coverage = coverageFor(state, [])
+		const result: ReviewPanelResult = {
+			state,
+			progress: progressFor(state, "complete"),
 			findings: [],
+			findingsPath: join(outputDir, "findings", "final.jsonl"),
 			summaryPath,
 			summary: reviewSummaryFixture(),
 		}
 		const runPanel = vi.fn(async () => result)
 		const wrapUp = vi.fn(async (_options: WrapUpReviewPanelOptions) => result)
-		const deps = dependencies(root, summaryPath, runPanel)
-		deps.wrapUp = wrapUp as never
+		const deps = dependencies(root, summaryPath)
+		deps.runPanel = runPanel
+		deps.wrapUp = wrapUp
 		deps.prepareManifest = vi.fn(async (input: ReviewManifest) => ({
 			manifest: input,
 			target: manifestTarget(input),
