@@ -10,8 +10,6 @@ export interface ScenarioResult {
 	sessionId: string
 	chunks: string
 	stopReason: acp.StopReason | "TIMEOUT" | "ERROR"
-	/** Underlying JSON-RPC rejection when stopReason is ERROR. */
-	error?: unknown
 }
 
 export async function newSession(fixture: AcpFixture, cwd: string): Promise<string> {
@@ -73,21 +71,7 @@ export async function prompt(
 			: result.stopReason === "ERROR"
 				? "ERROR"
 				: (result.stopReason as acp.StopReason)
-	const error = stopReason === "ERROR" ? (result as { error?: unknown }).error : undefined
-	if (error !== undefined) {
-		// DEBUG-ACP_PROMPT_ERROR: temporary capture of the swallowed RPC failure.
-		process.stderr.write(`DEBUG-ACP_PROMPT_ERROR ${describePromptError(error)}\n`)
-	}
-	return { sessionId, chunks, stopReason, error }
-}
-
-function describePromptError(error: unknown): string {
-	if (!(error instanceof Error)) return JSON.stringify(error)
-	const details: Record<string, unknown> = { name: error.name, message: error.message, stack: error.stack }
-	for (const key of Object.getOwnPropertyNames(error)) {
-		if (key === "code" || key === "data" || key === "cause" || key === "error") details[key] = error[key as keyof Error]
-	}
-	return JSON.stringify(details)
+	return { sessionId, chunks, stopReason }
 }
 
 /** Resolve after the recording client has received at least one session_update. */
