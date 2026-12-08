@@ -8,7 +8,7 @@ const REVIEW_RESULT_SUBMISSION_TOOL_NAMES = new Set<string>([
 	REVIEW_RECONCILIATION_SUBMISSION_TOOL_NAME,
 ])
 
-const REVIEW_ORCHESTRATION_TOOL_NAMES = new Set<string>([
+export const REVIEW_ORCHESTRATION_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
 	...REVIEW_RESULT_SUBMISSION_TOOL_NAMES,
 	...REVIEW_ORCHESTRATOR_TOOLS,
 	// Compatibility name retained in persisted orchestrator sessions.

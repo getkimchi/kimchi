@@ -311,7 +311,10 @@ function stripLeadingPathExports(command: string): string | null {
 		const match = PATH_EXPORT_PREFIX.exec(remaining)
 		const value = match?.[1]
 		if (!match || !value || value.includes("`") || value.includes("$(")) return null
-		if (value.replaceAll(`\${PATH}`, "").replaceAll("$PATH", "").includes("$")) return null
+		const unquoted = !value.startsWith("'") && !value.startsWith('"')
+		const withoutPathReferences = value.replace(/\$\{PATH\}|\$PATH(?![A-Za-z0-9_])/g, "")
+		if (unquoted && /[{}*?[~]/.test(withoutPathReferences)) return null
+		if (withoutPathReferences.includes("$")) return null
 		remaining = remaining.slice(match[0].length)
 	}
 	return remaining

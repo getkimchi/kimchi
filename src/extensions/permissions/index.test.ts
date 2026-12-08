@@ -38,6 +38,7 @@ import {
 } from "../../shared/planning/plan-review-bus.js"
 import * as ToolProfileManager from "../../shared/planning/tool-profile-manager.js"
 import { registerReadOnlyToolProvider } from "../../shared/planning/tool-profile-manager.js"
+import { REVIEW_ORCHESTRATION_TOOL_NAMES } from "../../shared/review-submissions.js"
 import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { createMiniEventBus } from "../__mocks__/mini-event-bus.js"
@@ -6884,9 +6885,10 @@ describe("review result submissions in plan mode", () => {
 		toolNames: string[],
 		withReviewSubmissions = false,
 		plan = true,
+		parentFlags: Record<string, boolean | string | undefined> = {},
 	): Promise<{ harness: ReturnType<typeof createPermissionsHarness>; ctx: ExtensionContext }> {
 		const parentSessionId = `review-plan-parent-${++workerSequence}`
-		const parent = createPermissionsHarness(["read"], { plan })
+		const parent = createPermissionsHarness(["read"], { ...parentFlags, plan })
 		await parent.fire("session_start", {}, createMockContext([], parentSessionId))
 		const harness = createWorkerHarness(toolNames, { parentSessionId, persona: "Reviewer" })
 		if (withReviewSubmissions) {
@@ -6951,6 +6953,68 @@ describe("review result submissions in plan mode", () => {
 			),
 		).resolves.toBeUndefined()
 		expect(emitted).toContainEqual(expect.objectContaining({ decision: "accept", sourceDetail: "readonly" }))
+		expect(classifyToolCall).not.toHaveBeenCalled()
+	})
+
+	it.each([
+		...REVIEW_ORCHESTRATION_TOOL_NAMES,
+	])("classifies unregistered review orchestration tool %s through the ordinary path", async (toolName) => {
+		vi.mocked(classifyToolCall).mockClear()
+		const { harness, ctx } = await plannedWorker([toolName], false, false)
+		const emitted = decisions(harness)
+
+		await expect(
+			harness.fire(
+				"tool_call",
+				{ type: "tool_call", toolCallId: "unregistered-review-tool", toolName, input: {} },
+				ctx,
+			),
+		).resolves.toBeUndefined()
+		expect(classifyToolCall).toHaveBeenCalledOnce()
+		expect(emitted).toContainEqual(expect.objectContaining({ decision: "accept", sourceDetail: "classifier" }))
+		expect(emitted).not.toContainEqual(expect.objectContaining({ sourceDetail: "readonly" }))
+	})
+
+	it("lets a deny rule win over the registered review orchestration shortcut", async () => {
+		vi.mocked(classifyToolCall).mockClear()
+		const { harness, ctx } = await plannedWorker(["start_lenses"], false, false, {
+			"deny-tool": "start_lenses",
+		})
+		createReviewOrchestratorExtension({
+			startLenses: vi.fn(),
+			waitForResults: vi.fn(),
+			startFollowUp: vi.fn(),
+		})(harness.pi)
+
+		await expect(
+			harness.fire(
+				"tool_call",
+				{ type: "tool_call", toolCallId: "denied-review-start-lenses", toolName: "start_lenses", input: {} },
+				ctx,
+			),
+		).resolves.toMatchObject({ block: true, reason: expect.stringContaining("Denied by rule") })
+		expect(classifyToolCall).not.toHaveBeenCalled()
+	})
+
+	it("uses the Plan-mode read-only decision ahead of the registered review orchestration shortcut", async () => {
+		vi.mocked(classifyToolCall).mockClear()
+		const { harness, ctx } = await plannedWorker(["start_lenses"])
+		createReviewOrchestratorExtension({
+			startLenses: vi.fn(),
+			waitForResults: vi.fn(),
+			startFollowUp: vi.fn(),
+		})(harness.pi)
+		const emitted = decisions(harness)
+
+		await expect(
+			harness.fire(
+				"tool_call",
+				{ type: "tool_call", toolCallId: "planned-review-start-lenses", toolName: "start_lenses", input: {} },
+				ctx,
+			),
+		).resolves.toBeUndefined()
+		expect(emitted).toContainEqual(expect.objectContaining({ decision: "accept", sourceDetail: "plan_readonly" }))
+		expect(emitted).not.toContainEqual(expect.objectContaining({ sourceDetail: "readonly" }))
 		expect(classifyToolCall).not.toHaveBeenCalled()
 	})
 
@@ -9203,6 +9267,53 @@ describe("inline worker permissions", () => {
 				command: 'export PATH="/opt/node/bin:$PATH" && pnpm install --frozen-lockfile',
 			}),
 		).toBeUndefined()
+	})
+
+	it.each([
+		{ value: "/opt/node/bin:$PATH:/usr/bin", accepted: true },
+		{ value: "/opt/node/bin:$PATH/bin", accepted: true },
+		{ value: "/opt/node/bin:${PATH}x", accepted: true },
+		{ value: '"/opt/node*/bin:$PATH"', accepted: true },
+		{ value: "/opt/node/bin:$PATH_CUSTOM", accepted: false },
+		{ value: "/opt/node/bin:$PATH2", accepted: false },
+		{ value: "/opt/node/bin:$PATH_SUFFIX", accepted: false },
+		{ value: "/opt/node/bin:${PATH_CUSTOM}:$PATH", accepted: false },
+		{ value: "/opt/{node,node22}/bin:$PATH", accepted: false },
+		{ value: "/opt/node*/bin:$PATH", accepted: false },
+		{ value: "/opt/node?/bin:$PATH", accepted: false },
+		{ value: "/opt/node[0-9]/bin:$PATH", accepted: false },
+		{ value: "~/bin:$PATH", accepted: false },
+		{ value: "/opt/node/bin:~/bin:$PATH", accepted: false },
+	])("validates consented PATH prefix $value", async ({ value, accepted }) => {
+		const fixture = await setup(
+			{},
+			{
+				cwd: temporaryWorkspace(),
+				withParent: false,
+				modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" },
+				userApprovals: ["Dependency installation is approved only inside the assigned review worktree."],
+			},
+		)
+		const emitted = vi.fn()
+		fixture.worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, emitted)
+		vi.mocked(classifyToolCall).mockResolvedValueOnce({
+			verdict: "safe",
+			reason: "approved in scope",
+			riskScore: "medium",
+			userApproved: true,
+			ok: true,
+		})
+
+		const result = await call(fixture.worker, fixture.workerCtx, "bash", {
+			command: `export PATH=${value} && pnpm install --frozen-lockfile`,
+		})
+		if (accepted) {
+			expect(result).toBeUndefined()
+			expect(emitted).toHaveBeenCalledWith(expect.objectContaining({ sourceDetail: "user_approval" }))
+		} else {
+			expect(result).toMatchObject({ block: true })
+			expect(emitted).not.toHaveBeenCalledWith(expect.objectContaining({ sourceDetail: "user_approval" }))
+		}
 	})
 
 	it("audits a consented PATH-prefixed install redirect into scratch and rejects another root", async () => {
