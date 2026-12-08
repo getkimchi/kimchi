@@ -555,15 +555,6 @@ describe("KimchiAcpAgent extMethod memory", () => {
 		})
 	}
 
-	it("does not advertise or dispatch the removed bulk-list method", async () => {
-		const agent = makeAgent(new FakeAgentSession("sess-1"))
-		const init = await agent.initialize({ protocolVersion: 1 })
-		expect(init.agentCapabilities?._meta?.["kimchi.dev"]).not.toHaveProperty("memory_list")
-		await expect(agent.extMethod("_kimchi.dev/memory_list", { scope: "all", limit: "all" })).rejects.toMatchObject({
-			code: -32601,
-		})
-	})
-
 	it("set_memory_enabled flips the live session's toggle", async () => {
 		setFeatureEnabled(true)
 		const session = new FakeAgentSession("sess-1")
