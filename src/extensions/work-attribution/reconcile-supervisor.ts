@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { getAgentDir } from "@earendil-works/pi-coding-agent"
+import { acquireLedgerWriterEpoch } from "@getkimchi/kimchi-bridge/ledger"
 import {
 	type ContinuationProgress,
 	debugWorkAttribution as debug,
@@ -9,9 +10,13 @@ import {
 	runReconciliationPass,
 	type WorkPullRequestUpdate,
 } from "@getkimchi/kimchi-bridge/reconcile"
+import type { PassChannels } from "@getkimchi/kimchi-bridge/worker-protocol"
 import { lock } from "proper-lockfile"
+import { getVersion } from "../../utils.js"
 import { readE2eSeam } from "../e2e-seam.js"
-import { kimchiHostPorts } from "./host-ports.js"
+import { bridgeE2eSeams, kimchiHostPorts } from "./host-ports.js"
+import { ReconcileWorker, WorkerFailure } from "./reconcile-worker.js"
+import { resolveWorkerLaunch } from "./reconcile-worker-launch.js"
 
 const DEFAULT_RECONCILIATION_INTERVAL_MS = 30_000
 /**
@@ -50,6 +55,20 @@ export function resolveFirstTickDelayMs(): number {
  */
 export const STOP_DRAIN_WAIT_MS = 2000
 
+/** A pass's total budget in the worker; the in-process pass has none. */
+export const WORKER_PASS_DEADLINE_MS = 5 * 60_000
+/** This many worker crashes inside the window turn the worker off for the rest of the process. */
+export const WORKER_CRASH_LIMIT = 3
+export const WORKER_CRASH_WINDOW_MS = 10 * 60_000
+
+/** Worker health for this process: off after a failed start, or after too many crashes. */
+const workerHealth = { disabled: false, crashes: [] as number[] }
+/** Test-only: forget recorded worker failures. */
+export function resetReconcileWorkerHealthForTests(): void {
+	workerHealth.disabled = false
+	workerHealth.crashes = []
+}
+
 /** Waits for cancelled work to exit, for at most STOP_DRAIN_WAIT_MS. */
 async function drainedWithinBound(work: Promise<unknown> | undefined): Promise<void> {
 	let timer: ReturnType<typeof setTimeout> | undefined
@@ -75,6 +94,7 @@ interface Supervisor {
 	firstTick?: ReturnType<typeof setTimeout>
 	hadPass?: boolean
 	running?: Promise<void>
+	worker?: ReconcileWorker
 	requested?: boolean
 	nextRepository?: string
 	/** Continuation repair progress, carried across passes (PassResult.progress). */
@@ -117,6 +137,12 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 		signal.throwIfAborted()
 		if (compromised) throw compromised
 	}
+	let epoch: number | undefined
+	try {
+		epoch = acquireLedgerWriterEpoch(agentDir)
+	} catch (error) {
+		debug("Could not grant a ledger writer epoch: %o", error)
+	}
 	try {
 		const files = [...owner.subscribers].some((subscriber) => subscriber.kind === "files")
 		// The reporting channel runs for the reporting session's cwd, read fresh at
@@ -144,6 +170,9 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 						}
 					: undefined,
 			nextRepository: owner.nextRepository,
+			// The epoch fences this pass's ledger writes against a pass granted later by another
+			// lease holder; without one the pass runs unfenced, as every pass did before.
+			...(epoch === undefined ? {} : { epoch }),
 			// Cross-pass continuation progress: the pass materializes it once and returns
 			// it in PassResult.progress, exactly how the old scan() body threaded `owner`.
 			progress: owner.progress,
@@ -152,26 +181,108 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 		// longer reach the input (the old scan() read the reporting set just before
 		// its channel ran, so such changes cancel and requeue below instead).
 		owner.passFrozen = true
-		const pass = runReconciliationPass(input, kimchiHostPorts(), { signal, assertLease })
-		// The pass runs every enabled channel in one body, so a cancelled channel's
-		// work drains no later than that pass. Track it on each enabled channel (the
-		// old runChannel wrapper's per-channel promise) so a partial unsubscribe keeps
-		// stop() pending until the aborted channel has actually exited.
-		const drained = pass.then(
-			(result) => {
-				owner.nextRepository = result.nextRepository
-				owner.progress = result.progress
-			},
-			() => {},
-		)
-		for (const [kind, channel] of owner.channels)
-			if (
-				(kind === "pull-requests" && input.pullRequests) ||
-				(kind === "costs" && input.costs) ||
-				(kind === "reporting" && input.reporting)
+		const runInProcess = async () => {
+			const pass = runReconciliationPass(input, kimchiHostPorts(), { signal, assertLease })
+			// The pass runs every enabled channel in one body, so a cancelled channel's
+			// work drains no later than that pass. Track it on each enabled channel (the
+			// old runChannel wrapper's per-channel promise) so a partial unsubscribe keeps
+			// stop() pending until the aborted channel has actually exited.
+			const drained = pass.then(
+				(result) => {
+					owner.nextRepository = result.nextRepository
+					owner.progress = result.progress
+				},
+				() => {},
 			)
-				channel.running = drained
-		await pass
+			for (const [kind, channel] of owner.channels)
+				if (
+					(kind === "pull-requests" && input.pullRequests) ||
+					(kind === "costs" && input.costs) ||
+					(kind === "reporting" && input.reporting)
+				)
+					channel.running = drained
+			await pass
+		}
+		const launch = epoch === undefined || workerHealth.disabled ? undefined : resolveWorkerLaunch(agentDir)
+		if (launch === undefined || epoch === undefined) {
+			await runInProcess()
+		} else {
+			if (!owner.worker?.alive)
+				owner.worker = new ReconcileWorker({
+					launch,
+					agentDir,
+					host: kimchiHostPorts(),
+					seams: bridgeE2eSeams(),
+					userAgent: `kimchi/${getVersion()}`,
+				})
+			const worker = owner.worker
+			const channels: PassChannels = {
+				...(input.files ? { files: true } : {}),
+				...(input.pullRequests ? { pullRequests: true } : {}),
+				...(input.costs ? { costs: true } : {}),
+				...(input.reporting ? { reporting: true } : {}),
+			}
+			const enabledChannels = [...owner.channels].filter(
+				([kind]) =>
+					(kind === "pull-requests" && input.pullRequests) ||
+					(kind === "costs" && input.costs) ||
+					(kind === "reporting" && input.reporting),
+			)
+			// The worker protocol cancels a whole pass, not one channel, so any enabled
+			// channel aborting cancels the pass.
+			const passSignal = AbortSignal.any([signal, ...enabledChannels.map(([, channel]) => channel.controller.signal)])
+			const onLeaseLost = () => worker.kill()
+			leaseLost.signal.addEventListener("abort", onLeaseLost, { once: true })
+			try {
+				const pass = worker.runPass(
+					{
+						channels,
+						nextRepository: owner.nextRepository,
+						reportingCwd,
+						epoch,
+						deadlineMs: WORKER_PASS_DEADLINE_MS,
+					},
+					passSignal,
+				)
+				const drained = pass.then(
+					() => {},
+					() => {},
+				)
+				for (const [, channel] of enabledChannels) channel.running = drained
+				try {
+					const result = await pass
+					owner.nextRepository = result.nextRepository
+					if (result.channels.pullRequests?.outcome === "failed")
+						reportError(owner, new Error(result.channels.pullRequests.error ?? "Reconciliation unavailable"))
+					drainDurableUpdates(agentDir, owner)
+					if (result.outcome === "canceled" && !owner.controller.signal.aborted && !leaseLost.signal.aborted)
+						owner.requested = true
+				} catch (error) {
+					if (!(error instanceof WorkerFailure)) throw error
+					if (leaseLost.signal.aborted) {
+						assertLease()
+						return
+					}
+					if (owner.controller.signal.aborted || error.kind === "stopped") return
+					if (error.kind === "spawn" || error.kind === "handshake") {
+						workerHealth.disabled = true
+						debug("Reconcile worker unavailable (%s); running passes in-process", error.kind)
+					} else {
+						workerHealth.crashes.push(Date.now())
+						const cutoff = Date.now() - WORKER_CRASH_WINDOW_MS
+						workerHealth.crashes = workerHealth.crashes.filter((crash) => crash >= cutoff)
+						if (workerHealth.crashes.length >= WORKER_CRASH_LIMIT) {
+							workerHealth.disabled = true
+							debug("Reconcile worker failed %d times; running passes in-process", WORKER_CRASH_LIMIT)
+						}
+					}
+					owner.worker?.kill()
+					if (workerHealth.disabled && !signal.aborted) await runInProcess()
+				}
+			} finally {
+				leaseLost.signal.removeEventListener("abort", onLeaseLost)
+			}
+		}
 	} finally {
 		owner.passFrozen = false
 		if (!compromised) await release()
@@ -318,9 +429,11 @@ function subscribeReconciliation(subscriber: ReconciliationSubscriber): () => Pr
 			current.firstTick = undefined
 		}
 		current.controller.abort()
+		const worker = current.worker
+		current.worker = undefined
 		// A pass still running after the bound finishes on its own; a later subscriber starts a
 		// new supervisor, whose passes skip until this one releases the lease.
-		await drainedWithinBound(current.running)
+		await drainedWithinBound(Promise.all([current.running, worker?.stop()]))
 		if (supervisors.get(agentDir) === current) supervisors.delete(agentDir)
 	}
 }

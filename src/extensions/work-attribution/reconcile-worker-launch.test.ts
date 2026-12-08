@@ -1,0 +1,107 @@
+import { join } from "node:path"
+import { describe, expect, it, vi } from "vitest"
+import { pinnedBridgeCommit, resolveWorkerLaunch, type WorkerLaunchDeps } from "./reconcile-worker-launch.js"
+
+const COMMIT = "c339fc9bc26341179642d656a19b03d4246f07fb"
+const SHARE = "/share/kimchi"
+const WORKER_PATH = join(SHARE, "bridge", "lib", "worker.mjs")
+const BUILD_PATH = join(SHARE, "bridge", "lib", "worker.build")
+
+function makeDeps(overrides: Partial<WorkerLaunchDeps> = {}): WorkerLaunchDeps {
+	return {
+		execPath: "/opt/kimchi/bin/kimchi",
+		bunVersion: "1.3.0",
+		env: { PI_PACKAGE_DIR: SHARE, PRESERVED: "value" },
+		homeDir: "/home/test",
+		platform: "darwin",
+		pinnedCommit: COMMIT,
+		readSeam: () => undefined,
+		readFile: () => COMMIT,
+		exists: () => true,
+		...overrides,
+	}
+}
+
+describe("pinnedBridgeCommit", () => {
+	it("returns a full commit from the dependency spec", () => {
+		expect(pinnedBridgeCommit(`github:getkimchi/kimchi-bridge#${COMMIT}`)).toBe(COMMIT)
+	})
+
+	it("rejects a short hash", () => {
+		expect(pinnedBridgeCommit("github:getkimchi/kimchi-bridge#c339fc9")).toBeUndefined()
+	})
+
+	it("rejects a development link", () => {
+		expect(pinnedBridgeCommit("link:../kimchi-bridge")).toBeUndefined()
+	})
+
+	it("rejects a non-string spec", () => {
+		expect(pinnedBridgeCommit(42 as unknown as string)).toBeUndefined()
+	})
+})
+
+describe("resolveWorkerLaunch", () => {
+	it("returns undefined when the in-process e2e seam is forced", () => {
+		expect(resolveWorkerLaunch("/agent", makeDeps({ readSeam: () => "1" }))).toBeUndefined()
+	})
+
+	it("returns undefined outside the Bun runtime", () => {
+		expect(resolveWorkerLaunch("/agent", makeDeps({ bunVersion: undefined }))).toBeUndefined()
+	})
+
+	it("returns undefined for a source run", () => {
+		expect(resolveWorkerLaunch("/agent", makeDeps({ execPath: "/usr/local/bin/bun" }))).toBeUndefined()
+	})
+
+	it("returns undefined without a pinned bridge commit", () => {
+		expect(resolveWorkerLaunch("/agent", makeDeps({ pinnedCommit: undefined }))).toBeUndefined()
+	})
+
+	it("returns undefined when the worker build file cannot be read", () => {
+		const readFile = () => {
+			throw new Error("missing")
+		}
+		expect(resolveWorkerLaunch("/agent", makeDeps({ readFile }))).toBeUndefined()
+	})
+
+	it("returns undefined when the worker build names another bridge commit", () => {
+		expect(resolveWorkerLaunch("/agent", makeDeps({ readFile: () => "f".repeat(40) }))).toBeUndefined()
+	})
+
+	it("returns undefined when the worker script is missing", () => {
+		expect(resolveWorkerLaunch("/agent", makeDeps({ exists: () => false }))).toBeUndefined()
+	})
+
+	it("returns the complete worker launch", () => {
+		const deps = makeDeps()
+		const launch = resolveWorkerLaunch("/agent", deps)
+		expect(launch).toEqual({
+			command: "/opt/kimchi/bin/kimchi",
+			args: ["--no-env-file", WORKER_PATH],
+			cwd: join(SHARE, "bridge", "lib"),
+			env: {
+				PI_PACKAGE_DIR: SHARE,
+				PRESERVED: "value",
+				BUN_BE_BUN: "1",
+				KIMCHI_CODING_AGENT_DIR: "/agent",
+			},
+			build: COMMIT,
+		})
+		expect(launch?.cwd).toBe(join(SHARE, "bridge", "lib"))
+		expect(launch?.cwd).not.toBe("/agent")
+	})
+
+	it("accepts worker.build content with a trailing newline", () => {
+		const readFile = vi.fn(() => `${COMMIT}\n`)
+		const exists = vi.fn(() => true)
+		expect(resolveWorkerLaunch("/agent", makeDeps({ readFile, exists }))).toMatchObject({ build: COMMIT })
+		expect(readFile).toHaveBeenCalledExactlyOnceWith(BUILD_PATH)
+		expect(exists).toHaveBeenCalledExactlyOnceWith(WORKER_PATH)
+	})
+
+	it("recognizes a packaged Windows binary", () => {
+		const execPath = "C:\\Program Files\\kimchi\\kimchi.exe"
+		const launch = resolveWorkerLaunch("/agent", makeDeps({ execPath, platform: "win32" }))
+		expect(launch).toMatchObject({ command: execPath, args: ["--no-env-file", WORKER_PATH], build: COMMIT })
+	})
+})

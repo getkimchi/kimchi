@@ -1,13 +1,16 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { acquireLedgerWriterEpoch } from "@getkimchi/kimchi-bridge/ledger"
 import type { ContinuationProgress, PassInput, PassRun, ReconcileChannel } from "@getkimchi/kimchi-bridge/reconcile"
 import { readWorkPullRequestUpdates, runReconciliationPass } from "@getkimchi/kimchi-bridge/reconcile"
+import type { PassResult } from "@getkimchi/kimchi-bridge/worker-protocol"
 import * as locks from "proper-lockfile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
 	RECONCILIATION_INTERVAL_MS,
 	requestWorkReconciliation,
+	resetReconcileWorkerHealthForTests,
 	resolveFirstTickDelayMs,
 	resolveReconciliationIntervalMs,
 	STOP_DRAIN_WAIT_MS,
@@ -15,7 +18,35 @@ import {
 	subscribeFileReconciliation,
 	subscribePullRequestReconciliation,
 	subscribeReportingReconciliation,
+	WORKER_CRASH_WINDOW_MS,
+	WORKER_PASS_DEADLINE_MS,
 } from "./reconcile-supervisor.js"
+import { type ReconcileWorkerOptions, WorkerFailure, type WorkerLaunch, type WorkerPass } from "./reconcile-worker.js"
+import { resolveWorkerLaunch } from "./reconcile-worker-launch.js"
+
+const workerMock = vi.hoisted(() => {
+	const instances: ReconcileWorker[] = []
+	class ReconcileWorker {
+		alive = false
+		runPass = vi.fn(async (pass: WorkerPass, signal: AbortSignal): Promise<PassResult> => {
+			this.alive = true
+			if (workerBody) return workerBody(pass, signal)
+			if (workerError !== undefined) throw workerError
+			return workerResult
+		})
+		kill = vi.fn(() => {
+			this.alive = false
+		})
+		stop = vi.fn(async () => {
+			this.alive = false
+		})
+
+		constructor(readonly options: ReconcileWorkerOptions) {
+			instances.push(this)
+		}
+	}
+	return { ReconcileWorker, instances }
+})
 
 /**
  * The channel order, budgets and lease semantics live in the bridge pass
@@ -26,6 +57,10 @@ import {
  * channels, the reporting session's cwd, the nextRepository rotation and the
  * cross-pass continuation progress).
  */
+vi.mock("@getkimchi/kimchi-bridge/ledger", async (original) => ({
+	...(await original<typeof import("@getkimchi/kimchi-bridge/ledger")>()),
+	acquireLedgerWriterEpoch: vi.fn(),
+}))
 vi.mock("@getkimchi/kimchi-bridge/reconcile", async (original) => ({
 	...(await original<typeof import("@getkimchi/kimchi-bridge/reconcile")>()),
 	debugWorkAttribution: vi.fn(),
@@ -34,9 +69,39 @@ vi.mock("@getkimchi/kimchi-bridge/reconcile", async (original) => ({
 	setDefaultHostPorts: vi.fn(),
 }))
 vi.mock("proper-lockfile", async (original) => ({ ...(await original<typeof locks>()) }))
+vi.mock("./reconcile-worker-launch.js", async (original) => ({
+	...(await original<typeof import("./reconcile-worker-launch.js")>()),
+	resolveWorkerLaunch: vi.fn(),
+}))
+vi.mock("./reconcile-worker.js", async (original) => ({
+	...(await original<typeof import("./reconcile-worker.js")>()),
+	ReconcileWorker: workerMock.ReconcileWorker,
+}))
 
+const mockedAcquireEpoch = vi.mocked(acquireLedgerWriterEpoch)
 const mockedReadUpdates = vi.mocked(readWorkPullRequestUpdates)
+const mockedResolveWorkerLaunch = vi.mocked(resolveWorkerLaunch)
 const mockedRunPass = vi.mocked(runReconciliationPass)
+
+const workerLaunch: WorkerLaunch = {
+	command: "/opt/kimchi/bin/kimchi",
+	args: ["--no-env-file", "/share/kimchi/bridge/lib/worker.mjs"],
+	cwd: "/share/kimchi/bridge/lib",
+	env: {},
+	build: "a".repeat(40),
+}
+let workerResult: PassResult
+let workerError: unknown
+let workerBody: ((pass: WorkerPass, signal: AbortSignal) => Promise<PassResult>) | undefined
+
+function enableWorker(): void {
+	mockedAcquireEpoch.mockReturnValue(7)
+	mockedResolveWorkerLaunch.mockReturnValue(workerLaunch)
+}
+
+function workerPassCalls(): number {
+	return workerMock.instances.reduce((count, worker) => count + worker.runPass.mock.calls.length, 0)
+}
 
 /** Every PassInput the supervisor handed the (mocked) pass, in pass order. */
 const passInputs: PassInput[] = []
@@ -96,6 +161,13 @@ function trackPassReleases(): () => number {
 	return () => released
 }
 beforeEach(() => {
+	resetReconcileWorkerHealthForTests()
+	workerMock.instances.length = 0
+	workerResult = { outcome: "ok", channels: {} }
+	workerError = undefined
+	workerBody = undefined
+	mockedAcquireEpoch.mockReset().mockReturnValue(undefined)
+	mockedResolveWorkerLaunch.mockReset().mockReturnValue(undefined)
 	directory = mkdtempSync(join(tmpdir(), "kimchi-reconcile-"))
 	vi.stubEnv("PI_CODING_AGENT_DIR", directory)
 	// Existing behaviour tests subscribe and expect a pass immediately.
@@ -119,6 +191,10 @@ beforeEach(() => {
 })
 afterEach(async () => {
 	for (const stop of stops.splice(0)) await stop()
+	resetReconcileWorkerHealthForTests()
+	workerMock.instances.length = 0
+	mockedAcquireEpoch.mockReset()
+	mockedResolveWorkerLaunch.mockReset()
 	vi.useRealTimers()
 	vi.restoreAllMocks()
 	vi.unstubAllEnvs()
@@ -800,5 +876,281 @@ describe("shared file reconciliation", () => {
 		} finally {
 			finish()
 		}
+	})
+})
+
+describe("worker mode", () => {
+	it("passes an epoch in-process when granted and omits the key otherwise", async () => {
+		mockedAcquireEpoch.mockReturnValue(11)
+		subscribe()
+		await vi.waitFor(() => expect(passInputs).toHaveLength(1))
+		expect(passInputs[0].epoch).toBe(11)
+
+		mockedAcquireEpoch.mockReturnValue(undefined)
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(passInputs).toHaveLength(2))
+		expect(passInputs[1]).not.toHaveProperty("epoch")
+		expect(mockedResolveWorkerLaunch).toHaveBeenCalledOnce()
+	})
+
+	it("runs in-process without an epoch when granting one throws", async () => {
+		mockedAcquireEpoch.mockImplementation(() => {
+			throw new Error("epoch unavailable")
+		})
+		subscribe()
+		await vi.waitFor(() => expect(passInputs).toHaveLength(1))
+		expect(passInputs[0]).not.toHaveProperty("epoch")
+		expect(mockedResolveWorkerLaunch).not.toHaveBeenCalled()
+	})
+
+	it("constructs one worker with the launch metadata and runs the subscribed channels", async () => {
+		enableWorker()
+		vi.stubEnv("KIMCHI_E2E_COST_REPORT_REFRESH_MS", "2500")
+		subscribe()
+		subscribePr()
+		stops.push(subscribeCostReconciliation())
+		stops.push(subscribeReportingReconciliation(() => "/session-cwd"))
+		await vi.waitFor(() => expect(workerMock.instances).toHaveLength(1))
+		const worker = workerMock.instances[0]
+		expect(worker.options).toMatchObject({
+			launch: workerLaunch,
+			agentDir: directory,
+			seams: { KIMCHI_E2E_COST_REPORT_REFRESH_MS: "2500" },
+			userAgent: expect.stringMatching(/^kimchi\//),
+		})
+		expect(worker.runPass).toHaveBeenCalledExactlyOnceWith(
+			{
+				channels: { files: true, pullRequests: true, costs: true, reporting: true },
+				nextRepository: undefined,
+				reportingCwd: "/session-cwd",
+				epoch: 7,
+				deadlineMs: WORKER_PASS_DEADLINE_MS,
+			},
+			expect.any(AbortSignal),
+		)
+		expect(mockedRunPass).not.toHaveBeenCalled()
+	})
+
+	it("sends the nextRepository returned by one worker with the next pass", async () => {
+		enableWorker()
+		workerResult = { outcome: "ok", channels: {}, nextRepository: "/repository-b" }
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(workerPassCalls()).toBe(2))
+		expect(workerMock.instances).toHaveLength(1)
+		expect(workerMock.instances[0].runPass.mock.calls[1][0].nextRepository).toBe("/repository-b")
+	})
+
+	it("reports a failed worker pull-request channel to its subscriber", async () => {
+		enableWorker()
+		workerResult = {
+			outcome: "ok",
+			channels: { pullRequests: { outcome: "failed", error: "PR lookup unavailable" } },
+		}
+		const onError = vi.fn()
+		stops.push(subscribePullRequestReconciliation({ onPullRequest: () => {}, onError }))
+		await vi.waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(new Error("PR lookup unavailable")))
+	})
+
+	it("drains durable pull-request updates after a worker pass", async () => {
+		enableWorker()
+		let finish!: (result: PassResult) => void
+		workerBody = () =>
+			new Promise<PassResult>((resolve) => {
+				finish = resolve
+			})
+		const onPullRequest = vi.fn()
+		stops.push(subscribePullRequestReconciliation({ onPullRequest }))
+		await vi.waitFor(() => expect(workerPassCalls()).toBe(1))
+		expect(onPullRequest).not.toHaveBeenCalled()
+		const update = {
+			workId: "11111111-1111-4111-8111-111111111111",
+			sessionId: "session-1",
+			cwd: "/repository-a",
+			repository: "/repository-a/.git",
+			worktree: "/repository-a",
+			sha: "a".repeat(40),
+			pullRequests: [],
+		}
+		mockedReadUpdates.mockReturnValue([update])
+		finish({ outcome: "ok", channels: {} })
+		await vi.waitFor(() => expect(onPullRequest).toHaveBeenCalledExactlyOnceWith(update))
+	})
+
+	it("falls back in-process after a spawn failure and disables later workers", async () => {
+		enableWorker()
+		workerError = new WorkerFailure("spawn", "spawn failed")
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(mockedRunPass).toHaveBeenCalledOnce())
+		expect(passInputs[0].epoch).toBe(7)
+		expect(workerMock.instances[0].kill).toHaveBeenCalledOnce()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(mockedRunPass).toHaveBeenCalledTimes(2))
+		expect(workerMock.instances).toHaveLength(1)
+		expect(mockedResolveWorkerLaunch).toHaveBeenCalledOnce()
+	})
+
+	it("falls back in-process after a handshake failure and disables later workers", async () => {
+		enableWorker()
+		workerError = new WorkerFailure("handshake", "handshake failed")
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(mockedRunPass).toHaveBeenCalledOnce())
+		expect(passInputs[0].epoch).toBe(7)
+		expect(workerMock.instances[0].kill).toHaveBeenCalledOnce()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(mockedRunPass).toHaveBeenCalledTimes(2))
+		expect(workerMock.instances).toHaveLength(1)
+		expect(mockedResolveWorkerLaunch).toHaveBeenCalledOnce()
+	})
+
+	it("disables the worker and falls back only on the third crash in the window", async () => {
+		enableWorker()
+		workerError = new WorkerFailure("crash", "worker crashed")
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(mockedRunPass).not.toHaveBeenCalled()
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(releases()).toBe(2), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(mockedRunPass).not.toHaveBeenCalled()
+		expect(workerMock.instances).toHaveLength(2)
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(mockedRunPass).toHaveBeenCalledOnce())
+		await vi.waitFor(() => expect(releases()).toBe(3), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(workerMock.instances).toHaveLength(3)
+		expect(passInputs[0].epoch).toBe(7)
+	})
+
+	it("does not count crashes older than the crash window", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] })
+		vi.setSystemTime(1_000_000)
+		enableWorker()
+		workerError = new WorkerFailure("crash", "worker crashed")
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		vi.setSystemTime(1_000_000 + WORKER_CRASH_WINDOW_MS + 1)
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(releases()).toBe(2), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(releases()).toBe(3), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(mockedRunPass).not.toHaveBeenCalled()
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(mockedRunPass).toHaveBeenCalledOnce())
+		expect(workerMock.instances).toHaveLength(4)
+	})
+
+	it("kills the worker on lease loss without counting a crash", async () => {
+		let compromised: locks.LockOptions["onCompromised"]
+		vi.spyOn(locks, "lock").mockImplementation(async (_path, options) => {
+			compromised = options?.onCompromised
+			return async () => {}
+		})
+		enableWorker()
+		let rejectWorker!: (error: unknown) => void
+		workerBody = () =>
+			new Promise<PassResult>((_resolve, reject) => {
+				rejectWorker = reject
+			})
+		const stop = subscribe()
+		await vi.waitFor(() => expect(workerPassCalls()).toBe(1))
+		compromised?.(Object.assign(new Error("Lease lost"), { code: "ECOMPROMISED" }))
+		const worker = workerMock.instances[0]
+		expect(worker.kill).toHaveBeenCalledOnce()
+		workerBody = undefined
+		rejectWorker(new WorkerFailure("stopped", "worker killed"))
+		await stop()
+		expect(mockedRunPass).not.toHaveBeenCalled()
+
+		subscribe()
+		await vi.waitFor(() => expect(workerMock.instances).toHaveLength(2))
+	})
+
+	it("aborts the worker pass when a reporting subscriber joins and runs another pass", async () => {
+		enableWorker()
+		let firstSignal: AbortSignal | undefined
+		let calls = 0
+		workerBody = async (_pass, signal) => {
+			calls++
+			if (calls === 1) {
+				firstSignal = signal
+				await aborted(signal)
+				return { outcome: "canceled", channels: { reporting: { outcome: "canceled" } } }
+			}
+			return { outcome: "ok", channels: {} }
+		}
+		stops.push(subscribeReportingReconciliation(() => "/a-cwd"))
+		await vi.waitFor(() => expect(firstSignal).toBeDefined())
+		stops.push(subscribeReportingReconciliation(() => "/b-cwd"))
+		await vi.waitFor(() => expect(firstSignal?.aborted).toBe(true))
+		await vi.waitFor(() => expect(workerPassCalls()).toBe(2))
+	})
+
+	it("requeues a canceled worker pass only while the supervisor remains subscribed", async () => {
+		enableWorker()
+		let calls = 0
+		workerBody = async () => {
+			calls++
+			return calls === 1
+				? { outcome: "canceled", channels: { files: { outcome: "canceled" } } }
+				: { outcome: "ok", channels: {} }
+		}
+		const stop = subscribe()
+		await vi.waitFor(() => expect(workerPassCalls()).toBe(2))
+		await stop()
+
+		let finish!: (result: PassResult) => void
+		workerBody = () =>
+			new Promise<PassResult>((resolve) => {
+				finish = resolve
+			})
+		const lastStop = subscribe()
+		await vi.waitFor(() => expect(workerPassCalls()).toBe(3))
+		const lastWorker = workerMock.instances[workerMock.instances.length - 1]
+		const stopping = lastStop()
+		finish({ outcome: "canceled", channels: { files: { outcome: "canceled" } } })
+		await stopping
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		expect(lastWorker.runPass).toHaveBeenCalledOnce()
+		expect(workerPassCalls()).toBe(3)
+	})
+
+	it("stops the worker on the last unsubscribe without exceeding the drain bound", async () => {
+		enableWorker()
+		let finish!: (result: PassResult) => void
+		workerBody = () =>
+			new Promise<PassResult>((resolve) => {
+				finish = resolve
+			})
+		const releases = trackPassReleases()
+		const stop = subscribe()
+		await vi.waitFor(() => expect(workerPassCalls()).toBe(1))
+		const worker = workerMock.instances[0]
+		worker.stop.mockReturnValue(new Promise<void>(() => {}))
+		const started = performance.now()
+		await stop()
+		expect(worker.stop).toHaveBeenCalledOnce()
+		expect(performance.now() - started).toBeGreaterThanOrEqual(STOP_DRAIN_WAIT_MS - 50)
+		expect(performance.now() - started).toBeLessThan(STOP_DRAIN_WAIT_MS + 1_000)
+		finish({ outcome: "ok", channels: {} })
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+	})
+
+	it("replaces a worker that is no longer alive on the next pass", async () => {
+		enableWorker()
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		workerMock.instances[0].alive = false
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(workerMock.instances).toHaveLength(2))
+		expect(workerMock.instances[0].runPass).toHaveBeenCalledOnce()
+		expect(workerMock.instances[1].runPass).toHaveBeenCalledOnce()
 	})
 })
