@@ -9,7 +9,7 @@ import { MEMORY_SAVED_STATUS_KEY, MEMORY_STATUS_KEY } from "../../components/mem
 import { createAcpUIContext } from "../../modes/acp/acp-ui-context.js"
 import { createCommandContext, createContext, createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
-import { adminDeleteFacts, adminListFacts, adminSearchFacts, runAdminCommand } from "./admin.js"
+import { adminDeleteFacts, adminSearchFacts, runAdminCommand } from "./admin.js"
 import { MEMORY_PRE_REQUEST_TIMEOUT_MS, TURN_RECALL_QUERY_MAX_CHARS } from "./config.js"
 import { createMemoryExtension, type MemorySearcher, memoryEnabledNotice } from "./index.js"
 import { MemoryPanel } from "./memory-panel.js"
@@ -26,7 +26,6 @@ vi.mock("./admin.js", async (importOriginal) => {
 	return {
 		...actual,
 		runAdminCommand: vi.fn(),
-		adminListFacts: vi.fn(),
 		adminSearchFacts: vi.fn(),
 		adminDeleteFacts: vi.fn(),
 	}
@@ -47,7 +46,6 @@ beforeEach(() => {
 	vi.stubEnv("KIMCHI_MEMORY", undefined)
 	vi.stubEnv("KIMCHI_SUBAGENT", undefined)
 	vi.mocked(runAdminCommand).mockReset()
-	vi.mocked(adminListFacts).mockReset()
 	vi.mocked(adminSearchFacts).mockReset()
 	vi.mocked(adminDeleteFacts).mockReset()
 	vi.mocked(createRecallRecorder).mockReset().mockReturnValue(null)
@@ -189,14 +187,14 @@ describe("memory extension", () => {
 		expect(shown).toHaveLength(10)
 		expect(shown.at(-1)).toContain("30 more lines")
 
-		// list opens the interactive panel instead of dumping text.
-		vi.mocked(admin.adminListFacts).mockResolvedValue([
+		// Search opens the interactive panel instead of dumping text.
+		vi.mocked(admin.adminSearchFacts).mockResolvedValue([
 			{ id: "f1", memory: "the user's dog is named Fred", scopeId: "personal", createdAt: "2026-09-11" },
 		])
-		await command.handler("list", ctx)
+		await command.handler("search dog", ctx)
 		// /tmp (the mock cwd) is not a repository — the local default degrades
 		// to personal-only.
-		expect(admin.adminListFacts).toHaveBeenCalledWith({ kind: "local", scopeId: undefined })
+		expect(admin.adminSearchFacts).toHaveBeenCalledWith("dog", { kind: "local", scopeId: undefined })
 		expect(ctx.ui.custom).toHaveBeenCalledTimes(1)
 		// Mount the factory as the TUI would and inspect the resulting panel.
 		const factory = vi.mocked(ctx.ui.custom).mock.calls[0]?.[0]
@@ -207,7 +205,7 @@ describe("memory extension", () => {
 			vi.fn(),
 		)
 		if (!(mounted instanceof MemoryPanel)) throw new Error("expected a MemoryPanel")
-		expect(mounted.render(80).join("\n")).toContain("Memory — 1 fact")
+		expect(mounted.render(80).join("\n")).toContain("Memory — “dog” (1)")
 		expect(mounted.render(80).join("\n")).toContain("the user's dog is named Fred")
 
 		// --json takes the text path instead of opening the panel.
@@ -217,8 +215,8 @@ describe("memory extension", () => {
 			code: 0,
 			useJson: true,
 		})
-		await command.handler("list --json", ctx)
-		expect(admin.adminListFacts).toHaveBeenCalledTimes(1) // not called again for --json
+		await command.handler("search dog --json", ctx)
+		expect(admin.adminSearchFacts).toHaveBeenCalledTimes(1) // not called again for --json
 		expect(ctx.ui.custom).toHaveBeenCalledTimes(1) // unchanged — no second panel
 		expect(ctx.ui.setWidget).toHaveBeenCalledWith("memory-view", ["{", '  "total": 0', "}"])
 
@@ -231,8 +229,8 @@ describe("memory extension", () => {
 			code: 0,
 			useJson: false,
 		})
-		await command.handler("list", rpcCtx)
-		expect(admin.adminListFacts).toHaveBeenCalledTimes(1) // no second panel fetch
+		await command.handler("search dog", rpcCtx)
+		expect(admin.adminSearchFacts).toHaveBeenCalledTimes(1) // no second panel fetch
 		expect(rpcCtx.ui.custom).not.toHaveBeenCalled()
 		expect(rpcCtx.ui.setWidget).toHaveBeenCalledWith("memory-view", ["rpc line 1", "rpc line 2"])
 
@@ -246,8 +244,8 @@ describe("memory extension", () => {
 				code: 0,
 				useJson: false,
 			})
-			await command.handler("list", plainCtx)
-			expect(admin.adminListFacts).toHaveBeenCalledTimes(1) // panel routing requires the TUI
+			await command.handler("search dog", plainCtx)
+			expect(admin.adminSearchFacts).toHaveBeenCalledTimes(1) // panel routing requires the TUI
 			expect(logSpy).toHaveBeenCalledWith("plain output")
 		} finally {
 			logSpy.mockRestore()

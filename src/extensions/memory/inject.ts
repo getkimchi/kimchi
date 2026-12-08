@@ -267,7 +267,7 @@ export function renderFactClasses(body: string): string {
  * remember (observed live: "I don't currently have a memory-write tool
  * available").
  */
-export const MEMORY_ENABLED_NOTICE = `\n\n## Memory\nPersistent memory is enabled. Durable facts established in this conversation — preferences, decisions, personal context — are captured automatically when the session ends; "remember this" needs no action and there is no write tool to call. The memory_search tool retrieves facts from previous sessions. The user manages what is stored with the /memory command (or \`kimchi memory\` in a terminal) — list, delete, reset; when they ask to forget or review a stored fact, point them there.`
+export const MEMORY_ENABLED_NOTICE = `\n\n## Memory\nPersistent memory is enabled. Durable facts established in this conversation — preferences, decisions, personal context — are captured automatically when the session ends; "remember this" needs no action and there is no write tool to call. The memory_search tool retrieves facts from previous sessions. The user manages what is stored with the /memory command (or \`kimchi memory\` in a terminal) — search, delete, reset; when they ask to forget or review a stored fact, point them there.`
 
 /**
  * Authored-lane notice variant — replaces MEMORY_ENABLED_NOTICE ONLY when
@@ -276,7 +276,7 @@ export const MEMORY_ENABLED_NOTICE = `\n\n## Memory\nPersistent memory is enable
  * so the two can never contradict each other. Constant bytes, part of the
  * stable prefix.
  */
-export const MEMORY_ENABLED_NOTICE_AUTHORED = `\n\n## Memory\nPersistent memory is enabled. Durable facts established in this conversation — preferences, decisions, personal context — are captured automatically when the session ends; "remember this" needs no action. The save_memory tool lets you write one yourself when you establish something worth keeping — a verified convention, a discovered trap and its correction, a settled decision with rationale; write one short self-contained sentence. The memory_search tool retrieves facts from previous sessions. The user manages what is stored with the /memory command (or \`kimchi memory\` in a terminal) — list, delete, reset; when they ask to forget or review a stored fact, point them there.`
+export const MEMORY_ENABLED_NOTICE_AUTHORED = `\n\n## Memory\nPersistent memory is enabled. Durable facts established in this conversation — preferences, decisions, personal context — are captured automatically when the session ends; "remember this" needs no action. The save_memory tool lets you write one yourself when you establish something worth keeping — a verified convention, a discovered trap and its correction, a settled decision with rationale; write one short self-contained sentence. The memory_search tool retrieves facts from previous sessions. The user manages what is stored with the /memory command (or \`kimchi memory\` in a terminal) — search, delete, reset; when they ask to forget or review a stored fact, point them there.`
 
 /** Over-budget single fact: strip/re-render the derived marker, then hard-truncate. */
 function truncateRenderFactClasses(text: string): string {
