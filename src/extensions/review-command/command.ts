@@ -403,6 +403,8 @@ async function staleSweep(root: string, deps: ReviewCommandDependencies, signal?
 interface BareTargetSelection {
 	request?: ExplicitReviewRequest
 	message?: string
+	automaticBranch?: true
+	remoteAlreadyFetched?: true
 }
 
 export async function selectBareTarget(
@@ -423,8 +425,48 @@ export async function selectBareTarget(
 			"Review target discovery did not provide the required branch choice.",
 		)
 	}
-	// ACP intentionally uses explicit syntax rather than a picker. Every other
-	// headless frontend gets the same deterministic fallback; only a real TUI picks.
+	const workingTree = choices.choices[0]
+	const currentBranch = branch.currentBranch
+	if (branch.baseSuggestion && currentBranch) {
+		const dirty = choices.workingTreeStatus !== "clean"
+		const canReviewWorkingTree =
+			workingTree?.kind === "working-tree" && workingTree.available && choices.flaggedPathCount === 0
+		if (currentBranch.hasCommitsAheadOfBase && (!dirty || canReviewWorkingTree)) {
+			const base = branch.baseSuggestion.ref
+			const displayBase = friendlyRef(branch.baseSuggestion.resolvedRef ?? base)
+			surfaceNotice(
+				ctx,
+				`Reviewing branch ${friendlyRef(currentBranch.ref)} against ${displayBase}${dirty ? " (including uncommitted changes)" : ""}.`,
+			)
+			return {
+				automaticBranch: true,
+				remoteAlreadyFetched: request.fetch || undefined,
+				request: {
+					kind: "branch",
+					branch: currentBranch.ref,
+					base,
+					includeWorkingTree: dirty,
+					fetch: request.fetch,
+					contextFiles: request.contextFiles,
+					panel: request.panel,
+				},
+			}
+		}
+		if (!currentBranch.hasCommitsAheadOfBase && dirty && canReviewWorkingTree) {
+			surfaceNotice(ctx, "Reviewing working tree changes.")
+			return {
+				remoteAlreadyFetched: request.fetch || undefined,
+				request: {
+					kind: "working-tree",
+					fetch: request.fetch,
+					contextFiles: request.contextFiles,
+					panel: request.panel,
+				},
+			}
+		}
+	}
+	// When no default can be selected, ACP intentionally uses explicit syntax
+	// rather than a picker. Every other headless frontend gets the same fallback.
 	if (!ctx.hasUI || getParsedCliArgs().options.mode !== undefined) {
 		return {
 			message:
@@ -675,6 +717,8 @@ async function runLocal(
 		}
 		const intentContext = await readLocalIntentContext(ctx.cwd, parsed.contextFiles ?? [])
 		let request: ExplicitReviewRequest
+		let automaticBranch = false
+		let remoteAlreadyFetched = false
 		if (parsed.kind === "bare") {
 			showReviewStartupIndicator(ctx, "Resolving target…")
 			const selected = await selectBareTarget(parsed, ctx, deps, pending.signal)
@@ -685,6 +729,8 @@ async function runLocal(
 			}
 			if (!selected.request) return
 			request = selected.request
+			automaticBranch = selected.automaticBranch === true
+			remoteAlreadyFetched = selected.remoteAlreadyFetched === true
 		} else {
 			request = parsed
 		}
@@ -702,6 +748,7 @@ async function runLocal(
 			root: ctx.cwd,
 			contextDir: directories.contextDir,
 			excludedDirectories: reviewOwnedDirectories(directories),
+			remoteAlreadyFetched,
 			interactions: reviewTargetInteractions(ctx, pending.signal),
 			signal: pending.signal,
 			beforeProviderResolution: () => showReviewStartupIndicator(ctx, "Resolving target…"),
@@ -718,6 +765,14 @@ async function runLocal(
 			onBaseSelected: (suggestion) => surfaceNotice(ctx, `Using base ${friendlyRef(suggestion.ref)}.`),
 			onWarning: (message) => surfaceNotice(ctx, message, true),
 		})
+		if (automaticBranch && request.kind === "branch" && target.scope.files.changed === 0) {
+			await target.cleanup()
+			surfaceNotice(
+				ctx,
+				`Nothing to review: ${friendlyRef(request.branch)} has no changes against ${friendlyRef(target.baseDisplayRef ?? target.scope.refs.resolvedBase)}.`,
+			)
+			return
+		}
 		try {
 			await materializeLocalIntentContext(target.scope, intentContext)
 		} catch (error) {

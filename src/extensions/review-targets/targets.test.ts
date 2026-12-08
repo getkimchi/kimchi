@@ -329,7 +329,10 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 			["working-tree", false],
 			["branch", true],
 		])
-		expect(choices.choices[1]).toMatchObject({ requiresExplicitBase: false })
+		expect(choices.choices[1]).toMatchObject({
+			requiresExplicitBase: false,
+			currentBranch: { ref: "refs/heads/main", hasCommitsAheadOfBase: false },
+		})
 		expect(choices.syntax).toContain(
 			"/review branch <ref> [--base <ref>] --include-working-tree [--fetch] [--context <file>]...",
 		)
@@ -341,6 +344,32 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 		choices = await getReviewTargetChoices({ kind: "bare", fetch: false }, { root: repo })
 		expect(choices.choices[0].preselected).toBe(true)
 		expect(choices.choices[1].preselected).toBe(false)
+	})
+
+	it("reports commits ahead of the suggested base for the current branch", async () => {
+		initialize({ "file.txt": "base\n" })
+		git(repo, "checkout", "-b", "feature")
+		write(repo, "file.txt", "feature\n")
+		git(repo, "add", "file.txt")
+		git(repo, "commit", "-m", "feature")
+
+		const choices = await getReviewTargetChoices({ kind: "bare", fetch: false }, { root: repo })
+
+		expect(choices.choices[1]).toMatchObject({
+			baseSuggestion: { ref: "refs/heads/main" },
+			currentBranch: { ref: "refs/heads/feature", hasCommitsAheadOfBase: true },
+		})
+	})
+
+	it("omits the automatic current branch when the base and HEAD have no merge base", async () => {
+		initialize({ "file.txt": "base\n" })
+		git(repo, "checkout", "--orphan", "unrelated")
+		git(repo, "commit", "--allow-empty", "-m", "unrelated history")
+
+		const choices = await getReviewTargetChoices({ kind: "bare", fetch: false }, { root: repo })
+
+		expect(choices.choices[1].baseSuggestion).toMatchObject({ ref: "refs/heads/main" })
+		expect(choices.choices[1].currentBranch).toBeUndefined()
 	})
 
 	it("keeps branch choices usable when a filtered working-tree edit is present", async () => {
