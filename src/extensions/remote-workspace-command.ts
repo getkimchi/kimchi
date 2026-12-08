@@ -1,13 +1,18 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { Key, matchesKey } from "@earendil-works/pi-tui"
 import open from "open"
+import {
+	offerStartRemoteSession,
+	OPEN_CONSOLE_INSTEAD,
+	runFirstWorkspaceSetupInSession,
+	SETUP_WITH_KIMCHI,
+} from "../commands/first-workspace-setup.js"
 import { NO_WORKSPACE_MESSAGE, newWorkspaceConsoleUrl } from "../commands/new-workspace.js"
 import { emptyFolderReason, homeFolderReason, startFolderLabel } from "../commands/remote-start-decision.js"
 import { existingWorkspaces } from "../commands/start-remote-workspace.js"
 import { IS_ACP_MODE } from "../modes/acp/state.js"
 import { askRemoteSetup, askStartLocation, CREATE_WORKSPACE_CHOICE } from "./remote-start-questionnaire.js"
 import { remoteWindowTitle } from "./remote-window-title.js"
-import { browseRemoteSessions, CREATE_NEW_WORKSPACE, NEW_REMOTE_SESSION } from "./remote-workspace-browser.js"
 import {
 	clearRemoteWorkspacePresentation,
 	displayBranch,
@@ -24,12 +29,14 @@ import { rememberLastWorkspace, saveStartLocation } from "./remote-workspace-pro
 
 export interface RemoteCommandDependencies {
 	openConsole(url: string): Promise<unknown>
+	/** Prototype stand-in for template creation / Git auth waits (in-TUI first-workspace path). */
+	waitForStep?(ms: number): Promise<void>
 }
 
 /** ctrl+e: change environment. The editor's own "end of line" is also ctrl+e (the end key still works). */
 export const SWITCH_ENVIRONMENT_SHORTCUT = "ctrl+e"
 
-const OPEN_IN_BROWSER = "Open the console in my browser"
+const OPEN_IN_BROWSER = OPEN_CONSOLE_INSTEAD
 const NOT_NOW = "Not now"
 
 const DEFAULT_DEPS: RemoteCommandDependencies = { openConsole: (url) => open(url) }
@@ -41,15 +48,40 @@ async function handOffToConsole(ctx: ExtensionContext, deps: RemoteCommandDepend
 	if (choice !== OPEN_IN_BROWSER) return
 	await deps.openConsole(url)
 	ctx.ui.notify(
-		`Opened the console: ${url}\nCreate your workspace there, then come back and run /remote (or ctrl+e) to start a session in it.`,
+		`Opened the console: ${url}\nCreate your workspace there, then come back and press ctrl+e (or /resume) to start a session in it.`,
 		"info",
 	)
 }
 
 /**
- * Shared by `/remote` and ctrl+e. No workspace -> console (confirmed first). Exactly one workspace -> used
- * directly, no chooser. Several -> pick one. Then the shared start decision: git + origin -> branch, then worktree
- * or main checkout; anything else (or the "home" setting) -> the workspace's home folder.
+ * To-be: set up the first workspace inside Kimchi (repo → GitHub login → ready → optional Remote start).
+ * Used from /remote-start and from a deferred startup choice after “Set up with Kimchi”.
+ */
+async function setUpFirstWorkspaceInKimchi(
+	ctx: ExtensionContext,
+	deps: RemoteCommandDependencies,
+): Promise<RemoteWorkspacePresentation | undefined> {
+	const ready = await runFirstWorkspaceSetupInSession(ctx, {
+		openBrowser: deps.openConsole,
+		wait: deps.waitForStep,
+	})
+	if (!ready) return undefined
+	if (!(await offerStartRemoteSession(ctx))) {
+		ctx.ui.notify("Remote and this workspace are saved. Press ctrl+e or /remote-start when you're ready.", "info")
+		return undefined
+	}
+	// Initial Remote after first-workspace setup — no current-folder vs scratch question.
+	const target = await askRemoteSetup(ctx, {
+		workspaceName: ready.workspaceName,
+		templateName: ready.templateName,
+	})
+	return target && target !== CREATE_WORKSPACE_CHOICE ? target : undefined
+}
+
+/**
+ * Shared by `/remote-start` and ctrl+e. No workspace → Kimchi setup (to-be) or console. Exactly one
+ * workspace → used directly, no chooser. Then the shared start decision: git + origin → repo-detected note,
+ * branch, then worktree or main checkout; anything else (or the "home" setting) → the workspace's home folder.
  * Returns undefined when nothing should start.
  */
 async function chooseRemoteTarget(
@@ -59,15 +91,29 @@ async function chooseRemoteTarget(
 	const workspaces = existingWorkspaces()
 
 	if (workspaces.length === 0) {
-		ctx.ui.notify(NO_WORKSPACE_MESSAGE.replace("\n", " "), "info")
-		await handOffToConsole(ctx, deps)
+		const choice = await ctx.ui.select("You don't have a workspace yet. How do you want to create one?", [
+			SETUP_WITH_KIMCHI,
+			OPEN_IN_BROWSER,
+			NOT_NOW,
+		])
+		if (choice === SETUP_WITH_KIMCHI) return setUpFirstWorkspaceInKimchi(ctx, deps)
+		if (choice === OPEN_IN_BROWSER) {
+			ctx.ui.notify(NO_WORKSPACE_MESSAGE.replace("\n", " "), "info")
+			const url = newWorkspaceConsoleUrl()
+			await deps.openConsole(url)
+			ctx.ui.notify(
+				`Opened the console: ${url}\nCreate your workspace there, then come back and press ctrl+e (or /resume) to start a session in it.`,
+				"info",
+			)
+		}
 		return undefined
 	}
 
 	if (workspaces.length === 1) {
 		ctx.ui.notify(`Using your workspace: ${workspaces[0].workspaceName}.`, "info")
 	}
-	const target = await askRemoteSetup(ctx)
+	// The hotkey uses defaults without asking about folder/branch/worktree; different workspaces remain a real choice.
+	const target = await askRemoteSetup(ctx, undefined, { skipBranchAndWorktree: true })
 	if (target === CREATE_WORKSPACE_CHOICE) {
 		await handOffToConsole(ctx, deps)
 		return undefined
@@ -107,25 +153,14 @@ export function describeRemoteStart(target: RemoteWorkspacePresentation): string
 }
 
 /**
- * `/remote`: browse ongoing Remote sessions and pick one. Prototype only: picking starts a fresh session in
- * that workspace because there is no real remote session to reattach. Branch/worktree questions are for new
- * starts through ctrl+e or remembered startup, not for this session-management dialog.
+ * `/remote-start`: start a new Remote session for this folder. Shows the repo-detected / branch / worktree
+ * questionnaire (same as ctrl+e and `kimchi --remote`). Ongoing sessions live in `/resume` (Local + Remote tabs).
  */
 export async function runRemoteCommand(
 	ctx: ExtensionCommandContext,
 	deps: RemoteCommandDependencies = DEFAULT_DEPS,
 ): Promise<void> {
-	if (existingWorkspaces().length === 0) {
-		ctx.ui.notify(NO_WORKSPACE_MESSAGE.replace("\n", " "), "info")
-		await handOffToConsole(ctx, deps)
-		return
-	}
-	const selection = await browseRemoteSessions(ctx)
-	if (selection === CREATE_NEW_WORKSPACE) {
-		await handOffToConsole(ctx, deps)
-		return
-	}
-	const target = selection === NEW_REMOTE_SESSION ? await chooseRemoteTarget(ctx, deps) : selection
+	const target = await chooseRemoteTarget(ctx, deps)
 	if (!target) return
 
 	// The new session's session_start announces it, once.
@@ -171,9 +206,11 @@ export async function switchEnvironment(
 }
 
 /**
- * The startup question, asked inside Kimchi once the session exists (not in a prompt before it).
- * `ask`: Local or Remote, remembered for next time. `remote`: Remote was already chosen but there is no
- * usable workspace yet, so go straight to choosing or creating one. Backing out leaves the session local.
+ * Opt-in startup question when a pending choice was deferred into the TUI.
+ * Default bare `kimchi` asks in the terminal before any session exists; this path remains for
+ * deferred starts and for the in-session switch. `ask`: Local or Remote. `remote`: Remote was
+ * already chosen but there is no usable workspace yet. `first-workspace`: Set up with Kimchi was
+ * chosen pre-session — run repo + GitHub setup here, then optionally switch to Remote.
  */
 export async function askWhereToRun(
 	ctx: ExtensionContext,
@@ -199,6 +236,14 @@ export async function askWhereToRun(
 		return
 	}
 
+	if (pending === "first-workspace") {
+		const target = await setUpFirstWorkspaceInKimchi(ctx, deps)
+		if (!target) return
+		setRemoteWorkspacePresentation(target, false)
+		remember(target)
+		return
+	}
+
 	if (readRemoteWorkspacePresentation()) return
 
 	if (pending === "ask") {
@@ -217,8 +262,13 @@ export async function askWhereToRun(
 export default function remoteWorkspaceCommandExtension(pi: ExtensionAPI): void {
 	if (IS_ACP_MODE) return
 
+	pi.registerCommand("remote-start", {
+		description: "Start a new Remote session for this folder",
+		handler: async (_args, ctx) => runRemoteCommand(ctx),
+	})
+	// Alias kept so typed /remote still works while the tip teaches /remote-start.
 	pi.registerCommand("remote", {
-		description: "Start a Remote Workspace session: choose a workspace, or set one up in the console",
+		description: "Start a new Remote session for this folder (same as /remote-start)",
 		handler: async (_args, ctx) => runRemoteCommand(ctx),
 	})
 
@@ -247,8 +297,8 @@ export default function remoteWorkspaceCommandExtension(pi: ExtensionAPI): void 
 		listen(ctx)
 		// The Remote header is enough; no startup or user-skill-style "session started" toast.
 
-		// A pending startup choice is asked here, inside the TUI. Not awaited: the session keeps starting
-		// underneath the dialog, like the other first-run prompts.
+		// Only when startup explicitly deferred a choice into the TUI (opt-in). Bare `kimchi` asks
+		// before the session, so there is usually nothing pending here.
 		const pending = takeStartupChoice()
 		if (pending && event.reason === "startup" && ctx.hasUI) {
 			void askWhereToRun(ctx, pending).catch((err: unknown) => {
