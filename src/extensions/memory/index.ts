@@ -18,7 +18,7 @@
  *   - `memory_search` is the pull-based supplement for anything the digest
  *     did not surface.
  *   - In-session management: the `/memory` command (same grammar as the
- *     `kimchi memory` CLI subcommand — admin.ts) lists, searches, deletes,
+ *     `kimchi memory` CLI subcommand — admin.ts) searches, deletes,
  *     resets, and flips the session-scoped runtime toggle (enable|disable).
  *     Deletion is user-only; the model never gets a write tool.
  *   - Progressive recall (turns 2+): each new user prompt plus the tail of
@@ -48,7 +48,6 @@ import {
 	type AdminCommand,
 	adminDeleteFacts,
 	adminExplainFact,
-	adminListFacts,
 	adminSearchFacts,
 	formatMemoryExplanation,
 	memoryCountText,
@@ -267,7 +266,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 
 /**
  * The in-session /memory fallback view: a read-only widget above the
- * input for non-panel output (the overview, errors). list|search open the
+ * input for non-panel output (the overview, errors). Search opens the
  * interactive MemoryPanel instead. The TUI caps string widgets at 10
  * lines, so the cap keeps our hint line instead of its
  * "... (widget truncated)". Cleared when an agent turn resumes.
@@ -275,21 +274,16 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 const MEMORY_VIEW_KEY = "memory-view"
 const MEMORY_VIEW_MAX_LINES = 10
 /**
- * The interactive browser behind /memory list and /memory search: fetches
- * the facts (search needs the gateway — errors surface as a notification)
- * and mounts the MemoryPanel through ctx.ui.custom until the user quits.
+ * The interactive browser behind /memory search: fetches ranked results
+ * (errors surface as a notification) and mounts the MemoryPanel until quit.
  */
 async function openMemoryPanel(
-	parsed: Extract<AdminCommand, { op: "list" | "search" }>,
+	parsed: Extract<AdminCommand, { op: "search" }>,
 	ctx: ExtensionCommandContext,
 ): Promise<void> {
 	try {
-		const facts: MemoryPanelFact[] =
-			parsed.op === "search" ? await adminSearchFacts(parsed.query, parsed.scope) : await adminListFacts(parsed.scope)
-		const title =
-			parsed.op === "search"
-				? `Memory — “${parsed.query}” (${facts.length})`
-				: `Memory — ${facts.length} fact${facts.length === 1 ? "" : "s"}`
+		const facts: MemoryPanelFact[] = await adminSearchFacts(parsed.query, parsed.scope)
+		const title = `Memory — “${parsed.query}” (${facts.length})`
 		await ctx.ui.custom(
 			(tui, _theme, _keybindings, done) =>
 				new MemoryPanel({
@@ -591,17 +585,17 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 		const mark = (event: string, detail?: Record<string, unknown>) => submitTimingMark(event, detail, markSession)
 
 		// In-session management — the same grammar as `kimchi memory` (admin.ts).
-		// list|search open the interactive MemoryPanel (page through facts,
+		// Search opens the interactive MemoryPanel (page through matches,
 		// delete by selection) in TUI mode; everything else — including rpc/ACP
 		// contexts, where custom components have no equivalent — renders as
 		// read-only output (single-line results as notifications); resets
 		// confirm through the native dialog.
 		pi.registerCommand("memory", {
-			description: "Manage persistent memory (list, search, delete, reset, consolidate, enable, disable)",
+			description: "Manage persistent memory (search, delete, reset, consolidate, enable, disable)",
 			handler: async (args, ctx) => {
 				const tokens = args?.trim().split(/\s+/).filter(Boolean) ?? []
 				const parsed = parseAdminArgs(tokens, { cwd: ctx.cwd })
-				if ((parsed.op === "list" || parsed.op === "search") && !parsed.json && ctx.mode === "tui") {
+				if (parsed.op === "search" && !parsed.json && ctx.mode === "tui") {
 					await openMemoryPanel(parsed, ctx)
 					return
 				}

@@ -18,8 +18,8 @@ describe("runMemory (CLI shell)", () => {
 		vi.mocked(runAdminCommand).mockResolvedValue({ text: "the text", json: "{}", code: 0, useJson: false })
 		const log = vi.spyOn(console, "log").mockImplementation(() => {})
 		try {
-			expect(await runMemory(["list"])).toBe(0)
-			expect(runAdminCommand).toHaveBeenCalledWith(["list"], expect.objectContaining({ cwd: process.cwd() }))
+			expect(await runMemory(["search", "dog"])).toBe(0)
+			expect(runAdminCommand).toHaveBeenCalledWith(["search", "dog"], expect.objectContaining({ cwd: process.cwd() }))
 			expect(log).toHaveBeenCalledWith("the text")
 		} finally {
 			log.mockRestore()
@@ -30,7 +30,7 @@ describe("runMemory (CLI shell)", () => {
 		vi.mocked(runAdminCommand).mockResolvedValue({ text: "t", json: '{\n  "a": 1\n}', code: 0, useJson: true })
 		const log = vi.spyOn(console, "log").mockImplementation(() => {})
 		try {
-			await runMemory(["list", "--json"])
+			await runMemory(["search", "dog", "--json"])
 			expect(log).toHaveBeenCalledWith('{\n  "a": 1\n}')
 		} finally {
 			log.mockRestore()
