@@ -5,6 +5,11 @@ export function cleanLine(value: unknown): string {
 	return typeof value === "string" ? safePanelText(value).replaceAll("\n", " ") : ""
 }
 
+export function statusLabel(status: string, count = 1): string {
+	if (status === "waiting-for-approval") return count === 1 ? "needs approval" : "need approval"
+	return status.replaceAll("-", " ")
+}
+
 export interface RecordedAnswer {
 	decision: string
 	answered_by?: string
@@ -15,10 +20,8 @@ export interface RecordedAnswer {
 export interface Attempt {
 	stage: string
 	attempt: number
-	visit_index?: number
 	visit_count?: number
 	state: string
-	state_enum?: string
 	start_time?: string
 	end_time?: string
 	summary?: string
@@ -26,8 +29,6 @@ export interface Attempt {
 }
 
 export interface VisitItem {
-	id?: string
-	can_open?: boolean
 	name: string
 	kind: string
 	produced_time?: string
@@ -71,7 +72,7 @@ export function answerAttribution(answer: RecordedAnswer) {
 
 export function visitLines(visit: VisitResult) {
 	const lines = [
-		`Stage  ${visit.stage}     Status  ${visit.state}`,
+		`Stage  ${visit.stage}     Status  ${statusLabel(visit.state)}`,
 		`Visit  ${visit.attempt}${visit.tries >= visit.attempt ? ` of ${visit.tries}` : ""}`,
 	]
 	if (visit.start_time) lines.push(`Started  ${shortTime(visit.start_time)}`)
@@ -111,8 +112,7 @@ export function visitLines(visit: VisitResult) {
 		fact("Findings", i.review?.findings)
 		fact("Request number", i.link?.request_number)
 		fact("Merge status", i.link?.merge_status)
-		fact("Stage state", i.stage_state)
-		if (i.can_open && i.id) fact("Content ID", i.id)
+		if (i.stage_state) fact("Stage state", statusLabel(i.stage_state))
 		if (i.uri) lines.push(`Link  ${i.uri}`)
 	}
 	if (!visit.items.length) lines.push("No result items were recorded.")

@@ -1,8 +1,9 @@
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent"
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import { formatRelativeTime } from "../../components/relative-time.js"
-import type { Detail, Run } from "./client.js"
+import { apiKeyNotice, type Detail, type Run } from "./client.js"
 import { group, statusCell } from "./overview.js"
+import { statusLabel } from "./results.js"
 import { actions, offered } from "./views.js"
 
 export function runTable(theme: Theme, rows: Run[], selected: number, inner: number) {
@@ -60,11 +61,12 @@ export function runList(
 		if (d.pending_approval?.checks?.items.length) hints.push(hint("c", "Checks"))
 	}
 	const keys = hints.length ? wrap([hints.join("   ")]) : []
+	if (d?.readOnly && !submitting) keys.unshift(...wrap([fg("muted", apiKeyNotice)]))
 	const waiting = runs.filter((r) => group(r).waiting)
 	const counts =
 		`${runs.length} ${runs.length === 1 ? "run" : "runs"}` +
-		(more ? " shown · more runs available" : "") +
-		(waiting.length ? `   ·   ${waiting.length} ${waiting[0].status}` : "")
+		(more ? " shown · more available · [m] Load older runs" : "") +
+		(waiting.length ? `   ·   ${waiting.length} ${statusLabel(waiting[0].status, waiting.length)}` : "")
 	const content = [fg("muted", counts), ""]
 	// Reserve the run list first. Exceptionally long notices can page within the remaining space.
 	const room = Math.max(1, height - 9 - keys.length)

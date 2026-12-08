@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net"
 import { expect, Key, test } from "@microsoft/tui-test"
 import { viewText, waitForText } from "./support/assertions.js"
 import { PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import { EXPIRING_ACCESS_TOKEN, seedExpiringOAuthCredential } from "./support/oauth-refresh.js"
 import { chatRequests } from "./support/wire-requests.js"
 
 test.use(TUI_TEST_CONFIG)
@@ -19,8 +20,9 @@ async function startFakeFactoriesApi() {
 		id: "test-run",
 		factoryAlias: "testOrg",
 		pipeline: "ship",
-		currentStage: "Team_PR-watch",
+		currentStage: "sign-off",
 		status: "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL",
+		updateTime: "2030-01-01T00:00:00Z",
 		revision: "rev-1",
 		issue: { key: "TASK-7", summary: "Tighten the release checklist" },
 	}
@@ -30,10 +32,18 @@ async function startFakeFactoriesApi() {
 		pipeline: "index",
 		currentStage: "scan",
 		status: "FACTORY_RUN_STATUS_RUNNING",
+		updateTime: "2030-01-02T00:00:00Z",
 		revision: "rev-2",
 		issue: { key: "TASK-3", summary: "Build the navigation index" },
 	}
 
+	const finished = Array.from({ length: 100 }, (_, i) => ({
+		id: `finished-${i}`,
+		status: "FACTORY_RUN_STATUS_SUCCEEDED",
+		updateTime: new Date(Date.UTC(2030, 4, 1 - i)).toISOString(),
+		issue: { key: `TASK-${100 + i}` },
+	}))
+	const recent = [...finished, otherRun, waitingRun]
 	const calls: RecordedFactoryRequest[] = []
 	const server = createServer((req, res) => {
 		const chunks: Buffer[] = []
@@ -49,7 +59,7 @@ async function startFakeFactoriesApi() {
 				res.end(JSON.stringify(payload))
 			}
 
-			if (req.headers.authorization !== "Bearer fake") {
+			if (req.headers.authorization !== `Bearer ${EXPIRING_ACCESS_TOKEN}`) {
 				return reply(401, { message: "unauthenticated" })
 			}
 
@@ -59,7 +69,10 @@ async function startFakeFactoriesApi() {
 
 			const prefix = `/application-automation/v1alpha/organizations/${orgId}`
 			if (req.method === "GET" && url.pathname === `${prefix}/factory-runs`) {
-				return reply(200, { items: [waitingRun, otherRun] })
+				const runs = url.searchParams.get("sort.field") === "status" ? [waitingRun, otherRun, ...finished] : recent
+				const start = Number(url.searchParams.get("page.cursor") ?? 0)
+				const end = start + Number(url.searchParams.get("page.limit"))
+				return reply(200, { items: runs.slice(start, end), nextPageCursor: end < runs.length ? String(end) : "" })
 			}
 			if (req.method === "GET" && url.pathname === `${prefix}/factory-runs/${waitingRun.id}`) {
 				return reply(200, {
@@ -128,8 +141,6 @@ async function startFakeFactoriesApi() {
 					tries: 1,
 					items: [
 						{
-							id: "1",
-							canOpen: true,
 							name: "Checks",
 							kind: "FACTORY_ARTIFACT_KIND_CHECKS",
 							checks: { passed: 0 },
@@ -150,7 +161,10 @@ async function startFakeFactoriesApi() {
 		})
 	})
 
-	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+	await new Promise<void>((resolve, reject) => {
+		server.once("error", reject)
+		server.listen(0, "127.0.0.1", resolve)
+	})
 	const { port } = server.address() as AddressInfo
 	return {
 		baseUrl: `http://127.0.0.1:${port}`,
@@ -168,26 +182,32 @@ test("switch factory workflows in place, review an approval and confirm a declin
 			terminal,
 			{
 				artifactName: "factories-panel",
+				providerId: "kimchi-dev/openai",
 				responses: [],
-				env: {
-					KIMCHI_ENABLE_RESOURCES: "extensions.factories",
-					KIMCHI_FACTORY_API_URL: api.baseUrl,
+				env: { KIMCHI_ENABLE_RESOURCES: "extensions.factories" },
+				seedHome: (homeDir) => {
+					seedExpiringOAuthCredential(homeDir, `${api.baseUrl}/token`)
+					return { env: { KIMCHI_REMOTE_ENDPOINT: api.baseUrl, KIMCHI_API_KEY: "" } }
 				},
 			},
 			async (fixture, trace) => {
 				terminal.submit("/factories")
-				await waitForText(terminal, "→  Full flow", { full: false })
+				await waitForText(terminal, "[a] Approve", { full: false })
+				expect(viewText(terminal)).toContain("1 needs approval")
+				expect(viewText(terminal)).toContain("[m] Load older runs")
+				terminal.keyPress("m")
+				await waitForText(terminal, "102 runs", { full: false })
 				terminal.keyRight()
-				await waitForText(terminal, "Current · Waiting for approval", { full: false })
+				await waitForText(terminal, "Current · needs approval", { full: false })
 				expect(viewText(terminal)).toContain("1 of 3 completed")
 				expect(viewText(terminal)).toContain("◇ handoff")
 				terminal.keyPress("j")
-				await waitForText(terminal, "Current · Running", { full: false })
+				await waitForText(terminal, "Current · running", { full: false })
 				expect(viewText(terminal)).toContain("index  /  TASK-3")
 				expect(viewText(terminal)).toContain("upload")
-				expect(viewText(terminal)).not.toContain("Team_PR-watch")
+				expect(viewText(terminal)).not.toContain("sign-off")
 				terminal.keyPress("k")
-				await waitForText(terminal, "Current · Waiting for approval", { full: false })
+				await waitForText(terminal, "Current · needs approval", { full: false })
 				terminal.keyLeft()
 				await waitForText(terminal, "[h] History", { full: false })
 				trace.step("full flow stays open across two run switches and returns to the selected run")
@@ -202,7 +222,6 @@ test("switch factory workflows in place, review an approval and confirm a declin
 				terminal.keyPress("v")
 				await waitForText(terminal, "Summary  checks reported on head commit", { full: false })
 				await waitForText(terminal, "Passed  0", { full: false })
-				await waitForText(terminal, "Content ID  1", { full: false })
 				terminal.keyEscape()
 				await waitForText(terminal, "[a] Approve", { full: false })
 				terminal.keyPress("a")
@@ -235,7 +254,6 @@ test("switch factory workflows in place, review an approval and confirm a declin
 					decision: "FACTORY_APPROVAL_DECISION_DECLINE",
 					note: "fix tests",
 				})
-				expect(api.calls.filter((c) => c.path === "/ai-optimizer/v1beta/api-keys:verify")).toHaveLength(1)
 				expect(chatRequests(fixture)).toHaveLength(0)
 			},
 		)

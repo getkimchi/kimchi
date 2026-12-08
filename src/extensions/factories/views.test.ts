@@ -24,7 +24,9 @@ it("shows the reviewed stage once and keeps wrapped check links indented", () =>
 	const result = confirmation(testTheme, detail, "approve", "", undefined, 70, 40, (lines) => ({ lines, atEnd: true }))
 	expect(result.visible).toBe(true)
 	const screen = result.lines.map(stripVTControlCharacters)
-	expect(screen.filter((l) => l.includes(detail.stage))).toHaveLength(1)
+	expect(screen.filter((l) => l.includes(detail.stage))).toEqual([
+		`Stage  ${detail.stage}     Status  ● needs approval`,
+	])
 	expect(screen).toContain("Commit  abcdf012   ·   1 passed")
 })
 
@@ -34,7 +36,6 @@ it("attributes history stop explanations neutrally for system failures and to Au
 		...run,
 		history: [
 			{
-				kind: "run-finished",
 				sentence: "Run finished. Stage failed.",
 				stop: {
 					stage: "verify",
@@ -44,7 +45,6 @@ it("attributes history stop explanations neutrally for system failures and to Au
 				},
 			},
 			{
-				kind: "run-finished",
 				sentence: "Run finished. Declined by a person.",
 				stop: {
 					stage: "review",

@@ -15,12 +15,14 @@ import {
 	type VisitResult,
 } from "./results.js"
 
-export const signInMessage = "Sign in with `kimchi login` to inspect factory runs."
-export const notEnabledMessage = "Factory runs are not enabled for this organization."
+const signInMessage = "Sign in with `kimchi login` to inspect factory runs."
+const unconfirmedWrite = "The factory server did not confirm the request. Refresh the run to verify the current state."
 
 const REQUEST_TIMEOUT_MS = 15_000
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024
-const LIST_PAGE_LIMIT = 25
+// A hundred summaries fill several screens in one small response. The API allows up to 1,000.
+const LIST_PAGE_LIMIT = 100
+export const apiKeyNotice = "API keys are read-only. Sign in with SSO to act on runs."
 
 export type Action = "approve" | "decline" | "restart"
 
@@ -28,7 +30,6 @@ export interface Run {
 	id: string
 	task: string
 	title?: string
-	factory?: string
 	flow: string
 	stage: string
 	status: string
@@ -37,7 +38,7 @@ export interface Run {
 	successor_run_id?: string
 }
 
-export interface Stop {
+interface Stop {
 	stage: string
 	attempt?: number
 	result_enum?: string
@@ -45,26 +46,22 @@ export interface Stop {
 	explanation?: string
 }
 
-export interface HistoryEntry {
-	kind: string
+interface HistoryEntry {
 	sentence: string
 	stage?: string
-	attempt?: number
 	occur_time?: string
 	head_sha?: string
-	pull_request?: { uri?: string }
 	answer?: RecordedAnswer
 	stop?: Stop
 }
 
 export interface Detail extends Run {
+	readOnly?: boolean
 	need: string
-	visit_count?: number
-	history_count?: number
 	request_uri?: string
 	head_sha?: string
 	work_stages?: string[]
-	stage_progress?: Array<{ stage: string; state: string; state_enum?: string }>
+	stage_progress?: Array<{ stage: string; state: string }>
 	allowed_actions: Array<{ action: Action; next_stage?: string }>
 	pending_approval?: {
 		id: string
@@ -76,15 +73,7 @@ export interface Detail extends Run {
 	stop?: Stop
 	history?: HistoryEntry[]
 	attempts?: Attempt[]
-	has_files?: boolean
 	restart_of_run_id?: string
-}
-
-export interface FactoryClientOptions {
-	fetch?: typeof globalThis.fetch
-	baseUrl?: string
-	organizationId?: string
-	getToken?: () => Promise<string | undefined>
 }
 
 interface RawAnswer {
@@ -141,12 +130,11 @@ interface RawRun {
 	status?: unknown
 	currentStage?: unknown
 	revision?: unknown
-	issue?: { key?: unknown; summary?: unknown; uri?: unknown }
+	issue?: { key?: unknown; summary?: unknown }
 	pullRequest?: { uri?: unknown }
 	updateTime?: unknown
 	successorRunId?: unknown
 	restartOfRunId?: unknown
-	hasFiles?: unknown
 	stageProgress?: Array<{ stage?: unknown; state?: unknown }>
 	stageAttempts?: RawAttempt[]
 	history?: RawHistory[]
@@ -162,12 +150,10 @@ interface RawRun {
 }
 
 interface RawArtifact {
-	id?: unknown
 	name?: unknown
 	kind?: unknown
 	uri?: unknown
 	producedTime?: unknown
-	canOpen?: unknown
 	document?: { steps?: unknown }
 	commit?: { startSha?: unknown; headSha?: unknown; changedFiles?: unknown; pathsTruncated?: unknown }
 	checks?: {
@@ -305,71 +291,45 @@ function mapStop(raw: RawStop | undefined): Stop | undefined {
 	}
 }
 
-function historySentence(
-	kind: string,
-	fields: {
-		provider?: string
-		summary?: string
-		toStage?: string
-		branch?: string
-		repository?: string
-		pullRequest?: { uri?: string; number?: number; repository?: string }
-		answer?: RecordedAnswer
-		trackerStatus?: string
-		stop?: Stop
-	},
-): string {
-	let parts: string[]
-	switch (kind) {
-		case "admitted":
-			parts = fields.provider ? ["Run admitted", "via", fields.provider] : ["Run admitted"]
-			break
-		case "stage-started":
-		case "stage-finished":
-		case "stage-failed":
-		case "checks-reported":
-		case "command-ran": {
-			const label = kind.replaceAll("-", " ")
-			parts = fields.summary ? [`${label}.`, fields.summary] : [label]
-			break
-		}
-		case "repair":
-			parts = fields.toStage ? ["Repair routed to", fields.toStage] : ["Repair recorded"]
-			break
-		case "branch-pushed":
-			parts = ["Pushed branch", fields.branch ?? "", ...(fields.repository ? ["in", fields.repository] : [])]
-			break
-		case "merge-request-opened":
-		case "merge-request-updated":
-		case "merged": {
-			let ref = fields.pullRequest?.repository ?? ""
-			if (fields.pullRequest?.number && fields.pullRequest.number > 0) ref += `#${fields.pullRequest.number}`
-			if (!ref) ref = fields.pullRequest?.uri ?? ""
-			parts = [kind.replaceAll("-", " "), ref]
-			break
-		}
-		case "approval-requested":
-			parts = ["Approval requested"]
-			break
-		case "approval-answered":
-			parts = fields.answer ? ["Decision recorded as", fields.answer.decision] : ["Approval answered"]
-			break
-		case "tracker-comment-added":
-			parts = ["Tracker comment added"]
-			break
-		case "tracker-issue-moved":
-			parts = fields.trackerStatus ? ["Tracker issue moved", "to", fields.trackerStatus] : ["Tracker issue moved"]
-			break
-		case "run-finished":
-			parts = fields.stop ? ["Run finished.", fields.stop.reason] : ["Run finished"]
-			break
-		default:
-			parts = ["History entry", kind.replaceAll("-", " ")]
-	}
-	const sentence = parts.filter(Boolean).join(" ")
-	if (!sentence) return "History entry."
-	return `${sentence[0].toUpperCase()}${sentence.slice(1).replace(/\.+$/, "")}.`
+type HistoryPhrase = (context: { event: RawHistory; label: string; answer?: RecordedAnswer; stop?: Stop }) => string
+
+function suffix(prefix: string, value: unknown): string {
+	const text = cleanLine(value)
+	return text ? prefix + text : ""
 }
+
+const describeSummary: HistoryPhrase = ({ event, label }) => label + suffix(". ", event.summary)
+const describeRequest: HistoryPhrase = ({ event, label }) => {
+	const pr = event.pullRequest
+	const number = optionalInt(pr?.number)
+	const ref = cleanLine(pr?.repository) + (number && number > 0 ? `#${number}` : "")
+	return label + suffix(" ", ref || webLink(pr?.uri))
+}
+
+const historyPhrases = new Map<string, HistoryPhrase>([
+	["admitted", ({ event }) => `Run admitted${suffix(" via ", event.provider)}`],
+	["stage-started", describeSummary],
+	["stage-finished", describeSummary],
+	["stage-failed", describeSummary],
+	["checks-reported", describeSummary],
+	["command-ran", describeSummary],
+	[
+		"repair",
+		({ event }) => {
+			const stage = optionalLine(event.toStage)
+			return stage ? `Repair routed to ${stage}` : "Repair recorded"
+		},
+	],
+	["branch-pushed", ({ event }) => `Pushed branch${suffix(" ", event.branch)}${suffix(" in ", event.repository)}`],
+	["merge-request-opened", describeRequest],
+	["merge-request-updated", describeRequest],
+	["merged", describeRequest],
+	["approval-requested", () => "Approval requested"],
+	["approval-answered", ({ answer }) => (answer ? `Decision recorded as ${answer.decision}` : "Approval answered")],
+	["tracker-comment-added", () => "Tracker comment added"],
+	["tracker-issue-moved", ({ event }) => `Tracker issue moved${suffix(" to ", event.trackerStatus)}`],
+	["run-finished", ({ stop }) => (stop ? `Run finished. ${stop.reason}` : "Run finished")],
+])
 
 function mapHistory(raw: RawHistory, runStop: RawStop | undefined): HistoryEntry {
 	const kind = enumText(raw.kind)
@@ -377,9 +337,6 @@ function mapHistory(raw: RawHistory, runStop: RawStop | undefined): HistoryEntry
 	const attempt = optionalInt(raw.attempt)
 	const occur_time = optionalLine(raw.occurTime)
 	const head_sha = optionalLine(raw.headSha)
-	const prUri = webLink(raw.pullRequest?.uri)
-	const prNumber = optionalInt(raw.pullRequest?.number)
-	const prRepo = optionalLine(raw.pullRequest?.repository)
 	const stop = mapStop(raw.stop)
 	const stopQuotesNote =
 		runStop &&
@@ -389,25 +346,14 @@ function mapHistory(raw: RawHistory, runStop: RawStop | undefined): HistoryEntry
 		stage === cleanLine(runStop.stage) &&
 		attempt === optionalInt(runStop.attempt)
 	const answer = mapAnswer(raw.answer, !stopQuotesNote)
-	const sentence = historySentence(kind, {
-		provider: optionalLine(raw.provider),
-		summary: optionalLine(raw.summary),
-		toStage: optionalLine(raw.toStage),
-		branch: optionalLine(raw.branch),
-		repository: optionalLine(raw.repository),
-		pullRequest: raw.pullRequest ? { uri: prUri, number: prNumber, repository: prRepo } : undefined,
-		answer,
-		trackerStatus: optionalLine(raw.trackerStatus),
-		stop,
-	})
+	const label = kind.replaceAll("-", " ")
+	const phrase = historyPhrases.get(kind)?.({ event: raw, label, answer, stop }) ?? `History entry ${label}`
+	const sentence = `${phrase[0].toUpperCase()}${phrase.slice(1).replace(/\.+$/, "")}.`
 	return {
-		kind,
 		sentence,
 		...(stage ? { stage } : {}),
-		...(attempt ? { attempt } : {}),
 		...(occur_time ? { occur_time } : {}),
 		...(head_sha ? { head_sha } : {}),
-		...(prUri ? { pull_request: { uri: prUri } } : {}),
 		...(answer ? { answer } : {}),
 		...(stop ? { stop } : {}),
 	}
@@ -420,14 +366,12 @@ function mapRun(raw: RawRun): Run {
 	const status_enum = typeof raw.status === "string" && raw.status ? raw.status : "FACTORY_RUN_STATUS_UNSPECIFIED"
 	const task = optionalLine(raw.issue?.key) ?? cleanLine(raw.id)
 	const title = optionalLine(raw.issue?.summary)
-	const factory = optionalLine(raw.factoryAlias)
 	const update_time = optionalLine(raw.updateTime)
 	const successor_run_id = optionalLine(raw.successorRunId)
 	return {
 		id: raw.id,
 		task,
 		...(title ? { title } : {}),
-		...(factory ? { factory } : {}),
 		flow: cleanLine(raw.pipeline),
 		stage: cleanLine(raw.currentStage),
 		status: enumText(status_enum),
@@ -504,11 +448,9 @@ function mapDetail(raw: RawRun, workStages?: string[]): Detail {
 		counts.set(stage, (counts.get(stage) ?? 0) + 1)
 	}
 	const attempts: Attempt[] = []
-	for (let i = 0; i < rawAttempts.length; i++) {
-		const a = rawAttempts[i]
+	for (const a of rawAttempts) {
 		if (!a || typeof a !== "object") continue
 		const stage = cleanLine(a.stage)
-		const state_enum = typeof a.state === "string" && a.state ? a.state : "FACTORY_STAGE_STATE_UNSPECIFIED"
 		const start_time = optionalLine(a.startTime)
 		const end_time = optionalLine(a.endTime)
 		const summary = optionalLine(a.summary)
@@ -517,10 +459,8 @@ function mapDetail(raw: RawRun, workStages?: string[]): Detail {
 		attempts.push({
 			stage,
 			attempt: attemptNum && attemptNum > 0 ? attemptNum : 1,
-			visit_index: i + 1,
 			visit_count: counts.get(stage) ?? 1,
-			state: enumText(state_enum),
-			state_enum,
+			state: enumText(a.state),
 			...(start_time ? { start_time } : {}),
 			...(end_time ? { end_time } : {}),
 			...(summary ? { summary } : {}),
@@ -536,10 +476,7 @@ function mapDetail(raw: RawRun, workStages?: string[]): Detail {
 	const stage_progress = Array.isArray(raw.stageProgress)
 		? raw.stageProgress
 				.filter((s): s is { stage?: unknown; state?: unknown } => Boolean(s && typeof s === "object"))
-				.map((s) => {
-					const state_enum = typeof s.state === "string" && s.state ? s.state : "FACTORY_STAGE_STATE_UNSPECIFIED"
-					return { stage: cleanLine(s.stage), state: enumText(state_enum), state_enum }
-				})
+				.map((s) => ({ stage: cleanLine(s.stage), state: enumText(s.state) }))
 		: undefined
 
 	const request_uri = webLink(raw.pullRequest?.uri)
@@ -550,8 +487,6 @@ function mapDetail(raw: RawRun, workStages?: string[]): Detail {
 	const detail: Detail = {
 		...base,
 		need: "",
-		visit_count: attempts.length,
-		history_count: history.length,
 		...(request_uri ? { request_uri } : {}),
 		...(head_sha ? { head_sha } : {}),
 		...(workStages?.length ? { work_stages: workStages } : {}),
@@ -561,199 +496,121 @@ function mapDetail(raw: RawRun, workStages?: string[]): Detail {
 		...(stop ? { stop } : {}),
 		...(history.length ? { history } : {}),
 		...(attempts.length ? { attempts } : {}),
-		...(raw.hasFiles === true ? { has_files: true } : {}),
 		...(restart_of_run_id ? { restart_of_run_id } : {}),
 	}
 	detail.need = synthesizeNeed(detail)
 	return detail
 }
 
+function definedFields<T extends object>(fields: T): Partial<T> {
+	for (const key in fields) {
+		if (fields[key] === undefined) delete fields[key]
+	}
+	return fields
+}
+
 function mapArtifact(raw: RawArtifact): VisitItem {
-	const can_open = raw.canOpen === true
-	const id = can_open ? optionalLine(raw.id) : undefined
-	const produced_time = optionalLine(raw.producedTime)
-	const uri = webLink(raw.uri)
+	const { document, commit, checks, review, decision, link } = raw
 	const item: VisitItem = {
-		...(id ? { id, can_open: true } : {}),
 		name: cleanLine(raw.name),
 		kind: enumText(raw.kind),
-		...(produced_time ? { produced_time } : {}),
-		...(uri ? { uri } : {}),
+		...definedFields({ produced_time: optionalLine(raw.producedTime), uri: webLink(raw.uri) }),
 	}
-	if (raw.document && typeof raw.document === "object") {
-		const steps = optionalInt(raw.document.steps)
-		item.document = steps !== undefined ? { steps } : {}
+	if (document && typeof document === "object") item.document = definedFields({ steps: optionalInt(document.steps) })
+	if (commit && typeof commit === "object") {
+		item.commit = definedFields({
+			start_sha: optionalLine(commit.startSha),
+			head_sha: optionalLine(commit.headSha),
+			changed_files: optionalInt(commit.changedFiles),
+			paths_truncated: optionalBool(commit.pathsTruncated),
+		})
 	}
-	if (raw.commit && typeof raw.commit === "object") {
-		const start_sha = optionalLine(raw.commit.startSha)
-		const head_sha = optionalLine(raw.commit.headSha)
-		const changed_files = optionalInt(raw.commit.changedFiles)
-		const paths_truncated = optionalBool(raw.commit.pathsTruncated)
-		item.commit = {
-			...(start_sha ? { start_sha } : {}),
-			...(head_sha ? { head_sha } : {}),
-			...(changed_files !== undefined ? { changed_files } : {}),
-			...(paths_truncated !== undefined ? { paths_truncated } : {}),
-		}
+	if (checks && typeof checks === "object") {
+		item.checks = definedFields({
+			head_sha: optionalLine(checks.headSha),
+			exit_code: optionalInt(checks.exitCode),
+			complete: optionalBool(checks.complete),
+			total: optionalInt(checks.total),
+			passed: optionalInt(checks.passed),
+			failed: optionalInt(checks.failed),
+		})
 	}
-	if (raw.checks && typeof raw.checks === "object") {
-		const head_sha = optionalLine(raw.checks.headSha)
-		const exit_code = optionalInt(raw.checks.exitCode)
-		const complete = optionalBool(raw.checks.complete)
-		const total = optionalInt(raw.checks.total)
-		const passed = optionalInt(raw.checks.passed)
-		const failed = optionalInt(raw.checks.failed)
-		item.checks = {
-			...(head_sha ? { head_sha } : {}),
-			...(exit_code !== undefined ? { exit_code } : {}),
-			...(complete !== undefined ? { complete } : {}),
-			...(total !== undefined ? { total } : {}),
-			...(passed !== undefined ? { passed } : {}),
-			...(failed !== undefined ? { failed } : {}),
-		}
+	if (review && typeof review === "object") {
+		item.review = definedFields({ verdict: optionalLine(review.verdict), findings: optionalInt(review.findings) })
 	}
-	if (raw.review && typeof raw.review === "object") {
-		const verdict = optionalLine(raw.review.verdict)
-		const findings = optionalInt(raw.review.findings)
-		item.review = {
-			...(verdict ? { verdict } : {}),
-			...(findings !== undefined ? { findings } : {}),
-		}
+	const answer = mapAnswer(decision, false)
+	if (answer && answer.decision !== "unspecified") {
+		item.decision = { ...answer, ...definedFields({ head_sha: optionalLine(decision?.headSha) }) }
 	}
-	if (raw.decision && typeof raw.decision === "object") {
-		const decision = enumText(raw.decision.decision)
-		if (decision !== "unspecified") {
-			const answered_by = optionalLine(raw.decision.answeredBy)
-			const answer_time = optionalLine(raw.decision.answerTime)
-			const head_sha = optionalLine(raw.decision.headSha)
-			item.decision = {
-				decision,
-				...(answered_by ? { answered_by } : {}),
-				...(answer_time ? { answer_time } : {}),
-				...(head_sha ? { head_sha } : {}),
-			}
-		}
+	if (link && typeof link === "object") {
+		item.link = definedFields({
+			head_sha: optionalLine(link.headSha),
+			request_number: optionalInt(link.requestNumber),
+			merge_status: optionalLine(link.mergeStatus),
+		})
 	}
-	if (raw.link && typeof raw.link === "object") {
-		const head_sha = optionalLine(raw.link.headSha)
-		const request_number = optionalInt(raw.link.requestNumber)
-		const merge_status = optionalLine(raw.link.mergeStatus)
-		item.link = {
-			...(head_sha ? { head_sha } : {}),
-			...(request_number !== undefined ? { request_number } : {}),
-			...(merge_status ? { merge_status } : {}),
-		}
-	}
-	if (typeof raw.stageState === "string" && raw.stageState) {
-		item.stage_state = enumText(raw.stageState)
-	}
+	if (typeof raw.stageState === "string" && raw.stageState) item.stage_state = enumText(raw.stageState)
 	return item
 }
 
-function parseErrorMessage(body: string): string | undefined {
-	if (!body) return undefined
-	try {
-		const parsed = JSON.parse(body) as { message?: unknown; error?: unknown }
-		if (typeof parsed?.message === "string" && parsed.message.trim()) return safePanelText(parsed.message)
-		if (typeof parsed?.error === "string" && parsed.error.trim()) return safePanelText(parsed.error)
-	} catch {
-		// Plain-text error body; ignore raw HTML/dump and fall back to status copy.
-	}
-	return undefined
-}
-
-function mapHttpError(status: number, body: string, opts: { isWrite: boolean; authSource: string }): Error {
-	const serverMessage = parseErrorMessage(body)
-	const lower = serverMessage?.toLowerCase() ?? ""
-	if (status === 401) return new Error(signInMessage)
-	if (
-		lower.includes("factory synchronization is disabled") ||
-		lower.includes("factory organization is not configured") ||
-		lower.includes("organization is not allowed")
+class FactoryHttpError extends Error {
+	constructor(
+		readonly status: number,
+		message: string,
 	) {
-		return new Error(notEnabledMessage)
+		super(message)
 	}
-	if (status === 403) {
-		if (opts.isWrite && opts.authSource === "api-key") {
-			return new Error("Sign in with SSO (`kimchi login`) to approve, decline, or restart runs.")
-		}
-		return new Error(serverMessage || notEnabledMessage)
-	}
-	if (status === 404) return new Error(serverMessage || "This run could not be found.")
-	if (status >= 400 && status < 500) {
-		return new Error(serverMessage || "The factory server rejected the request.")
-	}
-	if (opts.isWrite) {
-		return new Error("The factory server did not confirm the request. Refresh the run to verify the current state.")
-	}
-	return new Error("The factory server could not complete the request.")
 }
 
-export function factoryClient(ctx: ExtensionContext, options?: FactoryClientOptions) {
-	const fetchImpl = options?.fetch ?? globalThis.fetch
+function httpErrorMessage(status: number, isWrite: boolean): string {
+	if (status === 401) return signInMessage
+	if (status === 403) return "You do not have permission to access these factory runs."
+	if (status === 408 || status === 504)
+		return isWrite ? unconfirmedWrite : "The factory request timed out. Refresh and try again."
+	if (status === 404) return "The requested run or stage could not be found."
+	if (status === 409) return "The run changed. Refresh it before trying again."
+	if (status >= 400 && status < 500) return "The factory server rejected the request. Refresh the run and try again."
+	return isWrite ? unconfirmedWrite : "The factory server could not complete the request."
+}
+
+function listPriority(run: Run) {
+	if (run.status_enum === "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL") return 0
+	if (run.status_enum === "FACTORY_RUN_STATUS_RUNNING" || run.status_enum === "FACTORY_RUN_STATUS_QUEUED") return 1
+	return 2
+}
+
+export function factoryClient(ctx: ExtensionContext) {
 	const orgCache = new Map<string, Promise<string>>()
 	const pipelineCache = new Map<string, string[]>()
+	const runsWithoutPipeline = new Set<string>()
 
-	function requestSignal(): AbortSignal {
-		const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
-		return ctx.signal ? AbortSignal.any([timeout, ctx.signal]) : timeout
-	}
+	async function resolveAuth(signal: AbortSignal, isWrite: boolean) {
+		const config = loadConfig({ cwd: ctx.cwd })
+		const { platformApiUrl } = resolveEndpoints({ cwd: ctx.cwd, config })
+		const baseUrl = platformApiUrl.trim().replace(/\/+$/, "")
+		if (!isAllowedApiUrl(baseUrl)) throw new Error("Factory API endpoint is not configured.")
 
-	async function resolveAuth(signal: AbortSignal): Promise<{
-		baseUrl: string
-		orgId: string
-		headers: Record<string, string>
-		authSource: "api-key" | "oauth" | "injected"
-	}> {
-		const rawBase =
-			options?.baseUrl ?? process.env.KIMCHI_FACTORY_API_URL ?? resolveEndpoints({ cwd: ctx.cwd }).platformApiUrl
-		const baseUrl = rawBase.trim().replace(/\/+$/, "")
-		if (!baseUrl || !isAllowedApiUrl(baseUrl)) {
-			throw new Error("Factory API endpoint is not configured.")
-		}
-
-		let token: string | undefined
-		let headerOrgId: string | undefined
-		let authSource: "api-key" | "oauth" | "injected" = "injected"
-
-		if (options?.getToken) {
-			token = await options.getToken()
-		} else {
-			const stored = resolveGatewayCredentials(loadConfig({ cwd: ctx.cwd }))
-			if (stored.source === "api-key") {
-				token = stored.token
-				authSource = "api-key"
-			} else {
-				// Prefer pi's modelRegistry for OAuth so expired tokens refresh automatically.
-				const fresh = await ctx.modelRegistry.getApiKeyForProvider(KIMCHI_PROVIDER_ID).catch(() => undefined)
-				token = fresh || stored.token
-				authSource = stored.source === "oauth" ? "oauth" : "injected"
-				if (stored.source === "oauth") headerOrgId = stored.organizationId
-			}
-		}
-
+		const stored = resolveGatewayCredentials(config)
+		const apiKey = stored.source === "api-key"
+		if (apiKey && isWrite) throw new Error(apiKeyNotice)
+		const fresh = apiKey
+			? undefined
+			: await ctx.modelRegistry.getApiKeyForProvider(KIMCHI_PROVIDER_ID).catch(() => undefined)
+		const token = fresh || stored.token
 		if (!token) throw new Error(signInMessage)
 
-		const explicitOrg = (options?.organizationId ?? process.env.KIMCHI_FACTORY_ORG_ID)?.trim()
-		let orgId = explicitOrg || headerOrgId
+		let orgId = stored.organizationId
 		if (!orgId) {
 			const cacheKey = `${baseUrl}\0${token}`
 			let pending = orgCache.get(cacheKey)
 			if (!pending) {
-				pending = verifyApiKey(token, {
-					endpoint: baseUrl,
-					organizationId: headerOrgId,
-					fetch: fetchImpl,
-					signal,
-					retry: { maxRetries: 0 },
-				}).then(
+				pending = verifyApiKey(token, { endpoint: baseUrl, signal, retry: { maxRetries: 0 } }).then(
 					(verified) => verified.organizationId,
-					(error) => {
+					() => {
 						orgCache.delete(cacheKey)
-						const msg = error instanceof Error ? error.message : ""
-						if (msg.includes("HTTP 401")) throw new Error(signInMessage)
-						if (msg.includes("HTTP 403")) throw new Error(notEnabledMessage)
-						throw new Error("Could not resolve your organization. Check your connection and sign in again.")
+						throw new Error(
+							"Could not verify your organization. Check your connection and sign in with `kimchi login`.",
+						)
 					},
 				)
 				orgCache.set(cacheKey, pending)
@@ -761,66 +618,55 @@ export function factoryClient(ctx: ExtensionContext, options?: FactoryClientOpti
 			orgId = await pending
 		}
 
-		return {
-			baseUrl,
-			orgId,
-			authSource,
-			headers: {
-				...gatewayAuthHeaders({ token, organizationId: headerOrgId }),
-				Accept: "application/json",
-			},
+		return { baseUrl, orgId, apiKey, headers: gatewayAuthHeaders({ token, organizationId: stored.organizationId }) }
+	}
+
+	async function requestJson<T>(path: string, body?: Record<string, unknown>): Promise<{ data: T; readOnly: boolean }> {
+		const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+		const signal = ctx.signal ? AbortSignal.any([timeout, ctx.signal]) : timeout
+		const auth = await resolveAuth(signal, Boolean(body)).catch((error: unknown) => {
+			if (body && signal.aborted) throw new Error(unconfirmedWrite)
+			throw error
+		})
+		const url = `${auth.baseUrl}/application-automation/v1alpha/organizations/${encodeURIComponent(auth.orgId)}${path}`
+		let response: Response
+		try {
+			signal.throwIfAborted()
+			response = await fetch(url, {
+				method: body ? "POST" : "GET",
+				headers: {
+					...auth.headers,
+					Accept: "application/json",
+					...(body ? { "Content-Type": "application/json" } : {}),
+				},
+				body: body && JSON.stringify(body),
+				redirect: "error",
+				signal,
+			})
+		} catch {
+			throw new Error(
+				body ? unconfirmedWrite : "Could not reach the factory server. Check your connection and try again.",
+			)
+		}
+		if (!response.ok) {
+			void response.body?.cancel().catch(() => {})
+			throw new FactoryHttpError(response.status, httpErrorMessage(response.status, Boolean(body)))
+		}
+		try {
+			const bounded = await boundedResponse(
+				response,
+				MAX_RESPONSE_BYTES,
+				signal,
+				"The factory response was too large to display.",
+			)
+			return { data: await bounded.json(), readOnly: auth.apiKey }
+		} catch {
+			throw new Error(body ? unconfirmedWrite : "Could not read the factory response. Refresh and try again.")
 		}
 	}
 
-	async function requestJson<T>(
-		path: string,
-		opts: { method?: "GET" | "POST"; body?: Record<string, unknown>; isWrite?: boolean } = {},
-	): Promise<T> {
-		const signal = requestSignal()
-		const { baseUrl, orgId, headers, authSource } = await resolveAuth(signal)
-		const url = `${baseUrl}/application-automation/v1alpha/organizations/${encodeURIComponent(orgId)}${path}`
-		const isWrite = opts.isWrite ?? false
-		const init: RequestInit = {
-			method: opts.method ?? "GET",
-			headers: opts.body ? { ...headers, "Content-Type": "application/json" } : headers,
-			body: opts.body ? JSON.stringify(opts.body) : undefined,
-			redirect: "error",
-			signal,
-		}
-
-		let rawResponse: Response
-		try {
-			rawResponse = await fetchImpl(url, init)
-		} catch {
-			throw new Error(
-				isWrite
-					? "The factory server could not be reached. Refresh the run to verify the current state."
-					: "Could not reach the factory server. Check your connection and try again.",
-			)
-		}
-
-		const response = await boundedResponse(
-			rawResponse,
-			MAX_RESPONSE_BYTES,
-			signal,
-			"The factory response was too large to display.",
-		)
-
-		const text = await response.text()
-		if (!response.ok) throw mapHttpError(response.status, text, { isWrite, authSource })
-
-		try {
-			return JSON.parse(text) as T
-		} catch {
-			throw new Error(
-				isWrite
-					? "The factory server did not confirm the request. Refresh the run to verify the current state."
-					: "The factory server returned an unreadable result.",
-			)
-		}
-	}
-
-	async function fetchWorkStages(run: RawRun): Promise<string[] | undefined> {
+	async function fetchWorkStages(id: string, run: RawRun): Promise<string[] | undefined> {
+		if (run?.id !== id) return undefined
 		const factory = typeof run.factoryAlias === "string" ? run.factoryAlias : ""
 		const pipeline = typeof run.pipeline === "string" ? run.pipeline : ""
 		const revision = typeof run.revision === "string" ? run.revision : ""
@@ -829,10 +675,11 @@ export function factoryClient(ctx: ExtensionContext, options?: FactoryClientOpti
 		const cacheKey = `${factory}\0${pipeline}\0${revision}`
 		const cached = pipelineCache.get(cacheKey)
 		if (cached) return cached
+		if (runsWithoutPipeline.has(id)) return undefined
 
 		try {
 			const params = new URLSearchParams({ revision })
-			const flow = await requestJson<RawPipeline>(
+			const { data: flow } = await requestJson<RawPipeline>(
 				`/factories/${encodeURIComponent(factory)}/pipelines/${encodeURIComponent(pipeline)}?${params.toString()}`,
 			)
 			if (flow.revision !== revision || flow.pipeline !== pipeline || !Array.isArray(flow.stages)) return undefined
@@ -844,34 +691,51 @@ export function factoryClient(ctx: ExtensionContext, options?: FactoryClientOpti
 				.filter(Boolean)
 			if (names.length) pipelineCache.set(cacheKey, names)
 			return names.length ? names : undefined
-		} catch {
+		} catch (error) {
+			if (error instanceof FactoryHttpError && (error.status === 400 || error.status === 404))
+				runsWithoutPipeline.add(id)
 			return undefined
 		}
 	}
 
+	async function listPage(sort: "status" | "update_time", cursor?: string) {
+		const params = new URLSearchParams({
+			"page.limit": String(LIST_PAGE_LIMIT),
+			"sort.field": sort,
+			"sort.order": sort === "status" ? "ASC" : "DESC",
+		})
+		if (cursor) params.set("page.cursor", cursor)
+		const { data } = await requestJson<{ items?: RawRun[]; nextPageCursor?: unknown }>(`/factory-runs?${params}`)
+		if (!data || typeof data !== "object") throw new Error("The factory server returned an unreadable result.")
+		const nextCursor = typeof data.nextPageCursor === "string" ? data.nextPageCursor : ""
+		if (nextCursor && nextCursor === cursor)
+			throw new Error("Could not read the next page of factory runs. Refresh and try again.")
+		const items = Array.isArray(data.items) ? data.items : []
+		const rows =
+			sort === "status" ? items.filter((run) => run?.status === "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL") : items
+		return { runs: rows.map(mapRun), nextCursor }
+	}
+
 	return {
-		list: async (): Promise<{ runs: Run[]; next_cursor?: string }> => {
-			const params = new URLSearchParams({
-				"page.limit": String(LIST_PAGE_LIMIT),
-				"sort.field": "status",
-			})
-			const data = await requestJson<{ items?: RawRun[]; nextPageCursor?: unknown }>(
-				`/factory-runs?${params.toString()}`,
+		list: async (previous?: { runs: Run[]; nextCursor: string }) => {
+			const [retained, recent] = await Promise.all([
+				previous ?? listPage("status"),
+				listPage("update_time", previous?.nextCursor),
+			])
+			const runs = new Map([...retained.runs, ...recent.runs].map((run) => [run.id, run]))
+			// Removing the UTC suffix keeps variable-length fractional seconds in chronological order.
+			const updated = (run: Run) => run.update_time?.replace("Z", "") ?? ""
+			const sorted = [...runs.values()].sort(
+				(a, b) => listPriority(a) - listPriority(b) || updated(b).localeCompare(updated(a)) || b.id.localeCompare(a.id),
 			)
-			if (!data || typeof data !== "object") throw new Error("The factory server returned an unreadable result.")
-			const items = Array.isArray(data.items) ? data.items : []
-			const next_cursor = optionalLine(data.nextPageCursor)
-			return {
-				runs: items.map(mapRun),
-				...(next_cursor ? { next_cursor } : {}),
-			}
+			return { runs: sorted, nextCursor: recent.nextCursor }
 		},
 
-		get: async (id: string, _visitOffset?: number): Promise<Detail> => {
+		get: async (id: string): Promise<Detail> => {
 			if (!isSafePathSegment(id)) throw new Error("Refresh the run and try again.")
-			const raw = await requestJson<RawRun>(`/factory-runs/${encodeURIComponent(id)}`)
-			const workStages = await fetchWorkStages(raw)
-			return mapDetail(raw, workStages)
+			const { data: raw, readOnly } = await requestJson<RawRun>(`/factory-runs/${encodeURIComponent(id)}`)
+			const workStages = await fetchWorkStages(id, raw)
+			return { ...mapDetail(raw, workStages), readOnly }
 		},
 
 		step: async (id: string, visit: Attempt): Promise<VisitResult> => {
@@ -879,7 +743,7 @@ export function factoryClient(ctx: ExtensionContext, options?: FactoryClientOpti
 				throw new Error("Choose a stage and visit from the selected run.")
 			}
 			const params = new URLSearchParams({ view: "FACTORY_STAGE_RESULT_VIEW_SUMMARY" })
-			const raw = await requestJson<RawStageResult>(
+			const { data: raw } = await requestJson<RawStageResult>(
 				`/factory-runs/${encodeURIComponent(id)}/stages/${encodeURIComponent(visit.stage)}/attempts/${visit.attempt}/result?${params.toString()}`,
 			)
 			if (!raw || typeof raw !== "object") throw new Error("The factory server returned an unreadable result.")
@@ -897,9 +761,9 @@ export function factoryClient(ctx: ExtensionContext, options?: FactoryClientOpti
 			if (!isSafePathSegment(selected.id)) throw new Error("Refresh the run and try again.")
 			if (choice === "restart") {
 				const body: Record<string, unknown> = note ? { note } : {}
-				const receipt = await requestJson<{ successorRunId?: unknown; alreadyRestarted?: unknown }>(
+				const { data: receipt } = await requestJson<{ successorRunId?: unknown; alreadyRestarted?: unknown }>(
 					`/factory-runs/${encodeURIComponent(selected.id)}:restart`,
-					{ method: "POST", body, isWrite: true },
+					body,
 				)
 				const successor = optionalLine(receipt?.successorRunId)
 				if (!successor || successor.toLowerCase() === selected.id.toLowerCase()) {
@@ -917,11 +781,10 @@ export function factoryClient(ctx: ExtensionContext, options?: FactoryClientOpti
 				decision,
 				...(note ? { note } : {}),
 			}
-			const receipt = await requestJson<RawAnswer>(`/factory-runs/${encodeURIComponent(selected.id)}:answerApproval`, {
-				method: "POST",
+			const { data: receipt } = await requestJson<RawAnswer>(
+				`/factory-runs/${encodeURIComponent(selected.id)}:answerApproval`,
 				body,
-				isWrite: true,
-			})
+			)
 			const answer = mapAnswer(receipt)
 			if (!answer || answer.decision !== choice || !answer.answered_by || !answer.answer_time) {
 				throw new Error("Read the run to verify its recorded answer.")

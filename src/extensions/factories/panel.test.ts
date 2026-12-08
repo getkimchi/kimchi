@@ -3,15 +3,14 @@ import { visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, expect, it, vi } from "vitest"
 import { factoryRuns } from "../__mocks__/factory-runs.js"
 import { testTheme } from "../__mocks__/theme.js"
-import type { Action, Detail, FactoryClient, Run } from "./client.js"
+import type { Action, Detail, FactoryClient } from "./client.js"
 import { FactoriesPanel } from "./panel.js"
 
 const waiting: Detail = {
 	id: "test-run-1",
 	task: "TASK-1",
-	factory: "testOrg",
 	flow: "ship",
-	stage: "Team_PR-watch",
+	stage: "sign-off",
 	status: "waiting-for-approval",
 	status_enum: "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL",
 	need: "Review the proposed change.",
@@ -21,12 +20,12 @@ const waiting: Detail = {
 	],
 	pending_approval: {
 		id: "visit-2",
-		stage: "Team_PR-watch",
+		stage: "sign-off",
 		head_sha: "a1b2c3d4",
 		merge_request_uri: "https://example.test/requests/2",
 		checks: { complete: true, items: [{ name: "unit", state: "passed" }] },
 	},
-	work_stages: ["Plan_it", "Team_PR-watch"],
+	work_stages: ["Plan_it", "sign-off"],
 }
 const stopped: Detail = {
 	...waiting,
@@ -48,8 +47,8 @@ const stopped: Detail = {
 }
 
 function fixture(rows: Detail[] = [waiting, stopped]) {
-	const list = vi.fn(async (_cursor?: string): Promise<{ runs: Run[]; next_cursor?: string }> => ({ runs: [...rows] }))
-	const get = vi.fn(async (id: string, _visitOffset?: number) => {
+	const list = vi.fn<FactoryClient["list"]>(async () => ({ runs: [...rows], nextCursor: "" }))
+	const get = vi.fn(async (id: string) => {
 		const row = rows.find((r) => r.id === id)
 		if (!row) throw new Error("Run not found")
 		return row
@@ -67,6 +66,7 @@ afterEach(() => vi.useRealTimers())
 it("keeps check details behind c, including failed names on the overview", async () => {
 	const f = fixture([waiting])
 	await f.view.refresh()
+	expect(f.text()).toContain("1 needs approval")
 	expect(f.text()).toContain("https://example.test/requests/2")
 	expect(f.text()).toContain("Commit  a1b2c3d4   ·   1 passed")
 	expect(f.text()).not.toContain("unit · passed")
@@ -102,11 +102,10 @@ it("draws the configured flow solely from the selected run", async () => {
 		...waiting,
 		work_stages: ["finish", waiting.stage, "ship"],
 		attempts: [
-			{ stage: "finish", state: "done", state_enum: "FACTORY_STAGE_STATE_DONE", attempt: 1 },
+			{ stage: "finish", state: "done", attempt: 1 },
 			{
 				stage: waiting.stage,
 				state: waiting.status,
-				state_enum: "FACTORY_STAGE_STATE_WAITING_FOR_APPROVAL",
 				attempt: 1,
 			},
 		],
@@ -118,7 +117,7 @@ it("draws the configured flow solely from the selected run", async () => {
 	expect(flow).toContain("Switch run")
 	expect(flow).not.toContain("╭")
 	expect(flow).toMatch(/✓ +finish +Completed/)
-	expect(flow).toMatch(/◉ +Team_PR-watch +Current · Waiting for approval/)
+	expect(flow).toMatch(/◉ +sign-off +Current · needs approval/)
 	expect(flow).toContain("○  ship")
 	for (const key of ["a", "r", "d", "y"]) f.view.handleInput(key)
 	expect(f.get).toHaveBeenCalledOnce()
@@ -197,7 +196,7 @@ it("keeps full flow attached to the selection through late replies, failed reads
 	await vi.advanceTimersByTimeAsync(200)
 	late(rows[1])
 	await vi.advanceTimersByTimeAsync(0)
-	expect(f.text()).toMatch(/◉ +handoff +Current · Needs human/)
+	expect(f.text()).toMatch(/◉ +handoff +Current · needs human/)
 	expect(f.text()).toContain("› TASK-2")
 	f.get.mockRejectedValueOnce(new Error("Run is unavailable."))
 	f.view.handleInput("j")
@@ -206,12 +205,12 @@ it("keeps full flow attached to the selection through late replies, failed reads
 	expect(f.text()).not.toContain("Outcomes")
 	f.view.handleInput("\x12")
 	await vi.advanceTimersByTimeAsync(0)
-	expect(f.text()).toMatch(/◉ +verify +Current · Failed/)
+	expect(f.text()).toMatch(/◉ +verify +Current · failed/)
 	f.view.handleInput("\x1b")
 	expect(f.text()).toContain("› TASK-5")
 	expect(f.done).not.toHaveBeenCalled()
 	f.view.handleInput("f")
-	f.list.mockResolvedValueOnce({ runs: [] })
+	f.list.mockResolvedValueOnce({ runs: [], nextCursor: "" })
 	await f.view.refresh()
 	expect(f.text()).toContain("Switch run")
 	expect(f.text()).toContain("No factory runs.")
@@ -237,7 +236,7 @@ it("keeps long stage names readable in the single-column view and counts only co
 	expect(f.text(55)).toContain("1 of 1")
 	expect(f.text(55)).toContain("0 of 3 completed")
 	expect(f.text(55)).toContain("Skipped")
-	expect(f.text(55)).toContain("Failed")
+	expect(f.text(55)).toMatch(/failed-stage +failed/)
 	const folded = f
 		.text(25)
 		.split("\n")
@@ -355,7 +354,7 @@ it("shows the server’s page in order and colours statuses by enum", async () =
 	const f = fixture(rows)
 	await f.view.refresh()
 	expect(f.text()).toMatch(/Issue +Flow +Stage +Status/)
-	expect(f.text()).toMatch(/› TASK-4 +ship +review +● server-word/)
+	expect(f.text()).toMatch(/› TASK-4 +ship +review +● server word/)
 	const table = f
 		.text()
 		.split("\n")
@@ -364,11 +363,11 @@ it("shows the server’s page in order and colours statuses by enum", async () =
 	for (const [i, row] of rows.entries()) expect(table[i]).toContain(row.task)
 	const rendered = f.view.render(95).join("\n")
 	for (const [color, status] of [
-		["dim", unknown.status],
-		["error", waiting.status],
-		["error", handoff.status],
+		["dim", "paused for audit"],
+		["error", "needs approval"],
+		["error", "needs human"],
 		["error", stopped.status],
-		["warning", running.status],
+		["warning", "server word"],
 		["success", succeeded.status],
 	] as const) {
 		expect(rendered).toContain(`${testTheme.fg(color, "●")} ${status}`)
@@ -476,7 +475,7 @@ it("closes during a send without resubmitting or reading the closed panel", asyn
 it("keeps a selection made while refreshing if the new list still contains it", async () => {
 	const f = fixture()
 	await f.view.refresh()
-	let finish!: (page: { runs: Run[] }) => void
+	let finish!: (page: Awaited<ReturnType<FactoryClient["list"]>>) => void
 	f.list.mockReturnValueOnce(
 		new Promise((resolve) => {
 			finish = resolve
@@ -484,7 +483,7 @@ it("keeps a selection made while refreshing if the new list still contains it", 
 	)
 	const loading = f.view.refresh()
 	f.view.handleInput("j")
-	finish({ runs: [waiting, stopped] })
+	finish({ runs: [waiting, stopped], nextCursor: "" })
 	await loading
 	expect(f.text()).toContain(`› ${stopped.task}`)
 })
@@ -511,7 +510,7 @@ it("opens the five newest history entries and preserves every server sentence", 
 
 it("rejects mismatched detail without offering an action", async () => {
 	const f = fixture()
-	f.list.mockResolvedValue({ runs: [waiting] })
+	f.list.mockResolvedValue({ runs: [waiting], nextCursor: "" })
 	f.get.mockResolvedValue(stopped)
 	await f.view.refresh()
 	expect(f.text()).toContain("selected run changed")
@@ -529,7 +528,6 @@ it("reads only the requested visit summary and keeps action keys out of visit br
 	const row = {
 		...stopped,
 		attempts,
-		has_files: true,
 		restart_of_run_id: "parent",
 		history: [
 			{
@@ -552,7 +550,6 @@ it("reads only the requested visit summary and keeps action keys out of visit br
 		.mockResolvedValueOnce({ ...attempts[1], tries: 1, items: [] })
 	await f.view.refresh()
 	const before = f.text()
-	expect(before).not.toContain("Original definition files")
 	expect(before).toContain("Restart of parent")
 	expect(before).not.toContain("Answered by")
 	f.view.handleInput("h")
@@ -584,6 +581,7 @@ it("keeps all fixture runs and the complete overview visible at narrow and wide 
 	for (const width of [80, 120, 160]) {
 		const lines = f.view.render(width).map(stripVTControlCharacters)
 		const body = lines.join("\n")
+		expect(body).toContain("2 need approval")
 		expect(lines.filter((l) => l.includes("TASK-") && l.includes("●"))).toHaveLength(rows.length)
 		expect(body).toContain("Updated")
 		expect(body).toContain("3 passed")
@@ -613,28 +611,96 @@ it("keeps the previous selection and list through a pending and then failed refr
 	expect(screen).toContain("Commit  a1b2c3d4")
 	expect(screen.indexOf("Cannot read the run list.")).toBeGreaterThan(screen.indexOf(stopped.task))
 })
-it("keeps the open and refresh to one list call each when more rows exist", async () => {
+it("shows when older runs are outside the list in both views", async () => {
 	const f = fixture()
-	f.list.mockResolvedValue({ runs: [waiting], next_cursor: "more" })
+	f.list.mockResolvedValue({ runs: [waiting], nextCursor: "older" })
 	await f.view.refresh()
 	await f.view.refresh()
 	expect(f.list).toHaveBeenCalledTimes(2)
-	expect(f.text()).toContain("more")
+	expect(f.text()).toContain("[m] Load older runs")
+	f.view.handleInput("\t")
+	expect(f.text()).toContain("Press m to load older runs")
+	f.list.mockResolvedValueOnce({ runs: [waiting, stopped], nextCursor: "" })
+	f.view.handleInput("m")
+	expect(f.text()).toContain("Reading older runs")
+	f.view.handleInput("m")
+	expect(f.list).toHaveBeenCalledTimes(3)
+	await vi.waitFor(() => expect(f.text()).toContain(stopped.task))
+	expect(f.list).toHaveBeenLastCalledWith({ runs: [waiting], nextCursor: "older" })
+	expect(f.text()).not.toContain("load older runs")
 })
 
-it("reads an older exact visit on navigation when it is outside the compact detail", async () => {
-	const old = { stage: "build", state: "failed", attempt: 1, visit_index: 1 }
-	const latest = { ...old, attempt: 2, visit_index: 2 }
-	const row = { ...stopped, visit_count: 2, attempts: [latest] }
+it("keeps the previous list when a refresh supersedes a pending older page and fails", async () => {
+	const f = fixture([waiting, stopped])
+	f.list.mockResolvedValueOnce({ runs: [waiting], nextCursor: "older" })
+	await f.view.refresh()
+	let finish!: (page: Awaited<ReturnType<FactoryClient["list"]>>) => void
+	f.list.mockImplementationOnce(
+		() =>
+			new Promise((resolve) => {
+				finish = resolve
+			}),
+	)
+	const older = f.view.refresh(true)
+	f.list.mockRejectedValueOnce(new Error("Could not refresh factory runs."))
+	await f.view.refresh()
+	expect(f.text()).not.toContain("Reading older runs")
+	finish({ runs: [waiting, stopped], nextCursor: "" })
+	await older
+	expect(f.text()).toContain("Could not refresh factory runs.")
+	expect(f.text()).toContain("[m] Load older runs")
+	expect(f.text()).not.toContain(stopped.task)
+})
+
+it("ignores m during a refresh and then uses the fresh cursor", async () => {
+	const f = fixture()
+	f.list.mockResolvedValueOnce({ runs: [waiting], nextCursor: "stale" })
+	await f.view.refresh()
+	let finish!: (page: Awaited<ReturnType<FactoryClient["list"]>>) => void
+	f.list.mockReturnValueOnce(
+		new Promise((resolve) => {
+			finish = resolve
+		}),
+	)
+	f.view.handleInput("\x12")
+	f.view.handleInput("m")
+	expect(f.list).toHaveBeenCalledTimes(2)
+	finish({ runs: [stopped], nextCursor: "fresh" })
+	await vi.waitFor(() => expect(f.text()).toContain(stopped.task))
+	expect(f.text()).not.toContain(waiting.task)
+	f.view.handleInput("m")
+	expect(f.list).toHaveBeenLastCalledWith({ runs: [stopped], nextCursor: "fresh" })
+})
+
+it.each([waiting, stopped])("offers inspection only for an API key on $task", async (row) => {
+	const f = fixture([{ ...row, readOnly: true }])
+	await f.view.refresh()
+	expect(f.text()).toContain("API keys are read-only")
+	for (const [key, label] of [
+		["a", "Approve"],
+		["d", "Decline"],
+		["r", "Restart"],
+	]) {
+		expect(f.text()).not.toContain(`[${key}] ${label}`)
+		f.view.handleInput(key)
+		f.view.handleInput("y")
+	}
+	expect(f.get).toHaveBeenCalledOnce()
+	expect(f.answer).not.toHaveBeenCalled()
+})
+
+it("reads the exact attempt when two visits share a stage", async () => {
+	const old = { stage: "build", state: "failed", attempt: 1 }
+	const latest = { ...old, attempt: 2 }
+	const row = { ...stopped, attempts: [old, latest] }
 	const f = fixture([row])
 	f.step.mockImplementation(async (_id, v) => ({ ...v, tries: 2, items: [] }))
 	await f.view.refresh()
 	f.view.handleInput("v")
 	await vi.waitFor(() => expect(f.text()).toContain("Visit  2 of 2"))
-	f.get.mockResolvedValueOnce({ ...row, attempts: [old, latest] })
 	f.view.handleInput("\x1b[D")
 	await vi.waitFor(() => expect(f.text()).toContain("Visit  1 of 2"))
-	expect(f.get.mock.calls).toEqual([[row.id], [row.id, 0]])
+	expect(f.get.mock.calls).toEqual([[row.id]])
 	expect(f.step.mock.calls.at(-1)).toEqual([row.id, old])
 })
 

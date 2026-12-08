@@ -14,14 +14,10 @@ it("shows typed facts, including measured zeroes and attempt summaries, without 
 			{
 				name: "Proposal",
 				kind: "document",
-				can_open: true,
-				id: "proposal",
 				document: { steps: 0 },
 			},
 			{
 				name: "Patch",
-				can_open: false,
-				id: "closed-patch",
 				kind: "commit",
 				commit: { start_sha: "aaa", head_sha: "bbb", changed_files: 0, paths_truncated: true },
 			},
@@ -39,7 +35,6 @@ it("shows typed facts, including measured zeroes and attempt summaries, without 
 	const lines = visitLines(visit)
 	for (const text of [
 		"Summary  exit code 2: lint failed",
-		"Content ID  proposal",
 		"Steps  0",
 		"Previous commit  aaa",
 		"Commit  bbb",
@@ -54,12 +49,10 @@ it("shows typed facts, including measured zeroes and attempt summaries, without 
 		`Answered at  ${shortTime("2030-01-02T09:04:59.124Z")}`,
 		"Request number  4",
 		"Merge status  merged",
-		"Stage state  future-state",
+		"Stage state  future state",
 		"Link  https://example.test/trace",
 	])
 		expect(lines).toContain(text)
-	expect(lines.filter((line) => line.startsWith("Content ID"))).toEqual(["Content ID  proposal"])
-	expect(lines.join("\n")).not.toContain("closed-patch")
 	expect(lines.join("\n")).not.toContain("false")
 })
 
@@ -104,6 +97,7 @@ it("shows a pending decision without an unspecified verdict", () => {
 		tries: 1,
 		items: [{ kind: "decision", name: "Decision" }],
 	})
+	expect(lines).toContain("Stage  sign-off     Status  needs approval")
 	expect(lines).toContain("No decision recorded.")
 	expect(lines).not.toContain("Decision")
 })

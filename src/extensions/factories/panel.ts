@@ -31,7 +31,8 @@ export class FactoriesPanel {
 	private selected = 0
 	private showingFlow = false
 	private focusStage = false
-	private more = false
+	private nextCursor = ""
+	private pendingList?: { version: number; older: boolean }
 	private detail?: Detail
 	private visit?: { index: number; lines: string[] }
 	private section?: "history" | "checks"
@@ -59,17 +60,19 @@ export class FactoriesPanel {
 		private done: () => void,
 	) {}
 
-	async refresh() {
+	async refresh(older = false) {
+		if (older && (!this.nextCursor || this.pendingList?.version === this.listVersion)) return
 		const version = ++this.listVersion
+		this.pendingList = { version, older }
 		this.listProblem = ""
 		if (!this.runs.length) this.loading = "Reading factory runs…"
 		this.tui.requestRender()
 		try {
-			const page = await this.client.list()
+			const page = await this.client.list(older ? { runs: this.runs, nextCursor: this.nextCursor } : undefined)
 			if (version !== this.listVersion) return
 			const id = this.runs[this.selected]?.id
 			this.details.clear()
-			this.more = Boolean(page.next_cursor)
+			this.nextCursor = page.nextCursor
 			this.runs = page.runs
 			await this.select(
 				Math.max(
@@ -82,6 +85,11 @@ export class FactoriesPanel {
 			this.listProblem = words(error)
 			if (!this.runs.length) this.loading = ""
 			this.tui.requestRender()
+		} finally {
+			if (version === this.listVersion) {
+				this.pendingList = undefined
+				this.tui.requestRender()
+			}
 		}
 	}
 
@@ -143,20 +151,13 @@ export class FactoriesPanel {
 	}
 
 	private async openVisit(d: Detail, index: number) {
-		const total = d.visit_count ?? d.attempts?.length ?? 0
-		if (index < 0 || index >= total) return
+		const attempt = d.attempts?.[index]
+		if (!attempt) return
 		const view = { index, lines: ["Reading visit results…"] }
 		this.visit = view
 		this.offset = 0
 		this.tui.requestRender()
 		try {
-			let attempt = d.attempts?.find((v, i) => (v.visit_index ?? i + 1) === index + 1)
-			if (!attempt) {
-				const page = await this.client.get(d.id, index)
-				if (this.visit !== view) return
-				if (page.id === d.id) attempt = page.attempts?.find((v) => v.visit_index === index + 1)
-				if (!attempt) throw new Error("The visit list changed. Refresh the run.")
-			}
 			const result = await this.client.step(d.id, attempt)
 			if (result.stage !== attempt.stage || result.attempt !== attempt.attempt)
 				throw new Error("The factory returned a different visit.")
@@ -258,6 +259,8 @@ export class FactoriesPanel {
 		if (matchesKey(key, "ctrl+r")) {
 			this.notice = ""
 			void this.refresh()
+		} else if (matchesKey(key, "m") && !isKeyRepeat(key)) {
+			void this.refresh(true)
 		} else if (this.runs.length) {
 			const direction =
 				matchesKey(key, "up") || matchesKey(key, "k") ? -1 : matchesKey(key, "down") || matchesKey(key, "j") ? 1 : 0
@@ -279,7 +282,7 @@ export class FactoriesPanel {
 					const { stop, attempts } = this.detail
 					const origin = attempts.findIndex((a) => a.stage === stop?.stage && a.attempt === stop.attempt)
 					const i = origin >= 0 ? origin : attempts.length - 1
-					void this.openVisit(this.detail, (attempts[i].visit_index ?? i + 1) - 1)
+					void this.openVisit(this.detail, i)
 					return
 				}
 				const offer = offered(this.detail).find(({ action }) => matchesKey(key, actions[action][0]))
@@ -326,9 +329,13 @@ export class FactoriesPanel {
 		const height = Math.max(1, this.tui.terminal.rows - Math.max(4, Math.ceil(this.tui.terminal.rows / 4)))
 		const wrap = (lines: string[]) => lines.flatMap((line) => wrapTextWithAnsi(line, inner))
 		const d = this.detail
+		const loading =
+			this.loading ||
+			(this.pendingList?.version === this.listVersion && this.pendingList.older ? "Reading older runs…" : "")
 		if (this.showingFlow) {
 			const messages = [this.problem, this.listProblem].filter(Boolean).map((s) => fg("error", s))
-			if (this.loading) messages.push(fg("muted", this.loading))
+			if (loading) messages.push(fg("muted", loading))
+			if (this.nextCursor) messages.push(fg("muted", "More runs available. Press m to load older runs."))
 			return menu(
 				fullFlow(this.theme, inner, height, this.runs, this.selected, d, messages, (lines, room, current) => {
 					if (d && !this.loading && this.focusStage) {
@@ -344,7 +351,7 @@ export class FactoriesPanel {
 			const { index, lines } = this.visit
 			return menu(
 				[
-					`${this.theme.bold(d.task)}  ·  ${index + 1} of ${d.visit_count ?? d.attempts?.length}`,
+					`${this.theme.bold(d.task)}  ·  ${index + 1} of ${d.attempts?.length}`,
 					...this.page(wrap(lines), Math.max(2, height - 5)).lines,
 					"← →  Select visit     Esc  Back",
 				],
@@ -371,7 +378,7 @@ export class FactoriesPanel {
 		if (this.notice) info.push(...wrap([this.notice]))
 		if (this.problem) info.push(...wrap([fg("error", this.problem)]))
 		if (this.listProblem) info.push(...wrap([fg("error", this.listProblem)]))
-		if (this.loading) info.push(fg("muted", this.loading))
+		if (loading) info.push(fg("muted", loading))
 
 		const list = runList(
 			this.theme,
@@ -381,7 +388,7 @@ export class FactoriesPanel {
 				runs: this.runs,
 				selected: this.selected,
 				detail: d,
-				more: this.more,
+				more: Boolean(this.nextCursor),
 				submitting: this.submitting,
 			},
 			info,

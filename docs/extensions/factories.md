@@ -1,45 +1,32 @@
 # Factory runs
 
-Open `/factories` to browse runs and answer a waiting run. The menu opens in the Kimchi terminal’s input area and keeps the conversation visible above it. Browsing runs uses no model turns.
+Enable **Factory runs** under **Experimental** in `/resources`, restart Kimchi and open `/factories` in the terminal. The panel calls the REST API directly. It uses the platform endpoint for your configured region or `KIMCHI_REMOTE_ENDPOINT` when set.
 
-## Enable and sign in
+Sign in with `kimchi login`. With SSO, the panel uses your selected organization and refreshes the session credential as needed. With an API key, it verifies the key to find its organization. An API key allows inspection. Actions require an SSO account with write permission.
 
-Enable **Factory runs** under **Experimental** in `/resources` (or set `KIMCHI_ENABLE_RESOURCES=extensions.factories`) and restart Kimchi.
+## Browse runs
 
-Sign in with `kimchi login` so `/factories` can call the factories API directly for your organization — no MCP server configuration is required for the terminal panel. Answering approvals or restarting runs requires an SSO login (`kimchi login`) with write permission in a factory-enabled organization.
+Each refresh includes the 100 most recently updated runs and the latest 100 waiting approvals, however old. Waiting approvals come first, then running and queued runs, then finished runs, newest first within each group. Press **m** for older runs.
 
-## Browse the menu
+![Waiting approvals, active runs and recent finished runs.](../assets/factories/panel-waiting.png)
 
-The server orders one page by attention, with open approvals first. **Stage** keeps the flow’s configured name. **Status** shows the server’s enum in lowercase with hyphens, including unfamiliar values.
+Use **↑/↓** to select a run and **Tab** to switch between **Runs** and **Full flow**. **Ctrl+R** refreshes both the list and the selection. For older workflows, the panel shows the stages recorded on the run.
 
-Select a run with **↑/↓** or **j/k**. The **Workflow** line shows a compact stage strip and the current stage name. Press **→** to switch from **Runs** to **Full flow**. **Tab** cycles between the two views. **f** and **Enter** also open the selected run’s flow.
+Press **h** for the five newest history entries, **c** for approval checks or **v** for visit results. **←/→** switches visits, **PgUp/PgDn** scrolls and **Esc** returns.
 
-The screenshots show sample runs in the Kimchi terminal.
+![Full flow with the current approval stage and possible outcomes.](../assets/factories/flow-waiting.png)
 
-![The factory run list with TASK-7 selected and the Runs tab active in the terminal menu.](../assets/factories/panel-waiting.png)
+The current stage also shows when work is running or where it stopped. [Running example](../assets/factories/panel-running.png) · [Stopped example](../assets/factories/panel-failed.png)
 
-In **Full flow**, **↑/↓** or **j/k** switches runs without closing the screen. **✓** marks a completed stage, **◉** marks the current stage, and **○** marks a stage the run has yet to reach. The current row also shows whether the stage is running, waiting for approval, or stopped. **Outcomes** lists the flow’s possible endings when the server identifies them.
+## Act on a run
 
-![Full flow for TASK-7, with three completed stages, the current approval stage highlighted and the possible outcomes below.](../assets/factories/flow-waiting.png)
+| Key | Action |
+| --- | --- |
+| **a** | Approve the pending request so the run can continue. |
+| **d** | Decline the request. The workflow can stop or send the run to another stage. |
+| **r** | Restart an eligible stopped run from the beginning. Its original history stays available. |
+| **n** or **Esc** | Cancel the confirmation before anything is sent. |
 
-![The same screen on TASK-3 in an 80-column terminal. Outline is complete, build is running, and three work stages remain.](../assets/factories/panel-running.png)
+The panel reads the selected run again before confirmation. For a decline or restart, press **e** to enter an optional note. Review the details, then press **y** to send. The panel shows the recorded decision or the successor run and refreshes the selection. If the reply is interrupted, refresh to check what happened before acting again.
 
-Long workflows open at the current stage. **PgUp/PgDn** scrolls through the rest. **Ctrl+R** refreshes the list and selected run. A failed list refresh keeps the previous list visible. **←** or **Esc** returns to **Runs** with the same run selected. A second **Esc** restores the prompt. Queued runs show their upcoming stages. When the server supplies only visits and the current stage, **Known stages** identifies the partial view.
-
-A stopped run shows the cause and any recorded author note or sanitized failure detail. **h** shows the five newest history entries, **c** opens individual checks and **v** opens a visit summary (including any redacted stage failure summary). **←/→** switches visits, **PgUp/PgDn** scrolls and **Esc** returns. An item with readable content shows a **Content ID**. Ask for that item to read an excerpt.
-
-![Full flow for TASK-5 with two completed stages and verify highlighted as failed.](../assets/factories/panel-failed.png)
-
-When offered, **a** opens approval, **d** decline and **r** restart. Each confirmation reads the run again. For decline and restart, **e** edits an optional note and **Enter** keeps it for review. A next-stage hint applies only with an empty note. **y** sends once after the confirmation has been displayed. **n** or **Esc** cancels.
-
-![Approval confirmation with the reviewed request, commit, checks and cancel key](../assets/factories/panel-confirmation.png)
-
-The receipt shows the recorded decision, person, time and returned note, or the successor run ID. A replayed answer is marked already recorded. Restart starts a new run from the beginning and preserves the original. The panel displays refusals and refreshes the selected run after a reply. **Esc** can close the list while a confirmed request is in flight.
-
-## How it works
-
-`/factories` reads runs and submits confirmed actions directly against your configured Kimchi platform API endpoint using your active session credentials (OAuth SSO with automatic token refresh, or API key for read-only inspection). It does not depend on MCP apps or model tool calls, and it works in every permission mode.
-
-## Use the skill
-
-Enable **Factory runs skill** in `/resources` and restart Kimchi to let the agent inspect or act on factory runs when a factory MCP server is connected in `~/.config/kimchi/harness/mcp.json` or through the Kimchi MCP gateway. The agent can select it by description, or you can invoke `/skill:factory-runs`. It covers investigating one recorded visit at a time and acting only on instructions from the person. Artifacts, plans, diffs and logs require an explicit request.
+![Approval confirmation with the request, commit and checks.](../assets/factories/panel-confirmation.png)

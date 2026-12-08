@@ -2,7 +2,7 @@ import type { Detail } from "../factories/client.js"
 
 export function factoryRuns(now = new Date()): Detail[] {
 	const ago = (minutes: number) => new Date(now.getTime() - minutes * 60_000).toISOString()
-	const work = ["outline", "build", "verify", "Team_PR-watch", "publish"]
+	const work = ["outline", "build", "verify", "sign-off", "publish"]
 	const stages = [...work, "handoff", "delivered", "halt"]
 	const run = (
 		n: number,
@@ -16,13 +16,12 @@ export function factoryRuns(now = new Date()): Detail[] {
 		const visited = work.slice(0, work.indexOf(lastWork) + 1)
 		const progress = stages.map((name) => {
 			const state = name === stage ? currentState : visited.includes(name) ? "done" : "not-reached"
-			return { stage: name, state, state_enum: `FACTORY_STAGE_STATE_${state.toUpperCase().replaceAll("-", "_")}` }
+			return { stage: name, state }
 		})
 		return {
 			id: `0000000${n}-0000-4000-8000-00000000000${n}`,
 			task: `TASK-${n}`,
 			title,
-			factory: "testOrg",
 			flow: "ship",
 			stage,
 			status,
@@ -31,7 +30,7 @@ export function factoryRuns(now = new Date()): Detail[] {
 			work_stages: work,
 			stage_progress: progress,
 			attempts: progress.filter((p) => visited.includes(p.stage)).map((p) => ({ ...p, attempt: 1 })),
-			history: [{ kind: "admitted", sentence: "Run admitted.", occur_time: ago(minutes + 4) }],
+			history: [{ sentence: "Run admitted.", occur_time: ago(minutes + 4) }],
 			need: "",
 			allowed_actions: [],
 		}
@@ -46,7 +45,6 @@ export function factoryRuns(now = new Date()): Detail[] {
 	}
 	waiting.allowed_actions = [{ action: "approve" }, { action: "decline", next_stage: "revise" }]
 	waiting.history?.unshift({
-		kind: "approval-requested",
 		sentence: "Approval requested.",
 		stage: waiting.stage,
 		occur_time: ago(3),
@@ -59,14 +57,11 @@ export function factoryRuns(now = new Date()): Detail[] {
 		reason: "Stage ran out of tries.",
 		explanation: "The export still lacks a header.",
 	}
-	failed.visit_count = 4
 	failed.attempts?.pop()
 	failed.attempts?.push({
 		visit_count: 2,
-		visit_index: 4,
 		stage: "verify",
 		state: "failed",
-		state_enum: "FACTORY_STAGE_STATE_FAILED",
 		attempt: 2,
 	})
 	failed.allowed_actions = [{ action: "restart" }]
@@ -103,12 +98,10 @@ export function factoryRuns(now = new Date()): Detail[] {
 	succeeded.request_uri = "https://example.test/requests/1"
 	succeeded.head_sha = "9922aabb554433221100"
 	succeeded.history?.unshift({
-		kind: "merged",
 		sentence: "Request merged.",
 		stage: "publish",
 		occur_time: ago(61),
 		head_sha: "9922aabb554433221100",
-		pull_request: { uri: "https://example.test/requests/1" },
 	})
 	const running = run(3, "Build the navigation index", "build", "running", 0)
 	const queued = run(6, "Prepare the sample report", "", "queued", 2)

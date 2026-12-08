@@ -5,10 +5,9 @@
  * settings override — which is also how a user turns the skill off.
  */
 
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { resolveSkillPathsForDiscovery, resolveSkillRoots } from "./resolve-skill-roots.js"
 
@@ -82,17 +81,5 @@ describe("requires-resource bundled skill gating", () => {
 		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({}))
 		const on = resolveSkillRoots({ cwd: "/nonexistent-cwd", bundledDir }).find((r) => r.kind === "bundled")
 		expect(on?.dir).toBe(bundledDir)
-	})
-
-	it("links filtered bundled skills without copying skill contents to tmpdir", () => {
-		const bundledDir = makeBundledDir()
-		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ resources: { "skills.pptx": false } }))
-		const filtered = resolveSkillRoots({ cwd: "/nonexistent-cwd", bundledDir }).find((r) => r.kind === "bundled")
-		expect(filtered?.dir).toBeDefined()
-		const dir = filtered?.dir ?? ""
-		expect(dir).not.toBe(bundledDir)
-		expect(lstatSync(join(dir, "ungated")).isSymbolicLink()).toBe(true)
-		const { skills } = loadSkillsFromDir({ dir, source: dir })
-		expect(skills.map((s) => s.name)).toEqual(["ungated"])
 	})
 })

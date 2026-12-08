@@ -1,7 +1,7 @@
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent"
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import type { Detail, Run } from "./client.js"
-import { shortId } from "./results.js"
+import { shortId, statusLabel } from "./results.js"
 
 type Group = { color: ThemeColor; attention?: boolean; waiting?: boolean }
 const groups: Record<string, Group> = {
@@ -16,17 +16,17 @@ export function group(run: Run): Group {
 }
 
 export function statusCell(theme: Theme, run: Run) {
-	return `${theme.fg(group(run).color, "●")} ${run.status}`
+	return `${theme.fg(group(run).color, "●")} ${statusLabel(run.status)}`
 }
 
-const stageStates = new Map<string, [string, string, ThemeColor]>([
-	["done", ["✓", "Completed", "success"]],
-	["running", ["●", "Running", "warning"]],
-	["waiting-for-approval", ["●", "Waiting for approval", "error"]],
-	["needs-human", ["!", "Needs human", "error"]],
-	["failed", ["×", "Failed", "error"]],
-	["skipped", ["–", "Skipped", "muted"]],
-	["not-reached", ["○", "", "dim"]],
+const stageStates = new Map<string, [string, ThemeColor, string?]>([
+	["done", ["✓", "success", "Completed"]],
+	["running", ["●", "warning"]],
+	["waiting-for-approval", ["●", "error"]],
+	["needs-human", ["!", "error"]],
+	["failed", ["×", "error"]],
+	["skipped", ["–", "muted", "Skipped"]],
+	["not-reached", ["○", "dim", ""]],
 ])
 
 export function runStages(d: Detail) {
@@ -36,17 +36,8 @@ export function runStages(d: Detail) {
 	const names = new Set([...progress.keys(), ...work, ...visits.keys(), d.stage])
 	names.delete("")
 	return Array.from(names, (name) => {
-		const record = progress.get(name) ?? visits.get(name)
-		const state =
-			record?.state_enum
-				?.replace(/^FACTORY_STAGE_STATE_/, "")
-				.toLowerCase()
-				.replaceAll("_", "-") ?? record?.state
-		const [symbol, label, color] = stageStates.get(state ?? "") ?? [
-			visits.has(name) ? "●" : "○",
-			record?.state ?? "",
-			"dim",
-		]
+		const state = (progress.get(name) ?? visits.get(name))?.state ?? ""
+		const [symbol, color, label] = stageStates.get(state) ?? [visits.has(name) ? "●" : "○", "dim"]
 		const current = name === d.stage
 		const outcome = work.size > 0 && progress.has(name) && !work.has(name)
 		return {
@@ -55,7 +46,7 @@ export function runStages(d: Detail) {
 			outcome,
 			completed: state === "done",
 			symbol: current ? "◉" : outcome && symbol === "○" ? "◇" : symbol,
-			label,
+			label: label ?? statusLabel(state),
 			color,
 		}
 	})

@@ -2,6 +2,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent"
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import type { Detail, Run } from "./client.js"
 import { group, runStages } from "./overview.js"
+import { statusLabel } from "./results.js"
 
 function stageRows(theme: Theme, stage: ReturnType<typeof runStages>[number], width: number) {
 	const tone = stage.current && stage.color === "dim" ? "accent" : stage.color
@@ -101,10 +102,9 @@ export function fullFlow(
 		for (const [i, row] of runs.slice(start, start + slots).entries()) {
 			const active = start + i === selected
 			const label = (active ? theme.fg("accent", "› ") : "  ") + (active ? theme.bold(row.task) : row.task)
-			const status = group(row).waiting ? "needs approval" : row.status.replaceAll("-", " ")
 			left.push(
 				active ? theme.bg("selectedBg", truncateToWidth(label, sidebar, "…", true)) : label,
-				`  ${theme.fg(group(row).color, "●")} ${theme.fg("muted", status)}`,
+				`  ${theme.fg(group(row).color, "●")} ${theme.fg("muted", statusLabel(row.status))}`,
 			)
 		}
 		body = Array.from(

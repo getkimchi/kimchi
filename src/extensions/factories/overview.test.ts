@@ -9,7 +9,7 @@ import { overview, runStages } from "./overview.js"
 it("summarizes the work stages and keeps terminal outcomes separate", () => {
 	const [waiting, , ended] = factoryRuns()
 	const flow = (d: typeof waiting) => overview(testTheme, d, 160).find((line) => line.includes("Workflow")) ?? ""
-	expect(stripVTControlCharacters(flow(waiting))).toBe("Workflow  ✓─✓─✓─◉─○  Team_PR-watch")
+	expect(stripVTControlCharacters(flow(waiting))).toBe("Workflow  ✓─✓─✓─◉─○  sign-off")
 	expect(flow(waiting)).toContain(testTheme.fg("error", "◉"))
 	const stages = runStages(ended)
 	expect(stages.map((s) => s.name)).toEqual(ended.stage_progress?.map((s) => s.stage))
@@ -24,7 +24,8 @@ it("uses the latest visit when the server omits stage progress", () => {
 		...waiting,
 		stage_progress: undefined,
 		attempts: [
-			{ stage: waiting.stage, attempt: 2, state: "foreign-display-word", state_enum: "FACTORY_STAGE_STATE_RUNNING" },
+			{ stage: waiting.stage, attempt: 1, state: "failed" },
+			{ stage: waiting.stage, attempt: 2, state: "running" },
 		],
 	}
 	const summary = overview(testTheme, later, 74).join("\n")
@@ -38,16 +39,16 @@ it("uses the ordered stage states even when the current stage has no visit", () 
 		...waiting,
 		status: "running",
 		status_enum: "FACTORY_RUN_STATUS_RUNNING",
-		attempts: [{ stage: "outline", attempt: 1, state: "done", state_enum: "FACTORY_STAGE_STATE_DONE" }],
+		attempts: [{ stage: "outline", attempt: 1, state: "done" }],
 		work_stages: [waiting.stage, "outline"],
 		stage_progress: [
-			{ stage: "outline", state: "done", state_enum: "FACTORY_STAGE_STATE_DONE" },
-			{ stage: waiting.stage, state: "needs-human", state_enum: "FACTORY_STAGE_STATE_NEEDS_HUMAN" },
-			{ stage: "unused-outcome", state: "not-reached", state_enum: "FACTORY_STAGE_STATE_NOT_REACHED" },
+			{ stage: "outline", state: "done" },
+			{ stage: waiting.stage, state: "needs-human" },
+			{ stage: "unused-outcome", state: "not-reached" },
 		],
 	}
 	const strip = overview(testTheme, run, 120).find((line) => line.includes("◉")) ?? ""
-	expect(stripVTControlCharacters(strip)).toContain("✓─◉  Team_PR-watch")
+	expect(stripVTControlCharacters(strip)).toContain("✓─◉  sign-off")
 	expect(strip).toContain(testTheme.fg("error", "◉"))
 	const missing = overview(testTheme, { ...run, stage_progress: undefined }, 74).join("\n")
 	expect(missing).toContain(testTheme.fg("dim", "◉"))

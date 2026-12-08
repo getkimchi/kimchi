@@ -7,6 +7,7 @@ import { answerAttribution, shortId, shortTime } from "./results.js"
 
 export const actions = { approve: ["a", "Approve"], decline: ["d", "Decline"], restart: ["r", "Restart"] } as const
 export function offered(d: Detail) {
+	if (d.readOnly) return []
 	return d.allowed_actions.filter(({ action }) => (action === "restart" ? !d.successor_run_id : d.pending_approval))
 }
 export function checkLines(theme: Theme, d: Detail, width: number) {
