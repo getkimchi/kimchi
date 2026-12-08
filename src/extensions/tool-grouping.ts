@@ -349,9 +349,11 @@ function rowHeaderLeft(segment: FoldSegment, theme: RowTheme): string {
 	// "Worked for Xs" spans the whole segment: first start to last end. While a
 	// member runs there is no end yet, so the timer must advance live.
 	const { startedAt, endedAt } = runTimeBounds(refs)
-	const end = isInProgress ? Date.now() : (endedAt ?? Date.now())
-	// No start time (for example a resumed session): say "Done", never "0s".
-	const timer = startedAt !== undefined ? formatToolTimer(end - startedAt) : ""
+	// A settled row never reads the clock: an interrupted call has a start but
+	// no end, and its row would otherwise keep counting after the interruption.
+	const end = isInProgress ? Date.now() : endedAt
+	// No start or end time (a resumed session, an interrupted call): say "Done", never "0s".
+	const timer = startedAt !== undefined && end !== undefined ? formatToolTimer(end - startedAt) : ""
 	const failedCount = segment.failedCount
 	// A failure must not read as success, so the count gets the error colour.
 	const failedSuffix = failedCount > 0 ? ` · ${theme.fg("error", countText(failedCount, "failed"))}` : ""

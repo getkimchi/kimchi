@@ -487,6 +487,36 @@ describe("buildRowView live timer on mixed runs", () => {
 		const header = buildRowView(segmentOf([completed]), plainTheme, HINT).render(120)[0]
 		expect(header).toContain("Worked for 1.0s")
 	})
+
+	it("says Done and stays still when the only member was interrupted after it started", () => {
+		vi.useFakeTimers()
+		vi.setSystemTime(new Date("2026-01-01T00:00:10.000Z"))
+		const interrupted = mockToolFull("read", { path: "a.ts" }, { isPartial: true })
+		;(interrupted as any).rendererState = { _executionStartedAt: Date.now() - 2000 }
+
+		const header = buildRowView(segmentOf([interrupted], true), plainTheme, HINT).render(120)[0]
+		expect(header).toContain("✓ Done · read 1 file · 1 interrupted call")
+		expect(header).not.toContain("Worked for")
+
+		vi.advanceTimersByTime(5000)
+		const later = buildRowView(segmentOf([interrupted], true), plainTheme, HINT).render(120)[0]
+		expect(later).toBe(header)
+	})
+
+	it("ends the span at the last finished member when another member was interrupted", () => {
+		vi.useFakeTimers()
+		vi.setSystemTime(new Date("2026-01-01T00:00:10.000Z"))
+		const now = Date.now()
+		const completed = mockToolFull("read", { path: "a.ts" })
+		;(completed as any).rendererState = { _executionStartedAt: now - 8000, _executionEndedAt: now - 7000 }
+		const interrupted = mockToolFull("read", { path: "b.ts" }, { isPartial: true })
+		;(interrupted as any).rendererState = { _executionStartedAt: now - 6000 }
+
+		vi.advanceTimersByTime(5000)
+		const header = buildRowView(segmentOf([completed, interrupted], true), plainTheme, HINT).render(120)[0]
+		expect(header).toContain("Worked for 1.0s")
+		expect(header).toContain("1 interrupted call")
+	})
 })
 
 describe("rowHint", () => {
@@ -595,6 +625,19 @@ describe("renderWorkRow", () => {
 			renderWorkRow(segment, 60, theme, HINT, "default")
 			renderWorkRow(segment, 60, theme, "(ctrl+o to collapse)", "default")
 			expect(build).toHaveBeenCalledTimes(3)
+		})
+
+		it("reuses the lines of an interrupted-only row as time passes", () => {
+			vi.useFakeTimers()
+			vi.setSystemTime(new Date("2026-01-01T00:00:10.000Z"))
+			const interrupted = mockToolFull("read", { path: "a.ts" }, { isPartial: true })
+			;(interrupted as any).rendererState = { _executionStartedAt: Date.now() - 2000 }
+			const segment = segmentOf([interrupted], true)
+			const build = vi.spyOn(ToolBlockView.prototype, "setHeader")
+			renderWorkRow(segment, 80, theme, HINT, "default")
+			vi.advanceTimersByTime(5000)
+			renderWorkRow(segment, 80, theme, HINT, "default")
+			expect(build).toHaveBeenCalledTimes(1)
 		})
 
 		it("draws the row again when a theme switch changes only the hint colour", () => {
