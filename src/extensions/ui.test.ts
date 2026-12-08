@@ -1,6 +1,7 @@
 import type { ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { Key, matchesKey } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { isToolExpanded, registerToolCall, resetState } from "../expand-state.js"
 import { createCommandContext, createReplacedSessionContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import { isBareExitAlias } from "./exit-utils.js"
@@ -8,9 +9,12 @@ import uiExtension, {
 	__setWorkingAnimatorForTest,
 	ctrlCCascadeDecision,
 	findNextCompatibleModel,
+	handleExpandKey,
 	holdWorkedForMessage,
 	withWorkingHidden,
 } from "./ui.js"
+import { getFoldPlan, resetFoldPlanCache } from "./work-collapse/fold-units.js"
+import { getWorkViewLevel, resetWorkViewState } from "./work-collapse/view-state.js"
 
 // Helper to create a minimal Model mock
 function makeModel(id: string, contextWindow: number, input: string[] = ["text", "image"]) {
@@ -72,6 +76,85 @@ describe("bare exit input handler", () => {
 		const result = await harness.getHandler("input")({ type: "input", text: "hello" } as never, ctx)
 		expect(shutdown).not.toHaveBeenCalled()
 		expect(result).toBeUndefined()
+	})
+})
+
+describe("handleExpandKey", () => {
+	const doneTool = (id: string) => ({ toolName: "read", toolCallId: id, args: {}, isPartial: false })
+
+	function setup(toolsExpanded = false) {
+		const state = { toolsExpanded }
+		const ui = {
+			getToolsExpanded: () => state.toolsExpanded,
+			setToolsExpanded: vi.fn((expanded: boolean) => {
+				state.toolsExpanded = expanded
+			}),
+		}
+		const requestRender = vi.fn()
+		resetState()
+		registerToolCall("subagent-1")
+		return {
+			state,
+			ui,
+			requestRender,
+			press: (collapseOff: boolean) => handleExpandKey(ui, requestRender, collapseOff),
+		}
+	}
+
+	/** Renders one frame with a row in the current turn. */
+	function frameWithRow() {
+		getFoldPlan({ children: [doneTool("a"), doneTool("b")] }, "tools", () => false, false)
+	}
+
+	afterEach(() => {
+		resetFoldPlanCache()
+		resetWorkViewState()
+		resetState()
+	})
+
+	it("with collapse off, toggles full output and the subagent state like before", () => {
+		const { state, press, requestRender } = setup()
+		press(true)
+		expect(state.toolsExpanded).toBe(true)
+		expect(isToolExpanded("subagent-1")).toBe(true)
+		press(true)
+		expect(state.toolsExpanded).toBe(false)
+		expect(isToolExpanded("subagent-1")).toBe(false)
+		expect(requestRender).toHaveBeenCalledTimes(2)
+	})
+
+	it("with rows in the current turn, steps open, full, folded", () => {
+		const { state, press, ui, requestRender } = setup()
+		frameWithRow()
+		press(false)
+		expect(getWorkViewLevel()).toBe("open")
+		expect(ui.setToolsExpanded).not.toHaveBeenCalled()
+		expect(isToolExpanded("subagent-1")).toBe(false)
+		expect(requestRender).toHaveBeenCalledTimes(1)
+
+		press(false)
+		expect(state.toolsExpanded).toBe(true)
+		expect(isToolExpanded("subagent-1")).toBe(true)
+
+		press(false)
+		expect(getWorkViewLevel()).toBe("folded")
+		expect(state.toolsExpanded).toBe(false)
+		expect(isToolExpanded("subagent-1")).toBe(false)
+	})
+
+	it("goes straight to full output when the current turn has no row", () => {
+		const { state, press } = setup()
+		press(false)
+		expect(state.toolsExpanded).toBe(true)
+		expect(isToolExpanded("subagent-1")).toBe(true)
+	})
+
+	it("drops cached fold plans so the next frame sees the new level", () => {
+		const { press } = setup()
+		const children = [doneTool("a"), doneTool("b")]
+		const before = getFoldPlan({ children }, "tools", () => false, false)
+		press(false)
+		expect(getFoldPlan({ children }, "tools", () => false, false)).not.toBe(before)
 	})
 })
 

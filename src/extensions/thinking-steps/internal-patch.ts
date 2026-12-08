@@ -3,6 +3,7 @@ import { AssistantMessageComponent as _AssistantMessageComponent } from "@earend
 import type { Component, MarkdownTheme } from "@earendil-works/pi-tui"
 import { Markdown, Spacer, Text, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import { isRefusalNotice } from "../refused-turns.js"
+import { type MessagePartKind, tagMessagePart } from "../work-collapse/message-parts.js"
 import { deriveThinkingStepsForMessage } from "./parse.js"
 import { ThinkingStepsComponent, tailRawLinesFromBlocks } from "./render.js"
 import {
@@ -335,8 +336,11 @@ function installPatch(theme: ThinkingThemeLike): () => void {
 			// transcript and exports keep the thinking blocks.
 			const thinkingSuppressed = getThinkingStepsMode(thinkingScopeKey) === "none"
 			const hasVisibleContent = hasVisibleTextContent(message) || (thinkingBlocks.length > 0 && !thinkingSuppressed)
+			// Tagged so work folding can hide thinking without hiding the text.
+			const addPart = (child: Component, kind: MessagePartKind) =>
+				this.contentContainer.addChild(tagMessagePart(child, kind))
 			if (hasVisibleContent) {
-				this.contentContainer.addChild(new Spacer(1))
+				addPart(new Spacer(1), "spacer")
 			}
 
 			let renderedThinking = false
@@ -371,7 +375,7 @@ function installPatch(theme: ThinkingThemeLike): () => void {
 
 			for (const content of message.content) {
 				if (content.type === "text" && content.text.trim()) {
-					this.contentContainer.addChild(
+					addPart(
 						new Markdown(
 							content.text.trim(),
 							1,
@@ -387,6 +391,7 @@ function installPatch(theme: ThinkingThemeLike): () => void {
 								? { transform: applyMarkdownTransformers }
 								: undefined,
 						),
+						"text",
 					)
 					continue
 				}
@@ -403,9 +408,7 @@ function installPatch(theme: ThinkingThemeLike): () => void {
 							// thinking blocks (measured: multi-second input freezes).
 							// Render the cached tail-only preview until the message
 							// settles, then build the full view once.
-							this.contentContainer.addChild(
-								new LiveThinkingPreview(theme, thinkingBlocks, message.timestamp, thinkingScopeKey),
-							)
+							addPart(new LiveThinkingPreview(theme, thinkingBlocks, message.timestamp, thinkingScopeKey), "thinking")
 						} else if (this.hideThinkingBlock) {
 							const lastDuration = getLastThinkingDuration()
 							const usesDuration = lastDuration !== undefined && message.timestamp === lastDuration.messageTimestamp
@@ -415,11 +418,9 @@ function installPatch(theme: ThinkingThemeLike): () => void {
 									: `Thought for ${Math.round(lastDuration.durationMs / 1000)}s`
 								: this.hiddenThinkingLabel
 							const styledLabel = theme.bold ? theme.bold(rawLabel) : rawLabel
-							this.contentContainer.addChild(
-								new Text(` ${theme.fg("muted", "▍")} ${theme.fg("dim", styledLabel)}`, 0, 0),
-							)
+							addPart(new Text(` ${theme.fg("muted", "▍")} ${theme.fg("dim", styledLabel)}`, 0, 0), "thinking")
 						} else {
-							this.contentContainer.addChild(
+							addPart(
 								new ThinkingStepsComponent(
 									theme,
 									message.timestamp,
@@ -428,10 +429,12 @@ function installPatch(theme: ThinkingThemeLike): () => void {
 									this,
 									deriveThinkingStepsForMessage(message, thinkingBlocks),
 								),
+								"thinking",
 							)
 						}
+						// The gap belongs to the thinking, so it hides with it.
 						if (hasVisibleTextAfterThinking) {
-							this.contentContainer.addChild(new Spacer(1))
+							addPart(new Spacer(1), "thinking")
 						}
 					}
 				}
@@ -444,12 +447,12 @@ function installPatch(theme: ThinkingThemeLike): () => void {
 						message.errorMessage && message.errorMessage !== "Request was aborted"
 							? message.errorMessage
 							: "Operation aborted"
-					this.contentContainer.addChild(new Spacer(1))
-					this.contentContainer.addChild(new Text(theme.fg("error", abortMessage), 1, 0))
+					addPart(new Spacer(1), "status")
+					addPart(new Text(theme.fg("error", abortMessage), 1, 0), "status")
 				} else if (message.stopReason === "error") {
 					const errorMessage = message.errorMessage || "Unknown error"
-					this.contentContainer.addChild(new Spacer(1))
-					this.contentContainer.addChild(new Text(theme.fg("error", `Error: ${errorMessage}`), 1, 0))
+					addPart(new Spacer(1), "status")
+					addPart(new Text(theme.fg("error", `Error: ${errorMessage}`), 1, 0), "status")
 				}
 			}
 		} catch (error) {

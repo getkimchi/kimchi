@@ -28,8 +28,10 @@ import toolRenderingExtension, {
 	createErrorTruncatingResultRenderer,
 	explainRedactedEditFailure,
 	formatToolTimer,
+	frameToolBlockLines,
 	GREP_NO_MATCHES_SENTINEL,
 	getToolElapsedMs,
+	isHiddenToolBlockName,
 	isMcpToolName,
 	mcpCallLabelAndSummary,
 	patchAssistantMessageRender,
@@ -1576,5 +1578,61 @@ describe("removeImageChildren (read-image collapse)", () => {
 		expect(component.imageSpacers).toEqual([])
 		expect(component.imageSources).toEqual([])
 		expect(removed).toEqual([image, spacer])
+	})
+})
+
+describe("frameToolBlockLines", () => {
+	const plain = (lines: string[]) => lines.map((line) => line.replace(ANSI_SGR_RE, ""))
+	const ANSI_SGR_RE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*m`, "g")
+
+	it("returns the lines unchanged in default mode", () => {
+		const rendered = ["", " ▍ row"]
+		expect(frameToolBlockLines(rendered, 20, "default")).toBe(rendered)
+	})
+
+	it("trims blank lines and adds a spacer line in transparent mode", () => {
+		expect(frameToolBlockLines(["", " ▍ row", ""], 10, "transparent")).toEqual([" ".repeat(10), " ▍ row"])
+	})
+
+	it("draws a border line above and below in outlines mode", () => {
+		const framed = plain(frameToolBlockLines(["", " ▍ row"], 6, "outlines"))
+		expect(framed).toEqual([" ".repeat(6), "─".repeat(6), " ▍ row", "─".repeat(6)])
+	})
+
+	it("returns all-blank input unchanged", () => {
+		const rendered = ["", " "]
+		expect(frameToolBlockLines(rendered, 10, "outlines")).toBe(rendered)
+	})
+
+	it("clamps every line to the width", () => {
+		const framed = frameToolBlockLines(["", "a long line of text"], 5, "transparent")
+		for (const line of framed) expect(visibleWidth(line)).toBeLessThanOrEqual(5)
+	})
+})
+
+describe("tool block render cache", () => {
+	beforeAll(() => {
+		toolRenderingExtension(createExtensionApi().api)
+	})
+
+	it("does not keep a blank render, so content that arrives later shows", () => {
+		class FakeTool extends Container {
+			toolName = "bash"
+			toolCallId = "tc-blank-first"
+		}
+		const lines = { current: [""] }
+		const tool = new FakeTool()
+		tool.addChild({ render: () => lines.current, invalidate: () => {} })
+		tool.render(40)
+		lines.current = ["", " ▍ LATE_CONTENT"]
+		expect(tool.render(40).join("\n")).toContain("LATE_CONTENT")
+	})
+})
+
+describe("isHiddenToolBlockName", () => {
+	it("matches todo tools in any case and nothing else", () => {
+		expect(isHiddenToolBlockName("write_todos")).toBe(true)
+		expect(isHiddenToolBlockName("WRITE_TODOS")).toBe(true)
+		expect(isHiddenToolBlockName("read")).toBe(false)
 	})
 })

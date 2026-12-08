@@ -3,9 +3,11 @@ import {
 	ADHOC_MODE_TOOLS,
 	FERMENT_MODE_TOOLS,
 	getToolsForProfile,
+	isUserDecisionTool,
 	SHARED_CORE_TOOLS,
 	type ToolEntry,
 	type ToolProfile,
+	USER_DECISION_TOOL_NAMES,
 	WRITE_TOOLS,
 } from "./tool-catalog.js"
 
@@ -399,5 +401,33 @@ describe("routing metadata", () => {
 				}
 			}
 		}
+	})
+})
+
+describe("user-decision tools", () => {
+	it("pins the user-decision tool set", () => {
+		expect([...USER_DECISION_TOOL_NAMES].sort()).toEqual([
+			"ask_user",
+			"confirm_ferment_completion_criteria",
+			"propose_ferment_scoping",
+			"questionnaire",
+			"submit_plan",
+			"workflow_submit_questions",
+			"workflow_submit_result",
+		])
+	})
+	it("recognises workflow submissions, which the user must read", () => {
+		expect(isUserDecisionTool("workflow_submit_questions")).toBe(true)
+		expect(isUserDecisionTool("workflow_submit_result")).toBe(true)
+	})
+	it("recognises decision tools by name", () => {
+		expect(isUserDecisionTool("submit_plan")).toBe(true)
+		expect(isUserDecisionTool("questionnaire")).toBe(true)
+		expect(isUserDecisionTool("read")).toBe(false)
+		expect(isUserDecisionTool("")).toBe(false)
+	})
+	it("ignores case, like the hidden tool block check", () => {
+		expect(isUserDecisionTool("Submit_Plan")).toBe(true)
+		expect(isUserDecisionTool("QUESTIONNAIRE")).toBe(true)
 	})
 })

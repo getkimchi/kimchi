@@ -2,7 +2,7 @@ import { spawn } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Api, Model } from "@earendil-works/pi-ai"
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
+import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent"
 import { getAgentDir, isEditToolResult, isWriteToolResult } from "@earendil-works/pi-coding-agent"
 import type { Component, TUI } from "@earendil-works/pi-tui"
 import { isKeyRelease, Key, matchesKey } from "@earendil-works/pi-tui"
@@ -35,7 +35,10 @@ import {
 } from "./shared-status-line.js"
 import { createWorkingAnimator, type WorkingAnimator } from "./spinner.js"
 import { createStopBackgroundPrompt } from "./stop-background/prompt.js"
+import { getCollapseWorkMode } from "./tool-grouping.js"
 import { createBranchPoller } from "./ui-branch-poll.js"
+import { invalidateFoldPlans, lastFrameHadCurrentTurnRow } from "./work-collapse/fold-units.js"
+import { pressExpandKey } from "./work-collapse/view-state.js"
 
 export { requestSharedStatusLineRender, setSessionModeOnboardingStatusLineSuppressed } from "./shared-status-line.js"
 
@@ -167,6 +170,23 @@ export function holdWorkingIndicator(ctx: Pick<ExtensionContext, "ui">): () => v
 		if (workingIndicatorHolds.size > 0) return
 		stopWorkingIndicator(ctx)
 	}
+}
+
+/**
+ * One ctrl+o press. Subagent output follows only the "full" step, so "open"
+ * never shows it in full.
+ */
+export function handleExpandKey(
+	ui: Pick<ExtensionUIContext, "getToolsExpanded" | "setToolsExpanded">,
+	requestRender: () => void,
+	collapseOff: boolean,
+): void {
+	const expanded = pressExpandKey(ui, { collapseOff, hasRows: lastFrameHadCurrentTurnRow() })
+	if (expanded === true) expandNext()
+	if (expanded === false) collapseAll()
+	invalidateFoldPlans()
+	// The "open" step changes no upstream state, so nothing else repaints.
+	requestRender()
 }
 
 export function holdWorkedForMessage(): () => void {
@@ -407,7 +427,6 @@ export default function uiExtension(pi: ExtensionAPI) {
 	let linesAdded = 0
 	let linesRemoved = 0
 	let workedForTimer: ReturnType<typeof setTimeout> | undefined
-	let piToolsExpanded = false
 
 	const refresh = (status: "idle" | "generating") => {
 		if (!currentCtx?.hasUI || !scriptStatusLine || !scriptTui || !scriptCmd) return
@@ -500,15 +519,7 @@ export default function uiExtension(pi: ExtensionAPI) {
 		ctx.ui.setEditorComponent((tui, editorTheme, keybindings) => {
 			tui.setShowHardwareCursor(true)
 			const editor = new PromptEditor(tui, editorTheme, keybindings, ctx.ui.theme)
-			editor.setExpandHandler(() => {
-				piToolsExpanded = !piToolsExpanded
-				ctx.ui.setToolsExpanded(piToolsExpanded)
-				if (piToolsExpanded) {
-					expandNext()
-				} else {
-					collapseAll()
-				}
-			})
+			editor.setExpandHandler(() => handleExpandKey(ctx.ui, () => tui.requestRender(), getCollapseWorkMode() === "off"))
 			editor.setAfterEscapeHandler((state) => stopPrompt.onEscape(state))
 			currentEditor = editor
 			if (pasteImageHandler) {

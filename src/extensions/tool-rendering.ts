@@ -101,11 +101,18 @@ const MESSAGE_RENDER_CACHE = Symbol.for("pi-claude-style-tools:message-render-ca
 let renderStyleGeneration = 0
 let themeChangeListenerRegistered = false
 const HIDDEN_TOOL_BLOCK_NAMES = new Set<string>([...TODO_WRITE_TOOL_NAMES, ...FERMENT_V2_TOOL_NAMES])
+
+/** Tools that render no block at all (todos, ferment v2 state). */
+export function isHiddenToolBlockName(name: string): boolean {
+	return HIDDEN_TOOL_BLOCK_NAMES.has(name.toLowerCase())
+}
 const WRAP_MARK = "\uE000"
 const KITTY_IMAGE_PREFIX = "\x1b_G"
 const ITERM2_IMAGE_PREFIX = "\x1b]1337;File="
 
-let toolBackgroundMode: "default" | "transparent" | "outlines" = "outlines"
+export type ToolBackgroundMode = "default" | "transparent" | "outlines"
+
+let toolBackgroundMode: ToolBackgroundMode = "outlines"
 
 // upstream pi stores per-token ANSI values on private `bgAnsi`/`fgAnsi` Maps
 // (previously `bgColors`/`fgColors`).
@@ -175,7 +182,7 @@ interface AgentMultiEditToolResult extends AgentToolResult<unknown> {
 }
 
 interface SettingsFile {
-	toolBackground?: "default" | "transparent" | "outlines" | "border"
+	toolBackground?: ToolBackgroundMode | "border"
 	readOutputMode?: "hidden" | "summary" | "preview"
 	searchOutputMode?: "hidden" | "count" | "preview"
 	mcpOutputMode?: "hidden" | "summary" | "preview"
@@ -271,7 +278,7 @@ function writeSettingsKey(key: string, value: unknown): void {
 	}
 }
 
-let toolBackgroundOverride: "default" | "transparent" | "outlines" | null = null
+let toolBackgroundOverride: ToolBackgroundMode | null = null
 
 function syncToolBackgroundMode(): void {
 	if (toolBackgroundOverride) {
@@ -306,7 +313,7 @@ function stripAnsi(text: string): string {
 	return text.replace(ANSI_RE, "")
 }
 
-function isBlankLine(text: string): boolean {
+export function isBlankLine(text: string): boolean {
 	// Strip ANSI escapes and the ▍ stroke prefix (with its trailing space) before checking.
 	return stripAnsi(text).replace(/▍ ?/g, "").trim().length === 0
 }
@@ -320,7 +327,10 @@ function clampLineWidth(line: string, width: number): string {
 	return visibleWidth(line) > width ? truncateToWidth(line, width) : line
 }
 
-function isToolExecutionLike(value: unknown): value is { toolName: string; toolCallId: string } {
+/** Duck-typed tool component check. Callers name the extra fields they read in `Extra`. */
+export function isToolExecutionLike<Extra extends object = object>(
+	value: unknown,
+): value is { toolName: string; toolCallId: string } & Extra {
 	if (!value || typeof value !== "object") return false
 	const candidate = value as Record<string, unknown>
 	return typeof candidate.toolName === "string" && typeof candidate.toolCallId === "string"
@@ -350,13 +360,43 @@ function splitRenderedImageBlock(lines: string[]): { textLines: string[]; imageL
 	return { textLines, imageLines: lines.slice(imageStart) }
 }
 
+/**
+ * Frame a rendered tool block for the current background mode. Shared with
+ * work rows, so a row looks exactly like a normal tool block.
+ */
+export function frameToolBlockLines(
+	rendered: string[],
+	width: number,
+	mode: ToolBackgroundMode = toolBackgroundMode,
+): string[] {
+	if (mode === "default") return rendered
+
+	let start = 0
+	while (start < rendered.length && isBlankLine(rendered[start])) start++
+	let end = rendered.length - 1
+	while (end >= start && isBlankLine(rendered[end])) end--
+	if (start > end) return rendered
+
+	const { textLines, imageLines } = splitRenderedImageBlock(rendered.slice(start, end + 1))
+	if (imageLines.length > 0) return rendered
+	const core = textLines.map((line) => clampLineWidth(normalizeLeadingCheckGlyph(line), width))
+	const spacerLine = " ".repeat(Math.max(0, width))
+
+	if (mode === "outlines") {
+		const ruleWidth = Math.max(1, width)
+		const framed = core.length > 0 ? [borderLine(ruleWidth), ...core, borderLine(ruleWidth)] : []
+		return [spacerLine, ...framed]
+	}
+	return [spacerLine, ...core]
+}
+
 function patchGlobalToolBorders(): void {
 	const proto = Container.prototype as any
 	if (proto[PATCH_FLAG]) return
 
 	const originalRender = proto.render
 	proto.render = function patchedContainerRender(width: number): string[] {
-		if (isToolExecutionLike(this) && HIDDEN_TOOL_BLOCK_NAMES.has(this.toolName.toLowerCase())) return []
+		if (isToolExecutionLike(this) && isHiddenToolBlockName(this.toolName)) return []
 		if (isToolExecutionLike(this)) {
 			const cached = (this as any)[TOOL_RENDER_CACHE]
 			if (cached?.width === width && cached?.mode === toolBackgroundMode) {
@@ -367,34 +407,12 @@ function patchGlobalToolBorders(): void {
 		const rendered = originalRender.call(this, width)
 		if (!Array.isArray(rendered) || rendered.length === 0) return rendered
 		if (!isToolExecutionLike(this)) return rendered
-		if (toolBackgroundMode === "default") {
-			;(this as any)[TOOL_RENDER_CACHE] = { width, mode: toolBackgroundMode, lines: rendered }
-			return rendered
+		const result = frameToolBlockLines(rendered, width)
+		// A framed mode does not keep a blank render: the block may fill in later
+		// without a call that clears the cache.
+		if (toolBackgroundMode === "default" || !rendered.every(isBlankLine)) {
+			;(this as any)[TOOL_RENDER_CACHE] = { width, mode: toolBackgroundMode, lines: result }
 		}
-
-		let start = 0
-		while (start < rendered.length && isBlankLine(rendered[start])) start++
-		let end = rendered.length - 1
-		while (end >= start && isBlankLine(rendered[end])) end--
-		if (start > end) return rendered
-
-		const { textLines, imageLines } = splitRenderedImageBlock(rendered.slice(start, end + 1))
-		if (imageLines.length > 0) {
-			;(this as any)[TOOL_RENDER_CACHE] = { width, mode: toolBackgroundMode, lines: rendered }
-			return rendered
-		}
-		const core = textLines.map((line) => clampLineWidth(normalizeLeadingCheckGlyph(line), width))
-		const spacerLine = " ".repeat(width)
-		let result: string[]
-
-		if (toolBackgroundMode === "outlines") {
-			const ruleWidth = Math.max(1, width)
-			const framed = core.length > 0 ? [borderLine(ruleWidth), ...core, borderLine(ruleWidth)] : []
-			result = [spacerLine, ...framed, ...imageLines]
-		} else {
-			result = [spacerLine, ...core, ...imageLines]
-		}
-		;(this as any)[TOOL_RENDER_CACHE] = { width, mode: toolBackgroundMode, lines: result }
 		return result
 	}
 
@@ -427,6 +445,15 @@ function unrefTimer(timer: ReturnType<typeof setTimeout> | null | undefined): vo
 
 const WORKED_DURATION_KEY = "_piClaudeStyleWorkedDurationMs"
 const WORKED_START_KEY = "_piClaudeStyleWorkedStartMs"
+
+/** Set on the last message of a turn, which draws the "✻ Worked for" line. */
+export function hasWorkedDuration(message: unknown): boolean {
+	return (
+		typeof message === "object" &&
+		message !== null &&
+		(message as PatchedAssistantMessage)[WORKED_DURATION_KEY] !== undefined
+	)
+}
 
 interface PatchedAssistantMessage extends AssistantMessage {
 	[WORKED_DURATION_KEY]: number | undefined
@@ -4308,7 +4335,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	// /cc-tools command — toggle tool border style at runtime
-	const TOOL_MODES = ["outlines", "transparent", "default"] as const
+	const TOOL_MODES = ["outlines", "transparent", "default"] as const satisfies readonly ToolBackgroundMode[]
 	pi.registerCommand("cc-tools", {
 		description:
 			"Switch tool display style: outlines (lines around tools), transparent (no chrome), default (pi built-in backgrounds)",
@@ -4334,7 +4361,7 @@ export default function (pi: ExtensionAPI) {
 				if (ctx.hasUI) ctx.ui.notify(`Unknown mode "${mode}". Options: ${TOOL_MODES.join(", ")}`, "error")
 				return
 			}
-			toolBackgroundOverride = mode as typeof toolBackgroundMode
+			toolBackgroundOverride = mode as ToolBackgroundMode
 			toolBackgroundMode = toolBackgroundOverride
 			writeSettingsKey("toolBackground", mode)
 			if (ctx.hasUI) {

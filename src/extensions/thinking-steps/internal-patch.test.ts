@@ -15,8 +15,9 @@ import type { AssistantMessage } from "@earendil-works/pi-ai"
 import { AssistantMessageComponent, initTheme } from "@earendil-works/pi-coding-agent"
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
 import { testTheme } from "../__mocks__/theme.js"
+import { messagePartKind } from "../work-collapse/message-parts.js"
 import { retainThinkingStepsPatch } from "./internal-patch.js"
-import { resetThinkingStepsViewState } from "./state.js"
+import { resetThinkingStepsViewState, setActiveThinkingState, setThinkingStepsMode } from "./state.js"
 
 // Real kimchi theme styling wraps runs in SGR codes; strip them for text asserts.
 const ANSI_RE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*m`, "g")
@@ -105,5 +106,51 @@ describe("patched renderer markdown-transformer forwarding", () => {
 		renderJoined(component, TEXT_MESSAGE, false)
 		expect(flags).toContain(true)
 		expect(flags).toContain(false)
+	})
+})
+
+describe("message part tags for work folding", () => {
+	const kinds = (component: any) => component.contentContainer.children.map((c: object) => messagePartKind(c))
+
+	it("tags a settled thinking + text message, with the spacer after thinking hidden with it", () => {
+		const component = new AssistantMessageComponent(undefined as any)
+		component.setHideThinkingBlock(true)
+		component.updateContent(
+			makeMessage([
+				{ type: "thinking", thinking: "plan the work" },
+				{ type: "text", text: "Here is the answer" },
+				{ type: "toolCall", id: "c1", name: "read", arguments: {} },
+			]),
+		)
+		expect(kinds(component)).toEqual(["spacer", "thinking", "thinking", "text"])
+	})
+
+	it("tags the live thinking preview of a streaming message as thinking", () => {
+		const component = new AssistantMessageComponent(undefined as any)
+		setActiveThinkingState({ active: true, messageTimestamp: 1000, contentIndex: 0 })
+		component.updateContent(makeMessage([{ type: "thinking", thinking: "still thinking" }]), true)
+		expect(kinds(component)).toEqual(["spacer", "thinking"])
+	})
+
+	it("tags the abort notice as status", () => {
+		const component = new AssistantMessageComponent(undefined as any)
+		component.updateContent({
+			...makeMessage([{ type: "text", text: "partial" }]),
+			stopReason: "aborted",
+		} as AssistantMessage)
+		expect(kinds(component)).toEqual(["spacer", "text", "status", "status"])
+	})
+
+	it("tags no thinking part when the thinking view mode is none", () => {
+		setThinkingStepsMode("none")
+		const component = new AssistantMessageComponent(undefined as any)
+		component.updateContent(
+			makeMessage([
+				{ type: "thinking", thinking: "hidden" },
+				{ type: "text", text: "answer" },
+			]),
+		)
+		expect(kinds(component)).not.toContain("thinking")
+		expect(kinds(component)).toEqual(["spacer", "text"])
 	})
 })
