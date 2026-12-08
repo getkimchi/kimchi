@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
 import type { ReviewPanelChildUsage } from "../review-panel/types.js"
 import { flushRawStdout, writeRawStdout } from "./print-output.js"
+import { ReviewProgressEvents, type ReviewProgressModel } from "./progress-events.js"
 
 export const REVIEW_PRINT_GRACE_MS = 60_000
 export const REVIEW_PRINT_EXIT_MARGIN_MS = 3_000
@@ -8,6 +9,7 @@ const MAX_TIMER_DELAY_MS = 2 ** 31 - 1
 
 let jsonEnabled = false
 let settled = false
+let progressEvents: ReviewProgressEvents | undefined
 let termination: ReviewPrintTermination | undefined
 
 export interface ReviewPrintTerminationOptions {
@@ -23,9 +25,11 @@ function writeJson(value: unknown): void {
 	writeRawStdout(`${JSON.stringify(value)}\n`)
 }
 
-export async function configureReviewPrintStream(enabled: boolean): Promise<void> {
+export function configureReviewPrintStream(enabled: boolean): void {
+	progressEvents?.close()
 	jsonEnabled = enabled
 	settled = false
+	progressEvents = enabled ? new ReviewProgressEvents((event) => writeJson(event)) : undefined
 }
 
 export function emitReviewSystemMessage(ctx: ExtensionCommandContext, pi: ExtensionAPI): void {
@@ -46,13 +50,20 @@ export function emitReviewChildUsage(usage: ReviewPanelChildUsage): void {
 	writeJson({ type: "child_usage", ...usage })
 }
 
+export function updateReviewPrintProgress(model: ReviewProgressModel): void {
+	if (!jsonEnabled || settled) return
+	progressEvents?.update(model)
+}
+
 export function emitReviewAgentSettled(): void {
 	if (!jsonEnabled || settled) return
+	progressEvents?.flush()
 	settled = true
 	writeJson({ type: "agent_settled", aborted: false })
 }
 
 export async function flushReviewPrintEvents(): Promise<void> {
+	progressEvents?.flush()
 	await flushRawStdout()
 }
 

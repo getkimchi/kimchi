@@ -454,6 +454,55 @@ repeated finalization preserves final IDs and counts. Fresh startup validates
 the manifest before atomically creating an empty `findings/final.jsonl`;
 existing interrupted checkpoints are not truncated during wrap-up.
 
+## `review_progress`
+
+Print JSON emits the same visible progress model used by the TUI widget. Fresh
+manifest runs, resumed `/review wrap-up` runs, and plain headless `/review` JSON
+runs emit additive events shaped as:
+
+```json
+{
+  "type": "review_progress",
+  "phase": "verify",
+  "lenses": [
+    { "id": "spec", "status": "submitted", "candidates": 3 },
+    { "id": "standards", "status": "running", "candidates": 1 }
+  ],
+  "verify": { "queued": 1, "running": 1, "done": 2 },
+  "activity": "running commands",
+  "elapsedMs": 123456
+}
+```
+
+`phase` is `setup`, `review`, `verify`, `report`, or `done`. Report corresponds
+to final artifact writing; a successful review ends with `done`. Lens status is
+`queued`, `running`, `submitted`, `failed`, or `cancelled`; `candidates` is that
+lens's submitted candidate count, not the final finding count. Lenses retain
+selection order, and wrap-up uses the persisted lens order. `verify.queued` and
+`verify.running` count follow-ups in those states; `verify.done` counts every
+terminal follow-up, including failed and cancelled work.
+
+The optional `activity` is one of the widget's fixed coarse labels: `reading
+files`, `running commands`, `starting follow-up`, `follow-up running`, `waiting
+for reviewers`, `submitting findings`, `checking findings`, or `reviewing
+findings`. It never copies tool arguments, command lines, paths, file contents,
+or environment values. `elapsedMs` is non-negative elapsed time since the
+review command's JSON stream started.
+
+There is no heartbeat. The first changed snapshot is emitted immediately;
+subsequent changes use a 100 ms trailing coalescing window and keep only the
+latest snapshot. Phase, lens status/count, verify counts, and activity changes
+trigger emission; elapsed time alone does not. The latest state is flushed
+before `agent_settled`, so finalization cannot be lost to the window. Phases
+remain in lifecycle order, but coalescing can skip short-lived intermediate
+phases.
+
+The event and fields above are stable. Consumers must continue to ignore
+unknown event types and should tolerate additive fields. They should not rely
+on receiving every intermediate state. Text print output and the existing ACP
+notification/widget sequence do not change; there is no ACP `review_progress`
+notification.
+
 ## `child_usage`
 
 The panel's differential usage buffer synchronously enqueues JSON events shaped
