@@ -109,6 +109,22 @@ describe("help — rating shortcuts", () => {
 })
 
 describe("help — slash command list", () => {
+	it("lists /factories in terminal help only when extensions.factories is enabled", async () => {
+		const prev = process.env.KIMCHI_ENABLE_RESOURCES
+		onTestFinished(() => {
+			if (prev === undefined) delete process.env.KIMCHI_ENABLE_RESOURCES
+			else process.env.KIMCHI_ENABLE_RESOURCES = prev
+		})
+		delete process.env.KIMCHI_ENABLE_RESOURCES
+		expect((await mountHelpOverlay()).render(80).join("\n")).not.toContain("/factories")
+
+		process.env.KIMCHI_ENABLE_RESOURCES = "extensions.factories"
+		expect((await mountHelpOverlay()).render(80).join("\n")).toContain("/factories")
+		const ctx = createCommandContext()
+		await registerHelp()("", { ...ctx, mode: "rpc" })
+		expect(vi.mocked(ctx.ui.notify).mock.calls[0][0]).not.toContain("/factories")
+	})
+
 	it("lists /review only when experimental features are enabled", async () => {
 		await withExperimentalFeatures(false, async () => {
 			const component = await mountHelpOverlay()

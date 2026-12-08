@@ -111,6 +111,7 @@ import dapExtension from "./extensions/dap.js"
 import documentIntakeExtension from "./extensions/documents/intake.js"
 import { setExperimentalFeaturesEnabled } from "./extensions/experimental.js"
 import explorationGuardExtension from "./extensions/exploration-guard.js"
+import factoriesExtension, { FACTORIES_RESOURCE_ID } from "./extensions/factories/index.js"
 import feedbackExtension from "./extensions/feedback/index.js"
 import fermentExtension from "./extensions/ferment/index.js"
 import { FERMENT_V2_RESOURCE_ID } from "./extensions/ferment-v2/constants.js"
@@ -951,7 +952,14 @@ async function cliMain(): Promise<void> {
 			})
 			// Terminal chrome extensions need an actual TUI, not just an extension UI protocol.
 			const terminalUiExtensionFactories = isTerminalUiMode(rawArgs, terminalIo)
-				? [terminalColorsExtension, kimchiMinimalTintsExtension, uiExtension]
+				? [
+						terminalColorsExtension,
+						kimchiMinimalTintsExtension,
+						uiExtension,
+						...enabledExtensionFactories([
+							{ id: FACTORIES_RESOURCE_ID, factory: factoriesExtension },
+						] satisfies ManagedExtensionFactory[]),
+					]
 				: []
 			// Config-derived skill paths resolve lazily: the trust prompt is answered
 			// inside pi's main() (after this point), and resource discovery re-runs
