@@ -1,12 +1,16 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { getBackgroundRunsPermitted } from "../bash-background/session-policy.js"
 import { backgroundNotificationsReachUser } from "../prompt-construction/session-user-loop.js"
+import type { AgentRecord } from "./personas/types.js"
 
 export interface ForegroundJoinGate {
 	/** Active non-opted foreground work that still needs its result delivered
 	 * in the original prompt. Cancelled generations are excluded. */
 	hasPending: () => boolean
-	/** Retire automatic continuation for a cancelled prompt, not its children. */
+	/** May this eligible child's terminal result be delivered in the held prompt?
+	 * Deliberately independent of the latest model stop reason. */
+	shouldDeliver: (record: AgentRecord) => boolean
+	/** Retire automatic continuation for a cancelled or failed prompt, not its children. */
 	cancel: () => void
 }
 

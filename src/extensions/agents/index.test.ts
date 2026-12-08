@@ -2249,6 +2249,21 @@ describe("Agent foreground path under mid-run session invalidation", () => {
 		expect(piMock.api.sendMessage).toHaveBeenCalledTimes(1)
 	})
 
+	it("does not requeue a delivered foreground guard on a later stop", async () => {
+		vi.useFakeTimers()
+		const { piMock, live } = await yieldForeground("rpc")
+
+		await piMock.emit("turn_end", { type: "turn_end", message: { role: "assistant", stopReason: "stop" } }, live.ctx)
+		expect(piMock.api.sendMessage).toHaveBeenCalledTimes(1)
+		const queued = vi.mocked(piMock.api.sendMessage).mock.calls[0]
+		if (!queued) throw new Error("foreground guard was not queued")
+		const guard = { role: "custom" as const, ...queued[0], timestamp: Date.now() }
+		await piMock.getHandler("message_end")({ message: guard }, live.ctx)
+
+		await piMock.emit("turn_end", { type: "turn_end", message: { role: "assistant", stopReason: "stop" } }, live.ctx)
+		expect(piMock.api.sendMessage).toHaveBeenCalledTimes(1)
+	})
+
 	it("does not recreate a cancelled foreground guard for an unrelated later prompt", async () => {
 		vi.useFakeTimers()
 		const { piMock, record, live } = await yieldForeground("rpc")

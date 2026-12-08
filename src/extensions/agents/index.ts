@@ -1387,8 +1387,12 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 	// held prompt. Revalidation and the delivery ledger prevent stale guards
 	// and duplicate result notifications from keeping this open indefinitely.
 	const FOREGROUND_JOIN_GUARD_TYPE = "subagent-foreground-join-guard"
-	let foregroundJoinPromptHeld = false
+	// Once delivered, a reminder stays outstanding until its work resolves or
+	// a fresh queued-input yield deliberately re-arms it. The engine, not a
+	// separate stop-reason flag, owns prompt retention. Its registered gate
+	// permits delivery after any stop.
 	let foregroundJoinGuardOutstanding = false
+	let foregroundJoinDeliveryArmed = false
 	const foregroundResultDelivered = new Set<string>()
 	// Cancellation retires automatic continuation for the current prompt only.
 	// A fresh queued-input yield removes the record from this weak retiree set.
@@ -1409,15 +1413,18 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 
 	function retireForegroundContinuation(): void {
 		for (const record of unresolvedYieldedForeground()) retiredYieldedForeground.add(record)
-		foregroundJoinPromptHeld = false
+		foregroundJoinDeliveryArmed = false
 		foregroundJoinGuardOutstanding = false
 		foregroundResultDelivered.clear()
 	}
 
 	// AcpServer consults this existing state when its initial model chain
 	// drains. The session-manager key keeps concurrent sessions independent.
+	let foregroundJoinGateEnabled = false
 	const foregroundJoinGate = {
 		hasPending: () => unresolvedYieldedForeground().some((record) => isActiveStatus(record.status)),
+		shouldDeliver: (record: AgentRecord) =>
+			(foregroundJoinGateEnabled || foregroundJoinDeliveryArmed) && unresolvedYieldedForeground().includes(record),
 		cancel: retireForegroundContinuation,
 	}
 
@@ -1443,9 +1450,11 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 		if (message.role !== "assistant") return
 		if (message.stopReason === "aborted") lastUserAbortAt = Date.now()
 
-		if (message.stopReason === "aborted" || message.stopReason === "error") {
+		if (message.stopReason === "aborted" || (message.stopReason === "error" && !foregroundJoinGateEnabled)) {
 			// Cancellation is authoritative. Retire every unresolved record
 			// belonging to this prompt before releasing its guard and ledger.
+			// A provider error can be retried inside this same agent run; the ACP
+			// server retires the gate only when the whole prompt actually fails.
 			retireForegroundContinuation()
 			return
 		}
@@ -1461,15 +1470,11 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 		}
 
 		if (running.length === 0) {
-			// A newly queued result belongs to this same prompt and keeps the
-			// continuation open until the parent has acknowledged it. Once that
-			// acknowledgement stops, the delivered result does not re-open a turn.
-			foregroundJoinPromptHeld = queuedTerminalResults
+			foregroundJoinDeliveryArmed = queuedTerminalResults
 			foregroundJoinGuardOutstanding = false
 			return
 		}
-
-		foregroundJoinPromptHeld = true
+		foregroundJoinDeliveryArmed = true
 		if (foregroundJoinGuardOutstanding) return
 		foregroundJoinGuardOutstanding = true
 		try {
@@ -1490,7 +1495,6 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 	pi.on("message_end", (event) => {
 		const message = event.message
 		if (message?.role !== "custom" || message.customType !== FOREGROUND_JOIN_GUARD_TYPE) return
-		foregroundJoinGuardOutstanding = false
 		const running = unresolvedYieldedForeground().filter((record) => isActiveStatus(record.status))
 		return {
 			message: {
@@ -1569,13 +1573,13 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 
 			// A yielded foreground child stays foreground. Opted-in ACP and TUI
 			// parents may receive its usual post-turn nudge; a non-opted ACP parent
-			// receives it only while its original prompt is held by the join guard.
+			// receives eligible results while the engine retains its original prompt,
+			// independently of whether the latest model turn stopped or hit a limit.
 			if (record.isBackground === false) {
 				if (
 					record.visibility !== "system" &&
 					!record.resultConsumed &&
-					(record.foregroundCompletionCanWake === true ||
-						(record.foregroundCompletionCanWake === false && foregroundJoinPromptHeld))
+					(record.foregroundCompletionCanWake === true || foregroundJoinGate.shouldDeliver(record))
 				) {
 					if (record.foregroundCompletionCanWake) sendIndividualNudge(record)
 					else if (deliverForegroundResultInHeldPrompt(record)) return
@@ -1847,9 +1851,11 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 
 	pi.on("session_start", async (_event, ctx) => {
 		messengers.set(manager, messageOwnSubagent)
+		// Only ACP's retained prompt can receive this automatic continuation.
 		// Rebind on fork/clone so adopted foreground work belongs to the new
 		// session manager, not the tool context that originally released it.
-		if (!canWakeForegroundCompletionAfterTurn(ctx)) registerForegroundJoinGate(ctx.sessionManager, foregroundJoinGate)
+		foregroundJoinGateEnabled = ctx.mode === "rpc" && !canWakeForegroundCompletionAfterTurn(ctx)
+		if (foregroundJoinGateEnabled) registerForegroundJoinGate(ctx.sessionManager, foregroundJoinGate)
 		manager.clearCompleted()
 		unregisterBackgroundWork?.()
 		unregisterBackgroundWork = registerBackgroundWorkProvider(ctx.sessionManager.getSessionId(), "agent", {
@@ -2086,7 +2092,8 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 	const listUserVisibleAgents = () => manager.listAgents().filter((a) => a.visibility !== "system")
 
 	pi.on("session_shutdown", async (event, ctx) => {
-		foregroundJoinPromptHeld = false
+		foregroundJoinGateEnabled = false
+		foregroundJoinDeliveryArmed = false
 		foregroundJoinGuardOutstanding = false
 		foregroundResultDelivered.clear()
 		// fork (/branch, /clone) replaces the session but CONTINUES the
@@ -2892,6 +2899,7 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 					// not need a stale ctx to determine the completion surface.
 					record.foregroundCompletionCanWake = canWakeAfterTurn
 					retiredYieldedForeground.delete(record)
+					if (!canWakeAfterTurn) foregroundJoinGuardOutstanding = false
 					clearInterval(spinnerInterval)
 					const texts = backgroundText(notificationsReachUser)
 					const yieldBody =
@@ -3134,6 +3142,7 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 				// A session keeps one surface for its lifetime, so the entry-time
 				// capture is equivalent to reading it when building the response.
 				const surfaceMode = ctx.mode
+				const canWakeAfterTurn = canWakeForegroundCompletionAfterTurn(ctx)
 
 				let waitOutcome: AgentWaitOutcome | undefined
 				if (params.wait && record.status === "running" && record.promise) {
@@ -3147,7 +3156,11 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 					})
 					// Rejoining and yielding after cancellation makes this record
 					// eligible for the newer prompt, not the cancelled one.
-					if (waitOutcome === "user_input") retiredYieldedForeground.delete(record)
+					if (waitOutcome === "user_input") {
+						retiredYieldedForeground.delete(record)
+						record.foregroundCompletionCanWake = canWakeAfterTurn
+						if (!canWakeAfterTurn) foregroundJoinGuardOutstanding = false
+					}
 					if (waitOutcome === "completed") {
 						record.resultConsumed = true
 						cancelNudge(params.agent_id as string)

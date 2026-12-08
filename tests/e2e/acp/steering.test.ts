@@ -20,6 +20,16 @@ import { newSession, waitFor, waitForSessionUpdate } from "./support/scenarios.j
 const STEER_METHOD = "_kimchi.dev/steering"
 const DROPPED_NOTIFICATION = "_kimchi.dev/queue_dropped"
 
+function bodyText(request: { body: unknown }): string {
+	return JSON.stringify(request.body ?? {})
+}
+
+function modelBodies(fixture: AcpFixture): string[] {
+	return fixture.fake.requests
+		.filter((request) => request.url.endsWith("/chat/completions"))
+		.map((request) => bodyText(request))
+}
+
 function userMessageTexts(fixture: AcpFixture, sessionId: string): string[] {
 	return fixture.client.sessionUpdates
 		.filter((u) => u.sessionId === sessionId && u.update.sessionUpdate === "user_message_chunk")
@@ -38,6 +48,21 @@ async function waitForExtNotification(
 		await delay(50)
 	}
 	throw new Error(`waitForExtNotification(${method}) timed out after ${timeoutMs}ms`)
+}
+
+async function startYieldedPrompt(fixture: AcpFixture, childTask: string, steer: string) {
+	const sessionId = await newSession(fixture, fixture.workDir)
+	const promptPromise = fixture.conn.request("session/prompt", {
+		sessionId,
+		prompt: [{ type: "text", text: "Run the foreground child and report its result." }],
+	})
+	await waitFor(
+		() => modelBodies(fixture),
+		(bodies) => bodies.some((body) => body.includes(childTask)),
+	)
+	const result = (await fixture.conn.request(STEER_METHOD, { sessionId, prompt: steer })) as { status: string }
+	expect(result.status).toBe("injected")
+	return { sessionId, promptPromise }
 }
 
 describe("ACP integration — injected steer echo", () => {
@@ -181,13 +206,61 @@ describe("ACP integration — steering releases a foreground subagent wait", () 
 })
 
 describe("ACP integration — yielded foreground completion policies", () => {
-	let fixture: AcpFixture | undefined
+	let fixture!: AcpFixture
 	let releaseChild: (() => void) | undefined
 	const childTask = "CHILD-TASK-ACP-COMPLETION-CAPABILITY"
 	const childResult = "CHILD-RESULT-AFTER-STEER"
 	const steeredResponse = "The steer was handled before child completion."
 	const guardResponse = "The parent is trying to finish without joining the child."
 	const finalResponse = "The parent received the foreground child result."
+
+	function foregroundChildResponses(childHold: Promise<void>, task = childTask) {
+		return [
+			{
+				toolCalls: [
+					{
+						function: {
+							name: "Agent",
+							arguments: JSON.stringify({
+								prompt: task,
+								description: "Held foreground child",
+								subagent_type: "general-purpose",
+								run_in_background: false,
+							}),
+						},
+					},
+				],
+			},
+			{ forSubagent: true as const, holdUntil: childHold, stream: [childResult] },
+		]
+	}
+
+	async function expectInPromptCompletion(
+		fixture: AcpFixture,
+		sessionId: string,
+		promptPromise: Awaited<ReturnType<typeof startYieldedPrompt>>["promptPromise"],
+		timeoutMs = PROMPT_TIMEOUT_MS,
+	) {
+		releaseChild?.()
+		await waitFor(
+			() => modelBodies(fixture),
+			(bodies) => bodies.some((body) => body.includes(childResult)),
+			timeoutMs,
+		)
+		await waitForSessionUpdate(
+			fixture,
+			sessionId,
+			(update) =>
+				update.sessionUpdate === "agent_message_chunk" &&
+				update.content.type === "text" &&
+				update.content.text.includes(finalResponse),
+			timeoutMs,
+		)
+		expect((await promptPromise).stopReason).toBe("end_turn")
+		expect(
+			fixture.client.extNotifications.filter((notification) => notification.method.includes("background_run_")),
+		).toEqual([])
+	}
 
 	afterEach(async () => {
 		releaseChild?.()
@@ -335,6 +408,161 @@ describe("ACP integration — yielded foreground completion policies", () => {
 			} else {
 				expect(boundaries).toEqual([])
 			}
+		},
+		STARTUP_TIMEOUT_MS + PROMPT_TIMEOUT_MS,
+	)
+
+	it(
+		"drains a non-opted model chain after one join reminder",
+		async () => {
+			const childHold = new Promise<void>((resolve) => {
+				releaseChild = resolve
+			})
+			const steer = "Handle this message while the foreground child runs."
+			fixture = await startAcpFixture({
+				artifactName: "steering-foreground-completion-drained-chain",
+				clientMeta: { "kimchi.dev": { backgroundRuns: false } },
+				responses: [
+					...foregroundChildResponses(childHold),
+					{ stream: [steeredResponse] },
+					{
+						match: (request) => bodyText(request).includes("Foreground subagent(s)"),
+						stream: [guardResponse],
+					},
+					// This unrelated no-tool-turn reminder may add one legitimate
+					// continuation. Script it so the chain drains without fallback replies.
+					{
+						match: (request) => bodyText(request).includes("Exploration guard: 3 consecutive turns"),
+						stream: ["The independent exploration reminder was handled."],
+					},
+					{ match: (request) => bodyText(request).includes(childResult), stream: [finalResponse] },
+				],
+			})
+			const { sessionId, promptPromise } = await startYieldedPrompt(fixture, childTask, steer)
+			await waitFor(
+				() => modelBodies(fixture),
+				(bodies) => bodies.some((body) => body.includes(steer) && body.includes("Foreground subagent(s)")),
+			)
+			await waitForSessionUpdate(
+				fixture,
+				sessionId,
+				(update) =>
+					update.sessionUpdate === "agent_message_chunk" &&
+					update.content.type === "text" &&
+					update.content.text.includes(guardResponse),
+			)
+			let settled = false
+			void promptPromise.then(
+				() => {
+					settled = true
+				},
+				() => {
+					settled = true
+				},
+			)
+			// The guard response must not create another foreground reminder.
+			// The independent exploration response is also allowed to settle.
+			await waitForSessionUpdate(
+				fixture,
+				sessionId,
+				(update) =>
+					update.sessionUpdate === "agent_message_chunk" &&
+					update.content.type === "text" &&
+					update.content.text.includes("The independent exploration reminder was handled."),
+			)
+			await delay(250)
+			expect(settled).toBe(false)
+			const latestGuardBody = modelBodies(fixture)
+				.filter((body) => body.includes("Foreground subagent(s)"))
+				.at(-1)
+			expect(latestGuardBody?.match(/Foreground subagent\(s\)/g)).toHaveLength(1)
+			await expectInPromptCompletion(fixture, sessionId, promptPromise)
+			expect(modelBodies(fixture).filter((body) => body.includes('"fake response"'))).toEqual([])
+		},
+		STARTUP_TIMEOUT_MS + PROMPT_TIMEOUT_MS,
+	)
+
+	it(
+		"delivers a non-opted child result after a length-terminated turn",
+		async () => {
+			const childHold = new Promise<void>((resolve) => {
+				releaseChild = resolve
+			})
+			const steer = "Handle this message even if the parent answer hits its output limit."
+			fixture = await startAcpFixture({
+				artifactName: "steering-foreground-completion-length-turn",
+				clientMeta: { "kimchi.dev": { backgroundRuns: false } },
+				responses: [
+					...foregroundChildResponses(childHold),
+					{
+						match: (request) => bodyText(request).includes(steer),
+						stream: [steeredResponse],
+						finishReason: "length",
+					},
+					{ match: (request) => bodyText(request).includes(childResult), stream: [finalResponse] },
+				],
+			})
+			const { sessionId, promptPromise } = await startYieldedPrompt(fixture, childTask, steer)
+			await waitForSessionUpdate(
+				fixture,
+				sessionId,
+				(update) =>
+					update.sessionUpdate === "agent_message_chunk" &&
+					update.content.type === "text" &&
+					update.content.text.includes(steeredResponse),
+			)
+			let settled = false
+			void promptPromise.then(
+				() => {
+					settled = true
+				},
+				() => {
+					settled = true
+				},
+			)
+			await delay(100)
+			expect(settled, "the engine holds the drained prompt independently of stop reason").toBe(false)
+			// The previous implementation never delivered in this state. Keep
+			// the broken-path probe short while allowing ample local I/O time.
+			await expectInPromptCompletion(fixture, sessionId, promptPromise, 2_500)
+		},
+		STARTUP_TIMEOUT_MS + PROMPT_TIMEOUT_MS,
+	)
+
+	it(
+		"keeps a non-opted foreground continuation through a retried provider error",
+		async () => {
+			const childHold = new Promise<void>((resolve) => {
+				releaseChild = resolve
+			})
+			const steer = "Handle this message through a transient provider retry."
+			fixture = await startAcpFixture({
+				artifactName: "steering-foreground-completion-provider-retry",
+				clientMeta: { "kimchi.dev": { backgroundRuns: false } },
+				responses: [
+					...foregroundChildResponses(childHold),
+					{ match: (request) => bodyText(request).includes(steer), status: 500 },
+					{ match: (request) => bodyText(request).includes(steer), stream: [steeredResponse] },
+					{
+						match: (request) => bodyText(request).includes("Foreground subagent(s)"),
+						stream: [guardResponse],
+					},
+					{ match: (request) => bodyText(request).includes(childResult), stream: [finalResponse] },
+				],
+			})
+			const { sessionId, promptPromise } = await startYieldedPrompt(fixture, childTask, steer)
+			const phase = await Promise.race([
+				promptPromise.then((result) => ({ kind: "settled" as const, result })),
+				waitFor(
+					() => modelBodies(fixture),
+					(bodies) => bodies.some((body) => body.includes(steer) && body.includes("Foreground subagent(s)")),
+					10_000,
+				).then(() => ({ kind: "guard" as const })),
+			])
+			expect(phase, "one retryable error must not return end_turn and retire the child").toMatchObject({
+				kind: "guard",
+			})
+			await expectInPromptCompletion(fixture, sessionId, promptPromise)
 		},
 		STARTUP_TIMEOUT_MS + PROMPT_TIMEOUT_MS,
 	)

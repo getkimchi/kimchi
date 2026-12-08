@@ -2055,6 +2055,8 @@ export class KimchiAcpAgent {
 				// resolution, the follow-up chained into this same prompt run
 				// (planReviewExecuting already true) and finalization proceeds below.
 				if (entry.turn.planReviewHeld && !entry.turn.planReviewExecuting) return
+				const terminalFailure = entry.turn.lastAssistantError && !entry.turn.cancelled
+				if (terminalFailure) getForegroundJoinGate(entry.session.sessionManager)?.cancel()
 				// A model can ignore the join reminder and end its chain. Owning the
 				// prompt does not give it permission to discard live foreground work:
 				// retain this TurnContext for the existing result-delivery wake.
@@ -2064,7 +2066,7 @@ export class KimchiAcpAgent {
 					entry.turn.foregroundJoinHeld = true
 					return
 				}
-				if (entry.turn.foregroundJoinHeld) {
+				if (entry.turn.foregroundJoinHeld && !terminalFailure) {
 					if (!entry.turn.foregroundJoinExecuting) return
 					this.finalizeHeldTurn(entry, entry.turn)
 					return
@@ -4321,6 +4323,9 @@ export class KimchiAcpAgent {
 	private failTurn(entry: SessionRecord, err: unknown): void {
 		const turn = entry.turn
 		if (!turn) return
+		// Provider-attempt errors may be retried. Only a genuinely failed prompt
+		// retires its foreground continuation; the child remains untouched.
+		getForegroundJoinGate(entry.session.sessionManager)?.cancel()
 		releasePreparedOAuthCredential(loginAuthPath(this.agentDir), entry.session.modelRuntime)
 		// A terminally errored run is not a settled response — the armed rating
 		// window (agent_settled fires before prompt() resolves) must not survive

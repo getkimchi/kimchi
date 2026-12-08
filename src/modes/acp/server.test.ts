@@ -247,7 +247,12 @@ import {
 } from "../../sandbox/worker/acp-protocol.js"
 import { notifyPlanReviewClosed } from "../../shared/planning/plan-review-bus.js"
 import { THINKING_LEVEL_DESCRIPTIONS } from "../../thinking-levels.js"
-import { asSession as asBaseSession, BaseFakeAgentSession, makeAcpConn } from "./__mocks__/fake-agent-session.js"
+import {
+	asSession as asBaseSession,
+	BaseFakeAgentSession,
+	makeAcpConn,
+	makeAssistantMessage,
+} from "./__mocks__/fake-agent-session.js"
 import { createRecordingConnection } from "./__mocks__/recording-connection.js"
 import { AVAILABLE_EXT_METHODS, AVAILABLE_EXT_NOTIFICATIONS, CAPABILITIES_KEY } from "./capabilities.js"
 import { COMPACT_COMMAND_ENTRY_TYPE } from "./commands.js"
@@ -2538,6 +2543,7 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 			cancelled = false
 			registerForegroundJoinGate(asSession(fake).sessionManager, {
 				hasPending: () => childRunning,
+				shouldDeliver: () => true,
 				cancel: () => {
 					cancelled = true
 					childRunning = false
@@ -2565,6 +2571,27 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 			fake.emit({ type: "agent_settled", aborted: false })
 			await expect(pending).resolves.toEqual({ stopReason: "end_turn" })
 			expect(cancelled).toBe(false)
+		})
+
+		it("retires the gate on terminal assistant failure", async () => {
+			const previousPrompt = fake.promptImpl
+			fake.promptImpl = async () => {
+				const message: AssistantMessage = {
+					...makeAssistantMessage([]),
+					stopReason: "error",
+					errorMessage: "terminal provider failure",
+				}
+				fake.emit({ type: "message_end", message })
+				fake.emit({ type: "turn_end", message, toolResults: [] })
+			}
+			try {
+				await expect(agent.prompt({ sessionId, prompt: [{ type: "text", text: "terminal failure" }] })).rejects.toThrow(
+					"terminal provider failure",
+				)
+				expect(cancelled).toBe(true)
+			} finally {
+				fake.promptImpl = previousPrompt
+			}
 		})
 
 		it("cancellation releases the held prompt without waiting for the child", async () => {
@@ -6891,26 +6918,6 @@ describe("generated artifacts (live turns)", () => {
 
 	afterEach(() => {
 		rmSync(tmpDir, { recursive: true, force: true })
-	})
-
-	// Typed message factory: `content` overrides the default single-text-block
-	// body (tool-only and thinking-bearing fixtures pass theirs directly).
-	const makeAssistantMessage = (content?: unknown[]): AssistantMessage => ({
-		role: "assistant",
-		content: (content ?? [{ type: "text", text: "" }]) as AssistantMessage["content"],
-		api: "anthropic-messages",
-		provider: "anthropic",
-		model: "claude",
-		usage: {
-			input: 1,
-			output: 1,
-			cacheRead: 0,
-			cacheWrite: 0,
-			totalTokens: 2,
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-		},
-		stopReason: "stop",
-		timestamp: 0,
 	})
 
 	const assistantMessageEnd = (text: string, content?: unknown[]): AgentSessionEvent => ({
