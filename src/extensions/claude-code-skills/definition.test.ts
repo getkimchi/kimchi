@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -497,12 +497,79 @@ describe("Claude Code skill discovery", () => {
 			expect(getConfiguredSkillResourcePaths(cwd, ["~/.claude/skills"], enabledOptions)).toEqual([])
 		})
 
-		it("does not use a nested loose .md path pi loader cannot express consistently", () => {
+		it("keeps a skill whose folder exceeds the per-file byte cap without buffering the large asset", async () => {
+			vi.resetModules()
+			let readFileSpy: ReturnType<typeof vi.fn> | undefined
+			vi.doMock("node:fs", async (importOriginal) => {
+				const actual = await importOriginal<typeof import("node:fs")>()
+				readFileSpy = vi.fn(actual.readFileSync)
+				return { ...actual, readFileSync: readFileSpy }
+			})
+			try {
+				const module = await import("./definition.js")
+				const cwd = seedProject()
+				writeSkill(join(dir, "home", ".agents", "skills", "rex", "SKILL.md"), stub)
+				writeSkill(join(dir, "home", ".claude", "skills", "rex", "SKILL.md"), stub)
+				const nativeBig = join(dir, "home", ".agents", "skills", "rex", "dataset.bin")
+				const claudeBig = join(dir, "home", ".claude", "skills", "rex", "dataset.bin")
+				writeFileSync(nativeBig, "")
+				truncateSync(nativeBig, 2 * 1024 * 1024)
+				writeFileSync(claudeBig, "")
+				truncateSync(claudeBig, 2 * 1024 * 1024)
+
+				expect(module.getClaudeCodeSkillResourcePaths(cwd, { skipNativeDuplicates: true })).toHaveLength(1)
+				const readPaths = readFileSpy?.mock.calls.map(([path]) => path) ?? []
+				expect(readPaths).not.toContain(nativeBig)
+				expect(readPaths).not.toContain(claudeBig)
+			} finally {
+				vi.doUnmock("node:fs")
+				vi.resetModules()
+			}
+		})
+
+		it("keeps a skill whose folder exceeds the aggregate byte cap (fail open)", () => {
 			const cwd = seedProject()
-			writeSkill(join(dir, "home", ".agents", "skills", "nested", "rex.md"), stub)
+			writeSkill(join(dir, "home", ".agents", "skills", "rex", "SKILL.md"), stub)
 			writeSkill(join(dir, "home", ".claude", "skills", "rex", "SKILL.md"), stub)
+			// Five 900 KiB assets: each under the 1 MiB per-file cap, total 4.5 MiB > 4 MiB aggregate cap.
+			for (let i = 0; i < 5; i++) {
+				const nativeAsset = join(dir, "home", ".agents", "skills", "rex", `part-${i}.bin`)
+				const claudeAsset = join(dir, "home", ".claude", "skills", "rex", `part-${i}.bin`)
+				writeFileSync(nativeAsset, "")
+				truncateSync(nativeAsset, 900 * 1024)
+				writeFileSync(claudeAsset, "")
+				truncateSync(claudeAsset, 900 * 1024)
+			}
 
 			expect(getClaudeCodeSkillResourcePaths(cwd, { skipNativeDuplicates: true })).toHaveLength(1)
+		})
+
+		it("dedupes identical skills with multi-chunk regular assets within byte limits", () => {
+			const cwd = seedProject()
+			const payload = Buffer.alloc(150 * 1024, 0x61)
+			writeSkill(join(dir, "home", ".agents", "skills", "rex", "SKILL.md"), stub)
+			writeSkill(join(dir, "home", ".claude", "skills", "rex", "SKILL.md"), stub)
+			writeFileSync(join(dir, "home", ".agents", "skills", "rex", "asset.bin"), payload)
+			writeFileSync(join(dir, "home", ".claude", "skills", "rex", "asset.bin"), payload)
+
+			expect(getClaudeCodeSkillResourcePaths(cwd, { skipNativeDuplicates: true })).toEqual([])
+		})
+
+		it("dedupes a nested .md skill in .agents/skills via the single-file fingerprint path", () => {
+			const cwd = seedProject()
+			const nestedNative = join(dir, "home", ".agents", "skills", "nested", "rex.md")
+			writeSkill(nestedNative, stub)
+			// A sibling file inside nested/ must not be hashed as part of rex.md.
+			writeSkill(join(dir, "home", ".agents", "skills", "nested", "other.md"), stub.replace("name: rex", "name: other"))
+			writeSkill(join(dir, "home", ".claude", "skills", "rex", "SKILL.md"), stub)
+
+			expect(getClaudeCodeSkillResourcePaths(cwd, { skipNativeDuplicates: true })).toEqual([])
+			expect(
+				getClaudeCodeSkillResourcePaths(cwd, {
+					skipNativeDuplicates: true,
+					enabledNativeSkillPaths: [nestedNative],
+				}),
+			).toEqual([])
 		})
 
 		it("does not treat a root-level .md file in .agents as a native skill", () => {
@@ -541,8 +608,13 @@ describe("Claude Code skill discovery", () => {
 
 		it("does not call pi's native loader when configured paths are all native", async () => {
 			vi.resetModules()
+			const loadSkills = vi.fn(() => ({ skills: [], diagnostics: [] }))
 			const loadSkillsFromDir = vi.fn(() => ({ skills: [], diagnostics: [] }))
-			vi.doMock("@earendil-works/pi-coding-agent", () => ({ loadSkillsFromDir }))
+			vi.doMock("@earendil-works/pi-coding-agent", () => ({
+				getAgentDir: () => join(dir, "home", ".config", "kimchi", "harness"),
+				loadSkills,
+				loadSkillsFromDir,
+			}))
 			try {
 				const module = await import("./definition.js")
 				const cwd = seedProject()
@@ -553,6 +625,7 @@ describe("Claude Code skill discovery", () => {
 					nativeSkill,
 				])
 				expect(loadSkillsFromDir).not.toHaveBeenCalled()
+				expect(loadSkills).not.toHaveBeenCalled()
 			} finally {
 				vi.doUnmock("@earendil-works/pi-coding-agent")
 				vi.resetModules()
@@ -561,8 +634,13 @@ describe("Claude Code skill discovery", () => {
 
 		it("does not call pi's native loader when no Claude skill dirs exist", async () => {
 			vi.resetModules()
+			const loadSkills = vi.fn(() => ({ skills: [], diagnostics: [] }))
 			const loadSkillsFromDir = vi.fn(() => ({ skills: [], diagnostics: [] }))
-			vi.doMock("@earendil-works/pi-coding-agent", () => ({ loadSkillsFromDir }))
+			vi.doMock("@earendil-works/pi-coding-agent", () => ({
+				getAgentDir: () => join(dir, "home", ".config", "kimchi", "harness"),
+				loadSkills,
+				loadSkillsFromDir,
+			}))
 			try {
 				const module = await import("./definition.js")
 				const cwd = join(dir, "bare-project")
@@ -570,6 +648,7 @@ describe("Claude Code skill discovery", () => {
 
 				expect(module.getClaudeCodeSkillResourcePaths(cwd, { skipNativeDuplicates: true })).toEqual([])
 				expect(loadSkillsFromDir).not.toHaveBeenCalled()
+				expect(loadSkills).not.toHaveBeenCalled()
 			} finally {
 				vi.doUnmock("@earendil-works/pi-coding-agent")
 				vi.resetModules()
