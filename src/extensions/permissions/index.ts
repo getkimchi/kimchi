@@ -328,24 +328,28 @@ function stripLeadingPathExports(command: string): string | null {
 	return remaining
 }
 
-/** Resolve the destination that Bash opens, including symlinks. A new file is
- * resolved through its existing parent; missing parents and every filesystem
- * error fail closed. */
-async function canonicalizeRedirectDestination(target: string): Promise<string | undefined> {
-	try {
-		await lstat(target)
-	} catch (error) {
-		if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") return undefined
+/** Resolve a destination through symlinks. Missing components are appended to
+ * the nearest existing ancestor's real path; dangling symlinks and every other
+ * filesystem error fail closed. */
+async function canonicalizeDestination(target: string): Promise<string | undefined> {
+	let ancestor = target
+	const missing: string[] = []
+	while (true) {
 		try {
-			return resolve(await realpath(dirname(target)), basename(target))
+			await lstat(ancestor)
+		} catch (error) {
+			if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") return undefined
+			const parent = dirname(ancestor)
+			if (parent === ancestor) return undefined
+			missing.unshift(basename(ancestor))
+			ancestor = parent
+			continue
+		}
+		try {
+			return resolve(await realpath(ancestor), ...missing)
 		} catch {
 			return undefined
 		}
-	}
-	try {
-		return await realpath(target)
-	} catch {
-		return undefined
 	}
 }
 
@@ -404,19 +408,8 @@ async function hasDeterministicUserApprovalScope(
 	if (!isWithinWorkerCwd(realCheckoutRoot, realExecutionCwd)) return false
 	for (const token of segment.tokens) {
 		const tokenPath = resolve(realExecutionCwd, commandTokenValue(token))
-		try {
-			await lstat(tokenPath)
-		} catch (error) {
-			if (error instanceof Error && "code" in error && error.code === "ENOENT") continue
-			return false
-		}
-		let realTokenPath: string
-		try {
-			realTokenPath = await realpath(tokenPath)
-		} catch {
-			return false
-		}
-		if (!isWithinWorkerCwd(realCheckoutRoot, realTokenPath)) return false
+		const realTokenPath = await canonicalizeDestination(tokenPath)
+		if (realTokenPath === undefined || !isWithinWorkerCwd(realCheckoutRoot, realTokenPath)) return false
 	}
 	const realRoots = [realCheckoutRoot, ...realOutputRoots]
 	for (const op of segment.ops) {
@@ -426,7 +419,7 @@ async function hasDeterministicUserApprovalScope(
 		}
 		if (![">", ">>", ">|", "&>", "&>>"].includes(op.op) || !op.target || !op.targetWord) return false
 		if (!isStaticRedirectWord(op.targetWord) || !isScopedPath(op.target, roots)) return false
-		const target = await canonicalizeRedirectDestination(resolve(executionCwd, op.target))
+		const target = await canonicalizeDestination(resolve(executionCwd, op.target))
 		if (target === undefined || !realRoots.some((root) => isWithinWorkerCwd(root, target))) return false
 	}
 	return true
@@ -484,7 +477,11 @@ export interface WorkerPermissionsOptions extends PermissionsExtensionOptions {
 	modeOverride?: PermissionModeState
 	/** Trusted-host facts about explicit user approvals and their scope, supplied to the classifier. */
 	userApprovals?: readonly string[]
-	/** Host-controlled checkout and output-only roots for this worker. Relative roots resolve against its cwd. */
+	/**
+	 * Host-controlled roots for this worker. Ordinary classifier decisions treat
+	 * all roots as project-local; consent-backed install execution stays checkout-scoped
+	 * and uses additional roots only for output redirects. Relative roots resolve against its cwd.
+	 */
 	workspaceRoots?: WorkerWorkspaceRoots
 }
 

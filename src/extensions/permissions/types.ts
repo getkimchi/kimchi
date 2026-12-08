@@ -15,9 +15,13 @@ export type PermissionModeInitiatedBy = "user" | "ferment" | "system"
 
 /** Named workspace scopes supplied by a trusted host to a worker. */
 export interface WorkerWorkspaceRoots {
-	/** Checkout that scopes command execution and install paths. */
+	/** Checkout that scopes command execution and consent-backed install paths. */
 	checkoutRoot: string
-	/** Additional roots allowed only as output redirect destinations. */
+	/**
+	 * Additional project-local roots, such as scratch, for ordinary classifier decisions.
+	 * Consent-backed install execution stays checkout-scoped and may use these roots
+	 * only for output redirects.
+	 */
 	outputRoots: readonly string[]
 }
 

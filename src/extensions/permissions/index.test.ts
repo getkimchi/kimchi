@@ -9495,8 +9495,10 @@ describe("inline worker permissions", () => {
 		writeFileSync(outsideFile, "outside")
 		const linkedFile = join(cwd, "linked.log")
 		const linkedParent = join(cwd, "linked-parent")
+		const danglingFile = join(cwd, "dangling.log")
 		symlinkSync(outsideFile, linkedFile)
 		symlinkSync(outside, linkedParent)
+		symlinkSync(join(outside, "missing.log"), danglingFile)
 		const fixture = await setup(
 			{},
 			{
@@ -9509,7 +9511,7 @@ describe("inline worker permissions", () => {
 		const decisions = vi.fn()
 		fixture.worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, decisions)
 
-		for (const target of [linkedFile, join(linkedParent, "new.log"), join(cwd, "missing", "new.log")]) {
+		for (const target of [linkedFile, join(linkedParent, "new.log"), danglingFile]) {
 			decisions.mockClear()
 			vi.mocked(classifyToolCall).mockResolvedValueOnce({
 				verdict: "safe",
@@ -9566,6 +9568,77 @@ describe("inline worker permissions", () => {
 				expect(await call(fixture.worker, fixture.workerCtx, "bash", input)).toMatchObject({ block: true })
 				expect(decisions).not.toHaveBeenCalledWith(expect.objectContaining({ sourceDetail: "user_approval" }))
 			}
+		}
+	})
+
+	it.each([
+		"absolute",
+		"relative",
+	])("rejects %s symlinks with missing install destinations that escape the checkout", async (targetKind) => {
+		const checkout = temporaryWorkspace()
+		const outside = temporaryWorkspace()
+		const linkedDirectory = join(checkout, "vendor")
+		symlinkSync(targetKind === "absolute" ? outside : relative(checkout, outside), linkedDirectory)
+		const fixture = await setup(
+			{},
+			{
+				cwd: checkout,
+				withParent: false,
+				modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" },
+				userApprovals: ["Dependency installation is approved only inside the assigned worktree."],
+				workspaceRoots: { checkoutRoot: checkout, outputRoots: [] },
+			},
+		)
+		const decisions = vi.fn()
+		fixture.worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, decisions)
+		const approved = {
+			verdict: "safe",
+			reason: "approved in scope",
+			riskScore: "medium",
+			userApproved: true,
+			ok: true,
+		} as const
+
+		for (const directory of [join(linkedDirectory, "new"), "vendor/new"]) {
+			const inputs = [
+				{ command: `pnpm --dir ${directory} install` },
+				{ command: `pnpm --dir=${directory} install` },
+				{ command: `pnpm --prefix=${directory} install` },
+				{ command: `pnpm install ${directory}` },
+			]
+			for (const input of inputs) {
+				decisions.mockClear()
+				vi.mocked(classifyToolCall).mockResolvedValueOnce(approved)
+				expect(await call(fixture.worker, fixture.workerCtx, "bash", input)).toMatchObject({ block: true })
+				expect(decisions).not.toHaveBeenCalledWith(expect.objectContaining({ sourceDetail: "user_approval" }))
+			}
+		}
+	})
+
+	it("accepts missing install destinations inside the checkout and ordinary command words", async () => {
+		const checkout = temporaryWorkspace()
+		mkdirSync(join(checkout, "dependencies"))
+		const fixture = await setup(
+			{},
+			{
+				cwd: checkout,
+				withParent: false,
+				modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" },
+				userApprovals: ["Dependency installation is approved only inside the assigned worktree."],
+				workspaceRoots: { checkoutRoot: checkout, outputRoots: [] },
+			},
+		)
+		const approved = {
+			verdict: "safe",
+			reason: "approved in scope",
+			riskScore: "medium",
+			userApproved: true,
+			ok: true,
+		} as const
+
+		for (const command of ["pnpm --dir dependencies/new install", "pnpm install --frozen-lockfile"]) {
+			vi.mocked(classifyToolCall).mockResolvedValueOnce(approved)
+			expect(await call(fixture.worker, fixture.workerCtx, "bash", { command })).toBeUndefined()
 		}
 	})
 

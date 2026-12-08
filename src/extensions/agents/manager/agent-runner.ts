@@ -316,7 +316,11 @@ export interface RunOptions extends SessionResourceFlags {
 	permissionMode?: PermissionModeState
 	/** Trusted-host facts about explicit user approvals and their scope, supplied to the classifier. */
 	userApprovals?: readonly string[]
-	/** Host-controlled checkout and output-only roots for this worker's permission decisions only. */
+	/**
+	 * Host-controlled roots for this worker's permission decisions only. Ordinary
+	 * classifier decisions treat all roots as project-local; consent-backed install
+	 * execution stays checkout-scoped and uses additional roots only for output redirects.
+	 */
 	workspaceRoots?: WorkerWorkspaceRoots
 	/** Persist this agent run to a pre-created session file. Omit for in-memory sessions. */
 	sessionFile?: string
