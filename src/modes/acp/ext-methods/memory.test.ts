@@ -266,6 +266,25 @@ describe("handleMemoryStatus", () => {
 		expect(after.sessionActive).toBe(false)
 	})
 
+	it("reports the process opt-out as inactive even with the resource enabled", async () => {
+		setFeatureEnabled(true)
+		const { session, manager } = makeSession()
+		const { options } = harness({})
+		process.env.KIMCHI_MEMORY = "off"
+		try {
+			setSessionMemoryOverride(manager, true)
+			const status = (await handleMemoryStatus((id) => (id === "s1" ? session : undefined), options, {
+				sessionId: "s1",
+			})) as { featureEnabled: boolean; sessionActive: boolean }
+			expect(status).toMatchObject({ featureEnabled: true, sessionActive: false })
+			const error = thrownRequestError(() => handleSetMemoryEnabled(() => session, { sessionId: "s1", enabled: true }))
+			expect(error.code).toBe(-32602)
+			expect(error.message).toContain("internal harness process")
+		} finally {
+			delete process.env.KIMCHI_MEMORY
+		}
+	})
+
 	it("reports the feature resource as disabled without a settings override", async () => {
 		setFeatureEnabled(false)
 		const { session } = makeSession()

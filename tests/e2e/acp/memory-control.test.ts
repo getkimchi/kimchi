@@ -25,8 +25,10 @@ describe("ACP integration — memory control ext-methods", () => {
 	let fixture: AcpFixture
 	const realEnableEnv = process.env.KIMCHI_ENABLE_RESOURCES
 	const realCaptureEnv = process.env.KIMCHI_MEMORY_CAPTURE
+	const realProcessEnv = process.env.KIMCHI_MEMORY
 
 	beforeEach(() => {
+		delete process.env.KIMCHI_MEMORY
 		// Transient resource enablement (the documented KIMCHI_ENABLE_RESOURCES
 		// layer) so the memory extension loads in the spawned binary; capture
 		// stays off so no detached workers are spawned at session shutdown.
@@ -39,6 +41,8 @@ describe("ACP integration — memory control ext-methods", () => {
 		else process.env.KIMCHI_ENABLE_RESOURCES = realEnableEnv
 		if (realCaptureEnv === undefined) delete process.env.KIMCHI_MEMORY_CAPTURE
 		else process.env.KIMCHI_MEMORY_CAPTURE = realCaptureEnv
+		if (realProcessEnv === undefined) delete process.env.KIMCHI_MEMORY
+		else process.env.KIMCHI_MEMORY = realProcessEnv
 		await fixture.stop()
 	})
 
@@ -91,6 +95,30 @@ describe("ACP integration — memory control ext-methods", () => {
 			expect(lastSystemPrompt()).toContain(NOTICE_MARKER)
 		},
 		PROMPT_TIMEOUT_MS * 3,
+	)
+
+	it(
+		"an internal ACP subprocess cannot activate memory through a resource or session enable",
+		async () => {
+			process.env.KIMCHI_MEMORY = "off"
+			fixture = await startAcpFixture({ artifactName: "memory-process-opt-out", responses: [{ stream: ["ok"] }] })
+			const sessionId = await newSession(fixture, fixture.workDir)
+			const status = (await fixture.conn.request(MEMORY_STATUS, { sessionId })) as {
+				featureEnabled: boolean
+				sessionActive: boolean
+			}
+			expect(status).toMatchObject({ featureEnabled: true, sessionActive: false })
+			await expect(fixture.conn.request(SET_MEMORY_ENABLED, { sessionId, enabled: true })).rejects.toMatchObject({
+				code: -32602,
+			})
+			await expect(prompt(fixture, sessionId, "memory must remain off")).resolves.toMatchObject({
+				stopReason: "end_turn",
+			})
+			for (const request of fixture.fake.requests.filter((entry) => entry.url.includes("chat/completions"))) {
+				expect(JSON.stringify(request.body)).not.toContain(NOTICE_MARKER)
+			}
+		},
+		PROMPT_TIMEOUT_MS * 2,
 	)
 
 	it(

@@ -594,6 +594,13 @@ async function runHeadless(
 				onProgress: report.progress,
 				onChildUsage: (usage) => emitReviewChildUsage(usage),
 			})
+			if (getParsedCliArgs().options["allow-install"] === true && result.state.allowInstall !== true) {
+				announceReviewNotice(
+					ctx,
+					"--allow-install was ignored: install consent is fixed when the review panel starts.",
+					true,
+				)
+			}
 			report.result(result)
 			return
 		}
@@ -604,6 +611,7 @@ async function runHeadless(
 		if (targetRequest.kind !== "bare") throw invalid("--manifest composes only with lens and concurrency options.")
 		const selection = deps.resolvePanel(targetRequest.panel)
 		report.selection(selection)
+		const allowInstall = getParsedCliArgs().options["allow-install"] === true
 		const trust = await resolveReviewTrust(
 			ctx,
 			{
@@ -611,10 +619,14 @@ async function runHeadless(
 				target: { kind: "local" },
 				projectTrusted: ctx.isProjectTrusted(),
 				planMode: !execute,
+				allowInstall,
 			},
 			`${prepared.manifest.base_sha}..${prepared.manifest.head_sha}`,
 		)
 		announceReviewTrust(ctx, trust, true)
+		if (allowInstall && trust.execution === "static") {
+			announceReviewNotice(ctx, "--allow-install was ignored because this is a static review.", true)
+		}
 		await writeTrustArtifact(prepared.manifest.output_dir, prepared.target, trust)
 		await staleSweep(prepared.manifest.checkout_path, deps, termination.signal)
 		const result = await deps.runPanel({
@@ -624,6 +636,7 @@ async function runHeadless(
 			outputDir: prepared.manifest.output_dir,
 			...targetRequest.panel,
 			execute: trust.execution === "execute",
+			allowInstall: trust.installAllowed,
 			environmentGaps: headlessEnvironmentGaps(),
 			deadline: prepared.deadlineMs,
 			signal: termination.signal,

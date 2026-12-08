@@ -6,6 +6,7 @@ import {
 	readFileSync,
 	realpathSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs"
 import { homedir, tmpdir } from "node:os"
@@ -48,7 +49,7 @@ import * as chokidar from "chokidar"
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import { createContext } from "../../extensions/__mocks__/context.js"
 import { createExtensionApi } from "../../extensions/__mocks__/extension-api.js"
-import { fakeLaneDeps, perfTestConfig } from "../../extensions/__mocks__/perf-lane.js"
+import { attrsOf, fakeLaneDeps, loadsOf, perfTestConfig, runsOf } from "../../extensions/__mocks__/perf-lane.js"
 import { releaseArtifactSnapshot, snapshotArtifactFiles } from "../../extensions/artifacts/detect.js"
 import {
 	ARTIFACTS_ENTRY_TYPE,
@@ -228,7 +229,12 @@ import {
 	tokenFor,
 	vaultForSession,
 } from "../../extensions/pii-redaction/vault.js"
-import { _resetPerfLaneForTests, getPerfLane, startPerfLane } from "../../extensions/telemetry/perf/lane.js"
+import {
+	_resetPerfLaneForTests,
+	getPerfLane,
+	type LaneDeps,
+	startPerfLane,
+} from "../../extensions/telemetry/perf/lane.js"
 import type { LogRecord } from "../../extensions/telemetry/transport.js"
 import { applyWriteTodos, clearTodoStore } from "../../extensions/todos/store.js"
 import { __clearModelThinkingLevelsForTest, registerModelThinkingLevels, updateModelsConfig } from "../../models.js"
@@ -17821,8 +17827,8 @@ describe("perf lane load activity and exit", () => {
 	const dirs: string[] = []
 	const agents: KimchiAcpAgent[] = []
 
-	function startLane(send: (records: LogRecord[]) => Promise<void> = async () => {}) {
-		startPerfLane(perfTestConfig(), fakeLaneDeps({ send, isAcpSessionHost: () => true }).deps)
+	function startLane(send: (records: LogRecord[]) => Promise<void> = async () => {}, over: Partial<LaneDeps> = {}) {
+		startPerfLane(perfTestConfig(), fakeLaneDeps({ send, isAcpSessionHost: () => true, ...over }).deps)
 		const lane = getPerfLane()
 		expect(lane.active).toBe(true)
 		const added: string[] = []
@@ -17989,6 +17995,307 @@ describe("perf lane load activity and exit", () => {
 
 		expect(added).toHaveLength(1)
 		expect(removed).toEqual(added)
+	})
+
+	// Load events, read from the lane's fake send.
+	function recordLane(over: Partial<LaneDeps> = {}) {
+		const sent: LogRecord[] = []
+		const keys = startLane(async (records) => {
+			sent.push(...records)
+		}, over)
+		const loads = () => loadsOf(sent).map(attrsOf)
+		return { ...keys, sent, loads }
+	}
+
+	class FileSession extends BaseFakeAgentSession {
+		sessionFile: string | undefined
+		constructor(id: string, file: string | undefined, withMessage = true) {
+			super(id)
+			this.sessionFile = file
+			this.sessionManager = {
+				...this.sessionManager,
+				getEntries: () => (withMessage ? [{ type: "message" }] : []),
+			} as typeof this.sessionManager
+		}
+	}
+
+	function sessionFileWith(content: string): string {
+		const file = join(tempDir(), "s.jsonl")
+		writeFileSync(file, content)
+		return file
+	}
+
+	it("session/new sends one perf.load with reason new, resumed false, session_bytes 0", async () => {
+		const { loads } = recordLane()
+		const agent = makePerfAgent()
+
+		const res = await agent.newSession({ cwd: tempDir(), mcpServers: [] })
+
+		expect(loads()).toHaveLength(1)
+		const a = loads()[0]
+		expect(a["perf.reason"]).toBe("new")
+		expect(a["perf.resumed"]).toBe("false")
+		expect(a["perf.session_bytes"]).toBe("0")
+		expect(a["session.id"]).toBe(res.sessionId)
+		expect(a["session.parent_id"]).toBeUndefined()
+	})
+
+	it("session/load sends reason load with resumed true and session_bytes = file size", async () => {
+		const file = sessionFileWith("0123456789")
+		const { loads } = recordLane({ statSize: (p) => statSync(p).size })
+		const agent = makePerfAgent({ sessionLoader: async (p) => asBaseSession(new FileSession(p.sessionId, file)) })
+
+		await agent.loadSession({ sessionId: "perf-load", cwd: tempDir(), mcpServers: [] })
+
+		expect(loads()).toHaveLength(1)
+		expect(loads()[0]["perf.reason"]).toBe("load")
+		expect(loads()[0]["perf.resumed"]).toBe("true")
+		expect(loads()[0]["perf.session_bytes"]).toBe("10")
+		expect(loads()[0]["session.id"]).toBe("perf-load")
+		expect(loads()[0]["session.parent_id"]).toBeUndefined()
+	})
+
+	it("session/resume sends reason resume", async () => {
+		const { loads } = recordLane()
+		const agent = makePerfAgent()
+
+		await agent.resumeSession({ sessionId: "perf-resume", cwd: tempDir() })
+
+		expect(loads()).toHaveLength(1)
+		expect(loads()[0]["perf.reason"]).toBe("resume")
+	})
+
+	it("session/fork sends exactly one load with reason fork, the new session id, and resumed true for a source with messages", async () => {
+		const agentDir = tempDir()
+		const cwd = join(agentDir, "project")
+		savedForkSource(agentDir, cwd)
+		const { loads } = recordLane()
+		const agent = makePerfAgent({
+			agentDir,
+			sessionLoader: async (p) => asBaseSession(new FileSession(p.sessionId, undefined)),
+		})
+
+		const result = await agent.forkSession({ sessionId: "perf-source", cwd, mcpServers: [] })
+
+		expect(loads()).toHaveLength(1)
+		expect(loads()[0]["perf.reason"]).toBe("fork")
+		expect(loads()[0]["perf.resumed"]).toBe("true")
+		expect(loads()[0]["session.id"]).toBe(result.sessionId)
+		expect(loads()[0]["session.parent_id"]).toBeUndefined()
+	})
+
+	it("a fork adds exactly one load:acp: key", async () => {
+		const agentDir = tempDir()
+		const cwd = join(agentDir, "project")
+		savedForkSource(agentDir, cwd)
+		const { added } = recordLane()
+		const agent = makePerfAgent({ agentDir })
+
+		await agent.forkSession({ sessionId: "perf-source", cwd, mcpServers: [] })
+
+		expect(added.filter((k) => k.startsWith("load:acp:"))).toHaveLength(1)
+	})
+
+	function gatedLoader() {
+		let release: () => void = () => {}
+		const gate = new Promise<void>((resolve) => {
+			release = resolve
+		})
+		return {
+			release,
+			sessionLoader: async (p: { sessionId: string }) => {
+				await gate
+				return asBaseSession(new BaseFakeAgentSession(p.sessionId))
+			},
+		}
+	}
+
+	it("concurrent loads of one id send one event", async () => {
+		const { loads } = recordLane()
+		const gated = gatedLoader()
+		const agent = makePerfAgent({ sessionLoader: gated.sessionLoader })
+		const cwd = tempDir()
+
+		const both = Promise.all([
+			agent.loadSession({ sessionId: "perf-load", cwd, mcpServers: [] }),
+			agent.loadSession({ sessionId: "perf-load", cwd, mcpServers: [] }),
+		])
+		gated.release()
+		await both
+
+		expect(loads()).toHaveLength(1)
+	})
+
+	it("loads of two different ids at once are both overlapped", async () => {
+		const { loads } = recordLane()
+		const gated = gatedLoader()
+		const agent = makePerfAgent({ sessionLoader: gated.sessionLoader })
+		const cwd = tempDir()
+
+		const both = Promise.all([
+			agent.loadSession({ sessionId: "perf-a", cwd, mcpServers: [] }),
+			agent.loadSession({ sessionId: "perf-b", cwd, mcpServers: [] }),
+		])
+		gated.release()
+		await both
+
+		expect(loads()).toHaveLength(2)
+		expect(loads().map((a) => a["perf.overlapped"])).toEqual(["true", "true"])
+	})
+
+	it("re-attach sends no load and adds no key", async () => {
+		const agent = makePerfAgent()
+		const cwd = tempDir()
+		await agent.loadSession({ sessionId: "perf-load", cwd, mcpServers: [] })
+		const { added, loads } = recordLane()
+
+		await agent.loadSession({ sessionId: "perf-load", cwd, mcpServers: [] })
+
+		expect(added).toEqual([])
+		expect(loads()).toEqual([])
+	})
+
+	it("a load whose subagent replay rejects sends nothing and removes its key", async () => {
+		const { added, removed, loads } = recordLane()
+		const agent = makePerfAgent()
+		vi.spyOn(
+			(agent as unknown as { subagentRegistry: { replay: () => Promise<void> } }).subagentRegistry,
+			"replay",
+		).mockRejectedValue(new Error("replay failed"))
+
+		await expect(agent.loadSession({ sessionId: "perf-load", cwd: tempDir(), mcpServers: [] })).rejects.toThrow(
+			"replay failed",
+		)
+
+		expect(loads()).toEqual([])
+		expect(added).toHaveLength(1)
+		expect(removed).toEqual(added)
+	})
+
+	it("a fork that fails after the copy sends nothing", async () => {
+		const agentDir = tempDir()
+		const cwd = join(agentDir, "project")
+		savedForkSource(agentDir, cwd)
+		const { loads } = recordLane()
+		const agent = makePerfAgent({
+			agentDir,
+			sessionLoader: async () => {
+				throw new Error("activation failed")
+			},
+		})
+
+		await expect(agent.forkSession({ sessionId: "perf-source", cwd, mcpServers: [] })).rejects.toThrow(
+			"activation failed",
+		)
+
+		expect(loads()).toEqual([])
+	})
+
+	it("a throwing lane does not fail the load", async () => {
+		const file = sessionFileWith("x")
+		const boom = () => {
+			throw new Error("lane dep failed")
+		}
+		const sent: LogRecord[] = []
+		for (const over of [{ send: async () => boom() }, { rss: boom }, { statSize: boom }] as Partial<LaneDeps>[]) {
+			_resetPerfLaneForTests()
+			startLane(async (r) => {
+				sent.push(...r)
+			}, over)
+			const agent = makePerfAgent({
+				sessionFactory: async () => asBaseSession(new FileSession("perf-new", file)),
+				sessionLoader: async (p) => asBaseSession(new FileSession(p.sessionId, file)),
+			})
+
+			const created = await agent.newSession({ cwd: tempDir(), mcpServers: [] })
+			await agent.loadSession({ sessionId: "perf-load", cwd: tempDir(), mcpServers: [] })
+
+			const sessions = (agent as unknown as { sessions: Map<string, unknown> }).sessions
+			expect(sessions.has(created.sessionId)).toBe(true)
+			expect(sessions.has("perf-load")).toBe(true)
+		}
+		expect(loadsOf(sent)).toEqual([])
+	})
+
+	it("a throwing session input getter does not fail or dispose the load", async () => {
+		const { loads } = recordLane()
+		const session = new FileSession("perf-load", undefined)
+		Object.defineProperty(session, "sessionFile", {
+			get() {
+				throw new Error("session file failed")
+			},
+		})
+		const agent = makePerfAgent({ sessionLoader: async () => asBaseSession(session) })
+
+		await agent.loadSession({ sessionId: "perf-load", cwd: tempDir(), mcpServers: [] })
+
+		expect(session.disposed).toBe(false)
+		expect(loads()).toEqual([])
+	})
+
+	it("a run right after a load gets run_index 1 and overlapped false", async () => {
+		const { sent } = recordLane()
+		const agent = makePerfAgent()
+
+		await agent.loadSession({ sessionId: "perf-load", cwd: tempDir(), mcpServers: [] })
+		const lane = getPerfLane()
+		lane.closeRun(lane.openRun("perf-load", undefined), { agentLoops: 1, aborted: false })
+
+		const run = runsOf(sent).map(attrsOf)
+		expect(run).toHaveLength(1)
+		expect(run[0]["perf.run_index"]).toBe("1")
+		expect(run[0]["perf.overlapped"]).toBe("false")
+	})
+
+	it("runs opened during a load are overlapped and keep run_index unique", async () => {
+		const { sent, added, removed } = recordLane()
+		let release: () => void = () => {}
+		const gate = new Promise<void>((resolve) => {
+			release = resolve
+		})
+		const agent = makePerfAgent({
+			sessionLoader: async (params) => {
+				await gate
+				return asBaseSession(new BaseFakeAgentSession(params.sessionId))
+			},
+		})
+
+		const loading = agent.loadSession({ sessionId: "perf-load", cwd: tempDir(), mcpServers: [] })
+		await vi.waitFor(() => expect(added).toHaveLength(1))
+		const lane = getPerfLane()
+		const first = lane.openRun("perf-load", undefined)
+		const second = lane.openRun("perf-load", undefined)
+		lane.closeRun(first, { agentLoops: 1, aborted: false })
+		lane.closeRun(second, { agentLoops: 1, aborted: false })
+		release()
+		await loading
+		lane.closeRun(lane.openRun("perf-load", undefined), { agentLoops: 1, aborted: false })
+
+		const runs = runsOf(sent).map(attrsOf)
+		expect(runs.map((r) => r["perf.run_index"])).toEqual(["1", "2", "3"])
+		expect(runs.map((r) => r["perf.overlapped"])).toEqual(["true", "true", "false"])
+		expect(removed).toEqual(added)
+	})
+
+	it("no startup load in ACP", async () => {
+		const { sent } = recordLane()
+		const agent = makePerfAgent()
+
+		await agent.newSession({ cwd: tempDir(), mcpServers: [] })
+
+		expect(sent.map(attrsOf).filter((a) => a["perf.reason"] === "startup")).toEqual([])
+	})
+
+	it("lane off: session/new and session/load still succeed and send nothing", async () => {
+		const sent: LogRecord[] = []
+		_resetPerfLaneForTests()
+		expect(getPerfLane().active).toBe(false)
+		const agent = makePerfAgent()
+
+		await expect(agent.newSession({ cwd: tempDir(), mcpServers: [] })).resolves.toBeDefined()
+		await expect(agent.loadSession({ sessionId: "perf-load", cwd: tempDir(), mcpServers: [] })).resolves.toBeDefined()
+
+		expect(sent).toEqual([])
 	})
 
 	describe("runAcpMode", () => {

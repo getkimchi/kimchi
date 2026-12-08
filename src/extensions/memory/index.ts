@@ -41,7 +41,7 @@
 import { randomUUID } from "node:crypto"
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
-import { MEMORY_SAVED_STATUS_KEY, MEMORY_STATUS_KEY } from "../../components/status-line.js"
+import { MEMORY_SAVED_STATUS_KEY, MEMORY_STATUS_KEY } from "../../components/memory-status.js"
 import { loadConfig } from "../../config.js"
 import { submitTimingMark } from "../submit-timing.js"
 import {
@@ -106,6 +106,7 @@ import {
 } from "./recall.js"
 import { recallNeedFacets, recallNeedFingerprint, shouldEvaluateRecallNeed } from "./recall-need.js"
 import { createScopedSearcher } from "./scoped-searcher.js"
+import { memoryProcessEnabled } from "./session-eligibility.js"
 import { getSessionMemoryOverride, setSessionMemoryOverride } from "./session-toggle.js"
 import {
 	createMemoryTelemetryReporter,
@@ -229,6 +230,9 @@ export interface MemoryExtensionDeps {
 	 *  instance (correct for ACP servers hosting concurrent sessions in one
 	 *  process); tests inject a fixed id. */
 	captureId?: string
+	/** The parent session's override key for an in-process worker. Only settings
+	 * are shared: transcript capture stays with this runtime's session and captureId. */
+	overrideSessionKey?: object
 }
 
 /**
@@ -329,6 +333,7 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 			type: "boolean",
 			default: false,
 		})
+		if (!memoryProcessEnabled()) return
 		if (!isEnabled()) return
 
 		// Session-scoped memory toggle: the /memory command (this surface) and
@@ -338,7 +343,7 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 		// the delivery ledger so the next start recomputes cleanly. The key is
 		// captured at the first agent start (the factory itself has no ctx);
 		// before that the default (active) applies.
-		let sessionKey: object | undefined
+		let sessionKey: object | undefined = deps.overrideSessionKey
 		let lastActive: boolean | undefined
 		let recallGeneration = 0
 		let activeDeadline: RecallDeadline | undefined
@@ -605,9 +610,9 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 					captureSessionId: captureId,
 					confirm: async (message) => ctx.ui.confirm("Memory reset", message),
 					memoryState: {
-						read: () => getSessionMemoryOverride(ctx.sessionManager),
+						read: () => getSessionMemoryOverride(deps.overrideSessionKey ?? ctx.sessionManager),
 						setSession: (enabled) => {
-							setSessionMemoryOverride(ctx.sessionManager, enabled)
+							setSessionMemoryOverride(deps.overrideSessionKey ?? ctx.sessionManager, enabled)
 						},
 					},
 				})
@@ -625,7 +630,7 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 				// /memory disable drops the recall count at once — flip detection
 				// at the next agent start would clear it too, but a stale count
 				// shouldn't linger between management commands.
-				if (ctx.hasUI && getSessionMemoryOverride(ctx.sessionManager) === false) {
+				if (ctx.hasUI && getSessionMemoryOverride(deps.overrideSessionKey ?? ctx.sessionManager) === false) {
 					ctx.ui.setStatus(MEMORY_STATUS_KEY, undefined)
 					clearSavedStatus(ctx)
 				}
@@ -1035,7 +1040,8 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 			// (set_memory_enabled) both hold the same instance for one session
 			// runtime, so object identity is the one key both sides already share
 			// without agreeing on an id accessor — and the WeakMap entry dies with
-			// the session (see session-toggle.ts).
+			// the session (see session-toggle.ts). In-process workers receive the
+			// parent's key from runAgent so they cannot bypass a user's off choice.
 			sessionKey ??= ctx.sessionManager
 			const active = memoryActive()
 			if (active !== lastActive) {
