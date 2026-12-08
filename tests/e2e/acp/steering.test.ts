@@ -418,6 +418,86 @@ describe("ACP integration — yielded foreground completion policies", () => {
 	)
 
 	it(
+		"does not duplicate a result during a manual non-opted foreground join",
+		async () => {
+			const childHold = new Promise<void>((resolve) => {
+				releaseChild = resolve
+			})
+			const steer = "Handle this message, then join the foreground child explicitly."
+			let joinAgentId: string | undefined
+			fixture = await startAcpFixture({
+				artifactName: "steering-foreground-manual-join",
+				clientMeta: { "kimchi.dev": { backgroundRuns: false } },
+				responses: [
+					...foregroundChildResponses(childHold),
+					{ match: (request) => bodyText(request).includes(steer), stream: [steeredResponse] },
+					{
+						match: (request) => {
+							const body = bodyText(request)
+							if (body.includes(childResult) || !body.includes("Foreground subagent(s)")) return false
+							joinAgentId = body.match(/Foreground subagent\(s\) ([0-9a-f-]+)/)?.[1]
+							return joinAgentId !== undefined
+						},
+						toolCalls: [
+							{
+								function: {
+									name: "get_subagent_result",
+									get arguments() {
+										if (!joinAgentId) throw new Error("foreground join agent ID was not captured")
+										return JSON.stringify({ agent_id: joinAgentId, wait: true })
+									},
+								},
+							},
+						],
+					},
+					{ match: (request) => bodyText(request).includes(childResult), stream: [finalResponse] },
+				],
+			})
+			const { sessionId, promptPromise } = await startYieldedPrompt(fixture, childTask, steer)
+			await waitForSessionUpdate(
+				fixture,
+				sessionId,
+				(update) =>
+					update.sessionUpdate === "agent_message_chunk" &&
+					update.content.type === "text" &&
+					update.content.text.includes(steeredResponse),
+			)
+			// The model has accepted the guard and issued the explicit blocking join.
+			// Release the child while that join owns the tool result.
+			await waitForSessionUpdate(fixture, sessionId, (update) => {
+				if (
+					(update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") ||
+					update.title !== "get_subagent_result" ||
+					update.status !== "in_progress"
+				) {
+					return false
+				}
+				const input = update.rawInput as { agent_id?: string; wait?: boolean } | undefined
+				return input?.agent_id === joinAgentId && input?.wait === true
+			})
+			releaseChild?.()
+			await waitForSessionUpdate(
+				fixture,
+				sessionId,
+				(update) =>
+					update.sessionUpdate === "agent_message_chunk" &&
+					update.content.type === "text" &&
+					update.content.text.includes(finalResponse),
+			)
+			expect((await promptPromise).stopReason).toBe("end_turn")
+			const resultBody = modelBodies(fixture).find((body) => body.includes(childResult))
+			expect(resultBody).toBeDefined()
+			expect(resultBody, "the explicit tool result is sufficient; do not add an automatic notification").not.toContain(
+				"<task-notification>",
+			)
+			expect(
+				fixture.client.extNotifications.filter((notification) => notification.method.includes("background_run_")),
+			).toEqual([])
+		},
+		STARTUP_TIMEOUT_MS + PROMPT_TIMEOUT_MS,
+	)
+
+	it(
 		"drains a non-opted model chain after one join reminder",
 		async () => {
 			const childHold = new Promise<void>((resolve) => {

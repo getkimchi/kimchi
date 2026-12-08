@@ -1397,6 +1397,9 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 	// Cancellation retires automatic continuation for the current prompt only.
 	// A fresh queued-input yield removes the record from this weak retiree set.
 	const retiredYieldedForeground = new WeakSet<AgentRecord>()
+	// An explicit blocking join owns the tool result while it waits. Suppress
+	// only its automatic completion notification, not its prompt ownership.
+	const foregroundManualJoins = new WeakSet<AgentRecord>()
 
 	function unresolvedYieldedForeground(): AgentRecord[] {
 		return manager
@@ -1424,7 +1427,9 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 	const foregroundJoinGate = {
 		hasPending: () => unresolvedYieldedForeground().some((record) => isActiveStatus(record.status)),
 		shouldDeliver: (record: AgentRecord) =>
-			(foregroundJoinGateEnabled || foregroundJoinDeliveryArmed) && unresolvedYieldedForeground().includes(record),
+			(foregroundJoinGateEnabled || foregroundJoinDeliveryArmed) &&
+			!foregroundManualJoins.has(record) &&
+			unresolvedYieldedForeground().includes(record),
 		cancel: retireForegroundContinuation,
 	}
 
@@ -3146,24 +3151,30 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 
 				let waitOutcome: AgentWaitOutcome | undefined
 				if (params.wait && record.status === "running" && record.promise) {
-					// Bounded, interruptible join: honor the tool's abort signal and
-					// the wait cap instead of blocking the caller's run indefinitely.
-					// On timeout/abort the result stays unconsumed and the completion
-					// nudge stays armed, so the notification still delivers the result.
-					waitOutcome = await waitForAgentCompletion(record.promise, {
-						signal,
-						hasPendingUserInput: () => ctx.hasPendingMessages(),
-					})
-					// Rejoining and yielding after cancellation makes this record
-					// eligible for the newer prompt, not the cancelled one.
-					if (waitOutcome === "user_input") {
-						retiredYieldedForeground.delete(record)
-						record.foregroundCompletionCanWake = canWakeAfterTurn
-						if (!canWakeAfterTurn) foregroundJoinGuardOutstanding = false
-					}
-					if (waitOutcome === "completed") {
-						record.resultConsumed = true
-						cancelNudge(params.agent_id as string)
+					const manualBlockingJoin = unresolvedYieldedForeground().includes(record)
+					if (manualBlockingJoin) foregroundManualJoins.add(record)
+					try {
+						// Bounded, interruptible join: honor the tool's abort signal and
+						// the wait cap instead of blocking the caller's run indefinitely.
+						// On timeout/abort the result stays unconsumed and the completion
+						// nudge stays armed, so the notification still delivers the result.
+						waitOutcome = await waitForAgentCompletion(record.promise, {
+							signal,
+							hasPendingUserInput: () => ctx.hasPendingMessages(),
+						})
+						// Rejoining and yielding after cancellation makes this record
+						// eligible for the newer prompt, not the cancelled one.
+						if (waitOutcome === "user_input") {
+							retiredYieldedForeground.delete(record)
+							record.foregroundCompletionCanWake = canWakeAfterTurn
+							if (!canWakeAfterTurn) foregroundJoinGuardOutstanding = false
+						}
+						if (waitOutcome === "completed") {
+							record.resultConsumed = true
+							cancelNudge(params.agent_id as string)
+						}
+					} finally {
+						foregroundManualJoins.delete(record)
 					}
 				}
 

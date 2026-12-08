@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { getParsedCliArgs } from "../../cli-args.js"
 import { asSession, BaseFakeAgentSession } from "../../modes/acp/__mocks__/fake-agent-session.js"
+import { getForegroundJoinGate } from "./foreground-continuation.js"
 import {
 	AGENT_MODEL_PARAMETER_DESCRIPTION,
 	buildAgentToolGuidelines,
@@ -2149,7 +2150,7 @@ describe("Agent foreground path under mid-run session invalidation", () => {
 	})
 
 	async function yieldForeground(mode: "tui" | "rpc" = "tui") {
-		const { piMock, manager, live, tool } = setupDeferredForeground()
+		const { piMock, manager, live, tool, run } = setupDeferredForeground()
 		const execPromise = startForegroundExecute(tool, { ...live.ctx, mode }, `call-foreground-follow-up-${mode}`)
 		const record = [...manager._records.values()][0]
 		vi.mocked(live.ctx.hasPendingMessages).mockReturnValue(true)
@@ -2159,8 +2160,74 @@ describe("Agent foreground path under mid-run session invalidation", () => {
 		expect(result.content[0]?.text).toContain("Wait released for queued user input")
 		expect(record.status).toBe("running")
 		expect(record.isBackground).toBe(false)
-		return { piMock, manager, record, live }
+		return { piMock, manager, record, live, run }
 	}
+
+	it("does not duplicate a foreground result when a manual non-opted join completes", async () => {
+		vi.useFakeTimers()
+		const { piMock, manager, record, live, run } = await yieldForeground("rpc")
+		const rpcCtx = { ...live.ctx, mode: "rpc" as const }
+		await piMock.emit("session_start", { type: "session_start" }, rpcCtx)
+		expect(getForegroundJoinGate(rpcCtx.sessionManager)?.hasPending()).toBe(true)
+		vi.mocked(live.ctx.hasPendingMessages).mockReturnValue(false)
+
+		const resultTool = getRegisteredTool(piMock.api as unknown as ReturnType<typeof makeMockPi>, "get_subagent_result")
+		const joinPromise = resultTool.execute(
+			"call-manual-foreground-join",
+			{ agent_id: record.id as string, wait: true },
+			undefined,
+			undefined,
+			rpcCtx,
+		)
+		record.status = "completed"
+		record.result = "the explicit join consumes this result once"
+		record.completedAt = Date.now()
+		manager.onComplete(record)
+		run.resolve(record.result as string)
+		const joined = await joinPromise
+
+		expect(joined.content[0]?.text).toContain("the explicit join consumes this result once")
+		expect(record.resultConsumed).toBe(true)
+		expect(
+			vi
+				.mocked(piMock.api.sendMessage)
+				.mock.calls.filter(([message]) => (message as { customType?: string }).customType === "subagent-notification"),
+		).toEqual([])
+	})
+
+	it("restores automatic foreground completion after a manual join yields again", async () => {
+		vi.useFakeTimers()
+		const { piMock, manager, record, live } = await yieldForeground("rpc")
+		const rpcCtx = { ...live.ctx, mode: "rpc" as const }
+		await piMock.emit("session_start", { type: "session_start" }, rpcCtx)
+		expect(getForegroundJoinGate(rpcCtx.sessionManager)?.hasPending()).toBe(true)
+		const resultTool = getRegisteredTool(piMock.api as unknown as ReturnType<typeof makeMockPi>, "get_subagent_result")
+
+		vi.mocked(live.ctx.hasPendingMessages).mockReturnValue(false)
+		const joinPromise = resultTool.execute(
+			"call-manual-foreground-join-yields",
+			{ agent_id: record.id as string, wait: true },
+			undefined,
+			undefined,
+			rpcCtx,
+		)
+		vi.mocked(live.ctx.hasPendingMessages).mockReturnValue(true)
+		await vi.advanceTimersByTimeAsync(50)
+		const joined = await joinPromise
+		expect(joined.content[0]?.text).toContain("Wait released for queued user input")
+		expect(record.status).toBe("running")
+		expect(record.resultConsumed).not.toBe(true)
+
+		record.status = "completed"
+		record.result = "completion remains deliverable after the manual join yields"
+		record.completedAt = Date.now()
+		manager.onComplete(record)
+		expect(
+			vi
+				.mocked(piMock.api.sendMessage)
+				.mock.calls.filter(([message]) => (message as { customType?: string }).customType === "subagent-notification"),
+		).toHaveLength(1)
+	})
 
 	it("schedules an opted-in ACP follow-up for a yielded foreground Agent", async () => {
 		vi.useFakeTimers()
