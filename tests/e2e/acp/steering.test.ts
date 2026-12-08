@@ -395,6 +395,11 @@ describe("ACP integration — yielded foreground completion policies", () => {
 				"the actual child result reaches the parent after release",
 			).toBe(true)
 
+			if (backgroundRuns) {
+				// Settlement flushes usage and artifacts after the final streamed
+				// output, then emits the run boundary. Wait before taking a snapshot.
+				await waitForExtNotification(fixture, "_kimchi.dev/background_run_end")
+			}
 			const boundaries = fixture.client.extNotifications.filter(
 				(notification) =>
 					notification.method === "_kimchi.dev/background_run_start" ||
