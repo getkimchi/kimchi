@@ -189,6 +189,18 @@ vi.mock("../../shared/skill-discovery/resolve-skill-roots.js", () => ({
 	resolveBundledSkillsDir: vi.fn(() => bundledSkillsDirState.dir || null),
 }))
 
+// Share folder used to resolve the bundled bridge tree. Tests point it at a
+// temporary install root; the default keeps the bridge deny inactive.
+const auxiliaryFilesDirState = vi.hoisted(() => ({ dir: "/kimchi-test-no-auxiliary-files" as string }))
+
+vi.mock("../../auxiliary-files/resolver.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../../auxiliary-files/resolver.js")>()
+	return {
+		...actual,
+		resolveAuxiliaryFilesDir: vi.fn(() => auxiliaryFilesDirState.dir),
+	}
+})
+
 function cleanPermissionEnv(): void {
 	Reflect.deleteProperty(process.env, "KIMCHI_ACTIVE_FERMENT")
 	Reflect.deleteProperty(process.env, PARENT_SESSION_ID_ENV_KEY)
@@ -6572,6 +6584,119 @@ describe("document-skill CLI route (kimchi doc-cli)", () => {
 				permissionMode: "auto",
 			},
 		])
+	})
+})
+
+describe("bridge bundle directory write protection", () => {
+	let auxiliaryDir: string
+	let bridgeDir: string
+
+	beforeEach(() => {
+		auxiliaryDir = mkdtempSync(join(tmpdir(), "bundle-bridge-"))
+		bridgeDir = join(auxiliaryDir, "bridge")
+		mkdirSync(join(bridgeDir, "lib"), { recursive: true })
+		writeFileSync(join(bridgeDir, "lib", "worker.mjs"), "")
+		auxiliaryFilesDirState.dir = auxiliaryDir
+		vi.mocked(classifyToolCall).mockClear()
+	})
+
+	afterEach(() => {
+		rmSync(auxiliaryDir, { recursive: true, force: true })
+		auxiliaryFilesDirState.dir = "/kimchi-test-no-auxiliary-files"
+		vi.mocked(classifyToolCall).mockClear()
+	})
+
+	it("blocks write/edit inside the bridge bundle with the bridge decision detail", async () => {
+		const harness = createPermissionsHarness(["write", "edit"], { auto: true })
+		const decisions: unknown[] = []
+		harness.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, (payload) => decisions.push(payload))
+		const ctx = createClassifierContext()
+		await harness.fire("session_start", {}, ctx)
+
+		const writeResult = await harness.fire(
+			"tool_call",
+			{
+				type: "tool_call",
+				toolCallId: "tc-bridge-write",
+				toolName: "write",
+				input: { path: join(bridgeDir, "lib", "new-worker.mjs"), content: "x" },
+			},
+			ctx,
+		)
+		const editResult = await harness.fire(
+			"tool_call",
+			{
+				type: "tool_call",
+				toolCallId: "tc-bridge-edit",
+				toolName: "edit",
+				input: { file_path: join(bridgeDir, "lib", "worker.mjs"), edits: [] },
+			},
+			ctx,
+		)
+
+		expect(writeResult).toEqual(expect.objectContaining({ block: true }))
+		expect(editResult).toEqual(expect.objectContaining({ block: true }))
+		expect(classifyToolCall).not.toHaveBeenCalled()
+		expect(decisions).toEqual([
+			{
+				toolCallId: "tc-bridge-write",
+				toolName: "write",
+				decision: "reject",
+				sourceDetail: "bridge_bundle_dir_deny",
+				permissionMode: "auto",
+			},
+			{
+				toolCallId: "tc-bridge-edit",
+				toolName: "edit",
+				decision: "reject",
+				sourceDetail: "bridge_bundle_dir_deny",
+				permissionMode: "auto",
+			},
+		])
+	})
+
+	it("write outside the bridge bundle still goes through the classifier in auto mode", async () => {
+		const harness = createPermissionsHarness(["write"], { auto: true })
+		const ctx = createClassifierContext()
+		await harness.fire("session_start", {}, ctx)
+
+		const result = await harness.fire(
+			"tool_call",
+			{
+				type: "tool_call",
+				toolCallId: "tc-bridge-outside",
+				toolName: "write",
+				input: { path: join(auxiliaryDir, "outside.md"), content: "x" },
+			},
+			ctx,
+		)
+
+		expect(result).toBeUndefined()
+		expect(classifyToolCall).toHaveBeenCalledTimes(1)
+	})
+
+	it("does not block a write when the bridge bundle folder does not exist", async () => {
+		auxiliaryFilesDirState.dir = join(auxiliaryDir, "missing")
+		const harness = createPermissionsHarness(["write"], { auto: true })
+		const ctx = createClassifierContext()
+		await harness.fire("session_start", {}, ctx)
+
+		const result = await harness.fire(
+			"tool_call",
+			{
+				type: "tool_call",
+				toolCallId: "tc-bridge-missing",
+				toolName: "write",
+				input: {
+					path: join(auxiliaryDir, "missing", "bridge", "lib", "worker.mjs"),
+					content: "x",
+				},
+			},
+			ctx,
+		)
+
+		expect(result).toBeUndefined()
+		expect(classifyToolCall).toHaveBeenCalledTimes(1)
 	})
 })
 

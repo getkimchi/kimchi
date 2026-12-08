@@ -32,6 +32,7 @@ const DECISION_SOURCE: Record<PermissionDecisionSourceDetail, DecisionSource> = 
 	builtin_safe: "config",
 	bundled_skill_cli: "config",
 	bundled_skill_dir_deny: "config",
+	bridge_bundle_dir_deny: "config",
 	readonly: "config",
 	mcp_gateway_readonly: "config",
 	mcp_readonly_annotation: "config",

@@ -62,6 +62,7 @@ describe("handleToolDecision", () => {
 			["no_ui", "config"],
 			["bundled_skill_cli", "config"],
 			["bundled_skill_dir_deny", "config"],
+			["bridge_bundle_dir_deny", "config"],
 			["mcp_gateway_readonly", "config"],
 			["mcp_readonly_annotation", "config"],
 			["classifier", "hook"],
