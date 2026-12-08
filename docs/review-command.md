@@ -39,8 +39,11 @@ its commit date so staleness is explicit. Local bases are not fetched, and
 working-tree comparisons keep their usual HEAD base.
 
 GitHub PR URLs and GitLab MR URLs, including nested groups and self-hosted
-GitLab, may be used inside or outside a checkout. Completions use the same target
-grammar and keep the complete command text when an option or branch is selected.
+GitLab, may be used inside or outside a checkout. GitHub PR tabs `changes`,
+`files`, `commits`, and `checks`, and GitLab MR tabs `diffs`, `commits`, and
+`pipelines`, are accepted with an optional trailing slash; resolution uses the
+canonical PR/MR URL. Completions use the same target grammar and keep the
+complete command text when an option or branch is selected.
 
 PR/MR metadata comes from `gh` or `glab`. A missing CLI or unusable
 authentication falls back to the unauthenticated public provider API with a
