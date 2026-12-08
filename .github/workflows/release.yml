@@ -178,6 +178,9 @@ jobs:
             echo "$out" | grep -q "usage: $cli.mjs" || { echo "$cli.mjs did not print usage"; exit 1; }
           done
 
+      - name: Verify the reconciliation worker starts under the binary
+        run: node scripts/verify-bridge-worker.mjs
+
       # The updater runs the same check on a downloaded binary before it installs it.
       - name: Verify the bash parser self-check
         shell: bash
