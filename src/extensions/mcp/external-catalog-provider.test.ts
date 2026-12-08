@@ -4,6 +4,7 @@ import type { GatewayConnector, GatewayConnectorContext } from "./gateway-connec
 const mocks = vi.hoisted(() => ({
 	resolveContext: vi.fn(),
 	loadConnectors: vi.fn(),
+	loadTools: vi.fn(),
 	runOAuth: vi.fn(),
 	disconnectOAuth: vi.fn(),
 	refreshCatalog: vi.fn(),
@@ -23,6 +24,7 @@ vi.mock("pi-mcp-adapter", () => ({ refreshMcpServerCatalog: mocks.refreshCatalog
 vi.mock("./gateway-connections.js", () => ({
 	resolveGatewayConnectorContext: mocks.resolveContext,
 	loadGatewayConnectors: mocks.loadConnectors,
+	loadGatewayConnectorTools: mocks.loadTools,
 }))
 vi.mock("./gateway-oauth.js", () => ({
 	runGatewayOAuth: mocks.runOAuth,
@@ -65,6 +67,7 @@ describe("gateway external catalog provider", () => {
 			headers: { Authorization: `Bearer ${authState.token}` },
 		}))
 		mocks.loadConnectors.mockResolvedValue({ connectors: [connector()] })
+		mocks.loadTools.mockResolvedValue({ tools: [{ name: "list_events" }] })
 	})
 
 	it("shares one in-flight registry load and briefly caches the snapshot", async () => {
@@ -100,6 +103,30 @@ describe("gateway external catalog provider", () => {
 		await expect(provider.load()).resolves.toEqual([
 			expect.objectContaining({ errorMessage: "OAuth status unavailable: service unavailable" }),
 		])
+	})
+
+	it("loads one connector's tools on expansion and never reuses another credential's entries", async () => {
+		const provider = createGatewayExternalCatalogProvider()
+		const refreshed = await provider.refresh?.("conn-1")
+		expect(refreshed).toHaveLength(1)
+		expect(refreshed?.[0]).toMatchObject({ id: "conn-1", tools: [{ name: "list_events" }] })
+		expect(refreshed?.[0]?.toolsPending).toBeUndefined()
+
+		mocks.loadConnectors.mockResolvedValue({ connectors: [connector({ id: "other", name: "Other" })] })
+		authState.token = "token-b"
+		const other = await provider.refresh?.("other")
+		expect(other?.map((entry) => entry.id)).toEqual(["other"])
+		expect(other?.some((entry) => entry.id === "conn-1")).toBe(false)
+	})
+
+	it("clears a previous tool-loading error after a successful retry", async () => {
+		const provider = createGatewayExternalCatalogProvider()
+		mocks.loadTools.mockResolvedValueOnce({ tools: [], toolsError: "temporary failure" })
+		const failed = await provider.refresh?.("conn-1")
+		expect(failed?.[0]?.errorMessage).toBe("temporary failure")
+		const recovered = await provider.refresh?.("conn-1")
+		expect(recovered?.[0]?.tools).toEqual([{ name: "list_events" }])
+		expect(recovered?.[0]?.errorMessage).toBeUndefined()
 	})
 
 	it("authenticates the connector and refreshes every gateway server name", async () => {

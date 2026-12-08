@@ -263,7 +263,7 @@ index 089da2c..70b62c5 100644
      return manifest.piConfig
    } catch {
 diff --git a/commands.ts b/commands.ts
-index da763cf..cef184a 100644
+index da763cf..7980a2a 100644
 --- a/commands.ts
 +++ b/commands.ts
 @@ -4,7 +4,18 @@ import { isDeepStrictEqual } from "node:util";
@@ -352,7 +352,7 @@ index da763cf..cef184a 100644
  export async function showStatus(state: McpExtensionState, ctx: ExtensionContext): Promise<void> {
    if (!ctx.hasUI) return;
  
-@@ -205,6 +275,34 @@ export async function showStatus(state: McpExtensionState, ctx: ExtensionContext
+@@ -205,6 +275,36 @@ export async function showStatus(state: McpExtensionState, ctx: ExtensionContext
      lines.push(`${statusIcon} ${name}: ${status}${toolSuffix}`);
    }
  
@@ -372,9 +372,11 @@ index da763cf..cef184a 100644
 +      const icon = entry.status === "connected" || entry.status === "org-managed" ? "✓" : entry.status === "error" || entry.status === "unavailable" ? "✗" : "⚠";
 +      const toolNames = entry.tools.map((tool) => tool.name);
 +      const shownTools = toolNames.slice(0, 5).join(", ");
-+      const toolSuffix = toolNames.length > 0
-+        ? ` (${toolNames.length} tools: ${shownTools}${toolNames.length > 5 ? ", …" : ""})`
-+        : " (0 tools)";
++      const toolSuffix = entry.toolsPending
++        ? " (tools load on expand)"
++        : toolNames.length > 0
++          ? ` (${toolNames.length} tools: ${shownTools}${toolNames.length > 5 ? ", …" : ""})`
++          : " (0 tools)";
 +      const detailText = [
 +        entry.details ? sanitizeTerminalText(entry.details) : "",
 +        entry.errorMessage ? sanitizeTerminalText(entry.errorMessage) : "",
@@ -387,7 +389,7 @@ index da763cf..cef184a 100644
    if (state.config.settings?.freezeDirectTools === true) {
      lines.push("", "Direct tools frozen; active registrations may differ from current metadata.");
    }
-@@ -705,6 +803,7 @@ function buildMcpPanelCallbacks(
+@@ -705,6 +805,7 @@ function buildMcpPanelCallbacks(
    config: McpConfig,
    ctx: ExtensionContext,
    getOverlayHandle?: () => OverlayHandle | undefined,
@@ -395,7 +397,7 @@ index da763cf..cef184a 100644
  ): McpPanelCallbacks {
    // Panel-only diagnostics keep status inspection from mutating connection
    // failure state while allowing the existing panel failure UI to show why the
-@@ -762,9 +861,14 @@ function buildMcpPanelCallbacks(
+@@ -762,9 +863,14 @@ function buildMcpPanelCallbacks(
      getFailureMessage: (serverName: string) => state.blockedProjectServers?.get(serverName)?.reason
        ?? authStatusFailures.get(serverName) ?? getFailureMessage(state, serverName),
      refreshCacheAfterReconnect: (serverName: string) => {
@@ -412,7 +414,7 @@ index da763cf..cef184a 100644
    };
  }
  
-@@ -798,7 +902,8 @@ export async function openMcpPanel(
+@@ -798,7 +904,8 @@ export async function openMcpPanel(
    const { lines: noticeLines, fingerprint } = buildSharedConfigNoticeLines(configPath, ctx.cwd);
  
    let overlayHandle: OverlayHandle | undefined;
@@ -422,7 +424,7 @@ index da763cf..cef184a 100644
  
    const { createMcpPanel } = await import("./mcp-panel.ts");
    let configChanged = false;
-@@ -880,6 +985,70 @@ export async function openMcpPanel(
+@@ -880,6 +987,70 @@ export async function openMcpPanel(
    return { configChanged };
  }
  
@@ -493,7 +495,7 @@ index da763cf..cef184a 100644
  export async function openMcpAuthPanel(
    state: McpExtensionState,
    pi: ExtensionAPI,
-@@ -888,10 +1057,13 @@ export async function openMcpAuthPanel(
+@@ -888,10 +1059,13 @@ export async function openMcpAuthPanel(
  ): Promise<PanelFlowResult> {
    if (!ctx.hasUI) return { configChanged: false };
    if (!canRenderPanel(ctx)) {
@@ -509,7 +511,7 @@ index da763cf..cef184a 100644
      ctx.ui.notify("Use /mcp-auth <server> to authenticate a server from the in-memory SDK config.", "info");
      return { configChanged: false };
    }
-@@ -900,16 +1072,16 @@ export async function openMcpAuthPanel(
+@@ -900,16 +1074,16 @@ export async function openMcpAuthPanel(
    const oauthServers = Object.entries(config.mcpServers).filter(
      ([, definition]) => !isServerDisabled(definition) && supportsOAuth(definition),
    );
@@ -532,7 +534,7 @@ index da763cf..cef184a 100644
    const { createMcpPanel } = await import("./mcp-panel.ts");
  
    await new Promise<void>((resolve) => {
-@@ -935,3 +1107,4 @@ export async function openMcpAuthPanel(
+@@ -935,3 +1109,4 @@ export async function openMcpAuthPanel(
  
    return { configChanged: false };
  }
@@ -1241,10 +1243,10 @@ index 45343f8..987f5e7 100644
              let authState = supportsOAuth(definition)
                  ? definition.auth === undefined
 diff --git a/dist/types.d.ts b/dist/types.d.ts
-index cd540e2..217a984 100644
+index cd540e2..b7ed5a0 100644
 --- a/dist/types.d.ts
 +++ b/dist/types.d.ts
-@@ -519,9 +519,93 @@ export interface McpConfig {
+@@ -519,9 +519,95 @@ export interface McpConfig {
      settings?: McpSettings;
      claudePlugins?: ClaudePluginConfig[];
  }
@@ -1266,6 +1268,8 @@ index cd540e2..217a984 100644
 +    errorMessage?: string;
 +    /** Optional secondary detail shown with the entry (policy, hints). */
 +    details?: string;
++    /** Tools have not been fetched yet; load them when the connector is expanded. */
++    toolsPending?: boolean;
 +    tools: McpExternalTool[];
 +    canAuthenticate?: boolean;
 +    canDisconnect?: boolean;
@@ -1338,7 +1342,7 @@ index cd540e2..217a984 100644
  }
  export type ServerDefinition = ServerEntry;
  export interface ToolMetadata {
-@@ -644,6 +728,11 @@ export interface McpPanelCallbacks {
+@@ -644,6 +730,11 @@ export interface McpPanelCallbacks {
              error: string;
          }[];
      };
@@ -1350,7 +1354,7 @@ index cd540e2..217a984 100644
  }
  export interface McpPanelResult {
      changes: Map<string, true | string[] | false>;
-@@ -651,9 +740,15 @@ export interface McpPanelResult {
+@@ -651,9 +742,15 @@ export interface McpPanelResult {
      disabledChanges: Map<string, boolean>;
      cancelled: boolean;
  }
@@ -2769,7 +2773,7 @@ index 219c949..43ed93c 100644
  export const DEFAULT_MCP_DETAILS_MAX_BYTES = 16 * 1024;
  const SCRIPT_PIPE_HINT_MIN_BYTES = 8 * 1024;
 diff --git a/mcp-panel.ts b/mcp-panel.ts
-index b2a4afe..242ddde 100644
+index b2a4afe..d7a8909 100644
 --- a/mcp-panel.ts
 +++ b/mcp-panel.ts
 @@ -3,7 +3,16 @@ import { copyToClipboard, type Theme } from "@earendil-works/pi-coding-agent";
@@ -3057,7 +3061,7 @@ index b2a4afe..242ddde 100644
        server.disabled = !server.disabled;
        this.updateDirty();
        this.tui.requestRender();
-@@ -867,8 +1003,124 @@ class McpPanel {
+@@ -867,8 +1003,127 @@ class McpPanel {
      }
    }
  
@@ -3106,7 +3110,10 @@ index b2a4afe..242ddde 100644
 +
 +  private async expandExternalEntry(server: ServerState): Promise<void> {
 +    if (!server.expanded && server.tools.length === 0) await this.refreshExternalEntry(server);
-+    server.expanded = !server.expanded;
++    const refreshed = this.servers.find(
++      (candidate) => candidate.externalCatalogId === server.externalCatalogId && candidate.externalEntryId === server.externalEntryId,
++    ) ?? server;
++    refreshed.expanded = !refreshed.expanded;
 +    this.rebuildVisibleItems();
 +    this.cursorIndex = Math.min(this.cursorIndex, Math.max(0, this.visibleItems.length - 1));
 +  }
@@ -3182,7 +3189,7 @@ index b2a4afe..242ddde 100644
      if (server.connectionStatus === "connecting" || server.connectionStatus === "disabled" || server.connectionStatus === "blocked") return;
      const serverName = sanitizeDisplayText(server.name);
      if (server.signInProvider !== undefined) {
-@@ -880,7 +1132,7 @@ class McpPanel {
+@@ -880,7 +1135,7 @@ class McpPanel {
        return;
      }
  
@@ -3191,7 +3198,7 @@ index b2a4afe..242ddde 100644
      this.authNotice = `Authenticating ${serverName}...`;
      this.tui.requestRender();
  
-@@ -908,6 +1160,10 @@ class McpPanel {
+@@ -908,6 +1163,10 @@ class McpPanel {
    }
  
    private reconnectServer(server: ServerState, options: { afterAuth?: boolean } = {}): void {
@@ -3202,7 +3209,7 @@ index b2a4afe..242ddde 100644
      if (server.connectionStatus === "connecting" || server.connectionStatus === "disabled" || server.connectionStatus === "blocked") return;
      const serverName = sanitizeDisplayText(server.name);
      server.connectionStatus = "connecting";
-@@ -943,7 +1199,7 @@ class McpPanel {
+@@ -943,7 +1202,7 @@ class McpPanel {
    private toggleItem(item: VisibleItem): void {
      if (this.authOnly) return;
      const server = this.servers[item.serverIndex];
@@ -3211,7 +3218,7 @@ index b2a4afe..242ddde 100644
      if (item.type === "server") {
        const newState = !server.tools.every((t) => t.isDirect);
        if (server.source === "import" && newState) {
-@@ -968,6 +1224,7 @@ class McpPanel {
+@@ -968,6 +1227,7 @@ class McpPanel {
    }
  
    private toggleToolDirect(server: ServerState, tool: ToolState): void {
@@ -3219,7 +3226,7 @@ index b2a4afe..242ddde 100644
      tool.isDirect = !tool.isDirect;
      server.directCount += tool.isDirect ? 1 : -1;
      server.directTokens += tool.isDirect ? tool.estimatedTokens : -tool.estimatedTokens;
-@@ -1125,7 +1382,7 @@ class McpPanel {
+@@ -1125,7 +1385,7 @@ class McpPanel {
      };
    }
  
@@ -4001,10 +4008,10 @@ index bb543fb..6058af1 100644
        return this.fullText.render(width);
      }
 diff --git a/types.ts b/types.ts
-index 6fdf19b..664fc3f 100644
+index 6fdf19b..c78cf3c 100644
 --- a/types.ts
 +++ b/types.ts
-@@ -729,9 +729,93 @@ export interface McpConfig {
+@@ -729,9 +729,95 @@ export interface McpConfig {
    claudePlugins?: ClaudePluginConfig[];
  }
  
@@ -4028,6 +4035,8 @@ index 6fdf19b..664fc3f 100644
 +  errorMessage?: string;
 +  /** Optional secondary detail shown with the entry (policy, hints). */
 +  details?: string;
++  /** Tools have not been fetched yet; load them when the connector is expanded. */
++  toolsPending?: boolean;
 +  tools: McpExternalTool[];
 +  canAuthenticate?: boolean;
 +  canDisconnect?: boolean;
@@ -4098,7 +4107,7 @@ index 6fdf19b..664fc3f 100644
  }
  
  // Alias for clarity
-@@ -860,6 +944,11 @@ export interface McpPanelCallbacks {
+@@ -860,6 +946,11 @@ export interface McpPanelCallbacks {
    refreshCacheAfterReconnect: (serverName: string) => ServerCacheEntry | null;
    /** Present when Pi's built-in MCP has sign-ins the adapter can import. */
    importPiSignIns?: () => { imported: string[]; failed: { server: string; error: string }[] };
@@ -4110,7 +4119,7 @@ index 6fdf19b..664fc3f 100644
  }
  
  export interface McpPanelResult {
-@@ -869,14 +958,22 @@ export interface McpPanelResult {
+@@ -869,14 +960,22 @@ export interface McpPanelResult {
    cancelled: boolean;
  }
  
@@ -4138,7 +4147,7 @@ index 6fdf19b..664fc3f 100644
  }
  
  export function getServerPrefix(
-@@ -885,28 +982,51 @@ export function getServerPrefix(
+@@ -885,28 +984,51 @@ export function getServerPrefix(
  ): string {
    if (mode === "none") return "";
    if (mode === "short") {
@@ -4199,7 +4208,7 @@ index 6fdf19b..664fc3f 100644
  }
  
  export function resolveToolPrefix(
-@@ -990,10 +1110,14 @@ export function formatPromptCommandName(
+@@ -990,10 +1112,14 @@ export function formatPromptCommandName(
  }
  
  function getLegacyServerPrefix(serverName: string, mode: ToolPrefix): string {
@@ -4217,7 +4226,7 @@ index 6fdf19b..664fc3f 100644
  }
  
  function formatLegacyToolName(toolName: string, serverName: string, prefix: ToolPrefix): string {
-@@ -1053,13 +1177,25 @@ export function createToolSelectorCandidateIndex(
+@@ -1053,13 +1179,25 @@ export function createToolSelectorCandidateIndex(
    };
  }
  

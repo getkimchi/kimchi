@@ -78,7 +78,7 @@ function policyDetails(connector: GatewayConnector): string {
 	}
 	if (connector.allowedToolNames.length > 0) parts.push(`allow: ${connector.allowedToolNames.join(", ")}`)
 	if (connector.blockedToolNames.length > 0) parts.push(`block: ${connector.blockedToolNames.join(", ")}`)
-	if (connector.toolsPending) parts.push("tools load on expand")
+
 	return parts.join(" · ")
 }
 
@@ -97,6 +97,7 @@ export function toExternalCatalogEntry(
 			: {}),
 		details: policyDetails(connector),
 		tools: externalTools(connector),
+		...(connector.toolsPending ? { toolsPending: true } : {}),
 		canAuthenticate: connector.authType === "oauthApp",
 		canDisconnect: connector.authType === "oauthApp" && connector.authStatus !== "unknown",
 	}
@@ -203,10 +204,10 @@ export function createGatewayExternalCatalogProvider(
 					entryId,
 					refreshOptions?.signal ? { signal: refreshOptions.signal } : {},
 				)
-				const updated = { ...connector, ...loaded, toolsPending: false }
+				const updated = { ...connector, toolsError: undefined, ...loaded, toolsPending: false }
 				connectorsById.set(entryId, updated)
-				const entries = (cachedEntries?.entries ?? []).map((entry) =>
-					entry.id === entryId ? toExternalCatalogEntry(updated) : entry,
+				const entries = [...connectorsById.values()].map((candidate) =>
+					candidate.id === entryId ? toExternalCatalogEntry(updated) : toExternalCatalogEntry(candidate),
 				)
 				cachedEntries = { key: contextKey(ctx), at: Date.now(), entries }
 				return entries
