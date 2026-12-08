@@ -13,6 +13,7 @@ import {
 	type GatewayConnectorAuthStatus,
 	type GatewayConnectorContext,
 	loadGatewayConnectors,
+	loadGatewayConnectorTools,
 	resolveGatewayConnectorContext,
 } from "./gateway-connections.js"
 import { disconnectGatewayOAuth, runGatewayOAuth } from "./gateway-oauth.js"
@@ -77,6 +78,7 @@ function policyDetails(connector: GatewayConnector): string {
 	}
 	if (connector.allowedToolNames.length > 0) parts.push(`allow: ${connector.allowedToolNames.join(", ")}`)
 	if (connector.blockedToolNames.length > 0) parts.push(`block: ${connector.blockedToolNames.join(", ")}`)
+	if (connector.toolsPending) parts.push("tools load on expand")
 	return parts.join(" · ")
 }
 
@@ -189,7 +191,26 @@ export function createGatewayExternalCatalogProvider(
 		id: GATEWAY_SERVER_NAME,
 		title: CATALOG_TITLE,
 		load,
-		refresh: async (_entryId, refreshOptions) => {
+		refresh: async (entryId, refreshOptions) => {
+			if (entryId) {
+				const ctx = await resolveGatewayConnectorContext(
+					refreshOptions?.signal ? { signal: refreshOptions.signal } : {},
+				)
+				if (!ctx) return []
+				const connector = await resolveConnector(ctx, entryId, refreshOptions?.signal)
+				const loaded = await loadGatewayConnectorTools(
+					ctx,
+					entryId,
+					refreshOptions?.signal ? { signal: refreshOptions.signal } : {},
+				)
+				const updated = { ...connector, ...loaded, toolsPending: false }
+				connectorsById.set(entryId, updated)
+				const entries = (cachedEntries?.entries ?? []).map((entry) =>
+					entry.id === entryId ? toExternalCatalogEntry(updated) : entry,
+				)
+				cachedEntries = { key: contextKey(ctx), at: Date.now(), entries }
+				return entries
+			}
 			const refreshError = await refreshRuntime(refreshOptions?.signal)
 			if (refreshError) throw new Error(refreshError)
 			invalidateCache()

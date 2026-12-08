@@ -3,15 +3,12 @@ import { verifyApiKey } from "../../api/organizations.js"
 import { gatewayAuthHeaders, resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
 import { getEnvironmentApiKey, readApiKeyFromConfigFile, resolveEndpoints } from "../../config.js"
 import { boundedResponse, fetchWithRetry } from "../../utils/http.js"
-import { mapWithConcurrency } from "../../utils/map-concurrency.js"
 import { isSecureUrl } from "./gateway.js"
 
 const PAGE_LIMIT = 100
 const MAX_PAGES = 50
 const REQUEST_TIMEOUT_MS = 10_000
 const MAX_RESPONSE_CHARS = 1_000_000
-const TOOL_FETCH_CONCURRENCY = 4
-const MAX_CONNECTOR_TOOLS = 20_000
 const ORG_CACHE_TTL_MS = 30_000
 let verifiedOrg: { tokenHash: string; organizationId: string; at: number } | undefined
 
@@ -33,6 +30,7 @@ export interface GatewayConnector {
 	allowedToolNames: string[]
 	blockedToolNames: string[]
 	tools: GatewayConnectorTool[]
+	toolsPending?: boolean
 	toolsError?: string
 	authStatus: GatewayConnectorAuthStatus
 }
@@ -326,54 +324,51 @@ export async function loadGatewayConnectors(
 	])
 	options.signal?.throwIfAborted()
 	const appById = new Map(oauthAppsResult.apps.map((app) => [app.id, app]))
-	let remainingToolBudget = MAX_CONNECTOR_TOOLS
-	let truncationWarning: string | undefined
-	const connectors = await mapWithConcurrency(
-		connections,
-		TOOL_FETCH_CONCURRENCY,
-		async (connection): Promise<GatewayConnector> => {
-			const { type, oauthAppId } = authType(connection.auth)
-			let tools: GatewayConnectorTool[] = []
-			let toolsError: string | undefined
-			try {
-				if (remainingToolBudget > 0) {
-					const body = await fetchJson(
-						ctx,
-						`${orgPath}/mcp-gateway-admin/connections/${encodeURIComponent(connection.id)}/tools`,
-						options,
-					)
-					tools = parseTools(body)
-					remainingToolBudget -= tools.length
-					if (remainingToolBudget < 0) {
-						tools = []
-						truncationWarning = `Connector tool metadata truncated after ${MAX_CONNECTOR_TOOLS} tools.`
-					}
-				} else {
-					truncationWarning ??= `Connector tool metadata truncated after ${MAX_CONNECTOR_TOOLS} tools.`
-				}
-			} catch (error) {
-				if (options.signal?.aborted) throw options.signal.reason
-				toolsError = errorMessage(error)
-			}
-			return {
-				id: connection.id,
-				name: connection.name,
-				serverUri: connection.serverUri,
-				authType: type,
-				...(oauthAppId ? { oauthAppId } : {}),
-				toolPolicy: connection.defaultToolPolicy ?? "DEFAULT_TOOL_POLICY_ALLOW_ALL",
-				allowedToolNames: connection.allowedToolNames ?? [],
-				blockedToolNames: connection.blockedToolNames ?? [],
-				tools,
-				...(toolsError ? { toolsError } : {}),
-				authStatus: authStatus(type, oauthAppId ? appById.get(oauthAppId) : undefined),
-			}
-		},
-	)
-	const warning = [oauthAppsResult.warning, truncationWarning].filter(Boolean).join(" ") || undefined
+	const connectors = connections.map((connection): GatewayConnector => {
+		const { type, oauthAppId } = authType(connection.auth)
+		return {
+			id: connection.id,
+			name: connection.name,
+			serverUri: connection.serverUri,
+			authType: type,
+			...(oauthAppId ? { oauthAppId } : {}),
+			toolPolicy: connection.defaultToolPolicy ?? "DEFAULT_TOOL_POLICY_ALLOW_ALL",
+			allowedToolNames: connection.allowedToolNames ?? [],
+			blockedToolNames: connection.blockedToolNames ?? [],
+			tools: [],
+			toolsPending: true,
+			authStatus: authStatus(type, oauthAppId ? appById.get(oauthAppId) : undefined),
+		}
+	})
+	const warning = oauthAppsResult.warning
 	return {
 		connectors,
 		...(warning ? { warning } : {}),
+	}
+}
+
+export interface GatewayConnectorToolsResult {
+	tools: GatewayConnectorTool[]
+	toolsError?: string
+}
+
+/** Fetch tools for one connector only; panel expansion uses this instead of scanning all tools. */
+export async function loadGatewayConnectorTools(
+	ctx: GatewayConnectorContext,
+	connectionId: string,
+	options: { signal?: AbortSignal; fetchImpl?: typeof globalThis.fetch } = {},
+): Promise<GatewayConnectorToolsResult> {
+	const orgPath = `/ai-optimizer/v1beta/organizations/${encodeURIComponent(ctx.organizationId)}`
+	try {
+		const body = await fetchJson(
+			ctx,
+			`${orgPath}/mcp-gateway-admin/connections/${encodeURIComponent(connectionId)}/tools`,
+			options,
+		)
+		return { tools: parseTools(body) }
+	} catch (error) {
+		if (options.signal?.aborted) throw options.signal.reason
+		return { tools: [], toolsError: errorMessage(error) }
 	}
 }
 

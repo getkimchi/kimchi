@@ -33,7 +33,7 @@ it("shows gateway connectors and auth state through /mcp status", async () => {
 		const notifications = fixture.client.extNotifications.map((entry) => JSON.stringify(entry.params)).join("\n")
 		expect(notifications).toContain("connected")
 		expect(notifications).toContain("needs auth")
-		expect(notifications).toContain("list_events")
+		expect(notifications).toContain("tools load on expand")
 	} finally {
 		await fixture.stop()
 	}

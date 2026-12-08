@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest"
 import fixture from "./__fixtures__/gateway-connector-contract.json" with { type: "json" }
-import { type GatewayConnectorContext, GatewayConnectorError, loadGatewayConnectors } from "./gateway-connections.js"
+import {
+	type GatewayConnectorContext,
+	GatewayConnectorError,
+	loadGatewayConnectors,
+	loadGatewayConnectorTools,
+} from "./gateway-connections.js"
 
 const ctx: GatewayConnectorContext = {
 	apiBaseUrl: "https://api.example.com",
@@ -48,8 +53,11 @@ describe("loadGatewayConnectors", () => {
 			"disconnected",
 			"org-managed",
 		])
-		expect(result.connectors[0]?.tools.map((tool) => tool.name)).toEqual(["list_events", "create_event"])
-		expect(result.connectors[1]?.tools.map((tool) => tool.name)).toEqual(["list_issues"])
+		expect(result.connectors.every((connector) => connector.tools.length === 0)).toBe(true)
+		const calendar = await loadGatewayConnectorTools(ctx, "11111111-1111-4111-8111-111111111111", { fetchImpl })
+		const issues = await loadGatewayConnectorTools(ctx, "22222222-2222-4222-8222-222222222222", { fetchImpl })
+		expect(calendar.tools.map((tool) => tool.name)).toEqual(["list_events", "create_event"])
+		expect(issues.tools.map((tool) => tool.name)).toEqual(["list_issues"])
 		expect(result.connectors[2]?.oauthAppId).toBeUndefined()
 		expect(requests.every((request) => request.headers.get("authorization") === "Bearer test-token")).toBe(true)
 		expect(requests.some((request) => request.url.pathname.endsWith("/mcp-gateway-admin/connections"))).toBe(true)
@@ -82,7 +90,12 @@ describe("loadGatewayConnectors", () => {
 		const result = await loadGatewayConnectors(ctx, { fetchImpl })
 		expect(result.warning).toContain("OAuth status unavailable")
 		expect(result.connectors.map((connector) => connector.authStatus)).toEqual(["unknown", "unknown", "org-managed"])
-		expect(result.connectors.every((connector) => connector.toolsError)).toBe(true)
+		expect(result.connectors.every((connector) => connector.toolsError === undefined)).toBe(true)
+		await expect(
+			loadGatewayConnectorTools(ctx, "11111111-1111-4111-8111-111111111111", { fetchImpl }),
+		).resolves.toMatchObject({
+			toolsError: expect.stringContaining("tools unavailable"),
+		})
 	})
 
 	it("keeps caller auth state isolated per credential", async () => {
@@ -131,7 +144,10 @@ describe("loadGatewayConnectors", () => {
 			return json({ items: [fixture.connections.items[0]], nextPageCursor: "", totalCount: 1 })
 		}
 		await expect(
-			loadGatewayConnectors(ctx, { signal: controller.signal, fetchImpl: fetchImpl as typeof globalThis.fetch }),
+			loadGatewayConnectorTools(ctx, "connection-1", {
+				signal: controller.signal,
+				fetchImpl: fetchImpl as typeof globalThis.fetch,
+			}),
 		).rejects.toThrow()
 	})
 
@@ -147,7 +163,7 @@ describe("loadGatewayConnectors", () => {
 		expect(verify.mock.calls[0]?.[1]).toMatchObject({ retry: { maxRetries: 2 } })
 	})
 
-	it("caps aggregate connector metadata with a truncation warning", async () => {
+	it("does not fetch tools during catalog listing", async () => {
 		const connections = Array.from({ length: 11 }, (_, index) => ({
 			id: `connection-${index}`,
 			name: `Connection ${index}`,
@@ -166,9 +182,10 @@ describe("loadGatewayConnectors", () => {
 			return json({ items: connections, nextPageCursor: "", totalCount: connections.length })
 		}
 		const result = await loadGatewayConnectors(ctx, { fetchImpl: fetchImpl as typeof globalThis.fetch })
-		expect(toolRequests).toBe(11)
-		expect(result.warning).toContain("Connector tool metadata truncated after 20000 tools")
-		expect(result.connectors.at(-1)?.tools).toEqual([])
+		expect(toolRequests).toBe(0)
+		expect(result.warning).toBeUndefined()
+		await loadGatewayConnectorTools(ctx, "connection-0", { fetchImpl })
+		expect(toolRequests).toBe(1)
 	})
 
 	it("rejects oversized responses", async () => {
