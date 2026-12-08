@@ -1,14 +1,15 @@
 import { describe, expect, it, vi } from "vitest"
-import { createExtensionApi } from "../__mocks__/extension-api.js"
-import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import {
-	buildReviewOrchestratorPrompt,
-	createReviewOrchestratorExtension,
+	REVIEW_ORCHESTRATOR_TOOLS,
 	START_FOLLOW_UP_TOOL,
 	START_LENSES_TOOL,
 	WAIT_FOR_LENSES_TOOL,
 	WAIT_FOR_RESULTS_TOOL,
-} from "./orchestrator.js"
+} from "../../shared/review-orchestration-tools.js"
+import { isReviewOrchestrationToolName } from "../../shared/review-submissions.js"
+import { createExtensionApi } from "../__mocks__/extension-api.js"
+import type { ResolvedReviewTarget } from "../review-targets/types.js"
+import { buildReviewOrchestratorPrompt, createReviewOrchestratorExtension } from "./orchestrator.js"
 import { followUpPrompt, reviewerPrompt, reviewSetupCutoff } from "./panel.js"
 
 const target = {
@@ -24,6 +25,12 @@ function toolHooks() {
 }
 
 describe("review orchestrator tools", () => {
+	it("derives the orchestration permission catalog from the registered tool names", () => {
+		for (const toolName of [...REVIEW_ORCHESTRATOR_TOOLS, WAIT_FOR_LENSES_TOOL]) {
+			expect(isReviewOrchestrationToolName(toolName)).toBe(true)
+		}
+	})
+
 	it("uses the maximum wait by default to avoid spending turns polling", async () => {
 		const { api, getRegisteredTool } = createExtensionApi()
 		let timeout: number | undefined

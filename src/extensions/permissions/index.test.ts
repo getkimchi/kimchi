@@ -1,4 +1,14 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs"
+import { realpath } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type {
@@ -49,6 +59,7 @@ import { buildSystemPrompt, type EnvironmentInfo } from "../prompt-construction/
 import { createToolVisibility } from "../prompt-construction/tool-visibility.js"
 import { CUSTOM_BRANCH_ITEM, CUSTOM_BRANCH_PROMPT } from "../remote-run/git-workflow.js"
 import { runCloudAgent } from "../remote-run/runner.js"
+import { createReviewOrchestratorExtension } from "../review-panel/orchestrator.js"
 import {
 	createReconciliationSubmissionExtension,
 	REVIEW_RECONCILIATION_TOOL,
@@ -115,6 +126,11 @@ vi.mock("node:fs", async (importOriginal) => {
 		readFileSync: vi.fn(actual.readFileSync),
 		writeFileSync: vi.fn(actual.writeFileSync),
 	}
+})
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs/promises")>()
+	return { ...actual, realpath: vi.fn(actual.realpath) }
 })
 
 vi.mock("./classifier.js", async () => {
@@ -6917,6 +6933,27 @@ describe("review result submissions in plan mode", () => {
 		expect(classifyToolCall).not.toHaveBeenCalled()
 	})
 
+	it("does not classify registered review orchestration tools in ordinary permission mode", async () => {
+		vi.mocked(classifyToolCall).mockClear()
+		const { harness, ctx } = await plannedWorker(["start_lenses"], false, false)
+		createReviewOrchestratorExtension({
+			startLenses: vi.fn(),
+			waitForResults: vi.fn(),
+			startFollowUp: vi.fn(),
+		})(harness.pi)
+		const emitted = decisions(harness)
+
+		await expect(
+			harness.fire(
+				"tool_call",
+				{ type: "tool_call", toolCallId: "review-start-lenses", toolName: "start_lenses", input: {} },
+				ctx,
+			),
+		).resolves.toBeUndefined()
+		expect(emitted).toContainEqual(expect.objectContaining({ decision: "accept", sourceDetail: "readonly" }))
+		expect(classifyToolCall).not.toHaveBeenCalled()
+	})
+
 	it("keeps ordinary Bash behind plan_gate for a review worker", async () => {
 		const { harness, ctx } = await plannedWorker(["submit_finding", "bash"], true)
 		const emitted = decisions(harness)
@@ -8881,7 +8918,14 @@ describe("adhoc submit_plan org-policy dead-ends", () => {
 describe("inline worker permissions", () => {
 	type Harness = ReturnType<typeof createPermissionsHarness>
 	const parents: Array<{ harness: Harness; ctx: ExtensionContext }> = []
+	const temporaryDirectories: string[] = []
 	let sequence = 0
+
+	function temporaryWorkspace(): string {
+		const directory = mkdtempSync(join(tmpdir(), "review-install-consent-"))
+		temporaryDirectories.push(directory)
+		return directory
+	}
 
 	beforeEach(() => {
 		vi.mocked(classifyToolCall).mockClear()
@@ -8891,6 +8935,8 @@ describe("inline worker permissions", () => {
 	afterEach(async () => {
 		for (const parent of parents) await parent.harness.fire("session_shutdown", {}, parent.ctx)
 		parents.length = 0
+		for (const directory of temporaryDirectories) rmSync(directory, { recursive: true, force: true })
+		temporaryDirectories.length = 0
 		resetOrgPolicyForTests()
 	})
 
@@ -8904,6 +8950,7 @@ describe("inline worker permissions", () => {
 			preApproved?: PermissionsExtensionOptions["preApproved"]
 			modeOverride?: WorkerPermissionsOptions["modeOverride"]
 			userApprovals?: WorkerPermissionsOptions["userApprovals"]
+			workspaceRoots?: WorkerPermissionsOptions["workspaceRoots"]
 		} = {},
 	) {
 		const id = `worker-policy-${++sequence}`
@@ -8939,6 +8986,7 @@ describe("inline worker permissions", () => {
 				...(options.preApproved ? { preApproved: options.preApproved } : {}),
 				...(options.modeOverride ? { modeOverride: options.modeOverride } : {}),
 				...(options.userApprovals ? { userApprovals: options.userApprovals } : {}),
+				...(options.workspaceRoots ? { workspaceRoots: options.workspaceRoots } : {}),
 			}),
 		)
 		const workerCtx = {
@@ -9083,9 +9131,289 @@ describe("inline worker permissions", () => {
 		})
 	})
 
+	it("limits additional workspace roots to the worker's own review checkout and scratch directory", async () => {
+		const cwd = "/tmp/kimchi-review-worktrees/run-a/orchestrator-head-orchestrator-a/checkout"
+		const scratch = "/tmp/kimchi-review-worktrees/run-a/orchestrator-head-orchestrator-a/scratch"
+		const workspaceRoots = [cwd, scratch]
+		const fixture = await setup(
+			{},
+			{
+				cwd,
+				withParent: false,
+				modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" },
+				workspaceRoots,
+			},
+		)
+		const cases = [
+			{ target: join(scratch, "vitest.log"), allowed: true },
+			{ target: "/tmp/kimchi-review-worktrees/run-a/reviewer-head-adversarial-b/scratch/vitest.log", allowed: false },
+			{
+				target: "/tmp/kimchi-review-worktrees/run-b/orchestrator-head-orchestrator-b/scratch/vitest.log",
+				allowed: false,
+			},
+			{ target: "/tmp/unrelated/vitest.log", allowed: false },
+		]
+		for (const { target, allowed } of cases) {
+			vi.mocked(classifyToolCall).mockImplementationOnce(async (_candidates, _registry, call) => {
+				const command = String(call.input.command)
+				const redirectTarget = command.match(/> (\/tmp\/\S+) 2>&1$/)?.[1]
+				const inScope =
+					redirectTarget !== undefined &&
+					call.workspaceRoots?.some((root) => redirectTarget === join(root, "vitest.log"))
+				return inScope
+					? { verdict: "safe", reason: "write is inside an authorized workspace root", riskScore: "low", ok: true }
+					: {
+							verdict: "requires-confirmation",
+							reason: "write is outside the authorized workspace roots",
+							riskScore: "low",
+							ok: true,
+						}
+			})
+			const result = await call(fixture.worker, fixture.workerCtx, "bash", {
+				command: `pnpm exec vitest run value.test.ts > ${target} 2>&1`,
+			})
+			if (allowed) expect(result).toBeUndefined()
+			else expect(result).toMatchObject({ block: true })
+		}
+		expect(vi.mocked(classifyToolCall).mock.calls.map(([, , call]) => call.workspaceRoots)).toEqual(
+			cases.map(() => workspaceRoots),
+		)
+	})
+
+	it("accepts a consented lockfile install behind the review toolchain PATH prefix", async () => {
+		const fixture = await setup(
+			{},
+			{
+				cwd: temporaryWorkspace(),
+				withParent: false,
+				modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" },
+				userApprovals: ["Dependency installation is approved only inside the assigned review worktree."],
+			},
+		)
+		vi.mocked(classifyToolCall).mockResolvedValueOnce({
+			verdict: "safe",
+			reason: "Lockfile-pinned dependency install within the approved worktree with an explicit host approval.",
+			riskScore: "medium",
+			userApproved: true,
+			ok: true,
+		})
+
+		expect(
+			await call(fixture.worker, fixture.workerCtx, "bash", {
+				command: 'export PATH="/opt/node/bin:$PATH" && pnpm install --frozen-lockfile',
+			}),
+		).toBeUndefined()
+	})
+
+	it("audits a consented PATH-prefixed install redirect into scratch and rejects another root", async () => {
+		const checkout = temporaryWorkspace()
+		const scratch = temporaryWorkspace()
+		const anotherRoot = temporaryWorkspace()
+		const fixture = await setup(
+			{},
+			{
+				cwd: checkout,
+				withParent: false,
+				modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" },
+				userApprovals: ["Dependency installation is approved only inside the assigned review roots."],
+				workspaceRoots: [checkout, scratch],
+			},
+		)
+		const decisions = vi.fn()
+		fixture.worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, decisions)
+		const approved = {
+			verdict: "safe",
+			reason: "approved in scope",
+			riskScore: "medium",
+			userApproved: true,
+			ok: true,
+		} as const
+		const install = (target: string) =>
+			`export PATH="/opt/node/bin:$PATH" && pnpm install --frozen-lockfile > ${target} 2>&1`
+
+		vi.mocked(classifyToolCall).mockResolvedValueOnce(approved)
+		expect(
+			await call(fixture.worker, fixture.workerCtx, "bash", { command: install(join(scratch, "install.log")) }),
+		).toBeUndefined()
+		expect(decisions).toHaveBeenCalledWith(
+			expect.objectContaining({ decision: "accept", sourceDetail: "user_approval", permissionMode: "auto" }),
+		)
+
+		decisions.mockClear()
+		vi.mocked(classifyToolCall).mockResolvedValueOnce(approved)
+		expect(
+			await call(fixture.worker, fixture.workerCtx, "bash", {
+				command: install(join(anotherRoot, "install.log")),
+			}),
+		).toMatchObject({ block: true })
+		expect(decisions).not.toHaveBeenCalledWith(expect.objectContaining({ sourceDetail: "user_approval" }))
+	})
+
+	it("fails closed for dynamic install arguments behind a PATH prefix despite classifier consent", async () => {
+		const checkout = temporaryWorkspace()
+		const scratch = temporaryWorkspace()
+		const fixture = await setup(
+			{},
+			{
+				cwd: checkout,
+				withParent: false,
+				modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" },
+				userApprovals: ["Dependency installation is approved only inside the assigned review roots."],
+				workspaceRoots: [checkout, scratch],
+			},
+		)
+		const decisions = vi.fn()
+		fixture.worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, decisions)
+
+		for (const prefix of ["$HOME/", "{one,two}/", "*/"]) {
+			decisions.mockClear()
+			vi.mocked(classifyToolCall).mockResolvedValueOnce({
+				verdict: "safe",
+				reason: "approved in scope",
+				riskScore: "medium",
+				userApproved: true,
+				ok: true,
+			})
+			const command = `export PATH="/opt/node/bin:$PATH" && pnpm install --prefix ${prefix} > ${join(
+				scratch,
+				"install.log",
+			)} 2>&1`
+			expect(await call(fixture.worker, fixture.workerCtx, "bash", { command })).toMatchObject({ block: true })
+			expect(decisions).not.toHaveBeenCalledWith(expect.objectContaining({ sourceDetail: "user_approval" }))
+		}
+	})
+
+	it("re-evaluates install consent when the parent enters Plan during scope resolution", async () => {
+		const cwd = temporaryWorkspace()
+		const fixture = await setup(
+			{},
+			{
+				cwd,
+				userApprovals: ["Dependency installation is approved only inside the assigned review worktree."],
+			},
+		)
+		const decisions = vi.fn()
+		fixture.worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, decisions)
+		vi.mocked(classifyToolCall).mockResolvedValueOnce({
+			verdict: "safe",
+			reason: "approved in scope",
+			riskScore: "medium",
+			userApproved: true,
+			ok: true,
+		})
+		let releaseScope: (path: string) => void = () => {}
+		const scopeResult = new Promise<string>((resolve) => {
+			releaseScope = resolve
+		})
+		vi.mocked(realpath).mockImplementationOnce(() => scopeResult)
+
+		const pending = call(fixture.worker, fixture.workerCtx, "bash", { command: "pnpm install --frozen-lockfile" })
+		await vi.waitFor(() => expect(vi.mocked(realpath)).toHaveBeenCalledWith(cwd))
+		await parentCommand(fixture.parent, fixture.parentCtx)("mode plan")
+		releaseScope(cwd)
+
+		await expect(pending).resolves.toMatchObject({ block: true, reason: expect.stringContaining("plan mode") })
+		expect(decisions).not.toHaveBeenCalledWith(expect.objectContaining({ sourceDetail: "user_approval" }))
+		expect(classifyToolCall).toHaveBeenCalledOnce()
+	})
+
+	it("accepts a static install redirect into an existing workspace parent", async () => {
+		const fixture = await setup(
+			{},
+			{
+				cwd: temporaryWorkspace(),
+				withParent: false,
+				modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" },
+				userApprovals: ["Dependency installation is approved only inside the assigned review worktree."],
+			},
+		)
+		vi.mocked(classifyToolCall).mockResolvedValueOnce({
+			verdict: "safe",
+			reason: "approved in scope",
+			riskScore: "medium",
+			userApproved: true,
+			ok: true,
+		})
+
+		expect(
+			await call(fixture.worker, fixture.workerCtx, "bash", { command: "pnpm install > install.log 2>&1" }),
+		).toBeUndefined()
+	})
+
+	it.each([
+		"pnpm install > $HOME/x",
+		'pnpm install > "$(cmd)"',
+		"pnpm install > ~/x",
+		"pnpm install > ${VAR}/x",
+		"pnpm install > $((1 + 1))/x",
+		"pnpm install > {a,b}.log",
+		"pnpm install > *.log",
+		"pnpm install >(cmd)",
+		"pnpm install > >(cmd)",
+	])("fails closed for a dynamic consented install redirect: %s", async (command) => {
+		const fixture = await setup(
+			{},
+			{
+				cwd: temporaryWorkspace(),
+				withParent: false,
+				modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" },
+				userApprovals: ["Dependency installation is approved only inside the assigned review worktree."],
+			},
+		)
+		const decisions = vi.fn()
+		fixture.worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, decisions)
+		vi.mocked(classifyToolCall).mockResolvedValueOnce({
+			verdict: "safe",
+			reason: "approved in scope",
+			riskScore: "medium",
+			userApproved: true,
+			ok: true,
+		})
+
+		expect(await call(fixture.worker, fixture.workerCtx, "bash", { command })).toMatchObject({ block: true })
+		expect(decisions).not.toHaveBeenCalledWith(expect.objectContaining({ sourceDetail: "user_approval" }))
+	})
+
+	it("rejects symlinked redirect escapes and destinations that cannot be resolved", async () => {
+		const cwd = temporaryWorkspace()
+		const outside = temporaryWorkspace()
+		const outsideFile = join(outside, "existing.log")
+		writeFileSync(outsideFile, "outside")
+		const linkedFile = join(cwd, "linked.log")
+		const linkedParent = join(cwd, "linked-parent")
+		symlinkSync(outsideFile, linkedFile)
+		symlinkSync(outside, linkedParent)
+		const fixture = await setup(
+			{},
+			{
+				cwd,
+				withParent: false,
+				modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" },
+				userApprovals: ["Dependency installation is approved only inside the assigned review worktree."],
+			},
+		)
+		const decisions = vi.fn()
+		fixture.worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, decisions)
+
+		for (const target of [linkedFile, join(linkedParent, "new.log"), join(cwd, "missing", "new.log")]) {
+			decisions.mockClear()
+			vi.mocked(classifyToolCall).mockResolvedValueOnce({
+				verdict: "safe",
+				reason: "approved in scope",
+				riskScore: "medium",
+				userApproved: true,
+				ok: true,
+			})
+			expect(
+				await call(fixture.worker, fixture.workerCtx, "bash", { command: `pnpm install > ${target}` }),
+			).toMatchObject({ block: true })
+			expect(decisions).not.toHaveBeenCalledWith(expect.objectContaining({ sourceDetail: "user_approval" }))
+		}
+	})
+
 	it("passes scoped user approvals to the classifier and preserves the no-consent block", async () => {
 		const userApprovals = ["Dependency installation is approved only inside this fixture worktree."]
-		const granted = await setup({ auto: true }, { userApprovals })
+		const granted = await setup({ auto: true }, { cwd: temporaryWorkspace(), userApprovals })
 		vi.mocked(classifyToolCall).mockResolvedValueOnce({
 			verdict: "safe",
 			reason: "approved in scope",
@@ -9119,7 +9447,7 @@ describe("inline worker permissions", () => {
 		const fixture = await setup(
 			{},
 			{
-				cwd: "/test",
+				cwd: temporaryWorkspace(),
 				withParent: false,
 				userApprovals: ["Dependency installation is approved only inside the assigned worktree."],
 				...(modeOverride ? { modeOverride } : {}),
@@ -9156,7 +9484,7 @@ describe("inline worker permissions", () => {
 		const fixture = await setup(
 			{},
 			{
-				cwd: "/test",
+				cwd: temporaryWorkspace(),
 				withParent: false,
 				userApprovals: ["Dependency installation is approved only inside the assigned worktree."],
 			},

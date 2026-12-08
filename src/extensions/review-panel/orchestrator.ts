@@ -1,6 +1,13 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
 import { registerReadOnlyToolProvider } from "../../shared/planning/tool-profile-manager.js"
+import {
+	REVIEW_ORCHESTRATOR_TOOLS,
+	START_FOLLOW_UP_TOOL,
+	START_LENSES_TOOL,
+	WAIT_FOR_LENSES_TOOL,
+	WAIT_FOR_RESULTS_TOOL,
+} from "../../shared/review-orchestration-tools.js"
 import { holdAgentWorkerInactivity } from "../agent-worker-context.js"
 import { normalizeReviewSetupCwd, type ReviewSetupDeclaration } from "../review-runner/setup.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
@@ -11,12 +18,6 @@ import { REVIEW_RECONCILIATION_TOOL } from "./reconciliation-tool.js"
 import { readReviewResources } from "./resources.js"
 import { REVIEW_RECONCILIATION_VERSION } from "./types.js"
 
-export const START_LENSES_TOOL = "start_lenses"
-export const WAIT_FOR_RESULTS_TOOL = "wait_for_results"
-/** Reopened persisted sessions may still contain calls using the former name. */
-export const WAIT_FOR_LENSES_TOOL = "wait_for_lenses"
-export const START_FOLLOW_UP_TOOL = "start_follow_up"
-export const REVIEW_ORCHESTRATOR_TOOLS = [START_LENSES_TOOL, WAIT_FOR_RESULTS_TOOL, START_FOLLOW_UP_TOOL] as const
 export const REVIEW_COMMAND_EXIT_STATUS_PROMPT =
 	"Preserve the real exit status of every test/validation command: never let a pipeline or trailing echo mask failure; redirect complete output before filtering it, or capture PIPESTATUS and exit with the captured status."
 export const REVIEW_PROBE_SAFETY_PROMPT =

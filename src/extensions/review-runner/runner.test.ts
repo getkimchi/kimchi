@@ -252,9 +252,10 @@ describe("review runner writer and worktree isolation", () => {
 			},
 		})
 
-		await runner.spawnReviewer({ id: "spec", prompt: "spec" })
+		const result = await runner.spawnReviewer({ id: "spec", prompt: "spec" })
 
 		expect(received?.permissionMode).toEqual({ mode: "auto", source: "runtime", initiatedBy: "system" })
+		expect(received?.workspaceRoots).toEqual([result.worktree.path, result.worktree.scratchDir])
 		expect(received?.userApprovals).toHaveLength(1)
 		expect(received?.userApprovals?.[0]).toContain("explicitly approved dependency installation")
 		expect(received?.userApprovals?.[0]).toContain(received?.cwd)

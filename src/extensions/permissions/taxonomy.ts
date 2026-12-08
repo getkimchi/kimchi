@@ -1007,7 +1007,9 @@ interface SegmentExpansion {
 
 export interface Segment {
 	tokens: string[]
-	ops: Array<{ op: string; target?: string }>
+	/** Redirect operations retain the parsed target so security-sensitive callers
+	 * can distinguish literal text from expansion and substitution syntax. */
+	ops: Array<{ op: string; target?: string; targetWord?: Word }>
 	/** Leading `KEY=value` assignments — stripped from tokens, applied at execution. */
 	env: string[]
 	expansion: SegmentExpansion
@@ -1073,8 +1075,8 @@ type CommandStage = Extract<Stage, { kind: "command" }>
 type ComplexStage = Extract<Stage, { kind: "complex" }>
 
 function addRedirect(segment: Segment, redirect: Redirect): void {
-	const target = redirect.target?.text
-	segment.ops.push(target === undefined ? { op: redirect.op } : { op: redirect.op, target })
+	const target = redirect.target
+	segment.ops.push(target ? { op: redirect.op, target: target.text, targetWord: target } : { op: redirect.op })
 	if (redirect.fd) segment.tokens.push(redirect.fd)
 	if (redirect.heredocStart) {
 		segment.tokens.push(redirect.heredocStart)

@@ -1,6 +1,7 @@
 import { lstat, readFile, stat } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { raceWithTimeout } from "../../shared/race-with-timeout.js"
+import { REVIEW_ORCHESTRATOR_TOOLS, WAIT_FOR_LENSES_TOOL } from "../../shared/review-orchestration-tools.js"
 import { utf8Prefix } from "../../shared/utf8-prefix.js"
 import { runAgent, type ToolActivity } from "../agents/manager/agent-runner.js"
 import { getSessionState } from "../bash-background/session-registry.js"
@@ -48,9 +49,7 @@ import {
 	createReviewOrchestratorExtension,
 	REVIEW_COMMAND_EXIT_STATUS_PROMPT,
 	REVIEW_EXECUTION_RULES_PROMPT,
-	REVIEW_ORCHESTRATOR_TOOLS,
 	REVIEW_PROBE_SAFETY_PROMPT,
-	WAIT_FOR_LENSES_TOOL,
 } from "./orchestrator.js"
 import {
 	candidateInputDigest,

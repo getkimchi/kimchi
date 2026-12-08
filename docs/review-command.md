@@ -156,14 +156,23 @@ execution is implied without a prompt, so it grants installation consent only
 when `--allow-install` was supplied; the command deliberately adds no second
 prompt for this implied-trust case.
 
-With consent, the review worker supplies a scoped approval fact to the ordinary
-classifier: dependency installation from that reviewer's assigned worktree and
-its ordinary cache/toolchain effects are already user-approved. The classifier
-must identify the semantic operation and its scope; there is no command-name or
-package-manager matching. Whenever a classifier verdict relies on consent,
-including in auto mode, a deterministic backstop also requires a single shell
-command without directory changes, substitutions, redirections, leading
-environment assignments, or explicit paths outside the reviewer's worktree.
+Each review worker's gate tells the ordinary classifier that exactly its
+assigned worktree and scratch directory are project-local workspace roots.
+Ordinary scoped tests and captured output can therefore be judged in scope even
+though scratch lives beside, rather than inside, the checkout. Another worker's
+or run's scratch directory, every other temporary directory, and the invoking
+session retain their existing out-of-scope behavior.
+
+With consent, the review worker also supplies a scoped approval fact to the
+ordinary classifier: dependency installation from that reviewer's assigned
+worktree and its ordinary cache/toolchain effects are already user-approved.
+The classifier must identify the semantic operation and its scope; there is no
+command-name or package-manager matching. Whenever a classifier verdict relies
+on consent, including in auto mode, a deterministic backstop also requires one
+shell command, optionally preceded by simple `export PATH=... &&` toolchain
+prefixes. It rejects directory changes, unsupported operators or substitutions,
+other exports, and explicit paths or output redirects outside the worker's
+workspace roots. The classifier still judges the original complete command.
 Consent-backed calls that fail this check retain the ordinary prompt or
 headless block. Safe verdicts that do not rely on consent keep the ordinary
 mode behavior. Deny rules, hard blocks, independent risks, and out-of-scope
@@ -175,6 +184,11 @@ mode counts as installation consent for an executing review without
 `--allow-install` or the interactive install choice, because it already
 bypasses install approval. Auto/default modes still require one of those
 choices, and static reviews never carry consent.
+
+Coordinator-owned submission, reconciliation, and orchestration tools are
+internal control flow. When the panel registers them as read-only providers,
+worker gates accept them without an LLM classification in ordinary executing
+modes; deny rules, hard blocks, and Plan behavior still take precedence.
 
 Static orchestrator, lenses, and follow-ups get only `read`, `grep`, `find`, and
 coordinator panel/submission tools—no Bash, write/edit, or other command tools.

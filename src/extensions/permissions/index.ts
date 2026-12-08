@@ -1,4 +1,5 @@
-import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path"
+import { lstat, realpath } from "node:fs/promises"
+import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path"
 import type { ExtensionAPI, ExtensionContext, InlineExtension, ToolCallEvent } from "@earendil-works/pi-coding-agent"
 import { isKeyRelease, matchesKey } from "@earendil-works/pi-tui"
 import { Type } from "typebox"
@@ -30,7 +31,7 @@ import {
 import * as PromptSupplementRegistry from "../../shared/planning/prompt-supplement-registry.js"
 import { getToolsForProfile, SUBMIT_PLAN_TOOL_NAME } from "../../shared/planning/tool-catalog.js"
 import * as ToolProfileManager from "../../shared/planning/tool-profile-manager.js"
-import { isReviewResultSubmissionToolName } from "../../shared/review-submissions.js"
+import { isReviewOrchestrationToolName, isReviewResultSubmissionToolName } from "../../shared/review-submissions.js"
 import { resolveBundledSkillsDir } from "../../shared/skill-discovery/resolve-skill-roots.js"
 import { notifyUser } from "../../utils/notify-user.js"
 import { isInSandboxCluster } from "../../utils/sandbox.js"
@@ -90,6 +91,7 @@ import { isStaleCtxError } from "../stale-ctx.js"
 import { markHarnessSteer } from "../steer-marker.js"
 import { CONFIRM_TODOS_TOOL_NAME, TODO_TOOL_NAMES } from "../todos/tool.js"
 import { getWorkId, saveToolPlan, tryWorkAttribution } from "../work-attribution.js"
+import type { Word } from "./bash-model.js"
 import { isDocCliCommand, isReadOnlyDocCliCommand, isUnderBundledSkillsDir } from "./bundled-skill-cli.js"
 import { classifyToolCallViaBreaker } from "./classifier-breaker.js"
 import {
@@ -298,26 +300,98 @@ function isWithinWorkerCwd(cwd: string, candidate: string): boolean {
 	return remainder === "" || (!isAbsolute(remainder) && remainder !== ".." && !remainder.startsWith(`..${sep}`))
 }
 
+const PATH_EXPORT_PREFIX = /^\s*export\s+PATH=('[^'\n]*'|"(?:[^"\\\n]|\\.)*"|[^\s;&|<>()`"'\\\n]+)\s*&&\s*/
+
+/** Strip only simple PATH exports before the scoped command. Other exports and
+ * substitutions keep the ordinary fail-closed path. The classifier still sees
+ * and judges the original command, including the chosen toolchain. */
+function stripLeadingPathExports(command: string): string | null {
+	let remaining = command
+	while (/^\s*export\b/.test(remaining)) {
+		const match = PATH_EXPORT_PREFIX.exec(remaining)
+		const value = match?.[1]
+		if (!match || !value || value.includes("`") || value.includes("$(")) return null
+		if (value.replaceAll(`\${PATH}`, "").replaceAll("$PATH", "").includes("$")) return null
+		remaining = remaining.slice(match[0].length)
+	}
+	return remaining
+}
+
+/** Resolve the destination that Bash opens, including symlinks. A new file is
+ * resolved through its existing parent; missing parents and every filesystem
+ * error fail closed. */
+async function canonicalizeRedirectDestination(target: string): Promise<string | undefined> {
+	try {
+		await lstat(target)
+	} catch (error) {
+		if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") return undefined
+		try {
+			return resolve(await realpath(dirname(target)), basename(target))
+		} catch {
+			return undefined
+		}
+	}
+	try {
+		return await realpath(target)
+	} catch {
+		return undefined
+	}
+}
+
+function isStaticRedirectWord(word: Word): boolean {
+	return !word.unknown && !word.globs && !word.brace && !word.procSubst && word.nested.length === 0
+}
+
 /**
  * Consent can remove a prompt only for a simple shell call whose explicit paths
- * stay in the worker cwd. Anything harder to prove keeps the ordinary prompt or
- * headless block; this is defense-in-depth, not a shell sandbox.
+ * stay in host-authorized workspace roots. Output redirects use the same roots;
+ * anything harder to prove keeps the ordinary prompt or headless block. This is
+ * defense-in-depth, not a shell sandbox.
  */
-function hasDeterministicUserApprovalScope(toolName: string, input: Record<string, unknown>, cwd: string): boolean {
+async function hasDeterministicUserApprovalScope(
+	toolName: string,
+	input: Record<string, unknown>,
+	cwd: string,
+	workspaceRoots?: readonly string[],
+): Promise<boolean> {
 	if (toolName !== "bash" || typeof input.command !== "string") return false
-	if (input.cwd !== undefined && (typeof input.cwd !== "string" || !isWithinWorkerCwd(cwd, resolve(cwd, input.cwd)))) {
-		return false
-	}
-	const segments = parseCommandSegments(input.command)
+	const roots = (workspaceRoots?.length ? workspaceRoots : [cwd]).map((root) => resolve(cwd, root))
+	const executionCwd = input.cwd === undefined ? cwd : typeof input.cwd === "string" ? resolve(cwd, input.cwd) : null
+	if (!executionCwd || !roots.some((root) => isWithinWorkerCwd(root, executionCwd))) return false
+	const command = stripLeadingPathExports(input.command)
+	if (command === null) return false
+	const segments = parseCommandSegments(command)
 	if (segments.length !== 1) return false
 	const segment = segments[0]
-	if (!segment || segment.tokens.length === 0 || segment.env.length > 0 || segment.ops.length > 0) return false
+	if (!segment || segment.tokens.length === 0 || segment.env.length > 0) return false
+	if (segment.expansion.param || segment.expansion.brace || segment.expansion.globs.length > 0) return false
 	if (["cd", "pushd", "popd"].includes(segment.tokens[0] ?? "")) return false
-	return segment.tokens.every((token) => {
-		const value = token.startsWith("--") && token.includes("=") ? token.slice(token.indexOf("=") + 1) : token
+	const isScopedPath = (value: string): boolean => {
 		if (value.startsWith("~") || value.split(/[\\/]/).includes("..")) return false
-		return !isAbsolute(value) || isWithinWorkerCwd(cwd, resolve(value))
+		return !isAbsolute(value) || roots.some((root) => isWithinWorkerCwd(root, resolve(value)))
+	}
+	const tokensAreScoped = segment.tokens.every((token) => {
+		const value = token.startsWith("--") && token.includes("=") ? token.slice(token.indexOf("=") + 1) : token
+		return isScopedPath(value)
 	})
+	if (!tokensAreScoped) return false
+	let realRoots: string[]
+	try {
+		realRoots = await Promise.all(roots.map((root) => realpath(root)))
+	} catch {
+		return false
+	}
+	for (const op of segment.ops) {
+		if (op.op === ">&") {
+			if (op.target === undefined || !/^\d+$/.test(op.target)) return false
+			continue
+		}
+		if (![">", ">>", ">|", "&>", "&>>"].includes(op.op) || !op.target || !op.targetWord) return false
+		if (!isStaticRedirectWord(op.targetWord) || !isScopedPath(op.target)) return false
+		const target = await canonicalizeRedirectDestination(resolve(executionCwd, op.target))
+		if (target === undefined || !realRoots.some((root) => isWithinWorkerCwd(root, target))) return false
+	}
+	return true
 }
 
 function resolvePrompter(ctx: ExtensionContext, worker = false): ToolPermissionPrompter | undefined {
@@ -372,6 +446,8 @@ export interface WorkerPermissionsOptions extends PermissionsExtensionOptions {
 	modeOverride?: PermissionModeState
 	/** Trusted-host facts about explicit user approvals and their scope, supplied to the classifier. */
 	userApprovals?: readonly string[]
+	/** Host-controlled workspace roots for this worker only. Relative roots resolve against its cwd. */
+	workspaceRoots?: readonly string[]
 }
 
 type GateOptions = ({ role: "main" } & PermissionsExtensionOptions) | ({ role: "worker" } & WorkerPermissionsOptions)
@@ -407,6 +483,10 @@ function isRegisteredReviewResultSubmission(pi: ExtensionAPI, toolName: string):
 	return isReviewResultSubmissionToolName(toolName) && ToolProfileManager.isProviderReadOnlyTool(pi, toolName)
 }
 
+function isRegisteredReviewOrchestrationTool(pi: ExtensionAPI, toolName: string): boolean {
+	return isReviewOrchestrationToolName(toolName) && ToolProfileManager.isProviderReadOnlyTool(pi, toolName)
+}
+
 function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	const isWorker = options.role === "worker"
 	const configuredModeOverride = options.role === "worker" ? options.modeOverride : undefined
@@ -415,6 +495,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		? { ...configuredModeOverride, mode: clampMode(configuredModeOverride.mode) }
 		: undefined
 	const userApprovals = options.role === "worker" ? options.userApprovals : undefined
+	const workspaceRoots = options.role === "worker" ? options.workspaceRoots : undefined
 	if (!isWorker) {
 		pi.registerFlag("plan", {
 			description: "Start in plan mode (read-only exploration).",
@@ -2265,7 +2346,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				}
 				if (
 					autoMcpDecision?.action !== "classify" &&
-					(isReadOnlyTool(toolName) || isRegisteredReviewResultSubmission(pi, event.toolName))
+					(isReadOnlyTool(toolName) ||
+						isRegisteredReviewResultSubmission(pi, event.toolName) ||
+						(isWorker && isRegisteredReviewOrchestrationTool(pi, event.toolName)))
 				) {
 					emitToolDecision(pi, event, mode, "accept", "readonly")
 					return undefined
@@ -2315,7 +2398,13 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					} = await classifyToolCallViaBreaker(
 						candidates,
 						ctx.modelRegistry,
-						{ toolName, input, cwd: ctx.cwd, ...(userApprovals?.length ? { userApprovals } : {}) },
+						{
+							toolName,
+							input,
+							cwd: ctx.cwd,
+							...(userApprovals?.length ? { userApprovals } : {}),
+							...(workspaceRoots?.length ? { workspaceRoots } : {}),
+						},
 						{
 							context: ctx,
 							timeoutMs: loaded.config.classifierTimeoutMs,
@@ -2418,7 +2507,11 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					const consentAccepted =
 						verdict.verdict === "safe" &&
 						consentRequested &&
-						hasDeterministicUserApprovalScope(toolName, input, ctx.cwd)
+						(await hasDeterministicUserApprovalScope(toolName, input, ctx.cwd, workspaceRoots))
+					// Scope resolution performs filesystem awaits too. Re-read the live
+					// worker policy before either acceptance path uses the captured mode.
+					refreshWorkerPolicy(ctx)
+					if (getRuntimePermissionMode().mode !== mode) continue
 					if (
 						verdict.verdict === "safe" &&
 						(consentAccepted || (!consentRequested && canClassifierSafeVerdictSkipPrompt(mode, promptAvailable)))

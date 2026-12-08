@@ -316,6 +316,8 @@ export interface RunOptions extends SessionResourceFlags {
 	permissionMode?: PermissionModeState
 	/** Trusted-host facts about explicit user approvals and their scope, supplied to the classifier. */
 	userApprovals?: readonly string[]
+	/** Host-controlled workspace roots for this worker's permission decisions only. */
+	workspaceRoots?: readonly string[]
 	/** Persist this agent run to a pre-created session file. Omit for in-memory sessions. */
 	sessionFile?: string
 	/** Directory that owns sessionFile; used for later /new or branch operations. */
@@ -708,6 +710,7 @@ ${skillLines}`
 	const workerPermissionsExtension = createWorkerPermissionsExtension({
 		...(options.permissionMode ? { modeOverride: options.permissionMode } : {}),
 		...(options.userApprovals?.length ? { userApprovals: options.userApprovals } : {}),
+		...(options.workspaceRoots?.length ? { workspaceRoots: options.workspaceRoots } : {}),
 		...(hostGateOptions?.preApproved ? { preApproved: hostGateOptions.preApproved } : {}),
 		...(hostGateOptions ? { askParent: false } : {}),
 		parentSessionId,
