@@ -9269,6 +9269,50 @@ describe("inline worker permissions", () => {
 		).toBeUndefined()
 	})
 
+	it("rejects attached short options while preserving ordinary install flags", async () => {
+		const checkout = temporaryWorkspace()
+		const outside = temporaryWorkspace()
+		const linkedOutside = join(checkout, "linked-outside")
+		symlinkSync(outside, linkedOutside)
+		const fixture = await setup(
+			{},
+			{
+				cwd: checkout,
+				withParent: false,
+				modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" },
+				userApprovals: ["Dependency installation is approved only inside the assigned review worktree."],
+				workspaceRoots: { checkoutRoot: checkout, outputRoots: [] },
+			},
+		)
+		const decisions = vi.fn()
+		fixture.worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, decisions)
+		const approved = {
+			verdict: "safe",
+			reason: "approved in scope",
+			riskScore: "medium",
+			userApproved: true,
+			ok: true,
+		} as const
+
+		for (const command of [
+			"pnpm -C/outside install",
+			`pnpm -C${linkedOutside} install`,
+			"pip install -t/outside pkg",
+			"pip install -t./inside pkg",
+			"pnpm -C=/outside install",
+		]) {
+			decisions.mockClear()
+			vi.mocked(classifyToolCall).mockResolvedValueOnce(approved)
+			expect(await call(fixture.worker, fixture.workerCtx, "bash", { command })).toMatchObject({ block: true })
+			expect(decisions).not.toHaveBeenCalledWith(expect.objectContaining({ sourceDetail: "user_approval" }))
+		}
+
+		for (const command of ["pnpm install --frozen-lockfile", "pnpm -r install"]) {
+			vi.mocked(classifyToolCall).mockResolvedValueOnce(approved)
+			expect(await call(fixture.worker, fixture.workerCtx, "bash", { command })).toBeUndefined()
+		}
+	})
+
 	it.each([
 		{ value: "/opt/node/bin:$PATH:/usr/bin", accepted: true },
 		{ value: "/opt/node/bin:$PATH/bin", accepted: true },
@@ -9361,6 +9405,43 @@ describe("inline worker permissions", () => {
 			}),
 		).toMatchObject({ block: true })
 		expect(decisions).not.toHaveBeenCalledWith(expect.objectContaining({ sourceDetail: "user_approval" }))
+	})
+
+	it("treats non-numeric descriptor redirect targets as scoped files", async () => {
+		const checkout = temporaryWorkspace()
+		const scratch = temporaryWorkspace()
+		const outside = temporaryWorkspace()
+		const fixture = await setup(
+			{},
+			{
+				cwd: checkout,
+				withParent: false,
+				modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" },
+				userApprovals: ["Dependency installation is approved only inside the assigned review roots."],
+				workspaceRoots: { checkoutRoot: checkout, outputRoots: [scratch] },
+			},
+		)
+		const approved = {
+			verdict: "safe",
+			reason: "approved in scope",
+			riskScore: "medium",
+			userApproved: true,
+			ok: true,
+		} as const
+
+		for (const target of ["install.log", join(scratch, "install.log")]) {
+			vi.mocked(classifyToolCall).mockResolvedValueOnce(approved)
+			expect(
+				await call(fixture.worker, fixture.workerCtx, "bash", { command: `pnpm install >& ${target}` }),
+			).toBeUndefined()
+		}
+
+		for (const target of [join(outside, "install.log"), "-"]) {
+			vi.mocked(classifyToolCall).mockResolvedValueOnce(approved)
+			expect(
+				await call(fixture.worker, fixture.workerCtx, "bash", { command: `pnpm install >& ${target}` }),
+			).toMatchObject({ block: true })
+		}
 	})
 
 	it("fails closed for dynamic install arguments behind a PATH prefix despite classifier consent", async () => {

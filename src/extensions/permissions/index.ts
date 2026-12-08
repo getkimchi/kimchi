@@ -383,6 +383,13 @@ async function hasDeterministicUserApprovalScope(
 	if (!segment || segment.tokens.length === 0 || segment.env.length > 0) return false
 	if (segment.expansion.param || segment.expansion.brace || segment.expansion.globs.length > 0) return false
 	if (["cd", "pushd", "popd"].includes(segment.tokens[0] ?? "")) return false
+	const hasAttachedShortOption = segment.tokens.some(
+		(token) =>
+			token.startsWith("-") &&
+			!token.startsWith("--") &&
+			(token.includes("=") || (token.length > 2 && /^-[A-Za-z][^=]/.test(token))),
+	)
+	if (hasAttachedShortOption) return false
 	const isScopedPath = (value: string, scopedRoots: readonly string[]): boolean => {
 		if (value.startsWith("~") || value.split(/[\\/]/).includes("..")) return false
 		return !isAbsolute(value) || scopedRoots.some((root) => isWithinWorkerCwd(root, resolve(value)))
@@ -414,10 +421,10 @@ async function hasDeterministicUserApprovalScope(
 	const realRoots = [realCheckoutRoot, ...realOutputRoots]
 	for (const op of segment.ops) {
 		if (op.op === ">&") {
-			if (op.target === undefined || !/^\d+$/.test(op.target)) return false
-			continue
+			if (op.target === "-") return false
+			if (op.target !== undefined && /^\d+$/.test(op.target)) continue
 		}
-		if (![">", ">>", ">|", "&>", "&>>"].includes(op.op) || !op.target || !op.targetWord) return false
+		if (![">", ">>", ">|", ">&", "&>", "&>>"].includes(op.op) || !op.target || !op.targetWord) return false
 		if (!isStaticRedirectWord(op.targetWord) || !isScopedPath(op.target, roots)) return false
 		const target = await canonicalizeDestination(resolve(executionCwd, op.target))
 		if (target === undefined || !realRoots.some((root) => isWithinWorkerCwd(root, target))) return false
