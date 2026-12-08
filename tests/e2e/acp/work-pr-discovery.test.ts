@@ -58,6 +58,9 @@ it("keeps tracked GitLab history in /work and shows only the checked-out branch'
 	vi.stubEnv("KIMCHI_TEST_PR_STATE", statePath)
 	// Shorten the 30 s reconciliation tick so the discovered-MR flip arrives in seconds.
 	vi.stubEnv("KIMCHI_E2E_RECONCILIATION_INTERVAL_MS", "1000")
+	// The fake Git provider replaces fetch inside the Kimchi process only; the reconciliation
+	// worker is a separate process and would reach the real provider. Keep this pass in-process.
+	vi.stubEnv("KIMCHI_E2E_RECONCILE_INLINE", "1")
 	fixture = await startAcpFixture({
 		artifactName: "work-pr-discovery",
 		extensionPath: fileURLToPath(new URL("../tui/support/fixtures/pr-api.js", import.meta.url)),

@@ -16,6 +16,9 @@ it("offers to watch the PR of a commit the agent pushed from a non-repository se
 	vi.stubEnv("GH_TOKEN", "pr-watch-fixture-token")
 	vi.stubEnv("KIMCHI_TEST_PR_WATCH", stateFile)
 	vi.stubEnv("KIMCHI_E2E_RECONCILIATION_INTERVAL_MS", "1000")
+	// The fake Git provider replaces fetch inside the Kimchi process only; the reconciliation
+	// worker is a separate process and would reach the real provider. Keep this pass in-process.
+	vi.stubEnv("KIMCHI_E2E_RECONCILE_INLINE", "1")
 	const fixture = await startAcpFixture({
 		artifactName: "pr-watch-session-work",
 		clientMeta: { "kimchi.dev": { prMonitoring: true, backgroundRuns: true } },
