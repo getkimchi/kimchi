@@ -346,6 +346,63 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 		expect(choices.choices[1].preselected).toBe(false)
 	})
 
+	it("excludes default review-owned directories from bare working-tree discovery", async () => {
+		initialize({ "file.txt": "base\n" })
+		write(repo, ".kimchi/review-context/runs/old/state/scope.json", "generated\n")
+		write(repo, ".kimchi/review-output/runs/old/state/panel.json", "generated\n")
+
+		let choices = await getReviewTargetChoices({ kind: "bare", fetch: false }, { root: repo })
+		expect(choices).toMatchObject({ workingTreeStatus: "clean", flaggedPathCount: 0 })
+		expect(choices.choices[0]).toMatchObject({ available: true, preselected: false })
+		expect(choices.choices[1]).toMatchObject({ preselected: true })
+
+		write(repo, "file.txt", "user edit\n")
+		choices = await getReviewTargetChoices({ kind: "bare", fetch: false }, { root: repo })
+		expect(choices.workingTreeStatus).toBe("edits")
+		expect(choices.choices[0]).toMatchObject({ available: true, preselected: true })
+	})
+
+	it("excludes default review roots from direct snapshots and replaces them on explicit override", async () => {
+		const base = initialize({ "file.txt": "base\n" })
+		write(repo, ".kimchi/review-context/runs/old/state/scope.json", "generated\n")
+		write(repo, ".kimchi/review-output/runs/old/state/panel.json", "generated\n")
+
+		const generatedOnly = await resolveReviewTarget({ kind: "working-tree", fetch: false }, { root: repo })
+		expect(generatedOnly.scope.files.changed).toBe(0)
+		expect(generatedOnly.scope.pinned).toEqual({ baseSha: base, headSha: base, tipSha: base })
+		expect(Object.keys(JSON.parse(readFileSync(generatedOnly.scope.commentableLinesPath, "utf8")).files)).toEqual([])
+		await generatedOnly.cleanup()
+
+		write(repo, "file.txt", "user edit\n")
+		const userEdit = await resolveReviewTarget({ kind: "working-tree", fetch: false }, { root: repo })
+		expect(userEdit.scope.files.changed).toBe(1)
+		expect(Object.keys(JSON.parse(readFileSync(userEdit.scope.commentableLinesPath, "utf8")).files)).toEqual([
+			"file.txt",
+		])
+		expect(git(repo, "diff", "--name-only", `${base}..${userEdit.scope.pinned.headSha}`)).toBe("file.txt")
+		await userEdit.cleanup()
+
+		write(repo, "file.txt", "base\n")
+		write(repo, "custom-context/generated.json", "generated\n")
+		write(repo, "custom-output/generated.json", "excluded\n")
+		const canonicalRoot = git(repo, "rev-parse", "--show-toplevel")
+		const overridden = await resolveReviewTarget(
+			{ kind: "working-tree", fetch: false },
+			{
+				root: canonicalRoot,
+				contextDir: join(canonicalRoot, "custom-context"),
+				excludedDirectories: [join(canonicalRoot, "custom-output")],
+			},
+		)
+		const overriddenPaths = git(repo, "diff", "--name-only", `${base}..${overridden.scope.pinned.headSha}`).split("\n")
+		expect(overriddenPaths).toContain(".kimchi/review-context/runs/old/state/scope.json")
+		expect(overriddenPaths).toContain(".kimchi/review-output/runs/old/state/panel.json")
+		expect(overriddenPaths).toContain("custom-context/generated.json")
+		expect(overriddenPaths).not.toContain("custom-output/generated.json")
+		expect(overriddenPaths).not.toContain("file.txt")
+		await overridden.cleanup()
+	})
+
 	it("reports commits ahead of the suggested base for the current branch", async () => {
 		initialize({ "file.txt": "base\n" })
 		git(repo, "checkout", "-b", "feature")

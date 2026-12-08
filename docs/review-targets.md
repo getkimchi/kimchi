@@ -16,12 +16,14 @@ cleanupStaleReviewSnapshots(options: CleanupStaleReviewSnapshotsOptions): Promis
 
 The bare-choice result always contains Working tree followed by Branch and includes explicit command syntax for clients without a picker. Every choice has an `available` flag. An available Working tree is preselected when non-ignored or potentially hidden edits exist; Branch is preselected otherwise. If working-tree preflight finds an applicable content filter or working-tree encoding, Working tree instead has `available: false`, an `unavailableReason`, and no preselection, while Branch stays available so users can choose a committed comparison. A working tree with unmerged paths or added, removed, or changed submodule revisions is likewise unavailable, with an actionable reason; Branch remains available for a committed-only comparison. `workingTreeStatus` is `clean`, `edits`, or `possible-edits`. The last state reports capped `flaggedPaths` plus their total count for index entries with assume-unchanged or skip-worktree, and also covers preflight checks stopped before status inspection. When HEAD and the suggested base have a merge base and can be compared, Branch also carries the fully qualified current branch ref and whether it has commits ahead. The command uses this data to select an ahead branch, including a reviewable dirty working tree, or a reviewable dirty working tree with nothing ahead; otherwise it retains the picker or explicit-syntax fallback. Rendering and remaining dispatch decisions stay surface concerns.
 
-`ReviewInvocationOptions.excludedDirectories` lists explicit Kimchi-owned paths
-to omit from working-tree discovery and stability checks. Directories are
-matched exactly, including all descendants; lookalike siblings are not matched.
-This includes the effective context/output roots used by the command adapter,
-with canonicalization through an existing ancestor to cover symlink spellings
-and output roots that do not exist yet.
+`ReviewInvocationOptions.excludedDirectories` overrides the Kimchi-owned paths
+omitted from working-tree discovery and stability checks. Bare discovery and
+snapshot resolution otherwise share the default context/output roots resolved
+from the invocation root. The command adapter supplies its effective roots,
+including CLI overrides. Directories are matched exactly, including all
+descendants; lookalike siblings are not matched. Canonicalization through an
+existing ancestor covers symlink spellings and output roots that do not exist
+yet.
 
 `ResolvedReviewScope` contains the original ref spellings and optional symbolic base display ref, immutable base/tip/head object IDs, target kind, whether the head is a snapshot, changed/anchorable/unanchorable file counts, context paths, pinned diff metadata, anchor source, structured limitations, and optional sanitized PR/MR presentation metadata. `ResolvedReviewTarget.repositoryRelation` records whether provider resolution reused the current checkout or an external cache. Its `baseDisplayRef` resolves a symbolic remote HEAD for display only. `ResolvedReviewTarget.cleanup` removes owned snapshot/provider refs and any temporary cached-provider checkout; the standalone cleanup function removes only private snapshot refs, while stale cleanup removes old private snapshot/provider refs that still match their expected head.
 

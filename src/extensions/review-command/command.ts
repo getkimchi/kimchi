@@ -15,7 +15,7 @@ import {
 } from "../review-panel/index.js"
 import { writeReviewJson } from "../review-panel/output.js"
 import { recoverReviewWorktrees } from "../review-runner/index.js"
-import { resolveReviewDirectories } from "../review-submit/paths.js"
+import { resolveReviewDirectories, reviewOwnedDirectories } from "../review-submit/paths.js"
 import { materializeLocalIntentContext, readLocalIntentContext } from "../review-targets/change-context.js"
 import {
 	type BareReviewRequest,
@@ -59,7 +59,7 @@ import {
 	renderReviewResult,
 	reviewResultDetails,
 } from "./result-message.js"
-import { createLocalReviewRunDirectory, reviewOwnedDirectories } from "./run-directory.js"
+import { createLocalReviewRunDirectory } from "./run-directory.js"
 import {
 	configureReviewPrintStream,
 	emitReviewAgentSettled,

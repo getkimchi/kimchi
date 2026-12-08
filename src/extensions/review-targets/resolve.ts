@@ -1,7 +1,7 @@
 import { rm } from "node:fs/promises"
 import { resolve } from "node:path"
 import { checkReviewDirectory } from "../review-submit/directory-safety.js"
-import { resolveReviewDirectories } from "../review-submit/paths.js"
+import { resolveReviewDirectories, reviewOwnedDirectories } from "../review-submit/paths.js"
 import { localAnchors, selectAnchors } from "./anchors.js"
 import {
 	clearLocalChangeContext,
@@ -218,6 +218,11 @@ async function currentBranchForBase(
 	return { ref, hasCommitsAheadOfBase: ahead === "1" }
 }
 
+function workingTreeExclusions(options: ReviewInvocationOptions, contextDir?: string): readonly string[] {
+	if (options.excludedDirectories !== undefined) return options.excludedDirectories
+	return reviewOwnedDirectories(resolveReviewDirectories(options.root, { contextDir }))
+}
+
 /** Return picker data only; selecting and rendering a choice belongs to the surface adapter. */
 export async function getReviewTargetChoices(
 	request: { kind: "bare"; fetch: boolean },
@@ -225,9 +230,10 @@ export async function getReviewTargetChoices(
 ): Promise<ReviewTargetChoices> {
 	return withReviewTargetFetchAuthorization(request.fetch, async () => {
 		const root = await repositoryRoot(options.root, options.signal)
+		const excludedDirectories = workingTreeExclusions(options)
 		let unavailableReason: string | undefined
 		try {
-			await assertNoConversionDrivers(root, options.signal, options.excludedDirectories)
+			await assertNoConversionDrivers(root, options.signal, excludedDirectories)
 		} catch (error) {
 			if (!(error instanceof ReviewTargetError) || error.code !== "unsupported_content_filter") throw error
 			unavailableReason = error.message
@@ -236,7 +242,7 @@ export async function getReviewTargetChoices(
 		if (request.fetch) await fetchRemote(root, remote.name, options.signal)
 		const [inspection, baseSuggestion] = await Promise.all([
 			unavailableReason === undefined
-				? inspectWorkingTree(root, options.signal, options.excludedDirectories)
+				? inspectWorkingTree(root, options.signal, excludedDirectories)
 				: Promise.resolve(undefined),
 			suggestBase(root, options, remote.name, remote.configured),
 		])
@@ -510,6 +516,7 @@ export async function resolveReviewTarget(
 	}
 	return withReviewTargetFetchAuthorization(request.fetch, async () => {
 		const root = await repositoryRoot(options.root, options.signal)
+		const excludedDirectories = workingTreeExclusions(options, options.contextDir)
 		let baseRef = "HEAD"
 		let baseDisplayRef: string | undefined
 		let baseSha: string
@@ -547,7 +554,7 @@ export async function resolveReviewTarget(
 			request.kind === "working-tree" || request.includeWorkingTree
 				? await freezeWorkingTree(root, tipSha, {
 						signal: options.signal,
-						excludedDirectories: options.excludedDirectories,
+						excludedDirectories,
 						beforeSnapshotCommit: options.beforeSnapshotCommit,
 					})
 				: { tipSha, headSha: tipSha, dirty: false, ref: undefined, cleanup: async () => {} }

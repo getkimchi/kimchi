@@ -66,7 +66,7 @@ function bare(): BareReviewRequest {
 }
 
 describe("bare review target selection", () => {
-	it("preselects Branch when only generated review files changed", async () => {
+	it("keeps the picker fallback when only generated review files changed", async () => {
 		const root = repository()
 		writeOwned(root, ".kimchi/review-output/runs/old/state/panel.json")
 		const ctx = createCommandContext()
@@ -75,6 +75,7 @@ describe("bare review target selection", () => {
 		const selection = await selectBareTarget(bare(), ctx, { choices: getReviewTargetChoices })
 		expect(selection.request).toBeUndefined()
 		expect(vi.mocked(ctx.ui.select).mock.calls[0]?.[1]).toEqual(["Branch (default)", "Working tree"])
+		expect(ctx.ui.notify).not.toHaveBeenCalledWith("Reviewing working tree changes.", "info")
 	})
 
 	it.each(["branch", "working-tree"] as const)("reuses discovery fetch for %s", async (targetKind) => {
@@ -120,9 +121,10 @@ describe("bare review target selection", () => {
 		)
 	})
 
-	it("reviews a committed-ahead clean branch without opening the picker", async () => {
+	it("reviews a committed-ahead branch with only generated review files as clean", async () => {
 		const root = repository()
 		commitFeature(root)
+		writeOwned(root, ".kimchi/review-output/runs/old/state/panel.json")
 		const ctx = createCommandContext()
 		ctx.cwd = root
 
@@ -139,9 +141,10 @@ describe("bare review target selection", () => {
 		expect(ctx.ui.notify).toHaveBeenCalledWith("Reviewing branch feature against main.", "info")
 	})
 
-	it("includes a dirty working tree with a committed-ahead branch", async () => {
+	it("includes a real user edit alongside generated review files with a committed-ahead branch", async () => {
 		const root = repository()
 		commitFeature(root)
+		writeOwned(root, ".kimchi/review-output/runs/old/state/panel.json")
 		writeFileSync(join(root, "source.ts"), "export const value = 3\n")
 		const ctx = createCommandContext()
 		ctx.cwd = root

@@ -99,7 +99,7 @@ export interface ReviewInvocationOptions {
 	pullRequestTargetBranch?: string
 	/** Select a configured remote when automatic selection would be ambiguous. */
 	remote?: string
-	/** Explicit Kimchi-owned directories to omit from working-tree snapshot discovery. */
+	/** Overrides the default context/output directories omitted from working-tree discovery and snapshots. */
 	excludedDirectories?: readonly string[]
 	signal?: AbortSignal
 }
