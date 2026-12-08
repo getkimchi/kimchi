@@ -36,6 +36,8 @@ export interface WorkingTreeInspection {
 	status: WorkingTreeStatus
 	flaggedPaths: string[]
 	flaggedPathCount: number
+	hasUnmergedPaths?: boolean
+	hasUnsupportedSubmoduleChanges?: boolean
 }
 
 interface IndexFlaggedPath {
@@ -146,10 +148,13 @@ export async function inspectWorkingTree(
 			flaggedPathCount: flagged.length,
 		}
 	}
+	const entries = await workingTreeStatus(root, signal, excludedDirectories)
 	return {
-		status: (await workingTreeStatus(root, signal, excludedDirectories)).length ? "edits" : "clean",
+		status: entries.length ? "edits" : "clean",
 		flaggedPaths: [],
 		flaggedPathCount: 0,
+		hasUnmergedPaths: entries.some((entry) => entry.unmerged),
+		hasUnsupportedSubmoduleChanges: entries.some((entry) => entry.submodule),
 	}
 }
 

@@ -5,9 +5,18 @@ and panel coordinator to TUI, ACP, and print sessions. All three entry points us
 the same target, trust, and panel workflow. Interactive `/review` is
 experimental: launch with `--enable-experimental-features` to register it in the
 TUI and ACP command lists and completions. Without that opt-in, it is an ordinary
-unknown command. The TUI offers Working tree and Branch using the target
-resolver's preselection and base suggestions; bare ACP input returns explicit
-syntax because protocol clients have no required target picker.
+unknown command. A bare `/review` reviews the current branch against its inferred
+base when commits are ahead, including uncommitted changes when present. With no
+commits ahead, it reviews a dirty working tree. When no base or reviewable target
+can be inferred, or there is nothing to review, the TUI offers Working tree and
+Branch; ACP and print sessions retain the explicit-syntax fallback. Automatic
+selection emits one short notice naming the target, and `--fetch` still applies.
+Successful bare discovery carries its completed full fetch into automatic
+resolution, avoiding a duplicate full fetch while retaining the narrow base
+refresh and authorization for lazy object reads. If the resolved comparison
+for an automatically selected branch has zero changed files, including a
+working-tree snapshot whose changes cancel the committed diff, the command
+cleans up the target and stops with a no-changes notice before creating a run.
 
 The `kimchi -p --review ... '/review --manifest ...'` path is always registered
 and does not require the experimental flag. All `--review*` switches,
@@ -15,13 +24,14 @@ and does not require the experimental flag. All `--review*` switches,
 parse normally.
 
 ```text
+/review [panel options] [--fetch] [--context <file>]...
 /review working-tree [panel options] [--fetch] [--context <file>]...
 /review <branch> [--base <ref>] [--prefer local|remote] [panel options] [--fetch] [--context <file>]...
 /review branch <ref> [--base <ref>] [--prefer local|remote] [--include-working-tree] [panel options] [--fetch] [--context <file>]...
 /review <GitHub PR or GitLab MR URL> [--base <ref>] [panel options] [--fetch] [--context <file>]...
 ```
 
-Repeatable `--context <file>` and `--context=<file>` options supplement provider intent with up to 20 explicitly selected regular files. Input order and duplicate basenames are preserved. Files are read relative to the session cwd (deliberate symlinks are followed), with 64 KiB per-file and 256 KiB combined UTF-8-safe limits and explicit truncation markers. Every requested basename remains a heading under `UNTRUSTED user-supplied context`; absolute source paths and NUL/malformed UTF-8 are never copied into `intent.md`. All selected inputs are read before target resolution can reset the CLI-owned context directory, so selecting its canonical `intent.md` preserves those original bytes. Read failures stop before trust prompts, run creation, or agents. Bare picker selections retain the ordered files. `--context` is rejected with `--manifest` because the host owns `intent.md`, and with `wrap-up` because resumed host context is unchanged.
+Repeatable `--context <file>` and `--context=<file>` options supplement provider intent with up to 20 explicitly selected regular files. Input order and duplicate basenames are preserved. Files are read relative to the session cwd (deliberate symlinks are followed), with 64 KiB per-file and 256 KiB combined UTF-8-safe limits and explicit truncation markers. Every requested basename remains a heading under `UNTRUSTED user-supplied context`; absolute source paths and NUL/malformed UTF-8 are never copied into `intent.md`. All selected inputs are read before target resolution can reset the CLI-owned context directory, so selecting its canonical `intent.md` preserves those original bytes. Read failures stop before trust prompts, run creation, or agents. Bare target selections retain the ordered files. `--context` is rejected with `--manifest` because the host owns `intent.md`, and with `wrap-up` because resumed host context is unchanged.
 
 A bare branch uses a local or remote-tracking branch directly. An unknown bare
 name is fetched once with a narrow head-to-tracking refspec. Different local
@@ -39,8 +49,11 @@ its commit date so staleness is explicit. Local bases are not fetched, and
 working-tree comparisons keep their usual HEAD base.
 
 GitHub PR URLs and GitLab MR URLs, including nested groups and self-hosted
-GitLab, may be used inside or outside a checkout. Completions use the same target
-grammar and keep the complete command text when an option or branch is selected.
+GitLab, may be used inside or outside a checkout. GitHub PR tabs `changes`,
+`files`, `commits`, and `checks`, and GitLab MR tabs `diffs`, `commits`, and
+`pipelines`, are accepted with an optional trailing slash; resolution uses the
+canonical PR/MR URL. Completions use the same target grammar and keep the
+complete command text when an option or branch is selected.
 
 PR/MR metadata comes from `gh` or `glab`. A missing CLI or unusable
 authentication falls back to the unauthenticated public provider API with a
@@ -200,8 +213,9 @@ startup with exit code 1 and a message requiring that flag, before any model or
 review work starts. Other unknown slash commands are unchanged.
 
 Plain headless `/review` without a manifest cannot prompt and is static by
-default. The process-level `--trust-change` flag explicitly enables ordinary
-execution for that one resolved target:
+default. Text print mode writes the final review summary as plain text. The
+process-level `--trust-change` flag
+explicitly enables ordinary execution for that one resolved target:
 
 ```sh
 kimchi -p --review --trust-change '/review working-tree --lens spec'

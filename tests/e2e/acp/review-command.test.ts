@@ -221,6 +221,41 @@ describe("ACP review command", () => {
 	)
 
 	it(
+		"selects an ahead current branch for a bare target without elicitation",
+		async () => {
+			fixture = await startAcpFixture({
+				artifactName: "acp-review-command-bare-ahead-branch",
+				responses: reviewResponseScripts(),
+				seedHome: (_homeDir, workDir) => {
+					seedReviewRepository(workDir)
+					git(workDir, "checkout", "-b", "feature")
+					git(workDir, "update-ref", "refs/heads/main", "HEAD^")
+				},
+				extraArgs: ENABLED_REVIEW_ARGS,
+			})
+			const sessionId = await newSession(fixture, fixture.workDir)
+			const response = await prompt(fixture, sessionId, "/review --lens spec --concurrency 1")
+			expect(response.stopReason).not.toBe("ERROR")
+			expect(response.stopReason).not.toBe("TIMEOUT")
+			await waitFor(
+				() => JSON.stringify(fixture?.client.extNotifications ?? []),
+				(notifications) => notifications.includes("Reviewing branch feature against main."),
+			)
+			const messages = JSON.stringify(fixture.client.extNotifications)
+			expect(messages).toContain("Reviewing branch feature against main.")
+			expect(messages).toContain("Review scope pinned:")
+			expect(fixture.client.elicitationRequests).toHaveLength(0)
+			const [run] = readdirSync(join(fixture.workDir, ".kimchi", "review-output", "runs"))
+			const state = JSON.parse(
+				readFileSync(join(fixture.workDir, ".kimchi", "review-output", "runs", run, "state", "panel.json"), "utf8"),
+			)
+			expect(state.scope.refs.head).toBe("refs/heads/feature")
+			expect(state.scope.refs.resolvedBase).toBe("refs/heads/main")
+		},
+		STARTUP_TIMEOUT_MS + 60_000,
+	)
+
+	it(
 		"returns explicit target syntax for bare input without opening a picker",
 		async () => {
 			fixture = await startAcpFixture({
