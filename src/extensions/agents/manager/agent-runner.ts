@@ -45,7 +45,7 @@ import { memoryProcessEnabled } from "../../memory/session-eligibility.js"
 import { buildRoleGuidelinesSection } from "../../orchestration/model-registry/guidelines/guidelines-resolver.js"
 import { ModelRegistry } from "../../orchestration/model-registry/index.js"
 import type { ModelRole } from "../../orchestration/model-registry/types.js"
-import type { PermissionModeState } from "../../permissions/types.js"
+import type { PermissionModeState, WorkerWorkspaceRoots } from "../../permissions/types.js"
 import { loadProjectContextFiles } from "../../prompt-construction/context-files.js"
 import { pinnedLanguageSection } from "../../prompt-construction/system-prompt.js"
 import requestTimingExtension from "../../request-timing.js"
@@ -316,11 +316,8 @@ export interface RunOptions extends SessionResourceFlags {
 	permissionMode?: PermissionModeState
 	/** Trusted-host facts about explicit user approvals and their scope, supplied to the classifier. */
 	userApprovals?: readonly string[]
-	/**
-	 * Host-controlled workspace roots for this worker's permission decisions only.
-	 * For install consent, the first root is the checkout; later roots are output-only.
-	 */
-	workspaceRoots?: readonly string[]
+	/** Host-controlled checkout and output-only roots for this worker's permission decisions only. */
+	workspaceRoots?: WorkerWorkspaceRoots
 	/** Persist this agent run to a pre-created session file. Omit for in-memory sessions. */
 	sessionFile?: string
 	/** Directory that owns sessionFile; used for later /new or branch operations. */
@@ -713,7 +710,7 @@ ${skillLines}`
 	const workerPermissionsExtension = createWorkerPermissionsExtension({
 		...(options.permissionMode ? { modeOverride: options.permissionMode } : {}),
 		...(options.userApprovals?.length ? { userApprovals: options.userApprovals } : {}),
-		...(options.workspaceRoots?.length ? { workspaceRoots: options.workspaceRoots } : {}),
+		...(options.workspaceRoots ? { workspaceRoots: options.workspaceRoots } : {}),
 		...(hostGateOptions?.preApproved ? { preApproved: hostGateOptions.preApproved } : {}),
 		...(hostGateOptions ? { askParent: false } : {}),
 		parentSessionId,

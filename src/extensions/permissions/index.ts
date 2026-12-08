@@ -180,7 +180,15 @@ import {
 	splitCompoundCommand,
 } from "./taxonomy.js"
 import { emitOutcomeDecision, emitToolDecision, ruleSourceDetail } from "./tool-decision-emitter.js"
-import type { ModeChangeReason, PermissionMode, PermissionModeState, RiskScore, Rule, RuleSource } from "./types.js"
+import type {
+	ModeChangeReason,
+	PermissionMode,
+	PermissionModeState,
+	RiskScore,
+	Rule,
+	RuleSource,
+	WorkerWorkspaceRoots,
+} from "./types.js"
 
 /**
  * Check whether a file path is within .kimchi/plans/ relative to cwd.
@@ -347,22 +355,22 @@ function isStaticRedirectWord(word: Word): boolean {
 
 /**
  * Consent can remove a prompt only for a simple shell call whose execution cwd
- * and command paths stay under the first workspace root (the assigned checkout).
- * Output redirects may use any host-authorized root; anything harder to prove
- * keeps the ordinary prompt or headless block. This is defense-in-depth, not a
- * shell sandbox.
+ * and command paths stay under the canonical checkout root. Output redirects
+ * may use any host-authorized root; anything harder to prove keeps the ordinary
+ * prompt or headless block. This is defense-in-depth, not a shell sandbox.
  */
 async function hasDeterministicUserApprovalScope(
 	toolName: string,
 	input: Record<string, unknown>,
 	cwd: string,
-	workspaceRoots?: readonly string[],
+	workspaceRoots?: WorkerWorkspaceRoots,
 ): Promise<boolean> {
 	if (toolName !== "bash" || typeof input.command !== "string") return false
-	const roots = (workspaceRoots?.length ? workspaceRoots : [cwd]).map((root) => resolve(cwd, root))
-	const checkoutRoots = roots.slice(0, 1)
+	const checkoutRoot = resolve(cwd, workspaceRoots?.checkoutRoot ?? cwd)
+	const outputRoots = (workspaceRoots?.outputRoots ?? []).map((root) => resolve(cwd, root))
+	const roots = [checkoutRoot, ...outputRoots]
 	const executionCwd = input.cwd === undefined ? cwd : typeof input.cwd === "string" ? resolve(cwd, input.cwd) : null
-	if (!executionCwd || !checkoutRoots.some((root) => isWithinWorkerCwd(root, executionCwd))) return false
+	if (!executionCwd || !isWithinWorkerCwd(checkoutRoot, executionCwd)) return false
 	const command = stripLeadingPathExports(input.command)
 	if (command === null) return false
 	const segments = parseCommandSegments(command)
@@ -375,17 +383,42 @@ async function hasDeterministicUserApprovalScope(
 		if (value.startsWith("~") || value.split(/[\\/]/).includes("..")) return false
 		return !isAbsolute(value) || scopedRoots.some((root) => isWithinWorkerCwd(root, resolve(value)))
 	}
-	const tokensAreScoped = segment.tokens.every((token) => {
-		const value = token.startsWith("--") && token.includes("=") ? token.slice(token.indexOf("=") + 1) : token
-		return isScopedPath(value, checkoutRoots)
-	})
+	const commandTokenValue = (token: string): string =>
+		token.startsWith("--") && token.includes("=") ? token.slice(token.indexOf("=") + 1) : token
+	const tokensAreScoped = segment.tokens.every((token) => isScopedPath(commandTokenValue(token), [checkoutRoot]))
 	if (!tokensAreScoped) return false
-	let realRoots: string[]
+	let realCheckoutRoot: string
+	let realOutputRoots: string[]
 	try {
-		realRoots = await Promise.all(roots.map((root) => realpath(root)))
+		realCheckoutRoot = await realpath(checkoutRoot)
+		realOutputRoots = await Promise.all(outputRoots.map((root) => realpath(root)))
 	} catch {
 		return false
 	}
+	let realExecutionCwd: string
+	try {
+		realExecutionCwd = await realpath(executionCwd)
+	} catch {
+		return false
+	}
+	if (!isWithinWorkerCwd(realCheckoutRoot, realExecutionCwd)) return false
+	for (const token of segment.tokens) {
+		const tokenPath = resolve(realExecutionCwd, commandTokenValue(token))
+		try {
+			await lstat(tokenPath)
+		} catch (error) {
+			if (error instanceof Error && "code" in error && error.code === "ENOENT") continue
+			return false
+		}
+		let realTokenPath: string
+		try {
+			realTokenPath = await realpath(tokenPath)
+		} catch {
+			return false
+		}
+		if (!isWithinWorkerCwd(realCheckoutRoot, realTokenPath)) return false
+	}
+	const realRoots = [realCheckoutRoot, ...realOutputRoots]
 	for (const op of segment.ops) {
 		if (op.op === ">&") {
 			if (op.target === undefined || !/^\d+$/.test(op.target)) return false
@@ -451,11 +484,8 @@ export interface WorkerPermissionsOptions extends PermissionsExtensionOptions {
 	modeOverride?: PermissionModeState
 	/** Trusted-host facts about explicit user approvals and their scope, supplied to the classifier. */
 	userApprovals?: readonly string[]
-	/**
-	 * Host-controlled workspace roots for this worker only. Relative roots resolve against its cwd.
-	 * For install consent, the first root is the checkout; later roots are output-only.
-	 */
-	workspaceRoots?: readonly string[]
+	/** Host-controlled checkout and output-only roots for this worker. Relative roots resolve against its cwd. */
+	workspaceRoots?: WorkerWorkspaceRoots
 }
 
 type GateOptions = ({ role: "main" } & PermissionsExtensionOptions) | ({ role: "worker" } & WorkerPermissionsOptions)
@@ -504,6 +534,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		: undefined
 	const userApprovals = options.role === "worker" ? options.userApprovals : undefined
 	const workspaceRoots = options.role === "worker" ? options.workspaceRoots : undefined
+	const classifierWorkspaceRoots = workspaceRoots
+		? [workspaceRoots.checkoutRoot, ...workspaceRoots.outputRoots]
+		: undefined
 	if (!isWorker) {
 		pi.registerFlag("plan", {
 			description: "Start in plan mode (read-only exploration).",
@@ -2411,7 +2444,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 							input,
 							cwd: ctx.cwd,
 							...(userApprovals?.length ? { userApprovals } : {}),
-							...(workspaceRoots?.length ? { workspaceRoots } : {}),
+							...(classifierWorkspaceRoots?.length ? { workspaceRoots: classifierWorkspaceRoots } : {}),
 						},
 						{
 							context: ctx,

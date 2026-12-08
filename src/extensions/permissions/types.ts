@@ -13,6 +13,14 @@ export type PermissionModeSource = "runtime" | "flag" | "env" | "config"
 /** Who or what set the runtime permission mode. */
 export type PermissionModeInitiatedBy = "user" | "ferment" | "system"
 
+/** Named workspace scopes supplied by a trusted host to a worker. */
+export interface WorkerWorkspaceRoots {
+	/** Checkout that scopes command execution and install paths. */
+	checkoutRoot: string
+	/** Additional roots allowed only as output redirect destinations. */
+	outputRoots: readonly string[]
+}
+
 export type RuleBehavior = "allow" | "deny"
 
 export type RuleSource = "session" | "cli" | "local" | "project" | "user" | "builtin"

@@ -430,7 +430,7 @@ export class ReviewRunner {
 			...(sessionFile ? { sessionFile, sessionDir } : {}),
 			pi: this.options.pi,
 			cwd: worktree.path,
-			workspaceRoots: [worktree.path, worktree.scratchDir],
+			workspaceRoots: { checkoutRoot: worktree.path, outputRoots: [worktree.scratchDir] },
 			...(permissionMode ? { permissionMode } : {}),
 			...(userApprovals ? { userApprovals } : {}),
 			signal,

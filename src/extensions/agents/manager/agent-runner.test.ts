@@ -2978,7 +2978,7 @@ describe("runAgent — inline extension factories and model-only inactivity", ()
 		mockSession(makeFakeSession({ emitUsage: false }))
 		const permissionMode: RunOptions["permissionMode"] = { mode: "auto", source: "runtime", initiatedBy: "system" }
 		const userApprovals = ["Dependency installation is approved inside the assigned fixture worktree."]
-		const workspaceRoots = ["/fixture/checkout", "/fixture/scratch"]
+		const workspaceRoots = { checkoutRoot: "/fixture/checkout", outputRoots: ["/fixture/scratch"] }
 
 		await runAgent(ctx as unknown as Parameters<typeof runAgent>[0], "General-Purpose", "review", {
 			pi: pi as unknown as RunOptions["pi"],

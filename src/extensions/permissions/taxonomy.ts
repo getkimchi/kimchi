@@ -1086,7 +1086,7 @@ function addRedirect(segment: Segment, redirect: Redirect): void {
 	}
 	// Output redirect targets were consumed by the old tokenizer. Other
 	// targets stayed in argv order and are restored by source offset sorting.
-	if (redirect.target && ![">", ">>", ">&", "&>", "&>>"].includes(redirect.op)) {
+	if (redirect.target && ![">", ">>", ">|", ">&", "&>", "&>>"].includes(redirect.op)) {
 		const text = legacyWordText(redirect.target)
 		if (text.length > 0 || redirect.target.quoted) segment.tokens.push(text)
 	}

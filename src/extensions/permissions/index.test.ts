@@ -10,7 +10,7 @@ import {
 } from "node:fs"
 import { realpath } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, relative } from "node:path"
 import type {
 	ExtensionAPI,
 	ExtensionContext,
@@ -9198,7 +9198,7 @@ describe("inline worker permissions", () => {
 	it("limits additional workspace roots to the worker's own review checkout and scratch directory", async () => {
 		const cwd = "/tmp/kimchi-review-worktrees/run-a/orchestrator-head-orchestrator-a/checkout"
 		const scratch = "/tmp/kimchi-review-worktrees/run-a/orchestrator-head-orchestrator-a/scratch"
-		const workspaceRoots = [cwd, scratch]
+		const workspaceRoots = { checkoutRoot: cwd, outputRoots: [scratch] }
 		const fixture = await setup(
 			{},
 			{
@@ -9240,7 +9240,7 @@ describe("inline worker permissions", () => {
 			else expect(result).toMatchObject({ block: true })
 		}
 		expect(vi.mocked(classifyToolCall).mock.calls.map(([, , call]) => call.workspaceRoots)).toEqual(
-			cases.map(() => workspaceRoots),
+			cases.map(() => [cwd, scratch]),
 		)
 	})
 
@@ -9316,7 +9316,10 @@ describe("inline worker permissions", () => {
 		}
 	})
 
-	it("audits a consented PATH-prefixed install redirect into scratch and rejects another root", async () => {
+	it.each([
+		">",
+		">|",
+	])("audits a consented PATH-prefixed install %s redirect into scratch and rejects another root", async (redirect) => {
 		const checkout = temporaryWorkspace()
 		const scratch = temporaryWorkspace()
 		const anotherRoot = temporaryWorkspace()
@@ -9327,7 +9330,7 @@ describe("inline worker permissions", () => {
 				withParent: false,
 				modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" },
 				userApprovals: ["Dependency installation is approved only inside the assigned review roots."],
-				workspaceRoots: [checkout, scratch],
+				workspaceRoots: { checkoutRoot: checkout, outputRoots: [scratch] },
 			},
 		)
 		const decisions = vi.fn()
@@ -9340,7 +9343,7 @@ describe("inline worker permissions", () => {
 			ok: true,
 		} as const
 		const install = (target: string) =>
-			`export PATH="/opt/node/bin:$PATH" && pnpm install --frozen-lockfile > ${target} 2>&1`
+			`export PATH="/opt/node/bin:$PATH" && pnpm install --frozen-lockfile ${redirect} ${target} 2>&1`
 
 		vi.mocked(classifyToolCall).mockResolvedValueOnce(approved)
 		expect(
@@ -9370,7 +9373,7 @@ describe("inline worker permissions", () => {
 				withParent: false,
 				modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" },
 				userApprovals: ["Dependency installation is approved only inside the assigned review roots."],
-				workspaceRoots: [checkout, scratch],
+				workspaceRoots: { checkoutRoot: checkout, outputRoots: [scratch] },
 			},
 		)
 		const decisions = vi.fn()
@@ -9522,6 +9525,77 @@ describe("inline worker permissions", () => {
 		}
 	})
 
+	it.each([
+		"absolute",
+		"relative",
+	])("rejects %s symlinks that escape the checkout through install cwd and directory options", async (targetKind) => {
+		const checkout = temporaryWorkspace()
+		const outside = temporaryWorkspace()
+		const linkedDirectory = join(checkout, "vendor")
+		symlinkSync(targetKind === "absolute" ? outside : relative(checkout, outside), linkedDirectory)
+		const fixture = await setup(
+			{},
+			{
+				cwd: checkout,
+				withParent: false,
+				modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" },
+				userApprovals: ["Dependency installation is approved only inside the assigned worktree."],
+				workspaceRoots: { checkoutRoot: checkout, outputRoots: [] },
+			},
+		)
+		const decisions = vi.fn()
+		fixture.worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, decisions)
+		const approved = {
+			verdict: "safe",
+			reason: "approved in scope",
+			riskScore: "medium",
+			userApproved: true,
+			ok: true,
+		} as const
+
+		for (const directory of [linkedDirectory, "vendor"]) {
+			const inputs = [
+				{ command: `pnpm --dir ${directory} install` },
+				{ command: `pnpm --dir=${directory} install` },
+				{ command: `pnpm --prefix=${directory} install` },
+				{ command: "pnpm install", cwd: directory },
+			]
+			for (const input of inputs) {
+				decisions.mockClear()
+				vi.mocked(classifyToolCall).mockResolvedValueOnce(approved)
+				expect(await call(fixture.worker, fixture.workerCtx, "bash", input)).toMatchObject({ block: true })
+				expect(decisions).not.toHaveBeenCalledWith(expect.objectContaining({ sourceDetail: "user_approval" }))
+			}
+		}
+	})
+
+	it("accepts an install directory symlink that stays inside the checkout", async () => {
+		const checkout = temporaryWorkspace()
+		mkdirSync(join(checkout, "dependencies"))
+		symlinkSync("dependencies", join(checkout, "vendor"))
+		const fixture = await setup(
+			{},
+			{
+				cwd: checkout,
+				withParent: false,
+				modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" },
+				userApprovals: ["Dependency installation is approved only inside the assigned worktree."],
+				workspaceRoots: { checkoutRoot: checkout, outputRoots: [] },
+			},
+		)
+		vi.mocked(classifyToolCall).mockResolvedValueOnce({
+			verdict: "safe",
+			reason: "approved in scope",
+			riskScore: "medium",
+			userApproved: true,
+			ok: true,
+		})
+
+		expect(
+			await call(fixture.worker, fixture.workerCtx, "bash", { command: "pnpm --dir=vendor install" }),
+		).toBeUndefined()
+	})
+
 	it("passes scoped user approvals to the classifier and preserves the no-consent block", async () => {
 		const userApprovals = ["Dependency installation is approved only inside this fixture worktree."]
 		const granted = await setup({ auto: true }, { cwd: temporaryWorkspace(), userApprovals })
@@ -9563,7 +9637,7 @@ describe("inline worker permissions", () => {
 				cwd: checkout,
 				withParent: false,
 				userApprovals: ["Dependency installation is approved only inside the assigned worktree."],
-				workspaceRoots: [checkout, scratch],
+				workspaceRoots: { checkoutRoot: checkout, outputRoots: [scratch] },
 				...(modeOverride ? { modeOverride } : {}),
 			},
 		)
