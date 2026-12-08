@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
 import { INPUT_TIMEOUT_MS, waitForText } from "./support/assertions.js"
 import { PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
@@ -90,4 +92,31 @@ test("theme selector enter confirms selection and returns to prompt", async ({ t
 			expect(terminal.getByText("Error")).not.toBeVisible()
 		},
 	)
+})
+
+test("theme selector selects blue and persists the theme", async ({ terminal }) => {
+	await runKimchiSession(terminal, { artifactName: "theme-selector-blue", responses: [] }, async (fixture, trace) => {
+		terminal.write("/theme")
+		await waitForText(terminal, "/theme", { timeoutMs: INPUT_TIMEOUT_MS })
+		trace.step("typed /theme")
+		terminal.submit("")
+		await waitForText(terminal, "Theme", { timeoutMs: INPUT_TIMEOUT_MS })
+		await waitForText(terminal, "blue", { timeoutMs: INPUT_TIMEOUT_MS })
+		trace.step("blue appears in the theme selector")
+
+		// A fresh session starts on System; blue is the next theme alphabetically.
+		terminal.keyDown()
+		await waitForText(terminal, "→ blue", { timeoutMs: INPUT_TIMEOUT_MS })
+		trace.step("blue selected")
+		terminal.submit("")
+		await waitForText(terminal, PROMPT_READY, { timeoutMs: INPUT_TIMEOUT_MS })
+		trace.step("enter confirmed — prompt restored")
+
+		expect(terminal.getByText("Error")).not.toBeVisible()
+		const settings = JSON.parse(readFileSync(join(fixture.agentDir, "settings.json"), "utf-8")) as {
+			theme?: string
+		}
+		expect(settings.theme).toBe("blue")
+		trace.step("settings.json persists theme blue")
+	})
 })
