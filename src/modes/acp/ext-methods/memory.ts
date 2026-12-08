@@ -6,7 +6,6 @@
 // Wire names (`_kimchi.dev/…`, advertised via _meta["kimchi.dev"]):
 //   memory_status       — feature + session toggle state + store overview
 //   set_memory_enabled  — flip the session-scoped runtime toggle
-//   memory_list         — paginated facts across the selected scopes
 //   memory_search       — ranked search across the selected scopes
 //   memory_delete       — delete facts by id
 //   memory_reset        — wipe a scope (requires an explicit confirm)
@@ -29,11 +28,9 @@ import {
 	adminDeleteFacts,
 	adminEditFact,
 	adminExplainFact,
-	adminListFacts,
 	adminOverview,
 	adminResetScope,
 	adminSearchFacts,
-	DEFAULT_LIST_LIMIT,
 	scopeFilterFromParams,
 } from "../../../extensions/memory/admin.js"
 import { MEMORY_RESOURCE_ID } from "../../../extensions/memory/config.js"
@@ -159,36 +156,6 @@ export function handleSetMemoryEnabled(
 	}
 	setSessionMemoryOverride(session.sessionManager, enabled)
 	return { sessionId, enabled }
-}
-
-/**
- * Handler for the `_kimchi.dev/memory_list` ACP extension method.
- *
- * Paginated facts across the selected scopes, newest first (same ordering and
- * default limit as the /memory list op).
- *
- * @throws RequestError.invalidParams on an invalid scope/project combination
- *   or non-integer limit/offset.
- */
-export async function handleMemoryList(
-	options: MemoryMethodOptions,
-	params: Record<string, unknown>,
-): Promise<Record<string, unknown>> {
-	const scope = requireScopeFilter(params, options)
-	const { limit, offset } = resolvePageParams(params)
-	const all = await adminListFacts(scope, options.deps)
-	const page = limit === "all" ? all.slice(offset) : all.slice(offset, offset + limit)
-	return {
-		total: all.length,
-		offset,
-		limit,
-		scope,
-		// The admin core's AdminFact calls the field `scopeId` (its own naming
-		// for the store identifier); the wire API calls it `scope`, matching the
-		// request param and every other method's response. Rename at the seam so
-		// the client sees one consistent field name.
-		facts: page.map(({ scopeId, ...item }) => ({ scope: scopeId, ...item })),
-	}
 }
 
 /**
@@ -407,24 +374,4 @@ export async function handleMemoryReset(
 		throw RequestError.internalError(undefined, `unexpected reset outcome: ${outcome.reason}`)
 	}
 	return { ...outcome }
-}
-
-function resolvePageParams(params: Record<string, unknown>): { limit: number | "all"; offset: number } {
-	let limit: number | "all" = DEFAULT_LIST_LIMIT
-	if (params.limit === "all") {
-		limit = "all"
-	} else if (params.limit !== undefined) {
-		if (typeof params.limit !== "number" || !Number.isInteger(params.limit) || params.limit < 0) {
-			throw RequestError.invalidParams(undefined, 'limit must be a non-negative integer or "all"')
-		}
-		limit = params.limit
-	}
-	let offset = 0
-	if (params.offset !== undefined) {
-		if (typeof params.offset !== "number" || !Number.isInteger(params.offset) || params.offset < 0) {
-			throw RequestError.invalidParams(undefined, "offset must be a non-negative integer")
-		}
-		offset = params.offset
-	}
-	return { limit, offset }
 }

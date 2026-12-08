@@ -37,6 +37,48 @@ describe("provider review URLs", () => {
 		expect(gitlab?.url).toBe("https://gitlab.example.test/group/nested/repository/-/merge_requests/19")
 	})
 
+	it.each([
+		["https://github.com/owner/repository/pull/42/", "https://github.com/owner/repository/pull/42"],
+		["https://github.com/owner/repository/pull/42/changes", "https://github.com/owner/repository/pull/42"],
+		["https://github.com/owner/repository/pull/42/changes/", "https://github.com/owner/repository/pull/42"],
+		["https://github.com/owner/repository/pull/42/files", "https://github.com/owner/repository/pull/42"],
+		["https://github.com/owner/repository/pull/42/files/", "https://github.com/owner/repository/pull/42"],
+		["https://github.com/owner/repository/pull/42/commits", "https://github.com/owner/repository/pull/42"],
+		["https://github.com/owner/repository/pull/42/commits/", "https://github.com/owner/repository/pull/42"],
+		["https://github.com/owner/repository/pull/42/checks", "https://github.com/owner/repository/pull/42"],
+		["https://github.com/owner/repository/pull/42/checks/", "https://github.com/owner/repository/pull/42"],
+		[
+			"https://gitlab.example.test/group/nested/repository/-/merge_requests/19/",
+			"https://gitlab.example.test/group/nested/repository/-/merge_requests/19",
+		],
+		[
+			"https://gitlab.example.test/group/nested/repository/-/merge_requests/19/diffs",
+			"https://gitlab.example.test/group/nested/repository/-/merge_requests/19",
+		],
+		[
+			"https://gitlab.example.test/group/nested/repository/-/merge_requests/19/diffs/",
+			"https://gitlab.example.test/group/nested/repository/-/merge_requests/19",
+		],
+		[
+			"https://gitlab.example.test/group/nested/repository/-/merge_requests/19/commits",
+			"https://gitlab.example.test/group/nested/repository/-/merge_requests/19",
+		],
+		[
+			"https://gitlab.example.test/group/nested/repository/-/merge_requests/19/commits/",
+			"https://gitlab.example.test/group/nested/repository/-/merge_requests/19",
+		],
+		[
+			"https://gitlab.example.test/group/nested/repository/-/merge_requests/19/pipelines",
+			"https://gitlab.example.test/group/nested/repository/-/merge_requests/19",
+		],
+		[
+			"https://gitlab.example.test/group/nested/repository/-/merge_requests/19/pipelines/",
+			"https://gitlab.example.test/group/nested/repository/-/merge_requests/19",
+		],
+	])("canonicalizes accepted provider URL %s", (input, canonical) => {
+		expect(parseProviderReviewUrl(input)?.url).toBe(canonical)
+	})
+
 	it("parses nested GitLab groups and self-hosted hosts", () => {
 		expect(
 			parseProviderReviewUrl("https://gitlab.example.test:8443/group/subgroup/repository/-/merge_requests/19"),
@@ -51,8 +93,13 @@ describe("provider review URLs", () => {
 	it.each([
 		"http://github.com/owner/repository/pull/42",
 		"https://github.com/owner/repository/issues/42",
+		"https://github.com/owner/repository/issues/42/changes",
 		"https://github.com/owner/repository/pull/0",
+		"https://github.com/owner/repository/pull/42/activity",
+		"https://github.com/owner/repository/pull/42/commits/0123456789abcdef",
 		"https://gitlab.example.test/group/project/merge_requests/4",
+		"https://gitlab.example.test/group/project/-/merge_requests/4/activity",
+		"https://gitlab.example.test/group/project/-/merge_requests/4/diffs/0123456789abcdef",
 		"https://gitlab.example.test/-/merge_requests/4",
 		"https://user@github.com/owner/repository/pull/42",
 		"https://user:not-a-real-password@github.com/owner/repository/pull/42",

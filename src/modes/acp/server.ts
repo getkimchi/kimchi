@@ -244,7 +244,6 @@ import { handleProbeMcpServer } from "./ext-methods/mcp.js"
 import {
 	handleMemoryDelete,
 	handleMemoryGet,
-	handleMemoryList,
 	handleMemoryReset,
 	handleMemorySearch,
 	handleMemoryStatus,
@@ -2350,9 +2349,6 @@ export class KimchiAcpAgent {
 				return handleMemoryGet({}, params)
 			case AVAILABLE_EXT_METHODS.memory_update:
 				return handleMemoryUpdate({}, params)
-			case AVAILABLE_EXT_METHODS.memory_list:
-				// Sessionless store op: paginated facts across the selected scopes.
-				return handleMemoryList({}, params)
 			case AVAILABLE_EXT_METHODS.memory_search:
 				// Sessionless store op: ranked search across the selected scopes.
 				return handleMemorySearch({}, params)

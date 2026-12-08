@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
@@ -10,8 +10,12 @@ import { reviewSummaryFixture } from "../__mocks__/review-summary.js"
 import { testTheme } from "../__mocks__/theme.js"
 import { withPrintGate } from "../print-mode.js"
 import { resolveReviewPanel } from "../review-panel/lenses.js"
-import type { ResolvedReviewTarget } from "../review-targets/types.js"
-import { ReviewTargetError } from "../review-targets/types.js"
+import {
+	REVIEW_TARGET_SYNTAX,
+	type ResolvedReviewTarget,
+	type ReviewTargetChoices,
+	ReviewTargetError,
+} from "../review-targets/types.js"
 import { activeReviewForTest } from "./active-runs.js"
 import type { ReviewCommandDependencies } from "./command.js"
 import { runReviewCommand } from "./command.js"
@@ -243,6 +247,70 @@ describe("review command widget lifecycle", () => {
 		})
 		expect(ctx.ui.setWidget).toHaveBeenLastCalledWith("review-panel", undefined, { placement: "aboveEditor" })
 		expect(ctx.ui.notify).toHaveBeenCalledWith("Review failed: panel exploded", "error")
+	})
+
+	it.each([false, true])("stops zero-file automatic branches (dirty: %s)", async (dirty) => {
+		const ctx = context()
+		const { api } = createExtensionApi()
+		const baseSha = "a".repeat(40)
+		const tipSha = "b".repeat(40)
+		const headSha = dirty ? "c".repeat(40) : tipSha
+		const resolved = target(ctx.cwd)
+		resolved.baseDisplayRef = "refs/remotes/origin/main"
+		resolved.scope = {
+			...resolved.scope,
+			kind: "branch",
+			refs: {
+				branch: "refs/heads/feature",
+				base: "refs/remotes/origin/HEAD",
+				resolvedBase: "refs/remotes/origin/HEAD",
+				head: "refs/heads/feature",
+			},
+			includeWorkingTree: dirty,
+			baseSource: "remote-default",
+			pinned: { baseSha, headSha, tipSha },
+			headKind: dirty ? "working-tree-snapshot" : "commit",
+			dirty,
+			files: { changed: 0, anchorable: 0, unanchorable: 0 },
+		}
+		const runPanel = vi.fn(async () => {
+			throw new Error("empty review started")
+		}) as ReviewCommandDependencies["runPanel"]
+		const deps = dependencies(runPanel, ctx.cwd)
+		deps.choices = vi.fn(
+			async (): Promise<ReviewTargetChoices> => ({
+				syntax: REVIEW_TARGET_SYNTAX,
+				workingTreeStatus: dirty ? "edits" : "clean",
+				flaggedPaths: [],
+				flaggedPathCount: 0,
+				choices: [
+					{ kind: "working-tree", available: true, preselected: dirty },
+					{
+						kind: "branch",
+						available: true,
+						preselected: !dirty,
+						baseSuggestion: {
+							ref: "refs/remotes/origin/HEAD",
+							resolvedRef: "refs/remotes/origin/main",
+							source: "remote-default",
+						},
+						currentBranch: { ref: "refs/heads/feature", hasCommitsAheadOfBase: true },
+					},
+				],
+			}),
+		)
+		deps.resolveTarget = vi.fn(async () => resolved)
+
+		await runReviewCommand("--fetch", ctx, api, { dependencies: deps })
+
+		expect(deps.resolveTarget).toHaveBeenCalledWith(
+			expect.objectContaining({ fetch: true }),
+			expect.objectContaining({ remoteAlreadyFetched: true }),
+		)
+		expect(ctx.ui.notify).toHaveBeenCalledWith("Nothing to review: feature has no changes against origin/main.", "info")
+		expect(runPanel).not.toHaveBeenCalled()
+		expect(resolved.cleanup).toHaveBeenCalledOnce()
+		expect(existsSync(join(ctx.cwd, ".kimchi", "review-output", "runs"))).toBe(false)
 	})
 
 	it("publishes the TUI result once before post-result cleanup", async () => {

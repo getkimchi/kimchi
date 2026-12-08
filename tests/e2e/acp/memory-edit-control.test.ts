@@ -5,7 +5,7 @@ import { newSession } from "./support/scenarios.js"
 
 const MEMORY_GET = "_kimchi.dev/memory_get"
 const MEMORY_UPDATE = "_kimchi.dev/memory_update"
-const MEMORY_LIST = "_kimchi.dev/memory_list"
+const MEMORY_SEARCH = "_kimchi.dev/memory_search"
 
 describe("ACP integration — precise memory inspection and editing", () => {
 	let fixture: AcpFixture
@@ -36,12 +36,10 @@ describe("ACP integration — precise memory inspection and editing", () => {
 			await newSession(fixture, fixture.workDir)
 			seedMemoryHome(fixture.homeDir, [{ id: "e2e-fred", text: "the user's dog is named Fred" }])
 
-			const listed = (await fixture.conn.request(MEMORY_LIST, { scope: "personal" })) as {
-				total: number
-				facts: Array<{ id: string }>
+			const searched = (await fixture.conn.request(MEMORY_SEARCH, { query: "dog", scope: "personal" })) as {
+				results: Array<{ id: string }>
 			}
-			expect(listed.total).toBe(1)
-			expect(listed.facts[0]?.id).toBe("e2e-fred")
+			expect(searched.results.map((fact) => fact.id)).toEqual(["e2e-fred"])
 
 			const inspected = (await fixture.conn.request(MEMORY_GET, { id: "e2e-fred", scope: "personal" })) as {
 				fact: { memory: string; scope: string; supportCount: number }

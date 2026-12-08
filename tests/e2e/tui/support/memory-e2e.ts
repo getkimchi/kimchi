@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url"
 /**
  * Seed the isolated home's personal memory store for TUI E2E tests. The
  * rows land in the same MemoryVectorStore the Memory class reads (verified:
- * admin list, the panel, and deletes all operate on them), so tests get a
+ * search, the panel, and deletes all operate on them), so tests get a
  * deterministic store with no network and no capture pipeline.
  *
  * The seeding itself runs under bun (memory-seed.ts) — the vitest process

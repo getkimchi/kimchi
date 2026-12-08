@@ -60,6 +60,14 @@ export function sanitizeProviderUrl(url: URL): URL | undefined {
 	return url
 }
 
+const GITHUB_PULL_REQUEST_TABS = new Set(["changes", "files", "commits", "checks"])
+const GITLAB_MERGE_REQUEST_TABS = new Set(["diffs", "commits", "pipelines"])
+
+function canonicalProviderUrl(url: URL, segmentCount: number): string {
+	const segments = url.pathname.split("/").filter(Boolean)
+	return `${url.origin}/${segments.slice(0, segmentCount).join("/")}`
+}
+
 /** Parse only the public PR/MR URL forms accepted by /review. */
 export function parseProviderReviewUrl(input: string): ParsedProviderReviewUrl | undefined {
 	let parsed: URL | undefined
@@ -71,16 +79,18 @@ export function parseProviderReviewUrl(input: string): ParsedProviderReviewUrl |
 		return undefined
 	}
 	if (!parsed) return undefined
-	const canonicalUrl = `${parsed.origin}${parsed.pathname}`
 	const segments = decodedSegments(parsed.pathname)
 	if (!segments) return undefined
 
 	if (parsed.hostname.toLowerCase() === "github.com" && !parsed.port) {
-		if (segments.length !== 4 || segments[2] !== "pull" || !/^[1-9]\d*$/.test(segments[3])) return undefined
+		const hasKnownTab = segments.length === 5 && GITHUB_PULL_REQUEST_TABS.has(segments[4])
+		if ((segments.length !== 4 && !hasKnownTab) || segments[2] !== "pull" || !/^[1-9]\d*$/.test(segments[3])) {
+			return undefined
+		}
 		const number = Number(segments[3])
 		if (!Number.isSafeInteger(number)) return undefined
 		return {
-			url: canonicalUrl,
+			url: canonicalProviderUrl(parsed, 4),
 			provider: "github",
 			host: "github.com",
 			project: `${segments[0]}/${segments[1]}`,
@@ -89,10 +99,11 @@ export function parseProviderReviewUrl(input: string): ParsedProviderReviewUrl |
 	}
 
 	const marker = segments.lastIndexOf("-")
-	const numberText = segments.at(-1) ?? ""
+	const hasKnownTab = segments.length === marker + 4 && GITLAB_MERGE_REQUEST_TABS.has(segments.at(-1) ?? "")
+	const numberText = segments[marker + 2] ?? ""
 	if (
 		marker < 1 ||
-		segments.length !== marker + 3 ||
+		(segments.length !== marker + 3 && !hasKnownTab) ||
 		segments[marker + 1] !== "merge_requests" ||
 		!/^[1-9]\d*$/.test(numberText)
 	) {
@@ -101,7 +112,7 @@ export function parseProviderReviewUrl(input: string): ParsedProviderReviewUrl |
 	const number = Number(numberText)
 	if (!Number.isSafeInteger(number)) return undefined
 	return {
-		url: canonicalUrl,
+		url: canonicalProviderUrl(parsed, marker + 3),
 		provider: "gitlab",
 		host: parsed.host.toLowerCase(),
 		project: segments.slice(0, marker).join("/"),

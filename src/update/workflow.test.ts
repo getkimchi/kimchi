@@ -401,7 +401,7 @@ describe("applyUpdate share destination", () => {
 		mocks.verifyChecksum.mockResolvedValue(undefined)
 		mocks.fetchChecksum.mockResolvedValue("sha256:fff")
 		mocks.downloadArchive.mockResolvedValue(undefined)
-		mocks.atomicInstall.mockReturnValue({ backupPath: undefined })
+		mocks.atomicInstall.mockReturnValue({})
 		mocks.copySupportingFiles.mockReturnValue(undefined)
 		mocks.macosCodesignReSign.mockReturnValue(undefined)
 		mocks.smokeTestBinary.mockReturnValue(undefined)
