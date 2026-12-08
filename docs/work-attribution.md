@@ -522,6 +522,12 @@ Saved records can be recalculated offline. An air-gapped client still needs actu
 
 The footer and Ferment budgets have different token scopes. Ferment V2 counts parent turns, while children and evaluation have their own requests. Local model rates can be zero even for billed requests. The work total uses the API's charged USD, including the price components already included in each returned total.
 
+## Where the matching runs
+
+The matching and upload described above run in a separate process, so they cannot delay typing. The installed `kimchi` binary starts that process itself, from the worker file shipped in its `share/kimchi/bridge/lib` folder, and stops it when the session ends. There is nothing to configure: when Cost per PR is on, the worker does this work; when it is off, nothing runs.
+
+Kimchi does the work inside its own process instead when it cannot start the worker: in a run from source, when the worker file is missing or belongs to another release (for example in the middle of an update), or after the worker has failed several times in a row. The result is the same either way.
+
 ## Turning Cost per PR off
 
 Cost per PR is listed in `/resources` like other built-in extensions and is on by default. Disabling it there, or with `kimchi resources disable extensions.cost-per-pr`, takes effect at the next start: Kimchi records no work, looks up no PRs, shows no `/work` or PR/MR status and uploads no PR cost reports. Other extensions stop recording work at once. Records already saved stay on disk.
