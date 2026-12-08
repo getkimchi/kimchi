@@ -907,6 +907,33 @@ describe("PR/MR provider resolution", { timeout: 30_000 }, () => {
 		expect(outcome).toMatchObject({ code: "repository_cache_clone", message: expect.stringMatching(/timed out/i) })
 	})
 
+	it("applies the provider network deadline to cached lazy worktree checkout", async () => {
+		const outside = join(sandbox, "outside-checkout-timeout")
+		const cacheRoot = join(sandbox, "checkout-timeout-cache")
+		mkdirSync(outside)
+		const primed = await resolveReviewTarget(request(), {
+			root: outside,
+			contextDir: join(sandbox, "checkout-timeout-primed-context"),
+			cacheRoot,
+		})
+		await primed.cleanup()
+
+		const wrapper = join(sandbox, "bin", "git")
+		writeFileSync(
+			wrapper,
+			`#!/bin/sh\ncase " $* " in\n *" worktree add "*) exec sleep 30;;\nesac\nexec "${realGit}" "$@"\n`,
+		)
+		chmodSync(wrapper, 0o755)
+		const outcome = await resolveReviewTarget(request(), {
+			root: outside,
+			contextDir: join(sandbox, "checkout-timeout-context"),
+			cacheRoot,
+			providerNetworkTimeoutMs: 5_000,
+		}).catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))))
+		if (!(outcome instanceof Error)) await outcome.cleanup()
+		expect(outcome).toMatchObject({ code: "provider_checkout", message: expect.stringMatching(/timed out/i) })
+	})
+
 	it("prunes cached refs when an upstream branch gains a conflicting child", async () => {
 		const outside = join(sandbox, "outside-prune")
 		mkdirSync(outside)

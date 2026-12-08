@@ -20,6 +20,7 @@ import { DEFAULT_CONFIG } from "../permissions/constants.js"
 import { registerPermissionPolicySource } from "../permissions/policy-source-registry.js"
 import { reviewWorktreeScratchDir } from "../review-runner/index.js"
 import type { ReviewFindingPriority } from "../review-submit/store.js"
+import { GitCommandError } from "../review-targets/git.js"
 import { parseReviewTargetArgs } from "../review-targets/parser.js"
 import { resolveReviewTarget } from "../review-targets/resolve.js"
 import type { ExplicitReviewRequest, ResolvedReviewTarget } from "../review-targets/types.js"
@@ -534,6 +535,40 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			...extra,
 		}
 	}
+
+	it("keeps the run failure primary and reveals nested checkout cleanup causes", async () => {
+		const { ctx } = await scriptedContext(defaultScript)
+		const resolved = await target()
+		const checkout = join(sandbox, "reviewer-head-spec", "checkout")
+		const cleanupError = new AggregateError(
+			[
+				new AggregateError(
+					[
+						new GitCommandError(["worktree", "remove", "--force", checkout], 86, "fatal: checkout is locked\n"),
+						Object.assign(new Error("directory not empty"), { code: "ENOTEMPTY", path: checkout }),
+					],
+					`Could not remove reviewer worktree checkout ${checkout}.`,
+				),
+			],
+			"Could not remove every reviewer worktree; the snapshot ref remains pinned.",
+		)
+		resolved.cleanup = vi.fn(async () => {
+			throw cleanupError
+		})
+		mkdirSync(reviewPanelPaths(outputDir).orchestrationPath, { recursive: true })
+
+		const outcome = await runReviewPanel(runOptions(ctx, resolved)).catch((error: unknown) => error)
+
+		expect(outcome).toBeInstanceOf(Error)
+		if (!(outcome instanceof Error)) throw new Error("Expected the panel to reject with an Error")
+		expect(outcome.message).toContain("EISDIR")
+		expect(outcome.message).toContain("Cleanup also failed: Could not remove every reviewer worktree")
+		expect(outcome.message).toContain("Could not remove reviewer worktree checkout")
+		expect(outcome.message).toContain("fatal: checkout is locked")
+		expect(outcome.message).toContain("exit code: 86")
+		expect(outcome.message).toContain("ENOTEMPTY")
+		expect(outcome.cause).toBe(cleanupError)
+	})
 
 	it("runs one orchestrator and independent lenses through validated final submission", async () => {
 		const { ctx, requests } = await scriptedContext(defaultScript)
@@ -2176,6 +2211,107 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		)
 	})
 
+	it("publishes a bounded cancelled result when initial worktree creation is aborted", async () => {
+		const controller = new AbortController()
+		const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim()
+		const wrapperDir = join(sandbox, "blocked-git")
+		const startedMarker = join(sandbox, "worktree-add-started")
+		mkdirSync(wrapperDir)
+		const wrapper = join(wrapperDir, "git")
+		writeFileSync(
+			wrapper,
+			`#!/bin/sh\ncase " $* " in\n *" worktree add "*) printf started > "$REVIEW_TEST_WORKTREE_ADD_STARTED"; exec sleep 30;;\nesac\nexec "${realGit}" "$@"\n`,
+		)
+		execFileSync("chmod", ["+x", wrapper])
+		vi.stubEnv("REVIEW_TEST_WORKTREE_ADD_STARTED", startedMarker)
+		vi.stubEnv("PATH", `${wrapperDir}:${process.env.PATH ?? ""}`)
+		const { ctx, requests } = await scriptedContext(defaultScript)
+		let ready: Awaited<ReturnType<typeof runReviewPanel>> | undefined
+		const running = runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				signal: controller.signal,
+				onResultReady: (result) => {
+					ready = result
+				},
+			}),
+		)
+		const abortBy = Date.now() + 5_000
+		while (!existsSync(startedMarker)) {
+			if (Date.now() > abortBy) {
+				controller.abort(new Error("Fixture did not reach blocked worktree add."))
+				await running.catch(() => {})
+				throw new Error("Timed out waiting for initial worktree add.")
+			}
+			await waitForDelay(10)
+		}
+		controller.abort(new Error("Escape during initial worktree creation"))
+
+		const result = await running
+		expect(ready).toBe(result)
+		expect(requests).toHaveLength(0)
+		expect(result.state.lenses).toEqual([
+			expect.objectContaining({
+				id: "spec",
+				status: "cancelled",
+				error: "Review was cancelled before initial worktree preparation completed.",
+			}),
+		])
+		expect(result.state.reconciliation.status).toBe("fallback")
+		expect(existsSync(result.summaryPath)).toBe(true)
+		const reviewRoot = result.reviewPaths?.reviewRoot
+		expect(reviewRoot).toBeDefined()
+		if (reviewRoot) expect(existsSync(reviewRoot)).toBe(false)
+	})
+
+	it("publishes the bounded fallback before final-write cutoff when initial checkout stalls", async () => {
+		const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim()
+		const wrapperDir = join(sandbox, "deadline-git")
+		const startedMarker = join(sandbox, "deadline-worktree-add-started")
+		mkdirSync(wrapperDir)
+		const wrapper = join(wrapperDir, "git")
+		writeFileSync(
+			wrapper,
+			`#!/bin/sh\ncase " $* " in\n *" worktree add "*) printf started > "$REVIEW_TEST_WORKTREE_ADD_STARTED"; exec sleep 30;;\nesac\nexec "${realGit}" "$@"\n`,
+		)
+		execFileSync("chmod", ["+x", wrapper])
+		vi.stubEnv("REVIEW_TEST_WORKTREE_ADD_STARTED", startedMarker)
+		vi.stubEnv("PATH", `${wrapperDir}:${process.env.PATH ?? ""}`)
+		const { ctx, requests } = await scriptedContext(defaultScript)
+		const reviewTarget = await target()
+		const deadline = Date.now() + 2_000
+		let publishedAt: number | undefined
+		const result = await runReviewPanel(
+			runOptions(ctx, reviewTarget, {
+				lenses: ["spec"],
+				deadline,
+				reconciliationReserveMs: 1_000,
+				finalWriteHeadroomMs: 200,
+				onResultReady: () => {
+					publishedAt = Date.now()
+				},
+			}),
+		)
+
+		expect(existsSync(startedMarker)).toBe(true)
+		expect(requests).toHaveLength(0)
+		expect(publishedAt).toEqual(expect.any(Number))
+		if (publishedAt === undefined) throw new Error("The fallback was not published.")
+		expect(publishedAt).toBeLessThan(deadline - 200)
+		expect(result.state.lenses).toEqual([
+			expect.objectContaining({
+				id: "spec",
+				status: "cancelled",
+				error: "Review was cancelled before initial worktree preparation completed.",
+			}),
+		])
+		expect(result.state.reconciliation.status).toBe("fallback")
+		expect(existsSync(result.summaryPath)).toBe(true)
+		const reviewRoot = result.reviewPaths?.reviewRoot
+		expect(reviewRoot).toBeDefined()
+		if (reviewRoot) expect(existsSync(reviewRoot)).toBe(false)
+	})
+
 	it("honours abort while lenses finish after an orchestrator failure", async () => {
 		const controller = new AbortController()
 		const script: PanelScript = (call) => {
@@ -2184,10 +2320,8 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			const turn = defaultScript(call)
 			return call.turn === 1 ? { ...turn, delayMs: 4000 } : turn
 		}
-		const { ctx } = await scriptedContext(script)
-		const started = Date.now()
-		setTimeout(() => controller.abort(new Error("Escape")), 800)
-		await runReviewPanel(
+		const { ctx, requests } = await scriptedContext(script)
+		const running = runReviewPanel(
 			runOptions(ctx, await target(), {
 				lenses: ["spec"],
 				signal: controller.signal,
@@ -2195,7 +2329,22 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 				submitGraceMs: 200,
 			}),
 		)
-		expect(Date.now() - started).toBeLessThan(2500)
+		const abortBy = Date.now() + 5_000
+		while (
+			requests.filter((request) => request.agent === "orchestrator").length < 2 ||
+			!requests.some((request) => request.agent === "spec")
+		) {
+			if (Date.now() > abortBy) {
+				controller.abort(new Error("Fixture did not reach the failing orchestrator and active lens."))
+				await running.catch(() => {})
+				throw new Error("Timed out waiting for the post-orchestrator-failure abort point.")
+			}
+			await waitForDelay(20)
+		}
+		controller.abort(new Error("Escape"))
+		const result = await running
+		expect(result.state.lenses.find((lens) => lens.id === "spec")?.status).toBe("cancelled")
+		expect(result.state.reconciliation.status).toBe("fallback")
 	})
 
 	it("gives parallel start_follow_up calls distinct ids", async () => {

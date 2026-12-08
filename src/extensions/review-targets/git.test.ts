@@ -3,7 +3,15 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { GitCommandError, gitResultError, gitText, withReviewTargetFetchAuthorization } from "./git.js"
+import {
+	GIT_NO_TIMEOUT,
+	GitCommandError,
+	gitResultError,
+	gitText,
+	REVIEW_CLEANUP_GIT_TIMEOUT_MS,
+	reviewCleanupGitOptions,
+	withReviewTargetFetchAuthorization,
+} from "./git.js"
 
 function git(cwd: string, ...args: string[]): string {
 	return execFileSync("git", ["-C", cwd, ...args], {
@@ -92,5 +100,15 @@ describe("review target Git execution", () => {
 
 		expect(error.message).toBe("git fetch failed: git timed out after 30000ms")
 		expect(error).toMatchObject({ stderr })
+	})
+
+	it("pairs a fresh cleanup signal with its numeric timeout", () => {
+		const first = reviewCleanupGitOptions()
+		const second = reviewCleanupGitOptions()
+
+		expect(first).toEqual({ signal: expect.any(AbortSignal), timeout: REVIEW_CLEANUP_GIT_TIMEOUT_MS })
+		expect(second).toEqual({ signal: expect.any(AbortSignal), timeout: REVIEW_CLEANUP_GIT_TIMEOUT_MS })
+		expect(first.signal).not.toBe(second.signal)
+		expect(GIT_NO_TIMEOUT).toBe(0)
 	})
 })

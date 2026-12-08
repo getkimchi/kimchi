@@ -7,6 +7,10 @@ import { ReviewTargetError } from "./types.js"
 
 const MAX_GIT_OUTPUT_BYTES = 64 * 1024 * 1024
 const GIT_TIMEOUT_MS = 120_000
+/** Disable the numeric subprocess timeout without disabling cancellation by signal. */
+export const GIT_NO_TIMEOUT = 0
+/** Fresh bound for cleanup that must outlive an aborted review, not for live Git work. */
+export const REVIEW_CLEANUP_GIT_TIMEOUT_MS = 10 * 60_000
 export const OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
 interface ReviewFetchAuthorization {
 	authorized: boolean
@@ -45,12 +49,20 @@ export interface GitRunOptions {
 	env?: NodeJS.ProcessEnv
 	signal?: AbortSignal
 	allowFailure?: boolean
-	/** Per-command timeout override in milliseconds. */
+	/** Per-command timeout in milliseconds; 0 disables the numeric timeout, but not signal cancellation. */
 	timeout?: number
 	/** Additional `git -c` key/value pairs; values are never written to repository config. */
 	config?: readonly string[]
 	/** Per-command override; resolution-scoped authorization normally supplies this. */
 	lazyFetch?: boolean
+}
+
+/** Fresh, consistently paired signal and numeric timeout for post-cancellation cleanup Git commands. */
+export function reviewCleanupGitOptions(): Pick<GitRunOptions, "signal" | "timeout"> {
+	return {
+		signal: AbortSignal.timeout(REVIEW_CLEANUP_GIT_TIMEOUT_MS),
+		timeout: REVIEW_CLEANUP_GIT_TIMEOUT_MS,
+	}
 }
 
 export interface GitResult {
