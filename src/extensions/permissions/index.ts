@@ -346,10 +346,11 @@ function isStaticRedirectWord(word: Word): boolean {
 }
 
 /**
- * Consent can remove a prompt only for a simple shell call whose explicit paths
- * stay in host-authorized workspace roots. Output redirects use the same roots;
- * anything harder to prove keeps the ordinary prompt or headless block. This is
- * defense-in-depth, not a shell sandbox.
+ * Consent can remove a prompt only for a simple shell call whose execution cwd
+ * and command paths stay under the first workspace root (the assigned checkout).
+ * Output redirects may use any host-authorized root; anything harder to prove
+ * keeps the ordinary prompt or headless block. This is defense-in-depth, not a
+ * shell sandbox.
  */
 async function hasDeterministicUserApprovalScope(
 	toolName: string,
@@ -359,8 +360,9 @@ async function hasDeterministicUserApprovalScope(
 ): Promise<boolean> {
 	if (toolName !== "bash" || typeof input.command !== "string") return false
 	const roots = (workspaceRoots?.length ? workspaceRoots : [cwd]).map((root) => resolve(cwd, root))
+	const checkoutRoots = roots.slice(0, 1)
 	const executionCwd = input.cwd === undefined ? cwd : typeof input.cwd === "string" ? resolve(cwd, input.cwd) : null
-	if (!executionCwd || !roots.some((root) => isWithinWorkerCwd(root, executionCwd))) return false
+	if (!executionCwd || !checkoutRoots.some((root) => isWithinWorkerCwd(root, executionCwd))) return false
 	const command = stripLeadingPathExports(input.command)
 	if (command === null) return false
 	const segments = parseCommandSegments(command)
@@ -369,13 +371,13 @@ async function hasDeterministicUserApprovalScope(
 	if (!segment || segment.tokens.length === 0 || segment.env.length > 0) return false
 	if (segment.expansion.param || segment.expansion.brace || segment.expansion.globs.length > 0) return false
 	if (["cd", "pushd", "popd"].includes(segment.tokens[0] ?? "")) return false
-	const isScopedPath = (value: string): boolean => {
+	const isScopedPath = (value: string, scopedRoots: readonly string[]): boolean => {
 		if (value.startsWith("~") || value.split(/[\\/]/).includes("..")) return false
-		return !isAbsolute(value) || roots.some((root) => isWithinWorkerCwd(root, resolve(value)))
+		return !isAbsolute(value) || scopedRoots.some((root) => isWithinWorkerCwd(root, resolve(value)))
 	}
 	const tokensAreScoped = segment.tokens.every((token) => {
 		const value = token.startsWith("--") && token.includes("=") ? token.slice(token.indexOf("=") + 1) : token
-		return isScopedPath(value)
+		return isScopedPath(value, checkoutRoots)
 	})
 	if (!tokensAreScoped) return false
 	let realRoots: string[]
@@ -390,7 +392,7 @@ async function hasDeterministicUserApprovalScope(
 			continue
 		}
 		if (![">", ">>", ">|", "&>", "&>>"].includes(op.op) || !op.target || !op.targetWord) return false
-		if (!isStaticRedirectWord(op.targetWord) || !isScopedPath(op.target)) return false
+		if (!isStaticRedirectWord(op.targetWord) || !isScopedPath(op.target, roots)) return false
 		const target = await canonicalizeRedirectDestination(resolve(executionCwd, op.target))
 		if (target === undefined || !realRoots.some((root) => isWithinWorkerCwd(root, target))) return false
 	}
@@ -449,7 +451,10 @@ export interface WorkerPermissionsOptions extends PermissionsExtensionOptions {
 	modeOverride?: PermissionModeState
 	/** Trusted-host facts about explicit user approvals and their scope, supplied to the classifier. */
 	userApprovals?: readonly string[]
-	/** Host-controlled workspace roots for this worker only. Relative roots resolve against its cwd. */
+	/**
+	 * Host-controlled workspace roots for this worker only. Relative roots resolve against its cwd.
+	 * For install consent, the first root is the checkout; later roots are output-only.
+	 */
 	workspaceRoots?: readonly string[]
 }
 
