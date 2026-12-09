@@ -111,9 +111,17 @@ export class RemoteCapture {
 		if (this.state.watermark === undefined) return "inactive"
 		const span = takeIncrementalSpan(entries.length, this.state.watermark)
 		const slice = entries.slice(span.start, span.end)
-		const projected = extractMessages(slice).filter((message) => message.content.trim().length > 0)
+		// Position = absolute index in the entry projection. Remembering it with
+		// the fingerprint scopes replay suppression to the same slot: a new turn
+		// that repeats earlier text (a later "yes") gets a different position and
+		// is still captured, while the same slot reappearing after a compaction
+		// re-projection is not re-uploaded.
+		const projected = extractMessages(slice)
+			.filter((message) => message.content.trim().length > 0)
+			.map((message, index) => ({ message, position: span.start + index }))
 		const fresh = projected.filter(
-			(message) => !this.state.handedOff.has(captureMessageFingerprint(message, this.options.scope)),
+			({ message, position }) =>
+				!this.state.handedOff.has(captureMessageFingerprint(message, this.options.scope, position)),
 		)
 		if (fresh.length === 0) {
 			// Nothing new: consume the span so later events do not rescan it.
@@ -122,7 +130,7 @@ export class RemoteCapture {
 		}
 		if (!options.force && fresh.length < this.increment) return "idle"
 
-		const turns = await this.shapeTurns(fresh)
+		const turns = await this.shapeTurns(fresh.map(({ message }) => message))
 		if (turns.length === 0) {
 			this.state.watermark = span.nextMark
 			return "idle"
@@ -144,7 +152,9 @@ export class RemoteCapture {
 		if (!this.options.scheduler.enqueue({ ingestionId, request })) return "deferred"
 
 		this.state.watermark = span.nextMark
-		for (const message of fresh) remember(this.state, captureMessageFingerprint(message, this.options.scope))
+		for (const { message, position } of fresh) {
+			remember(this.state, captureMessageFingerprint(message, this.options.scope, position))
+		}
 		return "queued"
 	}
 

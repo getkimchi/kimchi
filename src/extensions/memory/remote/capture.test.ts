@@ -77,6 +77,19 @@ describe("RemoteCapture activation", () => {
 		await expect(instance.capture(first, { force: true })).resolves.toBe("idle")
 		expect(jobs).toHaveLength(1)
 	})
+
+	it("captures text that genuinely repeats later instead of treating it as replay", async () => {
+		const { instance, jobs } = capture()
+		instance.activate([])
+		const first = [entry("user", "q1"), entry("user", "yes")]
+		await expect(instance.capture(first)).resolves.toBe("queued")
+		// A later answer reuses the word "yes" at a new position; it is a new
+		// message, not a re-projection of the one already handed off.
+		const grown = [...first, entry("assistant", "done"), entry("user", "yes")]
+		await expect(instance.capture(grown, { force: true })).resolves.toBe("queued")
+		expect(jobs).toHaveLength(2)
+		expect((jobs[1]?.request.turns as RemoteSessionTurn[]).map((turn) => turn.text)).toEqual(["done", "yes"])
+	})
 })
 
 describe("RemoteCapture scoping and redaction", () => {

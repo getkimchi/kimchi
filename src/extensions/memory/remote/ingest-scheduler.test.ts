@@ -148,4 +148,97 @@ describe("InMemoryIngestScheduler", () => {
 		await scheduler.settled()
 		expect(scheduler.view().failed).toBe(1)
 	})
+
+	it("applies its bounded defaults when options are explicitly undefined", async () => {
+		const { gateway, calls } = gatewayStub(["ok"])
+		const accepted = vi.fn()
+		const scheduler = new InMemoryIngestScheduler({
+			gateway,
+			maxAttempts: undefined,
+			maxPending: undefined,
+			attemptTimeoutMs: undefined,
+			retryDelayMs: undefined,
+			onAccepted: accepted,
+		})
+		expect(scheduler.enqueue({ ingestionId: "ing-u", request: request("ing-u") })).toBe(true)
+		await scheduler.settled()
+		expect(calls).toEqual(["ing-u"])
+		expect(accepted).toHaveBeenCalledWith("ing-u")
+		// The default pending cap must still hold (8).
+		for (let i = 0; i < 8; i += 1) {
+			expect(scheduler.enqueue({ ingestionId: `ing-cap-${i}`, request: request(`ing-cap-${i}`) })).toBe(true)
+		}
+		expect(scheduler.enqueue({ ingestionId: "ing-overflow", request: request("ing-overflow") })).toBe(false)
+	})
+
+	it("keeps delivering when an acceptance callback throws", async () => {
+		const { gateway, calls } = gatewayStub(["ok", "ok"])
+		const scheduler = new InMemoryIngestScheduler({
+			gateway,
+			maxAttempts: 1,
+			retryDelayMs: 0,
+			onAccepted: () => {
+				throw new Error("telemetry hook failed")
+			},
+		})
+		scheduler.enqueue({ ingestionId: "ing-cb-a", request: request("ing-cb-a") })
+		scheduler.enqueue({ ingestionId: "ing-cb-b", request: request("ing-cb-b") })
+		await expect(scheduler.settled()).resolves.toBeUndefined()
+		expect(calls).toEqual(["ing-cb-a", "ing-cb-b"])
+		expect(scheduler.view().accepted).toBe(2)
+	})
+
+	it("keeps delivering when a failure callback throws", async () => {
+		const { gateway, calls } = gatewayStub([
+			new RemoteMemoryError("unavailable", "503", 503),
+			new RemoteMemoryError("unavailable", "503", 503),
+		])
+		const scheduler = new InMemoryIngestScheduler({
+			gateway,
+			maxAttempts: 1,
+			retryDelayMs: 0,
+			onFailed: () => {
+				throw new Error("telemetry hook failed")
+			},
+		})
+		scheduler.enqueue({ ingestionId: "ing-cb-c", request: request("ing-cb-c") })
+		scheduler.enqueue({ ingestionId: "ing-cb-d", request: request("ing-cb-d") })
+		await expect(scheduler.settled()).resolves.toBeUndefined()
+		expect(calls).toEqual(["ing-cb-c", "ing-cb-d"])
+		expect(scheduler.view().failed).toBe(2)
+	})
+
+	it("aborts an in-flight attempt on disposal and never commits its late result", async () => {
+		let aborted = false
+		let markStarted: () => void = () => undefined
+		const started = new Promise<void>((resolve) => {
+			markStarted = resolve
+		})
+		const accepted = vi.fn()
+		const gateway = {
+			ingestSession: (_input: RemoteIngestSessionPayload, options?: { signal?: AbortSignal }) =>
+				new Promise<void>((_resolve, reject) => {
+					options?.signal?.addEventListener("abort", () => {
+						aborted = true
+						reject(new Error("aborted"))
+					})
+					markStarted()
+				}),
+		}
+		const scheduler = new InMemoryIngestScheduler({
+			gateway,
+			maxAttempts: 3,
+			attemptTimeoutMs: 60_000,
+			retryDelayMs: 0,
+			onAccepted: accepted,
+		})
+		scheduler.enqueue({ ingestionId: "ing-abort", request: request("ing-abort") })
+		await started
+		scheduler.dispose()
+		await expect(scheduler.settled()).resolves.toBeUndefined()
+		expect(aborted).toBe(true)
+		expect(accepted).not.toHaveBeenCalled()
+		expect(scheduler.view().accepted).toBe(0)
+		expect(scheduler.view().failed).toBe(1)
+	})
 })

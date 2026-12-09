@@ -32,11 +32,15 @@ export function takeIncrementalSpan(total: number, mark: number): IncrementalSpa
 }
 
 /**
- * Stable fingerprint for one captured message within a scope. Two lanes with
- * different scopes must never collide, so the scope is part of the input.
+ * Stable fingerprint for one captured message at its projection position.
+ * The scope keeps lanes apart; the position keeps a genuinely new message
+ * that repeats earlier text (a later "yes") distinct from the same message
+ * reappearing in a re-projected span.
  */
-export function captureMessageFingerprint(message: CaptureSpanMessage, scope: string): string {
-	return createHash("sha256").update(`${scope}\u0000${message.role}\u0000${message.content}`).digest("hex")
+export function captureMessageFingerprint(message: CaptureSpanMessage, scope: string, position: number): string {
+	return createHash("sha256")
+		.update(`${scope}\u0000${position}\u0000${message.role}\u0000${message.content}`)
+		.digest("hex")
 }
 
 const TRANSCRIPT_HASH_DOMAIN = "kimchi-memory/transcript-sha256/v1"

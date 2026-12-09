@@ -12,6 +12,7 @@ import {
 	MEMORY_REMOTE_INGEST_ATTEMPT_TIMEOUT_MS,
 	MEMORY_REMOTE_INGEST_MAX_ATTEMPTS,
 	MEMORY_REMOTE_INGEST_MAX_PENDING,
+	MEMORY_REMOTE_INGEST_RETRY_DELAY_MS,
 } from "../config.js"
 import { isRetryableRemoteError, type RemoteMemoryGateway } from "./gateway.js"
 import type { RemoteIngestSessionPayload } from "./protocol.js"
@@ -64,8 +65,11 @@ function sleep(ms: number): Promise<void> {
 	})
 }
 
-async function withTimeout<T>(work: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T> {
-	const controller = new AbortController()
+async function withTimeout<T>(
+	work: (signal: AbortSignal) => Promise<T>,
+	ms: number,
+	controller: AbortController = new AbortController(),
+): Promise<T> {
 	const timer = setTimeout(() => controller.abort(), ms)
 	timer.unref?.()
 	try {
@@ -81,18 +85,25 @@ export class InMemoryIngestScheduler {
 	private chain: Promise<void> = Promise.resolve()
 	private disposed = false
 	private paused = false
+	/** Aborts the attempt currently on the wire when the scheduler disposes. */
+	private activeAttempt: AbortController | undefined
 	private readonly options: Required<
 		Pick<IngestSchedulerOptions, "maxAttempts" | "maxPending" | "attemptTimeoutMs" | "retryDelayMs">
 	> &
 		IngestSchedulerOptions
 
 	constructor(options: IngestSchedulerOptions) {
+		// Apply the bounds AFTER the spread: an explicitly present `undefined`
+		// (e.g. `maxAttempts: config.maxAttempts` with no value) would otherwise
+		// overwrite the default — `maxPending: undefined` disables the queue cap,
+		// and `maxAttempts: undefined` skips every delivery attempt.
+		const { maxAttempts, maxPending, attemptTimeoutMs, retryDelayMs, ...rest } = options
 		this.options = {
-			maxAttempts: options.maxAttempts ?? MEMORY_REMOTE_INGEST_MAX_ATTEMPTS,
-			maxPending: options.maxPending ?? MEMORY_REMOTE_INGEST_MAX_PENDING,
-			attemptTimeoutMs: options.attemptTimeoutMs ?? MEMORY_REMOTE_INGEST_ATTEMPT_TIMEOUT_MS,
-			retryDelayMs: options.retryDelayMs ?? 0,
-			...options,
+			...rest,
+			maxAttempts: maxAttempts ?? MEMORY_REMOTE_INGEST_MAX_ATTEMPTS,
+			maxPending: maxPending ?? MEMORY_REMOTE_INGEST_MAX_PENDING,
+			attemptTimeoutMs: attemptTimeoutMs ?? MEMORY_REMOTE_INGEST_ATTEMPT_TIMEOUT_MS,
+			retryDelayMs: retryDelayMs ?? MEMORY_REMOTE_INGEST_RETRY_DELAY_MS,
 		}
 	}
 
@@ -102,7 +113,7 @@ export class InMemoryIngestScheduler {
 		if (this.queue.length >= this.options.maxPending) return false
 		this.queue.push(job)
 		this.records.set(job.ingestionId, { ingestionId: job.ingestionId, state: "queued", attempts: 0 })
-		this.chain = this.chain.then(() => this.drain())
+		this.scheduleDrain()
 		return true
 	}
 
@@ -112,12 +123,16 @@ export class InMemoryIngestScheduler {
 
 	resume(): void {
 		this.paused = false
-		this.chain = this.chain.then(() => this.drain())
+		this.scheduleDrain()
 	}
 
 	/** Stops delivery and drops unsent bodies. Accepted IDs stay for status. */
 	dispose(): void {
 		this.disposed = true
+		// Abort the attempt on the wire: a late success must not flip a record
+		// to accepted or emit status/telemetry from a torn-down runtime.
+		this.activeAttempt?.abort()
+		this.activeAttempt = undefined
 		this.queue.length = 0
 		for (const record of this.records.values()) {
 			if (record.state === "queued" || record.state === "retrying") record.state = "failed"
@@ -152,6 +167,28 @@ export class InMemoryIngestScheduler {
 		return this.options.isActive ? this.options.isActive() : true
 	}
 
+	/**
+	 * Queue one drain behind the current work. The chain must stay
+	 * rejection-safe: a rejected drain would otherwise make every later
+	 * `.then` skip and stop all delivery for the process.
+	 */
+	private scheduleDrain(): void {
+		this.chain = this.chain
+			.then(() => this.drain())
+			.catch((err: unknown) => {
+				console.error("[memory] remote ingest drain failed:", err instanceof Error ? err.message : err)
+			})
+	}
+
+	/** Callbacks are telemetry/test hooks; their failure must not stop delivery. */
+	private notify(callback: (() => void) | undefined): void {
+		try {
+			callback?.()
+		} catch (err) {
+			console.error("[memory] remote ingest callback failed:", err instanceof Error ? err.message : err)
+		}
+	}
+
 	private async drain(): Promise<void> {
 		while (this.queue.length > 0 && this.isActive()) {
 			const job = this.queue[0] as RemoteIngestJob
@@ -165,27 +202,37 @@ export class InMemoryIngestScheduler {
 				if (!this.isActive()) return
 				record.attempts = attempt
 				record.state = attempt === 1 ? "queued" : "retrying"
+				const controller = new AbortController()
+				this.activeAttempt = controller
+				let retryable = false
 				try {
 					await withTimeout(
 						(signal) => this.options.gateway.ingestSession(job.request, { signal }),
 						this.options.attemptTimeoutMs,
+						controller,
 					)
 					accepted = true
-					break
 				} catch (err) {
 					record.lastError = err instanceof Error ? err.message : String(err)
-					if (!isRetryableRemoteError(err)) break
-					if (attempt < this.options.maxAttempts) await sleep(this.options.retryDelayMs * attempt)
+					retryable = isRetryableRemoteError(err)
+				} finally {
+					if (this.activeAttempt === controller) this.activeAttempt = undefined
 				}
+				// Disposal during the await owns the outcome: drop this span instead
+				// of committing a late acceptance into the retired runtime.
+				if (this.disposed) return
+				if (accepted) break
+				if (!retryable) break
+				if (attempt < this.options.maxAttempts) await sleep(this.options.retryDelayMs * attempt)
 			}
 			this.queue.shift()
 			if (accepted) {
 				record.state = "accepted"
 				record.lastError = undefined
-				this.options.onAccepted?.(job.ingestionId)
+				this.notify(() => this.options.onAccepted?.(job.ingestionId))
 			} else {
 				record.state = "failed"
-				this.options.onFailed?.(job.ingestionId, record.lastError ?? "delivery failed")
+				this.notify(() => this.options.onFailed?.(job.ingestionId, record.lastError ?? "delivery failed"))
 			}
 		}
 	}

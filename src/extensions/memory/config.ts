@@ -43,6 +43,13 @@ export const MEMORY_REMOTE_MIN_TOP_K = 1
 export const MEMORY_REMOTE_INGEST_MAX_ATTEMPTS = 3
 export const MEMORY_REMOTE_INGEST_MAX_PENDING = 8
 export const MEMORY_REMOTE_INGEST_ATTEMPT_TIMEOUT_MS = 20_000
+/**
+ * Pause before a scheduler retry (linear: delay × attempt). Without it a
+ * 429/503 burst is re-requested immediately. The scheduler is the only retry
+ * layer for ingest — the gateway is constructed with transport retries
+ * disabled on that route — so this budget is never nested.
+ */
+export const MEMORY_REMOTE_INGEST_RETRY_DELAY_MS = 250
 
 /**
  * Relevance bar for auto-injection: facts below this search score never

@@ -101,6 +101,10 @@ export function describeMemoryBackendSelection(selection: MemoryBackendSelection
  * switches and pauses bump the epoch; in-flight work checks it before
  * mutating state or delivering results so a late settle can never write
  * into a successor generation or clear another backend's data.
+ *
+ * Retrieval and mutation are separate calls on purpose: a helper that awaited
+ * a callback could drop a late *result*, but it could not undo a *mutation*
+ * the callback already performed.
  */
 export class MemoryRuntimeGeneration {
 	private value = 0
@@ -118,10 +122,27 @@ export class MemoryRuntimeGeneration {
 		return generation === this.value
 	}
 
-	/** Run `fn` only while `generation` is still current. */
-	async ifCurrent<T>(generation: number, fn: () => Promise<T> | T): Promise<T | undefined> {
+	/**
+	 * Run a side-effect-free read only while `generation` is current, and
+	 * discard its result if a newer generation starts while it is in flight.
+	 * The callback MUST NOT mutate state: a late result is dropped, not
+	 * rolled back. Mutating callers await their retrieval first, then commit
+	 * through `commitIfCurrent`.
+	 */
+	async readIfCurrent<T>(generation: number, read: () => Promise<T> | T): Promise<T | undefined> {
 		if (!this.isCurrent(generation)) return undefined
-		const result = await fn()
+		const result = await read()
 		return this.isCurrent(generation) ? result : undefined
+	}
+
+	/**
+	 * Commit a synchronous mutation only while `generation` is current. Call
+	 * this immediately before the commit, after any await, so a generation
+	 * bump during the read cannot write into the successor generation.
+	 */
+	commitIfCurrent(generation: number, commit: () => void): boolean {
+		if (!this.isCurrent(generation)) return false
+		commit()
+		return true
 	}
 }

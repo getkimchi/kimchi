@@ -153,10 +153,12 @@ export function createHttpRemoteMemoryGateway(options: RemoteMemoryGatewayOption
 		init: RequestInit,
 		what: string,
 		signal: AbortSignal | undefined,
+		/** Retries AFTER the first attempt; defaults to the gateway option. */
+		retries: number = maxRetries,
 	): Promise<Response> => {
 		const response = await fetchWithRetry(url, init, {
 			timeoutMs: options.timeoutMs ?? 20_000,
-			retry: { maxRetries },
+			retry: { maxRetries: retries },
 			signal,
 			fetchImpl: options.fetchImpl,
 		})
@@ -206,6 +208,10 @@ export function createHttpRemoteMemoryGateway(options: RemoteMemoryGatewayOption
 				},
 				"memory ingest",
 				requestOptions?.signal,
+				// The ingest scheduler owns the bounded retry budget. A transport
+				// retry here would multiply each scheduler attempt into three HTTP
+				// requests (nine per span at maxAttempts 3).
+				0,
 			)
 			if (response.status !== 202) {
 				throw new RemoteMemoryError(

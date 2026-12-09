@@ -22,17 +22,18 @@ describe("takeIncrementalSpan", () => {
 describe("captureMessageFingerprint", () => {
 	const message = { role: "user", content: "use tabs, not spaces" }
 
-	it("is stable for identical scoped content", () => {
-		expect(captureMessageFingerprint(message, "castai/kimchi")).toBe(
-			captureMessageFingerprint({ ...message }, "castai/kimchi"),
+	it("is stable for identical scoped content at the same position", () => {
+		expect(captureMessageFingerprint(message, "castai/kimchi", 3)).toBe(
+			captureMessageFingerprint({ ...message }, "castai/kimchi", 3),
 		)
 	})
 
-	it("separates scopes, roles and changed text", () => {
-		const base = captureMessageFingerprint(message, "castai/kimchi")
-		expect(captureMessageFingerprint(message, "castai/other")).not.toBe(base)
-		expect(captureMessageFingerprint({ ...message, role: "assistant" }, "castai/kimchi")).not.toBe(base)
-		expect(captureMessageFingerprint({ ...message, content: "use spaces" }, "castai/kimchi")).not.toBe(base)
+	it("separates scopes, positions, roles and changed text", () => {
+		const base = captureMessageFingerprint(message, "castai/kimchi", 3)
+		expect(captureMessageFingerprint(message, "castai/other", 3)).not.toBe(base)
+		expect(captureMessageFingerprint(message, "castai/kimchi", 4)).not.toBe(base)
+		expect(captureMessageFingerprint({ ...message, role: "assistant" }, "castai/kimchi", 3)).not.toBe(base)
+		expect(captureMessageFingerprint({ ...message, content: "use spaces" }, "castai/kimchi", 3)).not.toBe(base)
 	})
 })
 

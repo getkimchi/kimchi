@@ -40,6 +40,23 @@ describe("createHttpRemoteMemoryGateway", () => {
 		expect(JSON.parse(String(init.body))).toMatchObject({ ingestionId: "ing-1", sessionId: "sess-1" })
 	})
 
+	it("leaves ingest retries to the scheduler instead of retrying transport", async () => {
+		// The scheduler retries each span a bounded number of times; a transport
+		// retry here would multiply that budget (3 attempts x 3 HTTP requests).
+		const fetchImpl = vi.fn(async () => new Response(null, { status: 503 }))
+		const gateway = createHttpRemoteMemoryGateway({ endpoint: "https://api.test", identity, fetchImpl })
+		await expect(
+			gateway.ingestSession({
+				ingestionId: "ing-1",
+				sessionId: "sess-1",
+				sourceCursor: "c1",
+				turns: [{ role: "user", text: "hello" }],
+				contentSha256: SHA,
+			}),
+		).rejects.toMatchObject({ kind: "unavailable", status: 503 })
+		expect(fetchImpl).toHaveBeenCalledTimes(1)
+	})
+
 	it("treats only 202 as definite ingest acceptance", async () => {
 		const fetchImpl = vi.fn(async () => jsonResponse({}, 200))
 		const gateway = createHttpRemoteMemoryGateway({

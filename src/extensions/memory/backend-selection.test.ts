@@ -98,22 +98,39 @@ describe("MemoryRuntimeGeneration", () => {
 		const generation = new MemoryRuntimeGeneration()
 		const stale = generation.current()
 		generation.next()
-		const mutation = vi.fn()
-		await generation.ifCurrent(stale, mutation)
-		expect(mutation).not.toHaveBeenCalled()
+		const read = vi.fn()
+		await generation.readIfCurrent(stale, read)
+		expect(read).not.toHaveBeenCalled()
 	})
 
-	it("suppresses a result that settles after its generation was bumped", async () => {
+	it("suppresses a read that settles after its generation was bumped", async () => {
 		const generation = new MemoryRuntimeGeneration()
 		const current = generation.current()
-		const mutation = vi.fn()
-		await generation.ifCurrent(current, async () => {
+		const late = await generation.readIfCurrent(current, async () => {
 			generation.next()
-			mutation()
+			return "stale"
 		})
-		expect(mutation).toHaveBeenCalledTimes(1)
-		// The caller sees undefined, so it cannot commit the stale value.
-		expect(await generation.ifCurrent(current, () => "stale")).toBeUndefined()
+		// The caller sees undefined, so it cannot apply the stale value.
+		expect(late).toBeUndefined()
+		expect(await generation.readIfCurrent(current, () => "stale")).toBeUndefined()
+	})
+
+	it("blocks a commit when the generation advanced during the read", async () => {
+		const generation = new MemoryRuntimeGeneration()
+		const current = generation.current()
+		await generation.readIfCurrent(current, async () => {
+			generation.next()
+		})
+		const commit = vi.fn()
+		expect(generation.commitIfCurrent(current, commit)).toBe(false)
+		expect(commit).not.toHaveBeenCalled()
+	})
+
+	it("commits while the generation is still current", () => {
+		const generation = new MemoryRuntimeGeneration()
+		const commit = vi.fn()
+		expect(generation.commitIfCurrent(generation.current(), commit)).toBe(true)
+		expect(commit).toHaveBeenCalledTimes(1)
 	})
 
 	it("advances monotonically so pause/resume never reuses an epoch", () => {
