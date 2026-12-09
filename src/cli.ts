@@ -186,8 +186,8 @@ import {
 	isRemoteWorkspacePrototype,
 } from "./extensions/remote-workspace-prototype-quiet.js"
 import requestTimingExtension from "./extensions/request-timing.js"
-import { applyResumeRemotePatch } from "./extensions/resume-remote-start.js"
 import { responseRecoveryExtension } from "./extensions/response-recovery.js"
+import { applyResumeRemotePatch } from "./extensions/resume-remote-start.js"
 import reviewCommandExtension from "./extensions/review-command/extension.js"
 import reviewSubmitExtension from "./extensions/review-submit/index.js"
 import { createRunOutcomeTracker } from "./extensions/run-outcome.js"

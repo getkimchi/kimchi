@@ -423,7 +423,10 @@ describe("runRemoteSessions", () => {
 		listWorkspacesMock.mockResolvedValue([])
 		const { ctx, ui } = makeCtx()
 		await runRemoteSessions("", ctx)
-		expect(ui.notify).toHaveBeenCalledWith("Create a workspace in the Kimchi console, then reopen /remote-workspaces.", "info")
+		expect(ui.notify).toHaveBeenCalledWith(
+			"Create a workspace in the Kimchi console, then reopen /remote-workspaces.",
+			"info",
+		)
 		expect(pickRemoteSessionsMock).not.toHaveBeenCalled()
 		expect(runFirstWorkspaceSetupMock).not.toHaveBeenCalled()
 	})

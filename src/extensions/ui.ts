@@ -26,8 +26,8 @@ import { isBareExitAlias } from "./exit-utils.js"
 import { formatDuration } from "./format.js"
 import { isUserBashRunning } from "./interactive-user-bash.js"
 import { sessionHasImages } from "./model-guard.js"
-import { isReviewTerminalInputActive } from "./review-command/active-runs.js"
 import { onRemoteWorkspacePresentationChange } from "./remote-workspace-prototype-context.js"
+import { isReviewTerminalInputActive } from "./review-command/active-runs.js"
 import { isRawInputCaptureActive } from "./shared-input.js"
 import {
 	isSessionModeOnboardingStatusLineSuppressed,

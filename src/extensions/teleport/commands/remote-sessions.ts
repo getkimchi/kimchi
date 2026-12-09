@@ -95,10 +95,7 @@ async function openPrototypeWorkspaceTerminal(ctx: TeleportContext, workspace: R
 	if (!tui) {
 		const missing = missingHarnessMembers()
 		if (missing.length > 0) {
-			refuse(
-				ctx,
-				`Cannot reach the Kimchi screen in this build (missing ${missing.join(", ")}). Update kimchi.`,
-			)
+			refuse(ctx, `Cannot reach the Kimchi screen in this build (missing ${missing.join(", ")}). Update kimchi.`)
 		}
 		refuse(ctx, PROTOTYPE_SSH_INTERACTIVE_ONLY)
 	}
