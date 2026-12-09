@@ -11,6 +11,19 @@ import { readWorkRecords, readWorkSummary } from "../tui/support/work-summary.js
 import { type AcpFixture, startAcpFixture } from "./support/acp-fixture.js"
 import { newSession, prompt, type ScenarioResult } from "./support/scenarios.js"
 
+// The variables `automation.ts` treats as CI. On a CI runner they would turn the reporting
+// channel off, and each case waits for what that channel writes.
+const CI_VARIABLES = [
+	"CI",
+	"GITHUB_ACTIONS",
+	"GITLAB_CI",
+	"BUILDKITE",
+	"JENKINS_URL",
+	"TEAMCITY_VERSION",
+	"CIRCLECI",
+	"TF_BUILD",
+]
+
 const PACKAGE_DIR = fileURLToPath(new URL("../../../dist/share/kimchi", import.meta.url))
 const WORKER_SUFFIX = "bridge/lib/worker.mjs"
 const fixtures = new Set<AcpFixture>()
@@ -130,6 +143,7 @@ function outcomeFromSummary(
 
 async function runScenario(options: ScenarioOptions): Promise<ScenarioRun> {
 	for (const name of ["GH_TOKEN", "GITHUB_TOKEN", "GITLAB_TOKEN", "GL_TOKEN"]) vi.stubEnv(name, undefined)
+	for (const name of CI_VARIABLES) vi.stubEnv(name, "")
 	vi.stubEnv("KIMCHI_E2E_RECONCILIATION_INTERVAL_MS", "1000")
 	vi.stubEnv("KIMCHI_E2E_RECONCILE_INLINE", options.inline ? "1" : undefined)
 	vi.stubEnv("PI_PACKAGE_DIR", options.packageDir ?? PACKAGE_DIR)
