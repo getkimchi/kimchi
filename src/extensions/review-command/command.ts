@@ -46,9 +46,9 @@ import {
 	readReviewManifest,
 } from "./manifest.js"
 import { reviewPermissionModeRequest, selectExecutingReviewPermissionMode } from "./permission-mode.js"
+import type { ReviewProgressModel } from "./progress-events.js"
 import {
 	mountReviewProgressComponent,
-	type ReviewProgressModel,
 	showReviewStartupIndicator,
 	stopReviewProgressAnimation,
 	withReviewStartupHidden,
@@ -67,6 +67,7 @@ import {
 	emitReviewSystemMessage,
 	flushReviewPrintEvents,
 	startReviewPrintTermination,
+	updateReviewPrintProgress,
 } from "./stream.js"
 import {
 	announceReviewNotice,
@@ -185,10 +186,61 @@ function reviewResultSummary(
 	]
 }
 
+interface ReviewProgressTracker {
+	model(): ReviewProgressModel | undefined
+	scope(target: ResolvedReviewTarget): void
+	selection(selection: ResolvedReviewPanel): void
+	progress(progress: ReviewPanelProgress): void
+	orchestration(progress: ReviewOrchestrationProgress): void
+	complete(result: ReviewResultInput): void
+}
+
+function reviewProgressTracker(): ReviewProgressTracker {
+	let model: ReviewProgressModel | undefined
+	const changed = () => {
+		if (model) updateReviewPrintProgress(model)
+	}
+	const update = (change: Partial<ReviewProgressModel>) => {
+		if (!model) return
+		model = { ...model, ...change }
+		changed()
+	}
+	return {
+		model: () => model,
+		scope(target) {
+			model = { target }
+			changed()
+		},
+		selection(selection) {
+			update({ selection })
+		},
+		progress(progress) {
+			update({ progress })
+		},
+		orchestration(orchestration) {
+			update({ orchestration })
+		},
+		complete(result) {
+			if (!model) return
+			model = {
+				...model,
+				progress: result.progress,
+				orchestration: {
+					phase: "complete",
+					followUps: model.orchestration?.followUps ?? [],
+					fallback: model.orchestration?.fallback ?? false,
+				},
+			}
+			changed()
+		},
+	}
+}
+
 function nonTuiReporter(
 	ctx: ExtensionCommandContext,
 	visible: boolean,
 	execution: ResolvedReviewTrust["execution"] = "execute",
+	tracker: ReviewProgressTracker,
 ): Reporter {
 	let scopeLines: string[] = []
 	let selectionLines: string[] = []
@@ -203,6 +255,7 @@ function nonTuiReporter(
 	}
 	return {
 		scope(target, runDirectory) {
+			tracker.scope(target)
 			if (!visible) return
 			const scope = target.scope
 			scopeLines = [`Review ${scope.kind}; ${scope.files.changed} changed files`]
@@ -218,6 +271,7 @@ function nonTuiReporter(
 			paint()
 		},
 		selection(selection) {
+			tracker.selection(selection)
 			if (!visible) return
 			selectionLines = [`Reviewers: ${selection.lenses.length}; concurrency ${selection.slotCount}`]
 			notify(
@@ -231,6 +285,7 @@ function nonTuiReporter(
 			paint()
 		},
 		progress(progress) {
+			tracker.progress(progress)
 			progressLines = [
 				`Review ${progress.phase}; ${progress.counts.candidates} candidates; recon ${progress.reconciliation.status}`,
 				...progress.lenses.map(
@@ -240,8 +295,11 @@ function nonTuiReporter(
 			]
 			paint()
 		},
-		orchestration() {},
+		orchestration(progress) {
+			tracker.orchestration(progress)
+		},
 		result(result) {
+			tracker.complete(result)
 			if (!visible) return
 			const findings = result.findings.length
 				? result.findings.map(
@@ -271,43 +329,44 @@ function tuiReporter(
 	visible: boolean,
 	pi: ExtensionAPI,
 	execution: ResolvedReviewTrust["execution"],
+	tracker: ReviewProgressTracker,
 ): Reporter {
-	let target: ResolvedReviewTarget | undefined
-	let model: ReviewProgressModel | undefined
 	const showWidget = visible && ctx.hasUI
 	const paint = () => {
+		const model = tracker.model()
 		if (!showWidget || !model) return
 		ctx.ui.setWidget(
 			"review-panel",
-			(tui, theme) => mountReviewProgressComponent(ctx, tui, theme, () => model as ReviewProgressModel),
+			(tui, theme) => mountReviewProgressComponent(ctx, tui, theme, () => model),
 			REVIEW_WIDGET_OPTIONS,
 		)
 	}
 	return {
 		scope(nextTarget) {
+			tracker.scope(nextTarget)
 			if (!visible) return
-			target = nextTarget
-			model = { target: nextTarget }
 			paint()
 		},
 		selection(selection) {
-			if (!visible || !model) return
-			model = { ...model, selection }
+			tracker.selection(selection)
+			if (!visible) return
 			paint()
 		},
 		progress(progress) {
-			if (!visible || !model) return
-			model = { ...model, progress }
+			tracker.progress(progress)
+			if (!visible) return
 			paint()
 		},
 		orchestration(progress) {
-			if (!visible || !model) return
-			model = { ...model, orchestration: progress }
+			tracker.orchestration(progress)
+			if (!visible) return
 			paint()
 		},
 		result(result) {
+			tracker.complete(result)
 			if (!visible) return
 			clearReviewWidget(ctx)
+			const target = tracker.model()?.target
 			if (!target) return
 			const details = reviewResultDetails(target.scope, result, target.baseDisplayRef, execution, ctx.cwd)
 			pi.sendMessage({
@@ -330,7 +389,10 @@ export function reporter(
 	pi: ExtensionAPI,
 	execution: ResolvedReviewTrust["execution"] = "execute",
 ): Reporter {
-	return ctx.mode === "tui" ? tuiReporter(ctx, visible, pi, execution) : nonTuiReporter(ctx, visible, execution)
+	const tracker = reviewProgressTracker()
+	return ctx.mode === "tui"
+		? tuiReporter(ctx, visible, pi, execution, tracker)
+		: nonTuiReporter(ctx, visible, execution, tracker)
 }
 
 async function chooseDivergedBranch(
@@ -581,7 +643,6 @@ async function runHeadless(
 	deps: ReviewCommandDependencies,
 	resumed: boolean,
 ): Promise<void> {
-	await configureReviewPrintStream(reviewCliEnabled() && jsonPrintEnabled())
 	emitReviewSystemMessage(ctx, pi)
 	assertHeadlessProtocol()
 	const wrapUp = args[0] === "wrap-up"
@@ -634,6 +695,7 @@ async function runHeadless(
 				deadline: prepared.deadlineMs,
 				signal: termination.signal,
 				onProgress: report.progress,
+				onOrchestrationProgress: report.orchestration,
 				onChildUsage: (usage) => emitReviewChildUsage(usage),
 			})
 			if (getParsedCliArgs().options["allow-install"] === true && result.state.allowInstall !== true) {
@@ -683,6 +745,7 @@ async function runHeadless(
 			deadline: prepared.deadlineMs,
 			signal: termination.signal,
 			onProgress: report.progress,
+			onOrchestrationProgress: report.orchestration,
 			onChildUsage: (usage) => emitReviewChildUsage(usage),
 		})
 		report.result(result)
@@ -919,6 +982,8 @@ export async function runReviewCommand(
 	pi: ExtensionAPI,
 	options: { resumed?: boolean; allowLocal?: boolean; dependencies?: Partial<ReviewCommandDependencies> } = {},
 ): Promise<void> {
+	// Stream setup and TUI startup must remain synchronous with command dispatch.
+	configureReviewPrintStream(reviewCliEnabled() && jsonPrintEnabled())
 	const deps = { ...dependencies, ...options.dependencies }
 	if (ctx.hasUI && ctx.mode === "tui" && !isPrintModeEnabled()) {
 		showReviewStartupIndicator(ctx, "Starting review…")
@@ -945,6 +1010,7 @@ export async function runReviewCommand(
 		}
 	} finally {
 		clearReviewWidget(ctx)
+		await flushReviewPrintEvents()
 	}
 }
 

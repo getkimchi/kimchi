@@ -2452,6 +2452,62 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")).toBe(before)
 	})
 
+	it("emits restored follow-ups before final panel progress when reusable wrap-up has no driver", async () => {
+		let startFollowUp = true
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: () => {
+					if (!startFollowUp) return undefined
+					startFollowUp = false
+					return {
+						toolCalls: [
+							{
+								name: "start_follow_up",
+								arguments: { prompt: "FOLLOW_UP_TEST 1\nVerify the persisted finding.", revision: "head" },
+							},
+						],
+					}
+				},
+			})
+		}
+		const { ctx } = await scriptedContext(script)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		expect((await readReviewOrchestrationState(outputDir))?.followUps).toEqual([
+			expect.objectContaining({ id: "follow-up-1", status: "submitted" }),
+		])
+		const progressOrder: string[] = []
+		let restored: ReviewOrchestrationProgress | undefined
+		const spawnAgent = vi.fn(() => {
+			throw new Error("A reusable wrap-up must not start an orchestrator")
+		})
+
+		await wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "resume-reusable-worktrees"),
+			execute: true,
+			spawnAgent,
+			onOrchestrationProgress: (update) => {
+				if (update.phase !== "complete") return
+				restored = update
+				progressOrder.push("orchestration:complete")
+			},
+			onProgress: (update) => {
+				if (update.phase === "complete") progressOrder.push("panel:complete")
+			},
+		})
+
+		expect(spawnAgent).not.toHaveBeenCalled()
+		expect(restored).toEqual({
+			phase: "complete",
+			fallback: false,
+			followUps: [{ id: "follow-up-1", status: "submitted", candidateCount: 1 }],
+		})
+		expect(progressOrder).toEqual(["orchestration:complete", "panel:complete"])
+	})
+
 	it.each([
 		"running",
 		"queued",
