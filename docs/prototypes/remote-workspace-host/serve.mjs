@@ -8,9 +8,12 @@
 //   - a sandbox preferences file that this shell's kimchi reads/writes (KIMCHI_REMOTE_PROTOTYPE_PREFS)
 //     a mock-account file saying whether the user has any Remote Workspace yet (KIMCHI_REMOTE_PROTOTYPE_ACCOUNT),
 //     a mock-folder file saying whether the current folder is a git repo (KIMCHI_REMOTE_PROTOTYPE_FOLDER),
-//     and a start-folder file choosing project folder or workspace home (KIMCHI_REMOTE_PROTOTYPE_STARTFOLDER),
+//     a start-folder file choosing project folder or workspace home (KIMCHI_REMOTE_PROTOTYPE_STARTFOLDER),
+//     a connectors file saying whether OAuth apps exist under Connectors (KIMCHI_REMOTE_PROTOTYPE_CONNECTORS),
+//     and a UX version file (KIMCHI_REMOTE_PROTOTYPE_UX) selecting V1 vs V2;
 //     so your real ~/.config/kimchi preferences are never touched;
-//   - the sidebar page, which edits that same file through /api/preferences (live, both directions).
+//   - the sidebar page, which edits that same file through /api/preferences (live, both directions)
+//     and switches V1/V2 via /api/ux (separate saved defaults per version).
 //
 // Security: the shell is a full shell, so it is never exposed on a TCP port. ttyd listens on a private
 // Unix socket and is reachable only through this server's /term proxy, which also rejects requests whose
@@ -42,6 +45,8 @@ const prefsFile = join(sandbox, "preferences.json")
 const accountFile = join(sandbox, "account.json")
 const folderFile = join(sandbox, "folder.json")
 const startFolderFile = join(sandbox, "startfolder.json")
+const connectorsFile = join(sandbox, "connectors.json")
+const uxFile = join(sandbox, "ux.json")
 const socketPath = join(sandbox, "term.sock")
 const binDir = join(sandbox, "bin")
 mkdirSync(binDir)
@@ -53,94 +58,201 @@ writeFileSync(
 		`cd ${JSON.stringify(root)}`,
 		`export PS1='\\[\\e[38;5;208m\\]$\\[\\e[0m\\] '`,
 		`export BASH_SILENCE_DEPRECATION_WARNING=1`,
-		`printf '\\033[2mPrototype shell. Try: kimchi   kimchi --remote   kimchi --local\\033[0m\\n'`,
+		`printf '\\033[2mPrototype shell. Try: kimchi   /remote\\033[0m\\n'`,
 		"",
 	].join("\n"),
 )
 
-// ---- preferences (same schema as src/extensions/remote-workspace-prototype-preferences.ts) ----
+// ---- version-scoped defaults: V1 and V2 keep separate remembered state ----
 const LOCATIONS = new Set(["ask", "local", "remote"])
-function readPreferences() {
-	try {
-		const raw = JSON.parse(readFileSync(prefsFile, "utf8"))
-		const target = raw.defaultWorkspace
-		return {
-			startLocation: LOCATIONS.has(raw.startLocation) ? raw.startLocation : "ask",
-			defaultWorkspace:
-				target && typeof target.workspaceName === "string" && typeof target.templateName === "string"
-					? { workspaceName: target.workspaceName, templateName: target.templateName, pinned: target.pinned !== false }
-					: undefined,
-		}
-	} catch {
-		return { startLocation: "ask", defaultWorkspace: undefined }
+const VERSIONS = new Set(["v1", "v2"])
+
+function defaultBundle(_version) {
+	return {
+		preferences: {
+			startLocation: "local",
+			defaultWorkspace: undefined,
+		},
+		account: { workspaces: "one" },
+		folder: { folder: "git" },
+		startFolder: { startFolder: "project" },
+		connectors: { connectors: "configured" },
 	}
 }
-function writePreferences(next) {
-	const clean = {
-		startLocation: LOCATIONS.has(next?.startLocation) ? next.startLocation : "ask",
+
+/** @type {"v1" | "v2"} */
+let activeVersion = "v1"
+/** @type {Record<"v1" | "v2", ReturnType<typeof defaultBundle>>} */
+const bundles = {
+	v1: defaultBundle("v1"),
+	v2: defaultBundle("v2"),
+}
+
+function clonePrefs(prefs) {
+	return {
+		startLocation: LOCATIONS.has(prefs?.startLocation) ? prefs.startLocation : "ask",
 		defaultWorkspace:
-			next?.defaultWorkspace &&
-			typeof next.defaultWorkspace.workspaceName === "string" &&
-			typeof next.defaultWorkspace.templateName === "string"
-				? { ...next.defaultWorkspace, pinned: true }
+			prefs?.defaultWorkspace &&
+			typeof prefs.defaultWorkspace.workspaceName === "string" &&
+			typeof prefs.defaultWorkspace.templateName === "string"
+				? {
+						workspaceName: prefs.defaultWorkspace.workspaceName,
+						templateName: prefs.defaultWorkspace.templateName,
+						pinned: prefs.defaultWorkspace.pinned !== false,
+					}
 				: undefined,
 	}
-	writeFileSync(`${prefsFile}.tmp`, `${JSON.stringify(clean, null, 2)}\n`, { mode: 0o600 })
-	// rename keeps readers (the kimchi process) from ever seeing a half-written file
-	renameSync(`${prefsFile}.tmp`, prefsFile)
-	return clean
 }
-writePreferences({ startLocation: "ask" })
 
-// ---- mock account: does this user already have a Remote Workspace? (read by kimchi via KIMCHI_REMOTE_PROTOTYPE_ACCOUNT) ----
-function readAccount() {
-	try {
-		const value = JSON.parse(readFileSync(accountFile, "utf8")).workspaces
-		return { workspaces: value === "none" || value === "many" ? value : "one" }
-	} catch {
-		return { workspaces: "one" }
+function normalizeAccount(next) {
+	const value = next?.workspaces
+	return {
+		workspaces: value === "none" ? "none" : value === "many" || value === "some" ? "many" : "one",
 	}
+}
+
+function normalizeFolder(next) {
+	return { folder: next?.folder === "not-git" ? "not-git" : "git" }
+}
+
+function normalizeStartFolder(next) {
+	return { startFolder: next?.startFolder === "home" ? "home" : "project" }
+}
+
+function normalizeConnectors(next) {
+	return { connectors: next?.connectors === "none" ? "none" : "configured" }
+}
+
+function atomicWrite(path, value) {
+	writeFileSync(`${path}.tmp`, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
+	renameSync(`${path}.tmp`, path)
+}
+
+function writeActiveFiles() {
+	const bundle = bundles[activeVersion]
+	// V2 never asks Local/Remote — keep the on-disk prefs forced to local so a stray ask can't leak.
+	const preferences =
+		activeVersion === "v2"
+			? { ...clonePrefs(bundle.preferences), startLocation: "local" }
+			: clonePrefs(bundle.preferences)
+	bundle.preferences = preferences
+	atomicWrite(prefsFile, preferences)
+	atomicWrite(accountFile, bundle.account)
+	atomicWrite(folderFile, bundle.folder)
+	atomicWrite(startFolderFile, bundle.startFolder)
+	atomicWrite(connectorsFile, bundle.connectors)
+	atomicWrite(uxFile, { version: activeVersion })
+}
+
+function syncBundleFromDisk() {
+	const bundle = bundles[activeVersion]
+	try {
+		const raw = JSON.parse(readFileSync(prefsFile, "utf8"))
+		bundle.preferences = clonePrefs(raw)
+		if (activeVersion === "v2") bundle.preferences.startLocation = "local"
+	} catch {
+		/* keep in-memory */
+	}
+	try {
+		bundle.account = normalizeAccount(JSON.parse(readFileSync(accountFile, "utf8")))
+	} catch {
+		/* keep in-memory */
+	}
+	try {
+		bundle.folder = normalizeFolder(JSON.parse(readFileSync(folderFile, "utf8")))
+	} catch {
+		/* keep in-memory */
+	}
+	try {
+		bundle.startFolder = normalizeStartFolder(JSON.parse(readFileSync(startFolderFile, "utf8")))
+	} catch {
+		/* keep in-memory */
+	}
+	try {
+		bundle.connectors = normalizeConnectors(JSON.parse(readFileSync(connectorsFile, "utf8")))
+	} catch {
+		/* keep in-memory */
+	}
+}
+
+function snapshot() {
+	syncBundleFromDisk()
+	const bundle = bundles[activeVersion]
+	return {
+		version: activeVersion,
+		preferences: clonePrefs(bundle.preferences),
+		account: { ...bundle.account },
+		folder: { ...bundle.folder },
+		startFolder: { ...bundle.startFolder },
+		connectors: { ...bundle.connectors },
+	}
+}
+
+function readPreferences() {
+	syncBundleFromDisk()
+	return clonePrefs(bundles[activeVersion].preferences)
+}
+function writePreferences(next) {
+	const clean = clonePrefs(next)
+	if (activeVersion === "v2") clean.startLocation = "local"
+	bundles[activeVersion].preferences = clean
+	writeActiveFiles()
+	return clonePrefs(bundles[activeVersion].preferences)
+}
+
+function readAccount() {
+	syncBundleFromDisk()
+	return { ...bundles[activeVersion].account }
 }
 function writeAccount(next) {
-	const clean = { workspaces: next?.workspaces === "none" || next?.workspaces === "many" ? next.workspaces : "one" }
-	writeFileSync(`${accountFile}.tmp`, `${JSON.stringify(clean)}\n`, { mode: 0o600 })
-	renameSync(`${accountFile}.tmp`, accountFile)
-	return clean
+	bundles[activeVersion].account = normalizeAccount(next)
+	writeActiveFiles()
+	return { ...bundles[activeVersion].account }
 }
-writeAccount({ workspaces: "one" })
 
-// ---- mock folder: pretend the folder Kimchi starts in is, or is not, a git repo (read via KIMCHI_REMOTE_PROTOTYPE_FOLDER) ----
-// Defaults to "git" so the branch question shows; the host starts in this repo's folder, which has no remote of its own.
 function readFolder() {
-	try {
-		return { folder: JSON.parse(readFileSync(folderFile, "utf8")).folder === "not-git" ? "not-git" : "git" }
-	} catch {
-		return { folder: "git" }
-	}
+	syncBundleFromDisk()
+	return { ...bundles[activeVersion].folder }
 }
 function writeFolder(next) {
-	const clean = { folder: next?.folder === "not-git" ? "not-git" : "git" }
-	writeFileSync(`${folderFile}.tmp`, `${JSON.stringify(clean)}\n`, { mode: 0o600 })
-	renameSync(`${folderFile}.tmp`, folderFile)
-	return clean
+	bundles[activeVersion].folder = normalizeFolder(next)
+	writeActiveFiles()
+	return { ...bundles[activeVersion].folder }
 }
-writeFolder({ folder: "git" })
 
-// ---- where a Remote session starts: the project folder (cd'd in) or the workspace home (KIMCHI_REMOTE_PROTOTYPE_STARTFOLDER) ----
 function readStartFolder() {
-	try {
-		return { startFolder: JSON.parse(readFileSync(startFolderFile, "utf8")).startFolder === "home" ? "home" : "project" }
-	} catch {
-		return { startFolder: "project" }
-	}
+	syncBundleFromDisk()
+	return { ...bundles[activeVersion].startFolder }
 }
 function writeStartFolder(next) {
-	const clean = { startFolder: next?.startFolder === "home" ? "home" : "project" }
-	writeFileSync(`${startFolderFile}.tmp`, `${JSON.stringify(clean)}\n`, { mode: 0o600 })
-	renameSync(`${startFolderFile}.tmp`, startFolderFile)
-	return clean
+	bundles[activeVersion].startFolder = normalizeStartFolder(next)
+	writeActiveFiles()
+	return { ...bundles[activeVersion].startFolder }
 }
-writeStartFolder({ startFolder: "project" })
+
+function readConnectors() {
+	syncBundleFromDisk()
+	return { ...bundles[activeVersion].connectors }
+}
+function writeConnectors(next) {
+	bundles[activeVersion].connectors = normalizeConnectors(next)
+	writeActiveFiles()
+	return { ...bundles[activeVersion].connectors }
+}
+
+function readUx() {
+	return snapshot()
+}
+function writeUx(next) {
+	const version = next?.version === "v2" ? "v2" : "v1"
+	if (!VERSIONS.has(version)) return snapshot()
+	syncBundleFromDisk()
+	activeVersion = version
+	writeActiveFiles()
+	return snapshot()
+}
+
+writeActiveFiles()
 
 // ---- the terminal: a real shell behind ttyd on a private Unix socket ----
 const ttyd = spawn(
@@ -162,7 +274,15 @@ const ttyd = spawn(
 	],
 	{
 		stdio: ["ignore", "ignore", "inherit"],
-		env: { ...process.env, KIMCHI_REMOTE_PROTOTYPE_PREFS: prefsFile, KIMCHI_REMOTE_PROTOTYPE_ACCOUNT: accountFile, KIMCHI_REMOTE_PROTOTYPE_FOLDER: folderFile, KIMCHI_REMOTE_PROTOTYPE_STARTFOLDER: startFolderFile },
+		env: {
+			...process.env,
+			KIMCHI_REMOTE_PROTOTYPE_PREFS: prefsFile,
+			KIMCHI_REMOTE_PROTOTYPE_ACCOUNT: accountFile,
+			KIMCHI_REMOTE_PROTOTYPE_FOLDER: folderFile,
+			KIMCHI_REMOTE_PROTOTYPE_STARTFOLDER: startFolderFile,
+			KIMCHI_REMOTE_PROTOTYPE_CONNECTORS: connectorsFile,
+			KIMCHI_REMOTE_PROTOTYPE_UX: uxFile,
+		},
 	},
 )
 ttyd.on("error", (error) => {
@@ -208,6 +328,8 @@ const server = createServer(async (request, response) => {
 		"/api/account": [readAccount, writeAccount],
 		"/api/folder": [readFolder, writeFolder],
 		"/api/startfolder": [readStartFolder, writeStartFolder],
+		"/api/connectors": [readConnectors, writeConnectors],
+		"/api/ux": [readUx, writeUx],
 	}[path]
 	if (resource) {
 		const [read, write] = resource
@@ -267,6 +389,7 @@ server.on("upgrade", (request, socket, head) => {
 server.listen(pagePort, host, () => {
 	console.log(`Prototype: http://localhost:${pagePort}/`)
 	console.log(`Sandbox preferences (not your real config): ${prefsFile}`)
+	console.log(`UX version file: ${uxFile}`)
 })
 
 let cleaning = false

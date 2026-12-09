@@ -24,6 +24,7 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
 import { readE2eSeam } from "../e2e-seam.js"
 import { shouldSuppressInteractiveTools } from "../print-mode.js"
+import { isRemoteWorkspacePrototype } from "../remote-workspace-prototype-quiet.js"
 import { registerDispatchToCloudAgentTool } from "./dispatch-tool.js"
 import { handleRemoteCompletion } from "./post-completion.js"
 import { isRemoteRunEnabled, runCloudAgent } from "./runner.js"
@@ -77,6 +78,9 @@ export default function remoteRunExtension(pi: ExtensionAPI): void {
 	}
 
 	maybeFireFakeCompletion(pi)
+
+	// Prototype host: /remote is the single Remote surface — hide /remote-run.
+	if (isRemoteWorkspacePrototype()) return
 
 	pi.registerCommand("remote-run", {
 		description: "Run a prompt on a remote sandbox worker via ACP: /remote-run <prompt>",

@@ -19,11 +19,12 @@ describe("workspace-aware yolo warning", () => {
 		expect(getYoloWorkspaceWarning()).toBe(LOCAL_YOLO_WARNING)
 	})
 
-	it("the local warning names /remote as the way out and says what is disabled", () => {
+	it("the local warning points to /remote for an isolated sandbox", () => {
 		expect(LOCAL_YOLO_WARNING).toBe(
-			"WARNING: all permission checks disabled. /remote to run the agent in an isolated remote workspace.",
+			"WARNING: all permission checks disabled. Type /remote for an isolated remote sandbox.",
 		)
 		expect(LOCAL_YOLO_WARNING).toContain("/remote")
+		expect(LOCAL_YOLO_WARNING).not.toContain("ctrl+e")
 		expect(LOCAL_YOLO_WARNING).not.toContain("laptop")
 	})
 

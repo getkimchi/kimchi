@@ -54,6 +54,14 @@ describe("teleportExtension", () => {
 		expect(config.description).toContain("[name]")
 	})
 
+	it("registers /remote for browsing workspaces and sessions", () => {
+		const pi = makePi()
+		teleportExtension(pi)
+		const calls = (pi.registerCommand as ReturnType<typeof vi.fn>).mock.calls
+		expect(calls.some(([name]) => name === "remote")).toBe(true)
+		expect(calls.some(([name]) => name === "remote-sessions")).toBe(false)
+	})
+
 	it("registers commands on macOS", () => {
 		osTypeMock.mockReturnValue("Darwin")
 		const pi = makePi()

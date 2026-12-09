@@ -2,7 +2,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
-import { accountHasWorkspaces, accountWorkspaces } from "./remote-workspace-prototype-account.js"
+import {
+	accountHasWorkspaces,
+	accountWorkspaces,
+	writeAccountWorkspaces,
+} from "./remote-workspace-prototype-account.js"
 
 describe("prototype account state", () => {
 	const dirs: string[] = []
@@ -25,15 +29,18 @@ describe("prototype account state", () => {
 		expect(accountHasWorkspaces(undefined)).toBe(true)
 	})
 
-	it("reports several workspaces, and a new user with none", () => {
-		expect(accountWorkspaces(file(JSON.stringify({ workspaces: "many" })))).toBe("many")
+	it("reports none, many (incl. legacy some), and one (incl. legacy created)", () => {
 		expect(accountWorkspaces(file(JSON.stringify({ workspaces: "none" })))).toBe("none")
 		expect(accountHasWorkspaces(file(JSON.stringify({ workspaces: "none" })))).toBe(false)
+		expect(accountWorkspaces(file(JSON.stringify({ workspaces: "many" })))).toBe("many")
+		expect(accountWorkspaces(file(JSON.stringify({ workspaces: "some" })))).toBe("many")
+		expect(accountWorkspaces(file(JSON.stringify({ workspaces: "created" })))).toBe("one")
 		expect(accountHasWorkspaces(file(JSON.stringify({ workspaces: "many" })))).toBe(true)
 	})
 
-	it("still reads state files written by the earlier prototype", () => {
-		expect(accountWorkspaces(file(JSON.stringify({ workspaces: "some" })))).toBe("many")
-		expect(accountWorkspaces(file(JSON.stringify({ workspaces: "created" })))).toBe("one")
+	it("can flip the mock account from none to one after a console create", () => {
+		const path = file(JSON.stringify({ workspaces: "none" }))
+		writeAccountWorkspaces("one", path)
+		expect(accountWorkspaces(path)).toBe("one")
 	})
 })

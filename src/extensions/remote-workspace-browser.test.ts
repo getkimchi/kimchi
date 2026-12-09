@@ -82,9 +82,9 @@ describe("RemoteWorkspaceBrowser", () => {
 		const panel = new RemoteWorkspaceBrowser({ fg, bold: (text) => text }, { requestRender: vi.fn() }, vi.fn())
 		const rendered = panel.render(120).join("\n")
 		expect(rendered).toContain("SESSION")
-		expect(fg).toHaveBeenCalledWith("muted", "Disconnected")
 		expect(fg).toHaveBeenCalledWith("muted", "Completed")
 		expect(fg).toHaveBeenCalledWith("muted", "  + Start a new Remote session (n)")
+		expect(fg).toHaveBeenCalledWith("muted", expect.stringContaining("sessions ·"))
 	})
 
 	it("filters sessions and template-name details by workspace tab", () => {
@@ -100,7 +100,11 @@ describe("RemoteWorkspaceBrowser", () => {
 		const { panel, done } = setup()
 		panel.handleInput("l")
 		panel.handleInput("\r")
-		expect(done).toHaveBeenCalledWith({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+		expect(done).toHaveBeenCalledWith({
+			workspaceName: "storefront-redesign",
+			templateName: "team-frontend",
+			branch: "fix/checkout-tests",
+		})
 	})
 
 	it("does not invent changes when checkout metadata is unavailable", () => {
@@ -128,7 +132,11 @@ describe("RemoteWorkspaceBrowser", () => {
 			startLocation: "remote",
 			defaultWorkspace: { workspaceName: "storefront-redesign", templateName: "team-frontend", pinned: true },
 		})
-		expect(done).toHaveBeenCalledWith({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+		expect(done).toHaveBeenCalledWith({
+			workspaceName: "storefront-redesign",
+			templateName: "team-frontend",
+			branch: "fix/checkout-tests",
+		})
 	})
 
 	it("offers New workspace as the last tab and keeps the console route behind an explicit action", () => {

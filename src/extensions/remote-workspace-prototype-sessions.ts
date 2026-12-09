@@ -1,6 +1,6 @@
 import type { RemoteWorkspacePresentation } from "./remote-workspace-prototype-context.js"
 
-/** Experimental metadata. Production must collect branch/diff per worktree on refresh. */
+/** Experimental metadata. Production must collect branch/diff on refresh. */
 export interface MockRemoteSession extends RemoteWorkspacePresentation {
 	name: string
 	status: "running" | "waiting" | "disconnected" | "completed"
@@ -8,7 +8,7 @@ export interface MockRemoteSession extends RemoteWorkspacePresentation {
 	changes?: { added: number; removed: number } | "clean" | "unknown"
 }
 
-/** Illustrative remote sessions, shared by the `--remote` session browser and the /resume Remote tab. */
+/** Illustrative remote sessions, shared by the browse flow and the /resume Remote tab. */
 export const MOCK_REMOTE_SESSIONS: MockRemoteSession[] = [
 	{
 		workspaceName: "storefront-redesign",
@@ -34,18 +34,18 @@ export const MOCK_REMOTE_SESSIONS: MockRemoteSession[] = [
 		changes: "unknown",
 	},
 	{
-		workspaceName: "billing-webhooks",
+		workspaceName: "payments-api",
 		templateName: "team-backend",
-		name: "Retry webhook delivery",
-		status: "disconnected",
-		branch: "fix/webhook-retry",
-		changes: { added: 42, removed: 18 },
+		name: "Retry idempotency keys",
+		status: "running",
+		branch: "feat/idempotency",
+		changes: { added: 42, removed: 8 },
 	},
 	{
-		workspaceName: "billing-webhooks",
+		workspaceName: "payments-api",
 		templateName: "team-backend",
-		name: "Explore billing schema",
-		status: "running",
+		name: "Webhook replay notes",
+		status: "waiting",
 		branch: "main",
 		changes: "clean",
 	},

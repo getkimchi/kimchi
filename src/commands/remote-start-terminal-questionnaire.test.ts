@@ -4,6 +4,7 @@ import { visibleWidth } from "@earendil-works/pi-tui"
 import { describe, expect, it, vi } from "vitest"
 import { createQuestionForm } from "../extensions/questionnaire/questionnaire-form.js"
 import type { Question } from "../extensions/questionnaire/questionnaire-reducer.js"
+import { startLocationQuestion } from "../extensions/remote-start-questionnaire.js"
 import {
 	createPromptTheme,
 	promptQuestionnaireBeforeSession,
@@ -34,7 +35,7 @@ describe("pre-session questionnaire adapter", () => {
 		expect(input.pause).toHaveBeenCalledOnce()
 	})
 
-	it("uses a real Theme and the actual two-tab form without errors", () => {
+	it("uses a real Theme and the branch questionnaire form without errors", () => {
 		const tui = { terminal: { rows: 24 }, requestRender: vi.fn() } as unknown as TUI
 		const questions: Question[] = [
 			{
@@ -46,22 +47,18 @@ describe("pre-session questionnaire adapter", () => {
 				allowOther: false,
 				required: true,
 			},
-			{
-				id: "worktree",
-				label: "Worktree",
-				prompt: "Create a worktree for this branch?",
-				type: "single",
-				options: [{ id: "yes", label: "Create a worktree" }],
-				allowOther: false,
-				required: true,
-			},
 		]
-		const form = createQuestionForm(tui, createPromptTheme(), questions, { title: "Start a remote session" }, vi.fn())
+		const form = createQuestionForm(
+			tui,
+			createPromptTheme(),
+			questions,
+			{ title: "Start a Kimchi remote session" },
+			vi.fn(),
+		)
 		const rendered = form.render(70).join("\n")
-		expect(rendered).toContain("Start a remote session")
-		expect(rendered).toContain("Branch")
-		expect(rendered).toContain("Worktree")
+		expect(rendered).toContain("Start a Kimchi remote session")
 		expect(rendered).toContain("Which branch?")
+		expect(rendered).toContain("main")
 		for (const line of form.render(70)) expect(visibleWidth(line)).toBeLessThanOrEqual(70)
 	})
 
@@ -73,5 +70,41 @@ describe("pre-session questionnaire adapter", () => {
 		expect(toTerminalInput({ name: "down" })).toBe("\x1b[B")
 		expect(toTerminalInput({ name: "escape" })).toBe("\x1b")
 		expect(toTerminalInput({ name: "c", ctrl: true })).toBe("\x1b") // cancel, never a raw process kill
+	})
+
+	it("renders the Local or Remote question the pre-session host will show", () => {
+		const tui = { terminal: { rows: 24 }, requestRender: vi.fn() } as unknown as TUI
+		const form = createQuestionForm(
+			tui,
+			createPromptTheme(),
+			[startLocationQuestion()],
+			{
+				title: "Start a Kimchi session",
+				description: "Your choice is remembered. Change it in /settings or with ctrl+e before the first message.",
+			},
+			vi.fn(),
+		)
+		const rendered = form.render(70).join("\n")
+		expect(rendered).toContain("Start a Kimchi session")
+		expect(rendered).toContain("Local or remote?")
+		expect(rendered).toContain("Local")
+		expect(rendered).toContain("Remote Workspace")
+		for (const line of form.render(70)) expect(visibleWidth(line)).toBeLessThanOrEqual(70)
+	})
+
+	it("paints the Kimchi wordmark above the pre-session form", async () => {
+		const { buildLogoLines } = await import("../components/logo-art.js")
+		const { createPromptTheme: themeFn, KIMCHI_BRAND_ORANGE } = await import(
+			"./remote-start-terminal-questionnaire.js"
+		)
+		const theme = themeFn()
+		const logo = buildLogoLines(theme).join("\n")
+		expect(logo).toContain("█")
+		expect(logo.length).toBeGreaterThan(0)
+		// Brand orange in truecolor (same as the logo SVG), not a dull 256-color amber.
+		expect(KIMCHI_BRAND_ORANGE).toBe("#FF521D")
+		expect(theme.getFgAnsi("accent")).toBe("\x1b[38;2;255;82;29m")
+		expect(logo).toContain(theme.getFgAnsi("accent"))
+		expect(theme.getFgAnsi("bashMode")).toBeTruthy()
 	})
 })

@@ -151,6 +151,7 @@ export const IGNORED_ENV_VARS: string[] = [
 	"KIMCHI_REMOTE_PROTOTYPE_ACCOUNT",
 	"KIMCHI_REMOTE_PROTOTYPE_FOLDER",
 	"KIMCHI_REMOTE_PROTOTYPE_STARTFOLDER",
+	"KIMCHI_REMOTE_PROTOTYPE_UX",
 	// debugging (set by kimchi itself when prompt debugging starts)
 	"KIMCHI_DEBUG_PROMPTS",
 	// internal binary / install plumbing

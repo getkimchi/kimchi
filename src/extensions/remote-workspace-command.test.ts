@@ -7,20 +7,19 @@ import {
 	DEFAULT_TEMPLATE_NAME,
 	GIT_AUTH_URL,
 	LOG_IN_TO_GITHUB,
-	SETUP_WITH_KIMCHI,
 	START_REMOTE_SESSION,
 } from "../commands/first-workspace-setup.js"
-import { NO_WORKSPACE_MESSAGE } from "../commands/new-workspace.js"
 import { stubAccount } from "./__mocks__/account.js"
 import { createCommandContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import { stubStartFolder } from "./__mocks__/folder.js"
-import { remoteSetupQuestions, startLocationQuestion } from "./remote-start-questionnaire.js"
+import { remoteSetupQuestions } from "./remote-start-questionnaire.js"
 import remoteWorkspaceCommandExtension, {
 	askWhereToRun,
 	describeRemoteStart,
 	hasUserMessage,
 	runRemoteCommand,
+	runWorkspacesCommand,
 	SWITCH_ENVIRONMENT_SHORTCUT,
 	switchEnvironment,
 } from "./remote-workspace-command.js"
@@ -84,7 +83,7 @@ function setupRemoteQuestionnaire(
 		return {
 			questions,
 			answers: questions.map((question) => {
-				const value = values[question.id] ?? (question.id === "worktree" ? "no" : question.options[0].id)
+				const value = values[question.id] ?? question.options[0].id
 				return { id: question.id, value, label: value, wasCustom: false }
 			}),
 			cancelled: cancelled && values.startMode !== "scratch",
@@ -113,9 +112,9 @@ describe("/remote-start command", () => {
 		})
 		afterEach(() => restore())
 
-		it("starts a new Remote session with branch/worktree defaults, without asking for them", async () => {
+		it("starts a new Remote session with branch defaults, without asking for them", async () => {
 			const { ctx, openConsole } = setup(undefined, folderOfKind("repo-with-origin"))
-			setupRemoteQuestionnaire(ctx, { branch: "dev", worktree: "yes" })
+			setupRemoteQuestionnaire(ctx, { branch: "dev" })
 			await runRemoteCommand(ctx, { openConsole })
 			expect(ctx.ui.select).not.toHaveBeenCalled()
 			expect(ctx.ui.custom).not.toHaveBeenCalled()
@@ -185,65 +184,39 @@ describe("/remote-start command", () => {
 			rmSync(dir, { recursive: true, force: true })
 		})
 
-		it("offers Kimchi setup or the console, and opens the console when chosen", async () => {
-			const { ctx, openConsole } = setup("Open the console in my browser")
-			await runRemoteCommand(ctx, { openConsole })
-			expect(vi.mocked(ctx.ui.select).mock.calls[0][0]).toContain("How do you want to create one?")
-			expect(vi.mocked(ctx.ui.select).mock.calls[0][1]).toContain(SETUP_WITH_KIMCHI)
-			expect(ctx.ui.notify).toHaveBeenCalledWith(NO_WORKSPACE_MESSAGE.replace("\n", " "), "info")
-			expect(openConsole).toHaveBeenCalledOnce()
-			expect(openConsole).toHaveBeenCalledWith("https://app.kimchi.dev/workspaces")
-			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("press ctrl+e (or /resume)"), "info")
-			expect(ctx.newSession).not.toHaveBeenCalled()
-		})
-
-		it("opens nothing when the user says not now", async () => {
-			const { ctx, openConsole } = setup("Not now")
-			await runRemoteCommand(ctx, { openConsole })
-			expect(openConsole).not.toHaveBeenCalled()
-		})
-
-		it("Kimchi path: repo → GitHub login → ready → start Remote session", async () => {
-			const { ctx, openConsole } = setup((options) => {
-				if (options.includes(SETUP_WITH_KIMCHI)) return SETUP_WITH_KIMCHI
-				if (options.includes(LOG_IN_TO_GITHUB)) return LOG_IN_TO_GITHUB
-				if (options.includes(START_REMOTE_SESSION)) return START_REMOTE_SESSION
-				return options[0]
-			}, folderOfKind("repo-with-origin"))
-			let customCalls = 0
-			vi.mocked(ctx.ui.custom).mockImplementation(async () => {
-				customCalls += 1
-				if (customCalls === 1) {
-					return {
-						questions: [],
-						answers: [{ id: "repo", value: "acme/shop", label: "acme/shop", wasCustom: false }],
-						cancelled: false,
-					}
-				}
-				// After first-workspace setup, Remote starts without the current-folder vs scratch question.
-				const { questions } = remoteSetupQuestions(ctx.cwd, {
-					workspaceName: "shop",
-					templateName: DEFAULT_TEMPLATE_NAME,
-				})
-				return {
-					questions,
-					answers: questions.map((question) => ({
-						id: question.id,
-						value: question.id === "worktree" ? "no" : question.options[0].id,
-						label: question.options[0]?.label ?? question.options[0]?.id ?? "",
+		it("goes straight into stepped create (no Kimchi vs console fork)", async () => {
+			const { ctx, openConsole } = setup(START_REMOTE_SESSION, folderOfKind("repo-with-origin"))
+			vi.mocked(ctx.ui.custom).mockResolvedValue({
+				questions: [],
+				cancelled: false,
+				answers: [
+					{ id: "template", value: DEFAULT_TEMPLATE_NAME, label: DEFAULT_TEMPLATE_NAME, wasCustom: false },
+					{ id: "name", value: "shop", label: "shop", wasCustom: true },
+					{
+						id: "connections",
+						value: "github",
+						label: "GitHub",
 						wasCustom: false,
-					})),
-					cancelled: false,
-				}
+						values: ["github"],
+						labels: ["GitHub"],
+					},
+					{ id: "credentials", value: "skip", label: "Skip", wasCustom: false },
+				],
 			})
 			await runRemoteCommand(ctx, { openConsole, waitForStep: async () => undefined })
-			expect(openConsole).toHaveBeenCalledWith(GIT_AUTH_URL)
 			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining('Workspace “shop” is ready'), "info")
 			expect(ctx.newSession).toHaveBeenCalledOnce()
 			expect(readRemoteWorkspacePresentation()).toMatchObject({
 				workspaceName: "shop",
 				templateName: DEFAULT_TEMPLATE_NAME,
 			})
+		})
+
+		it("cancelling create starts nothing", async () => {
+			const { ctx, openConsole } = setup(undefined)
+			vi.mocked(ctx.ui.custom).mockResolvedValue({ questions: [], answers: [], cancelled: true })
+			await runRemoteCommand(ctx, { openConsole, waitForStep: async () => undefined })
+			expect(ctx.newSession).not.toHaveBeenCalled()
 		})
 	})
 })
@@ -256,23 +229,12 @@ describe("what a new Remote session starts from (ctrl+e)", () => {
 	})
 	afterEach(() => restore())
 
-	it("git + origin: switches immediately with current folder, current branch, and main checkout", async () => {
+	it("git + origin: switches immediately with current folder and current branch", async () => {
 		const { ctx, openConsole } = setup(undefined, folderOfKind("repo-with-origin"))
 		await switchEnvironment(ctx, { openConsole })
 		expect(ctx.ui.custom).not.toHaveBeenCalled()
 		expect(readRemoteWorkspacePresentation()).toMatchObject({ branch: "main", repoFolder: "shop" })
-		expect(readRemoteWorkspacePresentation()).not.toHaveProperty("worktree")
 		expect(readRemoteWorkspacePresentation()?.startsInHome).toBeUndefined()
-	})
-
-	it("can opt into a worktree instead of using the default main checkout", async () => {
-		const { ctx, openConsole } = setup(undefined, folderOfKind("repo-with-origin"))
-		setupRemoteQuestionnaire(ctx, { branch: "dev", worktree: "yes" }, false, { offerStartMode: false })
-		const { askRemoteSetup } = await import("./remote-start-questionnaire.js")
-		const target = await askRemoteSetup(ctx)
-		expect(ctx.ui.custom).toHaveBeenCalledOnce()
-		expect(target).toMatchObject({ branch: "dev", repoFolder: "shop", worktree: true })
-		expect(target).not.toHaveProperty("startsInHome")
 	})
 
 	it("not a git folder: no branch question, a clear message, and the session starts in an empty folder", async () => {
@@ -324,9 +286,26 @@ describe("ctrl+e environment switch", () => {
 	it("claims ctrl+e through raw input, not registerShortcut, so no built-in conflict notice appears", async () => {
 		const api = createExtensionApi()
 		remoteWorkspaceCommandExtension(api.api)
-		expect(api.getRegisteredCommand("remote")).toBeDefined()
+		expect(api.getRegisteredCommand("remote-start")).toBeDefined()
+		expect(api.registerCommand.mock.calls.some(([name]) => name === "remote")).toBe(false)
 		expect(api.registerShortcut).not.toHaveBeenCalled()
 		expect(SWITCH_ENVIRONMENT_SHORTCUT).toBe("ctrl+e")
+	})
+
+	it("skips remote-start / remote-workspaces / workspaces when running the prototype host", () => {
+		const prefs = process.env.KIMCHI_REMOTE_PROTOTYPE_PREFS
+		process.env.KIMCHI_REMOTE_PROTOTYPE_PREFS = "/tmp/kimchi-prototype-prefs-test.json"
+		try {
+			const api = createExtensionApi()
+			remoteWorkspaceCommandExtension(api.api)
+			const names = api.registerCommand.mock.calls.map(([name]) => name)
+			expect(names).not.toContain("remote-start")
+			expect(names).not.toContain("remote-workspaces")
+			expect(names).not.toContain("workspaces")
+		} finally {
+			if (prefs === undefined) delete process.env.KIMCHI_REMOTE_PROTOTYPE_PREFS
+			else process.env.KIMCHI_REMOTE_PROTOTYPE_PREFS = prefs
+		}
 	})
 
 	it("closes when the first message is sent", async () => {
@@ -425,9 +404,9 @@ describe("ctrl+e environment switch", () => {
 		expect(describeRemoteStart({ workspaceName: "w", templateName: "t", repoFolder: "shop", branch: "main" })).toBe(
 			"Remote Workspace session started in w on branch main in ~/shop. (Prototype: no VM was created.)",
 		)
-		expect(
-			describeRemoteStart({ workspaceName: "w", templateName: "t", repoFolder: "shop", branch: "dev", worktree: true }),
-		).toContain("on branch dev in a new worktree (~/shop-dev).")
+		expect(describeRemoteStart({ workspaceName: "w", templateName: "t", repoFolder: "shop", branch: "dev" })).toBe(
+			"Remote Workspace session started in w on branch dev in ~/shop. (Prototype: no VM was created.)",
+		)
 	})
 
 	it("describes the start with and without a branch", () => {
@@ -472,16 +451,8 @@ describe("ctrl+e environment switch", () => {
 })
 
 describe("asking where to run, inside the TUI", () => {
-	function answerLocation(ctx: ReturnType<typeof createCommandContext>, choice?: "local" | "remote"): void {
-		vi.mocked(ctx.ui.custom).mockImplementation(async () => ({
-			questions: [],
-			answers: choice ? [{ id: "location", value: choice, label: choice, wasCustom: false, index: 1 }] : [],
-			cancelled: choice === undefined,
-		}))
-	}
 	const sessionWith = (entries: unknown[] = []) => {
 		const ctx = createCommandContext()
-		answerLocation(ctx, "local")
 		ctx.sessionManager.getEntries = vi.fn(() => entries) as never
 		return ctx
 	}
@@ -501,58 +472,15 @@ describe("asking where to run, inside the TUI", () => {
 		rmSync(prefsDir, { recursive: true, force: true })
 	})
 
-	it("uses the shared questionnaire for Local and Remote", async () => {
+	it("ask pending is a no-op — Local/Remote selection was removed", async () => {
 		const ctx = sessionWith()
 		await askWhereToRun(ctx, "ask")
-		expect(ctx.ui.custom).toHaveBeenCalledOnce()
-		const question = startLocationQuestion()
-		expect(question.prompt).toBe("Local or remote?")
-		expect(question.options.map((option) => option.label)).toEqual(["Local", "Remote Workspace"])
-		expect(readWorkspacePreferences().startLocation).toBe("local")
-	})
-
-	it("Local: remembers it and keeps the session local", async () => {
-		const ctx = sessionWith()
-		answerLocation(ctx, "local")
-		await askWhereToRun(ctx, "ask")
-		expect(readWorkspacePreferences().startLocation).toBe("local")
-		expect(readRemoteWorkspacePresentation()).toBeUndefined()
-	})
-
-	it("Remote with one workspace: remembers it and switches this session in place, no chooser", async () => {
-		const ctx = sessionWith()
-		answerLocation(ctx, "remote")
-		await askWhereToRun(ctx, "ask")
-		expect(readWorkspacePreferences().startLocation).toBe("remote")
-		expect(readRemoteWorkspacePresentation()).toMatchObject({ workspaceName: "storefront-redesign" })
-		expect(ctx.newSession).not.toHaveBeenCalled()
-	})
-
-	it("tells a user with no workspace they can set it up in Kimchi or the console", async () => {
-		const noneRestore = stubAccount("none")
-		try {
-			const ctx = sessionWith()
-			answerLocation(ctx, "remote")
-			const openConsole = vi.fn(async () => {})
-			await askWhereToRun(ctx, "ask", { openConsole })
-			expect(startLocationQuestion().options[1].description).not.toContain("You don't have a workspace yet")
-			expect(vi.mocked(ctx.ui.select).mock.calls[0]?.[0]).toContain("How do you want to create one?")
-			expect(vi.mocked(ctx.ui.select).mock.calls[0]?.[1]).toContain(SETUP_WITH_KIMCHI)
-			expect(openConsole).not.toHaveBeenCalled()
-		} finally {
-			noneRestore()
-		}
-	})
-
-	it("backing out changes nothing and saves nothing", async () => {
-		const ctx = sessionWith()
-		answerLocation(ctx)
-		await askWhereToRun(ctx, "ask")
+		expect(ctx.ui.custom).not.toHaveBeenCalled()
 		expect(readWorkspacePreferences().startLocation).toBe("ask")
 		expect(readRemoteWorkspacePresentation()).toBeUndefined()
 	})
 
-	it("remote pending: skips the Local/Remote question and goes straight to the workspace step", async () => {
+	it("remote pending: goes straight to the workspace step", async () => {
 		const ctx = sessionWith()
 		await askWhereToRun(ctx, "remote")
 		expect(ctx.ui.custom).not.toHaveBeenCalled()
@@ -583,12 +511,12 @@ describe("asking where to run, inside the TUI", () => {
 			return ctx
 		}
 
-		it("asks when the process starts with a pending choice", async () => {
+		it("does not ask Local/Remote when the process starts with a pending ask", async () => {
 			setStartupChoice("ask")
-			expect(vi.mocked((await start("startup")).ui.custom)).toHaveBeenCalledOnce()
+			expect(vi.mocked((await start("startup")).ui.custom)).not.toHaveBeenCalled()
 		})
 
-		it("asks only once: a later session in the same process is not asked again", async () => {
+		it("consumes a pending ask so a later session is not asked either", async () => {
 			setStartupChoice("ask")
 			await start("startup")
 			expect(vi.mocked((await start("new")).ui.custom)).not.toHaveBeenCalled()
@@ -610,14 +538,13 @@ describe("asking where to run, inside the TUI", () => {
 	describe("a remembered Remote workspace (pending start decision)", () => {
 		const remembered = { workspaceName: "storefront-redesign", templateName: "team-frontend" }
 
-		it("git + origin: asks the branch and worktree, then announces where the session starts", async () => {
+		it("git + origin: asks the branch, then announces where the session starts", async () => {
 			setRemoteWorkspacePresentation(remembered, false)
 			const ctx = sessionWith()
 			ctx.cwd = folderOfKind("repo-with-origin")
-			setupRemoteQuestionnaire(ctx, { branch: "dev", worktree: "yes" }, false, { offerStartMode: false })
+			setupRemoteQuestionnaire(ctx, { branch: "dev" }, false, { offerStartMode: false })
 			await askWhereToRun(ctx, "start")
-			expect(readRemoteWorkspacePresentation()).toMatchObject({ branch: "dev", worktree: true, repoFolder: "shop" })
-			expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("worktree (~/shop-dev)"), "info")
+			expect(readRemoteWorkspacePresentation()).toMatchObject({ branch: "dev", repoFolder: "shop" })
 		})
 
 		it("not a git folder: says it starts in an empty folder, no questions", async () => {
@@ -655,5 +582,55 @@ describe("asking where to run, inside the TUI", () => {
 				restoreStart()
 			}
 		})
+	})
+})
+
+describe("/remote-workspaces command", () => {
+	beforeEach(() => clearRemoteWorkspacePresentation())
+
+	it("registers remote-workspaces and workspaces alias", () => {
+		const api = createExtensionApi()
+		remoteWorkspaceCommandExtension(api.api)
+		expect(api.getRegisteredCommand("remote-workspaces")).toBeDefined()
+		expect(api.getRegisteredCommand("workspaces")).toBeDefined()
+		const names = api.registerCommand.mock.calls.map(([name]) => name)
+		expect(names).not.toContain("remote-sessions")
+		expect(names).not.toContain("remote")
+	})
+
+	it("Enter connect → Start Remote Kimchi starts a new session", async () => {
+		const restore = stubAccount("many")
+		try {
+			const { ctx, openConsole } = setup(START_REMOTE_SESSION)
+			vi.mocked(ctx.ui.custom).mockResolvedValueOnce({
+				action: "connect",
+				workspace: { workspaceName: "payments-api", templateName: "team-backend" },
+			})
+			await runWorkspacesCommand(ctx, { openConsole })
+			expect(ctx.ui.select).toHaveBeenCalledWith(
+				expect.stringContaining("Connect to payments-api"),
+				expect.arrayContaining([START_REMOTE_SESSION]),
+			)
+			expect(ctx.newSession).toHaveBeenCalledOnce()
+			expect(readRemoteWorkspacePresentation()).toMatchObject({ workspaceName: "payments-api" })
+		} finally {
+			restore()
+		}
+	})
+
+	it("Enter connect → SSH notifies the prototype stub", async () => {
+		const restore = stubAccount("many")
+		try {
+			const { ctx, openConsole } = setup("SSH into this workspace")
+			vi.mocked(ctx.ui.custom).mockResolvedValueOnce({
+				action: "connect",
+				workspace: { workspaceName: "payments-api", templateName: "team-backend" },
+			})
+			await runWorkspacesCommand(ctx, { openConsole })
+			expect(ctx.newSession).not.toHaveBeenCalled()
+			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("SSH would open"), "info")
+		} finally {
+			restore()
+		}
 	})
 })

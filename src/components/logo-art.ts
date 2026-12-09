@@ -66,12 +66,6 @@ export function buildCompactLogoLines(theme: Theme): string[] {
 	return [`${G}${PEPPER_ROWS[0]}${RST_FG}`, ...PEPPER_ROWS.slice(1).map((pepper) => `${L}${pepper}${RST_FG}`)]
 }
 
-/**
- * One-line pixel cloud before REMOTE in the header and status line (block characters, not an emoji).
- * Same glyph as the window/tab title (`REMOTE_TITLE_ICON`) so every surface agrees.
- */
-export const REMOTE_CLOUD_ICON = "▄▀█▀▄"
-
 export function buildInfoLines(
 	theme: Theme,
 	{ folderMaxWidth, getBranch }: { folderMaxWidth?: number; getBranch?(): string | undefined } = {},
@@ -98,14 +92,13 @@ export function buildInfoLines(
 	const vdot = ` ${dim}·${RST_FG} `
 	const lines: string[] = []
 	if (workspace) {
-		lines.push(`${branchColor}${REMOTE_CLOUD_ICON} REMOTE · ${workspace.workspaceName}${RST_FG}`)
+		lines.push(`${branchColor}REMOTE · ${workspace.workspaceName}${RST_FG}`)
 	} else {
 		lines.push(`${branchColor}LOCAL${RST_FG}`)
 	}
 	lines.push(`${dim}v${cachedVersion}${RST_FG}${vdot}${dim}${folder}${RST_FG}`)
 	if (branch) {
-		const worktreeLabel = workspace?.worktree ? "on" : "off"
-		lines.push(`${branchColor}${branch}${RST_FG}${dim} (default) · Worktree ${worktreeLabel}${RST_FG}`)
+		lines.push(`${branchColor}${branch}${RST_FG}`)
 	}
 	return lines
 }

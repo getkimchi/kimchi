@@ -71,7 +71,10 @@ export function stripMultiModelArgs(args: string[]): string[] {
 	return result
 }
 
-/** Remove experimental, in-memory launcher flags before upstream parses args. */
+/**
+ * Remove experimental, in-memory launcher flags before upstream parses args.
+ * Also strips retired `--remote` / `--local` so old scripts do not confuse upstream.
+ */
 export function stripRemotePrototypeArgs(args: string[]): string[] {
 	const result: string[] = []
 	for (let i = 0; i < args.length; i++) {
@@ -216,14 +219,6 @@ export const CLI_OPTIONS: Record<string, CliOptionDef> = {
 		type: "boolean",
 		description: "Start in yolo mode (run freely, no classifier - DANGER)",
 	},
-	remote: {
-		type: "boolean",
-		description: "Experimental: start a Remote Workspace session",
-	},
-	local: {
-		type: "boolean",
-		description: "Start locally once without changing the remembered Remote Workspace preference",
-	},
 	flows: {
 		type: "boolean",
 		description: "Experimental: open the Remote Workspace prototype flow navigator",
@@ -303,8 +298,6 @@ export interface SessionCliArgs {
 		plan?: boolean
 		auto?: boolean
 		yolo?: boolean
-		remote?: boolean
-		local?: boolean
 		flows?: boolean
 		flow?: string
 		"dangerously-skip-permissions"?: boolean
@@ -387,8 +380,6 @@ export const CACHEABLE_OPTION_NAMES = [
 	"plan",
 	"auto",
 	"yolo",
-	"remote",
-	"local",
 	"flows",
 	"flow",
 	"dangerously-skip-permissions",

@@ -2,16 +2,21 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@e
 import { Key, matchesKey } from "@earendil-works/pi-tui"
 import open from "open"
 import {
-	offerStartRemoteSession,
+	FIRST_WORKSPACE_STEP_MS,
+	GIT_AUTH_URL,
+	LOG_IN_TO_GITHUB,
+	NOT_NOW,
 	OPEN_CONSOLE_INSTEAD,
 	runFirstWorkspaceSetupInSession,
-	SETUP_WITH_KIMCHI,
+	SSH_INTO_WORKSPACE,
+	START_REMOTE_KIMCHI,
 } from "../commands/first-workspace-setup.js"
-import { NO_WORKSPACE_MESSAGE, newWorkspaceConsoleUrl } from "../commands/new-workspace.js"
+import { newWorkspaceConsoleUrl } from "../commands/new-workspace.js"
 import { emptyFolderReason, homeFolderReason, startFolderLabel } from "../commands/remote-start-decision.js"
 import { existingWorkspaces } from "../commands/start-remote-workspace.js"
 import { IS_ACP_MODE } from "../modes/acp/state.js"
-import { askRemoteSetup, askStartLocation, CREATE_WORKSPACE_CHOICE } from "./remote-start-questionnaire.js"
+import { isRemoteWorkspacePrototype } from "./remote-workspace-prototype-quiet.js"
+import { askRemoteSetup, CREATE_WORKSPACE_CHOICE } from "./remote-start-questionnaire.js"
 import { remoteWindowTitle } from "./remote-window-title.js"
 import {
 	clearRemoteWorkspacePresentation,
@@ -25,7 +30,12 @@ import {
 	setRemoteWorkspacePresentation,
 	takeStartupChoice,
 } from "./remote-workspace-prototype-context.js"
+import { markGitHubConnected } from "./remote-workspace-prototype-connections.js"
 import { rememberLastWorkspace, saveStartLocation } from "./remote-workspace-prototype-preferences.js"
+import {
+	pickRemoteWorkspaces,
+	type RemoteWorkspacesPickerResult,
+} from "./remote-workspaces-picker.js"
 
 export interface RemoteCommandDependencies {
 	openConsole(url: string): Promise<unknown>
@@ -37,7 +47,6 @@ export interface RemoteCommandDependencies {
 export const SWITCH_ENVIRONMENT_SHORTCUT = "ctrl+e"
 
 const OPEN_IN_BROWSER = OPEN_CONSOLE_INSTEAD
-const NOT_NOW = "Not now"
 
 const DEFAULT_DEPS: RemoteCommandDependencies = { openConsole: (url) => open(url) }
 
@@ -54,8 +63,8 @@ async function handOffToConsole(ctx: ExtensionContext, deps: RemoteCommandDepend
 }
 
 /**
- * To-be: set up the first workspace inside Kimchi (repo → GitHub login → ready → optional Remote start).
- * Used from /remote-start and from a deferred startup choice after “Set up with Kimchi”.
+ * To-be: stepped create (template → OAuth/Git → credentials → clone → SSH|Kimchi).
+ * Used from /remote-workspaces, /remote-start, and deferred “Set up with Kimchi”.
  */
 async function setUpFirstWorkspaceInKimchi(
 	ctx: ExtensionContext,
@@ -66,22 +75,22 @@ async function setUpFirstWorkspaceInKimchi(
 		wait: deps.waitForStep,
 	})
 	if (!ready) return undefined
-	if (!(await offerStartRemoteSession(ctx))) {
-		ctx.ui.notify("Remote and this workspace are saved. Press ctrl+e or /remote-start when you're ready.", "info")
+	if (ready.entry === "ssh") {
+		// Defaults saved; user chose SSH instead of a Kimchi session.
 		return undefined
 	}
-	// Initial Remote after first-workspace setup — no current-folder vs scratch question.
-	const target = await askRemoteSetup(ctx, {
+	const target: RemoteWorkspacePresentation = {
 		workspaceName: ready.workspaceName,
 		templateName: ready.templateName,
-	})
-	return target && target !== CREATE_WORKSPACE_CHOICE ? target : undefined
+		...(ready.branch ? { branch: ready.branch } : {}),
+	}
+	return target
 }
 
 /**
  * Shared by `/remote-start` and ctrl+e. No workspace → Kimchi setup (to-be) or console. Exactly one
  * workspace → used directly, no chooser. Then the shared start decision: git + origin → repo-detected note,
- * branch, then worktree or main checkout; anything else (or the "home" setting) → the workspace's home folder.
+ * branch; anything else (or the "home" setting) → the workspace's home folder.
  * Returns undefined when nothing should start.
  */
 async function chooseRemoteTarget(
@@ -91,29 +100,15 @@ async function chooseRemoteTarget(
 	const workspaces = existingWorkspaces()
 
 	if (workspaces.length === 0) {
-		const choice = await ctx.ui.select("You don't have a workspace yet. How do you want to create one?", [
-			SETUP_WITH_KIMCHI,
-			OPEN_IN_BROWSER,
-			NOT_NOW,
-		])
-		if (choice === SETUP_WITH_KIMCHI) return setUpFirstWorkspaceInKimchi(ctx, deps)
-		if (choice === OPEN_IN_BROWSER) {
-			ctx.ui.notify(NO_WORKSPACE_MESSAGE.replace("\n", " "), "info")
-			const url = newWorkspaceConsoleUrl()
-			await deps.openConsole(url)
-			ctx.ui.notify(
-				`Opened the console: ${url}\nCreate your workspace there, then come back and press ctrl+e (or /resume) to start a session in it.`,
-				"info",
-			)
-		}
-		return undefined
+		// Straight into stepped create (template → Git → …). Console is for “new template” / credentials inside that flow.
+		return setUpFirstWorkspaceInKimchi(ctx, deps)
 	}
 
 	if (workspaces.length === 1) {
 		ctx.ui.notify(`Using your workspace: ${workspaces[0].workspaceName}.`, "info")
 	}
-	// The hotkey uses defaults without asking about folder/branch/worktree; different workspaces remain a real choice.
-	const target = await askRemoteSetup(ctx, undefined, { skipBranchAndWorktree: true })
+	// The hotkey uses defaults without asking about folder/branch; different workspaces remain a real choice.
+	const target = await askRemoteSetup(ctx, undefined, { skipBranch: true })
 	if (target === CREATE_WORKSPACE_CHOICE) {
 		await handOffToConsole(ctx, deps)
 		return undefined
@@ -144,17 +139,15 @@ export function describeRemoteStart(target: RemoteWorkspacePresentation): string
 		const branch = displayBranch(target.branch)
 		// Without a known project folder (a resumed remote session) the folder is not claimed.
 		if (!target.repoFolder) where = ` on branch ${branch}`
-		else
-			where = target.worktree
-				? ` on branch ${branch} in a new worktree (${folder})`
-				: ` on branch ${branch} in ${folder}`
+		else where = ` on branch ${branch} in ${folder}`
 	} else if (target.repoFolder) where = ` in ${folder}`
 	return `${head}${where}. ${prototype}`
 }
 
 /**
- * `/remote-start`: start a new Remote session for this folder. Shows the repo-detected / branch / worktree
- * questionnaire (same as ctrl+e and `kimchi --remote`). Ongoing sessions live in `/resume` (Local + Remote tabs).
+ * `/remote-start`: start a new Remote session for this folder. Shows the repo-detected / branch
+ * questionnaire (same as ctrl+e).
+ * Ongoing sessions live in `/resume` (Local + Remote tabs).
  */
 export async function runRemoteCommand(
 	ctx: ExtensionCommandContext,
@@ -169,6 +162,94 @@ export async function runRemoteCommand(
 	// The header identifies the environment; do not post a second "Remote session started" notice.
 	const result = await ctx.newSession()
 	if (result.cancelled) clearRemoteWorkspacePresentation()
+}
+
+/**
+ * `/remote-workspaces` (alias `/workspaces`): clean bottom list.
+ * Enter connects — SSH or start a Remote Kimchi session. Sessions live in `/resume`.
+ */
+export async function runWorkspacesCommand(
+	ctx: ExtensionCommandContext,
+	deps: RemoteCommandDependencies = DEFAULT_DEPS,
+): Promise<void> {
+	const current = readRemoteWorkspacePresentation()
+	const picked = await pickRemoteWorkspaces(ctx, {
+		currentWorkspaceName: current?.workspaceName,
+	})
+	if (!picked) return
+	await applyRemoteWorkspacesPickerResult(ctx, picked, deps)
+}
+
+export const runRemoteWorkspacesCommand = runWorkspacesCommand
+
+async function connectToWorkspace(
+	ctx: ExtensionCommandContext,
+	workspace: RemoteWorkspacePresentation,
+	deps: RemoteCommandDependencies,
+): Promise<void> {
+	const choice = await ctx.ui.select(`Connect to ${workspace.workspaceName}`, [
+		START_REMOTE_KIMCHI,
+		SSH_INTO_WORKSPACE,
+		NOT_NOW,
+	])
+	if (!choice || choice === NOT_NOW) return
+
+	if (choice === SSH_INTO_WORKSPACE) {
+		remember(workspace)
+		saveStartLocation("remote")
+		ctx.ui.notify(
+			`(Prototype) SSH would open into ${workspace.workspaceName} — no real shell yet.`,
+			"info",
+		)
+		return
+	}
+
+	setRemoteWorkspacePresentation(workspace)
+	remember(workspace)
+	const result = await ctx.newSession()
+	if (result.cancelled) clearRemoteWorkspacePresentation()
+}
+
+async function applyRemoteWorkspacesPickerResult(
+	ctx: ExtensionCommandContext,
+	picked: RemoteWorkspacesPickerResult,
+	deps: RemoteCommandDependencies,
+): Promise<void> {
+	if (picked.action === "new-workspace") {
+		const target = await setUpFirstWorkspaceInKimchi(ctx, deps)
+		if (!target) return
+		setRemoteWorkspacePresentation(target)
+		remember(target)
+		const result = await ctx.newSession()
+		if (result.cancelled) clearRemoteWorkspacePresentation()
+		return
+	}
+
+	await connectToWorkspace(ctx, picked.workspace, deps)
+}
+
+/** Kept for Edit-style GitHub connect from older call sites / tests. */
+export async function connectGitHubForWorkspace(
+	ctx: ExtensionCommandContext,
+	workspace: RemoteWorkspacePresentation,
+	deps: RemoteCommandDependencies,
+): Promise<boolean> {
+	const choice = await ctx.ui.select(
+		`Log in to GitHub so Kimchi can access repositories in ${workspace.workspaceName}?\n${GIT_AUTH_URL}`,
+		[LOG_IN_TO_GITHUB, NOT_NOW],
+	)
+	if (choice !== LOG_IN_TO_GITHUB) {
+		ctx.ui.notify("GitHub was not connected.", "info")
+		return false
+	}
+	await deps.openConsole(GIT_AUTH_URL)
+	ctx.ui.notify("Waiting for GitHub in the browser…\nCome back here when you're done.", "info")
+	await (deps.waitForStep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))))(
+		FIRST_WORKSPACE_STEP_MS,
+	)
+	markGitHubConnected(workspace.workspaceName)
+	ctx.ui.notify(`GitHub connected for ${workspace.workspaceName}.`, "info")
+	return true
 }
 
 /** True once the user has sent a message: from then on the environment is fixed for the session. */
@@ -206,11 +287,10 @@ export async function switchEnvironment(
 }
 
 /**
- * Opt-in startup question when a pending choice was deferred into the TUI.
- * Default bare `kimchi` asks in the terminal before any session exists; this path remains for
- * deferred starts and for the in-session switch. `ask`: Local or Remote. `remote`: Remote was
- * already chosen but there is no usable workspace yet. `first-workspace`: Set up with Kimchi was
- * chosen pre-session — run repo + GitHub setup here, then optionally switch to Remote.
+ * Deferred startup work inside the TUI. Local/Remote ask is retired (`ask` is a no-op).
+ * `start`: remembered Remote — only the start/branch decision remains.
+ * `remote`: need to choose/create a workspace.
+ * `first-workspace`: Set up with Kimchi was chosen pre-session.
  */
 export async function askWhereToRun(
 	ctx: ExtensionContext,
@@ -218,6 +298,7 @@ export async function askWhereToRun(
 	deps: RemoteCommandDependencies = DEFAULT_DEPS,
 ): Promise<void> {
 	if (hasUserMessage(ctx)) return
+	if (pending === "ask") return
 
 	// Already remote (remembered): only the start decision is left.
 	if (pending === "start") {
@@ -245,16 +326,6 @@ export async function askWhereToRun(
 	}
 
 	if (readRemoteWorkspacePresentation()) return
-
-	if (pending === "ask") {
-		const choice = await askStartLocation(ctx)
-		if (choice === undefined) return
-		if (choice === "local") {
-			saveStartLocation("local")
-			return
-		}
-		saveStartLocation("remote")
-	}
 	await switchEnvironment(ctx, deps)
 }
 
@@ -262,15 +333,22 @@ export async function askWhereToRun(
 export default function remoteWorkspaceCommandExtension(pi: ExtensionAPI): void {
 	if (IS_ACP_MODE) return
 
-	pi.registerCommand("remote-start", {
-		description: "Start a new Remote session for this folder",
-		handler: async (_args, ctx) => runRemoteCommand(ctx),
-	})
-	// Alias kept so typed /remote still works while the tip teaches /remote-start.
-	pi.registerCommand("remote", {
-		description: "Start a new Remote session for this folder (same as /remote-start)",
-		handler: async (_args, ctx) => runRemoteCommand(ctx),
-	})
+	// Prototype host: /remote owns create + manage. Skip the older split commands.
+	if (!isRemoteWorkspacePrototype()) {
+		pi.registerCommand("remote-start", {
+			description: "Start a new Remote session for this folder",
+			handler: async (_args, ctx) => runRemoteCommand(ctx),
+		})
+		pi.registerCommand("remote-workspaces", {
+			description: "Browse Remote workspaces — Enter connects (SSH or Kimchi)",
+			handler: async (_args, ctx) => runRemoteWorkspacesCommand(ctx),
+		})
+		// Short alias for the prototype workspace browser.
+		pi.registerCommand("workspaces", {
+			description: "Browse Remote workspaces — Enter connects (SSH or Kimchi)",
+			handler: async (_args, ctx) => runRemoteWorkspacesCommand(ctx),
+		})
+	}
 
 	// ctrl+e is NOT registered with registerShortcut: it is the editor's built-in "end of line", and a
 	// static registration prints an "Extension shortcut conflict" notice at every launch. Listening to raw

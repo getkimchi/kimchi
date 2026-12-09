@@ -39,9 +39,9 @@ export function listLocalBranches(cwd: string): LocalBranches {
  * What a Remote session gets from the current folder. Nothing is ever copied from the laptop:
  * - `repo`: a git repo with an `origin` remote. That repository is cloned on the workspace.
  * - `empty`: not a git folder. Nothing is cloned or copied; the session starts in an empty folder
- *   named after the local one, under the home folder (`~/sandbox/kimchi-studio/<name>`).
+ *   named after the local one as `~/sandbox/kimchi/<name>` (nested under the sandbox home).
  * - `home`: a git repo without an `origin`. Nothing is cloned or copied; the session starts in
- *   the workspace's home folder.
+ *   the workspace's home folder (`~/sandbox`).
  */
 export type RemoteFolderPlan =
 	| { kind: "repo"; originUrl: string; branches: string[]; current: string | undefined }
@@ -65,15 +65,30 @@ export function planRemoteFolder(cwd: string): RemoteFolderPlan {
 	return { kind: "repo", originUrl, branches, current }
 }
 
-/** Where a Remote session starts when there is no repo to clone. Shown to the user and used in the header. */
-export const WORKSPACE_HOME_FOLDER = "~"
+/** User home on the workspace. Cloned repos live directly under this (`~/shop`). */
+export const WORKSPACE_USER_HOME = "~"
 
-/** Where an empty-folder start lives on the workspace, under the home folder. */
-export const EMPTY_FOLDER_DIR = "sandbox/kimchi-studio"
+/**
+ * Where a Remote session starts when there is no repo to clone (home-folder start).
+ * The home folder itself is named `sandbox`.
+ */
+export const WORKSPACE_HOME_FOLDER = `${WORKSPACE_USER_HOME}/sandbox`
 
-/** The empty folder a not-a-git-folder start runs in, e.g. "~/sandbox/kimchi-studio/notes". */
+/** Nested path under the sandbox home for an empty-folder start from a non-git project folder. */
+export const EMPTY_FOLDER_DIR = "sandbox/kimchi"
+
+/** Safe single path segment from a local folder name. */
+function sandboxFolderSegment(folder: string): string {
+	return (
+		folder
+			.replace(/[^A-Za-z0-9._-]+/g, "-")
+			.replace(/^-+|-+$/g, "") || "folder"
+	)
+}
+
+/** The empty folder a not-a-git-folder start runs in, e.g. "~/sandbox/kimchi/notes". */
 export function emptyFolderLabel(folder: string): string {
-	return `${WORKSPACE_HOME_FOLDER}/${EMPTY_FOLDER_DIR}/${folder}`
+	return `${WORKSPACE_USER_HOME}/${EMPTY_FOLDER_DIR}/${sandboxFolderSegment(folder)}`
 }
 
 /** The clear message for the not-a-git-folder case: an empty folder named after theirs, nothing copied. */

@@ -513,6 +513,11 @@ async function cliMain(): Promise<void> {
 			await drainPreSessionTelemetry()
 			process.exit(dispatch.exitCode)
 		}
+		const skipLocationAfterWorkspaces = dispatch.kind === "continue-session"
+		if (skipLocationAfterWorkspaces && originalArgs[0] === "workspaces") {
+			// Drop the subcommand so pi's main() starts a normal interactive session.
+			originalArgs.splice(0, 1)
+		}
 
 		if (helpOrVersion) {
 			const { main } = await import("@earendil-works/pi-coding-agent")
@@ -536,7 +541,7 @@ async function cliMain(): Promise<void> {
 					process.exitCode = 0
 					return
 				}
-			} else {
+			} else if (!skipLocationAfterWorkspaces) {
 				// Choose the execution location BEFORE any agent session exists.
 				const { runExecutionLocationPrototype } = await import("./commands/execution-location.js")
 				const { readWorkspacePreferences } = await import("./extensions/remote-workspace-prototype-preferences.js")
@@ -558,6 +563,7 @@ async function cliMain(): Promise<void> {
 					clearRemoteWorkspaceBrowserRequested()
 				}
 			}
+			// `kimchi workspaces` already set Remote presentation — continue straight into the session.
 
 			const experimentalFeatures = isExperimentalFeaturesArg(originalArgs)
 			// Publish to the module-level flag so extensions (daemon tools,

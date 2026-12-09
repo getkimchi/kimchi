@@ -1,17 +1,10 @@
-import { isCancel, note, select } from "@clack/prompts"
-import { getParsedCliArgs, hasPrintFlag } from "../cli-args.js"
+import { hasPrintFlag } from "../cli-args.js"
 import {
 	clearRemoteWorkspaceBrowserRequested,
 	clearRemoteWorkspacePresentation,
-	setRemoteWorkspacePresentation,
 	setStartupChoice,
 } from "../extensions/remote-workspace-prototype-context.js"
-import {
-	readWorkspacePreferences,
-	saveStartLocation,
-	type WorkspacePreferences,
-} from "../extensions/remote-workspace-prototype-preferences.js"
-import { availableWorkspace } from "./start-remote-workspace.js"
+import type { WorkspacePreferences } from "../extensions/remote-workspace-prototype-preferences.js"
 
 export interface ExecutionLocationContext {
 	cwd: string
@@ -23,12 +16,12 @@ export interface ExecutionLocationContext {
 }
 
 export interface ExecutionLocationPromptDependencies {
-	chooseLocation(remoteByDefault: boolean): Promise<"local" | "remote" | symbol>
+	chooseLocation(remoteByDefault: boolean): Promise<"local" | "remote" | symbol | undefined>
 	/** Shown before the Local/Remote question, only while no start location has been chosen. */
 	explainChoice?: () => void
 	/**
-	 * Ask the question inside the Kimchi TUI (once the session exists) instead of in a prompt before it.
-	 * Startup then only records that a choice is pending. Off for the scripted --flows walkthroughs.
+	 * Opt-in: ask inside the Kimchi TUI once the session exists, instead of in the terminal before it.
+	 * Unused: Local/Remote selection was removed — bare kimchi always starts local.
 	 */
 	deferToTui?: boolean
 }
@@ -58,91 +51,29 @@ export const LOCATION_OPTIONS = [
 	},
 ] as const
 
-/** No-workspace guidance is only for the next step, after the user explicitly chooses Remote. */
+/** Kept for tests that still assert option copy; the startup ask no longer runs. */
 export function locationOptionsFor(): Array<{ value: "local" | "remote"; label: string; hint: string }> {
 	return LOCATION_OPTIONS.map((option) => ({ ...option }))
 }
 
-async function chooseLocation(remoteByDefault: boolean): Promise<"local" | "remote" | symbol> {
-	return select<"local" | "remote">({
-		message: "Where should this new Kimchi session run?",
-		options: locationOptionsFor(),
-		initialValue: remoteByDefault ? "remote" : "local",
-	})
+/** Explicit pre-session prompts (legacy --flows). Local/Remote ask is retired. */
+export const PRE_SESSION_PROMPTS: ExecutionLocationPromptDependencies = {
+	deferToTui: false,
+	chooseLocation: async () => "local",
 }
 
-const DEFAULT_DEPENDENCIES: ExecutionLocationPromptDependencies = {
-	deferToTui: true,
-	chooseLocation,
-	explainChoice: () =>
-		note(
-			"Kimchi remembers where you start new sessions, and your workspace, so you aren't asked again. You can change both in /settings, and switch a session with ctrl+e until you send its first message.",
-			"Where sessions start",
-		),
-}
-
-/** The old behaviour: ask before the TUI starts. Used by the scripted --flows walkthroughs. */
-export const PRE_SESSION_PROMPTS: ExecutionLocationPromptDependencies = { ...DEFAULT_DEPENDENCIES, deferToTui: false }
-
-/** Runs before main() creates an agent session, without any cloud mutation. */
+/**
+ * Prototype startup: always local. Remote is opt-in via /remote or ctrl+e —
+ * never a Local/Remote question or remembered remote default.
+ */
 export async function runExecutionLocationPrototype(
 	context: ExecutionLocationContext,
-	deps: ExecutionLocationPromptDependencies = DEFAULT_DEPENDENCIES,
+	_deps: ExecutionLocationPromptDependencies = PRE_SESSION_PROMPTS,
 ): Promise<number | undefined> {
 	if (!shouldShowExecutionLocationPrompt(context)) return undefined
 
-	const requestedRemote = getParsedCliArgs().options.remote
 	clearRemoteWorkspacePresentation()
 	clearRemoteWorkspaceBrowserRequested()
 	setStartupChoice(undefined)
-	// --local is a one-shot override; it must not discard the user's Remote preference.
-	if (requestedRemote === false || getParsedCliArgs().options.local === true) return undefined
-	// --remote starts a NEW session through the shared workspace/branch/worktree questionnaire.
-	// Ongoing sessions live in /resume, or the dedicated --flow=browse prototype scenario.
-	if (requestedRemote === true) {
-		const { runStartRemoteWorkspace } = await import("./start-remote-workspace.js")
-		return runStartRemoteWorkspace(context.cwd)
-	}
-
-	const preferences = context.preferences ?? readWorkspacePreferences()
-	const defer = deps.deferToTui === true
-	if (!defer && preferences.startLocation === "ask" && !preferences.defaultWorkspace) deps.explainChoice?.()
-	if (preferences.startLocation === "local") return undefined
-	if (preferences.startLocation === "remote") {
-		// Remote was chosen before but no workspace is remembered (e.g. the user went to the console to
-		// create one and is back): skip the Local/Remote question and go to choosing/creating a workspace.
-		if (!preferences.defaultWorkspace || !availableWorkspace(preferences.defaultWorkspace.workspaceName)) {
-			// Inside the TUI: start local and go straight to choosing a workspace there.
-			if (defer) {
-				setStartupChoice("remote")
-				return undefined
-			}
-			const alternative = await import("./start-remote-workspace.js")
-			return alternative.runStartRemoteWorkspace(context.cwd)
-		}
-		clearRemoteWorkspaceBrowserRequested()
-		if (defer) {
-			// Already remote, so the header says so at once; what it starts from is decided inside Kimchi.
-			setRemoteWorkspacePresentation(preferences.defaultWorkspace, false)
-			setStartupChoice("start")
-			return undefined
-		}
-		const { startInRememberedWorkspace } = await import("./start-remote-workspace.js")
-		return startInRememberedWorkspace(context.cwd, preferences.defaultWorkspace)
-	}
-
-	// Nothing chosen yet: start local and ask inside the TUI.
-	if (defer) {
-		setStartupChoice("ask")
-		return undefined
-	}
-
-	const location = await deps.chooseLocation(false)
-	if (isCancel(location)) return 130
-	saveStartLocation(location)
-	if (location === "remote") {
-		const { runStartRemoteWorkspace } = await import("./start-remote-workspace.js")
-		return runStartRemoteWorkspace(context.cwd)
-	}
 	return undefined
 }

@@ -91,21 +91,6 @@ function dateTime(date: Date): string {
 	return Number.isFinite(date.getTime()) ? date.toLocaleString() : "Unknown"
 }
 
-function sessionDate(date: Date): string {
-	if (!Number.isFinite(date.getTime())) return "Unknown"
-	const today = new Date()
-	const yesterday = new Date(today)
-	yesterday.setDate(today.getDate() - 1)
-	if (date.toDateString() === today.toDateString())
-		return `Today ${date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false })}`
-	if (date.toDateString() === yesterday.toDateString()) return "Yesterday"
-	return date.toLocaleDateString(undefined, {
-		month: "short",
-		day: "numeric",
-		year: date.getFullYear() !== today.getFullYear() ? "numeric" : undefined,
-	})
-}
-
 function cell(text: string, width: number): string {
 	return truncateToWidth(text, width, "…", true)
 }
@@ -160,6 +145,31 @@ const STATUS_LABEL: Record<string, string> = {
 	completed: "Completed",
 }
 
+/** Agy-style columns: title · location (local/remote) · when/status. */
+function conversationColumns(width: number): {
+	titleWidth: number
+	locationWidth: number
+	metaWidth: number
+	format: (title: string, location: string, meta: string) => string
+} {
+	const showLocation = width >= 48
+	const showMeta = width >= 36
+	const metaWidth = showMeta ? (width >= 72 ? 12 : 10) : 0
+	const locationWidth = showLocation ? Math.min(28, Math.max(14, Math.floor(width * 0.28))) : 0
+	const titleWidth = Math.max(10, width - 2 - (locationWidth ? locationWidth + 2 : 0) - (metaWidth ? metaWidth + 2 : 0))
+	return {
+		titleWidth,
+		locationWidth,
+		metaWidth,
+		format: (title, location, meta) =>
+			[
+				cell(title, titleWidth),
+				...(locationWidth ? [cell(location, locationWidth)] : []),
+				...(metaWidth ? [cell(meta, metaWidth)] : []),
+			].join("  "),
+	}
+}
+
 /**
  * The Remote tab body. `maxLines` is the room the panel has for it (the Local list is bounded the same way),
  * so a long list scrolls with the selection instead of pushing the footer off a small terminal.
@@ -174,33 +184,12 @@ function renderRemoteTab(tabs: EnvironmentTabs, width: number, canStart: boolean
 			width,
 		).map((line) => truncateToWidth(line, width))
 	}
-	// A fixed table, not stacked badge/branch paragraphs. At narrow widths optional columns disappear first.
-	const showStatus = width >= 40
-	const showDetails = width >= 64
-	const fixed = 2 + (showStatus ? 14 : 0) + (showDetails ? 14 : 0)
-	const remaining = Math.max(6, width - fixed)
-	const sessionWidth = Math.max(6, Math.floor(remaining * (showDetails ? 0.55 : 0.66)))
-	const branchWidth = Math.max(6, remaining - sessionWidth)
-	const columns = (name: string, status: string, branch: string, changes: string) =>
-		[
-			cell(name, sessionWidth),
-			...(showStatus ? [cell(status, 12)] : []),
-			...(showDetails ? [cell(branch, branchWidth), cell(changes, 10)] : []),
-		].join("  ")
+	const { format } = conversationColumns(width)
 	const items: { lines: string[]; session?: number }[] = []
-	let group = ""
 	for (const [index, session] of sessions.entries()) {
-		if (session.workspaceName !== group) {
-			group = session.workspaceName
-			items.push({ lines: [bold(truncateToWidth(`${group} · ${session.templateName}`, width))] })
-		}
-		const changes =
-			session.changes === "clean"
-				? "clean"
-				: session.changes === "unknown" || !session.changes
-					? "—"
-					: `+${session.changes.added} −${session.changes.removed}`
-		let row = `  ${columns(session.name, STATUS_LABEL[session.status] ?? "—", session.branch ?? "—", changes)}`
+		const location = `remote · ${session.workspaceName}`
+		const meta = STATUS_LABEL[session.status] ?? "—"
+		let row = `  ${format(session.name, location, meta)}`
 		row = truncateToWidth(row, width)
 		if (index === tabs.selected) {
 			row = truncateToWidth(`›${row.slice(1)}`, width)
@@ -230,17 +219,16 @@ function renderRemoteTab(tabs: EnvironmentTabs, width: number, canStart: boolean
 			end += 1
 		} else break
 	}
-	// Keep the column headings even when the rows scroll.
 	const lines = [
-		colors.description(`  ${columns("SESSION", "STATUS", "BRANCH", "CHANGES")}`),
+		colors.description(`  ${format("Title", "Location", "Status")}`),
 		...items.slice(start, end).flatMap((item) => item.lines),
 	]
 	lines.push(
 		"",
-		colors.description(`${tabs.selected + 1}/${sessions.length} remote sessions`),
+		colors.description(`${tabs.selected + 1}/${sessions.length} remote conversations`),
 		canStart
-			? `${keyHint("tui.select.confirm", "start a Remote session here")} · ${keyHint("tui.select.cancel", "cancel")}`
-			: `${colors.description("Open /resume inside Kimchi to start a Remote session")} · ${keyHint("tui.select.cancel", "cancel")}`,
+			? `${keyHint("tui.select.confirm", "select")} · ${keyHint("tui.select.cancel", "cancel")}`
+			: `${colors.description("Open /resume inside Kimchi to continue")} · ${keyHint("tui.select.cancel", "cancel")}`,
 	)
 	return lines.map((line) => truncateToWidth(line, width))
 }
@@ -256,33 +244,28 @@ function renderSessions(
 	const { pattern, error } = searchPattern(query)
 	const lines = [
 		...list.searchInput.render(width),
-		colors.description('Search names, messages, folders or IDs · "phrase" exact · re:regex'),
+		colors.description('Type to search conversations… ("phrase" exact · re:regex)'),
 	]
 	if (loading) {
-		lines.push(colors.description("Loading sessions…"))
+		lines.push(colors.description("Loading conversations…"))
 		return lines.map((line) => truncateToWidth(line, width))
 	}
 	if (error || list.filteredSessions.length === 0) {
 		const empty = query.trim()
-			? "No matching sessions. Clear the search or press Tab to change folder scope."
+			? "No matching conversations. Clear the search or press Tab to change folder scope."
 			: hiddenCount === list.allSessions.length && hiddenCount > 0
-				? "No visible sessions. Press Ctrl+E to show background checks."
+				? "No visible conversations. Press Ctrl+E to show background checks."
 				: list.nameFilter === "named"
-					? "No named sessions. Toggle the named filter to show all sessions."
+					? "No named conversations. Toggle the named filter to show all."
 					: list.showCwd
-						? "No saved sessions yet. Start a conversation to create one."
-						: "No sessions in this folder. Press Tab to search all folders."
+						? "No saved conversations yet. Start chatting to create one."
+						: "No conversations in this folder. Press Tab to search all folders."
 		lines.push(...wrapTextWithAnsi(colors.noMatch(error ?? empty), width))
 		return lines.map((line) => truncateToWidth(line, width))
 	}
 
-	const dateWidth = width >= 60 ? 13 : 10
-	const projectWidth = list.showCwd && width >= 60 ? 18 : 0
-	lines.push(
-		colors.selectedText(
-			bold(`  ${cell("Last active", dateWidth)}${projectWidth ? cell("Project", projectWidth) : ""}Session`),
-		),
-	)
+	const { format, locationWidth } = conversationColumns(width)
+	lines.push(colors.description(`  ${format("Title", "Location", "When")}`))
 	const start = Math.max(
 		0,
 		Math.min(list.selectedIndex - Math.floor(list.maxVisible / 2), list.filteredSessions.length - list.maxVisible),
@@ -293,25 +276,25 @@ function renderSessions(
 		const session = node.session
 		const selected = index === list.selectedIndex
 		const current = list.isCurrentSessionPath(session.path)
-		const title = clean(session.name?.trim() || session.firstMessage || "(untitled session)")
-		const dates = code(cell(sessionDate(session.modified), dateWidth))
-		const project = projectWidth ? link(cell(`${clean(basename(session.cwd)) || "Unknown"} `, projectWidth)) : ""
+		const title = clean(session.name?.trim() || session.firstMessage || "(untitled)")
 		const info = sessionRoles.get(session)
 		const badge = info
-			? colors.description(
-					`[${info.kind === "subagent" ? clean(info.name) : info.kind === "ferment-evaluator" ? "background check" : "internal"}] `,
-				)
+			? `[${info.kind === "subagent" ? clean(info.name) : info.kind === "ferment-evaluator" ? "background check" : "internal"}] `
 			: ""
-		const label = `${list.buildTreePrefix(node)}${badge}${current ? "[current] " : ""}${highlight(title, pattern)}`
-		let row = `${selected ? "› " : "  "}${dates}${project}${selected ? bold(label) : label}`
+		const titleText = `${list.buildTreePrefix(node)}${badge}${current ? "[CURRENT] " : ""}${title}`
+		const project = clean(basename(session.cwd)) || "Unknown"
+		const location = locationWidth ? `local · ${project}` : ""
+		const when = age(session.modified)
+		let row = `${selected ? "› " : "  "}${format(titleText, location, when)}`
 		row = truncateToWidth(row, width)
+		if (pattern) row = highlight(row, pattern)
 		if (session.path === list.confirmingDeletePath) row = colors.selectedText(row)
 		if (selected) row = `\x1b[7m${colors.selectedText(bold(cell(stripTerminalSequences(row), width)))}\x1b[27m`
 		lines.push(row)
 	}
 	lines.push(
 		colors.description(
-			`${list.selectedIndex + 1}/${list.filteredSessions.length} sessions${query.trim() ? ` · ${list.allSessions.length - hiddenCount} in scope` : ""}${hiddenCount ? ` · ${hiddenCount} background check${hiddenCount === 1 ? "" : "s"} hidden` : ""}`,
+			`${list.selectedIndex + 1}/${list.filteredSessions.length} conversations${query.trim() ? ` · ${list.allSessions.length - hiddenCount} in scope` : ""}${hiddenCount ? ` · ${hiddenCount} background check${hiddenCount === 1 ? "" : "s"} hidden` : ""}`,
 		),
 	)
 	const selected = list.filteredSessions[list.selectedIndex]?.session
@@ -362,7 +345,7 @@ function renderSessions(
 		}
 	}
 	lines.push(
-		`${keyHint("tui.select.confirm", list.confirmingDeletePath ? "confirm deletion" : "resume")} · ${keyHint("tui.select.cancel", "cancel")}`,
+		`${keyHint("tui.select.confirm", list.confirmingDeletePath ? "confirm deletion" : "select")} · ${keyHint("app.session.rename", "rename")} · ${keyHint("app.session.delete", "delete")} · ${keyHint("tui.select.cancel", "cancel")}`,
 	)
 	return lines.map((line) => truncateToWidth(line, width))
 }
@@ -530,7 +513,7 @@ prototype.buildBaseLayout = function (content, options) {
 			const tabBar = renderTabBar(tabs, tabs.tab === "remote" || !list.searchInput.getValue())
 			// Tabs sit at the left of the current-folder scope, not in a row of their own below the search field.
 			const title = colors.selectedText(
-				bold(`Resume session · ${tabBar} · ${scope}${tabs.tab === "remote" ? "" : ` · ${sort}${named}${loading}`}`),
+				bold(`Conversations · ${tabBar} · ${scope}${tabs.tab === "remote" ? "" : ` · ${sort}${named}${loading}`}`),
 			)
 			return [truncateToWidth(title, width), ...hints]
 		}

@@ -155,7 +155,7 @@ describe("local branches seen in the folder", () => {
 			const message = emptyFolderMessage("notes")
 			expect(message).toContain("isn't a git folder")
 			expect(message).toContain("Nothing from your computer is copied")
-			expect(message).toContain("empty folder (~/sandbox/kimchi-studio/notes)")
+			expect(message).toContain("empty folder (~/sandbox/kimchi/notes)")
 		})
 	})
 })

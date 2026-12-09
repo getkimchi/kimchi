@@ -1,8 +1,11 @@
 export interface CommandDefinition {
 	name: string
 	summary: string
-	/** Run this command. Receives args after the subcommand name. Should not return on success unless the command is purely informational. */
-	run: (args: string[]) => Promise<number | undefined>
+	/**
+	 * Run this command. Receives args after the subcommand name.
+	 * Return a number to exit; `WORKSPACES_HANDOFF` (symbol) continues into the interactive harness.
+	 */
+	run: (args: string[]) => Promise<number | undefined | symbol>
 }
 
 import { runBridge } from "./bridge.js"
@@ -22,6 +25,7 @@ import { runSetup } from "./setup.js"
 import { runSetupTools } from "./setup-tools.js"
 import { runUpdate } from "./update.js"
 import { runVersion } from "./version.js"
+import { runWorkspaces } from "./workspaces.js"
 
 export const COMMANDS: CommandDefinition[] = [
 	{ name: "setup", summary: "Run the interactive setup wizard", run: runSetup },
@@ -47,6 +51,11 @@ export const COMMANDS: CommandDefinition[] = [
 	{ name: "resources", summary: "Enable or disable Kimchi hooks, tools, extensions, and plugins", run: runResources },
 	{ name: "mcp", summary: "MCP server utilities (probe and diagnostics)", run: runMcp },
 	{ name: "memory", summary: "Manage persistent memory (list, search, delete, reset)", run: runMemory },
+	{
+		name: "workspaces",
+		summary: "List Remote workspaces, or start a new Remote session",
+		run: runWorkspaces,
+	},
 	{ name: "env", summary: "List environment variables recognised by kimchi", run: runEnv },
 	{ name: "version", summary: "Print the kimchi version", run: runVersion },
 ]
