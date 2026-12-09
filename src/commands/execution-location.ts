@@ -63,7 +63,7 @@ export const PRE_SESSION_PROMPTS: ExecutionLocationPromptDependencies = {
 }
 
 /**
- * Prototype startup: always local. Remote is opt-in via /remote or ctrl+e —
+ * Prototype startup: always local. Remote is opt-in via /remote-workspaces or ctrl+e —
  * never a Local/Remote question or remembered remote default.
  */
 export async function runExecutionLocationPrototype(

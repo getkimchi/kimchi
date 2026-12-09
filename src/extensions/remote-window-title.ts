@@ -44,7 +44,7 @@ export function applyWindowTitle(ctx: ExtensionContext, sessionName: string | un
 
 /**
  * Keep the macOS/terminal window title in step with the environment: Remote, branch and folder while remote.
- * Runs on session start and whenever the session name or the environment (ctrl+e, /remote) changes.
+ * Runs on session start and whenever the session name or the environment (ctrl+e, /remote-workspaces) changes.
  */
 export function remoteWindowTitle(pi: ExtensionAPI, onChange: (listener: () => void) => () => void): void {
 	let latest: ExtensionContext | undefined

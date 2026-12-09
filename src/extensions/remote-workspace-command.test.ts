@@ -583,12 +583,12 @@ describe("asking where to run, inside the TUI", () => {
 describe("/remote-workspaces command", () => {
 	beforeEach(() => clearRemoteWorkspacePresentation())
 
-	it("registers remote-workspaces and workspaces alias", () => {
+	it("does not register remote-workspaces (teleport owns that command)", () => {
 		const api = createExtensionApi()
 		remoteWorkspaceCommandExtension(api.api)
-		expect(api.getRegisteredCommand("remote-workspaces")).toBeDefined()
-		expect(api.getRegisteredCommand("workspaces")).toBeDefined()
 		const names = api.registerCommand.mock.calls.map(([name]) => name)
+		expect(names).not.toContain("remote-workspaces")
+		expect(names).not.toContain("workspaces")
 		expect(names).not.toContain("remote-sessions")
 		expect(names).not.toContain("remote")
 	})

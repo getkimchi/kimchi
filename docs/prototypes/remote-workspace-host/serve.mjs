@@ -58,7 +58,7 @@ writeFileSync(
 		`cd ${JSON.stringify(root)}`,
 		`export PS1='\\[\\e[38;5;208m\\]$\\[\\e[0m\\] '`,
 		`export BASH_SILENCE_DEPRECATION_WARNING=1`,
-		`printf '\\033[2mPrototype shell. Try: kimchi   /remote\\033[0m\\n'`,
+		`printf '\\033[2mPrototype shell. Try: kimchi   /remote-workspaces\\033[0m\\n'`,
 		"",
 	].join("\n"),
 )

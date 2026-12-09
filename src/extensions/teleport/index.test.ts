@@ -69,11 +69,12 @@ describe("teleportExtension", () => {
 		expect(config.description).toContain("[name]")
 	})
 
-	it("registers /remote for browsing workspaces and sessions", () => {
+	it("registers /remote-workspaces for browsing workspaces and sessions", () => {
 		const pi = makePi()
 		teleportExtension(pi)
 		const calls = (pi.registerCommand as ReturnType<typeof vi.fn>).mock.calls
-		expect(calls.some(([name]) => name === "remote")).toBe(true)
+		expect(calls.some(([name]) => name === "remote-workspaces")).toBe(true)
+		expect(calls.some(([name]) => name === "remote")).toBe(false)
 		expect(calls.some(([name]) => name === "remote-sessions")).toBe(false)
 	})
 
@@ -110,7 +111,7 @@ describe("teleportExtension", () => {
 		const pi = makePi()
 		teleportExtension(pi)
 
-		await getHandler(pi, "remote-sessions")("", createCommandContext())
+		await getHandler(pi, "remote-workspaces")("", createCommandContext())
 
 		expect(runRemoteSessions).toHaveBeenCalledWith(
 			"",

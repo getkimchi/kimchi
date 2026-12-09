@@ -6,6 +6,8 @@ export interface CommandDefinition {
 	 * Return a number to exit; `WORKSPACES_HANDOFF` (symbol) continues into the interactive harness.
 	 */
 	run: (args: string[]) => Promise<number | undefined | symbol>
+	/** Intercepts an upstream Pi subcommand; dispatched but not listed in help. */
+	hidden?: boolean
 }
 
 import { runAuth } from "./auth.js"

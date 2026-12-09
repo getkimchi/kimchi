@@ -53,13 +53,13 @@ export const REMOTE_INSTALL_HINT = "If you're missing any dependencies, ask Kimc
 /** Local tip label — short heading above the benefit line. */
 export const LOCAL_REMOTE_LABEL = "Remote workspaces:"
 
-/** Local tip body — how to start Remote (includes `/remote`). */
+/** Local tip body — how to start Remote (includes `/remote-workspaces`). */
 export const LOCAL_REMOTE_BENEFIT =
-	"Use /remote and run Kimchi in an isolated and secure virtual machine. The agent keeps working even if you close your laptop."
+	"Use /remote-workspaces and run Kimchi in an isolated and secure virtual machine. The agent keeps working even if you close your laptop."
 
 /** Remote tip body — manage + laptop benefit (exit lives at the bottom). */
 export const REMOTE_SESSION_BENEFIT =
-	"Use /remote to manage workspaces and sessions. The agent keeps working even if you close your laptop."
+	"Use /remote-workspaces to manage workspaces and sessions. The agent keeps working even if you close your laptop."
 
 /** Under the rule on Local: how to leave a Remote session later. */
 export const LEAVE_REMOTE_HINT = "To leave a remote session use /exit"
@@ -137,8 +137,8 @@ export class LogoHeader implements Component {
 		// Accent only on slash commands.
 		const accentCommand = (hint: string, command: string) => hint.replace(command, `${accentOpen}${command}${RST_FG}`)
 		const tip1Text = workspace
-			? accentCommand(REMOTE_SESSION_BENEFIT, "/remote")
-			: accentCommand(LOCAL_REMOTE_BENEFIT, "/remote")
+			? accentCommand(REMOTE_SESSION_BENEFIT, "/remote-workspaces")
+			: accentCommand(LOCAL_REMOTE_BENEFIT, "/remote-workspaces")
 		const secondaryText = workspace ? REMOTE_INSTALL_HINT : accentCommand(LEAVE_REMOTE_HINT, "/exit")
 
 		const labelWrap = labelLine ? wrapTextWithAnsi(labelLine, rightColWidth) : []

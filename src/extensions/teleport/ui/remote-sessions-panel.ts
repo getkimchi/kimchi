@@ -411,7 +411,7 @@ export class RemoteSessionsPanel implements Component {
 		const titleText =
 			this.view.level === "sessions"
 				? ` Remote workspace: ${this.view.workspace.row.displayName || this.view.workspace.row.name || "Sessions"} `
-				: " Remote "
+				: " Remote workspaces "
 		const borderLen = Math.max(0, innerW - titleText.length)
 		const leftB = Math.floor(borderLen / 2)
 		const rightB = borderLen - leftB

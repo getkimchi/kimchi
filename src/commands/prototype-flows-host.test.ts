@@ -36,7 +36,7 @@ describe("browser host page", () => {
 		const html = readFileSync(resolve(host, "index.html"), "utf8")
 		expect(html).toContain("Several workspaces")
 		expect(html).toContain('name="accountWorkspaces" value="many"')
-		expect(html).toContain("/remote")
+		expect(html).toContain("/remote-workspaces")
 		expect(html).not.toContain("/remote-workspaces")
 		expect(html).not.toContain("/remote-start")
 		expect(html).not.toContain(SINGLE_WORKSPACE.workspaceName)

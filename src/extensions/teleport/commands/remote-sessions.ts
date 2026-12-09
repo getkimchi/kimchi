@@ -19,6 +19,7 @@ import {
 	type MockRemoteSession,
 	remoteSessionsFor,
 } from "../../remote-workspace-prototype-sessions.js"
+import { getSideChatHost, missingHarnessMembers } from "../../side-chat/harness.js"
 import { isVisibleSession } from "../session-filter.js"
 import { ensureIncludeDirective, syncSshConfig } from "../ssh-config/sync.js"
 import type { TeleportContext } from "../types.js"
@@ -30,6 +31,8 @@ import { assignWorkspaceSlugs } from "../workspace-slugs.js"
 import { runAttachSession } from "./attach.js"
 import { info, refuse, status, warn } from "./errors.js"
 import { runTerminal } from "./terminal.js"
+
+const PROTOTYPE_SSH_INTERACTIVE_ONLY = "Opening a workspace terminal needs the interactive terminal."
 
 function mockSessionStatus(status: MockRemoteSession["status"]): CombinedStatus {
 	switch (status) {
@@ -85,6 +88,21 @@ function startPrototypeNewSession(workspace: RemoteWorkspaceNode): void {
 
 /** Prototype: Enter on a workspace opens a local bash that looks like an SSH shell. */
 async function openPrototypeWorkspaceTerminal(ctx: TeleportContext, workspace: RemoteWorkspaceNode): Promise<void> {
+	if (ctx.mode !== "tui") {
+		refuse(ctx, PROTOTYPE_SSH_INTERACTIVE_ONLY)
+	}
+	const tui = getSideChatHost()?.ui
+	if (!tui) {
+		const missing = missingHarnessMembers()
+		if (missing.length > 0) {
+			refuse(
+				ctx,
+				`Cannot reach the Kimchi screen in this build (missing ${missing.join(", ")}). Update kimchi.`,
+			)
+		}
+		refuse(ctx, PROTOTYPE_SSH_INTERACTIVE_ONLY)
+	}
+
 	const name = workspace.row.name
 	info(ctx, `Connecting to ${name}…`)
 	const dir = mkdtempSync(join(tmpdir(), "kimchi-proto-ssh-"))
@@ -103,13 +121,14 @@ async function openPrototypeWorkspaceTerminal(ctx: TeleportContext, workspace: R
 		args: ["--noprofile", "--rcfile", rcfile, "-i"],
 		env: { ...process.env },
 		signal: ctx.signal,
+		tui,
 	})
 	if (code !== 0 && code !== 130 && code !== 143) {
 		warn(ctx, `Terminal exited with code ${code}.`)
 	}
 }
 
-/** After create → Start Remote: switch this session in place (no /remote picker). */
+/** After create → Start Remote: switch this session in place (no /remote-workspaces picker). */
 async function createPrototypeWorkspaceAndMaybeStartRemote(ctx: TeleportContext): Promise<boolean> {
 	const ready = await runFirstWorkspaceSetupInSessionDefault({ cwd: ctx.cwd, ui: ctx.ui })
 	if (ready?.entry !== "kimchi") return false
@@ -249,7 +268,7 @@ export async function runRemoteSessions(_args: string, ctx: TeleportContext): Pr
 		status(ctx, undefined)
 
 		if (nodes.length === 0) {
-			info(ctx, "Create a workspace in the Kimchi console, then reopen /remote.")
+			info(ctx, "Create a workspace in the Kimchi console, then reopen /remote-workspaces.")
 			return
 		}
 
@@ -257,7 +276,7 @@ export async function runRemoteSessions(_args: string, ctx: TeleportContext): Pr
 		if (!result) return
 
 		if (result.action === "create-workspace") {
-			info(ctx, "Create a workspace in the Kimchi console, then reopen /remote.")
+			info(ctx, "Create a workspace in the Kimchi console, then reopen /remote-workspaces.")
 			continue
 		}
 
@@ -291,7 +310,7 @@ export async function runRemoteSessions(_args: string, ctx: TeleportContext): Pr
  * one workspace node per workspace, with its visible sessions as children.
  *
  * Uses probe auth (GET + token exchange only) — never upsert or resume — so
- * opening `/remote` does not wake hibernated workspaces. Connect /
+ * opening `/remote-workspaces` does not wake hibernated workspaces. Connect /
  * attach paths still call authenticateWorkspace when the user explicitly
  * acts on a workspace.
  */

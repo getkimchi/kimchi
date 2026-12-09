@@ -20,6 +20,7 @@ const {
 	ensureIncludeDirectiveMock,
 	syncSshConfigMock,
 	runFirstWorkspaceSetupMock,
+	getSideChatHostMock,
 } = vi.hoisted(() => ({
 	authMock: vi.fn(),
 	verifyApiKeyMock: vi.fn(),
@@ -36,6 +37,7 @@ const {
 	ensureIncludeDirectiveMock: vi.fn(),
 	syncSshConfigMock: vi.fn(),
 	runFirstWorkspaceSetupMock: vi.fn(),
+	getSideChatHostMock: vi.fn(),
 }))
 
 vi.mock("../../../sandbox/cloud/auth.js", () => ({
@@ -71,6 +73,10 @@ vi.mock("../ssh-config/sync.js", () => ({
 }))
 vi.mock("../../../commands/first-workspace-setup.js", () => ({
 	runFirstWorkspaceSetupInSessionDefault: runFirstWorkspaceSetupMock,
+}))
+vi.mock("../../side-chat/harness.js", () => ({
+	getSideChatHost: getSideChatHostMock,
+	missingHarnessMembers: () => [],
 }))
 
 import type { QuotaUsage, Workspace } from "../../../sandbox/cloud/types.js"
@@ -201,6 +207,9 @@ beforeEach(() => {
 	ensureIncludeDirectiveMock.mockReset().mockResolvedValue(undefined)
 	syncSshConfigMock.mockReset().mockResolvedValue(undefined)
 	runFirstWorkspaceSetupMock.mockReset().mockResolvedValue(undefined)
+	getSideChatHostMock.mockReset().mockReturnValue({
+		ui: { stop: vi.fn(), start: vi.fn(), renderNow: vi.fn() },
+	})
 })
 
 describe("deriveStatus", () => {
@@ -383,6 +392,7 @@ describe("runRemoteSessions", () => {
 				expect.objectContaining({
 					cmd: "bash",
 					args: expect.arrayContaining(["-i"]),
+					tui: expect.objectContaining({ stop: expect.any(Function), start: expect.any(Function) }),
 				}),
 			)
 			expect(runTerminalMock).not.toHaveBeenCalled()
@@ -413,7 +423,7 @@ describe("runRemoteSessions", () => {
 		listWorkspacesMock.mockResolvedValue([])
 		const { ctx, ui } = makeCtx()
 		await runRemoteSessions("", ctx)
-		expect(ui.notify).toHaveBeenCalledWith("Create a workspace in the Kimchi console, then reopen /remote.", "info")
+		expect(ui.notify).toHaveBeenCalledWith("Create a workspace in the Kimchi console, then reopen /remote-workspaces.", "info")
 		expect(pickRemoteSessionsMock).not.toHaveBeenCalled()
 		expect(runFirstWorkspaceSetupMock).not.toHaveBeenCalled()
 	})

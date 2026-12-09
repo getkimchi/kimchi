@@ -17,7 +17,7 @@ export function formatWorkspacesList(): string {
 			"No Remote workspaces yet.",
 			"",
 			"Create one with: kimchi workspaces   (interactive)",
-			"Or open a session with /remote inside Kimchi.",
+			"Or open a session with /remote-workspaces inside Kimchi.",
 		].join("\n")
 	}
 
@@ -29,7 +29,7 @@ export function formatWorkspacesList(): string {
 
 	lines.push("")
 	lines.push("Start interactively: kimchi workspaces")
-	lines.push("Browse workspaces and sessions: /remote")
+	lines.push("Browse workspaces and sessions: /remote-workspaces")
 	lines.push("Resume sessions: /resume")
 	return lines.join("\n").trimEnd()
 }

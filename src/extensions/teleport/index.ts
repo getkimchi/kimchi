@@ -59,7 +59,7 @@ export default function teleportExtension(pi: ExtensionAPI): void {
 		description: "Sync files between local and sandbox workspace",
 		handler: makeHandler(runSync),
 	})
-	pi.registerCommand("remote", {
+	pi.registerCommand("remote-workspaces", {
 		description: "Browse remote workspaces and their Kimchi sessions",
 		handler: makeHandler(runRemoteSessions),
 	})

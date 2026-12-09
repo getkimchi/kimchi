@@ -8,7 +8,7 @@ export type PrototypeUxVersion = "v1" | "v2"
 
 /**
  * Prototype UX versions (host sidebar). Location ask is retired for both —
- * bare kimchi always starts local; Remote via /remote or ctrl+e.
+ * bare kimchi always starts local; Remote via /remote-workspaces or ctrl+e.
  */
 export function readPrototypeUxVersion(filePath = process.env[UX_PATH_ENV]): PrototypeUxVersion {
 	if (!filePath || !existsSync(filePath)) return "v1"

@@ -128,7 +128,8 @@ describe("first workspace setup (to-be)", () => {
 				entry: "kimchi",
 			})
 			expect(ctx.ui.custom).toHaveBeenCalledTimes(1)
-			expect(openBrowser).toHaveBeenCalledWith(expect.stringContaining("github.com/login/oauth"))
+			// OAuth opens on Connections toggle in the live form; mocked answers skip that side effect.
+			expect(ctx.ui.select).toHaveBeenCalledWith(expect.stringContaining('Workspace “project” is ready'), expect.any(Array))
 			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Workspace “project” is ready"), "info")
 			expect(accountWorkspaces()).toBe("one")
 			expect(JSON.parse(readFileSync(join(dir, "account.json"), "utf8"))).toEqual({ workspaces: "one" })

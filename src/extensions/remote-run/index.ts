@@ -79,7 +79,7 @@ export default function remoteRunExtension(pi: ExtensionAPI): void {
 
 	maybeFireFakeCompletion(pi)
 
-	// Prototype host: /remote is the single Remote surface — hide /remote-run.
+	// Prototype host: /remote-workspaces is the single Remote surface — hide /remote-run.
 	if (isRemoteWorkspacePrototype()) return
 
 	pi.registerCommand("remote-run", {

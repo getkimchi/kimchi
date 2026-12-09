@@ -327,20 +327,11 @@ export async function askWhereToRun(
 export default function remoteWorkspaceCommandExtension(pi: ExtensionAPI): void {
 	if (IS_ACP_MODE) return
 
-	// Prototype host: /remote owns create + manage. Skip the older split commands.
+	// Teleport owns `/remote-workspaces` (create + manage). Only keep /remote-start here outside the prototype.
 	if (!isRemoteWorkspacePrototype()) {
 		pi.registerCommand("remote-start", {
 			description: "Start a new Remote session for this folder",
 			handler: async (_args, ctx) => runRemoteCommand(ctx),
-		})
-		pi.registerCommand("remote-workspaces", {
-			description: "Browse Remote workspaces — Enter connects (SSH or Kimchi)",
-			handler: async (_args, ctx) => runRemoteWorkspacesCommand(ctx),
-		})
-		// Short alias for the prototype workspace browser.
-		pi.registerCommand("workspaces", {
-			description: "Browse Remote workspaces — Enter connects (SSH or Kimchi)",
-			handler: async (_args, ctx) => runRemoteWorkspacesCommand(ctx),
 		})
 	}
 

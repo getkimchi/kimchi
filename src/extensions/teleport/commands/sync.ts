@@ -44,7 +44,7 @@ export async function runSyncArgs(args: SyncArgs, ctx: TeleportContext): Promise
 		const workspace = await resolveWorkspaceRef(ctx, args.workspace, {
 			onEmpty: {
 				kind: "refuse",
-				message: `No workspace matching "${args.workspace}". Try /remote to see the available ones.`,
+				message: `No workspace matching "${args.workspace}". Try /remote-workspaces to see the available ones.`,
 			},
 		})
 

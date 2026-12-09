@@ -85,7 +85,7 @@ describe("RemoteSessionsPanel", () => {
 			const { panel } = makePanel()
 			const text = panel.render(120).map(stripAnsi).join("\n")
 
-			expect(text).toContain(" Remote ")
+			expect(text).toContain(" Remote workspaces ")
 			expect(text).toContain("WORKSPACE")
 			expect(text).toContain("SESSIONS")
 			expect(text).toContain("STATUS")

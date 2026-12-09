@@ -263,7 +263,9 @@ async function finishCreation(
 		await deps.wait(CREDENTIALS_WAIT_MS)
 	}
 	const created = await createWorkspace(options.cwd, parsed.workspaceName, deps)
-	const entry = (await deps.chooseEntry?.(parsed.workspaceName)) ?? (await defaultChooseEntry(parsed.workspaceName))
+	const entry = deps.chooseEntry
+		? await deps.chooseEntry(parsed.workspaceName)
+		: await defaultChooseEntry(parsed.workspaceName)
 	if (!entry) return { action: "cancelled" }
 	if (entry === "ssh") {
 		return { action: "ssh", workspaceName: parsed.workspaceName, templateName: parsed.templateName }
@@ -321,8 +323,13 @@ export async function runWorkspaceCreationFlow(
 	const chooseEntry =
 		deps.chooseEntry ??
 		(async (workspaceName: string) => {
-			const choice = await ctx.ui.select(`Workspace “${workspaceName}” is ready`, [START_REMOTE_KIMCHI])
-			return choice === START_REMOTE_KIMCHI ? "kimchi" : undefined
+			const choice = await ctx.ui.select(`Workspace “${workspaceName}” is ready`, [
+				START_REMOTE_KIMCHI,
+				SSH_INTO_WORKSPACE,
+			])
+			if (choice === START_REMOTE_KIMCHI) return "kimchi"
+			if (choice === SSH_INTO_WORKSPACE) return "ssh"
+			return undefined
 		})
 
 	return finishCreation(parsed, options, { ...flowDeps, chooseEntry })

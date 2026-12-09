@@ -107,7 +107,7 @@ describe("LogoHeader", () => {
 			.replace(/\s+/g, " ")
 		expect(tip).toContain("Remote workspaces:")
 		expect(tip).toContain(LOCAL_REMOTE_BENEFIT)
-		expect(rightText).toContain("/remote")
+		expect(rightText).toContain("/remote-workspaces")
 		expect(rightText).toContain(LEAVE_REMOTE_HINT)
 		expect(rightText).not.toContain("/remote to create and manage")
 		expect(rightText).not.toContain("/remote-start")
@@ -129,7 +129,7 @@ describe("LogoHeader", () => {
 		}
 	})
 
-	it("points a local session to /remote and /exit", () => {
+	it("points a local session to /remote-workspaces and /exit", () => {
 		const theme = createMockTheme()
 		const text = (): string =>
 			new LogoHeader(theme)
@@ -146,17 +146,17 @@ describe("LogoHeader", () => {
 		expect(text()).not.toContain("ctrl+e")
 	})
 
-	it("highlights /remote and /exit on Local", () => {
+	it("highlights /remote-workspaces and /exit on Local", () => {
 		const rendered = new LogoHeader(createMockTheme()).render(180).join("\n")
-		expect(rendered).toContain(`\x1b[36m/remote${RST_FG}`)
+		expect(rendered).toContain(`\x1b[36m/remote-workspaces${RST_FG}`)
 		expect(rendered).toContain(`\x1b[36m/exit${RST_FG}`)
 		expect(rendered).not.toContain(`\x1b[36m/resume${RST_FG}`)
 	})
 
-	it("highlights /remote and /exit on Remote", () => {
+	it("highlights /remote-workspaces and /exit on Remote", () => {
 		setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
 		const rendered = new LogoHeader(createMockTheme()).render(180).join("\n")
-		expect(rendered).toContain(`\x1b[36m/remote${RST_FG}`)
+		expect(rendered).toContain(`\x1b[36m/remote-workspaces${RST_FG}`)
 		expect(rendered).toContain(`\x1b[36m/exit${RST_FG}`)
 		expect(rendered).not.toContain(`\x1b[36m/resume${RST_FG}`)
 		expect(rendered).not.toContain(`\x1b[36mctrl+e${RST_FG}`)
@@ -182,7 +182,8 @@ describe("LogoHeader", () => {
 			.replace(/\s+/g, " ")
 		expect(rightText).toContain("Remote workspaces:")
 		expect(rightText).toContain("isolated and secure")
-		expect(rightText).toContain("/remote")
+		// Hyphenated command may wrap mid-token at this width.
+		expect(rightText.replace(/ /g, "")).toContain("/remote-workspaces")
 		expect(rightText).toContain("/exit")
 		expect(rightText).not.toContain("/remote-start")
 		expect(rightText).not.toContain("/resume")
@@ -237,7 +238,12 @@ describe("LogoHeader", () => {
 				"You are using the Community tier. You can bring your own inference to the harness. To use Kimchi inference, upgrade to Coder.",
 		})
 		const lines = header.render(120)
-		const rightText = lines.slice(1, -1).map(stripAnsi).join(" ")
+		const rightText = lines
+			.slice(1, -1)
+			.map(stripAnsi)
+			.map((row) => row.split("│").slice(-2, -1)[0] ?? "")
+			.join(" ")
+			.replace(/\s+/g, " ")
 
 		expect(rightText).toContain("Remote workspaces:")
 		expect(rightText).toContain("isolated and secure")
@@ -417,13 +423,13 @@ describe("LogoHeader", () => {
 				.slice(ruleAt + 1)
 				.join(" ")
 				.replace(/\s+/g, " ")
-			expect(above).toContain("/remote to manage workspaces and sessions")
+			expect(above).toContain("/remote-workspaces to manage workspaces and sessions")
 			expect(above).toContain("close your laptop")
 			expect(above).not.toContain("/exit")
 			expect(above).not.toContain(REMOTE_INSTALL_HINT)
 			expect(below).toContain(REMOTE_INSTALL_HINT)
 			expect(below).toContain(REMOTE_EXIT_HINT)
-			expect(below).not.toContain("/remote")
+			expect(below).not.toContain("/remote-workspaces")
 			expect(below).not.toContain("ctrl+e")
 
 			// Exit is the last non-empty right-column row (flush to the box bottom).

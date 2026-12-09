@@ -116,14 +116,17 @@ export async function runFirstWorkspaceSetupInSession(
 	)
 
 	if (result.action === "cancelled") {
-		ctx.ui.notify("No workspace was created. Run /remote when you're ready.", "info")
+		ctx.ui.notify("No workspace was created. Run /remote-workspaces when you're ready.", "info")
 		return undefined
 	}
 
 	if (result.action === "open-templates-console") {
 		const url = templatesConsoleUrl()
 		await deps.openBrowser(url)
-		ctx.ui.notify(`Opened templates in the console:\n${url}\nCreate a template there, then run /remote again.`, "info")
+		ctx.ui.notify(
+			`Opened templates in the console:\n${url}\nCreate a template there, then run /remote-workspaces again.`,
+			"info",
+		)
 		return undefined
 	}
 

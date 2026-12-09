@@ -55,13 +55,13 @@
 
 <aside aria-label="Saved defaults">
 	<h1>Saved defaults</h1>
-	<p class="sub">Bare <code>kimchi</code> always starts locally — no Local/Remote question. Use <code>/remote</code> or <code>ctrl+e</code> for Remote. Defaults below are separate per V1/V2.</p>
+	<p class="sub">Bare <code>kimchi</code> always starts locally — no Local/Remote question. Use <code>/remote-workspaces</code> or <code>ctrl+e</code> for Remote. Defaults below are separate per V1/V2.</p>
 
 	<fieldset id="account">
 		<legend>User has...</legend>
 		<label class="opt"><input type="radio" name="accountWorkspaces" value="one"><span>One workspace</span><small>Used automatically, no chooser.</small></label>
-		<label class="opt"><input type="radio" name="accountWorkspaces" value="many"><span>Several workspaces</span><small>List and choose in <code>/remote</code>.</small></label>
-		<label class="opt"><input type="radio" name="accountWorkspaces" value="none"><span>No workspace yet</span><small><code>/remote</code> opens create flow right away.</small></label>
+		<label class="opt"><input type="radio" name="accountWorkspaces" value="many"><span>Several workspaces</span><small>List and choose in <code>/remote-workspaces</code>.</small></label>
+		<label class="opt"><input type="radio" name="accountWorkspaces" value="none"><span>No workspace yet</span><small><code>/remote-workspaces</code> opens create flow right away.</small></label>
 	</fieldset>
 
 	<fieldset id="startfolder" class="v1-only">
@@ -89,7 +89,7 @@
 	<div class="try">
 		<p>Type in the terminal:</p>
 		<p><code>kimchi</code> always starts locally</p>
-		<p><code>/remote</code> — create and manage remote workspaces and sessions</p>
+		<p><code>/remote-workspaces</code> — create and manage remote workspaces and sessions</p>
 		<p><code>ctrl+e</code> — switch this session to Remote</p>
 	</div>
 	<p class="status" id="status" role="status"></p>
@@ -178,7 +178,7 @@
 			statusEl.textContent = ({
 				none: "Account now has no workspaces.",
 				one: "Account now has one workspace.",
-				many: "Account now has several workspaces — try /remote.",
+				many: "Account now has several workspaces — try /remote-workspaces.",
 			})[account.workspaces];
 		} catch {
 			statusEl.textContent = "Could not save. Is the host server still running?";
