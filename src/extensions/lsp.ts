@@ -35,6 +35,7 @@ import {
 } from "./lsp/servers.js"
 import {
 	assertCanAcquireServerAtRoot,
+	canAcquireServer,
 	canAcquireServerAtRoot,
 	isWorkspaceTypeScript,
 	type LspExecutionScope,
@@ -114,6 +115,8 @@ function lspSystemPrompt(servers: ServerConfig[]): string {
 LSP tools are available when a language server is detected on PATH (this session: ${languages}).`
 }
 
+const TRUST_BLOCKED_STATUS = "LSP: TypeScript disabled (project not trusted)"
+
 export default function (pi: ExtensionAPI) {
 	let cwd = ""
 	let executionScope: LspExecutionScope = { sessionCwd: "" }
@@ -121,6 +124,8 @@ export default function (pi: ExtensionAPI) {
 	let degradedServers: ReturnType<typeof detectMissingCandidates> = []
 	let trustBlockedServers: ReturnType<typeof detectTrustBlockedCandidates> = []
 	let ui: ExtensionUIContext | undefined
+	/** Whether the status shows that a mid-session denial blocked an active server. */
+	let revokedStatusShown = false
 	// The five lsp_* tools (~670 est of
 	// description+schema) are dead weight when no language server exists for the
 	// session cwd — every execute() would only answer "No LSP server available".
@@ -263,6 +268,7 @@ export default function (pi: ExtensionAPI) {
 		const hit = detectServerForPath(resolved, executionScope)
 		if (!hit) return
 		activeServers = [hit.server]
+		revokedStatusShown = false
 		if (isWorkspaceTypeScript(hit.server)) trustBlockedServers = []
 		activationRoot = hit.root
 		// A degraded "not installed" report from session start is stale the
@@ -336,9 +342,31 @@ export default function (pi: ExtensionAPI) {
 		pendingRefresh = undefined
 	}
 
+	/** Active servers that current trust still allows. An ACP denial can close
+	 *  the TypeScript gate mid-session, and a later grant can open it again. */
+	function trustedActiveServers(): ServerConfig[] {
+		return activeServers.filter((server) => canAcquireServer(server, executionScope))
+	}
+
 	createSystemPromptBlocks(pi, "lsp").register({
 		id: "lsp-tools",
-		render: () => (activeServers.length > 0 ? lspSystemPrompt(activeServers) : undefined),
+		render: () => {
+			const servers = trustedActiveServers()
+			return servers.length > 0 ? lspSystemPrompt(servers) : undefined
+		},
+	})
+
+	// This extension registers before prompt construction, so the tools of the
+	// turn that starts now already match the current trust.
+	pi.on("before_agent_start", () => {
+		if (activeServers.length === 0) return
+		const trusted = trustedActiveServers()
+		if (trusted.length === 0) visibility.disable(LSP_TOOL_NAMES)
+		else visibility.enable(LSP_TOOL_NAMES)
+		const revoked = trusted.length < activeServers.length
+		if (revoked === revokedStatusShown) return
+		revokedStatusShown = revoked
+		ui?.setStatus("lsp", revoked ? TRUST_BLOCKED_STATUS : statusText())
 	})
 
 	// ── Session start: detect servers, hook file sync, shutdown on exit ─────────
@@ -350,6 +378,7 @@ export default function (pi: ExtensionAPI) {
 		ui = ctx.hasUI ? ctx.ui : undefined
 		degradedServers = []
 		trustBlockedServers = []
+		revokedStatusShown = false
 		failedClients = new Map()
 		reportedFailures = new Set()
 		activeServers = detectServers(cwd, executionScope)
@@ -361,7 +390,7 @@ export default function (pi: ExtensionAPI) {
 		degradedServers = detectMissingCandidates(cwd, executionScope)
 		trustBlockedServers = detectTrustBlockedCandidates(cwd, executionScope)
 		if (trustBlockedServers.length > 0 && ui) {
-			ui.setStatus("lsp", "LSP: TypeScript disabled (project not trusted)")
+			ui.setStatus("lsp", TRUST_BLOCKED_STATUS)
 		} else if (degradedServers.length > 0 && ui) {
 			const names = degradedServers.map((s) => s.name).join(", ")
 			if (activeServers.length > 0) {
