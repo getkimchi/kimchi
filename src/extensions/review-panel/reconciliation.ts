@@ -7,6 +7,7 @@ import {
 	REPLY_LIMIT,
 	type ReviewFindingRecord,
 	type ReviewSubmitContext,
+	type SubmitResult,
 	validateReviewFindingInput,
 	validateReviewReplyInput,
 } from "../review-submit/store.js"
@@ -316,6 +317,22 @@ function triageExplanation(finding: ResolvedReconciliationFinding): string {
 	return `${prefix}${body}`
 }
 
+function isLegacyReplyActionFailure(reply: ReconciliationThread, invalid: SubmitResult): boolean {
+	if (invalid.reason !== "invalid_field") return false
+	if (invalid.field === "action") {
+		return reply.action === "resolve" || reply.action === "reopen" || reply.action === "none"
+	}
+	if (reply.action !== "reopen") return false
+	if (invalid.field === "evidence_kind") {
+		return reply.evidence_kind === undefined || reply.evidence_kind === "none"
+	}
+	if (invalid.field !== "evidence" || invalid.limit !== undefined) return false
+	return (
+		reply.evidence === undefined ||
+		(typeof reply.evidence === "string" && !reply.evidence.includes("\0") && reply.evidence.trim().length === 0)
+	)
+}
+
 export function parseSemanticReconciliation(responseText: string): unknown {
 	// One complete Markdown fence is transport formatting. Explanatory prose,
 	// additional fences, or a second JSON value still select the deterministic fallback.
@@ -339,6 +356,8 @@ export interface ValidatedReconciliation {
 	findings: ReviewFindingRecord[]
 	provenance: Record<string, string[]>
 	provenanceTruncatedCount: number
+	/** Runtime diagnostics published through the existing reconciliation reason. */
+	replyRecoveryNotes?: string[]
 }
 
 export async function validateSemanticReconciliation(
@@ -347,6 +366,7 @@ export async function validateSemanticReconciliation(
 	context: ReviewSubmitContext,
 	options: {
 		allowLegacyMissingTriage?: boolean
+		allowLegacyReplyRecovery?: boolean
 		preExistingPathExists?: (path: string) => Promise<boolean>
 	} = {},
 ): Promise<ValidatedReconciliation> {
@@ -675,6 +695,7 @@ export async function validateSemanticReconciliation(
 	}
 
 	const threads: ReconciliationThread[] = []
+	const replyRecoveryNotes: string[] = []
 	const threadIds = new Set<string>()
 	for (const [index, value] of rawThreads.entries()) {
 		const raw = requireObject(value, `threads[${index}]`)
@@ -707,9 +728,22 @@ export async function validateSemanticReconciliation(
 			...(raw.evidence_kind === undefined ? {} : { evidence_kind: raw.evidence_kind }),
 			...(raw.evidence === undefined ? {} : { evidence: raw.evidence }),
 		} as ReconciliationThread
-		const invalid = await validateReviewReplyInput(reply, context)
+		let normalizedReply = reply
+		let invalid = await validateReviewReplyInput(normalizedReply, context)
+		if (invalid && options.allowLegacyReplyRecovery && isLegacyReplyActionFailure(reply, invalid)) {
+			// A previously accepted action may violate a rule added after this cache was written.
+			// Retry only action-related failures as evidence-only, preserving every semantic decision.
+			const strictFailure = invalid
+			normalizedReply = { ...reply, action: "none" }
+			invalid = await validateReviewReplyInput(normalizedReply, context)
+			if (!invalid) {
+				replyRecoveryNotes.push(
+					`Cached reply ${threadId} action ${reply.action} was downgraded to none after strict validation rejected ${strictFailure.field}.`,
+				)
+			}
+		}
 		if (invalid) throw new Error(`Thread ${threadId} is not an allowed reply: ${invalid.message}`)
-		threads.push({ ...reply, equivalent_candidate_ids: equivalent })
+		threads.push({ ...normalizedReply, equivalent_candidate_ids: equivalent })
 	}
 
 	const semantic: SemanticReconciliation = {
@@ -770,5 +804,6 @@ export async function validateSemanticReconciliation(
 		findings,
 		provenance: packed.provenance,
 		provenanceTruncatedCount: packed.provenanceTruncatedCount,
+		...(replyRecoveryNotes.length > 0 ? { replyRecoveryNotes } : {}),
 	}
 }

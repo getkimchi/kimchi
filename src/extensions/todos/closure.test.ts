@@ -1,4 +1,4 @@
-import { SessionManager } from "@earendil-works/pi-coding-agent"
+import { type ExtensionAPI, SessionManager } from "@earendil-works/pi-coding-agent"
 import { beforeEach, describe, expect, it } from "vitest"
 import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
@@ -24,13 +24,19 @@ async function harness() {
 	const api = createExtensionApi()
 	const manager = SessionManager.inMemory("/tmp")
 	const ctx = createContext()
+	const stalenessQueue: Array<Parameters<ExtensionAPI["sendMessage"]>[0]> = []
+	let deferStaleness = false
 	Object.assign(ctx, { sessionManager: manager, hasUI: false, hasPendingMessages: () => false })
 	api.sendMessage.mockImplementation((message) => {
+		if (deferStaleness && message.customType === TODO_STALENESS_CUSTOM_TYPE) {
+			stalenessQueue.push(message)
+			return
+		}
 		manager.appendCustomMessageEntry(message.customType, message.content, message.display, message.details)
 	})
 	todosExtension(api.api)
-	const fire = async (event: string, payload: unknown = {}) => {
-		for (const handler of api.getHandlers(event)) await handler(payload, ctx)
+	const fire = async (event: string, payload: unknown = {}, eventCtx = ctx) => {
+		for (const handler of api.getHandlers(event)) await handler(payload, eventCtx)
 	}
 	await fire("session_start")
 	const request = async () => {
@@ -74,6 +80,16 @@ async function harness() {
 			message: { role: "assistant", content: [{ type: "text", text }], stopReason },
 			toolResults: [],
 		})
+	const queueStaleness = () => {
+		deferStaleness = true
+		return stalenessQueue
+	}
+	const deliverStaleness = async () => {
+		const message = stalenessQueue.shift()
+		if (!message) throw new Error("No queued staleness reminder to deliver")
+		manager.appendCustomMessageEntry(message.customType, message.content, message.display, message.details)
+		await fire("message_start", { message: { role: "custom", timestamp: 2, ...message } })
+	}
 	return {
 		...api,
 		manager,
@@ -84,6 +100,8 @@ async function harness() {
 		work,
 		end,
 		request,
+		queueStaleness,
+		deliverStaleness,
 		closure: () => api.sendMessage.mock.calls.filter(([message]) => message.customType === TODO_CLOSURE_CUSTOM_TYPE),
 	}
 }
@@ -285,14 +303,19 @@ describe("bounded todo cleanup", () => {
 	it("resets work reminder thresholds when switching to a branch before the reminder", async () => {
 		const h = await harness()
 		h.write([{ content: "Work", status: TODO_STATUS.IN_PROGRESS }])
+		const queued = h.queueStaleness()
 		const fork = h.manager.getLeafId()
 		if (!fork) throw new Error("Expected todo entry")
 		for (let i = 0; i < 10; i++) await h.work()
+		await h.deliverStaleness()
 		await h.end()
 		h.manager.branch(fork)
 		await h.fire("session_tree")
 		await h.request()
 		for (let i = 0; i < 10; i++) await h.work()
+		expect(queued.map((message) => message.details)).toEqual([
+			{ reason: "staleness", threshold: 10, scope: { kind: "global" } },
+		])
 		await h.end()
 		expect(h.closure()).toHaveLength(2)
 		expect(
@@ -344,10 +367,140 @@ describe("bounded todo cleanup", () => {
 		expect(h.closure()).toHaveLength(2)
 	})
 
+	it("bounds queued staleness reminders after a work burst and clear", async () => {
+		const h = await harness()
+		h.write([{ content: "Long codemode batch", status: TODO_STATUS.IN_PROGRESS }])
+		const queued = h.queueStaleness()
+
+		for (let i = 0; i < 700; i++) await h.work("read")
+		expect(queued.map((message) => message.details)).toEqual([
+			{ reason: "staleness", threshold: 10, scope: { kind: "global" } },
+		])
+
+		h.write([])
+		for (let turn = 0; turn < 5; turn++) {
+			if (queued.length > 0) await h.deliverStaleness()
+			await h.end()
+		}
+		expect(queued).toHaveLength(0)
+		expect(
+			h.sendMessage.mock.calls.filter(([message]) => message.customType === TODO_STALENESS_CUSTOM_TYPE),
+		).toHaveLength(1)
+	})
+
+	it("queues the current boundary after actual reminder delivery", async () => {
+		const h = await harness()
+		h.write([{ content: "Long codemode batch", status: TODO_STATUS.IN_PROGRESS }])
+		const queued = h.queueStaleness()
+		for (let i = 0; i < 700; i++) await h.work("read")
+		expect(queued).toHaveLength(1)
+
+		await h.deliverStaleness()
+		await h.work("read")
+		expect(queued.map((message) => message.details)).toEqual([
+			{ reason: "staleness", threshold: 700, scope: { kind: "global" } },
+		])
+	})
+
+	it.each([
+		"agent_end",
+		"session_tree",
+		"session_shutdown",
+	])("re-arms reminders after a queued message is abandoned by %s", async (lifecycleEvent) => {
+		const h = await harness()
+		h.write([{ content: "Long task", status: TODO_STATUS.IN_PROGRESS }])
+		const queued = h.queueStaleness()
+		for (let i = 0; i < 20; i++) await h.work("read")
+		expect(queued).toHaveLength(1)
+		queued.length = 0 // Upstream discarded its queue without delivering it.
+
+		await h.fire(lifecycleEvent)
+		if (lifecycleEvent === "session_shutdown") await h.fire("session_start", { reason: "resume" })
+		const calls = lifecycleEvent === "agent_end" ? 1 : 10
+		for (let i = 0; i < calls; i++) await h.work("read")
+		expect(queued.map((message) => message.details)).toEqual([
+			{
+				reason: "staleness",
+				threshold: lifecycleEvent === "agent_end" ? 20 : 10,
+				scope: { kind: "global" },
+			},
+		])
+	})
+
+	it("keeps queued reminders and their delivery independent per scope", async () => {
+		const h = await harness()
+		const stepScope = { kind: "ferment-step", phaseId: "p1", stepId: "s1" } as const
+		h.write([{ content: "Global work", status: TODO_STATUS.IN_PROGRESS }])
+		applyWriteTodos(
+			{ scope: stepScope, todos: [{ content: "Step work", status: TODO_STATUS.IN_PROGRESS }] },
+			h.manager.getSessionId(),
+		)
+		const unregister = registerActiveTodoScopeProvider(h.manager.getSessionId(), () => stepScope)
+		try {
+			const queued = h.queueStaleness()
+			for (let i = 0; i < 700; i++) await h.work("read")
+			expect(queued.map((message) => message.details)).toEqual([
+				{ reason: "staleness", threshold: 10, scope: { kind: "global" } },
+				{ reason: "staleness", threshold: 10, scope: stepScope },
+			])
+
+			await h.deliverStaleness()
+			await h.work("read")
+			expect(queued.map((message) => message.details)).toEqual([
+				{ reason: "staleness", threshold: 10, scope: stepScope },
+				{ reason: "staleness", threshold: 700, scope: { kind: "global" } },
+			])
+
+			await h.deliverStaleness()
+			await h.work("read")
+			expect(queued.map((message) => message.details)).toEqual([
+				{ reason: "staleness", threshold: 700, scope: { kind: "global" } },
+				{ reason: "staleness", threshold: 700, scope: stepScope },
+			])
+		} finally {
+			unregister()
+		}
+	})
+
+	it("isolates queued reminders and delivery between simultaneous sessions", async () => {
+		const h = await harness()
+		const otherManager = SessionManager.inMemory("/tmp")
+		const otherCtx = createContext()
+		Object.assign(otherCtx, { sessionManager: otherManager, hasUI: false, hasPendingMessages: () => false })
+		await h.fire("session_start", {}, otherCtx)
+		h.write([{ content: "First session work", status: TODO_STATUS.IN_PROGRESS }])
+		applyWriteTodos(
+			{ todos: [{ content: "Other session work", status: TODO_STATUS.IN_PROGRESS }] },
+			otherManager.getSessionId(),
+		)
+		const queued = h.queueStaleness()
+
+		for (let i = 0; i < 20; i++) {
+			await h.work("read")
+			await h.fire("tool_execution_end", { toolName: "read", isError: false }, otherCtx)
+		}
+		expect(queued.map((message) => message.details)).toEqual([
+			{ reason: "staleness", threshold: 10, scope: { kind: "global" } },
+			{ reason: "staleness", threshold: 10, scope: { kind: "global" } },
+		])
+
+		await h.deliverStaleness()
+		await h.work("read")
+		await h.fire("tool_execution_end", { toolName: "read", isError: false }, otherCtx)
+		expect(queued.map((message) => message.details)).toEqual([
+			{ reason: "staleness", threshold: 10, scope: { kind: "global" } },
+			{ reason: "staleness", threshold: 20, scope: { kind: "global" } },
+		])
+	})
+
 	it("counts work reminders separately from the once-per-request cleanup", async () => {
 		const h = await harness()
 		h.write([{ content: "Long task", status: TODO_STATUS.IN_PROGRESS }])
-		for (let i = 0; i < 30; i++) await h.work("read")
+		const queued = h.queueStaleness()
+		for (let i = 0; i < 30; i++) {
+			await h.work("read")
+			if (queued.length > 0) await h.deliverStaleness()
+		}
 		await h.end()
 		const reminders = () =>
 			h.sendMessage.mock.calls
@@ -358,7 +511,10 @@ describe("bounded todo cleanup", () => {
 		)
 		expect(h.closure()).toHaveLength(1)
 		h.write([{ content: "Long task", status: TODO_STATUS.IN_PROGRESS, note: "Progress recorded" }])
-		for (let i = 0; i < 10; i++) await h.work("read")
+		for (let i = 0; i < 10; i++) {
+			await h.work("read")
+			if (queued.length > 0) await h.deliverStaleness()
+		}
 		await h.end()
 		expect(reminders()).toEqual(
 			[10, 20, 30, 10].map((threshold) => ({ reason: "staleness", threshold, scope: { kind: "global" } })),

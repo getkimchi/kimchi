@@ -23,9 +23,7 @@ jobs:
     # Pinned: ubuntu-latest is rolling to 26.04 (github/runner-images), and the
     # pinned Playwright 1.59.1 only supports up to 24.04. Unpin on Playwright >= 1.61.
     runs-on: ubuntu-24.04
-    # Passing runs take 8-10 minutes because the unit suite is not sharded here.
-    # A 10-minute limit often cancelled the first attempt of a release.
-    timeout-minutes: 20
+    timeout-minutes: 10
 
     steps:
       - uses: actions/checkout@v4
@@ -35,7 +33,6 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           bun: "true"
-          playwright: "true"
 
       - name: Build
         run: pnpm run build
@@ -50,11 +47,17 @@ jobs:
       - name: Validate entitlements plist (strict XML)
         run: python3 -c "import plistlib; plistlib.load(open('build/entitlements.mac.plist', 'rb'))"
 
-      - name: Test
-        run: pnpm run test
+  unit:
+    uses: ./.github/workflows/_test-suite.yml
+    with:
+      name: unit
+      shards: "[1, 2, 3, 4]"
+      search-tools: true
+      playwright: true
+      command: pnpm run test --shard="$SHARD_INDEX/$SHARD_TOTAL"
 
   build:
-    needs: [checks]
+    needs: [checks, unit]
     strategy:
       matrix:
         include:
@@ -85,7 +88,7 @@ jobs:
       # tsc needs ~2.7 GB of heap on this codebase, which exceeds the ~2 GB
       # V8 old-space Node derives on memory-constrained runners (macos-15
       # arm64 OOM'd the v1.21.3 release). The `checks` job already typechecks
-      # the exact same commit before any build job runs (needs: [checks]),
+      # the exact same commit before any build job runs (needs: [checks, unit]),
       # so re-running it in five build jobs only adds OOM risk.
       KIMCHI_SKIP_TYPECHECK: "1"
 

@@ -204,7 +204,7 @@ describe("runManualUpdate — happy path", () => {
 			hasUpdate: true,
 			cached: false,
 		})
-		mockApplyUpdate.mockResolvedValue({ from: "1.0.0", to: "1.1.0", backupPath: undefined })
+		mockApplyUpdate.mockResolvedValue({ from: "1.0.0", to: "1.1.0" })
 
 		const result = await runManualUpdate()
 		expect(mockApplyUpdate).toHaveBeenCalledWith({ tag: "v1.1.0" })
@@ -225,7 +225,7 @@ describe("runManualUpdate — happy path", () => {
 			hasUpdate: true,
 			cached: false,
 		})
-		mockApplyUpdate.mockResolvedValue({ from: "1.0.0", to: "1.1.0", backupPath: undefined })
+		mockApplyUpdate.mockResolvedValue({ from: "1.0.0", to: "1.1.0" })
 
 		const result = await runManualUpdate()
 		expect(result.ok).toBe(true)

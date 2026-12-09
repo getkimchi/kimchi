@@ -50,15 +50,7 @@ import {
 	type SetSessionConfigOptionResponse,
 	type ToolCallContent,
 } from "@agentclientprotocol/sdk/unstable"
-import type {
-	Api,
-	AssistantMessage,
-	ImageContent,
-	Model,
-	ModelThinkingLevel,
-	ToolResultMessage,
-	UserMessage,
-} from "@earendil-works/pi-ai"
+import type { Api, AssistantMessage, ImageContent, Model, ModelThinkingLevel } from "@earendil-works/pi-ai"
 import type { OAuthCredentials } from "@earendil-works/pi-ai/oauth"
 import type { AgentSessionEvent, ExtensionUIContext } from "@earendil-works/pi-coding-agent"
 import {
@@ -110,6 +102,7 @@ import {
 	markCredentialStale,
 	prepareCredentialForLogin,
 } from "../../credential-staleness.js"
+import { getForegroundJoinGate } from "../../extensions/agents/foreground-continuation.js"
 import { markDeclaredArtifactsEmitted } from "../../extensions/artifacts/declared-emissions.js"
 import {
 	observeDirectArtifactWrite,
@@ -176,7 +169,8 @@ import { setPRMonitoringPermitted } from "../../extensions/pr-watch/session-poli
 import { isRefusal, refusalText } from "../../extensions/refused-turns.js"
 import { cancelActiveReview } from "../../extensions/review-command/active-runs.js"
 import { setSessionMessagesPermitted } from "../../extensions/session-messages/session-policy.js"
-import { getPerfLane } from "../../extensions/telemetry/perf/lane.js"
+import { getPerfLane, type LoadEndSource } from "../../extensions/telemetry/perf/lane.js"
+import type { StartMark } from "../../extensions/telemetry/perf/marks.js"
 import { modelSupportsImages } from "../../extensions/vision-support.js"
 import { configureHttpIdleTimeout } from "../../http/proxy.js"
 import { isKimchiProvider, KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
@@ -225,7 +219,6 @@ import {
 	getClientOptedIntoPRMonitoring,
 	getClientOptedIntoSessionMessages,
 	getClientSupportsMethod,
-	type KimchiDevMeta,
 	kimchiDevMetaOf,
 	MCP_OAUTH_TURN_CAPABILITY,
 	MODEL_THINKING_CAPABILITY,
@@ -252,7 +245,6 @@ import { handleProbeMcpServer } from "./ext-methods/mcp.js"
 import {
 	handleMemoryDelete,
 	handleMemoryGet,
-	handleMemoryList,
 	handleMemoryReset,
 	handleMemorySearch,
 	handleMemoryStatus,
@@ -265,6 +257,15 @@ import { handleSetSessionTitle } from "./ext-methods/set-session-title.js"
 import { SsoFlowManager, type SsoFlowManagerDeps, ssoError } from "./ext-methods/sso.js"
 import { handleSsoCredential, ssoCredentialError } from "./ext-methods/sso-credential.js"
 import { handleSteering } from "./ext-methods/steering.js"
+import {
+	addPendingTerminalAgentLink,
+	bufferUserSourceEcho,
+	clearPendingLiveSourceBuffers,
+	drainPendingLiveSourceBuffers,
+	publishMatchingTerminalToolUpdate,
+	publishMatchingUserSourceEcho,
+	userMessageText,
+} from "./live-source-buffers.js"
 import { type ModelAttribution, modelAttributionFrom, modelMetaFor, spreadModelMeta } from "./model-attribution.js"
 import {
 	buildModelThinkingMeta,
@@ -275,6 +276,9 @@ import {
 import { registerAcpPrompter, unregisterAcpPrompter } from "./permission-prompter-registry.js"
 import { AcpPlanTracker } from "./plans.js"
 import { replayTimestampMeta } from "./replay-timestamps.js"
+
+export { userMessageText } from "./live-source-buffers.js"
+
 import { emitRoutedModelUpdate } from "./routed-model-updates.js"
 import { emitRunEnd, emitRunStart, runStopReasonFromFlags } from "./run-boundary.js"
 import {
@@ -533,6 +537,16 @@ export type SetSessionModelResponse = Record<string, never>
 const SET_MODEL_COMPAT_METHOD = "session/set_model"
 const PERF_LOAD_PREFIX = "load:acp:"
 
+function loadEndOf(sessionId: string, session: AgentSession): LoadEndSource {
+	return () => ({ sessionId, sessionFile: session.sessionFile, entries: session.sessionManager.getEntries() })
+}
+
+/** Load-path context. The frame that started `mark` ends it; `reason` decides who owns it. */
+interface AcpPerfLoad {
+	reason: "load" | "resume" | "fork"
+	mark?: StartMark
+}
+
 interface ParentSessionLoadResult {
 	response: LoadSessionResponse
 	publication: Promise<void>
@@ -593,7 +607,7 @@ export class KimchiAcpAgent {
 		const entry = this.sessions.get(notifiedSessionId)
 		const turn = entry?.turn
 		if (!entry || !turn?.planReviewHeld || turn.planReviewExecuting) return
-		this.finalizeHeldPlanReviewTurn(entry, turn)
+		this.finalizeHeldTurn(entry, turn)
 	})
 
 	/**
@@ -1009,10 +1023,10 @@ export class KimchiAcpAgent {
 	}
 
 	async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
-		return getPerfLane().registry.track(PERF_LOAD_PREFIX, () => this.newSessionTracked(params))
+		return getPerfLane().trackLoad(PERF_LOAD_PREFIX + randomUUID(), (mark) => this.newSessionTracked(params, mark))
 	}
 
-	private async newSessionTracked(params: NewSessionRequest): Promise<NewSessionResponse> {
+	private async newSessionTracked(params: NewSessionRequest, mark: StartMark | undefined): Promise<NewSessionResponse> {
 		const { resources } = readAcpSessionSetup(params)
 		const session = await this.sessionFactory({
 			...params,
@@ -1103,6 +1117,9 @@ export class KimchiAcpAgent {
 			// first message_start only re-publishes when the router's pick has
 			// actually changed the label.
 			record.lastModelOptionName = autoOptionName(configOptions)
+			// Last sync step before the response: the load is measured right
+			// after setup, with no await before the client sees the result.
+			getPerfLane().finishLoad(mark, "new", loadEndOf(sessionId, session))
 			return {
 				sessionId,
 				configOptions,
@@ -1400,7 +1417,7 @@ export class KimchiAcpAgent {
 	}
 
 	async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
-		return this.loadSessionInternal(params, true)
+		return this.loadSessionInternal(params, true, { reason: "load" })
 	}
 
 	// session/resume (stable since the 1.9 schema line, advertised via
@@ -1410,14 +1427,17 @@ export class KimchiAcpAgent {
 	async resumeSession(params: ResumeSessionRequest): Promise<ResumeSessionResponse> {
 		// mcpServers is optional on resume (unlike load) — normalize before
 		// sharing the load pipeline.
-		return this.loadSessionInternal({ ...params, mcpServers: params.mcpServers ?? [] }, false)
+		return this.loadSessionInternal({ ...params, mcpServers: params.mcpServers ?? [] }, false, { reason: "resume" })
 	}
 
 	async forkSession(params: ForkSessionRequest): Promise<ForkSessionResponse> {
-		return getPerfLane().registry.track(PERF_LOAD_PREFIX, (perfLoadKey) => this.forkSessionTracked(params, perfLoadKey))
+		return getPerfLane().trackLoad(PERF_LOAD_PREFIX + randomUUID(), (mark) => this.forkSessionTracked(params, mark))
 	}
 
-	private async forkSessionTracked(params: ForkSessionRequest, perfLoadKey: string): Promise<ForkSessionResponse> {
+	private async forkSessionTracked(
+		params: ForkSessionRequest,
+		mark: StartMark | undefined,
+	): Promise<ForkSessionResponse> {
 		readAcpSessionSetup(params)
 		if (params.cursorId != null) {
 			throw RequestError.invalidParams(
@@ -1512,7 +1532,7 @@ export class KimchiAcpAgent {
 		}
 		try {
 			sessionId = SessionManager.open(forkedPath, sessionDir, params.cwd).getSessionId()
-			const response = await this.loadSessionInternal({ ...setup, sessionId }, false, perfLoadKey)
+			const response = await this.loadSessionInternal({ ...setup, sessionId }, false, { reason: "fork", mark })
 			return { sessionId, configOptions: response.configOptions }
 		} catch (err) {
 			// The new ID is private until a successful response. If activation did
@@ -1526,7 +1546,7 @@ export class KimchiAcpAgent {
 	private async loadSessionInternal(
 		params: LoadSessionRequest,
 		replayHistory: boolean,
-		perfLoadKey?: string,
+		perfLoad: AcpPerfLoad,
 	): Promise<LoadSessionResponse> {
 		const sessionId = params.sessionId
 		this.rejectSubagentMutation(sessionId)
@@ -1538,7 +1558,7 @@ export class KimchiAcpAgent {
 			if (loading) return loading
 		}
 		const operation = this.serializeParentSessionLoad(sessionId, () =>
-			this.loadSessionOnce(params, replayHistory, perfLoadKey),
+			this.loadSessionOnce(params, replayHistory, perfLoad),
 		)
 		if (attached) return operation
 		this.loadingSessions.set(coalesceKey, operation)
@@ -1566,7 +1586,7 @@ export class KimchiAcpAgent {
 	private async loadSessionOnce(
 		params: LoadSessionRequest,
 		replayHistory: boolean,
-		perfLoadKey?: string,
+		perfLoad: AcpPerfLoad,
 	): Promise<ParentSessionLoadResult> {
 		const sessionId = params.sessionId
 		const recovery = this.subagentRegistry.begin(sessionId)
@@ -1619,7 +1639,7 @@ export class KimchiAcpAgent {
 				)
 				return { response: { configOptions }, publication: this.subagentRegistry.complete(sessionId, recovery) }
 			}
-			const response = await this.loadSessionFresh(params, replayHistory, perfLoadKey)
+			const response = await this.loadSessionFresh(params, replayHistory, perfLoad)
 			return { response, publication: this.subagentRegistry.complete(sessionId, recovery) }
 		} catch (error) {
 			this.pendingSubagentEvents.delete(sessionId)
@@ -1632,16 +1652,19 @@ export class KimchiAcpAgent {
 	private async loadSessionFresh(
 		params: LoadSessionRequest,
 		replayHistory: boolean,
-		perfLoadKey?: string,
+		perfLoad: AcpPerfLoad,
 	): Promise<LoadSessionResponse> {
-		// A fork already tracks its own key; only a plain load owns one here.
-		if (perfLoadKey) return this.loadSessionFreshTracked(params, replayHistory)
-		return getPerfLane().registry.track(PERF_LOAD_PREFIX, () => this.loadSessionFreshTracked(params, replayHistory))
+		// A fork frame owns its mark, even when it is undefined.
+		if (perfLoad.reason === "fork") return this.loadSessionFreshTracked(params, replayHistory, perfLoad)
+		return getPerfLane().trackLoad(PERF_LOAD_PREFIX + randomUUID(), (mark) =>
+			this.loadSessionFreshTracked(params, replayHistory, { ...perfLoad, mark }),
+		)
 	}
 
 	private async loadSessionFreshTracked(
 		params: LoadSessionRequest,
 		replayHistory: boolean,
+		perfLoad: AcpPerfLoad,
 	): Promise<LoadSessionResponse> {
 		// Atomic ownership transfer mirrors newSession but covers the full
 		// register → replay → respond path: a throw at any point after the
@@ -1756,6 +1779,9 @@ export class KimchiAcpAgent {
 			// Same seeding as newSession (see there) — a resumed Auto session
 			// hydrates its pick before this point, so the label is already final.
 			record.lastModelOptionName = autoOptionName(configOptions)
+			// Last sync step, after replay: the load is measured before the
+			// response is written, with no await before the return.
+			getPerfLane().finishLoad(perfLoad.mark, perfLoad.reason, loadEndOf(sessionId, session))
 			return {
 				configOptions,
 			}
@@ -2045,6 +2071,22 @@ export class KimchiAcpAgent {
 				// resolution, the follow-up chained into this same prompt run
 				// (planReviewExecuting already true) and finalization proceeds below.
 				if (entry.turn.planReviewHeld && !entry.turn.planReviewExecuting) return
+				const terminalFailure = entry.turn.lastAssistantError && !entry.turn.cancelled
+				if (terminalFailure) getForegroundJoinGate(entry.session.sessionManager)?.cancel()
+				// A model can ignore the join reminder and end its chain. Owning the
+				// prompt does not give it permission to discard live foreground work:
+				// retain this TurnContext for the existing result-delivery wake.
+				// This is internal lifecycle state; plain clients receive no new
+				// notifications or run boundaries while the prompt remains open.
+				if (getForegroundJoinGate(entry.session.sessionManager)?.hasPending()) {
+					entry.turn.foregroundJoinHeld = true
+					return
+				}
+				if (entry.turn.foregroundJoinHeld && !terminalFailure) {
+					if (!entry.turn.foregroundJoinExecuting) return
+					this.finalizeHeldTurn(entry, entry.turn)
+					return
+				}
 				// Resolved with terminal "error" (retries exhausted): do not report
 
 				// end_turn — the client would show a silent empty reply.
@@ -2150,6 +2192,10 @@ export class KimchiAcpAgent {
 		const entry = this.sessions.get(params.sessionId)
 		if (!entry) return
 		if (entry.turn) entry.turn.cancelled = true
+		// A parent held solely for a foreground join may already be idle. Retire
+		// automatic continuation before aborting so completion cannot wake it later.
+		// This retires prompt bookkeeping; it neither stops nor backgrounds children.
+		getForegroundJoinGate(entry.session.sessionManager)?.cancel()
 		// An unsolicited run (no prompt owns it) has no turn to mark: flag its
 		// passive context so agent_settled closes the run boundary with
 		// stopReason "cancelled" instead of mislabeling the cancel "end_turn".
@@ -2177,7 +2223,7 @@ export class KimchiAcpAgent {
 		// no-op (nothing is streaming) and no agent_settled is coming — finalize
 		// here. Held-executing turns finalize via agent_settled after the abort.
 		const heldTurn = entry.turn
-		if (heldTurn?.planReviewHeld && !heldTurn.planReviewExecuting) {
+		if (heldTurn?.foregroundJoinHeld || (heldTurn?.planReviewHeld && !heldTurn.planReviewExecuting)) {
 			this.finalizeTurn(entry, "cancelled")
 		}
 	}
@@ -2341,9 +2387,6 @@ export class KimchiAcpAgent {
 				return handleMemoryGet({}, params)
 			case AVAILABLE_EXT_METHODS.memory_update:
 				return handleMemoryUpdate({}, params)
-			case AVAILABLE_EXT_METHODS.memory_list:
-				// Sessionless store op: paginated facts across the selected scopes.
-				return handleMemoryList({}, params)
 			case AVAILABLE_EXT_METHODS.memory_search:
 				// Sessionless store op: ranked search across the selected scopes.
 				return handleMemorySearch({}, params)
@@ -2460,7 +2503,7 @@ export class KimchiAcpAgent {
 			clearPermissionModeEnv(sessionId)
 		}
 		entry.unsubscribe()
-		this.clearPendingLiveSourceBuffers(entry)
+		clearPendingLiveSourceBuffers(entry)
 		if (entry.turn) entry.turn.cancelled = true
 		// Abort whatever is running — a prompt's turn or an unsolicited run (a
 		// background exit waking the agent) — so nothing keeps streaming
@@ -2501,84 +2544,6 @@ export class KimchiAcpAgent {
 			steering: dropped.steering.map((text) => takeSteerEchoOriginal(entry.steerEchoRewrites, text)),
 			followUp: dropped.followUp,
 		}
-	}
-
-	/** Buffer one consumed queue projection until Pi emits its source user message. */
-	private bufferUserSourceEcho(entry: SessionRecord, sourceText: string, notifications: SessionNotification[]): void {
-		entry.pendingUserSourceEchoes.push({ sourceText, notifications })
-	}
-
-	/** Resolve only the queue entry whose original source text matches exactly. */
-	private publishMatchingUserSourceEcho(entry: SessionRecord, message: UserMessage): void {
-		const index = entry.pendingUserSourceEchoes.findIndex(
-			(pending) => pending.sourceText === userMessageText(message.content),
-		)
-		if (index < 0) return
-		const [pending] = entry.pendingUserSourceEchoes.splice(index, 1)
-		for (const notification of pending.notifications) {
-			this.send({
-				...notification,
-				update: {
-					...notification.update,
-					...replayTimestampMeta({
-						meta: (notification.update._meta ?? undefined) as KimchiDevMeta<Record<string, unknown>> | undefined,
-						field: "sourceTimestamp",
-						value: message.timestamp,
-					}),
-				},
-			})
-		}
-	}
-
-	/** Pair a terminal presentation with the first remaining source result for its provider id. */
-	private publishMatchingTerminalToolUpdate(entry: SessionRecord, message: ToolResultMessage): void {
-		if (message.role !== "toolResult") return
-		const index = entry.pendingTerminalToolUpdates.findIndex((pending) => pending.piToolCallId === message.toolCallId)
-		if (index < 0) return
-		const [pending] = entry.pendingTerminalToolUpdates.splice(index, 1)
-		const resultMeta = replayTimestampMeta({ field: "resultCreatedAt", value: message.timestamp })
-		this.send({
-			sessionId: entry.session.sessionId,
-			update: {
-				...pending.update,
-				// Tool metadata (piToolCallId, bash-control targets) is flat;
-				// compose the namespaced timestamp without replacing either side.
-				_meta: { piToolCallId: pending.piToolCallId, ...pending.update._meta, ...resultMeta._meta },
-			},
-		})
-	}
-
-	/** A late child announcement folds its link into a not-yet-emitted terminal Agent result. */
-	private addPendingTerminalAgentLink(
-		entry: SessionRecord,
-		toolCallId: string,
-		content: ToolCallContent[] | undefined,
-	): boolean {
-		const pending = entry.pendingTerminalToolUpdates.find(
-			(candidate) =>
-				candidate.update.sessionUpdate === "tool_call_update" && candidate.update.toolCallId === toolCallId,
-		)
-		if (pending?.update.sessionUpdate !== "tool_call_update") return false
-		pending.update = { ...pending.update, content }
-		return true
-	}
-
-	/** Emit every unmatched presentation once, without inventing source time. */
-	private drainPendingLiveSourceBuffers(entry: SessionRecord): void {
-		const terminalUpdates = entry.pendingTerminalToolUpdates.splice(0)
-		const userEchoes = entry.pendingUserSourceEchoes.splice(0)
-		for (const pending of terminalUpdates) {
-			this.send({ sessionId: entry.session.sessionId, update: pending.update })
-		}
-		for (const pending of userEchoes) {
-			for (const notification of pending.notifications) this.send(notification)
-		}
-	}
-
-	/** Closed records must never leak pending work into a same-id replacement. */
-	private clearPendingLiveSourceBuffers(entry: SessionRecord): void {
-		entry.pendingTerminalToolUpdates.length = 0
-		entry.pendingUserSourceEchoes.length = 0
 	}
 
 	/**
@@ -2962,7 +2927,7 @@ export class KimchiAcpAgent {
 			const sourceText = update.content.text
 			const prompt = takeSteerEchoOriginal(entry.steerEchoRewrites, sourceText)
 			const event = { sessionId: entry.session.sessionId, prompt }
-			this.bufferUserSourceEcho(entry, sourceText, subagentQueuePromptMessages(route.parentSessionId, event))
+			bufferUserSourceEcho(entry, sourceText, subagentQueuePromptMessages(route.parentSessionId, event))
 		}
 	}
 
@@ -3035,7 +3000,7 @@ export class KimchiAcpAgent {
 		if (invocation) {
 			parent.pendingAgentSessionLinks.delete(event.agentId)
 			const content = withSubagentSessionLink(invocation.content, event.sessionId)
-			if (!this.addPendingTerminalAgentLink(parent, invocation.toolCallId, content)) {
+			if (!addPendingTerminalAgentLink(parent, invocation.toolCallId, content)) {
 				this.send({
 					sessionId: event.parentSessionId,
 					update: this.presentToolCall("Agent", {
@@ -3111,7 +3076,7 @@ export class KimchiAcpAgent {
 						...update.content,
 						text: takeSteerEchoOriginal(entry.steerEchoRewrites, sourceText),
 					}
-					this.bufferUserSourceEcho(entry, sourceText, [{ sessionId, update }])
+					bufferUserSourceEcho(entry, sourceText, [{ sessionId, update }])
 				}
 				return
 			}
@@ -3157,9 +3122,10 @@ export class KimchiAcpAgent {
 						void entry.session.abort()
 					}
 				}
-				// A held plan-review turn seeing the follow-up turn begin: pi events
-				// derive "decision applied with work" — no extension notification.
+				// A held turn seeing its follow-up begin: pi events derive execution
+				// from the observable turn, not an extension notification.
 				if (turn?.planReviewHeld) turn.planReviewExecuting = true
+				if (turn?.foregroundJoinHeld) turn.foregroundJoinExecuting = true
 				// Cancel raced the run start (acp-tck ACP-CANCEL-001/002):
 				// pi-mono's session.abort() drops the abort when it lands after
 				// _startRun marked the session active (_agentRunAbortRequested is only
@@ -3176,18 +3142,25 @@ export class KimchiAcpAgent {
 				return
 			}
 			case "agent_end": {
-				this.drainPendingLiveSourceBuffers(entry)
+				drainPendingLiveSourceBuffers(entry, (notification) => this.send(notification))
 				return
 			}
 			case "agent_settled": {
-				this.drainPendingLiveSourceBuffers(entry)
+				drainPendingLiveSourceBuffers(entry, (notification) => this.send(notification))
 				// Held plan-review execution drained: pi-mono emits agent_settled
 				// exactly once, after the FULL run chain (chained continues, retries,
 				// compaction) completes — the deterministic end point for an internal
 				// turn that has no session.prompt() promise to await. Prompt-owned
 				// only: an unsolicited run has no prompt to hold open.
+				if (
+					entry.turn?.foregroundJoinHeld &&
+					entry.turn.foregroundJoinExecuting &&
+					!getForegroundJoinGate(entry.session.sessionManager)?.hasPending()
+				) {
+					this.finalizeHeldTurn(entry, entry.turn)
+				}
 				if (entry.turn?.planReviewHeld && entry.turn.planReviewExecuting) {
-					this.finalizeHeldPlanReviewTurn(entry, entry.turn)
+					this.finalizeHeldTurn(entry, entry.turn)
 				}
 				// An unsolicited run finished its full chain: flush its buffered
 				// artifacts and final usage the way finalizeTurn does for prompts,
@@ -3228,7 +3201,7 @@ export class KimchiAcpAgent {
 			}
 			case "message_start": {
 				if (event.message.role === "user") {
-					this.publishMatchingUserSourceEcho(entry, event.message)
+					publishMatchingUserSourceEcho(entry, event.message, (notification) => this.send(notification))
 				}
 				// New assistant message → contentIndex restarts from 0. Wipe the
 				// per-message maps so a fresh block at index 0 gets a fresh id
@@ -3374,7 +3347,7 @@ export class KimchiAcpAgent {
 			case "message_end": {
 				const msg = event.message
 				if (msg.role === "toolResult") {
-					this.publishMatchingTerminalToolUpdate(entry, msg)
+					publishMatchingTerminalToolUpdate(entry, msg, (notification) => this.send(notification))
 					return
 				}
 				if (msg.role !== "assistant") return
@@ -4301,13 +4274,16 @@ export class KimchiAcpAgent {
 	}
 
 	/**
-	 * Finalize a held plan-review turn, mirroring the outcome rules of the
-	 * normal prompt-resolution path: client cancel → "cancelled", terminal
-	 * assistant error → JSON-RPC failure (never a silent end_turn), otherwise
-	 * a clean end_turn. Invoked from agent_settled (execution drained) and the
-	 * plan-review-closed notification (rework / menu dismissal).
+	 * Finalize a held turn, mirroring normal prompt-resolution outcome rules:
+	 * client cancel → "cancelled", terminal assistant error → JSON-RPC failure,
+	 * otherwise a clean end_turn. A plan review and a foreground join may share
+	 * the turn; neither may release it while a foreground child is still active.
 	 */
-	private finalizeHeldPlanReviewTurn(entry: SessionRecord, turn: TurnContext): void {
+	private finalizeHeldTurn(entry: SessionRecord, turn: TurnContext): void {
+		if (getForegroundJoinGate(entry.session.sessionManager)?.hasPending()) {
+			turn.foregroundJoinHeld = true
+			return
+		}
 		if (turn.cancelled) {
 			this.finalizeTurn(entry, "cancelled")
 		} else if (turn.lastAssistantError) {
@@ -4345,7 +4321,7 @@ export class KimchiAcpAgent {
 		// retries, cancellation, and held plan-review continuations.
 		releasePreparedOAuthCredential(loginAuthPath(this.agentDir), entry.session.modelRuntime)
 		releaseTurnArtifactSnapshots(turn)
-		this.drainPendingLiveSourceBuffers(entry)
+		drainPendingLiveSourceBuffers(entry, (notification) => this.send(notification))
 		entry.turn = undefined
 		// Non-end_turn terminal outcomes (cancelled, refusal, …) never produce a
 		// rated settled response — clear the rating window armed at settle time.
@@ -4403,13 +4379,16 @@ export class KimchiAcpAgent {
 	private failTurn(entry: SessionRecord, err: unknown): void {
 		const turn = entry.turn
 		if (!turn) return
+		// Provider-attempt errors may be retried. Only a genuinely failed prompt
+		// retires its foreground continuation; the child remains untouched.
+		getForegroundJoinGate(entry.session.sessionManager)?.cancel()
 		releasePreparedOAuthCredential(loginAuthPath(this.agentDir), entry.session.modelRuntime)
 		// A terminally errored run is not a settled response — the armed rating
 		// window (agent_settled fires before prompt() resolves) must not survive
 		// into a rate call for an error the client saw as a JSON-RPC failure.
 		clearRatingWindow(entry.session.sessionId)
 		releaseTurnArtifactSnapshots(turn)
-		this.drainPendingLiveSourceBuffers(entry)
+		drainPendingLiveSourceBuffers(entry, (notification) => this.send(notification))
 		entry.turn = undefined
 		turn.reject(err)
 	}
@@ -5207,24 +5186,6 @@ function resolveFileChange(pending: PendingFileChange, preWrite: string | null |
 	return preWrite === null || preWrite === undefined
 		? { operation: "add", path: pending.path, newText: pending.newText }
 		: { operation: "modify", path: pending.path, oldText: preWrite, newText: pending.newText }
-}
-
-// UserMessage.content is `string | (TextContent | ImageContent)[]` per pi-ai
-// types. Replay only surfaces text — Zed has no UX surface for historical
-// image attachments, and the prompt capabilities advertise image: false so a
-// future replay path that emits historical images would also need to flip
-// that flag.
-export function userMessageText(content: unknown): string {
-	if (typeof content === "string") return content
-	if (!Array.isArray(content)) return ""
-	const parts: string[] = []
-	for (const block of content) {
-		if (block && typeof block === "object" && (block as { type?: unknown }).type === "text") {
-			const text = (block as { text?: unknown }).text
-			if (typeof text === "string") parts.push(text)
-		}
-	}
-	return parts.join("")
 }
 
 function toolResultContent(result: unknown): ToolCallContent[] {

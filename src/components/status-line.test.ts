@@ -11,6 +11,7 @@ import * as TAGS from "../extensions/tags.js"
 import type { Ferment } from "../ferment/types.js"
 import { __clearModelThinkingLevelsForTest, registerModelThinkingLevels } from "../models.js"
 import { setActiveAnchor } from "../shared/active-anchor.js"
+import { MEMORY_SAVED_STATUS_KEY, MEMORY_STATUS_KEY } from "./memory-status.js"
 import {
 	branchAssistantUsageTotals,
 	buildContextCompact,
@@ -18,8 +19,6 @@ import {
 	buildScriptPayload,
 	buildStatusLineSegments,
 	entriesAssistantUsageTotals,
-	MEMORY_SAVED_STATUS_KEY,
-	MEMORY_STATUS_KEY,
 	renderFittedLine,
 	type SegmentId,
 	SHELLS_STATUS_KEY,

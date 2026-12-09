@@ -49,7 +49,7 @@ export const COMMANDS: CommandDefinition[] = [
 	{ name: "config", summary: "Inspect or change kimchi config (e.g. telemetry)", run: runConfig },
 	{ name: "resources", summary: "Enable or disable Kimchi hooks, tools, extensions, and plugins", run: runResources },
 	{ name: "mcp", summary: "MCP server utilities (probe and diagnostics)", run: runMcp },
-	{ name: "memory", summary: "Manage persistent memory (list, search, delete, reset)", run: runMemory },
+	{ name: "memory", summary: "Manage persistent memory (search, delete, reset)", run: runMemory },
 	{ name: "env", summary: "List environment variables recognised by kimchi", run: runEnv },
 	{ name: "version", summary: "Print the kimchi version", run: runVersion },
 	{ name: "auth", summary: "Pi provider auth CLI (not available; use `kimchi login`)", run: runAuth, hidden: true },

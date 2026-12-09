@@ -18,7 +18,7 @@
  *   - `memory_search` is the pull-based supplement for anything the digest
  *     did not surface.
  *   - In-session management: the `/memory` command (same grammar as the
- *     `kimchi memory` CLI subcommand — admin.ts) lists, searches, deletes,
+ *     `kimchi memory` CLI subcommand — admin.ts) searches, deletes,
  *     resets, and flips the session-scoped runtime toggle (enable|disable).
  *     Deletion is user-only; the model never gets a write tool.
  *   - Progressive recall (turns 2+): each new user prompt plus the tail of
@@ -41,14 +41,13 @@
 import { randomUUID } from "node:crypto"
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
-import { MEMORY_SAVED_STATUS_KEY, MEMORY_STATUS_KEY } from "../../components/status-line.js"
+import { MEMORY_SAVED_STATUS_KEY, MEMORY_STATUS_KEY } from "../../components/memory-status.js"
 import { loadConfig } from "../../config.js"
 import { submitTimingMark } from "../submit-timing.js"
 import {
 	type AdminCommand,
 	adminDeleteFacts,
 	adminExplainFact,
-	adminListFacts,
 	adminSearchFacts,
 	formatMemoryExplanation,
 	memoryCountText,
@@ -106,6 +105,7 @@ import {
 } from "./recall.js"
 import { recallNeedFacets, recallNeedFingerprint, shouldEvaluateRecallNeed } from "./recall-need.js"
 import { createScopedSearcher } from "./scoped-searcher.js"
+import { memoryProcessEnabled } from "./session-eligibility.js"
 import { getSessionMemoryOverride, setSessionMemoryOverride } from "./session-toggle.js"
 import {
 	createMemoryTelemetryReporter,
@@ -229,6 +229,9 @@ export interface MemoryExtensionDeps {
 	 *  instance (correct for ACP servers hosting concurrent sessions in one
 	 *  process); tests inject a fixed id. */
 	captureId?: string
+	/** The parent session's override key for an in-process worker. Only settings
+	 * are shared: transcript capture stays with this runtime's session and captureId. */
+	overrideSessionKey?: object
 }
 
 /**
@@ -263,7 +266,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 
 /**
  * The in-session /memory fallback view: a read-only widget above the
- * input for non-panel output (the overview, errors). list|search open the
+ * input for non-panel output (the overview, errors). Search opens the
  * interactive MemoryPanel instead. The TUI caps string widgets at 10
  * lines, so the cap keeps our hint line instead of its
  * "... (widget truncated)". Cleared when an agent turn resumes.
@@ -271,21 +274,16 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 const MEMORY_VIEW_KEY = "memory-view"
 const MEMORY_VIEW_MAX_LINES = 10
 /**
- * The interactive browser behind /memory list and /memory search: fetches
- * the facts (search needs the gateway — errors surface as a notification)
- * and mounts the MemoryPanel through ctx.ui.custom until the user quits.
+ * The interactive browser behind /memory search: fetches ranked results
+ * (errors surface as a notification) and mounts the MemoryPanel until quit.
  */
 async function openMemoryPanel(
-	parsed: Extract<AdminCommand, { op: "list" | "search" }>,
+	parsed: Extract<AdminCommand, { op: "search" }>,
 	ctx: ExtensionCommandContext,
 ): Promise<void> {
 	try {
-		const facts: MemoryPanelFact[] =
-			parsed.op === "search" ? await adminSearchFacts(parsed.query, parsed.scope) : await adminListFacts(parsed.scope)
-		const title =
-			parsed.op === "search"
-				? `Memory — “${parsed.query}” (${facts.length})`
-				: `Memory — ${facts.length} fact${facts.length === 1 ? "" : "s"}`
+		const facts: MemoryPanelFact[] = await adminSearchFacts(parsed.query, parsed.scope)
+		const title = `Memory — “${parsed.query}” (${facts.length})`
 		await ctx.ui.custom(
 			(tui, _theme, _keybindings, done) =>
 				new MemoryPanel({
@@ -329,6 +327,7 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 			type: "boolean",
 			default: false,
 		})
+		if (!memoryProcessEnabled()) return
 		if (!isEnabled()) return
 
 		// Session-scoped memory toggle: the /memory command (this surface) and
@@ -338,7 +337,7 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 		// the delivery ledger so the next start recomputes cleanly. The key is
 		// captured at the first agent start (the factory itself has no ctx);
 		// before that the default (active) applies.
-		let sessionKey: object | undefined
+		let sessionKey: object | undefined = deps.overrideSessionKey
 		let lastActive: boolean | undefined
 		let recallGeneration = 0
 		let activeDeadline: RecallDeadline | undefined
@@ -586,17 +585,17 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 		const mark = (event: string, detail?: Record<string, unknown>) => submitTimingMark(event, detail, markSession)
 
 		// In-session management — the same grammar as `kimchi memory` (admin.ts).
-		// list|search open the interactive MemoryPanel (page through facts,
+		// Search opens the interactive MemoryPanel (page through matches,
 		// delete by selection) in TUI mode; everything else — including rpc/ACP
 		// contexts, where custom components have no equivalent — renders as
 		// read-only output (single-line results as notifications); resets
 		// confirm through the native dialog.
 		pi.registerCommand("memory", {
-			description: "Manage persistent memory (list, search, delete, reset, consolidate, enable, disable)",
+			description: "Manage persistent memory (search, delete, reset, consolidate, enable, disable)",
 			handler: async (args, ctx) => {
 				const tokens = args?.trim().split(/\s+/).filter(Boolean) ?? []
 				const parsed = parseAdminArgs(tokens, { cwd: ctx.cwd })
-				if ((parsed.op === "list" || parsed.op === "search") && !parsed.json && ctx.mode === "tui") {
+				if (parsed.op === "search" && !parsed.json && ctx.mode === "tui") {
 					await openMemoryPanel(parsed, ctx)
 					return
 				}
@@ -605,9 +604,9 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 					captureSessionId: captureId,
 					confirm: async (message) => ctx.ui.confirm("Memory reset", message),
 					memoryState: {
-						read: () => getSessionMemoryOverride(ctx.sessionManager),
+						read: () => getSessionMemoryOverride(deps.overrideSessionKey ?? ctx.sessionManager),
 						setSession: (enabled) => {
-							setSessionMemoryOverride(ctx.sessionManager, enabled)
+							setSessionMemoryOverride(deps.overrideSessionKey ?? ctx.sessionManager, enabled)
 						},
 					},
 				})
@@ -625,7 +624,7 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 				// /memory disable drops the recall count at once — flip detection
 				// at the next agent start would clear it too, but a stale count
 				// shouldn't linger between management commands.
-				if (ctx.hasUI && getSessionMemoryOverride(ctx.sessionManager) === false) {
+				if (ctx.hasUI && getSessionMemoryOverride(deps.overrideSessionKey ?? ctx.sessionManager) === false) {
 					ctx.ui.setStatus(MEMORY_STATUS_KEY, undefined)
 					clearSavedStatus(ctx)
 				}
@@ -1035,7 +1034,8 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 			// (set_memory_enabled) both hold the same instance for one session
 			// runtime, so object identity is the one key both sides already share
 			// without agreeing on an id accessor — and the WeakMap entry dies with
-			// the session (see session-toggle.ts).
+			// the session (see session-toggle.ts). In-process workers receive the
+			// parent's key from runAgent so they cannot bypass a user's off choice.
 			sessionKey ??= ctx.sessionManager
 			const active = memoryActive()
 			if (active !== lastActive) {

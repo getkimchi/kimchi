@@ -78,7 +78,7 @@ Triage-list text is a single line with no NUL, control, or line-separator charac
   - `is_ours`: required boolean, computed by the producer.
   - `mentions_bot`: required boolean, computed by the producer.
 
-Normal diff/general threads also carry nullable `path`, `line`, and `original_line` anchors, boolean `resolved` and `outdated` state, and `comments` entries with `author`, `role` (`reviewer`, `author`, `bot`, or `participant`), and untrusted `body` evidence. Missing/deleted authors use `unknown`; system and empty notes are omitted. Newest threads come first. Within a capped thread the initial finding and latest replies are retained in chronological order so the author's answer survives. A non-empty top-level GitHub review body becomes a `provider-review:<id>` thread with `top_level:true` and null anchors. Locally fetched documents contain at most 100 threads, 50 comments per thread, 16 KiB per comment body, and 1 MiB overall.
+Normal diff/general threads also carry nullable `path`, `line`, and `original_line` anchors, boolean or null `resolved` state, boolean `outdated` state, and `comments` entries with `author`, `role` (`reviewer`, `author`, `bot`, or `participant`), and untrusted `body` evidence. `resolved` may be absent or null in legacy context and is then treated as open; any other non-boolean value is invalid. Missing/deleted authors use `unknown`; system and empty notes are omitted. Newest threads come first. Within a capped thread the initial finding and latest replies are retained in chronological order so the author's answer survives. A non-empty top-level GitHub review body becomes a `provider-review:<id>` thread with `top_level:true` and null anchors. Locally fetched documents contain at most 100 threads, 50 comments per thread, 16 KiB per comment body, and 1 MiB overall.
 
 Local provider history is read-only provenance: `is_ours` and `mentions_bot` are both false on every thread. Bodies do not override those fields, and this history cannot authorize replies. Existing host-supplied records retain their own values. These context fields are not aliases for the required scope fields and are not interpreted by `submit_reply`.
 
@@ -98,9 +98,29 @@ Fields:
 - `thread_id`: the validated existing thread ID.
 - `body`: non-empty string, maximum 64 KiB in UTF-8, no NUL.
 - `action`: `resolve`, `reopen`, or `none`.
-- `verdict`: optional for mention-only threads; required for our threads. One of `fixed`, `not_fixed`, `partially_fixed`, `no_longer_applicable`, `regressed`, or `unverified`.
+- `verdict`: optional for mention-only threads; required for our threads. One of `fixed`, `not_fixed`, `partially_fixed`, `no_longer_applicable`, `withdrawn`, `regressed`, or `unverified`.
 - `evidence_kind`: optional for mention-only threads; required for our threads. One of `code_reference`, `existing_test`, `new_test`, or `none`.
 - `evidence`: optional for mention-only threads; required (possibly empty) for our threads, maximum 16 KiB in UTF-8, no NUL.
+
+Use `fixed` when the change fixes the finding, `no_longer_applicable` when code changes make the claim inapplicable, and `withdrawn` when rechecking code that still contains the cited behaviour disproves the original claim (a spurious finding). Use `not_fixed` when the finding remains reproducible, `partially_fixed` when only part is fixed, `regressed` when a previously fixed problem has returned, and `unverified` when available evidence cannot decide.
+
+Actions must agree with the verdict:
+
+| Verdict | Allowed actions |
+| --- | --- |
+| `fixed` | `resolve`, `none` |
+| `not_fixed` | `none`, `reopen` |
+| `partially_fixed` | `none`, `reopen` |
+| `no_longer_applicable` | `resolve`, `none` |
+| `withdrawn` | `resolve`, `none` |
+| `regressed` | `none`, `reopen` |
+| `unverified` | `none` |
+
+The same verdict/action/evidence rules apply to optional verdicts on mention-only replies.
+
+A `withdrawn` reply uses action `resolve` on an open own thread and action `none` on an already-resolved own thread or a mention-only thread. It always requires an `evidence_kind` other than `none` and non-empty evidence identifying the probe, test, or code path that disproves the earlier finding. Its body plainly states that the earlier finding is withdrawn and why, in one or two sentences.
+
+For our threads, `resolve` is valid only when `resolved` is false, null, or absent, and `reopen` is valid only when `resolved` is true. A still-present finding on an open thread uses action `none`, not `reopen`. Reopening a resolved thread requires new evidence at the current head: an `evidence_kind` other than `none` and non-empty evidence such as a failing probe, test, or changed line. A thread we resolved as fixed or withdrawn must not be reopened on re-judgement alone.
 
 A writer file holds at most 30 replies. Counting, sequence assignment, and append happen under the writer lock and survive process restarts.
 

@@ -20,7 +20,6 @@ import { KimchiAcpAgent } from "../server.js"
 import {
 	handleMemoryDelete,
 	handleMemoryGet,
-	handleMemoryList,
 	handleMemoryReset,
 	handleMemorySearch,
 	handleMemoryStatus,
@@ -266,6 +265,25 @@ describe("handleMemoryStatus", () => {
 		expect(after.sessionActive).toBe(false)
 	})
 
+	it("reports the process opt-out as inactive even with the resource enabled", async () => {
+		setFeatureEnabled(true)
+		const { session, manager } = makeSession()
+		const { options } = harness({})
+		process.env.KIMCHI_MEMORY = "off"
+		try {
+			setSessionMemoryOverride(manager, true)
+			const status = (await handleMemoryStatus((id) => (id === "s1" ? session : undefined), options, {
+				sessionId: "s1",
+			})) as { featureEnabled: boolean; sessionActive: boolean }
+			expect(status).toMatchObject({ featureEnabled: true, sessionActive: false })
+			const error = thrownRequestError(() => handleSetMemoryEnabled(() => session, { sessionId: "s1", enabled: true }))
+			expect(error.code).toBe(-32602)
+			expect(error.message).toContain("internal harness process")
+		} finally {
+			delete process.env.KIMCHI_MEMORY
+		}
+	})
+
 	it("reports the feature resource as disabled without a settings override", async () => {
 		setFeatureEnabled(false)
 		const { session } = makeSession()
@@ -332,117 +350,32 @@ describe("handleSetMemoryEnabled", () => {
 	})
 })
 
-// --- memory_list -----------------------------------------------------------------
-
-describe("handleMemoryList", () => {
-	it("lists facts with the default pagination, newest first", async () => {
-		const { options } = harness({
-			personal: [fact("p1", "older fact", "2026-09-10"), fact("p2", "newest fact", "2026-09-11")],
-			"a/b": [fact("q1", "project fact", "2026-09-10T12:00:00Z")],
-		})
-		const result = (await handleMemoryList(options, { scope: "all" })) as {
-			total: number
-			offset: number
-			limit: number
-			facts: Array<{ id: string; scope: string; memory: string }>
-		}
-		expect(result.total).toBe(3)
-		expect(result.offset).toBe(0)
-		expect(result.limit).toBe(50)
-		expect(result.facts.map((f) => f.id)).toEqual(["p2", "q1", "p1"]) // newest first
-		expect(result.facts[0]).toMatchObject({ scope: "personal", memory: "newest fact" })
-	})
-
-	it("paginates with limit/offset and supports all", async () => {
-		const items = Array.from({ length: 6 }, (_, i) => fact(`id-${i}`, `fact ${i}`, `2026-09-0${i + 1}`))
-		const { options } = harness({ personal: items })
-		const page1 = (await handleMemoryList(options, { scope: "personal", limit: 2 })) as {
-			total: number
-			facts: Array<{ id: string }>
-		}
-		expect(page1.facts.map((f) => f.id)).toEqual(["id-5", "id-4"])
-		const page2 = (await handleMemoryList(options, { scope: "personal", limit: 2, offset: 2 })) as {
-			facts: Array<{ id: string }>
-		}
-		expect(page2.facts.map((f) => f.id)).toEqual(["id-3", "id-2"])
-		const all = (await handleMemoryList(options, { scope: "personal", limit: "all" })) as {
-			facts: Array<{ id: string }>
-		}
-		expect(all.facts).toHaveLength(6)
-	})
-
-	it("scope params map through the shared grammar semantics", async () => {
-		const { options } = harness({
-			personal: [fact("p1", "personal fact")],
-			"a/b": [fact("q1", "project fact")],
-		})
-		const personal = (await handleMemoryList(options, { scope: "personal" })) as {
-			facts: Array<{ memory: string }>
-		}
-		expect(personal.facts.map((f) => f.memory)).toEqual(["personal fact"])
-		const project = (await handleMemoryList(options, { scope: "project", project: "a/b" })) as {
-			facts: Array<{ memory: string }>
-		}
-		expect(project.facts.map((f) => f.memory)).toEqual(["project fact"])
-	})
-
-	it("a client-supplied cwd anchors the local scope; without one it stays personal-only", async () => {
-		const repo = makeRepo("https://github.com/cur/proj.git")
-		const stores: Record<string, AdminMemoryItem[]> = {
-			personal: [fact("p1", "personal fact")],
-			"cur/proj": [fact("q1", "client cwd project fact")],
-		}
-		// Whatever project the server process's cwd resolves to (the test
-		// runner's own repo) — the old process.cwd() fallback would leak this
-		// store into an unanchored local listing.
-		const processScopeId = resolveProjectScope(process.cwd())?.id
-		if (processScopeId) stores[processScopeId] = [fact("x1", "server cwd project fact")]
-		const { options } = harness(stores)
-
-		// With the client cwd: personal + that project — the workspace-equivalent view.
-		const withCwd = (await handleMemoryList({ deps: options.deps }, { cwd: repo })) as {
-			facts: Array<{ memory: string }>
-		}
-		expect(withCwd.facts.map((f) => f.memory).sort()).toEqual(["client cwd project fact", "personal fact"])
-
-		// Without any cwd: personal-only — never the server process cwd's project.
-		const without = (await handleMemoryList({ deps: options.deps }, {})) as {
-			facts: Array<{ memory: string }>
-		}
-		expect(without.facts.map((f) => f.memory)).toEqual(["personal fact"])
-
-		// A mistyped or empty cwd is rejected.
-		const err = await thrownRequestErrorAsync(() => handleMemoryList({ deps: options.deps }, { cwd: 42 }))
-		expect(err.code).toBe(-32602)
-		expect(err.message).toContain("cwd")
-		const empty = await thrownRequestErrorAsync(() => handleMemoryList({ deps: options.deps }, { cwd: "" }))
-		expect(empty.code).toBe(-32602)
-		expect(empty.message).toContain("non-empty")
-	})
-
-	it("rejects invalid scope combinations and pagination params", async () => {
-		const { options } = harness({})
-		const badScope = await thrownRequestErrorAsync(() => handleMemoryList(options, { scope: "bogus" }))
-		expect(badScope.code).toBe(-32602)
-		expect(badScope.message).toContain("invalid --scope")
-
-		const orphanProject = await thrownRequestErrorAsync(() => handleMemoryList(options, { project: "a/b" }))
-		expect(orphanProject.code).toBe(-32602)
-		expect(orphanProject.message).toContain("--project requires --scope project")
-
-		const badLimit = await thrownRequestErrorAsync(() => handleMemoryList(options, { limit: -3 }))
-		expect(badLimit.code).toBe(-32602)
-		expect(badLimit.message).toContain("limit")
-
-		const badOffset = await thrownRequestErrorAsync(() => handleMemoryList(options, { offset: 1.5 }))
-		expect(badOffset.code).toBe(-32602)
-		expect(badOffset.message).toContain("offset")
-	})
-})
-
 // --- memory_search ----------------------------------------------------------------
 
 describe("handleMemorySearch", () => {
+	it("anchors searches to the client cwd and validates scope parameters", async () => {
+		const repo = makeRepo("https://github.com/cur/proj.git")
+		const stores: Record<string, AdminMemoryItem[]> = {
+			personal: [fact("p1", "personal match")],
+			"cur/proj": [fact("q1", "client project match")],
+		}
+		const processScopeId = resolveProjectScope(process.cwd())?.id
+		if (processScopeId) stores[processScopeId] = [fact("x1", "server project match")]
+		const { options } = harness(stores)
+		const withCwd = await handleMemorySearch({ deps: options.deps }, { query: "match", cwd: repo })
+		expect((withCwd.results as Array<{ memory: string }>).map((f) => f.memory).sort()).toEqual([
+			"client project match",
+			"personal match",
+		])
+		const without = await handleMemorySearch({ deps: options.deps }, { query: "match" })
+		expect((without.results as Array<{ memory: string }>).map((f) => f.memory)).toEqual(["personal match"])
+		for (const params of [{ cwd: 42 }, { cwd: "" }, { scope: "bogus" }, { project: "a/b" }]) {
+			await expect(handleMemorySearch({ deps: options.deps }, { query: "match", ...params })).rejects.toMatchObject({
+				code: -32602,
+			})
+		}
+	})
+
 	it("returns ranked hits with scores across the selected scopes", async () => {
 		const { options } = harness({
 			personal: [fact("p1", "the user's dog is named Fred")],

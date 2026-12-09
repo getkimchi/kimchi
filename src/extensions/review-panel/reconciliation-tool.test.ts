@@ -84,6 +84,29 @@ describe("submit_reconciliation", () => {
 		expect(coordinatorAccepted).toBe(expected)
 	})
 
+	it("accepts withdrawn in the reconciliation reply verdict schema", () => {
+		const harness = createExtensionApi()
+		createReconciliationSubmissionExtension({})(harness.api)
+		const tool = harness.getRegisteredTool(REVIEW_RECONCILIATION_TOOL)
+		const output: SemanticReconciliation = {
+			schema_version: REVIEW_RECONCILIATION_VERSION,
+			findings: [],
+			decisions: [],
+			threads: [
+				{
+					thread_id: "spurious",
+					body: "The earlier finding is withdrawn because the guard already rejects this input.",
+					action: "resolve",
+					verdict: "withdrawn",
+					evidence_kind: "code_reference",
+					evidence: "The guard precedes the cited call at the current head.",
+				},
+			],
+		}
+
+		expect(Value.Check(tool.parameters, output)).toBe(true)
+	})
+
 	it("captures schema-shaped structured input without writing an artifact", async () => {
 		const bridge: { value?: SemanticReconciliation } = {}
 		const harness = createExtensionApi()

@@ -56,6 +56,7 @@ function createTodosHarness(activeTools: string[] = [...TODO_TOOL_NAMES, "confir
 	const mock = createExtensionApi()
 	mock.setActiveTools(activeTools)
 	todosExtension(mock.api)
+	let deliveredStaleness = 0
 
 	return {
 		/** Invoke every handler registered for `event`, returning the last
@@ -63,6 +64,14 @@ function createTodosHarness(activeTools: string[] = [...TODO_TOOL_NAMES, "confir
 		async fire(event: string, payload: unknown, ctx: ExtensionContext) {
 			const results = await mock.emit(event, payload, ctx)
 			return results.at(-1)
+		},
+		async deliverStaleness(ctx: ExtensionContext) {
+			const calls = steerCallsByReason(mock.sendMessage, "staleness")
+			for (const call of calls.slice(deliveredStaleness)) {
+				const [message] = call as [Parameters<ExtensionAPI["sendMessage"]>[0]]
+				await mock.emit("message_start", { message: { role: "custom", timestamp: 1, ...message } }, ctx)
+			}
+			deliveredStaleness = calls.length
 		},
 		appendEntry: mock.appendEntry,
 		sendMessage: mock.sendMessage,
@@ -627,6 +636,7 @@ describe("early todo nudge", () => {
 			const stalenessCalls = () => steerCallsByReason(harness.sendMessage, "staleness")
 			for (let count = 1; count <= 30; count++) {
 				await harness.fire("tool_execution_end", { toolName: "bash", isError: false }, ctx)
+				await harness.deliverStaleness(ctx)
 				expect(stalenessCalls()).toHaveLength(Math.floor(count / 10))
 			}
 			for (const [index, boundary] of [10, 20, 30].entries()) {
@@ -646,9 +656,11 @@ describe("early todo nudge", () => {
 			)
 			for (let count = 1; count <= 9; count++) {
 				await harness.fire("tool_execution_end", { toolName: "bash", isError: false }, ctx)
+				await harness.deliverStaleness(ctx)
 				expect(stalenessCalls()).toHaveLength(3)
 			}
 			await harness.fire("tool_execution_end", { toolName: "bash", isError: false }, ctx)
+			await harness.deliverStaleness(ctx)
 			expect(stalenessCalls()).toHaveLength(4)
 		})
 
@@ -660,12 +672,14 @@ describe("early todo nudge", () => {
 
 			for (let count = 1; count <= 83; count++) {
 				await harness.fire("tool_execution_end", { toolName: "bash", isError: false }, ctx)
+				await harness.deliverStaleness(ctx)
 			}
 			let stalenessCalls = steerCallsByReason(harness.sendMessage, "staleness")
 			expect(stalenessCalls).toHaveLength(8)
 
 			for (let count = 84; count <= 90; count++) {
 				await harness.fire("tool_execution_end", { toolName: "bash", isError: false }, ctx)
+				await harness.deliverStaleness(ctx)
 			}
 			stalenessCalls = steerCallsByReason(harness.sendMessage, "staleness")
 			expect(stalenessCalls).toHaveLength(9)
@@ -695,6 +709,7 @@ describe("early todo nudge", () => {
 					)
 					expect(admitted).toEqual({ block: false })
 					await harness.fire("tool_execution_end", { toolName: "bash", isError: false }, ctx)
+					await harness.deliverStaleness(ctx)
 					expect(stalenessCalls()).toHaveLength(Math.floor(count / 10))
 				}
 				const last = stalenessCalls()[2]?.[0] as { content: string }
@@ -730,6 +745,7 @@ describe("early todo nudge", () => {
 				// scope-labelled reminder each at boundary 10.
 				for (let i = 0; i < 10; i++) {
 					await harness.fire("tool_execution_end", { toolName: "bash", isError: false }, ctx)
+					await harness.deliverStaleness(ctx)
 				}
 				let steers = steerCallsByReason(harness.sendMessage, "staleness") as Array<
 					[{ details?: { scope?: TodoScope } }]
@@ -743,6 +759,7 @@ describe("early todo nudge", () => {
 				applyWriteTodos({ scope: STEP_SCOPE, todos: [{ content: "step task", status: "completed" }] }, "session")
 				for (let i = 0; i < 10; i++) {
 					await harness.fire("tool_execution_end", { toolName: "bash", isError: false }, ctx)
+					await harness.deliverStaleness(ctx)
 				}
 				steers = steerCallsByReason(harness.sendMessage, "staleness") as Array<[{ details?: { scope?: TodoScope } }]>
 				expect(steers).toHaveLength(3)
@@ -1801,6 +1818,7 @@ describe("todo check-in gate", () => {
 		const workAndExecute = async (id: string) => {
 			expect(await fireWork(harness, ctx, id)).toEqual({ block: false })
 			await harness.fire("tool_execution_end", { toolName: "bash", isError: false }, ctx)
+			await harness.deliverStaleness(ctx)
 		}
 
 		// First epoch: the gate opens at call 50 (staleness ≥ 50 with a
@@ -1972,6 +1990,7 @@ describe("todo check-in gate", () => {
 		const workOnce = async (id: string) => {
 			expect(await fireWork(harness, ctx, id)).toEqual({ block: false })
 			await harness.fire("tool_execution_end", { toolName: "bash", isError: false }, ctx)
+			await harness.deliverStaleness(ctx)
 		}
 
 		// 23 calls age the list: reminders at boundaries 10 and 20.

@@ -35,6 +35,11 @@ interface JsonEvent {
 	writer?: string
 	provider?: string
 	model?: string
+	phase?: "setup" | "review" | "verify" | "report" | "done"
+	lenses?: Array<{ id: string; status: string; candidates: number }>
+	verify?: { queued: number; running: number; done: number }
+	activity?: string
+	elapsedMs?: number
 	usage?: { input: number; output: number; cacheRead: number; cacheWrite: number }
 	message?: { role?: string; toolsAdded?: Array<{ name: string }> }
 }
@@ -214,6 +219,22 @@ function expectPanelStartup(result: PrintResult, expectedCode = 0): string {
 	return sessionId
 }
 
+function expectReviewProgress(result: PrintResult): void {
+	const progress = result.events.filter((event) => event.type === "review_progress")
+	expect(progress.length, result.stdout).toBeGreaterThan(0)
+	expect(progress.at(-1)?.phase, result.stdout).toBe("done")
+	expect(progress.at(-1)?.lenses).toEqual(expect.arrayContaining([expect.objectContaining({ id: "spec" })]))
+	const order = ["setup", "review", "verify", "report", "done"]
+	let previous = 0
+	for (const event of progress) {
+		const current = order.indexOf(event.phase ?? "")
+		expect(current, JSON.stringify(progress)).toBeGreaterThanOrEqual(previous)
+		previous = current
+		expect(Number.isInteger(event.elapsedMs)).toBe(true)
+		expect(event.elapsedMs).toBeGreaterThanOrEqual(0)
+	}
+}
+
 async function fixture(
 	options: {
 		partial?: boolean
@@ -267,6 +288,7 @@ it("dispatches a zero-finding manifest panel with ordered events and ingestible 
 	try {
 		const result = await runPrint(f.homeDir, `/review --manifest ${f.manifestPath} --lens spec`, f.directories).done
 		const sessionId = expectPanelStartup(result)
+		expectReviewProgress(result)
 		const finalFindings = readFileSync(join(f.directories.outputDir, "findings", "final.jsonl"), "utf8")
 		const summary = JSON.parse(readFileSync(join(f.directories.outputDir, "summary", "final.json"), "utf8"))
 		expect(finalFindings).toBe("")
@@ -279,6 +301,7 @@ it("dispatches a zero-finding manifest panel with ordered events and ingestible 
 		expect(usage.every((event) => event.usage && event.usage.input > 0)).toBe(true)
 		const resumed = await runPrint(f.homeDir, "/review wrap-up", f.directories, { sessionId }).done
 		expectPanelStartup(resumed)
+		expectReviewProgress(resumed)
 		expect(readFileSync(join(f.directories.outputDir, "findings", "final.jsonl"), "utf8")).toBe(finalFindings)
 	} finally {
 		await cleanup(f.tempRoot, f.fake)
@@ -475,6 +498,7 @@ it("keeps untrusted plain headless local review static with zero command executi
 		}).done
 		expect(result.timedOut).toBe(false)
 		expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0)
+		expectReviewProgress(result)
 		const runsRoot = join(f.directories.outputDir, "runs")
 		const [run] = readdirSync(runsRoot)
 		const state = JSON.parse(readFileSync(join(runsRoot, run ?? "", "state", "panel.json"), "utf8"))

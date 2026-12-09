@@ -111,6 +111,7 @@ import dapExtension from "./extensions/dap.js"
 import documentIntakeExtension from "./extensions/documents/intake.js"
 import { setExperimentalFeaturesEnabled } from "./extensions/experimental.js"
 import explorationGuardExtension from "./extensions/exploration-guard.js"
+import factoriesExtension, { FACTORIES_RESOURCE_ID } from "./extensions/factories/index.js"
 import feedbackExtension from "./extensions/feedback/index.js"
 import fermentExtension from "./extensions/ferment/index.js"
 import { FERMENT_V2_RESOURCE_ID } from "./extensions/ferment-v2/constants.js"
@@ -199,6 +200,7 @@ import { buildConfigSnapshot } from "./extensions/telemetry/config-snapshot.js"
 import telemetryExtension from "./extensions/telemetry/index.js"
 import { perfExtension } from "./extensions/telemetry/perf/extension.js"
 import { startPerfLane } from "./extensions/telemetry/perf/lane.js"
+import { shouldSkipStartupLoad } from "./extensions/telemetry/perf/startup-skip.js"
 import { drain as drainPreSessionTelemetry, sendPreSessionEvent } from "./extensions/telemetry/pre-session.js"
 import teleportExtension from "./extensions/teleport/index.js"
 import terminalColorsExtension from "./extensions/terminal-colors.js"
@@ -581,6 +583,7 @@ async function cliMain(): Promise<void> {
 			// is unnecessary (idempotent) but loadConfig below depends on it.
 
 			let config = loadConfig()
+			let interactiveBeforeSession = false
 
 			const envKey = captureApiKeyFromEnvironment()
 
@@ -627,6 +630,7 @@ async function cliMain(): Promise<void> {
 					writeMigrationState("done")
 				} else {
 					const result = await runSetupWizard({ needsSkillsSetup, needsMigrationCheck })
+					interactiveBeforeSession = true
 					if (result.cancelled) {
 						process.exitCode = 130
 						throw new SetupCancelled()
@@ -719,6 +723,7 @@ async function cliMain(): Promise<void> {
 					config = loadConfig()
 					const { runWizard } = await import("./setup-wizard/index.js")
 					const wizardResult = await runWizard()
+					interactiveBeforeSession = true
 					if (wizardResult.cancelled) {
 						await drainPreSessionTelemetry()
 						process.exit(130)
@@ -947,7 +952,14 @@ async function cliMain(): Promise<void> {
 			})
 			// Terminal chrome extensions need an actual TUI, not just an extension UI protocol.
 			const terminalUiExtensionFactories = isTerminalUiMode(rawArgs, terminalIo)
-				? [terminalColorsExtension, kimchiMinimalTintsExtension, uiExtension]
+				? [
+						terminalColorsExtension,
+						kimchiMinimalTintsExtension,
+						uiExtension,
+						...enabledExtensionFactories([
+							{ id: FACTORIES_RESOURCE_ID, factory: factoriesExtension },
+						] satisfies ManagedExtensionFactory[]),
+					]
 				: []
 			// Config-derived skill paths resolve lazily: the trust prompt is answered
 			// inside pi's main() (after this point), and resource discovery re-runs
@@ -1223,7 +1235,12 @@ async function cliMain(): Promise<void> {
 				perfExtension,
 			]
 
-			startPerfLane(telemetryConfig)
+			// Startup time would include user think time after the wizard or resume picker.
+			startPerfLane(
+				telemetryConfig,
+				{},
+				{ skipStartupLoad: shouldSkipStartupLoad({ wizardRan: interactiveBeforeSession, args: rawArgs }) },
+			)
 			const sessionFactories = (resources?: SessionResourceFlags) =>
 				sessionLaunch.withBashParserGate(extensionFactories(resources))
 			if (IS_ACP_MODE) {

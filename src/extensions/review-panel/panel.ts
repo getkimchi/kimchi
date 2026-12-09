@@ -544,6 +544,17 @@ type ReviewSlotJob =
 			shared: ReviewSharedSetup | undefined
 	  }
 
+function reviewFollowUpProgress(
+	store: ReviewPanelStateStore,
+	orchestration: ReviewOrchestrationStore,
+): ReviewOrchestrationProgress["followUps"] {
+	return orchestration.orchestrationState.followUps.map((followUp) => ({
+		id: followUp.id,
+		status: followUp.status,
+		candidateCount: store.state.candidates.filter((candidate) => candidate.lens === followUp.id).length,
+	}))
+}
+
 class OrchestrationDriver {
 	private readonly active = new Map<string, Promise<unknown>>()
 	private readonly slotQueue: ReviewSlotJob[] = []
@@ -593,12 +604,7 @@ class OrchestrationDriver {
 			phase,
 			fallback,
 			...(activity ? { activity } : {}),
-			followUps: this.options.orchestration.orchestrationState.followUps.map((followUp) => ({
-				id: followUp.id,
-				status: followUp.status,
-				candidateCount: this.options.store.state.candidates.filter((candidate) => candidate.lens === followUp.id)
-					.length,
-			})),
+			followUps: reviewFollowUpProgress(this.options.store, this.options.orchestration),
 		})
 	}
 
@@ -1836,7 +1842,14 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 			result = await driver.run()
 		}
 		await usage.flush()
-		driver?.complete(result)
+		if (driver) driver.complete(result)
+		else {
+			options.onOrchestrationProgress?.({
+				phase: "complete",
+				fallback: result.progress.reconciliation.status === "fallback",
+				followUps: reviewFollowUpProgress(store, orchestration),
+			})
+		}
 		options.onProgress?.(result.progress)
 		return result
 	} finally {

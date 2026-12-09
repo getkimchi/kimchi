@@ -6,7 +6,7 @@ const APP_DIR = "kimchi"
 
 /**
  * Cache base, honoring XDG_CACHE_HOME on Linux. Used as the parent of
- * state.json and any backup files.
+ * state.json and the other update-state files.
  */
 export function cacheDir(): string {
 	const xdg = process.env.XDG_CACHE_HOME
@@ -31,7 +31,7 @@ export function lastInstalledPath(): string {
 	return join(cacheDir(), APP_DIR, "last-installed.json")
 }
 
-/** Backups dir: ~/.cache/kimchi/backups/. Created on demand by the installer. */
+/** Obsolete backups dir: ~/.cache/kimchi/backups/. Removed after a successful POSIX install. */
 export function backupDir(): string {
 	return join(cacheDir(), APP_DIR, "backups")
 }
