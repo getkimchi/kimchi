@@ -9307,6 +9307,36 @@ describe("inline worker permissions", () => {
 		).toBeUndefined()
 	})
 
+	it("preserves consent for a lockfile-exact Bun install", async () => {
+		const fixture = await setup(
+			{},
+			{
+				cwd: temporaryWorkspace(),
+				withParent: false,
+				modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" },
+				userApprovals: ["Dependency installation is approved only inside the assigned review worktree."],
+			},
+		)
+		const decisions = vi.fn()
+		fixture.worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, decisions)
+		vi.mocked(classifyToolCall).mockResolvedValueOnce({
+			verdict: "safe",
+			reason: "Lockfile-pinned dependency install within the approved worktree with an explicit host approval.",
+			riskScore: "medium",
+			userApproved: true,
+			ok: true,
+		})
+		mockConsentFreeConfirmation()
+
+		expect(
+			await call(fixture.worker, fixture.workerCtx, "bash", { command: "bun install --frozen-lockfile" }),
+		).toBeUndefined()
+		expect(classifyToolCall).toHaveBeenCalledOnce()
+		expect(decisions).toHaveBeenCalledWith(
+			expect.objectContaining({ decision: "accept", sourceDetail: "user_approval" }),
+		)
+	})
+
 	it.each([
 		"sh -c 'pnpm install --frozen-lockfile'",
 		"bash5.2 -c 'pnpm install --frozen-lockfile'",
@@ -9391,6 +9421,8 @@ describe("inline worker permissions", () => {
 			"ruby3.3 -e 'File.delete \"/outside/file\"'",
 			'node -e \'require("fs").writeFileSync("/outside/file", "data")\'',
 			'node22 --eval=\'require("fs").writeFileSync("/outside/file", "data")\'',
+			'bun -e \'require("fs").writeFileSync("/outside/file", "data")\'',
+			'bun --eval \'require("fs").writeFileSync("/outside/file", "data")\'',
 			"perl -E 'unlink \"/outside/file\"'",
 			"perl5.36 -E 'unlink \"/outside/file\"'",
 			"php -r 'unlink(\"/outside/file\");'",
@@ -9400,7 +9432,7 @@ describe("inline worker permissions", () => {
 			"bash5.2 -c 'printf data > /outside/file'",
 			"python3.12-debug -c 'import os; os.remove(\"/outside/file\")'",
 			'node22-custom --eval=\'require("fs").writeFileSync("/outside/file", "data")\'',
-			"python3.12 --unclassified-flag payload",
+			"python3.12-debug --unclassified-flag payload",
 		]
 		for (const command of commands) {
 			decisions.mockClear()

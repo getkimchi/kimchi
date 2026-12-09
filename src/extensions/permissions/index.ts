@@ -175,6 +175,7 @@ import { evaluateRules, parseRules, stringifyRule } from "./rules.js"
 import { SessionMemory } from "./session-memory.js"
 import { canPromptThroughSession, resolveSessionPermissionPrompter } from "./session-prompter-registry.js"
 import {
+	executableName,
 	hasHiddenShellEffects,
 	isCompoundCommand,
 	isDeviceSinkRedirectTarget,
@@ -183,7 +184,9 @@ import {
 	isReadOnlyBashCommand,
 	isReadOnlyTool,
 	isStaticRedirectWord,
+	matchesVersionedExecutable,
 	parseCommandSegments,
+	SHELL_EVALUATORS,
 	splitCompoundCommand,
 } from "./taxonomy.js"
 import { emitOutcomeDecision, emitToolDecision, ruleSourceDetail } from "./tool-decision-emitter.js"
@@ -360,7 +363,6 @@ async function canonicalizeDestination(target: string): Promise<string | undefin
 	}
 }
 
-const SHELL_EVALUATORS = ["sh", "bash", "dash", "zsh", "ksh"] as const
 const INTERPRETER_FAMILIES = {
 	deno: ["deno"],
 	javascript: ["node", "nodejs", "bun"],
@@ -374,17 +376,14 @@ const MAX_INSTALL_EVAL_DEPTH = 3
 
 type InterpreterFamily = keyof typeof INTERPRETER_FAMILIES
 
-function executableName(token: string): string {
-	const name = token.split(/[\\/]/).at(-1)?.toLowerCase() ?? ""
-	return name.endsWith(".exe") ? name.slice(0, -4) : name
-}
-
-function matchesVersionedExecutable(executable: string, basenames: readonly string[]): boolean {
-	return basenames.some((basename) => {
-		if (!executable.startsWith(basename)) return false
-		const version = executable.slice(basename.length)
-		return version === "" || /^\d+(?:\.\d+)*$/.test(version)
-	})
+const BUN_PACKAGE_MANAGER_SUBCOMMANDS = new Set(["add", "install"])
+const INTERPRETER_EVALUATION_FLAGS: Record<Exclude<InterpreterFamily, "deno">, readonly string[]> = {
+	javascript: ["-e", "--eval", "-p", "--print"],
+	perl: ["-e", "-E"],
+	php: ["-r", "--run"],
+	python: ["-c"],
+	ruby: ["-e"],
+	shell: ["-c"],
 }
 
 /** A numeric suffix that we do not recognize is not a new safe interpreter:
@@ -428,10 +427,13 @@ function hasUnsupportedInterpreterEvaluation(tokens: readonly string[]): boolean
 		const family = classifyInterpreter(executable)
 		if (family === "unknown") return true
 		if (family === undefined) return false
-		if (family === "deno" && args[0] === "eval") return true
-		// Inline evaluators use short/long flags with aliases and attached-value
-		// forms. If consent did not parse the whole form explicitly, reclassify it.
-		return args.some((arg) => arg.startsWith("-"))
+		if (family === "deno") return args[0] === "eval"
+		// Package-operation flags belong to the package manager, not Bun's JS
+		// interpreter. Other interpreters check only their actual inline-eval forms.
+		if (executable === "bun" && BUN_PACKAGE_MANAGER_SUBCOMMANDS.has(args[0] ?? "")) return false
+		return args.some((arg) =>
+			INTERPRETER_EVALUATION_FLAGS[family].some((flag) => arg === flag || arg.startsWith(`${flag}=`)),
+		)
 	})
 }
 

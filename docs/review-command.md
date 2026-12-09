@@ -173,7 +173,9 @@ shell command, optionally preceded by simple `export PATH=... &&` toolchain
 prefixes. Simple `eval` and shell `-c` payloads are recursively checked as
 command text to a bounded depth. Interpreter basenames include anchored numeric
 versions and `/usr/bin/env` invocation forms; an unclassified interpreter or
-interpreter flag fails closed rather than allowing an inline payload. The gate
+recognized inline-evaluation option fails closed. Package-manager subcommand
+options retain package-manager semantics rather than becoming evaluator flags.
+The gate
 rejects directory changes, unsupported operators or substitutions, other
 exports, and explicit paths or output redirects outside the worker's workspace
 roots; the exact device sinks `/dev/null`, `/dev/stdout`, `/dev/stderr`, and
@@ -199,13 +201,13 @@ registration provenance in a separate registry rather than a matching provider n
 Deny rules, hard blocks, and Plan behavior still take precedence.
 
 Setup recipe acceptance and every replay attempt resolve each output redirect
-against that command's real worktree-relative cwd. Literal relative or absolute
-file targets must normalize and canonicalize inside the destination worktree;
-parent traversal, escaping symlinks, `$HOME`/other expansions, tilde paths, and
-nested-shell escapes are rejected. Exact `/dev/null`, `/dev/stdout`,
-`/dev/stderr`, and `/dev/fd/<n>` sinks are the only exceptions. An absolute
-path captured in the orchestrator therefore cannot be replayed into another
-worker's checkout or scratch directory.
+against that command's real worktree-relative cwd. Literal relative file targets
+must normalize and canonicalize inside the destination worktree. Non-device
+absolute targets are rejected at capture and replay because they cannot be
+rebased into another worker. Parent traversal, escaping symlinks,
+`$HOME`/other expansions, tilde paths, and nested-shell escapes are rejected.
+Exact `/dev/null`, `/dev/stdout`, `/dev/stderr`, and `/dev/fd/<n>` sinks are
+the only exceptions to the relative-path requirement.
 
 Static orchestrator, lenses, and follow-ups get only `read`, `grep`, `find`, and
 coordinator panel/submission tools—no Bash, write/edit, or other command tools.

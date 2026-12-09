@@ -6,10 +6,13 @@ import { createLocalBashOperations } from "@earendil-works/pi-coding-agent"
 import { createCommandProcessLifecycleOperations } from "../../shared/command-process-lifecycle.js"
 import { DEFAULT_BASH_PROCESS_LIMIT_SECONDS } from "../bash-background/process-registry.js"
 import {
+	executableName,
 	isDeviceSinkRedirectTarget,
 	isOutputRedirectOperator,
 	isStaticRedirectWord,
+	matchesVersionedExecutable,
 	parseCommandSegments,
+	SHELL_EVALUATORS,
 } from "../permissions/taxonomy.js"
 import type { ReviewWorktree } from "./types.js"
 
@@ -64,7 +67,6 @@ export function normalizeReviewSetupCwd(cwd: string | undefined): string {
 	return normalize(cwd || ".").replace(/[\\/]+$/, "") || "."
 }
 
-const REVIEW_SETUP_SHELLS = ["sh", "bash", "dash", "zsh", "ksh"] as const
 const MAX_REVIEW_SETUP_EVAL_DEPTH = 3
 
 function isWithinReviewSetupRoot(root: string, candidate: string): boolean {
@@ -96,14 +98,6 @@ function canonicalizeReviewSetupDestination(target: string): string | undefined 
 	}
 }
 
-function isReviewSetupShell(executable: string): boolean {
-	return REVIEW_SETUP_SHELLS.some((shell) => {
-		if (!executable.startsWith(shell)) return false
-		const version = executable.slice(shell.length)
-		return version === "" || /^\d+(?:\.\d+)*$/.test(version)
-	})
-}
-
 /** Return simple nested shell command text, or null for an unclassified shell
  * invocation. Wrapper tokens such as /usr/bin/env are deliberately covered. */
 function nestedReviewSetupShellCommands(tokens: readonly string[]): string[] | null {
@@ -112,16 +106,14 @@ function nestedReviewSetupShellCommands(tokens: readonly string[]): string[] | n
 	if (tokens.slice(1).includes("eval")) return null
 	const nested: string[] = []
 	for (const [index, token] of tokens.entries()) {
-		const executable = basename(token).toLowerCase()
-		if (
-			REVIEW_SETUP_SHELLS.some((shell) => executable.startsWith(shell) && /^\d/.test(executable[shell.length] ?? ""))
-		) {
-			if (!isReviewSetupShell(executable)) return null
+		const executable = executableName(token)
+		if (SHELL_EVALUATORS.some((shell) => executable.startsWith(shell) && /^\d/.test(executable[shell.length] ?? ""))) {
+			if (!matchesVersionedExecutable(executable, SHELL_EVALUATORS)) return null
 		}
 		const args = tokens.slice(index + 1)
 		// env -S/--split-string can hide an entire nested shell command.
 		if (executable === "env" && args.some((arg) => arg.startsWith("-"))) return null
-		if (!isReviewSetupShell(executable)) continue
+		if (!matchesVersionedExecutable(executable, SHELL_EVALUATORS)) continue
 		if (args.length === 0) continue
 		if (args.length === 2 && args[0] === "-c") {
 			nested.push(args[1] ?? "")
@@ -160,6 +152,7 @@ function hasUnsupportedReviewSetupRedirectAt(
 			if (op.op === ">&" && (op.target === "-" || /^\d+$/.test(op.target))) continue
 			if (!op.targetWord || !isStaticRedirectWord(op.targetWord) || op.target.startsWith("~")) return true
 			if (isDeviceSinkRedirectTarget(op.target)) continue
+			if (isAbsolute(op.target)) return true
 			const target = canonicalizeReviewSetupDestination(resolve(executionCwd, op.target))
 			if (target === undefined || !isWithinReviewSetupRoot(worktreeRoot, target)) return true
 		}
@@ -172,8 +165,9 @@ function hasUnsupportedReviewSetupRedirectAt(
 	return false
 }
 
-/** Every captured or replayed output file must resolve inside the destination
- * worktree. Exact device sinks name process streams, not worker output files. */
+/** Every captured or replayed output file must use a relative path that resolves
+ * inside the destination worktree. Exact device sinks name process streams, not
+ * worker output files; other absolute paths cannot be rebased for replay. */
 export function hasUnsupportedReviewSetupRedirect(
 	command: string,
 	worktree: Pick<ReviewWorktree, "path">,
@@ -189,7 +183,7 @@ export function hasUnsupportedReviewSetupRedirect(
 }
 
 function unsupportedReviewSetupRedirectReason(index: number): string {
-	return `Command ${index + 1} has an unsupported output redirect; every file target must resolve inside the assigned worktree, except an allowed device sink.`
+	return `Command ${index + 1} has an unsupported output redirect; use a relative path that resolves inside the assigned worktree or an allowed device sink. Non-device absolute paths cannot be replayed.`
 }
 
 /** Validate the normalized, worktree-relative cwd persisted by the verified write path. */

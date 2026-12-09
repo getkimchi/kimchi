@@ -295,10 +295,11 @@ describe("review runner writer and worktree isolation", () => {
 		expect(received?.userApprovals).toBeUndefined()
 	})
 
-	it("revalidates observed setup redirects against the orchestrator worktree at capture", async () => {
+	it("rejects escaping and non-replayable absolute setup redirects at capture", async () => {
 		const target = await branchTarget(repo, join(sandbox, "review-context"))
 		const escapingCommand = "printf captured > ../runner-capture-escaped.txt"
 		const confinedCommand = "printf captured > runner-capture-inside.txt"
+		const absoluteCommand = (cwd: string) => `printf captured > ${join(cwd, "runner-capture-absolute.txt")}`
 		runner = await ReviewRunner.create({
 			ctx: createContext({ cwd: repo }),
 			pi: createExtensionApi().api,
@@ -315,7 +316,8 @@ describe("review runner writer and worktree isolation", () => {
 				for (const tool of options.customTools ?? []) child.api.registerTool(tool)
 				const bash = child.getRegisteredTool("bash")
 				const context = createToolContext({ cwd: options.cwd, hasUI: false })
-				for (const command of [escapingCommand, confinedCommand]) {
+				if (!options.cwd) throw new Error("Orchestrator cwd is required for the absolute redirect probe.")
+				for (const command of [escapingCommand, absoluteCommand(options.cwd), confinedCommand]) {
 					const result = await bash.execute(`setup-${command}`, { command }, options.signal, undefined, context)
 					expect(result.isError).toBeUndefined()
 				}
@@ -324,13 +326,19 @@ describe("review runner writer and worktree isolation", () => {
 		})
 
 		const result = await runner.spawnOrchestrator({ id: "orchestrator", prompt: "orchestration" })
+		const absolute = absoluteCommand(result.worktree.path)
 		expect(
 			runner.unverifiedOrchestratorRecipe([
 				{ command: escapingCommand, cwd: "." },
+				{ command: absolute, cwd: "." },
 				{ command: confinedCommand, cwd: "." },
 			]),
-		).toEqual([{ command: escapingCommand, cwd: "." }])
+		).toEqual([
+			{ command: escapingCommand, cwd: "." },
+			{ command: absolute, cwd: "." },
+		])
 		expect(readFileSync(join(result.worktree.path, "runner-capture-inside.txt"), "utf8")).toBe("captured")
+		expect(readFileSync(join(result.worktree.path, "runner-capture-absolute.txt"), "utf8")).toBe("captured")
 	})
 
 	it("gives each review role an explicit turn cap", async () => {

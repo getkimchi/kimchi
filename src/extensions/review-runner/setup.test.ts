@@ -175,6 +175,8 @@ describe("review setup replay", () => {
 		"pnpm install > ${TMPDIR}/escaped.txt",
 		"pnpm install > *.log",
 		"sh -c 'printf nested > /tmp/review-setup-nested-escape.txt'",
+		"sh.exe -c 'printf nested > ../escaped.txt'",
+		"bash.exe -c 'printf nested > ../escaped.txt'",
 		"bash5.2 -c 'printf nested > ../escaped.txt'",
 		"eval 'printf nested > ~/escaped.txt'",
 		"command eval 'printf nested > ../escaped.txt'",
@@ -237,10 +239,25 @@ describe("review setup replay", () => {
 		expect(existsSync(join(outside, "escaped.txt"))).toBe(false)
 	})
 
-	it("allows normalized relative and absolute destinations that remain inside the worktree", async () => {
+	it("rejects an absolute destination even when it resolves inside this worktree", async () => {
+		const exec = vi.fn(async () => ({ exitCode: 0 }))
+		const command = `cmd >> ${join(worktree.path, "absolute-inside.log")}`
+
+		const result = await replayReviewSetupRecipe(worktree, [{ command, cwd: "." }], {
+			headroomMs: 0,
+			operations: { exec },
+		})
+
+		expect(result).toMatchObject({
+			status: "failed",
+			reason: expect.stringMatching(/output redirect.*assigned worktree/i),
+		})
+		expect(exec).not.toHaveBeenCalled()
+	})
+
+	it("allows normalized relative destinations that remain inside the worktree", async () => {
 		const commands = [
 			"cmd > nested/../inside.log",
-			`cmd >> ${join(worktree.path, "absolute-inside.log")}`,
 			"cmd >& descriptor-file.log",
 			"sh -c 'printf nested > nested-inside.log'",
 		]

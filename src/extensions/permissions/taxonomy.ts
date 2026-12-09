@@ -11,6 +11,21 @@ import type { ToolCategory } from "./types.js"
 
 export const FILE_TOOLS = new Set(["read", "write", "edit", "ls", "grep", "find"])
 
+export const SHELL_EVALUATORS = ["sh", "bash", "dash", "zsh", "ksh"] as const
+
+export function executableName(token: string): string {
+	const name = token.split(/[\\/]/).at(-1)?.toLowerCase() ?? ""
+	return name.endsWith(".exe") ? name.slice(0, -4) : name
+}
+
+export function matchesVersionedExecutable(executable: string, basenames: readonly string[]): boolean {
+	return basenames.some((basename) => {
+		if (!executable.startsWith(basename)) return false
+		const version = executable.slice(basename.length)
+		return version === "" || /^\d+(?:\.\d+)*$/.test(version)
+	})
+}
+
 const STATIC_CATEGORIES: Record<string, ToolCategory> = {
 	read: "readOnly",
 	skill: "readOnly",
