@@ -12,10 +12,20 @@ export interface LspExecutionScope {
 export const TYPESCRIPT_PROJECT_TRUST_ERROR =
 	"TypeScript LSP is disabled because this project is not trusted. Trust the project and retry."
 
+export const TYPESCRIPT_REVOCATION_ERROR = "TypeScript LSP stopped because project trust was revoked."
+
 export class TypeScriptProjectTrustError extends Error {
-	constructor() {
-		super(TYPESCRIPT_PROJECT_TRUST_ERROR)
+	constructor(message = TYPESCRIPT_PROJECT_TRUST_ERROR) {
+		super(message)
 		this.name = "TypeScriptProjectTrustError"
+	}
+}
+
+/** A trust-policy error, so callers never record it as a server failure. */
+export class TypeScriptRevocationError extends TypeScriptProjectTrustError {
+	constructor() {
+		super(TYPESCRIPT_REVOCATION_ERROR)
+		this.name = "TypeScriptRevocationError"
 	}
 }
 

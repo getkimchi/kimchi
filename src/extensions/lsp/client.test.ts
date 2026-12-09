@@ -47,7 +47,12 @@ import {
 	OPEN_DOCS_MAX,
 } from "./lifecycle-constants.js"
 import * as servers from "./servers.js"
-import { type LspExecutionScope, TYPESCRIPT_PROJECT_TRUST_ERROR, TypeScriptProjectTrustError } from "./trust-policy.js"
+import {
+	type LspExecutionScope,
+	TYPESCRIPT_PROJECT_TRUST_ERROR,
+	TypeScriptProjectTrustError,
+	TypeScriptRevocationError,
+} from "./trust-policy.js"
 import type { BunProcess, LspClient, ServerConfig } from "./types.js"
 import { fileToUri } from "./utils.js"
 
@@ -736,6 +741,26 @@ setInterval(() => {}, 1000)
 		await terminateWorkspaceTypeScriptClients()
 
 		expect(signalAttempts(kill)).toBe(0)
+	})
+
+	it("revocation rejects an initializing creator with a trust-policy error", async () => {
+		const creator = getOrCreateClient(
+			config("typescript-native", writeFakeServer(false)),
+			join(fixtureDir, "native"),
+			workspaceScope,
+		)
+		const rejection = creator.then(
+			() => undefined,
+			(err: unknown) => err,
+		)
+		setProjectWorkspaceCodeAllowed(fixtureDir, false)
+
+		await terminateWorkspaceTypeScriptClients()
+
+		const err = await rejection
+		expect(err).toBeInstanceOf(TypeScriptRevocationError)
+		expect(err).toBeInstanceOf(TypeScriptProjectTrustError)
+		expect(err).toMatchObject({ message: REVOCATION_ERROR })
 	})
 
 	it("revocation rejects creators and lock waiters and clears the old era", async () => {
