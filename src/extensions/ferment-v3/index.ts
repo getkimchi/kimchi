@@ -29,32 +29,35 @@ import {
 	appendFermentRun,
 	clearFermentRun,
 	currentFermentRun,
+	endFermentRun,
 	FERMENT_RUN_ENTRY,
 	type FermentRun,
+	moveFermentRun,
 	restoreFermentRun,
-	setCurrentFermentRun,
+	stageFermentRun,
 } from "./state.js"
 import { fermentRunEnded, fermentRunPrOpened, fermentRunPrWatchStarted } from "./telemetry.js"
 
 export const FERMENT_PR_TURN_MESSAGE = "kimchi_ferment_pr_turn"
 
 interface SessionRuntime {
-	run?: FermentRun
+	/** The run the per-run fields below belong to; they reset when another run becomes current. */
+	runId?: string
 	observed?: string
 	prCwd?: string
 	prBranch?: string
 	objectiveTurn?: boolean
 	prCreateSeen: boolean
 	awaitingUserSkipped: boolean
-	pendingNoChanges: boolean
+	/** A run that ended with no changes; its notice and telemetry wait for agent_settled. */
+	pendingNoChanges?: FermentRun
 }
 
 function newRuntime(run?: FermentRun): SessionRuntime {
 	return {
-		run,
+		runId: run?.id,
 		prCreateSeen: false,
 		awaitingUserSkipped: false,
-		pendingNoChanges: false,
 	}
 }
 
@@ -93,12 +96,10 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		if (!data) {
 			data = newRuntime(run)
 			sessions.set(sessionId, data)
-		} else if (run && data.run?.id !== run.id) {
+		} else if (run && data.runId !== run.id) {
 			const observed = data.observed
 			data = { ...newRuntime(run), observed }
 			sessions.set(sessionId, data)
-		} else if (run) {
-			data.run = run
 		}
 		return data
 	}
@@ -131,7 +132,6 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		if (pr.cwd !== source.cwd || pr.branch !== source.branch || !(await verifyFermentRunPullRequest(run, pr)))
 			return undefined
 		const updated = { ...run, pullRequestUrl: pr.url }
-		data.run = updated
 		appendFermentRun(pi, ctx.sessionManager.getSessionId(), updated)
 		fermentRunPrOpened(
 			pi,
@@ -215,15 +215,11 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		}
 		data.awaitingUserSkipped = false
 		if (decision.kind === "no_changes") {
-			const ended = { ...run, phase: "ended", outcome: "no_changes" } as const
-			data.run = ended
-			data.pendingNoChanges = true
-			setCurrentFermentRun(sessionId, ended)
+			const ended = stageFermentRun(sessionId, run, "ended", "no_changes")
+			data.pendingNoChanges = ended
 			return { entries: [...event.entries, runEntry(ended)] }
 		}
-		const opening = { ...run, phase: "opening_pr" } as const
-		data.run = opening
-		setCurrentFermentRun(sessionId, opening)
+		const opening = stageFermentRun(sessionId, run, "opening_pr")
 		await prSource(ctx, data)
 		const prWatchAvailable = getPRWatcher(ctx.sessionManager) !== undefined
 		return {
@@ -235,15 +231,15 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 	pi.on("agent_settled", async (event: AgentSettledEvent, ctx) => {
 		const sessionId = ctx.sessionManager.getSessionId()
 		const data = runtime(ctx)
-		const run = currentFermentRun(sessionId) ?? data.run
-		if (!run) return
-		if (data.pendingNoChanges && run.outcome === "no_changes") {
-			data.pendingNoChanges = false
+		if (data.pendingNoChanges) {
+			const noChanges = data.pendingNoChanges
+			data.pendingNoChanges = undefined
 			notifyUser(ctx, "Finished without changes; no PR opened", "info")
-			fermentRunEnded(pi, run, "no_changes")
+			fermentRunEnded(pi, noChanges, "no_changes")
 			return
 		}
-		if (run.phase !== "opening_pr") return
+		const run = currentFermentRun(sessionId)
+		if (run?.phase !== "opening_pr") return
 		let pr: FermentPullRequest | undefined
 		let lookupError: unknown
 		try {
@@ -262,17 +258,12 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 			if (!result.ok && getPRWatcher(ctx.sessionManager)) {
 				notifyUser(ctx, `${result.reason} Use /pr-watch to retry.`, "warning")
 			}
-			const ended = { ...observedRun, phase: "ended", outcome: "pr_opened" } as const
-			data.run = ended
-			appendFermentRun(pi, sessionId, ended)
-			fermentRunEnded(pi, ended, "pr_opened")
+			endFermentRun(pi, sessionId, observedRun, "pr_opened")
 			return
 		}
 		if (event.aborted) {
-			const working = { ...run, phase: "working" } as const
-			data.run = working
 			data.prCreateSeen = false
-			appendFermentRun(pi, sessionId, working)
+			moveFermentRun(pi, sessionId, run, "working")
 			return
 		}
 		const assistant = lastAssistant(ctx)
@@ -293,10 +284,7 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 							.join("\n")
 					: undefined,
 		})
-		const ended = { ...run, phase: "ended", outcome: "pr_failed" } as const
-		data.run = ended
-		appendFermentRun(pi, sessionId, ended)
-		fermentRunEnded(pi, ended, "pr_failed")
+		endFermentRun(pi, sessionId, run, "pr_failed")
 		notifyUser(ctx, `Ferment couldn't open a PR: ${reason}. Open the PR yourself, then /pr-watch.`, "error")
 	})
 
@@ -307,11 +295,10 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		const run = currentFermentRun(sessionId)
 		if (run) {
 			try {
-				appendFermentRun(pi, sessionId, { ...run, phase: "ended", outcome: "session_ended" })
+				endFermentRun(pi, sessionId, run, "session_ended")
 			} catch {
 				// Best effort while the session is closing.
 			}
-			fermentRunEnded(pi, run, "session_ended")
 		}
 		clearFermentRun(sessionId)
 	})

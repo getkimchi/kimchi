@@ -1,6 +1,18 @@
 import type { CustomEntry, SessionEntry } from "@earendil-works/pi-coding-agent"
-import { describe, expect, it } from "vitest"
-import { FERMENT_RUN_ENTRY, type FermentRun, isFermentRunActive, latestFermentRun, restoreFermentRun } from "./state.js"
+import { describe, expect, it, vi } from "vitest"
+import { createExtensionApi } from "../__mocks__/extension-api.js"
+import {
+	currentFermentRun,
+	endFermentRun,
+	FERMENT_RUN_ENTRY,
+	type FermentRun,
+	isFermentRunActive,
+	latestFermentRun,
+	moveFermentRun,
+	restoreFermentRun,
+	setCurrentFermentRun,
+	stageFermentRun,
+} from "./state.js"
 
 function run(overrides?: Partial<FermentRun>): FermentRun {
 	return {
@@ -47,5 +59,56 @@ describe("Ferment V3 run state", () => {
 		restoreFermentRun("session-b", [])
 		expect(isFermentRunActive("session-a")).toBe(false)
 		expect(isFermentRunActive("session-b")).toBe(false)
+	})
+
+	it("moves a run between phases by persisting it and keeping it current", () => {
+		const harness = createExtensionApi()
+		setCurrentFermentRun("session-m", run())
+
+		const moved = moveFermentRun(harness.api, "session-m", run(), "opening_pr")
+
+		expect(currentFermentRun("session-m")).toEqual(moved)
+		expect(harness.getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)).toEqual([
+			expect.objectContaining({ phase: "opening_pr" }),
+		])
+	})
+
+	it("ends a run exactly once: one entry, one telemetry event, no longer current", () => {
+		const harness = createExtensionApi()
+		setCurrentFermentRun("session-e", run())
+
+		endFermentRun(harness.api, "session-e", run(), "pr_failed")
+
+		expect(harness.getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)).toEqual([
+			expect.objectContaining({ phase: "ended", outcome: "pr_failed" }),
+		])
+		const ended = harness.emitEvent.mock.calls.filter(
+			([, event]) => (event as { name?: string }).name === "ferment.run.ended",
+		)
+		expect(ended).toHaveLength(1)
+		expect(isFermentRunActive("session-e")).toBe(false)
+	})
+
+	it("emits the end event even when persisting the entry fails", () => {
+		const harness = createExtensionApi()
+		harness.api.appendEntry = vi.fn(() => {
+			throw new Error("closed")
+		})
+
+		expect(() => endFermentRun(harness.api, "session-f", run(), "session_ended")).toThrow("closed")
+		expect(harness.emitEvent).toHaveBeenCalledWith(
+			"ferment-v3:telemetry",
+			expect.objectContaining({ name: "ferment.run.ended" }),
+		)
+	})
+
+	it("stages a phase change in memory without persisting it", () => {
+		const harness = createExtensionApi()
+		setCurrentFermentRun("session-s", run())
+
+		const staged = stageFermentRun("session-s", run(), "opening_pr")
+
+		expect(currentFermentRun("session-s")).toEqual(staged)
+		expect(harness.getAppendedEntries(FERMENT_RUN_ENTRY)).toEqual([])
 	})
 })

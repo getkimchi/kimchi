@@ -5,8 +5,8 @@ import { isAgentWorker } from "../agent-worker-context.js"
 import { getPermissionMode, setPermissionMode } from "../permissions/mode-controller.js"
 import { isFermentRunnable, isModeAllowed } from "../permissions/policy.js"
 import { NotAGitRepositoryError, readBaseline } from "./completion.js"
-import { appendFermentRun, currentFermentRun, type FermentRun } from "./state.js"
-import { fermentRunEnded, fermentRunStarted } from "./telemetry.js"
+import { appendFermentRun, currentFermentRun, endFermentRun, type FermentRun } from "./state.js"
+import { fermentRunStarted } from "./telemetry.js"
 
 export interface FermentStartPreparation {
 	sessionId: string
@@ -75,9 +75,7 @@ export async function startPreparedFermentRun(
 	}
 
 	if (previous) {
-		const replaced = { ...previous, phase: "ended", outcome: "replaced" } as const
-		appendFermentRun(pi, sessionId, replaced)
-		fermentRunEnded(pi, previous, "replaced")
+		endFermentRun(pi, sessionId, previous, "replaced")
 	}
 	const run: FermentRun = {
 		id: randomUUID(),

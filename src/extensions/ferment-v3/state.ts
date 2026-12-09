@@ -1,4 +1,5 @@
 import type { ExtensionAPI, SessionEntry } from "@earendil-works/pi-coding-agent"
+import { fermentRunEnded } from "./telemetry.js"
 
 export const FERMENT_RUN_ENTRY = "kimchi_ferment_run"
 
@@ -68,6 +69,50 @@ export function isFermentRunActive(sessionId: string): boolean {
 export function appendFermentRun(pi: ExtensionAPI, sessionId: string, run: FermentRun): void {
 	pi.appendEntry(FERMENT_RUN_ENTRY, run)
 	setCurrentFermentRun(sessionId, run)
+}
+
+function withPhase(run: FermentRun, phase: FermentRunPhase, outcome?: FermentRunOutcome): FermentRun {
+	return outcome ? { ...run, phase, outcome } : { ...run, phase }
+}
+
+/** Switch the in-memory run without persisting it; the caller returns the entry (`agent_before_settle`). */
+export function stageFermentRun(
+	sessionId: string,
+	run: FermentRun,
+	phase: FermentRunPhase,
+	outcome?: FermentRunOutcome,
+): FermentRun {
+	const next = withPhase(run, phase, outcome)
+	setCurrentFermentRun(sessionId, next)
+	return next
+}
+
+/** Persist the run in another non-final phase and make it the session's current run. */
+export function moveFermentRun(
+	pi: ExtensionAPI,
+	sessionId: string,
+	run: FermentRun,
+	phase: Exclude<FermentRunPhase, "ended">,
+): FermentRun {
+	const next = withPhase(run, phase)
+	appendFermentRun(pi, sessionId, next)
+	return next
+}
+
+/** Persist the run as ended and emit its one `ferment.run.ended` event, even when persisting fails. */
+export function endFermentRun(
+	pi: ExtensionAPI,
+	sessionId: string,
+	run: FermentRun,
+	outcome: FermentRunOutcome,
+): FermentRun {
+	const ended = withPhase(run, "ended", outcome)
+	try {
+		appendFermentRun(pi, sessionId, ended)
+	} finally {
+		fermentRunEnded(pi, ended, outcome)
+	}
+	return ended
 }
 
 export function clearFermentRun(sessionId: string): void {
