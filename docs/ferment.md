@@ -76,6 +76,7 @@ ACP clients receive the watch only when they opted into both `prMonitoring` and 
 - PR Watch does not repair merge conflicts; resolve them in the checkout.
 - Review fixes currently do not reply on review threads or resolve them. Bot nitpicks count toward the same three-repair limit.
 - After a restart, PR Watch resumes monitoring, but automatic repairs need a new grant unless automatic PR watching is enabled globally.
+- Final session shutdown records `session_ended` for active V3 runs. Working runs are not resumed in this version; resumability is a follow-up.
 - Auto mode remains active after the run; switch modes explicitly if you want different permissions afterward.
 - Questions and recommended answers are not auto-selected by this version of Ferment; permission prompts always retain their normal behavior.
 - Existing `.kimchi/ferments/` V1 runs remain on disk but cannot be resumed with the new `/ferment`.

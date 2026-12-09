@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process"
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 import type { PRWatcher } from "../pr-watch/watcher.js"
 import { lookupBranchPullRequest } from "../pull-request-status/branch-status.js"
@@ -8,6 +9,7 @@ import type { FermentRun } from "./state.js"
 export interface FermentPullRequest {
 	url: string
 	cwd: string
+	branch?: string
 	pullRequest: WorkPullRequest
 }
 
@@ -28,6 +30,22 @@ export function isFermentRunPullRequest(run: FermentRun, pr: FermentPullRequest)
 	return Boolean(pr.pullRequest.headSha && pr.pullRequest.headSha !== run.baseline.head)
 }
 
+export function readLocalHead(cwd: string): Promise<string | undefined> {
+	return new Promise((resolve) => {
+		execFile("git", ["rev-parse", "HEAD"], { cwd, timeout: 2000, encoding: "utf8" }, (_error, stdout) => {
+			const head = stdout.trim()
+			resolve(head || undefined)
+		})
+	})
+}
+
+/** Accept only a published PR whose API head is the current local tip and differs from the run baseline. */
+export async function verifyFermentRunPullRequest(run: FermentRun, pr: FermentPullRequest): Promise<boolean> {
+	if (!isFermentRunPullRequest(run, pr)) return false
+	const localHead = await readLocalHead(pr.cwd)
+	return localHead !== undefined && localHead === pr.pullRequest.headSha && localHead !== run.baseline.head
+}
+
 export async function findFermentPullRequest(
 	cwd: string,
 	observed: string | undefined,
@@ -36,7 +54,7 @@ export async function findFermentPullRequest(
 	const anchor = await anchorDirectory(cwd, observed, signal, Date.now() + 2000)
 	const result = await lookupBranchPullRequest(anchor, signal)
 	if (result?.pullRequest?.state !== "open") return undefined
-	return { url: result.pullRequest.url, cwd: anchor, pullRequest: result.pullRequest }
+	return { url: result.pullRequest.url, cwd: anchor, branch: result.branch, pullRequest: result.pullRequest }
 }
 
 export async function watchFermentPR(

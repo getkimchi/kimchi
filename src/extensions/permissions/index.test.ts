@@ -40,7 +40,7 @@ import { CLOUD_DECISION_OPTION, EXECUTE_LOCAL_DECISION_OPTION } from "../ferment
 import { FERMENT_TOOLS } from "../ferment/tool-names.js"
 import { FERMENT_V2_RESOURCE_ID, FERMENT_V2_TOOL_NAMES } from "../ferment-v2/constants.js"
 import { registerFermentV2PlanExecutor } from "../ferment-v2/plan-executor.js"
-import { FERMENT_RUN_ENTRY, setCurrentFermentRun } from "../ferment-v3/state.js"
+import { FERMENT_RUN_ENTRY, type FermentRun, setCurrentFermentRun } from "../ferment-v3/state.js"
 import { withBlocked } from "../herdr-events.js"
 import { isIdeConnected } from "../ide-adapter/index.js"
 import type { McpCallFacts } from "../mcp/call-facts.js"
@@ -3725,7 +3725,7 @@ describe("plan mode assumption detection", () => {
 		}
 	})
 
-	it("reports a non-git start failure without restoring Plan mode", async () => {
+	it("reports a non-git start failure while preserving Plan mode", async () => {
 		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
 		await harness.fire("session_start", {}, createMockContext([]))
 		const cwd = mkdtempSync(join(tmpdir(), "ferment-v3-no-git-"))
@@ -3735,8 +3735,38 @@ describe("plan mode assumption detection", () => {
 			await submitPlan(harness, SHARED_PLAN_TEXT, ctx)
 			await vi.waitFor(() => expect(ctx.ui.notify).toHaveBeenCalledWith("/ferment needs a git repository.", "error"))
 			expect(harness.pi.sendUserMessage).not.toHaveBeenCalled()
-			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("auto")
+			expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "plan", source: "flag", initiatedBy: "user" })
+			expect(existsSync(join(cwd, ".kimchi", "plans"))).toBe(true)
 			expect(existsSync(join(cwd, ".kimchi", "ferments"))).toBe(false)
+		} finally {
+			rmSync(cwd, { recursive: true, force: true })
+		}
+	})
+	it("preserves Plan mode and the active replacement when confirmation is declined", async () => {
+		const previous: FermentRun = {
+			id: "previous-ferment",
+			objective: "Existing task",
+			trigger: "command",
+			startedAt: "2026-12-09T10:00:00.000Z",
+			baseline: { head: "before", branch: "main" },
+			phase: "working",
+			switchedToAuto: false,
+		}
+		setCurrentFermentRun(TEST_SESSION_ID, previous)
+		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
+		await harness.fire("session_start", {}, createMockContext([]))
+		const cwd = mkdtempSync(join(tmpdir(), "ferment-v3-plan-cancel-"))
+		try {
+			initGitRepository(cwd)
+			const ctx = createMockContext(["Start as ferment"])
+			ctx.cwd = cwd
+			ctx.ui.confirm = vi.fn(async () => false)
+			await submitPlan(harness, SHARED_PLAN_TEXT, ctx)
+			await vi.waitFor(() => expect(ctx.ui.confirm).toHaveBeenCalledOnce())
+			expect(harness.pi.sendUserMessage).not.toHaveBeenCalled()
+			expect(harness.pi.appendEntry).not.toHaveBeenCalledWith(FERMENT_RUN_ENTRY, expect.anything())
+			expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "plan", source: "flag", initiatedBy: "user" })
+			expect(existsSync(join(cwd, ".kimchi", "plans"))).toBe(true)
 		} finally {
 			rmSync(cwd, { recursive: true, force: true })
 		}

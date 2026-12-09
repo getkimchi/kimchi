@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
 	findPullRequest: vi.fn(),
 	watch: vi.fn(),
 	watcher: vi.fn(),
+	branch: vi.fn(),
+	verify: vi.fn(),
 }))
 
 vi.mock("./completion.js", async (importOriginal) => ({
@@ -21,9 +23,11 @@ vi.mock("./completion.js", async (importOriginal) => ({
 vi.mock("./pull-request.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./pull-request.js")>()),
 	findFermentPullRequest: mocks.findPullRequest,
+	verifyFermentRunPullRequest: mocks.verify,
 	watchFermentPR: mocks.watch,
 }))
 vi.mock("../pr-watch/index.js", () => ({ getPRWatcher: mocks.watcher }))
+vi.mock("../pull-request-status/branch-status.js", () => ({ currentBranch: mocks.branch }))
 vi.mock("../agent-worker-context.js", () => ({ isAgentWorker: () => false }))
 
 function run(overrides?: Partial<FermentRun>): FermentRun {
@@ -65,7 +69,8 @@ function openPullRequest(url = "https://github.com/acme/widgets/pull/42", headSh
 	}
 }
 
-function setup(_ctx: ExtensionContext) {
+function setup(ctx: ExtensionContext) {
+	if (ctx.cwd === "/tmp") ctx.cwd = "/work/widgets"
 	const harness = createExtensionApi()
 	fermentV3Extension(harness.api)
 	return harness
@@ -78,6 +83,8 @@ describe("Ferment V3 lifecycle wiring", () => {
 		mocks.findPullRequest.mockResolvedValue(undefined)
 		mocks.watch.mockResolvedValue({ ok: true })
 		mocks.watcher.mockReturnValue({ add: vi.fn() })
+		mocks.branch.mockResolvedValue("feat/ferment-v3")
+		mocks.verify.mockResolvedValue(true)
 		setCurrentFermentRun("test-session", undefined)
 	})
 
@@ -136,6 +143,46 @@ describe("Ferment V3 lifecycle wiring", () => {
 		expect(retry).toMatchObject({ continue: true })
 	})
 
+	it("does not complete work or consume retries for custom repair turns", async () => {
+		const ctx = createContext()
+		const harness = setup(ctx)
+		await harness.emit("session_start", {}, ctx)
+		setCurrentFermentRun("test-session", run())
+		expect(await harness.emit("agent_before_settle", settleEvent("Should I use option A?"), ctx)).toEqual([undefined])
+
+		await harness.emit(
+			"message_start",
+			{
+				message: { role: "custom", customType: "pr_autofix", content: "Repair CI" },
+			},
+			ctx,
+		)
+		expect(await harness.emit("agent_before_settle", settleEvent(), ctx)).toEqual([undefined])
+		expect(await harness.emit("agent_before_settle", settleEvent(), ctx)).toEqual([undefined])
+	})
+
+	it("does not let a parked opening_pr adopt an unrelated later checkout", async () => {
+		const question = createAssistantEntry([{ type: "text", text: "Should I proceed?" }])
+		const ctx = createContext({ sessionManager: { getBranch: () => [question] } })
+		const harness = setup(ctx)
+		await harness.emit("session_start", {}, ctx)
+		setCurrentFermentRun("test-session", run({ phase: "opening_pr" }))
+		harness.emitEvent(BRANCH_PR_OBSERVED_EVENT, {
+			sessionId: "test-session",
+			cwd: "/work/unrelated",
+			branch: "feat/other-work",
+			pullRequest: openPullRequest("https://github.com/acme/widgets/pull/10", "def456", 10),
+		})
+
+		await harness.emit("agent_settled", { aborted: false }, ctx)
+		expect(mocks.watch).not.toHaveBeenCalled()
+		await harness.emit("agent_settled", { aborted: false }, ctx)
+		expect(harness.getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY).at(-1)).toMatchObject({
+			phase: "ended",
+			outcome: "pr_failed",
+		})
+	})
+
 	it("uses the first observed PR, emits telemetry, and starts PR Watch for all repairs", async () => {
 		const ctx = createContext()
 		const harness = setup(ctx)
@@ -144,13 +191,19 @@ describe("Ferment V3 lifecycle wiring", () => {
 		harness.emitEvent(BRANCH_PR_OBSERVED_EVENT, {
 			sessionId: "test-session",
 			cwd: "/work/widgets",
+			branch: "feat/ferment-v3",
 			pullRequest: openPullRequest(),
 		})
 
 		await harness.emit("agent_settled", { aborted: false }, ctx)
 		expect(mocks.watch).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({ id: "run-1" }),
-			{ url: openPullRequest().url, cwd: "/work/widgets", pullRequest: openPullRequest() },
+			{
+				url: openPullRequest().url,
+				cwd: "/work/widgets",
+				branch: "feat/ferment-v3",
+				pullRequest: openPullRequest(),
+			},
 			expect.objectContaining({ ctx }),
 		)
 		expect(harness.emitEvent).toHaveBeenCalledWith("ferment-v3:telemetry", {
@@ -175,6 +228,7 @@ describe("Ferment V3 lifecycle wiring", () => {
 		harness.emitEvent(BRANCH_PR_OBSERVED_EVENT, {
 			sessionId: "test-session",
 			cwd: "/work/widgets",
+			branch: "feat/ferment-v3",
 			pullRequest: openPullRequest(),
 		})
 
@@ -195,6 +249,7 @@ describe("Ferment V3 lifecycle wiring", () => {
 		harness.emitEvent(BRANCH_PR_OBSERVED_EVENT, {
 			sessionId: "test-session",
 			cwd: "/work/widgets",
+			branch: "feat/ferment-v3",
 			pullRequest: openPullRequest(),
 		})
 
@@ -224,14 +279,17 @@ describe("Ferment V3 lifecycle wiring", () => {
 		const harness = setup(ctx)
 		await harness.emit("session_start", {}, ctx)
 		setCurrentFermentRun("test-session", run({ phase: "opening_pr" }))
+		mocks.verify.mockResolvedValueOnce(false)
 		harness.emitEvent(BRANCH_PR_OBSERVED_EVENT, {
 			sessionId: "test-session",
 			cwd: "/work/widgets",
+			branch: "feat/ferment-v3",
 			pullRequest: openPullRequest("https://github.com/acme/widgets/pull/10", "abc", 10),
 		})
 		harness.emitEvent(BRANCH_PR_OBSERVED_EVENT, {
 			sessionId: "test-session",
 			cwd: "/work/widgets",
+			branch: "feat/ferment-v3",
 			pullRequest: openPullRequest("https://github.com/acme/widgets/pull/42", "def456", 42),
 		})
 
@@ -248,9 +306,11 @@ describe("Ferment V3 lifecycle wiring", () => {
 		const harness = setup(ctx)
 		await harness.emit("session_start", {}, ctx)
 		setCurrentFermentRun("test-session", run({ phase: "opening_pr" }))
+		mocks.verify.mockResolvedValue(false)
 		mocks.findPullRequest.mockResolvedValue({
 			url: "https://github.com/acme/widgets/pull/10",
 			cwd: "/work/widgets",
+			branch: "feat/ferment-v3",
 			pullRequest: openPullRequest("https://github.com/acme/widgets/pull/10", "abc", 10),
 		})
 
@@ -270,6 +330,7 @@ describe("Ferment V3 lifecycle wiring", () => {
 		harness.emitEvent(BRANCH_PR_OBSERVED_EVENT, {
 			sessionId: "test-session",
 			cwd: "/work/widgets",
+			branch: "feat/ferment-v3",
 			pullRequest: openPullRequest("https://github.com/acme/widgets/pull/42", "def456", 42),
 		})
 

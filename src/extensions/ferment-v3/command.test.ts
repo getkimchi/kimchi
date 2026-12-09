@@ -186,6 +186,58 @@ describe("startFermentRun", () => {
 		expect(sendUserMessage).toHaveBeenCalled()
 	})
 
+	it("does not end a run that finishes while replacement is confirmed", async () => {
+		let confirm!: () => void
+		const confirmation = new Promise<boolean>((resolve) => {
+			confirm = () => resolve(true)
+		})
+		const previous = activeRun()
+		setCurrentFermentRun("test-session", previous)
+		const { api, getAppendedEntries, emitEvent, sendUserMessage } = createExtensionApi()
+		const ctx = createCommandContext({ cwd })
+		ctx.ui.confirm = vi.fn(async () => confirmation)
+		const starting = startFermentRun(api, ctx, "Replacement", "command")
+		await vi.waitFor(() => expect(ctx.ui.confirm).toHaveBeenCalledOnce())
+
+		setCurrentFermentRun("test-session", undefined)
+		confirm()
+		await expect(starting).resolves.toEqual({
+			started: false,
+			reason: "The active /ferment run changed while replacement was confirmed.",
+		})
+		expect(getAppendedEntries(FERMENT_RUN_ENTRY)).toHaveLength(0)
+		expect(emitEvent).not.toHaveBeenCalledWith("ferment-v3:telemetry", {
+			name: "ferment.run.ended",
+			attributes: expect.objectContaining({ outcome: "replaced" }),
+		})
+		expect(sendUserMessage).not.toHaveBeenCalled()
+	})
+
+	it("does not replace a different run started during confirmation", async () => {
+		let confirm!: () => void
+		const confirmation = new Promise<boolean>((resolve) => {
+			confirm = () => resolve(true)
+		})
+		const previous = activeRun()
+		setCurrentFermentRun("test-session", previous)
+		const { api, getAppendedEntries, sendUserMessage } = createExtensionApi()
+		const ctx = createCommandContext({ cwd })
+		ctx.ui.confirm = vi.fn(async () => confirmation)
+		const starting = startFermentRun(api, ctx, "Replacement", "command")
+		await vi.waitFor(() => expect(ctx.ui.confirm).toHaveBeenCalledOnce())
+
+		const latest = activeRun({ id: "new-run" })
+		setCurrentFermentRun("test-session", latest)
+		confirm()
+		await expect(starting).resolves.toEqual({
+			started: false,
+			reason: "The active /ferment run changed while replacement was confirmed.",
+		})
+		expect(currentFermentRun("test-session")).toEqual(latest)
+		expect(getAppendedEntries(FERMENT_RUN_ENTRY)).toHaveLength(0)
+		expect(sendUserMessage).not.toHaveBeenCalled()
+	})
+
 	it("falls back to default and explains when policy disallows auto", async () => {
 		mocks.autoAllowed = false
 		const { api } = createExtensionApi()

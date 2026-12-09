@@ -1,6 +1,5 @@
 import { execFile } from "node:child_process"
 import type { AssistantMessage } from "@earendil-works/pi-ai"
-import { isAwaitingUserAnswer } from "../orchestration/continuation-nudge.js"
 import type { FermentRun } from "./state.js"
 
 export interface GitDelta {
@@ -12,6 +11,27 @@ export type CompletionDecision =
 	| { kind: "complete" }
 	| { kind: "no_changes" }
 	| { kind: "skip"; reason: "not_completed" | "awaiting_user" | "pending_input" | "plan_mode" }
+
+/** V3's stricter check: summary URLs/code and common conversational offers do not mean a user must answer. */
+export function isV3AwaitingUserAnswer(message: AssistantMessage): boolean {
+	const text = message.content
+		.filter((part) => part.type === "text")
+		.map((part) => part.text)
+		.join("")
+	const withoutCode = text.replace(/```[\s\S]*?```/g, "").replace(/`[^`\n]*`/g, "")
+	const withoutUrls = withoutCode.replace(/https?:\/\/[^\s<>()]+/gi, "")
+	const withoutTrailingOffers = withoutUrls.replace(
+		/\b(?:let me know|feel free to ask|if you have (?:any )?questions|say the word)[^.!?]*[.!?]?\s*$/i,
+		"",
+	)
+	const normalized = withoutTrailingOffers.trim()
+	return (
+		normalized.includes("?") ||
+		/\b(?:waiting (?:on|for) (?:you|your)|await(?:ing)? (?:you|your|the user)|tell me (?:if|whether|which|how|when))\b/i.test(
+			normalized,
+		)
+	)
+}
 
 export function decideCompletion(input: {
 	outcome: "completed" | "aborted" | "error"
@@ -25,7 +45,7 @@ export function decideCompletion(input: {
 	if (input.outcome !== "completed") return { kind: "skip", reason: "not_completed" }
 	if (
 		input.lastAssistant?.stopReason !== "stop" ||
-		(isAwaitingUserAnswer(input.lastAssistant) && input.retryAwaitingUser !== true)
+		(isV3AwaitingUserAnswer(input.lastAssistant) && input.retryAwaitingUser !== true)
 	)
 		return { kind: "skip", reason: "awaiting_user" }
 	if (input.pendingInput) return { kind: "skip", reason: "pending_input" }

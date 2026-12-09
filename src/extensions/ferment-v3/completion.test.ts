@@ -58,6 +58,21 @@ describe("decideCompletion", () => {
 		expect(decision({ lastAssistant: question })).toEqual({ kind: "skip", reason: "awaiting_user" })
 		expect(decision({ lastAssistant: question, retryAwaitingUser: true })).toEqual({ kind: "complete" })
 	})
+
+	it.each([
+		"Completed https://example.test/pr/42?checks=passed without awaiting an answer.",
+		"Handled `response.ok ? continue : stop` and completed the diff. Let me know if you want another pass.",
+		"```ts\nconst state = needsWork ? build : skip\n```\nThe implementation is complete.",
+	])("does not mistake summary punctuation or an offer for a blocking question: %s", (text) => {
+		expect(decision({ lastAssistant: assistant(text) })).toEqual({ kind: "complete" })
+	})
+
+	it.each([
+		"Which option should I choose?",
+		"I'm waiting for your decision.",
+	])("keeps genuine user waits: %s", (text) => {
+		expect(decision({ lastAssistant: assistant(text) })).toEqual({ kind: "skip", reason: "awaiting_user" })
+	})
 })
 
 describe("readGitDelta", () => {

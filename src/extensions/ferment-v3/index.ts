@@ -9,20 +9,20 @@ import type {
 import { withCommandReplyScope } from "../../shared/command-reply-scope.js"
 import { notifyUser } from "../../utils/notify-user.js"
 import { isAgentWorker } from "../agent-worker-context.js"
-import { isAwaitingUserAnswer } from "../orchestration/continuation-nudge.js"
 import { getPermissionMode } from "../permissions/mode-controller.js"
 import { getPRWatcher } from "../pr-watch/index.js"
 import { createSystemPromptBlocks } from "../prompt-construction/system-prompt-blocks.js"
+import { currentBranch } from "../pull-request-status/branch-status.js"
 import { anchorDirectory, observedCommandDirectory } from "../pull-request-status/command-anchor.js"
 import { BRANCH_PR_OBSERVED_EVENT, type BranchPRObservation } from "../pull-request-status/events.js"
 import { startFermentRun } from "./command.js"
-import { decideCompletion, type GitDelta, readGitDelta } from "./completion.js"
+import { decideCompletion, type GitDelta, isV3AwaitingUserAnswer, readGitDelta } from "./completion.js"
 import { renderFermentPromptBlock } from "./prompt-block.js"
 import {
 	buildPrTurnInstruction,
 	type FermentPullRequest,
 	findFermentPullRequest,
-	isFermentRunPullRequest,
+	verifyFermentRunPullRequest,
 	watchFermentPR,
 } from "./pull-request.js"
 import {
@@ -42,13 +42,24 @@ interface SessionRuntime {
 	run?: FermentRun
 	observed?: string
 	pullRequest?: FermentPullRequest
+	pendingPullRequest?: Promise<FermentRun | undefined>
+	prCwd?: string
+	prBranch?: string
+	objectiveTurn?: boolean
 	prCreateSeen: boolean
 	awaitingUserSkipped: boolean
+	noPrAwaitingUserChecked: boolean
 	pendingNoChanges: boolean
 }
 
 function newRuntime(run?: FermentRun): SessionRuntime {
-	return { run, prCreateSeen: false, awaitingUserSkipped: false, pendingNoChanges: false }
+	return {
+		run,
+		prCreateSeen: false,
+		awaitingUserSkipped: false,
+		noPrAwaitingUserChecked: false,
+		pendingNoChanges: false,
+	}
 }
 
 function runEntry(run: FermentRun): CustomEntryDraft {
@@ -103,12 +114,25 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		sessions.set(sessionId, newRuntime(run))
 	}
 
-	function recordPullRequest(ctx: ExtensionContext, pr: FermentPullRequest): FermentRun | undefined {
+	async function prSource(ctx: ExtensionContext, data: SessionRuntime): Promise<{ cwd: string; branch?: string }> {
+		if (!data.prCwd) {
+			const signal = new AbortController().signal
+			const cwd = await anchorDirectory(ctx.cwd, data.observed, signal, Date.now() + 2000)
+			data.prCwd = cwd
+			data.prBranch = await currentBranch(cwd, signal, Date.now() + 2000)
+		}
+		return { cwd: data.prCwd, branch: data.prBranch }
+	}
+
+	async function recordPullRequest(ctx: ExtensionContext, pr: FermentPullRequest): Promise<FermentRun | undefined> {
 		const sessionId = ctx.sessionManager.getSessionId()
 		const run = currentFermentRun(sessionId)
-		if (run?.phase !== "opening_pr" || !isFermentRunPullRequest(run, pr)) return undefined
+		if (run?.phase !== "opening_pr") return undefined
 		const data = runtime(ctx, run)
 		if (data.pullRequest) return data.run
+		const source = await prSource(ctx, data)
+		if (pr.cwd !== source.cwd || pr.branch !== source.branch || !(await verifyFermentRunPullRequest(run, pr)))
+			return undefined
 		data.pullRequest = pr
 		const updated = { ...run, pullRequestUrl: pr.url }
 		data.run = updated
@@ -120,6 +144,20 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 			!data.prCreateSeen,
 		)
 		return updated
+	}
+
+	function observePullRequest(ctx: ExtensionContext, pr: FermentPullRequest): void {
+		const sessionId = ctx.sessionManager.getSessionId()
+		const data = runtime(ctx, currentFermentRun(sessionId))
+		const previous = data.pendingPullRequest ?? Promise.resolve(undefined)
+		const pending = previous
+			.then(() => recordPullRequest(ctx, pr))
+			.then((run) => {
+				if (data.pendingPullRequest === pending) data.pendingPullRequest = undefined
+				return run
+			})
+		data.pendingPullRequest = pending
+		void pending
 	}
 
 	pi.registerCommand("ferment", {
@@ -145,9 +183,10 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		if (!sessions.has(observation.sessionId)) return
 		const context = currentContexts.get(observation.sessionId)
 		if (!context) return
-		recordPullRequest(context, {
+		observePullRequest(context, {
 			url: observation.pullRequest.url,
 			cwd: observation.cwd,
+			branch: observation.branch,
 			pullRequest: observation.pullRequest,
 		})
 	})
@@ -178,7 +217,9 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 	})
 
 	pi.on("message_start", (event, ctx) => {
-		if (event.message.role === "user") runtime(ctx).awaitingUserSkipped = false
+		const userDriven = event.message.role === "user"
+		runtime(ctx).objectiveTurn = userDriven
+		if (userDriven) runtime(ctx).awaitingUserSkipped = false
 	})
 
 	pi.on("agent_before_settle", async (event: AgentBeforeSettleEvent, ctx) => {
@@ -186,6 +227,7 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		const run = currentFermentRun(sessionId)
 		if (run?.phase !== "working") return
 		const data = runtime(ctx, run)
+		if (data.objectiveTurn === false) return
 		const signal = new AbortController().signal
 		let delta: GitDelta
 		try {
@@ -218,6 +260,7 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		const opening = { ...run, phase: "opening_pr" } as const
 		data.run = opening
 		setCurrentFermentRun(sessionId, opening)
+		await prSource(ctx, data)
 		const prWatchAvailable = getPRWatcher(ctx.sessionManager) !== undefined
 		return {
 			entries: [...event.entries, runEntry(opening), prTurnEntry(opening, prWatchAvailable)],
@@ -237,6 +280,7 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 			return
 		}
 		if (run.phase !== "opening_pr") return
+		await data.pendingPullRequest
 		let pr = data.pullRequest
 		let lookupError: string | undefined
 		if (!pr) {
@@ -246,10 +290,10 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 				lookupError = error instanceof Error ? error.message : String(error)
 			}
 		}
-		if (pr && !isFermentRunPullRequest(run, pr)) pr = undefined
-		if (pr) {
-			const observedRun = recordPullRequest(ctx, pr)
-			if (!observedRun) return
+		if (pr && !verifyFermentRunPullRequest(run, pr)) pr = undefined
+		const observedRun = pr ? await recordPullRequest(ctx, pr) : undefined
+		if (pr && !observedRun) pr = undefined
+		if (pr && observedRun) {
 			const result = await watchFermentPR(observedRun, pr, {
 				watcher: getPRWatcher(ctx.sessionManager),
 				ctx,
@@ -273,7 +317,11 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 			return
 		}
 		const assistant = lastAssistant(ctx)
-		if (assistant?.role === "assistant" && isAwaitingUserAnswer(assistant)) return
+		if (assistant?.role === "assistant" && isV3AwaitingUserAnswer(assistant) && !data.noPrAwaitingUserChecked) {
+			data.noPrAwaitingUserChecked = true
+			return
+		}
+		data.noPrAwaitingUserChecked = false
 		const reason = (
 			lookupError ??
 			"No open PR was found for the feature branch. The remote may be unsupported, or pushing or PR creation may have failed"

@@ -160,6 +160,7 @@ describe("findFermentPullRequest", () => {
 		await expect(findFermentPullRequest("/main/widgets", "/linked/widgets/src", signal)).resolves.toEqual({
 			url: pullRequest.url,
 			cwd: "/linked/widgets",
+			branch: "feat/ferment-v3",
 			pullRequest,
 		})
 		expect(discovery.anchor).toHaveBeenCalledWith("/main/widgets", "/linked/widgets/src", signal, expect.any(Number))

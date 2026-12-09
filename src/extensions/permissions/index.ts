@@ -54,7 +54,7 @@ import {
 import { isFermentToolName, isUserFacingFermentToolName } from "../ferment/tool-names.js"
 import { FERMENT_V2_RESOURCE_ID, FERMENT_V2_TOOL_NAMES } from "../ferment-v2/constants.js"
 import { buildApprovedPlanObjective, getFermentV2PlanExecutor } from "../ferment-v2/plan-executor.js"
-import { startFermentRun } from "../ferment-v3/command.js"
+import { prepareFermentRun, startPreparedFermentRun } from "../ferment-v3/command.js"
 import { createBlockedDialogActivity, withBlocked } from "../herdr-events.js"
 import { isIdeConnected } from "../ide-adapter/index.js"
 import { isPathWithin } from "../lsp/utils.js"
@@ -1787,9 +1787,14 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				await executeLocally()
 			} else if (payload.decision === "start_ferment") {
 				const objective = (rawText ?? planText).trim() || (planPath ? `Implement the approved plan at ${planPath}` : "")
+				const prepared = await prepareFermentRun(pi, ctx, objective, "plan_review", { allowPlanMode: true })
+				if (!prepared.started) {
+					notifyPlanReviewClosed(ctx.sessionManager.getSessionId())
+					return
+				}
 				if (!releaseFromPlanForApproval(ctx)) return
 				try {
-					const result = await startFermentRun(pi, ctx, objective, "plan_review")
+					const result = await startPreparedFermentRun(pi, ctx, prepared.preparation)
 					if (result.started) activePlanSlug = undefined
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error)
