@@ -35,6 +35,9 @@ export interface WorkerPass {
 	deadlineMs: number
 }
 
+/** One worker pass, including parent-side observations absent from the worker's own result. */
+export type WorkerPassResult = PassResult & { heartbeatStalled?: boolean }
+
 /** The broad lifecycle stage that prevented a worker pass from finishing. */
 export type WorkerFailureKind = "spawn" | "handshake" | "crash" | "protocol" | "timeout" | "stopped"
 
@@ -67,6 +70,10 @@ export interface ReconcileWorkerOptions {
 export const WORKER_READY_TIMEOUT_MS = 10_000
 /** The lease heartbeat cadence required by the worker protocol. */
 export const WORKER_HEARTBEAT_INTERVAL_MS = 500
+/** A heartbeat gap this long during a running pass means the worker may have refused writes after its 2 s timeout. */
+export const WORKER_HEARTBEAT_STALL_MS = 1_500
+/** How long a killed worker has to exit before it is killed without appeal. */
+export const WORKER_KILL_GRACE_MS = 500
 /** How long cancellation waits for its canceled result before killing the child. */
 export const WORKER_CANCEL_GRACE_MS = 5_000
 /** Extra time beyond the worker's own deadline before the parent stops waiting. */
@@ -86,12 +93,13 @@ interface Handshake {
 interface ActivePass {
 	id: number
 	signal: AbortSignal
-	resolve: (result: PassResult) => void
+	resolve: (result: WorkerPassResult) => void
 	reject: (error: WorkerFailure) => void
 	abortListener: () => void
 	sent: boolean
 	settled: boolean
 	cancelSent: boolean
+	heartbeatStalled?: boolean
 	deadlineTimer?: ReturnType<typeof setTimeout>
 	cancelTimer?: ReturnType<typeof setTimeout>
 }
@@ -107,6 +115,7 @@ export class ReconcileWorker {
 	private isAlive = false
 	private nextPassId = 1
 	private lastProgressNote?: string
+	private lastHeartbeatAt?: number
 
 	constructor(options: ReconcileWorkerOptions) {
 		this.options = options
@@ -119,14 +128,14 @@ export class ReconcileWorker {
 	}
 
 	/** Runs one pass. Starts the child on first use. One pass at a time. */
-	runPass(pass: WorkerPass, signal: AbortSignal): Promise<PassResult> {
+	runPass(pass: WorkerPass, signal: AbortSignal): Promise<WorkerPassResult> {
 		if (this.activePass) throw new Error("A reconciliation worker runs one pass at a time")
 		if (signal.aborted)
 			return Promise.reject(new WorkerFailure("stopped", "The reconciliation pass was stopped before it started"))
 
-		let resolvePass!: (result: PassResult) => void
+		let resolvePass!: (result: WorkerPassResult) => void
 		let rejectPass!: (error: WorkerFailure) => void
-		const result = new Promise<PassResult>((resolve, reject) => {
+		const result = new Promise<WorkerPassResult>((resolve, reject) => {
 			resolvePass = resolve
 			rejectPass = reject
 		})
@@ -159,7 +168,7 @@ export class ReconcileWorker {
 	}
 
 	/** Kills the child now. Safe to call at any time, any number of times. */
-	kill(): void {
+	kill(options: { force?: boolean } = {}): void {
 		const child = this.child
 		const handshake = this.handshake
 		this.handshake = undefined
@@ -174,7 +183,7 @@ export class ReconcileWorker {
 			)
 		this.isAlive = false
 		this.clearHeartbeat()
-		if (child) this.retireChild(child, true)
+		if (child) this.retireChild(child, true, options.force === true)
 	}
 
 	/** Ends stdin, waits briefly, then kills the child and waits for its final exit. */
@@ -252,6 +261,7 @@ export class ReconcileWorker {
 			active.sent = true
 			// A running pass, unlike an idle worker, must keep the parent process alive.
 			this.setReferenced(this.child, true)
+			this.lastHeartbeatAt = undefined
 			this.sendHeartbeat()
 			const message: PassMessage = {
 				type: "pass",
@@ -395,7 +405,12 @@ export class ReconcileWorker {
 				break
 			case "done": {
 				const active = this.activePass
-				if (active?.sent && active.id === message.id) this.settlePass(active, () => active.resolve(message.result))
+				if (active?.sent && active.id === message.id)
+					this.settlePass(active, () =>
+						active.resolve(
+							active.heartbeatStalled === true ? { ...message.result, heartbeatStalled: true } : message.result,
+						),
+					)
 				break
 			}
 			case "error": {
@@ -550,6 +565,16 @@ export class ReconcileWorker {
 	/** Emits the lease heartbeat using the protocol's wall-clock field. */
 	private sendHeartbeat(): void {
 		if (!this.isAlive || !this.child) return
+		const now = performance.now()
+		const active = this.activePass
+		if (
+			active?.sent &&
+			!active.settled &&
+			this.lastHeartbeatAt !== undefined &&
+			now - this.lastHeartbeatAt >= WORKER_HEARTBEAT_STALL_MS
+		)
+			active.heartbeatStalled = true
+		this.lastHeartbeatAt = now
 		this.write(this.child, { type: "heartbeat", at: Date.now() })
 	}
 
@@ -560,17 +585,41 @@ export class ReconcileWorker {
 	}
 
 	/** Retires this exact child so synchronous kill/exit events cannot affect a replacement. */
-	private retireChild(child: ChildProcessWithoutNullStreams, kill: boolean): void {
+	private retireChild(child: ChildProcessWithoutNullStreams, kill: boolean, force = false): void {
 		if (this.child === child) this.child = undefined
 		this.isAlive = false
 		this.clearHeartbeat()
 		this.setReferenced(child, false)
 		if (!kill) return
+		// The worker exits on end of input even when its main thread is blocked.
+		try {
+			child.stdin.destroy()
+		} catch {
+			// A dead or already-destroyed stdin needs no further shutdown work.
+		}
+		if (force) {
+			try {
+				child.kill("SIGKILL")
+			} catch {
+				// Killing an already-dead child is intentionally idempotent.
+			}
+			return
+		}
 		try {
 			child.kill()
 		} catch {
 			// Killing an already-dead child is intentionally idempotent.
 		}
+		if (child.exitCode !== null || child.signalCode !== null) return
+		const timer = setTimeout(() => {
+			try {
+				child.kill("SIGKILL")
+			} catch {
+				// Killing an already-dead child is intentionally idempotent.
+			}
+		}, WORKER_KILL_GRACE_MS)
+		timer.unref()
+		child.once("exit", () => clearTimeout(timer))
 	}
 
 	/** Refs active work and unrefs an idle child, including streams where supported. */
