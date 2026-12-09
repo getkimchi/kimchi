@@ -293,7 +293,9 @@ describe("system prompt stability contract", () => {
 
 				it("keeps the assembled system prompt stable when todos are added, updated, and cleared", async () => {
 					const promptBefore = await harness.buildFinalSystemPrompt()
-					expect(promptBefore).toContain("## Todos")
+					// The todo guidance is no longer a system-prompt section; the
+					// live state arrives via the context event only.
+					expect(promptBefore).not.toContain("## Todos")
 					expect(await harness.buildContextText()).not.toContain("## Current Todos")
 
 					if (surface !== "non-ferment") {
@@ -539,7 +541,7 @@ describe("system prompt stability contract", () => {
 
 					const promptBefore = await harness.buildFinalSystemPrompt()
 					const contextBefore = await harness.buildContextText()
-					expect(promptBefore).toContain("## Todos")
+					expect(promptBefore).not.toContain("## Todos")
 					expect(contextBefore).toContain("## Current Todos")
 					expect(contextBefore).toContain("## Current lifecycle state")
 					expect(contextBefore).toContain("write parser")
@@ -641,29 +643,22 @@ describe("system prompt stability contract", () => {
 			__resetTodoStore()
 		})
 
-		it("holds the static todo-guidance block byte-identical while the supplement appears and disappears with ferment activation", async () => {
+		it("holds the prompt byte-identical while the ferment supplement appears and disappears with ferment activation", async () => {
 			const blocksBefore = renderSystemPromptBlocks(SESSION_ID, { mode: "single" })
-			expect(blocksBefore.map((b) => `${b.owner}/${b.id}`)).toEqual(["todos/todo-guidance"])
+			// No ferment → the supplement renders undefined and the block is skipped.
+			expect(blocksBefore.map((b) => `${b.owner}/${b.id}`)).toEqual([])
 			const promptBefore = await harness.buildFinalSystemPrompt()
-			expect(promptBefore).toContain("## Todos")
+			expect(promptBefore).not.toContain("## Todos")
 			expect(promptBefore).not.toContain(FERMENT_TODO_GUIDANCE)
 
 			setActive(makeFerment())
 
 			const blocksActive = renderSystemPromptBlocks(SESSION_ID, { mode: "single" })
-			expect(blocksActive.map((b) => `${b.owner}/${b.id}`)).toEqual([
-				"todos/todo-guidance",
-				"todos/todo-guidance-ferment",
-			])
-			// The static block is byte-identical — activation mutates only the supplement.
-			expect(blocksActive[0]?.content).toBe(blocksBefore[0]?.content)
-			expect(blocksActive[1]?.content).toBe(FERMENT_TODO_GUIDANCE)
+			expect(blocksActive.map((b) => `${b.owner}/${b.id}`)).toEqual(["todos/todo-guidance-ferment"])
+			expect(blocksActive[0]?.content).toBe(FERMENT_TODO_GUIDANCE)
 
 			const promptActive = await harness.buildFinalSystemPrompt()
-			// The supplement renders immediately after the base guidance (sorted
-			// block ids), so the prompt contains the exact guidance+supplement
-			// sequence as one contiguous run of todo instructions.
-			expect(promptActive).toContain(`${blocksBefore[0]?.content}\n\n${FERMENT_TODO_GUIDANCE}`)
+			expect(promptActive).toContain(FERMENT_TODO_GUIDANCE)
 
 			setActive(undefined)
 
@@ -867,8 +862,8 @@ describe("system prompt stability contract", () => {
 			mode = { mode: "default", initiatedBy: "user", source: "runtime" }
 			const promptDefault = await harness.buildFinalSystemPrompt()
 			expect(promptDefault).not.toContain("Plan mode is active")
-			// Static sections are untouched by the mode toggle.
-			expect(promptDefault).toContain("## Todos")
+			// The task and done sections are untouched by the mode toggle.
+			expect(promptDefault).toContain("## Doing the task")
 
 			mode = { mode: "plan", initiatedBy: "user", source: "runtime" }
 			expect(await harness.buildFinalSystemPrompt()).toBe(promptPlan)

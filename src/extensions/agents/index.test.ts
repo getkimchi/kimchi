@@ -61,9 +61,11 @@ describe("summaryForStatus", () => {
 })
 
 describe("buildAgentToolGuidelines", () => {
-	it("points orchestrators to the Orchestration section instead of duplicating delegation rules", () => {
-		expect(buildAgentToolGuidelines(true)).toContain("Follow the **Orchestration** section")
-		expect(buildAgentToolGuidelines(true)).toContain("Explore-agent prompt shaping")
+	it("carries the delegation rule directly instead of pointing at a prompt section", () => {
+		// The Orchestration section no longer exists in the system prompt, so the
+		// delegation rule the model needs lives here.
+		expect(buildAgentToolGuidelines(true)).toContain("Only spawn an agent when the user explicitly asks for it")
+		expect(buildAgentToolGuidelines(true)).not.toContain("Follow the **Orchestration** section")
 		expect(buildAgentToolGuidelines(true)).not.toContain(
 			"Return decision-ready findings to the parent; do not write files.",
 		)

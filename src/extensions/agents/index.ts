@@ -221,7 +221,7 @@ function waitForAgentCompletion(
 const BACKGROUND_TEXT = {
 	tui: {
 		guidelines: `Guidelines:
-- Follow the **Orchestration** section (workflow, delegation, models, budgets, Explore-agent prompt shaping).
+- Only spawn an agent when the user explicitly asks for it, or when their request or an active skill/workflow calls for it. Otherwise do the work yourself.
 - Choose the mode by dependency: agents run in the background by default, so set run_in_background: false only when the agent blocks your very next action (immediate dependency). If the result is needed for a LATER step, keep it backgrounded and join it with get_subagent_result wait: true when you need it — do not wait right after spawning; do independent work or end your turn first. For fire-and-forget or parallel work, background it and rely on the completion notification; the notification contains the results.
 - One call per task, detailed prompt.
 - Follow-ups: resume_subagent (continue), get_subagent_result (status check or bounded join), steer_subagent (redirect).`,
@@ -245,7 +245,7 @@ Use steer_subagent to send it messages. Do not duplicate this agent's work.`,
 	},
 	detached: {
 		guidelines: `Guidelines:
-- Follow the **Orchestration** section (workflow, delegation, models, budgets, Explore-agent prompt shaping).
+- Only spawn an agent when the user explicitly asks for it, or when their request or an active skill/workflow calls for it. Otherwise do the work yourself.
 - Choose the mode by dependency: in this session agents run in the foreground by default and the Agent call returns the result. Several Agent calls in one response run in parallel, so spawn independent agents together. Completion notifications are NOT delivered after your turn ends here: if you set run_in_background: true to keep working while an agent runs, you MUST join it with get_subagent_result wait: true before ending your turn.
 - One call per task, detailed prompt.
 - Follow-ups: resume_subagent (continue), get_subagent_result (status check or bounded join), steer_subagent (redirect).`,
