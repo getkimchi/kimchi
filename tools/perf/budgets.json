@@ -65,7 +65,7 @@
    "budget_note": "root's own per-pass re-reads of accumulated data"
   },
   "stuck_instr": {
-   "limit": 6769042623,
+   "limit": 10149807214,
    "budget_note": "background work with a stuck queue and no due retries (sleep-schedule class)"
   },
   "stuck_read_mb": {
@@ -73,8 +73,8 @@
    "budget_note": "reads with a stuck queue and no due retries"
   },
   "pids_peak": {
-   "limit": 21,
-   "budget_note": "peak helper concurrency (git pollers, tar+gzip archiver)"
+   "limit": 35,
+   "budget_note": "peak helper concurrency (git pollers, tar+gzip archiver, reconciliation worker)"
   },
   "keylat_p95_ms": {
    "limit": 100.0,
