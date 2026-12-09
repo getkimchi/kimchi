@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { createCommandContext } from "../__mocks__/context.js"
+import { createCommandContext as commandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import type { PermissionModeState } from "../permissions/types.js"
-import { startFermentRun } from "./command.js"
+import { activateFermentObjective, type QueuedFermentRun, startFermentRun } from "./command.js"
 import { git } from "./git.js"
 import { currentFermentRun, FERMENT_RUN_ENTRY, type FermentRun, setCurrentFermentRun } from "./state.js"
 
@@ -29,6 +29,11 @@ vi.mock("../permissions/policy.js", () => ({
 vi.mock("../agent-worker-context.js", () => ({ isAgentWorker: vi.fn(() => mocks.worker) }))
 
 import { setPermissionMode } from "../permissions/mode-controller.js"
+
+const createCommandContext = (...args: Parameters<typeof commandContext>) => {
+	const options = args[0]
+	return commandContext({ ...options, isIdle: options?.isIdle ?? vi.fn(() => true) })
+}
 
 const cwd = "/work/widgets"
 const prompt = { promptForObjective: true }
@@ -77,14 +82,30 @@ describe("startFermentRun", () => {
 		expect(mocks.announce).toHaveBeenCalledExactlyOnceWith("test-session")
 	})
 
-	it("queues while busy and announces that queued turn", async () => {
-		const { api, sendUserMessage } = createExtensionApi()
+	it("defers run bookkeeping until a busy objective actually starts", async () => {
+		const { api, sendUserMessage, getAppendedEntries, emitEvent } = createExtensionApi()
 		const ctx = createCommandContext({ cwd, isIdle: vi.fn(() => false) })
+		let queued: QueuedFermentRun | undefined
 
-		await startFermentRun(api, ctx, "Implement the queue fix", "command")
+		await startFermentRun(api, ctx, "Implement the queue fix", "command", { onQueued: (run) => (queued = run) })
 
 		expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith("Implement the queue fix", { deliverAs: "followUp" })
 		expect(mocks.announce).toHaveBeenCalledExactlyOnceWith("test-session")
+		expect(git).not.toHaveBeenCalled()
+		expect(setPermissionMode).not.toHaveBeenCalled()
+		expect(getAppendedEntries(FERMENT_RUN_ENTRY)).toEqual([])
+		expect(emitEvent).not.toHaveBeenCalled()
+
+		if (!queued) throw new Error("missing queued run")
+		const activated = await activateFermentObjective(api, ctx, queued)
+		expect(activated.startHead).toBe("abc123")
+		expect(activated).not.toHaveProperty("replacedPrevious")
+		expect(git).toHaveBeenCalledExactlyOnceWith(cwd, ["rev-parse", "HEAD"], undefined)
+		expect(currentFermentRun("test-session")?.id).toBe(queued?.id)
+		expect(emitEvent).toHaveBeenCalledWith("ferment-v3:telemetry", {
+			name: "ferment_v3.started",
+			attributes: expect.objectContaining({ run_id: queued?.id }),
+		})
 	})
 
 	it.each([

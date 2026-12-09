@@ -169,6 +169,28 @@ describe("Ferment V3 ACP flow", () => {
 		expect(chatRequests(fixture)).toHaveLength(2)
 	})
 
+	it("retains the busy refusal for extension commands other than /ferment", async () => {
+		let release!: () => void
+		const hold = new Promise<void>((resolve) => {
+			release = resolve
+		})
+		const fixture = await startAcpFixture({
+			artifactName: "ferment-v3-other-busy-command",
+			responses: [{ holdUntil: hold, stream: ["Original turn complete."] }],
+		})
+		fixtures.push(fixture)
+		const sessionId = await newSession(fixture, fixture.workDir)
+		const first = prompt(fixture, sessionId, "hold the ordinary turn")
+		await expect.poll(() => chatRequests(fixture)).toHaveLength(1)
+
+		const other = await prompt(fixture, sessionId, "/compact")
+		expect(other.stopReason).toBe("ERROR")
+		expect(String(other.error)).toContain("a prompt is already in progress for this session")
+		expect(other.chunks).toBe("")
+		release()
+		await expect(first).resolves.toMatchObject({ stopReason: "end_turn" })
+	})
+
 	it("returns usage and refusals as ordinary text to a plain client", async () => {
 		const fixture = await startAcpFixture({ artifactName: "ferment-v3-command-replies", responses: [] })
 		fixtures.push(fixture)

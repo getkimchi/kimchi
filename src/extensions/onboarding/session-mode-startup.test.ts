@@ -5,6 +5,7 @@ import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent"
 import type { TUI } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest"
 import { writeSessionModeWizardSeenAt } from "../../config.js"
+import { isInCommandReplyScope } from "../../shared/command-reply-scope.js"
 import { globalTipRegistry } from "../tips/registry.js"
 import { createSessionModeOnboardingForStartup } from "./session-mode-startup.js"
 
@@ -94,7 +95,7 @@ function createHarness(options: {
 		notify: vi.fn(),
 		editor: vi.fn(async () => "Implement the V3 workflow"),
 	}
-	const ctx = { hasUI: true, ui }
+	const ctx = { hasUI: true, ui, sessionManager: { getSessionId: () => "test-session" } }
 	const extension = createSessionModeOnboardingForStartup({
 		rawArgs: options.rawArgs ?? [],
 		nonInteractiveMode: options.nonInteractiveMode ?? false,
@@ -236,6 +237,21 @@ describe("session mode startup integration", () => {
 
 		expect(harness.ui.editor).toHaveBeenCalledWith("What should /ferment build or fix?", "")
 		expect(startFermentRun).toHaveBeenCalledWith(harness.api, harness.ctx, "Implement the V3 workflow", "onboarding")
+	})
+
+	it("surrounds onboarding notifications with the plain-client command reply scope", async () => {
+		const scoped: boolean[] = []
+		vi.mocked(startFermentRun).mockImplementationOnce(async (_api, ctx) => {
+			ctx.ui.notify("onboarding notice", "info")
+			return { started: true }
+		})
+		const harness = createHarness({ configPath, now })
+		harness.ui.notify.mockImplementation(() => scoped.push(isInCommandReplyScope("test-session")))
+		await harness.start()
+
+		harness.input("\r")
+		await harness.settle()
+		expect(scoped).toEqual([true])
 	})
 
 	it("choosing Ferment supports an injected shared interactive entry", async () => {

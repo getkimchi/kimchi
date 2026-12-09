@@ -107,6 +107,41 @@ function tokenize(segment: string): string[] | undefined {
  * a `cd <path>` segment (the last one wins) or `git -C <path>` at a segment start. Substitutions,
  * `cd -` and bare `cd` return undefined: their target cannot be known without running them.
  */
+function gitSubcommand(tokens: string[]): string | undefined {
+	for (let index = 0; index < tokens.length; index++) {
+		const token = tokens[index]
+		if (["-C", "-c", "--git-dir", "--work-tree", "--exec-path", "--namespace", "--super-prefix"].includes(token))
+			index++
+		else if (!token.startsWith("-")) return token
+	}
+	return undefined
+}
+
+/** Whether a shell command can create or update a GitHub/GitLab PR. Global git flags are allowed. */
+export function isPublishCommand(command: string): boolean {
+	for (const segment of commandSegments(command)) {
+		const tokens = tokenize(segment)
+		if (!tokens) continue
+		const [first, ...rest] = tokens
+		if (first === "git" && gitSubcommand(rest) === "push") return true
+		if (first === "gh" && rest[0] === "pr" && rest[1] === "create") return true
+		if (first === "glab" && rest[0] === "mr" && rest[1] === "create") return true
+	}
+	return false
+}
+
+/** Whether a shell command explicitly creates a GitHub PR or GitLab MR. */
+export function isCreatePullRequestCommand(command: string): boolean {
+	for (const segment of commandSegments(command)) {
+		const tokens = tokenize(segment)
+		if (!tokens) continue
+		const [first, ...rest] = tokens
+		if (first === "gh" && rest[0] === "pr" && rest[1] === "create") return true
+		if (first === "glab" && rest[0] === "mr" && rest[1] === "create") return true
+	}
+	return false
+}
+
 export function observedCommandDirectory(command: string, baseCwd: string): string | undefined {
 	let observed: string | undefined
 	for (const segment of commandSegments(command)) {

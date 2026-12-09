@@ -6,6 +6,7 @@ import { RST_FG, resolvedSemanticFg } from "../../ansi.js"
 import { getParsedCliArgs } from "../../cli-args.js"
 import { isExistingDirectory } from "../../fs-paths.js"
 import { isResourceEnabled } from "../../resources/store.js"
+import { withCommandReplyScope } from "../../shared/command-reply-scope.js"
 import { lookupMcpCall } from "../../shared/mcp-call-lookup.js"
 import * as EntryTriggerRegistry from "../../shared/planning/entry-trigger-registry.js"
 import { derivePlanTitle, slugifyPlanName } from "../../shared/planning/plan-markdown.js"
@@ -1787,16 +1788,26 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				await executeLocally()
 			} else if (payload.decision === "start_ferment") {
 				const objective = (rawText ?? planText).trim() || (planPath ? `Implement the approved plan at ${planPath}` : "")
-				if (!releaseFromPlanForApproval(ctx)) return
-				try {
-					const result = await startFermentRun(pi, ctx, objective, "plan_review")
-					if (result.started) activePlanSlug = undefined
-				} catch (error) {
-					const message = error instanceof Error ? error.message : String(error)
-					notifyUser(ctx, `Could not start this plan as a ferment: ${message}.`, "error")
-				} finally {
-					notifyPlanReviewClosed(ctx.sessionManager.getSessionId())
-				}
+				await withCommandReplyScope(ctx.sessionManager.getSessionId(), async () => {
+					if (!releaseFromPlanForApproval(ctx)) return
+					const restorePlan = () => {
+						const current = getRuntimePermissionMode().mode
+						if (current !== "plan") {
+							changeMode(ctx, current, { mode: "plan", initiatedBy: "user", source: "runtime" }, "ferment_restore")
+						}
+					}
+					try {
+						const result = await startFermentRun(pi, ctx, objective, "plan_review")
+						if (result.started) activePlanSlug = undefined
+						else restorePlan()
+					} catch (error) {
+						restorePlan()
+						const message = error instanceof Error ? error.message : String(error)
+						notifyUser(ctx, `Could not start this plan as a ferment: ${message}.`, "error")
+					} finally {
+						notifyPlanReviewClosed(ctx.sessionManager.getSessionId())
+					}
+				})
 			} else if (payload.decision === "start_cloud") {
 				await executeInCloud()
 			} else if (payload.decision === "feedback") {

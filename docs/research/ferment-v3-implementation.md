@@ -91,7 +91,7 @@ Every new error path, refusal or hidden message in a review of this feature has 
 | D11 | Nudge | Research gate, then a **scope statement**. The agent continues without waiting, and asks the user with the questionnaire tool only when something material is unclear. A question waits for the user's answer, as in any session. |
 | D12 | Authorization | `/ferment` authorizes committing, pushing a feature branch and opening its PR, without asking again. It does not authorize force-pushing, merging or pushing to the default branch. Worktrees are encouraged when useful (unrelated uncommitted changes, or to keep working while the PR is watched) and documented, not required. |
 | D13 | PR creation | **The model opens the PR as part of the task**, using the built-in `open-pr` skill. Kimchi adds no PR turn. |
-| D14 | End of a run | A run ends when Kimchi verifies the run's PR (§5.5), when the user runs `/ferment stop`, when a new `/ferment` replaces it, or when the session ends. Kimchi doesn't detect "done" or "no changes". A run whose model stops without a PR stays active, and the model's own last message says why. |
+| D14 | End and resume | A run ends when Kimchi verifies the run's PR, the user runs `/ferment stop`, or a new `/ferment` replaces it. Normal quit emits best-effort `session_ended` telemetry without finalizing the persisted active entry; quit/resume restores it. `/reload` only clears in-memory observation. Kimchi doesn't detect "done" or "no changes". |
 | D15 | Branch | On a non-default branch that relates to the scope, work there. Otherwise create a feature branch from the up-to-date default branch, or a worktree when there are unrelated uncommitted changes. Never push the default branch. |
 | D16 | Before the PR | One self-review pass over the agent's own diff; no `/review`. No proof of verification is required in the PR body. The PR opens ready for review, not as a draft. |
 | D17 | Existing PR | Push to it, keep its title and body, and add one comment summarizing the run. Kimchi watches it once the push lands (`reused_existing: true`). |
@@ -103,7 +103,7 @@ Every new error path, refusal or hidden message in a review of this feature has 
 
 ## 3. Terms
 
-**Ferment run**: The span from `/ferment <objective>` until Kimchi verifies the run's PR, the user runs `/ferment stop`, a new `/ferment` replaces the run, or the session ends. While a run is active the nudge is in the system prompt and Kimchi looks for the run's PR.
+**Ferment run**: The span from `/ferment <objective>` during activation of its objective until Kimchi verifies the run's PR, the user runs `/ferment stop`, or a new `/ferment` replaces it. While a run is active the nudge is in the system prompt and Kimchi looks for the run's PR. Normal quit leaves the persisted active entry resumable.
 _Avoid_: ferment (as a stored object), objective, V1 phase/step
 
 **Research gate**: The agent's short, targeted look at the code, docs and tests a task touches before it edits anything.
@@ -300,6 +300,8 @@ Then:
 3. Append the run entry and emit `ferment_v3.started`.
 4. `pi.sendUserMessage(objective, ctx.isIdle() ? undefined : { deliverAs: "followUp" })`. This is the fix for the #1902 regression.
 
+When the objective queues behind a busy turn, steps 1–3 wait for its matching `message_start`. Before that event there is no run entry, `startHead`, auto-mode switch, or `ferment_v3.started` event, and publishes from the preceding turn are ignored.
+
 The text after `/ferment` is the objective verbatim. V1 words have no special meaning (D5).
 
 ### 5.4 Nudge
@@ -320,8 +322,8 @@ The block is the same for every run, apart from the optional rule 6. It says not
 ### 5.5 Finding the run's PR and starting PR Watch
 
 **When Kimchi looks.**
-- `tool_execution_start` for `bash`: if the command is a publish command, set `publishSeen`. A `cd <worktree>` updates the anchor directory, as `pull-request-status` does today (`observedCommandDirectory`).
-- `agent_settled`, any outcome, aborted included: if a run is active and `publishSeen` is set, clear `publishSeen` and call `findRunPullRequest` once. Otherwise do nothing. A turn with no publish command costs no git or API call.
+- `tool_execution_start` for `bash`: if the command is a publish command, retain a pending observation with the publish-time directory. Global git flags (including `git -C <worktree> push`) use the same shared detector as pull-request-status. Later cleanup commands cannot change that observation's directory.
+- `agent_settled`, any outcome, aborted included: while a run is active and has an unverified pending observation, call `findRunPullRequest` once. Otherwise do nothing. A failed empty lookup leaves the observation pending, so a slow/backgrounded publish can be found at the next settle. Replacement and session shutdown abort the awaited lookup without moving it to the background; V3 remains ordered before PR Watch.
 
 **What counts as the run's PR** (`findRunPullRequest`):
 1. `lookupBranchPullRequest(anchor, signal)` returns an open PR/MR for the anchor's current branch.
@@ -493,7 +495,7 @@ The required PR-body statement: *what does a client that opts into nothing see c
 | Esc during a run | The turn stops. The run stays active. If a publish command ran before Esc, the PR check still runs. |
 | Turn ends in an error | Nothing special. The run stays active. |
 | The model asks a question (questionnaire or prose) | Nothing special. The question waits for the user. |
-| The model finishes without changes, or decides no PR is needed | It says so. The run stays active until replaced or the session ends; the nudge stays in the prompt (§12). |
+| The model finishes without changes, or decides no PR is needed | It says so. The run stays active until stopped or replaced, including across quit/resume; the nudge stays in the prompt (§12). |
 | Not a git repository, no commits, no remote, no `gh`/`glab` login | The run starts. The model finds out and asks the user (nudge rule 5). Kimchi shows nothing. |
 | Very large repository, slow git | Start runs one `rev-parse HEAD` with a short timeout; on timeout `startHead` is `null` and the run starts. No error. |
 | Dirty tree before the run | The model uses a worktree for unrelated changes (nudge rule 3). Kimchi doesn't inspect the tree. |
@@ -512,7 +514,7 @@ The required PR-body statement: *what does a client that opts into nothing see c
 | Review bot nitpicks | Count against the 3-repair limit; then fixes pause until re-granted. |
 | Merge conflicts on the PR | Not repaired (documented gap). |
 | Restart / resume | The run entry replays: an active run stays active, an ended run stays ended. PR Watch re-watches, but fixes need a re-grant unless the global preference is on (documented). |
-| Session shutdown mid-run | `ferment_v3.ended` with `session_ended`, best effort. |
+| Session shutdown mid-run | Normal quit emits best-effort `ferment_v3.ended` with `session_ended` without appending a terminal run entry. Resume restores the active run. `/reload` clears only in-memory observation and emits nothing. |
 
 ## 9. Tests and review
 
@@ -523,7 +525,7 @@ The required PR-body statement: *what does a client that opts into nothing see c
 | `command.test.ts` | Idle → `sendUserMessage(objective)`. Streaming → `deliverAs: "followUp"`. Print refused. Plan mode and policy refused. A failing or slow `rev-parse` → run starts with `startHead: null` and no notice. `stop` with and without a run, in Plan mode too, any case and spacing. Bare with an active run → status, no prompt. `stop now` and `Stop the flaky test` → objectives. Bare with UI → prompt, typed text is the objective. Bare with UI + cancel/blank → no run, no notice. Bare without UI → usage. Replace confirm yes/no. Default→auto switch and its policy fallback. Auto/yolo untouched. |
 | `prompt-block.test.ts` | Renders only while a run is active. Rule 6 only without a watcher. Stability contract entry. |
 | `pull-request.test.ts` | `findRunPullRequest`: open PR at local HEAD and past `startHead` → found. Head equals `startHead` → undefined. Head differs from local HEAD → undefined. Closed PR, lookup error, unsupported remote → undefined, no throw. `startHead: null` → any open PR at local HEAD. `watchFermentPR`: exact URL and grant; target flags checked; watcher missing; grant error; preference not written. |
-| `index.test.ts` | No publish command → no lookup at settle. Publish command → one lookup at the next settle, flag cleared. Found → run ends `pr_opened`, watch started, events in order. Not found → run stays active, no notice. Aborted settle with a publish command → still checks. Replay restores active and ended runs. Offer not shown for the watched URL. |
+| `index.test.ts` | No publish → no lookup. Pending observations survive empty settles and use their publish-time directory; `git -C` and global flags share the detector. Queued objectives ignore earlier publishes and activate on `message_start`. Found → ordered watch/end events. Replacement and shutdown cancel awaited lookups. Anchor failure → debug only, run active. Normal quit preserves the active entry and emits telemetry; reload restores it. V3's watched URL is not offered again by the later PR Watch handler. |
 | `state.test.ts` | Append, replace, end, replay. |
 
 ### 9.2 End-to-end with the real binary
@@ -607,7 +609,7 @@ V1 TUI scenarios that change with the swap (`ferment-*`, `todo-widget-ferment`, 
 
 ## 12. Known gaps to document
 
-- **A run without a PR stays active.** The nudge stays in the system prompt until a PR is verified, the user runs `/ferment stop`, a new `/ferment` replaces the run, or the session ends.
+- **A run without a PR stays active.** The nudge stays in the system prompt until a PR is verified, the user runs `/ferment stop`, or a new `/ferment` replaces the run. Normal quit/resume preserves it; `/reload` clears only in-memory observation.
 - **No nudge to finish.** If the model stops before opening the PR, nothing reminds it; the user asks it to. Revisit only if live runs show this happens.
 - **Questions wait.** A question the user doesn't answer waits, as in any session.
 - **Unsupported remotes:** the model may open the PR, but Kimchi can't verify it or start PR Watch.

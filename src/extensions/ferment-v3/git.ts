@@ -2,9 +2,6 @@ import { execFile } from "node:child_process"
 
 export const GIT_TIMEOUT_MS = 2000
 
-/** A signal that never fires, for lookups that nothing cancels. */
-export const NEVER_ABORTED: AbortSignal = new AbortController().signal
-
 /** The deadline for resolving a run's checkout or branch, counted from now. */
 export function lookupDeadline(): number {
 	return Date.now() + GIT_TIMEOUT_MS

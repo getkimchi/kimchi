@@ -11,6 +11,19 @@ import { fermentRunEnded, fermentRunStarted } from "./telemetry.js"
 
 export type FermentStartResult = { started: true } | { started: false; reason: string }
 
+export interface QueuedFermentRun {
+	id: string
+	objective: string
+	trigger: FermentRun["trigger"]
+	replacedPrevious: boolean
+}
+
+interface FermentStartOptions {
+	promptForObjective?: boolean
+	onQueued?: (run: QueuedFermentRun) => void
+	onRunEnd?: (run: FermentRun) => void
+}
+
 const OBJECTIVE_PROMPT_TITLE = "🍺  What would you like to ferment?"
 const OBJECTIVE_PROMPT_PLACEHOLDER = "e.g. 'Rewrite login flow' or 'Add OAuth support'"
 
@@ -33,12 +46,43 @@ function status(run: FermentRun): string {
 	return `/ferment run active for ${minutes} min: ${run.objective.slice(0, 80)}. /ferment stop to end it.`
 }
 
+/** Activate bookkeeping when the objective actually reaches the model, not while it waits behind another turn. */
+export async function activateFermentObjective(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	pending: QueuedFermentRun,
+): Promise<FermentRun> {
+	const sessionId = ctx.sessionManager.getSessionId()
+	const startHead = await git(ctx.cwd, ["rev-parse", "HEAD"], undefined)
+		.then((head) => head.trim() || null)
+		.catch(() => null)
+	let switchedToAuto = false
+	const permission = getPermissionMode(sessionId)
+	if (permission?.mode === "default" && isModeAllowed("auto")) {
+		setPermissionMode(sessionId, { mode: "auto", initiatedBy: "system", source: "runtime" })
+		switchedToAuto = true
+	} else if (permission?.mode === "default") {
+		notifyUser(ctx, "Your organization's policy doesn't allow auto mode; /ferment will ask before pushing.", "warning")
+	}
+	const run: FermentRun = {
+		id: pending.id,
+		objective: pending.objective,
+		trigger: pending.trigger,
+		startedAt: new Date().toISOString(),
+		startHead,
+		switchedToAuto,
+	}
+	appendFermentRun(pi, sessionId, run)
+	fermentRunStarted(pi, run, pending.replacedPrevious)
+	return run
+}
+
 export async function startFermentRun(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	objective: string,
 	trigger: FermentRun["trigger"],
-	options?: { promptForObjective?: boolean },
+	options?: FermentStartOptions,
 ): Promise<FermentStartResult> {
 	if (isAgentWorker()) return { started: false, reason: "Ferment is unavailable in agent workers." }
 	if (ctx.mode === "print" || ctx.mode === "json")
@@ -49,6 +93,7 @@ export async function startFermentRun(
 	if (trigger === "command" && objective.trim().toLowerCase() === "stop") {
 		if (!active) return refuse(ctx, "No /ferment run is active.", "info")
 		const ended = endFermentRun(pi, sessionId, active, "stopped")
+		options?.onRunEnd?.(ended)
 		fermentRunEnded(pi, ended, "stopped")
 		notifyUser(ctx, "Stopped the /ferment run. The session continues as normal; nothing was undone.", "info")
 		return { started: false, reason: "stopped" }
@@ -73,36 +118,22 @@ export async function startFermentRun(
 		if (currentFermentRun(sessionId)?.id !== previous.id)
 			return { started: false, reason: "The active /ferment run changed while replacement was confirmed." }
 		const replaced = endFermentRun(pi, sessionId, previous, "replaced")
+		options?.onRunEnd?.(replaced)
 		fermentRunEnded(pi, replaced, "replaced")
 	}
 
-	const startHead = await git(ctx.cwd, ["rev-parse", "HEAD"], undefined)
-		.then((head) => head.trim() || null)
-		.catch(() => null)
-
-	let switchedToAuto = false
-	const permission = getPermissionMode(sessionId)
-	if (permission?.mode === "default" && isModeAllowed("auto")) {
-		setPermissionMode(sessionId, { mode: "auto", initiatedBy: "system", source: "runtime" })
-		switchedToAuto = true
-	} else if (permission?.mode === "default") {
-		notifyUser(ctx, "Your organization's policy doesn't allow auto mode; /ferment will ask before pushing.", "warning")
-	}
-
-	const run: FermentRun = {
+	const pending: QueuedFermentRun = {
 		id: randomUUID(),
 		objective,
 		trigger,
-		startedAt: new Date().toISOString(),
-		startHead,
-		switchedToAuto,
+		replacedPrevious: previous !== undefined,
 	}
-	appendFermentRun(pi, sessionId, run)
-	fermentRunStarted(pi, run, previous !== undefined)
-	if (ctx.isIdle()) {
-		pi.sendUserMessage(objective)
-	} else {
+	if (!ctx.isIdle()) {
+		options?.onQueued?.(pending)
 		pi.sendUserMessage(objective, { deliverAs: "followUp" })
+	} else {
+		await activateFermentObjective(pi, ctx, pending)
+		pi.sendUserMessage(objective)
 	}
 	announceQueuedTurn(sessionId)
 	return { started: true }

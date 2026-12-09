@@ -1826,7 +1826,7 @@ export class KimchiAcpAgent {
 		}
 		if (busyCommand) {
 			const name = busyCommand.slice(1).split(/\s/, 1)[0]
-			if (!entry.session.extensionRunner.getCommand(name)) {
+			if (name !== "ferment" || !entry.session.extensionRunner.getCommand(name)) {
 				throw RequestError.invalidRequest(undefined, "a prompt is already in progress for this session")
 			}
 		}

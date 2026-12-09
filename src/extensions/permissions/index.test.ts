@@ -18,6 +18,7 @@ import { registerAcpPrompter, unregisterAcpPrompter } from "../../modes/acp/perm
 import { resetOrgPolicyForTests } from "../../org-policy.js"
 import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "../../project-scope-trust.js"
 import { isResourceEnabled } from "../../resources/store.js"
+import { isInCommandReplyScope } from "../../shared/command-reply-scope.js"
 import { registerMcpCallLookup } from "../../shared/mcp-call-lookup.js"
 import { UNRETAINED_PLAN_NOTICE } from "../../shared/planning/plan-markdown.js"
 import {
@@ -3754,7 +3755,7 @@ describe("plan mode assumption detection", () => {
 			rmSync(cwd, { recursive: true, force: true })
 		}
 	})
-	it("releases Plan mode and keeps the active run when replacement is declined", async () => {
+	it("restores Plan mode and keeps the active run when replacement is declined", async () => {
 		const previous: FermentRun = {
 			id: "previous-ferment",
 			objective: "Existing task",
@@ -3776,7 +3777,7 @@ describe("plan mode assumption detection", () => {
 			await vi.waitFor(() => expect(ctx.ui.confirm).toHaveBeenCalledOnce())
 			expect(harness.pi.sendUserMessage).not.toHaveBeenCalled()
 			expect(harness.pi.appendEntry).not.toHaveBeenCalledWith(FERMENT_RUN_ENTRY, expect.anything())
-			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("auto")
+			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("plan")
 			expect(existsSync(join(cwd, ".kimchi", "plans"))).toBe(true)
 		} finally {
 			rmSync(cwd, { recursive: true, force: true })
@@ -8515,6 +8516,10 @@ describe("adhoc submit_plan org-policy dead-ends", () => {
 			const ctx = createMockContext(["Start as ferment"])
 			ctx.cwd = tmpDir
 			ctx.isIdle = vi.fn(() => true)
+			const scoped: boolean[] = []
+			ctx.ui.notify = vi.fn(() => {
+				scoped.push(isInCommandReplyScope(TEST_SESSION_ID))
+			})
 			await submitPlan(harness, PLAN, ctx)
 			await vi.waitFor(() => expect(harness.pi.sendUserMessage).toHaveBeenCalledExactlyOnceWith(PLAN))
 			expect(ctx.ui.notify).toHaveBeenCalledWith(
@@ -8524,6 +8529,8 @@ describe("adhoc submit_plan org-policy dead-ends", () => {
 			expect(harness.pi.sendUserMessage).toHaveBeenCalledExactlyOnceWith(PLAN)
 			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("default")
 			expect(ctx.ui.setStatus).not.toHaveBeenCalledWith("ferment-degraded", expect.anything())
+			expect(scoped.length).toBeGreaterThan(0)
+			expect(scoped.every(Boolean)).toBe(true)
 		} finally {
 			setCurrentFermentRun(TEST_SESSION_ID, undefined)
 			rmSync(tmpDir, { recursive: true, force: true })

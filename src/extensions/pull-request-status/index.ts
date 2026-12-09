@@ -21,12 +21,11 @@ import {
 	type WorkStateRequest,
 } from "../work-attribution.js"
 import { currentBranch, lookupBranchPullRequest } from "./branch-status.js"
-import { anchorDirectory, directoryLabel, observedCommandDirectory } from "./command-anchor.js"
+import { anchorDirectory, directoryLabel, isPublishCommand, observedCommandDirectory } from "./command-anchor.js"
 import { BRANCH_PR_OBSERVED_EVENT, type BranchPRObservation, WORK_PR_OBSERVED_EVENT } from "./events.js"
 
 /** A branch's PR is asked for again only after a branch change, a push or PR creation, or this long. */
 const BRANCH_REFRESH_MS = 5 * 60_000
-const PUBLISH_COMMAND = /\b(?:git\s+push|gh\s+pr\s+create|glab\s+mr\s+create)\b/
 
 export default function pullRequestStatusExtension(pi: ExtensionAPI): void {
 	let context: ExtensionContext | undefined
@@ -351,7 +350,7 @@ export default function pullRequestStatusExtension(pi: ExtensionAPI): void {
 	pi.on("tool_execution_start", (event) => {
 		const command = event.args?.command
 		if (event.toolName !== "bash" || typeof command !== "string") return
-		if (PUBLISH_COMMAND.test(command)) publishing.add(event.toolCallId)
+		if (isPublishCommand(command)) publishing.add(event.toolCallId)
 		// A `cd <worktree>` moves the branch this status reports on, so the anchor follows it.
 		observeCommand(command, context?.cwd)
 	})

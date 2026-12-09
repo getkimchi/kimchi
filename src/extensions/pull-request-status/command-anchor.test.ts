@@ -3,7 +3,13 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
-import { anchorDirectory, directoryLabel, observedCommandDirectory } from "./command-anchor.js"
+import {
+	anchorDirectory,
+	directoryLabel,
+	isCreatePullRequestCommand,
+	isPublishCommand,
+	observedCommandDirectory,
+} from "./command-anchor.js"
 
 /** Real temp-directory roots, so realpath comparisons behave as in production. */
 let root: string
@@ -142,6 +148,38 @@ describe("anchorDirectory with a real repository", () => {
 		const plain = scratch("plain")
 		const target = scratch("plain-target")
 		expect(await anchorDirectory(plain, target, new AbortController().signal, Date.now() + 5000)).toBe(plain)
+	})
+})
+
+describe("publish command detection", () => {
+	it.each([
+		"git push -u origin feature",
+		"git -C /tmp/worktree push -u origin feature",
+		"git --no-pager -C /tmp/worktree push",
+		"git -c core.editor=true --git-dir /tmp/worktree/.git push",
+		"git --exec-path=/usr/libexec/git-core push",
+		"cd /tmp/worktree && git -C. push",
+		"gh pr create --fill",
+		"glab mr create --fill",
+	])("recognizes %s as a publish command", (command) => {
+		expect(isPublishCommand(command)).toBe(true)
+	})
+
+	it.each([
+		"git -C /tmp/worktree status",
+		"git -C /tmp/worktree",
+		"gh pr merge",
+		"glab mr close",
+		"echo git push",
+	])("does not treat %s as a publish command", (command) => {
+		expect(isPublishCommand(command)).toBe(false)
+	})
+
+	it("distinguishes PR creation from publishing an existing PR", () => {
+		expect(isCreatePullRequestCommand("gh pr create --fill")).toBe(true)
+		expect(isCreatePullRequestCommand("glab mr create --fill")).toBe(true)
+		expect(isCreatePullRequestCommand("git -C /tmp/worktree push")).toBe(false)
+		expect(isCreatePullRequestCommand("gh pr comment 42")).toBe(false)
 	})
 })
 
