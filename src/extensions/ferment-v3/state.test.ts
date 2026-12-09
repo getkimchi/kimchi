@@ -8,7 +8,7 @@ function run(overrides?: Partial<FermentRun>): FermentRun {
 		objective: "Build the regular flow",
 		trigger: "command",
 		startedAt: "2026-12-09T10:00:00.000Z",
-		baseline: { head: "abc123", branch: "feat/ferment-v3" },
+		baseline: { head: "abc123", branch: "feat/ferment-v3", root: "/repo", fingerprint: "baseline" },
 		phase: "working",
 		switchedToAuto: false,
 		...overrides,

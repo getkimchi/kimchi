@@ -135,6 +135,37 @@ describe("Ferment V3 ACP flow", () => {
 		})
 	})
 
+	it("returns usage and refusals as ordinary text to a plain client", async () => {
+		const fixture = await startAcpFixture({ artifactName: "ferment-v3-command-replies", responses: [] })
+		fixtures.push(fixture)
+		const sessionId = await newSession(fixture, fixture.workDir)
+
+		const usage = await prompt(fixture, sessionId, "/ferment")
+		expect(usage.chunks).toContain("Usage: /ferment <what to build or fix>")
+		const nonGit = await prompt(fixture, sessionId, "/ferment do work")
+		expect(nonGit.chunks).toContain("/ferment needs a git repository.")
+		await fixture.conn.request("session/set_config_option", {
+			sessionId,
+			configId: "permissions-mode",
+			value: "plan",
+		})
+		const plan = await prompt(fixture, sessionId, "/ferment do work")
+		expect(plan.chunks).toContain("Leave Plan mode to start a /ferment run.")
+		expect(chatRequests(fixture)).toHaveLength(0)
+
+		const restricted = await startAcpFixture({
+			artifactName: "ferment-v3-org-policy-reply",
+			policy: { modes: { plan: true, default: false, auto: false, yolo: false } },
+			responses: [],
+		})
+		fixtures.push(restricted)
+		const restrictedSession = await newSession(restricted, restricted.workDir)
+		const policy = await prompt(restricted, restrictedSession, "/ferment do work")
+		// Plan-only policy resolves startup to Plan mode; the direct org-policy command guard is unit-tested.
+		expect(policy.chunks).toContain("Leave Plan mode to start a /ferment run.")
+		expect(chatRequests(restricted)).toHaveLength(0)
+	})
+
 	it("replays the visible PR answer but not the run entry or hidden PR instruction", async () => {
 		const fixture = await startAcpFixture({ artifactName: "ferment-v3-replay", responses: [] })
 		fixtures.push(fixture)

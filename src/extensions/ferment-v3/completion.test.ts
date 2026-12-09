@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { AssistantMessage } from "@earendil-works/pi-ai"
-import { describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { createAssistantEntry } from "../__mocks__/session-entries.js"
-import { decideCompletion, readGitDelta } from "./completion.js"
+import { decideCompletion, readBaseline, readGitDelta } from "./completion.js"
 
 function assistant(text: string): AssistantMessage {
 	const entry = createAssistantEntry([{ type: "text", text }])
@@ -63,6 +63,7 @@ describe("decideCompletion", () => {
 		"Completed https://example.test/pr/42?checks=passed without awaiting an answer.",
 		"Handled `response.ok ? continue : stop` and completed the diff. Let me know if you want another pass.",
 		"```ts\nconst state = needsWork ? build : skip\n```\nThe implementation is complete.",
+		"The PR needs reviewer approval before it can merge; that is up to the repository owners.",
 	])("does not mistake summary punctuation or an offer for a blocking question: %s", (text) => {
 		expect(decision({ lastAssistant: assistant(text) })).toEqual({ kind: "complete" })
 	})
@@ -70,6 +71,9 @@ describe("decideCompletion", () => {
 	it.each([
 		"Which option should I choose?",
 		"I'm waiting for your decision.",
+		"The branch is pushed. Please approve this evidence scenario so I can record it and finish opening the PR.",
+		"Recording the demo needs your approval.",
+		"Once you confirm the label, I'll open the PR.",
 	])("keeps genuine user waits: %s", (text) => {
 		expect(decision({ lastAssistant: assistant(text) })).toEqual({ kind: "skip", reason: "awaiting_user" })
 	})
@@ -85,8 +89,7 @@ describe("readGitDelta", () => {
 			await writeFile(join(repo, "file.txt"), "before\n")
 			execFileSync("git", ["add", "file.txt"], { cwd: repo })
 			execFileSync("git", ["commit", "-qm", "initial"], { cwd: repo })
-			const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim()
-			const baseline = { head, branch: "main" }
+			const baseline = await readBaseline(repo)
 
 			expect(await readGitDelta(repo, baseline, new AbortController().signal)).toEqual({
 				headMoved: false,
@@ -106,5 +109,110 @@ describe("readGitDelta", () => {
 		} finally {
 			await rm(repo, { recursive: true, force: true })
 		}
+	})
+
+	describe("with changes already in the checkout when the run started", () => {
+		async function dirtyRepo(): Promise<string> {
+			const repo = await mkdtemp(join(tmpdir(), "ferment-v3-fingerprint-"))
+			execFileSync("git", ["init", "-q"], { cwd: repo })
+			execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo })
+			execFileSync("git", ["config", "user.name", "Test"], { cwd: repo })
+			await mkdir(join(repo, "pkg"))
+			await writeFile(join(repo, "pkg", "tracked.txt"), "committed\n")
+			execFileSync("git", ["add", "."], { cwd: repo })
+			execFileSync("git", ["commit", "-qm", "initial"], { cwd: repo })
+			await writeFile(join(repo, "pkg", "tracked.txt"), "pre-existing edit\n")
+			await writeFile(join(repo, "notes.txt"), "pre-existing untracked\n")
+			return repo
+		}
+
+		let repo: string
+		beforeEach(async () => {
+			repo = await dirtyRepo()
+		})
+		afterEach(async () => {
+			await rm(repo, { recursive: true, force: true })
+		})
+
+		it("does not count the existing tracked and untracked changes", async () => {
+			const baseline = await readBaseline(repo)
+
+			expect(await readGitDelta(repo, baseline, new AbortController().signal)).toEqual({
+				headMoved: false,
+				dirty: false,
+			})
+		})
+
+		it("counts a same-size rewrite of an existing untracked file", async () => {
+			const baseline = await readBaseline(repo)
+			await writeFile(join(repo, "notes.txt"), "rewritten by the run!!\n")
+
+			expect(await readGitDelta(repo, baseline, new AbortController().signal)).toEqual({
+				headMoved: false,
+				dirty: true,
+			})
+		})
+
+		it("counts a further edit to an already-modified tracked file", async () => {
+			const baseline = await readBaseline(repo)
+			await writeFile(join(repo, "pkg", "tracked.txt"), "pre-existing edit\nplus the run\n")
+
+			expect(await readGitDelta(repo, baseline, new AbortController().signal)).toEqual({
+				headMoved: false,
+				dirty: true,
+			})
+		})
+
+		it("compares the whole checkout when started from a subdirectory", async () => {
+			const baseline = await readBaseline(join(repo, "pkg"))
+
+			expect(await readGitDelta(repo, baseline, new AbortController().signal)).toEqual({
+				headMoved: false,
+				dirty: false,
+			})
+			await writeFile(join(repo, "new-at-root.txt"), "run output\n")
+			expect(await readGitDelta(join(repo, "pkg"), baseline, new AbortController().signal)).toEqual({
+				headMoved: false,
+				dirty: true,
+			})
+		})
+
+		it("handles nested repositories, symlinks and large untracked files", async () => {
+			await mkdir(join(repo, "nested"))
+			execFileSync("git", ["init", "-q"], { cwd: join(repo, "nested") })
+			await writeFile(join(repo, "nested", "inner.txt"), "inner\n")
+			await symlink("notes.txt", join(repo, "link.txt"))
+			await writeFile(join(repo, "big.bin"), Buffer.alloc(2 * 1024 * 1024, 1))
+			const baseline = await readBaseline(repo)
+
+			expect(await readGitDelta(repo, baseline, new AbortController().signal)).toEqual({
+				headMoved: false,
+				dirty: false,
+			})
+			await writeFile(join(repo, "big.bin"), Buffer.alloc(3 * 1024 * 1024, 1))
+			expect(await readGitDelta(repo, baseline, new AbortController().signal)).toEqual({
+				headMoved: false,
+				dirty: true,
+			})
+		})
+
+		it("counts any uncommitted change in a different worktree the agent moved into", async () => {
+			const baseline = await readBaseline(repo)
+			const worktree = `${repo}-wt`
+			execFileSync("git", ["worktree", "add", "-q", "-b", "feature", worktree], { cwd: repo })
+			try {
+				expect(await readGitDelta(worktree, baseline, new AbortController().signal)).toEqual({
+					headMoved: false,
+					dirty: false,
+				})
+				await writeFile(join(worktree, "feature.txt"), "run output\n")
+				expect(await readGitDelta(worktree, baseline, new AbortController().signal)).toEqual({
+					headMoved: false,
+					dirty: true,
+				})
+			} finally {
+				await rm(worktree, { recursive: true, force: true })
+			}
+		})
 	})
 })

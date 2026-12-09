@@ -169,7 +169,7 @@ The completed PR is watched with `autoFix: true` and `mode: "all"`, covering CI 
 
 Starting from default permission mode switches the session to auto without replacing the saved preference, and stays there after the run. Organization policy, Plan mode, non-git directories, and missing provider support still produce explicit failures. If the agent is already processing, `/ferment` queues its objective as a follow-up. A second active run starts only after replacement is confirmed.
 
-Use a git worktree when unrelated uncommitted changes should remain isolated or when you want to continue other work while the PR is watched. New worktrees need their own dependency and ignored-file setup.
+Only edits made after `/ferment` starts count as the run's work; uncommitted changes already in the checkout are not mistaken for it. Use a git worktree when unrelated uncommitted changes should remain isolated or when you want to continue other work while the PR is watched. New worktrees need their own dependency and ignored-file setup.
 
 PR Watch does not repair merge conflicts and does not reply on review threads. After a restart, automatic repairs need a new grant unless automatic watching is enabled globally. Existing `.kimchi/ferments/` V1 runs cannot be resumed by this command; `--ferment-oneshot` and `--init-git` retain the legacy V1 path for Terminal-Bench.
 

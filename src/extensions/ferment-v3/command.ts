@@ -1,10 +1,10 @@
-import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { notifyUser } from "../../utils/notify-user.js"
 import { isAgentWorker } from "../agent-worker-context.js"
 import { getPermissionMode, setPermissionMode } from "../permissions/mode-controller.js"
 import { isFermentRunnable, isModeAllowed } from "../permissions/policy.js"
+import { NotAGitRepositoryError, readBaseline } from "./completion.js"
 import { appendFermentRun, currentFermentRun, type FermentRun } from "./state.js"
 import { fermentRunEnded, fermentRunStarted } from "./telemetry.js"
 
@@ -18,22 +18,6 @@ export interface FermentStartPreparation {
 
 export type FermentStartResult = { started: true } | { started: false; reason: string }
 type PreparationResult = { started: true; preparation: FermentStartPreparation } | { started: false; reason: string }
-
-function git(cwd: string, args: string[]): Promise<string> {
-	return new Promise((resolve, reject) => {
-		execFile("git", args, { cwd, timeout: 2000, encoding: "utf8" }, (error, stdout) => {
-			if (error) reject(error)
-			else resolve(stdout.trim())
-		})
-	})
-}
-
-async function readBaseline(cwd: string): Promise<FermentRun["baseline"]> {
-	await git(cwd, ["rev-parse", "--show-toplevel"])
-	const head = await git(cwd, ["rev-parse", "HEAD"])
-	const branch = await git(cwd, ["symbolic-ref", "--short", "-q", "HEAD"]).catch(() => null)
-	return { head, branch: branch || null }
-}
 
 function refuse(ctx: ExtensionContext, reason: string, severity: "info" | "warning" | "error"): PreparationResult {
 	notifyUser(ctx, reason, severity)
@@ -59,8 +43,10 @@ export async function prepareFermentRun(
 	let baseline: FermentRun["baseline"]
 	try {
 		baseline = await readBaseline(ctx.cwd)
-	} catch {
-		return refuse(ctx, "/ferment needs a git repository.", "error")
+	} catch (error) {
+		if (error instanceof NotAGitRepositoryError) return refuse(ctx, "/ferment needs a git repository.", "error")
+		const reason = (error instanceof Error ? error.message : String(error)).split("\n")[0]
+		return refuse(ctx, `/ferment couldn't read the git checkout: ${reason}`, "error")
 	}
 	const previous = currentFermentRun(sessionId)
 	if (previous && !(await ctx.ui.confirm("Replace the active /ferment run?", "The new objective starts a new run.")))

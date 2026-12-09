@@ -23,6 +23,8 @@ Done when the diff contains only the intended task changes and obvious self-revi
 
 ## 3. Commit and push
 
+Stage only changes made for this task or Ferment run. Never stage pre-existing unrelated changes.
+
 Commit with a concise conventional message consistent with the repository's history. Then run:
 
 ```bash

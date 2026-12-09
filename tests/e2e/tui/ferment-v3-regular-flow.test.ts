@@ -52,6 +52,31 @@ test("an idle /ferment sends an ordinary prompt with the research-and-scope nudg
 	)
 })
 
+test("pre-existing changes do not trigger the PR turn for a no-edit run", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "ferment-v3-pre-existing-dirty",
+			gitInit: true,
+			seedHome: seedGitRepository,
+			responses: [{ stream: ["Finished without editing because nothing was requested."] }],
+		},
+		async (fixture, trace) => {
+			writeFileSync(join(fixture.workDir, "answer.txt"), "pre-existing tracked edit\n")
+			writeFileSync(join(fixture.workDir, "secret.txt"), "pre-existing untracked content\n")
+			const baseline = git(fixture.workDir, "rev-parse", "HEAD")
+
+			terminal.submit("/ferment explain the existing answer file without editing it")
+			await waitForText(terminal, "Finished without changes; no PR opened")
+
+			expect(chatRequests(fixture)).toHaveLength(1)
+			expect(JSON.stringify(chatRequests(fixture)[0].body)).not.toContain("The /ferment task is complete")
+			expect(git(fixture.workDir, "rev-parse", "HEAD")).toBe(baseline)
+			trace.step("pre-existing tracked and untracked dirt produced no commit, push, or PR turn")
+		},
+	)
+})
+
 test("a busy /ferment queues a follow-up without an already-processing error", async ({ terminal }) => {
 	let release!: () => void
 	const hold = new Promise<void>((resolve) => {

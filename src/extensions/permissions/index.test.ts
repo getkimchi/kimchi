@@ -3751,7 +3751,7 @@ describe("plan mode assumption detection", () => {
 			objective: "Existing task",
 			trigger: "command",
 			startedAt: "2026-12-09T10:00:00.000Z",
-			baseline: { head: "before", branch: "main" },
+			baseline: { head: "before", branch: "main", root: "/repo", fingerprint: "baseline" },
 			phase: "working",
 			switchedToAuto: false,
 		}

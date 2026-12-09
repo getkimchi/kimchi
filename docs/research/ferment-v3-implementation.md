@@ -226,7 +226,7 @@ export interface FermentRun {
 	objective: string
 	trigger: "command" | "plan_review" | "onboarding"
 	startedAt: string
-	baseline: { head: string; branch: string | null } // git is required (D8)
+	baseline: { head: string; branch: string | null; root: string; fingerprint: string } // git is required (D8)
 	phase: FermentRunPhase
 	switchedToAuto: boolean
 	pullRequestUrl?: string
@@ -279,11 +279,11 @@ The guards run in this order:
 6. **Not a git repository** (`git rev-parse --show-toplevel` fails): refuse with "/ferment needs a git repository."
 7. **A run is `working` or `opening_pr`:** ask "Replace the active /ferment run?" with `ctx.ui.confirm` (ACP maps it to a permission card). On yes, end the old run with outcome `replaced`. On no, stop.
 
-Every refusal and the usage text must reach the user in every client. In TUI, `ctx.ui.notify`. In ACP, plain clients ignore `pi_notify`, so the command has no visible reply there. Find a reply path during implementation (§13, V1). If none exists without a new wire surface, stop and ask for approval before adding one.
+Every refusal and the usage text must reach the user in every client. In TUI, `ctx.ui.notify`. In ACP, the command runs inside `withCommandReplyScope`, and `acp-ui-context.ts` mirrors command-owned notifications to the standard `agent_message_chunk` update for plain clients while retaining the existing `pi_notify`. This adds no capability or wire surface.
 
 Then:
 
-1. Capture the baseline: `git rev-parse HEAD` and `git symbolic-ref --short -q HEAD`.
+1. Capture the baseline: `git rev-parse HEAD`, `git symbolic-ref --short -q HEAD`, and a SHA-256 fingerprint of the tracked diff plus untracked paths and blob hashes. The fingerprint stores no source text, so pre-existing working-tree changes are not mistaken for run output. Rule (owner decision): only edits made after `/ferment` starts count as the run's work. `root` is the checkout top level; a delta computed in a different checkout (an agent-created worktree) has no snapshot, so any uncommitted change or moved HEAD there counts. The snapshot is bounded (10 s, streamed hashing, large untracked files hashed by size and mtime); if it cannot be read the run refuses to start. Open follow-up, not built: asking at `/ferment` start whether to include existing uncommitted changes.
 2. Permission mode: if the current mode is `default` and `isModeAllowed("auto")`, call `setPermissionMode(sessionId, { mode: "auto", initiatedBy: <non-user>, source: "runtime" })`. Use a non-user initiator so the user's saved default isn't rewritten; check the exact field values against [mode.ts](../../src/extensions/permissions/mode.ts). Record `switchedToAuto`. If auto isn't allowed, say "Your organization's policy doesn't allow auto mode; /ferment will ask before pushing." Never touch `auto`, `yolo` or `plan`. Never restore afterwards (D9).
 3. Append the run entry with `phase: "working"`, and emit `ferment.run.started`.
 4. `pi.sendUserMessage(objective, ctx.isIdle() ? undefined : { deliverAs: "followUp" })`. This is the fix for the #1902 regression.
@@ -299,7 +299,7 @@ A block with owner `ferment-v3`, id `ferment-run`, rendered only while the sessi
 > 1. Research gate: before editing, read the code, docs and tests this task touches with a few targeted reads, not a survey.
 > 2. Scope statement: write "Doing X, not Y, done when Z" in one or two sentences, then start. Ask with the questionnaire tool only when something material is unclear.
 > 3. Work on a feature branch. If the current non-default branch is unrelated to this task, branch from the up-to-date default branch. Use a git worktree when the tree has unrelated uncommitted changes.
-> 4. When the work is done, stop. Kimchi will ask you to open the PR.
+> 4. When the work is done, stop: write no final summary or wrap-up, and send no Inbox message or other notification. Kimchi will ask you to open the PR next, and that reply carries the PR URL.
 
 The follow-up PR adds a sentence about marking recommended answers (§6).
 
@@ -307,7 +307,7 @@ The follow-up PR adds a sentence about marking recommended answers (§6).
 
 In `agent_before_settle`, only for a `working` run:
 
-1. Run `readGitDelta` (HEAD moved from the baseline, or the tree is dirty) with a short timeout.
+1. Run `readGitDelta` (HEAD moved from the baseline, or the working-tree fingerprint differs) with a short timeout.
 2. Run `decideCompletion`:
    - `outcome !== "completed"` → skip. This covers error; aborts don't reach this hook.
    - The last assistant message doesn't have `stopReason: "stop"`, or it matches `isAwaitingUserAnswer` → skip (`awaiting_user`).
@@ -345,7 +345,8 @@ The continuation runs inside the same run, so the ACP prompt stays open until it
 | PR found, watcher missing or failed (untrusted checkout, ACP without opt-in) | `pr_opened` | `ok: false, reason` | For ACP without opt-in, the reply already says so (§5.5). Otherwise a notice with the reason, plus "/pr-watch to retry". |
 | No PR found, aborted | Back to `working` | — | Nothing. The next completion asks again. |
 | No PR found, the agent waits on the user (`isAwaitingUserAnswer`) | Stay `opening_pr`; check again at the next settle | — | The agent's question |
-| No PR found otherwise | `pr_failed` | — | A notice with the reason (unsupported remote, default branch, push or `gh` failure, no credentials), plus "open the PR yourself, then /pr-watch". |
+| PR turn ended waiting on the user (V3 awaiting-answer check) | stays `opening_pr` | — | No notice; the PR is looked up again after the next turn. |
+| No PR found otherwise | `pr_failed` | — | A notice naming the real cause: unsupported remote, failed lookup, push left no remote branch with the commits, or pushed but no open PR (quotes the first line of the agent's last message), plus "open the PR yourself, then /pr-watch". |
 
 Emit `ferment.run.pr_opened` when the PR is first found, and `ferment.run.ended` when the run ends. The nudge stops rendering once the run leaves `working`.
 

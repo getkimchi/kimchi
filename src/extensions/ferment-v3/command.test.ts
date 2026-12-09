@@ -7,6 +7,7 @@ import { createCommandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import type { PermissionModeState } from "../permissions/types.js"
 import { startFermentRun } from "./command.js"
+import { readGitDelta } from "./completion.js"
 import { currentFermentRun, FERMENT_RUN_ENTRY, type FermentRun, setCurrentFermentRun } from "./state.js"
 
 const mocks = vi.hoisted(() => ({
@@ -49,7 +50,7 @@ function activeRun(overrides?: Partial<FermentRun>): FermentRun {
 		objective: "Old objective",
 		trigger: "command",
 		startedAt: "2026-12-09T09:00:00.000Z",
-		baseline: { head: "old", branch: "old" },
+		baseline: { head: "old", branch: "old", root: "/repo", fingerprint: "baseline" },
 		phase: "working",
 		switchedToAuto: false,
 		...overrides,
@@ -92,6 +93,26 @@ describe("startFermentRun", () => {
 		expect(events).toHaveBeenCalledWith("ferment-v3:telemetry", {
 			name: "ferment.run.started",
 			attributes: expect.objectContaining({ run_id: runs[0].id, replaced_previous: false, switched_to_auto: true }),
+		})
+	})
+
+	it("ignores pre-existing tracked and untracked changes when detecting run output", async () => {
+		await writeFile(join(cwd, "README.md"), "pre-existing tracked edit\n")
+		await writeFile(join(cwd, "notes.txt"), "pre-existing untracked edit\n")
+		const { api, getAppendedEntries } = createExtensionApi()
+		const ctx = createCommandContext({ cwd })
+
+		await startFermentRun(api, ctx, "Do not edit anything", "command")
+		const baseline = getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)[0].baseline
+		await expect(readGitDelta(cwd, baseline, new AbortController().signal)).resolves.toEqual({
+			headMoved: false,
+			dirty: false,
+		})
+
+		await writeFile(join(cwd, "notes.txt"), "content changed by the run\n")
+		await expect(readGitDelta(cwd, baseline, new AbortController().signal)).resolves.toEqual({
+			headMoved: false,
+			dirty: true,
 		})
 	})
 
@@ -152,6 +173,22 @@ describe("startFermentRun", () => {
 			expect(sendUserMessage).not.toHaveBeenCalled()
 		} finally {
 			await rm(outside, { recursive: true, force: true })
+		}
+	})
+
+	it("names the git failure instead of claiming a repository is missing", async () => {
+		const unborn = await mkdtemp(join(tmpdir(), "ferment-v3-unborn-"))
+		try {
+			git(unborn, "init", "-q")
+			const { api, sendUserMessage } = createExtensionApi()
+			const ctx = createCommandContext({ cwd: unborn })
+
+			const result = await startFermentRun(api, ctx, "Do work", "command")
+			expect(result.started).toBe(false)
+			expect(result.started === false && result.reason).toMatch(/^\/ferment couldn't read the git checkout: /)
+			expect(sendUserMessage).not.toHaveBeenCalled()
+		} finally {
+			await rm(unborn, { recursive: true, force: true })
 		}
 	})
 

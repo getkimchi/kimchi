@@ -10,7 +10,8 @@ export interface FermentRun {
 	objective: string
 	trigger: "command" | "plan_review" | "onboarding"
 	startedAt: string
-	baseline: { head: string; branch: string | null }
+	/** `root` is the checkout's top level; `fingerprint` hashes its uncommitted changes when the run started. */
+	baseline: { head: string; branch: string | null; root: string; fingerprint: string }
 	phase: FermentRunPhase
 	switchedToAuto: boolean
 	pullRequestUrl?: string
@@ -29,6 +30,8 @@ function isFermentRun(value: unknown): value is FermentRun {
 		typeof run.startedAt === "string" &&
 		typeof run.baseline?.head === "string" &&
 		(typeof run.baseline.branch === "string" || run.baseline.branch === null) &&
+		typeof run.baseline.root === "string" &&
+		typeof run.baseline.fingerprint === "string" &&
 		(run.phase === "working" || run.phase === "opening_pr" || run.phase === "ended") &&
 		typeof run.switchedToAuto === "boolean"
 	)

@@ -23,7 +23,7 @@ While the run is `working`, a dynamic system-prompt block asks the agent to:
 1. Read the relevant code, docs, and tests with a short research gate rather than a broad survey.
 2. State “Doing X, not Y, done when Z” in one or two sentences before editing.
 3. Continue without waiting for scope approval and use the questionnaire only for materially unclear decisions.
-4. Stop when the work is done so Kimchi can request the PR turn.
+4. Stop when the work is done, with no final summary and no Inbox or other notification, so Kimchi can request the PR turn. Its reply carries the PR URL.
 
 The block disappears when the run enters `opening_pr` or ends.
 
@@ -43,7 +43,7 @@ A new worktree does not inherit installed dependencies, ignored `.env` files, or
 
 ## Completion and the PR turn
 
-A completed run has an ordinary terminal assistant response, is not waiting for the user, has no pending queued input, is outside Plan mode, and changed either HEAD or the working tree since its baseline. Aborted and error outcomes are not completed.
+A completed run has an ordinary terminal assistant response, is not waiting for the user, has no pending queued input, is outside Plan mode, and changed either HEAD or the working tree since the run started. Only edits made after `/ferment` starts count: when the run starts, Kimchi records a baseline (HEAD plus SHA-256 fingerprints of the tracked diff and of untracked paths and file contents, with size and mtime for files over 1 MiB; no source text is stored), so uncommitted work already in the checkout does not make a run "complete". If the agent works in a different git worktree, any uncommitted change or moved HEAD there counts. The snapshot is bounded at 10 seconds; if it cannot be read the run refuses to start. The PR turn tells the agent not to stage pre-existing unrelated changes. Starting a run does not ask whether to include existing uncommitted changes; that is an open follow-up. Aborted and error outcomes are not completed.
 
 With no changes, the run ends and reports **Finished without changes; no PR opened**. Otherwise Kimchi appends one hidden custom-message turn with the built-in `open-pr` skill. The skill:
 
@@ -55,7 +55,7 @@ With no changes, the run ends and reports **Finished without changes; no PR open
 
 The PR turn is a continuation inside the same agent run. In ACP it arrives before the originating `session/prompt` receives its stop reason. Its hidden instruction and the run's custom state entry are omitted from replay; the visible assistant answer replays normally.
 
-If no open PR can be verified, an aborted PR turn returns to `working`, while an actual question stays in `opening_pr`. Other failures end as `pr_failed` with a notice, including an unsupported remote, no credentials, a rejected push, provider CLI failure, or still being on the default branch. Open the PR yourself and then use `/pr-watch` to recover.
+If no open PR can be verified, an aborted PR turn returns to `working`. A PR turn that ends waiting on the user (for example, approving demo evidence) stays in `opening_pr`, and the PR is looked up again after the next turn. Otherwise the run ends as `pr_failed`, and the notice names the real cause: an unsupported remote, a failed lookup, a push that left no remote branch with the commits, or a pushed branch with no matching open PR (quoting the first line of the agent's last message). Open the PR yourself and then use `/pr-watch` to recover.
 
 ## PR Watch
 
