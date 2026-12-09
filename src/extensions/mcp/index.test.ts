@@ -1981,6 +1981,50 @@ describe("upstream MCP adapter facade", () => {
 		const description = harness.getRegisteredTools().find(({ name }) => name === "mcp")?.description
 		expect(description).not.toContain("mcpScript")
 		expect(description).toContain("Non-MCP Kimchi tools")
+		expect(description).not.toContain("organization connectors")
+	})
+
+	it("documents organization connectors on every active configured gateway", async () => {
+		configState.config = {
+			mcpServers: {
+				"configured-gateway": { url: "https://api.cast.ai/mcp" },
+				"secondary-gateway": { url: "https://api.eu.cast.ai/mcp" },
+			},
+		}
+		gatewayState.addresses = ["https://api.cast.ai/mcp", "https://api.eu.cast.ai/mcp"]
+		const harness = createExtensionApi()
+		mcpAdapterExtension(harness.api)
+		await start(harness)
+
+		upstream.api?.registerTool(tool("mcp", "MCP"))
+		const description = harness.getRegisteredTool("mcp").description
+		expect(description).toContain('Active gateway server names: "configured-gateway", "secondary-gateway"')
+		for (const name of ["configured-gateway", "secondary-gateway"]) {
+			expect(description).toContain(`mcp({ server: "${name}" })`)
+		}
+		expect(description).toContain("one MCP server that provides tools from multiple organization connectors")
+		expect(description).toContain("Only connectors whose credentials are available to the user appear in its tools")
+		expect(description).toContain("`/mcp` lists the user's organization connectors and provides authentication")
+	})
+
+	it("keeps connector guidance stable across proxy registration and session changes", async () => {
+		configState.config = { mcpServers: { docs: { url: "https://example.test/mcp" } } }
+		gatewayState.server = { name: "kimchi-mcp-gateway", entry: { url: "https://api.cast.ai/mcp" } }
+		const harness = createExtensionApi()
+
+		mcpAdapterExtension(harness.api)
+		await start(harness)
+		upstream.api?.registerTool(tool("mcp", "MCP"))
+		const registered = harness.getRegisteredTool("mcp").description
+
+		upstream.api?.registerTool(tool("mcp", "MCP"))
+		expect(harness.getRegisteredTool("mcp").description).toBe(registered)
+		configState.config = { mcpServers: {} }
+		await restart(harness)
+		upstream.api?.registerTool(tool("mcp", "MCP"))
+		const refreshed = harness.getRegisteredTool("mcp").description
+		expect(refreshed).toContain("organization connectors")
+		expect(refreshed).not.toContain("docs")
 	})
 
 	it("does not rewrite MCP server-owned direct-tool descriptions", async () => {

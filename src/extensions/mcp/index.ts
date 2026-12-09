@@ -62,6 +62,8 @@ import { collectReadOnlyMcpWireNames } from "./read-only.js"
 import { cleanupStrayMcpOAuthEntriesBestEffort } from "./stray-oauth-entry-cleanup.js"
 
 const MCP_PROXY_TOOL = "mcp"
+const MCP_CONNECTOR_DISCOVERY =
+	"A Kimchi MCP gateway is one MCP server that provides tools from multiple organization connectors, such as Calendar or Slack. Only connectors whose credentials are available to the user appear in its tools. `/mcp` lists the user's organization connectors and provides authentication."
 const MCP_SCRIPT_TOOL = "mcpScript"
 const MCP_SCRIPT_RECOMMENDATION = "When one request needs several MCP calls with logic between them, use mcpScript. "
 const MCP_MANUAL_SETUP = "Add your servers to .mcp.json (project) or ~/.config/mcp/mcp.json (global), then run /reload."
@@ -159,6 +161,14 @@ interface FirstStartState {
 
 interface McpToolSurfacePolicy {
 	suppressedToolNames: Set<string>
+}
+
+/** Static connector guidance; gateway names change only on configuration or runtime registration. */
+function connectorDiscoveryDescription(serverNames: ReadonlySet<string>): string {
+	if (serverNames.size === 0) return ""
+	const names = [...serverNames].sort()
+	const lookup = names.map((name) => `mcp({ server: "${name}" })`).join(" or ")
+	return `\n\n${MCP_CONNECTOR_DISCOVERY} Active gateway server name${names.length === 1 ? "" : "s"}: ${names.map((name) => `"${name}"`).join(", ")}. List available connector tools with ${lookup}.`
 }
 
 function createMcpToolSurfacePolicy(config: McpConfig): McpToolSurfacePolicy {
@@ -285,6 +295,7 @@ function createUpstreamApi(
 	captureHandler: (event: CapturedUpstreamEvent, handler: UpstreamLifecycleHandler) => void,
 	getReadOnlyToolNames: (server?: string) => readonly string[],
 	isReadOnlyGatewayTool: (toolName: string, server?: string) => boolean,
+	getGatewayServerNames: () => ReadonlySet<string>,
 	oauthTurnContinuation?: McpOAuthTurnContinuation,
 	parentSessionId?: string,
 ): ExtensionAPI {
@@ -328,7 +339,9 @@ function createUpstreamApi(
 						...tool,
 						description:
 							tool.name === MCP_PROXY_TOOL
-								? brandMcpAdapterText(tool.description.replace(MCP_SCRIPT_RECOMMENDATION, ""))
+								? brandMcpAdapterText(
+										`${tool.description.replace(MCP_SCRIPT_RECOMMENDATION, "").trim()}${connectorDiscoveryDescription(getGatewayServerNames())}`,
+									)
 								: tool.description,
 					}
 					const execute = brandedTool.execute.bind(brandedTool)
@@ -724,6 +737,7 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 					},
 					(server) => collectReadOnlyMcpWireNames(store.catalog().candidates, server),
 					(toolName, server) => isReadOnlyQualifiedMcpGatewayTool(store.catalog(), toolName, server),
+					() => activeGatewayServerNames,
 					oauthTurnContinuation,
 					options.parentSessionId,
 				),
