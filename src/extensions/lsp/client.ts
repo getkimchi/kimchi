@@ -1,4 +1,5 @@
 // extensions/lsp/client.ts
+import { execFile } from "node:child_process"
 import { debuglog } from "node:util"
 import {
 	EFFECTIVE_IDLE_EVICT_MS,
@@ -8,6 +9,13 @@ import {
 	OPEN_DOCS_MAX,
 } from "./lifecycle-constants.js"
 import { resolveTsserverPath } from "./servers.js"
+import {
+	assertCanAcquireServer,
+	assertCanAcquireServerAtRoot,
+	isWorkspaceTypeScript,
+	type LspExecutionScope,
+	TypeScriptProjectTrustError,
+} from "./trust-policy.js"
 import type {
 	BunProcess,
 	Diagnostic,
@@ -339,8 +347,146 @@ function removeClientFromRegistries(client: LspClient): void {
 	}
 }
 
-export async function getOrCreateClient(config: ServerConfig, cwd: string): Promise<LspClient> {
-	const key = `${config.command}:${cwd}`
+const TYPESCRIPT_REVOCATION_ERROR = "TypeScript LSP stopped because project trust was revoked."
+const PROCESS_TREE_TIMEOUT_MS = 5000
+
+function hasErrnoCode(err: unknown, code: string): boolean {
+	return typeof err === "object" && err !== null && "code" in err && err.code === code
+}
+
+async function withTerminationTimeout(work: Promise<void>, client: LspClient): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined
+	try {
+		await Promise.race([
+			work,
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(
+					() => reject(new Error(`Cannot terminate TypeScript LSP process tree for ${client.name}: timed out`)),
+					PROCESS_TREE_TIMEOUT_MS,
+				)
+			}),
+		])
+	} finally {
+		if (timer) clearTimeout(timer)
+	}
+}
+
+const goneProcessGroups = new WeakSet<LspClient>()
+
+async function terminateProcessTree(client: LspClient): Promise<void> {
+	const pid = client.proc.pid
+	if (pid === undefined) throw new Error(`Cannot terminate TypeScript LSP process tree for ${client.name}: missing PID`)
+
+	if (process.platform === "win32") {
+		const taskkill = new Promise<void>((resolve, reject) => {
+			execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, (err) => {
+				if (err) reject(new Error(`Cannot terminate TypeScript LSP process tree for ${client.name}`, { cause: err }))
+				else resolve()
+			})
+		})
+		await withTerminationTimeout(
+			taskkill.then(() => client.proc.exited),
+			client,
+		)
+		return
+	}
+
+	const terminateGroup = async (): Promise<void> => {
+		// Once the group is confirmed gone, its id can be reused by an
+		// unrelated group. A retry must only wait for the exit, never signal.
+		if (goneProcessGroups.has(client)) {
+			await client.proc.exited
+			return
+		}
+		try {
+			process.kill(-pid, "SIGKILL")
+		} catch (err) {
+			if (!hasErrnoCode(err, "ESRCH")) {
+				throw new Error(`Cannot terminate TypeScript LSP process tree for ${client.name}`, { cause: err })
+			}
+		}
+		const deadline = Date.now() + PROCESS_TREE_TIMEOUT_MS
+		while (true) {
+			try {
+				process.kill(-pid, 0)
+			} catch (err) {
+				if (hasErrnoCode(err, "ESRCH")) {
+					goneProcessGroups.add(client)
+					break
+				}
+				throw new Error(`Cannot verify TypeScript LSP process-tree termination for ${client.name}`, { cause: err })
+			}
+			if (Date.now() >= deadline) throw new Error(`TypeScript LSP process tree survived revocation for ${client.name}`)
+			await new Promise((resolve) => setTimeout(resolve, 20))
+		}
+		await client.proc.exited
+	}
+	await withTerminationTimeout(terminateGroup(), client)
+}
+
+/** Identity-based teardown state is independent of acquisition registries.
+ *  Failed and in-flight trees stay retryable; a healthy same-key replacement
+ *  is a different object and cannot overwrite this state. */
+const revokedTypeScriptClients = new Set<LspClient>()
+const revocationTeardowns = new Map<LspClient, Promise<void>>()
+/** Every workspace TypeScript chain whose process has not exited. Eviction
+ *  and dead-client teardown drop a chain from `clients` before its process
+ *  tree is gone, so revocation cannot rely on the registry alone. */
+const liveTypeScriptClients = new Set<LspClient>()
+
+/** Fake test processes never exit, so their chains would leak into later
+ *  revocation tests. Production chains leave the set on process exit. */
+export function resetLiveTypeScriptClientsForTests(): void {
+	liveTypeScriptClients.clear()
+}
+
+function detachTypeScriptClient(client: LspClient): void {
+	revokedTypeScriptClients.add(client)
+	removeClientFromRegistries(client)
+	for (const key of fileOperationLocks.keys()) {
+		if (key.startsWith(`${client.name}:`)) fileOperationLocks.delete(key)
+	}
+	const err = new Error(TYPESCRIPT_REVOCATION_ERROR)
+	for (const pending of client.pendingRequests.values()) pending.reject(err)
+	client.pendingRequests.clear()
+	client.settleProjectLoaded(err)
+}
+
+function sharedTeardown(client: LspClient): Promise<void> {
+	const existing = revocationTeardowns.get(client)
+	if (existing) return existing
+	const teardown = terminateProcessTree(client)
+	revocationTeardowns.set(client, teardown)
+	teardown.then(
+		() => {
+			revocationTeardowns.delete(client)
+			revokedTypeScriptClients.delete(client)
+		},
+		// The client stays in the revoked set so a later denial retries the
+		// actual process tree.
+		() => revocationTeardowns.delete(client),
+	)
+	return teardown
+}
+
+/** Revoke every workspace TypeScript chain conservatively. POSIX clients own
+ *  a process group, so waiting for the group to disappear proves classic
+ *  wrapper and tsserver descendants are gone rather than only the wrapper. */
+export async function terminateWorkspaceTypeScriptClients(): Promise<void> {
+	for (const client of [...liveTypeScriptClients]) detachTypeScriptClient(client)
+
+	const outcomes = await Promise.allSettled([...revokedTypeScriptClients].map(sharedTeardown))
+	const failure = outcomes.find((outcome) => outcome.status === "rejected")
+	if (failure) throw failure.reason
+}
+
+export async function getOrCreateClient(
+	config: ServerConfig,
+	clientRoot: string,
+	scope: LspExecutionScope,
+): Promise<LspClient> {
+	assertCanAcquireServerAtRoot(config, clientRoot, scope)
+	const key = `${config.command}:${clientRoot}`
 
 	const existing = clients.get(key)
 	if (existing) {
@@ -348,8 +494,16 @@ export async function getOrCreateClient(config: ServerConfig, cwd: string): Prom
 		return existing
 	}
 
+	assertCanAcquireServer(config, scope)
 	const existingLock = clientLocks.get(key)
-	if (existingLock) return existingLock
+	if (existingLock) {
+		const client = await existingLock
+		assertCanAcquireServer(config, scope)
+		return client
+	}
+
+	// Keep denial before eviction and in the same synchronous segment as spawn.
+	assertCanAcquireServer(config, scope)
 
 	// Cap concurrent chains. A real server plus its spawned children (two
 	// tsserver processes + typings installer) is a GB-class allocation — the
@@ -372,11 +526,14 @@ export async function getOrCreateClient(config: ServerConfig, cwd: string): Prom
 		// Bun global available at runtime but not typed — use globalThis cast
 		// biome-ignore lint/suspicious/noExplicitAny: Bun not typed without @types/bun
 		const Bun = (globalThis as any).Bun
+		assertCanAcquireServer(config, scope)
 		const proc = Bun.spawn([config.command, ...(config.args ?? [])], {
-			cwd,
+			cwd: clientRoot,
 			stdin: "pipe",
 			stdout: "pipe",
 			stderr: "pipe",
+			// POSIX revocation signals this client's complete process group.
+			detached: process.platform !== "win32" && isWorkspaceTypeScript(config),
 		}) as BunProcess
 
 		let settleProjectLoaded!: (err?: Error) => void
@@ -395,7 +552,8 @@ export async function getOrCreateClient(config: ServerConfig, cwd: string): Prom
 
 		const client: LspClient = {
 			name: key,
-			cwd,
+			cwd: clientRoot,
+			workspaceTypeScript: isWorkspaceTypeScript(config),
 			proc,
 			requestId: 0,
 			diagnostics: new Map(),
@@ -413,10 +571,12 @@ export async function getOrCreateClient(config: ServerConfig, cwd: string): Prom
 			settleProjectLoaded,
 		}
 		clients.set(key, client)
+		if (client.workspaceTypeScript) liveTypeScriptClients.add(client)
 		ensureReaperRunning()
 
 		// biome-ignore lint/suspicious/noExplicitAny: Bun not typed without @types/bun
 		;(proc as any).exited.then(() => {
+			liveTypeScriptClients.delete(client)
 			// This handler runs when the process dies — possibly during/after
 			// an eviction grace window in which a same-key respawn A' already
 			// took the registry slot. Deleting by key would drop A' from every
@@ -480,7 +640,7 @@ export async function getOrCreateClient(config: ServerConfig, cwd: string): Prom
 		try {
 			const initOpts = { ...(config.initOptions ?? {}) }
 			if (config.command === "typescript-language-server") {
-				const tsserverPath = resolveTsserverPath(cwd)
+				const tsserverPath = resolveTsserverPath(clientRoot)
 				if (tsserverPath) {
 					const existing = typeof initOpts.tsserver === "object" && initOpts.tsserver !== null ? initOpts.tsserver : {}
 					initOpts.tsserver = { ...existing, path: tsserverPath }
@@ -488,11 +648,11 @@ export async function getOrCreateClient(config: ServerConfig, cwd: string): Prom
 			}
 			await sendRequest(client, "initialize", {
 				processId: process.pid,
-				rootUri: fileToUri(cwd),
-				rootPath: cwd,
+				rootUri: fileToUri(clientRoot),
+				rootPath: clientRoot,
 				capabilities: CLIENT_CAPABILITIES,
 				initializationOptions: initOpts,
-				workspaceFolders: [{ uri: fileToUri(cwd), name: cwd.split("/").pop() ?? "workspace" }],
+				workspaceFolders: [{ uri: fileToUri(clientRoot), name: clientRoot.split("/").pop() ?? "workspace" }],
 			})
 			await sendNotification(client, "initialized", {})
 			// Servers that never emit $/progress cycles (e.g. the TypeScript 7
@@ -513,6 +673,9 @@ export async function getOrCreateClient(config: ServerConfig, cwd: string): Prom
 	})()
 
 	clientLocks.set(key, clientPromise)
+	clientPromise.catch((err) => {
+		if (err instanceof TypeScriptProjectTrustError) deleteIfOwned(clientLocks, key, clientPromise)
+	})
 	return clientPromise
 }
 

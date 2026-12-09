@@ -62,7 +62,8 @@ export const CATEGORY_PATHS: Record<BlockedTrustCategory, readonly string[]> = {
  * kimchi state, `.claude/settings*.json` is Claude Code config,
  * tags/plans/ferments are workflow state Studio does not render banners for,
  * and `.agents/rules` wants an `agent_rules` category (deferred, like
- * `mcp_servers`).
+ * `mcp_servers`). TypeScript markers and SDKs signal execution trust but do
+ * not map to an existing blocked resource category.
  */
 export const UNCLASSIFIED_TRUST_PATHS: readonly string[] = [
 	join(".kimchi", "permissions.json"),
@@ -81,6 +82,12 @@ export const UNCLASSIFIED_TRUST_PATHS: readonly string[] = [
 	join(".agents", "rules"),
 	join(".claude", "settings.json"),
 	join(".claude", "settings.local.json"),
+	"package.json",
+	"tsconfig.json",
+	join("node_modules", "typescript"),
+	join(".vscode", "pnpify", "typescript"),
+	join(".yarn", "sdks", "typescript"),
+	join(".pnpm", "sdks", "typescript"),
 ]
 
 /**

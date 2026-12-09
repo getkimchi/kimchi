@@ -9,8 +9,10 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { resetProjectScopeTrustForTests, setProjectWorkspaceCodeAllowed } from "../../project-scope-trust.js"
 import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { TYPESCRIPT_PROJECT_TRUST_ERROR, TypeScriptProjectTrustError } from "./trust-policy.js"
 
 const mocks = vi.hoisted(() => {
 	const tsServer = {
@@ -36,6 +38,7 @@ const mocks = vi.hoisted(() => {
 		waitForDiagnostics: vi.fn(async () => false),
 		detectServers: vi.fn(() => [tsServer]),
 		detectMissingCandidates: vi.fn(() => []),
+		detectTrustBlockedCandidates: vi.fn(() => []),
 		detectServerForPath: vi.fn(() => null),
 		serverForFile: vi.fn((filePath: string) => (filePath.endsWith(".ts") ? tsServer : null)),
 		findRoot: vi.fn((_file: string, _server: string, sessionCwd: string) => sessionCwd),
@@ -58,6 +61,7 @@ vi.mock("./client.js", () => ({
 vi.mock("./servers.js", () => ({
 	detectServers: mocks.detectServers,
 	detectMissingCandidates: mocks.detectMissingCandidates,
+	detectTrustBlockedCandidates: mocks.detectTrustBlockedCandidates,
 	detectServerForPath: mocks.detectServerForPath,
 	serverForFile: mocks.serverForFile,
 	findRoot: mocks.findRoot,
@@ -94,6 +98,7 @@ function makeSession(files?: string[]) {
 	for (const name of files ?? []) {
 		fs.writeFileSync(path.join(dir, name), "{}\n")
 	}
+	setProjectWorkspaceCodeAllowed(dir, true)
 	const ext = createExtensionApi()
 	lspExtension(ext.api)
 	// Spy without silencing: the raw console must stay silent, so a regression
@@ -112,6 +117,7 @@ function readToolResult(filePath: string) {
 
 describe("lsp file sync failure handling", () => {
 	beforeEach(() => {
+		resetProjectScopeTrustForTests()
 		debug.mockReset()
 		mocks.getOrCreateClient.mockReset().mockRejectedValue(new Error(INIT_FAILURE))
 		mocks.ensureFileOpen.mockReset().mockResolvedValue(undefined)
@@ -119,6 +125,7 @@ describe("lsp file sync failure handling", () => {
 		mocks.waitForDiagnostics.mockReset().mockResolvedValue(false)
 		mocks.detectServers.mockReset().mockReturnValue([mocks.tsServer])
 		mocks.detectMissingCandidates.mockReset().mockReturnValue([])
+		mocks.detectTrustBlockedCandidates.mockReset().mockReturnValue([])
 		// No lazy mid-session activation by default — the lazy-activation
 		// tests in lsp-lazy-activation.test.ts cover that wiring with the real
 		// detection primitive.
@@ -131,6 +138,7 @@ describe("lsp file sync failure handling", () => {
 
 	afterEach(() => {
 		vi.restoreAllMocks()
+		resetProjectScopeTrustForTests()
 	})
 
 	it("ignores read tool results — no spawn, no open, no output", async () => {
@@ -326,6 +334,80 @@ describe("lsp file sync failure handling", () => {
 		).rejects.toThrow(/failed to start for this session/)
 		expect(mocks.getOrCreateClient).toHaveBeenCalledTimes(1)
 		expect(debug).toHaveBeenCalledTimes(1)
+	})
+
+	it("returns only the policy error when revocation follows an operational failure", async () => {
+		const { dir, ext, consoleSpy } = makeSession()
+		const sessionCtx = createContext({ cwd: dir })
+		await ext.getHandler<unknown, unknown>("session_start")(null, sessionCtx)
+		const diagnosticTool = ext.getRegisteredTool("lsp_diagnostics")
+		const params = { file_path: path.join(dir, "foo.ts") }
+
+		await expect(
+			diagnosticTool.execute(
+				"operational-failure",
+				params,
+				undefined as never,
+				undefined as never,
+				sessionCtx as never,
+			),
+		).rejects.toThrow(INIT_FAILURE)
+		expect(mocks.getOrCreateClient).toHaveBeenCalledTimes(1)
+		expect(debug).toHaveBeenCalledTimes(1)
+
+		setProjectWorkspaceCodeAllowed(dir, false)
+		await expect(
+			diagnosticTool.execute(
+				"stale-after-revocation",
+				params,
+				undefined as never,
+				undefined as never,
+				sessionCtx as never,
+			),
+		).rejects.toMatchObject({
+			name: "TypeScriptProjectTrustError",
+			message: TYPESCRIPT_PROJECT_TRUST_ERROR,
+		})
+		expect(mocks.getOrCreateClient).toHaveBeenCalledTimes(1)
+		expect(debug).toHaveBeenCalledTimes(1)
+		expect(consoleSpy).not.toHaveBeenCalled()
+	})
+
+	it("keeps trust denials out of operational failure state and returns only the policy error", async () => {
+		const { dir, ext, consoleSpy } = makeSession()
+		const sessionCtx = createContext({ cwd: dir })
+		await ext.getHandler<unknown, unknown>("session_start")(null, sessionCtx)
+		const setStatus = sessionCtx.ui.setStatus as ReturnType<typeof vi.fn>
+		setStatus.mockClear()
+		const trustError = new TypeScriptProjectTrustError()
+		mocks.getOrCreateClient.mockRejectedValue(trustError)
+
+		const diagnosticTool = ext.getRegisteredTool("lsp_diagnostics")
+		for (const callId of ["call-1", "call-2"]) {
+			await expect(
+				diagnosticTool.execute(
+					callId,
+					{ file_path: path.join(dir, "foo.ts") },
+					undefined as never,
+					undefined as never,
+					sessionCtx as never,
+				),
+			).rejects.toBe(trustError)
+		}
+		expect(trustError.message).toBe(TYPESCRIPT_PROJECT_TRUST_ERROR)
+		expect(mocks.getOrCreateClient).toHaveBeenCalledTimes(2)
+		expect(debug).not.toHaveBeenCalled()
+		expect(consoleSpy).not.toHaveBeenCalled()
+		expect(setStatus).not.toHaveBeenCalled()
+
+		// File-sync policy denials are also non-operational: no failed-client
+		// short circuit, failure status, or debug output on a later touch.
+		const toolResult = ext.getHandler<unknown, unknown>("tool_result")
+		await toolResult(editToolResult("foo.ts"), createContext({ cwd: dir }))
+		await toolResult(editToolResult("foo.ts"), createContext({ cwd: dir }))
+		expect(mocks.getOrCreateClient).toHaveBeenCalledTimes(4)
+		expect(debug).not.toHaveBeenCalled()
+		expect(setStatus).not.toHaveBeenCalled()
 	})
 
 	it("marks a mid-session sync failure as 'failed' (not 'failed to start') and stops syncing", async () => {

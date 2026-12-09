@@ -221,6 +221,23 @@ describe("buildPathTrustInfo", () => {
 })
 
 describe("CATEGORY_PATHS vs TRUST_REQUIRING_PROJECT_RESOURCES", () => {
+	it("deliberately leaves TypeScript execution resources unclassified", () => {
+		const surfaced = new Set(Object.values(CATEGORY_PATHS).flat())
+		const accounted = new Set(UNCLASSIFIED_TRUST_PATHS)
+		const typescriptResources = [
+			"package.json",
+			"tsconfig.json",
+			join("node_modules", "typescript"),
+			join(".vscode", "pnpify", "typescript"),
+			join(".yarn", "sdks", "typescript"),
+			join(".pnpm", "sdks", "typescript"),
+		]
+		for (const resource of typescriptResources) {
+			expect(accounted.has(resource), `${resource} must be explicitly unclassified for ACP`).toBe(true)
+			expect(surfaced.has(resource), `${resource} must not be surfaced as another ACP category`).toBe(false)
+		}
+	})
+
 	// Same cross-check pattern the detection list already uses against the
 	// pi patch: a newly gated reader must be consciously classified here,
 	// never silently invisible to ACP clients.

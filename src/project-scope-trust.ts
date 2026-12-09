@@ -34,6 +34,12 @@ export const TRUST_REQUIRING_PROJECT_RESOURCES: readonly string[] = [
 	".claude/settings.json",
 	".claude/settings.local.json",
 	".agents/rules",
+	"package.json",
+	"tsconfig.json",
+	"node_modules/typescript",
+	".vscode/pnpify/typescript",
+	".yarn/sdks/typescript",
+	".pnpm/sdks/typescript",
 ]
 
 /**
@@ -70,6 +76,7 @@ export const TRUST_REQUIRING_PROJECT_RESOURCES: readonly string[] = [
  * - the ACP server's `createSessionSettings` after its headless resolution.
  */
 const projectScopeTrustByCwd = new Map<string, boolean>()
+const projectWorkspaceCodeAllowedByCwd = new Map<string, boolean>()
 
 /** Record the project-trust decision for a session cwd. */
 export function setProjectScopeTrusted(cwd: string, trusted: boolean): void {
@@ -82,7 +89,26 @@ export function setProjectScopeTrusted(cwd: string, trusted: boolean): void {
  * become the nearest decision for cws pinned fail-closed at session start.
  */
 export function clearProjectScopeTrust(cwd: string): void {
-	projectScopeTrustByCwd.delete(resolve(cwd))
+	const resolvedCwd = resolve(cwd)
+	projectScopeTrustByCwd.delete(resolvedCwd)
+	projectWorkspaceCodeAllowedByCwd.delete(resolvedCwd)
+}
+
+/** Record permission to execute workspace-provided code for a session cwd. */
+export function setProjectWorkspaceCodeAllowed(cwd: string, allowed: boolean): void {
+	projectWorkspaceCodeAllowedByCwd.set(resolve(cwd), allowed)
+}
+
+/** Return the nearest recorded decision, or `undefined` when none exists. */
+function findNearestDecision(decisions: ReadonlyMap<string, boolean>, cwd: string): boolean | undefined {
+	let current = resolve(cwd)
+	while (true) {
+		const decision = decisions.get(current)
+		if (decision !== undefined) return decision
+		const parent = dirname(current)
+		if (parent === current) return undefined
+		current = parent
+	}
 }
 
 /**
@@ -91,14 +117,7 @@ export function clearProjectScopeTrust(cwd: string): void {
  * been recorded yet.
  */
 export function getProjectScopeTrustDecision(cwd: string = process.cwd()): boolean | undefined {
-	let current = resolve(cwd)
-	while (true) {
-		const decision = projectScopeTrustByCwd.get(current)
-		if (decision !== undefined) return decision
-		const parent = dirname(current)
-		if (parent === current) return undefined
-		current = parent
-	}
+	return findNearestDecision(projectScopeTrustByCwd, cwd)
 }
 
 /**
@@ -110,7 +129,14 @@ export function isProjectScopeAllowed(cwd: string = process.cwd()): boolean {
 	return getProjectScopeTrustDecision(cwd) === true
 }
 
+/** Whether workspace-provided code under the explicit cwd may execute. */
+export function isProjectWorkspaceCodeAllowed(cwd: string): boolean {
+	if (!cwd) return false
+	return findNearestDecision(projectWorkspaceCodeAllowedByCwd, cwd) === true
+}
+
 /** Test hook: forget every recorded decision. */
 export function resetProjectScopeTrustForTests(): void {
 	projectScopeTrustByCwd.clear()
+	projectWorkspaceCodeAllowedByCwd.clear()
 }
