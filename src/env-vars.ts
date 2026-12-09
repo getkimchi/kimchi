@@ -91,6 +91,11 @@ export const ENV_VARS: EnvVarDef[] = [
 		description: "Set to `off` to skip memory capture entirely for the session",
 	},
 	{
+		name: "KIMCHI_REMOTE_PROJECT_ID",
+		description:
+			"Override the canonical project identifier for Remote memory; the hosted service scopes it to the signed-in organization",
+	},
+	{
 		name: "KIMCHI_PR_COST_REPORTING",
 		description: "Set 0/false to opt out of PR cost-report uploads (local attribution still runs)",
 	},

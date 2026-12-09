@@ -14,6 +14,7 @@
 // /resources command and set_onboarding_flag.
 
 import { RequestError } from "@agentclientprotocol/sdk/unstable"
+import { MEMORY_REMOTE_RESOURCE_ID } from "../../../extensions/memory/config.js"
 import { getResourceDefinition, getResourceDefinitions } from "../../../resources/definitions.js"
 import {
 	getResourceOverride,
@@ -46,23 +47,36 @@ export type ResourceMethodPaths = {
  * soft defaults already reflected in `enabled`; the fields are absent when
  * the org sets no policy for the resource.
  */
-export function handleListResources(paths: ResourceMethodPaths = {}): Record<string, unknown> {
-	const resources = getResourceDefinitions().map((resource) => {
-		const orgPolicy = getResourcePolicy(resource.id)
-		return {
-			id: resource.id,
-			kind: resource.kind,
-			label: resource.label,
-			description: resource.description,
-			enabled: isResourceEnabled(resource.id, paths.settingsPath),
-			defaultEnabled: resource.defaultEnabled,
-			restartRequired: resource.restartRequired,
-			experimental: resource.experimental === true,
-			overridden: getResourceOverride(resource.id, paths.settingsPath) !== undefined,
-			orgPolicy,
-			locked: isResourceLocked(resource.id),
-		}
-	})
+export type ResourceMethodOptions = {
+	/**
+	 * Whether this connection declared `_meta["kimchi.dev"].remoteMemory`.
+	 * Incapable clients must not discover a resource they can never use.
+	 */
+	remoteCapable?: boolean
+}
+
+export function handleListResources(
+	paths: ResourceMethodPaths = {},
+	options: ResourceMethodOptions = {},
+): Record<string, unknown> {
+	const resources = getResourceDefinitions()
+		.filter((resource) => options.remoteCapable !== false || resource.id !== MEMORY_REMOTE_RESOURCE_ID)
+		.map((resource) => {
+			const orgPolicy = getResourcePolicy(resource.id)
+			return {
+				id: resource.id,
+				kind: resource.kind,
+				label: resource.label,
+				description: resource.description,
+				enabled: isResourceEnabled(resource.id, paths.settingsPath),
+				defaultEnabled: resource.defaultEnabled,
+				restartRequired: resource.restartRequired,
+				experimental: resource.experimental === true,
+				overridden: getResourceOverride(resource.id, paths.settingsPath) !== undefined,
+				orgPolicy,
+				locked: isResourceLocked(resource.id),
+			}
+		})
 	return { resources }
 }
 

@@ -261,3 +261,13 @@ Earlier instances of the same class, all fixed after the fact:
   before the run's AbortController existed was silently dropped; the turn streamed
   to completion (~60 s) and the client's prompt request timed out instead of
   resolving `cancelled`. Exactly the spec's cancellation anchor.
+
+## Remote memory capability
+
+Hosted memory is gated twice: the `extensions.memory-remote` resource (persistent, restart-required) and, per ACP connection, `clientCapabilities._meta["kimchi.dev"].remoteMemory = true` at initialize. Agents advertise `remoteMemory: true` in their `_meta` alongside the other capability flags.
+
+What a client that opts into nothing sees change: **nothing**. It does not discover the Remote resource in `list_resources`, no Remote extension loads (and therefore no Remote tools, commands, capture, lookups or status notifications exist), and its `memory_status` keeps the legacy shape. If Local is also off, the session runs with no memory runtime; it never falls back to Local. An incapable attachment to a session whose Remote backend is active is unsupported rather than silently served a different backend.
+
+`remoteMemory` is own design with no spec track: the official ACP RFD list has session-status and v2 idempotency-keys material but no persistent-memory capability. Naming follows the existing `_meta["kimchi.dev"]` capability pattern; omission (`false`/absent) is the legacy path.
+
+Remote recall adds no new wire method or notification name. Memory recall continues to ride the existing hidden-steer custom message and status keys, so replay emits only what the transcript recorded: no re-lookup, no fabricated enablement, and no ingestion of replayed entries. Remote status fields are additive and nullable; legacy `stores`/`pendingJobs` accounting is never faked as zero for a Remote backend whose totals are unknown.

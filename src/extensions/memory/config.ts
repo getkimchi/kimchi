@@ -17,6 +17,34 @@ export const MEMORY_USER_ID = "personal"
 export const MEMORY_RESOURCE_ID = "extensions.memory"
 
 /**
+ * The /resources id for hosted (Remote) memory. A separate resource, never
+ * implied by configuring credentials or an endpoint: Local and Remote are
+ * mutually exclusive capture/recall backends, and selecting both is a
+ * deliberate no-backend conflict rather than a silent winner.
+ */
+export const MEMORY_REMOTE_RESOURCE_ID = "extensions.memory-remote"
+
+/**
+ * Remote transport bounds. They mirror the deployed MemoryAPI contract at
+ * backend commit 028441f84ec (identical to c5fc649be72): <=3 progressive
+ * facets, <=1024 delivered keys, <=32 KiB per prompt/turn, topK 1..64.
+ */
+export const MEMORY_REMOTE_MAX_TURN_BYTES = 32_768
+export const MEMORY_REMOTE_MAX_ADDITIONAL_PROMPTS = 3
+export const MEMORY_REMOTE_MAX_DELIVERED_KEYS = 1024
+export const MEMORY_REMOTE_MAX_TOP_K = 64
+export const MEMORY_REMOTE_MIN_TOP_K = 1
+
+/**
+ * Bounded in-memory ingest retry. Remote has NO client outbox: a span is
+ * durable only once the server answers 202. These bounds keep unsent spans
+ * from growing a hidden persistent queue.
+ */
+export const MEMORY_REMOTE_INGEST_MAX_ATTEMPTS = 3
+export const MEMORY_REMOTE_INGEST_MAX_PENDING = 8
+export const MEMORY_REMOTE_INGEST_ATTEMPT_TIMEOUT_MS = 20_000
+
+/**
  * Relevance bar for auto-injection: facts below this search score never
  * enter the digest. 0.2 (was 0.3): the benchmark investigation confirmed a
  * needle retrieved at 0.197 was dropped by the 0.3 bar, while calibration
