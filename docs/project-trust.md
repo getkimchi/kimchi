@@ -163,8 +163,11 @@ Revocation is conservative and can also terminate TypeScript clients used by a
 trusted session that shares a client chain. Failed or unverifiable termination
 is reported as an error rather than successful revocation.
 
-The denial does not count as a server failure, so a later grant in the same
-session starts TypeScript again on the next file touch or tool call.
+A TypeScript tool call that is running when the denial arrives fails with
+`TypeScript LSP stopped because project trust was revoked.` It never returns
+cached diagnostics. The denial does not count as a server failure, so a later
+grant in the same session starts TypeScript again on the next file touch or
+tool call.
 
 On macOS and Linux, each TypeScript server runs in its own process group.
 Revocation kills the group and waits until no process in it remains. On

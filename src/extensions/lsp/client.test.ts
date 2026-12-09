@@ -763,6 +763,21 @@ setInterval(() => {}, 1000)
 		expect(err).toMatchObject({ message: REVOCATION_ERROR })
 	})
 
+	it("rejects a request sent to a revoked client at once", async () => {
+		const native = await getOrCreateClient(
+			config("typescript-native", writeFakeServer()),
+			join(fixtureDir, "native"),
+			workspaceScope,
+		)
+		expect(native.revoked).toBe(false)
+		setProjectWorkspaceCodeAllowed(fixtureDir, false)
+		await terminateWorkspaceTypeScriptClients()
+
+		expect(native.revoked).toBe(true)
+		await expect(sendRequest(native, "textDocument/hover", {})).rejects.toBeInstanceOf(TypeScriptRevocationError)
+		await expect(sendRequest(native, "textDocument/hover", {})).rejects.toThrow(REVOCATION_ERROR)
+	})
+
 	it("revocation rejects creators and lock waiters and clears the old era", async () => {
 		const classicConfig = config("typescript-language-server", writeFakeServer(false))
 		const classicRoot = join(fixtureDir, "classic")
@@ -1186,6 +1201,44 @@ describe("dead server pipe (EPIPE) resilience", () => {
 		await expect(sendRequest(client, "textDocument/hover", {})).rejects.toThrow(/pipe closed/)
 		expect(getAllClients()).toHaveLength(0)
 		expect(fakes[0].isKilled()).toBe(true)
+	})
+
+	describe("after trust revocation", () => {
+		/** The revocation lands while the write is in progress. */
+		function revokeDuringWrite(fake: FakeProc, client: LspClient): void {
+			fake.proc.stdin.write = () => {
+				client.revoked = true
+				throw epipe
+			}
+		}
+
+		it("rejects a notification with the revocation error when revocation lands during the write", async () => {
+			const client = await startChain()
+			revokeDuringWrite(fakes[0], client)
+
+			await expect(
+				sendNotification(client, "textDocument/didOpen", { textDocument: { uri: fileToUri(`${CWD}/f0.ts`) } }),
+			).rejects.toBeInstanceOf(TypeScriptRevocationError)
+		})
+
+		it("rejects a request with the revocation error when revocation lands during the write", async () => {
+			const client = await startChain()
+			revokeDuringWrite(fakes[0], client)
+
+			await expect(sendRequest(client, "textDocument/hover", {})).rejects.toBeInstanceOf(TypeScriptRevocationError)
+		})
+
+		it("rejects refreshFile on a revoked client before writing anything", async () => {
+			const client = await startChain()
+			const writesBefore = fakes[0].written.length
+			client.revoked = true
+
+			await expect(refreshFile(client, `${CWD}/never-opened.ts`)).rejects.toBeInstanceOf(TypeScriptRevocationError)
+			await expect(
+				sendNotification(client, "textDocument/didOpen", { textDocument: { uri: fileToUri(`${CWD}/f0.ts`) } }),
+			).rejects.toThrow("TypeScript LSP stopped because project trust was revoked.")
+			expect(fakes[0].written.length).toBe(writesBefore)
+		})
 	})
 
 	it("respawns a fresh server on the next getOrCreateClient after a write failure", async () => {

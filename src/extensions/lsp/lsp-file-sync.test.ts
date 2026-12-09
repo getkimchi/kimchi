@@ -18,6 +18,7 @@ import {
 	TypeScriptProjectTrustError,
 	TypeScriptRevocationError,
 } from "./trust-policy.js"
+import { fileToUri } from "./utils.js"
 
 const mocks = vi.hoisted(() => {
 	const tsServer = {
@@ -41,6 +42,7 @@ const mocks = vi.hoisted(() => {
 		ensureFileOpen: vi.fn(async () => {}),
 		refreshFile: vi.fn(async () => {}),
 		waitForDiagnostics: vi.fn(async () => false),
+		pullDiagnostics: vi.fn(async () => []),
 		detectServers: vi.fn(() => [tsServer]),
 		detectMissingCandidates: vi.fn(() => []),
 		detectTrustBlockedCandidates: vi.fn(() => []),
@@ -53,7 +55,7 @@ const mocks = vi.hoisted(() => {
 vi.mock("./client.js", () => ({
 	getOrCreateClient: mocks.getOrCreateClient,
 	ensureFileOpen: mocks.ensureFileOpen,
-	pullDiagnostics: vi.fn(async () => []),
+	pullDiagnostics: mocks.pullDiagnostics,
 	refreshFile: mocks.refreshFile,
 	waitForDiagnostics: mocks.waitForDiagnostics,
 	sendRequest: vi.fn(),
@@ -128,6 +130,7 @@ describe("lsp file sync failure handling", () => {
 		mocks.ensureFileOpen.mockReset().mockResolvedValue(undefined)
 		mocks.refreshFile.mockReset().mockResolvedValue(undefined)
 		mocks.waitForDiagnostics.mockReset().mockResolvedValue(false)
+		mocks.pullDiagnostics.mockReset().mockResolvedValue([])
 		mocks.detectServers.mockReset().mockReturnValue([mocks.tsServer])
 		mocks.detectMissingCandidates.mockReset().mockReturnValue([])
 		mocks.detectTrustBlockedCandidates.mockReset().mockReturnValue([])
@@ -416,6 +419,12 @@ describe("lsp file sync failure handling", () => {
 	})
 
 	describe("revocation", () => {
+		const CACHED = { diagnostics: [{ message: "old error", range: { start: { line: 0, character: 0 } } }], version: 1 }
+
+		function revocableClient(uri: string) {
+			return { revoked: false, diagnostics: new Map([[uri, CACHED]]) }
+		}
+
 		async function runDiagnostics(ext: ReturnType<typeof makeSession>["ext"], dir: string, sessionCtx: unknown) {
 			return ext
 				.getRegisteredTool("lsp_diagnostics")
@@ -437,7 +446,7 @@ describe("lsp file sync failure handling", () => {
 			mocks.getOrCreateClient
 				.mockReset()
 				.mockRejectedValueOnce(new TypeScriptRevocationError())
-				.mockResolvedValue({ diagnostics: new Map() })
+				.mockResolvedValue({ revoked: false, diagnostics: new Map() })
 
 			const toolResult = ext.getHandler<unknown, unknown>("tool_result")
 			await toolResult(editToolResult("foo.ts"), createContext({ cwd: dir }))
@@ -454,7 +463,7 @@ describe("lsp file sync failure handling", () => {
 			const { dir, ext } = makeSession()
 			const sessionCtx = createContext({ cwd: dir })
 			await ext.getHandler<unknown, unknown>("session_start")(null, sessionCtx)
-			mocks.getOrCreateClient.mockReset().mockResolvedValue({ diagnostics: new Map() })
+			mocks.getOrCreateClient.mockReset().mockResolvedValue({ revoked: false, diagnostics: new Map() })
 			mocks.refreshFile.mockRejectedValueOnce(new TypeScriptRevocationError())
 
 			const toolResult = ext.getHandler<unknown, unknown>("tool_result")
@@ -473,11 +482,85 @@ describe("lsp file sync failure handling", () => {
 			mocks.getOrCreateClient
 				.mockReset()
 				.mockRejectedValueOnce(new TypeScriptRevocationError())
-				.mockResolvedValue({ diagnostics: new Map() })
+				.mockResolvedValue({ revoked: false, diagnostics: new Map() })
 
 			await expect(runDiagnostics(ext, dir, sessionCtx)).rejects.toThrow(TYPESCRIPT_REVOCATION_ERROR)
 			await expect(runDiagnostics(ext, dir, sessionCtx)).resolves.toBeDefined()
 			expect(mocks.getOrCreateClient).toHaveBeenCalledTimes(2)
+		})
+
+		it("keeps the status and diagnostics steer away from a sync that a revocation interrupts", async () => {
+			const { dir, ext, consoleSpy } = makeSession()
+			const sessionCtx = createContext({ cwd: dir })
+			await ext.getHandler<unknown, unknown>("session_start")(null, sessionCtx)
+			const setStatus = sessionCtx.ui.setStatus as ReturnType<typeof vi.fn>
+			setStatus.mockClear()
+			const client = revocableClient(fileToUri(path.join(dir, "foo.ts")))
+			mocks.getOrCreateClient.mockReset().mockResolvedValue(client)
+			mocks.waitForDiagnostics.mockImplementation(async () => {
+				client.revoked = true
+				return true
+			})
+
+			const toolResult = ext.getHandler<unknown, unknown>("tool_result")
+			await toolResult(editToolResult("foo.ts"), createContext({ cwd: dir }))
+
+			expect(setStatus).not.toHaveBeenCalled()
+			expect(ext.sendMessage).not.toHaveBeenCalled()
+			expect(debug).not.toHaveBeenCalled()
+			expect(consoleSpy).not.toHaveBeenCalled()
+
+			// Not recorded as a failure: a later touch reaches the server again.
+			mocks.getOrCreateClient.mockResolvedValue({ revoked: false, diagnostics: new Map() })
+			await toolResult(editToolResult("foo.ts"), createContext({ cwd: dir }))
+			expect(mocks.getOrCreateClient).toHaveBeenCalledTimes(2)
+		})
+
+		it("fails a classic diagnostics wait that a revocation interrupts instead of returning cached results", async () => {
+			const { dir, ext } = makeSession()
+			const sessionCtx = createContext({ cwd: dir })
+			await ext.getHandler<unknown, unknown>("session_start")(null, sessionCtx)
+			const client = revocableClient(fileToUri(path.join(dir, "foo.ts")))
+			mocks.getOrCreateClient.mockReset().mockResolvedValue(client)
+			mocks.refreshFile.mockImplementation(async () => {
+				client.revoked = true
+			})
+
+			await expect(runDiagnostics(ext, dir, sessionCtx)).rejects.toMatchObject({
+				name: "TypeScriptRevocationError",
+				message: TYPESCRIPT_REVOCATION_ERROR,
+			})
+		})
+
+		it("fails a native pull that a revocation rejects instead of returning cached results", async () => {
+			const nativeServer = { ...mocks.tsServer, name: "typescript-native", command: "tsc", pullDiagnostics: true }
+			mocks.detectServers.mockReturnValue([nativeServer])
+			mocks.serverForFile.mockImplementation((filePath: string) => (filePath.endsWith(".ts") ? nativeServer : null))
+			const { dir, ext } = makeSession()
+			const sessionCtx = createContext({ cwd: dir })
+			await ext.getHandler<unknown, unknown>("session_start")(null, sessionCtx)
+			const client = revocableClient(fileToUri(path.join(dir, "foo.ts")))
+			mocks.getOrCreateClient.mockReset().mockResolvedValue(client)
+			mocks.pullDiagnostics.mockImplementation(async () => {
+				client.revoked = true
+				throw new TypeScriptRevocationError()
+			})
+
+			await expect(runDiagnostics(ext, dir, sessionCtx)).rejects.toThrow(TYPESCRIPT_REVOCATION_ERROR)
+		})
+
+		it("still returns cached diagnostics when a native pull fails for an ordinary reason", async () => {
+			const nativeServer = { ...mocks.tsServer, name: "typescript-native", command: "tsc", pullDiagnostics: true }
+			mocks.detectServers.mockReturnValue([nativeServer])
+			mocks.serverForFile.mockImplementation((filePath: string) => (filePath.endsWith(".ts") ? nativeServer : null))
+			const { dir, ext } = makeSession()
+			const sessionCtx = createContext({ cwd: dir })
+			await ext.getHandler<unknown, unknown>("session_start")(null, sessionCtx)
+			mocks.getOrCreateClient.mockReset().mockResolvedValue(revocableClient(fileToUri(path.join(dir, "foo.ts"))))
+			mocks.pullDiagnostics.mockRejectedValue(new Error("LSP textDocument/diagnostic timed out"))
+
+			const result = await runDiagnostics(ext, dir, sessionCtx)
+			expect(JSON.stringify(result)).toContain("old error")
 		})
 	})
 

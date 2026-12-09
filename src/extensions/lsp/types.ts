@@ -140,6 +140,9 @@ export interface LspClient {
 	cwd: string
 	/** Only workspace TypeScript chains participate in trust revocation. */
 	workspaceTypeScript: boolean
+	/** Set when trust revocation detached this chain. Later reads of its
+	 *  state must fail instead of returning stale results. */
+	revoked: boolean
 	proc: BunProcess
 	requestId: number
 	diagnostics: Map<string, { diagnostics: Diagnostic[]; version: number | null }>

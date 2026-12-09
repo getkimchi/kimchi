@@ -441,6 +441,7 @@ export function resetLiveTypeScriptClientsForTests(): void {
 }
 
 function detachTypeScriptClient(client: LspClient): void {
+	client.revoked = true
 	revokedTypeScriptClients.add(client)
 	removeClientFromRegistries(client)
 	for (const key of fileOperationLocks.keys()) {
@@ -554,6 +555,7 @@ export async function getOrCreateClient(
 			name: key,
 			cwd: clientRoot,
 			workspaceTypeScript: isWorkspaceTypeScript(config),
+			revoked: false,
 			proc,
 			requestId: 0,
 			diagnostics: new Map(),
@@ -768,6 +770,8 @@ export function evictClient(client: LspClient, graceMs = LSP_EVICT_GRACE_MS): vo
 // =============================================================================
 
 export async function sendRequest(client: LspClient, method: string, params: unknown): Promise<unknown> {
+	// The process is gone, so a write would only wait for the request timeout.
+	if (client.revoked) throw new TypeScriptRevocationError()
 	const id = ++client.requestId
 	const request: LspJsonRpcRequest = { jsonrpc: "2.0", id, method, params }
 	client.lastActivity = Date.now()
@@ -797,17 +801,21 @@ export async function sendRequest(client: LspClient, method: string, params: unk
 			// next operation respawns a fresh chain instead of writing into the
 			// dead pipe again.
 			closeDeadClient(client, err)
-			reject(err)
+			reject(client.revoked ? new TypeScriptRevocationError() : err)
 		})
 	})
 }
 
 export async function sendNotification(client: LspClient, method: string, params: unknown): Promise<void> {
+	// A revoked chain was killed on purpose. A plain write error here would be
+	// recorded as a server failure and block a later re-grant.
+	if (client.revoked) throw new TypeScriptRevocationError()
 	const notification: LspJsonRpcNotification = { jsonrpc: "2.0", method, params }
 	client.lastActivity = Date.now()
 	try {
 		await writeMessage(client.proc, notification)
 	} catch (err) {
+		if (client.revoked) throw new TypeScriptRevocationError()
 		// The server is gone. Evict the corpse so the next getOrCreateClient
 		// respawns a fresh chain, then rethrow: callers (e.g. the tool-result
 		// file sync) rely on the rejection to mark the server failed.

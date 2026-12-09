@@ -39,6 +39,7 @@ import {
 	isWorkspaceTypeScript,
 	type LspExecutionScope,
 	TypeScriptProjectTrustError,
+	TypeScriptRevocationError,
 } from "./lsp/trust-policy.js"
 import type {
 	Hover,
@@ -505,6 +506,9 @@ export default function (pi: ExtensionAPI) {
 						timeoutMs: DIAG_WAIT_TIMEOUT_MS,
 					})
 				}
+				// The catch below skips trust errors, so a revoked chain neither
+				// steers stale diagnostics nor overwrites the blocked status.
+				if (client.revoked) throw new TypeScriptRevocationError()
 				if (gotDiagnostics) {
 					const entry = client.diagnostics.get(uri)
 					const diags = entry?.diagnostics ?? []
@@ -593,6 +597,9 @@ export default function (pi: ExtensionAPI) {
 			} finally {
 				endWork()
 			}
+
+			// A revocation during the wait leaves only stale cached diagnostics.
+			if (client.revoked) throw new TypeScriptRevocationError()
 
 			const entry = client.diagnostics.get(uri)
 			if (!entry || entry.diagnostics.length === 0) {
