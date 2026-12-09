@@ -49,10 +49,7 @@ const clientState = vi.hoisted(() => ({
 	shutdownAllCalled: false,
 	clearAllCalled: false,
 	registeredTools: [] as string[],
-	toolObjects: new Map<
-		string,
-		{ description?: string; execute: (...args: unknown[]) => Promise<unknown> }
-	>(),
+	toolObjects: new Map<string, { description?: string; execute: (...args: unknown[]) => Promise<unknown> }>(),
 	// sessionAfterCreate lets a test substitute the object sessionRegistry
 	// .create returns — e.g. a session whose launch rejects.
 	sessionAfterCreate: undefined as

@@ -57,7 +57,7 @@ describe("applyInteractiveUserBashPatch", () => {
 			expect(isUserBashRunning(mode.session.sessionManager)).toBe(true)
 		} finally {
 			prototype.bindCurrentSessionExtensions = upstream
-			delete prototype.__kimchiUserBashPatched
+			prototype.__kimchiUserBashPatched = undefined
 		}
 	})
 
@@ -71,7 +71,7 @@ describe("applyInteractiveUserBashPatch", () => {
 			expect(String(warn.mock.calls[0])).toContain("bindCurrentSessionExtensions not found")
 		} finally {
 			prototype.bindCurrentSessionExtensions = upstream
-			delete prototype.__kimchiUserBashPatched
+			prototype.__kimchiUserBashPatched = undefined
 			warn.mockRestore()
 		}
 	})
