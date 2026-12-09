@@ -32,6 +32,10 @@ While agents run, a persistent widget above the editor shows live status, token
 counts, and current activity. Open `/agents` to see the menu — select any
 running or completed agent to view its full conversation in a live overlay.
 
+**Waiting and user input:** Foreground waits can yield while the child
+continues running. See [Queued input and foreground results](agents-queued-input.md)
+for completion and cancellation details.
+
 ## Memory
 
 With the `extensions.memory` resource enabled and the parent session's memory active,

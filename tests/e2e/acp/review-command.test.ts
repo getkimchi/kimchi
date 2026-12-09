@@ -168,7 +168,10 @@ describe("ACP review command", () => {
 			const state = JSON.parse(
 				readFileSync(join(fixture.workDir, ".kimchi", "review-output", "runs", run, "state", "panel.json"), "utf8"),
 			)
-			expect(state.scope.refs.resolvedBase).toBe("refs/remotes/origin/main")
+			// Git can leave either the symbolic remote HEAD or an explicit remote
+			// branch from fallback base selection. Both must pin the same revision.
+			expect(["refs/remotes/origin/HEAD", "refs/remotes/origin/main"]).toContain(state.scope.refs.resolvedBase)
+			expect(state.scope.pinned.baseSha).toBe(git(fixture.workDir, "rev-parse", "refs/remotes/origin/main"))
 			expect(state.scope.refs.head).toBe("feature")
 		},
 		STARTUP_TIMEOUT_MS + 60_000,
