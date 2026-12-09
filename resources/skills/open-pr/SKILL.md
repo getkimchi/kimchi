@@ -1,6 +1,6 @@
 ---
 name: open-pr
-description: Open or update a pull request for the current task. Use when asked to publish a completed change, including the Ferment PR turn. Covers branch selection, one self-review, committing, pushing, GitHub/GitLab creation, labels, and existing-PR comments.
+description: Open or update the current task's PR or MR.
 ---
 
 # Open a pull request
