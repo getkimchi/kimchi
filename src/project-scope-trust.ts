@@ -1,4 +1,5 @@
 import { dirname, resolve } from "node:path"
+import type { ProjectTrustResolution } from "./project-trust.js"
 
 /**
  * Project-local entries (relative to a directory) whose presence makes a
@@ -77,6 +78,8 @@ export const TRUST_REQUIRING_PROJECT_RESOURCES: readonly string[] = [
  */
 const projectScopeTrustByCwd = new Map<string, boolean>()
 const projectWorkspaceCodeAllowedByCwd = new Map<string, boolean>()
+/** Exact cwds whose workspace-code denial came from automatic no-resource trust. */
+const automaticWorkspaceCodeDenials = new Set<string>()
 
 /** Record the project-trust decision for a session cwd. */
 export function setProjectScopeTrusted(cwd: string, trusted: boolean): void {
@@ -92,11 +95,33 @@ export function clearProjectScopeTrust(cwd: string): void {
 	const resolvedCwd = resolve(cwd)
 	projectScopeTrustByCwd.delete(resolvedCwd)
 	projectWorkspaceCodeAllowedByCwd.delete(resolvedCwd)
+	automaticWorkspaceCodeDenials.delete(resolvedCwd)
 }
 
-/** Record permission to execute workspace-provided code for a session cwd. */
+/** Record an intentional workspace-code decision for a session cwd. */
 export function setProjectWorkspaceCodeAllowed(cwd: string, allowed: boolean): void {
-	projectWorkspaceCodeAllowedByCwd.set(resolve(cwd), allowed)
+	const resolvedCwd = resolve(cwd)
+	projectWorkspaceCodeAllowedByCwd.set(resolvedCwd, allowed)
+	automaticWorkspaceCodeDenials.delete(resolvedCwd)
+}
+
+/**
+ * Pin both gates from a startup trust resolution. Only automatic no-resource
+ * trust allows project resources but denies workspace code, so that split is
+ * remembered: the generic session trust flag must not later turn it into
+ * permission to run TypeScript that appeared after startup.
+ */
+export function pinProjectTrustResolution(cwd: string, resolution: ProjectTrustResolution): void {
+	setProjectScopeTrusted(cwd, resolution.projectScopeAllowed)
+	setProjectWorkspaceCodeAllowed(cwd, resolution.workspaceCodeAllowed)
+	if (resolution.projectScopeAllowed && !resolution.workspaceCodeAllowed) {
+		automaticWorkspaceCodeDenials.add(resolve(cwd))
+	}
+}
+
+/** Whether the cwd's workspace-code denial came from automatic no-resource trust. */
+export function isWorkspaceCodeDenialAutomatic(cwd: string): boolean {
+	return automaticWorkspaceCodeDenials.has(resolve(cwd))
 }
 
 /** Return the nearest recorded decision, or `undefined` when none exists. */
@@ -139,4 +164,5 @@ export function isProjectWorkspaceCodeAllowed(cwd: string): boolean {
 export function resetProjectScopeTrustForTests(): void {
 	projectScopeTrustByCwd.clear()
 	projectWorkspaceCodeAllowedByCwd.clear()
+	automaticWorkspaceCodeDenials.clear()
 }

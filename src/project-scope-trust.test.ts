@@ -9,6 +9,8 @@ import {
 	getProjectScopeTrustDecision,
 	isProjectScopeAllowed,
 	isProjectWorkspaceCodeAllowed,
+	isWorkspaceCodeDenialAutomatic,
+	pinProjectTrustResolution,
 	resetProjectScopeTrustForTests,
 	setProjectScopeTrusted,
 	setProjectWorkspaceCodeAllowed,
@@ -140,6 +142,70 @@ describe("isProjectWorkspaceCodeAllowed", () => {
 		resetProjectScopeTrustForTests()
 		expect(isProjectScopeAllowed(repo)).toBe(false)
 		expect(isProjectWorkspaceCodeAllowed(repo)).toBe(false)
+	})
+})
+
+describe("pinProjectTrustResolution", () => {
+	const repo = join(ROOT, "pinned-repo")
+
+	beforeEach(() => {
+		resetProjectScopeTrustForTests()
+	})
+
+	it("pins both gates and marks the automatic no-resource split", () => {
+		pinProjectTrustResolution(repo, { projectScopeAllowed: true, workspaceCodeAllowed: false })
+
+		expect(isProjectScopeAllowed(repo)).toBe(true)
+		expect(isProjectWorkspaceCodeAllowed(repo)).toBe(false)
+		expect(isWorkspaceCodeDenialAutomatic(repo)).toBe(true)
+	})
+
+	it.each([
+		[true, true],
+		[false, false],
+	])("does not mark an equal resolution (resources %s, code %s)", (projectScopeAllowed, workspaceCodeAllowed) => {
+		pinProjectTrustResolution(repo, { projectScopeAllowed, workspaceCodeAllowed })
+
+		expect(isProjectScopeAllowed(repo)).toBe(projectScopeAllowed)
+		expect(isProjectWorkspaceCodeAllowed(repo)).toBe(workspaceCodeAllowed)
+		expect(isWorkspaceCodeDenialAutomatic(repo)).toBe(false)
+	})
+
+	it("clears an earlier automatic mark when a later resolution is equal", () => {
+		pinProjectTrustResolution(repo, { projectScopeAllowed: true, workspaceCodeAllowed: false })
+		pinProjectTrustResolution(repo, { projectScopeAllowed: false, workspaceCodeAllowed: false })
+
+		expect(isWorkspaceCodeDenialAutomatic(repo)).toBe(false)
+	})
+
+	it("marks only the exact cwd, not its descendants or ancestors", () => {
+		pinProjectTrustResolution(repo, { projectScopeAllowed: true, workspaceCodeAllowed: false })
+
+		expect(isWorkspaceCodeDenialAutomatic(join(repo, "nested"))).toBe(false)
+		expect(isWorkspaceCodeDenialAutomatic(ROOT)).toBe(false)
+		expect(isWorkspaceCodeDenialAutomatic(join(repo, "..", "pinned-repo"))).toBe(true)
+	})
+
+	it.each([true, false])("an intentional workspace-code decision (%s) clears the mark", (allowed) => {
+		pinProjectTrustResolution(repo, { projectScopeAllowed: true, workspaceCodeAllowed: false })
+		setProjectWorkspaceCodeAllowed(repo, allowed)
+
+		expect(isWorkspaceCodeDenialAutomatic(repo)).toBe(false)
+		expect(isProjectWorkspaceCodeAllowed(repo)).toBe(allowed)
+	})
+
+	it("clearProjectScopeTrust clears the mark", () => {
+		pinProjectTrustResolution(repo, { projectScopeAllowed: true, workspaceCodeAllowed: false })
+		clearProjectScopeTrust(repo)
+
+		expect(isWorkspaceCodeDenialAutomatic(repo)).toBe(false)
+	})
+
+	it("resetProjectScopeTrustForTests clears the mark", () => {
+		pinProjectTrustResolution(repo, { projectScopeAllowed: true, workspaceCodeAllowed: false })
+		resetProjectScopeTrustForTests()
+
+		expect(isWorkspaceCodeDenialAutomatic(repo)).toBe(false)
 	})
 })
 

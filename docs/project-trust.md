@@ -97,6 +97,12 @@ later. An intentional grant through a persisted or interactive decision,
 `--approve`, an ACP trust write, or `defaultProjectTrust: "always"` can allow
 later activation without another prompt.
 
+This also holds when `package.json` or `tsconfig.json` appears after startup
+and the session restarts in the same process, for example through `/reload`.
+Pi still reports the automatic trust for that session, but Kimchi keeps
+TypeScript denied. Note that pi's `/reload` saves this automatic trust to the
+trust store, so the next launch treats the folder as trusted.
+
 ## TypeScript language-server execution
 
 The same trust decision gates both supported TypeScript configurations:

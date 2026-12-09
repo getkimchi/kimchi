@@ -36,7 +36,7 @@ import { isKnownCommand } from "./commands/registry.js"
 import { createGuidedCodemodeExtension } from "./extensions/codemode/guidance.js"
 import { installModelTableRenderer } from "./model-selector-table.js"
 import { installOneShotCustomMessageGuard } from "./one-shot-custom-message-guard.js"
-import { setProjectScopeTrusted, setProjectWorkspaceCodeAllowed } from "./project-scope-trust.js"
+import { pinProjectTrustResolution } from "./project-scope-trust.js"
 import { resolvePreMainProjectTrustResolutionWithOverrides } from "./project-trust.js"
 import { installThinkingLevelAdvisor } from "./thinking-selection.js"
 // IMPORTANT: must be first local import — patches InteractiveMode.prototype
@@ -501,8 +501,7 @@ async function cliMain(): Promise<void> {
 			preMainAgentDir,
 			cliTrustOverride,
 		)
-		setProjectScopeTrusted(process.cwd(), preMainTrust.projectScopeAllowed)
-		setProjectWorkspaceCodeAllowed(process.cwd(), preMainTrust.workspaceCodeAllowed)
+		pinProjectTrustResolution(process.cwd(), preMainTrust)
 
 		// Resolve after trust (project key precedence) and SSO renewal, before any
 		// telemetry, policy-aware commands, or runtime factory selection.
