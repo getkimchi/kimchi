@@ -15,6 +15,7 @@ import {
 	isWorkspaceTypeScript,
 	type LspExecutionScope,
 	TypeScriptProjectTrustError,
+	TypeScriptRevocationError,
 } from "./trust-policy.js"
 import type {
 	BunProcess,
@@ -347,7 +348,6 @@ function removeClientFromRegistries(client: LspClient): void {
 	}
 }
 
-const TYPESCRIPT_REVOCATION_ERROR = "TypeScript LSP stopped because project trust was revoked."
 const PROCESS_TREE_TIMEOUT_MS = 5000
 
 function hasErrnoCode(err: unknown, code: string): boolean {
@@ -446,7 +446,7 @@ function detachTypeScriptClient(client: LspClient): void {
 	for (const key of fileOperationLocks.keys()) {
 		if (key.startsWith(`${client.name}:`)) fileOperationLocks.delete(key)
 	}
-	const err = new Error(TYPESCRIPT_REVOCATION_ERROR)
+	const err = new TypeScriptRevocationError()
 	for (const pending of client.pendingRequests.values()) pending.reject(err)
 	client.pendingRequests.clear()
 	client.settleProjectLoaded(err)

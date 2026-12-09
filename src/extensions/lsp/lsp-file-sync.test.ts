@@ -12,7 +12,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { resetProjectScopeTrustForTests, setProjectWorkspaceCodeAllowed } from "../../project-scope-trust.js"
 import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
-import { TYPESCRIPT_PROJECT_TRUST_ERROR, TypeScriptProjectTrustError } from "./trust-policy.js"
+import {
+	TYPESCRIPT_PROJECT_TRUST_ERROR,
+	TYPESCRIPT_REVOCATION_ERROR,
+	TypeScriptProjectTrustError,
+	TypeScriptRevocationError,
+} from "./trust-policy.js"
 
 const mocks = vi.hoisted(() => {
 	const tsServer = {
@@ -408,6 +413,72 @@ describe("lsp file sync failure handling", () => {
 		expect(mocks.getOrCreateClient).toHaveBeenCalledTimes(4)
 		expect(debug).not.toHaveBeenCalled()
 		expect(setStatus).not.toHaveBeenCalled()
+	})
+
+	describe("revocation", () => {
+		async function runDiagnostics(ext: ReturnType<typeof makeSession>["ext"], dir: string, sessionCtx: unknown) {
+			return ext
+				.getRegisteredTool("lsp_diagnostics")
+				.execute(
+					"diagnostics",
+					{ file_path: path.join(dir, "foo.ts"), wait_ms: 1 },
+					undefined as never,
+					undefined as never,
+					sessionCtx as never,
+				)
+		}
+
+		it("does not cache a revocation during start as a failure, so a re-grant restarts on the next touch", async () => {
+			const { dir, ext, consoleSpy } = makeSession()
+			const sessionCtx = createContext({ cwd: dir })
+			await ext.getHandler<unknown, unknown>("session_start")(null, sessionCtx)
+			const setStatus = sessionCtx.ui.setStatus as ReturnType<typeof vi.fn>
+			setStatus.mockClear()
+			mocks.getOrCreateClient
+				.mockReset()
+				.mockRejectedValueOnce(new TypeScriptRevocationError())
+				.mockResolvedValue({ diagnostics: new Map() })
+
+			const toolResult = ext.getHandler<unknown, unknown>("tool_result")
+			await toolResult(editToolResult("foo.ts"), createContext({ cwd: dir }))
+			await toolResult(editToolResult("foo.ts"), createContext({ cwd: dir }))
+
+			expect(mocks.getOrCreateClient).toHaveBeenCalledTimes(2)
+			expect(mocks.refreshFile).toHaveBeenCalledTimes(1)
+			for (const call of setStatus.mock.calls) expect(call[1]).not.toMatch(/failed/)
+			expect(debug).not.toHaveBeenCalled()
+			expect(consoleSpy).not.toHaveBeenCalled()
+		})
+
+		it("does not cache a revocation during sync as a failure", async () => {
+			const { dir, ext } = makeSession()
+			const sessionCtx = createContext({ cwd: dir })
+			await ext.getHandler<unknown, unknown>("session_start")(null, sessionCtx)
+			mocks.getOrCreateClient.mockReset().mockResolvedValue({ diagnostics: new Map() })
+			mocks.refreshFile.mockRejectedValueOnce(new TypeScriptRevocationError())
+
+			const toolResult = ext.getHandler<unknown, unknown>("tool_result")
+			await toolResult(editToolResult("foo.ts"), createContext({ cwd: dir }))
+			await toolResult(editToolResult("foo.ts"), createContext({ cwd: dir }))
+
+			expect(mocks.getOrCreateClient).toHaveBeenCalledTimes(2)
+			expect(mocks.refreshFile).toHaveBeenCalledTimes(2)
+			expect(debug).not.toHaveBeenCalled()
+		})
+
+		it("does not cache a revocation from a tool start as a failure", async () => {
+			const { dir, ext } = makeSession()
+			const sessionCtx = createContext({ cwd: dir })
+			await ext.getHandler<unknown, unknown>("session_start")(null, sessionCtx)
+			mocks.getOrCreateClient
+				.mockReset()
+				.mockRejectedValueOnce(new TypeScriptRevocationError())
+				.mockResolvedValue({ diagnostics: new Map() })
+
+			await expect(runDiagnostics(ext, dir, sessionCtx)).rejects.toThrow(TYPESCRIPT_REVOCATION_ERROR)
+			await expect(runDiagnostics(ext, dir, sessionCtx)).resolves.toBeDefined()
+			expect(mocks.getOrCreateClient).toHaveBeenCalledTimes(2)
+		})
 	})
 
 	it("marks a mid-session sync failure as 'failed' (not 'failed to start') and stops syncing", async () => {

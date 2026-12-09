@@ -163,6 +163,9 @@ Revocation is conservative and can also terminate TypeScript clients used by a
 trusted session that shares a client chain. Failed or unverifiable termination
 is reported as an error rather than successful revocation.
 
+The denial does not count as a server failure, so a later grant in the same
+session starts TypeScript again on the next file touch or tool call.
+
 On macOS and Linux, each TypeScript server runs in its own process group.
 Revocation kills the group and waits until no process in it remains. On
 Windows, revocation runs `taskkill /T /F` on the server and waits for the
