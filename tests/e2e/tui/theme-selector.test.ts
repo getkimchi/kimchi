@@ -34,7 +34,8 @@ test("theme selector opens and shows available themes", async ({ terminal }) => 
 		// The heading and description should be visible.
 		await expect(terminal.getByText("Theme")).toBeVisible()
 		await expect(terminal.getByText("Select color theme")).toBeVisible()
-		trace.step("heading and description visible")
+		await expect(terminal.getByText("green")).toBeVisible()
+		trace.step("heading, description, and bundled green theme visible")
 
 		// Close via Escape to leave the session in a clean state.
 		terminal.keyEscape()
