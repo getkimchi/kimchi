@@ -5,7 +5,14 @@ import { join } from "node:path"
 import type { BeforeProviderHeadersEvent, ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent"
 import { MCP_RUNTIME_REGISTER_EVENT, type McpRuntimeRegistrationRequest } from "pi-mcp-adapter"
 import { computeServerHash } from "pi-mcp-adapter/metadata-cache"
-import type { McpAdapterOptions, McpConfig, MetadataCache, ServerCacheEntry, ServerEntry } from "pi-mcp-adapter/types"
+import type {
+	DirectToolSpec,
+	McpAdapterOptions,
+	McpConfig,
+	MetadataCache,
+	ServerCacheEntry,
+	ServerEntry,
+} from "pi-mcp-adapter/types"
 import { Type } from "typebox"
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import type * as CliArgs from "../../cli-args.js"
@@ -457,6 +464,25 @@ describe("upstream MCP adapter facade", () => {
 			expect(registrations).toHaveLength(1)
 			expect(registrations[0]?.name).toBe("kimchi-mcp-gateway")
 			expect(registrations[0]?.definition).toEqual(gatewayServer.entry)
+		})
+
+		it("labels direct gateway tool calls as connectors without changing their canonical names", async () => {
+			gatewayState.server = gatewayServer
+			const harness = createExtensionApi()
+			captureRuntimeRegistrations(harness)
+
+			mcpAdapterExtension(harness.api)
+			await start(harness)
+
+			const spec: DirectToolSpec = {
+				serverName: "kimchi-mcp-gateway",
+				originalName: "Google Calendar list events",
+				prefixedName: "kimchi_mcp_gateway_Google_Calendar_list_events",
+				description: "List events",
+			}
+			expect(upstream.options?.directToolCallLabel?.(spec)).toBe("[Connector] Google Calendar list events")
+			expect(spec.prefixedName).toBe("kimchi_mcp_gateway_Google_Calendar_list_events")
+			expect(upstream.options?.directToolCallLabel?.({ ...spec, serverName: "docs" })).toBeUndefined()
 		})
 
 		it("recomputes gateway server priority on later session starts", async () => {
