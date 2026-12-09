@@ -248,6 +248,34 @@ test("a trusted project's config applies on the next launch (persisted decision)
 	}
 })
 
+test("automatic trust for a folder without project files does not run TypeScript scaffolded later, even after /reload", async ({
+	terminal,
+}) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "project-trust-typescript-scaffold-reload",
+			trustWorkDir: false,
+			responses: [{ stream: ["Done."] }],
+			env: { KIMCHI_LSP_BINARIES: "typescript-language-server" },
+			seedHome(homeDir) {
+				pinStatusLineElements(homeDir, "lsp")
+			},
+		},
+		async (fixture, trace) => {
+			expect(fullText(terminal)).not.toContain("Trust project folder?")
+			trace.step("empty folder started with automatic trust and no prompt")
+
+			writeFileSync(join(fixture.workDir, "package.json"), '{"name":"scaffolded-ts","version":"1.0.0"}\n')
+			terminal.submit("/reload")
+			await waitForText(terminal, "Reloaded keybindings", { full: false })
+			await waitForText(terminal, "LSP: TypeScript disabled (project not trusted)", { full: false })
+			expect(fullText(terminal)).not.toContain("LSP: typescript-language-server")
+			trace.step("scaffolded TypeScript stayed blocked after /reload")
+		},
+	)
+})
+
 test("a TypeScript-only untrusted project explains code execution and shows the blocked LSP state", async ({
 	terminal,
 }) => {

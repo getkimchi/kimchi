@@ -188,6 +188,7 @@ import { oauthConfigForRegion, ssoAvailableRegions } from "../../oauth-config.js
 import { clearPiAuth, syncOAuthCredentialToKimchiProviders, syncPiAuth } from "../../pi-auth.js"
 import {
 	clearProjectScopeTrust,
+	pinProjectTrustResolution,
 	setProjectScopeTrusted,
 	setProjectWorkspaceCodeAllowed,
 } from "../../project-scope-trust.js"
@@ -4745,8 +4746,7 @@ async function createSessionSettings(
 	settingsManager.setProjectTrusted(trustResolution.projectScopeAllowed)
 	// Set both gates before resource loading. Keyed by cwd so concurrent ACP
 	// sessions in one process stay isolated.
-	setProjectScopeTrusted(cwd, trustResolution.projectScopeAllowed)
-	setProjectWorkspaceCodeAllowed(cwd, trustResolution.workspaceCodeAllowed)
+	pinProjectTrustResolution(cwd, trustResolution)
 	initializeHeadlessTheme(settingsManager)
 	// Getter form: re-read on every request so mid-session settings edits
 	// apply live. The override slot is process-global — with several ACP

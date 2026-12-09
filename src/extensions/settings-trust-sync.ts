@@ -1,5 +1,9 @@
 import { type ExtensionAPI, hasTrustRequiringProjectResources } from "@earendil-works/pi-coding-agent"
-import { setProjectScopeTrusted, setProjectWorkspaceCodeAllowed } from "../project-scope-trust.js"
+import {
+	isWorkspaceCodeDenialAutomatic,
+	setProjectScopeTrusted,
+	setProjectWorkspaceCodeAllowed,
+} from "../project-scope-trust.js"
 import { invalidateResourceDefinitionsCache } from "../resources/definitions.js"
 import { setSettingsProjectTrusted, setToolGateSession } from "../settings-watcher.js"
 import { isStaleCtxError } from "./stale-ctx.js"
@@ -38,8 +42,11 @@ export default function settingsTrustSyncExtension(pi: ExtensionAPI): void {
 				if (ctx.cwd) {
 					setProjectScopeTrusted(ctx.cwd, trusted)
 					// Without resources, pre-main trust defaults and CLI overrides can
-					// intentionally give the two gates different values.
-					if (hasTrustRequiringProjectResources(ctx.cwd)) {
+					// intentionally give the two gates different values. After a
+					// scaffold and /reload, pi still reports the automatic
+					// no-resource trust, which must not approve new TypeScript.
+					const keepAutomaticDenial = trusted && isWorkspaceCodeDenialAutomatic(ctx.cwd)
+					if (hasTrustRequiringProjectResources(ctx.cwd) && !keepAutomaticDenial) {
 						setProjectWorkspaceCodeAllowed(ctx.cwd, trusted)
 					}
 					invalidateResourceDefinitionsCache()

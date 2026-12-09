@@ -16,6 +16,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import {
 	isProjectScopeAllowed,
 	isProjectWorkspaceCodeAllowed,
+	pinProjectTrustResolution,
 	resetProjectScopeTrustForTests,
 	setProjectWorkspaceCodeAllowed,
 } from "../project-scope-trust.js"
@@ -173,6 +174,58 @@ describe("settingsTrustSyncExtension", () => {
 
 			expect(isProjectScopeAllowed(projectDir)).toBe(sessionTrusted)
 			expect(isProjectWorkspaceCodeAllowed(projectDir)).toBe(preloadedWorkspaceAllowed)
+		})
+
+		describe("after automatic no-resource trust", () => {
+			beforeEach(() => {
+				// Pre-main or ACP resolution for a folder without trust resources.
+				pinProjectTrustResolution(projectDir, { projectScopeAllowed: true, workspaceCodeAllowed: false })
+			})
+
+			it.each([
+				"startup",
+				"reload",
+				"new",
+			])("keeps TypeScript denied when a package.json appears before session_start (%s)", (reason) => {
+				const handler = sessionStartHandler()
+				handler({ type: "session_start", reason: "startup" }, { isProjectTrusted: () => true, cwd: projectDir })
+				writeFileSync(join(projectDir, "package.json"), "{}\n")
+
+				handler({ type: "session_start", reason }, { isProjectTrusted: () => true, cwd: projectDir })
+
+				expect(isProjectScopeAllowed(projectDir)).toBe(true)
+				expect(isProjectWorkspaceCodeAllowed(projectDir)).toBe(false)
+			})
+
+			it("keeps an intentional grant made after the automatic pin", () => {
+				// An ACP trust write is an intentional decision.
+				setProjectWorkspaceCodeAllowed(projectDir, true)
+				writeFileSync(join(projectDir, "package.json"), "{}\n")
+
+				sessionStartHandler()({}, { isProjectTrusted: () => true, cwd: projectDir })
+
+				expect(isProjectWorkspaceCodeAllowed(projectDir)).toBe(true)
+			})
+
+			it("still closes the gate when the session becomes untrusted", () => {
+				writeFileSync(join(projectDir, "package.json"), "{}\n")
+
+				sessionStartHandler()({}, { isProjectTrusted: () => false, cwd: projectDir })
+
+				expect(isProjectScopeAllowed(projectDir)).toBe(false)
+				expect(isProjectWorkspaceCodeAllowed(projectDir)).toBe(false)
+			})
+		})
+
+		it("opens the gate on a prompt grant when startup pinned an ordinary denial", () => {
+			// Resources present with "ask": pre-main denies both, then the
+			// interactive prompt grants.
+			writeFileSync(join(projectDir, "package.json"), "{}\n")
+			pinProjectTrustResolution(projectDir, { projectScopeAllowed: false, workspaceCodeAllowed: false })
+
+			sessionStartHandler()({}, { isProjectTrusted: () => true, cwd: projectDir })
+
+			expect(isProjectWorkspaceCodeAllowed(projectDir)).toBe(true)
 		})
 	})
 })
