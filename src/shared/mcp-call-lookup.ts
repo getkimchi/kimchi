@@ -7,7 +7,13 @@ export type McpCallLookup = (toolName: string, input: unknown) => McpCallFacts
 const lookupsByScope = new WeakMap<object, McpCallLookup>()
 const labelLookupsByScope = new WeakMap<object, McpCallLabelLookup>()
 
-export type McpCallLabelLookup = (toolName: string, input: unknown) => string | undefined
+export interface McpCallLabel {
+	text: string
+	/** True when the call input is the upstream tool's own arguments rather than a `{ tool, args }` envelope. */
+	direct: boolean
+}
+
+export type McpCallLabelLookup = (toolName: string, input: unknown) => McpCallLabel | undefined
 
 export function registerMcpCallLabelLookup(pi: ExtensionAPI, lookup: McpCallLabelLookup): () => void {
 	const scope = getToolSessionScope(pi)
@@ -17,7 +23,7 @@ export function registerMcpCallLabelLookup(pi: ExtensionAPI, lookup: McpCallLabe
 	}
 }
 
-export function lookupMcpCallLabel(pi: ExtensionAPI, toolName: string, input: unknown): string | undefined {
+export function lookupMcpCallLabel(pi: ExtensionAPI, toolName: string, input: unknown): McpCallLabel | undefined {
 	return labelLookupsByScope.get(getToolSessionScope(pi))?.(toolName, input)
 }
 

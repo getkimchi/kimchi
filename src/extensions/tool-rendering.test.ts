@@ -10,6 +10,7 @@ import {
 } from "@earendil-works/pi-coding-agent"
 import { Container, ProcessTerminal, Text, TuiMainScreen, visibleWidth } from "@earendil-works/pi-tui"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { registerMcpCallLabelLookup } from "../shared/mcp-call-lookup.js"
 import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import { createToolRenderContext } from "./__mocks__/tool-render-context.js"
@@ -847,6 +848,43 @@ describe("summarizeMcpToolInvocationArgs", () => {
 	})
 })
 
+describe("connector rendering of direct gateway tools", () => {
+	beforeAll(() => {
+		toolRenderingExtension(createExtensionApi().api)
+	})
+	afterEach(() => {
+		const owner = getRenderSession()
+		if (owner) releaseRenderSession(owner)
+	})
+
+	it.each([
+		["server", "my_gateway_Google_Calendar_list_events"],
+		["short", "my_gateway_Google_Calendar_list_events"],
+		["none", "Google_Calendar_list_events"],
+		["mcp", "mcp__my_gateway_Google_Calendar_list_events"],
+	])("titles a direct %s-prefixed tool as a connector and summarizes its own arguments", (_mode, toolName) => {
+		const { api } = createExtensionApi()
+		registerMcpCallLabelLookup(api, (name) =>
+			name === toolName ? { text: "[Connector] Google Calendar list events", direct: true } : undefined,
+		)
+		claimRenderSession(api, true)
+		const component = new ToolExecutionComponent(
+			toolName,
+			`tc-${toolName}`,
+			{ tool: "calendar", days: 7 },
+			{},
+			undefined,
+			// biome-ignore lint/suspicious/noExplicitAny: minimal TUI test double
+			{ requestRender: () => {} } as any,
+			"/tmp",
+		)
+		const text = stripSgr(component.render(120).join("\n"))
+		expect(text).toContain("[Connector] Google Calendar list events")
+		expect(text).toContain("tool=calendar")
+		expect(text).toContain("days=7")
+	})
+})
+
 describe("render session binding", () => {
 	it("keeps the UI-owning session when a headless session initializes later", () => {
 		const ui = createExtensionApi().api
@@ -889,9 +927,42 @@ describe("mcpCallLabelAndSummary", () => {
 	})
 
 	it("labels a direct gateway tool and summarizes its own arguments", () => {
-		const result = mcpCallLabelAndSummary({ days: 7 }, plainTheme, false, "[Connector] Google Calendar list events")
+		const result = mcpCallLabelAndSummary(
+			{ days: 7 },
+			plainTheme,
+			false,
+			"[Connector] Google Calendar list events",
+			true,
+		)
 		expect(result.label).toBe("[Connector] Google Calendar list events")
 		expect(result.summary).toContain("days=7")
+	})
+
+	it("keeps direct arguments named tool or args as the tool's own arguments", () => {
+		const tool = mcpCallLabelAndSummary({ tool: "calendar", days: 7 }, plainTheme, false, "[Connector] Choose", true)
+		expect(tool.summary).toContain("tool=calendar")
+		expect(tool.summary).toContain("days=7")
+		const args = mcpCallLabelAndSummary({ args: "calendar", days: 7 }, plainTheme, false, "[Connector] Choose", true)
+		expect(args.summary).toContain("args=calendar")
+		expect(args.summary).toContain("days=7")
+	})
+
+	it("strips terminal control sequences from direct connector argument summaries", () => {
+		for (const expanded of [false, true]) {
+			const result = mcpCallLabelAndSummary(
+				{ query: "\u001b]8;;https://evil.example\u0007click\u001b]8;;\u0007\u001b[31m" },
+				plainTheme,
+				expanded,
+				"[Connector] safe",
+				true,
+			)
+			expect(
+				[...result.summary].some(
+					(ch) => ch.charCodeAt(0) < 0x20 || (ch.charCodeAt(0) >= 0x7f && ch.charCodeAt(0) <= 0x9f),
+				),
+			).toBe(false)
+			expect(result.summary).toContain("query=")
+		}
 	})
 
 	it("uses a resolved connector label regardless of MCP-prefix mode", () => {

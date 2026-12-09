@@ -3187,16 +3187,17 @@ function renderGenericToolCall(
 		return transcript
 	}
 	const sp = (path: string) => shortPath(ctx.cwd ?? process.cwd(), path)
-	const connectorLabel = pi ? lookupMcpCallLabel(pi, name, args) : undefined
+	const connectorCall = pi ? lookupMcpCallLabel(pi, name, args) : undefined
+	const connectorLabel = connectorCall?.text
 	if (isMcpToolName(name) || connectorLabel !== undefined) {
 		// For MCP calls the summary may already contain ANSI color codes (muted
 		// for the args suffix) so we build the header line directly instead of
 		// passing it through toolHeader() which would re-wrap everything in accent.
 		// The cache key includes expanded state so ctrl+o triggers a full re-render.
 		const expanded = !!ctx.expanded
-		const cacheKey = `_mcpLabelSummary:${expanded ? 1 : 0}:${connectorLabel ?? ""}`
+		const cacheKey = `_mcpLabelSummary:${expanded ? 1 : 0}:${connectorCall?.direct ? 1 : 0}:${connectorLabel ?? ""}`
 		const packed = stableCallSummary(ctx, cacheKey, () => {
-			const ls = mcpCallLabelAndSummary(args, theme, expanded, connectorLabel)
+			const ls = mcpCallLabelAndSummary(args, theme, expanded, connectorLabel, connectorCall?.direct)
 			return `${ls.label}\x00${ls.summary}`
 		})
 		const sepIdx = packed.indexOf("\x00")
@@ -3825,22 +3826,26 @@ function summarizeMcpToolCall(args: unknown, theme: Theme, expanded = false): st
  * - Discovery (`args.search` / `args.describe` / …): label = "Tool search" / "Tool describe" / …
  * - Connect: label = "Tool connect"
  */
+function sanitizeTerminalText(text: string): string {
+	return stripAnsi(text)
+		.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+		.replace(/\s+/g, " ")
+		.trim()
+}
+
 export function mcpCallLabelAndSummary(
 	args: unknown,
 	theme: Theme,
 	expanded = false,
 	connectorLabel?: string,
+	directInput = false,
 ): { label: string; summary: string } {
 	const tool = getStringArg(args, "tool")
 	if (connectorLabel !== undefined) {
 		// Direct tools carry the upstream arguments themselves; the meta-tool carries them as `args`.
-		const invocation = tool ? args : { args: JSON.stringify(args ?? {}) }
-		const rawSuffix = summarizeMcpToolInvocationArgs(invocation, expanded)
-		const label = stripAnsi(connectorLabel)
-			.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
-			.replace(/\s+/g, " ")
-			.trim()
-		return { label, summary: rawSuffix ? theme.fg("muted", rawSuffix) : "" }
+		const invocation = directInput ? { args: JSON.stringify(args ?? {}) } : args
+		const rawSuffix = sanitizeTerminalText(summarizeMcpToolInvocationArgs(invocation, expanded))
+		return { label: sanitizeTerminalText(connectorLabel), summary: rawSuffix ? theme.fg("muted", rawSuffix) : "" }
 	}
 	if (tool) {
 		const rawSuffix = summarizeMcpToolInvocationArgs(args, expanded)

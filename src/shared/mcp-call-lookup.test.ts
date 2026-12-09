@@ -45,17 +45,23 @@ describe("MCP call lookup registry", () => {
 	it("keeps connector labels session-scoped and preserves replacement cleanup", () => {
 		const first = createExtensionApi()
 		const second = createExtensionApi()
-		const removeFirst = registerMcpCallLabelLookup(first.api, () => "[Connector] Calendar list events")
-		registerMcpCallLabelLookup(second.api, () => "other server")
+		const removeFirst = registerMcpCallLabelLookup(first.api, () => ({
+			text: "[Connector] Calendar list events",
+			direct: false,
+		}))
+		registerMcpCallLabelLookup(second.api, () => ({ text: "other server", direct: true }))
 
-		expect(lookupMcpCallLabel(first.api, "mcp__my_gateway", { tool: "list_events" })).toBe(
+		expect(lookupMcpCallLabel(first.api, "mcp__my_gateway", { tool: "list_events" })?.text).toBe(
 			"[Connector] Calendar list events",
 		)
-		expect(lookupMcpCallLabel(second.api, "mcp__my_gateway", { tool: "list_events" })).toBe("other server")
+		expect(lookupMcpCallLabel(second.api, "mcp__my_gateway", { tool: "list_events" })?.text).toBe("other server")
 
-		const removeReplacement = registerMcpCallLabelLookup(first.api, () => "[Connector] Issues")
+		const removeReplacement = registerMcpCallLabelLookup(first.api, () => ({
+			text: "[Connector] Issues",
+			direct: false,
+		}))
 		removeFirst()
-		expect(lookupMcpCallLabel(first.api, "mcp__my_gateway", { tool: "list_issues" })).toBe("[Connector] Issues")
+		expect(lookupMcpCallLabel(first.api, "mcp__my_gateway", { tool: "list_issues" })?.text).toBe("[Connector] Issues")
 		removeReplacement()
 		expect(lookupMcpCallLabel(first.api, "mcp__my_gateway", {})).toBeUndefined()
 	})
