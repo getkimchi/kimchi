@@ -1,5 +1,7 @@
 import { completeSimple } from "@earendil-works/pi-ai/compat"
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
+import { isKimchiProvider } from "../kimchi-provider.js"
+import { notifyUser } from "../utils/notify-user.js"
 import { SLASH_COMMANDS } from "./slash-commands.js"
 
 export interface FindMatch {
@@ -22,6 +24,32 @@ Return exactly one JSON object with only the matches field, ordered best first:
 The command is the catalog name without the leading slash; the reason is one short line explaining the fit. If nothing fits, return {"matches":[]}.`
 
 const MAX_MATCHES = 5
+const FIND_OUTPUT_CUSTOM_TYPE = "find-command:output"
+
+/** GLM routes can otherwise mix reasoning into the JSON reply. */
+const FIND_RESPONSE_FORMAT = {
+	type: "json_schema",
+	json_schema: {
+		name: "find_command_matches",
+		strict: true,
+		schema: {
+			type: "object",
+			properties: {
+				matches: {
+					type: "array",
+					items: {
+						type: "object",
+						properties: { command: { type: "string" }, reason: { type: "string" } },
+						required: ["command", "reason"],
+						additionalProperties: false,
+					},
+				},
+			},
+			required: ["matches"],
+			additionalProperties: false,
+		},
+	},
+} as const
 
 /** Parse the model's JSON reply, tolerating a surrounding code fence. */
 export function parseFindMatches(text: string): FindMatch[] {
@@ -29,15 +57,23 @@ export function parseFindMatches(text: string): FindMatch[] {
 		.trim()
 		.replace(/^```(?:json)?\s*/i, "")
 		.replace(/\s*```$/, "")
-	const value: unknown = JSON.parse(cleaned)
+	let value: unknown
+	try {
+		value = JSON.parse(cleaned)
+	} catch {
+		throw new Error("The model returned an invalid JSON response")
+	}
 	const matches = (value as { matches?: unknown } | null)?.matches
 	if (!Array.isArray(matches)) throw new Error("Find command reply is missing a matches array")
+	const seen = new Set<string>()
 	return matches.flatMap((match) => {
 		if (typeof match !== "object" || match === null) return []
 		const { command, reason } = match as { command?: unknown; reason?: unknown }
 		if (typeof command !== "string" || typeof reason !== "string") return []
 		const name = command.replace(/^\//, "").trim()
-		return KNOWN_COMMANDS.has(name) ? [{ command: name, reason: reason.trim() }] : []
+		if (!KNOWN_COMMANDS.has(name) || seen.has(name)) return []
+		seen.add(name)
+		return [{ command: name, reason: reason.trim().replace(/\s+/g, " ") }]
 	})
 }
 
@@ -66,6 +102,10 @@ export async function findCommands(query: string, ctx: ExtensionCommandContext):
 			maxRetries: 0,
 			maxTokens: 1024,
 			temperature: 0,
+			samplingParams:
+				isKimchiProvider(model.provider) && model.api === "openai-completions"
+					? { response_format: FIND_RESPONSE_FORMAT }
+					: undefined,
 		},
 	)
 	if (response.stopReason !== "stop") {
@@ -82,21 +122,33 @@ export default function findCommandExtension(pi: ExtensionAPI): void {
 	pi.registerCommand("find", {
 		description: "Find a command for what you want to do or see: /find organization id",
 		handler: async (args: string, ctx: ExtensionCommandContext) => {
+			// TUI keeps toast output; ACP needs a normal display message because
+			// default clients do not render extension notifications. Print mode
+			// has neither UI and falls back to the process output stream.
+			const output = async (message: string, severity: "info" | "error") => {
+				if (ctx.mode === "tui") {
+					ctx.ui.notify(message, severity)
+				} else if (ctx.hasUI) {
+					await pi.sendMessage({ customType: FIND_OUTPUT_CUSTOM_TYPE, content: message, display: true })
+				} else {
+					notifyUser(ctx, message, severity)
+				}
+			}
 			const query = args.trim()
 			if (!query) {
-				ctx.ui.notify("Usage: /find <what you want to do or see> — e.g. /find organization id", "info")
+				await output("Usage: /find <what you want to do or see> — e.g. /find organization id", "info")
 				return
 			}
 			try {
 				const matches = await findCommands(query, ctx)
 				if (matches.length === 0) {
-					ctx.ui.notify(`No command found for "${query}".`, "info")
+					await output(`No command found for "${query}".`, "info")
 					return
 				}
 				const lines = matches.map(({ command, reason }) => `/${command} — ${reason}`)
-				ctx.ui.notify(lines.join("\n"), "info")
+				await output(lines.join("\n"), "info")
 			} catch (error) {
-				ctx.ui.notify(`Could not find a command: ${error instanceof Error ? error.message : String(error)}`, "error")
+				await output(`Could not find a command: ${error instanceof Error ? error.message : String(error)}`, "error")
 			}
 		},
 	})

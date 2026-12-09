@@ -40,8 +40,20 @@ describe("parseFindMatches", () => {
 		).toEqual([{ command: "help", reason: "lists commands" }])
 	})
 
+	it("should deduplicate commands and normalize reason whitespace", () => {
+		expect(
+			parseFindMatches(
+				'{"matches":[{"command":"status","reason":"  shows\\n org   ID "},{"command":"/status","reason":"duplicate"}]}',
+			),
+		).toEqual([{ command: "status", reason: "shows org ID" }])
+	})
+
 	it("should return no matches when the model finds nothing", () => {
 		expect(parseFindMatches('{"matches":[]}')).toEqual([])
+	})
+
+	it("should report malformed JSON without leaking a raw SyntaxError", () => {
+		expect(() => parseFindMatches("not json")).toThrow("The model returned an invalid JSON response")
 	})
 })
 
@@ -67,6 +79,9 @@ describe("findCommands", () => {
 			description: "Show version, login, session, model, and MCP status",
 		})
 		expect(payload.commands.some(({ name }) => name === "find")).toBe(true)
+		expect(completeSimpleMock.mock.calls[0]?.[2]?.samplingParams).toMatchObject({
+			response_format: { type: "json_schema" },
+		})
 	})
 
 	it("should cap results at five when the model returns more", async () => {
@@ -77,6 +92,14 @@ describe("findCommands", () => {
 		completeSimpleMock.mockResolvedValue(reply(JSON.stringify({ matches })))
 
 		await expect(findCommands("anything", context())).resolves.toHaveLength(5)
+	})
+
+	it("should throw when model authentication is unavailable", async () => {
+		const ctx = context()
+		vi.mocked(ctx.modelRegistry.getApiKeyAndHeaders).mockResolvedValue({ ok: false, error: "auth expired" })
+
+		await expect(findCommands("org_id", ctx)).rejects.toThrow("auth expired")
+		expect(completeSimpleMock).not.toHaveBeenCalled()
 	})
 
 	it("should throw when the model reply is truncated", async () => {
@@ -121,6 +144,33 @@ describe("find command handler", () => {
 		await registeredHandler()("make me a sandwich", ctx)
 
 		expect(ctx.ui.notify).toHaveBeenCalledWith('No command found for "make me a sandwich".', "info")
+	})
+
+	it("should publish a display message for ACP instead of an invisible notification", async () => {
+		const { api, getRegisteredCommand, sendMessage } = createExtensionApi()
+		findCommandExtension(api)
+		const ctx = { ...context(), mode: "rpc" as const }
+		await getRegisteredCommand("find").handler(" ", ctx)
+
+		expect(sendMessage).toHaveBeenCalledWith({
+			customType: "find-command:output",
+			content: "Usage: /find <what you want to do or see> — e.g. /find organization id",
+			display: true,
+		})
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+	})
+
+	it("should print usage in headless mode", async () => {
+		const log = vi.spyOn(console, "log").mockImplementation(() => {})
+		try {
+			const ctx = { ...context(), mode: "print" as const, hasUI: false }
+			await registeredHandler()(" ", ctx)
+
+			expect(log).toHaveBeenCalledWith(expect.stringContaining("Usage: /find"))
+			expect(ctx.ui.notify).not.toHaveBeenCalled()
+		} finally {
+			log.mockRestore()
+		}
 	})
 
 	it("should surface model errors without throwing", async () => {
