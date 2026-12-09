@@ -42,6 +42,9 @@ function seedFiles(workDir: string): void {
 /** Finished rows only: the bottom line's "✻ Worked for" does not count. */
 const finishedRows = (text: string) => text.match(/✓ (Worked for|Done)[^\n]*/g) ?? []
 
+/** Row header lines in any state: running, finished or failed. */
+const rowLines = (text: string) => text.match(/[⟳✓✗] (Working for|Worked for|Done)[^\n]*/g) ?? []
+
 /** Think, note, one read; think, interim note, one read; final answer. */
 function twoStepResponses() {
 	return [
@@ -69,16 +72,20 @@ test("quiet work all: the turn reads prompt, one row, answer", async ({ terminal
 			terminal.submit("Read both files")
 			await waitForText(
 				terminal,
-				(text) => finishedRows(text).length === 2 && text.includes(INTERIM) && !text.includes(FINAL),
+				(text) => /read 2 files/.test(text) && text.includes(INTERIM) && !text.includes(FINAL),
 				{ full: false, timeoutMs: STREAM_TIMEOUT_MS },
 			)
-			expect(viewText(terminal)).not.toContain(NOTE)
-			trace.step("while the turn runs, only the newest note shows between the rows")
+			const running = viewText(terminal)
+			expect(rowLines(running)).toHaveLength(1)
+			expect(running).not.toContain(NOTE)
+			expect(running.indexOf(rowLines(running)[0] ?? "")).toBeLessThan(running.indexOf(INTERIM))
+			trace.step("while the turn runs, one row and the newest note under it")
 			await waitForText(terminal, FINAL, { full: false })
-			await waitForText(terminal, (text) => finishedRows(text).length === 1 && !text.includes(NOTE), {
+			await waitForText(terminal, (text) => finishedRows(text).length === 1 && !text.includes(INTERIM), {
 				full: false,
 			})
 			const view = viewText(terminal)
+			expect(rowLines(view)).toHaveLength(1)
 			expect(finishedRows(view)[0]).toMatch(/thought[^,]*, read 2 files/)
 			expect(view).not.toContain("Thought for")
 			expect(view).not.toContain(NOTE)
@@ -89,17 +96,19 @@ test("quiet work all: the turn reads prompt, one row, answer", async ({ terminal
 	)
 })
 
-test("quiet work all: Esc during a command keeps the note above its row", async ({ terminal }) => {
+test("quiet work all: Esc during a command keeps one row and the last note under it", async ({ terminal }) => {
 	await runKimchiSession(
 		terminal,
 		{
 			artifactName: "quiet-work-all-esc",
-			seedHome(homeDir) {
+			seedHome(homeDir, workDir) {
 				setCollapseWorkMode(homeDir, "all")
+				seedFiles(workDir)
 			},
 			responses: [
+				{ stream: [NOTE], toolCalls: [read("r-a", 0, "a.txt")] },
 				{
-					stream: [NOTE],
+					stream: [INTERIM],
 					toolCalls: [
 						{
 							id: "call_bash",
@@ -113,16 +122,23 @@ test("quiet work all: Esc during a command keeps the note above its row", async 
 		async (_fixture, trace) => {
 			terminal.submit("Run the slow command")
 			await waitForText(terminal, "running 1 command", { full: false, timeoutMs: STREAM_TIMEOUT_MS })
-			expect(viewText(terminal)).toContain(NOTE)
-			trace.step("the note shows while the command runs")
+			const running = viewText(terminal)
+			expect(rowLines(running)).toHaveLength(1)
+			expect(running).toContain(INTERIM)
+			expect(running).not.toContain(NOTE)
+			trace.step("one row and the newest note while the command runs")
 			terminal.keyEscape()
 			// Esc aborts the command, so it gets a failed result.
 			await waitForText(terminal, "Operation aborted", { full: false })
+			await waitForText(terminal, "1 failed call", { full: false })
 			const view = viewText(terminal)
-			expect(view.indexOf(NOTE)).toBeGreaterThanOrEqual(0)
-			expect(view.indexOf(NOTE)).toBeLessThan(view.indexOf("1 failed call"))
+			const rows = rowLines(view)
+			expect(rows).toHaveLength(1)
+			expect(rows[0]).toContain("read 1 file")
+			expect(view.indexOf(rows[0] ?? "")).toBeLessThan(view.indexOf(INTERIM))
+			expect(view).not.toContain(NOTE)
 			expect(view).not.toContain(FINAL)
-			trace.step("after Esc the note stays, followed by the aborted row")
+			trace.step("after Esc one row stays, with the last note under it")
 		},
 	)
 })

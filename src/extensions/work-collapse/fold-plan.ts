@@ -139,7 +139,9 @@ function splitSegments(units: readonly FoldUnit[], mode: FoldMode, kept: Readonl
 		current = []
 	}
 	units.forEach((unit, i) => {
-		if (unit.kind === "breaker" || (unit.kind === "text" && !foldable.has(i))) {
+		// A kept note stays in its segment, so the turn keeps one row and the
+		// row does not join and jump when the note folds later.
+		if (unit.kind === "breaker" || (unit.kind === "text" && !foldable.has(i) && !kept.has(i))) {
 			close()
 			return
 		}
@@ -253,6 +255,7 @@ export function planFold(
 	const segmentOfTool = new Map<object, FoldSegment>()
 
 	const kept = keptNoteIndexes(units, mode, options)
+	const keptRefs = new Set([...kept].map((index) => units[index]?.ref))
 	for (const members of splitSegments(units, mode, kept)) {
 		const tools = members.filter((m): m is FoldToolUnit => m.kind === "tool")
 		const first = tools[0]
@@ -272,10 +275,16 @@ export function planFold(
 		for (const tool of tools) segmentOfTool.set(tool.ref, segment)
 
 		// Quiet work makes even one tool a row, so thinking the user chose to
-		// see (ctrl+t) must stay visible in place instead of folding.
-		const visible = options.quiet ? members.filter(isShownThinking) : []
-		const [owner, ...rest] = members.filter((member) => !visible.includes(member))
+		// see (ctrl+t) and the kept note must stay visible in place.
+		const visible = members.filter((member) => keptRefs.has(member.ref) || (options.quiet && isShownThinking(member)))
+		const candidates = members.filter((member) => !visible.includes(member))
+		// A message draws its row below its own visible parts. With a kept note
+		// before the first tool, a thinking owner would draw the row above the
+		// thinking it hides, so the first tool owns the row.
+		const noteLeads = members.slice(0, members.indexOf(first)).some((member) => keptRefs.has(member.ref))
+		const owner = noteLeads ? first : candidates[0]
 		if (!owner) continue
+		const rest = candidates.filter((member) => member !== owner)
 		roles.set(owner.ref, { kind: "row", segment, renderSelf: open || isLive(owner, options.quiet) })
 		for (const member of rest) roles.set(member.ref, open || isLive(member, options.quiet) ? NORMAL : HIDDEN)
 		for (const member of visible) roles.set(member.ref, NORMAL)

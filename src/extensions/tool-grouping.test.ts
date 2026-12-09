@@ -518,6 +518,15 @@ describe("row text with thinking time", () => {
 	it("has no thought text when the row has no thinking", () => {
 		expect(header(segmentOf(finishedRun()))).not.toContain("thought")
 	})
+
+	it("counts only tools and thinking when a kept note joins the row", () => {
+		const base = { ...segmentOf(finishedRun()), thought: { durationMs: 3_000 } }
+		const [first, ...rest] = base.members
+		const note = { kind: "text" as const, ref: {}, live: false }
+		const joined = { ...base, members: [...(first ? [first] : []), note, ...rest] }
+		expect(header(joined)).toBe(header(base))
+		expect(header(joined)).toContain("· thought 3s, read 2 files")
+	})
 })
 
 describe("buildRowView live timer on mixed runs", () => {

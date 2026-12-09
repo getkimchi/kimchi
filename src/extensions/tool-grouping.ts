@@ -569,8 +569,9 @@ export function patchAssistantTextFolding(): void {
 			onlySpacers && !endsTurn ? [] : renderParts(component, stableFiltered(parts, keep, keptIndexes), width)
 		if (!owner) return lines
 
-		// The owner thinking is always the message's last visible part: text after
-		// it would have split the segment. So the row goes below the kept lines.
+		// The owner thinking is always the message's last visible part: other text
+		// after it splits the segment, and a kept note after it makes the first
+		// tool the owner. So the row goes below the kept lines.
 		const before = lines.every(isBlankLine) ? [] : lines
 		const row = renderRow(owner.segment, width)
 		rowHeaders.set(component, { segment: owner.segment, start: before.length, height: row.length })
