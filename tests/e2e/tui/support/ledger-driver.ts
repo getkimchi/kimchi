@@ -32,6 +32,7 @@ import {
 	fingerprint,
 	getNote,
 	importJournals,
+	importSpool,
 	ledgerDbPath,
 	OUTBOX_DELIVERY_STATUS_SQL,
 	openStore,
@@ -228,7 +229,12 @@ async function selfHeal(agent: string): Promise<void> {
 }
 
 async function captureRecord(agent: string, recordJson: string): Promise<void> {
+	// capture returns once its bounded busy window closes, parking a contended record in the spool
+	// instead of committing it. The raw-SQL reads behind these commands do not import the spool,
+	// so open the backend first (no cold-open spool path) and drain what capture parked.
+	backendFor(agent)
 	capture(agent, JSON.parse(recordJson) as WorkRecord, "ledger-driver")
+	importSpool(agent)
 	out({ captured: true, records: fingerprint(agent) })
 }
 
@@ -1838,10 +1844,17 @@ async function summaryAtomic(agent: string, json: string): Promise<void> {
 		failure: "authority" | "translation" | "projection"
 		failedWorkId: string
 	}
-	capture(agent, { ...record, type: "work" }, "summary-native")
-	capture(agent, { ...record, requestId: "prior" }, "summary-native")
-	const before = summaryState(agent, record.workId)
 	const backend = backendFor(agent)
+	// Every capture in this scenario must be committed, not parked: the assertions read raw SQL,
+	// which never imports the capture spool. Opening the backend first keeps the write off the
+	// cold-open spool branch, and draining makes a parked record visible either way.
+	const captureCommitted = (next: WorkRecord) => {
+		capture(agent, next, "summary-native")
+		importSpool(agent)
+	}
+	captureCommitted({ ...record, type: "work" })
+	captureCommitted({ ...record, requestId: "prior" })
+	const before = summaryState(agent, record.workId)
 	const insert = backend.insertRecord
 	const mark = backend.upsertMarker
 	const publish = backend.putHead
@@ -1886,8 +1899,8 @@ async function summaryAtomic(agent: string, json: string): Promise<void> {
 	}
 	const after = summaryState(agent, record.workId)
 	const failedHeader = summaryState(agent, failedWorkId)
-	capture(agent, record, "summary-native")
-	capture(agent, record, "summary-native")
+	captureCommitted(record)
+	captureCommitted(record)
 	closeBackends()
 	out({ before, after, failedHeader, mutations, rejected, recovered: summaryState(agent, record.workId) })
 }
