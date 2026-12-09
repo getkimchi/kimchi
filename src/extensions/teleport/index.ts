@@ -60,7 +60,7 @@ export default function teleportExtension(pi: ExtensionAPI): void {
 		handler: makeHandler(runSync),
 	})
 	pi.registerCommand("remote", {
-		description: "Create and manage remote workspaces and sessions",
+		description: "Browse remote workspaces and their Kimchi sessions",
 		handler: makeHandler(runRemoteSessions),
 	})
 	pi.registerCommand("ssh-config", {

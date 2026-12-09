@@ -47,6 +47,7 @@ export class WorkspacesPicker implements Component {
 	private selected = 0
 	private confirmingWorkspace: string | undefined
 	private cachedListRows: ListRow[] = []
+	private cachedEditRows: EditRow[] = []
 	private view: "list" | "edit" = "list"
 	private editing: { workspaceName: string; templateName: string } | undefined
 

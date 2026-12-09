@@ -31,7 +31,7 @@ export const SLASH_COMMANDS = {
 	resources: { hint: "View or change Kimchi hooks, tools, extensions, and plugins" },
 	mcp: { hint: "Show MCP server status" },
 	update: { hint: "Manage kimchi auto-update" },
-	remote: { hint: "Create and manage remote workspaces and sessions" },
+	remote: { hint: "Browse remote workspaces and their Kimchi sessions" },
 	"remote-start": { hint: "Start a new Remote session for this folder" },
 	workspaces: { hint: "Browse Remote workspaces — Enter connects" },
 	"remote-workspaces": { hint: "Browse Remote workspaces — Enter connects" },
