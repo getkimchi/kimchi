@@ -142,8 +142,6 @@ describe("Ferment V3 ACP flow", () => {
 
 		const usage = await prompt(fixture, sessionId, "/ferment")
 		expect(usage.chunks).toContain("Usage: /ferment <what to build or fix>")
-		const nonGit = await prompt(fixture, sessionId, "/ferment do work")
-		expect(nonGit.chunks).toContain("/ferment needs a git repository.")
 		await fixture.conn.request("session/set_config_option", {
 			sessionId,
 			configId: "permissions-mode",

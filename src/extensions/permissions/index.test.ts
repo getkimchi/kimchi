@@ -3728,18 +3728,23 @@ describe("plan mode assumption detection", () => {
 		}
 	})
 
-	it("reports a non-git start failure while preserving Plan mode", async () => {
+	it("starts a run without a baseline outside a git repository", async () => {
 		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
 		await harness.fire("session_start", {}, createMockContext([]))
 		const cwd = mkdtempSync(join(tmpdir(), "ferment-v3-no-git-"))
 		try {
 			const ctx = createMockContext(["Start as ferment"])
 			ctx.cwd = cwd
+			ctx.isIdle = vi.fn(() => true)
 			await submitPlan(harness, SHARED_PLAN_TEXT, ctx)
-			await vi.waitFor(() => expect(ctx.ui.notify).toHaveBeenCalledWith("/ferment needs a git repository.", "error"))
-			expect(harness.pi.sendUserMessage).not.toHaveBeenCalled()
-			expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "plan", source: "flag", initiatedBy: "user" })
-			expect(existsSync(join(cwd, ".kimchi", "plans"))).toBe(true)
+			await vi.waitFor(() =>
+				expect(harness.pi.sendUserMessage).toHaveBeenCalledExactlyOnceWith(SHARED_PLAN_TEXT.trim()),
+			)
+			expect(harness.pi.appendEntry).toHaveBeenCalledWith(
+				FERMENT_RUN_ENTRY,
+				expect.objectContaining({ baseline: null, phase: "working", trigger: "plan_review" }),
+			)
+			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("auto")
 			expect(existsSync(join(cwd, ".kimchi", "ferments"))).toBe(false)
 		} finally {
 			rmSync(cwd, { recursive: true, force: true })

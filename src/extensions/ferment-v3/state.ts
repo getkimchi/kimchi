@@ -4,15 +4,24 @@ import { fermentRunEnded } from "./telemetry.js"
 export const FERMENT_RUN_ENTRY = "kimchi_ferment_run"
 
 export type FermentRunPhase = "working" | "opening_pr" | "ended"
-export type FermentRunOutcome = "pr_opened" | "no_changes" | "pr_failed" | "replaced" | "session_ended"
+export type FermentRunOutcome =
+	| "pr_opened"
+	| "no_changes"
+	| "no_repository"
+	| "pr_failed"
+	| "replaced"
+	| "session_ended"
 
 export interface FermentRun {
 	id: string
 	objective: string
 	trigger: "command" | "plan_review" | "onboarding"
 	startedAt: string
-	/** `root` is the checkout's top level; `fingerprint` hashes its uncommitted changes when the run started. */
-	baseline: { head: string; branch: string | null; root: string; fingerprint: string }
+	/**
+	 * `root` is the checkout's top level; `fingerprint` hashes its uncommitted changes when the run started.
+	 * Null when the checkout couldn't be read at the start (no repository, no commits, a timeout).
+	 */
+	baseline: { head: string; branch: string | null; root: string; fingerprint: string } | null
 	phase: FermentRunPhase
 	switchedToAuto: boolean
 	pullRequestUrl?: string
@@ -20,6 +29,18 @@ export interface FermentRun {
 }
 
 const activeRuns = new Map<string, FermentRun>()
+
+function isBaseline(value: unknown): value is FermentRun["baseline"] {
+	if (value === null) return true
+	if (!value || typeof value !== "object") return false
+	const baseline = value as Partial<NonNullable<FermentRun["baseline"]>>
+	return (
+		typeof baseline.head === "string" &&
+		(typeof baseline.branch === "string" || baseline.branch === null) &&
+		typeof baseline.root === "string" &&
+		typeof baseline.fingerprint === "string"
+	)
+}
 
 function isFermentRun(value: unknown): value is FermentRun {
 	if (!value || typeof value !== "object") return false
@@ -29,10 +50,7 @@ function isFermentRun(value: unknown): value is FermentRun {
 		typeof run.objective === "string" &&
 		(run.trigger === "command" || run.trigger === "plan_review" || run.trigger === "onboarding") &&
 		typeof run.startedAt === "string" &&
-		typeof run.baseline?.head === "string" &&
-		(typeof run.baseline.branch === "string" || run.baseline.branch === null) &&
-		typeof run.baseline.root === "string" &&
-		typeof run.baseline.fingerprint === "string" &&
+		isBaseline(run.baseline) &&
 		(run.phase === "working" || run.phase === "opening_pr" || run.phase === "ended") &&
 		typeof run.switchedToAuto === "boolean"
 	)

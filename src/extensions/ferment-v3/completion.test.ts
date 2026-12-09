@@ -3,9 +3,9 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { AssistantMessage } from "@earendil-works/pi-ai"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest"
 import { createAssistantEntry } from "../__mocks__/session-entries.js"
-import { decideCompletion, readBaseline, readGitDelta } from "./completion.js"
+import { decideCompletion, readBaseline, readGitDelta, readRepositoryState } from "./completion.js"
 
 function assistant(text: string): AssistantMessage {
 	const entry = createAssistantEntry([{ type: "text", text }])
@@ -214,5 +214,88 @@ describe("readGitDelta", () => {
 				await rm(worktree, { recursive: true, force: true })
 			}
 		})
+	})
+})
+
+function run(cwd: string, ...args: string[]): string {
+	return execFileSync("git", args, { cwd, encoding: "utf8" }).trim()
+}
+
+async function committedRepo(): Promise<string> {
+	const repo = await mkdtemp(join(tmpdir(), "ferment-v3-repo-state-"))
+	onTestFinished(() => rm(repo, { recursive: true, force: true }))
+	run(repo, "init", "-q", "-b", "main")
+	run(repo, "config", "user.email", "test@example.com")
+	run(repo, "config", "user.name", "Test")
+	run(repo, "config", "commit.gpgSign", "false")
+	await writeFile(join(repo, "file.txt"), "before\n")
+	run(repo, "add", "file.txt")
+	run(repo, "commit", "-qm", "initial")
+	return repo
+}
+
+describe("readRepositoryState", () => {
+	it("publishes a feature branch with commits past the default branch", async () => {
+		const repo = await committedRepo()
+		run(repo, "switch", "-qc", "feat/work")
+		await writeFile(join(repo, "file.txt"), "after\n")
+		run(repo, "commit", "-qam", "work")
+
+		await expect(readRepositoryState(repo)).resolves.toEqual({ kind: "repository", publishable: true })
+	})
+
+	it("publishes a feature branch with uncommitted changes", async () => {
+		const repo = await committedRepo()
+		run(repo, "switch", "-qc", "feat/work")
+		await writeFile(join(repo, "new.txt"), "untracked\n")
+
+		await expect(readRepositoryState(repo)).resolves.toEqual({ kind: "repository", publishable: true })
+	})
+
+	it("has nothing to publish on a feature branch that matches the default branch", async () => {
+		const repo = await committedRepo()
+		run(repo, "switch", "-qc", "feat/work")
+
+		await expect(readRepositoryState(repo)).resolves.toEqual({ kind: "repository", publishable: false })
+	})
+
+	it("has nothing to publish on the default branch, even with uncommitted changes", async () => {
+		const repo = await committedRepo()
+		await writeFile(join(repo, "file.txt"), "dirty\n")
+
+		await expect(readRepositoryState(repo)).resolves.toEqual({ kind: "repository", publishable: false })
+	})
+
+	it("honours origin's default branch name", async () => {
+		const repo = await committedRepo()
+		run(repo, "branch", "-m", "trunk")
+		run(repo, "update-ref", "refs/remotes/origin/trunk", "HEAD")
+		run(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+		await writeFile(join(repo, "file.txt"), "dirty\n")
+
+		await expect(readRepositoryState(repo)).resolves.toEqual({ kind: "repository", publishable: false })
+	})
+})
+
+describe("readRepositoryState without a usable repository", () => {
+	it("reports no repository outside git", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "ferment-v3-not-git-"))
+		onTestFinished(() => rm(dir, { recursive: true, force: true }))
+
+		await expect(readRepositoryState(dir)).resolves.toEqual({ kind: "no_repository" })
+	})
+
+	it("reports no repository before the first commit", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "ferment-v3-unborn-"))
+		onTestFinished(() => rm(dir, { recursive: true, force: true }))
+		run(dir, "init", "-q")
+
+		await expect(readRepositoryState(dir)).resolves.toEqual({ kind: "no_repository" })
+	})
+
+	it("throws instead of hanging when the read is aborted", async () => {
+		const repo = await committedRepo()
+
+		await expect(readRepositoryState(repo, AbortSignal.abort())).rejects.toThrow()
 	})
 })

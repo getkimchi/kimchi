@@ -36,7 +36,7 @@ export async function readLocalHead(cwd: string): Promise<string | undefined> {
  */
 export async function verifyFermentRunPullRequest(run: FermentRun, pr: FermentPullRequest): Promise<boolean> {
 	const prHead = pr.pullRequest.headSha
-	if (!prHead || prHead === run.baseline.head) return false
+	if (!prHead || prHead === run.baseline?.head) return false
 	return (await readLocalHead(pr.cwd)) === prHead
 }
 

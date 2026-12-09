@@ -5,7 +5,7 @@ import { notifyUser } from "../../utils/notify-user.js"
 import { isAgentWorker } from "../agent-worker-context.js"
 import { getPermissionMode, setPermissionMode } from "../permissions/mode-controller.js"
 import { isFermentRunnable, isModeAllowed } from "../permissions/policy.js"
-import { NotAGitRepositoryError, readBaseline } from "./completion.js"
+import { readBaseline } from "./completion.js"
 import { appendFermentRun, currentFermentRun, endFermentRun, type FermentRun } from "./state.js"
 import { fermentRunStarted } from "./telemetry.js"
 
@@ -28,16 +28,15 @@ function refuse(ctx: ExtensionContext, reason: string, severity: "info" | "warni
 const OBJECTIVE_PROMPT_TITLE = "🍺  What would you like to ferment?"
 const OBJECTIVE_PROMPT_PLACEHOLDER = "e.g. 'Rewrite login flow' or 'Add OAuth support'"
 
+// Only the terminal UI prompts. An ACP client may not support dialogs, and the extension can't tell: its
+// editor/input calls then drop the request, which would swallow the usage text a plain client needs.
 function canPromptForObjective(ctx: ExtensionContext): boolean {
-	return ctx.hasUI && Boolean(ctx.mode === "tui" ? ctx.ui.editor : ctx.ui.input)
+	return ctx.hasUI && ctx.mode === "tui" && Boolean(ctx.ui.editor)
 }
 
 /** Asks what to ferment. Undefined or blank means the user cancelled or typed nothing. */
 async function promptForObjective(ctx: ExtensionContext): Promise<string | undefined> {
-	const typed =
-		ctx.mode === "tui"
-			? await ctx.ui.editor?.(`${OBJECTIVE_PROMPT_TITLE}\n${OBJECTIVE_PROMPT_PLACEHOLDER}`, "")
-			: await ctx.ui.input?.(OBJECTIVE_PROMPT_TITLE, OBJECTIVE_PROMPT_PLACEHOLDER)
+	const typed = await ctx.ui.editor?.(`${OBJECTIVE_PROMPT_TITLE}\n${OBJECTIVE_PROMPT_PLACEHOLDER}`, "")
 	return typed?.trim() ? typed : undefined
 }
 
@@ -64,14 +63,9 @@ export async function prepareFermentRun(
 		if (typed === undefined) return { started: false, reason: "No objective given." }
 		objective = typed
 	}
-	let baseline: FermentRun["baseline"]
-	try {
-		baseline = await readBaseline(ctx.cwd)
-	} catch (error) {
-		if (error instanceof NotAGitRepositoryError) return refuse(ctx, "/ferment needs a git repository.", "error")
-		const reason = (error instanceof Error ? error.message : String(error)).split("\n")[0]
-		return refuse(ctx, `/ferment couldn't read the git checkout: ${reason}`, "error")
-	}
+	// Never refuse over git: without a baseline the run starts anyway, the model sorts it out with the
+	// user, and completion looks at the repository then.
+	const baseline = await readBaseline(ctx.cwd).catch(() => null)
 	const previous = currentFermentRun(sessionId)
 	if (previous && !(await ctx.ui.confirm("Replace the active /ferment run?", "The new objective starts a new run.")))
 		return refuse(ctx, "Active /ferment run kept.", "info")

@@ -145,7 +145,7 @@ async function checkoutRoot(cwd: string, signal: AbortSignal): Promise<string> {
 
 export class NotAGitRepositoryError extends Error {}
 
-export async function readBaseline(cwd: string, signal = NEVER_ABORTED): Promise<FermentRun["baseline"]> {
+export async function readBaseline(cwd: string, signal = NEVER_ABORTED): Promise<NonNullable<FermentRun["baseline"]>> {
 	const root = await checkoutRoot(cwd, signal).catch((error: unknown) => {
 		throw new NotAGitRepositoryError(error instanceof Error ? error.message : String(error))
 	})
@@ -157,6 +157,63 @@ export async function readBaseline(cwd: string, signal = NEVER_ABORTED): Promise
 	return { head: head.trim(), branch: branch?.trim() || null, root, fingerprint }
 }
 
+export type RepositoryState = { kind: "no_repository" } | { kind: "repository"; publishable: boolean }
+
+async function refExists(root: string, ref: string, signal: AbortSignal): Promise<boolean> {
+	return git(root, ["rev-parse", "--verify", "-q", `${ref}^{commit}`], signal).then(
+		() => true,
+		() => false,
+	)
+}
+
+/** The default branch's ref: origin's HEAD when known, else the first of main and master that exists. */
+async function defaultBranchRef(root: string, signal: AbortSignal): Promise<string | undefined> {
+	const origin = await git(root, ["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"], signal).catch(() => "")
+	if (origin.trim() && (await refExists(root, origin.trim(), signal))) return origin.trim()
+	for (const ref of ["origin/main", "origin/master", "main", "master"]) {
+		if (await refExists(root, ref, signal)) return ref
+	}
+	return undefined
+}
+
+/**
+ * For a run that started without a baseline: what the checkout holds now. Worth a PR is a feature branch
+ * (not the default branch) with commits past the default branch or uncommitted changes. Not a repository,
+ * or no commits yet, is `no_repository`; any other git failure or a timeout throws.
+ */
+export async function readRepositoryState(cwd: string, signal = NEVER_ABORTED): Promise<RepositoryState> {
+	const bounded = AbortSignal.any([signal, AbortSignal.timeout(SNAPSHOT_TIMEOUT_MS)])
+	let root: string
+	try {
+		root = await checkoutRoot(cwd, bounded)
+	} catch (error) {
+		if (bounded.aborted) throw error
+		return { kind: "no_repository" }
+	}
+	try {
+		await git(root, ["rev-parse", "--verify", "-q", "HEAD"], bounded)
+	} catch (error) {
+		if (bounded.aborted) throw error
+		return { kind: "no_repository" }
+	}
+	const [branch, defaultRef, status] = await Promise.all([
+		git(root, ["symbolic-ref", "--short", "-q", "HEAD"], bounded).catch(() => ""),
+		defaultBranchRef(root, bounded),
+		git(root, ["status", "--porcelain", "--untracked-files=normal"], bounded, {
+			timeout: SNAPSHOT_TIMEOUT_MS,
+			maxBuffer: UNTRACKED_LIST_MAX_BYTES,
+		}),
+	])
+	const current = branch.trim()
+	const defaultName = defaultRef?.replace(/^origin\//, "")
+	if (current && current === defaultName) return { kind: "repository", publishable: false }
+	const dirty = status.trim().length > 0
+	const ahead = defaultRef
+		? Number.parseInt((await git(root, ["rev-list", "--count", `${defaultRef}..HEAD`], bounded)).trim(), 10) > 0
+		: false
+	return { kind: "repository", publishable: dirty || ahead }
+}
+
 /**
  * Compare the checkout the agent works in with the run's baseline. Only edits made after the run
  * started count. A different checkout (for example a worktree the agent created) has no snapshot,
@@ -164,7 +221,7 @@ export async function readBaseline(cwd: string, signal = NEVER_ABORTED): Promise
  */
 export async function readGitDelta(
 	cwd: string,
-	baseline: FermentRun["baseline"],
+	baseline: NonNullable<FermentRun["baseline"]>,
 	signal: AbortSignal,
 ): Promise<GitDelta> {
 	const root = await checkoutRoot(cwd, signal)

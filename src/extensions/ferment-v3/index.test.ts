@@ -9,6 +9,7 @@ import { FERMENT_RUN_ENTRY, type FermentRun, setCurrentFermentRun } from "./stat
 
 const mocks = vi.hoisted(() => ({
 	readGitDelta: vi.fn(),
+	readRepositoryState: vi.fn(),
 	findPullRequest: vi.fn(),
 	watch: vi.fn(),
 	watcher: vi.fn(),
@@ -19,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("./completion.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./completion.js")>()),
 	readGitDelta: mocks.readGitDelta,
+	readRepositoryState: mocks.readRepositoryState,
 }))
 vi.mock("./pull-request.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./pull-request.js")>()),
@@ -491,5 +493,99 @@ describe("Ferment V3 lifecycle wiring", () => {
 		expect(result).toBeUndefined()
 		expect(harness.sendMessage).not.toHaveBeenCalled()
 		expect(harness.sendUserMessage).not.toHaveBeenCalled()
+	})
+})
+
+describe("Ferment V3 completion for a run without a baseline", () => {
+	beforeEach(() => {
+		vi.clearAllMocks()
+		mocks.branch.mockResolvedValue("feat/ferment-v3")
+		setCurrentFermentRun("test-session", undefined)
+	})
+
+	async function settle(ctx: ExtensionContext) {
+		const harness = setup(ctx)
+		await harness.emit("session_start", {}, ctx)
+		setCurrentFermentRun("test-session", run({ baseline: null }))
+		const [result] = await harness.emit("agent_before_settle", settleEvent(), ctx)
+		return { harness, result }
+	}
+
+	it("opens the PR turn when the repository now holds work to publish", async () => {
+		mocks.readRepositoryState.mockResolvedValue({ kind: "repository", publishable: true })
+		const { result } = await settle(createContext())
+
+		expect(result).toMatchObject({ continue: true })
+		expect((result as { entries: Array<Record<string, unknown>> }).entries[0]).toMatchObject({
+			data: { phase: "opening_pr" },
+		})
+		expect(mocks.readGitDelta).not.toHaveBeenCalled()
+	})
+
+	it("ends as no_changes when the repository has nothing to publish", async () => {
+		mocks.readRepositoryState.mockResolvedValue({ kind: "repository", publishable: false })
+		const ctx = createContext()
+		const { harness, result } = await settle(ctx)
+
+		expect(result).toMatchObject({ entries: [{ data: { outcome: "no_changes", phase: "ended" } }] })
+		await harness.emit("agent_settled", { aborted: false }, ctx)
+		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith("Finished without changes; no PR opened", "info")
+		expect(harness.emitEvent).toHaveBeenCalledWith("ferment-v3:telemetry", {
+			name: "ferment.run.ended",
+			attributes: expect.objectContaining({ outcome: "no_changes" }),
+		})
+	})
+
+	it("ends as no_repository with one notice when there is still no usable repository", async () => {
+		mocks.readRepositoryState.mockResolvedValue({ kind: "no_repository" })
+		const ctx = createContext()
+		const { harness, result } = await settle(ctx)
+
+		expect(result).toMatchObject({ entries: [{ data: { outcome: "no_repository", phase: "ended" } }] })
+		expect(result).not.toMatchObject({ continue: true })
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		await harness.emit("agent_settled", { aborted: false }, ctx)
+		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith("No git repository, so /ferment didn't open a PR.", "info")
+		expect(harness.emitEvent).toHaveBeenCalledWith("ferment-v3:telemetry", {
+			name: "ferment.run.ended",
+			attributes: expect.objectContaining({ outcome: "no_repository", run_id: "run-1" }),
+		})
+	})
+})
+
+describe("Ferment V3 completion for a run without a baseline that cannot read the repository", () => {
+	beforeEach(() => {
+		vi.clearAllMocks()
+		mocks.branch.mockResolvedValue("feat/ferment-v3")
+		setCurrentFermentRun("test-session", undefined)
+	})
+
+	it("ends with a notice instead of hanging or ending silently when the read fails or times out", async () => {
+		mocks.readRepositoryState.mockRejectedValue(new Error("The operation was aborted"))
+		const ctx = createContext()
+		const harness = setup(ctx)
+		await harness.emit("session_start", {}, ctx)
+		setCurrentFermentRun("test-session", run({ baseline: null }))
+
+		const [result] = await harness.emit("agent_before_settle", settleEvent(), ctx)
+		expect(result).toMatchObject({ entries: [{ data: { outcome: "no_repository", phase: "ended" } }] })
+		await harness.emit("agent_settled", { aborted: false }, ctx)
+		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(
+			"/ferment couldn't read the git repository, so it didn't open a PR.",
+			"info",
+		)
+	})
+
+	it("keeps the run open while the agent still waits on the user", async () => {
+		mocks.readRepositoryState.mockResolvedValue({ kind: "no_repository" })
+		const ctx = createContext()
+		const harness = setup(ctx)
+		await harness.emit("session_start", {}, ctx)
+		setCurrentFermentRun("test-session", run({ baseline: null }))
+
+		expect(await harness.emit("agent_before_settle", settleEvent("Which directory should I use?"), ctx)).toEqual([
+			undefined,
+		])
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
 	})
 })

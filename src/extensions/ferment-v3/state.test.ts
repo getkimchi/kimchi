@@ -112,3 +112,27 @@ describe("Ferment V3 run state", () => {
 		expect(harness.getAppendedEntries(FERMENT_RUN_ENTRY)).toEqual([])
 	})
 })
+
+describe("Ferment V3 run state without a baseline", () => {
+	it("restores a run that started with no baseline", () => {
+		const unbased = run({ baseline: null })
+
+		expect(latestFermentRun([entry(unbased, "one")])).toEqual(unbased)
+		expect(restoreFermentRun("session-n", [entry(unbased, "one")])?.baseline).toBeNull()
+	})
+
+	it("still restores a run persisted with a baseline", () => {
+		const based = run()
+
+		expect(latestFermentRun([entry(based, "one")])).toEqual(based)
+	})
+
+	it.each([
+		["a missing baseline", undefined],
+		["a partial baseline", { head: "abc" }],
+	])("ignores an entry with %s", (_name, baseline) => {
+		const broken = { ...run(), baseline } as unknown as FermentRun
+
+		expect(latestFermentRun([entry(broken, "one")])).toBeUndefined()
+	})
+})

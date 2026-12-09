@@ -44,3 +44,24 @@ describe("Ferment V3 prompt block", () => {
 		expect(renderFermentPromptBlock("test-session")).toBeUndefined()
 	})
 })
+
+describe("Ferment V3 prompt block without a baseline", () => {
+	beforeEach(() => clearFermentRun("test-session"))
+
+	it("asks the model to sort out a missing repository with the user, keeping the other rules", () => {
+		setCurrentFermentRun("test-session", { ...run, baseline: null })
+		const block = renderFermentPromptBlock("test-session")
+
+		expect(block).toContain("isn't a git repository, or the repository can't be used")
+		expect(block).toContain("questionnaire tool")
+		expect(block).toContain("initialize a repository here, switch to the right directory, or carry on without a PR")
+		expect(block).toContain("Research gate")
+		expect(block?.split("\n").at(-1)).toMatch(/^4\. When the work is done/)
+	})
+
+	it("leaves the block unchanged when the run has a baseline", () => {
+		setCurrentFermentRun("test-session", run)
+
+		expect(renderFermentPromptBlock("test-session")).not.toContain("isn't a git repository")
+	})
+})

@@ -49,10 +49,10 @@ The checked-out source reflects the revert: `/ferment` is V1, and V2 is the expe
 | D2 | V1 | V1 is no longer loaded for `/ferment`, and there is no `/ferment-legacy`. Existing `.kimchi/ferments/` runs stay on disk and can't be resumed; the release notes say so. |
 | D3 | V1 flags | V1 stays available behind `--ferment-oneshot` and `--init-git`, which the Terminal-Bench adapter uses. Consequence: V1 can't be deleted until Terminal-Bench moves off `--ferment-oneshot`. |
 | D4 | Surfaces | V3 runs in the terminal UI and in IDE (ACP) clients. Print and JSON mode refuse `/ferment`. It stays off the ACP command palette (as today). |
-| D5 | Command | The only form is `/ferment <objective>`. A bare `/ferment` asks what to ferment in an input box (V1's title and placeholder); cancelling or typing nothing starts no run and shows no error. A client with no editor or input UI keeps the usage text. Old V1 words (`list`, `pause`, …) count as part of the objective. |
+| D5 | Command | The only form is `/ferment <objective>`. A bare `/ferment` asks what to ferment in an input box (V1's title and placeholder); cancelling or typing nothing starts no run and shows no error. Only the terminal UI prompts; ACP and other clients keep the usage text. Old V1 words (`list`, `pause`, …) count as part of the objective. |
 | D6 | Second run | A `/ferment` while a run is active replaces that run after a confirmation. |
 | D7 | Busy agent | `/ferment` typed while the agent is mid-turn is queued as a follow-up. |
-| D8 | Refusals | Refused in Plan mode ("Leave Plan mode to start a /ferment run") and outside a git repository. |
+| D8 | Refusals | Refused in Plan mode ("Leave Plan mode to start a /ferment run"). Git never refuses a run (owner decision): without a readable checkout the run starts with no baseline and the model asks the user what to do. |
 | D9 | Permission mode | Default mode switches to auto for the run and is never switched back. Auto and yolo are left unchanged. If org policy disallows auto, the session stays in default mode and Kimchi says so. |
 | D10 | Esc | Esc stops the current turn, as in any session. The run stays active, and the next completion opens the PR. |
 | D11 | Nudge | Research gate, then a **scope statement**. The agent continues without waiting and asks the user only when something material is unclear. |
@@ -220,13 +220,13 @@ _Avoid_: AFK mode, default, user answer
 // state.ts
 export const FERMENT_RUN_ENTRY = "kimchi_ferment_run"
 export type FermentRunPhase = "working" | "opening_pr" | "ended"
-export type FermentRunOutcome = "pr_opened" | "no_changes" | "pr_failed" | "replaced" | "session_ended"
+export type FermentRunOutcome = "pr_opened" | "no_changes" | "no_repository" | "pr_failed" | "replaced" | "session_ended"
 export interface FermentRun {
 	id: string
 	objective: string
 	trigger: "command" | "plan_review" | "onboarding"
 	startedAt: string
-	baseline: { head: string; branch: string | null; root: string; fingerprint: string } // git is required (D8)
+	baseline: { head: string; branch: string | null; root: string; fingerprint: string } | null // null: the checkout could not be read at start (D8)
 	phase: FermentRunPhase
 	switchedToAuto: boolean
 	pullRequestUrl?: string
@@ -256,7 +256,7 @@ export function decideCompletion(input: {
 	pendingInput: boolean
 	delta: GitDelta
 }): CompletionDecision
-export function readGitDelta(cwd: string, baseline: FermentRun["baseline"], signal: AbortSignal): Promise<GitDelta>
+export function readGitDelta(cwd: string, baseline: NonNullable<FermentRun["baseline"]>, signal: AbortSignal): Promise<GitDelta>
 
 // pull-request.ts
 export function buildPrTurnInstruction(run: FermentRun, opts: { prWatchAvailable: boolean }): string
@@ -273,17 +273,17 @@ The guards run in this order:
 
 1. **Agent worker:** no-op.
 2. **Print or JSON mode:** refuse with "Ferment runs in the interactive terminal UI or an IDE client." It goes to stderr in print mode.
-3. **Empty objective:** after the worker, print/json, Plan mode and org-policy checks, ask "🍺  What would you like to ferment?" (editor in the TUI, input elsewhere) and continue as if the text had followed `/ferment`; cancel or blank start nothing and stay silent. Without an editor or input UI, or for a caller other than the user's command, show "Usage: /ferment <what to build or fix>".
+3. **Empty objective:** after the worker, print/json, Plan mode and org-policy checks, in the terminal UI, ask "🍺  What would you like to ferment?" in the editor and continue as if the text had followed `/ferment`; cancel or blank start nothing and stay silent. In ACP clients (which may not support dialogs, and the extension cannot tell), without an editor, or for a caller other than the user's command, show "Usage: /ferment <what to build or fix>".
 4. **Plan mode:** refuse with "Leave Plan mode to start a /ferment run."
 5. **Org policy, `!isFermentRunnable()`:** refuse with the policy message.
-6. **Not a git repository** (`git rev-parse --show-toplevel` fails): refuse with "/ferment needs a git repository."
+6. **No readable git checkout** (not a repository, no commits yet, a snapshot timeout, any other git error): not a refusal. The run starts with `baseline: null` and the prompt block tells the model to ask the user (initialize a repository, switch directory, or carry on without a PR).
 7. **A run is `working` or `opening_pr`:** ask "Replace the active /ferment run?" with `ctx.ui.confirm` (ACP maps it to a permission card). On yes, end the old run with outcome `replaced`. On no, stop.
 
 Every refusal and the usage text must reach the user in every client. In TUI, `ctx.ui.notify`. In ACP, the command runs inside `withCommandReplyScope`, and `acp-ui-context.ts` mirrors command-owned notifications to the standard `agent_message_chunk` update for plain clients while retaining the existing `pi_notify`. This adds no capability or wire surface.
 
 Then:
 
-1. Capture the baseline: `git rev-parse HEAD`, `git symbolic-ref --short -q HEAD`, and a SHA-256 fingerprint of the tracked diff plus untracked paths and blob hashes. The fingerprint stores no source text, so pre-existing working-tree changes are not mistaken for run output. Rule (owner decision): only edits made after `/ferment` starts count as the run's work. `root` is the checkout top level; a delta computed in a different checkout (an agent-created worktree) has no snapshot, so any uncommitted change or moved HEAD there counts. The snapshot is bounded (10 s, streamed hashing, large untracked files hashed by size and mtime); if it cannot be read the run refuses to start. Open follow-up, not built: asking at `/ferment` start whether to include existing uncommitted changes.
+1. Capture the baseline: `git rev-parse HEAD`, `git symbolic-ref --short -q HEAD`, and a SHA-256 fingerprint of the tracked diff plus untracked paths and blob hashes. The fingerprint stores no source text, so pre-existing working-tree changes are not mistaken for run output. Rule (owner decision): only edits made after `/ferment` starts count as the run's work. `root` is the checkout top level; a delta computed in a different checkout (an agent-created worktree) has no snapshot, so any uncommitted change or moved HEAD there counts. The snapshot is bounded (10 s, streamed hashing, large untracked files hashed by size and mtime); if it cannot be read the run starts with no baseline. Open follow-up, not built: asking at `/ferment` start whether to include existing uncommitted changes.
 2. Permission mode: if the current mode is `default` and `isModeAllowed("auto")`, call `setPermissionMode(sessionId, { mode: "auto", initiatedBy: <non-user>, source: "runtime" })`. Use a non-user initiator so the user's saved default isn't rewritten; check the exact field values against [mode.ts](../../src/extensions/permissions/mode.ts). Record `switchedToAuto`. If auto isn't allowed, say "Your organization's policy doesn't allow auto mode; /ferment will ask before pushing." Never touch `auto`, `yolo` or `plan`. Never restore afterwards (D9).
 3. Append the run entry with `phase: "working"`, and emit `ferment.run.started`.
 4. `pi.sendUserMessage(objective, ctx.isIdle() ? undefined : { deliverAs: "followUp" })`. This is the fix for the #1902 regression.
@@ -307,7 +307,7 @@ The follow-up PR adds a sentence about marking recommended answers (§6).
 
 In `agent_before_settle`, only for a `working` run:
 
-1. Run `readGitDelta` (HEAD moved from the baseline, or the working-tree fingerprint differs) with a short timeout.
+1. Run `readGitDelta` (HEAD moved from the baseline, or the working-tree fingerprint differs) with a short timeout. With `baseline: null`, run `readRepositoryState` instead: a repository on a non-default branch with commits past the default branch or uncommitted changes counts as a delta; a repository with nothing to publish is no delta; no usable repository, or a read that fails or times out, ends the run with outcome `no_repository`, no PR turn, and one notice.
 2. Run `decideCompletion`:
    - `outcome !== "completed"` → skip. This covers error; aborts don't reach this hook.
    - The last assistant message doesn't have `stopReason: "stop"`, or it matches `isAwaitingUserAnswer` → skip (`awaiting_user`).
@@ -380,7 +380,7 @@ In `cli.ts`, check raw argv (the existing `hasFermentOneshotArg` scan, extended 
 | `ferment.run.started` | `run_id`, `trigger` (`command`/`plan_review`/`onboarding`), `switched_to_auto` (bool), `replaced_previous` (bool) |
 | `ferment.run.pr_opened` | `run_id`, `provider` (`github`/`gitlab`), `reused_existing` (bool) |
 | `ferment.run.pr_watch_started` | `run_id`, `ok` (bool), `reason` (string, when not ok) |
-| `ferment.run.ended` | `run_id`, `outcome` (`pr_opened`/`no_changes`/`pr_failed`/`replaced`/`session_ended`), `duration_ms` |
+| `ferment.run.ended` | `run_id`, `outcome` (`pr_opened`/`no_changes`/`no_repository`/`pr_failed`/`replaced`/`session_ended`; `no_repository` is additive: the run ended with no usable git repository), `duration_ms` |
 
 - Common attributes apply. `getSessionType` returns `"ferment"` while `isFermentRunActive`.
 - Emit through the telemetry extension's existing emitter.
@@ -472,7 +472,7 @@ The required PR-body statement: *what does a client that opts into nothing see c
 | The agent stops to ask in prose | `isAwaitingUserAnswer` → no PR turn. It's a heuristic: a final summary containing `?` delays the PR to a later settle (§13, V4). |
 | Finished without changes | Run ends `no_changes` with a notice. |
 | Plan mode | Refused at start. If the user enters Plan mode mid-run, completion is skipped until they leave it. |
-| Not a git repository | Refused at start. |
+| Not a git repository, or an unreadable checkout | Runs with no baseline; at completion it is re-checked (see above). |
 | Started on an unrelated non-default branch | The agent branches from the up-to-date default branch (nudge + skill). |
 | Unrelated uncommitted changes | The agent uses a worktree. PR detection follows the `cd` (§5.6). The new worktree may need a dependency install under normal permissions. |
 | Default branch or detached HEAD at PR time | The skill creates a branch. If the agent doesn't, the lookup finds nothing → `pr_failed` with a notice. |
@@ -497,7 +497,7 @@ The required PR-body statement: *what does a client that opts into nothing see c
 
 | AC | Implementation | Unit tests (co-located) | E2E |
 | --- | --- | --- | --- |
-| AC1 | `command.ts`: objective sent as a plain user message; no tools or tool profile | `command.test.ts`: idle → `sendUserMessage(objective)`; streaming → `deliverAs: "followUp"`; print refused; Plan mode, non-git and policy refused; bare with UI → prompt, typed text is the objective; bare with UI + cancel/blank → no run, no notice; bare without UI → usage; Plan mode or policy refusal → no prompt opened; replace confirm yes/no; default→auto switch and its policy fallback; auto/yolo untouched | TUI `ferment-v3-regular-flow`: the objective appears as the user message and no Ferment tools appear in the request. ACP `ferment-v3.test.ts`: a plain client sends `/ferment …` and gets one normal turn. |
+| AC1 | `command.ts`: objective sent as a plain user message; no tools or tool profile | `command.test.ts`: idle → `sendUserMessage(objective)`; streaming → `deliverAs: "followUp"`; print refused; Plan mode and policy refused; non-git, no commits and snapshot timeout start a run with `baseline: null`; bare with UI → prompt, typed text is the objective; bare with UI + cancel/blank → no run, no notice; bare without UI → usage; Plan mode or policy refusal → no prompt opened; replace confirm yes/no; default→auto switch and its policy fallback; auto/yolo untouched | TUI `ferment-v3-regular-flow`: the objective appears as the user message and no Ferment tools appear in the request. ACP `ferment-v3.test.ts`: a plain client sends `/ferment …` and gets one normal turn. |
 | AC2 | `prompt-block.ts` | `prompt-block.test.ts` (renders only while `working`); stability contract entry | TUI: `wire-requests.ts` shows the nudge in the system prompt after `/ferment`, and not in a normal prompt |
 | AC3 | `agent_before_settle` → `decideCompletion` → PR turn; `open-pr` skill | `completion.test.ts` decision table; `index.test.ts`: continuation requested once, run → `opening_pr`, `no_changes` ends the run | TUI `ferment-v3-opens-pr`: scripted edit, hidden PR turn, fake `gh pr create`, PR found via fixture. ACP: the PR turn arrives before the prompt's `StopReason`. |
 | AC4 | `watchFermentPR` with `{ autoFix: true, mode: "all" }` | `pull-request.test.ts`: exact URL and grant; target flags checked; existing PR; watcher missing; grant error; preference not written; offer not shown | TUI: the PR Watch row shows auto-fix for all. ACP opted in: watch starts. ACP plain: no watch, and the reply says so. |

@@ -15,7 +15,17 @@ const mocks = vi.hoisted(() => ({
 	autoAllowed: true,
 	runnable: true,
 	worker: false,
+	baselineError: undefined as Error | undefined,
 }))
+vi.mock("./completion.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./completion.js")>()
+	return {
+		...actual,
+		readBaseline: vi.fn((cwd: string) =>
+			mocks.baselineError ? Promise.reject(mocks.baselineError) : actual.readBaseline(cwd),
+		),
+	}
+})
 
 vi.mock("../permissions/mode-controller.js", () => ({
 	getPermissionMode: vi.fn(() => mocks.permission),
@@ -66,6 +76,7 @@ describe("startFermentRun", () => {
 		mocks.autoAllowed = true
 		mocks.runnable = true
 		mocks.worker = false
+		mocks.baselineError = undefined
 		vi.clearAllMocks()
 	})
 
@@ -89,7 +100,7 @@ describe("startFermentRun", () => {
 		const runs = getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)
 		expect(runs).toHaveLength(1)
 		expect(runs[0]).toMatchObject({ objective: " list pause ", phase: "working", switchedToAuto: true })
-		expect(runs[0].baseline.head).toBe(git(cwd, "rev-parse", "HEAD"))
+		expect(runs[0].baseline?.head).toBe(git(cwd, "rev-parse", "HEAD"))
 		expect(events).toHaveBeenCalledWith("ferment-v3:telemetry", {
 			name: "ferment.run.started",
 			attributes: expect.objectContaining({ run_id: runs[0].id, replaced_previous: false, switched_to_auto: true }),
@@ -104,6 +115,7 @@ describe("startFermentRun", () => {
 
 		await startFermentRun(api, ctx, "Do not edit anything", "command")
 		const baseline = getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)[0].baseline
+		if (!baseline) throw new Error("expected a baseline")
 		await expect(readGitDelta(cwd, baseline, new AbortController().signal)).resolves.toEqual({
 			headMoved: false,
 			dirty: false,
@@ -162,34 +174,39 @@ describe("startFermentRun", () => {
 		expect(sendUserMessage).not.toHaveBeenCalled()
 	})
 
-	it("refuses outside a git repository", async () => {
+	it("starts a run with no baseline outside a git repository", async () => {
 		const outside = await mkdtemp(join(tmpdir(), "ferment-v3-not-git-"))
-		try {
-			const { api, sendUserMessage } = createExtensionApi()
-			const ctx = createCommandContext({ cwd: outside })
-			const reason = "/ferment needs a git repository."
+		onTestFinished(() => rm(outside, { recursive: true, force: true }))
+		const { api, sendUserMessage, getAppendedEntries } = createExtensionApi()
+		const ctx = createCommandContext({ cwd: outside, isIdle: vi.fn(() => true) })
 
-			await expect(startFermentRun(api, ctx, "Do work", "command")).resolves.toEqual({ started: false, reason })
-			expect(sendUserMessage).not.toHaveBeenCalled()
-		} finally {
-			await rm(outside, { recursive: true, force: true })
-		}
+		await expect(startFermentRun(api, ctx, "Do work", "command")).resolves.toEqual({ started: true })
+		expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith("Do work")
+		expect(getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)[0]).toMatchObject({ baseline: null, phase: "working" })
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
 	})
 
-	it("names the git failure instead of claiming a repository is missing", async () => {
+	it("starts a run with no baseline in a repository without commits", async () => {
 		const unborn = await mkdtemp(join(tmpdir(), "ferment-v3-unborn-"))
-		try {
-			git(unborn, "init", "-q")
-			const { api, sendUserMessage } = createExtensionApi()
-			const ctx = createCommandContext({ cwd: unborn })
+		onTestFinished(() => rm(unborn, { recursive: true, force: true }))
+		git(unborn, "init", "-q")
+		const { api, sendUserMessage, getAppendedEntries } = createExtensionApi()
+		const ctx = createCommandContext({ cwd: unborn, isIdle: vi.fn(() => true) })
 
-			const result = await startFermentRun(api, ctx, "Do work", "command")
-			expect(result.started).toBe(false)
-			expect(result.started === false && result.reason).toMatch(/^\/ferment couldn't read the git checkout: /)
-			expect(sendUserMessage).not.toHaveBeenCalled()
-		} finally {
-			await rm(unborn, { recursive: true, force: true })
-		}
+		await expect(startFermentRun(api, ctx, "Do work", "command")).resolves.toEqual({ started: true })
+		expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith("Do work")
+		expect(getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)[0].baseline).toBeNull()
+	})
+
+	it("starts a run with no baseline when reading the checkout times out", async () => {
+		mocks.baselineError = new Error("The operation was aborted")
+		const { api, sendUserMessage, getAppendedEntries } = createExtensionApi()
+		const ctx = createCommandContext({ cwd, isIdle: vi.fn(() => true) })
+
+		await expect(startFermentRun(api, ctx, "Do work", "command")).resolves.toEqual({ started: true })
+		expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith("Do work")
+		expect(getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)[0].baseline).toBeNull()
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
 	})
 
 	it("keeps an active run when replacement is declined", async () => {
@@ -321,6 +338,7 @@ describe("startFermentRun with a bare /ferment", () => {
 		mocks.autoAllowed = true
 		mocks.runnable = true
 		mocks.worker = false
+		mocks.baselineError = undefined
 		vi.clearAllMocks()
 		onTestFinished(async () => {
 			setCurrentFermentRun("test-session", undefined)
@@ -342,14 +360,16 @@ describe("startFermentRun with a bare /ferment", () => {
 		})
 	})
 
-	it("asks with a single-line input outside the terminal UI", async () => {
+	it("keeps the usage text outside the terminal UI even when the client has an input dialog", async () => {
 		const { api, sendUserMessage } = createExtensionApi()
 		const input = vi.fn(async () => "Fix the build")
-		const ctx = createCommandContext({ cwd, mode: "rpc", isIdle: vi.fn(() => true), ui: { input } })
+		const ctx = createCommandContext({ cwd, mode: "rpc", ui: { input } })
+		const reason = "Usage: /ferment <what to build or fix>"
 
-		await expect(startFermentRun(api, ctx, "", "command", prompt)).resolves.toEqual({ started: true })
-		expect(input).toHaveBeenCalledExactlyOnceWith(title, placeholder)
-		expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith("Fix the build")
+		await expect(startFermentRun(api, ctx, "", "command", prompt)).resolves.toEqual({ started: false, reason })
+		expect(ctx.ui.notify).toHaveBeenCalledWith(reason, "info")
+		expect(input).not.toHaveBeenCalled()
+		expect(sendUserMessage).not.toHaveBeenCalled()
 	})
 
 	it("ignores the prompt when an objective is given", async () => {
@@ -390,7 +410,7 @@ describe("startFermentRun with a bare /ferment", () => {
 
 	it("keeps the usage text when the client has no editor or input", async () => {
 		const { api } = createExtensionApi()
-		const ctx = createCommandContext({ cwd, ui: { editor: undefined, input: undefined } })
+		const ctx = createCommandContext({ cwd, ui: { editor: undefined } })
 		const reason = "Usage: /ferment <what to build or fix>"
 
 		await expect(startFermentRun(api, ctx, "", "command", prompt)).resolves.toEqual({ started: false, reason })
