@@ -43,7 +43,7 @@ import { getGitBranch } from "../../utils.js"
 import { isAgentWorker } from "../agent-worker-context.js"
 import { isAutoRoutedModel } from "../auto-model/constants.js"
 import { getEffectiveModel } from "../auto-model/state.js"
-import { getConfiguredSkillResourcePaths } from "../claude-code-skills/definition.js"
+import { getConfiguredSkillResourcePaths, hasConfiguredClaudeCodeSkillPaths } from "../claude-code-skills/definition.js"
 import { loadEnabledNativeSkillPaths } from "../claude-code-skills/enabled-natives.js"
 import { bumpStallCounter, fireStepStallSteerIfStalled } from "../ferment/todo-sync.js"
 import {
@@ -733,13 +733,17 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 			// collision-avoidance logic lives in resolveSkillPathsForDiscovery.
 			// --no-skills stops these too; Pi still loads explicit --skill paths.
 			if (resources.noSkills || getParsedCliArgs().options["no-skills"]) return undefined
-			const extraPaths = getConfiguredSkillResourcePaths(event.cwd, getSkillPathsFromConfig(), {
+			const configuredSkillPaths = getSkillPathsFromConfig()
+			const enabledNativeSkillPaths = hasConfiguredClaudeCodeSkillPaths(event.cwd, configuredSkillPaths)
+				? await loadEnabledNativeSkillPaths(event.cwd)
+				: undefined
+			const extraPaths = getConfiguredSkillResourcePaths(event.cwd, configuredSkillPaths, {
 				// Bundled skills may shadow external skills by name while their own
 				// resource toggle is enabled (documents → Anthropic office skills);
 				// configured .claude paths are a second advertisement channel for the
 				// same tree, so the shadowing must gate this channel too.
 				skipNativeDuplicates: true,
-				enabledNativeSkillPaths: await loadEnabledNativeSkillPaths(event.cwd),
+				enabledNativeSkillPaths,
 				excludeSkillNames: collectBundledDisabledSkillNames().keys(),
 			})
 			const skillPaths = resolveSkillPathsForDiscovery(event.cwd, { extraPaths })

@@ -3,11 +3,12 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Api, Model } from "@earendil-works/pi-ai"
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent"
+import { backendFor } from "@getkimchi/kimchi-bridge/ledger"
+import * as diagnostics from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createContext } from "../__mocks__/context.js"
 import { createModel } from "../__mocks__/model-registry.js"
-import { backendFor } from "../pr-cost-reporting/ledger/records.js"
-import * as diagnostics from "../work-attribution/diagnostics.js"
+import { installKimchiHostPorts } from "../work-attribution/host-ports.js"
 import { flushWorkSummaries } from "../work-attribution/summary.js"
 import { getWorkId, setWorkId } from "../work-attribution.js"
 import {
@@ -1147,6 +1148,8 @@ describe("judgeApiCall", () => {
 	beforeEach(() => {
 		attributionDir = mkdtempSync(join(tmpdir(), "judge-attribution-"))
 		vi.stubEnv("PI_CODING_AGENT_DIR", attributionDir)
+		// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+		installKimchiHostPorts()
 		captureJudgeContext(undefined, undefined, createContext())
 	})
 	afterEach(async () => {

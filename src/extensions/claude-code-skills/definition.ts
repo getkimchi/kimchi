@@ -1,15 +1,28 @@
 import { createHash } from "node:crypto"
 import type { Dirent } from "node:fs"
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+	closeSync,
+	cpSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	readSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path"
-import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent"
+import { getAgentDir, loadSkills, loadSkillsFromDir } from "@earendil-works/pi-coding-agent"
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml"
 import { z } from "zod"
 import { explicitAgentDir, HARNESS_SKILLS_REL } from "../../agent-dir.js"
 import { isProjectScopeAllowed } from "../../project-scope-trust.js"
 import { resolveHarnessSkillsDir } from "../../shared/skill-discovery/resolve-skill-roots.js"
-import { canonicalSkillPath, isProjectSkillScopeTrusted } from "./enabled-natives.js"
+import { isProjectSkillScopeTrusted } from "./enabled-natives.js"
 
 export const CLAUDE_CODE_SKILLS_RESOURCE_ID = "extensions.claude-code-skills"
 
@@ -38,6 +51,12 @@ interface MaterializeOptions extends Pick<ClaudeCodeSkillResourceOptions, "exclu
 }
 
 const MAX_FINGERPRINT_FILES = 1000
+/** Max bytes hashed for any single file when fingerprinting a skill (1 MiB). */
+const MAX_FINGERPRINT_FILE_BYTES = 1024 * 1024
+/** Max aggregate bytes hashed across a skill folder (4 MiB). */
+const MAX_FINGERPRINT_TOTAL_BYTES = 4 * 1024 * 1024
+/** Fixed read buffer size for chunk-hashing regular assets (64 KiB). */
+const FINGERPRINT_CHUNK_BYTES = 64 * 1024
 
 const SkillFrontmatterSchema = z
 	.object({
@@ -89,6 +108,12 @@ export function getClaudeCodeSkillResourcePaths(
 	return paths
 }
 
+export function hasConfiguredClaudeCodeSkillPaths(cwd: string, configuredSkillPaths: string[]): boolean {
+	return expandConfiguredSkillPaths(configuredSkillPaths, cwd).some(
+		(path) => isClaudeCodeSkillPath(path) && existsSync(path),
+	)
+}
+
 export function getConfiguredSkillResourcePaths(
 	cwd: string,
 	configuredSkillPaths: string[],
@@ -107,6 +132,7 @@ export function getConfiguredSkillResourcePaths(
 	let isNativeDuplicate: NativeDuplicateMatcher | undefined
 	return expandedPaths.flatMap((path) => {
 		if (!isClaudeCodeSkillPath(path)) return [path]
+		if (!existsSync(path)) return []
 		if (options.skipNativeDuplicates) {
 			isNativeDuplicate ??= createNativeDuplicateMatcher(cwd, options.enabledNativeSkillPaths)
 		}
@@ -152,15 +178,7 @@ function materializeClaudeCodeSkillPath(path: string, options: MaterializeOption
 		const excludedSkillNames = new Set(options.excludeSkillNames ?? [])
 		const skillName = readSkillNameFromFile(path, fallbackName)
 		if (excludedSkillNames.has(skillName)) return []
-		if (
-			options.isNativeDuplicate?.(skillName, () => {
-				try {
-					return fingerprintEntries([["SKILL.md", fingerprintSkillMarkdown(readFileSync(path, "utf-8"), fallbackName)]])
-				} catch {
-					return undefined
-				}
-			})
-		) {
+		if (options.isNativeDuplicate?.(skillName, () => fingerprintSingleSkillFile(path, fallbackName))) {
 			return []
 		}
 
@@ -234,42 +252,69 @@ function createNativeDuplicateMatcher(
 	cwd: string,
 	enabledNativeSkillPaths?: readonly string[],
 ): NativeDuplicateMatcher {
-	const enabledPaths =
-		enabledNativeSkillPaths === undefined ? undefined : new Set(enabledNativeSkillPaths.map(canonicalSkillPath))
 	const nativeFilesByName = new Map<string, string[]>()
-	for (const root of nativeSkillRoots(cwd)) {
-		// Use pi's own loader rather than walking ourselves: it rejects invalid
-		// frontmatter and honors node_modules/.gitignore/.ignore/.fdignore, so a
-		// skill pi would not load can never suppress its Claude twin.
-		let result: ReturnType<typeof loadSkillsFromDir>
+	const recordSkill = (skill: { name: string; filePath: string }): void => {
+		const name = normalizeSkillName(skill.name, basename(dirname(skill.filePath)))
+		// Pi collisions use the exact native name, not Kimchi-normalization:
+		// only an exact valid name may cause a duplicate to be suppressed.
+		if (skill.name !== name) return
+		const existing = nativeFilesByName.get(name)
+		if (existing?.includes(skill.filePath)) return
+		nativeFilesByName.set(name, [...(existing ?? []), skill.filePath])
+	}
+
+	if (enabledNativeSkillPaths !== undefined) {
+		// Production callers pass pi's resolved enabled skill inventory from
+		// DefaultPackageManager, which already applies per-scope overrides,
+		// trust gating, ignore rules, and nested .agents/skills/*.md discovery.
+		if (enabledNativeSkillPaths.length === 0) return () => false
 		try {
-			result = loadSkillsFromDir({ dir: root.dir, source: root.dir })
+			const result = loadSkills({
+				cwd,
+				agentDir: getAgentDir(),
+				skillPaths: [...enabledNativeSkillPaths],
+				includeDefaults: false,
+			})
+			for (const skill of result.skills) recordSkill(skill)
 		} catch {
-			continue
+			return () => false
 		}
-		for (const skill of result.skills) {
-			const name = normalizeSkillName(skill.name, basename(dirname(skill.filePath)))
-			// Pi collisions use the exact native name, not Kimchi-normalization:
-			// only an exact valid name may cause a duplicate to be suppressed.
-			if (skill.name !== name) continue
-			if (dirname(skill.filePath) !== resolve(root.dir) && basename(skill.filePath) !== "SKILL.md") continue
-			if (
-				!root.includeRootFiles &&
-				dirname(skill.filePath) === resolve(root.dir) &&
-				basename(skill.filePath) !== "SKILL.md"
-			) {
+	} else {
+		for (const root of nativeSkillRoots(cwd)) {
+			// Use pi's own loader rather than walking ourselves: it rejects invalid
+			// frontmatter and honors node_modules/.gitignore/.ignore/.fdignore, so a
+			// skill pi would not load can never suppress its Claude twin.
+			try {
+				const result = loadSkillsFromDir({ dir: root.dir, source: root.dir })
+				for (const skill of result.skills) {
+					if (
+						!root.includeRootFiles &&
+						dirname(skill.filePath) === resolve(root.dir) &&
+						basename(skill.filePath) !== "SKILL.md"
+					) {
+						continue
+					}
+					recordSkill(skill)
+				}
+			} catch {
 				continue
 			}
-			// A native twin which Pi disabled is not a fallback source and must
-			// never suppress its identical Claude Code copy.
-			if (
-				enabledPaths &&
-				!enabledPaths.has(canonicalSkillPath(skill.filePath)) &&
-				!enabledPaths.has(canonicalSkillPath(dirname(skill.filePath)))
-			) {
-				continue
+			if (!root.includeRootFiles) {
+				// In .agents roots pi also loads nested *.md files (not direct
+				// children of the root), which loadSkillsFromDir skips.
+				const nestedMarkdownFiles = collectNestedAgentsMarkdownFiles(root.dir)
+				if (nestedMarkdownFiles.length > 0) {
+					try {
+						const nested = loadSkills({
+							cwd,
+							agentDir: getAgentDir(),
+							skillPaths: nestedMarkdownFiles,
+							includeDefaults: false,
+						})
+						for (const skill of nested.skills) recordSkill(skill)
+					} catch {}
+				}
 			}
-			nativeFilesByName.set(name, [...(nativeFilesByName.get(name) ?? []), skill.filePath])
 		}
 	}
 	// A native dir can share a name with several Claude skills; hash it once.
@@ -287,21 +332,77 @@ function createNativeDuplicateMatcher(
 	}
 }
 
-/** Fingerprint a loaded native skill. Most skills are folders; pi also supports
- * loose root-level .md skills, which must not have their entire root hashed. */
-function fingerprintNativeSkill(filePath: string, normalizedName: string): string | undefined {
-	if (basename(filePath) !== "SKILL.md") {
-		try {
-			// Match the Claude single-file recipe's synthetic SKILL.md entry and
-			// normalized name fallback (frontmatter otherwise pins the name anyway).
-			return fingerprintEntries([
-				["SKILL.md", fingerprintSkillMarkdown(readFileSync(filePath, "utf-8"), normalizedName)],
-			])
-		} catch {
-			return undefined
+function collectNestedAgentsMarkdownFiles(rootDir: string, dir = rootDir, results: string[] = []): string[] {
+	let entries: Dirent[]
+	try {
+		entries = readdirSync(dir, { withFileTypes: true })
+	} catch {
+		return results
+	}
+	for (const entry of entries) {
+		if (entry.name !== "SKILL.md") continue
+		const fullPath = join(dir, entry.name)
+		let isFile = entry.isFile()
+		if (entry.isSymbolicLink()) {
+			try {
+				isFile = statSync(fullPath).isFile()
+			} catch {
+				continue
+			}
+		}
+		// Mirrors pi's collectSkillEntries: a directory with SKILL.md owns
+		// itself and stops recursion (loadSkillsFromDir already loads it).
+		if (isFile) return results
+	}
+	for (const entry of entries) {
+		if (entry.name.startsWith(".") || entry.name === "node_modules") continue
+		const fullPath = join(dir, entry.name)
+		let isDir = entry.isDirectory()
+		let isFile = entry.isFile()
+		if (entry.isSymbolicLink()) {
+			try {
+				const stats = statSync(fullPath)
+				isDir = stats.isDirectory()
+				isFile = stats.isFile()
+			} catch {
+				continue
+			}
+		}
+		if (isFile && dir !== rootDir && entry.name.endsWith(".md")) {
+			results.push(fullPath)
+			continue
+		}
+		if (isDir) {
+			collectNestedAgentsMarkdownFiles(rootDir, fullPath, results)
 		}
 	}
+	return results
+}
+
+/** Fingerprint a loaded native skill. Most skills are folders; pi also supports
+ * loose root-level .md skills in the harness root and nested .md skills in
+ * .agents roots, which must not have their parent directory hashed. */
+function fingerprintNativeSkill(filePath: string, normalizedName: string): string | undefined {
+	if (basename(filePath) !== "SKILL.md") {
+		return fingerprintSingleSkillFile(filePath, normalizedName)
+	}
 	return fingerprintSkillDir(dirname(filePath))
+}
+
+function fingerprintSingleSkillFile(filePath: string, fallbackName: string): string | undefined {
+	try {
+		const stats = statSync(filePath)
+		if (!stats.isFile() || stats.size > MAX_FINGERPRINT_FILE_BYTES) return undefined
+		// Match the Claude single-file recipe's synthetic SKILL.md entry and
+		// normalized name fallback (frontmatter otherwise pins the name anyway).
+		return fingerprintEntries([["SKILL.md", fingerprintSkillMarkdown(readFileSync(filePath, "utf-8"), fallbackName)]])
+	} catch {
+		return undefined
+	}
+}
+
+interface FingerprintBudget {
+	totalBytes: number
 }
 
 /**
@@ -310,14 +411,21 @@ function fingerprintNativeSkill(filePath: string, normalizedName: string): strin
  * byte-level dedupe only: sanitizing removes formatting differences and (as a
  * side effect) Claude-specific tool keys Kimchi never forwards to pi. Returns
  * undefined (never a duplicate) for anything that cannot be compared with
- * confidence: unreadable files, symlinks, or oversized folders.
+ * confidence: unreadable files, symlinks, or folders exceeding file-count or
+ * per-file/aggregate byte limits.
  */
 function fingerprintSkillDir(skillDir: string): string | undefined {
 	const entries: Array<[string, string]> = []
-	return collectFingerprintEntries(skillDir, skillDir, entries) ? fingerprintEntries(entries) : undefined
+	const budget: FingerprintBudget = { totalBytes: 0 }
+	return collectFingerprintEntries(skillDir, skillDir, entries, budget) ? fingerprintEntries(entries) : undefined
 }
 
-function collectFingerprintEntries(root: string, dir: string, entries: Array<[string, string]>): boolean {
+function collectFingerprintEntries(
+	root: string,
+	dir: string,
+	entries: Array<[string, string]>,
+	budget: FingerprintBudget,
+): boolean {
 	let dirents: Dirent[]
 	try {
 		dirents = readdirSync(dir, { withFileTypes: true })
@@ -328,24 +436,51 @@ function collectFingerprintEntries(root: string, dir: string, entries: Array<[st
 		if (entry.name === ".DS_Store") continue
 		const fullPath = join(dir, entry.name)
 		if (entry.isDirectory()) {
-			if (!collectFingerprintEntries(root, fullPath, entries)) return false
+			if (!collectFingerprintEntries(root, fullPath, entries, budget)) return false
 			continue
 		}
 		if (!entry.isFile() || entries.length >= MAX_FINGERPRINT_FILES) return false
 		const relativePath = relative(root, fullPath).split(sep).join("/")
 		try {
-			const raw = readFileSync(fullPath)
-			entries.push([
-				relativePath,
-				relativePath === "SKILL.md"
-					? fingerprintSkillMarkdown(raw.toString("utf-8"), basename(root))
-					: createHash("sha256").update(raw).digest("hex"),
-			])
+			const stats = statSync(fullPath)
+			if (!stats.isFile()) return false
+			if (stats.size > MAX_FINGERPRINT_FILE_BYTES) return false
+			if (budget.totalBytes + stats.size > MAX_FINGERPRINT_TOTAL_BYTES) return false
+			if (relativePath === "SKILL.md") {
+				budget.totalBytes += stats.size
+				entries.push([relativePath, fingerprintSkillMarkdown(readFileSync(fullPath, "utf-8"), basename(root))])
+			} else {
+				const fileDigest = hashFileChunked(fullPath, budget)
+				if (fileDigest === undefined) return false
+				entries.push([relativePath, fileDigest])
+			}
 		} catch {
 			return false
 		}
 	}
 	return true
+}
+
+function hashFileChunked(filePath: string, budget: FingerprintBudget): string | undefined {
+	const fd = openSync(filePath, "r")
+	try {
+		const digest = createHash("sha256")
+		const chunk = Buffer.allocUnsafe(FINGERPRINT_CHUNK_BYTES)
+		let fileBytes = 0
+		while (true) {
+			const bytesRead = readSync(fd, chunk, 0, chunk.length, null)
+			if (bytesRead === 0) break
+			fileBytes += bytesRead
+			budget.totalBytes += bytesRead
+			if (fileBytes > MAX_FINGERPRINT_FILE_BYTES || budget.totalBytes > MAX_FINGERPRINT_TOTAL_BYTES) {
+				return undefined
+			}
+			digest.update(bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead))
+		}
+		return digest.digest("hex")
+	} finally {
+		closeSync(fd)
+	}
 }
 
 function fingerprintEntries(entries: Array<[string, string]>): string {
