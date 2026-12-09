@@ -95,6 +95,32 @@ describe("review setup replay", () => {
 		expect(readFileSync(result.logPath, "utf8")).toContain("output:build-needed")
 	})
 
+	it("rejects an absolute redirect before replay into either worker's roots", async () => {
+		const orchestratorScratch = join(sandbox, "orchestrator-scratch")
+		mkdirSync(orchestratorScratch)
+		const destination = join(orchestratorScratch, "install.log")
+		const command = `pnpm install --frozen-lockfile > ${destination} 2>&1`
+		const exec = vi.fn(async () => ({ exitCode: 0 }))
+
+		for (const id of ["spec", "standards"]) {
+			const worker = {
+				...worktree,
+				id,
+				path: join(sandbox, id, "checkout"),
+				scratchDir: join(sandbox, id, "scratch"),
+			}
+			mkdirSync(worker.path, { recursive: true })
+			const result = await replayReviewSetupRecipe(worker, [{ command, cwd: "." }], {
+				headroomMs: 0,
+				operations: { exec },
+			})
+
+			expect(result).toMatchObject({ status: "failed", reason: expect.stringMatching(/absolute redirect.*relative/i) })
+		}
+		expect(exec).not.toHaveBeenCalled()
+		expect(existsSync(destination)).toBe(false)
+	})
+
 	it("retries the whole recipe once and reports success on the second attempt", async () => {
 		let calls = 0
 		const operations: BashOperations = {

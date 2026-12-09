@@ -3,13 +3,18 @@ import { Type } from "typebox"
 import { registerReadOnlyToolProvider } from "../../shared/planning/tool-profile-manager.js"
 import {
 	REVIEW_ORCHESTRATOR_TOOLS,
+	registerCoordinatorReviewOrchestrationTool,
 	START_FOLLOW_UP_TOOL,
 	START_LENSES_TOOL,
 	WAIT_FOR_LENSES_TOOL,
 	WAIT_FOR_RESULTS_TOOL,
 } from "../../shared/review-orchestration-tools.js"
 import { holdAgentWorkerInactivity } from "../agent-worker-context.js"
-import { normalizeReviewSetupCwd, type ReviewSetupDeclaration } from "../review-runner/setup.js"
+import {
+	hasAbsoluteReviewSetupRedirect,
+	normalizeReviewSetupCwd,
+	type ReviewSetupDeclaration,
+} from "../review-runner/setup.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import { REVIEW_FINDING_CONTRACT_PROMPT } from "./finding-contract.js"
 import type { ReviewSetupNote, ReviewSharedSetup } from "./orchestration-state.js"
@@ -52,7 +57,7 @@ const setupSchema = Type.Union(
 	],
 	{
 		description:
-			"Coordinator-owned worktree setup. A recipe must contain exactly commands already run successfully in the orchestrator worktree.",
+			"Coordinator-owned worktree setup. A recipe must contain exactly commands already run successfully in the orchestrator worktree. Output redirects must use relative paths confined to each destination worktree; absolute redirect destinations are rejected.",
 	},
 )
 
@@ -123,7 +128,13 @@ function normalizeSharedSetup(shared: Partial<ReviewSharedSetup> | undefined): R
 
 function normalizeSetupDeclaration(setup: ReviewStartLensesSetup | undefined): ReviewSetupDeclaration | undefined {
 	if (!setup) return undefined
-	if ("recipe" in setup)
+	if ("recipe" in setup) {
+		const absoluteRedirectIndex = setup.recipe.findIndex((command) => hasAbsoluteReviewSetupRedirect(command.command))
+		if (absoluteRedirectIndex >= 0) {
+			throw new Error(
+				`Setup recipe command ${absoluteRedirectIndex + 1} has an absolute redirect; use a relative path confined to each worktree.`,
+			)
+		}
 		return {
 			kind: "recipe",
 			commands: setup.recipe.map((command) => ({
@@ -131,6 +142,7 @@ function normalizeSetupDeclaration(setup: ReviewStartLensesSetup | undefined): R
 				cwd: normalizeReviewSetupCwd(command.cwd),
 			})),
 		}
+	}
 	if ("not_needed" in setup) return { kind: "not_needed", reason: setup.not_needed }
 	return { kind: "unavailable", reason: setup.unavailable }
 }
@@ -142,7 +154,7 @@ export function createReviewOrchestratorExtension(
 	return (pi) => {
 		const toolNames: string[] = [...REVIEW_ORCHESTRATOR_TOOLS, ...(options.resume ? [WAIT_FOR_LENSES_TOOL] : [])]
 		registerReadOnlyToolProvider(pi, () => toolNames)
-		pi.registerTool({
+		registerCoordinatorReviewOrchestrationTool(pi, {
 			name: START_LENSES_TOOL,
 			label: "Start review lenses",
 			description:
@@ -177,7 +189,7 @@ export function createReviewOrchestratorExtension(
 			},
 		})
 		const registerWaitTool = (name: string, compatibility = false) => {
-			pi.registerTool({
+			registerCoordinatorReviewOrchestrationTool(pi, {
 				name,
 				label: compatibility ? "Wait for review results (compatibility)" : "Wait for review results",
 				description:
@@ -197,7 +209,7 @@ export function createReviewOrchestratorExtension(
 		}
 		registerWaitTool(WAIT_FOR_RESULTS_TOOL)
 		if (options.resume) registerWaitTool(WAIT_FOR_LENSES_TOOL, true)
-		pi.registerTool({
+		registerCoordinatorReviewOrchestrationTool(pi, {
 			name: START_FOLLOW_UP_TOOL,
 			label: "Start focused review follow-up",
 			description:
@@ -245,7 +257,7 @@ ${worktrees}
 Use your orchestrator scratch directory for temporary scripts and captured output. Each lens or follow-up uses only its own scratch directory; the coordinator removes these directories with their worktrees.
 ${options.resume ? `This is a crash resume of your persisted session. ${options.candidateCount ?? 0} candidates are durable. Previous background Bash processes did not survive; decide whether to rerun relevant tests. Lens and follow-up work that had not completed was cancelled and will not be restarted. Only the orchestrator worktree was recreated; lens worktree paths in earlier messages were deleted. Persisted setup remains authoritative for new follow-ups; if start_lenses receives a fresh setup declaration, its result explicitly confirms setup_ignored instead of replacing that state. The former wait_for_lenses name remains available only for compatibility with persisted calls; use wait_for_results for new calls. ` : ""}${
 	execute
-		? 'Prepare your OWN orchestrator worktree first, then call start_lenses promptly. Work out only the minimum setup lenses need: use lockfile-exact dependency installation when dependencies are required and add only a build step lenses actually need. Run every recipe command yourself with ordinary Bash from the intended worktree-relative cwd and require exit 0. Declare exactly one setup outcome on start_lenses: {recipe: [{command, cwd?}]} containing exactly those successfully executed commands, {not_needed: "reason"} for something like a docs-only change, or {unavailable: "reason"} for something like disallowed installs or a missing toolchain. The coordinator rejects any recipe command you did not already run successfully at the same cwd. It replays accepted commands directly into lens and follow-up worktrees, retries a failure once, records logs/outcomes, and makes failed or unavailable worktrees read-only. Do not set up individual lens worktrees yourself and never link, copy, or redirect dependency environments between checkouts; the dependency integrity rule below is unconditional. Call start_lenses as soon as your own preparation is complete, unnecessary, or clearly unavailable; never delay it for optional integration setup. File each setup-related environment gap once in your setup reason rather than having lenses refile it. Optional per-worktree notes are supplemental integration context only, not setup status; shared artifacts, paths, and working command recipes remain useful for checks after setup. An optional shared on start_follow_up replaces shared later. After start_lenses, run orchestrator-owned integration verification in YOUR worktree as background Bash: scoped build/tests for the changed area by default. Run the full suite only for a cross-cutting change (build or config, a widely imported module, dependencies or toolchain) and state that reason in suite_outcome.note. Write complete output to a file once and inspect that file instead of rerunning. Do not wait synchronously for long tests: use the ordinary bash handoff and bash_control while reviewing lens results.'
+		? 'Prepare your OWN orchestrator worktree first, then call start_lenses promptly. Work out only the minimum setup lenses need: use lockfile-exact dependency installation when dependencies are required and add only a build step lenses actually need. Run every recipe command yourself with ordinary Bash from the intended worktree-relative cwd and require exit 0. Declare exactly one setup outcome on start_lenses: {recipe: [{command, cwd?}]} containing exactly those successfully executed commands, {not_needed: "reason"} for something like a docs-only change, or {unavailable: "reason"} for something like disallowed installs or a missing toolchain. The coordinator rejects any recipe command you did not already run successfully at the same cwd. Use worktree-relative output redirect paths in recipe commands; absolute redirect destinations are rejected so one worker never reuses a path belonging to another worker. It replays accepted commands directly into lens and follow-up worktrees, retries a failure once, records logs/outcomes, and makes failed or unavailable worktrees read-only. Do not set up individual lens worktrees yourself and never link, copy, or redirect dependency environments between checkouts; the dependency integrity rule below is unconditional. Call start_lenses as soon as your own preparation is complete, unnecessary, or clearly unavailable; never delay it for optional integration setup. File each setup-related environment gap once in your setup reason rather than having lenses refile it. Optional per-worktree notes are supplemental integration context only, not setup status; shared artifacts, paths, and working command recipes remain useful for checks after setup. An optional shared on start_follow_up replaces shared later. After start_lenses, run orchestrator-owned integration verification in YOUR worktree as background Bash: scoped build/tests for the changed area by default. Run the full suite only for a cross-cutting change (build or config, a widely imported module, dependencies or toolchain) and state that reason in suite_outcome.note. Write complete output to a file once and inspect that file instead of rerunning. Do not wait synchronously for long tests: use the ordinary bash handoff and bash_control while reviewing lens results.'
 		: `This is a static/read-only review selected by the trust decision. Do not run setup, install, builds, tests, reproductions, or other commands. Call start_lenses immediately without a setup recipe, with static notes and shared setup. Review evidence read-only; your follow-ups are read-only too. ${STATIC_REVIEW_EXECUTION_GAP_PROMPT}`
 }
 ${execute ? `${REVIEW_COMMAND_EXIT_STATUS_PROMPT} ${REVIEW_PROBE_SAFETY_PROMPT} ${REVIEW_EXECUTION_RULES_PROMPT}` : ""}

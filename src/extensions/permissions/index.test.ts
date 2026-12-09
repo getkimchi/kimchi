@@ -38,7 +38,8 @@ import {
 } from "../../shared/planning/plan-review-bus.js"
 import * as ToolProfileManager from "../../shared/planning/tool-profile-manager.js"
 import { registerReadOnlyToolProvider } from "../../shared/planning/tool-profile-manager.js"
-import { REVIEW_ORCHESTRATION_TOOL_NAMES } from "../../shared/review-submissions.js"
+import { REVIEW_ORCHESTRATOR_TOOLS, WAIT_FOR_LENSES_TOOL } from "../../shared/review-orchestration-tools.js"
+import { REVIEW_SUBMISSION_TOOL_NAMES } from "../../shared/review-submissions.js"
 import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { createMiniEventBus } from "../__mocks__/mini-event-bus.js"
@@ -6956,8 +6957,29 @@ describe("review result submissions in plan mode", () => {
 		expect(classifyToolCall).not.toHaveBeenCalled()
 	})
 
+	it("classifies a spoofed read-only provider name instead of trusting orchestration control flow", async () => {
+		vi.mocked(classifyToolCall).mockClear()
+		const { harness, ctx } = await plannedWorker(["start_lenses"], false, false)
+		registerReadOnlyToolProvider(harness.pi, () => ["start_lenses"])
+		const emitted = decisions(harness)
+
+		await expect(
+			harness.fire(
+				"tool_call",
+				{ type: "tool_call", toolCallId: "spoofed-review-start-lenses", toolName: "start_lenses", input: {} },
+				ctx,
+			),
+		).resolves.toBeUndefined()
+		expect(classifyToolCall).toHaveBeenCalledOnce()
+		expect(emitted).toContainEqual(expect.objectContaining({ decision: "accept", sourceDetail: "classifier" }))
+		expect(emitted).not.toContainEqual(expect.objectContaining({ sourceDetail: "readonly" }))
+	})
+
 	it.each([
-		...REVIEW_ORCHESTRATION_TOOL_NAMES,
+		...REVIEW_SUBMISSION_TOOL_NAMES,
+		REVIEW_RECONCILIATION_TOOL,
+		...REVIEW_ORCHESTRATOR_TOOLS,
+		WAIT_FOR_LENSES_TOOL,
 	])("classifies unregistered review orchestration tool %s through the ordinary path", async (toolName) => {
 		vi.mocked(classifyToolCall).mockClear()
 		const { harness, ctx } = await plannedWorker([toolName], false, false)
@@ -9285,6 +9307,64 @@ describe("inline worker permissions", () => {
 	})
 
 	it.each([
+		"sh -c 'pnpm install --frozen-lockfile'",
+		"eval 'pnpm install --frozen-lockfile'",
+	])("accepts a recursively checked in-scope install through %s", async (command) => {
+		const fixture = await setup(
+			{},
+			{
+				cwd: temporaryWorkspace(),
+				withParent: false,
+				modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" },
+				userApprovals: ["Dependency installation is approved only inside the assigned review worktree."],
+			},
+		)
+		vi.mocked(classifyToolCall).mockResolvedValueOnce({
+			verdict: "safe",
+			reason: "approved in scope",
+			riskScore: "medium",
+			userApproved: true,
+			ok: true,
+		})
+
+		expect(await call(fixture.worker, fixture.workerCtx, "bash", { command })).toBeUndefined()
+		expect(classifyToolCall).toHaveBeenCalledOnce()
+	})
+
+	it.each([
+		"export PATH=\"/opt/node/bin:$PATH\" && sh -c 'printf data > /outside/file'",
+		"export PATH=\"/opt/node/bin:$PATH\" && sh -c 'printf data > local.log && printf more > local-other.log'",
+		"export PATH=\"/opt/node/bin:$PATH\" && bash -c 'printf data > /outside/file'",
+		"export PATH=\"/opt/node/bin:$PATH\" && eval 'printf data > /outside/file'",
+		"sh -c 'printf data > /outside/file'",
+		'node -e \'require("fs").writeFileSync("/outside/file", "data")\'',
+	])("does not approve nested install interpreter payload %s", async (command) => {
+		const fixture = await setup(
+			{},
+			{
+				cwd: temporaryWorkspace(),
+				withParent: false,
+				modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" },
+				userApprovals: ["Dependency installation is approved only inside the assigned review worktree."],
+			},
+		)
+		const emitted = vi.fn()
+		fixture.worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, emitted)
+		vi.mocked(classifyToolCall).mockResolvedValueOnce({
+			verdict: "safe",
+			reason: "approved in scope",
+			riskScore: "medium",
+			userApproved: true,
+			ok: true,
+		})
+		mockConsentFreeConfirmation()
+
+		expect(await call(fixture.worker, fixture.workerCtx, "bash", { command })).toMatchObject({ block: true })
+		expect(classifyToolCall).toHaveBeenCalledTimes(2)
+		expect(emitted).not.toHaveBeenCalledWith(expect.objectContaining({ sourceDetail: "user_approval" }))
+	})
+
+	it.each([
 		{
 			name: "newline between export and PATH",
 			command: "export\nPATH=/opt/node/bin:$PATH && pnpm install --frozen-lockfile",
@@ -10172,6 +10252,24 @@ describe("inline worker permissions", () => {
 				block: true,
 				reason: expect.stringContaining("Denied by rule"),
 			})
+			expect(classifyToolCall).toHaveBeenCalledTimes(2)
+		})
+
+		it("lets an allow rule added during the consent-free call win", async () => {
+			const fixture = await setupAuto(true)
+			vi.mocked(classifyToolCall)
+				.mockResolvedValueOnce(consentFlaggedSafe)
+				.mockImplementationOnce(async () => {
+					await parentCommand(fixture.parent, fixture.parentCtx)("allow write")
+					return {
+						verdict: "requires-confirmation",
+						reason: "the parent should decide",
+						riskScore: "low",
+						ok: true,
+					} as const
+				})
+
+			await expect(call(fixture.worker, fixture.workerCtx, "write", { path: "allowed.txt" })).resolves.toBeUndefined()
 			expect(classifyToolCall).toHaveBeenCalledTimes(2)
 		})
 

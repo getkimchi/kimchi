@@ -170,7 +170,9 @@ The classifier must identify the semantic operation and its scope; there is no
 command-name or package-manager matching. Whenever a classifier verdict relies
 on consent, including in auto mode, a deterministic backstop also requires one
 shell command, optionally preceded by simple `export PATH=... &&` toolchain
-prefixes. It rejects directory changes, unsupported operators or substitutions,
+prefixes. Simple `eval` and shell `-c` payloads are recursively checked as
+command text to a bounded depth; unsupported inline interpreter evaluation fails
+closed. It rejects directory changes, unsupported operators or substitutions,
 other exports, and explicit paths or output redirects outside the worker's
 workspace roots. The classifier still judges the original complete command.
 Consent-backed calls that fail this check retain the ordinary prompt or
@@ -186,9 +188,14 @@ bypasses install approval. Auto/default modes still require one of those
 choices, and static reviews never carry consent.
 
 Coordinator-owned submission, reconciliation, and orchestration tools are
-internal control flow. When the panel registers them as read-only providers,
-worker gates accept them without an LLM classification in ordinary executing
-modes; deny rules, hard blocks, and Plan behavior still take precedence.
+internal control flow. Worker gates accept result submissions through the
+read-only provider registry, but orchestration calls require coordinator-owned
+registration provenance in a separate registry rather than a matching provider name.
+Deny rules, hard blocks, and Plan behavior still take precedence.
+
+Setup recipes reject absolute output redirect destinations. Relative redirects
+are resolved independently inside each destination worktree rather than reused
+from the orchestrator's checkout or scratch directory.
 
 Static orchestrator, lenses, and follow-ups get only `read`, `grep`, `find`, and
 coordinator panel/submission tools—no Bash, write/edit, or other command tools.

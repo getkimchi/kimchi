@@ -31,7 +31,8 @@ import {
 import * as PromptSupplementRegistry from "../../shared/planning/prompt-supplement-registry.js"
 import { getToolsForProfile, SUBMIT_PLAN_TOOL_NAME } from "../../shared/planning/tool-catalog.js"
 import * as ToolProfileManager from "../../shared/planning/tool-profile-manager.js"
-import { isReviewOrchestrationToolName, isReviewResultSubmissionToolName } from "../../shared/review-submissions.js"
+import { isCoordinatorReviewOrchestrationTool } from "../../shared/review-orchestration-tools.js"
+import { isReviewResultSubmissionToolName } from "../../shared/review-submissions.js"
 import { resolveBundledSkillsDir } from "../../shared/skill-discovery/resolve-skill-roots.js"
 import { notifyUser } from "../../utils/notify-user.js"
 import { isInSandboxCluster } from "../../utils/sandbox.js"
@@ -361,6 +362,44 @@ function isStaticRedirectWord(word: Word): boolean {
 	return !word.unknown && !word.globs && !word.brace && !word.procSubst && word.nested.length === 0
 }
 
+const SHELL_EVALUATORS = new Set(["sh", "bash", "dash", "zsh", "ksh"])
+const MAX_INSTALL_EVAL_DEPTH = 3
+
+function executableName(token: string): string {
+	return token.split(/[\\/]/).at(-1)?.toLowerCase() ?? ""
+}
+
+/** Return a payload only for the simple forms whose nested command can be
+ * parsed without guessing at interpreter flags. Other forms fail closed. */
+function nestedShellCommand(tokens: readonly string[]): string | undefined {
+	if (tokens[0] === "eval" && tokens.length > 1) return tokens.slice(1).join(" ")
+	if (SHELL_EVALUATORS.has(executableName(tokens[0] ?? "")) && tokens[1] === "-c" && tokens.length === 3) {
+		return tokens[2]
+	}
+	return undefined
+}
+
+function hasUnsupportedInterpreterEvaluation(tokens: readonly string[]): boolean {
+	return tokens.some((token, index) => {
+		const executable = executableName(token)
+		const args = tokens.slice(index + 1)
+		if (executable === "eval") return true
+		if (SHELL_EVALUATORS.has(executable)) return args.includes("-c")
+		if (["node", "nodejs", "bun"].includes(executable)) {
+			return args.some(
+				(arg) =>
+					["-e", "--eval", "-p", "--print"].includes(arg) || arg.startsWith("--eval=") || arg.startsWith("--print="),
+			)
+		}
+		if (executable === "deno") return args[0] === "eval"
+		if (["python", "python3"].includes(executable)) return args.includes("-c")
+		if (executable === "perl") return args.some((arg) => arg === "-e" || arg === "-E")
+		if (executable === "ruby") return args.includes("-e")
+		if (executable === "php") return args.includes("-r")
+		return false
+	})
+}
+
 /**
  * Consent can remove a prompt only for a simple shell call whose execution cwd
  * and command paths stay under the canonical checkout root. Output redirects
@@ -372,8 +411,9 @@ async function hasDeterministicUserApprovalScope(
 	input: Record<string, unknown>,
 	cwd: string,
 	workspaceRoots?: WorkerWorkspaceRoots,
+	depth = 0,
 ): Promise<boolean> {
-	if (toolName !== "bash" || typeof input.command !== "string") return false
+	if (toolName !== "bash" || typeof input.command !== "string" || depth >= MAX_INSTALL_EVAL_DEPTH) return false
 	// Newlines can execute a separate command outside the parsed install prefix,
 	// and a final backslash leaves shell parsing incomplete. Keep consent static.
 	if (/[\r\n]/.test(input.command) || input.command.endsWith("\\")) return false
@@ -405,6 +445,20 @@ async function hasDeterministicUserApprovalScope(
 		token.startsWith("--") && token.includes("=") ? token.slice(token.indexOf("=") + 1) : token
 	const tokensAreScoped = segment.tokens.every((token) => isScopedPath(commandTokenValue(token), [checkoutRoot]))
 	if (!tokensAreScoped) return false
+	const nestedCommand = nestedShellCommand(segment.tokens)
+	if (nestedCommand === undefined && hasUnsupportedInterpreterEvaluation(segment.tokens)) return false
+	if (
+		nestedCommand !== undefined &&
+		!(await hasDeterministicUserApprovalScope(
+			toolName,
+			{ ...input, command: nestedCommand },
+			cwd,
+			workspaceRoots,
+			depth + 1,
+		))
+	) {
+		return false
+	}
 	let realCheckoutRoot: string
 	let realOutputRoots: string[]
 	try {
@@ -420,7 +474,10 @@ async function hasDeterministicUserApprovalScope(
 		return false
 	}
 	if (!isWithinWorkerCwd(realCheckoutRoot, realExecutionCwd)) return false
-	for (const token of segment.tokens) {
+	// A nested payload was checked as command text above, not as a pathname.
+	// Only the outer interpreter executable remains to canonicalize here.
+	const pathTokens = nestedCommand === undefined ? segment.tokens : [segment.tokens[0] ?? ""]
+	for (const token of pathTokens) {
 		const tokenPath = resolve(realExecutionCwd, commandTokenValue(token))
 		const realTokenPath = await canonicalizeDestination(tokenPath)
 		if (realTokenPath === undefined || !isWithinWorkerCwd(realCheckoutRoot, realTokenPath)) return false
@@ -533,7 +590,7 @@ function isRegisteredReviewResultSubmission(pi: ExtensionAPI, toolName: string):
 }
 
 function isRegisteredReviewOrchestrationTool(pi: ExtensionAPI, toolName: string): boolean {
-	return isReviewOrchestrationToolName(toolName) && ToolProfileManager.isProviderReadOnlyTool(pi, toolName)
+	return isCoordinatorReviewOrchestrationTool(pi, toolName)
 }
 
 function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
@@ -2517,14 +2574,11 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					// worker policy before either acceptance path uses the captured mode.
 					refreshWorkerPolicy(ctx)
 					if (getRuntimePermissionMode().mode !== mode) continue
-					if (toolName === "bash") {
-						const command = typeof input.command === "string" ? input.command : ""
-						const decision = sharedBashPolicy(command, mode, allRules(), isDangerBypass())
-						if (decision.kind !== "continue") {
-							const sourceDetail = sharedBashPolicySourceDetail(decision)
-							emitToolDecision(pi, event, mode, decision.kind === "block" ? "reject" : "accept", sourceDetail)
-							return decision.kind === "block" ? { block: true, reason: decision.reason } : undefined
-						}
+					const decision = sharedPostAwaitPolicy(toolName, input, mode, allRules(), isDangerBypass())
+					if (decision.kind !== "continue") {
+						const sourceDetail = sharedBashPolicySourceDetail(decision)
+						emitToolDecision(pi, event, mode, decision.kind === "block" ? "reject" : "accept", sourceDetail)
+						return decision.kind === "block" ? { block: true, reason: decision.reason } : undefined
 					}
 
 					// `userApproved` says consent applied, not that the safe verdict relied on it.
@@ -2566,20 +2620,11 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						// The second classifier await has the same stale-policy hazards as the first.
 						refreshWorkerPolicy(ctx)
 						if (getRuntimePermissionMode().mode !== mode) continue
-						if (toolName === "bash") {
-							const command = typeof input.command === "string" ? input.command : ""
-							const decision = sharedBashPolicy(command, mode, allRules(), isDangerBypass())
-							if (decision.kind !== "continue") {
-								const sourceDetail = sharedBashPolicySourceDetail(decision)
-								emitToolDecision(pi, event, mode, decision.kind === "block" ? "reject" : "accept", sourceDetail)
-								return decision.kind === "block" ? { block: true, reason: decision.reason } : undefined
-							}
-						} else {
-							const match = evaluateRules(allRules(), toolName, input)
-							if (match.decision === "deny") {
-								emitToolDecision(pi, event, mode, "reject", ruleSourceDetail(match.rule))
-								return { block: true, reason: `Denied by rule ${formatRule(match.rule)}` }
-							}
+						const decision = sharedPostAwaitPolicy(toolName, input, mode, allRules(), isDangerBypass())
+						if (decision.kind !== "continue") {
+							const sourceDetail = sharedBashPolicySourceDetail(decision)
+							emitToolDecision(pi, event, mode, decision.kind === "block" ? "reject" : "accept", sourceDetail)
+							return decision.kind === "block" ? { block: true, reason: decision.reason } : undefined
 						}
 						if (verdict.ok) consentRequested = false
 					}
@@ -3273,6 +3318,28 @@ function sharedBashPolicySourceDetail(
 	if (decision.source === "compound") return "compound_rule"
 	if (decision.source === "hard-block") return "yolo_hard_block"
 	return ruleSourceDetail(decision.rule)
+}
+
+/** Reapply both allow and deny rules after every classifier or filesystem await. */
+function sharedPostAwaitPolicy(
+	toolName: string,
+	input: Record<string, unknown>,
+	mode: PermissionMode,
+	rules: Rule[],
+	dangerBypass: boolean,
+): SharedBashPolicyDecision {
+	if (toolName === "bash") {
+		const command = typeof input.command === "string" ? input.command : ""
+		return sharedBashPolicy(command, mode, rules, dangerBypass)
+	}
+	const match = evaluateRules(rules, toolName, input)
+	if (match.decision === "no-match") return { kind: "continue" }
+	return {
+		kind: match.decision === "deny" ? "block" : "allow",
+		source: "rule",
+		reason: `Denied by rule ${formatRule(match.rule)}`,
+		rule: match.rule,
+	}
 }
 
 /** Deterministic bash policy shared by ordinary main-session and worker gates. */

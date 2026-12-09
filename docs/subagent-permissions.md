@@ -55,7 +55,9 @@ call that is not read-only and that no rule allows like this:
 
 1. The classifier judges the call. This is ordinarily one classifier request per
    call. In `auto` mode, a consent-flagged `safe` verdict that deterministic
-   consent does not accept is classified once more without approvals.
+   consent does not accept is classified once more without approvals. After each
+   classifier or scope-resolution wait, current allow and deny rules are applied
+   again before the verdict is used.
 2. If the answer is `safe`, the call runs. No prompt is shown.
 3. If the classifier fails, or asks for confirmation, the main session asks the
    user for the subagent. This works in the TUI and over ACP. The prompt names

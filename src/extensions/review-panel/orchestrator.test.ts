@@ -1,12 +1,10 @@
 import { describe, expect, it, vi } from "vitest"
 import {
-	REVIEW_ORCHESTRATOR_TOOLS,
 	START_FOLLOW_UP_TOOL,
 	START_LENSES_TOOL,
 	WAIT_FOR_LENSES_TOOL,
 	WAIT_FOR_RESULTS_TOOL,
 } from "../../shared/review-orchestration-tools.js"
-import { isReviewOrchestrationToolName } from "../../shared/review-submissions.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import { buildReviewOrchestratorPrompt, createReviewOrchestratorExtension } from "./orchestrator.js"
@@ -25,12 +23,6 @@ function toolHooks() {
 }
 
 describe("review orchestrator tools", () => {
-	it("derives the orchestration permission catalog from the registered tool names", () => {
-		for (const toolName of [...REVIEW_ORCHESTRATOR_TOOLS, WAIT_FOR_LENSES_TOOL]) {
-			expect(isReviewOrchestrationToolName(toolName)).toBe(true)
-		}
-	})
-
 	it("uses the maximum wait by default to avoid spending turns polling", async () => {
 		const { api, getRegisteredTool } = createExtensionApi()
 		let timeout: number | undefined
@@ -201,6 +193,27 @@ describe("review orchestrator tools", () => {
 			notes: [{ worktree: "spec", note: "Integration checks remain coordinator-owned." }],
 			setup: { kind: "recipe", commands: [{ command: "install-locked", cwd: "packages/app" }] },
 		})
+	})
+
+	it("rejects absolute recipe redirects before accepting setup", async () => {
+		const { api, getRegisteredTool } = createExtensionApi()
+		const startLenses = vi.fn(async () => ({}))
+		createReviewOrchestratorExtension({ ...toolHooks(), startLenses })(api)
+
+		await expect(
+			getRegisteredTool(START_LENSES_TOOL).execute(
+				"absolute-redirect",
+				{
+					notes: [],
+					change_brief: "purpose clear",
+					setup: { recipe: [{ command: "pnpm install --frozen-lockfile > /orchestrator/scratch/install.log 2>&1" }] },
+				},
+				undefined,
+				undefined,
+				{} as never,
+			),
+		).rejects.toThrow(/absolute redirect.*relative/i)
+		expect(startLenses).not.toHaveBeenCalled()
 	})
 
 	it("rejects a schema-valid shared setup whose serialized prompt is oversized", async () => {
