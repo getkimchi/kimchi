@@ -41,7 +41,7 @@ export const AVAILABLE_COMMANDS: AcpAvailableCommand[] = [
 	{
 		name: "review",
 		description: SLASH_COMMANDS.review.hint,
-		input: { hint: "Target, base, lenses, and concurrency; bare input returns explicit target syntax." },
+		input: { hint: "Target, base, lenses, and concurrency; omit the target to review current work." },
 	},
 	{
 		name: "pr-watch",

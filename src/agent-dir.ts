@@ -38,3 +38,16 @@ export function explicitAgentDir(env: NodeJS.ProcessEnv = process.env): string |
 	const agentDir = env.KIMCHI_CODING_AGENT_DIR
 	return agentDir && agentDir !== env.KIMCHI_CODING_AGENT_DIR_DERIVED ? agentDir : undefined
 }
+
+/**
+ * The agent directory whose legacy reporting state the consent record tracks. config.json is one
+ * file per user, while a session can be given another agent directory (KIMCHI_CODING_AGENT_DIR).
+ * Judged against that directory's state the record looks stale, and a start there would record a
+ * conflict that pauses reporting in every directory. Consent is therefore always reconciled with
+ * the default directory's state, the one older builds and the plugins read; the session's own
+ * directory receives the answer through the host port.
+ */
+export function prReportingConsentAgentDir(sessionAgentDir: string): string {
+	const explicit = explicitAgentDir()
+	return explicit && resolve(explicit) !== defaultAgentDir() ? defaultAgentDir() : sessionAgentDir
+}

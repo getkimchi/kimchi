@@ -15,8 +15,8 @@ ignoredOptionalDependencies:
   - nan
 
 overrides:
-  better-sqlite3: link:./shims/better-sqlite3
-  natural: link:./shims/natural
+  better-sqlite3: file:./shims/better-sqlite3
+  natural: file:./shims/natural
   shell-quote: ^1.11.0
   tinypool: ^2.1.2
   body-parser: ^2.4.0

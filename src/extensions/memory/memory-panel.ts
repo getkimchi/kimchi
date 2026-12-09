@@ -1,5 +1,5 @@
 /**
- * Interactive memory browser — the in-session /memory list|search surface.
+ * Interactive memory browser — the in-session /memory search surface.
  * An McpPanel-style component (render + handleInput) mounted through
  * ctx.ui.custom: page through facts with ↑↓/j/k (PgUp/PgDn, g/G), delete
  * the selected fact with `d`, quit with q/Esc/Ctrl+C. Shared admin core (admin.ts): press `i` for read-only lifecycle, support

@@ -5,9 +5,18 @@ and panel coordinator to TUI, ACP, and print sessions. All three entry points us
 the same target, trust, and panel workflow. Interactive `/review` is
 experimental: launch with `--enable-experimental-features` to register it in the
 TUI and ACP command lists and completions. Without that opt-in, it is an ordinary
-unknown command. The TUI offers Working tree and Branch using the target
-resolver's preselection and base suggestions; bare ACP input returns explicit
-syntax because protocol clients have no required target picker.
+unknown command. A bare `/review` reviews the current branch against its inferred
+base when commits are ahead, including uncommitted changes when present. With no
+commits ahead, it reviews a dirty working tree. When no base or reviewable target
+can be inferred, or there is nothing to review, the TUI offers Working tree and
+Branch; ACP and print sessions retain the explicit-syntax fallback. Automatic
+selection emits one short notice naming the target, and `--fetch` still applies.
+Successful bare discovery carries its completed full fetch into automatic
+resolution, avoiding a duplicate full fetch while retaining the narrow base
+refresh and authorization for lazy object reads. If the resolved comparison
+for an automatically selected branch has zero changed files, including a
+working-tree snapshot whose changes cancel the committed diff, the command
+cleans up the target and stops with a no-changes notice before creating a run.
 
 The `kimchi -p --review ... '/review --manifest ...'` path is always registered
 and does not require the experimental flag. All `--review*` switches,
@@ -15,13 +24,14 @@ and does not require the experimental flag. All `--review*` switches,
 parse normally.
 
 ```text
+/review [panel options] [--fetch] [--context <file>]...
 /review working-tree [panel options] [--fetch] [--context <file>]...
 /review <branch> [--base <ref>] [--prefer local|remote] [panel options] [--fetch] [--context <file>]...
 /review branch <ref> [--base <ref>] [--prefer local|remote] [--include-working-tree] [panel options] [--fetch] [--context <file>]...
 /review <GitHub PR or GitLab MR URL> [--base <ref>] [panel options] [--fetch] [--context <file>]...
 ```
 
-Repeatable `--context <file>` and `--context=<file>` options supplement provider intent with up to 20 explicitly selected regular files. Input order and duplicate basenames are preserved. Files are read relative to the session cwd (deliberate symlinks are followed), with 64 KiB per-file and 256 KiB combined UTF-8-safe limits and explicit truncation markers. Every requested basename remains a heading under `UNTRUSTED user-supplied context`; absolute source paths and NUL/malformed UTF-8 are never copied into `intent.md`. All selected inputs are read before target resolution can reset the CLI-owned context directory, so selecting its canonical `intent.md` preserves those original bytes. Read failures stop before trust prompts, run creation, or agents. Bare picker selections retain the ordered files. `--context` is rejected with `--manifest` because the host owns `intent.md`, and with `wrap-up` because resumed host context is unchanged.
+Repeatable `--context <file>` and `--context=<file>` options supplement provider intent with up to 20 explicitly selected regular files. Input order and duplicate basenames are preserved. Files are read relative to the session cwd (deliberate symlinks are followed), with 64 KiB per-file and 256 KiB combined UTF-8-safe limits and explicit truncation markers. Every requested basename remains a heading under `UNTRUSTED user-supplied context`; absolute source paths and NUL/malformed UTF-8 are never copied into `intent.md`. All selected inputs are read before target resolution can reset the CLI-owned context directory, so selecting its canonical `intent.md` preserves those original bytes. Read failures stop before trust prompts, run creation, or agents. Bare target selections retain the ordered files. `--context` is rejected with `--manifest` because the host owns `intent.md`, and with `wrap-up` because resumed host context is unchanged.
 
 A bare branch uses a local or remote-tracking branch directly. An unknown bare
 name is fetched once with a narrow head-to-tracking refspec. Different local
@@ -39,8 +49,11 @@ its commit date so staleness is explicit. Local bases are not fetched, and
 working-tree comparisons keep their usual HEAD base.
 
 GitHub PR URLs and GitLab MR URLs, including nested groups and self-hosted
-GitLab, may be used inside or outside a checkout. Completions use the same target
-grammar and keep the complete command text when an option or branch is selected.
+GitLab, may be used inside or outside a checkout. GitHub PR tabs `changes`,
+`files`, `commits`, and `checks`, and GitLab MR tabs `diffs`, `commits`, and
+`pipelines`, are accepted with an optional trailing slash; resolution uses the
+canonical PR/MR URL. Completions use the same target grammar and keep the
+complete command text when an option or branch is selected.
 
 PR/MR metadata comes from `gh` or `glab`. A missing CLI or unusable
 authentication falls back to the unauthenticated public provider API with a
@@ -200,8 +213,9 @@ startup with exit code 1 and a message requiring that flag, before any model or
 review work starts. Other unknown slash commands are unchanged.
 
 Plain headless `/review` without a manifest cannot prompt and is static by
-default. The process-level `--trust-change` flag explicitly enables ordinary
-execution for that one resolved target:
+default. Text print mode writes the final review summary as plain text. The
+process-level `--trust-change` flag
+explicitly enables ordinary execution for that one resolved target:
 
 ```sh
 kimchi -p --review --trust-change '/review working-tree --lens spec'
@@ -231,8 +245,14 @@ boundary and owns change trust. It executes with ordinary subagent tools and no
 Kimchi change-trust prompt or project gate. The schema has no execution/trust
 fields and is unchanged. Standard headless permissions still apply, and Plan
 still selects static review. Manifest runs do not add a review-scoped mode
-override or `--allow-install` approval channel; their ordinary permission
-behavior is unchanged.
+override. `--allow-install` grants dependency-install consent for an executing
+manifest review; on a static decision it has no effect and produces the same
+ignored-option notice. Install consent is decided when the review panel starts.
+`/review wrap-up` restores the original panel's consent and never grants new
+consent: supplying `--allow-install` only on wrap-up produces an explicit
+ignored-option notice when the restored consent is false, including for static
+panels. No notice is emitted when the restored panel already allows installs or
+the flag is absent. Other ordinary permission behavior is unchanged.
 
 ## Interactive presentation
 
@@ -447,6 +467,55 @@ commands are not implicitly restarted. A missing summary is recovered, and
 repeated finalization preserves final IDs and counts. Fresh startup validates
 the manifest before atomically creating an empty `findings/final.jsonl`;
 existing interrupted checkpoints are not truncated during wrap-up.
+
+## `review_progress`
+
+Print JSON emits the same visible progress model used by the TUI widget. Fresh
+manifest runs, resumed `/review wrap-up` runs, and plain headless `/review` JSON
+runs emit additive events shaped as:
+
+```json
+{
+  "type": "review_progress",
+  "phase": "verify",
+  "lenses": [
+    { "id": "spec", "status": "submitted", "candidates": 3 },
+    { "id": "standards", "status": "running", "candidates": 1 }
+  ],
+  "verify": { "queued": 1, "running": 1, "done": 2 },
+  "activity": "running commands",
+  "elapsedMs": 123456
+}
+```
+
+`phase` is `setup`, `review`, `verify`, `report`, or `done`. Report corresponds
+to final artifact writing; a successful review ends with `done`. Lens status is
+`queued`, `running`, `submitted`, `failed`, or `cancelled`; `candidates` is that
+lens's submitted candidate count, not the final finding count. Lenses retain
+selection order, and wrap-up uses the persisted lens order. `verify.queued` and
+`verify.running` count follow-ups in those states; `verify.done` counts every
+terminal follow-up, including failed and cancelled work.
+
+The optional `activity` is one of the widget's fixed coarse labels: `reading
+files`, `running commands`, `starting follow-up`, `follow-up running`, `waiting
+for reviewers`, `submitting findings`, `checking findings`, or `reviewing
+findings`. It never copies tool arguments, command lines, paths, file contents,
+or environment values. `elapsedMs` is non-negative elapsed time since the
+review command's JSON stream started.
+
+There is no heartbeat. The first changed snapshot is emitted immediately;
+subsequent changes use a 100 ms trailing coalescing window and keep only the
+latest snapshot. Phase, lens status/count, verify counts, and activity changes
+trigger emission; elapsed time alone does not. The latest state is flushed
+before `agent_settled`, so finalization cannot be lost to the window. Phases
+remain in lifecycle order, but coalescing can skip short-lived intermediate
+phases.
+
+The event and fields above are stable. Consumers must continue to ignore
+unknown event types and should tolerate additive fields. They should not rely
+on receiving every intermediate state. Text print output and the existing ACP
+notification/widget sequence do not change; there is no ACP `review_progress`
+notification.
 
 ## `child_usage`
 

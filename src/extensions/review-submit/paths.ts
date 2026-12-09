@@ -1,4 +1,5 @@
-import { resolve } from "node:path"
+import { realpathSync } from "node:fs"
+import { dirname, relative, resolve } from "node:path"
 
 export interface ReviewPathOverrides {
 	contextDir?: string
@@ -26,4 +27,23 @@ export function resolveReviewDirectories(cwd: string, overrides: ReviewPathOverr
 		contextDirIsDefault,
 		outputDirIsDefault,
 	}
+}
+
+function canonicalPath(path: string): string {
+	let ancestor = resolve(path)
+	while (true) {
+		try {
+			return resolve(realpathSync(ancestor), relative(ancestor, path))
+		} catch {
+			const parent = dirname(ancestor)
+			if (parent === ancestor) return path
+			ancestor = parent
+		}
+	}
+}
+
+/** Canonicalize the effective owned paths, including before a new output root
+ * exists. Outside-checkout paths are harmless to filtering and returned as-is. */
+export function reviewOwnedDirectories(directories: ReviewDirectories): string[] {
+	return [canonicalPath(directories.contextDir), canonicalPath(directories.outputDir)]
 }

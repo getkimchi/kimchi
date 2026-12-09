@@ -1,28 +1,63 @@
+import { mkdir } from "node:fs/promises"
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent"
 import { Text } from "@earendil-works/pi-tui"
+import { readOutboxStatus } from "@getkimchi/kimchi-bridge/ledger"
+import {
+	dueLimitNotices,
+	readReportingState,
+	takeLimitNotices,
+	takeReportingNotice,
+} from "@getkimchi/kimchi-bridge/reconcile"
+import { prReportingConsentAgentDir } from "../../agent-dir.js"
+import { hasPrReportingConflict, inspectPrReportingConsent } from "../../config.js"
 import { IS_ACP_MODE } from "../../modes/acp/state.js"
+import { isTelemetryEnabled } from "../../telemetry-policy.js"
 import {
 	requestWorkReconciliation,
 	subscribeReportingReconciliation,
 } from "../work-attribution/reconcile-supervisor.js"
 import { WORK_CHANGED_EVENT, WORK_STATE_REQUEST_EVENT, type WorkStateRequest } from "../work-attribution.js"
 import { uploadSkipReason } from "./automation.js"
-import { readOutboxStatus } from "./ledger/outbox.js"
 import {
-	dueLimitNotices,
-	readReportingState,
-	setReportingEnabled,
-	takeLimitNotices,
-	takeReportingNotice,
-} from "./queue.js"
+	type ConsentMigrationOutcome,
+	choosePrReportingConsent,
+	reconcilePrReportingConsent,
+	settlePrReportingConsent,
+} from "./consent-migration.js"
 import { limitNoticeTexts, statusText } from "./status.js"
-import { reconcileReporting } from "./worker.js"
 
 const ARGUMENT_COMPLETIONS = [
 	{ value: "on", label: "on", description: "Report PR costs to your account" },
 	{ value: "off", label: "off", description: "Pause reporting and retain pending uploads" },
 	{ value: "status", label: "status", description: "Show the setting, queued reports and problems" },
 ]
+
+const CONFLICT_WARNING =
+	"Stored PR-reporting consent choices conflict. Reporting is paused. Run /pr-reporting on|off to choose explicitly."
+
+/** Where consent is reconciled: the default agent directory, whichever one the session runs in. */
+function consentAgentDir(): string {
+	return prReportingConsentAgentDir(getAgentDir())
+}
+
+async function migrateReportingConsent(): Promise<ConsentMigrationOutcome> {
+	const agentDir = consentAgentDir()
+	// A session given another agent directory can be the first to need the default one, and the
+	// legacy state cannot be read or written in a directory that does not exist.
+	if (agentDir !== getAgentDir()) await mkdir(agentDir, { recursive: true, mode: 0o700 }).catch(() => {})
+	return reconcilePrReportingConsent(agentDir)
+}
+
+/**
+ * True while the live consent read answers "off" only because it cannot vouch for the stored
+ * choice. The library writes the answer it is given into state.json on every queue write, and a
+ * later start would read that "off" as a choice made elsewhere, so the session leaves the
+ * reporting channel out of a pass while this holds. The answer is "off" then, so no upload is
+ * skipped that would have run.
+ */
+function consentHeld(): boolean {
+	return inspectPrReportingConsent(undefined, consentAgentDir()).hold !== undefined
+}
 
 export default function prCostReportingExtension(pi: ExtensionAPI): void {
 	// A custom entry preserves other startup notices and stays out of model context.
@@ -37,6 +72,8 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 	let activeKey = ""
 	let stop: (() => Promise<void>) | undefined
 	let draining = Promise.resolve()
+	/** Runs once per process; the config key it seeds is the migration's completion mark. */
+	let consentMigration: Promise<ConsentMigrationOutcome> | undefined
 
 	async function reportingEnabled(): Promise<boolean> {
 		try {
@@ -54,7 +91,10 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 			if (ctx?.hasUI && (due.repositories.length || due.pauses.length))
 				for (const text of limitNoticeTexts(await takeLimitNotices(getAgentDir()))) ctx.ui.notify(text, "warning")
 			return state.enabled
-		} catch {
+		} catch (error) {
+			console.error(
+				`kimchi: could not read PR reporting state: ${error instanceof Error ? error.message : String(error)}`,
+			)
 			return false
 		}
 	}
@@ -74,9 +114,8 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 		// Sessions that never upload (CI, print or JSON mode, benchmarks) skip the pass; the next interactive
 		// session builds the same reports from the same journals.
 		if (request.tracking && request.current && !skipReason) {
-			stop ??= subscribeReportingReconciliation(async (agentDir, signal, assertLease) => {
-				if (context) await reconcileReporting(agentDir, context.cwd, signal, assertLease)
-			})
+			// Read at every pass: a held consent skips the reporting channel for that pass only.
+			stop ??= subscribeReportingReconciliation(() => (consentHeld() ? undefined : context?.cwd))
 		} else if (stop) {
 			draining = Promise.all([draining, stop()]).then(() => {})
 			stop = undefined
@@ -84,7 +123,13 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 	}
 	pi.events.on(WORK_CHANGED_EVENT, () => synchronize())
 
-	pi.on("session_start", async (_event, ctx) => {
+	pi.on("session_start", async (event, ctx) => {
+		consentMigration ??= migrateReportingConsent()
+		const pending = consentMigration
+		const migration = await pending
+		if (migration === "error" && consentMigration === pending) consentMigration = undefined
+		if ((migration === "conflict" || migration === "blocked") && event.reason !== "resume" && ctx.hasUI)
+			ctx.ui.notify(CONFLICT_WARNING, "warning")
 		started = true
 		skipReason = uploadSkipReason(ctx.mode)
 		synchronize(ctx)
@@ -92,10 +137,15 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 		if (stop && !IS_ACP_MODE) await reportingEnabled()
 	})
 
-	pi.on("agent_end", () => {
+	pi.on("agent_end", (_event, ctx) => {
 		// Disk reads must not hold turn completion or the dialogs waiting for idle.
 		draining = draining.then(async () => {
-			if (started && stop && (await reportingEnabled())) requestWorkReconciliation()
+			if (!started) return
+			// A choice that could not be settled at start or by its command is retried here, before
+			// the pass this turn requests.
+			if ((await settlePrReportingConsent(consentAgentDir())) === "conflict" && ctx.hasUI)
+				ctx.ui.notify(CONFLICT_WARNING, "warning")
+			if (stop && (await reportingEnabled())) requestWorkReconciliation()
 		})
 	})
 
@@ -117,29 +167,49 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 				return
 			}
 			try {
-				if (command === "on") {
-					await setReportingEnabled(getAgentDir(), true)
-					if (started && stop) requestWorkReconciliation()
-					ctx.ui.notify(
-						"PR reporting on. Kimchi will send observed usage, work and repository/PR metadata, request and billing IDs, timestamps, and matching evidence to your account. Prompts, plan contents, local paths, and file contents stay local. Delivery runs in the background.",
-						"info",
-					)
-				} else if (command === "off") {
-					await setReportingEnabled(getAgentDir(), false)
-					ctx.ui.notify(
-						"PR reporting off. Pending uploads are paused and retained locally. Previously accepted reports remain on the server.",
-						"info",
-					)
+				if (command === "on" || command === "off") {
+					const result = await choosePrReportingConsent(consentAgentDir(), command)
+					if (result !== "synchronized") {
+						if (hasPrReportingConflict()) {
+							ctx.ui.notify(CONFLICT_WARNING, "warning")
+							return
+						}
+						throw new Error("PR reporting choice could not be applied")
+					}
+					if (command === "on" && started && stop) requestWorkReconciliation()
+					if (command === "on") {
+						ctx.ui.notify(
+							"PR reporting on. Kimchi will send observed usage, work and repository/PR metadata, request and billing IDs, timestamps, and matching evidence to your account. Prompts, plan contents, local paths, and file contents stay local. Delivery runs in the background.",
+							"info",
+						)
+					} else {
+						ctx.ui.notify(
+							"PR reporting off. Pending uploads are paused and retained locally. Previously accepted reports remain on the server.",
+							"info",
+						)
+					}
 				} else {
+					await consentMigration
+					// The same read the upload path makes, so the status cannot say enabled while uploads are held.
+					const { consent, hold, stored } = inspectPrReportingConsent(undefined, consentAgentDir())
+					if (hasPrReportingConflict()) ctx.ui.notify(CONFLICT_WARNING, "warning")
 					const status = statusText(
 						await readReportingState(getAgentDir()),
 						uploadSkipReason(ctx.mode),
 						Date.now(),
 						readOutboxStatus(getAgentDir()),
+						// The config key wins once it exists; before that the legacy state.json
+						// value is the only recorded choice.
+						consent && {
+							value: consent,
+							telemetryEnabled: isTelemetryEnabled(),
+							paused: stored && (hold === "pending" || hold === "mismatch") ? { stored, hold } : undefined,
+						},
 					)
 					ctx.ui.notify(status.text, status.warning ? "warning" : "info")
 				}
-			} catch {
+			} catch (error) {
+				console.error(`kimchi: PR reporting command failed: ${error instanceof Error ? error.message : String(error)}`)
 				ctx.ui.notify("PR reporting state could not be saved or read. Existing reports were retained.", "warning")
 			}
 		},
