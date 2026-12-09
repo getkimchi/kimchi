@@ -14,7 +14,6 @@ import { getPRWatcher } from "../pr-watch/index.js"
 import { createSystemPromptBlocks } from "../prompt-construction/system-prompt-blocks.js"
 import { currentBranch } from "../pull-request-status/branch-status.js"
 import { anchorDirectory, observedCommandDirectory } from "../pull-request-status/command-anchor.js"
-import { BRANCH_PR_OBSERVED_EVENT, type BranchPRObservation } from "../pull-request-status/events.js"
 import { startFermentRun } from "./command.js"
 import { decideCompletion, type GitDelta, isV3AwaitingUserAnswer, readGitDelta } from "./completion.js"
 import { renderFermentPromptBlock } from "./prompt-block.js"
@@ -42,8 +41,6 @@ export const FERMENT_PR_TURN_MESSAGE = "kimchi_ferment_pr_turn"
 interface SessionRuntime {
 	run?: FermentRun
 	observed?: string
-	pullRequest?: FermentPullRequest
-	pendingPullRequest?: Promise<FermentRun | undefined>
 	prCwd?: string
 	prBranch?: string
 	objectiveTurn?: boolean
@@ -123,19 +120,19 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		return { cwd: data.prCwd, branch: data.prBranch }
 	}
 
-	async function recordPullRequest(ctx: ExtensionContext, pr: FermentPullRequest): Promise<FermentRun | undefined> {
-		const sessionId = ctx.sessionManager.getSessionId()
-		const run = currentFermentRun(sessionId)
-		if (run?.phase !== "opening_pr") return undefined
-		const data = runtime(ctx, run)
-		if (data.pullRequest) return data.run
+	/** Accept `pr` only when it was published from the PR turn's checkout and branch and holds this run's commits. */
+	async function recordPullRequest(
+		ctx: ExtensionContext,
+		data: SessionRuntime,
+		run: FermentRun,
+		pr: FermentPullRequest,
+	): Promise<FermentRun | undefined> {
 		const source = await prSource(ctx, data)
 		if (pr.cwd !== source.cwd || pr.branch !== source.branch || !(await verifyFermentRunPullRequest(run, pr)))
 			return undefined
-		data.pullRequest = pr
 		const updated = { ...run, pullRequestUrl: pr.url }
 		data.run = updated
-		appendFermentRun(pi, sessionId, updated)
+		appendFermentRun(pi, ctx.sessionManager.getSessionId(), updated)
 		fermentRunPrOpened(
 			pi,
 			updated,
@@ -143,20 +140,6 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 			!data.prCreateSeen,
 		)
 		return updated
-	}
-
-	function observePullRequest(ctx: ExtensionContext, pr: FermentPullRequest): void {
-		const sessionId = ctx.sessionManager.getSessionId()
-		const data = runtime(ctx, currentFermentRun(sessionId))
-		const previous = data.pendingPullRequest ?? Promise.resolve(undefined)
-		const pending = previous
-			.then(() => recordPullRequest(ctx, pr))
-			.then((run) => {
-				if (data.pendingPullRequest === pending) data.pendingPullRequest = undefined
-				return run
-			})
-		data.pendingPullRequest = pending
-		void pending
 	}
 
 	pi.registerCommand("ferment", {
@@ -176,28 +159,10 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		render: () => (promptSessionId ? renderFermentPromptBlock(promptSessionId) : undefined),
 	})
 
-	pi.events.on(BRANCH_PR_OBSERVED_EVENT, (payload) => {
-		const observation = payload as BranchPRObservation
-		if (observation?.pullRequest?.state !== "open") return
-		if (!sessions.has(observation.sessionId)) return
-		const context = currentContexts.get(observation.sessionId)
-		if (!context) return
-		observePullRequest(context, {
-			url: observation.pullRequest.url,
-			cwd: observation.cwd,
-			branch: observation.branch,
-			pullRequest: observation.pullRequest,
-		})
-	})
-
-	const currentContexts = new Map<string, ExtensionContext>()
-
 	pi.on("session_start", (_event, ctx) => {
-		currentContexts.set(ctx.sessionManager.getSessionId(), ctx)
 		restore(ctx)
 	})
 	pi.on("session_tree", (_event, ctx) => {
-		currentContexts.set(ctx.sessionManager.getSessionId(), ctx)
 		restore(ctx)
 	})
 
@@ -279,18 +244,14 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 			return
 		}
 		if (run.phase !== "opening_pr") return
-		await data.pendingPullRequest
-		let pr = data.pullRequest
+		let pr: FermentPullRequest | undefined
 		let lookupError: unknown
-		if (!pr) {
-			try {
-				pr = await findFermentPullRequest(ctx.cwd, data.observed, new AbortController().signal)
-			} catch (error) {
-				lookupError = error
-			}
+		try {
+			pr = await findFermentPullRequest(ctx.cwd, data.observed, new AbortController().signal)
+		} catch (error) {
+			lookupError = error
 		}
-		const observedRun = pr ? await recordPullRequest(ctx, pr) : undefined
-		if (pr && !observedRun) pr = undefined
+		const observedRun = pr ? await recordPullRequest(ctx, data, run, pr) : undefined
 		if (pr && observedRun) {
 			const result = await watchFermentPR(observedRun, pr, {
 				watcher: getPRWatcher(ctx.sessionManager),
@@ -342,7 +303,6 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 	pi.on("session_shutdown", (_event, ctx) => {
 		const sessionId = ctx.sessionManager.getSessionId()
 		promptSessionId = undefined
-		currentContexts.delete(sessionId)
 		sessions.delete(sessionId)
 		const run = currentFermentRun(sessionId)
 		if (run) {

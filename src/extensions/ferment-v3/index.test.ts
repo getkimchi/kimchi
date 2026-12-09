@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { createAssistantEntry } from "../__mocks__/session-entries.js"
-import { BRANCH_PR_OBSERVED_EVENT } from "../pull-request-status/events.js"
 import fermentV3Extension from "./index.js"
 import { FERMENT_RUN_ENTRY, type FermentRun, setCurrentFermentRun } from "./state.js"
 
@@ -67,6 +66,20 @@ function openPullRequest(url = "https://github.com/acme/widgets/pull/42", headSh
 		mergedAt: null,
 		closedAt: null,
 		checkedAt: "2026-12-09T10:10:00.000Z",
+	}
+}
+
+function foundPullRequest(overrides?: {
+	cwd?: string
+	branch?: string
+	pullRequest?: ReturnType<typeof openPullRequest>
+}) {
+	const pullRequest = overrides?.pullRequest ?? openPullRequest()
+	return {
+		url: pullRequest.url,
+		cwd: overrides?.cwd ?? "/work/widgets",
+		branch: overrides?.branch ?? "feat/ferment-v3",
+		pullRequest,
 	}
 }
 
@@ -168,12 +181,13 @@ describe("Ferment V3 lifecycle wiring", () => {
 		const harness = setup(ctx)
 		await harness.emit("session_start", {}, ctx)
 		setCurrentFermentRun("test-session", run({ phase: "opening_pr" }))
-		harness.emitEvent(BRANCH_PR_OBSERVED_EVENT, {
-			sessionId: "test-session",
-			cwd: "/work/unrelated",
-			branch: "feat/other-work",
-			pullRequest: openPullRequest("https://github.com/acme/widgets/pull/10", "def456", 10),
-		})
+		mocks.findPullRequest.mockResolvedValue(
+			foundPullRequest({
+				cwd: "/work/unrelated",
+				branch: "feat/other-work",
+				pullRequest: openPullRequest("https://github.com/acme/widgets/pull/10", "def456", 10),
+			}),
+		)
 
 		await harness.emit("agent_settled", { aborted: false }, ctx)
 		expect(mocks.watch).not.toHaveBeenCalled()
@@ -247,12 +261,7 @@ describe("Ferment V3 lifecycle wiring", () => {
 		const harness = setup(ctx)
 		await harness.emit("session_start", {}, ctx)
 		setCurrentFermentRun("test-session", run({ phase: "opening_pr" }))
-		harness.emitEvent(BRANCH_PR_OBSERVED_EVENT, {
-			sessionId: "test-session",
-			cwd: "/work/widgets",
-			branch: "feat/ferment-v3",
-			pullRequest: openPullRequest(),
-		})
+		mocks.findPullRequest.mockResolvedValue(foundPullRequest())
 
 		await harness.emit("agent_settled", { aborted: false }, ctx)
 		expect(mocks.watch).toHaveBeenCalledExactlyOnceWith(
@@ -284,12 +293,7 @@ describe("Ferment V3 lifecycle wiring", () => {
 		const harness = setup(ctx)
 		await harness.emit("session_start", {}, ctx)
 		setCurrentFermentRun("test-session", run({ phase: "opening_pr" }))
-		harness.emitEvent(BRANCH_PR_OBSERVED_EVENT, {
-			sessionId: "test-session",
-			cwd: "/work/widgets",
-			branch: "feat/ferment-v3",
-			pullRequest: openPullRequest(),
-		})
+		mocks.findPullRequest.mockResolvedValue(foundPullRequest())
 
 		await harness.emit("agent_settled", { aborted: true }, ctx)
 		expect(mocks.watch).toHaveBeenCalledOnce()
@@ -305,12 +309,7 @@ describe("Ferment V3 lifecycle wiring", () => {
 		const harness = setup(ctx)
 		await harness.emit("session_start", {}, ctx)
 		setCurrentFermentRun("test-session", run({ phase: "opening_pr" }))
-		harness.emitEvent(BRANCH_PR_OBSERVED_EVENT, {
-			sessionId: "test-session",
-			cwd: "/work/widgets",
-			branch: "feat/ferment-v3",
-			pullRequest: openPullRequest(),
-		})
+		mocks.findPullRequest.mockResolvedValue(foundPullRequest())
 
 		await harness.emit("agent_settled", { aborted: false }, ctx)
 		expect(mocks.watch).toHaveBeenCalledOnce()
@@ -331,33 +330,6 @@ describe("Ferment V3 lifecycle wiring", () => {
 		expect(await harness.emit("agent_before_settle", settleEvent("Which database should I use?"), ctx)).toEqual([
 			undefined,
 		])
-	})
-
-	it("ignores a baseline PR and watches this run's newly published PR", async () => {
-		const ctx = createContext()
-		const harness = setup(ctx)
-		await harness.emit("session_start", {}, ctx)
-		setCurrentFermentRun("test-session", run({ phase: "opening_pr" }))
-		mocks.verify.mockResolvedValueOnce(false)
-		harness.emitEvent(BRANCH_PR_OBSERVED_EVENT, {
-			sessionId: "test-session",
-			cwd: "/work/widgets",
-			branch: "feat/ferment-v3",
-			pullRequest: openPullRequest("https://github.com/acme/widgets/pull/10", "abc", 10),
-		})
-		harness.emitEvent(BRANCH_PR_OBSERVED_EVENT, {
-			sessionId: "test-session",
-			cwd: "/work/widgets",
-			branch: "feat/ferment-v3",
-			pullRequest: openPullRequest("https://github.com/acme/widgets/pull/42", "def456", 42),
-		})
-
-		await harness.emit("agent_settled", { aborted: false }, ctx)
-		expect(mocks.watch).toHaveBeenCalledExactlyOnceWith(
-			expect.objectContaining({ id: "run-1" }),
-			expect.objectContaining({ url: "https://github.com/acme/widgets/pull/42" }),
-			expect.objectContaining({ ctx }),
-		)
 	})
 
 	it("ends pr_failed instead of accepting a baseline PR through the no-publish fallback", async () => {
@@ -386,12 +358,7 @@ describe("Ferment V3 lifecycle wiring", () => {
 		const harness = setup(ctx)
 		await harness.emit("session_start", {}, ctx)
 		setCurrentFermentRun("test-session", run({ phase: "opening_pr" }))
-		harness.emitEvent(BRANCH_PR_OBSERVED_EVENT, {
-			sessionId: "test-session",
-			cwd: "/work/widgets",
-			branch: "feat/ferment-v3",
-			pullRequest: openPullRequest("https://github.com/acme/widgets/pull/42", "def456", 42),
-		})
+		mocks.findPullRequest.mockResolvedValue(foundPullRequest())
 
 		await harness.emit("agent_settled", { aborted: false }, ctx)
 		expect(mocks.watch).toHaveBeenCalledExactlyOnceWith(
