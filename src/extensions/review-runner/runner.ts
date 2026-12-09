@@ -40,6 +40,7 @@ import {
 } from "./agent-metrics.js"
 import {
 	createReviewCommandOperations,
+	hasUnsupportedReviewSetupRedirect,
 	normalizeReviewSetupCwd,
 	type ReviewExecutedCommand,
 	type ReviewSetupCommand,
@@ -188,6 +189,7 @@ export class ReviewRunner {
 	private readonly runId = randomUUID()
 	private metricSequence = 0
 	private readonly orchestratorCommands: ReviewExecutedCommand[] = []
+	private orchestratorWorktree?: ReviewWorktree
 	private readonly active = new Map<string, AbortController>()
 	private readonly activeRuns = new Map<string, Promise<ReviewAgentResult>>()
 	private cleanupPromise?: Promise<void>
@@ -227,8 +229,11 @@ export class ReviewRunner {
 	}
 
 	unverifiedOrchestratorRecipe(commands: readonly ReviewSetupCommand[]): ReviewSetupCommand[] {
+		const worktree = this.orchestratorWorktree
+		if (!worktree) return [...commands]
 		return commands.filter(
 			(command) =>
+				hasUnsupportedReviewSetupRedirect(command.command, worktree, command.cwd) ||
 				!this.orchestratorCommands.some(
 					(executed) =>
 						executed.command === command.command &&
@@ -402,6 +407,7 @@ export class ReviewRunner {
 			outputDir: resolve(this.options.outputDir),
 		}
 		const orchestrator = role === "orchestrator"
+		if (orchestrator) this.orchestratorWorktree = worktree
 		const commandOperations = lifecycleOperations(
 			orchestrator
 				? (execution) => {

@@ -295,6 +295,44 @@ describe("review runner writer and worktree isolation", () => {
 		expect(received?.userApprovals).toBeUndefined()
 	})
 
+	it("revalidates observed setup redirects against the orchestrator worktree at capture", async () => {
+		const target = await branchTarget(repo, join(sandbox, "review-context"))
+		const escapingCommand = "printf captured > ../runner-capture-escaped.txt"
+		const confinedCommand = "printf captured > runner-capture-inside.txt"
+		runner = await ReviewRunner.create({
+			ctx: createContext({ cwd: repo }),
+			pi: createExtensionApi().api,
+			target,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: true,
+			spawnAgent: async ({ options }): Promise<RunResult> => {
+				const child = createExtensionApi()
+				for (const extension of options.extensionFactories ?? []) {
+					if (typeof extension === "function") extension(child.api)
+					else extension.factory(child.api)
+				}
+				for (const tool of options.customTools ?? []) child.api.registerTool(tool)
+				const bash = child.getRegisteredTool("bash")
+				const context = createToolContext({ cwd: options.cwd, hasUI: false })
+				for (const command of [escapingCommand, confinedCommand]) {
+					const result = await bash.execute(`setup-${command}`, { command }, options.signal, undefined, context)
+					expect(result.isError).toBeUndefined()
+				}
+				return completedRun("setup captured")
+			},
+		})
+
+		const result = await runner.spawnOrchestrator({ id: "orchestrator", prompt: "orchestration" })
+		expect(
+			runner.unverifiedOrchestratorRecipe([
+				{ command: escapingCommand, cwd: "." },
+				{ command: confinedCommand, cwd: "." },
+			]),
+		).toEqual([{ command: escapingCommand, cwd: "." }])
+		expect(readFileSync(join(result.worktree.path, "runner-capture-inside.txt"), "utf8")).toBe("captured")
+	})
+
 	it("gives each review role an explicit turn cap", async () => {
 		const target = await branchTarget(repo, join(sandbox, "review-context"))
 		const received: RunOptions[] = []

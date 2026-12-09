@@ -92,7 +92,6 @@ import { isStaleCtxError } from "../stale-ctx.js"
 import { markHarnessSteer } from "../steer-marker.js"
 import { CONFIRM_TODOS_TOOL_NAME, TODO_TOOL_NAMES } from "../todos/tool.js"
 import { getWorkId, saveToolPlan, tryWorkAttribution } from "../work-attribution.js"
-import type { Word } from "./bash-model.js"
 import { isDocCliCommand, isReadOnlyDocCliCommand, isUnderBundledSkillsDir } from "./bundled-skill-cli.js"
 import { type BreakerOutcome, classifyToolCallViaBreaker } from "./classifier-breaker.js"
 import {
@@ -180,8 +179,10 @@ import {
 	isCompoundCommand,
 	isDeviceSinkRedirectTarget,
 	isHardBlockedBash,
+	isOutputRedirectOperator,
 	isReadOnlyBashCommand,
 	isReadOnlyTool,
+	isStaticRedirectWord,
 	parseCommandSegments,
 	splitCompoundCommand,
 } from "./taxonomy.js"
@@ -359,22 +360,58 @@ async function canonicalizeDestination(target: string): Promise<string | undefin
 	}
 }
 
-function isStaticRedirectWord(word: Word): boolean {
-	return !word.unknown && !word.globs && !word.brace && !word.procSubst && word.nested.length === 0
-}
-
-const SHELL_EVALUATORS = new Set(["sh", "bash", "dash", "zsh", "ksh"])
+const SHELL_EVALUATORS = ["sh", "bash", "dash", "zsh", "ksh"] as const
+const INTERPRETER_FAMILIES = {
+	deno: ["deno"],
+	javascript: ["node", "nodejs", "bun"],
+	perl: ["perl"],
+	php: ["php"],
+	python: ["python"],
+	ruby: ["ruby"],
+	shell: SHELL_EVALUATORS,
+} as const
 const MAX_INSTALL_EVAL_DEPTH = 3
 
+type InterpreterFamily = keyof typeof INTERPRETER_FAMILIES
+
 function executableName(token: string): string {
-	return token.split(/[\\/]/).at(-1)?.toLowerCase() ?? ""
+	const name = token.split(/[\\/]/).at(-1)?.toLowerCase() ?? ""
+	return name.endsWith(".exe") ? name.slice(0, -4) : name
+}
+
+function matchesVersionedExecutable(executable: string, basenames: readonly string[]): boolean {
+	return basenames.some((basename) => {
+		if (!executable.startsWith(basename)) return false
+		const version = executable.slice(basename.length)
+		return version === "" || /^\d+(?:\.\d+)*$/.test(version)
+	})
+}
+
+/** A numeric suffix that we do not recognize is not a new safe interpreter:
+ * re-check it without consent rather than guessing which flags it accepts. */
+function classifyInterpreter(executable: string): InterpreterFamily | "unknown" | undefined {
+	for (const [family, basenames] of Object.entries(INTERPRETER_FAMILIES) as Array<
+		[InterpreterFamily, readonly string[]]
+	>) {
+		if (matchesVersionedExecutable(executable, basenames)) return family
+		if (
+			basenames.some((basename) => executable.startsWith(basename) && /^\d/.test(executable[basename.length] ?? ""))
+		) {
+			return "unknown"
+		}
+	}
+	return undefined
 }
 
 /** Return a payload only for the simple forms whose nested command can be
  * parsed without guessing at interpreter flags. Other forms fail closed. */
 function nestedShellCommand(tokens: readonly string[]): string | undefined {
 	if (tokens[0] === "eval" && tokens.length > 1) return tokens.slice(1).join(" ")
-	if (SHELL_EVALUATORS.has(executableName(tokens[0] ?? "")) && tokens[1] === "-c" && tokens.length === 3) {
+	if (
+		matchesVersionedExecutable(executableName(tokens[0] ?? ""), SHELL_EVALUATORS) &&
+		tokens[1] === "-c" &&
+		tokens.length === 3
+	) {
 		return tokens[2]
 	}
 	return undefined
@@ -385,19 +422,16 @@ function hasUnsupportedInterpreterEvaluation(tokens: readonly string[]): boolean
 		const executable = executableName(token)
 		const args = tokens.slice(index + 1)
 		if (executable === "eval") return true
-		if (SHELL_EVALUATORS.has(executable)) return args.includes("-c")
-		if (["node", "nodejs", "bun"].includes(executable)) {
-			return args.some(
-				(arg) =>
-					["-e", "--eval", "-p", "--print"].includes(arg) || arg.startsWith("--eval=") || arg.startsWith("--print="),
-			)
-		}
-		if (executable === "deno") return args[0] === "eval"
-		if (["python", "python3"].includes(executable)) return args.includes("-c")
-		if (executable === "perl") return args.some((arg) => arg === "-e" || arg === "-E")
-		if (executable === "ruby") return args.includes("-e")
-		if (executable === "php") return args.includes("-r")
-		return false
+		// env -S/--split-string hides the interpreter and its flags in one word.
+		// Other env options can likewise change execution; do not guess them.
+		if (executable === "env") return args.some((arg) => arg.startsWith("-"))
+		const family = classifyInterpreter(executable)
+		if (family === "unknown") return true
+		if (family === undefined) return false
+		if (family === "deno" && args[0] === "eval") return true
+		// Inline evaluators use short/long flags with aliases and attached-value
+		// forms. If consent did not parse the whole form explicitly, reclassify it.
+		return args.some((arg) => arg.startsWith("-"))
 	})
 }
 
@@ -490,7 +524,7 @@ async function hasDeterministicUserApprovalScope(
 			if (op.target === "-") return false
 			if (op.target !== undefined && /^\d+$/.test(op.target)) continue
 		}
-		if (![">", ">>", ">|", ">&", "&>", "&>>"].includes(op.op) || !op.target || !op.targetWord) return false
+		if (!isOutputRedirectOperator(op.op) || !op.target || !op.targetWord) return false
 		if (!isStaticRedirectWord(op.targetWord)) return false
 		if (isDeviceSinkRedirectTarget(op.target)) continue
 		if (!isScopedPath(op.target, roots)) return false

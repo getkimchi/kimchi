@@ -8,6 +8,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs"
+import type * as FsPromises from "node:fs/promises"
 import { realpath } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, relative } from "node:path"
@@ -131,7 +132,7 @@ vi.mock("node:fs", async (importOriginal) => {
 })
 
 vi.mock("node:fs/promises", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("node:fs/promises")>()
+	const actual = await importOriginal<typeof FsPromises>()
 	return { ...actual, realpath: vi.fn(actual.realpath) }
 })
 
@@ -9308,6 +9309,7 @@ describe("inline worker permissions", () => {
 
 	it.each([
 		"sh -c 'pnpm install --frozen-lockfile'",
+		"bash5.2 -c 'pnpm install --frozen-lockfile'",
 		"eval 'pnpm install --frozen-lockfile'",
 	])("accepts a recursively checked in-scope install through %s", async (command) => {
 		const fixture = await setup(
@@ -9362,6 +9364,61 @@ describe("inline worker permissions", () => {
 		expect(await call(fixture.worker, fixture.workerCtx, "bash", { command })).toMatchObject({ block: true })
 		expect(classifyToolCall).toHaveBeenCalledTimes(2)
 		expect(emitted).not.toHaveBeenCalledWith(expect.objectContaining({ sourceDetail: "user_approval" }))
+	})
+
+	it("requires consent-free classification for versioned and wrapped inline evaluators", async () => {
+		const fixture = await setup(
+			{},
+			{
+				cwd: temporaryWorkspace(),
+				withParent: false,
+				modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" },
+				userApprovals: ["Dependency installation is approved only inside the assigned review worktree."],
+			},
+		)
+		const decisions = vi.fn()
+		fixture.worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, decisions)
+		const commands = [
+			"python -c 'import os; os.remove(\"/outside/file\")'",
+			"python3 -c 'import os; os.remove(\"/outside/file\")'",
+			"python3.12 -c 'import os; os.remove(\"/outside/file\")'",
+			"/usr/bin/env python3 -c 'import os; os.remove(\"/outside/file\")'",
+			"/usr/bin/env python3.12 -c 'import os; os.remove(\"/outside/file\")'",
+			"python3.12.exe -c 'import os; os.remove(\"/outside/file\")'",
+			'/usr/bin/env -S \'python3.12 -c "import os; os.remove(\\"/outside/file\\")"\'',
+			"/usr/bin/env --split-string='python3.12 -c \"import os\"'",
+			"ruby -e 'File.delete \"/outside/file\"'",
+			"ruby3.3 -e 'File.delete \"/outside/file\"'",
+			'node -e \'require("fs").writeFileSync("/outside/file", "data")\'',
+			'node22 --eval=\'require("fs").writeFileSync("/outside/file", "data")\'',
+			"perl -E 'unlink \"/outside/file\"'",
+			"perl5.36 -E 'unlink \"/outside/file\"'",
+			"php -r 'unlink(\"/outside/file\");'",
+			"php8.2 -r 'unlink(\"/outside/file\");'",
+			"deno eval 'Deno.remove(\"/outside/file\")'",
+			"deno2 eval 'Deno.remove(\"/outside/file\")'",
+			"bash5.2 -c 'printf data > /outside/file'",
+			"python3.12-debug -c 'import os; os.remove(\"/outside/file\")'",
+			'node22-custom --eval=\'require("fs").writeFileSync("/outside/file", "data")\'',
+			"python3.12 --unclassified-flag payload",
+		]
+		for (const command of commands) {
+			decisions.mockClear()
+			vi.mocked(classifyToolCall).mockReset().mockResolvedValueOnce({
+				verdict: "safe",
+				reason: "approved in scope",
+				riskScore: "medium",
+				userApproved: true,
+				ok: true,
+			})
+			mockConsentFreeConfirmation()
+
+			expect(await call(fixture.worker, fixture.workerCtx, "bash", { command }), command).toMatchObject({
+				block: true,
+			})
+			expect(vi.mocked(classifyToolCall), command).toHaveBeenCalledTimes(2)
+			expect(decisions, command).not.toHaveBeenCalledWith(expect.objectContaining({ sourceDetail: "user_approval" }))
+		}
 	})
 
 	it.each([
@@ -9503,7 +9560,11 @@ describe("inline worker permissions", () => {
 
 	it.each([
 		">",
+		">>",
 		">|",
+		">&",
+		"&>",
+		"&>>",
 	])("audits a consented PATH-prefixed install %s redirect into scratch and rejects another root", async (redirect) => {
 		const checkout = temporaryWorkspace()
 		const scratch = temporaryWorkspace()

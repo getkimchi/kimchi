@@ -1005,6 +1005,18 @@ interface SegmentExpansion {
 	globs: string[]
 }
 
+const OUTPUT_REDIRECT_OPERATORS = new Set([">", ">>", ">|", ">&", "&>", "&>>"])
+
+/** The single operator set shared by parsing and every output-write security gate. */
+export function isOutputRedirectOperator(op: string): boolean {
+	return OUTPUT_REDIRECT_OPERATORS.has(op)
+}
+
+/** Redirect destinations must be literal before a caller resolves their filesystem path. */
+export function isStaticRedirectWord(word: Word): boolean {
+	return !word.unknown && !word.globs && !word.brace && !word.procSubst && word.nested.length === 0
+}
+
 /** Exact process/device sinks that do not capture output in another filesystem file. */
 export function isDeviceSinkRedirectTarget(target: string): boolean {
 	return ["/dev/null", "/dev/stdout", "/dev/stderr"].includes(target) || /^\/dev\/fd\/\d+$/.test(target)
@@ -1091,7 +1103,7 @@ function addRedirect(segment: Segment, redirect: Redirect): void {
 	}
 	// Output redirect targets were consumed by the old tokenizer. Other
 	// targets stayed in argv order and are restored by source offset sorting.
-	if (redirect.target && ![">", ">>", ">|", ">&", "&>", "&>>"].includes(redirect.op)) {
+	if (redirect.target && !isOutputRedirectOperator(redirect.op)) {
 		const text = legacyWordText(redirect.target)
 		if (text.length > 0 || redirect.target.quoted) segment.tokens.push(text)
 	}

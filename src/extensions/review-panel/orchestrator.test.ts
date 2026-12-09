@@ -232,26 +232,6 @@ describe("review orchestrator tools", () => {
 		})
 	})
 
-	it.each([
-		"pnpm install >/tmp/x",
-		"pnpm install >/dev/sda",
-	])("rejects the non-sink absolute recipe redirect in %s before accepting setup", async (command) => {
-		const { api, getRegisteredTool } = createExtensionApi()
-		const startLenses = vi.fn(async () => ({}))
-		createReviewOrchestratorExtension({ ...toolHooks(), startLenses })(api)
-
-		await expect(
-			getRegisteredTool(START_LENSES_TOOL).execute(
-				"absolute-redirect",
-				{ notes: [], change_brief: "purpose clear", setup: { recipe: [{ command }] } },
-				undefined,
-				undefined,
-				{} as never,
-			),
-		).rejects.toThrow(/absolute redirect.*relative/i)
-		expect(startLenses).not.toHaveBeenCalled()
-	})
-
 	it("rejects a schema-valid shared setup whose serialized prompt is oversized", async () => {
 		const { api, getRegisteredTool } = createExtensionApi()
 		let called = false

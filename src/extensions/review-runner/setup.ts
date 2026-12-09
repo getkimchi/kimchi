@@ -1,11 +1,16 @@
-import { realpathSync } from "node:fs"
+import { lstatSync, realpathSync } from "node:fs"
 import { mkdir, open } from "node:fs/promises"
-import { isAbsolute, join, normalize, relative, resolve } from "node:path"
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path"
 import type { BashOperations } from "@earendil-works/pi-coding-agent"
 import { createLocalBashOperations } from "@earendil-works/pi-coding-agent"
 import { createCommandProcessLifecycleOperations } from "../../shared/command-process-lifecycle.js"
 import { DEFAULT_BASH_PROCESS_LIMIT_SECONDS } from "../bash-background/process-registry.js"
-import { isDeviceSinkRedirectTarget, parseCommandSegments } from "../permissions/taxonomy.js"
+import {
+	isDeviceSinkRedirectTarget,
+	isOutputRedirectOperator,
+	isStaticRedirectWord,
+	parseCommandSegments,
+} from "../permissions/taxonomy.js"
 import type { ReviewWorktree } from "./types.js"
 
 export const DEFAULT_REVIEW_SETUP_COMMAND_TIMEOUT_MS = DEFAULT_BASH_PROCESS_LIMIT_SECONDS * 1000
@@ -59,17 +64,132 @@ export function normalizeReviewSetupCwd(cwd: string | undefined): string {
 	return normalize(cwd || ".").replace(/[\\/]+$/, "") || "."
 }
 
-/** Recipes are replayed in several worktrees, so an absolute output path from
- * the orchestrator must never be reused in a different worker. Exact device
- * sinks name process-level streams rather than a worker-owned output file. */
-export function hasUnsupportedReviewSetupRedirect(command: string): boolean {
-	return parseCommandSegments(command).some((segment) =>
-		segment.ops.some((op) => {
-			if (![">", ">>", ">|", ">&", "&>", "&>>"].includes(op.op) || !op.target) return false
-			if (op.op === ">&" && /^\d+$/.test(op.target)) return false
-			return isAbsolute(op.target) && !isDeviceSinkRedirectTarget(op.target)
-		}),
-	)
+const REVIEW_SETUP_SHELLS = ["sh", "bash", "dash", "zsh", "ksh"] as const
+const MAX_REVIEW_SETUP_EVAL_DEPTH = 3
+
+function isWithinReviewSetupRoot(root: string, candidate: string): boolean {
+	const remainder = relative(root, candidate)
+	return remainder === "" || (!isAbsolute(remainder) && remainder !== ".." && !remainder.startsWith(`..${sep}`))
+}
+
+/** Resolve missing path components through the nearest existing ancestor,
+ * rejecting dangling symlinks and filesystem errors instead of guessing. */
+function canonicalizeReviewSetupDestination(target: string): string | undefined {
+	let ancestor = target
+	const missing: string[] = []
+	while (true) {
+		try {
+			lstatSync(ancestor)
+		} catch (error) {
+			if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") return undefined
+			const parent = dirname(ancestor)
+			if (parent === ancestor) return undefined
+			missing.unshift(basename(ancestor))
+			ancestor = parent
+			continue
+		}
+		try {
+			return resolve(realpathSync(ancestor), ...missing)
+		} catch {
+			return undefined
+		}
+	}
+}
+
+function isReviewSetupShell(executable: string): boolean {
+	return REVIEW_SETUP_SHELLS.some((shell) => {
+		if (!executable.startsWith(shell)) return false
+		const version = executable.slice(shell.length)
+		return version === "" || /^\d+(?:\.\d+)*$/.test(version)
+	})
+}
+
+/** Return simple nested shell command text, or null for an unclassified shell
+ * invocation. Wrapper tokens such as /usr/bin/env are deliberately covered. */
+function nestedReviewSetupShellCommands(tokens: readonly string[]): string[] | null {
+	if (tokens[0] === "eval") return tokens.length > 1 ? [tokens.slice(1).join(" ")] : []
+	// command/builtin/env can hide eval away from the leading token.
+	if (tokens.slice(1).includes("eval")) return null
+	const nested: string[] = []
+	for (const [index, token] of tokens.entries()) {
+		const executable = basename(token).toLowerCase()
+		if (
+			REVIEW_SETUP_SHELLS.some((shell) => executable.startsWith(shell) && /^\d/.test(executable[shell.length] ?? ""))
+		) {
+			if (!isReviewSetupShell(executable)) return null
+		}
+		const args = tokens.slice(index + 1)
+		// env -S/--split-string can hide an entire nested shell command.
+		if (executable === "env" && args.some((arg) => arg.startsWith("-"))) return null
+		if (!isReviewSetupShell(executable)) continue
+		if (args.length === 0) continue
+		if (args.length === 2 && args[0] === "-c") {
+			nested.push(args[1] ?? "")
+			continue
+		}
+		// A shell script without flags does not inline another command string.
+		if (!args[0]?.startsWith("-")) continue
+		return null
+	}
+	return nested
+}
+
+function hasUnsupportedReviewSetupRedirectAt(
+	command: string,
+	worktreeRoot: string,
+	executionCwd: string,
+	depth: number,
+): boolean {
+	if (depth >= MAX_REVIEW_SETUP_EVAL_DEPTH) return true
+	const segments = parseCommandSegments(command)
+	// A failed or compound parse can hide an inner redirect from Segment.ops.
+	// Keep valid redirect-free setup commands while failing closed on ambiguity.
+	if (
+		command.includes(">") &&
+		segments.some((segment) => segment.tokens.length === 0 && segment.ops.some((op) => op.op === "("))
+	) {
+		return true
+	}
+	if (command.includes(">") && segments.some((segment) => ["cd", "pushd", "popd"].includes(segment.tokens[0] ?? ""))) {
+		return true
+	}
+	for (const segment of segments) {
+		for (const op of segment.ops) {
+			if (!isOutputRedirectOperator(op.op)) continue
+			if (!op.target) return true
+			if (op.op === ">&" && (op.target === "-" || /^\d+$/.test(op.target))) continue
+			if (!op.targetWord || !isStaticRedirectWord(op.targetWord) || op.target.startsWith("~")) return true
+			if (isDeviceSinkRedirectTarget(op.target)) continue
+			const target = canonicalizeReviewSetupDestination(resolve(executionCwd, op.target))
+			if (target === undefined || !isWithinReviewSetupRoot(worktreeRoot, target)) return true
+		}
+		const nested = nestedReviewSetupShellCommands(segment.tokens)
+		if (nested === null) return true
+		for (const nestedCommand of nested) {
+			if (hasUnsupportedReviewSetupRedirectAt(nestedCommand, worktreeRoot, executionCwd, depth + 1)) return true
+		}
+	}
+	return false
+}
+
+/** Every captured or replayed output file must resolve inside the destination
+ * worktree. Exact device sinks name process streams, not worker output files. */
+export function hasUnsupportedReviewSetupRedirect(
+	command: string,
+	worktree: Pick<ReviewWorktree, "path">,
+	cwd = ".",
+): boolean {
+	try {
+		const worktreeRoot = realpathSync(resolve(worktree.path))
+		const executionCwd = resolveReviewSetupCwd(worktree, cwd)
+		return hasUnsupportedReviewSetupRedirectAt(command, worktreeRoot, executionCwd, 0)
+	} catch {
+		return true
+	}
+}
+
+function unsupportedReviewSetupRedirectReason(index: number): string {
+	return `Command ${index + 1} has an unsupported output redirect; every file target must resolve inside the assigned worktree, except an allowed device sink.`
 }
 
 /** Validate the normalized, worktree-relative cwd persisted by the verified write path. */
@@ -172,14 +292,6 @@ export async function replayReviewSetupRecipe(
 	},
 ): Promise<ReviewSetupReplayResult> {
 	const logPath = reviewSetupLogPath(worktree)
-	const unsupportedRedirectIndex = commands.findIndex((command) => hasUnsupportedReviewSetupRedirect(command.command))
-	if (unsupportedRedirectIndex >= 0) {
-		return {
-			status: "failed",
-			reason: `Command ${unsupportedRedirectIndex + 1} has an unsupported absolute redirect; use a relative path confined to each worktree or an allowed device sink.`,
-			logPath,
-		}
-	}
 	await mkdir(worktree.scratchDir, { recursive: true, mode: 0o700 })
 	const log = await (options.createLog ?? openReviewSetupLog)(logPath)
 	const operations = options.operations ?? options.createOperations?.() ?? createReviewCommandOperations()
@@ -207,14 +319,21 @@ export async function replayReviewSetupRecipe(
 				const signal = options.signal ? AbortSignal.any([options.signal, timeout.signal]) : timeout.signal
 				let result: { exitCode: number | null } = { exitCode: null }
 				try {
-					result = await operations.exec(command.command, resolveReviewSetupCwd(worktree, command.cwd), {
-						onData: (data) => {
-							void log.write(data)
-						},
-						signal,
-					})
-					// Queue behind streamed output and surface any captured write failure.
-					await log.write(new Uint8Array())
+					const executionCwd = resolveReviewSetupCwd(worktree, command.cwd)
+					// Revalidate every attempt: an earlier recipe step may have replaced
+					// a destination ancestor with an escaping symlink.
+					if (hasUnsupportedReviewSetupRedirect(command.command, worktree, command.cwd)) {
+						failure = unsupportedReviewSetupRedirectReason(index)
+					} else {
+						result = await operations.exec(command.command, executionCwd, {
+							onData: (data) => {
+								void log.write(data)
+							},
+							signal,
+						})
+						// Queue behind streamed output and surface any captured write failure.
+						await log.write(new Uint8Array())
+					}
 				} catch (error) {
 					failure = commandFailure({
 						index,
