@@ -333,7 +333,7 @@ export function replayTranscript(
 				host,
 			)
 			if (lastTextBlockId !== undefined) {
-				artifactBuffer.noteTextBlock(lastTextBlockId, modelAttributionFrom(msg))
+				artifactBuffer.noteTextBlock(lastTextBlockId, modelAttributionFrom(msg), msg.timestamp)
 			}
 		}
 		// toolResult: handled inline alongside its originating toolCall above.

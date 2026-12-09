@@ -85,6 +85,9 @@ describe("holdAndWatchBackgroundToolCall settle persistence", () => {
 		// leave the outcome in the transcript.
 		expect(order).toEqual(["persist", "send"])
 		expect((sent[0]?.update as { status?: string }).status).toBe("failed")
+		expect(sent[0]?.update._meta).toEqual({ piToolCallId: "pi-1" })
+		expect(JSON.stringify(sent[0]?.update)).not.toContain("resultCreatedAt")
+		expect(JSON.stringify(sent[0]?.update)).not.toContain("sourceTimestamp")
 	})
 
 	it("persists a successful settle with isError false and status completed", async () => {

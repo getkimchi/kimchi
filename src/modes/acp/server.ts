@@ -50,7 +50,15 @@ import {
 	type SetSessionConfigOptionResponse,
 	type ToolCallContent,
 } from "@agentclientprotocol/sdk/unstable"
-import type { Api, AssistantMessage, ImageContent, Model, ModelThinkingLevel } from "@earendil-works/pi-ai"
+import type {
+	Api,
+	AssistantMessage,
+	ImageContent,
+	Model,
+	ModelThinkingLevel,
+	ToolResultMessage,
+	UserMessage,
+} from "@earendil-works/pi-ai"
 import type { OAuthCredentials } from "@earendil-works/pi-ai/oauth"
 import type { AgentSessionEvent, ExtensionUIContext } from "@earendil-works/pi-coding-agent"
 import {
@@ -217,6 +225,7 @@ import {
 	getClientOptedIntoPRMonitoring,
 	getClientOptedIntoSessionMessages,
 	getClientSupportsMethod,
+	type KimchiDevMeta,
 	kimchiDevMetaOf,
 	MCP_OAUTH_TURN_CAPABILITY,
 	MODEL_THINKING_CAPABILITY,
@@ -265,6 +274,7 @@ import {
 } from "./model-thinking-metadata.js"
 import { registerAcpPrompter, unregisterAcpPrompter } from "./permission-prompter-registry.js"
 import { AcpPlanTracker } from "./plans.js"
+import { replayTimestampMeta } from "./replay-timestamps.js"
 import { emitRoutedModelUpdate } from "./routed-model-updates.js"
 import { emitRunEnd, emitRunStart, runStopReasonFromFlags } from "./run-boundary.js"
 import {
@@ -1046,6 +1056,8 @@ export class KimchiAcpAgent {
 				nextToolCallId: 0,
 				toolCallIdMap: new Map(),
 				pendingAgentSessionLinks: new Map(),
+				pendingTerminalToolUpdates: [],
+				pendingUserSourceEchoes: [],
 				heldBackgroundToolCalls: new Map(),
 				skillCommands: new Map(),
 				steerEchoRewrites: [],
@@ -1688,6 +1700,8 @@ export class KimchiAcpAgent {
 				nextToolCallId: 0,
 				toolCallIdMap: new Map(),
 				pendingAgentSessionLinks: new Map(),
+				pendingTerminalToolUpdates: [],
+				pendingUserSourceEchoes: [],
 				heldBackgroundToolCalls: new Map(),
 				skillCommands: new Map(),
 				steerEchoRewrites: [],
@@ -2446,6 +2460,7 @@ export class KimchiAcpAgent {
 			clearPermissionModeEnv(sessionId)
 		}
 		entry.unsubscribe()
+		this.clearPendingLiveSourceBuffers(entry)
 		if (entry.turn) entry.turn.cancelled = true
 		// Abort whatever is running — a prompt's turn or an unsolicited run (a
 		// background exit waking the agent) — so nothing keeps streaming
@@ -2488,6 +2503,84 @@ export class KimchiAcpAgent {
 		}
 	}
 
+	/** Buffer one consumed queue projection until Pi emits its source user message. */
+	private bufferUserSourceEcho(entry: SessionRecord, sourceText: string, notifications: SessionNotification[]): void {
+		entry.pendingUserSourceEchoes.push({ sourceText, notifications })
+	}
+
+	/** Resolve only the queue entry whose original source text matches exactly. */
+	private publishMatchingUserSourceEcho(entry: SessionRecord, message: UserMessage): void {
+		const index = entry.pendingUserSourceEchoes.findIndex(
+			(pending) => pending.sourceText === userMessageText(message.content),
+		)
+		if (index < 0) return
+		const [pending] = entry.pendingUserSourceEchoes.splice(index, 1)
+		for (const notification of pending.notifications) {
+			this.send({
+				...notification,
+				update: {
+					...notification.update,
+					...replayTimestampMeta({
+						meta: (notification.update._meta ?? undefined) as KimchiDevMeta<Record<string, unknown>> | undefined,
+						field: "sourceTimestamp",
+						value: message.timestamp,
+					}),
+				},
+			})
+		}
+	}
+
+	/** Pair a terminal presentation with the first remaining source result for its provider id. */
+	private publishMatchingTerminalToolUpdate(entry: SessionRecord, message: ToolResultMessage): void {
+		if (message.role !== "toolResult") return
+		const index = entry.pendingTerminalToolUpdates.findIndex((pending) => pending.piToolCallId === message.toolCallId)
+		if (index < 0) return
+		const [pending] = entry.pendingTerminalToolUpdates.splice(index, 1)
+		const resultMeta = replayTimestampMeta({ field: "resultCreatedAt", value: message.timestamp })
+		this.send({
+			sessionId: entry.session.sessionId,
+			update: {
+				...pending.update,
+				// Tool metadata (piToolCallId, bash-control targets) is flat;
+				// compose the namespaced timestamp without replacing either side.
+				_meta: { piToolCallId: pending.piToolCallId, ...pending.update._meta, ...resultMeta._meta },
+			},
+		})
+	}
+
+	/** A late child announcement folds its link into a not-yet-emitted terminal Agent result. */
+	private addPendingTerminalAgentLink(
+		entry: SessionRecord,
+		toolCallId: string,
+		content: ToolCallContent[] | undefined,
+	): boolean {
+		const pending = entry.pendingTerminalToolUpdates.find(
+			(candidate) =>
+				candidate.update.sessionUpdate === "tool_call_update" && candidate.update.toolCallId === toolCallId,
+		)
+		if (pending?.update.sessionUpdate !== "tool_call_update") return false
+		pending.update = { ...pending.update, content }
+		return true
+	}
+
+	/** Emit every unmatched presentation once, without inventing source time. */
+	private drainPendingLiveSourceBuffers(entry: SessionRecord): void {
+		const terminalUpdates = entry.pendingTerminalToolUpdates.splice(0)
+		const userEchoes = entry.pendingUserSourceEchoes.splice(0)
+		for (const pending of terminalUpdates) {
+			this.send({ sessionId: entry.session.sessionId, update: pending.update })
+		}
+		for (const pending of userEchoes) {
+			for (const notification of pending.notifications) this.send(notification)
+		}
+	}
+
+	/** Closed records must never leak pending work into a same-id replacement. */
+	private clearPendingLiveSourceBuffers(entry: SessionRecord): void {
+		entry.pendingTerminalToolUpdates.length = 0
+		entry.pendingUserSourceEchoes.length = 0
+	}
+
 	/**
 	 * Forward one assistant text/thinking delta to the client.
 	 *
@@ -2504,7 +2597,7 @@ export class KimchiAcpAgent {
 		sessionId: string,
 		entry: SessionRecord,
 		event: Extract<AgentSessionEvent, { type: "message_update" }>,
-		noteTextBlock?: (messageId: string, attribution: ModelAttribution | undefined) => void,
+		noteTextBlock?: (messageId: string, attribution: ModelAttribution | undefined, sourceTimestamp: unknown) => void,
 	): void {
 		const ame = event.assistantMessageEvent
 		if ((ame.type !== "text_delta" && ame.type !== "thinking_delta") || !ame.delta) return
@@ -2517,7 +2610,11 @@ export class KimchiAcpAgent {
 		// Thinking ids are never registered: a chunk on one would
 		// render as an empty agent message on kind-keyed clients.
 		if (ame.type === "text_delta") {
-			noteTextBlock?.(messageId, event.message.role === "assistant" ? modelAttributionFrom(event.message) : undefined)
+			noteTextBlock?.(
+				messageId,
+				event.message.role === "assistant" ? modelAttributionFrom(event.message) : undefined,
+				event.message.timestamp,
+			)
 		}
 		// modelAttributionFrom reads the partial assistant message — the
 		// same best-known tuple the auto-model extension learns from — so
@@ -2541,7 +2638,13 @@ export class KimchiAcpAgent {
 					text: this.pushText(sessionId, entry, ame.contentIndex, ame.delta),
 				},
 				messageId,
-				...spreadModelMeta(modelMeta),
+				...(ame.type === "text_delta"
+					? replayTimestampMeta({
+							meta: modelMeta,
+							field: "sourceTimestamp",
+							value: event.message.timestamp,
+						})
+					: spreadModelMeta(modelMeta)),
 			},
 		})
 		// Track streamed text length only — thinking is not restored at
@@ -2712,7 +2815,7 @@ export class KimchiAcpAgent {
 		sessionId: string,
 		entry: SessionRecord,
 		msg: AssistantMessage,
-		noteTextBlock?: (messageId: string, attribution: ModelAttribution | undefined) => void,
+		noteTextBlock?: (messageId: string, attribution: ModelAttribution | undefined, sourceTimestamp: unknown) => void,
 	): void {
 		if (!Array.isArray(msg.content)) return
 		msg.content.forEach((block, index) => {
@@ -2732,7 +2835,7 @@ export class KimchiAcpAgent {
 				entry.contentIndexToBlockId.set(index, messageId)
 			}
 			// Text blocks only reach here (filtered above).
-			noteTextBlock?.(messageId, modelAttributionFrom(msg))
+			noteTextBlock?.(messageId, modelAttributionFrom(msg), msg.timestamp)
 			const modelMeta = modelMetaFor(entry.emittedModelMeta, messageId, modelAttributionFrom(msg))
 			this.send({
 				sessionId,
@@ -2740,7 +2843,11 @@ export class KimchiAcpAgent {
 					sessionUpdate: "agent_message_chunk",
 					content: { type: "text", text: emitted },
 					messageId,
-					...spreadModelMeta(modelMeta),
+					...replayTimestampMeta({
+						meta: modelMeta,
+						field: "sourceTimestamp",
+						value: msg.timestamp,
+					}),
 				},
 			})
 			entry.streamedText.set(index, block.text)
@@ -2779,7 +2886,13 @@ export class KimchiAcpAgent {
 					sessionUpdate: blockKind === "thinking" ? "agent_thought_chunk" : "agent_message_chunk",
 					content: { type: "text", text: "" },
 					messageId: blockId,
-					...spreadModelMeta(modelMeta),
+					...(blockKind === "thinking"
+						? spreadModelMeta(modelMeta)
+						: replayTimestampMeta({
+								meta: modelMeta,
+								field: "sourceTimestamp",
+								value: msg.timestamp,
+							})),
 				},
 			})
 		}
@@ -2846,9 +2959,10 @@ export class KimchiAcpAgent {
 		entry.previousQueue = { steering: steering.previousQueue, followUp: followUp.previousQueue }
 		for (const update of [...steering.sessionUpdates, ...followUp.sessionUpdates]) {
 			if (update.sessionUpdate !== "user_message_chunk" || update.content.type !== "text") continue
-			const prompt = takeSteerEchoOriginal(entry.steerEchoRewrites, update.content.text)
+			const sourceText = update.content.text
+			const prompt = takeSteerEchoOriginal(entry.steerEchoRewrites, sourceText)
 			const event = { sessionId: entry.session.sessionId, prompt }
-			for (const message of subagentQueuePromptMessages(route.parentSessionId, event)) this.send(message)
+			this.bufferUserSourceEcho(entry, sourceText, subagentQueuePromptMessages(route.parentSessionId, event))
 		}
 	}
 
@@ -2920,14 +3034,17 @@ export class KimchiAcpAgent {
 		const invocation = parent.pendingAgentSessionLinks.get(event.agentId)
 		if (invocation) {
 			parent.pendingAgentSessionLinks.delete(event.agentId)
-			this.send({
-				sessionId: event.parentSessionId,
-				update: this.presentToolCall("Agent", {
-					sessionUpdate: "tool_call_update",
-					toolCallId: invocation.toolCallId,
-					content: withSubagentSessionLink(invocation.content, event.sessionId),
-				}),
-			})
+			const content = withSubagentSessionLink(invocation.content, event.sessionId)
+			if (!this.addPendingTerminalAgentLink(parent, invocation.toolCallId, content)) {
+				this.send({
+					sessionId: event.parentSessionId,
+					update: this.presentToolCall("Agent", {
+						sessionUpdate: "tool_call_update",
+						toolCallId: invocation.toolCallId,
+						content,
+					}),
+				})
+			}
 		}
 	}
 
@@ -2984,19 +3101,17 @@ export class KimchiAcpAgent {
 					steering: steering.previousQueue,
 					followUp: followUp.previousQueue,
 				}
-				// Echo the client's original text for rewritten steers:
-				// pending-steer acknowledgements match the submitted text exactly.
-				for (const update of steering.sessionUpdates) {
-					if (update.sessionUpdate === "user_message_chunk" && update.content.type === "text") {
-						update.content = {
-							...update.content,
-							text: takeSteerEchoOriginal(entry.steerEchoRewrites, update.content.text),
-						}
+				// Queue removal precedes the source user message_start. Retain raw
+				// queue text for matching while presenting a rewritten steer's
+				// original client submission.
+				for (const update of [...steering.sessionUpdates, ...followUp.sessionUpdates]) {
+					if (update.sessionUpdate !== "user_message_chunk" || update.content.type !== "text") continue
+					const sourceText = update.content.text
+					update.content = {
+						...update.content,
+						text: takeSteerEchoOriginal(entry.steerEchoRewrites, sourceText),
 					}
-					this.send({ sessionId, update })
-				}
-				for (const update of followUp.sessionUpdates) {
-					this.send({ sessionId, update })
+					this.bufferUserSourceEcho(entry, sourceText, [{ sessionId, update }])
 				}
 				return
 			}
@@ -3060,7 +3175,12 @@ export class KimchiAcpAgent {
 				if (turn?.cancelled) void entry.session.abort()
 				return
 			}
+			case "agent_end": {
+				this.drainPendingLiveSourceBuffers(entry)
+				return
+			}
 			case "agent_settled": {
+				this.drainPendingLiveSourceBuffers(entry)
 				// Held plan-review execution drained: pi-mono emits agent_settled
 				// exactly once, after the FULL run chain (chained continues, retries,
 				// compaction) completes — the deterministic end point for an internal
@@ -3107,6 +3227,9 @@ export class KimchiAcpAgent {
 				return
 			}
 			case "message_start": {
+				if (event.message.role === "user") {
+					this.publishMatchingUserSourceEcho(entry, event.message)
+				}
 				// New assistant message → contentIndex restarts from 0. Wipe the
 				// per-message maps so a fresh block at index 0 gets a fresh id
 				// (and no streamed prefix) instead of inheriting the previous
@@ -3134,8 +3257,8 @@ export class KimchiAcpAgent {
 					this.forwardAssistantDelta(sessionId, entry, event)
 					return
 				}
-				this.forwardAssistantDelta(sessionId, entry, event, (messageId, attribution) =>
-					turn.artifactBuffer.noteTextBlock(messageId, attribution),
+				this.forwardAssistantDelta(sessionId, entry, event, (messageId, attribution, sourceTimestamp) =>
+					turn.artifactBuffer.noteTextBlock(messageId, attribution, sourceTimestamp),
 				)
 
 				// Tool call argument generation started — emit pending tool_call so
@@ -3250,6 +3373,10 @@ export class KimchiAcpAgent {
 			}
 			case "message_end": {
 				const msg = event.message
+				if (msg.role === "toolResult") {
+					this.publishMatchingTerminalToolUpdate(entry, msg)
+					return
+				}
 				if (msg.role !== "assistant") return
 				// Unsolicited run (no active prompt — see forwardAssistantDelta):
 				// publish the resolved model pick, flush any text streaming never
@@ -3304,6 +3431,7 @@ export class KimchiAcpAgent {
 							sessionUpdate: "agent_message_chunk",
 							messageId: `km.${randomUUID()}`,
 							content: { type: "text", text: notice },
+							...replayTimestampMeta({ field: "sourceTimestamp", value: msg.timestamp }),
 						},
 					})
 				} else if (msg.stopReason === "error") {
@@ -3327,8 +3455,8 @@ export class KimchiAcpAgent {
 				// sent === block.text.length for every block, so nothing extra
 				// goes out here. Emitted before usage accounting so ordering
 				// relative to emitUsageUpdate is unchanged.
-				this.forwardUnsentMessageText(sessionId, entry, msg, (messageId, attribution) =>
-					turn.artifactBuffer.noteTextBlock(messageId, attribution),
+				this.forwardUnsentMessageText(sessionId, entry, msg, (messageId, attribution, sourceTimestamp) =>
+					turn.artifactBuffer.noteTextBlock(messageId, attribution, sourceTimestamp),
 				)
 				this.forwardThinkingTails(sessionId, entry, msg)
 				this.correctEmittedModelMeta(sessionId, entry, msg)
@@ -3617,7 +3745,6 @@ export class KimchiAcpAgent {
 						),
 					}),
 				)
-				this.send({ sessionId, update })
 				const agentId = backgroundAgentIdFromResult(event.result)
 				if (
 					!event.isError &&
@@ -3628,8 +3755,15 @@ export class KimchiAcpAgent {
 				}
 				// Upstream ids can repeat after compaction or even within a turn. Retire
 				// all state keyed on this upstream id so a future call reusing it starts
-				// with a fresh ACP id and clean streaming/announcement state.
+				// with a fresh ACP id and clean streaming/announcement state. The captured
+				// terminal notification no longer depends on those retired mappings.
 				this.retireToolCall(entry, turn, event.toolCallId, { removeFromHidden: true })
+				if (event.parentToolCallId) {
+					// Nested executeTool results have no standalone persisted source result.
+					this.send({ sessionId, update })
+				} else {
+					entry.pendingTerminalToolUpdates.push({ piToolCallId: event.toolCallId, update })
+				}
 				return
 			}
 			case "session_info_changed": {
@@ -4211,6 +4345,7 @@ export class KimchiAcpAgent {
 		// retries, cancellation, and held plan-review continuations.
 		releasePreparedOAuthCredential(loginAuthPath(this.agentDir), entry.session.modelRuntime)
 		releaseTurnArtifactSnapshots(turn)
+		this.drainPendingLiveSourceBuffers(entry)
 		entry.turn = undefined
 		// Non-end_turn terminal outcomes (cancelled, refusal, …) never produce a
 		// rated settled response — clear the rating window armed at settle time.
@@ -4274,6 +4409,7 @@ export class KimchiAcpAgent {
 		// into a rate call for an error the client saw as a JSON-RPC failure.
 		clearRatingWindow(entry.session.sessionId)
 		releaseTurnArtifactSnapshots(turn)
+		this.drainPendingLiveSourceBuffers(entry)
 		entry.turn = undefined
 		turn.reject(err)
 	}

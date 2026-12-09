@@ -639,6 +639,27 @@ function agentEnd(): AgentSessionEvent {
 	return { type: "agent_end", messages: [], willRetry: false }
 }
 
+function toolResultSource(
+	fake: FakeAgentSession,
+	toolCallId: string,
+	toolName: string,
+	text: string,
+	timestamp: number,
+	isError = false,
+): void {
+	const message = {
+		role: "toolResult" as const,
+		toolCallId,
+		toolName,
+		content: [{ type: "text" as const, text }],
+		details: {},
+		isError,
+		timestamp,
+	}
+	fake.emit({ type: "message_start", message })
+	fake.emit({ type: "message_end", message })
+}
+
 // Starts a session backed by a FakeAgentSession with the given model plus a
 // recording conn, for tests that assert on the emitted sessionUpdates.
 async function startRecordingSession(model: FakeModel): Promise<{
@@ -2792,15 +2813,59 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 		} as AgentSessionEvent)
 		expect(updates.some((u) => u.update.sessionUpdate === "user_message_chunk")).toBe(false)
 
-		// pi delivers the followUp (queue drains) → echo enters the transcript.
+		// Queue removal precedes the public user message carrying source time.
 		fake.emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
+		expect(updates.some((u) => u.update.sessionUpdate === "user_message_chunk")).toBe(false)
+		fake.emit({
+			type: "message_start",
+			message: {
+				role: "user",
+				content: [{ type: "text", text: "after this, also do X" }],
+				timestamp: 1_700_000_000_123,
+			},
+		})
 
 		const userChunks = updates.filter((u) => u.update.sessionUpdate === "user_message_chunk")
 		expect(userChunks).toHaveLength(1)
 		expect(((userChunks[0].update as ContentChunk).content as TextContent).text).toBe("after this, also do X")
+		expect(userChunks[0].update._meta).toEqual({
+			"kimchi.dev": { sourceTimestamp: "2023-11-14T22:13:20.123Z" },
+		})
 
 		const result = await promptP
 		expect(result.stopReason).toBe("end_turn")
+	})
+
+	it("timestamps a rewritten steer only from its exact source user message", async () => {
+		const { conn: recordingConn, updates } = createRecordingConnection()
+		const localAgent = new KimchiAcpAgent(recordingConn, {
+			extensionFactories: [],
+			agentDir: "/tmp/fake-agent-dir",
+			sessionFactory: async () => asSession(fake),
+		})
+		const { sessionId: sid } = await localAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			fake.emit(agentEnd())
+		}
+		const promptP = localAgent.prompt({ sessionId: sid, prompt: [{ type: "text", text: "go" }] })
+		const sessions = Reflect.get(localAgent, "sessions") as Map<
+			string,
+			{ steerEchoRewrites: Array<{ original: string; rewritten: string }> }
+		>
+		sessions.get(sid)?.steerEchoRewrites.push({ original: "/skill:review", rewritten: "expanded source" })
+		fake.emit({ type: "queue_update", steering: ["expanded source"], followUp: [] } as AgentSessionEvent)
+		fake.emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
+		fake.emit({ type: "message_start", message: { role: "user", content: "unrelated", timestamp: 10 } })
+		expect(updates.some((u) => u.update.sessionUpdate === "user_message_chunk")).toBe(false)
+		fake.emit({ type: "message_start", message: { role: "user", content: "expanded source", timestamp: 20 } })
+		const echoed = updates.filter((u) => u.update.sessionUpdate === "user_message_chunk")
+		expect(echoed).toHaveLength(1)
+		expect(echoed[0].update).toMatchObject({
+			content: { type: "text", text: "/skill:review" },
+			_meta: { "kimchi.dev": { sourceTimestamp: "1970-01-01T00:00:00.020Z" } },
+		})
+		await promptP
 	})
 
 	// Arms a turn that hangs until abort() runs — emulating a still-running
@@ -4432,7 +4497,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 		return updates.filter((u) => u.update.sessionUpdate === update).map((u) => u.update._meta)
 	}
 
-	it("attaches _meta on the first chunk of a message and not on later chunks", async () => {
+	it("deduplicates model attribution while every text chunk carries source time", async () => {
 		const routed = partialMessage({ model: "auto", responseModel: "glm-5.3" })
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
@@ -4447,9 +4512,10 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				"kimchi.dev": {
 					modelId: "kimchi-dev/glm-5.3",
 					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
-			undefined,
+			{ "kimchi.dev": { sourceTimestamp: "1970-01-01T00:00:00.000Z" } },
 		])
 	})
 
@@ -4473,7 +4539,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 		])
 	})
 
-	it("re-attaches a corrected _meta when responseModel arrives mid-stream", async () => {
+	it("re-attaches corrected model attribution without dropping source time", async () => {
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
 			// First delta: the pick is not yet known — attribution falls back to
@@ -4490,15 +4556,17 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				"kimchi.dev": {
 					modelId: "kimchi-dev/auto",
 					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 			{
 				"kimchi.dev": {
 					modelId: "kimchi-dev/glm-5.3",
 					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
-			undefined,
+			{ "kimchi.dev": { sourceTimestamp: "1970-01-01T00:00:00.000Z" } },
 		])
 	})
 
@@ -4515,6 +4583,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				"kimchi.dev": {
 					modelId: "anthropic/claude",
 					requestedModelId: "anthropic/claude",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 		])
@@ -4541,6 +4610,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				"kimchi.dev": {
 					modelId: "kimchi-dev/glm-5.3",
 					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 		])
@@ -4602,12 +4672,14 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				"kimchi.dev": {
 					modelId: "kimchi-dev/auto",
 					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 			{
 				"kimchi.dev": {
 					modelId: "kimchi-dev/glm-5.3",
 					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 		])
@@ -4652,6 +4724,9 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 
 		// Both corrections are zero-length and carry the corrected tuple.
 		const corrected = { "kimchi.dev": { modelId: "kimchi-dev/glm-5.3", requestedModelId: "kimchi-dev/auto" } }
+		const correctedText = {
+			"kimchi.dev": { ...corrected["kimchi.dev"], sourceTimestamp: "1970-01-01T00:00:00.000Z" },
+		}
 		const emptyChunks = updates.filter((u) => {
 			if (u.update.sessionUpdate !== "agent_message_chunk" && u.update.sessionUpdate !== "agent_thought_chunk")
 				return false
@@ -4660,7 +4735,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 		})
 		expect(emptyChunks.map((u) => [u.update.sessionUpdate, u.update._meta])).toEqual([
 			["agent_thought_chunk", corrected],
-			["agent_message_chunk", corrected],
+			["agent_message_chunk", correctedText],
 		])
 	})
 
@@ -6074,6 +6149,7 @@ describe("KimchiAcpAgent tool execution stream", () => {
 				result: { content: [{ type: "text", text: "a\n" }] },
 				isError: false,
 			})
+			toolResultSource(fake, "tc-multi-a", "bash", "a\n", 0)
 			fake.emit({
 				type: "tool_execution_start",
 				toolCallId: "tc-multi-b",
@@ -6087,6 +6163,7 @@ describe("KimchiAcpAgent tool execution stream", () => {
 				result: { content: [{ type: "text", text: "b\n" }] },
 				isError: false,
 			})
+			toolResultSource(fake, "tc-multi-b", "bash", "b\n", 1)
 			fake.emit(agentEnd())
 		}
 
@@ -6134,7 +6211,7 @@ describe("KimchiAcpAgent tool execution stream", () => {
 					sessionUpdate: "tool_call_update",
 					status: "completed",
 					toolCallId: acpA,
-					_meta: { piToolCallId: "tc-multi-a" },
+					_meta: { piToolCallId: "tc-multi-a", "kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.000Z" } },
 				}),
 			}),
 			expect.objectContaining({
@@ -6150,10 +6227,221 @@ describe("KimchiAcpAgent tool execution stream", () => {
 					sessionUpdate: "tool_call_update",
 					status: "completed",
 					toolCallId: acpB,
-					_meta: { piToolCallId: "tc-multi-b" },
+					_meta: { piToolCallId: "tc-multi-b", "kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.001Z" } },
 				}),
 			}),
 		])
+	})
+
+	it.each([
+		{ isError: false, status: "completed", timestamp: 1_700_000_100_001, iso: "2023-11-14T22:15:00.001Z" },
+		{ isError: true, status: "failed", timestamp: 1_700_000_100_002, iso: "2023-11-14T22:15:00.002Z" },
+	] as const)("pairs a $status terminal update with the final source result message_end", async (fixture) => {
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			fake.emit({ type: "tool_execution_start", toolCallId: "tc-source", toolName: "bash", args: { command: "x" } })
+			fake.emit({
+				type: "tool_execution_end",
+				toolCallId: "tc-source",
+				toolName: "bash",
+				result: { content: [{ type: "text", text: "captured result" }] },
+				isError: fixture.isError,
+			})
+			const message = {
+				role: "toolResult" as const,
+				toolCallId: "tc-source",
+				toolName: "bash",
+				content: [{ type: "text" as const, text: "persisted result" }],
+				details: {},
+				isError: fixture.isError,
+				timestamp: fixture.timestamp,
+			}
+			fake.emit({ type: "message_start", message })
+			expect(updates.some((u) => (u.update as { status?: string }).status === fixture.status)).toBe(false)
+			fake.emit({ type: "message_end", message })
+			fake.emit(agentEnd())
+		}
+		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
+		const terminal = updates.filter((u) => (u.update as { status?: string }).status === fixture.status)
+		expect(terminal).toHaveLength(1)
+		expect(terminal[0].update).toMatchObject({
+			toolCallId: "kt.bash.0",
+			content: [{ type: "content", content: { type: "text", text: "captured result" } }],
+			rawOutput: { content: [{ type: "text", text: "captured result" }] },
+			_meta: { piToolCallId: "tc-source", "kimchi.dev": { resultCreatedAt: fixture.iso } },
+		})
+	})
+
+	it("pairs parallel and repeated provider ids FIFO while retaining captured identities and content", async () => {
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			for (const [id, text] of [
+				["repeat", "first"],
+				["other", "other"],
+				["repeat", "second"],
+			] as const) {
+				fake.emit({ type: "tool_execution_start", toolCallId: id, toolName: "bash", args: { command: text } })
+				fake.emit({
+					type: "tool_execution_end",
+					toolCallId: id,
+					toolName: "bash",
+					result: { content: [{ type: "text", text }] },
+					isError: false,
+				})
+			}
+			toolResultSource(fake, "other", "bash", "other", 30)
+			toolResultSource(fake, "repeat", "bash", "first", 10)
+			toolResultSource(fake, "repeat", "bash", "second", 20)
+			fake.emit(agentEnd())
+		}
+		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
+		const terminal = updates.filter(
+			(u) => u.update.sessionUpdate === "tool_call_update" && (u.update as { status?: string }).status === "completed",
+		)
+		expect(terminal.map((u) => (u.update as { toolCallId: string }).toolCallId)).toEqual([
+			"kt.bash.1",
+			"kt.bash.0",
+			"kt.bash.2",
+		])
+		expect(
+			terminal.map((u) => (u.update as { content: Array<{ content: { text: string } }> }).content[0].content.text),
+		).toEqual(["other", "first", "second"])
+		expect(terminal.map((u) => u.update._meta)).toEqual([
+			{ piToolCallId: "other", "kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.030Z" } },
+			{ piToolCallId: "repeat", "kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.010Z" } },
+			{ piToolCallId: "repeat", "kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.020Z" } },
+		])
+	})
+
+	it("ignores early, wrong, and duplicate source results and drains an orphan exactly once", async () => {
+		fake.promptImpl = async () => {
+			toolResultSource(fake, "tc-orphan", "bash", "too early", 1)
+			fake.emit({ type: "agent_start" })
+			fake.emit({ type: "tool_execution_start", toolCallId: "tc-orphan", toolName: "bash", args: { command: "x" } })
+			fake.emit({
+				type: "tool_execution_end",
+				toolCallId: "tc-orphan",
+				toolName: "bash",
+				result: { content: [{ type: "text", text: "actual" }] },
+				isError: false,
+			})
+			toolResultSource(fake, "wrong-id", "bash", "wrong", 2)
+			fake.emit({
+				type: "message_start",
+				message: {
+					role: "toolResult",
+					toolCallId: "tc-orphan",
+					toolName: "bash",
+					content: [{ type: "text", text: "start is not final" }],
+					details: {},
+					isError: false,
+					timestamp: 3,
+				},
+			})
+			fake.emit(agentEnd())
+			toolResultSource(fake, "tc-orphan", "bash", "too late", 4)
+		}
+		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
+		const terminal = updates.filter(
+			(u) => u.update.sessionUpdate === "tool_call_update" && (u.update as { status?: string }).status === "completed",
+		)
+		expect(terminal).toHaveLength(1)
+		expect(terminal[0].update._meta).toEqual({ piToolCallId: "tc-orphan" })
+	})
+
+	it("emits nested results immediately without consuming the outer result timestamp", async () => {
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			fake.emit({ type: "tool_execution_start", toolCallId: "outer", toolName: "bash", args: { command: "outer" } })
+			fake.emit({
+				type: "tool_execution_end",
+				toolCallId: "outer",
+				toolName: "bash",
+				result: { content: [{ type: "text", text: "outer" }] },
+				isError: false,
+			})
+			fake.emit({
+				type: "tool_execution_start",
+				toolCallId: "nested",
+				toolName: "bash",
+				args: { command: "nested" },
+				parentToolCallId: "outer",
+			})
+			fake.emit({
+				type: "tool_execution_end",
+				toolCallId: "nested",
+				toolName: "bash",
+				result: { content: [{ type: "text", text: "nested" }] },
+				isError: false,
+				parentToolCallId: "outer",
+			})
+			expect(updates.filter((u) => (u.update as { status?: string }).status === "completed")).toHaveLength(1)
+			toolResultSource(fake, "outer", "bash", "outer", 123)
+			fake.emit(agentEnd())
+		}
+		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
+		const terminal = updates.filter(
+			(u) => u.update.sessionUpdate === "tool_call_update" && (u.update as { status?: string }).status === "completed",
+		)
+		expect(terminal).toHaveLength(2)
+		expect(terminal[0].update._meta).toEqual({ piToolCallId: "nested" })
+		expect(terminal[1].update._meta).toEqual({
+			piToolCallId: "outer",
+			"kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.123Z" },
+		})
+	})
+
+	it("clears an unmatched result on cancellation without leaking it into a restarted run", async () => {
+		let aborted = false
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			fake.emit({ type: "tool_execution_start", toolCallId: "reused", toolName: "bash", args: { command: "old" } })
+			fake.emit({
+				type: "tool_execution_end",
+				toolCallId: "reused",
+				toolName: "bash",
+				result: { content: [{ type: "text", text: "old" }] },
+				isError: false,
+			})
+			while (!aborted) await delay(5)
+			fake.emit(agentEnd())
+		}
+		fake.abortImpl = async () => {
+			aborted = true
+		}
+		const cancelled = agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
+		await waitFor(() => updates.some((u) => u.update.sessionUpdate === "tool_call"))
+		await agent.cancel({ sessionId })
+		await cancelled
+		let terminal = updates.filter(
+			(u) => u.update.sessionUpdate === "tool_call_update" && (u.update as { status?: string }).status === "completed",
+		)
+		expect(terminal).toHaveLength(1)
+		expect(terminal[0].update._meta).toEqual({ piToolCallId: "reused" })
+
+		updates.length = 0
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			fake.emit({ type: "tool_execution_start", toolCallId: "reused", toolName: "bash", args: { command: "new" } })
+			fake.emit({
+				type: "tool_execution_end",
+				toolCallId: "reused",
+				toolName: "bash",
+				result: { content: [{ type: "text", text: "new" }] },
+				isError: false,
+			})
+			toolResultSource(fake, "reused", "bash", "new", 456)
+			fake.emit(agentEnd())
+		}
+		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "again" }] })
+		terminal = updates.filter(
+			(u) => u.update.sessionUpdate === "tool_call_update" && (u.update as { status?: string }).status === "completed",
+		)
+		expect(terminal).toHaveLength(1)
+		expect(terminal[0].update._meta).toEqual({
+			piToolCallId: "reused",
+			"kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.456Z" },
+		})
 	})
 
 	// Helper to build a toolcall_delta message_update event with a given toolCallId,
@@ -6843,7 +7131,7 @@ describe("generated artifacts (live turns)", () => {
 
 	// Typed message factory: `content` overrides the default single-text-block
 	// body (tool-only and thinking-bearing fixtures pass theirs directly).
-	const makeAssistantMessage = (content?: unknown[]): AssistantMessage => ({
+	const makeAssistantMessage = (content?: unknown[], timestamp = 0): AssistantMessage => ({
 		role: "assistant",
 		content: (content ?? [{ type: "text", text: "" }]) as AssistantMessage["content"],
 		api: "anthropic-messages",
@@ -6858,17 +7146,22 @@ describe("generated artifacts (live turns)", () => {
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 		},
 		stopReason: "stop",
-		timestamp: 0,
+		timestamp,
 	})
 
-	const assistantMessageEnd = (text: string, content?: unknown[]): AgentSessionEvent => ({
+	const assistantMessageEnd = (text: string, content?: unknown[], timestamp = 0): AgentSessionEvent => ({
 		type: "message_end",
-		message: makeAssistantMessage(content ?? [{ type: "text", text }]),
+		message: makeAssistantMessage(content ?? [{ type: "text", text }], timestamp),
 	})
 
 	// Emits one text_delta/thinking_delta on the given content index (mirrors
 	// the model-attribution suite's emitDelta helper).
-	const emitDelta = (type: "text_delta" | "thinking_delta", contentIndex: number, delta: string): void => {
+	const emitDelta = (
+		type: "text_delta" | "thinking_delta",
+		contentIndex: number,
+		delta: string,
+		timestamp = 0,
+	): void => {
 		fake.emit({
 			type: "message_update",
 			assistantMessageEvent: {
@@ -6877,7 +7170,7 @@ describe("generated artifacts (live turns)", () => {
 				contentIndex,
 				partial: {} as unknown as AssistantMessage,
 			},
-			message: makeAssistantMessage(),
+			message: makeAssistantMessage(undefined, timestamp),
 		})
 	}
 
@@ -6965,11 +7258,12 @@ describe("generated artifacts (live turns)", () => {
 
 	it("emits tool-declared artifacts mid-turn (before review UI), no duplicate at turn end", async () => {
 		const plan = join(tmpDir, "plan.md")
+		const sourceTimestamp = 1_700_000_000_123
 		writeFileSync(plan, "# Plan")
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
 			// A text block must already exist for mid-turn attachment.
-			emitDelta("text_delta", 0, "First part ")
+			emitDelta("text_delta", 0, "First part ", sourceTimestamp)
 			fake.emit({
 				type: "tool_execution_start",
 				toolCallId: "tc-declare",
@@ -6987,8 +7281,8 @@ describe("generated artifacts (live turns)", () => {
 				isError: false,
 			})
 			// Streaming continues for the same turn AFTER tool completion.
-			emitDelta("text_delta", 0, "second part")
-			fake.emit(assistantMessageEnd("First part second part"))
+			emitDelta("text_delta", 0, "second part", sourceTimestamp)
+			fake.emit(assistantMessageEnd("First part second part", undefined, sourceTimestamp))
 			fake.emit(agentEnd())
 		}
 		const res = await agent.prompt({ sessionId, prompt: [{ type: "text", text: "plan" }] })
@@ -6997,6 +7291,11 @@ describe("generated artifacts (live turns)", () => {
 		const chunks = artifactChunks()
 		expect(chunks).toHaveLength(1)
 		expect(chunks[0].uri).toBe(pathToFileURL(plan).href)
+		expect(chunks[0].meta).toMatchObject({
+			type: "artifact",
+			modelId: "anthropic/claude",
+			sourceTimestamp: "2023-11-14T22:13:20.123Z",
+		})
 		const chipIdx = updates.findIndex(
 			(u) =>
 				u.update.sessionUpdate === "agent_message_chunk" &&
@@ -8010,10 +8309,11 @@ describe("generated artifacts (live turns)", () => {
 	// carried — otherwise the chip chunk would wipe the model label.
 	it("merges the block's model attribution into the artifact chunk meta", async () => {
 		const target = join(tmpDir, "slides.pptx")
+		const sourceTimestamp = 1_700_000_000_123
 		writeFileSync(target, "pptx")
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
-			emitDelta("text_delta", 0, "Here.")
+			emitDelta("text_delta", 0, "Here.", sourceTimestamp)
 			fake.emit({
 				type: "tool_execution_start",
 				toolCallId: "tc-merge",
@@ -8027,7 +8327,7 @@ describe("generated artifacts (live turns)", () => {
 				result: { content: [{ type: "text", text: "done" }] },
 				isError: false,
 			})
-			fake.emit(assistantMessageEnd("Here."))
+			fake.emit(assistantMessageEnd("Here.", undefined, sourceTimestamp))
 			fake.emit(agentEnd())
 		}
 
@@ -8037,8 +8337,10 @@ describe("generated artifacts (live turns)", () => {
 		const chunks = artifactChunks()
 		expect(chunks).toHaveLength(1)
 		expect(chunks[0].meta).toMatchObject({
+			type: "artifact",
 			modelId: expect.stringContaining("claude"),
 			requestedModelId: expect.stringContaining("claude"),
+			sourceTimestamp: "2023-11-14T22:13:20.123Z",
 		})
 	})
 
@@ -8250,11 +8552,13 @@ describe("generated artifacts (replay)", () => {
 					uri: content.uri,
 					name: content.name,
 					mimeType: content.mimeType,
+					meta,
 				},
 			]
 		})
 
 	it("emits artifact link chunks for a turn whose tool call produced a file", async () => {
+		const sourceTimestamp = 1_700_000_000_123
 		const fake = new FakeAgentSession("loaded-artifacts")
 		fake.branch = [
 			userTextEntry("make slides", "u1", null),
@@ -8265,6 +8569,7 @@ describe("generated artifacts (replay)", () => {
 				],
 				"a1",
 				"u1",
+				sourceTimestamp,
 			),
 			// The file need not exist anymore — replay skips the existence check.
 			toolResultEntry("tc-r1", "bash", "saved to assets/out.pptx", false, "tr1", "a1"),
@@ -8293,6 +8598,12 @@ describe("generated artifacts (replay)", () => {
 			name: "out.pptx",
 			uri: pathToFileURL("/tmp/assets/out.pptx").href,
 			mimeType: expect.stringContaining("presentationml"),
+			meta: {
+				type: "artifact",
+				modelId: "anthropic/claude",
+				requestedModelId: "anthropic/claude",
+				sourceTimestamp: "2023-11-14T22:13:20.123Z",
+			},
 		})
 		// Same messageId as the replayed text chunk — the chip attaches to the
 		// turn's last text block, reusing the block id (live/replay parity)
@@ -13770,7 +14081,7 @@ function assistantTextEntry(text: string, id = "a1", parentId: string | null = n
 // Variant that builds an assistant entry from arbitrary content blocks (text,
 // thinking, toolCall). Used by replay tests to drop in mixed-block fixtures
 // without re-spelling the message envelope each time.
-function assistantBlocksEntry(content: unknown[], id = "a1", parentId: string | null = null): unknown {
+function assistantBlocksEntry(content: unknown[], id = "a1", parentId: string | null = null, timestamp = 0): unknown {
 	return {
 		type: "message",
 		id,
@@ -13791,7 +14102,7 @@ function assistantBlocksEntry(content: unknown[], id = "a1", parentId: string | 
 				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 			},
 			stopReason: "stop",
-			timestamp: 0,
+			timestamp,
 		},
 	}
 }

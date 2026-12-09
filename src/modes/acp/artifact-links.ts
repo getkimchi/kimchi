@@ -5,6 +5,7 @@ import { type Artifact, type ArtifactFileSnapshot, artifactsFromToolCall } from 
 import type { RecordedArtifact } from "../../extensions/artifacts/recorder.js"
 import { kimchiDevMetaOf } from "./capabilities.js"
 import type { ModelAttribution } from "./model-attribution.js"
+import { replayTimestampMeta } from "./replay-timestamps.js"
 
 // Max sniffed (bash/powershell) artifacts a single turn may carry. Bash
 // results are capped per call (MAX_BASH_ARTIFACTS), but a turn can run many
@@ -76,9 +77,12 @@ export function buildArtifactLinkChunks(opts: {
 	seenModelMeta?: Map<string, ModelAttribution>
 	/** Snapshot from noteTextBlock; used when the meta map has no entry. */
 	fallbackAttribution?: ModelAttribution
+	/** Source time of the exact assistant text block the artifacts attach to. */
+	sourceTimestamp?: unknown
 }): SessionUpdate[] {
 	// Prefer the map: it also carries mid-stream corrections (responseModel).
 	const attribution = opts.seenModelMeta?.get(opts.messageId) ?? opts.fallbackAttribution
+	const meta = kimchiDevMetaOf({ ...(attribution ?? {}), type: "artifact" })
 	return opts.artifacts.map((artifact) => ({
 		sessionUpdate: "agent_message_chunk",
 		content: {
@@ -88,7 +92,7 @@ export function buildArtifactLinkChunks(opts: {
 			...(artifact.mimeType !== undefined ? { mimeType: artifact.mimeType } : {}),
 		},
 		messageId: opts.messageId,
-		_meta: kimchiDevMetaOf({ ...(attribution ?? {}), type: "artifact" }),
+		...replayTimestampMeta({ meta, field: "sourceTimestamp", value: opts.sourceTimestamp }),
 	}))
 }
 
@@ -120,6 +124,7 @@ export class TurnArtifactBuffer {
 	private readonly emittedNames = new Set<string>()
 	private lastBlockId: string | undefined
 	private lastBlockMeta: ModelAttribution | undefined
+	private lastBlockSourceTimestamp: unknown
 
 	get size(): number {
 		return this.artifacts.size
@@ -132,9 +137,10 @@ export class TurnArtifactBuffer {
 	 * tool-call-only message followed the text block). The buffer never
 	 * reads it; interpretation lives in the chunk builder.
 	 */
-	noteTextBlock(messageId: string, meta?: ModelAttribution): void {
+	noteTextBlock(messageId: string, meta?: ModelAttribution, sourceTimestamp?: unknown): void {
 		this.lastBlockId = messageId
 		this.lastBlockMeta = meta
+		this.lastBlockSourceTimestamp = sourceTimestamp
 	}
 
 	/**
@@ -225,6 +231,7 @@ export class TurnArtifactBuffer {
 			artifacts: named,
 			seenModelMeta,
 			fallbackAttribution: this.lastBlockMeta,
+			sourceTimestamp: this.lastBlockSourceTimestamp,
 		})
 	}
 
@@ -242,6 +249,7 @@ export class TurnArtifactBuffer {
 		let artifacts = [...this.artifacts.values()].filter((a) => !this.emittedPaths.has(a.path))
 		const messageId = this.lastBlockId
 		const fallback = this.lastBlockMeta
+		const sourceTimestamp = this.lastBlockSourceTimestamp
 		const takenNames = new Set(this.emittedNames)
 		this.artifacts.clear()
 		this.sniffedKeys.length = 0
@@ -249,6 +257,7 @@ export class TurnArtifactBuffer {
 		this.emittedNames.clear()
 		this.lastBlockId = undefined
 		this.lastBlockMeta = undefined
+		this.lastBlockSourceTimestamp = undefined
 		if (artifacts.length === 0 || messageId === undefined) return []
 		if (opts?.verifyExists !== false) {
 			artifacts = artifacts.filter((a) => {
@@ -265,6 +274,7 @@ export class TurnArtifactBuffer {
 			artifacts: disambiguateNames(artifacts, takenNames),
 			seenModelMeta,
 			fallbackAttribution: fallback,
+			sourceTimestamp,
 		})
 	}
 

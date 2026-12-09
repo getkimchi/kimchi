@@ -1,4 +1,4 @@
-import { CAPABILITIES_KEY, type KimchiDevMeta } from "./capabilities.js"
+import { CAPABILITIES_KEY, type KimchiDevMeta, kimchiDevMetaOf } from "./capabilities.js"
 
 /**
  * Kimchi's own-design, no-spec-track vendor fields. The v2 Session Resume Replay RFD
@@ -39,8 +39,6 @@ export function replayTimestampMeta<T extends object>(
 	const iso = replayTimestampIso(params.value)
 	if (iso === undefined) return params.meta === undefined ? {} : { _meta: params.meta }
 	return {
-		_meta: {
-			[CAPABILITIES_KEY]: { ...params.meta?.[CAPABILITIES_KEY], [params.field]: iso },
-		},
+		_meta: kimchiDevMetaOf({ ...params.meta?.[CAPABILITIES_KEY], [params.field]: iso }),
 	}
 }
