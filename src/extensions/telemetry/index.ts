@@ -65,6 +65,7 @@ import { handleSteerAborted, handleSteerFired, handleSteerOutcome } from "./hand
 import { handleToolExecutionEnd, handleToolExecutionStart } from "./handlers/tools.js"
 import { getAcpAttributes } from "./handlers/utils.js"
 import { handleWorkflowEvent } from "./handlers/workflows.js"
+import { getPerfLane, ownsCliMainSession } from "./perf/lane.js"
 import { TELEMETRY_PROVIDER_HEADER_NAMES } from "./provider-headers.js"
 import { type TelemetryAttributes, TelemetryContext } from "./session-context.js"
 import { startSettingsChangeWatcher } from "./settings-change-emitter.js"
@@ -1041,6 +1042,8 @@ export default function telemetryExtension(config: TelemetryConfig) {
 			stopSettingsWatcher?.()
 			stopSettingsWatcher = undefined
 			unregisterSessionContext(telemetryCtx.piSessionId)
+			// Starts the perf exit send now so it shares the 5 s drain deadline.
+			if (event.reason === "quit" && ownsCliMainSession(getPerfLane())) getPerfLane().beginExit()
 			await handleSessionShutdown(telemetryCtx, ctx, event)
 		})
 		pi.on("message_start", async (event, ctx) => {

@@ -1,13 +1,31 @@
 /** The checked-out branch and its PR or MR, independent of recorded-work associations. */
 
-import { object } from "../work-attribution/summary.js"
-import { api, command, pages, repositoryIdentity, requestJSON } from "./provider-api.js"
-import { LookupError, label, pullRequest } from "./provider-records.js"
-import { PASS_BUDGET_MS, type WorkPullRequest } from "./pull-requests.js"
+import {
+	api,
+	command,
+	LookupError,
+	label,
+	object,
+	PASS_BUDGET_MS,
+	pages,
+	pullRequest,
+	repositoryIdentity,
+	requestJSON,
+	type WorkPullRequest,
+} from "@getkimchi/kimchi-bridge/reconcile"
 
 export interface BranchPullRequest {
 	branch: string
 	pullRequest?: WorkPullRequest
+	/** Raw author-supplied body for review context; status display does not consume it. */
+	description?: string
+}
+
+export interface BranchPullRequestLookupOptions {
+	/** Look up this source branch instead of resolving its name from HEAD. */
+	branch: string
+	/** Callers identifying one review target reject ambiguous open matches. */
+	requireSingleOpen?: boolean
 }
 
 export async function currentBranch(cwd: string, signal: AbortSignal, deadline: number): Promise<string | undefined> {
@@ -24,11 +42,13 @@ export async function currentBranch(cwd: string, signal: AbortSignal, deadline: 
 export async function lookupBranchPullRequest(
 	cwd: string,
 	signal: AbortSignal,
+	options?: BranchPullRequestLookupOptions,
 ): Promise<BranchPullRequest | undefined> {
 	const deadline = Date.now() + PASS_BUDGET_MS
-	const branch = await currentBranch(cwd, signal, deadline)
+	const branch = options?.branch ?? (await currentBranch(cwd, signal, deadline))
 	if (!branch) return undefined
-	let pull: WorkPullRequest | undefined
+	const requireSingleOpen = options?.requireSingleOpen === true
+	let selected: { pullRequest: WorkPullRequest; description?: string } | undefined
 	let failure: unknown
 	try {
 		const remote = await repositoryIdentity(cwd, signal, deadline, new Map(), branch)
@@ -78,15 +98,22 @@ export async function lookupBranchPullRequest(
 					: undefined
 				if (head !== branch) throw new LookupError(`${label(remote)} returned a pull request for a different branch.`)
 				try {
-					return [pullRequest(value, remote, checkedAt)]
+					const body = object(value) ? (remote.provider === "gitlab" ? value.description : value.body) : undefined
+					return [
+						{
+							pullRequest: pullRequest(value, remote, checkedAt),
+							...(typeof body === "string" ? { description: body } : body === null ? { description: "" } : {}),
+						},
+					]
 				} catch (error) {
 					// One malformed old record must not hide a valid PR; it fails the lookup only when nothing is shown.
 					invalid ??= error
 					return []
 				}
 			})
-			pull = pulls.find((item) => item.state === "open")
-			if (!pull && pulls.length) {
+			const open = pulls.filter((item) => item.pullRequest.state === "open")
+			selected = requireSingleOpen && open.length !== 1 ? undefined : open[0]
+			if (!selected && pulls.length && !requireSingleOpen) {
 				// A branch name can be reused after its PR closes, even from that PR's head after a fast-forward merge.
 				// Show a closed or merged PR only if it closed after this local branch was created: the oldest reflog entry.
 				const history = await command(
@@ -97,15 +124,21 @@ export async function lookupBranchPullRequest(
 					Date.now() + 2000,
 				)
 				const created = Number(/@\{(\d+)\}$/.exec(history?.split("\n").at(-1) ?? "")?.[1]) * 1000
-				pull = pulls.find((item) => Date.parse(item.closedAt ?? item.mergedAt ?? "") >= created)
+				selected = pulls.find(
+					(item) => Date.parse(item.pullRequest.closedAt ?? item.pullRequest.mergedAt ?? "") >= created,
+				)
 			}
-			if (!pull && invalid) throw invalid
+			if (!selected && invalid && !requireSingleOpen) throw invalid
 		}
 	} catch (error) {
 		failure = error
 	}
-	// Ignore a result for a branch that was checked out while the provider was responding.
-	if ((await currentBranch(cwd, signal, Date.now() + 2000)) !== branch) return undefined
+	// The checked-out branch can change while the status provider is responding.
+	if (!requireSingleOpen && (await currentBranch(cwd, signal, Date.now() + 2000)) !== branch) return undefined
 	if (failure) throw failure
-	return { branch, pullRequest: pull }
+	return {
+		branch,
+		pullRequest: selected?.pullRequest,
+		...(selected?.description !== undefined ? { description: selected.description } : {}),
+	}
 }

@@ -12,6 +12,7 @@ export const SLASH_COMMANDS = {
 	theme: { hint: "Select color theme" },
 	"customize-status-line": { hint: "Choose which status line elements are shown" },
 	status: { hint: "Show version, login, session, model, and MCP status" },
+	factories: { hint: "Inspect factory runs and answer a waiting run in the terminal" },
 	ferment: { hint: "Run task in background" },
 	todos: { hint: "Open todo overlay / manage short-lived todo items" },
 	work: { hint: "Show, start, or continue work and link its PRs" },
@@ -36,7 +37,7 @@ export const SLASH_COMMANDS = {
 	"pr-reporting": { hint: "PR cost reporting: on, off, or status" },
 	"pr-watch": { hint: "Watch this PR locally, inspect its monitor, and fix CI or review feedback" },
 	"session-messages": {
-		hint: "Let Kimchi sessions on this machine message each other: enable, disable or limit <number>",
+		hint: "Let Kimchi sessions on this machine message each other, and choose who answers their questions and approvals and how many messages they send in a row",
 	},
 	tags: { hint: "Manage usage tracking tags" },
 	stats: { hint: "View coding analytics and metrics" },

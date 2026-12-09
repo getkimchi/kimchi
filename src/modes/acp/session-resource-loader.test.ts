@@ -111,8 +111,7 @@ interface Harness {
 interface HarnessOptions {
 	parkDiscovery?: () => Promise<boolean>
 	lateContributedDir?: string
-	/** Process-scoped --additional-skill-paths roots for BOTH loaders. */
-	additionalSkillPaths?: string[]
+	skillOptions?: { noSkills?: boolean; additionalSkillPaths?: string[] }
 }
 
 async function setupHarness(opts: HarnessOptions = {}): Promise<Harness> {
@@ -153,21 +152,20 @@ async function setupHarness(opts: HarnessOptions = {}): Promise<Harness> {
 	}
 
 	const settingsManager = SettingsManager.create(cwd, agentDir)
-	const additionalSkillPaths = opts.additionalSkillPaths ?? []
 	const mainLoader = new DefaultResourceLoader({
 		cwd,
 		agentDir,
 		settingsManager,
 		extensionFactories: [extension],
 		eventBus: bus,
-		additionalSkillPaths,
+		...opts.skillOptions,
 	})
 	const loader = new AcpSessionResourceLoader({
 		mainLoader,
 		cwd,
 		agentDir,
 		settingsManager,
-		additionalSkillPaths,
+		skillOptions: opts.skillOptions,
 		baseAppend: () => ["base append"],
 	})
 	// Mirrors createSessionSettings: the loader is loaded before the session
@@ -261,7 +259,7 @@ describe("AcpSessionResourceLoader — real-loader skill refresh", () => {
 		// loader must scan the SAME root or the skills vanish on first refresh.
 		const privateSkills = makeTmpDir()
 		writeSkill(privateSkills, "private-skill", "Process-scoped skill")
-		const h = await setupHarness({ additionalSkillPaths: [privateSkills] })
+		const h = await setupHarness({ skillOptions: { additionalSkillPaths: [privateSkills] } })
 		try {
 			// Initial palette: settings + extension + the private root's skill.
 			expect(skillNames(h.loader)).toEqual(["ext-skill", "private-skill", "project-skill", "settings-skill"])
@@ -325,6 +323,23 @@ describe("AcpSessionResourceLoader — real-loader skill refresh", () => {
 			h.session.setActiveToolsByName(h.session.getActiveToolNames())
 			expect(h.session.systemPrompt).toContain("prompt-skill")
 			expect(h.session.systemPrompt).toContain("base append")
+		} finally {
+			await dispose(h)
+		}
+	})
+
+	it("keeps --no-skills and --skill on a refresh", async () => {
+		const explicitSkills = makeTmpDir()
+		writeSkill(explicitSkills, "explicit-skill", "From --skill")
+		const h = await setupHarness({ skillOptions: { noSkills: true, additionalSkillPaths: [explicitSkills] } })
+		try {
+			writeSkill(h.settingsSkills, "late-settings-skill", "Hidden by --no-skills")
+			await h.loader.refreshSkills(h.session)
+
+			const names = skillNames(h.loader)
+			expect(names).toContain("explicit-skill")
+			expect(names).not.toContain("settings-skill")
+			expect(names).not.toContain("late-settings-skill")
 		} finally {
 			await dispose(h)
 		}

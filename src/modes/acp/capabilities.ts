@@ -91,7 +91,6 @@ export const AVAILABLE_EXT_METHODS = {
 	set_resource_enabled: `_${CAPABILITIES_KEY}/set_resource_enabled`,
 	memory_get: `_${CAPABILITIES_KEY}/memory_get`,
 	memory_update: `_${CAPABILITIES_KEY}/memory_update`,
-	memory_list: `_${CAPABILITIES_KEY}/memory_list`,
 	memory_search: `_${CAPABILITIES_KEY}/memory_search`,
 	memory_delete: `_${CAPABILITIES_KEY}/memory_delete`,
 	memory_reset: `_${CAPABILITIES_KEY}/memory_reset`,

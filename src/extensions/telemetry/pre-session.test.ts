@@ -32,7 +32,7 @@ import { getMe } from "../../api/me.js"
 import { ensureDeviceId } from "../../posthog-device.js"
 import * as osMetadata from "../../utils/os-metadata.js"
 import { getDetectedVersion, getVersion } from "../../utils.js"
-import { _resetUserCache, drain, sendPreSessionEvent } from "./pre-session.js"
+import { _resetUserCache, drain, getCachedUserAccountUuid, sendPreSessionEvent } from "./pre-session.js"
 import { sendLog } from "./transport.js"
 
 // ---------------------------------------------------------------------------
@@ -177,6 +177,15 @@ describe("sendPreSessionEvent", () => {
 
 		const { attrs } = lastSendLogCall()
 		expect(attrs["user.account_uuid"]).toBe("user-123")
+	})
+
+	it("exposes the cached account uuid only after getMe resolved", async () => {
+		expect(getCachedUserAccountUuid()).toBeUndefined()
+
+		sendPreSessionEvent(makeConfig(), "app_started")
+		await drain()
+
+		expect(getCachedUserAccountUuid()).toBe("user-123")
 	})
 
 	it("is a no-op when telemetry is disabled", async () => {

@@ -18,8 +18,8 @@ test("memory info and metadata editing behave through the TUI and persist", asyn
 			},
 		},
 		async (fixture, trace) => {
-			terminal.submit("/memory list")
-			await waitForText(terminal, "Memory — 1 fact")
+			terminal.submit("/memory search dog")
+			await waitForText(terminal, "Memory — “dog” (1)")
 			terminal.write("i")
 			await waitForText(terminal, "Memory evidence — e2e-fred")
 			expect(viewText(terminal)).toContain("kind=unclassified")
@@ -35,7 +35,7 @@ test("memory info and metadata editing behave through the TUI and persist", asyn
 			await waitForText(terminal, "source=authored")
 			await waitForText(terminal, "canonical=false")
 			await waitForText(terminal, "confidence=0.00")
-			trace.step("precise metadata edit confirmed on both management surfaces")
+			trace.step("precise metadata edit confirmed on the command and search surfaces")
 
 			const stored = readMemoryFact(fixture.homeDir, "e2e-fred")
 			expect(stored.payload).toMatchObject({
@@ -45,8 +45,8 @@ test("memory info and metadata editing behave through the TUI and persist", asyn
 				attributes: { note: "reviewed" },
 			})
 
-			terminal.submit("/memory list")
-			await waitForText(terminal, "Memory — 1 fact")
+			terminal.submit("/memory search dog")
+			await waitForText(terminal, "Memory — “dog” (1)")
 			terminal.write("i")
 			await waitForText(terminal, "confidence=0.00")
 			expect(viewText(terminal)).toContain("canonical=false")

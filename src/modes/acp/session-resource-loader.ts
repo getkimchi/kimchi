@@ -14,6 +14,14 @@ import {
 	setCachedSkillListBlock,
 } from "./skill-commands.js"
 
+import type { AcpPrompt } from "./system-prompt.js"
+
+/** The skill options of a DefaultResourceLoader (Pi does not export its options type). */
+type SkillLoaderOptions = Pick<
+	ConstructorParameters<typeof DefaultResourceLoader>[0],
+	"noSkills" | "additionalSkillPaths"
+>
+
 /** Upstream reload options — derived from the interface so it cannot drift. */
 type LoaderReloadOptions = Parameters<ResourceLoader["reload"]>[0]
 
@@ -30,7 +38,7 @@ type LoaderReloadOptions = Parameters<ResourceLoader["reload"]>[0]
  * another set of subscriptions, another session-start lifecycle) just to
  * re-read a directory listing. This adapter makes a skill refresh a
  * resources-only operation: a throwaway discovery loader (noExtensions, no
- * inline factories, no additional paths) scans the same cwd/agentDir with
+ * inline factories, no additional extension paths) scans the same cwd/agentDir with
  * the same trusted SettingsManager, the live runner's `resources_discover`
  * results are staged into it via the public `extendResources`, and only then
  * does `getSkills()` switch to the new snapshot.
@@ -42,12 +50,12 @@ type LoaderReloadOptions = Parameters<ResourceLoader["reload"]>[0]
  * full reload.
  */
 export class AcpSessionResourceLoader implements ResourceLoader {
+	private nativePrompt?: AcpPrompt
 	private readonly mainLoader: DefaultResourceLoader
 	private readonly discoveryCwd: string
 	private readonly discoveryAgentDir: string
 	private readonly discoverySettingsManager: SettingsManager
-	/** Process-scoped skill roots (--additional-skill-paths), passed to every discovery loader. */
-	private readonly additionalSkillPaths: string[]
+	private readonly discoverySkillOptions: SkillLoaderOptions
 	private readonly baseAppend: () => string[]
 	/**
 	 * Committed skills snapshot — served by `getSkills()` once set. Undefined
@@ -69,19 +77,21 @@ export class AcpSessionResourceLoader implements ResourceLoader {
 
 	constructor(options: {
 		mainLoader: DefaultResourceLoader
+		nativePrompt?: AcpPrompt
 		cwd: string
 		agentDir: string
 		settingsManager: SettingsManager
-		/** Same array the main loader was constructed with. */
-		additionalSkillPaths: string[]
+		/** Use the same skill roots and discovery settings at startup and on refresh. */
+		skillOptions?: SkillLoaderOptions
 		/** ACP append base (CLI flag + `_meta["kimchi.dev"].appendSystemPrompt`). */
 		baseAppend: () => string[]
 	}) {
+		this.nativePrompt = options.nativePrompt
 		this.mainLoader = options.mainLoader
 		this.discoveryCwd = options.cwd
 		this.discoveryAgentDir = options.agentDir
 		this.discoverySettingsManager = options.settingsManager
-		this.additionalSkillPaths = options.additionalSkillPaths
+		this.discoverySkillOptions = options.skillOptions ?? {}
 		this.baseAppend = options.baseAppend
 	}
 
@@ -105,12 +115,21 @@ export class AcpSessionResourceLoader implements ResourceLoader {
 		return this.mainLoader.getAgentsFiles()
 	}
 
+	hasNativePrompt(prompt: AcpPrompt | undefined): boolean {
+		return this.nativePrompt?.mode === prompt?.mode && this.nativePrompt?.text === prompt?.text
+	}
+
+	setNativePrompt(prompt: AcpPrompt | undefined): void {
+		this.nativePrompt = prompt
+	}
+
 	getSystemPrompt() {
-		return this.mainLoader.getSystemPrompt()
+		// Native ACP text is literal. The Pi CLI option can also name a local file.
+		return this.nativePrompt?.mode === "override" ? this.nativePrompt.text : this.mainLoader.getSystemPrompt()
 	}
 
 	getSystemPromptSource() {
-		return this.mainLoader.getSystemPromptSource()
+		return this.nativePrompt?.mode === "override" ? undefined : this.mainLoader.getSystemPromptSource()
 	}
 
 	/**
@@ -132,7 +151,11 @@ export class AcpSessionResourceLoader implements ResourceLoader {
 			}
 			setCachedSkillListBlock(this, block)
 		}
-		return [...this.baseAppend(), ...(block ? [block] : [])]
+		return [
+			...this.baseAppend(),
+			...(this.nativePrompt?.mode === "append" ? [this.nativePrompt.text] : []),
+			...(block ? [block] : []),
+		]
 	}
 
 	getAppendSystemPromptSources() {
@@ -140,7 +163,7 @@ export class AcpSessionResourceLoader implements ResourceLoader {
 	}
 
 	extendResources(paths: Parameters<ResourceLoader["extendResources"]>[0]): void {
-		this.mainLoader.extendResources(paths)
+		this.mainLoader.extendResources(this.discoverySkillOptions.noSkills ? { ...paths, skillPaths: [] } : paths)
 		// Resource changes alter the skill set the append block is built
 		// from — the cached block must not outlive them.
 		invalidateSkillListBlock(this)
@@ -218,14 +241,13 @@ export class AcpSessionResourceLoader implements ResourceLoader {
 			cwd: this.discoveryCwd,
 			agentDir: this.discoveryAgentDir,
 			settingsManager: this.discoverySettingsManager,
+			...this.discoverySkillOptions,
 			// Resources-only: no extension loading, no inline factories, no
 			// additional extension paths — the live set stays on the main loader.
-			// additionalSkillPaths stays: the main loader scans it, so refreshes must too.
 			noExtensions: true,
 			noPromptTemplates: true,
 			noThemes: true,
 			noContextFiles: true,
-			additionalSkillPaths: this.additionalSkillPaths,
 		})
 		await discovery.reload()
 		// Collect the live runner's extension contributions WITHOUT applying
@@ -242,7 +264,7 @@ export class AcpSessionResourceLoader implements ResourceLoader {
 		// session, its runner, and the main loader are left alone, so a
 		// discarded pass publishes nothing and rebuilds no prompts.
 		if (this.disposed || this.generation !== generation) return "discarded"
-		if (discovered.skillPaths.length > 0) {
+		if (!this.discoverySkillOptions.noSkills && discovered.skillPaths.length > 0) {
 			discovery.extendResources({
 				skillPaths: extensionResourcePaths(discovered.skillPaths),
 				promptPaths: [],

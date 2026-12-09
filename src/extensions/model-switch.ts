@@ -6,15 +6,15 @@ import { resolveEffectiveModel } from "./auto-model/state.js"
 import { startNewInteractiveSessionWithModel } from "./interactive-model-session.js"
 import {
 	contextFitsModel,
-	getLatestMessages,
-	getLatestMessagesTimestamp,
 	getSafeContextWindow,
+	refreshLatestMessagesFromSession,
 	resolveContextTokens,
 	sessionHasImages,
 } from "./model-guard.js"
 import { MODEL_CAPABILITIES } from "./orchestration/model-registry/builtin-models.js"
 import type { ModelTier } from "./orchestration/model-registry/types.js"
 import { shouldSuppressInteractiveTools } from "./print-mode.js"
+import { formatStrippedImagesOutcome, notifyStripSessionImagesResult, stripSessionImages } from "./strip-images.js"
 
 /** Prevents model_select handler from re-checking what set_model tool already validated. */
 let suppressModelSelectGuard = false
@@ -27,13 +27,64 @@ export async function withSuppressedModelSelectGuard<T>(fn: () => Promise<T>): P
 	})
 }
 
-/** Recursion guard — true while our own revert is in progress. */
-let isRevertingModel = false
+/** Per-session switch generation. A newer model_select in the same session
+ *  supersedes older async recovery; refreshes from other producers (context
+ *  events, compaction, other sessions) do not. */
+const switchGenerations = new Map<string, number>()
+
+/** Internal model mutations in flight, so an external switch waits for the
+ *  model change it must supersede before activating its own target. */
+const pendingMutations = new Map<string, Promise<void>>()
+
+/** Model refs of internal setModel calls whose model_select event is still
+ *  expected. Matching events are our own and must not start a new switch. */
+const expectedInternalSwitches = new Map<string, string[]>()
+
+function modelRef(model: Model<Api> | undefined): string | undefined {
+	return model ? `${model.provider}/${model.id}` : undefined
+}
+
+function beginSwitch(sessionId: string): number {
+	const generation = (switchGenerations.get(sessionId) ?? 0) + 1
+	switchGenerations.set(sessionId, generation)
+	return generation
+}
+
+/** Run an internal setModel, registering it so the model_select event it
+ *  emits is ignored and any concurrent external switch waits for it. */
+async function runInternalModelMutation<T>(sessionId: string, model: Model<Api>, fn: () => Promise<T>): Promise<T> {
+	const ref = modelRef(model)
+	const queue = expectedInternalSwitches.get(sessionId) ?? []
+	if (ref) queue.push(ref)
+	expectedInternalSwitches.set(sessionId, queue)
+	let release!: () => void
+	const mutation = new Promise<void>((resolve) => {
+		release = resolve
+	})
+	const prior = pendingMutations.get(sessionId) ?? Promise.resolve()
+	const chained = prior.then(
+		() => mutation,
+		() => mutation,
+	)
+	pendingMutations.set(sessionId, chained)
+	try {
+		return await fn()
+	} finally {
+		release()
+		if (pendingMutations.get(sessionId) === chained) pendingMutations.delete(sessionId)
+		const expected = expectedInternalSwitches.get(sessionId)
+		const index = ref ? (expected?.indexOf(ref) ?? -1) : -1
+		if (index !== -1) expected?.splice(index, 1)
+		if (expected?.length === 0) expectedInternalSwitches.delete(sessionId)
+	}
+}
 
 /** Resets module state between tests. */
 export function __resetModelSwitchStateForTest(): void {
 	suppressModelSelectGuard = false
-	isRevertingModel = false
+	switchGenerations.clear()
+	pendingMutations.clear()
+	expectedInternalSwitches.clear()
 }
 
 /**
@@ -108,16 +159,19 @@ export default function modelSwitchExtension(
 				const effectiveTarget = resolveEffectiveModel(target, sessionId) ?? target
 
 				const usage = ctx.getContextUsage()
-				// getLatestMessages() returns the most recent context from model-guard's
-				// "context" handler. It is updated on every LLM call, so data is fresh
-				// as long as the session has processed at least one context event.
-				const messages = getLatestMessages()
-				if (messages.length > 0 && getLatestMessagesTimestamp() === 0) {
-					// Defensive: messages array is non-empty but timestamp is unset
-					// (should never happen). Treat as stale and skip local estimate.
-					console.warn("[model-switch] getLatestMessages() has messages but no timestamp — treating as stale")
+				const refreshed = await refreshLatestMessagesFromSession(ctx)
+				if (refreshed.status !== "ok") {
+					return {
+						content: [
+							{
+								type: "text" as const,
+								text: "Could not load the latest session context. Retry the model switch after the current session update finishes.",
+							},
+						],
+						details: null,
+					}
 				}
-				const tokens = resolveContextTokens(usage, messages)
+				const tokens = resolveContextTokens(usage, refreshed.messages)
 				if (tokens != null && !contextFitsModel(tokens, effectiveTarget.contextWindow)) {
 					return {
 						content: [
@@ -131,25 +185,23 @@ export default function modelSwitchExtension(
 				}
 
 				// Vision compatibility guard
-				if (sessionHasImages() && !effectiveTarget.input.includes("image") && ctx.model?.input.includes("image")) {
-					return {
-						content: [
-							{
-								type: "text" as const,
-								text: `Current conversation contains images but target model "${model}" does not support vision input. Run /strip-images to replace images with text descriptions, then retry.`,
-							},
-						],
-						details: null,
+				if (!effectiveTarget.input.includes("image") && ctx.model?.input.includes("image")) {
+					if (sessionHasImages()) {
+						return {
+							content: [
+								{
+									type: "text" as const,
+									text: `Current conversation contains images but target model "${model}" does not support vision input. Run /strip-images to replace images with text descriptions, then retry.`,
+								},
+							],
+							details: null,
+						}
 					}
 				}
 
-				let ok: boolean
-				suppressModelSelectGuard = true
-				try {
-					ok = await pi.setModel(target, { persist: true })
-				} finally {
-					suppressModelSelectGuard = false
-				}
+				const ok = await runInternalModelMutation(ctx.sessionManager.getSessionId(), target, () =>
+					pi.setModel(target, { persist: true }),
+				)
 				if (!ok) {
 					return {
 						content: [
@@ -176,31 +228,122 @@ export default function modelSwitchExtension(
 	}
 
 	pi.on("model_select", async (event, ctx) => {
-		// Skip if a revert is already in progress
-		if (isRevertingModel) return
-		// Skip if set_model tool initiated this (already validated)
 		if (suppressModelSelectGuard) return
 		// Session recovery must restore the persisted model without prompting.
 		if (event.source === "restore") return
-		// Nothing to revert to
+		// Nothing to revert to.
 		if (!event.previousModel) return
 
 		const sessionId = ctx.sessionManager.getSessionId()
-		const effectiveTarget = resolveEffectiveModel(event.model, sessionId) ?? event.model
-		const usage = ctx.getContextUsage?.()
+		const expectedInternal = expectedInternalSwitches.get(sessionId)
+		if (expectedInternal?.length && expectedInternal[0] === modelRef(event.model)) {
+			expectedInternal.shift()
+			return
+		}
 
-		// Context window guard — block if current tokens exceed target safe context window.
-		// Falls back to local estimate when upstream tokens are null (post-compaction).
-		const messages = getLatestMessages()
-		const tokens = resolveContextTokens(usage, messages)
-		if (tokens != null && !contextFitsModel(tokens, effectiveTarget.contextWindow)) {
-			isRevertingModel = true
-			try {
-				await pi.setModel(event.previousModel)
-			} finally {
-				isRevertingModel = false
+		// An external switch supersedes any in-flight internal mutation. Wait
+		// for it to land so this switch's model is the last one applied.
+		const generation = beginSwitch(sessionId)
+		const pendingMutation = pendingMutations.get(sessionId)
+		if (pendingMutation) {
+			await pendingMutation
+			if (switchGenerations.get(sessionId) !== generation) return
+			// Upstream activated this switch's model before emitting the event,
+			// but the in-flight internal mutation we waited for may have
+			// overwritten it. Re-assert our target before validating.
+			if (!(await runInternalModelMutation(sessionId, event.model, () => pi.setModel(event.model)))) return
+			if (switchGenerations.get(sessionId) !== generation) return
+		}
+		const stale = () => switchGenerations.get(sessionId) !== generation
+		const previousModel = event.previousModel
+		const effectiveTarget = resolveEffectiveModel(event.model, sessionId) ?? event.model
+		let refreshed = await refreshLatestMessagesFromSession(ctx)
+		let reverted = false
+
+		const revertToPrevious = async (): Promise<boolean> => {
+			if (reverted) return true
+			if (stale()) return false
+			reverted = await runInternalModelMutation(sessionId, previousModel, () => pi.setModel(previousModel))
+			if (stale()) return false
+			if (!reverted) {
+				ctx.ui.notify(
+					`Could not restore ${refFromModel(previousModel)}. ${refFromModel(event.model)} remains active; check the model configuration and retry.`,
+					"error",
+				)
+			}
+			return reverted
+		}
+
+		if (refreshed.status === "superseded" && !stale()) {
+			// A non-switch refresh (context event, compaction, another session)
+			// won the race. Re-read the newest context and validate against it.
+			refreshed = await refreshLatestMessagesFromSession(ctx)
+		}
+		if (refreshed.status === "superseded") {
+			// A newer switch in this session owns the outcome. If a non-switch
+			// refresh is still racing, fall back to the conservative revert.
+			if (stale()) return
+			if (await revertToPrevious()) {
+				ctx.ui.notify("Could not load the latest session context; the previous model remains active.", "error")
+			}
+			return
+		}
+		if (refreshed.status !== "ok") {
+			if (await revertToPrevious()) {
+				ctx.ui.notify("Could not load the latest session context; the previous model remains active.", "error")
+			}
+			return
+		}
+
+		const needsImageStrip = () =>
+			sessionHasImages() && !effectiveTarget.input.includes("image") && previousModel.input.includes("image")
+
+		const switchToValidatedTarget = async (): Promise<boolean> => {
+			if (stale()) return false
+			const ok = await runInternalModelMutation(sessionId, event.model, () => pi.setModel(event.model))
+			if (stale()) return false
+			if (!ok) ctx.ui.notify("Could not activate the requested model; the previous model remains active.", "error")
+			return ok
+		}
+
+		const offerStripAndSwitch = async (): Promise<void> => {
+			if (!(await revertToPrevious())) return
+			if (!ctx.hasUI) {
+				ctx.ui.notify(
+					`Session contains images but ${event.model.id} does not support vision. Run /strip-images to unlock non-vision models, or use a vision-capable model.`,
+					"error",
+				)
+				return
 			}
 
+			const stripAndSwitch = "Strip images and switch"
+			const choice = await ctx.ui.select(`Session contains images but ${event.model.id} does not support vision`, [
+				stripAndSwitch,
+			])
+			if (stale()) return
+			if (choice !== stripAndSwitch) {
+				ctx.ui.notify("Model switch cancelled; the previous model remains active.", "info")
+				return
+			}
+
+			const result = await stripSessionImages(ctx)
+			if (stale()) return
+			if (result.status !== "stripped") {
+				notifyStripSessionImagesResult(ctx, result)
+				ctx.ui.notify("Model switch cancelled; the previous model remains active.", "info")
+				return
+			}
+			if (!(await switchToValidatedTarget())) return
+			ctx.ui.notify(
+				`${formatStrippedImagesOutcome(result)} and switched to ${refFromModel(event.model)}.`,
+				result.processedCount === 0 ? "warning" : "info",
+			)
+		}
+
+		const usage = ctx.getContextUsage?.()
+		const tokens = resolveContextTokens(usage, refreshed.messages)
+		if (tokens != null && !contextFitsModel(tokens, effectiveTarget.contextWindow)) {
+			if (!(await revertToPrevious())) return
 			const limit = getSafeContextWindow(effectiveTarget.contextWindow)
 			const excess = tokens - limit
 			if (!ctx.hasUI) {
@@ -211,27 +354,52 @@ export default function modelSwitchExtension(
 				return
 			}
 
-			const compactAndSwitch = "Compact conversation and switch"
+			const compactAndSwitch = needsImageStrip()
+				? "Compact conversation and continue"
+				: "Compact conversation and switch"
 			const startNewSession = "Start a new session"
 			const choice = await ctx.ui.select(
 				`Context is ${excess.toLocaleString()} tokens over ${event.model.id}'s safe limit (${tokens.toLocaleString()} current vs ${limit.toLocaleString()} safe)`,
 				ctx.mode === "tui" ? [compactAndSwitch, startNewSession] : [compactAndSwitch],
 			)
+			if (stale()) return
 
 			if (choice === compactAndSwitch) {
 				try {
 					await new Promise<void>((resolve, reject) => {
 						ctx.compact({ force: true, onComplete: () => resolve(), onError: reject })
 					})
-					await withSuppressedModelSelectGuard(() => pi.setModel(event.model))
-					ctx.ui.notify(`Compacted context and switched to ${refFromModel(event.model)}.`, "info")
-				} catch {
+					if (stale()) return
+				} catch (error) {
+					console.error("[model-switch] compaction before model switch failed:", error)
 					ctx.ui.notify("Compaction failed; the previous model remains active.", "error")
+					return
+				}
+
+				const postCompaction = await refreshLatestMessagesFromSession(ctx, { preserveStripped: true })
+				if (stale()) return
+				if (postCompaction.status !== "ok") {
+					ctx.ui.notify("Could not load the compacted context; the previous model remains active.", "error")
+					return
+				}
+				const compactedTokens = resolveContextTokens(ctx.getContextUsage?.(), postCompaction.messages)
+				if (compactedTokens != null && !contextFitsModel(compactedTokens, effectiveTarget.contextWindow)) {
+					ctx.ui.notify(
+						"Compaction did not reduce context enough for this model; the previous model remains active.",
+						"error",
+					)
+					return
+				}
+				if (needsImageStrip()) {
+					await offerStripAndSwitch()
+				} else if (await switchToValidatedTarget()) {
+					ctx.ui.notify(`Compacted context and switched to ${refFromModel(event.model)}.`, "info")
 				}
 				return
 			}
 
 			if (choice === startNewSession) {
+				if (stale()) return
 				if (!(await startNewSessionWithModel(ctx.sessionManager, event.model))) {
 					ctx.ui.notify("Could not start a new session; the previous model remains active.", "error")
 				}
@@ -242,20 +410,8 @@ export default function modelSwitchExtension(
 			return
 		}
 
-		// Vision guard — block if session has images but target lacks vision support
-		if (
-			sessionHasImages() &&
-			!effectiveTarget.input.includes("image") &&
-			event.previousModel?.input.includes("image")
-		) {
-			isRevertingModel = true
-			await pi.setModel(event.previousModel)
-			isRevertingModel = false
-			ctx.ui?.notify(
-				`Session contains images but ${event.model.id} does not support vision. Run /strip-images to unlock non-vision models, or use a vision-capable model.`,
-				"error",
-			)
-			return
+		if (needsImageStrip()) {
+			await offerStripAndSwitch()
 		}
 	})
 }

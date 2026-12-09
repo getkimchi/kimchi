@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util"
 import { parseArgs as parsePiArgs } from "@earendil-works/pi-coding-agent"
-import { type CliMode, getCliModeArg, PROTOCOL_MODES } from "./cli-modes.js"
+import { type CliMode, getCliModeArg, hasPrintFlag, PROTOCOL_MODES } from "./cli-modes.js"
 
 // Re-export the shared leaf-module helpers so existing callers can keep
 // importing them from cli-args.ts without touching their import paths.
@@ -33,6 +33,7 @@ const PRE_DISPATCH_VALUE_FLAG_SHORTS: Record<string, string | undefined> = {
 	theme: undefined,
 	name: "n",
 	"session-id": undefined,
+	"tui-mode": undefined,
 }
 
 const PRE_DISPATCH_VALUE_FLAGS = new Set(
@@ -202,6 +203,16 @@ export const CLI_OPTIONS: Record<string, CliOptionDef> = {
 		description: "Enable review mode and its submit tools",
 		hidden: true,
 	},
+	"trust-change": {
+		type: "boolean",
+		description: "Permit repository code for a plain headless /review target",
+		hidden: true,
+	},
+	"allow-install": {
+		type: "boolean",
+		description: "Approve dependency installation for an executing /review target",
+		hidden: true,
+	},
 	"review-writer": {
 		type: "string",
 		description: "Writer ID for submitted review records (default: final)",
@@ -247,6 +258,11 @@ export const CLI_OPTIONS: Record<string, CliOptionDef> = {
 		description: "Additional skill root directories (repeatable)",
 		placeholder: "<path>",
 	},
+	"tui-mode": {
+		type: "string",
+		description: "TUI mode for this session (fullscreen or regular)",
+		placeholder: "<mode>",
+	},
 	verbose: {
 		type: "boolean",
 		description: "Force verbose startup (overrides quietStartup)",
@@ -267,11 +283,17 @@ export const CLI_OPTIONS: Record<string, CliOptionDef> = {
 	},
 }
 
+export interface SessionResourceFlags {
+	noSkills?: boolean
+	noContextFiles?: boolean
+}
+
 /**
  * Parsed Kimchi-local CLI flags that affect the running session / model
  * selection. Only options listed in `CACHEABLE_OPTION_NAMES` are cached;
  * one-shot flags (help, version, export, resume, etc.) are handled before or
- * outside the session loop.
+ * outside the session loop. `no-context-files` and `no-skills` are Pi's own
+ * flags, read with Pi's parser after the cacheable options.
  */
 export interface SessionCliArgs {
 	options: {
@@ -294,6 +316,8 @@ export interface SessionCliArgs {
 		approve?: boolean
 		"no-approve"?: boolean
 		review?: boolean
+		"trust-change"?: boolean
+		"allow-install"?: boolean
 		"review-writer"?: string
 		"review-writer-limit"?: string
 		"review-context-dir"?: string
@@ -304,6 +328,8 @@ export interface SessionCliArgs {
 		"additional-skill-paths"?: string[]
 		verbose?: boolean
 		"no-auto-update"?: boolean
+		"no-context-files"?: boolean
+		"no-skills"?: boolean
 	}
 	positionals: string[]
 }
@@ -398,6 +424,8 @@ export const CACHEABLE_OPTION_NAMES = [
 	"approve",
 	"no-approve",
 	"review",
+	"trust-change",
+	"allow-install",
 	"review-writer",
 	"review-writer-limit",
 	"review-context-dir",
@@ -438,6 +466,10 @@ export function parseCliArgs(args: string[]): SessionCliArgs {
 		}
 		;(options as Record<string, unknown>)[key] = value
 	}
+	// Pi's parser also knows their short forms (-nc, -ns).
+	const piArgs = parsePiArgs(stripAdditionalSkillsPathsArg(args))
+	if (piArgs.noContextFiles) options["no-context-files"] = true
+	if (piArgs.noSkills) options["no-skills"] = true
 	return { options, positionals }
 }
 
@@ -453,6 +485,15 @@ export function getParsedCliArgs(): SessionCliArgs {
 		cachedCliArgs = parseCliArgs(process.argv.slice(2))
 	}
 	return cachedCliArgs
+}
+
+/** Fail explicitly when a print session has not selected its review protocol. */
+export function printReviewRequiredError(args: string[], parsed = getParsedCliArgs()): string | undefined {
+	if (parsed.options.review === true || getCliModeArg(args) === "acp") return undefined
+	if (!hasPrintFlag(args) && getCliModeArg(args) !== "json") return undefined
+	const prompt = parsed.positionals.find((value) => value.trim().length > 0)?.trimStart()
+	if (prompt !== "/review" && !prompt?.startsWith("/review ")) return undefined
+	return "Print-mode /review requires --review. Pass --review to enable review mode and its output protocol."
 }
 
 export function normalizeResumeIdArgs(args: string[]): string[] {

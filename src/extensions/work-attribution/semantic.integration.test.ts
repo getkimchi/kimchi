@@ -9,6 +9,8 @@ import type {
 	SessionShutdownEvent,
 	SessionStartEvent,
 } from "@earendil-works/pi-coding-agent"
+import * as ledgerRecords from "@getkimchi/kimchi-bridge/ledger"
+import { setNote } from "@getkimchi/kimchi-bridge/ledger"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type * as Settings from "../../config/settings.js"
 import { readConfigSetting, writeConfigSetting } from "../../config/settings.js"
@@ -18,8 +20,6 @@ import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { createModel, createModelRegistry } from "../__mocks__/model-registry.js"
 import { createWorkScopeSnapshot } from "../__mocks__/work-scope.js"
 import { savedWorkSummary } from "../__mocks__/work-summary.js"
-import * as ledgerRecords from "../pr-cost-reporting/ledger/records.js"
-import { setNote } from "../pr-cost-reporting/ledger/records.js"
 import * as prCostTelemetry from "../telemetry/pr-cost.js"
 import {
 	appendWorkRecord,
@@ -35,6 +35,7 @@ import {
 	setWorkId,
 	WORK_CHANGED_EVENT,
 } from "../work-attribution.js"
+import { installKimchiHostPorts } from "./host-ports.js"
 import { changeWorkIssue } from "./issues.js"
 import * as supervisor from "./reconcile-supervisor.js"
 import type * as WorkAccounts from "./scope.js"
@@ -86,6 +87,10 @@ beforeEach(() => {
 	vi.mocked(captureWorkScope).mockResolvedValue(captured)
 	vi.mocked(readWorkScope).mockReturnValue(captured.scope)
 	vi.stubEnv("PI_CODING_AGENT_DIR", join(root, "agent"))
+	// The bridge pins the agent dir with realpath before saving a scope; production always has it, so create it here.
+	mkdirSync(join(root, "agent"))
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 	execFileSync("git", ["init", "-q", cwd])
 	vi.mocked(classifyWorkIntent).mockReset()
 	vi.spyOn(supervisor, "subscribeFileReconciliation").mockReturnValue(async () => {})
@@ -272,7 +277,7 @@ it.each([
 	expect(usage.map((row) => row.workId)).toEqual(attempts.map(() => planned))
 })
 
-it("writes a held request with the Jira issue of the work matching decides", async () => {
+it("writes a held request with the issue of the work matching decides", async () => {
 	await rememberWorkIntent(cwd, planned, first)
 	const agentDir = join(root, "agent")
 	await changeWorkIssue(agentDir, planned, "planner", "ABC-123")

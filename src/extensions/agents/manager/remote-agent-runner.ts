@@ -1010,12 +1010,12 @@ export async function runRemoteAgent(
 
 		signal?.throwIfAborted()
 
-		// Success — the run is confirmed done; clean up the remote session
-		// unless the caller keeps it alive for the PR review/steer loop
-		// (git-intent runs — deleted only on terminal actions or server TTL).
+		// Clean up only a confirmed outcome unless the caller keeps it alive for
+		// the PR review/steer loop. A recovery_failed outcome is unknown and the
+		// remote run may still be working, so retention is bounded by server TTL.
 		// With keepAlive, the ACP client's WebSocket survives too: the steer
 		// continuation reuses the SAME connection (no session/load).
-		if (!options.keepAlive) {
+		if (!options.keepAlive && stopReason !== "recovery_failed") {
 			await deleteSession(st.client, sessionName).catch((err) => {
 				console.error(`[remote-agent-runner] failed to delete session ${sessionName}:`, err)
 			})
@@ -1165,12 +1165,10 @@ export async function attachRemoteAgent(options: AttachRemoteAgentOptions): Prom
 	try {
 		const outcome = await runRecovery(st, config)
 		signal?.throwIfAborted()
-		// The run is confirmed done (or its outcome is definitively unknown) —
-		// clean up the remote session unless kept alive for the PR steer loop.
-		// Same deferred-deletion contract as the main flow: only a resolved
-		// outcome deletes; throws (reaped session, unrevivable sandbox, user
-		// kill) never reach here — the kill path does its own delete.
-		if (!options.keepAlive) {
+		// Clean up only a confirmed outcome unless kept alive for the PR steer
+		// loop. Unknown results retain the remote session for later recovery;
+		// throws never reach here — the kill path does its own delete.
+		if (!options.keepAlive && outcome.stopReason !== "recovery_failed") {
 			await deleteSession(st.client, config.sessionName).catch((err) => {
 				console.error(`[remote-agent-runner] failed to delete session ${config.sessionName}:`, err)
 			})

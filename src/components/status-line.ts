@@ -1,6 +1,12 @@
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
-import type { ExtensionContext, ReadonlyFooterDataProvider, SessionEntry, Theme } from "@earendil-works/pi-coding-agent"
+import {
+	type ExtensionContext,
+	getAgentDir,
+	type ReadonlyFooterDataProvider,
+	type SessionEntry,
+	type Theme,
+} from "@earendil-works/pi-coding-agent"
 import type { Component } from "@earendil-works/pi-tui"
 import { hyperlink, visibleWidth } from "@earendil-works/pi-tui"
 import { RST_FG, resolvedAccentFg, resolvedSemanticFg } from "../ansi.js"
@@ -19,6 +25,7 @@ import { peekActiveTags } from "../extensions/tags.js"
 import { getActiveAnchor } from "../shared/active-anchor.js"
 import { thinkingSelection } from "../thinking-selection.js"
 import { truncateLinesToWidth, truncateLineToWidth } from "../truncate-lines.js"
+import { MEMORY_SAVED_STATUS_KEY, MEMORY_STATUS_KEY } from "./memory-status.js"
 
 /** Stable identifier used by compaction steps to find segments. */
 export type SegmentId =
@@ -85,7 +92,7 @@ interface CompactionContext {
 	semantic: (color: string, s: string) => string
 }
 
-const HARNESS_SETTINGS_PATH = join(homedir(), ".config", "kimchi", "harness", "settings.json")
+const HARNESS_SETTINGS_PATH = join(getAgentDir(), "settings.json")
 
 // ── Assistant-usage totals memoization ─────────────────────────────────────
 // The session journal is append-only and its entries are immutable
@@ -734,15 +741,6 @@ function buildShellsSegment(theme: Theme, statusLineData: ReadonlyFooterDataProv
 	const text = accentText(theme, `${count} shell${count === 1 ? "" : "s"}`)
 	return { id: "shells", text, width: visibleWidth(text) }
 }
-
-/** Extension status key the memory extension sets to the number of recalled
- *  facts currently in context (cleared when the delivery ledger empties or
- *  the session toggle disables memory). */
-export const MEMORY_STATUS_KEY = "memory"
-
-/** Extension status key for the session's own stored-fact count (set when
- *  an incremental capture commits; grows per session). */
-export const MEMORY_SAVED_STATUS_KEY = "memory-saved"
 
 /** Extension-status-driven like shells, but pinned-only (off by default):
  *  renders the recalled/saved counts after memory first delivers or

@@ -4,6 +4,7 @@ import { AUTO_UPDATE_TIP } from "../auto-update/tips.js"
 import { subscribeBillingStatus } from "../billing/status.js"
 import { createBillingTipProvider } from "../billing/tips.js"
 import { FERMENT_TIPS } from "../ferment/tips.js"
+import { isReviewWidgetMounted, subscribeReviewWidgetVisibility } from "../review-command/progress-widget.js"
 import { createGeneralTipProvider, GENERAL_TIPS } from "./general-tips.js"
 import { TipPresenter } from "./presenter.js"
 import { globalTipRegistry, type TipRegistry } from "./registry.js"
@@ -81,6 +82,7 @@ export default function tipsExtension(options: TipsExtensionOptions = {}): Exten
 		let unregisterBilling: (() => void) | undefined
 		let unregisterBillingStatus: (() => void) | undefined
 		let unregisterLocationChange: (() => void) | undefined
+		let unregisterReviewWidget: (() => void) | undefined
 		let activeCtx: ExtensionContext | undefined
 		let activeTui: { requestRender?(): void } | undefined
 		let widgetMounted = false
@@ -126,6 +128,10 @@ export default function tipsExtension(options: TipsExtensionOptions = {}): Exten
 		const updateWidget = (ctx: ExtensionContext) => {
 			if (!ctx.hasUI) return
 			activeCtx = ctx
+			if (isReviewWidgetMounted(ctx)) {
+				unmountWidget(ctx)
+				return
+			}
 			const currentTip = getCurrentVisibleTip()
 			const location = getEffectiveTipWidgetLocation(currentTip)
 			if (!location || !currentTip) {
@@ -143,6 +149,7 @@ export default function tipsExtension(options: TipsExtensionOptions = {}): Exten
 			unregisterBilling?.()
 			unregisterGeneral?.()
 			unregisterLocationChange?.()
+			unregisterReviewWidget?.()
 			unregisterBillingStatus?.()
 			unregisterBilling = registry.registerProvider(billingProvider)
 			unregisterGeneral = registry.registerProvider(generalProvider)
@@ -159,6 +166,9 @@ export default function tipsExtension(options: TipsExtensionOptions = {}): Exten
 				}
 			}
 			activeCtx = ctx
+			unregisterReviewWidget = subscribeReviewWidgetVisibility(ctx, () => {
+				if (activeCtx) updateWidget(activeCtx)
+			})
 
 			if (readHideTips()) {
 				updateTipWidgetLocation("hidden")
@@ -183,6 +193,8 @@ export default function tipsExtension(options: TipsExtensionOptions = {}): Exten
 			unregisterBillingStatus = undefined
 			unregisterLocationChange?.()
 			unregisterLocationChange = undefined
+			unregisterReviewWidget?.()
+			unregisterReviewWidget = undefined
 			onRemountRequest = undefined
 		})
 

@@ -36,6 +36,8 @@ export interface WorkingTreeInspection {
 	status: WorkingTreeStatus
 	flaggedPaths: string[]
 	flaggedPathCount: number
+	hasUnmergedPaths?: boolean
+	hasUnsupportedSubmoduleChanges?: boolean
 }
 
 interface IndexFlaggedPath {
@@ -146,10 +148,13 @@ export async function inspectWorkingTree(
 			flaggedPathCount: flagged.length,
 		}
 	}
+	const entries = await workingTreeStatus(root, signal, excludedDirectories)
 	return {
-		status: (await workingTreeStatus(root, signal, excludedDirectories)).length ? "edits" : "clean",
+		status: entries.length ? "edits" : "clean",
 		flaggedPaths: [],
 		flaggedPathCount: 0,
+		hasUnmergedPaths: entries.some((entry) => entry.unmerged),
+		hasUnsupportedSubmoduleChanges: entries.some((entry) => entry.submodule),
 	}
 }
 
@@ -355,6 +360,28 @@ export async function deleteSnapshotRef(
 	return true
 }
 
+function staleReviewRefKind(ref: string): "snapshot" | "provider" | undefined {
+	const snapshotSuffix = ref.startsWith(REVIEW_SNAPSHOT_REF_PREFIX)
+		? ref.slice(REVIEW_SNAPSHOT_REF_PREFIX.length)
+		: undefined
+	if (snapshotSuffix && !snapshotSuffix.includes("/")) return "snapshot"
+	return /^refs\/kimchi\/review\/(?:pr|mr)-\d+-[^/]+$/.test(ref) ? "provider" : undefined
+}
+
+async function deleteStaleProviderRef(
+	root: string,
+	ref: string,
+	expectedHeadSha: string,
+	signal?: AbortSignal,
+): Promise<boolean> {
+	const args = ["show-ref", "--verify", "--quiet", ref] as const
+	const current = await gitBytes(root, args, { signal, allowFailure: true })
+	if (current.exitCode === 1 && current.failure?.code === 1 && !current.stderr) return false
+	if (current.exitCode !== 0) throw gitResultError(args, current)
+	await gitText(root, ["update-ref", "-d", ref, expectedHeadSha], { signal })
+	return true
+}
+
 export async function removeStaleSnapshots(
 	root: string,
 	olderThanMs: number,
@@ -366,7 +393,7 @@ export async function removeStaleSnapshots(
 	const cutoff = Math.floor((Date.now() - olderThanMs) / 1000)
 	const output = await gitText(
 		root,
-		["for-each-ref", "--format=%(refname)%00%(objectname)%00%(committerdate:unix)", REVIEW_SNAPSHOT_REF_PREFIX],
+		["for-each-ref", "--format=%(refname)%00%(objectname)%00%(committerdate:unix)", "refs/kimchi/review/"],
 		{ signal },
 	)
 	const removed: RemovedReviewSnapshot[] = []
@@ -376,8 +403,13 @@ export async function removeStaleSnapshots(
 		if (extra.length || !ref || !OBJECT_ID.test(headSha)) {
 			throw new ReviewTargetError("stale_snapshot_scan", "Git returned malformed snapshot ref metadata.")
 		}
-		if (!/^\d+$/.test(timestamp) || Number(timestamp) >= cutoff) continue
-		if (await deleteSnapshotRef(root, ref, headSha, signal)) removed.push({ ref, headSha })
+		const kind = staleReviewRefKind(ref)
+		if (!kind || !/^\d+$/.test(timestamp) || Number(timestamp) >= cutoff) continue
+		const deleted =
+			kind === "snapshot"
+				? await deleteSnapshotRef(root, ref, headSha, signal)
+				: await deleteStaleProviderRef(root, ref, headSha, signal)
+		if (deleted) removed.push({ ref, headSha })
 	}
 	return removed
 }

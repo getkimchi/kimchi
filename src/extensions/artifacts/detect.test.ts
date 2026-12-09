@@ -283,6 +283,16 @@ describe("artifactsFromToolCall", () => {
 		)
 	})
 
+	it.each([
+		["cat <<'EOF' > out.md\n# hi\nEOF", "out.md"],
+		["cat <<'EOF' > sub/out.md\n# hi\nEOF", "sub/out.md"],
+		["cat > out.md <<'EOF'\n# hi\nEOF", "out.md"],
+	])("detects the redirect target of a heredoc in %j", (command, rel) => {
+		const abs = touch(rel)
+		const out = artifactsFromToolCall("bash", { command }, textResult(""), cwd, { windowStart: Date.now() - 1000 })
+		expect(out.map((a) => a.path)).toEqual([abs])
+	})
+
 	it("dedupes when the redirect target is also printed in the output", () => {
 		const abs = touch("report.md")
 		const out = artifactsFromToolCall(

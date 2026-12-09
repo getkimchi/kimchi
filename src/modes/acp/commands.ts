@@ -41,7 +41,7 @@ export const AVAILABLE_COMMANDS: AcpAvailableCommand[] = [
 	{
 		name: "review",
 		description: SLASH_COMMANDS.review.hint,
-		input: { hint: "Target, base, lenses, and concurrency; bare input returns explicit target syntax." },
+		input: { hint: "Target, base, lenses, and concurrency; omit the target to review current work." },
 	},
 	{
 		name: "pr-watch",
@@ -51,7 +51,9 @@ export const AVAILABLE_COMMANDS: AcpAvailableCommand[] = [
 	{
 		name: "session-messages",
 		description: SLASH_COMMANDS["session-messages"].hint,
-		input: { hint: "enable, disable or limit <number>; nothing shows the current choice." },
+		input: {
+			hint: "enable, disable, limit <number>|off, questions agent|requester|me, approvals me|agent|requester or wait 1|2|5|never; with no argument it shows the current settings.",
+		},
 	},
 ]
 

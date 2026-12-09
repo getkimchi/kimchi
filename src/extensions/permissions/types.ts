@@ -11,7 +11,7 @@ export interface PermissionModeMeta {
 export type PermissionModeSource = "runtime" | "flag" | "env" | "config"
 
 /** Who or what set the runtime permission mode. */
-export type PermissionModeInitiatedBy = "user" | "ferment"
+export type PermissionModeInitiatedBy = "user" | "ferment" | "system"
 
 export type RuleBehavior = "allow" | "deny"
 
@@ -50,6 +50,8 @@ export interface ClassifierResult {
 	ok: boolean
 	/** Risk score from the classifier LLM. Undefined when the classifier was not called or failed. */
 	riskScore?: RiskScore
+	/** True only when a host-supplied explicit user approval covers this call. */
+	userApproved?: boolean
 	/** Bare model ID that produced a valid verdict; absent on classifier failure. */
 	usedModelId?: string
 	/** Bounded diagnostic category suitable for health events; never provider/model text. */

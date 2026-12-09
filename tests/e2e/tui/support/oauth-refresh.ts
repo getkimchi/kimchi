@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { join } from "node:path"
@@ -91,7 +91,7 @@ export async function startFakeOAuthRefreshServer(
 }
 
 /** Seed valid fake OAuth credentials before model discovery and session startup. */
-export function seedExpiringOAuthCredential(homeDir: string, tokenUrl: string): string {
+export function seedExpiringOAuthCredential(homeDir: string, tokenUrl: string, orgId?: string): string {
 	const configDir = join(homeDir, ".config", "kimchi")
 	const agentDir = join(configDir, "harness")
 	const configPath = join(configDir, "config.json")
@@ -108,6 +108,7 @@ export function seedExpiringOAuthCredential(homeDir: string, tokenUrl: string): 
 		type: "oauth",
 		access: EXPIRING_ACCESS_TOKEN,
 		refresh: "e2e-original-refresh",
+		orgId,
 		expires: Date.now() + 3_600_000,
 		region: "us",
 		tokenUrl,
@@ -120,6 +121,17 @@ export function seedExpiringOAuthCredential(homeDir: string, tokenUrl: string): 
 		mode: 0o600,
 	})
 	return authPath
+}
+
+/** A stage supplies its own settings and non-Kimchi login, while its Kimchi SSO stays in HOME. */
+export function seedOAuthStage(homeDir: string): string {
+	const stage = join(homeDir, "stage-agent")
+	mkdirSync(stage, { recursive: true })
+	for (const name of ["settings.json", "models.json"]) {
+		copyFileSync(join(homeDir, ".config", "kimchi", "harness", name), join(stage, name))
+	}
+	writeFileSync(join(stage, "auth.json"), JSON.stringify({ other: { type: "api_key", key: "stage-only" } }))
+	return stage
 }
 
 /** Secret-free synthetic JWT (alg "none") with a numeric epoch-seconds exp. */

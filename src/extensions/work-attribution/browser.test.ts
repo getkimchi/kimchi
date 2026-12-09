@@ -3,14 +3,15 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:
 import * as asyncFs from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import type { Collection, Row } from "@getkimchi/kimchi-bridge/ledger"
+import { readWorkHead } from "@getkimchi/kimchi-bridge/ledger"
+import { storedPullRequests } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { saveWorkSummary } from "../__mocks__/work-summary.js"
-import { readWorkHead } from "../pr-cost-reporting/ledger/records.js"
 import { buildWorkBrowser, readWorkBrowser, type SavedWork } from "./browser.js"
 import { type WorkCostReport, workCostDetails, workCostTotals } from "./cost-details.js"
 import type { PullRequestCost } from "./costs.js"
 import { changeWorkIssue, MAX_ISSUE_BYTES } from "./issues.js"
-import type { Collection, Row } from "./row-log.js"
 
 vi.mock("node:fs/promises", async (importOriginal) => ({ ...(await importOriginal<typeof asyncFs>()) }))
 
@@ -161,6 +162,28 @@ describe("work browser rows", () => {
 		const browser = await readWorkBrowser(agentDir, { workId: current, lines: [] }, NOW)
 		expect(browser.rows.map((row) => row.workId)).toEqual([current, recent])
 		expect(fs.readFileSync(join(agentDir, "work", recent, "work.json"), "utf8")).toBe("legacy bytes")
+	})
+
+	it("documents why pre-reduction browsers cannot read a reduced head", () => {
+		// The old browser validates the legacy array with this helper. A reduced head
+		// stores null there, so the old reader shows no PR instead of failing closed.
+		expect(storedPullRequests(null)).toEqual([])
+	})
+
+	it("labels a reduced projection instead of presenting its PR subset as complete", async () => {
+		const id = workId(1)
+		await saveWorkSummary(
+			agentDir,
+			summary(id, { commits: [commit("a", [pullRequest(1, "open"), pullRequest(2, "open")])] }),
+		)
+		const head = await readWorkHead(agentDir, id)
+		expect(head).toBeDefined()
+		if (!head) throw new Error("expected a saved work head")
+		const { rows } = buildWorkBrowser(agentDir, { workId: id, lines: [] }, [
+			{ workId: id, head: { ...head, truncated: true } },
+		])
+		expect(rows[0].value).toContain("partial PR list")
+		expect(rows[0].description).toContain("complete links remain in commit records")
 	})
 
 	it("lists the current work first, then recent works by last activity, and leaves out old works", async () => {
@@ -570,7 +593,7 @@ describe("work browser rows", () => {
 		)
 	})
 
-	it("names each work's selected Jira issue in its row, and other works' saved issue in their details", async () => {
+	it("names each work's selected issue in its row, and other works' saved issue in their details", async () => {
 		const [current, other, none] = [1, 2, 3].map(workId)
 		for (const id of [current, other, none])
 			await save(id, { summary: summary(id, { requests: [request(`r-${id}`)] }) })
@@ -579,7 +602,7 @@ describe("work browser rows", () => {
 		await changeWorkIssue(agentDir, none, "session", "ABC-7")
 		await changeWorkIssue(agentDir, none, "session", undefined)
 		// /work passes the current work's lines, its issue first, as it prints them elsewhere.
-		const lines = ["Jira issue: ABC-123", "PR #7 open: https://github.com/example/kimchi/pull/7"]
+		const lines = ["Issue: ABC-123", "PR #7 open: https://github.com/example/kimchi/pull/7"]
 
 		const { rows } = await readWorkBrowser(agentDir, { workId: current, lines }, NOW)
 		const row = (id: string) => rows.find((candidate) => candidate.workId === id)
@@ -590,15 +613,15 @@ describe("work browser rows", () => {
 		)
 		expect(row(other)?.label).toBe("  00000002 ABC-12 · kimchi")
 		expect(row(other)?.details).toBe(
-			[`Work ID: ${other}`, "Jira issue: ABC-12", ...workCostDetails(agentDir, other)].join("\n"),
+			[`Work ID: ${other}`, "Issue: ABC-12", ...workCostDetails(agentDir, other)].join("\n"),
 		)
 		// The issue sits right below the work's last activity, with more lines after it.
 		const description = row(other)?.description?.split("\n") ?? []
 		const activity = description.findIndex((line) => line.startsWith("Last activity: "))
 		expect(activity).toBeGreaterThan(0)
-		expect(description.slice(activity + 1, activity + 3)).toEqual(["Jira issue: ABC-12", expect.any(String)])
+		expect(description.slice(activity + 1, activity + 3)).toEqual(["Issue: ABC-12", expect.any(String)])
 		expect(row(none)?.label).toBe("  00000003 kimchi")
-		expect(row(none)?.description).not.toContain("Jira issue")
+		expect(row(none)?.description).not.toContain("Issue:")
 	})
 
 	it("reads issue notes without opening legacy files, skipping a legacy file larger than any selection", async () => {

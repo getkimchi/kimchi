@@ -194,6 +194,7 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 		chmodSync(join(repo, "mode.sh"), 0o755)
 		write(repo, "untracked.txt", "first\nsecond\n")
 		write(repo, "ignored.txt", "not part of the review\n")
+		git(repo, "config", "diff.context", "20")
 		const before = checkoutState(repo)
 
 		const target = await resolveReviewTarget(
@@ -220,6 +221,29 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 		expect(git(repo, "ls-tree", scope.pinned.headSha, "--", "mode.sh")).toMatch(/^100755 /)
 		expect(() => git(repo, "cat-file", "-e", `${scope.pinned.headSha}:deleted.txt`)).toThrow()
 		expect(() => git(repo, "cat-file", "-e", `${scope.pinned.headSha}:ignored.txt`)).toThrow()
+
+		expect(scope.diff).toBeDefined()
+		if (!scope.diff) throw new Error("expected pinned diff metadata")
+		const diff = readFileSync(scope.diff.path)
+		const expectedDiff = gitBuffer(
+			repo,
+			"diff",
+			"--function-context",
+			"--unified=3",
+			"--no-color",
+			"--no-ext-diff",
+			"--no-textconv",
+			"--submodule=short",
+			"--find-renames",
+			`${scope.pinned.baseSha}..${scope.pinned.headSha}`,
+			"--",
+		)
+		expect(diff.equals(expectedDiff)).toBe(true)
+		expect(diff.toString("utf8")).toContain("-delete me")
+		expect(diff.toString("utf8")).toContain("+working tree wins")
+		expect(diff.toString("utf8")).toContain("Binary files")
+		expect(scope.diff.byteSize).toBe(diff.length)
+		expect(scope.diff.lineCount).toBe(diff.toString("utf8").split("\n").length - 1)
 
 		const map = JSON.parse(readFileSync(scope.commentableLinesPath, "utf8")) as ProviderAnchorMap
 		expect(map).toMatchObject({
@@ -264,6 +288,7 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 		expect(() => git(repo, "cat-file", "-e", scope.pinned.headSha)).not.toThrow()
 		expectCheckoutState(repo, before)
 		expect(existsSync(join(outputDir, "findings", "spec.jsonl"))).toBe(true)
+		expect(existsSync(scope.diff.path)).toBe(false)
 	}, 30_000)
 
 	it("captures a normal edit when a staged new file was deleted from disk", async () => {
@@ -304,8 +329,13 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 			["working-tree", false],
 			["branch", true],
 		])
-		expect(choices.choices[1]).toMatchObject({ requiresExplicitBase: true })
-		expect(choices.syntax).toContain("/review branch <ref> --base <ref> --include-working-tree [--fetch]")
+		expect(choices.choices[1]).toMatchObject({
+			requiresExplicitBase: false,
+			currentBranch: { ref: "refs/heads/main", hasCommitsAheadOfBase: false },
+		})
+		expect(choices.syntax).toContain(
+			"/review branch <ref> [--base <ref>] --include-working-tree [--fetch] [--context <file>]...",
+		)
 
 		write(repo, "ignored.txt", "ignored\n")
 		choices = await getReviewTargetChoices({ kind: "bare", fetch: false }, { root: repo })
@@ -314,6 +344,89 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 		choices = await getReviewTargetChoices({ kind: "bare", fetch: false }, { root: repo })
 		expect(choices.choices[0].preselected).toBe(true)
 		expect(choices.choices[1].preselected).toBe(false)
+	})
+
+	it("excludes default review-owned directories from bare working-tree discovery", async () => {
+		initialize({ "file.txt": "base\n" })
+		write(repo, ".kimchi/review-context/runs/old/state/scope.json", "generated\n")
+		write(repo, ".kimchi/review-output/runs/old/state/panel.json", "generated\n")
+
+		let choices = await getReviewTargetChoices({ kind: "bare", fetch: false }, { root: repo })
+		expect(choices).toMatchObject({ workingTreeStatus: "clean", flaggedPathCount: 0 })
+		expect(choices.choices[0]).toMatchObject({ available: true, preselected: false })
+		expect(choices.choices[1]).toMatchObject({ preselected: true })
+
+		write(repo, "file.txt", "user edit\n")
+		choices = await getReviewTargetChoices({ kind: "bare", fetch: false }, { root: repo })
+		expect(choices.workingTreeStatus).toBe("edits")
+		expect(choices.choices[0]).toMatchObject({ available: true, preselected: true })
+	})
+
+	it("excludes default review roots from direct snapshots and replaces them on explicit override", async () => {
+		const base = initialize({ "file.txt": "base\n" })
+		write(repo, ".kimchi/review-context/runs/old/state/scope.json", "generated\n")
+		write(repo, ".kimchi/review-output/runs/old/state/panel.json", "generated\n")
+
+		const generatedOnly = await resolveReviewTarget({ kind: "working-tree", fetch: false }, { root: repo })
+		expect(generatedOnly.scope.files.changed).toBe(0)
+		expect(generatedOnly.scope.pinned).toEqual({ baseSha: base, headSha: base, tipSha: base })
+		expect(Object.keys(JSON.parse(readFileSync(generatedOnly.scope.commentableLinesPath, "utf8")).files)).toEqual([])
+		await generatedOnly.cleanup()
+
+		write(repo, "file.txt", "user edit\n")
+		const userEdit = await resolveReviewTarget({ kind: "working-tree", fetch: false }, { root: repo })
+		expect(userEdit.scope.files.changed).toBe(1)
+		expect(Object.keys(JSON.parse(readFileSync(userEdit.scope.commentableLinesPath, "utf8")).files)).toEqual([
+			"file.txt",
+		])
+		expect(git(repo, "diff", "--name-only", `${base}..${userEdit.scope.pinned.headSha}`)).toBe("file.txt")
+		await userEdit.cleanup()
+
+		write(repo, "file.txt", "base\n")
+		write(repo, "custom-context/generated.json", "generated\n")
+		write(repo, "custom-output/generated.json", "excluded\n")
+		const canonicalRoot = git(repo, "rev-parse", "--show-toplevel")
+		const overridden = await resolveReviewTarget(
+			{ kind: "working-tree", fetch: false },
+			{
+				root: canonicalRoot,
+				contextDir: join(canonicalRoot, "custom-context"),
+				excludedDirectories: [join(canonicalRoot, "custom-output")],
+			},
+		)
+		const overriddenPaths = git(repo, "diff", "--name-only", `${base}..${overridden.scope.pinned.headSha}`).split("\n")
+		expect(overriddenPaths).toContain(".kimchi/review-context/runs/old/state/scope.json")
+		expect(overriddenPaths).toContain(".kimchi/review-output/runs/old/state/panel.json")
+		expect(overriddenPaths).toContain("custom-context/generated.json")
+		expect(overriddenPaths).not.toContain("custom-output/generated.json")
+		expect(overriddenPaths).not.toContain("file.txt")
+		await overridden.cleanup()
+	})
+
+	it("reports commits ahead of the suggested base for the current branch", async () => {
+		initialize({ "file.txt": "base\n" })
+		git(repo, "checkout", "-b", "feature")
+		write(repo, "file.txt", "feature\n")
+		git(repo, "add", "file.txt")
+		git(repo, "commit", "-m", "feature")
+
+		const choices = await getReviewTargetChoices({ kind: "bare", fetch: false }, { root: repo })
+
+		expect(choices.choices[1]).toMatchObject({
+			baseSuggestion: { ref: "refs/heads/main" },
+			currentBranch: { ref: "refs/heads/feature", hasCommitsAheadOfBase: true },
+		})
+	})
+
+	it("omits the automatic current branch when the base and HEAD have no merge base", async () => {
+		initialize({ "file.txt": "base\n" })
+		git(repo, "checkout", "--orphan", "unrelated")
+		git(repo, "commit", "--allow-empty", "-m", "unrelated history")
+
+		const choices = await getReviewTargetChoices({ kind: "bare", fetch: false }, { root: repo })
+
+		expect(choices.choices[1].baseSuggestion).toMatchObject({ ref: "refs/heads/main" })
+		expect(choices.choices[1].currentBranch).toBeUndefined()
 	})
 
 	it("keeps branch choices usable when a filtered working-tree edit is present", async () => {
@@ -341,7 +454,11 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 			fetch: false,
 		})
 		expect(branch.scope.files).toEqual({ changed: 1, anchorable: 1, unanchorable: 0 })
+		expect(branch.scope.diff).toBeDefined()
+		if (!branch.scope.diff) throw new Error("expected pinned branch diff")
+		expect(existsSync(branch.scope.diff.path)).toBe(true)
 		await branch.cleanup()
+		expect(existsSync(branch.scope.diff.path)).toBe(true)
 	})
 
 	it("explains working-tree review before the first commit", async () => {
@@ -429,12 +546,20 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 		expect(explicit.scope.pinned.baseSha).not.toBe(main)
 		await explicit.cleanup()
 
+		const explicitHead = await resolve(
+			parseReviewTargetArgs(["branch", "origin/feature", "--base", "origin/HEAD"]) as ExplicitReviewRequest,
+		)
+		expect(explicitHead.scope.refs.resolvedBase).toBe("refs/remotes/origin/HEAD")
+		expect(explicitHead.baseDisplayRef).toBe("refs/remotes/origin/main")
+		await explicitHead.cleanup()
+
 		const suggested = await resolve(parseReviewTargetArgs(["branch", "origin/feature"]) as ExplicitReviewRequest)
 		expect(suggested.scope).toMatchObject({
 			baseSource: "remote-default",
 			refs: { base: undefined, resolvedBase: "refs/remotes/origin/HEAD" },
 			pinned: { baseSha: base },
 		})
+		expect(suggested.baseDisplayRef).toBe("refs/remotes/origin/main")
 		await suggested.cleanup()
 
 		const provider = await resolve(parseReviewTargetArgs(["branch", "origin/feature"]) as ExplicitReviewRequest, {
@@ -455,16 +580,100 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 		expect(choices.choices[1].requiresExplicitBase).toBe(false)
 	})
 
-	it("requires an explicit base when no local provider metadata or unique remote HEAD exists", async () => {
+	it("refreshes the inferred remote base with a narrow refspec before pinning", async () => {
+		const base = initialize()
+		const upstream = join(sandbox, "upstream.git")
+		git(sandbox, "init", "--bare", upstream)
+		git(repo, "remote", "add", "origin", upstream)
+		git(repo, "push", "--set-upstream", "origin", "main")
+		git(repo, "fetch", "origin")
+		const advanced = join(sandbox, "advanced")
+		git(sandbox, "clone", upstream, advanced)
+		git(advanced, "checkout", "-B", "main", "origin/main")
+		git(advanced, "config", "user.name", "Upstream Fixture")
+		git(advanced, "config", "user.email", "upstream@example.invalid")
+		write(advanced, "upstream.txt", "upstream advanced\n")
+		git(advanced, "add", "upstream.txt")
+		git(advanced, "commit", "-m", "advance upstream")
+		const advancedSha = git(advanced, "rev-parse", "HEAD")
+		git(advanced, "push", "origin", "main")
+		// Cut the feature from the new remote commit without advancing origin/main.
+		git(repo, "fetch", "origin", "+refs/heads/main:refs/kimchi-review-test/advanced-base")
+		git(repo, "checkout", "-b", "feature", advancedSha)
+		git(repo, "update-ref", "-d", "refs/kimchi-review-test/advanced-base")
+		git(repo, "update-ref", "refs/remotes/origin/main", base)
+		write(repo, "feature.txt", "feature\n")
+		git(repo, "add", "feature.txt")
+		git(repo, "commit", "-m", "feature")
+		const feature = git(repo, "rev-parse", "HEAD")
+		expect(git(repo, "rev-parse", "origin/main")).toBe(base)
+
+		const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim()
+		const bin = join(sandbox, "instrumented-bin")
+		mkdirSync(bin)
+		const log = join(sandbox, "git-invocations.log")
+		writeFileSync(join(bin, "git"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "$REVIEW_GIT_LOG"\nexec "${realGit}" "$@"\n`)
+		chmodSync(join(bin, "git"), 0o755)
+		vi.stubEnv("PATH", `${bin}:${process.env.PATH ?? ""}`)
+		vi.stubEnv("REVIEW_GIT_LOG", log)
+		const onWarning = vi.fn()
+		const target = await resolve(parseReviewTargetArgs(["feature"]) as ExplicitReviewRequest, { onWarning })
+
+		expect(git(repo, "rev-parse", "origin/main")).toBe(advancedSha)
+		expect(target.scope.pinned.baseSha).toBe(advancedSha)
+		expect(target.scope.pinned.headSha).toBe(feature)
+		expect(target.scope.refs.resolvedBase).toBe("refs/remotes/origin/main")
+		expect(git(repo, "diff", "--name-only", `${target.scope.pinned.baseSha}..${target.scope.pinned.headSha}`)).toBe(
+			"feature.txt",
+		)
+		expect(onWarning).not.toHaveBeenCalled()
+		const invocations = readFileSync(log, "utf8")
+		expect(invocations).toContain(
+			"fetch --no-tags --no-recurse-submodules origin +refs/heads/main:refs/remotes/origin/main",
+		)
+		expect(invocations).not.toContain("+refs/heads/feature:")
+		await target.cleanup()
+	})
+
+	it("warns once with the local base date and proceeds when the base refresh fails", async () => {
+		const base = initialize()
+		const upstream = join(sandbox, "upstream.git")
+		git(sandbox, "init", "--bare", upstream)
+		git(repo, "remote", "add", "origin", upstream)
+		git(repo, "push", "--set-upstream", "origin", "main")
+		git(repo, "fetch", "origin")
+		git(repo, "checkout", "-b", "feature")
+		write(repo, "feature.txt", "feature\n")
+		git(repo, "add", "feature.txt")
+		git(repo, "commit", "-m", "feature")
+		renameSync(upstream, `${upstream}-offline`)
+		const baseDate = git(repo, "show", "-s", "--format=%cI", base)
+		const onWarning = vi.fn()
+
+		const target = await resolve(parseReviewTargetArgs(["feature"]) as ExplicitReviewRequest, { onWarning })
+
+		expect(target.scope.pinned.baseSha).toBe(base)
+		expect(onWarning).toHaveBeenCalledExactlyOnceWith(
+			`Could not refresh base refs/remotes/origin/main; using the local ref from ${baseDate}, which may be stale.`,
+		)
+		await target.cleanup()
+	})
+
+	it("infers a local main base and requires a choice when no conventional base exists", async () => {
 		initialize()
 		git(repo, "checkout", "-b", "feature")
 		write(repo, "file.txt", "feature\n")
 		git(repo, "commit", "-am", "feature")
+		const inferred = await resolve(parseReviewTargetArgs(["feature"]) as ExplicitReviewRequest)
+		expect(inferred.scope.refs.resolvedBase).toBe("refs/heads/main")
+		await inferred.cleanup()
+
+		git(repo, "branch", "-m", "main", "trunk")
 		await expect(resolve(parseReviewTargetArgs(["branch", "feature"]) as ExplicitReviewRequest)).rejects.toMatchObject({
 			code: "base_required",
 		})
 		const target = await resolve(
-			parseReviewTargetArgs(["branch", "feature", "--base", "main"]) as ExplicitReviewRequest,
+			parseReviewTargetArgs(["branch", "feature", "--base", "trunk"]) as ExplicitReviewRequest,
 		)
 		expect(target.scope.baseSource).toBe("explicit")
 	})
@@ -1208,7 +1417,7 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 		await second.cleanup()
 	})
 
-	it("reclaims only backdated leaked snapshots older than the requested threshold", async () => {
+	it("reclaims only backdated snapshot and provider refs older than the requested threshold", async () => {
 		const tip = initialize()
 		write(repo, "file.txt", "dirty\n")
 		const current = await resolve({ kind: "working-tree", fetch: false })
@@ -1230,11 +1439,23 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 				GIT_COMMITTER_DATE: "@1 +0000",
 			},
 		}).trim()
+		const staleProviderRef = "refs/kimchi/review/pr-42-backdated"
+		const currentProviderRef = "refs/kimchi/review/pr-43-current"
 		git(repo, "update-ref", staleRef, staleSha)
+		git(repo, "update-ref", staleProviderRef, staleSha)
+		git(repo, "update-ref", currentProviderRef, current.scope.pinned.headSha)
 		const removed = await cleanupStaleReviewSnapshots({ root: repo, olderThanMs: 60 * 60 * 1000 })
-		expect(removed).toEqual([{ ref: staleRef, headSha: staleSha }])
+		expect(removed).toHaveLength(2)
+		expect(removed).toEqual(
+			expect.arrayContaining([
+				{ ref: staleRef, headSha: staleSha },
+				{ ref: staleProviderRef, headSha: staleSha },
+			]),
+		)
 		expect(snapshotRefs(repo)).not.toContain(staleRef)
 		expect(snapshotRefs(repo)).toContain(currentRef)
+		expect(git(repo, "for-each-ref", "--format=%(refname)", "refs/kimchi/review/pr-*")).toBe(currentProviderRef)
+		git(repo, "update-ref", "-d", currentProviderRef)
 		await current.cleanup()
 	})
 

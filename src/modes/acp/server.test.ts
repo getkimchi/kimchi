@@ -6,10 +6,12 @@ import {
 	readFileSync,
 	realpathSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { PassThrough } from "node:stream"
 import { pathToFileURL } from "node:url"
 import type {
 	AgentContext,
@@ -39,7 +41,7 @@ import {
 	ProjectTrustStore,
 	type ResourceLoader,
 	type SessionEntry,
-	type SessionManager,
+	SessionManager,
 	type Skill,
 	type Theme,
 } from "@earendil-works/pi-coding-agent"
@@ -47,6 +49,7 @@ import * as chokidar from "chokidar"
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import { createContext } from "../../extensions/__mocks__/context.js"
 import { createExtensionApi } from "../../extensions/__mocks__/extension-api.js"
+import { attrsOf, fakeLaneDeps, loadsOf, perfTestConfig, runsOf } from "../../extensions/__mocks__/perf-lane.js"
 import { releaseArtifactSnapshot, snapshotArtifactFiles } from "../../extensions/artifacts/detect.js"
 import {
 	ARTIFACTS_ENTRY_TYPE,
@@ -208,6 +211,7 @@ import {
 } from "../../config.js"
 import { isCredentialStale, markCredentialStale, resetCredentialStalenessForTests } from "../../credential-staleness.js"
 import { createMiniEventBus } from "../../extensions/__mocks__/mini-event-bus.js"
+import { registerForegroundJoinGate } from "../../extensions/agents/foreground-continuation.js"
 import { PARENT_SESSION_ID_ENV_KEY } from "../../extensions/agents/manager/constants.js"
 import { clearAutoRoutingState, setAutoRoutingState } from "../../extensions/auto-model/state.js"
 import { preserveRawErrorMessage } from "../../extensions/error-preservation.js"
@@ -225,6 +229,13 @@ import {
 	tokenFor,
 	vaultForSession,
 } from "../../extensions/pii-redaction/vault.js"
+import {
+	_resetPerfLaneForTests,
+	getPerfLane,
+	type LaneDeps,
+	startPerfLane,
+} from "../../extensions/telemetry/perf/lane.js"
+import type { LogRecord } from "../../extensions/telemetry/transport.js"
 import { applyWriteTodos, clearTodoStore } from "../../extensions/todos/store.js"
 import { __clearModelThinkingLevelsForTest, registerModelThinkingLevels, updateModelsConfig } from "../../models.js"
 import { syncOAuthCredentialToKimchiProviders } from "../../pi-auth.js"
@@ -236,6 +247,13 @@ import {
 } from "../../sandbox/worker/acp-protocol.js"
 import { notifyPlanReviewClosed } from "../../shared/planning/plan-review-bus.js"
 import { THINKING_LEVEL_DESCRIPTIONS } from "../../thinking-levels.js"
+import {
+	asSession as asBaseSession,
+	BaseFakeAgentSession,
+	makeAcpConn,
+	makeAssistantMessage,
+} from "./__mocks__/fake-agent-session.js"
+import { createRecordingConnection } from "./__mocks__/recording-connection.js"
 import { AVAILABLE_EXT_METHODS, AVAILABLE_EXT_NOTIFICATIONS, CAPABILITIES_KEY } from "./capabilities.js"
 import { COMPACT_COMMAND_ENTRY_TYPE } from "./commands.js"
 import { fakeOAuthDeps } from "./ext-methods/oauth-test-utils.js"
@@ -250,6 +268,7 @@ import {
 	fileChangeToDiffContent,
 	initializeHeadlessTheme,
 	KimchiAcpAgent,
+	runAcpMode,
 	toAcpSessionInfo,
 	userMessageText,
 } from "./server.js"
@@ -620,35 +639,6 @@ function makeConn(): AgentContext {
 // Recording variant of makeConn: captures every sessionUpdate the agent emits
 // so tests can assert on the full notification stream (tool_call, partial
 // tool_call_update, terminal tool_call_update, etc.).
-function makeRecordingConn(): {
-	conn: AgentContext
-	updates: SessionNotification[]
-	extNotifications: Array<{ method: string; params: unknown }>
-	trace: Array<{ channel: "session-update" | "ext-notification"; label: string }>
-} {
-	const updates: SessionNotification[] = []
-	const extNotifications: Array<{ method: string; params: unknown }> = []
-	// Unified send-order trace across both channels: the two arrays above lose
-	// their interleaving, so tests asserting relative ordering between session
-	// updates and ext notifications read this instead.
-	const trace: Array<{ channel: "session-update" | "ext-notification"; label: string }> = []
-	const stub = {
-		notify: async (method: string, params: unknown) => {
-			if (method === "session/update") {
-				const notification = params as SessionNotification
-				updates.push(notification)
-				trace.push({ channel: "session-update", label: notification.update.sessionUpdate })
-				return
-			}
-			extNotifications.push({ method, params })
-			const kind = (params as { kind?: string }).kind
-			trace.push({ channel: "ext-notification", label: kind ? `${method}:${kind}` : method })
-		},
-		request: vi.fn().mockResolvedValue({ outcome: "cancelled" }),
-	}
-	return { conn: stub as unknown as AgentContext, updates, extNotifications, trace }
-}
-
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 // Poll until cond() holds with the shared helper; slow tests pass a bigger budget.
 const waitFor = (cond: () => boolean, timeoutMs = 2000) => sharedWaitFor(cond, { timeoutMs })
@@ -672,7 +662,7 @@ async function startRecordingSession(model: FakeModel): Promise<{
 	const localFake = new FakeAgentSession(`session-${model.id}`)
 	localFake.model = model
 	const factory: AcpSessionFactory = async () => asSession(localFake)
-	const { conn, updates } = makeRecordingConn()
+	const { conn, updates } = createRecordingConnection()
 	const localAgent = new KimchiAcpAgent(conn, {
 		extensionFactories: [],
 		agentDir: "/tmp/fake-agent-dir",
@@ -2486,7 +2476,7 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 	})
 
 	it("sends exactly one end_turn after chained agent.continue() cycles complete", async () => {
-		const { conn: recordingConn, updates } = makeRecordingConn()
+		const { conn: recordingConn, updates } = createRecordingConnection()
 		const localAgent = new KimchiAcpAgent(recordingConn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -2544,6 +2534,76 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 		expect(chunks).toEqual(["first", "second"])
 	})
 
+	describe("an unresolved foreground subagent without backgroundRuns", () => {
+		let childRunning: boolean
+		let cancelled: boolean
+
+		beforeEach(() => {
+			childRunning = true
+			cancelled = false
+			registerForegroundJoinGate(asSession(fake).sessionManager, {
+				hasPending: () => childRunning,
+				shouldDeliver: () => true,
+				cancel: () => {
+					cancelled = true
+					childRunning = false
+				},
+			})
+		})
+
+		it("holds the original prompt until the completion turn settles", async () => {
+			const pending = agent.prompt({ sessionId, prompt: [{ type: "text", text: "do not end early" }] })
+			let outcome: string | undefined
+			void pending.then((result) => {
+				outcome = result.stopReason
+			})
+			await delay(0)
+
+			// The model chain may drain, but an unresolved foreground child must not
+			// be turned into an end_turn response by completing that chain.
+			expect(outcome).toBeUndefined()
+
+			childRunning = false
+			fake.emit({ type: "agent_start" })
+			await delay(0)
+			expect(outcome).toBeUndefined()
+
+			fake.emit({ type: "agent_settled", aborted: false })
+			await expect(pending).resolves.toEqual({ stopReason: "end_turn" })
+			expect(cancelled).toBe(false)
+		})
+
+		it("retires the gate on terminal assistant failure", async () => {
+			const previousPrompt = fake.promptImpl
+			fake.promptImpl = async () => {
+				const message: AssistantMessage = {
+					...makeAssistantMessage([]),
+					stopReason: "error",
+					errorMessage: "terminal provider failure",
+				}
+				fake.emit({ type: "message_end", message })
+				fake.emit({ type: "turn_end", message, toolResults: [] })
+			}
+			try {
+				await expect(agent.prompt({ sessionId, prompt: [{ type: "text", text: "terminal failure" }] })).rejects.toThrow(
+					"terminal provider failure",
+				)
+				expect(cancelled).toBe(true)
+			} finally {
+				fake.promptImpl = previousPrompt
+			}
+		})
+
+		it("cancellation releases the held prompt without waiting for the child", async () => {
+			const pending = agent.prompt({ sessionId, prompt: [{ type: "text", text: "cancelable wait" }] })
+			await delay(0)
+			await agent.cancel({ sessionId })
+
+			expect(cancelled).toBe(true)
+			await expect(pending).resolves.toEqual({ stopReason: "cancelled" })
+		})
+	})
+
 	// Cancel arrives between chained agent.continue() cycles. Cycle 1 completes
 	// normally (agent_start → message_update → agent_end), then the client calls
 	// cancel() before cycle 2 starts. session.prompt() resolves (abort may or may
@@ -2551,7 +2611,7 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 	// The first cycle's chunks must still reach the client; the result must be
 	// "cancelled", not "end_turn".
 	it("resolves cancelled when cancel arrives between chained agent.continue() cycles", async () => {
-		const { conn: recordingConn, updates } = makeRecordingConn()
+		const { conn: recordingConn, updates } = createRecordingConnection()
 		const localAgent = new KimchiAcpAgent(recordingConn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -2732,7 +2792,7 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 	// user_message_chunk updates; instead a queue_dropped ext
 	// notification carries them for clients that opt into rendering.
 	it("notifies the client about dropped steers and emits no phantom user messages on cancel", async () => {
-		const { conn: recordingConn, updates, extNotifications } = makeRecordingConn()
+		const { conn: recordingConn, updates, extNotifications } = createRecordingConnection()
 		const localAgent = new KimchiAcpAgent(recordingConn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -2786,7 +2846,7 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 	// it enters session history) the consumed text echoes to the client as a
 	// user_message_chunk.
 	it("echoes consumed followUp messages as user_message_chunk but not while queued", async () => {
-		const { conn: recordingConn, updates } = makeRecordingConn()
+		const { conn: recordingConn, updates } = createRecordingConnection()
 		const localAgent = new KimchiAcpAgent(recordingConn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -2952,7 +3012,7 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 	// Agent shutdown (conn closed / signal) drops queued steers too — report
 	// them with reason "shutdown" alongside disposing the session records.
 	it("notifies the client about dropped steers when shutdown() runs", async () => {
-		const { conn: recordingConn, extNotifications } = makeRecordingConn()
+		const { conn: recordingConn, extNotifications } = createRecordingConnection()
 		const localAgent = new KimchiAcpAgent(recordingConn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -2977,7 +3037,7 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 	// session/close with a live turn drops queued steers as well — same
 	// dropped-steer notification, reason "shutdown".
 	it("notifies the client about dropped steers when closing a session with a live turn", async () => {
-		const { conn: recordingConn, updates, extNotifications } = makeRecordingConn()
+		const { conn: recordingConn, updates, extNotifications } = createRecordingConnection()
 		const localAgent = new KimchiAcpAgent(recordingConn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -3284,7 +3344,7 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 	it("drops stray tool_execution_start/end after a short-circuited turn", async () => {
 		const localFake = new FakeAgentSession("session-tool-late")
 		const factory: AcpSessionFactory = async () => asSession(localFake)
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const localAgent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -3340,7 +3400,7 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 	})
 
 	it("emits a usage_update notification with used/size after a turn resolves", async () => {
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const localFake = new FakeAgentSession("session-usage")
 		localFake.model = {
 			provider: "test",
@@ -3381,7 +3441,7 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 	})
 
 	it("does not emit usage_update when getContextUsage tokens is null (post-compaction)", async () => {
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const localFake = new FakeAgentSession("session-usage-fallback")
 		localFake.model = {
 			provider: "test",
@@ -3420,7 +3480,7 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 	})
 
 	it("does not emit usage_update when size is unavailable (no contextWindow)", async () => {
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const localFake = new FakeAgentSession("session-usage-no-size")
 		localFake.model = { provider: "test", id: "m", name: "M", input: ["text"] }
 		localFake.contextUsage = undefined
@@ -3640,7 +3700,7 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 		const sid = "session-close-reload"
 		const oldFake = new FakeAgentSession(sid)
 		const newFake = new FakeAgentSession(sid)
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		let loaderCalls = 0
 		let releaseOldPrompt!: () => void
 		const oldPromptReleased = new Promise<void>((resolve) => {
@@ -3830,7 +3890,7 @@ describe("KimchiAcpAgent usage reporting", () => {
 
 	beforeEach(async () => {
 		fake = new FakeAgentSession("session-usage")
-		const { conn, updates: rec } = makeRecordingConn()
+		const { conn, updates: rec } = createRecordingConnection()
 		updates = rec
 		agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
@@ -4123,7 +4183,7 @@ describe("KimchiAcpAgent post-compaction usage_update", () => {
 
 	beforeEach(async () => {
 		fake = new FakeAgentSession("session-post-compact-usage")
-		const rec = makeRecordingConn()
+		const rec = createRecordingConnection()
 		updates = rec.updates
 		trace = rec.trace
 		agent = new KimchiAcpAgent(rec.conn, {
@@ -4278,7 +4338,7 @@ describe("KimchiAcpAgent messageId on streaming chunks", () => {
 
 	beforeEach(async () => {
 		fake = new FakeAgentSession("session-msgid")
-		const rec = makeRecordingConn()
+		const rec = createRecordingConnection()
 		updates = rec.updates
 		agent = new KimchiAcpAgent(rec.conn, {
 			extensionFactories: [],
@@ -4400,7 +4460,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 
 	beforeEach(async () => {
 		fake = new FakeAgentSession("session-model-meta")
-		const rec = makeRecordingConn()
+		const rec = createRecordingConnection()
 		updates = rec.updates
 		agent = new KimchiAcpAgent(rec.conn, {
 			extensionFactories: [],
@@ -4719,7 +4779,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				}),
 			},
 		]
-		const rec = makeRecordingConn()
+		const rec = createRecordingConnection()
 		const loadAgent = new KimchiAcpAgent(rec.conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -4764,7 +4824,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				}),
 			},
 		]
-		const rec = makeRecordingConn()
+		const rec = createRecordingConnection()
 		const agent = new KimchiAcpAgent(rec.conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -4806,7 +4866,7 @@ describe("KimchiAcpAgent message_end text reconciliation", () => {
 
 	beforeEach(async () => {
 		fake = new FakeAgentSession("session-msgend-text")
-		const rec = makeRecordingConn()
+		const rec = createRecordingConnection()
 		updates = rec.updates
 		agent = new KimchiAcpAgent(rec.conn, {
 			extensionFactories: [],
@@ -4963,7 +5023,7 @@ describe("KimchiAcpAgent tool execution stream", () => {
 	beforeEach(async () => {
 		fake = new FakeAgentSession("session-tool")
 		const sessionFactory: AcpSessionFactory = async () => asSession(fake)
-		const rec = makeRecordingConn()
+		const rec = createRecordingConnection()
 		updates = rec.updates
 		agent = new KimchiAcpAgent(rec.conn, {
 			extensionFactories: [],
@@ -6517,7 +6577,7 @@ describe("KimchiAcpAgent per-turn diffs", () => {
 		tmpDir = mkdtempSync(join(tmpdir(), "kimchi-acp-diff-"))
 		fake = new FakeAgentSession("session-diff", tmpDir)
 		const sessionFactory: AcpSessionFactory = async () => asSession(fake)
-		const rec = makeRecordingConn()
+		const rec = createRecordingConnection()
 		updates = rec.updates
 		agent = new KimchiAcpAgent(rec.conn, {
 			extensionFactories: [],
@@ -6841,7 +6901,7 @@ describe("generated artifacts (live turns)", () => {
 		tmpDir = mkdtempSync(join(tmpdir(), "kimchi-acp-artifacts-"))
 		fake = new FakeAgentSession("session-artifacts", tmpDir)
 		const sessionFactory: AcpSessionFactory = async () => asSession(fake)
-		const rec = makeRecordingConn()
+		const rec = createRecordingConnection()
 		updates = rec.updates
 		agent = new KimchiAcpAgent(rec.conn, {
 			extensionFactories: [],
@@ -6858,26 +6918,6 @@ describe("generated artifacts (live turns)", () => {
 
 	afterEach(() => {
 		rmSync(tmpDir, { recursive: true, force: true })
-	})
-
-	// Typed message factory: `content` overrides the default single-text-block
-	// body (tool-only and thinking-bearing fixtures pass theirs directly).
-	const makeAssistantMessage = (content?: unknown[]): AssistantMessage => ({
-		role: "assistant",
-		content: (content ?? [{ type: "text", text: "" }]) as AssistantMessage["content"],
-		api: "anthropic-messages",
-		provider: "anthropic",
-		model: "claude",
-		usage: {
-			input: 1,
-			output: 1,
-			cacheRead: 0,
-			cacheWrite: 0,
-			totalTokens: 2,
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-		},
-		stopReason: "stop",
-		timestamp: 0,
 	})
 
 	const assistantMessageEnd = (text: string, content?: unknown[]): AgentSessionEvent => ({
@@ -7092,7 +7132,7 @@ describe("generated artifacts (live turns)", () => {
 			assistantTextEntry("The plan was removed.", "a1", "u1"),
 			...(rows.length > 0 ? [{ type: "custom", customType: ARTIFACTS_ENTRY_TYPE, data: rows[0] } as never] : []),
 		]
-		const replay = makeRecordingConn()
+		const replay = createRecordingConnection()
 		const replayAgent = new KimchiAcpAgent(replay.conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -7137,7 +7177,7 @@ describe("generated artifacts (live turns)", () => {
 
 	it("keeps snapshot-derived links invisible to an empty-capability client", async () => {
 		const legacy = new FakeAgentSession("session-artifacts-no-opt-in", tmpDir)
-		const recording = makeRecordingConn()
+		const recording = createRecordingConnection()
 		const legacyAgent = new KimchiAcpAgent(recording.conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -7260,7 +7300,7 @@ describe("generated artifacts (live turns)", () => {
 
 	it("preserves nested write and output-sniff artifacts without client opt-in or snapshot rows", async () => {
 		const legacy = new FakeAgentSession("session-nested-legacy-artifacts", tmpDir)
-		const recording = makeRecordingConn()
+		const recording = createRecordingConnection()
 		const legacyAgent = new KimchiAcpAgent(recording.conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -7357,7 +7397,7 @@ describe("generated artifacts (live turns)", () => {
 			assistantTextEntry("Nested legacy artifacts finished.", "a1", "u1"),
 			{ type: "custom", customType: ARTIFACTS_ENTRY_TYPE, data: rows[0] } as never,
 		]
-		const replay = makeRecordingConn()
+		const replay = createRecordingConnection()
 		const replayAgent = new KimchiAcpAgent(replay.conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -7409,7 +7449,7 @@ describe("generated artifacts (live turns)", () => {
 			userTextEntry("Build in a subagent", "u1", null),
 			assistantTextEntry("Nested build finished.", "a1", "u1"),
 		]
-		const replay = makeRecordingConn()
+		const replay = createRecordingConnection()
 		const replayAgent = new KimchiAcpAgent(replay.conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -7492,7 +7532,7 @@ describe("generated artifacts (live turns)", () => {
 			assistantTextEntry("The build is still running.", "a1", "u1"),
 			...(rows.length > 0 ? [{ type: "custom", customType: ARTIFACTS_ENTRY_TYPE, data: rows[0] } as never] : []),
 		]
-		const replay = makeRecordingConn()
+		const replay = createRecordingConnection()
 		const replayAgent = new KimchiAcpAgent(replay.conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -7586,7 +7626,7 @@ describe("generated artifacts (live turns)", () => {
 			if (!next) throw new Error("Unexpected extra session")
 			return asSession(next)
 		}
-		const rec = makeRecordingConn()
+		const rec = createRecordingConnection()
 		const concurrentAgent = new KimchiAcpAgent(rec.conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -7932,7 +7972,7 @@ describe("generated artifacts (live turns)", () => {
 			toolResultEntry("tc-row-final", "bash", "", false, "tr3", "tr2"),
 			{ type: "custom", customType: ARTIFACTS_ENTRY_TYPE, data: rows[1] } as never,
 		]
-		const replay = makeRecordingConn()
+		const replay = createRecordingConnection()
 		const replayAgent = new KimchiAcpAgent(replay.conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -8224,7 +8264,7 @@ describe("generated artifacts (live turns)", () => {
 	})
 
 	it("advertises artifacts support in the initialize capabilities _meta", async () => {
-		const { conn } = makeRecordingConn()
+		const { conn } = createRecordingConnection()
 		const initAgent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -8302,7 +8342,7 @@ describe("generated artifacts (replay)", () => {
 				},
 			} as never,
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = makeAgent(async () => asSession(fake), conn)
 		await agent.loadSession({ sessionId: "loaded-artifacts", cwd: "/tmp", mcpServers: [] })
 
@@ -8353,7 +8393,7 @@ describe("generated artifacts (replay)", () => {
 				},
 			} as never,
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = makeAgent(async () => asSession(fake), conn)
 		await agent.initialize({
 			protocolVersion: 1,
@@ -8384,7 +8424,7 @@ describe("generated artifacts (replay)", () => {
 				},
 			} as never,
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = makeAgent(async () => asSession(fake), conn)
 		await agent.initialize({ protocolVersion: 1, clientCapabilities: {} })
 		await agent.loadSession({ sessionId: fake.sessionId, cwd: "/tmp", mcpServers: [] })
@@ -8425,7 +8465,7 @@ describe("generated artifacts (replay)", () => {
 				data: { v: 1, artifacts: [{ path: "/tmp/mr-b.md", name: "mr-b.md", mimeType: "text/markdown" }] },
 			} as never,
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = makeAgent(async () => asSession(fake), conn)
 		await agent.loadSession({ sessionId: "loaded-multirow", cwd: "/tmp", mcpServers: [] })
 		const names = artifactChunks(updates).map((c) => c.name)
@@ -8457,7 +8497,7 @@ describe("generated artifacts (replay)", () => {
 				},
 			} as never,
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = makeAgent(async () => asSession(fake), conn)
 		await agent.loadSession({ sessionId: "loaded-recorded", cwd: "/tmp", mcpServers: [] })
 		const chunks = artifactChunks(updates)
@@ -8485,7 +8525,7 @@ describe("generated artifacts (replay)", () => {
 			),
 			toolResultEntry("tc-r2", "bash", "done", false, "tr2", "a1"),
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = makeAgent(async () => asSession(fake), conn)
 		await agent.loadSession({ sessionId: "loaded-no-artifacts", cwd: "/tmp", mcpServers: [] })
 
@@ -8506,7 +8546,7 @@ describe("generated artifacts (replay)", () => {
 			),
 			toolResultEntry("tc-r3", "bash", "failed writing out.pptx", true, "tr3", "a1"),
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = makeAgent(async () => asSession(fake), conn)
 		await agent.loadSession({ sessionId: "loaded-erred", cwd: "/tmp", mcpServers: [] })
 
@@ -8533,7 +8573,7 @@ describe("generated artifacts (replay)", () => {
 			} as never,
 			assistantTextEntry("All done.", "a2", "trd1"),
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = makeAgent(async () => asSession(fake), conn)
 		await agent.loadSession({ sessionId: "loaded-defer", cwd: "/tmp", mcpServers: [] })
 
@@ -8565,7 +8605,7 @@ describe("generated artifacts (replay)", () => {
 			} as never,
 			toolResultEntry("tc-x2", "bash", "wrote assets/dup.pdf", false, "trx2", "a1"),
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = makeAgent(async () => asSession(fake), conn)
 		await agent.loadSession({ sessionId: "loaded-dedupe", cwd: "/tmp", mcpServers: [] })
 
@@ -8591,7 +8631,7 @@ describe("generated artifacts (replay)", () => {
 			userTextEntry("second", "u2", "a1"),
 			assistantTextEntry("Turn two.", "a2", "u2"),
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = makeAgent(async () => asSession(fake), conn)
 		await agent.loadSession({ sessionId: "loaded-noleak", cwd: "/tmp", mcpServers: [] })
 
@@ -8635,7 +8675,7 @@ describe("generated artifacts (replay)", () => {
 				},
 			} as never,
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = makeAgent(async () => asSession(fake), conn)
 		await agent.loadSession({ sessionId: "loaded-tail", cwd: "/tmp", mcpServers: [] })
 
@@ -9544,7 +9584,7 @@ describe("routed model notifications", () => {
 
 	it("forwards a routed pick change with requested and routed ids", async () => {
 		const fake = new FakeAgentSession("session-routed-1")
-		const { conn, extNotifications } = makeRecordingConn()
+		const { conn, extNotifications } = createRecordingConnection()
 		const agent = await startRoutedTestSession(fake, conn)
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
@@ -9563,7 +9603,7 @@ describe("routed model notifications", () => {
 
 	it("emits the served model's own provider for a sibling-block pick", async () => {
 		const fake = new FakeAgentSession("session-routed-7")
-		const { conn, extNotifications } = makeRecordingConn()
+		const { conn, extNotifications } = createRecordingConnection()
 		const agent = await startRoutedTestSession(fake, conn)
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
@@ -9587,7 +9627,7 @@ describe("routed model notifications", () => {
 
 	it("notifies again on a mid-turn reroute — the mirror adds no dedup", async () => {
 		const fake = new FakeAgentSession("session-routed-6")
-		const { conn, extNotifications } = makeRecordingConn()
+		const { conn, extNotifications } = createRecordingConnection()
 		const agent = await startRoutedTestSession(fake, conn)
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
@@ -9611,7 +9651,7 @@ describe("routed model notifications", () => {
 
 	it("does not re-notify when no new routed entry is appended", async () => {
 		const fake = new FakeAgentSession("session-routed-2")
-		const { conn, extNotifications } = makeRecordingConn()
+		const { conn, extNotifications } = createRecordingConnection()
 		const agent = await startRoutedTestSession(fake, conn)
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
@@ -9638,7 +9678,7 @@ describe("routed model notifications", () => {
 
 	it("forwards unknown-model picks with the provider-prefixed raw id", async () => {
 		const fake = new FakeAgentSession("session-routed-3")
-		const { conn, extNotifications } = makeRecordingConn()
+		const { conn, extNotifications } = createRecordingConnection()
 		const agent = await startRoutedTestSession(fake, conn)
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
@@ -9661,7 +9701,7 @@ describe("routed model notifications", () => {
 
 	it("stays silent for non-routed entries and message events", async () => {
 		const fake = new FakeAgentSession("session-routed-4")
-		const { conn, extNotifications } = makeRecordingConn()
+		const { conn, extNotifications } = createRecordingConnection()
 		const agent = await startRoutedTestSession(fake, conn)
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
@@ -9730,7 +9770,7 @@ describe("run boundary notifications", () => {
 	it("closes the boundary once before a prompt that waited out the run starts", async () => {
 		let releaseIdle!: () => void
 		const fake = new FakeAgentSession("session-rb-wait")
-		const { conn, extNotifications } = makeRecordingConn()
+		const { conn, extNotifications } = createRecordingConnection()
 		const agent = await startRunBoundarySession(fake, conn)
 		// The wait outlasts the run: real pi-mono notifies agent_settled
 		// listeners BEFORE waitForIdle resolves (_emitAgentSettled), and this
@@ -9768,7 +9808,7 @@ describe("run boundary notifications", () => {
 
 	it("a cancel mid-run closes the boundary with stopReason cancelled", async () => {
 		const fake = new FakeAgentSession("session-rb-cancel")
-		const { conn, extNotifications } = makeRecordingConn()
+		const { conn, extNotifications } = createRecordingConnection()
 		const agent = await startRunBoundarySession(fake, conn)
 
 		fake.emit({ type: "agent_start" })
@@ -9791,7 +9831,7 @@ describe("run boundary notifications", () => {
 	// `state: "running"` saw a permanently-running session.
 	it("a cancel of a prompt parked behind the run still closes the boundary when the run settles", async () => {
 		const fake = new FakeAgentSession("session-rb-parked-cancel")
-		const { conn, extNotifications } = makeRecordingConn()
+		const { conn, extNotifications } = createRecordingConnection()
 		const agent = await startRunBoundarySession(fake, conn)
 		// The run stays in flight: waitForIdle never resolves on its own — only
 		// cancel's release of the parked wait lets the prompt continue.
@@ -9835,7 +9875,7 @@ describe("run boundary notifications", () => {
 	// allocation consumes it: abort + cancelled stopReason.
 	it("a cancel during the wake ramp cancels the run when agent_start arrives", async () => {
 		const fake = new FakeAgentSession("session-rb-ramp")
-		const { conn, extNotifications } = makeRecordingConn()
+		const { conn, extNotifications } = createRecordingConnection()
 		const agent = await startRunBoundarySession(fake, conn)
 
 		await agent.cancel({ sessionId: "session-rb-ramp" })
@@ -9856,7 +9896,7 @@ describe("run boundary notifications", () => {
 		// it keeps means the turn wouldn't have ended anyway.
 		setBackgroundRunsPermitted(false)
 		const fake = new FakeAgentSession("session-rb-gated")
-		const { conn, extNotifications } = makeRecordingConn()
+		const { conn, extNotifications } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -9874,7 +9914,7 @@ describe("run boundary notifications", () => {
 	it("an initialize opt-in unlocked run boundaries start-to-end for that process", async () => {
 		setBackgroundRunsPermitted(true)
 		const fake = new FakeAgentSession("session-rb-opted")
-		const { conn, extNotifications } = makeRecordingConn()
+		const { conn, extNotifications } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -9914,7 +9954,7 @@ describe("agent activity notifications", () => {
 
 	it("forwards auto_retry_start with sessionId, attempt, delay and error", async () => {
 		const fake = new FakeAgentSession("session-activity-retry")
-		const { conn, extNotifications } = makeRecordingConn()
+		const { conn, extNotifications } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -9966,7 +10006,7 @@ describe("agent activity notifications", () => {
 
 	it("forwards compaction start/end with reason and failure detail", async () => {
 		const fake = new FakeAgentSession("session-activity-compaction")
-		const { conn, extNotifications } = makeRecordingConn()
+		const { conn, extNotifications } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -10039,7 +10079,7 @@ describe("agent activity notifications", () => {
 		const { type, ...expected } = event
 		const sessionId = `session-activity-${type}-${JSON.stringify(expected)}`
 		const fake = new FakeAgentSession(sessionId)
-		const { conn, extNotifications } = makeRecordingConn()
+		const { conn, extNotifications } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -10064,7 +10104,7 @@ describe("agent activity notifications", () => {
 
 	it("does not forward transcript events as activity", async () => {
 		const fake = new FakeAgentSession("session-activity-quiet")
-		const { conn, extNotifications } = makeRecordingConn()
+		const { conn, extNotifications } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -10343,7 +10383,7 @@ describe("newSession available commands", () => {
 	it("sends available_commands_update with /bug command on session init", async () => {
 		const fake = new FakeAgentSession("session-commands")
 		const factory: AcpSessionFactory = async () => asSession(fake)
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -10377,7 +10417,7 @@ describe("newSession available commands", () => {
 	it("does not send available_commands_update when the session is torn down before the flush", async () => {
 		const fake = new FakeAgentSession("session-torn-down")
 		const factory: AcpSessionFactory = async () => asSession(fake)
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -10401,7 +10441,7 @@ describe("loadSession available commands", () => {
 		const fake = new FakeAgentSession("session-load-test")
 		fake.branch = [userTextEntry("previous message", "u1", null)]
 		const loader: AcpSessionLoader = async () => asSession(fake)
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -10469,7 +10509,7 @@ describe("newSession skill commands", () => {
 		const fake = new FakeAgentSession("session-skill-cmd", dir)
 		fake.resourceLoader = makeSkillLoader([skill])
 		const factory: AcpSessionFactory = async () => asSession(fake)
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -10503,7 +10543,7 @@ describe("newSession skill commands", () => {
 			skills.push(skill)
 		}
 		const factory: AcpSessionFactory = async () => asSession(fake)
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -10527,7 +10567,7 @@ describe("newSession skill commands", () => {
 			skills.push(skill)
 		}
 		const loader: AcpSessionLoader = async () => asSession(fake)
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -10604,7 +10644,7 @@ describe("newSession skill commands", () => {
 		const skills: Skill[] = []
 		const { fake, reloads } = makeRefreshableSession("session-skill-watch-global", dir, skills)
 		const factory: AcpSessionFactory = async () => asSession(fake)
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir,
@@ -10656,7 +10696,7 @@ describe("newSession skill commands", () => {
 		const skills: Skill[] = []
 		const { fake, reloads } = makeRefreshableSession("session-skill-watch-private", dir, skills)
 		const factory: AcpSessionFactory = async () => asSession(fake)
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir,
@@ -10712,7 +10752,7 @@ describe("newSession skill commands", () => {
 		const skills: Skill[] = []
 		const { fake, reloads } = makeRefreshableSession("session-skill-watch-relative", dir, skills)
 		const factory: AcpSessionFactory = async () => asSession(fake)
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir,
@@ -10762,7 +10802,7 @@ describe("newSession skill commands", () => {
 		const skills: Skill[] = []
 		const { fake, reloads } = makeRefreshableSession("session-skill-watch-late", dir, skills)
 		const factory: AcpSessionFactory = async () => asSession(fake)
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir,
@@ -10812,7 +10852,7 @@ describe("newSession skill commands", () => {
 		const skills: Skill[] = []
 		const { fake, reloads } = makeRefreshableSession("session-skill-watch-project", dir, skills)
 		const factory: AcpSessionFactory = async () => asSession(fake)
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir,
@@ -10968,7 +11008,7 @@ describe("unstable_setSessionModel", () => {
 				{ provider: "provider-b", id: "model-b", name: "Model B" },
 			],
 		}
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -11510,7 +11550,7 @@ describe("setSessionConfigOption", () => {
 				getAvailable: () => models,
 				find: (provider: string, id: string) => models.find((model) => model.provider === provider && model.id === id),
 			}
-			const { conn, updates } = makeRecordingConn()
+			const { conn, updates } = createRecordingConnection()
 			const agent = new KimchiAcpAgent(conn, {
 				extensionFactories: [],
 				agentDir: "/tmp/fake-agent-dir",
@@ -12183,7 +12223,7 @@ describe("setSessionConfigOption", () => {
 					{ provider: "test", id: "plain", name: "Plain" },
 				],
 			}
-			const { conn, updates } = makeRecordingConn()
+			const { conn, updates } = createRecordingConnection()
 			const agent = new KimchiAcpAgent(conn, {
 				extensionFactories: [],
 				agentDir: "/tmp/fake-agent-dir",
@@ -12210,7 +12250,7 @@ describe("setSessionConfigOption", () => {
 			agent: KimchiAcpAgent
 			updates: SessionNotification[]
 		} {
-			const { conn, updates } = makeRecordingConn()
+			const { conn, updates } = createRecordingConnection()
 			const agent = new KimchiAcpAgent(conn, {
 				extensionFactories: [],
 				agentDir: "/tmp/fake-agent-dir",
@@ -12399,7 +12439,7 @@ describe("setSessionConfigOption", () => {
 		})
 
 		function makeReplayAgent(fake: FakeAgentSession): { agent: KimchiAcpAgent; updates: SessionNotification[] } {
-			const { conn, updates } = makeRecordingConn()
+			const { conn, updates } = createRecordingConnection()
 			const agent = new KimchiAcpAgent(conn, {
 				extensionFactories: [],
 				agentDir: "/tmp/fake-agent-dir",
@@ -12623,7 +12663,7 @@ describe("setSessionConfigOption", () => {
 	})
 
 	it("emits config_option_update when permission mode changes", async () => {
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const fake = new FakeAgentSession("test-session-notify")
 		const sessionFactory: AcpSessionFactory = async () => asSession(fake)
 		const agent = new KimchiAcpAgent(conn, {
@@ -13095,7 +13135,7 @@ describe("ACP mode controller integration with permissions extension", () => {
 
 		const harness = await createPermissionsHarness(["write", "read"])
 
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const fake = new FakeAgentSession(sessionId)
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
@@ -13141,7 +13181,7 @@ describe("ACP mode controller integration with permissions extension", () => {
 		// Set up harness with write and edit tools that would be hidden in plan mode
 		const harness = await createPermissionsHarness(["write", "edit", "read", "bash"])
 
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const fake = new FakeAgentSession(sessionId)
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
@@ -13949,7 +13989,7 @@ describe("KimchiAcpAgent loadSession", () => {
 		const live = new FakeAgentSession("live-turn")
 		live.branch = [userTextEntry("earlier", "u1", null)]
 		live.promptImpl = () => new Promise<void>(() => {}) // turn never settles
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -13985,7 +14025,7 @@ describe("KimchiAcpAgent loadSession", () => {
 		// a takeover get the original error and may cancel the turn first.
 		const live = new FakeAgentSession("guarded-turn")
 		live.promptImpl = () => new Promise<void>(() => {}) // turn never settles
-		const { conn } = makeRecordingConn()
+		const { conn } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -14043,7 +14083,7 @@ describe("KimchiAcpAgent loadSession", () => {
 			loaderCalls.count++
 			return asSession(new FakeAgentSession("unused"))
 		}
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -14083,7 +14123,7 @@ describe("KimchiAcpAgent loadSession", () => {
 				loaderCalls.count++
 				return asSession(new FakeAgentSession("unused"))
 			}
-			const { conn, updates } = makeRecordingConn()
+			const { conn, updates } = createRecordingConnection()
 			const agent = new KimchiAcpAgent(conn, {
 				extensionFactories: [],
 				agentDir: "/tmp/fake-agent-dir",
@@ -14117,7 +14157,7 @@ describe("KimchiAcpAgent loadSession", () => {
 				receivedServers = params.mcpServers
 				return asSession(cold)
 			}
-			const { conn, updates } = makeRecordingConn()
+			const { conn, updates } = createRecordingConnection()
 			const agent = new KimchiAcpAgent(conn, {
 				extensionFactories: [],
 				agentDir: "/tmp/fake-agent-dir",
@@ -14167,7 +14207,7 @@ describe("KimchiAcpAgent loadSession", () => {
 		const live = new FakeAgentSession("live-turn")
 		live.branch = [userTextEntry("earlier", "u1", null)]
 		live.promptImpl = () => new Promise<void>(() => {}) // turn never settles
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -14203,7 +14243,7 @@ describe("KimchiAcpAgent loadSession", () => {
 		// a takeover get the original error and may cancel the turn first.
 		const live = new FakeAgentSession("guarded-turn")
 		live.promptImpl = () => new Promise<void>(() => {}) // turn never settles
-		const { conn } = makeRecordingConn()
+		const { conn } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -14313,7 +14353,7 @@ describe("KimchiAcpAgent loadSession", () => {
 			loaderCalls++
 			return asSession(fake)
 		}
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = makeAgent(loader, { conn })
 		const params = { sessionId: "mutual-1", cwd: "/tmp", mcpServers: [] }
 		const [loaded, resumed] = await Promise.all([agent.loadSession(params), agent.resumeSession(params)])
@@ -14567,7 +14607,7 @@ describe("KimchiAcpAgent loadSession", () => {
 			userTextEntry("how are you?", "u2", "a1"),
 			assistantTextEntry("doing well", "a2", "u2"),
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = makeAgent(async () => asSession(fake), { conn })
 
 		// Capture the order: replay notifications must land BEFORE the response
@@ -14718,7 +14758,7 @@ describe("KimchiAcpAgent loadSession", () => {
 				"u1",
 			),
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = makeAgent(async () => asSession(fake), { conn })
 		await agent.loadSession({
 			sessionId: "loaded-coalesce",
@@ -14753,7 +14793,7 @@ describe("KimchiAcpAgent loadSession", () => {
 				"u1",
 			),
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = makeAgent(async () => asSession(fake), { conn })
 		await agent.loadSession({
 			sessionId: "loaded-ansi",
@@ -14965,7 +15005,7 @@ describe("KimchiAcpAgent loadSession", () => {
 				),
 				toolResultEntry("tc-1", c.toolName, c.result.text, c.result.isError ?? false, "tr1", "a1"),
 			]
-			const { conn, updates } = makeRecordingConn()
+			const { conn, updates } = createRecordingConnection()
 			const agent = makeAgent(async () => asSession(fake), { conn })
 			await agent.loadSession({
 				sessionId: fake.sessionId,
@@ -15015,7 +15055,7 @@ describe("KimchiAcpAgent loadSession", () => {
 			),
 			toolResultEntry("tc-deny", "bash", "permission denied", true, "tr1", "a1"),
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = makeAgent(async () => asSession(fake), { conn })
 		await agent.loadSession({
 			sessionId: "loaded-tool-fail",
@@ -15054,7 +15094,7 @@ describe("KimchiAcpAgent loadSession", () => {
 				"u1",
 			),
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = makeAgent(async () => asSession(fake), { conn })
 		await agent.loadSession({
 			sessionId: "loaded-tool-orphan",
@@ -15080,7 +15120,7 @@ describe("KimchiAcpAgent loadSession", () => {
 			userTextEntry("go", "u1", null),
 			assistantBlocksEntry([{ type: "thinking", thinking: "considering options" }], "a1", "u1"),
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = makeAgent(async () => asSession(fake), { conn })
 		await agent.loadSession({
 			sessionId: "loaded-thinking",
@@ -15117,7 +15157,7 @@ describe("KimchiAcpAgent loadSession", () => {
 				"u1",
 			),
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = makeAgent(async () => asSession(fake), { conn })
 		await agent.loadSession({
 			sessionId: "loaded-thinking-redacted",
@@ -15166,7 +15206,7 @@ describe("KimchiAcpAgent loadSession", () => {
 				payload: { whatever: true },
 			},
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = makeAgent(async () => asSession(fake), { conn })
 		await agent.loadSession({
 			sessionId: "loaded-skip-only",
@@ -15219,7 +15259,7 @@ describe("KimchiAcpAgent loadSession", () => {
 			},
 			assistantTextEntry("here is what I found", "a2", "c1"),
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = makeAgent(async () => asSession(fake), { conn })
 		await agent.loadSession({
 			sessionId: "loaded-mixed",
@@ -15775,7 +15815,7 @@ describe("KimchiAcpAgent session event handlers", () => {
 
 	beforeEach(async () => {
 		fake = new FakeAgentSession("session-title")
-		const { conn, updates: recorded } = makeRecordingConn()
+		const { conn, updates: recorded } = createRecordingConnection()
 		updates = recorded
 		agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
@@ -16099,7 +16139,7 @@ describe("KimchiAcpAgent set_project_trust pin sweep", () => {
 
 describe("plan-review held prompt", () => {
 	function makeHeldAgent() {
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const heldFake = new FakeAgentSession("session-plan-review")
 		const localAgent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
@@ -16345,7 +16385,7 @@ describe("ACP token substitution (pii-redaction token mode)", () => {
 	type Started = { agent: KimchiAcpAgent; updates: SessionNotification[]; fakes: Map<string, FakeAgentSession> }
 
 	async function startTwoSessions(): Promise<Started> {
-		const { conn: recordingConn, updates } = makeRecordingConn()
+		const { conn: recordingConn, updates } = createRecordingConnection()
 		const fakes = new Map<string, FakeAgentSession>()
 		// ACP's session/new allocates ids itself — pre-assign on the fake so
 		// the response id IS the fake's id, then key the map by it.
@@ -16557,7 +16597,7 @@ describe("ACP token substitution (pii-redaction token mode)", () => {
 	})
 
 	it("tool-call display mirrors execution: bash stays tokenized, edit shows originals; content/rawOutput substitute", async () => {
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const fake = new FakeAgentSession("token-tools")
 		const localAgent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
@@ -16671,7 +16711,7 @@ describe("ACP token substitution (pii-redaction token mode)", () => {
 			toolResultEntry("tc-r1", "bash", `sent to ${token}`, false, "tr1", "a1"),
 			toolResultEntry("tc-r2", "edit", "edited", false, "tr2", "a1"),
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -16730,7 +16770,7 @@ describe("ACP token substitution (pii-redaction token mode)", () => {
 				"u1",
 			),
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
@@ -16798,7 +16838,7 @@ describe("bash_control wait info placement", () => {
 			})
 			fake.emit(agentEnd())
 		}
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		setSessionState("enrich-live", oneRunning())
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
@@ -16831,7 +16871,7 @@ describe("bash_control wait info placement", () => {
 			),
 			toolResultEntry("tc-w2", "bash_control", "All processes exited", false),
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		setSessionState("enrich-replay", oneRunning())
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
@@ -16866,7 +16906,7 @@ describe("bash_control wait info placement", () => {
 			})
 			fake.emit(agentEnd())
 		}
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		setSessionState("wait-persist", oneRunning())
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
@@ -16913,7 +16953,7 @@ describe("bash_control wait info placement", () => {
 				},
 			},
 		]
-		const { conn, updates } = makeRecordingConn()
+		const { conn, updates } = createRecordingConnection()
 		setSessionState("enrich-replay-recorded", oneRunning())
 		const agent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
@@ -16952,7 +16992,7 @@ describe("KimchiAcpAgent background bash handoff", () => {
 	beforeEach(async () => {
 		fake = new FakeAgentSession("session-bg")
 		const sessionFactory: AcpSessionFactory = async () => asSession(fake)
-		const rec = makeRecordingConn()
+		const rec = createRecordingConnection()
 		updates = rec.updates
 		agent = new KimchiAcpAgent(rec.conn, {
 			extensionFactories: [],
@@ -17786,5 +17826,594 @@ describe("KimchiAcpAgent background bash handoff", () => {
 		const parsed = parseToolCallId(laterCalls[0]?.toolCallId ?? "")
 		expect(parsed).not.toBeNull()
 		expect(parsed?.seq).toBeGreaterThan(7)
+	})
+})
+
+describe("perf lane load activity and exit", () => {
+	const LOAD_KEY_RE = /^load:acp:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+	const dirs: string[] = []
+	const agents: KimchiAcpAgent[] = []
+
+	function startLane(send: (records: LogRecord[]) => Promise<void> = async () => {}, over: Partial<LaneDeps> = {}) {
+		startPerfLane(perfTestConfig(), fakeLaneDeps({ send, isAcpSessionHost: () => true, ...over }).deps)
+		const lane = getPerfLane()
+		expect(lane.active).toBe(true)
+		const added: string[] = []
+		const removed: string[] = []
+		const add = lane.registry.add.bind(lane.registry)
+		const remove = lane.registry.remove.bind(lane.registry)
+		vi.spyOn(lane.registry, "add").mockImplementation((key) => {
+			if (key.startsWith("load:")) added.push(key)
+			add(key)
+		})
+		vi.spyOn(lane.registry, "remove").mockImplementation((key) => {
+			if (key.startsWith("load:")) removed.push(key)
+			remove(key)
+		})
+		return { added, removed }
+	}
+
+	function tempDir(): string {
+		const dir = mkdtempSync(join(tmpdir(), "kimchi-acp-perf-"))
+		dirs.push(dir)
+		return dir
+	}
+
+	function makePerfAgent(options: Partial<ConstructorParameters<typeof KimchiAcpAgent>[1]> = {}) {
+		const agent = new KimchiAcpAgent(makeAcpConn(), {
+			extensionFactories: [],
+			agentDir: tempDir(),
+			sessionFactory: async () => asBaseSession(new BaseFakeAgentSession("perf-new")),
+			sessionLoader: async (params) => asBaseSession(new BaseFakeAgentSession(params.sessionId)),
+			...options,
+		})
+		agents.push(agent)
+		return agent
+	}
+
+	beforeEach(() => {
+		vi.stubEnv("KIMCHI_SUBAGENT", "")
+		vi.stubEnv("KIMCHI_PERF_TELEMETRY", undefined)
+	})
+
+	afterEach(async () => {
+		for (const agent of agents.splice(0)) await agent.shutdown().catch(() => {})
+		_resetPerfLaneForTests()
+		vi.restoreAllMocks()
+		vi.unstubAllEnvs()
+		for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+	})
+
+	it("newSession adds one load key and removes it on success", async () => {
+		const { added, removed } = startLane()
+		const agent = makePerfAgent()
+
+		await agent.newSession({ cwd: tempDir(), mcpServers: [] })
+
+		expect(added).toHaveLength(1)
+		expect(added[0]).toMatch(LOAD_KEY_RE)
+		expect(removed).toEqual(added)
+	})
+
+	it("newSession removes its load key when the session factory throws", async () => {
+		const { added, removed } = startLane()
+		const agent = makePerfAgent({
+			sessionFactory: async () => {
+				throw new Error("factory failed")
+			},
+		})
+
+		await expect(agent.newSession({ cwd: tempDir(), mcpServers: [] })).rejects.toThrow("factory failed")
+
+		expect(added).toHaveLength(1)
+		expect(removed).toEqual(added)
+	})
+
+	it("a fresh loadSession adds one load key and removes it", async () => {
+		const { added, removed } = startLane()
+		const agent = makePerfAgent()
+
+		await agent.loadSession({ sessionId: "perf-load", cwd: tempDir(), mcpServers: [] })
+
+		expect(added).toHaveLength(1)
+		expect(added[0]).toMatch(LOAD_KEY_RE)
+		expect(removed).toEqual(added)
+	})
+
+	it("a fresh loadSession removes its load key when the loader throws", async () => {
+		const { added, removed } = startLane()
+		const agent = makePerfAgent({
+			sessionLoader: async () => {
+				throw new Error("load failed")
+			},
+		})
+
+		await expect(agent.loadSession({ sessionId: "perf-load", cwd: tempDir(), mcpServers: [] })).rejects.toThrow(
+			"load failed",
+		)
+
+		expect(added).toHaveLength(1)
+		expect(removed).toEqual(added)
+	})
+
+	it("two concurrent loadSession calls for the same id add one load key", async () => {
+		const { added, removed } = startLane()
+		const agent = makePerfAgent()
+		const cwd = tempDir()
+
+		await Promise.all([
+			agent.loadSession({ sessionId: "perf-load", cwd, mcpServers: [] }),
+			agent.loadSession({ sessionId: "perf-load", cwd, mcpServers: [] }),
+		])
+
+		expect(added).toHaveLength(1)
+		expect(removed).toEqual(added)
+	})
+
+	it("re-attaching a live session adds no load key", async () => {
+		const agent = makePerfAgent()
+		const cwd = tempDir()
+		await agent.loadSession({ sessionId: "perf-load", cwd, mcpServers: [] })
+		const { added, removed } = startLane()
+
+		await agent.loadSession({ sessionId: "perf-load", cwd, mcpServers: [] })
+
+		expect(added).toEqual([])
+		expect(removed).toEqual([])
+	})
+
+	function savedForkSource(agentDir: string, cwd: string): void {
+		const manager = SessionManager.create(cwd, join(agentDir, "sessions", testEncodeCwdDir(cwd)), {
+			id: "perf-source",
+		})
+		manager.appendMessage({ role: "user", content: [{ type: "text", text: "source" }], timestamp: Date.now() })
+	}
+
+	it("forkSession owns exactly one load key across copy and load", async () => {
+		const agentDir = tempDir()
+		const cwd = join(agentDir, "project")
+		savedForkSource(agentDir, cwd)
+		const { added, removed } = startLane()
+		const agent = makePerfAgent({ agentDir })
+
+		const result = await agent.forkSession({ sessionId: "perf-source", cwd, mcpServers: [] })
+
+		expect(result.sessionId).not.toBe("perf-source")
+		expect(added).toHaveLength(1)
+		expect(added[0]).toMatch(LOAD_KEY_RE)
+		expect(removed).toEqual(added)
+	})
+
+	it("forkSession removes its load key when the load fails after the copy", async () => {
+		const agentDir = tempDir()
+		const cwd = join(agentDir, "project")
+		savedForkSource(agentDir, cwd)
+		const { added, removed } = startLane()
+		const agent = makePerfAgent({
+			agentDir,
+			sessionLoader: async () => {
+				throw new Error("activation failed")
+			},
+		})
+
+		await expect(agent.forkSession({ sessionId: "perf-source", cwd, mcpServers: [] })).rejects.toThrow(
+			"activation failed",
+		)
+
+		expect(added).toHaveLength(1)
+		expect(removed).toEqual(added)
+	})
+
+	// Load events, read from the lane's fake send.
+	function recordLane(over: Partial<LaneDeps> = {}) {
+		const sent: LogRecord[] = []
+		const keys = startLane(async (records) => {
+			sent.push(...records)
+		}, over)
+		const loads = () => loadsOf(sent).map(attrsOf)
+		return { ...keys, sent, loads }
+	}
+
+	class FileSession extends BaseFakeAgentSession {
+		sessionFile: string | undefined
+		constructor(id: string, file: string | undefined, withMessage = true) {
+			super(id)
+			this.sessionFile = file
+			this.sessionManager = {
+				...this.sessionManager,
+				getEntries: () => (withMessage ? [{ type: "message" }] : []),
+			} as typeof this.sessionManager
+		}
+	}
+
+	function sessionFileWith(content: string): string {
+		const file = join(tempDir(), "s.jsonl")
+		writeFileSync(file, content)
+		return file
+	}
+
+	it("session/new sends one perf.load with reason new, resumed false, session_bytes 0", async () => {
+		const { loads } = recordLane()
+		const agent = makePerfAgent()
+
+		const res = await agent.newSession({ cwd: tempDir(), mcpServers: [] })
+
+		expect(loads()).toHaveLength(1)
+		const a = loads()[0]
+		expect(a["perf.reason"]).toBe("new")
+		expect(a["perf.resumed"]).toBe("false")
+		expect(a["perf.session_bytes"]).toBe("0")
+		expect(a["session.id"]).toBe(res.sessionId)
+		expect(a["session.parent_id"]).toBeUndefined()
+	})
+
+	it("session/load sends reason load with resumed true and session_bytes = file size", async () => {
+		const file = sessionFileWith("0123456789")
+		const { loads } = recordLane({ statSize: (p) => statSync(p).size })
+		const agent = makePerfAgent({ sessionLoader: async (p) => asBaseSession(new FileSession(p.sessionId, file)) })
+
+		await agent.loadSession({ sessionId: "perf-load", cwd: tempDir(), mcpServers: [] })
+
+		expect(loads()).toHaveLength(1)
+		expect(loads()[0]["perf.reason"]).toBe("load")
+		expect(loads()[0]["perf.resumed"]).toBe("true")
+		expect(loads()[0]["perf.session_bytes"]).toBe("10")
+		expect(loads()[0]["session.id"]).toBe("perf-load")
+		expect(loads()[0]["session.parent_id"]).toBeUndefined()
+	})
+
+	it("session/resume sends reason resume", async () => {
+		const { loads } = recordLane()
+		const agent = makePerfAgent()
+
+		await agent.resumeSession({ sessionId: "perf-resume", cwd: tempDir() })
+
+		expect(loads()).toHaveLength(1)
+		expect(loads()[0]["perf.reason"]).toBe("resume")
+	})
+
+	it("session/fork sends exactly one load with reason fork, the new session id, and resumed true for a source with messages", async () => {
+		const agentDir = tempDir()
+		const cwd = join(agentDir, "project")
+		savedForkSource(agentDir, cwd)
+		const { loads } = recordLane()
+		const agent = makePerfAgent({
+			agentDir,
+			sessionLoader: async (p) => asBaseSession(new FileSession(p.sessionId, undefined)),
+		})
+
+		const result = await agent.forkSession({ sessionId: "perf-source", cwd, mcpServers: [] })
+
+		expect(loads()).toHaveLength(1)
+		expect(loads()[0]["perf.reason"]).toBe("fork")
+		expect(loads()[0]["perf.resumed"]).toBe("true")
+		expect(loads()[0]["session.id"]).toBe(result.sessionId)
+		expect(loads()[0]["session.parent_id"]).toBeUndefined()
+	})
+
+	it("a fork adds exactly one load:acp: key", async () => {
+		const agentDir = tempDir()
+		const cwd = join(agentDir, "project")
+		savedForkSource(agentDir, cwd)
+		const { added } = recordLane()
+		const agent = makePerfAgent({ agentDir })
+
+		await agent.forkSession({ sessionId: "perf-source", cwd, mcpServers: [] })
+
+		expect(added.filter((k) => k.startsWith("load:acp:"))).toHaveLength(1)
+	})
+
+	function gatedLoader() {
+		let release: () => void = () => {}
+		const gate = new Promise<void>((resolve) => {
+			release = resolve
+		})
+		return {
+			release,
+			sessionLoader: async (p: { sessionId: string }) => {
+				await gate
+				return asBaseSession(new BaseFakeAgentSession(p.sessionId))
+			},
+		}
+	}
+
+	it("concurrent loads of one id send one event", async () => {
+		const { loads } = recordLane()
+		const gated = gatedLoader()
+		const agent = makePerfAgent({ sessionLoader: gated.sessionLoader })
+		const cwd = tempDir()
+
+		const both = Promise.all([
+			agent.loadSession({ sessionId: "perf-load", cwd, mcpServers: [] }),
+			agent.loadSession({ sessionId: "perf-load", cwd, mcpServers: [] }),
+		])
+		gated.release()
+		await both
+
+		expect(loads()).toHaveLength(1)
+	})
+
+	it("loads of two different ids at once are both overlapped", async () => {
+		const { loads } = recordLane()
+		const gated = gatedLoader()
+		const agent = makePerfAgent({ sessionLoader: gated.sessionLoader })
+		const cwd = tempDir()
+
+		const both = Promise.all([
+			agent.loadSession({ sessionId: "perf-a", cwd, mcpServers: [] }),
+			agent.loadSession({ sessionId: "perf-b", cwd, mcpServers: [] }),
+		])
+		gated.release()
+		await both
+
+		expect(loads()).toHaveLength(2)
+		expect(loads().map((a) => a["perf.overlapped"])).toEqual(["true", "true"])
+	})
+
+	it("re-attach sends no load and adds no key", async () => {
+		const agent = makePerfAgent()
+		const cwd = tempDir()
+		await agent.loadSession({ sessionId: "perf-load", cwd, mcpServers: [] })
+		const { added, loads } = recordLane()
+
+		await agent.loadSession({ sessionId: "perf-load", cwd, mcpServers: [] })
+
+		expect(added).toEqual([])
+		expect(loads()).toEqual([])
+	})
+
+	it("a load whose subagent replay rejects sends nothing and removes its key", async () => {
+		const { added, removed, loads } = recordLane()
+		const agent = makePerfAgent()
+		vi.spyOn(
+			(agent as unknown as { subagentRegistry: { replay: () => Promise<void> } }).subagentRegistry,
+			"replay",
+		).mockRejectedValue(new Error("replay failed"))
+
+		await expect(agent.loadSession({ sessionId: "perf-load", cwd: tempDir(), mcpServers: [] })).rejects.toThrow(
+			"replay failed",
+		)
+
+		expect(loads()).toEqual([])
+		expect(added).toHaveLength(1)
+		expect(removed).toEqual(added)
+	})
+
+	it("a fork that fails after the copy sends nothing", async () => {
+		const agentDir = tempDir()
+		const cwd = join(agentDir, "project")
+		savedForkSource(agentDir, cwd)
+		const { loads } = recordLane()
+		const agent = makePerfAgent({
+			agentDir,
+			sessionLoader: async () => {
+				throw new Error("activation failed")
+			},
+		})
+
+		await expect(agent.forkSession({ sessionId: "perf-source", cwd, mcpServers: [] })).rejects.toThrow(
+			"activation failed",
+		)
+
+		expect(loads()).toEqual([])
+	})
+
+	it("a throwing lane does not fail the load", async () => {
+		const file = sessionFileWith("x")
+		const boom = () => {
+			throw new Error("lane dep failed")
+		}
+		const sent: LogRecord[] = []
+		for (const over of [{ send: async () => boom() }, { rss: boom }, { statSize: boom }] as Partial<LaneDeps>[]) {
+			_resetPerfLaneForTests()
+			startLane(async (r) => {
+				sent.push(...r)
+			}, over)
+			const agent = makePerfAgent({
+				sessionFactory: async () => asBaseSession(new FileSession("perf-new", file)),
+				sessionLoader: async (p) => asBaseSession(new FileSession(p.sessionId, file)),
+			})
+
+			const created = await agent.newSession({ cwd: tempDir(), mcpServers: [] })
+			await agent.loadSession({ sessionId: "perf-load", cwd: tempDir(), mcpServers: [] })
+
+			const sessions = (agent as unknown as { sessions: Map<string, unknown> }).sessions
+			expect(sessions.has(created.sessionId)).toBe(true)
+			expect(sessions.has("perf-load")).toBe(true)
+		}
+		expect(loadsOf(sent)).toEqual([])
+	})
+
+	it("a throwing session input getter does not fail or dispose the load", async () => {
+		const { loads } = recordLane()
+		const session = new FileSession("perf-load", undefined)
+		Object.defineProperty(session, "sessionFile", {
+			get() {
+				throw new Error("session file failed")
+			},
+		})
+		const agent = makePerfAgent({ sessionLoader: async () => asBaseSession(session) })
+
+		await agent.loadSession({ sessionId: "perf-load", cwd: tempDir(), mcpServers: [] })
+
+		expect(session.disposed).toBe(false)
+		expect(loads()).toEqual([])
+	})
+
+	it("a run right after a load gets run_index 1 and overlapped false", async () => {
+		const { sent } = recordLane()
+		const agent = makePerfAgent()
+
+		await agent.loadSession({ sessionId: "perf-load", cwd: tempDir(), mcpServers: [] })
+		const lane = getPerfLane()
+		lane.closeRun(lane.openRun("perf-load", undefined), { agentLoops: 1, aborted: false })
+
+		const run = runsOf(sent).map(attrsOf)
+		expect(run).toHaveLength(1)
+		expect(run[0]["perf.run_index"]).toBe("1")
+		expect(run[0]["perf.overlapped"]).toBe("false")
+	})
+
+	it("runs opened during a load are overlapped and keep run_index unique", async () => {
+		const { sent, added, removed } = recordLane()
+		let release: () => void = () => {}
+		const gate = new Promise<void>((resolve) => {
+			release = resolve
+		})
+		const agent = makePerfAgent({
+			sessionLoader: async (params) => {
+				await gate
+				return asBaseSession(new BaseFakeAgentSession(params.sessionId))
+			},
+		})
+
+		const loading = agent.loadSession({ sessionId: "perf-load", cwd: tempDir(), mcpServers: [] })
+		await vi.waitFor(() => expect(added).toHaveLength(1))
+		const lane = getPerfLane()
+		const first = lane.openRun("perf-load", undefined)
+		const second = lane.openRun("perf-load", undefined)
+		lane.closeRun(first, { agentLoops: 1, aborted: false })
+		lane.closeRun(second, { agentLoops: 1, aborted: false })
+		release()
+		await loading
+		lane.closeRun(lane.openRun("perf-load", undefined), { agentLoops: 1, aborted: false })
+
+		const runs = runsOf(sent).map(attrsOf)
+		expect(runs.map((r) => r["perf.run_index"])).toEqual(["1", "2", "3"])
+		expect(runs.map((r) => r["perf.overlapped"])).toEqual(["true", "true", "false"])
+		expect(removed).toEqual(added)
+	})
+
+	it("no startup load in ACP", async () => {
+		const { sent } = recordLane()
+		const agent = makePerfAgent()
+
+		await agent.newSession({ cwd: tempDir(), mcpServers: [] })
+
+		expect(sent.map(attrsOf).filter((a) => a["perf.reason"] === "startup")).toEqual([])
+	})
+
+	it("lane off: session/new and session/load still succeed and send nothing", async () => {
+		const sent: LogRecord[] = []
+		_resetPerfLaneForTests()
+		expect(getPerfLane().active).toBe(false)
+		const agent = makePerfAgent()
+
+		await expect(agent.newSession({ cwd: tempDir(), mcpServers: [] })).resolves.toBeDefined()
+		await expect(agent.loadSession({ sessionId: "perf-load", cwd: tempDir(), mcpServers: [] })).resolves.toBeDefined()
+
+		expect(sent).toEqual([])
+	})
+
+	describe("runAcpMode", () => {
+		const consoleMethods = ["log", "info", "warn", "debug"] as const
+
+		function harness() {
+			const saved = consoleMethods.map((name) => [name, console[name]] as const)
+			onTestFinished(() => {
+				for (const [name, fn] of saved) console[name] = fn
+			})
+			const stdin = new PassThrough()
+			vi.spyOn(process, "stdin", "get").mockReturnValue(stdin as unknown as typeof process.stdin)
+			vi.spyOn(process, "stdout", "get").mockReturnValue(new PassThrough() as unknown as typeof process.stdout)
+			const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as typeof process.exit)
+			const signalHandlers = new Map<string, (sig: NodeJS.Signals) => void>()
+			const realOn = process.on.bind(process)
+			vi.spyOn(process, "on").mockImplementation(((event: string, handler: (sig: NodeJS.Signals) => void) => {
+				if (event === "SIGTERM" || event === "SIGHUP" || event === "SIGINT") {
+					signalHandlers.set(event, handler)
+					return process
+				}
+				return realOn(event, handler)
+			}) as typeof process.on)
+			let releaseSend: () => void = () => {}
+			const sent: LogRecord[] = []
+			startLane(async (records) => {
+				sent.push(...records)
+				await new Promise<void>((resolve) => {
+					releaseSend = resolve
+				})
+			})
+			const run = runAcpMode({ extensionFactories: [], agentDir: tempDir() })
+			return { stdin, exit, signalHandlers, sent, run, release: () => releaseSend() }
+		}
+
+		function exitReason(record: LogRecord | undefined): unknown {
+			return record?.attributes.find((a) => a.key === "perf.reason")?.value
+		}
+
+		it("flushes the exit window before process.exit when the client closes the stream", async () => {
+			const h = harness()
+
+			h.stdin.end()
+			await waitFor(() => h.sent.length === 1, 3000)
+			await delay(20)
+			expect(exitReason(h.sent[0])).toEqual({ stringValue: "exit" })
+			expect(h.exit).not.toHaveBeenCalled()
+
+			h.release()
+			await h.run
+			expect(h.exit).toHaveBeenCalledWith(0)
+		})
+
+		it("flushes the exit window before process.exit on a signal", async () => {
+			const h = harness()
+			const onSignal = h.signalHandlers.get("SIGTERM")
+			expect(onSignal).toBeDefined()
+
+			onSignal?.("SIGTERM")
+			await waitFor(() => h.sent.length === 1, 3000)
+			await delay(20)
+			expect(exitReason(h.sent[0])).toEqual({ stringValue: "exit" })
+			expect(h.exit).not.toHaveBeenCalled()
+
+			h.release()
+			await waitFor(() => h.exit.mock.calls.length > 0)
+			expect(h.exit).toHaveBeenCalledWith(143)
+
+			h.stdin.end()
+			await h.run
+		})
+
+		// The exit send must start before shutdown, so its 5 s deadline overlaps the shutdown wait instead of adding to it.
+		function sentAtShutdown(h: ReturnType<typeof harness>): number[] {
+			const counts: number[] = []
+			vi.spyOn(KimchiAcpAgent.prototype, "shutdown").mockImplementation(async () => {
+				counts.push(h.sent.length)
+			})
+			return counts
+		}
+
+		it("starts the exit window send before shutdown when the client closes the stream", async () => {
+			const h = harness()
+			const counts = sentAtShutdown(h)
+
+			h.stdin.end()
+			await waitFor(() => counts.length > 0, 3000)
+			expect(counts).toEqual([1])
+			expect(exitReason(h.sent[0])).toEqual({ stringValue: "exit" })
+
+			h.release()
+			await h.run
+			expect(h.sent).toHaveLength(1)
+			expect(h.exit).toHaveBeenCalledWith(0)
+		})
+
+		it("starts the exit window send before shutdown on a signal", async () => {
+			const h = harness()
+			const counts = sentAtShutdown(h)
+
+			h.signalHandlers.get("SIGINT")?.("SIGINT")
+			expect(counts).toEqual([1])
+			expect(exitReason(h.sent[0])).toEqual({ stringValue: "exit" })
+
+			h.release()
+			await waitFor(() => h.exit.mock.calls.length > 0)
+			expect(h.exit).toHaveBeenCalledWith(130)
+
+			h.stdin.end()
+			await h.run
+			expect(h.sent).toHaveLength(1)
+		})
 	})
 })

@@ -28,7 +28,7 @@ describe("showWorkingIndicatorForAcceptedPrompt", () => {
 
 	it("never spins for extension commands — they run without an agent turn", () => {
 		const host = fakeHost()
-		showWorkingIndicatorForAcceptedPrompt(host, "/memory list")
+		showWorkingIndicatorForAcceptedPrompt(host, "/memory search dog")
 		expect(host.showWorkingStatusIndicator).not.toHaveBeenCalled()
 	})
 

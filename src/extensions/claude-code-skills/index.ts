@@ -3,6 +3,7 @@ import type { ExtensionAPI, Skill } from "@earendil-works/pi-coding-agent"
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent"
 import type { Static } from "typebox"
 import { Type } from "typebox"
+import { getParsedCliArgs } from "../../cli-args.js"
 import { collectBundledDisabledSkillNames } from "../../shared/skill-discovery/resolve-skill-roots.js"
 import {
 	discoverClaudeCodeSkillDirs,
@@ -10,6 +11,7 @@ import {
 	getConfiguredNativeSkillNames,
 	normalizeSkillName,
 } from "./definition.js"
+import { loadEnabledNativeSkillPaths } from "./enabled-natives.js"
 
 interface SkillToolDetails {
 	success: boolean
@@ -32,8 +34,15 @@ type SkillToolArgs = Static<typeof SkillToolSchema>
  * discovery sees the current config rather than a startup-time snapshot.
  */
 export default function claudeCodeSkillsExtension(pi: ExtensionAPI, getSkillPaths: () => string[] = () => []): void {
-	pi.on("resources_discover", (event) => {
+	if (getParsedCliArgs().options["no-skills"]) return
+	pi.on("resources_discover", async (event) => {
 		const skillPaths = getClaudeCodeSkillResourcePaths(event.cwd, {
+			// A Claude skill identical to one pi already loads natively (e.g. the
+			// same stub written to both ~/.agents/skills and ~/.claude/skills) must
+			// not surface as a collision.
+			skipNativeDuplicates: true,
+			enabledNativeSkillPaths:
+				discoverClaudeCodeSkillDirs(event.cwd).length > 0 ? await loadEnabledNativeSkillPaths(event.cwd) : [],
 			excludeSkillNames: [
 				...getConfiguredNativeSkillNames(event.cwd, getSkillPaths()),
 				// Bundled skills may shadow external skills by name while their own

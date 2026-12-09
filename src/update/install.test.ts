@@ -20,10 +20,12 @@ import {
 	reportBridgeRefresh,
 	smokeTestBinary,
 } from "./install.js"
+import { backupDir } from "./paths.js"
 
 const { mocks } = vi.hoisted(() => ({
 	mocks: {
 		renameSync: null as ((oldPath: string, newPath: string) => void) | null,
+		rmSync: null as ((path: string) => void) | null,
 	},
 }))
 
@@ -36,6 +38,12 @@ vi.mock("node:fs", async (importOriginal) => {
 				return mocks.renameSync(oldPath, newPath)
 			}
 			return actual.renameSync(oldPath, newPath)
+		},
+		rmSync: (path: string, options: { recursive?: boolean; force?: boolean }) => {
+			if (mocks.rmSync) {
+				return mocks.rmSync(path)
+			}
+			return actual.rmSync(path, options)
 		},
 	}
 })
@@ -96,13 +104,15 @@ describe("atomicInstall", () => {
 		prevXdg = process.env.XDG_CACHE_HOME
 		process.env.XDG_CACHE_HOME = tmp
 		mocks.renameSync = null
+		mocks.rmSync = null
 	})
 
 	afterEach(() => {
 		if (prevXdg === undefined) process.env.XDG_CACHE_HOME = undefined
 		else process.env.XDG_CACHE_HOME = prevXdg
-		rmSync(tmp, { recursive: true, force: true })
 		mocks.renameSync = null
+		mocks.rmSync = null
+		rmSync(tmp, { recursive: true, force: true })
 		if (prevPlatform) {
 			Object.defineProperty(process, "platform", prevPlatform)
 			prevPlatform = undefined
@@ -117,30 +127,83 @@ describe("atomicInstall", () => {
 		})
 	}
 
-	it("same-fs rename: replaces current binary and creates backup on POSIX", () => {
-		setPlatform("linux")
+	function createBinaryPair(): { currentPath: string; newPath: string } {
 		const currentPath = join(tmp, "bin", "kimchi")
 		const newPath = join(tmp, "new", "kimchi")
 		mkdirSync(join(tmp, "bin"), { recursive: true })
 		mkdirSync(join(tmp, "new"), { recursive: true })
 		writeFileSync(currentPath, "old-binary")
 		writeFileSync(newPath, "new-binary")
+		return { currentPath, newPath }
+	}
+
+	function createObsoleteBackups(): void {
+		mkdirSync(backupDir(), { recursive: true })
+		writeFileSync(join(backupDir(), "kimchi.100"), "old-binary")
+		writeFileSync(join(backupDir(), "kimchi.200"), "older-binary")
+	}
+
+	it("same-fs rename: replaces current binary on POSIX", () => {
+		setPlatform("linux")
+		const { currentPath, newPath } = createBinaryPair()
 
 		const result = atomicInstall(newPath, currentPath)
 
 		expect(readFileSync(currentPath, "utf-8")).toBe("new-binary")
-		expect(result.backupPath).toBeDefined()
-		expect(readFileSync(result.backupPath as string, "utf-8")).toBe("old-binary")
+		expect(result).toEqual({})
+	})
+
+	it("does not create a backups dir on POSIX", () => {
+		setPlatform("linux")
+		const { currentPath, newPath } = createBinaryPair()
+
+		atomicInstall(newPath, currentPath)
+
+		expect(readFileSync(currentPath, "utf-8")).toBe("new-binary")
+		expect(existsSync(backupDir())).toBe(false)
+	})
+
+	it("removes the existing backups dir after a POSIX install", () => {
+		setPlatform("linux")
+		const { currentPath, newPath } = createBinaryPair()
+		createObsoleteBackups()
+
+		atomicInstall(newPath, currentPath)
+
+		expect(readFileSync(currentPath, "utf-8")).toBe("new-binary")
+		expect(existsSync(backupDir())).toBe(false)
+	})
+
+	it("succeeds when removing the existing backups dir fails", () => {
+		setPlatform("linux")
+		const { currentPath, newPath } = createBinaryPair()
+		createObsoleteBackups()
+		mocks.rmSync = (path: string) => {
+			if (path === backupDir()) throw new Error("EACCES: permission denied")
+		}
+
+		expect(() => atomicInstall(newPath, currentPath)).not.toThrow()
+
+		expect(readFileSync(currentPath, "utf-8")).toBe("new-binary")
+		expect(existsSync(backupDir())).toBe(true)
+	})
+
+	it("rotates the current executable to .old without creating a backups dir on Windows", () => {
+		setPlatform("win32")
+		const { currentPath, newPath } = createBinaryPair()
+
+		const result = atomicInstall(newPath, currentPath)
+
+		expect(readFileSync(currentPath, "utf-8")).toBe("new-binary")
+		expect(result.backupPath).toBe(`${currentPath}.old`)
+		expect(readFileSync(`${currentPath}.old`, "utf-8")).toBe("old-binary")
+		expect(existsSync(backupDir())).toBe(false)
 	})
 
 	it("EXDEV fallback: copies and renames when rename crosses filesystems", async () => {
 		setPlatform("linux")
-		const currentPath = join(tmp, "bin", "kimchi")
-		const newPath = join(tmp, "new", "kimchi")
-		mkdirSync(join(tmp, "bin"), { recursive: true })
-		mkdirSync(join(tmp, "new"), { recursive: true })
-		writeFileSync(currentPath, "old-binary")
-		writeFileSync(newPath, "new-binary")
+		const { currentPath, newPath } = createBinaryPair()
+		createObsoleteBackups()
 		chmodSync(newPath, 0o755)
 
 		const { renameSync: realRename } = await vi.importActual<typeof import("node:fs")>("node:fs")
@@ -157,8 +220,8 @@ describe("atomicInstall", () => {
 		const result = atomicInstall(newPath, currentPath)
 
 		expect(readFileSync(currentPath, "utf-8")).toBe("new-binary")
-		expect(result.backupPath).toBeDefined()
-		expect(readFileSync(result.backupPath as string, "utf-8")).toBe("old-binary")
+		expect(result).toEqual({})
+		expect(existsSync(backupDir())).toBe(false)
 
 		// The temp copy → rename fallback must preserve the executable bit.
 		expect(statSync(currentPath).mode & 0o111).toBeGreaterThan(0)
@@ -352,6 +415,28 @@ describe("pre-swap binary checks run mid-session", () => {
 
 	it("smokeTestBinary resolves when the binary exits 0", async () => {
 		await expect(smokeTestBinary(script("ok", "exit 0"))).resolves.toBeUndefined()
+	})
+
+	it("smokeTestBinary runs --version and then the parser self-check", async () => {
+		const log = join(dir, "smoke.log")
+		await smokeTestBinary(script("logged", `echo "$@" >> "${log}"`))
+		expect(readFileSync(log, "utf-8")).toBe("--version\nversion --self-check\n")
+	})
+
+	it("smokeTestBinary rejects a binary whose parser self-check fails", async () => {
+		const binary = script(
+			"broken-parser",
+			'if [ "$1" = version ]; then echo "Kimchi could not load the bash parser" >&2; exit 1; fi',
+		)
+		await expect(smokeTestBinary(binary)).rejects.toThrow(
+			"new binary failed the self-check: Kimchi could not load the bash parser",
+		)
+	})
+
+	// An older release prints its version and ignores --self-check, so a
+	// downgrade still installs.
+	it("smokeTestBinary accepts an older binary that ignores the self-check flag", async () => {
+		await expect(smokeTestBinary(script("older", 'echo "kimchi 0.1.0"'))).resolves.toBeUndefined()
 	})
 
 	it("smokeTestBinary keeps the event loop running while the binary runs", async () => {

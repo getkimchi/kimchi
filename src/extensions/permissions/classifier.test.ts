@@ -2,16 +2,18 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent"
+import { backendFor } from "@getkimchi/kimchi-bridge/ledger"
+import * as diagnostics from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createContext } from "../__mocks__/context.js"
 import { createModel, createModelRegistry } from "../__mocks__/model-registry.js"
-import { backendFor } from "../pr-cost-reporting/ledger/records.js"
-import * as diagnostics from "../work-attribution/diagnostics.js"
+import { installKimchiHostPorts } from "../work-attribution/host-ports.js"
 import { flushWorkSummaries } from "../work-attribution/summary.js"
 import { getWorkId } from "../work-attribution.js"
 import { classifyToolCall, parseClassifierOutput } from "./classifier.js"
 import { classifierHealth } from "./classifier-health.js"
 import { resolveClassifierCandidates } from "./classifier-models.js"
+import classifierSystemPrompt from "./prompts/classifier-system-prompt.js"
 
 const completeMock = vi.fn()
 vi.mock("@earendil-works/pi-ai/compat", () => ({
@@ -128,6 +130,8 @@ describe("classifyToolCall", () => {
 	beforeEach(() => {
 		attributionDir = mkdtempSync(join(tmpdir(), "classifier-attribution-"))
 		vi.stubEnv("PI_CODING_AGENT_DIR", attributionDir)
+		// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+		installKimchiHostPorts()
 		completeMock.mockReset()
 		vi.useFakeTimers()
 	})
@@ -156,6 +160,32 @@ describe("classifyToolCall", () => {
 		expect(result).not.toHaveProperty("retryable")
 		expect(result.failureCode).toBeUndefined()
 		expect(completeMock).toHaveBeenCalledTimes(1)
+	})
+
+	it("passes explicit user approval facts and parses their scoped verdict", async () => {
+		completeMock.mockResolvedValue(response())
+		await classifyToolCall([primary], createModelRegistry(), call, options)
+		const baseline = completeMock.mock.calls[0]?.[1]
+		expect(baseline.systemPrompt).toBe(classifierSystemPrompt)
+		expect(baseline.messages[0].content[0].text).not.toContain("Explicit user approvals")
+
+		const approval = "Dependency installation is approved only inside the assigned fixture worktree."
+		completeMock.mockResolvedValue(
+			response('{"verdict":"safe","reason":"approved in scope","riskScore":"low","userApproved":true}'),
+		)
+		const result = await classifyToolCall(
+			[primary],
+			createModelRegistry(),
+			{ ...call, userApprovals: [approval] },
+			options,
+		)
+		const approved = completeMock.mock.calls[1]?.[1]
+
+		expect(approved.systemPrompt).toContain("explicit user approvals supplied by the trusted host")
+		expect(approved.systemPrompt).toContain('"userApproved"')
+		expect(approved.messages[0].content[0].text).toContain("Explicit user approvals supplied by the trusted host")
+		expect(approved.messages[0].content[0].text).toContain(approval)
+		expect(result).toMatchObject({ ok: true, verdict: "safe", userApproved: true })
 	})
 
 	it.each(["deepseek-v4-flash-0731", "kimi-k3"])("keeps classifier tags and token limits (%s)", async (modelId) => {

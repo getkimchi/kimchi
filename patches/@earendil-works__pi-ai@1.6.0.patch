@@ -1,0 +1,342 @@
+# Patch: Kimchi compatibility fixes for pi-ai 1.6.0
+#
+# Tracking: none yet. No matching upstream issue exists; report these
+# changes to https://github.com/earendil-works/pi before the next upgrade.
+# Decode-walker rework: upstream tracking and removal criteria are unchanged.
+# Changes:
+#   - The decode pre-pass restores pi 1.3's composed-schema walking lost in
+#     pi 1.5: allOf, independently validated anyOf/oneOf clones, tuple items,
+#     additionalProperties, local $refs with cycle guards, and patternProperties.
+#     Accepted variants, including true, continue through the current node's
+#     remaining composition and member walkers.
+#   - decodeJsonEncoded() before pi-schema's parse(): decode JSON-encoded
+#     array/object tool arguments wherever the schema expects an array/object,
+#     inferring arrays from items/prefixItems and accepting {} as an empty array.
+#     Wrong-shape errors defer to full validation when another declared type or
+#     variant could accept the original string. pi-schema otherwise wraps
+#     '["a"]' into ['["a"]'] or rejects it (gate-validation.test.ts pins this).
+#   - Count LiteLLM cache_creation_tokens as cache writes.
+# Careful: validateToolArguments is a single parse() since pi 1.5; keep the
+#   decode step on a structuredClone so the transcript's arguments stay intact.
+# Removal: delete each hunk when the pinned Pi release provides that behavior.
+# History: see patches/CHANGELOG.md.
+#
+diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
+index 7ba85d53d8dffaef8bc761eca0ad3000037704fa..08aeec017bde8820759c5f7a816907b93e6ff652 100644
+--- a/dist/api/openai-completions.js
++++ b/dist/api/openai-completions.js
+@@ -1159,7 +1159,7 @@ function parseChunkUsage(
+ rawUsage, model) {
+     const promptTokens = rawUsage.prompt_tokens || 0;
+     const cacheReadTokens = rawUsage.prompt_tokens_details?.cached_tokens ?? rawUsage.prompt_cache_hit_tokens ?? rawUsage.cached_tokens ?? 0;
+-    const cacheWriteTokens = rawUsage.prompt_tokens_details?.cache_write_tokens || 0;
++    const cacheWriteTokens = rawUsage.prompt_tokens_details?.cache_write_tokens ?? rawUsage.prompt_tokens_details?.cache_creation_tokens ?? 0;
+     // Follow documented OpenAI/OpenRouter semantics: cached_tokens is cache-read
+     // tokens (hits). Providers disagree on placement: OpenAI/OpenRouter use
+     // prompt_tokens_details.cached_tokens, DeepSeek uses prompt_cache_hit_tokens,
+diff --git a/dist/cli.js b/dist/cli.js
+old mode 100644
+new mode 100755
+diff --git a/dist/utils/oauth-page.js b/dist/utils/oauth-page.js
+index e88fef3637b295d03261445908e10e08f5749c2a..24d24851ee5753776f16eb957a0f5805ddd0ff97 100644
+--- a/dist/utils/oauth-page.js
++++ b/dist/utils/oauth-page.js
+@@ -1,4 +1,4 @@
+-const LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" aria-hidden="true"><path fill="#F09082" d="M165.29 165.29H517.36V400H400V282.65H165.29Z"/><path fill="#4D9ABF" d="M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z"/><path fill="#F1BE58" d="M517.36 400H634.72V634.72H517.36Z"/></svg>`;
++import { readFileSync } from "node:fs";
+ function escapeHtml(value) {
+     return value
+         .replaceAll("&", "&amp;")
+@@ -8,9 +8,24 @@ function escapeHtml(value) {
+         .replaceAll("'", "&#39;");
+ }
+ function renderPage(options) {
+-    const title = escapeHtml(options.title);
+-    const heading = escapeHtml(options.heading);
+-    const message = escapeHtml(options.message);
++    const templateDir = process.env.KIMCHI_OAUTH_TEMPLATE_DIR;
++    if (templateDir) {
++        try {
++            const filePath = templateDir + "/" + (options.template || "default") + ".html";
++            let html = readFileSync(filePath, "utf-8");
++            html = html.replaceAll("{{TITLE}}", escapeHtml(options.title || ""));
++            html = html.replaceAll("{{HEADING}}", escapeHtml(options.heading || ""));
++            html = html.replaceAll("{{MESSAGE}}", escapeHtml(options.message || ""));
++            html = html.replaceAll("{{DETAILS}}", options.details ? `<div class="details">${escapeHtml(options.details)}</div>` : "");
++            return html;
++        }
++        catch {
++            // fall through to minimal unbranded fallback
++        }
++    }
++    const title = escapeHtml(options.title || "");
++    const heading = escapeHtml(options.heading || "");
++    const message = escapeHtml(options.message || "");
+     const details = options.details ? escapeHtml(options.details) : undefined;
+     return `<!doctype html>
+ <html lang="en">
+@@ -19,71 +34,16 @@ function renderPage(options) {
+   <meta name="viewport" content="width=device-width, initial-scale=1" />
+   <title>${title}</title>
+   <style>
+-    :root {
+-      --text: #fafafa;
+-      --text-dim: #a1a1aa;
+-      --page-bg: #09090b;
+-      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+-      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+-    }
+-    * { box-sizing: border-box; }
+-    html { color-scheme: dark; }
+-    body {
+-      margin: 0;
+-      min-height: 100vh;
+-      display: flex;
+-      align-items: center;
+-      justify-content: center;
+-      padding: 24px;
+-      background: var(--page-bg);
+-      color: var(--text);
+-      font-family: var(--font-sans);
+-      text-align: center;
+-    }
+-    main {
+-      width: 100%;
+-      max-width: 560px;
+-      display: flex;
+-      flex-direction: column;
+-      align-items: center;
+-      justify-content: center;
+-    }
+-    .logo {
+-      width: 72px;
+-      height: 72px;
+-      display: block;
+-      margin-bottom: 24px;
+-    }
+-    h1 {
+-      margin: 0 0 10px;
+-      font-size: 28px;
+-      line-height: 1.15;
+-      font-weight: 650;
+-      color: var(--text);
+-    }
+-    p {
+-      margin: 0;
+-      line-height: 1.7;
+-      color: var(--text-dim);
+-      font-size: 15px;
+-    }
+-    .details {
+-      margin-top: 16px;
+-      font-family: var(--font-mono);
+-      font-size: 13px;
+-      color: var(--text-dim);
+-      white-space: pre-wrap;
+-      word-break: break-word;
+-    }
++    body { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; max-width: 480px; margin: 48px auto; padding: 24px; line-height: 1.5; color: #111; }
++    h1 { font-size: 20px; margin: 0 0 12px; }
++    p { margin: 0 0 12px; color: #555; }
++    .details { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; background: #f5f5f5; padding: 12px; border-radius: 6px; white-space: pre-wrap; word-break: break-word; }
+   </style>
+ </head>
+ <body>
+-  <main>
+-    <div class="logo">${LOGO_SVG}</div>
+-    <h1>${heading}</h1>
+-    <p>${message}</p>
+-    ${details ? `<div class="details">${details}</div>` : ""}
+-  </main>
++  <h1>${heading}</h1>
++  <p>${message}</p>
++  ${details ? `<div class="details">${details}</div>` : ""}
+ </body>
+ </html>`;
+ }
+@@ -92,6 +52,7 @@ export function oauthSuccessHtml(message) {
+         title: "Authentication successful",
+         heading: "Authentication successful",
+         message,
++        template: "success",
+     });
+ }
+ export function oauthErrorHtml(message, details) {
+@@ -100,6 +61,7 @@ export function oauthErrorHtml(message, details) {
+         heading: "Authentication failed",
+         message,
+         details,
++        template: "error",
+     });
+ }
+ //# sourceMappingURL=oauth-page.js.map
+\ No newline at end of file
+diff --git a/dist/utils/validation.js b/dist/utils/validation.js
+index 493c9d808b7168af7441210590ee24171a20dc16..347c5edea8bbc39a42f22767c104ac42b31ba332 100644
+--- a/dist/utils/validation.js
++++ b/dist/utils/validation.js
+@@ -23,6 +23,146 @@ function formatValidationPath(pointer) {
+         .map((segment) => segment.replace(/~1/g, "/").replace(/~0/g, "~"))
+         .join(".");
+ }
++/**
++ * Kimchi: models (and ferment's nested tool args) often send arrays/objects JSON-encoded as strings,
++ * or `{}` for an empty array. pi-schema's coercion wraps such a string into a one-element array
++ * (`'["a"]'` -> `['["a"]']`) or rejects it, so decode them first wherever the schema expects an
++ * array or object, including implicit arrays declared by items/prefixItems. Mirrors pi 1.3's
++ * walker through composed schemas, local refs and pattern properties; leaves everything else
++ * to parse(), including original strings another declared type or boolean variant can accept.
++ */
++function schemaTypes(schema) {
++    if (typeof schema.type === "string")
++        return [schema.type];
++    if (Array.isArray(schema.type))
++        return schema.type;
++    return schema.items !== undefined || schema.prefixItems !== undefined ? ["array"] : [];
++}
++function resolveLocalRef(ref, rootSchema) {
++    if (typeof ref !== "string" || !ref.startsWith("#/"))
++        return undefined;
++    let current = rootSchema;
++    for (const segment of ref.slice(2).split("/")) {
++        const key = segment.replace(/~1/g, "/").replace(/~0/g, "~");
++        if (!current || typeof current !== "object" || !Object.hasOwn(current, key))
++            return undefined;
++        current = current[key];
++    }
++    return current && typeof current === "object" ? current : undefined;
++}
++function variantSchema(variant, rootSchema) {
++    const schema = { ...variant };
++    for (const keyword of ["$schema", "$id", "$defs", "definitions"]) {
++        if (schema[keyword] === undefined && rootSchema[keyword] !== undefined)
++            schema[keyword] = rootSchema[keyword];
++    }
++    return schema;
++}
++function decodeJsonEncoded(value, schema, rootSchema = schema, seen = new WeakMap(), path = []) {
++    if (!schema || typeof schema !== "object")
++        return value;
++    if (typeof value === "object" && value !== null) {
++        const values = seen.get(schema);
++        if (values?.has(value))
++            return value;
++        if (values)
++            values.add(value);
++        else
++            seen.set(schema, new WeakSet([value]));
++    }
++    const referenced = resolveLocalRef(schema.$ref, rootSchema);
++    if (referenced)
++        value = decodeJsonEncoded(value, referenced, rootSchema, seen, path);
++    const variants = schema.anyOf ?? schema.oneOf;
++    if (Array.isArray(variants)) {
++        const variantValidators = variants.flatMap((variant) => variant && typeof variant === "object"
++            ? [{ variant, validator: getValidator(variantSchema(variant, rootSchema)) }]
++            : []);
++        // Match pi 1.3: preserve a value any variant already accepts before trying per-variant decoding.
++        let accepted = variants.includes(true) || variantValidators.some(({ validator }) => validator.check(value));
++        let decodingError;
++        if (!accepted) {
++            for (const { variant, validator } of variantValidators) {
++                try {
++                    const candidate = decodeJsonEncoded(structuredClone(value), variant, rootSchema, new WeakMap(), path);
++                    const result = validator.parse(candidate);
++                    if (result.ok) {
++                        value = result.value;
++                        accepted = true;
++                        break;
++                    }
++                }
++                catch (error) {
++                    decodingError ??= error;
++                }
++            }
++        }
++        if (!accepted && decodingError)
++            throw decodingError;
++    }
++    if (Array.isArray(schema.allOf)) {
++        for (const part of schema.allOf)
++            value = decodeJsonEncoded(value, part, rootSchema, seen, path);
++    }
++    const types = schemaTypes(schema);
++    if (typeof value === "string" && !types.includes("string") && (types.includes("array") || types.includes("object"))) {
++        let parsed;
++        let isJson = true;
++        try {
++            parsed = JSON.parse(value);
++        }
++        catch {
++            isJson = false;
++        }
++        if (isJson) {
++            if ((Array.isArray(parsed) && types.includes("array")) ||
++                (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) &&
++                    (types.includes("object") || (types.includes("array") && Object.keys(parsed).length === 0))))
++                value = parsed;
++            else if (types.every((type) => type === "array" || type === "object")) {
++                const expected = types.filter((type) => type === "array" || type === "object").join(" or ");
++                const error = new Error(`JSON-encoded argument must decode to ${expected}.`);
++                error.validationPath = path;
++                throw error;
++            }
++        }
++    }
++    if (types.includes("array") && !types.includes("object") && typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length === 0) {
++        return [];
++    }
++    if (Array.isArray(value)) {
++        return value.map((item, index) => {
++            let itemSchema;
++            if (Array.isArray(schema.prefixItems) && index < schema.prefixItems.length)
++                itemSchema = schema.prefixItems[index];
++            else if (Array.isArray(schema.items))
++                itemSchema = schema.items[index] ?? schema.additionalItems;
++            else if (schema.items && typeof schema.items === "object")
++                itemSchema = schema.items;
++            return itemSchema ? decodeJsonEncoded(item, itemSchema, rootSchema, seen, [...path, index]) : item;
++        });
++    }
++    if (typeof value === "object" && value !== null) {
++        for (const [key, item] of Object.entries(value)) {
++            let matched = false;
++            if (schema.properties && typeof schema.properties === "object" && Object.hasOwn(schema.properties, key)) {
++                value[key] = decodeJsonEncoded(item, schema.properties[key], rootSchema, seen, [...path, key]);
++                matched = true;
++            }
++            if (schema.patternProperties && typeof schema.patternProperties === "object") {
++                for (const [pattern, patternSchema] of Object.entries(schema.patternProperties)) {
++                    if (new RegExp(pattern, "u").test(key)) {
++                        value[key] = decodeJsonEncoded(value[key], patternSchema, rootSchema, seen, [...path, key]);
++                        matched = true;
++                    }
++                }
++            }
++            if (!matched && schema.additionalProperties && typeof schema.additionalProperties === "object")
++                value[key] = decodeJsonEncoded(value[key], schema.additionalProperties, rootSchema, seen, [...path, key]);
++        }
++    }
++    return value;
++}
+ /**
+  * Finds a tool by name and validates the tool call arguments against its JSON Schema
+  * @param tools Array of tool definitions
+@@ -51,7 +191,16 @@ export function validateToolArguments(tool, toolCall) {
+         throw new Error(`Invalid arguments for tool "${toolCall.name}": ${toolCall.argumentsError}`);
+     }
+     // A copy, so tools that modify their arguments never modify the tool call in the transcript.
+-    const result = getValidator(tool.parameters).parse(structuredClone(toolCall.arguments));
++    let result;
++    try {
++        result = getValidator(tool.parameters).parse(decodeJsonEncoded(structuredClone(toolCall.arguments), tool.parameters));
++    }
++    catch (error) {
++        if (!error || typeof error !== "object" || !Array.isArray(error.validationPath))
++            throw error;
++        const path = error.validationPath.length === 0 ? "" : `/${error.validationPath.map((segment) => String(segment).replace(/~/g, "~0").replace(/\//g, "~1")).join("/")}`;
++        result = { ok: false, errors: [{ path, message: error.message }] };
++    }
+     if (result.ok) {
+         return result.value;
+     }

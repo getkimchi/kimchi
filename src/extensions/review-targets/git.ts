@@ -8,30 +8,47 @@ import { ReviewTargetError } from "./types.js"
 const MAX_GIT_OUTPUT_BYTES = 64 * 1024 * 1024
 const GIT_TIMEOUT_MS = 120_000
 export const OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
-const resolutionFetchAuthorization = new AsyncLocalStorage<boolean>()
+interface ReviewFetchAuthorization {
+	authorized: boolean
+	config?: readonly string[]
+	env?: NodeJS.ProcessEnv
+}
 
-/** Keep network authorization local to one resolution, including its concurrent object reads. */
-export function withReviewTargetFetchAuthorization<T>(authorized: boolean, operation: () => T): T {
-	return resolutionFetchAuthorization.run(authorized, operation)
+const resolutionFetchAuthorization = new AsyncLocalStorage<ReviewFetchAuthorization>()
+
+/** Keep network authorization and provider-scoped credentials local to one resolution. */
+export function withReviewTargetFetchAuthorization<T>(
+	authorized: boolean,
+	operation: () => T,
+	authentication: Pick<GitRunOptions, "config" | "env"> = {},
+): T {
+	const inherited = resolutionFetchAuthorization.getStore()
+	if (authentication.config === undefined && authentication.env === undefined && inherited) return operation()
+	return resolutionFetchAuthorization.run({ authorized, ...authentication }, operation)
 }
 
 function lazyFetchAllowed(explicit: boolean | undefined): boolean {
-	return explicit ?? resolutionFetchAuthorization.getStore() ?? false
+	return explicit ?? resolutionFetchAuthorization.getStore()?.authorized ?? false
 }
 
-type GitProcessError = Error & { code?: number | string }
+type GitProcessError = Error & { code?: number | string; killed?: boolean }
 
 interface RawGitResult {
 	stdout: Buffer
 	stderr: Buffer
 	failure?: GitProcessError
+	timedOut?: boolean
 }
 
 export interface GitRunOptions {
 	input?: Buffer | string
-	env?: Record<string, string>
+	env?: NodeJS.ProcessEnv
 	signal?: AbortSignal
 	allowFailure?: boolean
+	/** Per-command timeout override in milliseconds. */
+	timeout?: number
+	/** Additional `git -c` key/value pairs; values are never written to repository config. */
+	config?: readonly string[]
 	/** Per-command override; resolution-scoped authorization normally supplies this. */
 	lazyFetch?: boolean
 }
@@ -41,6 +58,16 @@ export interface GitResult {
 	exitCode: number
 	stderr: string
 	failure?: GitProcessError
+	timedOut?: boolean
+}
+
+function sanitizeGitStderr(stderr: string): string {
+	const progress = /^(?:remote:\s+)?[A-Za-z][A-Za-z ]*:\s*\d{1,3}%\s+\(\d+\/\d+\)/
+	return stderr
+		.split(/[\r\n]/)
+		.map((line) => line.trim())
+		.filter((line) => line && !progress.test(line))
+		.join("\n")
 }
 
 export class GitCommandError extends Error {
@@ -48,9 +75,10 @@ export class GitCommandError extends Error {
 		readonly args: readonly string[],
 		readonly exitCode: number | undefined,
 		readonly stderr: string,
-		options?: { cause?: unknown },
+		options?: { cause?: unknown; detail?: string },
 	) {
-		super(`git ${args.join(" ")} failed${stderr.trim() ? `: ${stderr.trim()}` : ""}`, options)
+		const detail = sanitizeGitStderr(options?.detail ?? stderr)
+		super(`git ${args.join(" ")} failed${detail ? `: ${detail}` : ""}`, { cause: options?.cause })
 	}
 }
 
@@ -66,14 +94,16 @@ function exitCode(failure: GitProcessError | undefined): number {
 
 /** Turn a failed result back into the error that permissive callers must not mistake for absence. */
 export function gitResultError(args: readonly string[], result: GitResult, lazyFetch?: boolean): Error {
-	const detail = result.stderr.trim() || result.failure?.message || "unknown Git failure"
+	const diagnostic =
+		sanitizeGitStderr(result.stderr) || sanitizeGitStderr(result.failure?.message ?? "") || "unknown Git failure"
+	const detail = result.timedOut ? `Git command timed out. ${diagnostic}` : diagnostic
 	if (!lazyFetchAllowed(lazyFetch) && missingObjectOutput(detail)) {
 		return new ReviewTargetError(
 			"missing_object",
 			`${detail}. An object is unavailable locally and lazy fetching is disabled. Make the promisor reachable and retry with --fetch.`,
 		)
 	}
-	return new GitCommandError(args, exitCode(result.failure), detail, { cause: result.failure })
+	return new GitCommandError(args, exitCode(result.failure), result.stderr, { cause: result.failure, detail })
 }
 
 function finished(raw: RawGitResult): GitResult {
@@ -82,6 +112,7 @@ function finished(raw: RawGitResult): GitResult {
 		stderr: raw.stderr.toString("utf8"),
 		exitCode: exitCode(raw.failure),
 		...(raw.failure ? { failure: raw.failure } : {}),
+		...(raw.timedOut ? { timedOut: true } : {}),
 	}
 }
 
@@ -99,13 +130,20 @@ function runRaw(
 			["-c", "core.fsmonitor=false", "-c", `core.hooksPath=${hooksDir}`, ...extraConfig, "-C", cwd, ...args],
 			{
 				encoding: "buffer",
-				timeout: GIT_TIMEOUT_MS,
+				timeout: options.timeout ?? GIT_TIMEOUT_MS,
 				maxBuffer: MAX_GIT_OUTPUT_BYTES,
 				env,
 				signal: options.signal,
 			},
 			(error, stdout, stderr) => {
-				resolve({ stdout, stderr, ...(error ? { failure: error as GitProcessError } : {}) })
+				const failure = error as GitProcessError | null
+				const timedOut = failure?.killed === true && !options.signal?.aborted
+				resolve({
+					stdout,
+					stderr,
+					...(failure ? { failure } : {}),
+					...(timedOut ? { timedOut: true } : {}),
+				})
 			},
 		)
 		child.stdin?.on("error", () => {})
@@ -137,6 +175,8 @@ function filterOverrides(output: Buffer): string[] {
 			`filter.${driver}.smudge=`,
 			"-c",
 			`filter.${driver}.process=`,
+			"-c",
+			`filter.${driver}.required=false`,
 		])
 }
 
@@ -162,6 +202,7 @@ export async function gitBytes(cwd: string, args: readonly string[], options: Gi
 		delete env[key]
 	if (!lazyFetchAllowed(options.lazyFetch)) env.GIT_NO_LAZY_FETCH = "1"
 	else env.GIT_NO_LAZY_FETCH = undefined
+	Object.assign(env, resolutionFetchAuthorization.getStore()?.env)
 	Object.assign(env, options.env)
 
 	const hooksDir = await mkdtemp(join(tmpdir(), "kimchi-review-no-hooks-"))
@@ -182,7 +223,20 @@ export async function gitBytes(cwd: string, args: readonly string[], options: Gi
 			if (!options.allowFailure) throw gitResultError(args, result, options.lazyFetch)
 			return result
 		}
-		const raw = await runRaw(cwd, args, env, hooksDir, filterOverrides(filters.stdout), options)
+		const raw = await runRaw(
+			cwd,
+			args,
+			env,
+			hooksDir,
+			[
+				...[...(resolutionFetchAuthorization.getStore()?.config ?? []), ...(options.config ?? [])].flatMap((value) => [
+					"-c",
+					value,
+				]),
+				...filterOverrides(filters.stdout),
+			],
+			options,
+		)
 		const result = finished(raw)
 		if (raw.failure && !options.allowFailure) throw gitResultError(args, result, options.lazyFetch)
 		return result

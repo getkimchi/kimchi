@@ -4,6 +4,7 @@ import type { SessionNotification } from "@agentclientprotocol/sdk/unstable"
 import type { Api, Model } from "@earendil-works/pi-ai"
 import type { AgentSession, ExtensionAPI, ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent"
 import { resolveGatewayCredentials } from "../../../auth/gateway-credentials.js"
+import type { SessionResourceFlags } from "../../../cli-args.js"
 import { loadConfig } from "../../../config.js"
 import { resolveWorkspaceSpec } from "../../../sandbox/cloud/spec.js"
 import { loadWorkspaceFile } from "../../../sandbox/cloud/workspace-file.js"
@@ -13,7 +14,6 @@ import { SESSION_TAG_PARENT_SESSION_ID } from "../../../sandbox/worker/types.js"
 import { runAsAgentWorker } from "../../agent-worker-context.js"
 import type { RemoteGitWorkflow } from "../../remote-run/git-workflow.js"
 import { captureBaseline, resolveSandboxGitConnection, SandboxGitError } from "../../remote-run/sandbox-git.js"
-import type { ReviewPermissionPolicy } from "../../review-runner/execution.js"
 import { type ClonePlan, resolveClonePlan } from "../../teleport/provisioning/clone-plan.js"
 import { resolveGitToken } from "../../teleport/provisioning/git-token.js"
 import { repoBasename } from "../../teleport/provisioning/paths.js"
@@ -89,8 +89,6 @@ export interface SpawnOptions {
 	cwd?: string
 	/** Inline extensions appended to the child session's loader (load even with extensions disabled). */
 	extensionFactories?: InlineExtension[]
-	/** Review execution controls bound to this child's private checkout and parent approvals. */
-	reviewExecution?: ReviewPermissionPolicy
 	/** Extra inline tool names the host activates for an isolated child. */
 	additionalToolNames?: readonly string[]
 	/** Keep project settings and configuration in the invoking session when cwd names a review worktree. */
@@ -240,6 +238,7 @@ export class AgentManager {
 		onSessionCreated?: OnAgentSessionCreated,
 		onSessionResumed?: OnAgentSessionResumed,
 		onQueuedAbort?: OnAgentComplete,
+		private readonly resources: SessionResourceFlags = {},
 	) {
 		this.onComplete = onComplete
 		this.onStart = onStart
@@ -375,6 +374,7 @@ export class AgentManager {
 		const runPromise = record.remote
 			? this._runRemote(record, prompt, options, ctx)
 			: runAgent(ctx, type, prompt, {
+					...this.resources,
 					pi,
 					model: options.model,
 					maxTurns: options.maxTurns,
@@ -384,7 +384,6 @@ export class AgentManager {
 					maxDuration: options.maxDuration,
 					cwd: options.cwd,
 					extensionFactories: options.extensionFactories,
-					reviewExecution: options.reviewExecution,
 					additionalToolNames: options.additionalToolNames,
 					isolateProjectConfiguration: options.isolateProjectConfiguration,
 					agentId: record.id,
@@ -483,11 +482,7 @@ export class AgentManager {
 							record.completedAt ??= Date.now()
 							record.latestOutcome = buildAgentOutcome(record)
 
-							if (record.isBackground) {
-								this.decrementRunningBackground()
-								if (!this.disposed) this.onComplete?.(record)
-								this.drainQueue()
-							}
+							this.finalizeTerminalRun(record)
 							return finalText
 						},
 					)
@@ -499,11 +494,7 @@ export class AgentManager {
 						record.completedAt ??= Date.now()
 						record.latestOutcome = buildAgentOutcome(record)
 
-						if (record.isBackground) {
-							this.decrementRunningBackground()
-							if (!this.disposed) this.onComplete?.(record)
-							this.drainQueue()
-						}
+						this.finalizeTerminalRun(record)
 						return ""
 					})
 					.finally(() => {
@@ -513,6 +504,18 @@ export class AgentManager {
 					})
 
 		record.promise = promise
+	}
+
+	/** Finalize a terminal local run uniformly on success and error. */
+	private finalizeTerminalRun(record: AgentRecord): void {
+		if (!record.isBackground && !record.foregroundCompletionPending) return
+		if (record.isBackground) this.decrementRunningBackground()
+		// A disposed outgoing manager may hand off this obligation.
+		if (!this.disposed) {
+			record.foregroundCompletionPending = false
+			this.onComplete?.(record)
+		}
+		if (record.isBackground) this.drainQueue()
 	}
 
 	/**
@@ -1131,7 +1134,20 @@ export class AgentManager {
 			this.queue = this.queue.filter((q) => q.id !== id)
 			record.status = "stopped"
 			record.completedAt = Date.now()
-			this.onQueuedAbort?.(record)
+			// No run will settle for this record, so report it here. Otherwise its
+			// completion notice is lost and a join group waits on it forever.
+			// onComplete already publishes the terminal lifecycle event, so
+			// onQueuedAbort is only the fallback.
+			// The record is already stopped and dequeued, so a failed report must not
+			// turn into a failed stop for the caller (Stop all).
+			try {
+				if (!this.disposed && this.onComplete) this.onComplete(record)
+				else this.onQueuedAbort?.(record)
+			} catch (err) {
+				console.warn(
+					`[agent-manager] completion report for stopped agent ${id} failed: ${err instanceof Error ? err.message : err}`,
+				)
+			}
 			return true
 		}
 
@@ -1512,13 +1528,16 @@ export class AgentManager {
 						return ""
 					},
 				)
-			} else if (record.isBackground && !isActiveStatus(record.status) && !midResumeIds.has(record.id)) {
-				// Settled in the staging gap — fire the adoption-side settle now so
-				// the replacement session still gets the completion notification.
-				// No runningBackground bookkeeping: this record never occupied a
-				// slot under this manager.
+			} else if (
+				(record.isBackground || record.foregroundCompletionPending) &&
+				!isActiveStatus(record.status) &&
+				!midResumeIds.has(record.id)
+			) {
+				// Settled in the staging gap: consume the completion marker retained
+				// by the disposed outgoing manager. Never consume a foreground slot.
+				record.foregroundCompletionPending = false
 				if (!this.disposed) this.onComplete?.(record)
-				this.drainQueue()
+				if (record.isBackground) this.drainQueue()
 			}
 		}
 		for (const entry of queued) {
@@ -1546,10 +1565,11 @@ export class AgentManager {
 	 *  promise was still set), and resumptions must never notify — but the
 	 *  slot accounting is still owed. */
 	private settleAdopted(record: AgentRecord, options?: { skipNotify?: boolean }): void {
-		if (!record.isBackground) return
-		this.decrementRunningBackground()
+		if (!record.isBackground && !record.foregroundCompletionPending) return
+		if (record.isBackground) this.decrementRunningBackground()
+		record.foregroundCompletionPending = false
 		if (!options?.skipNotify && !this.disposed) this.onComplete?.(record)
-		this.drainQueue()
+		if (record.isBackground) this.drainQueue()
 	}
 
 	/** Stops all agents. Remote runs are spared when `skipRemote` is set —
@@ -1597,6 +1617,16 @@ export class AgentManager {
 			if (record.isBackground === true && !record.remote && isActiveStatus(record.status)) count++
 		}
 		return count
+	}
+
+	/** Resolves when the record's current run or resume has settled. abort() marks a
+	 *  record stopped at once, but its runner may still be ending. The promises are
+	 *  read now, because the run's finally clears record.promise. Never rejects. */
+	whenSettled(id: string): Promise<void> {
+		const record = this.agents.get(id)
+		if (!record) return Promise.resolve()
+		const pending = [record.promise, this.activeResumePromises.get(record)].filter(Boolean)
+		return Promise.allSettled(pending).then(() => {})
 	}
 
 	async waitForAll(options?: { skipRemote?: boolean }): Promise<void> {

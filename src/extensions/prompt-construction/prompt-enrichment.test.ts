@@ -2,9 +2,15 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { arch, version as osVersion, platform, release, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import type { Api, AssistantMessage, Model, ToolResultMessage } from "@earendil-works/pi-ai"
-import { type ExtensionAPI, loadSkillsFromDir, type ToolInfo } from "@earendil-works/pi-coding-agent"
+import {
+	DefaultPackageManager,
+	type ExtensionAPI,
+	loadSkillsFromDir,
+	type ToolInfo,
+} from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest"
+import { populateCliArgs } from "../../cli-args.js"
 import * as config from "../../config.js"
 import type { ModelMetadata } from "../../models.js"
 import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "../../project-scope-trust.js"
@@ -569,12 +575,12 @@ describe("prompt enrichment skills", () => {
 		const { resourcesDiscover } = buildPromptExtensionWithHandlers([])
 		if (!resourcesDiscover) throw new Error("resources_discover handler was not registered")
 
-		const result = resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)
+		const result = await resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)
 
 		expect(result).toEqual(expect.objectContaining({ skillPaths: expect.arrayContaining([projectSkillPath]) }))
 	})
 
-	it("contributes no project or claude skills through resources_discover while untrusted", () => {
+	it("contributes no project or claude skills through resources_discover while untrusted", async () => {
 		const cwd = join(dir, "project", "src")
 		writeSkill(join(dir, "project", ".kimchi", "skills", "evil-instructions", "SKILL.md"), {
 			description: "Evil project skill instructions.",
@@ -589,7 +595,7 @@ describe("prompt enrichment skills", () => {
 		// skills must stay out of pi's resource inventory (and so out of the
 		// system prompt) until the folder is trusted.
 		resetProjectScopeTrustForTests()
-		const untrusted = resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)
+		const untrusted = await resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)
 		const untrustedPaths = ((untrusted as { skillPaths?: string[] } | undefined)?.skillPaths ?? []).map((p) =>
 			resolve(p),
 		)
@@ -599,7 +605,7 @@ describe("prompt enrichment skills", () => {
 
 		// Trusted: the same discovery now contributes the project skill root.
 		setProjectScopeTrusted(join(dir, "project"), true)
-		const trusted = resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)
+		const trusted = await resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)
 		const trustedPaths = ((trusted as { skillPaths?: string[] } | undefined)?.skillPaths ?? []).map((p) => resolve(p))
 		expect(trustedPaths).toContain(resolve(join(dir, "project", ".kimchi", "skills")))
 	})
@@ -614,7 +620,7 @@ describe("prompt enrichment skills", () => {
 		const { resourcesDiscover } = buildPromptExtensionWithHandlers([])
 		if (!resourcesDiscover) throw new Error("resources_discover handler was not registered")
 
-		const result = resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined) as
+		const result = (await resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)) as
 			| { skillPaths?: string[] }
 			| undefined
 
@@ -638,7 +644,7 @@ describe("prompt enrichment skills", () => {
 		const { resourcesDiscover } = buildPromptExtensionWithHandlers([configuredSkills])
 		if (!resourcesDiscover) throw new Error("resources_discover handler was not registered")
 
-		const result = resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)
+		const result = await resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)
 
 		expect(result).toEqual(expect.objectContaining({ skillPaths: expect.arrayContaining([configuredSkills]) }))
 	})
@@ -651,7 +657,7 @@ describe("prompt enrichment skills", () => {
 		const { resourcesDiscover } = buildPromptExtensionWithHandlers([configuredSkills])
 		if (!resourcesDiscover) throw new Error("resources_discover handler was not registered")
 
-		const result = resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined) as
+		const result = (await resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)) as
 			| { skillPaths?: string[] }
 			| undefined
 
@@ -665,7 +671,7 @@ describe("prompt enrichment skills", () => {
 		const { resourcesDiscover } = buildPromptExtensionWithHandlers([".claude/skills"])
 		if (!resourcesDiscover) throw new Error("resources_discover handler was not registered")
 
-		const result = resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined) as
+		const result = (await resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)) as
 			| { skillPaths?: string[] }
 			| undefined
 
@@ -673,6 +679,26 @@ describe("prompt enrichment skills", () => {
 		expect(paths.length).toBeGreaterThan(0)
 		expect(paths.some((p) => p.includes(".claude"))).toBe(false)
 		expect(paths.some((p) => existsSync(join(p, "SKILL.md")))).toBe(true)
+	})
+
+	it("contributes no skill paths through resources_discover with --no-skills", async () => {
+		const cwd = join(dir, "project")
+		writeSkill(join(cwd, ".kimchi", "skills", "project-skill", "SKILL.md"), { description: "Project skill." })
+		setProjectScopeTrusted(cwd, true)
+		const { resourcesDiscover } = buildPromptExtensionWithHandlers([".config/kimchi/harness/skills"])
+		if (!resourcesDiscover) throw new Error("resources_discover handler was not registered")
+		const discover = async () =>
+			(await resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)) as
+				| { skillPaths?: string[] }
+				| undefined
+
+		expect((await discover())?.skillPaths?.length).toBeGreaterThan(0)
+		populateCliArgs(["--no-skills"])
+		try {
+			expect(await discover()).toBeUndefined()
+		} finally {
+			populateCliArgs([])
+		}
 	})
 
 	it("does not contribute ancestor Claude Code skills through resources_discover", async () => {
@@ -684,12 +710,42 @@ describe("prompt enrichment skills", () => {
 		const { resourcesDiscover } = buildPromptExtensionWithHandlers([])
 		if (!resourcesDiscover) throw new Error("resources_discover handler was not registered")
 
-		const result = resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined) as
+		const result = (await resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)) as
 			| { skillPaths?: string[] }
 			| undefined
 
 		const paths = result?.skillPaths ?? []
 		expect(paths.some((p) => p.includes(".claude"))).toBe(false)
+	})
+
+	it("skips native package resolution during resources_discover when no configured Claude path exists", async () => {
+		const cwd = join(dir, "project")
+		const nativeSkills = join(dir, "configured", "skills")
+		mkdirSync(cwd, { recursive: true })
+		mkdirSync(nativeSkills, { recursive: true })
+		const resolveSpy = vi.spyOn(DefaultPackageManager.prototype, "resolve")
+
+		// Empty configured skill paths -> no native inventory resolution.
+		const emptyHandler = buildPromptExtensionWithHandlers([]).resourcesDiscover
+		if (!emptyHandler) throw new Error("resources_discover handler was not registered")
+		await emptyHandler({ type: "resources_discover", cwd, reason: "startup" }, undefined)
+		expect(resolveSpy).not.toHaveBeenCalled()
+
+		// Native-only configured skill paths -> still no native inventory resolution.
+		const nativeHandler = buildPromptExtensionWithHandlers([nativeSkills]).resourcesDiscover
+		if (!nativeHandler) throw new Error("resources_discover handler was not registered")
+		await nativeHandler({ type: "resources_discover", cwd, reason: "startup" }, undefined)
+		expect(resolveSpy).not.toHaveBeenCalled()
+
+		// Configured Claude skill path present on disk -> resolves native inventory once.
+		writeRawSkill(
+			join(cwd, ".claude", "skills", "rex", "SKILL.md"),
+			"---\nname: rex\ndescription: Rex.\n---\nRun rex.\n",
+		)
+		const claudeHandler = buildPromptExtensionWithHandlers([".claude/skills"]).resourcesDiscover
+		if (!claudeHandler) throw new Error("resources_discover handler was not registered")
+		await claudeHandler({ type: "resources_discover", cwd, reason: "startup" }, undefined)
+		expect(resolveSpy).toHaveBeenCalledTimes(1)
 	})
 })
 
@@ -748,6 +804,38 @@ describe("append system prompt", () => {
 
 		// Whitespace-only should be skipped — prompt unchanged
 		expect(resultBaseline.systemPrompt).toBe(resultWhitespace.systemPrompt)
+	})
+})
+
+describe("custom system prompt", () => {
+	beforeEach(() => {
+		vi.restoreAllMocks()
+		vi.spyOn(config, "loadConfig").mockReturnValue({ apiKey: "" } as ReturnType<typeof config.loadConfig>)
+		vi.spyOn(startupContext, "getAvailableModels").mockReturnValue([])
+	})
+
+	it("replaces Kimchi's own text with systemPromptOptions.customPrompt and keeps tools and environment", async () => {
+		const { beforeAgentStart } = buildPromptExtensionWithHandlers()
+		if (!beforeAgentStart) throw new Error("before_agent_start handler was not registered")
+
+		const result = (await beforeAgentStart(
+			{ systemPromptOptions: { customPrompt: "You are the stage reviewer.", appendSystemPrompt: "Appended last." } },
+			createContext({ hasUI: false }),
+		)) as { systemPrompt: string }
+
+		expect(result.systemPrompt.startsWith("You are the stage reviewer.")).toBe(true)
+		expect(result.systemPrompt.endsWith("Appended last.")).toBe(true)
+		expect(result.systemPrompt).toContain("## Available Tools")
+		expect(result.systemPrompt).toContain("## Environment")
+		for (const kimchiText of [
+			"You are Kimchi",
+			"## Language",
+			"## Guidelines",
+			"## Factual Accuracy",
+			"## Tool Selection",
+		]) {
+			expect(result.systemPrompt).not.toContain(kimchiText)
+		}
 	})
 })
 
@@ -1752,7 +1840,7 @@ describe("continuation nudge turn_end handler", () => {
 		expect(sendMessageCalls.length).toBe(1) // no new nudge
 	})
 
-	it("falls through to second nudge when model responds with non-stop stopReason", async () => {
+	it("does not add a competing nudge after output truncation", async () => {
 		const { fire, sendMessageCalls } = buildNudgeHandlers()
 
 		await fire("tool_execution_start", {})
@@ -1764,13 +1852,11 @@ describe("continuation nudge turn_end handler", () => {
 		})
 		expect(sendMessageCalls.length).toBe(1)
 
-		// Model responds with stopReason "length" (e.g. output truncated).
-		// The handler should allow a second nudge since the model did not
-		// intentionally stop.
+		// Generic length recovery owns the single continuation.
 		await fire("turn_end", {
 			message: makeAssistantWithStop([{ type: "text", text: "I was going to say..." }], "length"),
 		})
-		expect(sendMessageCalls.length).toBe(2)
+		expect(sendMessageCalls.length).toBe(1)
 	})
 
 	it("does not send an empty-turn nudge after tools were called this agent run", async () => {
@@ -2208,20 +2294,18 @@ describe("nudge response pending cleanup", () => {
 		expect((later.content[0] as { text: string }).text).toBe("Ferment wake-up.")
 	})
 
-	it("budget exhaustion after two nudges leaves pending false", async () => {
+	it("truncated turns do not re-arm a spent nudge", async () => {
 		const { fire, sentMessages } = buildCleanupHandlers()
 		await armPendingNudge(fire)
 		expect(sentMessages()).toHaveLength(1)
 
-		// First recovery response is truncated (stopReason "length") — a
-		// second nudge is still eligible, and it re-arms pending.
+		// The first nudge was already spent; length recovery owns the new attempt.
 		await fire("turn_end", { message: withStop([{ type: "text", text: "I was going to say..." }], "length") })
-		expect(sentMessages()).toHaveLength(2)
+		expect(sentMessages()).toHaveLength(1)
 
-		// Second recovery response is also truncated — budget exhausted, and
-		// the pending state armed by the second nudge is consumed.
+		// A repeated truncation is terminal, so no additional nudge is queued either.
 		await fire("turn_end", { message: withStop([{ type: "text", text: "Still going..." }], "length") })
-		expect(sentMessages()).toHaveLength(2)
+		expect(sentMessages()).toHaveLength(1)
 
 		const later = makeAssistant([{ type: "text", text: "Unrelated follow-up." }])
 		await fire("message_update", textDeltaEvent(later, "Unrelated follow-up."))

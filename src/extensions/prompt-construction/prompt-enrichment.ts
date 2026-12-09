@@ -29,6 +29,7 @@ import { arch, homedir, version as osVersion, platform, userInfo } from "node:os
 import { join } from "node:path"
 import type { AssistantMessage, ToolCall } from "@earendil-works/pi-ai"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
+import { getParsedCliArgs, type SessionResourceFlags } from "../../cli-args.js"
 import { loadConfig } from "../../config.js"
 import { isWithinDeprecationNotifyWindow } from "../../model-deprecation.js"
 import { isResourceEnabled } from "../../resources/store.js"
@@ -42,7 +43,8 @@ import { getGitBranch } from "../../utils.js"
 import { isAgentWorker } from "../agent-worker-context.js"
 import { isAutoRoutedModel } from "../auto-model/constants.js"
 import { getEffectiveModel } from "../auto-model/state.js"
-import { getConfiguredSkillResourcePaths } from "../claude-code-skills/definition.js"
+import { getConfiguredSkillResourcePaths, hasConfiguredClaudeCodeSkillPaths } from "../claude-code-skills/definition.js"
+import { loadEnabledNativeSkillPaths } from "../claude-code-skills/enabled-natives.js"
 import { bumpStallCounter, fireStepStallSteerIfStalled } from "../ferment/todo-sync.js"
 import {
 	ASSISTANT_OUTPUT_WITHHELD,
@@ -218,7 +220,7 @@ export function isSubagent(): boolean {
  * which re-runs after the trust decision (pi reloads resources post-trust),
  * always sees the current config instead of a startup-time snapshot.
  */
-export default function (getSkillPathsFromConfig: () => string[]) {
+export default function (getSkillPathsFromConfig: () => string[], resources: SessionResourceFlags = {}) {
 	return (pi: ExtensionAPI) => {
 		const subagentMode = isSubagent()
 
@@ -724,16 +726,24 @@ export default function (getSkillPathsFromConfig: () => string[]) {
 		let cachedContextFiles: ContextFile[] | undefined
 		let cachedGitRemote: string | undefined | null = null
 
-		pi.on("resources_discover", (event) => {
+		pi.on("resources_discover", async (event) => {
 			// Contribute Kimchi-only skill sources to pi's resource inventory so
 			// every downstream surface (base prompt skills section, /skill:<name>,
 			// autocomplete, /resources) sees them. All discovery, filtering, and
 			// collision-avoidance logic lives in resolveSkillPathsForDiscovery.
-			const extraPaths = getConfiguredSkillResourcePaths(event.cwd, getSkillPathsFromConfig(), {
+			// --no-skills stops these too; Pi still loads explicit --skill paths.
+			if (resources.noSkills || getParsedCliArgs().options["no-skills"]) return undefined
+			const configuredSkillPaths = getSkillPathsFromConfig()
+			const enabledNativeSkillPaths = hasConfiguredClaudeCodeSkillPaths(event.cwd, configuredSkillPaths)
+				? await loadEnabledNativeSkillPaths(event.cwd)
+				: undefined
+			const extraPaths = getConfiguredSkillResourcePaths(event.cwd, configuredSkillPaths, {
 				// Bundled skills may shadow external skills by name while their own
 				// resource toggle is enabled (documents → Anthropic office skills);
 				// configured .claude paths are a second advertisement channel for the
 				// same tree, so the shadowing must gate this channel too.
+				skipNativeDuplicates: true,
+				enabledNativeSkillPaths,
 				excludeSkillNames: collectBundledDisabledSkillNames().keys(),
 			})
 			const skillPaths = resolveSkillPathsForDiscovery(event.cwd, { extraPaths })
@@ -747,9 +757,11 @@ export default function (getSkillPathsFromConfig: () => string[]) {
 
 			const activeToolNames = new Set(pi.getActiveTools())
 			const tools = pi.getAllTools().filter((tool) => activeToolNames.has(tool.name))
-			cachedContextFiles ??= loadContextFiles(ctx.cwd, {
-				includeClaudeCodeInstructions: isResourceEnabled(CLAUDE_CODE_INSTRUCTIONS_RESOURCE_ID),
-			})
+			cachedContextFiles ??= resources.noContextFiles
+				? []
+				: loadContextFiles(ctx.cwd, {
+						includeClaudeCodeInstructions: isResourceEnabled(CLAUDE_CODE_INSTRUCTIONS_RESOURCE_ID),
+					})
 			// Read skills from pi's resolved resource inventory (system prompt
 			// options) so the rebuilt prompt advertises exactly what pi
 			// loaded — honoring settings.json, --skill/--no-skills, trust,
@@ -805,10 +817,11 @@ export default function (getSkillPathsFromConfig: () => string[]) {
 				sessionId,
 				hasUserLoop: hasUserLoop(),
 				language: pinnedLanguage,
+				customPrompt: event.systemPromptOptions?.customPrompt?.trim(),
 			})
 
 			// The rebuilt prompt replaces pi's base prompt entirely, which would
-			// silently drop --append-system-prompt flag values (and SYSTEM/
+			// silently drop --append-system-prompt flag values (and
 			// APPEND_SYSTEM.md content) collected by pi's resource loader.
 			// Re-append them so per-session prompt extensions keep working,
 			// e.g. orchestrators embedding kimchi as a managed agent.

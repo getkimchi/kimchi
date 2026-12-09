@@ -541,4 +541,74 @@ describe("PromptEditor", () => {
 			expect(lines[1].startsWith("❯ ")).toBe(true)
 		})
 	})
+
+	describe("after-Esc handler", () => {
+		const ESC = "\x1b"
+		const interruptKeybindings = () =>
+			makeKeybindings({ matches: (data, action) => action === "app.interrupt" && data === ESC })
+
+		it("runs upstream's onEscape first, then the after-Esc handler", () => {
+			const { editor } = makeEditor(interruptKeybindings())
+			const calls: string[] = []
+			editor.onEscape = () => calls.push("upstream")
+			editor.setAfterEscapeHandler(() => calls.push("after"))
+			editor.handleInput(ESC)
+			expect(calls).toEqual(["upstream", "after"])
+		})
+
+		it("tells the handler the editor was empty before Esc", () => {
+			const { editor } = makeEditor(interruptKeybindings())
+			const after = vi.fn()
+			editor.setAfterEscapeHandler(after)
+			editor.handleInput(ESC)
+			expect(after).toHaveBeenCalledWith({ editorWasEmpty: true })
+		})
+
+		it("treats whitespace-only text as empty, like upstream's Esc", () => {
+			const { editor } = makeEditor(interruptKeybindings())
+			const after = vi.fn()
+			editor.setAfterEscapeHandler(after)
+			editor.setText("  \n ")
+			editor.handleInput(ESC)
+			expect(after).toHaveBeenCalledWith({ editorWasEmpty: true })
+		})
+
+		// Upstream clears the text when Esc leaves bash mode, so the state must be read first.
+		it("reports the text as it was before upstream's Esc changed it", () => {
+			const { editor } = makeEditor(interruptKeybindings())
+			const after = vi.fn()
+			editor.onEscape = () => editor.setText("")
+			editor.setAfterEscapeHandler(after)
+			editor.setText("!ls")
+			editor.handleInput(ESC)
+			expect(after).toHaveBeenCalledWith({ editorWasEmpty: false })
+		})
+
+		it("does not run while autocomplete is showing", () => {
+			const { editor } = makeEditor(interruptKeybindings())
+			const after = vi.fn()
+			editor.setAfterEscapeHandler(after)
+			vi.spyOn(editor, "isShowingAutocomplete").mockReturnValue(true)
+			editor.handleInput(ESC)
+			expect(after).not.toHaveBeenCalled()
+		})
+
+		it("never runs for other keys", () => {
+			const { editor } = makeEditor(interruptKeybindings())
+			const after = vi.fn()
+			editor.setAfterEscapeHandler(after)
+			editor.handleInput("a")
+			editor.handleInput("\r")
+			expect(after).not.toHaveBeenCalled()
+		})
+
+		it("stops running once the handler is cleared", () => {
+			const { editor } = makeEditor(interruptKeybindings())
+			const after = vi.fn()
+			editor.setAfterEscapeHandler(after)
+			editor.setAfterEscapeHandler(undefined)
+			editor.handleInput(ESC)
+			expect(after).not.toHaveBeenCalled()
+		})
+	})
 })

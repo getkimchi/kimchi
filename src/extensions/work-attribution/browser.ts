@@ -1,17 +1,21 @@
 import { readdir, readFile, stat } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import { stripTerminalSequences } from "@earendil-works/pi-tui"
+import type { WorkHead } from "@getkimchi/kimchi-bridge/ledger"
+import {
+	getNote,
+	isWorkId,
+	listWorks,
+	mergePullRequestLinks,
+	pullRequestLabel,
+	readWorkHead,
+} from "@getkimchi/kimchi-bridge/ledger"
+import { storedPullRequests, type WorkPullRequest } from "@getkimchi/kimchi-bridge/reconcile"
 import { DEFAULT_SLUG, derivePlanTitle } from "../../shared/planning/plan-markdown.js"
-import { isWorkId } from "../../shared/work-id.js"
-import { getNote, listWorks, readWorkHead } from "../pr-cost-reporting/ledger/records.js"
-import { mergePullRequestLinks, pullRequestLabel } from "../pull-request-status/links.js"
-import { storedPullRequests } from "../pull-request-status/provider-records.js"
-import type { WorkPullRequest } from "../pull-request-status/pull-requests.js"
 import type { WorkDetailsRequest } from "../work-attribution.js"
 import { costDetailLines, costReportSource, type knownSpend } from "./cost-details.js"
 import { decimalNanos, roundedUsd, time } from "./costs.js"
 import { MAX_ISSUE_BYTES, parseWorkIssue, type WorkIssue, workIssueLines } from "./issues.js"
-import type { WorkHead } from "./row-log.js"
 import { object } from "./summary.js"
 
 /** Besides the current work, the panel lists works with activity this recent. */
@@ -34,7 +38,7 @@ export interface SavedWork {
 	planTitle?: string
 	/** `work.json` modification time, used when the summary has no timestamps. */
 	modifiedAt?: number
-	/** The Jira issue chosen with `/work issue`. */
+	/** The issue chosen with `/work issue`. */
 	issue?: WorkIssue
 }
 
@@ -221,10 +225,11 @@ function workRow(agentDir: string, work: SavedWork, current?: WorkDetailsRequest
 				`Last activity: ${activity === undefined ? "unknown" : localTime(activity)} · ${requests} request${requests === 1 ? "" : "s"}`,
 			]
 		: [`Summary unavailable: ${join(folder, "work.json")}`]
+	if (head?.truncated) context.push("PR links: partial projection; complete links remain in commit records")
 	const row: WorkRow = {
 		workId,
 		label: `${current ? "●" : " "} ${workId.slice(0, 8)} ${title || (head ? "untitled work" : "summary unavailable")}`,
-		value: `${spendText(spent)} · ${pullRequestState(links)}`,
+		value: `${spendText(spent, head?.truncated === true)} · ${pullRequestState(links, head?.truncated === true)}`,
 		description: [`Work ID: ${workId}`, ...context, ...lines, ...costLines].join("\n"),
 		details: [`Work ID: ${workId}`, ...lines, ...costLines].join("\n"),
 	}
@@ -232,7 +237,7 @@ function workRow(agentDir: string, work: SavedWork, current?: WorkDetailsRequest
 		row,
 		current: current !== undefined,
 		activity,
-		partial: !spent,
+		partial: !spent || head?.truncated === true,
 		unpriced,
 		group: totals?.group,
 	}
@@ -253,7 +258,8 @@ function spendText(spend: Spend | undefined, partial = false): string {
 	return `${roundedUsd(spend.nanos)}${complete ? "" : " known so far"}`
 }
 
-function pullRequestState(links: Link[]): string {
+function pullRequestState(links: Link[], partial = false): string {
+	if (partial) return "partial PR list"
 	if (links.length === 1) return pullRequestLabel(links[0])
 	if (!links.length) return "no PR"
 	return `${links.length} ${links.every((pr) => pr.provider === "gitlab") ? "MRs" : "PRs"}`

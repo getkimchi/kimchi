@@ -5,6 +5,12 @@ import { isKittyProtocolActive, matchesKey, truncateToWidth, visibleWidth } from
 import { RST_FG } from "../ansi.js"
 import { leadingImageMarker, parseImageMarkers, trailingImageMarker } from "../utils/image-marker.js"
 
+/** What the editor saw before it handled an Esc. */
+export interface AfterEscape {
+	/** The editor held no text, or only whitespace, before the Esc. */
+	editorWasEmpty: boolean
+}
+
 const CHEVRON_WIDTH = 2
 const PLACEHOLDER_TEXT = "ask anything or type / for commands"
 
@@ -32,6 +38,7 @@ export class PromptEditor extends CustomEditor {
 	private readonly appTheme: Theme
 	private readonly kb: KeybindingsManager
 	private expandHandler?: () => void
+	private afterEscapeHandler?: (state: AfterEscape) => void
 	private _pendingImageIndicator: string | null = null
 	private _sessionIndicator: string | null = null
 	private _ideSelectionIndicator: string | null = null
@@ -68,6 +75,11 @@ export class PromptEditor extends CustomEditor {
 
 	setExpandHandler(handler: () => void) {
 		this.expandHandler = handler
+	}
+
+	/** Called after the editor handled Esc as an interrupt (not when Esc only closed autocomplete). */
+	setAfterEscapeHandler(handler: ((state: AfterEscape) => void) | undefined): void {
+		this.afterEscapeHandler = handler
 	}
 
 	/**
@@ -138,6 +150,10 @@ export class PromptEditor extends CustomEditor {
 			this.expandHandler()
 			return
 		}
+		// Read before dispatch: an Esc that closes autocomplete hides it.
+		const isInterrupt = this.kb.matches(data, "app.interrupt") && !this.isShowingAutocomplete()
+		// Upstream's Esc may clear the text (leaving bash mode), so read it first.
+		const editorWasEmpty = isInterrupt && this.getText().trim() === ""
 		const markersBefore = this.imageMarkersPresent()
 		this.atomicMarkerDeleteRan = false
 		this.dispatchInput(data)
@@ -145,6 +161,8 @@ export class PromptEditor extends CustomEditor {
 		if (!setsEqual(markersBefore, markersAfter)) {
 			this.onImageMarkersEdited?.(markersAfter, this.atomicMarkerDeleteRan ? "atomic-marker-delete" : undefined)
 		}
+		// Upstream's own Esc handling has run first and unchanged.
+		if (isInterrupt) this.afterEscapeHandler?.({ editorWasEmpty })
 	}
 
 	private dispatchInput(data: string): void {

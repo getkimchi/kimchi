@@ -11,11 +11,20 @@ import type {
 	SessionShutdownEvent,
 	SessionStartEvent,
 } from "@earendil-works/pi-coding-agent"
+import type { Row, WorkHead } from "@getkimchi/kimchi-bridge/ledger"
+import {
+	backendFor,
+	capture,
+	importJournalSlice,
+	importSpool,
+	readRecords,
+	type StoredRecord,
+} from "@getkimchi/kimchi-bridge/ledger"
+import * as diagnostics from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { savedWorkSummary, saveWorkSummary } from "../__mocks__/work-summary.js"
-import { backendFor, capture, type StoredRecord } from "../pr-cost-reporting/ledger/records.js"
 import {
 	appendWorkRecord,
 	createWorkAttributionExtension,
@@ -24,9 +33,7 @@ import {
 	setWorkId,
 	tryWorkAttribution,
 } from "../work-attribution.js"
-
-import * as diagnostics from "./diagnostics.js"
-import type { Row, WorkHead } from "./row-log.js"
+import { installKimchiHostPorts } from "./host-ports.js"
 import {
 	flushWorkSummaries,
 	journalParser,
@@ -42,8 +49,10 @@ vi.mock("node:fs", async (importOriginal) => ({ ...(await importOriginal<typeof 
 
 let dir: string
 beforeEach(() => {
-	dir = fs.mkdtempSync(join(tmpdir(), "kimchi-work-summary-"))
+	dir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "kimchi-work-summary-")))
 	vi.stubEnv("PI_CODING_AGENT_DIR", dir)
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 	vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
 })
 afterEach(async () => {
@@ -65,6 +74,14 @@ function path(workId: string) {
 }
 function summary(workId: string) {
 	return savedWorkSummary(dir, workId)
+}
+/** capture returns once its bounded busy window closes, parking a contended record in the spool
+ *  instead of committing it. The authority reads in these tests never import the spool, so open
+ *  the backend first (no cold-open spool branch) and drain whatever capture parked. */
+function captureCommitted(agentDir: string, record: WorkRecord, sourcePath: string | null): void {
+	backendFor(agentDir)
+	capture(agentDir, record, sourcePath)
+	importSpool(agentDir)
 }
 function recoverProjection(workId: string): void {
 	const backend = backendFor(dir)
@@ -404,7 +421,8 @@ describe("readable work summaries", () => {
 		await flushWorkSummaries()
 		expect(summary(workId).requests[0]).toMatchObject({ billingLookup: newer, billingRows: [charge] })
 	})
-	it("reads large journals in the background without blocking the event loop", async () => {
+	it("reads large journals in the background without blocking the event loop", { timeout: 30_000 }, async () => {
+		// Fixed CPU work: about 6 MiB parsed twice, 20k records imported; speed depends on runner load.
 		const ledgers = join(dir, "work-attribution")
 		fs.mkdirSync(join(ledgers, "transitions"), { recursive: true })
 		const workId = randomUUID()
@@ -758,8 +776,8 @@ describe("readable work summaries", () => {
 			saveWorkSummary(dir, old)
 			backend.markDirty(workId)
 		})
-		expect(summary(workId).fileObservations).toEqual([])
-		expect(summary(workId).commits[0].fileMatches).toEqual([])
+		expect(backend.readLog(workId, "fileObservations")).toEqual([])
+		expect(backend.readLog(workId, "commits")[0]?.fileMatches).toEqual([])
 		const ledger = join(dir, "work-attribution", "parent.jsonl")
 		fs.mkdirSync(dirname(ledger), { recursive: true })
 		const ledgerBytes = `${authority.map((row) => row.body).join("\n")}\n`
@@ -872,8 +890,8 @@ describe("readable work summaries", () => {
 		const workId = getWorkId(context("fresh"))
 		await flushWorkSummaries()
 		expect(scan.mock.calls.map(([source]) => String(source))).toEqual([
-			join(dir, "work-attribution"),
-			join(dir, "work-attribution", "transitions"),
+			join(fs.realpathSync(dir), "work-attribution"),
+			join(fs.realpathSync(dir), "work-attribution", "transitions"),
 		])
 		scan.mockClear()
 		const nextWorkId = getWorkId(context("next-fresh"))
@@ -915,7 +933,7 @@ describe("readable work summaries", () => {
 		const launch = async () => {
 			vi.resetModules()
 			const relaunched = await import("./summary.js")
-			const records = await import("../pr-cost-reporting/ledger/records.js")
+			const records = await import("@getkimchi/kimchi-bridge/ledger")
 			expect(records.backendFor(dir)).toBe(backend)
 			relaunched.recoverWorkSummaries()
 			await relaunched.flushWorkSummaries()
@@ -1071,7 +1089,10 @@ describe("readable work summaries", () => {
 		const scan = vi.spyOn(fs, "readdirSync")
 		const workId = getWorkId(context())
 		await flushWorkSummaries()
-		const roots = [join(dir, "work-attribution"), join(dir, "work-attribution", "transitions")]
+		const roots = [
+			join(fs.realpathSync(dir), "work-attribution"),
+			join(fs.realpathSync(dir), "work-attribution", "transitions"),
+		]
 		expect(scan.mock.calls.map(([source]) => String(source))).toEqual(roots)
 		for (const session of ["first", "child", "next-child"]) {
 			const api = createExtensionApi()
@@ -1162,7 +1183,7 @@ describe("readable work summaries", () => {
 		expect(retry).toMatchObject({ type: "request", workId, sessionId: "parent", scope: null })
 		expect(retry.requestId).toEqual(expect.any(String))
 		vi.restoreAllMocks()
-		capture(dir, retry, failed.sourcePath)
+		captureCommitted(dir, retry, failed.sourcePath)
 		expect(backend.readRecords({ workId }).slice(0, authority.length)).toEqual(authority)
 		expect(backend.readRecords({ workId })).toHaveLength(authority.length + 1)
 		expect(backend.getHead(workId)).toBeDefined()
@@ -1171,7 +1192,7 @@ describe("readable work summaries", () => {
 			expect.objectContaining({ requestId: retry.requestId, scope: null }),
 		])
 		const recovered = structuredClone(backend.readRecords({ workId }))
-		capture(dir, retry, failed.sourcePath)
+		captureCommitted(dir, retry, failed.sourcePath)
 		expect(backend.readRecords({ workId })).toEqual(recovered)
 		expect(backend.readLog(workId, "requests")).toHaveLength(2)
 		expect(fs.existsSync(path(workId))).toBe(false)
@@ -1321,4 +1342,65 @@ describe("readable work summaries", () => {
 			await reader.stop()
 		}
 	}, 60_000)
+})
+
+/**
+ * Ported from the deleted pr-cost-reporting/ledger/import.test.ts when the
+ * ledger moved to @getkimchi/kimchi-bridge: the hydration behavior under test
+ * stayed in Kimchi (summary.ts's history-dependent read/hydration wrapper),
+ * so its regression coverage stays here too, against the bridge primitives.
+ */
+describe("A2 hydration before history-dependent reads", () => {
+	const WORK = "11111111-1111-4111-8111-111111111111"
+	const SESSION = "session-import"
+	const line = (record: Record<string, unknown>): string => `${JSON.stringify(record)}\n`
+	const work = (): Record<string, unknown> => ({
+		version: 1,
+		type: "work",
+		workId: WORK,
+		sessionId: SESSION,
+		cwd: "/src/app",
+		recordedAt: "2026-10-01T00:00:00.000Z",
+	})
+	const request = (requestId: string, startedAt = "2026-10-01T00:01:00.000Z"): Record<string, unknown> => ({
+		version: 1,
+		type: "request",
+		workId: WORK,
+		sessionId: SESSION,
+		requestId,
+		startedAt,
+		recordedAt: "2026-10-01T00:30:00.000Z",
+	})
+	function journal(): string {
+		const folder = join(dir, "work-attribution")
+		fs.mkdirSync(folder, { recursive: true })
+		return folder
+	}
+
+	it("folds legacy journals in before the first history-dependent read, files stay untouched", () => {
+		const folder = journal()
+		const file = join(folder, "parent.jsonl")
+		const original = line(work()) + line(request("req-1"))
+		fs.writeFileSync(file, original)
+		const records = readWorkRecords(dir, undefined, () => {})
+		expect(records.map((record) => record.type).sort()).toEqual(["request", "work"])
+		// Legacy files are read-only inputs: hydration never deletes, converts, or rewrites them.
+		expect(fs.readFileSync(file, "utf8")).toBe(original)
+	})
+
+	it("re-hydration over an identical journal imports nothing new and advances no cursor", () => {
+		const folder = journal()
+		fs.writeFileSync(join(folder, "parent.jsonl"), line(work()) + line(request("req-1")))
+		expect(importJournalSlice(dir)).toBe(false)
+		expect(readRecords(dir)).toHaveLength(2)
+		expect(importJournalSlice(dir)).toBe(false)
+		expect(readRecords(dir)).toHaveLength(2)
+	})
+
+	it("read-work-records hydrates legacy journals before a history-dependent read", () => {
+		const folder = journal()
+		fs.writeFileSync(join(folder, "parent.jsonl"), line(work()) + line(request("req-1")))
+		const records = native<{ type: string }[]>("read-work-records", "")
+		expect(records.map((record) => record.type).sort()).toEqual(["request", "work"])
+	}, 90_000)
 })

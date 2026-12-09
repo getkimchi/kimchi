@@ -153,6 +153,13 @@ describe("spawnCaptureWorker (error listener)", () => {
 describe("captureDisabled", () => {
 	afterEach(() => {
 		delete process.env.KIMCHI_MEMORY_CAPTURE
+		delete process.env.KIMCHI_MEMORY
+	})
+
+	it("enforces the process opt-out before any direct capture path", () => {
+		process.env.KIMCHI_MEMORY = "off"
+		delete process.env.KIMCHI_MEMORY_CAPTURE
+		expect(captureDisabled()).toBe(true)
 	})
 
 	it("is disabled only for the exact value 'off'", () => {

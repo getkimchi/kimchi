@@ -5,17 +5,20 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { type AssistantMessage, createAssistantMessageEventStream, type ProviderHeaders } from "@earendil-works/pi-ai"
 import { ModelRuntime } from "@earendil-works/pi-coding-agent"
+import * as ledger from "@getkimchi/kimchi-bridge/ledger"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { createContext } from "../__mocks__/context.js"
 import { createModel } from "../__mocks__/model-registry.js"
-import * as ledger from "../pr-cost-reporting/ledger/records.js"
 import { pinProviderUsage, prepareProviderRequest, recordProviderRequest, setWorkId } from "../work-attribution.js"
+import { installKimchiHostPorts } from "./host-ports.js"
 import { createNativeUsageCapture, withNativeUsage } from "./native-usage.js"
 
 let dir: string
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "kimchi-native-usage-"))
 	vi.stubEnv("PI_CODING_AGENT_DIR", dir)
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 })
 afterEach(() => {
 	vi.restoreAllMocks()

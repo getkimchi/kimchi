@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import {
 	configureReviewPrintStream,
 	emitReviewAgentSettled,
@@ -6,6 +7,7 @@ import {
 	type ReviewPrintTermination,
 	type ReviewPrintTerminationOptions,
 	startReviewPrintTermination,
+	updateReviewPrintProgress,
 } from "./stream.js"
 
 const rawChunks: string[] = []
@@ -38,7 +40,7 @@ function settledEvents(): Array<{ type: string; aborted: boolean }> {
 		.filter((event) => event.type === "agent_settled")
 }
 
-beforeEach(async () => {
+beforeEach(() => {
 	previousExitCode = process.exitCode
 	process.exitCode = undefined
 	vi.useFakeTimers()
@@ -54,13 +56,13 @@ beforeEach(async () => {
 		done?.()
 		return true
 	}) as typeof process.stdout.write)
-	await configureReviewPrintStream(true)
+	configureReviewPrintStream(true)
 })
 
 afterEach(async () => {
 	for (const termination of terminations.splice(0)) await termination.finish()
 	for (const listener of addedSignalListeners.splice(0)) process.off("SIGTERM", listener)
-	await configureReviewPrintStream(false)
+	configureReviewPrintStream(false)
 	process.exitCode = previousExitCode
 	vi.restoreAllMocks()
 	vi.useRealTimers()
@@ -72,6 +74,32 @@ describe("review print raw output", () => {
 		emitReviewAgentSettled()
 		await flushReviewPrintEvents()
 		expect(settledEvents()).toEqual([{ type: "agent_settled", aborted: false }])
+	})
+
+	it("keeps agent_settled final when progress arrives after settlement", async () => {
+		const target = {} as ResolvedReviewTarget
+		updateReviewPrintProgress({ target })
+		updateReviewPrintProgress({
+			target,
+			orchestration: { phase: "complete", followUps: [], fallback: false },
+		})
+		emitReviewAgentSettled()
+		updateReviewPrintProgress({
+			target,
+			orchestration: { phase: "reviewing", followUps: [], fallback: false },
+		})
+		await flushReviewPrintEvents()
+
+		const events = rawChunks
+			.join("")
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => JSON.parse(line) as { type: string; phase?: string })
+		expect(events.map((event) => event.type)).toEqual(["review_progress", "review_progress", "agent_settled"])
+		expect(events.filter((event) => event.type === "review_progress").map((event) => event.phase)).toEqual([
+			"setup",
+			"done",
+		])
 	})
 })
 

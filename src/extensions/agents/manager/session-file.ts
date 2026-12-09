@@ -20,8 +20,9 @@ export function prepareAgentSessionFile(
 	agentType: string,
 	generateId: () => string = uuidv7,
 	now: () => Date = () => new Date(),
+	options: { allowDetached?: boolean } = {},
 ): AgentSessionFile | undefined {
-	if (parentSessionFile === undefined || parentSessionDir.length === 0) return undefined
+	if ((parentSessionFile === undefined && !options.allowDetached) || parentSessionDir.length === 0) return undefined
 
 	const sessionId = generateId()
 	const timestamp = now().toISOString()
@@ -32,7 +33,7 @@ export function prepareAgentSessionFile(
 		id: sessionId,
 		timestamp,
 		cwd,
-		parentSession: parentSessionFile,
+		...(parentSessionFile === undefined ? {} : { parentSession: parentSessionFile }),
 	}
 	const role: CustomEntry<{ type: string }> = {
 		type: "custom",

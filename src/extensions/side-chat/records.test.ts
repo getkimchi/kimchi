@@ -121,17 +121,18 @@ describe("readSideChatHistory", () => {
 })
 
 describe("historyLabel", () => {
-	it("counts questions and marks fresh, sent chats", () => {
+	it("counts questions without marking legacy fresh records", () => {
 		const label = historyLabel(
 			record({
 				title: "Caching",
-				fresh: true,
 				outcome: "sent",
 				questions: 1,
+				...{ fresh: true },
 			}),
 		)
 
-		expect(label).toContain("Caching  (1 question · fresh · sent to main)")
+		expect(label).toContain("Caching  (1 question · sent to main)")
+		expect(label).not.toContain("fresh")
 	})
 
 	it("pluralises the question count", () => {

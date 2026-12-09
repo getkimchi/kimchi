@@ -22,6 +22,7 @@ import {
 	normalizeResumeIdArgs,
 	parseCliArgs,
 	populateCliArgs,
+	printReviewRequiredError,
 	resolveAdditionalSkillPaths,
 	resolveBashProcessLimitSeconds,
 	stripAdditionalSkillsPathsArg,
@@ -47,6 +48,61 @@ describe("value-flag parsing", () => {
 		expect(getParsedCliArgs().options.models).toBe("kimchi-dev/auto,kimchi-dev/glm-5.3")
 		populateCliArgs([])
 		expect(getParsedCliArgs().options.models).toBeUndefined()
+	})
+})
+
+describe("Pi resource switches", () => {
+	it.each([
+		["--no-context-files", "no-context-files"],
+		["-nc", "no-context-files"],
+		["--no-skills", "no-skills"],
+		["-ns", "no-skills"],
+	] as const)("reads %s with Pi's parser", (flag, option) => {
+		expect(parseCliArgs(["-p", "hi", flag]).options[option]).toBe(true)
+	})
+
+	it.each(["--no-skills", "-nc"])("keeps a skill directory named %s as a path", (path) => {
+		expect(parseCliArgs(["--additional-skill-paths", path]).options).toEqual({ "additional-skill-paths": [path] })
+	})
+
+	it("leaves the switches unset by default", () => {
+		const { options } = parseCliArgs(["-p", "hi", "--skill", "./one"])
+		expect(options["no-context-files"]).toBeUndefined()
+		expect(options["no-skills"]).toBeUndefined()
+	})
+})
+
+describe("print review startup", () => {
+	it.each([
+		["text", ["-p", "/review branch feature --base main"]],
+		["JSON", ["-p", "--mode", "json", "/review --bogus"]],
+	])("requires --review for a %s print prompt without changing it", (_mode, args) => {
+		populateCliArgs(args)
+		expect(printReviewRequiredError(args)).toBe(
+			"Print-mode /review requires --review. Pass --review to enable review mode and its output protocol.",
+		)
+		expect(getParsedCliArgs().options.review).toBeUndefined()
+		expect(args).not.toContain("--review=true")
+		populateCliArgs([])
+	})
+
+	it("does not require review mode for other prompts or interactive use", () => {
+		for (const args of [["-p", "review this code"], ["/review --bogus"]]) {
+			populateCliArgs(args)
+			expect(printReviewRequiredError(args)).toBeUndefined()
+			expect(getParsedCliArgs().options.review).toBeUndefined()
+		}
+		populateCliArgs([])
+	})
+
+	it("requires enabling a disabled or unspecified review mode", () => {
+		for (const flag of ["--review=false", "--review"]) {
+			const args = ["-p", flag, "/review --bogus"]
+			populateCliArgs(args)
+			if (flag === "--review=false") expect(printReviewRequiredError(args)).toContain("requires --review")
+			else expect(printReviewRequiredError(args)).toBeUndefined()
+		}
+		populateCliArgs([])
 	})
 })
 
@@ -160,6 +216,7 @@ describe("isPreDispatchValueFlag", () => {
 		["--name"],
 		["-n"],
 		["--session-id"],
+		["--tui-mode"],
 	])("detects %s as consuming a value during pre-dispatch scans", (arg) => {
 		expect(isPreDispatchValueFlag(arg)).toBe(true)
 	})
@@ -630,6 +687,26 @@ describe("resolveAdditionalSkillPaths", () => {
 	})
 })
 
+describe("--tui-mode", () => {
+	it.each(["regular", "fullscreen"])("consumes %s as the flag value, not a prompt", (mode) => {
+		expect(parseCliArgs(["--tui-mode", mode, "fix tests"]).positionals).toEqual(["fix tests"])
+		expect(parseCliArgs([`--tui-mode=${mode}`, "fix tests"]).positionals).toEqual(["fix tests"])
+	})
+
+	it.each(["regular", "fullscreen"])("reaches pi's parser as a per-session %s override", (mode) => {
+		const parsed = parsePiArgs(["--tui-mode", mode, "fix tests"])
+		expect(parsed.tuiMode).toBe(mode)
+		expect(parsed.messages).toEqual(["fix tests"])
+		expect(parsed.diagnostics).toEqual([])
+	})
+
+	it("lets pi reject an invalid mode", () => {
+		expect(parsePiArgs(["--tui-mode", "tiny"]).diagnostics).toEqual([
+			{ type: "error", message: 'Invalid TUI mode "tiny". Valid values: regular, fullscreen' },
+		])
+	})
+})
+
 describe("cacheable option coverage", () => {
 	it("every CACHEABLE_OPTION_NAMES entry is declared in CLI_OPTIONS", () => {
 		// parseCliArgs dereferences CLI_OPTIONS[key].type for each of these;
@@ -643,6 +720,12 @@ describe("cacheable option coverage", () => {
 describe("hidden catalog options", () => {
 	it("parses hidden --debug-prompts as a boolean", () => {
 		expect(parseCliArgs(["--debug-prompts"]).options["debug-prompts"]).toBe(true)
+	})
+
+	it("parses and hides --allow-install like --trust-change", () => {
+		expect(parseCliArgs(["--allow-install"]).options["allow-install"]).toBe(true)
+		expect(CLI_OPTIONS["allow-install"].hidden).toBe(true)
+		expect(CLI_OPTIONS["trust-change"].hidden).toBe(true)
 	})
 })
 

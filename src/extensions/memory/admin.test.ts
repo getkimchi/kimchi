@@ -334,7 +334,7 @@ describe("maintenance and correction commands", () => {
 			["edit", "fact-1", "--kind", "arbitrary", "--yes"],
 			["edit", "fact-1", "--confidence", "2", "--yes"],
 			["edit", "fact-1", "--text", "replacement"],
-			["list", "--text", "ignored"],
+			["search", "dog", "--text", "ignored"],
 		]) {
 			expect(parseAdminArgs(args, { cwd: NO_REPO_CWD }), JSON.stringify(args)).toMatchObject({ op: "usage-error" })
 		}
@@ -432,23 +432,10 @@ describe("parseAdminArgs", () => {
 		expect(parseAdminArgs(["--json"], { cwd: NO_REPO_CWD })).toEqual({ op: "overview", json: true })
 	})
 
-	it("list defaults: local scope (personal + the cwd's project), limit 50, offset 0", () => {
-		expect(parseAdminArgs(["list"], { cwd: NO_REPO_CWD })).toEqual({
-			op: "list",
-			scope: { kind: "local", scopeId: undefined },
-			limit: 50,
-			offset: 0,
-			json: false,
-		})
-	})
-
 	it("the local default resolves the cwd's repository into the scope", () => {
 		const repo = makeRepo("https://github.com/castai/kimchi.git")
-		expect(parseAdminArgs(["list"], { cwd: repo })).toMatchObject({
-			scope: { kind: "local", scopeId: "castai/kimchi" },
-		})
 		// Explicit --scope local is the same default, spelled out.
-		expect(parseAdminArgs(["list", "--scope", "local"], { cwd: repo })).toMatchObject({
+		expect(parseAdminArgs(["search", "dog", "--scope", "local"], { cwd: repo })).toMatchObject({
 			scope: { kind: "local", scopeId: "castai/kimchi" },
 		})
 		expect(parseAdminArgs(["search", "dog"], { cwd: repo })).toMatchObject({
@@ -463,10 +450,9 @@ describe("parseAdminArgs", () => {
 
 	it("--project is rejected outside --scope project", () => {
 		const cases: string[][] = [
-			["list", "--project", "owner/name"],
-			["list", "--scope", "local", "--project", "owner/name"],
-			["list", "--scope", "all", "--project", "owner/name"],
-			["list", "--scope", "personal", "--project", "owner/name"],
+			["search", "q", "--scope", "local", "--project", "owner/name"],
+			["search", "q", "--scope", "all", "--project", "owner/name"],
+			["search", "q", "--scope", "personal", "--project", "owner/name"],
 			["search", "q", "--project", "owner/name"],
 			["reset", "--project", "owner/name"],
 			["delete", "some-id", "--project", "owner/name"],
@@ -481,33 +467,26 @@ describe("parseAdminArgs", () => {
 		}
 	})
 
-	it("list parses --limit all / N, --offset N, and --scope personal", () => {
-		expect(parseAdminArgs(["list", "--limit", "all"], { cwd: NO_REPO_CWD })).toMatchObject({ limit: "all" })
-		expect(parseAdminArgs(["list", "--limit", "10", "--offset", "5"], { cwd: NO_REPO_CWD })).toMatchObject({
-			limit: 10,
-			offset: 5,
-		})
-		expect(parseAdminArgs(["list", "--scope", "personal"], { cwd: NO_REPO_CWD })).toMatchObject({
-			scope: { kind: "personal" },
-		})
-	})
-
-	it("rejects invalid --limit and --offset values", () => {
-		expect(parseAdminArgs(["list", "--limit", "-3"], { cwd: NO_REPO_CWD })).toMatchObject({ op: "usage-error" })
-		expect(parseAdminArgs(["list", "--limit", "abc"], { cwd: NO_REPO_CWD })).toMatchObject({ op: "usage-error" })
-		expect(parseAdminArgs(["list", "--offset", "1.5"], { cwd: NO_REPO_CWD })).toMatchObject({ op: "usage-error" })
+	it("rejects the removed list-only pagination flags", () => {
+		for (const args of [
+			["--limit", "all"],
+			["search", "dog", "--offset", "0"],
+		]) {
+			expect(parseAdminArgs(args, { cwd: NO_REPO_CWD })).toMatchObject({ op: "usage-error" })
+		}
 	})
 
 	it("project scope takes --project explicitly or resolves from a git cwd", () => {
-		expect(parseAdminArgs(["list", "--scope", "project", "--project", "owner/name"], { cwd: NO_REPO_CWD })).toEqual({
-			op: "list",
+		expect(
+			parseAdminArgs(["search", "dog", "--scope", "project", "--project", "owner/name"], { cwd: NO_REPO_CWD }),
+		).toEqual({
+			op: "search",
+			query: "dog",
 			scope: { kind: "project", scopeId: "owner/name" },
-			limit: 50,
-			offset: 0,
 			json: false,
 		})
 		// No --project and no repository at cwd → clear usage error.
-		expect(parseAdminArgs(["list", "--scope", "project"], { cwd: NO_REPO_CWD })).toMatchObject({
+		expect(parseAdminArgs(["search", "dog", "--scope", "project"], { cwd: NO_REPO_CWD })).toMatchObject({
 			op: "usage-error",
 		})
 	})
@@ -530,8 +509,10 @@ describe("parseAdminArgs", () => {
 
 	it("rejects unknown subcommands, unknown flags, and stray positionals", () => {
 		expect(parseAdminArgs(["lst"], { cwd: NO_REPO_CWD })).toMatchObject({ op: "usage-error" })
-		expect(parseAdminArgs(["list", "--bogus"], { cwd: NO_REPO_CWD })).toMatchObject({ op: "usage-error" })
-		expect(parseAdminArgs(["list", "extra"], { cwd: NO_REPO_CWD })).toMatchObject({ op: "usage-error" })
+		expect(parseAdminArgs(["search", "dog", "--bogus"], { cwd: NO_REPO_CWD })).toMatchObject({ op: "usage-error" })
+		expect(parseAdminArgs(["reset", "extra", "--scope", "all"], { cwd: NO_REPO_CWD })).toMatchObject({
+			op: "usage-error",
+		})
 		expect(parseAdminArgs(["--scope"], { cwd: NO_REPO_CWD })).toMatchObject({ op: "usage-error" })
 	})
 
@@ -640,95 +621,15 @@ describe("listStores", () => {
 // --- runAdminCommand (ops with fake backends) ---------------------------------------
 
 describe("runAdminCommand — list", () => {
-	it("lists across every store with --scope all, newest first, with pagination", async () => {
-		const h = trackedHarness({
-			personal: [fact("p1", "older personal fact", "2026-09-10"), fact("p2", "newest fact", "2026-09-11")],
-			"a/b": [fact("q1", "project fact", "2026-09-10T12:00:00Z")],
-		})
-		const result = await h.run(["list", "--scope", "all"])
-		expect(result.code).toBe(0)
-		expect(result.text).toContain("showing 1–3 of 3")
-		expect(result.text).toContain("newest fact")
-		expect(result.text).toContain("personal")
-		expect(result.text).toContain("a/b")
-		// Newest first: the newest fact's line appears before the older one's.
-		expect(result.text.indexOf("newest fact")).toBeLessThan(result.text.indexOf("older personal fact"))
-	})
-
-	it("list defaults to the local scope: the cwd's project plus personal", async () => {
-		const repo = makeRepo("https://github.com/cur/proj.git")
-		const h = trackedHarness(
-			{
-				personal: [fact("p1", "personal fact", "2026-09-10")],
-				"cur/proj": [fact("q1", "current project fact", "2026-09-11")],
-				"othr/x": [fact("x1", "other project fact", "2026-09-12")],
-			},
-			repo,
-		)
-		const result = await h.run(["list"])
-		expect(result.code).toBe(0)
-		expect(result.text).toContain("showing 1–2 of 2")
-		expect(result.text).toContain("personal fact")
-		expect(result.text).toContain("current project fact")
-		expect(result.text).not.toContain("other project fact")
-	})
-
-	it("outside a repository the local default is personal-only", async () => {
-		const h = trackedHarness({
-			personal: [fact("p1", "personal fact")],
-			"a/b": [fact("q1", "project fact")],
-		})
-		const result = await h.run(["list"])
-		expect(result.code).toBe(0)
-		expect(result.text).toContain("personal fact")
-		expect(result.text).not.toContain("project fact")
-	})
-
-	it("paginates and hints at the next page", async () => {
-		const items = Array.from({ length: 6 }, (_, i) => fact(`id-${i}`, `fact ${i}`, `2026-09-0${i + 1}`))
-		const h = trackedHarness({ personal: items })
-		const page1 = await h.run(["list", "--limit", "5"])
-		expect(page1.text).toContain("showing 1–5 of 6")
-		expect(page1.text).toContain("--offset 5 for the next page")
-		// Newest first: page 1 carries facts 5..1; the oldest is on page 2.
-		expect(page1.text).toContain("fact 5")
-		expect(page1.text).not.toContain("fact 0")
-		const page2 = await h.run(["list", "--limit", "5", "--offset", "5"])
-		expect(page2.text).toContain("showing 6–6 of 6")
-		expect(page2.text).toContain("fact 0")
-		// --limit all shows everything.
-		const all = await h.run(["list", "--limit", "all"])
-		expect(all.text).toContain("showing 1–6 of 6")
-	})
-
-	it("empty stores render the normal empty state, never an error", async () => {
-		const h = trackedHarness({})
-		const all = await h.run(["list", "--scope", "all"])
-		expect(all.code).toBe(0)
-		expect(all.text).toBe("No memories stored yet.")
-		const personal = await h.run(["list", "--scope", "personal"])
-		expect(personal.text).toBe("No memories in the personal store yet.")
-		const project = await h.run(["list", "--scope", "project", "--project", "no/such"])
-		expect(project.text).toBe("No memories for project no/such yet.")
-		// The local default names both of its stores when a repo resolves.
-		const repo = makeRepo("https://github.com/cur/proj.git")
-		const local = await trackedHarness({ "othr/x": [fact("x1", "unrelated")] }, repo).run(["list"])
-		expect(local.text).toBe("No memories in the personal store or for project cur/proj yet.")
-	})
-
-	it("--json produces parseable output and sets useJson", async () => {
-		const h = trackedHarness({ personal: [fact("p1", "a fact", "2026-09-11")] })
-		const result = await h.run(["list", "--json"])
-		expect(result.useJson).toBe(true)
-		const data = JSON.parse(result.json) as {
-			total: number
-			scope: { kind: string }
-			facts: Array<{ id: string; scope: string }>
+	it("rejects bulk listing without exposing stored facts", async () => {
+		const h = trackedHarness({ personal: [fact("p1", "private stored fact")] })
+		for (const args of [["list"], ["list", "--scope", "all", "--limit", "all", "--json"]]) {
+			const output = await h.run(args)
+			expect(output.code).toBe(1)
+			expect(output.text).toContain('unknown subcommand "list"')
+			expect(output.text).not.toContain("private stored fact")
+			expect(output.json).not.toContain("private stored fact")
 		}
-		expect(data.total).toBe(1)
-		// The default scope shows up in the JSON as the resolved local filter.
-		expect(data.scope).toEqual({ kind: "local" })
-		expect(data.facts[0]).toMatchObject({ id: "p1", scope: "personal" })
 	})
 })
 

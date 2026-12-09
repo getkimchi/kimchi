@@ -103,6 +103,11 @@ export type TurnContext = {
 	planReviewHeld?: boolean
 	/** True once the plan-review follow-up turn has started executing. */
 	planReviewExecuting?: boolean
+	/** A non-opted foreground child still needs its result delivered in this
+	 * prompt. Retain this context after the initial model chain drains. */
+	foregroundJoinHeld?: boolean
+	/** True once the foreground-result continuation has started executing. */
+	foregroundJoinExecuting?: boolean
 }
 
 /**

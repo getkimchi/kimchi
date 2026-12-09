@@ -1,8 +1,11 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import type { AgentToolResult, ExtensionToolContext } from "@earendil-works/pi-coding-agent"
+import { Type } from "typebox"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { setToolGateSession } from "../../settings-watcher.js"
+import { createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { CODEMODE_SELECTION_GUIDANCE, createGuidedCodemodeExtension } from "./guidance.js"
 
@@ -92,4 +95,74 @@ describe("defaultTools exclusion (session_start)", () => {
 		await emit("session_start", {}, {} as never)
 		expect(api.getActiveTools()).toContain("codemode")
 	})
+})
+
+describe("PI_CODEMODE_MAX_WORKERS propagation", () => {
+	let started: string[]
+	let executions: Promise<AgentToolResult<unknown>>[]
+	let releaseHeld: () => void
+
+	beforeEach(() => {
+		started = []
+		executions = []
+		releaseHeld = () => {}
+		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", undefined)
+	})
+
+	afterEach(async () => {
+		releaseHeld()
+		await Promise.allSettled(executions)
+		vi.unstubAllEnvs()
+	})
+
+	function startScripts(count: number): void {
+		const mock = createExtensionApi()
+		createGuidedCodemodeExtension()(mock.api)
+		const codemode = mock.getRegisteredTool("codemode")
+		const held = new Promise<void>((resolve) => {
+			releaseHeld = () => resolve()
+		})
+		const hold: ExtensionToolContext["tools"][number] = {
+			name: "hold",
+			label: "hold",
+			description: "Hold the script open until the test releases it",
+			parameters: Type.Object({}),
+			async execute(toolCallId) {
+				started.push(toolCallId)
+				await held
+				return { content: [{ type: "text", text: "released" }], details: {} }
+			},
+		}
+		const ctx = { ...createToolContext(), tools: [hold] }
+		let nestedCalls = 0
+		ctx.executeTool = vi.fn(async (name) => {
+			const id = `nested-${++nestedCalls}`
+			const result = await hold.execute(id, {})
+			return { toolCall: { type: "toolCall" as const, id, name, arguments: {} }, result, isError: false }
+		})
+		for (let index = 0; index < count; index++) {
+			executions.push(
+				codemode.execute(`codemode-${index}`, { code: "await tools.hold({})" }, undefined, undefined, ctx),
+			)
+		}
+	}
+
+	it("defaults to two workers when the variable is unset", async () => {
+		startScripts(3)
+		await vi.waitFor(() => expect(started).toHaveLength(2), { timeout: 10_000 })
+		// The third script cannot enter hold while the first two retain their workers.
+		expect(started).toHaveLength(2)
+		releaseHeld()
+		const results = await Promise.all(executions)
+		expect(results.every((result) => !result.isError)).toBe(true)
+	}, 20_000)
+
+	it("passes the variable through the guided tool to Pi's executor", async () => {
+		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "4")
+		startScripts(4)
+		await vi.waitFor(() => expect(started).toHaveLength(4), { timeout: 10_000 })
+		releaseHeld()
+		const results = await Promise.all(executions)
+		expect(results.every((result) => !result.isError)).toBe(true)
+	}, 20_000)
 })

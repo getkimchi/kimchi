@@ -150,6 +150,14 @@ function materializeArguments(call: FixtureCall): Record<string, unknown> {
 		const match = /^([^[\].]+)(?:\[(\d+)\])?(?:\.([^[\].]+))?$/.exec(path)
 		if (!match) throw new Error(`Unsupported generated path ${path}`)
 		const [, root, rawIndex, property] = match
+		if (rawIndex === undefined && property !== undefined) {
+			const object = args[root]
+			if (!object || typeof object !== "object" || Array.isArray(object)) {
+				throw new Error(`Generated path ${path} is not an object property`)
+			}
+			;(object as Record<string, unknown>)[property] = "x".repeat(byteLength)
+			continue
+		}
 		if (rawIndex === undefined) {
 			args[root] = "x".repeat(byteLength)
 			continue
@@ -231,8 +239,35 @@ it("replays the complete vendored APA review-contract/v1 fixture", { timeout: 90
 			Array.from({ length: 50 }, (_, index) => `final-${index + 1}`),
 		)
 		expect(finalFindings.map((finding) => finding.seq)).toEqual(Array.from({ length: 50 }, (_, index) => index + 1))
+		expect(finalFindings[0]).toMatchObject({ origin: "introduced" })
+		expect(finalFindings[1]).toMatchObject({ origin: "pre_existing" })
+		expect(finalFindings[1]).not.toHaveProperty("deferred")
+		expect(finalFindings[2]).not.toHaveProperty("origin")
+		expect(finalFindings[2]).not.toHaveProperty("deferred")
 		const correctness = actual.get("findings/correctness.jsonl") as Array<{ id: string }>
 		expect(correctness.map((finding) => finding.id)).toEqual(["correctness-1", "correctness-2", "correctness-3"])
+		const security = actual.get("findings/security.jsonl") as Array<Record<string, unknown>>
+		expect(security[0]).toMatchObject({ deferred: true })
+		const summary = actual.get("summary/final.json") as Record<string, unknown>
+		expect(summary.pre_existing).toHaveLength(1)
+		expect(summary.outside_scope).toHaveLength(1)
+		expect(summary.edge_cases).toHaveLength(1)
+
+		const replyCall: FixtureCall = {
+			tool: "submit_reply",
+			writer: "final",
+			arguments: {
+				thread_id: "thread-1",
+				body: "The stale cache guard and Unicode regression now pass.",
+				action: "resolve",
+				verdict: "fixed",
+				evidence_kind: "new_test",
+				evidence: "The shared comments fixture exercises this resolved finding.",
+			},
+			expect: { accepted: true, id: "final-1" },
+		}
+		const reply = await workerFor("main").call(replyCall, replyCall.arguments, contract.fixed_created_at)
+		expect(reply).toMatchObject({ accepted: true, id: "final-1", seq: 1 })
 	} finally {
 		await Promise.all([...processes.values()].map((worker) => worker.stop()))
 		rmSync(homeDir, { recursive: true, force: true })

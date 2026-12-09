@@ -1,4 +1,6 @@
+import { COST_PER_PR_RESOURCE_ID } from "@getkimchi/kimchi-bridge/reconcile"
 import { CLAUDE_CODE_SKILLS_RESOURCE_ID } from "../extensions/claude-code-skills/definition.js"
+import { FACTORIES_RESOURCE_ID } from "../extensions/factories/index.js"
 import { FERMENT_V2_RESOURCE_ID } from "../extensions/ferment-v2/constants.js"
 import { KIMCHI_MCP_GATEWAY_RESOURCE_ID } from "../extensions/mcp/gateway.js"
 import { MEMORY_RESOURCE_ID } from "../extensions/memory/config.js"
@@ -6,7 +8,6 @@ import { PI_PACKAGE_LOOKUP_RESOURCE_ID } from "../extensions/pi-package-lookup/i
 import { PII_REDACTION_RESOURCE_ID } from "../extensions/pii-redaction/resource.js"
 import { CLAUDE_CODE_INSTRUCTIONS_RESOURCE_ID } from "../extensions/prompt-construction/claude-code-instructions-resource.js"
 import { SIDE_CHAT_PILL_RESOURCE_ID } from "../extensions/side-chat/resource.js"
-import { COST_PER_PR_RESOURCE_ID } from "../extensions/work-attribution/resource.js"
 import { discoverBashHookResources } from "./bash-hook-discovery.js"
 import { discoverClaudeCodeHookResourceDefinitions } from "./claude-code-hook-resources.js"
 import { discoverKimchiHookResourceDefinitions } from "./kimchi-hook-resources.js"
@@ -169,6 +170,94 @@ export const STATIC_RESOURCE_DEFINITIONS: readonly ResourceDefinition[] = [
 		restartRequired: true,
 	},
 	{
+		id: "extensions.codemode",
+		kind: "extensions",
+		label: "Code mode",
+		description: "Allow the codemode tool, which runs short scripts that chain and filter tool calls.",
+		defaultEnabled: true,
+		restartRequired: true,
+	},
+	{
+		id: "extensions.skills-manager",
+		kind: "extensions",
+		label: "Skill viewer",
+		description: "Allow the skill_view tool and load skills whose triggers match a prompt.",
+		defaultEnabled: true,
+		restartRequired: true,
+	},
+	{
+		id: "extensions.behaviours",
+		kind: "extensions",
+		label: "Behaviours",
+		description: "Add Kimchi's baseline rules to the system prompt and load triggered behaviours.",
+		defaultEnabled: true,
+		restartRequired: true,
+	},
+	{
+		id: "extensions.loop-guard",
+		kind: "extensions",
+		label: "Loop guard",
+		description: "Steer the agent out of repeated tool calls.",
+		defaultEnabled: true,
+		restartRequired: true,
+	},
+	{
+		id: "extensions.exploration-guard",
+		kind: "extensions",
+		label: "Exploration guard",
+		description: "Steer the agent to act after several read-only or tool-free turns.",
+		defaultEnabled: true,
+		restartRequired: true,
+	},
+	{
+		id: "extensions.bash-timeout-guidance",
+		kind: "extensions",
+		label: "Bash timeout guidance",
+		description: "Explain in the tool result what to do when the bash safety limit stops a command.",
+		defaultEnabled: true,
+		restartRequired: true,
+	},
+	{
+		id: "extensions.questionnaire",
+		kind: "extensions",
+		label: "Questionnaire",
+		description: "Allow the questionnaire tool for asking the user structured questions.",
+		defaultEnabled: true,
+		restartRequired: true,
+	},
+	{
+		id: "extensions.ide-adapter",
+		kind: "extensions",
+		label: "IDE tools",
+		description: "Connect to a running IDE and offer its tools.",
+		defaultEnabled: true,
+		restartRequired: true,
+	},
+	{
+		id: "extensions.remote-run",
+		kind: "extensions",
+		label: "Remote run",
+		description: "Allow the dispatch_to_cloud_agent tool for running work in a cloud sandbox.",
+		defaultEnabled: true,
+		restartRequired: true,
+	},
+	{
+		id: "extensions.pr-watch",
+		kind: "extensions",
+		label: "PR watch",
+		description: "Watch this session's pull request and allow the pr_watch tool.",
+		defaultEnabled: true,
+		restartRequired: true,
+	},
+	{
+		id: "extensions.daemon",
+		kind: "extensions",
+		label: "Daemons",
+		description: "Allow the daemon tools for services that outlive the session (with --enable-experimental-features).",
+		defaultEnabled: true,
+		restartRequired: true,
+	},
+	{
 		id: COST_PER_PR_RESOURCE_ID,
 		kind: "extensions",
 		label: "Cost per PR",
@@ -218,6 +307,15 @@ export const STATIC_RESOURCE_DEFINITIONS: readonly ResourceDefinition[] = [
 		experimental: true,
 		label: "Memory",
 		description: "Enable persistent personal memory (capture + recall across sessions; facts stored locally).",
+		defaultEnabled: false,
+		restartRequired: true,
+	},
+	{
+		id: FACTORIES_RESOURCE_ID,
+		kind: "extensions",
+		experimental: true,
+		label: "Factory runs",
+		description: "Enable the /factories terminal panel to inspect runs and answer waiting approvals.",
 		defaultEnabled: false,
 		restartRequired: true,
 	},

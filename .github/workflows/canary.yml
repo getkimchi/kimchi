@@ -78,7 +78,6 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           bun: "true"
-          playwright: "true"
 
       - name: Build
         run: pnpm run build
@@ -92,11 +91,19 @@ jobs:
       - name: Validate entitlements plist (strict XML)
         run: python3 -c "import plistlib; plistlib.load(open('build/entitlements.mac.plist', 'rb'))"
 
-      - name: Test
-        run: pnpm run test
+  unit:
+    needs: [preflight]
+    if: needs.preflight.outputs.should-build == 'true'
+    uses: ./.github/workflows/_test-suite.yml
+    with:
+      name: unit
+      shards: "[1, 2, 3, 4]"
+      search-tools: true
+      playwright: true
+      command: pnpm run test --shard="$SHARD_INDEX/$SHARD_TOTAL"
 
   build:
-    needs: [preflight, checks]
+    needs: [preflight, checks, unit]
     if: needs.preflight.outputs.should-build == 'true'
     strategy:
       matrix:
@@ -127,7 +134,7 @@ jobs:
     env:
       # Same as release.yml: tsc needs ~2.7 GB of heap, more than the ~2 GB
       # Node gets on macos-15 arm64 (this build OOM'd after #1529). The
-      # `checks` job already typechecks this commit (needs: [checks]).
+      # `checks` job already typechecks this commit (needs: [checks, unit]).
       KIMCHI_SKIP_TYPECHECK: "1"
 
     steps:
@@ -217,6 +224,14 @@ jobs:
             echo "$out" | head -1
             echo "$out" | grep -q "usage: $cli.mjs" || { echo "$cli.mjs did not print usage"; exit 1; }
           done
+
+      # The updater runs the same check on a downloaded binary before it installs it.
+      - name: Verify the bash parser self-check
+        shell: bash
+        run: |
+          BIN="./dist/bin/kimchi"
+          [ -f "$BIN" ] || BIN="./dist/bin/kimchi.exe"
+          "$BIN" version --self-check
 
       - name: Verify binary architecture
         if: ${{ matrix.os != 'windows' }}
