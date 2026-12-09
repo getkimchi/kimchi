@@ -47,12 +47,13 @@ export function normalizePath(p: string): string {
  *  must use the same comparison so the same files land in the same buckets
  *  whichever path a caller took. */
 export function isPathWithin(filePath: string, dir: string): boolean {
-	let file = normalizePath(filePath)
-	let root = normalizePath(dir)
-	if (CASE_INSENSITIVE_FS) {
-		file = file.toLowerCase()
-		root = root.toLowerCase()
-	}
+	return isNormalizedPathWithin(normalizePath(filePath), normalizePath(dir))
+}
+
+/** isPathWithin for paths that already went through normalizePath. */
+export function isNormalizedPathWithin(normalizedFile: string, normalizedRoot: string): boolean {
+	const file = CASE_INSENSITIVE_FS ? normalizedFile.toLowerCase() : normalizedFile
+	const root = CASE_INSENSITIVE_FS ? normalizedRoot.toLowerCase() : normalizedRoot
 	return file === root || file.startsWith(root + path.sep)
 }
 

@@ -128,6 +128,7 @@ import { readE2eSeam } from "../../extensions/e2e-seam.js"
 import { getRawErrorMessage } from "../../extensions/error-preservation.js"
 import { clearRatingWindow } from "../../extensions/feedback/rating-window.js"
 import { installKimchiOAuth } from "../../extensions/login/flow.js"
+import { terminateWorkspaceTypeScriptClients } from "../../extensions/lsp/client.js"
 import { convertAcpMcpServers } from "../../extensions/mcp/acp-config.js"
 import type { KimchiMcpAdapterExtensionOptions } from "../../extensions/mcp/index.js"
 import type { McpProbe, ProbeResult } from "../../extensions/mcp/probe.js"
@@ -185,8 +186,12 @@ import {
 import { applyOrganizationHeader, getModelDescription, updateModelsConfig } from "../../models.js"
 import { oauthConfigForRegion, ssoAvailableRegions } from "../../oauth-config.js"
 import { clearPiAuth, syncOAuthCredentialToKimchiProviders, syncPiAuth } from "../../pi-auth.js"
-import { clearProjectScopeTrust, setProjectScopeTrusted } from "../../project-scope-trust.js"
-import { resolveHeadlessProjectTrust } from "../../project-trust.js"
+import {
+	clearProjectScopeTrust,
+	setProjectScopeTrusted,
+	setProjectWorkspaceCodeAllowed,
+} from "../../project-scope-trust.js"
+import { resolveHeadlessProjectTrustResolution } from "../../project-trust.js"
 import { isRegionId, type KimchiRegion, REGIONS, type RegionId, selectableRegions } from "../../regions.js"
 import {
 	ACP_LIFETIME_USAGE_META_KEY,
@@ -206,7 +211,6 @@ import { getVersion } from "../../utils.js"
 import { createAcpPermissionPrompter } from "./acp-prompter.js"
 import { createAcpUIContext } from "./acp-ui-context.js"
 import { emitAgentActivityUpdate } from "./activity-updates.js"
-
 import { TurnArtifactBuffer } from "./artifact-links.js"
 import {
 	ADVERTISED_CAPABILITIES,
@@ -3967,13 +3971,16 @@ export class KimchiAcpAgent {
 				{ path: cwd, decision: null },
 			])
 			setProjectScopeTrusted(parent, true)
+			setProjectWorkspaceCodeAllowed(parent, true)
 			affectedRoot = parent
 		} else if (decision === "trust") {
 			new ProjectTrustStore(this.agentDir).set(cwd, true)
 			setProjectScopeTrusted(cwd, true)
+			setProjectWorkspaceCodeAllowed(cwd, true)
 		} else if (decision === "deny_persist") {
 			new ProjectTrustStore(this.agentDir).set(cwd, false)
 			setProjectScopeTrusted(cwd, false)
+			setProjectWorkspaceCodeAllowed(cwd, false)
 		} else {
 			// "trust_session" / "deny": in-memory only, nothing persisted. Scope
 			// caveat: the gate pin is keyed by cwd in the process-wide map
@@ -3983,6 +3990,7 @@ export class KimchiAcpAgent {
 			// prior trust_session grant. Session-granular pins are a known v1
 			// limitation; only different-cwd sessions are isolated.
 			setProjectScopeTrusted(cwd, trusted)
+			setProjectWorkspaceCodeAllowed(cwd, trusted)
 		}
 
 		// Session start pins a fail-closed decision on the session cwd when the
@@ -3997,7 +4005,7 @@ export class KimchiAcpAgent {
 		// of a store lookup. Sessions AT affectedRoot are included: without
 		// them a session pinned untrusted at the parent would keep shadowing a
 		// trust_parent grant.
-		this.refreshTrustAffectedSessions(
+		await this.refreshTrustAffectedSessions(
 			new ProjectTrustStore(this.agentDir),
 			affectedRoot,
 			trusted,
@@ -4035,7 +4043,7 @@ export class KimchiAcpAgent {
 	 * Known v1 limitation: no "remove" — a written entry can be flipped but
 	 * not forgotten (hand-editing trust.json is the only escape, and fragile).
 	 */
-	private handleSetPathTrust(params: Record<string, unknown>): Record<string, unknown> {
+	private async handleSetPathTrust(params: Record<string, unknown>): Promise<Record<string, unknown>> {
 		const path = requireAbsolutePath(params.path)
 		const decision = parsePathTrustDecision(params.decision)
 		const trusted = decision === "trust"
@@ -4043,6 +4051,7 @@ export class KimchiAcpAgent {
 		const store = new ProjectTrustStore(this.agentDir)
 		store.set(path, trusted)
 		setProjectScopeTrusted(path, trusted)
+		setProjectWorkspaceCodeAllowed(path, trusted)
 
 		// Re-resolve every live session under the written path FROM THE STORE.
 		// A session pinned at start (from the store state then) can shadow the
@@ -4052,7 +4061,7 @@ export class KimchiAcpAgent {
 		// each pin to the store's current nearest-wins resolution for that
 		// session's cwd (or clearing it when undecided, so the walk falls
 		// through to the written entry) mirrors store semantics exactly.
-		this.refreshTrustAffectedSessions(store, path, trusted)
+		await this.refreshTrustAffectedSessions(store, path, trusted)
 
 		return pathTrustResponse(buildPathTrustInfo(store, path))
 	}
@@ -4090,35 +4099,48 @@ export class KimchiAcpAgent {
 	 * session (grant AND revoke alike) — every connected client showing trust
 	 * state needs the fresh push, not just the requester.
 	 */
-	private refreshTrustAffectedSessions(
+	private async refreshTrustAffectedSessions(
 		store: ProjectTrustStore,
 		root: string,
 		grant: boolean,
 		inMemoryOverride?: { cwd: string; trusted: boolean },
-	): void {
+	): Promise<void> {
 		for (const other of this.sessions.values()) {
 			if (!isPathWithin(other.cwd, root)) continue
 			if (inMemoryOverride && other.cwd === inMemoryOverride.cwd) {
 				setProjectScopeTrusted(other.cwd, inMemoryOverride.trusted)
+				setProjectWorkspaceCodeAllowed(other.cwd, inMemoryOverride.trusted)
 				continue
 			}
 			const entry = store.getEntry(other.cwd)
 			if (entry === null) clearProjectScopeTrust(other.cwd)
-			else setProjectScopeTrusted(other.cwd, entry.decision)
+			else {
+				setProjectScopeTrusted(other.cwd, entry.decision)
+				setProjectWorkspaceCodeAllowed(other.cwd, entry.decision)
+			}
 		}
-		for (const [id, other] of this.sessions) {
-			if (!isPathWithin(other.cwd, root)) continue
-			notifyProjectTrustUpdate(this.conn, buildProjectTrustUpdate(id, other.cwd))
+		try {
+			// Denial is pinned above before this first await. Do not move teardown
+			// into the commands refresher: the trust-write response completes only
+			// after every TypeScript tree has exited.
+			if (!grant) await terminateWorkspaceTypeScriptClients()
+		} finally {
+			// The gates already changed, so clients must hear about it even when
+			// teardown fails and the trust write returns an error.
+			for (const [id, other] of this.sessions) {
+				if (!isPathWithin(other.cwd, root)) continue
+				notifyProjectTrustUpdate(this.conn, buildProjectTrustUpdate(id, other.cwd))
+			}
+			if (grant) {
+				// The watcher's root set must be re-derived on grant: while
+				// untrusted, the project skills dir was never added to the watch set,
+				// so without refresh() post-grant edits to project skills would never
+				// re-advertise palettes. (Roots only grow; revoke keeps watching —
+				// see skill-watcher's roots-never-removed note.)
+				this.skillWatcher.refresh()
+			}
+			this.commandsRefresher.request()
 		}
-		if (grant) {
-			// The watcher's root set must be re-derived on grant: while
-			// untrusted, the project skills dir was never added to the watch set,
-			// so without refresh() post-grant edits to project skills would never
-			// re-advertise palettes. (Roots only grow; revoke keeps watching —
-			// see skill-watcher's roots-never-removed note.)
-			this.skillWatcher.refresh()
-		}
-		this.commandsRefresher.request()
 	}
 
 	private emitUsageUpdate(session: AgentSession, lifetime: TurnUsage): void {
@@ -4715,13 +4737,16 @@ async function createSessionSettings(
 	// only so a project cannot grant itself trust. Trust is then resolved the
 	// way pi's own no-UI path does and applied in-memory.
 	const settingsManager = SettingsManager.create(cwd, options.agentDir, { projectTrusted: false })
-	const projectTrusted = resolveHeadlessProjectTrust(cwd, options.agentDir, settingsManager.getDefaultProjectTrust())
-	settingsManager.setProjectTrusted(projectTrusted)
-	// Sync the same decision onto the kimchi project-scope gate so this
-	// session's reads of project-local .kimchi/ and .claude/ resources
-	// (config, permissions, hooks, skills) honor it. Keyed by cwd so concurrent
-	// ACP sessions in one process stay isolated.
-	setProjectScopeTrusted(cwd, projectTrusted)
+	const trustResolution = resolveHeadlessProjectTrustResolution(
+		cwd,
+		options.agentDir,
+		settingsManager.getDefaultProjectTrust(),
+	)
+	settingsManager.setProjectTrusted(trustResolution.projectScopeAllowed)
+	// Set both gates before resource loading. Keyed by cwd so concurrent ACP
+	// sessions in one process stay isolated.
+	setProjectScopeTrusted(cwd, trustResolution.projectScopeAllowed)
+	setProjectWorkspaceCodeAllowed(cwd, trustResolution.workspaceCodeAllowed)
 	initializeHeadlessTheme(settingsManager)
 	// Getter form: re-read on every request so mid-session settings edits
 	// apply live. The override slot is process-global — with several ACP

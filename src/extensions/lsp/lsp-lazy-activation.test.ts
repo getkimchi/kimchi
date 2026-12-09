@@ -7,11 +7,13 @@
 // contract: the single unthrottled trigger (every suppression mechanism is
 // also a miss mechanism), the single-winner stop, read-only detection, and
 // the activation-root workspace relaxation for sessions started elsewhere.
+import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import type * as NodeUtil from "node:util"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { resetProjectScopeTrustForTests, setProjectWorkspaceCodeAllowed } from "../../project-scope-trust.js"
 import { createContext, createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 
@@ -141,6 +143,7 @@ function activeTools(ext: ReturnType<typeof makeSession>): string[] {
 }
 
 beforeEach(() => {
+	resetProjectScopeTrustForTests()
 	binaries.available = ["pyright-langserver"]
 	mocks.getOrCreateClient.mockReset().mockResolvedValue({ diagnostics: new Map() })
 	mocks.ensureFileOpen.mockReset().mockResolvedValue(undefined)
@@ -151,6 +154,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+	resetProjectScopeTrustForTests()
 	vi.clearAllMocks()
 	for (const dir of tempDirs.splice(0)) {
 		fs.rmSync(dir, { recursive: true, force: true })
@@ -190,7 +194,9 @@ describe("lazy activation — trigger, single-winner, and reset", () => {
 		}
 		// The client chain is keyed at the activation root (the matched
 		// marker's directory), and the file syncs through it.
-		expect(mocks.getOrCreateClient).toHaveBeenCalledWith(expect.objectContaining({ name: "pyright" }), project)
+		expect(mocks.getOrCreateClient).toHaveBeenCalledWith(expect.objectContaining({ name: "pyright" }), project, {
+			sessionCwd: dir,
+		})
 		expect(mocks.refreshFile).toHaveBeenCalledWith(expect.anything(), mainPy)
 
 		// The statusline mirrors the session-start activation message…
@@ -358,7 +364,7 @@ describe("lazy activation — workspace relaxation for sessions started elsewher
 	}
 
 	it("syncs edits outside the session cwd but inside the activation root", async () => {
-		const { project, ext, ctx } = await startedElsewhere()
+		const { sessionDir, project, ext, ctx } = await startedElsewhere()
 		const mainPy = path.join(project, "main.py")
 
 		await fireToolResult(ext, editToolResult(mainPy), ctx)
@@ -368,12 +374,14 @@ describe("lazy activation — workspace relaxation for sessions started elsewher
 		expect(ctx.ui.setStatus).toHaveBeenCalledWith("lsp", "LSP: pyright")
 		// …and the client is keyed at the activation root (findRoot's
 		// session-cwd clamp cannot see outside-workspace markers).
-		expect(mocks.getOrCreateClient).toHaveBeenCalledWith(expect.objectContaining({ name: "pyright" }), project)
+		expect(mocks.getOrCreateClient).toHaveBeenCalledWith(expect.objectContaining({ name: "pyright" }), project, {
+			sessionCwd: sessionDir,
+		})
 		expect(mocks.refreshFile).toHaveBeenCalledWith(expect.anything(), mainPy)
 	})
 
 	it("lsp_* tools accept files inside the activation root and still reject everything outside both workspaces", async () => {
-		const { project, ext, ctx } = await startedElsewhere()
+		const { sessionDir, project, ext, ctx } = await startedElsewhere()
 		await fireToolResult(ext, editToolResult(path.join(project, "main.py")), ctx)
 		expect(mocks.getOrCreateClient).toHaveBeenCalledTimes(1)
 
@@ -391,7 +399,9 @@ describe("lazy activation — workspace relaxation for sessions started elsewher
 		)
 		expect(firstContentText(result)).not.toContain("outside the session workspace")
 		expect(mocks.getOrCreateClient).toHaveBeenCalledTimes(2)
-		expect(mocks.getOrCreateClient).toHaveBeenLastCalledWith(expect.objectContaining({ name: "pyright" }), project)
+		expect(mocks.getOrCreateClient).toHaveBeenLastCalledWith(expect.objectContaining({ name: "pyright" }), project, {
+			sessionCwd: sessionDir,
+		})
 
 		// Outside both the session cwd and the activation root: still the
 		// stray-chain guard — refused without spawning anything.
@@ -455,6 +465,279 @@ describe("lazy activation — workspace relaxation for sessions started elsewher
 		expect(mocks.getOrCreateClient.mock.calls.length).toBeGreaterThan(0)
 		for (const call of mocks.getOrCreateClient.mock.calls) {
 			expect(call[1]).toBe(project)
+		}
+	})
+})
+
+describe("lazy activation — TypeScript project trust", () => {
+	const BLOCKED_STATUS = "LSP: TypeScript disabled (project not trusted)"
+
+	function seedClassicPackage(root: string): void {
+		seedMarker(root, "package.json")
+		binaries.available = ["typescript-language-server"]
+	}
+
+	function activationSteers(ext: ReturnType<typeof makeSession>) {
+		return ext.sendMessage.mock.calls.filter((call) => call[0].customType === "lsp_activation")
+	}
+
+	it("shows only the blocked state while hiding tools, prompt guidance, install hints, and activation steers", async () => {
+		const dir = makeTempDir("kimchi-lsp-ts-blocked-")
+		seedClassicPackage(dir)
+		setProjectWorkspaceCodeAllowed(dir, false)
+		const ext = makeSession()
+		const ctx = await startSession(ext, dir)
+
+		expect(ctx.ui.setStatus).toHaveBeenCalledWith("lsp", BLOCKED_STATUS)
+		for (const call of vi.mocked(ctx.ui.setStatus).mock.calls) {
+			expect(call[1]).not.toContain("not installed")
+			expect(call[1]).not.toContain("failed to start")
+			expect(call[1]).not.toContain("npm i -g")
+		}
+		for (const name of LSP_TOOL_NAMES) {
+			expect(activeTools(ext)).not.toContain(name)
+		}
+		expect(blockCapture.block?.render()).toBeUndefined()
+		expect(mocks.getOrCreateClient).not.toHaveBeenCalled()
+
+		await fireToolResult(ext, readToolResult(path.join(dir, "src", "app.ts")), ctx)
+		expect(activationSteers(ext)).toHaveLength(0)
+		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("lsp", BLOCKED_STATUS)
+
+		const hover = ext.getRegisteredTool("lsp_hover")
+		const nonTypeScript = await hover.execute(
+			"stale-python",
+			{ file_path: path.join(dir, "src", "main.py"), line: 0, character: 0 },
+			undefined,
+			undefined,
+			createToolContext(),
+		)
+		expect(firstContentText(nonTypeScript)).toBe("No LSP server available for this file type.")
+	})
+
+	it("preserves the TypeScript policy error after another language activates", async () => {
+		const dir = makeTempDir("kimchi-lsp-ts-blocked-other-language-")
+		seedClassicPackage(dir)
+		const pythonProject = path.join(dir, "python")
+		seedMarker(pythonProject, "pyproject.toml")
+		binaries.available = ["typescript-language-server", "pyright-langserver"]
+		setProjectWorkspaceCodeAllowed(dir, false)
+		const ext = makeSession()
+		const ctx = await startSession(ext, dir)
+		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("lsp", BLOCKED_STATUS)
+
+		await fireToolResult(ext, readToolResult(path.join(pythonProject, "main.py")), ctx)
+		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("lsp", "LSP: pyright")
+		expect(activationSteers(ext)).toHaveLength(1)
+		expect(activationSteers(ext)[0][0].content).toContain("Language server pyright is now active")
+
+		const hover = ext.getRegisteredTool("lsp_hover")
+		await expect(
+			hover.execute(
+				"stale-ts-after-pyright",
+				{ file_path: path.join(dir, "src", "app.ts"), line: 0, character: 0 },
+				undefined,
+				undefined,
+				createToolContext(),
+			),
+		).rejects.toThrow("TypeScript LSP is disabled because this project is not trusted. Trust the project and retry.")
+	})
+
+	it("does not spawn on grant and activates normally on the next file touch", async () => {
+		const dir = makeTempDir("kimchi-lsp-ts-grant-touch-")
+		seedClassicPackage(dir)
+		setProjectWorkspaceCodeAllowed(dir, false)
+		const ext = makeSession()
+		const ctx = await startSession(ext, dir)
+		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("lsp", BLOCKED_STATUS)
+
+		setProjectWorkspaceCodeAllowed(dir, true)
+		expect(mocks.getOrCreateClient).not.toHaveBeenCalled()
+		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("lsp", BLOCKED_STATUS)
+		for (const name of LSP_TOOL_NAMES) {
+			expect(activeTools(ext)).not.toContain(name)
+		}
+
+		const source = path.join(dir, "src", "app.ts")
+		await fireToolResult(ext, readToolResult(source), ctx)
+		expect(mocks.getOrCreateClient).not.toHaveBeenCalled()
+		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("lsp", "LSP: typescript-language-server")
+		for (const name of LSP_TOOL_NAMES) {
+			expect(activeTools(ext)).toContain(name)
+		}
+		expect(blockCapture.block?.render()).toContain("Language Server Protocol")
+		// After a grant, activation tells the model about the tools like any
+		// other lazy activation.
+		expect(activationSteers(ext)).toHaveLength(1)
+		expect(activationSteers(ext)[0][0].content).toContain("Language server typescript-language-server is now active")
+
+		const hover = ext.getRegisteredTool("lsp_hover")
+		await hover.execute(
+			"call-after-grant",
+			{ file_path: source, line: 0, character: 0 },
+			undefined,
+			undefined,
+			createToolContext(),
+		)
+		expect(mocks.getOrCreateClient).toHaveBeenCalledTimes(1)
+	})
+
+	it("uses the exact policy error for a stale tool call and lets a direct tool request activate after grant", async () => {
+		const dir = makeTempDir("kimchi-lsp-ts-grant-tool-")
+		seedClassicPackage(dir)
+		setProjectWorkspaceCodeAllowed(dir, false)
+		const ext = makeSession()
+		const ctx = await startSession(ext, dir)
+		const hover = ext.getRegisteredTool("lsp_hover")
+		const source = path.join(dir, "src", "app.ts")
+		const params = { file_path: source, line: 0, character: 0 }
+
+		await expect(hover.execute("stale-denied", params, undefined, undefined, createToolContext())).rejects.toThrow(
+			"TypeScript LSP is disabled because this project is not trusted. Trust the project and retry.",
+		)
+		expect(mocks.getOrCreateClient).not.toHaveBeenCalled()
+
+		setProjectWorkspaceCodeAllowed(dir, true)
+		expect(mocks.getOrCreateClient).not.toHaveBeenCalled()
+		await hover.execute("direct-after-grant", params, undefined, undefined, createToolContext())
+		expect(mocks.getOrCreateClient).toHaveBeenCalledTimes(1)
+		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("lsp", "LSP: typescript-language-server")
+		expect(activeTools(ext)).toContain("lsp_diagnostics")
+		expect(blockCapture.block?.render()).toContain("Language Server Protocol")
+		// After a grant, activation tells the model about the tools like any
+		// other lazy activation.
+		expect(activationSteers(ext)).toHaveLength(1)
+		expect(activationSteers(ext)[0][0].content).toContain("Language server typescript-language-server is now active")
+	})
+})
+
+describe("lazy activation — TypeScript repository boundaries", () => {
+	function seedClassicPackage(root: string): void {
+		seedMarker(root, "package.json")
+		binaries.available = ["typescript-language-server"]
+	}
+
+	function seedNativePackage(root: string): void {
+		seedMarker(root, "package.json")
+		const bin = path.join(root, "node_modules", "typescript", "bin")
+		fs.mkdirSync(bin, { recursive: true })
+		fs.writeFileSync(path.join(bin, "tsc"), "")
+	}
+
+	it("denies a nested separate repository when classic TypeScript is already active at the outer root", async () => {
+		const outer = makeTempDir("kimchi-lsp-ts-active-outer-")
+		const nested = path.join(outer, "nested")
+		seedClassicPackage(outer)
+		seedClassicPackage(nested)
+		fs.writeFileSync(path.join(nested, ".git"), "gitdir: /separate/repository/.git\n")
+		setProjectWorkspaceCodeAllowed(outer, true)
+		const ext = makeSession()
+		const ctx = await startSession(ext, outer)
+
+		await fireToolResult(ext, editToolResult(path.join(nested, "src", "app.ts")), ctx)
+
+		expect(mocks.getOrCreateClient).not.toHaveBeenCalled()
+		expect(mocks.refreshFile).not.toHaveBeenCalled()
+	})
+
+	it("allows a nested classic package in the active session repository", async () => {
+		const outer = makeTempDir("kimchi-lsp-ts-active-nested-package-")
+		const nested = path.join(outer, "packages", "web")
+		seedClassicPackage(outer)
+		seedClassicPackage(nested)
+		setProjectWorkspaceCodeAllowed(outer, true)
+		const ext = makeSession()
+		const ctx = await startSession(ext, outer)
+
+		await fireToolResult(ext, editToolResult(path.join(nested, "src", "app.ts")), ctx)
+
+		expect(mocks.getOrCreateClient).toHaveBeenCalledWith(
+			expect.objectContaining({ name: "typescript-language-server" }),
+			nested,
+			{ sessionCwd: outer },
+		)
+		expect(mocks.refreshFile).toHaveBeenCalledWith(expect.anything(), path.join(nested, "src", "app.ts"))
+	})
+
+	it.each([
+		"native",
+		"classic",
+	] as const)("denies lazy activation through a symlink into a disjoint %s package", (flavor) => {
+		const sessionCwd = makeTempDir("kimchi-lsp-ts-symlink-session-")
+		const otherRepo = makeTempDir("kimchi-lsp-ts-symlink-other-")
+		const clientRoot = path.join(otherRepo, "packages", "foo")
+		const alias = path.join(sessionCwd, "link")
+		fs.mkdirSync(path.join(otherRepo, ".git"))
+		if (flavor === "native") seedNativePackage(clientRoot)
+		else seedClassicPackage(clientRoot)
+		fs.symlinkSync(clientRoot, alias, "dir")
+		setProjectWorkspaceCodeAllowed(sessionCwd, true)
+		vi.mocked(spawnSync).mockClear()
+
+		const hit = serversMod.detectServerForPath(path.join(alias, "src", "app.ts"), { sessionCwd })
+
+		expect(hit).toBeNull()
+		expect(spawnSync).not.toHaveBeenCalled()
+		expect(mocks.getOrCreateClient).not.toHaveBeenCalled()
+	})
+
+	it.each([
+		"native",
+		"classic",
+	] as const)("allows lazy activation when the session alias and real %s root share a repository", (flavor) => {
+		const sessionCwd = makeTempDir("kimchi-lsp-ts-symlink-same-")
+		const sessionAlias = `${sessionCwd}-alias`
+		const clientRoot = path.join(sessionCwd, "packages", "foo")
+		fs.mkdirSync(path.join(sessionCwd, ".git"))
+		if (flavor === "native") seedNativePackage(clientRoot)
+		else seedClassicPackage(clientRoot)
+		fs.symlinkSync(sessionCwd, sessionAlias, "dir")
+		setProjectWorkspaceCodeAllowed(sessionAlias, true)
+		try {
+			const hit = serversMod.detectServerForPath(path.join(clientRoot, "src", "app.ts"), { sessionCwd: sessionAlias })
+
+			expect(hit?.root).toBe(clientRoot)
+			expect(hit?.server.name).toBe(flavor === "native" ? "typescript-native" : "typescript-language-server")
+		} finally {
+			fs.rmSync(sessionAlias, { force: true })
+		}
+	})
+
+	it("does not activate a disjoint sibling repository's TypeScript compiler", async () => {
+		const dir = makeTempDir("kimchi-lsp-ts-sibling-")
+		const sessionCwd = path.join(dir, "session")
+		const sibling = path.join(dir, "sibling")
+		fs.mkdirSync(sessionCwd, { recursive: true })
+		seedNativePackage(sibling)
+		const ext = makeSession()
+		const ctx = await startSession(ext, sessionCwd)
+		setProjectWorkspaceCodeAllowed(sessionCwd, true)
+
+		await fireToolResult(ext, writeToolResult(path.join(sibling, "src", "app.ts")), ctx)
+
+		expect(mocks.getOrCreateClient).not.toHaveBeenCalled()
+		for (const name of LSP_TOOL_NAMES) {
+			expect(activeTools(ext)).not.toContain(name)
+		}
+	})
+
+	it("does not activate the main checkout compiler for a trusted linked worktree", async () => {
+		const dir = makeTempDir("kimchi-lsp-ts-worktree-")
+		const mainCheckout = path.join(dir, "main")
+		const worktree = path.join(dir, "worktree")
+		seedNativePackage(mainCheckout)
+		seedMarker(worktree, "package.json")
+		fs.mkdirSync(path.join(mainCheckout, ".git", "worktrees", "task"), { recursive: true })
+		fs.writeFileSync(path.join(worktree, ".git"), `gitdir: ${path.join(mainCheckout, ".git", "worktrees", "task")}\n`)
+		const ext = makeSession()
+		const ctx = await startSession(ext, worktree)
+		setProjectWorkspaceCodeAllowed(worktree, true)
+
+		await fireToolResult(ext, writeToolResult(path.join(worktree, "src", "app.ts")), ctx)
+
+		expect(mocks.getOrCreateClient).not.toHaveBeenCalled()
+		for (const name of LSP_TOOL_NAMES) {
+			expect(activeTools(ext)).not.toContain(name)
 		}
 	})
 })

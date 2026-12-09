@@ -14,9 +14,21 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
 import type { Terminal } from "@microsoft/tui-test/lib/terminal/term.js"
-import { fullText, STARTUP_TIMEOUT_MS, STREAM_TIMEOUT_MS, waitForText } from "./support/assertions.js"
+import {
+	fullText,
+	STARTUP_TIMEOUT_MS,
+	STREAM_TIMEOUT_MS,
+	waitForText,
+	waitForTurnToSettle,
+} from "./support/assertions.js"
 import { startFakeOpenAiServer } from "./support/fake-openai-server.js"
-import { launchKimchi, PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import {
+	launchKimchi,
+	PROMPT_READY,
+	pinStatusLineElements,
+	runKimchiSession,
+	TUI_TEST_CONFIG,
+} from "./support/kimchi-fixture.js"
 
 test.use(TUI_TEST_CONFIG)
 
@@ -234,4 +246,42 @@ test("a trusted project's config applies on the next launch (persisted decision)
 	} finally {
 		await attacker.stop().catch(() => {})
 	}
+})
+
+test("a TypeScript-only untrusted project explains code execution and shows the blocked LSP state", async ({
+	terminal,
+}) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "project-trust-typescript-lsp-blocked",
+			trustWorkDir: false,
+			responses: [{ stream: ["Done."] }],
+			env: { KIMCHI_LSP_BINARIES: "" },
+			beforeReady: async (t) => {
+				await waitForText(t, "Trust project folder?", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+				expect(fullText(t)).toContain("Project-provided TypeScript language servers and compilers may execute code.")
+				await answerTrustPrompt(t, false)
+			},
+			seedHome(homeDir, workDir) {
+				pinStatusLineElements(homeDir, "lsp")
+				writeFileSync(join(workDir, "package.json"), '{"name":"untrusted-ts","version":"1.0.0"}\n')
+			},
+		},
+		async (fixture, trace) => {
+			await waitForText(terminal, "LSP: TypeScript disabled (project not trusted)", { full: false })
+			expect(fullText(terminal)).not.toContain("typescript-language-server not installed")
+			expect(fullText(terminal)).not.toContain("typescript-language-server failed to start")
+			trace.step("TypeScript trust explanation and dedicated blocked status visible")
+
+			terminal.submit("hello")
+			await waitForTurnToSettle(fixture.fake.requests)
+			expect(
+				fixture.fake.requests.some((request) =>
+					JSON.stringify(request.body ?? "").includes("Prefer them over text-based alternatives"),
+				),
+			).toBe(false)
+			trace.step("active LSP prompt block stayed absent")
+		},
+	)
 })
