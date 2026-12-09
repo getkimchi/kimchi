@@ -40,6 +40,15 @@ jobs:
       - name: Check (lint + type check)
         run: pnpm run check
 
+      # One schema implementation: the kimchi-bridge library pin in package.json
+      # must name the same commit as the bridge release the build jobs bundle
+      # via scripts/bundle-bridge.sh. Self-test first so a broken checker fails
+      # as a checker bug, not as a pin finding.
+      - name: Bridge library pin
+        run: |
+          pnpm run check:bridge-pin:self-test
+          pnpm run check:bridge-pin
+
       # The codesign step parses entitlements with AMFI's strict XML
       # deserializer; plutil is lenient (accepts "--" inside comments) and
       # cannot gate this. Python's expat-backed plistlib is strict like AMFI
@@ -55,15 +64,6 @@ jobs:
       search-tools: true
       playwright: true
       command: pnpm run test --shard="$SHARD_INDEX/$SHARD_TOTAL"
-
-      # One schema implementation: the kimchi-bridge library pin in package.json
-      # must name the same commit as the bridge release the build jobs bundle
-      # via scripts/bundle-bridge.sh. Self-test first so a broken checker fails
-      # as a checker bug, not as a pin finding.
-      - name: Bridge library pin
-        run: |
-          pnpm run check:bridge-pin:self-test
-          pnpm run check:bridge-pin
 
   build:
     needs: [checks, unit]
