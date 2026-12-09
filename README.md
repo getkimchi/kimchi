@@ -281,11 +281,20 @@ When LSP servers are active, the status bar shows the server name(s) and current
 
 ## Remote execution
 
-Run a task in a cloud sandbox with `/remote-run <prompt>`. The remote agent works in the background and notifies you when it completes; you can then review its results or pull its changes back to your machine.
+Run a task in a cloud sandbox with `/remote-run <prompt>`. The remote agent works in the background and notifies you when it completes; you can then review its results or pull its changes back to your machine. You can also attach to existing remote sessions, sync files, or open a terminal from the CLI.
+
+### Commands
+
+| Command | Description |
+|---------|-------------|
+| `/remote-run <prompt>` | Run a prompt on a remote sandbox worker |
+| `/remote-sessions` | Browse all workspaces and sessions; reattach with Enter |
+| `/sync up\|down --workspace <name> --source <path> --target <path>` | Push or pull files without restarting the session |
+| `/terminal [name-or-id]` | Open a raw SSH shell on the sandbox |
 
 ### Workspace templates (`kimchi_workspace.yaml`)
 
-Declare how the sandboxes your project's cloud agents create should be shaped in a `kimchi_workspace.yaml` at the **root of your project**:
+Declare how the sandboxes your project creates should be shaped in a `kimchi_workspace.yaml` at the **root of your project**:
 
 ```yaml
 # kimchi_workspace.yaml — safe to commit; no secrets belong here
@@ -311,7 +320,9 @@ egressPolicy:
 
 Unknown fields inside a section are refused rather than silently ignored, and invalid values stop the command before anything is sent, naming the offending field. When you run kimchi from a subdirectory, the file is looked up walking toward the repository root.
 
-Templates apply **only when a workspace is created** — resources are immutable once provisioned, and dependencies/egress policy are applied at boot of the first pod. Editing the file later won't change an existing workspace; use a new workspace to pick up new values.
+Templates apply **only when a workspace is created** — resources are immutable once provisioned, and dependencies/egress policy are applied at boot of the first pod. Editing the file later won't change an existing workspace: delete it (`/remote-sessions`) and create a new workspace to pick up new values.
+
+When you attach to a remote session, you're in the **PTY overlay** — a fullscreen tabbed terminal. Use `Ctrl+B c` / `n` / `p` to open and switch tabs. Press `Ctrl+D` to drop back to local kimchi; the sandbox and agent keep running.
 
 For full documentation see [docs.kimchi.dev/docs/coding-remote-sessions](https://docs.kimchi.dev/docs/coding-remote-sessions).
 
@@ -585,8 +596,7 @@ src/
   modes/
     interactive/        -- TUI harness
     acp/                -- JSON-RPC over stdio (IDE integration)
-  sandbox/
-    provisioning/       -- Remote clone, Git, SSH, and file-sync helpers
+    teleport/           -- Remote session multiplexing
   agent-discovery/      -- Detection & migration of other coding agents
   config/               -- Config loading & merging
   auth/                 -- API key management

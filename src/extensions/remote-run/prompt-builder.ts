@@ -8,7 +8,7 @@
  * 1. Origin-specific instructions (plain execution vs ferment execution)
  * 2. A condensed environment handoff note (informs the agent it's on a
  *    remote Linux sandbox, repo was cloned, changes synced, devkit for
- *    missing tools)
+ *    missing tools — inspired by teleport's `buildHandoffNote()`)
  * 3. An optional commit-discipline section when the dispatch carries git
  *    intent (PR-first flow — commit on the branch, never push)
  * 4. The approved plan text (inlined — the local plan file path is not
@@ -91,8 +91,9 @@ function buildExecutionInstructions(origin: RemotePlanOrigin): string {
 /**
  * Condensed handoff note for a fresh remote session.
  *
- * This note is part of the prompt text itself because the remote agent is a
- * fresh session with no conversation history.
+ * Unlike teleport's `buildHandoffNote()` (which annotates an existing
+ * session JSONL), this is part of the prompt text itself — the remote
+ * agent is a fresh session with no conversation history.
  */
 function buildHandoffNote(): string {
 	return [

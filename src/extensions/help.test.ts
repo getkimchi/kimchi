@@ -141,6 +141,7 @@ describe("help — slash command list", () => {
 		"clear",
 		// advanced or undocumented surfaces
 		"plugins",
+		"ssh-config",
 		"remote-run",
 		"ferment-v2",
 		// feature-gated: the command only exists when extensions.memory is enabled
@@ -212,11 +213,15 @@ describe("help — slash command list", () => {
 		}
 	})
 
-	it("does not register or advertise the removed Teleport commands", () => {
+	it("removes only teleport while preserving the remote workspace commands", () => {
 		const registered = registeredCommandNames()
-		for (const name of ["teleport", "terminal", "sync", "remote-sessions", "ssh-config"]) {
-			expect(registered.has(name), `/${name} is still registered`).toBe(false)
-			expect(SLASH_COMMANDS, `/${name} is still advertised`).not.toHaveProperty(name)
+		expect(registered.has("teleport")).toBe(false)
+		expect(SLASH_COMMANDS).not.toHaveProperty("teleport")
+		for (const name of ["terminal", "sync", "remote-sessions", "ssh-config", "remote-run"]) {
+			expect(registered.has(name), `/${name} must remain registered`).toBe(true)
+		}
+		for (const name of ["terminal", "sync", "remote-sessions"]) {
+			expect(SLASH_COMMANDS, `/${name} must remain advertised`).toHaveProperty(name)
 		}
 	})
 
