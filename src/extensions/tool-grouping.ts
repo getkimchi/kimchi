@@ -463,7 +463,7 @@ export function patchToolGroupRendering(): void {
 		try {
 			const row = renderRow(role.segment, width)
 			rowHeaders.set(this, { segment: role.segment, start: 0, height: row.length })
-			// A running owner keeps its live output under the row.
+			// An open row, or a running owner without quiet work, keeps its output under the row.
 			return role.renderSelf ? [...row, ...originalRender.call(this, width)] : row
 		} catch {
 			rowHeaders.delete(this)

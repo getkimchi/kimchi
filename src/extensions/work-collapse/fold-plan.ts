@@ -133,11 +133,13 @@ function isShownThinking(unit: FoldUnit): boolean {
 }
 
 /**
- * Work the user is watching happen now: it never hides behind a row. In quiet
- * work a collapsed label is settled, so it never counts as live.
+ * Work the user is watching happen now: it never hides behind a row. Quiet
+ * work shows tool progress in the row and the status line only, because a
+ * block that shows while the tool runs and folds when it ends reads as a
+ * flash. A collapsed label is settled there too, so neither counts as live.
  */
 function isLive(unit: FoldUnit, quiet: boolean): boolean {
-	if (unit.kind === "tool") return unit.running
+	if (unit.kind === "tool") return !quiet && unit.running
 	if (unit.kind === "breaker") return false
 	if (quiet && isCollapsedThinking(unit)) return false
 	return unit.live

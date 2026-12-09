@@ -174,10 +174,48 @@ test("quiet work: the status line names a slow command", async ({ terminal }) =>
 			terminal.submit("Run the slow command")
 			await waitForText(terminal, /Running command {2}\ds/, { full: false, timeoutMs: STREAM_TIMEOUT_MS })
 			trace.step("the status line names the command with a timer")
+			await waitForText(terminal, "running 1 command", { full: false })
+			const running = viewText(terminal)
+			expect(running).not.toContain("sleep 3")
+			expect(running).not.toContain("No output yet")
+			trace.step("while it runs, the row shows progress and the command's block stays hidden")
 			await waitForText(terminal, FINAL, { full: false })
 			await waitForText(terminal, (text) => finishedRows(text).length === 1, { full: false })
 			expect(finishedRows(viewText(terminal))[0]).toContain("ran 1 command")
 			trace.step("the single command folds into a row")
+		},
+	)
+})
+
+test("quiet work: ctrl+o shows a running command's block", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "quiet-work-running-ctrl-o",
+			seedHome(homeDir) {
+				setCollapseWorkMode(homeDir, "tools")
+			},
+			responses: [
+				{
+					toolCalls: [
+						{
+							id: "call_bash",
+							function: { name: "bash", arguments: JSON.stringify({ command: "sleep 6 && echo done" }) },
+						},
+					],
+				},
+				{ stream: [FINAL] },
+			],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("Run the slow command")
+			await waitForText(terminal, "running 1 command", { full: false, timeoutMs: STREAM_TIMEOUT_MS })
+			expect(viewText(terminal)).not.toContain("sleep 6")
+			trace.step("the running command is a row only")
+			terminal.keyPress("o", { ctrl: true })
+			await waitForText(terminal, "sleep 6", { full: false })
+			expect(viewText(terminal)).not.toContain(FINAL)
+			trace.step("ctrl+o opens the row and shows the running block")
 		},
 	)
 })

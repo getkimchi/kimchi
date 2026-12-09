@@ -328,16 +328,33 @@ describe("planFold with quiet work", () => {
 		expect(p.segments).toHaveLength(1)
 	})
 
-	it("makes an all-running segment a row with the running tool rendering itself", () => {
+	it("makes an all-running segment a plain row", () => {
 		const units = [t("A", { running: true })]
-		expect(roles(units, qplan(units))).toEqual({ A: "row+self" })
+		expect(roles(units, qplan(units, "tools", quietLive))).toEqual({ A: "row" })
 	})
 
-	it("keeps a running tool's live block under the row and folds it when it finishes", () => {
+	it("hides a running tool behind the row", () => {
 		const running = [t("A"), t("B", { running: true })]
-		expect(roles(running, qplan(running, "tools", quietLive))).toEqual({ A: "row", B: "normal" })
+		expect(roles(running, qplan(running, "tools", quietLive))).toEqual({ A: "row", B: "hidden" })
 		const done = [t("A"), t("B")]
 		expect(roles(done, qplan(done))).toEqual({ A: "row", B: "hidden" })
+	})
+
+	it("shows a running tool when its row is open", () => {
+		const units = [t("A", { running: true }), t("B", { running: true })]
+		const open = (key: string) => key === "A"
+		expect(roles(units, qplan(units, "tools", quietLive, open))).toEqual({ A: "row+self", B: "normal" })
+	})
+
+	it("quiet off still shows a running tool under the row", () => {
+		const units = [t("A"), t("B"), t("C", { running: true })]
+		const off: FoldOptions = { quiet: false, turnActive: true }
+		expect(roles(units, planFold(units, "tools", closed, off))).toEqual({ A: "row", B: "hidden", C: "normal" })
+	})
+
+	it("live narration still shows next to running work in all mode with quiet on", () => {
+		const units = [user(), t("A"), x("x", true), t("B", { running: true })]
+		expect(roles(units, qplan(units, "all", quietLive))).toEqual({ user: "normal", A: "row", x: "normal", B: "row" })
 	})
 
 	it("folds the first thinking of a turn into the first row past its note", () => {
