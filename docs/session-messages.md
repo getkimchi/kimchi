@@ -66,7 +66,7 @@ and spaces match interchangeably, so `@checkout-rounding` matches `Checkout roun
 
 ```text
 @api                    feat/v2-endpoint · busy · ~/code/shop-api
-@"Checkout rounding"    fix/rounding · idle · ~/code/shop
+@checkout-rounding      fix/rounding · idle · ~/code/shop
 src/
 ```
 
@@ -83,8 +83,10 @@ Agents can message any active session (one that already has user input) by name 
 links them with `@` (or sends a leading tag directly to them); sessions tagged in one prompt
 can message each other as a team. A yes to the subagent question links the active sessions
 it names.
-Names with spaces, quotes or backslashes use JSON quoting, as in `@"Checkout \"VAT\" fix"`.
-Two sessions with one name get their ref, as in `@"shop [e50820]"`. You can still type in either session.
+Spaced session names become unquoted hyphenated tags when unique (such as `@checkout-rounding` for
+`Checkout rounding`); names with quotes, backslashes or punctuation use JSON quoting, as in
+`@"Checkout \"VAT\" fix"`. Two sessions with one name fall back to their folder name or ref, as in
+`@"shop [e50820]"`. You can still type in either session.
 
 ### Subagents
 

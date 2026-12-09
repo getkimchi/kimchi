@@ -39,8 +39,8 @@
  * it into its conversation as `<cross-session-message from="name [ref]">`
  * and starts a turn when idle. The user turns messages on once, for every
  * session of the profile; after that a TUI session takes every message
- * from a linked session. An ACP client takes only the reply its own
- * message asked for.
+ * once active (or linked by a user's @tag). An ACP client takes only the
+ * reply its own message asked for.
  *
  * Each connection carries a request and an acknowledgment. A watch, or a
  * message an older session holds for approval, can also return one final
@@ -376,7 +376,11 @@ const aliasesOf = (peer: SessionInfo) =>
 	[basename(peer.cwd), peer.branch, peer.name, address(peer), peer.ref].filter((alias) => alias !== undefined)
 
 /** Fold case and runs of spaces, slashes, underscores or hyphens so @fix-auth matches "Fix auth" and feat/fix-auth. */
-const normalizeSlug = (value: string) => value.toLowerCase().replace(/[\s/_-]+/g, "-")
+const normalizeSlug = (value: string) =>
+	value
+		.toLowerCase()
+		.replace(/[\s/_-]+/g, "-")
+		.replace(/^-+|-+$/g, "")
 
 /** The one live session a word names: exact, then case-insensitive, then slug-normalized; ambiguity stops immediately. */
 function sessionNamed(word: string, peers: SessionInfo[]): SessionInfo | undefined {
@@ -391,13 +395,29 @@ function sessionNamed(word: string, peers: SessionInfo[]): SessionInfo | undefin
 	return slugged.length === 1 ? slugged[0] : undefined
 }
 
+const needsQuotes = (label: string) => /[\s"\\]|[,.;:!?)\]`}>]$/.test(label)
+
+/** Unquoted hyphenated slug for a spaced session name when it stays clean of punctuation and wrapper chars. */
+function slugCandidate(name: string): string | undefined {
+	const slug = normalizeSlug(name)
+	return slug && !needsQuotes(slug) && !/[()[\]{}<>,;:!?`]/.test(slug) ? slug : undefined
+}
+
 /**
- * The tag the @ list inserts: the folder when no other session answers to it (short, and it outlives the name the
- * session picks after its first turn), else the name, else the address. Quoted when it has spaces.
+ * The tag the @ list inserts: the session name (unquoted slug for spaced names when unique and punctuation-free, else
+ * quoted verbatim), falling back to the folder name or full address when two sessions collide.
  */
 export function tagOf(peer: SessionInfo, peers: SessionInfo[]): string {
-	const label = [basename(peer.cwd), peer.name].find((word) => sessionNamed(word, peers) === peer) ?? address(peer)
-	return /[\s"\\]|[,.;:!?)\]`}>]$/.test(label) ? `@${JSON.stringify(label)}` : `@${label}`
+	const quoted = needsQuotes(peer.name)
+	const slug = quoted ? slugCandidate(peer.name) : undefined
+	const candidates = [
+		...(!quoted ? [peer.name] : []),
+		...(slug ? [slug] : []),
+		...(quoted ? [peer.name] : []),
+		basename(peer.cwd),
+	]
+	const label = candidates.find((word) => sessionNamed(word, peers) === peer) ?? address(peer)
+	return needsQuotes(label) ? `@${JSON.stringify(label)}` : `@${label}`
 }
 
 /** JSON quoting lets names containing whitespace, quotes and backslashes round-trip. */
@@ -1311,9 +1331,14 @@ export function createSessionMessagesExtension(
 					)
 					if (tagged.includes(peer) || !matches) return []
 					const tag = tagOf(peer, peers)
-					// Branch first, for choosing between sessions of one repository; then what it does, or where.
+					// Branch first, for choosing between sessions of one repository; then folder (or session name when the tag fell back to folder).
 					const label = tagWords(tag)[0]?.word
-					const doing = label === peer.name || label === address(peer) ? shortHome(peer.cwd) : peer.name
+					const showsName =
+						label !== undefined &&
+						(label === peer.name ||
+							label === address(peer) ||
+							(normalizeSlug(label) !== "" && normalizeSlug(label) === normalizeSlug(peer.name)))
+					const doing = showsName ? shortHome(peer.cwd) : peer.name
 					return [{ value: tag, label: tag, description: [peer.branch, peer.state, doing].filter(Boolean).join(" · ") }]
 				})
 				return sessions.length > 0 ? { prefix, items: [...sessions, ...(files?.items ?? [])] } : files

@@ -182,9 +182,9 @@ test("autocompletes a spaced session name from a hyphenated @query before messag
 				await once(peer, "listening")
 				try {
 					terminal.write("@fix-checkout")
-					await waitForText(terminal, "@shop", { full: false })
-					await waitForText(terminal, "Fix checkout rounding", { full: false })
-					trace.step("Hyphenated @query autocompletes spaced session name on undecided profile")
+					await waitForText(terminal, "@fix-checkout-rounding", { full: false })
+					await waitForText(terminal, "/work/shop", { full: false })
+					trace.step("Hyphenated @query autocompletes spaced session name as slug tag on undecided profile")
 				} finally {
 					peer.close()
 				}

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import net from "node:net"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { stripVTControlCharacters } from "node:util"
 import { type ExtensionAPI, initTheme } from "@earendil-works/pi-coding-agent"
@@ -41,6 +41,7 @@ import {
 	REMEMBERED,
 	readHopLimit,
 	replyHint,
+	tagOf,
 	userHint,
 } from "./index.js"
 import { setSessionMessagesPermitted } from "./session-policy.js"
@@ -2057,11 +2058,12 @@ describe("session-messages", () => {
 		const a1 = await startSession(dir, { id: A1, name: "a1" })
 		await startSession(dir, { id: A2, name: "a2", cwd: shop, idle: false })
 		await startSession(dir, { id: A3, name: "Checkout rounding" })
-		// The folder is the tag when no other session answers to it; the name the session picked shows beside it.
-		const a2 = { value: "@fix-rounding", label: "@fix-rounding", description: "fix/rounding · busy · a2" }
+		// The session name is the tag (slugified when spaced); branch, state, and folder show beside it.
+		const shortShop = shop.startsWith(homedir()) ? `~${shop.slice(homedir().length)}` : shop
+		const a2 = { value: "@a2", label: "@a2", description: `fix/rounding · busy · ${shortShop}` }
 		const checkout = {
-			value: '@"Checkout rounding"',
-			label: '@"Checkout rounding"',
+			value: "@checkout-rounding",
+			label: "@checkout-rounding",
 			description: "idle · /work/Checkout rounding",
 		}
 		const file = { value: "@src/", label: "src/" }
@@ -2160,10 +2162,10 @@ describe("session-messages", () => {
 	it("still finds a tagged session by its folder after the session renames itself", async () => {
 		const dir = tempDir()
 		const a1 = await startSession(dir, { id: A1, name: "a1" })
-		// Sessions pick a name after their first turn; a tag picked before that names the folder.
+		// Sessions pick a name after their first turn; the @ list shows the session name slug, while a folder tag picked earlier still resolves.
 		const shipping = await startSession(dir, { id: A2, name: "Add express shipping", cwd: "/work/shop-shipping" })
 		expect((await atList(a1)("@ship"))?.items).toEqual([
-			{ value: "@shop-shipping", label: "@shop-shipping", description: "idle · Add express shipping" },
+			{ value: "@add-express-shipping", label: "@add-express-shipping", description: "idle · /work/shop-shipping" },
 		])
 		expect(await a1.type("@shop-shipping make it 9.90")).toEqual([{ action: "handled" }])
 		expect(shipping.harness.sendMessage).toHaveBeenCalledWith(
@@ -2564,9 +2566,9 @@ describe("session-messages", () => {
 		const undecided = await a1.run("list_agents", {})
 		expect(undecided).toContain("Session messages are not enabled yet")
 		expect(undecided).toContain("Other sessions (1), which message_agent can reach once enabled:")
-		expect(undecided).toContain('tag @"Fix checkout"')
+		expect(undecided).toContain("tag @fix-checkout")
 		expect(undecided).toContain("Fresh sessions with no user input yet (1);")
-		expect(undecided).toContain('tag @"Blank tab"')
+		expect(undecided).toContain("tag @blank-tab")
 		expect(a1.ctx.ui.confirm).not.toHaveBeenCalled()
 
 		// Disabled: must not probe peer sockets and must not leak peers in details, while keeping subagents.
@@ -2666,14 +2668,16 @@ describe("session-messages", () => {
 			active: true,
 		})
 
-		// Hyphenated queries match spaced names and slashed branches in @ autocomplete.
-		expect((await atList(a1)("@checkout-round"))?.items.map(({ value }) => value)).toEqual(["@shop"])
-		expect((await atList(a1)("@fix-auth-bug"))?.items.map(({ value }) => value)).toEqual(["@feat-fix-auth"])
-		expect((await atList(a1)("@feat-fix"))?.items.map(({ value }) => value)).toEqual(["@feat-fix-auth"])
+		// Hyphenated queries match spaced names and slashed branches in @ autocomplete and show the session name tag.
+		expect((await atList(a1)("@checkout-round"))?.items.map(({ value }) => value)).toEqual(["@checkout-rounding"])
+		expect((await atList(a1)("@fix-auth-bug"))?.items.map(({ value }) => value)).toEqual(["@fix-auth-bug"])
+		expect((await atList(a1)("@feat-fix"))?.items.map(({ value }) => value)).toEqual(["@fix-auth-bug"])
+		// Separator-only queries like @/ do not spuriously cross-match hyphenated/spaced names via normalizeSlug.
+		expect((await atList(a1)("@/"))?.items.map(({ value }) => value)).toEqual(["@fix-auth-bug"])
 
 		// Wrapper boundaries match pi-tui: [@, `@, {@, <@, (@ trigger autocomplete and tag resolution; foo[@ does not.
 		for (const prefix of ["[@checkout-round", "`@checkout-round", "{@checkout-round", "<@checkout-round"]) {
-			expect((await atList(a1)(prefix))?.items.map(({ value }) => value)).toEqual(["@shop"])
+			expect((await atList(a1)(prefix))?.items.map(({ value }) => value)).toEqual(["@checkout-rounding"])
 		}
 		expect(await atList(a1)("foo[@checkout-round")).toBeNull()
 
@@ -2710,6 +2714,10 @@ describe("session-messages", () => {
 			name: "blank",
 			cwd: "/work/blank",
 		})
+		expect(
+			(await atList(a1)("check [@checkout-rounding] and `@fix-auth-bug` and @"))?.items.map(({ value }) => value),
+		).toEqual(["@blank"])
+		// Folder aliases typed directly still exclude that session from duplicate suggestions.
 		expect((await atList(a1)("check [@shop] and `@feat-fix-auth` and @"))?.items.map(({ value }) => value)).toEqual([
 			"@blank",
 		])
@@ -2730,7 +2738,32 @@ describe("session-messages", () => {
 		const resilient = await provider.getSuggestions(["@checkout-round"], 0, "@checkout-round".length, {
 			signal: new AbortController().signal,
 		})
-		expect(resilient?.items.map(({ value }) => value)).toEqual(["@shop"])
+		expect(resilient?.items.map(({ value }) => value)).toEqual(["@checkout-rounding"])
+
+		// tagOf edge cases: punctuation quotes verbatim, slug collision with another peer's exact branch quotes verbatim,
+		// duplicate session names in different folders fall back to folder (and @ description shows the session name).
+		const basePeer = { protocol: 2, repository: "/work/r", state: "idle" as const, startedAt: 0 }
+		const punctuated = { ...basePeer, name: 'Fix: "VAT" (v2)', ref: "000010", cwd: "/work/vat" }
+		expect(tagOf(punctuated, [punctuated])).toBe('@"Fix: \\"VAT\\" (v2)"')
+		const spaced = { ...basePeer, name: "Checkout rounding", ref: "000011", cwd: "/work/shop-a" }
+		const exactBranch = {
+			...basePeer,
+			name: "other",
+			ref: "000012",
+			cwd: "/work/shop-b",
+			branch: "checkout-rounding",
+		}
+		expect(tagOf(spaced, [spaced, exactBranch])).toBe('@"Checkout rounding"')
+		const dirDup = tempDir()
+		const dupSelf = await startSession(dirDup, { id: A1, name: "dupSelf" })
+		await startSession(dirDup, { id: A2, name: "Fix checkout", cwd: "/work/shop-api" })
+		await startSession(dirDup, { id: A3, name: "Fix checkout", cwd: "/work/shop-web" })
+		expect((await atList(dupSelf)("@fix-checkout"))?.items).toEqual(
+			expect.arrayContaining([
+				{ value: "@shop-api", label: "@shop-api", description: "idle · Fix checkout" },
+				{ value: "@shop-web", label: "@shop-web", description: "idle · Fix checkout" },
+			]),
+		)
 
 		// AbortSignal cancels a probe against a frozen socket quickly without deleting the socket file.
 		const dir4 = tempDir()
