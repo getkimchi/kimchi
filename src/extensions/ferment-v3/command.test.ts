@@ -1,0 +1,221 @@
+import { execFileSync } from "node:child_process"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { createCommandContext } from "../__mocks__/context.js"
+import { createExtensionApi } from "../__mocks__/extension-api.js"
+import type { PermissionModeState } from "../permissions/types.js"
+import { startFermentRun } from "./command.js"
+import { currentFermentRun, FERMENT_RUN_ENTRY, type FermentRun, setCurrentFermentRun } from "./state.js"
+
+const mocks = vi.hoisted(() => ({
+	permission: { mode: "default", initiatedBy: "user", source: "config" } as PermissionModeState,
+	autoAllowed: true,
+	runnable: true,
+	worker: false,
+}))
+
+vi.mock("../permissions/mode-controller.js", () => ({
+	getPermissionMode: vi.fn(() => mocks.permission),
+	setPermissionMode: vi.fn(),
+}))
+vi.mock("../permissions/policy.js", () => ({
+	isModeAllowed: vi.fn(() => mocks.autoAllowed),
+	isFermentRunnable: vi.fn(() => mocks.runnable),
+}))
+vi.mock("../agent-worker-context.js", () => ({ isAgentWorker: vi.fn(() => mocks.worker) }))
+
+import { setPermissionMode } from "../permissions/mode-controller.js"
+
+function git(cwd: string, ...args: string[]): string {
+	return execFileSync("git", args, { cwd, encoding: "utf8" }).trim()
+}
+
+async function repository(): Promise<string> {
+	const cwd = await mkdtemp(join(tmpdir(), "ferment-v3-command-"))
+	git(cwd, "init", "-q")
+	git(cwd, "config", "user.email", "test@example.com")
+	git(cwd, "config", "user.name", "Test")
+	await writeFile(join(cwd, "README.md"), "test\n")
+	git(cwd, "add", "README.md")
+	git(cwd, "commit", "-qm", "initial")
+	return cwd
+}
+
+function activeRun(overrides?: Partial<FermentRun>): FermentRun {
+	return {
+		id: "old-run",
+		objective: "Old objective",
+		trigger: "command",
+		startedAt: "2026-12-09T09:00:00.000Z",
+		baseline: { head: "old", branch: "old" },
+		phase: "working",
+		switchedToAuto: false,
+		...overrides,
+	}
+}
+
+describe("startFermentRun", () => {
+	let cwd: string
+
+	beforeEach(async () => {
+		cwd = await repository()
+		mocks.permission = { mode: "default", initiatedBy: "user", source: "config" }
+		mocks.autoAllowed = true
+		mocks.runnable = true
+		mocks.worker = false
+		vi.clearAllMocks()
+	})
+
+	afterEach(async () => {
+		setCurrentFermentRun("test-session", undefined)
+		await rm(cwd, { recursive: true, force: true })
+		vi.restoreAllMocks()
+	})
+
+	it("sends the objective as an ordinary user message and switches default to runtime auto", async () => {
+		const { api, sendUserMessage, getAppendedEntries, emitEvent: events } = createExtensionApi()
+		const ctx = createCommandContext({ cwd, isIdle: vi.fn(() => true) })
+
+		await expect(startFermentRun(api, ctx, " list pause ", "command")).resolves.toEqual({ started: true })
+		expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(" list pause ")
+		expect(setPermissionMode).toHaveBeenCalledExactlyOnceWith("test-session", {
+			mode: "auto",
+			initiatedBy: "system",
+			source: "runtime",
+		})
+		const runs = getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)
+		expect(runs).toHaveLength(1)
+		expect(runs[0]).toMatchObject({ objective: " list pause ", phase: "working", switchedToAuto: true })
+		expect(runs[0].baseline.head).toBe(git(cwd, "rev-parse", "HEAD"))
+		expect(events).toHaveBeenCalledWith("ferment-v3:telemetry", {
+			name: "ferment.run.started",
+			attributes: expect.objectContaining({ run_id: runs[0].id, replaced_previous: false, switched_to_auto: true }),
+		})
+	})
+
+	it("queues the objective while busy without an already-processing send", async () => {
+		const { api, sendUserMessage } = createExtensionApi()
+		const ctx = createCommandContext({ cwd, isIdle: vi.fn(() => false) })
+
+		await startFermentRun(api, ctx, "Implement the queue fix", "command")
+		expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith("Implement the queue fix", { deliverAs: "followUp" })
+	})
+
+	it.each([
+		[
+			"Plan mode",
+			{ permission: { mode: "plan", initiatedBy: "user", source: "runtime" } as PermissionModeState },
+			"Leave Plan mode to start a /ferment run.",
+		],
+		["org policy", { runnable: false }, "Your organization's policy only allows plan mode — ferment cannot run."],
+	])("refuses %s", async (_name, setup, reason) => {
+		Object.assign(mocks, setup)
+		const { api, sendUserMessage } = createExtensionApi()
+		const ctx = createCommandContext({ cwd })
+
+		await expect(startFermentRun(api, ctx, "Do work", "command")).resolves.toEqual({ started: false, reason })
+		expect(ctx.ui.notify).toHaveBeenCalledWith(reason, "error")
+		expect(sendUserMessage).not.toHaveBeenCalled()
+	})
+
+	it("shows usage for an empty objective", async () => {
+		const { api, sendUserMessage } = createExtensionApi()
+		const ctx = createCommandContext({ cwd })
+		const reason = "Usage: /ferment <what to build or fix>"
+
+		await expect(startFermentRun(api, ctx, "  ", "command")).resolves.toEqual({ started: false, reason })
+		expect(ctx.ui.notify).toHaveBeenCalledWith(reason, "info")
+		expect(sendUserMessage).not.toHaveBeenCalled()
+	})
+
+	it("refuses print mode on stderr", async () => {
+		const { api, sendUserMessage } = createExtensionApi()
+		const ctx = createCommandContext({ cwd, mode: "print", hasUI: false })
+		const stderr = vi.spyOn(console, "error").mockImplementation(() => {})
+		const reason = "Ferment runs in the interactive terminal UI or an IDE client."
+
+		await expect(startFermentRun(api, ctx, "Do work", "command")).resolves.toEqual({ started: false, reason })
+		expect(stderr).toHaveBeenCalledWith(reason)
+		expect(sendUserMessage).not.toHaveBeenCalled()
+	})
+
+	it("refuses outside a git repository", async () => {
+		const outside = await mkdtemp(join(tmpdir(), "ferment-v3-not-git-"))
+		try {
+			const { api, sendUserMessage } = createExtensionApi()
+			const ctx = createCommandContext({ cwd: outside })
+			const reason = "/ferment needs a git repository."
+
+			await expect(startFermentRun(api, ctx, "Do work", "command")).resolves.toEqual({ started: false, reason })
+			expect(sendUserMessage).not.toHaveBeenCalled()
+		} finally {
+			await rm(outside, { recursive: true, force: true })
+		}
+	})
+
+	it("keeps an active run when replacement is declined", async () => {
+		const previous = activeRun()
+		setCurrentFermentRun("test-session", previous)
+		const { api, sendUserMessage, getAppendedEntries } = createExtensionApi()
+		const ctx = createCommandContext({ cwd, ui: { confirm: vi.fn(async () => false) } })
+
+		await expect(startFermentRun(api, ctx, "Replacement", "command")).resolves.toEqual({
+			started: false,
+			reason: "Active /ferment run kept.",
+		})
+		expect(currentFermentRun("test-session")).toEqual(previous)
+		expect(sendUserMessage).not.toHaveBeenCalled()
+		expect(getAppendedEntries(FERMENT_RUN_ENTRY)).toHaveLength(0)
+	})
+
+	it("ends the previous run as replaced when replacement is confirmed", async () => {
+		setCurrentFermentRun("test-session", activeRun({ phase: "opening_pr" }))
+		const { api, sendUserMessage, getAppendedEntries, emitEvent: events } = createExtensionApi()
+		const ctx = createCommandContext({ cwd, ui: { confirm: vi.fn(async () => true) } })
+
+		await startFermentRun(api, ctx, "Replacement", "command")
+		const runs = getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)
+		expect(runs[0]).toMatchObject({ id: "old-run", phase: "ended", outcome: "replaced" })
+		expect(runs[1]).toMatchObject({ objective: "Replacement", phase: "working" })
+		expect(events).toHaveBeenCalledWith("ferment-v3:telemetry", {
+			name: "ferment.run.started",
+			attributes: expect.objectContaining({ replaced_previous: true }),
+		})
+		expect(sendUserMessage).toHaveBeenCalled()
+	})
+
+	it("falls back to default and explains when policy disallows auto", async () => {
+		mocks.autoAllowed = false
+		const { api } = createExtensionApi()
+		const ctx = createCommandContext({ cwd })
+
+		await startFermentRun(api, ctx, "Do work", "command")
+		expect(setPermissionMode).not.toHaveBeenCalled()
+		expect(ctx.ui.notify).toHaveBeenCalledWith(
+			"Your organization's policy doesn't allow auto mode; /ferment will ask before pushing.",
+			"warning",
+		)
+		expect(currentFermentRun("test-session")?.switchedToAuto).toBe(false)
+	})
+
+	it.each(["auto", "yolo"] as const)("leaves %s mode unchanged", async (mode) => {
+		mocks.permission = { mode, initiatedBy: "user", source: "runtime" }
+		const { api } = createExtensionApi()
+		const ctx = createCommandContext({ cwd })
+
+		await startFermentRun(api, ctx, "Do work", "command")
+		expect(setPermissionMode).not.toHaveBeenCalled()
+		expect(currentFermentRun("test-session")?.switchedToAuto).toBe(false)
+	})
+
+	it("is a no-op in an agent worker", async () => {
+		mocks.worker = true
+		const { api, sendUserMessage } = createExtensionApi()
+		const ctx = createCommandContext({ cwd })
+
+		await startFermentRun(api, ctx, "Do work", "command")
+		expect(sendUserMessage).not.toHaveBeenCalled()
+	})
+})

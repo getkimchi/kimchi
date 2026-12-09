@@ -1,0 +1,64 @@
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
+import type { PRWatcher } from "../pr-watch/watcher.js"
+import { lookupBranchPullRequest } from "../pull-request-status/branch-status.js"
+import { anchorDirectory } from "../pull-request-status/command-anchor.js"
+import type { WorkPullRequest } from "../pull-request-status/pull-requests.js"
+import type { FermentRun } from "./state.js"
+
+export interface FermentPullRequest {
+	url: string
+	cwd: string
+	pullRequest: WorkPullRequest
+}
+
+export function buildPrTurnInstruction(run: FermentRun, opts: { prWatchAvailable: boolean }): string {
+	return [
+		`The /ferment task is complete: ${run.objective}`,
+		"Use the `open-pr` skill now: review your own diff once and fix obvious problems, then commit, push this feature branch and open a pull request ready for review (or, if this branch already has an open PR, push to it and add one comment summarizing this run). Never push the default branch, force-push or merge. Reply with the PR URL.",
+		opts.prWatchAvailable
+			? undefined
+			: "Tell the user that PR Watch isn't available in this client, so CI and review fixes won't start automatically.",
+	]
+		.filter(Boolean)
+		.join(" ")
+}
+
+export async function findFermentPullRequest(
+	cwd: string,
+	observed: string | undefined,
+	signal: AbortSignal,
+): Promise<FermentPullRequest | undefined> {
+	const anchor = await anchorDirectory(cwd, observed, signal, Date.now() + 2000)
+	const result = await lookupBranchPullRequest(anchor, signal)
+	if (result?.pullRequest?.state !== "open") return undefined
+	return { url: result.pullRequest.url, cwd: anchor, pullRequest: result.pullRequest }
+}
+
+export async function watchFermentPR(
+	_run: FermentRun,
+	pr: { url: string; cwd: string },
+	deps: { watcher: Pick<PRWatcher, "add"> | undefined; ctx: ExtensionContext; signal: AbortSignal },
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+	if (!deps.watcher) {
+		return {
+			ok: false,
+			reason: "PR Watch isn't available in this client; CI and review fixes won't start automatically.",
+		}
+	}
+	try {
+		const state = await deps.watcher.add(
+			[{ url: pr.url, cwd: pr.cwd }],
+			{ autoFix: true, mode: "all", instructions: "" },
+			deps.ctx,
+			deps.signal,
+		)
+		const target = state.targets.find((item) => item.url === pr.url)
+		if (target?.enabled === true && target.autoFix && target.mode === "all") return { ok: true }
+		return {
+			ok: false,
+			reason: state.message ?? target?.message ?? "PR Watch did not enable auto-fix for CI and review repairs.",
+		}
+	} catch (error) {
+		return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+	}
+}

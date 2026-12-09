@@ -1,0 +1,209 @@
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import type { FakeResponseScript } from "../tui/support/fake-openai-server.js"
+import { createPRWatchTargets } from "../tui/support/pr-watch-targets.js"
+import { chatRequests } from "../tui/support/wire-requests.js"
+import { type AcpFixture, startAcpFixture } from "./support/acp-fixture.js"
+import { newSession, prompt } from "./support/scenarios.js"
+
+const PR_URL = "https://github.com/example/kimchi-lab/pull/42"
+const GH_LOG = "gh-calls.log"
+
+function responses(watchAvailable: boolean): FakeResponseScript[] {
+	return [
+		{
+			toolCalls: [
+				{
+					id: "implement",
+					function: { name: "bash", arguments: JSON.stringify({ command: "printf 'fixed\\n' > answer.txt" }) },
+				},
+			],
+		},
+		{ stream: ["Implemented the objective and stopped for the PR handoff."] },
+		{
+			toolCalls: [
+				{
+					id: "publish",
+					function: {
+						name: "bash",
+						arguments: JSON.stringify({
+							command:
+								"git add answer.txt && git commit -m 'feat: fix parser' && git push -u origin HEAD:feature-42 && gh pr create --title 'Fix parser' --body 'Fixes the parser'",
+						}),
+					},
+				},
+			],
+		},
+		{
+			stream: [
+				`Opened ${PR_URL}.${watchAvailable ? " PR Watch is fixing CI and review feedback." : " PR Watch isn't available in this client, so CI and review fixes won't start automatically."}`,
+			],
+		},
+	]
+}
+
+function encodeCwdDir(cwd: string): string {
+	return `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`
+}
+
+function sessionLog(homeDir: string, sessionId: string): string {
+	const root = join(homeDir, ".config", "kimchi", "harness", "sessions")
+	const file = readdirSync(root)
+		.flatMap((dir) => readdirSync(join(root, dir)).map((entry) => join(root, dir, entry)))
+		.find((entry) => entry.endsWith(`_${sessionId}.jsonl`))
+	if (!file) throw new Error("Missing Ferment session log")
+	return file
+}
+
+function customEntries(homeDir: string, sessionId: string, customType: string): Array<Record<string, unknown>> {
+	return readFileSync(sessionLog(homeDir, sessionId), "utf8")
+		.split("\n")
+		.filter(Boolean)
+		.map((line) => JSON.parse(line))
+		.filter((entry) => entry.type === "custom" && entry.customType === customType)
+}
+
+describe("Ferment V3 ACP flow", () => {
+	const fixtures: AcpFixture[] = []
+	const roots: string[] = []
+
+	afterEach(async () => {
+		for (const fixture of fixtures.splice(0)) await fixture.stop()
+		for (const root of roots.splice(0)) rmSync(root, { force: true, recursive: true })
+		vi.unstubAllEnvs()
+	})
+
+	async function start(optedIn: boolean): Promise<{ fixture: AcpFixture; sessionId: string }> {
+		const root = mkdtempSync(join(tmpdir(), `ferment-v3-acp-${optedIn ? "watch" : "plain"}-`))
+		roots.push(root)
+		const [target] = createPRWatchTargets(root, [42])
+		const stateFile = join(root, "state.json")
+		writeFileSync(stateFile, JSON.stringify({ targets: [{ ...target, kind: "passed" }] }))
+		vi.stubEnv("GH_TOKEN", "pr-watch-fixture-token")
+		vi.stubEnv("KIMCHI_TEST_PR_WATCH", stateFile)
+		const fixture = await startAcpFixture({
+			artifactName: `ferment-v3-acp-${optedIn ? "watch" : "plain"}`,
+			workDirOverride: target.cwd,
+			pretrustWorkDir: true,
+			clientMeta: { "kimchi.dev": { prMonitoring: optedIn, backgroundRuns: optedIn } },
+			extensionPath: fileURLToPath(new URL("../fixtures/pr-watch-github-api.js", import.meta.url)),
+			responses: responses(optedIn),
+			seedHome: (homeDir) => {
+				const bin = join(homeDir, "gh-bin")
+				mkdirSync(bin, { recursive: true })
+				writeFileSync(
+					join(bin, "gh"),
+					`#!/bin/sh\nprintf '%s\\n' "$*" >> '${join(root, GH_LOG)}'\nif [ "$1" = pr ] && [ "$2" = create ]; then\n  printf '%s\\n' '${PR_URL}'\nelif [ "$1" = auth ] && [ "$2" = token ]; then\n  printf '%s\\n' pr-watch-fixture-token\nelse\n  printf 'unexpected gh args: %s\\n' "$*" >&2\n  exit 1\nfi\n`,
+				)
+				chmodSync(join(bin, "gh"), 0o755)
+				vi.stubEnv("PATH", `${bin}:${process.env.PATH ?? ""}`)
+			},
+		})
+		fixtures.push(fixture)
+		const sessionId = await newSession(fixture, target.cwd)
+		return { fixture, sessionId }
+	}
+
+	it("gives a plain client one prompt containing the PR turn and no watch", async () => {
+		const { fixture, sessionId } = await start(false)
+
+		const result = await prompt(fixture, sessionId, "/ferment fix the parser")
+		expect(result.stopReason).toBe("end_turn")
+		expect(chatRequests(fixture)).toHaveLength(4)
+		const requestBodies = chatRequests(fixture).map((request) => JSON.stringify(request.body))
+		expect(requestBodies[0]).toContain("## /ferment run")
+		expect(requestBodies.join("\n")).toContain("The /ferment task is complete")
+		expect(requestBodies.join("\n")).not.toContain("list_ferments")
+		expect(result.chunks).toContain(PR_URL)
+		expect(result.chunks).toContain("PR Watch isn't available in this client")
+		expect(result.chunks).not.toContain("The /ferment task is complete")
+		expect(customEntries(fixture.homeDir, sessionId, "pr_watch")).toEqual([])
+	})
+
+	it("starts PR Watch with auto-fix for CI and review comments for an opted-in client", async () => {
+		const { fixture, sessionId } = await start(true)
+
+		const result = await prompt(fixture, sessionId, "/ferment fix the parser")
+		expect(result.stopReason).toBe("end_turn")
+		await expect.poll(() => customEntries(fixture.homeDir, sessionId, "pr_watch").length).toBeGreaterThan(0)
+		const entries = customEntries(fixture.homeDir, sessionId, "pr_watch")
+		expect(entries.at(-1)?.data).toMatchObject({
+			targets: [{ url: PR_URL, enabled: true, autoFix: true, mode: "all" }],
+		})
+	})
+
+	it("replays the visible PR answer but not the run entry or hidden PR instruction", async () => {
+		const fixture = await startAcpFixture({ artifactName: "ferment-v3-replay", responses: [] })
+		fixtures.push(fixture)
+		const sessionId = "tui-created-ferment-v3"
+		const cwd = fixture.workDir
+		const dir = join(fixture.homeDir, ".config", "kimchi", "harness", "sessions", encodeCwdDir(cwd))
+		mkdirSync(dir, { recursive: true })
+		const assistantUsage = {
+			input: 1,
+			output: 1,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 2,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		}
+		writeFileSync(
+			join(dir, `2026-12-09T00-00-00.000Z_${sessionId}.jsonl`),
+			[
+				{ type: "session", version: 3, id: sessionId, timestamp: "2026-12-09T00:00:00Z", cwd },
+				{
+					type: "message",
+					id: "user-1",
+					parentId: null,
+					timestamp: "2026-12-09T00:00:01Z",
+					message: { role: "user", content: "fix the parser", timestamp: 1 },
+				},
+				{
+					type: "custom",
+					id: "run-1",
+					parentId: "user-1",
+					timestamp: "2026-12-09T00:00:02Z",
+					customType: "kimchi_ferment_run",
+					data: { phase: "ended", outcome: "pr_opened" },
+				},
+				{
+					type: "custom_message",
+					id: "hidden-1",
+					parentId: "run-1",
+					timestamp: "2026-12-09T00:00:03Z",
+					customType: "kimchi_ferment_pr_turn",
+					content: "The /ferment task is complete — hidden instruction",
+					display: false,
+				},
+				{
+					type: "message",
+					id: "assistant-1",
+					parentId: "hidden-1",
+					timestamp: "2026-12-09T00:00:04Z",
+					message: {
+						role: "assistant",
+						content: [{ type: "text", text: `Opened ${PR_URL}` }],
+						api: "openai-responses",
+						provider: "fake",
+						model: "basic",
+						usage: assistantUsage,
+						stopReason: "stop",
+						timestamp: 1,
+					},
+				},
+			]
+				.map((entry) => JSON.stringify(entry))
+				.join("\n") + "\n",
+		)
+
+		await fixture.conn.request("session/load", { sessionId, cwd, mcpServers: [] })
+		const text = fixture.client.agentTextBySession().get(sessionId) ?? ""
+		expect(text).toContain(`Opened ${PR_URL}`)
+		expect(text).not.toContain("The /ferment task is complete")
+		expect(text).not.toContain("pr_opened")
+		expect(chatRequests(fixture)).toHaveLength(0)
+	})
+})

@@ -12,6 +12,7 @@ test.fail("ferment phase-review separator is not selectable", async ({ terminal 
 		{
 			artifactName: "ferment-phase-review",
 			gitInit: true,
+			extraArgs: ["--init-git"],
 			responses: [
 				// Scoping nudge -> model proposes scoping.
 				{

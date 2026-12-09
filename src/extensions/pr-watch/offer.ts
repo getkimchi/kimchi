@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
+import { currentFermentRun } from "../ferment-v3/state.js"
 import { BRANCH_PR_OBSERVED_EVENT, WORK_PR_OBSERVED_EVENT } from "../pull-request-status/events.js"
 import { isRawInputCaptureActive } from "../shared-input.js"
 import { object } from "../work-attribution/summary.js"
@@ -95,7 +96,11 @@ export function followCheckoutPR(pi: ExtensionAPI, ctx: ExtensionContext, watche
 		const pr = [detected, ...found.values()].find((item) => item && !handled.has(item.url) && !watcher.has(item.url))
 		if (disposed || question || !pr) return
 		const preference = readPRWatchPreference()
+		// V3 grants autoFix for CI and reviews at its own settle boundary. An
+		// observation earlier in that PR turn must not start generic CI-only
+		// watching first, including readOnly and saved-preference paths.
 		if (readOnly || preference === true) {
+			if (currentFermentRun(ctx.sessionManager.getSessionId())?.phase === "opening_pr") return
 			// Another checkout may first need the trust question, which waits like the general one.
 			if (pr.cwd && (!ctx.hasUI || busy())) return
 			handled.add(pr.url)

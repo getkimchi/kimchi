@@ -23,9 +23,11 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, Key, test } from "@microsoft/tui-test"
-import { fullText, INPUT_TIMEOUT_MS, STARTUP_TIMEOUT_MS, STREAM_TIMEOUT_MS, waitForText } from "./support/assertions.js"
+import { fullText, STARTUP_TIMEOUT_MS, STREAM_TIMEOUT_MS, waitForText } from "./support/assertions.js"
 import type { FakeResponseRequest } from "./support/fake-openai-server.js"
 import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import { git } from "./support/pr-watch-targets.js"
+import { systemPromptOf, chatRequests as wireChatRequests } from "./support/wire-requests.js"
 import { readWorkRecords } from "./support/work-summary.js"
 
 test.use(TUI_TEST_CONFIG)
@@ -33,106 +35,63 @@ test.use(TUI_TEST_CONFIG)
 // ---------------------------------------------------------------------------
 // Test 1: Dropdown UI and automatic implementation handoff
 // ---------------------------------------------------------------------------
-test("plan-to-ferment promotion — Start as ferment immediately continues execution", async ({ terminal }) => {
+test("plan-to-ferment promotion — Start as ferment starts the ordinary V3 flow", async ({ terminal }) => {
+	const plan =
+		"## Goal\nImplement a streaming think parser.\n\n" +
+		"## Constraints\n- Preserve the existing parser API\n\n" +
+		"## Chunks\n\n" +
+		"### Chunk 1: Implement streaming parser\n" +
+		"- **Files Changed**: src/parser.ts\n" +
+		"- **Accept When**: streaming think blocks parse correctly\n\n" +
+		"## Verification Strategy\nRun the parser tests.\n"
 	await runKimchiSession(
 		terminal,
 		{
-			artifactName: "plan-to-ferment-promo",
+			artifactName: "plan-to-ferment-v3",
 			gitInit: true,
+			seedHome: (_homeDir, workDir) => {
+				git(workDir, "config", "user.name", "Ferment V3 fixture")
+				git(workDir, "config", "user.email", "ferment-v3@example.invalid")
+				writeFileSync(join(workDir, "answer.txt"), "before\n")
+				git(workDir, "add", "answer.txt")
+				git(workDir, "commit", "-m", "Initial fixture")
+			},
 			responses: [
 				{
-					stream: [
-						"## Goal\nImplement a streaming think parser.\n\n",
-						"## Constraints\n- Preserve the existing parser API\n\n",
-						"## Chunks\n\n",
-						"### Chunk 1: Implement streaming parser\n",
-						"- **Files Changed**: src/parser.ts\n",
-						"- **Accept When**: streaming think blocks parse correctly\n\n",
-						"## Verification Strategy\nRun the parser tests.\n\n",
-					],
+					stream: [plan],
 					toolCalls: [
 						{
 							id: "call_submit_plan",
 							type: "function",
-							function: {
-								name: "submit_plan",
-								arguments: JSON.stringify({
-									plan:
-										"## Goal\nImplement a streaming think parser.\n\n" +
-										"## Constraints\n- Preserve the existing parser API\n\n" +
-										"## Chunks\n\n" +
-										"### Chunk 1: Implement streaming parser\n" +
-										"- **Files Changed**: src/parser.ts\n" +
-										"- **Accept When**: streaming think blocks parse correctly\n\n" +
-										"## Verification Strategy\nRun the parser tests.\n",
-								}),
-							},
+							function: { name: "submit_plan", arguments: JSON.stringify({ plan }) },
 						},
 					],
 				},
-				{ stream: ["I'll start implementing the streaming think parser."] },
+				{ stream: ["The approved plan started an ordinary V3 implementation turn."] },
 			],
 			extraArgs: ["--plan=true"],
 		},
 		async (fixture, trace) => {
-			// Stage 1: plan mode confirmed in status line. The shortcut hint may be
-			// stripped under the new compaction ladder, so match "plan" with or
-			// without "→ shift+tab" and anchored by the model segment.
 			await waitForText(terminal, /plan(?: → shift\+tab)? · basic\b/, { timeoutMs: STARTUP_TIMEOUT_MS })
-			trace.step("status line confirms plan mode")
-
-			// Stage 2: submit request → model streams the plan, then calls
-			// submit_plan. The dropdown appears after the tool call terminates
-			// the turn.
 			terminal.submit("Implement a streaming think parser")
-			trace.step("submitted planning request")
-
-			// Stage 3: dropdown appears — all three options must be visible in buffer.
 			await waitForText(terminal, "Execute the plan", { timeoutMs: STREAM_TIMEOUT_MS })
-			await waitForText(terminal, "Rework the plan", { timeoutMs: INPUT_TIMEOUT_MS })
-			await waitForText(terminal, "Start as ferment", { timeoutMs: INPUT_TIMEOUT_MS })
-			trace.step("all three dropdown options visible")
-
-			// Stage 4: navigate to "Start as ferment" (index 2) and select.
+			await waitForText(terminal, "Start as ferment")
 			terminal.keyDown()
 			terminal.keyDown()
-			trace.step("navigated to 'Start as ferment'")
 			terminal.keyPress(Key.Enter)
-			trace.step("selected 'Start as ferment'")
-
-			// Stage 5: dropdown closes — Ferment is running under auto permissions.
-			// Status-line order is now permissions/model first, then ferment, so
-			// look for "auto" leading and "Ferment: ... · Running" (or just
-			// "<name> · Running") somewhere after. With context hardcoded into the
-			// status line, the 120-col fixture line can overflow enough for the
-			// compaction ladder to drop the "Ferment: " prefix — accept both forms.
-			// upstream pi renders status segments with two spaces around the `·`, so
-			// match any whitespace around each separator.
-			await waitForText(terminal, /auto\s+·\s+.*\s+·\s+(?:Ferment:\s*)?.*?\s+·\s+Running/, {
-				timeoutMs: STREAM_TIMEOUT_MS,
-			})
-			trace.step("status line transitioned to auto — ferment created")
-
-			// Stage 6: verify the ferment artifact was written.
-			const fermentsDir = join(fixture.workDir, ".kimchi", "ferments")
-			const files = readdirSync(fermentsDir).filter((file) => file.endsWith(".json"))
-			expect(files.length).toBe(1)
-			const [fermentFile] = files
-			expect(fermentFile).toMatch(/\.json$/)
-
-			const fermentArtifact = JSON.parse(readFileSync(join(fermentsDir, fermentFile), "utf-8"))
-			expect(fermentArtifact).toHaveProperty("id")
-			expect(fermentArtifact).toHaveProperty("name")
-			expect(fermentArtifact.status).toBe("running")
-			expect(fermentArtifact).toHaveProperty("phases")
-			expect(Array.isArray(fermentArtifact.phases)).toBe(true)
-			expect(fermentArtifact.phases.length > 0).toBe(true)
-			trace.step("ferment artifact valid")
-
-			// Stage 7: the handoff itself triggers the implementation turn. Requiring
-			// another submitted prompt here would reproduce the original stall.
-			await waitForText(terminal, "I'll start implementing", { timeoutMs: STREAM_TIMEOUT_MS })
-			trace.step("implementation response triggered without another user message")
+			await waitForText(terminal, "ordinary V3 implementation turn", { timeoutMs: STREAM_TIMEOUT_MS })
+			await waitForText(terminal, /auto(?: → shift\+tab)? · basic\b/, { timeoutMs: STREAM_TIMEOUT_MS })
+			expect(existsSync(join(fixture.workDir, ".kimchi", "ferments"))).toBe(false)
+			const approvedRequest = wireChatRequests(fixture).find((request) =>
+				systemPromptOf(request).includes("## /ferment run"),
+			)
+			expect(approvedRequest).toBeDefined()
+			const approvedTurn = JSON.stringify(approvedRequest?.body)
+			expect(approvedTurn).toContain("## /ferment run")
+			expect(approvedTurn).toContain("Implement a streaming think parser")
+			expect(approvedTurn).not.toContain("list_ferments")
+			expect(approvedTurn).not.toContain("propose_ferment_scoping")
+			trace.step("approved plan sent a normal user turn with the V3 nudge and no V1 state or tools")
 		},
 	)
 })

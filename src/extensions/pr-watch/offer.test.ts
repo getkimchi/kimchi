@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { setCurrentFermentRun } from "../ferment-v3/state.js"
 import { BRANCH_PR_OBSERVED_EVENT, WORK_PR_OBSERVED_EVENT } from "../pull-request-status/events.js"
 import { followCheckoutPR } from "./offer.js"
 import { readPRWatchPreference, writePRWatchPreference } from "./settings.js"
@@ -38,6 +39,7 @@ describe("following the checkout's PR", () => {
 	})
 	afterEach(() => {
 		for (const offer of offers.splice(0)) offer.dispose()
+		setCurrentFermentRun("test-session", undefined)
 	})
 	function setup({ readOnly = false, sessionId = "test-session" } = {}) {
 		const extension = createExtensionApi()
@@ -106,6 +108,29 @@ describe("following the checkout's PR", () => {
 		expect(ctx.ui.confirm).not.toHaveBeenCalled()
 		if (autoFix === undefined) expect(watcher.add).not.toHaveBeenCalled()
 		else expect(watcher.add).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ autoFix }))
+	})
+
+	it.each([
+		{ readOnly: false, preference: true },
+		{ readOnly: true, preference: undefined },
+	])("does not automatically start an offer during opening_pr: %j", async ({ readOnly, preference }) => {
+		vi.mocked(readPRWatchPreference).mockReturnValue(preference)
+		setCurrentFermentRun("test-session", {
+			id: "ferment-v3-run",
+			objective: "Open the PR",
+			trigger: "command",
+			startedAt: new Date().toISOString(),
+			baseline: { head: "before", branch: "feature" },
+			phase: "opening_pr",
+			switchedToAuto: true,
+		})
+		const { ctx, watcher, offer, detect } = setup({ readOnly })
+
+		detect()
+		offer.show()
+		await Promise.resolve()
+		expect(watcher.add).not.toHaveBeenCalled()
+		expect(ctx.ui.confirm).not.toHaveBeenCalled()
 	})
 
 	it("never restarts a PR this session already watched or stopped", () => {

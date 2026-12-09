@@ -6,6 +6,7 @@ import type {
 } from "@agentclientprotocol/sdk/unstable"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { withCommandReplyScope } from "../../shared/command-reply-scope.js"
 import { createAcpUIContext } from "./acp-ui-context.js"
 import { ADVERTISED_CAPABILITIES, CAPABILITIES_KEY } from "./capabilities.js"
 
@@ -1000,5 +1001,38 @@ describe("createAcpUIContext — noop theme preserves text", () => {
 	it("the theme proxy is not thenable (no accidental promise wrapping)", () => {
 		expect((theme as unknown as { then?: unknown }).then).toBeUndefined()
 		expect((theme as unknown as { catch?: unknown }).catch).toBeUndefined()
+	})
+})
+
+describe("createAcpUIContext — slash-command replies", () => {
+	it("mirrors only command-owned notifications as ordinary assistant text", async () => {
+		const { conn, send, extNotification } = makeConn()
+		const ui = createAcpUIContext(conn, "sess-1", undefined, send)
+		ui.notify("Outside a command", "info")
+		expect(send).not.toHaveBeenCalled()
+
+		await withCommandReplyScope("sess-1", async () => {
+			ui.notify("Leave Plan mode to start a /ferment run.", "error")
+		})
+		ui.notify("After the command", "info")
+
+		expect(send).toHaveBeenCalledTimes(1)
+		expect(send).toHaveBeenCalledWith({
+			sessionId: "sess-1",
+			update: {
+				sessionUpdate: "agent_message_chunk",
+				messageId: expect.stringMatching(/^km\./),
+				content: { type: "text", text: "Leave Plan mode to start a /ferment run.\n\n" },
+			},
+		})
+		// The existing extension notification is unchanged for capable clients.
+		expect(extNotification).toHaveBeenCalledTimes(3)
+	})
+
+	it("does not mirror another session's command reply", async () => {
+		const { conn, send } = makeConn()
+		const ui = createAcpUIContext(conn, "sess-1", undefined, send)
+		await withCommandReplyScope("sess-2", async () => ui.showError("Other session"))
+		expect(send).not.toHaveBeenCalled()
 	})
 })

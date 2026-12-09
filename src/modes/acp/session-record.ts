@@ -87,6 +87,8 @@ export type SessionRecord = {
 	 * cancelled prompt resolves "cancelled" instead of starting its turn.
 	 */
 	pendingPrompts?: Set<PendingPrompt>
+	/** Releases a /ferment prompt's start gate when its ordinary agent run begins or fails. */
+	extensionCommandStart?: () => void
 	/**
 	 * Session-wide monotonic counter for ACP messageIds. Every distinct
 	 * content block (text or thinking) across every assistant message in

@@ -142,7 +142,7 @@ export class PRWatcher {
 	add(
 		requests: { url: string; cwd?: string }[],
 		grant: Grant,
-		toolCtx?: ExtensionToolContext,
+		toolCtx?: ExtensionContext & Partial<Pick<ExtensionToolContext, "executeTool">>,
 		signal?: AbortSignal,
 	): Promise<PRWatchState> {
 		this.revision++
@@ -216,7 +216,7 @@ export class PRWatcher {
 	private async addTargets(
 		requests: { url: string; cwd?: string }[],
 		grant: Grant,
-		toolCtx: ExtensionToolContext | undefined,
+		toolCtx: (ExtensionContext & Partial<Pick<ExtensionToolContext, "executeTool">>) | undefined,
 		signal: AbortSignal | undefined,
 	): Promise<PRWatchState> {
 		const abort = signal ? AbortSignal.any([signal, this.controller.signal]) : this.controller.signal

@@ -155,100 +155,25 @@ Ferment V2's policy numbers are adjustable. Edit `~/.config/kimchi/harness/setti
 
 Only non-default values need to be specified; missing or invalid keys fall back to their default rather than failing the extension. The full verifier evidence, integrity-guard, and failure-handling rules are in the [runtime guide](docs/ferment-v2.md).
 
-## Ferment -- cross-session project management
+## Ferment — from objective to watched PR
 
-Ferment is Kimchi's progressive-refinement project mode for multi-session work. Instead of starting from scratch each chat, Ferment persists a structured plan (goal, phases, steps) as a JSON state file.
+Start an ordinary coding run with a researched scope, automatic PR creation, and follow-up repairs:
 
-### Quick start
-
-```bash
-kimchi --ferment "Build Tetris"
+```text
+/ferment add passwordless login and cover its callback flow
 ```
 
-Or inside an active session:
+Ferment works in the terminal UI and IDE clients. The agent performs a short research gate, states the scope, implements the objective on a feature branch, reviews its own diff once, and opens a ready-for-review GitHub PR or GitLab MR. An existing PR keeps its title and body and receives one summary comment.
 
-```
-/ferment new "Build Tetris"    # create a ferment
-/ferment auto                   # keep going until done or blocked
-```
+The completed PR is watched with `autoFix: true` and `mode: "all"`, covering CI failures and trusted review comments under the shared three-repair limit. ACP clients need the `prMonitoring` and `backgroundRuns` capabilities for the watch; the PR turn itself works without them.
 
-### Concepts
+Starting from default permission mode switches the session to auto without replacing the saved preference, and stays there after the run. Organization policy, Plan mode, non-git directories, and missing provider support still produce explicit failures. If the agent is already processing, `/ferment` queues its objective as a follow-up. A second active run starts only after replacement is confirmed.
 
-- **Ferment** -- the top-level project (e.g. "Build Tetris", "Auth rewrite")
-- **Phase** -- a milestone within the project (e.g. "Canvas & Grid", "Movement")
-- **Step** -- a single executable task within a phase (e.g. "Create index.html")
-- **Decision** -- an architectural choice recorded for posterity
-- **Memory** -- a gotcha, convention, or pattern encountered during work
+Use a git worktree when unrelated uncommitted changes should remain isolated or when you want to continue other work while the PR is watched. New worktrees need their own dependency and ignored-file setup.
 
-### State machine
+PR Watch does not repair merge conflicts and does not reply on review threads. After a restart, automatic repairs need a new grant unless automatic watching is enabled globally. Existing `.kimchi/ferments/` V1 runs cannot be resumed by this command; `--ferment-oneshot` and `--init-git` retain the legacy V1 path for Terminal-Bench.
 
-All lifecycle transitions are validated by a deterministic finite state machine that enforces valid state changes and prevents illegal operations (e.g. completing a step before it starts, skipping an already-completed phase).
-
-```
-draft -> planned -> running -> [paused] -> complete
-```
-
-1. **draft** -- created via `/ferment new`, agent collects goal and phases conversationally
-2. **planned** -- `scope_ferment` sets goal, criteria, constraints, phase breakdown
-3. **running** -- `activate_ferment_phase` starts a phase, agent executes steps
-4. **paused** -- user intervention required, or paused with `/ferment pause`
-5. **complete** -- all phases terminal
-
-### Continuation policy
-
-Controls whether the active ferment advances across phase boundaries.
-
-| Policy | Behavior | Command |
-|--------|----------|---------|
-| **manual** | Ask before moving to the next phase | `/ferment manual` |
-| **automated** | Keep going until complete, blocked, paused, or user input is needed | `/ferment auto` |
-
-Pause/resume is separate: `/ferment pause` stops the ferment, `/ferment resume` continues it using the current policy. `/ferment exit` leaves Ferment mode without deleting or abandoning the ferment; planned/running work is paused first, active Ferment UI/tools are cleared, and you can later select it from `/ferment list` or `/ferment switch`.
-
-### Commands
-
-| Command | Description |
-|---------|-------------|
-| `/ferment` | Start a new ferment via prompt |
-| `/ferment new "Name"` | Create new ferment |
-| `/ferment switch <id>` | Resume by ID prefix or name |
-| `/ferment delete <id>` | Delete permanently |
-| `/ferment export` | Export stats to JSON |
-| `/ferment progress` | Open phase/step navigator overlay |
-| `/ferment manual` | Set manual continuation policy |
-| `/ferment auto` | Set automated continuation policy |
-| `/ferment pause` | Pause the active ferment lifecycle |
-| `/ferment resume` | Resume the active ferment lifecycle |
-| `/ferment exit` | Leave Ferment mode without deleting the ferment |
-
-### Recovery
-
-Every session writes a `ferment_reference` entry in the session log. On next start, the harness reads this entry and resumes from the exact state.
-
-```bash
-# Day 1
-$ kimchi --ferment "Build Tetris"
-# ... agent works, crashes, terminal closes ...
-
-# Day 2
-$ kimchi --ferment "Build Tetris"
-# -> Rehydrates state, continues Phase 2 exactly where it left off
-```
-
-### Where state lives
-
-```
-.kimchi/
-  ferments/
-    <uuid>.json          -- snapshot (machine-readable plan state)
-    <uuid>.events.jsonl  -- append-only audit log of every transition
-  sessions/
-    <timestamp>.jsonl    -- chat history + tool calls
-```
-
-Every mutation is persisted as an append-only event with pre/post state hashes, enabling full auditability. Stats (phase/step counts, timing, model usage, grade distributions) are computed on demand from the snapshot and exported via `/ferment export`.
-
-For full documentation see `docs/ferment.md` and `docs/ferment-storage-schema.md`.
+See [docs/ferment.md](docs/ferment.md) for command guards, completion rules, ACP behavior, branch guidance, and known gaps.
 
 ## LSP Integration
 

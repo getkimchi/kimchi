@@ -8,6 +8,10 @@ import { writeSessionModeWizardSeenAt } from "../../config.js"
 import { globalTipRegistry } from "../tips/registry.js"
 import { createSessionModeOnboardingForStartup } from "./session-mode-startup.js"
 
+vi.mock("../ferment-v3/command.js", () => ({ startFermentRun: vi.fn() }))
+
+import { startFermentRun } from "../ferment-v3/command.js"
+
 type SessionStartHandler = (event: unknown, ctx: unknown) => unknown
 type TerminalInputHandler = (data: string) => { consume?: boolean } | undefined
 type CustomComponent = { handleInput?(data: string): void }
@@ -88,6 +92,7 @@ function createHarness(options: {
 			})
 		}),
 		notify: vi.fn(),
+		editor: vi.fn(async () => "Implement the V3 workflow"),
 	}
 	const ctx = { hasUI: true, ui }
 	const extension = createSessionModeOnboardingForStartup({
@@ -222,7 +227,18 @@ describe("session mode startup integration", () => {
 		expect(harness.activeComponent()).toBeUndefined()
 	})
 
-	it("choosing Ferment starts the shared interactive Ferment entry", async () => {
+	it("choosing Ferment asks for an objective and starts V3", async () => {
+		const harness = createHarness({ configPath, now })
+		await harness.start()
+
+		harness.input("\r")
+		await harness.settle()
+
+		expect(harness.ui.editor).toHaveBeenCalledWith("What should /ferment build or fix?", "")
+		expect(startFermentRun).toHaveBeenCalledWith(harness.api, harness.ctx, "Implement the V3 workflow", "onboarding")
+	})
+
+	it("choosing Ferment supports an injected shared interactive entry", async () => {
 		const startFerment = vi.fn()
 		const harness = createHarness({ configPath, now, startFerment })
 		await harness.start()
