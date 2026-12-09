@@ -77,7 +77,7 @@ test("a clean checkout and no edits stay active without a hidden turn or notice"
 	)
 })
 
-test("a busy /ferment queues a follow-up without an already-processing error", async ({ terminal }) => {
+test("a busy /ferment stores its objective until natural settle", async ({ terminal }) => {
 	let release!: () => void
 	const hold = new Promise<void>((resolve) => {
 		release = resolve
@@ -85,29 +85,30 @@ test("a busy /ferment queues a follow-up without an already-processing error", a
 	await runKimchiSession(
 		terminal,
 		{
-			artifactName: "ferment-v3-busy-followup",
+			artifactName: "ferment-v3-busy-pending",
 			gitInit: true,
 			seedHome: seedGitRepository,
 			responses: [
 				{ holdUntil: hold, stream: ["Original user turn complete."] },
-				{ stream: ["Queued Ferment objective complete."] },
+				{ stream: ["Pending Ferment objective complete."] },
 			],
 		},
 		async (fixture, trace) => {
 			terminal.submit("Hold this ordinary turn")
 			await waitForChatRequests(fixture, 1)
 			terminal.submit("/ferment queue the parser explanation")
-			await waitForText(terminal, "queue the parser explanation")
+			await new Promise((resolve) => setTimeout(resolve, 150))
+			expect(chatRequests(fixture)).toHaveLength(1)
 			expect(fullText(terminal)).not.toContain("Agent is already processing")
+
 			release()
-			await waitForText(terminal, "Queued Ferment objective complete")
+			await waitForText(terminal, "Pending Ferment objective complete")
 			expect(chatRequests(fixture)).toHaveLength(2)
 			expect(systemPromptOf(chatRequests(fixture)[0])).not.toContain("## /ferment run")
-			// A follow-up joins the existing agent run; upstream does not rebuild
-			// its system prompt. The dynamic nudge is covered by a fresh idle run.
+			expect(systemPromptOf(chatRequests(fixture)[1])).toContain("## /ferment run")
 			expect(JSON.stringify(chatRequests(fixture)[1].body)).toContain("queue the parser explanation")
 			expect(fullText(terminal)).not.toContain("Agent is already processing")
-			trace.step("the queued objective ran after the original turn without the #1902 regression")
+			trace.step("the pending objective activated and ran once after the original turn settled")
 		},
 	)
 })

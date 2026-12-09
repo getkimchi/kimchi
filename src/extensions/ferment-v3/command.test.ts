@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { createCommandContext as commandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import type { PermissionModeState } from "../permissions/types.js"
-import { activateFermentObjective, type QueuedFermentRun, startFermentRun } from "./command.js"
+import { cancelPendingFermentRun, pendingFermentRun, startFermentRun } from "./command.js"
 import { git } from "./git.js"
 import { currentFermentRun, FERMENT_RUN_ENTRY, type FermentRun, setCurrentFermentRun } from "./state.js"
 
@@ -56,6 +56,7 @@ describe("startFermentRun", () => {
 		mocks.worker = false
 		mocks.headError = undefined
 		setCurrentFermentRun("test-session", undefined)
+		cancelPendingFermentRun("test-session")
 		vi.clearAllMocks()
 	})
 
@@ -82,30 +83,53 @@ describe("startFermentRun", () => {
 		expect(mocks.announce).toHaveBeenCalledExactlyOnceWith("test-session")
 	})
 
-	it("defers run bookkeeping until a busy objective actually starts", async () => {
+	it("stores a busy objective without sending it or starting a run", async () => {
 		const { api, sendUserMessage, getAppendedEntries, emitEvent } = createExtensionApi()
 		const ctx = createCommandContext({ cwd, isIdle: vi.fn(() => false) })
-		let queued: QueuedFermentRun | undefined
 
-		await startFermentRun(api, ctx, "Implement the queue fix", "command", { onQueued: (run) => (queued = run) })
+		await startFermentRun(api, ctx, "Implement the pending fix", "command")
 
-		expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith("Implement the queue fix", { deliverAs: "followUp" })
+		expect(sendUserMessage).not.toHaveBeenCalled()
+		expect(pendingFermentRun("test-session")).toMatchObject({ objective: "Implement the pending fix" })
 		expect(mocks.announce).toHaveBeenCalledExactlyOnceWith("test-session")
 		expect(git).not.toHaveBeenCalled()
 		expect(setPermissionMode).not.toHaveBeenCalled()
 		expect(getAppendedEntries(FERMENT_RUN_ENTRY)).toEqual([])
 		expect(emitEvent).not.toHaveBeenCalled()
+	})
 
-		if (!queued) throw new Error("missing queued run")
-		const activated = await activateFermentObjective(api, ctx, queued)
-		expect(activated.startHead).toBe("abc123")
-		expect(activated).not.toHaveProperty("replacedPrevious")
-		expect(git).toHaveBeenCalledExactlyOnceWith(cwd, ["rev-parse", "HEAD"], undefined)
-		expect(currentFermentRun("test-session")?.id).toBe(queued?.id)
-		expect(emitEvent).toHaveBeenCalledWith("ferment-v3:telemetry", {
-			name: "ferment_v3.started",
-			attributes: expect.objectContaining({ run_id: queued?.id }),
+	it("stops a pending objective without started or ended telemetry", async () => {
+		const { api, sendUserMessage, getAppendedEntries, emitEvent } = createExtensionApi()
+		const ctx = createCommandContext({ cwd, isIdle: vi.fn(() => false) })
+		await startFermentRun(api, ctx, "Pending objective", "command")
+
+		await expect(startFermentRun(api, ctx, "stop", "command")).resolves.toEqual({
+			started: false,
+			reason: "stopped",
 		})
+
+		expect(pendingFermentRun("test-session")).toBeUndefined()
+		expect(sendUserMessage).not.toHaveBeenCalled()
+		expect(getAppendedEntries(FERMENT_RUN_ENTRY)).toEqual([])
+		expect(emitEvent).not.toHaveBeenCalled()
+	})
+
+	it("replaces a pending objective without telemetry for either pending run", async () => {
+		const { api, sendUserMessage, getAppendedEntries, emitEvent } = createExtensionApi()
+		const ctx = createCommandContext({
+			cwd,
+			isIdle: vi.fn(() => false),
+			ui: { confirm: vi.fn(async () => true) },
+		})
+		await startFermentRun(api, ctx, "First pending objective", "command")
+
+		await startFermentRun(api, ctx, "Replacement pending objective", "command")
+
+		expect(ctx.ui.confirm).toHaveBeenCalledWith("Replace the pending /ferment run?", expect.any(String))
+		expect(pendingFermentRun("test-session")).toMatchObject({ objective: "Replacement pending objective" })
+		expect(sendUserMessage).not.toHaveBeenCalled()
+		expect(getAppendedEntries(FERMENT_RUN_ENTRY)).toEqual([])
+		expect(emitEvent).not.toHaveBeenCalled()
 	})
 
 	it.each([
@@ -222,29 +246,6 @@ describe("startFermentRun", () => {
 		})
 	})
 
-	it("does not replace a different run started during confirmation", async () => {
-		let confirm!: () => void
-		setCurrentFermentRun("test-session", activeRun())
-		const { api, getAppendedEntries, sendUserMessage } = createExtensionApi()
-		const ctx = createCommandContext({ cwd })
-		ctx.ui.confirm = vi.fn(
-			() =>
-				new Promise<boolean>((resolve) => {
-					confirm = () => resolve(true)
-				}),
-		)
-		const starting = startFermentRun(api, ctx, "Replacement", "command")
-		await vi.waitFor(() => expect(ctx.ui.confirm).toHaveBeenCalledOnce())
-		const latest = activeRun({ id: "new-run" })
-		setCurrentFermentRun("test-session", latest)
-		confirm()
-
-		await expect(starting).resolves.toMatchObject({ started: false })
-		expect(currentFermentRun("test-session")).toEqual(latest)
-		expect(getAppendedEntries(FERMENT_RUN_ENTRY)).toHaveLength(0)
-		expect(sendUserMessage).not.toHaveBeenCalled()
-	})
-
 	it("falls back to default and explains when policy disallows auto", async () => {
 		mocks.autoAllowed = false
 		const { api } = createExtensionApi()
@@ -284,6 +285,7 @@ describe("startFermentRun with a bare /ferment", () => {
 		mocks.runnable = true
 		mocks.worker = false
 		setCurrentFermentRun("test-session", undefined)
+		cancelPendingFermentRun("test-session")
 		vi.clearAllMocks()
 	})
 

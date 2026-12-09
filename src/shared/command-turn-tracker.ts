@@ -9,9 +9,14 @@ export class CommandTurnTracker {
 	queued = false
 	hasStarted = false
 	private release = () => {}
+	private releaseCancellation = () => {}
 	/** Resolves when a turn started or an extension failed, so the host never waits forever. */
 	readonly start = new Promise<void>((resolve) => {
 		this.release = resolve
+	})
+	/** Resolves only when a queued turn is discarded, unlike `start`, which may already be resolved. */
+	readonly cancellation = new Promise<void>((resolve) => {
+		this.releaseCancellation = resolve
 	})
 
 	constructor(readonly sessionId: string) {}
@@ -19,6 +24,13 @@ export class CommandTurnTracker {
 	markStarted(): void {
 		this.hasStarted = true
 		this.release()
+	}
+
+	/** Release a command without an ordinary turn ever starting, so its prompt cannot hang. */
+	cancel(): void {
+		this.queued = false
+		this.release()
+		this.releaseCancellation()
 	}
 
 	/** Run the prompt so commands it dispatches can reach this tracker through `announceQueuedTurn`. */
@@ -29,8 +41,12 @@ export class CommandTurnTracker {
 
 const trackers = new AsyncLocalStorage<CommandTurnTracker>()
 
-/** Called by a command after it queued an ordinary turn. Outside a tracked prompt it does nothing. */
-export function announceQueuedTurn(sessionId: string): void {
+/** Called by a command after it queued an ordinary turn. Returns its tracker for cancellation, if one is active. */
+export function announceQueuedTurn(sessionId: string): CommandTurnTracker | undefined {
 	const tracker = trackers.getStore()
-	if (tracker?.sessionId === sessionId) tracker.queued = true
+	if (tracker?.sessionId === sessionId) {
+		tracker.queued = true
+		return tracker
+	}
+	return undefined
 }

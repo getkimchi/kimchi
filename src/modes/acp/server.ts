@@ -1871,8 +1871,8 @@ export class KimchiAcpAgent {
 			await tracker.run(() => entry.session.prompt(text, { source: "rpc" }))
 			if (tracker.queued) {
 				if (!entry.session.isStreaming) await Promise.race([tracker.start, pending.released])
-				if (!pending.cancelled && entry.session.isStreaming) {
-					await Promise.race([entry.session.waitForIdle(), pending.released])
+				while (tracker.queued && !pending.cancelled && entry.session.isStreaming) {
+					await Promise.race([entry.session.waitForIdle(), tracker.cancellation, pending.released])
 				}
 			}
 			return { stopReason: pending.cancelled ? "cancelled" : "end_turn" }

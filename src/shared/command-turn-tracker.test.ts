@@ -56,6 +56,18 @@ describe("CommandTurnTracker", () => {
 		expect(tracker.hasStarted).toBe(true)
 	})
 
+	it("cancels a queued turn that will never start", async () => {
+		const tracker = new CommandTurnTracker("s1")
+		await tracker.run(async () => announceQueuedTurn("s1"))
+
+		tracker.cancel()
+
+		expect(tracker.queued).toBe(false)
+		await expect(tracker.start).resolves.toBeUndefined()
+		await expect(tracker.cancellation).resolves.toBeUndefined()
+		expect(tracker.hasStarted).toBe(false)
+	})
+
 	it("reports a turn that started before the command resolved", async () => {
 		const tracker = new CommandTurnTracker("s1")
 

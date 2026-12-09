@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
-import { announceQueuedTurn } from "../../shared/command-turn-tracker.js"
+import { announceQueuedTurn, type CommandTurnTracker } from "../../shared/command-turn-tracker.js"
 import { notifyUser } from "../../utils/notify-user.js"
 import { isAgentWorker } from "../agent-worker-context.js"
 import { getPermissionMode, setPermissionMode } from "../permissions/mode-controller.js"
@@ -11,17 +11,34 @@ import { fermentRunEnded, fermentRunStarted } from "./telemetry.js"
 
 export type FermentStartResult = { started: true } | { started: false; reason: string }
 
-export interface QueuedFermentRun {
+export interface PendingFermentRun {
 	id: string
 	objective: string
 	trigger: FermentRun["trigger"]
 	replacedPrevious: boolean
+	commandTurn?: CommandTurnTracker
 }
 
 interface FermentStartOptions {
 	promptForObjective?: boolean
-	onQueued?: (run: QueuedFermentRun) => void
 	onRunEnd?: (run: FermentRun) => void
+}
+
+const pendingRuns = new Map<string, PendingFermentRun>()
+
+export function pendingFermentRun(sessionId: string): PendingFermentRun | undefined {
+	return pendingRuns.get(sessionId)
+}
+
+export function takePendingFermentRun(sessionId: string): PendingFermentRun | undefined {
+	const pending = pendingRuns.get(sessionId)
+	pendingRuns.delete(sessionId)
+	return pending
+}
+
+export function cancelPendingFermentRun(sessionId: string): void {
+	pendingRuns.get(sessionId)?.commandTurn?.cancel()
+	pendingRuns.delete(sessionId)
 }
 
 const OBJECTIVE_PROMPT_TITLE = "🍺  What would you like to ferment?"
@@ -46,11 +63,11 @@ function status(run: FermentRun): string {
 	return `/ferment run active for ${minutes} min: ${run.objective.slice(0, 80)}. /ferment stop to end it.`
 }
 
-/** Activate bookkeeping when the objective actually reaches the model, not while it waits behind another turn. */
+/** Start run bookkeeping when a pending objective becomes the next ordinary user message. */
 export async function activateFermentObjective(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
-	pending: QueuedFermentRun,
+	pending: PendingFermentRun,
 ): Promise<FermentRun> {
 	const sessionId = ctx.sessionManager.getSessionId()
 	const startHead = await git(ctx.cwd, ["rev-parse", "HEAD"], undefined)
@@ -91,10 +108,14 @@ export async function startFermentRun(
 	const sessionId = ctx.sessionManager.getSessionId()
 	const active = currentFermentRun(sessionId)
 	if (trigger === "command" && objective.trim().toLowerCase() === "stop") {
-		if (!active) return refuse(ctx, "No /ferment run is active.", "info")
-		const ended = endFermentRun(pi, sessionId, active, "stopped")
-		options?.onRunEnd?.(ended)
-		fermentRunEnded(pi, ended, "stopped")
+		const pending = pendingFermentRun(sessionId)
+		if (!active && !pending) return refuse(ctx, "No /ferment run is active.", "info")
+		if (pending) cancelPendingFermentRun(sessionId)
+		if (active) {
+			const ended = endFermentRun(pi, sessionId, active, "stopped")
+			options?.onRunEnd?.(ended)
+			fermentRunEnded(pi, ended, "stopped")
+		}
 		notifyUser(ctx, "Stopped the /ferment run. The session continues as normal; nothing was undone.", "info")
 		return { started: false, reason: "stopped" }
 	}
@@ -112,29 +133,32 @@ export async function startFermentRun(
 	if (!objective.trim()) return refuse(ctx, "Usage: /ferment <what to build or fix>", "info")
 
 	const previous = currentFermentRun(sessionId)
-	if (previous) {
-		const replace = await ctx.ui.confirm("Replace the active /ferment run?", "The new objective starts a new run.")
-		if (!replace) return { started: false, reason: "Active /ferment run kept." }
-		if (currentFermentRun(sessionId)?.id !== previous.id)
-			return { started: false, reason: "The active /ferment run changed while replacement was confirmed." }
-		const replaced = endFermentRun(pi, sessionId, previous, "replaced")
-		options?.onRunEnd?.(replaced)
-		fermentRunEnded(pi, replaced, "replaced")
+	const previousPending = pendingFermentRun(sessionId)
+	if (previous || previousPending) {
+		const kind = previous ? "active" : "pending"
+		const replace = await ctx.ui.confirm(`Replace the ${kind} /ferment run?`, "The new objective starts a new run.")
+		if (!replace) return { started: false, reason: `${kind === "active" ? "Active" : "Pending"} /ferment run kept.` }
+		if (previousPending) cancelPendingFermentRun(sessionId)
+		if (previous) {
+			const replaced = endFermentRun(pi, sessionId, previous, "replaced")
+			options?.onRunEnd?.(replaced)
+			fermentRunEnded(pi, replaced, "replaced")
+		}
 	}
 
-	const pending: QueuedFermentRun = {
+	const draft = {
 		id: randomUUID(),
 		objective,
 		trigger,
 		replacedPrevious: previous !== undefined,
 	}
 	if (!ctx.isIdle()) {
-		options?.onQueued?.(pending)
-		pi.sendUserMessage(objective, { deliverAs: "followUp" })
-	} else {
-		await activateFermentObjective(pi, ctx, pending)
-		pi.sendUserMessage(objective)
+		const commandTurn = announceQueuedTurn(sessionId)
+		pendingRuns.set(sessionId, { ...draft, commandTurn })
+		return { started: true }
 	}
+	await activateFermentObjective(pi, ctx, draft)
+	pi.sendUserMessage(objective)
 	announceQueuedTurn(sessionId)
 	return { started: true }
 }

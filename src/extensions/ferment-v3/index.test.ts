@@ -5,6 +5,7 @@ import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { followCheckoutPR } from "../pr-watch/offer.js"
 import type { PRWatcher } from "../pr-watch/watcher.js"
 import { renderSystemPromptBlocks } from "../prompt-construction/system-prompt-blocks.js"
+import { cancelPendingFermentRun } from "./command.js"
 import fermentV3Extension from "./index.js"
 import {
 	currentFermentRun,
@@ -79,6 +80,7 @@ describe("Ferment V3 lifecycle wiring", () => {
 		mocks.watcher.mockReturnValue({ add: vi.fn() })
 		mocks.anchor.mockImplementation((cwd: string) => Promise.resolve(cwd))
 		setCurrentFermentRun("test-session", undefined)
+		cancelPendingFermentRun("test-session")
 	})
 
 	it("registers only the command, dynamic prompt block and settled observer", async () => {
@@ -118,7 +120,7 @@ describe("Ferment V3 lifecycle wiring", () => {
 		expect(isFermentRunActive("test-session")).toBe(true)
 	})
 
-	it("retains the publish observation across settles until a PR is found", async () => {
+	it("clears publishSeen after an empty lookup and does not retry without another publish", async () => {
 		const ctx = createContext({ cwd: "/work/widgets" })
 		const harness = await setup(ctx)
 		setCurrentFermentRun("test-session", run())
@@ -126,7 +128,7 @@ describe("Ferment V3 lifecycle wiring", () => {
 
 		await harness.emit("agent_settled", { aborted: false }, ctx)
 		await harness.emit("agent_settled", { aborted: false }, ctx)
-		expect(mocks.findPullRequest).toHaveBeenCalledTimes(2)
+		expect(mocks.findPullRequest).toHaveBeenCalledTimes(1)
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
 		expect(isFermentRunActive("test-session")).toBe(true)
 	})
@@ -244,46 +246,26 @@ describe("Ferment V3 lifecycle wiring", () => {
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
 	})
 
-	it("does not adopt a lookup that finishes after the run was replaced", async () => {
-		let finish!: (value: unknown) => void
-		mocks.findPullRequest.mockReturnValue(
-			new Promise((resolve) => {
-				finish = resolve
-			}),
-		)
-		const ctx = createContext({ cwd: "/work/widgets" })
-		const harness = await setup(ctx)
-		setCurrentFermentRun("test-session", run())
-		await publish(harness, ctx)
-
-		const settling = harness.emit("agent_settled", { aborted: false }, ctx)
-		setCurrentFermentRun("test-session", run({ id: "run-2", objective: "Replacement" }))
-		finish({ url: "https://github.com/acme/widgets/pull/42", cwd: "/work/widgets", provider: "github" })
-		await settling
-
-		expect(mocks.watch).not.toHaveBeenCalled()
-		expect(currentFermentRun("test-session")?.id).toBe("run-2")
-		expect(harness.getAppendedEntries(FERMENT_RUN_ENTRY)).toEqual([])
-	})
-
-	it("emits session_ended on normal quit without finalizing the persisted entry", async () => {
+	it("finalizes normal shutdown and does not restore the run on ordinary resume", async () => {
 		const ctx = createContext()
 		const harness = await setup(ctx)
 		const active = run()
 		harness.api.appendEntry(FERMENT_RUN_ENTRY, active)
 		setCurrentFermentRun("test-session", active)
-		ctx.sessionManager.getBranch = () => [entry(active, "one")]
 
 		await harness.emit("session_shutdown", { reason: "quit" }, ctx)
 		expect(harness.emitEvent).toHaveBeenCalledWith("ferment-v3:telemetry", {
 			name: "ferment_v3.ended",
 			attributes: expect.objectContaining({ outcome: "session_ended", run_id: "run-1" }),
 		})
+		expect(harness.getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY).at(-1)).toMatchObject({
+			outcome: "session_ended",
+		})
 		expect(isFermentRunActive("test-session")).toBe(false)
-		expect(harness.getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)).toEqual([active])
 
-		await harness.emit("session_start", {}, ctx)
-		expect(isFermentRunActive("test-session")).toBe(true)
+		ctx.sessionManager.getBranch = () => [entry(active, "one")]
+		await harness.emit("session_start", { reason: "resume" }, ctx)
+		expect(isFermentRunActive("test-session")).toBe(false)
 	})
 
 	it("clears only in-memory state on reload and restores the active run", async () => {
@@ -303,10 +285,13 @@ describe("Ferment V3 lifecycle wiring", () => {
 		expect(isFermentRunActive("test-session")).toBe(true)
 	})
 
-	it("replays active and ended run entries without sending a message", async () => {
+	it("restores active and ended entries on tree navigation without sending a message", async () => {
 		const active = run()
 		const ctx = createContext({ sessionManager: { getBranch: () => [entry(active, "one")] } })
 		const harness = await setup(ctx)
+		expect(isFermentRunActive("test-session")).toBe(false)
+
+		await harness.emit("session_tree", {}, ctx)
 		expect(isFermentRunActive("test-session")).toBe(true)
 
 		const ended = run({ outcome: "stopped" })
@@ -318,7 +303,7 @@ describe("Ferment V3 lifecycle wiring", () => {
 	})
 })
 
-describe("Ferment V3 review hardening", () => {
+describe("Ferment V3 ordinary-flow regressions", () => {
 	beforeEach(() => {
 		vi.clearAllMocks()
 		mocks.findPullRequest.mockResolvedValue(undefined)
@@ -326,27 +311,21 @@ describe("Ferment V3 review hardening", () => {
 		mocks.watcher.mockReturnValue({ add: vi.fn() })
 		mocks.anchor.mockImplementation((cwd: string) => Promise.resolve(cwd))
 		setCurrentFermentRun("test-session", undefined)
+		cancelPendingFermentRun("test-session")
 	})
 
-	it("ignores a preceding turn's publish before a queued objective starts", async () => {
+	it("activates a pending objective at natural settle without checking the preceding publish", async () => {
 		const ctx = createCommandContext({ cwd: "/work/widgets", isIdle: vi.fn(() => false) })
 		const harness = await setup(ctx)
-		mocks.findPullRequest.mockResolvedValue({
-			url: "https://github.com/acme/widgets/pull/40",
-			cwd: "/work/widgets",
-			provider: "github",
-		})
 
-		await harness.getRegisteredCommand("ferment").handler("new queued objective", ctx)
-		await publish(harness, ctx, "git -C /work/widgets push origin previous-run")
+		await harness.getRegisteredCommand("ferment").handler("new pending objective", ctx)
+		expect(harness.sendUserMessage).not.toHaveBeenCalled()
+		expect(currentFermentRun("test-session")).toBeUndefined()
+		await publish(harness, ctx, "git push origin previous-run")
 		await harness.emit("agent_settled", { aborted: false }, ctx)
 
-		expect(mocks.findPullRequest).not.toHaveBeenCalled()
-		expect(mocks.watch).not.toHaveBeenCalled()
-		expect(currentFermentRun("test-session")).toBeUndefined()
-
-		await harness.emit("message_start", { message: { role: "user", content: "new queued objective" } }, ctx)
-		expect(currentFermentRun("test-session")?.startHead).toBeNull()
+		expect(harness.sendUserMessage).toHaveBeenCalledExactlyOnceWith("new pending objective")
+		expect(currentFermentRun("test-session")).toMatchObject({ objective: "new pending objective" })
 		expect(harness.emitEvent).toHaveBeenCalledWith("ferment-v3:telemetry", {
 			name: "ferment_v3.started",
 			attributes: expect.objectContaining({ trigger: "command" }),
@@ -355,42 +334,35 @@ describe("Ferment V3 review hardening", () => {
 		expect(mocks.watch).not.toHaveBeenCalled()
 	})
 
-	it("keeps looking after a slow publish until the PR appears at the next settle", async () => {
-		const ctx = createContext({ cwd: "/work/widgets" })
+	it("discards a pending objective at aborted settle without sending or emitting telemetry", async () => {
+		const ctx = createCommandContext({ cwd: "/work/widgets", isIdle: vi.fn(() => false) })
 		const harness = await setup(ctx)
-		setCurrentFermentRun("test-session", run())
-		mocks.findPullRequest.mockResolvedValueOnce(undefined).mockResolvedValueOnce({
-			url: "https://github.com/acme/widgets/pull/42",
-			cwd: "/work/widgets",
-			provider: "github",
-		})
-		await publish(harness, ctx, "git --no-pager -C /work/widgets push origin feature")
+		await harness.getRegisteredCommand("ferment").handler("pending objective", ctx)
 
-		await harness.emit("agent_settled", { aborted: false }, ctx)
-		expect(isFermentRunActive("test-session")).toBe(true)
-		expect(mocks.watch).not.toHaveBeenCalled()
+		await harness.emit("agent_settled", { aborted: true }, ctx)
 		await harness.emit("agent_settled", { aborted: false }, ctx)
 
-		expect(mocks.findPullRequest).toHaveBeenCalledTimes(2)
-		expect(mocks.watch).toHaveBeenCalledOnce()
+		expect(harness.sendUserMessage).not.toHaveBeenCalled()
+		expect(currentFermentRun("test-session")).toBeUndefined()
+		expect(harness.getAppendedEntries(FERMENT_RUN_ENTRY)).toEqual([])
+		expect(harness.emitEvent).not.toHaveBeenCalled()
 	})
 
-	it("uses the publish-time directory even after cleanup changes the observed directory", async () => {
-		const ctx = createContext({ cwd: "/work/widgets" })
+	it.each([
+		"transformed objective",
+		"pending objective",
+	])("does not consume pending state when message_start contains %s", async (messageText) => {
+		const ctx = createCommandContext({ cwd: "/work/widgets", isIdle: vi.fn(() => false) })
 		const harness = await setup(ctx)
-		setCurrentFermentRun("test-session", run())
-		mocks.anchor.mockImplementation((cwd: string, observed: string | undefined) => Promise.resolve(observed ?? cwd))
-		await publish(harness, ctx, "cd /work/widgets-linked && git push origin feature")
-		await publish(harness, ctx, "cd /work/cleanup")
+		await harness.getRegisteredCommand("ferment").handler("pending objective", ctx)
+
+		await harness.emit("message_start", { message: { role: "user", content: messageText } }, ctx)
+		expect(harness.sendUserMessage).not.toHaveBeenCalled()
+		expect(currentFermentRun("test-session")).toBeUndefined()
 
 		await harness.emit("agent_settled", { aborted: false }, ctx)
-		expect(mocks.anchor).toHaveBeenCalledWith(
-			"/work/widgets",
-			"/work/widgets-linked",
-			expect.any(AbortSignal),
-			expect.any(Number),
-		)
-		expect(mocks.findPullRequest).toHaveBeenCalledWith(run(), "/work/widgets-linked", expect.any(AbortSignal))
+		expect(harness.sendUserMessage).toHaveBeenCalledExactlyOnceWith("pending objective")
+		expect(currentFermentRun("test-session")).toMatchObject({ objective: "pending objective" })
 	})
 
 	it("logs an anchor failure only at debug level and retains the active run", async () => {
@@ -406,7 +378,7 @@ describe("Ferment V3 review hardening", () => {
 		expect(debug).toHaveBeenCalledWith("ferment-v3: checkout anchor failed", expect.any(Error))
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
 		expect(isFermentRunActive("test-session")).toBe(true)
-		expect(mocks.anchor).toHaveBeenCalledTimes(2)
+		expect(mocks.anchor).toHaveBeenCalledTimes(1)
 	})
 
 	it("aborts an awaited lookup when the run is replaced", async () => {
