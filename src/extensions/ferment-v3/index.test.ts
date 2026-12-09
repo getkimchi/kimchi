@@ -49,15 +49,15 @@ function settleEvent(text = "Implemented the requested change."): AgentBeforeSet
 	} as unknown as AgentBeforeSettleEvent
 }
 
-function openPullRequest() {
+function openPullRequest(url = "https://github.com/acme/widgets/pull/42", headSha = "def456", number = 42) {
 	return {
 		provider: "github" as const,
-		url: "https://github.com/acme/widgets/pull/42",
-		number: 42,
+		url,
+		number,
 		state: "open" as const,
 		repository: "acme/widgets",
 		host: "github.com",
-		headSha: "def456",
+		headSha,
 		mergeCommitSha: null,
 		mergedAt: null,
 		closedAt: null,
@@ -203,6 +203,85 @@ describe("Ferment V3 lifecycle wiring", () => {
 		expect(harness.getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY).at(-1)).toMatchObject({
 			phase: "ended",
 			outcome: "pr_opened",
+		})
+	})
+
+	it("clears the awaiting-user retry when a real user turn arrives", async () => {
+		const ctx = createContext()
+		const harness = setup(ctx)
+		await harness.emit("session_start", {}, ctx)
+		setCurrentFermentRun("test-session", run())
+
+		expect(await harness.emit("agent_before_settle", settleEvent("Should I use option A?"), ctx)).toEqual([undefined])
+		await harness.emit("message_start", { message: { role: "user", content: "Which database should I use?" } }, ctx)
+		expect(await harness.emit("agent_before_settle", settleEvent("Which database should I use?"), ctx)).toEqual([
+			undefined,
+		])
+	})
+
+	it("ignores a baseline PR and watches this run's newly published PR", async () => {
+		const ctx = createContext()
+		const harness = setup(ctx)
+		await harness.emit("session_start", {}, ctx)
+		setCurrentFermentRun("test-session", run({ phase: "opening_pr" }))
+		harness.emitEvent(BRANCH_PR_OBSERVED_EVENT, {
+			sessionId: "test-session",
+			cwd: "/work/widgets",
+			pullRequest: openPullRequest("https://github.com/acme/widgets/pull/10", "abc", 10),
+		})
+		harness.emitEvent(BRANCH_PR_OBSERVED_EVENT, {
+			sessionId: "test-session",
+			cwd: "/work/widgets",
+			pullRequest: openPullRequest("https://github.com/acme/widgets/pull/42", "def456", 42),
+		})
+
+		await harness.emit("agent_settled", { aborted: false }, ctx)
+		expect(mocks.watch).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ id: "run-1" }),
+			expect.objectContaining({ url: "https://github.com/acme/widgets/pull/42" }),
+			expect.objectContaining({ ctx }),
+		)
+	})
+
+	it("ends pr_failed instead of accepting a baseline PR through the no-publish fallback", async () => {
+		const ctx = createContext()
+		const harness = setup(ctx)
+		await harness.emit("session_start", {}, ctx)
+		setCurrentFermentRun("test-session", run({ phase: "opening_pr" }))
+		mocks.findPullRequest.mockResolvedValue({
+			url: "https://github.com/acme/widgets/pull/10",
+			cwd: "/work/widgets",
+			pullRequest: openPullRequest("https://github.com/acme/widgets/pull/10", "abc", 10),
+		})
+
+		await harness.emit("agent_settled", { aborted: false }, ctx)
+		expect(mocks.watch).not.toHaveBeenCalled()
+		expect(harness.getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY).at(-1)).toMatchObject({
+			phase: "ended",
+			outcome: "pr_failed",
+		})
+	})
+
+	it("preserves an intended existing PR after new work moves its head", async () => {
+		const ctx = createContext()
+		const harness = setup(ctx)
+		await harness.emit("session_start", {}, ctx)
+		setCurrentFermentRun("test-session", run({ phase: "opening_pr" }))
+		harness.emitEvent(BRANCH_PR_OBSERVED_EVENT, {
+			sessionId: "test-session",
+			cwd: "/work/widgets",
+			pullRequest: openPullRequest("https://github.com/acme/widgets/pull/42", "def456", 42),
+		})
+
+		await harness.emit("agent_settled", { aborted: false }, ctx)
+		expect(mocks.watch).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ id: "run-1" }),
+			expect.objectContaining({ url: "https://github.com/acme/widgets/pull/42" }),
+			expect.objectContaining({ ctx }),
+		)
+		expect(harness.emitEvent).toHaveBeenCalledWith("ferment-v3:telemetry", {
+			name: "ferment.run.pr_opened",
+			attributes: { run_id: "run-1", provider: "github", reused_existing: true },
 		})
 	})
 

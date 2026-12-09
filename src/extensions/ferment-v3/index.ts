@@ -22,6 +22,7 @@ import {
 	buildPrTurnInstruction,
 	type FermentPullRequest,
 	findFermentPullRequest,
+	isFermentRunPullRequest,
 	watchFermentPR,
 } from "./pull-request.js"
 import {
@@ -105,7 +106,7 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 	function recordPullRequest(ctx: ExtensionContext, pr: FermentPullRequest): FermentRun | undefined {
 		const sessionId = ctx.sessionManager.getSessionId()
 		const run = currentFermentRun(sessionId)
-		if (run?.phase !== "opening_pr") return undefined
+		if (run?.phase !== "opening_pr" || !isFermentRunPullRequest(run, pr)) return undefined
 		const data = runtime(ctx, run)
 		if (data.pullRequest) return data.run
 		data.pullRequest = pr
@@ -176,6 +177,10 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		if (observed !== undefined) runtime(ctx).observed = observed
 	})
 
+	pi.on("message_start", (event, ctx) => {
+		if (event.message.role === "user") runtime(ctx).awaitingUserSkipped = false
+	})
+
 	pi.on("agent_before_settle", async (event: AgentBeforeSettleEvent, ctx) => {
 		const sessionId = ctx.sessionManager.getSessionId()
 		const run = currentFermentRun(sessionId)
@@ -241,6 +246,7 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 				lookupError = error instanceof Error ? error.message : String(error)
 			}
 		}
+		if (pr && !isFermentRunPullRequest(run, pr)) pr = undefined
 		if (pr) {
 			const observedRun = recordPullRequest(ctx, pr)
 			if (!observedRun) return

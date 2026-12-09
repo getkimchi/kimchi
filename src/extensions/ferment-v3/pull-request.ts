@@ -23,6 +23,11 @@ export function buildPrTurnInstruction(run: FermentRun, opts: { prWatchAvailable
 		.join(" ")
 }
 
+/** A baseline PR predates this run; new work must move the observed head before it counts. */
+export function isFermentRunPullRequest(run: FermentRun, pr: FermentPullRequest): boolean {
+	return Boolean(pr.pullRequest.headSha && pr.pullRequest.headSha !== run.baseline.head)
+}
+
 export async function findFermentPullRequest(
 	cwd: string,
 	observed: string | undefined,
