@@ -152,9 +152,10 @@ Open a raw SSH shell into a workspace. This bypasses the PTY overlay and gives y
 
 **What it does:**
 
-1. Authenticates the workspace.
-2. Propagates saved git credentials if available.
-3. Hands off your TTY to an `ssh` process connected to the sandbox.
+1. Authenticates the workspace and resumes or restores it if inactive.
+2. Waits for `/api/startupcompletedz` to report that the sandbox is ready.
+3. Propagates saved git credentials if available.
+4. Hands off your TTY to an `ssh` process connected to the sandbox.
 
 - Kimchi pauses its own screen while ssh runs. When you leave ssh, Kimchi restores its screen. In fullscreen mode you get the fullscreen view back. In regular mode the chat transcript stays in the scrollback.
 - `/terminal` works only in the interactive TUI. In ACP, print, json and rpc modes it refuses with `/terminal needs the interactive terminal.`
@@ -245,6 +246,8 @@ Browse and manage all workspaces and their sessions through a single interactive
 
 This opens a full-screen **tree** panel: each workspace is a top-level row, with its sessions nested beneath it (drawn with `├─` / `└─` connectors). Columns are `NAME / SESSION`, `STATUS`, and `LAST ACTIVITY`.
 
+Opening the panel is read-only and does not resume hibernated workspaces or restore archived workspaces. Inactive workspaces remain visible with an unknown session count; selecting a hibernated workspace and pressing Enter opens a terminal and resumes it explicitly.
+
 **Status:**
 
 | Status | Meaning |
@@ -252,6 +255,8 @@ This opens a full-screen **tree** panel: each workspace is a top-level row, with
 | **active** | Session is alive and has a client connected. |
 | **disconnected** | Session is alive but no client is connected. |
 | **idle** | Session exists on the server but is not alive (e.g. process exited). |
+| **hibernated** | Workspace is suspended. Its sessions are not queried until you explicitly resume it. |
+| **archived** | Workspace is archived and inactive. Its sessions are not queried while browsing. |
 | **completed** | Session has finished and been cleaned up. |
 | **unreachable** | Could not reach the workspace to list its sessions — shown on the workspace row, which then has no nested sessions. |
 
