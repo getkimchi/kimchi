@@ -51,6 +51,7 @@ const TOOLS: Record<string, unknown> = {
 export interface GatewayApiFixtureOptions {
 	onLoginStart?: (body: { organizationId: string; id: string; redirectUri: string }) => void
 	connections?: typeof CONNECTIONS
+	toolsErrorConnectionId?: string
 }
 
 export function createGatewayApiHandler(options: GatewayApiFixtureOptions = {}) {
@@ -137,6 +138,11 @@ export function createGatewayApiHandler(options: GatewayApiFixtureOptions = {}) 
 			return true
 		}
 		const tools = url.pathname.match(/\/connections\/([^/]+)\/tools$/)
+		if (tools && tools[1] === options.toolsErrorConnectionId) {
+			res.writeHead(503, { "content-type": "text/html" })
+			res.end("<html><title>503 Service Temporarily Unavailable</title></html>")
+			return true
+		}
 		if (tools) {
 			send(TOOLS[tools[1] ?? ""] ?? { tools: [] })
 			return true

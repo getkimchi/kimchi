@@ -143,12 +143,13 @@ async function fetchJson(
 		)
 		bodyTimer = setTimeout(() => bodyController.abort(new Error("Gateway response timed out")), REQUEST_TIMEOUT_MS)
 		const bounded = await boundedResponse(response, MAX_RESPONSE_CHARS, bodySignal, "Gateway response is too large")
-		const body = await readJson(bounded)
 		if (!response.ok) {
+			// Proxies answer outages with HTML pages; the status says more than the unparseable body.
+			const body = await readJson(bounded).catch(() => undefined)
 			const message = isRecord(body) && typeof body.message === "string" ? body.message : `HTTP ${response.status}`
 			throw new GatewayConnectorError(response.status, message)
 		}
-		return body
+		return await readJson(bounded)
 	} finally {
 		clearTimeout(operationTimer)
 		if (bodyTimer) clearTimeout(bodyTimer)

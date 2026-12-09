@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import type { GatewayConnectorContext } from "./gateway-connections.js"
 import {
+	ALREADY_CONNECTED_MESSAGE,
 	disconnectGatewayOAuth,
 	runGatewayOAuth,
 	startGatewayOAuthLogin,
@@ -16,6 +17,10 @@ const ctx: GatewayConnectorContext = {
 
 function json(body: unknown, status = 200): Response {
 	return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+}
+
+function pathOf(input: RequestInfo | URL): string {
+	return new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url).pathname
 }
 
 describe("gateway OAuth", () => {
@@ -103,22 +108,113 @@ describe("gateway OAuth", () => {
 		expect(cancelled).toEqual({ ok: false, error: "cancelled" })
 	})
 
-	it("reports a provider refresh error immediately", async () => {
-		const fetchImpl = async (): Promise<Response> => json({ callerState: "CONNECTION_STATE_ERROR" })
+	// The backend sets ERROR only when a token refresh fails; a sign-in never sets it, so it must not end the wait.
+	it("keeps polling through a pre-existing refresh error state", async () => {
+		let calls = 0
+		const fetchImpl = async (): Promise<Response> => {
+			calls++
+			return json({ callerState: calls < 3 ? "CONNECTION_STATE_ERROR" : "CONNECTION_STATE_CONNECTED" })
+		}
 		const result = await waitForGatewayOAuth(ctx, "app-1", {
 			fetchImpl: fetchImpl as typeof globalThis.fetch,
 			pollIntervalMs: 1,
-			timeoutMs: 5,
+			timeoutMs: 1_000,
+		})
+		expect(result).toEqual({ ok: true, callerState: "CONNECTION_STATE_CONNECTED" })
+		expect(calls).toBe(3)
+	})
+
+	it("times out instead of failing immediately while a refresh error persists", async () => {
+		let calls = 0
+		const fetchImpl = async (): Promise<Response> => {
+			calls++
+			return json({ callerState: "CONNECTION_STATE_ERROR" })
+		}
+		const result = await waitForGatewayOAuth(ctx, "app-1", {
+			fetchImpl: fetchImpl as typeof globalThis.fetch,
+			pollIntervalMs: 1,
+			timeoutMs: 30,
 		})
 		expect(result).toEqual({
 			ok: false,
 			callerState: "CONNECTION_STATE_ERROR",
-			error: "The provider could not refresh this connection.",
+			error: "The browser sign-in did not complete in time.",
 		})
+		expect(calls).toBeGreaterThan(1)
+	})
+
+	it("waits as long as the backend keeps a login valid by default", async () => {
+		vi.useFakeTimers()
+		try {
+			const fetchImpl = async (): Promise<Response> => json({ callerState: "CONNECTION_STATE_UNSPECIFIED" })
+			let settled: { ok: boolean; error?: string } | undefined
+			void waitForGatewayOAuth(ctx, "app-1", { fetchImpl: fetchImpl as typeof globalThis.fetch }).then((r) => {
+				settled = r
+			})
+			await vi.advanceTimersByTimeAsync(9 * 60_000)
+			expect(settled).toBeUndefined()
+			await vi.advanceTimersByTimeAsync(61_000 + 1_500)
+			expect(settled?.ok).toBe(false)
+			expect(settled?.error).toContain("Timed out")
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
+	// Polling can only observe CONNECTED, so signing in over an existing connection could never be confirmed.
+	it("refuses to sign in again over an existing connection", async () => {
+		const paths: string[] = []
+		const fetchImpl = async (input: RequestInfo | URL): Promise<Response> => {
+			paths.push(pathOf(input))
+			return json({ callerState: "CONNECTION_STATE_CONNECTED" })
+		}
+		const openUrl = vi.fn(async () => undefined)
+		const result = await runGatewayOAuth(ctx, "app-1", { fetchImpl: fetchImpl as typeof globalThis.fetch, openUrl })
+		expect(result).toEqual({
+			ok: false,
+			callerState: "CONNECTION_STATE_CONNECTED",
+			error: ALREADY_CONNECTED_MESSAGE,
+		})
+		expect(paths.some((p) => p.endsWith("/login:start"))).toBe(false)
+		expect(openUrl).not.toHaveBeenCalled()
+	})
+
+	it.each([
+		{},
+		{ callerState: null },
+		[],
+	])("does not start a sign-in for a malformed successful state response %j", async (body) => {
+		const paths: string[] = []
+		const fetchImpl = async (input: RequestInfo | URL): Promise<Response> => {
+			paths.push(pathOf(input))
+			return json(body)
+		}
+		const openUrl = vi.fn(async () => undefined)
+		const result = await runGatewayOAuth(ctx, "app-1", { fetchImpl: fetchImpl as typeof globalThis.fetch, openUrl })
+		expect(result).toEqual({ ok: false, error: "Could not read the current connection state." })
+		expect(paths.some((p) => p.endsWith("/login:start"))).toBe(false)
+		expect(openUrl).not.toHaveBeenCalled()
+	})
+
+	it("does not start a sign-in when the current state cannot be read", async () => {
+		const paths: string[] = []
+		const fetchImpl = async (input: RequestInfo | URL): Promise<Response> => {
+			paths.push(pathOf(input))
+			return json({ message: "state unavailable" }, 403)
+		}
+		const openUrl = vi.fn(async () => undefined)
+		const result = await runGatewayOAuth(ctx, "app-1", { fetchImpl: fetchImpl as typeof globalThis.fetch, openUrl })
+		expect(result.ok).toBe(false)
+		expect(result.error).toBe("Could not read the current connection state: state unavailable")
+		expect(paths.some((p) => p.endsWith("/login:start"))).toBe(false)
+		expect(openUrl).not.toHaveBeenCalled()
 	})
 
 	it("returns login start failures through the normal result shape", async () => {
-		const fetchImpl = async (): Promise<Response> => json({ message: "gateway unavailable" }, 500)
+		const fetchImpl = async (input: RequestInfo | URL): Promise<Response> =>
+			pathOf(input).endsWith("/login:start")
+				? json({ message: "gateway unavailable" }, 500)
+				: json({ callerState: "CONNECTION_STATE_UNSPECIFIED" })
 		const openUrl = vi.fn(async () => undefined)
 		const result = await runGatewayOAuth(ctx, "app-1", {
 			fetchImpl: fetchImpl as typeof globalThis.fetch,
@@ -133,12 +229,11 @@ describe("gateway OAuth", () => {
 		const opened: string[] = []
 		let polls = 0
 		const fetchImpl = async (input: RequestInfo | URL): Promise<Response> => {
-			const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
-			if (url.pathname.endsWith("/login:start")) {
+			if (pathOf(input).endsWith("/login:start")) {
 				return json({ authorizeUri: "https://auth.example.com/authorize", state: "state-1" })
 			}
 			polls++
-			return json({ callerState: "CONNECTION_STATE_CONNECTED" })
+			return json({ callerState: polls === 1 ? "CONNECTION_STATE_UNSPECIFIED" : "CONNECTION_STATE_CONNECTED" })
 		}
 		const result = await runGatewayOAuth(ctx, "app-1", {
 			fetchImpl: fetchImpl as typeof globalThis.fetch,
@@ -150,7 +245,7 @@ describe("gateway OAuth", () => {
 		})
 		expect(result.ok).toBe(true)
 		expect(opened).toEqual(["https://auth.example.com/authorize"])
-		expect(polls).toBe(1)
+		expect(polls).toBe(2)
 	})
 
 	it("disconnects only the caller's OAuth connection", async () => {
@@ -166,8 +261,10 @@ describe("gateway OAuth", () => {
 	})
 
 	it("reports browser-open failures without throwing", async () => {
-		const fetchImpl = async (): Promise<Response> =>
-			json({ authorizeUri: "https://auth.example.com/authorize", state: "state-1" })
+		const fetchImpl = async (input: RequestInfo | URL): Promise<Response> =>
+			pathOf(input).endsWith("/login:start")
+				? json({ authorizeUri: "https://auth.example.com/authorize", state: "state-1" })
+				: json({ callerState: "CONNECTION_STATE_UNSPECIFIED" })
 		const result = await runGatewayOAuth(ctx, "app-1", {
 			fetchImpl: fetchImpl as typeof globalThis.fetch,
 			openUrl: async () => {

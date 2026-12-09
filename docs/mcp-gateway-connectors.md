@@ -39,11 +39,11 @@ The registry lists connections even when the caller has not authorized them. Run
 
 ## OAuth flow
 
-1. The harness posts the connection's OAuth app id and `{webAppUrl}/oauth/callback` to `login:start`.
+1. The harness reads the caller's current `callerState`. If it is already `CONNECTED`, the harness refuses to start: polling cannot tell a new sign-in from the existing one, so the user disconnects first. Otherwise it posts the connection's OAuth app id and `{webAppUrl}/oauth/callback` to `login:start`.
 2. The response contains `authorizeUri` and a short-lived single-use `state`. The service owns PKCE and binds the state to org, app and user.
 3. The harness opens `authorizeUri` in the browser. After consent, the provider redirects to the console callback.
 4. The console callback posts the provider's `code` and the returned `state` to `login:complete`.
-5. The harness polls the OAuth app with the original credential until `callerState` changes, then refreshes the existing gateway catalog through the adapter's supported discovery path. A timeout or cancellation leaves the connector disconnected and does not alter the catalog.
+5. The harness polls the OAuth app with the original credential until `callerState` becomes `CONNECTED`, then refreshes the existing gateway catalog through the adapter's supported discovery path. Only a completed sign-in sets `CONNECTED`; `ERROR` and `DISCONNECTED` come from earlier token refreshes and a failed sign-in leaves the state unchanged, so neither ends the wait. The wait lasts 10 minutes, the backend's default login-state lifetime. A timeout or cancellation leaves the connector disconnected and does not alter the catalog.
 
 Disconnecting removes the caller's token from local storage only. It does not revoke the grant at the provider.
 

@@ -6,8 +6,13 @@ import {
 	requestGatewayJson,
 } from "./gateway-connections.js"
 
-const DEFAULT_TIMEOUT_MS = 5 * 60_000
+// Matches the backend's default login-state lifetime: a sign-in finished later than this cannot complete anyway.
+const DEFAULT_TIMEOUT_MS = 10 * 60_000
 const DEFAULT_POLL_INTERVAL_MS = 1_500
+const CONNECTED = "CONNECTION_STATE_CONNECTED"
+
+// Action first: the /mcp panel truncates notices to its width.
+export const ALREADY_CONNECTED_MESSAGE = "Disconnect: ctrl+d in /mcp or the Kimchi console."
 
 export interface GatewayOAuthStart {
 	authorizeUri: string
@@ -106,19 +111,18 @@ export async function waitForGatewayOAuth(
 	while (true) {
 		if (options.signal?.aborted) return { ok: false, error: "cancelled" }
 		try {
+			// Only a completed sign-in sets CONNECTED. ERROR and DISCONNECTED are left over from earlier
+			// token refreshes, and a failed sign-in leaves the state unchanged, so both keep waiting.
 			lastState = await getGatewayOAuthCallerState(ctx, oauthAppId, options)
 			lastError = undefined
-			if (lastState === "CONNECTION_STATE_CONNECTED") return { ok: true, callerState: lastState }
-			if (lastState === "CONNECTION_STATE_ERROR") {
-				return { ok: false, callerState: lastState, error: "The provider could not refresh this connection." }
-			}
+			if (lastState === CONNECTED) return { ok: true, callerState: lastState }
 		} catch (error) {
 			if (options.signal?.aborted) return { ok: false, error: "cancelled" }
 			lastError = error instanceof Error ? error.message : String(error)
 		}
 		if (Date.now() >= deadline) {
-			if (lastState === "CONNECTION_STATE_DISCONNECTED") {
-				return { ok: false, callerState: lastState, error: "The connection is still disconnected." }
+			if (lastState === "CONNECTION_STATE_DISCONNECTED" || lastState === "CONNECTION_STATE_ERROR") {
+				return { ok: false, callerState: lastState, error: "The browser sign-in did not complete in time." }
 			}
 			return { ok: false, callerState: lastState, error: lastError ?? "Timed out waiting for the browser sign-in." }
 		}
@@ -135,6 +139,18 @@ export async function runGatewayOAuth(
 	oauthAppId: string,
 	options: GatewayOAuthOptions = {},
 ): Promise<GatewayOAuthResult> {
+	// Polling can only observe CONNECTED, so a sign-in over an existing connection could never be confirmed.
+	try {
+		const current = await getGatewayOAuthCallerState(ctx, oauthAppId, options)
+		if (current === CONNECTED) return { ok: false, callerState: current, error: ALREADY_CONNECTED_MESSAGE }
+		if (current === undefined) return { ok: false, error: "Could not read the current connection state." }
+	} catch (error) {
+		if (options.signal?.aborted) return { ok: false, error: "cancelled" }
+		return {
+			ok: false,
+			error: `Could not read the current connection state: ${error instanceof Error ? error.message : String(error)}`,
+		}
+	}
 	let start: GatewayOAuthStart
 	try {
 		start = await startGatewayOAuthLogin(ctx, oauthAppId, options)

@@ -188,6 +188,25 @@ describe("loadGatewayConnectors", () => {
 		expect(toolRequests).toBe(1)
 	})
 
+	it("reports the HTTP status when an error response is not JSON", async () => {
+		const fetchImpl = async (): Promise<Response> =>
+			new Response("<html><head><title>503 Service Temporarily Unavailable</title></head></html>", {
+				status: 503,
+				headers: { "content-type": "text/html" },
+			})
+		const result = await loadGatewayConnectorTools(ctx, "connection-1", {
+			fetchImpl: fetchImpl as typeof globalThis.fetch,
+		})
+		expect(result).toEqual({ tools: [], toolsError: "HTTP 503" })
+	})
+
+	it("still rejects invalid JSON in a successful response", async () => {
+		const fetchImpl = async (): Promise<Response> => new Response("<html></html>", { status: 200 })
+		await expect(loadGatewayConnectors(ctx, { fetchImpl: fetchImpl as typeof globalThis.fetch })).rejects.toThrow(
+			"Gateway returned invalid JSON",
+		)
+	})
+
 	it("rejects oversized responses", async () => {
 		const fetchImpl = async (): Promise<Response> =>
 			new Response("{}", { status: 200, headers: { "content-length": "2000000" } })
