@@ -165,15 +165,15 @@ Start an ordinary coding run with a researched scope, automatic PR creation, and
 
 Ferment works in the terminal UI and IDE clients. The agent performs a short research gate, states the scope, implements the objective on a feature branch, reviews its own diff once, and opens a ready-for-review GitHub PR or GitLab MR. An existing PR keeps its title and body and receives one summary comment.
 
-The completed PR is watched with `autoFix: true` and `mode: "all"`, covering CI failures and trusted review comments under the shared three-repair limit. ACP clients need the `prMonitoring` and `backgroundRuns` capabilities for the watch; the PR turn itself works without them.
+The verified PR is watched with `autoFix: true` and `mode: "all"`, covering CI failures and trusted review comments under the shared three-repair limit. ACP clients need the `prMonitoring` and `backgroundRuns` capabilities for the watch; the ordinary `/ferment` command and PR creation work without them.
 
-Starting from default permission mode switches the session to auto without replacing the saved preference, and stays there after the run. Organization policy, Plan mode, non-git directories, and missing provider support still produce explicit failures. If the agent is already processing, `/ferment` queues its objective as a follow-up. A second active run starts only after replacement is confirmed.
+Starting from default permission mode switches the session to auto without replacing the saved preference, and stays there after the run. Only organization policy and Plan mode refuse a new run; the model handles non-git directories and missing provider access during the task. If the agent is already processing, `/ferment` queues its objective as a follow-up. A second active run starts only after replacement is confirmed.
 
-Only edits made after `/ferment` starts count as the run's work; uncommitted changes already in the checkout are not mistaken for it. Use a git worktree when unrelated uncommitted changes should remain isolated or when you want to continue other work while the PR is watched. New worktrees need their own dependency and ignored-file setup.
+After a publish command, Kimchi accepts only an open PR at the checkout's current head and past the run's starting head. Lookup failures and a model that stops without a PR stay silent and leave the run active. Use a git worktree when unrelated uncommitted changes should remain isolated or when you want to continue other work while the PR is watched. New worktrees need their own dependency and ignored-file setup.
 
 PR Watch does not repair merge conflicts and does not reply on review threads. After a restart, automatic repairs need a new grant unless automatic watching is enabled globally. Existing `.kimchi/ferments/` V1 runs cannot be resumed by this command; `--ferment-oneshot` and `--init-git` retain the legacy V1 path for Terminal-Bench.
 
-See [docs/ferment.md](docs/ferment.md) for command guards, completion rules, ACP behavior, branch guidance, and known gaps.
+See [docs/ferment.md](docs/ferment.md) for command guards, PR verification, ACP behavior, branch guidance, and known gaps.
 
 ## LSP Integration
 

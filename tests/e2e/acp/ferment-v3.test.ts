@@ -22,7 +22,6 @@ function responses(watchAvailable: boolean): FakeResponseScript[] {
 				},
 			],
 		},
-		{ stream: ["Implemented the objective and stopped for the PR handoff."] },
 		{
 			toolCalls: [
 				{
@@ -107,15 +106,15 @@ describe("Ferment V3 ACP flow", () => {
 		return { fixture, sessionId }
 	}
 
-	it("gives a plain client one prompt containing the PR turn and no watch", async () => {
+	it("gives a plain client one ordinary prompt and no watch", async () => {
 		const { fixture, sessionId } = await start(false)
 
 		const result = await prompt(fixture, sessionId, "/ferment fix the parser")
 		expect(result.stopReason).toBe("end_turn")
-		expect(chatRequests(fixture)).toHaveLength(4)
+		expect(chatRequests(fixture)).toHaveLength(3)
 		const requestBodies = chatRequests(fixture).map((request) => JSON.stringify(request.body))
 		expect(requestBodies[0]).toContain("## /ferment run")
-		expect(requestBodies.join("\n")).toContain("The /ferment task is complete")
+		expect(requestBodies.join("\n")).not.toContain("The /ferment task is complete")
 		expect(requestBodies.join("\n")).not.toContain("list_ferments")
 		expect(result.chunks).toContain(PR_URL)
 		expect(result.chunks).toContain("PR Watch isn't available in this client")
@@ -133,6 +132,41 @@ describe("Ferment V3 ACP flow", () => {
 		expect(entries.at(-1)?.data).toMatchObject({
 			targets: [{ url: PR_URL, enabled: true, autoFix: true, mode: "all" }],
 		})
+	})
+
+	it("keeps a busy /ferment prompt open until its queued turn finishes", async () => {
+		let release!: () => void
+		const hold = new Promise<void>((resolve) => {
+			release = resolve
+		})
+		const fixture = await startAcpFixture({
+			artifactName: "ferment-v3-busy",
+			responses: [
+				{ holdUntil: hold, stream: ["Original turn complete."] },
+				{ stream: ["Queued Ferment objective complete."] },
+			],
+		})
+		fixtures.push(fixture)
+		const sessionId = await newSession(fixture, fixture.workDir)
+
+		const first = prompt(fixture, sessionId, "hold the ordinary turn")
+		await expect.poll(() => chatRequests(fixture)).toHaveLength(1)
+		let earlyResult: Awaited<ReturnType<typeof prompt>> | undefined
+		const queued = prompt(fixture, sessionId, "/ferment queue this objective").then((result) => {
+			earlyResult = result
+			return result
+		})
+		await new Promise((resolve) => setTimeout(resolve, 150))
+		expect(earlyResult).toBeUndefined()
+		expect(chatRequests(fixture)).toHaveLength(1)
+
+		release()
+		await expect(first).resolves.toMatchObject({ stopReason: "end_turn" })
+		await expect(queued).resolves.toMatchObject({
+			stopReason: "end_turn",
+			chunks: expect.stringContaining("Queued Ferment objective complete"),
+		})
+		expect(chatRequests(fixture)).toHaveLength(2)
 	})
 
 	it("returns usage and refusals as ordinary text to a plain client", async () => {
@@ -164,7 +198,7 @@ describe("Ferment V3 ACP flow", () => {
 		expect(chatRequests(restricted)).toHaveLength(0)
 	})
 
-	it("replays the visible PR answer but not the run entry or hidden PR instruction", async () => {
+	it("replays the visible PR answer but not the custom run entry", async () => {
 		const fixture = await startAcpFixture({ artifactName: "ferment-v3-replay", responses: [] })
 		fixtures.push(fixture)
 		const sessionId = "tui-created-ferment-v3"
@@ -181,7 +215,7 @@ describe("Ferment V3 ACP flow", () => {
 		}
 		writeFileSync(
 			join(dir, `2026-12-09T00-00-00.000Z_${sessionId}.jsonl`),
-			[
+			`${[
 				{ type: "session", version: 3, id: sessionId, timestamp: "2026-12-09T00:00:00Z", cwd },
 				{
 					type: "message",
@@ -196,21 +230,20 @@ describe("Ferment V3 ACP flow", () => {
 					parentId: "user-1",
 					timestamp: "2026-12-09T00:00:02Z",
 					customType: "kimchi_ferment_run",
-					data: { phase: "ended", outcome: "pr_opened" },
-				},
-				{
-					type: "custom_message",
-					id: "hidden-1",
-					parentId: "run-1",
-					timestamp: "2026-12-09T00:00:03Z",
-					customType: "kimchi_ferment_pr_turn",
-					content: "The /ferment task is complete — hidden instruction",
-					display: false,
+					data: {
+						id: "run-1",
+						objective: "fix the parser",
+						trigger: "command",
+						startedAt: "2026-12-09T00:00:02Z",
+						startHead: "before",
+						switchedToAuto: true,
+						outcome: "pr_opened",
+					},
 				},
 				{
 					type: "message",
 					id: "assistant-1",
-					parentId: "hidden-1",
+					parentId: "run-1",
 					timestamp: "2026-12-09T00:00:04Z",
 					message: {
 						role: "assistant",
@@ -225,7 +258,7 @@ describe("Ferment V3 ACP flow", () => {
 				},
 			]
 				.map((entry) => JSON.stringify(entry))
-				.join("\n") + "\n",
+				.join("\n")}\n`,
 		)
 
 		await fixture.conn.request("session/load", { sessionId, cwd, mcpServers: [] })

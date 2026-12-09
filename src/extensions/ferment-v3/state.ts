@@ -1,46 +1,22 @@
 import type { ExtensionAPI, SessionEntry } from "@earendil-works/pi-coding-agent"
-import { fermentRunEnded } from "./telemetry.js"
 
 export const FERMENT_RUN_ENTRY = "kimchi_ferment_run"
 
-export type FermentRunPhase = "working" | "opening_pr" | "ended"
-export type FermentRunOutcome =
-	| "pr_opened"
-	| "no_changes"
-	| "no_repository"
-	| "pr_failed"
-	| "replaced"
-	| "session_ended"
+export type FermentRunOutcome = "pr_opened" | "stopped" | "replaced" | "session_ended"
 
 export interface FermentRun {
 	id: string
 	objective: string
 	trigger: "command" | "plan_review" | "onboarding"
 	startedAt: string
-	/**
-	 * Where the run started, from `rev-parse` and `symbolic-ref` only. Null when that couldn't be read (no
-	 * repository, no commits, a timeout). Session files written before this change also carry a `fingerprint`,
-	 * which is ignored.
-	 */
-	baseline: { head: string; branch: string | null; root: string } | null
-	phase: FermentRunPhase
+	startHead: string | null
 	switchedToAuto: boolean
 	pullRequestUrl?: string
 	outcome?: FermentRunOutcome
 }
 
 const activeRuns = new Map<string, FermentRun>()
-
-function isBaseline(value: unknown): value is FermentRun["baseline"] {
-	if (value === null) return true
-	if (!value || typeof value !== "object") return false
-	const baseline = value as Partial<NonNullable<FermentRun["baseline"]>>
-	return (
-		typeof baseline.head === "string" &&
-		(typeof baseline.branch === "string" || baseline.branch === null) &&
-		typeof baseline.root === "string"
-	)
-}
+const outcomes = new Set<FermentRunOutcome>(["pr_opened", "stopped", "replaced", "session_ended"])
 
 function isFermentRun(value: unknown): value is FermentRun {
 	if (!value || typeof value !== "object") return false
@@ -50,9 +26,10 @@ function isFermentRun(value: unknown): value is FermentRun {
 		typeof run.objective === "string" &&
 		(run.trigger === "command" || run.trigger === "plan_review" || run.trigger === "onboarding") &&
 		typeof run.startedAt === "string" &&
-		isBaseline(run.baseline) &&
-		(run.phase === "working" || run.phase === "opening_pr" || run.phase === "ended") &&
-		typeof run.switchedToAuto === "boolean"
+		(typeof run.startHead === "string" || run.startHead === null) &&
+		typeof run.switchedToAuto === "boolean" &&
+		(run.outcome === undefined || outcomes.has(run.outcome)) &&
+		(run.pullRequestUrl === undefined || typeof run.pullRequestUrl === "string")
 	)
 }
 
@@ -70,7 +47,7 @@ export function currentFermentRun(sessionId: string): FermentRun | undefined {
 }
 
 export function setCurrentFermentRun(sessionId: string, run: FermentRun | undefined): void {
-	if (run && run.phase !== "ended") activeRuns.set(sessionId, run)
+	if (run && !run.outcome) activeRuns.set(sessionId, run)
 	else activeRuns.delete(sessionId)
 }
 
@@ -89,47 +66,14 @@ export function appendFermentRun(pi: ExtensionAPI, sessionId: string, run: Ferme
 	setCurrentFermentRun(sessionId, run)
 }
 
-function withPhase(run: FermentRun, phase: FermentRunPhase, outcome?: FermentRunOutcome): FermentRun {
-	return outcome ? { ...run, phase, outcome } : { ...run, phase }
-}
-
-/** Switch the in-memory run without persisting it; the caller returns the entry (`agent_before_settle`). */
-export function stageFermentRun(
-	sessionId: string,
-	run: FermentRun,
-	phase: FermentRunPhase,
-	outcome?: FermentRunOutcome,
-): FermentRun {
-	const next = withPhase(run, phase, outcome)
-	setCurrentFermentRun(sessionId, next)
-	return next
-}
-
-/** Persist the run in another non-final phase and make it the session's current run. */
-export function moveFermentRun(
-	pi: ExtensionAPI,
-	sessionId: string,
-	run: FermentRun,
-	phase: Exclude<FermentRunPhase, "ended">,
-): FermentRun {
-	const next = withPhase(run, phase)
-	appendFermentRun(pi, sessionId, next)
-	return next
-}
-
-/** Persist the run as ended and emit its one `ferment.run.ended` event, even when persisting fails. */
 export function endFermentRun(
 	pi: ExtensionAPI,
 	sessionId: string,
 	run: FermentRun,
 	outcome: FermentRunOutcome,
 ): FermentRun {
-	const ended = withPhase(run, "ended", outcome)
-	try {
-		appendFermentRun(pi, sessionId, ended)
-	} finally {
-		fermentRunEnded(pi, ended, outcome)
-	}
+	const ended = { ...run, outcome }
+	appendFermentRun(pi, sessionId, ended)
 	return ended
 }
 

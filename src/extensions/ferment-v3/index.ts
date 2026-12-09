@@ -1,97 +1,30 @@
-import type {
-	AgentBeforeSettleEvent,
-	AgentSettledEvent,
-	CustomEntryDraft,
-	CustomMessageEntryDraft,
-	ExtensionAPI,
-	ExtensionContext,
-} from "@earendil-works/pi-coding-agent"
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { withCommandReplyScope } from "../../shared/command-reply-scope.js"
 import { notifyUser } from "../../utils/notify-user.js"
 import { isAgentWorker } from "../agent-worker-context.js"
-import { getPermissionMode } from "../permissions/mode-controller.js"
 import { getPRWatcher } from "../pr-watch/index.js"
 import { createSystemPromptBlocks } from "../prompt-construction/system-prompt-blocks.js"
-import { currentBranch } from "../pull-request-status/branch-status.js"
 import { anchorDirectory, observedCommandDirectory } from "../pull-request-status/command-anchor.js"
 import { startFermentRun } from "./command.js"
-import { decideCompletion, isParkedOnUser, type PublishState, readPublishState } from "./completion.js"
 import { lookupDeadline, NEVER_ABORTED } from "./git.js"
 import { renderFermentPromptBlock } from "./prompt-block.js"
-import {
-	buildPrTurnInstruction,
-	describePullRequestFailure,
-	type FermentPullRequest,
-	findFermentPullRequest,
-	verifyFermentRunPullRequest,
-	watchFermentPR,
-} from "./pull-request.js"
-import {
-	appendFermentRun,
-	clearFermentRun,
-	currentFermentRun,
-	endFermentRun,
-	FERMENT_RUN_ENTRY,
-	type FermentRun,
-	moveFermentRun,
-	restoreFermentRun,
-	stageFermentRun,
-} from "./state.js"
+import { findRunPullRequest, watchFermentPR } from "./pull-request.js"
+import { clearFermentRun, currentFermentRun, endFermentRun, type FermentRun, restoreFermentRun } from "./state.js"
 import { fermentRunEnded, fermentRunPrOpened, fermentRunPrWatchStarted } from "./telemetry.js"
 
-/** Notices for runs that end without a PR for a reason other than "nothing changed". */
-const NOTICES: Partial<Record<PublishState["kind"], string>> = {
-	no_repository: "No git repository, so /ferment didn't open a PR.",
-	status_timeout: "/ferment couldn't check for uncommitted changes, so it didn't open a PR.",
-	unreadable: "/ferment couldn't read the git repository, so it didn't open a PR.",
-}
-
-export const FERMENT_PR_TURN_MESSAGE = "kimchi_ferment_pr_turn"
+const PUBLISH_COMMAND = /\b(?:git\s+push|gh\s+pr\s+create|glab\s+mr\s+create)\b/
+const PR_CREATE_COMMAND = /\b(?:gh\s+pr\s+create|glab\s+mr\s+create)\b/
 
 interface SessionRuntime {
-	/** The run the per-run fields below belong to; they reset when another run becomes current. */
 	runId?: string
 	observed?: string
-	prCwd?: string
-	prBranch?: string
-	objectiveTurn?: boolean
+	publishSeen: boolean
 	prCreateSeen: boolean
-	awaitingUserSkipped: boolean
-	/** A run that ended with no changes; its notice and telemetry wait for agent_settled. */
-	pendingNoChanges?: FermentRun
-	/** The notice for `pendingNoChanges` when it isn't the plain "no changes" one. */
-	pendingNoChangesNotice?: string
+	sessionManager: object
 }
 
-function newRuntime(run?: FermentRun): SessionRuntime {
-	return {
-		runId: run?.id,
-		prCreateSeen: false,
-		awaitingUserSkipped: false,
-	}
-}
-
-function runEntry(run: FermentRun): CustomEntryDraft {
-	return { type: "custom", customType: FERMENT_RUN_ENTRY, data: run }
-}
-
-function prTurnEntry(run: FermentRun, prWatchAvailable: boolean): CustomMessageEntryDraft {
-	return {
-		type: "custom_message",
-		customType: FERMENT_PR_TURN_MESSAGE,
-		content: buildPrTurnInstruction(run, { prWatchAvailable }),
-		display: false,
-		details: { runId: run.id },
-	}
-}
-
-function lastAssistant(ctx: ExtensionContext) {
-	const entries = ctx.sessionManager.getBranch()
-	for (let index = entries.length - 1; index >= 0; index--) {
-		const entry = entries[index]
-		if (entry.type === "message" && entry.message.role === "assistant") return entry.message
-	}
-	return undefined
+function newRuntime(run: FermentRun | undefined, sessionManager: object): SessionRuntime {
+	return { runId: run?.id, publishSeen: false, prCreateSeen: false, sessionManager }
 }
 
 export default function fermentV3Extension(pi: ExtensionAPI): void {
@@ -104,11 +37,10 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		const sessionId = ctx.sessionManager.getSessionId()
 		let data = sessions.get(sessionId)
 		if (!data) {
-			data = newRuntime(run)
+			data = newRuntime(run, ctx.sessionManager)
 			sessions.set(sessionId, data)
 		} else if (run && data.runId !== run.id) {
-			const observed = data.observed
-			data = { ...newRuntime(run), observed }
+			data = { ...newRuntime(run, ctx.sessionManager), observed: data.observed }
 			sessions.set(sessionId, data)
 		}
 		return data
@@ -118,70 +50,40 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		const sessionId = ctx.sessionManager.getSessionId()
 		promptSessionId = sessionId
 		const run = restoreFermentRun(sessionId, ctx.sessionManager.getBranch())
-		sessions.set(sessionId, newRuntime(run))
-	}
-
-	async function prSource(ctx: ExtensionContext, data: SessionRuntime): Promise<{ cwd: string; branch?: string }> {
-		if (!data.prCwd) {
-			const cwd = await anchorDirectory(ctx.cwd, data.observed, NEVER_ABORTED, lookupDeadline())
-			data.prCwd = cwd
-			data.prBranch = await currentBranch(cwd, NEVER_ABORTED, lookupDeadline())
-		}
-		return { cwd: data.prCwd, branch: data.prBranch }
-	}
-
-	/** Accept `pr` only when it was published from the PR turn's checkout and branch and holds this run's commits. */
-	async function recordPullRequest(
-		ctx: ExtensionContext,
-		data: SessionRuntime,
-		run: FermentRun,
-		pr: FermentPullRequest,
-	): Promise<FermentRun | undefined> {
-		const source = await prSource(ctx, data)
-		if (pr.cwd !== source.cwd || pr.branch !== source.branch || !(await verifyFermentRunPullRequest(run, pr)))
-			return undefined
-		const updated = { ...run, pullRequestUrl: pr.url }
-		appendFermentRun(pi, ctx.sessionManager.getSessionId(), updated)
-		fermentRunPrOpened(
-			pi,
-			updated,
-			pr.pullRequest.provider ?? (pr.url.includes("/merge_requests/") ? "gitlab" : "github"),
-			!data.prCreateSeen,
-		)
-		return updated
+		sessions.set(sessionId, newRuntime(run, ctx.sessionManager))
 	}
 
 	pi.registerCommand("ferment", {
 		description: "Build or fix with /ferment <objective>",
-		handler: (args, ctx) =>
-			withCommandReplyScope(ctx.sessionManager.getSessionId(), async () => {
-				try {
-					await startFermentRun(pi, ctx, args, "command", { promptForObjective: true })
-				} catch (error) {
-					notifyUser(ctx, error instanceof Error ? error.message : String(error), "error")
-				}
-			}),
+		handler: async (args, ctx) => {
+			await withCommandReplyScope(ctx.sessionManager.getSessionId(), async () => {
+				await startFermentRun(pi, ctx, args, "command", { promptForObjective: true })
+			})
+		},
 	})
 
 	createSystemPromptBlocks(pi, "ferment-v3").register({
 		id: "ferment-run",
-		render: () => (promptSessionId ? renderFermentPromptBlock(promptSessionId) : undefined),
+		render: () => {
+			if (!promptSessionId) return undefined
+			const data = sessions.get(promptSessionId)
+			const prWatchAvailable = data ? getPRWatcher(data.sessionManager) !== undefined : false
+			return renderFermentPromptBlock(promptSessionId, prWatchAvailable)
+		},
 	})
 
-	pi.on("session_start", (_event, ctx) => {
-		restore(ctx)
-	})
-	pi.on("session_tree", (_event, ctx) => {
-		restore(ctx)
-	})
+	pi.on("session_start", (_event, ctx) => restore(ctx))
+	pi.on("session_tree", (_event, ctx) => restore(ctx))
 
 	pi.on("tool_execution_start", (event, ctx) => {
 		if (event.toolName !== "bash" || typeof event.args?.command !== "string") return
-		const data = runtime(ctx)
+		const sessionId = ctx.sessionManager.getSessionId()
 		const command = event.args.command
+		const data = runtime(ctx, currentFermentRun(sessionId))
 		const observed = observedCommandDirectory(command, ctx.cwd)
 		if (observed !== undefined) data.observed = observed
-		if (/\b(?:gh\s+pr\s+create|glab\s+mr\s+create)\b/.test(command)) data.prCreateSeen = true
+		if (PUBLISH_COMMAND.test(command)) data.publishSeen = true
+		if (PR_CREATE_COMMAND.test(command)) data.prCreateSeen = true
 	})
 
 	pi.on("user_bash", (event, ctx) => {
@@ -189,133 +91,45 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		if (observed !== undefined) runtime(ctx).observed = observed
 	})
 
-	pi.on("message_start", (event, ctx) => {
-		const userDriven = event.message.role === "user"
-		runtime(ctx).objectiveTurn = userDriven
-		if (userDriven) runtime(ctx).awaitingUserSkipped = false
-	})
-
-	pi.on("agent_before_settle", async (event: AgentBeforeSettleEvent, ctx) => {
+	pi.on("agent_settled", async (_event, ctx) => {
 		const sessionId = ctx.sessionManager.getSessionId()
 		const run = currentFermentRun(sessionId)
-		if (run?.phase !== "working") return
+		if (!run) return
 		const data = runtime(ctx, run)
-		if (data.objectiveTurn === false) return
-		let state: PublishState
-		try {
-			const cwd = await anchorDirectory(ctx.cwd, data.observed, NEVER_ABORTED, lookupDeadline())
-			state = await readPublishState(cwd, run.baseline, NEVER_ABORTED)
-		} catch {
-			state = { kind: "unreadable" }
-		}
-		const assistant = event.context.contextMessages.findLast((message) => message.role === "assistant")
-		const decision = decideCompletion({
-			outcome: event.outcome,
-			lastAssistant: assistant,
-			planMode: getPermissionMode(sessionId)?.mode === "plan",
-			pendingInput: ctx.hasPendingMessages(),
-			hasWork: state.kind === "publish",
-			retryAwaitingUser: data.awaitingUserSkipped,
-		})
-		if (decision.kind === "skip") {
-			if (decision.reason === "awaiting_user") data.awaitingUserSkipped = true
-			return
-		}
-		data.awaitingUserSkipped = false
-		if (decision.kind === "no_changes") {
-			const ended = stageFermentRun(
-				sessionId,
-				run,
-				"ended",
-				state.kind === "no_repository" ? "no_repository" : "no_changes",
-			)
-			data.pendingNoChanges = ended
-			data.pendingNoChangesNotice = NOTICES[state.kind]
-			return { entries: [...event.entries, runEntry(ended)] }
-		}
-		const opening = stageFermentRun(sessionId, run, "opening_pr")
-		await prSource(ctx, data)
-		const prWatchAvailable = getPRWatcher(ctx.sessionManager) !== undefined
-		return {
-			entries: [...event.entries, runEntry(opening), prTurnEntry(opening, prWatchAvailable)],
-			continue: true,
-		}
-	})
+		if (!data.publishSeen) return
+		data.publishSeen = false
+		const reusedExisting = !data.prCreateSeen
 
-	pi.on("agent_settled", async (event: AgentSettledEvent, ctx) => {
-		const sessionId = ctx.sessionManager.getSessionId()
-		const data = runtime(ctx)
-		if (data.pendingNoChanges) {
-			const noChanges = data.pendingNoChanges
-			const notice = data.pendingNoChangesNotice ?? "Finished without changes; no PR opened"
-			data.pendingNoChanges = undefined
-			data.pendingNoChangesNotice = undefined
-			notifyUser(ctx, notice, "info")
-			fermentRunEnded(pi, noChanges, noChanges.outcome ?? "no_changes")
-			return
-		}
-		const run = currentFermentRun(sessionId)
-		if (run?.phase !== "opening_pr") return
-		let pr: FermentPullRequest | undefined
-		let lookupError: unknown
+		let anchor: string
 		try {
-			pr = await findFermentPullRequest(ctx.cwd, data.observed, NEVER_ABORTED)
+			anchor = await anchorDirectory(ctx.cwd, data.observed, NEVER_ABORTED, lookupDeadline())
 		} catch (error) {
-			lookupError = error
-		}
-		const observedRun = pr ? await recordPullRequest(ctx, data, run, pr) : undefined
-		if (pr && observedRun) {
-			const result = await watchFermentPR(pr, {
-				watcher: getPRWatcher(ctx.sessionManager),
-				ctx,
-				signal: NEVER_ABORTED,
-			})
-			fermentRunPrWatchStarted(pi, observedRun, result)
-			if (!result.ok && getPRWatcher(ctx.sessionManager)) {
-				notifyUser(ctx, `${result.reason} Use /pr-watch to retry.`, "warning")
-			}
-			endFermentRun(pi, sessionId, observedRun, "pr_opened")
+			console.debug("ferment-v3: checkout anchor failed", error)
 			return
 		}
-		if (event.aborted) {
-			data.prCreateSeen = false
-			moveFermentRun(pi, sessionId, run, "working")
-			return
+		const pr = await findRunPullRequest(run, anchor, NEVER_ABORTED)
+		if (!pr || currentFermentRun(sessionId)?.id !== run.id) return
+
+		const ended = endFermentRun(pi, sessionId, { ...run, pullRequestUrl: pr.url }, "pr_opened")
+		fermentRunPrOpened(pi, ended, pr.provider, reusedExisting)
+		const watcher = getPRWatcher(ctx.sessionManager)
+		const result = await watchFermentPR(pr, { watcher, ctx, signal: NEVER_ABORTED })
+		fermentRunPrWatchStarted(pi, ended, result)
+		if (!result.ok && watcher) {
+			notifyUser(ctx, `PR Watch couldn't start for ${pr.url}: ${result.reason}. Run /pr-watch to retry.`, "warning")
 		}
-		const assistant = lastAssistant(ctx)
-		// A PR turn that ends waiting on the user (approving demo evidence, picking a label) keeps the run
-		// in opening_pr; the PR is looked up again after the next turn. A false positive is let through once,
-		// like in the working phase.
-		if (assistant?.role === "assistant" && isParkedOnUser(assistant, data.awaitingUserSkipped)) {
-			data.awaitingUserSkipped = true
-			return
-		}
-		data.awaitingUserSkipped = false
-		const source = await prSource(ctx, data)
-		const reason = await describePullRequestFailure({
-			cwd: source.cwd,
-			branch: source.branch,
-			lookupError,
-			lastAssistantText:
-				assistant?.role === "assistant"
-					? assistant.content
-							.filter((part) => part.type === "text")
-							.map((part) => part.text)
-							.join("\n")
-					: undefined,
-		})
-		endFermentRun(pi, sessionId, run, "pr_failed")
-		notifyUser(ctx, `Ferment couldn't open a PR: ${reason}. Open the PR yourself, then /pr-watch.`, "error")
+		fermentRunEnded(pi, ended, "pr_opened")
 	})
 
 	pi.on("session_shutdown", (_event, ctx) => {
 		const sessionId = ctx.sessionManager.getSessionId()
-		promptSessionId = undefined
+		if (promptSessionId === sessionId) promptSessionId = undefined
 		sessions.delete(sessionId)
 		const run = currentFermentRun(sessionId)
 		if (run) {
 			try {
-				endFermentRun(pi, sessionId, run, "session_ended")
+				const ended = endFermentRun(pi, sessionId, run, "session_ended")
+				fermentRunEnded(pi, ended, "session_ended")
 			} catch {
 				// Best effort while the session is closing.
 			}

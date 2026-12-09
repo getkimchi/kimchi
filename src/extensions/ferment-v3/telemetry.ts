@@ -5,7 +5,7 @@ export const FERMENT_V3_TELEMETRY_CHANNEL = "ferment-v3:telemetry"
 
 export type FermentRunTelemetryEvent =
 	| {
-			name: "ferment.run.started"
+			name: "ferment_v3.started"
 			attributes: {
 				run_id: string
 				trigger: FermentRun["trigger"]
@@ -14,15 +14,15 @@ export type FermentRunTelemetryEvent =
 			}
 	  }
 	| {
-			name: "ferment.run.pr_opened"
+			name: "ferment_v3.pr_opened"
 			attributes: { run_id: string; provider: "github" | "gitlab"; reused_existing: boolean }
 	  }
 	| {
-			name: "ferment.run.pr_watch_started"
+			name: "ferment_v3.pr_watch_started"
 			attributes: { run_id: string; ok: boolean; reason?: string }
 	  }
 	| {
-			name: "ferment.run.ended"
+			name: "ferment_v3.ended"
 			attributes: { run_id: string; outcome: FermentRunOutcome; duration_ms: number }
 	  }
 
@@ -36,7 +36,7 @@ function emit(pi: ExtensionAPI, event: FermentRunTelemetryEvent): void {
 
 export function fermentRunStarted(pi: ExtensionAPI, run: FermentRun, replacedPrevious: boolean): void {
 	emit(pi, {
-		name: "ferment.run.started",
+		name: "ferment_v3.started",
 		attributes: {
 			run_id: run.id,
 			trigger: run.trigger,
@@ -53,7 +53,7 @@ export function fermentRunPrOpened(
 	reusedExisting: boolean,
 ): void {
 	emit(pi, {
-		name: "ferment.run.pr_opened",
+		name: "ferment_v3.pr_opened",
 		attributes: { run_id: run.id, provider, reused_existing: reusedExisting },
 	})
 }
@@ -64,14 +64,14 @@ export function fermentRunPrWatchStarted(
 	result: { ok: true } | { ok: false; reason: string },
 ): void {
 	emit(pi, {
-		name: "ferment.run.pr_watch_started",
+		name: "ferment_v3.pr_watch_started",
 		attributes: { run_id: run.id, ok: result.ok, ...(result.ok ? {} : { reason: result.reason }) },
 	})
 }
 
 export function fermentRunEnded(pi: ExtensionAPI, run: FermentRun, outcome: FermentRunOutcome): void {
 	emit(pi, {
-		name: "ferment.run.ended",
+		name: "ferment_v3.ended",
 		attributes: {
 			run_id: run.id,
 			outcome,

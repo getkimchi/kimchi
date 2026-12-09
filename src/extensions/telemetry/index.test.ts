@@ -1037,6 +1037,37 @@ describe("ferment lifecycle telemetry via pi.events", () => {
 		})
 	})
 
+	it("maps all four Ferment V3 events through the domain subscription", async () => {
+		const { handlers, events } = await setup()
+		const { FERMENT_V3_TELEMETRY_CHANNEL } = await import("../ferment-v3/telemetry.js")
+		const emit = (name: string, attributes: Record<string, unknown>) =>
+			events.emit(FERMENT_V3_TELEMETRY_CHANNEL, { name, attributes })
+
+		emit("ferment_v3.started", {
+			run_id: "run-1",
+			trigger: "command",
+			switched_to_auto: true,
+			replaced_previous: false,
+		})
+		emit("ferment_v3.pr_opened", { run_id: "run-1", provider: "github", reused_existing: true })
+		emit("ferment_v3.pr_watch_started", { run_id: "run-1", ok: false, reason: "untrusted checkout" })
+		emit("ferment_v3.ended", { run_id: "run-1", outcome: "pr_opened", duration_ms: 1234 })
+		await getHandler(handlers, "session_shutdown")({ reason: "test" })
+
+		const records = extractRecords().filter((record) => record.eventName.startsWith("ferment_v3."))
+		expect(records.map((record) => record.eventName)).toEqual([
+			"ferment_v3.started",
+			"ferment_v3.pr_opened",
+			"ferment_v3.pr_watch_started",
+			"ferment_v3.ended",
+		])
+		const attributes = records.map(attrsOf)
+		expect(attributes[0]).toMatchObject({ run_id: "run-1", trigger: "command", switched_to_auto: "true" })
+		expect(attributes[1]).toMatchObject({ provider: "github", reused_existing: "true" })
+		expect(attributes[2]).toMatchObject({ ok: "false", reason: "untrusted checkout" })
+		expect(attributes[3]).toMatchObject({ outcome: "pr_opened", duration_ms: "1234" })
+	})
+
 	it("ferment:started → ferment.started OTLP record with ferment_id, name, model", async () => {
 		const { handlers, events } = await setup()
 		const { FERMENT_EVENTS } = await import("../ferment/domain-events.js")

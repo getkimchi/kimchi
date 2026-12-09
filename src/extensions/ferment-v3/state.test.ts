@@ -1,17 +1,16 @@
 import type { CustomEntry, SessionEntry } from "@earendil-works/pi-coding-agent"
-import { describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it } from "vitest"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import {
+	appendFermentRun,
 	currentFermentRun,
 	endFermentRun,
 	FERMENT_RUN_ENTRY,
 	type FermentRun,
 	isFermentRunActive,
 	latestFermentRun,
-	moveFermentRun,
 	restoreFermentRun,
 	setCurrentFermentRun,
-	stageFermentRun,
 } from "./state.js"
 
 function run(overrides?: Partial<FermentRun>): FermentRun {
@@ -20,8 +19,7 @@ function run(overrides?: Partial<FermentRun>): FermentRun {
 		objective: "Build the regular flow",
 		trigger: "command",
 		startedAt: "2026-12-09T10:00:00.000Z",
-		baseline: { head: "abc123", branch: "feat/ferment-v3", root: "/repo" },
-		phase: "working",
+		startHead: "abc123",
 		switchedToAuto: false,
 		...overrides,
 	}
@@ -39,110 +37,85 @@ function entry(value: FermentRun, id: string): SessionEntry {
 }
 
 describe("Ferment V3 run state", () => {
-	it("restores the latest run entry and reports working and opening-PR runs active", () => {
-		const working = run()
-		const opening = run({ id: "run-2", phase: "opening_pr" })
-		const entries = [entry(working, "one"), entry(opening, "two")]
+	beforeEach(() => {
+		setCurrentFermentRun("session-a", undefined)
+		setCurrentFermentRun("session-b", undefined)
+	})
 
-		expect(latestFermentRun(entries)).toEqual(opening)
-		expect(restoreFermentRun("session-a", entries)).toEqual(opening)
+	it("appends a run and makes it the session's active run", () => {
+		const harness = createExtensionApi()
+		const active = run()
+
+		appendFermentRun(harness.api, "session-a", active)
+
+		expect(harness.getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)).toEqual([active])
+		expect(currentFermentRun("session-a")).toEqual(active)
 		expect(isFermentRunActive("session-a")).toBe(true)
 		expect(isFermentRunActive("session-b")).toBe(false)
 	})
 
-	it("treats an ended latest entry as inactive and clears state restored for another session", () => {
-		const entries = [entry(run(), "one"), entry(run({ phase: "ended", outcome: "no_changes" }), "two")]
+	it("replaces the active run when a new entry is appended", () => {
+		const harness = createExtensionApi()
+		appendFermentRun(harness.api, "session-a", run())
+		const replacement = run({ id: "run-2", objective: "Replace it" })
 
-		expect(restoreFermentRun("session-a", entries)?.phase).toBe("ended")
+		appendFermentRun(harness.api, "session-a", replacement)
+
+		expect(currentFermentRun("session-a")).toEqual(replacement)
+		expect(harness.getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)).toHaveLength(2)
+	})
+
+	it("ends a run with an outcome and clears only that session's active state", () => {
+		const harness = createExtensionApi()
+		appendFermentRun(harness.api, "session-a", run())
+		appendFermentRun(harness.api, "session-b", run({ id: "other" }))
+
+		const ended = endFermentRun(harness.api, "session-a", run(), "stopped")
+
+		expect(ended).toEqual({ ...run(), outcome: "stopped" })
+		expect(currentFermentRun("session-a")).toBeUndefined()
+		expect(currentFermentRun("session-b")?.id).toBe("other")
+	})
+
+	it("replays the latest active run without changing other sessions", () => {
+		const active = run({ id: "run-2" })
+		const entries = [entry(run(), "one"), entry(active, "two")]
+
+		expect(latestFermentRun(entries)).toEqual(active)
+		expect(restoreFermentRun("session-a", entries)).toEqual(active)
+		expect(currentFermentRun("session-a")).toEqual(active)
+		expect(currentFermentRun("session-b")).toBeUndefined()
+	})
+
+	it("replays an ended latest run as inactive", () => {
+		const ended = run({ outcome: "pr_opened", pullRequestUrl: "https://example.test/pr/1" })
+		setCurrentFermentRun("session-a", run())
+
+		expect(restoreFermentRun("session-a", [entry(run(), "one"), entry(ended, "two")])).toEqual(ended)
 		expect(isFermentRunActive("session-a")).toBe(false)
+	})
 
-		restoreFermentRun("session-b", [])
+	it("clears restored state when a later replay has no entries", () => {
+		restoreFermentRun("session-a", [entry(run(), "one")])
+
+		expect(restoreFermentRun("session-a", [])).toBeUndefined()
 		expect(isFermentRunActive("session-a")).toBe(false)
-		expect(isFermentRunActive("session-b")).toBe(false)
-	})
-
-	it("moves a run between phases by persisting it and keeping it current", () => {
-		const harness = createExtensionApi()
-		setCurrentFermentRun("session-m", run())
-
-		const moved = moveFermentRun(harness.api, "session-m", run(), "opening_pr")
-
-		expect(currentFermentRun("session-m")).toEqual(moved)
-		expect(harness.getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)).toEqual([
-			expect.objectContaining({ phase: "opening_pr" }),
-		])
-	})
-
-	it("ends a run exactly once: one entry, one telemetry event, no longer current", () => {
-		const harness = createExtensionApi()
-		setCurrentFermentRun("session-e", run())
-
-		endFermentRun(harness.api, "session-e", run(), "pr_failed")
-
-		expect(harness.getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)).toEqual([
-			expect.objectContaining({ phase: "ended", outcome: "pr_failed" }),
-		])
-		const ended = harness.emitEvent.mock.calls.filter(
-			([, event]) => (event as { name?: string }).name === "ferment.run.ended",
-		)
-		expect(ended).toHaveLength(1)
-		expect(isFermentRunActive("session-e")).toBe(false)
-	})
-
-	it("emits the end event even when persisting the entry fails", () => {
-		const harness = createExtensionApi()
-		harness.api.appendEntry = vi.fn(() => {
-			throw new Error("closed")
-		})
-
-		expect(() => endFermentRun(harness.api, "session-f", run(), "session_ended")).toThrow("closed")
-		expect(harness.emitEvent).toHaveBeenCalledWith(
-			"ferment-v3:telemetry",
-			expect.objectContaining({ name: "ferment.run.ended" }),
-		)
-	})
-
-	it("stages a phase change in memory without persisting it", () => {
-		const harness = createExtensionApi()
-		setCurrentFermentRun("session-s", run())
-
-		const staged = stageFermentRun("session-s", run(), "opening_pr")
-
-		expect(currentFermentRun("session-s")).toEqual(staged)
-		expect(harness.getAppendedEntries(FERMENT_RUN_ENTRY)).toEqual([])
-	})
-})
-
-describe("Ferment V3 run state without a baseline", () => {
-	it("restores a run that started with no baseline", () => {
-		const unbased = run({ baseline: null })
-
-		expect(latestFermentRun([entry(unbased, "one")])).toEqual(unbased)
-		expect(restoreFermentRun("session-n", [entry(unbased, "one")])?.baseline).toBeNull()
-	})
-
-	it("still restores a run persisted with a baseline", () => {
-		const based = run()
-
-		expect(latestFermentRun([entry(based, "one")])).toEqual(based)
 	})
 
 	it.each([
-		["a missing baseline", undefined],
-		["a partial baseline", { head: "abc" }],
-	])("ignores an entry with %s", (_name, baseline) => {
-		const broken = { ...run(), baseline } as unknown as FermentRun
+		["missing startHead", { startHead: undefined }],
+		["an invalid startHead", { startHead: 42 }],
+		["an invalid outcome", { outcome: "failed" }],
+	])("ignores an entry with %s", (_name, override) => {
+		const broken = { ...run(), ...override } as unknown as FermentRun
 
 		expect(latestFermentRun([entry(broken, "one")])).toBeUndefined()
 	})
-})
 
-describe("Ferment V3 run state from older session files", () => {
-	it("restores a run whose baseline still carries the retired fingerprint", () => {
-		const legacy = run({
-			baseline: { head: "abc", branch: null, root: "/repo", fingerprint: "old" } as unknown as FermentRun["baseline"],
-		})
+	it("restores a run whose startHead could not be read", () => {
+		const unreadable = run({ startHead: null })
 
-		expect(latestFermentRun([entry(legacy, "one")])).toEqual(legacy)
+		expect(restoreFermentRun("session-a", [entry(unreadable, "one")])).toEqual(unreadable)
+		expect(isFermentRunActive("session-a")).toBe(true)
 	})
 })

@@ -345,10 +345,10 @@ function onFermentRunTelemetry(ctx: TelemetryContext, raw: unknown): void {
 	if (!isCtxEnabled(ctx) || !raw || typeof raw !== "object") return
 	const event = raw as FermentRunTelemetryEvent
 	if (
-		event.name !== "ferment.run.started" &&
-		event.name !== "ferment.run.pr_opened" &&
-		event.name !== "ferment.run.pr_watch_started" &&
-		event.name !== "ferment.run.ended"
+		event.name !== "ferment_v3.started" &&
+		event.name !== "ferment_v3.pr_opened" &&
+		event.name !== "ferment_v3.pr_watch_started" &&
+		event.name !== "ferment_v3.ended"
 	)
 		return
 	ctx.emit(event.name, event.attributes)

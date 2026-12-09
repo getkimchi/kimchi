@@ -5,83 +5,80 @@ import { notifyUser } from "../../utils/notify-user.js"
 import { isAgentWorker } from "../agent-worker-context.js"
 import { getPermissionMode, setPermissionMode } from "../permissions/mode-controller.js"
 import { isFermentRunnable, isModeAllowed } from "../permissions/policy.js"
-import { readBaseline } from "./completion.js"
+import { git } from "./git.js"
 import { appendFermentRun, currentFermentRun, endFermentRun, type FermentRun } from "./state.js"
-import { fermentRunStarted } from "./telemetry.js"
-
-export interface FermentStartPreparation {
-	sessionId: string
-	objective: string
-	trigger: FermentRun["trigger"]
-	baseline: FermentRun["baseline"]
-	previous?: FermentRun
-}
+import { fermentRunEnded, fermentRunStarted } from "./telemetry.js"
 
 export type FermentStartResult = { started: true } | { started: false; reason: string }
-type PreparationResult = { started: true; preparation: FermentStartPreparation } | { started: false; reason: string }
-
-function refuse(ctx: ExtensionContext, reason: string, severity: "info" | "warning" | "error"): PreparationResult {
-	notifyUser(ctx, reason, severity)
-	return { started: false, reason }
-}
 
 const OBJECTIVE_PROMPT_TITLE = "🍺  What would you like to ferment?"
 const OBJECTIVE_PROMPT_PLACEHOLDER = "e.g. 'Rewrite login flow' or 'Add OAuth support'"
 
-// Only the terminal UI prompts. An ACP client may not support dialogs, and the extension can't tell: its
-// editor/input calls then drop the request, which would swallow the usage text a plain client needs.
+function refuse(ctx: ExtensionContext, reason: string, severity: "info" | "error"): FermentStartResult {
+	notifyUser(ctx, reason, severity)
+	return { started: false, reason }
+}
+
 function canPromptForObjective(ctx: ExtensionContext): boolean {
 	return ctx.hasUI && ctx.mode === "tui" && Boolean(ctx.ui.editor)
 }
 
-/** Asks what to ferment. Undefined or blank means the user cancelled or typed nothing. */
 async function promptForObjective(ctx: ExtensionContext): Promise<string | undefined> {
 	const typed = await ctx.ui.editor?.(`${OBJECTIVE_PROMPT_TITLE}\n${OBJECTIVE_PROMPT_PLACEHOLDER}`, "")
 	return typed?.trim() ? typed : undefined
 }
 
-export async function prepareFermentRun(
-	_pi: ExtensionAPI,
+function status(run: FermentRun): string {
+	const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(run.startedAt)) / 60_000))
+	return `/ferment run active for ${minutes} min: ${run.objective.slice(0, 80)}. /ferment stop to end it.`
+}
+
+export async function startFermentRun(
+	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	objective: string,
 	trigger: FermentRun["trigger"],
-	options?: { allowPlanMode?: boolean; promptForObjective?: boolean },
-): Promise<PreparationResult> {
+	options?: { promptForObjective?: boolean },
+): Promise<FermentStartResult> {
 	if (isAgentWorker()) return { started: false, reason: "Ferment is unavailable in agent workers." }
 	if (ctx.mode === "print" || ctx.mode === "json")
 		return refuse(ctx, "Ferment runs in the interactive terminal UI or an IDE client.", "error")
-	const askForObjective = !objective.trim() && options?.promptForObjective === true && canPromptForObjective(ctx)
-	if (!objective.trim() && !askForObjective) return refuse(ctx, "Usage: /ferment <what to build or fix>", "info")
+
 	const sessionId = ctx.sessionManager.getSessionId()
-	if (!options?.allowPlanMode && getPermissionMode(sessionId)?.mode === "plan")
+	const active = currentFermentRun(sessionId)
+	if (trigger === "command" && objective.trim().toLowerCase() === "stop") {
+		if (!active) return refuse(ctx, "No /ferment run is active.", "info")
+		const ended = endFermentRun(pi, sessionId, active, "stopped")
+		fermentRunEnded(pi, ended, "stopped")
+		notifyUser(ctx, "Stopped the /ferment run. The session continues as normal; nothing was undone.", "info")
+		return { started: false, reason: "stopped" }
+	}
+	if (!objective.trim() && active) return refuse(ctx, status(active), "info")
+	if (getPermissionMode(sessionId)?.mode === "plan")
 		return refuse(ctx, "Leave Plan mode to start a /ferment run.", "error")
 	if (!isFermentRunnable())
 		return refuse(ctx, "Your organization's policy only allows plan mode — ferment cannot run.", "error")
-	if (askForObjective) {
+
+	if (!objective.trim() && options?.promptForObjective && canPromptForObjective(ctx)) {
 		const typed = await promptForObjective(ctx)
-		// Cancelling is not an error: start nothing and say nothing.
 		if (typed === undefined) return { started: false, reason: "No objective given." }
 		objective = typed
 	}
-	// Never refuse over git: without a baseline the run starts anyway, the model sorts it out with the
-	// user, and completion looks at the repository then.
-	const baseline = await readBaseline(ctx.cwd).catch(() => null)
-	const previous = currentFermentRun(sessionId)
-	if (previous && !(await ctx.ui.confirm("Replace the active /ferment run?", "The new objective starts a new run.")))
-		return refuse(ctx, "Active /ferment run kept.", "info")
-	return { started: true, preparation: { sessionId, objective, trigger, baseline, previous } }
-}
+	if (!objective.trim()) return refuse(ctx, "Usage: /ferment <what to build or fix>", "info")
 
-export async function startPreparedFermentRun(
-	pi: ExtensionAPI,
-	ctx: ExtensionContext,
-	preparation: FermentStartPreparation,
-): Promise<FermentStartResult> {
-	const { sessionId, objective, trigger, baseline, previous } = preparation
-	// A dialog can overlap another completion or replacement. Never end the run
-	// captured before that dialog unless it is still the current one.
-	if (currentFermentRun(sessionId)?.id !== previous?.id)
-		return refuse(ctx, "The active /ferment run changed while replacement was confirmed.", "info")
+	const previous = currentFermentRun(sessionId)
+	if (previous) {
+		const replace = await ctx.ui.confirm("Replace the active /ferment run?", "The new objective starts a new run.")
+		if (!replace) return { started: false, reason: "Active /ferment run kept." }
+		if (currentFermentRun(sessionId)?.id !== previous.id)
+			return { started: false, reason: "The active /ferment run changed while replacement was confirmed." }
+		const replaced = endFermentRun(pi, sessionId, previous, "replaced")
+		fermentRunEnded(pi, replaced, "replaced")
+	}
+
+	const startHead = await git(ctx.cwd, ["rev-parse", "HEAD"], undefined)
+		.then((head) => head.trim() || null)
+		.catch(() => null)
 
 	let switchedToAuto = false
 	const permission = getPermissionMode(sessionId)
@@ -92,34 +89,21 @@ export async function startPreparedFermentRun(
 		notifyUser(ctx, "Your organization's policy doesn't allow auto mode; /ferment will ask before pushing.", "warning")
 	}
 
-	if (previous) {
-		endFermentRun(pi, sessionId, previous, "replaced")
-	}
 	const run: FermentRun = {
 		id: randomUUID(),
 		objective,
 		trigger,
 		startedAt: new Date().toISOString(),
-		baseline,
-		phase: "working",
+		startHead,
 		switchedToAuto,
 	}
 	appendFermentRun(pi, sessionId, run)
 	fermentRunStarted(pi, run, previous !== undefined)
-	if (ctx.isIdle()) pi.sendUserMessage(objective)
-	else pi.sendUserMessage(objective, { deliverAs: "followUp" })
+	if (ctx.isIdle()) {
+		pi.sendUserMessage(objective)
+	} else {
+		pi.sendUserMessage(objective, { deliverAs: "followUp" })
+	}
 	announceQueuedTurn(sessionId)
 	return { started: true }
-}
-
-export async function startFermentRun(
-	pi: ExtensionAPI,
-	ctx: ExtensionContext,
-	objective: string,
-	trigger: FermentRun["trigger"],
-	options?: { promptForObjective?: boolean },
-): Promise<FermentStartResult> {
-	const prepared = await prepareFermentRun(pi, ctx, objective, trigger, options)
-	if (!prepared.started) return prepared
-	return startPreparedFermentRun(pi, ctx, prepared.preparation)
 }

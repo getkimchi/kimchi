@@ -56,7 +56,7 @@ const KNOWN_REGISTRARS: BlockRegistrar[] = [
 		owner: "ferment-v3",
 		blockId: "ferment-run",
 		expectedStability: "dynamic",
-		reason: "the research-gate block is present only while a V3 run is working",
+		reason: "the research-gate block is present only while a V3 run is active",
 	},
 	{
 		file: "src/extensions/ferment/index.ts",

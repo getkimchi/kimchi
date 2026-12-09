@@ -3701,7 +3701,11 @@ describe("plan mode assumption detection", () => {
 			expect(harness.pi.sendUserMessage).toHaveBeenCalledExactlyOnceWith(SHARED_PLAN_TEXT.trim())
 			expect(harness.pi.appendEntry).toHaveBeenCalledWith(
 				FERMENT_RUN_ENTRY,
-				expect.objectContaining({ objective: SHARED_PLAN_TEXT.trim(), phase: "working", trigger: "plan_review" }),
+				expect.objectContaining({
+					objective: SHARED_PLAN_TEXT.trim(),
+					startHead: expect.any(String),
+					trigger: "plan_review",
+				}),
 			)
 			expect(existsSync(join(cwd, ".kimchi", "plans"))).toBe(true)
 			expect(existsSync(join(cwd, ".kimchi", "ferments"))).toBe(false)
@@ -3728,7 +3732,7 @@ describe("plan mode assumption detection", () => {
 		}
 	})
 
-	it("starts a run without a baseline outside a git repository", async () => {
+	it("starts a run with a null startHead outside a git repository", async () => {
 		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
 		await harness.fire("session_start", {}, createMockContext([]))
 		const cwd = mkdtempSync(join(tmpdir(), "ferment-v3-no-git-"))
@@ -3742,7 +3746,7 @@ describe("plan mode assumption detection", () => {
 			)
 			expect(harness.pi.appendEntry).toHaveBeenCalledWith(
 				FERMENT_RUN_ENTRY,
-				expect.objectContaining({ baseline: null, phase: "working", trigger: "plan_review" }),
+				expect.objectContaining({ startHead: null, trigger: "plan_review" }),
 			)
 			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("auto")
 			expect(existsSync(join(cwd, ".kimchi", "ferments"))).toBe(false)
@@ -3750,14 +3754,13 @@ describe("plan mode assumption detection", () => {
 			rmSync(cwd, { recursive: true, force: true })
 		}
 	})
-	it("preserves Plan mode and the active replacement when confirmation is declined", async () => {
+	it("releases Plan mode and keeps the active run when replacement is declined", async () => {
 		const previous: FermentRun = {
 			id: "previous-ferment",
 			objective: "Existing task",
 			trigger: "command",
 			startedAt: "2026-12-09T10:00:00.000Z",
-			baseline: { head: "before", branch: "main", root: "/repo" },
-			phase: "working",
+			startHead: "before",
 			switchedToAuto: false,
 		}
 		setCurrentFermentRun(TEST_SESSION_ID, previous)
@@ -3773,7 +3776,7 @@ describe("plan mode assumption detection", () => {
 			await vi.waitFor(() => expect(ctx.ui.confirm).toHaveBeenCalledOnce())
 			expect(harness.pi.sendUserMessage).not.toHaveBeenCalled()
 			expect(harness.pi.appendEntry).not.toHaveBeenCalledWith(FERMENT_RUN_ENTRY, expect.anything())
-			expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "plan", source: "flag", initiatedBy: "user" })
+			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("auto")
 			expect(existsSync(join(cwd, ".kimchi", "plans"))).toBe(true)
 		} finally {
 			rmSync(cwd, { recursive: true, force: true })

@@ -1816,8 +1816,19 @@ export class KimchiAcpAgent {
 		if (!entry) {
 			throw RequestError.invalidParams(undefined, `unknown sessionId ${params.sessionId}`)
 		}
-		if (entry.turn) {
+		const busyCommand = entry.turn
+			? params.prompt.length === 1 && params.prompt[0]?.type === "text" && params.prompt[0].text.startsWith("/")
+				? params.prompt[0].text
+				: undefined
+			: undefined
+		if (entry.turn && !busyCommand) {
 			throw RequestError.invalidRequest(undefined, "a prompt is already in progress for this session")
+		}
+		if (busyCommand) {
+			const name = busyCommand.slice(1).split(/\s/, 1)[0]
+			if (!entry.session.extensionRunner.getCommand(name)) {
+				throw RequestError.invalidRequest(undefined, "a prompt is already in progress for this session")
+			}
 		}
 		// Compaction runs outside the main agent loop (its lifecycle streams via
 		// the agent_activity notification, not the turn's session updates), so a
@@ -1840,9 +1851,33 @@ export class KimchiAcpAgent {
 		const pendingPrompts = entry.pendingPrompts
 		pendingPrompts.add(pending)
 		try {
-			return await this.runPrompt(entry, params, pending)
+			return await (busyCommand
+				? this.runBusyExtensionCommand(entry, busyCommand, pending)
+				: this.runPrompt(entry, params, pending))
 		} finally {
 			pendingPrompts.delete(pending)
+		}
+	}
+
+	/** Run a registered slash command without replacing the foreground turn it joins. */
+	private async runBusyExtensionCommand(
+		entry: SessionRecord,
+		text: string,
+		pending: PendingPrompt,
+	): Promise<PromptResponse> {
+		const tracker = new CommandTurnTracker(entry.session.sessionId)
+		entry.commandTurn = tracker
+		try {
+			await tracker.run(() => entry.session.prompt(text, { source: "rpc" }))
+			if (tracker.queued) {
+				if (!entry.session.isStreaming) await Promise.race([tracker.start, pending.released])
+				if (!pending.cancelled && entry.session.isStreaming) {
+					await Promise.race([entry.session.waitForIdle(), pending.released])
+				}
+			}
+			return { stopReason: pending.cancelled ? "cancelled" : "end_turn" }
+		} finally {
+			if (entry.commandTurn === tracker) entry.commandTurn = undefined
 		}
 	}
 
@@ -2042,8 +2077,8 @@ export class KimchiAcpAgent {
 				// An extension command can queue its own ordinary user turn (for example /ferment) and return.
 				// session.prompt() then resolves as "handled" before that turn has settled, or even started
 				// streaming. Keep the ACP prompt open until the queued turn starts, then until the session is
-				// idle, so the ordinary agent_settled finalizer drains it, including continuations such as the
-				// Ferment PR turn, instead of returning an early end_turn and orphaning the run.
+				// idle, so the ordinary agent_settled finalizer drains it instead of returning an early end_turn
+				// and orphaning the run.
 				if (commandTurn.queued && entry.turn) {
 					await Promise.race([commandTurn.start, pending.released])
 					entry.commandTurn = undefined

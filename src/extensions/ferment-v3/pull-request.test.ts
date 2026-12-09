@@ -1,26 +1,42 @@
-import { describe, expect, it, vi } from "vitest"
+import type { WorkPullRequest } from "@getkimchi/kimchi-bridge/reconcile"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import { createContext } from "../__mocks__/context.js"
 import type { PRWatchState, TargetState } from "../pr-watch/types.js"
-import { buildPrTurnInstruction, findFermentPullRequest, watchFermentPR } from "./pull-request.js"
+import { findRunPullRequest, watchFermentPR } from "./pull-request.js"
 import type { FermentRun } from "./state.js"
 
-const discovery = vi.hoisted(() => ({ anchor: vi.fn(), lookup: vi.fn() }))
-vi.mock("../pull-request-status/command-anchor.js", () => ({ anchorDirectory: discovery.anchor }))
-vi.mock("../pull-request-status/branch-status.js", () => ({ lookupBranchPullRequest: discovery.lookup }))
+const mocks = vi.hoisted(() => ({ lookup: vi.fn(), head: vi.fn() }))
+vi.mock("../pull-request-status/branch-status.js", () => ({ lookupBranchPullRequest: mocks.lookup }))
+vi.mock("./git.js", () => ({ git: mocks.head }))
 
 const run: FermentRun = {
 	id: "run-1",
 	objective: "Implement V3",
 	trigger: "command",
 	startedAt: "2026-12-09T10:00:00.000Z",
-	baseline: { head: "abc", branch: "feat/ferment-v3", root: "/repo" },
-	phase: "opening_pr",
+	startHead: "abc",
 	switchedToAuto: true,
 }
-
+const url = "https://github.com/acme/widgets/pull/42"
+function pullRequest(overrides?: Partial<WorkPullRequest>): WorkPullRequest {
+	return {
+		provider: "github",
+		url,
+		number: 42,
+		state: "open",
+		repository: "acme/widgets",
+		host: "github.com",
+		headSha: "def456",
+		mergeCommitSha: null,
+		mergedAt: null,
+		closedAt: null,
+		checkedAt: "2026-12-09T10:10:00.000Z",
+		...overrides,
+	}
+}
 function target(overrides?: Partial<TargetState>): TargetState {
 	return {
-		url: "https://github.com/acme/widgets/pull/42",
+		url,
 		cwd: "/work/widgets",
 		enabled: true,
 		autoFix: true,
@@ -35,26 +51,60 @@ function target(overrides?: Partial<TargetState>): TargetState {
 		...overrides,
 	}
 }
-
 function state(value: TargetState, message: string | null = null): PRWatchState {
 	return { targets: [value], message }
 }
 
-describe("buildPrTurnInstruction", () => {
-	it("requests self-review, a ready PR, and the URL without exposing the hidden turn", () => {
-		const instruction = buildPrTurnInstruction(run, { prWatchAvailable: true })
-		expect(instruction).toContain("Use the `open-pr` skill now")
-		expect(instruction).toContain("review your own diff once")
-		expect(instruction).toContain("ready for review")
-		expect(instruction).toContain("Reply with the PR URL")
-		expect(instruction).toContain(run.objective)
-		expect(instruction).not.toContain("PR Watch isn't available")
+describe("findRunPullRequest", () => {
+	beforeEach(() => {
+		vi.clearAllMocks()
+		mocks.lookup.mockResolvedValue({ pullRequest: pullRequest() })
+		mocks.head.mockResolvedValue("def456\n")
 	})
 
-	it("tells ACP clients without PR monitoring that automatic repairs will not start", () => {
-		expect(buildPrTurnInstruction(run, { prWatchAvailable: false })).toContain(
-			"PR Watch isn't available in this client, so CI and review fixes won't start automatically",
-		)
+	it("finds an open PR at local HEAD that moved past startHead", async () => {
+		const signal = new AbortController().signal
+
+		await expect(findRunPullRequest(run, "/work/widgets", signal)).resolves.toEqual({
+			url,
+			cwd: "/work/widgets",
+			provider: "github",
+		})
+		expect(mocks.lookup).toHaveBeenCalledExactlyOnceWith("/work/widgets", signal)
+		expect(mocks.head).toHaveBeenCalledExactlyOnceWith("/work/widgets", ["rev-parse", "HEAD"], signal)
+	})
+
+	it("does not adopt a PR still at startHead", async () => {
+		mocks.lookup.mockResolvedValue({ pullRequest: pullRequest({ headSha: "abc" }) })
+		await expect(findRunPullRequest(run, "/work/widgets", new AbortController().signal)).resolves.toBeUndefined()
+		expect(mocks.head).not.toHaveBeenCalled()
+	})
+
+	it("does not adopt a PR whose head differs from local HEAD", async () => {
+		mocks.head.mockResolvedValue("different\n")
+		await expect(findRunPullRequest(run, "/work/widgets", new AbortController().signal)).resolves.toBeUndefined()
+	})
+
+	it("accepts any open PR at local HEAD when startHead could not be read", async () => {
+		await expect(
+			findRunPullRequest({ ...run, startHead: null }, "/work/widgets", new AbortController().signal),
+		).resolves.toMatchObject({ url, provider: "github" })
+	})
+
+	it.each([
+		["closed", { pullRequest: pullRequest({ state: "closed" as const }) }],
+		["missing", undefined],
+	])("returns undefined for a %s PR", async (_name, result) => {
+		mocks.lookup.mockResolvedValue(result)
+		await expect(findRunPullRequest(run, "/work/widgets", new AbortController().signal)).resolves.toBeUndefined()
+	})
+
+	it.each([
+		["lookup", () => mocks.lookup.mockRejectedValue(new Error("unsupported remote"))],
+		["HEAD", () => mocks.head.mockRejectedValue(new Error("git failed"))],
+	])("returns undefined without throwing when %s fails", async (_name, fail) => {
+		fail()
+		await expect(findRunPullRequest(run, "/work/widgets", new AbortController().signal)).resolves.toBeUndefined()
 	})
 })
 
@@ -64,32 +114,21 @@ describe("watchFermentPR", () => {
 		const ctx = createContext()
 
 		await expect(
-			watchFermentPR(
-				{ url: target().url, cwd: target().cwd },
-				{
-					watcher: { add },
-					ctx,
-					signal: new AbortController().signal,
-				},
-			),
+			watchFermentPR({ url, cwd: "/work/widgets" }, { watcher: { add }, ctx, signal: new AbortController().signal }),
 		).resolves.toEqual({ ok: true })
 		expect(add).toHaveBeenCalledExactlyOnceWith(
-			[{ url: target().url, cwd: target().cwd }],
+			[{ url, cwd: "/work/widgets" }],
 			{ autoFix: true, mode: "all", instructions: "" },
 			ctx,
 			expect.any(AbortSignal),
 		)
 	})
 
-	it("reports an unavailable watcher", async () => {
+	it("reports an unavailable watcher without attempting any write", async () => {
 		await expect(
 			watchFermentPR(
-				{ url: target().url, cwd: target().cwd },
-				{
-					watcher: undefined,
-					ctx: createContext(),
-					signal: new AbortController().signal,
-				},
+				{ url, cwd: "/work/widgets" },
+				{ watcher: undefined, ctx: createContext(), signal: new AbortController().signal },
 			),
 		).resolves.toEqual({
 			ok: false,
@@ -106,60 +145,23 @@ describe("watchFermentPR", () => {
 
 		await expect(
 			watchFermentPR(
-				{ url: target().url, cwd: target().cwd },
-				{
-					watcher: { add },
-					ctx: createContext(),
-					signal: new AbortController().signal,
-				},
+				{ url, cwd: "/work/widgets" },
+				{ watcher: { add }, ctx: createContext(), signal: new AbortController().signal },
 			),
 		).resolves.toEqual({ ok: false, reason: "The requested grant was not applied." })
 	})
 
-	it("returns a grant error without throwing", async () => {
+	it("returns a grant error without throwing or writing a preference", async () => {
 		const add = vi.fn(async () => {
 			throw new Error("Trust the checkout first")
 		})
 
 		await expect(
 			watchFermentPR(
-				{ url: target().url, cwd: target().cwd },
-				{
-					watcher: { add },
-					ctx: createContext(),
-					signal: new AbortController().signal,
-				},
+				{ url, cwd: "/work/widgets" },
+				{ watcher: { add }, ctx: createContext(), signal: new AbortController().signal },
 			),
 		).resolves.toEqual({ ok: false, reason: "Trust the checkout first" })
-	})
-})
-
-describe("findFermentPullRequest", () => {
-	it("uses the observed worktree directory for the settle fallback lookup", async () => {
-		const signal = new AbortController().signal
-		const pullRequest = {
-			provider: "github" as const,
-			url: target().url,
-			number: 42,
-			state: "open" as const,
-			repository: "acme/widgets",
-			host: "github.com",
-			headSha: "def456",
-			mergeCommitSha: null,
-			mergedAt: null,
-			closedAt: null,
-			checkedAt: "2026-12-09T10:10:00.000Z",
-		}
-		discovery.anchor.mockResolvedValue("/linked/widgets")
-		discovery.lookup.mockResolvedValue({ branch: "feat/ferment-v3", pullRequest })
-
-		await expect(findFermentPullRequest("/main/widgets", "/linked/widgets/src", signal)).resolves.toEqual({
-			url: pullRequest.url,
-			cwd: "/linked/widgets",
-			branch: "feat/ferment-v3",
-			pullRequest,
-		})
-		expect(discovery.anchor).toHaveBeenCalledWith("/main/widgets", "/linked/widgets/src", signal, expect.any(Number))
-		expect(discovery.lookup).toHaveBeenCalledExactlyOnceWith("/linked/widgets", signal)
+		expect(add).toHaveBeenCalledOnce()
 	})
 })

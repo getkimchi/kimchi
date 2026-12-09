@@ -15,12 +15,14 @@ const PR_URL = "https://github.com/example/kimchi-lab/pull/42"
 type ScriptedResponses = Parameters<typeof runKimchiSession>[1]["responses"]
 
 /** A clone of a GitHub-shaped fixture repo, a fake `gh` that logs calls, and the PR Watch API fixture. */
-function pullRequestFixture(root: string, options: { deferPullRequest?: boolean } = {}) {
+function pullRequestFixture(root: string, options: { deferPullRequest?: boolean; failCreateOnce?: boolean } = {}) {
 	const [target] = createPRWatchTargets(root, [42])
 	const stateFile = join(root, "state.json")
 	const ghLog = join(root, "gh-calls.log")
 	const fullState = join(root, "state.full.json")
+	const createSucceeded = join(root, "gh-create-succeeded")
 	const seedHome = (homeDir: string, workDir: string) => {
+		writeFileSync(ghLog, "")
 		execFileSync("git", ["clone", "-q", "--branch", "feature-42", target.cwd, workDir])
 		git(workDir, "config", "user.name", "Ferment V3 fixture")
 		git(workDir, "config", "user.email", "ferment-v3@example.invalid")
@@ -40,10 +42,31 @@ function pullRequestFixture(root: string, options: { deferPullRequest?: boolean 
 		copyFileSync(join(repo, "tests/e2e/fixtures/pr-watch-github-api.js"), join(extensions, "pr-watch-api.js"))
 		const bin = join(homeDir, "gh-bin")
 		mkdirSync(bin, { recursive: true })
-		writeFileSync(
-			join(bin, "gh"),
-			`#!/bin/sh\nprintf '%s\\n' "$*" >> '${ghLog}'\nif [ "$1" = pr ] && [ "$2" = create ]; then\n  ${options.deferPullRequest ? `cp '${fullState}' '${stateFile}'; ` : ""}printf '%s\\n' '${PR_URL}'\nelif [ "$1" = auth ] && [ "$2" = token ]; then\n  printf '%s\\n' pr-watch-fixture-token\nelse\n  printf 'unexpected gh args: %s\\n' "$*" >&2\n  exit 1\nfi\n`,
-		)
+		const script = [
+			"#!/bin/sh",
+			`printf '%s\\n' "$*" >> '${ghLog}'`,
+			`if [ "$1" = pr ] && [ "$2" = create ]; then`,
+			...(options.failCreateOnce
+				? [
+						`  if [ ! -f '${createSucceeded}' ]; then`,
+						`    touch '${createSucceeded}'`,
+						"    printf 'simulated create failure\\n' >&2",
+						"    exit 1",
+						"  fi",
+					]
+				: []),
+			...(options.deferPullRequest ? [`  cp '${fullState}' '${stateFile}'`] : []),
+			`  printf '%s\\n' '${PR_URL}'`,
+			`elif [ "$1" = pr ] && [ "$2" = comment ]; then`,
+			"  printf 'comment recorded\\n'",
+			`elif [ "$1" = auth ] && [ "$2" = token ]; then`,
+			"  printf '%s\\n' pr-watch-fixture-token",
+			"else",
+			`  printf 'unexpected gh args: %s\\n' "$*" >&2`,
+			"  exit 1",
+			"fi",
+		].join("\n")
+		writeFileSync(join(bin, "gh"), script)
 		chmodSync(join(bin, "gh"), 0o755)
 		return {
 			env: {
@@ -71,7 +94,6 @@ test("a completed Ferment run opens a PR and watches CI and review fixes", async
 				trustWorkDir: true,
 				responses: [
 					bash("implement", "printf 'fixed\\n' > answer.txt"),
-					{ stream: ["Implemented the parser fix and stopped for the PR handoff."] },
 					bash(
 						"publish",
 						"git add answer.txt && git commit -m 'feat: fix parser' && git push -u origin HEAD:feature-42 && gh pr create --title 'Fix parser' --body 'Fixes the parser'",
@@ -84,16 +106,16 @@ test("a completed Ferment run opens a PR and watches CI and review fixes", async
 				terminal.submit("/ferment fix the parser")
 				await waitForText(terminal, PR_URL)
 				await waitForText(terminal, "Auto-fix on · CI + reviews", { full: false })
-				expect(chatRequests(fixture)).toHaveLength(4)
+				expect(chatRequests(fixture)).toHaveLength(3)
 				const requests = chatRequests(fixture).map((request) => JSON.stringify(request.body))
 				expect(requests[0]).toContain("## /ferment run")
-				expect(requests.join("\n")).toContain("The /ferment task is complete")
+				expect(requests.join("\n")).not.toContain("The /ferment task is complete")
 				expect(requests.join("\n")).toContain("open-pr")
 				expect(requests.join("\n")).not.toContain("list_ferments")
 				expect(readFileSync(ghLog, "utf8")).toContain("pr create")
 				expect(readFileSync(ghLog, "utf8")).not.toContain("--draft")
 				expect(git(fixture.workDir, "rev-parse", "HEAD")).toBe(git(target.bare, "rev-parse", "feature-42"))
-				trace.step("the hidden PR turn published locally and started all-repairs watching")
+				trace.step("the ordinary model turn published and started all-repairs watching")
 			},
 		)
 	} finally {
@@ -101,7 +123,9 @@ test("a completed Ferment run opens a PR and watches CI and review fixes", async
 	}
 })
 
-test("a PR turn that asks for approval keeps the run, and the PR opens after the answer", async ({ terminal }) => {
+test("a prose approval request waits without harness messages, then the user answer opens the PR", async ({
+	terminal,
+}) => {
 	const root = mkdtempSync(join(tmpdir(), "ferment-v3-pr-question-"))
 	try {
 		const { ghLog, seedHome } = pullRequestFixture(root, { deferPullRequest: true })
@@ -112,8 +136,7 @@ test("a PR turn that asks for approval keeps the run, and the PR opens after the
 				trustWorkDir: true,
 				responses: [
 					bash("implement", "printf 'fixed\\n' > answer.txt"),
-					{ stream: ["Implemented the parser fix."] },
-					{ stream: ["Please approve this evidence scenario so I can record it, then I will push and open the PR."] },
+					{ stream: ["Implemented the parser fix. Shall I open the PR?"] },
 					bash(
 						"publish",
 						"git add answer.txt && git commit -m 'feat: fix parser' && git push -u origin HEAD:feature-42 && gh pr create --title 'Fix parser' --body 'Fixes the parser'",
@@ -124,18 +147,147 @@ test("a PR turn that asks for approval keeps the run, and the PR opens after the
 			},
 			async (fixture, trace) => {
 				terminal.submit("/ferment fix the parser")
-				await waitForText(terminal, "Please approve this evidence scenario")
-				expect(chatRequests(fixture)).toHaveLength(3)
+				await waitForText(terminal, "Shall I open the PR?")
+				expect(chatRequests(fixture)).toHaveLength(2)
 				expect(fullText(terminal)).not.toContain("Ferment couldn't open a PR")
 				expect(fullText(terminal)).not.toContain("Watching PR")
-				trace.step("the PR turn ended on an approval request without failing the run")
+				trace.step("the ordinary turn waited for the user's answer")
 
 				terminal.submit("Approved, go ahead")
 				await waitForText(terminal, "Auto-fix on · CI + reviews", { full: false })
-				expect(chatRequests(fixture)).toHaveLength(5)
+				expect(chatRequests(fixture)).toHaveLength(4)
 				expect(readFileSync(ghLog, "utf8")).toContain("pr create")
 				expect(fullText(terminal)).not.toContain("Ferment couldn't open a PR")
 				trace.step("after the answer, the PR opened and PR Watch started")
+			},
+		)
+	} finally {
+		rmSync(root, { recursive: true, force: true })
+	}
+})
+
+test("a questionnaire waits before edits and continues to the PR after an answer", async ({ terminal }) => {
+	const root = mkdtempSync(join(tmpdir(), "ferment-v3-asks-first-"))
+	try {
+		const { seedHome } = pullRequestFixture(root, { deferPullRequest: true })
+		await runKimchiSession(
+			terminal,
+			{
+				artifactName: "ferment-v3-asks-first",
+				trustWorkDir: true,
+				responses: [
+					{
+						toolCalls: [
+							{
+								id: "scope",
+								function: {
+									name: "questionnaire",
+									arguments: JSON.stringify({
+										questions: [{ id: "scope", type: "confirm", prompt: "Use the existing parser?" }],
+									}),
+								},
+							},
+						],
+					},
+					bash("implement", "printf 'fixed\\n' > answer.txt"),
+					bash(
+						"publish",
+						"git add answer.txt && git commit -m 'feat: fix parser' && git push -u origin HEAD:feature-42 && gh pr create --title 'Fix parser' --body 'Fixes the parser'",
+					),
+					{ stream: [`Opened ${PR_URL}.`] },
+				],
+				seedHome,
+			},
+			async (fixture, trace) => {
+				terminal.submit("/ferment clarify and fix the parser")
+				await waitForText(terminal, "Use the existing parser?")
+				await waitForText(terminal, "1. Yes", { full: false })
+				expect(fullText(terminal)).not.toContain("Auto-fix on · CI + reviews")
+				trace.step("questionnaire is waiting before the edit")
+
+				terminal.submit("")
+				await waitForText(terminal, "Auto-fix on · CI + reviews", { full: false })
+				expect(chatRequests(fixture)).toHaveLength(4)
+				expect(fullText(terminal)).not.toContain("Ferment couldn't open a PR")
+				trace.step("the answer continued the same ordinary run through its PR")
+			},
+		)
+	} finally {
+		rmSync(root, { recursive: true, force: true })
+	}
+})
+
+test("the model retries a failed gh create and only one PR is watched", async ({ terminal }) => {
+	const root = mkdtempSync(join(tmpdir(), "ferment-v3-gh-fails-once-"))
+	try {
+		const { ghLog, seedHome } = pullRequestFixture(root, { deferPullRequest: true, failCreateOnce: true })
+		const publish =
+			"git add answer.txt && git commit -m 'feat: fix parser' && git push -u origin HEAD:feature-42 && gh pr create --title 'Fix parser' --body 'Fixes the parser'"
+		await runKimchiSession(
+			terminal,
+			{
+				artifactName: "ferment-v3-gh-fails-once",
+				trustWorkDir: true,
+				responses: [
+					bash("implement", "printf 'fixed\\n' > answer.txt"),
+					bash("publish-fails", publish),
+					bash("retry", "gh pr create --title 'Fix parser' --body 'Fixes the parser'"),
+					{ stream: [`Opened ${PR_URL} after retrying.`] },
+				],
+				seedHome,
+			},
+			async (fixture, trace) => {
+				terminal.submit("/ferment fix the parser and retry publishing")
+				await waitForText(terminal, "Auto-fix on · CI + reviews", { full: false })
+				const calls = readFileSync(ghLog, "utf8")
+				expect(calls.match(/pr create/g)).toHaveLength(2)
+				expect(fullText(terminal)).not.toContain("Ferment couldn't open a PR")
+				expect(chatRequests(fixture)).toHaveLength(4)
+				trace.step("the model saw the gh failure, retried, and the verified PR was watched once")
+			},
+		)
+	} finally {
+		rmSync(root, { recursive: true, force: true })
+	}
+})
+
+test("an existing PR is watched only after new work and receives one run comment", async ({ terminal }) => {
+	const root = mkdtempSync(join(tmpdir(), "ferment-v3-existing-pr-"))
+	try {
+		const { ghLog, seedHome: seedPullRequest } = pullRequestFixture(root)
+		await runKimchiSession(
+			terminal,
+			{
+				artifactName: "ferment-v3-existing-pr",
+				trustWorkDir: true,
+				responses: [
+					{ stream: ["This branch already has an open PR. Shall I add the fix?"] },
+					bash(
+						"update-existing",
+						"printf 'fixed\\n' > answer.txt && git add answer.txt && git commit -m 'feat: fix parser' && git push -u origin HEAD:feature-42 && gh pr comment 42 --body 'Ferment run: fixed the parser'",
+					),
+					{ stream: [`Updated ${PR_URL}.`] },
+				],
+				seedHome: (homeDir, workDir) => {
+					const result = seedPullRequest(homeDir, workDir)
+					writeFileSync(join(homeDir, ".config/kimchi/harness/pr-watch.json"), '{"enabled":false}\n')
+					return result
+				},
+			},
+			async (_fixture, trace) => {
+				terminal.submit("/ferment update the existing parser PR")
+				await waitForText(terminal, "Shall I add the fix?")
+				expect(fullText(terminal)).not.toContain("Auto-fix on · CI + reviews")
+				expect(readFileSync(ghLog, "utf8")).not.toContain("pr comment")
+				trace.step("the startHead PR predates the run and is not watched yet")
+
+				terminal.submit("Yes, add the fix")
+				await waitForText(terminal, "Auto-fix on · CI + reviews", { full: false })
+				const calls = readFileSync(ghLog, "utf8")
+				expect(calls.match(/pr comment/g)).toHaveLength(1)
+				expect(calls).not.toContain("pr create")
+				expect(fullText(terminal)).not.toContain("Ferment couldn't open a PR")
+				trace.step("the pushed head verified the existing PR and started all-repairs watching")
 			},
 		)
 	} finally {

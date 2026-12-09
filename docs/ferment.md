@@ -1,65 +1,67 @@
 # Ferment: ordinary work through PR Watch
 
-`/ferment <objective>` runs Kimchi's ordinary coding flow with three additions: a research-and-scope prompt block, one hidden PR turn after a completed run, and PR Watch on the resulting pull request. It does not create a Ferment phase, step, worker, or tool profile.
+`/ferment <objective>` runs Kimchi's ordinary coding flow with three additions: a research-and-scope system-prompt block, a switch from default permission mode to auto, and PR Watch after Kimchi verifies the run's PR. The model does the whole job, including committing, pushing, and opening the PR with the built-in `open-pr` skill. Kimchi adds no hidden turns and does not infer completion from the model's message or the working tree.
 
-## Start a run
+## Start, status, stop, and replacement
 
 ```text
 /ferment add passwordless login and cover its callback flow
 ```
 
-The objective becomes an ordinary user message. The command works in the interactive terminal UI and IDE (ACP) clients; print and JSON modes refuse it. It stays out of the ACP command palette, although a client can send the registered slash command. Starting requires a git repository and an execution mode allowed by organization policy. Plan mode must be left first.
+The objective becomes an ordinary user message verbatim. The command works in the interactive terminal UI and IDE (ACP) clients; print and JSON modes refuse it. It stays out of the ACP command palette, although a client can send the registered slash command. Plan mode and organization policy can refuse a new run. A missing or unusable git repository is not a harness refusal: the model discovers it during research and asks what to do.
 
-Use `/ferment` alone to see usage. Words such as `list`, `pause`, and `resume` have no special meaning; every non-empty argument is part of the objective.
+Only `stop` is reserved. Words such as `list`, `pause`, and `resume` are ordinary objective text.
 
-If the agent is busy, the objective is queued as a follow-up instead of failing with `Agent is already processing`. Starting while another run is `working` or `opening_pr` asks before replacing that run. Declining keeps it unchanged.
+- Bare `/ferment` with no active run opens the objective editor in the TUI. Other clients show `Usage: /ferment <what to build or fix>`.
+- Bare `/ferment` with an active run shows its elapsed time and objective.
+- `/ferment stop` ends the run without undoing work, stopping the current turn, changing PR Watch, or restoring permission mode.
+- A new objective while a run is active asks before replacing it. Replacement does not undo the old run's work.
 
-Escape stops the current model turn normally. The run remains `working`; its next ordinary completed turn can still reach the PR turn. An error likewise leaves it active without opening a PR. Plan review's **Start as ferment** starts this same flow with the approved plan as its objective, and onboarding asks for an objective before starting it.
+If the agent is busy, the objective is queued as a follow-up instead of failing with `Agent is already processing`. Escape stops only the current model turn; the run remains active. Plan review's **Start as ferment** starts this same flow with the approved plan, and onboarding asks for an objective before starting it.
 
 ## Research gate and scope statement
 
-While the run is `working`, a dynamic system-prompt block asks the agent to:
+While a run is active, its dynamic prompt block asks the agent to:
 
-1. Read the relevant code, docs, and tests with a short research gate rather than a broad survey.
-2. State “Doing X, not Y, done when Z” in one or two sentences before editing.
-3. Continue without waiting for scope approval and use the questionnaire only for materially unclear decisions.
-4. Stop when the work is done, with no final summary and no Inbox or other notification, so Kimchi can request the PR turn. Its reply carries the PR URL.
+1. Read relevant code, docs, and tests with a short research gate, including linked tickets or documents when tools allow.
+2. State “Doing X, not Y, done when Z” before editing, continue without waiting for scope approval, and use the questionnaire only for materially unclear decisions.
+3. Work on a suitable feature branch and isolate unrelated changes in a worktree when useful.
+4. Finish the task with the `open-pr` skill and the PR URL. `/ferment` authorizes committing, pushing the feature branch, and opening its PR without another approval request. It never authorizes force-pushing, merging, or pushing the default branch.
+5. Explain a missing repository, remote, or access problem and ask the user what to do.
 
-The block disappears when the run enters `opening_pr` or ends.
+An unanswered question waits for the user just as it does in any other session. There is no timeout, recommended-answer selection, or continuation nudge in this version.
 
 ## Permission mode
 
 Starting from `default` switches the session to `auto` with a runtime-owned mode change; it does not rewrite the user's saved default. Auto and yolo modes are left unchanged. The switch is never reversed when the run ends.
 
-If organization policy disallows auto, the session stays in default mode and push/PR commands still use ordinary approval prompts. The same rule applies during the PR turn: auto does not bypass permissions that require confirmation.
+If organization policy disallows auto, the session stays in default mode and the model's push and PR commands still use ordinary approval prompts. Auto mode does not bypass operations that require confirmation.
 
 ## Branches and worktrees
 
-The agent works on the current non-default branch when it relates to the objective. Otherwise it creates a feature branch from the up-to-date default branch. It never intentionally commits to or pushes the default branch, force-pushes, merges, or enables auto-merge.
+The agent works on the current non-default branch when it relates to the objective. Otherwise it creates a feature branch from the up-to-date default branch. It must not commit to or push the default branch, force-push, merge, or enable auto-merge.
 
-A separate git worktree is useful when unrelated uncommitted changes are present or when you want to keep working while PR Watch handles the PR. PR discovery follows the tracked command directory into that worktree, so the settle-time lookup does not incorrectly use the session's original checkout.
+A separate git worktree helps when unrelated uncommitted changes are present or when you want to keep working while PR Watch handles the PR. Kimchi's command-directory tracking follows a `cd <worktree>` so PR verification happens in that checkout. A newly created worktree has no installed dependencies, ignored `.env` files, or caches; set those up before expecting checks to pass.
 
-A new worktree does not inherit installed dependencies, ignored `.env` files, or caches. Set it up under normal permissions before expecting its checks to pass.
+## Opening and recognizing the run's PR
 
-## Completion and the PR turn
+The `open-pr` skill tells the model to:
 
-A completed run has an ordinary terminal assistant response, is not waiting for the user, has no pending queued input, is outside Plan mode, and changed either HEAD or the working tree since the run started. Only edits made after `/ferment` starts count: when the run starts, Kimchi records a baseline (HEAD plus SHA-256 fingerprints of the tracked diff and of untracked paths and file contents, with size and mtime for files over 1 MiB; no source text is stored), so uncommitted work already in the checkout does not make a run "complete". If the agent works in a different git worktree, any uncommitted change or moved HEAD there counts. The snapshot is bounded at 10 seconds; if it cannot be read the run refuses to start. The PR turn tells the agent not to stage pre-existing unrelated changes. Starting a run does not ask whether to include existing uncommitted changes; that is an open follow-up. Aborted and error outcomes are not completed.
+1. Review its own diff against the merge base once and fix obvious mistakes, debug leftovers, and unrelated changes.
+2. Commit using the repository's conventions and push the feature branch without force.
+3. Open a ready-for-review GitHub PR or GitLab MR against the default branch, following templates and documented labels.
+4. For an existing open PR, preserve its title and body, push the branch, and add one comment summarizing the run.
+5. End with the PR URL.
 
-With no changes, the run ends and reports **Finished without changes; no PR opened**. Otherwise Kimchi appends one hidden custom-message turn with the built-in `open-pr` skill. The skill:
+After a turn that ran `git push`, `gh pr create`, or `glab mr create`, Kimchi performs one PR lookup, including after an aborted turn. No publish command means no lookup. A found PR must:
 
-1. Reviews the branch diff against the merge base once and fixes obvious mistakes or unrelated changes.
-2. Commits using the repository's conventions and pushes the feature branch.
-3. Opens a ready-for-review GitHub PR or GitLab MR against the default branch, following templates and documented labels.
-4. For an existing open PR, preserves its title and body, pushes the branch, and adds one comment summarizing the run.
-5. Replies with the PR URL and any publication or watching limitation.
+- be open on the tracked checkout's current branch;
+- have a head commit equal to that checkout's `HEAD`; and
+- differ from the run's starting `HEAD` when it was readable. This prevents a PR that predates the run from being adopted. If no starting `HEAD` was readable, any open PR at the current local head can qualify.
 
-The PR turn is a continuation inside the same agent run. In ACP it arrives before the originating `session/prompt` receives its stop reason. Its hidden instruction and the run's custom state entry are omitted from replay; the visible assistant answer replays normally.
+A missing PR, unsupported remote, closed PR, timeout, or head mismatch leaves the run active and produces no harness notice. The next publish command tries again. The model's own response remains the explanation of what happened. A model that stops without a PR likewise leaves the run active; Kimchi does not schedule a reminder or hidden PR turn.
 
-If no open PR can be verified, an aborted PR turn returns to `working`. A PR turn that ends waiting on the user (for example, approving demo evidence) stays in `opening_pr`, and the PR is looked up again after the next turn. Otherwise the run ends as `pr_failed`, and the notice names the real cause: an unsupported remote, a failed lookup, a push that left no remote branch with the commits, or a pushed branch with no matching open PR (quoting the first line of the agent's last message). Open the PR yourself and then use `/pr-watch` to recover.
-
-## PR Watch
-
-Once an exact PR URL and checkout are known, Kimchi starts PR Watch with:
+When the exact PR is verified, the run ends as `pr_opened`. Kimchi records the URL and starts PR Watch for that URL with:
 
 ```text
 autoFix: true
@@ -67,18 +69,25 @@ mode: "all"
 instructions: ""
 ```
 
-This grants automatic repairs for both CI failures and trusted review comments. The three-repair limit is shared between those sources. Repairs still require an idle session, no queued input, a clean trusted checkout at the PR head, an available lease, and a mode outside Plan mode. Granting a watch does not change the global PR Watch preference.
+An existing target receives the same grant. Kimchi does not write the global PR Watch preference.
 
-ACP clients receive the watch only when they opted into both `prMonitoring` and `backgroundRuns` during initialization. A plain client still receives the ordinary task and PR turns, with no background watch; the PR-turn answer says that automatic CI and review repairs will not start. Between turns, an unopted client receives no Ferment or PR Watch work.
+## PR Watch and IDE clients
+
+The grant covers CI failures and trusted review comments, with a shared three-repair limit. Repairs still require an idle session, no queued input, a clean trusted checkout at the PR head, an available lease, and a mode outside Plan mode. They do not reply on review threads or resolve them.
+
+ACP clients receive the watch only when they opted into both `prMonitoring` and `backgroundRuns` during initialization. The prompt block warns the model when watching is unavailable so its PR response can explain that limitation. Otherwise a watch failure produces one warning naming the PR and `/pr-watch` as the retry path. Between turns, an unopted client receives no Ferment or PR Watch work. Visible command replies use ordinary ACP message chunks, while the custom run entry is omitted from replay.
 
 ## Known gaps and operational notes
 
+- A run without a verified PR stays active and its nudge remains in the system prompt until `/ferment stop`, replacement, PR verification, or session end.
+- Kimchi does not remind a model that stopped before opening a PR; ask it to continue.
+- Questions wait for the user. No recommended answers are auto-selected.
+- Unsupported remotes may allow the model to open a PR but prevent Kimchi from verifying it or starting PR Watch. Use `/pr-watch` manually when appropriate.
+- Command-directory tracking can miss an absolute-path `cd` form it does not understand; PR verification then silently tries the old checkout.
 - PR Watch does not repair merge conflicts; resolve them in the checkout.
-- Review fixes currently do not reply on review threads or resolve them. Bot nitpicks count toward the same three-repair limit.
+- Review fixes do not reply on threads, and bot nitpicks count toward the three-repair limit.
 - After a restart, PR Watch resumes monitoring, but automatic repairs need a new grant unless automatic PR watching is enabled globally.
-- Final session shutdown records `session_ended` for active V3 runs. Working runs are not resumed in this version; resumability is a follow-up.
-- Auto mode remains active after the run; switch modes explicitly if you want different permissions afterward.
-- Questions and recommended answers are not auto-selected by this version of Ferment; permission prompts always retain their normal behavior.
+- Auto mode remains active after the run.
 - Existing `.kimchi/ferments/` V1 runs remain on disk but cannot be resumed with the new `/ferment`.
 
 ## Legacy one-shot
@@ -87,4 +96,4 @@ Terminal-Bench can still load V1 with `--ferment-oneshot` or `--init-git`. These
 
 ## Telemetry
 
-V3 emits `ferment.run.started`, `ferment.run.pr_opened`, `ferment.run.pr_watch_started`, and `ferment.run.ended` through the existing telemetry extension. Session events carry `session_type: "ferment"` while a V3 run is active. Legacy `ferment.*` events retain their V1 meaning under the one-shot flags.
+V3 emits `ferment_v3.started`, `ferment_v3.pr_opened`, `ferment_v3.pr_watch_started`, and `ferment_v3.ended` through the existing telemetry extension. Session events carry `session_type: "ferment"` while a V3 run is active. Legacy `ferment.*` events retain their V1 meaning under the one-shot flags.
