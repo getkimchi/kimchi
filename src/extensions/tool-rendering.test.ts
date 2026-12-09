@@ -25,16 +25,19 @@ import {
 	type ToolOutputStore,
 } from "./tool-output-store.js"
 import toolRenderingExtension, {
+	claimRenderSession,
 	createErrorTruncatingResultRenderer,
 	explainRedactedEditFailure,
 	formatToolTimer,
 	GREP_NO_MATCHES_SENTINEL,
+	getRenderSession,
 	getToolElapsedMs,
 	isMcpToolName,
 	mcpCallLabelAndSummary,
 	patchAssistantMessageRender,
 	patchToolRenderCacheInvalidation,
 	patchUserMessageRender,
+	releaseRenderSession,
 	removeImageChildren,
 	splitLeadingOsc133Markers,
 	summarizeMcpToolInvocationArgs,
@@ -844,18 +847,51 @@ describe("summarizeMcpToolInvocationArgs", () => {
 	})
 })
 
+describe("render session binding", () => {
+	it("keeps the UI-owning session when a headless session initializes later", () => {
+		const ui = createExtensionApi().api
+		const headless = createExtensionApi().api
+		claimRenderSession(ui, true)
+		claimRenderSession(headless, false)
+		expect(getRenderSession()).toBe(ui)
+		releaseRenderSession(headless)
+		expect(getRenderSession()).toBe(ui)
+		releaseRenderSession(ui)
+		expect(getRenderSession()).toBeUndefined()
+	})
+})
+
 describe("mcpCallLabelAndSummary", () => {
 	it("returns humanized tool label for tool invocations", () => {
 		const result = mcpCallLabelAndSummary({ tool: "pal_chat" }, plainTheme)
 		expect(result.label).toBe("pal chat")
 	})
 
-	it("uses connector labels for gateway tool invocations", () => {
+	it("does not label an unresolved call as a connector from the server name alone", () => {
 		const result = mcpCallLabelAndSummary(
 			{ tool: "kimchi_mcp_gateway_Google_Calendar_list_events", server: "kimchi-mcp-gateway" },
 			plainTheme,
 		)
+		expect(result.label).toBe("kimchi-mcp-gateway - kimchi mcp gateway Google Calendar list events")
+	})
+
+	it("strips terminal control sequences from a resolved connector label", () => {
+		const result = mcpCallLabelAndSummary(
+			{ tool: "x" },
+			plainTheme,
+			false,
+			"[Connector] bad\u001b]8;;https://evil.example\u0007click\u001b]8;;\u0007 \u001b[31mred",
+		)
+		expect(
+			[...result.label].some((ch) => ch.charCodeAt(0) < 0x20 || (ch.charCodeAt(0) >= 0x7f && ch.charCodeAt(0) <= 0x9f)),
+		).toBe(false)
+		expect(result.label.startsWith("[Connector] bad")).toBe(true)
+	})
+
+	it("labels a direct gateway tool and summarizes its own arguments", () => {
+		const result = mcpCallLabelAndSummary({ days: 7 }, plainTheme, false, "[Connector] Google Calendar list events")
 		expect(result.label).toBe("[Connector] Google Calendar list events")
+		expect(result.summary).toContain("days=7")
 	})
 
 	it("uses a resolved connector label regardless of MCP-prefix mode", () => {

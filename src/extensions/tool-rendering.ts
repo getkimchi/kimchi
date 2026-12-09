@@ -59,7 +59,6 @@ import {
 import { codemodePurpose } from "./codemode/purpose.js"
 import { resolveMarkerForDisplay } from "./display-budget.js"
 import { FERMENT_V2_TOOL_NAMES } from "./ferment-v2/constants.js"
-import { GATEWAY_SERVER_NAME } from "./mcp/gateway.js"
 import {
 	dereferenceToolArgs,
 	derefToolArgsForExecution,
@@ -799,6 +798,19 @@ function patchReadImageExpansion(): void {
 }
 
 let renderSessionPi: ExtensionAPI | undefined
+
+/** The prototype renderer serves the UI-owning session only; headless sessions never render these components. */
+export function claimRenderSession(pi: ExtensionAPI, hasUI: boolean): void {
+	if (hasUI) renderSessionPi = pi
+}
+
+export function releaseRenderSession(pi: ExtensionAPI): void {
+	if (renderSessionPi === pi) renderSessionPi = undefined
+}
+
+export function getRenderSession(): ExtensionAPI | undefined {
+	return renderSessionPi
+}
 
 function patchToolExecutionRenderers(): void {
 	const proto = ToolExecutionComponent.prototype as any
@@ -3175,13 +3187,13 @@ function renderGenericToolCall(
 		return transcript
 	}
 	const sp = (path: string) => shortPath(ctx.cwd ?? process.cwd(), path)
-	if (isMcpToolName(name)) {
+	const connectorLabel = pi ? lookupMcpCallLabel(pi, name, args) : undefined
+	if (isMcpToolName(name) || connectorLabel !== undefined) {
 		// For MCP calls the summary may already contain ANSI color codes (muted
 		// for the args suffix) so we build the header line directly instead of
 		// passing it through toolHeader() which would re-wrap everything in accent.
 		// The cache key includes expanded state so ctrl+o triggers a full re-render.
 		const expanded = !!ctx.expanded
-		const connectorLabel = pi ? lookupMcpCallLabel(pi, name, args) : undefined
 		const cacheKey = `_mcpLabelSummary:${expanded ? 1 : 0}:${connectorLabel ?? ""}`
 		const packed = stableCallSummary(ctx, cacheKey, () => {
 			const ls = mcpCallLabelAndSummary(args, theme, expanded, connectorLabel)
@@ -3820,23 +3832,22 @@ export function mcpCallLabelAndSummary(
 	connectorLabel?: string,
 ): { label: string; summary: string } {
 	const tool = getStringArg(args, "tool")
+	if (connectorLabel !== undefined) {
+		// Direct tools carry the upstream arguments themselves; the meta-tool carries them as `args`.
+		const invocation = tool ? args : { args: JSON.stringify(args ?? {}) }
+		const rawSuffix = summarizeMcpToolInvocationArgs(invocation, expanded)
+		const label = stripAnsi(connectorLabel)
+			.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+			.replace(/\s+/g, " ")
+			.trim()
+		return { label, summary: rawSuffix ? theme.fg("muted", rawSuffix) : "" }
+	}
 	if (tool) {
 		const rawSuffix = summarizeMcpToolInvocationArgs(args, expanded)
 		const summary = rawSuffix ? theme.fg("muted", rawSuffix) : ""
-		if (connectorLabel !== undefined) {
-			const label = stripAnsi(connectorLabel)
-				.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
-				.replace(/\s+/g, " ")
-				.trim()
-			return { label, summary }
-		}
 		const server = getStringArg(args, "server")
-		const gatewayPrefix = `${GATEWAY_SERVER_NAME.replaceAll("-", "_")}_`
-		const isGateway = server === GATEWAY_SERVER_NAME
-		const toolName = isGateway && tool.startsWith(gatewayPrefix) ? tool.slice(gatewayPrefix.length) : tool
-		const toolDisplay = toolName.replace(/_/g, " ")
-		const label = isGateway ? `[Connector] ${toolDisplay}` : server ? `${server} - ${toolDisplay}` : toolDisplay
-		return { label, summary }
+		const toolDisplay = tool.replace(/_/g, " ")
+		return { label: server ? `${server} - ${toolDisplay}` : toolDisplay, summary }
 	}
 	if (getStringArg(args, "connect")) {
 		return { label: "Tool connect", summary: theme.fg("muted", `(server=${getStringArg(args, "connect")})`) }
@@ -4316,7 +4327,6 @@ export default function (pi: ExtensionAPI) {
 	patchToolRenderCacheInvalidation()
 	patchReadImageExpansion()
 	patchGlobalToolBorders()
-	renderSessionPi = pi
 	patchToolExecutionRenderers()
 	patchUserMessageRender()
 	patchAssistantMessageRender()
@@ -5243,10 +5253,12 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	pi.on("session_start", async () => {
+	pi.on("session_start", async (_event, ctx) => {
+		claimRenderSession(pi, ctx.hasUI)
 		registerOpenAiToolOverrides()
 		registerMcpToolOverrides()
 	})
+	pi.on("session_shutdown", async () => releaseRenderSession(pi))
 	pi.on("before_agent_start", async () => {
 		registerOpenAiToolOverrides()
 		registerMcpToolOverrides()
