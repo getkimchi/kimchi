@@ -25,6 +25,7 @@ import {
 	WORKER_CANCEL_GRACE_MS,
 	WORKER_DEADLINE_GRACE_MS,
 	WORKER_HEARTBEAT_INTERVAL_MS,
+	WORKER_HEARTBEAT_STALL_MS,
 	WORKER_KILL_GRACE_MS,
 	WORKER_POLICY_RESOURCES,
 	WORKER_READY_TIMEOUT_MS,
@@ -350,6 +351,34 @@ describe("ReconcileWorker", () => {
 		await vi.advanceTimersByTimeAsync(WORKER_HEARTBEAT_INTERVAL_MS)
 		child.send({ type: "done", id: message.id, result: OK_RESULT })
 		await expect(run).resolves.toEqual({ ...OK_RESULT, heartbeatStalled: true })
+	})
+
+	it("marks a pass when done arrives before an overdue heartbeat", async () => {
+		vi.useFakeTimers()
+		let now = 0
+		vi.spyOn(performance, "now").mockImplementation(() => now)
+		const harness = createHarness()
+		const { run, child, message } = await beginPass(harness)
+		now = WORKER_HEARTBEAT_INTERVAL_MS
+		await vi.advanceTimersByTimeAsync(WORKER_HEARTBEAT_INTERVAL_MS)
+		now += WORKER_HEARTBEAT_STALL_MS
+		child.send({ type: "done", id: message.id, result: OK_RESULT })
+		await expect(run).resolves.toEqual({ ...OK_RESULT, heartbeatStalled: true })
+	})
+
+	it("omits heartbeatStalled when done arrives before the heartbeat is overdue", async () => {
+		vi.useFakeTimers()
+		let now = 0
+		vi.spyOn(performance, "now").mockImplementation(() => now)
+		const harness = createHarness()
+		const { run, child, message } = await beginPass(harness)
+		now = WORKER_HEARTBEAT_INTERVAL_MS
+		await vi.advanceTimersByTimeAsync(WORKER_HEARTBEAT_INTERVAL_MS)
+		now += WORKER_HEARTBEAT_STALL_MS - 1
+		child.send({ type: "done", id: message.id, result: OK_RESULT })
+		const result = await run
+		expect(result).toEqual(OK_RESULT)
+		expect(result).not.toHaveProperty("heartbeatStalled")
 	})
 
 	it("omits heartbeatStalled for regular heartbeats and resets the measurement between passes", async () => {

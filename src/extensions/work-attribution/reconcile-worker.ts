@@ -405,12 +405,16 @@ export class ReconcileWorker {
 				break
 			case "done": {
 				const active = this.activePass
-				if (active?.sent && active.id === message.id)
+				if (active?.sent && active.id === message.id) {
+					// Repeat the stall check here because a stalled pass's result usually arrives before its late heartbeat.
+					const stalled =
+						active.heartbeatStalled === true ||
+						(this.lastHeartbeatAt !== undefined &&
+							performance.now() - this.lastHeartbeatAt >= WORKER_HEARTBEAT_STALL_MS)
 					this.settlePass(active, () =>
-						active.resolve(
-							active.heartbeatStalled === true ? { ...message.result, heartbeatStalled: true } : message.result,
-						),
+						active.resolve(stalled ? { ...message.result, heartbeatStalled: true } : message.result),
 					)
+				}
 				break
 			}
 			case "error": {
