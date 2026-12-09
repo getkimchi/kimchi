@@ -8,7 +8,7 @@ import { BASH_BACKGROUND_SETTLE_MESSAGE_TYPE, isBashBackgroundSettleData } from 
 import { TurnArtifactBuffer } from "./artifact-links.js"
 import { COMPACT_COMMAND_ENTRY_TYPE, isCompactCommandEntryData } from "./commands.js"
 import { type ModelAttribution, modelAttributionFrom, modelMetaFor, spreadModelMeta } from "./model-attribution.js"
-import { composeReplayTimestampMeta, spreadReplayTimestampMeta } from "./replay-timestamps.js"
+import { replayTimestampMeta } from "./replay-timestamps.js"
 import type { SessionRecord } from "./session-record.js"
 import { backgroundHandoffHandle, normalizeUnheldHandoffResult } from "./tool-calls/background.js"
 import {
@@ -317,7 +317,7 @@ export function replayTranscript(
 				update: {
 					sessionUpdate: "user_message_chunk",
 					content: { type: "text", text: host.displayText(sessionId, text) },
-					...spreadReplayTimestampMeta(composeReplayTimestampMeta(undefined, "sourceTimestamp", msg.timestamp)),
+					...replayTimestampMeta({ field: "sourceTimestamp", value: msg.timestamp }),
 				},
 			})
 		} else if (msg.role === "assistant") {
@@ -431,14 +431,13 @@ function replayAssistantBlocks(
 		const messageId = nextMessageId()
 		lastTextMessageId = messageId ?? lastTextMessageId
 		const modelMeta = modelMetaFor(record?.emittedModelMeta, messageId, attribution)
-		const sourceMeta = composeReplayTimestampMeta(modelMeta, "sourceTimestamp", sourceTimestamp)
 		host.send({
 			sessionId,
 			update: {
 				sessionUpdate: "agent_message_chunk",
 				content: { type: "text", text: host.displayText(sessionId, textBuffer) },
 				...(messageId !== undefined ? { messageId } : {}),
-				...spreadReplayTimestampMeta(sourceMeta),
+				...replayTimestampMeta({ meta: modelMeta, field: "sourceTimestamp", value: sourceTimestamp }),
 			},
 		})
 		textBuffer = ""
@@ -557,7 +556,7 @@ function replayAssistantBlocks(
 						: "failed"
 			const resultMeta =
 				status === "completed" || status === "failed"
-					? composeReplayTimestampMeta(undefined, "resultCreatedAt", finalResult?.resultCreatedAtMs)
+					? replayTimestampMeta({ field: "resultCreatedAt", value: finalResult?.resultCreatedAtMs })
 					: undefined
 			// Replay = fresh wire history: Agent rows get the same presentation and
 			// session link a live turn produced, or a reload changes how they render.
@@ -587,7 +586,7 @@ function replayAssistantBlocks(
 						toolCallId: acpToolCallId,
 						piToolCallId: tc.id,
 						status,
-						_meta: resultMeta,
+						...resultMeta,
 						content: host.agentContent(
 							sessionId,
 							name,

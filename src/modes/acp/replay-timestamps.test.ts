@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest"
 import { type KimchiDevMeta, kimchiDevMetaOf } from "./capabilities.js"
 import type { ModelAttribution } from "./model-attribution.js"
-import { composeReplayTimestampMeta, type ReplayTimestampMeta, replayTimestampIso } from "./replay-timestamps.js"
+import { type ReplayTimestampMeta, replayTimestampIso, replayTimestampMeta } from "./replay-timestamps.js"
 
 describe("replayTimestampIso", () => {
 	it("serializes finite epoch milliseconds, including the epoch", () => {
@@ -25,25 +25,27 @@ describe("replayTimestampIso", () => {
 	})
 })
 
-describe("composeReplayTimestampMeta", () => {
+describe("replayTimestampMeta", () => {
 	it("preserves supplied attribution and makes union-only attribution optional", () => {
 		const attribution = kimchiDevMetaOf<ModelAttribution>({
 			modelId: "anthropic/claude",
 			requestedModelId: "anthropic/claude",
 		})
-		const supplied = composeReplayTimestampMeta(attribution, "sourceTimestamp", 0)
-		expectTypeOf(supplied).toEqualTypeOf<KimchiDevMeta<ModelAttribution & ReplayTimestampMeta>>()
-		expectTypeOf(supplied["kimchi.dev"].modelId).toEqualTypeOf<string>()
+		const supplied = replayTimestampMeta({ meta: attribution, field: "sourceTimestamp", value: 0 })
+		expectTypeOf(supplied).toEqualTypeOf<{ _meta: KimchiDevMeta<ModelAttribution & ReplayTimestampMeta> }>()
+		expectTypeOf(supplied._meta["kimchi.dev"].modelId).toEqualTypeOf<string>()
 
-		const missing = composeReplayTimestampMeta(undefined, "resultCreatedAt", 0)
-		expectTypeOf(missing).toEqualTypeOf<KimchiDevMeta<ReplayTimestampMeta> | undefined>()
-		expectTypeOf(missing?.["kimchi.dev"].resultCreatedAt).toEqualTypeOf<string | undefined>()
+		const missing = replayTimestampMeta({ field: "resultCreatedAt", value: 0 })
+		expectTypeOf(missing).toEqualTypeOf<{ _meta?: KimchiDevMeta<ReplayTimestampMeta> }>()
+		expectTypeOf(missing._meta?.["kimchi.dev"].resultCreatedAt).toEqualTypeOf<string | undefined>()
 
 		const maybeAttribution: KimchiDevMeta<ModelAttribution> | undefined = Math.random() > 0.5 ? attribution : undefined
-		const union = composeReplayTimestampMeta(maybeAttribution, "sourceTimestamp", 0)
-		expectTypeOf(union).toEqualTypeOf<KimchiDevMeta<Partial<ModelAttribution> & ReplayTimestampMeta> | undefined>()
-		if (union) {
-			expectTypeOf(union["kimchi.dev"].modelId).toEqualTypeOf<string | undefined>()
+		const union = replayTimestampMeta({ meta: maybeAttribution, field: "sourceTimestamp", value: 0 })
+		expectTypeOf(union).toEqualTypeOf<{
+			_meta?: KimchiDevMeta<Partial<ModelAttribution> & ReplayTimestampMeta>
+		}>()
+		if (union._meta) {
+			expectTypeOf(union._meta["kimchi.dev"].modelId).toEqualTypeOf<string | undefined>()
 		}
 	})
 
@@ -53,25 +55,28 @@ describe("composeReplayTimestampMeta", () => {
 			requestedModelId: "kimchi-dev/auto",
 		})
 
-		expect(composeReplayTimestampMeta(attribution, "sourceTimestamp", 0)).toEqual({
-			"kimchi.dev": {
-				modelId: "kimchi-dev/glm-5.3",
-				requestedModelId: "kimchi-dev/auto",
-				sourceTimestamp: "1970-01-01T00:00:00.000Z",
+		expect(replayTimestampMeta({ meta: attribution, field: "sourceTimestamp", value: 0 })).toEqual({
+			_meta: {
+				"kimchi.dev": {
+					modelId: "kimchi-dev/glm-5.3",
+					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
+				},
 			},
 		})
 	})
 
 	it("preserves attribution when the historical time is invalid", () => {
 		const attribution = kimchiDevMetaOf({ modelId: "anthropic/claude", requestedModelId: "anthropic/claude" })
-		expect(composeReplayTimestampMeta(attribution, "sourceTimestamp", Number.NaN)).toBe(attribution)
+		const update = replayTimestampMeta({ meta: attribution, field: "sourceTimestamp", value: Number.NaN })
+		expect(update._meta).toBe(attribution)
 	})
 
 	it("creates tool-result metadata and leaves empty metadata absent", () => {
-		expect(composeReplayTimestampMeta(undefined, "resultCreatedAt", 1_704_067_200_456)).toEqual({
-			"kimchi.dev": { resultCreatedAt: "2024-01-01T00:00:00.456Z" },
+		expect(replayTimestampMeta({ field: "resultCreatedAt", value: 1_704_067_200_456 })).toEqual({
+			_meta: { "kimchi.dev": { resultCreatedAt: "2024-01-01T00:00:00.456Z" } },
 		})
-		expect(composeReplayTimestampMeta(undefined, "sourceTimestamp", undefined)).toBeUndefined()
-		expect(composeReplayTimestampMeta(undefined, "resultCreatedAt", "0")).toBeUndefined()
+		expect(replayTimestampMeta({ field: "sourceTimestamp", value: undefined })).toEqual({})
+		expect(replayTimestampMeta({ field: "resultCreatedAt", value: "0" })).toEqual({})
 	})
 })

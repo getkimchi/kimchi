@@ -17,36 +17,30 @@ export function replayTimestampIso(value: unknown): string | undefined {
 	return Number.isNaN(date.getTime()) ? undefined : date.toISOString()
 }
 
-/** Add one sourced time while retaining existing vendor metadata such as model attribution. */
-export function composeReplayTimestampMeta<T extends object>(
-	existing: KimchiDevMeta<T>,
-	field: ReplayTimestampField,
-	value: unknown,
-): KimchiDevMeta<T & ReplayTimestampMeta>
-export function composeReplayTimestampMeta(
-	existing: undefined,
-	field: ReplayTimestampField,
-	value: unknown,
-): KimchiDevMeta<ReplayTimestampMeta> | undefined
-export function composeReplayTimestampMeta<T extends object>(
-	existing: KimchiDevMeta<T> | undefined,
-	field: ReplayTimestampField,
-	value: unknown,
-): KimchiDevMeta<Partial<T> & ReplayTimestampMeta> | undefined
-export function composeReplayTimestampMeta<T extends object>(
-	existing: KimchiDevMeta<T> | undefined,
-	field: ReplayTimestampField,
-	value: unknown,
-): KimchiDevMeta<Partial<T> & ReplayTimestampMeta> | undefined {
-	const iso = replayTimestampIso(value)
-	if (iso === undefined) return existing
-	return {
-		[CAPABILITIES_KEY]: { ...existing?.[CAPABILITIES_KEY], [field]: iso },
-	}
+type ReplayTimestampParams<T extends object> = {
+	meta?: KimchiDevMeta<T>
+	field: ReplayTimestampField
+	value: unknown
 }
 
-export function spreadReplayTimestampMeta<T extends object>(
-	meta: KimchiDevMeta<T> | undefined,
-): { _meta?: KimchiDevMeta<T> } {
-	return meta === undefined ? {} : { _meta: meta }
+/** Add one sourced time to an update's vendor metadata, retaining model attribution. */
+export function replayTimestampMeta<T extends object>(
+	params: ReplayTimestampParams<T> & { meta: KimchiDevMeta<T> },
+): { _meta: KimchiDevMeta<T & ReplayTimestampMeta> }
+export function replayTimestampMeta(params: ReplayTimestampParams<never> & { meta?: undefined }): {
+	_meta?: KimchiDevMeta<ReplayTimestampMeta>
+}
+export function replayTimestampMeta<T extends object>(
+	params: ReplayTimestampParams<T>,
+): { _meta?: KimchiDevMeta<Partial<T> & ReplayTimestampMeta> }
+export function replayTimestampMeta<T extends object>(
+	params: ReplayTimestampParams<T>,
+): { _meta?: KimchiDevMeta<Partial<T> & ReplayTimestampMeta> } {
+	const iso = replayTimestampIso(params.value)
+	if (iso === undefined) return params.meta === undefined ? {} : { _meta: params.meta }
+	return {
+		_meta: {
+			[CAPABILITIES_KEY]: { ...params.meta?.[CAPABILITIES_KEY], [params.field]: iso },
+		},
+	}
 }
