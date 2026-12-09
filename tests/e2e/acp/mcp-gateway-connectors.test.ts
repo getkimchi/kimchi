@@ -28,7 +28,8 @@ it("shows gateway connectors and auth state through /mcp status", async () => {
 		expect(result.stopReason).toBe("end_turn")
 		await waitFor(
 			() => fixture.client.extNotifications.map((entry) => JSON.stringify(entry.params)).join("\n"),
-			(text) => text.includes("Gateway connectors") && text.includes("Calendar") && text.includes("Issue Tracker"),
+			(text) =>
+				text.includes("Connectors in Your Organization") && text.includes("Calendar") && text.includes("Issue Tracker"),
 		)
 		const notifications = fixture.client.extNotifications.map((entry) => JSON.stringify(entry.params)).join("\n")
 		expect(notifications).toContain("connected")
@@ -83,7 +84,7 @@ it("authenticates a gateway connector through the non-TUI auth fallback", async 
 		await prompt(fixture, sessionId, "/mcp status")
 		await waitFor(
 			() => fixture.client.extNotifications.map((entry) => JSON.stringify(entry.params)).join("\n"),
-			(text) => text.includes("Gateway connectors"),
+			(text) => text.includes("Connectors in Your Organization"),
 		)
 		const statusText = fixture.client.extNotifications.map((entry) => JSON.stringify(entry.params)).join("\n")
 		expect(statusText).toContain("Issue Tracker")
@@ -91,7 +92,7 @@ it("authenticates a gateway connector through the non-TUI auth fallback", async 
 		expect(result.stopReason).toBe("end_turn")
 		await waitFor(
 			() => fixture.client.extNotifications.map((entry) => JSON.stringify(entry.params)).join("\n"),
-			(text) => text.includes("OAuth finished for Gateway connectors: Issue Tracker"),
+			(text) => text.includes("OAuth finished for Connectors in Your Organization: Issue Tracker"),
 		)
 		expect(readFileSync(browserUrlFile, "utf8")).toContain("https://auth.example.com/authorize")
 	} finally {

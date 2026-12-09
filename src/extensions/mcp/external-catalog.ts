@@ -18,7 +18,7 @@ import {
 } from "./gateway-connections.js"
 import { disconnectGatewayOAuth, runGatewayOAuth } from "./gateway-oauth.js"
 
-const CATALOG_TITLE = "Gateway connectors"
+const CATALOG_TITLE = "Connectors in Your Organization"
 const CATALOG_CACHE_TTL_MS = 30_000
 
 export interface GatewayExternalCatalogOptions {
