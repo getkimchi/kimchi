@@ -20,6 +20,7 @@ import { decideCompletion, type GitDelta, isV3AwaitingUserAnswer, readGitDelta }
 import { renderFermentPromptBlock } from "./prompt-block.js"
 import {
 	buildPrTurnInstruction,
+	describePullRequestFailure,
 	type FermentPullRequest,
 	findFermentPullRequest,
 	verifyFermentRunPullRequest,
@@ -48,7 +49,6 @@ interface SessionRuntime {
 	objectiveTurn?: boolean
 	prCreateSeen: boolean
 	awaitingUserSkipped: boolean
-	noPrAwaitingUserChecked: boolean
 	pendingNoChanges: boolean
 }
 
@@ -57,7 +57,6 @@ function newRuntime(run?: FermentRun): SessionRuntime {
 		run,
 		prCreateSeen: false,
 		awaitingUserSkipped: false,
-		noPrAwaitingUserChecked: false,
 		pendingNoChanges: false,
 	}
 }
@@ -282,15 +281,14 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		if (run.phase !== "opening_pr") return
 		await data.pendingPullRequest
 		let pr = data.pullRequest
-		let lookupError: string | undefined
+		let lookupError: unknown
 		if (!pr) {
 			try {
 				pr = await findFermentPullRequest(ctx.cwd, data.observed, new AbortController().signal)
 			} catch (error) {
-				lookupError = error instanceof Error ? error.message : String(error)
+				lookupError = error
 			}
 		}
-		if (pr && !verifyFermentRunPullRequest(run, pr)) pr = undefined
 		const observedRun = pr ? await recordPullRequest(ctx, pr) : undefined
 		if (pr && !observedRun) pr = undefined
 		if (pr && observedRun) {
@@ -317,15 +315,23 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 			return
 		}
 		const assistant = lastAssistant(ctx)
-		if (assistant?.role === "assistant" && isV3AwaitingUserAnswer(assistant) && !data.noPrAwaitingUserChecked) {
-			data.noPrAwaitingUserChecked = true
-			return
-		}
-		data.noPrAwaitingUserChecked = false
-		const reason = (
-			lookupError ??
-			"No open PR was found for the feature branch. The remote may be unsupported, or pushing or PR creation may have failed"
-		).replace(/[.]+$/, "")
+		// A PR turn that ends waiting on the user (approving demo evidence, picking a label) keeps the run
+		// in opening_pr; the PR is looked up again after the next turn.
+		if (assistant?.role === "assistant" && isV3AwaitingUserAnswer(assistant)) return
+		const signal = new AbortController().signal
+		const cwd = await anchorDirectory(ctx.cwd, data.observed, signal, Date.now() + 2000)
+		const reason = await describePullRequestFailure({
+			cwd,
+			branch: await currentBranch(cwd, signal, Date.now() + 2000),
+			lookupError,
+			lastAssistantText:
+				assistant?.role === "assistant"
+					? assistant.content
+							.filter((part) => part.type === "text")
+							.map((part) => part.text)
+							.join("\n")
+					: undefined,
+		})
 		const ended = { ...run, phase: "ended", outcome: "pr_failed" } as const
 		data.run = ended
 		appendFermentRun(pi, sessionId, ended)

@@ -1,4 +1,5 @@
 import type { AgentBeforeSettleEvent, ExtensionContext } from "@earendil-works/pi-coding-agent"
+import { LookupError } from "@getkimchi/kimchi-bridge/reconcile"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
@@ -36,7 +37,7 @@ function run(overrides?: Partial<FermentRun>): FermentRun {
 		objective: "Implement V3",
 		trigger: "command",
 		startedAt: "2026-12-09T10:00:00.000Z",
-		baseline: { head: "abc", branch: "feat/ferment-v3" },
+		baseline: { head: "abc", branch: "feat/ferment-v3", root: "/repo", fingerprint: "baseline" },
 		phase: "working",
 		switchedToAuto: true,
 		...overrides,
@@ -162,8 +163,8 @@ describe("Ferment V3 lifecycle wiring", () => {
 	})
 
 	it("does not let a parked opening_pr adopt an unrelated later checkout", async () => {
-		const question = createAssistantEntry([{ type: "text", text: "Should I proceed?" }])
-		const ctx = createContext({ sessionManager: { getBranch: () => [question] } })
+		let last = createAssistantEntry([{ type: "text", text: "Should I proceed?" }])
+		const ctx = createContext({ sessionManager: { getBranch: () => [last] } })
 		const harness = setup(ctx)
 		await harness.emit("session_start", {}, ctx)
 		setCurrentFermentRun("test-session", run({ phase: "opening_pr" }))
@@ -176,11 +177,69 @@ describe("Ferment V3 lifecycle wiring", () => {
 
 		await harness.emit("agent_settled", { aborted: false }, ctx)
 		expect(mocks.watch).not.toHaveBeenCalled()
+		last = createAssistantEntry([{ type: "text", text: "Proceeding as asked." }])
+		await harness.emit("agent_settled", { aborted: false }, ctx)
+		expect(mocks.watch).not.toHaveBeenCalled()
+		expect(harness.getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY).at(-1)).toMatchObject({
+			phase: "ended",
+			outcome: "pr_failed",
+		})
+	})
+
+	it("keeps opening_pr while the PR turn waits on the user, then opens the PR after the answer", async () => {
+		let last = createAssistantEntry([
+			{
+				type: "text",
+				text: "The branch is pushed. Please approve this evidence scenario so I can record it and finish opening the PR.",
+			},
+		])
+		const ctx = createContext({ sessionManager: { getBranch: () => [last] } })
+		const harness = setup(ctx)
+		await harness.emit("session_start", {}, ctx)
+		setCurrentFermentRun("test-session", run({ phase: "opening_pr" }))
+
+		await harness.emit("agent_settled", { aborted: false }, ctx)
+		expect(harness.getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)).toEqual([])
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+
+		await harness.emit("message_start", { message: { role: "user", content: "Approved." } }, ctx)
+		last = createAssistantEntry([{ type: "text", text: "Do you want the `enhancement` label too?" }])
+		await harness.emit("agent_settled", { aborted: false }, ctx)
+		expect(harness.getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)).toEqual([])
+
+		await harness.emit("message_start", { message: { role: "user", content: "Yes." } }, ctx)
+		last = createAssistantEntry([{ type: "text", text: "Opened https://github.com/acme/widgets/pull/42" }])
+		mocks.findPullRequest.mockResolvedValue({
+			url: openPullRequest().url,
+			cwd: "/work/widgets",
+			branch: "feat/ferment-v3",
+			pullRequest: openPullRequest(),
+		})
+		await harness.emit("agent_settled", { aborted: false }, ctx)
+		expect(mocks.findPullRequest).toHaveBeenCalledTimes(3)
+		expect(mocks.watch).toHaveBeenCalledOnce()
+		expect(harness.getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY).at(-1)).toMatchObject({
+			phase: "ended",
+			outcome: "pr_opened",
+		})
+	})
+
+	it("ends pr_failed when the PR turn ends without a PR and without asking", async () => {
+		const last = createAssistantEntry([{ type: "text", text: "Committed the change locally.\nNothing else to do." }])
+		const ctx = createContext({ sessionManager: { getBranch: () => [last] } })
+		const harness = setup(ctx)
+		await harness.emit("session_start", {}, ctx)
+		setCurrentFermentRun("test-session", run({ phase: "opening_pr" }))
+
 		await harness.emit("agent_settled", { aborted: false }, ctx)
 		expect(harness.getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY).at(-1)).toMatchObject({
 			phase: "ended",
 			outcome: "pr_failed",
 		})
+		expect(ctx.ui.notify).toHaveBeenCalledWith(
+			"Ferment couldn't open a PR: pushing failed: no remote branch has the commits on `feat/ferment-v3`. Open the PR yourself, then /pr-watch.",
+			"error",
+		)
 	})
 
 	it("uses the first observed PR, emits telemetry, and starts PR Watch for all repairs", async () => {
@@ -372,9 +431,9 @@ describe("Ferment V3 lifecycle wiring", () => {
 		})
 	})
 
-	it("does not duplicate punctuation in a provider lookup failure", async () => {
+	it("names an unsupported remote without duplicating its punctuation", async () => {
 		mocks.findPullRequest.mockRejectedValueOnce(
-			new Error("This repository has no unambiguous GitHub or GitLab remote."),
+			new LookupError("This repository has no unambiguous GitHub or GitLab remote.", "unsupported"),
 		)
 		const ctx = createContext()
 		const harness = setup(ctx)
@@ -383,7 +442,7 @@ describe("Ferment V3 lifecycle wiring", () => {
 
 		await harness.emit("agent_settled", { aborted: false }, ctx)
 		expect(ctx.ui.notify).toHaveBeenCalledWith(
-			"Ferment couldn't open a PR: This repository has no unambiguous GitHub or GitLab remote. Open the PR yourself, then /pr-watch.",
+			"Ferment couldn't open a PR: unsupported remote: This repository has no unambiguous GitHub or GitLab remote. Open the PR yourself, then /pr-watch.",
 			"error",
 		)
 	})

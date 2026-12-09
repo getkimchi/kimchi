@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
-import type { WorkPullRequest } from "@getkimchi/kimchi-bridge/reconcile"
+import { lookupFailureReason, type WorkPullRequest } from "@getkimchi/kimchi-bridge/reconcile"
 import type { PRWatcher } from "../pr-watch/watcher.js"
 import { lookupBranchPullRequest } from "../pull-request-status/branch-status.js"
 import { anchorDirectory } from "../pull-request-status/command-anchor.js"
@@ -44,6 +44,49 @@ export async function verifyFermentRunPullRequest(run: FermentRun, pr: FermentPu
 	if (!isFermentRunPullRequest(run, pr)) return false
 	const localHead = await readLocalHead(pr.cwd)
 	return localHead !== undefined && localHead === pr.pullRequest.headSha && localHead !== run.baseline.head
+}
+
+/** True when a remote-tracking ref points at the checkout's HEAD, i.e. the run's commits reached a remote. */
+export function isHeadPushed(cwd: string): Promise<boolean> {
+	return new Promise((resolve) => {
+		execFile(
+			"git",
+			["for-each-ref", "--format=%(refname)", "--points-at", "HEAD", "refs/remotes/"],
+			{ cwd, timeout: 2000, encoding: "utf8" },
+			(error, stdout) => resolve(!error && stdout.trim().length > 0),
+		)
+	})
+}
+
+function firstLine(text: string | undefined): string | undefined {
+	const line = text
+		?.split("\n")
+		.map((item) => item.trim())
+		.find(Boolean)
+	if (!line) return undefined
+	return line.length > 200 ? `${line.slice(0, 199)}…` : line
+}
+
+/** Name why no PR was verified after the PR turn: unsupported remote, a failed lookup, no push, or no PR. */
+export async function describePullRequestFailure(input: {
+	cwd: string
+	branch?: string
+	lookupError?: unknown
+	lastAssistantText?: string
+}): Promise<string> {
+	if (input.lookupError !== undefined) {
+		const message = (
+			input.lookupError instanceof Error ? input.lookupError.message : String(input.lookupError)
+		).replace(/[.]+$/, "")
+		if (lookupFailureReason(input.lookupError) === "unsupported") return `unsupported remote: ${message}`
+		return `the PR lookup failed: ${message}`
+	}
+	const branch = input.branch ? `\`${input.branch}\`` : "the branch"
+	if (!(await isHeadPushed(input.cwd))) return `pushing failed: no remote branch has the commits on ${branch}`
+	const said = firstLine(input.lastAssistantText)
+	return `${branch} is pushed, but no open PR with its commits was found after the agent's turn${
+		said ? `. The agent's last message: "${said}"` : ""
+	}`
 }
 
 export async function findFermentPullRequest(
