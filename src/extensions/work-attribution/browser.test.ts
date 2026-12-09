@@ -3,14 +3,15 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:
 import * as asyncFs from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import type { Collection, Row } from "@getkimchi/kimchi-bridge/ledger"
+import { readWorkHead } from "@getkimchi/kimchi-bridge/ledger"
+import { storedPullRequests } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { saveWorkSummary } from "../__mocks__/work-summary.js"
-import { readWorkHead } from "../pr-cost-reporting/ledger/records.js"
 import { buildWorkBrowser, readWorkBrowser, type SavedWork } from "./browser.js"
 import { type WorkCostReport, workCostDetails, workCostTotals } from "./cost-details.js"
 import type { PullRequestCost } from "./costs.js"
 import { changeWorkIssue, MAX_ISSUE_BYTES } from "./issues.js"
-import type { Collection, Row } from "./row-log.js"
 
 vi.mock("node:fs/promises", async (importOriginal) => ({ ...(await importOriginal<typeof asyncFs>()) }))
 
@@ -161,6 +162,28 @@ describe("work browser rows", () => {
 		const browser = await readWorkBrowser(agentDir, { workId: current, lines: [] }, NOW)
 		expect(browser.rows.map((row) => row.workId)).toEqual([current, recent])
 		expect(fs.readFileSync(join(agentDir, "work", recent, "work.json"), "utf8")).toBe("legacy bytes")
+	})
+
+	it("documents why pre-reduction browsers cannot read a reduced head", () => {
+		// The old browser validates the legacy array with this helper. A reduced head
+		// stores null there, so the old reader shows no PR instead of failing closed.
+		expect(storedPullRequests(null)).toEqual([])
+	})
+
+	it("labels a reduced projection instead of presenting its PR subset as complete", async () => {
+		const id = workId(1)
+		await saveWorkSummary(
+			agentDir,
+			summary(id, { commits: [commit("a", [pullRequest(1, "open"), pullRequest(2, "open")])] }),
+		)
+		const head = await readWorkHead(agentDir, id)
+		expect(head).toBeDefined()
+		if (!head) throw new Error("expected a saved work head")
+		const { rows } = buildWorkBrowser(agentDir, { workId: id, lines: [] }, [
+			{ workId: id, head: { ...head, truncated: true } },
+		])
+		expect(rows[0].value).toContain("partial PR list")
+		expect(rows[0].description).toContain("complete links remain in commit records")
 	})
 
 	it("lists the current work first, then recent works by last activity, and leaves out old works", async () => {

@@ -9,6 +9,7 @@ import type {
 	ToolCallEvent,
 	ToolInfo,
 } from "@earendil-works/pi-coding-agent"
+import { COST_PER_PR_RESOURCE_ID } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { populateCliArgs } from "../../cli-args.js"
 import { FermentEventStore } from "../../ferment/event-store.js"
@@ -55,7 +56,6 @@ import {
 import reviewSubmitExtension from "../review-submit/index.js"
 import { STALE_CTX_MESSAGE_PREFIX } from "../stale-ctx.js"
 import { TODO_TOOL_NAMES } from "../todos/tool.js"
-import { COST_PER_PR_RESOURCE_ID } from "../work-attribution/resource.js"
 import { flushWorkSummaries, readWorkRecords } from "../work-attribution/summary.js"
 import { createWorkAttributionExtension, getWorkId, setWorkId } from "../work-attribution.js"
 import { classifyToolCall } from "./classifier.js"
@@ -101,6 +101,7 @@ vi.mock("../remote-run/runner.js", async (importOriginal) => {
 
 const runCloudAgentMock = vi.mocked(runCloudAgent)
 
+import { installKimchiHostPorts } from "../work-attribution/host-ports.js"
 import { SessionMemory } from "./session-memory.js"
 import { registerSessionPermissionPrompter } from "./session-prompter-registry.js"
 import type { PermissionModeState, Rule } from "./types.js"
@@ -179,6 +180,8 @@ let attributionDir: string
 beforeEach(() => {
 	attributionDir = mkdtempSync(join(tmpdir(), "plan-attribution-"))
 	vi.stubEnv("PI_CODING_AGENT_DIR", attributionDir)
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 })
 afterEach(async () => {
 	await flushWorkSummaries()

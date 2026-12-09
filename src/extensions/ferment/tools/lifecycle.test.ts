@@ -43,6 +43,7 @@ const {
 	judgeJourneyGradeViaSubagent: mockJudgeJourneyGrade,
 } = await import("../judge.js")
 
+import { installKimchiHostPorts } from "../../work-attribution/host-ports.js"
 import type { JudgeJourneyGradeInput } from "../judge.js"
 
 interface RegisteredTool {
@@ -147,6 +148,8 @@ let attributionDir: string
 beforeEach(() => {
 	attributionDir = mkdtempSync(join(tmpdir(), "plan-attribution-"))
 	vi.stubEnv("PI_CODING_AGENT_DIR", attributionDir)
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 	setRuntimeStatePersistRoot(attributionDir)
 })
 afterEach(async () => {

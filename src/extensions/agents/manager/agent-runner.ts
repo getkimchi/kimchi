@@ -15,6 +15,7 @@ import {
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent"
+import { COST_PER_PR_RESOURCE_ID } from "@getkimchi/kimchi-bridge/reconcile"
 import { getParsedCliArgs, type SessionResourceFlags } from "../../../cli-args.js"
 import { loadConfig } from "../../../config.js"
 import { isResourceEnabled } from "../../../resources/store.js"
@@ -52,7 +53,6 @@ import { createResponseRecoveryExtension } from "../../response-recovery.js"
 import type { SkillTriggerHit } from "../../skills-manager/skill-triggers.js"
 import telemetryExtension from "../../telemetry/index.js"
 import { perfExtension } from "../../telemetry/perf/extension.js"
-import { COST_PER_PR_RESOURCE_ID } from "../../work-attribution/resource.js"
 import {
 	createWorkAttributionExtension,
 	getWorkId,

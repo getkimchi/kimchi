@@ -1,8 +1,8 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { credential, githubGraphQL, pages, requestJSON } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { credential, githubGraphQL, pages, requestJSON } from "../pull-request-status/provider-api.js"
 import { emptyChangeContext } from "./change-context.js"
 import {
 	collectProviderHistory,
@@ -12,8 +12,8 @@ import {
 } from "./provider-history.js"
 import type { ProviderReviewRequest, ResolvedReviewScope } from "./types.js"
 
-vi.mock("../pull-request-status/provider-api.js", async (importOriginal) => ({
-	...(await importOriginal<typeof import("../pull-request-status/provider-api.js")>()),
+vi.mock("@getkimchi/kimchi-bridge/reconcile", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@getkimchi/kimchi-bridge/reconcile")>()),
 	credential: vi.fn(),
 	pages: vi.fn(),
 	requestJSON: vi.fn(),

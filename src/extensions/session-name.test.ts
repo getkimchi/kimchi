@@ -5,18 +5,18 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { backendFor } from "@getkimchi/kimchi-bridge/ledger"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { buildSkillCommandPrompt } from "../modes/acp/skill-commands.js"
 import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
-import { backendFor } from "./pr-cost-reporting/ledger/records.js"
 import sessionNameExtension, {
 	deterministicFallback,
 	extractFirstUserMessage,
 	SESSION_NAME_MODEL,
 	suggestSessionName,
 } from "./session-name.js"
-
+import { installKimchiHostPorts } from "./work-attribution/host-ports.js"
 import { flushWorkSummaries } from "./work-attribution/summary.js"
 import { getWorkId, setWorkId } from "./work-attribution.js"
 
@@ -63,6 +63,8 @@ let attributionDir: string
 beforeEach(() => {
 	attributionDir = mkdtempSync(join(tmpdir(), "name-attribution-"))
 	vi.stubEnv("PI_CODING_AGENT_DIR", attributionDir)
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 	// Isolate from the ambient Kimchi agent dir: keyless configs now fall back
 	// to $KIMCHI_CODING_AGENT_DIR/auth.json, and a developer shell's real login
 	// would make the fallback tests send live requests.
