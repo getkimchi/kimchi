@@ -53,6 +53,24 @@ describe("resolveToolPath", () => {
 			expect(() => resolveToCwd("file://host/x", cwd)).toThrow()
 		}
 	})
+
+	it("matches the tool library resolver for Windows shell paths", async () => {
+		const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform")
+		try {
+			Object.defineProperty(process, "platform", { value: "win32", configurable: true })
+			const spec = new URL(
+				"../../../node_modules/@earendil-works/pi-coding-agent/dist/core/tools/path-utils.js",
+				import.meta.url,
+			).href
+			const { resolveToCwd } = (await import(spec)) as { resolveToCwd: (path: string, cwd: string) => string }
+			for (const input of ["/c/Users/x", "/mnt/c/Users/x", "/cygdrive/c/Users/x", "@/c/Users/x"]) {
+				expect(resolveToolPath(input, cwd)).toBe(resolveToCwd(input, cwd))
+			}
+			expect(resolveToolPath("/c/Users/x", cwd)).toContain("C:\\Users\\x")
+		} finally {
+			if (originalPlatform) Object.defineProperty(process, "platform", originalPlatform)
+		}
+	})
 })
 
 describe("normalizeWindowsShellPath", () => {
