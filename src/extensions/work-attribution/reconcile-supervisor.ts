@@ -266,11 +266,17 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 					if (owner.controller.signal.aborted || error.kind === "stopped") return
 					if (error.kind === "spawn" || error.kind === "handshake") {
 						workerHealth.disabled = true
-						debug("Reconcile worker unavailable (%s); running passes in-process", error.kind)
+						debug("Reconcile worker unavailable (%s): %s; running passes in-process", error.kind, error.message)
 					} else {
 						workerHealth.crashes.push(Date.now())
 						const cutoff = Date.now() - WORKER_CRASH_WINDOW_MS
 						workerHealth.crashes = workerHealth.crashes.filter((crash) => crash >= cutoff)
+						debug(
+							"Reconcile worker crashed (%d of %d): %s",
+							workerHealth.crashes.length,
+							WORKER_CRASH_LIMIT,
+							error.message,
+						)
 						if (workerHealth.crashes.length >= WORKER_CRASH_LIMIT) {
 							workerHealth.disabled = true
 							debug("Reconcile worker failed %d times; running passes in-process", WORKER_CRASH_LIMIT)
