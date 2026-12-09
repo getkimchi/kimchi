@@ -26,6 +26,11 @@ const CI_VARIABLES = [
 
 const PACKAGE_DIR = fileURLToPath(new URL("../../../dist/share/kimchi", import.meta.url))
 const WORKER_SUFFIX = "bridge/lib/worker.mjs"
+const ATTEMPTING_WORKER = `import { writeFileSync } from "node:fs"
+import { join } from "node:path"
+writeFileSync(join(import.meta.dir, "ATTEMPTED"), "")
+process.exit(3)
+`
 const fixtures = new Set<AcpFixture>()
 let referenceOutcome: Outcome | undefined
 
@@ -241,8 +246,11 @@ async function runScenario(options: ScenarioOptions): Promise<ScenarioRun> {
 	}
 }
 
-function reference(): Outcome {
-	if (!referenceOutcome) throw new Error("The default outcome must be recorded before fallback scenarios run")
+async function reference(): Promise<Outcome> {
+	if (!referenceOutcome) {
+		const inline = await runScenario({ label: "reference-inline", inline: true })
+		referenceOutcome = inline.outcome
+	}
 	return referenceOutcome
 }
 
@@ -266,10 +274,10 @@ it("runs the reconciliation pass in a worker process", async () => {
 
 it("records the same outcome in the worker as in-process", async () => {
 	const worker = await runScenario({ label: "compare-worker" })
-	referenceOutcome = worker.outcome
 	expect(worker.workerSamples.some((count) => count > 0)).toBe(true)
 	expect(worker.workerChildrenAtEnd).toBeGreaterThanOrEqual(1)
 	const inline = await runScenario({ label: "compare-inline", inline: true })
+	referenceOutcome = inline.outcome
 	expect(inline.workerSamples.every((count) => count === 0)).toBe(true)
 	expect(inline.workerChildrenAtEnd).toBe(0)
 	expect(inline.outcome).toEqual(worker.outcome)
@@ -281,10 +289,12 @@ it("runs in-process when the worker file belongs to another build", async () => 
 		const packageDir = join(temporary, "kimchi")
 		cpSync(PACKAGE_DIR, packageDir, { recursive: true })
 		writeFileSync(join(packageDir, "bridge", "lib", "worker.build"), "0".repeat(40))
+		writeFileSync(join(packageDir, "bridge", "lib", "worker.mjs"), ATTEMPTING_WORKER)
 		const run = await runScenario({ label: "other-build", packageDir })
 		expect(run.workerSamples.every((count) => count === 0)).toBe(true)
 		expect(run.workerChildrenAtEnd).toBe(0)
-		expect(run.outcome).toEqual(reference())
+		expect(existsSync(join(packageDir, "bridge", "lib", "ATTEMPTED"))).toBe(false)
+		expect(run.outcome).toEqual(await reference())
 	} finally {
 		rmSync(temporary, { recursive: true, force: true })
 	}
@@ -295,10 +305,11 @@ it("falls back in-process when the worker cannot start", async () => {
 	try {
 		const packageDir = join(temporary, "kimchi")
 		cpSync(PACKAGE_DIR, packageDir, { recursive: true })
-		writeFileSync(join(packageDir, "bridge", "lib", "worker.mjs"), "process.exit(3)\n")
+		writeFileSync(join(packageDir, "bridge", "lib", "worker.mjs"), ATTEMPTING_WORKER)
 		const run = await runScenario({ label: "cannot-start", packageDir })
 		expect(run.workerChildrenAtEnd).toBe(0)
-		expect(run.outcome).toEqual(reference())
+		expect(existsSync(join(packageDir, "bridge", "lib", "ATTEMPTED"))).toBe(true)
+		expect(run.outcome).toEqual(await reference())
 	} finally {
 		rmSync(temporary, { recursive: true, force: true })
 	}
