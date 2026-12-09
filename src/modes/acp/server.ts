@@ -127,7 +127,6 @@ import { resolveMarkerForDisplay } from "../../extensions/display-budget.js"
 import { readE2eSeam } from "../../extensions/e2e-seam.js"
 import { getRawErrorMessage } from "../../extensions/error-preservation.js"
 import { clearRatingWindow } from "../../extensions/feedback/rating-window.js"
-import { latestFermentRun } from "../../extensions/ferment-v3/state.js"
 import { installKimchiOAuth } from "../../extensions/login/flow.js"
 import { convertAcpMcpServers } from "../../extensions/mcp/acp-config.js"
 import type { KimchiMcpAdapterExtensionOptions } from "../../extensions/mcp/index.js"
@@ -198,6 +197,7 @@ import {
 	BASH_BACKGROUND_SETTLE_MESSAGE_TYPE,
 	type BashBackgroundSettleData,
 } from "../../shared/bash-background-settle.js"
+import { CommandTurnTracker } from "../../shared/command-turn-tracker.js"
 import { availableModelRefs, findModelByRef, refFromModel, splitModelRef } from "../../shared/model-ref.js"
 import { subscribePlanReviewClosed } from "../../shared/planning/plan-review-bus.js"
 import { takePendingRunReason } from "../../shared/run-reason-registry.js"
@@ -1148,7 +1148,7 @@ export class KimchiAcpAgent {
 			// legacy boolean keep working too.
 			mode: "rpc",
 			onError: (err) => {
-				this.sessions.get(session.sessionId)?.extensionCommandStart?.()
+				this.sessions.get(session.sessionId)?.commandTurn?.markStarted()
 				process.stderr.write(`acp ext error [${err.extensionPath}] ${err.event}: ${err.error}\n`)
 			},
 		})
@@ -2034,38 +2034,26 @@ export class KimchiAcpAgent {
 		// paused on `await session.prompt()`. Instead, attach handlers that drive
 		// finalizeTurn/failTurn and return `result` directly; settling `result`
 		// propagates to the caller regardless of whether session.prompt ever resolves.
-		const fermentCommand = singleTextBlock && /^\/ferment(?:\s|$)/.test(text)
-		const previousRunId = fermentCommand ? latestFermentRun(entry.session.sessionManager.getBranch())?.id : undefined
-		let nestedStarted = false
-		const nestedStart = fermentCommand
-			? new Promise<void>((resolve) => {
-					entry.extensionCommandStart = () => {
-						nestedStarted = true
-						resolve()
-					}
-				})
-			: undefined
-		entry.session.prompt(text, { source: "rpc", images }).then(
+		const commandTurn = new CommandTurnTracker(params.sessionId)
+		entry.commandTurn = commandTurn
+		const prompt = commandTurn.run(() => entry.session.prompt(text, { source: "rpc", images }))
+		prompt.then(
 			async () => {
-				if (nestedStart && entry.turn) {
-					const currentRun = latestFermentRun(entry.session.sessionManager.getBranch())
-					if (currentRun && currentRun.id !== previousRunId && currentRun.phase !== "ended") {
-						await Promise.race([nestedStart, pending.released])
-						entry.extensionCommandStart = undefined
-						if (nestedStarted || entry.session.isStreaming) {
-							if (entry.session.isStreaming) await entry.session.waitForIdle()
-							if (entry.turn) this.finalizeHeldTurn(entry, entry.turn)
-							return
-						}
+				// An extension command can queue its own ordinary user turn (for example /ferment) and return.
+				// session.prompt() then resolves as "handled" before that turn has settled, or even started
+				// streaming. Keep the ACP prompt open until the queued turn starts, then until the session is
+				// idle, so the ordinary agent_settled finalizer drains it, including continuations such as the
+				// Ferment PR turn, instead of returning an early end_turn and orphaning the run.
+				if (commandTurn.queued && entry.turn) {
+					await Promise.race([commandTurn.start, pending.released])
+					entry.commandTurn = undefined
+					if (commandTurn.hasStarted || entry.session.isStreaming) {
+						if (entry.session.isStreaming) await entry.session.waitForIdle()
+						if (entry.turn) this.finalizeHeldTurn(entry, entry.turn)
+						return
 					}
 				}
-				entry.extensionCommandStart = undefined
-				// An extension command can start its own ordinary user turn (for
-				// example /ferment) inside this prompt. session.prompt() then resolves
-				// as "handled" before that nested run has settled. Keep the ACP prompt
-				// open and let the ordinary agent_settled finalizer drain it, including
-				// continuations such as the Ferment PR turn, instead of returning an
-				// early end_turn and orphaning the run in the background.
+				entry.commandTurn = undefined
 				if (entry.turn && entry.session.isStreaming) {
 					await entry.session.waitForIdle()
 					return
@@ -3077,7 +3065,7 @@ export class KimchiAcpAgent {
 				return
 			}
 			case "agent_start": {
-				entry.extensionCommandStart?.()
+				entry.commandTurn?.markStarted()
 				// New turn → contentIndex restarts from 0 and any in-flight tool
 				// id mappings from the previous turn are stale (the calls either
 				// ended or were orphaned). Wipe both maps so fresh allocations

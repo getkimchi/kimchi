@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
+import { announceQueuedTurn } from "../../shared/command-turn-tracker.js"
 import { notifyUser } from "../../utils/notify-user.js"
 import { isAgentWorker } from "../agent-worker-context.js"
 import { getPermissionMode, setPermissionMode } from "../permissions/mode-controller.js"
@@ -90,6 +91,7 @@ export async function startPreparedFermentRun(
 	fermentRunStarted(pi, run, previous !== undefined)
 	if (ctx.isIdle()) pi.sendUserMessage(objective)
 	else pi.sendUserMessage(objective, { deliverAs: "followUp" })
+	announceQueuedTurn(sessionId)
 	return { started: true }
 }
 
