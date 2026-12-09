@@ -127,7 +127,6 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		if (!run) return
 		const data = runtime(ctx, run)
 		if (!data.publishSeen) return
-		data.publishSeen = false
 		const reusedExisting = !data.prCreateSeen
 		const controller = new AbortController()
 		data.lookup = controller
@@ -142,6 +141,7 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 			const pr = await findRunPullRequest(run, anchor, controller.signal)
 			if (!pr || currentFermentRun(sessionId)?.id !== run.id) return
 
+			data.publishSeen = false
 			const ended = endFermentRun(pi, sessionId, { ...run, pullRequestUrl: pr.url }, "pr_opened")
 			fermentRunPrOpened(pi, ended, pr.provider, reusedExisting)
 			const watcher = getPRWatcher(ctx.sessionManager)

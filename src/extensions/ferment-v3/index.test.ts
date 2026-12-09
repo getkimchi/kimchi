@@ -120,7 +120,7 @@ describe("Ferment V3 lifecycle wiring", () => {
 		expect(isFermentRunActive("test-session")).toBe(true)
 	})
 
-	it("clears publishSeen after an empty lookup and does not retry without another publish", async () => {
+	it("keeps publishSeen after an empty lookup and retries once at the next settle", async () => {
 		const ctx = createContext({ cwd: "/work/widgets" })
 		const harness = await setup(ctx)
 		setCurrentFermentRun("test-session", run())
@@ -128,7 +128,7 @@ describe("Ferment V3 lifecycle wiring", () => {
 
 		await harness.emit("agent_settled", { aborted: false }, ctx)
 		await harness.emit("agent_settled", { aborted: false }, ctx)
-		expect(mocks.findPullRequest).toHaveBeenCalledTimes(1)
+		expect(mocks.findPullRequest).toHaveBeenCalledTimes(2)
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
 		expect(isFermentRunActive("test-session")).toBe(true)
 	})
@@ -378,7 +378,7 @@ describe("Ferment V3 ordinary-flow regressions", () => {
 		expect(debug).toHaveBeenCalledWith("ferment-v3: checkout anchor failed", expect.any(Error))
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
 		expect(isFermentRunActive("test-session")).toBe(true)
-		expect(mocks.anchor).toHaveBeenCalledTimes(1)
+		expect(mocks.anchor).toHaveBeenCalledTimes(2)
 	})
 
 	it("aborts an awaited lookup when the run is replaced", async () => {

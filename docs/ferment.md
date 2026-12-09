@@ -59,7 +59,7 @@ After a turn that ran `git push`, `gh pr create`, or `glab mr create`, Kimchi pe
 - have a head commit equal to that checkout's `HEAD`; and
 - differ from the run's starting `HEAD` when it was readable. This prevents a PR that predates the run from being adopted. If no starting `HEAD` was readable, any open PR at the current local head can qualify.
 
-A missing PR, unsupported remote, closed PR, timeout, or head mismatch leaves the run active and produces no harness notice. The flag is cleared after that one lookup; only a later publish command triggers another attempt. The model's own response remains the explanation of what happened. A model that stops without a PR likewise leaves the run active; Kimchi does not schedule a reminder or hidden PR turn.
+A missing PR, unsupported remote, closed PR, timeout, or head mismatch leaves the run active and produces no harness notice. The plain `publishSeen` flag remains pending, so the next settle performs one more current-anchor lookup without requiring another publish command. The flag clears when the run's PR is found or the run ends. The model's own response remains the explanation of what happened. A model that stops without a PR likewise leaves the run active; Kimchi does not schedule a reminder or hidden PR turn.
 
 When the exact PR is verified, the run ends as `pr_opened`. Kimchi records the URL and starts PR Watch for that URL with:
 

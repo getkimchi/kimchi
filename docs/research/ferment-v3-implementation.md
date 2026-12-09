@@ -321,14 +321,14 @@ The block is the same for every run, apart from the optional rule 6. It says not
 
 **When Kimchi looks.**
 - `tool_execution_start` for `bash`: if the plain command text is a publish command, set `publishSeen`; PR creation is tracked separately for `reused_existing`. A `cd <worktree>` updates the current anchor directory, as `pull-request-status` does today (`observedCommandDirectory`). The shared publish detector keeps its original simple behavior: no new `git -C`, global-flag, wrapper, heredoc, or continuation parsing.
-- `agent_settled`, any outcome, aborted included: if an activated run has `publishSeen`, clear it and call `findRunPullRequest` once using `ctx.cwd` / the current anchor branch. Otherwise do nothing. An empty or failed lookup does not retry until another publish command and a later settle. Replacement and session shutdown abort an awaited lookup without moving it to the background; V3 remains ordered before PR Watch.
+- `agent_settled`, any outcome, aborted included: if an activated run has `publishSeen`, call `findRunPullRequest` once using `ctx.cwd` / the current anchor branch. Otherwise do nothing. An empty or failed lookup keeps the plain flag pending, so the next settle tries once again without requiring another publish command. Clear it when the run's PR is found or the run ends. Replacement and session shutdown abort an awaited lookup without moving it to the background; V3 remains ordered before PR Watch.
 
 **What counts as the run's PR** (`findRunPullRequest`):
 1. `lookupBranchPullRequest(anchor, signal)` returns an open PR/MR for the anchor's current branch.
 2. Its head commit equals `git rev-parse HEAD` in the anchor.
 3. Its head commit differs from `run.startHead` when `startHead` is not null. A PR whose head is still the commit from the start of the run predates the run's work.
 
-Any failure returns `undefined` and Kimchi stays silent: an unsupported remote, a lookup error or timeout, no PR, a closed PR, or a head mismatch. The next publish command triggers another look. Failures are logged at debug level only.
+Any failure returns `undefined` and Kimchi stays silent: an unsupported remote, a lookup error or timeout, no PR, a closed PR, or a head mismatch. Each later settle tries again while the pending flag remains set. Failures are logged at debug level only.
 
 **When it's found.**
 1. Record `pullRequestUrl`, end the run with outcome `pr_opened`, and emit `ferment_v3.pr_opened`. `reused_existing` is true when no `gh pr create` / `glab mr create` ran during the run.
@@ -523,7 +523,7 @@ The required PR-body statement: *what does a client that opts into nothing see c
 | `command.test.ts` | Idle → `sendUserMessage(objective)`. Busy → store pending without sending or starting telemetry. Stop and confirmed replacement handle pending without telemetry. Print refused. Plan mode and policy refused. A failing or slow `rev-parse` → run starts with `startHead: null` and no notice. `stop` with and without a run, in Plan mode too, any case and spacing. Bare with an active run → status, no prompt. `stop now` and `Stop the flaky test` → objectives. Bare with UI → prompt, typed text is the objective. Bare with UI + cancel/blank → no run, no notice. Bare without UI → usage. Replace confirm yes/no. Default→auto switch and its policy fallback. Auto/yolo untouched. |
 | `prompt-block.test.ts` | Renders only while a run is active. Rule 6 only without a watcher. Stability contract entry. |
 | `pull-request.test.ts` | `findRunPullRequest`: open PR at local HEAD and past `startHead` → found. Head equals `startHead` → undefined. Head differs from local HEAD → undefined. Closed PR, lookup error, unsupported remote → undefined, no throw. `startHead: null` → any open PR at local HEAD. `watchFermentPR`: exact URL and grant; target flags checked; watcher missing; grant error; preference not written. |
-| `index.test.ts` | No publish → no lookup. Empty lookup clears `publishSeen`; only another publish retries. Found → ordered watch/end events. Natural settle activates pending once; aborted settle discards it; transformed or identical `message_start` text is irrelevant. Stop and replacement cover pending. Replacement and shutdown cancel awaited lookups. Anchor failure → debug only, one attempt, run active. Normal shutdown finalizes the run; ordinary resume leaves none; reload restores it. V3's watched URL is not offered again by the later PR Watch handler. |
+| `index.test.ts` | No publish → no lookup. Empty lookup keeps `publishSeen`; the next settle retries without another publish. Found → ordered watch/end events and flag cleanup. Natural settle activates pending once; aborted settle discards it; transformed or identical `message_start` text is irrelevant. Stop and replacement cover pending. Replacement and shutdown cancel awaited lookups. Anchor failure → debug only, run active and pending. Normal shutdown finalizes the run; ordinary resume leaves none; reload restores it. V3's watched URL is not offered again by the later PR Watch handler. |
 | `state.test.ts` | Append, replace, end, replay. |
 
 ### 9.2 End-to-end with the real binary
@@ -608,7 +608,7 @@ V1 TUI scenarios that change with the swap (`ferment-*`, `todo-widget-ferment`, 
 ## 12. Known gaps to document
 
 - **A run without a PR stays active.** The nudge stays in the system prompt until a PR is verified, the user runs `/ferment stop`, a new `/ferment` replaces the run, or the session ends. Ordinary resume has no active run; `/reload` preserves continuity.
-- **Simple publish retry.** An empty lookup is not retried at later settles without another publish command. The current anchor at settle is used rather than a publish-time directory; `git -C`, global flags, wrappers, heredocs, and continuations are not added to publish detection. Use `/pr-watch` manually when that misses a PR.
+- **Simple publish observation.** An empty lookup retries once at each later settle while pending. The current anchor at settle is used rather than a publish-time directory; `git -C`, global flags, wrappers, heredocs, and continuations are not added to publish detection. Use `/pr-watch` manually when that misses a PR.
 - **No nudge to finish.** If the model stops before opening the PR, nothing reminds it; the user asks it to. Revisit only if live runs show this happens.
 - **Questions wait.** A question the user doesn't answer waits, as in any session.
 - **Unsupported remotes:** the model may open the PR, but Kimchi can't verify it or start PR Watch.
