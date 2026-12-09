@@ -91,6 +91,31 @@ describe("resolveWorkerLaunch", () => {
 		expect(launch?.cwd).not.toBe("/agent")
 	})
 
+	it("passes KIMCHI_WORKER_* tuning variables only inside a test harness", () => {
+		const env = {
+			PI_PACKAGE_DIR: SHARE,
+			KIMCHI_WORKER_HEARTBEAT_TIMEOUT_MS: "0",
+			KIMCHI_WORKER_IDLE_EXIT_MS: "5",
+			PATH: "/x",
+		}
+		const outsideHarness = resolveWorkerLaunch("/agent", makeDeps({ env }))
+		expect(outsideHarness?.env).toEqual({
+			PI_PACKAGE_DIR: SHARE,
+			PATH: "/x",
+			BUN_BE_BUN: "1",
+			KIMCHI_CODING_AGENT_DIR: "/agent",
+		})
+
+		for (const harnessMarker of [{ KIMCHI_TEST_HARNESS: "1" }, { VITEST: "true" }]) {
+			const launch = resolveWorkerLaunch("/agent", makeDeps({ env: { ...env, ...harnessMarker } }))
+			expect(launch?.env).toMatchObject({
+				KIMCHI_WORKER_HEARTBEAT_TIMEOUT_MS: "0",
+				KIMCHI_WORKER_IDLE_EXIT_MS: "5",
+				PATH: "/x",
+			})
+		}
+	})
+
 	it("accepts worker.build content with a trailing newline", () => {
 		const readFile = vi.fn(() => `${COMMIT}\n`)
 		const exists = vi.fn(() => true)

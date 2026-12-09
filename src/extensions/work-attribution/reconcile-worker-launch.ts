@@ -16,6 +16,10 @@ export function pinnedBridgeCommit(
 	return /^[0-9a-f]{40}$/.test(commit) ? commit : undefined
 }
 
+function insideTestHarness(env: Record<string, string | undefined>): boolean {
+	return env.VITEST !== undefined || env.KIMCHI_TEST_HARNESS === "1"
+}
+
 export interface WorkerLaunchDeps {
 	execPath: string
 	/** process.versions.bun */
@@ -62,12 +66,16 @@ export function resolveWorkerLaunch(agentDir: string, deps: Partial<WorkerLaunch
 	}
 	if (build !== resolved.pinnedCommit) return undefined
 	if (!resolved.exists(workerPath)) return undefined
+	// The worker's KIMCHI_WORKER_* variables are test seams and are passed on only inside a test harness.
+	const inheritedEnv = insideTestHarness(resolved.env)
+		? resolved.env
+		: Object.fromEntries(Object.entries(resolved.env).filter(([name]) => !name.startsWith("KIMCHI_WORKER_")))
 	return {
 		command: resolved.execPath,
 		args: ["--no-env-file", workerPath],
 		cwd: dirname(workerPath),
 		env: {
-			...resolved.env,
+			...inheritedEnv,
 			BUN_BE_BUN: "1",
 			KIMCHI_CODING_AGENT_DIR: agentDir,
 		},
