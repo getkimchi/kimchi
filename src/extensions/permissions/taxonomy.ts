@@ -1005,6 +1005,11 @@ interface SegmentExpansion {
 	globs: string[]
 }
 
+/** Exact process/device sinks that do not capture output in another filesystem file. */
+export function isDeviceSinkRedirectTarget(target: string): boolean {
+	return ["/dev/null", "/dev/stdout", "/dev/stderr"].includes(target) || /^\/dev\/fd\/\d+$/.test(target)
+}
+
 export interface Segment {
 	tokens: string[]
 	/** Redirect operations retain the parsed target so security-sensitive callers

@@ -178,6 +178,7 @@ import { canPromptThroughSession, resolveSessionPermissionPrompter } from "./ses
 import {
 	hasHiddenShellEffects,
 	isCompoundCommand,
+	isDeviceSinkRedirectTarget,
 	isHardBlockedBash,
 	isReadOnlyBashCommand,
 	isReadOnlyTool,
@@ -403,8 +404,9 @@ function hasUnsupportedInterpreterEvaluation(tokens: readonly string[]): boolean
 /**
  * Consent can remove a prompt only for a simple shell call whose execution cwd
  * and command paths stay under the canonical checkout root. Output redirects
- * may use any host-authorized root; anything harder to prove keeps the ordinary
- * prompt or headless block. This is defense-in-depth, not a shell sandbox.
+ * may use any host-authorized root or an exact device sink; anything harder to
+ * prove keeps the ordinary prompt or headless block. This is defense-in-depth,
+ * not a shell sandbox.
  */
 async function hasDeterministicUserApprovalScope(
 	toolName: string,
@@ -489,7 +491,9 @@ async function hasDeterministicUserApprovalScope(
 			if (op.target !== undefined && /^\d+$/.test(op.target)) continue
 		}
 		if (![">", ">>", ">|", ">&", "&>", "&>>"].includes(op.op) || !op.target || !op.targetWord) return false
-		if (!isStaticRedirectWord(op.targetWord) || !isScopedPath(op.target, roots)) return false
+		if (!isStaticRedirectWord(op.targetWord)) return false
+		if (isDeviceSinkRedirectTarget(op.target)) continue
+		if (!isScopedPath(op.target, roots)) return false
 		const target = await canonicalizeDestination(resolve(executionCwd, op.target))
 		if (target === undefined || !realRoots.some((root) => isWithinWorkerCwd(root, target))) return false
 	}

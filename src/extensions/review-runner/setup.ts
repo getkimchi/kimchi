@@ -5,7 +5,7 @@ import type { BashOperations } from "@earendil-works/pi-coding-agent"
 import { createLocalBashOperations } from "@earendil-works/pi-coding-agent"
 import { createCommandProcessLifecycleOperations } from "../../shared/command-process-lifecycle.js"
 import { DEFAULT_BASH_PROCESS_LIMIT_SECONDS } from "../bash-background/process-registry.js"
-import { parseCommandSegments } from "../permissions/taxonomy.js"
+import { isDeviceSinkRedirectTarget, parseCommandSegments } from "../permissions/taxonomy.js"
 import type { ReviewWorktree } from "./types.js"
 
 export const DEFAULT_REVIEW_SETUP_COMMAND_TIMEOUT_MS = DEFAULT_BASH_PROCESS_LIMIT_SECONDS * 1000
@@ -60,13 +60,14 @@ export function normalizeReviewSetupCwd(cwd: string | undefined): string {
 }
 
 /** Recipes are replayed in several worktrees, so an absolute output path from
- * the orchestrator must never be reused in a different worker. */
-export function hasAbsoluteReviewSetupRedirect(command: string): boolean {
+ * the orchestrator must never be reused in a different worker. Exact device
+ * sinks name process-level streams rather than a worker-owned output file. */
+export function hasUnsupportedReviewSetupRedirect(command: string): boolean {
 	return parseCommandSegments(command).some((segment) =>
 		segment.ops.some((op) => {
 			if (![">", ">>", ">|", ">&", "&>", "&>>"].includes(op.op) || !op.target) return false
 			if (op.op === ">&" && /^\d+$/.test(op.target)) return false
-			return isAbsolute(op.target)
+			return isAbsolute(op.target) && !isDeviceSinkRedirectTarget(op.target)
 		}),
 	)
 }
@@ -171,11 +172,11 @@ export async function replayReviewSetupRecipe(
 	},
 ): Promise<ReviewSetupReplayResult> {
 	const logPath = reviewSetupLogPath(worktree)
-	const absoluteRedirectIndex = commands.findIndex((command) => hasAbsoluteReviewSetupRedirect(command.command))
-	if (absoluteRedirectIndex >= 0) {
+	const unsupportedRedirectIndex = commands.findIndex((command) => hasUnsupportedReviewSetupRedirect(command.command))
+	if (unsupportedRedirectIndex >= 0) {
 		return {
 			status: "failed",
-			reason: `Command ${absoluteRedirectIndex + 1} has an absolute redirect; setup recipes require a relative path confined to each worktree.`,
+			reason: `Command ${unsupportedRedirectIndex + 1} has an unsupported absolute redirect; use a relative path confined to each worktree or an allowed device sink.`,
 			logPath,
 		}
 	}

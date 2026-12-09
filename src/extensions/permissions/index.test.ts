@@ -9549,6 +9549,56 @@ describe("inline worker permissions", () => {
 		expect(decisions).not.toHaveBeenCalledWith(expect.objectContaining({ sourceDetail: "user_approval" }))
 	})
 
+	it("allows exact device sinks in consented install redirects but rejects other absolute targets", async () => {
+		const checkout = temporaryWorkspace()
+		const scratch = temporaryWorkspace()
+		const fixture = await setup(
+			{},
+			{
+				cwd: checkout,
+				withParent: false,
+				modeOverride: { mode: "auto", source: "runtime", initiatedBy: "system" },
+				userApprovals: ["Dependency installation is approved only inside the assigned review roots."],
+				workspaceRoots: { checkoutRoot: checkout, outputRoots: [scratch] },
+			},
+		)
+		const decisions = vi.fn()
+		fixture.worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, decisions)
+		const approved = {
+			verdict: "safe",
+			reason: "approved in scope",
+			riskScore: "medium",
+			userApproved: true,
+			ok: true,
+		} as const
+		const allowed = [
+			"pnpm install --frozen-lockfile >/dev/null 2>&1",
+			"npm ci &>/dev/null",
+			"cmd 2>/dev/null",
+			"cmd >/dev/stdout",
+			"cmd 2>/dev/stderr",
+			"cmd >/dev/fd/1",
+		]
+
+		for (const command of allowed) {
+			decisions.mockClear()
+			vi.mocked(classifyToolCall).mockReset()
+			vi.mocked(classifyToolCall).mockResolvedValueOnce(approved)
+			mockConsentFreeConfirmation()
+			expect(await call(fixture.worker, fixture.workerCtx, "bash", { command }), command).toBeUndefined()
+			expect(decisions).toHaveBeenCalledWith(expect.objectContaining({ sourceDetail: "user_approval" }))
+		}
+
+		for (const command of ["pnpm install >/tmp/x", "pnpm install >/dev/sda"]) {
+			decisions.mockClear()
+			vi.mocked(classifyToolCall).mockReset()
+			vi.mocked(classifyToolCall).mockResolvedValueOnce(approved)
+			mockConsentFreeConfirmation()
+			expect(await call(fixture.worker, fixture.workerCtx, "bash", { command })).toMatchObject({ block: true })
+			expect(decisions).not.toHaveBeenCalledWith(expect.objectContaining({ sourceDetail: "user_approval" }))
+		}
+	})
+
 	it("treats non-numeric descriptor redirect targets as scoped files", async () => {
 		const checkout = temporaryWorkspace()
 		const scratch = temporaryWorkspace()

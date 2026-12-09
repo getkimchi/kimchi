@@ -195,7 +195,47 @@ describe("review orchestrator tools", () => {
 		})
 	})
 
-	it("rejects absolute recipe redirects before accepting setup", async () => {
+	it("accepts exact device sink redirects when capturing setup", async () => {
+		const commands = [
+			"pnpm install --frozen-lockfile >/dev/null 2>&1",
+			"npm ci &>/dev/null",
+			"cmd 2>/dev/null",
+			"cmd >/dev/stdout",
+			"cmd 2>/dev/stderr",
+			"cmd >/dev/fd/1",
+		]
+		const { api, getRegisteredTool } = createExtensionApi()
+		let received: unknown
+		createReviewOrchestratorExtension({
+			...toolHooks(),
+			startLenses: async (_notes, _shared, setup) => {
+				received = setup
+				return {}
+			},
+		})(api)
+
+		await getRegisteredTool(START_LENSES_TOOL).execute(
+			"device-sink-redirects",
+			{
+				notes: [],
+				change_brief: "purpose clear",
+				setup: { recipe: commands.map((command) => ({ command })) },
+			},
+			undefined,
+			undefined,
+			{} as never,
+		)
+
+		expect(received).toEqual({
+			kind: "recipe",
+			commands: commands.map((command) => ({ command, cwd: "." })),
+		})
+	})
+
+	it.each([
+		"pnpm install >/tmp/x",
+		"pnpm install >/dev/sda",
+	])("rejects the non-sink absolute recipe redirect in %s before accepting setup", async (command) => {
 		const { api, getRegisteredTool } = createExtensionApi()
 		const startLenses = vi.fn(async () => ({}))
 		createReviewOrchestratorExtension({ ...toolHooks(), startLenses })(api)
@@ -203,11 +243,7 @@ describe("review orchestrator tools", () => {
 		await expect(
 			getRegisteredTool(START_LENSES_TOOL).execute(
 				"absolute-redirect",
-				{
-					notes: [],
-					change_brief: "purpose clear",
-					setup: { recipe: [{ command: "pnpm install --frozen-lockfile > /orchestrator/scratch/install.log 2>&1" }] },
-				},
+				{ notes: [], change_brief: "purpose clear", setup: { recipe: [{ command }] } },
 				undefined,
 				undefined,
 				{} as never,

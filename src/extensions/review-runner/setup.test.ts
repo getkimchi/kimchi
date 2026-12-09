@@ -95,6 +95,41 @@ describe("review setup replay", () => {
 		expect(readFileSync(result.logPath, "utf8")).toContain("output:build-needed")
 	})
 
+	it("allows exact device sink redirects during replay", async () => {
+		const commands = [
+			"pnpm install --frozen-lockfile >/dev/null 2>&1",
+			"npm ci &>/dev/null",
+			"cmd 2>/dev/null",
+			"cmd >/dev/stdout",
+			"cmd 2>/dev/stderr",
+			"cmd >/dev/fd/1",
+		]
+		const exec = vi.fn(async () => ({ exitCode: 0 }))
+
+		const result = await replayReviewSetupRecipe(
+			worktree,
+			commands.map((command) => ({ command, cwd: "." })),
+			{ headroomMs: 0, operations: { exec } },
+		)
+
+		expect(result.status).toBe("prepared")
+		expect(exec).toHaveBeenCalledTimes(commands.length)
+	})
+
+	it.each([
+		"pnpm install >/tmp/x",
+		"pnpm install >/dev/sda",
+	])("rejects the non-sink absolute redirect in %s", async (command) => {
+		const exec = vi.fn(async () => ({ exitCode: 0 }))
+		const result = await replayReviewSetupRecipe(worktree, [{ command, cwd: "." }], {
+			headroomMs: 0,
+			operations: { exec },
+		})
+
+		expect(result).toMatchObject({ status: "failed", reason: expect.stringMatching(/absolute redirect.*relative/i) })
+		expect(exec).not.toHaveBeenCalled()
+	})
+
 	it("rejects an absolute redirect before replay into either worker's roots", async () => {
 		const orchestratorScratch = join(sandbox, "orchestrator-scratch")
 		mkdirSync(orchestratorScratch)
