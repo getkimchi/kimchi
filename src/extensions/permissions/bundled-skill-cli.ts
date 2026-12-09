@@ -12,7 +12,7 @@
  */
 
 import { realpathSync } from "node:fs"
-import { dirname, isAbsolute, relative, resolve } from "node:path"
+import { basename, dirname, isAbsolute, relative, resolve } from "node:path"
 import { DOC_CLI_READ_ONLY_COMMANDS, DOC_CLI_SKILLS, type DocCliSkill } from "../documents/doc-cli-skills.js"
 import { isHardBlockedBash, parseCommandSegments, splitLeadingEnv, stripTrailingOutputFilters } from "./taxonomy.js"
 
@@ -124,13 +124,16 @@ export function isUnderBundledSkillsDir(
 	bundledSkillsDir: string | null,
 	cwd: string,
 	realpath?: (path: string) => string | null,
+	allowMissingRoot = false,
 ): boolean {
 	if (!path.trim() || !bundledSkillsDir) return false
 	const real = realpath ?? safeRealpath
 	const target = resolve(cwd, path)
-	const root = real(bundledSkillsDir)
+	const resolvedRoot = real(bundledSkillsDir)
+	const root = resolvedRoot ?? (allowMissingRoot ? realpathWithMissingSuffix(resolve(bundledSkillsDir), real) : null)
 	if (!root) return false
-	const existing = realpathOfExistingPrefix(target, real)
+	const existing =
+		resolvedRoot === null ? realpathWithMissingSuffix(target, real) : realpathOfExistingPrefix(target, real)
 	if (!existing) return false
 	const rel = relative(root, existing)
 	return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))
@@ -141,6 +144,20 @@ function safeRealpath(path: string): string | null {
 		return realpathSync(path)
 	} catch {
 		return null
+	}
+}
+
+/** Realpath the deepest existing ancestor, then append the missing path suffix lexically. */
+function realpathWithMissingSuffix(path: string, realpath: (path: string) => string | null): string | null {
+	let current = path
+	const suffix: string[] = []
+	while (true) {
+		const resolved = realpath(current)
+		if (resolved !== null) return resolve(resolved, ...suffix.reverse())
+		const parent = dirname(current)
+		if (parent === current) return null
+		suffix.push(basename(current))
+		current = parent
 	}
 }
 

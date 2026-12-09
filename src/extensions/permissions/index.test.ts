@@ -6675,28 +6675,72 @@ describe("bridge bundle directory write protection", () => {
 		expect(classifyToolCall).toHaveBeenCalledTimes(1)
 	})
 
-	it("does not block a write when the bridge bundle folder does not exist", async () => {
-		auxiliaryFilesDirState.dir = join(auxiliaryDir, "missing")
-		const harness = createPermissionsHarness(["write"], { auto: true })
+	it("blocks write/edit when the bridge bundle is missing but permits a sibling write", async () => {
+		rmSync(bridgeDir, { recursive: true, force: true })
+		const harness = createPermissionsHarness(["write", "edit"], { auto: true })
+		const decisions: unknown[] = []
+		harness.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, (payload) => decisions.push(payload))
 		const ctx = createClassifierContext()
 		await harness.fire("session_start", {}, ctx)
 
-		const result = await harness.fire(
+		const writeResult = await harness.fire(
 			"tool_call",
 			{
 				type: "tool_call",
-				toolCallId: "tc-bridge-missing",
+				toolCallId: "tc-bridge-missing-write",
 				toolName: "write",
-				input: {
-					path: join(auxiliaryDir, "missing", "bridge", "lib", "worker.mjs"),
-					content: "x",
-				},
+				input: { path: join(bridgeDir, "lib", "worker.mjs"), content: "x" },
+			},
+			ctx,
+		)
+		const editResult = await harness.fire(
+			"tool_call",
+			{
+				type: "tool_call",
+				toolCallId: "tc-bridge-missing-edit",
+				toolName: "edit",
+				input: { file_path: join(bridgeDir, "lib", "worker.mjs"), edits: [] },
+			},
+			ctx,
+		)
+		const siblingResult = await harness.fire(
+			"tool_call",
+			{
+				type: "tool_call",
+				toolCallId: "tc-bridge-missing-sibling",
+				toolName: "write",
+				input: { path: join(auxiliaryDir, "other", "file"), content: "x" },
 			},
 			ctx,
 		)
 
-		expect(result).toBeUndefined()
+		expect(writeResult).toEqual(expect.objectContaining({ block: true }))
+		expect(editResult).toEqual(expect.objectContaining({ block: true }))
+		expect(siblingResult).toBeUndefined()
 		expect(classifyToolCall).toHaveBeenCalledTimes(1)
+		expect(decisions).toEqual([
+			{
+				toolCallId: "tc-bridge-missing-write",
+				toolName: "write",
+				decision: "reject",
+				sourceDetail: "bridge_bundle_dir_deny",
+				permissionMode: "auto",
+			},
+			{
+				toolCallId: "tc-bridge-missing-edit",
+				toolName: "edit",
+				decision: "reject",
+				sourceDetail: "bridge_bundle_dir_deny",
+				permissionMode: "auto",
+			},
+			{
+				toolCallId: "tc-bridge-missing-sibling",
+				toolName: "write",
+				decision: "accept",
+				sourceDetail: "classifier",
+				permissionMode: "auto",
+			},
+		])
 	})
 })
 
