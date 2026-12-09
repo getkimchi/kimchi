@@ -58,6 +58,7 @@ import {
 import { codemodePurpose } from "./codemode/purpose.js"
 import { resolveMarkerForDisplay } from "./display-budget.js"
 import { FERMENT_V2_TOOL_NAMES } from "./ferment-v2/constants.js"
+import { GATEWAY_SERVER_NAME } from "./mcp/gateway.js"
 import {
 	dereferenceToolArgs,
 	derefToolArgsForExecution,
@@ -3809,8 +3810,15 @@ export function mcpCallLabelAndSummary(
 	const tool = getStringArg(args, "tool")
 	if (tool) {
 		const server = getStringArg(args, "server")
-		const toolDisplay = tool.replace(/_/g, " ")
-		const label = server ? `${server} - ${toolDisplay}` : toolDisplay
+		const gatewayPrefix = `${GATEWAY_SERVER_NAME.replaceAll("-", "_")}_`
+		const isGateway = server === GATEWAY_SERVER_NAME || (!server && tool.startsWith(gatewayPrefix))
+		const toolName = isGateway && tool.startsWith(gatewayPrefix) ? tool.slice(gatewayPrefix.length) : tool
+		const toolDisplay = stripAnsi(toolName)
+			.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+			.replace(/_/g, " ")
+			.replace(/\s+/g, " ")
+			.trim()
+		const label = isGateway ? `[Connector] ${toolDisplay}` : server ? `${server} - ${toolDisplay}` : toolDisplay
 		const rawSuffix = summarizeMcpToolInvocationArgs(args, expanded)
 		const summary = rawSuffix ? theme.fg("muted", rawSuffix) : ""
 		return { label, summary }

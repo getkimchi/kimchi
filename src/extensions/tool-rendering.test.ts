@@ -850,6 +850,16 @@ describe("mcpCallLabelAndSummary", () => {
 		expect(result.label).toBe("pal chat")
 	})
 
+	it("uses connector labels for gateway tool invocations", () => {
+		for (const server of ["kimchi-mcp-gateway", undefined]) {
+			const result = mcpCallLabelAndSummary(
+				{ tool: "kimchi_mcp_gateway_Google_Calendar_list_events", ...(server ? { server } : {}) },
+				plainTheme,
+			)
+			expect(result.label).toBe("[Connector] Google Calendar list events")
+		}
+	})
+
 	it("prefixes label with server name when server is present", () => {
 		const result = mcpCallLabelAndSummary({ tool: "pal_chat", server: "pal" }, plainTheme)
 		expect(result.label).toBe("pal - pal chat")

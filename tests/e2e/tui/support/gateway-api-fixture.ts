@@ -52,6 +52,7 @@ export interface GatewayApiFixtureOptions {
 	onLoginStart?: (body: { organizationId: string; id: string; redirectUri: string }) => void
 	connections?: typeof CONNECTIONS
 	toolsErrorConnectionId?: string
+	gatewayToolName?: string
 }
 
 export function createGatewayApiHandler(options: GatewayApiFixtureOptions = {}) {
@@ -91,7 +92,7 @@ export function createGatewayApiHandler(options: GatewayApiFixtureOptions = {}) 
 									cacheScope: "private",
 									tools: [
 										{
-											name: "gateway_echo",
+											name: options.gatewayToolName ?? "gateway_echo",
 											description: "Echo through the fake gateway",
 											inputSchema: { type: "object", properties: { message: { type: "string" } } },
 										},

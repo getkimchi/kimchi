@@ -10,6 +10,7 @@ import {
 	seedSelfHostedGateway,
 } from "./support/gateway-api-fixture.js"
 import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import { gatewayMcpCall, modelReply, searchMcpTools, toolResultText } from "./support/mcp-model-script.js"
 
 test.use(TUI_TEST_CONFIG)
 
@@ -43,6 +44,35 @@ test("lists gateway connectors with auth state and expands their tools", async (
 			terminal.submit("")
 			await waitForText(terminal, "list_events", { timeoutMs: STREAM_TIMEOUT_MS })
 			await waitForText(terminal, "create_event", { timeoutMs: STREAM_TIMEOUT_MS })
+		},
+	)
+})
+
+test("labels a gateway tool call with its connector", async ({ terminal }) => {
+	const call = gatewayMcpCall("Google_Calendar_list_events", { days: 7 }, { serverName: "kimchi-mcp-gateway" })
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "mcp-gateway-connector-call-label",
+			responses: [searchMcpTools("calendar").response, call.response, modelReply("Calendar checked.")],
+			account: { organizationId: "org-test" },
+			httpHandler: createGatewayApiHandler({ gatewayToolName: "kimchi_mcp_gateway_Google_Calendar_list_events" }),
+			builtinGateway: true,
+			seedHome: (homeDir, _workDir, fakeBaseUrl) => {
+				seedGatewayOAuth(homeDir)
+				seedSelfHostedGateway(homeDir, fakeBaseUrl)
+			},
+		},
+		async (fixture) => {
+			terminal.submit("Check my calendar for the next seven days")
+			await waitForText(terminal, "Calendar checked.", { timeoutMs: STREAM_TIMEOUT_MS })
+			expect(toolResultText(fixture.fake.requests, call)).toContain("gateway echo")
+			const text = terminal
+				.getBuffer()
+				.map((row) => row.join(""))
+				.join("\n")
+			expect(text).toContain("[Connector] Google Calendar list events")
+			expect(text).not.toContain("kimchi mcp gateway Google Calendar list events")
 		},
 	)
 })
