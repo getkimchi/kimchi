@@ -16,7 +16,7 @@ import {
 import type { McpAdapterOptions, McpConfig, ServerCacheEntry, ServerEntry } from "pi-mcp-adapter/types"
 import { getParsedCliArgs } from "../../cli-args.js"
 import { getConfiguredLegacyMcpKeys } from "../../config.js"
-import { registerMcpCallLookup } from "../../shared/mcp-call-lookup.js"
+import { lookupMcpCall, registerMcpCallLabelLookup, registerMcpCallLookup } from "../../shared/mcp-call-lookup.js"
 import {
 	applyCooperativeTweak,
 	debugToolSurface,
@@ -38,6 +38,7 @@ import {
 	type KimchiMcpConfigResult,
 	loadKimchiMcpConfig,
 } from "./config.js"
+import { connectorToolLabel } from "./connector-tool-label.js"
 import { createGatewayExternalCatalogProvider } from "./external-catalog.js"
 import type { BuiltInGatewayServer } from "./gateway.js"
 import {
@@ -491,6 +492,7 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 	let catalogStore: McpCallCatalogStore | undefined
 	let firstStart: FirstStartState | undefined
 	let unregisterMcpCallLookup: (() => void) | undefined
+	let unregisterMcpCallLabelLookup: (() => void) | undefined
 	const registeredToolNames = new Set<string>()
 	const ownedToolParameters = new Map<string, ToolDefinition["parameters"]>()
 	const upstreamHandlers: Record<CapturedUpstreamEvent, UpstreamLifecycleHandler[]> = {
@@ -586,6 +588,8 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 	pi.on("session_start", async (event, ctx) => {
 		unregisterMcpCallLookup?.()
 		unregisterMcpCallLookup = undefined
+		unregisterMcpCallLabelLookup?.()
+		unregisterMcpCallLabelLookup = undefined
 		sessionGeneration++
 		catalogStore?.resetPrivateCatalogs()
 		// A replacement path (new/fork/switch/resume) just invalidated the old pi;
@@ -730,6 +734,10 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 		}
 		if (catalogStore !== undefined) {
 			const store = catalogStore
+			unregisterMcpCallLabelLookup = registerMcpCallLabelLookup(pi, (toolName, input) => {
+				const facts = lookupMcpCall(pi, toolName, input)
+				return connectorToolLabel(facts, activeGatewayServerNames)
+			})
 			unregisterMcpCallLookup = registerMcpCallLookup(pi, (toolName, input) => {
 				// Pi keeps the first registration per name, so a shadowed MCP name must not lend its annotation to another extension's tool.
 				if (!registeredToolNames.has(toolName) || !isAdapterOwnedTool(pi, toolName, ownedToolParameters)) {
@@ -771,6 +779,8 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 	pi.on("session_shutdown", () => {
 		unregisterMcpCallLookup?.()
 		unregisterMcpCallLookup = undefined
+		unregisterMcpCallLabelLookup?.()
+		unregisterMcpCallLabelLookup = undefined
 		clearStatusResync()
 		sessionGeneration++
 		catalogStore?.resetPrivateCatalogs()

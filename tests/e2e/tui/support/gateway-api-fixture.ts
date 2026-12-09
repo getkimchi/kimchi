@@ -1,6 +1,7 @@
-import { chmodSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { join } from "node:path"
+import type { McpSettings } from "pi-mcp-adapter/types"
 
 export const CONNECTIONS = [
 	{
@@ -164,6 +165,23 @@ export function seedGatewayOAuth(homeDir: string): void {
 				refresh: "fixture-refresh",
 				orgId: "org-test",
 			},
+		}),
+	)
+}
+
+export function seedConfiguredGateway(
+	homeDir: string,
+	fakeBaseUrl: string,
+	name = "my-gateway",
+	toolPrefix?: McpSettings["toolPrefix"],
+): void {
+	const agentDir = join(homeDir, ".config", "kimchi", "harness")
+	mkdirSync(agentDir, { recursive: true })
+	writeFileSync(
+		join(agentDir, "mcp.json"),
+		JSON.stringify({
+			mcpServers: { [name]: { type: "http", url: `${fakeBaseUrl}/mcp` } },
+			...(toolPrefix ? { settings: { toolPrefix } } : {}),
 		}),
 	)
 }

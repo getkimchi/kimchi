@@ -851,18 +851,39 @@ describe("mcpCallLabelAndSummary", () => {
 	})
 
 	it("uses connector labels for gateway tool invocations", () => {
-		for (const server of ["kimchi-mcp-gateway", undefined]) {
-			const result = mcpCallLabelAndSummary(
-				{ tool: "kimchi_mcp_gateway_Google_Calendar_list_events", ...(server ? { server } : {}) },
-				plainTheme,
-			)
-			expect(result.label).toBe("[Connector] Google Calendar list events")
-		}
+		const result = mcpCallLabelAndSummary(
+			{ tool: "kimchi_mcp_gateway_Google_Calendar_list_events", server: "kimchi-mcp-gateway" },
+			plainTheme,
+		)
+		expect(result.label).toBe("[Connector] Google Calendar list events")
+	})
+
+	it("uses a resolved connector label regardless of MCP-prefix mode", () => {
+		const result = mcpCallLabelAndSummary(
+			{ tool: "mcp__my_gateway_kimchi_mcp_gateway_Google_Calendar_list_events", server: "my-gateway" },
+			plainTheme,
+			false,
+			"[Connector] Google Calendar list events",
+		)
+		expect(result.label).toBe("[Connector] Google Calendar list events")
+	})
+
+	it("does not infer gateway ownership from a tool-name prefix", () => {
+		const result = mcpCallLabelAndSummary(
+			{ tool: "kimchi_mcp_gateway_Google_Calendar_list_events", server: "ordinary" },
+			plainTheme,
+		)
+		expect(result.label).toBe("ordinary - kimchi mcp gateway Google Calendar list events")
 	})
 
 	it("prefixes label with server name when server is present", () => {
 		const result = mcpCallLabelAndSummary({ tool: "pal_chat", server: "pal" }, plainTheme)
 		expect(result.label).toBe("pal - pal chat")
+	})
+
+	it("keeps ordinary tool-name spacing unchanged", () => {
+		const result = mcpCallLabelAndSummary({ tool: "foo__bar", server: "pal" }, plainTheme)
+		expect(result.label).toBe("pal - foo  bar")
 	})
 
 	it("includes args summary in summary for tool invocations", () => {

@@ -48,6 +48,7 @@ import type { TSchema } from "typebox"
 import { liveTheme } from "../components/live-theme.js"
 import { formatDuration } from "../extensions/format.js"
 import { isDefaultToolEnabled, onThemeChange } from "../settings-watcher.js"
+import { lookupMcpCallLabel } from "../shared/mcp-call-lookup.js"
 import { readCodemodeContextReduction } from "./codemode/outcome.js"
 import {
 	codemodeActionSummary,
@@ -797,6 +798,8 @@ function patchReadImageExpansion(): void {
 	proto[TOOL_IMAGE_EXPAND_PATCH_FLAG] = true
 }
 
+let renderSessionPi: ExtensionAPI | undefined
+
 function patchToolExecutionRenderers(): void {
 	const proto = ToolExecutionComponent.prototype as any
 	if (proto[TOOL_EXECUTION_PATCH_FLAG]) return
@@ -826,7 +829,8 @@ function patchToolExecutionRenderers(): void {
 			if (renderer) return renderer
 		}
 		if (shouldUseGenericToolRenderer(toolName)) {
-			return (args: unknown, theme: Theme, ctx: ToolRenderContext) => renderGenericToolCall(toolName, args, theme, ctx)
+			return (args: unknown, theme: Theme, ctx: ToolRenderContext) =>
+				renderGenericToolCall(toolName, args, theme, ctx, renderSessionPi)
 		}
 		return typeof originalGetCallRenderer === "function" ? originalGetCallRenderer.call(this) : undefined
 	}
@@ -3155,7 +3159,13 @@ function genericToolLabel(name: string): string {
 	return isMcpToolName(name) ? "MCP" : humanizeToolName(name)
 }
 
-function renderGenericToolCall(name: string, args: unknown, theme: Theme, ctx: ToolRenderContext): Component {
+function renderGenericToolCall(
+	name: string,
+	args: unknown,
+	theme: Theme,
+	ctx: ToolRenderContext,
+	pi?: ExtensionAPI,
+): Component {
 	ctx.state._openAiPatchFiles = []
 	if (name === "submit_plan") {
 		// The tool call is persisted and replayed; its plan must remain readable even when tools are collapsed.
@@ -3171,9 +3181,10 @@ function renderGenericToolCall(name: string, args: unknown, theme: Theme, ctx: T
 		// passing it through toolHeader() which would re-wrap everything in accent.
 		// The cache key includes expanded state so ctrl+o triggers a full re-render.
 		const expanded = !!ctx.expanded
-		const cacheKey = `_mcpLabelSummary:${expanded ? 1 : 0}`
+		const connectorLabel = pi ? lookupMcpCallLabel(pi, name, args) : undefined
+		const cacheKey = `_mcpLabelSummary:${expanded ? 1 : 0}:${connectorLabel ?? ""}`
 		const packed = stableCallSummary(ctx, cacheKey, () => {
-			const ls = mcpCallLabelAndSummary(args, theme, expanded)
+			const ls = mcpCallLabelAndSummary(args, theme, expanded, connectorLabel)
 			return `${ls.label}\x00${ls.summary}`
 		})
 		const sepIdx = packed.indexOf("\x00")
@@ -3806,21 +3817,25 @@ export function mcpCallLabelAndSummary(
 	args: unknown,
 	theme: Theme,
 	expanded = false,
+	connectorLabel?: string,
 ): { label: string; summary: string } {
 	const tool = getStringArg(args, "tool")
 	if (tool) {
-		const server = getStringArg(args, "server")
-		const gatewayPrefix = `${GATEWAY_SERVER_NAME.replaceAll("-", "_")}_`
-		const isGateway = server === GATEWAY_SERVER_NAME || (!server && tool.startsWith(gatewayPrefix))
-		const toolName = isGateway && tool.startsWith(gatewayPrefix) ? tool.slice(gatewayPrefix.length) : tool
-		const toolDisplay = stripAnsi(toolName)
-			.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
-			.replace(/_/g, " ")
-			.replace(/\s+/g, " ")
-			.trim()
-		const label = isGateway ? `[Connector] ${toolDisplay}` : server ? `${server} - ${toolDisplay}` : toolDisplay
 		const rawSuffix = summarizeMcpToolInvocationArgs(args, expanded)
 		const summary = rawSuffix ? theme.fg("muted", rawSuffix) : ""
+		if (connectorLabel !== undefined) {
+			const label = stripAnsi(connectorLabel)
+				.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+				.replace(/\s+/g, " ")
+				.trim()
+			return { label, summary }
+		}
+		const server = getStringArg(args, "server")
+		const gatewayPrefix = `${GATEWAY_SERVER_NAME.replaceAll("-", "_")}_`
+		const isGateway = server === GATEWAY_SERVER_NAME
+		const toolName = isGateway && tool.startsWith(gatewayPrefix) ? tool.slice(gatewayPrefix.length) : tool
+		const toolDisplay = toolName.replace(/_/g, " ")
+		const label = isGateway ? `[Connector] ${toolDisplay}` : server ? `${server} - ${toolDisplay}` : toolDisplay
 		return { label, summary }
 	}
 	if (getStringArg(args, "connect")) {
@@ -4301,6 +4316,7 @@ export default function (pi: ExtensionAPI) {
 	patchToolRenderCacheInvalidation()
 	patchReadImageExpansion()
 	patchGlobalToolBorders()
+	renderSessionPi = pi
 	patchToolExecutionRenderers()
 	patchUserMessageRender()
 	patchAssistantMessageRender()
@@ -5194,9 +5210,11 @@ export default function (pi: ExtensionAPI) {
 			allTools = []
 		}
 		for (const tool of allTools) {
-			if (!isMcpToolCandidate(tool)) continue
 			const record = tool as Record<string, unknown>
 			const name = typeof record.name === "string" ? record.name : ""
+			if (name === "mcp" || name.startsWith("mcp__")) {
+			}
+			if (!isMcpToolCandidate(tool)) continue
 			if (!name || wrappedMcpTools.has(name)) continue
 			const execute = typeof record.execute === "function" ? record.execute : null
 			if (!execute) continue
@@ -5215,7 +5233,7 @@ export default function (pi: ExtensionAPI) {
 					return await Promise.resolve(execute(toolCallId, params, signal, onUpdate, ctx))
 				},
 				renderCall(args, theme, ctx) {
-					return renderGenericToolCall(name, args, theme, ctx)
+					return renderGenericToolCall(name, args, theme, ctx, pi)
 				},
 				renderResult(result, { expanded, isPartial }, theme, ctx) {
 					return renderMcpToolResult(result, expanded, isPartial, theme, ctx)

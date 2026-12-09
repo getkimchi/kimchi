@@ -6,11 +6,18 @@ import {
 	createGatewayApiHandler,
 	gatewayApiHandler,
 	seedBrowserRecorder,
+	seedConfiguredGateway,
 	seedGatewayOAuth,
 	seedSelfHostedGateway,
 } from "./support/gateway-api-fixture.js"
 import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
-import { gatewayMcpCall, modelReply, searchMcpTools, toolResultText } from "./support/mcp-model-script.js"
+import {
+	gatewayMcpCall,
+	modelReply,
+	namespaceMcpCall,
+	searchMcpTools,
+	toolResultText,
+} from "./support/mcp-model-script.js"
 
 test.use(TUI_TEST_CONFIG)
 
@@ -73,6 +80,50 @@ test("labels a gateway tool call with its connector", async ({ terminal }) => {
 				.join("\n")
 			expect(text).toContain("[Connector] Google Calendar list events")
 			expect(text).not.toContain("kimchi mcp gateway Google Calendar list events")
+		},
+	)
+})
+
+test("labels configured gateway calls by resolved ownership and prefix mode", async ({ terminal }) => {
+	const namespace = namespaceMcpCall("Google Calendar list events", {}, { serverName: "my-gateway" })
+	const prefixed = gatewayMcpCall(
+		"Google_Calendar_list_events",
+		{ days: 7 },
+		{
+			serverName: "my-gateway",
+			toolPrefix: "mcp",
+		},
+	)
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "mcp-gateway-configured-tool-label",
+			responses: [
+				searchMcpTools("calendar").response,
+				namespace.response,
+				prefixed.response,
+				modelReply("Calendar checked."),
+			],
+			account: { organizationId: "org-test" },
+			httpHandler: createGatewayApiHandler({ gatewayToolName: "Google Calendar list events" }),
+			builtinGateway: true,
+			seedHome: (homeDir, _workDir, fakeBaseUrl) => {
+				seedGatewayOAuth(homeDir)
+				seedSelfHostedGateway(homeDir, fakeBaseUrl)
+				seedConfiguredGateway(homeDir, fakeBaseUrl, "my-gateway", "mcp")
+			},
+		},
+		async (fixture) => {
+			terminal.submit("Check my calendar through my configured gateway")
+			await waitForText(terminal, "Calendar checked.", { timeoutMs: STREAM_TIMEOUT_MS })
+			expect(toolResultText(fixture.fake.requests, namespace)).toContain("gateway echo")
+			expect(toolResultText(fixture.fake.requests, prefixed)).toContain("gateway echo")
+			const titles = terminal
+				.getBuffer()
+				.map((row) => row.join(""))
+				.filter((row) => row.includes("Google Calendar list events"))
+			expect(titles.length).toBeGreaterThanOrEqual(2)
+			for (const row of titles) expect(row).toContain("[Connector] Google Calendar list events")
 		},
 	)
 })
