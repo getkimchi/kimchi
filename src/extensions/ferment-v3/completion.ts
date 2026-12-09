@@ -1,15 +1,7 @@
-import { spawn } from "node:child_process"
-import { createHash } from "node:crypto"
-import { lstat, readFile, readlink } from "node:fs/promises"
-import { join, resolve as resolvePath } from "node:path"
+import { resolve as resolvePath } from "node:path"
 import type { AssistantMessage } from "@earendil-works/pi-ai"
 import { git, NEVER_ABORTED } from "./git.js"
 import type { FermentRun } from "./state.js"
-
-export interface GitDelta {
-	headMoved: boolean
-	dirty: boolean
-}
 
 export type CompletionDecision =
 	| { kind: "complete" }
@@ -55,7 +47,8 @@ export function decideCompletion(input: {
 	lastAssistant: AssistantMessage | undefined
 	planMode: boolean
 	pendingInput: boolean
-	delta: GitDelta
+	/** Whether the checkout holds work to publish (see `readPublishState`). */
+	hasWork: boolean
 	/** One subsequent settle may pass a prose/question-mark false positive. */
 	retryAwaitingUser?: boolean
 }): CompletionDecision {
@@ -67,97 +60,33 @@ export function decideCompletion(input: {
 		return { kind: "skip", reason: "awaiting_user" }
 	if (input.pendingInput) return { kind: "skip", reason: "pending_input" }
 	if (input.planMode) return { kind: "skip", reason: "plan_mode" }
-	if (!input.delta.headMoved && !input.delta.dirty) return { kind: "no_changes" }
+	if (!input.hasWork) return { kind: "no_changes" }
 	return { kind: "complete" }
 }
 
-/** Bounds the whole working-tree snapshot; large checkouts need longer than a ref lookup. */
-const SNAPSHOT_TIMEOUT_MS = 10_000
-const UNTRACKED_LIST_MAX_BYTES = 64 * 1024 * 1024
-/** Untracked files up to this size are hashed by content; larger ones by size and mtime. */
-const UNTRACKED_CONTENT_MAX_BYTES = 1024 * 1024
-const UNTRACKED_STAT_BATCH = 64
-
-/** Stream a git command's stdout into SHA-256 so a large diff is never buffered. */
-function gitHash(cwd: string, args: string[], signal: AbortSignal): Promise<string> {
-	return new Promise((resolve, reject) => {
-		const child = spawn("git", args, { cwd, signal, stdio: ["ignore", "pipe", "ignore"] })
-		const hash = createHash("sha256")
-		child.stdout.on("data", (chunk) => hash.update(chunk))
-		child.once("error", reject)
-		child.once("close", (code) => {
-			if (code === 0) resolve(hash.digest("hex"))
-			else reject(new Error(`git ${args[0]} exited with status ${code ?? "unknown"}`))
-		})
-	})
-}
-
-async function untrackedEntryDigest(root: string, path: string): Promise<string> {
-	const absolute = join(root, path)
-	try {
-		const stats = await lstat(absolute)
-		if (stats.isSymbolicLink()) return `link:${await readlink(absolute)}`
-		if (stats.isFile() && stats.size <= UNTRACKED_CONTENT_MAX_BYTES)
-			return `file:${createHash("sha256")
-				.update(await readFile(absolute))
-				.digest("hex")}`
-		return `stat:${stats.mode}:${stats.size}:${stats.mtimeMs}`
-	} catch {
-		return "unreadable"
-	}
-}
-
-async function untrackedDigest(root: string, paths: string[], signal: AbortSignal): Promise<string> {
-	const hash = createHash("sha256")
-	for (let start = 0; start < paths.length; start += UNTRACKED_STAT_BATCH) {
-		signal.throwIfAborted()
-		const batch = paths.slice(start, start + UNTRACKED_STAT_BATCH)
-		const digests = await Promise.all(batch.map((path) => untrackedEntryDigest(root, path)))
-		batch.forEach((path, index) => {
-			hash.update(path).update("\0").update(digests[index]).update("\0")
-		})
-	}
-	return hash.digest("hex")
-}
-
-/**
- * Hash the checkout's uncommitted state relative to HEAD: the tracked diff plus every untracked,
- * non-ignored path with its content (or size and mtime for large files). Runs from the checkout
- * root so a subdirectory cwd sees the same files. Stores no source text in the run entry.
- */
-async function workingTreeFingerprint(root: string, signal: AbortSignal): Promise<string> {
-	const bounded = AbortSignal.any([signal, AbortSignal.timeout(SNAPSHOT_TIMEOUT_MS)])
-	const [diff, untracked] = await Promise.all([
-		gitHash(root, ["diff", "--no-ext-diff", "--binary", "--no-textconv", "HEAD", "--"], bounded),
-		git(root, ["ls-files", "--others", "--exclude-standard", "-z"], bounded, {
-			timeout: SNAPSHOT_TIMEOUT_MS,
-			maxBuffer: UNTRACKED_LIST_MAX_BYTES,
-		}),
-	])
-	const paths = untracked.split("\0").filter(Boolean)
-	const files = await untrackedDigest(root, paths, bounded)
-	return createHash("sha256").update(diff).update("\0").update(files).digest("hex")
-}
+/** Bounds the one `git status` at completion; large checkouts need longer than a ref lookup. */
+const STATUS_TIMEOUT_MS = 10_000
+const STATUS_MAX_BYTES = 64 * 1024 * 1024
 
 async function checkoutRoot(cwd: string, signal: AbortSignal): Promise<string> {
 	return resolvePath((await git(cwd, ["rev-parse", "--show-toplevel"], signal)).trim())
 }
 
-export class NotAGitRepositoryError extends Error {}
-
-export async function readBaseline(cwd: string, signal = NEVER_ABORTED): Promise<NonNullable<FermentRun["baseline"]>> {
-	const root = await checkoutRoot(cwd, signal).catch((error: unknown) => {
-		throw new NotAGitRepositoryError(error instanceof Error ? error.message : String(error))
-	})
-	const [head, branch, fingerprint] = await Promise.all([
-		git(root, ["rev-parse", "HEAD"], signal),
-		git(root, ["symbolic-ref", "--short", "-q", "HEAD"], signal).catch(() => null),
-		workingTreeFingerprint(root, signal),
-	])
-	return { head: head.trim(), branch: branch?.trim() || null, root, fingerprint }
+/** True when a git call was killed by its timeout or an abort, as opposed to git itself failing. */
+function isTimeout(error: unknown): boolean {
+	const failure = error as { killed?: boolean; name?: string; code?: unknown } | undefined
+	return failure?.killed === true || failure?.name === "AbortError" || failure?.code === "ABORT_ERR"
 }
 
-export type RepositoryState = { kind: "no_repository" } | { kind: "repository"; publishable: boolean }
+/** The cheap facts recorded at the start of a run. Throws when any of them can't be read. */
+export async function readBaseline(cwd: string, signal = NEVER_ABORTED): Promise<NonNullable<FermentRun["baseline"]>> {
+	const root = await checkoutRoot(cwd, signal)
+	const [head, branch] = await Promise.all([
+		git(root, ["rev-parse", "HEAD"], signal),
+		git(root, ["symbolic-ref", "--short", "-q", "HEAD"], signal).catch(() => null),
+	])
+	return { head: head.trim(), branch: branch?.trim() || null, root }
+}
 
 async function refExists(root: string, ref: string, signal: AbortSignal): Promise<boolean> {
 	return git(root, ["rev-parse", "--verify", "-q", `${ref}^{commit}`], signal).then(
@@ -176,68 +105,62 @@ async function defaultBranchRef(root: string, signal: AbortSignal): Promise<stri
 	return undefined
 }
 
-/**
- * For a run that started without a baseline: what the checkout holds now. Worth a PR is a feature branch
- * (not the default branch) with commits past the default branch or uncommitted changes. Not a repository,
- * or no commits yet, is `no_repository`; any other git failure or a timeout throws.
- */
-export async function readRepositoryState(cwd: string, signal = NEVER_ABORTED): Promise<RepositoryState> {
-	const bounded = AbortSignal.any([signal, AbortSignal.timeout(SNAPSHOT_TIMEOUT_MS)])
-	let root: string
-	try {
-		root = await checkoutRoot(cwd, bounded)
-	} catch (error) {
-		if (bounded.aborted) throw error
-		return { kind: "no_repository" }
-	}
-	try {
-		await git(root, ["rev-parse", "--verify", "-q", "HEAD"], bounded)
-	} catch (error) {
-		if (bounded.aborted) throw error
-		return { kind: "no_repository" }
-	}
-	const [branch, defaultRef, status] = await Promise.all([
-		git(root, ["symbolic-ref", "--short", "-q", "HEAD"], bounded).catch(() => ""),
-		defaultBranchRef(root, bounded),
-		git(root, ["status", "--porcelain", "--untracked-files=normal"], bounded, {
-			timeout: SNAPSHOT_TIMEOUT_MS,
-			maxBuffer: UNTRACKED_LIST_MAX_BYTES,
-		}),
-	])
-	const current = branch.trim()
-	const defaultName = defaultRef?.replace(/^origin\//, "")
-	if (current && current === defaultName) return { kind: "repository", publishable: false }
-	const dirty = status.trim().length > 0
-	const ahead = defaultRef
-		? Number.parseInt((await git(root, ["rev-list", "--count", `${defaultRef}..HEAD`], bounded)).trim(), 10) > 0
-		: false
-	return { kind: "repository", publishable: dirty || ahead }
-}
+export type PublishState =
+	| { kind: "publish" }
+	| { kind: "nothing" }
+	/** Truly no repository, or one with no commits. Never used for a timeout. */
+	| { kind: "no_repository" }
+	/** `git status` hit its limit and no cheaper signal found work. */
+	| { kind: "status_timeout" }
+	/** A cheap git call timed out or failed unexpectedly. */
+	| { kind: "unreadable" }
 
 /**
- * Compare the checkout the agent works in with the run's baseline. Only edits made after the run
- * started count. A different checkout (for example a worktree the agent created) has no snapshot,
- * so any uncommitted change there counts.
+ * Does the checkout hold work for a PR? Checked cheapest first, stopping at the first hit: HEAD moved since
+ * the run started; the current branch is not the default branch and has commits ahead of it; uncommitted
+ * changes (`git status`, run only when the first two are false). Changes that were uncommitted before the
+ * run count as work: an accepted limitation, since the run keeps no snapshot of the working tree.
  */
-export async function readGitDelta(
+export async function readPublishState(
 	cwd: string,
-	baseline: NonNullable<FermentRun["baseline"]>,
-	signal: AbortSignal,
-): Promise<GitDelta> {
-	const root = await checkoutRoot(cwd, signal)
-	if (root !== baseline.root) {
-		const [head, status] = await Promise.all([
-			git(root, ["rev-parse", "HEAD"], signal),
-			git(root, ["status", "--porcelain", "--untracked-files=normal"], signal, {
-				timeout: SNAPSHOT_TIMEOUT_MS,
-				maxBuffer: UNTRACKED_LIST_MAX_BYTES,
-			}),
-		])
-		return { headMoved: head.trim() !== baseline.head, dirty: status.trim().length > 0 }
+	baseline: FermentRun["baseline"],
+	signal = NEVER_ABORTED,
+): Promise<PublishState> {
+	let root: string
+	try {
+		root = await checkoutRoot(cwd, signal)
+	} catch (error) {
+		return isTimeout(error) ? { kind: "unreadable" } : { kind: "no_repository" }
 	}
-	const [head, fingerprint] = await Promise.all([
-		git(root, ["rev-parse", "HEAD"], signal),
-		workingTreeFingerprint(root, signal),
-	])
-	return { headMoved: head.trim() !== baseline.head, dirty: fingerprint !== baseline.fingerprint }
+	let head: string
+	try {
+		head = (await git(root, ["rev-parse", "--verify", "-q", "HEAD"], signal)).trim()
+	} catch (error) {
+		return isTimeout(error) ? { kind: "unreadable" } : { kind: "no_repository" }
+	}
+	if (baseline && head !== baseline.head) return { kind: "publish" }
+	try {
+		const [branch, defaultRef] = await Promise.all([
+			git(root, ["symbolic-ref", "--short", "-q", "HEAD"], signal).catch(() => ""),
+			defaultBranchRef(root, signal),
+		])
+		const current = branch.trim()
+		if (current && defaultRef && current !== defaultRef.replace(/^origin\//, "")) {
+			const ahead = await git(root, ["rev-list", "--count", `${defaultRef}..HEAD`], signal)
+			if (Number.parseInt(ahead.trim(), 10) > 0) return { kind: "publish" }
+		}
+	} catch {
+		return { kind: "unreadable" }
+	}
+	try {
+		const status = await git(root, ["status", "--porcelain", "--untracked-files=normal"], signal, {
+			timeout: STATUS_TIMEOUT_MS,
+			maxBuffer: STATUS_MAX_BYTES,
+		})
+		return status.trim() ? { kind: "publish" } : { kind: "nothing" }
+	} catch (error) {
+		return isTimeout(error) || (error as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+			? { kind: "status_timeout" }
+			: { kind: "unreadable" }
+	}
 }

@@ -33,7 +33,7 @@ function run(head: string): FermentRun {
 		objective: "Test local head proof",
 		trigger: "command",
 		startedAt: "2026-12-09T00:00:00.000Z",
-		baseline: { head, branch: "main", root: "/repo", fingerprint: "baseline" },
+		baseline: { head, branch: "main", root: "/repo" },
 		phase: "opening_pr",
 		switchedToAuto: true,
 	}

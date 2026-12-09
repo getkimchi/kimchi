@@ -7,7 +7,6 @@ import { createCommandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import type { PermissionModeState } from "../permissions/types.js"
 import { startFermentRun } from "./command.js"
-import { readGitDelta } from "./completion.js"
 import { currentFermentRun, FERMENT_RUN_ENTRY, type FermentRun, setCurrentFermentRun } from "./state.js"
 
 const mocks = vi.hoisted(() => ({
@@ -60,7 +59,7 @@ function activeRun(overrides?: Partial<FermentRun>): FermentRun {
 		objective: "Old objective",
 		trigger: "command",
 		startedAt: "2026-12-09T09:00:00.000Z",
-		baseline: { head: "old", branch: "old", root: "/repo", fingerprint: "baseline" },
+		baseline: { head: "old", branch: "old", root: "/repo" },
 		phase: "working",
 		switchedToAuto: false,
 		...overrides,
@@ -107,25 +106,15 @@ describe("startFermentRun", () => {
 		})
 	})
 
-	it("ignores pre-existing tracked and untracked changes when detecting run output", async () => {
-		await writeFile(join(cwd, "README.md"), "pre-existing tracked edit\n")
+	it("records only cheap git facts as the baseline", async () => {
 		await writeFile(join(cwd, "notes.txt"), "pre-existing untracked edit\n")
 		const { api, getAppendedEntries } = createExtensionApi()
 		const ctx = createCommandContext({ cwd })
 
-		await startFermentRun(api, ctx, "Do not edit anything", "command")
+		await startFermentRun(api, ctx, "Do work", "command")
 		const baseline = getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)[0].baseline
-		if (!baseline) throw new Error("expected a baseline")
-		await expect(readGitDelta(cwd, baseline, new AbortController().signal)).resolves.toEqual({
-			headMoved: false,
-			dirty: false,
-		})
-
-		await writeFile(join(cwd, "notes.txt"), "content changed by the run\n")
-		await expect(readGitDelta(cwd, baseline, new AbortController().signal)).resolves.toEqual({
-			headMoved: false,
-			dirty: true,
-		})
+		expect(baseline).toMatchObject({ head: git(cwd, "rev-parse", "HEAD") })
+		expect(Object.keys(baseline ?? {}).sort()).toEqual(["branch", "head", "root"])
 	})
 
 	it("queues the objective while busy without an already-processing send", async () => {

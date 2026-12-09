@@ -18,10 +18,11 @@ export interface FermentRun {
 	trigger: "command" | "plan_review" | "onboarding"
 	startedAt: string
 	/**
-	 * `root` is the checkout's top level; `fingerprint` hashes its uncommitted changes when the run started.
-	 * Null when the checkout couldn't be read at the start (no repository, no commits, a timeout).
+	 * Where the run started, from `rev-parse` and `symbolic-ref` only. Null when that couldn't be read (no
+	 * repository, no commits, a timeout). Session files written before this change also carry a `fingerprint`,
+	 * which is ignored.
 	 */
-	baseline: { head: string; branch: string | null; root: string; fingerprint: string } | null
+	baseline: { head: string; branch: string | null; root: string } | null
 	phase: FermentRunPhase
 	switchedToAuto: boolean
 	pullRequestUrl?: string
@@ -37,8 +38,7 @@ function isBaseline(value: unknown): value is FermentRun["baseline"] {
 	return (
 		typeof baseline.head === "string" &&
 		(typeof baseline.branch === "string" || baseline.branch === null) &&
-		typeof baseline.root === "string" &&
-		typeof baseline.fingerprint === "string"
+		typeof baseline.root === "string"
 	)
 }
 

@@ -13,7 +13,7 @@ const run: FermentRun = {
 	objective: "Implement V3",
 	trigger: "command",
 	startedAt: "2026-12-09T10:00:00.000Z",
-	baseline: { head: "abc", branch: "feat/ferment-v3", root: "/repo", fingerprint: "baseline" },
+	baseline: { head: "abc", branch: "feat/ferment-v3", root: "/repo" },
 	phase: "opening_pr",
 	switchedToAuto: true,
 }

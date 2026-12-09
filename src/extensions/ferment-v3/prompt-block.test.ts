@@ -7,7 +7,7 @@ const run: FermentRun = {
 	objective: "Implement V3",
 	trigger: "command",
 	startedAt: "2026-12-09T10:00:00.000Z",
-	baseline: { head: "abc", branch: "feat/ferment-v3", root: "/repo", fingerprint: "baseline" },
+	baseline: { head: "abc", branch: "feat/ferment-v3", root: "/repo" },
 	phase: "working",
 	switchedToAuto: true,
 }
@@ -56,7 +56,8 @@ describe("Ferment V3 prompt block without a baseline", () => {
 		expect(block).toContain("questionnaire tool")
 		expect(block).toContain("initialize a repository here, switch to the right directory, or carry on without a PR")
 		expect(block).toContain("Research gate")
-		expect(block?.split("\n").at(-1)).toMatch(/^4\. When the work is done/)
+		expect(block).toContain("\n4. If this folder isn't a git repository")
+		expect(block?.split("\n").at(-1)).toMatch(/^5\. When the work is done/)
 	})
 
 	it("leaves the block unchanged when the run has a baseline", () => {

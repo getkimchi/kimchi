@@ -226,7 +226,7 @@ export interface FermentRun {
 	objective: string
 	trigger: "command" | "plan_review" | "onboarding"
 	startedAt: string
-	baseline: { head: string; branch: string | null; root: string; fingerprint: string } | null // null: the checkout could not be read at start (D8)
+	baseline: { head: string; branch: string | null; root: string } | null // null: the checkout could not be read at start (D8); old files also carry a `fingerprint`, ignored
 	phase: FermentRunPhase
 	switchedToAuto: boolean
 	pullRequestUrl?: string
@@ -244,7 +244,6 @@ export function startFermentRun(
 ): Promise<{ started: true } | { started: false; reason: string }>
 
 // completion.ts
-export interface GitDelta { headMoved: boolean; dirty: boolean }
 export type CompletionDecision =
 	| { kind: "complete" }
 	| { kind: "no_changes" }
@@ -254,9 +253,9 @@ export function decideCompletion(input: {
 	lastAssistant: AssistantMessage | undefined
 	planMode: boolean
 	pendingInput: boolean
-	delta: GitDelta
+	hasWork: boolean // from readPublishState
 }): CompletionDecision
-export function readGitDelta(cwd: string, baseline: NonNullable<FermentRun["baseline"]>, signal: AbortSignal): Promise<GitDelta>
+export function readPublishState(cwd: string, baseline: FermentRun["baseline"], signal: AbortSignal): Promise<PublishState> // publish | nothing | no_repository | status_timeout | unreadable
 
 // pull-request.ts
 export function buildPrTurnInstruction(run: FermentRun, opts: { prWatchAvailable: boolean }): string
@@ -276,14 +275,14 @@ The guards run in this order:
 3. **Empty objective:** after the worker, print/json, Plan mode and org-policy checks, in the terminal UI, ask "🍺  What would you like to ferment?" in the editor and continue as if the text had followed `/ferment`; cancel or blank start nothing and stay silent. In ACP clients (which may not support dialogs, and the extension cannot tell), without an editor, or for a caller other than the user's command, show "Usage: /ferment <what to build or fix>".
 4. **Plan mode:** refuse with "Leave Plan mode to start a /ferment run."
 5. **Org policy, `!isFermentRunnable()`:** refuse with the policy message.
-6. **No readable git checkout** (not a repository, no commits yet, a snapshot timeout, any other git error): not a refusal. The run starts with `baseline: null` and the prompt block tells the model to ask the user (initialize a repository, switch directory, or carry on without a PR).
+6. **No readable git checkout** (not a repository, no commits yet, a timeout, any other git error): not a refusal. The run starts with `baseline: null` and the prompt block adds a rule telling the model to ask the user (initialize a repository, switch directory, or carry on without a PR).
 7. **A run is `working` or `opening_pr`:** ask "Replace the active /ferment run?" with `ctx.ui.confirm` (ACP maps it to a permission card). On yes, end the old run with outcome `replaced`. On no, stop.
 
 Every refusal and the usage text must reach the user in every client. In TUI, `ctx.ui.notify`. In ACP, the command runs inside `withCommandReplyScope`, and `acp-ui-context.ts` mirrors command-owned notifications to the standard `agent_message_chunk` update for plain clients while retaining the existing `pi_notify`. This adds no capability or wire surface.
 
 Then:
 
-1. Capture the baseline: `git rev-parse HEAD`, `git symbolic-ref --short -q HEAD`, and a SHA-256 fingerprint of the tracked diff plus untracked paths and blob hashes. The fingerprint stores no source text, so pre-existing working-tree changes are not mistaken for run output. Rule (owner decision): only edits made after `/ferment` starts count as the run's work. `root` is the checkout top level; a delta computed in a different checkout (an agent-created worktree) has no snapshot, so any uncommitted change or moved HEAD there counts. The snapshot is bounded (10 s, streamed hashing, large untracked files hashed by size and mtime); if it cannot be read the run starts with no baseline. Open follow-up, not built: asking at `/ferment` start whether to include existing uncommitted changes.
+1. Capture the baseline from `git rev-parse --show-toplevel`, `git rev-parse HEAD` and `git symbolic-ref --short -q HEAD`, with the normal short git timeout: `{ head, branch, root }`. There is no working-tree snapshot, no `git status` and no untracked-file hashing at start, so a large checkout cannot make the start fail. If any call fails the baseline is `null` and the run starts anyway. **Accepted limitation (owner decision):** changes that were uncommitted before the run count as work, so a run started in a dirty tree may reach the open-pr turn even if the agent changed nothing. Rule 3 of the prompt block (use a worktree when the tree has unrelated changes) and the open-pr self-review are the guard.
 2. Permission mode: if the current mode is `default` and `isModeAllowed("auto")`, call `setPermissionMode(sessionId, { mode: "auto", initiatedBy: <non-user>, source: "runtime" })`. Use a non-user initiator so the user's saved default isn't rewritten; check the exact field values against [mode.ts](../../src/extensions/permissions/mode.ts). Record `switchedToAuto`. If auto isn't allowed, say "Your organization's policy doesn't allow auto mode; /ferment will ask before pushing." Never touch `auto`, `yolo` or `plan`. Never restore afterwards (D9).
 3. Append the run entry with `phase: "working"`, and emit `ferment.run.started`.
 4. `pi.sendUserMessage(objective, ctx.isIdle() ? undefined : { deliverAs: "followUp" })`. This is the fix for the #1902 regression.
@@ -299,6 +298,7 @@ A block with owner `ferment-v3`, id `ferment-run`, rendered only while the sessi
 > 1. Research gate: before editing, read the code, docs and tests this task touches with a few targeted reads, not a survey.
 > 2. Scope statement: write "Doing X, not Y, done when Z" in one or two sentences, then start. Ask with the questionnaire tool only when something material is unclear.
 > 3. Work on a feature branch. If the current non-default branch is unrelated to this task, branch from the up-to-date default branch. Use a git worktree when the tree has unrelated uncommitted changes.
+> (Only when the baseline is `null`, a new rule 4: "If this folder isn't a git repository, or the repository can't be used, ask the user with the questionnaire tool what to do: initialize a repository here, switch to the right directory, or carry on without a PR." The handoff below then becomes rule 5.)
 > 4. When the work is done, stop: write no final summary or wrap-up, and send no Inbox message or other notification. Kimchi will ask you to open the PR next, and that reply carries the PR URL.
 
 The follow-up PR adds a sentence about marking recommended answers (§6).
@@ -307,15 +307,15 @@ The follow-up PR adds a sentence about marking recommended answers (§6).
 
 In `agent_before_settle`, only for a `working` run:
 
-1. Run `readGitDelta` (HEAD moved from the baseline, or the working-tree fingerprint differs) with a short timeout. With `baseline: null`, run `readRepositoryState` instead: a repository on a non-default branch with commits past the default branch or uncommitted changes counts as a delta; a repository with nothing to publish is no delta; no usable repository, or a read that fails or times out, ends the run with outcome `no_repository`, no PR turn, and one notice.
+1. Run `readPublishState` for every run, from the anchored cwd. Not a repository or no commits → `no_repository`. Otherwise there is work when any of these holds, checked cheapest first and stopping at the first hit: (a) the baseline exists and HEAD moved; (b) the current branch is not the default branch and has commits ahead of it (`rev-list --count <default>..HEAD`); (c) `git status --porcelain` is non-empty (run only when a and b are false, limited to 10 s). A hit on (a) or (b) opens the PR turn even if (c) would time out. If (c) times out with nothing else found, or a cheap git call fails, the result is `status_timeout` or `unreadable`. `no_repository` is never used for a timeout.
 2. Run `decideCompletion`:
    - `outcome !== "completed"` → skip. This covers error; aborts don't reach this hook.
    - The last assistant message doesn't have `stopReason: "stop"`, or it matches `isAwaitingUserAnswer` → skip (`awaiting_user`).
    - Pending queued input → skip.
    - Plan mode → skip.
-   - No delta → `no_changes`.
+   - No work → `no_changes`.
    - Otherwise → `complete`.
-3. `no_changes`: end the run with outcome `no_changes`. The settled handler emits the notice and `ferment.run.ended`.
+3. `no_changes`: end the run with outcome `no_changes`, or `no_repository` when there is no repository. The settled handler emits `ferment.run.ended` and one notice: the plain "no changes" one, "No git repository, so /ferment didn't open a PR.", "/ferment couldn't check for uncommitted changes, so it didn't open a PR." (`status_timeout`) or "/ferment couldn't read the git repository, so it didn't open a PR." (`unreadable`; both of these end as `no_changes`).
 4. `complete`: return `{ entries: [...event.entries, runEntry({ phase: "opening_pr" }), prTurnMessage], continue: true }`. `prTurnMessage` is a hidden `custom_message` (`display: false`) with the text from `buildPrTurnInstruction`.
 
 `prWatchAvailable` is `getPRWatcher(ctx.sessionManager) !== undefined`. Draft instruction:
@@ -380,7 +380,7 @@ In `cli.ts`, check raw argv (the existing `hasFermentOneshotArg` scan, extended 
 | `ferment.run.started` | `run_id`, `trigger` (`command`/`plan_review`/`onboarding`), `switched_to_auto` (bool), `replaced_previous` (bool) |
 | `ferment.run.pr_opened` | `run_id`, `provider` (`github`/`gitlab`), `reused_existing` (bool) |
 | `ferment.run.pr_watch_started` | `run_id`, `ok` (bool), `reason` (string, when not ok) |
-| `ferment.run.ended` | `run_id`, `outcome` (`pr_opened`/`no_changes`/`no_repository`/`pr_failed`/`replaced`/`session_ended`; `no_repository` is additive: the run ended with no usable git repository), `duration_ms` |
+| `ferment.run.ended` | `run_id`, `outcome` (`pr_opened`/`no_changes`/`no_repository`/`pr_failed`/`replaced`/`session_ended`; `no_repository` is additive: the run ended with no repository or no commits), `duration_ms` |
 
 - Common attributes apply. `getSessionType` returns `"ferment"` while `isFermentRunActive`.
 - Emit through the telemetry extension's existing emitter.
@@ -472,7 +472,8 @@ The required PR-body statement: *what does a client that opts into nothing see c
 | The agent stops to ask in prose | `isAwaitingUserAnswer` → no PR turn. It's a heuristic: a final summary containing `?` delays the PR to a later settle (§13, V4). |
 | Finished without changes | Run ends `no_changes` with a notice. |
 | Plan mode | Refused at start. If the user enters Plan mode mid-run, completion is skipped until they leave it. |
-| Not a git repository, or an unreadable checkout | Runs with no baseline; at completion it is re-checked (see above). |
+| Not a git repository, or an unreadable checkout | Runs with no baseline; completion re-checks the repository (see above). |
+| Dirty tree before the run | Counts as work (accepted limitation, §5.3 step 1). A no-op run may reach the open-pr turn; the worktree rule and the open-pr self-review are the guard. |
 | Started on an unrelated non-default branch | The agent branches from the up-to-date default branch (nudge + skill). |
 | Unrelated uncommitted changes | The agent uses a worktree. PR detection follows the `cd` (§5.6). The new worktree may need a dependency install under normal permissions. |
 | Default branch or detached HEAD at PR time | The skill creates a branch. If the agent doesn't, the lookup finds nothing → `pr_failed` with a notice. |
@@ -497,7 +498,7 @@ The required PR-body statement: *what does a client that opts into nothing see c
 
 | AC | Implementation | Unit tests (co-located) | E2E |
 | --- | --- | --- | --- |
-| AC1 | `command.ts`: objective sent as a plain user message; no tools or tool profile | `command.test.ts`: idle → `sendUserMessage(objective)`; streaming → `deliverAs: "followUp"`; print refused; Plan mode and policy refused; non-git, no commits and snapshot timeout start a run with `baseline: null`; bare with UI → prompt, typed text is the objective; bare with UI + cancel/blank → no run, no notice; bare without UI → usage; Plan mode or policy refusal → no prompt opened; replace confirm yes/no; default→auto switch and its policy fallback; auto/yolo untouched | TUI `ferment-v3-regular-flow`: the objective appears as the user message and no Ferment tools appear in the request. ACP `ferment-v3.test.ts`: a plain client sends `/ferment …` and gets one normal turn. |
+| AC1 | `command.ts`: objective sent as a plain user message; no tools or tool profile | `command.test.ts`: idle → `sendUserMessage(objective)`; streaming → `deliverAs: "followUp"`; print refused; Plan mode and policy refused; non-git, no commits and timeout start a run with `baseline: null`; bare with UI → prompt, typed text is the objective; bare with UI + cancel/blank → no run, no notice; bare without UI → usage; Plan mode or policy refusal → no prompt opened; replace confirm yes/no; default→auto switch and its policy fallback; auto/yolo untouched | TUI `ferment-v3-regular-flow`: the objective appears as the user message and no Ferment tools appear in the request. ACP `ferment-v3.test.ts`: a plain client sends `/ferment …` and gets one normal turn. |
 | AC2 | `prompt-block.ts` | `prompt-block.test.ts` (renders only while `working`); stability contract entry | TUI: `wire-requests.ts` shows the nudge in the system prompt after `/ferment`, and not in a normal prompt |
 | AC3 | `agent_before_settle` → `decideCompletion` → PR turn; `open-pr` skill | `completion.test.ts` decision table; `index.test.ts`: continuation requested once, run → `opening_pr`, `no_changes` ends the run | TUI `ferment-v3-opens-pr`: scripted edit, hidden PR turn, fake `gh pr create`, PR found via fixture. ACP: the PR turn arrives before the prompt's `StopReason`. |
 | AC4 | `watchFermentPR` with `{ autoFix: true, mode: "all" }` | `pull-request.test.ts`: exact URL and grant; target flags checked; existing PR; watcher missing; grant error; preference not written; offer not shown | TUI: the PR Watch row shows auto-fix for all. ACP opted in: watch starts. ACP plain: no watch, and the reply says so. |

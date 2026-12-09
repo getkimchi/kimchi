@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process"
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { AssistantMessage } from "@earendil-works/pi-ai"
-import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest"
+import { describe, expect, it, onTestFinished } from "vitest"
 import { createAssistantEntry } from "../__mocks__/session-entries.js"
-import { decideCompletion, readBaseline, readGitDelta, readRepositoryState } from "./completion.js"
+import { decideCompletion, readBaseline, readPublishState } from "./completion.js"
 
 function assistant(text: string): AssistantMessage {
 	const entry = createAssistantEntry([{ type: "text", text }])
@@ -13,7 +13,6 @@ function assistant(text: string): AssistantMessage {
 	return entry.message
 }
 
-const changed = { headMoved: false, dirty: true }
 const stopped = assistant("Implemented the requested change.")
 
 function decision(overrides?: Partial<Parameters<typeof decideCompletion>[0]>) {
@@ -22,7 +21,7 @@ function decision(overrides?: Partial<Parameters<typeof decideCompletion>[0]>) {
 		lastAssistant: stopped,
 		planMode: false,
 		pendingInput: false,
-		delta: changed,
+		hasWork: true,
 		...overrides,
 	})
 }
@@ -30,11 +29,10 @@ function decision(overrides?: Partial<Parameters<typeof decideCompletion>[0]>) {
 describe("decideCompletion", () => {
 	it("opens the PR only for an ordinary completed run with changes", () => {
 		expect(decision()).toEqual({ kind: "complete" })
-		expect(decision({ delta: { headMoved: true, dirty: false } })).toEqual({ kind: "complete" })
 	})
 
-	it("ends without a PR when neither HEAD nor the working tree changed", () => {
-		expect(decision({ delta: { headMoved: false, dirty: false } })).toEqual({ kind: "no_changes" })
+	it("ends without a PR when there is no work to publish", () => {
+		expect(decision({ hasWork: false })).toEqual({ kind: "no_changes" })
 	})
 
 	it.each([
@@ -79,144 +77,6 @@ describe("decideCompletion", () => {
 	})
 })
 
-describe("readGitDelta", () => {
-	it("reports HEAD movement and dirty files independently of the session cwd", async () => {
-		const repo = await mkdtemp(join(tmpdir(), "ferment-v3-completion-"))
-		try {
-			execFileSync("git", ["init", "-q"], { cwd: repo })
-			execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo })
-			execFileSync("git", ["config", "user.name", "Test"], { cwd: repo })
-			await writeFile(join(repo, "file.txt"), "before\n")
-			execFileSync("git", ["add", "file.txt"], { cwd: repo })
-			execFileSync("git", ["commit", "-qm", "initial"], { cwd: repo })
-			const baseline = await readBaseline(repo)
-
-			expect(await readGitDelta(repo, baseline, new AbortController().signal)).toEqual({
-				headMoved: false,
-				dirty: false,
-			})
-			await writeFile(join(repo, "file.txt"), "after\n")
-			expect(await readGitDelta(repo, baseline, new AbortController().signal)).toEqual({
-				headMoved: false,
-				dirty: true,
-			})
-			execFileSync("git", ["add", "file.txt"], { cwd: repo })
-			execFileSync("git", ["commit", "-qm", "change"], { cwd: repo })
-			expect(await readGitDelta(repo, baseline, new AbortController().signal)).toEqual({
-				headMoved: true,
-				dirty: false,
-			})
-		} finally {
-			await rm(repo, { recursive: true, force: true })
-		}
-	})
-
-	describe("with changes already in the checkout when the run started", () => {
-		async function dirtyRepo(): Promise<string> {
-			const repo = await mkdtemp(join(tmpdir(), "ferment-v3-fingerprint-"))
-			execFileSync("git", ["init", "-q"], { cwd: repo })
-			execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo })
-			execFileSync("git", ["config", "user.name", "Test"], { cwd: repo })
-			await mkdir(join(repo, "pkg"))
-			await writeFile(join(repo, "pkg", "tracked.txt"), "committed\n")
-			execFileSync("git", ["add", "."], { cwd: repo })
-			execFileSync("git", ["commit", "-qm", "initial"], { cwd: repo })
-			await writeFile(join(repo, "pkg", "tracked.txt"), "pre-existing edit\n")
-			await writeFile(join(repo, "notes.txt"), "pre-existing untracked\n")
-			return repo
-		}
-
-		let repo: string
-		beforeEach(async () => {
-			repo = await dirtyRepo()
-		})
-		afterEach(async () => {
-			await rm(repo, { recursive: true, force: true })
-		})
-
-		it("does not count the existing tracked and untracked changes", async () => {
-			const baseline = await readBaseline(repo)
-
-			expect(await readGitDelta(repo, baseline, new AbortController().signal)).toEqual({
-				headMoved: false,
-				dirty: false,
-			})
-		})
-
-		it("counts a same-size rewrite of an existing untracked file", async () => {
-			const baseline = await readBaseline(repo)
-			await writeFile(join(repo, "notes.txt"), "rewritten by the run!!\n")
-
-			expect(await readGitDelta(repo, baseline, new AbortController().signal)).toEqual({
-				headMoved: false,
-				dirty: true,
-			})
-		})
-
-		it("counts a further edit to an already-modified tracked file", async () => {
-			const baseline = await readBaseline(repo)
-			await writeFile(join(repo, "pkg", "tracked.txt"), "pre-existing edit\nplus the run\n")
-
-			expect(await readGitDelta(repo, baseline, new AbortController().signal)).toEqual({
-				headMoved: false,
-				dirty: true,
-			})
-		})
-
-		it("compares the whole checkout when started from a subdirectory", async () => {
-			const baseline = await readBaseline(join(repo, "pkg"))
-
-			expect(await readGitDelta(repo, baseline, new AbortController().signal)).toEqual({
-				headMoved: false,
-				dirty: false,
-			})
-			await writeFile(join(repo, "new-at-root.txt"), "run output\n")
-			expect(await readGitDelta(join(repo, "pkg"), baseline, new AbortController().signal)).toEqual({
-				headMoved: false,
-				dirty: true,
-			})
-		})
-
-		it("handles nested repositories, symlinks and large untracked files", async () => {
-			await mkdir(join(repo, "nested"))
-			execFileSync("git", ["init", "-q"], { cwd: join(repo, "nested") })
-			await writeFile(join(repo, "nested", "inner.txt"), "inner\n")
-			await symlink("notes.txt", join(repo, "link.txt"))
-			await writeFile(join(repo, "big.bin"), Buffer.alloc(2 * 1024 * 1024, 1))
-			const baseline = await readBaseline(repo)
-
-			expect(await readGitDelta(repo, baseline, new AbortController().signal)).toEqual({
-				headMoved: false,
-				dirty: false,
-			})
-			await writeFile(join(repo, "big.bin"), Buffer.alloc(3 * 1024 * 1024, 1))
-			expect(await readGitDelta(repo, baseline, new AbortController().signal)).toEqual({
-				headMoved: false,
-				dirty: true,
-			})
-		})
-
-		it("counts any uncommitted change in a different worktree the agent moved into", async () => {
-			const baseline = await readBaseline(repo)
-			const worktree = `${repo}-wt`
-			execFileSync("git", ["worktree", "add", "-q", "-b", "feature", worktree], { cwd: repo })
-			try {
-				expect(await readGitDelta(worktree, baseline, new AbortController().signal)).toEqual({
-					headMoved: false,
-					dirty: false,
-				})
-				await writeFile(join(worktree, "feature.txt"), "run output\n")
-				expect(await readGitDelta(worktree, baseline, new AbortController().signal)).toEqual({
-					headMoved: false,
-					dirty: true,
-				})
-			} finally {
-				await rm(worktree, { recursive: true, force: true })
-			}
-		})
-	})
-})
-
 function run(cwd: string, ...args: string[]): string {
 	return execFileSync("git", args, { cwd, encoding: "utf8" }).trim()
 }
@@ -234,36 +94,87 @@ async function committedRepo(): Promise<string> {
 	return repo
 }
 
-describe("readRepositoryState", () => {
-	it("publishes a feature branch with commits past the default branch", async () => {
+describe("readBaseline", () => {
+	it("records only head, branch and root", async () => {
+		const repo = await committedRepo()
+
+		const baseline = await readBaseline(repo)
+		expect(Object.keys(baseline).sort()).toEqual(["branch", "head", "root"])
+		expect(baseline).toMatchObject({ head: run(repo, "rev-parse", "HEAD"), branch: "main" })
+	})
+
+	it("records a null branch for a detached HEAD", async () => {
+		const repo = await committedRepo()
+		run(repo, "checkout", "-q", "--detach")
+
+		await expect(readBaseline(repo)).resolves.toMatchObject({ branch: null })
+	})
+})
+
+describe("readBaseline without a usable repository", () => {
+	it("throws outside git", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "ferment-v3-not-git-"))
+		onTestFinished(() => rm(dir, { recursive: true, force: true }))
+
+		await expect(readBaseline(dir)).rejects.toThrow()
+	})
+
+	it("throws before the first commit", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "ferment-v3-unborn-"))
+		onTestFinished(() => rm(dir, { recursive: true, force: true }))
+		run(dir, "init", "-q")
+
+		await expect(readBaseline(dir)).rejects.toThrow()
+	})
+})
+
+describe("readPublishState", () => {
+	it("publishes when HEAD moved since the baseline, even on the default branch", async () => {
+		const repo = await committedRepo()
+		const baseline = await readBaseline(repo)
+		await writeFile(join(repo, "file.txt"), "after\n")
+		run(repo, "commit", "-qam", "work")
+
+		await expect(readPublishState(repo, baseline)).resolves.toEqual({ kind: "publish" })
+	})
+
+	it("publishes a feature branch with commits ahead of the default branch, with no baseline", async () => {
 		const repo = await committedRepo()
 		run(repo, "switch", "-qc", "feat/work")
 		await writeFile(join(repo, "file.txt"), "after\n")
 		run(repo, "commit", "-qam", "work")
 
-		await expect(readRepositoryState(repo)).resolves.toEqual({ kind: "repository", publishable: true })
+		await expect(readPublishState(repo, null)).resolves.toEqual({ kind: "publish" })
 	})
 
-	it("publishes a feature branch with uncommitted changes", async () => {
+	it("publishes uncommitted changes, including untracked files", async () => {
 		const repo = await committedRepo()
-		run(repo, "switch", "-qc", "feat/work")
+		const baseline = await readBaseline(repo)
 		await writeFile(join(repo, "new.txt"), "untracked\n")
 
-		await expect(readRepositoryState(repo)).resolves.toEqual({ kind: "repository", publishable: true })
+		await expect(readPublishState(repo, baseline)).resolves.toEqual({ kind: "publish" })
 	})
 
-	it("has nothing to publish on a feature branch that matches the default branch", async () => {
+	it("counts changes that were uncommitted before the run (accepted limitation)", async () => {
+		const repo = await committedRepo()
+		await writeFile(join(repo, "file.txt"), "dirty before the run\n")
+		const baseline = await readBaseline(repo)
+
+		await expect(readPublishState(repo, baseline)).resolves.toEqual({ kind: "publish" })
+	})
+
+	it("has nothing to publish on the default branch with nothing ahead and a clean tree", async () => {
+		const repo = await committedRepo()
+		const baseline = await readBaseline(repo)
+
+		await expect(readPublishState(repo, baseline)).resolves.toEqual({ kind: "nothing" })
+	})
+
+	it("has nothing to publish on a clean feature branch that matches the default branch", async () => {
 		const repo = await committedRepo()
 		run(repo, "switch", "-qc", "feat/work")
 
-		await expect(readRepositoryState(repo)).resolves.toEqual({ kind: "repository", publishable: false })
-	})
-
-	it("has nothing to publish on the default branch, even with uncommitted changes", async () => {
-		const repo = await committedRepo()
-		await writeFile(join(repo, "file.txt"), "dirty\n")
-
-		await expect(readRepositoryState(repo)).resolves.toEqual({ kind: "repository", publishable: false })
+		await expect(readPublishState(repo, null)).resolves.toEqual({ kind: "nothing" })
 	})
 
 	it("honours origin's default branch name", async () => {
@@ -271,18 +182,17 @@ describe("readRepositoryState", () => {
 		run(repo, "branch", "-m", "trunk")
 		run(repo, "update-ref", "refs/remotes/origin/trunk", "HEAD")
 		run(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
-		await writeFile(join(repo, "file.txt"), "dirty\n")
 
-		await expect(readRepositoryState(repo)).resolves.toEqual({ kind: "repository", publishable: false })
+		await expect(readPublishState(repo, null)).resolves.toEqual({ kind: "nothing" })
 	})
 })
 
-describe("readRepositoryState without a usable repository", () => {
+describe("readPublishState without a usable repository", () => {
 	it("reports no repository outside git", async () => {
 		const dir = await mkdtemp(join(tmpdir(), "ferment-v3-not-git-"))
 		onTestFinished(() => rm(dir, { recursive: true, force: true }))
 
-		await expect(readRepositoryState(dir)).resolves.toEqual({ kind: "no_repository" })
+		await expect(readPublishState(dir, null)).resolves.toEqual({ kind: "no_repository" })
 	})
 
 	it("reports no repository before the first commit", async () => {
@@ -290,12 +200,12 @@ describe("readRepositoryState without a usable repository", () => {
 		onTestFinished(() => rm(dir, { recursive: true, force: true }))
 		run(dir, "init", "-q")
 
-		await expect(readRepositoryState(dir)).resolves.toEqual({ kind: "no_repository" })
+		await expect(readPublishState(dir, null)).resolves.toEqual({ kind: "no_repository" })
 	})
 
-	it("throws instead of hanging when the read is aborted", async () => {
+	it("reports unreadable, not no_repository, when the read is aborted", async () => {
 		const repo = await committedRepo()
 
-		await expect(readRepositoryState(repo, AbortSignal.abort())).rejects.toThrow()
+		await expect(readPublishState(repo, null, AbortSignal.abort())).resolves.toEqual({ kind: "unreadable" })
 	})
 })

@@ -20,7 +20,7 @@ function run(overrides?: Partial<FermentRun>): FermentRun {
 		objective: "Build the regular flow",
 		trigger: "command",
 		startedAt: "2026-12-09T10:00:00.000Z",
-		baseline: { head: "abc123", branch: "feat/ferment-v3", root: "/repo", fingerprint: "baseline" },
+		baseline: { head: "abc123", branch: "feat/ferment-v3", root: "/repo" },
 		phase: "working",
 		switchedToAuto: false,
 		...overrides,
@@ -134,5 +134,15 @@ describe("Ferment V3 run state without a baseline", () => {
 		const broken = { ...run(), baseline } as unknown as FermentRun
 
 		expect(latestFermentRun([entry(broken, "one")])).toBeUndefined()
+	})
+})
+
+describe("Ferment V3 run state from older session files", () => {
+	it("restores a run whose baseline still carries the retired fingerprint", () => {
+		const legacy = run({
+			baseline: { head: "abc", branch: null, root: "/repo", fingerprint: "old" } as unknown as FermentRun["baseline"],
+		})
+
+		expect(latestFermentRun([entry(legacy, "one")])).toEqual(legacy)
 	})
 })

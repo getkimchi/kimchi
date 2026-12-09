@@ -15,7 +15,7 @@ import { createSystemPromptBlocks } from "../prompt-construction/system-prompt-b
 import { currentBranch } from "../pull-request-status/branch-status.js"
 import { anchorDirectory, observedCommandDirectory } from "../pull-request-status/command-anchor.js"
 import { startFermentRun } from "./command.js"
-import { decideCompletion, type GitDelta, isParkedOnUser, readGitDelta, readRepositoryState } from "./completion.js"
+import { decideCompletion, isParkedOnUser, type PublishState, readPublishState } from "./completion.js"
 import { lookupDeadline, NEVER_ABORTED } from "./git.js"
 import { renderFermentPromptBlock } from "./prompt-block.js"
 import {
@@ -39,8 +39,12 @@ import {
 } from "./state.js"
 import { fermentRunEnded, fermentRunPrOpened, fermentRunPrWatchStarted } from "./telemetry.js"
 
-const NO_REPOSITORY_NOTICE = "No git repository, so /ferment didn't open a PR."
-const UNREADABLE_REPOSITORY_NOTICE = "/ferment couldn't read the git repository, so it didn't open a PR."
+/** Notices for runs that end without a PR for a reason other than "nothing changed". */
+const NOTICES: Partial<Record<PublishState["kind"], string>> = {
+	no_repository: "No git repository, so /ferment didn't open a PR.",
+	status_timeout: "/ferment couldn't check for uncommitted changes, so it didn't open a PR.",
+	unreadable: "/ferment couldn't read the git repository, so it didn't open a PR.",
+}
 
 export const FERMENT_PR_TURN_MESSAGE = "kimchi_ferment_pr_turn"
 
@@ -197,28 +201,12 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		if (run?.phase !== "working") return
 		const data = runtime(ctx, run)
 		if (data.objectiveTurn === false) return
-		let delta: GitDelta
-		// Set when a run without a baseline finds no usable repository (or can't read it) at completion.
-		let repositoryNotice: string | undefined
+		let state: PublishState
 		try {
 			const cwd = await anchorDirectory(ctx.cwd, data.observed, NEVER_ABORTED, lookupDeadline())
-			if (run.baseline) {
-				delta = await readGitDelta(cwd, run.baseline, NEVER_ABORTED)
-			} else {
-				delta = { headMoved: false, dirty: false }
-				try {
-					const state = await readRepositoryState(cwd, NEVER_ABORTED)
-					if (state.kind === "repository") delta = { headMoved: false, dirty: state.publishable }
-					else repositoryNotice = NO_REPOSITORY_NOTICE
-				} catch {
-					repositoryNotice = UNREADABLE_REPOSITORY_NOTICE
-				}
-			}
+			state = await readPublishState(cwd, run.baseline, NEVER_ABORTED)
 		} catch {
-			// Without a baseline the repository read above handles its own failures; this is the anchor lookup.
-			if (run.baseline) return
-			delta = { headMoved: false, dirty: false }
-			repositoryNotice = UNREADABLE_REPOSITORY_NOTICE
+			state = { kind: "unreadable" }
 		}
 		const assistant = event.context.contextMessages.findLast((message) => message.role === "assistant")
 		const decision = decideCompletion({
@@ -226,7 +214,7 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 			lastAssistant: assistant,
 			planMode: getPermissionMode(sessionId)?.mode === "plan",
 			pendingInput: ctx.hasPendingMessages(),
-			delta,
+			hasWork: state.kind === "publish",
 			retryAwaitingUser: data.awaitingUserSkipped,
 		})
 		if (decision.kind === "skip") {
@@ -235,9 +223,14 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		}
 		data.awaitingUserSkipped = false
 		if (decision.kind === "no_changes") {
-			const ended = stageFermentRun(sessionId, run, "ended", repositoryNotice ? "no_repository" : "no_changes")
+			const ended = stageFermentRun(
+				sessionId,
+				run,
+				"ended",
+				state.kind === "no_repository" ? "no_repository" : "no_changes",
+			)
 			data.pendingNoChanges = ended
-			data.pendingNoChangesNotice = repositoryNotice
+			data.pendingNoChangesNotice = NOTICES[state.kind]
 			return { entries: [...event.entries, runEntry(ended)] }
 		}
 		const opening = stageFermentRun(sessionId, run, "opening_pr")

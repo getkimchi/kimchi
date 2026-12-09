@@ -8,7 +8,7 @@ function run(phase: FermentRun["phase"]): FermentRun {
 		objective: "Implement V3",
 		trigger: "command",
 		startedAt: new Date().toISOString(),
-		baseline: { head: "before", branch: "main", root: "/repo", fingerprint: "baseline" },
+		baseline: { head: "before", branch: "main", root: "/repo" },
 		phase,
 		switchedToAuto: true,
 	}

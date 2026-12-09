@@ -120,7 +120,7 @@ describe("following the checkout's PR", () => {
 			objective: "Open the PR",
 			trigger: "command",
 			startedAt: new Date().toISOString(),
-			baseline: { head: "before", branch: "feature", root: "/repo", fingerprint: "baseline" },
+			baseline: { head: "before", branch: "feature", root: "/repo" },
 			phase: "opening_pr",
 			switchedToAuto: true,
 		})
