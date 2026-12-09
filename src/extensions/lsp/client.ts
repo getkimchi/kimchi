@@ -429,15 +429,44 @@ async function terminateProcessTree(client: LspClient): Promise<void> {
  *  is a different object and cannot overwrite this state. */
 const revokedTypeScriptClients = new Set<LspClient>()
 const revocationTeardowns = new Map<LspClient, Promise<void>>()
-/** Every workspace TypeScript chain whose process has not exited. Eviction
- *  and dead-client teardown drop a chain from `clients` before its process
- *  tree is gone, so revocation cannot rely on the registry alone. */
+/** Every workspace TypeScript chain whose process tree has not exited.
+ *  Eviction and dead-client teardown drop a chain from `clients` before its
+ *  process tree is gone, so revocation cannot rely on the registry alone. */
 const liveTypeScriptClients = new Set<LspClient>()
+const PROCESS_GROUP_POLL_MS = 250
 
 /** Fake test processes never exit, so their chains would leak into later
- *  revocation tests. Production chains leave the set on process exit. */
+ *  revocation tests. Production chains leave the set when their tree exits. */
 export function resetLiveTypeScriptClientsForTests(): void {
 	liveTypeScriptClients.clear()
+}
+
+function processGroupAlive(client: LspClient): boolean {
+	const pid = client.proc.pid
+	if (process.platform === "win32" || pid === undefined || goneProcessGroups.has(client)) return false
+	try {
+		process.kill(-pid, 0)
+		return true
+	} catch (err) {
+		// EPERM still proves the group exists.
+		return !hasErrnoCode(err, "ESRCH")
+	}
+}
+
+/** A leader can exit while a same-group descendant keeps running, so keep the
+ *  chain revocable until its POSIX group is empty. Stop polling as soon as
+ *  the group is gone: after that its id can belong to an unrelated group. */
+function untrackWhenProcessTreeExits(client: LspClient): void {
+	if (!processGroupAlive(client)) {
+		liveTypeScriptClients.delete(client)
+		return
+	}
+	const timer = setInterval(() => {
+		if (liveTypeScriptClients.has(client) && processGroupAlive(client)) return
+		clearInterval(timer)
+		liveTypeScriptClients.delete(client)
+	}, PROCESS_GROUP_POLL_MS)
+	timer.unref?.()
 }
 
 function detachTypeScriptClient(client: LspClient): void {
@@ -578,7 +607,7 @@ export async function getOrCreateClient(
 
 		// biome-ignore lint/suspicious/noExplicitAny: Bun not typed without @types/bun
 		;(proc as any).exited.then(() => {
-			liveTypeScriptClients.delete(client)
+			if (client.workspaceTypeScript) untrackWhenProcessTreeExits(client)
 			// This handler runs when the process dies — possibly during/after
 			// an eviction grace window in which a same-key respawn A' already
 			// took the registry slot. Deleting by key would drop A' from every

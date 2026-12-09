@@ -170,7 +170,9 @@ grant in the same session starts TypeScript again on the next file touch or
 tool call.
 
 On macOS and Linux, each TypeScript server runs in its own process group.
-Revocation kills the group and waits until no process in it remains. On
+Revocation kills the group and waits until no process in it remains. A
+descendant that is still running after its server process exited stays
+tracked until its group is empty, so a later revocation still kills it. On
 Windows, revocation runs `taskkill /T /F` on the server and waits for the
 server process to exit. Kimchi trusts the `taskkill` result for the
 descendants and does not check each `tsserver` child on its own.

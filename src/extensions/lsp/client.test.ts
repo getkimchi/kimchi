@@ -743,6 +743,56 @@ setInterval(() => {}, 1000)
 		expect(signalAttempts(kill)).toBe(0)
 	})
 
+	it.skipIf(process.platform === "win32")(
+		"revocation kills a same-group descendant that outlived the classic wrapper",
+		async () => {
+			const childPath = join(fixtureDir, "child.pid")
+			const classic = await getOrCreateClient(
+				config("typescript-language-server", writeFakeServer(), childPath),
+				join(fixtureDir, "classic"),
+				workspaceScope,
+			)
+			const parentPid = classic.proc.pid
+			if (parentPid === undefined) throw new Error("classic parent PID missing")
+			const childPid = Number(readFileSync(childPath, "utf-8"))
+			process.kill(parentPid, "SIGKILL")
+			await classic.proc.exited
+			expect(pidIsAlive(childPid)).toBe(true)
+			setProjectWorkspaceCodeAllowed(fixtureDir, false)
+
+			await terminateWorkspaceTypeScriptClients()
+
+			expect(pidIsAlive(childPid)).toBe(false)
+		},
+	)
+
+	it.skipIf(process.platform === "win32")(
+		"stops tracking an exited wrapper once its last descendant exits, so revocation sends no signal",
+		async () => {
+			const childPath = join(fixtureDir, "child.pid")
+			const classic = await getOrCreateClient(
+				config("typescript-language-server", writeFakeServer(), childPath),
+				join(fixtureDir, "classic"),
+				workspaceScope,
+			)
+			const parentPid = classic.proc.pid
+			if (parentPid === undefined) throw new Error("classic parent PID missing")
+			const childPid = Number(readFileSync(childPath, "utf-8"))
+			process.kill(parentPid, "SIGKILL")
+			await classic.proc.exited
+			process.kill(childPid, "SIGKILL")
+			await waitForPidDeath(childPid)
+			// Let the group poll notice that the group is empty.
+			await new Promise((resolve) => setTimeout(resolve, 750))
+			const kill = vi.spyOn(process, "kill")
+			setProjectWorkspaceCodeAllowed(fixtureDir, false)
+
+			await terminateWorkspaceTypeScriptClients()
+
+			expect(signalAttempts(kill)).toBe(0)
+		},
+	)
+
 	it("revocation rejects an initializing creator with a trust-policy error", async () => {
 		const creator = getOrCreateClient(
 			config("typescript-native", writeFakeServer(false)),
