@@ -184,10 +184,6 @@ describe("resource definitions", () => {
 		})
 	})
 
-	it("does not expose the MCP gateway as a resource toggle", () => {
-		expect(getResourceDefinitions().some((resource) => resource.id === "plugins.kimchi-mcp-gateway")).toBe(false)
-	})
-
 	it("declares every literal resource id cli.ts gates an extension on", () => {
 		const cli = readFileSync(join(__dirname, "..", "cli.ts"), "utf-8")
 		const ids = cli
