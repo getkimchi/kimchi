@@ -66,7 +66,7 @@ export async function promptQuestionnaireBeforeSession<T>(
 	const input = io.stdin
 	const output = io.stdout
 	const wasRaw = input.isRaw
-	let selected!: T
+	let _selected!: T
 	let finished = false
 	let component: (Component & { dispose?(): void }) | undefined
 	let complete: (result: T) => void = () => {}
@@ -74,7 +74,7 @@ export async function promptQuestionnaireBeforeSession<T>(
 		complete = (result: T) => {
 			if (finished) return
 			finished = true
-			selected = result
+			_selected = result
 			resolve(result)
 		}
 	})

@@ -337,10 +337,7 @@ export async function runTeleport(rawArgs: string, ctx: TeleportContext): Promis
 
 		progress.step("Opening session")
 		if (existing.some((s) => s.name === sessionName)) {
-			refuse(
-				ctx,
-				`Session "${sessionName}" already exists in workspace ${workspaceId}. Use /remote to attach.`,
-			)
+			refuse(ctx, `Session "${sessionName}" already exists in workspace ${workspaceId}. Use /remote to attach.`)
 		}
 		const sessionCwd = clonePlan
 			? remoteDest

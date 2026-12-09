@@ -1,6 +1,7 @@
 import { mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { runFirstWorkspaceSetupInSessionDefault } from "../../../commands/first-workspace-setup.js"
 import { existingWorkspaces } from "../../../commands/start-remote-workspace.js"
 import { authenticateWorkspaceProbe } from "../../../sandbox/cloud/auth.js"
 import { verifyApiKey } from "../../../sandbox/cloud/keys.js"
@@ -10,15 +11,14 @@ import { listWorkspaces } from "../../../sandbox/cloud/workspaces.js"
 import { WorkerClient } from "../../../sandbox/worker/client.js"
 import { listSessions } from "../../../sandbox/worker/sessions.js"
 import type { Session } from "../../../sandbox/worker/types.js"
-import { runFirstWorkspaceSetupInSessionDefault } from "../../../commands/first-workspace-setup.js"
+import { setRemoteWorkspacePresentation } from "../../remote-workspace-prototype-context.js"
 import { rememberLastWorkspace, saveStartLocation } from "../../remote-workspace-prototype-preferences.js"
+import { isRemoteWorkspacePrototype } from "../../remote-workspace-prototype-quiet.js"
 import {
-	type MockRemoteSession,
 	MOCK_REMOTE_SESSIONS,
+	type MockRemoteSession,
 	remoteSessionsFor,
 } from "../../remote-workspace-prototype-sessions.js"
-import { setRemoteWorkspacePresentation } from "../../remote-workspace-prototype-context.js"
-import { isRemoteWorkspacePrototype } from "../../remote-workspace-prototype-quiet.js"
 import { isVisibleSession } from "../session-filter.js"
 import { ensureIncludeDirective, syncSshConfig } from "../ssh-config/sync.js"
 import type { TeleportContext } from "../types.js"
@@ -84,10 +84,7 @@ function startPrototypeNewSession(workspace: RemoteWorkspaceNode): void {
 }
 
 /** Prototype: Enter on a workspace opens a local bash that looks like an SSH shell. */
-async function openPrototypeWorkspaceTerminal(
-	ctx: TeleportContext,
-	workspace: RemoteWorkspaceNode,
-): Promise<void> {
+async function openPrototypeWorkspaceTerminal(ctx: TeleportContext, workspace: RemoteWorkspaceNode): Promise<void> {
 	const name = workspace.row.name
 	info(ctx, `Connecting to ${name}…`)
 	const dir = mkdtempSync(join(tmpdir(), "kimchi-proto-ssh-"))
@@ -115,7 +112,7 @@ async function openPrototypeWorkspaceTerminal(
 /** After create → Start Remote: switch this session in place (no /remote picker). */
 async function createPrototypeWorkspaceAndMaybeStartRemote(ctx: TeleportContext): Promise<boolean> {
 	const ready = await runFirstWorkspaceSetupInSessionDefault({ cwd: ctx.cwd, ui: ctx.ui })
-	if (!ready || ready.entry !== "kimchi") return false
+	if (ready?.entry !== "kimchi") return false
 	setRemoteWorkspacePresentation(
 		{
 			workspaceName: ready.workspaceName,
@@ -194,10 +191,7 @@ export async function runRemoteSessions(_args: string, ctx: TeleportContext): Pr
 			}
 			if (result.action === "open-session") {
 				openPrototypeRemoteSession(result.node)
-				info(
-					ctx,
-					`Opened “${result.node.sessionName}” in ${result.node.workspaceName}. This session is now Remote.`,
-				)
+				info(ctx, `Opened “${result.node.sessionName}” in ${result.node.workspaceName}. This session is now Remote.`)
 				return
 			}
 			if (result.action === "new-session") {
@@ -372,4 +366,3 @@ export function toRow(ws: Workspace, s: Session): SessionRow {
 		lastActivityAt: s.lastActivityAt ? new Date(s.lastActivityAt) : undefined,
 	}
 }
-

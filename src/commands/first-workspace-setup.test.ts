@@ -129,7 +129,7 @@ describe("first workspace setup (to-be)", () => {
 			})
 			expect(ctx.ui.custom).toHaveBeenCalledTimes(1)
 			expect(openBrowser).toHaveBeenCalledWith(expect.stringContaining("github.com/login/oauth"))
-			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining('Workspace “project” is ready'), "info")
+			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Workspace “project” is ready"), "info")
 			expect(accountWorkspaces()).toBe("one")
 			expect(JSON.parse(readFileSync(join(dir, "account.json"), "utf8"))).toEqual({ workspaces: "one" })
 			expect(readWorkspacePreferences()).toMatchObject({

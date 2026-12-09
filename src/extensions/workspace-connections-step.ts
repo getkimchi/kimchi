@@ -3,7 +3,7 @@
  * When the user returns (prototype wait), the row shows connected.
  */
 import type { Theme } from "@earendil-works/pi-coding-agent"
-import { type Component, matchesKey, truncateToWidth, type TUI } from "@earendil-works/pi-tui"
+import { type Component, matchesKey, type TUI, truncateToWidth } from "@earendil-works/pi-tui"
 import {
 	connectionsFor,
 	GIT_AUTH_URL,
@@ -13,9 +13,7 @@ import {
 	type WorkspaceConnectionId,
 } from "./remote-workspace-prototype-connections.js"
 
-export type WorkspaceConnectionsStepResult =
-	| { action: "continue"; connectionIds: string[] }
-	| { action: "cancelled" }
+export type WorkspaceConnectionsStepResult = { action: "continue"; connectionIds: string[] } | { action: "cancelled" }
 
 export interface WorkspaceConnectionsStepDeps {
 	openBrowser(url: string): Promise<unknown>
@@ -24,7 +22,7 @@ export interface WorkspaceConnectionsStepDeps {
 }
 
 const CONNECT_WAIT_MS = 1_500
-const CONTINUE_ID = "continue" as const
+const _CONTINUE_ID = "continue" as const
 
 type Row =
 	| { kind: "connection"; id: WorkspaceConnectionId; label: string; connected: boolean; account?: string }
@@ -184,31 +182,25 @@ export class WorkspaceConnectionsStep implements Component {
 export async function promptWorkspaceConnections(
 	ctx: {
 		ui: {
-			custom: <T>(
-				factory: (
-					tui: TUI,
-					theme: Theme,
-					kb: unknown,
-					done: (result: T) => void,
-				) => Component,
-			) => Promise<T>
+			custom: <T>(factory: (tui: TUI, theme: Theme, kb: unknown, done: (result: T) => void) => Component) => Promise<T>
 			notify: (message: string, level?: "info" | "warning" | "error") => void
 		}
 	},
 	workspaceName: string,
 	deps: WorkspaceConnectionsStepDeps,
 ): Promise<WorkspaceConnectionsStepResult> {
-	return ctx.ui.custom<WorkspaceConnectionsStepResult>((tui, theme, _kb, done) =>
-		new WorkspaceConnectionsStep(
-			theme,
-			tui,
-			workspaceName,
-			{
-				...deps,
-				notify: deps.notify ?? ((message, level) => ctx.ui.notify(message, level)),
-			},
-			done,
-		),
+	return ctx.ui.custom<WorkspaceConnectionsStepResult>(
+		(tui, theme, _kb, done) =>
+			new WorkspaceConnectionsStep(
+				theme,
+				tui,
+				workspaceName,
+				{
+					...deps,
+					notify: deps.notify ?? ((message, level) => ctx.ui.notify(message, level)),
+				},
+				done,
+			),
 	)
 }
 

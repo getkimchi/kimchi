@@ -1,13 +1,8 @@
 import { confirm, isCancel, note, spinner } from "@clack/prompts"
 import open from "open"
 import { resolveEndpoints } from "../config.js"
-import {
-	accountHasWorkspaces,
-	writeAccountWorkspaces,
-} from "../extensions/remote-workspace-prototype-account.js"
-import {
-	setRemoteWorkspacePresentation,
-} from "../extensions/remote-workspace-prototype-context.js"
+import { accountHasWorkspaces, writeAccountWorkspaces } from "../extensions/remote-workspace-prototype-account.js"
+import { setRemoteWorkspacePresentation } from "../extensions/remote-workspace-prototype-context.js"
 import { rememberLastWorkspace, saveStartLocation } from "../extensions/remote-workspace-prototype-preferences.js"
 
 export interface NewWorkspacePromptDependencies {
@@ -26,11 +21,14 @@ export interface NewWorkspacePromptDependencies {
 	 */
 	chooseSetupPath?(): Promise<"kimchi" | "console" | undefined>
 	/** Stepped terminal create (template → Git → …). Inject in tests. */
-	runKimchiSetup?(cwd: string): Promise<{
-		workspaceName: string
-		templateName: string
-		branch?: string
-	} | undefined>
+	runKimchiSetup?(cwd: string): Promise<
+		| {
+				workspaceName: string
+				templateName: string
+				branch?: string
+		  }
+		| undefined
+	>
 }
 
 /**
@@ -56,7 +54,6 @@ export const NO_WORKSPACE_KIMCHI_SETUP_MESSAGE =
 
 /** How long the prototype pretends the console takes to create the first workspace. */
 export const WORKSPACE_CREATE_WAIT_MS = 5_000
-
 
 function consoleUrl(path: string, webAppUrl: string): string {
 	return `${webAppUrl.replace(/\/+$/, "")}/${path}`

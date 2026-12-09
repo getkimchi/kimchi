@@ -2,11 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import {
-	isPrototypeUxV2,
-	readPrototypeUxVersion,
-	writePrototypeUxVersion,
-} from "./remote-workspace-prototype-ux.js"
+import { isPrototypeUxV2, readPrototypeUxVersion, writePrototypeUxVersion } from "./remote-workspace-prototype-ux.js"
 
 describe("remote-workspace-prototype-ux", () => {
 	const dirs: string[] = []

@@ -1,10 +1,7 @@
 import { note } from "@clack/prompts"
 import { CREATE_WORKSPACE_CHOICE, remoteSetupQuestions } from "../extensions/remote-start-questionnaire.js"
 import { accountWorkspaces } from "../extensions/remote-workspace-prototype-account.js"
-import {
-	type RemoteWorkspacePresentation,
-	setRemoteWorkspacePresentation,
-} from "../extensions/remote-workspace-prototype-context.js"
+import { setRemoteWorkspacePresentation } from "../extensions/remote-workspace-prototype-context.js"
 import {
 	readWorkspacePreferences,
 	rememberLastWorkspace,

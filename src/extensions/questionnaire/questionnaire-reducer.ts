@@ -279,7 +279,7 @@ function saveMultiAnswer(s: MutableState, q: Question): void {
 /** Open the free-text editor for the current text question (answer or defaultValue). */
 function openTextQuestionInput(s: MutableState, effects: QuestionnaireEffect[]): boolean {
 	const q = mutableCurrentQuestion(s)
-	if (!q || q.type !== "text") return false
+	if (q?.type !== "text") return false
 	s.inputMode = true
 	s.inputQuestionId = q.id
 	effects.push({ kind: "editor-set-text", text: textPrefill(q, s.answers) })

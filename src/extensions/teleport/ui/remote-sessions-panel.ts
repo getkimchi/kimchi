@@ -44,9 +44,7 @@ interface PickerTui {
 	terminal: { rows: number; cols?: number }
 }
 
-type View =
-	| { level: "workspaces" }
-	| { level: "sessions"; workspace: RemoteWorkspaceNode; workspaceIndex: number }
+type View = { level: "workspaces" } | { level: "sessions"; workspace: RemoteWorkspaceNode; workspaceIndex: number }
 
 function formatAbsoluteTime(d: Date): string {
 	// Stable, locale-independent representation for the details view.
@@ -116,9 +114,7 @@ const MIN_COL_WIDTH = 8
 const COL_GAP = "   "
 const COL_GAP_WIDTH = COL_GAP.length
 
-type Entry =
-	| { kind: "workspace"; node: RemoteWorkspaceNode }
-	| { kind: "session"; node: RemoteSessionNode }
+type Entry = { kind: "workspace"; node: RemoteWorkspaceNode } | { kind: "session"; node: RemoteSessionNode }
 
 function entryStatus(entry: Entry): CombinedStatus {
 	if (entry.kind === "session") return entry.node.status
@@ -279,9 +275,7 @@ export class RemoteSessionsPanel implements Component {
 			]
 		}
 		const parent =
-			this.view.level === "sessions"
-				? this.view.workspace
-				: this.nodes.find((n) => n.sessions.includes(entry.node))
+			this.view.level === "sessions" ? this.view.workspace : this.nodes.find((n) => n.sessions.includes(entry.node))
 		return [
 			["Type", "session"],
 			["Session", entry.node.sessionName || "-"],
@@ -324,7 +318,12 @@ export class RemoteSessionsPanel implements Component {
 		const nameW = Math.max(MIN_COL_WIDTH, contentW - fixedNoFlex)
 
 		const headerCells = showSessionsCol
-			? [pad(nameHeader, nameW), pad(HEADERS.sessions, sessionsWidth), pad(HEADERS.status, statusWidth), HEADERS.lastActivity]
+			? [
+					pad(nameHeader, nameW),
+					pad(HEADERS.sessions, sessionsWidth),
+					pad(HEADERS.status, statusWidth),
+					HEADERS.lastActivity,
+				]
 			: [pad(nameHeader, nameW), pad(HEADERS.status, statusWidth), HEADERS.lastActivity]
 		const headerLine = headerCells.join(COL_GAP)
 
@@ -404,9 +403,7 @@ export class RemoteSessionsPanel implements Component {
 		} else if (entries.length === 0) {
 			lines.push(emptyRow())
 			const text =
-				this.view.level === "sessions"
-					? "  (no sessions in this workspace)"
-					: "  You don't have any workspaces yet"
+				this.view.level === "sessions" ? "  (no sessions in this workspace)" : "  You don't have any workspaces yet"
 			lines.push(ansiRow(dim(text), text.length))
 			for (let i = 1; i < viewportRows; i++) lines.push(emptyRow())
 			lines.push(emptyRow())

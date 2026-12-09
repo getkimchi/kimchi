@@ -5,9 +5,9 @@
  */
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent"
 import type { TUI } from "@earendil-works/pi-tui"
-import { resolveEndpoints } from "../config.js"
 import { planRemoteFolder } from "../commands/git-branches.js"
 import { promptQuestionnaireBeforeSession } from "../commands/remote-start-terminal-questionnaire.js"
+import { resolveEndpoints } from "../config.js"
 import {
 	createQuestionForm,
 	type Question,
@@ -157,7 +157,7 @@ export function workspaceCreationQuestions(): Question[] {
 			],
 			allowOther: false,
 			required: true,
-		}
+		},
 	]
 }
 
@@ -177,9 +177,7 @@ export function parseWorkspaceCreationAnswers(
 	if (!workspaceName) return { kind: "cancelled" }
 	const connections = byId.get("connections")
 	const connectionIds =
-		connections?.value === "continue"
-			? []
-			: (connections?.values ?? (connections?.value ? [connections.value] : []))
+		connections?.value === "continue" ? [] : (connections?.values ?? (connections?.value ? [connections.value] : []))
 	const openCredentials = byId.get("credentials")?.value === "open-console"
 	return {
 		kind: "ready",
@@ -196,8 +194,7 @@ export async function handleConnectionsMultiToggle(
 	deps: WorkspaceCreationFlowDeps,
 ): Promise<void> {
 	if (event.questionId !== "connections") return
-	const workspaceName =
-		event.answers.find((answer) => answer.id === "name")?.value?.trim() || "workspace"
+	const workspaceName = event.answers.find((answer) => answer.id === "name")?.value?.trim() || "workspace"
 	const app = PROTOTYPE_OAUTH_APPS.find((entry) => entry.id === event.optionId)
 	if (!app) return
 
@@ -266,8 +263,7 @@ async function finishCreation(
 		await deps.wait(CREDENTIALS_WAIT_MS)
 	}
 	const created = await createWorkspace(options.cwd, parsed.workspaceName, deps)
-	const entry =
-		(await deps.chooseEntry?.(parsed.workspaceName)) ?? (await defaultChooseEntry(parsed.workspaceName))
+	const entry = (await deps.chooseEntry?.(parsed.workspaceName)) ?? (await defaultChooseEntry(parsed.workspaceName))
 	if (!entry) return { action: "cancelled" }
 	if (entry === "ssh") {
 		return { action: "ssh", workspaceName: parsed.workspaceName, templateName: parsed.templateName }
@@ -296,26 +292,17 @@ function buildCreationForm(
 	done: (result: QuestionFormResult) => void,
 	deps: WorkspaceCreationFlowDeps,
 ) {
-	return createQuestionForm(
-		tui,
-		theme,
-		workspaceCreationQuestions(),
-		{ title: "Create your first workspace" },
-		done,
-		{
-			onMultiToggle: (event) => handleConnectionsMultiToggle(event, deps),
-			submitLabel: "Create workspace",
-		},
-	)
+	return createQuestionForm(tui, theme, workspaceCreationQuestions(), { title: "Create your first workspace" }, done, {
+		onMultiToggle: (event) => handleConnectionsMultiToggle(event, deps),
+		submitLabel: "Create workspace",
+	})
 }
 
 async function promptCreationForm(
 	host: { custom: ExtensionContext["ui"]["custom"] },
 	deps: WorkspaceCreationFlowDeps,
 ): Promise<QuestionFormResult> {
-	return host.custom<QuestionFormResult>((tui, theme, _kb, done) =>
-		buildCreationForm(tui, theme, done, deps),
-	)
+	return host.custom<QuestionFormResult>((tui, theme, _kb, done) => buildCreationForm(tui, theme, done, deps))
 }
 
 /** In-session: Name → Template → Connections → Credentials → create. */

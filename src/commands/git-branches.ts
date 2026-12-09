@@ -79,11 +79,7 @@ export const EMPTY_FOLDER_DIR = "sandbox/kimchi"
 
 /** Safe single path segment from a local folder name. */
 function sandboxFolderSegment(folder: string): string {
-	return (
-		folder
-			.replace(/[^A-Za-z0-9._-]+/g, "-")
-			.replace(/^-+|-+$/g, "") || "folder"
-	)
+	return folder.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "folder"
 }
 
 /** The empty folder a not-a-git-folder start runs in, e.g. "~/sandbox/kimchi/notes". */

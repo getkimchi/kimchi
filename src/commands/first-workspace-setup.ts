@@ -123,10 +123,7 @@ export async function runFirstWorkspaceSetupInSession(
 	if (result.action === "open-templates-console") {
 		const url = templatesConsoleUrl()
 		await deps.openBrowser(url)
-		ctx.ui.notify(
-			`Opened templates in the console:\n${url}\nCreate a template there, then run /remote again.`,
-			"info",
-		)
+		ctx.ui.notify(`Opened templates in the console:\n${url}\nCreate a template there, then run /remote again.`, "info")
 		return undefined
 	}
 
@@ -150,9 +147,7 @@ const DEFAULT_DEPS: FirstWorkspaceSetupDependencies = {
 }
 
 /** After the workspace exists: offer to start a Remote session now (legacy helper for console path). */
-export async function offerStartRemoteSession(
-	ctx: Pick<FirstWorkspaceSessionUi, "ui">,
-): Promise<boolean> {
+export async function offerStartRemoteSession(ctx: Pick<FirstWorkspaceSessionUi, "ui">): Promise<boolean> {
 	const choice = await ctx.ui.select("Your workspace is ready. Start a Remote Kimchi session now?", [
 		START_REMOTE_KIMCHI,
 		NOT_NOW,
@@ -170,10 +165,7 @@ export async function runFirstWorkspaceSetupBeforeSession(
 	deps: FirstWorkspaceSetupDependencies = DEFAULT_DEPS,
 ): Promise<FirstWorkspaceAnswers | undefined> {
 	const wait = deps.wait ?? defaultWait
-	const result = await promptWorkspaceCreationBeforeSession(
-		{ cwd },
-		{ openBrowser: deps.openBrowser, wait },
-	)
+	const result = await promptWorkspaceCreationBeforeSession({ cwd }, { openBrowser: deps.openBrowser, wait })
 
 	if (result.action === "cancelled") return undefined
 

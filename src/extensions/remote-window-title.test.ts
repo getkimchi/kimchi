@@ -34,9 +34,7 @@ describe("window title while remote", () => {
 
 		it("remote with feature/checkout: the directory is still the repo clone folder", () => {
 			setRemoteWorkspacePresentation({ ...remote, repoFolder: "shop", branch: "feature/checkout" })
-			expect(buildWindowTitle(undefined, "/work/shop")).toBe(
-				`kimchi - Remote - feature/checkout - ~/shop`,
-			)
+			expect(buildWindowTitle(undefined, "/work/shop")).toBe(`kimchi - Remote - feature/checkout - ~/shop`)
 		})
 
 		it("remote in the home folder: no branch, directory is ~/sandbox", () => {
@@ -46,9 +44,7 @@ describe("window title while remote", () => {
 
 		it("remote in an empty folder: no branch, directory is the empty sandbox folder", () => {
 			setRemoteWorkspacePresentation({ ...remote, emptyFolder: "notes" })
-			expect(buildWindowTitle(undefined, "/work/shop")).toBe(
-				`kimchi - Remote - ~/sandbox/kimchi/notes`,
-			)
+			expect(buildWindowTitle(undefined, "/work/shop")).toBe(`kimchi - Remote - ~/sandbox/kimchi/notes`)
 		})
 
 		it("uses the directory on the workspace, never the local folder", () => {
@@ -65,11 +61,8 @@ describe("window title while remote", () => {
 
 		it("puts the session name after Remote when there is one", () => {
 			setRemoteWorkspacePresentation({ ...remote, repoFolder: "shop", branch: "main" })
-			expect(buildWindowTitle("fix tests", "/work/shop")).toBe(
-				`kimchi - Remote - fix tests - main - ~/shop`,
-			)
+			expect(buildWindowTitle("fix tests", "/work/shop")).toBe(`kimchi - Remote - fix tests - main - ~/shop`)
 		})
-
 	})
 
 	describe("sanitizeTitle", () => {
@@ -183,8 +176,7 @@ describe("window title while remote", () => {
 			proto.updateTerminalTitle.call(instance)
 			proto.updateTerminalTitle.call(instance)
 			expect(setTitle).toHaveBeenCalledTimes(2)
-			for (const [title] of setTitle.mock.calls)
-				expect(title).toBe("kimchi - Remote - fix tests - ~/sandbox")
+			for (const [title] of setTitle.mock.calls) expect(title).toBe("kimchi - Remote - fix tests - ~/sandbox")
 		})
 
 		it("falls back to upstream's title if the session cannot be read", () => {

@@ -412,10 +412,7 @@ describe("LogoHeader", () => {
 			const rows = lines.map((row) => row.split("│").slice(-2, -1)[0] ?? "")
 			const ruleAt = rows.findIndex((row) => /─{10,}/.test(row))
 			expect(ruleAt).toBeGreaterThan(0)
-			const above = rows
-				.slice(0, ruleAt)
-				.join(" ")
-				.replace(/\s+/g, " ")
+			const above = rows.slice(0, ruleAt).join(" ").replace(/\s+/g, " ")
 			const below = rows
 				.slice(ruleAt + 1)
 				.join(" ")

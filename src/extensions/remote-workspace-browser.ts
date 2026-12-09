@@ -19,19 +19,11 @@ import { runNewWorkspace } from "../commands/new-workspace.js"
 import { existingWorkspaces, runStartRemoteWorkspace } from "../commands/start-remote-workspace.js"
 import {
 	type RemoteWorkspacePresentation,
-	readRemoteWorkspacePresentation,
 	setRemoteWorkspacePresentation,
 } from "./remote-workspace-prototype-context.js"
-import {
-	pinWorkspace,
-	rememberLastWorkspace,
-	saveStartLocation,
-} from "./remote-workspace-prototype-preferences.js"
-import { remoteSessionsFor, type MockRemoteSession } from "./remote-workspace-prototype-sessions.js"
-import {
-	RemoteWorkspacesPicker,
-	type RemoteWorkspacesPickerResult,
-} from "./remote-workspaces-picker.js"
+import { pinWorkspace, rememberLastWorkspace, saveStartLocation } from "./remote-workspace-prototype-preferences.js"
+import { type MockRemoteSession, remoteSessionsFor } from "./remote-workspace-prototype-sessions.js"
+import { RemoteWorkspacesPicker, type RemoteWorkspacesPickerResult } from "./remote-workspaces-picker.js"
 
 export interface WorkspaceBrowserTheme {
 	fg(color: string, text: string): string
@@ -436,16 +428,12 @@ async function promptRemoteWorkspacesPicker(): Promise<RemoteWorkspacesPickerRes
 		complete = resolve
 	})
 
-	const picker = new RemoteWorkspacesPicker(
-		PRE_SESSION_PICKER_THEME,
-		{ requestRender: draw },
-		(value) => {
-			if (finished) return
-			finished = true
-			selected = value
-			complete()
-		},
-	)
+	const picker = new RemoteWorkspacesPicker(PRE_SESSION_PICKER_THEME, { requestRender: draw }, (value) => {
+		if (finished) return
+		finished = true
+		selected = value
+		complete()
+	})
 
 	function draw(): void {
 		output.write("\x1b[2J\x1b[H")

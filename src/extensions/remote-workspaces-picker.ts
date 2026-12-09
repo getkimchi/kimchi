@@ -10,8 +10,8 @@ import {
 	fuzzyFilter,
 	Input,
 	matchesKey,
-	truncateToWidth,
 	type TUI,
+	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui"
 import { existingWorkspaces } from "../commands/start-remote-workspace.js"
@@ -94,11 +94,7 @@ export class RemoteWorkspacesPicker implements Component {
 
 		const lines: string[] = [
 			paint.bold(paint.text("Remote Workspaces")),
-			paint.dim(
-				emptyAccount
-					? "You don’t have any Remote workspaces yet."
-					: "Enter connects you to a workspace.",
-			),
+			paint.dim(emptyAccount ? "You don’t have any Remote workspaces yet." : "Enter connects you to a workspace."),
 			...this.search.render(w).map((line) => truncateToWidth(line, w, "…")),
 			"",
 		]
@@ -154,8 +150,7 @@ export class RemoteWorkspacesPicker implements Component {
 
 	private rows(): ListRow[] {
 		const workspaces = existingWorkspaces()
-		const current =
-			this.options.currentWorkspaceName ?? readRemoteWorkspacePresentation()?.workspaceName
+		const current = this.options.currentWorkspaceName ?? readRemoteWorkspacePresentation()?.workspaceName
 		const query = this.search.getValue().trim()
 		const matching = query
 			? fuzzyFilter([...workspaces], query, (workspace) => `${workspace.workspaceName} ${workspace.templateName}`)

@@ -21,10 +21,7 @@ export function formatWorkspacesList(): string {
 		].join("\n")
 	}
 
-	const lines: string[] = [
-		`${workspaces.length} workspace${workspaces.length === 1 ? "" : "s"}`,
-		"",
-	]
+	const lines: string[] = [`${workspaces.length} workspace${workspaces.length === 1 ? "" : "s"}`, ""]
 
 	for (const workspace of workspaces) {
 		lines.push(`${workspace.workspaceName}  (${workspace.templateName} · ${workspace.status})`)

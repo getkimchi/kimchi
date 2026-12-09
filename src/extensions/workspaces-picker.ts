@@ -11,15 +11,12 @@ import {
 	fuzzyFilter,
 	Input,
 	matchesKey,
-	truncateToWidth,
 	type TUI,
+	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui"
 import { existingWorkspaces } from "../commands/start-remote-workspace.js"
-import {
-	connectionsFor,
-	type WorkspaceConnection,
-} from "./remote-workspace-prototype-connections.js"
+import { connectionsFor, type WorkspaceConnection } from "./remote-workspace-prototype-connections.js"
 import type { RemoteWorkspacePresentation } from "./remote-workspace-prototype-context.js"
 import { readRemoteWorkspacePresentation } from "./remote-workspace-prototype-context.js"
 
@@ -34,9 +31,7 @@ type ListRow =
 	| { kind: "switch"; workspaceName: string; templateName: string; isCurrent: boolean }
 	| { kind: "edit"; workspaceName: string; templateName: string }
 
-type EditRow =
-	| { kind: "connection"; connection: WorkspaceConnection }
-	| { kind: "connect-github" }
+type EditRow = { kind: "connection"; connection: WorkspaceConnection } | { kind: "connect-github" }
 
 export interface WorkspacesPickerOptions {
 	/** Workspace currently attached to this session (shown with a `current` tag). */
@@ -52,7 +47,6 @@ export class WorkspacesPicker implements Component {
 	private selected = 0
 	private confirmingWorkspace: string | undefined
 	private cachedListRows: ListRow[] = []
-	private cachedEditRows: EditRow[] = []
 	private view: "list" | "edit" = "list"
 	private editing: { workspaceName: string; templateName: string } | undefined
 
@@ -90,8 +84,7 @@ export class WorkspacesPicker implements Component {
 			if (data === "y" || data === "Y") {
 				const row = this.listRows().find(
 					(entry) =>
-						(entry.kind === "switch" || entry.kind === "workspace") &&
-						entry.workspaceName === this.confirmingWorkspace,
+						(entry.kind === "switch" || entry.kind === "workspace") && entry.workspaceName === this.confirmingWorkspace,
 				)
 				if (row && (row.kind === "switch" || row.kind === "workspace")) {
 					this.done({
@@ -198,11 +191,7 @@ export class WorkspacesPicker implements Component {
 					this.confirmingWorkspace === row.workspaceName
 				) {
 					lines.push(
-						truncateToWidth(
-							`  ${this.theme.fg("warning", "[Switch? Starts a new conversation (y/n)]")}`,
-							w,
-							"…",
-						),
+						truncateToWidth(`  ${this.theme.fg("warning", "[Switch? Starts a new conversation (y/n)]")}`, w, "…"),
 					)
 				}
 			}
@@ -238,9 +227,7 @@ export class WorkspacesPicker implements Component {
 
 		const lines: string[] = [
 			paint.bold(paint.text("Edit workspace")),
-			editing
-				? paint.dim(`${editing.workspaceName} · ${editing.templateName}`)
-				: paint.dim("Unknown workspace"),
+			editing ? paint.dim(`${editing.workspaceName} · ${editing.templateName}`) : paint.dim("Unknown workspace"),
 			"",
 			paint.bold(paint.text("Connections")),
 		]
@@ -255,9 +242,7 @@ export class WorkspacesPicker implements Component {
 			paint.dim("Keyboard: ") +
 				paint.accent("↑/↓") +
 				paint.dim(" Navigate  ") +
-				(rows[this.selected]?.kind === "connect-github"
-					? paint.accent("enter") + paint.dim(` ${enterHint}  `)
-					: "") +
+				(rows[this.selected]?.kind === "connect-github" ? paint.accent("enter") + paint.dim(` ${enterHint}  `) : "") +
 				paint.accent("esc") +
 				paint.dim(" Back"),
 		)
@@ -290,11 +275,7 @@ export class WorkspacesPicker implements Component {
 		}
 	}
 
-	private renderListRow(
-		row: ListRow,
-		selected: boolean,
-		paint: ReturnType<WorkspacesPicker["paint"]>,
-	): string {
+	private renderListRow(row: ListRow, selected: boolean, paint: ReturnType<WorkspacesPicker["paint"]>): string {
 		const { accent, dim, text, success } = paint
 		const cursor = selected ? accent("> ") : "  "
 
@@ -316,11 +297,7 @@ export class WorkspacesPicker implements Component {
 		return `  ${cursor}${selected ? accent(label) : dim(label)}`
 	}
 
-	private renderEditRow(
-		row: EditRow,
-		selected: boolean,
-		paint: ReturnType<WorkspacesPicker["paint"]>,
-	): string {
+	private renderEditRow(row: EditRow, selected: boolean, paint: ReturnType<WorkspacesPicker["paint"]>): string {
 		const { accent, dim, text, success, warning } = paint
 		const cursor = selected ? accent("> ") : "  "
 		if (row.kind === "connect-github") {
@@ -338,8 +315,7 @@ export class WorkspacesPicker implements Component {
 
 	private listRows(): ListRow[] {
 		const workspaces = existingWorkspaces()
-		const current =
-			this.options.currentWorkspaceName ?? readRemoteWorkspacePresentation()?.workspaceName
+		const current = this.options.currentWorkspaceName ?? readRemoteWorkspacePresentation()?.workspaceName
 		const query = this.search.getValue().trim()
 
 		const matchingWorkspaces = query

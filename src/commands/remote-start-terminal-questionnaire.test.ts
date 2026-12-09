@@ -29,7 +29,8 @@ describe("pre-session questionnaire adapter", () => {
 				done("answered")
 				return { render: () => [], invalidate: vi.fn(), dispose: vi.fn() }
 			},
-			undefined, { stdin: input, stdout: output },
+			undefined,
+			{ stdin: input, stdout: output },
 		)
 		expect(result).toBe("answered")
 		expect(input.pause).toHaveBeenCalledOnce()
@@ -94,9 +95,7 @@ describe("pre-session questionnaire adapter", () => {
 
 	it("paints the Kimchi wordmark above the pre-session form", async () => {
 		const { buildLogoLines } = await import("../components/logo-art.js")
-		const { createPromptTheme: themeFn, KIMCHI_BRAND_ORANGE } = await import(
-			"./remote-start-terminal-questionnaire.js"
-		)
+		const { createPromptTheme: themeFn, KIMCHI_BRAND_ORANGE } = await import("./remote-start-terminal-questionnaire.js")
 		const theme = themeFn()
 		const logo = buildLogoLines(theme).join("\n")
 		expect(logo).toContain("█")
