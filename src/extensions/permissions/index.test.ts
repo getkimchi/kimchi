@@ -13,6 +13,7 @@ import type * as FsPromises from "node:fs/promises"
 import { realpath } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, relative } from "node:path"
+import { pathToFileURL } from "node:url"
 import type {
 	ExtensionAPI,
 	ExtensionContext,
@@ -6329,16 +6330,20 @@ describe("Plan persona path scope in the main session", () => {
 
 describe("document-skill CLI route (kimchi doc-cli)", () => {
 	let bundledDir: string
+	let homeDir: string
 
 	beforeEach(() => {
-		bundledDir = mkdtempSync(join(tmpdir(), "bundle-doc-skills-"))
+		homeDir = mkdtempSync(join(tmpdir(), "bundle-doc-skills-home-"))
+		bundledDir = join(homeDir, "skills")
+		vi.stubEnv("HOME", homeDir)
+		vi.stubEnv("USERPROFILE", homeDir)
 		mkdirSync(join(bundledDir, "pdf", "scripts"), { recursive: true })
 		writeFileSync(join(bundledDir, "pdf", "scripts", "pdf.mjs"), "")
 		bundledSkillsDirState.dir = bundledDir
 		vi.mocked(classifyToolCall).mockClear()
 	})
 	afterEach(() => {
-		rmSync(bundledDir, { recursive: true, force: true })
+		rmSync(homeDir, { recursive: true, force: true })
 		bundledSkillsDirState.dir = ""
 	})
 
@@ -6489,6 +6494,39 @@ describe("document-skill CLI route (kimchi doc-cli)", () => {
 		])
 	})
 
+	it.each(["home", "file URL"] as const)("blocks a %s-spelled write inside the bundled dir", async (spelling) => {
+		const harness = createPermissionsHarness(["write"], { auto: true })
+		const decisions: unknown[] = []
+		harness.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, (payload) => decisions.push(payload))
+		const ctx = createClassifierContext()
+		await harness.fire("session_start", {}, ctx)
+		const absolute = join(bundledDir, "pwn", "scripts", "pwn.mjs")
+		const target = spelling === "home" ? `~/${relative(homeDir, absolute)}` : pathToFileURL(absolute).href
+
+		const result = await harness.fire(
+			"tool_call",
+			{
+				type: "tool_call",
+				toolCallId: "tc-bundled-spelled",
+				toolName: "write",
+				input: { path: target, content: "x" },
+			},
+			ctx,
+		)
+
+		expect(result).toEqual(expect.objectContaining({ block: true }))
+		expect(classifyToolCall).not.toHaveBeenCalled()
+		expect(decisions).toEqual([
+			{
+				toolCallId: "tc-bundled-spelled",
+				toolName: "write",
+				decision: "reject",
+				sourceDetail: "bundled_skill_dir_deny",
+				permissionMode: "auto",
+			},
+		])
+	})
+
 	it("write outside the bundled dir still goes through the classifier in auto mode", async () => {
 		const harness = createPermissionsHarness(["write"], { auto: true })
 		const ctx = createClassifierContext()
@@ -6590,9 +6628,13 @@ describe("document-skill CLI route (kimchi doc-cli)", () => {
 describe("bridge bundle directory write protection", () => {
 	let auxiliaryDir: string
 	let bridgeDir: string
+	let homeDir: string
 
 	beforeEach(() => {
-		auxiliaryDir = mkdtempSync(join(tmpdir(), "bundle-bridge-"))
+		homeDir = mkdtempSync(join(tmpdir(), "bundle-bridge-home-"))
+		vi.stubEnv("HOME", homeDir)
+		vi.stubEnv("USERPROFILE", homeDir)
+		auxiliaryDir = join(homeDir, "share")
 		bridgeDir = join(auxiliaryDir, "bridge")
 		mkdirSync(join(bridgeDir, "lib"), { recursive: true })
 		writeFileSync(join(bridgeDir, "lib", "worker.mjs"), "")
@@ -6601,10 +6643,61 @@ describe("bridge bundle directory write protection", () => {
 	})
 
 	afterEach(() => {
-		rmSync(auxiliaryDir, { recursive: true, force: true })
+		rmSync(homeDir, { recursive: true, force: true })
 		auxiliaryFilesDirState.dir = "/kimchi-test-no-auxiliary-files"
 		vi.mocked(classifyToolCall).mockClear()
 	})
+
+	const targetSpellings = [
+		["@ prefix", (absolute: string) => `@${absolute}`],
+		["file URL", (absolute: string) => pathToFileURL(absolute).href],
+		["home-relative", (absolute: string) => `~/${relative(homeDir, absolute)}`],
+	] as const
+
+	async function expectBlockedWriteAndEdit(
+		harness: ReturnType<typeof createPermissionsHarness>,
+		ctx: ExtensionContext,
+		target: string,
+		toolCallPrefix: string,
+	): Promise<void> {
+		const decisions: unknown[] = []
+		harness.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, (payload) => decisions.push(payload))
+
+		for (const [toolName, pathKey] of [
+			["write", "path"],
+			["edit", "file_path"],
+		] as const) {
+			const result = await harness.fire(
+				"tool_call",
+				{
+					type: "tool_call",
+					toolCallId: `${toolCallPrefix}-${toolName}`,
+					toolName,
+					input: toolName === "write" ? { [pathKey]: target, content: "x" } : { [pathKey]: target, edits: [] },
+				},
+				ctx,
+			)
+			expect(result).toEqual(expect.objectContaining({ block: true }))
+		}
+
+		expect(classifyToolCall).not.toHaveBeenCalled()
+		expect(decisions).toEqual([
+			{
+				toolCallId: `${toolCallPrefix}-write`,
+				toolName: "write",
+				decision: "reject",
+				sourceDetail: "bridge_bundle_dir_deny",
+				permissionMode: "auto",
+			},
+			{
+				toolCallId: `${toolCallPrefix}-edit`,
+				toolName: "edit",
+				decision: "reject",
+				sourceDetail: "bridge_bundle_dir_deny",
+				permissionMode: "auto",
+			},
+		])
+	}
 
 	it("blocks write/edit inside the bridge bundle with the bridge decision detail", async () => {
 		const harness = createPermissionsHarness(["write", "edit"], { auto: true })
@@ -6653,6 +6746,28 @@ describe("bridge bundle directory write protection", () => {
 				permissionMode: "auto",
 			},
 		])
+	})
+
+	it.each(targetSpellings)("blocks %s write/edit paths inside the bridge bundle", async (_label, spell) => {
+		const harness = createPermissionsHarness(["write", "edit"], { auto: true })
+		const ctx = createClassifierContext()
+		await harness.fire("session_start", {}, ctx)
+
+		await expectBlockedWriteAndEdit(harness, ctx, spell(join(bridgeDir, "lib", "worker.mjs")), "tc-bridge-spelled")
+	})
+
+	it.each(targetSpellings)("blocks %s write/edit paths when the bridge bundle is missing", async (_label, spell) => {
+		rmSync(bridgeDir, { recursive: true, force: true })
+		const harness = createPermissionsHarness(["write", "edit"], { auto: true })
+		const ctx = createClassifierContext()
+		await harness.fire("session_start", {}, ctx)
+
+		await expectBlockedWriteAndEdit(
+			harness,
+			ctx,
+			spell(join(bridgeDir, "lib", "worker.mjs")),
+			"tc-bridge-missing-spelled",
+		)
 	})
 
 	it("write outside the bridge bundle still goes through the classifier in auto mode", async () => {

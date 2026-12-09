@@ -2187,7 +2187,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			const bundleRoot = bridgeBundleRoot
 			if (
 				writeEditTargetPaths(input).some((target) =>
-					isUnderBundledSkillsDir(target, bundleRoot, ctx.cwd, undefined, true),
+					isUnderBundledSkillsDir(target, bundleRoot, ctx.cwd, { allowMissingRoot: true }),
 				)
 			) {
 				emitToolDecision(pi, event, getRuntimePermissionMode().mode, "reject", "bridge_bundle_dir_deny")

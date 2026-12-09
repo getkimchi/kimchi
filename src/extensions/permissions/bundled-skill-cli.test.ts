@@ -1,7 +1,8 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
-import { describe, expect, it } from "vitest"
+import { join, relative } from "node:path"
+import { pathToFileURL } from "node:url"
+import { describe, expect, it, vi } from "vitest"
 import { isDocCliCommand, isReadOnlyDocCliCommand, isUnderBundledSkillsDir } from "./bundled-skill-cli.js"
 
 describe("isDocCliCommand", () => {
@@ -106,6 +107,72 @@ describe("isUnderBundledSkillsDir", () => {
 		}
 	})
 
+	it("resolves an existing-root target with the file tools' path rules", () => {
+		const home = mkdtempSync(join(tmpdir(), "kimchi-doc-cli-home-"))
+		root = join(home, "bundle")
+		const absolute = join(root, "pdf", "scripts", "pdf.mjs")
+		mkdirSync(join(root, "pdf", "scripts"), { recursive: true })
+		writeFileSync(absolute, "")
+		vi.stubEnv("HOME", home)
+		vi.stubEnv("USERPROFILE", home)
+		try {
+			const spellings = [absolute, `@${absolute}`, pathToFileURL(absolute).href, `~/${relative(home, absolute)}`]
+			for (const spelling of spellings) {
+				expect(isUnderBundledSkillsDir(spelling, root, "/cwd")).toBe(true)
+			}
+		} finally {
+			vi.unstubAllEnvs()
+			rmSync(home, { recursive: true, force: true })
+		}
+	})
+
+	it("resolves targets and siblings with the file tools' rules when the root is missing", () => {
+		const home = mkdtempSync(join(tmpdir(), "kimchi-doc-cli-home-"))
+		root = join(home, "bundle")
+		const absolute = join(root, "lib", "worker.mjs")
+		const sibling = join(home, "other", "file")
+		vi.stubEnv("HOME", home)
+		vi.stubEnv("USERPROFILE", home)
+		try {
+			for (const spelling of [
+				absolute,
+				`@${absolute}`,
+				pathToFileURL(absolute).href,
+				`~/${relative(home, absolute)}`,
+			]) {
+				expect(isUnderBundledSkillsDir(spelling, root, "/cwd", { allowMissingRoot: true })).toBe(true)
+			}
+			for (const spelling of [sibling, `@${sibling}`, pathToFileURL(sibling).href, `~/${relative(home, sibling)}`]) {
+				expect(isUnderBundledSkillsDir(spelling, root, "/cwd", { allowMissingRoot: true })).toBe(false)
+			}
+		} finally {
+			vi.unstubAllEnvs()
+			rmSync(home, { recursive: true, force: true })
+		}
+	})
+
+	it.skipIf(process.platform === "win32")("denies a malformed file URL", () => {
+		expect(isUnderBundledSkillsDir("file://host/x", "/bundle", "/cwd")).toBe(true)
+	})
+
+	it.each([
+		["darwin", true],
+		["win32", true],
+		["linux", false],
+	] as const)("folds case for a missing root on %s: %s", (platform, expected) => {
+		const parent = mkdtempSync(join(tmpdir(), "kimchi-doc-cli-parent-"))
+		try {
+			expect(
+				isUnderBundledSkillsDir(join(parent, "Bridge", "lib", "worker.mjs"), join(parent, "bridge"), "/cwd", {
+					allowMissingRoot: true,
+					platform,
+				}),
+			).toBe(expected)
+		} finally {
+			rmSync(parent, { recursive: true, force: true })
+		}
+	})
+
 	it("rejects paths outside the root and prefix lookalikes", () => {
 		root = mkdtempSync(join(tmpdir(), "kimchi-doc-cli-root-"))
 		const sibling = mkdtempSync(join(tmpdir(), "kimchi-doc-cli-root-sibling-"))
@@ -124,11 +191,13 @@ describe("isUnderBundledSkillsDir", () => {
 			// Injected realpath: the root resolves to itself, everything under it
 			// (a symlink) escapes to /etc/passwd.
 			const escaping: Record<string, string> = { [root]: root }
-			expect(isUnderBundledSkillsDir(join(root, "link.mjs"), root, "/cwd", (p) => escaping[p] ?? "/etc/passwd")).toBe(
-				false,
-			)
+			expect(
+				isUnderBundledSkillsDir(join(root, "link.mjs"), root, "/cwd", {
+					realpath: (p) => escaping[p] ?? "/etc/passwd",
+				}),
+			).toBe(false)
 			// The root itself must resolve; an unresolvable root fails closed.
-			expect(isUnderBundledSkillsDir(join(root, "x.mjs"), root, "/cwd", () => null)).toBe(false)
+			expect(isUnderBundledSkillsDir(join(root, "x.mjs"), root, "/cwd", { realpath: () => null })).toBe(false)
 		} finally {
 			rmSync(root, { recursive: true, force: true })
 		}
