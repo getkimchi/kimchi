@@ -1102,6 +1102,9 @@ class OrchestrationDriver {
 			}
 		}
 		await this.options.orchestration.updateSetup((state) => {
+			// The cutoff may win after the initial lensesStarted check. Its
+			// unavailable outcomes are authoritative over this late declaration.
+			if (state.cutoffFired) return
 			state.setup = setup
 			for (const worktree of state.worktrees) {
 				const note = notes.find((entry) => matchesWorktree(entry.worktree, worktree))

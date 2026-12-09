@@ -23,7 +23,12 @@ import type { ReviewFindingPriority } from "../review-submit/store.js"
 import { parseReviewTargetArgs } from "../review-targets/parser.js"
 import { resolveReviewTarget } from "../review-targets/resolve.js"
 import type { ExplicitReviewRequest, ResolvedReviewTarget } from "../review-targets/types.js"
-import { readReviewOrchestrationState, readReviewSetupState } from "./orchestration-state.js"
+import {
+	ReviewOrchestrationStore,
+	type ReviewSetupState,
+	readReviewOrchestrationState,
+	readReviewSetupState,
+} from "./orchestration-state.js"
 import { readReviewAgentMetrics, reviewPanelPaths } from "./output.js"
 import { runReviewPanel, wrapUpReviewPanel } from "./panel.js"
 import { ReviewPanelStateStore } from "./state.js"
@@ -1603,6 +1608,57 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(JSON.stringify(followUp?.context.messages)).not.toContain("the orchestrator did not produce a change brief")
 		const request = JSON.parse(readFileSync(reviewPanelPaths(outputDir).reconciliationRequestPath, "utf8"))
 		expect(request.change_brief).toBe(brief)
+	})
+
+	it("keeps cutoff setup outcomes authoritative when a late start_lenses write finishes", async () => {
+		let specTools: readonly string[] | undefined
+		let interleaved = false
+		const updateSetup = ReviewOrchestrationStore.prototype.updateSetup
+		vi.spyOn(ReviewOrchestrationStore.prototype, "updateSetup").mockImplementation(function (
+			this: ReviewOrchestrationStore,
+			mutator: (state: ReviewSetupState) => void,
+		) {
+			const initialStart =
+				!interleaved &&
+				!this.orchestrationState.lensesStarted &&
+				this.setupState.setup === undefined &&
+				this.setupState.worktrees.some((worktree) => worktree.worktree === "spec")
+			if (!initialStart) return updateSetup.call(this, mutator)
+			interleaved = true
+			return (async () => {
+				// The cutoff's serialized update can win after start_lenses passes its
+				// initial lensesStarted check but before its own setup write begins.
+				await updateSetup.call(this, (state) => {
+					state.cutoffFired = true
+					state.setup = { kind: "unavailable", reason: "Setup did not finish before the cutoff." }
+					for (const worktree of state.worktrees) {
+						worktree.status = "unavailable"
+						worktree.reason = "Setup did not finish before the cutoff."
+						worktree.note = "Setup did not finish before the cutoff."
+					}
+				})
+				await updateSetup.call(this, mutator)
+			})()
+		})
+		const { ctx } = await scriptedContext(defaultScript)
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+					if (options.description === "Review writer spec") specTools = options.toolNames
+					return runAgent(parent, type, prompt, options)
+				},
+			}),
+		)
+
+		expect(interleaved).toBe(true)
+		expect((await readReviewSetupState(outputDir))?.worktrees).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ worktree: "spec", status: "unavailable", reason: expect.stringContaining("cutoff") }),
+			]),
+		)
+		expect(result.summary.body).toContain("Setup did not finish before the cutoff")
+		expect(specTools).toEqual(["read", "grep", "find"])
 	})
 
 	it("preserves design findings through submission, reconciliation, and final publication", async () => {
