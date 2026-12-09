@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process"
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
+import type { WorkPullRequest } from "@getkimchi/kimchi-bridge/reconcile"
 import type { PRWatcher } from "../pr-watch/watcher.js"
 import { lookupBranchPullRequest } from "../pull-request-status/branch-status.js"
 import { anchorDirectory } from "../pull-request-status/command-anchor.js"
-import type { WorkPullRequest } from "../pull-request-status/pull-requests.js"
 import type { FermentRun } from "./state.js"
 
 export interface FermentPullRequest {
