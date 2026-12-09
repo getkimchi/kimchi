@@ -25,6 +25,13 @@ export const AVAILABLE_COMMANDS: AcpAvailableCommand[] = [
 		},
 	},
 	{
+		name: "find",
+		description: SLASH_COMMANDS.find.hint,
+		input: {
+			hint: "Describe what you want to do or the data you want to see (e.g. organization id).",
+		},
+	},
+	{
 		name: "compact",
 		description: SLASH_COMMANDS.compact.hint,
 		input: {

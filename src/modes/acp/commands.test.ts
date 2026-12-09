@@ -32,6 +32,13 @@ describe("AVAILABLE_COMMANDS — ACP advertisement", () => {
 		expect(language?.input?.hint).toContain("auto")
 	})
 
+	it("advertises /find with an input hint so IDE users can search the command catalog", () => {
+		const find = AVAILABLE_COMMANDS.find((c) => c.name === "find")
+		expect(find).toBeDefined()
+		expect(find?.description).toBe(SLASH_COMMANDS.find.hint)
+		expect(find?.input?.hint).toContain("data you want to see")
+	})
+
 	it("every advertised name is a real slash command", () => {
 		for (const cmd of AVAILABLE_COMMANDS) {
 			expect(SLASH_COMMANDS).toHaveProperty(cmd.name)
@@ -101,28 +108,38 @@ describe("composeAvailableCommands", () => {
 
 		const commands = composeAvailableCommands(skills, true, false, true)
 
-		expect(commands.slice(0, 5).map((c) => c.name)).toEqual(["bug", "compact", "language", "review", "pr-watch"])
+		expect(commands.slice(0, 6).map((c) => c.name)).toEqual([
+			"bug",
+			"find",
+			"compact",
+			"language",
+			"review",
+			"pr-watch",
+		])
 		const skillCmds = commands.filter((c) => c.name.startsWith("skill:"))
 		expect(skillCmds.map((c) => c.name)).toEqual(["skill:alpha", "skill:beta"])
 		expect(skillCmds[0]?.input).toEqual({ hint: "Optional prompt to run with this skill loaded." })
 	})
 
 	it("returns only the static palette when a session has no skills", () => {
-		expect(composeAvailableCommands(new Map()).map((c) => c.name)).toEqual(["bug", "compact", "language"])
+		expect(composeAvailableCommands(new Map()).map((c) => c.name)).toEqual(["bug", "find", "compact", "language"])
 		expect(composeAvailableCommands(new Map(), true).map((c) => c.name)).toEqual([
 			"bug",
+			"find",
 			"compact",
 			"language",
 			"pr-watch",
 		])
 		expect(composeAvailableCommands(new Map(), false, true).map((c) => c.name)).toEqual([
 			"bug",
+			"find",
 			"compact",
 			"language",
 			"session-messages",
 		])
 		expect(composeAvailableCommands(new Map(), true, false, true).map((c) => c.name)).toEqual([
 			"bug",
+			"find",
 			"compact",
 			"language",
 			"review",
