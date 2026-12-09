@@ -5,8 +5,7 @@
  */
 
 /** Prototype GitHub OAuth — select-account entry (nothing real is authenticated). */
-export const GIT_AUTH_URL =
-	"https://github.com/login/oauth/select_account?client_id=Iv23ctyZcC4tO2BPCByD"
+export const GIT_AUTH_URL = "https://github.com/login/oauth/select_account?client_id=Iv23ctyZcC4tO2BPCByD"
 
 /** Mock OAuth apps the admin configured in the console. */
 export const PROTOTYPE_OAUTH_APPS = [

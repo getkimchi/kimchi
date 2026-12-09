@@ -15,9 +15,9 @@ import { newWorkspaceConsoleUrl } from "../commands/new-workspace.js"
 import { emptyFolderReason, homeFolderReason, startFolderLabel } from "../commands/remote-start-decision.js"
 import { existingWorkspaces } from "../commands/start-remote-workspace.js"
 import { IS_ACP_MODE } from "../modes/acp/state.js"
-import { isRemoteWorkspacePrototype } from "./remote-workspace-prototype-quiet.js"
 import { askRemoteSetup, CREATE_WORKSPACE_CHOICE } from "./remote-start-questionnaire.js"
 import { remoteWindowTitle } from "./remote-window-title.js"
+import { markGitHubConnected } from "./remote-workspace-prototype-connections.js"
 import {
 	clearRemoteWorkspacePresentation,
 	displayBranch,
@@ -30,12 +30,9 @@ import {
 	setRemoteWorkspacePresentation,
 	takeStartupChoice,
 } from "./remote-workspace-prototype-context.js"
-import { markGitHubConnected } from "./remote-workspace-prototype-connections.js"
 import { rememberLastWorkspace, saveStartLocation } from "./remote-workspace-prototype-preferences.js"
-import {
-	pickRemoteWorkspaces,
-	type RemoteWorkspacesPickerResult,
-} from "./remote-workspaces-picker.js"
+import { isRemoteWorkspacePrototype } from "./remote-workspace-prototype-quiet.js"
+import { pickRemoteWorkspaces, type RemoteWorkspacesPickerResult } from "./remote-workspaces-picker.js"
 
 export interface RemoteCommandDependencies {
 	openConsole(url: string): Promise<unknown>
@@ -185,7 +182,7 @@ export const runRemoteWorkspacesCommand = runWorkspacesCommand
 async function connectToWorkspace(
 	ctx: ExtensionCommandContext,
 	workspace: RemoteWorkspacePresentation,
-	deps: RemoteCommandDependencies,
+	_deps: RemoteCommandDependencies,
 ): Promise<void> {
 	const choice = await ctx.ui.select(`Connect to ${workspace.workspaceName}`, [
 		START_REMOTE_KIMCHI,
@@ -197,10 +194,7 @@ async function connectToWorkspace(
 	if (choice === SSH_INTO_WORKSPACE) {
 		remember(workspace)
 		saveStartLocation("remote")
-		ctx.ui.notify(
-			`(Prototype) SSH would open into ${workspace.workspaceName} — no real shell yet.`,
-			"info",
-		)
+		ctx.ui.notify(`(Prototype) SSH would open into ${workspace.workspaceName} — no real shell yet.`, "info")
 		return
 	}
 

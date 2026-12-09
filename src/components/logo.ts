@@ -135,14 +135,11 @@ export class LogoHeader implements Component {
 		const workspace = readRemoteWorkspacePresentation()
 		const labelLine = workspace ? undefined : LOCAL_REMOTE_LABEL
 		// Accent only on slash commands.
-		const accentCommand = (hint: string, command: string) =>
-			hint.replace(command, `${accentOpen}${command}${RST_FG}`)
+		const accentCommand = (hint: string, command: string) => hint.replace(command, `${accentOpen}${command}${RST_FG}`)
 		const tip1Text = workspace
 			? accentCommand(REMOTE_SESSION_BENEFIT, "/remote")
 			: accentCommand(LOCAL_REMOTE_BENEFIT, "/remote")
-		const secondaryText = workspace
-			? REMOTE_INSTALL_HINT
-			: accentCommand(LEAVE_REMOTE_HINT, "/exit")
+		const secondaryText = workspace ? REMOTE_INSTALL_HINT : accentCommand(LEAVE_REMOTE_HINT, "/exit")
 
 		const labelWrap = labelLine ? wrapTextWithAnsi(labelLine, rightColWidth) : []
 		const wrap1 = wrapTextWithAnsi(tip1Text, rightColWidth)
@@ -152,15 +149,10 @@ export class LogoHeader implements Component {
 			...labelWrap,
 			...wrap1,
 			...(secondary
-				? [
-						hrLine,
-						...secondary.split("\n").flatMap((paragraph) => wrapTextWithAnsi(paragraph, rightColWidth)),
-					]
+				? [hrLine, ...secondary.split("\n").flatMap((paragraph) => wrapTextWithAnsi(paragraph, rightColWidth))]
 				: []),
 		]
-		const footerRightLines = workspace
-			? wrapTextWithAnsi(accentCommand(REMOTE_EXIT_HINT, "/exit"), rightColWidth)
-			: []
+		const footerRightLines = workspace ? wrapTextWithAnsi(accentCommand(REMOTE_EXIT_HINT, "/exit"), rightColWidth) : []
 
 		// Left column: generous vertical padding plus centered logo + info lines
 		const infoLineCount = infoLinesFitted.length
@@ -169,11 +161,7 @@ export class LogoHeader implements Component {
 		const leftContentHeight = unitHeight + 2 * minVerticalPad
 		const totalHeight = Math.max(topRightLines.length + footerRightLines.length, leftContentHeight)
 		const footerPad = Math.max(0, totalHeight - topRightLines.length - footerRightLines.length)
-		const rightLines = [
-			...topRightLines,
-			...Array(footerPad).fill(""),
-			...footerRightLines,
-		]
+		const rightLines = [...topRightLines, ...Array(footerPad).fill(""), ...footerRightLines]
 
 		const logoTop = Math.floor((totalHeight - unitHeight) / 2)
 		const infoRowStart = logoTop + logoHeight + midGap

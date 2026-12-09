@@ -2,16 +2,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, it, vi } from "vitest"
-import {
-	NO_OAUTH_APPS_DESCRIPTION,
-	NO_OAUTH_APPS_PROMPT,
-} from "./remote-workspace-prototype-connectors.js"
+import { NO_OAUTH_APPS_DESCRIPTION, NO_OAUTH_APPS_PROMPT } from "./remote-workspace-prototype-connectors.js"
 import {
 	CREATE_NEW_TEMPLATE,
 	NEW_TEMPLATE_OPTION_ID,
-	parseWorkspaceCreationAnswers,
 	PROTOTYPE_OAUTH_APPS,
 	PROTOTYPE_TEMPLATES,
+	parseWorkspaceCreationAnswers,
 	workspaceCreationQuestions,
 } from "./workspace-creation-flow.js"
 
@@ -126,9 +123,7 @@ describe("runWorkspaceCreationFlow wiring", () => {
 					{
 						questions: [],
 						cancelled: false,
-						answers: [
-							{ id: "template", value: NEW_TEMPLATE_OPTION_ID, label: CREATE_NEW_TEMPLATE, wasCustom: false },
-						],
+						answers: [{ id: "template", value: NEW_TEMPLATE_OPTION_ID, label: CREATE_NEW_TEMPLATE, wasCustom: false }],
 					},
 				]),
 				notify: vi.fn(),
@@ -230,12 +225,16 @@ describe("runWorkspaceCreationFlow wiring", () => {
 				select: vi.fn(),
 			},
 		}
-		const result = await runWorkspaceCreationFlow(ctx as never, { cwd: "/tmp/x" }, {
-			openBrowser,
-			wait: vi.fn(async () => undefined),
-			notify: vi.fn(),
-			chooseEntry,
-		})
+		const result = await runWorkspaceCreationFlow(
+			ctx as never,
+			{ cwd: "/tmp/x" },
+			{
+				openBrowser,
+				wait: vi.fn(async () => undefined),
+				notify: vi.fn(),
+				chooseEntry,
+			},
+		)
 		expect(openBrowser).not.toHaveBeenCalled()
 		expect(result).toMatchObject({ action: "start-kimchi", workspaceName: "demo" })
 	})

@@ -42,13 +42,7 @@ describe("WorkspaceConnectionsStep", () => {
 		const wait = vi.fn(async () => undefined)
 		const done = vi.fn()
 		const tui = { requestRender: vi.fn() }
-		const panel = new WorkspaceConnectionsStep(
-			makeTheme(),
-			tui,
-			"new-ws",
-			{ openBrowser, wait },
-			done,
-		)
+		const panel = new WorkspaceConnectionsStep(makeTheme(), tui, "new-ws", { openBrowser, wait }, done)
 		panel.handleInput("\r") // GitHub
 		await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledWith(GIT_AUTH_URL))
 		await vi.waitFor(() => expect(isGitHubConnected("new-ws")).toBe(true))

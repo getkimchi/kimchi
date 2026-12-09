@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest"
 import { stubFolder } from "./__mocks__/folder.js"
-import { MOCK_GIT_ORIGIN } from "./remote-workspace-prototype-folder.js"
 import {
 	offersStartModeChoice,
 	remoteSetupDescription,
@@ -10,6 +9,7 @@ import {
 	START_IN_FOLDER,
 	startModeQuestion,
 } from "./remote-start-questionnaire.js"
+import { MOCK_GIT_ORIGIN } from "./remote-workspace-prototype-folder.js"
 
 describe("repo detected copy", () => {
 	it("formats HTTPS and SSH origins as owner/repo", () => {

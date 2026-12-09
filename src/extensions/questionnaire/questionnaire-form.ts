@@ -391,9 +391,7 @@ export function createQuestionForm(
 			let help: string
 			if (isSubmitTab(state)) {
 				const enterHint = submitLabel.toLowerCase()
-				help = isMulti
-					? ` ←→ navigate steps • Enter ${enterHint} • Esc cancel`
-					: ` Enter ${enterHint} • Esc cancel`
+				help = isMulti ? ` ←→ navigate steps • Enter ${enterHint} • Esc cancel` : ` Enter ${enterHint} • Esc cancel`
 			} else if (q?.type === "multi") {
 				help = isMulti
 					? " ←→ navigate steps • ↑↓ select • Space connect • Enter next • Esc cancel"

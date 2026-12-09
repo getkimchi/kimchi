@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { ACCOUNT_PATH_ENV } from "../extensions/remote-workspace-prototype-account.js"
 import { formatWorkspacesList, runWorkspaces, WORKSPACES_HANDOFF } from "./workspaces.js"
 
@@ -82,7 +82,7 @@ describe("kimchi workspaces", () => {
 			expect(log.mock.calls[0]?.[0]).toContain("storefront-redesign")
 		} finally {
 			if (desc) Object.defineProperty(stdin, "isTTY", desc)
-			else delete (stdin as { isTTY?: boolean }).isTTY
+			else (stdin as { isTTY?: boolean }).isTTY = undefined
 			log.mockRestore()
 		}
 	})

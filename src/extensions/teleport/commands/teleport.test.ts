@@ -586,10 +586,7 @@ describe("runTeleport", () => {
 		)
 		expect(listSessionsMock).toHaveBeenCalledOnce()
 		expect(createSessionMock).not.toHaveBeenCalled()
-		expect(ui.notify).toHaveBeenCalledWith(
-			expect.stringMatching(/already exists.*Use \/remote to attach/),
-			"error",
-		)
+		expect(ui.notify).toHaveBeenCalledWith(expect.stringMatching(/already exists.*Use \/remote to attach/), "error")
 	})
 
 	it("refuses when listSessions fails", async () => {

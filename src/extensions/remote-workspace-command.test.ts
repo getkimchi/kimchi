@@ -3,12 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import {
-	DEFAULT_TEMPLATE_NAME,
-	GIT_AUTH_URL,
-	LOG_IN_TO_GITHUB,
-	START_REMOTE_SESSION,
-} from "../commands/first-workspace-setup.js"
+import { DEFAULT_TEMPLATE_NAME, START_REMOTE_SESSION } from "../commands/first-workspace-setup.js"
 import { stubAccount } from "./__mocks__/account.js"
 import { createCommandContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
@@ -204,7 +199,7 @@ describe("/remote-start command", () => {
 				],
 			})
 			await runRemoteCommand(ctx, { openConsole, waitForStep: async () => undefined })
-			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining('Workspace “shop” is ready'), "info")
+			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Workspace “shop” is ready"), "info")
 			expect(ctx.newSession).toHaveBeenCalledOnce()
 			expect(readRemoteWorkspacePresentation()).toMatchObject({
 				workspaceName: "shop",

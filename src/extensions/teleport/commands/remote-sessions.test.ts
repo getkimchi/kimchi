@@ -413,10 +413,7 @@ describe("runRemoteSessions", () => {
 		listWorkspacesMock.mockResolvedValue([])
 		const { ctx, ui } = makeCtx()
 		await runRemoteSessions("", ctx)
-		expect(ui.notify).toHaveBeenCalledWith(
-			"Create a workspace in the Kimchi console, then reopen /remote.",
-			"info",
-		)
+		expect(ui.notify).toHaveBeenCalledWith("Create a workspace in the Kimchi console, then reopen /remote.", "info")
 		expect(pickRemoteSessionsMock).not.toHaveBeenCalled()
 		expect(runFirstWorkspaceSetupMock).not.toHaveBeenCalled()
 	})
@@ -440,14 +437,10 @@ describe("runRemoteSessions", () => {
 			await runRemoteSessions("", ctx)
 			expect(runFirstWorkspaceSetupMock).toHaveBeenCalledWith({ cwd: ctx.cwd, ui: ctx.ui })
 			expect(pickRemoteSessionsMock).not.toHaveBeenCalled()
-			const { readRemoteWorkspacePresentation } = await import(
-				"../../remote-workspace-prototype-context.js"
-			)
+			const { readRemoteWorkspacePresentation } = await import("../../remote-workspace-prototype-context.js")
 			expect(readRemoteWorkspacePresentation()?.workspaceName).toBe("demo")
 		} finally {
-			const { clearRemoteWorkspacePresentation } = await import(
-				"../../remote-workspace-prototype-context.js"
-			)
+			const { clearRemoteWorkspacePresentation } = await import("../../remote-workspace-prototype-context.js")
 			clearRemoteWorkspacePresentation()
 			rmSync(dir, { recursive: true, force: true })
 			if (prefs === undefined) delete process.env.KIMCHI_REMOTE_PROTOTYPE_PREFS

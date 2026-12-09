@@ -132,7 +132,7 @@ describe("tab navigation (multi-question)", () => {
 	})
 
 	it("tab navigation is a no-op when isMulti=false", () => {
-		let { state } = reduce(initialState([textQ()]), { kind: "key-escape" })
+		const { state } = reduce(initialState([textQ()]), { kind: "key-escape" })
 		const result = reduce(state, { kind: "key-right" })
 		expect(result.state.currentTab).toBe(0)
 		expect(result.effects).toHaveLength(0)
@@ -497,7 +497,7 @@ describe("select-option event", () => {
 	})
 
 	it("text question: select-option is ignored (no options)", () => {
-		let { state } = reduce(initialState([textQ()]), { kind: "key-escape" })
+		const { state } = reduce(initialState([textQ()]), { kind: "key-escape" })
 		const { effects } = reduce(state, { kind: "select-option", index: 0 })
 		expect(effects).toHaveLength(0)
 	})

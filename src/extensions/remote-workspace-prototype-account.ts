@@ -39,10 +39,7 @@ export function accountHasWorkspaces(filePath = process.env[ACCOUNT_PATH_ENV]): 
  * Prototype-only: after the console handoff "creates" a workspace, flip the mock account so the
  * sidebar and the next prompts see one workspace. No-op when no account file is configured.
  */
-export function writeAccountWorkspaces(
-	state: AccountWorkspaces,
-	filePath = process.env[ACCOUNT_PATH_ENV],
-): void {
+export function writeAccountWorkspaces(state: AccountWorkspaces, filePath = process.env[ACCOUNT_PATH_ENV]): void {
 	if (!filePath) return
 	mkdirSync(dirname(filePath), { recursive: true })
 	const tmp = `${filePath}.tmp`

@@ -493,9 +493,9 @@ describe("resume explorer using the upstream selector", () => {
 			expect(component.render(80).length).toBeLessThanOrEqual(21)
 			component.handleInput("\x1b[6~")
 			const rendered = text(component, 80)
-		expect(rendered).toContain("Type to search conversations")
-		expect(rendered).toContain("[ Local ]")
-		expect(rendered).toContain("Session:       3")
+			expect(rendered).toContain("Type to search conversations")
+			expect(rendered).toContain("[ Local ]")
+			expect(rendered).toContain("Session:       3")
 			expect(rendered).toContain("4/20 conversations")
 		} finally {
 			process.stdout.rows = rows
@@ -731,11 +731,7 @@ describe("resume explorer using the upstream selector", () => {
 					expect(out).toContain("remote conversations")
 					expect(out).toContain("cancel")
 					expect(component.render(80).length).toBeLessThanOrEqual(15)
-					for (const name of [
-						"Fix flaky checkout tests",
-						"Investigate bundle size",
-						"Read dependency audit",
-					]) {
+					for (const name of ["Fix flaky checkout tests", "Investigate bundle size", "Read dependency audit"]) {
 						if (out.includes(name)) seen.add(name)
 					}
 					component.handleInput(DOWN)
@@ -754,11 +750,7 @@ describe("resume explorer using the upstream selector", () => {
 				const { component } = await picker([session("a")])
 				component.handleInput(RIGHT)
 				const out = text(component, 100)
-				for (const name of [
-					"Fix flaky checkout tests",
-					"Investigate bundle size",
-					"Read dependency audit",
-				]) {
+				for (const name of ["Fix flaky checkout tests", "Investigate bundle size", "Read dependency audit"]) {
 					expect(out).toContain(name)
 				}
 			} finally {

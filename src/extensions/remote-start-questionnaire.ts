@@ -14,7 +14,10 @@ export const START_FROM_SCRATCH = "scratch"
 export function repoDetectedLabel(originUrl: string): string {
 	try {
 		const parsed = new URL(originUrl)
-		const parts = parsed.pathname.replace(/\.git$/, "").split("/").filter(Boolean)
+		const parts = parsed.pathname
+			.replace(/\.git$/, "")
+			.split("/")
+			.filter(Boolean)
 		if (parts.length >= 2) return `${parts.at(-2)}/${parts.at(-1)}`
 		if (parts.length === 1) return parts[0]!
 	} catch {

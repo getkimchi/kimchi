@@ -13,8 +13,7 @@ export type PrototypeConnectors = "configured" | "none"
 
 export const NO_OAUTH_APPS_PROMPT = "You don’t have any OAuth apps in your organization."
 
-export const NO_OAUTH_APPS_DESCRIPTION =
-	"Ask your admin to set them up in Kimchi Console / Connectors."
+export const NO_OAUTH_APPS_DESCRIPTION = "Ask your admin to set them up in Kimchi Console / Connectors."
 
 export function prototypeConnectors(filePath = process.env[CONNECTORS_PATH_ENV]): PrototypeConnectors {
 	if (!filePath || !existsSync(filePath)) return "configured"

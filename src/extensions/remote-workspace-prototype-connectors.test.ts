@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
+import { PROTOTYPE_OAUTH_APPS } from "./remote-workspace-prototype-connections.js"
 import {
 	NO_OAUTH_APPS_DESCRIPTION,
 	NO_OAUTH_APPS_PROMPT,
@@ -9,7 +10,6 @@ import {
 	prototypeOauthAppsForCreate,
 	writePrototypeConnectors,
 } from "./remote-workspace-prototype-connectors.js"
-import { PROTOTYPE_OAUTH_APPS } from "./remote-workspace-prototype-connections.js"
 
 describe("prototype connectors", () => {
 	const dirs: string[] = []
