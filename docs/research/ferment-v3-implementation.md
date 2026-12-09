@@ -2,7 +2,7 @@
 
 **Summary:** `/ferment <objective>` becomes an ordinary user message with three additions. First, a system-prompt nudge asks for a research gate and a scope statement. Second, when the run completes, Kimchi adds one hidden turn: the agent reviews its own diff and opens the PR, following a new built-in `open-pr` skill. Third, Kimchi starts PR Watch on that exact PR, fixing CI failures and review comments. For the run, default permission mode switches to auto. V3 works in the terminal UI and in IDE (ACP) clients. V1 stops being loaded, except behind `--ferment-oneshot`. A follow-up PR adds recommended answers: during a `/ferment` run, a question that goes unanswered for 5 minutes takes the model's recommended answer.
 
-Research snapshot: 2026-12-09. Kimchi `32a1de5de853fdc43282b03b560d5a5b53ea40cd` (branch `feat/ferment-v3-research`), pinned `@earendil-works/pi-coding-agent` **1.6.0** with `patches/@earendil-works__pi-coding-agent@1.6.0.patch`. Upstream source was read from the main checkout's installed 1.6.0 package (its patch file is byte-identical to this worktree's). Jira LLM-5235 and LLM-4679 were read read-only with `acli` on 2026-12-09. No code, tests, dependencies, Jira items, PRs or PR Watch settings were changed, and no test suite was run (this worktree has no `node_modules`). Decisions in §2 were made by the project owner on 2026-12-09.
+Research snapshot: 2026-12-09. Kimchi `32a1de5de853fdc43282b03b560d5a5b53ea40cd` (branch `feat/ferment-v3-research`), pinned `@earendil-works/pi-coding-agent` **1.6.0** with `patches/@earendil-works__pi-coding-agent@1.6.0.patch`. Upstream source was read from the main checkout's installed 1.6.0 package (its patch file is byte-identical to this worktree's). No code, tests, dependencies, Jira items, PRs or PR Watch settings were changed, and no test suite was run (this worktree has no `node_modules`). Decisions in §2 were made by the project owner on 2026-12-09.
 
 This document merges two parallel research notes written the same day. How to read it:
 
@@ -15,9 +15,9 @@ This document merges two parallel research notes written the same day. How to re
 
 ## 1. Requirements and history
 
-### 1.1 Ticket
+### 1.1 Requirements
 
-[LLM-5235](https://castai.atlassian.net/browse/LLM-5235), "Ferment V3: replace `/ferment` with the regular flow" (In progress, label `squad-harness`, no comments, "Relates" to LLM-4679). Acceptance criteria:
+The goal is to replace `/ferment` with the regular flow. Acceptance criteria:
 
 | ID | Acceptance criterion |
 | --- | --- |
@@ -30,9 +30,9 @@ This document merges two parallel research notes written the same day. How to re
 
 AC5 and AC6 are delivered by the follow-up PR (§6). §2 records how "default answer" was refined into "recommended answer".
 
-### 1.2 The previous swap (LLM-4679)
+### 1.2 The previous swap
 
-[LLM-4679](https://castai.atlassian.net/browse/LLM-4679), "Complete the Ferment v2 → Ferment transition" (Closed), planned to make `/ferment` run V2 and move V1 to `/ferment-legacy`. Git history:
+An earlier effort, "Complete the Ferment v2 → Ferment transition", planned to make `/ferment` run V2 and move V1 to `/ferment-legacy`. Git history:
 
 | Commit | What happened |
 | --- | --- |
@@ -571,5 +571,4 @@ V1 TUI scenarios that change with the swap (`ferment-*`, `todo-widget-ferment`, 
 
 - Repository, at the snapshot commit: every relative link above.
 - Upstream, installed 1.6.0 package, read-only: `dist/core/extensions/types.d.ts`, `dist/core/extensions/runner.js`, `dist/core/agent-session.js`, `dist/core/session-manager.d.ts`, `dist/modes/interactive/interactive-mode.js`, `dist/modes/interactive/components/extension-selector.js`, `docs/extensions.md`.
-- Jira: [LLM-5235](https://castai.atlassian.net/browse/LLM-5235) and [LLM-4679](https://castai.atlassian.net/browse/LLM-4679), read with `acli`.
 - ACP: [prompt turn](https://agentclientprotocol.com/protocol/v1/prompt-turn), [tool calls](https://agentclientprotocol.com/protocol/v1/tool-calls), [session setup](https://agentclientprotocol.com/protocol/v1/session-setup), [extensibility](https://agentclientprotocol.com/protocol/v1/extensibility), as cited in [acp-compat.md](../acp-compat.md).
