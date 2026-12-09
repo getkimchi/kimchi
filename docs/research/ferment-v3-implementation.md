@@ -49,7 +49,7 @@ The checked-out source reflects the revert: `/ferment` is V1, and V2 is the expe
 | D2 | V1 | V1 is no longer loaded for `/ferment`, and there is no `/ferment-legacy`. Existing `.kimchi/ferments/` runs stay on disk and can't be resumed; the release notes say so. |
 | D3 | V1 flags | V1 stays available behind `--ferment-oneshot` and `--init-git`, which the Terminal-Bench adapter uses. Consequence: V1 can't be deleted until Terminal-Bench moves off `--ferment-oneshot`. |
 | D4 | Surfaces | V3 runs in the terminal UI and in IDE (ACP) clients. Print and JSON mode refuse `/ferment`. It stays off the ACP command palette (as today). |
-| D5 | Command | The only form is `/ferment <objective>`. A bare `/ferment` shows usage. Old V1 words (`list`, `pause`, …) count as part of the objective. |
+| D5 | Command | The only form is `/ferment <objective>`. A bare `/ferment` asks what to ferment in an input box (V1's title and placeholder); cancelling or typing nothing starts no run and shows no error. A client with no editor or input UI keeps the usage text. Old V1 words (`list`, `pause`, …) count as part of the objective. |
 | D6 | Second run | A `/ferment` while a run is active replaces that run after a confirmation. |
 | D7 | Busy agent | `/ferment` typed while the agent is mid-turn is queued as a follow-up. |
 | D8 | Refusals | Refused in Plan mode ("Leave Plan mode to start a /ferment run") and outside a git repository. |
@@ -273,7 +273,7 @@ The guards run in this order:
 
 1. **Agent worker:** no-op.
 2. **Print or JSON mode:** refuse with "Ferment runs in the interactive terminal UI or an IDE client." It goes to stderr in print mode.
-3. **Empty objective:** show usage, "Usage: /ferment <what to build or fix>".
+3. **Empty objective:** after the worker, print/json, Plan mode and org-policy checks, ask "🍺  What would you like to ferment?" (editor in the TUI, input elsewhere) and continue as if the text had followed `/ferment`; cancel or blank start nothing and stay silent. Without an editor or input UI, or for a caller other than the user's command, show "Usage: /ferment <what to build or fix>".
 4. **Plan mode:** refuse with "Leave Plan mode to start a /ferment run."
 5. **Org policy, `!isFermentRunnable()`:** refuse with the policy message.
 6. **Not a git repository** (`git rev-parse --show-toplevel` fails): refuse with "/ferment needs a git repository."
@@ -497,7 +497,7 @@ The required PR-body statement: *what does a client that opts into nothing see c
 
 | AC | Implementation | Unit tests (co-located) | E2E |
 | --- | --- | --- | --- |
-| AC1 | `command.ts`: objective sent as a plain user message; no tools or tool profile | `command.test.ts`: idle → `sendUserMessage(objective)`; streaming → `deliverAs: "followUp"`; print refused; Plan mode, non-git and policy refused; bare → usage; replace confirm yes/no; default→auto switch and its policy fallback; auto/yolo untouched | TUI `ferment-v3-regular-flow`: the objective appears as the user message and no Ferment tools appear in the request. ACP `ferment-v3.test.ts`: a plain client sends `/ferment …` and gets one normal turn. |
+| AC1 | `command.ts`: objective sent as a plain user message; no tools or tool profile | `command.test.ts`: idle → `sendUserMessage(objective)`; streaming → `deliverAs: "followUp"`; print refused; Plan mode, non-git and policy refused; bare with UI → prompt, typed text is the objective; bare with UI + cancel/blank → no run, no notice; bare without UI → usage; Plan mode or policy refusal → no prompt opened; replace confirm yes/no; default→auto switch and its policy fallback; auto/yolo untouched | TUI `ferment-v3-regular-flow`: the objective appears as the user message and no Ferment tools appear in the request. ACP `ferment-v3.test.ts`: a plain client sends `/ferment …` and gets one normal turn. |
 | AC2 | `prompt-block.ts` | `prompt-block.test.ts` (renders only while `working`); stability contract entry | TUI: `wire-requests.ts` shows the nudge in the system prompt after `/ferment`, and not in a normal prompt |
 | AC3 | `agent_before_settle` → `decideCompletion` → PR turn; `open-pr` skill | `completion.test.ts` decision table; `index.test.ts`: continuation requested once, run → `opening_pr`, `no_changes` ends the run | TUI `ferment-v3-opens-pr`: scripted edit, hidden PR turn, fake `gh pr create`, PR found via fixture. ACP: the PR turn arrives before the prompt's `StopReason`. |
 | AC4 | `watchFermentPR` with `{ autoFix: true, mode: "all" }` | `pull-request.test.ts`: exact URL and grant; target flags checked; existing PR; watcher missing; grant error; preference not written; offer not shown | TUI: the PR Watch row shows auto-fix for all. ACP opted in: watch starts. ACP plain: no watch, and the reply says so. |

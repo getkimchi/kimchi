@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import { createCommandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import type { PermissionModeState } from "../permissions/types.js"
@@ -141,7 +141,7 @@ describe("startFermentRun", () => {
 		expect(sendUserMessage).not.toHaveBeenCalled()
 	})
 
-	it("shows usage for an empty objective", async () => {
+	it("shows usage for an empty objective when the caller does not prompt", async () => {
 		const { api, sendUserMessage } = createExtensionApi()
 		const ctx = createCommandContext({ cwd })
 		const reason = "Usage: /ferment <what to build or fix>"
@@ -306,5 +306,122 @@ describe("startFermentRun", () => {
 
 		await startFermentRun(api, ctx, "Do work", "command")
 		expect(sendUserMessage).not.toHaveBeenCalled()
+	})
+})
+
+describe("startFermentRun with a bare /ferment", () => {
+	const prompt = { promptForObjective: true }
+	const title = "🍺  What would you like to ferment?"
+	const placeholder = "e.g. 'Rewrite login flow' or 'Add OAuth support'"
+	let cwd: string
+
+	beforeEach(async () => {
+		cwd = await repository()
+		mocks.permission = { mode: "default", initiatedBy: "user", source: "config" }
+		mocks.autoAllowed = true
+		mocks.runnable = true
+		mocks.worker = false
+		vi.clearAllMocks()
+		onTestFinished(async () => {
+			setCurrentFermentRun("test-session", undefined)
+			await rm(cwd, { recursive: true, force: true })
+		})
+	})
+
+	it("asks in the editor and runs the typed text as the objective", async () => {
+		const { api, sendUserMessage, getAppendedEntries } = createExtensionApi()
+		const editor = vi.fn(async () => "Add OAuth support")
+		const ctx = createCommandContext({ cwd, isIdle: vi.fn(() => true), ui: { editor } })
+
+		await expect(startFermentRun(api, ctx, "  ", "command", prompt)).resolves.toEqual({ started: true })
+		expect(editor).toHaveBeenCalledExactlyOnceWith(`${title}\n${placeholder}`, "")
+		expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith("Add OAuth support")
+		expect(getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)[0]).toMatchObject({
+			objective: "Add OAuth support",
+			trigger: "command",
+		})
+	})
+
+	it("asks with a single-line input outside the terminal UI", async () => {
+		const { api, sendUserMessage } = createExtensionApi()
+		const input = vi.fn(async () => "Fix the build")
+		const ctx = createCommandContext({ cwd, mode: "rpc", isIdle: vi.fn(() => true), ui: { input } })
+
+		await expect(startFermentRun(api, ctx, "", "command", prompt)).resolves.toEqual({ started: true })
+		expect(input).toHaveBeenCalledExactlyOnceWith(title, placeholder)
+		expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith("Fix the build")
+	})
+
+	it("ignores the prompt when an objective is given", async () => {
+		const { api, sendUserMessage } = createExtensionApi()
+		const editor = vi.fn(async () => "unused")
+		const ctx = createCommandContext({ cwd, isIdle: vi.fn(() => true), ui: { editor } })
+
+		await startFermentRun(api, ctx, "Do work", "command", prompt)
+		expect(editor).not.toHaveBeenCalled()
+		expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith("Do work")
+	})
+
+	it.each([
+		["cancel", undefined],
+		["empty input", ""],
+		["blank input", "   "],
+	])("starts nothing and shows nothing on %s", async (_name, typed) => {
+		const { api, sendUserMessage, getAppendedEntries } = createExtensionApi()
+		const ctx = createCommandContext({ cwd, ui: { editor: vi.fn(async () => typed) } })
+
+		await expect(startFermentRun(api, ctx, "", "command", prompt)).resolves.toMatchObject({ started: false })
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		expect(sendUserMessage).not.toHaveBeenCalled()
+		expect(getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)).toHaveLength(0)
+		expect(setPermissionMode).not.toHaveBeenCalled()
+	})
+
+	it("keeps the usage text without a UI", async () => {
+		const { api, sendUserMessage } = createExtensionApi()
+		const ctx = createCommandContext({ cwd, hasUI: false, mode: "rpc" })
+		const stdout = vi.spyOn(console, "log").mockImplementation(() => {})
+		const reason = "Usage: /ferment <what to build or fix>"
+
+		await expect(startFermentRun(api, ctx, "", "command", prompt)).resolves.toEqual({ started: false, reason })
+		expect(stdout).toHaveBeenCalledWith(reason)
+		expect(sendUserMessage).not.toHaveBeenCalled()
+	})
+
+	it("keeps the usage text when the client has no editor or input", async () => {
+		const { api } = createExtensionApi()
+		const ctx = createCommandContext({ cwd, ui: { editor: undefined, input: undefined } })
+		const reason = "Usage: /ferment <what to build or fix>"
+
+		await expect(startFermentRun(api, ctx, "", "command", prompt)).resolves.toEqual({ started: false, reason })
+	})
+
+	it.each([
+		[
+			"Plan mode",
+			{ permission: { mode: "plan", initiatedBy: "user", source: "runtime" } as PermissionModeState },
+			"Leave Plan mode to start a /ferment run.",
+		],
+		["org policy", { runnable: false }, "Your organization's policy only allows plan mode — ferment cannot run."],
+		["agent worker", { worker: true }, "Ferment is unavailable in agent workers."],
+	])("opens no prompt when %s refuses", async (_name, setup, reason) => {
+		Object.assign(mocks, setup)
+		const { api, sendUserMessage } = createExtensionApi()
+		const editor = vi.fn(async () => "Do work")
+		const ctx = createCommandContext({ cwd, ui: { editor } })
+
+		await expect(startFermentRun(api, ctx, "", "command", prompt)).resolves.toEqual({ started: false, reason })
+		expect(editor).not.toHaveBeenCalled()
+		expect(sendUserMessage).not.toHaveBeenCalled()
+	})
+
+	it("opens no prompt in print mode", async () => {
+		const { api } = createExtensionApi()
+		const input = vi.fn(async () => "Do work")
+		const ctx = createCommandContext({ cwd, mode: "print", ui: { input } })
+		vi.spyOn(console, "error").mockImplementation(() => {})
+
+		await expect(startFermentRun(api, ctx, "", "command", prompt)).resolves.toMatchObject({ started: false })
+		expect(input).not.toHaveBeenCalled()
 	})
 })

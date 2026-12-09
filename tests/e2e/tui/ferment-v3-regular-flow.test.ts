@@ -111,3 +111,24 @@ test("a busy /ferment queues a follow-up without an already-processing error", a
 		},
 	)
 })
+
+test("a bare /ferment asks what to ferment and runs the typed objective", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "ferment-v3-bare-prompt",
+			gitInit: true,
+			seedHome: seedGitRepository,
+			responses: [{ stream: ["Finished the prompted objective."] }],
+		},
+		async (fixture, trace) => {
+			terminal.submit("/ferment")
+			await waitForText(terminal, "What would you like to ferment?")
+			terminal.submit("explain the prompted answer file")
+			await waitForText(terminal, "Finished the prompted objective")
+			expect(chatRequests(fixture)).toHaveLength(1)
+			expect(JSON.stringify(chatRequests(fixture)[0].body)).toContain("explain the prompted answer file")
+			trace.step("the typed objective became the user message")
+		},
+	)
+})

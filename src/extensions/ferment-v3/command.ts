@@ -25,22 +25,45 @@ function refuse(ctx: ExtensionContext, reason: string, severity: "info" | "warni
 	return { started: false, reason }
 }
 
+const OBJECTIVE_PROMPT_TITLE = "🍺  What would you like to ferment?"
+const OBJECTIVE_PROMPT_PLACEHOLDER = "e.g. 'Rewrite login flow' or 'Add OAuth support'"
+
+function canPromptForObjective(ctx: ExtensionContext): boolean {
+	return ctx.hasUI && Boolean(ctx.mode === "tui" ? ctx.ui.editor : ctx.ui.input)
+}
+
+/** Asks what to ferment. Undefined or blank means the user cancelled or typed nothing. */
+async function promptForObjective(ctx: ExtensionContext): Promise<string | undefined> {
+	const typed =
+		ctx.mode === "tui"
+			? await ctx.ui.editor?.(`${OBJECTIVE_PROMPT_TITLE}\n${OBJECTIVE_PROMPT_PLACEHOLDER}`, "")
+			: await ctx.ui.input?.(OBJECTIVE_PROMPT_TITLE, OBJECTIVE_PROMPT_PLACEHOLDER)
+	return typed?.trim() ? typed : undefined
+}
+
 export async function prepareFermentRun(
 	_pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	objective: string,
 	trigger: FermentRun["trigger"],
-	options?: { allowPlanMode?: boolean },
+	options?: { allowPlanMode?: boolean; promptForObjective?: boolean },
 ): Promise<PreparationResult> {
 	if (isAgentWorker()) return { started: false, reason: "Ferment is unavailable in agent workers." }
 	if (ctx.mode === "print" || ctx.mode === "json")
 		return refuse(ctx, "Ferment runs in the interactive terminal UI or an IDE client.", "error")
-	if (!objective.trim()) return refuse(ctx, "Usage: /ferment <what to build or fix>", "info")
+	const askForObjective = !objective.trim() && options?.promptForObjective === true && canPromptForObjective(ctx)
+	if (!objective.trim() && !askForObjective) return refuse(ctx, "Usage: /ferment <what to build or fix>", "info")
 	const sessionId = ctx.sessionManager.getSessionId()
 	if (!options?.allowPlanMode && getPermissionMode(sessionId)?.mode === "plan")
 		return refuse(ctx, "Leave Plan mode to start a /ferment run.", "error")
 	if (!isFermentRunnable())
 		return refuse(ctx, "Your organization's policy only allows plan mode — ferment cannot run.", "error")
+	if (askForObjective) {
+		const typed = await promptForObjective(ctx)
+		// Cancelling is not an error: start nothing and say nothing.
+		if (typed === undefined) return { started: false, reason: "No objective given." }
+		objective = typed
+	}
 	let baseline: FermentRun["baseline"]
 	try {
 		baseline = await readBaseline(ctx.cwd)
@@ -100,8 +123,9 @@ export async function startFermentRun(
 	ctx: ExtensionContext,
 	objective: string,
 	trigger: FermentRun["trigger"],
+	options?: { promptForObjective?: boolean },
 ): Promise<FermentStartResult> {
-	const prepared = await prepareFermentRun(pi, ctx, objective, trigger)
+	const prepared = await prepareFermentRun(pi, ctx, objective, trigger, options)
 	if (!prepared.started) return prepared
 	return startPreparedFermentRun(pi, ctx, prepared.preparation)
 }

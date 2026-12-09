@@ -147,7 +147,7 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		handler: (args, ctx) =>
 			withCommandReplyScope(ctx.sessionManager.getSessionId(), async () => {
 				try {
-					await startFermentRun(pi, ctx, args, "command")
+					await startFermentRun(pi, ctx, args, "command", { promptForObjective: true })
 				} catch (error) {
 					notifyUser(ctx, error instanceof Error ? error.message : String(error), "error")
 				}
