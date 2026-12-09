@@ -11,11 +11,11 @@
 set -euo pipefail
 
 SOURCE=package
-VERSION=v0.1.0-rc.0
+VERSION=v0.1.0-rc.31
 # The bridge commit VERSION labels when SOURCE=package. The updater reinstalls the plugins only
 # when the label changes, so a new pin in package.json needs a new VERSION and this line updated
 # with it (scripts/check-bridge-pin.js fails otherwise).
-VERSION_COMMIT=c339fc9bc26341179642d656a19b03d4246f07fb
+VERSION_COMMIT=74896af8fcc01ffe0d0a94de97468634a510eea0
 ASSET=kimchi-bridge.tar.gz
 
 TEMP_DIR="$(mktemp -d)"
