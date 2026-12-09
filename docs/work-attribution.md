@@ -524,9 +524,9 @@ The footer and Ferment budgets have different token scopes. Ferment V2 counts pa
 
 ## Where the matching runs
 
-The matching and upload described above run in a separate process, so they cannot delay typing. The installed `kimchi` binary starts that process itself, from the worker file shipped in its `share/kimchi/bridge/lib` folder, and stops it when the session ends. There is nothing to configure: when Cost per PR is on, the worker does this work; when it is off, nothing runs.
+The matching and upload described above normally run in a separate process, off the thread that handles typing. The installed `kimchi` binary starts that process itself, from the worker file shipped in its `share/kimchi/bridge/lib` folder, and stops it when the session ends. There is nothing to configure: when Cost per PR is on, the worker does this work; when it is off, nothing runs.
 
-Kimchi does the work inside its own process instead when it cannot start the worker: in a run from source, when the worker file is missing or belongs to another release (for example in the middle of an update), or after the worker has failed several times in a row. The result is the same either way.
+Kimchi does the work inside its own process instead when it cannot use the worker: in a run from source, when the worker file is missing or belongs to another release (for example in the middle of an update), when the worker could not be started, or after it has crashed three times within ten minutes. In those cases the work can delay typing, as it did before the worker existed. The result is the same either way.
 
 ## Turning Cost per PR off
 
