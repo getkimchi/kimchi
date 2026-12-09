@@ -428,9 +428,137 @@ describe("planFold with quiet work", () => {
 		expect(roles(units, p)).toMatchObject({ x1: "hidden", A: "row", x2: "hidden", B: "hidden", final: "normal" })
 	})
 
-	it("keeps the first note in all mode while the turn is active", () => {
+	it("folds the first note in all mode once a newer note exists while the turn is active", () => {
 		const units = [user(), x("x1"), t("A"), x("x2"), t("B")]
-		expect(roles(units, qplan(units, "all", quietLive))).toMatchObject({ x1: "normal", A: "row" })
+		expect(roles(units, qplan(units, "all", quietLive))).toMatchObject({
+			x1: "hidden",
+			A: "row",
+			x2: "normal",
+			B: "row",
+		})
+	})
+
+	it("keeps a leading first note in all mode while it is the newest text", () => {
+		const units = [user(), x("x1"), t("A"), t("B")]
+		expect(roles(units, qplan(units, "all", quietLive))).toMatchObject({ x1: "normal", A: "row", B: "hidden" })
+	})
+
+	it("keeps the newest note between two finished tools while the turn is active", () => {
+		const units = [user(), t("A"), x("note"), t("B")]
+		const p = qplan(units, "all", quietLive)
+		expect(roles(units, p)).toEqual({ user: "normal", A: "row", note: "normal", B: "row" })
+		expect(p.segments.map((s) => s.key)).toEqual(["A", "B"])
+	})
+
+	it("folds an older note when a newer note exists and merges its rows", () => {
+		const units = [user(), t("A"), x("old"), t("B"), x("new"), t("C")]
+		const p = qplan(units, "all", quietLive)
+		expect(roles(units, p)).toEqual({ user: "normal", A: "row", old: "hidden", B: "hidden", new: "normal", C: "row" })
+		expect(p.segments.map((s) => ids(s.tools))).toEqual([["A", "B"], ["C"]])
+	})
+
+	it("folds every note when the turn ends with an answer", () => {
+		const units = [user(), x("x1"), t("A"), x("x2"), t("B"), x("x3"), t("C"), x("answer")]
+		const p = qplan(units, "all")
+		expect(roles(units, p)).toEqual({
+			user: "normal",
+			x1: "hidden",
+			A: "row",
+			x2: "hidden",
+			B: "hidden",
+			x3: "hidden",
+			C: "hidden",
+			answer: "normal",
+		})
+		expect(p.segments).toHaveLength(1)
+	})
+
+	it("keeps the last note when the turn ends without an answer", () => {
+		const units = [user(), x("x1"), t("A"), x("x2"), t("B"), x("x3"), t("C", { interrupted: true })]
+		const p = qplan(units, "all")
+		expect(roles(units, p)).toEqual({
+			user: "normal",
+			x1: "hidden",
+			A: "row",
+			x2: "hidden",
+			B: "hidden",
+			x3: "normal",
+			C: "row",
+		})
+		expect(p.segments[1]?.interruptedCount).toBe(1)
+	})
+
+	it("keeps the last note of an earlier turn that ended without an answer", () => {
+		const units = [user("u1"), x("a1"), t("A"), x("a2"), t("B"), user("u2"), x("b1"), t("C"), x("answer")]
+		const idle = qplan(units, "all")
+		expect(roles(units, idle)).toMatchObject({ a1: "hidden", a2: "normal", B: "row", b1: "hidden", answer: "normal" })
+		const active = qplan(units, "all", quietLive)
+		expect(roles(units, active)).toMatchObject({ a1: "hidden", a2: "normal", B: "row", answer: "normal" })
+	})
+
+	it("keeps only the newer of two notes with no tool between them", () => {
+		const units = [user(), t("A"), x("x1"), x("x2"), t("B")]
+		const active = qplan(units, "all", quietLive)
+		expect(roles(units, active)).toEqual({ user: "normal", A: "row", x1: "hidden", x2: "normal", B: "row" })
+		const later = [...units, x("x3"), t("C")]
+		expect(roles(later, qplan(later, "all", quietLive))).toMatchObject({ x1: "hidden", x2: "hidden", x3: "normal" })
+		const idle = qplan(units, "all")
+		expect(roles(units, idle)).toMatchObject({ x1: "hidden", x2: "normal", B: "row" })
+	})
+
+	it("keeps only the last text part when one message has several", () => {
+		const units = [user(), t("A"), x("part1"), x("part2"), t("B"), x("next"), t("C")]
+		expect(roles(units, qplan(units, "all", quietLive))).toMatchObject({
+			part1: "hidden",
+			part2: "hidden",
+			next: "normal",
+		})
+	})
+
+	it("does not let a message with only thinking and a tool call displace the kept note", () => {
+		const units = [user(), t("A"), x("note"), t("B"), qth("th", 1_000), t("C")]
+		const p = qplan(units, "all", quietLive)
+		expect(roles(units, p)).toMatchObject({ A: "row", note: "normal", B: "row", th: "hidden", C: "hidden" })
+		expect(p.segments[1]?.thought).toEqual({ durationMs: 1_000, startedAt: 0, endedAt: 1_000 })
+	})
+
+	it("does not change an earlier finished turn while a later turn is active", () => {
+		const earlier = [user("u1"), x("a1"), t("A"), x("a2"), t("B"), x("answer")]
+		const units = [...earlier, user("u2"), x("b1"), t("C")]
+		const expected = roles(earlier, qplan(earlier, "all"))
+		expect(roles(units, qplan(units, "all", quietLive))).toMatchObject({ ...expected, b1: "normal", C: "row" })
+	})
+
+	it("keeps the newest note rule out of tools mode", () => {
+		const units = [user(), x("x1"), t("A"), x("x2"), t("B")]
+		expect(roles(units, qplan(units, "tools", quietLive))).toEqual({
+			user: "normal",
+			x1: "normal",
+			A: "row",
+			x2: "normal",
+			B: "row",
+		})
+	})
+
+	it("keeps the newest note rule out of quiet off", () => {
+		const units = [user(), x("x1"), t("A"), x("x2"), t("B"), t("C"), x("x3"), t("D")]
+		const off: FoldOptions = { quiet: false, turnActive: true }
+		expect(roles(units, planFold(units, "all", closed, off))).toEqual({
+			user: "normal",
+			x1: "normal",
+			A: "row",
+			x2: "hidden",
+			B: "hidden",
+			C: "hidden",
+			x3: "hidden",
+			D: "hidden",
+		})
+	})
+
+	it("keeps the newest note rule out of a run with no user prompt", () => {
+		const units = [x("x1"), t("A"), x("x2"), t("B")]
+		expect(roles(units, qplan(units, "all", quietLive))).toEqual({ x1: "hidden", A: "row", x2: "normal", B: "row" })
+		expect(roles(units, qplan(units, "all"))).toEqual({ x1: "hidden", A: "row", x2: "normal", B: "row" })
 	})
 
 	it("folds the first note of an earlier turn in all mode while a new turn runs", () => {

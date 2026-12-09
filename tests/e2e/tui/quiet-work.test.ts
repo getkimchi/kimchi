@@ -62,10 +62,18 @@ test("quiet work all: the turn reads prompt, one row, answer", async ({ terminal
 				setCollapseWorkMode(homeDir, "all")
 				seedFiles(workDir)
 			},
-			responses: twoStepResponses(),
+			// A slow answer keeps the turn running after the second read.
+			responses: [...twoStepResponses().slice(0, 2), { stream: [FINAL], textDelayMs: 3_000 }],
 		},
 		async (_fixture, trace) => {
 			terminal.submit("Read both files")
+			await waitForText(
+				terminal,
+				(text) => finishedRows(text).length === 2 && text.includes(INTERIM) && !text.includes(FINAL),
+				{ full: false, timeoutMs: STREAM_TIMEOUT_MS },
+			)
+			expect(viewText(terminal)).not.toContain(NOTE)
+			trace.step("while the turn runs, only the newest note shows between the rows")
 			await waitForText(terminal, FINAL, { full: false })
 			await waitForText(terminal, (text) => finishedRows(text).length === 1 && !text.includes(NOTE), {
 				full: false,
@@ -77,6 +85,44 @@ test("quiet work all: the turn reads prompt, one row, answer", async ({ terminal
 			expect(view).not.toContain(INTERIM)
 			expect(view).not.toContain("Read a.txt")
 			trace.step("one row with thought and both reads, then the answer")
+		},
+	)
+})
+
+test("quiet work all: Esc during a command keeps the note above its row", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "quiet-work-all-esc",
+			seedHome(homeDir) {
+				setCollapseWorkMode(homeDir, "all")
+			},
+			responses: [
+				{
+					stream: [NOTE],
+					toolCalls: [
+						{
+							id: "call_bash",
+							function: { name: "bash", arguments: JSON.stringify({ command: "sleep 30 && echo done" }) },
+						},
+					],
+				},
+				{ stream: [FINAL] },
+			],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("Run the slow command")
+			await waitForText(terminal, "running 1 command", { full: false, timeoutMs: STREAM_TIMEOUT_MS })
+			expect(viewText(terminal)).toContain(NOTE)
+			trace.step("the note shows while the command runs")
+			terminal.keyEscape()
+			// Esc aborts the command, so it gets a failed result.
+			await waitForText(terminal, "Operation aborted", { full: false })
+			const view = viewText(terminal)
+			expect(view.indexOf(NOTE)).toBeGreaterThanOrEqual(0)
+			expect(view.indexOf(NOTE)).toBeLessThan(view.indexOf("1 failed call"))
+			expect(view).not.toContain(FINAL)
+			trace.step("after Esc the note stays, followed by the aborted row")
 		},
 	)
 })

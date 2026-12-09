@@ -77,15 +77,41 @@ const NORMAL: FoldRole = { kind: "normal" }
 const HIDDEN: FoldRole = { kind: "hidden" }
 
 /**
+ * Quiet work in "all" mode: the note that tells the user what the agent does
+ * now. While a turn runs, that is its newest text, so a note never folds
+ * moments after it appears. A turn that ended without an answer (Esc, an
+ * error, a last tool) keeps its last note, so the user sees where it stopped.
+ * The rule reads only the units, so a resumed session looks like a live one.
+ */
+function keptNoteIndexes(units: readonly FoldUnit[], mode: FoldMode, options: FoldOptions): Set<number> {
+	const kept = new Set<number>()
+	if (!options.quiet || mode !== "all") return kept
+	let lastText = -1
+	let lastTool = -1
+	const closeTurn = (active: boolean) => {
+		if (lastText >= 0 && (active || lastText < lastTool)) kept.add(lastText)
+		lastText = -1
+		lastTool = -1
+	}
+	units.forEach((unit, i) => {
+		if (unit.kind === "breaker" && unit.turnStart) closeTurn(false)
+		else if (unit.kind === "text") lastText = i
+		else if (unit.kind === "tool") lastTool = i
+	})
+	closeTurn(options.turnActive)
+	return kept
+}
+
+/**
  * In "all" mode, text folds when a tool comes before and after it with no
  * breaker between. Text that is still streaming or next to running work stays
  * visible: it is the live narration of what the agent does now.
  */
-function foldableTextIndexes(units: readonly FoldUnit[]): Set<number> {
+function foldableTextIndexes(units: readonly FoldUnit[], kept: ReadonlySet<number>): Set<number> {
 	const foldable = new Set<number>()
 	for (let i = 0; i < units.length; i++) {
 		const unit = units[i]
-		if (unit?.kind !== "text" || unit.live) continue
+		if (unit?.kind !== "text" || unit.live || kept.has(i)) continue
 		const before = nearestTool(units, i, -1)
 		if (!before || before.running) continue
 		const after = nearestTool(units, i, 1)
@@ -104,8 +130,8 @@ function nearestTool(units: readonly FoldUnit[], from: number, step: 1 | -1): Fo
 	return undefined
 }
 
-function splitSegments(units: readonly FoldUnit[], mode: FoldMode): FoldUnit[][] {
-	const foldable = mode === "all" ? foldableTextIndexes(units) : new Set<number>()
+function splitSegments(units: readonly FoldUnit[], mode: FoldMode, kept: ReadonlySet<number>): FoldUnit[][] {
+	const foldable = mode === "all" ? foldableTextIndexes(units, kept) : new Set<number>()
 	const groups: FoldUnit[][] = []
 	let current: FoldUnit[] = []
 	const close = () => {
@@ -160,15 +186,14 @@ interface LeadingUnits {
 /**
  * Quiet work: units outside every row join the row of the next tool, unless a
  * breaker comes first. That is collapsed thinking anywhere, and in "all" mode
- * the note before a turn's first tool once the turn is over (while it runs,
- * the note tells the user the plan).
+ * the note before a turn's first tool, unless it is the kept note.
  */
 function attachLeadingUnits(
 	units: readonly FoldUnit[],
 	mode: FoldMode,
 	segmentOfTool: ReadonlyMap<object, FoldSegment>,
 	isRowMember: (ref: object) => boolean,
-	inActiveTurn: (index: number) => boolean,
+	kept: ReadonlySet<number>,
 ): LeadingUnits {
 	const attached: LeadingUnits["attached"] = []
 	const orphans: number[] = []
@@ -194,7 +219,7 @@ function attachLeadingUnits(
 		}
 		if (isRowMember(unit.ref)) return
 		if (isCollapsedThinking(unit)) pending.push({ unit, index })
-		else if (mode === "all" && unit.kind === "text" && !toolSinceBreaker && !unit.live && !inActiveTurn(index)) {
+		else if (mode === "all" && unit.kind === "text" && !toolSinceBreaker && !unit.live && !kept.has(index)) {
 			pending.push({ unit, index })
 		}
 	})
@@ -227,7 +252,8 @@ export function planFold(
 	const segments: FoldSegment[] = []
 	const segmentOfTool = new Map<object, FoldSegment>()
 
-	for (const members of splitSegments(units, mode)) {
+	const kept = keptNoteIndexes(units, mode, options)
+	for (const members of splitSegments(units, mode, kept)) {
 		const tools = members.filter((m): m is FoldToolUnit => m.kind === "tool")
 		const first = tools[0]
 		if (!first || !earnsRow(tools, options.quiet)) continue
@@ -262,7 +288,7 @@ export function planFold(
 
 	if (options.quiet) {
 		const inActiveTurn = (index: number) => options.turnActive && index > turnStart
-		const { attached, orphans } = attachLeadingUnits(units, mode, segmentOfTool, (ref) => roles.has(ref), inActiveTurn)
+		const { attached, orphans } = attachLeadingUnits(units, mode, segmentOfTool, (ref) => roles.has(ref), kept)
 		for (const { unit, segment } of attached) roles.set(unit.ref, segment.open ? NORMAL : HIDDEN)
 		// A label that shows during the turn and then folds would flicker; with no
 		// row to join it shows once the turn ends.
