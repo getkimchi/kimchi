@@ -830,6 +830,7 @@ async function cliMain(): Promise<void> {
 				"github-light.json",
 				"solarized-dark.json",
 				"solarized-light.json",
+				"yellow.json",
 			]
 			// Never fall back to the empty string here: an unset/empty PI_PACKAGE_DIR
 			// would cwd-anchor resolve("", "theme") and emit "bundled theme not found"

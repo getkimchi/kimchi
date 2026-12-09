@@ -1,6 +1,8 @@
+import { readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
 import { INPUT_TIMEOUT_MS, waitForText } from "./support/assertions.js"
-import { PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import { harnessSettingsPath, PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 
 test.use(TUI_TEST_CONFIG)
 
@@ -41,6 +43,42 @@ test("theme selector opens and shows available themes", async ({ terminal }) => 
 		await waitForText(terminal, PROMPT_READY, { timeoutMs: INPUT_TIMEOUT_MS })
 		trace.step("returned to prompt")
 	})
+})
+
+test("yellow theme loads and persists through the selector", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "theme-selector-yellow",
+			responses: [],
+			seedHome: (homeDir) => {
+				const settingsPath = harnessSettingsPath(homeDir)
+				const settings = JSON.parse(readFileSync(settingsPath, "utf-8")) as Record<string, unknown>
+				writeFileSync(settingsPath, JSON.stringify({ ...settings, theme: "yellow" }, null, "\t"))
+			},
+		},
+		async (fixture, trace) => {
+			const bundledTheme = JSON.parse(readFileSync(join(fixture.agentDir, "themes", "yellow.json"), "utf-8")) as {
+				name: string
+			}
+			expect(bundledTheme.name).toBe("yellow")
+			trace.step("yellow theme copied into the harness directory")
+
+			terminal.write("/theme")
+			await waitForText(terminal, "/theme", { timeoutMs: INPUT_TIMEOUT_MS })
+			terminal.submit("")
+			await waitForText(terminal, "Theme", { timeoutMs: INPUT_TIMEOUT_MS })
+			await expect(terminal.getByText("yellow")).toBeVisible()
+			trace.step("yellow theme loaded and visible in selector")
+
+			terminal.submit("")
+			await waitForText(terminal, PROMPT_READY, { timeoutMs: INPUT_TIMEOUT_MS })
+			expect(terminal.getByText("Error")).not.toBeVisible()
+			const settings = JSON.parse(readFileSync(harnessSettingsPath(fixture.homeDir), "utf-8")) as { theme?: string }
+			expect(settings.theme).toBe("yellow")
+			trace.step("yellow theme selected and persisted")
+		},
+	)
 })
 
 test("theme selector escape cancels and restores prompt", async ({ terminal }) => {
