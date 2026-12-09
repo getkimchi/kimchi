@@ -24,13 +24,13 @@ Ordinary replayed and live user/assistant message chunks may carry:
 }
 ```
 
-A terminal completed or failed `tool_call_update` may instead carry
-`resultCreatedAt` under the same `kimchi.dev` vendor object:
+A separate metadata-only `tool_call_update` carries `resultCreatedAt` under the
+same `kimchi.dev` vendor object, after the terminal status:
 
 ```json
 {
   "sessionUpdate": "tool_call_update",
-  "status": "completed",
+  "toolCallId": "kt.bash.0",
   "_meta": {
     "piToolCallId": "tool-1",
     "kimchi.dev": { "resultCreatedAt": "2024-01-01T00:00:00.456Z" }
@@ -62,18 +62,19 @@ time. Source times are composed by `kimchiDevMetaOf`, so model attribution,
   explicit thought block nor an ANSI-derived thought block has independent
   source-time evidence, so copying the enclosing assistant request start would
   invent a thought timestamp.
-- On a terminal tool update, **`resultCreatedAt`** is the source
-  `ToolResultMessage.timestamp`: result creation, not tool start and not an
-  assertion about when the whole tool call completed. For live updates, Pi
-  emits `tool_execution_end` before constructing the timestamped result
-  message. The completed top-level presentation is paired with its final
-  matching source `ToolResultMessage` at `message_end`, once, so it does not
-  acquire an undated terminal duplicate. The captured ACP identity and
-  metadata are preserved. Nested `ctx.executeTool()` calls have no standalone
-  source result timestamp and remain immediate without this field.
+- On a live top-level call, `tool_execution_end` immediately emits its one
+  terminal completed/failed update in execution order, without a result time.
+  The matching source `ToolResultMessage` at `message_end` then emits one
+  metadata-only patch carrying **`resultCreatedAt`**, its source
+  `ToolResultMessage.timestamp`. Omission preserves the terminal content,
+  status, raw input/output and ordinary fields. Per-provider-id assistant-start
+  ordinals pair source results even when same-id calls finish out of order;
+  unmatched or ambiguous results get no timestamp. Nested `ctx.executeTool()`
+  calls have no standalone source result timestamp and remain immediate. A late
+  native-child session link uses a separate content patch, never another status.
 - A running call never gets a fabricated result time. A source-missing,
-  incomplete, or interrupted live sequence is drained at the applicable run,
-  finalization, or failure boundary without `resultCreatedAt`; closing clears
+  incomplete, or interrupted live sequence has its source association drained at the applicable
+  run, finalization, or failure boundary without another terminal status; closing clears
   pending associations. An unmatched result cannot satisfy a later call.
   Background handoffs and timeless custom settles do not supply or inherit a
   terminal result timestamp. Replay uses the selected stored result's timestamp
@@ -115,8 +116,8 @@ These fields are not capability-gated. A client that ignores unknown `_meta`
 sees the same typed updates, statuses, content, `rawInput` and `rawOutput`,
 identifiers, ordering, and turn behavior as before. A willing client may read
 these Kimchi-specific fields without an initialize capability. Ordinary live
-updates receive optional source metadata without additional terminal
-notifications; there is no synthetic echo for a client-rendered initial prompt.
+updates receive optional source metadata in separate metadata-only patches,
+not additional terminal statuses; there is no synthetic echo for an initial prompt.
 
 These are historical source-event times, not notification emission times and
 not session activity times. There is no generic timestamp for each

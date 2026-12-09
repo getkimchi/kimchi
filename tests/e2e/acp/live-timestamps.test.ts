@@ -155,10 +155,19 @@ function expectTerminalResultUsesOwnSource(
 		`tool result ${piToolCallId}`,
 	)
 	expect(update.status).toBe(sourceResult.isError === true ? "failed" : "completed")
-	expect(update._meta).toEqual({
-		piToolCallId,
-		"kimchi.dev": { resultCreatedAt: sourceIso(sourceResult) },
+	expect(update._meta).toEqual({ piToolCallId })
+	const timestampPatches = updates.filter(
+		(notification) => notification.update._meta?.["kimchi.dev"]?.resultCreatedAt !== undefined,
+	)
+	expect(timestampPatches).toHaveLength(1)
+	expect(timestampPatches[0]?.update).toEqual({
+		sessionUpdate: "tool_call_update",
+		toolCallId: update.toolCallId,
+		_meta: { piToolCallId, "kimchi.dev": { resultCreatedAt: sourceIso(sourceResult) } },
 	})
+	expect(updates.indexOf(terminal[0] as (typeof updates)[number])).toBeLessThan(
+		updates.indexOf(timestampPatches[0] as (typeof updates)[number]),
+	)
 
 	// Live rawOutput is the execution result, not replay's persisted
 	// ToolResultMessage projection. Each scenario supplies its exact tool shape;
@@ -170,7 +179,7 @@ function expectTerminalResultUsesOwnSource(
 
 	for (const notification of updates) {
 		if (notification.update.sessionUpdate !== "tool_call_update") continue
-		if (notification.update.status === "completed" || notification.update.status === "failed") continue
+		if (terminal.includes(notification) || timestampPatches.includes(notification)) continue
 		expect(notification.update._meta?.["kimchi.dev"]?.resultCreatedAt).toBeUndefined()
 	}
 }

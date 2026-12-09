@@ -5,7 +5,7 @@ import { type Artifact, type ArtifactFileSnapshot, artifactsFromToolCall } from 
 import type { RecordedArtifact } from "../../extensions/artifacts/recorder.js"
 import { kimchiDevMetaOf } from "./capabilities.js"
 import type { ModelAttribution } from "./model-attribution.js"
-import { replayTimestampMeta } from "./replay-timestamps.js"
+import { sourceTimestampMeta } from "./source-timestamps.js"
 
 // Max sniffed (bash/powershell) artifacts a single turn may carry. Bash
 // results are capped per call (MAX_BASH_ARTIFACTS), but a turn can run many
@@ -92,7 +92,7 @@ export function buildArtifactLinkChunks(opts: {
 			...(artifact.mimeType !== undefined ? { mimeType: artifact.mimeType } : {}),
 		},
 		messageId: opts.messageId,
-		...replayTimestampMeta({ meta, field: "sourceTimestamp", value: opts.sourceTimestamp }),
+		...sourceTimestampMeta({ meta, field: "sourceTimestamp", value: opts.sourceTimestamp }),
 	}))
 }
 

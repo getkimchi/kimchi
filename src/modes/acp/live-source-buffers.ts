@@ -1,8 +1,8 @@
-import type { SessionNotification, ToolCallContent } from "@agentclientprotocol/sdk/unstable"
+import type { SessionNotification, SessionUpdate } from "@agentclientprotocol/sdk/unstable"
 import type { ToolResultMessage, UserMessage } from "@earendil-works/pi-ai"
 import type { KimchiDevMeta } from "./capabilities.js"
-import { replayTimestampMeta } from "./replay-timestamps.js"
 import type { SessionRecord } from "./session-record.js"
+import { sourceTimestampMeta } from "./source-timestamps.js"
 
 type SendNotification = (notification: SessionNotification) => void
 
@@ -31,7 +31,7 @@ export function publishMatchingUserSourceEcho(
 			...notification,
 			update: {
 				...notification.update,
-				...replayTimestampMeta({
+				...sourceTimestampMeta({
 					meta: (notification.update._meta ?? undefined) as KimchiDevMeta<Record<string, unknown>> | undefined,
 					field: "sourceTimestamp",
 					value: message.timestamp,
@@ -41,49 +41,90 @@ export function publishMatchingUserSourceEcho(
 	}
 }
 
-/** Pair a terminal presentation with the first remaining source result for its provider id. */
+/** Start a fresh assistant-result ordinal namespace; old unmatched work cannot cross a run boundary. */
+export function beginLiveToolRun(entry: SessionRecord): void {
+	entry.activeToolExecutions.length = 0
+	entry.nextToolExecutionOrdinals.clear()
+	entry.nextToolResultOrdinals.clear()
+	entry.pendingTerminalToolUpdates.length = 0
+}
+
+export function hasActiveToolExecution(entry: SessionRecord, piToolCallId: string): boolean {
+	return entry.activeToolExecutions.some((execution) => execution.piToolCallId === piToolCallId)
+}
+
+/** Retain the assistant-start ordinal independently of execution completion order. */
+export function trackToolExecutionStart(entry: SessionRecord, piToolCallId: string, acpToolCallId: string): void {
+	const ordinal = entry.nextToolExecutionOrdinals.get(piToolCallId) ?? 0
+	entry.nextToolExecutionOrdinals.set(piToolCallId, ordinal + 1)
+	entry.activeToolExecutions.push({ piToolCallId, acpToolCallId, ordinal })
+}
+
+/** Resolve the latest concurrent invocation, preserving earlier starts for later same-id ends. */
+export function finishToolExecution(
+	entry: SessionRecord,
+	piToolCallId: string,
+	fallbackAcpToolCallId: string,
+): { acpToolCallId: string; ordinal: number | undefined } {
+	const index = entry.activeToolExecutions.findLastIndex((execution) => execution.piToolCallId === piToolCallId)
+	if (index < 0) return { acpToolCallId: fallbackAcpToolCallId, ordinal: undefined }
+	const [execution] = entry.activeToolExecutions.splice(index, 1)
+	return { acpToolCallId: execution.acpToolCallId, ordinal: execution.ordinal }
+}
+
+export function activeAcpToolCallId(entry: SessionRecord, piToolCallId: string): string | undefined {
+	return entry.activeToolExecutions.findLast((execution) => execution.piToolCallId === piToolCallId)?.acpToolCallId
+}
+
+/** Emit finality in execution-end order, retaining only the later source-time association. */
+export function publishTerminalToolUpdate(
+	entry: SessionRecord,
+	piToolCallId: string,
+	executionOrdinal: number | undefined,
+	update: SessionUpdate,
+	send: SendNotification,
+): void {
+	send({ sessionId: entry.session.sessionId, update })
+	if (executionOrdinal === undefined || update.sessionUpdate !== "tool_call_update") return
+	entry.pendingTerminalToolUpdates.push({ piToolCallId, executionOrdinal, update })
+}
+
+/** Pair a source result with the invocation at the same per-provider-id start ordinal. */
 export function publishMatchingTerminalToolUpdate(
 	entry: SessionRecord,
 	message: ToolResultMessage,
 	send: SendNotification,
 ): void {
-	if (message.role !== "toolResult") return
-	const index = entry.pendingTerminalToolUpdates.findIndex((pending) => pending.piToolCallId === message.toolCallId)
+	// Unknown ids (including early and post-drain messages) have no reliable ordinal.
+	if (!entry.nextToolExecutionOrdinals.has(message.toolCallId)) return
+	const sourceOrdinal = entry.nextToolResultOrdinals.get(message.toolCallId) ?? 0
+	entry.nextToolResultOrdinals.set(message.toolCallId, sourceOrdinal + 1)
+	const index = entry.pendingTerminalToolUpdates.findIndex(
+		(pending) => pending.piToolCallId === message.toolCallId && pending.executionOrdinal === sourceOrdinal,
+	)
 	if (index < 0) return
 	const [pending] = entry.pendingTerminalToolUpdates.splice(index, 1)
-	const resultMeta = replayTimestampMeta({ field: "resultCreatedAt", value: message.timestamp })
+	if (pending.update.sessionUpdate !== "tool_call_update") return
+	const resultMeta = sourceTimestampMeta({ field: "resultCreatedAt", value: message.timestamp })
 	send({
 		sessionId: entry.session.sessionId,
 		update: {
-			...pending.update,
-			// Tool metadata (piToolCallId, bash-control targets) is flat;
-			// compose the namespaced timestamp without replacing either side.
+			sessionUpdate: "tool_call_update",
+			toolCallId: pending.update.toolCallId,
+			// Omission preserves the terminal content/status/rawInput/rawOutput and
+			// ordinary fields. Compose flat and namespaced metadata without loss.
 			_meta: { piToolCallId: pending.piToolCallId, ...pending.update._meta, ...resultMeta._meta },
 		},
 	})
 }
 
-/** A late child announcement folds its link into a not-yet-emitted terminal Agent result. */
-export function addPendingTerminalAgentLink(
-	entry: SessionRecord,
-	toolCallId: string,
-	content: ToolCallContent[] | undefined,
-): boolean {
-	const pending = entry.pendingTerminalToolUpdates.find(
-		(candidate) => candidate.update.sessionUpdate === "tool_call_update" && candidate.update.toolCallId === toolCallId,
-	)
-	if (pending?.update.sessionUpdate !== "tool_call_update") return false
-	pending.update = { ...pending.update, content }
-	return true
-}
-
-/** Emit every unmatched presentation once, without inventing source time. */
+/** Drop unmatched source associations without repeating terminal statuses or inventing time. */
 export function drainPendingLiveSourceBuffers(entry: SessionRecord, send: SendNotification): void {
-	const terminalUpdates = entry.pendingTerminalToolUpdates.splice(0)
+	entry.pendingTerminalToolUpdates.length = 0
+	entry.activeToolExecutions.length = 0
+	entry.nextToolExecutionOrdinals.clear()
+	entry.nextToolResultOrdinals.clear()
 	const userEchoes = entry.pendingUserSourceEchoes.splice(0)
-	for (const pending of terminalUpdates) {
-		send({ sessionId: entry.session.sessionId, update: pending.update })
-	}
 	for (const pending of userEchoes) {
 		for (const notification of pending.notifications) send(notification)
 	}
@@ -92,6 +133,9 @@ export function drainPendingLiveSourceBuffers(entry: SessionRecord, send: SendNo
 /** Closed records must never leak pending work into a same-id replacement. */
 export function clearPendingLiveSourceBuffers(entry: SessionRecord): void {
 	entry.pendingTerminalToolUpdates.length = 0
+	entry.activeToolExecutions.length = 0
+	entry.nextToolExecutionOrdinals.clear()
+	entry.nextToolResultOrdinals.clear()
 	entry.pendingUserSourceEchoes.length = 0
 }
 

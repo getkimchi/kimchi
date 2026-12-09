@@ -508,6 +508,15 @@ describe("subagent registry and child projection", () => {
 			(entry) => update(entry).sessionUpdate === "tool_call_update" && update(entry).status === "completed",
 		)
 		expect(terminal.map((entry) => [entry.sessionId, update(entry)._meta])).toEqual([
+			["parent", { piToolCallId: "shared-provider-id" }],
+			["native-child", { piToolCallId: "shared-provider-id" }],
+		])
+		const timestampPatches = updates.filter(
+			(entry) =>
+				(update(entry)._meta as Record<string, { resultCreatedAt?: string }> | undefined)?.["kimchi.dev"]
+					?.resultCreatedAt !== undefined,
+		)
+		expect(timestampPatches.map((entry) => [entry.sessionId, update(entry)._meta])).toEqual([
 			[
 				"native-child",
 				{
@@ -570,7 +579,14 @@ describe("subagent registry and child projection", () => {
 		start()
 		createChild(agent, childEvent("parent", child))
 		finish()
-		expect(JSON.stringify(updates.at(-1))).toContain('{"type":"session","sessionId":"native-child"}')
+		const firstTerminal = updates.findLast((item) => update(item).status === "completed")
+		expect(JSON.stringify(firstTerminal)).toContain('{"type":"session","sessionId":"native-child"}')
+		expect(JSON.stringify(firstTerminal)).not.toContain("resultCreatedAt")
+		expect(
+			(update(updates.at(-1) as SessionNotification)._meta as Record<string, unknown> | undefined)?.["kimchi.dev"],
+		).toEqual({
+			resultCreatedAt: "1970-01-01T00:00:00.404Z",
+		})
 
 		updates.length = 0
 		start()
@@ -588,7 +604,8 @@ describe("subagent registry and child projection", () => {
 		createChild(agent, childEvent("parent", child, { background: true }))
 		emitBackgroundAgentResult(root, "provider-agent-call", "run-early-child", "Early result")
 
-		expect(update(updates.at(-1) as SessionNotification).content).toEqual([
+		const terminal = updates.findLast((item) => update(item).status === "completed")
+		expect(update(terminal as SessionNotification).content).toEqual([
 			{ type: "content", content: { type: "text", text: "Early result" } },
 			{ type: "session", sessionId: "early-child" },
 		])
@@ -603,7 +620,7 @@ describe("subagent registry and child projection", () => {
 		root.emit({ type: "agent_start" } as AgentSessionEvent)
 		emitBackgroundAgentResult(root, "provider-agent-call", "run-late-child", "Agent started in background.")
 
-		const terminal = updates.findLast((item) => update(item).sessionUpdate === "tool_call_update")
+		const terminal = updates.findLast((item) => update(item).status === "completed")
 		if (!terminal) throw new Error("Expected the Agent result update")
 		expect(update(terminal).content).toEqual([
 			{ type: "content", content: { type: "text", text: "Agent started in background." } },

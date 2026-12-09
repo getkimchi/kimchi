@@ -168,12 +168,17 @@ export type SessionRecord = {
 	 * patch is sent; foreground and failed results are never retained.
 	 */
 	pendingAgentSessionLinks: Map<string, { toolCallId: string; content?: ToolCallContent[] }>
+	/** Active starts in completion order; concurrent repeated ids resolve latest-first. */
+	activeToolExecutions: { piToolCallId: string; acpToolCallId: string; ordinal: number }[]
+	/** Assistant-start and source-result ordinal cursors, isolated per provider id and run. */
+	nextToolExecutionOrdinals: Map<string, number>
+	nextToolResultOrdinals: Map<string, number>
 	/**
-	 * Fully presented top-level terminal updates waiting for their subsequent
-	 * source ToolResultMessage. Repeated provider ids pair FIFO; each record
-	 * owns its queues so parent and native-child streams cannot cross-pair.
+	 * Already-emitted terminal identities waiting for their corresponding source
+	 * ToolResultMessage ordinal. Each record owns its state so parent and
+	 * native-child streams cannot cross-pair.
 	 */
-	pendingTerminalToolUpdates: { piToolCallId: string; update: SessionUpdate }[]
+	pendingTerminalToolUpdates: { piToolCallId: string; executionOrdinal: number; update: SessionUpdate }[]
 	/**
 	 * Consumed queue echoes waiting for the actual source UserMessage. Raw
 	 * queue text performs the match; notifications retain original/display
@@ -247,6 +252,9 @@ export function createProjectionSessionRecord(
 		emittedModelMeta: new Map(),
 		nextToolCallId: 0,
 		toolCallIdMap: new Map(),
+		activeToolExecutions: [],
+		nextToolExecutionOrdinals: new Map(),
+		nextToolResultOrdinals: new Map(),
 		pendingAgentSessionLinks: new Map(),
 		pendingTerminalToolUpdates: [],
 		pendingUserSourceEchoes: [],

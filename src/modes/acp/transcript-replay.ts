@@ -8,8 +8,8 @@ import { BASH_BACKGROUND_SETTLE_MESSAGE_TYPE, isBashBackgroundSettleData } from 
 import { TurnArtifactBuffer } from "./artifact-links.js"
 import { COMPACT_COMMAND_ENTRY_TYPE, isCompactCommandEntryData } from "./commands.js"
 import { type ModelAttribution, modelAttributionFrom, modelMetaFor, spreadModelMeta } from "./model-attribution.js"
-import { replayTimestampMeta } from "./replay-timestamps.js"
 import type { SessionRecord } from "./session-record.js"
+import { sourceTimestampMeta } from "./source-timestamps.js"
 import { backgroundHandoffHandle, normalizeUnheldHandoffResult } from "./tool-calls/background.js"
 import {
 	BASH_CONTROL_WAIT_META_KEY,
@@ -317,7 +317,7 @@ export function replayTranscript(
 				update: {
 					sessionUpdate: "user_message_chunk",
 					content: { type: "text", text: host.displayText(sessionId, text) },
-					...replayTimestampMeta({ field: "sourceTimestamp", value: msg.timestamp }),
+					...sourceTimestampMeta({ field: "sourceTimestamp", value: msg.timestamp }),
 				},
 			})
 		} else if (msg.role === "assistant") {
@@ -437,7 +437,7 @@ function replayAssistantBlocks(
 				sessionUpdate: "agent_message_chunk",
 				content: { type: "text", text: host.displayText(sessionId, textBuffer) },
 				...(messageId !== undefined ? { messageId } : {}),
-				...replayTimestampMeta({ meta: modelMeta, field: "sourceTimestamp", value: sourceTimestamp }),
+				...sourceTimestampMeta({ meta: modelMeta, field: "sourceTimestamp", value: sourceTimestamp }),
 			},
 		})
 		textBuffer = ""
@@ -556,7 +556,7 @@ function replayAssistantBlocks(
 						: "failed"
 			const resultMeta =
 				status === "completed" || status === "failed"
-					? replayTimestampMeta({ field: "resultCreatedAt", value: finalResult?.resultCreatedAtMs })
+					? sourceTimestampMeta({ field: "resultCreatedAt", value: finalResult?.resultCreatedAtMs })
 					: undefined
 			// Replay = fresh wire history: Agent rows get the same presentation and
 			// session link a live turn produced, or a reload changes how they render.

@@ -258,12 +258,17 @@ import { SsoFlowManager, type SsoFlowManagerDeps, ssoError } from "./ext-methods
 import { handleSsoCredential, ssoCredentialError } from "./ext-methods/sso-credential.js"
 import { handleSteering } from "./ext-methods/steering.js"
 import {
-	addPendingTerminalAgentLink,
+	activeAcpToolCallId,
+	beginLiveToolRun,
 	bufferUserSourceEcho,
 	clearPendingLiveSourceBuffers,
 	drainPendingLiveSourceBuffers,
+	finishToolExecution,
+	hasActiveToolExecution,
 	publishMatchingTerminalToolUpdate,
 	publishMatchingUserSourceEcho,
+	publishTerminalToolUpdate,
+	trackToolExecutionStart,
 	userMessageText,
 } from "./live-source-buffers.js"
 import { type ModelAttribution, modelAttributionFrom, modelMetaFor, spreadModelMeta } from "./model-attribution.js"
@@ -275,10 +280,6 @@ import {
 } from "./model-thinking-metadata.js"
 import { registerAcpPrompter, unregisterAcpPrompter } from "./permission-prompter-registry.js"
 import { AcpPlanTracker } from "./plans.js"
-import { replayTimestampMeta } from "./replay-timestamps.js"
-
-export { userMessageText } from "./live-source-buffers.js"
-
 import { emitRoutedModelUpdate } from "./routed-model-updates.js"
 import { emitRunEnd, emitRunStart, runStopReasonFromFlags } from "./run-boundary.js"
 import {
@@ -299,6 +300,7 @@ import { AcpSessionResourceLoader } from "./session-resource-loader.js"
 import { emitSkillAutoloadUpdate } from "./skill-autoload-updates.js"
 import { buildSkillCommandPrompt, tryParseSkillCommand } from "./skill-commands.js"
 import { createSkillWatcher, type SkillWatcher } from "./skill-watcher.js"
+import { sourceTimestampMeta } from "./source-timestamps.js"
 import { resetAcpClientInfo, setAcpClientInfo } from "./state.js"
 import { notifyDroppedQueue, reconcileQueue, takeSteerEchoOriginal } from "./steering.js"
 import { SubagentConfigReporter } from "./subagent-config.js"
@@ -1069,6 +1071,9 @@ export class KimchiAcpAgent {
 				emittedModelMeta: new Map(),
 				nextToolCallId: 0,
 				toolCallIdMap: new Map(),
+				activeToolExecutions: [],
+				nextToolExecutionOrdinals: new Map(),
+				nextToolResultOrdinals: new Map(),
 				pendingAgentSessionLinks: new Map(),
 				pendingTerminalToolUpdates: [],
 				pendingUserSourceEchoes: [],
@@ -1722,6 +1727,9 @@ export class KimchiAcpAgent {
 				emittedModelMeta: new Map(),
 				nextToolCallId: 0,
 				toolCallIdMap: new Map(),
+				activeToolExecutions: [],
+				nextToolExecutionOrdinals: new Map(),
+				nextToolResultOrdinals: new Map(),
 				pendingAgentSessionLinks: new Map(),
 				pendingTerminalToolUpdates: [],
 				pendingUserSourceEchoes: [],
@@ -2604,7 +2612,7 @@ export class KimchiAcpAgent {
 				},
 				messageId,
 				...(ame.type === "text_delta"
-					? replayTimestampMeta({
+					? sourceTimestampMeta({
 							meta: modelMeta,
 							field: "sourceTimestamp",
 							value: event.message.timestamp,
@@ -2808,7 +2816,7 @@ export class KimchiAcpAgent {
 					sessionUpdate: "agent_message_chunk",
 					content: { type: "text", text: emitted },
 					messageId,
-					...replayTimestampMeta({
+					...sourceTimestampMeta({
 						meta: modelMeta,
 						field: "sourceTimestamp",
 						value: msg.timestamp,
@@ -2853,7 +2861,7 @@ export class KimchiAcpAgent {
 					messageId: blockId,
 					...(blockKind === "thinking"
 						? spreadModelMeta(modelMeta)
-						: replayTimestampMeta({
+						: sourceTimestampMeta({
 								meta: modelMeta,
 								field: "sourceTimestamp",
 								value: msg.timestamp,
@@ -3000,16 +3008,16 @@ export class KimchiAcpAgent {
 		if (invocation) {
 			parent.pendingAgentSessionLinks.delete(event.agentId)
 			const content = withSubagentSessionLink(invocation.content, event.sessionId)
-			if (!addPendingTerminalAgentLink(parent, invocation.toolCallId, content)) {
-				this.send({
-					sessionId: event.parentSessionId,
-					update: this.presentToolCall("Agent", {
-						sessionUpdate: "tool_call_update",
-						toolCallId: invocation.toolCallId,
-						content,
-					}),
-				})
-			}
+			// The terminal status was already emitted at execution_end. A single
+			// omission-based content patch adds the late native-child link.
+			this.send({
+				sessionId: event.parentSessionId,
+				update: this.presentToolCall("Agent", {
+					sessionUpdate: "tool_call_update",
+					toolCallId: invocation.toolCallId,
+					content,
+				}),
+			})
 		}
 	}
 
@@ -3089,6 +3097,7 @@ export class KimchiAcpAgent {
 				entry.streamedText.clear()
 				entry.emittedModelMeta.clear()
 				entry.toolCallIdMap.clear()
+				beginLiveToolRun(entry)
 				// An unsolicited run started (no prompt owns it): allocate its
 				// passive bookkeeping so its streamed text, tool calls, and usage
 				// forward exactly like a prompt turn's. agent_start fires per
@@ -3404,7 +3413,7 @@ export class KimchiAcpAgent {
 							sessionUpdate: "agent_message_chunk",
 							messageId: `km.${randomUUID()}`,
 							content: { type: "text", text: notice },
-							...replayTimestampMeta({ field: "sourceTimestamp", value: msg.timestamp }),
+							...sourceTimestampMeta({ field: "sourceTimestamp", value: msg.timestamp }),
 						},
 					})
 				} else if (msg.stopReason === "error") {
@@ -3483,7 +3492,15 @@ export class KimchiAcpAgent {
 				if (fileChanges.length > 0) {
 					turn.pendingFileChanges.set(event.toolCallId, fileChanges)
 				}
-				const acpToolCallId = this.getOrAllocateAcpToolCallId(entry, event.toolCallId, event.toolName)
+				const concurrentSameId = hasActiveToolExecution(entry, event.toolCallId)
+				const acpToolCallId = this.getOrAllocateAcpToolCallId(
+					entry,
+					event.toolCallId,
+					event.toolName,
+					undefined,
+					concurrentSameId,
+				)
+				trackToolExecutionStart(entry, event.toolCallId, acpToolCallId)
 				const rawInput = this.displayArgs(sessionId, event.toolName, event.args)
 				if (turn.announcedToolCallIds.has(event.toolCallId)) {
 					// Pending tool_call was already sent via toolcall_start → emit update
@@ -3631,7 +3648,11 @@ export class KimchiAcpAgent {
 							const change = resolveFileChange(p, preWrite)
 							return fileChangeToDiffContent({ ...change, path: resolveToolPath(change.path, entry.cwd) })
 						})
-				const acpToolCallId = this.resolveAcpToolCallId(entry, event.toolCallId)
+				const { acpToolCallId, ordinal: executionOrdinal } = finishToolExecution(
+					entry,
+					event.toolCallId,
+					this.resolveAcpToolCallId(entry, event.toolCallId),
+				)
 				// Backgrounded bash handoff: the process is still alive — this tool
 				// result is the pre-exit handoff, not the outcome. The ACP tool_call
 				// therefore reports `in_progress` (NOT a terminal status) and stays open
@@ -3735,7 +3756,9 @@ export class KimchiAcpAgent {
 					// Nested executeTool results have no standalone persisted source result.
 					this.send({ sessionId, update })
 				} else {
-					entry.pendingTerminalToolUpdates.push({ piToolCallId: event.toolCallId, update })
+					publishTerminalToolUpdate(entry, event.toolCallId, executionOrdinal, update, (notification) =>
+						this.send(notification),
+					)
 				}
 				return
 			}
@@ -3856,12 +3879,13 @@ export class KimchiAcpAgent {
 		piToolCallId: string,
 		toolName: string,
 		agentId?: string,
+		allocateFresh = false,
 	): string {
 		// Escalated subagent calls arrive with the CHILD's call id, unknown to the
 		// parent's record; two children hashing onto the same id would collide, so
 		// the allocator key carries the requesting agent's identity.
 		const key = agentId ? `${agentId}:${piToolCallId}` : piToolCallId
-		let acpId = record.toolCallIdMap.get(key)
+		let acpId = allocateFresh ? undefined : record.toolCallIdMap.get(key)
 		if (acpId === undefined) {
 			acpId = buildToolCallId(toolName, record.nextToolCallId++)
 			record.toolCallIdMap.set(key, acpId)
@@ -3894,7 +3918,9 @@ export class KimchiAcpAgent {
 		opts: RetireToolCallOpts = {},
 	): void {
 		this.subagentRegistry.retireTool(record.session.sessionId, piToolCallId)
-		record.toolCallIdMap.delete(piToolCallId)
+		const activeAcpId = activeAcpToolCallId(record, piToolCallId)
+		if (activeAcpId === undefined) record.toolCallIdMap.delete(piToolCallId)
+		else record.toolCallIdMap.set(piToolCallId, activeAcpId)
 		turn.announcedToolCallIds.delete(piToolCallId)
 		turn.lastStreamedContent.delete(piToolCallId)
 		const stashed = turn.toolCallArgs.get(piToolCallId)
