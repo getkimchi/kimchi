@@ -3,7 +3,11 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { acquireLedgerWriterEpoch } from "@getkimchi/kimchi-bridge/ledger"
 import type { ContinuationProgress, PassInput, PassRun, ReconcileChannel } from "@getkimchi/kimchi-bridge/reconcile"
-import { readWorkPullRequestUpdates, runReconciliationPass } from "@getkimchi/kimchi-bridge/reconcile"
+import {
+	debugWorkAttribution,
+	readWorkPullRequestUpdates,
+	runReconciliationPass,
+} from "@getkimchi/kimchi-bridge/reconcile"
 import type { PassResult } from "@getkimchi/kimchi-bridge/worker-protocol"
 import * as locks from "proper-lockfile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -79,6 +83,7 @@ vi.mock("./reconcile-worker.js", async (original) => ({
 }))
 
 const mockedAcquireEpoch = vi.mocked(acquireLedgerWriterEpoch)
+const mockedDebug = vi.mocked(debugWorkAttribution)
 const mockedReadUpdates = vi.mocked(readWorkPullRequestUpdates)
 const mockedResolveWorkerLaunch = vi.mocked(resolveWorkerLaunch)
 const mockedRunPass = vi.mocked(runReconciliationPass)
@@ -167,6 +172,7 @@ beforeEach(() => {
 	workerError = undefined
 	workerBody = undefined
 	mockedAcquireEpoch.mockReset().mockReturnValue(undefined)
+	mockedDebug.mockReset()
 	mockedResolveWorkerLaunch.mockReset().mockReturnValue(undefined)
 	directory = mkdtempSync(join(tmpdir(), "kimchi-reconcile-"))
 	vi.stubEnv("PI_CODING_AGENT_DIR", directory)
@@ -194,6 +200,7 @@ afterEach(async () => {
 	resetReconcileWorkerHealthForTests()
 	workerMock.instances.length = 0
 	mockedAcquireEpoch.mockReset()
+	mockedDebug.mockReset()
 	mockedResolveWorkerLaunch.mockReset()
 	vi.useRealTimers()
 	vi.restoreAllMocks()
@@ -987,6 +994,11 @@ describe("worker mode", () => {
 		await vi.waitFor(() => expect(mockedRunPass).toHaveBeenCalledOnce())
 		expect(passInputs[0].epoch).toBe(7)
 		expect(workerMock.instances[0].kill).toHaveBeenCalledOnce()
+		expect(mockedDebug).toHaveBeenCalledWith(
+			"Reconcile worker unavailable (%s): %s; running passes in-process",
+			"spawn",
+			"spawn failed",
+		)
 		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
 		await vi.waitFor(() => expect(mockedRunPass).toHaveBeenCalledTimes(2))
@@ -1025,6 +1037,10 @@ describe("worker mode", () => {
 		await vi.waitFor(() => expect(releases()).toBe(3), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 		expect(workerMock.instances).toHaveLength(3)
 		expect(passInputs[0].epoch).toBe(7)
+		expect(mockedDebug).toHaveBeenCalledWith("Reconcile worker crashed (%d of %d): %s", 1, 3, "worker crashed")
+		expect(mockedDebug).toHaveBeenCalledWith("Reconcile worker crashed (%d of %d): %s", 2, 3, "worker crashed")
+		expect(mockedDebug).toHaveBeenCalledWith("Reconcile worker crashed (%d of %d): %s", 3, 3, "worker crashed")
+		expect(mockedDebug).toHaveBeenCalledWith("Reconcile worker failed %d times; running passes in-process", 3)
 	})
 
 	it("does not count crashes older than the crash window", async () => {
