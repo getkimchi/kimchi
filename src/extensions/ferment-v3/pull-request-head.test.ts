@@ -66,6 +66,7 @@ describe("verifyFermentRunPullRequest", () => {
 			expect(await verifyFermentRunPullRequest(run(baseline), candidate(pushed))).toBe(true)
 			expect(await verifyFermentRunPullRequest(run(baseline), candidate(baseline))).toBe(false)
 			expect(await verifyFermentRunPullRequest(run(baseline), candidate("not-the-current-tip"))).toBe(false)
+			expect(await verifyFermentRunPullRequest(run(baseline), candidate(""))).toBe(false)
 		} finally {
 			await rm(repo, { recursive: true, force: true })
 		}

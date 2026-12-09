@@ -1,8 +1,9 @@
-import { execFile, spawn } from "node:child_process"
+import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { lstat, readFile, readlink } from "node:fs/promises"
 import { join, resolve as resolvePath } from "node:path"
 import type { AssistantMessage } from "@earendil-works/pi-ai"
+import { git, NEVER_ABORTED } from "./git.js"
 import type { FermentRun } from "./state.js"
 
 export interface GitDelta {
@@ -61,32 +62,12 @@ export function decideCompletion(input: {
 	return { kind: "complete" }
 }
 
-const GIT_TIMEOUT_MS = 2000
 /** Bounds the whole working-tree snapshot; large checkouts need longer than a ref lookup. */
 const SNAPSHOT_TIMEOUT_MS = 10_000
 const UNTRACKED_LIST_MAX_BYTES = 64 * 1024 * 1024
 /** Untracked files up to this size are hashed by content; larger ones by size and mtime. */
 const UNTRACKED_CONTENT_MAX_BYTES = 1024 * 1024
 const UNTRACKED_STAT_BATCH = 64
-
-function git(
-	cwd: string,
-	args: string[],
-	signal: AbortSignal,
-	options?: { timeout?: number; maxBuffer?: number },
-): Promise<string> {
-	return new Promise((resolve, reject) => {
-		execFile(
-			"git",
-			args,
-			{ cwd, signal, timeout: options?.timeout ?? GIT_TIMEOUT_MS, maxBuffer: options?.maxBuffer, encoding: "utf8" },
-			(error, stdout) => {
-				if (error) reject(error)
-				else resolve(stdout)
-			},
-		)
-	})
-}
 
 /** Stream a git command's stdout into SHA-256 so a large diff is never buffered. */
 function gitHash(cwd: string, args: string[], signal: AbortSignal): Promise<string> {
@@ -155,10 +136,7 @@ async function checkoutRoot(cwd: string, signal: AbortSignal): Promise<string> {
 
 export class NotAGitRepositoryError extends Error {}
 
-export async function readBaseline(
-	cwd: string,
-	signal = new AbortController().signal,
-): Promise<FermentRun["baseline"]> {
+export async function readBaseline(cwd: string, signal = NEVER_ABORTED): Promise<FermentRun["baseline"]> {
 	const root = await checkoutRoot(cwd, signal).catch((error: unknown) => {
 		throw new NotAGitRepositoryError(error instanceof Error ? error.message : String(error))
 	})

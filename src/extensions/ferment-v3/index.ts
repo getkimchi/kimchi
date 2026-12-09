@@ -16,6 +16,7 @@ import { currentBranch } from "../pull-request-status/branch-status.js"
 import { anchorDirectory, observedCommandDirectory } from "../pull-request-status/command-anchor.js"
 import { startFermentRun } from "./command.js"
 import { decideCompletion, type GitDelta, isV3AwaitingUserAnswer, readGitDelta } from "./completion.js"
+import { lookupDeadline, NEVER_ABORTED } from "./git.js"
 import { renderFermentPromptBlock } from "./prompt-block.js"
 import {
 	buildPrTurnInstruction,
@@ -113,10 +114,9 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 
 	async function prSource(ctx: ExtensionContext, data: SessionRuntime): Promise<{ cwd: string; branch?: string }> {
 		if (!data.prCwd) {
-			const signal = new AbortController().signal
-			const cwd = await anchorDirectory(ctx.cwd, data.observed, signal, Date.now() + 2000)
+			const cwd = await anchorDirectory(ctx.cwd, data.observed, NEVER_ABORTED, lookupDeadline())
 			data.prCwd = cwd
-			data.prBranch = await currentBranch(cwd, signal, Date.now() + 2000)
+			data.prBranch = await currentBranch(cwd, NEVER_ABORTED, lookupDeadline())
 		}
 		return { cwd: data.prCwd, branch: data.prBranch }
 	}
@@ -192,11 +192,10 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		if (run?.phase !== "working") return
 		const data = runtime(ctx, run)
 		if (data.objectiveTurn === false) return
-		const signal = new AbortController().signal
 		let delta: GitDelta
 		try {
-			const cwd = await anchorDirectory(ctx.cwd, data.observed, signal, Date.now() + 2000)
-			delta = await readGitDelta(cwd, run.baseline, signal)
+			const cwd = await anchorDirectory(ctx.cwd, data.observed, NEVER_ABORTED, lookupDeadline())
+			delta = await readGitDelta(cwd, run.baseline, NEVER_ABORTED)
 		} catch {
 			return
 		}
@@ -243,16 +242,16 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		let pr: FermentPullRequest | undefined
 		let lookupError: unknown
 		try {
-			pr = await findFermentPullRequest(ctx.cwd, data.observed, new AbortController().signal)
+			pr = await findFermentPullRequest(ctx.cwd, data.observed, NEVER_ABORTED)
 		} catch (error) {
 			lookupError = error
 		}
 		const observedRun = pr ? await recordPullRequest(ctx, data, run, pr) : undefined
 		if (pr && observedRun) {
-			const result = await watchFermentPR(observedRun, pr, {
+			const result = await watchFermentPR(pr, {
 				watcher: getPRWatcher(ctx.sessionManager),
 				ctx,
-				signal: new AbortController().signal,
+				signal: NEVER_ABORTED,
 			})
 			fermentRunPrWatchStarted(pi, observedRun, result)
 			if (!result.ok && getPRWatcher(ctx.sessionManager)) {
@@ -270,11 +269,10 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		// A PR turn that ends waiting on the user (approving demo evidence, picking a label) keeps the run
 		// in opening_pr; the PR is looked up again after the next turn.
 		if (assistant?.role === "assistant" && isV3AwaitingUserAnswer(assistant)) return
-		const signal = new AbortController().signal
-		const cwd = await anchorDirectory(ctx.cwd, data.observed, signal, Date.now() + 2000)
+		const source = await prSource(ctx, data)
 		const reason = await describePullRequestFailure({
-			cwd,
-			branch: await currentBranch(cwd, signal, Date.now() + 2000),
+			cwd: source.cwd,
+			branch: source.branch,
 			lookupError,
 			lastAssistantText:
 				assistant?.role === "assistant"

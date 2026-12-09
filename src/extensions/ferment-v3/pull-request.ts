@@ -1,9 +1,9 @@
-import { execFile } from "node:child_process"
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { lookupFailureReason, type WorkPullRequest } from "@getkimchi/kimchi-bridge/reconcile"
 import type { PRWatcher } from "../pr-watch/watcher.js"
 import { lookupBranchPullRequest } from "../pull-request-status/branch-status.js"
 import { anchorDirectory } from "../pull-request-status/command-anchor.js"
+import { git, lookupDeadline } from "./git.js"
 import type { FermentRun } from "./state.js"
 
 export interface FermentPullRequest {
@@ -25,37 +25,29 @@ export function buildPrTurnInstruction(run: FermentRun, opts: { prWatchAvailable
 		.join(" ")
 }
 
-/** A baseline PR predates this run; new work must move the observed head before it counts. */
-export function isFermentRunPullRequest(run: FermentRun, pr: FermentPullRequest): boolean {
-	return Boolean(pr.pullRequest.headSha && pr.pullRequest.headSha !== run.baseline.head)
+export async function readLocalHead(cwd: string): Promise<string | undefined> {
+	const head = await git(cwd, ["rev-parse", "HEAD"], undefined).catch(() => "")
+	return head.trim() || undefined
 }
 
-export function readLocalHead(cwd: string): Promise<string | undefined> {
-	return new Promise((resolve) => {
-		execFile("git", ["rev-parse", "HEAD"], { cwd, timeout: 2000, encoding: "utf8" }, (_error, stdout) => {
-			const head = stdout.trim()
-			resolve(head || undefined)
-		})
-	})
-}
-
-/** Accept only a published PR whose API head is the current local tip and differs from the run baseline. */
+/**
+ * Accept only a published PR whose API head is the current local tip and moved past the run baseline: a PR at
+ * the baseline head predates this run, so new work must move the head before it counts.
+ */
 export async function verifyFermentRunPullRequest(run: FermentRun, pr: FermentPullRequest): Promise<boolean> {
-	if (!isFermentRunPullRequest(run, pr)) return false
-	const localHead = await readLocalHead(pr.cwd)
-	return localHead !== undefined && localHead === pr.pullRequest.headSha && localHead !== run.baseline.head
+	const prHead = pr.pullRequest.headSha
+	if (!prHead || prHead === run.baseline.head) return false
+	return (await readLocalHead(pr.cwd)) === prHead
 }
 
 /** True when a remote-tracking ref points at the checkout's HEAD, i.e. the run's commits reached a remote. */
-export function isHeadPushed(cwd: string): Promise<boolean> {
-	return new Promise((resolve) => {
-		execFile(
-			"git",
-			["for-each-ref", "--format=%(refname)", "--points-at", "HEAD", "refs/remotes/"],
-			{ cwd, timeout: 2000, encoding: "utf8" },
-			(error, stdout) => resolve(!error && stdout.trim().length > 0),
-		)
-	})
+export async function isHeadPushed(cwd: string): Promise<boolean> {
+	const refs = await git(
+		cwd,
+		["for-each-ref", "--format=%(refname)", "--points-at", "HEAD", "refs/remotes/"],
+		undefined,
+	).catch(() => "")
+	return refs.trim().length > 0
 }
 
 function firstLine(text: string | undefined): string | undefined {
@@ -94,14 +86,13 @@ export async function findFermentPullRequest(
 	observed: string | undefined,
 	signal: AbortSignal,
 ): Promise<FermentPullRequest | undefined> {
-	const anchor = await anchorDirectory(cwd, observed, signal, Date.now() + 2000)
+	const anchor = await anchorDirectory(cwd, observed, signal, lookupDeadline())
 	const result = await lookupBranchPullRequest(anchor, signal)
 	if (result?.pullRequest?.state !== "open") return undefined
 	return { url: result.pullRequest.url, cwd: anchor, branch: result.branch, pullRequest: result.pullRequest }
 }
 
 export async function watchFermentPR(
-	_run: FermentRun,
 	pr: { url: string; cwd: string },
 	deps: { watcher: Pick<PRWatcher, "add"> | undefined; ctx: ExtensionContext; signal: AbortSignal },
 ): Promise<{ ok: true } | { ok: false; reason: string }> {

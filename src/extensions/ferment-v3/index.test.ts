@@ -265,7 +265,6 @@ describe("Ferment V3 lifecycle wiring", () => {
 
 		await harness.emit("agent_settled", { aborted: false }, ctx)
 		expect(mocks.watch).toHaveBeenCalledExactlyOnceWith(
-			expect.objectContaining({ id: "run-1" }),
 			{
 				url: openPullRequest().url,
 				cwd: "/work/widgets",
@@ -362,7 +361,6 @@ describe("Ferment V3 lifecycle wiring", () => {
 
 		await harness.emit("agent_settled", { aborted: false }, ctx)
 		expect(mocks.watch).toHaveBeenCalledExactlyOnceWith(
-			expect.objectContaining({ id: "run-1" }),
 			expect.objectContaining({ url: "https://github.com/acme/widgets/pull/42" }),
 			expect.objectContaining({ ctx }),
 		)

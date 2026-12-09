@@ -65,7 +65,6 @@ describe("watchFermentPR", () => {
 
 		await expect(
 			watchFermentPR(
-				run,
 				{ url: target().url, cwd: target().cwd },
 				{
 					watcher: { add },
@@ -85,7 +84,6 @@ describe("watchFermentPR", () => {
 	it("reports an unavailable watcher", async () => {
 		await expect(
 			watchFermentPR(
-				run,
 				{ url: target().url, cwd: target().cwd },
 				{
 					watcher: undefined,
@@ -108,7 +106,6 @@ describe("watchFermentPR", () => {
 
 		await expect(
 			watchFermentPR(
-				run,
 				{ url: target().url, cwd: target().cwd },
 				{
 					watcher: { add },
@@ -126,7 +123,6 @@ describe("watchFermentPR", () => {
 
 		await expect(
 			watchFermentPR(
-				run,
 				{ url: target().url, cwd: target().cwd },
 				{
 					watcher: { add },
