@@ -13,6 +13,7 @@
 
 import { realpathSync } from "node:fs"
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path"
+import { resolveToolPath } from "../artifacts/paths.js"
 import { DOC_CLI_READ_ONLY_COMMANDS, DOC_CLI_SKILLS, type DocCliSkill } from "../documents/doc-cli-skills.js"
 import { isHardBlockedBash, parseCommandSegments, splitLeadingEnv, stripTrailingOutputFilters } from "./taxonomy.js"
 
@@ -104,6 +105,16 @@ export function isReadOnlyDocCliCommand(command: string): boolean {
 	return !tokens.slice(4).some((t) => t === "--out" || t.startsWith("--out="))
 }
 
+/** Options for isUnderBundledSkillsDir. */
+export interface BundledDirCheckOptions {
+	/** Test seam for realpath. */
+	realpath?: (path: string) => string | null
+	/** Guard the root even when it does not exist yet. */
+	allowMissingRoot?: boolean
+	/** Test seam for the platform; defaults to process.platform. */
+	platform?: NodeJS.Platform
+}
+
 /**
  * True when `path` (absolute or cwd-relative) is a write target that would
  * land inside the bundled skills root — used to deny write/edit calls that
@@ -117,25 +128,36 @@ export function isReadOnlyDocCliCommand(command: string): boolean {
  * the existing prefix IS the root — creation under it; otherwise the prefix
  * must be strictly inside). A prefix that realpaths OUTSIDE the root (e.g.
  * through a symlinked intermediate) is not under the root and falls
- * through to the classifier like any other write.
+ * through to the classifier like any other write. The target is resolved
+ * with the same rules as the file tools (`resolveToolPath`). For a missing
+ * root, the comparison ignores case on macOS and Windows.
  */
 export function isUnderBundledSkillsDir(
 	path: string,
 	bundledSkillsDir: string | null,
 	cwd: string,
-	realpath?: (path: string) => string | null,
-	allowMissingRoot = false,
+	options: BundledDirCheckOptions = {},
 ): boolean {
 	if (!path.trim() || !bundledSkillsDir) return false
-	const real = realpath ?? safeRealpath
-	const target = resolve(cwd, path)
+	let target: string
+	try {
+		target = resolveToolPath(path, cwd)
+	} catch {
+		// The tools resolve with the same rules, so a path they cannot resolve is never written.
+		// Deny it anyway: a guard must not allow what it cannot judge.
+		return true
+	}
+	const real = options.realpath ?? safeRealpath
+	const allowMissingRoot = options.allowMissingRoot ?? false
 	const resolvedRoot = real(bundledSkillsDir)
 	const root = resolvedRoot ?? (allowMissingRoot ? realpathWithMissingSuffix(resolve(bundledSkillsDir), real) : null)
 	if (!root) return false
 	const existing =
 		resolvedRoot === null ? realpathWithMissingSuffix(target, real) : realpathOfExistingPrefix(target, real)
 	if (!existing) return false
-	const rel = relative(root, existing)
+	const platform = options.platform ?? process.platform
+	const foldCase = resolvedRoot === null && (platform === "darwin" || platform === "win32")
+	const rel = foldCase ? relative(root.toLowerCase(), existing.toLowerCase()) : relative(root, existing)
 	return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))
 }
 
