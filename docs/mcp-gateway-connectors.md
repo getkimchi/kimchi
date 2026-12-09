@@ -6,8 +6,6 @@ The MCP gateway exposes one MCP endpoint, but users think in terms of the servic
 
 Gateway connection identity comes from the control-plane registry. Runtime tool-name prefixes are a routing detail and are never parsed to infer connector identity.
 
-Direct tool-call titles use `[Connector]` plus the original, human-readable tool name, for example `[Connector] Google Calendar list events`. Canonical tool names, dispatch, and permission checks remain unchanged.
-
 ## Data sources
 
 All requests use the same credential and region resolution as model/gateway traffic (`resolveGatewayCredentials`, `gatewayAuthHeaders`, `resolveEndpoints`). API-key credentials resolve their organization with `verifyApiKey()`. OAuth credentials carry the selected organization and its routing header.

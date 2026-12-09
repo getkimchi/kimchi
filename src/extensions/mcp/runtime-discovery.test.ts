@@ -3,7 +3,6 @@ import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { stripVTControlCharacters } from "node:util"
 import { createMcpAdapter } from "pi-mcp-adapter"
 import type { ServerEntry } from "pi-mcp-adapter/types"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -28,8 +27,6 @@ vi.mock("./gateway.js", async (importOriginal) => {
 
 import { createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
-import { testTheme } from "../__mocks__/theme.js"
-import { createToolRenderContext } from "../__mocks__/tool-render-context.js"
 import { createKimchiMcpAdapterExtension } from "./index.js"
 
 type Method = "initialize" | "tools/list" | "tools/call" | "tasks/get"
@@ -37,7 +34,6 @@ type TextResult = { content: Array<{ type: string; text?: string }>; isError?: b
 
 async function startFixture(options: { tasks?: boolean } = {}) {
 	const counts: Record<Method, number> = { initialize: 0, "tools/list": 0, "tools/call": 0, "tasks/get": 0 }
-	let toolName = "atlassian_get_issue"
 	let failInitialize = false
 	let listGate: Promise<void> | undefined
 	let releaseList: (() => void) | undefined
@@ -90,7 +86,7 @@ async function startFixture(options: { tasks?: boolean } = {}) {
 				...(options.tasks ? { resultType: "complete" as const, ttlMs: 0, cacheScope: "private" as const } : {}),
 				tools: [
 					{
-						name: toolName,
+						name: "atlassian_get_issue",
 						description: "Get a Jira issue",
 						inputSchema: { type: "object", properties: { key: { type: "string" } } },
 					},
@@ -183,9 +179,6 @@ async function startFixture(options: { tasks?: boolean } = {}) {
 		delayTaskGets: (ms: number) => {
 			taskGetDelayMs = ms
 		},
-		setToolName: (name: string) => {
-			toolName = name
-		},
 		releaseLists: () => {
 			releaseList?.()
 			listGate = undefined
@@ -272,11 +265,11 @@ describe("built-in gateway discovery", () => {
 		)
 	}
 
-	async function search(server = "gateway", query = "atlassian") {
+	async function search(server = "gateway") {
 		const mcp = await vi.waitFor(() => host.getRegisteredTool("mcp"), { timeout: 10_000, interval: 20 })
 		const result = (await mcp.execute(
 			"gateway-search",
-			{ search: query, server },
+			{ search: "atlassian", server },
 			undefined,
 			undefined,
 			ctx,
@@ -304,32 +297,6 @@ describe("built-in gateway discovery", () => {
 		expect(fixture.counts["tools/call"]).toBe(1)
 		expect(fixture.counts.initialize).toBe(1)
 	}, 15_000)
-
-	it("renders a direct gateway tool call with its connector label", async () => {
-		fixture.setToolName("Google Calendar list events")
-		createMcpAdapter({
-			config: {
-				mcpServers: {
-					gateway: { url: fixture.url, lifecycle: "keep-alive", directTools: true },
-				},
-			},
-			directToolCallLabel: (spec) => (spec.serverName === "gateway" ? `[Connector] ${spec.originalName}` : undefined),
-		})(host.api)
-		await host.emit("session_start", { type: "session_start", reason: "startup" }, ctx)
-		await waitFor("tools/list")
-		const tool = await vi.waitFor(() => host.getRegisteredTool("gateway_Google_Calendar_list_events"), {
-			timeout: 10_000,
-			interval: 20,
-		})
-
-		if (!tool.renderCall) throw new Error("The direct tool has no call renderer")
-		const rendered = tool.renderCall({}, testTheme, createToolRenderContext({ expanded: true })).render(120)
-
-		expect(tool.name).toBe("gateway_Google_Calendar_list_events")
-		expect(rendered.map((line) => stripVTControlCharacters(line).trim())).toEqual([
-			"[Connector] Google Calendar list events",
-		])
-	})
 
 	it("publishes a lazy child's catalog without explicit connect and closes discovery before tool use", async () => {
 		await startHost(true)

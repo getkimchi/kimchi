@@ -1,3 +1,230 @@
+#
+# Tracking:
+#   - Project config directory: https://github.com/nicobailon/pi-mcp-adapter/issues/491
+#     (remove when upstream supports a project config directory independent of
+#     the user config directory)
+#   - Tool-name sanitization and selector matching: getkimchi/kimchi#1168
+#     (remove when upstream sanitizes both name parts and caps wire names at
+#     the 128-char provider limit)
+#   - MCP UI standard disable: no upstream option; remove when the harness
+#     supports MCP Apps or upstream adds a disable option
+#   - OAuth loopback capture: getkimchi/kimchi#1284; upstream tracking issue
+#     pending at https://github.com/nicobailon/pi-mcp-adapter (remove when
+#     upstream supports an opportunistic loopback listener for manual
+#     redirect flows)
+#   - OAuth metadata Accept header: strict gateways answer 406 when
+#     text/event-stream is missing; upstream issue pending at
+#     https://github.com/nicobailon/pi-mcp-adapter (remove when upstream
+#     sends "Accept: application/json, text/event-stream")
+#   - DCR clientInfo version: still hardcoded "2.11.0" in upstream
+#     mcp-auth-flow; remove when upstream derives it from the package version
+#   - Stored redirect URI reuse: upstream 5.3.1 defaults the loopback host to
+#     127.0.0.1 (PR #712), so re-auth of a pre-registered client (e.g. Google)
+#     whose registration was created with a localhost URI now sends a different
+#     redirect and fails with redirect_uri_mismatch. Fixed-client servers with
+#     no usable stored registration (first auth, or a registration whose
+#     redirectUris were dropped) now default to the localhost callback adapter
+#     2.x sent, since such clients register localhost only; upstream issue
+#     pending at https://github.com/nicobailon/pi-mcp-adapter (remove when
+#     upstream prefers the stored registration's redirect URIs and defaults
+#     fixed-client servers to the localhost callback)
+#   - Stored redirect URI preservation: mcp-oauth-provider clientInformation()
+#     rewrites the stored clientInfo for config-registered clients (issuer
+#     binding bookkeeping) and drops its redirectUris, destroying the legacy
+#     registration before re-auth can reuse it; same upstream tracking as above
+#   - Authorize-URL hook: upstream has no first-class way for a host to add
+#     offline-access request parameters (OIDC offline_access scope, vendor
+#     params such as Google's access_type=offline) without passing a
+#     programmatic config, which disables the /mcp panel and the config write
+#     flows; upstream issue pending at
+#     https://github.com/nicobailon/pi-mcp-adapter (remove when upstream
+#     supports offline-access defaults or an authorize-URL customization hook)
+#   - Default protocol version: hosts need to opt servers into the MCP
+#     2026-07-28 era (stateless core, MRTR) without mutating user config
+#     files; McpAdapterOptions has no default-era knob and passing programmatic
+#     config would disable configPath write flows; upstream issue pending at
+#     https://github.com/nicobailon/pi-mcp-adapter (remove when upstream ships
+#     a defaultProtocolVersion option or equivalent per-era default)
+#   - Refresh-token rotation across sessions: getValidToken refreshed with
+#     the process-cached entry, so a token another session had already
+#     rotated was rejected invalid_grant ("Unknown or invalid refresh
+#     token") and pushed the session into a full re-auth mid-session. The
+#     cache is now dropped before the refresh leg and, when a grant is
+#     rejected or the SDK falls back to a re-auth flow, the shared store is
+#     polled briefly and the grant retried with the current token. Upstream
+#     issue pending at https://github.com/nicobailon/pi-mcp-adapter (remove
+#     when upstream re-reads shared credentials before and on refresh
+#     failure)
+#   - Live session catalog observation: getkimchi/kimchi#1787; propose this
+#     onSessionMetadata observer and its per-runtime factory upstream for review
+#     and remove the hunk when
+#     upstream exposes session-bound catalog metadata (including private
+#     authorization scopes) to host authorization policy without persisting it.
+#   - Out-of-band OAuth re-auth healing: the tool-call 401 recovery path and
+#     the call-path readiness gates never re-read the shared credential store
+#     for a plain OAuth server in needs-auth, so a live session stayed broken
+#     after re-authentication elsewhere (settings probe, another chat) wrote a
+#     fresh credential; upstream tracking issue pending at
+#     https://github.com/nicobailon/pi-mcp-adapter (remove when upstream
+#     retries needs-auth routes against the store without an interactive flow)
+#   - Initial runtime server discovery: upstream issue pending at
+#     https://github.com/nicobailon/pi-mcp-adapter (remove when runtime-scoped
+#     servers can join every initialization's discovery without programmatic
+#     config, while preserving configPath, file installs, and resume reloads)
+#   - OAuth post-authentication cleanup recovery: https://github.com/nicobailon/pi-mcp-adapter/issues/972 (remove when upstream emits an owning watcher's authenticated terminal status even after post-auth manager cleanup fails)
+#   - Structured manual OAuth handoff: https://github.com/nicobailon/pi-mcp-adapter/issues/971 (remove when upstream exposes equivalent structured handoff metadata for remote redirects without automatic capture, or guarantees automatic capture)
+#   - Windows OAuth URL launch: https://github.com/nicobailon/pi-mcp-adapter/issues/960, security base https://github.com/nicobailon/pi-mcp-adapter/pull/966, and batch forwarding https://github.com/nicobailon/pi-mcp-adapter/pull/982 (remove when upgrading to an adapter release that validates HTTP(S) URLs, uses the Windows protocol handler without cmd.exe, and forwards explicit batch helpers with the same single argument)
+#   - Probe auto-auth browser handoff: https://github.com/nicobailon/pi-mcp-adapter/pull/966 (remove when upgrading to an adapter release that includes its proxy auto-auth browser-opener forwarding through authenticate())
+# Changes:
+#   - proxy-modes: forward state.openBrowser to authenticate() as openAuthorizationUrl while preserving optional auth storage, AbortSignal, and runtime options, so pre-session Windows probes use the configured BROWSER helper.
+#   - utils (+dist mirrors): preserve openUrl(pi, url, browser, signal), keep non-Windows pi.exec behavior, and use safe Windows launch arguments. Defaults use rundll32; executable overrides launch directly; explicit .bat/.cmd overrides use the existing cross-spawn dependency with AbortSignal forwarding. Reject non-HTTP(S) openUrl targets without reconstructing their query parameters.
+#   - proxy-modes: once authenticate() succeeds, a post-auth state.manager.close() failure emits a UI warning instead of replacing the background watcher's authenticated terminal status. The owning flow can therefore settle without treating another session's shared grant as proof of completion.
+#   - proxy-modes: remote HTTPS redirects without loopback capture return details.handoff: "manual" alongside the manual instructions, so hosts can identify the follow-up-prompt contract without depending on presentation wording.
+#   - types/index/init (+dist type mirror): add initialRuntimeServers and merge
+#     those proxy-only entries before startup discovery, including lazy close,
+#     metadata publication, lifecycle setup, and per-session config reloads.
+#     initialRuntimeDiscoveryTimeoutMs bounds only this discovery pass, leaving
+#     later tool calls on normal per-server/global request timeouts. Resident
+#     connections also reset the task channel's captured default (mcp-tasks
+#     setDefaultTimeoutMs) so tasks/* polls keep the normal timeout instead of
+#     the discovery one. Runtime-scoped servers always join startup
+#     discovery: a valid-but-empty or private-scoped cached catalog never
+#     suppresses the live listing the host asked for.
+#   - types/init/state (+dist type mirror): notify an optional host observer of
+#     newly captured in-memory server catalogs for session-bound policy; this
+#     does not bypass private-cache validation or persist private metadata.
+#   - agent-dir/config (+dist mirrors): resolve the MCP project config
+#     directory via piConfig.mcpProjectConfigDir so project MCP config can
+#     live outside the user config directory; covers both the adapter config
+#     path (mcp-adapter.json) and the legacy pi-mcp compat read (mcp.json).
+#   - types (+dist mirrors): sanitize MCP tool names to ^[a-zA-Z0-9_-]{1,128}$
+#     (truncating with a warning), normalize selector patterns on both sides,
+#     and keep pre-sanitization spellings matching for include/excludeTools.
+#   - metadata-cache/server-manager/tool-metadata (+dist mirrors): do not
+#     advertise the io.modelcontextprotocol/ui extension capability and do
+#     not persist or reconstruct UI resource metadata. (Tool-annotation
+#     caching is native upstream as of 5.x, so the 2.34.0-era hunk that
+#     persisted annotations in the metadata cache was dropped.)
+#   - mcp-auth-flow: manual (remote https) OAuth redirect flows also start an
+#     opportunistic loopback listener on the default callback port/path and
+#     race it against the manual paste prompt; graceful fallback to
+#     paste-only when the listener cannot bind. startAuth reports whether the
+#     capture is armed, and non-interactive callers (no onAuthorizationInput,
+#     e.g. ACP/Studio) may proceed without a manual paste when it is.
+#   - proxy-modes: auth-start registers the background auth watcher for
+#     remote https redirects when the loopback capture is armed, and the
+#     auth-start instructions reflect automatic completion.
+#   - mcp-callback-server (+mcp-auth-flow): callbacks whose oauth state belongs
+#     to a recently completed flow replay the normal success page (HTTP 200)
+#     via a process-level tombstone (10 min TTL, capped at 100, lazily pruned)
+#     recorded only in completeAuth after a successful token exchange (a
+#     failed exchange no longer leaves a success-page tombstone); unknown,
+#     superseded, or expired states get a neutral "Authorization No Longer
+#     Active" error page (HTTP 400) instead of the CSRF error page, with the
+#     heading string unchanged so host branding keeps mapping it.
+#   - mcp-auth-flow: concurrent token exchanges of the same pending flow
+#     (callback listener racing a pasted redirect URL) are serialized via an
+#     in-flight map; the second caller awaits and shares the first result,
+#     and a paste for an already-completed state returns "authenticated"
+#     instead of throwing "No pending OAuth flow".
+#   - proxy-modes: a background auth watcher that fails with the callback
+#     timeout appends the actionable manual-auth instructions (URL and
+#     auth-complete paste command) to the failure status message.
+#   - mcp-auth-flow: when the server is configured with a fixed oauth.clientId
+#     and no explicit redirectUri, startAuth reuses the stored client
+#     registration's first redirect URI (only when the stored registration's
+#     clientId matches the configured one) instead of the current default
+#     host; unreadable or non-matching stored state falls back to
+#     http://localhost:<configured callback port>/callback. Dynamic-registration
+#     servers (no clientId) keep upstream's 127.0.0.1 default.
+#     See the stored-redirect-URI-reuse tracking entry above.
+#   - mcp-oauth-provider: clientInformation() preserves the stored client
+#     registration's redirectUris when it rewrites the entry for a
+#     config-registered client. See the stored-redirect-URI-preservation
+#     tracking entry above.
+#   - mcp-auth-flow: DCR clientInfo version bumped from stale hardcoded
+#     "2.11.0" to "5.3.2".
+#   - mcp-oauth-provider: configured-discovery metadata fetch sends Accept
+#     "application/json, text/event-stream" instead of "application/json".
+#   - project-server-trust: KIMCHI_MANAGES_MCP_PROJECT_TRUST=1 skips the
+#     interactive per-server project approval (host already gates project trust),
+#     avoiding a double prompt in the TUI; no approval-store writes occur.
+#   - config (+dist mirror): the repointed legacy pi-mcp compat layers stay
+#     authoritative and adapter-format in the host topology — the global
+#     mcp.json behaves as the user-scope layer and the project mcp.json as
+#     the top project layer (each reads/writes itself, outranking shared
+#     imports a la 2.34). Pi-style compat parsing (which drops top-level
+#     settings/imports and per-server adapter keys) is disabled for these
+#     paths, and a project entry MERGES field-wise with the global entry
+#     (via mergeServerMaps' credential stripping) instead of replacing it.
+#   - Always register /mcp (index.ts): pi 0.99+/1.2 ships a built-in native
+#     MCP extension; Kimchi's compat layers own these mcp.json files, so
+#     keeping the built-in double-connects servers and its stricter native
+#     auth schema ({provider} bearer) warns on adapter-format configs.
+#     Registering /mcp at load makes pi's loader omit the replaceable
+#     built-in extension (upstream-designed replacement mechanism).
+#   - pi-builtin-mcp: ADAPTER_VERSION read is bundled-runtime-safe: under
+#     Bun single-executable builds import.meta.url has no real package.json
+#     ($bunfs), and the top-level readFileSync threw at import time, so the
+#     built-in MCP was never disabled in compiled binaries (double MCP
+#     stacks, strict-auth-schema warnings). Falls back to "unknown"; the
+#     onboarding-state gate then simply re-checks each start.
+#   - config: writeProjectServerDisabledOverride writes its override through
+#     the server's provenance path (the file it was loaded from), falling
+#     back to the adapter-native project config for unknown servers.
+#   - mcp-output-guard (+dist mirrors): default output budget 50 KB -> 12 KB
+#     (DEFAULT_MCP_OUTPUT_MAX_BYTES) so oversized MCP results no longer blow
+#     the session context on parallel tool results; still overridable via
+#     settings.mcpToolOutputTuning.maxBytes.
+#   - mcp-oauth-provider (+dist mirror), oauth: setAuthorizationUrlTransform()
+#     hook, applied in redirectToAuthorization to the authorize URL (with the
+#     flow's saved discovery state) after the server's own
+#     authorizationParams, so a host only fills in what config left unset; default is identity. The
+#     host (src/extensions/mcp/oauth-offline-access.ts) supplies the policy.
+#   - types/index/init/server-manager (+dist mirrors): new McpAdapterOptions
+#     defaultProtocolVersion ("legacy" | "auto" | "2026-07-28"). The manager
+#     applies it at connection time to entries whose protocolVersion is unset
+#     (explicit per-entry values always win); config entries are never
+#     mutated, so definition hashes, metadata caches, and host-side policy
+#     snapshots stay byte-identical to pre-patch behavior. The host passes
+#     "auto" so Kimchi negotiates the modern era with legacy fallback; the
+#     default is scoped to connectionless (url-based) servers because era
+#     negotiation on stdio costs a sacrificial process spawn - stdio entries
+#     keep the legacy handshake unless they pin a version explicitly.
+#   - config (+dist mirrors): adapt the 5.3.2 dropped-credential notices
+#     to replay the same field-wise merge as the actual loader.
+#   - Session-scoped private listings (2026-11). MCP servers that mark their
+#     listings identity-scoped (tools/list cacheScope: "private") broke two
+#     user surfaces after /mcp reconnect:
+#       * prompt-autocomplete.ts (new) + index.ts: live autocomplete wrapper
+#         stacked via ctx.ui.addAutocompleteProvider so prompt commands
+#         registered mid-session (first connect, reconnect, list-changed
+#         refresh) show in the TUI slash dropdown without /reload, including
+#         argument completions resolved from live metadata (the base
+#         provider only knows its one-time snapshot); lookup scans by exact
+#         commandName because promptMetadata is keyed by RAW config server
+#         names while commands embed the sanitized part. Both lookup paths
+#         reject absent/disabled server definitions. Invocation suggestions
+#         are limited to owned, unambiguous registry matches; raw `commandName`
+#         is not assumed to resolve to a duplicate `name:N` alias or owner.
+#         Remove when upstream Pi rebuilds its autocomplete provider on
+#         command registration (or registerCommand emits an event).
+#       * commands.ts refreshCacheAfterReconnect: 5.3.2's withSessionMetadata
+#         overlay already renders this session's private and zero-TTL catalogs
+#         when the panel opens. Refreshing a panel with ctrl+r must use the
+#         same overlay rather than the persistent cache alone. Remove when
+#         upstream shares the overlay across the panel refresh path too.
+#   - pi-tui 1.6 compat (2026-11, Pi 1.6.0 upgrade): Component.render()
+#     returns `readonly string[]` and Container returns a cached array. The
+#     McpPanelView / McpSetupPanelView (and their overlay wrappers) /
+#     CollapsibleText render signatures
+#     declare the readonly return type (type-only; none of them mutates the
+#     array it returns). Remove when the adapter is upgraded past a release
+#     built against pi-tui >= 1.6.
+
+#   - Gateway discovery and external catalogs: getkimchi/kimchi#2001
+#     (remove when upstream supports startupDiscovery for configured servers,
+#     refreshMcpServerCatalog, generic external catalogs, and serverPriority)
 diff --git a/agent-dir.ts b/agent-dir.ts
 index 089da2c..70b62c5 100644
 --- a/agent-dir.ts
@@ -11,7 +238,7 @@ index 089da2c..70b62c5 100644
 @@ -7,6 +9,11 @@ export function getConfigDirName(): string {
    return typeof configDir === "string" && configDir.trim() ? configDir.trim() : ".pi";
  }
-
+ 
 +export function getMcpProjectConfigDirName(): string {
 +  const configDir = readPiConfig()?.mcpProjectConfigDir;
 +  return typeof configDir === "string" && configDir.trim() ? configDir.trim() : getConfigDirName();
@@ -62,7 +289,7 @@ index da763cf..7980a2a 100644
 @@ -142,6 +153,65 @@ export async function setupJevSemanticSearch(
    }
  }
-
+ 
 +export async function loadExternalCatalogs(state: McpExtensionState): Promise<McpExternalCatalogSnapshot[]> {
 +  const providers = state.externalCatalogs ?? [];
 +  return Promise.all(providers.map(async (provider) => {
@@ -124,11 +351,11 @@ index da763cf..7980a2a 100644
 +
  export async function showStatus(state: McpExtensionState, ctx: ExtensionContext): Promise<void> {
    if (!ctx.hasUI) return;
-
+ 
 @@ -205,6 +275,36 @@ export async function showStatus(state: McpExtensionState, ctx: ExtensionContext
      lines.push(`${statusIcon} ${name}: ${status}${toolSuffix}`);
    }
-
+ 
 +  const externalCatalogs = await loadExternalCatalogs(state);
 +  for (const catalog of externalCatalogs) {
 +    lines.push("", `${catalog.title}:`);
@@ -186,21 +413,21 @@ index da763cf..7980a2a 100644
 +    refreshExternalCatalog: (catalogId, entryId, signal) => refreshExternalCatalog(state, catalogId, entryId, signal),
    };
  }
-
+ 
 @@ -798,7 +904,8 @@ export async function openMcpPanel(
    const { lines: noticeLines, fingerprint } = buildSharedConfigNoticeLines(configPath, ctx.cwd);
-
+ 
    let overlayHandle: OverlayHandle | undefined;
 -  const callbacks = buildMcpPanelCallbacks(state, config, ctx, () => overlayHandle);
 +  const externalCatalogs = await loadExternalCatalogs(state);
 +  const callbacks = buildMcpPanelCallbacks(state, config, ctx, () => overlayHandle, externalCatalogs);
-
+ 
    const { createMcpPanel } = await import("./mcp-panel.ts");
    let configChanged = false;
 @@ -880,6 +987,70 @@ export async function openMcpPanel(
    return { configChanged };
  }
-
+ 
 +/**
 + * Remote-capable `/mcp-auth` fallback for modes without TUI overlays (rpc, ACP).
 + *
@@ -305,10 +532,10 @@ index da763cf..7980a2a 100644
 -  const callbacks = buildMcpPanelCallbacks(state, config, ctx, () => overlayHandle);
 +  const callbacks = buildMcpPanelCallbacks(state, config, ctx, () => overlayHandle, externalCatalogs);
    const { createMcpPanel } = await import("./mcp-panel.ts");
-
+ 
    await new Promise<void>((resolve) => {
 @@ -935,3 +1109,4 @@ export async function openMcpAuthPanel(
-
+ 
    return { configChanged: false };
  }
 +
@@ -327,25 +554,25 @@ index db256f1..a940af2 100644
  import { loadClaudePluginBundles } from "./claude-plugin-loader.ts";
 @@ -234,21 +234,21 @@ export function getProjectConfigPath(cwd = process.cwd()): string {
  }
-
+ 
  export function getProjectPiConfigPath(cwd = process.cwd()): string {
 -  return resolve(cwd, getConfigDirName(), ADAPTER_CONFIG_NAME);
 +  return resolve(cwd, getMcpProjectConfigDirName(), ADAPTER_CONFIG_NAME);
  }
-
+ 
  export function getProjectPiMcpConfigPath(cwd = process.cwd()): string {
 -  return resolve(cwd, getConfigDirName(), PI_MCP_CONFIG_NAME);
 +  return resolve(cwd, getMcpProjectConfigDirName(), PI_MCP_CONFIG_NAME);
  }
-
+ 
  let piMcpConfigEnabled = false;
-
+ 
 -/** @internal Set once by the extension on Pi 0.99+, so every loader in the process agrees. */
 +/** Set once by the extension on Pi 0.99+, so every loader in the process agrees. */
  export function setPiMcpConfigEnabled(enabled: boolean): void {
    piMcpConfigEnabled = enabled;
  }
-
+ 
 -/** @internal */
 +/** Whether the extension enabled Pi-native mcp.json compatibility for this process. */
  export function isPiMcpConfigEnabled(): boolean {
@@ -369,7 +596,7 @@ index db256f1..a940af2 100644
 @@ -593,15 +588,12 @@ export function loadMcpConfigWithSources(overridePath?: string, cwd = process.cw
      if (source.scope === "project") projectServers.set(name, { path: source.path });
    }
-
+ 
 -  const piProjectSource = sourceSpecs.find((source) => source.id === "pi-mcp-project");
 -  const piProjectNames = Object.keys((piProjectSource && readPiMcpConfig(piProjectSource.readPath))?.mcpServers ?? {});
    for (const source of sourceSpecs) {
@@ -388,7 +615,7 @@ index db256f1..a940af2 100644
 @@ -1286,8 +1278,12 @@ function readValidatedConfig(path: string, label: string): McpConfig | null {
    }
  }
-
+ 
 +// Kimchi: the repointed `mcp.json` layers are adapter-format host files, not
 +// Pi-native ones, so they go through the adapter parser (settings + imports
 +// preserved) instead of the Pi compat translator.
@@ -397,7 +624,7 @@ index db256f1..a940af2 100644
 +  void id;
 +  return false;
  }
-
+ 
  function readSourceConfig(id: ConfigSourceSpec["id"], path: string): (McpConfig & { ignoredSettings?: Map<string, string[]> }) | null {
 @@ -1895,7 +1891,10 @@ export function writeProjectServerDisabledOverride(
    serverName: string,
@@ -409,7 +636,7 @@ index db256f1..a940af2 100644
 +  const provenancePath = getServerProvenance(overridePath, cwd).get(serverName)?.path;
 +  const filePath = provenancePath ?? getProjectPiConfigPath(cwd);
    const raw = readRawConfigObject(filePath);
-
+ 
    const serverKey = raw.mcpServers !== undefined ? "mcpServers" : raw["mcp-servers"] !== undefined ? "mcp-servers" : "mcpServers";
 diff --git a/direct-tools.ts b/direct-tools.ts
 index 8f0c1df..5028ff7 100644
@@ -1016,10 +1243,10 @@ index 45343f8..987f5e7 100644
              let authState = supportsOAuth(definition)
                  ? definition.auth === undefined
 diff --git a/dist/types.d.ts b/dist/types.d.ts
-index cd540e2..2255860 100644
+index cd540e2..b7ed5a0 100644
 --- a/dist/types.d.ts
 +++ b/dist/types.d.ts
-@@ -519,9 +519,97 @@ export interface McpConfig {
+@@ -519,9 +519,95 @@ export interface McpConfig {
      settings?: McpSettings;
      claudePlugins?: ClaudePluginConfig[];
  }
@@ -1103,8 +1330,6 @@ index cd540e2..2255860 100644
 +    externalCatalogs?: McpExternalCatalogProvider[];
 +    /** Optional tie-break for equal search scores; higher values rank first. */
 +    serverPriority?: (serverName: string) => number;
-+    /** Presentation-only direct-call title; canonical tool identity remains spec.prefixedName. */
-+    directToolCallLabel?: (spec: DirectToolSpec) => string | undefined;
 +    /**
 +     * MCP protocol era applied to every configured server whose entry does not
 +     * set `protocolVersion` itself. `"auto"` offers the SDK's default
@@ -1117,7 +1342,7 @@ index cd540e2..2255860 100644
  }
  export type ServerDefinition = ServerEntry;
  export interface ToolMetadata {
-@@ -644,6 +732,11 @@ export interface McpPanelCallbacks {
+@@ -644,6 +730,11 @@ export interface McpPanelCallbacks {
              error: string;
          }[];
      };
@@ -1129,7 +1354,7 @@ index cd540e2..2255860 100644
  }
  export interface McpPanelResult {
      changes: Map<string, true | string[] | false>;
-@@ -651,9 +744,15 @@ export interface McpPanelResult {
+@@ -651,9 +742,15 @@ export interface McpPanelResult {
      disabledChanges: Map<string, boolean>;
      cancelled: boolean;
  }
@@ -1366,7 +1591,7 @@ index 5c74647..5d03598 100644
 +{"version":3,"file":"utils.js","sourceRoot":"","sources":["../utils.ts"],"names":[],"mappings":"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"}
 \ No newline at end of file
 diff --git a/index.ts b/index.ts
-index c6621ff..33b3f5d 100644
+index c6621ff..199fe47 100644
 --- a/index.ts
 +++ b/index.ts
 @@ -1,11 +1,12 @@
@@ -1394,7 +1619,7 @@ index c6621ff..33b3f5d 100644
 @@ -130,6 +132,17 @@ export interface McpRuntimeSnapshotRequest {
    result?: McpRuntimeSnapshotResult;
  }
-
+ 
 +export const MCP_REFRESH_CATALOG_EVENT = "pi-mcp-adapter:refresh-catalog:v1" as const;
 +export const MCP_REFRESH_CATALOG_VERSION = 1 as const;
 +
@@ -1408,17 +1633,17 @@ index c6621ff..33b3f5d 100644
 +
  export const MCP_RUNTIME_TOOL_CALL_EVENT = "pi-mcp-adapter:runtime-tool-call:v1" as const;
  export const MCP_RUNTIME_TOOL_CALL_VERSION = 1 as const;
-
+ 
 @@ -150,6 +163,7 @@ export interface McpRuntimeToolCallRequest {
  // Fast path for callers that share the adapter's module and ExtensionAPI.
  const runtimeRegistrars = new WeakMap<ExtensionAPI, (name: string, definition: ServerEntry) => McpServerRegistration>();
  const runtimeSnapshotters = new WeakMap<ExtensionAPI, (name: string) => McpRuntimeServerSnapshot>();
 +const runtimeCatalogRefreshers = new WeakMap<ExtensionAPI, (serverName: string, signal?: AbortSignal) => Promise<ServerCacheEntry | undefined>>();
-
+ 
  function resolveProgrammaticClaudePluginPath(path: string, cwd: string): string {
    if (path === "~") return resolve(process.env.HOME ?? "", ".");
 @@ -210,10 +224,27 @@ function resolveNamespaceEnvOverride(
-
+ 
  function installMcpAdapter(pi: ExtensionAPI, options: McpAdapterOptions) {
    const sessionConfig = options.config !== undefined ? cloneMcpConfig(options.config) : undefined;
 +  const defaultProtocolVersion = options.defaultProtocolVersion;
@@ -1465,15 +1690,6 @@ index c6621ff..33b3f5d 100644
    // Every server registered with Pi's `pi.registerMcpServer()`, and the ones applied to the
    // session by name, with their config JSON; `registration` is null when skipped or overridden.
    let piRegistered: RegisteredMcpServer[] = [];
-@@ -509,7 +544,7 @@ function installMcpAdapter(pi: ExtensionAPI, options: McpAdapterOptions) {
-         return executor(toolCallId, params, signal, onUpdate, ctx);
-       },
-       renderShell: toolRenderShell,
--      renderCall: createMcpDirectToolCallRenderer(spec.prefixedName, toolRenderOptions),
-+      renderCall: createMcpDirectToolCallRenderer(options.directToolCallLabel?.(spec) ?? spec.prefixedName, toolRenderOptions),
-       renderResult: renderMcpToolResult,
-     };
-     if (deferred) {
 @@ -749,6 +784,9 @@ function installMcpAdapter(pi: ExtensionAPI, options: McpAdapterOptions) {
        if (hasProjectServerDefinitions(loadedConfig)) return undefined;
        config = loadedConfig;
@@ -1485,9 +1701,9 @@ index c6621ff..33b3f5d 100644
      const enabledServers = Object.values(config.mcpServers).filter((definition) => !isServerDisabled(definition));
      if (enabledServers.some((definition) => definition.lifecycle === "eager" || definition.lifecycle === "keep-alive")) return undefined;
 @@ -796,6 +834,20 @@ function installMcpAdapter(pi: ExtensionAPI, options: McpAdapterOptions) {
-
+ 
    const registeredPromptCommands = new Set<string>();
-
+ 
 +  function resolvePromptInvocation(commandName: string): string | null {
 +    if (!registeredPromptCommands.has(commandName)) return null;
 +    try {
@@ -1550,7 +1766,7 @@ index c6621ff..33b3f5d 100644
        const initialization = core.initializeMcp(pi, ctx, owner, {
          ...(programmaticConfig || options.configPath !== undefined
            ? {
-@@ -1099,6 +1173,16 @@ function installMcpAdapter(pi: ExtensionAPI, options: McpAdapterOptions) {
+@@ -1099,6 +1173,15 @@ function installMcpAdapter(pi: ExtensionAPI, options: McpAdapterOptions) {
                ...(sessionConfig !== undefined ? { config: sessionConfig } : {}),
              }
            : {}),
@@ -1563,11 +1779,10 @@ index c6621ff..33b3f5d 100644
 +        ...(options.startupDiscovery !== undefined ? { startupDiscovery: options.startupDiscovery } : {}),
 +        ...(options.externalCatalogs !== undefined ? { externalCatalogs: options.externalCatalogs } : {}),
 +        ...(options.serverPriority !== undefined ? { serverPriority: options.serverPriority } : {}),
-+        ...(options.directToolCallLabel !== undefined ? { directToolCallLabel: options.directToolCallLabel } : {}),
          oauthRuntime,
          excludeProjectServers,
          // Pi awaits session_start handlers in order. Returning before the approval
-@@ -1144,7 +1228,9 @@ function installMcpAdapter(pi: ExtensionAPI, options: McpAdapterOptions) {
+@@ -1144,7 +1227,9 @@ function installMcpAdapter(pi: ExtensionAPI, options: McpAdapterOptions) {
          for (const [name, { entry }] of runtimeServers) {
            guard();
            if (Object.hasOwn(nextState.config.mcpServers, name)) {
@@ -1578,7 +1793,7 @@ index c6621ff..33b3f5d 100644
              continue;
            }
            nextState.config.mcpServers[name] = entry;
-@@ -1164,6 +1250,13 @@ function installMcpAdapter(pi: ExtensionAPI, options: McpAdapterOptions) {
+@@ -1164,6 +1249,13 @@ function installMcpAdapter(pi: ExtensionAPI, options: McpAdapterOptions) {
            syncToolSurface(ctx);
          };
          guard();
@@ -1592,7 +1807,7 @@ index c6621ff..33b3f5d 100644
          syncPromptCommands();
          guard();
          syncToolSurface(ctx);
-@@ -1706,8 +1799,13 @@ function installMcpAdapter(pi: ExtensionAPI, options: McpAdapterOptions) {
+@@ -1706,8 +1798,13 @@ function installMcpAdapter(pi: ExtensionAPI, options: McpAdapterOptions) {
      },
    });
    registerMcpCommand("mcp-adapter");
@@ -1608,7 +1823,7 @@ index c6621ff..33b3f5d 100644
    // Opt-in `mcp.panel.open` keys open the panel without touching the editor draft.
    // Shortcut handlers get no reload(), so dispatch the command: its context has one.
    if (!programmaticConfig) {
-@@ -1757,10 +1855,6 @@ function installMcpAdapter(pi: ExtensionAPI, options: McpAdapterOptions) {
+@@ -1757,10 +1854,6 @@ function installMcpAdapter(pi: ExtensionAPI, options: McpAdapterOptions) {
          return;
        }
        if (!serverName) {
@@ -1619,7 +1834,7 @@ index c6621ff..33b3f5d 100644
          await commands.openMcpAuthPanel(state, pi, commandCtx, earlyConfigPath);
          return;
        }
-@@ -2354,7 +2448,22 @@ export function createMcpAdapter(options: McpAdapterOptions = {}) {
+@@ -2354,7 +2447,21 @@ export function createMcpAdapter(options: McpAdapterOptions = {}) {
    return function mcpAdapter(pi: ExtensionAPI) {
      installMcpAdapter(pi, {
        ...(options.configPath !== undefined ? { configPath: options.configPath } : {}),
@@ -1638,14 +1853,13 @@ index c6621ff..33b3f5d 100644
 +        : {}),
 +      ...(options.externalCatalogs !== undefined ? { externalCatalogs: options.externalCatalogs } : {}),
 +      ...(options.serverPriority !== undefined ? { serverPriority: options.serverPriority } : {}),
-+      ...(options.directToolCallLabel !== undefined ? { directToolCallLabel: options.directToolCallLabel } : {}),
      });
    };
  }
-@@ -2383,6 +2492,27 @@ export function registerMcpServer(options: { pi: ExtensionAPI; name: string; def
+@@ -2383,6 +2490,27 @@ export function registerMcpServer(options: { pi: ExtensionAPI; name: string; def
    return request.result.registration;
  }
-
+ 
 +/**
 + * Refresh a configured server's catalog without registering or persisting a
 + * runtime server. Connected servers refresh in place; disconnected lazy
@@ -1675,11 +1889,11 @@ index 3f465e9..cea73eb 100644
 --- a/init.ts
 +++ b/init.ts
 @@ -48,6 +48,7 @@ export { getFailureAgeSeconds, getFailureMessage } from "./failure-backoff.ts";
-
+ 
  const MAX_FAILURE_MESSAGE_CHARS = 8 * 1024;
  const failureExpiryTimers = new WeakMap<McpExtensionState, Map<string, ReturnType<typeof setTimeout>>>();
 +const catalogRefreshes = new WeakMap<McpExtensionState, Map<string, Promise<ServerCacheEntry | undefined>>>();
-
+ 
  function getFailureExpiryTimers(state: McpExtensionState): Map<string, ReturnType<typeof setTimeout>> {
    let timers = failureExpiryTimers.get(state);
 @@ -150,12 +151,18 @@ export async function initializeMcp(
@@ -1690,7 +1904,7 @@ index 3f465e9..cea73eb 100644
 +    if (!Object.hasOwn(config.mcpServers, name)) config.mcpServers[name] = entry;
 +  }
    const authStorageOptions = getAuthStorageOptions(config.settings?.oauthDir, cwd, config.settings?.oauthCredentialStore);
-
+ 
    const ownsOAuthRuntime = options.oauthRuntime === undefined;
    const oauthRuntime = options.oauthRuntime ?? createOAuthRuntime(owner.signal);
    const manager = new McpServerManager(cwd);
@@ -1723,12 +1937,12 @@ index 3f465e9..cea73eb 100644
    const needsDiscovery = new Set<string>();
    const failedDiscovery = new Set<string>();
 +  const startupDiscoveryNames = new Set(options.startupDiscovery?.serverNames ?? []);
-
+ 
    const prefix = config.settings?.toolPrefix ?? "server";
    let cachedSelectorCandidateIndex: ToolSelectorCandidateIndex | undefined;
 @@ -315,7 +326,20 @@ export async function initializeMcp(
      }
-
+ 
      const cachedEntry = cache?.servers?.[name];
 -    if (cachedEntry && isServerCacheValid(cachedEntry, definition)) {
 +    // Runtime-scoped servers (initialRuntimeServers) join every initialization's
@@ -1762,7 +1976,7 @@ index 3f465e9..cea73eb 100644
      }
    }
 @@ -357,14 +381,32 @@ export async function initializeMcp(
-
+ 
    const results = await parallelLimit(startupServers, 10, async ([name, definition]) => {
      const resident = (definition.lifecycle ?? "lazy") !== "lazy" || getEffectiveIdleTimeoutMinutes(state, name) === 0;
 +    const runtimeDiscoveryTimeout = options.initialRuntimeServers?.[name] === definition
@@ -1798,7 +2012,7 @@ index 3f465e9..cea73eb 100644
 @@ -617,6 +659,77 @@ export function updateMetadataCache(
    if (entry) saveMetadataCache({ version: 1, servers: { [serverName]: entry } });
  }
-
+ 
 +/**
 + * Refreshes one configured server's catalog on demand without changing the
 + * configured definition, runtime registrations, or lifecycle ownership.
@@ -1875,7 +2089,7 @@ index 3f465e9..cea73eb 100644
    state: McpExtensionState,
 @@ -670,6 +783,12 @@ function captureMetadata(
    };
-
+ 
    (state.sessionMetadata ??= new Map()).set(serverName, entry);
 +  try {
 +    state.onSessionMetadata?.(serverName, entry);
@@ -1905,11 +2119,11 @@ index 3f465e9..cea73eb 100644
      updateServerMetadata(state, serverName);
 @@ -737,7 +862,7 @@ export async function lazyConnect(state: McpExtensionState, serverName: string,
    }
-
+ 
    const failedAgo = getFailureAgeSeconds(state, serverName);
 -  if (failedAgo !== null) return false;
 +  if (failedAgo !== null && connection?.status !== "needs-auth") return false;
-
+ 
    const definition = state.config.mcpServers[serverName];
    if (!definition || isServerDisabled(definition)) return false;
 @@ -747,7 +872,9 @@ export async function lazyConnect(state: McpExtensionState, serverName: string,
@@ -1966,7 +2180,7 @@ index 9ded419..692b857 100644
 @@ -53,6 +61,12 @@ import { combineAbortSignals, isAbortError } from "./runtime-owner.ts"
  /** Auth status for a server */
  export type AuthStatus = "authenticated" | "expired" | "not_authenticated"
-
+ 
 +// Token exchanges currently in flight, keyed by pending-auth key. Serializes
 +// concurrent completions of the same flow (e.g. the callback listener racing
 +// a pasted redirect URL) so only one exchange runs and both callers observe
@@ -2050,11 +2264,11 @@ index 9ded419..692b857 100644
 +    // the currently bound one, which other flows rebind (setOAuthCallbackPort).
 +    config.redirectUri = storedRedirectUri ?? `http://localhost:${getConfiguredOAuthCallbackPort()}${DEFAULT_OAUTH_CALLBACK_PATH}`
    }
-
+ 
    const redirectTarget = config.redirectUri !== undefined ? parseOAuthRedirectUri(config.redirectUri) : undefined
    const manualRedirect = redirectTarget?.mode === "manual"
    const oauthState = generateState()
-
+ 
 +  // Loopback capture for remote (https) redirect URIs.
 +  // Tracking: https://github.com/nicobailon/pi-mcp-adapter/issues (pending) — remove
 +  // once upstream supports an opportunistic loopback listener for manual redirect
@@ -2084,7 +2298,7 @@ index 9ded419..692b857 100644
 +      await stopCallbackServerIfIdle().catch(() => {})
 +    }
    }
-
+ 
    let capturedUrl: URL | undefined
 @@ -612,13 +689,14 @@ export async function startAuth(
        authorizationUrl: capturedUrl.toString(),
@@ -2115,7 +2329,7 @@ index 9ded419..692b857 100644
 +  }
    return completeAuth(serverName, parsed, options)
  }
-
+ 
 @@ -921,6 +1006,13 @@ export async function completeAuth(
    const signal = combineAbortSignals(runtime.signal, options.signal)
    throwIfAborted(signal)
@@ -2153,7 +2367,7 @@ index 9ded419..692b857 100644
 +    exchangesInFlight.delete(key)
 +  }
  }
-
+ 
  /**
 @@ -1045,7 +1148,7 @@ export async function authenticate(
        if (!pendingAuth) {
@@ -2165,7 +2379,7 @@ index 9ded419..692b857 100644
            `OAuth for ${serverName} uses a remote redirect URI. Complete it with auth-start/auth-complete or /mcp-auth.`,
          )
 @@ -1053,7 +1156,7 @@ export async function authenticate(
-
+ 
        // Register the localhost callback before opening the browser. Remote
        // pre-registered callbacks are completed by pasting their full URL.
 -      const callbackPromise: Promise<AuthorizationCodeInput> = pendingAuth.manualRedirect
@@ -2176,7 +2390,7 @@ index 9ded419..692b857 100644
 @@ -1121,6 +1224,46 @@ export async function authenticate(
    }
  }
-
+ 
 +/** Upper bound on refresh attempts when the shared store keeps advancing
 + * under this session (chained rotations); each retry is only issued when the
 + * poll found a token different from the last one presented, so a genuinely
@@ -2221,7 +2435,7 @@ index 9ded419..692b857 100644
   * Get a valid access token for a server, refreshing if necessary.
   * 
 @@ -1155,51 +1298,100 @@ export async function getValidToken(
-
+ 
    if (expired === true && entry.tokens.refreshToken) {
      console.log(`MCP Auth: Token expired for ${serverName}, attempting refresh`)
 -
@@ -2338,7 +2552,7 @@ index 9ded419..692b857 100644
 +    authRecoveryLog(`MCP Auth: refresh token for ${serverName} kept rotating under this session; re-auth required after ${ROTATION_RECOVERY_MAX_ATTEMPTS} attempts`)
 +    return null
    }
-
+ 
    authority()
 diff --git a/mcp-callback-server.ts b/mcp-callback-server.ts
 index 32aad31..b259392 100644
@@ -2347,7 +2561,7 @@ index 32aad31..b259392 100644
 @@ -163,6 +163,24 @@ function htmlError(error: string): string {
    })
  }
-
+ 
 +// Inactive-callback page; part of the loopback-capture patch (getkimchi/kimchi#1284).
 +// Served only when a callback carries a state that belongs to no active flow and
 +// has no completion tombstone: expired, superseded, or bogus. States that belong
@@ -2372,7 +2586,7 @@ index 32aad31..b259392 100644
 @@ -189,6 +207,49 @@ const reservedAuthStates = new Set<string>()
  /** Timeout for callback completion (5 minutes) */
  const CALLBACK_TIMEOUT_MS = 5 * 60 * 1000
-
+ 
 +// Completed-state tombstones: an oauth state whose flow finished replays the
 +// success page when the same callback URL fires again (browser double-fire,
 +// tab restore, losing side of the paste race). Process-level with a lazy TTL,
@@ -2429,9 +2643,9 @@ index 32aad31..b259392 100644
 +      serveCompletedOrInactive(res, state)
        return
      }
-
+ 
 @@ -255,9 +314,7 @@ function handleRequest(req: IncomingMessage, res: ServerResponse): void {
-
+ 
    // Validate state parameter
    if (!pending && !isReserved) {
 -    const errorMsg = "Invalid or expired state parameter - potential CSRF attack"
@@ -2440,11 +2654,11 @@ index 32aad31..b259392 100644
 +    serveCompletedOrInactive(res, state)
      return
    }
-
+ 
 @@ -274,7 +331,11 @@ function handleRequest(req: IncomingMessage, res: ServerResponse): void {
      return
    }
-
+ 
 -  // Clear timeout and resolve the pending promise
 +  // Clear timeout and resolve the pending promise.
 +  // NOTE: the completed-state tombstone is NOT recorded here — code delivery
@@ -2461,7 +2675,7 @@ index b724478..9207555 100644
 @@ -127,6 +127,18 @@ export function setOAuthCallbackPath(path: string): void {
    oauthCallbackPath = path.startsWith("/") ? path : `/${path}`
  }
-
+ 
 +// Kimchi: host hook applied to every authorize URL after the server's own
 +// authorizationParams, so a host only fills in what config left unset. Receives the discovery state saved for this flow, so a
 +// host can add offline-access request parameters without network calls.
@@ -2517,12 +2731,12 @@ index b724478..9207555 100644
 +      ),
 +    )
    }
-
+ 
    /**
 @@ -757,6 +782,17 @@ export class McpOAuthProvider implements OAuthClientProvider {
      }
    }
-
+ 
 +  /**
 +   * True when the SDK orchestrator's recovery path invalidated the stored
 +   * tokens through this provider — i.e. a recoverable OAuth error from the
@@ -2552,7 +2766,7 @@ index 219c949..43ed93c 100644
 @@ -11,7 +10,7 @@ import {
  } from "@earendil-works/pi-coding-agent";
  import type { ContentBlock, McpSettings } from "./types.ts";
-
+ 
 -export const DEFAULT_MCP_OUTPUT_MAX_BYTES = DEFAULT_MAX_BYTES;
 +export const DEFAULT_MCP_OUTPUT_MAX_BYTES = 12 * 1024;
  export const DEFAULT_MCP_OUTPUT_MAX_LINES = DEFAULT_MAX_LINES;
@@ -2581,9 +2795,9 @@ index b2a4afe..4eda08d 100644
  import { sanitizeTerminalText, stripOscSequences } from "./utils.ts";
  import { isServerCacheValid, type MetadataCache, type ServerCacheEntry, type CachedTool } from "./metadata-cache.ts";
 @@ -72,19 +81,33 @@ function estimateTokens(tool: CachedTool): number {
-
+ 
  type ConnectionStatus = "connected" | "idle" | "failed" | "needs-auth" | "connecting" | "blocked" | "disabled";
-
+ 
 +function externalConnectionStatus(status: McpExternalCatalogEntry["status"]): ConnectionStatus {
 +  switch (status) {
 +    case "connected":
@@ -2605,7 +2819,7 @@ index b2a4afe..4eda08d 100644
    estimatedTokens: number;
 +  external?: boolean;
  }
-
+ 
  interface ServerState {
    name: string;
    summary: string | undefined;
@@ -2629,12 +2843,12 @@ index b2a4afe..4eda08d 100644
 +  toolsPending?: boolean;
 +  groupTitle?: string;
  }
-
+ 
  interface VisibleItem {
 @@ -138,7 +170,7 @@ class McpPanelView implements Component {
      private readonly theme: McpPanelTheme,
    ) {}
-
+ 
 -  render(width: number): string[] {
 +  render(width: number): readonly string[] {
      const panelWidth = Math.max(0, width);
@@ -2642,7 +2856,7 @@ index b2a4afe..4eda08d 100644
      const state = this.getState();
 @@ -197,11 +229,14 @@ class McpPanelView implements Component {
          if (!server) continue;
-
+ 
          if (item.type === "server") {
 +          if (server.groupTitle) {
 +            this.addRow(this.theme.bold(sanitizeDisplayText(server.groupTitle)), innerWidth);
@@ -2657,7 +2871,7 @@ index b2a4afe..4eda08d 100644
                this.addRow(`    ${this.theme.cancel(line)}`, innerWidth);
              }
 @@ -362,6 +397,10 @@ class McpPanelView implements Component {
-
+ 
      const directCount = server.directCount;
      const totalCount = server.tools.length;
 +    if (server.source === "external") {
@@ -2669,7 +2883,7 @@ index b2a4afe..4eda08d 100644
        toggleIcon = this.theme.direct("●");
 @@ -421,7 +460,13 @@ class McpPanelView implements Component {
    }
-
+ 
    private renderConnectionStatus(state: McpPanelViewState, server: ServerState): string {
 -    if (state.authInFlight === server.name) return `  ${this.theme.needsAuth("authenticating")}`;
 +    if (state.authInFlight === (server.authKey ?? server.name)) return `  ${this.theme.needsAuth("authenticating")}`;
@@ -2684,7 +2898,7 @@ index b2a4afe..4eda08d 100644
      if (server.connectionStatus === "needs-auth") return `  ${this.theme.needsAuth("needs auth")}`;
 @@ -433,7 +478,7 @@ class McpPanelView implements Component {
    }
-
+ 
    private renderToolRow(tool: ToolState, isCursor: boolean, innerWidth: number): string {
 -    const toggleIcon = tool.isDirect ? this.theme.direct("●") : this.theme.description("○");
 +    const toggleIcon = tool.external ? " " : tool.isDirect ? this.theme.direct("●") : this.theme.description("○");
@@ -2712,13 +2926,13 @@ index b2a4afe..4eda08d 100644
      this.view = new McpPanelView(() => this.getViewState(), createMcpPanelTheme(options.theme));
      this.prefix = config.settings?.toolPrefix ?? "server";
 +    this.externalCatalogs = callbacks.externalCatalogs ?? [];
-
+ 
      for (const [serverName, definition] of Object.entries(config.mcpServers)) {
        if (this.authOnly && !callbacks.canAuthenticate(serverName)) continue;
 @@ -570,6 +618,13 @@ class McpPanel {
        });
      }
-
+ 
 +    for (const catalog of this.externalCatalogs) {
 +      for (const entry of catalog.entries) {
 +        if (this.authOnly && !entry.canAuthenticate) continue;
@@ -2806,18 +3020,18 @@ index b2a4afe..4eda08d 100644
 +    this.rebuildVisibleItems();
 +    this.cursorIndex = Math.min(this.cursorIndex, Math.max(0, this.visibleItems.length - 1));
    }
-
+ 
    private rebuildVisibleItems(): void {
 @@ -638,13 +765,16 @@ class McpPanel {
    }
-
+ 
    private updateDirty(): void {
 -    this.dirty = this.servers.some((s) => s.disabled !== s.wasDisabled || s.tools.some((t) => t.isDirect !== t.wasDirect));
 +    this.dirty = this.servers.some(
 +      (s) => s.source !== "external" && (s.disabled !== s.wasDisabled || s.tools.some((t) => t.isDirect !== t.wasDirect)),
 +    );
    }
-
+ 
    private buildResult(): McpPanelResult {
      const changes = new Map<string, true | string[] | false>();
      const disabledChanges = new Map<string, boolean>();
@@ -2858,7 +3072,7 @@ index b2a4afe..4eda08d 100644
 @@ -867,8 +1005,127 @@ class McpPanel {
      }
    }
-
+ 
 +  private applyExternalEntries(server: ServerState, entries: McpExternalCatalogEntry[]): void {
 +    if (!server.externalCatalogId) return;
 +    this.replaceExternalCatalog({
@@ -2986,15 +3200,15 @@ index b2a4afe..4eda08d 100644
 @@ -880,7 +1137,7 @@ class McpPanel {
        return;
      }
-
+ 
 -    this.authInFlight = server.name;
 +    this.authInFlight = server.authKey ?? server.name;
      this.authNotice = `Authenticating ${serverName}...`;
      this.tui.requestRender();
-
+ 
 @@ -908,6 +1165,10 @@ class McpPanel {
    }
-
+ 
    private reconnectServer(server: ServerState, options: { afterAuth?: boolean } = {}): void {
 +    if (server.source === "external") {
 +      void this.refreshExternalEntry(server);
@@ -3014,7 +3228,7 @@ index b2a4afe..4eda08d 100644
        if (server.source === "import" && newState) {
 @@ -968,6 +1229,7 @@ class McpPanel {
    }
-
+ 
    private toggleToolDirect(server: ServerState, tool: ToolState): void {
 +    if (tool.external) return;
      tool.isDirect = !tool.isDirect;
@@ -3023,12 +3237,12 @@ index b2a4afe..4eda08d 100644
 @@ -1125,7 +1387,7 @@ class McpPanel {
      };
    }
-
+ 
 -  render(width: number): string[] {
 +  render(width: number): readonly string[] {
      return this.view.render(width);
    }
-
+ 
 diff --git a/mcp-setup-panel.ts b/mcp-setup-panel.ts
 index 4ff5b62..e866df3 100644
 --- a/mcp-setup-panel.ts
@@ -3036,7 +3250,7 @@ index 4ff5b62..e866df3 100644
 @@ -227,7 +227,7 @@ class McpSetupPanelView implements Component {
      private readonly theme: McpPanelTheme,
    ) {}
-
+ 
 -  render(width: number): string[] {
 +  render(width: number): readonly string[] {
      const panelWidth = Math.max(MIN_PANEL_WIDTH, width);
@@ -3045,12 +3259,12 @@ index 4ff5b62..e866df3 100644
 @@ -1020,7 +1020,7 @@ export class McpSetupPanel {
      };
    }
-
+ 
 -  render(width: number): string[] {
 +  render(width: number): readonly string[] {
      return this.view.render(width);
    }
-
+ 
 diff --git a/mcp-tasks.ts b/mcp-tasks.ts
 index 88ffa8d..0e4e09d 100644
 --- a/mcp-tasks.ts
@@ -3062,12 +3276,12 @@ index 88ffa8d..0e4e09d 100644
 -  private readonly defaultTimeoutMs: number;
 +  private defaultTimeoutMs: number;
    private attached = false;
-
+ 
    constructor(transport: Transport, defaultTimeoutMs?: number) {
 @@ -104,6 +104,20 @@ export class RawRequestChannel {
      this.defaultTimeoutMs = defaultTimeoutMs ?? DEFAULT_RAW_REQUEST_TIMEOUT_MS;
    }
-
+ 
 +  /**
 +   * Restores the channel's fallback timeout after a host connected with a
 +   * bounded discovery timeout: tasks/* polls that carry no per-request
@@ -3119,7 +3333,7 @@ index 8e9e988..c4b05a2 100644
    }
 @@ -380,21 +378,19 @@ export function createCachedToolSelectorCandidateIndex(
  }
-
+ 
  export function serializeTools(tools: McpTool[]): CachedTool[] {
 +  // Host MCP UI disable: UI resource metadata is never persisted. Remove when
 +  // the harness supports MCP Apps.
@@ -3144,7 +3358,7 @@ index 8e9e988..c4b05a2 100644
 @@ -455,10 +451,3 @@ export function reconstructPromptMetadata(
    });
  }
-
+ 
 -function tryGetToolUiResourceUri(tool: McpTool): string | undefined {
 -  try {
 -    return getToolUiResourceUri({ _meta: tool._meta });
@@ -3157,9 +3371,9 @@ index 16bde6b..65956bd 100644
 --- a/oauth.ts
 +++ b/oauth.ts
 @@ -8,6 +8,9 @@ import {
-
+ 
  import type { ServerEntry } from "./types.ts";
-
+ 
 +// Kimchi: host hook for authorize-URL shaping (see mcp-oauth-provider.ts).
 +export { setAuthorizationUrlTransform, type AuthorizationUrlTransform } from "./mcp-oauth-provider.ts";
 +
@@ -3197,7 +3411,7 @@ index 4e3f877..5657644 100644
 +++ b/pi-builtin-mcp.ts
 @@ -4,7 +4,17 @@ import { getAgentDir } from "./agent-dir.ts";
  import { loadOnboardingState, updateOnboardingState } from "./onboarding-state.ts";
-
+ 
  const BUILTIN_MCP = "builtin:mcp";
 -const ADAPTER_VERSION: string = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf-8")).version;
 +// Bundled builds (e.g. Bun single-executable apps) have no real package.json on
@@ -3211,7 +3425,7 @@ index 4e3f877..5657644 100644
 +} catch {
 +	// no real package.json under bundled runtimes
 +}
-
+ 
  /**
   * Once per adapter version, adds `-builtin:mcp` to Pi's user `extensions` unless it already has a
 diff --git a/project-server-trust.ts b/project-server-trust.ts
@@ -3230,8 +3444,8 @@ index 51e5bd5..733cdbf 100644
 +    if (process.env.KIMCHI_MANAGES_MCP_PROJECT_TRUST === "1") continue;
      const approved = isApproved(approvals, projectRoot, name, definition);
      if (projectTrusted && (approved || (!interactive && loaded.projectServerPolicy === "allow"))) continue;
-
-diff --git a/b/prompt-autocomplete.ts b/prompt-autocomplete.ts
+ 
+diff --git a/prompt-autocomplete.ts b/prompt-autocomplete.ts
 new file mode 100644
 index 0000000..01bf2d8
 --- /dev/null
@@ -3425,7 +3639,7 @@ index 453e728..467cf76 100644
 @@ -322,24 +335,27 @@ function getRedirectDetails(authorizationUrl: string): { port?: number; remote:
    }
  }
-
+ 
 -function formatManualAuthInstructions(serverName: string, authorizationUrl: string): string {
 +function formatManualAuthInstructions(serverName: string, authorizationUrl: string, loopbackCapture = false): string {
    const redirect = getRedirectDetails(authorizationUrl);
@@ -3436,7 +3650,7 @@ index 453e728..467cf76 100644
 +      ? "The provider uses a pre-registered HTTPS callback that bounces to the loopback listener, so authentication can complete automatically. If the browser instead shows an error page, copy its full URL from the address bar and send it back so the OAuth state can be checked."
 +      : "The provider uses a pre-registered HTTPS callback. Copy its full URL from the browser address bar, even if the destination page reports an error."
      : `The adapter is watching${redirect.port ? ` local port ${redirect.port}` : " the local callback"} and will report when authentication completes.`;
-
+ 
    return [
      `MCP OAuth required for "${serverName}".`,
      "",
@@ -3480,7 +3694,7 @@ index 453e728..467cf76 100644
 @@ -626,7 +642,7 @@ export async function executeAuthStart(state: McpExtensionState, serverName: str
        };
      }
-
+ 
 -    const { authorizationUrl } = state.authStorageOptions
 +    const { authorizationUrl, loopbackCapture } = state.authStorageOptions
        ? ownedSignal
@@ -3488,7 +3702,7 @@ index 453e728..467cf76 100644
          : await startAuth(serverName, serverUrl, definition, { authStorageOptions: state.authStorageOptions, runtime: state.oauthRuntime })
 @@ -641,18 +657,29 @@ export async function executeAuthStart(state: McpExtensionState, serverName: str
      }
-
+ 
      if (getRedirectDetails(authorizationUrl).remote) {
 +      // Remote https redirects with an armed loopback capture complete through
 +      // the local callback listener in the background; without it they stay
@@ -3505,7 +3719,7 @@ index 453e728..467cf76 100644
 -      ensureBackgroundAuthWatcher(state, serverName, serverUrl, definition);
 +      ensureBackgroundAuthWatcher(state, serverName, serverUrl, definition, authorizationUrl, loopbackCapture === true);
      }
-
+ 
      return {
 -      content: [{ type: "text" as const, text: formatManualAuthInstructions(serverName, authorizationUrl) }],
 -      details: { mode: "auth-start", server: serverName, authorizationUrl },
@@ -3522,7 +3736,7 @@ index 453e728..467cf76 100644
 @@ -1473,6 +1500,23 @@ export async function executeCall(
        }
      }
-
+ 
 +    // An out-of-band re-auth (settings probe, another chat) may have written
 +    // a fresh credential since this episode started; reconnect re-reads the
 +    // shared store. Skipped while an interactive flow owns the episode so
@@ -3574,7 +3788,7 @@ index 6f8a8d2..2d35fa0 100644
 +    || a.tool.name.localeCompare(b.tool.name)
 +  );
  }
-
+ 
  export function paginate<T>(items: T[], offset: number, limit: number): { items: T[]; total: number; hasMore: boolean; nextOffset: number | null } {
 diff --git a/server-manager.ts b/server-manager.ts
 index 9fb4f96..2f6ee3b 100644
@@ -3591,7 +3805,7 @@ index 9fb4f96..2f6ee3b 100644
 @@ -149,8 +148,15 @@ function shouldFallbackToSse(error: unknown, definition: ServerDefinition): bool
    return error instanceof SdkHttpError && [404, 405, 406, 415].includes(error.status);
  }
-
+ 
 -function resolveVersionNegotiation(definition: ServerDefinition): VersionNegotiationOptions | undefined {
 -  switch (definition.protocolVersion) {
 +function resolveVersionNegotiation(definition: ServerDefinition, defaultProtocolVersion?: "legacy" | "auto" | "2026-07-28"): VersionNegotiationOptions | undefined {
@@ -3614,17 +3828,17 @@ index 9fb4f96..2f6ee3b 100644
 +      throw new Error(`Invalid MCP protocolVersion: ${String(requested)}`);
    }
  }
-
+ 
 @@ -385,9 +391,16 @@ export class McpServerManager {
    private providerToken: ((provider: string) => Promise<string | undefined>) | undefined;
    private stopped = false;
-
+ 
 +  /** Host-level protocol era applied to entries without an explicit `protocolVersion`. */
 +  private defaultProtocolVersion: "legacy" | "auto" | "2026-07-28" | undefined;
 +
    /** Default cwd for stdio servers without an explicit config `cwd`. */
    constructor(private readonly defaultCwd?: string) {}
-
+ 
 +  setDefaultProtocolVersion(version: "legacy" | "auto" | "2026-07-28" | undefined): void {
 +    this.defaultProtocolVersion = version;
 +  }
@@ -3633,7 +3847,7 @@ index 9fb4f96..2f6ee3b 100644
      this.samplingConfig = config;
    }
 @@ -1451,10 +1464,10 @@ export class McpServerManager {
-
+ 
    private buildClientCapabilities(definition: ServerDefinition) {
      return {
 -      // openUi: false tells the server there is no UI, so MCP App tools return results instead of deferring to a form.
@@ -3648,7 +3862,7 @@ index 9fb4f96..2f6ee3b 100644
        ...(this.elicitationConfig
          ? {
 @@ -1469,7 +1482,7 @@ export class McpServerManager {
-
+ 
    private createClient(serverName: string, definition: ServerDefinition): Client {
      const capabilities = this.buildClientCapabilities(definition);
 -    const versionNegotiation = resolveVersionNegotiation(definition);
@@ -3684,7 +3898,7 @@ index 286242f..7878594 100644
 +   */
 +  hasPendingAuth?: (serverName: string) => boolean;
  }
-
+ 
  /**
 @@ -113,8 +120,20 @@ export async function withSessionRecovery<T>(
      if (definition && supportsOAuth(definition) && unauthorized) {
@@ -3708,7 +3922,7 @@ index 286242f..7878594 100644
 +    ) {
        throw err;
      }
-
+ 
 diff --git a/state.ts b/state.ts
 index c3e193d..625286c 100644
 --- a/state.ts
@@ -3750,7 +3964,7 @@ index 3c4c4b4..15cced2 100644
 -import { extractToolAnnotations, extractToolUiStreamMode } from "./utils.ts";
 +import { extractToolAnnotations } from "./utils.ts";
  import { extractUiToolVisibility, isUiToolVisibleToModel } from "./ui-tool-visibility.ts";
-
+ 
  export function buildToolMetadata(
 @@ -89,13 +88,9 @@ export function buildToolMetadata(
      if (!isUiToolVisibleToModel(uiVisibility)) {
@@ -3780,53 +3994,35 @@ index 3c4c4b4..15cced2 100644
      });
    }
 diff --git a/tool-result-renderer.ts b/tool-result-renderer.ts
-index bb543fb..29fa2e6 100644
+index bb543fb..6058af1 100644
 --- a/tool-result-renderer.ts
 +++ b/tool-result-renderer.ts
-@@ -1,5 +1,6 @@
- import type { AgentToolResult, ToolRenderResultOptions } from "@earendil-works/pi-coding-agent";
- import { type Component, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-+import { sanitizeTerminalText } from "./utils.ts";
-
- type McpToolResultDetails = Record<string, unknown> & { error?: unknown };
- type McpToolContentBlock = AgentToolResult<McpToolResultDetails>["content"][number];
-@@ -139,7 +140,7 @@ class CollapsibleText implements Component {
+@@ -139,7 +139,7 @@ class CollapsibleText implements Component {
    private readonly fullText: Text;
    private readonly footerText: Text;
    private collapsedText: { charBudget: number; fullyIncluded: boolean; text: Text } | null = null;
 -  private collapsedRender: { width: number; charBudget: number; lines: string[] } | null = null;
 +  private collapsedRender: { width: number; charBudget: number; lines: readonly string[] } | null = null;
-
+ 
    constructor(
      private readonly text: string,
-@@ -153,7 +154,7 @@ class CollapsibleText implements Component {
+@@ -153,7 +153,7 @@ class CollapsibleText implements Component {
      this.footerText = new Text(`${ellipsis}\n${expandHint}`, 0, 0);
    }
-
+ 
 -  render(width: number): string[] {
 +  render(width: number): readonly string[] {
      if (this.expanded) {
        return this.fullText.render(width);
      }
-@@ -327,8 +328,9 @@ export function createMcpProxyToolCallRenderer(options: McpToolRenderOptions) {
- }
-
- export function createMcpDirectToolCallRenderer(displayName: string, options = resolveMcpToolRenderOptions()) {
-+  const label = sanitizeTerminalText(displayName) || "mcp";
-   return (args: Record<string, unknown>, theme?: RenderTheme, context?: McpToolRenderContext) => {
--    return renderToolCall(formatMcpDirectToolCallLines(displayName, args), theme, context, options);
-+    return renderToolCall(formatMcpDirectToolCallLines(label, args), theme, context, options);
-   };
- }
-
 diff --git a/types.ts b/types.ts
-index 6fdf19b..1ea1db3 100644
+index 6fdf19b..c78cf3c 100644
 --- a/types.ts
 +++ b/types.ts
-@@ -729,9 +729,97 @@ export interface McpConfig {
+@@ -729,9 +729,95 @@ export interface McpConfig {
    claudePlugins?: ClaudePluginConfig[];
  }
-
+ 
 +export type McpExternalEntryStatus = "connected" | "disconnected" | "error" | "org-managed" | "unavailable";
 +
 +export interface McpExternalTool {
@@ -3907,8 +4103,6 @@ index 6fdf19b..1ea1db3 100644
 +  externalCatalogs?: McpExternalCatalogProvider[];
 +  /** Optional tie-break for equal search scores; higher values rank first. */
 +  serverPriority?: (serverName: string) => number;
-+  /** Presentation-only direct-call title; canonical tool identity remains spec.prefixedName. */
-+  directToolCallLabel?: (spec: DirectToolSpec) => string | undefined;
 +  /**
 +   * MCP protocol era applied to every configured server whose entry does not
 +   * set `protocolVersion` itself. `"auto"` offers the SDK's default
@@ -3919,9 +4113,9 @@ index 6fdf19b..1ea1db3 100644
 +   */
 +  defaultProtocolVersion?: "legacy" | "auto" | "2026-07-28";
  }
-
+ 
  // Alias for clarity
-@@ -860,6 +948,11 @@ export interface McpPanelCallbacks {
+@@ -860,6 +946,11 @@ export interface McpPanelCallbacks {
    refreshCacheAfterReconnect: (serverName: string) => ServerCacheEntry | null;
    /** Present when Pi's built-in MCP has sign-ins the adapter can import. */
    importPiSignIns?: () => { imported: string[]; failed: { server: string; error: string }[] };
@@ -3931,12 +4125,12 @@ index 6fdf19b..1ea1db3 100644
 +  disconnectExternal?: (catalogId: string, entryId: string, signal?: AbortSignal) => Promise<McpExternalAuthResult>;
 +  refreshExternalCatalog?: (catalogId: string, entryId?: string, signal?: AbortSignal) => Promise<McpExternalCatalogSnapshot | undefined>;
  }
-
+ 
  export interface McpPanelResult {
-@@ -869,14 +962,22 @@ export interface McpPanelResult {
+@@ -869,14 +960,22 @@ export interface McpPanelResult {
    cancelled: boolean;
  }
-
+ 
 +// Host tool-name compatibility; tracking: getkimchi/kimchi#1168 (sanitize MCP
 +// tool names to the provider pattern). Remove when upstream sanitizes both name
 +// parts and caps wire names at the 128-char provider limit.
@@ -3959,9 +4153,9 @@ index 6fdf19b..1ea1db3 100644
 +function sanitizeServerPrefix(serverName: string): string {
 +  return sanitizeNamePart(serverName);
  }
-
+ 
  export function getServerPrefix(
-@@ -885,28 +986,51 @@ export function getServerPrefix(
+@@ -885,28 +984,51 @@ export function getServerPrefix(
  ): string {
    if (mode === "none") return "";
    if (mode === "short") {
@@ -3975,7 +4169,7 @@ index 6fdf19b..1ea1db3 100644
 +  if (mode === "mcp") return `mcp__${sanitizeNamePart(serverName.replace(/-/g, "_"))}`;
 +  return sanitizeNamePart(serverName.replace(/-/g, "_"));
  }
-
+ 
 +const warnedTruncatedNames = new Set<string>();
 +
  /**
@@ -4020,11 +4214,11 @@ index 6fdf19b..1ea1db3 100644
 +  }
 +  return limited;
  }
-
+ 
  export function resolveToolPrefix(
-@@ -990,10 +1114,14 @@ export function formatPromptCommandName(
+@@ -990,10 +1112,14 @@ export function formatPromptCommandName(
  }
-
+ 
  function getLegacyServerPrefix(serverName: string, mode: ToolPrefix): string {
 +  // Pre-sanitization era spellings (vendored ≤2.4.x adapter): only hyphens
 +  // were replaced with "_", everything else passed through raw — including
@@ -4038,12 +4232,12 @@ index 6fdf19b..1ea1db3 100644
 +  if (mode === "mcp") return `mcp__${serverName.replace(/-/g, "_")}`;
 +  return serverName.replace(/-/g, "_");
  }
-
+ 
  function formatLegacyToolName(toolName: string, serverName: string, prefix: ToolPrefix): string {
-@@ -1053,13 +1181,25 @@ export function createToolSelectorCandidateIndex(
+@@ -1053,13 +1179,25 @@ export function createToolSelectorCandidateIndex(
    };
  }
-
+ 
 +// Host exclusion compatibility; tracking: getkimchi/kimchi#1168. Patterns
 +// fuzzy-match the way master's fix did: hyphens and invalid characters
 +// normalize to "_" on BOTH sides, so excludes written with the raw name (as
@@ -4054,7 +4248,7 @@ index 6fdf19b..1ea1db3 100644
 +
  export function matchesToolPattern(candidates: Set<string>, patterns?: unknown): boolean {
    if (!Array.isArray(patterns) || patterns.length === 0) return false;
-
+ 
    for (const pattern of patterns) {
      if (typeof pattern !== "string") continue;
 -    if (!pattern.includes("*") && !pattern.includes("?") && candidates.has(pattern)) {
@@ -4082,11 +4276,11 @@ index 975fd77..ac6411f 100644
 +import crossSpawn from "cross-spawn";
  import stripJsonComments from "strip-json-comments";
  import type { McpConfig, McpToolAnnotations, ServerEntry } from "./types.ts";
-
+ 
 @@ -49,6 +50,31 @@ export function stableStringify(value: unknown): string {
    return `{${Object.keys(object).sort().map(key => `${JSON.stringify(key)}:${stableStringify(object[key])}`).join(",")}}`;
  }
-
+ 
 +// Return once a launcher has had time to reject its target; a persistent process may be the browser.
 +const LAUNCH_EXIT_WINDOW_MS = 1000;
 +
@@ -4114,7 +4308,7 @@ index 975fd77..ac6411f 100644
 +
  async function execOpen(pi: ExtensionAPI, target: string, browser?: string, signal?: AbortSignal) {
    const os = platform();
-
+ 
 @@ -63,9 +89,7 @@ async function execOpen(pi: ExtensionAPI, target: string, browser?: string, sign
      return pi.exec("open", [target], signal ? { signal } : {});
    }
@@ -4128,7 +4322,7 @@ index 975fd77..ac6411f 100644
      ? pi.exec(browser, [target], signal ? { signal } : {})
 @@ -73,6 +97,10 @@ async function execOpen(pi: ExtensionAPI, target: string, browser?: string, sign
  }
-
+ 
  export async function openUrl(pi: ExtensionAPI, url: string, browser?: string, signal?: AbortSignal): Promise<void> {
 +  const { protocol } = new URL(url);
 +  if (protocol !== "http:" && protocol !== "https:") {

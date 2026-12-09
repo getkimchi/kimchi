@@ -670,8 +670,6 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 					}),
 				],
 				serverPriority: (serverName: string) => (activeGatewayServerNames.has(serverName) ? 1 : 0),
-				directToolCallLabel: (spec) =>
-					activeGatewayServerNames.has(spec.serverName) ? `[Connector] ${spec.originalName}` : undefined,
 				createSessionMetadataObserver: () => {
 					const generation = sessionGeneration
 					return (serverName: string, entry: ServerCacheEntry): void => {
