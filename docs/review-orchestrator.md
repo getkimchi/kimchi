@@ -22,7 +22,7 @@ An explicitly selected user mode remains live-inherited through the ordinary wor
 
 Install consent is separate from code-execution trust. With consent, each worker supplies the ordinary classifier a host-owned approval fact scoped to its assigned worktree, including ordinary cache/toolchain effects of installation from that worktree. The classifier returns an explicit `userApproved` verdict when the semantic operation is fully covered; there is no package-manager or command matching. Existing deny rules, hard blocks, independent-risk checks, and fail-closed behavior remain in force. Without consent the original classifier and prompt paths are unchanged. Every orchestrator, lens, and follow-up prompt states `dependency installation: allowed` or `dependency installation: not allowed`; absence of review-scoped consent does not replace ordinary per-call permission decisions.
 
-Manifest runs retain their caller-owned trust boundary and do not add a review-scoped mode override or install approval channel.
+Manifest runs retain their caller-owned trust boundary and do not add a review-scoped mode override. Process-level `--allow-install` grants dependency-install consent for an executing manifest review and is ignored for static/Plan reviews.
 
 ## Turn budgets and submission wrap-up
 

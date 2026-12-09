@@ -52,7 +52,7 @@ import {
 	recordAdmittedInputRevision,
 	recordScopeReconciliation,
 } from "./reconciliation.js"
-import { getTodoScopeKey, parseTodoScopeKey } from "./scope.js"
+import { getTodoScopeKey, parseTodoScopeKey, validateExplicitTodoScope } from "./scope.js"
 import { getWriteTodosDetails, isTodoWriteToolName } from "./session.js"
 import {
 	createIntervalSteerTracker,
@@ -387,7 +387,13 @@ export default function todosExtension(pi: ExtensionAPI): void {
 	// bail-out paths (abort demotion, terminal-turn closure steer) are
 	// deliberately inactive.
 	pi.on("agent_start", (_event, ctx) => setTodoAgentActive(ctx, true))
-	pi.on("agent_end", (_event, ctx) => setTodoAgentActive(ctx, false))
+	pi.on("agent_end", (_event, ctx) => {
+		const sessionId = ctx.sessionManager.getSessionId()
+		setTodoAgentActive(ctx, false)
+		// An aborted/reset run may discard Pi's queue without message_start.
+		// Re-arm only delivery bookkeeping; the work counter and schedule stay.
+		pendingStaleness.delete(sessionId)
+	})
 
 	const _activeSessionContexts = new Map<string, ExtensionContext>()
 	let unsubscribeTodoStore: (() => void) | undefined
@@ -398,6 +404,12 @@ export default function todosExtension(pi: ExtensionAPI): void {
 	// resets (via the subscribeTodoStore listener below) only on a write to
 	// the same scope — writes to one list never silence pressure on another.
 	const stalenessTracker = createIntervalSteerTracker()
+
+	// Pi's steering queue has no selective invalidation API. Allow one queued
+	// reminder per session+scope, so a work burst cannot build an unbounded
+	// backlog of harness turns. This marker is independent of todo-write epoch
+	// resets: a write cannot remove the already queued upstream message.
+	const pendingStaleness = new Map<string, Set<string>>()
 
 	// Expected user-message deliveries, recorded from the input event and
 	// consumed by the message_start handler: a queued follow-up
@@ -451,6 +463,7 @@ export default function todosExtension(pi: ExtensionAPI): void {
 		// for this session and invalidate unproven acknowledgments.
 		clearToolCallsSinceTodoWriteForSession(sessionId)
 		stalenessTracker.clearSession(sessionId)
+		pendingStaleness.delete(sessionId)
 		clearScopeReconciliations(sessionId)
 		deferredCheckinInputs.delete(sessionId)
 		recentImmediateInputs.delete(sessionId)
@@ -551,14 +564,28 @@ export default function todosExtension(pi: ExtensionAPI): void {
 	// ferment plan-confirmation reply, ferment/events.ts) is not advanced or
 	// armed: its direction is not the user's. Harness custom messages
 	// (steers, reminders, the todo state block) have role "custom" and are
-	// excluded by the role check above.
+	// consumed by the custom-message branch below.
 	pi.on("message_start", (event, ctx) => {
+		const sessionId = ctx.sessionManager.getSessionId()
+		if (event.message.role === "custom") {
+			if (event.message.customType === TODO_STALENESS_CUSTOM_TYPE) {
+				const details = event.message.details
+				if (typeof details === "object" && details !== null && "scope" in details) {
+					const validated = validateExplicitTodoScope(details.scope)
+					if (validated.scope) {
+						const scopes = pendingStaleness.get(sessionId)
+						scopes?.delete(getTodoScopeKey(validated.scope))
+						if (scopes?.size === 0) pendingStaleness.delete(sessionId)
+					}
+				}
+			}
+			return
+		}
 		if (event.message.role !== "user") return
 		// Defense in depth: harness custom payloads (hidden steers, reminders)
 		// always carry role "custom" today — but if an upstream path ever emits
 		// a custom-typed user message, it must never advance the clock.
 		if ("customType" in event.message) return
-		const sessionId = ctx.sessionManager.getSessionId()
 		const content = event.message.content
 		const text =
 			typeof content === "string" ? content : content.map((part) => (part.type === "text" ? part.text : "")).join("")
@@ -914,18 +941,25 @@ export default function todosExtension(pi: ExtensionAPI): void {
 				count,
 				interval: TODO_STALENESS_INTERVAL,
 				send: (boundary) => {
+					if (pendingStaleness.get(sessionId)?.has(scopeKey)) return false
 					const text = stalenessIndicator(count, scope)
 					if (!text) return false
 					// Delivery, not intent: a kill-switch-suppressed reminder must
 					// not count as delivered — otherwise escalation could open with
 					// no warning ever reaching the model.
-					return sendHiddenSteer(
+					const sent = sendHiddenSteer(
 						pi,
 						TODO_STALENESS_CUSTOM_TYPE,
 						text,
 						{ reason: "staleness", threshold: boundary, scope },
 						{ steerKind: "todo_staleness", interactive: ctx.hasUI, sessionId },
 					)
+					if (sent) {
+						const scopes = pendingStaleness.get(sessionId) ?? new Set<string>()
+						scopes.add(scopeKey)
+						pendingStaleness.set(sessionId, scopes)
+					}
+					return sent
 				},
 			})
 
@@ -1023,6 +1057,7 @@ export default function todosExtension(pi: ExtensionAPI): void {
 		// same host are unaffected.
 		clearToolCallsSinceTodoWriteForSession(sessionId)
 		stalenessTracker.clearSession(sessionId)
+		pendingStaleness.delete(sessionId)
 		deferredCheckinInputs.delete(sessionId)
 		recentImmediateInputs.delete(sessionId)
 		checkinSteerIds.delete(sessionId)

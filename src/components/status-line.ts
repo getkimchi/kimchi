@@ -25,6 +25,7 @@ import { peekActiveTags } from "../extensions/tags.js"
 import { getActiveAnchor } from "../shared/active-anchor.js"
 import { thinkingSelection } from "../thinking-selection.js"
 import { truncateLinesToWidth, truncateLineToWidth } from "../truncate-lines.js"
+import { MEMORY_SAVED_STATUS_KEY, MEMORY_STATUS_KEY } from "./memory-status.js"
 
 /** Stable identifier used by compaction steps to find segments. */
 export type SegmentId =
@@ -740,15 +741,6 @@ function buildShellsSegment(theme: Theme, statusLineData: ReadonlyFooterDataProv
 	const text = accentText(theme, `${count} shell${count === 1 ? "" : "s"}`)
 	return { id: "shells", text, width: visibleWidth(text) }
 }
-
-/** Extension status key the memory extension sets to the number of recalled
- *  facts currently in context (cleared when the delivery ledger empties or
- *  the session toggle disables memory). */
-export const MEMORY_STATUS_KEY = "memory"
-
-/** Extension status key for the session's own stored-fact count (set when
- *  an incremental capture commits; grows per session). */
-export const MEMORY_SAVED_STATUS_KEY = "memory-saved"
 
 /** Extension-status-driven like shells, but pinned-only (off by default):
  *  renders the recalled/saved counts after memory first delivers or

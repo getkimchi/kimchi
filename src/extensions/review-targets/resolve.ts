@@ -1,7 +1,7 @@
 import { rm } from "node:fs/promises"
 import { resolve } from "node:path"
 import { checkReviewDirectory } from "../review-submit/directory-safety.js"
-import { resolveReviewDirectories } from "../review-submit/paths.js"
+import { resolveReviewDirectories, reviewOwnedDirectories } from "../review-submit/paths.js"
 import { localAnchors, selectAnchors } from "./anchors.js"
 import {
 	clearLocalChangeContext,
@@ -38,6 +38,7 @@ import type {
 	ResolveReviewTargetOptions,
 	ReviewBaseSuggestion,
 	ReviewInvocationOptions,
+	ReviewTargetChoice,
 	ReviewTargetChoices,
 } from "./types.js"
 import { REVIEW_TARGET_SYNTAX, ReviewTargetError } from "./types.js"
@@ -195,6 +196,33 @@ async function suggestBase(
 	return fallbacks.length === 1 ? fallbacks[0] : undefined
 }
 
+async function currentBranchForBase(
+	root: string,
+	baseSuggestion: ReviewBaseSuggestion | undefined,
+	signal?: AbortSignal,
+): Promise<ReviewTargetChoice["currentBranch"]> {
+	if (!baseSuggestion) return undefined
+	const ref = await symbolicRef(root, "HEAD", signal)
+	if (!ref?.startsWith("refs/heads/")) return undefined
+	const head = await optionalCommit(root, "HEAD", signal)
+	if (!head) return undefined
+	try {
+		await mergeBase(root, baseSuggestion.ref, head, signal)
+	} catch (error) {
+		if (error instanceof ReviewTargetError && error.code === "no_merge_base") return undefined
+		throw error
+	}
+	const ahead = await gitText(root, ["rev-list", "--count", "--max-count=1", `${baseSuggestion.ref}..${head}`], {
+		signal,
+	})
+	return { ref, hasCommitsAheadOfBase: ahead === "1" }
+}
+
+function workingTreeExclusions(options: ReviewInvocationOptions, contextDir?: string): readonly string[] {
+	if (options.excludedDirectories !== undefined) return options.excludedDirectories
+	return reviewOwnedDirectories(resolveReviewDirectories(options.root, { contextDir }))
+}
+
 /** Return picker data only; selecting and rendering a choice belongs to the surface adapter. */
 export async function getReviewTargetChoices(
 	request: { kind: "bare"; fetch: boolean },
@@ -202,9 +230,10 @@ export async function getReviewTargetChoices(
 ): Promise<ReviewTargetChoices> {
 	return withReviewTargetFetchAuthorization(request.fetch, async () => {
 		const root = await repositoryRoot(options.root, options.signal)
+		const excludedDirectories = workingTreeExclusions(options)
 		let unavailableReason: string | undefined
 		try {
-			await assertNoConversionDrivers(root, options.signal, options.excludedDirectories)
+			await assertNoConversionDrivers(root, options.signal, excludedDirectories)
 		} catch (error) {
 			if (!(error instanceof ReviewTargetError) || error.code !== "unsupported_content_filter") throw error
 			unavailableReason = error.message
@@ -213,10 +242,17 @@ export async function getReviewTargetChoices(
 		if (request.fetch) await fetchRemote(root, remote.name, options.signal)
 		const [inspection, baseSuggestion] = await Promise.all([
 			unavailableReason === undefined
-				? inspectWorkingTree(root, options.signal, options.excludedDirectories)
+				? inspectWorkingTree(root, options.signal, excludedDirectories)
 				: Promise.resolve(undefined),
 			suggestBase(root, options, remote.name, remote.configured),
 		])
+		const currentBranch = await currentBranchForBase(root, baseSuggestion, options.signal)
+		unavailableReason ??=
+			inspection?.hasUnmergedPaths === true
+				? "Working-tree targets do not support unmerged paths. Resolve the conflicts or choose Branch to review committed changes."
+				: inspection?.hasUnsupportedSubmoduleChanges === true
+					? "Working-tree targets do not support added, removed, or changed submodule revisions. Choose Branch to review committed changes, or restore the submodule revision before selecting Working tree."
+					: undefined
 		const available = unavailableReason === undefined
 		const dirty = inspection ? inspection.status !== "clean" : false
 		return {
@@ -233,6 +269,7 @@ export async function getReviewTargetChoices(
 					preselected: !available || !dirty,
 					baseSuggestion,
 					requiresExplicitBase: baseSuggestion === undefined,
+					...(currentBranch ? { currentBranch } : {}),
 				},
 			],
 			syntax: REVIEW_TARGET_SYNTAX,
@@ -317,7 +354,7 @@ async function comparison(
 	source: ResolvedReviewScope["baseSource"]
 }> {
 	const remote = await selectedRemote(root, options, [request.branch, request.base])
-	if (request.fetch) await fetchRemote(root, remote.name, options.signal)
+	if (request.fetch && !options.remoteAlreadyFetched) await fetchRemote(root, remote.name, options.signal)
 	const tip = await resolveBranchTargetRevision(root, request.branch, {
 		remote: remote.name,
 		configuredRemotes: remote.configured,
@@ -479,6 +516,7 @@ export async function resolveReviewTarget(
 	}
 	return withReviewTargetFetchAuthorization(request.fetch, async () => {
 		const root = await repositoryRoot(options.root, options.signal)
+		const excludedDirectories = workingTreeExclusions(options, options.contextDir)
 		let baseRef = "HEAD"
 		let baseDisplayRef: string | undefined
 		let baseSha: string
@@ -495,7 +533,7 @@ export async function resolveReviewTarget(
 			branchDiscovery = { ref: selected.tipRef, remotes: selected.configuredRemotes, tipSha }
 		} else {
 			const remote = await selectedRemote(root, options)
-			if (request.fetch) await fetchRemote(root, remote.name, options.signal)
+			if (request.fetch && !options.remoteAlreadyFetched) await fetchRemote(root, remote.name, options.signal)
 			await options.beforeHeadResolution?.()
 			try {
 				tipSha = await resolveCommit(root, "HEAD", options.signal)
@@ -516,7 +554,7 @@ export async function resolveReviewTarget(
 			request.kind === "working-tree" || request.includeWorkingTree
 				? await freezeWorkingTree(root, tipSha, {
 						signal: options.signal,
-						excludedDirectories: options.excludedDirectories,
+						excludedDirectories,
 						beforeSnapshotCommit: options.beforeSnapshotCommit,
 					})
 				: { tipSha, headSha: tipSha, dirty: false, ref: undefined, cleanup: async () => {} }

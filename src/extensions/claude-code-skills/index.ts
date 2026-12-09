@@ -11,6 +11,7 @@ import {
 	getConfiguredNativeSkillNames,
 	normalizeSkillName,
 } from "./definition.js"
+import { loadEnabledNativeSkillPaths } from "./enabled-natives.js"
 
 interface SkillToolDetails {
 	success: boolean
@@ -34,8 +35,14 @@ type SkillToolArgs = Static<typeof SkillToolSchema>
  */
 export default function claudeCodeSkillsExtension(pi: ExtensionAPI, getSkillPaths: () => string[] = () => []): void {
 	if (getParsedCliArgs().options["no-skills"]) return
-	pi.on("resources_discover", (event) => {
+	pi.on("resources_discover", async (event) => {
 		const skillPaths = getClaudeCodeSkillResourcePaths(event.cwd, {
+			// A Claude skill identical to one pi already loads natively (e.g. the
+			// same stub written to both ~/.agents/skills and ~/.claude/skills) must
+			// not surface as a collision.
+			skipNativeDuplicates: true,
+			enabledNativeSkillPaths:
+				discoverClaudeCodeSkillDirs(event.cwd).length > 0 ? await loadEnabledNativeSkillPaths(event.cwd) : [],
 			excludeSkillNames: [
 				...getConfiguredNativeSkillNames(event.cwd, getSkillPaths()),
 				// Bundled skills may shadow external skills by name while their own

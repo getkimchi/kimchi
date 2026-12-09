@@ -1,4 +1,5 @@
 import type { AgentContext } from "@agentclientprotocol/sdk/unstable"
+import type { AssistantMessage } from "@earendil-works/pi-ai"
 import type { AgentSession, ResourceLoader } from "@earendil-works/pi-coding-agent"
 import { vi } from "vitest"
 import type { AcpSessionFactory } from "../server.js"
@@ -64,6 +65,27 @@ export class BaseFakeAgentSession {
 
 export function asSession(fake: BaseFakeAgentSession): AgentSession {
 	return fake as unknown as AgentSession
+}
+
+/** A complete assistant message for ACP server event fixtures. */
+export function makeAssistantMessage(content?: unknown[]): AssistantMessage {
+	return {
+		role: "assistant",
+		content: (content ?? [{ type: "text", text: "" }]) as AssistantMessage["content"],
+		api: "anthropic-messages",
+		provider: "anthropic",
+		model: "claude",
+		usage: {
+			input: 1,
+			output: 1,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 2,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason: "stop",
+		timestamp: 0,
+	}
 }
 
 export function makeAcpConn(): AgentContext {

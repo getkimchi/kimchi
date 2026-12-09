@@ -32,6 +32,25 @@ While agents run, a persistent widget above the editor shows live status, token
 counts, and current activity. Open `/agents` to see the menu — select any
 running or completed agent to view its full conversation in a live overlay.
 
+**Waiting and user input:** Foreground waits can yield while the child
+continues running. See [Queued input and foreground results](agents-queued-input.md)
+for completion and cancellation details.
+
+## Memory
+
+With the `extensions.memory` resource enabled and the parent session's memory active,
+extendable in-process workers have the full memory lifecycle: digest/retrieval and the
+memory tools plus capture of their own transcript. A worker inherits the parent's live
+memory toggle, so `/memory disable` or ACP `set_memory_enabled` cannot be bypassed by
+creating a fresh worker session. Its capture ID and session attribution remain separate
+from the parent's, its project scope follows its working directory, and capture locking
+and deduplication protect concurrent workers.
+
+`isolated: true` and other intentionally hermetic workers do not register memory. Standalone
+internal harness subprocesses (curator review and background/statically-isolated workflow
+steps) are distinct: their launchers set `KIMCHI_MEMORY=off`, disabling capture, recall and
+tools irrespective of enabling settings.
+
 ## Permissions
 
 Subagent tool calls go through the same permission gate as the main session and

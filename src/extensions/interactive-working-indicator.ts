@@ -53,7 +53,7 @@ export interface CompactionEndEvent {
  * initialMessage runs.
  */
 export const showWorkingIndicatorForAcceptedPrompt = (mode: WorkingIndicatorHost, text: string): void => {
-	// Extension commands (kimchi's /memory list and friends) execute without
+	// Extension commands (kimchi's /memory search and friends) execute without
 	// an agent turn — a spinner would spin over panels and notifications.
 	if (mode.isExtensionCommand(text)) return
 	// Mirror turn_start's guard: a user who hid the working indicator keeps
