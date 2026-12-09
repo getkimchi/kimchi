@@ -4,15 +4,12 @@ import { InteractiveMode } from "@earendil-works/pi-coding-agent"
 import { startFolderLabel } from "../commands/remote-start-decision.js"
 import { displayBranch, readRemoteWorkspacePresentation } from "./remote-workspace-prototype-context.js"
 
-/** The cloud shown in the terminal window/tab title while the session runs in a Remote Workspace. */
-export const REMOTE_TITLE_ICON = "\u2601\uFE0F"
-
 /**
  * Local: upstream's own title, `kimchi - <session name> - <folder>` (just the folder without a name).
  *
- * Remote: `kimchi - ☁️ Remote - <branch> - <directory>`, with the session name after Remote when there is one.
+ * Remote: `kimchi - Remote - <branch> - <directory>`, with the session name after Remote when there is one.
  * The directory is where the session runs on the workspace (`~/shop`, `~/shop-feature`, `~`, or the empty
- * `~/sandbox/kimchi-studio/<folder>` of a start from a non-git folder), not the local folder, and the branch
+ * `~/sandbox/kimchi/<folder>` of a start from a non-git folder), not the local folder, and the branch
  * is left out when no repository was cloned. Rebuilt here so the title can change without waiting for upstream to repaint.
  */
 export function buildWindowTitle(sessionName: string | undefined, cwd: string): string {
@@ -21,7 +18,7 @@ export function buildWindowTitle(sessionName: string | undefined, cwd: string): 
 		const folder = basename(cwd)
 		return sessionName ? `kimchi - ${sessionName} - ${folder}` : `kimchi - ${folder}`
 	}
-	const parts = ["kimchi", `${REMOTE_TITLE_ICON} Remote`]
+	const parts = ["kimchi", "Remote"]
 	if (sessionName) parts.push(sessionName)
 	if (remote.branch) parts.push(displayBranch(remote.branch))
 	parts.push(startFolderLabel(remote))
@@ -46,7 +43,7 @@ export function applyWindowTitle(ctx: ExtensionContext, sessionName: string | un
 }
 
 /**
- * Keep the macOS/terminal window title in step with the environment: the cloud, branch and folder while remote.
+ * Keep the macOS/terminal window title in step with the environment: Remote, branch and folder while remote.
  * Runs on session start and whenever the session name or the environment (ctrl+e, /remote) changes.
  */
 export function remoteWindowTitle(pi: ExtensionAPI, onChange: (listener: () => void) => () => void): void {
@@ -72,10 +69,10 @@ export function remoteWindowTitle(pi: ExtensionAPI, onChange: (listener: () => v
 }
 
 /**
- * Upstream rewrites the terminal title on its own (startup, renames, session switches, reloads), and its
- * title has no cloud, so a title set from an extension is overwritten moments later. Wrap the method that
- * builds it instead, so every repaint carries the cloud while the session is remote. Same
- * prototype-mutation approach as remote-settings.ts. Anything unexpected falls back to upstream's title.
+ * Upstream rewrites the terminal title on its own (startup, renames, session switches, reloads), so a title
+ * set from an extension is overwritten moments later. Wrap the method that builds it instead, so every
+ * repaint carries Remote while the session is remote. Same prototype-mutation approach as remote-settings.ts.
+ * Anything unexpected falls back to upstream's title.
  */
 export function applyRemoteWindowTitlePatch(): void {
 	// biome-ignore lint/suspicious/noExplicitAny: private upstream prototype mutation

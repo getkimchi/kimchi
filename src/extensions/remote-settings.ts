@@ -25,22 +25,14 @@ function startLocationFromLabel(label: string): WorkspaceStartLocation | undefin
 }
 
 /**
- * The /settings rows. "Default environment for new sessions" is always there. "Default remote workspace" only appears
- * when there is a real choice (two or more workspaces): with one, it is simply the default.
+ * The /settings rows.
+ * No Local/Remote default — bare kimchi always starts local; Remote is opt-in.
+ * "Default remote workspace" only when there are two or more workspaces.
  */
 export function buildRemoteSettingItems(): SettingItem[] {
 	const preferences = readWorkspacePreferences()
 	const workspaces = existingWorkspaces()
-	const items: SettingItem[] = [
-		{
-			id: START_LOCATION_SETTING_ID,
-			label: "Default environment for new sessions",
-			description:
-				"Local or Remote. This is only the starting point: in a session, ctrl+e switches it until you send the first message. Ask explains the choice at startup.",
-			currentValue: START_LOCATION_LABELS[preferences.startLocation],
-			values: Object.values(START_LOCATION_LABELS),
-		},
-	]
+	const items: SettingItem[] = []
 	if (workspaces.length > 1) {
 		items.push({
 			id: DEFAULT_WORKSPACE_SETTING_ID,

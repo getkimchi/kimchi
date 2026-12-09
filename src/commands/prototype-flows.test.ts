@@ -25,12 +25,20 @@ vi.mock("@clack/prompts", () => ({
 	isCancel: (value: unknown) => value === "cancel",
 }))
 vi.mock("./new-workspace.js", () => ({ runNewWorkspace: vi.fn(async () => 130) }))
+vi.mock("./remote-start-terminal-questionnaire.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./remote-start-terminal-questionnaire.js")>()
+	return {
+		...actual,
+		askStartLocationBeforeSession: vi.fn(async () => {
+			const next = prompts.answers.shift()
+			return next === "local" || next === "remote" ? next : undefined
+		}),
+	}
+})
 
-// Choosing between workspaces only happens with several, so the walkthroughs below run as that user.
-// The one-workspace user (the expected case) is covered at the end of the file.
 let restoreAccount = () => {}
 beforeEach(() => {
-	restoreAccount = stubAccount("many")
+	restoreAccount = stubAccount("one")
 })
 afterEach(() => restoreAccount())
 
@@ -60,13 +68,13 @@ describe("prototype flow scenarios", () => {
 		expect(await runScenario(scenario("returning-local"), "/repo", async () => {})).toEqual({ kind: "local" })
 	})
 
-	it("walks a user who has not chosen a start location from the location choice to the workspace choice", async () => {
-		prompts.answers = ["remote", 1]
+	it("walks a user who has not chosen a start location from the location choice into their one workspace", async () => {
+		prompts.answers = ["remote"]
 		const outcome = await runScenario(scenario("not-chosen"), "/repo", async () => {})
 		// The prototype runs from a folder that is not a git repo with an origin, so no repo is cloned.
 		expect(outcome).toMatchObject({
 			kind: "remote",
-			workspace: { workspaceName: "billing-webhooks", templateName: "team-backend", emptyFolder: "repo" },
+			workspace: { workspaceName: "storefront-redesign", templateName: "team-frontend", emptyFolder: "repo" },
 		})
 	})
 
@@ -76,8 +84,9 @@ describe("prototype flow scenarios", () => {
 		expect(outcome).toMatchObject({ kind: "remote", workspace: { workspaceName: "storefront-redesign" } })
 	})
 
-	it("stops at the console handoff when the user chooses to create a workspace", async () => {
-		prompts.answers = ["new"]
+	it("stops at the console handoff when the user has no workspace yet", async () => {
+		restoreAccount()
+		restoreAccount = stubAccount("none")
 		expect(await runScenario(scenario("workspace-step"), "/repo", async () => {})).toEqual({
 			kind: "stopped",
 			code: 130,
@@ -86,11 +95,11 @@ describe("prototype flow scenarios", () => {
 
 	it("opens the ongoing-session browser and reports the chosen session's workspace", async () => {
 		const runBrowser = vi.fn(async () => {
-			setRemoteWorkspacePresentation({ workspaceName: "billing-webhooks", templateName: "team-backend" })
+			setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
 		})
 		const outcome = await runScenario(scenario("browse"), "/repo", runBrowser)
 		expect(runBrowser).toHaveBeenCalledOnce()
-		expect(outcome).toMatchObject({ kind: "remote", workspace: { workspaceName: "billing-webhooks" } })
+		expect(outcome).toMatchObject({ kind: "remote", workspace: { workspaceName: "storefront-redesign" } })
 	})
 
 	it("reports a closed browser when no session was chosen", async () => {
@@ -99,7 +108,7 @@ describe("prototype flow scenarios", () => {
 
 	it("never modifies the user's saved preferences", async () => {
 		const before = JSON.stringify(readWorkspacePreferences())
-		prompts.answers = ["remote", 0]
+		prompts.answers = ["remote"]
 		await runScenario(scenario("not-chosen"), "/repo", async () => {})
 		expect(JSON.stringify(readWorkspacePreferences())).toBe(before)
 	})
@@ -152,7 +161,8 @@ describe("direct flow launch (--flow=<id>)", () => {
 	})
 
 	it("stops with the console-handoff exit code", async () => {
-		prompts.answers = ["new"]
+		restoreAccount()
+		restoreAccount = stubAccount("none")
 		const show = vi.fn()
 		expect(await runFlowById("workspace-step", "/repo", async () => {}, show)).toBe(130)
 		expect(show).toHaveBeenCalledWith({ kind: "stopped", code: 130 })

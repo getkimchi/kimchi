@@ -1,15 +1,22 @@
 import { printMergedHelp } from "./help.js"
 import { findPackageCommand, runPackageCommand } from "./package-commands.js"
 import { findCommand, isKnownCommand } from "./registry.js"
+import { WORKSPACES_HANDOFF } from "./workspaces.js"
 
-export type DispatchResult = { kind: "handled"; exitCode: number } | { kind: "fallthrough" }
+export type DispatchResult =
+	| { kind: "handled"; exitCode: number }
+	| { kind: "fallthrough" }
+	/** Subcommand prepared Remote presentation; continue into the interactive harness. */
+	| { kind: "continue-session" }
 
 /**
  * Decide whether a top-level kimchi subcommand handles this argv.
  *
  * Returns "handled" with an exit code when the dispatcher took ownership
  * (subcommand or top-level --help). Returns "fallthrough" when the
- * harness/help/ACP paths in cli.ts should run instead.
+ * harness/help/ACP paths in cli.ts should run instead. Returns
+ * "continue-session" when a subcommand (e.g. `workspaces`) already set up a
+ * Remote session and the harness should start without re-asking.
  *
  * Recognised subcommands live in {@link findCommand} — keep that registry
  * the single source of truth. New top-level commands should be added there
@@ -23,8 +30,9 @@ export async function dispatchSubcommand(args: string[]): Promise<DispatchResult
 		// isKnownCommand checked first; the type assertion above is safe.
 		if (!cmd) return { kind: "fallthrough" }
 		const rest = args.slice(1)
-		const code = (await cmd.run(rest)) ?? 0
-		return { kind: "handled", exitCode: code }
+		const code = await cmd.run(rest)
+		if (code === WORKSPACES_HANDOFF) return { kind: "continue-session" }
+		return { kind: "handled", exitCode: typeof code === "number" ? code : 0 }
 	}
 
 	// Package-provided subcommands (`kimchi install npm:…`): built-ins and

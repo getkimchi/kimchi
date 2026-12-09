@@ -5,7 +5,7 @@ import { basename, join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { stubAccount } from "../extensions/__mocks__/account.js"
 import { stubStartFolder } from "../extensions/__mocks__/folder.js"
-import { CREATE_WORKSPACE_CHOICE, remoteSetupQuestions } from "../extensions/remote-start-questionnaire.js"
+import { remoteSetupQuestions } from "../extensions/remote-start-questionnaire.js"
 import {
 	clearRemoteWorkspacePresentation,
 	readRemoteWorkspacePresentation,
@@ -13,12 +13,13 @@ import {
 import { readWorkspacePreferences } from "../extensions/remote-workspace-prototype-preferences.js"
 import { runNewWorkspace } from "./new-workspace.js"
 import {
-	EXISTING_WORKSPACES,
 	existingWorkspaces,
+	resolveDefaultRemoteWorkspace,
 	runStartRemoteWorkspacePrototype,
 	SINGLE_WORKSPACE,
 	soleWorkspace,
 	startInRememberedWorkspace,
+	startRemoteSessionImmediately,
 } from "./start-remote-workspace.js"
 
 vi.mock("./new-workspace.js", () => ({ runNewWorkspace: vi.fn(async () => undefined) }))
@@ -59,34 +60,15 @@ function answers(values: Record<string, string> = {}, cancelled = false) {
 }
 
 describe("the shared new-Remote-session questionnaire", () => {
-	it("shows Workspace, Branch, and Worktree together for several workspaces", async () => {
-		const restore = stubAccount("many")
-		try {
-			const { chooseSetup, seen } = answers({ workspace: "billing-webhooks", branch: "dev", worktree: "yes" })
-			await runStartRemoteWorkspacePrototype(folder(true), { chooseSetup })
-			expect(seen).toEqual(["Workspace", "Branch", "Worktree"])
-			expect(readRemoteWorkspacePresentation()).toEqual({
-				workspaceName: "billing-webhooks",
-				templateName: "team-backend",
-				branch: "dev",
-				worktree: true,
-				repoFolder: "shop",
-			})
-		} finally {
-			restore()
-		}
-	})
-
-	it("keeps exactly one workspace out of the dialog but still asks Branch and Worktree", async () => {
+	it("keeps exactly one workspace out of the dialog but still asks Branch", async () => {
 		const restore = stubAccount("one")
 		try {
-			const { chooseSetup, seen } = answers({ branch: "dev", worktree: "yes" })
+			const { chooseSetup, seen } = answers({ branch: "dev" })
 			await runStartRemoteWorkspacePrototype(folder(true), { chooseSetup })
-			expect(seen).toEqual(["Branch", "Worktree"])
+			expect(seen).toEqual(["Branch"])
 			expect(readRemoteWorkspacePresentation()).toMatchObject({
 				workspaceName: SINGLE_WORKSPACE.workspaceName,
 				branch: "dev",
-				worktree: true,
 				repoFolder: "shop",
 			})
 		} finally {
@@ -94,26 +76,13 @@ describe("the shared new-Remote-session questionnaire", () => {
 		}
 	})
 
-	it("main checkout does not set worktree", async () => {
+	it("does not save branch as part of the remembered workspace", async () => {
 		const restore = stubAccount("one")
 		try {
-			const { chooseSetup } = answers({ branch: "main", worktree: "no" })
-			await runStartRemoteWorkspacePrototype(folder(true), { chooseSetup })
-			expect(readRemoteWorkspacePresentation()).toMatchObject({ branch: "main", repoFolder: "shop" })
-			expect(readRemoteWorkspacePresentation()).not.toHaveProperty("worktree")
-		} finally {
-			restore()
-		}
-	})
-
-	it("does not save branch/worktree as part of the remembered workspace", async () => {
-		const restore = stubAccount("one")
-		try {
-			const { chooseSetup } = answers({ branch: "dev", worktree: "yes" })
+			const { chooseSetup } = answers({ branch: "dev" })
 			await runStartRemoteWorkspacePrototype(folder(true), { chooseSetup })
 			expect(readWorkspacePreferences().startLocation).toBe("remote")
 			expect(readWorkspacePreferences().defaultWorkspace).not.toHaveProperty("branch")
-			expect(readWorkspacePreferences().defaultWorkspace).not.toHaveProperty("worktree")
 		} finally {
 			restore()
 		}
@@ -124,18 +93,6 @@ describe("the shared new-Remote-session questionnaire", () => {
 		try {
 			const { chooseSetup } = answers({}, true)
 			expect(await runStartRemoteWorkspacePrototype(folder(true), { chooseSetup })).toBe(130)
-			expect(readRemoteWorkspacePresentation()).toBeUndefined()
-		} finally {
-			restore()
-		}
-	})
-
-	it("New workspace uses the existing console handoff", async () => {
-		const restore = stubAccount("many")
-		try {
-			const chooseSetup = vi.fn(async () => CREATE_WORKSPACE_CHOICE as typeof CREATE_WORKSPACE_CHOICE)
-			await runStartRemoteWorkspacePrototype("/repo/project", { chooseSetup })
-			expect(runNewWorkspace).toHaveBeenCalledWith("/repo/project")
 			expect(readRemoteWorkspacePresentation()).toBeUndefined()
 		} finally {
 			restore()
@@ -195,7 +152,7 @@ describe("the shared new-Remote-session questionnaire", () => {
 		}
 	})
 
-	it("a remembered workspace stays fixed; the question is only branch/worktree for git, or nothing otherwise", async () => {
+	it("a remembered workspace stays fixed; the question is only branch for git", async () => {
 		const workspace = SINGLE_WORKSPACE
 		await startInRememberedWorkspace("/nonexistent-project", workspace)
 		expect(readRemoteWorkspacePresentation()).toMatchObject({
@@ -204,14 +161,69 @@ describe("the shared new-Remote-session questionnaire", () => {
 		})
 	})
 
-	it("workspace discovery is unchanged: exactly one is used, several are offered", () => {
+	it("workspace discovery: exactly one is used, or none when the account has none", () => {
 		const one = stubAccount("one")
 		expect(existingWorkspaces()).toEqual([SINGLE_WORKSPACE])
 		expect(soleWorkspace()).toEqual(SINGLE_WORKSPACE)
 		one()
-		const many = stubAccount("many")
-		expect(existingWorkspaces()).toEqual(EXISTING_WORKSPACES)
+		const none = stubAccount("none")
+		expect(existingWorkspaces()).toEqual([])
 		expect(soleWorkspace()).toBeUndefined()
-		many()
+		none()
+	})
+})
+
+describe("immediate Remote start", () => {
+	it("uses the remembered default workspace with current-branch defaults and asks nothing", async () => {
+		const restore = stubAccount("many")
+		try {
+			const dir = folder(true)
+			const code = await startRemoteSessionImmediately(dir, {
+				startLocation: "remote",
+				defaultWorkspace: {
+					workspaceName: "payments-api",
+					templateName: "team-backend",
+					pinned: true,
+				},
+			})
+			expect(code).toBeUndefined()
+			expect(readRemoteWorkspacePresentation()).toMatchObject({
+				workspaceName: "payments-api",
+				templateName: "team-backend",
+				branch: "main",
+				repoFolder: "shop",
+			})
+			expect(readWorkspacePreferences().defaultWorkspace?.workspaceName).toBe("payments-api")
+		} finally {
+			restore()
+		}
+	})
+
+	it("falls back to the sole workspace when nothing is remembered", async () => {
+		const restore = stubAccount("one")
+		try {
+			expect(resolveDefaultRemoteWorkspace({ startLocation: "ask" })).toEqual({
+				workspaceName: SINGLE_WORKSPACE.workspaceName,
+				templateName: SINGLE_WORKSPACE.templateName,
+			})
+			await startRemoteSessionImmediately("/nonexistent-plain-folder", { startLocation: "ask" })
+			expect(readRemoteWorkspacePresentation()).toMatchObject({
+				workspaceName: SINGLE_WORKSPACE.workspaceName,
+				emptyFolder: "nonexistent-plain-folder",
+			})
+		} finally {
+			restore()
+		}
+	})
+
+	it("hands off to create when the account has no workspaces", async () => {
+		const restore = stubAccount("none")
+		try {
+			await startRemoteSessionImmediately("/repo/project", { startLocation: "ask" })
+			expect(runNewWorkspace).toHaveBeenCalledWith("/repo/project")
+			expect(readRemoteWorkspacePresentation()).toBeUndefined()
+		} finally {
+			restore()
+		}
 	})
 })

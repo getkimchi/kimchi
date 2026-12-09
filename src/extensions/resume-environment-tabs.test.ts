@@ -10,7 +10,7 @@ const DOWN = "\x1b[B"
 describe("Local/Remote tabs in /resume", () => {
 	let restore = () => {}
 	beforeEach(() => {
-		restore = stubAccount("many")
+		restore = stubAccount("one")
 	})
 	afterEach(() => restore())
 
@@ -69,12 +69,6 @@ describe("Local/Remote tabs in /resume", () => {
 	})
 
 	it("lists remote sessions only for the workspaces the account has", () => {
-		const tabs = new EnvironmentTabs()
-		expect(new Set(tabs.remoteSessions.map((session) => session.workspaceName))).toEqual(
-			new Set(["storefront-redesign", "billing-webhooks"]),
-		)
-		restore()
-		restore = stubAccount("one")
 		expect(new Set(new EnvironmentTabs().remoteSessions.map((session) => session.workspaceName))).toEqual(
 			new Set(["storefront-redesign"]),
 		)

@@ -1,27 +1,46 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { describe, expect, it } from "vitest"
-import { EXISTING_WORKSPACES } from "./start-remote-workspace.js"
+import { SINGLE_WORKSPACE } from "./start-remote-workspace.js"
 
 const host = resolve(__dirname, "../../docs/prototypes/remote-workspace-host")
 
 describe("browser host page", () => {
+	it("offers V1 and V2 in the left navigation with separate saved defaults", () => {
+		const html = readFileSync(resolve(host, "index.html"), "utf8")
+		expect(html).toContain('data-version="v1"')
+		expect(html).toContain('data-version="v2"')
+		expect(html).toContain("Always local")
+		expect(html).toContain("/api/ux")
+		expect(html).toMatch(/\bv1-only\b/)
+		expect(html).toMatch(/\bv2-only\b/)
+		const server = readFileSync(resolve(host, "serve.mjs"), "utf8")
+		expect(server).toContain("KIMCHI_REMOTE_PROTOTYPE_UX")
+		expect(server).toContain('"/api/ux"')
+		expect(server).toContain("version-scoped defaults")
+	})
+
 	it("labels the workspace-count control User has...", () => {
 		expect(readFileSync(resolve(host, "index.html"), "utf8")).toContain("<legend>User has...</legend>")
 	})
 
-
-	it("labels the first control Local or remote as default with not-chosen-yet, Local and Remote", () => {
+	it("keeps V1-only start-folder controls and no Local/Remote default picker", () => {
 		const html = readFileSync(resolve(host, "index.html"), "utf8")
-		expect(html).toContain("<legend>Local or remote as default?</legend>")
-		expect(html).toContain('name="startLocation" value="ask"><span>Not chosen yet</span>')
-		expect(html).toContain('name="startLocation" value="local"><span>Local</span>')
-		expect(html).toContain('name="startLocation" value="remote"><span>Remote</span>')
+		expect(html).not.toContain("<legend>Local or remote as default?</legend>")
+		expect(html).not.toContain('name="startLocation"')
+		expect(html).not.toContain('id="location"')
+		expect(html).toContain('id="startfolder" class="v1-only"')
 	})
 
-	it("does not let the sidebar pick a workspace: Kimchi owns that choice", () => {
+	it("lets the sidebar set workspace count (one / several / none), not pick a named workspace", () => {
 		const html = readFileSync(resolve(host, "index.html"), "utf8")
-		for (const workspace of EXISTING_WORKSPACES) expect(html).not.toContain(workspace.workspaceName)
+		expect(html).toContain("Several workspaces")
+		expect(html).toContain('name="accountWorkspaces" value="many"')
+		expect(html).toContain("/remote")
+		expect(html).not.toContain("/remote-workspaces")
+		expect(html).not.toContain("/remote-start")
+		expect(html).not.toContain(SINGLE_WORKSPACE.workspaceName)
+		expect(html).not.toContain("billing-webhooks")
 		expect(html).not.toContain("legacy-sandbox")
 		expect(html).not.toContain('name="workspace"')
 	})
@@ -33,6 +52,7 @@ describe("browser host page", () => {
 		expect(server).toContain("KIMCHI_REMOTE_PROTOTYPE_ACCOUNT")
 		expect(server).toContain("KIMCHI_REMOTE_PROTOTYPE_FOLDER")
 		expect(server).toContain("KIMCHI_REMOTE_PROTOTYPE_STARTFOLDER")
+		expect(server).toContain("KIMCHI_REMOTE_PROTOTYPE_UX")
 	})
 
 	it("has a Current folder toggle with a git and a not-git option", () => {

@@ -24,7 +24,7 @@ export interface FlowScenario {
 	hint: string
 	/** Saved preferences the scenario starts from. */
 	preferences: WorkspacePreferences
-	/** Skip the startup decision and open the ongoing-session browser (`kimchi --remote`). */
+	/** Skip the startup decision and open the ongoing-session browser (`/remote`). */
 	browse?: boolean
 	/** Skip the location choice and go straight to "pick or create a workspace". */
 	workspaceStep?: boolean
@@ -71,7 +71,7 @@ export const FLOW_SCENARIOS: FlowScenario[] = [
 	{
 		id: "browse",
 		label: "Browse ongoing sessions",
-		hint: "kimchi --remote",
+		hint: "/remote",
 		preferences: { startLocation: "remote" },
 		browse: true,
 	},

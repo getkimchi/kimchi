@@ -1,5 +1,5 @@
 import { emitKeypressEvents } from "node:readline"
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
+import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent"
 import {
 	type Component,
 	isKeyRelease,
@@ -10,14 +10,28 @@ import {
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui"
+import {
+	runFirstWorkspaceSetupBeforeSession,
+	SSH_INTO_WORKSPACE,
+	START_REMOTE_KIMCHI,
+} from "../commands/first-workspace-setup.js"
 import { runNewWorkspace } from "../commands/new-workspace.js"
-import { runStartRemoteWorkspace } from "../commands/start-remote-workspace.js"
+import { existingWorkspaces, runStartRemoteWorkspace } from "../commands/start-remote-workspace.js"
 import {
 	type RemoteWorkspacePresentation,
+	readRemoteWorkspacePresentation,
 	setRemoteWorkspacePresentation,
 } from "./remote-workspace-prototype-context.js"
-import { pinWorkspace } from "./remote-workspace-prototype-preferences.js"
-import { MOCK_REMOTE_SESSIONS, type MockRemoteSession } from "./remote-workspace-prototype-sessions.js"
+import {
+	pinWorkspace,
+	rememberLastWorkspace,
+	saveStartLocation,
+} from "./remote-workspace-prototype-preferences.js"
+import { remoteSessionsFor, type MockRemoteSession } from "./remote-workspace-prototype-sessions.js"
+import {
+	RemoteWorkspacesPicker,
+	type RemoteWorkspacesPickerResult,
+} from "./remote-workspaces-picker.js"
 
 export interface WorkspaceBrowserTheme {
 	fg(color: string, text: string): string
@@ -50,8 +64,6 @@ function sessionTableRow(width: number, values: Record<SessionTableColumn, strin
 	].join("  ")
 }
 
-const SESSIONS = MOCK_REMOTE_SESSIONS
-
 export const CREATE_NEW_WORKSPACE = "new-workspace"
 export const NEW_REMOTE_SESSION = "new-remote-session"
 export type RemoteWorkspaceBrowserResult =
@@ -69,13 +81,26 @@ export class RemoteWorkspaceBrowser implements Component {
 		private readonly tui: { requestRender(): void },
 		private readonly done: (result: RemoteWorkspaceBrowserResult | undefined) => void,
 		private readonly preferencesFilePath?: string,
+		private readonly frameTitle = " Remote sessions ",
 	) {}
 
+	private get sessions(): WorkspaceSession[] {
+		return remoteSessionsFor(existingWorkspaces().map((workspace) => workspace.workspaceName))
+	}
+
 	private get workspaces(): Array<{ workspaceName: string; templateName: string; count: number }> {
-		return [...new Set(SESSIONS.map((session) => session.workspaceName))].map((workspaceName) => ({
+		const sessions = this.sessions
+		const fromAccount = existingWorkspaces().map((workspace) => ({
+			workspaceName: workspace.workspaceName,
+			templateName: workspace.templateName,
+			count: sessions.filter((session) => session.workspaceName === workspace.workspaceName).length,
+		}))
+		if (fromAccount.length > 0) return fromAccount
+		// Fallback when account file says one/many but list is empty: derive from sessions.
+		return [...new Set(sessions.map((session) => session.workspaceName))].map((workspaceName) => ({
 			workspaceName,
-			templateName: SESSIONS.find((session) => session.workspaceName === workspaceName)?.templateName ?? "",
-			count: SESSIONS.filter((session) => session.workspaceName === workspaceName).length,
+			templateName: sessions.find((session) => session.workspaceName === workspaceName)?.templateName ?? "",
+			count: sessions.filter((session) => session.workspaceName === workspaceName).length,
 		}))
 	}
 	private get tabs(): string[] {
@@ -89,7 +114,8 @@ export class RemoteWorkspaceBrowser implements Component {
 	}
 	private get visibleSessions(): WorkspaceSession[] {
 		const workspace = this.activeWorkspace
-		return workspace ? SESSIONS.filter((session) => session.workspaceName === workspace.workspaceName) : SESSIONS
+		const sessions = this.sessions
+		return workspace ? sessions.filter((session) => session.workspaceName === workspace.workspaceName) : sessions
 	}
 	private get activeSession(): WorkspaceSession | undefined {
 		return this.visibleSessions[this.selectedSession]
@@ -138,7 +164,7 @@ export class RemoteWorkspaceBrowser implements Component {
 	private frame(content: string[], width: number): string[] {
 		const safeWidth = Math.max(1, width)
 		const bodyWidth = Math.max(1, safeWidth - 4)
-		const title = " Remote sessions "
+		const title = this.frameTitle
 		const left = Math.max(0, Math.floor((bodyWidth - visibleWidth(title)) / 2))
 		const right = Math.max(0, bodyWidth - visibleWidth(title) - left)
 		const lines = [this.dim(`╭─${"─".repeat(left)}${title}${"─".repeat(right)}╮`)]
@@ -197,7 +223,7 @@ export class RemoteWorkspaceBrowser implements Component {
 					this.secondary("Enter continue · ←→ workspaces · Esc close"),
 				]
 			: [
-					this.secondary(`${SESSIONS.length} sessions · ${this.workspaces.length} workspaces`),
+					this.secondary(`${this.sessions.length} sessions · ${this.workspaces.length} workspaces`),
 					"",
 					...this.renderTabs(),
 					...(workspace ? [this.theme.bold(`${workspace.workspaceName} · ${workspace.templateName}`)] : []),
@@ -268,7 +294,13 @@ export class RemoteWorkspaceBrowser implements Component {
 				return
 			}
 			const session = this.activeSession
-			if (session) this.done({ workspaceName: session.workspaceName, templateName: session.templateName })
+			if (session) {
+				this.done({
+					workspaceName: session.workspaceName,
+					templateName: session.templateName,
+					...(session.branch ? { branch: session.branch } : {}),
+				})
+			}
 			return
 		}
 		if (data === "p") {
@@ -279,13 +311,17 @@ export class RemoteWorkspaceBrowser implements Component {
 					{ workspaceName: session.workspaceName, templateName: session.templateName },
 					this.preferencesFilePath,
 				)
-				this.done({ workspaceName: session.workspaceName, templateName: session.templateName })
+				this.done({
+					workspaceName: session.workspaceName,
+					templateName: session.templateName,
+					...(session.branch ? { branch: session.branch } : {}),
+				})
 			}
 		}
 	}
 }
 
-/** `/remote` uses the very same browser as the pre-session `--remote` flow. */
+/** `/remote-start` uses the very same browser as the pre-session Remote start flow. */
 export function browseRemoteSessions(ctx: ExtensionContext): Promise<RemoteWorkspaceBrowserResult | undefined> {
 	return ctx.ui.custom<RemoteWorkspaceBrowserResult | undefined>(
 		(tui, theme, _kb, done) => new RemoteWorkspaceBrowser(theme, tui, done),
@@ -313,8 +349,9 @@ const PRE_SESSION_THEME: WorkspaceBrowserTheme = {
 	bold: (text) => text,
 }
 
-/** Run both workspace and session selection before AgentSession/main() exists. */
-export async function runRemoteWorkspaceBrowserBeforeSession(): Promise<void> {
+async function promptRemoteWorkspaceBrowser(
+	frameTitle = " Workspaces ",
+): Promise<RemoteWorkspaceBrowserResult | undefined> {
 	const input = process.stdin
 	const output = process.stdout
 	const wasRaw = input.isRaw
@@ -325,12 +362,18 @@ export async function runRemoteWorkspaceBrowserBeforeSession(): Promise<void> {
 		complete = resolve
 	})
 
-	const browser = new RemoteWorkspaceBrowser(PRE_SESSION_THEME, { requestRender: draw }, (value) => {
-		if (finished) return
-		finished = true
-		selected = value
-		complete()
-	})
+	const browser = new RemoteWorkspaceBrowser(
+		PRE_SESSION_THEME,
+		{ requestRender: draw },
+		(value) => {
+			if (finished) return
+			finished = true
+			selected = value
+			complete()
+		},
+		undefined,
+		frameTitle,
+	)
 
 	function draw(): void {
 		output.write("\x1b[2J\x1b[H")
@@ -354,12 +397,149 @@ export async function runRemoteWorkspaceBrowserBeforeSession(): Promise<void> {
 		if (!wasRaw) input.pause()
 		output.write("\x1b[2J\x1b[H")
 	}
+	return selected
+}
 
+/** Run both workspace and session selection before AgentSession/main() exists. */
+export async function runRemoteWorkspaceBrowserBeforeSession(): Promise<void> {
+	const selected = await promptRemoteWorkspaceBrowser(" Remote sessions ")
 	if (selected === CREATE_NEW_WORKSPACE) {
 		await runNewWorkspace(process.cwd())
 	} else if (selected === NEW_REMOTE_SESSION) {
 		await runStartRemoteWorkspace(process.cwd())
 	} else if (selected) {
 		setRemoteWorkspacePresentation(selected)
+		saveStartLocation("remote")
+		rememberLastWorkspace({
+			workspaceName: selected.workspaceName,
+			templateName: selected.templateName,
+		})
 	}
+}
+
+const PRE_SESSION_PICKER_THEME = {
+	fg: (_color: string, text: string) => text,
+	bold: (text: string) => text,
+} as Theme
+
+/**
+ * Pre-session Remote Workspaces picker (same UI as `/remote-workspaces`).
+ */
+async function promptRemoteWorkspacesPicker(): Promise<RemoteWorkspacesPickerResult | undefined> {
+	const input = process.stdin
+	const output = process.stdout
+	const wasRaw = input.isRaw
+	let selected: RemoteWorkspacesPickerResult | undefined
+	let finished = false
+	let complete = () => {}
+	const completion = new Promise<void>((resolve) => {
+		complete = resolve
+	})
+
+	const picker = new RemoteWorkspacesPicker(
+		PRE_SESSION_PICKER_THEME,
+		{ requestRender: draw },
+		(value) => {
+			if (finished) return
+			finished = true
+			selected = value
+			complete()
+		},
+	)
+
+	function draw(): void {
+		output.write("\x1b[2J\x1b[H")
+		for (const line of picker.render(output.columns || 100)) output.write(`${line}\n`)
+	}
+	function onKeypress(_text: string, key: KeyEvent): void {
+		const data = toTuiInput(key)
+		if (data) picker.handleInput(data)
+	}
+
+	emitKeypressEvents(input)
+	try {
+		if (input.setRawMode) input.setRawMode(true)
+		input.resume()
+		input.on("keypress", onKeypress)
+		draw()
+		await completion
+	} finally {
+		input.removeListener("keypress", onKeypress)
+		if (input.setRawMode) input.setRawMode(wasRaw ?? false)
+		if (!wasRaw) input.pause()
+		output.write("\x1b[2J\x1b[H")
+	}
+	return selected
+}
+
+async function promptConnectChoice(workspaceName: string): Promise<"kimchi" | "ssh" | undefined> {
+	const { select, isCancel } = await import("@clack/prompts")
+	const choice = await select({
+		message: `Connect to ${workspaceName}`,
+		options: [
+			{ value: "kimchi" as const, label: START_REMOTE_KIMCHI },
+			{ value: "ssh" as const, label: SSH_INTO_WORKSPACE },
+		],
+	})
+	return isCancel(choice) ? undefined : choice
+}
+
+/**
+ * `kimchi workspaces` interactive path: Remote Workspaces list → connect (SSH|Kimchi) or
+ * stepped create. Sessions are not listed — use `/resume`. Returns true when a session should start.
+ */
+export async function runWorkspacesBrowserHandoff(cwd: string): Promise<boolean> {
+	const picked = await promptRemoteWorkspacesPicker()
+	if (picked === undefined) return false
+
+	if (picked.action === "new-workspace") {
+		if (existingWorkspaces().length === 0) {
+			const ready = await runFirstWorkspaceSetupBeforeSession(cwd)
+			if (!ready) return false
+			setRemoteWorkspacePresentation({
+				workspaceName: ready.workspaceName,
+				templateName: ready.templateName,
+				...(ready.branch ? { branch: ready.branch } : {}),
+			})
+			saveStartLocation("remote")
+			rememberLastWorkspace({
+				workspaceName: ready.workspaceName,
+				templateName: ready.templateName,
+			})
+			return true
+		}
+		const ready = await runFirstWorkspaceSetupBeforeSession(cwd)
+		if (!ready) return false
+		setRemoteWorkspacePresentation({
+			workspaceName: ready.workspaceName,
+			templateName: ready.templateName,
+			...(ready.branch ? { branch: ready.branch } : {}),
+		})
+		saveStartLocation("remote")
+		rememberLastWorkspace({
+			workspaceName: ready.workspaceName,
+			templateName: ready.templateName,
+		})
+		return true
+	}
+
+	const connect = await promptConnectChoice(picked.workspace.workspaceName)
+	if (!connect) return false
+	if (connect === "ssh") {
+		saveStartLocation("remote")
+		rememberLastWorkspace({
+			workspaceName: picked.workspace.workspaceName,
+			templateName: picked.workspace.templateName,
+		})
+		console.log(`(Prototype) SSH would open into ${picked.workspace.workspaceName} — no real shell yet.`)
+		return false
+	}
+
+	setRemoteWorkspacePresentation(picked.workspace)
+	saveStartLocation("remote")
+	rememberLastWorkspace({
+		workspaceName: picked.workspace.workspaceName,
+		templateName: picked.workspace.templateName,
+	})
+	return true
 }

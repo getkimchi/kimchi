@@ -21,8 +21,9 @@ export function resumeRemoteHostFor(selector: object): ResumeRemoteHost | undefi
 }
 
 /**
- * Enter on a Remote session in /resume. The prototype has no real remote session to reattach to, so this
- * starts a fresh session presented as that workspace (and branch), and remembers the workspace as the default.
+ * Enter on a Remote session in /resume — resume / connect to that session. The prototype has no real remote
+ * session to reattach to, so this starts a fresh session presented as that workspace (and branch), and
+ * remembers the workspace as the default. Starting a brand-new Remote session is `/remote-start`, not this path.
  */
 export async function startRemoteSessionOnWorkspace(session: MockRemoteSession, host: ResumeRemoteHost): Promise<void> {
 	const target = { workspaceName: session.workspaceName, templateName: session.templateName }

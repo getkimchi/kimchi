@@ -6,7 +6,8 @@ export function isRemoteWorkspacePrototype(): boolean {
 		process.env.KIMCHI_REMOTE_PROTOTYPE_PREFS ||
 			process.env.KIMCHI_REMOTE_PROTOTYPE_ACCOUNT ||
 			process.env.KIMCHI_REMOTE_PROTOTYPE_FOLDER ||
-			process.env.KIMCHI_REMOTE_PROTOTYPE_STARTFOLDER,
+			process.env.KIMCHI_REMOTE_PROTOTYPE_STARTFOLDER ||
+			process.env.KIMCHI_REMOTE_PROTOTYPE_UX,
 	)
 }
 

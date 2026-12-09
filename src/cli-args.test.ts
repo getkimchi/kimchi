@@ -709,13 +709,6 @@ describe("--tui-mode", () => {
 })
 
 describe("experimental remote launcher flag", () => {
-	it("parses --remote as an opt-in boolean", () => {
-		populateCliArgs(["--remote"])
-		expect(getParsedCliArgs().options.remote).toBe(true)
-		populateCliArgs(["--remote=false"])
-		expect(getParsedCliArgs().options.remote).toBe(false)
-	})
-
 	it("parses --flow=<id> and strips it before upstream sees the args", () => {
 		populateCliArgs(["--flow=not-chosen"])
 		expect(getParsedCliArgs().options.flow).toBe("not-chosen")
@@ -725,16 +718,9 @@ describe("experimental remote launcher flag", () => {
 		])
 	})
 
-	it("parses the one-off --local override", () => {
-		populateCliArgs(["--local"])
-		expect(getParsedCliArgs().options.local).toBe(true)
-		populateCliArgs([])
-		expect(getParsedCliArgs().options.local).toBeUndefined()
-	})
-
-	it("strips all prototype-only forms without disturbing other args", () => {
+	it("strips retired --remote/--local forms without disturbing other args", () => {
 		expect(stripRemotePrototypeArgs(["--remote", "--model", "auto", "task"])).toEqual(["--model", "auto", "task"])
-		expect(stripRemotePrototypeArgs(["--remote=true", "--remote=false", "--plan"])).toEqual(["--plan"])
+		expect(stripRemotePrototypeArgs(["--remote=true", "--remote=false", "--local", "--plan"])).toEqual(["--plan"])
 	})
 })
 

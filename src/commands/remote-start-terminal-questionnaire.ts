@@ -1,7 +1,8 @@
 import { emitKeypressEvents } from "node:readline"
 import { type ExtensionUIContext, type KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent"
 import type { Component, TUI } from "@earendil-works/pi-tui"
-import { askRemoteSetup } from "../extensions/remote-start-questionnaire.js"
+import { buildLogoLines } from "../components/logo-art.js"
+import { askRemoteSetup, askStartLocation } from "../extensions/remote-start-questionnaire.js"
 
 type CustomFactory<T> = (
 	tui: TUI,
@@ -31,21 +32,26 @@ export function toTerminalInput(key: TerminalKeyEvent): string {
 	return key.sequence ?? key.name ?? ""
 }
 
+/** Kimchi brand orange — same as the logo SVG / OAuth pages (`#FF521D`). */
+export const KIMCHI_BRAND_ORANGE = "#FF521D"
+
 /** A real Theme, not global theme state. Supplies every token QuestionForm uses, no deep imports. */
 export function createPromptTheme(): Theme {
 	// The constructor types a whole application palette; this host intentionally hosts only QuestionForm's known tokens.
+	// truecolor + brand orange so the pre-session wordmark matches a real Kimchi session, not a dull 256-color amber.
 	const foreground = {
 		text: "",
 		thinkingXhigh: "",
-		accent: "#d97706",
+		accent: KIMCHI_BRAND_ORANGE,
+		bashMode: "#55aa77",
 		muted: "#888888",
 		dim: "#888888",
 		success: "#55aa77",
-		warning: "#d97706",
+		warning: KIMCHI_BRAND_ORANGE,
 		error: "#dd6666",
 	} as unknown as ConstructorParameters<typeof Theme>[0]
 	const background = { selectedBg: "#303030" } as unknown as ConstructorParameters<typeof Theme>[1]
-	return new Theme(foreground, background, "256color")
+	return new Theme(foreground, background, "truecolor")
 }
 
 /**
@@ -76,12 +82,15 @@ export async function promptQuestionnaireBeforeSession<T>(
 		terminal: { rows: output.rows || 40 },
 		requestRender: () => draw(),
 	} as unknown as TUI
-	// A real Theme (not a mock): the same tokens, tabs, neutral option text, and accent as the in-session form.
+	// A real Theme (not a mock): orange accent for the frame and the focused option.
 	const theme = createPromptTheme()
 
 	function draw(): void {
 		if (!component) return
 		output.write("\x1b[2J\x1b[H")
+		// Kimchi wordmark first so the pre-session prompt is clearly a Kimchi start, not another agent CLI.
+		for (const line of buildLogoLines(theme)) output.write(`${line}\n`)
+		output.write("\n")
 		for (const line of component.render(Math.max(1, output.columns || 100))) output.write(`${line}\n`)
 	}
 	function onKeypress(_text: string, key: TerminalKeyEvent): void {
@@ -108,10 +117,17 @@ export async function promptQuestionnaireBeforeSession<T>(
 	}
 }
 
-/** The identical new-session questions, available to the pre-session prototype/flow paths. */
+/** Pre-session Remote setup — no current-folder vs scratch (that is only for in-session /remote-start). */
 export function askRemoteSetupBeforeSession(
 	cwd: string,
 	fixedWorkspace?: Parameters<typeof askRemoteSetup>[1],
 ): ReturnType<typeof askRemoteSetup> {
-	return askRemoteSetup({ cwd, ui: { custom: promptQuestionnaireBeforeSession } }, fixedWorkspace)
+	return askRemoteSetup({ cwd, ui: { custom: promptQuestionnaireBeforeSession } }, fixedWorkspace, {
+		offerStartMode: false,
+	})
+}
+
+/** Local / Remote, asked in the terminal before any Kimchi session exists. */
+export function askStartLocationBeforeSession(cwd = process.cwd()): ReturnType<typeof askStartLocation> {
+	return askStartLocation({ cwd, ui: { custom: promptQuestionnaireBeforeSession } })
 }

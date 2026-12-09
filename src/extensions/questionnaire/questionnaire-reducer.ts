@@ -35,11 +35,17 @@ export interface Question {
 	id: string
 	label: string
 	prompt: string
+	/** Optional muted line under the prompt. */
+	description?: string
 	type: QuestionType
 	options: QuestionOption[]
 	allowOther: boolean
 	otherLabel?: string
 	required: boolean
+	/** Prefill for text questions (shown when the editor opens). */
+	defaultValue?: string
+	/** Placeholder shown in the text field while empty. */
+	placeholder?: string
 }
 
 export type RenderOption = QuestionOption & { isOther?: boolean }
@@ -96,6 +102,7 @@ export type QuestionnaireEffect =
 	| { kind: "editor-set-text"; text: string }
 	| { kind: "editor-handle-input"; data: string }
 	| { kind: "done"; cancelled: boolean }
+	| { kind: "multi-toggle"; questionId: string; optionId: string; selected: boolean }
 
 export interface ReduceResult {
 	state: QuestionnaireState
@@ -104,16 +111,25 @@ export interface ReduceResult {
 
 // ─── Initial state ───────────────────────────────────────────────────────────
 
+export function textPrefill(question: Question, answers: ReadonlyMap<string, Answer>): string {
+	const existing = answers.get(question.id)
+	if (existing?.wasCustom) return existing.value
+	return question.defaultValue ?? ""
+}
+
 export function initialState(questions: Question[]): QuestionnaireState {
 	const isMulti = questions.length > 1
+	const first = questions[0]
+	const startInText = first?.type === "text"
 	return {
 		questions,
 		isMulti,
 		totalTabs: questions.length + 1,
 		currentTab: 0,
 		optionIndex: 0,
-		inputMode: false,
-		inputQuestionId: null,
+		// Text as the first step should be editable immediately — no Enter to begin.
+		inputMode: startInText,
+		inputQuestionId: startInText && first ? first.id : null,
 		answers: new Map(),
 		multiToggles: new Map(),
 		multiCustomText: new Map(),
@@ -260,6 +276,16 @@ function saveMultiAnswer(s: MutableState, q: Question): void {
 	}
 }
 
+/** Open the free-text editor for the current text question (answer or defaultValue). */
+function openTextQuestionInput(s: MutableState, effects: QuestionnaireEffect[]): boolean {
+	const q = mutableCurrentQuestion(s)
+	if (!q || q.type !== "text") return false
+	s.inputMode = true
+	s.inputQuestionId = q.id
+	effects.push({ kind: "editor-set-text", text: textPrefill(q, s.answers) })
+	return true
+}
+
 /**
  * Advance after a single-answer (single/confirm/text/multi-submit) commit.
  *
@@ -278,6 +304,7 @@ function advanceAfterAnswer(s: MutableState, effects: QuestionnaireEffect[]): vo
 		s.currentTab = s.questions.length // Submit tab
 	}
 	s.optionIndex = 0
+	openTextQuestionInput(s, effects)
 	effects.push({ kind: "render" })
 }
 
@@ -344,12 +371,14 @@ export function reduce(state: QuestionnaireState, event: QuestionnaireEvent): Re
 		if (event.kind === "key-right") {
 			s.currentTab = (s.currentTab + 1) % s.totalTabs
 			s.optionIndex = 0
+			openTextQuestionInput(s, effects)
 			effects.push({ kind: "render" })
 			return { state: freeze(s), effects }
 		}
 		if (event.kind === "key-left") {
 			s.currentTab = (s.currentTab - 1 + s.totalTabs) % s.totalTabs
 			s.optionIndex = 0
+			openTextQuestionInput(s, effects)
 			effects.push({ kind: "render" })
 			return { state: freeze(s), effects }
 		}
@@ -371,10 +400,7 @@ export function reduce(state: QuestionnaireState, event: QuestionnaireEvent): Re
 	// ── Text question (no options): enter input mode on Enter or printable ─
 	if (q && q.type === "text") {
 		if (event.kind === "key-enter") {
-			s.inputMode = true
-			s.inputQuestionId = q.id
-			const existing = s.answers.get(q.id)
-			effects.push({ kind: "editor-set-text", text: existing?.wasCustom ? existing.value : "" })
+			openTextQuestionInput(s, effects)
 			effects.push({ kind: "render" })
 			return { state: freeze(s), effects }
 		}
@@ -382,7 +408,7 @@ export function reduce(state: QuestionnaireState, event: QuestionnaireEvent): Re
 			effects.push({ kind: "done", cancelled: true })
 			return { state: freeze(s), effects }
 		}
-		// Start typing immediately. Single-char printable input.
+		// Start typing immediately. Single-char printable input replaces the field.
 		if (event.kind === "char-typed" && event.char.length === 1 && event.char >= " ") {
 			s.inputMode = true
 			s.inputQuestionId = q.id
@@ -415,12 +441,13 @@ export function reduce(state: QuestionnaireState, event: QuestionnaireEvent): Re
 		// typed (or pre-existing).
 		const canToggleOther = opt?.isOther && s.multiCustomText.has(q.id)
 		if (opt && (!opt.isOther || canToggleOther)) {
-			if (toggled.has(s.optionIndex)) {
-				toggled.delete(s.optionIndex)
-			} else {
-				toggled.add(s.optionIndex)
-			}
+			const selected = !toggled.has(s.optionIndex)
+			if (selected) toggled.add(s.optionIndex)
+			else toggled.delete(s.optionIndex)
 			saveMultiAnswer(s, q)
+			if (!opt.isOther) {
+				effects.push({ kind: "multi-toggle", questionId: q.id, optionId: opt.id, selected })
+			}
 			effects.push({ kind: "render" })
 		}
 		return { state: freeze(s), effects }
@@ -480,12 +507,11 @@ export function reduce(state: QuestionnaireState, event: QuestionnaireEvent): Re
 				if (opt && !opt.isOther) {
 					if (!s.multiToggles.has(q.id)) s.multiToggles.set(q.id, new Set())
 					const toggled = s.multiToggles.get(q.id) ?? new Set<number>()
-					if (toggled.has(idx)) {
-						toggled.delete(idx)
-					} else {
-						toggled.add(idx)
-					}
+					const selected = !toggled.has(idx)
+					if (selected) toggled.add(idx)
+					else toggled.delete(idx)
 					saveMultiAnswer(s, q)
+					effects.push({ kind: "multi-toggle", questionId: q.id, optionId: opt.id, selected })
 				}
 			} else {
 				// single / confirm: confirm immediately (skip Other)

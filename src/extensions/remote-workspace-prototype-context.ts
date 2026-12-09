@@ -9,11 +9,9 @@ export interface RemoteWorkspacePresentation {
 	/** True when the session starts in the workspace's home folder (nothing cloned or copied). */
 	startsInHome?: boolean
 	/** Why it starts in the home folder, so the announcement can explain it in the one status line it gets. */
-	homeReason?: "no-origin" | "setting"
+	homeReason?: "no-origin" | "setting" | "scratch"
 	/** The cloned project's folder name on the workspace, e.g. "shop". Set when a repo is cloned. */
 	repoFolder?: string
-	/** A git worktree was created for the branch, instead of using the main checkout. */
-	worktree?: boolean
 }
 
 /**
@@ -90,9 +88,10 @@ export function setEnvironmentSwitchOpen(open: boolean): void {
  * - `ask`: no start location was ever chosen, so ask Local or Remote.
  * - `remote`: Remote was chosen but there is no usable workspace yet, so go straight to choosing one.
  * - `start`: Remote and a workspace are both remembered, so the session is already remote; only what it
- *   starts from (branch, worktree, or the home folder) is still to be decided.
+ *   starts from (branch, or the home folder) is still to be decided.
+ * - `first-workspace`: user chose Set up with Kimchi; start a local session and run first-workspace setup there.
  */
-export type StartupChoice = "ask" | "remote" | "start"
+export type StartupChoice = "ask" | "remote" | "start" | "first-workspace"
 
 let startupChoice: StartupChoice | undefined
 

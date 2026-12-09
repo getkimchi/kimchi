@@ -587,7 +587,7 @@ describe("runTeleport", () => {
 		expect(listSessionsMock).toHaveBeenCalledOnce()
 		expect(createSessionMock).not.toHaveBeenCalled()
 		expect(ui.notify).toHaveBeenCalledWith(
-			expect.stringMatching(/already exists.*Use \/remote-sessions to attach/),
+			expect.stringMatching(/already exists.*Use \/remote to attach/),
 			"error",
 		)
 	})
@@ -629,7 +629,7 @@ describe("runTeleport", () => {
 		expect(ui.notify).toHaveBeenCalledWith(expect.stringMatching(/Teleport cancelled/), "info")
 		// We had creds (auth succeeded before the cancel) → notify must include the workspace hint.
 		expect(ui.notify).toHaveBeenCalledWith(
-			expect.stringMatching(/Workspace .* is still up.*\/remote-sessions.*\/teleport/),
+			expect.stringMatching(/Workspace .* is still up.*\/remote.*\/teleport/),
 			"info",
 		)
 		expect(progressInstances[0]?.stop).toHaveBeenCalled()

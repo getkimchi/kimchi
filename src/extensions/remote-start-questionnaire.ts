@@ -7,8 +7,6 @@ import { startFolder } from "./remote-workspace-prototype-folder.js"
 import { repoBasename } from "./teleport/provisioning/paths.js"
 
 export const CREATE_WORKSPACE_CHOICE = "new-workspace"
-export const CREATE_WORKTREE = "yes"
-export const USE_MAIN_CHECKOUT = "no"
 export const START_IN_FOLDER = "folder"
 export const START_FROM_SCRATCH = "scratch"
 
@@ -36,7 +34,7 @@ export function offersStartModeChoice(cwd: string): boolean {
 
 /**
  * First Remote-start question when the current folder can be cloned: stay with this folder
- * (repo detected → branch / worktree next) or start from scratch in the workspace home.
+ * (repo detected → branch next) or start from scratch in the workspace home.
  */
 export function startModeQuestion(cwd: string): Question | undefined {
 	if (!offersStartModeChoice(cwd)) return undefined
@@ -78,7 +76,7 @@ export function remoteSetupDescription(cwd: string): string {
 export function remoteSetupQuestions(
 	cwd: string,
 	fixedWorkspace?: RemoteWorkspacePresentation,
-	skipBranchAndWorktree = false,
+	skipBranch = false,
 ): {
 	questions: Question[]
 	finish(answers: Map<string, string>): RemoteWorkspacePresentation | typeof CREATE_WORKSPACE_CHOICE | undefined
@@ -114,8 +112,8 @@ export function remoteSetupQuestions(
 	if (plan?.kind === "repo" && plan.branches.length > 0) {
 		const repoFolder = repoBasename(plan.originUrl)
 		const repoLabel = repoDetectedLabel(plan.originUrl)
-		if (!skipBranchAndWorktree) questions.push(
-			{
+		if (!skipBranch) {
+			questions.push({
 				id: "branch",
 				label: "Branch",
 				prompt: `Which branch of ${repoLabel}?`,
@@ -124,24 +122,8 @@ export function remoteSetupQuestions(
 				allowOther: false,
 				// Default to the current branch. Only expand to change it; no answer is required to start.
 				required: false,
-			},
-			{
-				id: "worktree",
-				label: "Worktree",
-				prompt: "Create a worktree for this branch?",
-				type: "multi",
-				options: [
-					{
-						id: CREATE_WORKTREE,
-						label: "Create a worktree",
-						description: "Separate checkout from the main workspace.",
-					},
-				],
-				allowOther: false,
-				// Unchecked by default. An optional multi-choice question is a native checkbox.
-				required: false,
-			},
-		)
+			})
+		}
 		return {
 			questions,
 			finish(answers) {
@@ -158,7 +140,6 @@ export function remoteSetupQuestions(
 					...workspace,
 					branch,
 					repoFolder,
-					...(answers.get("worktree") === CREATE_WORKTREE ? { worktree: true } : {}),
 				}
 			},
 		}
@@ -245,8 +226,8 @@ function resolveFixedWorkspace(
 }
 
 export interface AskRemoteSetupOptions {
-	/** Skip branch/worktree questions for the default path, but use the same current-branch / main-checkout defaults. */
-	skipBranchAndWorktree?: boolean
+	/** Skip the branch question for the default path; still uses the current branch. */
+	skipBranch?: boolean
 	/**
 	 * Ask Current folder vs From scratch first. Only for in-session `/remote-start` / ctrl+e from Local —
 	 * not for an initial Remote start (`kimchi --remote`, remembered Remote, first-workspace handoff).
@@ -254,14 +235,13 @@ export interface AskRemoteSetupOptions {
 	offerStartMode?: boolean
 }
 
-/** One compact form, instead of separate dialogs for workspace, branch, and worktree. */
+/** One compact form, instead of separate dialogs for workspace and branch. */
 export async function askRemoteSetup(
 	ctx: RemoteSetupContext,
 	fixedWorkspace?: RemoteWorkspacePresentation,
 	options: AskRemoteSetupOptions = {},
 ): Promise<RemoteWorkspacePresentation | typeof CREATE_WORKSPACE_CHOICE | undefined> {
-	const modeQuestion =
-		options.offerStartMode && !options.skipBranchAndWorktree ? startModeQuestion(ctx.cwd) : undefined
+	const modeQuestion = options.offerStartMode && !options.skipBranch ? startModeQuestion(ctx.cwd) : undefined
 	if (modeQuestion) {
 		const modeResult = await ctx.ui.custom<QuestionFormResult>((tui, theme, _kb, done) =>
 			createQuestionForm(
@@ -285,7 +265,7 @@ export async function askRemoteSetup(
 		if (mode !== undefined && mode !== START_IN_FOLDER) return undefined
 	}
 
-	const { questions, finish } = remoteSetupQuestions(ctx.cwd, fixedWorkspace, options.skipBranchAndWorktree === true)
+	const { questions, finish } = remoteSetupQuestions(ctx.cwd, fixedWorkspace, options.skipBranch === true)
 	if (questions.length === 0) return finish(new Map())
 	const result = await ctx.ui.custom<QuestionFormResult>((tui, theme, _kb, done) =>
 		createQuestionForm(

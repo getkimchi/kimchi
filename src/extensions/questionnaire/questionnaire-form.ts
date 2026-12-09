@@ -9,11 +9,14 @@
  *
  * Callers differ only in their header content: the `questionnaire` tool passes
  * a single `title`; ferment's `promptForm` passes `title` + `description`.
+ *
+ * Text questions use the shared single-line `Input` (placeholder under the
+ * prompt). Multi-select “Other” still uses the multi-line `Editor`.
  */
 
 import { getSelectListTheme, type Theme } from "@earendil-works/pi-coding-agent"
 import type { Component } from "@earendil-works/pi-tui"
-import { Editor, Key, type KeyId, matchesKey, type TUI, wrapTextWithAnsi } from "@earendil-works/pi-tui"
+import { Editor, Input, Key, type KeyId, matchesKey, type TUI, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import { truncateLinesToWidth } from "../../truncate-lines.js"
 import {
 	type Answer,
@@ -27,6 +30,7 @@ import {
 	type QuestionnaireEvent,
 	type QuestionnaireState,
 	reduce,
+	textPrefill,
 } from "./questionnaire-reducer.js"
 
 export interface QuestionFormResult {
@@ -42,6 +46,22 @@ export interface QuestionFormHeader {
 	description?: string
 }
 
+export interface QuestionFormMultiToggleEvent {
+	questionId: string
+	optionId: string
+	selected: boolean
+	answers: Answer[]
+}
+
+export interface QuestionFormOptions {
+	/** Fired when a multi-select option is toggled (Space / number key). */
+	onMultiToggle?: (event: QuestionFormMultiToggleEvent) => void | Promise<void>
+	/** Final-tab label (default “Submit”). Creation flow uses “Create workspace”. */
+	submitLabel?: string
+}
+
+const DEFAULT_TEXT_PLACEHOLDER = "Start typing…"
+
 /** Build the shared questionnaire `ui.custom` component. The component owns the
  *  reducer state, maps keys to reducer events, and renders the form. `done` is
  *  invoked exactly once with the collected answers (or `cancelled: true`). */
@@ -51,17 +71,66 @@ export function createQuestionForm(
 	questions: Question[],
 	header: QuestionFormHeader,
 	done: (result: QuestionFormResult) => void,
+	options: QuestionFormOptions = {},
 ): Component {
 	let state: QuestionnaireState = initialState(questions)
 	let cachedLines: string[] | undefined
 	let cachedWidth = 0
+	let busy = false
 	const isMulti = questions.length > 1
+	const submitLabel = options.submitLabel?.trim() || "Submit"
 	const editorTheme = {
 		borderColor: (s: string) => theme.fg("muted", s),
 		selectList: getSelectListTheme(),
 	}
 	const editor = new Editor(tui, editorTheme)
 	editor.focused = true
+
+	function makeTextInput(question?: Question): Input {
+		const input = new Input({
+			placeholder: question?.placeholder?.trim() || DEFAULT_TEXT_PLACEHOLDER,
+			placeholderStyle: (text) => theme.fg("dim", text),
+		})
+		input.focused = true
+		return input
+	}
+
+	let textInput = makeTextInput(questions[0]?.type === "text" ? questions[0] : undefined)
+
+	function textQuestionActive(): boolean {
+		const q = currentQuestion(state)
+		return Boolean(state.inputMode && q?.type === "text")
+	}
+
+	function wireTextInput(input: Input): void {
+		input.onSubmit = (value) => dispatch({ kind: "editor-submit", value })
+		input.onEscape = () => dispatch({ kind: "key-escape" })
+	}
+
+	function syncTextInput(question: Question, value: string): void {
+		textInput = makeTextInput(question)
+		wireTextInput(textInput)
+		textInput.setValue(value)
+	}
+
+	async function runMultiToggle(eff: Extract<QuestionnaireEffect, { kind: "multi-toggle" }>): Promise<void> {
+		if (!options.onMultiToggle) return
+		busy = true
+		cachedLines = undefined
+		tui.requestRender()
+		try {
+			await options.onMultiToggle({
+				questionId: eff.questionId,
+				optionId: eff.optionId,
+				selected: eff.selected,
+				answers: Array.from(state.answers.values()),
+			})
+		} finally {
+			busy = false
+			cachedLines = undefined
+			tui.requestRender()
+		}
+	}
 
 	function applyEffects(effects: QuestionnaireEffect[]): void {
 		for (const eff of effects) {
@@ -70,11 +139,20 @@ export function createQuestionForm(
 					cachedLines = undefined
 					tui.requestRender()
 					break
-				case "editor-set-text":
-					editor.setText(eff.text)
+				case "editor-set-text": {
+					const q = currentQuestion(state)
+					if (q?.type === "text") syncTextInput(q, eff.text)
+					else editor.setText(eff.text)
 					break
-				case "editor-handle-input":
-					editor.handleInput(eff.data)
+				}
+				case "editor-handle-input": {
+					const q = currentQuestion(state)
+					if (q?.type === "text") textInput.handleInput(eff.data)
+					else editor.handleInput(eff.data)
+					break
+				}
+				case "multi-toggle":
+					void runMultiToggle(eff)
 					break
 				case "done":
 					done({ questions, answers: Array.from(state.answers.values()), cancelled: eff.cancelled })
@@ -84,20 +162,32 @@ export function createQuestionForm(
 	}
 
 	function dispatch(event: QuestionnaireEvent): void {
+		if (busy) return
 		const result = reduce(state, event)
 		state = result.state
 		applyEffects(result.effects)
 	}
 
+	wireTextInput(textInput)
 	editor.onSubmit = (value: string) => dispatch({ kind: "editor-submit", value })
 
+	// Text-first forms open the single-line Input immediately (empty unless answered/defaultValue).
+	if (state.inputMode && questions[0]?.type === "text") {
+		syncTextInput(questions[0], textPrefill(questions[0], state.answers))
+	}
+
 	function handleInput(data: string): void {
+		if (busy) return
 		if (state.inputMode) {
 			if (matchesKey(data, Key.escape)) {
 				dispatch({ kind: "key-escape" })
 				return
 			}
-			editor.handleInput(data)
+			if (textQuestionActive()) {
+				textInput.handleInput(data)
+			} else {
+				editor.handleInput(data)
+			}
 			cachedLines = undefined
 			tui.requestRender()
 			return
@@ -184,7 +274,7 @@ export function createQuestionForm(
 			}
 			const canSubmit = allRequiredAnswered(state)
 			const onSubmitTab = isSubmitTab(state)
-			const submitText = " ✓ Submit "
+			const submitText = ` ✓ ${submitLabel} `
 			const submitStyled = onSubmitTab
 				? theme.bg("selectedBg", theme.fg("text", submitText))
 				: theme.fg(canSubmit ? "success" : "dim", submitText)
@@ -203,19 +293,19 @@ export function createQuestionForm(
 
 				if (q?.type === "multi") {
 					const checked = toggled.has(i)
-					const box = checked ? "[x]" : "[ ]"
-					const prefix = selected ? theme.fg("text", "> ") : "  "
-					const color = "text"
+					const prefix = selected ? theme.fg("accent", "> ") : "  "
+					const color = selected ? "accent" : "text"
+					const status = checked ? theme.fg("success", "connected") : theme.fg("dim", "not connected")
 					if (isOther) {
 						const labelText = customText ?? opt.label
 						const suffix = state.inputMode && q.id === state.inputQuestionId ? " ✎" : customText ? " ✎" : ""
-						add(`${prefix}${theme.fg(color, `${box} ${i + 1}. ${labelText}${suffix}`)}`)
+						add(`${prefix}${theme.fg(color, `${i + 1}. ${labelText}${suffix}`)}  ${status}`)
 					} else {
-						add(`${prefix}${theme.fg(color, `${box} ${i + 1}. ${opt.label}`)}`)
+						add(`${prefix}${theme.fg(color, `${i + 1}. ${opt.label}`)}  ${status}`)
 					}
 				} else {
-					const prefix = selected ? theme.fg("text", "> ") : "  "
-					const color = "text"
+					const prefix = selected ? theme.fg("accent", "> ") : "  "
+					const color = selected ? "accent" : "text"
 					if (isOther && state.inputMode) {
 						add(`${prefix}${theme.fg(color, `${i + 1}. ${opt.label} ✎`)}`)
 					} else {
@@ -230,7 +320,13 @@ export function createQuestionForm(
 			}
 		}
 
-		if (state.inputMode && q) {
+		if (state.inputMode && q?.type === "text") {
+			add(theme.fg("text", ` ${q.prompt}`))
+			lines.push("")
+			for (const line of textInput.render(Math.max(1, width - 2))) add(` ${line}`)
+			lines.push("")
+			add(theme.fg("dim", " Enter to continue • Esc to cancel"))
+		} else if (state.inputMode && q) {
 			add(theme.fg("text", ` ${q.prompt}`))
 			lines.push("")
 			if (opts.length > 0) renderOptions()
@@ -243,7 +339,7 @@ export function createQuestionForm(
 			lines.push("")
 			add(theme.fg("dim", " Enter to submit • Shift+Enter for newline • Esc to cancel"))
 		} else if (isSubmitTab(state)) {
-			add(theme.fg("accent", theme.bold(" Ready to submit")))
+			add(theme.fg("accent", theme.bold(` Ready to ${submitLabel.toLowerCase()}`)))
 			lines.push("")
 			for (const question of questions) {
 				const answer = state.answers.get(question.id)
@@ -257,7 +353,7 @@ export function createQuestionForm(
 			}
 			lines.push("")
 			if (allRequiredAnswered(state)) {
-				add(theme.fg("success", " Press Enter to submit"))
+				add(theme.fg("success", ` Press Enter to ${submitLabel.toLowerCase()}`))
 			} else {
 				const missing = questions
 					.filter((qq) => qq.required && !state.answers.has(qq.id))
@@ -267,6 +363,11 @@ export function createQuestionForm(
 			}
 		} else if (q?.type === "text") {
 			add(theme.fg("text", ` ${q.prompt}`))
+			if (q.description) {
+				for (const line of wrapTextWithAnsi(q.description, Math.max(1, width - 2))) {
+					add(` ${theme.fg("muted", line)}`)
+				}
+			}
 			lines.push("")
 			const existing = state.answers.get(q.id)
 			if (existing) {
@@ -276,6 +377,11 @@ export function createQuestionForm(
 			add(theme.fg("dim", " Press Enter or start typing to answer"))
 		} else if (q) {
 			add(theme.fg("text", ` ${q.prompt}`))
+			if (q.description) {
+				for (const line of wrapTextWithAnsi(q.description, Math.max(1, width - 2))) {
+					add(` ${theme.fg("muted", line)}`)
+				}
+			}
 			lines.push("")
 			renderOptions()
 		}
@@ -284,19 +390,22 @@ export function createQuestionForm(
 		if (!state.inputMode) {
 			let help: string
 			if (isSubmitTab(state)) {
-				help = isMulti ? " Tab/←→ navigate • Enter submit • Esc cancel" : " Enter submit • Esc cancel"
+				const enterHint = submitLabel.toLowerCase()
+				help = isMulti
+					? ` ←→ navigate steps • Enter ${enterHint} • Esc cancel`
+					: ` Enter ${enterHint} • Esc cancel`
 			} else if (q?.type === "multi") {
 				help = isMulti
-					? " Tab/←→ navigate • ↑↓/1-9 select • Space toggle • Enter submit • Esc cancel"
-					: " ↑↓/1-9 navigate • Space toggle • Enter submit • Esc cancel"
+					? " ←→ navigate steps • ↑↓ select • Space connect • Enter next • Esc cancel"
+					: " ↑↓ select • Space connect • Enter next • Esc cancel"
 			} else if (q?.type === "text") {
 				help = isMulti
-					? " Tab/←→ navigate • Type answer • Enter edit • Esc cancel"
-					: " Type answer • Enter edit • Esc cancel"
+					? " ←→ navigate steps • Type answer • Enter next • Esc cancel"
+					: " Type answer • Enter next • Esc cancel"
 			} else {
 				help = isMulti
-					? " Tab/←→ navigate • ↑↓ select • 1-9 pick • Enter confirm • Esc cancel"
-					: " ↑↓ navigate • 1-9 pick • Enter select • Esc cancel"
+					? " ←→ navigate steps • ↑↓ select • Enter confirm • Esc cancel"
+					: " ↑↓ navigate • Enter select • Esc cancel"
 			}
 			add(theme.fg("dim", help))
 		}
@@ -315,6 +424,7 @@ export function createQuestionForm(
 		invalidate: () => {
 			cachedLines = undefined
 			cachedWidth = 0
+			textInput.invalidate()
 		},
 		handleInput,
 	}

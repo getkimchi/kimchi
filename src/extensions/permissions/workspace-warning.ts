@@ -8,7 +8,7 @@ export const REMOTE_WORKSPACE_YOLO_WARNING =
  * YOLO on its way around the modes, so nothing here may interrupt or ask. It only names the way out.
  */
 export const LOCAL_YOLO_WARNING =
-	"WARNING: all permission checks disabled. /remote to run the agent in an isolated remote workspace."
+	"WARNING: all permission checks disabled. Type /remote for an isolated remote sandbox."
 
 /** Real sandbox worker detection, with an explicit metadata seam for the UX prototype. */
 export function isRemoteWorkspaceRuntime(): boolean {

@@ -2,10 +2,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent"
 import type { Component } from "@earendil-works/pi-tui"
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import { RST_FG } from "../ansi.js"
-import {
-	isEnvironmentSwitchOpen,
-	readRemoteWorkspacePresentation,
-} from "../extensions/remote-workspace-prototype-context.js"
+import { readRemoteWorkspacePresentation } from "../extensions/remote-workspace-prototype-context.js"
 import { getVersion } from "../utils.js"
 import { buildCompactLogoLines, buildInfoLines, buildLogoLines } from "./logo-art.js"
 
@@ -50,8 +47,25 @@ export function computeHeaderLayout(width: number, logoWidth: number): HeaderLay
 	return { span, rightColWidth }
 }
 
-/** Bottom paragraph of the Remote tip: the workspace may lack a tool, and the agent can install it. */
-export const REMOTE_INSTALL_HINT = "In case any tools or dependencies are missing, just ask Kimchi to install them."
+/** Under the rule on Remote: missing tools on the sandbox. */
+export const REMOTE_INSTALL_HINT = "If you're missing any dependencies, ask Kimchi to install them."
+
+/** Local tip label — short heading above the benefit line. */
+export const LOCAL_REMOTE_LABEL = "Remote workspaces:"
+
+/** Local tip body — how to start Remote (includes `/remote`). */
+export const LOCAL_REMOTE_BENEFIT =
+	"Use /remote and run Kimchi in an isolated and secure virtual machine. The agent keeps working even if you close your laptop."
+
+/** Remote tip body — manage + laptop benefit (exit lives at the bottom). */
+export const REMOTE_SESSION_BENEFIT =
+	"Use /remote to manage workspaces and sessions. The agent keeps working even if you close your laptop."
+
+/** Under the rule on Local: how to leave a Remote session later. */
+export const LEAVE_REMOTE_HINT = "To leave a remote session use /exit"
+
+/** Remote tip footer — pinned to the bottom of the header box. */
+export const REMOTE_EXIT_HINT = "To exit the remote session, use /exit."
 
 export class LogoHeader implements Component {
 	private readonly theme: Theme
@@ -117,47 +131,49 @@ export class LogoHeader implements Component {
 			return w > span ? truncateToWidth(line, span) : line
 		})
 
-		// Right column content (static text — no dynamic tip mechanism exists yet)
+		// Right column: heading → benefit → rule → secondary; Remote pins exit to the box bottom.
 		const workspace = readRemoteWorkspacePresentation()
-		// The ctrl+e hint only shows while the environment can still be switched (before the first message).
-		const switchHint = isEnvironmentSwitchOpen()
-		const labelLine = workspace ? undefined : "Remote workspaces:"
+		const labelLine = workspace ? undefined : LOCAL_REMOTE_LABEL
+		// Accent only on slash commands.
+		const accentCommand = (hint: string, command: string) =>
+			hint.replace(command, `${accentOpen}${command}${RST_FG}`)
 		const tip1Text = workspace
-			? "Agent is running in a remote workspace. It keeps going when you close your computer. Use /remote to see all ongoing sessions or create new ones."
-			: "Run Kimchi in an isolated and secure virtual machine, the agent keeps working even if you close your laptop."
-		// Under the rule: primary guidance first. The temporary environment switch is the panel's last line.
-		const remoteCommand = `${accentOpen}/remote${RST_FG}`
-		const secondaryText = workspace ? REMOTE_INSTALL_HINT : `Type ${remoteCommand} to start and manage Remote sessions.`
+			? accentCommand(REMOTE_SESSION_BENEFIT, "/remote")
+			: accentCommand(LOCAL_REMOTE_BENEFIT, "/remote")
+		const secondaryText = workspace
+			? REMOTE_INSTALL_HINT
+			: accentCommand(LEAVE_REMOTE_HINT, "/exit")
 
 		const labelWrap = labelLine ? wrapTextWithAnsi(labelLine, rightColWidth) : []
 		const wrap1 = wrapTextWithAnsi(tip1Text, rightColWidth)
 		const hrLine = accentOpen + "─".repeat(Math.max(0, rightColWidth)) + RST_FG
 		const secondary = this.getRightColumnNotice?.() ?? secondaryText
-		const rightLines = [
+		const topRightLines = [
 			...labelWrap,
 			...wrap1,
-			...(secondary ? [hrLine, ...wrapTextWithAnsi(secondary, rightColWidth)] : []),
+			...(secondary
+				? [
+						hrLine,
+						...secondary.split("\n").flatMap((paragraph) => wrapTextWithAnsi(paragraph, rightColWidth)),
+					]
+				: []),
 		]
-		const switchLines =
-			switchHint && !this.getRightColumnNotice?.()
-				? wrapTextWithAnsi(
-						workspace ? "Press ctrl+e to switch back to Local." : "Press ctrl+e to switch this session to Remote.",
-						rightColWidth,
-					)
-				: []
+		const footerRightLines = workspace
+			? wrapTextWithAnsi(accentCommand(REMOTE_EXIT_HINT, "/exit"), rightColWidth)
+			: []
 
 		// Left column: generous vertical padding plus centered logo + info lines
 		const infoLineCount = infoLinesFitted.length
 		const unitHeight = logoHeight + midGap + infoLineCount
 		const minVerticalPad = 2
 		const leftContentHeight = unitHeight + 2 * minVerticalPad
-		const totalHeight = Math.max(rightLines.length + switchLines.length, leftContentHeight)
-		// An explicit notice replaces the guidance and its switch CTA, as it did when they were in one paragraph.
-		// Otherwise pin the temporary environment switch to the last content row for Local and Remote alike.
-		rightLines.push(
-			...Array(Math.max(0, totalHeight - rightLines.length - switchLines.length)).fill(""),
-			...switchLines,
-		)
+		const totalHeight = Math.max(topRightLines.length + footerRightLines.length, leftContentHeight)
+		const footerPad = Math.max(0, totalHeight - topRightLines.length - footerRightLines.length)
+		const rightLines = [
+			...topRightLines,
+			...Array(footerPad).fill(""),
+			...footerRightLines,
+		]
 
 		const logoTop = Math.floor((totalHeight - unitHeight) / 2)
 		const infoRowStart = logoTop + logoHeight + midGap

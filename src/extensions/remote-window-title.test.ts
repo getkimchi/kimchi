@@ -6,7 +6,6 @@ import {
 	applyRemoteWindowTitlePatch,
 	applyWindowTitle,
 	buildWindowTitle,
-	REMOTE_TITLE_ICON,
 	remoteWindowTitle,
 	sanitizeTitle,
 } from "./remote-window-title.js"
@@ -28,27 +27,27 @@ describe("window title while remote", () => {
 			expect(buildWindowTitle("fix tests", "/work/shop")).toBe("kimchi - fix tests - shop")
 		})
 
-		it("remote with a repo: kimchi - cloud Remote - branch - the folder on the workspace", () => {
+		it("remote with a repo: kimchi - Remote - branch - the folder on the workspace", () => {
 			setRemoteWorkspacePresentation({ ...remote, repoFolder: "shop", branch: "main" })
-			expect(buildWindowTitle(undefined, "/work/shop")).toBe(`kimchi - ${REMOTE_TITLE_ICON} Remote - main - ~/shop`)
+			expect(buildWindowTitle(undefined, "/work/shop")).toBe("kimchi - Remote - main - ~/shop")
 		})
 
-		it("remote worktree: the directory is the worktree folder", () => {
-			setRemoteWorkspacePresentation({ ...remote, repoFolder: "shop", branch: "feature/checkout", worktree: true })
+		it("remote with feature/checkout: the directory is still the repo clone folder", () => {
+			setRemoteWorkspacePresentation({ ...remote, repoFolder: "shop", branch: "feature/checkout" })
 			expect(buildWindowTitle(undefined, "/work/shop")).toBe(
-				`kimchi - ${REMOTE_TITLE_ICON} Remote - feature/checkout - ~/shop-feature-checkout`,
+				`kimchi - Remote - feature/checkout - ~/shop`,
 			)
 		})
 
-		it("remote in the home folder: no branch, directory is ~", () => {
+		it("remote in the home folder: no branch, directory is ~/sandbox", () => {
 			setRemoteWorkspacePresentation({ ...remote, startsInHome: true })
-			expect(buildWindowTitle(undefined, "/work/shop")).toBe(`kimchi - ${REMOTE_TITLE_ICON} Remote - ~`)
+			expect(buildWindowTitle(undefined, "/work/shop")).toBe(`kimchi - Remote - ~/sandbox`)
 		})
 
 		it("remote in an empty folder: no branch, directory is the empty sandbox folder", () => {
 			setRemoteWorkspacePresentation({ ...remote, emptyFolder: "notes" })
 			expect(buildWindowTitle(undefined, "/work/shop")).toBe(
-				`kimchi - ${REMOTE_TITLE_ICON} Remote - ~/sandbox/kimchi-studio/notes`,
+				`kimchi - Remote - ~/sandbox/kimchi/notes`,
 			)
 		})
 
@@ -61,19 +60,16 @@ describe("window title while remote", () => {
 
 		it("shows a repo's master as main, like the rest of the Remote flow", () => {
 			setRemoteWorkspacePresentation({ ...remote, repoFolder: "shop", branch: "master" })
-			expect(buildWindowTitle(undefined, "/work/shop")).toBe(`kimchi - ${REMOTE_TITLE_ICON} Remote - main - ~/shop`)
+			expect(buildWindowTitle(undefined, "/work/shop")).toBe(`kimchi - Remote - main - ~/shop`)
 		})
 
 		it("puts the session name after Remote when there is one", () => {
 			setRemoteWorkspacePresentation({ ...remote, repoFolder: "shop", branch: "main" })
 			expect(buildWindowTitle("fix tests", "/work/shop")).toBe(
-				`kimchi - ${REMOTE_TITLE_ICON} Remote - fix tests - main - ~/shop`,
+				`kimchi - Remote - fix tests - main - ~/shop`,
 			)
 		})
 
-		it("uses the colour cloud emoji, which the title bar draws as a picture", () => {
-			expect(REMOTE_TITLE_ICON).toBe("☁️")
-		})
 	})
 
 	describe("sanitizeTitle", () => {
@@ -116,29 +112,29 @@ describe("window title while remote", () => {
 			return { api, ctx }
 		}
 
-		it("sets the title when a session starts, with the cloud if it starts remote", async () => {
+		it("sets the title when a session starts remote", async () => {
 			setRemoteWorkspacePresentation(remote)
 			const { api, ctx } = wire()
 			await api.emit("session_start", { type: "session_start", reason: "startup" }, ctx)
-			expect(ctx.ui.setTitle).toHaveBeenLastCalledWith(`kimchi - ${REMOTE_TITLE_ICON} Remote - ~`)
+			expect(ctx.ui.setTitle).toHaveBeenLastCalledWith("kimchi - Remote - ~/sandbox")
 		})
 
-		it("adds the cloud when the session switches to remote (ctrl+e), and removes it when it switches back", async () => {
+		it("adds Remote when the session switches to remote (ctrl+e), and removes it when it switches back", async () => {
 			const { api, ctx } = wire()
 			await api.emit("session_start", { type: "session_start", reason: "startup" }, ctx)
 			expect(ctx.ui.setTitle).toHaveBeenLastCalledWith("kimchi - tmp")
 			setRemoteWorkspacePresentation(remote, false)
-			expect(ctx.ui.setTitle).toHaveBeenLastCalledWith(`kimchi - ${REMOTE_TITLE_ICON} Remote - ~`)
+			expect(ctx.ui.setTitle).toHaveBeenLastCalledWith("kimchi - Remote - ~/sandbox")
 			clearRemoteWorkspacePresentation()
 			expect(ctx.ui.setTitle).toHaveBeenLastCalledWith("kimchi - tmp")
 		})
 
-		it("keeps the cloud when the session is renamed, which makes upstream rewrite the title", async () => {
+		it("keeps Remote when the session is renamed, which makes upstream rewrite the title", async () => {
 			setRemoteWorkspacePresentation(remote)
 			const { api, ctx } = wire()
 			await api.emit("session_start", { type: "session_start", reason: "startup" }, ctx)
 			await api.emit("session_info_changed", { type: "session_info_changed", name: "fix tests" }, ctx)
-			expect(ctx.ui.setTitle).toHaveBeenLastCalledWith(`kimchi - ${REMOTE_TITLE_ICON} Remote - fix tests - ~`)
+			expect(ctx.ui.setTitle).toHaveBeenLastCalledWith("kimchi - Remote - fix tests - ~/sandbox")
 		})
 
 		it("stops updating after the session shuts down", async () => {
@@ -182,13 +178,13 @@ describe("window title while remote", () => {
 			expect(setTitle).toHaveBeenCalledWith("kimchi - fix tests - shop")
 		})
 
-		it("puts the cloud on every repaint while remote, instead of being overwritten by upstream's plain title", () => {
+		it("puts Remote on every repaint while remote, instead of being overwritten by upstream's plain title", () => {
 			setRemoteWorkspacePresentation(remote)
 			proto.updateTerminalTitle.call(instance)
 			proto.updateTerminalTitle.call(instance)
 			expect(setTitle).toHaveBeenCalledTimes(2)
 			for (const [title] of setTitle.mock.calls)
-				expect(title).toBe(`kimchi - ${REMOTE_TITLE_ICON} Remote - fix tests - ~`)
+				expect(title).toBe("kimchi - Remote - fix tests - ~/sandbox")
 		})
 
 		it("falls back to upstream's title if the session cannot be read", () => {

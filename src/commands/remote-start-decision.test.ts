@@ -11,7 +11,6 @@ import {
 	homeFolderReason,
 	type RemoteStartQuestions,
 	startFolderLabel,
-	worktreeFolder,
 } from "./remote-start-decision.js"
 
 describe("what a Remote session starts in", () => {
@@ -46,7 +45,8 @@ describe("what a Remote session starts in", () => {
 		it("explains each home-folder case in one line, saying nothing is copied", () => {
 			expect(homeFolderReason("no-origin")).toContain("no remote (origin)")
 			expect(homeFolderReason("setting")).toContain("set to start in the home folder")
-			for (const reason of ["no-origin", "setting", undefined] as const) {
+			expect(homeFolderReason("scratch")).toContain("from scratch")
+			for (const reason of ["no-origin", "setting", "scratch", undefined] as const) {
 				expect(homeFolderReason(reason).toLowerCase()).toContain("nothing is copied")
 			}
 		})
@@ -58,44 +58,31 @@ describe("what a Remote session starts in", () => {
 	})
 
 	describe("folder labels", () => {
-		it("names a worktree folder after the repo and branch, safe for a path", () => {
-			expect(worktreeFolder("shop", "feature/checkout")).toBe("shop-feature-checkout")
-			expect(worktreeFolder("shop", "fix: #12 login!")).toBe("shop-fix-12-login")
-		})
-
-		it("uses the displayed branch name, so master's worktree folder matches the branch shown as main", () => {
-			expect(worktreeFolder("shop", "master")).toBe("shop-main")
-			expect(startFolderLabel({ repoFolder: "shop", branch: "master", worktree: true })).toBe("~/shop-main")
-		})
-
-		it("labels the home, empty, main-checkout and worktree starts", () => {
-			expect(startFolderLabel({ startsInHome: true })).toBe("~")
-			expect(startFolderLabel({})).toBe("~")
-			expect(startFolderLabel({ emptyFolder: "notes" })).toBe("~/sandbox/kimchi-studio/notes")
+		it("labels the home, empty, and repo clone starts", () => {
+			expect(startFolderLabel({ startsInHome: true })).toBe("~/sandbox")
+			expect(startFolderLabel({})).toBe("~/sandbox")
+			expect(startFolderLabel({ emptyFolder: "notes" })).toBe("~/sandbox/kimchi/notes")
+			expect(startFolderLabel({ emptyFolder: "my notes!" })).toBe("~/sandbox/kimchi/my-notes")
 			expect(startFolderLabel({ repoFolder: "shop", branch: "main" })).toBe("~/shop")
-			expect(startFolderLabel({ repoFolder: "shop", branch: "feature/checkout", worktree: true })).toBe(
-				"~/shop-feature-checkout",
-			)
+			expect(startFolderLabel({ repoFolder: "shop", branch: "feature/checkout" })).toBe("~/shop")
 		})
 	})
 
 	describe("git folder with an origin", () => {
-		it("asks the branch, then worktree or main checkout, and returns both", async () => {
-			const { questions, pick } = ask("feature", "Create a worktree")
+		it("asks the branch and returns it with the repo folder", async () => {
+			const { questions, pick } = ask("feature")
 			const start = await decideRemoteStart(repo(true), questions)
-			expect(start).toEqual({ branch: "feature/checkout", repoFolder: "shop", worktree: true })
-			expect(pick).toHaveBeenCalledTimes(2)
-			expect(pick.mock.calls[1]?.[0]).toContain("~/shop is the main checkout")
+			expect(start).toEqual({ branch: "feature/checkout", repoFolder: "shop" })
+			expect(pick).toHaveBeenCalledTimes(1)
 		})
 
-		it("main checkout: no worktree flag", async () => {
-			const { questions } = ask("main", "Use the main checkout")
+		it("picks main when that branch is chosen", async () => {
+			const { questions } = ask("main")
 			expect(await decideRemoteStart(repo(true), questions)).toEqual({ branch: "main", repoFolder: "shop" })
 		})
 
-		it("backing out of either question returns nothing to start", async () => {
+		it("backing out of the branch question returns nothing to start", async () => {
 			expect(await decideRemoteStart(repo(true), ask(undefined).questions)).toBeUndefined()
-			expect(await decideRemoteStart(repo(true), ask("main", undefined).questions)).toBeUndefined()
 		})
 	})
 
@@ -107,7 +94,7 @@ describe("what a Remote session starts in", () => {
 			expect(await decideRemoteStart(dir, questions)).toEqual({ emptyFolder: basename(dir) })
 			expect(pick).not.toHaveBeenCalled()
 			expect(say).toHaveBeenCalledWith(
-				expect.stringContaining(`empty folder (~/sandbox/kimchi-studio/${basename(dir)})`),
+				expect.stringContaining(`empty folder (~/sandbox/kimchi/${basename(dir)})`),
 				"Starting in an empty folder",
 			)
 		})
@@ -135,8 +122,9 @@ describe("what a Remote session starts in", () => {
 		it("project (the default): applies the git rule", async () => {
 			const restore = stubStartFolder("project")
 			try {
-				expect(await decideRemoteStart(repo(true), ask("main", "Use the main checkout").questions)).toMatchObject({
+				expect(await decideRemoteStart(repo(true), ask("main").questions)).toMatchObject({
 					repoFolder: "shop",
+					branch: "main",
 				})
 			} finally {
 				restore()
@@ -150,10 +138,9 @@ describe("what a Remote session starts in", () => {
 			try {
 				const dir = mkdtempSync(join(tmpdir(), "plain-"))
 				dirs.push(dir)
-				const { questions, pick } = ask("main", "Create a worktree")
+				const { questions, pick } = ask("main")
 				expect(await decideRemoteStart(dir, questions)).toMatchObject({
 					branch: "main",
-					worktree: true,
 					repoFolder: "shop",
 				})
 				expect(pick.mock.calls[0]?.[1]).toEqual(["main (current)", "feature/checkout"])

@@ -60,8 +60,8 @@ describe("remoteSetupQuestions branch prompt", () => {
 	})
 })
 
-describe("lightweight branch and worktree controls", () => {
-	it("defaults to the current branch and no worktree, without asking for either", () => {
+describe("branch controls", () => {
+	it("defaults to the current branch without asking when skipBranch is true", () => {
 		const restore = stubFolder("git")
 		try {
 			const { questions, finish } = remoteSetupQuestions(
@@ -70,9 +70,7 @@ describe("lightweight branch and worktree controls", () => {
 				true,
 			)
 			expect(questions.map((q) => q.id)).not.toContain("branch")
-			expect(questions.map((q) => q.id)).not.toContain("worktree")
 			expect(finish(new Map())).toMatchObject({ branch: "main", repoFolder: "shop" })
-			expect(finish(new Map())).not.toHaveProperty("worktree")
 		} finally {
 			restore()
 		}
@@ -85,11 +83,11 @@ describe("lightweight branch and worktree controls", () => {
 				workspaceName: "storefront-redesign",
 				templateName: "default",
 			})
-			expect(questions.map((q) => q.id)).toEqual(["branch", "worktree"])
+			expect(questions.map((q) => q.id)).toEqual(["branch"])
 			expect(questions.some((q) => q.required)).toBe(false)
-			expect(finish(new Map([["branch", "feature/checkout"], ["worktree", "yes"]]))).toMatchObject({
+			expect(finish(new Map([["branch", "feature/checkout"]]))).toMatchObject({
 				branch: "feature/checkout",
-				worktree: true,
+				repoFolder: "shop",
 			})
 		} finally {
 			restore()
